@@ -3,7 +3,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as branchRounds from '../lib/branch-review-rounds';
-import { fromRecordedRefusal, isHardPermanentStopLock, isMachineWrittenStopReason, isPermanentStopLock } from '../lib/review-stop-policy';
+import { fromRecordedRefusal, isHardPermanentStopLock, isMachineWrittenStopReason, isPermanentStopLock, isTypedStop } from '../lib/review-stop-policy';
+import { LASTING_CODES } from './helpers/lasting-stop-codes';
 import { receiptRuns } from '../lib/ship-receipt';
 import { spawnSync } from '../lib/spawn-sync';
 
@@ -228,10 +229,46 @@ describe('a stop with words gstack never writes is a person\'s stop', () => {
       'convergence rollback is active; halting active convergence round',
       'working_tree_dirty', 'stop_critical_defect', 'persisted_state_corrupt_json',
     ];
+    const dirs = ['/home/dev/My App', '/tmp/My App (2)', 'C:\\Users\\Dev One\\app'];
+    const spaced = dirs.flatMap(dir => [...REFUSALS, ...COUNT_ONLY].filter(r => /\/tmp\/(?:p2|v[12])/.test(r)).map(r => r.replace(/\/tmp\/(?=p2|v[12])/g, `${dir}/`)));
+    expect(spaced.length).toBeGreaterThan(20);
+    for (const reason of spaced) {
+      expect(isTypedStop({ source: 'stop', reason }), reason).toBe(false);
+      expect(isTypedStop({ source: 'stop', reason: `${reason}; owner hold` }), reason).toBe(true);
+    }
     for (const reason of [...machine, ...REFUSALS]) expect(isMachineWrittenStopReason(reason), reason).toBe(true);
     for (const reason of [...TYPED, 'AMBIGUOUS_REVIEW_START: owner rejected this ship', 'TASK_CONTINUITY_HOLD: owner hold', 'PR_HISTORY_UNAVAILABLE: do not ship', 'PR_HISTORY_UNAVAILABLE: hosted PR history check failed: owner hold, do not ship', '--blocking-open: owner hold', 'convergence fail-closed: owner says stop']) {
       expect(isMachineWrittenStopReason(reason), reason).toBe(false);
     }
+  });
+
+  test('words typed after a code that stops a branch for good are a person\'s, and gstack\'s own sentences with those codes are not', () => {
+    const at = `at ${short}/${short}`;
+    const unlock = 'stop_retroactive_unlock_forbidden';
+    const own = [
+      ...LASTING_CODES,
+      ...['stop_critical_defect: unresolved_critical_defect', 'stop_critical_defect: unresolved_critical_defect,risk_escalation_detected', 'stop_scope_drift: material_scope_drift', 'stop_churning: severity_not_falling',
+        'stop_objective_cost_ceiling: objective_cost_ceiling_reached', 'stop_objective_elapsed_ceiling: objective_elapsed_time_ceiling_reached', 'stop_anti_hindsight_violation: anti_hindsight_violation',
+        'stop_severe_regression: severe_regression_detected'].flatMap(c => [c, `convergence stopped (${c})`, `prior permanent stop lock (convergence stopped (${c})) prohibits further review rounds (${unlock})`]),
+      ...['', ' on feat/x', ` on feat/x ${at}`].flatMap(on => [`persisted convergence state lock${on} (persisted_state_unreadable)`, `permanent persisted convergence stop lock${on} (prior_r171_stop_locked; ${unlock})`]),
+      `permanent PR-body stop lock at ${short} (stop_critical_defect; ${unlock})`, `permanent external PR stop lock on feat/x ${at} (prior PR hard stop; ${unlock})`,
+      `permanent stop lock on feat/x ${at} (convergence stopped (stop_critical_defect: unresolved_critical_defect); ${unlock})`, `preserved stop lock on feat/x at ${short} (convergence stopped (stop_churning: severity_not_falling))`,
+      `prior PR stop lock prohibits further review rounds (prior_r171_stop_locked; ${unlock})`,
+      ...['cumulative objective cost ($1.00) reached ceiling ($1.00)', 'cumulative objective elapsed time (8000s) reached ceiling (2h)', 'invalid persisted convergence state (invalid_persisted_policy)', 'persisted rollback_state.active=true',
+        'persisted pilot_config.pilot_enabled=false', 'predecessor persisted pilot_config.review_cap_mode=fixed2', 'persisted convergence rollback/corrupt state (persisted_state_unreadable)'].map(t => `${t}; halting active convergence round`),
+      `predecessor persisted lineage.prior_r171_stop_locked=true prohibits continuing active convergence round (${unlock})`, 'convergence fail-closed: predecessor invalid_persisted_rounds',
+    ];
+    for (const reason of own.flatMap(r => [r, wrap(r)])) {
+      expect(isTypedStop({ source: 'stop', reason }), reason).toBe(false);
+      for (const words of ['owner hold', 'do_not_ship', 'customer data exposed', 'the owner rejected this ship']) {
+        for (const typed of [`${reason}: ${words}`, `${reason}; ${words}`]) {
+          expect(isTypedStop({ source: 'stop', reason: typed }), typed).toBe(true);
+          expect(isMachineWrittenStopReason(typed), typed).toBe(false);
+          expect(isHardPermanentStopLock({ source: 'stop', reason: typed }), typed).toBe(true);
+        }
+      }
+    }
+    for (const code of LASTING_CODES) expect(isMachineWrittenStopReason(code), code).toBe(true);
   });
 
   test('GitHub\'s own error text clears only when it matches a refusal gstack recorded for this branch word for word', () => {

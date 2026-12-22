@@ -19,5 +19,6 @@ export function notReviewedErrors(receipt: unknown): ValidationError[] {
   if ((r.schema_version === 2) !== (r.review === NOT_REVIEWED)) return error('review', `a version 2 receipt, and only one, says ${JSON.stringify(NOT_REVIEWED)}`);
   if (r.schema_version !== 2) return [];
   if (typeof r.undo !== 'string' || !r.undo.trim()) return error('undo', `the receipt says ${NOT_REVIEWED} and does not say how to undo the change`);
+  if (/[\x00-\x1f\x7f\u2028\u2029]/.test(r.undo)) return error('undo', 'how to undo the change has to fit on one line');
   return claims.length ? error(claims[0]!, `the receipt says ${NOT_REVIEWED} and also records a review (${claims.join(', ')})`) : [];
 }

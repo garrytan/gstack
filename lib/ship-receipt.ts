@@ -109,7 +109,7 @@ const LEGACY_TOP_RE = /^\s*```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t
  * opens the body (a section added later without one never hides it), else the section; a body without a section
  * gives the whole body. A receipt fence quoted in the readable part never binds.
  */
-function receiptSource(body: string): string {
+export function receiptSource(body: string): string {
   const notes = splitAgentNotes(body).notes;
   if (notes === null || BLOCK_RE.test(notes)) return agentNotesOrBody(body);
   return LEGACY_TOP_RE.exec(body)?.[0] ?? notes;

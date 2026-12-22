@@ -18,7 +18,8 @@ export const sanitizeStopReason = (reason: string): string =>
   reason
     .replace(/\bbranch=\S+/gi, "branch=<redacted>")
     .replace(/\bbranch\s+\S+/gi, "branch <redacted>")
-    .replace(/\bmanifest\s+\S+/gi, "manifest <redacted>")
+    .replace(/\bmanifest\s+(?:(?:\/|[A-Za-z]:[\\/])[^\n]*?pass-manifest\.json|\S+)/gi, "manifest <redacted>")
+    .replace(/\bvoices (pass|stage) \((?:\/|[A-Za-z]:[\\/])[^\n]*?\)(?= is already dispatched)/gi, "voices $1 (<redacted>)")
     .replace(/\[scope=[^\]]*\]/gi, "[scope=<redacted>]")
     .replace(STOP_REASON_HOME_PATH_RE, "<redacted-path>");
 
@@ -172,10 +173,20 @@ const OTHER_REFUSAL_TEXT_RE = new RegExp([
 
 const leftover = (text: string, ...known: RegExp[]): string => known.reduce((t, re) => t.replace(re, " "), text).replace(/[\s()[\];:,.]+/g, " ").trim();
 
+const LIMIT = "\\([$\\d.,hs>= ]+\\)";
+/** The rest of what gstack writes in a stop that stays locked. Its codes may stand alone there. */
+const LASTING_STOP_TEXT_RE = new RegExp([
+  "(?:\\b(?:permanent|preserved) )?\\b(?:persisted convergence (?:state|stop)|(?:PR-body|external PR|PR) stop|stop) lock(?: on \\S+(?= \\(| at [0-9a-f]))?(?: at [0-9a-f]{7,64}(?:/[0-9a-f]{7,64})?)?(?= \\()",
+  "\\bprior PR hard stop(?=;)", "\\binvalid persisted convergence state\\b", "\\bpersisted convergence rollback/corrupt state\\b",
+  `\\bcumulative objective (?:cost|elapsed time) (?:${LIMIT} reached ceiling ${LIMIT}|ceiling reached ${LIMIT})`,
+  "\\bprior_r171_stop_locked\\b", `(?<![a-z0-9_])${STOP_CODE}`,
+].join("|"), "gi");
+
 /** True when a stop says something gstack never writes, such as an owner's typed hold after one of gstack's own codes. */
 function hasTypedText(reason: string | undefined): boolean {
   const sanitized = sanitizeStopReason(reason ?? "").trim();
-  return !DIRECT_PERMANENT_CONVERGENCE_STOP_RE.test(sanitized.replace(/stop_captain_rescope/gi, "")) && leftover(sanitized, OTHER_REFUSAL_TEXT_RE, COUNT_STOP_TEXT_RE, ATTEMPT_SCOPED_TEXT_RE) !== "";
+  const lasting = PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) || MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized) ? [LASTING_STOP_TEXT_RE] : [];
+  return leftover(sanitized, OTHER_REFUSAL_TEXT_RE, COUNT_STOP_TEXT_RE, ATTEMPT_SCOPED_TEXT_RE, ...lasting) !== "";
 }
 
 /** A `stop` record holding a person's words, whichever version of gstack recorded it. */
@@ -222,7 +233,7 @@ export function isMachineStopReason(reason: string | undefined): boolean {
 
 /** True when a new stop is gstack's own words from start to end. A refusal prefix with anything typed after it is a person's stop. */
 export const isMachineWrittenStopReason = (reason: string | undefined): boolean =>
-  isMachineStopReason(reason) && (isPreservedMachineLocalStopReason(reason) || !hasTypedText(reason));
+  isMachineStopReason(reason) && !hasTypedText(reason);
 
 const REFUSAL_DETAIL_RE = /(\bhosted PR history (?:check failed|unavailable)|\bapproval store unreadable or malformed)(?:: | \()[^\n]*$/i;
 /** The reason inside the line a refusal is printed as; the ledger records the refusal under either form. */

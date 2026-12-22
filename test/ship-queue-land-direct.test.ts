@@ -34,6 +34,8 @@ import { appliedGateDispositions, gateAcceptance, GATE_SOURCE, gateDispositionDi
 import { readBranchRoundSummary } from '../lib/branch-review-rounds';
 import { holdId, holdsNotIn, withHoldMarkers } from '../lib/owner-hold';
 import { isHardPermanentStopLock, isTypedStop } from '../lib/review-stop-policy';
+import { renderAgentNotes } from '../lib/agent-notes';
+import { LASTING_CODES } from './helpers/lasting-stop-codes';
 import { receiptRuns } from '../lib/ship-receipt';
 import { buildRow, locate, type ApprovalRow, type StoreLocation } from '../lib/approval-record';
 
@@ -192,6 +194,22 @@ describe('a hold typed on one machine stops every machine', () => {
     expect(isTypedStop({ source: 'stop', reason: 'PR_ROUND_CAP' })).toBe(false);
   });
 
+  test('the marker goes where every machine reads it, beside no example, and names no private run', () => {
+    const hold = { run: 'jam_01ABCDEFGHJKMNPQRSTVWXYZ01', head: 'a'.repeat(40), tree: 'b'.repeat(40), at: '2026-01-02T03:04:05.000Z', reason: 'owner hold' };
+    const fence = (o: object) => '```gstack-ship-receipt\n' + JSON.stringify(o) + '\n```';
+    const runs = '```gstack-receipt-runs\n{"head":"' + 'c'.repeat(40) + '","run":"example"}\n```';
+    for (const notes of [fence({ schema_version: 1, pr: 1 }), fence({ schema_version: 1, pr: 1 }) + '\n\n' + runs, 'nothing yet']) {
+      const body = `Say it.\n\n${fence({ example: true })}\n\n${runs}\n\n${renderAgentNotes(notes)}\nAfter.\n`;
+      const marked = withHoldMarkers(body, [hold]);
+      expect(stops(marked)).toHaveLength(1);
+      expect(holdsNotIn(marked, [hold])).toEqual([]);
+      expect(withHoldMarkers(marked, [hold])).toBe(marked);
+      expect(marked).not.toContain('jam_');
+      expect(marked.split('<!--')[0]).toBe(body.split('<!--')[0]);
+      expect(marked.endsWith('\nAfter.\n')).toBe(true);
+    }
+  });
+
   for (const kind of ['code', 'docs'] as const) test(`without --pr, a ${kind} change with a receipt and READY is refused by the machine that lands it`, () => {
     const fx = setup(), pr = '60';
     const pin = openPr(fx, pr, kind === 'docs' ? { edit: docsOnly(pr) } : {});
@@ -205,6 +223,12 @@ describe('a hold typed on one machine stops every machine', () => {
     const body = fx.read().prs[pr].body as string;
     expect(body).not.toContain('customer');
     expect(stops(body)).toHaveLength(1);
+    const again = runBin(fx.repo, 'gstack-ship-receipt', ['stop', '--run', 'held-1', '--since', new Date(Date.now() - 3_600_000).toISOString(), '--pr', pr], author);
+    expect(again.status, again.err).toBe(EXIT.ok);
+    const later = fx.read().prs[pr].body as string;
+    expect(later).not.toContain('customer');
+    expect(new Set(stops(later).map(r => r.reason)).size).toBe(1);
+    fx.write(d => { d.prs[pr].body = body; });
     const elsewhere = land(fx, pr, pin);
     expect(elsewhere.err).toContain('stop lock');
     expect(elsewhere.status).toBe(EXIT.refused);
@@ -212,6 +236,44 @@ describe('a hold typed on one machine stops every machine', () => {
     expect(runBin(fx.repo, 'gstack-ship-queue', ['land', '--pr', pr, '--pin', pin], author).err).toContain('stop lock');
     expect(runBin(fx.repo, 'gstack-ship-receipt', ['hold'], author).status).toBe(EXIT.ok);
     expect(fx.read().prs[pr].body).toBe(body);
+  }, 120_000);
+
+  for (const code of LASTING_CODES) test(`a hold typed after ${code} marks the PR and stops the machine that lands it`, () => {
+    const fx = setup(), pr = '64';
+    const pin = openPr(fx, pr);
+    onGitHub(fx, pr);
+    fx.repo.git('checkout', '-q', 'pr-64');
+    const held = typeHold(fx, authorMachine(fx, pin), `${code}: customer data exposed`);
+    expect(held.err).toContain('HOLD_SHARED: PR #64 shows owner hold hold-');
+    expect(held.status).toBe(EXIT.ok);
+    const body = fx.read().prs[pr].body as string;
+    expect(body).not.toContain('customer');
+    expect(stops(body)).toHaveLength(1);
+    const elsewhere = land(fx, pr, pin);
+    expect(elsewhere.err).toContain('stop lock');
+    expect(elsewhere.status).toBe(EXIT.refused);
+    expect(fx.read().mergeArgs).toBeUndefined();
+  }, 120_000);
+
+  test('a critical logged on another machine after READY is not seen where the PR lands; a hold typed there stops ready, verify --pin and land', () => {
+    const fx = setup(), pr = '65';
+    const pin = openPr(fx, pr);
+    onGitHub(fx, pr);
+    fx.repo.git('checkout', '-q', 'pr-65');
+    const other = authorMachine(fx, pin);
+    const here = (...args: string[]) => runBin(fx.repo, 'gstack-ship-queue', args, fx.env);
+    const started = runBin(fx.repo, 'gstack-review-log', ['--start', 'review'], other);
+    expect(started.status, started.err).toBe(EXIT.ok);
+    const logged = runBin(fx.repo, 'gstack-review-log', ['--finish', started.out.trim(), JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1,
+      findings: [{ fingerprint: 'pr-65.txt:1:security', severity: 'CRITICAL', blocking: true, action: 'open' }] })], other);
+    expect(logged.status, logged.err).toBe(EXIT.ok);
+    expect(land(fx, pr, pin, ['--dry-run']).status).toBe(EXIT.ok);
+    expect(typeHold(fx, other, 'stop_critical_defect: customer data exposed').err).toContain('HOLD_SHARED: PR #65');
+    for (const refused of [here('ready', '--pr', pr, '--no-screen'), here('verify', '--pr', pr, '--pin', pin), land(fx, pr, pin)]) {
+      expect(refused.err + refused.out).toContain('stop lock');
+      expect(refused.status).toBe(EXIT.refused);
+    }
+    expect(fx.read().mergeArgs).toBeUndefined();
   }, 120_000);
 
   test('a PR opened after the hold gets the marker from ready, or from a refused receipt write', () => {

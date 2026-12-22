@@ -10,8 +10,8 @@ import { slugFromEnvironment } from '../../lib/bin-context';
 import { branchRoundsPath } from '../../lib/branch-review-rounds';
 import { resolveStateRoot } from '../../lib/state-root';
 
-/** An audit row: a review on record that counts as no round, so it changes no count a test asserts. */
-const ROW = JSON.stringify({ skill: 'edge-case-audit', via: 'ship', timestamp: '2026-10-18T07:00:00.000Z', status: 'clean', completed: true, issues_found: 0, critical: 0, findings: [] });
+/** A review run on its own, outside /gstack-ship: finished and on record, and counted as no round, so it changes no count a test asserts. */
+const ROW = JSON.stringify({ skill: 'codex-review', timestamp: '2026-10-18T07:00:00.000Z', status: 'clean', completed: true, issues_found: 0, critical: 0, findings: [] });
 export const LISTED_REVIEW = createHash('sha256').update(ROW).digest('hex').slice(0, 16);
 
 /** Log it for every branch in `work` and on its origin, and for each branch in `also`. */
@@ -30,14 +30,14 @@ export function seedListedReview(work: string, extra: Record<string, string | un
 
 /**
  * Run a fixture's command with that review on record: before one that reads a receipt, and again when `gstack-ship-receipt write` refuses
- * only because no review of the change is on record. Every other refusal is returned as is, and a repo with `reviewed: false` never gets it.
+ * only because no finished review of the change is on record. Every other refusal is returned as is, and a repo with `reviewed: false` never gets it.
  */
 export function withRecordedReview<T extends { status: number | null; stderr?: string | null }>(repo: { env: Record<string, string | undefined>; reviewed?: boolean }, name: string, args: readonly string[], extraEnv: Record<string, string | undefined>, cwd: string, run: () => T): T {
   const bin = path.basename(name), seed = () => seedListedReview(cwd, { ...repo.env, ...extraEnv });
   if (repo.reviewed === false) return run();
   if (bin === 'gstack-ship-queue' || (bin === 'gstack-ship-receipt' && ['result', 'carry', 'verify'].includes(args[0]!))) seed();
   const first = run();
-  if (bin !== 'gstack-ship-receipt' || args[0] !== 'write' || !/(?:no review of this change is on record|this receipt says).*REVIEW_RECORDS_MISSING/.test(String(first.stderr ?? ''))) return first;
+  if (bin !== 'gstack-ship-receipt' || args[0] !== 'write' || !/(?:no review of this change is on record|every review on record for this change is unfinished|this receipt says).*REVIEW_RECORDS_MISSING/.test(String(first.stderr ?? ''))) return first;
   seed();
   return run();
 }

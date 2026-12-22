@@ -1218,7 +1218,9 @@ Each machine keeps its own review log, so an empty log never means a review foun
 branch's log as `reviews` (a digest of each logged line), and refuses with
 [`REVIEW_RECORDS_MISSING`](../crew/docs/troubleshooting.md#review-records-missing) when it can't account for them. The receipt check,
 `ready`, `verify --pin` and `land` read the log on their own machine and refuse a receipt that lists a review they don't have, or
-that lists none for a change that needs one. The list is empty only for a docs-only diff the plan runs no reviewer on, or one the hosting
+that lists none for a change that needs one. At least one listed review has to be finished: an unfinished one,
+or an audit or fix check alone, doesn't count. When the machine that reviewed the change is gone, `write` replaces its receipt on any machine that has one complete, clean
+review of the exact commit. The list is empty only for a docs-only diff the plan runs no reviewer on, or one the hosting
 service reviewed, which `review_depth.platform_review` names.
 
 A change nobody reviewed because undoing it puts everything back says so: `gstack-ship-receipt write --not-reviewed "<how to undo it>"`.
