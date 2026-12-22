@@ -11,6 +11,7 @@ import { readBranchRoundSummary } from '../lib/branch-review-rounds';
 import { CHECK_IDS } from '../lib/pregate/index';
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { host, runPass } from './helpers/review-pass-harness';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(ROOT, 'bin', name);
@@ -72,8 +73,9 @@ function makeFixture(branch = 'feat-cap'): Fixture {
     GSTACK_APPROVALS_MIRROR: '0',
     GSTACK_CAPY: '',
   };
-  const run = (binName: string, args: string[], extraEnv: Record<string, string> = {}) =>
-    spawnSync(BIN(binName), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } });
+  const run = (binName: string, args: string[], extraEnv: Record<string, string> = {}) => {
+    return withRecordedReview({ root: state, env }, binName, args, extraEnv, dir, () => spawnSync(BIN(binName), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } }));
+  };
   const git = (...args: string[]) => runGit(dir, args);
   const head = () => git('rev-parse', 'HEAD').toLowerCase();
   const tree = () => git('rev-parse', 'HEAD^{tree}').toLowerCase();
@@ -367,7 +369,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
       version: '1.0.0',
       session_kind: 'unattended',
       run: 'fc-run-2',
-      review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 },
+      review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2, scope: 'frozen', ledgers_read: 2 },
     };
     fs.writeFileSync(forgedBody, `## Summary\n\nChange.\n\n<!-- gstack:agent-notes -->\n\n\`\`\`gstack-ship-receipt\n${JSON.stringify(forgedReceipt)}\n\`\`\`\n`);
     const verifyBlocked = f.run('gstack-ship-receipt', ['verify', '--body', forgedBody]);
@@ -934,15 +936,15 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     const f3 = makeFixture('feat-cap-refusal-ruled');
     f3.commitFile('src/k.ts', 'export const k = 1;\n', 'feat: k1');
     expect(f3.run('gstack-ship-preflight', ['--base', 'main', '--run', 'cr-run-1']).status).toBe(0);
-    expect(f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    expect(f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr', 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
     f3.logReview({ pass: 1, review_scope: 'frozen', completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'src/k.ts:1:bug', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
     const kRev1 = f3.head();
     const kRev2 = f3.commitFile('src/k.ts', 'export const k = 2;\n', 'fix: k2');
-    expect(f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr-p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', kRev1]).status).toBe(0);
+    expect(f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr', 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', kRev1]).status).toBe(0);
     f3.logReview({ pass: 2, review_scope: 'frozen', completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'src/k.ts:1:bug', severity: 'CRITICAL', action: 'open', blocking: true }] });
 
     // Attempt 3rd dispatch BEFORE recording owner ruling -> persists source='cap-refusal' stop.
-    const capRef = f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr-p3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
+    const capRef = f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr', 'p3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
     expect(capRef.status).toBe(3);
     expect(readBranchRoundSummary(f3.dir, f3.env)!.stops.some(s => s.source === 'cap-refusal')).toBe(true);
 
@@ -968,7 +970,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
 
     // Negative control: an unreviewed edit H3 after cap-refusal stays blocked even though H2's blocker was ruled.
     f3.commitFile('src/k.ts', 'export const k = 3;\n', 'feat: unreviewed k3');
-    expect(f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr-p4'), '--pass', 'p4', '--', '--gate-tagged', '0']).status).toBe(3);
+    expect(f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr', 'p4'), '--pass', 'p4', '--', '--gate-tagged', '0']).status).toBe(3);
     const writeUnreviewed = f3.run('gstack-ship-receipt', [
       'write', '--pr', '89', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended',
       '--run', 'cr-run-3', '--review-loop', JSON.stringify({ passes: 2, blocking_found: 0, deferred: 0, rounds: 2, open: [] }),

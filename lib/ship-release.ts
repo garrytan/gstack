@@ -19,7 +19,7 @@ import { absorbedByBase, baseHolds, boundedPaths, comparePath, contextPacket, ga
 import { extractReceipt, heldBy, receiptRuns, runId } from './ship-receipt';
 import { finishRun, readRunRecord } from './ship-run-record';
 import { isAuthoritativeForChannel, isLabSession } from './lab-provenance';
-import { releaseReviewProblem, saveFinishReviewContext } from './review-eligibility';
+import { releaseReviewProblem, saveFinishReviewContext } from './recorded-review';
 import { mechanicalPaths, writeMechanicalRecord } from './ship-mechanical';
 import { uidSidecars } from './ship-sidecar';
 import type { MechanicalConstant } from './ship-policy-mechanical';
@@ -730,8 +730,6 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   const branch = git(cwd, ['branch', '--show-current']).stdout.trim();
   if (!branch) return refuse('detached HEAD: push needs the feature branch');
   if (branch !== flag('--branch')) return refuse(`HEAD is on ${branch}, not the branch Step 1 saved (${flag('--branch')}): check out the saved branch, then rerun push`);
-  const issue = !has('--early') && releaseReviewProblem(cwd, argv);
-  if (issue) return refuse(issue);
   const guard = bin(cwd, 'gstack-config', ['get', 'redact_prepush_hook'], 30_000).stdout.trim() || 'false';
   const prompted = fs.existsSync(path.join(resolveStateRoot(process.env), '.redact-prepush-prompted'));
   r.add(`REDACT_PREPUSH: ${guard} prompted=${prompted ? 'yes' : 'no'}`);
@@ -762,6 +760,8 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   const guards = await prepushGuards(cwd, branch, flag('--base'), flag('--step-timeout'));
   r.add(guards.line);
   if (guards.stop) return refuse(guards.stop, guards.code);
+  const issue = !has('--early') && releaseReviewProblem(cwd, argv);
+  if (issue) return refuse(issue);
   const local = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
   const remote = git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 120_000);
   if (remote.status !== 0) return refuse(`cannot verify the remote branch (${firstLine(remote.stderr)}): restore access before pushing`, 'PUSH_GIT_FAILED');

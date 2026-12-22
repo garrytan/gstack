@@ -237,7 +237,7 @@ describe('ready under a train policy: the screen choice', () => {
     setPrBody(fx, '1', shippedBody('1', head, { version: '1.2.4.0', session_kind: 'unattended' }));
     const ok = queue(fx, ['ready', '--pr', '1', '--pregate', pregate, '--no-screen']);
     expect(ok.status).toBe(EXIT.ok);
-    expect(line(ok.out, 'SHIP_RECEIPT:')).toBe(`SHIP_RECEIPT: pr=1 head=${head.slice(0, 12)} version=1.2.4.0 base=main session_kind=unattended`);
+    expect(line(ok.out, 'SHIP_RECEIPT:')).toBe(`SHIP_RECEIPT: pr=1 head=${head.slice(0, 12)} version=1.2.4.0 base=main session_kind=unattended passes=1 blocking_found=0 deferred=0`);
     expect(fs.existsSync(path.join(fx.state, 'ship-queue', 'ready', repoKey(fx), `1-${head}.json`))).toBe(true);
   }, 120_000);
 

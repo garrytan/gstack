@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
 import { locate, readRecord } from './approval-record';
-import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './lab-provenance';
+import { isAuthoritativeForChannel } from './lab-provenance';
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { findingBlocks, hydrateRowFindings } from './review-finding-state';
@@ -11,19 +11,17 @@ import { resolveStateRoot } from './state-root';
 import { promptHash } from './review-brief-check';
 import { dedupeVerifiedCleanPassRows, resolveEffectiveRunDir } from './review-exact-head-clearing';
 import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, normalizeRetryParent, rank, readLedger, verify, type ClassifiedLedger, type ClassifiedOutput, type LedgerEvent } from './review-ledger';
-import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
-import { isWorkdirClean } from './review-stages-validate';
+import { ledgerPass, REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
 import { fingerprintAliases, ruledNotes, shiftedRulings } from './ruled-notes';
 import { runScriptSync } from './script-invocation';
-import { readRunRecord } from './ship-run-record';
 
 type Row = Record<string, any>;
 const positive = (value: unknown) => Number.isSafeInteger(value) && Number(value) > 0;
 const validScope = (scope: any) => REVIEW_SCOPE_POLICIES.includes(scope);
-const missing = 'REVIEW_SUBSTANTIVE_MISSING';
-const ambiguous = 'REVIEW_EVIDENCE_AMBIGUOUS';
-const mismatch = 'REVIEW_TREE_MISMATCH';
+export const missing = 'REVIEW_SUBSTANTIVE_MISSING';
+export const ambiguous = 'REVIEW_EVIDENCE_AMBIGUOUS';
+export const mismatch = 'REVIEW_TREE_MISMATCH';
 const incomplete = 'REVIEW_STAGES_INCOMPLETE';
 const omitted = 'REVIEW_UNRECORDED_BLOCKERS';
 const metadata = 'REVIEW_METADATA_MISSING';
@@ -79,7 +77,7 @@ export function validateShipRow(row: Row, derivedFindings?: readonly Row[]): voi
   }
 }
 
-function git(root: string, args: string[]): string {
+export function git(root: string, args: string[]): string {
   const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 30_000 });
   return r.status === 0 ? r.stdout.trim() : '';
 }
@@ -437,7 +435,8 @@ export function evaluateReviewRun(input: RunInput) {
   const rows = input.rows.filter(r => isAuthoritativeForChannel(r));
   const loopRows = rows.filter(r => r.skill === 'review' || r.skill === 'review-fix-check' || r.skill === 'adversarial-review');
   const runDirReal = resolveEffectiveRunDir(input.run, input.files);
-  const passes = dedupePassRows(rows, runDirReal);
+  // A start closed as stopped with no pass number and no findings reports no review, so it neither proves nor disputes another pass.
+  const passes = dedupePassRows(rows, runDirReal).filter(r => !(r.status === 'stopped' && r.completed === false && r.pass === undefined && Array.isArray(r.findings) && !r.findings.length && !r.findings_unread));
   const unreadRow = rows.find(r => typeof r.findings_unread === 'string' && r.findings_unread.trim().length > 0);
   const problem = (unreadRow ? `${ambiguous}: ${unreadRow.findings_unread}` : undefined) ?? loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
   if (problem) return { refusal: problem };
@@ -497,9 +496,11 @@ export function evaluateReviewRun(input: RunInput) {
       seenFiles.set(canonical, dirName);
       const passNum = Number(n);
       const matching = passes.filter(r => r.pass === passNum);
-      if (matching.length !== 1) return { refusal: ambiguous };
       const events = readLedger(file);
-      entries.push({ passNum, dirName, rowTree: matching[0]!.review_binding?.start_wtree, events, classified: classifyLedgerEvents(events) });
+      // A targeted-only read after the loop is not a review round and logs no pass row; its events still have to agree on one tree.
+      const ownTree = !matching.length && ledgerPass(file).targetedOnly ? parseTreeSha(events.find(e => e.event === 'rendered')?.tree) : undefined;
+      if (matching.length !== 1 && !ownTree) return { refusal: ambiguous };
+      entries.push({ passNum, dirName, rowTree: ownTree ?? matching[0]!.review_binding?.start_wtree, events, classified: classifyLedgerEvents(events) });
     }
     for (let i = 0; i < entries.length; i++) {
       const { rowTree, events, classified } = entries[i]!;
@@ -609,7 +610,7 @@ export function receiptReviewProblem(receipt: Row, root?: string, base?: string,
 const TARGETED_DESC = '(?:[a-z0-9_-]+(?:,[a-z0-9_-]+)*|docs-claim\\([a-z0-9_-]+(?:,[a-z0-9_-]+)*\\))';
 const TARGETED_ONLY_CAP_HINT = new RegExp(`^branch \\S+ (?:ruled edits since [0-9a-f]+ touch targeted class\\(es\\) \\(${TARGETED_DESC}\\), requiring a passing non-round targeted review|carries targeted class\\(es\\) \\(${TARGETED_DESC}\\) requiring a passing review_targeted record) on [0-9a-f]+ before shipping$`);
 
-function readReviewRows(root: string, base?: string): Row[] {
+export function readReviewRows(root: string, base?: string): Row[] {
   const read = runScriptSync(path.join(import.meta.dir, '../bin/gstack-review-read'), base ? ['--base', base] : [], {
     cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
   });
@@ -638,18 +639,18 @@ function isValidBaseName(root: string, name: string): boolean {
   return spawnSync('git', ['check-ref-format', `refs/heads/${name}`], { cwd: root, timeout: 10_000 }).status === 0;
 }
 
-function resolveValidatedBase(root: string | undefined, raw: unknown): string | undefined {
+export function resolveValidatedBase(root: string | undefined, raw: unknown): string | undefined {
   const name = normalizeBaseName(raw);
   if (!name) return undefined;
   return root && !isValidBaseName(root, name) ? undefined : name;
 }
 
-function resolveDefaultBase(root: string): string {
+export function resolveDefaultBase(root: string): string {
   const raw = defaultBaseBranch(root).branch;
   return resolveValidatedBase(root, raw) ?? 'main';
 }
 
-function parseBaseArgs(args: readonly string[], root?: string): { base?: string; invalid?: string; rest: string[] } {
+export function parseBaseArgs(args: readonly string[], root?: string): { base?: string; invalid?: string; rest: string[] } {
   const rest: string[] = [];
   let base: string | undefined;
   let invalid: string | undefined;
@@ -710,7 +711,7 @@ function unruledOpenCount(root: string, openList: unknown[], base = 'main'): num
   return remaining.filter(o => !clearedIds.has(o.id)).length;
 }
 
-export function checkReviewSummary(root: string, args: string[], expected?: Row): string | undefined {
+export function checkReviewSummary(root: string, args: string[], expected?: Row, onSummary?: (summary: Row) => void): string | undefined {
   const parsed = parseBaseArgs(args, root);
   if (parsed.invalid !== undefined) return `${ambiguous}: invalid --base ${JSON.stringify(parsed.invalid)}`;
   const scopeArgs = parsed.base ? [...parsed.rest, '--base', parsed.base] : [...parsed.rest];
@@ -727,11 +728,13 @@ export function checkReviewSummary(root: string, args: string[], expected?: Row)
       return `${omitted}: ${capStopReason || 'unresolved cap stop'}`;
     }
   }
-  if (!expected && actual.open?.length) {
+  // A summary with no Step 9 pass and no fix check exits 0 only once the citation proof has cleared its one open finding.
+  if (!expected && actual.open?.length && (actual.passes || actual.fix_checks)) {
     const resolvedBase = parsed.base ?? resolveDefaultBase(root);
     const open = unruledOpenCount(root, actual.open, resolvedBase);
     if (open) return `${omitted}: ${open} open blockers`;
   }
+  onSummary?.(actual);
 }
 
 export function checkReviewWrite(root: string, base: string, head: string, tree: string | undefined, run: string | undefined,
@@ -744,122 +747,4 @@ export function checkReviewWrite(root: string, base: string, head: string, tree:
   const dir = path.dirname(folder);
   if (path.basename(dir) !== run || path.basename(folder) !== loop.proof.pass || path.basename(ledger) !== 'review-ledger.jsonl') return ambiguous;
   return checkReviewSummary(root, ['--run', dir, '--base', base, '--since', loop.proof.since, '--legacy-unique-proof'], loop);
-}
-
-function hasLedgersInDir(dir: string): boolean {
-  try {
-    return (fs.readdirSync(dir, { recursive: true }) as string[]).some(p => path.basename(p) === 'review-ledger.jsonl');
-  } catch {
-    return false;
-  }
-}
-
-function hasShipRowsSince(root: string, since: string): boolean {
-  const sinceMs = Date.parse(since);
-  if (!Number.isFinite(sinceMs)) return false;
-  const read = runScriptSync(path.join(import.meta.dir, '../bin/gstack-review-read'), [], {
-    cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
-  });
-  if (read.status !== 0) return false;
-  for (const line of (read.stdout ?? '').split('---CONFIG---')[0]!.split('\n')) {
-    if (!line.trim() || line === 'NO_REVIEWS') continue;
-    try {
-      const r = JSON.parse(line);
-      if (r?.via === 'ship' && isAuthoritativeForChannel(r) && rowTime(r) >= sinceMs) return true;
-    } catch { /* ignore malformed row */ }
-  }
-  return false;
-}
-
-interface FinishReviewContext {
-  run?: string;
-  since: string;
-  base?: string;
-  reviewed_tree?: string;
-  head: string;
-  head_tree: string;
-}
-
-function finishContextFile(root: string, env = process.env): string | null {
-  const rel = git(root, ['rev-parse', '--git-path', isLabSession(env) ? 'gstack/review-finish.lab.json' : 'gstack/review-finish.json']);
-  return rel ? path.resolve(root, rel) : null;
-}
-
-function readFinishReviewContext(root: string, env = process.env, head?: string, headTree?: string): FinishReviewContext | undefined {
-  const names = isLabSession(env) ? ['gstack/review-finish.lab.json', 'gstack/review-finish.json'] : ['gstack/review-finish.json'];
-  let fallback: FinishReviewContext | undefined;
-  for (const name of names) {
-    const rel = git(root, ['rev-parse', '--git-path', name]);
-    const file = rel ? path.resolve(root, rel) : null;
-    if (!file || !fs.existsSync(file)) continue;
-    try {
-      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (!isAuthoritativeForChannel(raw, env) || typeof raw?.since !== 'string' || typeof raw?.head !== 'string' || typeof raw?.head_tree !== 'string') continue;
-      if (head && headTree && raw.head === head && raw.head_tree === headTree) return raw;
-      fallback ??= raw;
-    } catch { /* ignore unreadable context */ }
-  }
-  return fallback;
-}
-
-export function saveFinishReviewContext(root: string, argv: readonly string[]): void {
-  const flag = (key: string) => argv.includes(key) ? argv[argv.lastIndexOf(key) + 1] : undefined;
-  const record = readRunRecord(root);
-  const active = record.kind === 'record' && record.record.state === 'open' ? record.record : undefined;
-  const phase = process.env.GSTACK_SHIP_PHASE_LOG;
-  const phaseRun = phase ? path.resolve(path.dirname(phase), '../..') : undefined;
-  const run = flag('--review-run') ?? (phaseRun && hasLedgersInDir(phaseRun) ? phaseRun : undefined);
-  const since = flag('--review-since') ?? active?.started_at;
-  if (!since && !run) return;
-  const file = finishContextFile(root);
-  const head = git(root, ['rev-parse', 'HEAD']);
-  const headTree = git(root, ['rev-parse', '--verify', 'HEAD^{tree}']);
-  if (!file || !since || !head || !headTree) return;
-  const parsedBase = parseBaseArgs(argv, root);
-  const baseArg = parsedBase.invalid === undefined ? parsedBase.base : undefined;
-  const reviewedTree = flag('--reviewed-tree');
-  const ctx: FinishReviewContext = {
-    ...(run ? { run: path.basename(path.resolve(run)) } : active ? { run: active.run } : {}),
-    since,
-    ...(baseArg ? { base: baseArg } : {}),
-    ...(reviewedTree && /^[0-9a-f]{40,64}$/.test(reviewedTree) ? { reviewed_tree: reviewedTree } : {}),
-    head,
-    head_tree: headTree,
-  };
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, JSON.stringify({ ...ctx, ...stampToolProvenance(process.env) }) + '\n', { mode: 0o600 });
-  } catch { /* non-fatal if git dir is read-only */ }
-}
-
-export function releaseReviewProblem(root: string, argv: readonly string[], allowReviewedTree = false): string | undefined {
-  const flag = (key: string) => argv.includes(key) ? argv[argv.lastIndexOf(key) + 1] : undefined;
-  if (!allowReviewedTree && argv.includes('--reviewed-tree')) return `${ambiguous}: --reviewed-tree is only valid on finish`;
-  const parsedBase = parseBaseArgs(argv, root);
-  if (parsedBase.invalid !== undefined) return `${ambiguous}: invalid --base ${JSON.stringify(parsedBase.invalid)}`;
-  const explicit = argv.includes('--review-run') || argv.includes('--review-since') || argv.includes('--legacy-unique-proof');
-  const record = readRunRecord(root);
-  const active = record.kind === 'record' && record.record.state === 'open' ? record.record : undefined;
-  const phase = process.env.GSTACK_SHIP_PHASE_LOG;
-  const phaseRun = phase ? path.resolve(path.dirname(phase), '../..') : undefined;
-  const run = flag('--review-run') ?? (phaseRun && hasLedgersInDir(phaseRun) ? phaseRun : undefined);
-  const head = git(root, ['rev-parse', 'HEAD']);
-  const headTree = git(root, ['rev-parse', '--verify', 'HEAD^{tree}']);
-  const saved = readFinishReviewContext(root, process.env, head, headTree);
-  const runName = run ? path.basename(path.resolve(run)) : undefined;
-  const savedMatchesRun = !!saved && (!runName || !saved.run || saved.run === runName);
-  const savedMatchesHead = savedMatchesRun && !!head && saved.head === head && saved.head_tree === headTree && isWorkdirClean(root);
-  const since = flag('--review-since') ?? active?.started_at ?? (savedMatchesRun ? saved.since : undefined);
-  const reviewedTree = allowReviewedTree ? flag('--reviewed-tree') : (savedMatchesHead ? saved.reviewed_tree : undefined);
-  const opts = [
-    ...(argv.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : []),
-    ...(reviewedTree ? ['--reviewed-tree', reviewedTree] : []),
-  ];
-  if (!explicit && !run) {
-    if (!active || !hasShipRowsSince(root, active.started_at)) return;
-  }
-  if (!since || (active && runName && runName !== active.run)) return ambiguous;
-  const savedBase = savedMatchesHead ? resolveValidatedBase(root, saved?.base) : undefined;
-  const base = parsedBase.base ?? savedBase ?? resolveDefaultBase(root);
-  return checkReviewSummary(root, ['--base', base, '--since', since, ...(run ? ['--run', run] : ['--no-ledger']), ...opts]);
 }

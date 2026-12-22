@@ -17,6 +17,7 @@ import { runScriptSync } from '../lib/script-invocation';
 import { extractReceipt } from '../lib/ship-receipt';
 import { bindShippedReceipt } from '../lib/ship-receipt-depth';
 import { resolveBaseBranch } from '../lib/ship-policy';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(ROOT, 'bin', name);
@@ -133,6 +134,7 @@ describe('the review depth ship-queue ready binds', () => {
   //   fails_when=the queue compares the PR head with itself and reports runtime_lines=0; seam=bindShippedReceipt
   test('origin/<PR branch> refuses BASE_CONTAINS_HEAD; the resolved default base binds runtime_lines=80; the control binds the same', () => {
     const body = path.join(fx.root, 'body.md');
+    seedRecordedReview({ work: fx.clone, env: fx.env, root: fx.root });
     const w = bin('gstack-ship-receipt', ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], fx.clone);
     expect(w.status, w.err).toBe(0);
     const text = fs.readFileSync(body, 'utf8');

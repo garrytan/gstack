@@ -3,7 +3,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchRoundsPath } from '../lib/branch-review-rounds';
-import { checkReviewSummary, evaluateReviewRun, releaseReviewProblem, saveFinishReviewContext } from '../lib/review-eligibility';
+import { releaseReviewProblem, saveFinishReviewContext } from '../lib/recorded-review';
+import { checkReviewSummary, evaluateReviewRun } from '../lib/review-eligibility';
 import { clearByTrailer } from '../lib/review-trailer-clearing';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { CHECK_IDS } from '../lib/pregate';
@@ -13,6 +14,7 @@ import { abandonMarker, placeRunEntry, runStub, stopMarker } from '../lib/pr-rev
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { landDirect, verifyPin } from '../lib/ship-queue-land-direct';
 import { promptHash } from '../lib/review-brief-check';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -30,8 +32,11 @@ function fixture() {
     changelog_fragments: { dir: 'changelog.d', required_checks: ['unit-tests'] },
   } });
   repos.push(repo);
+  repo.reviewed = false;
   Object.assign(repo.env, { GSTACK_MODEL_FAMILY: 'google', GSTACK_SESSION_KIND: 'spawned' });
   const { git, work, root } = repo;
+  fs.mkdirSync(repo.home, { recursive: true });
+  fs.writeFileSync(path.join(repo.home, '.redact-prepush-prompted'), '');
   fs.mkdirSync(path.join(work, 'changelog.d'), { recursive: true });
   fs.writeFileSync(path.join(work, 'changelog.d', 'README.md'), '# changelog\n');
   fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = -1;\n');
@@ -164,7 +169,17 @@ function pipeline(f: Fixture) {
       if (refusal) expect(JSON.stringify(result)).toContain(refusal);
     }
   };
-  return { issue, verify, text, body };
+  const refusesToLand = (code: string) => {
+    const v = call('ship-receipt', 'verify', '--body', body, '--root', work, '--json');
+    expect(v.status, v.err + v.out).toBe(1);
+    expect(v.err).toContain(code);
+    const opts = { pr, pin: head, dryRun: true, acceptGateDispositions: [] };
+    for (const result of withState(() => [ready(ctx, { pr, pregate }), verifyPin(ctx, opts), landDirect(ctx, opts)])) {
+      expect(result.ok, JSON.stringify(result)).toBe(false);
+      expect(JSON.stringify(result)).toContain(code);
+    }
+  };
+  return { issue, verify, refusesToLand, text, body };
 }
 
 describe.skipIf(process.platform === 'win32')('review evidence across logging, release and landing', () => {
@@ -303,6 +318,240 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(r.out + r.err).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
     }
   }, 120_000);
+
+  describe('final steps read the recorded review themselves', () => {
+    const finalSteps = (f: Fixture) => {
+      const p = pipeline(f);
+      const writeAt = (head: string, ...args: string[]) => {
+        fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+        return f.call('ship-receipt', 'write', '--pr', '42', '--head', head, '--base', 'main', '--ci', `@${path.join(f.run, 'ci.json')}`,
+          '--pregate', path.join(f.run, 'pregate.json'), '--run', 'second', '--body', p.body, ...args);
+      };
+      const write = (...args: string[]) => writeAt(f.head, ...args);
+      const release = () => [['push', '--branch', branch], ['finish', '--base', 'main', '--reviewed-tree', f.tree, '--docs-post', 'absent']]
+        .map(args => { const r = f.call('ship-release', ...args); return { status: r.status, text: r.out + r.err }; });
+      const refuses = (code: string, ...writeArgs: string[]) => {
+        const w = write(...writeArgs);
+        expect(w.status, w.err + w.out).toBe(3);
+        expect(w.err).toContain(code);
+        expect(p.text()).not.toContain('gstack-ship-receipt');
+        for (const r of release()) {
+          expect(r.status, r.text).toBe(3);
+          expect(r.text).toContain(code);
+        }
+      };
+      const documentedSummary = () => f.ok('review-scope', 'summary', '--since', f.since, '--no-ledger', '--out', f.summary);
+      return { p, write, writeAt, release, refuses, documentedSummary };
+    };
+    const forged = JSON.stringify({ passes: 3, blocking_found: 0, deferred: 0 });
+    const recordedRounds = (f: Fixture) => {
+      const dir = path.join(path.dirname(f.log), 'review-rounds');
+      return fs.existsSync(dir) ? fs.readdirSync(dir).filter(n => n.endsWith('.json')).flatMap(n => json(path.join(dir, n)).rounds) : [];
+    };
+
+    test('a hand-written review count with no reviewer run is refused and saves no clean round', () => {
+      const f = fixture();
+      const s = finalSteps(f);
+      s.refuses('REVIEW_SUBSTANTIVE_MISSING', '--review-loop', forged);
+      s.refuses('REVIEW_SUBSTANTIVE_MISSING');
+      expect(recordedRounds(f)).toEqual([]);
+    }, 120_000);
+
+    test('four recorded blockers are refused when the log row and the documented summary both report none', () => {
+      const f = fixture();
+      dispatch(f, 4);
+      const s = finalSteps(f);
+      s.documentedSummary();
+      expect(json(f.summary)).toMatchObject({ passes: 1, blocking_found: 0 });
+      s.refuses('REVIEW_UNRECORDED_BLOCKERS', '--review-loop', `@${f.summary}`);
+      const since = f.call('ship-release', 'push', '--branch', branch, '--review-since', f.since);
+      expect(since.out + since.err).toContain('REVIEW_UNRECORDED_BLOCKERS');
+    }, 120_000);
+
+    test('a clean log row is refused without a recorded run, whatever dispatches it claims', () => {
+      const f = fixture();
+      const s = finalSteps(f);
+      for (const claim of [{ dispatches: [], specialists: {} }, { dispatches: [{ role: 'specialist', prompt_bytes: 10, diff_bytes: 10 }] }]) {
+        f.ok('review-log', '--finish', f.start(), JSON.stringify({ ...pass, ...claim }));
+        s.documentedSummary();
+        s.refuses('REVIEW_SUBSTANTIVE_MISSING', '--review-loop', `@${f.summary}`);
+        for (const args of [['push', '--branch', branch], ['finish', '--base', 'main', '--reviewed-tree', f.tree, '--docs-post', 'absent']]) {
+          const r = f.call('ship-release', ...args, '--review-since', f.since);
+          expect(r.out + r.err).toContain('REVIEW_SUBSTANTIVE_MISSING');
+        }
+      }
+      expect(recordedRounds(f).filter(r => r.source === 'receipt')).toEqual([]);
+    }, 120_000);
+
+    test('a review of another tree clears neither the new HEAD nor a receipt written for another commit', () => {
+      const f = fixture();
+      dispatch(f);
+      const s = finalSteps(f);
+      const other = s.writeAt(f.repo.git('rev-parse', 'HEAD^'));
+      expect(other.status, other.err).toBe(1);
+      expect(other.err).toContain('is not the checked-out HEAD');
+      fs.appendFileSync(path.join(f.work, 'worker.ts'), 'export const after = 1;\n');
+      f.repo.git('commit', '-qam', 'change after the review');
+      const head = f.repo.git('rev-parse', 'HEAD');
+      const w = f.call('ship-receipt', 'write', '--pr', '42', '--head', head, '--base', 'main', '--session-kind', 'unattended', '--body', s.p.body);
+      expect(w.status, w.err).toBe(3);
+      expect(w.err).toMatch(/REVIEW_STAGES_INCOMPLETE|STAGE_RESUME_STALE_TREE|STAGE_STALE/);
+      const r = f.call('ship-release', 'push', '--branch', branch);
+      expect(r.status, r.out + r.err).toBe(3);
+      expect(r.out + r.err).toMatch(/REVIEW_STAGES_INCOMPLETE|STAGE_RESUME_STALE_TREE|STAGE_STALE/);
+    }, 120_000);
+
+    test('a recorded run whose reviewers returned nothing, or whose files are gone, is refused', () => {
+      const f = fixture();
+      f.ok('review-dispatch', 'pass', '--base', 'main', '--out', f.primary, '--pass', 'p1', '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
+      f.ok('review-log', '--finish', f.start(), JSON.stringify({ ...pass, dispatches: [{ role: 'red-team' }] }));
+      const s = finalSteps(f);
+      s.documentedSummary();
+      s.refuses('REVIEW_STAGES_INCOMPLETE', '--review-loop', `@${f.summary}`);
+      fs.rmSync(f.primary, { recursive: true });
+      s.refuses('REVIEW_SCOPE_LEDGER', '--review-loop', `@${f.summary}`);
+    }, 120_000);
+
+    test('a genuine review ships without naming its run, and its receipt stops landing once the evidence is gone', () => {
+      const f = fixture();
+      dispatch(f);
+      const s = finalSteps(f);
+      const w = s.write();
+      expect(w.status, w.err + w.out).toBe(0);
+      const receipt = extractReceipt(s.p.text()).receipt!;
+      expect(receipt.review_loop).toMatchObject({ passes: 1, noted: 4, ledgers_read: 2, scope: 'frozen' });
+      s.p.verify();
+      for (const r of s.release()) expect(r.text).not.toContain('REVIEW_');
+      for (const review_loop of [undefined, { passes: 3, blocking_found: 0, deferred: 0 }]) {
+        const { review_loop: _, ...rest } = receipt;
+        fs.writeFileSync(s.p.body, renderReceiptBlock({ ...rest, ...(review_loop ? { review_loop } : {}) }));
+        s.p.refusesToLand('REVIEW_SUBSTANTIVE_MISSING');
+      }
+    }, 180_000);
+
+    test('a docs change the plan gives no reader ships as not required, with no reviewer and no log row', () => {
+      const f = fixture();
+      const s = finalSteps(f);
+      f.repo.git('reset', '-q', '--hard', 'origin/main');
+      fs.rmSync(f.log);
+      fs.writeFileSync(path.join(f.work, 'GUIDE.md'), '# Guide\n\nRun the worker from the project folder.\n');
+      fs.writeFileSync(path.join(f.work, 'shot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]));
+      f.repo.git('add', 'GUIDE.md', 'shot.png');
+      f.repo.git('commit', '-qm', 'docs: add a guide');
+      expect(f.call('review-plan', '--base', 'main').out).toContain('dispatches=0');
+      const cleared = (r: { status: number | null; out: string; err: string }) => {
+        expect(r.out + r.err).not.toContain('REVIEW_SUBSTANTIVE_MISSING');
+        expect(r.err).toContain('REVIEWERS: not_required');
+      };
+      cleared(f.call('ship-release', 'push', '--branch', branch));
+      fs.writeFileSync(path.join(f.work, 'VERSION'), '9.0.0.0\n');
+      f.repo.git('add', 'VERSION');
+      f.repo.git('commit', '-qm', 'chore: bump version');
+      cleared(f.call('ship-release', 'push', '--branch', branch));
+      const w = f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended', '--body', s.p.body);
+      expect(w.status, w.err).toBe(0);
+      cleared(w);
+      expect(extractReceipt(s.p.text()).receipt!.review_loop).toBeUndefined();
+      const typed = f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended', '--body', s.p.body,
+        '--review-loop', JSON.stringify({ passes: 2, blocking_found: 0, deferred: 0, scope: 'frozen', ledgers_read: 3 }));
+      expect(typed.status, typed.err).toBe(0);
+      cleared(typed);
+      expect(extractReceipt(s.p.text()).receipt!.review_loop?.ledgers_read).toBeUndefined();
+      const v = f.call('ship-receipt', 'verify', '--body', s.p.body, '--root', f.work);
+      expect(v.status, v.err + v.out).toBe(0);
+      cleared(v);
+      fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 2;\n');
+      f.repo.git('commit', '-qam', 'change code too');
+      const code = f.call('ship-release', 'push', '--branch', branch);
+      expect(code.status).toBe(3);
+      expect(code.out + code.err).toContain('REVIEW_SUBSTANTIVE_MISSING');
+    }, 120_000);
+
+    test('a named run needs its reviewers\' files whole, as an unnamed one does', () => {
+      const f = fixture();
+      dispatch(f);
+      const named = () => f.call('ship-release', 'push', '--branch', branch, '--review-since', f.since, '--review-run', f.run);
+      expect(named().err).not.toContain('REVIEW_');
+      for (const dir of ['p1', 'p1-voices']) fs.truncateSync(path.join(f.run, dir, 'review-ledger.jsonl'));
+      const r = named();
+      expect(r.status, r.out + r.err).toBe(3);
+      expect(r.out + r.err).toContain('REVIEW_');
+    }, 120_000);
+
+    test('a review of a stacked branch against its parent does not clear the parent\'s commits for main', () => {
+      const repo = makeFixtureRepo();
+      repos.push(repo);
+      repo.reviewed = false;
+      const commit = (name: string) => {
+        fs.writeFileSync(path.join(repo.work, `${name}.ts`), `export const ${name} = 1;\n`);
+        repo.git('add', '.');
+        repo.git('commit', '-qm', `add ${name}`);
+      };
+      repo.git('checkout', '-qb', 'parent');
+      commit('parent');
+      repo.git('checkout', '-qb', branch);
+      commit('child');
+      seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root, base: 'parent' });
+      const receipt = (base: string) => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', base, '--session-kind', 'unattended']);
+      const parent = receipt('parent');
+      expect(parent.status, parent.err + parent.out).toBe(0);
+      const main = receipt('main');
+      expect(main.status, main.err + main.out).toBe(3);
+      expect(main.err).toContain('which no reviewer read');
+    }, 120_000);
+
+    test('a branch cut back to docs after a code review ships as not required, unless that review left a blocker open', () => {
+      for (const blockers of [0, 4]) {
+        const f = fixture();
+        dispatch(f, blockers);
+        f.repo.git('reset', '-q', '--hard', 'origin/main');
+        fs.writeFileSync(path.join(f.work, 'GUIDE.md'), '# Guide\n\nRun the worker from the project folder.\n');
+        f.repo.git('add', 'GUIDE.md');
+        f.repo.git('commit', '-qm', 'docs: add a guide');
+        const push = f.call('ship-release', 'push', '--branch', branch);
+        const w = f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended');
+        for (const r of [push, w]) {
+          if (blockers) expect(r.status, r.out + r.err).toBe(3);
+          else expect(r.err).toContain('REVIEWERS: not_required');
+          if (blockers) expect(r.out + r.err).not.toContain('REVIEWERS: not_required');
+        }
+        if (!blockers) expect(w.status, w.err).toBe(0);
+      }
+    }, 120_000);
+
+    test.each([false, true])('a run dropped before any reviewer answered does not repeat a finished review; one that answered does count (cancelled: %p)', cancelled => {
+      const repo = makeFixtureRepo();
+      repos.push(repo);
+      repo.reviewed = false;
+      repo.git('checkout', '-qb', branch);
+      fs.writeFileSync(path.join(repo.work, 'worker.ts'), 'export const size = 1;\n');
+      repo.git('add', '.');
+      repo.git('commit', '-qm', 'add worker');
+      seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root });
+      const out = path.join(repo.root, 'dropped', 'p1');
+      const cli = (...args: string[]) => { const r = runBin(repo, 'gstack-review-dispatch', args); expect(r.status, r.err + r.out).toBe(0); };
+      const receipt = () => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended']);
+      cli('pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
+      if (cancelled) {
+        for (const r of json(path.join(out, 'pass-manifest.json')).readers.filter((r: any) => r.state === 'rendered')) {
+          const who = ['--ledger', path.join(out, 'review-ledger.jsonl'), '--role', r.role, ...(r.name ? ['--name', r.name] : [])];
+          cli('sent', ...who, '--sent', r.file);
+          cli('cancel', ...who, '--reason', 'session ended');
+        }
+      }
+      const kept = receipt();
+      expect(kept.status, kept.err + kept.out).toBe(0);
+      if (cancelled) return;
+      const reader = json(path.join(out, 'pass-manifest.json')).readers[0];
+      const reply = path.join(out, 'reply.md');
+      fs.writeFileSync(reply, `REVIEWED_TREE: ${repo.git('rev-parse', 'HEAD^{tree}')} ${repo.work}\nREVIEW_VERDICT: blocking=1\n\n[CRITICAL] [F-1] worker.ts:1 — Check size\nBlocks: yes\n`);
+      const who = ['--ledger', path.join(out, 'review-ledger.jsonl'), '--role', reader.role, ...(reader.name ? ['--name', reader.name] : [])];
+      cli('sent', ...who, '--sent', reader.file);
+      cli('collect', ...who, '--output', reply, '--merged', path.join(out, 'merged.jsonl'), '--manifest', path.join(out, 'pass-manifest.json'));
+      const answered = receipt();
+      expect(answered.status, answered.err + answered.out).toBe(3);
+    }, 120_000);
+  });
 
   test('recovered legacy receipts carry cleanly across same-tree and metadata commits and refuse tampered carry proofs', () => {
     const f = fixture();
@@ -2458,15 +2707,15 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
       git('commit', '-qm', 'branch switch commit');
       const otherLog = path.join(repo.home, 'projects', slug, 'feat-other-reviews.jsonl');
       fs.copyFileSync(log, otherLog);
-      expect(releaseReviewProblem(work, ['--branch', 'feat-other', '--review-since', since])).toBeUndefined();
+      expect(releaseReviewProblem(work, ['--branch', 'feat-other', '--review-since', since])).toContain('no reviewer run is recorded');
 
       // Switch back to feat-master at h3 and verify corrupted saved.base ('origin/' or '--evil') is coerced to undefined -> falls back to master.
       git('checkout', '-q', 'feat-master');
       const savedCtx = JSON.parse(fs.readFileSync(ctxFile, 'utf8'));
       fs.writeFileSync(ctxFile, JSON.stringify({ ...savedCtx, base: 'origin/' }) + '\n');
-      expect(releaseReviewProblem(work, ['--branch', 'feat-master', '--review-since', since])).toBeUndefined();
+      expect(releaseReviewProblem(work, ['--branch', 'feat-master', '--review-since', since])).toContain('no reviewer run is recorded');
       fs.writeFileSync(ctxFile, JSON.stringify({ ...savedCtx, base: '--evil' }) + '\n');
-      expect(releaseReviewProblem(work, ['--branch', 'feat-master', '--review-since', since])).toBeUndefined();
+      expect(releaseReviewProblem(work, ['--branch', 'feat-master', '--review-since', since])).toContain('no reviewer run is recorded');
     } finally {
       if (prevHome === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = prevHome;
       if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevState;

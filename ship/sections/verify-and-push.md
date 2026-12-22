@@ -8,7 +8,7 @@
 it. Content changes during or after verification restart at
 stage 1 and complete all five stages before Step 17. Content-preserving commits keep evidence valid.
 
-**One call for stages 1–4:** `~/.claude/skills/gstack/bin/gstack-ship-release finish --base <base> --reviewed-tree <tree> --reviewed-base <mb> --docs-post <audit-id>-post.json --lane <label>=<Step 5 command>... [--build <cmd>]... --trailer '<trailer>' [--plan "<Plan line>"] [--host <platform>]`
+**One call for stages 1–4:** `~/.claude/skills/gstack/bin/gstack-ship-release finish --base <base> --review-run .gstack/tmp/<SESSION_ID> --reviewed-tree <tree> --reviewed-base <mb> --docs-post <audit-id>-post.json --lane <label>=<Step 5 command>... [--build <cmd>]... --trailer '<trailer>' [--plan "<Plan line>"] [--host <platform>]`
 also makes Step 15's item-3 commit and runs the pregate (`--docs-rechecked`,
 `--no-lanes-approved` record stage 2.2 and Step 5's approval).
 
@@ -214,7 +214,7 @@ A new PR or an existing draft needs no question: Step 19 creates or keeps the dr
 **Idempotency check:** after the guard block run
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-ship-release push --branch <branch-name>
+~/.claude/skills/gstack/bin/gstack-ship-release push --branch <branch-name> --review-run .gstack/tmp/<SESSION_ID>
 ```
 
 It checks the branch, the offer, the gate above (`--gate-open <n>`, `--host <platform>` only if auto-detection stops; `--gate-open-approved` is B),

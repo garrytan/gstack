@@ -413,7 +413,7 @@ export const RELEASE_RESULT_CODES = {
   REVIEW_SCOPE_LEDGER: {
     anchor: 'review-scope-ledger', doc: 'crew/docs/troubleshooting.md',
     summary: 'gstack-review-scope summary could not count the dispatch ledgers: none was named (no --run, --ledger or --no-ledger), --run holds no review-ledger.jsonl, or a ledger, its merged file or its judged set is unreadable or changed since judge',
-    fix: 'pass --run <run dir> (the directory the review passes wrote) or each --ledger <f>; --no-ledger only when no reader ran through gstack-review-dispatch; restore or re-collect a ledger file that moved',
+    fix: 'pass --run <run dir> (the directory the review passes wrote) or each --ledger <f>; --no-ledger only when the review plan names no reader; restore or re-collect a ledger file that moved',
   },
   RECEIPT_CARRY_REFUSED: {
     anchor: 'receipt-carry-refused', doc: 'crew/docs/troubleshooting.md',

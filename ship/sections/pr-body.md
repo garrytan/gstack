@@ -254,7 +254,7 @@ per-lane counts (`{"<lane>":{"pass":N,"fail":N,"skip":N}}`) to
 ```bash
 rm .gstack/tmp/review-loop.json 2>/dev/null || true
 NS=$(~/.claude/skills/gstack/bin/gstack-no-stop list | sed -n 's/^NO_STOP_FILE: //p'); [ -s "$NS" ] || NS=
-~/.claude/skills/gstack/bin/gstack-review-scope summary --since "$REVIEW_SINCE" --no-ledger --out .gstack/tmp/review-loop.json &&
+~/.claude/skills/gstack/bin/gstack-review-scope summary --since "$REVIEW_SINCE" --run .gstack/tmp/<SESSION_ID> --out .gstack/tmp/review-loop.json &&
 ~/.claude/skills/gstack/bin/gstack-ship-receipt write --pr <pr-number> --run <SESSION_ID> --base <base> --gate @.gstack/tmp/ship-gate.json --pregate .gstack/tmp/pregate.json --issues @.gstack/tmp/issues.json --review-loop @.gstack/tmp/review-loop.json --docs @.gstack/tmp/docs-audit.json $([ -s .gstack/tmp/targeted.json ] && echo --review-targeted @.gstack/tmp/targeted.json) $([ -s .gstack/tmp/outside-voice.json ] && echo --outside-voice @.gstack/tmp/outside-voice.json) ${NS:+--no-stop "@$NS"} --body "$PR_BODY_FILE"
 ```
 
@@ -283,8 +283,9 @@ files under `review_exclude_paths` changed it, which `--docs-post` binds (`REVIE
 The summary reads this branch's review log for the invocation's passes (its
 `REVIEW_LOOP:` line is the one the Pre-Landing Review section carries). Here every
 finding reaches a row through Step 9.4 or Step 11's own row; a blocker still `open` there
-makes write refuse (`RECEIPT_BLOCKER_OPEN`). A run whose readers were collected by
-`gstack-review-dispatch` (ship/DRIVER.md) passes `--run <run dir>` instead. The `&&`
+makes write refuse (`RECEIPT_BLOCKER_OPEN`). `--run` names the directory Step 9's passes wrote
+(ship/DRIVER.md: its run dir); only a plan with no `DISPATCH:` line passes `--no-ledger`. Write reads the
+recorded run itself and refuses a review with no recorded reviewer (`REVIEW_SUBSTANTIVE_MISSING`). The `&&`
 matters: a summary that refuses (no pass matched `REVIEW_SINCE`) must not let `write`
 record a stale or empty loop file.
 

@@ -230,15 +230,16 @@ describe('a receipt a scoped re-check carried never carries on or lands (GST-270
 });
 
 describe('a receipt that records only what binding needs (GST-3562 H)', () => {
-  // Value: protects=/ship's receipt no longer needs the docs, review-loop, issue or budget records: a write with none of them
-  //   binds at its head, and a receipt from before H that carries them still binds; fails_when=write or bindReceipt starts
+  // Value: protects=/ship's receipt no longer needs the docs, issue or budget records: a write with none of them (it reads the
+  //   review loop itself) binds at its head, and a receipt from before H that carries them still binds; fails_when=write or bindReceipt starts
   //   requiring one of those records again, or rejects an older receipt that has them; seam=gstack-ship-receipt write +
   //   bindReceipt; no_claim=the queue's other ready checks
   test('a slim receipt writes and binds, and an older receipt with every record still binds', () => {
     const x = reviewedBranch({ [VESTING]: vesting() }, { [VESTING]: vesting(BRANCH_VESTING) });
     const body = fs.readFileSync(x.body, 'utf8');
     const slim = extractReceipt(body).receipt!;
-    expect(['review_loop', 'calls', 'spend_usd', 'docs_audit_read'].filter(k => k in slim)).toEqual([]);
+    expect(['review_loop', 'calls', 'spend_usd', 'docs_audit_read'].filter(k => k in slim)).toEqual(['review_loop']);
+    expect(slim.review_loop!.ledgers_read).toBeGreaterThan(0);
     expect(bindReceipt(body, '5', [x.from], { base: 'main' })).toMatchObject({ ok: true, head: x.from });
     const older = placeReceipt('## Summary\n', { ...slim, review_loop: { passes: 2, blocking_found: 1, deferred: 1, fixed: 1, rounds: 2 }, calls: 14, spend_usd: 3.25, docs_audit_read: { paths: ['README.md'], reviewer: READER, packet_sha256: 'a'.repeat(64) } } as any);
     expect(bindReceipt(older, '5', [x.from], { base: 'main' })).toMatchObject({ ok: true, head: x.from });

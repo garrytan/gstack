@@ -16,6 +16,7 @@ import { bindReceipt } from '../lib/ship-receipt';
 import { docsOutsideSectionText, isDocsOnlyOutsideScope, renderBrief, sectionTexts, sectionTextsWithDocs } from '../lib/review-brief';
 import { planCyberRetry, type Manifest } from '../lib/review-pass';
 import { changeRunRecord, readRunRecord } from '../lib/ship-run-record';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const DISPATCH_BIN = path.join(ROOT, 'bin', 'gstack-review-dispatch');
@@ -70,12 +71,12 @@ function makeRepo(baseFiles: Record<string, string>, branchFiles: Record<string,
 }
 
 function runBin(bin: string, args: string[], cwd: string, env: Record<string, string | undefined>) {
-  return spawnSync('bun', ['--no-env-file', '--config=/dev/null', bin, ...args], {
+  return withRecordedReview({ root: String(env.GSTACK_STATE_ROOT), env }, bin, args, {}, cwd, () => spawnSync('bun', ['--no-env-file', '--config=/dev/null', bin, ...args], {
     cwd,
     env: env as Record<string, string>,
     encoding: 'utf8',
     timeout: 60_000,
-  });
+  }));
 }
 
 const field = (out: string, name: string) => new RegExp('(?:^|\\s)' + name + '=([^\\s]+)').exec(out)?.[1] ?? '';

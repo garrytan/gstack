@@ -341,7 +341,7 @@ const HE515_STEP9 = { pass: 2, completed: true, converged: false, cycles: 1, cri
 const HE515_NATIVE = { pass: 2, source: 'in-host', host: 'capy', phase: 'adversarial', gate: 'issues_found', status: 'issues_found', completed: true, converged: false,
   outside_provider: 'host-subagent', outside_status: 'completed' };
 function he515(findings: Record<string, unknown>[] = HE515_FINDINGS, step9: Record<string, unknown> = {}, findingsArg?: string,
-  files: [Record<string, string>, Record<string, string>] = [{ 'src/x.ts': 'export const x = 1;\n' }, { 'src/x.ts': 'export const x = 2;\n' }]) {
+  files: [Record<string, string>, Record<string, string>] = [{ 'src/x.ts': 'export const x = 1;\n' }, { 'src/x.ts': 'export const x = 2;\n' }], native: Record<string, unknown> = {}) {
   const f = shipFixture(...files);
   ships.push(f);
   const file = path.join(path.dirname(f.state), 'p2-findings.jsonl');
@@ -351,7 +351,7 @@ function he515(findings: Record<string, unknown>[] = HE515_FINDINGS, step9: Reco
   expect(start.status, start.stderr).toBe(0);
   const logged = run(f, 'gstack-review-log', [JSON.stringify({ skill: 'review', timestamp: '2026-11-20T16:57:40Z', via: 'ship', review_scope: 'frozen', range_base, ...HE515_STEP9, ...step9 }), '--finish', start.stdout.trim(), '--findings', findingsArg ?? file]);
   expect(logged.status, logged.stderr).toBe(0);
-  logRow(f, 'adversarial-review', HE515_NATIVE);
+  logRow(f, 'adversarial-review', { ...HE515_NATIVE, ...native });
   return { f, file, head: f.git('rev-parse', 'HEAD').stdout.trim() };
 }
 const he515Rows = (f: ShipFx) => ['review', 'adversarial-review'].map(s => readRow(f, s));
@@ -491,7 +491,7 @@ const HE515_MERGE_FILES: [Record<string, string>, Record<string, string>] = [
 ];
 /** #515's stopped pass 2, every blocker ruled at the reviewed head, then the base moves by `base`. */
 function he515Merged(base: Record<string, string>) {
-  const { f, head } = he515(HE515_FINDINGS, {}, undefined, HE515_MERGE_FILES);
+  const { f, head } = he515(HE515_FINDINGS, {}, undefined, HE515_MERGE_FILES, { findings: HE515_FINDINGS });
   ruleAll(f, head, [...HE515_OPEN, ...HE515_PARTIAL]);
   const reviewed = he515Rows(f)[0].review_binding.end_wtree as string;
   const reviewedBase = f.git('merge-base', 'origin/main', 'HEAD').stdout.trim();

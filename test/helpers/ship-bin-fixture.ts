@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { resolveWindowsBash, runScriptSync } from '../../lib/script-invocation';
 import { CAPY_LAUNCH_MARKERS } from '../../scripts/lib/shard-engine';
+import { withRecordedReview, seedRecordedReview } from './recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
 export const PREFLIGHT = path.join(ROOT, 'bin', 'gstack-ship-preflight');
@@ -28,6 +29,8 @@ export interface ShipFx {
   gh(script: string): void;
   glab(script: string): void;
   markPrompted(): void;
+  /** `finish` and `push` run on a recorded clean review of what they ship unless a test sets this false. */
+  reviewed: boolean;
   run(bin: string, args: string[], extraEnv?: Record<string, string>): { status: number | null; stdout: string; stderr: string };
   cleanup(): void;
 }
@@ -83,8 +86,16 @@ export function shipFixture(base: Record<string, string> = {}, feat: Record<stri
     }
   };
   let currentOriginUrl = GITHUB_URL;
+  let finishedAt = '';
+  const headNow = () => gitIn(work, ['rev-parse', 'HEAD']).stdout.trim();
+  const review = (args: string[], runEnv: Record<string, string | undefined>) => {
+    const finishing = args[0] === 'finish';
+    if (!fx.reviewed || !(finishing || args[0] === 'push') || args.includes('--early') || (!finishing && headNow() === finishedAt)) return;
+    const tree = finishing ? args[args.indexOf('--reviewed-tree') + 1] : undefined;
+    if (gitIn(work, ['merge-base', 'origin/main', 'HEAD']).status === 0) seedRecordedReview({ work, env: runEnv, root, ...(tree && /^[0-9a-f]{40,64}$/.test(tree) ? { tree } : {}) });
+  };
   const fx: ShipFx = {
-    root, work, origin, state, stubDir: stub,
+    root, work, origin, state, stubDir: stub, reviewed: true,
     git: (...args) => gitIn(work, args),
     setOriginUrl: url => {
       gitIn(work, ['config', '--unset-all', `url.${originUrl}.insteadOf`]);
@@ -105,7 +116,9 @@ export function shipFixture(base: Record<string, string> = {}, feat: Record<stri
     markPrompted: () => { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(path.join(state, '.redact-prepush-prompted'), ''); },
     run: (bin, args, extraEnv = {}) => {
       const runEnv = { ...env, ...extraEnv };
-      const r = runScriptSync(bin, args, { cwd: work, encoding: 'utf8', timeout: 300_000, env: runEnv }, { env: runEnv });
+      if (bin === RELEASE) review(args, runEnv);
+      const r = withRecordedReview({ root, env: runEnv, reviewed: fx.reviewed }, bin, args, {}, work, () => runScriptSync(bin, args, { cwd: work, encoding: 'utf8', timeout: 300_000, env: runEnv }, { env: runEnv }));
+      if (bin === RELEASE && args[0] === 'finish' && r.status === 0) finishedAt = headNow();
       return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr || (r.error ? r.error.message : '') };
     },
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),

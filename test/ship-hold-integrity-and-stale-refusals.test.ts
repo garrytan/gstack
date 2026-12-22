@@ -41,6 +41,7 @@ import { receiptRuns } from '../lib/ship-receipt';
 import { landDirect, pinAcceptance } from '../lib/ship-queue-land-direct';
 import { runScriptSync } from '../lib/script-invocation';
 import { spawnSync } from '../lib/spawn-sync';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 import { cleanup as cleanupRestamp } from './helpers/restamp-fixture';
 import {
   GREEN_GATE,
@@ -122,12 +123,12 @@ function makeFixture(branch: string, opts: { withPolicy?: boolean } = {}): Fixtu
     return (r.stdout ?? '').trim();
   };
   const runBin = (binPath: string, args: string[], runOpts: { env?: NodeJS.ProcessEnv } = {}) => {
-    const r = runScriptSync(binPath, args, {
+    const r = withRecordedReview({ root, env }, binPath, args, runOpts.env ?? {}, repo, () => runScriptSync(binPath, args, {
       cwd: repo,
       env: runOpts.env ?? env,
       encoding: 'utf8',
       timeout: 30_000,
-    });
+    }));
     return { code: r.status ?? -1, out: r.stdout ?? '', err: r.stderr ?? '' };
   };
   const commit = (file: string, body: string, msg: string): CommitInfo => {
@@ -182,9 +183,11 @@ function makeFixture(branch: string, opts: { withPolicy?: boolean } = {}): Fixtu
         skill: 'review',
         via: 'ship',
         pass,
+        review_scope: 'frozen',
         commit: c.head.slice(0, 7),
         commit_full: c.head,
         tree: c.tree,
+        wtree: c.tree,
         status: 'clean',
         completed: true,
         converged: true,
@@ -520,7 +523,7 @@ describePosix('old persisted c1 machine-local refusals do not hard-lock fresh cl
 
       const planRes = f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0']);
       expect(planRes.code, planRes.err).toBe(0);
-      expect(planRes.out, tc.name).toMatch(/^NEXT: full /m);
+      expect(planRes.out, tc.name).toMatch(/^NEXT: voices \(verified review already covers exact HEAD /m);
     }
   }, 60_000);
 });

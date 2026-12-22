@@ -56,6 +56,7 @@ import {
 } from '../lib/branch-review-rounds';
 import { gitArgvIn } from './helpers/scratch-repo';
 import { host, runPass } from './helpers/review-pass-harness';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -219,13 +220,13 @@ function makeFixture(opts: { branch: string; kind?: 'code' | 'light' | 'money' }
 }
 
 function runBin(f: Fixture, name: string, args: string[], envOverride?: Record<string, string>) {
-  const r = runScriptSync(path.join(BIN, name), args, {
+  const r = withRecordedReview({ root: String((envOverride ?? f.env).GSTACK_STATE_ROOT), env: (envOverride ?? f.env) }, name, args, {}, f.dir, () => runScriptSync(path.join(BIN, name), args, {
     cwd: f.dir,
     env: envOverride ?? f.env,
     encoding: 'utf8',
     timeout: 60_000,
     maxBuffer: 32 * 1024 * 1024,
-  });
+  }));
   return { status: r.status, out: String(r.stdout ?? ''), err: String(r.stderr ?? '') };
 }
 
@@ -1017,7 +1018,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(rulingsH7.status, rulingsH7.err).toBe(EXIT.ok);
     const bodyH7 = path.join(f.workDir, 'h7-body.md');
     fs.writeFileSync(bodyH7, `## Summary\n\nRuled H7 edit with fresh targeted review.\n\n${rulingsH7.out}\n`);
-    const wrH7 = runBin(f, 'gstack-ship-receipt', [
+    const writeH7 = () => runBin(f, 'gstack-ship-receipt', [
       'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'h7-ruled-run',
       '--ledger', path.join(p2Out, 'review-ledger.jsonl'),
       '--review-ledger', path.join(p2Out, 'review-ledger.jsonl'), '--review-manifest', p2Mf,
@@ -1025,6 +1026,19 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       '--review-loop', JSON.stringify({ passes: 2, blocking_found: 1, deferred: 0, fixed: 1, noted: 0, rounds: 2 }),
       '--body', bodyH7,
     ]);
+    const typedOnly = writeH7();
+    expect(typedOnly.status, 'a typed targeted record with no recorded targeted read must not carry the review to H7').toBe(EXIT.refused);
+
+    const targPass = runBin(f, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(f.workDir, 'p3'), '--pass', 'p3',
+      '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', rev6.head,
+    ]);
+    expect(targPass.status, targPass.out + targPass.err).toBe(EXIT.ok);
+    const p3Mf = path.join(f.workDir, 'p3', 'pass-manifest.json');
+    expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p3Mf, '--stage', 'voices']).status).toBe(EXIT.ok);
+    completeReadersInStage(f, p3Mf, new Set(['voices']), t7Line);
+    judgeAndVerify(f, p3Mf);
+    const wrH7 = writeH7();
     expect(wrH7.status, wrH7.out + wrH7.err).toBe(EXIT.ok);
 
     // Negative control: genuine active voice blocker on H7 MUST still block fail-closed

@@ -53,6 +53,7 @@ import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { activeBlockedFromLedger, DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlockedLine, hasMatchedEpisodeAtTree, matchedEpisodeTrees, readLedger, verify as verifyReviewLedger } from '../lib/review-ledger';
 import { verifySlices } from '../lib/review-slices';
 import { checkReviewWrite, receiptReviewProblem } from '../lib/review-eligibility';
+import { recordedReviewProblem, targetedReadRecorded } from '../lib/recorded-review';
 import { citationClearance } from '../lib/review-citation';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
 import { versionAtRef } from '../lib/restamp';
@@ -71,7 +72,7 @@ import {
 import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from '../lib/ship-receipt-docs';
 import { absorbedByBase, comparePath, contextPacket, PACKET_SECTION_CAP, readScopedReview, touchedPaths } from '../lib/ship-patch';
 import { planRecheck, recheckPacket } from '../crew/lib/ship-recheck';
-import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, hasDocsClaimSince, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
+import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, hasDocsClaimSince, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptReviewers, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
 import { builtVerifiedAfterReviewHint } from '../lib/review-built';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
@@ -558,18 +559,18 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     const preWriteAuthRecords = preWriteBranch ? preWriteBranch.records.filter(r => isAuthoritativeForChannel(r, process.env)) : [];
     const preWriteExtR = preWriteBranch ? Math.max(0, preWriteBranch.rounds - preWriteAuthRecords.filter(r => !r.read_only).length) : 0;
     const preWriteExtF = preWriteBranch ? Math.max(0, preWriteBranch.full - preWriteAuthRecords.filter(r => !r.read_only && r.round_kind === 'full').length) : 0;
-    if (reviewLoop && preWriteBranch) {
+    const withRunVoices = (loop: ReturnType<typeof parseReviewLoop>): ReturnType<typeof parseReviewLoop> => {
+      if (!loop || !preWriteBranch) return loop;
       const existingRawBody = bodyFile && fs.existsSync(bodyFile) ? fs.readFileSync(bodyFile, 'utf8') : '';
       const runVoices = countRunLocalVoicesForWrite(preWriteAuthRecords, {
         run: flag(rest, '--run'), head: headSha ?? head, tree: product.head_tree,
         extR: preWriteExtR, otherPriors: otherPrPriorRounds(existingRawBody, flag(rest, '--run')),
       });
-      const baseNonFix = Math.max(reviewLoop.passes, Math.max(0, (reviewLoop.rounds ?? 0) - (reviewLoop.fix_checks ?? 0)));
-      const targetRounds = reviewLoop.passes + runVoices;
-      if (runVoices > 0 && targetRounds > baseNonFix) {
-        reviewLoop = { ...reviewLoop, rounds: targetRounds + (reviewLoop.fix_checks ?? 0) };
-      }
-    }
+      const baseNonFix = Math.max(loop.passes, Math.max(0, (loop.rounds ?? 0) - (loop.fix_checks ?? 0)));
+      const targetRounds = loop.passes + runVoices;
+      return runVoices > 0 && targetRounds > baseNonFix ? { ...loop, rounds: targetRounds + (loop.fix_checks ?? 0) } : loop;
+    };
+    reviewLoop = withRunVoices(reviewLoop);
     const onHead = (ruledHead: string) => spawnSync('git', ['merge-base', '--is-ancestor', ruledHead, headSha ?? head], { cwd: repoRoot, timeout: 30_000 }).status === 0;
     const loopOpen: unknown[] = Array.isArray(loopRaw?.open) ? loopRaw.open : [];
     const rows = loopOpen.length && unruledOpenBlockers(loopRaw, ruledNotes, onHead).length ? reviewRows(repoRoot, base) ?? [] : [];
@@ -766,7 +767,12 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         }
       }
     }
-    const problem = checkReviewWrite(repoRoot, base, at, headTreeSha ?? undefined, runFlag(rest), loopRaw, ledgerArg, rest.includes('--legacy-unique-proof'), citationReview ? byTrailer : undefined);
+    let ledgersRead = false;
+    const problem = checkReviewWrite(repoRoot, base, at, headTreeSha ?? undefined, runFlag(rest), loopRaw, ledgerArg, rest.includes('--legacy-unique-proof'), citationReview ? byTrailer : undefined)
+      ?? recordedReviewProblem(repoRoot, base, { carries: (tree, run) => (!targetedFreshAtHead || targetedReadRecorded(run, headTreeSha ?? '')) && stageCarry.checkCarry({ ...stageCarry, recordedTree: `${tree} ${fs.realpathSync(repoRoot)}`, expectedTree: headTree, workdirClean }).ok, platform: platformId !== undefined, args: rest.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : [], onSummary: s => { const recorded = parseReviewLoop(s)!; ledgersRead = recorded.ledgers_read !== undefined; reviewLoop = reviewLoop && reviewLoop.passes < recorded.passes
+        ? { ...reviewLoop, scope: reviewLoop.scope ?? recorded.scope, ...(ledgersRead ? { ledgers_read: recorded.ledgers_read } : {}) }
+        : withRunVoices({ ...(reviewLoop?.dispatches ? { dispatches: reviewLoop.dispatches } : {}), ...recorded }); } });
+    if (reviewLoop && !ledgersRead) delete reviewLoop.ledgers_read;
     if (problem) {
       process.stderr.write(`gstack-ship-receipt write: ${problem}; nothing written\n`);
       return EXIT.refused;
@@ -2581,6 +2587,14 @@ function cmdVerify(rest: string[], json: boolean): number {
   if (reviewProblem && !ex.errors.some(e => e.path === 'ship-receipt.review_loop')) {
     ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: reviewProblem });
   }
+  const reviewersMissing = (legacy: boolean): boolean => {
+    const { problem, note } = receiptReviewers(git(['rev-parse', '--show-toplevel'], rootDir) ?? process.cwd(), String(receiptObj.base), ex.receipt!, liveHead ?? String(receiptObj.head));
+    if (note) process.stderr.write(note + '\n');
+    if (!problem) return false;
+    process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${problem} at ship-receipt.review_loop`) + '\n');
+    if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy, receipt: ex.receipt, mismatches: [], errors: [{ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: problem }] }) + '\n');
+    return true;
+  };
   const manifest = receiptObj.run_manifest;
   const nonManifestErrors = ex.errors.filter(e => e.path !== 'ship-receipt.run_manifest');
   const liveHeadMismatch: Array<{ field: string; expected: unknown; actual: unknown; reason: string }> = [];
@@ -2635,6 +2649,7 @@ function cmdVerify(rest: string[], json: boolean): number {
       if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: true, receipt: ex.receipt, mismatches: legacyMismatches, errors: [] }) + '\n');
       return EXIT.fail;
     }
+    if (reviewersMissing(true)) return EXIT.fail;
     process.stdout.write(json ? JSON.stringify({ ok: true, found: true, legacy: true, receipt: ex.receipt, mismatches: [] }) + '\n' : 'MANIFEST_VERIFY: legacy (no run_manifest)\n');
     return EXIT.ok;
   }
@@ -2660,6 +2675,7 @@ function cmdVerify(rest: string[], json: boolean): number {
     if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: false, mismatches: allMismatches, errors: ex.errors, computed_manifest_sha: verified.computed_manifest_sha, ...(verified.computed_prompt_sha ? { computed_prompt_sha: verified.computed_prompt_sha } : {}) }) + '\n');
     return EXIT.fail;
   }
+  if (reviewersMissing(false)) return EXIT.fail;
   const m = manifest as RunManifest;
   const parts = [`manifest_sha=${m.manifest_sha.slice(0, 12)}`];
   if (m.prompt_sha) parts.push(`prompt_sha=${m.prompt_sha.slice(0, 12)}`);

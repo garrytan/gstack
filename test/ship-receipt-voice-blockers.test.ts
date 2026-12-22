@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { extractReceipt, unruledOpenBlockers } from '../lib/ship-receipt';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 setDefaultTimeout(60_000);
@@ -68,14 +69,17 @@ describe('GST-3075: the receipt counts the voices\' blockers and refuses one sti
   });
 
   test('a voice blocker the next Step 9 pass fixed counts once as found and fixed, and the receipt is written once a review answers it by id', () => {
-    const rows = [review(0, 1, []), voices(20, [blocker]), review(40, 2, [{ ...blocker, action: 'fixed' }])];
-    const unanswered = summaryThenWrite(branchWith(rows));
+    const repo = branchWith([]);
+    const seed = { work: repo.work, env: repo.env, root: repo.root };
+    const { run } = seedRecordedReview({ ...seed, at: at(0) });
+    const log = path.join(repo.home, 'projects', runBin(repo, 'gstack-slug', ['--get', 'SLUG']).out.trim(), 'feat-reviews.jsonl');
+    fs.appendFileSync(log, JSON.stringify(voices(20, [blocker])) + '\n');
+    seedRecordedReview({ ...seed, run, pass: 2, at: at(40), row: { findings: [{ ...blocker, action: 'fixed' }] } });
+    const unanswered = summaryThenWrite(repo);
     expect(unanswered.w.status).toBe(EXIT.refused);
     expect(unanswered.w.err).toContain(FP);
-    const repo = branchWith(rows);
     const [head, tree] = ['HEAD', 'HEAD^{tree}'].map(r => repo.git('rev-parse', r));
-    const slug = runBin(repo, 'gstack-slug', ['--get', 'SLUG']).out.trim();
-    fs.appendFileSync(path.join(repo.home, 'projects', slug, 'feat-reviews.jsonl'), JSON.stringify({
+    fs.appendFileSync(log, JSON.stringify({
       ...voices(50, [{ ...blocker, action: undefined, status: 'verified_closed', evidence: { revision_sha: head, reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/auth.ts:42', verification_receipt: 'reader: the check runs before the write' } }]),
       status: 'clean', commit_full: head, tree, review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree },
     }) + '\n');

@@ -40,6 +40,7 @@ import {
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
 import { gitArgvIn } from './helpers/scratch-repo';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -154,13 +155,13 @@ function makeFixture(opts: { branch: string; kind: 'money' | 'light' | 'money-se
 }
 
 function runBin(f: Fixture, name: string, args: string[], cwd?: string) {
-  const r = runScriptSync(path.join(BIN, name), args, {
+  const r = withRecordedReview({ root: String(f.env.GSTACK_STATE_ROOT), env: f.env }, name, args, {}, cwd ?? f.dir, () => runScriptSync(path.join(BIN, name), args, {
     cwd: cwd ?? f.dir,
     env: f.env,
     encoding: 'utf8',
     timeout: 60_000,
     maxBuffer: 64 * 1024 * 1024,
-  });
+  }));
   return { status: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
 }
 
@@ -1035,6 +1036,18 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     f.git('commit', '-qm', 'r2: excluded billing json + auth');
     completeRound(f, path.join(f.workDir, 'run/p2'), 'p2', ['--pass', '1', '--last', 'full', '--fixed-blocking'], { status: 'clean', pass: 2 });
 
+    const readVoices = (mf: string) => {
+      expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', mf, '--stage', 'voices']).status).toBe(EXIT.ok);
+      const m = readManifest(mf);
+      for (const r of m.readers.filter(x => x.stage === 'voices')) {
+        completeReader(f, m.ledger, m.merged, r.file!, r.role!, r.name, checkoutTree(f.dir)!, r.role === 'outside-voice' ? ['--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'host-subagent', '--native-model', 'anthropic/claude-opus-5-6'] : []);
+        markCollected(f, mf, r.reader);
+      }
+      expect(runBin(f, 'gstack-review-dispatch', ['judge', '--ledger', m.ledger, '--merged', m.merged, '--judged', path.join(m.out, 'judged.jsonl')]).status).toBe(EXIT.ok);
+    };
+    readVoices(path.join(f.workDir, 'run/p2/pass-manifest.json'));
+    logReviewRow(f, 'adversarial-review', { status: 'clean', pass: 2 });
+
     fs.appendFileSync(path.join(f.dir, 'src/auth.ts'), 'export const AUTH_STRICT = true;\n');
     f.git('add', '-A');
     f.git('commit', '-qm', 'h7: ruled auth edit');
@@ -1051,6 +1064,11 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     const plan = JSON.parse(runBin(f, 'gstack-review-plan', ['--base', 'main', '--json']).out);
     expect(plan.targeted.classes).toEqual(['auth']);
     expect(targetedClassesAtHead(f.dir, 'origin/main', h7, undefined, f.env)).toEqual(['auth']);
+
+    const targMf = path.join(f.workDir, 'run/p3/pass-manifest.json');
+    const targ = runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.dirname(targMf), '--pass', 'p3', '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--adversarial-ran', '--range-base', f.git('rev-parse', 'HEAD^')]);
+    expect(targ.out.split('\n').filter(l => /^(NEXT|DISPATCH)/.test(l)).join('\n') + targ.err).toContain('NEXT: targeted');
+    readVoices(targMf);
 
     // Receipt write, verify, and unresolvedCapStopAt (without passing excluded) MUST all pass with classes=['auth']
     const authBrief = targetedBriefSha();

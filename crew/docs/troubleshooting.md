@@ -1139,7 +1139,10 @@ verify`, a manifest-bearing receipt (carrying `run_manifest`) whose branch has
 unresolved cap-stop blockers at HEAD also fails closed with `RECEIPT_INVALID:
 review_loop: …` (legacy receipts without `run_manifest` print
 `RECEIPT_BLOCKER_OPEN: review_loop: …`; see
-[`RECEIPT_BLOCKER_OPEN`](#receipt-blocker-open)).
+[`RECEIPT_BLOCKER_OPEN`](#receipt-blocker-open)). `verify` also fails with
+`RECEIPT_INVALID: REVIEW_SUBSTANTIVE_MISSING: …`, with or without `run_manifest`,
+when the receipt records no reviewer run and its head needs one
+([`QUEUE_RECEIPT_STALE`](#queue-receipt-stale) has the fix).
 
 **Fix.** Regenerate it with `gstack-ship-receipt write`; never hand-edit the
 block. For a public-repo refusal, pass `--run <the run dir's name>`, leave
@@ -2847,8 +2850,9 @@ origin cannot be reached, from its local stable ref and release tags.
 ended with `PUSH: failed reason=PUSH_REFUSED`: an unattended session (`GSTACK_SESSION_KIND=unattended`), a usage error, HEAD on another
 branch than Step 1 saved, the unanswered one-time pre-push offer, open gate
 findings on a ready PR, sealed output, the early secrets scan, the pre-push
-guards, or a never-pushed branch name that is not plain words. Nothing was
-pushed. [The push line](../../docs/unattended.md#push-line).
+guards, a never-pushed branch name that is not plain words, or, except under
+`--early`, a diff that needs a reviewer with no recorded reviewer run that clears
+it. Nothing was pushed. [The push line](../../docs/unattended.md#push-line).
 
 **Fix.** Follow the `STOP:` line printed just above it, then rerun
 `gstack-ship-release push`.
@@ -3802,8 +3806,16 @@ It also refuses a receipt an older gstack carried through a scoped re-check
 (its `carry.reason` names `scoped re-check by`), even at its own head: the code
 that hop covered never got a full review (GST-2706,
 [rounds per pull request](../../docs/review-policy.md#rounds-per-pull-request)).
+It also refuses a receipt that records no reviewer run, even at its own head: the
+message then starts with `REVIEW_SUBSTANTIVE_MISSING`. A docs-only head the review
+plan runs no reviewer on passes with `REVIEWERS: not_required`, and a receipt that
+records a platform review of that head passes too
+([what the receipt records](../../docs/review-policy.md#what-the-receipt-records)).
 
-**Fix.** Rerun /gstack-ship on the current head so the receipt names it, then rerun
+**Fix.** For `REVIEW_SUBSTANTIVE_MISSING`, rerun `gstack-ship-receipt write` on the
+machine where the review ran, which records that run without another review, and post
+the body; run /gstack-ship only when no reviewer read this head. For any other cause,
+rerun /gstack-ship on the current head so the receipt names it. Then rerun
 `gstack-ship-queue ready --pr <n> --screen|--no-screen`. A lane never stamps
 to fix this: the stamp comes only when the slot is called.
 
@@ -4317,9 +4329,10 @@ review-log row classifies them, which is why the count reads them.
 
 **Fix.** Pass `--run <run dir>`, the directory the review passes wrote (on
 Capy, `ship/DRIVER.md`'s run directory), or each `--ledger <f>`. Pass
-`--no-ledger` only when no reader ran through `gstack-review-dispatch`. When a
-file moved, restore it; when a judged set changed, rerun `gstack-review-dispatch
-judge` on it.
+`--no-ledger` only when the review plan names no reader; it counts the review
+log alone, so it never clears a receipt, `push` or `finish` on a diff that needs
+a reader. When a file moved, restore it; when a judged set changed, rerun
+`gstack-review-dispatch judge` on it.
 
 <a id="receipt-carry-refused"></a>
 ### `RECEIPT_CARRY_REFUSED`

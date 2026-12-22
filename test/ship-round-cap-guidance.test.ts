@@ -21,6 +21,7 @@ import { checkActiveConvergenceGuard, checkExplicitConvergenceCeilings } from '.
 import { EXIT } from '../lib/headless-artifacts';
 import { readManifest } from '../lib/review-pass';
 import { locate as locateApprovals } from '../lib/approval-record';
+import { ensureRecordedReview, seedRecordedReview, withRecordedReview } from './helpers/recorded-review-fixture';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(REPO_ROOT, 'bin', name);
@@ -36,7 +37,7 @@ function sh(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, ti
 }
 
 function runBin(binName: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
-  return sh(BIN(binName), args, cwd, env);
+  return withRecordedReview({ root: String(env.GSTACK_STATE_ROOT), env: env }, binName, args, {}, cwd, () => sh(BIN(binName), args, cwd, env));
 }
 
 function cleanEnv(state: string): NodeJS.ProcessEnv {
@@ -213,6 +214,7 @@ describe('post-review round-cap guidance alignment (fresh snapshots, no --gate-t
 
   test('Clone A: finish exits 3 without promising an unconditional round-cap read-only review', () => {
     const c = cloneSnapshot(baseline, 'clone-A-finish');
+    seedRecordedReview({ work: c.repo, env: c.env, root: c.work, tree: baseline.h2.tree });
     const fin = runBin('gstack-ship-release', [
       'finish', '--base', 'main',
       '--reviewed-tree', baseline.h2.tree,
@@ -294,6 +296,7 @@ describe('post-review round-cap guidance alignment (fresh snapshots, no --gate-t
 
     // Complete read-only pass clean at H4 -> finish stage 2.1 clears with behavior=0
     logReview(f.repo, f.env, 'review', { pass: 3, status: 'clean', findings: [] });
+    ensureRecordedReview({ work: f.repo, env: f.env, root: f.work });
     const finAfter = runBin('gstack-ship-release', [
       'finish', '--base', 'main',
       '--reviewed-tree', baseline.h4.tree,
@@ -456,6 +459,7 @@ describe('RULED_EDIT_REFUSED omits contradictory /gstack-ship restart advice', (
   test('mutated bytes after an edit:<path> ruling still refuse with exit 3 and point to docs/ship-policy.md#ruled-edits without restart prose', () => {
     const f = buildCappedBaseline('ruled-edit-refused');
     const env = cleanEnv(f.state);
+    seedRecordedReview({ work: f.repo, env, root: f.work, tree: f.h2.tree });
     const rule = runBin('gstack-approvals', [
       'rule', '--finding', 'edit:src/auth.ts', '--head', f.h4.head,
       '--reason', 'accepted as note', '--words', 'ship with note', '--by', 'Owner',
