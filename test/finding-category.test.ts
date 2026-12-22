@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { isCatastrophicOrOneWayFinding, statedCategory, topicCategory } from '../lib/finding-category';
-import { collect, ledgerBlockers, ledgerFindings, readJsonl, recordJudgment, type JudgedLine, type MergedLine } from '../lib/review-ledger';
+import { collect, ledgerBlockers, ledgerFindings, readJsonl, recordJudgment, summaryBlockers, type JudgedLine, type MergedLine } from '../lib/review-ledger';
 
 const note = (o: Record<string, unknown>) => ({ severity: 'HIGH', action: 'noted', blocking: false, ...o });
 
@@ -42,8 +42,26 @@ describe('the category of a finding', () => {
         collect(ledger, 'specialist-batched', [line(1, 'performance'), line(2, 'auth'), line(3, 'performance')].join('\n'), merged);
         fs.writeFileSync(at('judged.jsonl'), judged(order).map(j => JSON.stringify(j)).join('\n'));
         expect(recordJudgment(ledger, readJsonl<MergedLine>(merged), judged(order), at('judged.jsonl'), merged).ok).toBe(true);
-        expect(ledgerFindings(ledger).map(f => [f.id, f.category, f.file])).toEqual([['specialist-batched#1', 'auth', 'src/1.ts'], ['specialist-batched#3', 'performance', 'src/3.ts']]);
-        expect(ledgerBlockers(ledger)).toEqual([{ id: 'specialist-batched#1', locus: 'src/1.ts:1', protectedFile: 'src/1.ts' }]);
+        expect(ledgerFindings(ledger).map(f => [f.id, f.category, f.file])).toEqual([['specialist-batched#1', 'auth', null], ['specialist-batched#3', 'performance', 'src/3.ts']]);
+        expect(ledgerBlockers(ledger)).toEqual([{ id: 'specialist-batched#1', locus: 'src/1.ts:1', protectedFile: null }]);
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }
+  });
+
+  test('a ledger keeps the severity tier, irreversible harm and security checklist a reviewer recorded', () => {
+    const base = { severity: 'HIGH', confidence: 9, path: 'src/1.ts', line: 1, category: 'data-migration', summary: 'finding' };
+    const cases: Array<[Record<string, unknown>, [number, string]]> = [
+      [{ severity: 'INFORMATIONAL', severity_tier: 'HIGH', category: 'data-loss' }, [3, 'data-loss']], [{ one_way: true }, [3, 'one-way']],
+      [{ severity: 'INFORMATIONAL', consequence: 'privacy' }, [3, 'privacy']], [{ category: 'xss', specialist: 'security' }, [3, 'security']],
+      [{}, [3, 'data-migration']], [{ severity: 'INFORMATIONAL', category: 'xss', specialist: 'security' }, [2, 'security']],
+    ];
+    for (const [extra, want] of cases) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fcat-'));
+      try {
+        const ledger = path.join(dir, 'review-ledger.jsonl');
+        collect(ledger, 'specialist-batched', JSON.stringify({ ...base, ...extra }), path.join(dir, 'merged.jsonl'));
+        expect(ledgerFindings(ledger).map(f => [f.rank, f.category]), JSON.stringify(extra)).toEqual([want]);
+        expect(summaryBlockers(ledger).length, JSON.stringify(extra)).toBe(want[0] >= 3 && want[1] !== 'data-migration' ? 1 : 0);
       } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }
   });

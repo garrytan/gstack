@@ -40,6 +40,7 @@ function branch() {
   git('init', '-q', '-b', 'main');
   put('src/app.ts', 'export const one = 1;\nexport const two = 2;\nexport const three = 3;\n');
   put('src/other.ts', 'export const other = 1;\n');
+  put('src/third.ts', 'export const third = 1;\n');
   git('add', '-A'); git('commit', '-qm', 'base'); git('remote', 'add', 'origin', origin); git('push', '-q', 'origin', 'main');
   git('checkout', '-qb', 'feat');
   put('src/app.ts', "export const one = 1;\nexport const two = 2;\nexport const three = 'three';\n");
@@ -113,6 +114,19 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     expect(summary(b)).not.toMatch(/\bopen=/);
   }, 120_000);
 
+  test('a later review closes by id a protected HIGH the second opinion logged at the same commit', () => {
+    const b = branch(), pass = recordPass(b, specialist('privacy')), closed = path.join(b.root, 'closed.jsonl');
+    expect(log(b, start(b), { fingerprint: 'docs/a.md:1:docs', severity: 'INFORMATIONAL', category: 'docs', action: 'noted', blocking: false }).status).toBe(0);
+    b.ok('gstack-review-log', '--finish', b.ok('gstack-review-log', '--start', 'adversarial-review').out.trim().split('\n')[0]!, JSON.stringify({
+      skill: 'adversarial-review', via: 'ship', pass: 1, status: 'issues_found', source: 'in-host', phase: 'adversarial', gate: 'informational', completed: true, converged: true,
+      findings: [{ ledger_id: pass.id, fingerprint: 'src/app.ts:3:privacy', path: 'src/app.ts', line: 3, severity: 'HIGH', category: 'privacy', action: 'open', blocking: true }],
+    }));
+    expect(summary(b)).toMatch(/\bopen=1/);
+    fs.writeFileSync(closed, `${JSON.stringify({ fingerprint: pass.id, severity: 'HIGH', disposition: 'fixed', status: 'verified_closed', evidence: { reproducer_ref: 'src/app.ts:3' } })}\n`);
+    b.ok('gstack-review-log', '--finish', start(b), '--findings', closed, JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true }));
+    expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
+  }, 120_000);
+
   const closings: Finding[] = [{ action: undefined }, { action: 'open' }, { action: 'accepted' }, { action: undefined, disposition: 'accepted' }, { action: undefined, disposition: 'rejected', category: 'performance' }];
   test('no entry but a fix lets a protected HIGH leave the open list', () => {
     const b = branch(), pass = recordPass(b, specialist('privacy')), token = start(b);
@@ -130,6 +144,9 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     const outside = noted(pass.id, { action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/other.ts', line: 1, category: 'privacy' });
     expect(log(b, start(b), outside).status).toBe(0);
     expect(summary(b)).toMatch(/blocking_found=1 deferred=0 .*\bopen=1/);
+    const d = branch(), elsewhere = recordPass(d, specialist('privacy').replace('src/app.ts', 'src/third.ts'));
+    expect(log(d, start(d), { ...outside, ledger_id: elsewhere.id }).status).toBe(0);
+    expect(summary(d)).toMatch(/blocking_found=1 deferred=0 .*\bopen=1/);
     const c = branch(), there = recordPass(c, specialist('privacy').replace('src/app.ts', 'src/other.ts'));
     expect(log(c, start(c), { ...outside, ledger_id: there.id }).status).toBe(0);
     expect(summary(c)).toMatch(/ deferred=1 /);
@@ -171,6 +188,21 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
   }, 120_000);
 
+  test('an entry that gives the finding\'s id as its fingerprint is held to the review like any other', () => {
+    const b = branch(), pass = recordPass(b, `1. src/app.ts:3: ${PROSE}`), token = start(b);
+    for (const f of [{ category: 'performance' }, { category: 'privacy', severity: 'INFORMATIONAL' }]) {
+      const r = log(b, token, noted(pass.id, { ledger_id: undefined, fingerprint: pass.id, ...f }));
+      expect([r.status, r.err.includes('REVIEW_NOTE_CATEGORY')], r.err).toEqual([1, true]);
+    }
+  }, 120_000);
+
+  test('a late deferral or fix without an id does not borrow a protected finding on its line', () => {
+    const b = branch(), pass = recordPass(b, specialist('privacy')), here = { path: 'src/app.ts', line: 3, raised_by: 'core' };
+    expect(log(b, start(b), noted(pass.id, { category: 'privacy', ...here })).status).toBe(0);
+    b.ok('gstack-review-log', JSON.stringify({ skill: 'review-late-defer', via: 'ship', status: 'clean', timestamp: new Date().toISOString(), findings: [{ ...here, severity: 'HIGH', category: 'auth', action: 'fixed' }] }));
+    expect(summary(b)).toMatch(/\bopen=1/);
+  }, 120_000);
+
   test('a serious finding nobody named waits for its category, whatever a row without its id says', () => {
     const b = branch(), pass = recordPass(b, `1. src/app.ts:3: The total is slow. Severity: High`);
     const other = { fingerprint: 'src/app.ts:3:performance', path: 'src/app.ts', line: 3, severity: 'HIGH', category: 'performance', action: 'noted', blocking: false };
@@ -183,7 +215,7 @@ onPosix('a serious finding is logged under the category its review recorded', ()
 
   test('naming a finding in a copy of the judged file keeps the entry already logged from it', () => {
     const b = branch(), pass = recordPass(b, `1. src/app.ts:3: The total is slow. Severity: High`);
-    pass.judge({ fingerprint: pass.id, action: 'noted', blocking: false });
+    pass.judge({ fingerprint: pass.id, action: 'open', blocking: true });
     const row = JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true });
     b.ok('gstack-review-log', '--finish', start(b), '--findings', pass.judged, row);
     const token = start(b), refused = log(b, token, noted(pass.id, { category: 'performance' }), 2);
@@ -212,6 +244,8 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     const b = branch(), pass = recordPass(b, specialist('gate'), { severity: 'CRITICAL', reason: 'the check can be skipped' });
     const r = log(b, start(b), noted(pass.id, { severity: 'CRITICAL', category: 'correctness' }));
     expect([r.status, r.err.includes('gate at CRITICAL')], r.err).toEqual([1, true]);
+    expect(log(b, start(b), { fingerprint: 'src/app.ts:3:correctness', path: 'src/app.ts', line: 3, severity: 'CRITICAL', category: 'correctness', action: 'noted', blocking: false }).status).toBe(0);
+    expect(summary(b)).toMatch(/\bunrecorded=1/);
   }, 120_000);
 
   test('an ordinary note logged from a file before the rule counts once a later entry names its category', () => {

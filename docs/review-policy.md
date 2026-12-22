@@ -56,9 +56,12 @@ holds until a row records it fixed, outside the diff at the file the review
 recorded, or ruled on, whatever any other row says. A `HIGH` or `CRITICAL` note
 with no category anywhere blocks.
 
-A row answers a protected finding, or one with no category yet, only by its
-`ledger_id`: a row for the same line without that id leaves it `unrecorded`
-until a later row names it. A row logged before this rule needs one later row,
+A row answers a protected finding, a `CRITICAL` gate finding or a `HIGH` with no
+category yet only by its `ledger_id`: a row for the same line without that id
+leaves it `unrecorded` until a later row names it. A deferral answers a protected
+finding only when it names the file the review recorded. A `severity_tier`, an
+irreversible harm or the security checklist in the reviewer's own record counts
+too, whatever the row leaves out. A row logged before this rule needs one later row,
 not a restarted review. For an ordinary note, log it again under the same id
 with its category and the next pass number. For a protected finding, once a
 reviewer confirms it is fixed or no longer applies, log that review with
