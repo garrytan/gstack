@@ -8,6 +8,19 @@ instead of restating it. A one-line crew rule is enough:
 
 > Review convergence: gstack review policy (docs/review-policy.md), scope knob default.
 
+## Who reviews code
+
+Two readers, always both: the **Red Team** and the **outside voice** (a model from
+another family). `/review` and `/gstack-ship` start no checklist pass, specialist,
+batched, testing or targeted reader, native adversarial pass, structured gate or
+edge-case audit. After a fix, the Red Team alone reads the fix range and answers every
+open finding, whoever raised it; the outside voice runs again only if it never ran or
+published numbers changed.
+
+An open serious finding, a hold, and a missing Red Team or outside voice result still
+block. A missing result from a removed reader never does. Where a later section names one
+of those readers, it describes how older records are read, not a reader to start.
+
 ## The blocking floor
 
 A finding **hard-blocks** (even if rare) when it would fail a test, break

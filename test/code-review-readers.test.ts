@@ -55,13 +55,14 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
     };
     const settle = (skill: string) => {
       const found = lines(merged);
-      if (found.length) fs.writeFileSync(judged, found.map(m => JSON.stringify({ id: m.id, severity: 'CRITICAL', reason: 'loses rows' }) + '\n').join(''));
+      if (!fs.existsSync(merged)) fs.writeFileSync(merged, '');
+      fs.writeFileSync(judged, found.map(m => JSON.stringify({ id: m.id, severity: 'CRITICAL', reason: 'loses rows' }) + '\n').join(''));
       ok('review-dispatch', 'judge', '--ledger', ledger, '--merged', merged, '--judged', judged);
       log(skill, found.map(m => ({ id: m.id, ledger_id: `p${n}/${m.id}`, severity: 'CRITICAL', action: 'open', blocking: true, summary: 'loses rows', path: 'worker.ts', line: 1, category: 'data', fingerprint: 'worker.ts:1:data' })));
     };
     for (const stage of ['red-team', 'voices']) {
       const readers = json(manifest).readers.filter((r: { stage: string; role: string }) => r.stage === stage && !o.skip?.includes(r.role));
-      if (stage === 'voices' && !logged) { settle('review'); logged = true; }
+      if (stage === 'voices' && !logged) { settle('review'); logged = true; if (lines(merged).length) break; }
       if (!readers.length) continue;
       ok('review-dispatch', 'stage', '--manifest', manifest, '--stage', stage);
       for (const { reader } of readers) {
@@ -70,7 +71,7 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
         mark('intent'); mark('created', '--path', String(readers.indexOf(r) + (stage === 'voices' ? 5 : 1)));
         ok('review-dispatch', 'sent', '--ledger', ledger, '--role', r.role, '--sent', r.file);
         const says = o.says?.[r.role] ?? [], output = path.join(dir, `${r.role}.md`);
-        fs.writeFileSync(output, `REVIEWED_TREE: ${tree} ${work}\nREVIEW_VERDICT: blocking=${says.length}\n\n${says.map((s, i) => `[CRITICAL] [F-${i + 1}] worker.ts:${s.line} — ${s.text}\nBlocks: yes\n`).join('\n') || 'NO FINDINGS'}\n`);
+        fs.writeFileSync(output, `REVIEWED_TREE: ${tree} ${work}\nREVIEW_VERDICT: blocking=${says.length}\n\n${says.map((s, i) => `[CRITICAL] [F-${i + 1}] worker.ts:${s.line} — ${s.text}\nBlocks: yes\n`).join('\n') || 'NO FINDINGS'}\nRecommendation: ship because the checks pass\n`);
         ok('review-dispatch', 'collect', '--ledger', ledger, '--role', r.role, '--output', output, '--merged', merged, '--manifest', manifest,
           ...(r.role === 'outside-voice' ? ['--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'openai', '--native-model', 'google/gemini-4-neon'] : []));
         mark('collected');
