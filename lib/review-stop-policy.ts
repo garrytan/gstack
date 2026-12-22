@@ -48,6 +48,8 @@ export const TRANSIENT_OR_REVERSIBLE_REFUSAL_RE =
 const ATTEMPT_SCOPED_CONVERGENCE_STOP_RE =
   /(?:stop_risk_escalation|risk_escalation_detected|stop_lineage_violation|lineage_violation|missing_supersedes_ref|missing_supersedes_lineage|missing_material_redesign|missing_inherited_reproducers|invalid_lineage_metrics|future_round_timestamp|invalid_objective_started_at|hard_stop_after_r4|hard_stop_after_r4_no_r5_loop|r5_loop_prohibited|exceeds persisted max_rounds|stop_stale_revision|stop_evidence_incomplete|stop_hard_two_round_cap|stop_rollback_active|invalid_fail_closed|invalid GSTACK_OBJECTIVE_|invalid_cost_env|invalid_elapsed_hours_env|convergence fail-closed:|converged_zero_blockers|advisory_only_no_extra_pass)/i;
 
+const ATTEMPT_SCOPED_TEXT_RE = new RegExp(ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.source, "gi");
+
 const FORMATTED_REJECTED_SHIP_HOLD_REASON_RE =
   /^(?:PR_ROUND_CAP:\s*(?:branch=\S+\s+rounds=\d+\/\d+(?:\s+head=\S+\s+tree=\S+\s+wtree=\S+\s+dirty=\S+)?\s*\()?)?explicit rejected shipping authorization hold active(?:\s+on\s+branch=\S+)?\s+\([^()]*;\s*outcome=rejected\)\)?$/i;
 
@@ -58,16 +60,67 @@ const NON_CAP_PERMANENT_OR_CORRUPT_RE =
   /(?:stop_objective_elapsed_ceiling|objective_elapsed_time_ceiling_reached|stop_objective_cost_ceiling|cumulative objective (?:cost|elapsed time)\b[^;\n]*(?:reached ceiling|ceiling reached)|stop_critical_defect|unresolved_critical_defect|stop_severe_regression|stop_scope_drift|material_scope_drift|repeated_identical_findings|ineffective_fix_loop|stop_anti_hindsight_violation|anti_hindsight_violation|anti_hindsight|counter_reset_detected|cost_reset_detected|elapsed_reset_detected|stop_counter_reset|prior_r171_stop_locked|persisted_state_unreadable|persisted_state_corrupt_json|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|explicit rejected shipping authorization hold active|AMBIGUOUS_REVIEW_START|unconsumed_review_starts|unconsumed unmatched review start\(s\)|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|TASK_CONTINUITY_HOLD|working_tree_dirty|(?<![a-z0-9_])dirty_tree\b|--blocking-open)/i;
 
 const STALE_CAP_ONLY_REASON_RE =
-  /(?:^PR_ROUND_CAP$|PR_ROUND_CAP:[^\n]*?(?:reached the \d+-round review cap|already spent \d+\/\d+ review rounds|is at the \d+-round cap|hit the \d+-round cap|has reached the \d+-round cap|two-round (?:branch )?review cap|refusing a third automated review round)|review_cap_mode=fixed2|fixed2_opt_out|(?<![a-z0-9_.=])fixed2\b|(?<![a-z0-9_])rollback_active\b|persisted_rollback_active|persisted\s+rollback_state\.active=true|persisted\s+pilot_config\.(?:review_cap_mode|pilot_enabled|max_rounds)|convergence rollback is active|enforcing hard 2-round review cap|stop_hard_two_round_cap|stop_rollback_active|pilot_disabled_hard_two_round_cap|explicit_opt_out_fixed_two_round_cap|rollback_active_reverted_to_two_round_cap|hard_stop_after_r4|r5_loop_prohibited|exceeds persisted max_rounds|closures_not_greater_than_new)/i;
+  /(?:^PR_ROUND_CAP$|PR_ROUND_CAP:[^\n]*?(?:reached the \d+-round review cap|already spent \d+\/\d+ review rounds|already had \d+ full review rounds?|is at the \d+-round cap|hit the \d+-round cap|has reached the \d+-round cap|two-round (?:branch )?review cap|refusing a third automated review round)|review_cap_mode=fixed2|fixed2_opt_out|(?<![a-z0-9_.=])fixed2\b|(?<![a-z0-9_])rollback_active\b|persisted_rollback_active|persisted\s+rollback_state\.active=true|persisted\s+pilot_config\.(?:review_cap_mode|pilot_enabled|max_rounds)|convergence rollback is active|enforcing hard 2-round review cap|stop_hard_two_round_cap|stop_rollback_active|pilot_disabled_hard_two_round_cap|explicit_opt_out_fixed_two_round_cap|rollback_active_reverted_to_two_round_cap|hard_stop_after_r4|r5_loop_prohibited|exceeds persisted max_rounds|closures_not_greater_than_new)/i;
 
 const FAIL_CLOSED_OR_PERSISTED_FIXED2_RE =
   /persisted_state_(?:unreadable|corrupt_json|not_object|symlink_or_oversize|path_unsafe)|invalid_persisted_|invalid persisted convergence state/i;
+
+/** Every phrase gstack's own round-count and ratio stops were written with. Text outside this list was typed by someone, or names another reason. */
+const COUNT_STOP_TEXT_RE = new RegExp([
+  "PR_ROUND_CAP\\b:?",
+  "\\bbranch=\\S+", "\\brounds=\\d+/\\d+", "\\b(?:head|tree|wtree)=[0-9a-f]+\\b", "\\bdirty=(?:true|false)\\b",
+  "manifest <redacted> already finalized round \\S+ and(?= branch)",
+  "(?:\\bbranch(?: <redacted>)? )?(?:has )?(?:reached the \\d+-round review cap|(?:is at|hit|reached) the \\d+-round cap|already spent \\d+/\\d+ review rounds)(?: \\(\\d+/\\d+\\))?(?: \\(\\d+ full, \\d+ scoped\\))?",
+  "\\bunder(?= review_cap_mode=)",
+  "at head [0-9a-f]{7,64} tree [0-9a-f]{7,64}",
+  "and holds valid clean evidence on exact HEAD [0-9a-f]{7,64} tree [0-9a-f]{7,64}",
+  "refusing further automated review dispatch until human disposition", "refusing a third automated review round",
+  "(?:branch )?two-round (?:branch )?review cap(?: reached)?",
+  "this PR already had \\d+ full review rounds? across its heads and /ship runs; a blocker goes to the lane's Captain \\(ship with it as a ruled note, or park\\), not an owner ask",
+  "the read-only final review of a PR that already had \\d+ full review rounds? found a blocker; the lane's Captain decides \\(ship with the note, or park\\), not an owner ask",
+  "(?:(?:predecessor )?persisted pilot_config\\.)?review_cap_mode=fixed2(?: \\([a-z0-9_:.-]+\\))?",
+  "(?:predecessor )?persisted (?:pilot_config\\.(?:pilot_enabled=false|max_rounds(?:=\\d+)?)|rollback_state\\.active=true)",
+  "convergence rollback is active", "enforcing hard 2-round review cap", "halting active convergence round",
+  "\\b(?:predecessor )?persisted_rollback_active\\b", "\\b(?:rollback_active|fixed2_opt_out|fixed2|stop_hard_two_round_cap|stop_rollback_active)\\b",
+  "\\b(?:pilot_disabled_hard_two_round_cap|explicit_opt_out_fixed_two_round_cap|rollback_active_reverted_to_two_round_cap)\\b",
+  "\\b(?:hard_stop_after_r4(?:_no_r5_loop)?|r5_loop_prohibited)\\b", "(?:round \\d+ )?exceeds persisted max_rounds(?:[ =]\\(?\\d+\\)?)?",
+  "convergence (?:fail-closed:|stopped\\b)", "\\b(?:stop_captain_rescope|stop_churning|closures_not_greater_than_new)\\b",
+  "prior (?:(?:local/)?PR |permanent )?stop lock\\b", "prohibits further review rounds", "prohibits (?:continuing active convergence round|retroactive unlock)", "\\bstop_retroactive_unlock_forbidden\\b",
+].join("|"), "gi");
+
+/** gstack's refusals that are not about a count. A stop may carry one beside the count text without anyone having typed it. */
+const OTHER_REFUSAL_TEXT_RE = new RegExp([
+  "(?:branch (?:<redacted> )?)?has \\d+ unconsumed unmatched review start\\(s\\)[^;]*(?:; refusing to assume zero prior rounds)?",
+  "cap reached alongside unconsumed unmatched review start\\(s\\)", "\\bunconsumed_review_starts\\b", "unconsumed unmatched review start\\(s\\)", "\\bAMBIGUOUS_REVIEW_START\\b:?",
+  "(?:PR_HISTORY_UNAVAILABLE\\b|hosted_pr_history_unavailable\\b|hosted PR history (?:check failed|unavailable))[^;]*",
+  "\\bTASK_CONTINUITY_HOLD\\b[^\\n]*", "--blocking-open: fix open blockers before dispatching another pass", "--blocking-open",
+  "working_tree_dirty(?:: clean or commit edits before post-review read-only verification)?", "\\bdirty_tree\\b", "working tree changed during active convergence round(?: \\d+)?(?: \\([0-9a-f]+/[0-9a-f]+\\))?",
+  "open blockers on reviewed HEAD must be fixed in a new commit before dispatching another pass",
+  "convergence fail-closed: [a-z0-9]+(?:_[a-z0-9]+)+(?: \\([a-z0-9_:.-]+\\))?",
+  "convergence stopped \\([a-z0-9_]+: [a-z0-9_]+(?:,[a-z0-9_]+)*\\)",
+  "invalid (?:GSTACK_OBJECTIVE_[A-Z_]+|persisted convergence state)(?:; halting convergence continuation)?(?: \\([a-z0-9_]+\\))?",
+  "explicit rejected shipping authorization hold active(?: on branch=\\S+)? \\([^()]*; outcome=rejected\\)",
+].join("|"), "gi");
+
+const leftover = (text: string, ...known: RegExp[]): string => known.reduce((t, re) => t.replace(re, " "), text).replace(/[\s()[\];:,.]+/g, " ").trim();
+
+const hasCountStopText = (sanitized: string): boolean => /^PR_ROUND_CAP\b/i.test(sanitized) || /closures_not_greater_than_new/i.test(sanitized) || STALE_CAP_ONLY_REASON_RE.test(sanitized);
+
+/** True when a round-count or ratio stop also says something gstack never writes, such as an owner's typed hold. Only that text is known not to be about the count, so the stop stays locked. */
+export function hasTypedTextBesideCount(reason: string | undefined): boolean {
+  if (!reason) return false;
+  const sanitized = sanitizeStopReason(reason).trim();
+  return hasCountStopText(sanitized)
+    && !DIRECT_PERMANENT_CONVERGENCE_STOP_RE.test(sanitized.replace(/stop_captain_rescope/gi, ""))
+    && leftover(sanitized, OTHER_REFUSAL_TEXT_RE, ATTEMPT_SCOPED_TEXT_RE, COUNT_STOP_TEXT_RE) !== "";
+}
 
 export function isStaleCapOnlyStopReason(reason: string | undefined): boolean {
   if (!reason) return false;
   const sanitized = sanitizeStopReason(reason).trim();
   if (!sanitized) return false;
   if (NON_CAP_PERMANENT_OR_CORRUPT_RE.test(sanitized)) return false;
+  if (leftover(sanitized, COUNT_STOP_TEXT_RE) !== "") return false;
   if (/stop_captain_rescope/i.test(sanitized)) {
     return /closures_not_greater_than_new/i.test(sanitized) && !REAL_RESCOPE_REASON_RE.test(sanitized);
   }
@@ -93,11 +146,7 @@ export function isCriticalOnlyStop(stop: PermanentStopLike): boolean {
   if (stop.explicit_human_stop === true || typeof stop.reason !== "string") return false;
   const sanitized = sanitizeStopReason(stop.reason);
   const rest = sanitized.replace(CRITICAL_ONLY_STOP_RE, "");
-  return rest !== sanitized
-    && !/reject|\bhold\b|human/i.test(rest)
-    && !NON_CAP_PERMANENT_OR_CORRUPT_RE.test(rest)
-    && !DIRECT_PERMANENT_CONVERGENCE_STOP_RE.test(rest)
-    && !PRESERVED_MACHINE_LOCAL_STOP_RE.test(rest);
+  return rest !== sanitized && leftover(rest, COUNT_STOP_TEXT_RE) === "";
 }
 
 /**
@@ -167,6 +216,7 @@ export function isReversibleTwoRoundCapReason(reason: string | undefined): boole
   if (!reason) return false;
   const sanitized = sanitizeStopReason(reason);
   if (isStaleCapOnlyStopReason(sanitized)) return true;
+  if (hasTypedTextBesideCount(sanitized)) return false;
   if (FAIL_CLOSED_OR_PERSISTED_FIXED2_RE.test(sanitized) || PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) || MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized)) {
     return false;
   }
@@ -227,6 +277,7 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   if (stop.explicit_human_stop === true) return true;
   if (stop.soft_stop_refusal === true) return false;
   if (isStaleCapOnlyStop(stop)) return false;
+  if ((stop.source === "stop" || stop.mark === "stop" || !/^PR_ROUND_CAP\b/i.test(stop.reason ?? "") || STALE_CAP_ONLY_REASON_RE.test(stop.reason ?? "")) && hasTypedTextBesideCount(stop.reason)) return true;
   if (isTransientOrReversibleStop(stop)) return false;
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
   const sanitized = raw ? sanitizeStopReason(raw) : "";
@@ -246,8 +297,8 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   if (sanitized && ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized)) return false;
   if (stop.source === "stop" || stop.mark === "stop") {
     if (sanitized) return !/^PR_ROUND_CAP(?::|\s|$)/i.test(sanitized);
-    // Reasonless legacy stop: the blocker it recorded holds it; its round count never does.
-    return (stop.review_loop?.blocking_found ?? 0) > 0 || (stop.unresolved_blockers?.some((b) => Boolean(b && b !== "?::")) ?? false);
+    // Reasonless legacy stop: a blocker it names holds it. Its counts never do: blocking_found includes findings already fixed.
+    return stop.unresolved_blockers?.some((b) => Boolean(b && b !== "?::")) ?? false;
   }
   return false;
 }

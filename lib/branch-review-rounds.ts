@@ -2838,7 +2838,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
       || (opts.kind === 'pass' && !opts.voicesOnly)
       || (opts.kind === 'render' && opts.role === 'targeted'))
     && (!capRefusedHere || (cleanUnchangedTree && evaluateRuledEditsAt(cwd, env, summary, rev.head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped }).ok));
-  if (((matched && !matchedFinalized) || sharedVoicesContinue) || (meta.voices_only && matchedVoice && sameStep9 && !voiceDone) || targetedManifestAllowed || (!matchedFinalized && !blockerCapRefusalAtHead)) return { allowed: true, mode: 'resume', summary, lines: [] };
+  if (((matched && !matchedFinalized) || sharedVoicesContinue) || (meta.voices_only && matchedVoice && sameStep9 && !voiceDone) || targetedManifestAllowed || (!matchedFinalized && !(isVoicesCall && !cleanUnchangedTree) && !blockerCapRefusalAtHead)) return { allowed: true, mode: 'resume', summary, lines: [] };
   const why = matchedFinalized && isVoicesCall && !cleanUnchangedTree
       ? `working tree changed after round ${matched!.pass_id ?? matched!.id} finished (${rev.head.slice(0, 12)}/${rev.wtree.slice(0, 12)}); refusing Step 11 voices on mutated tree at ${summary.rounds}/${summary.cap}`
       : matchedFinalized
@@ -2938,6 +2938,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       : `prior permanent stop lock (${hardLocalStop!.reason}) prohibits further review rounds (stop_retroactive_unlock_forbidden)`;
     const lines = formatCapEscalation(summary, why, env);
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
+  }
+  if (opts.kind === 'pass' && !opts.voicesOnly && !rev.dirty && summary.records.some(r =>
+    isCompletedLocalReadOnlyStep9(r, env) && r.head === rev.head && r.tree === rev.tree && r.blocking_open.some(b => summary.unresolved_blockers.includes(b)))) {
+    const why = 'open blockers a read-only review found on this commit must be fixed in a new commit before dispatching another pass';
+    return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
   }
   if ((opts.kind === 'plan' || opts.kind === 'pass') && opts.nextStep === 'done') {
     const donePersisted = isPersistedRollbackActive(env, summary.slug, summary.branch);
@@ -3370,11 +3375,13 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       return isRuledDispositionedRound(cwd, rev.head, priorFull, tailRuledCache, tailGatedCache, tailGateIds);
     })(),
   );
+  const isFixedReadOnlyRound = (r: BranchReviewRound): boolean => r.read_only === true && r.status === 'issues_found' && !r.unlocated_blocking
+    && r.head !== rev.head && r.tree !== rev.tree && isAncestor(cwd, r.head, rev.head);
   const lastRoundClean = Boolean(
     lastCompletedRound
     && lastCompletedIdx >= 0
     && cleanTail.every(
-      r => (r.status === 'clean' && !r.unlocated_blocking && r.blocking_open.length === 0) || isTailRoundRuled(r),
+      r => (r.status === 'clean' && !r.unlocated_blocking && r.blocking_open.length === 0) || isTailRoundRuled(r) || isFixedReadOnlyRound(r),
     )
     && !authSummaryRecords.some(
       r => r.voices_only && r.head === lastCompletedRound.head && r.tree === lastCompletedRound.tree
@@ -3386,18 +3393,18 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     !opts.blockingOpen
     && !summary.evidence.valid
     && !authSummaryRecords.some(
-      r => r.head === rev.head && r.tree === rev.tree
+      r => !isStandaloneVoiceRow(r) && r.head === rev.head && r.tree === rev.tree
         && r.status === 'clean' && !r.unlocated_blocking && r.blocking_open.length === 0,
     )
     && lastRoundClean
     && lastCompletedRound
     && latestCleanTail
-    && summary.unresolved_blockers.length === 0
+    && summary.unresolved_blockers.every(b => cleanTail.some(r => isFixedReadOnlyRound(r) && r.blocking_open.includes(b)))
     && !hasUnlocatedAtHead
     && cleanTree
     && lastCompletedRound.head !== rev.head
     && lastCompletedRound.tree !== rev.tree
-    && cleanTail.every(r => r.tree !== rev.tree)
+    && cleanTail.every(r => r.tree !== rev.tree || isStandaloneVoiceRow(r))
     && isAncestor(cwd, lastCompletedRound.head, rev.head)
     && isAncestor(cwd, latestCleanTail.head, rev.head),
   );
@@ -3554,7 +3561,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     } else if (!conv.optedOut && opts.blockingOpen) {
       transientRefusal = true;
     }
-  } else if (opts.kind === 'pass' && opts.blockingOpen) {
+  } else if (opts.kind === 'pass' && opts.blockingOpen && !opts.voicesOnly) {
     convReason = '--blocking-open: fix open blockers before dispatching another pass';
   } else if (opts.postReview) {
     const postCap = resolveReviewCapMode(env);
@@ -3605,6 +3612,8 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       convReason = fallthroughCeiling;
     } else if (preservedHeadStop) {
       convReason = preservedHeadStop.reason;
+    } else if (blockerCapRefusalAtHead) {
+      convReason = summary.stops.findLast(s => isActiveCapRefusalAt(s, rev, summary, env) && s.unresolved_blockers.some(b => b && b !== '?::'))?.reason ?? 'an active review stop at this commit names an open blocker';
     } else if (opts.readOnly && !readOnlyAuthRes.ok) {
       convReason = readOnlyAuthRes.refusalReason ?? 'read_only_review authorization required for exact HEAD';
     } else {
@@ -4394,7 +4403,22 @@ export function unresolvedCapStopAt(
         blockers: [], head, tree, evidence_paths: summary?.preserved_evidence ?? [],
       };
     }
-    const stopAtHead = runs.filter(r => r.mark === 'stop' && typeof r.head === 'string' && r.head.toLowerCase() === head).at(-1);
+    const stops = runs.filter(r => r.mark === 'stop' && typeof r.head === 'string');
+    const stopAtHead = stops.filter(r => r.head!.toLowerCase() === head).at(-1);
+    // A reasonless stop lets the next review run, so shipping a later commit still needs a clean full review after it.
+    const reasonless = stopAtHead ? undefined : stops.filter(r => !r.reason?.trim() && (r.review_loop?.blocking_found ?? 0) > 0).at(-1);
+    if (reasonless) {
+      const cleanFullAtHead = summary?.records.some(r => isAuthoritativeForChannel(r, env) && isFullSupersedingRound(r) && isCleanWithoutOpen(r) && r.head === head && (!r.wtree || r.wtree === r.tree));
+      const shippedAfter = current && current.run !== reasonless.run && (current.review_loop?.blocking_found ?? 0) === 0
+        && current.head.toLowerCase() !== reasonless.head!.toLowerCase() && isAncestor(cwd, reasonless.head!, current.head) && isAncestor(cwd, current.head, head);
+      if (!cleanFullAtHead && !shippedAfter) {
+        return {
+          blocked: true,
+          reason: `PR body carries a stop record with no reason at ${reasonless.head!.slice(0, 12)} (run=${reasonless.run ?? 'unknown'}, blocking_found=${reasonless.review_loop?.blocking_found}); shipping needs a clean full review of ${head.slice(0, 12)}`,
+          blockers: [], head, tree, evidence_paths: summary?.preserved_evidence ?? [],
+        };
+      }
+    }
     if (stopAtHead && (stopAtHead.review_loop?.blocking_found ?? 0) > 0) {
       const hasRuled = (current?.ruled_notes?.length ?? 0) > 0 || getRuled().some(n => isAncestor(cwd, n.head, head));
       const hasCleanReceiptAtHead = current && current.head.toLowerCase() === head

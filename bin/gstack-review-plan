@@ -873,7 +873,7 @@ function main(): number {
       } else if (!sameNeedsVoices) {
         plan.next = { step: 'targeted', reason: `${verifiedReuse.reason} (targeted reader still required)` };
         plan.dispatches = targetedDispatches;
-      } else if (verifiedReuse.head !== headLower || pass > 0) {
+      } else {
         const keptVoices = plan.dispatches.filter(
           d => (d.role === 'adversarial-native' && sameNeedsNative)
             || (d.role === 'outside-voice' && sameNeedsOutside),
@@ -923,6 +923,8 @@ function main(): number {
         plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: branch review stop reached' };
       }
       plan.dispatches = [];
+    } else if (branchGate?.allowed && branchGate.mode === 'read-only-verify' && plan.next.step === 'full') {
+      plan.next = { ...plan.next, readOnly: true };
     } else if (branchGate?.allowed && (branchGate.mode === 'convergence-continue' || branchGate.mode === 'retry-incomplete') && branchGate.convergenceRound && !postReview && !ruledAll && !verifiedReuse) {
       const convHistory = last === 'none'
         ? { ...planHistoryInput, priorRounds: 1, priorFull: 1, fullPasses: 0 }

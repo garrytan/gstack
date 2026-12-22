@@ -767,7 +767,7 @@ function pass(): number {
     return EXIT.refused;
   }
   if (step === 'targeted' && own.includes('--voices')) { process.stderr.write('gstack-review-dispatch pass: NEXT: targeted cannot run with --voices; rerun pass without --voices\n'); return EXIT.usage; }
-  if ((step === 'full' || step === 'scoped') && p.next.readOnly && !p.citation && own.includes('--voices')) { process.stderr.write(`gstack-review-dispatch pass: NEXT: ${step} (read-only) cannot run with --voices; rerun pass without --voices\n`); return EXIT.usage; }
+  if ((step === 'full' || step === 'scoped') && (p.next.readOnly || effectivePlanArgs.includes('--post-review')) && !p.citation && own.includes('--voices')) { process.stderr.write(`gstack-review-dispatch pass: NEXT: ${step}${p.next.readOnly ? ' (read-only)' : ''} cannot run with --voices; rerun pass without --voices\n`); return EXIT.usage; }
   if (step !== 'full' && step !== 'scoped' && step !== 'fix-check' && step !== 'targeted' && !(step === 'voices' && own.includes('--voices'))) { emitShadowTelemetrySafe(root, step === 'stop' ? 'stop' : 'pass', { nextStep: step, standingAllowed: step !== 'stop', standingMode: step === 'stop' ? 'blocked' : 'non-round', snap: snapshotShadowSafe(hydratedPass.summary), hosted: hydratedPass.hosted }); process.stdout.write([...planLines, `PASS: none next=${step} (no reviewer pass; follow NEXT)`].join('\n') + '\n'); return EXIT.ok; }
   const passLedger = flag('--ledger') ?? path.join(out, 'review-ledger.jsonl');
   const passMerged = path.join(path.resolve(out), 'merged.jsonl');

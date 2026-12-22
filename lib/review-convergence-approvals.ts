@@ -452,7 +452,7 @@ export interface ReconcileVoiceLike {
   scopeDriftDetected?: boolean; riskEscalationDetected?: boolean; findings?: Array<Record<string, unknown>>;
 }
 
-export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voiceRows: ReconcileVoiceLike[], unavailableVoices: ReconcileVoiceLike[]): { ok: true } | { ok: false; reason: string } {
+export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voiceRows: ReconcileVoiceLike[], unavailableVoices: ReconcileVoiceLike[], underReview?: { head: string; tree: string }): { ok: true } | { ok: false; reason: string } {
   const evalTreeOf = (x: { bindingState: string | null; startWtree: string | null; tree: string }, isVoice: boolean): string =>
     x.bindingState === "changed" && x.startWtree ? x.startWtree : (isVoice ? (x.startWtree || x.tree) : x.tree);
   const laterRoundOwnsTree = (idx: number, treeSha: string) => shipRounds.some((o, j) => j > idx && !o.readOnly && evalTreeOf(o, false) === treeSha);
@@ -488,6 +488,8 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
     const hits = shipRounds.filter((r, i) => !r.readOnly && matchesRound(r, i, v, true));
     if (hits.length === 0) {
       if (shipRounds.some((r, i) => r.readOnly && matchesRound(r, i, v, false))) continue;
+      // A voice that ran on the commit about to be reviewed belongs to no finished round yet; its findings are read at that commit.
+      if (underReview && v.head === underReview.head && evalTreeOf(v, true) === underReview.tree && !shipRounds.some((r) => r.head === underReview.head || evalTreeOf(r, false) === underReview.tree)) continue;
       return { ok: false, reason: "unmatched_authoritative_voice_row" };
     }
     const vc = voiceClassFromLogRow(v);
