@@ -227,32 +227,30 @@ describe('post-review round-cap guidance alignment (fresh snapshots, no --gate-t
     expect(fin.stdout).not.toContain('which at the round cap plans one read-only full review of the final head');
   }, 60_000);
 
-  test('Clone B: exact gstack-review-plan --base main --post-review --adversarial-ran self-verifies in default convergence mode and preserves fixed2 cap refusal + read_only_review <HEAD> command', () => {
+  test('Clone B: exact gstack-review-plan --base main --post-review --adversarial-ran plans an ordinary full pass after 2 rounds with or without fixed2, and an unapproved read-only pass prints the read_only_review <HEAD> command', () => {
     const c = cloneSnapshot(baseline, 'clone-B-plan-exact');
-    const planDefault = runBin('gstack-review-plan', [
-      '--base', 'main', '--post-review', '--adversarial-ran',
-    ], c.repo, c.env);
-    expect(planDefault.status, planDefault.stderr).toBe(0);
-    expect(planDefault.stdout).toContain('GATE_SCAN: tagged=0');
-    expect(planDefault.stdout).toContain('NEXT: full (read-only final review (R51):');
-    expect(planDefault.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${baseline.h4.head.slice(0, 12)}`);
-    expect(planDefault.stdout).toContain('mode=convergence');
+    for (const env of [c.env, { ...c.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' }]) {
+      const plan = runBin('gstack-review-plan', [
+        '--base', 'main', '--post-review', '--adversarial-ran',
+      ], c.repo, env);
+      expect(plan.status, plan.stderr).toBe(0);
+      expect(plan.stdout).toContain('GATE_SCAN: tagged=0');
+      expect(plan.stdout).toContain('NEXT: full (pass 1 reviews the whole diff)');
+      expect(plan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+      expect(plan.stdout).not.toContain('PR_ROUND_CAP');
+      expect(plan.stdout).not.toContain('HUMAN_DISPOSITION_REQUIRED: ');
+    }
 
-    const fixedEnv = { ...c.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
-    const plan = runBin('gstack-review-plan', [
-      '--base', 'main', '--post-review', '--adversarial-ran',
-    ], c.repo, fixedEnv);
-    expect(plan.status, plan.stderr).toBe(0);
-    expect(plan.stdout).toContain('GATE_SCAN: tagged=0');
-    expect(plan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-    expect(plan.stdout).toContain('post-review scoped dispatch blocked at review cap');
-    expect(plan.stdout).toContain('UNRESOLVED_BLOCKERS: none');
-    const hdr = plan.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
+    const readOnly = evaluateDispatchGate(c.repo, c.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })!;
+    expect(readOnly.allowed).toBe(false);
+    expect(readOnly.reason).toBe('read_only_review authorization required for exact HEAD');
+    expect(readOnly.lines).toContain('UNRESOLVED_BLOCKERS: none');
+    const hdr = readOnly.lines.find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
     expect(hdr).toContain(`gstack-approvals add --ask "Authorize one read-only final verification review at ${baseline.h4.head}" --scope "read_only_review ${baseline.h4.head}" --words '<owner exact words>' --by '<owner>' --outcome approved`);
     expect(hdr).toContain('park branch for human review (crew/docs/troubleshooting.md#pr-round-cap)');
   }, 60_000);
 
-  test('Clone E & F: recording exact-HEAD read_only_review unlocks exact --post-review plan and isolated dispatch without resetting 2/2 cap', () => {
+  test('Clone E & F: recording exact-HEAD read_only_review makes the exact --post-review plan and isolated dispatch read-only without resetting the 2-round count', () => {
     const c = cloneSnapshot(baseline, 'clone-E-ro-plan');
     const add = runBin('gstack-approvals', [
       'add',
@@ -269,7 +267,7 @@ describe('post-review round-cap guidance alignment (fresh snapshots, no --gate-t
     ], c.repo, c.env);
     expect(plan.status, plan.stderr).toBe(0);
     expect(plan.stdout).toContain('GATE_SCAN: tagged=0');
-    expect(plan.stdout).toContain('NEXT: full (read-only final review (R51):');
+    expect(plan.stdout).toContain('NEXT: full (pass 1 reviews the whole diff)');
     expect(plan.stdout).toContain(`READ_ONLY_VERIFICATION: authorized head=${baseline.h4.head.slice(0, 12)}`);
     expect(plan.stdout).toContain('rounds=2/2; no fix round');
     expect(plan.stdout).toContain('DISPATCH: outside-voice');
@@ -290,7 +288,9 @@ describe('post-review round-cap guidance alignment (fresh snapshots, no --gate-t
     ], f.repo, f.env);
     expect(disp.status, disp.stderr || disp.stdout).toBe(0);
     expect(disp.stdout).toContain('READ_ONLY_VERIFICATION: authorized');
-    expect(disp.stdout).toContain('READ_ONLY:');
+    const mf = readManifest(path.join(f.work, 'p3-ro', 'pass-manifest.json'));
+    expect(mf.read_only).toBe(true);
+    expect(mf.bound_head).toBe(baseline.h4.head);
 
     // Complete read-only pass clean at H4 -> finish stage 2.1 clears with behavior=0
     logReview(f.repo, f.env, 'review', { pass: 3, status: 'clean', findings: [] });
@@ -304,7 +304,7 @@ describe('post-review round-cap guidance alignment (fresh snapshots, no --gate-t
     expect(finAfter.stdout).toContain(`ROUTE: reviewed=${baseline.h4.tree.slice(0, 12)} current=${baseline.h4.tree.slice(0, 12)} behavior=0`);
   }, 90_000);
 
-  test('negative controls: dirty tree, wrong-HEAD auth, and gstack self-actor stay refused and never offer read_only_review when ineligible', () => {
+  test('negative controls: a dirty tree and a rejected read_only_review stay refused, and wrong-HEAD or gstack self-actor approvals never authorize a read-only pass', () => {
     // 1. Dirty working tree -> ineligible, hint must NOT offer read_only_review
     const cDirty = cloneSnapshot(baseline, 'clone-neg-dirty');
     fs.appendFileSync(path.join(cDirty.repo, 'src/auth.ts'), '// dirty edit\n');
@@ -314,8 +314,8 @@ describe('post-review round-cap guidance alignment (fresh snapshots, no --gate-t
     const hdrDirty = pDirty.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
     expect(hdrDirty).not.toContain('read_only_review');
 
-    // 2. Wrong-HEAD approval (H3) and self-actor (--by gstack) at H4 stay refused under fixed2 opt-out,
-    // and explicit rejection on H4 refuses even under default convergence mode.
+    // 2. Wrong-HEAD approval (H3) and self-actor (--by gstack) at H4 authorize no read-only pass (the plan is an ordinary one),
+    // and explicit rejection on H4 refuses every pass.
     const cWrong = cloneSnapshot(baseline, 'clone-neg-wrong-auth');
     expect(runBin('gstack-approvals', [
       'add', '--ask', 'Wrong head RO', '--scope', `read_only_review ${baseline.h3.head}`,
@@ -325,21 +325,25 @@ describe('post-review round-cap guidance alignment (fresh snapshots, no --gate-t
       'add', '--ask', 'Self RO', '--scope', `read_only_review ${baseline.h4.head}`,
       '--words', 'Self approve', '--by', 'gstack', '--outcome', 'approved',
     ], cWrong.repo, cWrong.env).status).toBe(0);
-    const pWrong = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], cWrong.repo, { ...cWrong.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' });
+    const pWrong = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], cWrong.repo, cWrong.env);
     expect(pWrong.status).toBe(0);
-    expect(pWrong.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-    expect(pWrong.stdout).not.toContain('READ_ONLY_VERIFICATION: authorized');
+    expect(pWrong.stdout).toContain('NEXT: full (pass 1 reviews the whole diff)');
+    expect(pWrong.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+    const roWrong = evaluateDispatchGate(cWrong.repo, cWrong.env, { kind: 'pass', nextStep: 'full', readOnly: true, base: 'main' })!;
+    expect(roWrong.allowed).toBe(false);
+    expect(roWrong.reason).toBe('read_only_review authorization required for exact HEAD');
     expect(runBin('gstack-approvals', [
       'add', '--ask', 'Reject H4 RO', '--scope', `read_only_review ${baseline.h4.head}`,
       '--words', 'Hold read-only review on this head', '--by', 'Owner', '--outcome', 'rejected',
     ], cWrong.repo, cWrong.env).status).toBe(0);
     const pRejected = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], cWrong.repo, cWrong.env);
     expect(pRejected.status).toBe(0);
-    expect(pRejected.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+    expect(pRejected.stdout).toContain('NEXT: stop (Captain rejected read_only_review for this HEAD)');
+    expect(pRejected.stdout).toContain('PR_ROUND_CAP: ');
     expect(pRejected.stdout).not.toContain('READ_ONLY_VERIFICATION:');
   }, 60_000);
 
-  test('negative control: unruled blockers on same reviewed head do not offer read_only_review', () => {
+  test('negative control: unruled blockers on the same reviewed head refuse another pass and do not offer read_only_review', () => {
     const c = cloneSnapshot(baseline, 'clone-neg-same-head');
     // Reset branch back to H2 (same head as round 2) and clear rulings
     expect(sh('git', ['reset', '--hard', baseline.h2.head], c.repo, c.env).status).toBe(0);
@@ -347,23 +351,38 @@ describe('post-review round-cap guidance alignment (fresh snapshots, no --gate-t
     if (fs.existsSync(approvalsDir)) fs.rmSync(approvalsDir, { recursive: true, force: true });
     const p = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], c.repo, c.env);
     expect(p.status).toBe(0);
-    expect(p.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-    const hdr = p.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
+    expect(p.stdout).toContain('NEXT: full (pass 1 reviews the whole diff)');
+    expect(p.stdout).toContain('unresolved blocking findings remain on');
+    expect(p.stdout).not.toContain('HUMAN_DISPOSITION_REQUIRED: ');
+    const outDir = path.join(c.work, 'same-head-pass');
+    const d = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', outDir, '--pass', 'p3', '--', '--post-review', '--adversarial-ran',
+    ], c.repo, c.env);
+    expect(d.status).toBe(EXIT.refused);
+    expect(d.stdout).toContain('UNRESOLVED_BLOCKERS: src/auth.ts:1:r2-f1, src/billing.ts:1:r2-f2, src/billing.ts:1:r2-f3');
+    expect(fs.existsSync(path.join(outDir, 'pass-manifest.json'))).toBe(false);
+    const hdr = d.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
     expect(hdr).toContain('gstack-approvals rule --finding');
     expect(hdr).not.toContain('read_only_review');
+    const readOnly = evaluateDispatchGate(c.repo, c.env, { kind: 'plan', nextStep: 'full', readOnly: true, postReview: true, base: 'main' })!;
+    expect(readOnly.allowed).toBe(false);
+    const readOnlyHdr = readOnly.lines.find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
+    expect(readOnlyHdr).toContain('gstack-approvals rule --finding');
+    expect(readOnlyHdr).not.toContain('read_only_review');
   }, 60_000);
 });
 
 describe('lib/review-depth.ts and docs remove contradictory cap guidance', () => {
   const h = (x: Partial<History>): History => ({ fullPasses: 0, last: 'none', ...x });
 
-  test('stop reasons after read-only review do not instruct restarting /gstack-ship', () => {
+  test('after 2 prior rounds an open blocker stops and a fix gets another full pass, and neither reason instructs restarting /gstack-ship', () => {
     const afterBlocker = nextStep(h({ priorFull: 2, fullPasses: 1, last: 'full', blockingOpen: true }), 'standard');
     expect(afterBlocker.step).toBe('stop');
     expect(afterBlocker.reason).not.toContain('run /gstack-ship again');
 
     const afterFix = nextStep(h({ priorFull: 2, fullPasses: 1, last: 'full', fixedBelow: true }), 'standard');
-    expect(afterFix.step).toBe('stop');
+    expect(afterFix.step).toBe('full');
+    expect(afterFix.readOnly).toBeUndefined();
     expect(afterFix.reason).not.toContain('run /gstack-ship again');
   });
 
@@ -485,7 +504,7 @@ describe('RULED_EDIT_REFUSED omits contradictory /gstack-ship restart advice', (
 });
 
 describe('soft-stop recovery hint and hard/persisted-lock suppression', () => {
-  test('soft PR_ROUND_CAP stop on an earlier head still surfaces read_only_review <HEAD> on a clean descendant and unlocks read-only-verify', () => {
+  test('a bare PR_ROUND_CAP stop on an earlier head no longer blocks its descendant, while a reasonless stop naming a blocker still surfaces read_only_review <HEAD> and unlocks read-only-verify', () => {
     const f = buildCappedBaseline('soft-stop-descendant');
     const env = cleanEnv(f.state);
     const bodyPath = path.join(f.work, 'pr-body-stop.md');
@@ -496,17 +515,35 @@ describe('soft-stop recovery hint and hard/persisted-lock suppression', () => {
     ], f.repo, env);
     expect(stopRes.status, stopRes.stderr || stopRes.stdout).toBe(0);
 
-    // Commit a clean descendant fix after the soft PR_ROUND_CAP stop
+    // Commit a clean descendant fix after the recorded stop
     fs.writeFileSync(path.join(f.repo, 'src', 'auth.ts'), "export function checkToken(t: string): boolean { return typeof t === 'string' && t.startsWith('tok_') && t.length >= 28; }\n");
     expect(sh('git', ['add', '-A'], f.repo, env).status).toBe(0);
     expect(sh('git', ['commit', '-m', 'fix: clean descendant after soft cap stop'], f.repo, env).status).toBe(0);
     const h5 = sh('git', ['rev-parse', 'HEAD'], f.repo, env).stdout.trim();
 
-    // Without explicit Captain approval: softStopOnly early-return must NOT be self-unlocked and must STILL show read_only_review <h5_head>
+    // The stop names only the retired round cap, so the ledger keeps it verbatim and the descendant plans an ordinary pass
+    const ledgerFile = branchRoundsPath(f.repo, env).file;
+    const ledger = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'));
+    expect(ledger.stops).toHaveLength(1);
+    expect(ledger.stops[0].reason).toBe('PR_ROUND_CAP');
+    const planCountOnly = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, env);
+    expect(planCountOnly.status, planCountOnly.stderr).toBe(0);
+    expect(planCountOnly.stdout).toContain('NEXT: full (pass 1 reviews the whole diff)');
+    expect(planCountOnly.stdout).not.toContain('PR_ROUND_CAP: ');
+
+    // A legacy stop that records a blocker and no reason still holds the branch
+    ledger.stops[0] = { ...ledger.stops[0], reason: '', unresolved_blockers: ['src/auth.ts:1:r2-f1'] };
+    fs.writeFileSync(ledgerFile, JSON.stringify(ledger, null, 2) + '\n');
     const planBefore = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, env);
     expect(planBefore.status, planBefore.stderr).toBe(0);
     expect(planBefore.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-    const hdr = planBefore.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
+    expect(planBefore.stdout).toContain('prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)');
+
+    // Without explicit Captain approval a read-only pass is not self-unlocked and still shows read_only_review <h5_head>
+    const softStop = evaluateDispatchGate(f.repo, env, { kind: 'plan', nextStep: 'full', readOnly: true, postReview: true, base: 'main' })!;
+    expect(softStop.allowed).toBe(false);
+    expect(softStop.softStopOnly).toBe(true);
+    const hdr = softStop.lines.find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
     expect(hdr).toContain(`--scope "read_only_review ${h5}"`);
 
     // Adding that exact-HEAD approval unlocks read-only-verify cleanly
@@ -521,17 +558,26 @@ describe('soft-stop recovery hint and hard/persisted-lock suppression', () => {
     expect(planAfter.status, planAfter.stderr).toBe(0);
     const parsed = JSON.parse(planAfter.stdout);
     expect(parsed.next.step).toBe('full');
-    expect(parsed.next.readOnly).toBe(true);
     expect(parsed.branch_round_cap?.mode).toBe('read-only-verify');
     expect(parsed.branch_round_cap?.blocked).toBe(false);
   }, 60_000);
 
-  test('display-only hint suppression: persisted rollback lock and invalid_fail_closed omit read_only_review hint without changing admission', () => {
+  test('display-only hint suppression: prior_r171_stop_locked and corrupt persisted state omit the read_only_review hint, while a persisted rollback and an unknown cap mode change nothing', () => {
     const f = buildCappedBaseline('persisted-lock-suppression');
     const env = cleanEnv(f.state);
     const slugDir = fs.readdirSync(path.join(f.state, 'projects'))[0]!;
     const convFile = convergenceStatePath(env, slugDir, 'feat/round-cap-guidance');
     fs.mkdirSync(path.dirname(convFile), { recursive: true });
+    const readOnlyGate = (gateEnv: NodeJS.ProcessEnv) =>
+      evaluateDispatchGate(f.repo, gateEnv, { base: 'main', kind: 'plan', nextStep: 'full', readOnly: true })!;
+    const plan = (planEnv: NodeJS.ProcessEnv) => {
+      const p = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, planEnv);
+      expect(p.status, p.stderr).toBe(0);
+      expect(p.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+      return p.stdout;
+    };
+
+    // The retired rollback record and an unknown cap mode neither stop the ordinary plan nor hide the hint
     fs.writeFileSync(convFile, JSON.stringify({
       v: 1,
       branch: 'feat/round-cap-guidance',
@@ -541,19 +587,29 @@ describe('soft-stop recovery hint and hard/persisted-lock suppression', () => {
         rollback_state: { active: true, reason: 'explicit_rollback', activated_at: new Date().toISOString() },
       },
     }) + '\n');
+    for (const ignoredEnv of [env, { ...env, GSTACK_REVIEW_CAP_MODE: 'bogus_cap_mode' }]) {
+      expect(plan(ignoredEnv)).toContain('NEXT: full (pass 1 reviews the whole diff)');
+      const gate = readOnlyGate(ignoredEnv);
+      expect(gate.allowed).toBe(false);
+      expect(gate.reason).toBe('read_only_review authorization required for exact HEAD');
+      expect(gate.lines.join('\n')).toContain(`--scope "read_only_review ${f.h4.head}"`);
+    }
 
-    const planRollback = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, env);
-    expect(planRollback.status, planRollback.stderr).toBe(0);
-    expect(planRollback.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-    expect(planRollback.stdout).not.toContain('READ_ONLY_VERIFICATION:');
-    const hdrRollback = planRollback.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
-    expect(hdrRollback).not.toContain('read_only_review');
-
-    // Display-only suppression also holds under invalid_fail_closed on both --post-review and softStopOnly
-    const badEnv = { ...env, GSTACK_REVIEW_CAP_MODE: 'bogus_cap_mode' };
-    const gateInvalidPost = evaluateDispatchGate(f.repo, badEnv, { base: 'main', kind: 'plan', nextStep: 'full', readOnly: true, postReview: true });
-    expect(gateInvalidPost?.allowed).toBe(false);
-    expect(gateInvalidPost?.lines.join('\n')).not.toContain('read_only_review');
+    // Real persisted locks stop the plan and never offer read_only_review
+    for (const [body, reason] of [
+      [JSON.stringify({ lineage: { prior_r171_stop_locked: true } }) + '\n', 'prior_r171_stop_locked'],
+      ['{corrupt json\n', 'persisted_state_corrupt_json'],
+    ] as const) {
+      fs.writeFileSync(convFile, body);
+      const stopped = plan(env);
+      expect(stopped).toContain('NEXT: stop (PR_ROUND_CAP:');
+      expect(stopped).toContain(reason);
+      const hdr = stopped.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
+      expect(hdr).not.toContain('read_only_review');
+      const gate = readOnlyGate(env);
+      expect(gate.allowed).toBe(false);
+      expect(gate.lines.join('\n')).not.toContain('--scope "read_only_review');
+    }
   }, 60_000);
 });
 
@@ -685,17 +741,41 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     return { ...fx, h1, h2, h3 };
   }
 
-  test('exact-head --post-review read_only_review self-verifies once and stays fail-closed on opt-out, rejection, ceiling, duplicate, amend, floor rejection, or chaining', () => {
+  const postReviewPlan = (fx: { repo: string }, env: NodeJS.ProcessEnv) =>
+    runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, env);
+
+  const expectOrdinaryFull = (stdout: string, head: string) => {
+    expect(stdout).toContain('NEXT: full (pass 1 reviews the whole diff)');
+    expect(stdout).toContain(`decision=post_convergence_new_head head=${head.slice(0, 12)}`);
+    expect(stdout).not.toContain('PR_ROUND_CAP');
+    expect(stdout).not.toContain('READ_ONLY_VERIFICATION:');
+  };
+
+  const expectRejected = (stdout: string, where: 'this HEAD' | 'an earlier commit') => {
+    expect(stdout).toContain(where === 'this HEAD'
+      ? 'NEXT: stop (Captain rejected read_only_review for this HEAD)'
+      : 'NEXT: stop (Captain rejected read_only_review after the latest reviewed commit; explicit Captain authorization is required)');
+    expect(stdout).toContain('PR_ROUND_CAP: ');
+    expect(stdout).not.toContain('READ_ONLY_VERIFICATION:');
+  };
+
+  const approveReadOnly = (repo: string, env: NodeJS.ProcessEnv, sha: string) => {
+    const a = runBin('gstack-approvals', [
+      'add', '--ask', `Authorize one read-only review at ${sha}`, '--scope', `read_only_review ${sha}`,
+      '--words', 'Approved read-only review of this commit', '--by', 'Captain', '--outcome', 'approved',
+    ], repo, env);
+    expect(a.status, a.stderr || a.stdout).toBe(0);
+  };
+
+  test('exact-head --post-review plans an ordinary full pass past 2 rounds, an approved read_only_review runs once per head, and rejection, ceiling, duplicate, amend and floor rejection stay fail-closed', () => {
     const fx = buildTwoRoundBranch('ro-self-verify');
 
-    // 1. Default convergence mode self-verifies --post-review without Captain approval
-    const plan = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
+    // 1. Two spent rounds plan another ordinary full pass without Captain approval
+    const plan = postReviewPlan(fx, fx.env);
     expect(plan.status, plan.stderr).toBe(0);
-    expect(plan.stdout).toContain('NEXT: full (read-only final review (R51):');
-    expect(plan.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fx.h3.head.slice(0, 12)}`);
-    expect(plan.stdout).toContain('mode=convergence');
+    expectOrdinaryFull(plan.stdout, fx.h3.head);
 
-    // 2. Negative control: explicit fixed2 opt-out refuses and prompts read_only_review
+    // 2. The retired fixed2 switch is read and caps nothing
     const fixedPlan = runBin(
       'gstack-review-plan',
       ['--base', 'main', '--post-review', '--adversarial-ran'],
@@ -703,8 +783,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       { ...fx.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' },
     );
     expect(fixedPlan.status).toBe(0);
-    expect(fixedPlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-    expect(fixedPlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+    expectOrdinaryFull(fixedPlan.stdout, fx.h3.head);
 
     // 3. Negative control: explicit objective cost ceiling breach preserves ceiling reason and suppresses read_only_review hint
     const costPlan = runBin(
@@ -720,15 +799,15 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     const costHdr = costPlan.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
     expect(costHdr).not.toContain('read_only_review');
 
-    // 4. Dispatch the single self-verified read-only pass on H3 cleanly end-to-end
+    // 4. Dispatch the single approved read-only pass on H3 cleanly end-to-end
+    approveReadOnly(fx.repo, fx.env, fx.h3.head);
     const roOut = path.join(fx.work, 'ro-h3');
     const disp = runBin('gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
       '--', '--post-review', '--adversarial-ran', '--gate-tagged', '0',
     ], fx.repo, fx.env);
     expect(disp.status, disp.stderr || disp.stdout).toBe(0);
-    expect(disp.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fx.h3.head.slice(0, 12)}`);
-    expect(disp.stdout).toContain('READ_ONLY:');
+    expect(disp.stdout).toContain(`READ_ONLY_VERIFICATION: authorized head=${fx.h3.head.slice(0, 12)}`);
 
     const mf = readManifest(path.join(roOut, 'pass-manifest.json'));
     expect(mf.read_only).toBe(true);
@@ -757,20 +836,16 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     expect(resumeRo.status, resumeRo.stderr || resumeRo.stdout).toBe(0);
     expect(resumeRo.stdout).toContain('STAGE_RESUME:');
 
-    // 6. Negative control: completing the read-only pass (even issues_found) and committing H4 MUST NOT chain another self-verified --post-review pass
+    // 6. Completing the read-only pass (even issues_found) and committing H4 never carries the H3 approval over to a second read-only pass
     logReviewRow(fx.repo, fx.env, 'review', {
       pass: 3,
       status: 'issues_found',
       findings: [{ fingerprint: 'src/app.ts:1:ro-finding', severity: 'HIGH', action: 'open', blocking: true, summary: 'Found during read-only verify' }],
     });
-    const h4 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return Number.isFinite(x) ? Math.max(0, Math.round(x + 3)) : 0; }\n' }, 'fix: follow up after read-only');
-    const chain = runBin('gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(fx.work, 'ro-h4-chain'), '--pass', 'p4-chain',
-      '--', '--post-review', '--adversarial-ran', '--gate-tagged', '0',
-    ], fx.repo, fx.env);
-    expect(chain.status).toBe(EXIT.refused);
-    expect(chain.stdout).not.toContain('READ_ONLY_VERIFICATION:');
-    expect(h4.head).toHaveLength(40);
+    fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return Number.isFinite(x) ? Math.max(0, Math.round(x + 3)) : 0; }\n' }, 'fix: follow up after read-only');
+    const chain = evaluateDispatchGate(fx.repo, fx.env, { kind: 'pass', nextStep: 'full', readOnly: true, base: 'main' })!;
+    expect(chain.allowed).toBe(false);
+    expect(chain.reason).toBe('read_only_review authorization required for exact HEAD');
 
     // 7. Negative control on a fresh branch: explicit Captain rejection of read_only_review <H3> blocks H3 (suppressing hint) AND cannot be bypassed by amending or committing H4
     const fxRej = buildTwoRoundBranch('ro-captain-reject-no-bypass');
@@ -783,8 +858,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     expect(rej.status, rej.stderr).toBe(0);
     const rejPlan = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxRej.repo, fxRej.env);
     expect(rejPlan.status).toBe(0);
-    expect(rejPlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-    expect(rejPlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+    expectRejected(rejPlan.stdout, 'this HEAD');
     const rejHdr = rejPlan.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
     expect(rejHdr).not.toContain('read_only_review');
 
@@ -792,16 +866,14 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     fxRej.git(['commit', '--amend', '--no-edit', '--date', '2026-12-21T03:00:00Z']);
     const amendBypass = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxRej.repo, fxRej.env);
     expect(amendBypass.status).toBe(0);
-    expect(amendBypass.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-    expect(amendBypass.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+    expectRejected(amendBypass.stdout, 'an earlier commit');
 
     const h4Rej = fxRej.commit({ 'src/app.ts': 'export function calc(x: number): number { return Number.isFinite(x) ? Math.max(0, Math.round(x + 4)) : 0; }\n' }, 'fix: try bypassing rejection');
     const rejBypass = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxRej.repo, fxRej.env);
     expect(rejBypass.status).toBe(0);
-    expect(rejBypass.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-    expect(rejBypass.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+    expectRejected(rejBypass.stdout, 'an earlier commit');
 
-    // Floor-commit rejection (rejecting read_only_review <h2.head>) also blocks descendant h3 self-verification
+    // Floor-commit rejection (rejecting read_only_review <h2.head>) also blocks descendant h3
     const fxFloorRej = buildTwoRoundBranch('ro-floor-reject');
     expect(runBin('gstack-approvals', [
       'add', '--ask', `Reject RO at floor ${fxFloorRej.h2.head}`,
@@ -811,8 +883,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     ], fxFloorRej.repo, fxFloorRej.env).status).toBe(0);
     const floorRejPlan = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxFloorRej.repo, fxFloorRej.env);
     expect(floorRejPlan.status).toBe(0);
-    expect(floorRejPlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-    expect(floorRejPlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+    expectRejected(floorRejPlan.stdout, 'an earlier commit');
 
     // Explicit Captain approval on H4 still unlocks H4 cleanly
     const appH4 = runBin('gstack-approvals', [
@@ -846,7 +917,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     patchLastRowTs(fxPre.repo, fxPre.branch, fxPre.env, 'not-a-timestamp', 'also-invalid');
     const prePlan = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxPre.repo, fxPre.env);
     expect(prePlan.status, prePlan.stderr).toBe(0);
-    expect(prePlan.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fxPre.h3.head.slice(0, 12)}`);
+    expectOrdinaryFull(prePlan.stdout, fxPre.h3.head);
 
     // 2. Malformed-timestamp rejection at H3 MUST beat a valid-timestamp approval at H3 (+Infinity > finite ts)
     const fxSame = buildTwoRoundBranch('ro-malformed-ts-same-head');
@@ -861,16 +932,14 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     patchLastRowTs(fxSame.repo, fxSame.branch, fxSame.env, 'not-a-timestamp', 'also-invalid');
     const samePlan = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxSame.repo, fxSame.env);
     expect(samePlan.status).toBe(0);
-    expect(samePlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-    expect(samePlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+    expectRejected(samePlan.stdout, 'this HEAD');
 
     // 3. Malformed-timestamp rejection on a sibling amended commit MUST still block descendant H4 (nonFiniteTs && !strictlyPredatesFloor)
     fxSame.git(['commit', '--amend', '--no-edit', '--date', '2026-12-21T04:00:00Z']);
     const h4Sibling = fxSame.commit({ 'src/app.ts': 'export function calc(x: number): number { return Number.isFinite(x) ? Math.max(0, Math.round(x + 5)) : 0; }\n' }, 'fix: post-amend commit');
     const sibPlan = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxSame.repo, fxSame.env);
     expect(sibPlan.status).toBe(0);
-    expect(sibPlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-    expect(sibPlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+    expectRejected(sibPlan.stdout, 'an earlier commit');
     expect(h4Sibling.head).toHaveLength(40);
 
     // 4. Malformed-timestamp approved row (-Infinity) MUST NOT beat a valid-timestamp rejected row on H3
@@ -886,11 +955,10 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     patchLastRowTs(fxBadApp.repo, fxBadApp.branch, fxBadApp.env, 'invalid-date', 'also-invalid');
     const badAppPlan = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxBadApp.repo, fxBadApp.env);
     expect(badAppPlan.status).toBe(0);
-    expect(badAppPlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-    expect(badAppPlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+    expectRejected(badAppPlan.stdout, 'this HEAD');
   }, 60_000);
 
-  test('fail-closed countertests: active same-head cap-refusal stop, convergence stop H4 bypass, persisted rollback, and unlocated blockers stay blocked', () => {
+  test('fail-closed countertests: active same-head cap-refusal stop, convergence stop H4 bypass (with or without a persisted rollback record), and unlocated blockers stay blocked', () => {
     const fx = makeSelfProceedRepo('ro-same-head-refusal');
     const h1 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 2; }\n' }, 'feat: v1');
     logReviewRow(fx.repo, fx.env, 'review', {
@@ -913,7 +981,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       '--', '--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0',
     ], fx.repo, fx.env);
     expect(p3.status).toBe(EXIT.refused);
-    expect(p3.stdout + p3.stderr).toContain('PR_ROUND_CAP');
+    expect(p3.stdout + p3.stderr).toContain('convergence stopped (stop_captain_rescope: ineffective_fix_loop,repeated_identical_findings)');
 
     // Slapping --post-review on the exact same refused HEAD H3 MUST NOT bypass the same-head cap-refusal stop
     const bypass = runBin('gstack-review-dispatch', [
@@ -932,7 +1000,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     expect(convBypassH4.status).toBe(EXIT.refused);
     expect(convBypassH4.stdout).not.toContain('READ_ONLY_VERIFICATION:');
 
-    // Persisted convergence rollback also blocks clean descendant H4
+    // A persisted rollback record caps nothing and clears nothing: the recorded convergence stop still blocks H4
     const summary = readBranchRoundSummary(fx.repo, fx.env)!;
     const convFile = convergenceStatePath(fx.env, summary.slug, fx.branch);
     fs.mkdirSync(path.dirname(convFile), { recursive: true });
@@ -948,6 +1016,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     const rbPlan = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
     expect(rbPlan.status).toBe(0);
     expect(rbPlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+    expect(rbPlan.stdout).toContain('convergence stopped (stop_captain_rescope: ineffective_fix_loop,repeated_identical_findings)');
     expect(rbPlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
     expect(h4.head).toHaveLength(40);
 
@@ -1023,22 +1092,26 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       ], repo, env);
       expect(r.status, r.stderr).toBe(0);
     };
+    const unapprovedReadOnly = (repo: string, env: NodeJS.ProcessEnv) => {
+      const g = evaluateDispatchGate(repo, env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })!;
+      expect(g.allowed).toBe(false);
+      return g.reason;
+    };
 
-    // exact_head x pending and exact_head x standing: ignored alone (blocked under fixed2, self-verifies in convergence) and preserves prior rejectedAtHead
+    // exact_head x pending and exact_head x standing: ignored alone (an ordinary full pass, with or without fixed2, and no read-only grant) and preserves prior rejectedAtHead
     for (const action of ['pending', 'standing'] as const) {
       const fx = buildTwoRoundBranch(`ro-matrix-exact-${action}`);
       addRow(fx.repo, fx.env, fx.h3.head, action);
       const fixed = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, { ...fx.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' });
-      expect(fixed.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-      expect(fixed.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+      expectOrdinaryFull(fixed.stdout, fx.h3.head);
       const conv = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
-      expect(conv.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fx.h3.head.slice(0, 12)}`);
+      expectOrdinaryFull(conv.stdout, fx.h3.head);
+      expect(unapprovedReadOnly(fx.repo, fx.env)).toBe('read_only_review authorization required for exact HEAD');
 
       addRow(fx.repo, fx.env, fx.h3.head, 'rejected');
       addRow(fx.repo, fx.env, fx.h3.head, action);
       const afterRej = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
-      expect(afterRej.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-      expect(afterRej.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+      expectRejected(afterRej.stdout, 'this HEAD');
     }
 
     // floor_or_post_floor_head x pending and standing: neither blocks alone nor clears prior floor rejection
@@ -1046,21 +1119,20 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       const fx = buildTwoRoundBranch(`ro-matrix-floor-${action}`);
       addRow(fx.repo, fx.env, fx.h2.head, action);
       const alone = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
-      expect(alone.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fx.h3.head.slice(0, 12)}`);
+      expectOrdinaryFull(alone.stdout, fx.h3.head);
 
       addRow(fx.repo, fx.env, fx.h2.head, 'rejected');
       addRow(fx.repo, fx.env, fx.h2.head, action);
       const afterRej = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
-      expect(afterRej.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-      expect(afterRej.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+      expectRejected(afterRej.stdout, 'an earlier commit');
     }
 
-    // pre_floor_head x approved: never grants HEAD under fixed2, and clears a prior post-floor-timestamped rejection on H1
+    // pre_floor_head x approved: never grants HEAD a read-only pass, and clears a prior post-floor-timestamped rejection on H1
     {
       const fx = buildTwoRoundBranch('ro-matrix-prefloor-approved');
       addRow(fx.repo, fx.env, fx.h1.head, 'rejected');
       const blockedByPostFloorTsRej = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
-      expect(blockedByPostFloorTsRej.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+      expectRejected(blockedByPostFloorTsRej.stdout, 'an earlier commit');
       addRow(fx.repo, fx.env, fx.h1.head, 'approved');
       // Patch approved row timestamp strictly later than rejected row so approved supersedes rejected on H1 deterministically
       const loc = locateApprovals({ cwd: fx.repo, branch: fx.branch, env: fx.env });
@@ -1069,23 +1141,25 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       rows[rows.length - 1].recorded_at = new Date(Date.now() + 60_000).toISOString();
       fs.writeFileSync(loc.file, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
       const fixed = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, { ...fx.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' });
-      expect(fixed.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+      expectOrdinaryFull(fixed.stdout, fx.h3.head);
       const cleared = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
-      expect(cleared.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fx.h3.head.slice(0, 12)}`);
+      expectOrdinaryFull(cleared.stdout, fx.h3.head);
+      expect(unapprovedReadOnly(fx.repo, fx.env)).toBe('read_only_review authorization required for exact HEAD');
     }
 
-    // pre_floor_head x pending and standing: neither grants fixed2 nor blocks descendant convergence self-verify
+    // pre_floor_head x pending and standing: neither grants a read-only pass nor blocks the descendant's ordinary pass
     for (const action of ['pending', 'standing'] as const) {
       const fx = buildTwoRoundBranch(`ro-matrix-prefloor-${action}`);
       addRow(fx.repo, fx.env, fx.h1.head, action);
       const fixed = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, { ...fx.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' });
-      expect(fixed.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+      expectOrdinaryFull(fixed.stdout, fx.h3.head);
       const conv = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
-      expect(conv.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fx.h3.head.slice(0, 12)}`);
+      expectOrdinaryFull(conv.stdout, fx.h3.head);
+      expect(unapprovedReadOnly(fx.repo, fx.env)).toBe('read_only_review authorization required for exact HEAD');
     }
   }, 120_000);
 
-  test('persisted_state_corrupt_json remains recoverable, persisted rollback blocks clean branch non-vacuously, and reversible fixed2 dispatch refusal recovers', () => {
+  test('persisted_state_corrupt_json remains recoverable, and a persisted rollback or fixed2 switch no longer blocks a clean branch or records a stop', () => {
     // 1. Corrupt convergence JSON records persisted_state_corrupt_json (NOT persisted_rollback_active) and recovers cleanly once deleted
     const fxCorrupt = buildTwoRoundBranch('ro-corrupt-conv-recover');
     const sumCorrupt = readBranchRoundSummary(fxCorrupt.repo, fxCorrupt.env)!;
@@ -1114,7 +1188,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     expect(afterRepairH4?.allowed).toBe(true);
     expect(h4Recover.head).toHaveLength(40);
 
-    // 2. Non-vacuous persisted rollback blocks an otherwise-eligible clean branch with persisted_rollback_active
+    // 2. A persisted rollback record is read without error and caps nothing
     const fxRb = buildTwoRoundBranch('ro-clean-rollback');
     const sumRb = readBranchRoundSummary(fxRb.repo, fxRb.env)!;
     const rbFile = convergenceStatePath(fxRb.env, sumRb.slug, fxRb.branch);
@@ -1130,38 +1204,36 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     }) + '\n');
     const rbPlan = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxRb.repo, fxRb.env);
     expect(rbPlan.status).toBe(0);
-    expect(rbPlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
-    expect(rbPlan.stdout).toContain('persisted_rollback_active');
-    expect(rbPlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+    expectOrdinaryFull(rbPlan.stdout, fxRb.h3.head);
+    expect(rbPlan.stdout).not.toContain('persisted_rollback_active');
 
-    // 3. Dispatching --post-review under explicit fixed2 opt-out records a reversible stop; unsetting fixed2 recovers to self-verify
+    // 3. Dispatching --post-review under the retired fixed2 switch admits an ordinary pass and records no stop
     const fxFixed = buildTwoRoundBranch('ro-fixed2-recover');
     const fixedDisp = runBin('gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fxFixed.work, 'fixed-p3'), '--pass', 'p3-fixed',
       '--', '--post-review', '--adversarial-ran', '--gate-tagged', '0',
     ], fxFixed.repo, { ...fxFixed.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' });
-    expect(fixedDisp.status).toBe(EXIT.refused);
-    expect(fixedDisp.stdout + fixedDisp.stderr).toContain('PR_ROUND_CAP');
-    const recoveredDisp = runBin('gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(fxFixed.work, 'recovered-p3'), '--pass', 'p3-rec',
-      '--', '--post-review', '--adversarial-ran', '--gate-tagged', '0',
-    ], fxFixed.repo, fxFixed.env);
-    expect(recoveredDisp.status, recoveredDisp.stderr || recoveredDisp.stdout).toBe(0);
-    expect(recoveredDisp.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fxFixed.h3.head.slice(0, 12)}`);
+    expect(fixedDisp.status, fixedDisp.stderr || fixedDisp.stdout).toBe(0);
+    expectOrdinaryFull(fixedDisp.stdout, fxFixed.h3.head);
+    const fixedMf = readManifest(path.join(fxFixed.work, 'fixed-p3', 'pass-manifest.json'));
+    expect(fixedMf.read_only).toBeUndefined();
+    expect(fixedMf.bound_head).toBe(fxFixed.h3.head);
+    expect(readBranchRoundSummary(fxFixed.repo, fxFixed.env)!.stops).toEqual([]);
   }, 90_000);
 
-  test('self-verified --post-review continuation enforces ceilings, rollback, invalid mode, and Captain rejection across render and standalone Step 11 voices (2/2 and 3/2)', () => {
+  test('an approved read-only --post-review pass enforces ceilings and Captain rejection across render and standalone Step 11 voices after 2 and 3 rounds, while rollback and unknown cap modes block nothing', () => {
     const fx = buildTwoRoundBranch('ro-voices-guards');
     const roOut = path.join(fx.work, 'ro-step9');
-    // Dispatch self-verified --post-review WITHOUT --adversarial-ran so Step 11 voices remain eligible
+    // Dispatch the approved --post-review pass WITHOUT --adversarial-ran so Step 11 voices remain eligible
+    approveReadOnly(fx.repo, fx.env, fx.h3.head);
     const disp = runBin('gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
       '--', '--post-review', '--gate-tagged', '0',
     ], fx.repo, fx.env);
     expect(disp.status, disp.stderr || disp.stdout).toBe(0);
-    expect(disp.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fx.h3.head.slice(0, 12)}`);
+    expect(disp.stdout).toContain(`READ_ONLY_VERIFICATION: authorized head=${fx.h3.head.slice(0, 12)}`);
 
-    // Active render continues cleanly under self-verify and blocks under cost/elapsed ceiling
+    // Active render continues cleanly under the approval and blocks under cost/elapsed ceiling
     const renderOk = evaluateDispatchGate(fx.repo, fx.env, { kind: 'render', out: roOut, role: 'red-team', base: 'main' });
     expect(renderOk?.allowed).toBe(true);
     const renderElapsedBlocked = evaluateDispatchGate(
@@ -1174,14 +1246,14 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     // Log clean Step 9 review on H3
     logReviewRow(fx.repo, fx.env, 'review', { pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
 
-    // Standalone pass --voices & plan voices MUST block on cost cap, elapsed cap, invalid mode, persisted rollback, and Captain rejection
+    // Standalone pass --voices & plan voices MUST block on cost cap, elapsed cap and Captain rejection; an unknown cap mode or a persisted rollback blocks nothing
     const passVoicesCost = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '50', GSTACK_OBJECTIVE_LIST_COST_USD: '75' }, { kind: 'pass', voicesOnly: true, nextStep: 'voices', base: 'main' });
     expect(passVoicesCost?.allowed).toBe(false);
     expect(passVoicesCost?.reason).toContain('objective cost');
 
     const passVoicesInvalid = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_REVIEW_CAP_MODE: 'bogus_cap_mode' }, { kind: 'pass', voicesOnly: true, nextStep: 'voices', base: 'main' });
-    expect(passVoicesInvalid?.allowed).toBe(false);
-    expect(passVoicesInvalid?.reason).toContain('invalid_fail_closed');
+    expect(passVoicesInvalid?.allowed, passVoicesInvalid?.reason).toBe(true);
+    expect(passVoicesInvalid?.mode).toBe('non-round');
 
     const sumV = readBranchRoundSummary(fx.repo, fx.env)!;
     const rbFileV = convergenceStatePath(fx.env, sumV.slug, fx.branch);
@@ -1191,20 +1263,20 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       pilot_config: { pilot_enabled: false, review_cap_mode: 'fixed2', rollback_state: { active: true, reason: 'explicit_rollback', activated_at: new Date().toISOString() } },
     }) + '\n');
     const passVoicesRb = evaluateDispatchGate(fx.repo, fx.env, { kind: 'pass', voicesOnly: true, nextStep: 'voices', base: 'main' });
-    expect(passVoicesRb?.allowed).toBe(false);
-    expect(passVoicesRb?.reason).toContain('persisted_rollback_active');
+    expect(passVoicesRb?.allowed, passVoicesRb?.reason).toBe(true);
+    expect(passVoicesRb?.mode).toBe('non-round');
     fs.rmSync(rbFileV, { force: true });
 
     // Positive control: without blocks, standalone pass --voices succeeds and creates a voices_only manifest
     const voicesOut = path.join(fx.work, 'ro-voices');
     const passVoicesOk = runBin('gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', voicesOut, '--pass', 'p3-voices', '--voices',
-      '--', '--gate-tagged', '0',
+      '--', '--pass', '1', '--last', 'full', '--gate-tagged', '1',
     ], fx.repo, fx.env);
     expect(passVoicesOk.status, passVoicesOk.stderr || passVoicesOk.stdout).toBe(0);
     const voicesMf = path.join(voicesOut, 'pass-manifest.json');
 
-    // Stage --stage voices on the voices_only manifest MUST also block under cost cap, invalid mode, and Captain rejection
+    // Stage --stage voices on the voices_only manifest MUST also block under cost cap and Captain rejection
     const stageVoicesCost = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '50', GSTACK_OBJECTIVE_LIST_COST_USD: '75' }, { kind: 'stage', manifestPath: voicesMf, stage: 'voices', base: 'main' });
     expect(stageVoicesCost?.allowed).toBe(false);
     expect(stageVoicesCost?.reason).toContain('objective cost');
@@ -1220,7 +1292,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     expect(stageVoicesRej?.allowed).toBe(false);
     expect(stageVoicesRej?.reason).toContain('Captain rejected read_only_review');
 
-    // Rounds=3 (rounds > cap) standalone pass --voices also blocks on Captain read_only_review rejection
+    // After 3 rounds standalone pass --voices also blocks on Captain read_only_review rejection
     const fxR3 = buildTwoRoundBranch('ro-r3-voices-reject');
     const p3Out = path.join(fxR3.work, 'p3-conv');
     expect(runBin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p3Out, '--pass', 'p3', '--', '--gate-tagged', '0'], fxR3.repo, fxR3.env).status).toBe(0);
@@ -1234,7 +1306,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     expect(r3VoicesRej?.reason).toContain('Captain rejected read_only_review');
   }, 120_000);
 
-  test('omitting --post-review cannot bypass Captain read_only_review rejection (exact HEAD, amend, floor, shared voices), corrupt store reports file error, dirty dispatch recovers, mixed external rounds stay gated, and pre-floor/later approval order works', () => {
+  test('omitting --post-review cannot bypass Captain read_only_review rejection (exact HEAD, amend, floor, shared voices), corrupt store reports file error, dirty dispatch recovers, mixed external rounds get an ordinary pass but no read-only grant, and pre-floor/later approval order works', () => {
     // 1. Omitting --post-review after exact-HEAD, amended, or floor rejection stays blocked (cannot bypass via convergence-continue)
     const fxBypass = buildTwoRoundBranch('ro-omit-postreview-bypass');
     expect(runBin('gstack-approvals', [
@@ -1325,9 +1397,11 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     fxDirty.commit({ 'src/app.ts': 'export function calc(x: number): number { return Number.isFinite(x) ? Math.max(0, Math.round(x + 7)) : 0; }\n' }, 'fix: commit dirty edits');
     const cleanRecover = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxDirty.repo, fxDirty.env);
     expect(cleanRecover.status).toBe(0);
-    expect(cleanRecover.stdout).toContain('READ_ONLY_VERIFICATION: self-verified');
+    expect(cleanRecover.stdout).toContain('NEXT: full (pass 1 reviews the whole diff)');
+    expect(cleanRecover.stdout).toContain('decision=post_convergence_new_head');
+    expect(cleanRecover.stdout).not.toContain('PR_ROUND_CAP');
 
-    // 4. Mixed local + unverified external PR rounds (priorRounds=1, 1 local round -> rounds=2 > authFixRecs=1) refuses self-verify
+    // 4. Mixed local + unverified external PR rounds (priorRounds=1, 1 local round) plan an ordinary full pass and never self-authorize a read-only one
     const fxMixed = makeSelfProceedRepo('ro-mixed-external-rounds');
     fxMixed.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 2; }\n' }, 'feat: r1');
     logReviewRow(fxMixed.repo, fxMixed.env, 'review', { pass: 1, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
@@ -1336,20 +1410,14 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       '--base', 'main', '--post-review', '--prior-rounds', '1', '--prior-full', '1', '--pass', '1', '--last', 'full', '--adversarial-ran',
     ], fxMixed.repo, fxMixed.env);
     expect(mixedPlan.status).toBe(0);
-    expect(mixedPlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+    expect(mixedPlan.stdout).toContain('NEXT: full (edits after the review bound (Step 16 stage 2.1) plan as a fix to a gate-class path, never a note: a fix touched a gate-class path: full pass on the range)');
+    expect(mixedPlan.stdout).not.toContain('PR_ROUND_CAP');
     expect(mixedPlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
-
-    // 4b. Unmatched standalone voice (log_skill) or fix_range row on a verified branch does NOT falsely refuse self-verify
-    const fxVoiceRec = buildTwoRoundBranch('ro-unmatched-voice-row');
-    const stVoice = runBin('gstack-review-log', ['--start', 'codex-review'], fxVoiceRec.repo, fxVoiceRec.env);
-    expect(stVoice.status).toBe(0);
-    expect(runBin('gstack-review-log', ['--finish', stVoice.stdout, JSON.stringify({
-      skill: 'codex-review', via: 'ship', review_scope: 'frozen', completed: true, converged: true,
-      pass: 2, status: 'clean', issues_found: 0, blocking_count: 0, findings: [],
-    })], fxVoiceRec.repo, fxVoiceRec.env).status).toBe(0);
-    const voiceRecPlan = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxVoiceRec.repo, fxVoiceRec.env);
-    expect(voiceRecPlan.status).toBe(0);
-    expect(voiceRecPlan.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fxVoiceRec.h3.head.slice(0, 12)}`);
+    const mixedReadOnly = evaluateDispatchGate(fxMixed.repo, fxMixed.env, {
+      kind: 'plan', nextStep: 'full', readOnly: true, postReview: true, base: 'main', priorRounds: 1, priorFull: 1, pass: 1, last: 'full',
+    })!;
+    expect(mixedReadOnly.allowed).toBe(false);
+    expect(mixedReadOnly.reason).toBe('read_only_review authorization required for exact HEAD');
 
     // 5. Finite pre-floor timestamp rejection on H1 (< floorCompletedMs) does NOT block H3; strictly-later valid approval clears H3 and H2 rejections
     const fxTs = buildTwoRoundBranch('ro-finite-prefloor-and-clear');
@@ -1363,9 +1431,9 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     tsRows[0].recorded_at = '2020-01-01T00:00:00.000Z';
     fs.writeFileSync(locTs.file, tsRows.map(r => JSON.stringify(r)).join('\n') + '\n');
     const preOk = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxTs.repo, fxTs.env);
-    expect(preOk.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fxTs.h3.head.slice(0, 12)}`);
+    expectOrdinaryFull(preOk.stdout, fxTs.h3.head);
 
-    // Reject floor H2 then strictly-later approve H2 -> H3 self-verifies cleanly
+    // Reject floor H2 then strictly-later approve H2 -> H3 gets an ordinary pass
     expect(runBin('gstack-approvals', [
       'add', '--ask', 'Reject H2', '--scope', `read_only_review ${fxTs.h2.head}`,
       '--words', 'Hold H2', '--by', 'Captain', '--outcome', 'rejected',
@@ -1378,7 +1446,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     tsRows2[tsRows2.length - 1].recorded_at = new Date(Date.now() + 60_000).toISOString();
     fs.writeFileSync(locTs.file, tsRows2.map(r => JSON.stringify(r)).join('\n') + '\n');
     const h2Cleared = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxTs.repo, fxTs.env);
-    expect(h2Cleared.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fxTs.h3.head.slice(0, 12)}`);
+    expectOrdinaryFull(h2Cleared.stdout, fxTs.h3.head);
 
     // Reject H3 then strictly-later approve H3 -> H3 is explicitly authorized
     expect(runBin('gstack-approvals', [
@@ -1395,6 +1463,29 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     const h3Cleared = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxTs.repo, fxTs.env);
     expect(h3Cleared.stdout).toContain(`READ_ONLY_VERIFICATION: authorized head=${fxTs.h3.head.slice(0, 12)}`);
   }, 120_000);
+
+  test('an unmatched standalone voice row at the head of a verified branch does not refuse the next --post-review pass', () => {
+    const fx = buildTwoRoundBranch('ro-unmatched-voice-row');
+    logReviewRow(fx.repo, fx.env, 'codex-review', { pass: 2, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+    const plan = postReviewPlan(fx, fx.env);
+    expect(plan.status).toBe(0);
+    expectOrdinaryFull(plan.stdout, fx.h3.head);
+  }, 60_000);
+
+  test('standalone pass --voices after a clean third round succeeds and creates a voices_only manifest', () => {
+    const fx = buildTwoRoundBranch('voices-after-clean-round-3');
+    expect(runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fx.work, 'p3'), '--pass', 'p3', '--', '--post-review', '--gate-tagged', '0',
+    ], fx.repo, fx.env).status).toBe(0);
+    logReviewRow(fx.repo, fx.env, 'review', { pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+    const voicesOut = path.join(fx.work, 'p3-voices');
+    const voices = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', voicesOut, '--pass', 'p3-voices', '--voices',
+      '--', '--gate-tagged', '0',
+    ], fx.repo, fx.env);
+    expect(voices.status, voices.stderr || voices.stdout).toBe(0);
+    expect(readManifest(path.join(voicesOut, 'pass-manifest.json')).voices_only).toBe(true);
+  }, 60_000);
 
   test('checkExplicitConvergenceCeilings 7-variant matrix: uncapped unavailable/normal pass best-effort; explicit/inherited cap under/over/unknown/invalid and elapsed limits enforced', () => {
     const fx = buildTwoRoundBranch('ro-explicit-ceilings-matrix');
@@ -2005,7 +2096,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     }
   }, 120_000);
 
-  test('self-verified read_only Step 9 PR stub reconciliation, gate-class Step 11 voices on blockers, and H4 approval ordering', () => {
+  test('approved read_only Step 9 PR stub reconciliation, gate-class Step 11 voices on blockers, and H4 approval ordering', () => {
     const addRoOutcome = (repo: string, env: NodeJS.ProcessEnv, sha: string, outcome: 'approved' | 'rejected') => {
       const r = runBin('gstack-approvals', [
         'add', '--ask', `RO ${outcome} ${sha.slice(0, 8)}`, '--scope', `read_only_review ${sha}`,
@@ -2014,16 +2105,17 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       expect(r.status, r.stderr || r.stdout).toBe(0);
     };
 
-    // B1 (Positive): open-PR stub reconciliation after self-verified read_only Step 9 keeps external_prior_rounds=0 and allows Step 11 voices (same-run --pass 3 and fresh-run --prior-rounds 2 --pass 1)
+    // B1 (Positive): open-PR stub reconciliation after an approved read_only Step 9 keeps external_prior_rounds=0 and allows Step 11 voices (same-run --pass 3 and fresh-run --prior-rounds 2 --pass 1)
     {
       const fx = buildTwoRoundBranch('ro-pr-stub-voices-ok');
+      addRoOutcome(fx.repo, fx.env, fx.h3.head, 'approved');
       const roOut = path.join(fx.work, 'ro-b1');
       const disp = runBin('gstack-review-dispatch', [
         'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
         '--', '--post-review', '--gate-tagged', '0',
       ], fx.repo, fx.env);
       expect(disp.status, disp.stderr || disp.stdout).toBe(0);
-      expect(disp.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fx.h3.head.slice(0, 12)}`);
+      expect(disp.stdout).toContain(`READ_ONLY_VERIFICATION: authorized head=${fx.h3.head.slice(0, 12)}`);
       logReviewRow(fx.repo, fx.env, 'review', { pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
 
       // Simulate open PR body stubbed with rounds=3 (2 local fix + 1 completed local read_only Step 9 on H3)
@@ -2083,7 +2175,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       expect(stageVoices.status, stageVoices.stderr || stageVoices.stdout).toBe(0);
       expect(stageVoices.stdout).toContain('STAGE: voices');
 
-      // B2 (Negative control): unmatched external PR-body round on another session/head MUST NOT be masked by local read_only Step 9
+      // B2 (Negative control): unmatched external PR-body round on another session/head MUST NOT be masked by local read_only Step 9; it is counted and never stops the voices
       const extHead = 'a'.repeat(40);
       const bodyWithExt = placeRunEntry(bodyR2, runStub({
         head: extHead, run: 'ext-other-machine', status: 'started',
@@ -2092,15 +2184,18 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       const recExt = reconcileExternalPrHistoryFromBody(fx.repo, fx.env, bodyWithExt, { activeRun: 'ship-run-2', authoritative: true });
       expect(recExt.ok).toBe(true);
       expect(JSON.parse(fs.readFileSync(locB1.file, 'utf8')).external_prior_rounds).toBeGreaterThanOrEqual(1);
-      const blockedAfterExt = evaluateDispatchGate(fx.repo, fx.env, {
+      const afterExt = evaluateDispatchGate(fx.repo, fx.env, {
         kind: 'plan', base: 'main', nextStep: 'voices', prBody: bodyWithExt,
       })!;
-      expect(blockedAfterExt.allowed).toBe(false);
+      expect(afterExt.summary?.has_external_rounds).toBe(true);
+      expect(afterExt.allowed, afterExt.reason).toBe(true);
+      expect(afterExt.mode).toBe('non-round');
     }
 
-    // C1 (Positive): gate-class self-verified read_only Step 9 with blocking_open allows Step 11 voices planning & dispatch (and never escalates to convergence-continue)
+    // C1 (Positive): gate-class approved read_only Step 9 with blocking_open allows Step 11 voices planning & dispatch (and never escalates to convergence-continue)
     {
       const fx = buildTwoRoundBranch('ro-gate-blocking-voices');
+      addRoOutcome(fx.repo, fx.env, fx.h3.head, 'approved');
       const roOut = path.join(fx.work, 'ro-c1');
       const disp = runBin('gstack-review-dispatch', [
         'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
@@ -2194,6 +2289,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     // Bug 2 (excess-only roStep9InRun deduction): 2 local fix + 1 local read_only in same run with --prior-rounds 1 --prior-full 1 --pass 2 --last full MUST keep rounds=3 and has_external_rounds=true
     {
       const fx = buildTwoRoundBranch('ro-bug2-excess-only');
+      addRoOutcome(fx.repo, fx.env, fx.h3.head, 'approved');
       const roOut = path.join(fx.work, 'ro-b2');
       const disp = runBin('gstack-review-dispatch', [
         'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
@@ -2205,12 +2301,14 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       expect(sumBug2.rounds).toBe(3);
       expect(sumBug2.has_external_rounds).toBe(true);
       const gateBug2 = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', base: 'main', nextStep: 'voices', priorRounds: 1, priorFull: 1, pass: 2, last: 'full' })!;
-      expect(gateBug2.allowed).toBe(false);
+      expect(gateBug2.allowed, gateBug2.reason).toBe(true);
+      expect(gateBug2.mode).toBe('non-round');
     }
 
     // Bug 3 (gstack-ship-receipt history cmdHistory): subtracts matched local read_only Step 9 from PR_REVIEW_FLAGS while preserving genuine unmatched external rounds
     {
       const fx = buildTwoRoundBranch('ro-bug3-cmd-history');
+      addRoOutcome(fx.repo, fx.env, fx.h3.head, 'approved');
       expect(changeRunRecord(fx.repo, 'preflight', 'ship-b3-run-2', {}, { env: fx.env }).ok).toBe(true);
       const roOut = path.join(fx.work, 'ro-b3');
       const disp = runBin('gstack-review-dispatch', [
@@ -2235,31 +2333,6 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       const histExt = runBin('gstack-ship-receipt', ['history', '--body', bodyFileExt], fx.repo, fx.env);
       expect(histExt.status, histExt.stderr || histExt.stdout).toBe(0);
       expect(histExt.stdout).toContain('PR_REVIEW_FLAGS: --prior-rounds 3 --prior-full 3');
-    }
-
-    // --voices on a NEXT: full read_only_review pass must refuse with EXIT.usage without burning the slot,
-    // both under explicit Captain approval AND under default-ON self-verification (no non-transient stop poison)
-    {
-      const fx = buildTwoRoundBranch('ro-voices-flag-no-slot-burn');
-      addRoOutcome(fx.repo, fx.env, fx.h3.head, 'approved');
-      const badOut = path.join(fx.work, 'ro-voices-bad');
-      const badDisp = runBin('gstack-review-dispatch', [
-        'pass', '--base', 'main', '--out', badOut, '--pass', 'p3-ro', '--voices',
-        '--', '--post-review', '--gate-tagged', '1',
-      ], fx.repo, fx.env);
-      expect(badDisp.status).toBe(EXIT.usage);
-      expect(fs.existsSync(path.join(badOut, 'pass-manifest.json'))).toBe(false);
-
-      const goodOut = path.join(fx.work, 'ro-full-good');
-      const goodDisp = runBin('gstack-review-dispatch', [
-        'pass', '--base', 'main', '--out', goodOut, '--pass', 'p3-ro',
-        '--', '--post-review', '--gate-tagged', '1',
-      ], fx.repo, fx.env);
-      expect(goodDisp.status, goodDisp.stderr || goodDisp.stdout).toBe(0);
-      expect(goodDisp.stdout).toContain('READ_ONLY_VERIFICATION: authorized');
-      const mf = JSON.parse(fs.readFileSync(path.join(goodOut, 'pass-manifest.json'), 'utf8'));
-      expect(mf.voices_only).toBeUndefined();
-      expect(mf.read_only).toBe(true);
     }
 
     // Bug 1a & 1b (Pass 9): prExternalPriorRounds consumes ALL !readOnly (including run-less) before any readOnly,
@@ -2319,101 +2392,11 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       expect(resScoped.matchedReadOnlyFull).toBeUndefined();
     }
 
-    // Bug 2 (Pass 9): after a self-verified read_only Step 9 pass (even on a converging R1->R2 ruled branch),
-    // omitting --post-review on H3 or H4 MUST NOT enter mutating convergence-continue Round 3
-    {
-      const fx = makeSelfProceedRepo('ro-blocks-convergence-continue');
-      fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 701; }\n' }, 'feat: r1');
-      logReviewRow(fx.repo, fx.env, 'review', {
-        pass: 1, status: 'issues_found', issues_found: 2, blocking_count: 2,
-        findings: [
-          { id: 'p1/r#1', ledger_id: 'p1/r#1', fingerprint: 'src/app.ts:1:testing', root_cause_id: 'src/app.ts:1:testing', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'r1 blocker 1' },
-          { id: 'p1/r#2', ledger_id: 'p1/r#2', fingerprint: 'src/app.ts:1:security', root_cause_id: 'src/app.ts:1:security', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'r1 blocker 2' },
-        ],
-      });
-      const h2 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 702; }\n' }, 'feat: r2');
-      logReviewRow(fx.repo, fx.env, 'review', {
-        pass: 2, status: 'issues_found', issues_found: 1, blocking_count: 1,
-        findings: [
-          { id: 'p2/r#1', ledger_id: 'p2/r#1', fingerprint: 'src/app.ts:1:testing', root_cause_id: 'src/app.ts:1:testing', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'r2 remaining blocker' },
-        ],
-      });
-      const ruleRes = runBin('gstack-approvals', [
-        'rule', '--finding', 'src/app.ts:1:testing', '--head', h2.head,
-        '--reason', 'Ship as disclosed note', '--words', 'Ship with known note', '--by', 'Captain',
-        '--owner-ref', 'RULE-702:2026-12-21T00:00:00Z',
-      ], fx.repo, fx.env);
-      expect(ruleRes.status, ruleRes.stderr || ruleRes.stdout).toBe(0);
-
-      fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 703; }\n' }, 'feat: h3');
-      const roOut = path.join(fx.work, 'ro-h3');
-      const roDisp = runBin('gstack-review-dispatch', [
-        'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
-        '--', '--post-review', '--gate-tagged', '1',
-      ], fx.repo, fx.env);
-      expect(roDisp.status, roDisp.stderr || roDisp.stdout).toBe(0);
-      expect(roDisp.stdout).toContain('READ_ONLY_VERIFICATION: self-verified');
-      logReviewRow(fx.repo, fx.env, 'review', {
-        pass: 3, status: 'issues_found', issues_found: 1, blocking_count: 1,
-        findings: [
-          { id: 'p3-ro/rt#1', ledger_id: 'p3-ro/rt#1', fingerprint: 'src/app.ts:1:cross-cutting', root_cause_id: 'src/app.ts:1:cross-cutting', severity: 'CRITICAL', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'critical defect found in read-only pass' },
-        ],
-      });
-
-      // Omitting --post-review on H3 MUST NOT admit convergence-continue Round 3
-      const h3Conv = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', base: 'main', nextStep: 'full', readOnly: true, postReview: false })!;
-      expect(h3Conv.allowed).toBe(false);
-      expect(h3Conv.reason).toContain('no mutating fix round may follow a read-only pass');
-
-      // Advancing to H4 and omitting --post-review MUST ALSO refuse convergence-continue Round 3
-      const h4 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 704; }\n' }, 'feat: h4');
-      const h4Conv = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', base: 'main', nextStep: 'full', readOnly: true, postReview: false })!;
-      expect(h4Conv.allowed).toBe(false);
-      expect(h4Conv.reason).toContain('no mutating fix round may follow a read-only pass');
-
-      // Explicit Captain read_only_review <H4> approval STILL unlocks non-mutating read-only-verify ONLY
-      addRoOutcome(fx.repo, fx.env, h4.head, 'approved');
-      const h4ApprovedRo = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', base: 'main', nextStep: 'full', readOnly: true, postReview: false })!;
-      expect(h4ApprovedRo.allowed, h4ApprovedRo.reason).toBe(true);
-      expect(h4ApprovedRo.mode).toBe('read-only-verify');
-    }
-
-    // Bug 3 (Pass 9): under default-ON self-verification (no explicit Captain approval),
-    // mistaken --voices on NEXT: full refuses with EXIT.usage AND direct evaluateDispatchGate returns transientRefusal: true
-    // so neither H3 nor H4 is poisoned by a non-transient cap-refusal stop
-    {
-      const fx = buildTwoRoundBranch('ro-self-verify-voices-no-poison');
-      const badOut = path.join(fx.work, 'ro-sv-voices-bad');
-      const badCli = runBin('gstack-review-dispatch', [
-        'pass', '--base', 'main', '--out', badOut, '--pass', 'p3-ro', '--voices',
-        '--', '--post-review', '--gate-tagged', '1',
-      ], fx.repo, fx.env);
-      expect(badCli.status).toBe(EXIT.usage);
-      expect(fs.existsSync(path.join(badOut, 'pass-manifest.json'))).toBe(false);
-
-      // Direct evaluateDispatchGate caller with voicesOnly + postReview + readOnly + nextStep=full gets transientRefusal: true
-      const directBad = evaluateDispatchGate(fx.repo, fx.env, {
-        kind: 'pass', base: 'main', out: badOut, passId: 'p3-ro',
-        voicesOnly: true, postReview: true, readOnly: true, nextStep: 'full',
-      })!;
-      expect(directBad.allowed).toBe(false);
-      expect(directBad.transientRefusal).toBe(true);
-      recordCapRefusal(fx.repo, fx.env, { base: 'main', reason: directBad.reason, transientRefusal: directBad.transientRefusal });
-
-      // Immediate retry WITHOUT --voices on exact same H3 still self-verifies cleanly
-      const goodOut = path.join(fx.work, 'ro-sv-full-good');
-      const goodCli = runBin('gstack-review-dispatch', [
-        'pass', '--base', 'main', '--out', goodOut, '--pass', 'p3-ro',
-        '--', '--post-review', '--gate-tagged', '1',
-      ], fx.repo, fx.env);
-      expect(goodCli.status, goodCli.stderr || goodCli.stdout).toBe(0);
-      expect(goodCli.stdout).toContain('READ_ONLY_VERIFICATION: self-verified');
-    }
-
     // Defect 1 (Pass 10): checkManifestGate binds read_only from the authoritative ledger (matched?.read_only)
     // even when meta.read_only is stripped from pass-manifest.json, and capy-review-pass.js does not mark it NON_CONV
     {
       const fx = buildTwoRoundBranch('ro-manifest-tamper-ledger-bound');
+      addRoOutcome(fx.repo, fx.env, fx.h3.head, 'approved');
       const roOut = path.join(fx.work, 'ro-d1');
       const disp = runBin('gstack-review-dispatch', [
         'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
@@ -2532,6 +2515,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
 
       // End-to-end: run-less prior fix records older than open ship-run-2 must not inflate localFullForOpenRun
       const fx = buildTwoRoundBranch('ro-reconcile-started-at-scope');
+      addRoOutcome(fx.repo, fx.env, fx.h3.head, 'approved');
       const roOut = path.join(fx.work, 'ro-d2b');
       const disp = runBin('gstack-review-dispatch', [
         'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
@@ -2563,9 +2547,10 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     }
 
     // Defect 3 (Pass 10): standalone !activeRunRo scopes fixInRun to roRun (or run-less) so prior-run fix records
-    // do not zero roDeduct and falsely block standalone self-verified Step 11 voices
+    // do not zero roDeduct and falsely block standalone Step 11 voices
     {
       const fx = buildTwoRoundBranch('ro-standalone-voices-no-open-run');
+      addRoOutcome(fx.repo, fx.env, fx.h3.head, 'approved');
       const roOut = path.join(fx.work, 'ro-d3');
       const disp = runBin('gstack-review-dispatch', [
         'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
@@ -2587,12 +2572,165 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       expect(voicesOk.summary?.rounds).toBe(2);
       expect(voicesOk.summary?.has_external_rounds).toBeUndefined();
 
-      // Negative control: --pass 2 (1 excess pass beyond roStep9) still reaches rounds=3 and blocks
-      const voicesBlocked = evaluateDispatchGate(fx.repo, fx.env, {
+      // --pass 2 (1 excess pass beyond roStep9) still reaches rounds=3, which no longer blocks
+      const voicesExcess = evaluateDispatchGate(fx.repo, fx.env, {
         kind: 'plan', base: 'main', nextStep: 'voices', priorRounds: 2, priorFull: 2, pass: 2, last: 'full',
       })!;
-      expect(voicesBlocked.allowed).toBe(false);
-      expect(voicesBlocked.summary?.rounds).toBe(3);
+      expect(voicesExcess.allowed, voicesExcess.reason).toBe(true);
+      expect(voicesExcess.mode).toBe('non-round');
+      expect(voicesExcess.summary?.rounds).toBe(3);
     }
   }, 120_000);
+
+  test('--voices on an approved read_only_review pass refuses with EXIT.usage and leaves the approval usable', () => {
+    const fx = buildTwoRoundBranch('ro-voices-flag-no-slot-burn');
+    approveReadOnly(fx.repo, fx.env, fx.h3.head);
+    const badOut = path.join(fx.work, 'ro-voices-bad');
+    const badDisp = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', badOut, '--pass', 'p3-ro', '--voices',
+      '--', '--post-review', '--gate-tagged', '1',
+    ], fx.repo, fx.env);
+    expect(badDisp.status).toBe(EXIT.usage);
+    expect(fs.existsSync(path.join(badOut, 'pass-manifest.json'))).toBe(false);
+
+    const goodOut = path.join(fx.work, 'ro-full-good');
+    const goodDisp = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', goodOut, '--pass', 'p3-ro',
+      '--', '--post-review', '--gate-tagged', '1',
+    ], fx.repo, fx.env);
+    expect(goodDisp.status, goodDisp.stderr || goodDisp.stdout).toBe(0);
+    expect(goodDisp.stdout).toContain('READ_ONLY_VERIFICATION: authorized');
+    const mf = JSON.parse(fs.readFileSync(path.join(goodOut, 'pass-manifest.json'), 'utf8'));
+    expect(mf.voices_only).toBeUndefined();
+    expect(mf.read_only).toBe(true);
+  }, 60_000);
+
+  test('a mistaken --voices on NEXT: full after 2 rounds refuses with EXIT.usage and leaves the full pass available', () => {
+    const fx = buildTwoRoundBranch('voices-on-full-no-poison');
+    const badOut = path.join(fx.work, 'voices-bad');
+    const badCli = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', badOut, '--pass', 'p3', '--voices',
+      '--', '--post-review', '--gate-tagged', '1',
+    ], fx.repo, fx.env);
+    expect(badCli.status).toBe(EXIT.usage);
+    expect(fs.existsSync(path.join(badOut, 'pass-manifest.json'))).toBe(false);
+    const goodCli = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fx.work, 'full-good'), '--pass', 'p3',
+      '--', '--post-review', '--gate-tagged', '1',
+    ], fx.repo, fx.env);
+    expect(goodCli.status, goodCli.stderr || goodCli.stdout).toBe(0);
+    expectOrdinaryFull(goodCli.stdout, fx.h3.head);
+  }, 60_000);
+
+  test('a transient --voices refusal on a read-only full pass records no stop against the head', () => {
+    const fx = buildTwoRoundBranch('ro-self-verify-voices-no-poison');
+    // Direct evaluateDispatchGate caller with voicesOnly + postReview + readOnly + nextStep=full gets transientRefusal: true
+    const directBad = evaluateDispatchGate(fx.repo, fx.env, {
+      kind: 'pass', base: 'main', out: path.join(fx.work, 'ro-sv-voices-bad'), passId: 'p3-ro',
+      voicesOnly: true, postReview: true, readOnly: true, nextStep: 'full',
+    })!;
+    expect(directBad.allowed).toBe(false);
+    expect(directBad.transientRefusal).toBe(true);
+    recordCapRefusal(fx.repo, fx.env, { base: 'main', reason: directBad.reason, transientRefusal: directBad.transientRefusal });
+
+    // Immediate retry WITHOUT --voices on exact same H3 still dispatches the ordinary full pass
+    const goodCli = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fx.work, 'ro-sv-full-good'), '--pass', 'p3-ro',
+      '--', '--post-review', '--gate-tagged', '1',
+    ], fx.repo, fx.env);
+    expect(goodCli.status, goodCli.stderr || goodCli.stdout).toBe(0);
+    expectOrdinaryFull(goodCli.stdout, fx.h3.head);
+  }, 60_000);
+
+  const buildConvergingBranchWithReadOnlyCritical = (name: string) => {
+    const fx = makeSelfProceedRepo(name);
+    fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 701; }\n' }, 'feat: r1');
+    logReviewRow(fx.repo, fx.env, 'review', {
+      pass: 1, status: 'issues_found', issues_found: 2, blocking_count: 2,
+      findings: [
+        { id: 'p1/r#1', ledger_id: 'p1/r#1', fingerprint: 'src/app.ts:1:testing', root_cause_id: 'src/app.ts:1:testing', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'r1 blocker 1' },
+        { id: 'p1/r#2', ledger_id: 'p1/r#2', fingerprint: 'src/app.ts:1:security', root_cause_id: 'src/app.ts:1:security', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'r1 blocker 2' },
+      ],
+    });
+    const h2 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 702; }\n' }, 'feat: r2');
+    logReviewRow(fx.repo, fx.env, 'review', {
+      pass: 2, status: 'issues_found', issues_found: 1, blocking_count: 1,
+      findings: [
+        { id: 'p2/r#1', ledger_id: 'p2/r#1', fingerprint: 'src/app.ts:1:testing', root_cause_id: 'src/app.ts:1:testing', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'r2 remaining blocker' },
+      ],
+    });
+    const ruleRes = runBin('gstack-approvals', [
+      'rule', '--finding', 'src/app.ts:1:testing', '--head', h2.head,
+      '--reason', 'Ship as disclosed note', '--words', 'Ship with known note', '--by', 'Captain',
+      '--owner-ref', 'RULE-702:2026-12-21T00:00:00Z',
+    ], fx.repo, fx.env);
+    expect(ruleRes.status, ruleRes.stderr || ruleRes.stdout).toBe(0);
+
+    const h3 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 703; }\n' }, 'feat: h3');
+    approveReadOnly(fx.repo, fx.env, h3.head);
+    const roOut = path.join(fx.work, 'ro-h3');
+    const roDisp = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
+      '--', '--post-review', '--gate-tagged', '1',
+    ], fx.repo, fx.env);
+    expect(roDisp.status, roDisp.stderr || roDisp.stdout).toBe(0);
+    expect(roDisp.stdout).toContain(`READ_ONLY_VERIFICATION: authorized head=${h3.head.slice(0, 12)}`);
+    logReviewRow(fx.repo, fx.env, 'review', {
+      pass: 3, status: 'issues_found', issues_found: 1, blocking_count: 1,
+      findings: [
+        { id: 'p3-ro/rt#1', ledger_id: 'p3-ro/rt#1', fingerprint: 'src/app.ts:1:cross-cutting', root_cause_id: 'src/app.ts:1:cross-cutting', severity: 'CRITICAL', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'critical defect found in read-only pass' },
+      ],
+    });
+    return { ...fx, h3 };
+  };
+
+  test('after an approved read-only pass finds a critical, the fix commit gets an ordinary pass and a read-only one needs its own approval', () => {
+    const fx = buildConvergingBranchWithReadOnlyCritical('ro-critical-then-fix');
+    // Advancing to H4: a read-only pass needs its own approval, an ordinary pass does not
+    const h4 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 704; }\n' }, 'feat: h4');
+    const h4Conv = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', base: 'main', nextStep: 'full', readOnly: true, postReview: false })!;
+    expect(h4Conv.allowed).toBe(false);
+    expect(h4Conv.reason).toBe('read_only_review authorization required for exact HEAD');
+    const h4Ordinary = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', base: 'main', nextStep: 'full', postReview: false })!;
+    expect(h4Ordinary.allowed, h4Ordinary.reason).toBe(true);
+    expect(h4Ordinary.mode).toBe('convergence-continue');
+
+    // Explicit Captain read_only_review <H4> approval STILL unlocks non-mutating read-only-verify ONLY
+    approveReadOnly(fx.repo, fx.env, h4.head);
+    const h4ApprovedRo = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', base: 'main', nextStep: 'full', readOnly: true, postReview: false })!;
+    expect(h4ApprovedRo.allowed, h4ApprovedRo.reason).toBe(true);
+    expect(h4ApprovedRo.mode).toBe('read-only-verify');
+  }, 60_000);
+
+  test('after an approved read-only pass finds a critical, another full pass on the same unfixed head is refused', () => {
+    const fx = buildConvergingBranchWithReadOnlyCritical('ro-critical-same-head');
+    for (const readOnly of [true, undefined]) {
+      const repeat = evaluateDispatchGate(fx.repo, fx.env, { kind: 'pass', base: 'main', nextStep: 'full', readOnly, postReview: true })!;
+      expect(repeat.allowed).toBe(false);
+    }
+  }, 60_000);
+
+  test('a fix for a blocker an approved read-only pass found after 2 rounds gets an ordinary full pass', () => {
+    const fx = buildTwoRoundBranch('ro-finding-then-fix');
+    approveReadOnly(fx.repo, fx.env, fx.h3.head);
+    expect(runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fx.work, 'ro-h3'), '--pass', 'p3-ro', '--', '--post-review', '--gate-tagged', '0',
+    ], fx.repo, fx.env).status).toBe(0);
+    logReviewRow(fx.repo, fx.env, 'review', {
+      pass: 3, status: 'issues_found', issues_found: 1, blocking_count: 1,
+      findings: [{
+        fingerprint: 'src/app.ts:1:ro-finding', root_cause_id: 'src/app.ts:1:ro-finding', severity: 'HIGH',
+        action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'Found during read-only verify',
+      }],
+    });
+    const h4 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return Number.isFinite(x) ? Math.max(0, Math.round(x + 3)) : 0; }\n' }, 'fix: read-only finding');
+    const outDir = path.join(fx.work, 'h4');
+    const next = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', outDir, '--pass', 'p4', '--', '--post-review', '--gate-tagged', '0',
+    ], fx.repo, fx.env);
+    expect(next.status, next.stderr || next.stdout).toBe(0);
+    const mf = readManifest(path.join(outDir, 'pass-manifest.json'));
+    expect(mf.read_only).toBeUndefined();
+    expect(mf.bound_head).toBe(h4.head);
+  }, 60_000);
 });

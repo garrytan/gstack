@@ -501,7 +501,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(ruledDone.dispatches).toEqual([]);
   }, 120_000);
 
-  test('open Pass 1 blockers never narrow or drop across scoped rounds, and post-round-2 defects stay blocking while respecting fixed2 opt-out', () => {
+  test('open Pass 1 blockers never narrow or drop across scoped rounds, and post-round-2 defects stay blocking while the retired fixed2 switch changes nothing', () => {
     const fx = makeRepo('feat/open-blockers-fail-closed');
     const h1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
     const blockerFp = 'src/formatter.ts:1:reliability';
@@ -551,7 +551,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
       expect(sum.evidence.valid).toBe(false);
     });
 
-    // Post-round-2: ruled R2 followed by new narrow follow-up continues via scoped under convergence, halts under fixed2
+    // Post-round-2: ruled R2 followed by new narrow follow-up continues via scoped, with or without the retired fixed2 switch
     fx.seedReviewHistory([
       { pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true },
       { pass: 2, head: h2.head, tree: h2.tree, status: 'issues_found', voices: true, blockers: [{ id: 'p2/specialist-batched#1', fingerprint: blockerFp, path: 'src/formatter.ts', line: 1, category: 'reliability', summary: 'accepted note' }] },
@@ -563,7 +563,8 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(convPlan.next.narrowRecheck).toBe(true);
 
     const fixed2Plan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', h2.head, '--gate-tagged', '0', '--json'], { GSTACK_REVIEW_CAP_MODE: 'fixed2' }).stdout);
-    expect(fixed2Plan.next.step).toBe('stop');
+    expect(fixed2Plan.next.step).toBe('scoped');
+    expect(fixed2Plan.next.narrowRecheck).toBe(true);
   }, 120_000);
 
   test('genuinely expanded risk, unruled docs/output edits, base merges, and changed numeric claims fail closed', () => {
@@ -708,7 +709,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(missingMb.dispatches.length).toBeGreaterThan(0);
   }, 120_000);
 
-  test('Pass 1 hardening: generated outputs, runtime-0 to runtime>0 voices, --adversarial-ran, dirty wtree, --depth-floor, risk_paths merge, review_exclude edits, redundant capped dispatch, and empty-issues blocker retention', () => {
+  test('Pass 1 hardening: generated outputs, runtime-0 to runtime>0 voices, --adversarial-ran, dirty wtree, --depth-floor, risk_paths merge, review_exclude edits, redundant dispatch at a verified HEAD, and empty-issues blocker retention', () => {
     const fx = makeRepo('feat/hardening-pass1');
     // Set up .gstack/generated.json and ship-policy.json on main.
     fx.git(['checkout', '-q', 'main']);
@@ -787,7 +788,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const exclReuse = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
     expect(exclReuse.next.step).toBe('full');
 
-    // 7. Redundant gstack-review-dispatch pass at verified cap on exact HEAD exits cleanly without poisoning cap.
+    // 7. Redundant gstack-review-dispatch pass on a verified exact HEAD launches no reader and records no stop, with or without history flags.
     fx.git(['reset', '--hard', '-q', h1.head]);
     const hCap = fx.commitFile('src/formatter.ts', bigModule('export const capHead = 2;'), 'fix: r2');
     fx.seedReviewHistory([
@@ -795,7 +796,10 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
       { pass: 2, head: hCap.head, tree: hCap.tree, status: 'clean', voices: 'native-only' },
     ]);
     const dupDisp = fx.runDispatch(['pass', '--base', 'main', '--out', path.join(fx.workDir, 'dup-cap'), '--pass', 'p3', '--', '--gate-tagged', '0']);
-    expect(dupDisp.status).toBe(3);
+    expect(dupDisp.status, dupDisp.stderr).toBe(0);
+    expect(dupDisp.stdout).toContain('PASS: none next=done');
+    expect(fs.existsSync(path.join(fx.workDir, 'dup-cap', 'pass-manifest.json'))).toBe(false);
+    expect(readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!.stops).toEqual([]);
     const doneDisp = fx.runDispatch(['pass', '--base', 'main', '--out', path.join(fx.workDir, 'done-cap'), '--pass', 'p3', '--', '--pass', '2', '--last', 'full', '--gate-tagged', '0']);
     expect(doneDisp.status).toBe(0);
     expect(doneDisp.stdout).toContain('PASS: none next=done');
@@ -866,7 +870,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     });
   }, 120_000);
 
-  test('cross-cutting regressions: standalone voices keep scoped blockers, pass:review start stamping & lab isolation, ranged outside-voice base, shrunk exclusions, moved-HEAD voices at 1/2 & 2/2, capped exact-HEAD reuse, and ruled-to-scoped Round 3 convergence', () => {
+  test('cross-cutting regressions: standalone voices keep scoped blockers, pass:review start stamping & lab isolation, ranged outside-voice base, shrunk exclusions, moved-HEAD voices after 1 and 2 rounds, exact-HEAD reuse past 2 rounds, and ruled-to-scoped Round 3 convergence', () => {
     const fx = makeRepo('feat/scoped-cross-cutting');
     const h1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: initial formatter');
     const h2 = fx.commitFile('src/formatter.ts', bigModule('export const scopedEdit = 1;'), 'fix: narrow polish');
@@ -930,7 +934,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(lastRow.scope).toBe('scoped');
     expect(lastRow.merge_base).toBe(mb);
 
-    // 3. Capped exact-HEAD verifiedReuse: pass --pass p1 returns EXIT 0 PASS: none next=done; explicit --pass p3 still refuses PR_ROUND_CAP.
+    // 3. Exact-HEAD verifiedReuse after 2 rounds: --pass p1 and an explicit --pass p3 both return EXIT 0 PASS: none next=done and launch no reader.
     fx.seedReviewHistory([
       { pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true },
       { pass: 2, head: h2.head, tree: h2.tree, status: 'clean', roundKind: 'scoped', voices: true },
@@ -939,8 +943,10 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(reuseP1.status, reuseP1.stderr).toBe(0);
     expect(reuseP1.stdout).toContain('PASS: none next=done');
     const overCapP3 = fx.runDispatch(['pass', '--base', 'main', '--out', path.join(fx.workDir, 'overcap-p3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
-    expect(overCapP3.status).toBe(3);
-    expect(overCapP3.stdout + overCapP3.stderr).toContain('PR_ROUND_CAP');
+    expect(overCapP3.status, overCapP3.stderr).toBe(0);
+    expect(overCapP3.stdout).toContain('PASS: none next=done');
+    expect(overCapP3.stdout + overCapP3.stderr).not.toContain('PR_ROUND_CAP');
+    expect(fs.existsSync(path.join(fx.workDir, 'overcap-p3', 'pass-manifest.json'))).toBe(false);
 
     // 4. Narrow scoped dispatch with --adversarial-ran preserves outside-voice diff_base=mergeBase when Pass 1 published numbers without outside-voice.
     const fxNum = makeRepo('feat/scoped-num-voice');
@@ -959,7 +965,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(ovReader).toBeDefined();
     expect(ovReader.diff_base).toBe(fxNum.git(['merge-base', 'main', 'HEAD']));
 
-    // 5. Moved-HEAD verifiedReuse needing NEXT: voices works at rounds=1/2 (routes to voice_slots without burning round 2) AND at rounds=2/2 (stays NEXT: voices, pass --voices exits 0 under convergence & fixed2), then terminates at NEXT: done after scoped HEAD voices.
+    // 5. Moved-HEAD verifiedReuse needing NEXT: voices works after 1 round (routes to voice_slots without adding a round) AND after 2 rounds (stays NEXT: voices, pass --voices exits 0, with or without the retired fixed2 switch), then terminates at NEXT: done after scoped HEAD voices.
     const fxMv = makeRepo('feat/moved-head-voices');
     const mv1 = fxMv.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
     const mv2 = fxMv.commitFile('src/formatter.ts', bigModule('export const mvScoped = 1;'), 'fix: narrow edit');
@@ -976,7 +982,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const mvMerged1 = fxMv.git(['rev-parse', 'HEAD']);
     const mvMerged1Tree = fxMv.git(['rev-parse', 'HEAD^{tree}']);
 
-    // At rounds=1/2, pass --voices routes to voice_slots and does NOT push a full round into ledger.rounds
+    // After 1 round, pass --voices routes to voice_slots and does NOT push a full round into ledger.rounds
     const v1Out = path.join(fxMv.workDir, 'mv-v1');
     const v1Res = fxMv.runDispatch(['pass', '--base', 'main', '--out', v1Out, '--pass', 'p1-voices', '--voices', '--', '--gate-tagged', '0']);
     expect(v1Res.status, v1Res.stderr).toBe(0);
@@ -986,7 +992,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const ledAfterV1 = readBranchRoundLedger(sumAfterV1.file, sumAfterV1.branch, sumAfterV1.slug);
     expect(ledAfterV1.voice_slots?.length ?? 0).toBe(1);
 
-    // At rounds=2/2 (scoped Pass 2 + pure base merge, no voices), plan stays NEXT: voices under convergence & fixed2, pass --voices exits 0, and logging HEAD voices yields NEXT: done
+    // After 2 rounds (scoped Pass 2 + pure base merge, no voices), plan stays NEXT: voices with or without the retired fixed2 switch, pass --voices exits 0, and logging HEAD voices yields NEXT: done
     fxMv.git(['reset', '--hard', '-q', mv2.head]);
     fxMv.seedReviewHistory([
       { pass: 1, head: mv1.head, tree: mv1.tree, status: 'clean', voices: false },
@@ -1414,9 +1420,13 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(p.next.narrowRecheck).toBeUndefined();
   }, 60_000);
 
-  test('parity gate-integrity regression 4: non-narrowRepair fullPasses>2 post-read-only light rangeRuntimeLines===0 still returns stop', () => {
-    const res = nextStep({ last: 'full', fullPasses: 3, fixedBelow: true, rangeRuntimeLines: 0 }, 'light');
-    expect(res.step).toBe('stop');
+  test('parity gate-integrity regression 4: non-narrowRepair light rangeRuntimeLines===0 ships below-floor fixes as notes at any fullPasses count, and changed runtime lines get another full pass', () => {
+    for (const fullPasses of [1, 2, 3, 9]) {
+      expect(nextStep({ last: 'full', fullPasses, fixedBelow: true, rangeRuntimeLines: 0 }, 'light').step).toBe('done');
+      const runtimeFix = nextStep({ last: 'full', fullPasses, fixedBelow: true, rangeRuntimeLines: 4 }, 'light');
+      expect(runtimeFix.step).toBe('full');
+      expect(runtimeFix.readOnly).toBeUndefined();
+    }
   });
 
   test('parity gate-integrity regression 5: narrowRepair escalates to full when follow-up changes a path excluded under whole-PR collected docsAndOutputs', () => {
