@@ -364,7 +364,7 @@ export interface LedgerPass {
   /** Every reader it collected was the targeted reader, or the red team answering earlier findings in the voices stage: the targeted-only read after the loop or a ruled edit (gstack-review-plan NEXT: targeted), which is not a review round, so no review row of its pass number backs it (GSTA-876 on #4853). */
   targetedOnly?: true;
   /** An audit-only pass a second opinion's row logged (lib/review-row-binding.ts): not a review round either. */ auditOnly?: true;
-  /** Every finding its ledger holds after judgment: a row with no id answers one only when no other finding of the run's passes sits on its line. */ found?: ReadonlyArray<{ id: string; locus: string | null }>;
+  /** Every finding its ledger holds after judgment: a row with no id answers one only when no other finding of the run sits on its line. */ found?: ReadonlyArray<{ id: string; locus: string | null }>;
   /** Whether judge ran on it at all (a rejected judgment counts): a pN pass never judged that no row names, replaced by a later judged or named pass that is not targetedOnly, was abandoned (voided) and counts nothing (GBEV-3); a fix-check ledger and the last pass are never voided. */ judged?: boolean;
 }
 export function ledgerPass(ledger: string, key = (id: string) => id): LedgerPass {
@@ -647,10 +647,9 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const placeOf = new Map(ledgers.flatMap(l => l.flatMap(b => (b.key ? [[b.key, b.locus] as const] : []))));
   const earlier = namedFingerprints(rows.filter(r => r && r.via === 'ship' && isAuthoritativeForChannel(r) && rowTime(r) < sinceMs));
   const seen = new Map<string, SeenFinding>(), deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
-  // How many findings of the run, whichever pass raised them, a row with no id could mean: those on its line that its reviewer could have raised. A fix-check re-reads fixes, so what it raises on a fixed line counts only against itself.
+  // How many findings of the run, whichever pass or fix-check raised them, a row with no id could mean: those on its line that its reviewer could have raised.
   const by = (id: string) => (id.startsWith('fix-check') ? null : raiserOf(id));
-  const couldMean = (p: LedgerPass | undefined, locus: string | null, raiser: string | null) => ledgerPasses.filter(q => q === p || (!q.fixCheck && !p?.fixCheck))
-    .flatMap(q => q.found ?? []).filter(x => x.locus === locus && (!raiser || !by(x.id) || by(x.id) === raiser)).length;
+  const couldMean = (locus: string | null, raiser: string | null) => ledgerPasses.flatMap(p => p.found ?? []).filter(x => x.locus === locus && (!raiser || !by(x.id) || by(x.id) === raiser)).length;
   // What the last row carrying a ledger finding's own id says of it: closed or not, or the files a deferral outside the diff names.
   const answers = new Map<string, boolean | string[]>();
   const unreadReasons: string[] = [];
@@ -686,7 +685,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       // A late defer re-logs a finding an earlier row holds; without a ledger_id it is that finding when the locus and reviewer agree (GBEV-3).
       const near = !rawLedgerId && row.skill === LATE_DEFER_SKILL
         ? [...seen].filter(([, s]) => !s.bareLedgerId && s.locus !== null && s.locus === rowLocus(f) && s.raiser === raiserOf(f.raised_by)) : [];
-      const same = row.skill !== LATE_DEFER_SKILL ? answered[0]?.[0] : near.length === 1 && ledgerPasses.every(p => couldMean(p, rowLocus(f), raiserOf(f.raised_by)) <= 1) ? near[0]![0] : undefined;
+      const same = row.skill !== LATE_DEFER_SKILL ? answered[0]?.[0] : near.length === 1 && couldMean(rowLocus(f), raiserOf(f.raised_by)) <= 1 ? near[0]![0] : undefined;
       const hasConcreteId = Boolean(resolvedLedgerId || curFp || same || unboundBareId);
       const baseAnon = findingIdentity(f);
       const cs = classifyFindingState(f, { mode: 'disposition', outsideDiff: options?.outsideDiff });
@@ -782,6 +781,9 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const fixCheckStarts = ledgerPasses.filter(p => p.fixCheck && Number.isFinite(p.started)).map(p => p.started);
   const rowFixChecks = loopRows.filter(r => r.skill === FIX_CHECK_SKILL).length;
   const followed = (n: number) => fixCheckStarts.length > rowFixChecks && fixCheckStarts.some(t => t > (ledgerPasses[n]?.started ?? Infinity));
+  // A fix-check follows a blocker only when it started after the last ledger that raised one on that line, so one the fix-check raises again stays open.
+  const lastRaised = (n: number, b: LedgerBlocker) => ledgers.reduce((last, l, m) => (b.locus && (ledgerPasses[m]?.started ?? NaN) > (ledgerPasses[last]?.started ?? NaN)
+    && l.some(x => x.locus === b.locus && (!by(x.id) || !by(b.id) || by(x.id) === by(b.id))) ? m : last), n);
   const verifiedCleared = (n: number) => Boolean(options?.clearedFileIndices?.has(keptOriginalIndices[n] ?? -1));
   for (const [n, list] of ledgers.entries()) {
     for (const b of list) {
@@ -793,7 +795,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const fits = ([k, s]: [string, SeenFinding]) => (held ? !!b.unnamed && (s.candidate || (b.unnamed === 3 && s.high)) && (!s.disposed || fixed.has(k)) : s.candidate);
       const answered = Array.isArray(answer) ? !!b.heldFile && answer.includes(b.heldFile) && !!options?.outsideDiff?.(b.heldFile) : !!answer;
       const own = [...seen].find(e => open(e) && (e[1].ledgerId === key || (held && e[0] === key)))?.[0];
-      const id = own ?? (b.locus ? [...seen].find(e => open(e) && !e[1].ledgerId && !e[1].bareLedgerId && !ledgerKeys.has(e[0]) && fits(e) && e[1].locus === b.locus && (!e[1].raiser || !by(b.id) || e[1].raiser === by(b.id)) && couldMean(ledgerPasses[n], b.locus, e[1].raiser) <= 1)?.[0] : undefined);
+      const id = own ?? (b.locus ? [...seen].find(e => open(e) && !e[1].ledgerId && !e[1].bareLedgerId && !ledgerKeys.has(e[0]) && fits(e) && e[1].locus === b.locus && (!e[1].raiser || !by(b.id) || e[1].raiser === by(b.id)) && couldMean(b.locus, e[1].raiser) <= 1)?.[0] : undefined);
       if (id) {
         paired.add(`${n}\0${id}`); pairedIds.add(id);
         const s = seen.get(id)!;
@@ -801,11 +803,11 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
           s.blocks = true; s.action = 'open'; deferred.delete(id); noted.delete(id); fixed.delete(id);
         }
         if (!verifiedCleared(n)) unclearedPairedIds.add(id);
-        if (!((ledgerPasses[lastPaired.get(id) ?? -1]?.started ?? -Infinity) > (ledgerPasses[n]?.started ?? -Infinity))) lastPaired.set(id, n);
-      } else ledgerOnlyKeys.push({ key, id: b.id, fixed: followed(n) || verifiedCleared(n) });
+        if (!((ledgerPasses[lastPaired.get(id) ?? -1]?.started ?? -Infinity) > (ledgerPasses[n]?.started ?? -Infinity))) { lastPaired.set(id, n); if (followed(lastRaised(n, b))) followedIds.add(id); else followedIds.delete(id); }
+      } else ledgerOnlyKeys.push({ key, id: b.id, fixed: followed(lastRaised(n, b)) || verifiedCleared(n) });
     }
   }
-  for (const [id, n] of lastPaired) { if (followed(n)) followedIds.add(id); if (verifiedCleared(n) && !unclearedPairedIds.has(id)) verifiedClearedIds.add(id); }
+  for (const [id, n] of lastPaired) { if (verifiedCleared(n) && !unclearedPairedIds.has(id)) verifiedClearedIds.add(id); }
   for (const t of trailers) applyFixTrailer(t, seen, ledgerOnlyKeys, entriesByBareId, fixed, unbound);
   const claimsBlocker = (s: SeenFinding) => s.action === 'open' && !!s.bareLedgerId && (entriesByBareId.get(s.bareLedgerId) ?? []).some(c => c.blocker !== undefined);
   const blockers = [...seen].filter(([k, s]) => s.blocks || (!s.classified && (pairedIds.has(k) || claimsBlocker(s))));

@@ -117,7 +117,7 @@ describe('a row with no ledger_id', () => {
         return { name, found: ledgerFindings(ledger), held: summaryBlockers(ledger).map(b => ({ ...b, key: `${name}/${b.id}` })) };
       });
       const s = summarizeReviewLoop([{ skill: 'review', via: 'ship', timestamp: '2026-12-22T10:10:00Z', review_scope: 'frozen', pass: 1, status: 'clean', findings: findings.map(f => ({ path: 'src/app.ts', line: 3, ...f })) }], SINCE,
-        all.map(l => l.held), all.map(l => ({ name: l.name, started: Date.parse('2026-12-22T10:01:00Z'), fixCheck: false, ids: l.found.map(f => `${l.name}/${f.id}`), found: l.found })));
+        all.map(l => l.held), all.map(l => ({ name: l.name, started: Date.parse('2026-12-22T10:01:00Z'), fixCheck: l.name === 'fc', ids: l.found.map(f => `${l.name}/${f.id}`), found: l.found })));
       return { unrecorded: s.unrecorded ?? 0, fixed: s.fixed };
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   }
@@ -144,6 +144,15 @@ describe('a row with no ledger_id', () => {
       expect(count([['p1', 'specialist-batched', A], ['p1-voices', 'red-team', COPY]], fix({ raised_by: 'specialist-batched' })), said).toEqual({ unrecorded: 0, fixed: 1 });
       expect(count([['p1', 'specialist-batched', A, { ...COPY, line: 4 }]], fix()), said).toEqual({ unrecorded: 0, fixed: 1 });
       expect(count([['p1', 'specialist-batched', A, { ...COPY, line: 4 }]], fix({ fingerprint: key('specialist-batched#2') })), said).toEqual({ unrecorded: 1, fixed: 1 });
+    }
+  });
+
+  test('that fixes a caption does not close a serious finding a fix-check raised on that line', () => {
+    const drafts = { summary: 'saving the form permanently deletes all saved drafts' };
+    for (const severity of ['CRITICAL', 'HIGH']) {
+      const passes: Pass[] = [['p1', 'specialist-batched', COPY], ['fc', 'fix-check', { severity, ...drafts }]];
+      expect(count(passes, fix()), severity).toEqual({ unrecorded: 1, fixed: 1 });
+      expect(count(passes, fix({ ledger_id: key('specialist-batched#1') }), fix({ severity, ledger_id: 'fc/fix-check#1' })).unrecorded, severity).toBe(0);
     }
   });
 

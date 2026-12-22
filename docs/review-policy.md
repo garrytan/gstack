@@ -72,15 +72,14 @@ recorded, or ruled on, whatever any other row says. A `HIGH` or `CRITICAL` note
 with no category anywhere blocks.
 
 A row without a `ledger_id` closes a finding only when it is the only finding of
-the run the row could mean, whichever pass raised it: the only one on its line,
-or the only one there from the row's `raised_by` reviewer. With two or more,
-each blocking one stays `unrecorded` until a row carries its id. A finding a
-later pass raises again counts once per pass, so its fix names each id. What a
-fix-check raises on a fixed line is read as that same finding. A protected
-finding or a `CRITICAL` gate finding always needs its id. One with no category
-yet can be closed by a fix without an id, never by a note or a deferral. A
-deferral answers a protected finding only when it names the file the review
-recorded.
+the run the row could mean, whichever pass or fix-check raised it: the only one
+on its line, or the only one there from the row's `raised_by` reviewer. With two
+or more, each blocking one stays `unrecorded` until a row carries its id. A
+finding a later pass or a fix-check raises again counts once for each, so its
+fix names each id. A protected finding or a `CRITICAL` gate finding always needs
+its id. One with no category yet can be closed by a fix without an id, never by
+a note or a deferral. A deferral answers a protected finding only when it names
+the file the review recorded.
 
 The review's own records decide what a finding is, by the same check a log row
 gets: every reviewer's record and the judge's count, duplicates folded into it
