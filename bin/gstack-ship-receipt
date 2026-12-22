@@ -40,7 +40,7 @@ import { gitPath } from '../lib/git-path';
 import { checkOutsideRepoHoldsAndStops, earlierReceiptReviewsMissing, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, openFindingsOf, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, reviewRecordIds, reviewRecordsProblem, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
-import { isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
+import { fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineWrittenStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { countRunLocalVoicesForWrite, findingId, isSupersededCapRefusal, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
 import * as fs from 'node:fs';
@@ -2237,7 +2237,7 @@ function cmdStop(rest: string[]): number {
       process.stderr.write('gstack-ship-receipt stop: --reason must be a single non-empty line without control characters\n');
       return EXIT.usage;
     }
-    explicitStopReason = trimmedVal;
+    explicitStopReason = fromRecordedRefusal({ source: 'stop', reason: trimmedVal }, preStopAuthStops).reason;
   }
   const branchPermStop = preStopAuthStops.findLast(s => s.soft_stop_refusal !== true && isStopPermanentWithLedger(s, preStopAuthStops, preStopAuthRecords));
   const bodyPermStop = read?.ok ? receiptRuns(read.body).findLast(r => isAuthoritativeForChannel(r, process.env) && isReceiptStopPermanentWithLedger(r, preStopBranch ? preStopAuthStops : undefined, preStopBranch ? preStopAuthRecords : undefined)) : undefined;
@@ -2285,7 +2285,7 @@ function cmdStop(rest: string[]): number {
     && stopCapMode.mode === 'fixed2' && stopCapMode.source !== 'default' && stopCapMode.resolved !== 'invalid_fail_closed'
     ? (stopCapMode.rollbackActive ? 'convergence rollback is active; enforcing hard 2-round review cap' : `review_cap_mode=fixed2 (${stopCapMode.source}); enforcing hard 2-round review cap`)
     : undefined;
-  const isMachineRefusalReason = isMachineStopReason(explicitStopReason);
+  const isMachineRefusalReason = isMachineWrittenStopReason(explicitStopReason);
   const explicitIsHuman = Boolean(explicitStopReason && !isMachineRefusalReason);
   const explicitCanApply = Boolean(
     explicitStopReason
@@ -2316,7 +2316,7 @@ function cmdStop(rest: string[]): number {
       ?? (latestIsRev || latestIsAttemptScoped ? latestStopAtRev!.reason : reversibleModeReason));
   const rawStopMarkerReason = explicitCanApply
     ? explicitStopReason
-    : (inheritedMachineReason ? sanitizeStopReason(inheritedMachineReason) : undefined);
+    : (inheritedMachineReason ? sanitizeStopReason(fromRecordedRefusal({ source: 'stop', reason: inheritedMachineReason }, preStopAuthStops).reason) : undefined);
   const isExplicitHumanStop = explicitCanApply ? explicitIsHuman : (hasBranchPermStop && priorExplicitHuman);
   const hasVerifiedLocalReversibleCap = Boolean(
     latestStopAtRev && (
