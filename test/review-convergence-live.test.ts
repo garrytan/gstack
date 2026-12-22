@@ -782,7 +782,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     expect(fs.existsSync(path.join(out2, "pass-manifest.json"))).toBe(true);
   }, 60_000);
 
-  test("Case 5: missing or ambiguous evidence stops, and a missing log or a failed binding gets a fresh full review that cannot ship on it", () => {
+  test("Case 5: missing or ambiguous evidence stops, and a missing log, a failed binding or a finding with no evidence gets a fresh full review that cannot ship on it", () => {
     // 5a: Missing <branch>-reviews.jsonl completely: a fresh full review runs, and what the rounds recorded still blocks shipping
     const c5a = make12To3Fixture("feat/case5a-missing-log");
     fs.unlinkSync(c5a.fx.reviewLogPath());
@@ -861,7 +861,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     expect(r5c.status).toBe(3);
     expect(r5c.stdout).toContain("PR_ROUND_CAP:");
 
-    // 5d: Finding explicitly missing evidence (evidence: null) with fresh h2 on siblings halts specifically on missing_evidence_or_reproducer
+    // 5d: Finding explicitly missing evidence (evidence: null) with fresh h2 on siblings proves nothing (missing_evidence_or_reproducer): a fresh full review runs and the finding still blocks shipping
     const c5d = setupTwoRoundFixture(
       "feat/case5d-null-evidence",
       (h1) => makeFindings(12, "ne", h1),
@@ -888,9 +888,9 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
       "--gate-tagged",
       "0",
     ]);
-    expect(r5d.status).toBe(3);
-    expect(r5d.stdout).toContain("PR_ROUND_CAP:");
-    expect(r5d.stdout).toContain("missing_evidence_or_reproducer");
+    expect(r5d.status, String(r5d.stdout)).toBe(0);
+    expect(String(r5d.stdout)).toMatch(/UNTRUSTED_EARLIER_PASS:.*missing_evidence_or_reproducer/);
+    expect(branchRounds.unresolvedCapStopAt(c5d.fx.repoDir, c5d.fx.env, { head: c5d.fx.head(), tree: c5d.fx.tree(), base: "main" }).blocked).toBe(true);
   }, 45_000);
 
   test("Case 6: the retired cap switches (env fixed2, pilot=0, rollback=1, and gstack-config) restore no 2-round cap", () => {
