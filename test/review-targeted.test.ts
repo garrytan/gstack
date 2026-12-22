@@ -18,7 +18,6 @@ import { carryReceipt, extractReceipt, renderReceiptBlock } from '../lib/ship-re
 import { bindShippedReceipt, parseReviewTargeted, receiptTargetedVerdict } from '../lib/ship-receipt-depth';
 import type { ShipReceipt } from '../lib/headless-artifacts';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
-import { checkoutTree } from '../lib/review-brief';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const PLAN = path.join(ROOT, 'bin', 'gstack-review-plan');
@@ -104,24 +103,20 @@ describe('the targeted brief', () => {
   });
 });
 
-describe('planReview dispatches the targeted reader', () => {
+describe('planReview asks for no targeted reader', () => {
   const plan = (o: Partial<PlanInput>) => planReview({ paths: ['src/a.ts'], scope: {}, gateTagged: 0, diffLines: 5, numbers: scanNumbers({}), history: { fullPasses: 0, last: 'none' }, ...o } as PlanInput);
   const roles = (p: ReturnType<typeof plan>) => p.dispatches.map(d => `${d.role} ${d.effort}`);
-  test('at light, standard and full depth when a class hit, never when none did, and on the full pass on the range a below-floor fix now earns (GST-3562 A)', () => {
-    expect(plan({ targeted: { classes: ['money'] } })).toMatchObject({ depth: 'light' });
-    expect(roles(plan({ targeted: { classes: ['money'] } }))).toContain('targeted full');
-    expect(plan({ diffLines: 80, perPath: [{ path: 'src/a.ts', lines: 80, binary: false }], targeted: { classes: ['secret'] }, floor: 'standard' }).depth).toBe('standard');
-    expect(roles(plan({ diffLines: 80, perPath: [{ path: 'src/a.ts', lines: 80, binary: false }], targeted: { classes: ['secret'] }, floor: 'standard' }))).toContain('targeted full');
-    expect(plan({ gateTagged: 1, targeted: { classes: ['gate'] } }).depth).toBe('full');
-    expect(roles(plan({ gateTagged: 1, targeted: { classes: ['gate'] } }))).toContain('targeted full');
-    expect(roles(plan({ targeted: { classes: [] } }))).not.toContain('targeted full');
-    const below = plan({ targeted: { classes: ['money'] }, history: { fullPasses: 1, last: 'full', fixedBelow: true } });
-    expect([below.next.step, roles(below)]).toEqual(['full', ['specialist full', 'adversarial-native full', 'targeted full']]);
+  const both = ['red-team full', 'outside-voice host'];
+  test('a class hit keeps both readers at light, standard and full depth, and the red team on the full pass a below-floor fix earns (GST-3562 A)', () => {
+    const standard = { diffLines: 80, perPath: [{ path: 'src/a.ts', lines: 80, binary: false }], targeted: { classes: ['secret'] }, floor: 'standard' } as Partial<PlanInput>;
+    for (const [depth, o] of [['light', { targeted: { classes: ['money'] } }], ['standard', standard], ['full', { gateTagged: 1, targeted: { classes: ['gate'] } }]] as [string, Partial<PlanInput>][]) {
+      const p = plan(o);
+      expect<unknown>([p.depth, roles(p)]).toEqual([depth, both]);
+    }
+    const below = plan({ targeted: { classes: ['money'] }, adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBelow: true } });
+    expect([below.next.step, roles(below)]).toEqual(['full', ['red-team full']]);
     expect(below.next.reason).toContain('GST-3562 A');
     expect(plan({ targeted: { classes: ['money'] }, history: { fullPasses: 1, last: 'full' } }).dispatches).toEqual([]);
-    const ran = plan({ targeted: { classes: ['money'], ran: true } });
-    expect(roles(ran)).not.toContain('targeted full');
-    expect(ran.skipped).toContain('targeted (already read this product patch)');
   });
 });
 
@@ -148,31 +143,6 @@ const FIXTURES: Record<string, Fixture> = {
   'money-pass2': { head: { 'src/charge.ts': 'export const spend_cap_usd = 5;\n' }, args: ['--pass', '1', '--last', 'full', '--fixed-blocking'] },
   'gate-repeat': { head: { 'lib/pregate-check.ts': 'export const strict = true;\n' }, args: ['--gate-tagged', '1', '--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran'] },
 };
-/**
- * main's reviewers on each fixture: gstack-review-plan at 8be7f21 (v1.91.351.0, before this change), DISPATCH lines verbatim.
- * The branch must dispatch every one of them unchanged, and add only the targeted reader (the no-loss check: a superset).
- */
-const MAIN: Record<string, { depth: string; classes: string; main: string[] }> = {
-  'none-light': { depth: 'light', classes: 'none', main: ['specialist batched effort=full checklists=testing,security,state-machines,red-team', 'adversarial-native adversarial effort=full reason=backtest inconclusive (GSTA-147 D5)'] },
-  'none-standard': { depth: 'standard', classes: 'none', main: ['specialist batched effort=medium checklists=testing,security,state-machines', 'adversarial-native adversarial effort=full', 'outside-voice outside-voice effort=host'] },
-  'none-docs': { depth: 'light', classes: 'none', main: [] },
-  'none-tests': { depth: 'light', classes: 'none', main: [] },
-  'none-costume': { depth: 'light', classes: 'none', main: ['specialist batched effort=full checklists=testing,security,state-machines,red-team', 'adversarial-native adversarial effort=full reason=backtest inconclusive (GSTA-147 D5)'] },
-  'none-gate-path': { depth: 'full', classes: 'none', main: ['specialist batched effort=medium checklists=testing,security,state-machines', 'red-team red-team effort=full', 'adversarial-native adversarial effort=full', 'outside-voice outside-voice effort=host'] },
-  'secret-light': { depth: 'light', classes: 'secret', main: ['specialist batched effort=full checklists=testing,security,state-machines,red-team', 'adversarial-native adversarial effort=full reason=backtest inconclusive (GSTA-147 D5)'] },
-  'secret-path': { depth: 'full', classes: 'secret', main: ['specialist batched effort=medium checklists=testing,security,state-machines', 'red-team red-team effort=full', 'adversarial-native adversarial effort=full', 'outside-voice outside-voice effort=host'] },
-  'secret-removed': { depth: 'light', classes: 'secret', main: ['specialist batched effort=full checklists=testing,security,state-machines,red-team', 'adversarial-native adversarial effort=full reason=backtest inconclusive (GSTA-147 D5)'] },
-  'gate-tagged': { depth: 'full', classes: 'gate', main: ['specialist batched effort=medium checklists=testing,security,state-machines', 'red-team red-team effort=full', 'adversarial-native adversarial effort=full', 'outside-voice outside-voice effort=host'] },
-  'money-light': { depth: 'light', classes: 'money', main: ['specialist batched effort=full checklists=testing,security,state-machines,red-team', 'adversarial-native adversarial effort=full reason=backtest inconclusive (GSTA-147 D5)'] },
-  'money-path': { depth: 'light', classes: 'money', main: ['specialist batched effort=full checklists=testing,security,state-machines,red-team', 'adversarial-native adversarial effort=full reason=backtest inconclusive (GSTA-147 D5)'] },
-  'money-removed': { depth: 'light', classes: 'money', main: ['specialist batched effort=full checklists=testing,security,state-machines,red-team', 'adversarial-native adversarial effort=full reason=backtest inconclusive (GSTA-147 D5)'] },
-  'money-standard': { depth: 'standard', classes: 'money', main: ['specialist batched effort=medium checklists=testing,security,state-machines', 'adversarial-native adversarial effort=full', 'outside-voice outside-voice effort=host'] },
-  'auth-path': { depth: 'full', classes: 'auth', main: ['specialist batched effort=medium checklists=testing,security,state-machines', 'red-team red-team effort=full', 'adversarial-native adversarial effort=full', 'outside-voice outside-voice effort=host'] },
-  'money-fix-check': { depth: 'light', classes: 'money', main: ['fix-check fix-check effort=full'] },
-  'money-pass2': { depth: 'light', classes: 'money', main: ['specialist batched effort=medium checklists=testing,security,state-machines', 'red-team red-team effort=full', 'adversarial-native adversarial effort=full', 'outside-voice outside-voice effort=host'] },
-  'gate-repeat': { depth: 'full', classes: 'gate', main: ['specialist batched effort=medium checklists=testing,security,state-machines', 'red-team red-team effort=full'] },
-};
-
 function planRepo(f: Fixture) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'targeted-plan-'));
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'targeted-plan-state-'));
@@ -185,99 +155,47 @@ function planRepo(f: Fixture) {
   const run = (args: string[]) => spawnSync(PLAN, ['--base', 'main', ...(args.includes('--gate-tagged') ? [] : ['--gate-tagged', '0']), ...args], { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...process.env, GSTACK_STATE_ROOT: state } });
   return { dir, run, write };
 }
-/**
- * R51 (risk, not size): the depth each fixture plans now. Every risk or gate fixture plans full and keeps every role main
- * dispatched, plus the full panel; a non-risky fixture keeps main's reviewers except the roles listed (size no longer raises it).
- */
-const FULL_PANEL = ['specialist', 'red-team', 'adversarial-native', 'outside-voice'];
-const R51: Record<string, { depth: string; panel: boolean; dropped?: string[] }> = {
-  'none-light': { depth: 'light', panel: false }, 'none-standard': { depth: 'light', panel: false, dropped: ['outside-voice'] }, 'none-docs': { depth: 'light', panel: false },
-  'none-tests': { depth: 'light', panel: false }, 'none-costume': { depth: 'light', panel: false }, 'none-gate-path': { depth: 'full', panel: true },
-  'secret-light': { depth: 'full', panel: true }, 'secret-path': { depth: 'full', panel: true }, 'secret-removed': { depth: 'full', panel: true }, 'gate-tagged': { depth: 'full', panel: true },
-  'money-light': { depth: 'full', panel: true }, 'money-path': { depth: 'full', panel: true }, 'money-removed': { depth: 'full', panel: true }, 'money-standard': { depth: 'full', panel: true },
-  'auth-path': { depth: 'full', panel: true }, 'money-fix-check': { depth: 'full', panel: false }, 'money-pass2': { depth: 'full', panel: false }, 'gate-repeat': { depth: 'full', panel: false },
+/** The depth each fixture plans: every risk or gate fixture plans full, and size never raises a non-risky one (R51). */
+const DEPTH: Record<string, string> = {
+  'none-light': 'light', 'none-standard': 'light', 'none-docs': 'light', 'none-tests': 'light', 'none-costume': 'light', 'none-gate-path': 'full',
+  'secret-light': 'full', 'secret-path': 'full', 'secret-removed': 'full', 'gate-tagged': 'full',
+  'money-light': 'full', 'money-path': 'full', 'money-removed': 'full', 'money-standard': 'full',
+  'auth-path': 'full', 'money-fix-check': 'full', 'money-pass2': 'full', 'gate-repeat': 'full',
 };
-/**
- * GST-3562 A (the Captain's rule-15 ruling of 2026-11-23, approval a-6ec01c09edf8: "Only B removes a reader that can block a
- * merge. A replaces narrow re-checks with full rounds…"): /ship plans no new fix-check, so a fixture where main dispatched the
- * fix-check now runs a full pass on the range. The check accepts the fix-check role's absence only when the printed REVIEW_PLAN
- * reason carries "GST-3562 A" and the full panel is dispatched in its place; every other role assertion stands.
- */
-const GST3562_FIX_CHECK_FIXTURES = ['money-fix-check'];
 const field = (out: string, prefix: string, key: string) => new RegExp(`^${prefix}.* ${key}=(\\S+)`, 'm').exec(out)?.[1];
 
-describe('gstack-review-plan prints TARGETED and dispatches the targeted reader', () => {
-  // Value: protects=the no-loss rule for review changes (CREW, 2026-10-30): every reviewer main dispatches on these diffs, at light,
-  //   standard and full depth and on fix-check, scoped and repeat steps, is still dispatched unchanged, and the only addition is the
-  //   targeted reader on a class diff; fails_when=the change drops, renames or re-efforts any reviewer, or adds the reader on a diff
-  //   with no class; seam=bin/gstack-review-plan end to end; no_claim=that the reader finds the defect (the paid replay's question)
-  //   R51 changes the table: risk and gate fixtures plan full (every role main dispatched, plus the full panel), and the one
-  //   non-risky standard fixture drops only the outside voice; fails_when=a risk fixture loses a role main dispatched or misses
-  //   the full panel, or a non-risky fixture loses a role the R51 table does not list
-  test('the dispatch-superset no-loss check: risk and gate fixtures keep every role main dispatched plus the full panel; non-risky ones drop only what R51 lists', () => {
-    expect(Object.keys(MAIN).sort()).toEqual(Object.keys(FIXTURES).sort());
-    expect(Object.keys(R51).sort()).toEqual(Object.keys(FIXTURES).sort());
-    const role = (d: string) => d.split(' ')[0]!;
-    const replaced: string[] = [];
+describe('gstack-review-plan dispatches the two readers on the targeted fixtures', () => {
+  // Value: protects=every risk, gate and plain code diff is read by the red team and the outside voice, and a repeat after Step 11 ran by
+  //   the red team; fails_when=any fixture loses one, plans another reader or drops from full depth; seam=bin/gstack-review-plan end to end
+  test('every fixture keeps its depth and both readers; docs keep none', () => {
+    expect(Object.keys(DEPTH).sort()).toEqual(Object.keys(FIXTURES).sort());
     for (const [name, f] of Object.entries(FIXTURES)) {
       const r = planRepo(f).run(f.args ?? []);
       expect(r.status, `${name}: ${r.stderr}`).toBe(0);
-      const got = r.stdout.split('\n').filter(l => l.startsWith('DISPATCH: ')).map(l => l.slice('DISPATCH: '.length));
-      const want = MAIN[name]!, now = R51[name]!;
-      expect(r.stdout, name).toContain(`REVIEW_DEPTH: ${now.depth} `);
-      const roles = new Set(got.map(role));
-      let dropped = [...new Set(want.main.map(role))].filter(x => !roles.has(x));
-      if (dropped.includes('fix-check')) {
-        expect(r.stdout.split('\n').find(l => l.startsWith('REVIEW_PLAN: ')), name).toMatch(/ reason="[^"]*GST-3562 A[^"]*"$/);
-        expect(FULL_PANEL.filter(x => !roles.has(x)), name).toEqual([]);
-        dropped = dropped.filter(x => x !== 'fix-check');
-        replaced.push(name);
-      }
-      expect(dropped, name).toEqual(now.dropped ?? []);
-      if (now.panel) expect(FULL_PANEL.filter(x => !roles.has(x)), name).toEqual([]);
-      expect(roles.has('targeted'), name).toBe(want.classes !== 'none');
-      expect(field(r.stdout, 'TARGETED:', 'classes'), name).toBe(want.classes);
+      expect(r.stdout, name).toContain(`REVIEW_DEPTH: ${DEPTH[name]} `);
+      const got = r.stdout.split('\n').filter(l => l.startsWith('DISPATCH: ')).map(l => l.split(' ')[1]);
+      expect(got, name).toEqual(name === 'none-docs' ? [] : name === 'gate-repeat' ? ['red-team'] : ['red-team', 'outside-voice']);
+      expect(field(r.stdout, 'TARGETED:', 'classes'), name).toBe('none');
     }
-    expect(replaced).toEqual(GST3562_FIX_CHECK_FIXTURES);
   }, 180_000);
 
-  test('the TARGETED line carries the rules hash and the brief\'s sha256; --targeted-ran skips the reader only for the same product patch', () => {
+  test('the TARGETED line still carries the rules hash, the brief\'s sha256 and a product patch-id that a code change moves', () => {
     const repo = planRepo(FIXTURES['money-light']!);
     const first = repo.run([]);
     expect(field(first.stdout, 'TARGETED:', 'rules')).toBe(TARGETED_RULES);
     expect(field(first.stdout, 'TARGETED:', 'brief')).toBe(targetedBriefSha());
     const patch = field(first.stdout, 'TARGETED:', 'targeted_patch_id')!;
     expect(patch).toMatch(/^[0-9a-f]{40}$/);
-    const same = repo.run(['--pass', '1', '--last', 'full', '--fixed-below', '--targeted-ran', patch]);
-    expect(same.stdout).not.toContain('DISPATCH: targeted');
-    expect(same.stdout).toContain('SKIP: targeted (already read this product patch)');
-    const other = repo.run(['--pass', '1', '--last', 'full', '--fixed-below', '--targeted-ran', 'f'.repeat(40)]);
-    expect(other.stdout).toContain('DISPATCH: targeted targeted effort=full');
-    expect(other.stdout).toContain('DIFF_EXCLUDE: targeted none');
-    repo.write({ 'src/charge.ts': 'export const spend_cap_usd = 6;\n' });
-    const dirty = repo.run(['--pass', '1', '--last', 'full', '--fixed-below', '--targeted-ran', patch]);
-    expect(field(dirty.stdout, 'TARGETED:', 'targeted_patch_id')).toBe('uncommitted');
-    expect(dirty.stdout).toContain('DISPATCH: targeted targeted effort=full');
-    expect(JSON.parse(repo.run(['--json']).stdout).targeted).toMatchObject({ classes: ['money'], rules: TARGETED_RULES, targeted_patch_id: 'uncommitted' });
-    const read = planRepo(FIXTURES['money-light']!);
-    const readId = field(read.run([]).stdout, 'TARGETED:', 'targeted_patch_id')!;
-    read.write({ 'test/charge.test.ts': 'test("cap", () => {});\n' });
-    for (const args of [['add', '.'], ['commit', '-qm', 'test-only fix']]) expect(spawnSync('git', args, { cwd: read.dir, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
-    const testFix = read.run(['--gate-tagged', '1', '--pass', '1', '--last', 'full', '--fixed-below', '--targeted-ran', readId]);
-    expect(field(testFix.stdout, 'TARGETED:', 'classes')).toBe('money,gate');
-    expect(field(testFix.stdout, 'TARGETED:', 'targeted_patch_id')).not.toBe(readId);
-    expect(testFix.stdout).toContain('DISPATCH: targeted targeted effort=full');
-  }, 90_000);
+    repo.write({ 'src/charge.ts': 'export const spend_cap_usd = 50;\n' });
+    expect(field(repo.run([]).stdout, 'TARGETED:', 'targeted_patch_id')).not.toBe(patch);
+  }, 60_000);
 });
 
-// --- production path: render, sent, collect, judge, verify, receipt write, summary and the queue ------------------------
-describe('the targeted role end to end on a fixture repository', () => {
-  // Value: protects=the targeted reader's record reaches the receipt only through the verbatim-dispatch ledger, bound to the
-  //   receipt's product patch, and the review loop and the queue see it; fails_when=render, sent, collect, judge or verify drop the
-  //   role, the record claims done without a collected output, write binds another product patch, summary loses the role, or the
-  //   queue refuses on it; seam=bin/gstack-review-dispatch, bin/gstack-ship-receipt write, bin/gstack-review-scope summary and
-  //   bindShippedReceipt; no_claim=PR 2's enforcement
-  test('render → sent → collect → judge → verify --targeted-out → write --review-targeted → summary → REVIEW_TARGETED', () => {
+describe('an older targeted record end to end on a fixture repository', () => {
+  // Value: protects=a receipt written with an older targeted record still parses, binds to its own product patch and is refused on a later
+  //   one, while a receipt without it is accepted; fails_when=write binds a stale record, or the queue asks for the retired reader;
+  //   seam=gstack-review-dispatch render, gstack-ship-receipt write, bindShippedReceipt, gstack-review-scope summary
+  test('render refuses the role; write binds the record; a later change refuses it; the queue asks for none', () => {
     const repo = makeFixtureRepo({ prefix: 'targeted-e2e-' });
     repos.push(repo);
     repo.git('checkout', '-q', '-b', 'feat');
@@ -285,57 +203,28 @@ describe('the targeted role end to end on a fixture repository', () => {
     fs.writeFileSync(path.join(repo.work, 'src', 'charge.ts'), 'export const spend_cap_usd = 5;\n');
     repo.git('add', '-A'); repo.git('commit', '-q', '-m', 'charge');
     const head = repo.git('rev-parse', 'HEAD');
-    const base = repo.git('merge-base', 'origin/main', 'HEAD');
-    const plan = runBin(repo, 'gstack-review-plan', ['--base', 'main']);
-    expect(plan.out).toContain('TARGETED: classes=money ');
-    expect(plan.out).toContain('DISPATCH: targeted targeted effort=full');
-    const out = path.join(repo.root, 'briefs');
-    const ledger = path.join(out, 'review-ledger.jsonl');
-    const render = runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'targeted', '--classes', 'money', '--diff-base', base, '--out', out]);
-    expect(render.status, render.err).toBe(0);
-    const file = /file=(\S+)/.exec(render.out)![1]!;
-    const brief = fs.readFileSync(file, 'utf8');
-    expect(brief).toContain('## money');
-    expect(brief).not.toContain('## gate');
-    expect(brief).toContain(`DIFF_BASE=${base} && git diff "$DIFF_BASE"`);
-    expect(brief).toContain('Read the targeted brief above (');
-    expect(runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'targeted', '--classes', 'cost', '--diff-base', base, '--out', path.join(repo.root, 'bad')]).err).toContain('BRIEF_RENDER_FAILED: slot classes must list');
-    expect(runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'targeted', '--classes', 'money', '--base', 'main', '--diff-base', base.slice(0, 12), '--out', path.join(repo.root, 'short')]).status).toBe(0);
-    expect(runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'targeted', '--classes', 'money', '--diff-base', head, '--out', path.join(repo.root, 'range')]).err).toContain(`the targeted reader reads the whole diff on every pass: --diff-base must be the merge base with main (${base})`);
-    expect(runBin(repo, 'gstack-review-dispatch', ['sent', '--ledger', ledger, '--role', 'targeted', '--sent', file]).out).toContain('BRIEF_SENT: reader=targeted');
-    const output = path.join(repo.root, 'targeted.out');
-    const finding = { severity: 'CRITICAL', confidence: 8, path: 'src/charge.ts', line: 1, category: 'money', summary: 'cap is never enforced', fingerprint: 'src/charge.ts:1:money', specialist: 'targeted' };
-    fs.writeFileSync(output, `REVIEWED_TREE: ${checkoutTree(repo.work)}\n` + JSON.stringify(finding) + '\n');
-    const merged = path.join(repo.root, 'merged.jsonl');
-    expect(runBin(repo, 'gstack-review-dispatch', ['collect', '--ledger', ledger, '--role', 'targeted', '--output', output, '--merged', merged]).out).toContain('COLLECT: reader=targeted findings=1');
-    const judged = path.join(repo.root, 'judged.jsonl');
-    fs.writeFileSync(judged, JSON.stringify({ id: 'targeted#1', severity: 'CRITICAL' }) + '\n');
-    expect(runBin(repo, 'gstack-review-dispatch', ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged]).out).toContain('JUDGMENT: ok');
+    const render = runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'targeted', '--classes', 'money', '--diff-base', repo.git('merge-base', 'origin/main', 'HEAD'), '--out', path.join(repo.root, 'r')]);
+    expect(render.status).not.toBe(0);
+    expect(render.err).toContain('targeted is no longer a code reviewer');
     const record = path.join(repo.root, 'targeted.json');
-    const verify = runBin(repo, 'gstack-review-dispatch', ['verify', '--ledger', ledger, '--targeted-out', record]);
-    expect(verify.status, verify.out).toBe(0);
-    expect(verify.out).toContain(`TARGETED_RECORD: classes=money status=done findings=1 brief=${targetedBriefSha().slice(0, 12)} rules=${TARGETED_RULES}`);
-    expect(verify.out).toContain('VERIFY: clean');
-    expect(JSON.parse(fs.readFileSync(record, 'utf8')).head).toBe(head);
+    fs.writeFileSync(record, JSON.stringify({ classes: ['money'], rules: TARGETED_RULES, brief_sha: targetedBriefSha(), status: 'done', findings: 1, raised_by: 'targeted', head }));
+    const receiptArgs = ['write', '--base', 'main', '--session-kind', 'unattended'];
     fs.writeFileSync(path.join(repo.work, 'src', 'charge.ts'), 'export const spend_cap_usd = 50;\n');
     repo.git('commit', '-qam', 'later product change the reader never read');
-    expect(runBin(repo, 'gstack-review-dispatch', ['verify', '--ledger', ledger]).out).toContain(`TARGETED_RECORD: classes=money status=done findings=1 brief=${targetedBriefSha().slice(0, 12)} rules=${TARGETED_RULES} read=${head.slice(0, 12)}`);
-    const later = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-targeted', `@${record}`, '--json']);
+    const later = runBin(repo, 'gstack-ship-receipt', [...receiptArgs, '--review-targeted', `@${record}`, '--json']);
     expect(later.status).not.toBe(0);
     expect(later.err).toContain(`the targeted reader read ${head.slice(0, 12)}`);
     repo.git('reset', '-q', '--hard', head);
-
     const body = path.join(repo.root, 'body.md');
-    const write = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-targeted', `@${record}`, '--body', body, '--json']);
+    const write = runBin(repo, 'gstack-ship-receipt', [...receiptArgs, '--review-targeted', `@${record}`, '--body', body, '--json']);
     expect(write.status, write.err).toBe(0);
     const receipt = extractReceipt(fs.readFileSync(body, 'utf8')).receipt!;
     expect(receipt.review_targeted).toEqual({ classes: ['money'], rules: TARGETED_RULES, brief_sha: targetedBriefSha(), product_patch_id: receipt.product_patch_id!, status: 'done', findings: 1, raised_by: 'targeted' });
-    const rebound = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--review-targeted', JSON.stringify({ ...JSON.parse(fs.readFileSync(record, 'utf8')), product_patch_id: 'x' }), '--json']);
+    const rebound = runBin(repo, 'gstack-ship-receipt', [...receiptArgs, '--review-targeted', JSON.stringify({ ...JSON.parse(fs.readFileSync(record, 'utf8')), product_patch_id: 'x' }), '--json']);
     expect(rebound.status).not.toBe(0);
     expect(rebound.err).toContain("write binds the pass to the receipt's product_patch_id");
-    const plain = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', '--json']);
-    expect(plain.status).not.toBe(0);
-    expect(plain.err).toContain('REVIEW_TARGETED: required=money receipt=legacy verdict=missing');
+    const plain = runBin(repo, 'gstack-ship-receipt', [...receiptArgs, '--json']);
+    expect(plain.status, plain.err).toBe(0);
 
     const slug = runBin(repo, 'gstack-slug', ['--get', 'SLUG']).out.trim();
     const logDir = path.join(repo.home, 'projects', slug);
@@ -346,14 +235,9 @@ describe('the targeted role end to end on a fixture repository', () => {
     expect(summary.status, summary.err).toBe(0);
     expect(JSON.parse(summary.out).dispatches).toEqual({ specialist: 1, 'adversarial-native': 1, targeted: 1 });
 
-    const bodyText = fs.readFileSync(body, 'utf8');
-    const ok = bindShippedReceipt(repo.work, 'origin/main', bodyText, undefined, [head]);
-    expect(ok).toMatchObject({ ok: true, targetedLine: 'REVIEW_TARGETED: required=money receipt=money verdict=ok' });
+    expect(bindShippedReceipt(repo.work, 'origin/main', fs.readFileSync(body, 'utf8'), undefined, [head])).toMatchObject({ ok: true });
     const { review_targeted: _drop, ...legacy } = receipt;
-    const missing = bindShippedReceipt(repo.work, 'origin/main', renderReceiptBlock(legacy as ShipReceipt), undefined, [head]);
-    expect(missing).toMatchObject({ ok: false, code: 'QUEUE_RECEIPT_TARGETED_MISSING', targetedLine: 'REVIEW_TARGETED: required=money receipt=legacy verdict=missing' });
-    const failed = bindShippedReceipt(repo.work, 'origin/main', renderReceiptBlock({ ...receipt, review_targeted: { ...receipt.review_targeted!, status: 'failed' } }), undefined, [head]);
-    expect(failed).toMatchObject({ ok: false, code: 'QUEUE_RECEIPT_TARGETED_MISSING', targetedLine: 'REVIEW_TARGETED: required=money receipt=none verdict=failed' });
+    expect(bindShippedReceipt(repo.work, 'origin/main', renderReceiptBlock(legacy as ShipReceipt), undefined, [head])).toMatchObject({ ok: true });
   }, 180_000);
 });
 
@@ -410,55 +294,6 @@ describe('a targeted record across a docs-only delta (GST-1195, TRUT-26)', () =>
   }, 120_000);
 });
 
-describe('the /ship commands carry the targeted record to the receipt (GST-464)', () => {
-  // Value: protects=when the targeted reader ran, the receipt /ship writes carries its record, so ready prints verdict=ok instead
-  //   of receipt=legacy (gstack-evals#95, #3682, #3612); fails_when=Step 11's verify writes the record nowhere Step 19 reads, the
-  //   Step 19 or handoff write command omits --review-targeted, or a record from an earlier run survives Step 9; seam=the generated
-  //   sections' own command text, expanded by bash and passed to gstack-ship-receipt write; no_claim=enforcement (report-only)
-  test('Step 11 verify writes the record where Step 19 write reads it, a run without the reader writes none, and Step 9 clears it', () => {
-    const section = (name: string) => fs.readFileSync(path.join(ROOT, 'ship', 'sections', `${name}.md`), 'utf8');
-    const recordPath = /verify --targeted-out (\S+?)`/.exec(section('adversarial'))?.[1];
-    expect(recordPath).toBe('.gstack/tmp/targeted.json');
-    const writeLine = section('pr-body').split('\n').find(l => l.includes('gstack-ship-receipt write --pr'))!;
-    const optional = /\$\(\[ -s (\S+) \] && echo (--review-targeted @\S+)\)/.exec(writeLine);
-    expect(optional?.slice(1)).toEqual([recordPath!, `--review-targeted @${recordPath}`]);
-    expect(section('handoff')).toContain(`When Pass 1 or Step 11 saved \`${recordPath}\`, add \`--review-targeted @${recordPath}\` to that write.`);
-    expect(fs.readFileSync(path.join(ROOT, 'ship', 'DRIVER.md'), 'utf8')).toContain('[--review-targeted @<f>] --body <body>');
-    const entry = /Every entry also runs\n`([^`]+)`/.exec(section('review-army'))?.[1];
-    expect(entry).toContain(`rm ${recordPath} 2>/dev/null || true`);
-
-    const repo = makeFixtureRepo({ prefix: 'targeted-wire-' });
-    repos.push(repo);
-    repo.git('checkout', '-q', '-b', 'feat');
-    fs.mkdirSync(path.join(repo.work, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(repo.work, 'src', 'charge.ts'), 'export const spend_cap_usd = 5;\n');
-    repo.git('add', '-A'); repo.git('commit', '-q', '-m', 'charge');
-    const expand = () => spawnSync('bash', ['-c', `printf '%s\\n' ${optional![0]}`], { cwd: repo.work, encoding: 'utf8', timeout: 10_000 }).stdout.split('\n').filter(Boolean);
-    expect(expand()).toEqual([]);
-    fs.mkdirSync(path.join(repo.work, '.gstack', 'tmp'), { recursive: true });
-    fs.writeFileSync(path.join(repo.work, recordPath!), '{}\n');
-    expect(spawnSync('bash', ['-c', entry!], { cwd: repo.work, encoding: 'utf8', timeout: 10_000 }).status).toBe(0);
-    expect(fs.existsSync(path.join(repo.work, recordPath!))).toBe(false);
-    fs.rmSync(path.join(repo.work, '.gstack'), { recursive: true });
-    expect(spawnSync('bash', ['-c', entry!], { cwd: repo.work, encoding: 'utf8', timeout: 10_000 }).status).toBe(0);
-    const exclude = path.join(repo.work, '.git', 'info', 'exclude');
-    fs.rmSync(path.dirname(exclude), { recursive: true, force: true });
-    expect(spawnSync('bash', ['-c', entry!], { cwd: repo.work, encoding: 'utf8', timeout: 10_000 }).status).toBe(0);
-    fs.writeFileSync(exclude, '*.log');
-    expect(spawnSync('bash', ['-c', entry!], { cwd: repo.work, encoding: 'utf8', timeout: 10_000 }).status).toBe(0);
-    expect(fs.readFileSync(exclude, 'utf8').split('\n')).toEqual(expect.arrayContaining(['*.log', '/.gstack/tmp/']));
-    fs.writeFileSync(path.join(repo.work, recordPath!), JSON.stringify({ classes: ['money'], rules: TARGETED_RULES, brief_sha: targetedBriefSha(), status: 'done', findings: 0, raised_by: 'targeted', head: repo.git('rev-parse', 'HEAD') }) + '\n');
-    const args = expand();
-    expect(args).toEqual(['--review-targeted', `@${recordPath}`]);
-    expect(repo.git('ls-files', '--others', '--exclude-standard')).toBe('');
-    repo.git('checkout', '-q', '--', '.');
-    const write = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', ...args, '--json']);
-    expect(write.status, write.err).toBe(0);
-    const receipt = JSON.parse(write.out) as ShipReceipt;
-    expect(receiptTargetedVerdict(['money'], receipt).line).toBe('REVIEW_TARGETED: required=money receipt=money verdict=ok');
-  });
-});
-
 describe('the receipt record and the queue line', () => {
   const record = { classes: ['gate', 'money'], rules: TARGETED_RULES, brief_sha: 'a'.repeat(64), status: 'done', findings: 0, raised_by: 'targeted' };
   test('parseReviewTargeted binds the receipt\'s product patch, orders the classes and refuses a malformed record', () => {
@@ -468,19 +303,11 @@ describe('the receipt record and the queue line', () => {
     for (const bad of [{ ...read, classes: ['cost'] }, { ...read, status: 'skipped' }, { ...read, findings: -1 }, { ...read, brief_sha: 'abc' }, { ...read, extra: 1 }, record, { ...read, head: 'abc' }, null]) expect(parseReviewTargeted(bad, 'p1', patchOf).ok).toBe(false);
     expect(parseReviewTargeted(read, 'p2', patchOf)).toMatchObject({ ok: false, message: expect.stringContaining(`the targeted reader read ${'c'.repeat(12)}, whose product patch p1 is not this receipt's p2`) });
   });
-  // Value: protects=the queue refuses an uncovered required class (GST-966); fails_when=the verdict misreads a legacy, failed or partial
-  //   receipt as covered, or a receipt without classes as required; seam=receiptTargetedVerdict (what ready, train build and land refuse on)
-  test('REVIEW_TARGETED reports ok, missing, failed and legacy', () => {
+  test('REVIEW_TARGETED never refuses: the reader is retired, whatever an older receipt records', () => {
     const r = (rt?: object) => ({ schema_version: 1, head: 'h', base: 'main', ...(rt ? { review_targeted: { ...record, product_patch_id: 'p', ...rt } } : {}) }) as ShipReceipt;
-    expect(receiptTargetedVerdict([], r())).toEqual({ ok: true, line: 'REVIEW_TARGETED: required=none receipt=legacy verdict=ok' });
-    expect(receiptTargetedVerdict(['money'], r())).toEqual({ ok: true, line: 'REVIEW_TARGETED: required=money receipt=legacy verdict=missing (legacy receipt, written before receipts recorded review_targeted; accepted)' });
-    const current = { ...r(), gstack_version: '1.92.61.0' } as ShipReceipt;
-    expect(receiptTargetedVerdict(['money'], current)).toMatchObject({ ok: false, line: 'REVIEW_TARGETED: required=money receipt=legacy verdict=missing', message: expect.stringContaining('records no targeted pass') });
-    expect(receiptTargetedVerdict(['money'], r({}))).toEqual({ ok: true, line: 'REVIEW_TARGETED: required=money receipt=gate,money verdict=ok' });
-    expect(receiptTargetedVerdict(['money', 'secret'], r({}))).toMatchObject({ ok: false, line: 'REVIEW_TARGETED: required=money,secret receipt=gate,money verdict=missing', message: expect.stringContaining('on secret, but the receipt covers gate,money only') });
-    expect(receiptTargetedVerdict(['gate'], r({ status: 'failed' }))).toMatchObject({ ok: false, line: 'REVIEW_TARGETED: required=gate receipt=none verdict=failed', message: expect.stringContaining('targeted pass failed') });
-    expect(receiptTargetedVerdict(['gate'], r({ status: 'not-run' }))).toMatchObject({ ok: false, line: 'REVIEW_TARGETED: required=gate receipt=none verdict=missing', message: expect.stringContaining('did not run') });
-    expect(receiptTargetedVerdict([], r({ classes: [], status: 'not-run' }))).toEqual({ ok: true, line: 'REVIEW_TARGETED: required=none receipt=none verdict=ok' });
+    expect(receiptTargetedVerdict(['money'], r())).toEqual({ ok: true, line: 'REVIEW_TARGETED: required=money receipt=none verdict=not-required' });
+    expect(receiptTargetedVerdict(['money'], r({}))).toEqual({ ok: true, line: 'REVIEW_TARGETED: required=money receipt=gate,money verdict=not-required' });
+    expect(receiptTargetedVerdict(['gate'], r({ status: 'failed' }))).toEqual({ ok: true, line: 'REVIEW_TARGETED: required=gate receipt=none verdict=not-required' });
   });
   test('a carry keeps review_targeted with the unchanged product patch', () => {
     const receipt = { schema_version: 1, head: 'a'.repeat(40), base: 'main', product_patch_id: 'p', review_targeted: { ...record, product_patch_id: 'p' } } as ShipReceipt;
@@ -498,7 +325,7 @@ describe('incidental money signals (GST-961, GST-962)', () => {
   // Value: protects=R51's one reviewer on docs and data PRs and on code that only reports a cost; fails_when=a data file no code
   //   reads gets a money reader because its name says cost (gstack-evals#138), or reading a cost_usd field raises money
   //   (gstack-evals#139), or a narrowed rule stops firing on a cap, a budget, a spend check, a billing path or a provider call;
-  //   seam=lib/review-risk.ts matchRisk through targetedClasses and gstack-review-plan
+  //   seam=lib/review-risk.ts matchRisk through targetedClasses
   test('a data file no code reads never names money, by its path or its rows; every other class still reads it', () => {
     const tsv = 'wiki/results/cost-gstack-full.tsv';
     expect(classesOf(input([tsv], { consumed: [] }))).toEqual([]);
@@ -561,13 +388,14 @@ describe('incidental money signals (GST-961, GST-962)', () => {
     ]) expect(at(line), line).toEqual(['money']);
   });
 
-  test('gstack-review-plan on #138\'s shape: a docs PR with a cost-named data file dispatches no targeted reader', () => {
-    const docs = planRepo({ head: { 'wiki/results/cost-gstack-full.tsv': 'arm\tcost_usd\nA\t1.20\n', 'wiki/results/README.md': '# Results\nArm A cost 1.20.\n' } }).run([]);
-    expect(docs.status, docs.stderr).toBe(0);
-    expect(field(docs.stdout, 'TARGETED:', 'classes')).toBe('none');
-    expect(docs.stdout).not.toContain('DISPATCH: targeted');
-    const read = planRepo({ head: { 'wiki/results/cost-gstack-full.tsv': 'arm\tcost_usd\nA\t1.20\n', 'src/load.ts': 'export const f = "wiki/results/cost-gstack-full.tsv";\n' } }).run([]);
-    expect(read.status, read.stderr).toBe(0);
-    expect(field(read.stdout, 'TARGETED:', 'classes')).toBe('money');
+  test('gstack-review-plan on #138\'s shape: a docs PR with a cost-named data file asks for no targeted reader', () => {
+    const plan = (head: Record<string, string>) => planRepo({ head }).run([]);
+    const tsv = { 'wiki/results/cost-gstack-full.tsv': 'arm\tcost_usd\nA\t1.20\n' };
+    for (const head of [{ ...tsv, 'wiki/results/README.md': '# Results\nArm A cost 1.20.\n' }, { ...tsv, 'src/load.ts': 'export const f = "wiki/results/cost-gstack-full.tsv";\n' }] as Record<string, string>[]) {
+      const p = plan(head);
+      expect(p.status, p.stderr).toBe(0);
+      expect(field(p.stdout, 'TARGETED:', 'classes')).toBe('none');
+      expect(p.stdout).not.toContain('DISPATCH: targeted');
+    }
   }, 60_000);
 });

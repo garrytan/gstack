@@ -16,7 +16,7 @@ import {
   NO_CLAIM_EXAMPLES, VALUE_CARD_FIELDS, VALUE_CARD_OPTIONAL_FIELD,
   WEAK_REASONS, clampCardField, generateTestValueBar, renderValueCard, type TestValueBarMode,
 } from '../scripts/resolvers/test-value';
-import { createShipCoverageValueFixture, recordsNonTestCallerSearch, weakGapCovers } from './helpers/test-value-fixture';
+import { createShipCoverageValueFixture, weakGapCovers } from './helpers/test-value-fixture';
 import { between, expectAbsent, expectMentions, expectTokens } from './helpers/prompt-structure';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -329,21 +329,6 @@ describe('docs and registration', () => {
     expect(read('README.md').split('/deslop-shared-libs, /test-audit, /ship').length - 1).toBe(0);
   });
 });
-
-// Stored test-only-export evidence for the review test-value caller-search grader.
-{
-  const stored = JSON.parse(fs.readFileSync(path.join(import.meta.dir, 'fixtures/test-value-seam-evidence.json'), 'utf8')) as
-    { known_good: Record<string, unknown>; known_bad: Record<string, unknown> };
-
-  describe('test-only export caller-search evidence', () => {
-    test.each(Object.entries(stored.known_good))('accepts %s', (_name, evidence) => {
-      expect(recordsNonTestCallerSearch({ evidence })).toBe(true);
-    });
-    test.each(Object.entries(stored.known_bad))('rejects %s', (_name, evidence) => {
-      expect(recordsNonTestCallerSearch({ evidence })).toBe(false);
-    });
-  });
-}
 
 describe('ship-coverage-value weak_gaps grader', () => {
   // Run 42571575838, codex-sol gate arm, t1: the ★-only refund path as a bare file:line row.

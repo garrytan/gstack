@@ -71,7 +71,6 @@ describe('FLOW_AUDIT shared resolver contract', () => {
       'plan-eng-review/sections/review-sections.md',
       'plan-eng-review/sections/checklist.md',
       'autoplan/sections/eng-phase.md',
-      'review/sections/full-workflow.md',
       'test-audit/SKILL.md',
       'qm/sandbox/skills/gstack-plan/SKILL.md',
     ];

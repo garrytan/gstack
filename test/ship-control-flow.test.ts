@@ -40,13 +40,13 @@ describe('ship source controller', () => {
     expect(freshness).not.toContain('**No attempt remains or no repair is available:**');
   });
 
-  test('the review plan drives the repeat, and Step 11.5 accepts a planned adversarial skip', () => {
+  test('the review plan drives the repeat, and Step 11.5 binds the Red Team record, not an earlier outside read', () => {
     const decide = review.slice(review.indexOf('### Decide whether to repeat Step 9'), review.indexOf('**Required-probe parent gate:**'));
     for (const flag of ['--fixed-blocking', '--fixed-below', '--blocking-open', '--touched-gate', '--critical-found', '--adversarial-ran', '--reviewed-numbers <fp>']) expect(decide).toContain(flag);
     expect(decide).toContain('its `NEXT:` alone picks the next decision: `stop` 2, `full` 3, `done` 4, `platform` 4.');
-    expect(compact(read('ship/sections/adversarial.md.tmpl'))).toContain("Step 9's last full-pass plan governs this step");
+    expect(compact(read('ship/sections/adversarial.md.tmpl'))).toContain("**Step 9's last full-pass plan governs this step:** run the outside voice only on its `DISPATCH: outside-voice` line");
     const bind = compact(entry.slice(entry.indexOf('## Step 11.5:'), entry.indexOf('## Step 12:')));
-    expect(bind).toContain('none after `ADVERSARIAL: skipped`');
+    expect(bind).toContain("Step 11's outside voice needs a record too, or its printed reason for not running; it may describe an earlier tree");
     expect(bind).toContain('`review_freshness` `CURRENT`');
   });
 
@@ -200,13 +200,13 @@ describe('ship source controller', () => {
     expect(noPlan).not.toContain('Skip entirely');
   });
 
-  test('binding separates record selection, three snapshots and probe outcomes', () => {
+  test('binding separates record selection, snapshots and probe outcomes', () => {
     const text = compact(entry.slice(entry.indexOf('## Step 11.5:'), entry.indexOf('## Step 12:')));
     const steps = ['1. **Select', '2. **Compare', '3. **Preserve', '4. **Save'];
     const positions = steps.map(step => text.indexOf(step));
     expect(positions.every(position => position >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a,b) => a-b));
-    expectMentions(text, [['must', 'snapshots', 'three']], 'text');
+    expect(text).toContain('must match, with `review_freshness` `CURRENT`');
     expectMentions(text, [['does not', 'failed', 'probes']], 'text');
   });
 
@@ -269,36 +269,33 @@ describe('ship source controller', () => {
     expect(section).not.toContain('return to Step 9');
   });
 
-  test('native recovery has one corrected attempt and cannot borrow outside completion', () => {
+  test('a failed Red Team is rerun only after its cause is fixed, and a missing outside voice stays missing', () => {
+    const rendered = read('ship/sections/review-army.md');
+    const redTeam = compact(rendered.slice(rendered.indexOf('## Step 9.1: Red Team'), rendered.indexOf('### Step 9.2:')));
+    expectMentions(redTeam, [['confirm', 'stopped'], ['no other reviewer', 'stands in'], ['only once', 'fixed'], ['ask', 'blocked', 'repair']], 'redTeam');
     const finish = adversarial.slice(adversarial.indexOf('### Finish the adversarial phase'));
-    const recovery = finish.slice(finish.indexOf('1. **Required native'), finish.indexOf('2. **Fixes queued'));
-    expectMentions(recovery, [['stop', 'confirm', 'stopped']], 'recovery');
-    expectMentions(recovery, [['cannot', 'outside-provider', 'replace']], 'recovery');
-    expectMentions(recovery, [['only', 'prerequisite', 'correction']], 'recovery');
-    expect(recovery).toContain('PASS_START');
-    expectMentions(recovery, [['ask', 'blocked', 'repair']], 'recovery');
-    const queued = finish.slice(finish.indexOf('2. **Fixes queued'), finish.indexOf('3. **Native complete'));
+    const recovery = finish.slice(finish.indexOf('1. **A dispatched outside voice'), finish.indexOf('2. **Fixes queued'));
+    expectMentions(recovery, [['confirm', 'stopped'], ['never', 'clean', 'native reviewer']], 'recovery');
+    const queued = finish.slice(finish.indexOf('2. **Fixes queued'), finish.indexOf('3. **No queued fixes'));
     expectMentions(queued, [['before', 'pending', 'insert']], 'queued');
-    expect(queued).toMatch(/not recovery retries/i);
-    expect(finish.slice(finish.indexOf('3. **Native complete'))).toContain('then continue to Step 11.5');
+    expect(finish.slice(finish.indexOf('3. **No queued fixes'))).toContain('then continue to Step 11.5');
   });
-
   test.each(ALL_HOST_CONFIGS.map(({ name }) => name))('%s cannot skip Step 11.5 or change standalone review control flow', host => {
     const ctx = { host, skillName: 'ship', tmplPath: '', paths: HOST_PATHS[host] };
     const ship = generateAdversarialStep(ctx);
     const finish = compact(ship.slice(ship.indexOf('### Finish the adversarial phase')));
-    const branches = ['Required native review incomplete', 'Fixes queued after native completion', 'Native complete with no queued fixes']
+    const branches = ['A dispatched outside voice has no final reply', 'Fixes queued', 'No queued fixes']
       .map(label => finish.indexOf(label));
     expect(branches.every(index => index >= 0)).toBe(true);
     expect(branches).toEqual([...branches].sort((a, b) => a - b));
-    expectMentions(finish, [['cannot', 'outside-provider', 'replace']], 'finish');
+    expectMentions(finish, [['never', 'clean', 'native reviewer']], 'finish');
     expect(finish).toContain('Step 11.5');
     expect(finish).not.toContain('proceed to Step 12');
     expect(finish).not.toContain('return to Step 9');
     const review = generateAdversarialStep({ ...ctx, skillName: 'review' });
     expect(review).not.toContain('Ship control flow');
     expect(review).not.toContain('Step 11.5');
-    expectMentions(review, [['do not', 'repair', 'start']], 'review');
+    expect(review).toContain('Return all findings to Step 5; the parent owns fixes and the rerun.');
   });
 
   test('Step 11.5 verifies original record identity before any release write', () => {
@@ -306,8 +303,7 @@ describe('ship source controller', () => {
     expect(bindingStart).toBeGreaterThan(entry.indexOf('{{SECTION:adversarial}}'));
     expect(bindingStart).toBeLessThan(entry.indexOf('## Step 12:'));
     const binding = compact(entry.slice(bindingStart, entry.indexOf('## Step 12:')));
-    for (const field of ['skill:"review"', 'via:"ship"', 'skill:"adversarial-review"',
-      'review_binding.state', 'verified', 'review_binding.start_wtree', 'review_binding.end_wtree']) expect(binding).toContain(field);
+    for (const field of ['skill:"review"', 'via:"ship"', 'review_binding.start_wtree', 'review_binding.end_wtree', '`review_freshness` `CURRENT`']) expect(binding).toContain(field);
     expectMentions(binding, [['never', 'attach', 'tokens']], 'binding');
     expectMentions(binding, [['does not', 'failed', 'probes']], 'binding');
     expect(binding).toContain('`9 → 10 → 11 → 11.5` before Step 12');

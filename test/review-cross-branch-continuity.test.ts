@@ -264,19 +264,13 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(renamedSummary?.unresolved_blockers).toEqual([]);
     expect(countManifests(fx.state)).toBe(0);
 
-    // gstack-review-plan avoids a gratuitous fresh full review (keeps only targeted reader for auth diff until --targeted-ran satisfies it)
+    // gstack-review-plan avoids a gratuitous fresh full review
     const planJson = fx.run('gstack-review-plan', ['--base', 'main', '--json']);
     expect(planJson.status, String(planJson.stderr)).toBe(0);
     const plan = JSON.parse(String(planJson.stdout));
-    expect(plan.next.step).toBe('targeted');
-    expect(plan.dispatches.map((d: { role: string }) => d.role)).toEqual(['targeted']);
+    expect(plan.next.step).toBe('done');
+    expect(plan.dispatches).toEqual([]);
     expect(plan.task_continuity?.status).toBe('verified_unchanged');
-    const planDoneJson = fx.run('gstack-review-plan', ['--base', 'main', '--targeted-ran', String(plan.targeted.targeted_patch_id), '--json']);
-    expect(planDoneJson.status, String(planDoneJson.stderr)).toBe(0);
-    const planDone = JSON.parse(String(planDoneJson.stdout));
-    expect(planDone.next.step).toBe('done');
-    expect(planDone.dispatches).toEqual([]);
-
     const planText = fx.run('gstack-review-plan', ['--base', 'main']);
     expect(planText.status, String(planText.stderr)).toBe(0);
     expect(String(planText.stdout)).toContain('TASK_CONTINUITY: status=verified_unchanged action=reuse_verified_review');
@@ -1299,7 +1293,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
 
   }, 120_000);
 
-  test('Case 9: local persisted locks, governance digest-first, listCost carry, postReview done, same-tree amend blockers, and targeted preservation', () => {
+  test('Case 9: local persisted locks, governance digest-first, listCost carry, postReview done, same-tree amend blockers, and no reader for a gate path the carried review covers', () => {
     // 8a: Local rev.branch persisted rollback / prior_r171_stop_locked MUST block verified_unchanged continuity, evaluateDispatchGate(done), and unresolvedCapStopAt
     const fxLocRb = makeFixture('feat/loc-rb-v1');
     fxLocRb.commitFile('src/lrb.ts', 'export const l = 1;\n', 'feat: l');
@@ -1451,7 +1445,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evMis.decision.review_action).toBe('blocked_by_hold');
     expect(evaluateDispatchGate(fxMis.dir, fxMis.env, { kind: 'plan', nextStep: 'full', base: 'main', claimedTaskId: 'WRONG-TASK' })!.allowed).toBe(false);
 
-    // 8h: verified_unchanged gstack-review-plan MUST keep required role='targeted' reader when diff touches targeted class without --targeted-ran
+    // 8h: verified_unchanged gstack-review-plan is done with no reader when the diff touches a gate path
     const fxTarg = makeFixture('feat/targ-v1');
     fs.mkdirSync(path.join(fxTarg.dir, 'lib'), { recursive: true });
     fxTarg.commitFile('lib/branch-review-rounds.ts', 'export const gateTouch = 1;\n', 'feat: gate path');
@@ -1462,10 +1456,10 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const targPlan = fxTarg.run('gstack-review-plan', ['--base', 'main', '--json']);
     expect(targPlan.status).toBe(0);
     const targJson = JSON.parse(String(targPlan.stdout));
-    expect(targJson.next.step).toBe('targeted');
-    expect(targJson.dispatches.some((d: { role: string }) => d.role === 'targeted')).toBe(true);
+    expect(targJson.next.step).toBe('done');
+    expect(targJson.dispatches).toEqual([]);
 
-    // 8i: verified_unchanged under lean review.panel='off' with native_voice_covered MUST still preserve targeted pass until --targeted-ran satisfies it
+    // 8i: verified_unchanged under lean review.panel='off' with native_voice_covered is done with no reader too
     const fxLean = makeFixture('feat/lean-targ-v1');
     fxLean.git('checkout', '-q', 'main');
     fs.mkdirSync(path.join(fxLean.dir, '.gstack'), { recursive: true });
@@ -1483,10 +1477,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(leanPlan.status, String(leanPlan.stderr)).toBe(0);
     const leanJson = JSON.parse(String(leanPlan.stdout));
     expect(leanJson.mode).toBe('lean');
-    expect(leanJson.next.step).toBe('targeted');
-    expect(leanJson.dispatches.some((d: { role: string; classes?: string[] }) => d.role === 'targeted' && (d.classes?.length ?? 0) > 0)).toBe(true);
-    const leanDone = fxLean.run('gstack-review-plan', ['--base', 'main', '--targeted-ran', String(leanJson.targeted.targeted_patch_id), '--json']);
-    expect(leanDone.status, String(leanDone.stderr)).toBe(0);
-    expect(JSON.parse(String(leanDone.stdout)).next.step).toBe('done');
+    expect(leanJson.next.step).toBe('done');
+    expect(leanJson.dispatches).toEqual([]);
   }, 120_000);
 });

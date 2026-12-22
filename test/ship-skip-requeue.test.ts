@@ -68,11 +68,13 @@ describe.each(ALL_HOST_CONFIGS.map(({ name }) => name))('%s ship skip/requeue co
     expectMentions(review, [['not', 'acceptance', 'skipping']], 'review');
     expectMentions(review, [['never', 'inconclusive', 'required']], 'review');
     expect(review).toContain('VERIFY_RESULT stays fail');
-    expectMentions(adversarial, [['do not', 'acknowledged', 'findings']], 'adversarial');
+    expectMentions(adversarial, [['still', 'open', 'refuse', 'receipt']], 'adversarial');
+    expectMentions(adversarial, [['failed', 'missing coverage']], 'adversarial');
   });
 
   test('fresh review after edits, native coverage and cycle limits remain required', () => {
-    expect(finish).toContain('**Required native review incomplete:** STOP');
+    expect(finish).toContain('**A dispatched outside voice has no final reply:** confirm it stopped');
+    expectMentions(finish, [['never', 'count', 'clean']], 'finish');
     expectMentions(finish, [['before', 'pending', 'insert']], 'finish');
     expectMentions(finish, [
       ['never', 'resets', 'history'],

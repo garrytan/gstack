@@ -520,9 +520,9 @@ rows, `claim`) was removed in GST-3562 part 4.
 | a later round on a light diff whose below-floor fixes change no runtime lines | done: notes in the PR body |
 | a fix after an evidence stop | stop: the lane's Captain rules it a note (one `gstack-approvals rule --finding edit:<path>` per changed path, deletions included, which finish then routes as `RULED_EDIT`: [ruled edits](ship-policy.md#ruled-edits)) or parks the branch |
 | a full pass that leaves a blocking finding open (fixed or not) | stop: name it for the owner |
-| a stop (any row above) on gate class before Step 11's voices ran | Step 11's voices (adversarial, outside, targeted), then ask again with `--adversarial-ran` |
-| done (any row above) while an earlier blocking finding has no answer | targeted: one native reader answers each id ([what closes a finding](#what-closes-a-finding)), then done |
-| done (any row above) on gate class before Step 11's voices ran | Step 11's voices (adversarial, outside, targeted), then ask again with `--adversarial-ran`, which plans done (HARN-92) |
+| a stop (any row above) on gate class before Step 11's outside voice ran | Step 11's outside voice, then ask again with `--adversarial-ran` |
+| done (any row above) while an earlier blocking finding has no answer | targeted: the Red Team answers each id ([what closes a finding](#what-closes-a-finding)), then done |
+| done (any row above) on gate class before Step 11's outside voice ran | Step 11's outside voice, then ask again with `--adversarial-ran`, which plans done (HARN-92) |
 
 GST-3562 A retired the fix-check (`nextStep` plans none; its 3,932,160-case replay
 against main's table is `test/fixtures/review-pins/replays/GST-3562-A.json`), and
@@ -790,10 +790,10 @@ R81 is unchanged: a preregistration still runs full CI.
 
 | Depth | When | Pass 1 dispatches |
 |---|---|---|
-| **light**, runtime 0 | docs, tests, eval write-ups, [preregistrations](#preregistrations) with only their plain data, or only registered outputs | docs: the core checklist only (R81; forced specialists still run individually at `medium`). Tests: one **batched** reader on the Testing checklist, which leaves docs and registered outputs out of its diff (R51: tests get one reviewer), or each forced specialist individually at `medium`. Only registered outputs (zero-runtime code): over the whole diff at `medium` with no `reliability.md`, Red Team, or adversarial pass — on zero-risk diffs (`brief=light-reliability`), one batched reader on `testing-reliability.md` plus scope-selected checklists (no Security); when a targeted class hits with no forced specialist, one batched reader on Testing and Security plus scope-selected checklists (plus the targeted reader in panel mode); when any specialist is forced, each forced specialist runs individually instead of the batched reader (see [batched checklists](#batched-checklists)). The outside voice also reads a diff that publishes numbers (carrying `brief=light-reliability` on zero-risk code) |
-| **light**, runtime above 0 | code with no risk class, at any size (R51: size never raises the depth) | core, one **batched** specialist, the native adversarial pass (kept: backtest inconclusive, GSTA-147 D5) and the outside voice on numbers. On zero-risk light code (no risk class, no classifier errors, step depth `light`, no forced Security, no targeted classes), `DISPATCH:` lines carry `brief=light-reliability`: the batched specialist reads `testing-reliability.md` plus `reliability.md` (no Security and no Red Team prompt), and the native adversarial and outside-voice passes use the light reliability prompts. When Security is forced or a targeted class hits, light keeps Testing, Security, the Red Team prompt and the full defensive-security prompts |
-| **standard** | `--depth-floor standard`, or a light diff raised by a CRITICAL | one batched specialist at `medium` and the Red Team at 200 runtime lines (or on a CRITICAL or a raise); the batched reader leaves docs and registered outputs out of its diff; adversarial and outside voice read everything |
-| **full** | gate class, a [risk class](#risk-classes), or any classifier error | one batched specialist on the whole diff, the Red Team always, no hit-rate gating |
+| **light**, runtime 0 | docs, tests, eval write-ups, [preregistrations](#preregistrations) with only their plain data, or only registered outputs | docs: no reader, or the outside voice when they publish numbers. Tests and registered outputs: the Red Team and the outside voice |
+| **light**, runtime above 0 | code with no risk class, at any size (R51: size never raises the depth) | the Red Team and the outside voice |
+| **standard** | `--depth-floor standard`, or a light diff raised by a fixed blocker or a CRITICAL | the Red Team and the outside voice |
+| **full** | gate class, a [risk class](#risk-classes), or any classifier error | the Red Team and the outside voice, on docs too |
 
 <a id="risk-classes"></a>
 **Risk classes (R51).** `lib/review-risk.ts` reads a code diff's paths and its

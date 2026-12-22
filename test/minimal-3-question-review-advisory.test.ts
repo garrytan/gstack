@@ -65,7 +65,7 @@ describe('minimal 3-question structured advisory review-continuation contract', 
   test.each(SURFACES)('%s defines the 3 independent questions, structured fields, output-sink boundary, and strictly-advisory lock', (label, filePath) => {
     const text = fs.readFileSync(filePath, 'utf8');
     expect(text, label).toContain('Continue targeted repair?');
-    expect(text, label).toContain('Commission another broad review?');
+    expect(text, label).toMatch(/Commission another (full|broad) review\?/);
     expect(text, label).toContain('Safe AND authorized to ship?');
     expect(text, label).toMatch(/NEVER collapse .*three independent questions into one decision/i);
 
@@ -88,8 +88,8 @@ describe('minimal 3-question structured advisory review-continuation contract', 
   });
 
   // Value: protects=retention of operational dispatch/repeat invariants alongside deletion of redundant prose;
-  //   why_new=no existing test checks that review-army.md.tmpl keeps PR_REVIEW_FLAGS on every plan run, Step 9.1/9.2
-  //   precedence, and the incomplete-flags guard while keeping deleted bloat sections removed; fails_when=trimmed bloat
+  //   why_new=no existing test checks that review-army.md.tmpl keeps PR_REVIEW_FLAGS on every plan run, the
+  //   two-reviewer rule, and the incomplete-flags guard while keeping deleted bloat sections removed; fails_when=trimmed bloat
   //   returns or critical review-plan/repeat clauses regress; seam=ship/sections/review-army.md.tmpl,
   //   review/references/blocker-gate.md
   test('deleted bloat stays removed while critical dispatch and repeat-plan clauses remain intact', () => {
@@ -104,6 +104,7 @@ describe('minimal 3-question structured advisory review-continuation contract', 
     expect(tmpl).toContain("Step 1's `PR_REVIEW_FLAGS:` on every plan run");
     expect(tmpl).toContain('Dispatch exactly its `DISPATCH:` lines');
     expect(tmpl).toContain('on the same model family');
+    expect(tmpl).toContain('Never start another reviewer or read the diff against a checklist');
     expect(tmpl).toContain('Keep existing approvals; changed finding scope needs a new decision.');
     expect(tmpl).toContain('Keep actual outcomes and incomplete flags; VERIFY_RESULT stays fail');
     expect(blocker).toContain('Exceptions that ARE blocking:');

@@ -2572,7 +2572,17 @@ function checkRuledEditsCapClear(
   opts: { base?: string; body?: string; reviewTargeted?: ReviewTargeted; targetedReadHead?: string; productPatchId?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[] },
 ): { cleared: true } | { cleared: false; reason?: string } {
   const disp = evaluateRuledEditsAt(cwd, env, summary, head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped });
-  return { cleared: disp.ok };
+  if (!disp.ok) return { cleared: false };
+  // No receipt needs a targeted record any more, but one that claims a targeted read still has to be about this code.
+  const claimed = opts.body ? extractReceipt(opts.body).receipt : undefined;
+  const rt = claimed && isAuthoritativeForChannel(claimed, env) && claimed.head.toLowerCase() === head ? claimed.review_targeted : undefined;
+  if (!claimed || !rt) return { cleared: true };
+  const baseRef = resolveBaseRefForPatch(cwd, disp.base);
+  if (!baseRef) return { cleared: false, reason: `branch ${summary.branch} base ref (${disp.base}) could not be resolved to check the receipt's targeted record at ${head.slice(0, 12)}; fail closed` };
+  const reads = [rt.read, claimed.carry?.from].filter((r): r is string => typeof r === 'string' && r.toLowerCase() !== head);
+  const reason = reads.map(r => verifyCarriedTargetedAncestor(cwd, env, r, head, disp.base, rt.classes, disp.excluded, opts.scoped)).find(Boolean)
+    ?? verifyReceiptBodyProductPatch(cwd, env, summary.branch, disp.base, baseRef, head, tree, claimed, rt);
+  return reason ? { cleared: false, reason } : { cleared: true };
 }
 
 function isExternalStopLocked(summary: BranchRoundSummary, ledger: BranchRoundLedger, opts: DispatchGateOptions, hardOnly = false, env: Env = process.env): boolean {

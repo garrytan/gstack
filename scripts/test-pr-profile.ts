@@ -13,7 +13,7 @@ import {
 export const PR_PROFILE_CASE_IDS = [
   'hermetic-canary', 'hermetic-sentinel',
   'browse-basic', 'browse-snapshot', 'skillmd-setup-discovery',
-  'qa-bootstrap', 'review-sql-injection', 'review-gate-integrity', 'review-coverage-audit',
+  'qa-bootstrap', 'review-sql-injection', 'review-gate-integrity',
   'qa-functional-cli-report', 'qa-functional-webhook-report',
   'qa-functional-cli-fix', 'qa-functional-webhook-fix',
   'review-exploratory-small-cli', 'ship-exploratory-small-cli', 'ship-exploratory-unavailable',
@@ -30,7 +30,7 @@ export const PR_PROFILE_CASE_IDS = [
   'setup-deploy-workflow', 'context-restore-loads-latest', 'plan-tune-inspect',
   'skillify-provenance-refusal', 'diagram-triplet', 'learnings-show',
   'gstack-upgrade-happy-path',
-  'ship-coverage-value', 'review-test-value', 'test-audit-report-only',
+  'ship-coverage-value', 'test-audit-report-only',
   'office-hours-auto-mode', 'plan-ceo-review-plan-mode',
 ] as const;
 
@@ -46,8 +46,8 @@ export const PR_PROFILE_FILES: Record<string, readonly string[]> = {
   'test/skill-e2e-qa-callers.test.ts': ['review-exploratory-small-cli', 'ship-exploratory-small-cli', 'ship-exploratory-unavailable', 'ship-exploratory-plan-checks', 'ship-exploratory-late-input'],
   'test/skill-e2e-review.test.ts': ['review-sql-injection'],
   'test/skill-e2e-gate-integrity.test.ts': ['review-gate-integrity'],
-  'test/skill-e2e-coverage-audit.test.ts': ['review-coverage-audit', 'plan-eng-coverage-audit'],
-  'test/skill-e2e-test-value.test.ts': ['ship-coverage-value', 'review-test-value', 'test-audit-report-only'],
+  'test/skill-e2e-coverage-audit.test.ts': ['plan-eng-coverage-audit'],
+  'test/skill-e2e-test-value.test.ts': ['ship-coverage-value', 'test-audit-report-only'],
   'test/skill-e2e-plan.test.ts': ['plan-review-report'],
   'test/skill-e2e-ask-user-question-format-compliance.test.ts': ['auq-format-gate'],
   'test/skill-e2e-design.test.ts': ['plan-design-review-no-ui-scope'],

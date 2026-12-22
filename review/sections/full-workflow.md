@@ -218,7 +218,13 @@ Use this host's installation, never the product tree. If missing or unreadable, 
 QA's `sections/...` and `templates/...` paths resolve from installed QA SKILL.md, not caller/product.
 
 Then run Step 4 (Cross-cutting review) and Step 4.8 (outside voice) as `SKILL.md` directs, and judge
-what they return by Step 4.9. Do not add a review pass of your own.
+what they return by Step 4.9 and the rules here. Do not add a review pass of your own.
+
+**Severity.** Credible catastrophic or one-way defects with an on-disk `path:line`, concrete reachable trigger, and concrete failure mechanism (data/state corruption or loss, intrusion, security/privacy/authority breach, skipped auth/guard/validation/safety check, broken tests/install/invariants, crash/unhandled production outage, race/TOCTOU corrupting state, resource/process leak threatening availability, or broken API/CLI contract) ALWAYS hard-block shipment as `CRITICAL`. For bounded reversible non-security behavior bugs (such as isolated wrong output with a clean rollback), weigh impact, frequency, detectability, rollback, and delay vs `main`, record follow-up, and ship with known issues instead of imposing a release veto — severity words alone never block release when recorded as an authorized nonblocking note (`blocking: false`, `action: "noted"`).
+`INFORMATIONAL` covers lower-impact real defects, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification (never earns another pass); drop pure style/naming nits and unanchored guesses. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer. Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts.
+An advisory finding is `INFORMATIONAL`, `advisory:true` and note-only in Fix-First.
+
+**Sideways sweep (every finding; reads code OUTSIDE the diff).** Grep the finding's pattern at every other ingress, command and call site, Read each match and rate severity on the worst sibling; a new enum value, status, tier or type constant is traced through every consumer the same way (checklist: Sideways sweep). Data loss, a trust-boundary violation or uncapped spend is forced CRITICAL: no lane, specialist, dedup or saved decision downgrades it. Keep findings anchored to changed code.
 
 ## Confidence Calibration
 
@@ -549,7 +555,7 @@ Before replying, run greptile-triage.md's **Escalation Detection** to pick Tier 
 The outside voice cannot stand in for the cross-cutting review, or the cross-cutting review for it, and outside
 `unverified` or `unavailable` is missing coverage, never a pass.
 
-- Use Step 4.6's `specialists` object unchanged. A host with no Cross-cutting review step uses `{}`.
+- Use Step 4.6's `specialists` object unchanged.
 - Build `findings` from Step 5's combined findings (gate scan, Cross-cutting review,
   outside voice, actionable review bot, verified exploratory QA findings) and invocation actions. Retain `fingerprint`, `severity`
   (`CRITICAL|INFORMATIONAL`), `action`, and any `advisory`, `evidence_paths`,

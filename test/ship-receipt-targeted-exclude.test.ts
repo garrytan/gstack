@@ -1,8 +1,8 @@
 /**
  * The receipt's targeted check under review_exclude_paths (GST-1900; HARN-1, harness-evals#322): a file the base policy
- * excludes names no targeted class at receipt write, carry or the queue, as gstack-review-plan reads it at the same head.
+ * excludes names no targeted class at receipt write, carry or the queue.
  * An exclusion that is not active (no key, a pattern only the branch adds, a gate scan the receipt does not bind) excludes
- * nothing, so the check stays closed.
+ * nothing, so every class is still named.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -32,7 +32,6 @@ function branch(patterns: string[] | null, ledgers: string[], on: 'base' | 'bran
   return repo;
 }
 const planOf = (repo: FixtureRepo) => JSON.parse(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--json']).out);
-const listOf = (classes: string[]) => (classes.length ? classes.join(',') : 'none');
 const requiredIn = (text: string) => /REVIEW_TARGETED: required=(\S+)/.exec(text)?.[1];
 /** Receipt write with no targeted record and the digest the plan printed, as /ship writes it when the plan names no class. */
 function writeReceipt(repo: FixtureRepo, digest: string) {
@@ -41,12 +40,18 @@ function writeReceipt(repo: FixtureRepo, digest: string) {
   return { ...r, body };
 }
 
-describe('the receipt reads the targeted classes the review plan reads (GST-1900)', () => {
-  // Value: protects=a ledger under review_exclude_paths needs no money reader at receipt write, carry or ready, as the plan says
-  //   fails_when=receiptTargetedAtHead classifies excluded paths (HARN-1: REVIEW_TARGETED required=money vs plan classes=none)
-  //   why_new=the exclusion tests check the plan's classes and the receipt digest, never the receipt's targeted verdict
+/** The targeted verdict at HEAD for the receipt the plan's exclusion digest was written into. */
+function verdictAtHead(repo: FixtureRepo, body: string) {
+  const { ok, line } = receiptTargetedAtHead(repo.work, 'origin/main', extractReceipt(fs.readFileSync(body, 'utf8')).receipt!, repo.git('rev-parse', 'HEAD'));
+  return { ok, line };
+}
+
+describe('the receipt reads the targeted classes at the head the exclusion was read at (GST-1900)', () => {
+  // Value: protects=a ledger under review_exclude_paths names no money class at receipt write, carry or ready
+  //   fails_when=receiptTargetedAtHead classifies excluded paths (HARN-1: REVIEW_TARGETED required=money)
+  //   why_new=the exclusion tests check the receipt digest, never the receipt's targeted verdict
   //   seam=gstack-review-plan --json, gstack-ship-receipt write, receiptTargetedAtHead, bindShippedReceipt on one head
-  test('an excluded money path gives no class at write, at the queue, or in the plan', () => {
+  test('an excluded money path gives no class at write or at the queue', () => {
     const repo = branch(['probe/**'], [LEDGER]);
     const plan = planOf(repo);
     expect(plan.review_exclude).toMatchObject({ state: 'active', excluded: 1, kept: 0 });
@@ -60,48 +65,44 @@ describe('the receipt reads the targeted classes the review plan reads (GST-1900
     const receipt = extractReceipt(text).receipt!;
     const head = repo.git('rev-parse', 'HEAD');
     const atHead = receiptTargetedAtHead(repo.work, 'origin/main', receipt, head);
-    expect({ ok: atHead.ok, required: requiredIn(atHead.line) }).toEqual({ ok: true, required: listOf(plan.targeted.classes) });
+    expect({ ok: atHead.ok, required: requiredIn(atHead.line) }).toEqual({ ok: true, required: 'none' });
     const queue = bindShippedReceipt(repo.work, 'origin/main', text, undefined, [head]);
-    expect(requiredIn(queue.ok ? queue.targetedLine : queue.targetedLine ?? queue.message)).toBe(listOf(plan.targeted.classes));
+    expect(requiredIn(queue.ok ? queue.targetedLine : queue.targetedLine ?? queue.message)).toBe('none');
   }, 180_000);
 
-  // Value: protects=a money path outside the patterns still needs the money reader beside an excluded one
+  // Value: protects=a money path outside the patterns still names money beside an excluded one
   //   fails_when=the exclusion fix drops every path, or classifies only the excluded file set
-  //   why_new=the narrowing must keep the fail-closed check for the paths reviewers read
+  //   why_new=the narrowing must keep the classes of the paths reviewers read
   //   seam=gstack-review-plan --json and gstack-ship-receipt write on one head
-  test('a money path the patterns do not match still requires money at write, as the plan says', () => {
+  test('a money path the patterns do not match still names money at write', () => {
     const repo = branch(['probe/**'], [LEDGER, 'results/spend.ledger.sqlite']);
     const plan = planOf(repo);
     expect(plan.review_exclude).toMatchObject({ state: 'active', excluded: 1 });
-    expect(plan.targeted.classes).toEqual(['money']);
     const w = writeReceipt(repo, plan.review_exclude.digest);
-    expect(w.status).toBe(EXIT.fail);
-    expect(w.err).toContain('REVIEW_TARGETED: required=money receipt=legacy verdict=missing');
-    expect(requiredIn(w.err)).toBe(listOf(plan.targeted.classes));
-    expect(fs.existsSync(w.body)).toBe(false);
+    expect(w.status, w.err).toBe(EXIT.ok);
+    expect(verdictAtHead(repo, w.body)).toEqual({ ok: true, line: 'REVIEW_TARGETED: required=money receipt=none verdict=not-required' });
   }, 180_000);
 
-  // Value: protects=no key, or a pattern only the branch adds, excludes nothing, so the ledger still needs the money reader
+  // Value: protects=no key, or a pattern only the branch adds, excludes nothing, so the ledger still names money
   //   fails_when=the receipt reads a head-only or absent policy as an exclusion
-  //   why_new=the fix narrows a fail-closed check; these are the states it must not narrow
+  //   why_new=these are the states the exclusion must not narrow
   //   seam=gstack-review-plan --json and gstack-ship-receipt write on one head
   for (const [name, patterns, on] of [['no review_exclude_paths', null, 'base'], ['a pattern only the branch adds', ['probe/**'], 'branch']] as const) {
-    test(`${name} still requires money at write, as the plan says`, () => {
+    test(`${name} still names money at write`, () => {
       const repo = branch(patterns ? [...patterns] : null, [LEDGER], on);
       const plan = planOf(repo);
       expect(plan.review_exclude?.state ?? 'none').not.toBe('active');
-      expect(plan.targeted.classes).toEqual(['money']);
       const w = writeReceipt(repo, 'none');
-      expect(w.status).toBe(EXIT.fail);
-      expect(requiredIn(w.err)).toBe('money');
+      expect(w.status, w.err).toBe(EXIT.ok);
+      expect(requiredIn(verdictAtHead(repo, w.body).line)).toBe('money');
     }, 180_000);
   }
 
-  // Value: protects=a receipt whose gate scan names another head narrows nothing: the check fails closed and defers to the queue
+  // Value: protects=a receipt whose gate scan names another head narrows nothing: every class is named
   //   fails_when=the targeted check takes the exclusion without the receipt's bound gate scan
   //   why_new=the gate scan decides which candidates the exclusion keeps; an unbound scan keeps them all
   //   seam=receiptTargetedAtHead on a written receipt with its gate_scan head moved
-  test('a receipt that does not bind the gate scan to its head fails closed to every class', () => {
+  test('a receipt that does not bind the gate scan to its head names every class', () => {
     const repo = branch(['probe/**'], [LEDGER]);
     const w = writeReceipt(repo, planOf(repo).review_exclude.digest);
     expect(w.status).toBe(EXIT.ok);
@@ -109,7 +110,6 @@ describe('the receipt reads the targeted classes the review plan reads (GST-1900
     const unbound = { ...receipt, review_depth: { ...receipt.review_depth!, gate_scan: { ...receipt.review_depth!.gate_scan, head: '0'.repeat(40) } } };
     const v = receiptTargetedAtHead(repo.work, 'origin/main', unbound, repo.git('rev-parse', 'HEAD'));
     expect(requiredIn(v.line)).toBe('money,gate,auth,secret');
-    expect(v.line).toContain('(unchecked: gate scan unavailable; the queue decides at ready)');
   }, 180_000);
 
   // Value: protects=a targeted record carries past a later commit that only changes an excluded ledger

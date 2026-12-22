@@ -2490,7 +2490,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     fs.mkdirSync(jcDir, { recursive: true });
     const jcLedger = path.join(jcDir, "review-ledger.jsonl");
     const jcMerged = path.join(jcDir, "merged.jsonl");
-    fs.writeFileSync(path.join(jcDir, "pass-manifest.json"), JSON.stringify({ readers: [{ role: "specialist", stage: "specialists", state: "collected" }] }));
+    fs.writeFileSync(path.join(jcDir, "pass-manifest.json"), JSON.stringify({ readers: [{ role: "red-team", stage: "red-team", state: "collected" }] }));
     fs.writeFileSync(jcLedger, JSON.stringify({ event: "judge", ok: true, at: new Date(nowMs - 5 * 60_000).toISOString() }) + "\n");
     fs.writeFileSync(jcMerged, "");
     fs.writeFileSync(fxOrph.ledgerPath(), JSON.stringify({
@@ -2516,7 +2516,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     fs.mkdirSync(failDir, { recursive: true });
     fs.mkdirSync(retryDir, { recursive: true });
     const failStartIso = new Date(nowMs - 20 * 60_000).toISOString();
-    fs.writeFileSync(path.join(failDir, "pass-manifest.json"), JSON.stringify({ readers: [{ role: "specialist", stage: "specialists", state: "failed", state_at: new Date(nowMs - 15 * 60_000).toISOString() }] }));
+    fs.writeFileSync(path.join(failDir, "pass-manifest.json"), JSON.stringify({ readers: [{ role: "red-team", stage: "red-team", state: "failed", state_at: new Date(nowMs - 15 * 60_000).toISOString() }] }));
     fs.mkdirSync(path.dirname(fxRetry.ledgerPath()), { recursive: true });
     fs.writeFileSync(fxRetry.ledgerPath(), JSON.stringify({
       v: 1, branch: fxRetry.branch, slug: fxRetry.slug, updated_at: failStartIso,
@@ -2913,8 +2913,8 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       version: 1, pass: "p3", out: vrOut, ledger: path.join(vrOut, "review-ledger.jsonl"), merged: path.join(vrOut, "merged.jsonl"),
       base: "main", read_only: true,
       readers: [
-        { reader: "specialist-batched", stage: "specialists", state: "collected", role: "specialist-batched" },
-        { reader: "adversarial-native", stage: "voices", state: "planned", role: "adversarial-native" },
+        { reader: "red-team", stage: "red-team", state: "collected", role: "red-team" },
+        { reader: "outside-voice", stage: "voices", state: "planned", role: "outside-voice" },
       ],
     }));
     fxVoiceRo.appendReviewRow(mkVerifiedRow({ pass: 3, head: vr2.head, tree: vr2.tree, ts: new Date(Date.now() + 2_000).toISOString(), status: "clean", findings: [] }));

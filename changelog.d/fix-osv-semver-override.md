@@ -1,1 +1,0 @@
-- Override transitive `semver` to `^7.8.6` in `package.json` and `bun.lock` so `global-agent` resolves `semver@7.8.6` instead of vulnerable `7.8.5` (`GHSA-rfgr-cjwv-66j6`), and pin the `>=7.8.6` floor in `test/dependency-security.test.ts`.

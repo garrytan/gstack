@@ -18,7 +18,8 @@ don't cover."
 
 - `NO FINDINGS` is a complete, clean result.
 - A timeout does not prove the subagent stopped. Wait, or check its status; if you cannot confirm it stopped, stop without editing.
-- A failed, stopped or unusable reply leaves the review incomplete, never clean, and no other reviewer stands in for it.
+- A failed, stopped or unusable reply leaves the review incomplete, never clean, and no other reviewer stands in for it. Run it again
+  only once you have fixed what stopped it; otherwise stop and ask, naming the blocked reviewer and the repair it needs.
 - Edit nothing until both reviewers have returned.
 
 ---

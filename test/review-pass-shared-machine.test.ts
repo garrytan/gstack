@@ -106,7 +106,7 @@ describe('readers on a shared machine review the checkout the pass ships (GST-48
   test('a reader that reviews the primary checkout instead of the worktree is refused and nothing it said is merged', async () => {
     const { dir, env, wt } = worktree();
     const out = path.join(wt, '.state/run/p1');
-    const h = host(wt, env, { reportFrom: () => dir, output: t => (t.includes('specialist') ? '[CRITICAL] (confidence: 9/10) src/other.ts:3 a file outside this PR' : cleanReply(t)) });
+    const h = host(wt, env, { reportFrom: () => dir, output: t => (t.includes('red-team') ? '[CRITICAL] (confidence: 9/10) src/other.ts:3 a file outside this PR' : cleanReply(t)) });
     const res = await runPass(h, { base: 'main', out, pass: 'w1p1', cwd: wt, planFlags: ['--depth-floor', 'full'] });
     expect(res).toContain('COLLECT_WRONG_TREE: reader=');
     expect(res).toContain(`reported="${treeLine(dir).slice(15).trim()}"`);
@@ -139,7 +139,7 @@ describe('readers on a shared machine review the checkout the pass ships (GST-48
       extras: [{ name: 'coverage', prompt_file: path.join(out, 'coverage.prompt.md'), first: true }] });
     expect(res).not.toContain('STOP:');
     expect(res).toContain('NEXT: judge (Phase 4)');
-    expect(h.creates.length).toBeGreaterThan(2);
+    expect(h.creates.length).toBe(2);
     for (const c of h.creates) {
       const verdict = !c.title.includes(' audit/');
       expect([c.prompt.startsWith(workspaceStep(wt, verdict) + '\n\n'), c.prompt.endsWith('\n\n' + workspaceParagraph(wt, undefined, verdict))], c.title).toEqual([true, true]);

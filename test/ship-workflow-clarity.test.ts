@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { ALL_HOST_CONFIGS } from '../hosts';
 import { generateAdversarialStep } from '../scripts/resolvers/outside-voice-steps';
 import { generateQAReview } from '../scripts/resolvers/qa';
-import { generateReviewArmy } from '../scripts/resolvers/review-army';
+import { generateReviewArmy, generateReviewerPrompts } from '../scripts/resolvers/review-army';
 import { HOST_PATHS } from '../scripts/resolvers/types';
 import { between, compact, expectAbsent, expectMentions, expectOrdered, expectTokens } from './helpers/prompt-structure';
 import { readWorkflowExcerpt } from './helpers/workflow-excerpt';
@@ -76,11 +76,6 @@ test('coverage generation has one bounded allowance and an audit-only child prom
   expectMentions(prompt, [['not', 'commit'], ['not', 'push']], 'coverage child prompt');
 });
 
-test('design-lite runs before the Design specialist and reports a fixed JSON shape', () => {
-  expectOrdered(reviewTemplate, ['{{DESIGN_REVIEW_LITE}}', '{{REVIEW_ARMY}}'], 'ship review army');
-  expectTokens(reviewTemplate, ['"dispatched":true,"findings":N,"critical":N,"informational":N'], 'ship review army');
-});
-
 test('late adversarial and comment fixes queue for the parent outside Step 9.4', () => {
   const ship = readShip();
   expectMentions(compact(between(ship, '## Step 11:', '## Step 12:')), [['queue', 'parent']], 'ship Step 11');
@@ -92,7 +87,7 @@ test.each(ALL_HOST_CONFIGS.map(({ name }) => name))('%s: ship adversarial approv
   expectMentions(compact(generateAdversarialStep(ctx)), [['queue', 'without editing'], ['outside coverage']], `${host} ship adversarial`);
   const standalone = generateAdversarialStep({ ...ctx, skillName: 'review' });
   expectAbsent(standalone, ['Before Step 12:', '### Finish the adversarial phase'], `${host} review adversarial`);
-  expectTokens(standalone, [/Step 5's Fix-First/], `${host} review adversarial`);
+  expectTokens(standalone, ['Step 5 Fix-First'], `${host} review adversarial`);
 });
 
 test('outside challenge availability keeps the review gates and the convergence gate', () => {
@@ -236,10 +231,9 @@ test('Step 9.4 applies an active stop before any edit, names its scratch files u
   for (const host of ALL_HOST_CONFIGS) {
     const army = generateReviewArmy({ host: host.name, skillName: 'ship', tmplPath: '', paths: HOST_PATHS[host.name] });
     if (!army) continue;
-    expect(army.match(/DIFF_BASE=<diff-base>/g)?.length, `${host.name} ship review army range`).toBe(3);
+    expect(generateReviewerPrompts({ host: host.name, skillName: 'ship', tmplPath: '', paths: HOST_PATHS[host.name] }).match(/DIFF_BASE=<diff-base>/g)?.length, `${host.name} ship reviewer prompts range`).toBe(3);
     expectAbsent(army, ['${RANGE_BASE'], `${host.name} ship review army fallback`);
-    expectTokens(army, ['--review-fanout auto|serial|parallel', /Fan-out: N specialists in\s+M batches of K/], `${host.name} ship review army fan-out`);
     const review = generateReviewArmy({ host: host.name, skillName: 'review', tmplPath: '', paths: HOST_PATHS[host.name] });
-    expectAbsent(review, ['RANGE_BASE', '--review-fanout'], `${host.name} /review army`);
+    expectAbsent(review, ['RANGE_BASE'], `${host.name} /review army`);
   }
 });

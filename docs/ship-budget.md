@@ -245,24 +245,24 @@ Under a cap, `gstack-review-log --start` refuses a dispatch without an unspent, 
 reservation ([BUDGET_CHECK_SKIPPED](../crew/docs/troubleshooting.md#budget-check-skipped)):
 
 ```bash
-gstack-ship-budget check --run <id> --step 9 --next dispatch:specialist,red-team --reading <n>
+gstack-ship-budget check --run <id> --step 9 --next dispatch:red-team --reading <n>
 gstack-review-dispatch pass --base <base> --out "$PASS_DIR" --pass <id>  # release reservation if pass refuses
 REVIEW_START=$(gstack-review-log --start review --reservation <id>)
 gstack-review-dispatch mark --manifest "$PASS_DIR/pass-manifest.json" --log-start pass:review --token "$REVIEW_START"
 ```
 
-Name one role per `DISPATCH:` line (six specialists are `specialist` six times): drift and the
+Name one role per `DISPATCH:` line: drift and the
 measured means are per reader. A reader's prior is the calibrated per-dispatch constant. The run's dispatch factor scales that prior, but never above
 the larger of the prior and the run's clean per-reader mean, and the price never drops below the
 role's own measured mean. When the whole batch does not fit, `check` admits the largest prefix that does and
 prints `ADMIT: k of n (remaining=<roles>)`: dispatch those k, then re-check the remaining roles
 once they settle. A reader that `gstack-review-dispatch pass` slices into k slice readers
 ([review-policy.md](review-policy.md#review-ceiling)) is listed as `<role>*<k>` (k from 1 to 8,
-for example `dispatch:specialist,adversarial-native*3`): each slice is priced and reserved as one
+for example `dispatch:red-team*3`): each slice is priced and reserved as one
 reader, and `ADMIT` never splits a slice set. Only a batch whose first reader does not fit stops, and `close` flags remaining
 roles no later check requested (`DROPPED:`, status=incomplete until the owner accepts).
-Roles are review-depth's: `specialist`, `red-team`, `adversarial-native`, `outside-voice`,
-`fix-check`, plus `docs`, the Step 14.5 documentation audit, which takes no review-log start and
+Roles are review-depth's: `red-team` and `outside-voice` (records from older runs also name
+`specialist`, `adversarial-native` and `fix-check`), plus `docs`, the Step 14.5 documentation audit, which takes no review-log start and
 settles in its program like the others. `--finish <token>` is the pass's completion receipt: it settles that reservation and
 every other dispatch reservation started in the same step, so reviewers admitted one at a time
 do not stay reserved. The program that dispatches a batch measures it: it reads the counter right

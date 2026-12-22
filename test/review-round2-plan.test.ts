@@ -121,7 +121,7 @@ describe('GST-3187: a plan that would ship unreviewed commits refuses instead of
     const f = fixture();
     const clean = f.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--range-base', f.pass1]);
     expect(clean.status, clean.stderr).toBe(0);
-    expect(clean.stdout).toContain("NEXT: voices (gate class: Step 11's voices (adversarial, outside, targeted) run before the loop is done, then ask again with --adversarial-ran (the step applied no edits))");
+    expect(clean.stdout).toContain("NEXT: voices (gate class: Step 11's outside voice runs before the loop is done, then ask again with --adversarial-ran (the step applied no edits))");
     const afterVoices = f.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--adversarial-ran', '--range-base', f.pass1]);
     expect(afterVoices.status, afterVoices.stderr).toBe(0);
     expect(afterVoices.stdout).toContain('NEXT: done (the step applied no edits)');

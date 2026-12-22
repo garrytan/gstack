@@ -103,7 +103,7 @@ describe('QA probe entry and checkpoint gates', () => {
         expect(body).toContain('Read QA\'s `templates/functional-report-template.md`');
         if (skillName === 'review') {
           expect(body).toContain('Read QA\'s `templates/qa-report-template.md`');
-          expect(body).toContain('Step 4\'s surfaces');
+          expect(body).toContain('Reuse the surfaces and Reads completed before Step 4.');
           expectMentions(body, [['do not', 'completed', 'repeat']], 'body');
         }
       }
@@ -286,12 +286,12 @@ describe('QA probe entry and checkpoint gates', () => {
     for (const [file, step] of [['review/sections/full-workflow.md.tmpl', 'Step 4.7'], ['ship/sections/review-army.md.tmpl', 'Step 9.2.1']]) {
       const template = fs.readFileSync(path.join(import.meta.dir, '..', file), 'utf8');
       const text = template.replace('{{QA_REVIEW_PREFLIGHT}}', generateQAReviewPreflight({ host: 'claude', skillName: 'review', tmplPath: '', paths: HOST_PATHS.claude }));
-      const staticRule = step === 'Step 4.7' ? 'Step 4 is read-only: defer charters, setup and probes to Step 4.7' : `This pass is static; defer product probes to ${step}`;
+      const staticRule = step === 'Step 4.7' ? 'Step 4 is read-only: defer charters, setup and probes to Step 4.7' : '{{REVIEW_ARMY}}';
       expect(text).toContain(staticRule);
       expect(text.indexOf(staticRule)).toBeLessThan(text.indexOf('{{QA_REVIEW}}'));
       if (step === 'Step 4.7') {
         expect(template.indexOf('{{QA_REVIEW_PREFLIGHT}}')).toBeGreaterThan(template.indexOf('## Step 4:'));
-        expect(text.indexOf(staticRule)).toBeLessThan(text.indexOf('Apply both checklist passes in order'));
+        expect(text.indexOf(staticRule)).toBeLessThan(text.indexOf('{{QA_REVIEW}}'));
       }
     }
   });

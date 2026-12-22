@@ -68,7 +68,7 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
     let logged = false;
     const log = (skill: string, findings: unknown[]) => {
       const open = findings.filter(f => (f as { action: string }).action === 'open').length;
-      ok('review-log', '--finish', ok('review-log', '--start', skill).split('\n')[0]!, JSON.stringify({ ...LOGGED, skill, pass: n, converged: !open, critical: open, issues_found: open, status: open ? 'issues_found' : 'clean', findings }));
+      ok('review-log', '--finish', ok('review-log', '--start', skill).split('\n')[0]!, JSON.stringify({ ...LOGGED, skill, pass: n, converged: !open, critical: open, issues_found: open, status: open ? 'issues_found' : 'clean', ...(skill === 'adversarial-review' ? { source: 'codex', outside_provider: 'codex', outside_status: 'completed' } : {}), findings }));
     };
     const settle = (skill: string) => {
       const found = lines(merged);
@@ -187,6 +187,94 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     expect([changed.next.step, changed.dispatches.map(d => d.role)]).toEqual(['voices', ['outside-voice']]);
     expect([same.next.step, same.dispatches]).toEqual(['done', []]);
   });
+
+  test('published numbers nothing shows the outside voice read are read again', () => {
+    const docs = scanNumbers({ 'docs/guide.md': ['Recall is 50% on the 100-question set.'] });
+    for (const paths of [['docs/guide.md'], ['worker.ts', 'docs/guide.md']]) {
+      const p = planReview({ paths, diffLines: 20, scope: {}, gateTagged: 0, consumed: [], numbers: docs, adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true, rangeRuntimeLines: 0 } } as unknown as PlanInput);
+      expect([p.numbers.publishes, p.dispatches.map(d => String(d.role)).sort()]).toEqual([true, BOTH]);
+    }
+  });
+
+  test('--adversarial-ran cannot stand in for an outside voice the review log does not show, and it reads the whole change', () => {
+    const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+    f.review(1, { says: { 'red-team': [{ line: 1, text: 'Loses every row' }] } });
+    const first = f.git('rev-parse', 'HEAD');
+    f.commit('src/billing/price.ts', big(30));
+    const flags = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', first, '--adversarial-ran'];
+    const next = f.plan(...flags);
+    expect(f.roles(next)).toEqual(BOTH);
+    expect(next.scope_decision.outside_voice_base).toBe(f.git('merge-base', 'main', 'HEAD'));
+    const h = fixture({ 'worker.ts': 'export const size = 1;\n' });
+    h.ok('review-log', '--finish', h.ok('review-log', '--start', 'review').split('\n')[0]!, JSON.stringify({ ...LOGGED, skill: 'review', pass: 1, completed: false, converged: false, critical: 0, issues_found: 0, status: 'unavailable', findings: [] }));
+    const unfinished = h.git('rev-parse', 'HEAD');
+    h.commit('worker.ts', 'export const size = 2;\n');
+    const again = h.call('review-plan', '--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', unfinished, '--adversarial-ran', '--json');
+    if (again.status === 0) expect(h.roles(JSON.parse(again.out))).toEqual(BOTH); else expect(again.err).toContain('--pass');
+    const g = fixture({ 'worker.ts': 'export const size = 1;\n' });
+    g.review(1, { says: { 'outside-voice': [{ line: 1, text: 'Loses every row' }] } });
+    const read = g.git('rev-parse', 'HEAD');
+    g.commit('worker.ts', 'export const size = 2;\n');
+    expect(g.roles(g.plan('--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', read, '--adversarial-ran'))).toEqual(['red-team']);
+  }, 180_000);
+
+  test('code never goes to another model when the user turned that off or the setting cannot be read', () => {
+    const f = fixture({ 'worker.ts': big(80), 'docs/guide.md': 'Recall is 95% on the 100-question set.\n' });
+    const config = path.join(f.repo.home, 'config.yaml');
+    fs.writeFileSync(config, 'codex_reviews: disabled\n');
+    const off = f.plan();
+    expect(f.roles(off)).toEqual(['red-team']);
+    expect(off.skipped.join('\n')).toContain('codex_reviews=disabled: no code is sent to another model');
+    for (const [name, value] of [['GSTACK_NO_VOICE', '1'], ['CODEX_MODE', 'disabled'], ['GSTACK_OFFLINE', '1']]) {
+      fs.writeFileSync(config, 'codex_reviews: enabled\n');
+      f.repo.env[name!] = value;
+      expect([name, f.roles(f.plan())]).toEqual([name, ['red-team']]);
+      delete f.repo.env[name!];
+    }
+    fs.writeFileSync(config, 'codex_reviews: maybe\n');
+    const unread = f.call('review-plan', '--base', 'main', '--gate-tagged', '0');
+    expect([unread.status, unread.out]).toEqual([3, '']);
+    expect(unread.err).toContain("can't tell whether your code may go to another model");
+    fs.writeFileSync(config, 'codex_reviews: disabled\n');
+    f.review(1);
+    expect(f.roles(f.plan('--pass', '1', '--last', 'full'))).toEqual([]);
+    fs.writeFileSync(config, 'codex_reviews: enabled\n');
+    expect(f.roles(f.plan())).toContain('outside-voice');
+  }, 180_000);
+
+  test('turning outside reviews off after the plan still stops the send, by hand and in the Capy program', async () => {
+    const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+    const dir = path.join(f.run, 'late'), manifest = path.join(dir, 'pass-manifest.json');
+    f.ok('review-dispatch', 'pass', '--base', 'main', '--out', dir, '--pass', 'late', '--', '--gate-tagged', '0');
+    fs.writeFileSync(path.join(f.repo.home, 'config.yaml'), 'codex_reviews: disabled\n');
+    for (const last of [['--state', 'intent'], ['--may-send']]) {
+      const r = f.call('review-dispatch', 'mark', '--manifest', manifest, '--reader', 'outside-voice', ...last);
+      expect([r.status, r.err.includes('Nothing was sent')]).toEqual([3, true]);
+    }
+    expect(f.call('review-dispatch', 'mark', '--manifest', manifest, '--reader', 'red-team', '--may-send').status).toBe(0);
+    const program = fs.readFileSync(path.join(import.meta.dir, '..', 'lib', 'capy-review-pass.js'), 'utf8');
+    expect(program.indexOf(' --may-send')).toBeLessThan(program.indexOf('await tools.subagent.start('));
+    expect(program.indexOf("await mark(r.reader, 'intent', {})")).toBeLessThan(program.indexOf('await tools.subagent.create('));
+  }, 120_000);
+
+  test('a gate change with the outside voice off never waits for a reviewer nobody plans', () => {
+    for (const history of [{ blockingOpen: true }, {}, { fixedBlocking: true, rangeRuntimeLines: 3 }]) {
+      const p = planReview({ paths: ['bin/gstack-thing'], diffLines: 20, scope: {}, gateTagged: 1, consumed: [], numbers: scanNumbers({}), outsideOff: 'codex_reviews=disabled', history: { fullPasses: 1, last: 'full', ...history } } as unknown as PlanInput);
+      expect([p.next.step === 'voices', p.dispatches.some(d => d.role === 'outside-voice')]).toEqual([false, false]);
+    }
+  });
+
+  test('the red team is told what each open finding said, and about one that names no file', () => {
+    const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+    f.review(1, { says: { 'red-team': [{ line: 1, text: 'Deletes every customer row on startup' }] } });
+    f.ok('review-log', '--finish', f.ok('review-log', '--start', 'adversarial-review').split('\n')[0]!, JSON.stringify({ ...LOGGED, skill: 'adversarial-review', pass: 1, converged: false, critical: 1, issues_found: 1, status: 'issues_found', source: 'codex', outside_status: 'completed',
+      findings: [{ severity: 'CRITICAL', action: 'open', blocking: true, summary: 'Sends the invoice twice', category: 'money' }] }));
+    f.commit('worker.ts', '// a comment\nexport const size = 1;\n');
+    const brief = f.review(2, { plan: ['--fixed-blocking'] }).brief('red-team');
+    expect(brief).toMatch(/`worker\.ts:1:data` \(CRITICAL, worker\.ts:1\): \S+/);
+    expect(brief.slice(brief.indexOf('Earlier reviews of'))).toContain('Sends the invoice twice');
+    expect(brief).toContain('no file named');
+  }, 180_000);
 
   test('gate code asks for the outside voice once, then is done', () => {
     const f = fixture({ 'bin/gstack-thing': big(20) });
@@ -382,6 +470,23 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       } });
       expect(f.ship()).toEqual({ step: 'landed', err: '' });
     }, 120_000);
+    test('a finding it never logged stays open until the red team answers it by id, and a row that only says fixed is not an answer', () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+      const p1 = f.review(1, { unlogged: true, also: olderSet, answer: ['specialist-batched'], says: { 'specialist-batched': [{ line: 1, text: 'Deletes every row on startup' }] } });
+      const merged = path.join(p1.dir, 'merged.jsonl'), judged = path.join(p1.dir, 'judged.jsonl'), found = lines(merged);
+      fs.writeFileSync(judged, found.map(m => JSON.stringify({ id: m.id, severity: 'CRITICAL', reason: 'loses rows' }) + '\n').join(''));
+      f.ok('review-dispatch', 'judge', '--ledger', p1.ledger, '--merged', merged, '--judged', judged);
+      const { id } = found[0];
+      f.ok('review-log', '--finish', f.ok('review-log', '--start', 'review').split('\n')[0]!, JSON.stringify({ ...LOGGED, pass: 1, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        findings: [{ id, ledger_id: `p1/${id}`, severity: 'CRITICAL', action: 'fixed', blocking: true, summary: 'loses rows', path: 'worker.ts', line: 1, category: 'data', fingerprint: 'worker.ts:1:data' }] }));
+      f.commit('worker.ts', 'export const size = 2;\n');
+      const silent = f.review(2, { plan: ['--fixed-blocking'] });
+      expect(silent.brief('red-team')).toContain('`worker.ts:1:data`');
+      expect(f.ship().step).not.toBe('landed');
+      f.commit('worker.ts', 'export const size = 3;\n');
+      f.review(3, { plan: ['--fixed-blocking'], closes: { 'red-team': 'worker.ts:1:data' } });
+      expect(f.ship()).toEqual({ step: 'landed', err: '' });
+    }, 180_000);
     test('resumes under the pass program without starting or waiting for a removed reader, and keeps an answer one already gave', async () => {
       const { dir, env } = passRepo(), out = path.join(dir, '.state/run/p1'), manifest = path.join(out, 'pass-manifest.json');
       const planned = dispatchBin(dir, env, ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']);

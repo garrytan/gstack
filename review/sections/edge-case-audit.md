@@ -100,7 +100,7 @@ trap 'rm -r "$_OUTSIDE_TMP"' EXIT
 "$HOME/.claude/skills/gstack/bin/gstack-outside-voice" run --runner codex-cli --pass edge-case --gate review --effort high --timeout-ms 540000 --show --prompt '<prepared-prompt-file>' --out "$_OUTSIDE_TMP/review.md"
 ```
 
-Use Bash `timeout: 600000` in the foreground, never `run_in_background`; show the full response in a `tool-output` fence. Only `OUTSIDE_STATUS: completed` is outside coverage; `unverified` is missing coverage, and any other status (refusal, empty or malformed output, timeout, CLI failure) means `outside_status: unavailable` for the reason it names. P0/P1 findings block like native ones. Retain the required native pass without duplicating it; it cannot complete outside coverage. After either outcome, delete only your private prompt; scratch cleanup is automatic.
+Use Bash `timeout: 600000` in the foreground, never `run_in_background`; show the full response in a `tool-output` fence. Only `OUTSIDE_STATUS: completed` is outside coverage; `unverified` is missing coverage, and any other status (refusal, empty or malformed output, timeout, CLI failure) means `outside_status: unavailable` for the reason it names. P0/P1 findings block like native ones. No native reviewer stands in for a failed run. After either outcome, delete only your private prompt; scratch cleanup is automatic.
 
 Present the full output verbatim. A Critical, High or `Blocks: yes` finding is CRITICAL; `Blocks: no` never lowers one, and only a named policy ground drops it.
 Queue its findings for Step 5.

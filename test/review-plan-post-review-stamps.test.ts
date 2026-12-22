@@ -9,7 +9,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
-import { checkoutTree } from '../lib/review-brief';
+import { targetedBriefSha, TARGETED_RULES } from '../lib/review-targeted';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 setDefaultTimeout(180_000);
@@ -37,8 +37,8 @@ const read = (repo: FixtureRepo, f: string) => fs.readFileSync(path.join(repo.wo
 
 /**
  * A branch with the GBRA-341 shape: a money-class change, a behavior-change row at
- * since: 'TBD' and an [Unreleased] CHANGELOG entry, then a round-1 fix, which the targeted reader read clean through the real
- * dispatch steps.
+ * since: 'TBD' and an [Unreleased] CHANGELOG entry, then a round-1 fix, which the targeted reader read clean as an older
+ * receipt recorded it.
  */
 function targetedRead(): { repo: FixtureRepo; record: string } {
   const repo = makeFixtureRepo({ prefix: 'gst1702-', policy: POLICY });
@@ -50,17 +50,8 @@ function targetedRead(): { repo: FixtureRepo; record: string } {
   const [file, code] = ['src/charge.ts', 'export const spend_cap_usd = 5;\n'];
   commit(repo, { [file]: code, 'src/core/behavior-change-notice.ts': NOTICE_BASE.replace('];', "  { id: 'new', since: 'TBD' },\n];"), 'CHANGELOG.md': changelog }, 'feature');
   commit(repo, { [file]: code + 'export const retries = 2;\n' }, 'round 1 fix');
-  const out = path.join(repo.root, 'read');
-  const ledger = path.join(out, 'review-ledger.jsonl');
   const record = path.join(repo.root, 'targeted.json');
-  const render = runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'targeted', '--classes', 'money', '--diff-base', repo.git('merge-base', 'origin/main', 'HEAD'), '--out', out]);
-  expect(render.status, render.err).toBe(0);
-  expect(runBin(repo, 'gstack-review-dispatch', ['sent', '--ledger', ledger, '--role', 'targeted', '--sent', /file=(\S+)/.exec(render.out)![1]!]).status).toBe(0);
-  fs.writeFileSync(path.join(out, 'targeted.out'), `REVIEWED_TREE: ${checkoutTree(repo.work)}\nNO FINDINGS\n`);
-  expect(runBin(repo, 'gstack-review-dispatch', ['collect', '--ledger', ledger, '--role', 'targeted', '--output', path.join(out, 'targeted.out'), '--merged', path.join(out, 'merged.jsonl')]).status).toBe(0);
-  fs.writeFileSync(path.join(out, 'judged.jsonl'), '');
-  expect(runBin(repo, 'gstack-review-dispatch', ['judge', '--ledger', ledger, '--merged', path.join(out, 'merged.jsonl'), '--judged', path.join(out, 'judged.jsonl')]).status).toBe(0);
-  expect(runBin(repo, 'gstack-review-dispatch', ['verify', '--ledger', ledger, '--targeted-out', record]).out).toContain('TARGETED_RECORD: classes=money status=done findings=0 ');
+  fs.writeFileSync(record, JSON.stringify({ classes: ['money'], rules: TARGETED_RULES, brief_sha: targetedBriefSha(), status: 'done', findings: 0, raised_by: 'targeted', head: repo.git('rev-parse', 'HEAD') }));
   return { repo, record };
 }
 
@@ -154,13 +145,13 @@ describe('GST-1775: a post-review NEXT: voices plan dispatches through pass --vo
     expect(plan.status, plan.err).toBe(0);
     expect(plan.out).toContain('NEXT: voices');
     const planned = dispatchLines(plan.out);
-    expect(planned).toEqual(['adversarial-native', 'outside-voice', 'targeted']);
+    expect(planned).toEqual(['outside-voice']);
 
     const out = path.join(repo.root, 'p2-voices');
     const pass = runBin(repo, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p2-voices', '--voices', '--', ...flags]);
     expect(pass.status, pass.err).toBe(0);
     expect(pass.out).not.toContain('PASS: none');
-    expect(pass.out).toMatch(/MANIFEST: file=\S+ pass=p2-voices readers=3 first=0 specialists=0 red-team=0 voices=3/);
+    expect(pass.out).toMatch(/MANIFEST: file=\S+ pass=p2-voices readers=1 first=0 specialists=0 red-team=0 voices=1/);
     const m = JSON.parse(fs.readFileSync(pass.out.match(/MANIFEST: file=(\S+)/)![1]!, 'utf8'));
     expect(m.next).toBe('voices');
     expect(m.voices_only).toBe(true);

@@ -21,6 +21,8 @@
  * Logic: lib/review-brief.ts (rendering from the sections), lib/review-ledger.ts (ledger, collect, judge, verify),
  * lib/review-pass.ts (the staged manifest) and lib/capy-review-pass.js (the Capy program that runs it).
  */
+import { outsideOff } from '../lib/outside-voice-state';
+import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { isRetiredRole } from '../lib/code-reviewers';
 import { spawnSync } from '../lib/spawn-sync';
 import { createHash, randomUUID } from 'node:crypto';
@@ -38,7 +40,6 @@ import { SLICE_CAP, listSha, planNote, planSlices, selectionNames, sliceMembers,
 import { assertPassLedgerDir, buildManifest, checklistFile, chunkCount, chunkOf, manifestPath, markReader, planCyberRetry, readManifest, renderReader, renderStage, resolveLegacyChecklistPath, withAuditModel, writeManifest, STAGES, type Extra, type Manifest, type PassReader, type ReaderState, type Stage } from '../lib/review-pass';
 import { evaluateReviewStages, formatStageStatusLines, validateStageResume } from '../lib/review-stages';
 import { classifyOutsideReview, detectReturnedRefusal } from '../lib/outside-review-result';
-import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { classifyDiff, diffCommand, type Dispatch } from '../lib/review-depth';
 import { mayExclude, policySelection, selectFor } from '../lib/review-selection';
 import { collectLive, reviewPlanTimeoutMs } from '../lib/review-collect';
@@ -710,7 +711,7 @@ function pass(): number {
     if (resumeGate) {
       emitShadowTelemetrySafe(resumeRoot, 'pass', { nextStep: m.next, standingAllowed: true, standingMode: resumeGate.mode, snap: snapshotShadowSafe(resumeGate.summary), hosted: hydratedResume?.hosted });
     }
-    process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${m.pass} readers=${m.readers.length} resumed`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
+    process.stdout.write([...m.plan_lines.filter(l => !isRetiredRole(/^DISPATCH: (\S+)/.exec(l)?.[1])), `MANIFEST: file=${file} pass=${m.pass} readers=${m.readers.length} resumed`, ...m.readers.filter(r => !isRetiredRole(r.role)).map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
   }
   if (own.includes('--voices') && flag('--extras')) {
@@ -728,7 +729,7 @@ function pass(): number {
     renderStage(m, 'first', t, branchDiff);
     renderStage(m, 'specialists', t, branchDiff);
     writeManifest(file, m);
-    process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} audit-only`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
+    process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} audit-only`, ...m.readers.filter(r => !isRetiredRole(r.role)).map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
   }
   const preRoot = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
@@ -1097,6 +1098,14 @@ function passStep(cmd: string): number {
     }
     const audit = m.readers.find(x => x.reader === flag('--reader'));
     let answered = () => '';
+    if (audit?.role === 'outside-voice' && (flag('--state') === 'intent' || own.includes('--may-send'))) {
+      const off = outsideOff();
+      if (off) {
+        process.stderr.write(`gstack-review-dispatch mark: ${gateOutcomeLine('outside review', 'consent_missing', off.reason)}\nThis pass was planned before that. Nothing was sent. Plan again and start a new pass under a new --pass and --out; its plan says the outside voice is missing.\n`);
+        return EXIT.refused;
+      }
+    }
+    if (own.includes('--may-send')) return EXIT.ok;
     if (flag('--state') === 'collected' && audit?.prompt_file && audit.tree !== undefined) {
       if (!flag('--output')) { process.stderr.write(`gstack-review-dispatch mark: ${audit.reader} is collected with --output <its reply>, which must prove the checkout it reviewed\n`); return EXIT.usage; }
       const reply = readFile(flag('--output'), 'reader output')!, tree = checkReviewedTree(reply, audit.tree);

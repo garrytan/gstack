@@ -162,14 +162,14 @@ export const GSTACK_NO_VOICE_SHELL_COND = `{ case "$(printf '%s' "\${GSTACK_NO_V
 /** POSIX shell predicate matching isOfflineEnv() / gstack-codex-probe: trims ASCII control whitespace across newlines, lowercases, and treats anything except "", 0, false, off, no as offline. */
 export const GSTACK_OFFLINE_SHELL_COND = `case "$(printf '%s' "\${GSTACK_OFFLINE:-}" | tr '\\r\\n\\t\\v\\f' '     ' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//')" in ""|0|false|off|no) false ;; *) true ;; esac`;
 
-export function codexPreflight(opts: { modeVar?: string; disabledBehavior: 'skip-all' | 'codex-only'; nativeReview?: boolean; role?: boolean; nativeDispatched?: boolean; nativePassName?: string; nativeInlineSmallLowRisk?: boolean; redTeam?: string }): string {
+export function codexPreflight(opts: { modeVar?: string; disabledBehavior: 'skip-all' | 'codex-only'; nativeReview?: boolean; role?: boolean; nativePassName?: string; redTeam?: string }): string {
   const m = opts.modeVar ?? '_CODEX_MODE';
   const passName = opts.nativePassName ?? 'adversarial';
   const disabledLine = opts.redTeam ? `Skip the outside voice. The ${opts.redTeam} still runs. Print: "Codex passes skipped (codex_reviews disabled)."` : opts.disabledBehavior === 'codex-only'
-    ? (opts.nativeDispatched ? `Skip the Codex passes only; the Claude ${passName} subagent below still follows its DISPATCH line. Print: "Codex passes skipped (codex_reviews disabled)."` : opts.nativeInlineSmallLowRisk ? `Skip the Codex passes only; the Claude ${passName} below STILL runs (inline in the main thread by default, or as a subagent on --army/--deep opt-in). Print: "Codex passes skipped (codex_reviews disabled) — running Claude ${passName} only."` : `Skip the Codex passes only; the Claude ${passName} subagent below STILL runs (it is free and fast). Print: "Codex passes skipped (codex_reviews disabled) — running Claude ${passName} only."`)
+    ? `Skip the Codex passes only; the Claude ${passName} subagent below STILL runs (it is free and fast). Print: "Codex passes skipped (codex_reviews disabled) — running Claude ${passName} only."`
     : 'Skip this section entirely; do NOT fall back to a Claude subagent — disabled means no extra review step. Print: "Codex review skipped (codex_reviews disabled). Re-enable: `gstack-config set codex_reviews enabled`."';
   const nativeRoute = opts.redTeam ? `The ${opts.redTeam} still runs.` : opts.disabledBehavior === 'codex-only'
-    ? (opts.nativeDispatched ? `The Claude ${passName} pass follows its own DISPATCH line.` : `Keep the required Claude ${passName} pass; do not dispatch a duplicate.`)
+    ? `Keep the required Claude ${passName} pass; do not dispatch a duplicate.`
     : 'Fall back to the Claude subagent path.';
   return `\`\`\`bash
 # Codex preflight: the probe runs as a command, so any shell works.

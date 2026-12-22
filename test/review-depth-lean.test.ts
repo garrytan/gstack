@@ -1,7 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { classifyDiff, nextStep, planReview, platformFits, scanNumbers, type PlanInput, type ReviewShape } from '../lib/review-depth';
+import { classifyDiff, nextStep, planReview, planReviewAt, platformFits, scanNumbers, type PlanInput, type ReviewShape } from '../lib/review-depth';
 import { appendEvent, verify } from '../lib/review-ledger';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
@@ -17,6 +17,7 @@ const HEAD = 'a'.repeat(40);
 const lean = (o: Partial<ReviewShape> = {}): ReviewShape => ({ panel: 'risk', readerModel: 'lane', platform: 'off', head: HEAD, platformReview: null, ...o });
 const base = (o: Partial<PlanInput>): PlanInput => ({ paths: ['src/app.ts'], scope: { SCOPE_BACKEND: 'true', SCOPE_STATE_MACHINE: 'false' }, gateTagged: 0, diffLines: 120, history: { fullPasses: 0, last: 'none' }, numbers: none, shape: lean(), ...o });
 const roles = (p: ReturnType<typeof planReview>) => p.dispatches.map(d => `${d.role}:${d.name}:${d.effort}:${d.model ?? '-'}`);
+const planTable = (i: PlanInput) => planReviewAt(i, (h, d) => nextStep(h, d));
 
 describe('HARN-1 false triggers (harness-evals#231 on 1.93.7.0): data, config and stats scripts never raise the depth', () => {
   const sqlite = 'docs/benchmarks/2026-11-01-installer-cc-codex/results/cc-none.smoke.ledger.sqlite';
@@ -111,27 +112,22 @@ describe('risk_paths: a repo extends the risk classes from its base policy (FOUN
     expect(classifyDiff({ paths: ['src/balance/snap.sqlite', 'src/balance/notes.md'], gateTagged: 0, riskPaths: rp, consumed: [] }).risk).toEqual([]);
     expect(classifyDiff({ paths: ['src/app.ts'], gateTagged: 0, riskPaths: rp }).risk).toEqual([]);
   });
-  test('a policy risk path plans the merged reader at full depth', () => {
+  test('a policy risk path plans both readers at full depth', () => {
     const p = planReview(base({ paths: ['src/balance/x.ts'], riskPaths: rp, shape: lean({ panel: 'off' }) }));
-    expect([p.depth, roles(p)]).toEqual(['full', ['adversarial-native:merged:full:lane']]);
+    expect([p.depth, roles(p)]).toEqual(['full', ['red-team:red-team:full:-', 'outside-voice:outside-voice:host:-']]);
     expect(planReview(base({ paths: ['src/balance/x.ts'], riskPaths: rp })).mode).toBe('panel');
   });
 });
 
-describe('R65 lean dispatch (GSTA-258 build C): one reviewer, once', () => {
-  test('non-risk code: one native reader at the lane\'s reasoning carrying the light reliability brief and checklists', () => {
+describe('R65 lean dispatch (GSTA-258 build C)', () => {
+  test('non-risk code: the red team and the outside voice under every panel, with or without published numbers', () => {
     const p = planReview(base({}));
-    expect([p.mode, roles(p)]).toEqual(['lean', ['adversarial-native:single:full:lane']]);
-    expect(p.dispatches[0]!.checklists).toEqual(['testing', 'reliability']);
-    expect(p.dispatches[0]!.brief_profile).toBe('light-reliability');
-    expect(p.skipped.join('\n')).toMatch(/outside-voice/);
+    expect([p.mode, roles(p)]).toEqual(['lean', ['red-team:red-team:full:-', 'outside-voice:outside-voice:host:-']]);
+    const numbered = planReview(base({ paths: ['src/app.ts', 'docs/results.md'], numbers: scanNumbers({ 'docs/results.md': ['recall 87% (26/30)'] }) }));
+    expect(roles(numbered)).toEqual(roles(p));
+    expect(roles(planReview(base({ shape: lean({ readerModel: 'cross-family' }) })))).toEqual(roles(p));
   });
-  test('non-risk code that publishes numbers keeps the native reader by default (FOUN-32 §3, ggstack#52); cross-family is a setting', () => {
-    const p = planReview(base({ paths: ['src/app.ts', 'docs/results.md'], numbers: scanNumbers({ 'docs/results.md': ['recall 87% (26/30)'] }) }));
-    expect(roles(p)).toEqual(['adversarial-native:single:full:lane']);
-    expect(roles(planReview(base({ shape: lean({ readerModel: 'cross-family' }) })))).toEqual(['adversarial-native:single:full:cross-family']);
-  });
-  test('panel risk (opt-in, FOUN-64 item 1): a risk-class diff gets the printed full-depth panel; a fixed blocker re-runs the printed plan as round 2 (FOUN-32 §5), a round-2 or later fix re-runs it again, and a lean fixed blocker gets the one reader\'s full pass (GST-3562 A)', () => {
+  test('panel risk (opt-in, FOUN-64 item 1): a risk-class diff plans full depth; a fixed blocker re-runs the printed plan as round 2 (FOUN-32 §5), a round-2 or later fix re-runs it again, and a lean fixed blocker gets the red team (GST-3562 A)', () => {
     const today = roles(planReview(base({ paths: ['lib/billing.ts'], targeted: { classes: ['money'] }, shape: undefined })));
     const p = planReview(base({ paths: ['lib/billing.ts'], targeted: { classes: ['money'] } }));
     expect([p.depth, p.mode, roles(p)]).toEqual(['full', 'panel', today]);
@@ -143,19 +139,17 @@ describe('R65 lean dispatch (GSTA-258 build C): one reviewer, once', () => {
     }
     expect(planReview(base({ paths: ['lib/billing.ts'], history: { fullPasses: 1, last: 'full', fixedBlocking: true } })).next.readOnly).toBeUndefined();
     expect(planReview(base({ paths: ['lib/billing.ts'], history: { priorRounds: 1, priorFull: 1, fullPasses: 1, last: 'full', fixedBlocking: true } })).next).toMatchObject({ step: 'full', reason: expect.stringContaining('full pass on the range') });
-    const leanFix = planReview(base({ history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
-    expect([leanFix.mode, leanFix.next.step, roles(leanFix)]).toEqual(['lean', 'full', ['adversarial-native:single:full:lane']]);
+    const leanFix = planReview(base({ adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
+    expect([leanFix.mode, leanFix.next.step, roles(leanFix)]).toEqual(['lean', 'full', ['red-team:red-team:full:-']]);
     expect(leanFix.next.reason).toContain('GST-3562 A');
   });
-  test('panel off: risk class gets one reader on the configured model with the merged panel brief; it carries the targeted classes', () => {
+  test('panel off: a risk class gets both readers on their own models, whatever review.reader_model says', () => {
+    const both = ['red-team:red-team:full:-', 'outside-voice:outside-voice:host:-'];
     const p = planReview(base({ paths: ['lib/billing.ts'], targeted: { classes: ['money'] }, shape: lean({ panel: 'off' }) }));
-    expect([p.depth, roles(p)]).toEqual(['full', ['adversarial-native:merged:full:lane']]);
-    expect(p.dispatches[0]!.classes).toEqual(['money']);
-    expect(p.dispatches[0]!.checklists).toContain('red-team');
-    const opus = planReview(base({ paths: ['.github/workflows/ci.yml'], shape: lean({ panel: 'off', readerModel: 'anthropic/claude-opus-5-5' }) }));
-    expect(roles(opus)).toEqual(['adversarial-native:merged:full:anthropic/claude-opus-5-5']);
+    expect([p.depth, roles(p)]).toEqual(['full', both]);
+    expect(roles(planReview(base({ paths: ['.github/workflows/ci.yml'], shape: lean({ panel: 'off', readerModel: 'anthropic/claude-opus-5-5' }) })))).toEqual(both);
   });
-  test('docs and tests stay core only; docs with numbers keep the outside voice', () => {
+  test('docs stay core only; docs with numbers keep the outside voice', () => {
     expect(planReview(base({ paths: ['README.md'], gateTagged: null })).dispatches).toEqual([]);
     expect(roles(planReview(base({ paths: ['docs/r.md'], numbers: scanNumbers({ 'docs/r.md': ['cost $4.10'] }) })))).toEqual(['outside-voice:outside-voice:host:-']);
   });
@@ -180,7 +174,7 @@ describe('GST-3562 A no-loss replay across panels, prior rounds, round grants, t
     for (const targeted of [undefined, { classes: ['money'] }, { classes: ['money'], ran: true }]) for (const priorFull of [0, 1, 2]) for (const roundGrant of [undefined, 'g-1']) for (const fullPasses of [0, 1, 2]) for (const last of ['none', 'full', 'fix-check'] as const) for (let bits = 0; bits < 16; bits++) for (const adversarialRan of [false, true]) {
       const history = { fullPasses, last, fixedBlocking: !!(bits & 1), fixedBelow: !!(bits & 2), blockingOpen: !!(bits & 4), touchedGate: !!(bits & 8), priorFull, roundGrant };
       const input = base({ paths, numbers, history, adversarialRan, ...(targeted ? { targeted } : {}), shape: lean({ panel, platform, platformReview: platform === 'on' ? bot : null }) });
-      const { kind } = asMainBeforeGst3562(input, planReview(input));
+      const { kind } = asMainBeforeGst3562(input, planTable(input));
       if (kind) kinds[`${name}:${kind}`] = (kinds[`${name}:${kind}`] ?? 0) + 1;
     }
     expect(kinds).toEqual({ 'docs:a': 1884, 'docs:b': 2112, 'docs:d': 564, 'docs:e': 7788, 'docs:h': 31740, 'tests:a': 1884, 'tests:b': 2112, 'tests:d': 564, 'tests:e': 7788, 'tests:h': 31740, 'code:a': 1824, 'code:b': 2112, 'code:d': 552, 'code:e': 8784, 'code:h': 32472, 'risk:a': 1200, 'risk:b': 2496, 'risk:d': 312, 'risk:e': 9360, 'risk:h': 32760, 'mixed:a': 1824, 'mixed:b': 2112, 'mixed:d': 552, 'mixed:e': 8784, 'mixed:h': 32472 });
@@ -193,7 +187,7 @@ describe('GST-3562 A no-loss replay across panels, prior rounds, round grants, t
     }
     for (const paths of [['docs/a.md'], ['test/a.test.ts']]) for (const panel of ['off', 'risk'] as const) {
       const p = planReview(base({ paths, targeted: { classes: ['money'] }, history: { fullPasses: 1, last: 'full', fixedBlocking: true }, shape: lean({ panel }) }));
-      expect([paths, panel, roles(p).filter(r => r.startsWith('red-team') || r.startsWith('targeted'))]).toEqual([paths, panel, ['red-team:red-team:full:-', 'targeted:targeted:full:-']]);
+      expect([paths, panel, roles(p).filter(r => r.startsWith('red-team'))]).toEqual([paths, panel, ['red-team:red-team:full:-']]);
     }
   });
 });
@@ -210,7 +204,7 @@ describe('GST-3562 part 3 no-loss replay: round 2 after a small blocking fix is 
     for (const reviewed of [undefined, 'same', 'stale'] as const) for (const targeted of [undefined, { classes: ['money'] }]) for (const force of [undefined, ['security']]) {
       const numbers = reviewed ? counted : none;
       const input = asMainWhenAFixRaised(base({ paths, ...depth, numbers, ...(reviewed ? { reviewedNumbers: reviewed === 'same' ? counted.fingerprint : 'stale' } : {}), history: { fullPasses: 1, last: 'full', fixedBlocking: true, rangeRuntimeLines }, adversarialRan, ...(targeted ? { targeted } : {}), ...(force ? { force } : {}), shape: lean({ panel }) }));
-      const plan = planReview(input);
+      const plan = planTable(input);
       expect([name, panel, depth, plan.next.step, plan.dispatches.some(d => d.role === 'fix-check')]).toEqual([name, panel, depth, 'full', false]);
       const { kind } = asMainBeforeGst3562(input, plan);
       kinds[`${name}:${kind ?? 'same'}`] = (kinds[`${name}:${kind ?? 'same'}`] ?? 0) + 1;
@@ -252,7 +246,7 @@ describe('C6 platform depth (FOUN-32, founderstar#496): a planned skip needs the
   });
   test('FOUN-64 item 2: runtime code, results or prereg paths never take the platform depth', () => {
     const ev = { id: '1', head: HEAD, reviewer: 'capy-ai[bot]' };
-    expect(roles(planReview(base({ shape: on(ev) })))).toEqual(['adversarial-native:single:full:lane']);
+    expect(roles(planReview(base({ shape: on(ev) })))).toEqual(['red-team:red-team:full:-', 'outside-voice:outside-voice:host:-']);
     expect(planReview(base({ paths: ['docs/benchmarks/run/results/summary.md'], shape: on(ev) })).mode).toBe('lean');
     expect(planReview(base({ paths: ['evals/prereg.md'], shape: on(ev) })).mode).toBe('lean');
   });
@@ -277,9 +271,9 @@ describe('C6 platform depth (FOUN-32, founderstar#496): a planned skip needs the
     expect(planReview(base({ ...docs, shape: all(null) })).mode).toBe('panel');
     expect(planReview(base({ shape: all(ev) })).mode).toBe('panel');
   });
-  test('the platform skip is pass 1 only: a later step plans as lean, the one reader\'s full pass on the range (GST-3562 A)', () => {
-    const p = planReview(base({ shape: on({ id: '1', head: HEAD, reviewer: 'capy-ai[bot]' }), history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
-    expect([p.mode, p.next.step, roles(p)]).toEqual(['lean', 'full', ['adversarial-native:single:full:lane']]);
+  test('the platform skip is pass 1 only: a later step plans as lean, the red team on the range (GST-3562 A)', () => {
+    const p = planReview(base({ shape: on({ id: '1', head: HEAD, reviewer: 'capy-ai[bot]' }), adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
+    expect([p.mode, p.next.step, roles(p)]).toEqual(['lean', 'full', ['red-team:red-team:full:-']]);
     expect(p.next.reason).toContain('GST-3562 A');
   });
 });
@@ -311,9 +305,9 @@ describe('R65 lean loop: every fix gets a round, at any count', () => {
     expect(roles(p('old'))).toContain('outside-voice:outside-voice (numbers changed)');
     expect(roles(p(numbers.fingerprint))).not.toContain('outside-voice:outside-voice (numbers changed)');
   });
-  test('planReview marks the loop lean and round 2 dispatches the one full-effort reader with the merged brief, never a fix-check (GST-3562 A)', () => {
-    const p = planReview(base({ paths: ['lib/billing.ts'], history: { fullPasses: 1, last: 'full', fixedBlocking: true }, shape: lean({ panel: 'off' }) }));
-    expect([p.mode, p.next.step, roles(p)]).toEqual(['lean', 'full', ['adversarial-native:merged:full:lane']]);
+  test('planReview marks the loop lean and round 2 dispatches the red team, never a fix-check (GST-3562 A)', () => {
+    const p = planReview(base({ paths: ['lib/billing.ts'], adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true }, shape: lean({ panel: 'off' }) }));
+    expect([p.mode, p.next.step, roles(p)]).toEqual(['lean', 'full', ['red-team:red-team:full:-']]);
   });
 });
 

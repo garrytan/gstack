@@ -125,7 +125,7 @@ function setupConvergingBranch(branch: string) {
     blocking: true,
     action: closed ? 'closed' : 'open',
     ...(closed ? { status: 'verified_closed' } : {}),
-    ledger_id: 'p1/specialist-batched#' + idx,
+    ledger_id: 'p1/red-team#' + idx,
     summary: 'defect ' + idx,
     evidence: { reproducer_type: 'test_case', reference: 'test/f' + idx + '.test.ts', revision_sha: rev },
   });
@@ -226,6 +226,12 @@ function setupConvergingBranch(branch: string) {
 
   return { root, repoDir, stateRoot, env, slug: summary.slug, h1, h2, h3, readShadow };
 }
+
+const VOICES = {
+  stage: 'voices',
+  laneModel: 'google/gemini-4-neon',
+  models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+} as const;
 
 describe('review-convergence-bridge cost ceiling policy & typed ReviewLogError', () => {
   test('evaluateStatelessContinuationPolicy enforces explicit caller cost cap and stays uncapped by default', () => {
@@ -336,29 +342,28 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(shadow.at(-1)!.cost.decision_point_cumulative_charged_usd).toBe(3.83);
   }, 180_000);
 
-  test('Mid-pass ceiling: Pass 3 admitted at $145.00 halts before staging red-team when spend crosses explicit caller cap even with cost.tokens absent', async () => {
+  test('Mid-pass ceiling: Pass 3 admitted at $145.00 halts before staging the outside voice when spend crosses explicit caller cap even with cost.tokens absent', async () => {
     const fx = setupConvergingBranch('feat/cost-ceiling-midpass-stage');
     const h = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
-    let call = 0;
-    h.tools.thread.get = async () => {
-      call++;
-      return { cost: { dollars: call === 1 ? '$145.00' : '$152.50', charged_dollars: '$4.10' } } as never;
-    };
+    let spend = '$145.00';
+    h.tools.thread.get = async () => ({ cost: { dollars: spend, charged_dollars: '$4.10' } }) as never;
 
     const out = path.join(fx.root, 'out-p3');
-    const res = await runPass(h, {
+    const passArgs = {
       base: 'main',
       out,
       pass: 'p3',
       planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
-    });
+    };
+    expect(await runPass(h, passArgs)).toContain('NEXT: judge');
+    spend = '$152.50';
+    const res = await runPass(h, { ...passArgs, ...VOICES });
 
     expect(res).toContain('STOP:');
     expect(res).toContain('PR_ROUND_CAP:');
     expect(res).toContain('$152.50');
-    expect(call).toBeGreaterThanOrEqual(2);
-    expect(h.creates.some(c => c.title.includes('specialist-batched'))).toBe(true);
-    expect(h.creates.some(c => c.title.includes('red-team'))).toBe(false);
+    expect(h.creates.some(c => c.title.includes('red-team'))).toBe(true);
+    expect(h.creates.some(c => c.title.includes('outside-voice'))).toBe(false);
   }, 180_000);
 
   test('Caller override: explicit GSTACK_OBJECTIVE_LIST_COST_USD=25 is not defeated by live charged_dollars=$180.00', async () => {
@@ -417,9 +422,9 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
 
     // Stopped reader is marked failed in pass-manifest.json so later resume fails closed
     const mfAfter = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as { readers: Array<{ stage: string; state: string; error?: string }> };
-    const specReader = mfAfter.readers.find(r => r.stage === 'specialists')!;
-    expect(specReader.state).toBe('failed');
-    expect(specReader.error).toContain('stopped by cap refusal');
+    const redTeamReader = mfAfter.readers.find(r => r.stage === 'red-team')!;
+    expect(redTeamReader.state).toBe('failed');
+    expect(redTeamReader.error).toContain('stopped by cap refusal');
   }, 180_000);
 
   test('Intent reconciliation on PR_ROUND_CAP: stops live subagent matched by title and marks intent reader failed', async () => {
@@ -441,9 +446,9 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     // Simulate crash between subagent.create and mark('created'): revert manifest reader to state='intent' without path
     const mfPath = path.join(out, 'pass-manifest.json');
     const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
-    const spec = mf.readers.find(r => r.stage === 'specialists')!;
-    spec.state = 'intent';
-    delete spec.path;
+    const redTeam = mf.readers.find(r => r.stage === 'red-team')!;
+    redTeam.state = 'intent';
+    delete redTeam.path;
     fs.writeFileSync(mfPath, JSON.stringify(mf));
 
     spend = '$155.00';
@@ -459,12 +464,12 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(res2).not.toContain('zero prompts or subagents dispatched');
     expect(h.stops).toEqual(['1']);
     const mfAfter = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ stage: string; state: string; path?: string }> };
-    const specAfter = mfAfter.readers.find(r => r.stage === 'specialists')!;
-    expect(specAfter.state).toBe('failed');
-    expect(specAfter.path).toBe('1');
+    const redTeamAfter = mfAfter.readers.find(r => r.stage === 'red-team')!;
+    expect(redTeamAfter.state).toBe('failed');
+    expect(redTeamAfter.path).toBe('1');
   }, 180_000);
 
-  test('Stage PR_ROUND_CAP stops running sibling subagent in active stage (e.g. voices retry while adversarial-native runs)', async () => {
+  test('Stage PR_ROUND_CAP stops running sibling subagent in active stage (e.g. voices retry while the outside voice runs)', async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-stage-stop-')));
     cleanups.push(root);
     const repoDir = path.join(root, 'repo');
@@ -511,11 +516,11 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(seed.status, seed.stdout + seed.stderr).toBe(0);
     const mfPath = path.join(out, 'pass-manifest.json');
     const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
-    const native = mf.readers.find(r => r.role === 'adversarial-native')!;
     const outside = mf.readers.find(r => r.role === 'outside-voice')!;
-    native.state = 'created';
-    native.path = '1';
-    outside.state = 'planned';
+    const retry = { ...outside, reader: 'outside-voice/retry', name: 'retry', title: String(outside.title) + '/retry', state: 'planned' };
+    outside.state = 'created';
+    outside.path = '1';
+    mf.readers.push(retry);
     fs.writeFileSync(mfPath, JSON.stringify(mf));
 
     const shimDir = path.join(root, 'shim-stage-cap');
@@ -528,31 +533,30 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       { mode: 0o755 },
     );
     const hStage = host(repoDir, { ...env, PATH: shimDir + path.delimiter + env.PATH }, { hang: () => true });
-    await hStage.tools.subagent.create({ tasks: [{ title: String(native.title), prompt: 'running native' }], start: { machine: 'shared' } });
+    await hStage.tools.subagent.create({ tasks: [{ title: String(outside.title), prompt: 'running outside voice' }], start: { machine: 'shared' } });
 
     const res = await runPass(hStage, {
       base: 'main',
       out,
       pass: 'p1',
-      stage: 'voices',
-      laneModel: 'google/gemini-4-neon',
-      models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+      ...VOICES,
       planFlags: ['--gate-tagged', '0'],
     });
     expect(res).toContain('STOP:');
     expect(res).toContain('PR_ROUND_CAP: stage voices');
     expect(res).toContain('stopped active subagent(s) 1');
     expect(hStage.stops).toEqual(['1']);
-    const mfAfter = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ role: string; state: string; error?: string }> };
-    const nativeAfter = mfAfter.readers.find(r => r.role === 'adversarial-native')!;
-    expect(nativeAfter.state).toBe('failed');
-    expect(nativeAfter.error).toContain('stopped by cap refusal');
+    const mfAfter = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ reader: string; state: string; error?: string }> };
+    const outsideAfter = mfAfter.readers.find(r => r.reader === outside.reader)!;
+    expect(outsideAfter.state).toBe('failed');
+    expect(outsideAfter.error).toContain('stopped by cap refusal');
 
     // Stage transient PR_HISTORY_UNAVAILABLE leaves running sibling subagent alive
     const mfTrans = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
-    mfTrans.readers.find(r => r.role === 'adversarial-native')!.state = 'created';
-    mfTrans.readers.find(r => r.role === 'adversarial-native')!.path = '1';
-    mfTrans.readers.find(r => r.role === 'outside-voice')!.state = 'planned';
+    const outsideTrans = mfTrans.readers.find(r => r.reader === outside.reader)!;
+    outsideTrans.state = 'created';
+    outsideTrans.path = '1';
+    mfTrans.readers.find(r => r.reader === retry.reader)!.state = 'planned';
     fs.writeFileSync(mfPath, JSON.stringify(mfTrans));
     fs.writeFileSync(
       path.join(shimDir, 'gstack-review-dispatch'),
@@ -562,14 +566,12 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       { mode: 0o755 },
     );
     const hStageTrans = host(repoDir, { ...env, PATH: shimDir + path.delimiter + env.PATH }, { hang: () => true });
-    await hStageTrans.tools.subagent.create({ tasks: [{ title: String(native.title), prompt: 'running native' }], start: { machine: 'shared' } });
+    await hStageTrans.tools.subagent.create({ tasks: [{ title: String(outside.title), prompt: 'running outside voice' }], start: { machine: 'shared' } });
     const resTrans = await runPass(hStageTrans, {
       base: 'main',
       out,
       pass: 'p1',
-      stage: 'voices',
-      laneModel: 'google/gemini-4-neon',
-      models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+      ...VOICES,
       planFlags: ['--gate-tagged', '0'],
     });
     expect(resTrans).toContain('STOP: PR_HISTORY_UNAVAILABLE:');
@@ -592,9 +594,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out,
         pass: 'p1',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--gate-tagged', '0'],
       });
       expect(resStageHist).toContain(wantStop);
@@ -664,10 +664,10 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       expect(resOutage).toContain('existing active subagent(s) 1 left running');
       expect(h.stops).toEqual([]);
       const mfMid = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ stage: string; state: string }> };
-      expect(mfMid.readers.find(r => r.stage === 'specialists')!.state).toBe('created');
+      expect(mfMid.readers.find(r => r.stage === 'red-team')!.state).toBe('created');
     }
 
-    // Outage clears: original pass resumes cleanly and finishes without recreating specialist reader
+    // Outage clears: original pass resumes cleanly and finishes without recreating the red-team reader
     shouldHang = false;
     const resResume = await runPass(h, {
       base: 'main',
@@ -677,7 +677,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     });
     expect(resResume).toContain('NEXT: judge');
     expect(h.stops).toEqual([]);
-    expect(h.creates.filter(c => c.title.includes('specialist-batched')).length).toBe(1);
+    expect(h.creates.filter(c => c.title.includes('red-team')).length).toBe(1);
   }, 180_000);
 
   test('Pass 3+ uncapped proceeds best-effort when cost telemetry is unavailable; persisted caps fail closed pre-pass and mid-pass with open review start', async () => {
@@ -703,7 +703,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       });
       expect(resUn).not.toContain('STOP:');
       expect(resUn).toContain('NEXT: judge');
-      expect(hUn.creates.length).toBeGreaterThanOrEqual(2);
+      expect(hUn.creates.filter(c => c.title.includes('red-team'))).toHaveLength(1);
       const tokUn = /REVIEW_LOG_START: review token=(\S+)/.exec(resUn)![1]!;
       const shaUn = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: fxUn.repoDir, env: unEnv, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
       expect(spawnSync(path.join(BIN, 'gstack-review-log'), [JSON.stringify({
@@ -716,9 +716,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outUn,
         pass: 'p3',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
       });
       expect(resUnV).not.toContain('STOP:');
@@ -745,23 +743,25 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       expect(resPers).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(hPers.creates).toHaveLength(0);
 
-      let persCalls = 0;
+      let persOutage = false;
       const hPersMid = host(fxPers.repoDir, persEnv);
       hPersMid.tools.thread.get = async () => {
-        persCalls++;
-        if (persCalls === 1) return { cost: { tokens: 250_000, dollars: '$20.00', charged_dollars: '$1.00' } } as never;
+        if (!persOutage) return { cost: { tokens: 250_000, dollars: '$20.00', charged_dollars: '$1.00' } } as never;
         throw new Error('mid-pass billing outage with open review start');
       };
-      const resPersMid = await runPass(hPersMid, {
+      const persMidArgs = {
         base: 'main',
         out: path.join(fxPers.root, 'out-p3-persisted-mid'),
         pass: 'p3',
         logStart: ['review'],
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
-      });
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      };
+      expect(await runPass(hPersMid, persMidArgs)).toContain('NEXT: judge');
+      persOutage = true;
+      const resPersMid = await runPass(hPersMid, { ...persMidArgs, logStart: undefined, ...VOICES });
       expect(resPersMid).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(resPersMid).not.toContain('NEXT: judge');
-      expect(hPersMid.creates.some(c => c.title.includes('red-team'))).toBe(false);
+      expect(hPersMid.creates.some(c => c.title.includes('outside-voice'))).toBe(false);
     }
   }, 180_000);
 
@@ -831,7 +831,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         skill: 'review', via: 'ship', timestamp: new Date().toISOString(), status: 'issues_found',
         issues_found: 1, critical: 1, informational: 0, completed: true, converged: false, pass: 3,
         review_scope: 'frozen', commit: headSha,
-        findings: [{ fingerprint: 'app.ts:1:bug', severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'specialist' }],
+        findings: [{ fingerprint: 'app.ts:1:bug', severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'red-team' }],
       });
       const logged = spawnSync(path.join(BIN, 'gstack-review-log'), [row, '--finish', tokenMatch![1]!], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
       expect(logged.status, logged.stderr).toBe(0);
@@ -842,9 +842,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outP3,
         pass: 'p3',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
       });
       expect(resVoicesFail).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
@@ -860,33 +858,33 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outP3,
         pass: 'p3',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
       });
       expect(resVoicesOk).not.toContain('STOP:');
       expect(resVoicesOk).toContain('NEXT: judge');
     }
 
-    // 2. Mid-pass stage fails closed before red-team if thread.get fails after specialists settle
+    // 2. Mid-pass stage fails closed before the outside voice if thread.get fails after red-team settles
     {
       const fx = setupConvergingBranch('feat/cost-unavailable-stage');
       const h = host(fx.repoDir, capEnv(fx.env));
-      let calls = 0;
+      let outage = false;
       h.tools.thread.get = async () => {
-        calls++;
-        if (calls === 1) return { cost: { tokens: 250_000, dollars: '$145.00', charged_dollars: '$3.83' } } as never;
+        if (!outage) return { cost: { tokens: 250_000, dollars: '$145.00', charged_dollars: '$3.83' } } as never;
         throw new Error('mid-pass billing API outage');
       };
-      const res = await runPass(h, {
+      const passArgs = {
         base: 'main',
         out: path.join(fx.root, 'out-p3'),
         pass: 'p3',
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
-      });
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      };
+      expect(await runPass(h, passArgs)).toContain('NEXT: judge');
+      outage = true;
+      const res = await runPass(h, { ...passArgs, ...VOICES });
       expect(res).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
-      expect(h.creates.some(c => c.title.includes('red-team'))).toBe(false);
+      expect(h.creates.some(c => c.title.includes('outside-voice'))).toBe(false);
     }
 
     // 3. Poll-resume transient thread.get outage leaves active subagent running instead of killing it
@@ -1000,6 +998,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         + '  ' + JSON.stringify(realDisp) + ' "$@"\n'
         + '  rc=$?\n'
         + '  if [ $rc -eq 0 ] && [ -f ' + JSON.stringify(path.join(outHosted2, 'pass-manifest.json')) + ' ]; then\n'
+        + '    case "$*" in *' + path.basename(outHosted2) + '*) ' + JSON.stringify(realDisp) + ' stage --manifest ' + JSON.stringify(path.join(outHosted2, 'pass-manifest.json')) + ' --stage red-team >/dev/null || exit $? ;; esac\n'
         + '    node -e "const fs=require(\'fs\');const p=process.argv[1];const m=JSON.parse(fs.readFileSync(p,\'utf8\'));m.convergence_mode=true;m.convergence_round=3;fs.writeFileSync(p,JSON.stringify(m));" ' + JSON.stringify(path.join(outHosted2, 'pass-manifest.json')) + '\n'
         + '  fi\n'
         + '  exit $rc\n'
@@ -1112,9 +1111,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
           base: 'main',
           out: outVoicesOnly,
           pass: 'p3v',
-          stage: 'voices',
-          laneModel: 'google/gemini-4-neon',
-          models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+          ...VOICES,
           planFlags: flags,
         });
         expect(resVO, JSON.stringify(flags)).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
@@ -1127,9 +1124,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outVoicesOnly,
         pass: 'p3v',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: [],
       });
       expect(resVTimeout).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
@@ -1141,9 +1136,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outVoicesOnly,
         pass: 'p3v',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--gate-tagged', '1'],
       });
       expect(resVOk).not.toContain('STOP:');
@@ -1195,9 +1188,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outP2,
         pass: 'p2',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--pass', '2', '--last', 'full', '--gate-tagged', '1'],
       });
       expect(resP2Voices).not.toContain('STOP:');
@@ -1235,9 +1226,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: path.join(fxV2.root, 'out-p2-voices'),
         pass: 'p2v',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--pass', '2', '--last', 'full', '--gate-tagged', '1'],
       });
       expect(resSepV2).not.toContain('STOP:');
@@ -1355,7 +1344,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     {
       const fxR = setupConvergingBranch('feat/retry-incomplete-cost-outage');
       let failR = false;
-      const hR = host(fxR.repoDir, capEnv(fxR.env), { fail: (title) => title.includes('specialist-batched') });
+      const hR = host(fxR.repoDir, capEnv(fxR.env), { fail: (title) => title.includes('red-team') });
       hR.tools.thread.get = async () => {
         if (failR) throw new Error('billing outage during retry-incomplete');
         return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
@@ -1441,14 +1430,14 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(res1).toContain('NEXT: poll');
     const mfPath = path.join(out, 'pass-manifest.json');
     const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
-    const spec = mf.readers.find(r => r.stage === 'specialists')!;
-    spec.state = 'intent';
-    delete spec.path;
+    const redTeam = mf.readers.find(r => r.stage === 'red-team')!;
+    redTeam.state = 'intent';
+    delete redTeam.path;
     fs.writeFileSync(mfPath, JSON.stringify(mf));
 
     // Add a second live subagent carrying the identical title (e.g. another run/repo managed by the same parent)
     await h.tools.subagent.create({
-      tasks: [{ title: String(spec.title), prompt: 'other run reader' }],
+      tasks: [{ title: String(redTeam.title), prompt: 'other run reader' }],
       start: { machine: 'shared' },
     });
 
@@ -1460,21 +1449,19 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
     });
     expect(res2).toContain('STOP: PR_ROUND_CAP:');
-    expect(res2).toContain('unresolved intent reader(s) ' + String(spec.reader));
+    expect(res2).toContain('unresolved intent reader(s) ' + String(redTeam.reader));
     expect(res2).not.toContain('stopped active subagent(s)');
     expect(h.stops).toEqual([]);
 
     const mfAfter = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ stage: string; state: string; path?: string }> };
-    const specAfter = mfAfter.readers.find(r => r.stage === 'specialists')!;
-    expect(specAfter.state).toBe('intent');
-    expect(specAfter.path).toBeUndefined();
+    const redTeamAfter = mfAfter.readers.find(r => r.stage === 'red-team')!;
+    expect(redTeamAfter.state).toBe('intent');
+    expect(redTeamAfter.path).toBeUndefined();
 
     // Intent reader whose sole title match has a path already recorded on another manifest reader also stays unresolved
     const mfOwned = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
     const red = mfOwned.readers.find(r => r.stage === 'red-team')!;
-    const specOwned = mfOwned.readers.find(r => r.stage === 'specialists')!;
-    specOwned.state = 'collected';
-    specOwned.path = '2';
+    mfOwned.readers.push({ ...red, reader: 'red-team/earlier', state: 'collected', path: '2' });
     red.state = 'intent';
     red.title = 'ship p3 red-team-owned-path';
     delete red.path;
@@ -1527,7 +1514,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(res2).not.toContain('zero prompts or subagents dispatched');
     expect(h.stops).toEqual(['1']);
     const mfAfter = JSON.parse(fs.readFileSync(path.join(fx.repoDir, relOut, 'pass-manifest.json'), 'utf8')) as { readers: Array<{ stage: string; state: string }> };
-    expect(mfAfter.readers.find(r => r.stage === 'specialists')!.state).toBe('failed');
+    expect(mfAfter.readers.find(r => r.stage === 'red-team')!.state).toBe('failed');
   }, 180_000);
 
   test('Self-verified --post-review proceeds best-effort when uncapped (Step 9 + Step 11, no chained passes), fails closed when explicit or inherited cap is active, and explicit Captain approval proceeds', async () => {
@@ -1572,7 +1559,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       });
       expect(resUn9).not.toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(resUn9).toContain('NEXT: judge');
-      expect(hUn.creates.length).toBeGreaterThanOrEqual(2);
+      expect(hUn.creates.filter(c => c.title.includes('red-team'))).toHaveLength(1);
 
       // Finalize Step 9, then run shared-manifest Step 11 voices while probe throws -> still proceeds best-effort
       logRow({ pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
@@ -1582,9 +1569,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outUn,
         pass: 'p3-ro-uncapped',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--post-review', '--gate-tagged', '1'],
       });
       expect(resUn11).not.toContain('STOP:');
@@ -1640,7 +1625,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       expect(resPre).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(hPre.creates).toHaveLength(0);
 
-      const hMid = host(fx.repoDir, envWithCap, { hang: (title) => title.includes('specialist') });
+      const hMid = host(fx.repoDir, envWithCap, { hang: (title) => title.includes('red-team') });
       let failNow = false;
       hMid.tools.thread.get = async () => {
         if (failNow) throw new Error('billing API dropped mid-pass');
@@ -1656,7 +1641,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
       });
       expect(resMid1).toContain('NEXT: poll');
-      expect(hMid.creates.length).toBeGreaterThanOrEqual(1);
+      expect(hMid.creates).toHaveLength(1);
       failNow = true;
       const resMid2 = await runPass(hMid, {
         base: 'main',
@@ -1665,7 +1650,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
       });
       expect(resMid2).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
-      expect(hMid.creates.some(c => c.title.includes('red-team'))).toBe(false);
+      expect(hMid.creates).toHaveLength(1);
       expect(head).toHaveLength(40);
     }
 
@@ -1714,9 +1699,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: sharedOut,
         pass: 'p3-ro-shared',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--post-review', '--gate-tagged', '1'],
       });
       expect(resS11).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
@@ -1802,6 +1785,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         + '  ' + JSON.stringify(realDisp) + ' "$@"\n'
         + '  rc=$?\n'
         + '  if [ $rc -eq 0 ] && [ -f ' + JSON.stringify(path.join(outDir, 'pass-manifest.json')) + ' ]; then\n'
+        + '    ' + JSON.stringify(realDisp) + ' stage --manifest ' + JSON.stringify(path.join(outDir, 'pass-manifest.json')) + ' --stage red-team >/dev/null || exit $?\n'
         + '    node -e "const fs=require(\'fs\');const p=process.argv[1];const m=JSON.parse(fs.readFileSync(p,\'utf8\'));m.convergence_mode=true;m.convergence_round=3;fs.writeFileSync(p,JSON.stringify(m));" ' + JSON.stringify(path.join(outDir, 'pass-manifest.json')) + '\n'
         + '  fi\n'
         + '  exit $rc\n'

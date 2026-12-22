@@ -1,7 +1,7 @@
 <!-- AUTO-GENERATED from adversarial.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
 **Step 9's last full-pass plan governs this step:** run the outside voice only on its `DISPATCH: outside-voice` line, or on that line of
-a later `NEXT: voices` plan. A `NEXT: done` plan after a clean pass doesn't cancel it. Without that line print
+a later `NEXT: scoped` or `NEXT: voices` plan. A `NEXT: done` plan after a clean pass doesn't cancel it. Without that line print
 `ADVERSARIAL: skipped (review plan)` and take decision 3 of Finish the adversarial phase. Never start another reviewer here.
 
 - **Record it.** Collect the outside voice with `--native-model <your model id>`, and add `--outside-voice-out .gstack/tmp/outside-voice.json` to every `verify`, for the receipt's `--outside-voice`.
@@ -133,7 +133,7 @@ esac
 echo "OUTSIDE_STATUS: completed provider=codex host=claude $_OUTSIDE_ID"
 ```
 
-Use Bash `timeout: 600000`; show the full response in a `tool-output` fence. Require successful execution and valid markers. Refusal, empty/malformed output, missing score/severity/completion markers, timeout or CLI failure means `outside_status: unavailable`. P0/P1 findings block like native ones; `OUTSIDE_STATUS: unverified` is missing coverage. A dispatched native pass runs once either way; outside output cannot complete it. After either outcome, delete only your private prompt; scratch cleanup is automatic.
+Use Bash `timeout: 600000`; show the full response in a `tool-output` fence. Require successful execution and valid markers. Refusal, empty/malformed output, missing score/severity/completion markers, timeout or CLI failure means `outside_status: unavailable`. P0/P1 findings block like native ones; `OUTSIDE_STATUS: unverified` is missing coverage. No native reviewer stands in for a failed run. After either outcome, delete only your private prompt; scratch cleanup is automatic.
 
 Present the full output verbatim. A Critical, High or `Blocks: yes` finding is CRITICAL; `Blocks: no` never lowers one, and only a named policy ground drops it.
 Queue its findings for Step 9.4; edit nothing in Step 11.

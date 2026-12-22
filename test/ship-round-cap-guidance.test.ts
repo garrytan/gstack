@@ -830,16 +830,18 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
 
     // In-flight p3-ro MUST still advance stage/resume cleanly after duplicate refusal (even after a dispatched reader cancellation!)
     const mfPathRo = path.join(roOut, 'pass-manifest.json');
-    const specRo = mf.readers.find(r => r.stage === 'specialists')!;
+    const stagedRo = runBin('gstack-review-dispatch', ['stage', '--manifest', mfPathRo, '--stage', 'red-team'], fx.repo, fx.env);
+    expect(stagedRo.status, stagedRo.stderr || stagedRo.stdout).toBe(0);
+    const redTeamRo = readManifest(mfPathRo).readers.find(r => r.stage === 'red-team')!;
     const sentRo = runBin('gstack-review-dispatch', [
-      'sent', '--ledger', mf.ledger, '--role', specRo.role!, ...(specRo.name ? ['--name', specRo.name] : []), '--sent', specRo.file!,
+      'sent', '--ledger', mf.ledger, '--role', redTeamRo.role!, ...(redTeamRo.name ? ['--name', redTeamRo.name] : []), '--sent', redTeamRo.file!,
     ], fx.repo, fx.env);
     expect(sentRo.status, sentRo.stderr || sentRo.stdout).toBe(0);
     const cancelRo = runBin('gstack-review-dispatch', [
-      'cancel', '--ledger', mf.ledger, '--role', specRo.role!, ...(specRo.name ? ['--name', specRo.name] : []), '--reason', 'transient timeout',
+      'cancel', '--ledger', mf.ledger, '--role', redTeamRo.role!, ...(redTeamRo.name ? ['--name', redTeamRo.name] : []), '--reason', 'transient timeout',
     ], fx.repo, fx.env);
     expect(cancelRo.status, cancelRo.stderr || cancelRo.stdout).toBe(0);
-    const resumeRo = runBin('gstack-review-dispatch', ['resume', '--manifest', mfPathRo, '--reader', specRo.reader], fx.repo, fx.env);
+    const resumeRo = runBin('gstack-review-dispatch', ['resume', '--manifest', mfPathRo, '--reader', redTeamRo.reader], fx.repo, fx.env);
     expect(resumeRo.status, resumeRo.stderr || resumeRo.stdout).toBe(0);
     expect(resumeRo.stdout).toContain('STAGE_RESUME:');
 

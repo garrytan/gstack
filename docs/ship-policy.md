@@ -1725,8 +1725,8 @@ can be read by and not the receipts it adds (GST-1435), and its git calls stay t
 
 **What readers run.** Every reader's `DIFF_CMD:` gains one
 `':(top,exclude,glob)<pattern>'` item per applied pattern, and the fixture
-command the security specialist, the Red Team and the native adversarial pass
-read through gets the same items. A git exclude beats any positive pathspec, so
+command the Red Team
+reads through gets the same items. A git exclude beats any positive pathspec, so
 kept files under an applied pattern come back through a second command,
 `DIFF_KEEP: <reader> git diff <diff-base> -- ':(top,literal)<path>' …`, which every
 brief names. That command is bounded by its argument bytes (24,000 across all
@@ -2089,7 +2089,7 @@ construction:
    `scope: note` and go under `## Review notes` in the PR body.
 2. **Pass 2 and later review the range since the previous pass.** Each pass saves
    `PASS_HEAD`; the next pass sets `RANGE_BASE` to it, diffs `RANGE_BASE..HEAD`
-   for every reviewer (the core checklist, specialists, Red Team, the outside
+   for every reviewer (the Red Team and the outside
    voice; the gate scan and QA probes keep the whole candidate) and classifies
    with `--range-base <sha>`. Only a blocking finding in that range (`locus:
    fix-range`) or in the diff is `scope: fix`; nothing below the floor earns a
@@ -2319,9 +2319,7 @@ file deleted after its edit was ruled stops finish (rule the deletion at the hea
 that deleted it), and a file re-created after its deletion was ruled, or re-created
 and deleted again, stops finish too. A rename is a deletion and an addition (git
 compares with `--no-renames`), so it takes two rulings, one for the old path and one
-for the new. A ruled deletion still counts toward the targeted read: deleting money, auth, secret
-or gate code, or a docs claim, gets one targeted reader on HEAD before the receipt
-carries, as a ruled edit to it would.
+for the new. A ruling settles the edit it names: no reviewer runs again for it.
 
 A ruling that does not clear its path prints `RULED_EDIT_REFUSED: <path> (<why>; …)`
 and finish stops. A gate-class path, and a test the gate scan promotes to a behavior
@@ -2344,13 +2342,10 @@ that did not clear, and when every path the fix range changed is cleared and the
 gate scan tags no other path in it, `FIX_RANGE:` reports `runtime_lines=0 ruled=<n>`
 and the range plans as no fix instead of asking for every voice again. Release
 stamps in the range (Step 12's VERSION and CHANGELOG) need no ruling (HARN-1).
-A PR with targeted classes still gets one targeted reader on HEAD when no
-targeted record covers the ruled bytes; that read is not a review round, and its
-ledger needs no review row. On a branch that
-recorded a `cap-refusal` stop on HEAD, once zero unresolved blockers remain, the
+On a branch that recorded a `cap-refusal` stop on HEAD, once zero unresolved blockers remain, the
 working tree is clean, and every changed path since the latest completed reviewed
 head carries a verified owner `edit:<path>` ruling, `gstack-review-plan` and
-`gstack-review-dispatch` allow that non-round `targeted` pass (never a third full
+`gstack-review-dispatch` allow that non-round `targeted` pass (never another full
 round), and `gstack-ship-receipt write`/`verify` clear the cap-refusal stop once
 any required targeted review on HEAD (bound to HEAD's `product_patch_id`) passes.
 Review stages bound to the prior reviewed tree carry across verified owner-ruled

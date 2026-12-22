@@ -150,21 +150,11 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
     }
   });
 
-  test('review-army light-reliability specialist brief aligns CRITICAL vs INFORMATIONAL without mutating the 6 full-depth briefs', () => {
-    const ctx: TemplateContext = {
-      skillName: 'ship',
-      tmplPath: 'ship/SKILL.md.tmpl',
-      host: 'claude',
-      paths: HOST_PATHS.claude,
-    };
-    const resolverOut = generateReviewArmy(ctx);
-    const shipArmy = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf8');
+  test('the specialist brief kept for older reviews aligns CRITICAL vs INFORMATIONAL without mutating the full-depth briefs', () => {
     const light = lightReliabilitySectionTexts(ROOT);
     const fullBriefs = sectionTexts(ROOT);
 
     for (const [label, text] of [
-      ['generateReviewArmy(ship)', resolverOut],
-      ['ship/sections/review-army.md', shipArmy],
       ['lightReliabilitySectionTexts().specialistLight', light.specialistLight],
     ] as const) {
       assertNoContradictoryPhrases(text, label);
