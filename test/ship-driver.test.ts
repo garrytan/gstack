@@ -198,7 +198,7 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
   test('the read-only final review passes no diffBase and no repeat pass is scoped, in the driver and the Capy skill', () => {
     const f = flat(doc);
     const phase = f.slice(f.indexOf('`NEXT: stop` stops;'), f.indexOf('`fix-check` (only'));
-    expect(phase).toContain('(`diffBase` RANGE_BASE on `full` R2+ only; no round limit, `NEXT: stop` on repeated findings, a fix loop, scope drift, or a spend or human stop)');
+    expect(phase).toContain('(`diffBase` RANGE_BASE on `full` R2+ only; no round limit, `NEXT: stop` on repeated findings, a fix loop, scope drift, spend or human stop)');
     expect(phase).not.toContain('scoped');
     expect(phase).not.toMatch(/`diffBase`: RANGE_BASE;/);
     const capy = flat(read('capy/skill/gstack/SKILL.md'));

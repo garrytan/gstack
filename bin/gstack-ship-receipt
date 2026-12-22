@@ -37,6 +37,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
 import { gitPath } from '../lib/git-path';
+import { replacedAttemptLines } from '../lib/review-finding-closure';
 import { checkOutsideRepoHoldsAndStops, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
@@ -556,6 +557,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     let reviewLoop = loopRaw ? parseReviewLoop(loopRaw) : undefined;
     if (loopRaw && !reviewLoop) throw new Error('--review-loop needs integer passes, blocking_found and deferred (gstack-review-scope summary --out <file>, then @<file>)');
     const preWriteBranch = (() => { try { return readBranchRoundSummary(repoRoot, process.env, { base, head: headSha ?? head, tree: product.head_tree }); } catch { return null; } })();
+    for (const line of replacedAttemptLines(preWriteBranch?.records ?? [])) process.stderr.write(line + '\n');
     const preWriteAuthRecords = preWriteBranch ? preWriteBranch.records.filter(r => isAuthoritativeForChannel(r, process.env)) : [];
     const preWriteExtR = preWriteBranch ? Math.max(0, preWriteBranch.rounds - preWriteAuthRecords.filter(r => !r.read_only).length) : 0;
     const preWriteExtF = preWriteBranch ? Math.max(0, preWriteBranch.full - preWriteAuthRecords.filter(r => !r.read_only && r.round_kind === 'full').length) : 0;

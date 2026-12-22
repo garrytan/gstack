@@ -102,6 +102,16 @@ export function openBlockerList(summary: { unresolved_blockers: readonly string[
   ];
 }
 
+/** An attempt that a retry of the same commit replaced: what it found is printed, never carried into the retry's briefs or the open list. */
+export function replacedAttemptLines(records: ReadonlyArray<UnloggedPass & { superseded_attempts?: ReadonlyArray<{ pass_id?: string; out?: string; ledger?: string }> }>): string[] {
+  return records.flatMap(r => (r.superseded_attempts ?? []).filter(a => a.ledger && a.ledger !== r.ledger).flatMap(a => {
+    const { rows, unreadable } = unloggedPassFindings([{ head: r.head, tree: r.tree, started_at: r.started_at, ...a, merged: path.join(path.dirname(a.ledger!), 'merged.jsonl') }]);
+    const ids = rows.flatMap(x => x.findings.map((f: Row) => f.fingerprint));
+    const found = ids.length ? `blocking finding(s) ${ids.join(', ')}` : unreadable.length ? 'files that are missing or unreadable' : '';
+    return found ? [`EARLIER_ATTEMPT_NOT_CARRIED: pass=${a.pass_id ?? 'unknown'} at ${r.head.slice(0, 12)} was replaced by a retry and left ${found}; no reviewer was handed them, so check them by hand`] : [];
+  }));
+}
+
 const rowStart = (r: Row): number => Date.parse(text(r.review_binding?.started_at) || text(r.timestamp) || text(r.ts)) || 0;
 
 function readBranchShipRows(cwd: string, env: Env, o: FindingClosureInput): Row[] {

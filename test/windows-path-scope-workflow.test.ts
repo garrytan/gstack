@@ -219,12 +219,12 @@ describe('the path-scoped Windows shard on pull requests', () => {
     expect(run.env.GSTACK_FREE_JOBS).toBe('1');
     expect(run.env.GSTACK_FREE_RETRY_FLAKY).toBe('1');
     const cmdLine = run.run.split('\n').find((line: string) => line.includes('scripts/test-free-shards.ts'));
-    expect(cmdLine).toBe('bun run scripts/test-free-shards.ts --files-from "$RUNNER_TEMP/windows-scoped-files.txt" --wall-timeout 900');
+    expect(cmdLine).toBe('bun run scripts/test-free-shards.ts --files-from "$RUNNER_TEMP/windows-scoped-files.txt" --wall-timeout 1500');
     const cliArgs = cmdLine.trim().split(/\s+/).slice(3).map((token: string) => token.replace(/^"|"$/g, ''));
     const parsed = parseCliOptions(cliArgs);
     expect(parsed.filesFrom).toBe('$RUNNER_TEMP/windows-scoped-files.txt');
     expect(parsed.wallTimeoutExplicit).toBe(true);
-    expect(parsed.wallTimeoutMs).toBe(900_000);
+    expect(parsed.wallTimeoutMs).toBe(1_500_000);
     const { safe } = curateWindowsSafe(collectFreeTestFiles(ROOT), ROOT);
     const exclusivePhases = safe.some(file => file in TREE_MUTATING) ? 1 : 0;
     expect(exclusivePhases).toBe(0);

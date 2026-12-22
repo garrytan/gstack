@@ -317,7 +317,7 @@ const SEV_ORDER: Record<Severity, number> = { advisory: 0, low: 1, medium: 2, hi
 interface PrevOpenMeta {
   severity: Severity; ref: string; titleNorm: string; pathNorm: string; pathExact: string; categoryNorm: string;
   rawRcId: string; aliases: string[]; defectFingerprint?: string;
-  replaces?: string; parent?: string; splitFrom?: string; renamedFrom?: string;
+  replaces?: string; parent?: string; splitFrom?: string; renamedFrom?: string; claimed?: boolean;
 }
 
 function mapLogFindingsForRound(
@@ -393,6 +393,8 @@ function mapLogFindingsForRound(
         ? (roundNumber === 1 || (treeChangedFromPrev && matchesPriorOpen))
         : (roundNumber > 1 && treeChangedFromPrev && matchesPriorOpen && scanned.bindingState !== "changed"));
     const isOpen = rawIsOpen || (rawIsClosed && !canVerifyClose);
+    const claimed = rawAct === "fixed" || rawAct === "auto-fixed";
+    const claimedBefore = [...prevOpenIds.entries()].some(([id, m]) => m.claimed && (allAliases.includes(id) || m.aliases.some((a) => allAliases.includes(a))));
 
     const fallbackRef = pathExact ? `${pathExact}:${raw.line ?? ""}` : rootCauseId;
     const evRes = mapFindingEvidence(raw.evidence, evalHead, roundNumber, fallbackRef);
@@ -408,7 +410,7 @@ function mapLogFindingsForRound(
         severity: maxSev, ref: prev?.ref ?? fallbackRef, titleNorm: titleNorm || prev?.titleNorm || "",
         pathNorm: pathNorm || prev?.pathNorm || "", pathExact: pathExact || prev?.pathExact || "", categoryNorm: categoryNorm || prev?.categoryNorm || "",
         rawRcId: prev?.rawRcId ?? emittedRcId, aliases: mergedAliases, defectFingerprint: prev?.defectFingerprint ?? fp,
-        replaces: prev?.replaces ?? rep, parent: prev?.parent ?? par, splitFrom: prev?.splitFrom ?? sp, renamedFrom: prev?.renamedFrom ?? effectiveRenamedFrom,
+        replaces: prev?.replaces ?? rep, parent: prev?.parent ?? par, splitFrom: prev?.splitFrom ?? sp, renamedFrom: prev?.renamedFrom ?? effectiveRenamedFrom, claimed: claimed || prev?.claimed,
       });
     }
     const fid = typeof raw.finding_id === "string" && raw.finding_id.trim() ? raw.finding_id.trim() : `r${roundNumber}-${rootCauseId}-${idx + 1}`;
@@ -426,7 +428,7 @@ function mapLogFindingsForRound(
       severity: sev,
       status: isReopened ? "reopened" : isReg ? "new_regression" : isOpen ? "open" : "verified_closed",
       is_regression: isReg,
-      ...(isOpen && (rawAct === "fixed" || rawAct === "auto-fixed") && matchesPriorOpen ? { fix_claimed: true as const } : {}),
+      ...(isOpen && claimed && matchesPriorOpen && !claimedBefore ? { fix_claimed: true as const } : {}),
       evidence: evRes.evidence,
     });
   }
@@ -595,7 +597,7 @@ function buildAuthoritativeSnapshots(
     for (let j = bound; j >= 0; j -= 1) {
       if (rowMatchesRec(fixScanned[j]!, fixRecords[i]!)) { found = j; break; }
     }
-    if (found < 0 && fixRecords[i]!.status !== "stopped") return { ok: false, reason: "missing_authoritative_review_log_row" };
+    if (found < 0 && fixRecords[i]!.status !== "stopped" && fixRecords[i]!.completed_at) return { ok: false, reason: "missing_authoritative_review_log_row" };
     if (found < 0) { untrusted = "unfinished_review_pass"; continue; }
     matchedIdx.unshift(found); logged.unshift(fixRecords[i]!);
     bound = found - 1;

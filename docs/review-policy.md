@@ -217,7 +217,9 @@ branch nor counts as clean. The gate prints `UNTRUSTED_EARLIER_PASS:` and the
 commit gets a fresh full review; findings from earlier passes stay open until one
 answers them. That includes findings only a never-logged pass's own files hold: the
 plan lists them as `EARLIER_OPEN:`, or prints `EARLIER_UNREADABLE:` when those files
-are missing or damaged. The two repeated-fix stops at the top of the table need a trusted
+are missing or damaged. An attempt that a retry of the same commit replaced is
+different: its findings are printed as `EARLIER_ATTEMPT_NOT_CARRIED:` by the plan and
+the receipt, and nothing asks a reviewer to answer them. The two repeated-fix stops at the top of the table need a trusted
 history, so they are off on a branch with such a pass. Everything else in the
 table still holds, and so do records that look altered or name another commit or
 tree: a binding that failed, a finished round whose log row is gone, a tree that

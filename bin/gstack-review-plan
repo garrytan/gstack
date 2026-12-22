@@ -51,6 +51,7 @@ import { reviewPaths } from '../lib/ship-budget';
 import { citationPlan, type CitationProof } from '../lib/review-citation';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
+import { replacedAttemptLines } from '../lib/review-finding-closure';
 import { evaluateDispatchGate, hasAnchoredFullPrior, isStandaloneVoiceRow, isVerifiedResolvedRound, readBranchRoundSummary, unprovenFindingsAt, unprovenFindingsReason, type BranchReviewRound, type DispatchGateResult } from '../lib/branch-review-rounds';
 import { evaluateStatelessContinuationPolicy, resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { evaluateTaskContinuity, formatTaskContinuityLine, scanLogVoicesAndClosed } from '../lib/review-task-continuity';
@@ -1068,6 +1069,7 @@ function main(): number {
   out.push(reviewPlanLine(plan, pass + (another ? 1 : 0), effectivePriorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
   for (const f of unproven) out.push(`EARLIER_OPEN: ${f.finding} severity=${f.severity} raised_at=${f.commit.slice(0, 12) || 'unknown'}`);
   for (const p of branchSummary?.unreadable_passes ?? []) out.push(`EARLIER_UNREADABLE: pass=${p} was never logged and its files are missing or unreadable, so what it found is unknown`);
+  out.push(...replacedAttemptLines(branchSummary?.records ?? []));
   if (taskContinuity && taskContinuity.status !== 'none') {
     const tcLine = formatTaskContinuityLine(taskContinuity);
     if (!branchGate?.lines.includes(tcLine)) out.push(tcLine);

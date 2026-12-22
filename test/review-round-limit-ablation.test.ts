@@ -1352,24 +1352,46 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     'a pass that was interrupted before it logged anything': (l, rows) => { interrupt(l.rounds[0]!); rows.shift(); },
     'a pass that never recorded which files it read': (_l, rows) => { rows[0]!.review_binding.state = 'uncaptured'; },
     'an outside reader that was unavailable': (_l, rows) => { rows.splice(1, 0, voice(rows[0]!, { status: 'unavailable', outside_status: 'unavailable', completed: false })); },
+    'a pass that was judged clean but never logged': (l, rows) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'judged-'));
+      TMP_ROOTS.push(dir);
+      const r = Object.assign(l.rounds[0]!, { status: 'in_progress', blocking_open: [], out: dir, ledger: path.join(dir, 'review-ledger.jsonl'), merged: path.join(dir, 'merged.jsonl') });
+      delete r.completed_at;
+      fs.writeFileSync(path.join(dir, 'pass-manifest.json'), JSON.stringify({ readers: [{ stage: 'specialists', state: 'collected' }] }));
+      fs.writeFileSync(r.ledger, `${JSON.stringify({ event: 'judge', ok: true })}\n`);
+      fs.writeFileSync(r.merged, '');
+      rows.shift();
+    },
     'an older stop about a review start nobody read': (l, rows) => {
       interrupt(l.rounds[0]!);
       l.stops.push({ at: rows[0]!.timestamp, head: rows[0]!.commit_full, tree: rows[0]!.tree, rounds: 1, cap: 2, reason: 'AMBIGUOUS_REVIEW_START', unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal', transient_refusal: true });
       rows.shift();
     },
   };
-  for (const [name, edit] of Object.entries(ADMITTED)) {
-    test(`${name}: the next full review runs, and shipping stays blocked on the open critical`, () => {
-      const b = branchWith(`ok-${Object.keys(ADMITTED).indexOf(name)}`, edit);
+  for (const [name, edit, rounds] of Object.entries(ADMITTED).flatMap(([n, e]) => (n.includes('judged clean') ? [2, 3] : [2]).map(r => [n, e, r] as const))) {
+    test(`${name}, ${rounds} rounds: the next full review runs, and shipping stays blocked on the open critical`, () => {
+      const b = branchWith(`ok-${Object.keys(ADMITTED).indexOf(name)}`, edit, rounds);
       const g = b.gate();
       expect(g.allowed, g.reason).toBe(true);
       const shipped = b.ship();
-      expect(shipped.blocked && shipped.reason).toContain('src.ts:1:rc-2');
+      expect(shipped.blocked && shipped.reason).toContain(`src.ts:1:rc-${rounds}`);
       b.fx.commit('src.ts', 'export const seeded = "fixed again";\n', 'another fix');
       const again = b.gate();
       expect(again.allowed, again.reason).toBe(true);
     }, 60_000);
   }
+
+  test('an attempt a retry replaced: the plan prints the blocking findings its files hold', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'replaced-'));
+    TMP_ROOTS.push(dir);
+    const merged = path.join(dir, 'merged.jsonl'), ledger = path.join(dir, 'review-ledger.jsonl');
+    fs.writeFileSync(merged, `${JSON.stringify({ id: 'red-team#1', reader: 'red-team', label: 'CRITICAL', raw: JSON.stringify({ severity: 'CRITICAL', path: 'src/pay.ts', line: 7, category: 'security', summary: 'the refund runs twice' }) })}\n`);
+    fs.writeFileSync(ledger, `${JSON.stringify({ event: 'output', reader: 'red-team', merged, ids: ['red-team#1'] })}\n`);
+    const b = branchWith('replaced', l => { l.rounds[1]!.superseded_attempts = [{ pass_id: 'p2-first', out: dir, ledger, at: new Date().toISOString(), reason: 'incomplete_retry' }]; });
+    const r = b.fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
+    expect(r.stdout).toContain('EARLIER_ATTEMPT_NOT_CARRIED: pass=p2-first');
+    expect(r.stdout).toContain('src/pay.ts:7:security');
+  }, 60_000);
 
   test('a read-only pass whose fix was committed before it was logged: the next full review runs, and its critical stays open', () => {
     const b = branchWith('read-only-logged-late', (l, rows, fix) => {
