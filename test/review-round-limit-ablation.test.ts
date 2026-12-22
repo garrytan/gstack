@@ -1329,9 +1329,9 @@ test('a critical left open by an earlier run ships only once a review answers it
 describe('an earlier pass that cannot be trusted gets a fresh full review: never a permanent stop, never a clean result', () => {
   type Row = Record<string, any>;
   /** Two rounds that left a critical open and a fix commit nobody reviewed, with the stored ledger and log handed to `edit`. */
-  function branchWith(name: string, edit: (ledger: { rounds: Row[]; stops: Row[] }, rows: Row[], fix: { head: string; tree: string }) => void) {
+  function branchWith(name: string, edit: (ledger: { rounds: Row[]; stops: Row[] }, rows: Row[], fix: { head: string; tree: string }) => void, rounds = 2) {
     const fx = makeTempRepo(`feat/untrusted-${name}`);
-    const fix = seedRounds(fx, 2, 'critical');
+    const fix = seedRounds(fx, rounds, 'critical');
     const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
     const ledger = JSON.parse(fs.readFileSync(sum.file, 'utf8'));
     const rows = fs.readFileSync(sum.review_log, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Row);
@@ -1370,6 +1370,21 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
       expect(again.allowed, again.reason).toBe(true);
     }, 60_000);
   }
+
+  test('a read-only pass whose fix was committed before it was logged: the next full review runs, and its critical stays open', () => {
+    const b = branchWith('read-only-logged-late', (l, rows, fix) => {
+      l.rounds[2]!.read_only = true;
+      l.stops.push({ at: new Date().toISOString(), ...fix, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP: read-only final verification already ran after the latest fix round; no mutating fix round may follow a read-only pass without explicit Captain authorization', unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal' });
+      const late = rows[2]!;
+      late.review_binding = { state: 'changed', start_wtree: late.tree, end_wtree: fix.tree };
+      Object.assign(late, { commit_full: fix.head, tree: fix.tree });
+    }, 3);
+    const g = b.gate();
+    expect(g.allowed, g.reason).toBe(true);
+    expect(b.ship().blocked).toBe(true);
+    const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
+    expect(branchRounds.unprovenFindingsAt(b.fx.repoDir, b.fx.env, sum, { ...b.fix, base: 'main' }).map(f => f.finding)).toContain('src.ts:1:rc-3');
+  }, 60_000);
 
   const REFUSED: Record<string, { edit: (ledger: { rounds: Row[]; stops: Row[] }, rows: Row[], fix: { head: string; tree: string }) => void; env?: Record<string, string>; reason: RegExp }> = {
     'a record that names the wrong tree': { edit: (_l, rows) => { rows[1]!.tree = 'f'.repeat(40); rows[1]!.review_binding = { state: 'verified', start_wtree: 'f'.repeat(40), end_wtree: 'f'.repeat(40) }; }, reason: /convergence fail-closed/ },

@@ -570,19 +570,22 @@ function mergeMonotonicLineage(
   return { ok: true, lineage };
 }
 
+/** The row was logged for this round: at its own commit, or, when its fixes were committed before logging, from its tree to a later commit. */
+function rowBelongsToRound(cwd: string, env: Env, cand: ScannedReviewRound, rec: ShadowBranchRound): boolean {
+  const rH = rec.head.toLowerCase(), rT = rec.tree.toLowerCase();
+  if (cand.bindingState === "changed") {
+    if (cand.startWtree === rT && cand.endWtree === cand.tree && SHA40_RE.test(cand.head) && gitIsAncestor(cwd, rH, cand.head, env)) return true;
+    return cand.head === rH && cand.tree === rT && cand.startWtree === rT && cand.endWtree !== null && SHA40_RE.test(cand.endWtree);
+  }
+  return cand.head === rH && cand.tree === rT;
+}
+
 function buildAuthoritativeSnapshots(
   cwd: string, env: Env, fixRecords: ShadowBranchRound[], scannedRounds: ScannedReviewRound[],
   initEarliestMs: number, nowMs: number, prRef: string, liveHead: string, base?: string,
 ): { ok: true; untrusted?: string; snapshots: RoundSnapshot[]; prevHead: string; prevTree: string; earliestMs: number } | { ok: false; reason: string } {
   let untrusted: string | undefined;
-  const rowMatchesRec = (cand: ScannedReviewRound, rec: ShadowBranchRound): boolean => {
-    const rH = rec.head.toLowerCase(); const rT = rec.tree.toLowerCase();
-    if (cand.bindingState === "changed") {
-      if (cand.startWtree === rT && cand.endWtree === cand.tree && SHA40_RE.test(cand.head) && gitIsAncestor(cwd, rH, cand.head, env)) return true;
-      return cand.head === rH && cand.tree === rT && cand.startWtree === rT && cand.endWtree !== null && SHA40_RE.test(cand.endWtree);
-    }
-    return cand.head === rH && cand.tree === rT;
-  };
+  const rowMatchesRec = (cand: ScannedReviewRound, rec: ShadowBranchRound): boolean => rowBelongsToRound(cwd, env, cand, rec);
   const fixScanned = scannedRounds.filter((r) => !r.readOnly);
   const matchedIdx: number[] = [], logged: ShadowBranchRound[] = [];
   let bound = fixScanned.length - 1;
@@ -728,6 +731,10 @@ export function deriveAuthoritativeConvergenceInput(
     untrusted ??= s.untrusted; scan.rounds.push(...s.rounds); if (s.earliestTsMs !== null && (scan.earliestTsMs === null || s.earliestTsMs < scan.earliestTsMs)) scan.earliestTsMs = s.earliestTsMs;
   }
   if (logGroups.size > 1) scan.rounds.sort((a, b) => (parseIsoUtcMsStrict(a.timestamp) ?? 0) - (parseIsoUtcMsStrict(b.timestamp) ?? 0));
+  const readOnlyRecords = summary.records.filter((r) => r.read_only && isAuthoritativeForChannel(r, env));
+  for (const row of scan.rounds) {
+    if (row.bindingState === "changed" && readOnlyRecords.some((r) => rowBelongsToRound(cwd, env, row, r)) && !fixRecords.some((r) => rowBelongsToRound(cwd, env, row, r))) row.readOnly = true;
+  }
   const recon = reconcileScannedVoiceRows(scan.rounds, voiceSink.voices, voiceSink.unavailable, { head: rev.head, tree: rev.tree });
   if (!recon.ok) untrusted ??= recon.reason;
   const roundAtRev = scan.rounds.some((r) => r.head === rev.head || r.tree === rev.tree);
