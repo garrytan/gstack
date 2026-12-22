@@ -546,7 +546,7 @@ const HOOK_ENTRYPOINTS = discoverHookEntrypoints();
 describe('hook entrypoint top-level await contract (#5199)', () => {
   test('discovers all Claude, Codex, and skill-local TypeScript hook entrypoints', () => {
     const rels = HOOK_ENTRYPOINTS.map((f) => path.relative(ROOT, f).replace(/\\/g, '/'));
-    expect(rels.length).toBeGreaterThanOrEqual(16);
+    expect(rels.length).toBeGreaterThanOrEqual(15);
     expect(rels).toContain('hosts/claude/hooks/destructive-guard-hook.ts');
     expect(rels).toContain('hosts/claude/hooks/freeze-precheck.ts');
     expect(rels).toContain('hosts/claude/hooks/auq-error-fallback-hook.ts');

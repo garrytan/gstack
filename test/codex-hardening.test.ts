@@ -969,7 +969,7 @@ describe('codex broken-install detection (#2742)', () => {
     const src = RESOLVERS.OUTSIDE_PREFLIGHT(ctx, ['opt-in', 'plan-review']) + RESOLVERS.OUTSIDE_INVOCATION(ctx, ['spec']);
     expect(src).toContain('_CODEX_OUT=$("$_CODEX_PROBE" role-ready exec) || exit $?');
     expect(src).not.toMatch(/probe-model|_gstack_codex_/);
-    expect(src).toContain('echo "CODEX_MODE: $_CODEX_MODE"');
+    for (const mode of ['ready', 'not_installed', 'disabled']) expect(src).toContain(`echo 'CODEX_MODE: ${mode}'`);
     const role = fs.readFileSync(PROBE, 'utf-8').match(/_gstack_codex_role_ready\(\) \{[\s\S]*?\n\}/)![0];
     expect(role).toContain('_gstack_codex_model_probe "$1" || return $?');
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-role-broken-'));
