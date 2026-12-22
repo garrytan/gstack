@@ -2160,6 +2160,14 @@ pull request opened later gets the marker from `gstack-ship-receipt write` or
 `gstack-ship-queue ready` on that machine, or from `gstack-ship-receipt hold`;
 until one of them runs, other machines can't see the hold.
 
+The owner lifts a typed hold by approving that hold by its id. The refusal
+prints the command, `gstack-approvals add ... --scope "ship_hold hold-<id>"`,
+with the owner's own words. It must be recorded after the hold, on this branch,
+by the same people who can clear a rejected `ship_hold`, and in an approval
+record the landing machine reads. An approval that doesn't name the hold lifts
+nothing, a later hold blocks again, and gstack's own stops, open findings and
+rejected approvals still block.
+
 <a id="ruled-notes"></a>
 **Ruled notes (GST-1537).** R51's other answer to an open finding is a ruling
 that it ships as a disclosed note, with the note listed, recorded one finding per

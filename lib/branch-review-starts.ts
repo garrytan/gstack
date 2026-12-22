@@ -31,7 +31,7 @@ export {
   RESOLVED_FINDINGS_SYM, rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers,
   VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM,
 };
-import { isAttemptScopedStopReason, isMachineLocalRefusalReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isStaleCapOnlyStop, isTransientOrReversibleStop } from './review-convergence-types';
+import { isAttemptScopedStopReason, isMachineLocalRefusalReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isStaleCapOnlyStop, isTransientOrReversibleStop, isTypedStop } from './review-convergence-types';
 import { isHardReceiptStop, isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
@@ -1283,7 +1283,7 @@ export function formatCapEscalationLines(params: {
   head: string; tree: string; wtree: string; dirty: boolean;
   evidenceValid: boolean; roundBrief: string; evidenceLine: string;
   preserved: string; unresolvedBlockers: readonly string[]; extraReason?: string;
-  readOnlyAuthEligible?: boolean;
+  readOnlyAuthEligible?: boolean; holdHint?: string;
 }): string[] {
   const blockers = params.unresolvedBlockers.length ? params.unresolvedBlockers.join(', ') : 'none';
   const reason = params.extraReason ?? (params.evidenceValid
@@ -1303,7 +1303,7 @@ export function formatCapEscalationLines(params: {
     params.evidenceLine,
     `PRESERVED_EVIDENCE: ${params.preserved}`,
     `UNRESOLVED_BLOCKERS: ${blockers}`,
-    `HUMAN_DISPOSITION_REQUIRED: ${ruleHint}${readOnlyHint}park branch for human review (crew/docs/troubleshooting.md#pr-round-cap)`,
+    `HUMAN_DISPOSITION_REQUIRED: ${params.holdHint ? `${params.holdHint} | ` : ''}${ruleHint}${readOnlyHint}park branch for human review (crew/docs/troubleshooting.md#pr-round-cap)`,
   ];
 }
 
@@ -1410,6 +1410,8 @@ export interface DiscoveredHostedPrHistory {
   prBody?: string;
   hasStopLock: boolean;
   hasHardStopLock?: boolean;
+  /** Holds a person typed. They block through `prBody` and are saved as themselves, not as a lock no approval could name. */
+  holds?: ReceiptRun[];
   hostedError?: string;
 }
 
@@ -1535,8 +1537,10 @@ export function discoverOpenPrHistory(
   }
   const combinedBody = combineHostedPrBodies(bodies);
   const runs = receiptRuns(combinedBody).filter(r => isAuthoritativeForChannel(r, env));
-  const hasStopLock = runs.some(r => isReceiptStopPermanentWithLedger(r, opts.localStops, opts.localRecords));
-  const hasHardStopLock = runs.some(r => isHardReceiptStop(r, opts.localStops));
+  const isHold = (r: ReceiptRun) => r.mark === 'stop' && Boolean(r.at) && isTypedStop({ ...r, source: 'stop' });
+  const holds = runs.filter(isHold), locks = runs.filter(r => !isHold(r));
+  const hasStopLock = locks.some(r => isReceiptStopPermanentWithLedger(r, opts.localStops, opts.localRecords));
+  const hasHardStopLock = locks.some(r => isHardReceiptStop(r, opts.localStops));
   const isAnc = (a: string, d: string): boolean => {
     const al = a.toLowerCase(), dl = d.toLowerCase();
     if (al === dl) return true;
@@ -1557,6 +1561,7 @@ export function discoverOpenPrHistory(
     prBody: combinedBody || undefined,
     hasStopLock,
     hasHardStopLock,
+    ...(holds.length ? { holds } : {}),
   };
 }
 

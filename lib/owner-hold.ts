@@ -2,23 +2,19 @@
  * A hold someone typed with `gstack-ship-receipt stop --reason` before the pull request was named. The text stays in this
  * machine's round ledger; the pull request gets a marker with the time and an id, so every machine that lands it stops.
  */
-import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import { readBranchRoundSummary, type BranchRoundStop } from './branch-review-rounds';
 import { isAuthoritativeForChannel } from './lab-provenance';
+import { holdId, MARKER_RE } from './owner-hold-lift';
 import { placeRunEntry, stopMarker } from './pr-review-history';
 import { isTypedStop } from './review-stop-policy';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { receiptRuns } from './ship-receipt';
 
+export { holdId } from './owner-hold-lift';
+
 type Env = Record<string, string | undefined>;
 type Hold = Pick<BranchRoundStop, 'at' | 'head' | 'tree' | 'reason'> & { run?: string };
-
-const MARKER_RE = /^Owner hold, set \S+\. See the machine that set it \(hold-[0-9a-f]{12}\)$/;
-
-/** The same on every machine: the local stop and its marker share the run, commit and time. */
-export const holdId = (h: { run?: string; head: string; at?: string }): string =>
-  `hold-${createHash('sha256').update([h.run ?? '', h.head.toLowerCase(), h.at ?? ''].join('\n')).digest('hex').slice(0, 12)}`;
 
 /** The holds typed on this branch, each once: a later stop repeats the reason it inherited, here or from another machine's marker. */
 export function typedHolds(cwd: string, env: Env = process.env): Hold[] {

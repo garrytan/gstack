@@ -33,8 +33,9 @@ import type { GhRunner } from '../crew/scripts/recover-receipts';
 import { TRAIN_BLOCK } from './helpers/ship-queue-train-fixture';
 import { CHECK_IDS } from '../lib/pregate/index';
 import { appliedGateDispositions, gateAcceptance, GATE_SOURCE, gateDispositionDigest, gateDispositionRow, gateDispositionText, type GateDisposition } from '../lib/gate-dispositions';
-import { readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { evaluateDispatchGate, readBranchRoundSummary, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { holdId, holdsNotIn, withHoldMarkers } from '../lib/owner-hold';
+import { liftedHolds, withoutLiftedHold } from '../lib/owner-hold-lift';
 import { isHardPermanentStopLock, isTypedStop } from '../lib/review-stop-policy';
 import { receiptRuns } from '../lib/ship-receipt';
 import { buildRow, locate, type ApprovalRow, type StoreLocation } from '../lib/approval-record';
@@ -176,8 +177,9 @@ const onGitHub = (fx: Fx, pr: string, owner?: string) => fx.write(d => {
 const docsOnly = (pr: string) => (work: string) => { fs.rmSync(path.join(work, `pr-${pr}.txt`)); fs.mkdirSync(path.join(work, 'docs'), { recursive: true }); fs.writeFileSync(path.join(work, 'docs', 'note.md'), 'a note\n'); };
 const stops = (body: string) => receiptRuns(body).filter(r => r.mark === 'stop');
 
+const HOLDS = ['stop_stale_revision: owner rejected this ship', 'stop_evidence_incomplete: customer data exposed', 'stop_risk_escalation: customer data exposed', 'stop_risk_escalation: waiting for the owner', 'stop_stale_revision: launch paused by the board', 'stop_risk_escalation: security incident, freeze this', 'stop_evidence_incomplete: privacy review pending', 'PR_ROUND_CAP: owner hold', 'PR_ROUND_CAP owner said STOP, do not ship', 'PR_ROUND_CAP: security incident, customer data exposed', 'PR_ROUND_CAP: owner rejected this ship', 'owner hold'];
+
 describe('a hold typed on one machine stops every machine', () => {
-  const HOLDS = ['stop_stale_revision: owner rejected this ship', 'stop_evidence_incomplete: customer data exposed', 'stop_risk_escalation: customer data exposed', 'stop_risk_escalation: waiting for the owner', 'stop_stale_revision: launch paused by the board', 'stop_risk_escalation: security incident, freeze this', 'stop_evidence_incomplete: privacy review pending', 'PR_ROUND_CAP: owner hold', 'PR_ROUND_CAP owner said STOP, do not ship', 'PR_ROUND_CAP: security incident, customer data exposed', 'PR_ROUND_CAP: owner rejected this ship', 'owner hold'];
 
   test('the marker locks, names the time and a matching id, and never holds the text', () => {
     for (const reason of HOLDS) {
@@ -260,6 +262,100 @@ describe('a hold typed on one machine stops every machine', () => {
     expect(stops(fx.read().prs[pr].body).map(s => s.reason)).toContain('Hold for the launch date');
     expect(runBin(fx.repo, 'gstack-ship-receipt', ['hold', '--pr', pr], second).status).toBe(EXIT.ok);
     expect(stops(fx.read().prs[pr].body)).toHaveLength(2);
+  }, 120_000);
+});
+
+describe('an owner approval that names a typed hold lifts that hold', () => {
+  const approve = (fx: Fx, machine: Record<string, string>, scope: string, more: { by?: string; outcome?: string } = {}) =>
+    expect(runBin(fx.repo, 'gstack-approvals', ['add', '--branch', 'pr-70', '--ask', `Lift owner ${scope}?`, '--scope', scope, '--words', more.outcome === 'rejected' ? 'no, keep it on hold' : 'yes, go ahead', '--by', more.by ?? 'Test Owner', '--outcome', more.outcome ?? 'approved'], machine).status).toBe(0);
+  const check = (fx: Fx, machine: Record<string, string>, pin: string) =>
+    unresolvedCapStopAt(fx.repo.work, { ...process.env, ...fx.repo.env, ...machine }, { branch: 'pr-70', requireBranch: true, head: pin, body: fx.read().prs['70'].body, base: 'main' });
+  const idIn = (text: string) => /ship_hold (hold-[0-9a-f]{12})/.exec(text)?.[1] ?? '';
+  function held() {
+    const fx = setup(), pin = openPr(fx, '70');
+    onGitHub(fx, '70');
+    fx.repo.git('checkout', '-q', 'pr-70');
+    const author = authorMachine(fx, pin);
+    const lander = { ...author, GSTACK_STATE_ROOT: path.join(fx.repo.root, 'lander-state'), GSTACK_HOME: path.join(fx.repo.root, 'lander-state') };
+    return { fx, pin, author, lander };
+  }
+
+  test('land refuses on both machines, says how to clear it, and merges once each has the approval', () => {
+    const { fx, pin, author, lander } = held();
+    expect(typeHold(fx, author, 'PR_ROUND_CAP: owner hold').status).toBe(EXIT.ok);
+    const on = (m: Record<string, string>, ...more: string[]) => runBin(fx.repo, 'gstack-ship-queue', ['land', '--pr', '70', '--pin', pin, '--base', 'main', ...more], m);
+    const first = on(author);
+    const id = idIn(first.err);
+    expect(first.err).toContain(`gstack-approvals add --branch pr-70 --ask "Lift owner hold ${id}?" --scope "ship_hold ${id}"`);
+    expect(idIn(on(lander).err)).toBe(id);
+    for (const [scope, more] of [['ship_hold', {}], ['ship_hold hold-000000000000', {}], [`ship_hold ${id}`, { by: 'gstack' }]] as const) {
+      approve(fx, lander, scope, more);
+      expect(on(lander).status, scope).toBe(EXIT.refused);
+    }
+    approve(fx, author, `ship_hold ${id}`);
+    expect(on(author, '--dry-run').err).toBe('');
+    expect(on(lander).status).toBe(EXIT.refused);
+    expect(fx.read().mergeArgs).toBeUndefined();
+    approve(fx, lander, `ship_hold ${id}`);
+    const landed = on(lander);
+    expect(landed.err).toBe('');
+    expect(landed.status).toBe(EXIT.ok);
+    expect(fx.read().prs['70'].state).toBe('MERGED');
+  }, 180_000);
+
+  test('every hold text blocks both machines, clears by its own id, and the next hold blocks again', () => {
+    const { fx, pin, author, lander } = held();
+    const before = [author, lander].map(m => check(fx, m, pin).blocked);
+    expect(before).toEqual([false, false]);
+    for (const reason of HOLDS) {
+      expect(typeHold(fx, author, reason).status, reason).toBe(EXIT.ok);
+      const blocked = check(fx, author, pin), elsewhere = check(fx, lander, pin);
+      expect([blocked.blocked, elsewhere.blocked], reason).toEqual([true, true]);
+      const id = idIn(blocked.blocked ? blocked.reason : '');
+      expect(idIn(elsewhere.blocked ? elsewhere.reason : ''), reason).toBe(id);
+      approve(fx, author, `ship_hold ${id}`);
+      approve(fx, lander, `ship_hold ${id}`);
+      expect([check(fx, author, pin), check(fx, lander, pin)].map(c => (c.blocked ? c.reason : '')), reason).toEqual(['', '']);
+    }
+    expect(evaluateDispatchGate(fx.repo.work, { ...process.env, ...fx.repo.env, ...author }, { kind: 'pass', nextStep: 'full', base: 'main' })?.reason ?? '').not.toMatch(/stop lock|hold-/);
+  }, 300_000);
+
+  test('a machine that read the hold from the pull request keeps the hold itself, so its approval still lifts it', () => {
+    const { fx, pin, author, lander } = held();
+    typeHold(fx, author, 'owner hold');
+    const env = { ...process.env, ...fx.repo.env, ...lander };
+    const [mark] = stops(fx.read().prs['70'].body);
+    for (let i = 0; i < 2; i += 1) expect(recordExternalPrHistory(fx.repo.work, env, { holds: [mark!] })).toEqual({ ok: true });
+    const file = readBranchRoundSummary(fx.repo.work, env)!.file, stored = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(stored().stops.map((s: { reason: string }) => s.reason)).toEqual([mark!.reason]);
+    expect(stored().external_prior_stop_locked).toBeUndefined();
+    fx.write(d => { d.prs['70'].body = shippedBody('70', pin); });
+    expect(check(fx, lander, pin).blocked).toBe(true);
+    const was = fs.readFileSync(file, 'utf8');
+    approve(fx, lander, `ship_hold ${holdId(mark!)}`);
+    expect(check(fx, lander, pin).blocked).toBe(false);
+    expect(fs.readFileSync(file, 'utf8')).toBe(was);
+    approve(fx, lander, `ship_hold ${holdId(mark!)}`, { outcome: 'rejected' });
+    expect(check(fx, lander, pin).blocked).toBe(true);
+  }, 120_000);
+
+  test('lifting takes off the person\'s hold only: gstack\'s own stop, an open finding and a rejected approval stay', () => {
+    const at = '2026-01-02T03:04:05.000Z', head = 'a'.repeat(40);
+    const hold = (reason: string, more: object = {}) => ({ source: 'stop', run: 'held-1', head, at, reason, explicit_human_stop: true as const, ...more });
+    const row = (more: object = {}) => ({ id: 'a-1', scope: `ship_hold ${holdId(hold('x'))}`, outcome: 'approved', by: 'Test Owner', words: 'yes', ask: 'Lift?', recorded_at: '2026-01-02T03:05:00.000Z', ...more });
+    const after = (s: ReturnType<typeof hold>, rows = [row()]) => withoutLiftedHold(s, liftedHolds(rows));
+    expect(after(hold('owner hold', { unresolved_blockers: ['src/pay.ts:4:loss'] }))).toEqual({ source: 'stop', run: 'held-1', head, at, reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/pay.ts:4:loss'] } as never);
+    expect(isHardPermanentStopLock(after(hold('stop_critical_defect: data loss')))).toBe(true);
+    for (const kept of [{ recorded_at: '2026-01-02T03:04:04.000Z' }, { words_by: 'relay' }, { words: ' ' }, { by: 'gstack' }, { source: 'autoplan:run@gate_rev=1' }, { recorded_at: 'soon' }, { scope: 'ship_hold' }, { outcome: 'pending' }]) {
+      expect(isHardPermanentStopLock(after(hold('owner hold'), [row(kept)])), JSON.stringify(kept)).toBe(true);
+    }
+    const { fx, pin, author } = held();
+    typeHold(fx, author, 'owner hold');
+    const blocked = check(fx, author, pin);
+    approve(fx, author, `ship_hold ${idIn(blocked.blocked ? blocked.reason : '')}`);
+    expect(check(fx, author, pin).blocked).toBe(false);
+    approve(fx, author, 'ship_hold', { outcome: 'rejected' });
+    expect(check(fx, author, pin).blocked).toBe(true);
   }, 120_000);
 });
 
