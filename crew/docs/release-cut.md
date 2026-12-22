@@ -265,7 +265,8 @@ The gap keeps stable releases to one a day (Garry's once-a-day limit,
   that finished a few minutes after the day before's 14:00; the new day stops
   00:10 and 23:10 from being two releases on one day.
 - **Anything started by hand** waits 24 hours: the daily check run by hand, a
-  plain or `ref` cut, and a security cut without Garry's approval.
+  scheduled run started again with "Re-run jobs", a plain or `ref` cut, and a
+  security cut without Garry's approval.
 
 It is a limit, not a target. It replaced a 24-hour important floor that a
 scheduled run could pass at 21 hours. The floor keeps ordinary cuts at
@@ -286,8 +287,8 @@ NEXT_ALLOWED: 2026-11-05T14:04:51Z for a hand-run cut; 2026-11-05T11:04:51Z for 
 followed by the plan it would have run. Monday 14:00 to Thursday 14:00 is
 exactly 72 hours, and a cut finishes a few minutes after its run starts, so
 without slack every Monday release would hold Thursday's regular cut. Scheduled
-runs, and only scheduled runs (`GITHUB_EVENT_NAME=schedule`, which no dispatch
-input can set), get 3 hours on the 72-hour and 7-day limits: a Thursday run 69
+runs, and only scheduled runs (the first attempt of a `schedule` event, which no
+dispatch input can set), get 3 hours on the 72-hour and 7-day limits: a Thursday run 69
 hours after a late Monday cut still cuts. Thursday to Monday is 96 hours.
 
 A refused hand cut exits 1 with an error annotation. A refused scheduled run
@@ -301,14 +302,12 @@ a time, and the push that moves `stable` fails if `stable` moved after the run
 read it, so of two cuts racing each other one releases and the other fails. A
 cut pushes its tag, then moves `stable`, then publishes the release:
 
-- stopped after `stable` moved: finishing it is not a new release, and a run
+- If it stopped after `stable` moved, finishing it is not a new release. A run
   without `ref` finishes it before it considers anything newer.
-- stopped after the tag: the tag holds the gap against every other commit, and
-  for 48 hours a run without `ref` picks that commit first, while its checks are
-  still green. So a retry, or the next daily run on any day of the week, finishes
-  the release it started, unless a benchmark HOLD has come in since. After 48
-  hours the newest commit goes first again. A security cut is not picked up this
-  way: run it again with its reason ([below](#security-releases)).
+- If it stopped after the tag, nothing was released and `stable` has not moved. A run
+  without `ref` still picks the newest green commit. When that is the tagged one,
+  the run finishes the cut; any other commit waits out the gap from the tag. To
+  finish the tagged commit once main has moved on, run again with its `ref`.
 
 The tool cannot tell a cut that stopped after its tag from one that moved
 `stable`, failed to create its release and was then rolled back. That is why the
@@ -545,8 +544,8 @@ time, right after a release included.
    their next hourly check. The bad tag and its release stay (a tag never
    changes). Mark the release withdrawn, and create it if the cut failed before
    it could. Do this before step 4 and never delete the release: the gap counts
-   from it, and a bad tag without one looks like an unfinished cut, which the
-   next run would finish by moving `stable` back to it.
+   from it, and a bad tag without one looks like an unfinished cut, which a
+   later run could finish by moving `stable` back to it.
 
    ```bash
    TITLE="gstack v<bad version> (withdrawn)"
@@ -593,6 +592,7 @@ reset --hard 'v<good version>'`. Its next update check fast-forwards it to
 | `REFUSED: --ref/candidate <sha> carries unstamped <dir> fragment(s): ...` | the candidate still holds unstamped changelog fragments; stamp a release PR before cutting |
 | `REFUSED: stale version <v> at <sha> does not advance past stable <prevVersion>` | the candidate's VERSION is not strictly newer than `stable` (fail-closed stale-candidate guard) |
 | `REFUSED: v<X> was already released and stable was rolled back from it; ...` | the candidate is a [withdrawn](#rolling-stable-back) version; land the fix and its release PR |
+| `REFUSED: tag v<X> is not an annotated release tag, ...` | a hand-made tag sits on the candidate; `stable` could not be dated from it. Delete it and run again |
 | `REFUSED: tag v<X> already names <other sha>` | a version was stamped twice (the tag is on a commit that is not an ancestor of the candidate); needs a look before anything is cut |
 | `REFUSED_FLOOR: stable moved to v<X> at <time>, <h> h ago; ...` (or `stable was rolled back from v<X>, ...`, `an unfinished cut tagged v<X> ...`) | inside the 72-hour floor or the one-a-day gap; nothing changed. Exit 1 by hand, 0 on the schedule or a dry run |
 | `NEXT_ALLOWED: <time> for a hand-run cut; <time> for a scheduled run` | follows every `REFUSED_FLOOR` (and `FLOOR_UNKNOWN`, where it says why there is no time) |

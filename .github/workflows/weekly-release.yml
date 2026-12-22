@@ -9,10 +9,10 @@ name: Stable release
 # and says why (the file keeps its weekly-release.yml name so its run history and every
 # `gh workflow run` reference stay intact). A plain hand-run cut also waits 72 hours.
 # There is never more than one stable release a day, even after a rollback: a scheduled
-# run waits 23 hours and for the next UTC day, anything started by hand 24 hours. A cut
-# inside a limit is refused with REFUSED_FLOOR and NEXT_ALLOWED. A scheduled run gets 3
-# hours of grace for cron start jitter on the 72-hour and 7-day limits, never on this
-# one. One exception passes the 72 hours, with a ref: a security cut (the security
+# run waits 23 hours and for the next UTC day, anything started by hand (a re-run
+# included) 24 hours. A cut inside a limit is refused with REFUSED_FLOOR and
+# NEXT_ALLOWED. A scheduled run gets 3 hours of grace for cron start jitter on the
+# 72-hour and 7-day limits, never on this one. One exception passes the 72 hours, with a ref: a security cut (the security
 # input, naming a GHSA, CVE or #<n> the script ties to the released commits). Within 24
 # hours of the last release it also needs security_approval: Garry's approval of that
 # release. The script records that text; it cannot check who gave it. Every cut plan

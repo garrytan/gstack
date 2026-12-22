@@ -24,10 +24,10 @@ import { BENCHMARK, waiverFromTag } from '../lib/release-benchmark';
 const bases: string[] = [];
 // A cut made a moment ago clears the 72-hour floor at this clock.
 const pastFloor = () => Date.now() + (FLOOR_HOURS + 1) * 3_600_000;
-// The CLI reads GITHUB_EVENT_NAME (schedule grace) and GITHUB_ACTIONS (annotations); a test sets them itself, never inherits the runner's.
+// The CLI reads GITHUB_EVENT_NAME and GITHUB_RUN_ATTEMPT (schedule grace) and GITHUB_ACTIONS (annotations); a test sets them itself, never inherits the runner's.
 function cliEnv(shim: string, extra: Record<string, string> = {}): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env, PATH: shim + path.delimiter + process.env.PATH };
-  for (const k of ['GITHUB_EVENT_NAME', 'GITHUB_ACTIONS', 'GITHUB_STEP_SUMMARY']) delete env[k];
+  for (const k of ['GITHUB_EVENT_NAME', 'GITHUB_RUN_ATTEMPT', 'GITHUB_ACTIONS', 'GITHUB_STEP_SUMMARY']) delete env[k];
   return { ...env, ...extra };
 }
 afterEach(() => { for (const b of bases.splice(0)) fs.rmSync(b, { recursive: true, force: true }); });

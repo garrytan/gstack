@@ -4,4 +4,3 @@
 
 ### Fixed
 - **Rolling `stable` back no longer lets a second release out early.** The wait now counts from the newest release, including one that was withdrawn. A withdrawn version is never released again. The rollback itself is never held.
-- **A release that stopped half-way is finished by the next run.** Before, if a newer commit was ready, the next run could release that one instead.
