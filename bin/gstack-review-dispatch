@@ -46,6 +46,7 @@ import { TARGETED_RULES, parseClassList, targetedBriefSha, targetedRead } from '
 import { defaultBaseBranch, noDefaultBaseLine } from '../lib/default-base';
 import { auditVerdict, eventsDigest, loadReaders, readersLine, scanEvents, type ToolEvent } from '../lib/review-fetch';
 import { effectiveReaders, READERS_POLICY_DEFAULT, type EffectiveReaders } from '../lib/ship-policy-readers';
+import { keepPassFiles } from '../lib/kept-pass-files';
 import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rerunBlocked, sweepResult, type Inventory } from '../lib/review-sweep';
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
@@ -463,6 +464,7 @@ function sweep(): number {
   if (verdict !== 'violation') { writeManifest(file, m); process.stdout.write(lines.join('\n') + '\n'); return EXIT.ok; }
   lines.push(...foundLines(stage, s.attempt, found, readers));
   const q = quarantineStage(m, stage, s.attempt);
+  keepPassFiles(m.ledger);
   lines.push(...q.lines);
   const spent = s.attempt > 1;
   if (!spent) m.sweeps[stage] = { attempt: s.attempt + 1, history: [...(s.history ?? []), { attempt: s.attempt, start: s.start, end: s.end }] };
@@ -1258,6 +1260,12 @@ function excludeRecord(ledger: string): { digest: string } | { mixed: string[] }
   return digests.length === 1 ? { digest: digests[0]! } : { mixed: digests };
 }
 
+const collectKept: typeof collect = (ledger, ...rest) => {
+  const r = collect(ledger, ...rest);
+  keepPassFiles(ledger);
+  return r;
+};
+
 function main(): number {
   const cmd = args[0];
   if (!cmd || cmd === '--help' || cmd === '-h') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
@@ -1379,13 +1387,13 @@ function main(): number {
       const refusalWithoutTree = !!returnedRefusal && (!tree || tree.ok || tree.reported === 'none');
       if (!refusalWithoutTree && tree && !tree.ok && mayBeUnavailable(reader) && !held()) {
         const why = `reviewed another tree: reported ${tree.reported}, expected ${tree.expected}`;
-        const r = collect(ledger, reader, output, merged, path.resolve(outFile!), why, undefined, true, outside);
+        const r = collectKept(ledger, reader, output, merged, path.resolve(outFile!), why, undefined, true, outside);
         process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(why)} (missing outside coverage: unavailable, never clean)\n`);
         return EXIT.ok;
       }
       if (!returnedRefusal && inputCheck && !inputCheck.ok && mayBeUnavailable(reader) && !held()) {
         const why = `missing required input: ${inputCheck.reason}`;
-        const r = collect(ledger, reader, output, merged, path.resolve(outFile!), why, undefined, true, outside);
+        const r = collectKept(ledger, reader, output, merged, path.resolve(outFile!), why, undefined, true, outside);
         process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(why)} (missing outside coverage: unavailable, never clean)\n`);
         return EXIT.ok;
       }
@@ -1393,7 +1401,7 @@ function main(): number {
       let plan: ReturnType<typeof readManifest> | undefined;
       try { plan = mf ? readManifest(mf) : undefined; } catch (e) { process.stderr.write(`gstack-review-dispatch collect: ${(e as Error).message}; native FIXABLE collects as CRITICAL\n`); }
       const effectiveTree = refusalWithoutTree && tree && !tree.ok ? undefined : tree;
-      const r = collect(ledger, reader, output, merged, path.resolve(outFile!), unavailable, effectiveTree, fixableRaises(plan && path.resolve(plan.ledger) === path.resolve(ledger) ? plan.plan_lines : undefined), outside);
+      const r = collectKept(ledger, reader, output, merged, path.resolve(outFile!), unavailable, effectiveTree, fixableRaises(plan && path.resolve(plan.ledger) === path.resolve(ledger) ? plan.plan_lines : undefined), outside);
       if (effectiveTree && !effectiveTree.ok) {
         if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `reviewed another tree: ${effectiveTree.reported}` }); writeManifest(mf, plan); }
         process.stdout.write(wrongTree(reader, effectiveTree));
@@ -1436,6 +1444,7 @@ function main(): number {
     }
     if (nothing) fs.writeFileSync(judged, '', { mode: 0o600 });
     const r = recordJudgment(ledger, lines, readJsonl<JudgedLine>(judged), judged, merged);
+    keepPassFiles(ledger);
     if (nothing && r.ok) { process.stdout.write(`JUDGMENT: ok nothing to judge (${merged} holds no findings; wrote an empty ${judged})\n`); return EXIT.ok; }
     if (nothing) fs.rmSync(judged, { force: true });
     process.stdout.write(r.ok ? `JUDGMENT: ok added=${r.added.length} promoted=${r.promoted.length} folded=${r.folded.length}${r.dismissed.length ? ` dismissed=${r.dismissed.length}` : ''}\n`

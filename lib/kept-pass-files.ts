@@ -1,6 +1,6 @@
 /**
  * kept-pass-files: a copy of what a review pass has collected so far, in the state root beside the branch's review log, so a lost or
- * damaged run folder never takes a finding with it. lib/review-ledger.ts refreshes it whenever a reply is collected, judged or
+ * damaged run folder never takes a finding with it. bin/gstack-review-dispatch refreshes it whenever a reply is collected, judged or
  * quarantined; lib/review-finding-closure.ts reads it when the pass's own files cannot be read (docs/review-policy.md).
  */
 import { createHash } from 'node:crypto';
@@ -17,15 +17,13 @@ export function canonicalPath(f: string): string {
   }
 }
 
-const REFRESH = new Set(['output', 'judge', 'quarantined']);
 /** The ledger copy has its own name, so a search of a run folder that holds the state root never counts it as another pass. */
 const NAMES = { ledger: 'kept-ledger.jsonl', merged: 'merged.jsonl', judged: 'judged.jsonl' } as const;
 const dirOf = (ledger: string, env: StateRootEnv): string =>
   path.join(resolveStateRoot(env), 'review-pass-files', createHash('sha256').update(canonicalPath(ledger)).digest('hex').slice(0, 32));
 
 /** Saves the ledger with the merged and judged files it names; the ledger goes last, so a copy cut short still names the files before it. */
-export function keepPassFiles(ledger: string, event: string, env: StateRootEnv = process.env): void {
-  if (!REFRESH.has(event)) return;
+export function keepPassFiles(ledger: string, env: StateRootEnv = process.env): void {
   const dir = dirOf(ledger, env);
   const save = (name: string, body: string) => {
     const tmp = path.join(dir, `${name}.${process.pid}.tmp`);

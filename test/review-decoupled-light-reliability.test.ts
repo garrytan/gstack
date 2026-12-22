@@ -56,6 +56,7 @@ function makeFixtureRepo(files: Record<string, string>, branchFiles: Record<stri
     GIT_CONFIG_GLOBAL: '/dev/null',
   };
   sh(dir, env, 'git init -q -b main && git config user.name Test && git config user.email test@example.com');
+  fs.appendFileSync(path.join(dir, '.git/info/exclude'), '.gstack-state/\n');
   for (const [rel, body] of Object.entries(files)) {
     const full = path.join(dir, rel);
     fs.mkdirSync(path.dirname(full), { recursive: true });
