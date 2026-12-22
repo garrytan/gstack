@@ -351,9 +351,11 @@ describe('post-review round-cap guidance alignment (fresh snapshots, no --gate-t
     if (fs.existsSync(approvalsDir)) fs.rmSync(approvalsDir, { recursive: true, force: true });
     const p = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], c.repo, c.env);
     expect(p.status).toBe(0);
-    expect(p.stdout).toContain('NEXT: full (pass 1 reviews the whole diff)');
-    expect(p.stdout).toContain('unresolved blocking findings remain on');
-    expect(p.stdout).not.toContain('HUMAN_DISPOSITION_REQUIRED: ');
+    expect(p.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+    expect(p.stdout).toContain('open blockers on reviewed HEAD must be fixed in a new commit');
+    const planHdr = p.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
+    expect(planHdr).toContain('gstack-approvals rule --finding');
+    expect(planHdr).not.toContain('read_only_review');
     const outDir = path.join(c.work, 'same-head-pass');
     const d = runBin('gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', outDir, '--pass', 'p3', '--', '--post-review', '--adversarial-ran',

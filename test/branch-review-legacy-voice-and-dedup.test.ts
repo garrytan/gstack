@@ -974,7 +974,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       dispatchStub(f, 'p2');
       const r3 = f.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nNeg r2 fix.\n', 'fix: neg r2');
       const h3 = r3.head, t3 = r3.tree;
-      const tMs = Date.now() + 1_000;
+      const tMs = Date.now();
       f.appendLogRows([
         {
           skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(tMs).toISOString(),
@@ -1078,7 +1078,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     dispatchStub(fStopped, 'p2');
     const sRev3 = fStopped.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nStopped r2 next.\n', 'fix: s2');
     const sH3 = sRev3.head;
-    const sMs = Date.now() + 1_000;
+    const sMs = Date.now();
     fStopped.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(sMs).toISOString(),
@@ -1135,7 +1135,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     dispatchStub(fCancel, 'p2');
     const xRev3 = fCancel.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nCancel r2 next.\n', 'fix: x2');
     const xH3 = xRev3.head;
-    const xMs = Date.now() + 2_000;
+    const xMs = Date.now();
     fCancel.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(xMs).toISOString(),
@@ -1182,7 +1182,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     dispatchStub(fUnloc, 'p2');
     const uRev3 = fUnloc.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nUnloc r2 next.\n', 'fix: u2');
     const uH3 = uRev3.head;
-    const uMs = Date.now() + 3_000;
+    const uMs = Date.now();
     fUnloc.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(uMs).toISOString(),
@@ -1232,7 +1232,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     const dH2 = dRev2.head, dT2 = dRev2.tree;
     const dRev3 = fDupPre.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nDup r2 next.\n', 'fix: d2');
     const dH3 = dRev3.head;
-    const dMs = Date.now() + 4_000;
+    const dMs = Date.now();
     fDupPre.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(dMs).toISOString(),
@@ -1285,7 +1285,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     dispatchStub(fGuards, 'p2');
     const gRev3 = fGuards.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nGuards r2 next.\n', 'fix: g2');
     const gH3 = gRev3.head;
-    const gMs = Date.now() + 5_000;
+    const gMs = Date.now();
     fGuards.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(gMs).toISOString(),
@@ -1330,7 +1330,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     dispatchStub(fUnbound, 'p2');
     const bRev3 = fUnbound.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nUnbound r2 next.\n', 'fix: b2');
     const bH3 = bRev3.head;
-    const bMs = Date.now() + 6_000;
+    const bMs = Date.now();
     fUnbound.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(bMs).toISOString(),
@@ -1374,7 +1374,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     dispatchStub(fSticky, 'p2');
     const kRev3 = fSticky.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nSticky r2 next.\n', 'fix: k2');
     const kH3 = kRev3.head, kT3 = kRev3.tree;
-    const kMs = Date.now() + 7_000;
+    const kMs = Date.now();
     fSticky.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(kMs).toISOString(),
@@ -1431,7 +1431,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     dispatchStub(fStickyMoved, 'p2');
     const smRev3 = fStickyMoved.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nMoved sticky r2.\n', 'fix: sm2');
     const smH3 = smRev3.head, smT3 = smRev3.tree;
-    const smMs = Date.now() + 7_500;
+    const smMs = Date.now();
     fStickyMoved.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(smMs).toISOString(),
@@ -1471,7 +1471,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     const fInc = makeFixture('feat/incomplete-voice-never-certifies');
     const incH1 = fInc.head(), incT1 = fInc.tree();
     dispatchStub(fInc, 'p1');
-    const incMs = Date.now() + 8_000;
+    const incMs = Date.now();
     fInc.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(incMs).toISOString(),
@@ -1515,7 +1515,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     const cpRev2 = fComp.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nComp r2.\n', 'fix: cp2');
     const cpH2 = cpRev2.head, cpT2 = cpRev2.tree;
     dispatchStub(fComp, 'p2');
-    const cpMs = Date.now() + 8_500;
+    const cpMs = Date.now();
     fComp.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(cpMs).toISOString(),
@@ -1553,7 +1553,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     const elT1 = fElse.tree();
     const elRev2 = fElse.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nUnreviewed changed commit h2.\n', 'fix: el2');
     const elH2 = elRev2.head, elT2 = elRev2.tree;
-    const elMs = Date.now() + 9_000;
+    const elMs = Date.now();
     fElse.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(elMs).toISOString(),
@@ -1609,7 +1609,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     const fRec = makeFixture('feat/dup-pass-stopped-to-clean');
     const rH1 = fRec.head(), rT1 = fRec.tree();
     dispatchStub(fRec, 'p1');
-    const rMs = Date.now() + 9_500;
+    const rMs = Date.now();
     fRec.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(rMs).toISOString(),
@@ -1637,7 +1637,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     dispatchStub(fAnonCan, 'p2');
     const acRev3 = fAnonCan.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nAnon cancel r3.\n', 'fix: ac3');
     const acH3 = acRev3.head;
-    const acMs = Date.now() + 10_000;
+    const acMs = Date.now();
     fAnonCan.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(acMs).toISOString(),
@@ -1692,7 +1692,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     dispatchStub(fChgClean, 'p1');
     const ccRev2 = fChgClean.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nChanged anon temp.\n', 'fix: cc2');
     const ccT2 = ccRev2.tree;
-    const ccMs = Date.now() + 10_500;
+    const ccMs = Date.now();
     fChgClean.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(ccMs).toISOString(),
@@ -1726,7 +1726,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     const dlRev2 = fDupLoc.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nDup located voice r2.\n', 'fix: dl2');
     const dlH2 = dlRev2.head, dlT2 = dlRev2.tree;
     dispatchStub(fDupLoc, 'p2');
-    const dlMs = Date.now() + 10_750;
+    const dlMs = Date.now();
     fDupLoc.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(dlMs).toISOString(),
@@ -1789,7 +1789,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     const pmH1 = fPreMoved.head(), pmT1 = fPreMoved.tree();
     const pmRev2 = fPreMoved.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nPre-ledger moved h2.\n', 'fix: pm2');
     const pmH2 = pmRev2.head, pmT2 = pmRev2.tree;
-    const pmMs = Date.now() + 11_000;
+    const pmMs = Date.now();
     fPreMoved.appendLogRows([
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(pmMs).toISOString(),

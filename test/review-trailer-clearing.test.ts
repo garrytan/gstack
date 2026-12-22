@@ -42,7 +42,7 @@ const rowsOf = (g: LoggedRun) => g.run('gstack-review-read', []).stdout.split('\
 /** The reviewer's own answer to a finding, by its id, at the committed HEAD (docs/review-policy.md#what-closes-a-finding). */
 function answer(g: LoggedRun, fingerprint: string) {
   logRow(g, 'adversarial-review', {
-    status: 'clean', source: 'claude', phase: 'adversarial', gate: 'informational', completed: true, issues_found: 0, critical: 0,
+    status: 'clean', source: 'claude', phase: 'adversarial', gate: 'informational', completed: true, converged: true, issues_found: 0, critical: 0,
     findings: [{ fingerprint, severity: 'CRITICAL', action: 'fixed', status: 'verified_closed', evidence: { revision_sha: headOf(g.f), reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/x.ts:1', verification_receipt: 'adversarial-native: read the fixed line' } }],
   });
 }
