@@ -28,8 +28,8 @@ export {
   RESOLVED_FINDINGS_SYM, rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers,
   VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM,
 };
-import { isAttemptScopedStopReason, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isStaleCapOnlyStop, isTransientOrReversibleStop } from './review-convergence-types';
-import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
+import { isAttemptScopedStopReason, isMachineLocalRefusalReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isStaleCapOnlyStop, isTransientOrReversibleStop } from './review-convergence-types';
+import { isHardReceiptStop, isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
 import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
@@ -847,6 +847,37 @@ export function readVoiceOpenBlockersAt(
   return [...out];
 }
 
+/** The findings a completed, converged Step 9 review of exactly this commit logged as verified_closed, with the review's time. */
+export function readVerifiedClosuresAt(
+  reviewLogPath: string,
+  rev: { head: string; tree: string },
+  findingsCtx: { stateRoot: string; cwd: string },
+  env: Env,
+  branchId: string,
+): Array<{ id: string; at: number }> {
+  let text = '';
+  try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
+  const out: Array<{ id: string; at: number }> = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let r: Record<string, any>;
+    try { r = JSON.parse(line); } catch { continue; }
+    if (!r || typeof r !== 'object' || Array.isArray(r) || r.skill !== 'review' || r.via !== 'ship' || !isAuthoritativeForChannel(r, env)) continue;
+    const rowBid = rowBranchIdOf(r);
+    if (rowBid && rowBid !== branchId) continue;
+    if (String(r.commit_full ?? '').toLowerCase() !== rev.head || String(r.tree ?? '').toLowerCase() !== rev.tree) continue;
+    const { row, failed } = resolveRowFindingsIfDerived(r, findingsCtx);
+    const at = Date.parse(String(r.timestamp ?? ''));
+    if (failed || !Number.isFinite(at) || !Array.isArray(row.findings) || classifyReviewLogRowStatus(row, rowOpenBlockers(row)) !== 'clean') continue;
+    for (const f of row.findings) {
+      if (String(f?.status ?? '').trim().toLowerCase() !== 'verified_closed' || !classifyFindingState(f).isClosed) continue;
+      const proven = f.evidence?.revision_sha;
+      if (proven === undefined || String(proven).toLowerCase() === rev.head) out.push({ id: findingId(f), at });
+    }
+  }
+  return out;
+}
+
 export function hasUnlocatedVoiceBlockerAt(
   reviewLogPath: string,
   rev: { head: string; tree: string },
@@ -1465,7 +1496,7 @@ export function discoverOpenPrHistory(
   const combinedBody = combineHostedPrBodies(bodies);
   const runs = receiptRuns(combinedBody).filter(r => isAuthoritativeForChannel(r, env));
   const hasStopLock = runs.some(r => isReceiptStopPermanentWithLedger(r, opts.localStops, opts.localRecords));
-  const hasHardStopLock = runs.some(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }));
+  const hasHardStopLock = runs.some(r => isHardReceiptStop(r, opts.localStops));
   const isAnc = (a: string, d: string): boolean => {
     const al = a.toLowerCase(), dl = d.toLowerCase();
     if (al === dl) return true;

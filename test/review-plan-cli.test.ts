@@ -380,7 +380,7 @@ describe('gstack-review-plan honours edit rulings in the fix range (GST-3814)', 
     expect(rule(r, 'src/a.ts', head).status).toBe(0);
     const p = plan(r, [...after, '--range-base', passHead]);
     expect(p.stdout).toContain('RULED_EDIT: src/a.ts');
-    expect(p.stdout).toMatch(/^NEXT: full \(below-floor fixes changed code/m);
+    expect(p.stdout).toMatch(/^NEXT: full \(a fix touched a gate-class path/m);
   }, 60_000);
   test('a path with no ruling, or edited again after its ruling, still gets a full pass', () => {
     const partial = edited({ 'src/a.ts': 'export const c = 3;\n', 'src/b.ts': 'export const d = 4;\n' });

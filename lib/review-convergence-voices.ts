@@ -10,7 +10,7 @@
  * while remaining open blockers so can_ship stays false until resolved and
  * participating fully in R2 -> R3 and all subsequent rounds.
  */
-import { isHardPermanentStopLock, isPermanentStopLock, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
+import { isCriticalOnlyStop, isHardPermanentStopLock, isPermanentStopLock, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
 
 export type CanonicalVoiceClass = "step9" | "adversarial-native" | "outside-voice" | "targeted" | "fix-check";
 
@@ -302,5 +302,12 @@ export function isReceiptStopPermanentWithLedger(
   localStops?: readonly LocalStopMatchLike[],
   localRecords?: readonly { head?: string; tree?: string; run?: string }[],
 ): boolean {
-  return r.mark === "stop" && isStopPermanentWithLedger({ ...r, source: "stop" }, localStops, localRecords);
+  return r.mark === "stop" && !mirrorsLocalCriticalStop(r, localStops) && isStopPermanentWithLedger({ ...r, source: "stop" }, localStops, localRecords);
 }
+
+/** A PR-body marker of a critical-only stop this branch's ledger also holds: the ledger's copy, which names the findings, decides. */
+export const mirrorsLocalCriticalStop = (r: LocalStopMatchLike, localStops: readonly LocalStopMatchLike[] = []): boolean =>
+  isCriticalOnlyStop(r) && Boolean(r.head) && localStops.some((s) => isCriticalOnlyStop(s) && s.head?.toLowerCase() === r.head!.toLowerCase());
+
+export const isHardReceiptStop = (r: LocalStopMatchLike & { mark?: string }, localStops?: readonly LocalStopMatchLike[]): boolean =>
+  r.mark === "stop" && !mirrorsLocalCriticalStop(r, localStops) && isHardPermanentStopLock({ ...r, source: "stop" });

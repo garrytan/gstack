@@ -470,6 +470,37 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(locCost.branch).toBe('feat/cost-v2');
   }, 30_000);
 
+  test('a predecessor critical-only stop allows review of the fix, and blocks shipping until the finding is verified closed', () => {
+    const ID = 'src/a.ts:1:stop-bug';
+    const run = (name: string, reason: string) => {
+      const fx = makeFixture(`feat/${name}-v1`);
+      const bad = fx.commitFile('src/a.ts', 'export const a = 1;\n', 'feat: a');
+      const finding = { id: 's1', file: 'src/a.ts', line: 1, path: 'src/a.ts', category: 'stop-bug', fingerprint: ID, severity: 'CRITICAL', summary: 'stop-bug' };
+      fx.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ ...finding, blocking: true, action: 'open' }] });
+      expect(recordBranchStop(fx.dir, fx.env, { branch: `feat/${name}-v1`, run: 'run-1', head: bad.head, tree: bad.tree, passes: 1, reason, unresolvedBlockers: [ID] }).ok).toBe(true);
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-207', base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', `feat/${name}-v2`);
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-207', fromBranch: `feat/${name}-v1`, toBranch: `feat/${name}-v2`, base: 'main' }).ok).toBe(true);
+      const state = () => {
+        const holds = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main', localFullCleanAtHead: true })!.active_holds;
+        return { dispatch: holds.blocking_dispatch, ship: holds.blocking_ship, capStop: unresolvedCapStopAt(fx.dir, fx.env, { branch: `feat/${name}-v2`, head: fx.head(), base: 'main' }).blocked };
+      };
+      const fix = fx.commitFile('src/a.ts', 'export const a = 2;\n', 'fix: a');
+      const before = state();
+      fx.logReview({ pass: 2, status: 'clean' });
+      const omitted = state();
+      fx.logReview({ pass: 3, status: 'clean', findings: [{ ...finding, blocking: true, status: 'verified_closed', action: 'closed', evidence: { reproducer_type: 'test_case', reference: 'test/a.test.ts', revision_sha: fix.head } }] });
+      const closed = state();
+      fx.commitFile('src/a.ts', 'export const a = 3;\n', 'feat: later edit');
+      return { before, omitted, closed, later: state() };
+    };
+    const critical = 'PR_ROUND_CAP: convergence stopped (stop_critical_defect: unresolved_critical_defect)';
+    const blocked = { dispatch: false, ship: true, capStop: true };
+    expect(run('critical', critical)).toEqual({ before: blocked, omitted: blocked, closed: { dispatch: false, ship: false, capStop: false }, later: blocked });
+    const locked = { dispatch: true, ship: true, capStop: true };
+    expect(run('mixed', critical.replace(')', ',material_scope_drift)'))).toEqual({ before: locked, omitted: locked, closed: locked, later: locked });
+  }, 60_000);
+
   test('Case 3: unrelated branches, ambiguous/tampered lineage, lab isolation, and corrupt/oversize unrelated task files stay isolated with zero DOS', () => {
     const fx = makeFixture('feat/auth-hardening');
     seedThreeCleanRounds(fx);
@@ -1081,23 +1112,26 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(gateRb.transientRefusal).toBeUndefined();
     expect(unresolvedCapStopAt(fxRb.dir, fxRb.env, { head: fxRb.head(), tree: fxRb.tree(), base: 'main' }).blocked).toBe(true);
 
-    // 7r: Non-permanent predecessor cap-refusal stop at unreviewed H2 MUST carry into summary.stops and block unresolvedCapStopAt on branch-b
-    const fxCap = makeFixture('feat/cap-v1');
-    fxCap.commitFile('src/cap.ts', 'export const cap = 1;\n', 'feat: cap1');
-    seedThreeCleanRounds(fxCap, true);
-    fxCap.commitFile('src/cap.ts', 'export const cap = 2;\n', 'feat: cap2');
-    const capLoc = branchRoundsPath(fxCap.dir, fxCap.env, 'feat/cap-v1');
-    fs.mkdirSync(path.dirname(capLoc.file), { recursive: true });
-    const capLed = fs.existsSync(capLoc.file) ? JSON.parse(fs.readFileSync(capLoc.file, 'utf8')) : { v: 1, branch: 'feat/cap-v1', slug: capLoc.slug, rounds: [], stops: [] };
-    capLed.stops = [...(capLed.stops ?? []), {
-      at: '2026-12-18T02:00:00Z', head: fxCap.head(), tree: fxCap.tree(), rounds: 3, cap: 2,
-      reason: 'PR_ROUND_CAP: reached the 2-round review cap (3/2)', unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal',
-    }];
-    fs.writeFileSync(capLoc.file, JSON.stringify(capLed, null, 2) + '\n');
-    expect(recordTaskSnapshot(fxCap.dir, fxCap.env, { taskId: 'TASK-CAP', base: 'main' }).ok).toBe(true);
-    fxCap.git('checkout', '-qb', 'feat/cap-v2');
-    expect(recordTaskBranchTransition(fxCap.dir, fxCap.env, { taskId: 'TASK-CAP', fromBranch: 'feat/cap-v1', toBranch: 'feat/cap-v2', base: 'main' }).ok).toBe(true);
-    expect(unresolvedCapStopAt(fxCap.dir, fxCap.env, { head: fxCap.head(), tree: fxCap.tree(), base: 'main' }).blocked).toBe(true);
+    // 7r: a predecessor cap-refusal stop at unreviewed H2 MUST carry into summary.stops; it blocks branch-b unless its only reason was the round count
+    for (const [reason, blocked] of [['PR_ROUND_CAP: reached the 2-round review cap (3/2)', false], ['PR_ROUND_CAP: convergence stopped (stop_captain_rescope: material_scope_drift)', true]] as const) {
+      const fxCap = makeFixture('feat/cap-v1');
+      fxCap.commitFile('src/cap.ts', 'export const cap = 1;\n', 'feat: cap1');
+      seedThreeCleanRounds(fxCap, true);
+      fxCap.commitFile('src/cap.ts', 'export const cap = 2;\n', 'feat: cap2');
+      const capLoc = branchRoundsPath(fxCap.dir, fxCap.env, 'feat/cap-v1');
+      fs.mkdirSync(path.dirname(capLoc.file), { recursive: true });
+      const capLed = fs.existsSync(capLoc.file) ? JSON.parse(fs.readFileSync(capLoc.file, 'utf8')) : { v: 1, branch: 'feat/cap-v1', slug: capLoc.slug, rounds: [], stops: [] };
+      capLed.stops = [...(capLed.stops ?? []), {
+        at: '2026-12-18T02:00:00Z', head: fxCap.head(), tree: fxCap.tree(), rounds: 3, cap: 2,
+        reason, unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal',
+      }];
+      fs.writeFileSync(capLoc.file, JSON.stringify(capLed, null, 2) + '\n');
+      expect(recordTaskSnapshot(fxCap.dir, fxCap.env, { taskId: 'TASK-CAP', base: 'main' }).ok).toBe(true);
+      fxCap.git('checkout', '-qb', 'feat/cap-v2');
+      expect(recordTaskBranchTransition(fxCap.dir, fxCap.env, { taskId: 'TASK-CAP', fromBranch: 'feat/cap-v1', toBranch: 'feat/cap-v2', base: 'main' }).ok).toBe(true);
+      expect(unresolvedCapStopAt(fxCap.dir, fxCap.env, { head: fxCap.head(), tree: fxCap.tree(), base: 'main' }).blocked, reason).toBe(blocked);
+      expect(readBranchRoundSummary(fxCap.dir, fxCap.env, { base: 'main' })!.stops.map(x => x.reason)).toContain(reason);
+    }
 
     // 7s: Outside-repo checkOutsideRepoHoldsAndStops MUST enforce task ship_hold, origin tamper, and predecessor rollback/hard stops
     const outsideTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-outside-cont-'));
@@ -1116,15 +1150,16 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       fs.rmSync(outsideTmp, { recursive: true, force: true });
     }
 
-    // 7t: Verified unchanged rename with carried voices covered MUST NOT dispatch duplicate paid Step-11 voices at cap (fixed2)
+    // 7t: Verified unchanged rename with carried voices covered reuses the verified review instead of planning duplicate paid voices; the retired fixed2 switch changes nothing
     const fxVd = makeFixture('feat/vd-v1');
     fxVd.commitFile('src/vd.ts', 'export const vd = 1;\n', 'feat: vd');
     seedThreeCleanRounds(fxVd, true);
     expect(recordTaskSnapshot(fxVd.dir, fxVd.env, { taskId: 'TASK-VD', base: 'main' }).ok).toBe(true);
     fxVd.git('checkout', '-qb', 'feat/vd-v2');
     expect(recordTaskBranchTransition(fxVd.dir, fxVd.env, { taskId: 'TASK-VD', fromBranch: 'feat/vd-v1', toBranch: 'feat/vd-v2', base: 'main' }).ok).toBe(true);
-    const vdGate = evaluateDispatchGate(fxVd.dir, { ...fxVd.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' }, { kind: 'pass', voicesOnly: true, nextStep: 'voices', base: 'main' })!;
-    expect(vdGate.allowed).toBe(false);
+    for (const env of [fxVd.env, { ...fxVd.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' }]) {
+      expect(evaluateTaskContinuity(fxVd.dir, env, { base: 'main' })!.decision.review_action).toBe('reuse_verified_review');
+    }
 
     // 7u: Outside-repo continuity MUST fail closed when predecessor approvals/ledger are deleted or modified after transition
     const fxDel = makeFixture('feat/del-v1');

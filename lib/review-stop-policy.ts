@@ -94,10 +94,23 @@ export function isCriticalOnlyStop(stop: PermanentStopLike): boolean {
   const sanitized = sanitizeStopReason(stop.reason);
   const rest = sanitized.replace(CRITICAL_ONLY_STOP_RE, "");
   return rest !== sanitized
+    && !/reject|\bhold\b|human/i.test(rest)
     && !NON_CAP_PERMANENT_OR_CORRUPT_RE.test(rest)
     && !DIRECT_PERMANENT_CONVERGENCE_STOP_RE.test(rest)
     && !PRESERVED_MACHINE_LOCAL_STOP_RE.test(rest);
 }
+
+/**
+ * True when a critical-only stop was recorded on an earlier commit than `rev`, or repeats one that was. Such a stop never
+ * refuses the review that checks the fix; it still blocks shipping until that review verifies the finding closed.
+ */
+export function isCriticalStopBehind<S extends PermanentStopLike & { head: string; tree: string }>(s: S, stops: readonly S[], rev: { head: string; tree: string }): boolean {
+  if (!isCriticalOnlyStop(s)) return false;
+  const behind = (x: S): boolean => x.head !== rev.head && x.tree !== rev.tree;
+  return behind(s) || (repeatsEarlierStop(s) && stops.some((x) => isCriticalOnlyStop(x) && !repeatsEarlierStop(x) && behind(x)));
+}
+
+export const repeatsEarlierStop = (s: PermanentStopLike): boolean => /stop_retroactive_unlock_forbidden/i.test(s.reason ?? "");
 
 export interface PermanentStopLike {
   source?: string;

@@ -619,6 +619,90 @@ describePosix('protected shipping integrity checks and explicit holds remain fai
   }, 60_000);
 });
 
+describePosix('a critical-only stop blocks shipping until its finding is verified closed', () => {
+  const ID = 'src/app.ts:1:security';
+  const CRITICAL = 'PR_ROUND_CAP: convergence stopped (stop_critical_defect: unresolved_critical_defect)';
+  const T_STOP = '2026-12-17T10:00:00.000Z';
+  const T_REVIEW = '2026-12-17T10:05:00.000Z';
+  const closed = (head: string, extra: object = {}) => ({ fingerprint: ID, path: 'src/app.ts', line: 1, category: 'security', severity: 'critical', blocking: true, status: 'verified_closed', evidence: { reproducer_type: 'test_case', reference: 'test/app.test.ts', revision_sha: head }, ...extra });
+
+  function reviewed(name: string, opts: { findings?: (c1: string, c2: string) => object[]; reviewAt?: string; stop?: object; stopAtFix?: boolean } = {}) {
+    const f = makeFixture(`feat/critical-${name}`);
+    const c2 = f.commit('src/app.ts', 'export const v = 2;\n', 'fix the critical finding');
+    const at = opts.stopAtFix ? c2 : f.c1;
+    const ts = opts.reviewAt ?? T_REVIEW;
+    f.writeLedger(
+      [{ id: 'r2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', head: c2.head, tree: c2.tree, wtree: c2.tree, started_at: ts, completed_at: ts, status: 'clean', blocking_open: [], evidence_paths: [] }],
+      [{ at: T_STOP, head: at.head, tree: at.tree, rounds: 2, cap: 2, source: 'cap-refusal', reason: CRITICAL, unresolved_blockers: [ID], evidence_paths: [], ...opts.stop }],
+    );
+    f.appendCleanReview(c2, 2, ts);
+    if (opts.findings) {
+      const rows = fs.readFileSync(f.reviewLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      rows.at(-1).findings = opts.findings(f.c1.head, c2.head);
+      fs.writeFileSync(f.reviewLog, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+    }
+    const blocked = (rev = c2, body?: string) => unresolvedCapStopAt(f.repo, f.env, { head: rev.head, tree: rev.tree, base: 'main', ...(body ? { body } : {}) }).blocked;
+    const done = () => evaluateDispatchGate(f.repo, f.env, { kind: 'pass', nextStep: 'done', base: 'main' })!.allowed;
+    return { f, c2, blocked, done };
+  }
+
+  test('open or unproven closure: shipping stays blocked at the receipt, the queue check and the done gate', () => {
+    const cases: Record<string, Parameters<typeof reviewed>[1]> = {
+      'clean-but-not-listed': {},
+      'still-open': { findings: (_, h) => [closed(h, { status: 'open' })] },
+      'merely-fixed': { findings: (_, h) => [closed(h, { status: undefined, action: 'fixed' })] },
+      'other-finding-closed': { findings: (_, h) => [closed(h, { fingerprint: 'src/other.ts:9:security', path: 'src/other.ts', line: 9 })] },
+      'proof-from-old-head': { findings: old => [closed(old)] },
+      'review-before-stop': { findings: (_, h) => [closed(h)], reviewAt: '2026-12-17T09:55:00.000Z' },
+      'stop-on-same-commit': { findings: (_, h) => [closed(h)], stopAtFix: true },
+      'stop-without-finding': { findings: (_, h) => [closed(h)], stop: { unresolved_blockers: [] } },
+      'stop-unlocated': { findings: (_, h) => [closed(h)], stop: { unresolved_blockers: [ID, '?::'] } },
+      'second-finding-open': { findings: (_, h) => [closed(h)], stop: { unresolved_blockers: [ID, 'src/b.ts:2:privacy'] } },
+      'set-by-a-person': { findings: (_, h) => [closed(h)], stop: { explicit_human_stop: true } },
+      ...Object.fromEntries(['material_scope_drift', 'repeated_identical_findings', 'objective_cost_ceiling_reached', 'objective_elapsed_time_ceiling_reached', 'prior_r171_stop_locked'].map(r => [`mixed-${r}`, { findings: (_: string, h: string) => [closed(h)], stop: { reason: CRITICAL.replace(/\)$/, `,${r})`) } }])),
+    };
+    for (const [name, opts] of Object.entries(cases)) {
+      const { f, c2, blocked, done } = reviewed(name, opts);
+      expect([name, blocked(), done()]).toEqual([name, true, false]);
+      if (name === 'still-open' || name === 'clean-but-not-listed') expect(f.writeCleanReceipt(c2, path.join(f.root, 'r.md')).code, name).toBe(3);
+    }
+  }, 120_000);
+
+  test('an exact-head clean review that lists the finding verified closed releases it, for that commit only', () => {
+    for (const source of ['cap-refusal', 'stop']) {
+      const { f, c2, blocked, done } = reviewed(`released-${source}`, { findings: (_, h) => [closed(h)], stop: { source } });
+      const stops = JSON.stringify(JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).stops);
+      expect([source, blocked(), done()]).toEqual([source, false, true]);
+      const receipt = f.writeCleanReceipt(c2, path.join(f.root, 'r.md'));
+      expect(receipt.code, receipt.err).toBe(0);
+      expect(JSON.stringify(JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).stops)).toBe(stops);
+      const hold = f.runBin(APPROVALS, ['add', '--ask', 'Ship?', '--scope', 'ship_hold', '--words', 'Do not ship', '--by', 'Maintainer Lead', '--outcome', 'rejected', '--branch', f.branch]);
+      expect(hold.code, hold.err).toBe(0);
+      expect(blocked()).toBe(true);
+      const c3 = f.commit('src/app.ts', 'export const v = 3;\n', 'unreviewed edit');
+      expect(blocked(c3)).toBe(true);
+    }
+  }, 60_000);
+
+  test('a PR-body copy or saved external lock follows the ledger stop it copies, and any other PR stop still blocks', () => {
+    const run = (o: object) => '## Summary\n\nText.\n\n```gstack-receipt-runs\n' + JSON.stringify({ run: 'r-1', mark: 'stop', reason: CRITICAL, review_loop: { passes: 2, blocking_found: 1 }, ...o }) + '\n```\n';
+    const { f, c2, blocked } = reviewed('pr-body', { findings: (_, h) => [closed(h)] });
+    const copy = run({ head: f.c1.head, tree: f.c1.tree });
+    expect(receiptRuns(copy)).toHaveLength(1);
+    expect(blocked(c2, copy)).toBe(false);
+    expect(blocked(c2, run({ head: 'd'.repeat(40), tree: 'e'.repeat(40) }))).toBe(true);
+    expect(blocked(c2, run({ head: f.c1.head, tree: f.c1.tree, explicit_human_stop: true }))).toBe(true);
+    expect(blocked(c2, run({ head: f.c1.head, tree: f.c1.tree, reason: CRITICAL.replace(/\)$/, ',material_scope_drift)') }))).toBe(true);
+    const ledger = JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8'));
+    fs.writeFileSync(f.ledgerPath, JSON.stringify({ ...ledger, external_prior_stop_locked: true, external_prior_hard_stop_locked: true }));
+    expect(blocked(c2, copy)).toBe(false);
+    expect(blocked(c2)).toBe(true);
+
+    const open = reviewed('pr-body-open');
+    expect(open.blocked(open.c2, run({ head: open.f.c1.head, tree: open.f.c1.tree }))).toBe(true);
+  }, 60_000);
+});
+
 describePosix('cross-cutting stop propagation, ceiling parity, and hold verification controls', () => {
   test('propagated external hard stop, dual cost+elapsed ceiling, and active corrupt-JSON guard classify accurately', () => {
     // 1. gstack-ship-receipt stop preserves external_prior_hard_stop_locked with prior_r171_stop_locked
