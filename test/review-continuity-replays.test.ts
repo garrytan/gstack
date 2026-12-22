@@ -55,6 +55,7 @@ import {
   type CandidateRelation,
   type StopKindSpec,
 } from './helpers/review-continuity-replays-data';
+import { saveAnswersBehind } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(ROOT, 'bin', name);
@@ -207,6 +208,7 @@ function makeRepoFixture(branch = 'feat/replay-branch'): RepoFixture {
   };
 
   const logReview = (row: Record<string, unknown>, skill = 'review', startArgs: string[] = []) => {
+    saveAnswersBehind({ dir, env }, row);
     const start = runBin('gstack-review-log', ['--start', skill, ...startArgs]);
     expect(start.status, String(start.stderr)).toBe(0);
     const payload = {

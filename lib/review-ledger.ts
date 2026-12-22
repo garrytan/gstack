@@ -1249,6 +1249,24 @@ export function lineLocus(raw: string): string | null {
   const o = jsonFinding(raw);
   return typeof o.path === 'string' && Number.isInteger(o.line) ? `${o.path.replace(/^\.\//, '')}:${o.line}` : linePathLoci(raw)[0] ?? null;
 }
+const PLACED = /^(?:\.\/)?(.+?):(\d+):/;
+/** Every fingerprint the given rows name, alone and with the ledger_id written beside it. */
+export function namedFingerprints(rows: readonly Record<string, any>[]): Set<string> {
+  return new Set(rows.flatMap(r => (Array.isArray(r?.findings) ? r.findings : [])).flatMap((f: any) => {
+    const fp = typeof f?.fingerprint === 'string' ? f.fingerprint.trim() : '';
+    return fp ? [fp, ...(typeof f.ledger_id === 'string' ? [`${f.ledger_id}\0${fp}`] : [])] : [];
+  }));
+}
+/**
+ * Ledger ids restart in every run, so a row that settles an earlier finding can carry an id this run gave to another one. True when the
+ * row's fingerprint is one an earlier row already named and this run's reader put its finding somewhere else; when the reader gave no
+ * place, the earlier row must have had this same id. A line that only moved is a new fingerprint, so its id still binds.
+ */
+export function carriesEarlierId(fingerprint: string, ledgerId: string, locus: string | null, earlier: ReadonlySet<string>): boolean {
+  const at = PLACED.exec(fingerprint);
+  if (!at || !earlier.has(fingerprint)) return false;
+  return locus ? locus.replace(/^\.\//, '') !== `${at[1]}:${at[2]}` : earlier.has(`${ledgerId}\0${fingerprint}`);
+}
 export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   return ledgerFindings(ledger).filter(f => f.blocks || (f.rank >= 3 && isProtectedCategory(f.category)))
     .map(f => ({ id: f.id, locus: f.locus, ...(isProtectedCategory(f.category) ? { protectedFile: f.file } : {}) }));

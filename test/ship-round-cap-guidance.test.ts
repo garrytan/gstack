@@ -22,7 +22,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { readManifest } from '../lib/review-pass';
 import { locate as locateApprovals } from '../lib/approval-record';
 import { ensureRecordedReview, seedRecordedReview, withRecordedReview } from './helpers/recorded-review-fixture';
-import { answeredByReviewer } from './helpers/reviewer-answer';
+import { answeredByReviewer, saveAnswersBehind } from './helpers/reviewer-answer';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(REPO_ROOT, 'bin', name);
@@ -632,6 +632,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
   }
 
   function logReviewRow(repo: string, env: NodeJS.ProcessEnv, skill: string, payload: Record<string, unknown>) {
+    saveAnswersBehind({ dir: repo, env }, payload);
     const st = runBin('gstack-review-log', ['--start', skill], repo, env);
     expect(st.status, st.stderr || st.stdout).toBe(0);
     const tok = st.stdout.trim();

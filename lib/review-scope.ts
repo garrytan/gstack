@@ -20,7 +20,7 @@ import { isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenan
 import { SPECIALISTS } from './review-depth';
 import { collapseVerifiedCleanPassRowsInPlace } from './review-exact-head-clearing';
 import { classifyFindingState, findingBlocks, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isGateFinding, isReopenedFinding } from './review-finding-state';
-import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
+import { carriesEarlierId, namedFingerprints, quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
 import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
 import { parseSpecialistOutput } from './state-matrix';
@@ -639,6 +639,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const hasLedgers = ledgers.length > 0 || ledgerPasses.length > 0;
   const entriesByBareId = buildLedgerIndex(ledgers, ledgerPasses);
   const ledgerKeys = new Set([...ledgerPasses.flatMap(p => p.ids ?? []), ...ledgers.flatMap(l => l.flatMap(b => (b.key ? [b.key] : [])))]);
+  const placeOf = new Map(ledgers.flatMap(l => l.flatMap(b => (b.key ? [[b.key, b.locus] as const] : []))));
+  const earlier = namedFingerprints(rows.filter(r => r && r.via === 'ship' && isAuthoritativeForChannel(r) && rowTime(r) < sinceMs));
   const seen = new Map<string, SeenFinding>(), deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
   const unreadReasons: string[] = [];
   /** Each finding whose ledger_id no ledger holds, with the first row that named it. */
@@ -658,14 +660,14 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
     for (let findingIdx = 0; findingIdx < rowFindings.length; findingIdx++) {
       const f = rowFindings[findingIdx];
       if (!f || typeof f !== 'object') continue;
-      const rawLedgerId = typeof f.ledger_id === 'string' && f.ledger_id ? f.ledger_id : undefined;
+      const statedId = typeof f.ledger_id === 'string' && f.ledger_id ? f.ledger_id : undefined, curFp = concreteFindingIdentity(f);
+      const rawLedgerId = statedId && curFp && placeOf.has(statedId) && carriesEarlierId(curFp, statedId, placeOf.get(statedId)!, earlier) ? undefined : statedId;
       // A ledger_id that is exactly a key this run's ledgers hold is that entry, whatever its directory is named, unless a pass also holds it as a bare id.
       const qualifiedLedgerId = rawLedgerId && ((ledgerKeys.has(rawLedgerId) && !entriesByBareId.has(rawLedgerId)) || parsePassQualifiedLedgerId(rawLedgerId)) ? rawLedgerId : undefined;
       const bareBinding = rawLedgerId && !qualifiedLedgerId ? resolveBareLedgerId(rawLedgerId, row, f, entriesByBareId, hasLedgers) : undefined;
       const bareResolution = bareBinding && sameFindingOrUnbound(bareBinding, bareBinding.kind === 'bound' ? seen.get(bareBinding.key) : undefined, rawLedgerId!, f);
       const resolvedLedgerId = qualifiedLedgerId ?? (bareResolution?.kind === 'bound' ? bareResolution.key : undefined);
       const unboundBareId = bareResolution?.kind === 'unbound' ? rawLedgerId : undefined;
-      const curFp = concreteFindingIdentity(f);
       const rowPass = positivePass(row.pass);
       // A review answers an earlier finding by its fingerprint, whichever readers of this run raised it and whatever ledger_id each has.
       const answered = !rawLedgerId && curFp && typeof f.status === 'string' && f.status.trim().toLowerCase() === 'verified_closed'

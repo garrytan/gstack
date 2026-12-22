@@ -12,7 +12,7 @@ import { CHECK_IDS } from '../lib/pregate/index';
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { host, runPass } from './helpers/review-pass-harness';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
-import { answeredByReviewer } from './helpers/reviewer-answer';
+import { answeredByReviewer, saveAnswersBehind } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(ROOT, 'bin', name);
@@ -90,6 +90,7 @@ function makeFixture(branch = 'feat-cap'): Fixture {
     return { head: head(), tree: tree() };
   };
   const logReview = (row: Record<string, unknown>, skill = 'review') => {
+    saveAnswersBehind({ dir, env }, row);
     const start = run('gstack-review-log', ['--start', skill]);
     expect(start.status, String(start.stderr)).toBe(0);
     const payload = {

@@ -721,9 +721,9 @@ onPosix('the reviewer is asked about each open finding by id', () => {
 
   const listed = (b: Branch): string[] => (b.plan().earlier_open ?? []).map((f: Finding) => f.finding);
   /** One dispatched pass, both stages: its first reader reports `found`, each later one answers every earlier finding the plan lists. */
-  function readPass(b: Branch, n: number, found: Finding | null): string {
+  function readPass(b: Branch, n: number, found: Finding | null, run = 'run'): string {
     const earlier: string[] = found ? [] : listed(b);
-    const out = path.join(b.root, 'run', `p${n}`), mf = path.join(out, 'pass-manifest.json'), judged = path.join(out, 'judged.jsonl');
+    const out = path.join(b.root, run, `p${n}`), mf = path.join(out, 'pass-manifest.json'), judged = path.join(out, 'judged.jsonl');
     b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', `p${n}`, '--', '--gate-tagged', '0');
     const { ledger, merged } = readManifest(mf), done = new Set<string>();
     const read = () => {
@@ -766,6 +766,37 @@ onPosix('the reviewer is asked about each open finding by id', () => {
       }
     }, 240_000);
   }
+  /** The row's finding with its fix confirmed, carrying `ledger_id` when one is given. */
+  const confirms = (b: Branch, f: Finding, ledger_id?: string): Finding => ({ ...b.closed(f), ...(ledger_id ? { ledger_id } : {}) });
+
+  test('a confirmation that carries an id from an earlier run settles its own finding, never the new one this run gave that id', () => {
+    const b = branch(), fresh = raised('src/app.ts:6:performance', 'CRITICAL', { summary: 'line six drops a row' }), run = path.join(b.root, 'run2');
+    const id = readPass(b, 1, critical);
+    b.review([{ ...critical, ledger_id: id }]);
+    b.commit('src/app.ts', b.app('fixed', 'broken'));
+    b.newRun();
+    expect(readPass(b, 1, fresh, 'run2')).toBe(id);
+    b.review([confirms(b, critical, id)]);
+    const lost = b.ship({ ledgers: run, refused: true });
+    expect([lost.written, lost.err.includes('src/app.ts:6:performance'), lost.err.includes(PRIVACY)], lost.err).toEqual([false, true, false]);
+    expect(listed(b)).toEqual(['src/app.ts:6:performance']);
+
+    b.commit('src/app.ts', b.app('fixed', 'six'));
+    readPass(b, 2, null, 'run2');
+    b.review([confirms(b, critical, id), confirms(b, fresh, id)], { pass: 2 });
+    const shipped = b.ship({ ledgers: run, refused: true });
+    expect(shipped.written, shipped.err).toBe(true);
+  }, 240_000);
+
+  test('a confirmation still settles its finding when the fix moved its line', () => {
+    const b = branch(), id = readPass(b, 1, critical);
+    b.review([{ ...critical, ledger_id: id }]);
+    b.commit('src/app.ts', `// moved down\n${b.app('fixed')}`);
+    readPass(b, 2, null);
+    b.review([confirms(b, { ...critical, fingerprint: 'src/app.ts:4:privacy', line: 4 }, id)], { pass: 2 });
+    const shipped = b.ship({ ledgers: path.join(b.root, 'run'), refused: true });
+    expect(shipped.written, shipped.err).toBe(true);
+  }, 240_000);
 
   for (const [when, collected] of [['after its replies were collected', true], ['before any reply was collected', false]] as const) {
     test(`a review folder deleted ${when} ${collected ? 'keeps its critical open until a review answers it' : 'still lets a full review run and ship'}`, () => {

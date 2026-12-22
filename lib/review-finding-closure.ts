@@ -18,7 +18,7 @@ import { keptPassFiles } from './kept-pass-files';
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { READER_ANSWER } from './reader-answer';
 import { FUTURE_CLOCK_SKEW_MS } from './review-convergence-types';
-import { ledgerBlockers, summaryBlockers, rank, type MergedLine } from './review-ledger';
+import { carriesEarlierId, ledgerBlockers, namedFingerprints, rank, summaryBlockers, type MergedLine } from './review-ledger';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity, mapSeverity } from './review-finding-state';
 import { rowGateDisposed } from './review-scope';
 import { checkStageTreeCarry } from './review-stage-carry';
@@ -70,8 +70,8 @@ export interface FindingClosureInput {
   claimed?: readonly Row[];
 }
 
-/** `named`: what the pass's own log rows list, when it was logged; only a blocker no row names is still held by its files alone. `known`: the open ids its round recorded, when its log row is gone or cannot be read. `claimsCritical`: such a row still counts an open critical. */
-export interface UnloggedPass { pass_id?: string; out?: string; ledger?: string; merged?: string; head: string; tree: string; started_at: string; named?: readonly Row[]; known?: readonly string[]; claimsCritical?: boolean }
+/** `named`: what the pass's own log rows list, when it was logged; only a blocker no row names is still held by its files alone. `known`: the open ids its round recorded, when its log row is gone or cannot be read. `claimsCritical`: such a row still counts an open critical. `earlier`: the findings named before this pass began. */
+export interface UnloggedPass { pass_id?: string; out?: string; ledger?: string; merged?: string; head: string; tree: string; started_at: string; named?: readonly Row[]; earlier?: ReadonlySet<string>; known?: readonly string[]; claimsCritical?: boolean }
 
 /** The pass with files that can be read: its own, else the copy saved when its replies were collected. */
 function readableFiles(p: UnloggedPass, env: Env): UnloggedPass {
@@ -87,13 +87,13 @@ const passName = (p: UnloggedPass): string => p.pass_id || path.basename(p.out ?
 const readerId = (f: Row): string => text(f.ledger_id) || (/#\d+$/.test(text(f.id)) ? text(f.id) : '');
 
 /** The blockers no row finding names, by the reader's id or, for a row that carries none, by exact file and line. Each row finding names one blocker; a blocker with no match stays open. */
-function unnamedBlockers(named: readonly Row[], blockers: ReadonlyMap<string, string | null>): string[] {
+function unnamedBlockers(named: readonly Row[], blockers: ReadonlyMap<string, string | null>, earlier: ReadonlySet<string>): string[] {
   const left = new Set(named), clean = (p: string) => p.replace(/^\.\//, '');
   const take = (match: (f: Row) => boolean): boolean => { const f = [...left].find(match); return !!f && left.delete(f); };
-  const byId = [...blockers.keys()].filter(id => !take(f => { const l = readerId(f); return l === id || l.endsWith(`/${id}`); }));
+  const byId = [...blockers.keys()].filter(id => !take(f => { const l = readerId(f); return (l === id || l.endsWith(`/${id}`)) && !carriesEarlierId(findingKey(f), l, blockers.get(id) ?? null, earlier); }));
   return byId.filter(id => {
     const locus = clean(blockers.get(id) ?? '');
-    return !locus || !take(f => { const at = LOCATED.exec(findingKey(f)); return !readerId(f) && (at ? `${clean(at[1]!)}:${at[2]}` : `${clean(text(f.path) || text(f.file))}:${f.line}`) === locus; });
+    return !locus || !take(f => { const at = LOCATED.exec(findingKey(f)); return (!readerId(f) || earlier.has(findingKey(f))) && (at ? `${clean(at[1]!)}:${at[2]}` : `${clean(text(f.path) || text(f.file))}:${f.line}`) === locus; });
   });
 }
 
@@ -103,6 +103,9 @@ const ownRows = (rows: readonly Row[], p: { head: string; tree: string }): Row[]
 /** Whether a row of this pass that lists no findings still says it left a critical one open. */
 export const claimsOpenCritical = (rows: readonly Row[], p: { head: string; tree: string }): boolean =>
   ownRows(rows, p).some(r => !findingsOf(r).length && text(r.status).toLowerCase() !== 'clean' && [r.critical, r.critical_gaps, r.blocking_count].some(n => Number(n) > 0));
+
+/** The findings that rows logged before `at` name. */
+export const namedBefore = (rows: readonly Row[], at: string): Set<string> => namedFingerprints(rows.filter(r => rowStart(r) < Date.parse(at)));
 
 /** What the log rows of the pass that read `p`'s tree list: 'no-row' when the log has none, undefined when one cannot be read in full. */
 export function loggedFindingsOf(rows: readonly Row[], p: { head: string; tree: string }): Row[] | 'no-row' | undefined {
@@ -142,7 +145,7 @@ export function unloggedPassFindings(passes: readonly UnloggedPass[], env: Env =
       try { f = JSON.parse(l.raw); } catch { /* a prose finding */ }
       return [l.id, { f: f && typeof f === 'object' ? f : {}, text: l.raw, label: l.label }] as const;
     }));
-    const ids = new Set(p.named ? unnamedBlockers(p.named, blockers ?? new Map()) : [...(blockers?.keys() ?? []), ...[...parsed].filter(([id, x]) => ((!blockers || !recorded.has(id)) && (rank(x.label) ?? 0) >= 4) || findingBlocks(x.f)).map(([id]) => id)]);
+    const ids = new Set(p.named ? unnamedBlockers(p.named, blockers ?? new Map(), p.earlier ?? new Set()) : [...(blockers?.keys() ?? []), ...[...parsed].filter(([id, x]) => ((!blockers || !recorded.has(id)) && (rank(x.label) ?? 0) >= 4) || findingBlocks(x.f)).map(([id]) => id)]);
     const known = (p.known ?? []).filter(id => id && id !== '?::');
     if (p.claimsCritical && !ids.size && !known.length) known.push(`${pass}@${p.head.slice(0, 12)}/unlisted-critical`);
     if (!ids.size && !known.length) continue;
