@@ -173,7 +173,6 @@ describe('contract-done-means renderer', () => {
     expect(inline).toContain('(or inline single-pass when low-risk and ' + BT + 'PROD_DIFF_LINES: N' + BT + ' < 100, ' + BT + 'DIFF_LINES: N' + BT + ' < 500).');
     expect(render([audit, specialists])).toContain('- ' + BT + 'specialists-dispatched' + BT + ': ' + selection);
     expect(render([specialists, { ...audit, inline_under: undefined }])).toContain('- ' + BT + 'specialists-dispatched' + BT + ': ' + selection);
-    expect(readFileSync(join(ROOT, 'review', 'SKILL.md'), 'utf8')).toContain('- ' + BT + 'specialists-dispatched' + BT + ': 0 specialists by default; on ' + BT + '--army' + BT + '/' + BT + '--deep' + BT + ', print ' + BT + 'Dispatching N specialists:' + BT + ' and dispatch one Agent per named specialist.');
   });
 
   test('points to check and waive in the routing-and-contracts doc, never the off switch', () => {
@@ -239,11 +238,11 @@ describe('contract-done-means renderer', () => {
     const render = (host: string, excluded: string[] = []) => generateContractDoneMeans({ skillName: 'review', tmplPath: join(ROOT, 'review', 'SKILL.md.tmpl'), host, paths: HOST_PATHS[host], modules: excluded.length ? { name: 'test', excluded: new Set(excluded) } : undefined } as unknown as Parameters<typeof generateContractDoneMeans>[0]);
     const ids = (host: string, excluded: string[] = []) => [...render(host, excluded).matchAll(/^- \u0060([a-z-]+)\u0060:/gm)].map(m => m[1]);
     expect(ids('claude', ['section:review/review-army', 'section:review/edge-case-audit'])).toEqual(['review-report']);
-    expect(ids('claude')).toEqual(['specialists-dispatched', 'edge-case-audit', 'outside-voice', 'review-report']);
-    expect(ids('codex')).toEqual(['edge-case-audit', 'review-report']);
-    expect(ids('hermes')).toEqual(['review-report']);
-    expect(render('codex')).toContain('- ' + BT + 'edge-case-audit' + BT + ': inline ' + BT + 'EDGE-CASE AUDIT (inline):' + BT + ' by default, or a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: edge-case-audit' + BT + ', ' + BT + 'fork_turns: "none"' + BT + '), its prompt including "defensive-security and chaos engineer" on ' + BT + '--army' + BT + '/' + BT + '--deep' + BT + '.');
-    expect(render('claude')).toContain('- ' + BT + 'edge-case-audit' + BT + ': inline ' + BT + 'EDGE-CASE AUDIT (inline):' + BT + ' by default, or an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer" on ' + BT + '--army' + BT + '/' + BT + '--deep' + BT + '.');
+    expect(ids('claude')).toEqual(['cross-cutting', 'outside-voice', 'review-report']);
+    expect(ids('codex')).toEqual(['cross-cutting', 'review-report']);
+    expect(ids('hermes')).toEqual(['cross-cutting', 'review-report']);
+    expect(render('codex')).toContain('- ' + BT + 'cross-cutting' + BT + ': a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: cross-cutting' + BT + ', ' + BT + 'fork_turns: "none"' + BT + ')');
+    expect(render('claude')).toContain('- ' + BT + 'cross-cutting' + BT + ': an Agent dispatch for the cross cutting, its prompt including "authorized defensive-security review"');
     expect(renderDoneMeans({ version: 1, items: [] }, HOST_PATHS.claude.binDir)).toBe('');
   });
 

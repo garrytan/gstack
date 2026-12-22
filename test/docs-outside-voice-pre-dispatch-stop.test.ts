@@ -626,7 +626,7 @@ describe('Control 5: cyber_policy retry clears returned_refusal, sandbox access 
     expect(v.stdout).not.toContain('REVIEW_BLOCKED:');
   }, 30_000);
 
-  test('MISSING_REQUIRED_INPUT on specialist stays missing_required_input and never classifies as returned_refusal', () => {
+  test('MISSING_REQUIRED_INPUT on the Red Team stays missing_required_input and never classifies as returned_refusal', () => {
     const fx = makeRepo(
       { 'README.md': '# Guide\n', 'lib/app.ts': 'export const n = 1;\n' },
       { 'lib/app.ts': 'export const n = 2;\n' },
@@ -637,13 +637,13 @@ describe('Control 5: cyber_policy retry clears returned_refusal, sandbox access 
     const judged = path.join(out, 'judged.jsonl');
     const top = fs.realpathSync(fx.root);
 
-    const r = runBin(DISPATCH_BIN, ['render', '--role', 'specialist', '--name', 'testing', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'red-team', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
     expect(r.status, r.stderr).toBe(0);
-    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--sent', field(r.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'red-team', '--sent', field(r.stdout, 'file')], fx.root, fx.env).status).toBe(0);
 
     const missFile = path.join(out, 'missing.txt');
     fs.writeFileSync(missFile, `REVIEWED_TREE: ${fx.tree} ${top}\nMISSING_REQUIRED_INPUT: I cannot access the checklist\n`);
-    const c = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--output', missFile, '--merged', merged], fx.root, fx.env);
+    const c = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'red-team', '--output', missFile, '--merged', merged], fx.root, fx.env);
     expect(c.status).toBe(1);
     expect(c.stdout).toContain('missing_required_input=');
     expect(c.stdout).not.toContain('returned_refusal');
@@ -667,13 +667,13 @@ describe('Control 5: cyber_policy retry clears returned_refusal, sandbox access 
     const judged = path.join(out, 'judged.jsonl');
     const top = fs.realpathSync(fx.root);
 
-    const r = runBin(DISPATCH_BIN, ['render', '--role', 'specialist', '--name', 'security', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
+    const r = runBin(DISPATCH_BIN, ['render', '--role', 'red-team', '--out', out, '--diff-base', fx.baseSha], fx.root, fx.env);
     expect(r.status, r.stderr).toBe(0);
-    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'specialist', '--name', 'security', '--sent', field(r.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger, '--role', 'red-team', '--sent', field(r.stdout, 'file')], fx.root, fx.env).status).toBe(0);
 
     const incFile = path.join(out, 'incomplete-with-finding.txt');
     fs.writeFileSync(incFile, `REVIEWED_TREE: ${fx.tree} ${top}\nI could not read the security checklist, so I reviewed without it.\n{"severity":"CRITICAL","confidence":8,"path":"lib/x.ts","line":3,"category":"security","summary":"provider content_policy errors are swallowed","specialist":"security"}\n`);
-    const c = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'specialist', '--name', 'security', '--output', incFile, '--merged', merged], fx.root, fx.env);
+    const c = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger, '--role', 'red-team', '--output', incFile, '--merged', merged], fx.root, fx.env);
     expect(c.status).toBe(1);
     expect(c.stdout).toContain('missing_required_input=');
     expect(c.stdout).not.toContain('returned_refusal');
@@ -690,12 +690,12 @@ describe('Control 5: cyber_policy retry clears returned_refusal, sandbox access 
     const ledger2 = path.join(out2, 'review-ledger.jsonl');
     const merged2 = path.join(out2, 'merged.jsonl');
     const judged2 = path.join(out2, 'judged.jsonl');
-    const r2 = runBin(DISPATCH_BIN, ['render', '--role', 'specialist', '--name', 'security', '--out', out2, '--diff-base', fx.baseSha], fx.root, fx.env);
+    const r2 = runBin(DISPATCH_BIN, ['render', '--role', 'red-team', '--out', out2, '--diff-base', fx.baseSha], fx.root, fx.env);
     expect(r2.status, r2.stderr).toBe(0);
-    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger2, '--role', 'specialist', '--name', 'security', '--sent', field(r2.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', ledger2, '--role', 'red-team', '--sent', field(r2.stdout, 'file')], fx.root, fx.env).status).toBe(0);
     const proseFile = path.join(out2, 'incomplete-prose.txt');
     fs.writeFileSync(proseFile, `REVIEWED_TREE: ${fx.tree} ${top}\nI could not read the security checklist, so I reviewed without it.\n[CRITICAL] lib/x.ts:3 — provider content_policy errors are swallowed\n`);
-    const c2 = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger2, '--role', 'specialist', '--name', 'security', '--output', proseFile, '--merged', merged2], fx.root, fx.env);
+    const c2 = runBin(DISPATCH_BIN, ['collect', '--ledger', ledger2, '--role', 'red-team', '--output', proseFile, '--merged', merged2], fx.root, fx.env);
     expect(c2.status).toBe(1);
     expect(c2.stdout).toContain('missing_required_input=');
     expect(c2.stdout).not.toContain('returned_refusal');
@@ -1036,15 +1036,15 @@ describe('Control 7: isolated local fail-closed controls (exact episode-tree ide
     const headA = fx.head;
     const treeA = fx.tree;
 
-    // 1. Cross-tree supersession: specialist/testing blocked on treeA, then clean MATCH on treeB -> verify MUST stay BLOCKED (dirty)!
+    // 1. Cross-tree supersession: red-team blocked on treeA, then clean MATCH on treeB -> verify MUST stay BLOCKED (dirty)!
     const l1Dir = path.join(out, 'l1');
     fs.mkdirSync(l1Dir, { recursive: true });
     const l1 = path.join(l1Dir, 'review-ledger.jsonl');
     const m1 = path.join(l1Dir, 'merged.jsonl');
     const j1 = path.join(l1Dir, 'judged.jsonl');
-    const rA = runBin(DISPATCH_BIN, ['render', '--role', 'specialist', '--name', 'testing', '--out', l1Dir, '--diff-base', fx.baseSha], fx.root, fx.env);
+    const rA = runBin(DISPATCH_BIN, ['render', '--role', 'red-team', '--out', l1Dir, '--diff-base', fx.baseSha], fx.root, fx.env);
     expect(rA.status, rA.stderr).toBe(0);
-    expect(runBin(DISPATCH_BIN, ['incompatible', '--ledger', l1, '--role', 'specialist', '--name', 'testing', '--reason', 'incompatible on tree A'], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['incompatible', '--ledger', l1, '--role', 'red-team', '--reason', 'incompatible on tree A'], fx.root, fx.env).status).toBe(0);
 
     // Advance checkout to commit B (treeB)
     fs.writeFileSync(path.join(fx.root, 'docs/guide.md'), '# Guide\n\nMeasured 3.3V rail on Ubuntu 22.04 with 125 ms startup.\n');
@@ -1054,16 +1054,16 @@ describe('Control 7: isolated local fail-closed controls (exact episode-tree ide
     const treeB = git(fx.root, ['rev-parse', 'HEAD^{tree}']);
     expect(treeB).not.toBe(treeA);
 
-    const rB = runBin(DISPATCH_BIN, ['render', '--role', 'specialist', '--name', 'testing', '--out', l1Dir, '--diff-base', fx.baseSha], fx.root, fx.env);
+    const rB = runBin(DISPATCH_BIN, ['render', '--role', 'red-team', '--out', l1Dir, '--diff-base', fx.baseSha], fx.root, fx.env);
     expect(rB.status, rB.stderr).toBe(0);
-    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', l1, '--role', 'specialist', '--name', 'testing', '--sent', field(rB.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', l1, '--role', 'red-team', '--sent', field(rB.stdout, 'file')], fx.root, fx.env).status).toBe(0);
     const spReplyB = path.join(l1Dir, 'sp-b.txt');
     fs.writeFileSync(spReplyB, `REVIEWED_TREE: ${treeB} ${top}\nNO FINDINGS\n`);
-    expect(runBin(DISPATCH_BIN, ['collect', '--ledger', l1, '--role', 'specialist', '--name', 'testing', '--output', spReplyB, '--merged', m1], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['collect', '--ledger', l1, '--role', 'red-team', '--output', spReplyB, '--merged', m1], fx.root, fx.env).status).toBe(0);
     expect(runBin(DISPATCH_BIN, ['judge', '--ledger', l1, '--merged', m1, '--judged', j1], fx.root, fx.env).status).toBe(0);
     const v1 = runBin(DISPATCH_BIN, ['verify', '--ledger', l1], fx.root, fx.env);
     expect(v1.status).toBe(1);
-    expect(v1.stdout).toContain('BRIEF specialist/testing BLOCKED');
+    expect(v1.stdout).toContain('BRIEF red-team BLOCKED');
     expect(v1.stdout).toContain('VERIFY: dirty');
 
     // 2. Non-blocked superseded render on treeA + clean MATCH @2 on treeB -> write --ledger at treeA MUST refuse (exact episode identity, no @2 stripping)!
@@ -1073,14 +1073,14 @@ describe('Control 7: isolated local fail-closed controls (exact episode-tree ide
     const m2 = path.join(l2Dir, 'merged.jsonl');
     const j2 = path.join(l2Dir, 'judged.jsonl');
     git(fx.root, ['checkout', '-q', 'branch-a']);
-    const rCancelA = runBin(DISPATCH_BIN, ['render', '--role', 'specialist', '--name', 'testing', '--out', l2Dir, '--diff-base', fx.baseSha], fx.root, fx.env);
+    const rCancelA = runBin(DISPATCH_BIN, ['render', '--role', 'red-team', '--out', l2Dir, '--diff-base', fx.baseSha], fx.root, fx.env);
     expect(rCancelA.status, rCancelA.stderr).toBe(0);
-    expect(runBin(DISPATCH_BIN, ['cancel', '--ledger', l2, '--role', 'specialist', '--name', 'testing', '--reason', 're-rendering on B'], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['cancel', '--ledger', l2, '--role', 'red-team', '--reason', 're-rendering on B'], fx.root, fx.env).status).toBe(0);
     git(fx.root, ['checkout', '-q', branchB]);
-    const rCleanB = runBin(DISPATCH_BIN, ['render', '--role', 'specialist', '--name', 'testing', '--out', l2Dir, '--diff-base', fx.baseSha], fx.root, fx.env);
+    const rCleanB = runBin(DISPATCH_BIN, ['render', '--role', 'red-team', '--out', l2Dir, '--diff-base', fx.baseSha], fx.root, fx.env);
     expect(rCleanB.status, rCleanB.stderr).toBe(0);
-    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', l2, '--role', 'specialist', '--name', 'testing', '--sent', field(rCleanB.stdout, 'file')], fx.root, fx.env).status).toBe(0);
-    expect(runBin(DISPATCH_BIN, ['collect', '--ledger', l2, '--role', 'specialist', '--name', 'testing', '--output', spReplyB, '--merged', m2], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['sent', '--ledger', l2, '--role', 'red-team', '--sent', field(rCleanB.stdout, 'file')], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['collect', '--ledger', l2, '--role', 'red-team', '--output', spReplyB, '--merged', m2], fx.root, fx.env).status).toBe(0);
     expect(runBin(DISPATCH_BIN, ['judge', '--ledger', l2, '--merged', m2, '--judged', j2], fx.root, fx.env).status).toBe(0);
     expect(runBin(DISPATCH_BIN, ['verify', '--ledger', l2], fx.root, fx.env).status).toBe(0);
 
@@ -1111,10 +1111,10 @@ describe('Control 7: isolated local fail-closed controls (exact episode-tree ide
     fs.mkdirSync(bDir, { recursive: true });
     const bLedger = path.join(bDir, 'review-ledger.jsonl');
 
-    // Mark BOTH specialist/testing and outside-voice blocked on commit A
-    const rSp = runBin(DISPATCH_BIN, ['render', '--role', 'specialist', '--name', 'testing', '--out', bDir, '--diff-base', fx.baseSha], fx.root, fx.env);
+    // Mark BOTH red-team and outside-voice blocked on commit A
+    const rSp = runBin(DISPATCH_BIN, ['render', '--role', 'red-team', '--out', bDir, '--diff-base', fx.baseSha], fx.root, fx.env);
     expect(rSp.status, rSp.stderr).toBe(0);
-    expect(runBin(DISPATCH_BIN, ['incompatible', '--ledger', bLedger, '--role', 'specialist', '--name', 'testing', '--reason', 'testing host incompatible'], fx.root, fx.env).status).toBe(0);
+    expect(runBin(DISPATCH_BIN, ['incompatible', '--ledger', bLedger, '--role', 'red-team', '--reason', 'testing host incompatible'], fx.root, fx.env).status).toBe(0);
     const rOv = runBin(DISPATCH_BIN, ['render', '--role', 'outside-voice', '--out', bDir, '--diff-base', fx.baseSha], fx.root, fx.env);
     expect(rOv.status, rOv.stderr).toBe(0);
     expect(runBin(DISPATCH_BIN, ['incompatible', '--ledger', bLedger, '--role', 'outside-voice', '--reason', 'outside host incompatible'], fx.root, fx.env).status).toBe(0);
@@ -1142,7 +1142,7 @@ describe('Control 7: isolated local fail-closed controls (exact episode-tree ide
     expect(changeRunRecord(fx.root, 'preflight', 'run-a', { head: headA }).ok).toBe(true);
     const stopA = runBin(RECEIPT_BIN, ['stop', '--run', 'run-a', '--ledger', bLedger], fx.root, fx.env);
     expect(stopA.status, stopA.stderr).toBe(0);
-    expect(stopA.stdout).toContain('role=specialist/testing');
+    expect(stopA.stdout).toContain('role=red-team');
     expect(stopA.stdout).toContain('role=outside-voice');
     const recA = readRunRecord(fx.root);
     expect(recA.kind).toBe('record');

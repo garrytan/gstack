@@ -14,7 +14,7 @@ Compare the stated intent with the actual changes before reviewing code quality.
    incidental changes that expand the blast radius. Identify **MISSING REQUIREMENTS**:
    unaddressed requirements, missing test coverage or partial implementations.
 4. Keep these notes provisional. Next, execute the plan-completion section;
-   it resolves the HIGH-impact decision before Step 2; Step 3 emits the single
+   it resolves the HIGH-impact decision before Step 2.5; Step 3 emits the single
    final Scope Check after its full diff read. It is informational, not another gate.
 
 This is Step 1.5's plan-completion audit: discover the plan, extract actionable items, classify their verification and compare with the diff. It is INFORMATIONAL except for the HIGH-impact discrepancy question below; resolve that gate before the final Scope Check.
@@ -220,7 +220,7 @@ The plan completion results augment the existing Scope Drift Detection. If a pla
 - **HIGH-impact plan-file discrepancies** trigger AskUserQuestion showing the investigation findings:
   - Options: A) Stop this review for implementation, B) Continue this review with P1 TODOs, C) Record the items as intentionally dropped
   - A ends this invocation before code review or implementation. List the missing work; after implementation, start a fresh /review.
-  - B queues the approved TODO changes for Step 5, not this read-only audit. B/C continue to Step 2. None of these choices authorizes shipping or waives required verification.
+  - B queues the approved TODO changes for Step 5, not this read-only audit. B/C continue to Step 2.5. None of these choices authorizes shipping or waives required verification.
   - Spawned or non-interactive: report REQUIREMENTS MISSING, continue; record nothing.
 
 Otherwise the audit is **INFORMATIONAL**.

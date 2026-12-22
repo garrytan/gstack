@@ -72,11 +72,11 @@
         "## Step 0: Detect platform and base branch",
         "## Step 1: Check branch",
         "## Step 1.5: Scope Drift Detection",
-        "## Step 2: Read the checklist",
         "## Step 2.5: Check for review bot comments",
         "## Step 3: Get the diff",
-        "## Step 4: Critical pass (core review)",
-        "## Step 4.5: Review Army & Edge-Case Audit",
+        "## Step 4: Cross-cutting review",
+        "## Step 4.8: Outside voice",
+        "## Step 4.9: Judge the findings",
         "## Step 5: Fix-First Review",
         "## Step 5.8: Persist Eng Review result"
       ],
@@ -88,7 +88,7 @@
         "## Step 3.4: Workspace-aware queue status (advisory)",
         "## Step 3.5: Diff scans",
         "## Step 3.6: Gather review context",
-        "## Step 4: Critical pass (core review)",
+        "## Step 4: Prepare QA, then run the two reviewers",
         "### Step 4.7: Exploratory QA (before Fix-First)",
         "## Step 5: Fix-First Review",
         "### Step 5.0: Cross-review finding dedup",
@@ -101,19 +101,11 @@
         "### 2. Fill the record"
       ],
       "sections/edge-case-audit.md": [
-        "## Step 4.8: Edge-case audit (always-on)"
+        "## Step 4.8: Outside voice"
       ],
       "sections/review-army.md": [
-        "## Step 4.5: Review Army — Specialist Dispatch",
-        "### Step 4.6: Collect and merge findings",
-        "#### 1. Parse outputs",
-        "#### 2. Validate severity",
-        "#### 3. Identify and merge",
-        "#### 4. Lead judgment",
-        "#### 5. Apply specialist confidence gates",
-        "#### 6. Score and present specialists",
-        "#### 7. Save specialist activity",
-        "#### 8. Hand off to Fix-First"
+        "## Step 4: Cross-cutting review",
+        "### Step 4.6: Collect and merge findings"
       ]
     },
     "ship": {
@@ -146,7 +138,7 @@
         "## Step 22: Terminal line (every run)"
       ],
       "sections/adversarial.md": [
-        "## Step 11: Adversarial review"
+        "## Step 11: Outside voice"
       ],
       "sections/changelog.md": [
         "## Step 13: CHANGELOG (auto-generate)"
@@ -167,16 +159,8 @@
       ],
       "sections/review-army.md": [
         "## Step 9: Pre-Landing Review",
-        "## Step 9.1: Review Army — Specialist Dispatch",
+        "## Step 9.1: Red Team (on `DISPATCH: red-team`)",
         "### Step 9.2: Collect and merge findings",
-        "#### 1. Parse outputs",
-        "#### 2. Validate severity",
-        "#### 3. Identify and merge",
-        "#### 4. Lead judgment",
-        "#### 5. Apply specialist confidence gates",
-        "#### 6. Score and present specialists",
-        "#### 7. Save specialist activity",
-        "#### 8. Hand off to Fix-First",
         "### Step 9.2.1: Exploratory QA (before Fix-First)",
         "### Step 9.3: Cross-review finding dedup",
         "## Step 9.4: Fix-First and persistence"

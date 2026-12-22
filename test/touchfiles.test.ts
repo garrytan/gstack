@@ -135,7 +135,7 @@ describe('selectTests', () => {
       expect(actual.selected).toContain(id);
       expect(E2E_TIERS[id]).toBe('gate');
     }
-    for (const unrelated of ['browse-basic', 'retro', 'office-hours-section-loading', 'review-coverage-audit', 'qa-fix-loop', 'qa-quick']) {
+    for (const unrelated of ['browse-basic', 'retro', 'office-hours-section-loading', 'qa-fix-loop', 'qa-quick']) {
       expect(actual.selected).not.toContain(unrelated);
     }
   });

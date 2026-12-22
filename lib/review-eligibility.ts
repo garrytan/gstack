@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { isRetiredReader } from './code-reviewers';
 import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
@@ -506,6 +507,7 @@ export function evaluateReviewRun(input: RunInput) {
       for (let idx = 0; idx < events.length; idx++) {
         const e = events[idx]!;
         if (e.event !== 'rendered' && e.event !== 'output') continue;
+        if (isRetiredReader(String(e.reader)) && classified.outputs.get(idx)?.kind !== 'reviewed') continue;
         if (e.event === 'output') {
           const isUnavailable = e.unavailable !== undefined && e.unavailable !== null && e.unavailable !== false;
           const isRefusal = e.blocked_kind === 'returned_refusal';

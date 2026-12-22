@@ -22,13 +22,6 @@ function rendered(rel: string): string {
 }
 
 describe('content-binding template drift', () => {
-  test('design-lite records outside coverage after the outside step in ship', () => {
-    const text = rendered('ship/sections/review-army.md');
-    const outside = text.indexOf('design voice**');
-    expect(outside).toBeGreaterThan(-1);
-    expect(text.indexOf('--finish DESIGN_START')).toBeGreaterThan(outside);
-    expect(text).toContain('Use the original DESIGN_START token');
-  });
 
   test('ship eval selection scopes the Rails example below the project-native path', () => {
     const text = rendered('ship/sections/tests.md');
@@ -109,15 +102,13 @@ describe('content-binding template drift', () => {
     expect(review).toContain('--finish REVIEW_START');
     expect(review).toContain('"completed":COMPLETED,"converged":CONVERGED,"cycles":CYCLES');
     const army = rendered('ship/sections/review-army.md');
-    expect(army.indexOf('gstack-review-log --start review')).toBeLessThan(army.indexOf('run `git diff origin/<base>`'));
+    expect(army).toContain('Capture `REVIEW_START` before reading the diff, in this exact order');
     expect(army).toContain('--finish REVIEW_START');
     expect(army.replace(/\s+/g, ' ')).toContain('Complete items 5–6 exactly once with the original REVIEW_START');
     expect(army).toContain('fixes also require `converged:false`');
     const ship = rendered('ship/SKILL.md') + '\n' + rendered('ship/sections/preflight.md') + '\n' + rendered('ship/sections/release-prep.md') + '\n' + rendered('ship/sections/verify-and-push.md');
     expect(army.replace(/\s+/g, ' ')).toContain('**Convergence or cap stop reached (`NEXT: stop` / `PR_ROUND_CAP` on churn, ceiling, or `fixed2` `CYCLES >= 2`):** STOP and report recurring or unresolved findings with `converged:false`; do not run another fixing cycle past a stop');
     expectMentions(ship.replace(/\s+/g, ' '), [['never', 'approvals', 'expands']], 'ship.replace(/\s+/g,  )');
-    expect(army).toContain('--start design-review-lite');
-    expect(army).toContain('--finish DESIGN_START');
     const codex = rendered('codex/sections/review-mode.md');
     const starts = [...codex.matchAll(/gstack-review-log --start codex-review/g)];
     expect(starts).toHaveLength(1);
@@ -135,8 +126,8 @@ describe('content-binding template drift', () => {
       const adversarial = rendered(`${skill}/sections/${skill === 'review' ? 'edge-case-audit.md' : 'adversarial.md'}`);
       expect(adversarial).toContain(skill === 'review' ? '--start edge-case-audit' : '--start adversarial-review');
       expect(adversarial).toContain('--finish PASS_START');
-      expectMentions(adversarial.replace(/\s+/g, ' '), [skill === 'review' ? ['before', 'edge-case audit', 'structured'] : ['before', 'adversarial', 'structured']], 'adversarial.replace(/\s+/g,  )');
-      expect(adversarial).toContain('Each token is consumed once');
+      expectMentions(adversarial.replace(/\s+/g, ' '), [['before', 'outside voice', 'reads']], `${skill} outside voice`);
+      expect(adversarial).toContain('a rerun needs a new one');
     }
   });
 

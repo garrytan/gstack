@@ -43,7 +43,7 @@ For a crew lane (a thread under a Captain). Read this once `gstack: ok <revision
 - Outcome-level authority within gates: no agent-imposed dollar/token stops or spend pauses; track spend observationally and honor explicit owner-set caps or external spend holds only.
 - Keep your PR until it merges or closes; never hand off mid-PR on token count.
 - Start a subagent only for parallel throwaway work, fresh-eyes review, or another model family—never a step of your own procedure. Brief it on the compact result to return. /gstack-ship runs in your thread; only reviewers are subagents. Inspect subagents on evidence of stalls or failures, not a token count.
-- Routing: routine Capy threads, bugs & prod reviews (`specialist`, `red-team`, `adversarial-native`, `targeted`, `docs`, Step 14.5) use `google/gemini-4-neon` (`xhigh`)—no auto-Astra or Astra/Sol fallback; `anthropic/claude-opus-5-6` only for `outside-voice` (`COLLECT_SAME_FAMILY`) & `cyber_policy` retry; hard splits separate implementer vs independent breaker (no duplicate implementations or mid-run flips).
+- Routing: routine Capy threads, bugs & prod reviews (`red-team`, `docs`, Step 14.5) use `google/gemini-4-neon` (`xhigh`)—no auto-Astra or Astra/Sol fallback; `anthropic/claude-opus-5-6` only for `outside-voice` (`COLLECT_SAME_FAMILY`) & `cyber_policy` retry; hard splits separate implementer vs independent breaker (no duplicate implementations or mid-run flips).
 
 ## Before a push
 

@@ -19,14 +19,14 @@
     {
       "id": "review-army",
       "file": "review-army.md",
-      "title": "Review Army",
-      "trigger": "4.5"
+      "title": "Cross-cutting review",
+      "trigger": "4"
     },
     {
       "id": "edge-case-audit",
       "file": "edge-case-audit.md",
-      "title": "Edge-case audit",
-      "trigger": "4.8 non-inline"
+      "title": "Outside voice",
+      "trigger": "4.8"
     },
     {
       "id": "shared-code-reuse",

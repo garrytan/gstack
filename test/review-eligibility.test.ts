@@ -91,16 +91,16 @@ function dispatch(f: Fixture, blockers = 0) {
     cli('pass', '--base', 'main', '--out', dir, '--pass', 'p1', ...(voices ? ['--voices'] : []),
       '--', ...(voices ? ['--pass', '1', '--last', 'full'] : []), '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
     if (voices) cli('stage', '--manifest', manifest, '--stage', 'voices');
-    for (const [i, role] of (voices ? ['adversarial-native', 'outside-voice', 'targeted'] : ['specialist-batched', 'targeted', 'red-team']).entries()) {
+    for (const [i, role] of (voices ? ['outside-voice'] : ['red-team']).entries()) {
       if (role === 'red-team') cli('stage', '--manifest', manifest, '--stage', role);
       const reader = json(manifest).readers.find((r: any) => r.role === role);
       const mark = (state: string, ...a: string[]) => cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', state, ...a);
       mark('intent');
-      mark('created', '--path', String(i + (voices ? 3 : 1)));
+      mark('created', '--path', String(i + (voices ? 2 : 1)));
       const who = ['--ledger', ledger, '--role', role, ...(reader.name ? ['--name', reader.name] : [])];
       cli('sent', ...who, '--sent', reader.file);
-      const count = role === 'specialist-batched' ? blockers : 0;
-      const infoCount = voices && role !== 'targeted' ? 2 : count;
+      const count = role === 'red-team' ? blockers : 0;
+      const infoCount = voices ? 2 : count;
       const findings = Array.from({ length: infoCount }, (_, n) =>
         `[${voices ? 'INFORMATIONAL' : 'CRITICAL'}] [F-${n + 1}] worker.ts:${n + 1} — Check size ${n + 1}\nBlocks: ${voices ? 'no' : 'yes'}\n`);
       const output = path.join(dir, `${role}.md`);
@@ -111,7 +111,7 @@ function dispatch(f: Fixture, blockers = 0) {
     }
     if (voices || blockers) {
       const decisions = lines(merged).map(m => ({ id: m.id, severity: voices ? 'INFORMATIONAL' : 'CRITICAL', reason: 'size check' }));
-      expect(decisions.length).toBe(voices ? 4 : blockers);
+      expect(decisions.length).toBe(voices ? 2 : blockers);
       fs.writeFileSync(judged, decisions.map(d => JSON.stringify(d) + '\n').join(''));
       if (voices) notes.push(...decisions.map(d => ({ ...d, ledger_id: `p1-voices/${d.id}`, action: 'noted' })));
     }
@@ -213,7 +213,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     const strict = f.summarize();
     expect(strict.status, strict.err).toBe(0);
     expect(strict.err).toContain('REVIEW_ELIGIBILITY: mode=strict');
-    expect(json(f.summary)).toMatchObject({ passes: 1, noted: 4, review_complete: true });
+    expect(json(f.summary)).toMatchObject({ passes: 1, noted: 2, review_complete: true });
     expect(json(f.summary).mode).toBeUndefined();
     const issued = p.issue();
     expect(issued.status, issued.err).toBe(0);
@@ -965,7 +965,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     const judgedVoices = path.join(dir, 'judged-voices.jsonl');
 
     cli('pass', '--base', 'main', '--out', dir, '--pass', 'final-p1', '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '0');
-    const runRole = (stage: 'specialists' | 'red-team' | 'voices', role: string, subIdx: number, body: string, extraCollect: string[] = []) => {
+    const runRole = (stage: 'red-team' | 'voices', role: string, subIdx: number, body: string, extraCollect: string[] = []) => {
       const reader = json(manifest).readers.find((r: any) => r.role === role);
       expect(reader, `missing planned reader ${role} in ${stage}`).toBeTruthy();
       cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'intent');
@@ -978,21 +978,16 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'collected');
     };
 
-    cli('sweep', '--manifest', manifest, '--stage', 'specialists', '--phase', 'start');
-    runRole('specialists', 'specialist-batched', 1, 'NO FINDINGS');
-    cli('sweep', '--manifest', manifest, '--stage', 'specialists', '--phase', 'end');
-
     cli('stage', '--manifest', manifest, '--stage', 'red-team');
     cli('sweep', '--manifest', manifest, '--stage', 'red-team', '--phase', 'start');
-    runRole('red-team', 'red-team', 2, 'NO FINDINGS');
+    runRole('red-team', 'red-team', 1, 'NO FINDINGS');
     cli('sweep', '--manifest', manifest, '--stage', 'red-team', '--phase', 'end');
 
     cli('judge', '--ledger', ledger, '--merged', merged, '--judged', judged);
 
     cli('stage', '--manifest', manifest, '--stage', 'voices');
     cli('sweep', '--manifest', manifest, '--stage', 'voices', '--phase', 'start');
-    runRole('voices', 'adversarial-native', 3, '[LOW] [V-1] worker.ts:1 — Minor note\nBlocks: no');
-    runRole('voices', 'outside-voice', 4, '[MEDIUM] [V-2] worker.ts:1 — Advisory note\nBlocks: no',
+    runRole('voices', 'outside-voice', 2, '[LOW] [V-1] worker.ts:1 — Minor note\nBlocks: no\n\n[MEDIUM] [V-2] worker.ts:2 — Advisory note\nBlocks: no',
       ['--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'openai', '--native-model', 'google/gemini-4-neon']);
     cli('sweep', '--manifest', manifest, '--stage', 'voices', '--phase', 'end');
 
@@ -1010,8 +1005,8 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     f.ok('review-log', '--finish', f.ok('review-log', '--start', 'adversarial-review'), JSON.stringify({ ...pass, skill: 'adversarial-review', review_scope: undefined, findings: voiceNotes }));
 
     const baseEvents = lines(ledger);
-    expect(baseEvents.filter((e: any) => e.event === 'rendered')).toHaveLength(4);
-    expect(baseEvents.filter((e: any) => e.event === 'fetch-sweep')).toHaveLength(3);
+    expect(baseEvents.filter((e: any) => e.event === 'rendered')).toHaveLength(2);
+    expect(baseEvents.filter((e: any) => e.event === 'fetch-sweep')).toHaveLength(2);
     expect(baseEvents.filter((e: any) => e.event === 'judge')).toHaveLength(2);
     expect(json(manifest).pass).toBe('final-p1');
 
@@ -1146,7 +1141,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     restore();
 
     const mWithExtra = json(manifest);
-    mWithExtra.readers.push({ reader: 'targeted', stage: 'voices', role: 'targeted', title: 'targeted', state: 'planned' });
+    mWithExtra.readers.push({ reader: 'outside-voice/second', stage: 'voices', role: 'outside-voice', title: 'outside-voice/second', state: 'planned' });
     write(manifest, mWithExtra);
     expect(f.summarize(legacy).status).toBe(3);
     restore();
@@ -1241,11 +1236,9 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'collected');
       };
 
-      runCleanReader('specialist-batched', 1, 'NO FINDINGS');
       cli('stage', '--manifest', manifest, '--stage', 'red-team');
-      runCleanReader('red-team', 2, 'NO FINDINGS');
+      runCleanReader('red-team', 1, 'NO FINDINGS');
       cli('stage', '--manifest', manifest, '--stage', 'voices');
-      runCleanReader('adversarial-native', 3, 'NO FINDINGS\nRecommendation: Ship as-is.');
 
       const ov1 = json(manifest).readers.find((r: any) => r.reader === 'outside-voice');
       cli('mark', '--manifest', manifest, '--reader', ov1.reader, '--state', 'intent');
@@ -1332,16 +1325,13 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'collected');
       };
 
-      runCleanReader('specialist-batched', 1, 'NO FINDINGS');
       cli('stage', '--manifest', manifest, '--stage', 'red-team');
-      runCleanReader('red-team', 2, 'NO FINDINGS');
+      runCleanReader('red-team', 1, 'NO FINDINGS');
       cli('stage', '--manifest', manifest, '--stage', 'voices');
-      runCleanReader('adversarial-native', 3, 'NO FINDINGS\nRecommendation: Ship as-is.');
 
       fs.writeFileSync(path.join(dir, 'voice-models.json'), JSON.stringify({
         laneModel: 'google/gemini-4-neon',
         readers: {
-          'adversarial-native': { model_id: 'google/gemini-4-neon' },
           'outside-voice': { model_id: 'openai/gpt-5.4' },
         },
       }));
@@ -2056,18 +2046,18 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
       { dirName: 'p2', events: [...rs('red-team', 's2', T2), cleanOut('red-team', T2)] },
     ], [p1Row, p2Row], T2)).toEqual({ mode: 'strict' });
 
-    // 3. 2-pass negative: p1 failure fails closed if scoped p2 omits that reader/role or runs a different named specialist.
+    // 3. 2-pass negative: p1 failure fails closed if scoped p2 omits that reader/role or runs only the other reader.
     expect(evalMulti([
       { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
-      { dirName: 'p2', events: [...rs('specialist-batched', 's2', T2), cleanOut('specialist-batched', T2)] },
+      { dirName: 'p2', events: [...rs('red-team', 's2', T2), cleanOut('red-team', T2)] },
     ], [p1Row, p2Row], T2)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
     expect(evalMulti([
       { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] }] },
-      { dirName: 'p2', events: [...rs('specialist-batched', 's2', T2), cleanOut('specialist-batched', T2)] },
+      { dirName: 'p2', events: [...rs('red-team', 's2', T2), cleanOut('red-team', T2)] },
     ], [p1Row, p2Row], T2)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
     expect(evalMulti([
-      { dirName: 'p1', events: [...rs('specialist/security', 's1', T1), { event: 'output', reader: 'specialist/security', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', ids: [] }] },
-      { dirName: 'p2', events: [...rs('specialist/testing', 's2', T2), cleanOut('specialist/testing', T2)] },
+      { dirName: 'p1', events: [...rs('red-team', 's1', T1), { event: 'output', reader: 'red-team', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', ids: [] }] },
+      { dirName: 'p2', events: [...rs('outside-voice', 's2', T2), cleanOut('outside-voice', T2)] },
     ], [p1Row, p2Row], T2)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
 
     // 4. 3-pass run: p1 failure superseded by clean intermediate p2 clears even when latest p3 is a scoped pass omitting outside-voice.
@@ -2076,7 +2066,7 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
     expect(evalMulti([
       { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
       { dirName: 'p2-voices', events: [...rs('outside-voice', 's2', T2), cleanOut('outside-voice', T2)] },
-      { dirName: 'p3', events: [...rs('specialist-batched', 's3', T3), cleanOut('specialist-batched', T3)] },
+      { dirName: 'p3', events: [...rs('red-team', 's3', T3), cleanOut('red-team', T3)] },
     ], [p1Row, p2MidRow, p3Row], T3)).toEqual({ mode: 'strict' });
 
     // 5. Cross-pass slice guard: partial sliced p2 (even matching #2/2 without #1/2!), huge denominator, and malformed slices ALL fail closed; complete #1/2 + #2/2 clears.
@@ -2252,8 +2242,8 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
       ['non-outside-voice reader cannot supersede outside-voice even with retry_of', [
         ...rs('outside-voice', 'sha-1'),
         { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
-        ...rs('adversarial-native', 'sha-2', T1, { retry_of: 'outside-voice' }),
-        cleanOut('adversarial-native'),
+        ...rs('red-team', 'sha-2', T1, { retry_of: 'outside-voice' }),
+        cleanOut('red-team'),
       ]],
       ['non-outside-voice unavailable output cannot be skipped even with later bound output', [
         ...rs('red-team', 'sha-1'),
@@ -2409,8 +2399,8 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
       ['non-outside-voice intermediate retry_of fails closed', [
         ...rs('outside-voice', 'sha-1'),
         { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
-        ...rs('adversarial-native', 'sha-2', T1, { retry_of: 'outside-voice' }),
-        ...rs('outside-voice/opus-read-only', 'sha-3', T1, { retry_of: 'adversarial-native' }),
+        ...rs('red-team', 'sha-2', T1, { retry_of: 'outside-voice' }),
+        ...rs('outside-voice/opus-read-only', 'sha-3', T1, { retry_of: 'red-team' }),
         cleanOut('outside-voice/opus-read-only'),
       ]],
       ['same-reader new render cannot supersede tree-less or tree-bearing cyber_policy_refused returned_refusal', [
@@ -2451,9 +2441,9 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
         cleanOut('outside-voice/opus-read-only'),
       ]],
       ['native reader returned_refusal cannot be superseded even with cyber_policy_refused retry', [
-        ...rs('specialist-batched', 'sha-1'),
-        { event: 'output', reader: 'specialist-batched', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
-        ...rs('outside-voice/opus-read-only', 'sha-2', T1, { retry_of: 'specialist-batched' }),
+        ...rs('red-team', 'sha-1'),
+        { event: 'output', reader: 'red-team', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+        ...rs('outside-voice/opus-read-only', 'sha-2', T1, { retry_of: 'red-team' }),
         cleanOut('outside-voice/opus-read-only'),
       ]],
       ['target quarantined after failed output without same-reader replacement fails closed', [
@@ -2537,7 +2527,7 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
         cleanOut('red-team', T1),
         { event: 'quarantined', reader: 'red-team', ids: [] },
       ], 'p1');
-      const f2Omit = writeLedger([...rs('specialist-batched', 'sha-2', T2), cleanOut('specialist-batched', T2)], 'p2');
+      const f2Omit = writeLedger([...rs('outside-voice', 'sha-2', T2), cleanOut('outside-voice', T2)], 'p2');
       const f2Clean = writeLedger([...rs('red-team', 'sha-3', T2), cleanOut('red-team', T2)], 'p2');
       expect(evaluateReviewRun({
         summary: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T2) },
@@ -2570,7 +2560,7 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
         { event: 'output', reader: 'red-team', review: false, incomplete_input: 'missing diff', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
       ], 'p1');
       const f2Clean = writeLedger([...rs('red-team', 'sha-2', T2), cleanOut('red-team', T2)], 'p2');
-      const f2Omit = writeLedger([...rs('specialist-batched', 'sha-2', T2), cleanOut('specialist-batched', T2)], 'p2');
+      const f2Omit = writeLedger([...rs('outside-voice', 'sha-2', T2), cleanOut('outside-voice', T2)], 'p2');
       expect(evaluateReviewRun({
         summary: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T2) },
         rows: [makeRow(1, T1), makeRow(2, T2)],
@@ -2866,10 +2856,10 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
       expect(blockedRes).toContain('REVIEW_UNRECORDED_BLOCKERS');
       expect(blockedRes).toContain(fp);
 
-      // Targeted-only cap hints (including nested docs-claim(...)) remain allowed in checkReviewSummary.
+      // A cap-refusal stop whose only change since the reviewed head is a ruled docs edit is cleared.
       fs.writeFileSync(path.join(work, 'README.md'), 'Auth check verifies every token on checkout.\n');
       git('add', 'README.md');
-      git('commit', '-qm', 'docs claim on targeted branch');
+      git('commit', '-qm', 'docs claim on ruled branch');
       const h3 = git('rev-parse', 'HEAD');
       const t3 = git('rev-parse', 'HEAD^{tree}');
       ok('approvals', 'rule', '--finding', 'edit:README.md', '--head', h3, '--reason', 'ruled docs edit', '--words', 'approved edit:README.md', '--by', 'Captain Fixture (FX-1)');
@@ -2882,8 +2872,8 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
         stops: [{ at: new Date(Date.now() + 5_000).toISOString(), source: 'cap-refusal', head: h3, tree: t3, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [log] }],
       }, null, 2) + '\n');
       const scopeOut = runBin(repo, 'gstack-review-scope', ['summary', '--json', '--base', 'main', '--since', since, '--no-ledger'], { GSTACK_STATE_ROOT: repo.home, GSTACK_HOME: repo.home });
-      expect(scopeOut.err).toContain('REVIEW_CAP_STOP:');
-      expect(scopeOut.err).toContain('docs-claim(');
+      expect(scopeOut.err).toContain('REVIEW_ELIGIBILITY:');
+      expect(scopeOut.err).not.toContain('REVIEW_CAP_STOP:');
       expect(checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger'])).toBeUndefined();
 
       // Empty-open unruled cap-refusal on an unruled commit still blocks.

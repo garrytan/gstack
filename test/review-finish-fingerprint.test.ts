@@ -33,8 +33,8 @@ const CLEAN = '{"skill":"review","status":"clean","issues_found":0,"critical":0,
 const FIXED = '{"skill":"review","status":"clean","issues_found":1,"critical":0,"informational":1,"auto_fixed":1}';
 
 const contract = ((): Contract => {
-  const parsed = parseContract(readFrontmatter(path.join(ROOT, 'review', 'SKILL.md')) ?? '');
-  if (!parsed || !('contract' in parsed)) throw new Error('review/SKILL.md has no valid contract');
+  const parsed = parseContract(readFrontmatter(path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'review-before-two-reviewers.md')) ?? '');
+  if (!parsed || !('contract' in parsed)) throw new Error('the earlier /review contract does not parse');
   return parsed.contract;
 })();
 

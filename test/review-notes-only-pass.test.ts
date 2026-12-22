@@ -49,6 +49,14 @@ describe('a notes-only /ship review pass (GST-430)', () => {
     expect(reviewFreshness(row, row.wtree)).toEqual({ status: 'CURRENT', reason: 'completed clean pass on unchanged content' });
   });
 
+  // Value: protects=a serious finding a /review run on its own left open; catches=its fixed finding hiding the open one it only counts.
+  test('a /review outside /gstack-ship keeps the critical it counts beside a fixed one', () => {
+    const fixed = note(1, 'fixed', { severity: 'CRITICAL', blocking: true });
+    const row = { ...JSON.parse(pass([fixed], { issues_found: 1, critical: 1 })), via: undefined };
+    expect(run([JSON.stringify(row), '--finish', run(['--start', 'review']).out.trim()]).code).toBe(0);
+    expect([lastRow().status, lastRow().critical]).toEqual(['issues_found', 1]);
+  });
+
   // Value: protects=open defects still blocking 11.5; catches=a normalization that clears a skipped finding, a
   // gate finding the unattended logger forced open, a finding with no action, or an incomplete pass.
   test('negative controls keep issues_found', () => {

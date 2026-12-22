@@ -10,6 +10,7 @@
  *
  * Counts review rounds only (never token or dollar spend).
  */
+import { isRetiredRole } from './code-reviewers';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -484,7 +485,7 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
   if (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped') return { state: 'completed' };
   const manifestFile = r.out ? path.join(r.out, 'pass-manifest.json') : undefined;
   let manifest: {
-    readers?: Array<{ stage?: string; state?: string; path?: string; output?: string; quarantined?: unknown }>;
+    readers?: Array<{ role?: string; stage?: string; state?: string; path?: string; output?: string; quarantined?: unknown }>;
     log_starts?: Record<string, unknown>;
     sweeps?: Record<string, { attempt?: number; start?: unknown; end?: { verdict?: string }; history?: unknown[] }>;
   } | null = null;
@@ -492,7 +493,7 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch { manifest = null; }
   }
   if (!manifest?.readers) return { state: 'in_progress' };
-  const active = manifest.readers.filter(x => !x.quarantined && x.stage !== 'voices');
+  const active = manifest.readers.filter(x => !x.quarantined && x.stage !== 'voices' && (x.state === 'collected' || !isRetiredRole(x.role)));
   if (active.some(x => x.state === 'failed')) return { state: 'incomplete_retryable' };
   if (manifest.sweeps && Object.values(manifest.sweeps).some(s => (s.attempt ?? 0) > 1 && s.end?.verdict === 'violation')) {
     return { state: 'incomplete_retryable' };
@@ -2468,72 +2469,16 @@ function checkRuledEditsCapClear(
 ): { cleared: true } | { cleared: false; reason?: string } {
   const disp = evaluateRuledEditsAt(cwd, env, summary, head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped });
   if (!disp.ok) return { cleared: false };
+  // No receipt needs a targeted record any more, but one that claims a targeted read still has to be about this code.
+  const claimed = opts.body ? extractReceipt(opts.body).receipt : undefined;
+  const rt = claimed && isAuthoritativeForChannel(claimed, env) && claimed.head.toLowerCase() === head ? claimed.review_targeted : undefined;
+  if (!claimed || !rt) return { cleared: true };
   const baseRef = resolveBaseRefForPatch(cwd, disp.base);
-  if (!baseRef) {
-    return { cleared: false, reason: `branch ${summary.branch} base ref (${disp.base}) could not be resolved to verify ruled-edit targeted coverage at ${head.slice(0, 12)}; fail closed` };
-  }
-  const prClasses = targetedClassesAtHead(cwd, baseRef, head, disp.excluded, env);
-  const deltaClasses = targetedClassesSince(cwd, disp.reviewed.head, head, disp.base, disp.excluded, disp.carried, env);
-  const deltaDocsClaim = hasDocsClaimSince(cwd, disp.reviewed.head, head, disp.base, disp.carried, disp.excluded);
-  if (prClasses === null || deltaClasses === null) {
-    return { cleared: false, reason: `branch ${summary.branch} hit the ${summary.cap}-round cap at ${head.slice(0, 12)}/${tree.slice(0, 12)} and targeted classes for ruled edits since ${disp.reviewed.head.slice(0, 12)} could not be computed; fail closed` };
-  }
-  const rawReceiptFromBody = opts.body ? extractReceipt(opts.body).receipt : undefined;
-  const receiptFromBody = rawReceiptFromBody && isAuthoritativeForChannel(rawReceiptFromBody, env) ? rawReceiptFromBody : undefined;
-  const rt = opts.reviewTargeted ?? (receiptFromBody && receiptFromBody.head.toLowerCase() === head ? receiptFromBody.review_targeted : undefined);
-  const neededDeltaClasses = deltaClasses.filter(c => prClasses.includes(c));
-  const needsFreshTargeted = neededDeltaClasses.length > 0 || (deltaDocsClaim && prClasses.length > 0);
-  if (prClasses.length === 0) {
-    if (rt && rt.status !== 'done') {
-      return { cleared: false, reason: `branch ${summary.branch} ruled edits at ${head.slice(0, 12)} carry a non-passing review_targeted status (${rt.status}); fail closed` };
-    }
-    return { cleared: true };
-  }
-  const neededDesc = needsFreshTargeted ? (neededDeltaClasses.length ? neededDeltaClasses.join(',') : `docs-claim(${prClasses.join(',')})`) : prClasses.join(',');
-  if (!rt || rt.status !== 'done') {
-    return {
-      cleared: false,
-      reason: needsFreshTargeted
-        ? `branch ${summary.branch} ruled edits since ${disp.reviewed.head.slice(0, 12)} touch targeted class(es) (${neededDesc}), requiring a passing non-round targeted review on ${head.slice(0, 12)} before shipping`
-        : `branch ${summary.branch} carries targeted class(es) (${neededDesc}) requiring a passing review_targeted record on ${head.slice(0, 12)} before shipping`,
-    };
-  }
-  const missingClasses = prClasses.filter(c => !rt.classes.includes(c));
-  if (missingClasses.length > 0) {
-    return { cleared: false, reason: `branch ${summary.branch} targeted review on ${head.slice(0, 12)} does not cover required ruled-edit class(es) (${missingClasses.join(',')})` };
-  }
-  if (typeof rt.rules !== 'string' || !rt.rules.trim() || typeof rt.brief_sha !== 'string' || !rt.brief_sha.trim()) {
-    return { cleared: false, reason: `branch ${summary.branch} targeted review on ${head.slice(0, 12)} lacks bound rules or brief_sha` };
-  }
-  const effectiveRead = opts.targetedReadHead ?? rt.read;
-  if (effectiveRead && effectiveRead.toLowerCase() !== head) {
-    if (needsFreshTargeted) {
-      return { cleared: false, reason: `branch ${summary.branch} targeted review was read at ${effectiveRead.slice(0, 12)} (carried), not on ruled-edit head ${head.slice(0, 12)} where targeted class(es) (${neededDesc}) changed` };
-    }
-    const err = verifyCarriedTargetedAncestor(cwd, env, effectiveRead, head, disp.base, prClasses, disp.excluded, opts.scoped);
-    if (err) return { cleared: false, reason: `branch ${summary.branch} carried targeted review cannot cover ${head.slice(0, 12)}: ${err}` };
-  }
-  if (typeof rt.product_patch_id !== 'string' || !rt.product_patch_id.trim()) {
-    return { cleared: false, reason: `branch ${summary.branch} targeted review on ${head.slice(0, 12)} lacks a bound product_patch_id` };
-  }
-  if (opts.productPatchId && rt.product_patch_id !== opts.productPatchId) {
-    return { cleared: false, reason: `branch ${summary.branch} targeted review product_patch_id (${rt.product_patch_id.slice(0, 12)}) does not match ${head.slice(0, 12)} (${opts.productPatchId.slice(0, 12)})` };
-  }
-  if (!opts.reviewTargeted) {
-    if (!receiptFromBody || receiptFromBody.head.toLowerCase() !== head) {
-      return { cleared: false, reason: `branch ${summary.branch} has no receipt bound to ${head.slice(0, 12)} proving the required targeted review (${neededDesc})` };
-    }
-    if (receiptFromBody.carry && typeof receiptFromBody.carry.from === 'string' && receiptFromBody.carry.from.toLowerCase() !== head) {
-      if (needsFreshTargeted) {
-        return { cleared: false, reason: `branch ${summary.branch} receipt at ${head.slice(0, 12)} was carried from ${receiptFromBody.carry.from.slice(0, 12)}, not written after a fresh targeted review on ${head.slice(0, 12)} (${neededDesc})` };
-      }
-      const err = verifyCarriedTargetedAncestor(cwd, env, receiptFromBody.carry.from, head, disp.base, prClasses, disp.excluded, opts.scoped);
-      if (err) return { cleared: false, reason: `branch ${summary.branch} carried receipt at ${head.slice(0, 12)} cannot cover targeted classes: ${err}` };
-    }
-    const patchErr = verifyReceiptBodyProductPatch(cwd, env, summary.branch, disp.base, baseRef, head, tree, receiptFromBody, rt);
-    if (patchErr) return { cleared: false, reason: patchErr };
-  }
-  return { cleared: true };
+  if (!baseRef) return { cleared: false, reason: `branch ${summary.branch} base ref (${disp.base}) could not be resolved to check the receipt's targeted record at ${head.slice(0, 12)}; fail closed` };
+  const reads = [rt.read, claimed.carry?.from].filter((r): r is string => typeof r === 'string' && r.toLowerCase() !== head);
+  const reason = reads.map(r => verifyCarriedTargetedAncestor(cwd, env, r, head, disp.base, rt.classes, disp.excluded, opts.scoped)).find(Boolean)
+    ?? verifyReceiptBodyProductPatch(cwd, env, summary.branch, disp.base, baseRef, head, tree, claimed, rt);
+  return reason ? { cleared: false, reason } : { cleared: true };
 }
 
 function isExternalStopLocked(summary: BranchRoundSummary, ledger: BranchRoundLedger, opts: DispatchGateOptions, hardOnly = false, env: Env = process.env): boolean {

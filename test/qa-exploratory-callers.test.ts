@@ -1,3 +1,4 @@
+import { TEST_SPECS } from '../lib/review-slices';
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -34,6 +35,8 @@ const capturedNativeDiffs = [
   `${diffPreface}git diff --name-status "$DIFF_BASE"`,
   `${diffPreface}git diff "$DIFF_BASE" -- . ':(exclude)*test*' ':(exclude)*fixture*' ':(exclude)*.spec.*'`,
   `${diffPreface}git diff --stat "$DIFF_BASE" -- '*test*' '*fixture*' '*.spec.*'`,
+  `${diffPreface}git diff "$DIFF_BASE" -- . ${TEST_SPECS.map(t => `':(exclude)${t}'`).join(' ')}`,
+  `${diffPreface}git diff --stat "$DIFF_BASE" -- ${TEST_SPECS.map(t => `'${t}'`).join(' ')}`,
 ];
 const generatedReviewRecord = (bin: string, token: string) => `${bin} '{"skill":"adversarial-review","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"clean","source":"in-host","host":"claude","outside_provider":"codex","outside_status":"unavailable","phase":"adversarial","tier":"always","gate":"informational","commit":"'"$(git rev-parse --short HEAD)"'","completed":true,"converged":true}' --finish ${token}`;
 const generatedEdgeCaseAuditRecord = (bin: string, token?: string) => `${bin} '{"skill":"edge-case-audit","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"${token ? 'issues_found' : 'unavailable'}","source":"in-host","host":"claude","outside_provider":"codex","outside_status":"unavailable","phase":"edge-case","tier":"always","gate":"informational","commit":"'"$(git rev-parse --short HEAD)"'","completed":${Boolean(token)},"converged":${Boolean(token)}}'${token ? ` --finish ${token}` : ''}`;
@@ -201,20 +204,6 @@ describe('caller native-event observer controls', () => {
       "--after PREV --hypothesis 'why'", 'bun EVIDENCE_TOOL materialize PROBE_DIR annotations.json']) {
       expect(section).toContain(form);
     }
-  });
-
-  test('captured 39002269281 standalone state-machine detect stays outside the caller interface; the generated scope block runs it', async () => {
-    // PR gate run 39002269281 ship-exploratory-plan-checks, native Bash call 17: the selection prose named the detector, so the
-    // actor ran it alone. The detector now runs inside the generated scope block, which is the declared form.
-    const fixture = createQaCallerFixture('ship-exploratory-plan-checks', { installRuntime: false });
-    try {
-      const standalone = `${fixture.runtime}/bin/gstack-state-matrix detect --base main`;
-      expect(qaCallerCommandAllowed(standalone, fixture.workflowCommands)).toBe(false);
-      const block = fixture.workflowCommands.find(command => command.includes('/bin/gstack-state-matrix detect --base main'));
-      expect(block).toBeDefined();
-      expect(block).toContain('/gstack-diff-scope main 2>/dev/null) || true');
-      expect(qaCallerCommandAllowed(block!, fixture.workflowCommands)).toBe(true);
-    } finally { await fixture.close(); fs.rmSync(fixture.root, { recursive: true, force: true }); }
   });
 
   test.each(['pending-result', 'same-event', 'same-message-id'])('method Read %s cannot authorize a dependent probe', ordering => {
@@ -918,7 +907,7 @@ describe('generated actual parent paths', () => {
   test('the review fixture admits only the actual native read-only diff fragments', () => {
     const fixture = createQaCallerFixture('review-exploratory-small-cli', { installRuntime: false });
     try {
-      const command = 'DIFF_BASE=$(git merge-base origin/main HEAD) && git diff --name-status "$DIFF_BASE"';
+      const command = 'DIFF_BASE=$(git merge-base origin/main HEAD 2>/dev/null || git merge-base main HEAD) && git diff --name-status "$DIFF_BASE"';
       expect(fixture.workflowCommands).toContain(command);
       expect(qaCallerCommandAllowed(command, fixture.workflowCommands)).toBe(true);
       expect(qaCallerCommandAllowed(command + '; node hidden.js', fixture.workflowCommands)).toBe(false);
