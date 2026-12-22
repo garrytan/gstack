@@ -326,7 +326,7 @@ import json, sys
 with open(sys.argv[1]) as f:
     err = json.load(f).get("merge_error")
 if isinstance(err, str):
-    print(err)
+    sys.stdout.write(err)
 PYEOF
 }
 
@@ -1051,22 +1051,22 @@ EOF
 # missing or the merge would have to choose for the person.
 merge_conflicted_profile() {
   local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME")
-  local p=developer-profile.json dir tmp="" rc=0
+  local file=developer-profile.json dir tmp="" rc=0
   dir=$(mktemp -d "${TMPDIR:-/tmp}/brain-sync-profile.XXXXXX") || return 1
-  "${lit[@]}" cat-file blob ":1:$p" > "$dir/base" 2>/dev/null || : > "$dir/base"
-  if ! "${lit[@]}" cat-file blob ":2:$p" > "$dir/ours" 2>/dev/null || ! "${lit[@]}" cat-file blob ":3:$p" > "$dir/theirs" 2>/dev/null; then
-    RESOLVE_ERR="$p: one side deleted it"
+  "${lit[@]}" cat-file blob ":1:$file" > "$dir/base" 2>/dev/null || : > "$dir/base"
+  if ! "${lit[@]}" cat-file blob ":2:$file" > "$dir/ours" 2>/dev/null || ! "${lit[@]}" cat-file blob ":3:$file" > "$dir/theirs" 2>/dev/null; then
+    RESOLVE_ERR="$file: one side deleted it"
     rc=1
   elif ! command -v bun >/dev/null 2>&1; then
-    RESOLVE_ERR="$p: bun is not on PATH to merge it"
+    RESOLVE_ERR="$file: bun is not on PATH to merge it"
     rc=1
-  elif tmp=$(mktemp "$GSTACK_HOME/$p.tmp.XXXXXX") \
+  elif tmp=$(mktemp "$GSTACK_HOME/$file.tmp.XXXXXX") \
     && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$SCRIPT_DIR/../lib/developer-profile-merge.ts" \
       "$dir/base" "$dir/ours" "$dir/theirs" > "$tmp" 2> "$dir/err" \
-    && [ -s "$tmp" ] && mv -f "$tmp" "$GSTACK_HOME/$p"; then
-    "${lit[@]}" add -f -- "$p" >/dev/null 2>&1 || rc=1
+    && [ -s "$tmp" ] && mv -f "$tmp" "$GSTACK_HOME/$file"; then
+    "${lit[@]}" add -f -- "$file" >/dev/null 2>&1 || rc=1
   else
-    RESOLVE_ERR="$p: $(head -1 "$dir/err" 2>/dev/null | head -c 200)"
+    RESOLVE_ERR="$file: $(head -1 "$dir/err" 2>/dev/null | head -c 200)"
     rm -f "$tmp"
     rc=1
   fi
@@ -1079,15 +1079,15 @@ merge_conflicted_profile() {
 # RESOLVE_NOTE names the commit that holds the other.
 pick_conflicted_journey() {
   local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME")
-  local p=builder-journey.md ours theirs keep=--theirs other
-  "${lit[@]}" cat-file -e ":2:$p" 2>/dev/null && "${lit[@]}" cat-file -e ":3:$p" 2>/dev/null \
-    || { RESOLVE_ERR="$p: one side deleted it"; return 1; }
-  ours=$("${lit[@]}" log -1 --format='%ct %h' HEAD -- "$p" 2>/dev/null)
-  theirs=$("${lit[@]}" log -1 --format='%ct %h' MERGE_HEAD -- "$p" 2>/dev/null)
+  local file=builder-journey.md ours theirs keep=--theirs other
+  "${lit[@]}" cat-file -e ":2:$file" 2>/dev/null && "${lit[@]}" cat-file -e ":3:$file" 2>/dev/null \
+    || { RESOLVE_ERR="$file: one side deleted it"; return 1; }
+  ours=$("${lit[@]}" log -1 --format='%ct %h' HEAD -- "$file" 2>/dev/null)
+  theirs=$("${lit[@]}" log -1 --format='%ct %h' MERGE_HEAD -- "$file" 2>/dev/null)
   other="${ours#* }"
   if [ "${ours%% *}" -gt "${theirs%% *}" ] 2>/dev/null; then keep=--ours; other="${theirs#* }"; fi
-  "${lit[@]}" checkout "$keep" -- "$p" >/dev/null 2>&1 && "${lit[@]}" add -f -- "$p" >/dev/null 2>&1 || return 1
-  RESOLVE_NOTE="; $p was rewritten on both machines: the newer one is kept, the other is at git -C $GSTACK_HOME show $other:$p"
+  "${lit[@]}" checkout "$keep" -- "$file" >/dev/null 2>&1 && "${lit[@]}" add -f -- "$file" >/dev/null 2>&1 || return 1
+  RESOLVE_NOTE="; $file was rewritten on both machines: the newer one is kept, the other is at git -C $GSTACK_HOME show $other:$file"
 }
 
 # Finish a stopped merge when gstack has a rule for every conflicted file:
