@@ -218,6 +218,10 @@ const SEVERITY_LABELS = [
   new RegExp(`\\|[\\t ]*(?:\\*\\*)?${WORD}(?:\\*\\*)?[\\t ]*(?=\\|)`, 'gi'),
   new RegExp(`[\\t ](?:\u2014|\u2013|-)[\\t ]+(?:\\*\\*|__)?${WORD}(?:\\*\\*|__)?[\\t ]*[.;]?[\\t ]*$`, 'gim'),
   new RegExp(`\\((?:severity:[\\t ]*)?${WORD}\\)[\\t ]*[.;]?[\\t ]*$`, 'gim'),
+  // #5743: the severity after a finding id in a heading or list item —
+  // `F1 — High · title`, `F1 (High): title`, `1. F1 — High — title`.
+  new RegExp(`\\bF\\d{1,3}\\b[\\t ]*(?:\u2014|\u2013|-|:)[\\t ]*(?:\\*\\*|__)?${WORD}\\b`, 'gim'),
+  new RegExp(`\\bF\\d{1,3}\\b[\\t ]*\\((?:severity:[\\t ]*)?${WORD}\\)`, 'gim'),
 ];
 function severityWords(text: string): Severity[] {
   return SEVERITY_LABELS.flatMap(re => [...text.matchAll(re)].map(m => SEVERITY_WORDS[m[1]!.toLowerCase()]!));
