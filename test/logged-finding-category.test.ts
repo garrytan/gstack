@@ -104,7 +104,9 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     expect(log(b, start(b), f).status).toBe(0);
     expect(summary(b)).toMatch(/\bopen=1/);
     expect(log(b, start(b), noted(pass.id, { category: 'performance' }), 2).status).toBe(1);
-    expect(log(b, start(b), { ...f, action: 'fixed', blocking: true, status: 'verified_closed', disposition: 'fixed' }, 2).status).toBe(0);
+    const token = start(b), closed = path.join(b.root, 'closed.jsonl');
+    fs.writeFileSync(closed, `${JSON.stringify({ fingerprint: pass.id, severity: 'HIGH', disposition: 'fixed', status: 'verified_closed', evidence: { reproducer_ref: 'src/app.ts:3' } })}\n`);
+    b.ok('gstack-review-log', '--finish', token, '--findings', closed, JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true }));
     expect(summary(b)).not.toMatch(/\bopen=/);
   }, 120_000);
 
