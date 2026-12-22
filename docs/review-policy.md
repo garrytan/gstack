@@ -259,7 +259,7 @@ one included, leads to a fresh full review instead.
 | `objective_cost_ceiling_reached`, `objective_elapsed_time_ceiling_reached` | An explicit ceiling (`GSTACK_OBJECTIVE_MAX_COST_USD`, `GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS`) is reached. |
 | Approval stops | `read_only_review` was rejected, or a read-only pass has no approval for this exact HEAD. |
 | Owner holds and stops | A typed hold, an explicit human stop, or a recorded stop lock. Whoever placed it clears it. |
-| `unconsumed_review_starts` | A review may still be running. Log it, or run `gstack-review-log --abort-start <token>`. |
+| `unconsumed_review_starts` | A review may still be running. Log it, or run `gstack-review-log --abort-start <token>`. `ready`, `verify` and `land` refuse the same start on the commit being shipped with `REVIEW_UNFINISHED`. |
 | `working_tree_dirty` | Commit or revert the edits. |
 | `hosted_pr_history_unavailable` | GitHub cannot be read, so an owner stop on the pull request cannot be ruled out. |
 | Files that may hide a limit or a hold | The branch's settings file (`review-convergence/<branchKey>.json`), its approvals, its link to an earlier branch's task, or a review log that is a symlink, too large or unreadable. A settings file whose earlier attempts have a future date, a lowered total or no named successor counts as damaged. The refusal names the file to repair or delete. |

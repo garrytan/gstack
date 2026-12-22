@@ -100,10 +100,10 @@ export interface Slice {
 const shellQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 const LITERAL = ':(top,literal)';
 const literal = (p: string) => `${LITERAL}${p}`;
-/** The test and fixture files the red team sees in summary only: test and fixture folders, and exact test-file endings. Any other name, such as `src/test.sh` or `src/fixture-loader.ts`, is read in full. */
+/** The files the red team sees in summary only, because their name says they are tests or test data: exact test-file names, `__tests__` and `__fixtures__` folders, and a `fixtures` folder inside a test folder. Everything else is read in full, also under a folder that is only named `test` or `fixtures`. */
 export const TEST_SPECS = [
-  'test/*', 'tests/*', '*/test/*', '*/tests/*', '*__tests__/*', 'fixtures/*', '*/fixtures/*', '*__fixtures__/*',
-  '*.test.[jt]s', '*.test.[jt]sx', '*.test.[cm][jt]s', '*.spec.[jt]s', '*.spec.[jt]sx', '*.spec.[cm][jt]s', '*_test.go', '*_test.py',
+  '*__tests__/*', '*__fixtures__/*', 'test/fixtures/*', 'tests/fixtures/*', '*/test/fixtures/*', '*/tests/fixtures/*',
+  '*.test.[jt]s', '*.test.[jt]sx', '*.test.[cm][jt]s', '*.spec.[jt]s', '*.spec.[jt]sx', '*.spec.[cm][jt]s', '*_test.go', '*_test.py', 'test_*.py', '*/test_*.py',
 ];
 const TEST_RES = TEST_SPECS.map(w => new RegExp(`^${w.replace(/\./g, '\\.').replace(/\*/g, '.*')}$`, 's'));
 const isTest = (p: string) => TEST_RES.some(r => r.test(p));
@@ -115,7 +115,8 @@ const summaryItems = (positives: readonly string[], files: readonly string[]): s
     const inside = files.filter(f => f.startsWith(`${q}/`)).map(f => f.slice(q.length + 1)), swapped = files.includes(q);
     if (swapped ? isTest(q) : isTest(`${q}/`)) return [p];
     if (inside.length && isTest(`${q}/`)) return [under(q, '*')];
-    return TEST_SPECS.filter((_, n) => inside.some(f => TEST_RES[n]!.test(f))).map(w => under(q, w));
+    const data = /(?:^|\/)tests?$/.test(q) && inside.some(f => f.startsWith('fixtures/')) ? ['fixtures/*'] : [];
+    return [...data, ...TEST_SPECS.filter((_, n) => inside.some(f => TEST_RES[n]!.test(f)))].map(w => under(q, w));
   });
   return items.length ? items : [under(positives[0]!.slice(LITERAL.length), TEST_SPECS[0]!)];
 };

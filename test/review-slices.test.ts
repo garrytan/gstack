@@ -427,7 +427,7 @@ describe.skipIf(!POSIX)('slice readers in the fetch quarantine', () => {
   test('a Red Team slice summarizes only its own test and fixture files and no excluded output', () => {
     const files: Record<string, string> = {
       ...Object.fromEntries(['alpha', 'beta', 'gamma'].flatMap(d => Array.from({ length: 6 }, (_, k) => [`${d}/m${k}.ts`, src(`${d}${k}`, 290)]))),
-      'alpha/m0.test.ts': src('t0', 2), 'beta/fixtures/f.json': src('f', 2), 'gamma/x.spec.ts': src('s', 2), 'testkit/big.ts': src('kit', 1_200),
+      'alpha/m0.test.ts': src('t0', 2), 'beta/test/fixtures/f.json': src('f', 2), 'gamma/x.spec.ts': src('s', 2), 'testkit/big.ts': src('kit', 1_200),
       'results/a/test-out.json': src('out', 2),
     };
     const repo = fixture(files, { '.gstack/ship-policy.json': JSON.stringify({ review_exclude_paths: ['results/**'], min_gstack_version: REVIEW_EXCLUDE_KEY_VERSION }) + '\n' });
@@ -449,6 +449,6 @@ describe.skipIf(!POSIX)('slice readers in the fetch quarantine', () => {
       summarized.push(...names);
     }
     // testkit/big.ts only starts with the letters "test", so its reader reads it in full.
-    expect(summarized.sort()).toEqual(['alpha/m0.test.ts', 'beta/fixtures/f.json', 'gamma/x.spec.ts']);
+    expect(summarized.sort()).toEqual(['alpha/m0.test.ts', 'beta/test/fixtures/f.json', 'gamma/x.spec.ts']);
   }, 300_000);
 });

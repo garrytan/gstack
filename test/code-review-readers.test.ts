@@ -290,9 +290,9 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       expect([p.class, p.next.step, p.dispatches.map(d => d.role)]).toEqual(['docs', 'full', ['red-team']]);
     }
   });
-  test('the red team reads every product file in full, before and after a fix, and only real test files in summary', () => {
-    const product = ['api/test.py', 'attest/key.ts', 'bin/run_test.sh', 'config.test.json', 'lib/light_fixture.ts', 'openapi.spec.yaml', 'src/foo/test.ts', 'src/latest.ts', 'src/tests_runner.ts'];
-    const tests = ['fixtures/a.json', 'src/__tests__/a.ts', 'src/fixtures/b.ts', 'src/page.spec.tsx', 'src/pay_test.go', 'src/worker.test.mjs', 'src/worker.test.ts', 'test/worker.ts', 'tests/b.py'];
+  test('the red team reads every product file in full, before and after a fix, under a folder named test or fixtures too, and only real test files in summary', () => {
+    const product = ['api/test.py', 'attest/key.ts', 'bin/run_test.sh', 'config.test.json', 'fixtures/rates.json', 'lib/light_fixture.ts', 'openapi.spec.yaml', 'src/fixtures/bank.ts', 'src/foo/test.ts', 'src/latest.ts', 'src/tests_runner.ts', 'test/worker.ts', 'tests/bank.py'];
+    const tests = ['pkg/tests/fixtures/b.json', 'src/__fixtures__/a.ts', 'src/__tests__/a.ts', 'src/page.spec.tsx', 'src/pay_test.go', 'src/worker.test.mjs', 'src/worker.test.ts', 'test/fixtures/a.json', 'tests/test_bank.py'];
     const f = fixture(Object.fromEntries([...product, ...tests].map(p => [p, '1\n'])));
     const read = (brief: string, base: string, stat: boolean) => {
       const cmd = [...brief.matchAll(/`(git diff [^`\n]*)`/g)].map(m => m[1]!).find(c => !c.includes('--name-status') && c.includes('--stat') === stat)!;
@@ -316,20 +316,20 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     expect(shown.sort((a, b) => a.length - b.length)).toEqual([['src/open.test.ts'], [`changelog.d/${NAME}.md`, 'src/open.ts'], [`changelog.d/${NAME}.md`, 'src/open.test.ts', 'src/open.ts']]);
   }, 120_000);
   test('a large change read in parts shows every file once, in full or in summary', () => {
-    const files = ['app/a.ts', 'app/a.test.ts', 'app/sub/test.ts', 'lib/tests/b.py', 'lib/test.sh', 'lib/fixtures.ts', 'pkg/c.ts', 'pkg/d_test.go', 'pkg/line\nbreak.test.ts', 'test/e.ts', 'tests', 'tests/a.ts'];
+    const files = ['app/a.ts', 'app/a.test.ts', 'app/sub/test.ts', 'lib/tests/b.py', 'lib/tests/fixtures/b.json', 'lib/test.sh', 'lib/fixtures.ts', 'pkg/c.ts', 'pkg/d_test.go', 'pkg/line\nbreak.test.ts', 'test/e.ts', 'test/fixtures/e.json', 'tests', 'tests/a.ts'];
     const f = fixture({});
     f.git('checkout', '-q', 'main'); f.put('tests', '1\n'); f.git('add', '.'); f.git('commit', '-qm', 'a file named tests');
     f.git('checkout', '-q', NAME); f.git('merge', '-q', '-m', 'merge', 'main'); f.git('rm', '-q', 'tests');
     for (const p of files.filter(x => x !== 'tests')) f.put(p, '1\n');
     f.git('add', '.'); f.git('commit', '-qm', 'many files');
-    const parts = [files.slice(0, 5), [...files.slice(5), `changelog.d/${NAME}.md`]];
+    const parts = [files.slice(0, 6), [...files.slice(6), `changelog.d/${NAME}.md`]];
     const cut = sliceSelection(f.work, f.git('rev-parse', 'main'), { reader: 'red-team' }, parts.map(paths => ({ paths })));
     if (!cut.ok) throw new Error(JSON.stringify(cut.note));
     const names = (specs: string) => spawnSync('bash', ['-c', `git diff --name-only --no-renames -z main -- ${specs}`], { cwd: f.work, encoding: 'utf8', timeout: 20_000 }).stdout.split('\0').filter(Boolean);
     const seen = cut.slices.map(s => ({ full: names(`${s.items} ${TEST_SPECS.map(w => `':(exclude)${w}'`).join(' ')}`).sort(), summary: names(s.tests).sort() }));
     expect(seen).toEqual([
-      { full: ['app/a.ts', 'app/sub/test.ts', 'lib/test.sh'], summary: ['app/a.test.ts', 'lib/tests/b.py'] },
-      { full: [`changelog.d/${NAME}.md`, 'lib/fixtures.ts', 'pkg/c.ts', 'tests'], summary: ['pkg/d_test.go', 'pkg/line\nbreak.test.ts', 'test/e.ts', 'tests/a.ts'] },
+      { full: ['app/a.ts', 'app/sub/test.ts', 'lib/test.sh', 'lib/tests/b.py'], summary: ['app/a.test.ts', 'lib/tests/fixtures/b.json'] },
+      { full: [`changelog.d/${NAME}.md`, 'lib/fixtures.ts', 'pkg/c.ts', 'test/e.ts', 'tests', 'tests/a.ts'], summary: ['pkg/d_test.go', 'pkg/line\nbreak.test.ts', 'test/fixtures/e.json'] },
     ]);
   }, 60_000);
   test('a removed reviewer cannot be rendered', () => {

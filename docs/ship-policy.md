@@ -1403,9 +1403,10 @@ first (`pr`, `head`, `version`, `base`), then the evidence (`gate`, `ci`,
 against the `ship-receipt` schema (`gstack-artifact schema ship-receipt`) and
 read back by `gstack-ship-receipt read`, `result`, `carry` and the queue.
 Since GST-3562 (H), write and the queue's binding check need none of the
-`docs`, `review_loop`, `issues` or budget records to bind a receipt at its head;
-of the old records only the targeted reader's (`--review-targeted`) is still
-required, when Step 9's plan named a targeted class. Keep passing
+`docs`, `review_loop`, `issues` or budget records to bind a receipt at its head.
+The targeted reader no longer runs, so a new receipt needs no targeted record
+either; what this page says about a targeted pass is about receipts and stops an
+older gstack wrote. Keep passing
 `--review-loop`: the next /gstack-ship run counts the PR's earlier rounds from it
 (`gstack-ship-receipt history`). A receipt that still carries the old records binds.
 
