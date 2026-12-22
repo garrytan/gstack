@@ -96,6 +96,14 @@ function world(start = TUESDAY) {
   return { root, origin, work, clock, land, run, stable, published, broken, must, commit, base, git, gh, noStable, runbook };
 }
 
+/** git that fails the read or fetch naming ref once a cut has fetched origin again, after letting `first` of them through. */
+const failsLate = (git: Git, ref: string, first = 0): Git => {
+  let late = false, seen = 0;
+  return (args) => {
+    late ||= args[0] === 'fetch' && args.includes('+refs/heads/*:refs/remotes/origin/*');
+    return late && args.includes(ref) && seen++ >= first ? { ok: false, out: '' } : git(args);
+  };
+};
 const gaps = (published: Map<string, number>) => { const at = [...published.values()].sort((a, b) => a - b); return at.slice(1).map((t, i) => t - at[i]!); };
 
 describe.skipIf(process.platform === 'win32')('at most one stable release a day', () => {
@@ -218,6 +226,9 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     w.broken.view = 'v1.0.1';
     for (const kind of [SCHEDULE, { ref: fix }]) expect(w.run(kind).why).toStartWith('FLOOR_UNKNOWN: cannot read the release for v1.0.1');
     w.broken.view = '';
+    // Only gh's own answer means there is no release; a failed read whose text happens to say "not found" does not.
+    const proxy: Gh = (args) => (args[1] === 'view' && args[2] === 'v1.0.1' && args.includes('publishedAt') ? { status: 1, stdout: '', stderr: 'HTTP 503: backend not found' } : w.gh(args));
+    expect(planRelease({ repo: 'o/r', git: w.git, gh: proxy, now: () => w.clock.now, ref: bad })).toMatchObject({ ok: false, code: 'FLOOR_UNKNOWN' });
     w.broken.tagRead = 'v1.0.1';
     expect(w.run({ ref: bad }).why).toStartWith('REFUSED: v1.0.1 was already released and stable was rolled back from it');
     w.broken.tagRead = '';
@@ -259,6 +270,10 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     const withdrawn = w.clock.now;
     w.runbook('GOOD=$(git rev-parse');
     expect(finish().at(-1)).toStartWith('STABLE: refused: this changed after the run planned it: REFUSED: v1.0.1 was already released and stable was rolled back from it');
+    // The last check fails to read stable, a day later: that must not pass for "no stable yet", which would release the withdrawn version again.
+    const git = failsLate(w.git, 'refs/remotes/origin/stable^{commit}', 1);
+    const again = () => planRelease({ repo: 'o/r', git, gh: w.gh, now: () => withdrawn + 25 * H, ref: bad, pushing: true });
+    if (overlapping.ok) expect(cutRelease({ ...overlapping.plan, recheck: again }, { repo: 'o/r', git, gh: w.gh, notesDir: w.root }).lines.at(-1)).toContain('STABLE: refused: stable or v1.0.1 read differently in the last check');
     expect(w.stable()).toBe(w.base);
 
     const fix = w.land();
@@ -340,7 +355,7 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     expect(bare.cut, bare.why).toBeNull();
     expect(bare.why).toStartWith('REFUSED_FLOOR: stable moved to v1.0.0 at 2026-12-15T14:01:00Z, 23.5 h ago; a run started by hand waits 24 h after a stable release, and a security cut inside that needs --security-approval');
     expect(bare.why).toContain('2026-12-16T14:01:00Z without that approval');
-    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1', 'Garry approved v1.0.1; hold v1.0.2', 'Garry approved v1.0.1..v1.0.2', 'Garry approved v1.0.1, not 1.0.2']) {
+    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1', 'Garry approved v1.0.1; hold v1.0.2', 'Garry approved v1.0.1..v1.0.2', 'Garry approved v1.0.1, not 1.0.2', 'Garry approved v1.0.1-rc.1', 'Garry approved v1.0.1~rc1', 'Garry approved v1.0.1+']) {
       const wrong = w.run({ ref: fix, security, securityApproval: other });
       expect(wrong.why).toStartWith('REFUSED_SECURITY: the approval must name v1.0.1, the release it is for, and no other version');
     }
@@ -348,10 +363,10 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     expect(w.run({ ref: fix, securityApproval: 'Garry approved v1.0.1' }).why).toStartWith('REFUSED_SECURITY: --security-approval needs --security');
     expect(w.run({ ref: fix, security: 'urgent', securityApproval: 'Garry approved v1.0.1' }).why).toStartWith('REFUSED_SECURITY: the reason names no');
     expect(w.stable()).toBe(w.base);
-    const approved = w.run({ ref: fix, security, securityApproval: 'Garry approved v1.0.1 on 2026-12-16:\n"ship it"' });
+    const approved = w.run({ ref: fix, security, securityApproval: 'Garry approved v1.0.1 (CVSS 9.8) on 2026-12-16:\n"ship it"' });
     expect(approved.cut, approved.why).toBe('v1.0.1');
     if (approved.planned.ok) expect(approved.planned.plan.floor.line).toStartWith('FLOOR: bypassed by the approved security exception (stable moved to v1.0.0');
-    expect(w.must('tag', '-l', '--format=%(contents)', 'v1.0.1')).toEndWith('Approved: Garry approved v1.0.1 on 2026-12-16: "ship it"');
+    expect(w.must('tag', '-l', '--format=%(contents)', 'v1.0.1')).toEndWith('Approved: Garry approved v1.0.1 (CVSS 9.8) on 2026-12-16: "ship it"');
 
     const next = w.land('security');
     w.clock.now += HAND;
@@ -385,6 +400,12 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     if (!planned.ok) throw new Error(planned.message);
     w.must('tag', '-a', 'v1.0.5', '-m', 'gstack v1.0.5', raced);
     expect(cutRelease(planned.plan, { repo: 'o/r', git: w.git, gh: w.gh, notesDir: w.root }).lines.at(-1)).toContain('REFUSED_SECURITY: tag v1.0.5 is already public and records no approval');
+    // Nor when the last check cannot read origin, or that tag: a failed read must not pass for "no tag yet".
+    for (const [failing, refusal] of [['+refs/heads/*:refs/remotes/origin/*', 'cannot read origin again'], ['refs/tags/v1.0.5^{commit}', 'stable or v1.0.5 read differently in the last check']] as const) {
+      const git = failsLate(w.git, failing);
+      const again = () => planRelease({ repo: 'o/r', git, gh: w.gh, now: () => w.clock.now, ref: raced, security, securityApproval: 'Garry approved v1.0.5', pushing: true });
+      expect(cutRelease({ ...planned.plan, recheck: again }, { repo: 'o/r', git, gh: w.gh, notesDir: w.root }).lines.at(-1)).toContain('STABLE: refused: ' + refusal);
+    }
     expect(w.stable()).toBe(retried);
   }, 60_000);
 

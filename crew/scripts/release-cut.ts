@@ -280,7 +280,7 @@ export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): {
   const at = Number(created) * 1000;
   const view = gh(['release', 'view', tag, '--repo', repo, '--json', 'publishedAt']);
   if (view.status !== 0) {
-    if (/not found|HTTP 404/i.test(view.stderr)) return { tag, at, published: false };
+    if (/release not found|HTTP 404/i.test(view.stderr)) return { tag, at, published: false };
     return { at: null, unreadable: true, why: 'cannot read the release for ' + tag + ' (' + (view.stderr.trim().slice(0, 120) || 'gh exit ' + view.status) + '), so its last move cannot be dated' };
   }
   const published = Date.parse(parseJson<{ publishedAt?: string }>(view)?.publishedAt ?? '');
@@ -355,8 +355,11 @@ export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: str
 
 /** One line, no control characters or backticks, at most 300 characters: the reason is public in the notes and tag. */
 export function sanitizeReason(reason: string): string {
-  return reason.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/`/g, "'").replace(/\s+/g, ' ').trim().slice(0, 300);
+  return reason.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/`/g, "'").replace(/\s+/g, ' ').trim().slice(0, 300).trim();
 }
+
+/** Each word that holds a version, without the punctuation around it: v1.2, 1.2.3 and v1.2.3-rc.1 are versions, 9.8 is not. */
+const versionsNamed = (text: string) => [...new Set(text.split(' ').filter(w => /v\d+\.\d|\d\.\d+\.\d/i.test(w)).map(w => w.replace(/^["'([*]+|["')\].,;:!?*]+$/g, '')))];
 
 /**
  * Ties a security reason to the commits in (from, to]. The reason must name a
@@ -685,7 +688,7 @@ export function planRelease(o: PlanOptions): PlanResult {
     if (!verified.ok) return { ok: false, code: 'REFUSED_SECURITY', message: verified.why };
     if ((o.securityApproval ?? '').length > 300) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval is over 300 characters, so the tag could not record all of it; shorten it' };
     const approval = o.securityApproval === undefined ? undefined : sanitizeReason(o.securityApproval);
-    if (approval !== undefined && [...new Set(approval.match(/v?\d+(?:\.\d+)+\w*/gi))].join() !== tag) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval must name ' + tag + ', the release it is for, and no other version: one approval covers one release' };
+    if (approval !== undefined && versionsNamed(approval).join() !== tag) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval must name ' + tag + ', the release it is for, and no other version: one approval covers one release' };
     if (approval !== undefined && tagExists === 'same' && recorded?.approval !== approval) return { ok: false, code: 'REFUSED_SECURITY', message: 'tag ' + tag + ' is already public and records ' + (recorded?.approval ? 'the approval "' + recorded.approval + '"; run it again with that same approval' : 'no approval, and a tag never changes; stamp and land a new release PR and have that version approved, or wait out the one-a-day gap and run it without an approval') };
     exception = { kind: 'security', reason, evidence: verified.evidence, ...(approval ? { approval } : {}) };
   }
@@ -734,6 +737,8 @@ export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDi
       if ((at.ok ? at.out : null) !== p.prevStable) return lost('not tried, stable is at ' + at.out.slice(0, 12) + ' now');
       const again = p.recheck();
       if (!again.ok) return { ok: false, lines: [...lines, 'STABLE: refused: this changed after the run planned it: ' + again.code + ': ' + again.message] };
+      // Each read is checked against what this run knows: one that failed would look like a first cut, or like a tag nobody made.
+      if (again.plan.prevStable !== p.prevStable || again.plan.tagExists !== 'same') return { ok: false, lines: [...lines, 'STABLE: refused: stable or ' + p.tag + ' read differently in the last check before moving it; run the cut again'] };
       // The lease pins origin's stable to the commit those checks read; a move in between fails the push.
       const push = git(['push', '--force-with-lease=refs/heads/stable:' + (p.prevStable ?? ''), 'origin', p.sha + ':refs/heads/stable']);
       if (!push.ok) return lost(push.out);

@@ -1472,6 +1472,7 @@ describe('release-cut: the security exception', () => {
   test('sanitizeReason keeps one public line: no control characters or backticks, at most 300 characters; #12a and &#13; are not issue numbers', () => {
     expect(sanitizeReason('  CVE-2026-1234:\r\n a\tb \`c\`  ')).toBe("CVE-2026-1234: a b 'c'");
     expect(sanitizeReason('#1 ' + 'x'.repeat(400)).length).toBe(300);
+    expect(sanitizeReason('#1 ' + 'x'.repeat(296) + ' y')).toBe('#1 ' + 'x'.repeat(296));
     expect(verifySecurity({ reason: 'see #12a and &#13;', git: () => ({ ok: true, out: '' }), gh: () => ({ status: 1, stdout: '', stderr: '' }), repo: 'o/r', from: null, to: 'f'.repeat(40) }))
       .toEqual({ ok: false, why: 'the reason names no GHSA-…, CVE-… or #<n> to verify' });
   });

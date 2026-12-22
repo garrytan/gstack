@@ -332,7 +332,12 @@ future holds from now, not from that date.
 job that pushes `stable` directly; that would take a branch ruleset limiting
 `stable` to the Actions bot. "Re-run jobs" on an old workflow run also uses the
 release tool as it was at that run's commit, with that commit's limits, for the
-30 days GitHub allows re-runs. Start a new run instead.
+30 days GitHub allows re-runs. Start a new run instead. And a cut someone runs
+on their own machine, outside the workflow's one-at-a-time queue, can stall
+between its last check and its push. If another cut releases and is rolled back
+during that stall, `stable` is back where the stalled cut last saw it, so its
+push still goes through. Cut through the workflow, and stop any such cut before
+a [rollback](#rolling-stable-back).
 
 Any other breakage waits for the limits; an affected install can
 follow main meanwhile (`gstack-config set update_channel main`) and the next
@@ -533,6 +538,9 @@ time, right after a release included.
    gh workflow disable weekly-release.yml
    gh run list --workflow weekly-release.yml --limit 5 --json databaseId,status --jq '.[] | select(.status != "completed")'
    ```
+
+   That list does not show a cut someone is running on their own machine. Stop
+   any such cut too, because it could still move `stable` after step 3.
 
 2. Mark the bad release withdrawn, and create it if the cut failed before it
    could. Do this first, because the tool then refuses that version, and never
