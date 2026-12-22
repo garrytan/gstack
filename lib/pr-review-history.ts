@@ -54,7 +54,7 @@ const supersedesLoop = (next: ReceiptRun['review_loop'], prev: ReceiptRun['revie
 /** Every entry the body records, oldest first: the runs block, then the current receipt. */
 function entries(body: string, env: NodeJS.ProcessEnv = process.env): ReceiptRun[] {
   const current = extractReceipt(body).receipt;
-  return [...receiptRuns(body), ...(current && typeof current.head === 'string' ? [receiptRun(current)] : [])].filter(r => isAuthoritativeForChannel(r, env));
+  return [...receiptRuns(body), ...(current && current.schema_version !== 2 && typeof current.head === 'string' ? [receiptRun(current)] : [])].filter(r => isAuthoritativeForChannel(r, env));
 }
 
 function reviewedEntries(body: string, env: NodeJS.ProcessEnv = process.env): { all: ReceiptRun[]; reviewed: Map<string, ReceiptRun>; rechecks: number } {

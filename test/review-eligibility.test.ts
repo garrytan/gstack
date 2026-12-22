@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { branchRoundsPath } from '../lib/branch-review-rounds';
+import { branchRoundsPath, readBranchRoundSummary, recordBranchStop, reviewRecordIds } from '../lib/branch-review-rounds';
 import { checkReviewSummary, evaluateReviewRun, releaseReviewProblem, saveFinishReviewContext } from '../lib/review-eligibility';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { CHECK_IDS } from '../lib/pregate';
@@ -29,8 +29,11 @@ function fixture() {
     changelog_fragments: { dir: 'changelog.d', required_checks: ['unit-tests'] },
   } });
   repos.push(repo);
+  repo.reviewed = false;
   Object.assign(repo.env, { GSTACK_MODEL_FAMILY: 'google', GSTACK_SESSION_KIND: 'spawned' });
   const { git, work, root } = repo;
+  fs.mkdirSync(repo.home, { recursive: true });
+  fs.writeFileSync(path.join(repo.home, '.redact-prepush-prompted'), '');
   fs.mkdirSync(path.join(work, 'changelog.d'), { recursive: true });
   fs.writeFileSync(path.join(work, 'changelog.d', 'README.md'), '# changelog\n');
   fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = -1;\n');
@@ -163,7 +166,20 @@ function pipeline(f: Fixture) {
       if (refusal) expect(JSON.stringify(result)).toContain(refusal);
     }
   };
-  return { issue, verify, text, body };
+  const landing = () => {
+    const opts = { pr, pin: head, dryRun: true, acceptGateDispositions: [] };
+    return withState(() => [ready(ctx, { pr, pregate }), verifyPin(ctx, opts), landDirect(ctx, opts)]);
+  };
+  const refusesToLand = (code: string) => {
+    const v = call('ship-receipt', 'verify', '--body', body, '--root', work, '--json');
+    expect(v.status, v.err + v.out).toBe(1);
+    expect(v.err).toContain(code);
+    for (const result of landing()) {
+      expect(result.ok, JSON.stringify(result)).toBe(false);
+      expect(JSON.stringify(result)).toContain(code);
+    }
+  };
+  return { issue, verify, landing, refusesToLand, text, body };
 }
 
 describe.skipIf(process.platform === 'win32')('review evidence across logging, release and landing', () => {
@@ -203,6 +219,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     const original = extractReceipt(p.text()).receipt!;
     f.changeRow({ pass: undefined, review_scope: undefined });
     const before = fs.readFileSync(f.log, 'utf8');
+    original.reviews = reviewRecordIds(readBranchRoundSummary(f.work, { ...process.env, ...f.repo.env }, { base: 'main' }));
     const refused = f.summarize();
     expect(refused.status).toBe(3);
     expect(refused.err).toContain('REVIEW_METADATA_MISSING');
@@ -302,6 +319,328 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(r.out + r.err).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
     }
   }, 120_000);
+
+  describe('receipts and the review records behind them', () => {
+    const critical = (f: Fixture, more: object = {}, row: object = {}) => f.ok('review-log', '--finish', f.start(), JSON.stringify({ ...pass, ...row, converged: false, status: 'issues_found', issues_found: 1, critical: 1,
+      findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open', ...more }] }));
+    const moved = (f: Fixture): Fixture => {
+      fs.writeFileSync(path.join(f.work, 'other.ts'), 'export const other = 1;\n');
+      f.repo.git('add', '.');
+      f.repo.git('commit', '-qm', 'more');
+      f.repo.git('push', '-q', 'origin', branch);
+      return { ...f, head: f.repo.git('rev-parse', 'HEAD'), tree: f.repo.git('rev-parse', 'HEAD^{tree}') };
+    };
+    const rewrite = (f: Fixture, p: ReturnType<typeof pipeline>, ...args: string[]) => f.call('ship-receipt', 'write', '--pr', '42', '--head', f.head, '--base', 'main', '--ci', `@${path.join(f.run, 'ci.json')}`,
+        '--pregate', path.join(f.run, 'pregate.json'), '--run', 'second', '--body', p.body, ...args);
+    const written = (f: Fixture, p: ReturnType<typeof pipeline>, ...args: string[]) => {
+      const ruled = f.call('approvals', 'rulings').out.split('\n').filter(l => l.startsWith('Ruled note:')).join('\n');
+      fs.writeFileSync(p.body, `Check size.\n\n${ruled}\n<!-- gstack:agent-notes -->\n`);
+      const issued = rewrite(f, p, ...args);
+      expect(issued.status, issued.err).toBe(0);
+      return extractReceipt(p.text()).receipt!;
+    };
+    /** Runs `fn` as another machine would, holding only the log lines `keep` lets through. */
+    const elsewhere = (f: Fixture, fn: () => void, keep?: (row: any, i: number) => boolean) => {
+      const dir = path.dirname(f.log);
+      const rows = fs.readFileSync(f.log, 'utf8').split('\n').filter(Boolean);
+      fs.renameSync(dir, `${dir}.aside`);
+      try {
+        if (keep) {
+          fs.mkdirSync(dir);
+          fs.writeFileSync(f.log, rows.filter((l, i) => keep(JSON.parse(l), i)).map(l => l + '\n').join(''));
+        }
+        fn();
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.renameSync(`${dir}.aside`, dir);
+      }
+    };
+    /** The receipt as an earlier version wrote it: with no look at the log, and no list of the reviews in it. */
+    const writtenBlind = (f: Fixture, passes = 1) => {
+      const p = pipeline(f);
+      elsewhere(f, () => {
+        f.repo.reviewed = true;
+        const receipt = written(f, p);
+        f.repo.reviewed = false;
+        delete receipt.reviews;
+        fs.writeFileSync(p.body, renderReceiptBlock({ ...receipt, review_loop: { passes, blocking_found: 0, deferred: 0 } }));
+      });
+      return p;
+    };
+    const rule = (f: Fixture, finding: string) => f.ok('approvals', 'rule', '--finding', finding, '--head', f.head, '--reason', 'ships as a disclosed note', '--by', 'Repo Owner', '--words', 'Ship it as a note', '--owner-ref', 'TEST-1:1');
+
+    test('a receipt an earlier version wrote over an open critical is refused by verify, ready and land, until the owner rules on it', () => {
+      const f = fixture();
+      dispatch(f);
+      critical(f);
+      const later = moved(f);
+      const p = writtenBlind(later);
+      p.refusesToLand('worker.ts:1:logic');
+      p.refusesToLand('have its owner rule on it');
+      elsewhere(later, () => p.refusesToLand('does not say which reviews ran'));
+      elsewhere(later, () => p.refusesToLand('does not say which reviews ran'), row => !row.critical);
+      rule(later, 'worker.ts:1:logic');
+      p.refusesToLand('run /gstack-ship again on the machine where the reviews ran');
+      expect(written(later, p, '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}').reviews).toHaveLength(4);
+      p.verify();
+    }, 240_000);
+
+    test('a clean receipt lands, and is replaced, only where every review it lists is on record', () => {
+      const f = fixture();
+      dispatch(f);
+      expect(f.summarize().status).toBe(0);
+      const p = pipeline(f);
+      expect(p.issue().status).toBe(0);
+      p.verify();
+      elsewhere(f, () => {
+        p.refusesToLand('3 of the 3 its receipt lists are missing');
+        for (const r of p.landing()) expect(JSON.stringify(r)).not.toContain('blocking findings open');
+      });
+      elsewhere(f, () => {
+        p.refusesToLand('1 of the 3 its receipt lists are missing');
+        const replaced = rewrite(f, p);
+        expect(replaced.status, replaced.out).toBe(3);
+        expect(replaced.err).toContain('REVIEW_RECORDS_MISSING');
+      }, (_, i) => i > 0);
+    }, 240_000);
+
+    test('a receipt that only counts more reviews than are on record is replaced after one full review of the commit', () => {
+      const f = fixture();
+      const p = writtenBlind(f, 5);
+      const refused = rewrite(f, p);
+      expect(refused.status, refused.out).toBe(3);
+      expect(refused.err).toContain('counts 5 review passes and this machine has 1 on record');
+      dispatch(f);
+      expect(rewrite(f, p).status).toBe(0);
+      p.verify();
+    }, 180_000);
+
+    test('a docs-only change with no reviews lands on a machine with no log, and its receipt says none ran', () => {
+      const f = fixture();
+      const { git } = f.repo;
+      git('checkout', '-q', '--detach', 'origin/main');
+      git('branch', '-qf', branch);
+      git('checkout', '-q', branch);
+      fs.mkdirSync(path.join(f.work, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(f.work, 'docs', 'guide.md'), 'How to set the size.\n');
+      git('add', '.');
+      git('commit', '-qm', 'docs');
+      git('push', '-qf', 'origin', branch);
+      const docs = { ...f, head: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}') };
+      elsewhere(docs, () => {
+        const p = pipeline(docs);
+        const receipt = written(docs, p);
+        expect(receipt.reviews).toEqual([]);
+        expect(receipt.review_loop).toBeUndefined();
+        p.verify();
+      });
+    }, 120_000);
+
+    const unreviewed = (f: Fixture, p: ReturnType<typeof pipeline>, ...args: string[]) => {
+      fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+      return rewrite(f, p, ...args);
+    };
+    const undo = ['--not-reviewed', 'revert the commit'];
+    const said = 'NOT REVIEWED: can be undone';
+
+    test('a code change nobody reviewed lands only when its receipt says so and how to undo it', () => {
+      const f = fixture();
+      const p = pipeline(f);
+      const reviewed = written(f, p);
+      elsewhere(f, () => {
+        const silent = unreviewed(f, p);
+        expect(silent.status, silent.out).toBe(3);
+        expect(silent.err).toContain('no review of this change is on record');
+        expect(silent.err).toContain('on the machine where the reviews ran');
+        expect(silent.err).toContain('--not-reviewed "<how to undo it>"');
+        for (const [args, why] of [[['--not-reviewed'], 'needs one line'], [[...undo, '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}'], '--review-loop records one']] as const) {
+          const bad = unreviewed(f, p, ...args);
+          expect([bad.status, bad.err.includes(why)], bad.err).toEqual([1, true]);
+        }
+        const stated = unreviewed(f, p, ...undo);
+        expect(stated.status, stated.err).toBe(0);
+        expect(stated.err).toContain(said);
+        const receipt = extractReceipt(p.text()).receipt!;
+        expect(receipt).toMatchObject({ schema_version: 2, review: said, undo: 'revert the commit' });
+        for (const k of ['review_loop', 'reviews', 'review_depth', 'outside_voice']) expect(receipt).not.toHaveProperty(k);
+        p.verify();
+        const shown = [...p.landing().map(r => JSON.stringify(r)), f.call('ship-receipt', 'verify', '--body', p.body, '--root', f.work).out];
+        for (const text of shown) {
+          expect(text).toContain(said);
+          expect(text).not.toMatch(/passes=|blocking_found=/);
+        }
+        fs.writeFileSync(p.body, renderReceiptBlock({ ...reviewed, reviews: [] }));
+        p.refusesToLand('no review of this change is on record');
+      });
+    }, 240_000);
+
+    test('a change cannot say it was not reviewed once a review of it began, here or on the pull request', () => {
+      const f = fixture();
+      const p = pipeline(f);
+      const refused = (why: string) => {
+        const r = rewrite(f, p, ...undo);
+        expect([r.status, r.err.includes(why)], r.err).toEqual([3, true]);
+      };
+      const fresh = () => fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+      fresh();
+      refused("this branch's review log holds 1");
+      dispatch(f);
+      const log = fs.readFileSync(f.log);
+      fs.rmSync(f.log);
+      refused('one started at');
+      fs.writeFileSync(f.log, log);
+      elsewhere(f, () => {
+        const receipt = (more: object) => fs.writeFileSync(p.body, renderReceiptBlock({ schema_version: 1, pr: 42, head: f.head, base: 'main', ...more }));
+        receipt({ reviews: ['0123456789abcdef'] });
+        refused('the review records for this pull request are not all on this machine');
+        receipt({ review_loop: { passes: 1, blocking_found: 0, deferred: 0 } });
+        refused("the pull request's receipt counts 1 review pass");
+        fresh();
+        expect(rewrite(f, p, ...undo).status).toBe(0);
+      });
+      p.refusesToLand('but a review of it is on record');
+    }, 240_000);
+
+    test('an open critical is refused on the commit itself when the branch has had fewer than two reviews', () => {
+      const f = fixture();
+      fs.rmSync(f.log);
+      critical(f);
+      expect(readBranchRoundSummary(f.work, { ...process.env, ...f.repo.env }, { base: 'main' })!.rounds).toBe(1);
+      writtenBlind(f).refusesToLand('worker.ts:1:logic');
+    }, 120_000);
+
+    const clean = { ...pass, status: 'clean', issues_found: 0, critical: 0 };
+    const noted = [{ fingerprint: 'worker.ts:1:logic', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }];
+    const log = (skill: string, row: object) => (f: Fixture) => f.ok('review-log', '--finish', f.ok('review-log', '--start', skill), JSON.stringify({ ...row, skill }));
+    for (const [what, answer, secondModel] of [
+      ['a clean single-reader row', log('codex-review', { ...clean, review_scope: undefined, pass: 3 })],
+      ['a single-reader row of the same pass that lists it only as a note', log('codex-review', { ...clean, review_scope: undefined, pass: 2, findings: noted })],
+      ['a second second-model row of the same pass that lists it only as a note', (f: Fixture) => {
+        const row = { ...clean, review_scope: undefined, pass: 2 };
+        log('codex-review', { ...row, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'worker.ts:9:lost-update', severity: 'CRITICAL', blocking: true, action: 'open' }] })(f);
+        log('codex-review', { ...row, findings: [{ ...noted[0], fingerprint: 'worker.ts:9:lost-update' }] })(f);
+      }, 'worker.ts:9:lost-update'],
+      ['a clean full review that never mentions it', log('review', { ...clean, pass: 3 })],
+      ['a clean full review that lists it only as a note', log('review', { ...clean, pass: 3, findings: noted })],
+      ['a clean first pass of a new run', log('review', clean)],
+    ] as [string, (f: Fixture) => unknown, string?][]) test(`an open critical logged after a good receipt still refuses it on the same commit after ${what}`, () => {
+      const f = fixture();
+      dispatch(f);
+      expect(f.summarize().status).toBe(0);
+      const p = pipeline(f);
+      const issued = p.issue();
+      expect(issued.status, issued.err).toBe(0);
+      p.verify();
+      const { reviews: _, ...earlier } = extractReceipt(p.text()).receipt!;
+      if (!secondModel) critical(f, {}, { pass: 2 });
+      answer(f);
+      p.refusesToLand(secondModel ?? 'worker.ts:1:logic');
+      fs.writeFileSync(p.body, renderReceiptBlock(earlier));
+      p.refusesToLand(secondModel ?? 'worker.ts:1:logic');
+    }, 240_000);
+
+    test('an owner hold recorded as a rejected ship_hold stops landing, and the owner approving it later lets the same receipt land', () => {
+      const f = fixture();
+      dispatch(f);
+      expect(f.summarize().status).toBe(0);
+      const p = pipeline(f);
+      const issued = p.issue();
+      expect(issued.status, issued.err).toBe(0);
+      p.verify();
+      const say = (outcome: string, words: string) => {
+        Bun.sleepSync(1100);
+        f.ok('approvals', 'add', '--branch', branch, '--scope', 'ship_hold', '--outcome', outcome, '--by', 'Repo Owner', '--ask', 'Ship it?', '--words', words);
+      };
+      say('rejected', 'hold this until Monday');
+      p.refusesToLand('ship_hold');
+      say('approved', 'yes, ship it');
+      p.verify();
+    }, 240_000);
+
+    test('a fixed critical lands once a fix and a later clean review close it, or when the receipt records that they did', () => {
+      const f = fixture();
+      const rows = lines(f.log);
+      Object.assign(rows[0], { critical: 1, findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open' }] });
+      fs.writeFileSync(f.log, rows.map(r => JSON.stringify(r) + '\n').join(''));
+      writtenBlind(f).refusesToLand('worker.ts:1:logic');
+      dispatch(f);
+      expect(f.summarize().status).toBe(0);
+      const p = pipeline(f);
+      const issued = p.issue();
+      expect(issued.status, issued.err).toBe(0);
+      p.verify();
+      critical(f, { ledger_id: 'p1/red-team#1' });
+      const later = moved(f);
+      const q = writtenBlind(later);
+      q.refusesToLand('worker.ts:1:logic');
+      const { receipt } = extractReceipt(q.text());
+      const reviews = reviewRecordIds(readBranchRoundSummary(f.work, { ...process.env, ...f.repo.env }, { base: 'main' }));
+      fs.writeFileSync(q.body, renderReceiptBlock({ ...receipt!, reviews, cleared_by_trailer: [{ id: 'p1/red-team#1', commit: later.head, review: later.head }] }));
+      q.verify();
+    }, 240_000);
+  });
+
+  describe('rounds an earlier version added only to match a claimed count', () => {
+    const env = (f: Fixture) => ({ ...process.env, ...f.repo.env });
+    const claim = (f: Fixture) => {
+      const { file, branch: name, slug } = branchRoundsPath(f.work, env(f));
+      const at = new Date().toISOString();
+      const [head, tree] = [f.repo.git('rev-parse', 'HEAD'), f.repo.git('rev-parse', 'HEAD^{tree}')];
+      const kept = fs.existsSync(file) ? json(file) : { v: 1, branch: name, slug, updated_at: at, rounds: [], stops: [] };
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      write(file, { ...kept, rounds: [...kept.rounds, ...['receipt', 'lab:receipt', 'stop'].map((kind, i) => ({ id: `${kind}:earlier:${head.slice(0, 12)}:${i + 1}`, round_kind: 'full', source: kind === 'stop' ? 'stop' : 'receipt', head, tree, base: 'main',
+        started_at: at, completed_at: at, status: 'clean', blocking_open: [], evidence_paths: [file] }))] });
+    };
+    const next = (f: Fixture) => f.ok('review-plan', '--base', 'main').split('\n').find(l => l.startsWith('NEXT:'));
+
+    test('never close the finding a stop left open, in the receipt or at landing', () => {
+      const f = fixture();
+      dispatch(f);
+      expect(f.summarize().status).toBe(0);
+      const p = pipeline(f);
+      expect(p.issue().status).toBe(0);
+      p.verify();
+      expect(recordBranchStop(f.work, env(f), { run: 'stopped', head: f.head, tree: f.tree, passes: 1, unresolvedBlockers: ['worker.ts:1:logic'] }).ok).toBe(true);
+      claim(f);
+      expect(recordBranchStop(f.work, env(f), { run: 'stopped', head: f.head, tree: f.tree, passes: 9, unresolvedBlockers: [] }).ok).toBe(true);
+      const summary = readBranchRoundSummary(f.work, env(f), { base: 'main' })!;
+      expect(summary.unresolved_blockers).toEqual(['worker.ts:1:logic']);
+      expect(summary.evidence.valid).toBe(false);
+      expect(next(f)).toStartWith('NEXT: stop');
+      const body = p.text();
+      const again = p.issue();
+      expect(again.status, again.out + again.err).toBe(3);
+      expect(again.err).toContain('worker.ts:1:logic');
+      fs.writeFileSync(p.body, body);
+      p.refusesToLand('worker.ts:1:logic');
+    }, 180_000);
+
+    test('a receipt that claims extra passes does not close a critical logged after it', () => {
+      const f = fixture();
+      dispatch(f);
+      const p = pipeline(f);
+      write(f.summary, { passes: 5, blocking_found: 0, deferred: 0 });
+      expect(p.issue().status).toBe(0);
+      p.verify();
+      f.ok('review-log', '--finish', f.start(), JSON.stringify({ ...pass, converged: false, status: 'issues_found', issues_found: 1, critical: 1,
+        findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open' }] }));
+      const again = p.issue();
+      expect(again.status, again.out + again.err).toBe(3);
+      expect(again.err).toContain('worker.ts:1:logic');
+    }, 120_000);
+
+    test('count as no review, so a branch moved from another build gets its full review', () => {
+      const f = fixture();
+      fs.rmSync(f.log);
+      claim(f);
+      expect(readBranchRoundSummary(f.work, env(f), { base: 'main' })).toMatchObject({ rounds: 0, full: 0, records: [], evidence: { valid: false } });
+      expect(next(f)).toStartWith('NEXT: full');
+      f.ok('review-continuity', 'snapshot', '--task', 'T1', '--base', 'main');
+      f.repo.git('checkout', '-qb', 'moved');
+      f.ok('review-continuity', 'transition', '--task', 'T1', '--from', branch, '--to', 'moved', '--base', 'main');
+      expect(next(f)).toStartWith('NEXT: full');
+    }, 120_000);
+  });
 
   test('recovered legacy receipts carry cleanly across same-tree and metadata commits and refuse tampered carry proofs', () => {
     const f = fixture();

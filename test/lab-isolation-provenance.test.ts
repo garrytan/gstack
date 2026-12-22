@@ -51,7 +51,6 @@ import {
   readAuthorizedReadOnlyReview,
   readBranchRoundSummary,
   reconcileExternalPrHistoryFromBody,
-  recordBranchReceiptRounds,
   recordBranchStop,
   retireCancelledZeroReaderRound,
   unresolvedCapStopAt,
@@ -77,6 +76,7 @@ import { openRelease } from '../lib/release-stamp';
 import { changeRunRecord, readRunRecord, runRecordPath } from '../lib/ship-run-record';
 import { bindPreflightLedger, endClosedRun, liveRun } from '../lib/ship-run-live';
 import { stopReviewLoop } from '../lib/pr-review-history';
+import { LISTED_REVIEW, seedListedReview } from './helpers/recorded-review-fixture';
 import {
   cleanupFixtures,
   cleanupSeed,
@@ -1604,7 +1604,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     // 3. guardBranchLedgerWrite uses per-key consumable queues: never clones a stable entry,
     // preserves duplicate stable entries, and never overwrites a lab entry sharing a stable ID.
     const ledgerFile = path.join(sr, 'queue-ledger.json');
-    const baseRound = { id: 'receipt:run1:' + head.slice(0, 12) + ':1', round_kind: 'full', source: 'receipt', head, tree: treeSha, started_at: '2026-12-17T01:00:00Z', completed_at: '2026-12-17T01:00:00Z', status: 'clean', blocking_open: [], evidence_paths: [] };
+    const baseRound = { id: 'dispatch:run1:' + head.slice(0, 12) + ':1', round_kind: 'full', source: 'dispatch', head, tree: treeSha, started_at: '2026-12-17T01:00:00Z', completed_at: '2026-12-17T01:00:00Z', status: 'clean', blocking_open: [], evidence_paths: [] };
     const dupStop1 = { at: '2026-12-17T01:00:00Z', head, tree: treeSha, reason: 'PR_ROUND_CAP', source: 'stop', run: 'r1', rounds: 2, cap: 2, unresolved_blockers: ['a.ts::1'], evidence_paths: [] };
     const dupStop2 = { at: '2026-12-17T01:00:00Z', head, tree: treeSha, reason: 'PR_ROUND_CAP', source: 'cap-refusal', run: 'r2', rounds: 2, cap: 2, unresolved_blockers: ['a.ts::2'], evidence_paths: [] };
     fs.writeFileSync(ledgerFile, JSON.stringify({ v: 1, branch, slug: 'example-p4', updated_at: '2026-12-17T01:00:00Z', rounds: [baseRound], stops: [dupStop1, dupStop2] }), 'utf8');
@@ -1630,15 +1630,14 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     expect((guarded.stops as Array<Record<string, unknown>>).length).toBe(2);
     expect((guarded.stops as Array<Record<string, unknown>>).some(s => s.run === 'r2')).toBe(true);
 
-    // 4. recordBranchReceiptRounds & recordBranchStop namespace lab IDs so stable round count stays 1.
+    // 4. recordBranchStop namespaces lab IDs so stable round count stays 1.
     fs.mkdirSync(path.dirname(loc.file), { recursive: true });
     writeLedgerFileJson(loc.file, { v: 1, branch, slug: loc.slug, updated_at: '2026-12-17T01:00:00Z', rounds: [baseRound], stops: [] }, { GSTACK_STATE_ROOT: sr, HOME: sr });
-    expect(recordBranchReceiptRounds(repo, labEnv, { run: 'run1', head, tree: treeSha, passes: 2 }).ok).toBe(true);
     expect(recordBranchStop(repo, labEnv, { run: 'run1', head, tree: treeSha, passes: 2, unresolvedBlockers: ['a.ts::lab-stop'] }).ok).toBe(true);
     const afterStable = readBranchRoundSummary(repo, { GSTACK_STATE_ROOT: sr, HOME: sr }, { branch })!;
     expect(afterStable.rounds).toBe(1);
     const rawDisk = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
-    expect(rawDisk.rounds.some((r: { id: string }) => r.id.startsWith('lab:receipt:'))).toBe(true);
+    expect(rawDisk.rounds.some((r: { id: string }) => r.id.startsWith('lab:stop:'))).toBe(true);
   });
 
   test('Pass 4 regressions: lab retireCancelledZeroReaderRound, hydrateExternalPrHistory, metadata filtering, and shiftedRulings/bareAlone', () => {
@@ -3369,7 +3368,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
       fs.writeFileSync(stablePregatePath, stablePregateRaw, 'utf8');
 
       const stableReceiptAtH1 = orderReceipt({
-        schema_version: 1, head: h1, head_tree: t1, base: 'main', version: 'none', run: 'run-st-h1',
+        schema_version: 1, head: h1, head_tree: t1, base: 'main', reviews: [LISTED_REVIEW], version: 'none', run: 'run-st-h1',
         gate: { status: 'pass' }, ci: { status: 'pass' },
         pregate: 'pass',
         review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 },
@@ -3378,6 +3377,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
       fs.writeFileSync(bodyFile, placeReceipt('PR body\n', stableReceiptAtH1), 'utf8');
 
       const receiptBin = path.resolve(__dirname, '..', 'bin', 'gstack-ship-receipt');
+      seedListedReview(repo, labEnv);
       const carryRes = spawnSync('bun', ['--no-env-file', '--config=/dev/null', receiptBin, 'carry', '--body', bodyFile, '--base', 'main', '--head', h2, '--allow-repo-commands'], {
         cwd: repo, env: labEnv, encoding: 'utf8', timeout: 30_000,
       });

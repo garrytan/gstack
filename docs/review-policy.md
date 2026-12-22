@@ -336,6 +336,11 @@ clean, a `Review-Finding` trailer, or the Captain's ruled note. Fix-checks
 and the grants that bought them are gone (GST-3562 part 4), and so is the
 `cleared_by_grant` closure; a receipt written before keeps the field.
 
+A later review of the same code never closes a finding by leaving it out or by
+listing it as a note: the code has to change first, or the owner has to rule on
+it. A full review of changed code that reads clean still closes an earlier
+finding, even when it doesn't mention it.
+
 A finding whose fix commit carries its `Review-Finding:` trailer closes once a later full
 round that finished and converged, bound to its committed tree and with that
 commit inside its range (a pass 1's `range_base: null` is the whole PR), left
@@ -1205,6 +1210,21 @@ accepts ships as a [ruled note](ship-policy.md#ruled-notes), never in prose unde
 `REVIEW_LOOP:`; the review-loop exception and finish's fix-check counting
 (`FIX_CHECK:`, `fix_checked=`, `REVIEW_LOOP_EXCEPTION:`) were removed with fix-check
 grants in GST-3562 part 4.
+
+<a id="not-reviewed"></a>
+### The reviews behind a receipt, and changes with none
+
+Each machine keeps its own review log, so an empty log never means a review found nothing. `write` lists every review in the
+branch's log as `reviews` (a digest of each logged line), and refuses with
+[`REVIEW_RECORDS_MISSING`](../crew/docs/troubleshooting.md#review-records-missing) when it can't account for them. The receipt check,
+`ready`, `verify --pin` and `land` read the log on their own machine and refuse a receipt that lists a review they don't have, or
+that lists none for a change that needs one. The list is empty only for a docs-only diff the plan runs no reviewer on, or one the hosting
+service reviewed, which `review_depth.platform_review` names.
+
+A change nobody reviewed because undoing it puts everything back says so: `gstack-ship-receipt write --not-reviewed "<how to undo it>"`.
+That receipt has `schema_version: 2`, `review: "NOT REVIEWED: can be undone"` and `undo`, and no review field, and every shipping
+step prints those words. It is refused once a review of the branch began: a logged review, a dispatched run, a stop, or an earlier
+receipt that lists or counts one. Holds, rejected approvals and required checks apply as they do to any change.
 
 <a id="bounded-post-review-edits"></a>
 ### Bounded post-review edits (GST-1276, GST-1311)

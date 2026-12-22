@@ -22,6 +22,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { checkoutTree } from '../lib/review-brief';
 import { readManifest } from '../lib/review-pass';
 import { readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -38,9 +39,9 @@ function sh(cwd: string, env: Record<string, string>, cmd: string): string {
 }
 
 function runBin(cwd: string, env: Record<string, string>, name: string, args: string[]) {
-  return spawnSync(path.join(BIN, name), args, {
+  return withRecordedReview({ env: env }, name, args, {}, cwd, () => spawnSync(path.join(BIN, name), args, {
     cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
-  });
+  }));
 }
 
 function makeFixtureRepo(branch = 'feat/stage-resume-cap') {
@@ -748,7 +749,7 @@ exit 1
       const outW = path.join(workDir, 'write-out.md');
       const wLocked = runBin(dir, env, 'gstack-ship-receipt', [
         'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'lock-w',
-        '--review-loop', JSON.stringify({ passes: 2, blocking_found: 0, deferred: 0, rounds: 2 }),
+        '--review-loop', JSON.stringify({ passes: 2, blocking_found: 0, deferred: 0, rounds: 2 }), '--prior-rounds', '2', '--prior-full', '2',
         '--body', bodyW, '--out', outW,
       ]);
       expect(wLocked.status).toBe(EXIT.fail);

@@ -213,7 +213,7 @@ function conditionalReady(env: TrainEnv, o: ReadyOptions, lines: string[]): Trai
   if ('error' in info) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: info.error }, lines, 'none', 'none');
   if (info.headRefOid !== head) return outRefused({ code: 'QUEUE_NOT_READY', message: `HEAD ${head.slice(0, 12)} is not PR #${o.pr}'s pushed head ${info.headRefOid.slice(0, 12)}` }, lines, 'push, then ready again', 'none');
   const readyStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head, body: info.body ?? '', base: ctx.base });
-  if (readyStop.blocked) return outRefused({ code: 'QUEUE_NOT_READY', message: readyStop.reason }, lines, 'resolve the active owner shipping hold or stop lock before marking ready', 'none');
+  if (readyStop.blocked) return outRefused({ code: 'QUEUE_NOT_READY', message: readyStop.reason, fix: readyStop.fix }, lines, 'resolve the active owner shipping hold or stop lock before marking ready', 'none');
   const waveCheck = checkWavePin(env, o.pr, info);
   if (waveCheck && 'failure' in waveCheck) {
     return outRefused(waveCheck.failure, lines, 'fix or drop the blocked wave constituent before marking ready', 'none');

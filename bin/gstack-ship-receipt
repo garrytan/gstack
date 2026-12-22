@@ -37,7 +37,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
 import { gitPath } from '../lib/git-path';
-import { checkOutsideRepoHoldsAndStops, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { checkOutsideRepoHoldsAndStops, earlierReceiptReviewsMissing, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, openFindingsOf, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, reviewRecordIds, reviewRecordsProblem, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
@@ -54,6 +54,7 @@ import { activeBlockedFromLedger, DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlock
 import { verifySlices } from '../lib/review-slices';
 import { checkReviewWrite, receiptReviewProblem } from '../lib/review-eligibility';
 import { citationClearance } from '../lib/review-citation';
+import { isNotReviewed, NOT_REVIEWED } from '../lib/not-reviewed';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
 import { versionAtRef } from '../lib/restamp';
 import { branchSides } from '../lib/stamp-only';
@@ -196,6 +197,8 @@ write flags: --pr --head --base --version --gated-tree --predecessor --gate <jso
   --platform-review <id> (NEXT: platform's PLATFORM_REVIEW: id): records review_depth platform with capy-ai[bot]'s review <id> at HEAD;
   refused (RECEIPT_INVALID) unless the base policy has review.platform on, HEAD needs light review of a docs or tests diff with
   no numeric, results or prereg claims, and that review is on the PR at HEAD. review_depth.mode records lean, panel or platform.
+  --not-reviewed "<how to undo it>": the change had no review because undoing it puts everything back. The receipt says
+  NOT REVIEWED: can be undone, and so do ready, verify and land; refused (REVIEW_RECORDS_MISSING) once a review of the branch began.
   --review-targeted <json|@file> ({classes, rules, brief_sha, status, findings, raised_by, head}: gstack-review-dispatch verify
   --targeted-out); recorded as review_targeted bound to the receipt's product_patch_id, and refused (RECEIPT_INVALID) when the
   commit the reader read (head) is not an ancestor or a change since it carries a targeted class (gate scan included). A path only a
@@ -455,6 +458,12 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   if (rest.includes('--declare-risk') && (!declared.length || declared.some(c => !(RISK_CLASSES as readonly string[]).includes(c)))) { process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `--declare-risk ${flag(rest, '--declare-risk') ?? ''}: each class is one of ${RISK_CLASSES.join(', ')}; nothing written`) + '\n'); return EXIT.fail; }
   const review = receiptReviewAtHead(repoRoot, base, path.dirname(Bun.fileURLToPath(import.meta.url)), headSha ?? head, declared as RiskClass[]);
   let reviewDepth = review.depth;
+  const undo = rest.includes('--not-reviewed') ? (flag(rest, '--not-reviewed') ?? '').trim() : undefined;
+  if (undo !== undefined) {
+    const claims = ['--review-loop', '--review-targeted', '--outside-voice', '--platform-review', '--ledger', '--review-ledger', '--review-manifest', '--review-stages', '--docs-audit-read'].filter(f => rest.includes(f));
+    const why = !undo || undo.startsWith('--') || /[\r\n]/.test(undo) ? '--not-reviewed needs one line that says how to undo the change' : claims.length ? `--not-reviewed says no review ran, and ${claims.join(', ')} records one` : undefined;
+    if (why) { process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${why}; nothing written`) + '\n'); return EXIT.fail; }
+  }
   const platformId = flag(rest, '--platform-review');
   if (platformId !== undefined) {
     const p = platformReceiptDepth(repoRoot, base, reviewDepth, headSha ?? head, platformId, flag(rest, '--pr'));
@@ -465,7 +474,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   const excludeNow = review.exclude.state === 'active' ? review.exclude.record : null;
   const excludeGiven = flag(rest, '--review-exclude') ?? 'none';
   const excludeBound = writeExcludeBinds(repoRoot, base, headSha ?? head, review, flag(rest, '--review-exclude'), flag(rest, '--docs-post'), flag(rest, '--docs-pre'), flag(rest, '--docs-audit-read'));
-  if (!excludeBound.ok && excludeBound.packet) {
+  if (undo === undefined && !excludeBound.ok && excludeBound.packet) {
     const at = headSha ?? head;
     const where = gitPath(repoRoot, `gstack/docs-audit-read-${at.slice(0, 12)}.md`), packet = where.ok ? where.path : 'under the git directory';
     try { if (!where.ok) throw new Error(where.error); fs.mkdirSync(path.dirname(packet), { recursive: true }); fs.writeFileSync(packet, excludeBound.packet.text); }
@@ -473,12 +482,12 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_DOCS_AUDIT_READ', `${excludeBound.why}: one scoped reader (not a review round) reads ${packet}, then rerun write with --docs-audit-read <record.json> written outside the worktree ({"head":"${at}","paths":${JSON.stringify(excludeBound.packet.paths)},"reviewer":"<model>","verdict":"clean","packet_sha256":"${excludeBound.packet.sha256}"}); a finding goes to the lane's Captain; nothing written`) + '\n');
     return EXIT.fail;
   }
-  if (!excludeBound.ok) {
+  if (undo === undefined && !excludeBound.ok) {
     const builtHint = review.exclude.state === 'active' ? builtVerifiedAfterReviewHint(review.exclude.built, base, headSha ?? head) : '';
     process.stderr.write(`gstack-ship-receipt write: field=review_exclude expected=${excludeNow?.digest ?? 'none'} recorded=${excludeGiven} source=${excludeNow?.source ?? `origin/${base} (no review_exclude_paths)`}: the --review-exclude argument names another selection than ${base}'s review_exclude_paths gives ${head.slice(0, 12)} (write compares the argument, not the review ledger)${flag(rest, '--review-exclude') === undefined ? '; no --review-exclude was given, so write compared none' : ''}${excludeBound.why ? `; the docs-audit exception does not apply: ${excludeBound.why}` : ''}${builtHint}; fix: when only Step 14.5's docs audit changed files under review_exclude_paths after the review, pass its --docs-post <audit-id>-post.json and --docs-pre <its Prepare snapshot>; otherwise rerun /gstack-ship's review on ${head.slice(0, 12)} (gstack-review-dispatch pass --base ${base}), run gstack-review-dispatch verify --ledger <ledger> and write with the --review-exclude <d> its REVIEW_EXCLUDE_RECORD: line prints (none when it prints no such line); nothing written (RECEIPT_INVALID)\n`);
     return EXIT.fail;
   }
-  if (excludeBound.line) process.stderr.write(excludeBound.line + '\n');
+  if (excludeBound.ok && excludeBound.line) process.stderr.write(excludeBound.line + '\n');
   const product = reviewedProduct(repoRoot, base, head, pregateFile);
   const contextReviewed = flag(rest, '--context-reviewed');
   const scoped = contextReviewed === undefined ? undefined : readScopedReview(contextReviewed, { tree: product.head_tree ?? 'unreadable' }, []);
@@ -532,6 +541,8 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     return EXIT.refused;
   }
   let input: Partial<ShipReceipt> & { docs?: unknown; run_manifest?: RunManifest };
+  let branchReviews: ReturnType<typeof readBranchRoundSummary> = null;
+  let carriedBodies: string[] = [];
   try {
     const issuesFile = jsonArg(flag(rest, '--issues'));
     const loopRaw = jsonArg(flag(rest, '--review-loop'));
@@ -555,6 +566,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     let reviewLoop = loopRaw ? parseReviewLoop(loopRaw) : undefined;
     if (loopRaw && !reviewLoop) throw new Error('--review-loop needs integer passes, blocking_found and deferred (gstack-review-scope summary --out <file>, then @<file>)');
     const preWriteBranch = (() => { try { return readBranchRoundSummary(repoRoot, process.env, { base, head: headSha ?? head, tree: product.head_tree }); } catch { return null; } })();
+    branchReviews = preWriteBranch;
     const preWriteAuthRecords = preWriteBranch ? preWriteBranch.records.filter(r => isAuthoritativeForChannel(r, process.env)) : [];
     const preWriteExtR = preWriteBranch ? Math.max(0, preWriteBranch.rounds - preWriteAuthRecords.filter(r => !r.read_only).length) : 0;
     const preWriteExtF = preWriteBranch ? Math.max(0, preWriteBranch.full - preWriteAuthRecords.filter(r => !r.read_only && r.round_kind === 'full').length) : 0;
@@ -591,10 +603,6 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     for (const t of byReview) process.stderr.write(`REVIEW_CLEAR: ${t.id} (fixed by ${t.commit.slice(0, 12)}, which changed its file after it was raised and carries no Review-Finding trailer; read clean by the full review at ${t.review.slice(0, 12)})\n`);
     const open = ruledOpen.filter(id => !byTrailer.some(t => t.id === id) && !byReview.some(t => t.id === id));
     if (open.length) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${open.join(', ')}; nothing written`) + '\n'); return EXIT.refused; }
-    if (preWriteBranch?.unlocated_blocking) {
-      process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', 'unlocated or unreadable blocking review findings remain open on this branch; nothing written') + '\n');
-      return EXIT.refused;
-    }
     const clearedIdsAndFps = new Set<string>();
     for (const t of [...byTrailer, ...byReview]) {
       clearedIdsAndFps.add(t.id);
@@ -602,9 +610,9 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         if (typeof b !== 'string' && b.id === t.id && b.fingerprint) clearedIdsAndFps.add(b.fingerprint);
       }
     }
-    const branchOpen = (preWriteBranch?.unresolved_blockers ?? []).filter(id => !clearedIdsAndFps.has(id));
-    if (branchOpen.length) {
-      process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${branchOpen.join(', ')}; nothing written`) + '\n');
+    const branchOpen = openFindingsOf(preWriteBranch, clearedIdsAndFps);
+    if (branchOpen) {
+      process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${branchOpen.detail}; nothing written`) + '\n');
       return EXIT.refused;
     }
     let liveBody = '';
@@ -665,6 +673,9 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         }
       }
     }
+    carriedBodies = [bodyFile && fs.existsSync(bodyFile) ? fs.readFileSync(bodyFile, 'utf8') : '', liveBody];
+    const recordsGap = carriedBodies.map(b => earlierReceiptReviewsMissing(preWriteBranch, b, at)).find(Boolean);
+    if (recordsGap) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'REVIEW_RECORDS_MISSING', `${recordsGap}; nothing written`) + '\n'); return EXIT.refused; }
     const stopCheckBase = {
       ...(liveBranchForStop ? { branch: liveBranchForStop } : {}),
       requireBranch: liveHasHeadRefName,
@@ -677,6 +688,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       productPatchId: product.product_patch_id ?? 'none',
       excluded: review.exclude.state === 'active' ? review.exclude.excluded : undefined,
       scoped: scoped?.ok ? scoped.review.paths : undefined,
+      cleared: clearedIdsAndFps,
     };
     const capStop = unresolvedCapStopAt(repoRoot, process.env, { ...stopCheckBase, body: bodyText });
     if (capStop.blocked) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${capStop.reason}; nothing written`) + '\n'); return EXIT.refused; }
@@ -807,17 +819,18 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       session_kind: sessionKind, artifacts_consumed: flag(rest, '--artifacts-consumed'), run: runFlag(rest), thread: flag(rest, '--thread'),
       policy: flag(rest, '--policy') ?? tree?.policy, queue_mode: flag(rest, '--queue-mode'), preregistration: flag(rest, '--preregistration'), history: flag(rest, '--history'),
       ...pregate, issues: issuesFile ? receiptIssuesFrom(issuesFile) : undefined, approval: approval.kind === 'ok' ? approval.approval : undefined,
-      review_loop: reviewLoop, ...(docs?.ok ? { docs: docs.docs } : {}), ...product,
+      review_loop: reviewLoop, reviews: reviewRecordIds(preWriteBranch), ...(docs?.ok ? { docs: docs.docs } : {}), ...product,
       gstack_version: installedGstackVersion(), review_depth: reviewDepth, cleared_by_trailer: byTrailer.length ? byTrailer : undefined, cleared_by_review: byReview.length ? byReview : undefined, ruled_notes: ruledNotes.length ? ruledNotes.map(publicRuledNote) : undefined, gate_dispositions: gateDispositions.map(publicGateDisposition), mechanical: mechanical.length ? mechanical : undefined, review_targeted: targeted?.ok ? targeted.targeted : undefined,
       design: review.frontend ? { mode: 'static', reason: 'no preview declared' } : undefined,
       base_red: pause ? receiptBaseRed(pause) : undefined,
       review_exclude: receiptExclude(review.exclude),
       review_exclude_fallback: receiptExcludeFallback(review.exclude),
-      docs_audit_read: excludeBound.read,
+      docs_audit_read: excludeBound.ok ? excludeBound.read : undefined,
       no_stop: noStopArg(flag(rest, '--no-stop')),
       outside_voice: voice,
       ...(runManifest ? { run_manifest: runManifest } : {}),
       ...stampToolProvenance(process.env),
+      ...(undo !== undefined ? { schema_version: 2, review: NOT_REVIEWED, undo, review_loop: undefined, reviews: undefined, review_depth: undefined, cleared_by_trailer: undefined, cleared_by_review: undefined, review_targeted: undefined, outside_voice: undefined, review_exclude: undefined, review_exclude_fallback: undefined, docs_audit_read: undefined } : {}),
     };
   } catch (e: any) { process.stderr.write(`gstack-ship-receipt write: ${e.message}\n`); return EXIT.usage; }
   if (input.pr !== undefined && !Number.isInteger(input.pr)) { process.stderr.write('gstack-ship-receipt write: --pr must be an integer\n'); return EXIT.usage; }
@@ -828,13 +841,18 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     process.stderr.write('gstack-ship-receipt write: nothing written\n');
     return EXIT.fail;
   }
+  const records = reviewRecordsProblem(repoRoot, process.env, branchReviews, receipt, carriedBodies);
+  if (records) {
+    process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'REVIEW_RECORDS_MISSING', `${records.reason}; nothing written`) + '\n');
+    return EXIT.refused;
+  }
   const leaks = publicReceiptLeaks(receipt);
   const visibility = leaks.length ? repoVisibility(repoRoot, process.env, flag(rest, '--repo')) : 'private';
   if (renderMode(visibility, false) !== 'full') {
     process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `the receipt holds ${leaks.join(', ')}, and the repository's visibility is ${visibility}, not private: a PR body is public, so pass --run <the run dir's name>, leave --thread out and keep home paths and Capy thread or message ids out of every flag and of the records the receipt copies (no-stop evidence, gate dispositions, CI-carry and flaky exceptions); nothing written`) + '\n');
     return EXIT.fail;
   }
-  const targetedVerdict = receiptTargetedAtHead(repoRoot, `origin/${base.replace(/^origin\//, '')}`, receipt, receipt.head);
+  const targetedVerdict = undo !== undefined ? { ok: true as const, line: '' } : receiptTargetedAtHead(repoRoot, `origin/${base.replace(/^origin\//, '')}`, receipt, receipt.head);
   if (targetedVerdict.line.includes('(unchecked: ')) process.stderr.write(targetedVerdict.line + '\n');
   if (!targetedVerdict.ok) {
     process.stderr.write(`${targetedVerdict.line}\n${resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${targetedVerdict.message}; run the targeted reader on HEAD and pass its record (--review-targeted @<gstack-review-dispatch verify --targeted-out file>); nothing written`)}\n`);
@@ -910,19 +928,6 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     if (!extPersisted.ok) {
       process.stderr.write(`gstack-ship-receipt write: BRANCH_LEDGER_PERSIST_FAILED (${extPersisted.error}); nothing written\n`);
       return EXIT.fail;
-    }
-  }
-  const receiptRounds = receipt.review_loop
-    ? Math.max(receipt.review_loop.passes, Math.max(0, (receipt.review_loop.rounds ?? 0) - (receipt.review_loop.fix_checks ?? 0)))
-    : 0;
-  if (receiptRounds > 0) {
-    const recTree = product.head_tree ?? git(['rev-parse', '--verify', '--quiet', `${receipt.head}^{tree}`], repoRoot) ?? '';
-    if (recTree) {
-      const roundsPersisted = recordBranchReceiptRounds(repoRoot, process.env, { run: receipt.run, head: receipt.head, tree: recTree, passes: receiptRounds, base });
-      if (!roundsPersisted.ok) {
-        process.stderr.write(`gstack-ship-receipt write: BRANCH_LEDGER_PERSIST_FAILED (${roundsPersisted.error}); nothing written\n`);
-        return EXIT.fail;
-      }
     }
   }
   if (body && pendingBodyWrite !== null) fs.writeFileSync(body, pendingBodyWrite);
@@ -1443,6 +1448,7 @@ function cmdCarry(rest: string[], json: boolean): number {
   const receipt = ex.receipt;
   if (!isAuthoritativeForChannel(receipt, process.env)) return refused('RECEIPT_CARRY_REFUSED', 'the receipt was written by an experimental lab session and cannot be carried into stable publishing; run /gstack-ship on stable');
   if (pr !== undefined && receipt.pr !== undefined && String(receipt.pr) !== pr) return refused('RECEIPT_CARRY_REFUSED', `the receipt names pr=${receipt.pr}, not this PR`);
+  if (isNotReviewed(receipt)) return refused('RECEIPT_CARRY_REFUSED', `the receipt says ${NOT_REVIEWED}, so there is no review to carry; once ${head.slice(0, 12)}'s own checks pass, run gstack-ship-receipt write there with --not-reviewed`);
   if (receipt.base_red) return refused('QUEUE_RECEIPT_CONDITIONAL', 'the receipt is paused on a red base, so there is nothing passing to carry; /gstack-ship --resume <record> re-runs Step 5 and writes a full receipt');
   const from = receipt.head.toLowerCase();
   if (!/^[0-9a-f]{40,64}$/.test(from)) return refused('RECEIPT_CARRY_REFUSED', `the receipt's head ${receipt.head.slice(0, 12)} is not a full commit id`);
@@ -2503,6 +2509,7 @@ function cmdManifestHash(rest: string[], json: boolean): number {
   return EXIT.ok;
 }
 
+const notReviewedLine = (r: ShipReceipt | undefined) => (isNotReviewed(r) ? `${NOT_REVIEWED} (undo: ${r!.undo})\n` : '');
 function cmdVerify(rest: string[], json: boolean): number {
   const missing = findMissingFlagOperands(rest, ['--body', '--pr', '--repo', '--skill-file', '--overlay', '--root']);
   if (missing.length > 0) {
@@ -2628,14 +2635,14 @@ function cmdVerify(rest: string[], json: boolean): number {
       ? unresolvedCapStopAt(verifyRoot, process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined })
       : checkOutsideRepoHoldsAndStops(process.cwd(), process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: Boolean(requestedPr), head: recHeadStr, tree: recTreeStr, body });
     if (capStopLegacy.blocked) {
-      legacyMismatches.push({ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopLegacy.blockers, reason: capStopLegacy.reason });
+      legacyMismatches.push({ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopLegacy.blockers, reason: capStopLegacy.fix ? `${capStopLegacy.reason}; fix: ${capStopLegacy.fix}` : capStopLegacy.reason });
     }
     if (legacyMismatches.length > 0) {
       for (const m of legacyMismatches) process.stderr.write(resultLine('gstack-ship-receipt verify', m.field === 'review_loop' ? 'RECEIPT_BLOCKER_OPEN' : 'RECEIPT_INVALID', `${m.field}: ${m.reason}`) + '\n');
       if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: true, receipt: ex.receipt, mismatches: legacyMismatches, errors: [] }) + '\n');
       return EXIT.fail;
     }
-    process.stdout.write(json ? JSON.stringify({ ok: true, found: true, legacy: true, receipt: ex.receipt, mismatches: [] }) + '\n' : 'MANIFEST_VERIFY: legacy (no run_manifest)\n');
+    process.stdout.write(json ? JSON.stringify({ ok: true, found: true, legacy: true, receipt: ex.receipt, mismatches: [] }) + '\n' : `MANIFEST_VERIFY: legacy (no run_manifest)\n${notReviewedLine(ex.receipt)}`);
     return EXIT.ok;
   }
   const verified = verifyRunManifest(manifest, { skillPath: skillFile, overlayPaths: overlays, rootDir });
@@ -2651,7 +2658,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   const capStopManifest = verifyRoot && recHeadStr
     ? unresolvedCapStopAt(verifyRoot, process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined })
     : checkOutsideRepoHoldsAndStops(process.cwd(), process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: Boolean(requestedPr), head: recHeadStr, tree: recTreeStr, body });
-  const capMismatches = capStopManifest.blocked ? [{ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopManifest.blockers, reason: capStopManifest.reason }] : [];
+  const capMismatches = capStopManifest.blocked ? [{ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopManifest.blockers, reason: capStopManifest.fix ? `${capStopManifest.reason}; fix: ${capStopManifest.fix}` : capStopManifest.reason }] : [];
   const allMismatches = [...verified.mismatches, ...bindingMismatches, ...liveHeadMismatch, ...capMismatches];
   const ok = allMismatches.length === 0 && nonManifestErrors.length === 0;
   if (!ok) {
@@ -2663,7 +2670,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   const m = manifest as RunManifest;
   const parts = [`manifest_sha=${m.manifest_sha.slice(0, 12)}`];
   if (m.prompt_sha) parts.push(`prompt_sha=${m.prompt_sha.slice(0, 12)}`);
-  process.stdout.write(json ? JSON.stringify({ ok: true, found: true, legacy: false, receipt: ex.receipt, run_manifest: m, computed_manifest_sha: verified.computed_manifest_sha, ...(verified.computed_prompt_sha ? { computed_prompt_sha: verified.computed_prompt_sha } : {}), mismatches: [] }) + '\n' : `MANIFEST_VERIFY: ok ${parts.join(' ')}\n`);
+  process.stdout.write(json ? JSON.stringify({ ok: true, found: true, legacy: false, receipt: ex.receipt, run_manifest: m, computed_manifest_sha: verified.computed_manifest_sha, ...(verified.computed_prompt_sha ? { computed_prompt_sha: verified.computed_prompt_sha } : {}), mismatches: [] }) + '\n' : `MANIFEST_VERIFY: ok ${parts.join(' ')}\n${notReviewedLine(ex.receipt)}`);
   return EXIT.ok;
 }
 

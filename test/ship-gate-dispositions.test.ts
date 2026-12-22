@@ -252,9 +252,16 @@ describe('a disposition the lane makes for itself is refused or ignored (GST-249
     // Without a clean review on the rewritten commit, the open gate finding from the prior review still blocks write
     const blocked = f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '906', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
     expect(blocked.status).toBe(EXIT.refused);
-    // Once a clean pass lands on the rewritten commit, write succeeds with gate_dispositions: [] and never crashes on the GC'd head
-    log(f, 'review', { pass: 2, range_base: null, completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] });
-    const ok = f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '906', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
+    // The rewritten commit holds the same code, so a clean pass on it closes nothing. One on a changed commit does: write succeeds with
+    // gate_dispositions: [] and never crashes on the GC'd head
+    const cleanPass = () => log(f, 'review', { pass: 2, range_base: null, completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] });
+    const writeAgain = () => f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '906', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
+    cleanPass();
+    expect(writeAgain().stderr).toContain(GATE);
+    f.write({ 'tests/balance.test.ts': TEST_V1 + '// checked\n' });
+    f.commit('restore the limit');
+    cleanPass();
+    const ok = writeAgain();
     expect(ok.status, ok.stderr).toBe(EXIT.ok);
     expect(extractReceipt(ok.stdout).receipt?.gate_dispositions).toEqual([]);
   });
