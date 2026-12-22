@@ -56,7 +56,7 @@ export interface DailyInput {
   candidate: string;
   /** When stable last moved (epoch ms); null when there is no stable yet. */
   stableMovedAt: number | null;
-  /** A release or a started cut newer than the one stable points at (stable was rolled back, or a cut stopped half-way): the gap counts from it. */
+  /** A release newer than the one stable points at (stable was rolled back from it): the gap counts from it. */
   newer?: { at: number; what: string } | null;
   /** The candidate is newer than stable. */
   gatedChanges: boolean;

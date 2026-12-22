@@ -4,3 +4,4 @@
 
 ### Fixed
 - **Rolling `stable` back no longer lets a second release out early.** The wait now counts from the newest release, including one that was withdrawn. A withdrawn version is never released again. The rollback itself is never held.
+- **A stable release that fails part-way no longer leaves its version tag behind.** The tag and `stable` now move together or not at all. If GitHub cannot show the last release, the tool releases nothing and says to try again later.

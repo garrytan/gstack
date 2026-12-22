@@ -54,7 +54,6 @@ function fakeGh(state: State): Gh {
     if (rest) return rest;
     if (api && state.api && api in state.api) return { status: 0, stdout: JSON.stringify(state.api[api]), stderr: '' };
     if (api) return { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
-    if (args[0] === 'release' && args[1] === 'list') return { status: 0, stdout: JSON.stringify([...state.released].map(tagName => ({ tagName }))), stderr: '' };
     if (args[0] === 'release' && args[1] === 'view') return state.released.has(args[2]!) ? { status: 0, stdout: '{}', stderr: '' } : { status: 1, stdout: '', stderr: 'release not found' };
     if (args[0] === 'release' && args[1] === 'create') {
       if (state.createFails === args[2]) return { status: 1, stdout: '', stderr: 'HTTP 502 Bad Gateway' };
@@ -139,7 +138,7 @@ describe('release-cut: planning', () => {
     expect(r.plan.notes).not.toContain('see CHANGELOG');
     const lines = describePlan(r.plan, true);
     expect(lines.some(l => l.startsWith('DRY_RUN:'))).toBe(true);
-    expect(lines).toContain('  git push --force-with-lease=refs/heads/stable: origin ' + f.shas['1.0.1'] + ':refs/heads/stable');
+    expect(lines).toContain('  git push --atomic --force-with-lease=refs/tags/v1.0.1: --force-with-lease=refs/heads/stable: origin refs/tags/v1.0.1 ' + f.shas['1.0.1'] + ':refs/heads/stable');
   });
 
   test('a missing free-tests run, a running free-tests run, no backstop check run and a superseded (neutral) backstop are not green', () => {
@@ -1229,7 +1228,8 @@ describe('release-cut: the 72-hour floor', () => {
     if (!held.ok) expect(held.next).toStartWith('2026-10-24T09:30:00Z for a hand-run cut');
 
     const base = { git: f.git, gh: f.gh, repo: f.repo, exception: null, scheduled: false, now: Date.now() };
-    expect(floorStatus({ ...base, prevStable: null, sha: f.shas['1.0.3']! }).verdict).toBe('first');
+    expect(floorStatus({ ...base, gh: late, prevStable: null, sha: f.shas['1.0.3']! }).verdict).toBe('first');
+    expect(floorStatus({ ...base, prevStable: null, sha: f.shas['1.0.3']! })).toMatchObject({ verdict: 'unknown', message: expect.stringContaining('GitHub shows no release for v1.0.2') });
     expect(floorStatus({ ...base, prevStable: f.shas['1.0.2']!, sha: f.shas['1.0.2']! }).verdict).toBe('finishing');
 
     // A newer hand-made annotated tag on stable, with no release, neither dates the move nor pins later runs to stable (a silent NOTHING_NEW stall).
@@ -1245,30 +1245,33 @@ describe('release-cut: the 72-hour floor', () => {
   // Value: protects=the stable push is conditioned on the stable the floor read, so two overlapping cuts cannot both move it; fails_when=the push is a plain
   // fast-forward that succeeds over a move made after planning; why_new=cuts never raced before the floor made the move time matter; seam=none (real bare origin);
   // no_claim=none beyond protects
-  // Value: protects=a cut whose tag was pushed long before stable moved (a failed stable push, retried later) is still held by the floor and is dated by
-  // its release, not by the old tag; fails_when=the old tag time lets the next cut through early or the retry skips the floor; why_new=the half-done tests
-  // cover a missing release only; seam=gh release view is faked; no_claim=none beyond protects
-  test('a tag pushed earlier without moving stable is held by the floor, and once promoted its release publish time dates the move', () => {
+  // Value: protects=a version tag that stable is not on is never released, and holds every other version until its release can be read; fails_when=it is taken for a cut to finish, which
+  // could put a withdrawn version back; or a release published long after its tag is dated by the tag; why_new=GitHub's "not found" used to decide that such a tag was never released;
+  // seam=gh release view is faked; no_claim=none beyond protects
+  test('a tag pushed without moving stable is never released, however long it waits; a release is dated by its later publish time', () => {
     const f = fixture();
     const at = cutFirst(f);
     const hot = f.release('1.0.4', 'Later work.');
-    execFileSync('git', ['tag', '-a', 'v1.0.4', hot, '-m', 'gstack v1.0.4 (regular release)'], { cwd: f.seed, timeout: 30_000, env: { ...process.env, GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' } });
+    git(f.seed, 'tag', '-a', 'v1.0.4', hot, '-m', 'gstack v1.0.4 (regular release)');
     git(f.seed, 'push', '-q', 'origin', 'refs/tags/v1.0.4');
     f.refresh();
-    const held = planRelease({ repo: f.repo, ref: hot, git: f.git, gh: f.gh, now: () => at + 10 * H });
-    expect(held.ok).toBe(false);
-    if (!held.ok) { expect(held.code).toBe('REFUSED_FLOOR'); expect(held.plan!.tagExists).toBe('same'); }
+    for (const hours of [10, 72, 1000]) {
+      expect(planRelease({ repo: f.repo, ref: hot, git: f.git, gh: f.gh, now: () => at + hours * H })).toMatchObject({ ok: false, code: 'REFUSED', message: expect.stringContaining('v1.0.4 is already tagged and stable is not on it') });
+    }
+    const newer = f.release('1.0.5', 'Even later.');
+    f.refresh();
+    expect(planRelease({ repo: f.repo, ref: newer, git: f.git, gh: f.gh, now: () => at + 1000 * H })).toMatchObject({ ok: false, code: 'FLOOR_UNKNOWN', message: expect.stringContaining('GitHub shows no release for v1.0.4') });
+    git(f.seed, 'push', '-q', '--delete', 'origin', 'refs/tags/v1.0.4');
+    git(f.work, 'tag', '-d', 'v1.0.4');
     const promo = planRelease({ repo: f.repo, ref: hot, git: f.git, gh: f.gh, now: () => at + 72 * H });
     expect(promo.ok, JSON.stringify(promo)).toBe(true);
     if (!promo.ok) return;
     const cut = cutRelease(promo.plan, { repo: f.repo, git: f.git, gh: f.gh, notesDir: f.base });
-    expect(cut.lines).toEqual(['TAG: v1.0.4 already names ' + hot.slice(0, 12), 'STABLE: ' + f.shas['1.0.3']!.slice(0, 12) + ' -> ' + hot.slice(0, 12), 'RELEASE: v1.0.4 published https://github.com/o/r/releases/tag/v1.0.4']);
+    expect(cut.lines).toEqual(['TAG: v1.0.4 -> ' + hot.slice(0, 12) + ' pushed', 'STABLE: ' + f.shas['1.0.3']!.slice(0, 12) + ' -> ' + hot.slice(0, 12), 'RELEASE: v1.0.4 published https://github.com/o/r/releases/tag/v1.0.4']);
     f.refresh();
     const published = isoZ(at + 72 * H);
     const viaRelease: Gh = (args) => args[0] === 'release' && args[1] === 'view' && args[2] === 'v1.0.4' ? { status: 0, stdout: JSON.stringify({ publishedAt: published }), stderr: '' } : f.gh(args);
     expect(stableMovedAt(f.git, viaRelease, f.repo, hot)).toEqual({ at: Date.parse(published), tag: 'v1.0.4', published: true });
-    f.release('1.0.5', 'Even later.');
-    f.refresh();
     const next = planRelease({ repo: f.repo, git: f.git, gh: viaRelease, now: () => at + 100 * H });
     expect(next.ok).toBe(false);
     if (!next.ok) { expect(next.code).toBe('REFUSED_FLOOR'); expect(next.message).toStartWith('stable moved to v1.0.4 at ' + published + ', 28.0 h ago'); }
@@ -1430,10 +1433,10 @@ describe('release-cut: the security exception', () => {
   }, 30_000);
 
   // Value: protects=a finishing security cut keeps its tag's recorded evidence (no live re-check that a removed label or a gh failure can break), a tag that
-  // recorded a security cut but never moved stable cannot pass the floor without an explicit verified --security, and the advisory path counts only npm
+  // recorded a security cut but never moved stable is never released, and the advisory path counts only npm
   // packages whose own entry changed; fails_when=a forged or stale tag bypasses the floor, finishing is blocked, or a transitive name verifies; why_new=adversarial findings
   // 1, 4 and 5; seam=gh is faked; no_claim=none beyond protects
-  test('recorded evidence finishes a security cut; an unmoved security tag needs --security again; advisories match only npm packages whose own entry changed', () => {
+  test('recorded evidence finishes a security cut; an unmoved security tag is never released; advisories match only npm packages whose own entry changed', () => {
     const f = fixture();
     const at = cutFirst(f);
     const fix = f.release('1.0.4', 'Escapes the summary.', { message: 'v1.0.4 (#77)' });
@@ -1456,9 +1459,9 @@ describe('release-cut: the security exception', () => {
     execFileSync('git', ['tag', '-a', 'v1.0.5', later, '-m', 'gstack v1.0.5 (security release)\n\nSecurity: #78: forged\nVerified: nothing'], { cwd: f.seed, timeout: 30_000, env: { ...process.env, GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' } });
     git(f.seed, 'push', '-q', 'origin', 'refs/tags/v1.0.5');
     f.refresh();
-    const forged = planRelease({ repo: f.repo, ref: later, git: f.git, gh: f.gh, now: () => at + 3 * H, scheduled: true });
-    expect(forged.ok).toBe(false);
-    if (!forged.ok) expect(forged).toMatchObject({ code: 'REFUSED_SECURITY', message: 'tag v1.0.5 records a security cut that has not moved stable; run it again with --security and --ref ' + later.slice(0, 12) + ' so the reason is verified' });
+    for (const security of [undefined, '#78: forged']) {
+      expect(planRelease({ repo: f.repo, ref: later, git: f.git, gh: f.gh, now: () => at + 3 * H, scheduled: true, security })).toMatchObject({ ok: false, code: 'REFUSED', message: expect.stringContaining('v1.0.5 is already tagged and stable is not on it') });
+    }
 
     const lock = '{\n  "packages": {\n    "app": ["app@1.0.0", "", { "dependencies": { "zod": "^3" } }, "sha512-x"],\n  }\n}\n';
     const bump = f.release('1.0.6', 'Bumps app.', { message: 'chore(deps): bump app', files: { 'bun.lock': lock } });

@@ -274,9 +274,9 @@ twice a week (Garry, 2026-10-27).
 
 A release is dated by the creation time of its annotated `v<VERSION>` tag
 (VERSION read at that commit), or the publish time of that tag's GitHub Release
-when it is later (a cut whose `stable` push was retried after the tag was pushed
-is dated by its release). Any other tag on that commit is ignored, so a
-hand-made extra tag can neither date a release nor stall later cuts.
+when it is later (a cut that failed to create its release and was finished later
+is dated by that release). Any other tag on that commit is ignored, so a
+hand-made extra tag there can neither date a release nor stall later cuts.
 A cut inside a limit changes nothing and prints, as its first two lines:
 
 ```
@@ -301,32 +301,33 @@ dry run prints the plan and the limits' verdict (`FLOOR:` line) and exits 0.
 a time, and the push that moves `stable` fails if `stable` moved after the run
 read it, so of two cuts racing each other one releases and the other fails.
 Right before that push the run reads origin again and repeats every check, so a
-release, tag or rollback made since it planned stops it. The daily check also
-decides again whether a release is due, and stops if the answer changed. A
-cut pushes its tag, then moves `stable`, then publishes the release:
+release, tag or rollback made since it planned stops it.
 
+A cut pushes its tag and moves `stable` in one push that either does both or
+neither, then publishes the release. So it can stop in two places:
+
+- If that push failed, nothing was released and no tag is left. The next run
+  that is due starts over.
 - If it stopped after `stable` moved, finishing it is not a new release. A run
   without `ref` finishes it before it considers anything newer.
-- If it stopped after the tag, nothing was released and `stable` has not moved. A run
-  without `ref` still picks the newest green commit. When that is the tagged one,
-  a run that is due finishes the cut. Any other commit waits out the gap from the
-  tag. The daily check is due only when one of its triggers is, so a plain
-  hand-run cut can finish the commit sooner. Once main has moved on, give it the
-  tagged commit as `ref`.
 
-The tool cannot tell a cut that stopped after its tag from one that moved
-`stable`, failed to create its release and was then rolled back. That is why the
-[rollback](#rolling-stable-back) creates a missing release as withdrawn.
+A version tag on main that `stable` does not contain therefore means `stable` was
+rolled back from it. That version is never released again, and this is read from
+git alone, whatever GitHub says about its release. A tag someone pushed by hand is
+treated the same way. If it was never a release, delete it and run again.
 
 The first cut, before `stable` exists, has no floor to measure.
 
 A date that cannot be read fails closed. These cases are `FLOOR_UNKNOWN`, red on
 every trigger, and only a security cut with Garry's approval gets past them,
 since nothing shows that the gap has passed: a `stable` that no annotated
-`v<VERSION>` tag dates (only this tool moves `stable` and it tags first, so that
-state means someone moved it by hand), a release that cannot be read (a "not
-found" answer counts only when GitHub's full list of releases lacks it too), and a `ref` cut while `stable`'s own release is
-still unpublished (its tag may be days older than the push). A tag dated in the
+`v<VERSION>` tag dates (only this tool moves `stable`, and it pushes the tag with
+it, so that state means someone moved it by hand), a release that cannot be read,
+and a release GitHub says does not exist, whether `stable` is on its tag or was
+rolled back from it. The tool does not ask twice, because a wrong "not found"
+could let a second release out. Run it again later. If the release really was
+never created, a run without `ref` creates it when `stable` is on its tag, and
+[rollback](#rolling-stable-back) step 2 creates it when `stable` was rolled back. A tag dated in the
 future holds from now, not from that date.
 
 **What the limits do not cover.** They bind the release tool, not a person or
@@ -378,11 +379,10 @@ gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f security="GHS
 ```
 
 The approval must name the `v<VERSION>` being released and no other version, so
-one approval never covers a second release. Any other number with a dot in it, a
-CVSS score included, counts as another version. A tag never changes, so when an
-earlier attempt already pushed this version's tag, the approval must be the one
-that tag records; a tag with none needs a new release PR and an approval of that
-version, or the rest of the 24 hours. Without it the cut is `REFUSED_FLOOR` with the time it
+one approval never covers a second release. Write the version exactly, with at
+most one punctuation mark after it: `v1.2.3,` works, and `v1.2.3..`, `(v1.2.3)`
+and a range do not. Any other number with a dot in it, a CVSS score included,
+counts as another version. Without it the cut is `REFUSED_FLOOR` with the time it
 could go without one. The text goes into the public tag message as `Approved:`
 and into the run's log. **The tool records the approval and cannot check it:**
 anyone who can start the workflow can type it, so it is a statement by the
@@ -423,10 +423,7 @@ whose title says no more than the fix does, and keep advisory details out of
 the reason until disclosure.
 A security cut that stopped half-way after moving `stable` is finished by
 the next run with the reason and evidence its tag recorded, without checking
-them again. A tag that records a security cut but never moved `stable` gets
-no such pass: the cut is refused (`REFUSED_SECURITY`) until it runs again
-with `security`, `ref` and the reason its tag recorded, and verifies, with the
-approval again if it is still inside the gap. Both limits then count from the security
+them again. Both limits then count from the security
 release, and the next regular cut's notes list only the versions after it.
 
 <a id="weekly-benchmark"></a>
@@ -550,10 +547,9 @@ time, right after a release included.
    any such cut too, because it could still move `stable` after step 3.
 
 2. Mark the bad release withdrawn, and create it if the cut failed before it
-   could. Do this first, because the tool then refuses that version, and never
-   delete the release: the gap counts from it, and a bad tag without one looks
-   like an unfinished cut, which a later run could finish by moving `stable` back
-   to it. If GitHub refuses, go on and run this again before step 5.
+   could. Never delete it: the gap counts from it, and without it the tool cannot
+   date the bad version, so it releases nothing, the fix included. If GitHub
+   refuses, go on and run this again before step 5.
 
    ```bash
    TITLE="gstack v<bad version> (withdrawn)"
@@ -614,13 +610,12 @@ reset --hard 'v<good version>'`. Its next update check fast-forwards it to
 | `REFUSED: release gate red on <sha> (<cases>) and no gate on a later commit is green; ...` | the release gate's hold: land the revert or fix-forward, stamp and land a release PR under `changelog_fragments`, then run `gstack-release-gate run --ignore-cadence` ([docs/ship-policy.md#release-gate](../../docs/ship-policy.md#release-gate)) |
 | `REFUSED: --ref/candidate <sha> carries unstamped <dir> fragment(s): ...` | the candidate still holds unstamped changelog fragments; stamp a release PR before cutting |
 | `REFUSED: stale version <v> at <sha> does not advance past stable <prevVersion>` | the candidate's VERSION is not strictly newer than `stable` (fail-closed stale-candidate guard) |
-| `REFUSED: v<X> was already released and stable was rolled back from it; ...` | the candidate is a [withdrawn](#rolling-stable-back) version; land the fix and its release PR |
-| `REFUSED: tag v<X> is not an annotated release tag, ...` | a hand-made tag sits on the candidate; `stable` could not be dated from it. Delete it and run again |
+| `REFUSED: v<X> is already tagged and stable is not on it, ...` | the candidate is a [withdrawn](#rolling-stable-back) version, so land the fix and its release PR; or its tag was made by hand ([overlapping and stopped runs](#the-one-a-day-gap)) |
 | `REFUSED: tag v<X> already names <other sha>` | a version was stamped twice (the tag is on a commit that is not an ancestor of the candidate); needs a look before anything is cut |
-| `REFUSED_FLOOR: stable moved to v<X> at <time>, <h> h ago; ...` (or `stable was rolled back from v<X>, ...`, `an unfinished cut tagged v<X> ...`) | inside the 72-hour floor or the one-a-day gap; nothing changed. Exit 1 by hand, 0 on the schedule or a dry run |
+| `REFUSED_FLOOR: stable moved to v<X> at <time>, <h> h ago; ...` (or `stable was rolled back from v<X>, ...`) | inside the 72-hour floor or the one-a-day gap; nothing changed. Exit 1 by hand, 0 on the schedule or a dry run |
 | `NEXT_ALLOWED: <time> for a hand-run cut; <time> for a scheduled run` | follows every `REFUSED_FLOOR` (and `FLOOR_UNKNOWN`, where it says why there is no time) |
-| `FLOOR_UNKNOWN: ...` | stable's last move cannot be dated (no annotated `v<VERSION>` tag, an unreadable release, or an unpublished release under a `ref` cut) or a newer release cannot be read; exit 1 on every trigger |
-| `REFUSED_SECURITY: ...` | `security` without `ref`, `security_approval` without `security` or not naming the release's `v<VERSION>` and only that, an approval the version's already pushed tag does not record, a reason the tool cannot tie to the released commits, a security tag that never moved stable run without `security`, or a rerun whose reason differs from the one its unmoved tag recorded; exit 1 on every trigger (the workflow stops `security` without `ref` before the script runs) |
+| `FLOOR_UNKNOWN: ...` | stable's last move cannot be dated (no annotated `v<VERSION>` tag, an unreadable release, or an unpublished release under a `ref` cut) or a release stable was rolled back from cannot be read, or GitHub says it does not exist; exit 1 on every trigger |
+| `REFUSED_SECURITY: ...` | `security` without `ref`, `security_approval` without `security` or not naming the release's `v<VERSION>` and only that, an approval for a version that is already on `stable` without one, or a reason the tool cannot tie to the released commits; exit 1 on every trigger (the workflow stops `security` without `ref` before the script runs) |
 | `FLOOR: clear|refused|unknown|none|not applied|bypassed by the (approved) security exception (...)` | the floor verdict, in every plan |
 | ``SECURITY: `<reason>` (verified: <evidence>)``, ``APPROVED: `<approval>` (recorded as given; ...)``, `RIDING_ALONG: <n> other versions ship with the fix` | a security cut's plan |
 | `TAG:`, `STABLE:`, `RELEASE:` | what the cut did; a re-run reports each step as already done and finishes a step an earlier run did not reach |
