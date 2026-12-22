@@ -358,6 +358,7 @@ across passes and across /gstack-ship runs. Three things close it:
 - **Its owner rules on it**: a [ruled note](ship-policy.md#ruled-notes), or a
   [gate disposition](ship-policy.md#gate-dispositions) for a gate finding.
 - **It is deferred on a file the PR does not touch**, which the PR diff proves.
+  A critical finding (`CRITICAL` or `P0`) is never closed this way.
 
 Nothing else closes one: not a lower severity, a note, a reworded category, a new
 run, a clean review that does not mention it, a changed line, a `Review-Finding:`
