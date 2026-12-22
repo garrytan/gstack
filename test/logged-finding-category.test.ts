@@ -57,21 +57,25 @@ function branch() {
 type Branch = ReturnType<typeof branch>;
 
 onPosix('a serious finding is logged under the category its review recorded', () => {
-  /** One recorded pass whose first reader replies with `finding`, judged with `judged`; the other readers find nothing. */
-  function recordPass(b: Branch, finding: string, judged: Finding = {}, name = 'merged.jsonl', run = 'run') {
+  /** One pass over canned replies: the first reader's is `finding`, judged with `judged`, and the others find nothing. A `complete` one renders every stage. */
+  function recordPass(b: Branch, finding: string, judged: Finding = {}, name = 'merged.jsonl', run = 'run', complete = false) {
     const out = path.join(b.root, run, 'p1'), merged = path.join(out, name), judgedFile = path.join(out, 'judged.jsonl');
     b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0');
-    const mf = path.join(out, 'pass-manifest.json'), m = readManifest(mf);
-    for (const [i, r] of m.readers.filter(x => x.file).entries()) {
-      const who = ['--ledger', m.ledger, '--role', r.role ?? 'specialist', ...(r.name ? ['--name', r.name] : [])], reply = path.join(out, `reply-${i}.txt`);
-      fs.writeFileSync(reply, `REVIEWED_TREE: ${checkoutTree(b.work)}\n\n${i ? 'NO FINDINGS' : finding}\nRecommendation: ship because nothing blocks\n`);
-      b.ok('gstack-review-dispatch', 'sent', ...who, '--sent', r.file!);
-      b.ok('gstack-review-dispatch', 'collect', ...who, '--output', reply, '--merged', merged, '--manifest', mf);
+    const mf = path.join(out, 'pass-manifest.json'), m = readManifest(mf), sent: string[] = [];
+    for (const stage of ['sent', ...(complete ? ['first', 'specialists', 'red-team', 'voices'] : [])]) {
+      if (readManifest(mf).readers.some(r => r.stage === stage && r.state === 'planned')) b.ok('gstack-review-dispatch', 'stage', '--stage', stage, '--manifest', mf);
+      for (const r of readManifest(mf).readers.filter(x => x.file && !sent.includes(x.reader))) {
+        const who = ['--ledger', m.ledger, '--role', r.role ?? 'specialist', ...(r.name ? ['--name', r.name] : [])], reply = path.join(out, `reply-${sent.length}.txt`);
+        fs.writeFileSync(reply, `REVIEWED_TREE: ${checkoutTree(b.work)}\n\n${sent.length ? 'NO FINDINGS' : finding}\nRecommendation: ship because nothing blocks\n`);
+        b.ok('gstack-review-dispatch', 'sent', ...who, '--sent', r.file!);
+        b.ok('gstack-review-dispatch', 'collect', ...who, '--output', reply, '--merged', merged, '--manifest', mf);
+        sent.push(r.reader);
+      }
     }
     const found = fs.readFileSync(merged, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    expect(found).toHaveLength(1);
+    expect(found).toHaveLength(finding.split('\n').length);
     const judge = (extra: Finding, file = judgedFile) => {
-      fs.writeFileSync(file, `${JSON.stringify({ id: found[0].id, severity: 'HIGH', ...extra })}\n`);
+      fs.writeFileSync(file, found.map((f, i) => `${JSON.stringify({ id: f.id, severity: 'HIGH', ...(i ? {} : extra) })}\n`).join(''));
       const r = b.ok('gstack-review-dispatch', 'judge', '--ledger', m.ledger, '--merged', merged, '--judged', file);
       return r.out + r.err;
     };
@@ -146,7 +150,7 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     const at = [s.review_log, s.revision, () => s.revision, { stateRoot: b.state, cwd: b.work, base: 'main' }, b.env] as const;
     return { open: readVoiceOpenBlockersAt(...at), unlocated: hasUnlocatedVoiceBlockerAt(...at), branch: s.unresolved_blockers };
   }
-  const closedFile = (b: Branch, id: string) => { const f = path.join(b.root, 'closed.jsonl'); fs.writeFileSync(f, `${JSON.stringify({ fingerprint: id, severity: 'HIGH', disposition: 'fixed', status: 'verified_closed', evidence: { reproducer_ref: 'src/app.ts:3' } })}\n`); return f; };
+  const closedFile = (b: Branch, id: string, severity = 'HIGH') => { const f = path.join(b.root, 'closed.jsonl'); fs.writeFileSync(f, `${JSON.stringify({ fingerprint: id, severity, disposition: 'fixed', status: 'verified_closed', evidence: { reproducer_ref: 'src/app.ts:3' } })}\n`); return f; };
   const again = JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true });
 
   test('a second opinion logged from a file before the rule clears with one answer by id or a fresh review', () => {
@@ -330,6 +334,25 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     expect(log(b, token, noted(pass.id, { category: 'performance' })).status).toBe(0);
     expect(summary(b)).toContain('blocking_found=0 deferred=0 noted=1');
   }, 120_000);
+
+  test('a caption fix earns no ship receipt until the permanent draft loss on the same line is answered by its id', () => {
+    const at = { confidence: 9, path: 'src/app.ts', line: 3 };
+    for (const severity of ['CRITICAL', 'HIGH']) {
+      const b = branch(), drafts = { ...at, severity, summary: 'saving the form permanently deletes all saved drafts' };
+      const pass = recordPass(b, [drafts, { ...at, severity: 'HIGH', category: 'copy', summary: 'the caption has a spelling error' }].map(f => JSON.stringify(f)).join('\n'), { severity }, 'merged.jsonl', 'run', true);
+      const receipt = () => {
+        const file = path.join(b.root, 'body.md'), loop = path.join(b.root, 'loop.json');
+        fs.writeFileSync(file, '## Summary\n\nChange.\n');
+        summary(b, '--out', loop);
+        const r = b.bin('gstack-ship-receipt', 'write', '--base', 'main', '--session-kind', 'unattended', '--review-loop', `@${loop}`, '--body', file);
+        return [r.status, fs.readFileSync(file, 'utf8').includes('```gstack-ship-receipt'), r.status ? /REVIEW_UNRECORDED_BLOCKERS: unrecorded=1/.test(r.err) || r.err : true];
+      };
+      expect(log(b, start(b), { ...at, fingerprint: 'src/app.ts:3:copy', category: 'copy', severity: 'HIGH', action: 'fixed', blocking: true }).status, severity).toBe(0);
+      expect(receipt(), severity).toEqual([3, false, true]);
+      b.ok('gstack-review-log', '--finish', start(b), '--findings', closedFile(b, pass.id, severity), again);
+      expect(receipt(), severity).toEqual([0, true, true]);
+    }
+  }, 240_000);
 
   test.each(['data-migration', 'performance'])('an ordinary %s HIGH its reviewer named still ships as a note', category => {
     const b = branch(), pass = recordPass(b, specialist(category));
