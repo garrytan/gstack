@@ -535,6 +535,21 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(w.status, w.err).toBe(3);
     }, 180_000);
 
+    test('a pass whose manifest is gone may still owe readers, so it never clears', () => {
+      const f = fixture();
+      fs.rmSync(f.log);
+      const { run } = seedRecordedReview({ work: f.work, env: f.repo.env, root: f.root });
+      const write = () => f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended');
+      const w = write();
+      expect(w.status, w.err).toBe(0);
+      expect(extractReceipt(w.out).receipt!.review_loop).toMatchObject({ passes: 1, ledgers_read: 1 });
+      fs.rmSync(path.join(run, 'p1', 'pass-manifest.json'));
+      for (const r of [write(), f.call('ship-release', 'push', '--branch', branch), f.call('ship-release', 'push', '--branch', branch, '--review-run', run)]) {
+        expect(r.status, r.out + r.err).toBe(3);
+        expect(r.out + r.err).toContain('pass-manifest.json');
+      }
+    }, 120_000);
+
     test('a review of a stacked branch against its parent does not clear the parent\'s commits for main', () => {
       const repo = makeFixtureRepo();
       repos.push(repo);

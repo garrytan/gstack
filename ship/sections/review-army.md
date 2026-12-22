@@ -2,7 +2,7 @@
 <!-- Regenerate: bun run gen:skill-docs -->
 ## Step 9: Pre-Landing Review
 
-Set CYCLES to 0 on first entry only, with PASS=1, `REVIEW_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)` and the `ship: review_scope` line (Step 3) kept. Every entry saves `PASS_HEAD=$(git rev-parse HEAD)`; from pass 2 on, `RANGE_BASE` is the previous pass's PASS_HEAD. Every entry also runs
+Set CYCLES to 0 on first entry only, with PASS=1, `REVIEW_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)` and the `ship: review_scope` line (Step 3) kept. Reviews are recorded for HEAD, so start every entry by committing uncommitted work, fixes included (grouped as in Step 15, which names the files that stay uncommitted). Every entry saves `PASS_HEAD=$(git rev-parse HEAD)`; from pass 2 on, `RANGE_BASE` is the previous pass's PASS_HEAD. Every entry also runs
 `mkdir -p .gstack/tmp && { rm .gstack/tmp/targeted.json 2>/dev/null || true; rm .gstack/tmp/outside-voice.json 2>/dev/null || true; } && _EX=$(git rev-parse --git-path info/exclude) && mkdir -p "$(dirname "$_EX")" && { grep -qxF '/.gstack/tmp/' "$_EX" 2>/dev/null || printf '\n/.gstack/tmp/\n' >> "$_EX"; }`
 (drop `rm .gstack/tmp/targeted.json` only when the plan printed `SKIP: targeted (already read this product patch)`). Keep existing approvals; changed finding scope needs a new decision. Order: checklist/design, specialists (9.1), Red Team (9.2), QA (9.2.1), dedup (9.3), scope/fixes/logging (9.4). Gated/unsupported specialists skip only their dispatch, never QA or Step 11. Steps 10–11 queue findings without editing; include them here. Every repeat starts before the checklist read and captures a fresh REVIEW_START. Finish the complete review and QA before applying any Step 9.4 fix.
 

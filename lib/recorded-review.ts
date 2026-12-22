@@ -47,11 +47,11 @@ function reviewersReturned(out: string): boolean {
   } catch { return true; }
 }
 
-/** Whether the pass in `out` lost its ledger, or a reply its manifest says was collected: what it found is unknown. */
+/** Whether the pass in `out` lost its ledger, its manifest, or a reply the manifest says was collected: what it found, or which readers it still owed, is unknown. */
 function ledgerLost(out: string): boolean {
   try {
     const { events, readers } = passFiles(out);
-    if (!readers) return !events.length;
+    if (!readers) return !events.length || events.some(e => e.event === 'rendered' && !!e.pass);
     return readers.some(r => (events.length ? r.state === 'collected' && !events.some(e => e.event === 'output' && e.reader === r.reader) : r.state !== 'planned'));
   } catch { return true; }
 }
@@ -77,16 +77,17 @@ export function targetedReadRecorded(dir: string, tree: string): boolean {
 /**
  * The newest review run gstack-review-dispatch recorded for this branch, found without the caller naming it. A run started and
  * dropped before any reviewer answered says nothing about the code, so it never makes an earlier finished review run again, and one
- * whose commit the base already holds read an earlier change that used this branch name.
+ * whose commit the base already holds read an earlier change that used this branch name, unless HEAD is still that commit.
  */
 function recordedReviewRun(root: string, base: string, env = process.env, branch?: string): RecordedRun | undefined {
   const loc = branchRoundsPath(root, env, branch);
   const ledger = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
   const { ref } = writeBase(root, base);
   const landed = new Map<string, boolean>();
-  const onBase = (head = '') => landed.get(head) ?? landed.set(head, /^[0-9a-f]{40,64}$/.test(head) && spawnSync('git', ['merge-base', '--is-ancestor', head, ref], { cwd: root, timeout: 30_000 }).status === 0).get(head)!;
-  const at = (r: { out?: unknown; started_at: string; head?: string; tree: string; merge_base?: string }, review: boolean) =>
-    (typeof r.out === 'string' && isAuthoritativeForChannel(r, env) && !onBase(r.head) ? [{ out: r.out, dir: path.dirname(r.out), at: r.started_at, tree: r.tree, mergeBase: r.merge_base, review }] : []);
+  const now = git(root, ['rev-parse', 'HEAD']);
+  const onBase = (head = '') => landed.get(head) ?? landed.set(head, /^[0-9a-f]{40,64}$/.test(head) && head !== now && spawnSync('git', ['merge-base', '--is-ancestor', head, ref], { cwd: root, timeout: 30_000 }).status === 0).get(head)!;
+  const at = (r: { out?: unknown; started_at: string; head?: string; tree: string; wtree?: string; merge_base?: string }, review: boolean) =>
+    (typeof r.out === 'string' && isAuthoritativeForChannel(r, env) && !((r.wtree ?? r.tree) === r.tree && onBase(r.head)) ? [{ out: r.out, dir: path.dirname(r.out), at: r.started_at, tree: r.tree, mergeBase: r.merge_base, review }] : []);
   const all = [
     ...ledger.rounds.filter(r => r.source === 'dispatch').flatMap(r => at(r, !r.voices_only)),
     ...(ledger.voice_slots ?? []).flatMap(r => at(r, false)),
@@ -213,7 +214,7 @@ export function recordedReviewProblem(root: string, base: string, o: { since?: s
       process.stderr.write(REVIEWERS_NOT_REQUIRED + '\n');
       return;
     }
-    if (recorded.lost.length) return `${missing}: the reviewer ledger in ${recorded.lost.join(', ')} is gone or cut short, so what it found is unknown; restore it, or run the review step again in a new run directory`;
+    if (recorded.lost.length) return `${missing}: the reviewer ledger or pass-manifest.json in ${recorded.lost.join(', ')} is gone or cut short, so what the review found or still owed is unknown; restore it, run the review step again in a new run directory, or move a docs-only change to a new branch`;
     if (summary.review_complete !== true) return `${missing}: ${recorded.dir} holds no completed reviewer run; run the reviewers with gstack-review-dispatch, then log the pass`;
     o.onSummary?.(summary);
     return;
