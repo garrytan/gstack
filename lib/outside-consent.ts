@@ -15,7 +15,6 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { isOfflineEnv } from './default-base';
 import { gateOutcomeLine } from './gate-outcomes';
 import { mergedStateRoots, type StateRootEnv } from './state-root';
 
@@ -52,16 +51,6 @@ export function envOutsideVoiceDisabled(env: StateRootEnv = process.env): '--no-
   if (noVoice === '1' || noVoice === 'true') return '--no-voice';
   if ((env.CODEX_MODE ?? '').trim().toLowerCase() === 'disabled') return 'CODEX_MODE=disabled';
   return null;
-}
-
-/** Why the outside voice may not run by itself, for a review plan: the user's setting, or a setting nobody can read. */
-export function outsideOff(env: StateRootEnv = process.env): { reason: string; unreadable: boolean } | null {
-  if (isOfflineEnv(env)) return { reason: 'GSTACK_OFFLINE is set', unreadable: false };
-  const variable = envOutsideVoiceDisabled(env);
-  if (variable) return { reason: variable === '--no-voice' ? 'GSTACK_NO_VOICE is set' : variable, unreadable: false };
-  const stored = readStoredCodexReviews(env);
-  if (stored.value === 'unreadable') return { reason: stored.detail, unreadable: true };
-  return stored.value === 'disabled' ? { reason: 'codex_reviews=disabled', unreadable: false } : null;
 }
 
 export type OutsideConsent = { allowed: true; source: 'user-invoked' | 'enabled' | 'unset' } | { allowed: false; lines: string[] };

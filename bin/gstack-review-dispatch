@@ -21,9 +21,8 @@
  * Logic: lib/review-brief.ts (rendering from the sections), lib/review-ledger.ts (ledger, collect, judge, verify),
  * lib/review-pass.ts (the staged manifest) and lib/capy-review-pass.js (the Capy program that runs it).
  */
-import { earlierFindings } from '../lib/earlier-findings';
+import { earlierFindings, outsideOff } from '../lib/earlier-findings';
 import { gateOutcomeLine } from '../lib/gate-outcomes';
-import { outsideOff } from '../lib/outside-consent';
 import { isRetiredRole } from '../lib/code-reviewers';
 import { spawnSync } from '../lib/spawn-sync';
 import { createHash, randomUUID } from 'node:crypto';
