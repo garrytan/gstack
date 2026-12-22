@@ -777,7 +777,7 @@ onPosix('the reviewer is asked about each open finding by id', () => {
           const unnamed = b.ship({ ledgers: run, refused: true });
           expect([unnamed.written, unnamed.err.includes(id)], unnamed.err).toEqual([false, true]);
         }
-        answer({ ledger_id: id }, 3);
+        answer({ ledger_id: id }, finding.blocking ? 3 : 2);
         const shipped = b.ship({ ledgers: run, refused: true });
         expect(shipped.written, `${again}: ${shipped.err}`).toBe(true);
       }
