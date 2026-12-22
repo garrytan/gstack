@@ -687,6 +687,40 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(code.out + code.err).toContain('REVIEW_SUBSTANTIVE_MISSING');
     }, 120_000);
 
+    test.each([false, true])('a docs change refused because an earlier review lost its files says how to ship it, and one full review does (landed: %p)', landed => {
+      const repo = makeFixtureRepo();
+      repos.push(repo);
+      repo.reviewed = false;
+      repo.git('checkout', '-qb', branch);
+      fs.writeFileSync(path.join(repo.work, 'worker.ts'), 'export const size = 1;\n');
+      repo.git('add', '.');
+      repo.git('commit', '-qm', 'add worker');
+      const { run } = seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root });
+      if (landed) {
+        const { file } = branchRoundsPath(repo.work, { ...process.env, ...repo.env });
+        const rounds = json(file);
+        rounds.rounds[0].wtree = '1'.repeat(40);
+        write(file, rounds);
+        repo.git('push', '-q', 'origin', `${branch}:main`);
+        repo.git('fetch', '-q', 'origin');
+      }
+      const receipt = () => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended']);
+      fs.rmSync(path.join(run, 'p1', 'pass-manifest.json'));
+      expect(receipt().err).not.toContain('--depth-floor full');
+      repo.git('reset', '-q', '--hard', 'origin/main');
+      fs.writeFileSync(path.join(repo.work, 'GUIDE.md'), '# Guide\n\nRun the worker from the project folder.\n');
+      repo.git('add', 'GUIDE.md');
+      repo.git('commit', '-qm', 'docs: add a guide');
+      const refused = receipt();
+      expect(refused.status, refused.err).toBe(3);
+      expect(refused.err).toContain('move the change to a new branch, or run /gstack-ship once with --depth-floor full');
+      expect(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--depth-floor', 'full']).out).toMatch(/dispatches=[1-9]/);
+      seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root });
+      const cleared = receipt();
+      expect(cleared.status, cleared.err).toBe(0);
+      expect(extractReceipt(cleared.out).receipt!.review_loop).toMatchObject({ passes: 1, ledgers_read: 1 });
+    }, 240_000);
+
     test.each([false, true])('a run dropped before any reviewer answered does not repeat a finished review; one that answered does count (cancelled: %p)', cancelled => {
       const repo = makeFixtureRepo();
       repos.push(repo);

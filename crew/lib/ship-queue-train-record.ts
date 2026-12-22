@@ -18,6 +18,7 @@ import { git, sha256, writeJsonAtomic } from './ship-queue-gate';
 import { resolveStateRoot } from '../../lib/state-root';
 import type { PlanRecord } from '../../lib/plan-record';
 import type { ApprovalRow } from '../../lib/approval-record';
+import type { ReadyReview } from '../../lib/ready-review';
 
 export const TRAIN_SCHEMA = 1;
 export const NOTES_REF = 'refs/notes/gstack-trains';
@@ -127,6 +128,8 @@ export interface ReadyReceipt {
   plan?: PlanRecord;
   /** The signed non-security gate disposition rows ready's store applied at the head, for a lander on another machine (lib/gate-dispositions.ts). */
   gate_dispositions?: ApprovalRow[];
+  /** What ready read of the head's recorded review (lib/ready-review.ts); a landing route refuses a note without it. */
+  review?: ReadyReview;
 }
 /** One release-gate bisect round (crew/lib/release-gate.ts): the prefixes it dispatched on release-gate/<id> and what each case did there. */
 export interface ReleaseBisectRound { nonce: string; ref: string; run: { id: number; url: string } | null; prefixes: Array<{ sha: string; results: Record<string, PrefixResult> }>; created_at?: string }
@@ -265,6 +268,11 @@ const keyList = (k: RepoKeys): readonly string[] => (typeof k === 'string' ? [k]
 const firstOf = <T>(k: RepoKeys, read: (key: string) => T | null): T | null => { for (const key of keyList(k)) { const r = read(key); if (r) return r; } return null; };
 
 export const loadFreeze = (repoKeys: RepoKeys) => firstOf(repoKeys, key => readJson<FreezeRecord>(freezePath(key), 'freeze'));
+/** The review the newest READY note for this head records, read from the remote's notes and this machine. */
+export function notedReview(repoRoot: string, remote: string, repoKeys: RepoKeys, pr: string, head: string): ReadyReview | undefined {
+  rebuildFromNotes(repoRoot, remote);
+  return loadReady(repoKeys, pr, head)?.review;
+}
 export const loadReady = (repoKeys: RepoKeys, pr: string, head: string) => firstOf(repoKeys, key => readJson<ReadyReceipt>(readyPath(key, pr, head), 'ready'));
 export const activeFreeze = (repoKeys: RepoKeys): FreezeRecord | null => firstOf(repoKeys, key => { const f = readJson<FreezeRecord>(freezePath(key), 'freeze'); return f && !f.cleared_at ? f : null; });
 /**
@@ -524,6 +532,7 @@ export function sameReadyPayload(a: ReadyReceipt, b: ReadyReceipt): boolean {
     ...(r.fixes_base_red ? { fixes_base_red: r.fixes_base_red } : {}),
     ...(r.plan ? { plan: r.plan } : {}),
     ...(r.gate_dispositions ? { gate_dispositions: r.gate_dispositions } : {}),
+    ...(r.review ? { review: r.review } : {}),
   });
   return canonicalJson(payload(a)) === canonicalJson(payload(b));
 }

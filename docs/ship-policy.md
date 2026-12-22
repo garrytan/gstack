@@ -235,6 +235,20 @@ pushed` only once origin holds the note; otherwise `ready` refuses with
 [`QUEUE_READY_NOTE_UNPUSHED`](../crew/docs/troubleshooting.md#queue-ready-note-unpushed),
 as it does under a train, because `land` reads the note on origin.
 
+<a id="ready-review"></a>
+The note also records the review `ready` read on this machine, with the check
+`gstack-ship-receipt write` runs, and `ready` prints it as `READY_REVIEW:`:
+`reviewed` with its counts, `platform`, or `not_required` for a docs-only change the
+review plan runs no reviewer on. `land`, `land --pin`, `verify --pin`, `train build`,
+`train land` and `verify --train` refuse a receipt whose counts differ from the note,
+and a note without a review (an older gstack wrote it), with `QUEUE_NOT_READY`: run
+`ready` again on the machine that holds the review files. On any other machine `ready`
+keeps the review origin's note already records for that head. The note is public, so it
+holds commits, counts, reviewer roles, model names and hashes, never a reviewer's words,
+a file path or a machine name. A release PR needs no READY note, so none of this applies
+to it. The note is not signed: someone who can push to `refs/notes/gstack-trains` can
+still write one by hand.
+
 CI's Version Gate (`scripts/compare-pr-version.ts`) accepts that head as
 unstamped when `VERSION` and `package.json`'s version match its merge base, the
 CHANGELOG change is confined to `[Unreleased]`, and any changed release output
@@ -2467,7 +2481,9 @@ to accept every disposition the store holds for the pin, which is never fewer.
 `gstack-ship-queue verify --pr <n> --pin <sha> [--accept-gate-disposition <id>]...`
 runs the same check read-only (`pinAcceptance`, the function land calls), for a
 lander that merges some other way, such as a REST merge pinned to the head. It
-exits 0 only when every disposition is accepted. `ready` prints the same lines and
+exits 0 only when every disposition is accepted and, where the base policy has
+`train` or `changelog_fragments`, a READY note at the pin backs the receipt.
+A release PR has neither, so it lands through `land --pin`. `ready` prints the same lines and
 refuses the same receipt and body mismatches, but asks for no acceptance.
 `gstack-ship-receipt write` refuses to write a receipt while a disposition applies
 at HEAD unless `--body` carries each `Gate disposition:` line.

@@ -112,6 +112,21 @@ function coveringRun(root: string, base: string): RecordedRun | undefined {
   return run && { ...run, logBranch: path.basename(branchRoundsPath(root, process.env, before.predecessor_branch).reviewLog, '-reviews.jsonl') };
 }
 
+/** The ledgers of the recorded run that covers this branch, for a caller that names what was read; undefined when this machine has no record of one. */
+export function recordedRunLedgers(root: string, base: string): string[] | undefined {
+  try {
+    const run = coveringRun(root, base);
+    return run && [...(fs.readdirSync(run.dir, { recursive: true }) as string[]).filter(p => path.basename(p) === 'review-ledger.jsonl').sort().map(p => path.join(run.dir, p)), ...run.apart];
+  } catch { return []; }
+}
+
+/** Whether `head` ships on `base` exactly the patch the recorded run read at `tree`, as after a base merge carried its receipt. */
+export function sameReviewedPatch(root: string, base: string, tree: string, head: string): boolean {
+  const from = coveringRun(root, base)?.mergeBase;
+  const read = from && patchId(root, from, tree, []);
+  return typeof read === 'string' && !!read && read === patchId(root, git(root, ['merge-base', writeBase(root, base).ref, head]), head, []);
+}
+
 /** When the run in `dir` started, or the newest recorded one; undefined when the ledger holds none or cannot be read. */
 function recordedSince(root: string, base: string, dir?: string): string | undefined {
   try {
@@ -197,6 +212,7 @@ export function recordedReviewProblem(root: string, base: string, o: { since?: s
   const args = ['--base', base, ...(o.args ?? [])];
   const head = git(root, ['rev-parse', 'HEAD']);
   const newestRow = () => readReviewRows(root).filter(r => r.via === 'ship' && r.skill === 'review').sort((x, y) => rowTime(x) - rowTime(y)).at(-1);
+  const waysOut = 'restore those files, move the change to a new branch, or run /gstack-ship once with --depth-floor full, which plans reviewers for it';
   const notRequired = () => needsNoReader(root, base, head, undefined, undefined, o.declared);
   const platformRead = (row?: Record<string, any>) => row?.depth === 'platform' && rowCoversHead(root, base, head, row)
     && platformReceiptDepth(root, base, receiptReviewAtHead(root, base, BIN_DIR, head).depth, head, undefined, undefined, String(row.commit_full)).ok;
@@ -208,13 +224,14 @@ export function recordedReviewProblem(root: string, base: string, o: { since?: s
     const check = (...extra: string[]) => checkReviewSummary(root, ['--since', since, '--run', recorded.dir, ...recorded.apart.flatMap(f => ['--ledger', f]), ...(recorded.logBranch ? ['--log-branch', recorded.logBranch] : []), ...args, ...extra], undefined, s => { summary = s; });
     const problem = check();
     if (problem && !((o.carries?.(recorded.tree, recorded.dir) || finishedReviewedTree(root) === recorded.tree) && !check('--reviewed-tree', recorded.tree))) {
-      if (recorded.lost.length || !pastRunOutlived(root, recorded)) return problem;
+      if (recorded.lost.length) return notRequired() ? `${problem}\n${missing}: this docs-only change needs no reviewer, but files of an earlier review on this branch are gone (${recorded.lost.join(', ')}), so what it found is unknown; ${waysOut}` : problem;
+      if (!pastRunOutlived(root, recorded)) return problem;
       if (o.platform || platformRead(newestRow())) return;
       if (!notRequired()) return problem;
       process.stderr.write(REVIEWERS_NOT_REQUIRED + '\n');
       return;
     }
-    if (recorded.lost.length) return `${missing}: the reviewer ledger or pass-manifest.json in ${recorded.lost.join(', ')} is gone or cut short, so what the review found or still owed is unknown; restore it, run the review step again in a new run directory, or move a docs-only change to a new branch`;
+    if (recorded.lost.length) return `${missing}: the reviewer ledger or pass-manifest.json in ${recorded.lost.join(', ')} is gone or cut short, so what the review found or still owed is unknown; restore it, or run the review step again in a new run directory${notRequired() ? `; for this docs-only change, ${waysOut}` : ''}`;
     if (summary.review_complete !== true) return `${missing}: ${recorded.dir} holds no completed reviewer run; run the reviewers with gstack-review-dispatch, then log the pass`;
     o.onSummary?.(summary);
     return;

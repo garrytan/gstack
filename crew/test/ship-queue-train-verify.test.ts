@@ -126,6 +126,10 @@ describe('verify, freeze, repair and clear', () => {
     const unreviewed = v();
     expect(unreviewed.err).toMatch(/REVIEW_SUBSTANTIVE_MISSING: .*\(QUEUE_RECEIPT_STALE\)/);
     expect(unreviewed.out).not.toContain('MERGE_CONDITION:');
+    setPrBody(fx, '1', shippedBody('1', stamped, { review_loop: { passes: 2, blocking_found: 0, deferred: 0, scope: 'frozen', ledgers_read: 2 } }));
+    const typed = v();
+    expect(typed.err).toMatch(/counts passes=2 .*but the READY note recorded passes=1.*\(QUEUE_NOT_READY\)/);
+    expect(typed.out).not.toContain('MERGE_CONDITION:');
     setPrBody(fx, '1', shippedBody('1', stamped));
     const saved = fx.read().prs['1'];
     fx.write(d => { delete d.prs['1']; });
