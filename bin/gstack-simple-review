@@ -2,7 +2,7 @@
 /** gstack-simple-review: the small review path (docs/simple-review.md). Off by default; /review and /ship do not call it. */
 import * as fs from 'node:fs';
 import { spawnGh } from '../lib/ci-gate';
-import { holds, lastReview, load, modeFor, publicLine, record, shipProblems, spendStop, status, storeFor } from '../lib/simple-review';
+import { holds, lastReview, load, modeFor, publicLine, record, risks, settle, shipProblems, spendStop, status, storeFor } from '../lib/simple-review';
 import { reviewerPrompt } from '../lib/simple-review-prompt';
 import { readView } from '../lib/simple-review-view';
 
@@ -11,6 +11,7 @@ const HELP = `gstack-simple-review: one independent review, one record per branc
   plan   --family <model family> [--base <branch>]      print the reviewer's prompt for this commit
   record --reviewer <name> --family <model family> --reply <file> [--cost <usd>] [--base <branch>]
                                                          save the reviewer's reply
+  settle --cost <usd> [--base <branch>]                  add the total cost of reviews recorded without one
   status [--public] [--base <branch>]                    what is still needed (--public: counts only)
   ship   --repo <owner/name> --pr <number> [--base <branch>]
                                                          whether this exact commit may ship; it never merges
@@ -24,7 +25,7 @@ const say = (line: string) => process.stdout.write(`${line}\n`);
 
 async function main(): Promise<number> {
   if (!command || command === '--help' || command === '-h') { say(HELP); return command ? 0 : 2; }
-  if (!['plan', 'record', 'status', 'ship'].includes(command)) throw new Error(`unknown command ${command}`);
+  if (!['plan', 'record', 'settle', 'status', 'ship'].includes(command)) throw new Error(`unknown command ${command}`);
   const cwd = process.cwd(), v = readView(cwd, flag('--base')), store = storeFor(cwd, v.branch);
   if (command === 'record') {
     const cost = flag('--cost'), file = need('--reply');
@@ -34,11 +35,20 @@ async function main(): Promise<number> {
     if (!r.ok) { say(`REVIEW: not recorded. ${r.reason}`); return 1; }
     for (const n of r.notes) say(`NOTE: ${n}`);
   }
+  if (command === 'settle') {
+    const cost = need('--cost');
+    if (!/^\d+(\.\d+)?$/.test(cost)) throw new Error('--cost needs a dollar amount');
+    const r = settle(store, v.branch, Number(cost));
+    if (!r.ok) { say(`COST: not changed. ${r.reason}`); return 1; }
+    say(`COST: $${r.state.spent_usd.toFixed(2)} recorded for this branch`);
+    return 0;
+  }
   const s = load(store, v.branch), st = status(cwd, v, s);
   if (command === 'plan') {
     const family = need('--family').toLowerCase(), stop = holds(cwd, v.branch, v.commit)[0] ?? spendStop(s) ?? (v.clean ? null : 'commit the changes first, so the review covers one exact commit');
     if (stop) { say(`REVIEW: not started. ${stop}`); return 1; }
-    say(reviewerPrompt(v, modeFor(cwd, v, s, family), s, lastReview(s, v.risk.length ? family : undefined)?.commit));
+    const risk = risks(v, s);
+    say(reviewerPrompt({ ...v, risk }, modeFor(cwd, v, s, family), s, lastReview(s, risk.length ? family : undefined)?.commit));
     return 0;
   }
   if (command === 'status' && rest.includes('--public')) { say(publicLine(v, s, st)); return st.needs.length ? 1 : 0; }

@@ -19,6 +19,12 @@ Diff: git diff ${v.mergeBase} ${v.commit}
 ${since ? `Changed since the last review: git diff ${since} ${v.commit}\n` : ''}
 ${mode === 'full' ? FULL : RECHECK}
 
+${mode === 'full' ? 'For the whole diff' : 'For the corrections since the last review'}, also answer this in "lasting_harm", whatever else you find: is there a realistic path to harm that undoing the change would not repair, such as data lost for good? Follow the calls into code that did not change. Ask in particular:
+- What does an older copy of the program do if it is still running, or still answers requests, beside the new one? A check added only on one side does not protect the other.
+- Can the old version read what the new one writes, and can this be rolled back?
+- If an action is refused, previewed or cancelled, can it still happen by another route?
+Say it is possible when you cannot rule it out. A second reviewer then checks it; it does not block by itself.
+
 Look for real defects: wrong results, crashes, races, lost or corrupted data, a safety, permission or validation check that no longer holds, a broken command or API, and a test that was weakened so it passes.
 
 A blocker needs proof, one of:
@@ -37,7 +43,8 @@ End with one fenced json block and nothing after it:
   "checked": ["file:line and what you confirmed there"],
   "blockers": [{"path": "src/a.ts", "line": 1, "harm": "what breaks and for whom", "proof": {"kind": "test|repro|trace", "detail": "the evidence"}, "security": false, "claim": "id of the claim it proves, or empty"}],
   "recheck": [{"id": "blocker id", "verdict": "fixed|not_fixed|not_a_bug", "proof": "what you ran or traced"}],
-  "notes": ["anything else worth saying"]
+  "notes": ["anything else worth saying"],
+  "lasting_harm": {"possible": false, "why": "the path to the harm, or what rules it out"}
 }
 \`\`\`
 Use an empty list where you have nothing. Set "security" to true when describing the problem in public would help an attacker.

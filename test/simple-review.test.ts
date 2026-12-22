@@ -9,9 +9,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { appendRows, buildRow, locate, type ApprovalRow, type StoreLocation } from '../lib/approval-record';
 import type { GhRunner } from '../lib/ci-gate';
-import { holds, load, modeFor, parseReply, publicLine, record, shipProblems, spendStop, status, storeFor } from '../lib/simple-review';
+import { holds, load, modeFor, parseReply, publicLine, record, risks, settle, shipProblems, spendStop, status, storeFor } from '../lib/simple-review';
 import { reviewerPrompt } from '../lib/simple-review-prompt';
 import { readView, riskOf } from '../lib/simple-review-view';
+import lastingCases from './fixtures/simple-review-lasting-harm.json';
 import { cleanup, cloneFixture, fixtureTemplate, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const template = fixtureTemplate({ policy: null, prefix: 'gstack-simple-review-' });
@@ -36,7 +37,7 @@ function setup(source = 'export const size = 0;\n') {
   const state = () => load(store, 'work');
   const reply = (over: object = {}) => {
     const v = view();
-    return `Read it.\n\`\`\`json\n${JSON.stringify({ commit: v.commit, tree: v.tree, base: v.mergeBase, mode: 'full', checked: ['src/app.ts:1 the value'], blockers: [], recheck: [], notes: [], ...over })}\n\`\`\`\n`;
+    return `Read it.\n\`\`\`json\n${JSON.stringify({ commit: v.commit, tree: v.tree, base: v.mergeBase, mode: 'full', checked: ['src/app.ts:1 the value'], blockers: [], recheck: [], notes: [], lasting_harm: { possible: false, why: 'the value is only read' }, ...over })}\n\`\`\`\n`;
   };
   const review = (over: object = {}, reviewer = 'reader-1', family = 'openai') => record(repo.work, store, view(), { reviewer, family, raw: reply(over) });
   const recheck = (verdict = 'fixed', proof = 'ran the test', reviewer = 'reader-1', family = 'openai') =>
@@ -251,6 +252,20 @@ describe('sensitive changes', () => {
     expect(f.needs()).toEqual([]);
   });
 
+  test('an unrelated edit does not send both reviewers back when the branch also holds a sensitive path', () => {
+    const f = setup();
+    f.commit('src/auth.ts', 'export const a = 1;\n');
+    f.commit('src/label.ts', "export const label = 'a';\n");
+    f.review();
+    f.review({}, 'reader-3', 'google');
+    f.commit('src/label.ts', "export const label = 'b';\n");
+    f.recheck();
+    expect(f.needs()).toEqual([]);
+    f.commit('src/auth.ts', 'export const a = 2;\n');
+    f.recheck();
+    expect(f.needs()).toEqual([expect.stringContaining('(have: openai)')]);
+  });
+
   test('a workflow is sensitive even when its name looks like a test', () => {
     const f = setup();
     f.commit('.github/workflows/build.test.yml', 'on: push\n');
@@ -260,6 +275,88 @@ describe('sensitive changes', () => {
   test('a change that cannot be classified counts as sensitive', () => {
     const f = setup();
     expect(riskOf(f.repo.work, '0'.repeat(40), 'HEAD', ['src/app.ts'], [])).toEqual([expect.stringContaining('could not classify')]);
+  });
+});
+
+describe('harm that undoing the change does not repair', () => {
+  const rated = (path: string, before: string, after: string) => {
+    const f = setup();
+    if (before) f.commit(path, before);
+    const from = f.view().commit;
+    f.commit(path, after);
+    return riskOf(f.repo.work, from, 'HEAD', [path], []);
+  };
+
+  test.each(lastingCases.cases.map(c => [`${c.id} (${c.source})`, c] as const))('%s is rated sensitive', (_, c) => {
+    expect(rated(c.path, c.before, c.after)).not.toEqual([]);
+  });
+
+  test.each([
+    ['an edit inside a function that deletes', 'src/keep.ts', 'export function pruneOld(n: number) {\n  const a = 1;\n  const b = 2;\n  return n;\n}\n', 'export function pruneOld(n: number) {\n  const a = 1;\n  const b = 2;\n  return n + 1;\n}\n', 'permanent deletion'],
+    ['a migration', 'db/migrations/0042.sql', '', 'ALTER TABLE pages ADD COLUMN kind text;\n', 'old and new versions together'],
+    ['a stored format version', 'src/store.ts', 'export const SCHEMA_VERSION = 3;\n', 'export const SCHEMA_VERSION = 4;\n', 'old and new versions together'],
+    ['a preview check', 'src/cli.ts', 'export const go = 1;\n', "export const go = args.includes('--dry-run') ? 0 : 1;\n", 'a preview that must not act'],
+  ])('%s is rated sensitive', (_, path, before, after, why) => {
+    expect(rated(path, before, after)).toContain(`${why}: ${path}`);
+  });
+
+  test.each([
+    ['clearing an in-memory cache', 'src/cache.ts', 'export const cache = new Map();\n', 'export const cache = new Map();\ncache.delete(1);\n'],
+    ['a comment about a migration', 'src/note.ts', 'export const a = 1;\n', '// the old migration and its dry-run are gone\nexport const a = 1;\n'],
+    ['importing a notice about migrations', 'src/main.ts', 'export const a = 1;\n', "import { notice } from './migrations-notice';\nexport const a = notice;\n"],
+  ])('%s is not', (_, path, before, after) => {
+    expect(rated(path, before, after)).toEqual([]);
+  });
+
+  test('a reviewer can raise it on any change, no later answer lowers it, and a second family must then read it', () => {
+    const f = setup();
+    expect(f.view().risk).toEqual([]);
+    f.review({ lasting_harm: { possible: true, why: 'an older copy still deletes, src/app.ts:1' } });
+    expect(f.needs()).toEqual([expect.stringContaining('two model families (have: openai)')]);
+    f.review();
+    expect(risks(f.view(), f.state())).toEqual(['harm that may last: an older copy still deletes, src/app.ts:1']);
+    expect(f.needs()).toEqual([expect.stringContaining('two model families (have: openai)')]);
+    expect(modeFor(f.repo.work, f.view(), f.state(), 'google')).toBe('full');
+    f.review({}, 'reader-3', 'google');
+    expect(f.needs()).toEqual([]);
+  });
+
+  test('a later correction sends the other family back only when its reviewer raises it again', () => {
+    for (const possible of [false, true]) {
+      const f = setup();
+      f.review({ lasting_harm: { possible: true, why: 'rows are gone' } });
+      f.review({}, 'reader-3', 'google');
+      f.commit('src/app.ts', 'export const size = 1;\n');
+      f.review({ mode: 'recheck', lasting_harm: { possible, why: 'read the callers' } });
+      expect(f.needs()).toEqual(possible ? [expect.stringContaining('(have: openai)')] : []);
+    }
+  });
+
+  test.each([
+    ['no answer', undefined],
+    ['an answer without a reason', { possible: false, why: '' }],
+    ['an answer that is not yes or no', { possible: 'no', why: 'fine' }],
+  ])('%s counts as sensitive', (_, lasting_harm) => {
+    const f = setup();
+    f.review({ lasting_harm });
+    expect(f.needs()).toEqual([expect.stringContaining('two model families')]);
+  });
+
+  test('a record written before this question was asked still loads, and an answer edited in the record is ignored', () => {
+    const f = setup();
+    f.review({ lasting_harm: undefined });
+    const saved = JSON.parse(fs.readFileSync(f.store.file, 'utf8'));
+    delete saved.reviews[0].lasting;
+    fs.writeFileSync(f.store.file, JSON.stringify(saved));
+    expect(f.needs()).toEqual([expect.stringContaining('two model families')]);
+    saved.reviews[0].lasting = null;
+    fs.writeFileSync(f.store.file, JSON.stringify(saved));
+    expect(f.needs()).toEqual([expect.stringContaining('two model families')]);
+  });
+
+  test('every reviewer is asked about older running copies and about going back', () => {
+    const f = setup();
+    for (const mode of ['full', 'recheck'] as const) expect(reviewerPrompt(f.view(), mode, f.state())).toMatch(/older copy of the program[^]*rolled back[^]*"lasting_harm"/);
   });
 });
 
@@ -328,6 +425,20 @@ describe('shipping', () => {
     expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toEqual([]);
   });
 
+  test.each([
+    ['written by a lab session', { tool_channel: 'lab', lab_name: 'trial' }],
+    ['with words an agent supplied', { words_by: 'agent:reviewer' }],
+  ])('an approval %s does not lift a refused review', (_, extra) => {
+    const f = setup();
+    approve(f, 'read_only_review', 'rejected', 'Pat Owner');
+    const loc = locate({ cwd: f.repo.work, env: f.env, branch: 'work' }) as StoreLocation;
+    const row = buildRow({ ask: 'may this be reviewed', words: 'yes', by: 'Pat Owner', scope: 'read_only_review', outcome: 'approved' }, 'work', new Date(), undefined, f.env) as ApprovalRow;
+    fs.appendFileSync(loc.file, JSON.stringify({ ...row, ...extra }) + '\n');
+    expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toHaveLength(1);
+    approve(f, 'read_only_review', 'approved', 'Pat Owner');
+    expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toEqual([]);
+  });
+
   test('an approval of another commit does not lift a refused review', () => {
     const f = setup();
     approve(f, `read_only_review ${f.view().commit}`, 'rejected', 'Pat Owner');
@@ -357,6 +468,20 @@ describe('shipping', () => {
   });
 });
 
+test('a review recorded without its cost can be priced later, once, without a new review', () => {
+  const f = setup();
+  const env = { ...f.env, GSTACK_OBJECTIVE_MAX_COST_USD: '5' };
+  f.review();
+  expect(spendStop(f.state(), env)).toContain('settle --cost');
+  expect(settle(f.store, 'work', 1.5)).toMatchObject({ ok: true, state: { spent_usd: 1.5, unpriced: 0 } });
+  expect(spendStop(f.state(), env)).toBeNull();
+  expect(f.state().reviews).toHaveLength(1);
+  expect(settle(f.store, 'work', 1)).toMatchObject({ ok: false });
+  f.review();
+  settle(f.store, 'work', 4);
+  expect(spendStop(f.state(), env)).toContain('reached');
+});
+
 test('the command line: plan, record, status', () => {
   const f = setup();
   const run = (...args: string[]) => runBin(f.repo, 'gstack-simple-review', [...args, '--base', 'main']);
@@ -368,6 +493,9 @@ test('the command line: plan, record, status', () => {
   fs.writeFileSync(file, f.reply({ notes: ['consider a longer name'] }));
   expect(run('record', '--reviewer', 'reader-1', '--family', 'openai', '--reply', file, '--cost', '0.4')).toMatchObject({ status: 0, out: expect.stringContaining('REVIEW: ready') });
   expect(run('status', '--public').out).toContain('passed. 1 review(s)');
+  expect(run('settle', '--cost', '1.25')).toMatchObject({ status: 0, out: expect.stringContaining('COST: $1.65 recorded') });
+  expect(run('settle', '--cost', '1')).toMatchObject({ status: 1 });
+  expect(run('settle', '--cost', 'lots')).toMatchObject({ status: 2 });
   expect(run('ship', '--public')).toMatchObject({ status: 2, err: expect.stringContaining('--repo is required') });
   expect(run('bogus')).toMatchObject({ status: 2 });
 }, 60_000);

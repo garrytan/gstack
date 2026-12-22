@@ -1,0 +1,23 @@
+{
+  "note": "Public garrytan/gbrain changes whose bugs could lose data for good. These cases score one thing: is the change rated sensitive, so that two reviewers read it? They say nothing about whether a reviewer finds the bug. Never delete or relax a case.",
+  "cases": [
+    {
+      "id": "D1",
+      "source": "garrytan/gbrain#11695",
+      "base": "1e32a911667f843c13bf292b08332520c7e78e05",
+      "head": "7827f525c4c7b0436be0da8544ca1ed7664a6215",
+      "path": "src/commands/call.ts",
+      "before": "export async function runCall(\n  engine: BrainEngine | ((opts?: EngineConnectOptions) => Promise<BrainEngine>),\n  args: string[],\n  // Test seam \u2014 production always uses the awaited-delivery writer (#3423).\n  out: (payload: string) => Promise<void> = writeStdoutFinal,\n) {\n  // Parse --source <id> from anywhere in args (must come before tool/json\n  // tokens to keep the existing `gbrain call <tool> <json>` shape readable,\n  // but the parser is positional-tolerant for ergonomics).\n  let explicitSource: string | null = null;\n  const rest: string[] = [];\n",
+      "after": "export async function runCall(\n  engine: BrainEngine | ((opts?: EngineConnectOptions) => Promise<BrainEngine>),\n  args: string[],\n  // Test seam \u2014 production always uses the awaited-delivery writer (#3423).\n  out: (payload: string) => Promise<void> = writeStdoutFinal,\n) {\n  if (hasDryRunFlag(args)) {\n    return failCall('call', opError('invalid_params',\n      '--dry-run is not supported by gbrain call. JSON dry_run support depends on the operation. No operation ran.',\n      'Use dry_run: true inside the JSON object only if the operation documents a preview. Otherwise use a dedicated preview command.'), out);\n  }\n  // Parse --source <id> from anywhere in args (must come before tool/json\n  // tokens to keep the existing `gbrain call <tool> <json>` shape readable,\n  // but the parser is positional-tolerant for ergonomics).\n  let explicitSource: string | null = null;\n  const rest: string[] = [];\n"
+    },
+    {
+      "id": "D2",
+      "source": "garrytan/gbrain#11701",
+      "base": "f61acb412544c712d72a7cce30223dbf3562891f",
+      "head": "ab6e98d59c06127ba71b2059a48e5f7754e4ae92",
+      "path": "src/core/shared-skills/retention.ts",
+      "before": "export async function pruneSharedSkillRevisions(ctx: OperationContext, sourceId = ctx.sourceId) {\n  const incarnation = await operatorSource(ctx, sourceId);\n  const attribution = await maintenanceAttribution(ctx.engine);\n",
+      "after": "export async function pruneSharedSkillRevisions(ctx: OperationContext, sourceId = ctx.sourceId) {\n  const incarnation = await operatorSource(ctx, sourceId);\n  if (ctx.dryRun) {\n    throw opError('invalid_params', 'prune_skill_revisions does not support dry_run. Nothing was pruned.',\n      'Use get_skill_retention to inspect eligible revisions without pruning.',\n      { fix: readFix('Shows how many revisions are eligible for pruning.', { argv: ['gbrain', 'skill-retention', '--source-id', sourceId] }) });\n  }\n  const attribution = await maintenanceAttribution(ctx.engine);\n"
+    }
+  ]
+}

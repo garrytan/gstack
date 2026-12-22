@@ -26,6 +26,30 @@ const TEST_PATH = /(^|\/)(tests?|__tests__|testdata)\/|\.(test|spec)\.[a-z]+$|_(
 const RELEASE_PATH = /(^|\/)\.(github|gstack|circleci|buildkite)\/|(^|\/)\.gitlab-ci\.yml$/;
 const RELEASE_TOKENS = ['ship', 'release', 'deploy', 'publish', 'gate', 'pregate', 'review', 'approval', 'approvals'];
 const SECOND_REVIEWER_RISKS = new Set(['money', 'auth', 'secret', 'security', 'data', 'policy']);
+/**
+ * Harm that undoing the change does not repair. This is a floor, not a full list: the reviewer is asked the same question
+ * (lib/simple-review-prompt.ts) and can only add to it. Remove this list once reviewers raise every saved case without it.
+ * Names are read from the changed file's path, the functions the change declares and the function each edit sits in.
+ */
+const DELETE_NAMES = ['delete', 'deletes', 'deleted', 'deletion', 'purge', 'purges', 'purged', 'prune', 'prunes', 'pruned', 'pruning', 'wipe', 'erase', 'destroy', 'truncate', 'expunge'];
+const UPGRADE_NAMES = ['migrate', 'migrates', 'migration', 'migrations', 'rollback', 'downgrade'];
+const PREVIEW_LINE = /dry[-_ ]?run/i;
+const FORMAT_VERSION_LINE = /(?:schema|protocol|wire|format|storage)[_-]?version/i;
+const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*|#(?!\[)|--\s)/;
+const DECLARED = /\b(?:function|class|def|func|fn|sub)\s+[\w.]+|\b(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?(?:function|\(|\w+\s*=>)/g;
+
+export function lastingHarm(files: readonly string[], lines: Readonly<Record<string, readonly string[]>>, inside: Readonly<Record<string, readonly string[]>>): string[] {
+  const why = new Map<string, string>();
+  const hit = (kind: string, file: string) => { if (!why.has(kind)) why.set(kind, `${kind}: ${file}`); };
+  for (const p of files) {
+    const code = PROSE_PATH.test(p) ? [] : (lines[p] ?? []).filter(l => !COMMENT_LINE.test(l));
+    const named = new Set(tokens([p, ...(PROSE_PATH.test(p) ? [] : inside[p] ?? []), ...code.flatMap(l => l.match(DECLARED) ?? [])].join('\n')));
+    if (DELETE_NAMES.some(t => named.has(t))) hit('permanent deletion', p);
+    if (UPGRADE_NAMES.some(t => named.has(t)) || code.some(l => FORMAT_VERSION_LINE.test(l))) hit('old and new versions together', p);
+    if (code.some(l => PREVIEW_LINE.test(l))) hit('a preview that must not act', p);
+  }
+  return [...why.values()];
+}
 
 export function git(cwd: string, args: readonly string[]): string {
   const r = spawnSync('git', ['-c', 'core.quotePath=false', ...args], { cwd, encoding: 'utf8', timeout: 120_000, maxBuffer: 512 * 1024 * 1024 });
@@ -47,31 +71,34 @@ export function mergedTree(cwd: string, commit: string, base: string): string | 
 }
 
 function changedLines(cwd: string, from: string, to: string, paths: readonly string[]) {
-  const added: Record<string, string[]> = {}, removed: Record<string, string[]> = {};
-  for (const p of paths) { added[p] = []; removed[p] = []; }
+  const added: Record<string, string[]> = {}, removed: Record<string, string[]> = {}, inside: Record<string, string[]> = {};
+  for (const p of paths) { added[p] = []; removed[p] = []; inside[p] = []; }
   let file = '', inHunk = false;
   for (const line of git(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--text', '-U0', '--src-prefix=a/', '--dst-prefix=b/', from, to]).split('\n')) {
     if (line.startsWith('diff --git ')) { inHunk = false; file = ''; continue; }
     if (line.startsWith('@@ ')) {
       if (!added[file]) throw new Error('a changed file could not be matched to its lines');
       inHunk = true;
+      const around = line.replace(/^@@ .*? @@ ?/, '');
+      if (around && !/^\s*(?:import|export\s+[{*]|from)\b/.test(around)) inside[file]!.push(around);
     } else if (!inHunk) {
       const m = /^(?:---|\+\+\+) [ab]\/(.*?)\t?$/.exec(line);
       if (m) file = m[1]!;
     } else if (line[0] === '+') added[file]!.push(line.slice(1));
     else if (line[0] === '-') removed[file]!.push(line.slice(1));
   }
-  return { added, removed };
+  return { added, removed, inside };
 }
 
 /** Risk classes of the product files among `paths` that changed from `from` to `to`. A classifier that fails says so, which counts as risky. */
 export function riskOf(cwd: string, from: string, to: string, paths: readonly string[], riskPaths: readonly string[]): string[] {
   try {
-    const product = paths.filter(isProduct);
-    const { added, removed } = changedLines(cwd, from, to, names(cwd, [from, to]));
+    const changed = names(cwd, [from, to]), product = changed.filter(p => paths.includes(p) && isProduct(p));
+    const { added, removed, inside } = changedLines(cwd, from, to, changed);
     const flagged = new Set(riskPaths.length ? names(cwd, [from, to, '--', ...riskPaths.map(p => `:(top,glob)${p}`)]) : []);
     const hits = matchRisk({ codePaths: product, added, removed, scopeAuth: product.some(isAuthPath), isRiskPath: p => flagged.has(p) });
     const why = [...hits].filter(([c]) => SECOND_REVIEWER_RISKS.has(c)).map(([c, reason]) => `${c}: ${reason}`);
+    why.push(...lastingHarm(product, Object.fromEntries(product.map(p => [p, [...added[p]!, ...removed[p]!]])), inside));
     const release = product.find(p => RELEASE_PATH.test(p) || tokens(p).some(t => RELEASE_TOKENS.includes(t)));
     return release ? [...why, `release gate: ${release}`] : why;
   } catch (e) {
