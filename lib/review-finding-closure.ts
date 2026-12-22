@@ -10,11 +10,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Env } from './approval-record';
-import { makeLazyOutsideDiff, readLedgerEvents } from './branch-review-starts';
+import { hasClosureEvidence, makeLazyOutsideDiff, readLedgerEvents } from './branch-review-starts';
 import { keptPassFiles } from './kept-pass-files';
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { ledgerBlockers, rank, type MergedLine } from './review-ledger';
-import { classifyFindingState, findingBlocks, findingId, hasClosureEvidence, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity } from './review-finding-state';
+import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity } from './review-finding-state';
 import { rowGateDisposed } from './review-scope';
 import { checkStageTreeCarry } from './review-stage-carry';
 import { traceFinding } from './ruled-notes';

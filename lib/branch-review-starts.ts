@@ -17,7 +17,7 @@ import { detectGitHost, parseRemoteUrl } from './git-host';
 import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import {
   classifyFindingState, classifyReviewLogRowStatus, DERIVED_FAILED_SYM, findingBlocks, findingId, isOpenFinding,
-  hasClosureEvidence, hasGateTag, isRank4Severity, resolveAuthoritativeRowFindings, RESOLVED_FINDINGS_SYM,
+  hasGateTag, isRank4Severity, resolveAuthoritativeRowFindings, RESOLVED_FINDINGS_SYM,
   rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers,
   VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM,
 } from './review-finding-state';
@@ -1070,6 +1070,14 @@ export function canRetryIncompleteRound(
 ): boolean {
   const sameRev = r.head === rev.head && r.tree === rev.tree && (!r.wtree || r.wtree === rev.wtree);
   return sameRev && (r.superseded_attempts?.length ?? 0) < MAX_INCOMPLETE_RETRIES;
+}
+
+/** The evidence that lets a review close a finding: what it checked, at no other commit than the one it read. */
+export function hasClosureEvidence(f: Record<string, unknown>, commit: string): boolean {
+  const ev = f.evidence, said = (o: object, k: string): string => { const v = (o as Record<string, unknown>)[k]; return typeof v === 'string' ? v.trim() : ''; };
+  if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return false;
+  const at = said(ev, 'revision_sha').toLowerCase();
+  return (!at || at === commit) && ['reproducer_ref', 'reference', 'verification_receipt'].some(k => said(ev, k) !== '');
 }
 
 /** Read parsed JSONL objects from a review-ledger.jsonl without importing review-brief/scripts. */

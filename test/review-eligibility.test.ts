@@ -320,7 +320,9 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     expect(JSON.parse(s.out)).toMatchObject({ unrecorded: 4 });
     expect(s.err).toContain('REVIEW_UNRECORDED_BLOCKERS');
     write(f.summary, JSON.parse(s.out));
-    expect(p.issue(legacy).err).toContain('REVIEW_UNRECORDED_BLOCKERS');
+    const issued = p.issue(legacy).err;
+    expect(issued).toContain('RECEIPT_BLOCKER_OPEN');
+    for (const n of [1, 2, 3, 4]) expect(issued).toContain(`worker.ts:${n}:p1/specialist-batched#${n}`);
     f.changeRow({ pass: undefined, review_scope: undefined, critical: 4, issues_found: 4, converged: false });
     expect(f.summarize(legacy).err).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
     for (const args of [['push', '--branch', branch], ['finish', '--reviewed-tree', f.tree, '--docs-post', 'absent']]) {
@@ -341,14 +343,14 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const write = (...args: string[]) => writeAt(f.head, ...args);
       const release = () => [['push', '--branch', branch], ['finish', '--base', 'main', '--reviewed-tree', f.tree, '--docs-post', 'absent']]
         .map(args => { const r = f.call('ship-release', ...args); return { status: r.status, text: r.out + r.err }; });
-      const refuses = (code: string, ...writeArgs: string[]) => {
-        const w = write(...writeArgs);
+      const refuses = (code: string | { write: string; release: string }, ...writeArgs: string[]) => {
+        const w = write(...writeArgs), want = typeof code === 'string' ? { write: code, release: code } : code;
         expect(w.status, w.err + w.out).toBe(3);
-        expect(w.err).toContain(code);
+        expect(w.err).toContain(want.write);
         expect(p.text()).not.toContain('gstack-ship-receipt');
         for (const r of release()) {
           expect(r.status, r.text).toBe(3);
-          expect(r.text).toContain(code);
+          expect(r.text).toContain(want.release);
         }
       };
       const documentedSummary = () => f.ok('review-scope', 'summary', '--since', f.since, '--no-ledger', '--out', f.summary);
@@ -374,7 +376,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const s = finalSteps(f);
       s.documentedSummary();
       expect(json(f.summary)).toMatchObject({ passes: 1, blocking_found: 0 });
-      s.refuses('REVIEW_UNRECORDED_BLOCKERS', '--review-loop', `@${f.summary}`);
+      s.refuses({ write: 'worker.ts:4:p1/specialist-batched#4', release: 'REVIEW_UNRECORDED_BLOCKERS' }, '--review-loop', `@${f.summary}`);
       const since = f.call('ship-release', 'push', '--branch', branch, '--review-since', f.since);
       expect(since.out + since.err).toContain('REVIEW_UNRECORDED_BLOCKERS');
     }, 120_000);

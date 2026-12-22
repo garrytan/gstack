@@ -187,14 +187,6 @@ export function isOpenByAction(row: Record<string, unknown>): boolean {
   return true;
 }
 
-/** The evidence that lets a review close a finding: what it checked, at no other commit than the one it read. */
-export function hasClosureEvidence(f: Record<string, unknown>, commit: string): boolean {
-  const ev = f.evidence;
-  if (!isPlainObj(ev)) return false;
-  const at = tok(ev.revision_sha);
-  return (!at || at === commit) && ['reproducer_ref', 'reference', 'verification_receipt'].some(k => tok(ev[k]) !== '');
-}
-
 export function isOpenFinding(row: Record<string, unknown>): boolean {
   if (row.action === 'open' || isReopenedFinding(row)) return true;
   if (hasGateTag(row)) return isOpenByAction(row);
