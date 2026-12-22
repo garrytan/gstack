@@ -1,1 +1,0 @@
-- Add private voice-preview gateway (`bin/gstack-preview-gate`, `lib/voice-preview/preview-gate.ts`) with atomic 4-step revision cutover, write-ahead revocation across restarts, rev-scoped 5-minute one-time redeem cookies, shell-owned inspect sheet, secret redaction, and structured `VOICE_PREVIEW_*` result codes.

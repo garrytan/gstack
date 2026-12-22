@@ -1,1 +1,0 @@
-- Add offline review-continuity characterization replay suites covering 4-branch rebase continuity (#5626-#5637), CLI `--findings` derivation and voice-row reconciliation (#5630-#5633), multi-pass stop-loop oscillation and isolated 24-cell stop-clearing parity, and the unfinished-obligation main-sync counterexample (#5544).
