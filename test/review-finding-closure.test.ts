@@ -1,0 +1,255 @@
+/**
+ * An open blocking finding stays open, under its own id, across passes and across /ship runs, until a later review answers that id with
+ * evidence or its owner rules on it (docs/review-policy.md#what-closes-a-finding).
+ *
+ * Every case drives the real commands in a throwaway repository: gstack-review-log, gstack-review-plan, gstack-review-dispatch,
+ * gstack-review-scope summary, gstack-approvals and gstack-ship-receipt write. Reader replies are canned; no model runs.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { checkoutTree, earlierOpenText } from '../lib/review-brief';
+import { readManifest } from '../lib/review-pass';
+import { runScriptSync } from '../lib/script-invocation';
+import { gitArgvIn } from './helpers/scratch-repo';
+
+const BIN = path.join(path.resolve(import.meta.dir, '..'), 'bin');
+const onPosix = process.platform === 'win32' ? describe.skip : describe;
+const tmps: string[] = [];
+afterEach(() => { for (const d of tmps.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
+
+type Finding = Record<string, unknown>;
+const PRIVACY = 'src/app.ts:3:privacy';
+const CORRECTNESS = 'src/app.ts:3:correctness';
+const raised = (id: string, severity: string, o: Finding = {}): Finding => {
+  const [file, line, category] = id.split(':');
+  return { fingerprint: id, path: file, line: Number(line), category, severity, summary: 'the total drops the last row', blocking: true, action: 'open', ...o };
+};
+const critical = raised(PRIVACY, 'CRITICAL');
+const blockingHigh = raised(CORRECTNESS, 'HIGH');
+const note = (id: string, severity = 'MEDIUM'): Finding => raised(id, severity, { blocking: false, action: 'noted' });
+
+function branch() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fc-'));
+  tmps.push(root);
+  const work = path.join(root, 'w'), state = path.join(root, 's'), origin = path.join(root, 'o.git'), config = path.join(root, 'gitconfig');
+  for (const d of [work, state, origin]) fs.mkdirSync(d);
+  fs.writeFileSync(config, '[user]\n\tname = Test Author\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n');
+  const env: Record<string, string> = {
+    ...(process.env as Record<string, string>), HOME: state, GSTACK_HOME: state, GSTACK_STATE_ROOT: state, GSTACK_STATE_DIR: state,
+    GSTACK_APPROVALS_MIRROR: '0', GSTACK_CAPY: '', GSTACK_SESSION_KIND: 'unattended', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config,
+  };
+  const git = (...args: string[]): string => {
+    const r = gitArgvIn(work, args, 30_000, env);
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    return String(r.stdout ?? '').trim();
+  };
+  const put = (file: string, text: string) => { fs.mkdirSync(path.dirname(path.join(work, file)), { recursive: true }); fs.writeFileSync(path.join(work, file), text); };
+  const app = (line3: string, line6 = 'six') => `export const one = 1;\nexport const two = 2;\nexport const three = '${line3}';\nexport const four = 4;\nexport const five = 5;\nexport const six = '${line6}';\n`;
+  gitArgvIn(origin, ['init', '-q', '--bare', '-b', 'main'], 30_000, env);
+  git('init', '-q', '-b', 'main');
+  put('VERSION', '1.2.3.0\n');
+  put('CHANGELOG.md', '# Changelog\n\n## [1.2.3.0] - 2026-10-01\n\n- base\n');
+  put('.gstack/ship-policy.json', `${JSON.stringify({ bump: 'patch', queue_mode: 'stamp-at-merge', changelog: 'CHANGELOG.md', history: 'squash-ok' })}\n`);
+  put('src/app.ts', app('base'));
+  put('src/other.ts', 'export const other = 1;\n');
+  git('add', '-A'); git('commit', '-qm', 'base'); git('remote', 'add', 'origin', origin); git('push', '-q', 'origin', 'main');
+  git('checkout', '-qb', 'feat');
+  put('src/app.ts', app('broken')); put('src/other.ts', 'export const other = 2;\n');
+  git('commit', '-qam', 'feature');
+  const bin = (name: string, ...args: string[]) => {
+    const r = runScriptSync(path.join(BIN, name), args, { cwd: work, env, encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
+    return { status: r.status, out: String(r.stdout ?? ''), err: String(r.stderr ?? '') };
+  };
+  const ok = (name: string, ...args: string[]) => { const r = bin(name, ...args); expect(r.status, `${name} ${args[0]}: ${r.err}${r.out}`).toBe(0); return r; };
+  let since = new Date(Date.now() - 60_000).toISOString();
+  const b = {
+    root, work, git, bin, ok, app, put,
+    head: () => git('rev-parse', 'HEAD'),
+    commit: (file: string, text: string, message = 'change') => { put(file, text); git('commit', '-qam', message); },
+    newRun: () => { Bun.sleepSync(1_100); since = new Date().toISOString(); },
+    review: (findings: Finding[], o: { pass?: number; skill?: string } = {}) => {
+      const open = findings.filter(f => f.action === 'open'), skill = o.skill ?? 'review';
+      const token = ok('gstack-review-log', '--start', skill).out.trim().split('\n')[0]!;
+      ok('gstack-review-log', '--finish', token, JSON.stringify({
+        skill, via: 'ship', pass: o.pass ?? 1, review_scope: 'frozen', status: open.length ? 'issues_found' : 'clean', issues_found: open.length,
+        critical: open.filter(f => f.severity === 'CRITICAL').length, informational: 0, completed: true, converged: true, findings,
+      }));
+    },
+    closed: (finding: Finding, evidence: Finding = {}): Finding => ({
+      ...finding, action: undefined, status: 'verified_closed',
+      evidence: { revision_sha: git('rev-parse', 'HEAD'), reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/app.ts:3', verification_receipt: 'reader: line 3 keeps every row', ...evidence },
+    }),
+    plan: () => JSON.parse(ok('gstack-review-plan', '--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--adversarial-ran', '--json').out),
+    ship: (o: { ledgers?: string; body?: string } = {}) => {
+      git('push', '-qf', 'origin', 'feat');
+      const loop = path.join(root, 'loop.json'), body = path.join(root, 'body.md');
+      fs.writeFileSync(body, `## Summary\n\nChange.\n${o.body ?? ''}`);
+      ok('gstack-review-scope', 'summary', '--since', since, ...(o.ledgers ? ['--run', o.ledgers] : ['--no-ledger']), '--base', 'main', '--out', loop);
+      const w = bin('gstack-ship-receipt', 'write', '--base', 'main', '--session-kind', 'unattended', '--review-loop', `@${loop}`, '--body', body);
+      return { status: w.status, err: w.err, written: fs.readFileSync(body, 'utf8').includes('```gstack-ship-receipt') };
+    },
+  };
+  return b;
+}
+type Branch = ReturnType<typeof branch>;
+
+function expectRefused(b: Branch, id: string): void {
+  const r = b.ship();
+  expect(r.written, r.err).toBe(false);
+  expect(r.status).not.toBe(0);
+  expect(r.err).toContain('RECEIPT_BLOCKER_OPEN');
+  expect(r.err).toContain(id);
+  expect(b.plan().next.step).not.toBe('done');
+}
+function expectShips(b: Branch): void {
+  expect(b.plan().next.step).toBe('done');
+  const r = b.ship();
+  expect(r.err).not.toContain('RECEIPT_BLOCKER_OPEN');
+  expect(r.written, r.err).toBe(true);
+}
+
+onPosix('an open blocking finding does not disappear', () => {
+  const later: Array<[string, Finding, (b: Branch) => void, Finding[]]> = [
+    ['a new run never mentions a critical after an unrelated change', critical, b => { b.commit('src/other.ts', 'export const other = 3;\n'); b.newRun(); }, []],
+    ['a new run never mentions a blocking HIGH at the same commit', blockingHigh, b => b.newRun(), []],
+    ['a changed line and a clean review never mention a blocking HIGH', blockingHigh, b => { b.commit('src/app.ts', b.app('fixed')); b.newRun(); }, []],
+    ['a fix trailer and a clean review never mention a blocking HIGH', blockingHigh, b => b.commit('src/app.ts', b.app('fixed'), `fix\n\nReview-Finding: ${CORRECTNESS} reader=adversarial-native`), []],
+    ['the same run lowers a critical to a MEDIUM note', critical, () => {}, [note(PRIVACY)]],
+    ['a new run lowers a blocking HIGH to a note', blockingHigh, b => { b.commit('src/other.ts', 'export const other = 3;\n'); b.newRun(); }, [note(CORRECTNESS)]],
+    ['a new run rewords its category', critical, b => { b.commit('src/other.ts', 'export const other = 3;\n'); b.newRun(); }, [note('src/app.ts:3:maintainability')]],
+    ['the author\'s own fixed row after the line changed', critical, b => b.commit('src/app.ts', b.app('fixed')), [{ ...critical, action: 'fixed' }]],
+    ['a row says only auto-fixed after the line changed', critical, b => b.commit('src/app.ts', b.app('fixed')), [{ ...critical, action: 'auto-fixed' }]],
+  ];
+  for (const [name, first, between, second] of later) {
+    test(name, () => {
+      const b = branch();
+      b.review([first]);
+      between(b);
+      b.review(second, { pass: 2 });
+      expectRefused(b, String(first.fingerprint));
+    }, 120_000);
+  }
+
+  test('an answer without evidence, or with evidence from another commit, does not count', () => {
+    const b = branch();
+    b.review([critical]);
+    b.commit('src/app.ts', b.app('fixed'));
+    b.review([{ ...critical, action: undefined, status: 'verified_closed' }], { pass: 2 });
+    expectRefused(b, PRIVACY);
+    b.review([b.closed(critical, { revision_sha: b.git('rev-parse', 'HEAD~1') })], { pass: 3 });
+    expectRefused(b, PRIVACY);
+  }, 120_000);
+
+  test('an answer to one finding does not close another, and a later reopening needs a new answer', () => {
+    const b = branch();
+    b.review([critical, blockingHigh]);
+    b.commit('src/app.ts', b.app('fixed'));
+    b.review([b.closed(critical)], { pass: 2 });
+    expect(b.plan().earlier_open.map((f: Finding) => f.finding)).toEqual([CORRECTNESS]);
+    b.review([critical], { pass: 3 });
+    b.commit('src/other.ts', 'export const other = 3;\n');
+    b.review([], { pass: 4 });
+    expect(b.plan().earlier_open.map((f: Finding) => f.finding).sort()).toEqual([CORRECTNESS, PRIVACY]);
+  }, 120_000);
+});
+
+onPosix('a finding that a review or its owner answers still ships', () => {
+  test('a real fix clears in the one review that runs anyway, across runs, with or without an action beside verified_closed', () => {
+    const b = branch();
+    b.review([critical, blockingHigh]);
+    b.commit('src/app.ts', b.app('fixed'));
+    b.newRun();
+    b.review([{ ...b.closed(critical), action: 'fixed' }, { ...b.closed(blockingHigh), action: 'closed' }]);
+    expectShips(b);
+  }, 120_000);
+
+  test('a false alarm answered with evidence at the same commit ships', () => {
+    const b = branch();
+    b.review([{ ...critical, ledger_id: 'p1/adversarial-native#1', raised_by: 'adversarial-native' }, { ...critical, ledger_id: 'p1/red-team#2', raised_by: 'red-team' }]);
+    b.review([b.closed(critical)], { pass: 2 });
+    expectShips(b);
+  }, 120_000);
+
+  test('the answer outlives a commit to another file, and not an edit to the finding\'s file', () => {
+    const b = branch();
+    b.review([critical]);
+    b.commit('src/app.ts', b.app('fixed'));
+    b.review([b.closed(critical)], { pass: 2 });
+    b.commit('src/other.ts', 'export const other = 3;\n');
+    b.newRun();
+    b.review([]);
+    expectShips(b);
+    b.commit('src/app.ts', b.app('fixed', 'later'));
+    b.newRun();
+    b.review([]);
+    expectRefused(b, PRIVACY);
+  }, 120_000);
+
+  test('an owner ruling on the finding ships', () => {
+    const b = branch();
+    b.review([blockingHigh]);
+    b.ok('gstack-approvals', 'rule', '--finding', CORRECTNESS, '--head', b.head(), '--reason', 'bounded and reversible', '--words', 'ship it as a note', '--by', 'Pat Reviewer');
+    b.commit('src/other.ts', 'export const other = 3;\n');
+    b.newRun();
+    b.review([]);
+    const lines = b.ok('gstack-approvals', 'rulings').out.split('\n').filter(l => l.includes('Ruled note:')).join('\n');
+    expect(b.plan().earlier_open).toBeUndefined();
+    const r = b.ship({ body: `\n## Review notes\n\n${lines}\n` });
+    expect(r.written, r.err).toBe(true);
+  }, 120_000);
+
+  test('controls: a clean review, and an ordinary HIGH first recorded as a note', () => {
+    const b = branch();
+    b.review([note(CORRECTNESS, 'HIGH')]);
+    expectShips(b);
+  }, 120_000);
+});
+
+onPosix('the reviewer is asked about each open finding by id', () => {
+  test('a branch whose clean review ran before ids were passed on needs one reader, not a review round', () => {
+    const b = branch();
+    b.review([critical]);
+    b.commit('src/app.ts', b.app('fixed'));
+    b.newRun();
+    b.review([]);
+    expectRefused(b, PRIVACY);
+
+    const run = path.join(b.root, 'run'), out = path.join(run, 'p1-earlier');
+    const pass = b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1-earlier', '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--adversarial-ran');
+    expect(pass.out).toContain('NEXT: targeted');
+    expect(pass.out).toContain(`EARLIER_OPEN: ${PRIVACY} severity=CRITICAL`);
+    const mf = path.join(out, 'pass-manifest.json');
+    b.ok('gstack-review-dispatch', 'stage', '--manifest', mf, '--stage', 'voices');
+    const m = readManifest(mf);
+    expect(m.readers.map(r => r.reader)).toEqual(['adversarial-native']);
+    const reader = m.readers[0]!, brief = fs.readFileSync(reader.file!, 'utf8');
+    expect(brief).toContain(earlierOpenText([{ finding: PRIVACY, severity: 'CRITICAL', summary: String(critical.summary), commit: b.git('rev-parse', 'HEAD~1') }]));
+
+    b.ok('gstack-review-dispatch', 'sent', '--ledger', m.ledger, '--role', 'adversarial-native', '--sent', reader.file!);
+    const reply = path.join(out, 'reply.txt');
+    fs.writeFileSync(reply, `REVIEWED_TREE: ${checkoutTree(b.work)}\nEARLIER_CLOSED: ${PRIVACY} | read src/app.ts:3, every row is kept\n\nNO FINDINGS\nRecommendation: ship because nothing blocks\n`);
+    b.ok('gstack-review-dispatch', 'collect', '--ledger', m.ledger, '--role', 'adversarial-native', '--output', reply, '--merged', m.merged, '--manifest', mf);
+    for (const st of [['intent'], ['created', '--path', '1'], ['collected', '--output', reply]]) b.ok('gstack-review-dispatch', 'mark', '--manifest', mf, '--reader', 'adversarial-native', '--state', ...st);
+    if (!fs.existsSync(m.merged)) fs.writeFileSync(m.merged, '');
+    expect(fs.readFileSync(m.merged, 'utf8')).toBe('');
+    const judged = path.join(out, 'judged.jsonl');
+    fs.writeFileSync(judged, '');
+    b.ok('gstack-review-dispatch', 'judge', '--ledger', m.ledger, '--merged', m.merged, '--judged', judged);
+    b.ok('gstack-review-dispatch', 'verify', '--ledger', m.ledger, '--manifest', mf);
+    b.review([b.closed(critical)], { skill: 'adversarial-review' });
+    expectShips(b);
+  }, 180_000);
+
+  test('the next review pass puts the open finding in its readers\' briefs', () => {
+    const b = branch();
+    b.review([critical]);
+    b.commit('src/app.ts', b.app('fixed'));
+    const out = path.join(b.root, 'p1');
+    b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0');
+    const rendered = readManifest(path.join(out, 'pass-manifest.json')).readers.filter(r => r.file);
+    expect(rendered.length).toBeGreaterThan(0);
+    for (const r of rendered) expect(fs.readFileSync(r.file!, 'utf8')).toContain(`\`${PRIVACY}\``);
+  }, 120_000);
+});

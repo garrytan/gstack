@@ -246,11 +246,9 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
         skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen',
         timestamp: new Date().toISOString(), completed: true, converged: true, status: 'clean',
         issues_found: 0, critical: 0, informational: 0,
-        // The raising commit is gone from history, so only the reviewer's own check on this commit proves the fix.
         findings: [{
-          fingerprint: 'docs/DEVICE_GUIDE.md:41:unsupported-citation', path: 'docs/DEVICE_GUIDE.md', line: 41, category: 'unsupported-citation',
-          severity: 'CRITICAL', blocking: true, status: 'verified_closed', action: 'closed',
-          evidence: { reproducer_type: 'test_case', reference: 'docs/DEVICE_GUIDE.md', revision_sha: rev2.head },
+          fingerprint: 'docs/DEVICE_GUIDE.md:41:unsupported-citation', severity: 'CRITICAL', blocking: true, status: 'verified_closed',
+          evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'docs/DEVICE_GUIDE.md:3', verification_receipt: 'reviewer: read the fixed code' },
         }],
       }),
       '--finish', start2.out.trim(),
@@ -636,9 +634,9 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
         skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', timestamp: '2026-12-14T12:10:00.000Z',
         status: 'clean', completed: true, converged: true, commit_full: rev2.head, tree: rev2.tree, wtree: rev2.tree,
         review_binding: { state: 'verified', start_wtree: rev2.tree, end_wtree: rev2.tree },
-        findings: [[5, 'real-blocker'], [9, 'id-blocker'], [14, 'file-blocker']].map(([line, category]) => ({
-          fingerprint: `docs/DEVICE_GUIDE.md:${line}:${category}`, path: 'docs/DEVICE_GUIDE.md', line, category, severity: 'CRITICAL', blocking: true, status: 'verified_closed', action: 'closed',
-          evidence: { reproducer_type: 'test_case', reference: 'docs/DEVICE_GUIDE.md', revision_sha: rev2.head },
+        findings: ['docs/DEVICE_GUIDE.md:5:real-blocker', 'docs/DEVICE_GUIDE.md:9:id-blocker', 'docs/DEVICE_GUIDE.md:14:file-blocker'].map(fingerprint => ({
+          fingerprint, severity: 'CRITICAL', blocking: true, status: 'verified_closed',
+          evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'docs/DEVICE_GUIDE.md:3', verification_receipt: 'reviewer: read the fixed code' },
         })),
       },
       {

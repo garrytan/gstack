@@ -171,12 +171,12 @@ export function proveCitation(root: string, ledger: string, from: string, base: 
   const raw = one(git(root, 'show', '-s', '--format=%(trailers:key=Review-Finding,valueonly)', head).trim().split('\n'), 'fix trailer');
   const trailer = one(parseFixTrailers(head, [raw]), 'qualified fix trailer');
   requireProof(trailer.finding === id && trailer.reader === 'outside-voice', 'unmatched fix trailer');
-  if (last) requireProof(last.status === 'clean' && !last.findings.length &&
+  if (last) requireProof(last.status === 'clean' && last.findings.every((x: any) => x.status === 'verified_closed' && x.fingerprint === f.fingerprint) &&
     Date.parse(row!.timestamp) <= Date.parse(last.review_binding.started_at), 'missing clean follow-up in chronological order');
   const payload = `${diff(root, base, head)}\nFull citation correction (${from}..${head}):\n${diff(root, from, head)}\n${context}`;
   requireProof(Buffer.byteLength(payload) <= REVIEW_DIFF_MAX_BYTES, 'full review would be sliced');
   const proof = { original, from, base, baseRef, head, tree, id, ...docs, payload: payloadHash(payload), finding: issue.raw };
-  return { proof, payload, last };
+  return { proof, payload, last, fingerprint: f.fingerprint as unknown };
 }
 
 export type CitationProof = ReturnType<typeof proveCitation>['proof'];
@@ -231,9 +231,9 @@ export function citationClearance(root: string, ledger: string, summary: ReviewL
     summary.blocking_found === 1 && summary.fixed === 1 && !summary.unbound?.length &&
     !summary.unrecorded && summary.ledgers_read === 2 && summary.open?.length === 1 &&
     ('files' in input ? input.files.some(f => fs.realpathSync(f) === p.original) : input.baseRef === p.baseRef), 'missing bound two-voice history');
-  const open = summary.open[0]!;
-  requireProof((typeof open === 'string' ? open : open.id) === p.id, 'wrong original finding');
   const check = recheckCitation(root, p, true);
+  const open = summary.open[0]!, openId = typeof open === 'string' ? open : open.id;
+  requireProof(openId === p.id || (check.last!.findings.length > 0 && openId === check.fingerprint), 'wrong original finding');
   const last = episode(ledger, root, p.tree, check.payload, check.last!);
   requireProof(isDeepStrictEqual(last.m.citation, p) && last.m.diff_base === p.base &&
     ('files' in input || isDeepStrictEqual(last.outside, input.voice)), 'missing or different final manifest or outside record');

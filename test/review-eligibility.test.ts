@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchRoundsPath } from '../lib/branch-review-rounds';
 import { checkReviewSummary, evaluateReviewRun, releaseReviewProblem, saveFinishReviewContext } from '../lib/review-eligibility';
+import { clearByTrailer } from '../lib/review-trailer-clearing';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { CHECK_IDS } from '../lib/pregate';
 import { bindReceipt, extractReceipt, orderReceipt, renderReceiptBlock } from '../lib/ship-receipt';
@@ -2230,6 +2231,12 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
 });
 
 
+/** A reviewer's answer to one earlier finding, by its id, as a review-log row carries it (docs/review-policy.md#what-closes-a-finding). */
+const answered = (fingerprint: string) => ({
+  fingerprint, severity: 'CRITICAL', blocking: true, status: 'verified_closed',
+  evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: fingerprint.split(':').slice(0, 2).join(':'), verification_receipt: 'adversarial-native: read the fixed line' },
+});
+
 describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR security clearing, cap-stop, and base resolution', () => {
   test('clears a fixed ledger-identified security blocker via clearByReview and fails closed on post-review cap-stop', () => {
     const repo = makeFixtureRepo({ policy: {
@@ -2285,6 +2292,10 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
     process.env.GSTACK_HOME = repo.home;
     process.env.GSTACK_STATE_ROOT = repo.home;
     try {
+      const unanswered = checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger']);
+      expect(unanswered).toContain('no later review has answered');
+      expect(unanswered).toContain(fp);
+      fs.writeFileSync(log, [raiseRow, { ...cleanRow, findings: [answered(fp)] }].map(row => JSON.stringify(row) + '\n').join(''));
       expect(checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger'])).toBeUndefined();
       const ledgerPath = branchRoundsPath(work, process.env, 'sec-clear-elig').file;
       fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
@@ -2389,6 +2400,12 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
       status: 'clean', issues_found: 0, critical: 0, findings_open: 0, commit_full: h2, tree: t2, wtree: t2,
       timestamp: tClean, review_binding: { state: 'verified', started_at: tClean, start_wtree: t2, end_wtree: t2 },
       findings: [],
+    }) + '\n');
+    // The reviewer's answer sits outside this run's review loop, so the loop still lists the finding and the base alone decides whether the fix clears it.
+    fs.appendFileSync(log, JSON.stringify({
+      skill: 'codex-review', via: 'ship', completed: true, converged: true, status: 'clean', commit_full: h2, tree: t2, wtree: t2,
+      timestamp: tClean, review_binding: { state: 'verified', started_at: tClean, start_wtree: t2, end_wtree: t2 },
+      findings: [{ ...answered(fp), action: 'fixed' }],
     }) + '\n');
     // Unrelated commit h3 after h2 so parent-stack at h2 differentiates from master:
     // master..h3 contains fix commit h2 (clears), whereas parent-stack..h3 excludes h2 (fails closed!).
@@ -2507,6 +2524,7 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
     const h2 = git('rev-parse', 'HEAD');
     const t2 = git('rev-parse', 'HEAD^{tree}');
     const tClean = new Date(Date.now() - 10_000).toISOString();
+    const raiseLine = fs.readFileSync(log, 'utf8');
     // Pass 2 clean repeat review (with range_base: h1 so clearByReview cannot clear trailerId — only clearByTrailer can!)
     // plus re-raised shiftedNewFp on an adversarial row cleared via shiftedRulings
     fs.appendFileSync(log, JSON.stringify({
@@ -2521,6 +2539,11 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
     process.env.GSTACK_STATE_ROOT = repo.home;
     try {
       // 1. trailerId cleared via clearByTrailer (range_base: h1 rules out clearByReview); shiftedOldFp ruled directly at h1
+      const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      expect(clearByTrailer(work, { head: h2, baseRef: 'origin/main', rows, open: [{ id: trailerId, fingerprint: trailerFp }] })).toEqual([{ id: trailerId, commit: h2, review: h2 }]);
+      const unanswered = checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger']);
+      expect(unanswered).toContain(`no later review has answered at ${h2.slice(0, 12)}: ${trailerFp}. `);
+      fs.writeFileSync(log, raiseLine + JSON.stringify({ ...rows[1], findings: [answered(trailerFp)] }) + '\n');
       expect(checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger'])).toBeUndefined();
       // 2. Re-raised shiftedNewFp at h2 (after line 3 shifted unchanged to line 4) clears via shiftedRulings in an isolated repo
       const repo2 = makeFixtureRepo({ policy: {

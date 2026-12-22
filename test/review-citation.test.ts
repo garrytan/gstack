@@ -52,7 +52,7 @@ function setup(initial = 2, finding = 'The missing citation leaves the timings u
     const reader = ['--ledger', ledger, '--role', 'outside-voice'];
     const brief = path.join(out, 'briefs/outside-voice.prompt.md');
     const sent = ['sent', ...reader, '--sent', brief];
-    const execute = (reply: string, blocker = n === 1 ? issue : undefined, afterSent?: () => void) => {
+    const execute = (reply: string, blocker = n === 1 ? issue : undefined, afterSent?: () => void, answer?: object) => {
       const token = ok('review-log', '--start', 'adversarial-review');
       if (afterSent) ok('review-dispatch', 'mark', '--manifest', manifest, '--log-start', 'voices:adversarial-review', '--token', token);
       ok('review-dispatch', ...sent);
@@ -67,7 +67,7 @@ function setup(initial = 2, finding = 'The missing citation leaves the timings u
       ok('review-log', '--finish', token, '--payload', JSON.stringify({
         skill: 'adversarial-review', via: 'ship', timestamp: new Date().toISOString(), status: blocker ? 'issues_found' : 'clean',
         source: 'host-subagent', outside_status: 'completed', outside_provider: 'host-subagent', outside_model: 'openai/gpt-6.3-astra',
-        completed: true, converged: true, dispatches: [{ role: 'outside-voice' }], findings: blocker ? [blocker] : [],
+        completed: true, converged: true, dispatches: [{ role: 'outside-voice' }], findings: blocker ? [blocker] : answer ? [answer] : [],
       }));
     };
     return { start, stage, ledger, brief, sent, execute, out, manifest };
@@ -126,7 +126,7 @@ test('the second and final factual read checks both docs, the full correction an
     const pending = snapshot();
     expect(run('review-dispatch', ...resume).status).toBe(3);
     expect(snapshot()).toEqual(pending);
-  });
+  }, { ...issue, action: undefined, status: 'verified_closed', evidence: { revision_sha: head, reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'docs/guide.md:3', verification_receipt: `outside-voice: ${resolution}` } });
   expect(pendingChecked).toBe(true);
   expect(run('review-dispatch', ...last.sent).status).not.toBe(0);
   expect(run('review-dispatch', ...pass(3).start, '--', ...request).status).not.toBe(0);

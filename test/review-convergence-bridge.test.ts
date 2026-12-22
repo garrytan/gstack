@@ -1178,10 +1178,14 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       expect(resP2).not.toContain('STOP:');
       expect(resP2).toContain('NEXT: judge');
       const tok2 = /REVIEW_LOG_START: review token=(\S+)/.exec(resP2)![1]!;
+      const answered = (JSON.parse(logLines2[0]!).findings as Array<{ fingerprint: string; severity: string }>).map(({ fingerprint, severity }) => ({
+        fingerprint, severity, blocking: true, status: 'verified_closed',
+        evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: fingerprint, verification_receipt: 'reviewer: read the fixed code' },
+      }));
       const cleanR2 = JSON.stringify({
         skill: 'review', via: 'ship', timestamp: new Date().toISOString(), status: 'clean',
         issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, pass: 2,
-        review_scope: 'frozen', commit: headSha, findings: [],
+        review_scope: 'frozen', commit: headSha, findings: answered,
       });
       expect(spawnSync(path.join(BIN, 'gstack-review-log'), [cleanR2, '--finish', tok2], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
       // (a) Same-manifest Round 2 Step 11 voices succeeds despite thread.get outage

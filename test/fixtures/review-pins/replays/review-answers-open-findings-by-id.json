@@ -1,0 +1,4 @@
+{
+  "replay": "review-answers-open-findings-by-id",
+  "justification": "Deterministic no-loss replay, no paid run. ship/sections/review-army.md changes only the lead's instructions outside every cut span: one Step 9.4 persistence bullet saying how a reader's answer to an earlier open finding is recorded in the review log, and one clause saying how NEXT: targeted runs its single reader. Every reviewer brief cut from ship/sections/* keeps its pinned hash (brief-bodies unchanged; test/review-packets-removed.test.ts), and the checklists, specialists, lib/review-depth.ts and lib/review-risk.ts are byte-identical to main. When earlier reviews of the branch left blocking findings unanswered, lib/review-brief.ts adds a paragraph listing them to each brief; that text is new, no paid run measured it, and with none open every brief is unchanged. No reader is dropped."
+}

@@ -319,29 +319,46 @@ names any reason in the table keeps blocking. `gstack-breaker init
 <a id="what-closes-a-finding"></a>
 ### What closes a finding (GST-3260)
 
-A finding closes by a fix that a later full round reads
-clean, a `Review-Finding` trailer, or the Captain's ruled note. Fix-checks
-and the grants that bought them are gone (GST-3562 part 4), and so is the
-`cleared_by_grant` closure; a receipt written before keeps the field.
+An open blocking finding stays open, under its own id, until something answers
+that finding. The id is its `path:line:category` fingerprint. `gstack-review-plan`,
+the reviewers' briefs, `gstack-ship-receipt` and the ship queue read one answer
+(`lib/review-finding-closure.ts`) from the branch's whole review log, so it holds
+across passes and across /gstack-ship runs. Three things close it:
 
-A finding whose fix commit carries its `Review-Finding:` trailer closes once a later full
-round that finished and converged, bound to its committed tree and with that
-commit inside its range (a pass 1's `range_base: null` is the whole PR), left
-nothing open at all, by its status, its findings file or an inline finding
-(`cleared_by_trailer`, #4597). A security finding's raw `path:line:category`
-fingerprint, with or without its line, never closes by trailer, so no closure
-line puts its location in the PR body.
+- **A later completed review answers it by id.** Every reader's brief lists the
+  open ids and asks for each one. The review-log row then carries the finding
+  with `"status":"verified_closed"` and `evidence`: `revision_sha`,
+  `reproducer_type`, `reproducer_ref` and `verification_receipt`, naming what was
+  read or run. The same form covers a fix, a false alarm and a finding that no
+  longer applies.
+- **Its owner rules on it**: a [ruled note](ship-policy.md#ruled-notes), or a
+  [gate disposition](ship-policy.md#gate-dispositions) for a gate finding.
+- **It is deferred on a file the PR does not touch**, which the PR diff proves.
 
-A fix commit with no trailer closes its finding the same way (`cleared_by_review`,
-GSKI-1 #4) when that commit changed the finding's own line after every review-log
-row that holds the finding open (the `path:line:category` line does not map
-unchanged through it), and a later complete full review that read the whole PR
-(a pass 1 that read the whole PR, never a repeat round that read only its
-range) read it clean. This never closes a finding with no line in its fingerprint,
-a finding whose raising row has no commit, a gate or security finding, a commit
-that changed only other lines of the file, a change made only before the finding
-was raised, or one a later round left open, so a real blocker the lane never
-touched stays open. Write prints `REVIEW_CLEAR:` and the PR body says the fix had no trailer.
+Nothing else closes one: not a lower severity, a note, a reworded category, a new
+run, a clean review that does not mention it, a changed line, a `Review-Finding:`
+trailer or an `auto-fixed` row. Those are evidence for the reviewer who answers.
+
+An answer holds while the finding's file is unchanged. A later commit that touches
+only other files, a version stamp, a plain docs edit or a clean base merge keeps
+it; an edit to the file needs a new answer. A finding with no file needs its answer
+at the commit being shipped, or one that differs only by those carried changes.
+
+When the loop is otherwise done and an id is still unanswered, `gstack-review-plan`
+prints `EARLIER_OPEN:` lines and `NEXT: targeted` with one native reader, whose
+brief asks about those ids. It is not a review round. A branch whose clean review ran before briefs carried ids needs only this.
+
+A finding an author fixed before logging it is recorded `auto-fixed`, never open,
+so this rule does not cover it.
+
+`gstack-ship-receipt write` still prints `TRAILER_CLEAR:` (`cleared_by_trailer`,
+#4597) when a later clean full round read the commit whose `Review-Finding:`
+trailer names a finding this run lists open, and `REVIEW_CLEAR:`
+(`cleared_by_review`, GSKI-1 #4) when a commit changed that finding's own line and
+a later whole-PR review read it clean. They record how a listed finding was fixed;
+the finding still needs one of the three closures above. A security finding's raw
+`path:line:category` never appears in either, so no closure line puts its location
+in the PR body.
 
 <a id="one-grant-path"></a>
 **A ruling at the cap needs no grant.** The Captain rules a blocker a note with
@@ -371,6 +388,7 @@ rows, `claim`) was removed in GST-3562 part 4.
 | a fix after an evidence stop | stop: the lane's Captain rules it a note (one `gstack-approvals rule --finding edit:<path>` per changed path, deletions included, which finish then routes as `RULED_EDIT`: [ruled edits](ship-policy.md#ruled-edits)) or parks the branch |
 | a full pass that leaves a blocking finding open (fixed or not) | stop: name it for the owner |
 | a stop (any row above) on gate class before Step 11's voices ran | Step 11's voices (adversarial, outside, targeted), then ask again with `--adversarial-ran` |
+| done (any row above) while an earlier blocking finding has no answer | targeted: one native reader answers each id ([what closes a finding](#what-closes-a-finding)), then done |
 | done (any row above) on gate class before Step 11's voices ran | Step 11's voices (adversarial, outside, targeted), then ask again with `--adversarial-ran`, which plans done (HARN-92) |
 
 GST-3562 A retired the fix-check (`nextStep` plans none; its 3,932,160-case replay
@@ -459,7 +477,9 @@ Verify what each date denotes: a capture date alone does not establish
 when the build ran or the measurements were taken. Collect, judge, verify and log the
 actual `adversarial-review` result. A clean verdict alone never closes the
 finding: the factual reviewer must also explicitly confirm the original
-finding ID, new commit and payload digest as requested in the brief.
+finding ID, new commit and payload digest as requested in the brief. The log row
+carries that confirmation as the finding's `verified_closed` entry, like
+[any other answer by id](#what-closes-a-finding).
 
 Run `gstack-review-scope summary` from the original start time with both
 `--ledger` files. It keeps `passes=0`, `rounds=2` and the open finding
