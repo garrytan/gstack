@@ -17,6 +17,7 @@ import {
 import { familyOf, unprovenCoverage } from './outside-voice-record';
 import { checkReviewedTree, promptHash } from './review-brief-check';
 import { readJsonl } from './headless-artifacts';
+import { isCatastrophicOrOneWayFinding } from './review-finding-state';
 import { canonicalPath, classifyLedgerEvents, quarantinedIds, rank, readLedger, roleOf, verify, type LedgerBlocker, type LedgerEvent } from './review-ledger';
 import { parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import type { Manifest, PassReader } from './review-pass';
@@ -559,7 +560,7 @@ function collectDisposedIds(findings: unknown, reviewScope: unknown): { deferred
     if (!f || typeof f !== 'object' || isGateFinding(f) || isReopenedFinding(f)) continue;
     const sev = rank(f.severity);
     const isDefOut = reviewScope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true) && extractFindingFilePath(f) !== null;
-    const isNotedNonBlk = f.action === 'noted' && f.blocking === false && (f.severity === undefined || (sev !== null && sev < 4));
+    const isNotedNonBlk = f.action === 'noted' && f.blocking === false && !isCatastrophicOrOneWayFinding(f) && (f.severity === undefined || (sev !== null && sev < 4));
     if (isDefOut) addExact(deferredOutsideIds, f.ledger_id);
     else if (isNotedNonBlk) addExact(notedNonBlockingIds, f.ledger_id);
   }
@@ -592,7 +593,7 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
       const fp = extractFindingFilePath(f);
       const isFrozenDefOut = fp !== null && priorRow.review_scope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
       const defOutEntry = isFrozenDefOut || (fp !== null && keyMatch(deferredOutsideIds, qKey, rawId));
-      const isBlocker = f.blocking === true || (f.blocking !== false && sev !== null && sev >= 4);
+      const isBlocker = f.blocking === true || isCatastrophicOrOneWayFinding(f) || (f.blocking !== false && sev !== null && sev >= 4);
       if (!isBlocker && !defOutEntry) continue;
       if (defOutEntry) { if (qKey) deferredOutsideIds.add(qKey); continue; }
       if (fp) {

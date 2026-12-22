@@ -2427,8 +2427,9 @@ word; and the READY block prints each as `GATE_DISPOSITION:`
 Authorized nonblocking notes (`blocking: false`, `action: "noted"` for ordinary
 reversible risk) stay visible in `findings` and `nonblocking_notes` without
 blocking release; catastrophic/one-way, reopened, unclassified, in-diff deferred
-`CRITICAL`, and protected-gate findings remain hard blockers across all
-consumers (`lib/review-finding-state.ts`).
+`CRITICAL`, and protected-gate findings, and open `HIGH` findings in a protected
+category, remain hard blockers across all consumers
+(`lib/review-finding-state.ts`, [review policy](review-policy.md#the-blocking-floor)).
 
 <a id="gate-disposition-acceptance"></a>
 **Who authorizes a disposition.** A lane is a same-user agent, so it can still forge

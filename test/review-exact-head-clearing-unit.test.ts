@@ -1989,6 +1989,20 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     });
     expect([...skillBaseRes.clearedPassNumbers]).toEqual([1]);
 
+    // A prior HIGH finding in a protected category is never dropped as a nonblocking note: its own file has to change. An ordinary HIGH note is.
+    const notedHigh = (category: string) => mkRun(`run-noted-high-${category}`, {
+      priorRow: { findings: [{ id: 'red-team#1', ledger_id: 'p1/red-team#1', severity: 'HIGH', category, blocking: false, action: 'noted', file: 'app.ts' }] },
+      priorJudged: [
+        { id: 'red-team#1', severity: 'HIGH', category, blocking: false, action: 'noted', file: 'app.ts' },
+        { id: 'red-team#2', severity: 'CRITICAL', blocking: true, file: 'SKILL.md' },
+      ],
+      priorLedgers: [{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'app.ts:1' }, { id: 'red-team#2', key: 'p1/red-team#2', locus: 'SKILL.md:1' }],
+      latestHead: cSkill,
+      latestTree: tSkill,
+    });
+    expect([...notedHigh('correctness').clearedPassNumbers]).toEqual([1]);
+    expect(notedHigh('privacy').clearedPassNumbers.size).toBe(0);
+
     // 3a. Deferred outside finding sharing bare f.id with a real in-diff blocker on another file does NOT suppress that blocker
     const sharedIdRes = mkRun('run-shared-id-defout', {
       priorRow: {

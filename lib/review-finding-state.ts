@@ -20,6 +20,7 @@ const NUMERIC_COUNT_KEYS = ['issues_found', 'issues_open', 'findings_open', 'fin
 const GATE_STAMP_KINDS = new Set(['unattended', 'spawned', 'headless']);
 const GATE_CATEGORIES = new Set(['gate', 'gate-integrity', 'prereg-with-results']);
 const CATASTROPHIC_CATEGORIES = new Set(['data-loss', 'data_loss', 'dataloss', 'data-corruption', 'data_corruption', 'security', 'intrusion', 'auth', 'authn', 'authz', 'authority', 'authority-breach', 'authority_breach', 'privacy', 'privacy-breach', 'privacy_breach', 'secret', 'secrets', 'red-team', 'cross-cutting', 'credential-leak', 'credential_leak', 'rce', 'injection', 'sql-injection', 'command-injection', 'privilege-escalation', 'trust-boundary', 'catastrophic', 'one-way', 'one_way', 'irreversible']);
+const REVIEWER_LABELS = new Set(['red-team', 'cross-cutting']);
 const REOPENED_VALUES = new Set(['reopened', 'new_regression', 'regression']);
 const CLOSED_DISP = new Set(['fixed', 'auto-fixed', 'resolved', 'closed', 'verified_closed']);
 const VERIFIED_DISP = new Set(['resolved', 'fixed']);
@@ -36,6 +37,7 @@ const fpCategory = (fp: unknown): string => (typeof fp === 'string' && fp.includ
 const stripVoiceMeta = ({ _voice_class: _a, voice_class: _b, voice: _c, ...rest }: Record<string, unknown>) => rest;
 
 export const isRank4Severity = (s: unknown): boolean => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
+const isHighSeverity = (s: unknown): boolean => typeof s === 'string' && /^(?:high|p1)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
 export const isCriticalFinding = (row: Record<string, unknown>): boolean => isRank4Severity(row.severity);
 export const isKnownBelowFloorSeverity = (s: unknown): boolean => typeof s === 'string' && /^(?:high|medium|p2|informational|low|p3|investigate)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
 export const isNonBlockingAllowedSeverity = (s: unknown): boolean => s === undefined || isKnownBelowFloorSeverity(s) || (typeof s === 'string' && /^(?:p1|fixable)$/i.test(s.trim().replace(/^\[|\]$/g, '')));
@@ -47,8 +49,10 @@ export const isCatastrophicOrOneWayFinding = (f: unknown): boolean => {
   if (!isPlainObj(f)) return false;
   const rev = tok(f.reversibility);
   if (f.catastrophic === true || f.one_way === true || rev === 'one-way' || rev === 'one_way' || rev === 'irreversible' || CATASTROPHIC_CATEGORIES.has(tok(f.consequence)) || CATASTROPHIC_CATEGORIES.has(tok(f.harm))) return true;
-  if (!(isRank4Severity(f.severity) || isRank4Severity(f.severity_tier))) return false;
-  return isSecurityFinding(f) || CATASTROPHIC_CATEGORIES.has(tok(f.category)) || CATASTROPHIC_CATEGORIES.has(tok(f.kind)) || CATASTROPHIC_CATEGORIES.has(tok(f.specialist)) || CATASTROPHIC_CATEGORIES.has(fpCategory(f.fingerprint));
+  const critical = isRank4Severity(f.severity) || isRank4Severity(f.severity_tier);
+  if (!critical && !isHighSeverity(f.severity) && !isHighSeverity(f.severity_tier)) return false;
+  const specialist = !critical && REVIEWER_LABELS.has(tok(f.specialist)) ? undefined : f.specialist;
+  return isSecurityFinding({ ...f, specialist }) || [f.category, f.kind, specialist].some(v => CATASTROPHIC_CATEGORIES.has(tok(v))) || CATASTROPHIC_CATEGORIES.has(fpCategory(f.fingerprint));
 };
 export const isVerifiedInteractiveGateAcceptance = (f: unknown): boolean =>
   isPlainObj(f) && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive' && tok(f.action) === 'kept' && typeof f.reason === 'string' && f.reason.trim().length > 0 && !isReopenedFinding(f);
