@@ -81,7 +81,7 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 | [The small review path](simple-review.md) | reference | `gstack-simple-review`: one independent review of the final diff, one record per branch, and what may ship. Off by default. |
 | [The pre-gate (`.gstack/pregate.json`)](pregate.md) | reference | Free pre-gate checks: generated-file freshness, docs-only lanes, CI carry, and credential scanning. |
 | [Crew troubleshooting](../crew/docs/troubleshooting.md) | reference | Lookup table for Capy crew, pre-gate, ship-queue, receipt, token-budget, unattended-artifact, and field-wave result codes. |
-| [Release-cut runbook](../crew/docs/release-cut.md) | reference | Maintainer runbook for direct merges, `changelog.d/` fragments, release PRs, the daily check, the one-a-day gap, security cuts, weekly benchmark holds, and rollbacks. |
+| [Release-cut runbook](../crew/docs/release-cut.md) | reference | Maintainer runbook for direct merges, `changelog.d/` fragments, release PRs, the daily check, the one-a-day gap, security/regression cuts, weekly benchmark holds, and rollbacks. |
 | [/gstack-ship token budget and handoffs](ship-budget.md) | reference | Token caps (`--token-cap`), observe-mode metering, and fresh-context segment handoffs. |
 | [Unattended runs: artifact contract](unattended.md) | reference | Contract for `GSTACK_SESSION_KIND=unattended` runs driven by a parent agent or CI workflow. |
 | [Working across agent systems](working-across-agent-systems.md) | how-to | Coordinate multiple agent platforms on one repository using one sender per boundary and PR-based replies. |

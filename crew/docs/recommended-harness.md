@@ -247,7 +247,8 @@ and Thursday, an important change's cut at most once a day and a forced cut when
 `stable` is a week old ([the daily check](release-cut.md#the-daily-check)). It never
 moves `stable` more than once in 72 hours otherwise, except for a verified
 security fix (`--security`, with `--ref`), which within 24 hours of the last release
-also needs the owner's approval (`--security-approval`): it takes the newest green commit on main's first-parent history
+also needs the owner's approval (`--security-approval`), or a verified regression fix
+(`--regression`, with `--ref`): it takes the newest green commit on main's first-parent history
 (its required check succeeded, the backstop check succeeded, every check run
 completed and none failed, no active freeze), tags it `v<VERSION>`, publishes a
 GitHub Release whose notes list every change in the CHANGELOG versions since

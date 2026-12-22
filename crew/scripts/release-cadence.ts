@@ -4,7 +4,7 @@
  * and as infrequently as once a week".
  *
  * One stable release a day (gapEndsAt): a scheduled run waits MIN_GAP_HOURS (23) and for the next UTC day, anything
- * started by hand HAND_GAP_HOURS (24); only a security cut the owner approved for that release goes sooner
+ * started by hand HAND_GAP_HOURS (24); only a security cut the owner approved for that release or a verified regression cut goes sooner
  * (release-cut.ts). The triggers sit on top.
  *
  * .github/workflows/weekly-release.yml runs crew/scripts/release-cut.ts --daily every day at 14:00 UTC. A

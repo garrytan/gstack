@@ -9,7 +9,7 @@
  * Thursday) and by hand (--ref <sha on main> for a hotfix). Dry runs print the
  * plan and change nothing.
  *
- *   bun crew/scripts/release-cut.ts --repo owner/name [--ref <sha>] [--security <reason> [--security-approval <Garry's approval>]] [--benchmark-waiver <why the HOLD is accepted>] [--daily [--fragments-dir <dir>]] [--dry-run]
+ *   bun crew/scripts/release-cut.ts --repo owner/name [--ref <sha>] [--security <reason> [--security-approval <Garry's approval>] | --regression <reason>] [--benchmark-waiver <why the HOLD is accepted>] [--daily [--fragments-dir <dir>]] [--dry-run]
  *     [--summary <file>] [--required-check <name>] [--backstop-check <name>] [--notes-ref <ref>]
  *
  * The checkout needs origin's full history (fetch-depth 0). Green, for a
@@ -58,10 +58,12 @@
  * Release's publish time when that is later. A cut inside either is REFUSED_FLOOR with NEXT_ALLOWED, and a
  * stable without that tag is FLOOR_UNKNOWN. A scheduled run (GITHUB_EVENT_NAME=schedule, first attempt: a re-run is
  * started by hand) gets SCHEDULED_GRACE_HOURS (3) of slack for cron start jitter on the 72-hour floor only. Finishing
- * a cut that already moved stable is not a new release. One exception passes the floor, with --ref: a security cut (--security
+ * a cut that already moved stable is not a new release. Two exceptions pass the floor, each with --ref and one per cut: a security cut (--security
  * <reason>, where the reason names a GHSA, CVE or #<n> that verifySecurity ties to the commits being
  * released). Inside the gap, or when the last move cannot be dated, it also needs --security-approval: Garry's
- * approval, naming the v<VERSION> it is for. The tool records that text and cannot check who wrote it. The
+ * approval, naming the v<VERSION> it is for. The tool records that text and cannot check who wrote it. A
+ * regression cut (--regression <reason>, where the reason names a regression-labelled #<n> a released commit references
+ * and the earlier stable release v<X> it worked in; see verifyRegression) passes the gap too, but only when the last move can be dated. The
  * reason, its evidence and the approval go into the tag message, and a retry recovers them from the tag.
  */
 import * as fs from 'node:fs';
@@ -70,7 +72,7 @@ import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from '../../lib/spawn-sync';
 import { FLOOR_HOURS, HAND_GAP_HOURS, MIN_GAP_HOURS, SCHEDULED_GRACE_HOURS, decideDaily, gapEndsAt, gapRule, importantChanges, waitHours, type DailyDecision, type ImportantChange, type Trigger } from './release-cadence';
-import { NOTES_CAP, changeSources, changelogEntries, compareVersions, releaseKind, releaseName, releaseNotes, resolveRepoName } from './release-notes';
+import { KIND_LABEL, NOTES_CAP, changeSources, changelogEntries, compareVersions, releaseKind, releaseName, releaseNotes, resolveRepoName } from './release-notes';
 import { bucketClass } from '../../lib/ci-gate';
 import { headCheckRows, type AsideRuns } from '../../lib/ci-head-checks';
 import { BENCHMARK, benchmarkGate, benchmarkStatus, readRecords, waiverFromTag, type BenchmarkStatus, type Records } from '../lib/release-benchmark';
@@ -257,8 +259,8 @@ export function readTrainNotes(git: Git, notesRef = NOTES_REF): TrainNotes {
   return { ok: true, error: null, freeze, evidence };
 }
 
-/** A verified security cut: the sanitized reason, what tied it to the released commits, and Garry's approval as the person running the cut gave it. */
-export interface Exception { kind: 'security'; reason: string; evidence: string; approval?: string }
+/** A verified security or regression cut: the sanitized reason, what tied it to the released commits, and, on a security cut, Garry's approval as the person running the cut gave it. */
+export interface Exception { kind: 'security' | 'regression'; reason: string; evidence: string; approval?: string }
 
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
@@ -311,12 +313,12 @@ const newestOf = (releases: WithdrawnRelease[]) => releases.reduce<WithdrawnRele
 const rolledBackFrom = (r: WithdrawnRelease) => 'stable was rolled back from ' + r.tag + ', released';
 
 /** The floor verdict for moving stable from prevStable to sha. A refusal carries the message and the NEXT_ALLOWED text. */
-export interface Floor { verdict: 'first' | 'finishing' | 'clear' | 'security' | 'refused' | 'unknown'; line: string; message?: string; next?: string }
+export interface Floor { verdict: 'first' | 'finishing' | 'clear' | 'security' | 'regression' | 'refused' | 'unknown'; line: string; message?: string; next?: string }
 
 /**
  * Two limits. The floor (72 h; none under the daily check, which applies each trigger's own) counts from when stable last moved,
  * and a verified security cut passes it. The gap (gapEndsAt) counts from the newest release, one stable was rolled back from
- * included, and only a security cut approved for this release passes it. When either cannot be dated, the gap cannot be shown to have passed, so the same approval is needed.
+ * included, and only a verified regression cut or a security cut approved for this release passes it. When either cannot be dated, the gap cannot be shown to have passed, so the same approval is needed.
  */
 export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: string | null; sha: string; exception: Exception | null; scheduled: boolean; now: number; floorHours?: number }): Floor {
   const floor = o.floorHours ?? FLOOR_HOURS;
@@ -341,6 +343,7 @@ export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: str
   if (!moved && !inGap) return { verdict: 'first', line: 'FLOOR: none (no stable yet; this cut creates it)' };
   const byNewer = inGap && newerAt > movedAt;
   const since = byNewer ? rolledBackFrom(newer!) + ago(newerAt) : 'stable moved to ' + moved!.tag + ago(movedAt);
+  if (o.exception?.kind === 'regression') return { verdict: 'regression', line: 'FLOOR: bypassed by the regression exception (' + since + ')' };
   if (o.exception && (!inGap || o.exception.approval)) return { verdict: 'security', line: 'FLOOR: bypassed by the ' + (inGap ? 'approved ' : '') + 'security exception (' + since + ')' };
   if (o.exception) return { verdict: 'refused', line: 'FLOOR: refused', message: since + '; ' + gapRule(o.scheduled) + ', and a security cut inside that needs ' + approve, next: iso(gapEnds) + ' without that approval' };
   const need = waitHours(floor, o.scheduled);
@@ -348,7 +351,7 @@ export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: str
     : (o.scheduled ? 'a scheduled run needs ' : 'a hand-run cut needs ') + need + ' h' + (need < floor ? ' (' + floor + ' h less ' + SCHEDULED_GRACE_HOURS + ' h cron grace)' : '');
   if (!inGap && o.now - movedAt >= need * HOUR) return { verdict: 'clear', line: 'FLOOR: clear (' + since + '; ' + kind + ')' };
   const next = (scheduled: boolean) => iso(Math.max(gapEnd(scheduled), movedAt + waitHours(floor, scheduled) * HOUR));
-  return { verdict: 'refused', line: 'FLOOR: refused', message: since + '; ' + kind + '; a security fix passes with --security "<GHSA-…|CVE-…|#n>: why" --ref <fix sha>' + (inGap ? ' and ' + approve : ''), next: next(false) + ' for a hand-run cut; ' + next(true) + ' for a scheduled run' };
+  return { verdict: 'refused', line: 'FLOOR: refused', message: since + '; ' + kind + '; a security fix passes with --security "<GHSA-…|CVE-…|#n>: why" --ref <fix sha>' + (inGap ? ' and ' + approve : '') + ', a regression fix with --regression "#n: worked in v<X>: why" --ref <fix sha>', next: next(false) + ' for a hand-run cut; ' + next(true) + ' for a scheduled run' };
 }
 
 /** One line, no control characters or backticks, at most 300 characters: the reason is public in the notes and tag. */
@@ -400,6 +403,35 @@ function spanCommits(git: Git, from: string | null, to: string): Array<{ sha: st
   return (log.ok ? log.out.split('\x1e') : []).map(c => c.trim().split('\x1f')).filter(c => c[0]).map(c => ({ sha: c[0]!.slice(0, 12), body: c[1] ?? '' }));
 }
 
+/**
+ * Ties a regression reason to the commits in (from, to]. A regression is a fix
+ * for behavior that worked in an earlier stable release. The reason names
+ * exactly one release v<X> and at least one #<n>; it is verified when v<X> is
+ * an annotated release tag strictly behind the current stable with a published
+ * GitHub Release (so team installs ran it and have since moved past it; a tag a
+ * half-done cut left behind does not count), and issue or PR #<n> carries the
+ * regression label (a maintainer's declaration: labelling needs triage rights)
+ * and a commit in the span references #<n>. That the behavior really worked in
+ * v<X> stays attested, in public, by the label and the reason.
+ */
+export function verifyRegression(o: { reason: string; git: Git; gh: Gh; repo: string; from: string | null; to: string; stable: string | null }): { ok: true; evidence: string } | { ok: false; why: string } {
+  const releases = [...new Set([...o.reason.matchAll(/(?<![\w.])v(\d+(?:\.\d+)+)(?!\w|\.\d)/g)].map(m => 'v' + m[1]!))];
+  const issues = issueNumbers(o.reason);
+  if (releases.length !== 1 || issues.length === 0) return { ok: false, why: 'the reason must name exactly one earlier stable release v<X> the behavior worked in and the regression-labelled #<n> it fixes (named ' + releases.length + ' release' + (releases.length === 1 ? '' : 's') + ' and ' + issues.length + ' #<n>)' };
+  if (!o.stable) return { ok: false, why: 'there is no stable release yet, so nothing earlier can have worked' };
+  const tag = releases[0]!;
+  const type = o.git(['for-each-ref', '--format=%(objecttype)', 'refs/tags/' + tag]);
+  const worked = o.git(['rev-parse', '--verify', '-q', 'refs/tags/' + tag + '^{commit}']);
+  if (!type.ok || type.out !== 'tag' || !worked.ok) return { ok: false, why: tag + ' is not an annotated release tag here, so it cannot be the earlier stable release the behavior worked in' };
+  if (worked.out === o.stable || !o.git(['merge-base', '--is-ancestor', worked.out, o.stable]).ok) return { ok: false, why: tag + ' is not an earlier stable release: it must sit strictly behind the current stable ' + o.stable.slice(0, 12) + ', since a fix for something the current stable still does right needs no exception' };
+  const release = o.gh(['release', 'view', tag, '--repo', o.repo, '--json', 'isDraft']);
+  const published = release.status === 0 ? parseJson<{ isDraft?: boolean }>(release) : null;
+  if (!published || published.isDraft === true) return { ok: false, why: tag + ' has no published release, so team installs never ran it as stable' };
+  const labelled = labelledReference(o.gh, o.repo, spanCommits(o.git, o.from, o.to), issues, 'regression');
+  if (!labelled.ok) return { ok: false, why: 'nothing in ' + spanName(o.from, o.to) + ' ties the reason to the release: ' + labelled.why.join('; ') };
+  return { ok: true, evidence: labelled.evidence + '; ' + tag + ' (' + worked.out.slice(0, 12) + ') is an earlier stable release' };
+}
+
 /** The first #<n> carrying the label that a span commit references; each miss says why. */
 function labelledReference(gh: Gh, repo: string, commits: Array<{ sha: string; body: string }>, issues: string[], label: string): { ok: true; evidence: string } | { ok: false; why: string[] } {
   const why: string[] = [];
@@ -416,10 +448,10 @@ function labelledReference(gh: Gh, repo: string, commits: Array<{ sha: string; b
 /** The exception reason and evidence an earlier run wrote into this release's annotated tag, so a retry publishes the same notes. */
 export function exceptionFromTag(git: Git, tag: string): Exception | null {
   const body = git(['for-each-ref', '--format=%(contents)', 'refs/tags/' + tag]);
-  const reason = body.ok ? /^Security: (.+)$/m.exec(body.out) : null;
+  const reason = body.ok ? /^(Security|Regression): (.+)$/m.exec(body.out) : null;
   if (!reason) return null;
   const approval = /^Approved: (.+)$/m.exec(body.out)?.[1]!.trim();
-  return { kind: 'security', reason: reason[1]!.trim(), evidence: /^Verified: (.+)$/m.exec(body.out)?.[1]!.trim() ?? 'recorded in tag ' + tag, ...(approval ? { approval } : {}) };
+  return { kind: reason[1] === 'Security' ? 'security' : 'regression', reason: reason[2]!.trim(), evidence: /^Verified: (.+)$/m.exec(body.out)?.[1]!.trim() ?? 'recorded in tag ' + tag, ...(approval ? { approval } : {}) };
 }
 
 export interface Plan {
@@ -432,7 +464,7 @@ export interface Plan {
   name?: string;
   incidentRecord?: string;
 }
-export type RefusalCode = 'NOTHING_NEW' | 'NO_GREEN_COMMIT' | 'NO_RELEASE_PR' | 'NOTES_MISSING' | 'REFUSED' | 'REFUSED_FLOOR' | 'FLOOR_UNKNOWN' | 'REFUSED_SECURITY';
+export type RefusalCode = 'NOTHING_NEW' | 'NO_GREEN_COMMIT' | 'NO_RELEASE_PR' | 'NOTES_MISSING' | 'REFUSED' | 'REFUSED_FLOOR' | 'FLOOR_UNKNOWN' | 'REFUSED_SECURITY' | 'REFUSED_REGRESSION';
 /** `sha` names the candidate on NO_RELEASE_PR and NOTES_MISSING, which come after the candidate was picked but before a plan exists. */
 export type PlanResult = { ok: true; plan: Plan } | { ok: false; code: RefusalCode; message: string; skipped?: string[]; next?: string; plan?: Plan; sha?: string };
 
@@ -445,6 +477,8 @@ export interface PlanOptions {
   security?: string;
   /** --security-approval <text>: Garry's approval of this security release, naming its v<VERSION>; the only way past the one-a-day gap. Recorded, never verified. */
   securityApproval?: string;
+  /** --regression <reason>: bypass a dated floor and gap for a verified regression fix; needs ref. */
+  regression?: string;
   /** The floor in hours (default FLOOR_HOURS); the daily check plans at 0, the gap alone, and applies each trigger's own floor (crew/scripts/release-cadence.ts). */
   floorHours?: number;
   /** Changelog fragments directory to check for unstamped fragments (default ship-policy changelog_fragments.dir or changelog.d). */
@@ -521,7 +555,10 @@ export function planRelease(o: PlanOptions): PlanResult {
   const windowDays = o.windowDays ?? WINDOW_DAYS;
   const skipped: string[] = [];
   if (o.securityApproval !== undefined && o.security === undefined) return { ok: false, code: 'REFUSED_SECURITY', message: '--security-approval needs --security: only a security cut can be approved past the one-a-day gap' };
-  if (o.security !== undefined && !o.ref) return { ok: false, code: 'REFUSED_SECURITY', message: '--security needs --ref <the fix commit>: a security cut releases up to the fix, never whatever is newest' };
+  if (o.security !== undefined && o.regression !== undefined) return { ok: false, code: 'REFUSED_REGRESSION', message: '--security and --regression together: a cut carries one exception, so its notes make one claim' };
+  const asked: Exception['kind'] | null = o.security !== undefined ? 'security' : o.regression !== undefined ? 'regression' : null;
+  const refusedAs: RefusalCode = asked === 'regression' ? 'REFUSED_REGRESSION' : 'REFUSED_SECURITY';
+  if (asked && !o.ref) return { ok: false, code: refusedAs, message: '--' + asked + ' needs --ref <the fix commit>: a ' + asked + ' cut releases up to the fix, never whatever is newest' };
   const mainHead = git(['rev-parse', '--verify', 'refs/remotes/origin/main^{commit}']);
   if (!mainHead.ok) return { ok: false, code: 'REFUSED', message: 'origin/main is not fetched: ' + mainHead.out };
   const fragDir = resolveFragmentsDir(git, o.fragmentsDir);
@@ -670,15 +707,15 @@ export function planRelease(o: PlanOptions): PlanResult {
   }
   // Finishing an exception cut keeps the reason and evidence its tag recorded.
   let exception: Exception | null = tagExists === 'same' ? exceptionFromTag(git, tag) : null;
-  if (!exception && o.security !== undefined) {
-    const reason = sanitizeReason(o.security);
-    const verified = verifySecurity({ reason, git, gh, repo, from: before, to: sha });
-    if (!verified.ok) return { ok: false, code: 'REFUSED_SECURITY', message: verified.why };
+  if (!exception && asked) {
+    const reason = sanitizeReason((asked === 'security' ? o.security : o.regression)!);
+    const verified = asked === 'security' ? verifySecurity({ reason, git, gh, repo, from: before, to: sha }) : verifyRegression({ reason, git, gh, repo, from: before, to: sha, stable: prevStable });
+    if (!verified.ok) return { ok: false, code: refusedAs, message: verified.why };
     if ((o.securityApproval ?? '').length > 300) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval is over 300 characters, so the tag could not record all of it; shorten it' };
     const approval = o.securityApproval === undefined ? undefined : sanitizeReason(o.securityApproval);
     if (approval !== undefined && versionsNamed(approval).join() !== tag) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval must name ' + tag + ', the release it is for, and no other version: one approval covers one release (leave out any other number with a dot, such as a CVSS score)' };
     if (approval !== undefined && tagExists === 'same') return { ok: false, code: 'REFUSED_SECURITY', message: 'tag ' + tag + ' is already public and records no approval, and a tag never changes; run it again without one to finish it' };
-    exception = { kind: 'security', reason, evidence: verified.evidence, ...(approval ? { approval } : {}) };
+    exception = { kind: asked, reason, evidence: verified.evidence, ...(approval ? { approval } : {}) };
   }
   const name = releaseName(repo, git);
   const changelog = git(['show', sha + ':CHANGELOG.md']);
@@ -708,7 +745,7 @@ export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDi
   if (p.incidentRecord && (!p.stableAt || !existing.ok)) return { ok: false, lines: ['INCIDENT_PARTIAL: unexpected tag state; crew/docs/release-cut.md#incident-partial'] };
   if (existing.ok && existing.out !== p.sha) return { ok: false, lines: ['TAG: ' + p.tag + ' already names ' + existing.out.slice(0, 12) + ', not ' + p.sha.slice(0, 12)] };
   const makeTag = () => {
-    const message = name + ' ' + p.tag + ' (' + releaseKind(p.hotfix, p.exception) + ' release)' + (p.exception ? '\n\n' + 'Security: ' + p.exception.reason + '\nVerified: ' + p.exception.evidence + (p.exception.approval ? '\nApproved: ' + p.exception.approval : '') : '') + (o.waiver ? '\n\nBenchmark-waiver: ' + o.waiver : '');
+    const message = name + ' ' + p.tag + ' (' + releaseKind(p.hotfix, p.exception) + ' release)' + (p.exception ? '\n\n' + KIND_LABEL[p.exception.kind] + ': ' + p.exception.reason + '\nVerified: ' + p.exception.evidence + (p.exception.approval ? '\nApproved: ' + p.exception.approval : '') : '') + (o.waiver ? '\n\nBenchmark-waiver: ' + o.waiver : '');
     return git(['tag', '-a', p.tag, p.sha, '-m', message]);
   };
   const named = 'TAG: ' + p.tag + ' already names ' + p.sha.slice(0, 12), made = 'TAG: ' + p.tag + ' -> ' + p.sha.slice(0, 12) + ' pushed';
@@ -785,7 +822,7 @@ export function describePlan(p: Plan, dryRun: boolean, repo?: string): string[] 
     'NOTES: ' + p.notes.split('\n').filter(l => l.startsWith('- ')).length + ' change lines, ' + p.notes.length + ' chars',
     p.floor.line,
   ];
-  if (p.exception) lines.push('SECURITY: `' + p.exception.reason + '` (verified: ' + p.exception.evidence + ')', ...(p.exception.approval ? ['APPROVED: `' + p.exception.approval + '` (recorded as given; the tool cannot check who gave it)'] : []), 'RIDING_ALONG: ' + p.ridingAlong + ' other version' + (p.ridingAlong === 1 ? '' : 's') + ' ship with the fix');
+  if (p.exception) lines.push(p.exception.kind.toUpperCase() + ': `' + p.exception.reason + '` (verified: ' + p.exception.evidence + ')', ...(p.exception.approval ? ['APPROVED: `' + p.exception.approval + '` (recorded as given; the tool cannot check who gave it)'] : []), 'RIDING_ALONG: ' + p.ridingAlong + ' other version' + (p.ridingAlong === 1 ? '' : 's') + ' ship with the fix');
   for (const s of p.skipped) lines.push('SKIPPED: ' + s);
   if (dryRun) {
     lines.push('DRY_RUN: nothing pushed, nothing created. The cut would run:',
@@ -854,17 +891,18 @@ if (import.meta.main) {
   const summary = arg('--summary');
   const security = arg('--security');
   const securityApproval = arg('--security-approval');
+  const regression = arg('--regression');
   const waiverArg = arg('--benchmark-waiver');
   const empty = (flag: string, value: string | undefined) => process.argv.includes(flag) && (!value || value.startsWith('--'));
-  if (!repo || empty('--security', security) || empty('--security-approval', securityApproval) || empty('--benchmark-waiver', waiverArg)) {
-    console.error('usage: release-cut.ts --repo owner/name [--ref <sha>] [--security <reason naming GHSA-…|CVE-…|#n> [--security-approval <Garry\'s approval, naming the v<X> it is for>]] [--benchmark-waiver <why the HOLD is accepted>] [--daily [--fragments-dir <dir>]] [--dry-run] [--summary <file>] [--required-check <name>] [--backstop-check <name>] [--notes-ref <ref>]');
+  if (!repo || empty('--security', security) || empty('--security-approval', securityApproval) || empty('--regression', regression) || empty('--benchmark-waiver', waiverArg)) {
+    console.error('usage: release-cut.ts --repo owner/name [--ref <sha>] [--security <reason naming GHSA-…|CVE-…|#n> [--security-approval <Garry\'s approval, naming the v<X> it is for>] | --regression <reason naming #n and the v<X> it worked in>] [--benchmark-waiver <why the HOLD is accepted>] [--daily [--fragments-dir <dir>]] [--dry-run] [--summary <file>] [--required-check <name>] [--backstop-check <name>] [--notes-ref <ref>]');
     process.exit(2);
   }
   // Re-running a scheduled run keeps its event, but a person started it.
   const scheduled = process.env.GITHUB_EVENT_NAME === 'schedule' && (process.env.GITHUB_RUN_ATTEMPT ?? '1') === '1';
   const daily = process.argv.includes('--daily');
-  if (daily && (arg('--ref') || security !== undefined || securityApproval !== undefined || waiverArg !== undefined)) {
-    console.error('release-cut.ts: --daily picks its own candidate and trigger; run --ref, --security, --security-approval or --benchmark-waiver without it');
+  if (daily && (arg('--ref') || security !== undefined || securityApproval !== undefined || regression !== undefined || waiverArg !== undefined)) {
+    console.error('release-cut.ts: --daily picks its own candidate and trigger; run --ref, --security, --security-approval, --regression or --benchmark-waiver without it');
     process.exit(2);
   }
   const git = gitIn(process.cwd());
@@ -875,7 +913,7 @@ if (import.meta.main) {
   const annotate = (level: 'notice' | 'warning' | 'error', code: string, text: string) => {
     if (process.env.GITHUB_ACTIONS === 'true') console.log('::' + level + ' title=release-cut ' + code + '::' + text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A'));
   };
-  const options = { repo, ref: arg('--ref'), git, gh: runGh, requiredCheck: arg('--required-check'), backstopCheck: arg('--backstop-check'), notesRef: arg('--notes-ref'), fragmentsDir: arg('--fragments-dir'), scheduled, security, securityApproval };
+  const options = { repo, ref: arg('--ref'), git, gh: runGh, requiredCheck: arg('--required-check'), backstopCheck: arg('--backstop-check'), notesRef: arg('--notes-ref'), fragmentsDir: arg('--fragments-dir'), scheduled, security, securityApproval, regression };
   let planned: PlanResult;
   let trigger: Trigger | 'hand' | null = 'hand';
   let important: ImportantChange[] = [];

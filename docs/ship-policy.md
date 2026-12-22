@@ -1211,7 +1211,7 @@ release gate replaces the backstop with one full paid gate at most every
 `changelog_fragments` is absent. It
 feeds the stable release (docs/releases.md) and never writes `stable` itself:
 `crew/scripts/release-cut.ts` stays the only writer, with its limits (72 hours,
-one a day for an important change and never two releases in a day) and its security exception unchanged.
+one a day for an important change and one a day overall) and its security and regression exceptions.
 
 The surface is off unless main's `.gstack/ship-policy.json` declares the
 block, with `min_gstack_version` at least the release that introduced the key

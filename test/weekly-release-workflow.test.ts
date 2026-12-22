@@ -4,7 +4,7 @@
  * scoped to the tag, the stable branch and the release; a pull request that
  * touches the release tooling runs the dry run against main read-only; a
  * dispatched hotfix ref is a full SHA and the dry_run input, true by default,
- * never reaches the scheduled run; the security inputs reach the
+ * never reaches the scheduled run; the security and regression inputs reach the
  * script only through env vars, beside a ref. The release-cut CLI the jobs call is
  * covered by crew/test/release-cut.test.ts.
  */
@@ -26,7 +26,7 @@ describe('weekly-release.yml', () => {
   // week"): one daily 14:00 UTC run, whose Monday and Thursday runs are the regular cuts 72 h then 96 h apart; fails_when=the cron drifts off a daily 14:00, the
   // regular days or the gap and floor stop matching, or the important and forced floors leave once a day / once a week; why_new=the schedule was Mon/Thu only;
   // seam=none; no_claim=GitHub's cron start times
-  test('a daily 14:00 schedule, a dispatch with dry_run (default true), a full-SHA ref, a security reason and approval or daily, and a pull request only for the release tooling', () => {
+  test('a daily 14:00 schedule, a dispatch with dry_run (default true), a full-SHA ref, a security reason and approval, a regression reason or daily, and a pull request only for the release tooling', () => {
     expect((wf as { name?: string }).name).toBe('Stable release');
     expect(Object.keys(wf.on).sort()).toEqual(['pull_request', 'schedule', 'workflow_dispatch']);
     expect(wf.on.schedule).toEqual([{ cron: '0 14 * * *' }]);
@@ -38,6 +38,7 @@ describe('weekly-release.yml', () => {
     expect(SCHEDULED_GRACE_HOURS).toBeLessThan(FLOOR_HOURS / 12);
     expect(wf.on.workflow_dispatch.inputs.security).toMatchObject({ type: 'string', default: '' });
     expect(wf.on.workflow_dispatch.inputs.security_approval).toMatchObject({ type: 'string', default: '' });
+    expect(wf.on.workflow_dispatch.inputs.regression).toMatchObject({ type: 'string', default: '' });
     expect(wf.on.workflow_dispatch.inputs.dry_run).toMatchObject({ type: 'boolean', default: true });
     expect(wf.on.workflow_dispatch.inputs.ref).toMatchObject({ type: 'string', default: '' });
     expect(wf.on.pull_request).toEqual({ paths: ['.github/workflows/weekly-release.yml', 'crew/scripts/release-cut.ts', 'crew/scripts/release-notes.ts', 'crew/scripts/release-cadence.ts', 'lib/changelog-fragments.ts', 'crew/lib/release-benchmark.ts'] });
@@ -68,10 +69,14 @@ describe('weekly-release.yml', () => {
     expect(plan.run).toContain('if [ -n "$SECURITY_APPROVAL" ] && [ -z "$SECURITY_REASON" ]; then');
     expect(plan.run).toContain('[ -n "$SECURITY_APPROVAL" ] && args+=(--security-approval "$SECURITY_APPROVAL")');
     expect(plan.run).not.toContain('inputs.security_approval');
+    expect(plan.env!.REGRESSION_REASON).toBe("${{ github.event_name == 'workflow_dispatch' && inputs.regression || '' }}");
+    expect(plan.run).toContain('if [ -n "$REGRESSION_REASON" ] && [ -z "$RELEASE_REF" ]; then');
+    expect(plan.run).toContain('[ -n "$REGRESSION_REASON" ] && args+=(--regression "$REGRESSION_REASON")');
+    expect(plan.run).not.toContain('inputs.regression');
     expect(plan.run).toContain(BUN_RUN + ' "${args[@]}"');
     expect(plan.env!.DAILY).toBe("${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.daily)) && 'true' || 'false' }}");
     expect(plan.run).toContain('[ "$DAILY" = true ] && args+=(--daily)');
-    expect(plan.run).toContain('if [ "$DAILY" = true ] && [ -n "$RELEASE_REF$SECURITY_REASON$SECURITY_APPROVAL$BENCHMARK_WAIVER" ]; then');
+    expect(plan.run).toContain('if [ "$DAILY" = true ] && [ -n "$RELEASE_REF$SECURITY_REASON$SECURITY_APPROVAL$REGRESSION_REASON$BENCHMARK_WAIVER" ]; then');
     expect(plan.env!.BENCHMARK_WAIVER).toBe("${{ github.event_name == 'workflow_dispatch' && inputs.benchmark_waiver || '' }}");
     expect(plan.run).toContain('[ -n "$BENCHMARK_WAIVER" ] && args+=(--benchmark-waiver "$BENCHMARK_WAIVER")');
     expect(plan.run).not.toContain('inputs.benchmark_waiver');
@@ -80,7 +85,7 @@ describe('weekly-release.yml', () => {
   });
 
   test('only ordinary release inputs remain after the one-time recovery cut', () => {
-    expect(Object.keys(wf.on.workflow_dispatch.inputs).sort()).toEqual(['benchmark_waiver', 'daily', 'dry_run', 'ref', 'security', 'security_approval']);
+    expect(Object.keys(wf.on.workflow_dispatch.inputs).sort()).toEqual(['benchmark_waiver', 'daily', 'dry_run', 'ref', 'regression', 'security', 'security_approval']);
     expect(JSON.stringify(wf.jobs)).not.toContain('20261213');
   });
 

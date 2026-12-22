@@ -46,7 +46,8 @@ commit on main's first-parent history, moved only by this workflow, only
 forward, at most once every 72 hours, or once a day for an important change
 ([the daily check](#the-daily-check)). There is never more than one stable
 release a day ([the gap](#the-one-a-day-gap)); only a security release Garry
-approved goes out sooner ([security releases](#security-releases)).
+approved ([security releases](#security-releases)) or a verified regression fix
+([regression releases](#regression-releases)) goes out sooner.
 
 **Green** means, on that exact commit: the `free-tests` check run succeeded
 (the status main requires), the commit was gated (below), every check run on
@@ -207,9 +208,9 @@ important: security
 
 Any other value is `CHANGELOG_FRAGMENT_INVALID`. The marker is attested, not
 verified: it is the PR author's claim, reviewed with the diff like `bump:`.
-A fix that cannot wait for the gap has one way through: a
-[security](#security-releases) cut Garry approved. A regression, data-loss or
-blocker fix waits. The daily check reads each fragment at the commit that added it, so the
+A fix that cannot wait for the gap has two ways through: a
+[security](#security-releases) cut Garry approved, or a hand-run
+[regression](#regression-releases) cut. A data-loss or blocker fix waits. The daily check reads each fragment at the commit that added it, so the
 release stamp folding and deleting the file does not hide it. A fragment that
 lands after the release PR was stamped is rejected as unstamped until the next
 release PR folds it, so unlisted changes never ride into an earlier stamped
@@ -254,8 +255,8 @@ Two limits hold every cut, scheduled or by hand, with or without `ref`:
 
 | Limit | Counts from | Holds | Slack for a scheduled run | What passes it |
 |---|---|---|---|---|
-| The gap, one release a day | the newest stable release, including one `stable` was rolled back from | every cut | none | a security cut with Garry's approval of that release |
-| The floor, 72 hours | when `stable` last moved | every cut but an important change's | 3 hours | an important change, once the gap has passed; a verified security cut |
+| The gap, one release a day | the newest stable release, including one `stable` was rolled back from | every cut | none | a security cut with Garry's approval of that release; a verified regression cut |
+| The floor, 72 hours | when `stable` last moved | every cut but an important change's | 3 hours | an important change, once the gap has passed; a verified security or regression cut |
 
 The gap keeps stable releases to one a day (Garry's once-a-day limit,
 2026-12-22). When it ends depends on what starts the next run:
@@ -266,7 +267,7 @@ The gap keeps stable releases to one a day (Garry's once-a-day limit,
   00:10 and 23:10 from being two releases on one day.
 - **Anything started by hand** waits 24 hours: the daily check run by hand, a
   scheduled run started again with "Re-run jobs", a plain or `ref` cut, and a
-  security cut without Garry's approval.
+  security cut without Garry's approval. A verified regression cut does not wait.
 
 It is a limit, not a target. It replaced a 24-hour important floor that a
 scheduled run could pass at 21 hours. The floor keeps ordinary cuts at
@@ -280,7 +281,7 @@ hand-made extra tag there can neither date a release nor stall later cuts.
 A cut inside a limit changes nothing and prints, as its first two lines:
 
 ```
-REFUSED_FLOOR: stable moved to v1.91.300.0 at 2026-11-02T14:04:51Z, 47.2 h ago; a hand-run cut needs 72 h; a security fix passes with --security "<GHSA-…|CVE-…|#n>: why" --ref <fix sha>
+REFUSED_FLOOR: stable moved to v1.91.300.0 at 2026-11-02T14:04:51Z, 47.2 h ago; a hand-run cut needs 72 h; a security fix passes with --security "<GHSA-…|CVE-…|#n>: why" --ref <fix sha>, a regression fix with --regression "#n: worked in v<X>: why" --ref <fix sha>
 NEXT_ALLOWED: 2026-11-05T14:04:51Z for a hand-run cut; 2026-11-05T11:04:51Z for a scheduled run
 ```
 
@@ -293,7 +294,7 @@ hours after a late Monday cut still cuts. Thursday to Monday is 96 hours.
 
 A refused hand cut exits 1 with an error annotation. A refused scheduled run
 exits 0 with a notice annotation and the same lines in the step summary: that
-is the policy working (an important or security release on Wednesday restarts the
+is the policy working (an important, security or regression release on Wednesday restarts the
 floor and holds Thursday, and Monday's cut carries everything), not a fault. A
 dry run prints the plan and the limits' verdict (`FLOOR:` line) and exits 0.
 
@@ -343,7 +344,8 @@ this takes a cut on someone's own machine at the same time as another. Cut
 through the workflow, and stop every other cut before a
 [rollback](#rolling-stable-back).
 
-Any other breakage waits for the limits; an affected install can
+Breakage that is not a regression of an earlier stable release (a new
+feature that misbehaves, say) waits for the limits; an affected install can
 follow main meanwhile (`gstack-config set update_channel main`) and the next
 scheduled cut brings it back.
 
@@ -362,7 +364,8 @@ audit line without touching either ref.
 
 ## Security releases
 
-A security fix is the only exception to the 72-hour floor. Run the workflow by hand
+A security fix is one of the two exceptions to the 72-hour floor (the other is a
+regression fix, below); a cut carries one exception, never both. Run the workflow by hand
 with `ref` set to the stamped fix commit on main (under `changelog_fragments`,
 stamp and land the release PR first so `ref` carries no unstamped fragments) and
 `security` set to a reason that names what it fixes:
@@ -426,6 +429,52 @@ the next run with the reason and evidence its tag recorded, without checking
 them again. Both limits then count from the security
 release, and the next regular cut's notes list only the versions after it.
 
+## Regression releases
+
+A regression fix is the other exception (Garry, 2026-10-28: "Regression"). It
+passes the 72-hour floor and the one-a-day gap, with no approval. A
+regression is a fix for behavior that worked in an earlier stable release and
+is broken on the current one. A maintainer declares it by putting the
+`regression` label on the issue or pull request (labelling needs triage
+access; create the label once if the repository lacks it), and the person
+running the cut names it in the `regression` input, with `ref` set to the
+stamped fix commit on main (under `changelog_fragments`, stamp and land the
+release PR first so `ref` carries no unstamped fragments):
+
+```bash
+gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f regression="#3601: worked in v1.91.300.0: the update check stopped running" -f dry_run=false
+```
+
+The reason must name exactly one release `v<X>` and at least one `#<n>`.
+All of these must hold, or the cut is `REFUSED_REGRESSION` with what it
+checked:
+
+1. `v<X>` is an annotated release tag strictly behind the current `stable`
+   whose GitHub Release is published (not a draft): an earlier stable release
+   team installs actually ran, which a tag left behind by a half-done cut is
+   not. The current stable
+   itself does not count, since a fix for something it still does right needs
+   no exception.
+2. `#<n>` carries the `regression` label (a `security` label does not count,
+   nor the reverse) and a commit in `stable`..`ref` references it (the squash
+   subject `(#<n>)` does).
+
+**Verified:** the release tag, its place behind `stable` and its published
+release, the label, and
+that the labelled issue or PR is in the released span. **Attested, not
+verified:** that the behavior really worked in `v<X>` and that this change
+restores it; the label and the public reason carry that claim.
+
+Everything else matches a security cut. `ref` is required, `regression` and
+`security` together are refused, every version between `stable` and the fix
+rides along (`RIDING_ALONG:`), and the sanitized reason and evidence go into
+the tag message (`Regression:` / `Verified:`) and the notes
+(``**Regression release:** `<reason>` (verified: <evidence>)``). A half-done
+regression cut finishes from its tag's record.
+Unlike a security cut, a regression cut does not pass `FLOOR_UNKNOWN`. Both
+limits then count from the regression release, so the next scheduled cut may be
+held.
+
 <a id="weekly-benchmark"></a>
 ## Weekly benchmark
 
@@ -459,7 +508,7 @@ is switched off again. A standing HOLD does this:
 
 | Cut | What happens |
 |---|---|
-| Its span holds an `important: security`, `data-loss` or `regression` change, or it is a security cut | Cuts, with a warning that the held commit ships with the fix |
+| Its span holds an `important: security`, `data-loss` or `regression` change, or it is a security or regression cut | Cuts, with a warning that the held commit ships with the fix |
 | Regular (Monday or Thursday), or important with only `blocker` changes | `REFUSED_BENCHMARK`: waits, with a notice and exit 0 |
 | Forced (`stable` 7 days old) | `STABLE_STALE` naming the hold: red, so someone fixes, reverts or waives (Garry, 2026-11-23: a HOLD outlasts the 7-day rule) |
 | Hand-run | `REFUSED_BENCHMARK`: exit 1 |
@@ -481,7 +530,7 @@ version like any other change (under `merge: direct`, from the next [release
 PR](../../docs/ship-policy.md#release-stamp), which has to land before the cut). To put it on stable before the next scheduled
 cut, run the workflow by hand with the stamped release commit's SHA (under
 `changelog_fragments`, unstamped `--ref` commits are refused fail-closed), once
-the 72-hour floor allows it (an important fix goes after 24 hours through the daily check run by hand, `-f daily=true`; a security fix uses its input):
+the 72-hour floor allows it (an important fix goes after 24 hours through the daily check run by hand, `-f daily=true`; a security or regression fix uses its input):
 
 ```bash
 gh workflow run weekly-release.yml -f ref=<full sha on main> -f dry_run=false
@@ -578,7 +627,7 @@ time, right after a release included.
 
 5. Release the fix and lift the hold. The fix is a new stable release, so it goes
    out only once [the gap](#the-one-a-day-gap) after the bad one has passed, unless
-   it is a security fix Garry approved. The 72-hour floor counts from the good release. The dry run
+   it is a security fix Garry approved or a verified regression cut. The 72-hour floor counts from the good release. The dry run
    shows the candidate, or the time it can go:
 
    ```bash
@@ -616,8 +665,9 @@ reset --hard 'v<good version>'`. Its next update check fast-forwards it to
 | `NEXT_ALLOWED: <time> for a hand-run cut; <time> for a scheduled run` | follows every `REFUSED_FLOOR` (and `FLOOR_UNKNOWN`, where it says why there is no time) |
 | `FLOOR_UNKNOWN: ...` | stable's last move cannot be dated (no annotated `v<VERSION>` tag, an unreadable release, or an unpublished release under a `ref` cut) or a release stable was rolled back from cannot be read, or GitHub says it does not exist; exit 1 on every trigger |
 | `REFUSED_SECURITY: ...` | `security` without `ref`, `security_approval` without `security` or not naming the release's `v<VERSION>` and only that, an approval for a version that is already on `stable` without one, or a reason the tool cannot tie to the released commits; exit 1 on every trigger (the workflow stops `security` without `ref` before the script runs) |
-| `FLOOR: clear|refused|unknown|none|not applied|bypassed by the (approved) security exception (...)` | the floor verdict, in every plan |
-| ``SECURITY: `<reason>` (verified: <evidence>)``, ``APPROVED: `<approval>` (recorded as given; ...)``, `RIDING_ALONG: <n> other versions ship with the fix` | a security cut's plan |
+| `REFUSED_REGRESSION: ...` | `regression` without `ref` or beside `security`, or a reason without one earlier stable `v<X>` and a regression-labelled `#<n>` in the span; exit 1 on every trigger (the workflow stops `regression` without `ref` before the script runs) |
+| `FLOOR: clear|refused|unknown|none|not applied|bypassed by the (approved) security|regression exception (...)` | the floor verdict, in every plan |
+| ``SECURITY: `<reason>` (verified: <evidence>)``, ``APPROVED: `<approval>` (recorded as given; ...)`` or ``REGRESSION: `<reason>` (verified: <evidence>)``, `RIDING_ALONG: <n> other versions ship with the fix` | an exception cut's plan |
 | `TAG:`, `STABLE:`, `RELEASE:` | what the cut did; a re-run reports each step as already done and finishes a step an earlier run did not reach |
 | `DAILY: cut (important|forced|regular: ...)` | the daily check's trigger and floor; the plan and the cut follow |
 | `DAILY: no-op: ...`, `DAILY: wait: ...` | the daily check found no trigger, or a cut that is due but still inside the one-a-day gap (`NEXT_ALLOWED:` follows); exit 0 with a notice |
