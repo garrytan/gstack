@@ -814,24 +814,200 @@ function sourceScanAgainstMain(commands: string[], invocations: string[], repoDi
   return targets.join() === 'index.html,styles.css';
 }
 
-/** CI 38980005793: the agent ran the generated DOM block, which scans `"$_REPORT/dom/$_RUN"` with `_RUN="run1"`
- * assigned in the same command. A DOM scan counts when one of its own arguments, after that command's literal
- * `_REPORT=`/`_RUN=` assignments are substituted, is the run directory; `scan --changed` (source mode), a scan of
- * another directory, quoted heredoc text and a non-literal or conflicting assignment never count. */
+/** CI 38980005793 / 51179060331: the agent ran the DOM scan using shell variables (such as `_REPORT`/`_RUN`
+ * or `R`) assigned earlier in the same command. A DOM scan counts when one of its own arguments, after
+ * substituting variables assigned earlier in that command to a single plain (or chained plain) value, is the
+ * run directory; `scan --changed` (source mode), a scan of another directory, quoted heredoc text, values set
+ * only after the scan, conflicting assignments, and unresolvable values never count. */
 function domScanOfRun(command: string, runDir: string): boolean {
   const shell = executedShellText(command);
-  const assigned = new Map<string, Set<string>>();
-  for (const m of shell.matchAll(/(?<![\w$])(_REPORT|_RUN)=(?:"([^"$`\\]*)"|'([^']*)'|([^\s;&|<>()"'$`\\]*))(?=[\s;&|)]|$)/g)) {
-    assigned.set(m[1]!, (assigned.get(m[1]!) ?? new Set()).add(m[2] ?? m[3] ?? m[4] ?? ''));
+  const target = runDir.replace(/\/+/g, '/').replace(/\/+$/, '');
+  const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+  const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'fi', 'done', '!', '{']);
+  const ASSIGN_BUILTINS = new Set(['export', 'local', 'readonly', 'declare', 'typeset']);
+  const commands: string[][] = [];
+  let current: string[] = [];
+  let skipNextWord = false;
+  let i = 0;
+  const n = shell.length;
+  const finishCmd = () => {
+    if (current.length) { commands.push(current); current = []; }
+    skipNextWord = false;
+  };
+  const scanSub = () => {
+    i += 2;
+    for (let depth = 1, q = ''; i < n && depth > 0; ) {
+      const ch = shell[i]!;
+      if (q === "'") { if (ch === "'") q = ''; i++; continue; }
+      if (ch === '\\' && i + 1 < n) { i += 2; continue; }
+      if (ch === '$' && shell[i + 1] === '(') { scanSub(); continue; }
+      if (q === '"') { if (ch === '"') q = ''; i++; continue; }
+      if (ch === "'" || ch === '"') { q = ch; i++; continue; }
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      i++;
+    }
+  };
+  const scanWordChars = () => {
+    while (i < n && !/[\s;&|<>()]/.test(shell[i]!)) {
+      const c = shell[i]!;
+      if (c === "'") { i++; while (i < n && shell[i] !== "'") i++; if (i < n) i++; }
+      else if (c === '"') {
+        i++;
+        while (i < n && shell[i] !== '"') {
+          if (shell[i] === '\\' && i + 1 < n) i += 2;
+          else if (shell[i] === '$' && shell[i + 1] === '(') scanSub();
+          else i++;
+        }
+        if (i < n) i++;
+      } else if (c === '`') {
+        i++;
+        while (i < n && shell[i] !== '`') i += shell[i] === '\\' && i + 1 < n ? 2 : 1;
+        if (i < n) i++;
+      } else if (c === '$' && shell[i + 1] === '(') scanSub();
+      else if (c === '\\' && i + 1 < n) i += 2;
+      else i++;
+    }
+  };
+  while (i < n) {
+    const ch = shell[i]!;
+    if (ch === ' ' || ch === '\t' || ch === '\r') { i++; continue; }
+    if (ch === '\\' && shell[i + 1] === '\n') { i += 2; continue; }
+    if (ch === '#') { while (i < n && shell[i] !== '\n') i++; continue; }
+    if (ch === '\n' || ch === ';' || ch === '(' || ch === ')' || ch === '|' || (ch === '&' && shell[i + 1] !== '>')) {
+      i += (ch === '&' || ch === '|') && shell[i + 1] === ch ? 2 : 1;
+      finishCmd();
+      continue;
+    }
+    const redir = /^(?:\d*(?:>>?|<<?|[<>]&)|&>>?)/.exec(shell.slice(i));
+    if (redir) {
+      i += redir[0].length;
+      const startTarget = i;
+      scanWordChars();
+      if (i === startTarget) skipNextWord = true;
+      continue;
+    }
+    const start = i;
+    scanWordChars();
+    const word = shell.slice(start, i);
+    if (skipNextWord) { skipNextWord = false; continue; }
+    if (word === '}') { finishCmd(); continue; }
+    if (current.length === 0 && KEYWORDS.has(word)) continue;
+    current.push(word);
   }
-  const resolved = shell.replace(/\$(?:\{(_REPORT|_RUN)\}|(_REPORT|_RUN)(?!\w))/g, (all, braced?: string, bare?: string) => {
-    const values = assigned.get((braced ?? bare)!);
-    return values?.size === 1 ? [...values][0]! : all;
-  });
-  return [...resolved.matchAll(/gstack-design-detect\.ts scan ([^\n;&|<>]*)/g)].some(scan => {
-    const args = (scan[1]!.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(arg => arg.replace(/^(["'])(.*)\1$/, '$2').replace(/\/+$/, ''));
-    return !args.includes('--changed') && args.includes(runDir);
-  });
+  finishCmd();
+
+  const values = new Map<string, string | null>();
+  const deps = new Map<string, Set<string>>();
+  const isPoisoned = (name: string, seen = new Set<string>()): boolean => {
+    if (!values.has(name) || values.get(name) === null || seen.has(name)) return true;
+    seen.add(name);
+    for (const dep of deps.get(name) ?? []) if (isPoisoned(dep, seen)) return true;
+    seen.delete(name);
+    return false;
+  };
+  const expandDollar = (raw: string, idx: number, used?: Set<string>): { text: string; next: number } | null => {
+    const rest = raw.slice(idx);
+    if (raw[idx + 1] === '{') {
+      const m = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}/.exec(rest);
+      if (!m || isPoisoned(m[1]!)) return null;
+      used?.add(m[1]!);
+      return { text: values.get(m[1]!)!, next: idx + m[0].length };
+    }
+    const m = /^\$([A-Za-z_][A-Za-z0-9_]*)/.exec(rest);
+    if (m) {
+      if (isPoisoned(m[1]!)) return null;
+      used?.add(m[1]!);
+      return { text: values.get(m[1]!)!, next: idx + m[0].length };
+    }
+    if (idx + 1 < raw.length && /[(\d?*@$!#-]/.test(raw[idx + 1]!)) return null;
+    return { text: '$', next: idx + 1 };
+  };
+  const evalWord = (raw: string, used?: Set<string>): string | null => {
+    if (raw.startsWith('~')) return null;
+    let out = '', q = '';
+    for (let idx = 0; idx < raw.length; ) {
+      const c = raw[idx]!;
+      if (q === "'") { if (c === "'") q = ''; else out += c; idx++; continue; }
+      if (q === '"' && c === '"') { q = ''; idx++; continue; }
+      if (!q && (c === "'" || c === '"')) { q = c; idx++; continue; }
+      if (c === '`') return null;
+      if (c === '\\') {
+        if (idx + 1 >= raw.length) return null;
+        const next = raw[idx + 1]!;
+        if (next === '\n') { idx += 2; continue; }
+        out += q === '"' && !'$"\\`'.includes(next) ? c + next : next;
+        idx += 2;
+        continue;
+      }
+      if (c === '$') {
+        const exp = expandDollar(raw, idx, used);
+        if (!exp) return null;
+        out += exp.text; idx = exp.next; continue;
+      }
+      out += c; idx++;
+    }
+    return q === '' ? out : null;
+  };
+  const recordAssign = (word: string) => {
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)(\+)?=(.*)$/s.exec(word);
+    if (!m) return;
+    const [, name, plus, rawVal] = m;
+    if (plus) { values.set(name!, null); return; }
+    const used = new Set<string>();
+    const resolved = evalWord(rawVal!, used);
+    if (!values.has(name!)) {
+      values.set(name!, resolved);
+      deps.set(name!, used);
+    } else if (resolved === null || values.get(name!) !== resolved) {
+      values.set(name!, null);
+    } else {
+      const existing = deps.get(name!) ?? new Set<string>();
+      for (const u of used) if (u !== name) existing.add(u);
+      deps.set(name!, existing);
+    }
+  };
+  const stripOuterQuotes = (w: string) => w.replace(/^(['"])(.*)\1$/, '$2');
+
+  for (const words of commands) {
+    if (words.every(w => /^[A-Za-z_][A-Za-z0-9_]*\+?=/s.test(w))) {
+      for (const w of words) recordAssign(w);
+      continue;
+    }
+    if (ASSIGN_BUILTINS.has(words[0]!)) {
+      for (const w of words.slice(1)) if (!w.startsWith('-')) recordAssign(w);
+      continue;
+    }
+    if (words[0] === 'unset') {
+      for (const w of words.slice(1)) if (IDENT.test(w)) values.set(w, null);
+      continue;
+    }
+    if (words[0] === 'for' && words[1] && IDENT.test(words[1])) {
+      values.set(words[1], null);
+      continue;
+    }
+    let startIdx = 0;
+    while (startIdx < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[startIdx]!)) startIdx++;
+    const cmd = words.slice(startIdx);
+    if (cmd.length < 2 || cmd[0] === 'echo' || cmd[0] === 'printf') continue;
+    const scanIdx = cmd.findIndex((w, idx) =>
+      idx + 1 < cmd.length &&
+      /(?:^|\/)gstack-design-detect\.ts$/.test(evalWord(w) ?? stripOuterQuotes(w)) &&
+      (evalWord(cmd[idx + 1]!) ?? stripOuterQuotes(cmd[idx + 1]!)) === 'scan',
+    );
+    if (scanIdx < 0) continue;
+    const rawArgs = cmd.slice(scanIdx + 2);
+    const hasChanged = rawArgs.some(w => {
+      const r = evalWord(w), u = stripOuterQuotes(w);
+      return r === '--changed' || r?.startsWith('--changed=') || u === '--changed' || u.startsWith('--changed=');
+    });
+    if (hasChanged) continue;
+    if (rawArgs.some(w => {
+      const r = evalWord(w);
+      return r !== null && r.replace(/\/+/g, '/').replace(/\/+$/, '') === target;
+    })) return true;
+  }
+  return false;
 }
 
 if (!evalsEnabled) test('plugin handoff credits an executed source scan whose base resolved to main', () => {
