@@ -26,7 +26,7 @@ const EXPLICIT_ANCHORS: Record<TroubleshootingDocPath, Set<string>> = {
 };
 
 const EMITTER_ANCHOR_RE =
-  /(?:https:\/\/github\.com\/garrytan\/gstack\/blob\/main\/)?((?:crew\/)?docs\/(?:troubleshooting|autoplan-guard-troubleshooting)\.md)#([a-z0-9-]+)/g;
+  /(?:https:\/\/github\.com\/garrytan\/gstack\/blob\/main\/)?((?:crew\/)?docs\/troubleshooting\.md)#([a-z0-9-]+)/g;
 
 const BASE_EMITTER_ROOTS = [
   'setup',
@@ -157,10 +157,6 @@ describe('troubleshooting anchors (docs/troubleshooting.md and crew/docs/trouble
     const targetAnchors = new Map<string, Set<string>>([
       ['docs/troubleshooting.md', anchorsOf(DOC_TEXT['docs/troubleshooting.md'])],
       ['crew/docs/troubleshooting.md', anchorsOf(DOC_TEXT['crew/docs/troubleshooting.md'])],
-      [
-        'docs/autoplan-guard-troubleshooting.md',
-        anchorsOf(fs.readFileSync(path.join(ROOT, 'docs/autoplan-guard-troubleshooting.md'), 'utf8')),
-      ],
     ]);
     const files = [...new Set([...walkFiles(ROOT, BASE_EMITTER_ROOTS), ...skillEmitterFiles(ROOT)])];
     const missing: string[] = [];

@@ -70,7 +70,6 @@ describe('FLOW_AUDIT shared resolver contract', () => {
     const renderedConsumers = [
       'plan-eng-review/sections/review-sections.md',
       'plan-eng-review/sections/checklist.md',
-      'autoplan/sections/eng-phase.md',
       'review/sections/full-workflow.md',
       'test-audit/SKILL.md',
       'qm/sandbox/skills/gstack-plan/SKILL.md',
@@ -169,17 +168,13 @@ describe('Live interactive and unattended engineering review integration', () =>
       const snap = path.join(tmp, 'plan.md');
       fs.writeFileSync(snap, '# Implementation Plan\n\nUpdate review tooling.\n');
       const baseSnap = { nativePrompt: 'Native eng prompt\n', snapshotPath: snap, sha256: 'a'.repeat(64) };
-      const outDir = path.join(tmp, 'large-lean');
+      const outDir = path.join(tmp, 'eng');
       fs.mkdirSync(outDir, { recursive: true });
       const written = writePrompts({
         phase: 'eng',
         snapshot: baseSnap,
         outDir,
         priorConsensus: [],
-        lean: {
-          brief: '\nDRAFT CODE:\nThe diff below is cut at 100000 of 125000 bytes.\n~~~~diff\n+const x = 1;\n~~~~\n',
-          receipt: '4. Lean run: DRAFT: ' + 'b'.repeat(64) + '\n',
-        },
       });
       const outsideText = fs.readFileSync(written.outside, 'utf8');
       expect(outsideText).toContain(FLOW_AUDIT_INLINE_GUIDANCE);

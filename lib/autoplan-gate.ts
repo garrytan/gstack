@@ -159,6 +159,12 @@ function capItems(state: RunState, next: { d: () => string; uc: () => string }):
     if (!def) continue;
     const rows: OpenRow[] = [...allPhaseRows(state, phase),
       ...(def.carried_file ? readJsonl(path.join(state.out, def.carried_file)).rows as unknown as OpenRow[] : [])];
+    if (phase === 'harm' && state.phases.harm?.native?.status !== 'completed') {
+      push({ id: next.d(), title: `Nobody read this plan for the harm it names: ${(state.phases.harm?.harms ?? []).join('; ')} (${def.reason})`,
+        kind: 'approval', recommended: 'b', recommended_basis: 'this harm stays done if the plan is wrong', phase, cap: { phase, kind: 'deferred' }, item_class: 'cap_deferred', why: `the one reader for it did not run (${def.by})`, cost: 'b starts one reader, on that harm only',
+        options: [{ key: 'a', text: 'go ahead without that read (you accept the risk)', changes_plan: false }, { key: 'b', text: 'have one reader check that harm first', changes_plan: false }] }, 'deferred-harm');
+      continue;
+    }
     push({ id: next.d(), title: `${phase} closed accepted-with-findings at round ${def.round} (${def.reason}): ${def.open} open finding(s), ${severityText(def.counts)}, carried into tasks.jsonl`,
       kind: 'auto', recommended: 'a', phase, cap: { phase, kind: 'deferred' }, item_class: 'cap_deferred', why: `closed deferred by ${def.by}`, cost: `b grants ${phase} one more round`,
       options: [{ key: 'a', text: 'accept with findings, deferred to the build', changes_plan: false }, reopen(phase)] }, `deferred-${phase}`);

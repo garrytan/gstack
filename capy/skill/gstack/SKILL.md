@@ -54,12 +54,12 @@ Every other phase runs via `gstack-ship-phase program`, loaded the same way, wit
 
 Every Capy thread follows these rules (full guide: `crew/docs/captain.md`, "Plan before build"; lane guide: [captain.md](captain.md) §3):
 
-- **Plan first.** Run lean `/autoplan` (`--kind feature`) on new functionality in an existing repo right after the install check (`--full` adds every phase). New apps use a one-page day-one action plan, a vertical slice, and cross-family `gstack-first-use` on the delivered build (`docs/first-use-check.md`).
+- **Plan first.** Run `/autoplan` on new functionality in an existing repo right after the install check. No model reviews the plan unless it names a harm that can't be undone, or a person asks (`--full`). New apps use a one-page day-one action plan, a vertical slice, and cross-family `gstack-first-use` on the delivered build (`docs/first-use-check.md`).
 - **ELI5, then the word.** Relay `gstack-owner-brief render --captain --out <run dir> --captain-name "<Captain name>"` with "do it" taking every recommendation at full scope. Build only after the answer is recorded and the run reports `APPROVED`, then run `gstack-approvals import --autoplan <run dir> --by "<owner>"`.
 - **/gstack-ship before ready.** Run /gstack-ship once at the final pushed head (`SHIP_RECEIPT: pr=<n> head=<head>`); own the PR through `gstack-ship-queue ready` and merge.
 - **No merge without approval.** Threads never merge on their own; controllers merge under recorded standing approvals, and solo threads ask the person.
 
-Exempt from the plan step: read-only work, flaky-pass repairs, slot stamps, CHANGELOG-only resolves, cap re-pins under a written grant, S1 emergencies (a broken install or upgrade, a red main, a security bug), and fixes from an already-diagnosed, audited problem list. Other bug fixes skip plan review (`--kind fix`) with a repro on current main or a failing test written first; features use `--kind feature`.
+Exempt from the plan step: read-only work, flaky-pass repairs, slot stamps, CHANGELOG-only resolves, cap re-pins under a written grant, S1 emergencies (a broken install or upgrade, a red main, a security bug), and fixes from an already-diagnosed, audited problem list. Other bug fixes need no plan (`--kind fix`) but carry a repro on current main or a failing test written first.
 
 ## Working under a Captain
 

@@ -171,10 +171,4 @@ describe('interactive parity: one detector', () => {
     expect(JSON.parse(r.stdout)).toMatchObject({ uiRequired: true, uiEvidence: { files: ['plugins/web-ui/src/personas.ts'], visual: [] } });
   });
 
-  test('autoplan Step 2 takes UI scope from the returned uiRequired instead of a prose grep', () => {
-    const step2 = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md.tmpl'), 'utf8').split('### Step 2: Read context')[1]!.split('### Step 3:')[0]!;
-    expect(step2).toContain('`uiRequired`');
-    expect(step2).not.toMatch(/grep the plan/i);
-    expect(fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md'), 'utf8')).toContain('`uiRequired`');
-  });
 });

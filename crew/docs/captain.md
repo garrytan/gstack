@@ -421,13 +421,12 @@ the PRs waiting to merge.
 
 A lane that builds something plans first. Its first act after the session-start install
 check, before any product code, is a `/autoplan` run on its brief, sized to the work. A
-brand-new app is the exception: it skips `/autoplan`'s review chain for one approved page
+brand-new app is the exception: it uses one approved page instead
 naming the first five things the owner will do on day one, proves a working slice of it for
 at most $250 and 3 threads before fanning out into a bigger multi-thread build
 ([first-use-check.md](../../docs/first-use-check.md#new-app-slice)), and is checked with
-`gstack-first-use` before the owner tries it (below). Bug fixes need no plan. The
-full run's phases run in order, CEO, then design, then DX, then eng, with design and DX only when the
-scope has them. A bug fix gets no plan review and a feature gets the lean run (both below). On Capy the
+`gstack-first-use` before the owner tries it (below). Bug fixes need no plan. A normal run
+starts no model reviewer: the lane thinks the plan through once and the owner approves it. On Capy the
 unattended loop is `autoplan/DRIVER.md` in the gstack checkout. New functionality a lane
 takes on part-way, scope its brief did not name, gets its own plan and its own ask before
 the lane builds it. In the rules file this is rule 24 of the
@@ -478,28 +477,18 @@ too: an S1 emergency (a broken install or upgrade, a red main, a security bug), 
 from a problem list that was already diagnosed and audited, where that list is the plan.
 Any other bug fix is exempt too (R65; the brief's reason is `bug fix (R65)`): `gstack-autoplan next --kind fix` prints
 `AUTOPLAN: not needed (bug fix; R65)` and writes nothing, and the PR carries the bug's
-proof, a repro on current main or a failing test written first. A feature gets the lean
-run, `--kind feature`: one reviewer reading the plan and the draft code together against
-short CEO and eng checklists (design and DX when scope has them), not those review skills'
-own methods, one gate revision and no carry check (docs/unattended.md). `--full` brings
-back a phase per area with two voices, each still working from a short brief (the native
-one also gets that phase's checklist).
+proof, a repro on current main or a failing test written first.
 
-**When to escalate to `--full` or start with a discussion.** Routine features take
-`--kind feature` (the Capy default). Escalate to `--full` when the plan touches a
-high-risk area (money, billing or spend caps; auth or permissions; secrets or credentials;
-security boundaries; user data, storage or migrations; merge or release gates — matching
-the risk classes in [review-policy.md](../../docs/review-policy.md)), spans a multi-area
-architectural rewrite, or introduces a one-way door (a default flip or trust-posture
-change). The controller names `--full` in the brief (for example
-`Plan: required (--full)`), and a lane that uncovers one of those triggers while reading
-the codebase escalates to `--full` on its own; if a lean run is already initialized in
-`--out`, start a fresh `--out` directory with `--full` (passing `--full` to an existing
-lean `--out` continues that lean run because `gstack-autoplan next` applies `--full` only
-when creating a new `run.json`) and confirm the replacement run is full before accepting
-its gate. Lowering from `--full` back to `--kind feature` needs the controller. Off Capy, where `gstack-autoplan next` defaults
-to `--full` when no kind is passed, pass `--kind feature` explicitly for routine features
-(or `--kind fix` for bug fixes; all-docs plans auto-detect `--docs-only`). When the
+**When a model reads the plan.** Only when the plan names a harm that can't be undone if the
+plan is wrong: data lost for good, private data exposed, access widened, or an outside effect
+(money spent, a message sent, a release or number published). The lane writes it as a
+`- Harm (<kind>): <what happens>` line under "What can't be undone", and one reader checks that
+harm and nothing else ([unattended.md](../../docs/unattended.md#what-reads-the-plan)). A file
+type, a size or a general worry is not a harm. `--full` (every phase, two voices each) and the
+single plan-review skills run only when a person asks for them, so a brief names `--full` only
+in the owner's words. The gate says no model reviewed the plan; relay that line as it is.
+
+**When to start with a discussion.** When the
 problem statement, target user, or product direction is still open — an ambiguous request
 with multiple valid interpretations, a strategy fork, or a new product area without a
 settled goal — start interactively with the owner

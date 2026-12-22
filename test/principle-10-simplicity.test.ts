@@ -64,36 +64,15 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     expect(ethos).toContain('principle-subtract-before-you-add');
   });
 
-  test('/autoplan carries plain-prose thesis, subtraction check, fixed Scope challenge, and Fewer moving parts on Claude and Codex', () => {
-    const ceoDocs = [
-      { label: 'template', text: read('autoplan/sections/ceo-phase.md.tmpl') },
-      { label: 'claude', text: read('autoplan/sections/ceo-phase.md') },
-      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/sections/ceo-phase.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of ceoDocs) {
-      expect(text, `${label}: missing plain-prose thesis rule`).toContain('Plain-prose thesis first:');
-      expect(text, `${label}: missing subtract & justify rule`).toContain('Subtract & justify moving parts:');
-    }
-
-    const engDocs = [
-      { label: 'template', text: read('autoplan/sections/eng-phase.md.tmpl') },
-      { label: 'claude', text: read('autoplan/sections/eng-phase.md') },
-      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/sections/eng-phase.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of engDocs) {
-      expect(text, `${label}: legacy never reduce contradiction still present`).not.toContain('Scope challenge: never reduce (P2)');
-      expect(text, `${label}: missing updated Scope challenge rule`).toContain('Scope challenge: never drop real user requirements or tests (P1/P2), DO cut speculative moving parts, premature abstractions, and over-engineered plumbing (P3).');
-    }
-
-    const skillDocs = [
+  test('/autoplan carries the plain-prose thesis, subtraction and fewer moving parts on Claude and Codex', () => {
+    for (const { label, text } of [
       { label: 'template', text: read('autoplan/SKILL.md.tmpl') },
       { label: 'claude', text: read('autoplan/SKILL.md') },
       { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of skillDocs) {
-      expect(text, `${label}: missing refined Completeness`).toContain('**Completeness** (cover real cases & tests, not speculative precision)');
-      expect(text, `${label}: missing Fewer moving parts P3`).toContain('**Fewer moving parts** (subtract first; simpler mechanism at equal coverage)');
-      expect(text, `${label}: missing P3 in CEO and Eng tiebreakers`).toContain('Tiebreakers: **CEO** P1+P2+P3, **Eng** P5+P3, **Design** P5+P1.');
+    ]) {
+      expect(text, label).toContain('open with 3 to 5 plain sentences: the problem, the one idea, the parts added, what can be deleted.');
+      expect(text, label).toContain('Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test.');
+      expect(text, label).toContain('For every new moving part, what simpler thing did you reject, and why?');
     }
   });
 

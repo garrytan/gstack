@@ -20,7 +20,7 @@ different things even when they mention the same skill.
 | Stochastic consistency and verbose/carved comparison | Independent captures, with separate stability and A/B oracles | One successful sample reused as three trials, or one prompt version standing in for the other |
 | Decisions, findings and report completion | Per-skill native workflow fixtures | The first question alone, screen text without native evidence, or a generic question count |
 | Offline deployment and canary report construction | The explicitly simulated workflow fixtures | A real GitHub merge, deployment, rollback or production health check |
-| Multi-phase ordering and hand-offs | The production phase-publication hook, pinned by the free `test/autoplan-publication-guard.test.ts`; no paid chain eval since the 2026-09 audit (TODOS: "No paid eval runs the full /autoplan chain") | A live model completing CEO → Design → DX → Eng |
+| Multi-phase ordering and hand-offs (`/autoplan --full`) | The runner's own state machine, pinned by the free `test/autoplan-*.test.ts` files | A live model completing CEO → Design → DX → Eng |
 | External reviewers, other model providers, browser engines and platform behavior | Their respective live integration fixtures | Prompt parity or a mock transport |
 
 Overlay efficacy experiments retain their full fixture/model/arm/trial matrix.
@@ -206,7 +206,6 @@ Measured component comparisons:
 | Workload | Before | After | Coverage retained |
 | --- | ---: | ---: | --- |
 | Nine synthetic-terminal files, serial aggregate | 165.87s | 72.98s | 81 tests, 1,593 assertions, 42 PTY scenarios |
-| Publication guard and watchdog files, serial aggregate | 56.57s | 9.63s | 245 original tests; three additional clock controls |
 | Two live periodic AUQ files, same machine and runtime | 325.09s | 136.40s | Two tests, five independent captures, all original grading rules |
 
 Exact selectors for the synthetic-terminal comparison:
@@ -225,8 +224,7 @@ test/eng-test-plan-edit-approval.test.ts
 
 The quoted-frame selector was folded into `test/plan-count-file-permission.test.ts` in the 2026-09 audit.
 
-The publication/watchdog pair was `test/autoplan-publication-guard.test.ts` and
-a watchdog test since deleted with the skill it covered. The live pair is
+The live pair is
 `test/skill-e2e-auq-consistency.test.ts` and
 `test/skill-e2e-auq-verbose-vs-carved-ab.test.ts`, using the default three
 consistency samples plus the two A/B captures.
@@ -288,8 +286,8 @@ behavioral acceptance follows its separate freshness contract.
 
 ## Paid cases of the retired standalone /plan-eng-review (GST-1698)
 
-The skill's methodology still ships: `plan-eng-review/` is /autoplan's Phase 3
-methodology source, bound into each run by the methodology snapshot. Cases that
+When these cases were retired, `plan-eng-review/` was /autoplan's Phase 3
+methodology source. Cases that
 check that methodology or Phase 3's required outputs stay. Cases that checked
 the standalone interactive entry, which no longer ships, are retired. None was
 quarantined: `CASE_QUARANTINE` holds flaky cases that keep running, and these

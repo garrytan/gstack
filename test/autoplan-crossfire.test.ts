@@ -1745,7 +1745,6 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const gc = gateCost(dCost, fakeGate, leanHighRun);
     expect(gc.reopens).toEqual(['eng']);
     expect(gc.voices).toBe(3);
-    expect(gc.lean).toBeUndefined();
     expect(gc.will_reopen_why).not.toContain('without re-review');
 
     // 5. CLI rejects boolean --flag=value and bare trailing --crossfire / --ambition

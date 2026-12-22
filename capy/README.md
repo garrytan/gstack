@@ -113,11 +113,12 @@ Everything goes through the Captain, which asks in plain words and brings back
 his exact reply.
 
 **Plan first, with a plain-language yes.** New functionality starts with
-`/autoplan`: a CEO review, an engineering review, design and DX when the work
-has them, each with a native and a cross-model voice. The gate goes to Garry as
+`/autoplan`: the lane thinks the plan through once and writes down the alternatives,
+the trade-offs, what can't be undone and what's still uncertain. No model reviews it
+unless it names a harm that can't be undone. It goes to Garry as
 a short plain-English summary with "rec" as the default answer and a "do it" option that takes
 every recommendation at full scope. One "do it" has approved eight plans in a
-morning, and the lanes built them in parallel. Reviews catch the expensive
+morning, and the lanes built them in parallel. Plans still catch expensive
 mistakes before code exists. One plan learned that 12 tasks were too few to
 prove anything, and another that its adapter needed a translator nobody had planned.
 

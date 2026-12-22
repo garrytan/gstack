@@ -5,7 +5,6 @@
     "gate": {
       "test/llm-judge-recommendation.test.ts": 1000,
       "test/skill-e2e-ask-user-question-format-compliance.test.ts": 54768,
-      "test/skill-e2e-autoplan-dual-voice.test.ts": 1000,
       "test/skill-e2e-bws.test.ts": 74261,
       "test/skill-e2e-context-skills.test.ts": 1000,
       "test/skill-e2e-coverage-audit.test.ts": 65669,
@@ -129,7 +128,6 @@
       "test/skill-e2e-auq-matrix.test.ts": 145925,
       "test/skill-e2e-auq-verbose-vs-carved-ab.test.ts": 65480,
       "test/skill-e2e-auto-decide-preserved.test.ts": 234151,
-      "test/skill-e2e-autoplan-dual-voice.test.ts": 154207,
       "test/skill-e2e-benchmark-providers.test.ts": 8847,
       "test/skill-e2e-bws.test.ts": 1000,
       "test/skill-e2e-context-skills.test.ts": 144874,

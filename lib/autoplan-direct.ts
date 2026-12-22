@@ -133,8 +133,10 @@ export const directLine = (state: RunState): string => previewLine(fs.readFileSy
 export function openHarm(state: RunState, cwd: string): Pick<PhaseState, 'snapshot' | 'snapshot_dir' | 'snapshot_path' | 'snapshot_plan_sha256' | 'prompts' | 'draft' | 'harms'> {
   const active = fs.readFileSync(state.active_plan, 'utf8');
   const plan = planPart(active);
-  const harms = unreadHarms(state, active);
-  state.direct!.read.push(...harms);
+  const unread = unreadHarms(state, active);
+  // The owner asked for a read that never happened: the same harms again.
+  const harms = unread.length ? unread : readHarms(active);
+  state.direct!.read.push(...unread);
   const dir = fs.mkdtempSync(path.join(state.out, 'harm-'));
   const copy = path.join(dir, 'plan.md');
   fs.writeFileSync(copy, plan, { mode: 0o444 });

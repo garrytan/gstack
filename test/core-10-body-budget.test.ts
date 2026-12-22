@@ -230,16 +230,4 @@ describe('Core-10 progressive-disclosure body budget (<=2,000 core tokens)', () 
     expect(bv).toContain('for worst-case runs');
   });
 
-  test('self-contained external autoplan plan-eng-review copy has no unresolved sections/review-sections.md read', () => {
-    const autoplanEng = fs.readFileSync(
-      path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/plan-eng-review.md'),
-      'utf8',
-    );
-    const startupLine = autoplanEng.split('\n').find((l) => l.startsWith('**Startup sequence**'));
-    expect(startupLine).toBeDefined();
-    expect(startupLine).not.toContain('sections/review-sections.md');
-    expect(startupLine).not.toContain('{{');
-    expect(startupLine).toContain('the `review-sections` section inlined in this SKILL.md');
-    expect(autoplanEng).not.toContain('Read `sections/review-sections.md`');
-  });
 });

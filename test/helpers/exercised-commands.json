@@ -553,13 +553,6 @@
       "costUsd": 0,
       "costRuns": 110
     },
-    "autoplan-guard-pty": {
-      "observations": 7,
-      "withCommands": 0,
-      "commands": [],
-      "costUsd": 0,
-      "costRuns": 89
-    },
     "benchmark-workflow": {
       "observations": 179,
       "withCommands": 179,

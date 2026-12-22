@@ -27,7 +27,6 @@ import { GSTACK_VERSION } from './autoplan-migrate';
 import { driftLine, normalizeFindingFile, reviewHash, scaffold } from './autoplan-plan-text';
 import { PHASES, SNAPSHOT_TOOL, attemptFile, bindPromptResult, detectScope, driverFile, extractHeading, phaseOrder, reviewSkillFile, scopeLines, scopeSourceLabel, sectionLoadFor, snapshotTool, writePrompts, type Phase, type ReviewPhase, type Scope, type ScopeFlags } from './autoplan-prompts';
 import { recoverRevise } from './autoplan-revise';
-import { autoplanGuardLine } from './autoplan-guard-status';
 import { crossfireFamilyConflict, extractOriginalGoal, formatCrossfireCoverageLine, formatCrossfirePlanLine, isOffline, planCrossfire, seatsForCount, type AmbitionLevel, type CrossfireMode, type CrossfirePlan } from './autoplan-crossfire';
 import { FILES, RunError, journal, now, pendingAmendments, readDecisions, readJournal, readState, seatState, seatsOf, syncSeatProjection, voiceTerminal, writeState, type AttemptState, type PhaseState, type RunState, type Voice, type VoiceState } from './autoplan-state';
 import { checkPlanReality, checkRealityRows, PLAN_REALITY_CHECKER } from './plan-reality';
@@ -173,7 +172,6 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
     outside_enabled: outsideOn, attempt_counter: 0, spend_cap_usd: o.spendCap ?? null,
     ...(consentMissing ? { outside_not_run: { reason: offline ? 'offline' : 'consent_missing', detail: consentMissing } } : {}),
     session_kind: sessionKind, host: 'gstack-autoplan', max_rounds: direct ? null : o.maxRounds ?? (sessionKind === 'unattended' ? DEFAULT_MAX_ROUNDS : null), ...(o.maxRounds !== undefined ? { max_rounds_explicit: true } : {}), history: [], created_at: now(), updated_at: now(),
-    deviations: [autoplanGuardLine(process.env, path.resolve(import.meta.dir, '..'))],
     ...(o.deadlineMin ? { deadline_at: new Date(Date.now() + o.deadlineMin * 60_000).toISOString() } : {}),
     ...(o.light ? { light: true } : {}),
     ...(o.ceoOnly ? { ceo_only: true } : {}), ...(o.shadow ? { shadow: o.shadow } : {}), gstack_version: GSTACK_VERSION, plan_input: input, scope_flags: { ...(o.scope ?? {}) },

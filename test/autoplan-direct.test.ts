@@ -254,6 +254,27 @@ describe('a named harm that cannot be undone starts one reader', () => {
     expect(readRun(out).status).toBe('gate_pending');
   });
 
+  test('when no reader can run, the owner decides: read it first is recommended, and going ahead finishes the run', () => {
+    const start = (name: string) => {
+      const out = path.join(TMP, name, 'run');
+      run(['next', '--out', out, '--plan', plan(name, harmPlan())], ROOT);
+      expect(run(['close', '--out', out, '--phase', 'harm', '--deferred', 'no other model here', '--by', 'agent:test'], ROOT).status).toBe(0);
+      run(['next', '--out', out], ROOT);
+      return out;
+    };
+    const out = start('unread');
+    const item = JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8')).items[0];
+    expect([item.kind, item.recommended]).toEqual(['approval', 'b']);
+    expect(item.title).toContain('Nobody read this plan for the harm it names: data lost for good: a wrong cutoff');
+    expect(renders(out).gate).toContain('the one reader for it did not finish');
+    expect(run(['answer', '--out', out, '--gate-rev', '1', '--reply', 'rec', '--by', 'human'], ROOT).stdout).toContain('REOPENED: harm');
+    expect(attempts(run(['next', '--out', out], ROOT).stdout)).toHaveLength(1);
+    expect(fs.readFileSync(path.join(out, 'harm-native-prompt.md'), 'utf8')).toContain('a wrong cutoff deletes queued jobs');
+    const waived = start('unread-waived');
+    expect(run(['answer', '--out', waived, '--gate-rev', '1', '--reply', 'd1a p1a', '--by', 'human'], ROOT).status).toBe(0);
+    expect(readRun(waived).status).toBe('complete');
+  }, 30_000);
+
   test('only the four kinds count, and any other kind is refused instead of guessed', () => {
     for (const kind of HARM_KINDS) expect(readHarms(directPlan(`- Harm (${kind}): it happens`))).toEqual([`${kind}: it happens`]);
     expect(readHarms(directPlan('The old table is dropped. A backup keeps every row.'))).toEqual([]);

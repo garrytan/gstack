@@ -1,13 +1,13 @@
 /**
  * Autoplan journal drift canary (periodic tier, rule kind, ~$0.02, haiku).
  *
- * The /autoplan publication guard reads Claude Code's own session journal and
+ * gstack's owned-journal reader (lib/claude-owned-journal.ts) reads Claude Code's own session journal and
  * must prove which records belong to the parent session. Claude Code has
  * changed that journal's root shape before (SessionStart hook attachments,
  * #3007/#2968; resumed forks that begin at a compact boundary, #2977), and each
- * change bricked /autoplan for users until a release. This canary captures real
+ * change broke gstack for users until a release. This canary captures real
  * journals from the pinned `claude` with a SessionStart hook installed, for
- * startup, /compact and `--resume --fork-session`, and runs the guard's reader on
+ * startup, /compact and `--resume --fork-session`, and runs that reader on
  * them, so the next format change fails this lane instead of users.
  *
  * It never files issues; the periodic report job owns that.

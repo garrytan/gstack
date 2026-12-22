@@ -503,8 +503,8 @@ runs the specialists, audits and watchers at the host default too
 
 ## Which workflows use the tiers?
 
-The plan-review role applies to autoplan's CEO, design, DX and engineering
-outside voices; standalone CEO, engineering, developer-experience and design
+The plan-review role applies to the CEO, design, DX and engineering
+outside voices of an `/autoplan` run a person asked to have reviewed (`--full`); standalone CEO, engineering, developer-experience and design
 plan reviews; and the spec quality gate. Existing reasoning effort, access
 restrictions, timeouts, review gates and `codex_reviews` consent remain in force.
 

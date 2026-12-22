@@ -90,7 +90,7 @@ const ADAPTER_ONLY: readonly string[] = [
 ];
 
 const CLAUDE_ONLY: Readonly<Record<ClaudeOnlyReason, readonly string[]>> = {
-  pty: ['autoplan-guard-pty', 'office-hours-auto-mode', 'plan-ceo-finding-floor', 'plan-ceo-review-plan-mode',
+  pty: ['office-hours-auto-mode', 'plan-ceo-finding-floor', 'plan-ceo-review-plan-mode',
     'plan-design-with-ui-scope', 'plan-devex-finding-floor', 'plan-devex-review-plan-mode', 'plan-mode-no-op'],
   sdk: ['auq-format-gate',
     'shared-libs-review-index-flags', 'shared-libs-review-lifecycle', 'shared-libs-review-path-eligibility',

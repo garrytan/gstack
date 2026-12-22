@@ -38,8 +38,6 @@ const GATES = {
   destructive_guard: 'GSTACK_DESTRUCTIVE_GUARD PreToolUse "$2/hosts/claude/hooks/destructive-guard-hook" gstack-destructive-guard 10 "destructive check" \'Bash|PowerShell\'',
   ceo_review_gate: 'GSTACK_CEO_REVIEW_GATE Stop "$2/hosts/claude/hooks/ceo-review-gate-stop" gstack-ceo-review-gate "$SKILL_GATE_HOOK_TIMEOUT" "ceo review gate" ""'
     + ' SubagentStop "$2/hosts/claude/hooks/ceo-review-gate-subagent-stop" ""',
-  autoplan_gate: 'GSTACK_AUTOPLAN_GATE Stop "$2/hosts/claude/hooks/autoplan-stop-gate-stop" gstack-autoplan-gate "$SKILL_GATE_HOOK_TIMEOUT" "autoplan gate" ""'
-    + ' PreToolUse "$2/hosts/claude/hooks/autoplan-stop-gate-publish" Bash',
 };
 
 /** Run one gate once from the checkout at root: mode is the flag value ("" = none). */
@@ -489,6 +487,33 @@ describe('setup: the retired /investigate gate loses its old registration (GST-1
   });
 });
 
+describe('setup: the retired /autoplan gate loses its old registration', () => {
+  const EVENTS: Array<[string, string, string | undefined]> = [
+    ['Stop', 'autoplan-stop-gate-stop', undefined],
+    ['PreToolUse', 'autoplan-stop-gate-publish', 'Bash'],
+  ];
+  const removal = setupSrc.match(/^.*remove-source --source gstack-autoplan-gate.*$/m)?.[0] ?? 'echo "setup has no gstack-autoplan-gate removal" >&2; exit 9';
+  const env = () => ({ PATH: process.env.PATH ?? '', HOME: home, GSTACK_SETTINGS_FILE: settingsFile() });
+  const hook = (...args: string[]) => spawnSync(path.join(ROOT, 'bin', 'gstack-settings-hook'), args, { env: env(), encoding: 'utf8', timeout: 30_000 });
+
+  test('no flag or switch is left, and setup removes both events an earlier setup registered', () => {
+    expect(setupSrc).not.toContain('--autoplan-gate');
+    expect(setupSrc).not.toContain('AUTOPLAN_GATE');
+    for (const [event, shim, matcher] of EVENTS) {
+      const r = hook('ensure-event', '--event', event, '--command', path.join(ROOT, 'hosts', 'claude', 'hooks', shim), '--source', 'gstack-autoplan-gate', ...(matcher ? ['--matcher', matcher] : []));
+      expect(r.status, r.stderr).toBe(0);
+    }
+    const ceo = hook('ensure-event', '--event', 'Stop', '--command', path.join(ROOT, 'hosts', 'claude', 'hooks', 'ceo-review-gate-stop'), '--source', 'gstack-ceo-review-gate');
+    expect(ceo.status, ceo.stderr).toBe(0);
+    const ours = (event: string) => registered(event).filter(e => e.hooks.some(h => h.command.includes('autoplan-stop-gate')));
+    for (const [event] of EVENTS) expect(ours(event)).toHaveLength(1);
+    const r = spawnSync('bash', ['-c', 'SETTINGS_HOOK="$1"\n' + removal, 'setup', path.join(ROOT, 'bin', 'gstack-settings-hook')], { env: env(), encoding: 'utf8', timeout: 30_000 });
+    expect(r.status, r.stderr).toBe(0);
+    for (const [event] of EVENTS) expect(ours(event)).toEqual([]);
+    expect(registered('Stop').some(e => e.hooks.some(h => h.command.endsWith('ceo-review-gate-stop')))).toBe(true);
+  });
+});
+
 describe('setup: the ceo_review_gate switch (GST-1461) registers Stop and SubagentStop', () => {
   const EVENTS: Array<[string, string]> = [
     ['Stop', 'ceo-review-gate-stop'],
@@ -539,66 +564,11 @@ describe('setup: the ceo_review_gate switch (GST-1461) registers Stop and Subage
   });
 });
 
-describe('setup: the autoplan_gate switch (GST-1666) registers Stop, and PreToolUse on Bash for the publish check (GST-1814)', () => {
-  const ours = () => registered('Stop').filter(e => e.hooks.some(h => h.command.includes('autoplan-stop-gate')));
-  const publish = () => registered('PreToolUse').filter(e => e.hooks.some(h => h.command.includes('autoplan-stop-gate'))) as Array<{ matcher?: string; hooks: Array<{ command: string; timeout?: number }> }>;
-
-  test('flags parse, appear in --help and the typo list, and the shim has a KNOWN_HOOKS row with its event', () => {
-    for (const flag of ['--autoplan-gate)', '--no-autoplan-gate)', '--autoplan-gate=*)']) expect(setupSrc).toContain(`    ${flag}`);
-    expect(setupSrc).toContain('--autoplan-gate / --no-autoplan-gate');
-    expect(setupSrc).toContain('--autoplan-gate --no-autoplan-gate');
-    expect(setupSrc).toContain('_hook_command_path hosts/claude/hooks/autoplan-stop-gate-stop ||');
-    expect(setupSrc).toContain('"$AUTOPLAN_GATE_STOP" gstack-autoplan-gate "$SKILL_GATE_HOOK_TIMEOUT" \\');
-    const row = settingsHookSrc.slice(settingsHookSrc.indexOf('"autoplan-stop-gate-stop":'), settingsHookSrc.indexOf('}', settingsHookSrc.indexOf('"autoplan-stop-gate-stop":')));
-    expect(row).toContain('source: "gstack-autoplan-gate"');
-    expect(row).toContain('event: "Stop"');
-    expect(row).toContain('matcher: ""');
-    expect(setupSrc).toContain('_hook_command_path hosts/claude/hooks/autoplan-stop-gate-publish ||');
-    expect(setupSrc).toContain('  PreToolUse "$AUTOPLAN_GATE_PUBLISH" Bash');
-    const pub = settingsHookSrc.slice(settingsHookSrc.indexOf('"autoplan-stop-gate-publish":'), settingsHookSrc.indexOf('}', settingsHookSrc.indexOf('"autoplan-stop-gate-publish":')));
-    expect(pub).toContain('source: "gstack-autoplan-gate"');
-    expect(pub).toContain('event: "PreToolUse"');
-    expect(pub).toContain('matcher: "Bash"');
-  });
-
-  test('pin: autoplan_gate defaults to off, so with no flag, env or config nothing registers', () => {
-    expect(SWITCH_DEFAULT.autoplan_gate).toBe('off');
-    expect(gate('', {}, 0, ROOT, 'autoplan_gate')).toEqual({ code: 0, out: '' });
-    expect(ours()).toEqual([]);
-    expect(publish()).toEqual([]);
-  });
-
-  test('flag on: persists and registers Stop and PreToolUse; a re-run is quiet; off removes both', () => {
-    const first = gate('on', {}, 0, ROOT, 'autoplan_gate');
-    expect(first.code).toBe(0);
-    expect(first.out).toContain('registered Stop hook: autoplan gate (on via flag; turn off: gstack-config set autoplan_gate off, or ./setup --no-autoplan-gate');
-    expect(config()).toMatch(/^autoplan_gate: on$/m);
-    const entries = ours() as Array<{ matcher?: string; hooks: Array<{ command: string; timeout?: number }> }>;
-    expect(entries).toHaveLength(1);
-    expect(entries[0].matcher ?? undefined).toBeUndefined();
-    expect(entries[0].hooks[0].command).toEndWith('hosts/claude/hooks/autoplan-stop-gate-stop');
-    expect(entries[0].hooks[0].timeout).toBe(HOOK_TIMEOUT_S);
-    expect(publish()).toHaveLength(1);
-    expect(publish()[0].matcher).toBe('Bash');
-    expect(publish()[0].hooks[0].command).toEndWith('hosts/claude/hooks/autoplan-stop-gate-publish');
-    expect(publish()[0].hooks[0].timeout).toBe(HOOK_TIMEOUT_S);
-    expect(gate('', {}, 0, ROOT, 'autoplan_gate')).toEqual({ code: 0, out: '' });
-    gate('off', {}, 0, ROOT, 'autoplan_gate');
-    expect(ours()).toEqual([]);
-    expect(publish()).toEqual([]);
-  });
-
-  test('gstack-config knows the key and its default', () => {
-    const r = spawnSync(path.join(ROOT, 'bin', 'gstack-config'), ['defaults'], { env: { PATH: process.env.PATH ?? '', HOME: home, GSTACK_STATE_ROOT: state }, encoding: 'utf8', timeout: 30_000 });
-    expect(r.stdout).toMatch(/^ {2}autoplan_gate: +off$/m);
-  });
-});
-
-describe('setup: both skill gates register the hook timeout lib/skill-gates.ts derives (GST-1615)', () => {
-  test('source: one SKILL_GATE_HOOK_TIMEOUT from gstack-skill-gates hook-timeout, passed to both gates', () => {
+describe('setup: the skill gate registers the hook timeout lib/skill-gates.ts derives (GST-1615)', () => {
+  test('source: one SKILL_GATE_HOOK_TIMEOUT from gstack-skill-gates hook-timeout, passed to the gate', () => {
     expect(gateTimeoutLine).toBe('SKILL_GATE_HOOK_TIMEOUT="$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/bin/gstack-skill-gates")" hook-timeout 2>/dev/null || true)"');
     expect(setupSrc).toContain('"$CEO_REVIEW_GATE_STOP" gstack-ceo-review-gate "$SKILL_GATE_HOOK_TIMEOUT" \\');
-    expect(setupSrc).not.toMatch(/gstack-(ceo-review|autoplan)-gate \d/);
+    expect(setupSrc).not.toMatch(/gstack-ceo-review-gate \d/);
   });
 
   test('the setup line evaluates to HOOK_TIMEOUT_S', () => {

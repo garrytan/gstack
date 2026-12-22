@@ -1,6 +1,5 @@
 /**
- * Result codes for the /autoplan publication guard line (GUARD_ENFORCED, printed by
- * gstack-skill-start; lib/autoplan-guard-status.ts), the CEO-only driver run (`gstack-autoplan next --ceo-only`,
+ * Result codes for the CEO-only driver run (`gstack-autoplan next --ceo-only`,
  * lib/autoplan-ceo-only.ts) and its shadow-mode reader (`gstack-autoplan shadow`,
  * lib/autoplan-shadow-reader.ts), the gate's choice id and choice pages (lib/choice-page.ts), and the writer check `gstack-artifact validate` runs on a run.json
  * (lib/autoplan-writer-check.ts). Kept beside lib/result-codes.ts, which spreads
@@ -30,11 +29,6 @@ export const AUTOPLAN_RESULT_CODES = {
     anchor: 'artifact-journal-mismatch', doc: 'crew/docs/troubleshooting.md',
     summary: 'attempts.jsonl, a bound review output or the run’s checkpoint disagrees with run.json',
     fix: 'treat the run as edited after the fact; restore it from a checkpoint (gstack-autoplan resume --from) or rerun it with gstack-autoplan',
-  },
-  GUARD_ENFORCED: {
-    anchor: 'guard-enforced', doc: 'crew/docs/troubleshooting.md',
-    summary: 'Claude Code runs the autoplan publication hook, so a phase Read or reviewer dispatch is denied until the previous phase report is published',
-    fix: 'publish each phase report as visible message text, not reasoning, in a message whose only tool call is `true autoplan-published <phase>`',
   },
   CEO_ONLY_CONFLICT: {
     anchor: 'ceo-only-conflict', doc: 'crew/docs/troubleshooting.md',

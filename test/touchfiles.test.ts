@@ -230,8 +230,6 @@ describe('selectTests', () => {
     // v1.13.x real-PTY E2E batch entries that also depend on plan-ceo-review/**
     expect(result.selected).toContain('auq-format-gate');
     expect(result.selected).toContain('plan-ceo-mode-routing');
-    // The dual-voice fixture loads the CEO skill as its Phase 1 dependency.
-    expect(result.selected).toContain('autoplan-dual-voice');
     // v1.22+ AskUserQuestion-blocked regression: auto-decide-preserved
     // also depends on plan-ceo-review/** (autoplan-auto-mode test was
     // removed in v1.28 — see commit message for the rationale).
@@ -248,10 +246,8 @@ describe('selectTests', () => {
     // The formerly keyless periodic AUQ probes drive the CEO skill too.
     expect(result.selected).toContain('auq-consistency');
     expect(result.selected).toContain('auq-verbose-vs-carved-ab');
-    // /autoplan --ceo-only runs plan-ceo-review's Phase 1 and its 0E mode rule.
-    expect(result.selected).toContain('autoplan-ceo-only');
-    expect(result.selected.length).toBe(22);
-    expect(result.skipped.length).toBe(Object.keys(E2E_TOUCHFILES).length - 22);
+    expect(result.selected.length).toBe(20);
+    expect(result.skipped.length).toBe(Object.keys(E2E_TOUCHFILES).length - 20);
   });
 
   test('global touchfile triggers ALL tests', () => {

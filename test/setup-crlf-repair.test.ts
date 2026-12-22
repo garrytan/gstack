@@ -17,9 +17,9 @@ import * as path from 'path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const SETUP_SRC = fs.readFileSync(path.join(ROOT, 'setup'), 'utf-8');
-const HOOK_SHIM = fs.readFileSync(path.join(ROOT, 'autoplan', 'bin', 'phase-publication-hook'), 'utf-8');
-const HOOK_REL = 'autoplan/bin/phase-publication-hook';
-const EDITED_REL = 'autoplan/bin/edited-hook';
+const HOOK_SHIM = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'bin', 'mode-handoff-hook'), 'utf-8');
+const HOOK_REL = 'plan-ceo-review/bin/mode-handoff-hook';
+const EDITED_REL = 'plan-ceo-review/bin/edited-hook';
 
 function extractFn(name: string): string {
   const start = SETUP_SRC.indexOf(`${name}() {`);

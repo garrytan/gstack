@@ -151,10 +151,10 @@ describe('fast PR coverage policy', () => {
   });
 
   test('an unrelated retained check does not satisfy a changed prompt', () => {
-    const result = select({ changedFiles: ['autoplan/sections/phase-close.md'], selectedE2E: ['browse-smoke'], selectedJudges: ['browse quality'] });
+    const result = select({ changedFiles: ['plan-eng-review/sections/checklist.md'], selectedE2E: ['browse-smoke'], selectedJudges: ['browse quality'] });
     expect(result.needsFullValidation).toBe(false);
     expect(result.missingCoverage).toEqual([]);
-    expect(result.deferredPromptFiles).toEqual(['autoplan/sections/phase-close.md']);
+    expect(result.deferredPromptFiles).toEqual(['plan-eng-review/sections/checklist.md']);
   });
 
   test('verified template identity covers its generated artifact while reporting the original path', () => {

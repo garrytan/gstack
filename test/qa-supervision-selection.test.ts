@@ -12,7 +12,6 @@ const ptyIds = [
   'plan-ceo-finding-floor', 'plan-design-finding-floor', 'plan-devex-finding-floor',
   'plan-eng-multi-finding-batching', 'plan-ceo-split-overflow', 'plan-eng-review-artifact',
   // The /autoplan guard's live cases drive the same PTY runner (Oct 7 wave).
-  'autoplan-guard-pty', 'autoplan-long-session',
 ].sort();
 
 test('PTY supervision controls select every current runner consumer', () => {

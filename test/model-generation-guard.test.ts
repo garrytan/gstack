@@ -70,7 +70,6 @@ const ALLOWED: Record<string, { ids: readonly string[] | '*'; why: string }> = {
   'lib/review-brief.ts': { ids: ['gpt-6.1-sol'], why: 'records a reader behavior observed on that model (GST-850)' },
   'lib/context-bill.ts': { ids: ['claude-opus-4-5'], why: 'records the tokenizer the offline divisors were fitted on' },
   'scripts/preflight-agent-sdk.ts': { ids: ['claude-opus-4-7'], why: 'preflight for the Opus 4.7 overlay harness, whose model under test is Opus 4.7' },
-  'crew/scripts/measure-journal-read.ts': { ids: ['claude-opus-4-1'], why: 'a fixed journal envelope whose byte size the measurement depends on' },
   '.github/docker/Dockerfile.ci': { ids: ['claude-fable-5-1', 'gpt-6.2-astra'], why: 'records why earlier Claude and Codex CLI pins were chosen' },
 };
 
