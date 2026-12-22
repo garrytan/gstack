@@ -21,7 +21,7 @@ import { checkRequiredInput, checkReviewedTree, isReviewedTreeLine, promptHash, 
 import { isStateMatrixRecord } from './state-matrix';
 import { parseVerdict, withoutVerdictLines } from './review-verdict';
 import { isCatastrophicOrOneWayFinding, isProtectedCategory, statedCategory, topicCategory } from './finding-category';
-import { findingBlocks } from './review-finding-state';
+import { findingBlocks, isGateFinding } from './review-finding-state';
 import { isSecurityFinding } from './security-findings';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 import { GATE_OUTCOMES } from './gate-outcomes';
@@ -1226,13 +1226,13 @@ export function collectedMergedPath(events: readonly LedgerEvent[]): string | nu
  * The blocking findings a run's ledger holds (GST-951): every collected line whose label ranks CRITICAL and whose reader did not state
  * `Blocks: no` (GST-1031: the count keys on Blocks; lead judgment raising such a line above its label counts it), raised to its judged
  * severity when the newest judge accepted a judged set that is unchanged since; lead judgment's additions count and a folded
- * duplicate does not. A HIGH whose reviewer or judge names a protected category (lib/finding-category.ts) counts too, whatever its row says. Every reader counts the same way, whatever it is and whether or not Step 9.4 classified its findings.
+ * duplicate does not. A finding whose reviewer or judge names a protected category (lib/finding-category.ts) counts from HIGH up, whatever its row says. Every reader counts the same way, whatever it is and whether or not Step 9.4 classified its findings.
  * Each carries its locus (a JSON finding's path:line, else the first path:line its text names, an extensionless bin/ path
  * included) so the summary can find its row.
  * A ledger, merged file or judged set it cannot read, or a judged set changed since judge, throws: the count is never a guess.
  */
-export interface LedgerBlocker { id: string; locus: string | null; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string; /** Set for a protected category: the file its reviewer or the judge recorded, null when only its prose cites one. */ protectedFile?: string | null; /** Set when it blocks even filed as a note (protected, a gate finding, or a HIGH no one categorized), so only its own id answers it: its recorded file, or null. */ heldFile?: string | null }
-export interface LedgerFinding { id: string; rank: number; locus: string | null; category: string; file: string | null; blocks: boolean }
+export interface LedgerBlocker { id: string; locus: string | null; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string; /** Set for a protected category: the file its reviewer or the judge recorded, null when only its prose cites one. */ protectedFile?: string | null; /** Set when it blocks even filed as a note (protected, a gate finding, or one no one categorized), so a row for its line alone does not answer it: its recorded file, or null. */ heldFile?: string | null; /** Its rank when it is held only because no one named it: a fix with no id can still answer it (lib/review-scope.ts). */ unnamed?: number }
+export interface LedgerFinding { id: string; rank: number; locus: string | null; /** What holds it, else what it is about; '' when no one named it. */ category: string; /** The one file the records that hold it name, else null. */ file: string | null; blocks: boolean; /** It blocks even filed as a note. */ held: boolean }
 /** The record a JSON finding line holds, also when the parser appended the reply's next lines to it as ` | <line>`; {} for prose. */
 function jsonFinding(raw: string): Record<string, unknown> {
   for (let end = raw.length; raw.startsWith('{') && end > 0; end = raw.lastIndexOf(' | ', end - 1)) {
@@ -1240,11 +1240,18 @@ function jsonFinding(raw: string): Record<string, unknown> {
   }
   return {};
 }
-/** What a reader's or judge's record says a finding is about: its category, a harm it marks as irreversible, or its security checklist. */
-function recordedTopics(o: Record<string, unknown>): unknown[] {
-  const { catastrophic, one_way, reversibility, consequence, harm } = o;
-  const marked = isCatastrophicOrOneWayFinding({ catastrophic, one_way, reversibility, consequence, harm });
-  return [statedCategory(o), ...(marked ? [consequence, harm, 'one-way'].filter(isProtectedCategory) : isSecurityFinding({ specialist: o.specialist }) ? ['security'] : [])];
+/** What a record says about its finding's subject. Its state fields stay out: only a log row says whether a finding is open. */
+const SUBJECT_FIELDS = ['kind', 'specialist', 'fingerprint', 'gate', 'gate_id', 'catastrophic', 'one_way', 'reversibility', 'consequence', 'harm'];
+/**
+ * Why a finding of this rank would block even filed as a note, by the check log rows get (findingBlocks): the category a row must carry,
+ * '' when no one named it, undefined when it wouldn't block. A record with no category of its own takes the finding's.
+ */
+function heldAs(o: Record<string, unknown>, r: number, category: string): string | undefined {
+  const own = statedCategory(o), reviewer = r === 4 && isSecurityFinding({ category: o.category, specialist: o.specialist });
+  const f = { ...Object.fromEntries(SUBJECT_FIELDS.map(k => [k, o[k]])), category: own || (r === 4 && isProtectedCategory(o.category)) ? o.category : category, severity: r === 4 ? 'CRITICAL' : 'HIGH', action: 'noted', blocking: false };
+  if (r < 3 || !findingBlocks(f)) return undefined;
+  const marked = isCatastrophicOrOneWayFinding({ ...f, severity: undefined });
+  return topicCategory([own, o.kind, o.consequence, o.harm, o.specialist].filter(isProtectedCategory)) || (marked ? 'one-way' : isGateFinding(f) ? 'gate' : reviewer ? 'security' : category);
 }
 /** The rank a record gives a finding: the higher of its label and its tier, and at least HIGH once it marks the harm irreversible. */
 const recordedRank = (label: string, o: Record<string, unknown>): number =>
@@ -1279,20 +1286,12 @@ export function carriesEarlierId(fingerprint: string, ledgerId: string, locus: s
   return locus ? locus.replace(/^\.\//, '') !== `${at[1]}:${at[2]}` : earlier.has(`${ledgerId}\0${fingerprint}`);
 }
 export function ledgerBlockers(ledger: string): LedgerBlocker[] {
-  return ledgerFindings(ledger).filter(f => f.blocks || (f.rank >= 3 && isProtectedCategory(f.category)))
-    .map(f => ({ id: f.id, locus: f.locus, ...(isProtectedCategory(f.category) ? { protectedFile: f.file } : {}) }));
+  return ledgerFindings(ledger).filter(f => f.blocks || (f.held && isProtectedCategory(f.category)))
+    .map(f => ({ id: f.id, locus: f.locus, ...(f.held && isProtectedCategory(f.category) ? { protectedFile: f.file } : {}) }));
 }
-/**
- * What the run summary waits on: the blockers, and every HIGH finding that would block even filed as a note. An uncategorized
- * CRITICAL still pairs with a row by line, as its blocker count always has (test/review-scope-ledger-count.test.ts).
- */
-export function summaryBlockers(ledger: string): LedgerBlocker[] {
-  const blockers = new Map(ledgerBlockers(ledger).map(b => [b.id, b]));
-  return ledgerFindings(ledger).flatMap(f => {
-    const held = (f.rank === 3 || (f.rank === 4 && !!f.category)) && findingBlocks({ severity: f.rank === 4 ? 'CRITICAL' : 'HIGH', category: f.category, action: 'noted', blocking: false });
-    const b = blockers.get(f.id) ?? (held ? { id: f.id, locus: f.locus } : undefined);
-    return b ? [held ? { ...b, heldFile: f.file } : b] : [];
-  });
+/** What the run summary waits on: the blockers, and every finding that would block even filed as a note. */
+export function summaryBlockers(ledger: string, found: readonly LedgerFinding[] = ledgerFindings(ledger)): LedgerBlocker[] {
+  return found.filter(f => f.blocks || f.held).map(f => ({ id: f.id, locus: f.locus, ...(f.held ? { heldFile: f.file } : {}), ...(f.held && !f.category ? { unnamed: f.rank } : {}) }));
 }
 /** Every finding the ledger holds after judgment, folded duplicates left out, with the category its reviewer or the judge named ('' when neither did). */
 export function ledgerFindings(ledger: string): LedgerFinding[] {
@@ -1309,7 +1308,7 @@ export function ledgerFindings(ledger: string): LedgerFinding[] {
   const raws = new Map<string, string>();
   const readers = new Map<string, string>();
   const loci = new Map<string, string | null>();
-  const names = new Map<string, unknown[]>(), files = new Map<string, unknown>();
+  const records = new Map<string, Array<Record<string, unknown>>>();
   const candidates = new Set<string>();
   const gone = quarantinedIds(events);
   const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
@@ -1339,8 +1338,7 @@ export function ledgerFindings(ledger: string): LedgerFinding[] {
     for (const id of oIds.filter(id => !gone.has(id))) {
       const line = lines.find(l => l.id === id) ?? fail(`collected id ${id} is missing from ${String(o.merged)}`);
       const own = jsonFinding(line.raw);
-      names.set(id, recordedTopics(own));
-      files.set(id, own.path);
+      records.set(id, [own]);
       const ghost = ghosts?.get(id);
       if (ghost) {
         ghostIds.add(id);
@@ -1367,14 +1365,12 @@ export function ledgerFindings(ledger: string): LedgerFinding[] {
     const promotedByFold = new Set<string>();
     for (const j of jsonLines(text, String(verdict.judged)) as JudgedLine[]) {
       const kept = j.duplicate_of || j.id;
-      const said = [...recordedTopics(j as unknown as Record<string, unknown>), ...(j.duplicate_of ? names.get(j.id) ?? [] : [])], from = (j.duplicate_of && files.get(j.id)) || j.path;
-      names.set(kept, [...said, ...(names.get(kept) ?? [])]);
-      // A protected finding folded into one recorded in another file has no single file whose change or diff could answer it.
-      files.set(kept, j.duplicate_of && from && files.get(kept) && from !== files.get(kept) && isProtectedCategory(topicCategory(said)) ? '' : files.get(kept) ?? j.path);
+      const judgment = { ...j } as Record<string, unknown>;
+      records.set(kept, [judgment, ...(j.duplicate_of ? records.get(j.id) ?? [] : []), ...(records.get(kept) ?? [])]);
       if (j.duplicate_of) {
-        const srcRank = ranks.get(j.id) ?? 0;
-        if (srcRank >= 4 && !(srcRank <= (unblocking.get(j.id) ?? -1))) {
-          unblocking.delete(j.duplicate_of);
+        const srcRank = Math.max(ranks.get(j.id) ?? 0, recordedRank('', judgment));
+        if (srcRank >= 3 && !(srcRank <= (unblocking.get(j.id) ?? -1))) {
+          if (srcRank >= 4) unblocking.delete(j.duplicate_of);
           promotedByFold.add(j.duplicate_of);
           ranks.set(j.duplicate_of, Math.max(ranks.get(j.duplicate_of) ?? 0, srcRank));
           const foldedLocus = loci.get(j.id) ?? lineLocus(j.reason ?? '');
@@ -1393,13 +1389,15 @@ export function ledgerFindings(ledger: string): LedgerFinding[] {
           if (rLocus) loci.set(j.id, rLocus);
         }
       }
-      ranks.set(j.id, dismissed ? jr : Math.max(ranks.get(j.id) ?? 0, jr));
+      ranks.set(j.id, dismissed ? jr : Math.max(ranks.get(j.id) ?? 0, recordedRank(j.severity, judgment)));
       if (!loci.has(j.id)) loci.set(j.id, lineLocus(j.reason ?? ''));
     }
   }
   return [...ranks].map(([id, r]) => {
-    const file = files.get(id);
-    return { id, rank: r, locus: loci.get(id) ?? null, category: topicCategory(names.get(id) ?? []), file: typeof file === 'string' && file.trim() ? file.trim().replace(/^\.\//, '') : null, blocks: r >= 4 && !(r <= (unblocking.get(id) ?? -1)) };
+    const said = records.get(id) ?? [], category = topicCategory(said.map(statedCategory));
+    const holds = said.map(o => heldAs(o, r, category)), held = holds.some(h => h !== undefined);
+    const files = new Set(said.flatMap((o, i) => ((!held || holds[i] !== undefined) && typeof o.path === 'string' && o.path.trim() ? [o.path.trim().replace(/^\.\//, '')] : [])));
+    return { id, rank: r, locus: loci.get(id) ?? null, category: topicCategory([...holds, category]), file: files.size === 1 ? [...files][0]! : null, blocks: r >= 4 && !(r <= (unblocking.get(id) ?? -1)), held };
   });
 }
 

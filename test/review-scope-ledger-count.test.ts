@@ -39,6 +39,9 @@ function pass(dir: string, readers: Array<[string, string]>, judgeWith = (merged
   return ledger;
 }
 
+/** Lead judgment that keeps every label and names what each finding is about, which a note or a deferral with no ledger_id needs. */
+const named = (merged: MergedLine[]): JudgedLine[] => merged.map(m => ({ id: m.id, severity: m.label, category: 'correctness' }));
+
 function branchWith(rows: object[]): FixtureRepo {
   const repo = makeFixtureRepo({ prefix: 'gst951-' });
   repos.push(repo);
@@ -162,7 +165,7 @@ describe('GST-951: the receipt counts every blocker the readers found', () => {
       { fingerprint: 'src/c.ts:1:logic', severity: 'CRITICAL', advisory: true, action: 'noted', raised_by: 'security' },
     ])]);
     const run = path.join(repo.root, 'run');
-    pass(path.join(run, 'p1'), [['specialist/testing', '[CRITICAL] src/a.ts:3 the denied path has no test\n[CRITICAL] src/d.ts:7 the retry loop never ends']]);
+    pass(path.join(run, 'p1'), [['specialist/testing', '[CRITICAL] src/a.ts:3 the denied path has no test\n[CRITICAL] src/d.ts:7 the retry loop never ends']], named);
     const s = loop(summary(repo, '--run', run));
     expect(s).toMatchObject({ blocking_found: 2, fixed: 1, noted: 2, unrecorded: 1, ledgers_read: 1 });
   });
@@ -184,7 +187,7 @@ describe('GST-951: the receipt counts every blocker the readers found', () => {
       ['specialist/testing', '[CRITICAL] src/auth.ts:42 the denied path has no test\n[CRITICAL] src/m.ts:5 untested cell'],
       ['outside-voice', '1. src/auth.ts:42 an unauthenticated caller reaches the handler. Severity: High Blocks: yes\n2. src/f.ts:3 the guard is inverted. Blocks: yes\nRecommendation: fix 1 because it is an open handler'],
       ['red-team', '[CRITICAL] src/n.ts:8 looked wrong, classified below the floor later'],
-    ], m => [...m.map(l => ({ id: l.id, severity: l.label })), { id: 'lead#1', severity: 'CRITICAL', reason: 'src/g.ts:7 the lead found an unchecked write' }]);
+    ], m => [...named(m), { id: 'lead#1', severity: 'CRITICAL', reason: 'src/g.ts:7 the lead found an unchecked write' }]);
     const s = loop(summary(repo, '--run', run));
     expect(s).toMatchObject({ passes: 2, blocking_found: 3, fixed: 2, unrecorded: 1, ledgers_read: 1 });
   });
@@ -203,7 +206,7 @@ describe('GST-951: the receipt counts every blocker the readers found', () => {
       ['specialist/testing', '[CRITICAL] src/auth.ts:42 the denied path has no test'],
       ['outside-voice', '1. src/auth.ts:42 an unauthenticated caller reaches the handler. Blocks: yes\nRecommendation: fix 1 because it is open'],
       ['red-team', '[CRITICAL] bin/gstack-review-scope:262 the refusal is skipped\n[CRITICAL] x.ts:5 the guard is inverted'],
-    ]);
+    ], named);
     pass(path.join(run, 'fix-check'), [['fix-check', '[CRITICAL] x.ts:5 the guard is still inverted\n[CRITICAL] the retry loop never ends']]);
     const s = loop(summary(repo, '--run', run));
     expect(s).toMatchObject({ blocking_found: 4, fixed: 2, noted: 1, unrecorded: 2, ledgers_read: 2 });
@@ -286,7 +289,7 @@ describe('GST-986 item 5: fix-check passes and their findings count from the led
       fixCheck(30, []),
     ]);
     const run = path.join(repo.root, 'run');
-    const step = (dir: string, readers: Array<[string, string]>) => { pass(path.join(run, dir), readers); Bun.sleepSync(5); };
+    const step = (dir: string, readers: Array<[string, string]>) => { pass(path.join(run, dir), readers, named); Bun.sleepSync(5); };
     step('p1', [['red-team', '[CRITICAL] lib/a.ts:5 a deferred defect outside the diff\n[CRITICAL] lib/b.ts:9 a fixed defect']]);
     step('fc1', [['fix-check', '[CRITICAL] lib/c.ts:3 the fix broke the caller']]);
     const s = loop(summary(repo, '--run', run));

@@ -363,6 +363,7 @@ export interface LedgerPass {
   started: number; fixCheck: boolean; ids?: string[]; /** The ledger's pass directory (p1, p2, fc): a pN with no review row of pass N is named unbound. */ name?: string;
   /** Every reader it collected was the targeted reader: the targeted-only read after the loop or a ruled edit (gstack-review-plan NEXT: targeted), which is not a review round, so no review row of its pass number backs it (GSTA-876 on #4853). */
   targetedOnly?: true;
+  /** Every finding its ledger holds after judgment: a row with no id answers one only when no other sits on its line. */ found?: ReadonlyArray<{ id: string; locus: string | null }>;
   /** Whether judge ran on it at all (a rejected judgment counts): a pN pass never judged that no row names, replaced by a later judged or named pass that is not targetedOnly, was abandoned (voided) and counts nothing (GBEV-3); a fix-check ledger and the last pass are never voided. */ judged?: boolean;
 }
 export function ledgerPass(ledger: string, key = (id: string) => id): LedgerPass {
@@ -405,7 +406,7 @@ export function parseFixTrailers(commit: string, values: readonly string[]): Fix
  * id: it may be that blocker, and `open` is what the receipt refuses on.
  */
 type SeenFinding = {
-  locus: string | null; raiser: string | null; classified: boolean; blocks: boolean; candidate: boolean;
+  locus: string | null; raiser: string | null; classified: boolean; blocks: boolean; candidate: boolean; high: boolean;
   disposed: boolean; action?: string; gate: boolean; enforcedGate: boolean; reopened?: boolean; ledgerId?: string; bareLedgerId?: string;
   fromClearedHydrated?: boolean; fromUnhydratedClearedPass?: boolean; fromUncleanRow?: boolean;
   fingerprint?: string; fallbackLabel?: string; legacy?: { bareId: string; pass?: number; unverified: boolean };
@@ -643,6 +644,11 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const placeOf = new Map(ledgers.flatMap(l => l.flatMap(b => (b.key ? [[b.key, b.locus] as const] : []))));
   const earlier = namedFingerprints(rows.filter(r => r && r.via === 'ship' && isAuthoritativeForChannel(r) && rowTime(r) < sinceMs));
   const seen = new Map<string, SeenFinding>(), deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
+  // How many findings of one pass, its voices ledger included, a row with no id could mean: those on its line that its reviewer could have raised.
+  const passOf = (p?: LedgerPass) => p?.name?.replace(/-voices$/, '');
+  const by = (id: string) => (id.startsWith('fix-check') ? null : raiserOf(id));
+  const couldMean = (p: LedgerPass | undefined, locus: string | null, raiser: string | null) => ledgerPasses.filter(q => q === p || (passOf(p) !== undefined && passOf(q) === passOf(p)))
+    .flatMap(q => q.found ?? []).filter(x => x.locus === locus && (!raiser || !by(x.id) || by(x.id) === raiser)).length;
   // What the last row carrying a ledger finding's own id says of it: closed or not, or the files a deferral outside the diff names.
   const answers = new Map<string, boolean | string[]>();
   const unreadReasons: string[] = [];
@@ -676,9 +682,9 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const answered = !rawLedgerId && curFp && typeof f.status === 'string' && f.status.trim().toLowerCase() === 'verified_closed'
         ? [...seen].filter(([, s]) => !s.gate && s.fingerprint === curFp) : [];
       // A late defer re-logs a finding an earlier row holds; without a ledger_id it is that finding when the locus and reviewer agree (GBEV-3).
-      const same = !rawLedgerId && row.skill === LATE_DEFER_SKILL
-        ? [...seen].find(([, s]) => !s.bareLedgerId && s.locus !== null && s.locus === rowLocus(f) && s.raiser === raiserOf(f.raised_by))?.[0]
-        : answered[0]?.[0];
+      const near = !rawLedgerId && row.skill === LATE_DEFER_SKILL
+        ? [...seen].filter(([, s]) => !s.bareLedgerId && s.locus !== null && s.locus === rowLocus(f) && s.raiser === raiserOf(f.raised_by)) : [];
+      const same = row.skill !== LATE_DEFER_SKILL ? answered[0]?.[0] : near.length === 1 && ledgerPasses.every(p => couldMean(p, rowLocus(f), raiserOf(f.raised_by)) <= 1) ? near[0]![0] : undefined;
       const hasConcreteId = Boolean(resolvedLedgerId || curFp || same || unboundBareId);
       const baseAnon = findingIdentity(f);
       const cs = classifyFindingState(f, { mode: 'disposition', outsideDiff: options?.outsideDiff });
@@ -735,6 +741,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         classified: classified || !!prior?.classified,
         blocks: (blocksCanonical || (classified ? false : prior?.classified ? prior.blocks : !!prior?.blocks)) || reopenedNow,
         candidate: !!prior?.candidate || f.severity === undefined || rank(f.severity) === 4 || rank(f.raw_severity) === 4 || f.blocking === true || blocksCanonical || reopenedNow,
+        high: !!prior?.high || rank(f.severity) === 3,
         disposed: unrecordedOpen ? false : (!!prior?.disposed || disposedNow),
         action: verifiedGateClosed ? 'restored' : (openForSummary ? 'open' : (typeof f.action === 'string' ? f.action : (closedWithoutAction ? 'fixed' : prior?.action))),
         gate: !!prior?.gate || isGateFinding(f),
@@ -776,18 +783,19 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const verifiedCleared = (n: number) => Boolean(options?.clearedFileIndices?.has(keptOriginalIndices[n] ?? -1));
   for (const [n, list] of ledgers.entries()) {
     for (const b of list) {
-      const by = b.id.startsWith('fix-check') ? null : raiserOf(b.id);
       const key = b.key ?? b.id;
       const open = ([k]: [string, SeenFinding]) => !paired.has(`${n}\0${k}`);
       // Two findings can share a line and a topic, so only a row carrying its own id answers a held one; without that row it stays unrecorded.
-      const byId = b.heldFile !== undefined, answer = answers.get(key);
+      // One nobody named is also answered by a fix with no id at its severity; a note or deferral with no id would name it without a review.
+      const held = b.heldFile !== undefined, answer = answers.get(key);
+      const fits = ([k, s]: [string, SeenFinding]) => (held ? !!b.unnamed && (s.candidate || (b.unnamed === 3 && s.high)) && (!s.disposed || fixed.has(k)) : s.candidate);
       const answered = Array.isArray(answer) ? !!b.heldFile && answer.includes(b.heldFile) && !!options?.outsideDiff?.(b.heldFile) : !!answer;
-      const id = [...seen].find(e => open(e) && (e[1].ledgerId === key || (byId && e[0] === key)))?.[0]
-        ?? (b.locus && !byId ? [...seen].find(e => open(e) && !e[1].ledgerId && !e[1].bareLedgerId && e[1].candidate && e[1].locus === b.locus && (!e[1].raiser || !by || e[1].raiser === by))?.[0] : undefined);
+      const own = [...seen].find(e => open(e) && (e[1].ledgerId === key || (held && e[0] === key)))?.[0];
+      const id = own ?? (b.locus ? [...seen].find(e => open(e) && !e[1].ledgerId && !e[1].bareLedgerId && !ledgerKeys.has(e[0]) && fits(e) && e[1].locus === b.locus && (!e[1].raiser || !by(b.id) || e[1].raiser === by(b.id)) && couldMean(ledgerPasses[n], b.locus, e[1].raiser) <= 1)?.[0] : undefined);
       if (id) {
         paired.add(`${n}\0${id}`); pairedIds.add(id);
         const s = seen.get(id)!;
-        if (byId && !answered && (!s.blocks || (s.disposed && s.action !== 'open'))) {
+        if (own && held && !answered && (!s.blocks || (s.disposed && s.action !== 'open'))) {
           s.blocks = true; s.action = 'open'; deferred.delete(id); noted.delete(id); fixed.delete(id);
         }
         if (!verifiedCleared(n)) unclearedPairedIds.add(id);

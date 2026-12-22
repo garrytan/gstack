@@ -221,6 +221,17 @@ onPosix('only a reviewer\'s saved reply confirms a finding', () => {
     }, 120_000);
   }
 
+  test('two findings under one id are both put to the reviewer who answers it', () => {
+    for (const action of ['open', 'fixed']) {
+      const b = branch(), other = 'The total also counts a deleted row.';
+      b.review([{ ...critical, action }, { ...critical, action, summary: other, raised_by: 'red-team' }]);
+      b.commit('src/app.ts', b.app('fixed'));
+      const [found, ...rest] = b.plan().earlier_open;
+      expect(rest).toEqual([]);
+      for (const summary of [critical.summary, other]) expect(earlierOpenText([found])).toContain(String(summary));
+    }
+  }, 120_000);
+
   test('a critical first logged as already closed needs a reply too, and nobody logs a reply by hand', () => {
     const b = branch();
     b.commit('src/app.ts', b.app('fixed'));
