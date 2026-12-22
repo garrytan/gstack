@@ -102,10 +102,8 @@ describe('task-class model routing defaults — 5 control cases', () => {
       expect(text, rel).toContain('anthropic/claude-opus-5-6');
       expect(text, rel).toContain('COLLECT_SAME_FAMILY');
       expect(text, rel).toContain('cyber_policy');
-      expect(text, rel).toContain('specialist');
       expect(text, rel).toContain('red-team');
-      expect(text, rel).toContain('adversarial-native');
-      expect(text, rel).toContain('targeted');
+      expect(text, rel).toContain('outside-voice');
       expect(text, rel).toContain('Step 14.5');
       const flat = readFlat(rel);
       expect(flat, rel).not.toMatch(/bounded bugs? with a clear(?: reproducing)? test (?:use|route to) `?openai\/gpt-6\.3-astra/i);

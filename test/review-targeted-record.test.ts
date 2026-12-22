@@ -1,11 +1,10 @@
 /**
  * GST-986 (GST-966 part 2): the targeted reader's record from verify to the receipt.
  * verify records what the reader did and the commit it read; write binds that record only to a receipt whose product patch
- * is the one the reader read; write and carry refuse a receipt the queue's targeted verdict would refuse; /ship's receipt
- * writes pass the record. Cases come from gstack-evals#140, C5-36/C6-36 item 5 and GSTA-234's outside-voice fixture on #3859.
+ * is the one the reader read; write and carry accept a receipt with no record, since no targeted reader runs; a finding in an
+ * older record still counts. Cases come from gstack-evals#140, C5-36/C6-36 item 5 and GSTA-234's outside-voice fixture on #3859.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
@@ -14,6 +13,7 @@ import { TARGETED_RULES, targetedBriefSha } from '../lib/review-targeted';
 import { extractReceipt, placeReceipt } from '../lib/ship-receipt';
 import { receiptDepthAtHead, targetedClassesSince } from '../lib/ship-receipt-depth';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { olderTargetedRender } from './helpers/older-targeted-read';
 import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 setDefaultTimeout(180_000);
@@ -37,13 +37,11 @@ const commit = (repo: FixtureRepo, file: string, text: string, msg: string) => {
   return repo.git('rev-parse', 'HEAD');
 };
 
-/** One targeted read through the real dispatch steps; `reply` is the reader's raw output after its REVIEWED_TREE line. */
+/** One targeted read an older gstack rendered, taken through the real sent, collect and judge steps; `reply` is the reader's raw output after its REVIEWED_TREE line. */
 function targetedRead(repo: FixtureRepo, base: string, dir: string, reply: string | null, sent = true, classes = 'money'): string {
   const out = path.join(repo.root, dir);
   const ledger = path.join(out, 'review-ledger.jsonl');
-  const render = runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'targeted', '--classes', classes, '--diff-base', base, '--out', out]);
-  expect(render.status, render.err).toBe(0);
-  const file = /file=(\S+)/.exec(render.out)![1]!;
+  const { file } = olderTargetedRender(repo.work, out, classes, base);
   if (sent) expect(runBin(repo, 'gstack-review-dispatch', ['sent', '--ledger', ledger, '--role', 'targeted', '--sent', file]).status).toBe(0);
   if (reply === null) return ledger;
   const output = path.join(out, 'targeted.out');
@@ -100,7 +98,7 @@ describe('verify records the targeted reader\'s outcome and the commit it read (
   test('verify with no targeted render removes a stale --targeted-out file', () => {
     const { repo, base } = moneyBranch();
     const out = path.join(repo.root, 'plain');
-    const render = runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'specialist', '--name', 'testing', '--diff-base', base, '--out', out]);
+    const render = runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'red-team', '--diff-base', base, '--out', out]);
     expect(render.status, render.err).toBe(0);
     const record = path.join(repo.root, 'targeted.json');
     fs.writeFileSync(record, '{"stale":true}\n');
@@ -213,22 +211,23 @@ describe('write binds a targeted record only to the product patch the reader rea
   });
 });
 
-describe('write and carry refuse a receipt the queue\'s targeted verdict refuses (item 4, #3854)', () => {
-  // Value: protects=/ship never publishes a receipt whose head needs a targeted class it did not cover (gstack-evals#140 wrote
-  //   gstack_version with receipt=legacy); a head that needs none writes as before; fails_when=write records no or a failed pass
-  //   on a money head, or refuses a head without classes; seam=gstack-ship-receipt write + receiptTargetedVerdict
-  test('write: missing and failed records are refused on a money head; a covered or classless head writes', () => {
+describe('write and carry never wait for a targeted record (item 4, #3854)', () => {
+  // Value: protects=a money head with no targeted record, or an older failed one, still writes its receipt, and a covered or
+  //   classless head writes as before; fails_when=write waits for a reader gstack no longer runs, or drops a covered record;
+  //   seam=gstack-ship-receipt write + receiptTargetedVerdict; no_claim=the red team and outside voice the head still needs
+  test('write: a money head writes with no record, a failed one or a covered one; a classless head writes', () => {
     const { repo, base } = moneyBranch();
     const missing = write(repo, []);
-    expect(missing.status).toBe(EXIT.fail);
-    expect(missing.err).toContain('REVIEW_TARGETED: required=money receipt=legacy verdict=missing');
-    expect(missing.err).toMatch(/requires the targeted reader on money, but the receipt records no targeted pass.*\(RECEIPT_INVALID/);
+    expect(missing.status, missing.err).toBe(EXIT.ok);
+    expect(JSON.parse(missing.out)).not.toHaveProperty('review_targeted');
     const record = path.join(repo.root, 'targeted.json');
     verify(repo, targetedRead(repo, base, 'h1', 'NO FINDINGS'), record);
     const failed = write(repo, ['--review-targeted', JSON.stringify({ ...JSON.parse(fs.readFileSync(record, 'utf8')), status: 'failed' })]);
-    expect(failed.status).toBe(EXIT.fail);
-    expect(failed.err).toContain('targeted pass failed');
-    expect(write(repo, ['--review-targeted', `@${record}`]).status).toBe(EXIT.ok);
+    expect(failed.status, failed.err).toBe(EXIT.ok);
+    expect(JSON.parse(failed.out).review_targeted).toMatchObject({ classes: ['money'], status: 'failed' });
+    const covered = write(repo, ['--review-targeted', `@${record}`]);
+    expect(covered.status, covered.err).toBe(EXIT.ok);
+    expect(JSON.parse(covered.out).review_targeted).toMatchObject({ classes: ['money'], status: 'done' });
 
     const plain = makeFixtureRepo({ prefix: 'gst986-plain-' });
     repos.push(plain);
@@ -239,10 +238,9 @@ describe('write and carry refuse a receipt the queue\'s targeted verdict refuses
     expect(JSON.parse(none.out)).not.toHaveProperty('review_targeted');
   });
 
-  // Value: protects=carry never rebinds a receipt the queue would refuse on targeted coverage (#3854: carry checked depth only);
-  //   a legacy receipt and a covered one carry as before; fails_when=carry prints CARRY: carried for an uncovered money head, or
-  //   refuses a covered or legacy one; seam=gstack-ship-receipt carry
-  test('carry: an uncovered versioned receipt is refused; a covered or legacy one carries', () => {
+  // Value: protects=a versioned receipt with no targeted record carries like a covered or legacy one; fails_when=carry waits for a
+  //   reader gstack no longer runs; seam=gstack-ship-receipt carry
+  test('carry: a versioned receipt with no targeted record, a covered one and a legacy one all carry', () => {
     const { repo, head } = moneyBranch();
     const saved = { HOME: process.env.HOME, GSTACK_HOME: process.env.GSTACK_HOME, GSTACK_STATE_DIR: process.env.GSTACK_STATE_DIR };
     Object.assign(process.env, { HOME: repo.home, GSTACK_HOME: repo.home, GSTACK_STATE_DIR: repo.home });
@@ -260,10 +258,9 @@ describe('write and carry refuse a receipt the queue\'s targeted verdict refuses
       return { ...runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body], { GSTACK_STATE_ROOT: path.join(repo.root, 'state') }), body };
     };
     const uncovered = carry(versioned);
-    expect(uncovered.status).toBe(EXIT.refused);
-    expect(uncovered.err).toMatch(/requires the targeted reader on money, but the receipt records no targeted pass.*\(RECEIPT_CARRY_REFUSED/);
-    expect(uncovered.err).toContain('the queue refuses it too (#3859)');
-    expect(extractReceipt(fs.readFileSync(uncovered.body, 'utf8')).receipt!.head).toBe(head);
+    expect(uncovered.status, uncovered.err).toBe(EXIT.ok);
+    expect(uncovered.out).toContain('CARRY: carried from');
+    expect(extractReceipt(fs.readFileSync(uncovered.body, 'utf8')).receipt!.head).toBe(repo.git('rev-parse', 'HEAD'));
     const ok = carry(covered);
     expect(ok.status, ok.err).toBe(EXIT.ok);
     expect(ok.out).toContain('CARRY: carried from');
@@ -272,26 +269,48 @@ describe('write and carry refuse a receipt the queue\'s targeted verdict refuses
   });
 });
 
-describe('/ship\'s receipt writes pass the targeted record (item 3, #3853)', () => {
-  // Value: protects=the record Step 11's verify writes reaches every receipt write /ship runs (Step 19, the handoff, the driver);
-  //   fails_when=a write command omits --review-targeted or reads another path than verify writes; seam=the generated sections'
-  //   command text expanded by bash; no_claim=the agent following it (prose)
-  test('verify writes .gstack/tmp/targeted.json and the Step 19, handoff and driver writes read it', () => {
+describe('/ship\'s receipt writes and a targeted record an older run saved (item 3, #3853)', () => {
+  // Value: protects=no write command asks for a targeted record, and one an older /ship saved is still accepted;
+  //   fails_when=a write command waits for one, or the writer refuses a saved one; seam=the generated sections' command text and
+  //   gstack-ship-receipt write; no_claim=the agent following it (prose)
+  test('no write asks for .gstack/tmp/targeted.json, and one an older run saved is still accepted', () => {
+    const recordPath = '.gstack/tmp/targeted.json';
     const section = (name: string) => fs.readFileSync(path.join(ROOT, 'ship', 'sections', `${name}.md`), 'utf8');
-    const recordPath = /verify --targeted-out (\S+?)`/.exec(section('adversarial'))?.[1];
-    expect(recordPath).toBe('.gstack/tmp/targeted.json');
-    const writeLine = section('pr-body').split('\n').find(l => l.includes('gstack-ship-receipt write --pr'))!;
-    const optional = /\$\(\[ -s (\S+) \] && echo (--review-targeted @\S+)\)/.exec(writeLine);
-    expect(optional?.slice(1)).toEqual([recordPath!, `--review-targeted @${recordPath}`]);
-    expect(section('handoff')).toContain(`When Pass 1 or Step 11 saved \`${recordPath}\`, add \`--review-targeted @${recordPath}\` to that write.`);
-    expect(fs.readFileSync(path.join(ROOT, 'ship', 'DRIVER.md'), 'utf8')).toContain('[--review-targeted @<f>] --body <body>');
+    expect(section('handoff')).not.toContain('--review-targeted');
+    expect(section('pr-body')).toContain('gstack-ship-receipt write --pr');
+    expect(section('pr-body')).not.toContain('--review-targeted');
+    expect(fs.readFileSync(path.join(ROOT, 'ship', 'DRIVER.md'), 'utf8')).not.toContain('--review-targeted');
 
-    const { repo } = moneyBranch();
-    const expand = () => spawnSync('bash', ['-c', `printf '%s\\n' ${optional![0]}`], { cwd: repo.work, encoding: 'utf8', timeout: 10_000 }).stdout.split('\n').filter(Boolean);
-    expect(expand()).toEqual([]);
-    fs.mkdirSync(path.join(repo.work, '.gstack', 'tmp'), { recursive: true });
-    fs.writeFileSync(path.join(repo.work, recordPath!), '{}\n');
-    expect(expand()).toEqual(['--review-targeted', `@${recordPath}`]);
+    const { repo, base } = moneyBranch();
+    const saved = path.join(repo.work, recordPath);
+    fs.mkdirSync(path.dirname(saved), { recursive: true });
+    expect(verify(repo, targetedRead(repo, base, 'h1', 'NO FINDINGS'), saved).status).toBe(0);
+    const handoff = write(repo, ['--review-targeted', `@${recordPath}`]);
+    expect(handoff.status, handoff.err).toBe(EXIT.ok);
+    expect(JSON.parse(handoff.out).review_targeted).toMatchObject({ classes: ['money'], status: 'done' });
+  });
+});
+
+describe('a finding an older targeted read raised still counts', () => {
+  // Value: protects=a targeted finding nobody judged keeps verify refused, and a judged one stays in the record's count and the
+  //   ledger's judgment; fails_when=the retired role's findings are dropped with the reader; seam=gstack-review-dispatch judge and
+  //   verify; no_claim=the landing block on an open one (test/code-review-readers.test.ts, a removed reader's critical)
+  test('an unjudged CRITICAL keeps verify refused, and judging it away is refused', () => {
+    const { repo, base } = moneyBranch();
+    const out = path.join(repo.root, 'open');
+    const { file, ledger } = olderTargetedRender(repo.work, out, 'money', base);
+    const dispatch = (...a: string[]) => runBin(repo, 'gstack-review-dispatch', a);
+    expect(dispatch('sent', '--ledger', ledger, '--role', 'targeted', '--sent', file).status).toBe(0);
+    const output = path.join(out, 'targeted.out'), merged = path.join(out, 'merged.jsonl'), judged = path.join(out, 'judged.jsonl');
+    fs.writeFileSync(output, `REVIEWED_TREE: ${checkoutTree(repo.work)}\n${finding(1, 'the cap is never enforced').replace('INFORMATIONAL', 'CRITICAL')}\n`);
+    expect(dispatch('collect', '--ledger', ledger, '--role', 'targeted', '--output', output, '--merged', merged).out).toContain('COLLECT: reader=targeted findings=1');
+    const open = verify(repo, ledger);
+    expect([open.status, open.out.includes('VERIFY: clean')]).toEqual([EXIT.fail, false]);
+    fs.writeFileSync(judged, '');
+    expect(dispatch('judge', '--ledger', ledger, '--merged', merged, '--judged', judged).status).not.toBe(0);
+    fs.writeFileSync(judged, JSON.stringify({ id: 'targeted#1', severity: 'CRITICAL', reason: 'no caller enforces it' }) + '\n');
+    expect(dispatch('judge', '--ledger', ledger, '--merged', merged, '--judged', judged).status).toBe(0);
+    expect(recordLine(verify(repo, ledger).out)).toStartWith('TARGETED_RECORD: classes=money status=done findings=1 ');
   });
 });
 
@@ -394,7 +413,7 @@ describe('a main merge after the read keeps the record when the PR\'s own change
     expect(repo.git('rev-parse', 'HEAD^{tree}')).toBe(repo.git('rev-parse', `${first}^{tree}`));
     const redone = write(repo, ['--review-targeted', `@${record}`]);
     expect(redone.status).toBe(EXIT.fail);
-    expect(redone.err).toContain(`the targeted reader read ${first.slice(0, 12)}, which is not an ancestor of HEAD (usually after a rebase or a redone merge resolution, which rewrites the commit the reader read): a targeted record carries only from HEAD or an ancestor of it, even when the product patch is unchanged, so run the targeted reader on HEAD, rerun gstack-review-dispatch verify --targeted-out and write again; nothing written)`);
+    expect(redone.err).toContain(`the targeted reader read ${first.slice(0, 12)}, which is not an ancestor of HEAD (usually after a rebase or a redone merge resolution, which rewrites the commit the reader read): a targeted record carries only from HEAD or an ancestor of it, even when the product patch is unchanged, so write again without --review-targeted: gstack no longer runs that reader and needs no record of it; nothing written)`);
     expect(redone.err).not.toContain('the product changed after the read');
   });
 

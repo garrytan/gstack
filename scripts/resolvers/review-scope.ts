@@ -36,7 +36,7 @@ ${isShip ? `4. Output before Step 9:
 5. The Scope Check is **INFORMATIONAL**, not a separate blocker; retain it for the PR body and continue to Step 9. It never waives the plan audit's discrepancy gate.
 
 ---` : `4. Keep these notes provisional. Next, execute the plan-completion section;
-   it resolves the HIGH-impact decision before Step 2; Step 3 emits the single
+   it resolves the HIGH-impact decision before Step 2.5; Step 3 emits the single
    final Scope Check after its full diff read. It is informational, not another gate.`}`;
 }
 
@@ -54,7 +54,7 @@ const ORDINARY_SKIP_EVIDENCE_LINES = [
 export function generateCrossReviewDedup(ctx: TemplateContext): string {
   if (ctx.skillName === 'ship') return `### Step 9.3: Cross-review finding dedup
 
-Apply this procedure to checklist, specialist, exploratory QA and queued Steps
+Apply this procedure to Red Team, exploratory QA and queued Steps
 10–11 findings before classification or requeueing:
 
 1. **Validate severity.** For CRITICAL/advisory contradictions, remove \`advisory\`,
@@ -111,7 +111,7 @@ If skipped fingerprints exist, shortlist files changed in committed, staged, and
 git diff --name-only <prior-review-commit>
 \`\`\`
 
-For every combined finding, including core, specialist, exploratory QA, edge-case audit and valid actionable Greptile findings, check:
+For every combined finding, including gate scan, cross-cutting review, exploratory QA, outside voice and valid actionable Greptile findings, check:
 - Does its fingerprint match a previously skipped finding, with the same advisory/defect kind and scope? Never use a skipped advisory to suppress a real defect, including a defect with a colliding supplied fingerprint.
 - ${ORDINARY_SKIP_EVIDENCE_LINES.join('\n  ')}
 

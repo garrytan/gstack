@@ -75,11 +75,9 @@ describe("#1539 generated SKILL.md files — gate propagated to all consumers", 
   const consumers = [
     "review/SKILL.md",
     "plan-eng-review/SKILL.md",
-    "ship/SKILL.md",
   ];
 
-  // ship's confidence-calibration gate moved into sections/review-army.md (T9 carve);
-  // read the skeleton+sections union so the gate is still found.
+  // The gate lives in a section, so read the skeleton+sections union.
   const readUnion = (rel: string): string => {
     let body = fs.readFileSync(path.join(ROOT, rel), "utf-8");
     const secDir = path.join(ROOT, path.dirname(rel), "sections");
@@ -97,6 +95,12 @@ describe("#1539 generated SKILL.md files — gate propagated to all consumers", 
       expect(body).toMatch(/Pre-emit verification gate/);
     });
   }
+
+  test("ship/SKILL.md reads the code behind each reported finding before it counts", () => {
+    const body = readUnion("ship/SKILL.md").replace(/\s+/g, " ");
+    expect(body).toContain("**Read the code behind each finding** before it counts.");
+    expect(body).toContain("when it names no call site or input that reaches it");
+  });
 });
 
 describe("#1539 confidence suppression rule unchanged (regression on existing behavior)", () => {

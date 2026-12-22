@@ -21,6 +21,10 @@
  * Logic: lib/review-brief.ts (rendering from the sections), lib/review-ledger.ts (ledger, collect, judge, verify),
  * lib/review-pass.ts (the staged manifest) and lib/capy-review-pass.js (the Capy program that runs it).
  */
+import { earlierFindings } from '../lib/earlier-findings';
+import { gateOutcomeLine } from '../lib/gate-outcomes';
+import { outsideOff } from '../lib/outside-consent';
+import { isRetiredRole } from '../lib/code-reviewers';
 import { spawnSync } from '../lib/spawn-sync';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -36,7 +40,6 @@ import { SLICE_CAP, listSha, planNote, planSlices, selectionNames, sliceMembers,
 import { assertPassLedgerDir, buildManifest, checklistFile, chunkCount, chunkOf, manifestPath, markReader, planCyberRetry, readManifest, renderReader, renderStage, resolveLegacyChecklistPath, withAuditModel, writeManifest, STAGES, type Extra, type Manifest, type PassReader, type ReaderState, type Stage } from '../lib/review-pass';
 import { evaluateReviewStages, formatStageStatusLines, validateStageResume } from '../lib/review-stages';
 import { classifyOutsideReview, detectReturnedRefusal } from '../lib/outside-review-result';
-import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { classifyDiff, diffCommand, type Dispatch } from '../lib/review-depth';
 import { mayExclude, policySelection, selectFor } from '../lib/review-selection';
 import { collectLive, reviewPlanTimeoutMs } from '../lib/review-collect';
@@ -260,6 +263,7 @@ function render(): number {
   const role = flag('--role') as BriefRole | undefined;
   const out = flag('--out');
   if (!role || !BRIEF_ROLES.includes(role) || !out) { process.stderr.write(`gstack-review-dispatch render: needs --role <${BRIEF_ROLES.join('|')}> and --out <dir>\n`); return EXIT.usage; }
+  if (isRetiredRole(role)) throw new BriefError(`${role} is no longer a code reviewer, so gstack does not dispatch it; code review runs only the red team and the outside voice`);
   const renderRoot = checkoutRoot();
   const renderDiffBase = flag('--diff-base');
   const renderBaseFlag = flag('--base');
@@ -702,7 +706,7 @@ function pass(): number {
     if (resumeGate) {
       emitShadowTelemetrySafe(resumeRoot, 'pass', { nextStep: m.next, standingAllowed: true, standingMode: resumeGate.mode, snap: snapshotShadowSafe(resumeGate.summary), hosted: hydratedResume?.hosted });
     }
-    process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${m.pass} readers=${m.readers.length} resumed`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
+    process.stdout.write([...m.plan_lines.filter(l => !isRetiredRole(/^DISPATCH: (\S+)/.exec(l)?.[1])), `MANIFEST: file=${file} pass=${m.pass} readers=${m.readers.length} resumed`, ...m.readers.filter(r => !isRetiredRole(r.role)).map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
   }
   if (own.includes('--voices') && flag('--extras')) {
@@ -720,7 +724,7 @@ function pass(): number {
     renderStage(m, 'first', t, branchDiff);
     renderStage(m, 'specialists', t, branchDiff);
     writeManifest(file, m);
-    process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} audit-only`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
+    process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} audit-only`, ...m.readers.filter(r => !isRetiredRole(r.role)).map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
   }
   const preRoot = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
@@ -872,6 +876,7 @@ function pass(): number {
     targetedClasses: p.targeted?.classes, mergeBase, baseSha, rangeBase: flag('--diff-base') || baseMerged ? undefined : rangeBase,
     voiceBase,
     outsideVoiceBase,
+    earlierOpen: earlierFindings(root, process.env, hydratedPass.summary, path.dirname(out)),
     fixCheck: step === 'fix-check' && (flag('--fix-list') || flag('--hunks') || flag('--tests')) ? { fix_list: flag('--fix-list')!, hunks: flag('--hunks')!, tests: flag('--tests')!, callers: flag('--callers') } : undefined,
     ...planExclude(p.review_exclude), ...(p.readers ? { readers: p.readers } : {}), voices: own.includes('--voices'), outsideDocsOnly: outsideDocsScopeFromPlan(p), narrowRecheck: isNarrowRecheck });
   const over = sliceManifest('gstack-review-dispatch pass', base, m, (m.review_exclude as PlanExclude) ?? null) ?? ceiling('gstack-review-dispatch pass', base, m.out, m.readers, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
@@ -1026,7 +1031,7 @@ function passStep(cmd: string): number {
       process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;
     }
-    const pending = m.readers.filter(r => r.stage === stage && r.state === 'planned');
+    const pending = m.readers.filter(r => r.stage === stage && r.state === 'planned' && !isRetiredRole(r.role));
     const moved = slicesMoved(pending);
     if (moved) throw new BriefError(`${moved}'s files changed since pass ${m.pass} planned its slices, so its slices no longer cover that reader's diff exactly; start a fresh pass under a new --pass and --out, which plans them again`);
     const over = ceiling('gstack-review-dispatch stage', m.base, m.out, pending, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
@@ -1109,6 +1114,14 @@ function passStep(cmd: string): number {
       return EXIT.ok;
     }
     const audit = m.readers.find(x => x.reader === flag('--reader'));
+    if (audit?.role === 'outside-voice' && (flag('--state') === 'intent' || own.includes('--may-send'))) {
+      const off = outsideOff();
+      if (off) {
+        process.stderr.write(`gstack-review-dispatch mark: ${gateOutcomeLine('outside review', 'consent_missing', off.reason)}\nThis pass was planned before that. Nothing was sent. Plan again and start a new pass under a new --pass and --out; its plan says the outside voice is missing.\n`);
+        return EXIT.refused;
+      }
+    }
+    if (own.includes('--may-send')) return EXIT.ok;
     if (flag('--state') === 'collected' && audit?.prompt_file && audit.tree !== undefined) {
       if (!flag('--output')) { process.stderr.write(`gstack-review-dispatch mark: ${audit.reader} is collected with --output <its reply>, which must prove the checkout it reviewed\n`); return EXIT.usage; }
       const tree = checkReviewedTree(readFile(flag('--output'), 'reader output')!, audit.tree);

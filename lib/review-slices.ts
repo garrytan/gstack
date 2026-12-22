@@ -16,6 +16,7 @@
  * slice's own list; verifySlices recomputes all of it at the reviewed tree and refuses a missing, uncollected, overlapping,
  * dropping or oversized slice. A sliced reader stays one reviewer: one plan entry, one review-log row, one R51 round.
  */
+import { isRetiredReader } from './code-reviewers';
 import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import { KEEP_ARG_MAX_BYTES, REVIEW_DIFF_MAX_BYTES, REVIEW_DIFF_TIMEOUT_MS, argChunks, parseTail, readSelection, type DiffUnit, type SliceNote } from './review-exclude';
@@ -99,12 +100,25 @@ export interface Slice {
 const shellQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 const LITERAL = ':(top,literal)';
 const literal = (p: string) => `${LITERAL}${p}`;
-const SUMMARY = ['test', 'fixture', '.spec.'];
-/** The native summary's '*test*' '*fixture*' '*.spec.*' inside one slice: an item whose path already matches, else the patterns under it. */
-const summaryItems = (positives: readonly string[]) => positives.flatMap(p => {
-  const q = p.slice(LITERAL.length);
-  return SUMMARY.some(w => q.includes(w)) ? [p] : SUMMARY.map(w => ':(top)' + q.replace(/[*?[\\]/g, '\\$&') + '/*' + w + '*');
-});
+/** The test and fixture files the red team sees in summary only: test and fixture folders, and exact test-file endings. Any other name, such as `src/test.sh` or `src/fixture-loader.ts`, is read in full. */
+export const TEST_SPECS = [
+  'test/*', 'tests/*', '*/test/*', '*/tests/*', '*__tests__/*', 'fixtures/*', '*/fixtures/*', '*__fixtures__/*',
+  '*.test.[jt]s', '*.test.[jt]sx', '*.test.[cm][jt]s', '*.spec.[jt]s', '*.spec.[jt]sx', '*.spec.[cm][jt]s', '*_test.go', '*_test.py',
+];
+const TEST_RES = TEST_SPECS.map(w => new RegExp(`^${w.replace(/\./g, '\\.').replace(/\*/g, '.*')}$`, 's'));
+const isTest = (p: string) => TEST_RES.some(r => r.test(p));
+/** TEST_SPECS inside one slice: an item that is itself a test file or folder, else the patterns that match a file under it. */
+const summaryItems = (positives: readonly string[], files: readonly string[]): string[] => {
+  const under = (q: string, w: string) => ':(top)' + q.replace(/[*?[\\]/g, '\\$&') + '/' + w;
+  const items = positives.flatMap(p => {
+    const q = p.slice(LITERAL.length);
+    const inside = files.filter(f => f.startsWith(`${q}/`)).map(f => f.slice(q.length + 1)), swapped = files.includes(q);
+    if (swapped ? isTest(q) : isTest(`${q}/`)) return [p];
+    if (inside.length && isTest(`${q}/`)) return [under(q, '*')];
+    return TEST_SPECS.filter((_, n) => inside.some(f => TEST_RES[n]!.test(f))).map(w => under(q, w));
+  });
+  return items.length ? items : [under(positives[0]!.slice(LITERAL.length), TEST_SPECS[0]!)];
+};
 const isExclude = (s: string) => /^:(?:\([^)]*\bexclude\b[^)]*\)|[!^])/.test(s);
 export const listSha = (names: readonly string[]) => createHash('sha256').update(names.join('\0')).digest('hex');
 
@@ -156,7 +170,7 @@ export function sliceSelection(root: string, at: string, r: Reader, plan: Array<
     const excerpt = (r.excerpt ?? []).filter(k => s.paths.includes(k.slice(LITERAL.length)));
     const positives = items.size ? [...items].sort().map(literal) : [...keep, ...excerpt];
     if (!positives.length || (!items.size && !excl.length)) return fail('shape', `slice ${i + 1} has no path its main command can name`);
-    const tests = summaryItems(positives);
+    const tests = summaryItems(positives, s.paths);
     const args = Math.max(...[positives, tests].map(l => l.reduce((n, p) => n + Buffer.byteLength(shellQuote(p)) + 1, 0)));
     if (args > KEEP_ARG_MAX_BYTES) return fail(`args=${i + 1}:${args}`, `slice ${i + 1}'s paths take ${args} argument bytes, more than the ${KEEP_ARG_MAX_BYTES} one reader command may carry`);
     const exclude = `-- ${[...positives, ...excl].map(shellQuote).join(' ')}`;
@@ -207,6 +221,8 @@ export function verifySlices(events: readonly LedgerEvent[], rows: readonly Veri
     const row = (status: string, detail: string) => out.push({ kind: 'SLICE', reader: of, status, detail: `slices=${s.total} ${detail}` });
     const members = sliceMembers(renders, newest);
     const missing = members.flatMap((e, n) => (e ? [] : [`${n + 1}/${s.total}`]));
+    const collected = members.filter(e => e && rows.some(r => r.kind === 'BRIEF' && r.reader === String(e.reader) && r.status === 'MATCH')).length;
+    if (isRetiredReader(of) && collected < s.total) continue;
     if (missing.length) { row('MISSING', `missing=${missing.join(',')}`); continue; }
     const plans = new Set(members.map(e => JSON.stringify([sliceOf(e!)!.kept_sha256, sliceOf(e!)!.diff_base, e!.tree, e!.workdir])));
     if (plans.size > 1) { row('MIXED', 'the slices were rendered from different plans or trees'); continue; }

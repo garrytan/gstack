@@ -48,8 +48,8 @@ describe('sideways resolver', () => {
 
 describe('rendered review', () => {
   const skill = read('review/sections/full-workflow.md');
-  const step4 = between(skill, '## Step 4: Critical pass (core review)', '### Shared-code opportunities (core pass)');
-  test('Step 4 carries the sideways sweep with the forced-CRITICAL list and the flake-fix number; the enum-only paragraph is gone', () => {
+  const step4 = between(skill, '### Gate scan', '## Confidence Calibration');
+  test('the workflow carries the sideways sweep with the forced-CRITICAL list and the flake-fix number; the enum-only paragraph is gone', () => {
     expect(step4).toContain('**Sideways sweep (every finding; reads code OUTSIDE the diff).**');
     expect(step4).toContain('forced CRITICAL');
     expect(step4).toContain('P(fail | regression)');

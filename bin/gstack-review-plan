@@ -27,6 +27,8 @@ import { isAuthoritativeForChannel } from '../lib/lab-provenance';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { resultLine } from '../lib/result-codes';
 import { gateOutcomeLine } from '../lib/gate-outcomes';
+import { outsideOff } from '../lib/outside-consent';
+import { outsideVoiceLogged } from '../lib/earlier-findings';
 import { runDiffScope } from '../lib/diff-scope';
 import { BIN_DIR, runScriptSync } from '../lib/script-invocation';
 import { baseNote } from '../lib/gate-diff/git';
@@ -74,28 +76,23 @@ const HELP = `gstack-review-plan — the review depth of the next /ship step (do
   --fixed-below             the finished step fixed findings below the floor
   --blocking-open           a blocking finding is still open in fix scope
   --touched-gate            a fix touched a gate-class path
-  --critical-found          a specialist reported a CRITICAL finding (Red Team on code class; raises light to standard)
-  --adversarial-ran         Step 11's native adversarial pass already ran (a repeat skips it)
+  --critical-found          a reviewer reported a CRITICAL finding (raises light to standard)
+  --adversarial-ran         Step 11's outside voice already ran (a repeat skips it)
   --gate-tagged <n>         gate hunks the gate scan tagged (default: run gstack-gate-diff; failure means unavailable)
-  --gated a,b               specialists the hit-rate stats tag GATE_CANDIDATE
-  --force a,b|all           specialists forced by prompt flags (--all-specialists is all): at standard and full depth they join the
-                            batched specialist's checklists, where maintainability, performance and simplification are read only when
-                            forced; light runtime-0 docs dispatch them one reader each; targeted is no specialist and
-                            refuses (exit 2): the plan dispatches it itself
+  --gated a,b               accepted for older callers; no specialist runs any more
+  --force a,b|all           accepted for older callers; no specialist runs any more, and targeted refuses (exit 2)
   --reviewed-numbers <fp>   the numeric-claim fingerprint the outside voice already reviewed
   --depth-floor standard|full  raise the depth to at least this (never lowers it); /ship passes its prompt flag on every run
   --range-base <sha>        the fix range's base (this pass's PASS_HEAD): after a fixed blocker, round 2 is a full pass on the range; below full depth, a
-                            committed range of at most ${SCOPED_RANGE_LINES} runtime lines now also gets a full pass (no scoped pass) that keeps
-                            the Red Team and, on a range with runtime lines, the native adversarial; anything unread plans the full pass
-  --no-tiers                specialists, audits and watchers at the host's default effort too (as gstack-config review_effort_tiers off does)
+                            committed range of at most ${SCOPED_RANGE_LINES} runtime lines now also gets a full pass (no scoped pass): the
+                            Red Team reads the range; anything unread plans the full pass
+  --no-tiers                reviewers, audits and watchers at the host's default effort too (as gstack-config review_effort_tiers off does)
   --json                    the plan as JSON (depth, runtime_lines, rules, errors with input and repair, gate_scan, per-dispatch exclude; omits review_exclude_paths excluded files from per-path arrays while keeping exact path_counts)
   --json-out <file>         write the JSON plan to <file> (mode 0600) instead of stdout (avoids pipe buffer caps on huge diffs)
   --pass1-depth <d>         pass 1's REVIEW_DEPTH depth: full, or absent, keeps pass 2 full
   --targeted-ran <id>       the TARGETED line's targeted_patch_id (the whole committed diff, tests included) when the targeted
-                            reader last read it: the same patch skips it; any other id, none, or uncommitted edits dispatch it again.
-                            With --range-base naming the commit that read happened on, a loop that is done plans NEXT: targeted
-                            (one targeted reader on HEAD, TARGETED_DELTA: names the range) when the only change since is docs the
-                            receipt cannot carry the record across (a money, security or numeric claim; GST-1598)
+                            reader last read it: accepted for a loop an older gstack started; no
+                            targeted reader is dispatched
   --post-review             plan the Step 9 that /ship Step 16 stage 2.1 inserted for edits after the review bound (finish's
                             behavior STOP): they plan as a fix to a gate-class path, never a note, so below the round cap
                             it is a pass on the range, and at the cap it stops for the lane's Captain; pass --pass and --last
@@ -111,16 +108,14 @@ const HELP = `gstack-review-plan — the review depth of the next /ship step (do
                             the detected classes and only raise the depth; RISK_DECLARED: prints both (GST-1129)
   --allow-repo-commands     authorize executing base-declared review_built commands in isolated staging (default reads cache offline)
 
-Mode (R65, the base policy's review key): review.panel all (default) keeps today's panel on every class. review.panel risk
-(opt-in; its one-reader shape has not passed a no-loss replay) runs lean off risk class, and review.panel off everywhere: lean runs one reader: risk class gets the merged reader on review.risk_model
-(the native adversarial brief plus the checklists, the Red Team and the targeted brief), non-risk code the single reader at the
-lane's reasoning (cross-family when it publishes numbers), docs the core read, tests one batched testing reader (R51); repeat passes are convergence-gated by
+Readers: code and tests get two, the Red Team and the outside voice, under every review.panel setting; docs get the outside voice
+when they publish numbers and both on risk class. After a fix the Red Team alone reads the range. Repeat passes are convergence-gated by
 default (fixed2 opt-out restores the 2-round cap). review.platform on (any panel): a light diff with no numeric claims whose PR
 carries capy-ai[bot]'s review at HEAD plans NEXT: platform and a planned SKIP for every reader.
 Depth (R51, risk not size): full on gate class, a risk class (money, auth, secret, security, data, review.risk_paths) or any DEPTH_ERROR;
 standard only by --depth-floor or a raise; otherwise light. TARGETED: the money,
-gate, auth and secret classes the diff touches; any class dispatches the targeted reader at every depth. NEXT: full, voices (gate class: Step 11 before any stop or done,
-then ask again with --adversarial-ran), targeted (the targeted-only read after the loop), stop or done. A full plan
+gate, auth and secret classes the diff touches (printed only). NEXT: full, voices (gate class: Step 11 before any stop or done,
+then ask again with --adversarial-ran), stop or done. A full plan
 from an error exits 0; exit 1 means no plan could be built (git could not list the diff).
 ${exitTableHelp()}`;
 
@@ -286,7 +281,8 @@ function main(): number {
   const DEPTH_RANK: Record<Depth, number> = { light: 0, standard: 1, full: 2 };
   const CLASS_RANK_LOCAL: Record<string, number> = { docs: 0, tests: 1, code: 2, gate: 3 };
   const wholeClassInput = { ...collected, ...exclusionInput, ...riskPaths, scope, gateTagged };
-  const targeted = targetedClasses({ ...collected, scope, gateTagged, ...(active ? { excluded: active.excluded } : {}) });
+  // No targeted reader runs any more, so no class asks for one.
+  const targeted = { ...targetedClasses({ ...collected, scope, gateTagged, ...(active ? { excluded: active.excluded } : {}) }), classes: [] as TargetedClass[] };
   const wholeDepth = depthOfCommitInput({ ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], scope, gateTagged, floor });
   const reviewPolicySemanticKey = (commitRef: string): string | null => reviewPolicySemanticKeyAt(root, commitRef);
   const curPolicyFiles = reviewPolicySemanticKey(baseSha.toLowerCase());
@@ -380,7 +376,6 @@ function main(): number {
   let stamps = new Set<string>();
   let own: string | null = null;
   let narrowRepair = false;
-  let narrowVoicesCovered = false;
   let narrowNativeVoiceCovered = false;
   let narrowOutsideVoiceCovered = false;
   let narrowRangeResolved: string | null = null;
@@ -437,24 +432,6 @@ function main(): number {
         const curHeadVoices = headTree && !hasUnhealthyVoiceAt(headLower, headTree) ? voicesCoveredAt(headLower, headTree) : { nativeVoice: false, outsideVoice: false };
         const effectiveNativeVoice = priorRangeVoices.nativeVoice || curHeadVoices.nativeVoice;
         const effectiveOutsideVoice = priorRangeVoices.outsideVoice || curHeadVoices.outsideVoice;
-        const neededNative = Boolean(
-          !priorDepth
-          || priorDepth.class === 'gate'
-          || wholeDepth.class === 'gate'
-          || (priorDepth.class === 'code' && (priorDepth.depth !== 'light' || priorDepth.runtimeLines > 0))
-          || (wholeDepth.class === 'code' && (wholeDepth.depth !== 'light' || wholeDepth.runtimeLines > 0)),
-        );
-        const neededOutside = Boolean(
-          !priorDepth
-          || priorDepth.class === 'gate'
-          || wholeDepth.class === 'gate'
-          || (priorDepth.depth !== 'light' && priorDepth.class === 'code')
-          || (wholeDepth.depth !== 'light' && wholeDepth.class === 'code')
-          || priorNumbers?.publishes
-          || wholeNumbers.publishes,
-        );
-        const rangeVoicesDone = (!neededNative || effectiveNativeVoice)
-          && (!neededOutside || effectiveOutsideVoice);
         const reviewedRangeIdx = reviewedAtRangeBase ? localAuthBranchRecords.lastIndexOf(reviewedAtRangeBase) : -1;
         const postRangeRoundsOk = reviewedRangeIdx >= 0 && localAuthBranchRecords
           .slice(reviewedRangeIdx + 1)
@@ -550,7 +527,6 @@ function main(): number {
           : null;
         if (narrowBaseEligible && narrowRangeCheck?.ok) {
           narrowRepair = true;
-          narrowVoicesCovered = rangeVoicesDone;
           narrowNativeVoiceCovered = effectiveNativeVoice;
           narrowOutsideVoiceCovered = effectiveOutsideVoice;
           narrowRangeResolved = resolved;
@@ -563,9 +539,17 @@ function main(): number {
   const brief = targetedBriefSha();
   const ran = !['uncommitted', 'none'].includes(patch) && flag('--targeted-ran') === patch;
   const fixedPost = !ruledAll && postReview && pass > 0;
+  const off = outsideOff();
+  if (off?.unreadable) {
+    process.stderr.write(`gstack-review-plan: ${gateOutcomeLine('outside review', 'consent_missing', off.reason)}\nNo plan is printed, because gstack can't tell whether your code may go to another model. Fix that file, then plan again.\n`);
+    return EXIT.refused;
+  }
+  // The log outranks the flag: a branch with a logged review and no finished outside voice has not had one, whatever the caller says.
+  const outsideRan = narrowRepair ? narrowOutsideVoiceCovered : has('--adversarial-ran') && outsideVoiceLogged(branchSummary, process.env) !== false;
+  const reviewedNumbers = narrowRepair ? (narrowOutsideVoiceCovered ? recoveredReviewedNumbers : undefined) : outsideRan || pass === 0 ? (flag('--reviewed-numbers') ?? recoveredReviewedNumbers) : undefined;
   const planBaseInput = {
     ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
-    criticalFound: has('--critical-found'), adversarialRan: narrowRepair ? narrowVoicesCovered : has('--adversarial-ran'), reviewedNumbers: narrowRepair ? (narrowOutsideVoiceCovered ? recoveredReviewedNumbers : undefined) : (flag('--reviewed-numbers') ?? recoveredReviewedNumbers),
+    criticalFound: has('--critical-found'), adversarialRan: outsideRan, reviewedNumbers, ...(off ? { outsideOff: off.reason } : {}),
   };
   const planHistoryInput: History = { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth: effectivePass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview, ...(narrowRepair ? { narrowRepair: true } : {}) };
   let plan = planReview({
@@ -860,7 +844,7 @@ function main(): number {
       }
       verifiedReuseVoices = vc;
       const sameNeedsNative = plan.dispatches.some(d => d.role === 'adversarial-native') && !vc.nativeVoice;
-      const sameNeedsOutside = (plan.dispatches.some(d => d.role === 'outside-voice') && !vc.outsideVoice) || numbersMoved;
+      const sameNeedsOutside = !off && ((plan.dispatches.some(d => d.role === 'outside-voice') && !vc.outsideVoice) || numbersMoved);
       const sameNeedsVoices = sameNeedsNative || sameNeedsOutside;
       const explicitTargeted = verifiedReuse.carriedTargeted ? [] : plan.dispatches.filter(d => d.role === 'targeted');
       const mergedTargetedClasses = explicitTargeted.length === 0 && !ran && !verifiedReuse.carriedTargeted
@@ -1012,7 +996,7 @@ function main(): number {
   const isNarrowDecision = plan.next.step === 'scoped' && plan.next.narrowRecheck === true;
   const resolvedRangeSha = narrowRangeResolved ?? (plan.next.step === 'scoped' && fixRange?.base ? (git(['rev-parse', '--verify', '--quiet', `${fixRange.base}^{commit}`])?.trim() ?? null) : null);
   const currentMb = collected.mergeBase ?? null;
-  const voicesRequireMergeBase = isNarrowDecision || !has('--adversarial-ran');
+  const voicesRequireMergeBase = isNarrowDecision || !outsideRan || (plan.numbers.publishes && reviewedNumbers === undefined);
   const scopeDecision = {
     mode: isNarrowDecision ? 'narrow-recheck' : verifiedReuse ? 'verified-reuse' : plan.next.step === 'full' ? 'full' : 'other',
     narrow_recheck: isNarrowDecision,

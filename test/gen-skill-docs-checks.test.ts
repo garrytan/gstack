@@ -64,7 +64,7 @@ describe('generator artifact and dry-run contract', () => {
         kind: 'asset' as const, host,
       })),
       ...ALL_HOST_NAMES.filter(host => host !== 'claude' && includesSkill(getHostConfig(host), 'review')).flatMap(host =>
-        ['blocker-gate.md', 'secondary-flows.md', 'specialist-dispatch.md', ...(host === 'gemini' ? GEMINI_REVIEW_LOCAL_REFS : [])].map(file => ({
+        ['blocker-gate.md', 'secondary-flows.md', ...(host === 'gemini' ? GEMINI_REVIEW_LOCAL_REFS : [])].map(file => ({
           relativePath: `${getHostConfig(host).hostSubdir}/skills/gstack-review/references/${file}`,
           kind: 'asset' as const, host,
         })),

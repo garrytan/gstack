@@ -52,13 +52,13 @@ describe('gstack-review-plan', () => {
     expect(plan.status).toBe(0);
     expect(plan.stdout).toContain('REVIEW_PLAN: class=docs pass=1 next=full dispatches=0 numbers=no');
   });
-  // Value: protects=R51's one reviewer on a tests-only diff at the CLI /ship runs; fails_when=it prints dispatches=0 or any reader but the batched Testing one;
+  // Value: protects=a tests-only diff is read at the CLI /ship runs; fails_when=it prints dispatches=0 or any reader but the red team and the outside voice;
   //   why_new=HARN-1 (harness-evals#425, GST-2547): a test getting a scripted clock planned zero readers; seam=gstack-review-plan on a real repo; no_claim=what the reader finds
-  test('a tests-only diff plans one batched Testing reader (R51)', () => {
+  test('a tests-only diff plans the red team and the outside voice', () => {
     const r = run(repo({ 'test/clock.test.ts': "import { test, expect, setSystemTime } from 'bun:test';\ntest('clock', () => { setSystemTime(new Date(0)); expect(Date.now()).toBe(0); setSystemTime(); });\n" }), []);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain('REVIEW_PLAN: class=tests pass=1 next=full dispatches=1 numbers=no');
-    expect(r.stdout.split('\n').filter(l => l.startsWith('DISPATCH: '))).toEqual(['DISPATCH: specialist batched effort=medium checklists=testing']);
+    expect(r.stdout).toContain('REVIEW_PLAN: class=tests pass=1 next=full dispatches=2 numbers=no');
+    expect(r.stdout.split('\n').filter(l => l.startsWith('DISPATCH: '))).toEqual(['DISPATCH: red-team red-team effort=full', 'DISPATCH: outside-voice outside-voice effort=host']);
   });
   // Value: protects=an iOS UI change plans by risk instead of failing closed to the full panel, while Apple permissions still plan
   //   full; fails_when=gstack-diff-scope prints SCOPE_ERROR=unmatched for .swift, or Info.plist reads as plain UI; why_new=GST-3041:
@@ -95,26 +95,20 @@ describe('gstack-review-plan', () => {
     const r = run(repo({ 'docs/bench.md': 'Median latency fell 42% to 180 ms.\n' }), []);
     expect(r.stdout).toContain('DISPATCH: outside-voice outside-voice effort=host');
   });
-  test('--json carries the class, the next step, every dispatch with its effort and the audit effort; --no-tiers renders specialists and audits at host effort', () => {
+  test('--json carries the class, the next step, every dispatch with its effort and the audit effort; --no-tiers renders audits at host effort', () => {
     const r = repo({ 'src/a.ts': Array.from({ length: 80 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n' });
     const plan = JSON.parse(run(r, ['--json', '--depth-floor', 'standard']).stdout);
-    expect(plan).toMatchObject({ class: 'code', next: { step: 'full' }, pass: 0 });
-    expect(plan.dispatches.filter((d: any) => d.role === 'specialist').map((d: any) => d.effort)).toEqual(expect.arrayContaining(['medium']));
-    expect(plan.dispatches.filter((d: any) => d.role === 'specialist').every((d: any) => d.effort === 'medium')).toBe(true);
-    expect(plan.dispatches.find((d: any) => d.role === 'adversarial-native').effort).toBe('full');
-    expect(plan.audit_effort).toBe('light');
-    expect(run(r, ['--depth-floor', 'standard']).stdout).toContain('DISPATCH: specialist batched effort=medium checklists=testing,security,state-machines');
+    expect(plan).toMatchObject({ class: 'code', next: { step: 'full' }, pass: 0, audit_effort: 'light' });
+    const efforts = (p: any) => p.dispatches.map((d: any) => [d.role, d.effort]);
+    expect(efforts(plan)).toEqual([['red-team', 'full'], ['outside-voice', 'host']]);
     const host = JSON.parse(run(r, ['--json', '--no-tiers', '--depth-floor', 'standard']).stdout);
     expect(host.audit_effort).toBe('host');
-    expect(host.dispatches.filter((d: any) => d.role === 'specialist').every((d: any) => d.effort === 'host')).toBe(true);
-    expect(host.dispatches.find((d: any) => d.role === 'adversarial-native').effort).toBe('full');
-    expect(run(r, ['--no-tiers', '--depth-floor', 'standard']).stdout).toContain('DISPATCH: specialist batched effort=host checklists=testing,security,state-machines');
+    expect(efforts(host)).toEqual(efforts(plan));
   });
   test('a below-floor fix after pass 1 plans the full pass on the range as round 2, never a fix-check (GST-3562 A)', () => {
-    const r = run(repo({ 'src/a.ts': 'export const a = 1;\n' }), ['--pass', '1', '--last', 'full', '--fixed-below']);
-    expect(r.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=2 .*reason="below-floor fixes changed code after round 1: round 2 is a full pass on the range, never a fix-check \(R51, GST-3562 A\)"$/m);
-    expect(r.stdout).toContain('DISPATCH: specialist batched effort=full checklists=testing,state-machines,reliability brief=light-reliability');
-    expect(r.stdout).toContain('DISPATCH: adversarial-native adversarial effort=full brief=light-reliability');
+    const r = run(repo({ 'src/a.ts': 'export const a = 1;\n' }), ['--pass', '1', '--last', 'full', '--fixed-below', '--adversarial-ran']);
+    expect(r.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=1 .*reason="below-floor fixes changed code after round 1: round 2 is a full pass on the range, never a fix-check \(R51, GST-3562 A\)"$/m);
+    expect(r.stdout).toContain('DISPATCH: red-team red-team effort=full');
     expect(r.stdout).not.toContain('DISPATCH: fix-check');
   });
   test('untracked files count, a version-only package.json bump stays docs, and review_effort_tiers off renders audits at host effort', () => {
@@ -151,7 +145,7 @@ describe('gstack-review-plan', () => {
     expect(spawnSync(BIN, [], { encoding: 'utf8', timeout: 10_000 }).status).toBe(2);
     expect(run(repo({ 'a.md': 'x' }), ['--last', 'later']).status).toBe(2);
   });
-  test('scratch under .gstack/tmp/ is ignored, a subdirectory run plans the whole repository, and --adversarial-ran drops the repeat adversarial pass but keeps the outside voice on code (GST-4140)', () => {
+  test('scratch under .gstack/tmp/ is ignored, a subdirectory run plans the whole repository, and --adversarial-ran drops the repeat outside voice but keeps the red team', () => {
     const r = repo({ 'docs/a.md': '# a\n' });
     fs.mkdirSync(path.join(r.dir, '.gstack', 'tmp'), { recursive: true });
     fs.writeFileSync(path.join(r.dir, '.gstack', 'tmp', 'fix-check-list.ts'), 'export const x = 1;\n');
@@ -162,11 +156,11 @@ describe('gstack-review-plan', () => {
     expect(JSON.parse(sub.stdout).paths).toEqual(['docs/a.md']);
     const code = repo({ 'src/a.ts': Array.from({ length: 80 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n' });
     const repeat = ['--pass', '1', '--last', 'full', '--fixed-blocking'];
-    expect(run(code, repeat).stdout).toContain('DISPATCH: adversarial-native adversarial effort=full');
+    expect(run(code, repeat).stdout).toContain('DISPATCH: outside-voice outside-voice effort=host');
     const ran = run(code, [...repeat, '--adversarial-ran']).stdout;
-    expect(ran).not.toContain('DISPATCH: adversarial-native');
-    expect(ran).toContain('SKIP: adversarial-native (run once per invocation)');
-    expect(ran).toContain('DISPATCH: outside-voice outside-voice effort=host');
+    expect(ran).not.toContain('DISPATCH: outside-voice');
+    expect(ran).toContain('SKIP: outside-voice (it already read this change');
+    expect(ran).toContain('DISPATCH: red-team red-team effort=full');
   });
 });
 
@@ -178,25 +172,20 @@ describe('gstack-review-plan: review depth', () => {
     const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: r.dir, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
     expect(out).toMatch(/^REVIEW_DEPTH: light runtime_lines=10 rules=[0-9a-f]{16} reasons=runtime=10 codes=none$/m);
     expect(out).toContain(`GATE_SCAN: tagged=0 head=${head}`);
-    expect(out).toContain('DISPATCH: specialist batched effort=full checklists=testing,state-machines,reliability brief=light-reliability');
-    expect(out).toContain('DISPATCH: adversarial-native adversarial effort=full brief=light-reliability reason=backtest inconclusive (GSTA-147 D5)');
+    expect(out).toContain('DISPATCH: red-team red-team effort=full');
+    expect(out).toContain('DISPATCH: outside-voice outside-voice effort=host');
   });
-  test('DIFF_CMD is shell-quoted per dispatch and excludes what the reviewer does not read; DIFF_EXCLUDE: none when empty', () => {
+  test('DIFF_CMD and DIFF_EXCLUDE print for each reader, and both read the whole diff', () => {
     const r = repo({ 'src/a.ts': code(80), 'docs/my notes*.md': '# n\n', 'test/a.test.ts': code(3) });
     const out = run(r, []).stdout;
-    expect(out).toContain("DIFF_CMD: batched git diff <diff-base> -- . ':(exclude,literal)docs/my notes*.md'\n");
-    expect(out).toContain('SKIP: maintainability, performance, simplification (lean ensemble: read only when forced)');
-    expect(out).toContain('DIFF_CMD: adversarial git diff <diff-base>\nDIFF_EXCLUDE: adversarial none');
-    const cmd = /^DIFF_CMD: batched (.*)$/m.exec(out)![1]!.replace('<diff-base>', 'main');
-    const diff = spawnSync('bash', ['-c', cmd.replace('git diff main', 'git diff --name-only main')], { cwd: r.dir, encoding: 'utf8' });
-    expect(diff.stdout.trim().split('\n')).toEqual(['src/a.ts', 'test/a.test.ts']);
+    for (const name of ['red-team', 'outside-voice']) expect(out).toContain(`DIFF_CMD: ${name} git diff <diff-base>\nDIFF_EXCLUDE: ${name} none`);
   });
   test('--json carries depth, runtime_lines, rules, errors, gate_scan and every dispatch\'s exclude array', () => {
     const r = repo({ 'src/a.ts': code(80), 'README.md': '# y\n' });
     const plan = JSON.parse(run(r, ['--json', '--depth-floor', 'standard']).stdout);
     expect(plan).toMatchObject({ depth: 'standard', step_depth: 'standard', runtime_lines: 80, errors: [], codes: [], gate_scan: { tagged: 0 } });
     expect(plan.rules).toMatch(/^[0-9a-f]{16}$/);
-    expect(plan.dispatches.find((d: any) => d.name === 'batched').exclude).toEqual([':(exclude)README.md']);
+    expect(plan.dispatches.find((d: any) => d.role === 'red-team').exclude).toEqual([]);
     expect(plan.dispatches.find((d: any) => d.role === 'outside-voice').exclude).toEqual([]);
   });
   test('--depth-floor full raises a light diff, never lowers a full one, and an invalid floor is a usage error', () => {
@@ -229,17 +218,14 @@ describe('gstack-review-plan: the full round 2 on a small fix range (GSTA-152 D6
   }
   const pass2 = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--pass1-depth', 'standard'];
   const full1 = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--pass1-depth', 'full'];
-  test('--range-base with a small fix range plans a full pass 2 with the batched specialist, the Red Team, the native adversarial and the outside voice, and no fix-check', () => {
+  test('--range-base with a small fix range plans a full pass 2 with the Red Team and no fix-check', () => {
     const { r, rangeBase } = fixed(24);
     const out = run(r, [...pass2, '--range-base', rangeBase]).stdout;
-    expect(out).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=4 /m);
-    expect(out).toContain('DISPATCH: outside-voice outside-voice effort=host');
+    expect(out).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=1 /m);
     expect(out).toContain(`FIX_RANGE: runtime_lines=24 base=${rangeBase}`);
     expect(out).toMatch(/^NEXT: full \(a blocking finding was fixed on a light diff with 24 runtime lines in the fix range: full pass on the range, never a scoped pass, so every reader is in the pass record \(GST-3562\)\)$/m);
     expect(out).not.toContain('DISPATCH: fix-check');
-    expect(out).toMatch(/^DISPATCH: specialist batched effort=\S+ checklists=/m);
     expect(out).toContain('DISPATCH: red-team red-team effort=full');
-    expect(out).toContain('DISPATCH: adversarial-native adversarial effort=full');
     expect(JSON.parse(run(r, [...pass2, '--range-base', rangeBase, '--json']).stdout)).toMatchObject({ next: { step: 'full', keepReader: true, rangeReaders: true }, fix_range: { base: rangeBase, runtime_lines: 24 } });
   });
   test('a 151-line range, no --range-base, an unknown range base and uncommitted fixes keep the full pass 2', () => {
@@ -334,7 +320,7 @@ describe('gstack-review-plan --post-review stop names the edit ruling (GST-3775)
 });
 
 // Value: protects=an owner's edit:<path> ruling on an edit after the read-only final review is honoured by the plan as finish
-//   honours it, so the ruled edit ships as a note and only the targeted reader receipt write asks for, or nothing, follows;
+//   honours it, so the ruled edit ships as a note;
 //   fails_when=the plan still counts the ruled range as a fix (FIX_RANGE runtime_lines>0, NEXT: stop or voices, GST-3814 on
 //   #4819), or a ruling clears a path it does not name or bytes edited after it; seam=bin/gstack-review-plan --range-base reading
 //   the approval record
@@ -363,16 +349,14 @@ describe('gstack-review-plan honours edit rulings in the fix range (GST-3814)', 
     expect(p.stdout).not.toContain("Captain decides");
     expect(JSON.parse(plan(r, [...after, '--range-base', passHead, '--json']).stdout).fix_range).toMatchObject({ runtime_lines: 0, ruled: ['src/a.ts'] });
   }, 60_000);
-  test('every path ruled on a targeted-class diff: the one targeted reader reads HEAD, since no record covers the ruled bytes', () => {
+  test('every path ruled on a gate-class diff: the outside voice still runs before the loop is done, then it is done', () => {
     const { r, passHead, head } = edited({ 'src/a.ts': 'export const c = 3;\n' });
     expect(rule(r, 'src/a.ts', head).status).toBe(0);
-    const before = spawnSync(BIN, ['--base', 'main', '--gate-tagged', '1', ...after, '--range-base', passHead], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: env(r) });
-    expect(before.stdout).toMatch(/^NEXT: voices \(every edit since --range-base is ruled a note .*Step 11's voices \(adversarial, outside, targeted\) run before the loop is done/m);
-    expect(before.stdout).toMatch(/^DISPATCH: targeted targeted /m);
-    const p = spawnSync(BIN, ['--base', 'main', '--gate-tagged', '1', ...after, '--adversarial-ran', '--range-base', passHead], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: env(r) });
-    expect(p.stdout).toContain('TARGETED: classes=gate');
-    expect(p.stdout).toMatch(/^NEXT: targeted \(the loop is done and every edit since --range-base is ruled a note, but no targeted record covers the ruled bytes: one targeted reader reads HEAD/m);
-    expect(p.stdout).toMatch(/^DISPATCH: targeted targeted /m);
+    const at = (...extra: string[]) => spawnSync(BIN, ['--base', 'main', '--gate-tagged', '1', ...after, ...extra, '--range-base', passHead], { cwd: r.dir, encoding: 'utf8', timeout: 60_000, env: env(r) }).stdout;
+    const before = at();
+    expect(before).toMatch(/^NEXT: voices \(every edit since --range-base is ruled a note /m);
+    expect(before).toMatch(/^DISPATCH: outside-voice outside-voice /m);
+    expect(at('--adversarial-ran')).toMatch(/^NEXT: done \(/m);
   }, 60_000);
   test('a gate finding no file ruling covers (a CI skip marker in the commit message) keeps the stop', () => {
     const { r, passHead, head } = edited({ 'src/a.ts': 'export const c = 3;\n' }, 'docs audit edit [skip ci]');
@@ -443,8 +427,8 @@ describe('gstack-review-plan: --pass is the finished pass count', () => {
   });
 });
 
-describe('gstack-review-plan: small non-security/non-gate bugfixes stay light without 4+ reviewer fan-out', () => {
-  test('a <100L non-security/non-gate bugfix plans light (<=2 dispatches, 1 on pass 2 after adversarial, 1 under opt-in panel=risk), while a <100L gate/security fix escalates to full', () => {
+describe('gstack-review-plan: small non-security/non-gate bugfixes stay light', () => {
+  test('a <100L non-security/non-gate bugfix plans light (2 dispatches, 1 on pass 2, under any panel), while a <100L gate/security fix plans full', () => {
     const smallFix = {
       'src/util.ts': 'export function add(a: number, b: number) {\n  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;\n  return a + b;\n}\n',
       'test/util.test.ts': "import { expect, test } from 'bun:test';\nimport { add } from '../src/util';\ntest('add', () => expect(add(1, 2)).toBe(3));\n",
@@ -455,19 +439,12 @@ describe('gstack-review-plan: small non-security/non-gate bugfixes stay light wi
     expect(pass1.status, pass1.stderr).toBe(0);
     expect(pass1.stdout).toMatch(/^REVIEW_DEPTH: light /m);
     expect(pass1.stdout).toMatch(/^REVIEW_PLAN: class=code pass=1 next=full dispatches=2 /m);
-    expect(pass1.stdout).toContain('SKIP: outside-voice (code class, no numeric claims)');
-    expect(pass1.stdout).toContain('SKIP: red-team (light depth, zero risk signals: the batched specialist carries the reliability checklist)');
 
     const pass2 = run(r, ['--pass', '1', '--last', 'full', '--fixed-below', '--pass1-depth', 'light', '--adversarial-ran']);
     expect(pass2.status, pass2.stderr).toBe(0);
-    expect(pass2.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=2 /m);
-    expect(pass2.stdout).not.toContain('DISPATCH: adversarial-native');
+    expect(pass2.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=1 /m);
+    expect(pass2.stdout).toContain('DISPATCH: red-team');
     expect(pass2.stdout).not.toContain('DISPATCH: outside-voice');
-
-    const codeOnly = repo({ 'src/util.ts': smallFix['src/util.ts'], 'test/util.test.ts': smallFix['test/util.test.ts'] });
-    const pass2CodeOnly = run(codeOnly, ['--pass', '1', '--last', 'full', '--fixed-below', '--pass1-depth', 'light', '--adversarial-ran']);
-    expect(pass2CodeOnly.status, pass2CodeOnly.stderr).toBe(0);
-    expect(pass2CodeOnly.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=1 /m);
 
     const leanRepo = repo(smallFix);
     const git = (...a: string[]) => spawnSync('git', a, { cwd: leanRepo.dir, encoding: 'utf8', timeout: 10_000 });
@@ -481,7 +458,7 @@ describe('gstack-review-plan: small non-security/non-gate bugfixes stay light wi
     const leanPlan = run(leanRepo, []);
     expect(leanPlan.status, leanPlan.stderr).toBe(0);
     expect(leanPlan.stdout).toMatch(/^REVIEW_MODE: lean panel=risk /m);
-    expect(leanPlan.stdout).toMatch(/^REVIEW_PLAN: class=code pass=1 next=full dispatches=1 /m);
+    expect(leanPlan.stdout).toMatch(/^REVIEW_PLAN: class=code pass=1 next=full dispatches=2 /m);
 
     const secFix = repo({
       ...smallFix,
@@ -490,6 +467,6 @@ describe('gstack-review-plan: small non-security/non-gate bugfixes stay light wi
     const fullPlan = run(secFix, []);
     expect(fullPlan.status, fullPlan.stderr).toBe(0);
     expect(fullPlan.stdout).toMatch(/^REVIEW_DEPTH: full .*risk:security/m);
-    expect(fullPlan.stdout).toMatch(/^REVIEW_PLAN: class=code pass=1 next=full dispatches=[4-9]/m);
+    expect(fullPlan.stdout).toMatch(/^REVIEW_PLAN: class=code pass=1 next=full dispatches=2 /m);
   }, 30_000);
 });

@@ -14,6 +14,7 @@
  * Ported from time-attack/gstack commit e3259078 (GStack 2), adapted from the
  * fork's generated-markdown target to our resolver source of truth.
  */
+import { detectStack, detectTestFw } from '../lib/review-pass';
 import { describe, test, expect } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'fs';
@@ -145,25 +146,15 @@ describe('/ship Step 4 detection is multi-ecosystem', () => {
   });
 });
 
-// Value: protects=review-army STACK/TEST_FW name Dart and tell flutter_test from dart test; fails_when=the pubspec.yaml lines
-//   are dropped or the Flutter grep matches any `sdk:` (environment.sdk), a comment, or misses a quoted value; why_new=no free test runs the review-army
-//   detection lines; seam=none; no_claim=specialist selection from these values (only the emitted lines run)
-describe('review-army stack detection names Dart and Flutter', () => {
-  const block = generateReviewArmy({ host: 'claude', skillName: 'ship', tmplPath: 'ship/SKILL.md.tmpl', paths: HOST_PATHS.claude });
-  const lines = (from: string, to: string): string => {
-    const start = block.indexOf(from);
-    const end = block.indexOf(to, start);
-    expect(start).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(start);
-    return block.slice(start, block.indexOf('\n', end));
-  };
-  const script = `${lines('STACK=""', 'echo "STACK:')}\n${lines('TEST_FW=""', 'echo "TEST_FW:')}\n`;
-
+// Value: protects=the reviewers' briefs name Dart and tell flutter_test from dart test; fails_when=pubspec.yaml is dropped or the
+//   Flutter match takes any `sdk:` (environment.sdk), a comment, or misses a quoted value; why_new=no other test names a Dart stack;
+//   seam=none; no_claim=what a reviewer does with these values
+describe('the review brief names Dart and Flutter', () => {
   function stack(files: Record<string, string>): string {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-army-stack-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-stack-'));
     try {
       for (const [rel, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, rel), body);
-      return execFileSync('bash', ['-c', script], { timeout: 30_000, cwd: dir, encoding: 'utf-8' });
+      return `STACK: ${detectStack(dir) || 'unknown'}\nTEST_FW: ${detectTestFw(dir) || 'unknown'}\n`;
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
