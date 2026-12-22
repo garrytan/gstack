@@ -14,7 +14,7 @@ export const MARKER_RE = /^Owner hold, set \S+\. See the machine that set it \((
 const SCOPE_RE = /^ship_hold[ :]+(hold-[0-9a-p]{12})$/i;
 
 /** Letters for digits: a mostly numeric id reads as a phone number, and the approval naming it would be refused. */
-const inLetters = (id: string): string => id.toLowerCase().replace(/\d/g, d => 'ghijklmnop'[Number(d)]!);
+export const inLetters = (id: string): string => id.toLowerCase().replace(/\d/g, d => 'ghijklmnop'[Number(d)]!);
 const idOf = (seed: string): string => inLetters(`hold-${createHash('sha256').update(seed).digest('hex').slice(0, 12)}`);
 
 /** The same on every machine: the local stop and its marker share the run, commit and time, and a copied marker names the hold it came from. */

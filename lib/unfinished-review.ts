@@ -11,6 +11,7 @@ import { ABORT_UUID_RE, isPlainRecord, verifyTokenFindingsDirZeroEvidence } from
 import { canonicalPath, isZeroReaderCancelledLedger, readLedgerEvents } from './branch-review-starts';
 import { isRetiredReader } from './code-reviewers';
 import { isAuthoritativeForChannel, stampToolProvenance } from './lab-provenance';
+import { lostReviewHint, lostReviewId, reviewIsGone } from './lost-review';
 import { ledgerBlockers } from './review-ledger';
 
 type Env = Record<string, string | undefined>;
@@ -33,6 +34,8 @@ export interface ReviewHistory {
   stateRoot: string; slug: string; branches: readonly string[]; logs: readonly string[]; passes: readonly DispatchedPass[];
   /** Whether a commit is one of the branch's own, for a review started with no branch checked out. */
   holds: (sha: string) => boolean;
+  /** The commit about to ship, and whether the owner ruled that it ships without the lost review `id`. */
+  shipping: string; ruled: (id: string) => boolean;
 }
 
 export interface UnfinishedReview {
@@ -45,6 +48,8 @@ export interface UnfinishedReview {
   unread?: true;
   /** Why it can only be logged, never cancelled. */
   serious?: string;
+  /** Set when nothing of it is left: how the owner ships without it. */
+  lost?: string;
 }
 
 interface Start { token: string; file: string; skill: string; head: string; started_at: string; out?: string }
@@ -113,7 +118,7 @@ const loggedWithoutToken = (pass: DispatchedPass, rows: readonly Row[], gone: bo
   : (pass.voices ? VOICE_SKILLS.has(r.skill) : r.skill === 'review') && ms(r.timestamp) >= Math.floor(ms(pass.started_at) / 1000) * 1000
   && ([r.tree, r.wtree, r.review_binding?.start_wtree].includes(pass.tree) || (text(r.commit_full) || text(r.commit)) !== '' && pass.head.startsWith(text(r.commit_full) || text(r.commit))));
 
-function unfinishedPass(pass: DispatchedPass, starts: readonly Start[], rows: readonly Row[]): UnfinishedReview | undefined {
+function unfinishedPass(h: ReviewHistory, pass: DispatchedPass, starts: readonly Start[], rows: readonly Row[]): UnfinishedReview | undefined {
   const manifest = manifestOf(pass.out), ledger = pass.ledger ?? text(manifest?.ledger);
   if (manifest?.retired_zero_readers === true || (ledger && isZeroReaderCancelledLedger(ledger, manifest))) return;
   const bound = Object.entries(isPlainRecord(manifest?.log_starts) ? manifest!.log_starts : {}).map(([key, token]) => ({ voice: /^voices|adversarial-review|edge-case-audit|codex-review/.test(key), token: String(token) }));
@@ -126,9 +131,12 @@ function unfinishedPass(pass: DispatchedPass, starts: readonly Start[], rows: re
     : loggedWithoutToken(pass, rows, !manifest);
   if (!bound.length && !open.length && neverSent(ledger, manifest)) return;
   if (logged && (!manifest || !stillWaiting(ledger, manifest))) return;
+  const lost = reviewIsGone(pass) ? lostReviewId(pass, h.shipping) : undefined;
+  if (lost && h.ruled(lost)) return;
   const first = open[0];
   return { id: first?.token ?? pass.out ?? '', skill: first?.skill ?? (pass.voices ? 'adversarial-review' : 'review'), head: pass.head, started_at: pass.started_at, why: 'open',
-    tokens: open.map(s => s.token), ...(pass.out ? { out: pass.out } : {}), ...(logged ? { unread: true as const } : {}), ...(serious ? { serious } : {}) };
+    tokens: open.map(s => s.token), ...(pass.out ? { out: pass.out } : {}), ...(logged ? { unread: true as const } : {}), ...(serious ? { serious } : {}),
+    ...(lost ? { lost: lostReviewHint(lost, h.shipping, h.branches[0] ?? '') } : {}) };
 }
 
 function unfinishedStart(h: ReviewHistory, s: Start): UnfinishedReview {
@@ -141,7 +149,7 @@ export function unfinishedReviews(h: ReviewHistory, env: Env = process.env): Unf
   const starts = readStarts(h, env), rows = readRows(h, env);
   const outs = new Set(h.passes.flatMap(p => (p.out ? [canonicalPath(p.out)] : [])));
   const passes = [...h.passes, ...starts.filter(s => s.out && !outs.has(s.out)).map(s => ({ out: s.out, voices: VOICE_SKILLS.has(s.skill), head: s.head, tree: '', started_at: s.started_at }))];
-  const open = [...new Map(passes.flatMap(p => { const u = unfinishedPass(p, starts, rows); return u ? [[u.id, u] as const] : []; })).values()];
+  const open = [...new Map(passes.flatMap(p => { const u = unfinishedPass(h, p, starts, rows); return u ? [[u.id, u] as const] : []; })).values()];
   const inPass = new Set(passes.flatMap(p => { const m = manifestOf(p.out); return isPlainRecord(m?.log_starts) ? Object.values(m!.log_starts).map(String) : []; }));
   const loose = starts.filter(s => !s.out && !inPass.has(s.token)).map(s => unfinishedStart(h, s));
   const cancelled = rows.filter(r => r.skill === CANCELLED_REVIEW_SKILL && text(r.reason));
@@ -173,7 +181,7 @@ export function unfinishedReviewProblem(open: readonly UnfinishedReview[]): { re
   const finish = u.unread ? 'collect and judge what its reviewers still owe with gstack-review-dispatch' : u.tokens.length ? `log its result with ${LOG} --finish ${u.tokens[0]}`
     : `log its result: ${LOG} --start ${u.skill}, then gstack-review-dispatch mark --manifest ${u.out}/pass-manifest.json --log-start ${key} --token <token>, then ${LOG} --finish <token>`;
   return { reason: `${named} never finished, so what it found is unknown${u.serious ? ` (${u.serious})` : ''}${more}`,
-    fix: u.unread ? `${finish}${u.serious ? '; it cannot be cancelled' : `, or cancel it with ${cancelWith(u)}`}` : gone && !u.tokens.length ? 'review the change again and let that review finish; this one cannot be cancelled' : u.serious ? `finish it and ${finish}; it cannot be cancelled` : `finish it and ${finish}, or cancel it with ${cancelWith(u)}` };
+    fix: (u.unread ? `${finish}${u.serious ? '; it cannot be cancelled' : `, or cancel it with ${cancelWith(u)}`}` : gone && !u.tokens.length ? 'review the change again and let that review finish; this one cannot be cancelled' : u.serious ? `finish it and ${finish}; it cannot be cancelled` : `finish it and ${finish}, or cancel it with ${cancelWith(u)}`) + (u.lost ? `; ${u.lost}` : '') };
 }
 
 /** Cancel one unfinished review: its reason goes into the review log and its start tokens are used up. */

@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CHECK_IDS } from '../lib/pregate';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
+import { lostReviewId } from '../lib/lost-review';
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { landDirect, verifyPin } from '../lib/ship-queue-land-direct';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
@@ -34,7 +35,7 @@ function reviewed(): Fixture {
 let built: Fixture | undefined;
 
 function build() {
-  const fixture = makeFixtureRepo({ policy: { ...DEFAULT_POLICY, merge: 'direct', release_tool: null, release_outputs: [], min_gstack_version: MERGE_KEY_VERSION,
+  const fixture = makeFixtureRepo({ policy: { ...DEFAULT_POLICY, merge: 'direct', release_tool: null, release_outputs: [], min_gstack_version: MERGE_KEY_VERSION, maintainers: ['olive-owner'],
     changelog_fragments: { dir: 'changelog.d', required_checks: ['unit-tests'] } } });
   repo = fixture;
   fixture.reviewed = false;
@@ -99,7 +100,7 @@ function build() {
     }
   };
   lands();
-  return { repo: fixture, head, call, lands, refuses, ...change };
+  return { repo: fixture, head, call, gates, lands, refuses, ...change };
 }
 type Fixture = ReturnType<typeof build>;
 
@@ -140,6 +141,13 @@ function dispatched(f: Pick<Fixture, 'root' | 'work' | 'tree' | 'ok' | 'start' |
   return { out, token, readers, answer, finishAll };
 }
 
+const asked = (refusal: unknown): string => /--scope \\?"lost_review (review-[a-p]{12})/.exec(JSON.stringify(refusal))?.[1] ?? `no ruling asked for: ${JSON.stringify(refusal)}`;
+const rule = (f: Fixture, id: string, { by = 'Olive Owner (olive-owner)', words = 'Ship it without that review', outcome = 'approved' } = {}) =>
+  f.call('approvals', 'add', '--branch', branch, '--ask', `Ship ${f.head.slice(0, 12)} without the result of ${id}?`, '--scope', `lost_review ${id}`, '--words', words, '--by', by, '--outcome', outcome);
+const startedAt = (f: Fixture, out: string): string => {
+  const file = fs.readdirSync(f.repo.home, { recursive: true }).map(p => path.join(f.repo.home, String(p))).find(p => p.includes('review-rounds') && p.endsWith('.json'))!;
+  return json(file).rounds.find((r: any) => r.out === out).started_at;
+};
 const cancel = (f: Fixture, id: string, reason?: string) => f.call('review-log', '--cancel', id, ...(reason === undefined ? [] : ['--reason', reason]));
 
 describe.skipIf(process.platform === 'win32')('a review started after the pull request was ready', () => {
@@ -194,14 +202,49 @@ describe.skipIf(process.platform === 'win32')('a review started after the pull r
     f.refuses('already reported 1 serious finding', 'collect and judge what its reviewers still owe', 'it cannot be cancelled');
   }, 240_000);
 
-  test('a review with no start token whose run folder is gone keeps holding the change', () => {
+  test('a review with no start token whose run folder is gone is answered by a later one, though ready still cannot count it', () => {
     const f = reviewed(), again = dispatched(f, { logStart: false });
     fs.rmSync(again.out, { recursive: true });
     f.refuses('gone or unreadable', 'review the change again and let that review finish');
     expect(cancel(f, again.out, 'starting over').err).toContain('gone or unreadable');
     f.finish(f.start());
-    f.refuses('could not count the dispatch ledgers');
+    const after = f.gates();
+    expect(after['verify --pin'].ok && after.land.ok, JSON.stringify(after)).toBe(true);
+    expect(JSON.stringify(after.ready)).toContain('could not count the dispatch ledgers');
+    const id = asked(after.ready);
+    expect(rule(f, id).status).toBe(0);
+    f.lands();
   }, 240_000);
+
+  test('only the owner ships a commit without a lost review, and only that review and that commit', () => {
+    const f = reviewed(), again = dispatched(f, { logStart: false }), other = dispatched(f, { logStart: false, run: path.join(f.root, 'other') });
+    const [kept, folder] = [path.join(f.root, 'kept'), path.dirname(again.out)];
+    fs.renameSync(folder, kept);
+    fs.rmSync(path.dirname(other.out), { recursive: true });
+    const answers = Object.values(f.gates()), id = asked(answers[0]);
+    for (const a of answers) expect(asked(a)).toBe(id);
+    for (const [flags, why] of [[{ by: 'gstack' }, 'never gstack'], [{ words: '' }, 'exact words'], [{ by: 'Sam Author (someone-else)' }, 'maintainer']] as const) {
+      const r = rule(f, id, flags);
+      expect(r.status, why).not.toBe(0);
+      expect(r.err).toContain(why);
+    }
+    f.refuses(id);
+
+    expect(rule(f, id).status).toBe(0);
+    const next = asked(f.gates().land);
+    expect(next).not.toBe(id);
+    expect(rule(f, next).status).toBe(0);
+    f.lands();
+
+    expect(lostReviewId({ out: again.out, started_at: startedAt(f, again.out) }, f.head)).toBe(id);
+    expect(lostReviewId({ out: again.out, started_at: startedAt(f, again.out) }, 'a'.repeat(40))).not.toBe(id);
+    fs.renameSync(kept, folder);
+    f.refuses('never finished', again.out);
+    fs.renameSync(folder, kept);
+    f.lands();
+    expect(rule(f, id, { outcome: 'rejected', words: 'No, find those files first' }).status).toBe(0);
+    f.refuses(id);
+  }, 300_000);
 
   test('a review that was planned and never sent to anyone does not hold the change', () => {
     const f = reviewed();

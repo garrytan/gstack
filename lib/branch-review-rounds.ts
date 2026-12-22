@@ -38,6 +38,7 @@ import { bodyWithoutLiftedHolds, holdId, liftedHolds, liftHint, REJECTION_RUN, r
 import { isTypedStop } from './review-stop-policy';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
+import { ruledLostReviews } from './lost-review';
 import { pregateMirrorPath, readPregateFile } from './pregate';
 import { convergenceStatePath } from './review-convergence-approvals';
 import { clearsRefusal } from './review-refusals';
@@ -1553,6 +1554,12 @@ export function readShipHoldRows(cwd: string, env: Env, effectiveBranch: string)
     allRows.push(...parsedRows.rows);
   }
   return { rows: allRows };
+}
+
+/** The lost reviews the owner ruled this branch may ship without. */
+export function lostReviewRulings(cwd: string, env: Env, branch: string): ReadonlySet<string> {
+  const read = readShipHoldRows(cwd, env, branch);
+  return 'rows' in read ? ruledLostReviews(cwd, read.rows.filter(r => isAuthoritativeForChannel(r, env))) : new Set();
 }
 
 /** The typed holds the owner lifted on this branch. The approval record is read only when there is a typed hold to lift. */
@@ -4407,6 +4414,7 @@ function clearedInReceipt(cwd: string, env: Env, summary: BranchRoundSummary | n
 function reviewHistory(cwd: string, env: Env, summary: BranchRoundSummary, head: string, base?: string): ReviewHistory {
   const stateRoot = resolveStateRoot(env), branches = [summary.branch, ...(summary.carried_lineage_logs ?? []).map(l => l.branch)];
   const baseTip = base ? git(cwd, ['rev-parse', '--verify', '--quiet', `origin/${base.replace(/^origin\//, '')}^{commit}`]) ?? '' : '';
+  let rulings: ReadonlySet<string> | undefined;
   const passes = [...new Set(branches)].flatMap(branch => {
     const ledger = readBranchRoundLedger(branch === summary.branch ? summary.file : path.join(path.dirname(summary.file), `${branchKey(branch)}.json`), branch, summary.slug);
     const step9 = ledger.rounds.filter(r => r.source === 'dispatch' && isAuthoritativeForChannel(r, env))
@@ -4414,7 +4422,8 @@ function reviewHistory(cwd: string, env: Env, summary: BranchRoundSummary, head:
     return [...step9, ...(ledger.voice_slots ?? []).filter(v => isAuthoritativeForChannel(v, env)).map((v): DispatchedPass => ({ out: v.out, voices: true, head: v.head, tree: v.tree, started_at: v.started_at }))];
   });
   return { stateRoot, slug: summary.slug, branches, passes, logs: [...(summary.carried_lineage_logs ?? []).map(l => l.review_log_path), summary.review_log],
-    holds: sha => isAncestor(cwd, sha, head) && !isAncestor(cwd, sha, baseTip) };
+    holds: sha => isAncestor(cwd, sha, head) && !isAncestor(cwd, sha, baseTip),
+    shipping: head, ruled: id => (rulings ??= lostReviewRulings(cwd, env, summary.branch)).has(id) };
 }
 
 /** `gstack-review-log --cancel`: end a review of the checked-out branch that will not finish, with the reason on record. */

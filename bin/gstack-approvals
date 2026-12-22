@@ -32,6 +32,7 @@ import { appendRows, branchExists, buildRow, importAutoplan, locate, readRecord,
 import { isAuthoritativeForChannel, isLabSession } from '../lib/lab-provenance';
 import { isShippingHoldScope } from '../lib/review-stop-policy';
 import { BIN_DIR, runScriptSync } from '../lib/script-invocation';
+import { LOST_REVIEW_SCOPE, lostReviewRulerProblem } from '../lib/lost-review';
 import { acceptedBy, isGstackActor, isRedTeamOnlyFinding, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, RULED_NOTE_SCOPE, ruledNoteRow, ruledNoteSource, ruledNotes, ruledNoteText } from '../lib/ruled-notes';
 import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
@@ -243,6 +244,8 @@ function main(argv: string[]): number {
       if (/^autoplan:/i.test((flags['--source'] ?? '').trim())) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'an autoplan: source is reserved for gstack-approvals import --autoplan' });
       if (TEST_LANE_EXCEPTION_SCOPE.test(flags['--scope'] ?? '')) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a test_lane_exception scope is recorded with gstack-approvals lane-exception' });
       if (/\breview_(round|loop)_grant\b/.test(`${flags['--ask'] ?? ''} ${flags['--scope'] ?? ''}`) || flags['--owner-ref'] !== undefined) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'fix-check and round grants were removed (GST-3562 part 4), so add records no review_loop_grant or review_round_grant row and takes no --owner-ref; a PR at a convergence or fixed2 cap stop goes to the lane\'s Captain, who ships it with notes (gstack-approvals rule) or parks it' });
+      const refusedBy = LOST_REVIEW_SCOPE.test(flags['--scope'] ?? '') && (flags['--outcome'] ?? 'approved') === 'approved' ? lostReviewRulerProblem(process.cwd(), flags['--by'] ?? '', flags['--words'] ?? '') : undefined;
+      if (refusedBy) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: refusedBy });
       const built = buildRow({ ask: flags['--ask'] ?? '', words: flags['--words'] ?? '', by: flags['--by'] ?? '', scope: flags['--scope'] ?? '', pending: flags['--pending'], outcome: flags['--outcome'], date: flags['--date'], source: flags['--source'] }, loc.branch);
       if ('code' in built) return fail(cmd, built);
       rows = [built];
