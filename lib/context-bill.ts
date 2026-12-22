@@ -37,6 +37,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { writeReceipt } from "./egress-receipt";
+import { newestModel } from "./model-families";
 import { resolveStateRoot } from "./state-root";
 import {
   buildContextBillTableData,
@@ -1371,7 +1372,7 @@ export function renderDiff(diff: { rows: DiffRow[]; grew: boolean }): string {
 // --exact defaults to the current model, so it counts what a session pays today.
 // The offline divisors were fitted on claude-opus-4-5's tokenizer; the
 // calibration block shows how far they sit from the current one.
-export const EXACT_DEFAULT_MODEL = "claude-opus-5-6";
+export const EXACT_DEFAULT_MODEL = newestModel('opus');
 const COUNT_TOKENS_URL = "https://api.anthropic.com/v1/messages/count_tokens";
 const EXACT_CONCURRENCY = 8;
 

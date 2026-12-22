@@ -65,7 +65,7 @@ const HISTORICAL_MODEL_CUTOFFS: Readonly<Record<string, string>> = {
   'claude-opus-5-5': '2026-12-22',
 };
 const HISTORICAL_ACCEPTED_FRONTIER_MODELS = [...FRONTIER_MODELS, ...HISTORICAL_FRONTIER_MODELS];
-/** Undated docs/evals results files frozen before SOL_CUTOFF_DATE. */
+/** Undated docs/evals results files frozen before the Sol cutoff in HISTORICAL_MODEL_CUTOFFS. */
 const HISTORICAL_SOL_RESULT_FILES = [
   'docs/evals/pr-round-count-results.md',
   'docs/evals/ship-conductor-fold-results.md',

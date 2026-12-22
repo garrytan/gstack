@@ -119,6 +119,8 @@ describe('the per-status schema', () => {
     expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['docs/evals/new-undated-results.md'], models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(codes('a', { status: 'helps', ...VERDICT, sources: ['docs/evals/ship-panel-plain-reads-results.md'], models: ['gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-11-08-frozen-results'], models: ['claude-opus-5-5', 'gpt-6.1-sol', 'particle-1'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-12-10-results'], models: ['claude-opus-5-5'] })).toEqual([]);
+    expect(codes('a', { status: 'helps', grandfathered: true, ...VERDICT, sources: ['wiki/board/2026-12-10-results'], models: ['claude-opus-5-5', 'gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     // Colon- and slash-prefixed model IDs normalize consistently so Sol and Haiku/Sonnet cannot slip into the low-cost slot.
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-6', 'openai:gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
     expect(codes('a', { status: 'helps', ...VERDICT, models: ['claude-opus-5-6', 'openrouter:openai/gpt-6.2-sol'] })).toEqual(['LEDGER_MODELS_NOT_FRONTIER']);
