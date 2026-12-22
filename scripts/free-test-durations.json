@@ -359,7 +359,7 @@
     "test/autoplan-guard-pty-fixture.test.ts": 89,
     "test/autoplan-guard-reasons.test.ts": 17,
     "test/autoplan-init.test.ts": 1116,
-    "test/autoplan-lean.test.ts": 10378,
+    "test/autoplan-direct.test.ts": 10378,
     "test/autoplan-long-session-observer.test.ts": 83,
     "test/autoplan-method-read-audit.test.ts": 260,
     "test/autoplan-methodology-names.test.ts": 1149,

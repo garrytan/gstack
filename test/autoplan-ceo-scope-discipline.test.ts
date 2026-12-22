@@ -490,7 +490,7 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
 
       // (a) Verified working no-op: optional hardening in prose only + empty gstack-findings fence
       const noopOut = path.join(tmp, 'run-noop');
-      expect(autoplan(['next', '--out', noopOut, '--plan', planPath, '--no-ui', '--no-dx'], { env: e }).status).toBe(0);
+      expect(autoplan(['next', '--out', noopOut, '--plan', planPath, '--full', '--no-ui', '--no-dx'], { env: e }).status).toBe(0);
       submitVoices(
         noopOut,
         'ceo',
@@ -516,7 +516,7 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
 
       // (b) Demonstrated real bug: High finding in gstack-findings fence surfaces repair and flips p1 to b
       const bugOut = path.join(tmp, 'run-bug');
-      expect(autoplan(['next', '--out', bugOut, '--plan', planPath, '--no-ui', '--no-dx'], { env: e }).status).toBe(0);
+      expect(autoplan(['next', '--out', bugOut, '--plan', planPath, '--full', '--no-ui', '--no-dx'], { env: e }).status).toBe(0);
       submitVoices(bugOut, 'ceo', 'Scope confirmed: verify parser and repair any demonstrated bug.', []);
       expect(autoplan(['next', '--out', bugOut], { env: e }).status).toBe(0);
       submitVoices(

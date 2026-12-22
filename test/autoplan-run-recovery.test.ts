@@ -253,7 +253,7 @@ describe('the wave plan through the loop', () => {
     const dir = path.join(TMP, 'wave');
     fs.mkdirSync(dir, { recursive: true });
     const out = path.join(dir, 'run');
-    const first = autoplan(['next', '--out', out, '--plan', WAVE_PLAN, '--no-ui', '--developer-tool', '--agent-primary']);
+    const first = autoplan(['next', '--out', out, '--plan', WAVE_PLAN, '--full', '--no-ui', '--developer-tool', '--agent-primary']);
     expect(first.status, first.stderr).toBe(0);
     expect(first.stdout).toMatch(/^PHASE: ceo snapshot=[0-9a-f]{64} order=ceo,dx,eng$/m);
     for (const phase of ['ceo', 'dx', 'eng']) {

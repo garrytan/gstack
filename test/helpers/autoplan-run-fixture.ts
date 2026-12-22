@@ -106,7 +106,7 @@ export function startSmallRun(dir: string, extraArgs: string[] = []): string {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(plan, SMALL_PLAN);
   const out = path.join(dir, 'run');
-  const first = autoplan(['next', '--out', out, '--plan', plan, '--no-ui', ...extraArgs]);
+  const first = autoplan(['next', '--out', out, '--plan', plan, '--full', '--no-ui', ...extraArgs]);
   if (first.status !== 0) throw new Error(`first next failed: ${first.stderr}\n${first.stdout}`);
   return out;
 }
