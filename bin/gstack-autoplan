@@ -351,16 +351,11 @@ function doClassify(rest: string[], json: boolean): number {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-classify-'));
   let diffText: string | undefined, changedFiles: string[] | undefined, scopeDetected: ReturnType<typeof detectScope>;
   try {
-    const explicitBase = flag(rest, '--base'), base = explicitBase;
+    const base = flag(rest, '--base');
     if (base) {
-      try {
-        const draft = captureDraft(process.cwd(), tmpDir, tmpDir, base);
-        if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
-        else if (explicitBase && draft.none && !/^no code changes against /i.test(draft.none)) throw new RunError('AUTOPLAN_INTERNAL', draft.none, EXIT.fail);
-      } catch (err: unknown) {
-        if (err instanceof RunError) throw err;
-        if (explicitBase) throw new RunError('AUTOPLAN_INTERNAL', err instanceof Error ? err.message : String(err), EXIT.fail);
-      }
+      const draft = captureDraft(process.cwd(), tmpDir, tmpDir, base);
+      if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
+      else if (draft.none && !/^no code changes against /i.test(draft.none)) throw new RunError('AUTOPLAN_INTERNAL', draft.none, EXIT.fail);
     }
     const sc = scaffold(planText);
     if (sc.problem && !sc.text) throw new RunError('PLAN_SECTIONS_INVALID', sc.problem, EXIT.refused);
@@ -506,8 +501,7 @@ function doRule(out: string, rest: string[], json: boolean): number {
   return EXIT.ok;
 }
 
-async function doRun(out: string, args: string[], json: boolean): Promise<number> {
-  const rest = args;
+async function doRun(out: string, rest: string[], json: boolean): Promise<number> {
   const planFile = flag(rest, '--plan'); const marker = planFile && fs.existsSync(planFile) ? readScopeMarker(fs.readFileSync(planFile, 'utf8'), path.resolve(planFile))?.flags : undefined;
   const existing = fs.existsSync(path.join(out, FILES.run)) ? readState(out) : undefined;
   const asked = existing ? !existing.direct : asksForReviewers({ full: rest.includes('--full'), ceoOnly: rest.includes('--ceo-only'), crossfire: rest.includes('--no-outside') ? 'off' : parseCrossfireArgs(rest).crossfire ?? marker?.crossfire });
