@@ -307,6 +307,8 @@ test('shim-dom: literal, braced, bare, free-variable, chained and trailing-slash
     `R=${REPORT}; D=run1; TARGET="$R/dom/$D"; ${SCAN} "$TARGET"`,
     `export R="${REPORT}"; ${SCAN} "${'$'}{R}/dom/run1"`,
     `R="${REPORT}"; R="${REPORT}"; ${SCAN} "$R/dom/run1"`,
+    `R="${REPORT}"; OUT=$(${SCAN} "$R/dom/run1")`,
+    `OUT=$(${SCAN} "${RUN_DIR}")`,
   ]) expect(domScanOfRun(command, RUN_DIR), command).toBe(true);
 });
 
@@ -324,6 +326,7 @@ test('shim-dom: a source-mode scan, another directory, report text and unresolva
     `cat > detector-output.md <<'EOF'\nScan: \`${SCAN} ${RUN_DIR}\`\nEOF`,
     `echo "${SCAN} ${RUN_DIR}"`.replace('scan --format', 'scan-later --format'),
     `${SCAN} ${RUN_DIR}1`,
+    `echo "${SCAN} ${RUN_DIR}"`,
     // Free variable name negative controls: --changed, another folder, two values, unknown values, post-scan assignment.
     CAPTURED_51179060331.replace('scan --format gstack --host claude', 'scan --changed main --format gstack --host claude'),
     CAPTURED_51179060331.replace('"$R/dom/run1" >', '--changed "$R/dom/run1" >'),

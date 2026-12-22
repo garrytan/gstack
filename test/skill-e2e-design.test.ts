@@ -836,7 +836,7 @@ function domScanOfRun(command: string, runDir: string): boolean {
       values.set(a![1]!, values.has(a![1]!) && values.get(a![1]!) !== value ? null : value);
     }
     const scan = /gstack-design-detect\.ts scan ([^&|<>]*)/.exec(statement);
-    const args = wordsOf(scan?.[1] ?? '').map(plain);
+    const args = (scan?.[1]!.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(plain);
     if (!args.includes('--changed') && args.some(a => a?.replace(/\/+$/, '') === runDir)) return true;
   }
   return false;
