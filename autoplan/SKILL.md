@@ -98,7 +98,7 @@ Rules for the answers:
 
 ## 3. Write the plan
 
-Write it to the file plan mode gave you, else `docs/designs/<name>.md` or wherever this repo keeps plans. Plain words: the owner reads this on a phone.
+Write it to `<ACTIVE_PLAN>`: the file plan mode gave you, else `docs/designs/<name>.md` or wherever this repo keeps plans. Plain words: the owner reads this on a phone.
 
 ```markdown
 # <what this does>
@@ -133,14 +133,14 @@ Write it to the file plan mode gave you, else `docs/designs/<name>.md` or wherev
 ```bash
 RUN="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/autoplan/$(date +%Y%m%d-%H%M%S)"
 _EX=$(git rev-parse --git-path info/exclude 2>/dev/null) && mkdir -p "${_EX%/*}" && { grep -qxF /.gstack/tmp/ "$_EX" 2>/dev/null || echo /.gstack/tmp/ >> "$_EX"; }
-GSTACK_SESSION_KIND=interactive ~/.claude/skills/gstack/bin/gstack-autoplan next --out "$RUN" --plan "<PLAN FILE>"
+GSTACK_SESSION_KIND=interactive ~/.claude/skills/gstack/bin/gstack-autoplan next --out "$RUN" --plan "<ACTIVE_PLAN>"
 echo "RUN=$RUN"
 ```
 
-It checks that the four sections are there and prints `REVIEW: none`, or, when the plan names a harm, one `ATTEMPT:`. For an `ATTEMPT:`, give `prompt=` to one subagent, on another model family when this host has one, and submit what it writes; it reads that harm and nothing else, once:
+It checks that the four sections are there and prints `REVIEW: none`, or, when the plan names a harm, one `ATTEMPT:`. For an `ATTEMPT:`, give `prompt=` to one subagent, on another model family when this host has one, and submit what it writes:
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-autoplan submit --out "<RUN>" --phase harm --voice native --result "<result=>" --model "<its model>"
+~/.claude/skills/gstack/bin/gstack-autoplan submit --out "<RUN>" --phase harm --voice native --result "<RESULT_FILE>" --model "<READER_MODEL>"
 ```
 
 If no reader can run, run `gstack-autoplan close --out "<RUN>" --phase harm --deferred "<why>" --by agent:<you>`: the owner then decides whether to go ahead unread. Run `gstack-autoplan next --out "<RUN>"`, then show the owner the ask:
@@ -149,10 +149,10 @@ If no reader can run, run `gstack-autoplan close --out "<RUN>" --phase harm --de
 ~/.claude/skills/gstack/bin/gstack-owner-brief render --captain --out "<RUN>"
 ```
 
-Send everything above its `---` line, word for word: it holds the choices, the alternatives, the trade-offs, what can't be undone, what's still uncertain, and whether anyone read the plan. **STOP** there and wait for the reply. Do not build, and do not answer for them. In plan mode, ExitPlanMode is the approval step: the plan file already holds the same sections, so add the brief's Review line to it first, then record the owner's answer below.
+Send everything above its `---` line, word for word: the choices, the four sections, and whether anyone read the plan. **STOP** there and wait for the reply. Do not build, and do not answer for them. In plan mode, ExitPlanMode is the approval step: the plan file already holds the same sections, so add the brief's Review line to it first, then record the owner's answer below.
 
-- **They approve or pick options:** `~/.claude/skills/gstack/bin/gstack-autoplan answer --out "<RUN>" --gate-rev <n> --reply "<their reply>" --by human`. An `APPLY:` line is a change they accepted: edit the plan file, then run the printed `revise`.
-- **They want something different:** edit the plan file, run `gstack-autoplan revise --out "<RUN>" --plan "<PLAN FILE>"`, and show the new brief. No model reads the edit unless it adds a harm nobody read.
+- **They approve or pick options:** `~/.claude/skills/gstack/bin/gstack-autoplan answer --out "<RUN>" --gate-rev <n> --reply "<picks>" --by human`, with their picks as the brief spells them (`rec`, `as-is`, or tokens like `d1a`). An `APPLY:` line is a change they accepted: edit the plan file, then run the printed `revise`.
+- **They want something different:** edit the plan file, run `gstack-autoplan revise --out "<RUN>" --plan "<ACTIVE_PLAN>"`, and show the new brief. No model reads the edit unless it adds a harm nobody read.
 - **They ask a question:** answer it, then ask again. **They say no:** stop.
 
 Once approved, run `~/.claude/skills/gstack/bin/gstack-autoplan export --out "<RUN>"`, name the plan file, and build it. `/gstack-ship` lands the code.
