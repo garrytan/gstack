@@ -1774,19 +1774,25 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     expect(b.fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']).stdout).toContain(`EARLIER_OPEN: ${PAY_ID}`);
   }, 60_000);
 
-  test('a voices pass that was logged hands on nothing from its own files', () => {
-    const b = branchWith('voices-logged', (l, rows) => {
-      HIDDEN['a separate voices pass that was never logged']!.edit(l, rows);
-      rows.push(voice(rows[1]!, {}));
-    });
-    expect(branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!.open_by_id ?? []).not.toContain(PAY_ID);
+  const openIds = (b: ReturnType<typeof branchWith>) => {
+    const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
+    return { sum, open: branchRounds.unprovenFindingsAt(b.fx.repoDir, b.fx.env, sum, { head: b.fix.head, base: 'main' }).map(f => f.finding).filter(x => !x.startsWith('src.ts:1:rc-')) };
+  };
+  test('a voices pass logged without the critical its reader raised keeps that critical open, and one logged with it lists it once', () => {
+    for (const [name, findings] of [['left-out', []], ['named', [{ fingerprint: PAY_ID, severity: 'CRITICAL', action: 'reported', summary: 'the refund runs twice' }]]] as const) {
+      const b = branchWith(`voices-logged-${name}`, (l, rows) => {
+        HIDDEN['a separate voices pass that was never logged']!.edit(l, rows);
+        rows.push(voice(rows[1]!, { findings, status: findings.length ? 'issues_found' : 'clean' }));
+      });
+      expect(openIds(b).open, name).toEqual([PAY_ID]);
+    }
   }, 60_000);
 
-  test('a pass whose log row names the finding by its reader id or its exact line hands on nothing from its own files', () => {
-    for (const [i, [named, id]] of ([[{ fingerprint: PAY_ID }, PAY_ID], [{ path: './src/pay.ts', line: 7, category: 'money' }, 'src/pay.ts:7:money'], [{ fingerprint: 'src/other.ts:3:security', ledger_id: 'p1/red-team#1' }, 'src/other.ts:3:security']] as const).entries()) {
+  test('a pass whose log row names the finding by its reader id or its exact line hands on nothing from its own files, and the finding stays open', () => {
+    for (const [i, [named, id]] of ([[{ fingerprint: PAY_ID }, PAY_ID], [{ path: './src/pay.ts', line: 7, category: 'money' }, './src/pay.ts:7:money'], [{ fingerprint: 'src/other.ts:3:security', ledger_id: 'p1/red-team#1' }, 'src/other.ts:3:security']] as const).entries()) {
       const b = branchWith(`row-names-it-${i}`, (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); rows[0]!.findings.push({ severity: 'CRITICAL', action: 'fixed', summary: 'the refund runs twice', ...named }); });
-      const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
-      expect(sum.open_by_id?.filter(x => !x.startsWith('src.ts:1:rc-')), JSON.stringify(named)).toEqual([id]);
+      const { sum, open } = openIds(b);
+      expect([sum.open_by_id, open], JSON.stringify(named)).toEqual([undefined, [id]]);
     }
   }, 60_000);
 

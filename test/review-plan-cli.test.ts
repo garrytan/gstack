@@ -239,7 +239,7 @@ describe('gstack-review-plan: the full round 2 on a small fix range (GSTA-152 D6
     expect(out).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=4 /m);
     expect(out).toContain('DISPATCH: outside-voice outside-voice effort=host');
     expect(out).toContain(`FIX_RANGE: runtime_lines=24 base=${rangeBase}`);
-    expect(out).toMatch(/^NEXT: full \(a blocking finding was fixed on a light diff with 24 runtime lines in the fix range: full pass on the range, never a scoped pass, so every reader is in the pass record \(GST-3562\)\)$/m);
+    expect(out).toMatch(/^NEXT: full \(a blocking finding was fixed on a standard diff with 24 runtime lines in the fix range: full pass on the range, never a scoped pass, so every reader is in the pass record \(GST-3562\)\)$/m);
     expect(out).not.toContain('DISPATCH: fix-check');
     expect(out).toMatch(/^DISPATCH: specialist batched effort=\S+ checklists=/m);
     expect(out).toContain('DISPATCH: red-team red-team effort=full');
