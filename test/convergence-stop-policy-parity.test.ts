@@ -974,9 +974,12 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     const d1Human: ShadowBranchStop = { at: new Date().toISOString(), head: s.h2, tree: s.t2, rounds: 1, cap: 2, reason: "Human stop: architecture rejected", unresolved_blockers: [], source: "stop" };
     expect(isTransientOrReversibleStop(d1Human)).toBe(false);
     expect(isPermanentStopLock(d1Human)).toBe(true);
-    const bareHumanStop: ShadowBranchStop = { at: new Date().toISOString(), head: s.h2, tree: s.t2, rounds: 2, cap: 2, reason: "PR_ROUND_CAP", unresolved_blockers: ["rc-1"], source: "stop" };
-    expect(isTransientOrReversibleStop(bareHumanStop)).toBe(false);
-    expect(isPermanentStopLock(bareHumanStop)).toBe(true);
+    // A stop whose whole reason is the retired cap marker locks nothing; the same stop with no reason, or marked as a human's, still locks
+    const bareCapStop: ShadowBranchStop = { at: new Date().toISOString(), head: s.h2, tree: s.t2, rounds: 2, cap: 2, reason: "PR_ROUND_CAP", unresolved_blockers: ["rc-1"], source: "stop" };
+    expect(isTransientOrReversibleStop(bareCapStop)).toBe(false);
+    expect(isPermanentStopLock(bareCapStop)).toBe(false);
+    expect(isPermanentStopLock({ ...bareCapStop, reason: undefined })).toBe(true);
+    expect(isPermanentStopLock({ ...bareCapStop, explicit_human_stop: true })).toBe(true);
   }, 30_000);
 
   test("T14 (Bug 2 — same-(H,T) fix-round readOnlyKeys preservation + genuine read_only negative control): Pass-2 fix + Pass-3 read_only on same head:tree preserves Pass 2 and keeps Pass 3 readOnly", () => {
@@ -1253,13 +1256,15 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
   test("T18 (Bugs 6 & 9 — descendant read_only_review past prior-commit blockers and echoed cap-refusal stop + negative controls)", () => {
     const s = seedConvergingTwoRounds("feat/t18-descendant-readonly");
     const fixed2Env = { ...s.fx.env, GSTACK_CONVERGENCE_DISABLED: "1" };
-    // Same-head H2 has unresolved blockers -> authorized read_only_review on H2 MUST stay blocked at 2-round cap (negative control 1)
+    // Same-head H2 has unresolved blockers -> authorized read_only_review on H2 is never admitted as read-only-verify, and the retired disable switch changes nothing (negative control 1)
     const authH2 = spawnSync("bun", [...bunIsolationArgs(), APPROVALS_BIN, "add", "--ask", "read-only verify", "--words", "approve read-only h2", "--by", "Maintainer", "--scope", `read_only_review ${s.h2}`, "--outcome", "approved"], { cwd: s.fx.repoDir, env: s.fx.env, encoding: "utf8", timeout: 30_000 });
     expect(authH2.status, String(authH2.stdout) + String(authH2.stderr)).toBe(0);
     const gateSameHeadFixed2 = branchRounds.evaluateDispatchGate(s.fx.repoDir, fixed2Env, { base: "main", kind: "pass", nextStep: "full", readOnly: true });
-    expect(gateSameHeadFixed2?.allowed).toBe(false);
+    expect(gateSameHeadFixed2?.mode).not.toBe("read-only-verify");
     const gateSameHeadConv = branchRounds.evaluateDispatchGate(s.fx.repoDir, s.fx.env, { base: "main", kind: "pass", nextStep: "full", readOnly: true });
     expect(gateSameHeadConv?.mode).not.toBe("read-only-verify");
+    expect(gateSameHeadFixed2?.allowed).toBe(gateSameHeadConv?.allowed);
+    expect(gateSameHeadFixed2?.mode).toBe(gateSameHeadConv?.mode);
 
     // Advance to descendant fix commit H3 (clean tree, zero same-head findings)
     const c3 = s.fx.commitFile("app.ts", "export const v = 33;\n", "r3 fix prior blockers");
@@ -1276,9 +1281,13 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(gateDesc?.allowed, gateDesc?.reason).toBe(true);
     expect(gateDesc?.mode).toBe("read-only-verify");
 
-    // Negative control 2: cap-refusal stop at H3 introducing a fresh non-ancestor blocker stays blocked
+    // Negative control 2: a stop at H3 introducing a fresh non-ancestor blocker stays blocked when it names a real reason; a count-only one does not
     const ledFresh = s.fx.readLedger();
     ledFresh.stops.at(-1)!.unresolved_blockers.push("app.ts:99:fresh-h3-blocker");
+    fs.writeFileSync(s.fx.ledgerPath(), JSON.stringify(ledFresh, null, 2) + "\n");
+    const gateFreshCountOnly = branchRounds.evaluateDispatchGate(s.fx.repoDir, fixed2Env, { base: "main", kind: "pass", nextStep: "full", readOnly: true });
+    expect(gateFreshCountOnly?.allowed, gateFreshCountOnly?.reason).toBe(true);
+    ledFresh.stops.at(-1)!.reason = "PR_ROUND_CAP: convergence stopped (stop_captain_rescope: material_scope_drift)";
     fs.writeFileSync(s.fx.ledgerPath(), JSON.stringify(ledFresh, null, 2) + "\n");
     expect(branchRounds.evaluateDispatchGate(s.fx.repoDir, fixed2Env, { base: "main", kind: "pass", nextStep: "full", readOnly: true })?.allowed).toBe(false);
 
@@ -1371,7 +1380,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     // All 8 open findings (4 Step-9 + 4 Step-11) stay tracked as open blockers
     expect(resPanel.dedup_summary.deduped_open_substantive_count).toBe(8);
 
-    // Case (a2): R2 -> R3 continuity — adversarial-native and targeted ran in R2, so in R3 they ARE matched!
+    // Case (a2): R2 -> R3 continuity — adversarial-native and targeted ran in R2, so in R3 they ARE matched and their new findings count against the trend!
     const r3Churning = [
       ...["rc-s9-new-1", "rc-s9-new-2", "rc-s9-new-3", "rc-s9-new-4", "rc-adv-1", "rc-adv-2", "rc-tgt-1", "rc-tgt-2"].map((rc, i) => mkF(`r3-c${i}`, rc, "high", "verified_closed", h3)),
       ...Array.from({ length: 5 }, (_, i) => mkF(`r3-adv-n${i}`, `rc-r3-adv-${i}`, "high", "open", h3, { voice: "adversarial-native" })),
@@ -1379,11 +1388,12 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     ];
     const r3Snap = { round_number: 3, pr_ref: "demo/repo#20", evaluated_head_sha: h3, evaluated_tree_sha: t3, evaluated_at_utc: "2026-12-16T12:15:00Z", review_roles_completed: ["specialist", "red-team", "adversarial-native", "targeted"], scope_drift_detected: false, findings: r3Churning };
     const resR3Churn = evaluateConvergence(mkEval([r1Snap, r2Snap, r3Snap]));
-    expect(resR3Churn.allow_continue).toBe(false);
+    expect(resR3Churn.allow_continue).toBe(true);
     expect(resR3Churn.can_ship).toBe(false);
-    expect(resR3Churn.decision).toBe("stop_captain_rescope");
+    expect(resR3Churn.decision).toBe("allow_converging_continue");
+    expect(resR3Churn.gate_results.closures_gt_new_substantive).toBe(false);
 
-    // Case (b): Same voices expanding 6 -> 11 STILL triggers true-positive stop_captain_rescope
+    // Case (b): Same voices expanding 6 -> 11 STILL count against the trend, which is reported and no longer stops the review
     const r1Six = Array.from({ length: 6 }, (_, i) => mkF(`b1-${i + 1}`, `rc-b-${i + 1}`, "high", "open", h1));
     const r2Eleven = [
       ...Array.from({ length: 6 }, (_, i) => mkF(`b2-c${i + 1}`, `rc-b-${i + 1}`, "high", "verified_closed", h2)),
@@ -1393,13 +1403,14 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       { ...r1Snap, findings: r1Six },
       { ...r2Snap, review_roles_completed: ["specialist", "red-team"], findings: r2Eleven },
     ]));
-    expect(resSameVoices.allow_continue).toBe(false);
+    expect(resSameVoices.allow_continue).toBe(true);
     expect(resSameVoices.can_ship).toBe(false);
-    expect(resSameVoices.decision).toBe("stop_captain_rescope");
-    expect(resSameVoices.stop_reasons).toEqual(["closures_not_greater_than_new"]);
+    expect(resSameVoices.decision).toBe("allow_converging_continue");
+    expect(resSameVoices.gate_results.closures_gt_new_substantive).toBe(false);
+    expect(resSameVoices.stop_reasons).toEqual([]);
     expect(resSameVoices.advisory_signals).toContain("severity_not_falling");
 
-    // Case (c): Safety controls — critical defect, prior-clean voice, custom voice name, omitted roles, and Step-9 churn still halt; serious regression surfaces advisory while keeping can_ship=false
+    // Case (c): Safety controls — a critical defect still halts; a prior-clean voice, custom voice name and omitted roles still count against the trend; serious regression surfaces advisory while keeping can_ship=false
     const resFirstTimeCrit = evaluateConvergence(mkEval([
       r1Snap,
       { ...r2Snap, findings: [...r2Expanded.slice(0, 11), mkF("r2-adv-crit", "rc-adv-crit", "critical", "open", h2, { voice: "adversarial-native" })] },
@@ -1416,27 +1427,33 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(resFirstTimeReg.can_ship).toBe(false);
     expect(resFirstTimeReg.advisory_signals).toContain("serious_regression_detected");
 
-    // Voice already ran cleanly in R1 -> NOT first-time in R2 -> 7 -> 8 stops
+    // Voice already ran cleanly in R1 -> NOT first-time in R2 -> 7 -> 8 counts against the trend
     const resAlreadyRan = evaluateConvergence(mkEval([
       { ...r1Snap, review_roles_completed: ["specialist", "red-team", "adversarial-native", "targeted"] },
       r2Snap,
     ]));
-    expect(resAlreadyRan.allow_continue).toBe(false);
-    expect(resAlreadyRan.decision).toBe("stop_captain_rescope");
+    expect(resAlreadyRan.allow_continue).toBe(true);
+    expect(resAlreadyRan.can_ship).toBe(false);
+    expect(resAlreadyRan.decision).toBe("allow_converging_continue");
+    expect(resAlreadyRan.gate_results.closures_gt_new_substantive).toBe(false);
 
     // Forged arbitrary voice name normalizes to step9 -> cannot bypass trend
     const resForgedVoice = evaluateConvergence(mkEval([
       r1Snap,
       { ...r2Snap, findings: r2Expanded.map((f) => f.voice_class ? { ...f, voice_class: "custom-made-up-voice" } : f) },
     ]));
-    expect(resForgedVoice.allow_continue).toBe(false);
-    expect(resForgedVoice.decision).toBe("stop_captain_rescope");
+    expect(resForgedVoice.allow_continue).toBe(true);
+    expect(resForgedVoice.can_ship).toBe(false);
+    expect(resForgedVoice.decision).toBe("allow_converging_continue");
+    expect(resForgedVoice.gate_results.closures_gt_new_substantive).toBe(false);
 
-    // Omitting review_roles_completed on R1 fails closed -> stops
+    // Omitting review_roles_completed on R1 grants no first-time credit -> counts against the trend
     const { review_roles_completed: _omit, ...r1NoRoles } = r1Snap;
     const resOmitRoles = evaluateConvergence(mkEval([r1NoRoles, r2Snap]));
-    expect(resOmitRoles.allow_continue).toBe(false);
-    expect(resOmitRoles.decision).toBe("stop_captain_rescope");
+    expect(resOmitRoles.allow_continue).toBe(true);
+    expect(resOmitRoles.can_ship).toBe(false);
+    expect(resOmitRoles.decision).toBe("allow_converging_continue");
+    expect(resOmitRoles.gate_results.closures_gt_new_substantive).toBe(false);
 
     // Live review-log.jsonl E2E: R1 Step-9 (7 high) -> R2 Step-9 (4 high, 7/7 closed) + edge-case-audit (2 high) + targeted inline (2 high) -> continues to R3!
     const fx = makeParityRepo("feat/t20-live-panel-expansion");
@@ -1752,8 +1769,10 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     }
     expect(isMachineLocalRefusalReason("convergence fail-closed: persisted_state_corrupt_json")).toBe(true);
     expect(isPermanentStopLock({ source: "cap-refusal", reason: "convergence fail-closed: persisted_state_corrupt_json", rounds: 2 })).toBe(false);
-    expect(isPermanentStopLock({ source: "cap-refusal", reason: "convergence fail-closed: persisted_rollback_active", rounds: 2 })).toBe(true);
-    expect(isAttemptScopedStopReason("convergence fail-closed: persisted_rollback_active")).toBe(false);
+    expect(isPermanentStopLock({ source: "cap-refusal", reason: "convergence fail-closed: persisted_state_unreadable", rounds: 2 })).toBe(true);
+    expect(isAttemptScopedStopReason("convergence fail-closed: persisted_state_unreadable")).toBe(false);
+    // The retired rollback flag only restored the 2-round cap, so an old stop naming it alone locks nothing
+    expect(isPermanentStopLock({ source: "cap-refusal", reason: "convergence fail-closed: persisted_rollback_active", rounds: 2 })).toBe(false);
 
     const fxV = makeParityRepo("feat/t24-voice-spoof-dup");
     const vc1 = fxV.commitFile("v.ts", "export const v = 1;\n", "r1");
@@ -1792,8 +1811,10 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       stops: [],
     }, null, 2) + "\n");
     const gateV = evaluateLiveConvergenceGate(fxV.repoDir, fxV.env, { summary: fxV.readSummary(), ledger: fxV.readLedger(), nowMs });
-    expect(gateV.allowed).toBe(false);
-    expect(gateV.decision?.decision, String(gateV.reason) + " | " + JSON.stringify(gateV.decision?.stop_reasons)).toBe("stop_captain_rescope");
+    expect(gateV.allowed, gateV.reason).toBe(true);
+    expect(gateV.decision?.decision).toBe("allow_converging_continue");
+    expect(gateV.decision?.can_ship).toBe(false);
+    expect(gateV.decision?.gate_results.closures_gt_new_substantive).toBe(false);
 
     const fxLeg = makeParityRepo("feat/t24-short-sha-order");
     const h0 = fxLeg.head();
@@ -2045,8 +2066,10 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       stops: [],
     }, null, 2) + "\n");
     const gateSp = evaluateLiveConvergenceGate(fxSp.repoDir, fxSp.env, { summary: fxSp.readSummary(), ledger: fxSp.readLedger(), nowMs });
-    expect(gateSp.allowed).toBe(false);
-    expect(gateSp.decision?.decision).toBe("stop_captain_rescope");
+    expect(gateSp.allowed, gateSp.reason).toBe(true);
+    expect(gateSp.decision?.decision).toBe("allow_converging_continue");
+    expect(gateSp.decision?.can_ship).toBe(false);
+    expect(gateSp.decision?.gate_results.closures_gt_new_substantive).toBe(false);
 
     // P2-S4: markTrailingReadOnlyOverlaps preserves Pass 2 when Pass 3 read_only starts 2s later and runs 58s
     const fxOv = makeParityRepo("feat/t26-readonly-overlap-timing");
@@ -2099,7 +2122,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     ].join("\n"));
     expect(branchRounds.unresolvedCapStopAt(fxCarry.repoDir, fxCarry.env, { branch: fxCarry.branch, head: cy2.head, tree: cy2.tree, body: fs.readFileSync(carryBodyPath, "utf8"), base: "main" }).blocked).toBe(true);
 
-    // Fix 6: matchesOriginalInterruptedManifest allows an admitted in-progress Pass 2 (rounds === cap) with its open review start token
+    // Fix 6: matchesOriginalInterruptedManifest allows an in-progress Pass 2 with its open review start token at any round count, and never one whose start token it does not hold
     const fxM = makeParityRepo("feat/t26-pass2-inprogress-stage");
     const mfDir = path.join(fxM.root, "p2");
     fs.mkdirSync(mfDir, { recursive: true });
@@ -2109,7 +2132,8 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     const startUuid = "11111111-2222-4333-8444-555555555555";
     const meta = { out: mfDir, ledger: ledFile, diff_base: fxM.head(), bound_head: fxM.head(), bound_tree: fxM.tree(), log_starts: { review: startUuid } };
     const unconsumed = [{ token: startUuid, file: fxM.reviewLogPath(), branch: fxM.branch, skill: "review", wtree: fxM.tree(), started_at: new Date().toISOString() }];
-    expect(branchStarts.matchesOriginalInterruptedManifest(fxM.repoDir, mfPath, meta, 2, 2, unconsumed, { admittedInProgress: false })).toBe(false);
+    expect(branchStarts.matchesOriginalInterruptedManifest(fxM.repoDir, mfPath, meta, 2, 2, unconsumed, { admittedInProgress: false })).toBe(true);
+    expect(branchStarts.matchesOriginalInterruptedManifest(fxM.repoDir, mfPath, meta, 2, 2, [{ ...unconsumed[0]!, token: "99999999-2222-4333-8444-555555555555" }], { admittedInProgress: true })).toBe(false);
     expect(branchStarts.matchesOriginalInterruptedManifest(fxM.repoDir, mfPath, meta, 2, 2, unconsumed, { admittedInProgress: true })).toBe(true);
   }, 60_000);
 
@@ -2197,7 +2221,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     branchRounds.recordCapRefusal(fxCap.repoDir, fxCap.env, { reason: "PR_ROUND_CAP: (convergence stopped (stop_objective_elapsed_ceiling: objective_elapsed_ceiling_reached))" });
     expect(fxCap.readLedger().stops.some((st) => isPermanentConvergenceStop(st))).toBe(true);
 
-    // 5. isLegacyReasonlessCapStopReconciled sanitizes branch name, enforces head/tree agreement over run, and rejects passes > 2
+    // 5. isLegacyReasonlessCapStopReconciled sanitizes branch name, enforces head/tree agreement over run, and never depends on the pass count
     const hA = "a".repeat(40), tA = "b".repeat(40), hB = "c".repeat(40), tB = "d".repeat(40);
     expect(isLegacyReasonlessCapStopReconciled(
       { mark: "stop", head: hA, tree: tA, run: "run-1", review_loop: { passes: 2, blocking_found: 1, rounds: 2 } },
@@ -2210,7 +2234,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(isLegacyReasonlessCapStopReconciled(
       { mark: "stop", head: hA, tree: tA, run: "run-1", review_loop: { passes: 3, blocking_found: 1, rounds: 3 } },
       [{ source: "cap-refusal", head: hA, tree: tA, run: "run-1", reason: "PR_ROUND_CAP: review_cap_mode=fixed2", reversible_opt_out: true }],
-    )).toBe(false);
+    )).toBe(true);
 
     // 6. PERMANENT_CONVERGENCE_STOP_RE covers persisted symlink/path-unsafe/invalid_project_slug fail-closed stops
     for (const reason of [
@@ -2595,8 +2619,10 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       stops: [],
     }, null, 2) + "\n");
     const uncorrobTgt = evaluateLiveConvergenceGate(fxTgt.repoDir, fxTgt.env, { summary: fxTgt.readSummary(), ledger: fxTgt.readLedger(), nowMs });
-    expect(uncorrobTgt.allowed).toBe(false);
-    expect(uncorrobTgt.decision?.decision).toBe("stop_captain_rescope");
+    expect(uncorrobTgt.allowed, uncorrobTgt.reason).toBe(true);
+    expect(uncorrobTgt.decision?.decision).toBe("allow_converging_continue");
+    expect(uncorrobTgt.decision?.can_ship).toBe(false);
+    expect(uncorrobTgt.decision?.gate_results.closures_gt_new_substantive).toBe(false);
     // Uncorroborated Step-9 adversarial-native labels are also pinned to step9, whereas a matching Step-11 adversarial-review row promotes them cleanly
     const fxAdv = makeParityRepo("feat/t28-corroborated-step11-adv-promo");
     const av1 = fxAdv.commitFile("av.ts", "export const av = 1;\n", "av1");
@@ -2622,7 +2648,11 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       ],
       stops: [],
     }, null, 2) + "\n");
-    expect(evaluateLiveConvergenceGate(fxAdv.repoDir, fxAdv.env, { summary: fxAdv.readSummary(), ledger: fxAdv.readLedger(), nowMs }).allowed).toBe(false);
+    const uncorrobAdv = evaluateLiveConvergenceGate(fxAdv.repoDir, fxAdv.env, { summary: fxAdv.readSummary(), ledger: fxAdv.readLedger(), nowMs });
+    expect(uncorrobAdv.allowed, uncorrobAdv.reason).toBe(true);
+    expect(uncorrobAdv.decision?.decision).toBe("allow_converging_continue");
+    expect(uncorrobAdv.decision?.can_ship).toBe(false);
+    expect(uncorrobAdv.decision?.gate_results.closures_gt_new_substantive).toBe(false);
     fxAdv.appendReviewRow({
       skill: "adversarial-review", via: "ship", pass: 2, source: "in-host", commit_full: av2.head, tree: av2.tree, status: "issues_found", completed: true,
       review_binding: { state: "verified", start_wtree: av2.tree, end_wtree: av2.tree }, timestamp: tTg2,
@@ -2633,6 +2663,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     });
     const corrobAdv = evaluateLiveConvergenceGate(fxAdv.repoDir, fxAdv.env, { summary: fxAdv.readSummary(), ledger: fxAdv.readLedger(), nowMs });
     expect(corrobAdv.allowed, corrobAdv.reason).toBe(true);
+    expect(corrobAdv.decision?.gate_results.closures_gt_new_substantive).toBe(true);
 
     // (d) stop_retroactive_unlock_forbidden self-escalation prevention: refused dispatch on bare soft stop MUST NOT brick Captain read_only_review
     const fxSoft = makeParityRepo("feat/t28-soft-stop-no-self-escalation");
@@ -2645,11 +2676,8 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
         { id: "r1", round_kind: "full", source: "dispatch", head: sf1.head, tree: sf1.tree, wtree: sf1.tree, started_at: new Date(nowMs - 120_000).toISOString(), completed_at: new Date(nowMs - 90_000).toISOString(), status: "clean", blocking_open: [], evidence_paths: [] },
         { id: "r2", round_kind: "full", source: "dispatch", head: sf1.head, tree: sf1.tree, wtree: sf1.tree, started_at: new Date(nowMs - 80_000).toISOString(), completed_at: new Date(nowMs - 60_000).toISOString(), status: "clean", blocking_open: [], evidence_paths: [] },
       ],
-      stops: [],
+      stops: [{ at: t60sAgo, run: "bare-soft-1", head: sf1.head, tree: sf1.tree, rounds: 2, cap: 2, unresolved_blockers: ["sf.ts:1:bug"], evidence_paths: [], source: "stop" }],
     }, null, 2) + "\n");
-    branchRounds.recordBranchStop(fxSoft.repoDir, fxSoft.env, {
-      run: "bare-soft-1", head: sf1.head, tree: sf1.tree, passes: 2, unresolvedBlockers: [], reason: "PR_ROUND_CAP",
-    });
     // Attempt an unapproved normal dispatch -> refused with stop_retroactive_unlock_forbidden
     const refusedDisp = branchRounds.recordDispatchedRound(fxSoft.repoDir, fxSoft.env, {
       out: path.join(fxSoft.root, "p3-refused"), passId: "p3", ledger: path.join(fxSoft.root, "p3-refused/review-ledger.jsonl"), merged: path.join(fxSoft.root, "p3-refused/merged.jsonl"), base: "main",
@@ -2677,7 +2705,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     const fxPrSoft = makeParityRepo("feat/t28-pr-body-soft-no-escalation");
     const ps1 = fxPrSoft.commitFile("ps.ts", "export const ps = 1;\n", "ps1");
     const ps2 = fxPrSoft.commitFile("ps.ts", "export const ps = 2;\n", "ps2");
-    const barePrBody = ["## Summary", "", "Bare soft stop.", "", "```gstack-receipt-runs", JSON.stringify({ head: ps1.head, tree: ps1.tree, run: "pr-soft-1", at: t60sAgo, mark: "stop", review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 } }), "```"].join("\n");
+    const barePrBody = ["## Summary", "", "Bare soft stop.", "", "```gstack-receipt-runs", JSON.stringify({ head: ps1.head, tree: ps1.tree, run: "pr-soft-1", at: t60sAgo, mark: "stop", review_loop: { passes: 2, blocking_found: 1, deferred: 0, rounds: 2 } }), "```"].join("\n");
     const prRefused = branchRounds.recordDispatchedRound(fxPrSoft.repoDir, fxPrSoft.env, {
       out: path.join(fxPrSoft.root, "p3-ref"), passId: "p3", ledger: path.join(fxPrSoft.root, "p3-ref/review-ledger.jsonl"), merged: path.join(fxPrSoft.root, "p3-ref/merged.jsonl"), base: "main", prBody: barePrBody,
     });
@@ -2732,12 +2760,21 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       { cwd: fxGate.repoDir, env: fxGate.env, encoding: "utf8", timeout: 30_000 },
     );
     expect(unverifiedFixed2Res.status, String(unverifiedFixed2Res.stdout) + String(unverifiedFixed2Res.stderr)).toBe(3);
-    expect(unverifiedFixed2Res.stderr).toContain("fixed2/rollback mode is not active");
+    expect(unverifiedFixed2Res.stderr).toContain("review rounds have no cap and no older cap refusal exists at this revision");
     // None of those transient stops may reconcile an unrelated reasonless legacy mark:stop
     const reasonlessAtGt1 = { mark: "stop" as const, head: gt1.head, tree: gt1.tree, run: "legacy-1", review_loop: { passes: 2, blocking_found: 1, rounds: 2 } };
     expect(isLegacyReasonlessCapStopReconciled(reasonlessAtGt1, [dirtyStop, histStop, dirtyEvenUnderFixed2])).toBe(false);
-    // Verified active fixed2 mode DOES stamp reversible_opt_out: true
-    const verifiedFixed2Stop = runCmdStop("t28-verified-f2", ["--reason", "fixed2"], { GSTACK_REVIEW_CAP_MODE: "fixed2" });
+    // The retired fixed2 switch verifies nothing either; only an older cap refusal at this revision DOES stamp reversible_opt_out: true
+    const stopsBeforeRetired = fxGate.readLedger().stops.length;
+    const retiredFixed2Res = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", gtBody, "--run", "t28-retired-f2", "--since", new Date(nowMs - 60_000).toISOString(), "--reason", "fixed2"],
+      { cwd: fxGate.repoDir, env: { ...fxGate.env, GSTACK_REVIEW_CAP_MODE: "fixed2" }, encoding: "utf8", timeout: 30_000 },
+    );
+    expect(retiredFixed2Res.status, String(retiredFixed2Res.stdout) + String(retiredFixed2Res.stderr)).toBe(3);
+    expect(fxGate.readLedger().stops.length).toBe(stopsBeforeRetired);
+    branchRounds.recordCapRefusal(fxGate.repoDir, fxGate.env, { reason: "PR_ROUND_CAP: review_cap_mode=fixed2" });
+    const verifiedFixed2Stop = runCmdStop("t28-verified-f2", ["--reason", "fixed2"]);
     expect(verifiedFixed2Stop.reversible_opt_out).toBe(true);
 
     // (f) sanitizeStopReason Windows single-backslash + forward-slash + /root/ redaction aligned with HOME_PATH / publicReceiptLeaks
@@ -2830,7 +2867,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     fxSoftStop.writeRoundsLedger([
       { id: "r1", round_kind: "full", source: "dispatch", head: ss1.head, tree: ss1.tree, wtree: ss1.tree, started_at: new Date(nowMs - 120_000).toISOString(), completed_at: new Date(nowMs - 90_000).toISOString(), status: "issues_found", blocking_open: ["ss.ts:1:bug"], evidence_paths: [] },
       { id: "r2", round_kind: "full", source: "dispatch", head: ss1.head, tree: ss1.tree, wtree: ss1.tree, started_at: new Date(nowMs - 80_000).toISOString(), completed_at: new Date(nowMs - 60_000).toISOString(), status: "issues_found", blocking_open: ["ss.ts:1:bug"], evidence_paths: [] },
-    ], [{ at: new Date(nowMs - 55_000).toISOString(), head: ss1.head, tree: ss1.tree, rounds: 2, cap: 2, reason: "PR_ROUND_CAP", unresolved_blockers: ["ss.ts:1:bug"], evidence_paths: [], source: "stop" }]);
+    ], [{ at: new Date(nowMs - 55_000).toISOString(), head: ss1.head, tree: ss1.tree, rounds: 2, cap: 2, reason: "", unresolved_blockers: ["ss.ts:1:bug"], evidence_paths: [], source: "stop" }]);
     fxSoftStop.appendReviewRow(mkVerifiedRow({ pass: 2, head: ss2.head, tree: ss2.tree, ts: tNowIso, status: "issues_found", findings: [{ root_cause_id: "ss.ts:1:bug", severity: "high", blocking: true, action: "open", path: "ss.ts", line: 1, summary: "bug", evidence: { reproducer_type: "test_case", reference: "test/ss.ts", revision_sha: ss2.head } }] }));
     const ssRef = branchRounds.recordDispatchedRound(fxSoftStop.repoDir, fxSoftStop.env, {
       out: path.join(fxSoftStop.root, "p3-ref"), passId: "p3", ledger: path.join(fxSoftStop.root, "p3-ref/review-ledger.jsonl"), merged: path.join(fxSoftStop.root, "p3-ref/merged.jsonl"), base: "main",
@@ -2856,7 +2893,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     fxVoiceRo.writeRoundsLedger([
       { id: "r1", round_kind: "full", source: "dispatch", head: vr1.head, tree: vr1.tree, wtree: vr1.tree, started_at: new Date(nowMs - 120_000).toISOString(), completed_at: new Date(nowMs - 90_000).toISOString(), status: "issues_found", blocking_open: ["vr.ts:1:bug"], evidence_paths: [] },
       { id: "r2", round_kind: "full", source: "dispatch", head: vr1.head, tree: vr1.tree, wtree: vr1.tree, started_at: new Date(nowMs - 80_000).toISOString(), completed_at: new Date(nowMs - 60_000).toISOString(), status: "issues_found", blocking_open: ["vr.ts:1:bug"], evidence_paths: [] },
-    ], [{ at: new Date(nowMs - 55_000).toISOString(), head: vr1.head, tree: vr1.tree, rounds: 2, cap: 2, reason: "PR_ROUND_CAP", unresolved_blockers: ["vr.ts:1:bug"], evidence_paths: [], source: "stop" }]);
+    ], [{ at: new Date(nowMs - 55_000).toISOString(), head: vr1.head, tree: vr1.tree, rounds: 2, cap: 2, reason: "", unresolved_blockers: ["vr.ts:1:bug"], evidence_paths: [], source: "stop" }]);
     const vrRef = branchRounds.recordDispatchedRound(fxVoiceRo.repoDir, fxVoiceRo.env, {
       out: path.join(fxVoiceRo.root, "p3-ref"), passId: "p3", ledger: path.join(fxVoiceRo.root, "p3-ref/review-ledger.jsonl"), merged: path.join(fxVoiceRo.root, "p3-ref/merged.jsonl"), base: "main",
     });
@@ -2888,7 +2925,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     });
     expect(vrPassVoices?.allowed, vrPassVoices?.reason).toBe(true);
 
-    // (j) invalid_fail_closed & postReview refusals MUST NOT be misclassified as reversible 2-round opt-outs
+    // (j) an unknown cap mode is ignored, and evidence & postReview refusals MUST NOT be misclassified as reversible 2-round opt-outs
     const fxInv = makeParityRepo("feat/t28-invalid-config-not-reversible");
     const iv1 = fxInv.commitFile("iv.ts", "export const iv = 1;\n", "iv1");
     const iv2 = fxInv.commitFile("iv.ts", "export const iv = 2;\n", "iv2");
@@ -2906,7 +2943,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     const invCapStop = fxInv.readLedger().stops.at(-1)!;
     expect(invCapStop.reversible_opt_out).toBeUndefined();
     expect(invCapStop.transient_refusal).toBeUndefined();
-    expect(invCapStop.reason).toContain("invalid_fail_closed");
+    expect(invCapStop.reason).toContain("convergence fail-closed: missing_authoritative_review_log_row");
     const invBody = path.join(fxInv.root, "iv-pr.md");
     fs.writeFileSync(invBody, "## Summary\n\nInvalid config stop.\n");
     const invCmd = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", invBody, "--run", "iv-stop-1", "--since", new Date(nowMs - 60_000).toISOString()], { cwd: fxInv.repoDir, env: bogusEnv, encoding: "utf8", timeout: 30_000 });
@@ -2916,7 +2953,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(isLegacyReasonlessCapStopReconciled(bareAtIv2, fxInv.readLedger().stops)).toBe(false);
     const postRevGate = branchRounds.evaluateDispatchGate(fxInv.repoDir, fxInv.env, { base: "main", kind: "plan", nextStep: "scoped", postReview: true });
     expect(postRevGate?.allowed).toBe(false);
-    expect(postRevGate?.reason).toContain("post-review scoped dispatch blocked at review cap");
+    expect(postRevGate?.reason).toContain("convergence fail-closed: missing_authoritative_review_log_row");
 
     // (k) retry-incomplete convergence admission enforces 24h ceiling against failedSameRev active time (blocks >=24h, admits crashed 5m)
     const fxRet = makeParityRepo("feat/t28-retry-incomplete-elapsed-ceiling");
@@ -2987,18 +3024,23 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(mfResCap2?.allowed).toBe(false);
     expect(mfResCap2?.reason).toContain("reached ceiling (2h)");
 
-    // (m) kind='plan' + blockingOpen=true preserves permanent convergence stop / invalid_fail_closed conv.reason, and non-fixed2 render/voicesOnly fall-throughs never emit REVERSIBLE_TWO_ROUND_CAP_RE
+    // (m) kind='plan' + blockingOpen=true preserves a permanent fail-closed conv.reason, and render/voicesOnly fall-throughs refused on invalid persisted state never emit REVERSIBLE_TWO_ROUND_CAP_RE
+    const invStateFile = convergenceStatePath(fxInv.env, fxInv.slug, fxInv.branch);
+    fs.mkdirSync(path.dirname(invStateFile), { recursive: true });
+    fs.writeFileSync(invStateFile, JSON.stringify({ pilot_config: { rollback_state: { active: "yes" } } }) + "\n");
     const planBlockInv = branchRounds.evaluateDispatchGate(fxInv.repoDir, bogusEnv, { base: "main", kind: "plan", nextStep: "full", blockingOpen: true });
     expect(planBlockInv?.allowed).toBe(false);
     expect(planBlockInv?.reversibleOptOut).toBeFalsy();
-    expect(planBlockInv?.reason).toContain("invalid_fail_closed");
+    expect(planBlockInv?.reason).toContain("invalid_persisted_rollback_state");
     expect(isReversibleTwoRoundCapReason(planBlockInv?.reason)).toBe(false);
     const renderFallthrough = branchRounds.evaluateDispatchGate(fxInv.repoDir, fxInv.env, { base: "main", kind: "render", role: "red-team" });
     expect(renderFallthrough?.allowed).toBe(false);
+    expect(renderFallthrough?.reason).toContain("invalid_persisted_rollback_state");
     expect(renderFallthrough?.reversibleOptOut).toBeFalsy();
     expect(isReversibleTwoRoundCapReason(renderFallthrough?.reason)).toBe(false);
     const voicesFallthrough = branchRounds.evaluateDispatchGate(fxInv.repoDir, fxInv.env, { base: "main", kind: "pass", voicesOnly: true, nextStep: "voices" });
     expect(voicesFallthrough?.allowed).toBe(false);
+    expect(voicesFallthrough?.reason).toContain("invalid_persisted_rollback_state");
     expect(voicesFallthrough?.reversibleOptOut).toBeFalsy();
     expect(isReversibleTwoRoundCapReason(voicesFallthrough?.reason)).toBe(false);
 
@@ -3013,7 +3055,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     fs.writeFileSync(spBody, "## Summary\n\nSpoofed fixed2 stop test.\n");
     const spCmd = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", spBody, "--run", "sp-1", "--since", new Date(nowMs - 60_000).toISOString(), "--reason", "fixed2"], { cwd: fxSpoof.repoDir, env: fxSpoof.env, encoding: "utf8", timeout: 30_000 });
     expect(spCmd.status, String(spCmd.stdout) + String(spCmd.stderr)).toBe(3);
-    expect(spCmd.stderr).toContain("fixed2/rollback mode is not active");
+    expect(spCmd.stderr).toContain("review rounds have no cap and no older cap refusal exists at this revision");
     expect(fxSpoof.readLedger().stops.length).toBe(0);
     expect(fs.readFileSync(spBody, "utf8")).not.toContain("gstack-receipt-runs");
 
@@ -3039,7 +3081,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(exLastStop.reason).toBe("PR_ROUND_CAP");
     expect(isHardPermanentStopLock(exLastStop)).toBe(false);
 
-    // (p) Non-fixed2 blockingOpen cap-refusal & stage null-manifest fallthrough never forge reversible_opt_out or pass cmdStop --reason fixed2
+    // (p) blockingOpen cap-refusal & stage null-manifest fallthrough never forge reversible_opt_out or pass cmdStop --reason fixed2
     const fxBo = makeParityRepo("feat/t28-blocking-open-non-fixed2-cap-refusal");
     const bo1 = fxBo.commitFile("bo.ts", "export const bo = 1;\n", "bo1");
     const bo2 = fxBo.commitFile("bo.ts", "export const bo = 2;\n", "bo2");
@@ -3081,8 +3123,15 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(boAfterFix?.allowed, boAfterFix?.reason).toBe(true);
     const stageNullFallthrough = branchRounds.evaluateDispatchGate(fxInv.repoDir, fxInv.env, { base: "main", kind: "stage", stage: "specialists" });
     expect(stageNullFallthrough?.allowed).toBe(false);
+    expect(stageNullFallthrough?.reason).toContain("invalid_persisted_rollback_state");
     expect(stageNullFallthrough?.reversibleOptOut).toBeFalsy();
     expect(isReversibleTwoRoundCapReason(stageNullFallthrough?.reason)).toBe(false);
+    // Without that state the same three calls go ahead at 2 rounds: no count refuses them
+    fs.rmSync(invStateFile);
+    for (const call of [{ kind: "render", role: "red-team" }, { kind: "pass", voicesOnly: true, nextStep: "voices" }, { kind: "stage", stage: "specialists" }] as const) {
+      const noCount = branchRounds.evaluateDispatchGate(fxInv.repoDir, fxInv.env, { base: "main", ...call });
+      expect(noCount?.allowed, `${call.kind}: ${noCount?.reason}`).toBe(true);
+    }
 
     // (q) clearLegacyStopLock prunes derived soft_stop_refusal cap-refusal entries when no non-soft local permanent stop exists
     const fxPrune = makeParityRepo("feat/t28-clear-legacy-prunes-soft-refusal");

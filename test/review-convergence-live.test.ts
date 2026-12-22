@@ -578,7 +578,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     expect(freshManifest.convergence_round).toBe(3);
   }, 60_000);
 
-  test("Case 2: flat branch (12 -> 12) stops at 2 rounds with NO opt-in flag", () => {
+  test("Case 2: flat branch (12 -> 12) stops on repeated identical findings with NO opt-in flag", () => {
     const { fx } = setupTwoRoundFixture(
       "feat/case2-flat-12-to-12",
       (h1) => makeFindings(12, "flat", h1, { severities: ["high", "medium", "low"] }),
@@ -612,7 +612,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     expect(fs.existsSync(path.join(outP3, "pass-manifest.json"))).toBe(false);
   }, 60_000);
 
-  test("Case 3: worsening branch (12 -> 15) stops at 2 rounds with NO opt-in flag", () => {
+  test("Case 3: worsening branch (12 -> 15) that closes nothing stops with NO opt-in flag", () => {
     const { fx } = setupTwoRoundFixture(
       "feat/case3-worse-12-to-15",
       (h1) => makeFindings(12, "w", h1, { severities: ["high", "medium", "low"] }),
@@ -648,7 +648,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     expect(fs.existsSync(path.join(outP3, "pass-manifest.json"))).toBe(false);
   }, 60_000);
 
-  test("Case 4: apparent count improvement (12 -> 3) with material reopened finding stops at 2 rounds", () => {
+  test("Case 4: apparent count improvement (12 -> 3) with material reopened finding stops", () => {
     // 4a: Finding closed in Round 1 recurs as open in Round 2 even though total open drops 12 -> 3
     const { fx } = setupTwoRoundFixture(
       "feat/case4-reopened-from-r1",
@@ -752,7 +752,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     expect(fs.existsSync(path.join(out2, "pass-manifest.json"))).toBe(true);
   }, 60_000);
 
-  test("Case 5: missing or ambiguous evidence stops at 2 rounds", () => {
+  test("Case 5: missing or ambiguous evidence stops", () => {
     // 5a: Missing <branch>-reviews.jsonl completely
     const c5a = make12To3Fixture("feat/case5a-missing-log");
     fs.unlinkSync(c5a.fx.reviewLogPath());
@@ -862,7 +862,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     expect(r5d.stdout).toContain("missing_evidence_or_reproducer");
   }, 45_000);
 
-  test("Case 6: explicit opt-out restores hard 2-round cap (env fixed2, pilot=0, rollback=1, and gstack-config)", () => {
+  test("Case 6: the retired cap switches (env fixed2, pilot=0, rollback=1, and gstack-config) restore no 2-round cap", () => {
     const args = (outDir: string) => [
       "pass",
       "--base",
@@ -2396,7 +2396,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     expect(newRec!.timing.cumulative_wall_clock_hours ?? 0).toBeLessThan(1);
   });
 
-  test("v2 shadow rows unconditionally stamp gstack_version, resolved_cap_mode, head_sha, and round_index across passes, stops, and all opt-outs", () => {
+  test("v2 shadow rows unconditionally stamp gstack_version, resolved_cap_mode, head_sha, and round_index across passes, stops, and all retired cap switches", () => {
     const expectedVersion = fs.readFileSync(path.join(ROOT, "VERSION"), "utf8").trim();
     expect(expectedVersion.length).toBeGreaterThan(0);
 
@@ -2435,7 +2435,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     expect(r3Rows[0]!.round_index).toBe(2);
     expect(r3Rows[0]!.round_index).toBe(r3Rows[0]!.lineage.round_index);
 
-    // 3. Flat stop under default_on + every opt-out variant (fixed2, pilot0, rollback, config_fixed2, env_convergence, invalid_fail_closed)
+    // 3. Flat stop under default_on; every retired cap switch (fixed2, pilot0, rollback, config fixed2, unknown value) resolves to default_on
     const variants: Array<{
       name: string;
       extraEnv?: Record<string, string>;
@@ -2447,11 +2447,11 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
       expectEvent: "pass" | "stop";
     }> = [
       { name: "flat-default-stop", expectCapMode: "convergence", expectResolved: "default_on", expectSource: "default", expectStatus: 3, expectEvent: "stop" },
-      { name: "opt-fixed2", extraEnv: { GSTACK_REVIEW_CAP_MODE: "fixed2" }, expectCapMode: "fixed2", expectResolved: "fixed2", expectSource: "env:fixed2", expectStatus: 3, expectEvent: "stop" },
-      { name: "opt-pilot0", extraEnv: { GSTACK_REVIEW_CONVERGENCE_PILOT: "0" }, expectCapMode: "fixed2", expectResolved: "pilot0", expectSource: "env:pilot_off", expectStatus: 3, expectEvent: "stop" },
-      { name: "opt-rollback", extraEnv: { GSTACK_REVIEW_CONVERGENCE_ROLLBACK: "1" }, expectCapMode: "fixed2", expectResolved: "rollback", expectSource: "env:rollback", expectStatus: 3, expectEvent: "stop" },
-      { name: "opt-config-fixed2", useConfigFixed2: true, expectCapMode: "fixed2", expectResolved: "config_fixed2", expectSource: "config:fixed2", expectStatus: 3, expectEvent: "stop" },
-      { name: "opt-invalid-cap", extraEnv: { GSTACK_REVIEW_CAP_MODE: "bogus" }, expectCapMode: "fixed2", expectResolved: "invalid_fail_closed", expectSource: "env:invalid_fail_closed", expectStatus: 3, expectEvent: "stop" },
+      { name: "opt-fixed2", extraEnv: { GSTACK_REVIEW_CAP_MODE: "fixed2" }, expectCapMode: "convergence", expectResolved: "default_on", expectSource: "default", expectStatus: 0, expectEvent: "pass" },
+      { name: "opt-pilot0", extraEnv: { GSTACK_REVIEW_CONVERGENCE_PILOT: "0" }, expectCapMode: "convergence", expectResolved: "default_on", expectSource: "default", expectStatus: 0, expectEvent: "pass" },
+      { name: "opt-rollback", extraEnv: { GSTACK_REVIEW_CONVERGENCE_ROLLBACK: "1" }, expectCapMode: "convergence", expectResolved: "default_on", expectSource: "default", expectStatus: 0, expectEvent: "pass" },
+      { name: "opt-config-fixed2", useConfigFixed2: true, expectCapMode: "convergence", expectResolved: "default_on", expectSource: "default", expectStatus: 0, expectEvent: "pass" },
+      { name: "opt-invalid-cap", extraEnv: { GSTACK_REVIEW_CAP_MODE: "bogus" }, expectCapMode: "convergence", expectResolved: "default_on", expectSource: "default", expectStatus: 0, expectEvent: "pass" },
       { name: "explicit-env-convergence", extraEnv: { GSTACK_REVIEW_CAP_MODE: "convergence" }, expectCapMode: "convergence", expectResolved: "env_convergence", expectSource: "env:convergence", expectStatus: 0, expectEvent: "pass" },
     ];
 
@@ -2495,7 +2495,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     }
   }, 60_000);
 
-  test("RC2 D1+D4+D5 integrated: worker instructions, stateful & stateless review-plan (--blocking-open/--fixed-blocking), and breaker continue past R2/R4 while opt-outs halt fail-closed", () => {
+  test("RC2 D1+D4+D5 integrated: worker instructions, stateful & stateless review-plan (--blocking-open/--fixed-blocking), and breaker continue past R2/R4 under the retired cap switches while explicit ceilings halt", () => {
     // D1: Active worker instructions contain zero unconditional round-2 self-stops
     for (const rel of ["ship/sections/review-army.md", "ship/sections/adversarial.md", "ship/sections/preflight.md", "ship/DRIVER.md"]) {
       const txt = fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -2504,7 +2504,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
       expect(txt, rel).not.toContain("(<2/2; else stop)");
     }
 
-    // D4 stateful: 4-round converging repo + bin/gstack-review-plan --pass 4 --last full --blocking-open -> NEXT: full (R5), fixed2/disabled -> NEXT: stop
+    // D4 stateful: 4-round converging repo + bin/gstack-review-plan --pass 4 --last full --blocking-open -> NEXT: full (R5), also under the retired cap switches; an explicit cost ceiling -> NEXT: stop
     const fx4 = makeLiveRepo("feat/rc2-d4-stateful-plan");
     const c1 = fx4.commitFile("s.ts", "export const s = 1;\n", "r1");
     const c2 = fx4.commitFile("s.ts", "export const s = 2;\n", "r2");
@@ -2542,11 +2542,15 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     expect(c5.head).toHaveLength(40);
 
     for (const optEnv of [{ GSTACK_REVIEW_CAP_MODE: "fixed2" }, { GSTACK_CONVERGENCE_DISABLED: "1" }, { GSTACK_REVIEW_CONVERGENCE_PILOT: "0" }, { GSTACK_REVIEW_CONVERGENCE_ROLLBACK: "1" }]) {
-      const planStop = spawnSync(PLAN_BIN, ["--base", "main", "--pass", "4", "--last", "full", "--blocking-open", "--gate-tagged", "0"], { cwd: fx4.repoDir, env: { ...fx4.env, ...optEnv }, encoding: "utf8", timeout: 30_000 });
-      expect(planStop.stdout).toContain("NEXT: stop");
+      const planRetired = spawnSync(PLAN_BIN, ["--base", "main", "--pass", "4", "--last", "full", "--blocking-open", "--gate-tagged", "0"], { cwd: fx4.repoDir, env: { ...fx4.env, ...optEnv }, encoding: "utf8", timeout: 30_000 });
+      expect(planRetired.status, JSON.stringify(optEnv)).toBe(0);
+      expect(planRetired.stdout, JSON.stringify(optEnv)).toContain("NEXT: full");
     }
+    const costEnv = { GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }; // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    const planStop = spawnSync(PLAN_BIN, ["--base", "main", "--pass", "4", "--last", "full", "--blocking-open", "--gate-tagged", "0"], { cwd: fx4.repoDir, env: { ...fx4.env, ...costEnv }, encoding: "utf8", timeout: 30_000 });
+    expect(planStop.stdout).toContain("NEXT: stop");
 
-    // D4 stateless: --pass 2/4/7/12 with BOTH --fixed-blocking and --blocking-open continue (non-read-only) in convergence mode and stop under opt-out
+    // D4 stateless: --pass 2/4/7/12 with BOTH --fixed-blocking and --blocking-open continue (non-read-only), also under GSTACK_CONVERGENCE_DISABLED
     const fxStateless = makeLiveRepo("feat/rc2-d4-stateless");
     fxStateless.commitFile("st.ts", "export const st = 1;\n", "stateless edit");
     for (const pNum of ["2", "4", "7", "12"]) {
@@ -2556,11 +2560,11 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
         expect(ok.stdout, `pass=${pNum} ${fl}`).toContain("NEXT: full");
         expect(ok.stdout, `pass=${pNum} ${fl} not read-only`).not.toContain("READ_ONLY:");
         const off = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", fl, "--gate-tagged", "0"], { cwd: fxStateless.repoDir, env: { ...fxStateless.env, GSTACK_CONVERGENCE_DISABLED: "1" }, encoding: "utf8", timeout: 30_000 });
-        expect(off.stdout, `disabled pass=${pNum} ${fl}`).toContain("NEXT: stop");
+        expect(off.stdout, `disabled pass=${pNum} ${fl}`).toContain("NEXT: full");
       }
     }
 
-    // D5 breaker: convergence allows 5+ fix-rounds while fixed2 & explicit --max-fix-rounds 2 still halt at 3/2
+    // D5 breaker: 5+ fix-rounds are allowed, fixed2 adds no cap, and only an explicit --max-fix-rounds 2 halts at 3/2
     const BREAKER_BIN = path.join(ROOT, "bin", "gstack-breaker");
     for (let i = 1; i <= 5; i += 1) {
       const b = spawnSync(BREAKER_BIN, ["record", "--run", "rc2-conv", "--kind", "fix-round"], { cwd: fx4.repoDir, env: fx4.env, encoding: "utf8", timeout: 20_000 });
@@ -2568,12 +2572,35 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
       expect(b.stdout).toContain(`fix_round=${i}/unbounded`);
     }
     const bFixedEnv = { ...fx4.env, GSTACK_REVIEW_CAP_MODE: "fixed2" };
-    expect(spawnSync(BREAKER_BIN, ["record", "--run", "rc2-fixed", "--kind", "fix-round"], { cwd: fx4.repoDir, env: bFixedEnv, encoding: "utf8", timeout: 20_000 }).status).toBe(0);
-    expect(spawnSync(BREAKER_BIN, ["record", "--run", "rc2-fixed", "--kind", "fix-round"], { cwd: fx4.repoDir, env: bFixedEnv, encoding: "utf8", timeout: 20_000 }).status).toBe(0);
-    const b3 = spawnSync(BREAKER_BIN, ["record", "--run", "rc2-fixed", "--kind", "fix-round"], { cwd: fx4.repoDir, env: bFixedEnv, encoding: "utf8", timeout: 20_000 });
+    for (let i = 1; i <= 3; i += 1) {
+      const b = spawnSync(BREAKER_BIN, ["record", "--run", "rc2-fixed", "--kind", "fix-round"], { cwd: fx4.repoDir, env: bFixedEnv, encoding: "utf8", timeout: 20_000 });
+      expect(b.status).toBe(0);
+      expect(b.stdout).toContain(`fix_round=${i}/unbounded`);
+    }
+    expect(spawnSync(BREAKER_BIN, ["init", "--run", "rc2-explicit", "--max-fix-rounds", "2"], { cwd: fx4.repoDir, env: fx4.env, encoding: "utf8", timeout: 20_000 }).status).toBe(0);
+    for (let i = 1; i <= 2; i += 1) {
+      expect(spawnSync(BREAKER_BIN, ["record", "--run", "rc2-explicit", "--kind", "fix-round"], { cwd: fx4.repoDir, env: fx4.env, encoding: "utf8", timeout: 20_000 }).status).toBe(0);
+    }
+    const b3 = spawnSync(BREAKER_BIN, ["record", "--run", "rc2-explicit", "--kind", "fix-round"], { cwd: fx4.repoDir, env: fx4.env, encoding: "utf8", timeout: 20_000 });
     expect(b3.status).toBe(3);
     expect(b3.stdout).toContain("BREAKER_TRIPPED: kind=fix-round count=3/2");
   }, 90_000);
+
+  test("Stateless review-plan stops at an explicit cost ceiling for both --blocking-open and --fixed-blocking", () => {
+    const fx = makeLiveRepo("feat/stateless-cost-ceiling");
+    fx.commitFile("st.ts", "export const st = 1;\n", "stateless edit");
+    for (const pNum of ["2", "4", "7", "12"]) {
+      for (const fl of ["--blocking-open", "--fixed-blocking"]) {
+        const over = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", fl, "--gate-tagged", "0"], {
+          cwd: fx.repoDir,
+          env: { ...fx.env, GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+          encoding: "utf8",
+          timeout: 30_000,
+        });
+        expect(over.stdout, `over cost ceiling pass=${pNum} ${fl}`).toContain("NEXT: stop");
+      }
+    }
+  }, 60_000);
 
   test("RC2 D2+D3 installed-runtime round trips: successor closed_root_cause_ids, cost/wall anti-laundering, defect_fingerprint/replaces_root_cause_id, schema 2.0.0, risk_escalation_detected, and predWall non-double-count", () => {
     // D2a: Successor reopening a predecessor closed_root_cause_id halts fail-closed live
@@ -2754,21 +2781,23 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     expect(gateRisk.decision?.decision).toBe("allow_converging_continue");
   }, 90_000);
 
-  test("RC2 Pass-1 security & contract regressions: config.yaml fail-closed/last-line, derived critical_gaps, incomplete binding, reversible fixed2, MERGED PR exclusion, voice-row head isolation, and manifest hostedError/stop-lock", () => {
-    // Spec #3: config.yaml symlink fails closed to fixed2 & appended fixed2 (last line) wins over earlier convergence
+  test("RC2 Pass-1 security & contract regressions: config.yaml symlink/last-line, derived critical_gaps, incomplete binding, reversible fixed2, MERGED PR exclusion, voice-row head isolation, and manifest hostedError/stop-lock", () => {
+    // Spec #3: a symlinked config.yaml is never honored & the last line wins; a retired fixed2 value resolves to the default
     const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "rc2-cfg-"));
     try {
       const cfgPath = path.join(cfgDir, "config.yaml");
       fs.writeFileSync(cfgPath, "review_cap_mode: convergence\nreview_cap_mode: fixed2\n");
-      expect(resolveReviewCapMode({ GSTACK_STATE_ROOT: cfgDir }).mode).toBe("fixed2");
+      expect(resolveReviewCapMode({ GSTACK_STATE_ROOT: cfgDir })).toMatchObject({ mode: "convergence", resolved: "default_on" });
+      fs.writeFileSync(cfgPath, "review_cap_mode: fixed2\nreview_cap_mode: convergence\n");
+      expect(resolveReviewCapMode({ GSTACK_STATE_ROOT: cfgDir })).toMatchObject({ mode: "convergence", resolved: "config_convergence" });
       fs.rmSync(cfgPath);
       const target = path.join(cfgDir, "real.yaml");
       fs.writeFileSync(target, "review_cap_mode: convergence\n");
       if (process.platform !== "win32") {
         fs.symlinkSync(target, cfgPath);
         const symRes = resolveReviewCapMode({ GSTACK_STATE_ROOT: cfgDir });
-        expect(symRes.mode).toBe("fixed2");
-        expect(symRes.resolved).toBe("invalid_fail_closed");
+        expect(symRes.mode).toBe("convergence");
+        expect(symRes.resolved).toBe("default_on");
       }
     } finally {
       fs.rmSync(cfgDir, { recursive: true, force: true });
@@ -2785,13 +2814,10 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     }, ROOT, ROOT);
     expect(okDerived.ok).toBe(true);
 
-    // Red-team #2: reversible fixed2 refusal at rounds>=2 does NOT permanently lock branch once switched back to convergence
+    // Red-team #2: a fixed2 refusal recorded by an older version does NOT lock the branch
     const fxRev = make12To3Fixture("feat/rc2-reversible-fixed2");
-    const rFixed = fxRev.fx.runDispatch(
-      ["pass", "--base", "main", "--out", path.join(fxRev.fx.root, "out-fixed"), "--pass", "p3f", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"],
-      { GSTACK_REVIEW_CAP_MODE: "fixed2" },
-    );
-    expect(rFixed.status).toBe(3);
+    branchRounds.recordCapRefusal(fxRev.fx.repoDir, fxRev.fx.env, { reason: "PR_ROUND_CAP: review_cap_mode=fixed2 (env:fixed2); enforcing hard 2-round review cap", reversibleOptOut: true });
+    expect(JSON.parse(fs.readFileSync(fxRev.fx.ledgerPath(), "utf8")).stops).toHaveLength(1);
     const rBack = fxRev.fx.runDispatch(
       ["pass", "--base", "main", "--out", path.join(fxRev.fx.root, "out-back"), "--pass", "p3b", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"],
     );
@@ -2844,7 +2870,7 @@ EOF`);
     expect(gateV.allowed).toBe(true);
     expect(gateV.convergenceRound).toBe(3);
   }, 90_000);
-  test("RC3 Spec #1 + Red-team #1 & #2: real bin/gstack-review-log Step 9.4 fixing passes with binary CRITICAL admit R3, explicit P0 stops, and recurring action:fixed halts churn", () => {
+  test("RC3 Spec #1 + Red-team #1 & #2: real bin/gstack-review-log Step 9.4 fixing passes with binary CRITICAL admit R3, an explicit P0 lets the fix be reviewed but cannot ship, and recurring action:fixed halts churn", () => {
     // 1. Real bin/gstack-review-log --start/--finish around working-tree edits (review_binding.state="changed", status="stopped", binary CRITICAL)
     const fx = makeLiveRepo("feat/rc3-real-step94");
     const reviewLogBin = path.join(ROOT, "bin", "gstack-review-log");
@@ -2912,7 +2938,7 @@ EOF`);
     expect(p3.status).toBe(0);
     expect(p3.stdout).toContain("CONVERGENCE_CONTINUE:");
 
-    // 2. Red-team #1 P0 control: explicit severity_tier: "critical" STILL triggers stop_critical_defect
+    // 2. Red-team #1 P0 control: explicit severity_tier: "critical" STILL decides stop_critical_defect and cannot ship; the later commit gets its review
     const fxP0 = setupTwoRoundFixture(
       "feat/rc3-p0-tier",
       (h1p) => makeFindings(6, "p0", h1p, { severities: ["high", "high", "medium"] }),
@@ -2924,8 +2950,9 @@ EOF`);
     const sumP0 = branchRounds.readBranchRoundSummary(fxP0.fx.repoDir, fxP0.fx.env, { base: "main" })!;
     const ledP0 = JSON.parse(fs.readFileSync(fxP0.fx.ledgerPath(), "utf8"));
     const gateP0 = evaluateLiveConvergenceGate(fxP0.fx.repoDir, fxP0.fx.env, { summary: sumP0, ledger: ledP0 });
-    expect(gateP0.allowed).toBe(false);
+    expect(gateP0.allowed).toBe(true);
     expect(gateP0.decision?.decision).toBe("stop_critical_defect");
+    expect(gateP0.decision?.can_ship).toBe(false);
 
     // 3. Red-team #2 anti-churn: recurring R1 blockers logged with action:"fixed" in R2 stay OPEN (NOT verified_closed) and halt divergence/churn!
     const fxChurn = setupTwoRoundFixture(
@@ -3041,7 +3068,7 @@ EOF`);
     expect(gateS3b.decision?.dedup_summary.verified_closures_count).toBe(0);
     expect(gateS3b.decision?.dedup_summary.deduped_open_substantive_count).toBe(1);
 
-    // Single-authority cross-entrypoint identical-evidence parity: gstack-review-plan, gstack-review-dispatch, and gstack-breaker agree across default convergence, successor handoff with preserved cost, and fixed2/cost-ceiling stops
+    // Single-authority cross-entrypoint identical-evidence parity: gstack-review-plan, gstack-review-dispatch, and gstack-breaker agree across default convergence, successor handoff with preserved cost, and the retired fixed2 switch; an explicit cost ceiling stops both plan and dispatch
     const fxPar = make12To3Fixture("feat/rc3-dry-entrypoint-parity");
     const stPar = convergenceStatePath(fxPar.fx.env, fxPar.fx.slug, fxPar.fx.branch);
     fs.mkdirSync(path.dirname(stPar), { recursive: true });
@@ -3071,19 +3098,24 @@ EOF`);
     expect(runBrk(["record", "--run", "par-run", "--kind", "fix-round"]).status).toBe(0);
     expect(runBrk(["record", "--run", "par-run", "--kind", "fix-round"]).status).toBe(0);
     expect(runBrk(["record", "--run", "par-run", "--kind", "fix-round"]).status).toBe(0);
-    // Under fixed2 opt-out: ALL THREE entry points refuse Round 3 identically
-    const planStop = fxPar.fx.runPlan(["--base", "main", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0", "--json"], { GSTACK_REVIEW_CAP_MODE: "fixed2" });
+    // Under the retired fixed2 switch: plan and breaker answer the same
+    const planFixed2 = fxPar.fx.runPlan(["--base", "main", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0", "--json"], { GSTACK_REVIEW_CAP_MODE: "fixed2" });
+    expect(planFixed2.status).toBe(0);
+    expect(JSON.parse(String(planFixed2.stdout)).next.step).toBe("full");
+    expect(runBrk(["check", "--run", "par-run"], { GSTACK_REVIEW_CAP_MODE: "fixed2" }).status).toBe(0);
+    // Over an explicit cost ceiling: the plan refuses
+    const costEnv = { GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }; // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    const planStop = fxPar.fx.runPlan(["--base", "main", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0", "--json"], costEnv);
     expect(planStop.status).toBe(0);
     expect(JSON.parse(String(planStop.stdout)).next.step).toBe("stop");
-    expect(fxPar.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxPar.fx.root, "out-p3-f2"), "--pass", "p3f2", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { GSTACK_REVIEW_CAP_MODE: "fixed2" }).status).toBe(3);
-    expect(runBrk(["check", "--run", "par-run"], { GSTACK_REVIEW_CAP_MODE: "fixed2" }).status).toBe(3);
-    // Switching back to default convergence: dispatch admits Round 3 cleanly (reversible opt-out + preserved successor cost $25)
-    const dispOk = fxPar.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxPar.fx.root, "out-p3-ok"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
+    // Dispatch admits Round 3 under the retired fixed2 switch (preserved successor cost $25), and refuses the next one over the cost ceiling
+    const dispOk = fxPar.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxPar.fx.root, "out-p3-ok"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { GSTACK_REVIEW_CAP_MODE: "fixed2" });
     expect(dispOk.status).toBe(0);
     expect(dispOk.stdout).toContain("CONVERGENCE_CONTINUE:");
+    expect(fxPar.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxPar.fx.root, "out-p3-over"), "--pass", "p3over", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], costEnv).status).toBe(3);
   }, 90_000);
 
-  test("RC3 Pass-2 security & lifecycle regressions: --blocking-open dispatch refusal, unfetched CLOSED PR stop lock, malformed persisted caps, via:ship isolation, reversible fixed2->voices, GitLab remote, and local stop/budget active-manifest guard", () => {
+  test("RC3 Pass-2 security & lifecycle regressions: --blocking-open dispatch refusal, unfetched CLOSED PR stop lock, malformed persisted caps, via:ship isolation, recorded fixed2 refusal->voices, GitLab remote, and local stop/budget active-manifest guard", () => {
     // Spec #2: gstack-review-dispatch pass refuses --blocking-open at rounds>=2 BEFORE creating pass-manifest.json
     const fxBo = make12To3Fixture("feat/rc3-spec2-blocking-open");
     const boOut = path.join(fxBo.fx.root, "out-p3-bo");
@@ -3130,9 +3162,10 @@ EOF`);
     expect(gateVia.allowed).toBe(true);
     expect(gateVia.convergenceRound).toBe(3);
 
-    // Red-team #4: Reversible fixed2 refusal on H3 -> unset fixed2 -> admit & complete clean R3 on H3 -> Step 11 voices succeeds (not deadlocked by R2's unresolved_blockers)
+    // Red-team #4: fixed2 refusal recorded on H3 by an older version -> admit & complete clean R3 on H3 -> Step 11 voices succeeds (not deadlocked by R2's unresolved_blockers)
     const fxRt4 = make12To3Fixture("feat/rc3-rt4-fixed2-to-voices");
-    expect(fxRt4.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxRt4.fx.root, "out-f2"), "--pass", "p3f", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { GSTACK_REVIEW_CAP_MODE: "fixed2" }).status).toBe(3);
+    branchRounds.recordCapRefusal(fxRt4.fx.repoDir, fxRt4.fx.env, { reason: "PR_ROUND_CAP: review_cap_mode=fixed2 (env:fixed2); enforcing hard 2-round review cap", reversibleOptOut: true });
+    expect(JSON.parse(fs.readFileSync(fxRt4.fx.ledgerPath(), "utf8")).stops).toHaveLength(1);
     const p3Dir = path.join(fxRt4.fx.root, "out-p3");
     expect(fxRt4.fx.runDispatch(["pass", "--base", "main", "--out", p3Dir, "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]).status).toBe(0);
     // Complete R3 clean on H3
@@ -3154,7 +3187,7 @@ EOF`);
     const rGl = fxGl.runDispatch(["pass", "--base", "main", "--out", path.join(fxGl.root, "out-p1"), "--pass", "p1", "--", "--gate-tagged", "0"]);
     expect(rGl.status).toBe(0);
 
-    // Red-team #6: Active Round 3 convergence manifest blocks stage resume on local source:"stop" lock OR $200 env cost OR persisted pilot_config.review_cap_mode="fixed2"
+    // Red-team #6: Active Round 3 convergence manifest blocks stage resume on local source:"stop" lock OR $200 env cost over an explicit ceiling OR persisted lineage.prior_r171_stop_locked; persisted review_cap_mode="fixed2" does not
     const fxRt6 = make12To3Fixture("feat/rc3-rt6-active-guard");
     const p3Rt6 = path.join(fxRt6.fx.root, "out-p3");
     expect(fxRt6.fx.runDispatch(["pass", "--base", "main", "--out", p3Rt6, "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]).status).toBe(0);
@@ -3167,14 +3200,19 @@ EOF`);
       kind: "stage", manifestPath: path.join(p3Rt6, "pass-manifest.json"), stage: "red-team", base: "main",
     });
     expect(gCost?.allowed).toBe(false);
-    // 6b: persisted pilot_config.review_cap_mode="fixed2" blocks active stage
+    // 6b: persisted pilot_config.review_cap_mode="fixed2" caps nothing; persisted prior_r171_stop_locked blocks active stage
     const stRt6 = convergenceStatePath(fxRt6.fx.env, fxRt6.fx.slug, fxRt6.fx.branch);
     fs.mkdirSync(path.dirname(stRt6), { recursive: true });
     fs.writeFileSync(stRt6, JSON.stringify({ pilot_config: { review_cap_mode: "fixed2" } }) + "\n");
     const gCfg = branchRounds.evaluateDispatchGate(fxRt6.fx.repoDir, fxRt6.fx.env, {
       kind: "stage", manifestPath: path.join(p3Rt6, "pass-manifest.json"), stage: "red-team", base: "main",
     });
-    expect(gCfg?.allowed).toBe(false);
+    expect(gCfg?.allowed).toBe(true);
+    fs.writeFileSync(stRt6, JSON.stringify({ lineage: { prior_r171_stop_locked: true } }) + "\n");
+    const gLocked = branchRounds.evaluateDispatchGate(fxRt6.fx.repoDir, fxRt6.fx.env, {
+      kind: "stage", manifestPath: path.join(p3Rt6, "pass-manifest.json"), stage: "red-team", base: "main",
+    });
+    expect(gLocked?.allowed).toBe(false);
     fs.rmSync(stRt6, { force: true });
     // 6c: local recordBranchStop (source:"stop") blocks active stage
     const stopRes = branchRounds.recordBranchStop(fxRt6.fx.repoDir, fxRt6.fx.env, { run: "stop-run", head: fxRt6.fx.head(), tree: fxRt6.fx.tree(), passes: 3, reason: "manual stop", unresolvedBlockers: ["b-10"], evidencePaths: [] });
@@ -3232,7 +3270,7 @@ EOF`);
       pilot_median_elapsed_hours_to_safe_land: 1, baseline_median_elapsed_hours_to_safe_land: 1,
     });
     expect(r7Mixed.rollback_triggered).toBe(true);
-    expect(r7Mixed.revert_to_hard_two_round_cap).toBe(true);
+    expect(r7Mixed.revert_to_hard_two_round_cap).toBe(false);
     expect(r7Mixed.triggered_reasons).toContain("r3_plus_post_merge_escape_or_revert");
     const r7Conflict = evaluateRollback({
       r3_r4_post_merge_escapes: 2, r3_plus_post_merge_escapes: 0, r3_r4_post_merge_reverts: 0, r3_plus_post_merge_reverts: 0,
@@ -3242,13 +3280,13 @@ EOF`);
       pilot_median_elapsed_hours_to_safe_land: 1, baseline_median_elapsed_hours_to_safe_land: 1,
     });
     expect(r7Conflict.rollback_triggered).toBe(true);
-    expect(r7Conflict.revert_to_hard_two_round_cap).toBe(true);
+    expect(r7Conflict.revert_to_hard_two_round_cap).toBe(false);
     expect(r7Conflict.triggered_reasons).toContain("invalid_rollback_metric");
 
     // S2: Permanent convergence stop after transient working_tree_dirty stop on same (head, tree) still persists durable stop-lock
     const fxS2 = make12To3Fixture("feat/hardening-s2-dirty-then-stop");
     branchRounds.recordCapRefusal(fxS2.fx.repoDir, fxS2.fx.env, { reason: "PR_ROUND_CAP: working_tree_dirty" });
-    branchRounds.recordCapRefusal(fxS2.fx.repoDir, fxS2.fx.env, { reason: "PR_ROUND_CAP: convergence stopped (stop_captain_rescope: closures_not_greater_than_new)" });
+    branchRounds.recordCapRefusal(fxS2.fx.repoDir, fxS2.fx.env, { reason: "PR_ROUND_CAP: convergence stopped (stop_captain_rescope: material_scope_drift)" });
     const ledS2 = JSON.parse(fs.readFileSync(fxS2.fx.ledgerPath(), "utf8"));
     expect(ledS2.stops.length).toBe(2);
     expect(hasAuthoritativePriorStopLock(ledS2, ledS2.stops)).toBe(true);
@@ -3286,8 +3324,9 @@ EOF`);
     const sumS4 = branchRounds.readBranchRoundSummary(fxS4.fx.repoDir, fxS4.fx.env, { base: "main" })!;
     const ledS4 = JSON.parse(fs.readFileSync(fxS4.fx.ledgerPath(), "utf8"));
     const gateS4 = evaluateLiveConvergenceGate(fxS4.fx.repoDir, fxS4.fx.env, { summary: sumS4, ledger: ledS4 });
-    expect(gateS4.allowed).toBe(false);
+    expect(gateS4.allowed).toBe(true);
     expect(gateS4.decision?.decision).toBe("stop_critical_defect");
+    expect(gateS4.decision?.can_ship).toBe(false);
 
     // S5: discoverOpenPrHistory fails closed when gh pr list exits 0 with non-JSON / HTML stdout
     const fxS5 = makeLiveRepo("feat/hardening-s5-gh-html", { hostedUrl: "https://github.com/owner/live-converge.git" });
@@ -3297,7 +3336,7 @@ EOF`);
   }, 60_000);
 
   test("Red-team cross-cutting regressions: voice moved-head/drift attachment, partial inline counts, transient rounds<cap recovery, fixed2 stop-lock label, dispositions/aliases, and chronological same-head snapshots", () => {
-    // R1: Moved-head Step 11 voice row (start_wtree===t2, commit_full===h3) with critical defect AND same-head voice risk_escalation_detected BOTH halt convergence; orphan voice row fails closed
+    // R1: Moved-head Step 11 voice row (start_wtree===t2, commit_full===h3) with critical defect AND same-head voice risk_escalation_detected are both read; the critical one cannot ship
     const fxR1 = make12To3Fixture("feat/hardening-r1-voice");
     const c3 = fxR1.fx.commitFile("v3.ts", "export const v3 = 3;\n", "post-fix commit");
     fxR1.fx.appendReviewRow({
@@ -3309,8 +3348,9 @@ EOF`);
     const sumR1 = branchRounds.readBranchRoundSummary(fxR1.fx.repoDir, fxR1.fx.env, { base: "main" })!;
     const ledR1 = JSON.parse(fs.readFileSync(fxR1.fx.ledgerPath(), "utf8"));
     const gateR1 = evaluateLiveConvergenceGate(fxR1.fx.repoDir, fxR1.fx.env, { summary: sumR1, ledger: ledR1 });
-    expect(gateR1.allowed).toBe(false);
+    expect(gateR1.allowed).toBe(true);
     expect(gateR1.decision?.decision).toBe("stop_critical_defect");
+    expect(gateR1.decision?.can_ship).toBe(false);
 
     const fxR1Drift = make12To3Fixture("feat/hardening-r1-voice-drift");
     fxR1Drift.fx.appendReviewRow({
@@ -3349,9 +3389,9 @@ EOF`);
     }, null, 2) + "\n");
     const gateR3 = branchRounds.evaluateDispatchGate(fxR3.repoDir, fxR3.env, { kind: "pass", out: path.join(fxR3.root, "out-p2"), passId: "p2", base: "main" });
     expect(gateR3?.allowed).toBe(true);
-    expect(gateR3?.mode).toBe("normal");
+    expect(gateR3?.mode).toBe("convergence-continue");
 
-    // R4: Under GSTACK_REVIEW_CAP_MODE=fixed2 with hosted stop-lock, recorded refusal MUST NOT get reversible_opt_out:true; persisted_rollback_active is NOT treated as transient
+    // R4: Under GSTACK_REVIEW_CAP_MODE=fixed2 with hosted stop-lock, recorded refusal MUST NOT get reversible_opt_out:true; a persisted_rollback_active stop locks nothing, while persisted_state_unreadable still locks
     const fxR4 = make12To3Fixture("feat/hardening-r4-fixed2-stoplock");
     const recR4 = branchRounds.recordDispatchedRound(fxR4.fx.repoDir, { ...fxR4.fx.env, GSTACK_REVIEW_CAP_MODE: "fixed2" }, {
       out: path.join(fxR4.fx.root, "out-p3"), passId: "p3", ledger: path.join(fxR4.fx.root, "out-p3", "review-ledger.jsonl"),
@@ -3363,7 +3403,8 @@ EOF`);
     const lastStopR4 = ledR4.stops[ledR4.stops.length - 1];
     expect(lastStopR4.reversible_opt_out).toBeUndefined();
     expect(hasAuthoritativePriorStopLock(ledR4, ledR4.stops)).toBe(true);
-    expect(hasAuthoritativePriorStopLock({ ...ledR4, stops: [{ source: "cap-refusal", reason: "convergence fail-closed: persisted_rollback_active" }] }, [])).toBe(true);
+    expect(hasAuthoritativePriorStopLock({ ...ledR4, external_prior_stop_locked: undefined, stops: [{ source: "cap-refusal", reason: "convergence fail-closed: persisted_rollback_active" }] }, [])).toBe(false);
+    expect(hasAuthoritativePriorStopLock({ ...ledR4, external_prior_stop_locked: undefined, stops: [{ source: "cap-refusal", reason: "convergence fail-closed: persisted_state_unreadable" }] }, [])).toBe(true);
 
     // R5: disposition:"fixed" and previous_root_cause_id + Round-1 alias carried onto Round-2 implicit closure all map cleanly without false unaccounted_prior_blocker
     const fxR5 = setupTwoRoundFixture(
@@ -3568,7 +3609,7 @@ EOF`);
     expect(branchStarts.discoverOpenPrHistory(fxFork.repoDir, "main", ghFork.env)).toBeNull();
   }, 60_000);
 
-  test("Persisted-state strict validation, predecessor aliases/wall/round costs, trailing in_progress guard, multi-alias dedup, R3+ resume, v2 open0 rollback & finite max_rounds, and stateless cost ceiling", () => {
+  test("Persisted-state strict validation, predecessor aliases/wall/round costs, trailing in_progress guard, multi-alias dedup, R3+ resume, v2 retired rollback & max_rounds flags, and stateless cost ceiling", () => {
     const fxP = make12To3Fixture("feat/persisted-strict-reg");
     const statePath = convergenceStatePath(fxP.fx.env, fxP.fx.slug, fxP.fx.branch);
     fs.mkdirSync(path.dirname(statePath), { recursive: true });
@@ -3624,10 +3665,11 @@ EOF`);
 
     const revStop = {
       at: new Date(nowMs - 5_000).toISOString(), head: fxP.h2, tree: fxP.t2, rounds: 2, cap: 2,
-      reason: "review_cap_mode=fixed2", unresolved_blockers: ["rc-open-2"], source: "cap-refusal" as const, reversible_opt_out: true as const,
+      reason: "working_tree_dirty", unresolved_blockers: ["rc-open-2"], source: "cap-refusal" as const, transient_refusal: true as const,
     };
     const inProgR3 = { source: "dispatch", head: fxP.h2, tree: fxP.t2, started_at: new Date(nowMs - 1_000).toISOString(), status: "in_progress" };
     expect(branchStarts.isSupersededCapRefusal(revStop, { head: fxP.h2, tree: fxP.t2 }, { rounds: 3, cap: 2, records: [inProgR3] })).toBe(false);
+    expect(branchStarts.isSupersededCapRefusal({ ...revStop, reason: "review_cap_mode=fixed2" }, { head: fxP.h2, tree: fxP.t2 }, { rounds: 3, cap: 2, records: [inProgR3] })).toBe(true);
     const ledMask = JSON.parse(fs.readFileSync(fxP.fx.ledgerPath(), "utf8"));
     ledMask.rounds.push({ id: "r3-inprog", round_kind: "full", source: "dispatch", head: fxP.h2, tree: fxP.t2, started_at: new Date(nowMs).toISOString(), status: "in_progress", blocking_open: [], evidence_paths: [] });
     fs.writeFileSync(fxP.fx.ledgerPath(), JSON.stringify(ledMask, null, 2) + "\n");
@@ -3668,8 +3710,8 @@ EOF`);
       ship_gates: { mandatory_reviews_complete: true, exact_final_code_verified: true, required_ci_green: true, hard_holds_clear: true, native_decisions_clear: true },
       pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: true, triggered_reasons: ["manual"] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
-    expect(v2Open0Rb.can_ship).toBe(false);
-    expect(v2Open0Rb.decision).toBe("stop_rollback_active");
+    expect(v2Open0Rb.can_ship).toBe(true);
+    expect(v2Open0Rb.decision).toBe("converged_zero_blockers");
 
     const v2MaxRounds = evaluateConvergence({
       schema_version: "2.0.0", decision_timestamp_utc: "2026-12-16T10:00:00Z", current_head_sha: hC, current_tree_sha: hC, lineage: baseLin,
@@ -3692,7 +3734,7 @@ EOF`);
     });
     expect(v2MaxRounds.allow_continue).toBe(false);
     expect(v2MaxRounds.decision).toBe("stop_captain_rescope");
-    expect(v2MaxRounds.stop_reasons).toEqual(["closures_not_greater_than_new"]);
+    expect(v2MaxRounds.stop_reasons).toEqual(["repeated_identical_findings"]);
 
     const fxRes = makeLiveRepo("feat/r3-resume-reg");
     const cRes = fxRes.commitFile("res.ts", "export const r = 1;\n", "res");
@@ -3704,8 +3746,10 @@ EOF`);
     const tok = "11111111-1111-4111-8111-111111111111";
     const meta = { out: mfDir, diff_base: cRes.head, ledger: ledFile, log_starts: { review: tok } };
     const uncons: branchStarts.UnconsumedReviewStart[] = [{ file: path.join(mfDir, "start.json"), skill: "review", token: tok, wtree: cRes.tree, started_at: new Date().toISOString(), branch: fxRes.branch }];
-    expect(branchStarts.matchesOriginalInterruptedManifest(fxRes.repoDir, mfPath, meta, 3, 2, uncons, { convergenceAllowed: false })).toBe(false);
+    expect(branchStarts.matchesOriginalInterruptedManifest(fxRes.repoDir, mfPath, meta, 3, 2, uncons, { convergenceAllowed: false })).toBe(true);
     expect(branchStarts.matchesOriginalInterruptedManifest(fxRes.repoDir, mfPath, meta, 3, 2, uncons, { convergenceAllowed: true })).toBe(true);
+    const foreign = uncons.map((u) => ({ ...u, token: "22222222-2222-4222-8222-222222222222" }));
+    expect(branchStarts.matchesOriginalInterruptedManifest(fxRes.repoDir, mfPath, meta, 3, 2, foreign, { convergenceAllowed: true })).toBe(false);
 
     expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "200" }, { nextPass: 3 }).allowed).toBe(true);
     expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { nextPass: 3 }).allowed).toBe(false); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
@@ -3713,10 +3757,10 @@ EOF`);
     expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "12" }, { nextPass: 3 }).allowed).toBe(true);
   }, 60_000);
 
-  test("v2 exact max_rounds boundary, manifest convergence admission, CRITICAL floor, duplicate/derived/scoped log derivation, transitive aliases, config column-0, and shadow PR-open continuity", () => {
+  test("v2 max_rounds is not a stop, manifest convergence admission, CRITICAL floor, duplicate/derived/scoped log derivation, transitive aliases, config column-0, and shadow PR-open continuity", () => {
     const h1 = "1".repeat(40); const h2 = "2".repeat(40); const h3 = "3".repeat(40);
     const baseLin = { objective_id: "o-rc6", owner_captain: "c", current_pr_ref: "pr#1", supersedes_ref: null, objective_started_at_utc: "2026-12-16T09:00:00Z", current_pr_elapsed_wall_seconds: 600, current_pr_review_cost_usd: 2, current_pr_implementation_cost_usd: 1, predecessor_attempts: [], material_redesign_declared: false, material_redesign_rationale: null, architectural_delta_summary: null, inherited_reproducers: [], prior_r171_stop_locked: false };
-    // 1. v2 finite max_rounds halts AT round_number === max_rounds (zero off-by-one Round N+1 admission)
+    // 1. v2 finite max_rounds caps nothing: round_number === max_rounds still continues
     const atMax = evaluateConvergence({
       schema_version: "2.0.0", decision_timestamp_utc: "2026-12-16T10:00:00Z", current_head_sha: h2, current_tree_sha: h2, lineage: baseLin,
       rounds: [
@@ -3819,13 +3863,13 @@ EOF`);
     // 7. readConfigKey ignores indented nested YAML keys and honors blank reset lines
     const cfgRoot = fs.mkdtempSync(path.join(os.tmpdir(), "rc6-cfg-"));
     fs.writeFileSync(path.join(cfgRoot, "config.yaml"), "review_cap_mode: fixed2\n  review_cap_mode: convergence\n");
-    expect(resolveReviewCapMode({ GSTACK_STATE_ROOT: cfgRoot }).mode).toBe("fixed2");
-    fs.writeFileSync(path.join(cfgRoot, "config.yaml"), "review_cap_mode: fixed2\nreview_cap_mode:\n");
-    expect(resolveReviewCapMode({ GSTACK_STATE_ROOT: cfgRoot }).mode).toBe("convergence");
+    expect(resolveReviewCapMode({ GSTACK_STATE_ROOT: cfgRoot }).resolved).toBe("default_on");
+    fs.writeFileSync(path.join(cfgRoot, "config.yaml"), "review_cap_mode: convergence\nreview_cap_mode:\n");
+    expect(resolveReviewCapMode({ GSTACK_STATE_ROOT: cfgRoot }).resolved).toBe("default_on");
     fs.rmSync(cfgRoot, { recursive: true, force: true });
   }, 60_000);
 
-  test("range_base per-file implicit closure, p0/critical severity floor, branch_id & voice recovery, gate-class voices convergence, active-round transient stop recovery, transitive alias reopen, derived findings_file fail-closed, combineHostedPrBodies fallback, and breaker fixed2 reversibility", () => {
+  test("range_base per-file implicit closure, p0/critical severity floor, branch_id & voice recovery, gate-class voices convergence, active-round transient stop recovery, transitive alias reopen, derived findings_file fail-closed, combineHostedPrBodies fallback, and breaker ignoring the retired fixed2 switch", () => {
     const tA = new Date(Date.now() - 120_000).toISOString();
     const tB = new Date(Date.now() - 60_000).toISOString();
 
@@ -3913,16 +3957,19 @@ EOF`);
     expect(resolveFindingBlockingAndSeverity({ severity: "critical", severity_tier: "medium", blocking: false })).toEqual({ isBlocking: true, severity: "critical" });
     expect(resolveFindingBlockingAndSeverity({ severity: "CRITICAL", severity_tier: "medium" })).toEqual({ isBlocking: true, severity: "medium" });
 
-    // 3 & 4 & 6. postReview skips convergence; gate-class nextStep=voices with blockingOpen evaluates convergence first
+    // 3 & 4 & 6. postReview continues at any count and stops at an explicit cost ceiling; gate-class nextStep=voices with blockingOpen evaluates convergence first
     const fxGate = make12To3Fixture("feat/post-review-and-voices");
     const sumGate = branchRounds.readBranchRoundSummary(fxGate.fx.repoDir, fxGate.fx.env, { base: "main" })!;
     const postRes = branchRounds.evaluateDispatchGate(fxGate.fx.repoDir, fxGate.fx.env, { kind: "plan", nextStep: "stop", postReview: true, pass: 2, last: "full", summary: sumGate });
-    expect(postRes?.allowed).toBe(false);
+    expect(postRes?.allowed).toBe(true);
+    const postOver = branchRounds.evaluateDispatchGate(fxGate.fx.repoDir, { ...fxGate.fx.env, GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { kind: "plan", nextStep: "stop", postReview: true, pass: 2, last: "full", summary: sumGate }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    expect(postOver?.allowed).toBe(false);
     const voicesConv = branchRounds.evaluateDispatchGate(fxGate.fx.repoDir, fxGate.fx.env, { kind: "plan", nextStep: "voices", blockingOpen: true, pass: 2, last: "full", summary: sumGate });
     expect(voicesConv?.allowed).toBe(true);
     expect(voicesConv?.mode).toBe("convergence-continue");
     const voicesOptOutMoved = branchRounds.evaluateDispatchGate(fxGate.fx.repoDir, { ...fxGate.fx.env, GSTACK_REVIEW_CAP_MODE: "fixed2" }, { kind: "plan", nextStep: "voices", blockingOpen: true, pass: 2, last: "full", summary: sumGate });
-    expect(voicesOptOutMoved?.allowed).toBe(false);
+    expect(voicesOptOutMoved?.allowed).toBe(true);
+    expect(voicesOptOutMoved?.mode).toBe("convergence-continue");
     const fxGateSame = make12To3Fixture("feat/voices-same-head", { commitRound3Fix: false });
     const sumGateSame = branchRounds.readBranchRoundSummary(fxGateSame.fx.repoDir, fxGateSame.fx.env, { base: "main" })!;
     const voicesOptOutSame = branchRounds.evaluateDispatchGate(fxGateSame.fx.repoDir, { ...fxGateSame.fx.env, GSTACK_REVIEW_CAP_MODE: "fixed2" }, { kind: "plan", nextStep: "voices", blockingOpen: true, pass: 2, last: "full", summary: sumGateSame });
@@ -4015,12 +4062,12 @@ EOF`);
     expect(sumDer.records[0]?.unlocated_blocking).toBe(true);
     expect(sumDer.records[0]?.status).toBe("issues_found");
 
-    // 11. Breaker fixed2 -> convergence reversibility without poisoning breaker-state.json
+    // 11. The retired fixed2 switch adds no breaker cap and never poisons breaker-state.json
     const bState = fs.mkdtempSync(path.join(os.tmpdir(), "breaker-rev-"));
     const bFixedEnv = { GSTACK_STATE_ROOT: bState, GSTACK_REVIEW_CAP_MODE: "fixed2" };
     const bConvEnv = { GSTACK_STATE_ROOT: bState };
-    expect(initBreaker({ runId: "rev-run", env: bFixedEnv }).line).toContain("fix_round=0/2");
-    expect(statusBreaker({ runId: "rev-run", env: bFixedEnv }).caps.maxFixRounds).toBe(2);
+    expect(initBreaker({ runId: "rev-run", env: bFixedEnv }).line).toContain("fix_round=0/unbounded");
+    expect(statusBreaker({ runId: "rev-run", env: bFixedEnv }).caps.maxFixRounds).toBeNull();
     expect(statusBreaker({ runId: "rev-run", env: bConvEnv }).caps.maxFixRounds).toBeNull();
     expect(resetBreaker({ runId: "rev-run", env: bFixedEnv }).ok).toBe(true);
     expect(statusBreaker({ runId: "rev-run", env: bConvEnv }).caps.maxFixRounds).toBeNull();
@@ -4124,20 +4171,18 @@ EOF`);
     expect(gateVCh.allowed).toBe(false);
     expect(gateVCh.stopReasons).toContain("unavailable_authoritative_voice_row");
 
-    // 4. Round 3 gate-class plan nextStep=voices with blockingOpen blocks across rollback, fixed2, dirty tree, and cost ceiling
+    // 4. Round 3 gate-class plan nextStep=voices with blockingOpen blocks at an explicit cost ceiling and ignores the retired rollback and fixed2 switches
     const fxR3V = make12To3Fixture("feat/r3-voices-guard");
     const ledR3V = JSON.parse(fs.readFileSync(fxR3V.fx.ledgerPath(), "utf8"));
     ledR3V.rounds.push({ id: "r3-step9", pass_id: "p3", round_kind: "full", source: "dispatch", head: fxR3V.h3, tree: fxR3V.t3, wtree: fxR3V.t3, started_at: tB, completed_at: tB, status: "issues_found", convergence_mode: true, convergence_round: 3, blocking_open: ["b1"], evidence_paths: [] });
     fs.writeFileSync(fxR3V.fx.ledgerPath(), JSON.stringify(ledR3V, null, 2) + "\n");
     const sumR3V = branchRounds.readBranchRoundSummary(fxR3V.fx.repoDir, fxR3V.fx.env, { base: "main" })!;
-    for (const badEnv of [
-      { ...fxR3V.fx.env, GSTACK_REVIEW_CAP_MODE: "fixed2" },
-      { ...fxR3V.fx.env, GSTACK_REVIEW_CONVERGENCE_ROLLBACK: "1" },
-      { ...fxR3V.fx.env, GSTACK_OBJECTIVE_COST_USD: "160", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
-    ]) {
-      const r = branchRounds.evaluateDispatchGate(fxR3V.fx.repoDir, badEnv, { kind: "plan", nextStep: "voices", blockingOpen: true, pass: 3, last: "full", summary: sumR3V });
-      expect(r?.allowed).toBe(false);
+    for (const retired of [{ GSTACK_REVIEW_CAP_MODE: "fixed2" }, { GSTACK_REVIEW_CONVERGENCE_ROLLBACK: "1" }]) {
+      const r = branchRounds.evaluateDispatchGate(fxR3V.fx.repoDir, { ...fxR3V.fx.env, ...retired }, { kind: "plan", nextStep: "voices", blockingOpen: true, pass: 3, last: "full", summary: sumR3V });
+      expect(r?.allowed, JSON.stringify(retired)).toBe(true);
     }
+    const overCostEnv = { ...fxR3V.fx.env, GSTACK_OBJECTIVE_COST_USD: "160", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }; // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    expect(branchRounds.evaluateDispatchGate(fxR3V.fx.repoDir, overCostEnv, { kind: "plan", nextStep: "voices", blockingOpen: true, pass: 3, last: "full", summary: sumR3V })?.allowed).toBe(false);
 
     // 5. Mid-flight transient stop (stop.at > started_at) does not block render on active convergence Round 3
     const fxMid = make12To3Fixture("feat/midflight-transient-stop");
@@ -4152,7 +4197,7 @@ EOF`);
     expect(midRender?.allowed).toBe(true);
     expect(midRender?.mode).toBe("resume");
 
-    // 6. Critical tier floor after mapSeverity, findings_sha256 tamper rejection, status=passed empty rows, and persisted fixed2 non-transient
+    // 6. Critical tier floor after mapSeverity, findings_sha256 tamper rejection, status=passed empty rows, and corrupt persisted state non-transient
     expect(resolveFindingBlockingAndSeverity({ severity: "high", severity_tier: "critical", blocking: false })).toEqual({ isBlocking: true, severity: "critical" });
     expect(resolveAuthoritativeRowFindings({ status: "passed", findings: [] }, fxInj.stateRoot, fxInj.repoDir).ok).toBe(true);
     const tmpF = path.join(fxInj.stateRoot, "tamper.jsonl");
@@ -4172,10 +4217,11 @@ EOF`);
       [{ skill: "adversarial-review", idx: 1, pass: 2, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, source: "codex", phase: "adversarial", outsideProvider: "codex", outsideStatus: "unavailable", completed: false }],
     );
     expect(vSplit).toEqual({ ok: false, reason: "unavailable_authoritative_voice_row" });
-    // Persisted fixed2 & invalid_fail_closed halt reasons are never classified transient
+    // Persisted fixed2 and corrupt persisted-state halt reasons are never classified transient; an env/config fixed2 refusal is reversible
     expect(isTransientOrReversibleStopReason("persisted pilot_config.review_cap_mode=fixed2; halting")).toBe(false);
-    expect(isTransientOrReversibleStopReason("review_cap_mode=fixed2 (config:invalid_fail_closed); halting")).toBe(false);
-    // recordDispatchedRound honors postReview=true and refuses convergence continuation at cap
+    expect(isTransientOrReversibleStopReason("review_cap_mode=fixed2 (config:invalid_fail_closed); halting")).toBe(true);
+    expect(isTransientOrReversibleStopReason("convergence fail-closed: persisted_state_corrupt_json; review_cap_mode=fixed2")).toBe(false);
+    // recordDispatchedRound with postReview=true refuses when the completed round has no review log row
     const postOut = path.join(fxR3V.fx.stateRoot, "post-rev");
     fs.mkdirSync(postOut, { recursive: true });
     const postRec = branchRounds.recordDispatchedRound(fxR3V.fx.repoDir, fxR3V.fx.env, {
@@ -4183,6 +4229,7 @@ EOF`);
       base: "main", postReview: true, nextStep: "stop", pass: 3, last: "full",
     });
     expect(postRec.ok).toBe(false);
+    expect(postRec.gate.reason).toContain("missing_authoritative_review_log_row");
     // Tampered derived clean row fails closed in reconcileRounds with unlocated_blocking=true & evidence.valid=false
     const fxTamperClean = makeLiveRepo("feat/tampered-derived-clean");
     const tc1 = fxTamperClean.commitFile("tc.ts", "export const tc = 1;\n", "tc1");
@@ -4294,7 +4341,7 @@ EOF`);
     }
   }, 60_000);
 
-  test("Bucket A production fixes: stopped-PR reversible fixed2->convergence + read-only verify, sticky permanent stop locks, derived FindingRow & voice rows, and native voice retry recovery", () => {
+  test("Bucket A production fixes: stopped-PR recorded fixed2 refusal + read-only verify, sticky permanent stop locks, derived FindingRow & voice rows, and native voice retry recovery", () => {
     const tA = new Date(Date.now() - 120_000).toISOString();
     const tB = new Date(Date.now() - 60_000).toISOString();
     const tC = new Date(Date.now() - 10_000).toISOString();
@@ -4317,12 +4364,12 @@ EOF`);
       expect(gBare?.mode).toBe("normal");
     }
 
-    // A1b (paired stopped-PR regression): Real gstack-ship-receipt stop under fixed2 writes reversible stop marker on open PR;
-    // rolling back fixed2 -> convergence admits Round 3 AND Captain-authorized read-only verification succeeds against the stopped open PR
+    // A1b (paired stopped-PR regression): Real gstack-ship-receipt stop over a recorded fixed2 refusal writes a count-only stop marker on open PR;
+    // it admits Round 3 AND Captain-authorized read-only verification succeeds against the stopped open PR
     const fxRevPr = make12To3Fixture("feat/a1-stopped-pr-reversible");
     const fixed2Env = { ...fxRevPr.fx.env, GSTACK_REVIEW_CAP_MODE: "fixed2" };
-    const rFixedStop = fxRevPr.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxRevPr.fx.root, "out-fixed2-stop"), "--pass", "p3-fixed2", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], fixed2Env);
-    expect(rFixedStop.status).toBe(3);
+    branchRounds.recordCapRefusal(fxRevPr.fx.repoDir, fixed2Env, { reason: "PR_ROUND_CAP: review_cap_mode=fixed2 (env:fixed2); enforcing hard 2-round review cap", reversibleOptOut: true });
+    expect(JSON.parse(fs.readFileSync(fxRevPr.fx.ledgerPath(), "utf8")).stops).toHaveLength(1);
     const prBodyPath = path.join(fxRevPr.fx.root, "open-pr-body.md");
     fs.writeFileSync(prBodyPath, "## Summary\n\nOpen PR body.\n");
     const stopCli = spawnSync(
@@ -4333,7 +4380,7 @@ EOF`);
     expect(stopCli.status, String(stopCli.stdout) + String(stopCli.stderr)).toBe(0);
     const stoppedOpenPrBody = fs.readFileSync(prBodyPath, "utf8");
     expect(stoppedOpenPrBody).toContain('"mark":"stop"');
-    // Rollback fixed2 -> convergence with the stopped open PR body present admits Round 3 convergence continuation
+    // The stopped open PR body admits Round 3 convergence continuation
     const gRollbackConv = branchRounds.evaluateDispatchGate(fxRevPr.fx.repoDir, fxRevPr.fx.env, {
       base: "main", kind: "pass", nextStep: "full", pass: 2, last: "full", prBody: stoppedOpenPrBody,
     });

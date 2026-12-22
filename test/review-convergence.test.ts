@@ -181,16 +181,18 @@ describe("review-convergence CI-hermetic parity suite (30/30 vectors, SHA-256 pi
     expect(suite.rollback_vectors.length).toBe(5);
   });
 
-  test("matches 25/25 decision vectors (16 unchanged bit-for-bit + 9 ablated heuristic/advisory deltas)", () => {
+  test("matches 25/25 decision vectors (14 unchanged bit-for-bit + 11 ablated heuristic/advisory/round-cap deltas)", () => {
     const ablatedV1: Record<string, { overrides: Record<string, unknown>; advisory?: string[] }> = {
-      V03_diverging_4_to_5_stops_for_rescope: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
-      V04_flat_4_to_4_stops_for_rescope: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V03_diverging_4_to_5_stops_for_rescope: { overrides: { decision: "allow_autonomous_r3", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false }, advisory: ["severity_not_falling"] },
+      V04_flat_4_to_4_stops_for_rescope: { overrides: { decision: "allow_autonomous_r3", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false }, advisory: ["severity_not_falling"] },
       V06_severe_regression_despite_lower_count: { overrides: { decision: "allow_autonomous_r3", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false }, advisory: ["serious_regression_detected"] },
-      V07_duplicate_findings_dedup_prevents_gaming: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V07_duplicate_findings_dedup_prevents_gaming: { overrides: { decision: "allow_autonomous_r3", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false }, advisory: ["severity_not_falling"] },
       V11a_r4_missing_captain_rationale_rejected: { overrides: { decision: "allow_converging_continue", allow_continue: true, stop_reasons: [], requires_captain_rationale: false } },
-      V11b_r4_flat_progress_with_captain_rationale_rejected: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V11b_r4_flat_progress_with_captain_rationale_rejected: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false }, advisory: ["severity_not_falling"] },
       V11c_r4_valid_captain_rationale_and_progress_allowed: { overrides: { decision: "allow_converging_continue", requires_captain_rationale: false } },
-      V11d_hard_stop_after_r4_rejects_r5_unconditionally: { overrides: { decision: "stop_captain_rescope", trajectory: "churning", stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V11d_hard_stop_after_r4_rejects_r5_unconditionally: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false }, advisory: ["severity_not_falling"] },
+      V12a_pilot_toggle_off_enforces_hard_two_round_cap: { overrides: { decision: "allow_autonomous_r3", allow_continue: true, stop_reasons: [], requires_captain_rationale: false }, advisory: [] },
+      V12b_rollback_active_reverts_to_two_round_cap: { overrides: { decision: "allow_autonomous_r3", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, rollback_triggered: false }, advisory: [] },
       V19_recurring_resolved_defect_stops_as_churning: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false }, advisory: ["resolved_defect_recurred"] },
     };
     for (const vec of suite.decision_vectors) {
@@ -209,12 +211,12 @@ describe("review-convergence CI-hermetic parity suite (30/30 vectors, SHA-256 pi
     }
   });
 
-  test("matches 5/5 rollback vectors (4/5 safety triggers bit-for-bit + RB05 cost/latency ratio removed)", () => {
+  test("matches 5/5 rollback vectors (4/5 safety triggers still fire for the same reasons without reverting to a round cap + RB05 cost/latency ratio removed)", () => {
     for (const vec of suite.rollback_vectors) {
       const actual = evaluateRollback(vec.input);
       const expected = vec.vector_id === "RB05_adverse_cost_latency_without_completion_gain_fires_rollback"
         ? { rollback_triggered: false, revert_to_hard_two_round_cap: false, triggered_reasons: [], recommended_toggle_value: "1" as const }
-        : vec.expected;
+        : { ...vec.expected, revert_to_hard_two_round_cap: false, recommended_toggle_value: "1" as const };
       expect(actual, vec.vector_id).toEqual(expected);
     }
   });
@@ -239,26 +241,29 @@ describe("review-convergence CI-hermetic v2.0.0 parity suite (51/51 vectors, SHA
     expect(digest).toBe(EXPECTED_V2_PAYLOAD_SHA256);
   });
 
-  test("matches 45/45 v2 decision vectors (27 unchanged bit-for-bit incl. V20/V22/V27/V28 + 18 ablated heuristic/advisory deltas)", () => {
+  test("matches 45/45 v2 decision vectors (24 unchanged bit-for-bit incl. V20/V22/V27/V28 + 21 ablated heuristic/advisory/round-cap deltas)", () => {
     const ablatedV2: Record<string, { overrides: Record<string, unknown>; advisory?: string[] }> = {
-      V10_diverging_r2_4_to_5_stops_churning: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
-      V11_flat_r2_4_to_4_stops_churning: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
-      V12_stalled_r3_3_to_3_stops_churning: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
-      V13_stalled_r5_3_to_3_stops_churning: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
-      V14_worsening_r6_2_to_3_stops_churning: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
-      V15_stalled_r8_2_to_2_stops_churning: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V10_diverging_r2_4_to_5_stops_churning: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: ["severity_not_falling"] },
+      V11_flat_r2_4_to_4_stops_churning: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: ["severity_not_falling"] },
+      V12_stalled_r3_3_to_3_stops_churning: { overrides: { stop_reasons: ["repeated_identical_findings"] }, advisory: ["severity_not_falling"] },
+      V13_stalled_r5_3_to_3_stops_churning: { overrides: { stop_reasons: ["repeated_identical_findings"] }, advisory: ["severity_not_falling"] },
+      V14_worsening_r6_2_to_3_stops_churning: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 7 }, advisory: ["severity_not_falling"] },
+      V15_stalled_r8_2_to_2_stops_churning: { overrides: { stop_reasons: ["repeated_identical_findings"] }, advisory: ["severity_not_falling"] },
       V16a_severity_not_falling_despite_count_drop_r5: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 6 }, advisory: ["severity_not_falling"] },
       V16b_close_10_low_add_1_new_high_non_regression_stops: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: ["severity_not_falling"] },
       V17a_close_10_low_add_1_high_regression_stops: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: ["serious_regression_detected", "severity_not_falling"] },
       V17b_severe_regression_despite_lower_count_r2: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: ["serious_regression_detected"] },
-      V18a_five_reviewers_same_root_cause_counts_as_one: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
-      V18b_partial_close_4_of_5_reviewer_comments_still_open: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
-      V18c_split_rename_move_via_fingerprint_cannot_manufacture_closure: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
-      V18d_rename_via_replaces_root_cause_id_cannot_manufacture_closure: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V18a_five_reviewers_same_root_cause_counts_as_one: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: ["severity_not_falling"] },
+      V18b_partial_close_4_of_5_reviewer_comments_still_open: { overrides: { stop_reasons: ["repeated_identical_findings"] }, advisory: ["severity_not_falling"] },
+      V18c_split_rename_move_via_fingerprint_cannot_manufacture_closure: { overrides: { stop_reasons: ["repeated_identical_findings"] }, advisory: ["severity_not_falling"] },
+      V18d_rename_via_replaces_root_cause_id_cannot_manufacture_closure: { overrides: { stop_reasons: ["repeated_identical_findings"] }, advisory: ["severity_not_falling"] },
       V19a_r1_closed_defect_reopened_at_r5_stops_churning: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 6 }, advisory: ["resolved_defect_recurred"] },
       V19b_r1_closed_high_reopened_at_r6_stops_severe_regression: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 7 }, advisory: ["resolved_defect_recurred", "serious_regression_detected", "severity_not_falling"] },
       V21_risk_escalation_r5_stops_immediately: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 6 } },
       V29d_successor_reopens_predecessor_closed_root_cause_stops: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: ["resolved_defect_recurred", "serious_regression_detected"] },
+      V30a_default_off_toggle_enforces_two_round_cap: { overrides: { decision: "allow_converging_continue", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: [] },
+      V30b_explicit_opt_out_fixed2_restores_two_round_cap: { overrides: { decision: "allow_converging_continue", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: [] },
+      V30c_rollback_active_reverts_to_two_round_cap: { overrides: { decision: "allow_converging_continue", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, rollback_triggered: false, next_allowed_round: 6 }, advisory: [] },
     };
     for (const vec of suite.decision_vectors) {
       const actual = evaluateConvergence(vec.input) as unknown as Record<string, unknown>;
@@ -276,12 +281,12 @@ describe("review-convergence CI-hermetic v2.0.0 parity suite (51/51 vectors, SHA
     }
   });
 
-  test("matches 6/6 v2 rollback vectors (5/6 safety triggers bit-for-bit + RB06 cost/latency ratio removed)", () => {
+  test("matches 6/6 v2 rollback vectors (5/6 safety triggers still fire for the same reasons without reverting to a round cap + RB06 cost/latency ratio removed)", () => {
     for (const vec of suite.rollback_vectors) {
       const actual = evaluateRollback(vec.input);
       const expected = vec.vector_id === "RB06_adverse_cost_latency_without_completion_gain_fires_rollback"
         ? { rollback_triggered: false, revert_to_hard_two_round_cap: false, triggered_reasons: [], recommended_toggle_value: "1" as const, recommended_cap_mode: "convergence" as const }
-        : vec.expected;
+        : { ...vec.expected, revert_to_hard_two_round_cap: false, recommended_toggle_value: "1" as const, recommended_cap_mode: "convergence" as const };
       expect(actual, vec.vector_id).toEqual(expected);
     }
   });
@@ -396,12 +401,12 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(d3.stop_reasons).toEqual([]);
   });
 
-  test("Scenario 2: diverging, flat, and recurring resolved defects classify as churning and stop", () => {
+  test("Scenario 2: a flat closed-to-new ratio continues, while a recurring resolved defect classifies as churning and stops", () => {
     const h1 = "1111111111111111111111111111111111111111";
     const h2 = "2222222222222222222222222222222222222222";
     const h3 = "3333333333333333333333333333333333333333";
 
-    // Flat 2 -> 2
+    // Flat 2 -> 2 with one closed and one new
     const flat = evaluateConvergence(
       mkBaseInput({
         rounds: [
@@ -423,10 +428,12 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
         ],
       }),
     );
-    expect(flat.decision).toBe("stop_captain_rescope");
-    expect(flat.trajectory).toBe("churning");
-    expect(flat.allow_continue).toBe(false);
-    expect(flat.stop_reasons).toContain("closures_not_greater_than_new");
+    expect(flat.decision).toBe("allow_autonomous_r3");
+    expect(flat.trajectory).toBe("converging");
+    expect(flat.allow_continue).toBe(true);
+    expect(flat.can_ship).toBe(false);
+    expect(flat.gate_results.closures_gt_new_substantive).toBe(false);
+    expect(flat.stop_reasons).toEqual([]);
 
     // Recurring previously closed defect at R3
     const base = mkBaseInput();
@@ -460,7 +467,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     });
     expect(recur.decision).toBe("stop_captain_rescope");
     expect(recur.trajectory).toBe("churning");
-    expect(recur.stop_reasons).toEqual(["closures_not_greater_than_new"]);
+    expect(recur.stop_reasons).toEqual(["ineffective_fix_loop"]);
     expect(recur.advisory_signals).toContain("resolved_defect_recurred");
   });
 
@@ -530,12 +537,14 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       ],
     });
     const res = evaluateConvergence(inp);
-    expect(res.decision).toBe("stop_captain_rescope");
-    expect(res.trajectory).toBe("churning");
+    expect(res.decision).toBe("allow_autonomous_r3");
+    expect(res.trajectory).toBe("converging");
+    expect(res.can_ship).toBe(false);
+    expect(res.gate_results.closures_gt_new_substantive).toBe(false);
     expect(res.dedup_summary.verified_closures_count).toBe(1);
     expect(res.dedup_summary.new_substantive_count).toBe(2);
     expect(res.dedup_summary.deduped_open_substantive_count).toBe(3);
-    expect(res.stop_reasons).toEqual(["closures_not_greater_than_new"]);
+    expect(res.stop_reasons).toEqual([]);
     expect(res.advisory_signals).toContain("severity_not_falling");
   });
 
@@ -628,7 +637,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(goodRes.objective_totals.lineage_chain).toEqual(["synthetic/demo#99", "synthetic/demo#101"]);
   });
 
-  test("Scenario 9: default unbounded convergence continues past R4/R5/R6/R7 with zero count-based approval/stop; legacy explicit max_rounds=4 preserved", () => {
+  test("Scenario 9: default unbounded convergence continues past R4/R5/R6/R7 with zero count-based approval/stop; legacy explicit max_rounds=4 caps nothing", () => {
     const shas = Array.from({ length: 8 }, (_, i) => String(i + 1).repeat(40));
     // Default unbounded mode (max_rounds: null): 7 productive rounds 10->8->6->5->4->3->2->1->0 with zero count-based stops/approvals
     const rcs = Array.from({ length: 10 }, (_, i) => `rc_${String(i + 1).padStart(2, "0")}`);
@@ -674,7 +683,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       expect(res.decision).toBe(checkRound === 2 ? "allow_autonomous_r3" : "allow_converging_continue");
     }
 
-    // Legacy explicit max_rounds: 4 preserves v1 R4 Captain authorization and hard stop after R4
+    // Legacy explicit max_rounds: 4 needs no R4 Captain authorization and adds no hard stop after R4
     const baseLegacy = mkBaseInput({ pilot_config: buildPilotPolicyConfig({ pilot_enabled: true, max_rounds: 4 }, {}) });
     const h3 = shas[2]!;
     const h4 = shas[3]!;
@@ -710,7 +719,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     });
     expect(validR4.decision).toBe("allow_converging_continue");
     expect(validR4.allow_continue).toBe(true);
-    // Flat R4 (0 closures vs 0 new) still halts fail-closed on closures_not_greater_than_new, NOT hard_stop_after_r4
+    // Stalled R4 (the same finding open again, 0 closures) still halts fail-closed on repeated_identical_findings, NOT hard_stop_after_r4
     const afterR4 = evaluateConvergence({
       ...baseLegacy,
       current_head_sha: h4,
@@ -719,7 +728,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       captain_authorization: { captain_id: "maintainer-alpha", authorized_for_round: 5, rationale: "Attempted R5 loop", authorized_at_utc: "2026-12-14T22:10:00Z", within_existing_authority: true, target_head_sha: h4 },
     });
     expect(afterR4.decision).toBe("stop_captain_rescope");
-    expect(afterR4.stop_reasons).toEqual(["closures_not_greater_than_new"]);
+    expect(afterR4.stop_reasons).toEqual(["repeated_identical_findings"]);
   });
 
   test("Root-cause dedup anti-gaming (5 reviewers = 1, split/rename) & severity-independence override (10 minor closed vs 1 high/regression)", () => {
@@ -805,29 +814,29 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(resMedReg.advisory_signals).toContain("serious_regression_detected");
   });
 
-  test("Scenario 10: default-ON convergence toggle, explicit opt-outs (pilot=0, fixed2, disabled=1), and instant rollback", () => {
+  test("Scenario 10: convergence is always on; the retired opt-outs (pilot=0, fixed2, disabled=1) and rollback switch are read and cap nothing", () => {
     expect(isConvergencePilotEnabled({})).toBe(true);
     expect(isConvergencePilotEnabled({ [CONVERGENCE_TOGGLE_ENV]: "1" })).toBe(true);
-    expect(isConvergencePilotEnabled({ [CONVERGENCE_TOGGLE_ENV]: "0" })).toBe(false);
-    expect(isConvergencePilotEnabled({ GSTACK_REVIEW_CAP_MODE: "fixed2" })).toBe(false);
-    expect(isConvergencePilotEnabled({ GSTACK_CONVERGENCE_DISABLED: "1" })).toBe(false);
-    expect(buildPilotPolicyConfig({}, { [CONVERGENCE_ROLLBACK_ENV]: "1" }).rollback_state.active).toBe(true);
+    expect(isConvergencePilotEnabled({ [CONVERGENCE_TOGGLE_ENV]: "0" })).toBe(true);
+    expect(isConvergencePilotEnabled({ GSTACK_REVIEW_CAP_MODE: "fixed2" })).toBe(true);
+    expect(isConvergencePilotEnabled({ GSTACK_CONVERGENCE_DISABLED: "1" })).toBe(true);
+    expect(buildPilotPolicyConfig({}, { [CONVERGENCE_ROLLBACK_ENV]: "1" }).rollback_state.active).toBe(false);
 
     const base = mkBaseInput();
     const snapshotBefore = JSON.stringify(base);
 
-    // Toggle OFF -> immediate hard 2-round cap with zero input mutation
+    // Toggle OFF -> converging R2 still allowed, with zero input mutation
     const offDecision = evaluateConvergence({
       ...base,
       pilot_config: buildPilotPolicyConfig({}, { [CONVERGENCE_TOGGLE_ENV]: "0" }),
     });
-    expect(offDecision.decision).toBe("stop_hard_two_round_cap");
-    expect(offDecision.allow_continue).toBe(false);
-    expect(offDecision.pilot_active).toBe(false);
-    expect(offDecision.stop_reasons).toEqual(["pilot_disabled_hard_two_round_cap"]);
+    expect(offDecision.decision).toBe("allow_autonomous_r3");
+    expect(offDecision.allow_continue).toBe(true);
+    expect(offDecision.pilot_active).toBe(true);
+    expect(offDecision.stop_reasons).toEqual([]);
     expect(JSON.stringify(base)).toBe(snapshotBefore);
 
-    // Toggle ON -> converging R2 allowed; then flip rollback active -> immediate stop
+    // Toggle ON -> converging R2 allowed; a recorded active rollback changes nothing
     const onDecision = evaluateConvergence({
       ...base,
       pilot_config: buildPilotPolicyConfig({}, { [CONVERGENCE_TOGGLE_ENV]: "1" }),
@@ -849,10 +858,10 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
         { [CONVERGENCE_TOGGLE_ENV]: "1" },
       ),
     });
-    expect(rolledBack.decision).toBe("stop_rollback_active");
-    expect(rolledBack.rollback_triggered).toBe(true);
-    expect(rolledBack.allow_continue).toBe(false);
-    expect(rolledBack.pilot_active).toBe(false);
+    expect(rolledBack.decision).toBe("allow_autonomous_r3");
+    expect(rolledBack.rollback_triggered).toBe(false);
+    expect(rolledBack.allow_continue).toBe(true);
+    expect(rolledBack.pilot_active).toBe(true);
   });
 
   test("Bounded guardrails: cumulative cost ceiling, elapsed-time ceiling, unresolved critical, and anti-hindsight timestamps", () => {
@@ -902,7 +911,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(resFuture.stop_reasons).toEqual(["anti_hindsight_violation"]);
   });
 
-  test("Hardening: strict enum validation, undefined reproducer_type, lineage/predecessor timestamps, max_rounds clamp, and NaN rollback fail closed", () => {
+  test("Hardening: strict enum validation, undefined reproducer_type, lineage/predecessor timestamps, and NaN rollback fail closed", () => {
     // 1. Invalid finding classification/severity/status fails closed
     const badEnum = mkBaseInput();
     (badEnum.rounds[1].findings[3] as unknown as Record<string, unknown>).severity = "p0_invalid";
@@ -939,7 +948,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     ];
     expect(evaluateConvergence(futurePred).decision).toBe("stop_anti_hindsight_violation");
 
-    // 4. Stalled progress at R4 stops on evidence (churning), NOT round count; explicit max_rounds=4 still stops at R4
+    // 4. Stalled progress at R4 stops on evidence (churning), NOT round count; explicit max_rounds=4 changes nothing
     const h3 = "3333333333333333333333333333333333333333";
     const h4 = "4444444444444444444444444444444444444444";
     const stalledR4 = mkBaseInput({
@@ -969,11 +978,11 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       },
     );
     expect(evaluateConvergence(stalledR4).decision).toBe("stop_captain_rescope");
-    expect(evaluateConvergence(stalledR4).stop_reasons).toContain("closures_not_greater_than_new");
+    expect(evaluateConvergence(stalledR4).stop_reasons).toContain("repeated_identical_findings");
     const legacyCap4 = structuredClone(stalledR4);
     legacyCap4.pilot_config.max_rounds = 4;
     expect(evaluateConvergence(legacyCap4).decision).toBe("stop_captain_rescope");
-    expect(evaluateConvergence(legacyCap4).stop_reasons).toEqual(["closures_not_greater_than_new"]);
+    expect(evaluateConvergence(legacyCap4).stop_reasons).toEqual(["repeated_identical_findings"]);
 
     // 5. NaN or negative rollback metric fails closed by triggering rollback
     const nanRollback = evaluateRollback({
@@ -989,7 +998,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       baseline_safe_completion_rate: 0.8,
     });
     expect(nanRollback.rollback_triggered).toBe(true);
-    expect(nanRollback.revert_to_hard_two_round_cap).toBe(true);
+    expect(nanRollback.revert_to_hard_two_round_cap).toBe(false);
     expect(nanRollback.triggered_reasons).toContain("invalid_rollback_metric");
 
     // 6. Multi-round silent omission: blocker open in R1 omitted from R2 and absent in R3 fails closed
@@ -1096,7 +1105,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(resPriorStale.can_ship).toBe(false);
     expect(resPriorStale.stop_reasons).toContain("stale_evidence_sha");
 
-    // 10. max_rounds hard cap MUST execute BEFORE openCount===0 clean convergence (zero R5 clean bypass), while R4 clean still converges
+    // 10. A clean round converges at any count, whatever legacy max_rounds says
     const mh4 = "4".repeat(40);
     const mt4 = "d".repeat(40);
     const mh5 = "5".repeat(40);
@@ -1115,7 +1124,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(resR4Clean.decision).toBe("converged_zero_blockers");
     expect(resR4Clean.can_ship).toBe(true);
 
-    // Unbounded default allows clean R5 convergence; explicit legacy max_rounds: 4 still blocks R5 before openCount===0
+    // Clean R5 converges by default and under an explicit legacy max_rounds: 4
     const r5CleanUnbounded = mkBaseInput({
       current_head_sha: mh5,
       current_tree_sha: mt5,
@@ -1801,7 +1810,7 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     });
     expect(shOverCostExplicit!.shadow_evaluation.would_decision).toBe("stop_objective_cost_ceiling");
 
-    // 2. Rollback env var flips hypothetical shadow evaluation to stop_rollback_active
+    // 2. The retired rollback env var leaves the shadow evaluation unchanged
     const shRollback = recordShadowConvergenceTelemetry(fx.repoDir, { ...fx.env, [CONVERGENCE_ROLLBACK_ENV]: "1" }, {
       summary: sPost,
       ledger: lPost,
@@ -1812,8 +1821,8 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
       convergenceInput: postFix,
       nowMs,
     });
-    expect(shRollback!.shadow_evaluation.would_decision).toBe("stop_rollback_active");
-    expect(shRollback!.shadow_evaluation.would_allow_continue).toBe(false);
+    expect(shRollback!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
+    expect(shRollback!.shadow_evaluation.would_allow_continue).toBe(true);
 
     // 3. R4 approval-mirror verification is deferred out of measurement-only shadow telemetry:
     // shadow evaluation fails closed with missing_r4_captain_authorization + deferred note without touching approval files.
@@ -2148,7 +2157,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(cleanRecords[0]!.next_step).toBe("done");
   }, 60_000);
 
-  test("Standing 2-round PR_ROUND_CAP stays byte-for-byte identical even with converging state and GSTACK_REVIEW_CONVERGENCE_PILOT=1", () => {
+  test("Standing refusal of an open blocker at the reviewed head stays byte-for-byte identical even with converging state and GSTACK_REVIEW_CONVERGENCE_PILOT=1", () => {
     const fx = makeShadowFixtureRepo("feat/dispatch-cap-unchanged");
     writeBranchRoundsFixture(fx.env, fx.branch, fx.slug, mkTwoRounds(fx.head, fx.tree));
     const stateFile = convergenceStatePath(fx.env, fx.slug, fx.branch);
@@ -2186,9 +2195,9 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(shadows.length).toBe(2);
     expect(shadows[0]!.event_kind).toBe("stop");
     expect(shadows[0]!.standing_allowed).toBe(false);
-    expect(shadows[0]!.pilot_enabled).toBe(false);
+    expect(shadows[0]!.pilot_enabled).toBe(true);
     expect(shadows[0]!.pilot_env_requested).toBe(false);
-    expect(shadows[0]!.shadow_only).toBe(true);
+    expect(shadows[0]!.shadow_only).toBe(false);
     expect(shadows[0]!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
     expect(shadows[0]!.shadow_evaluation.would_allow_continue).toBe(true);
     expect(shadows[1]!.pilot_enabled).toBe(true);
@@ -2207,7 +2216,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     const permLed = JSON.parse(fs.readFileSync(ledgerFile, "utf8"));
     permLed.stops.push({
       at: new Date().toISOString(), head: fx.head, tree: fx.tree, rounds: 2, cap: 2,
-      reason: "PR_ROUND_CAP: convergence stopped (stop_captain_rescope: closures_not_greater_than_new)",
+      reason: "PR_ROUND_CAP: convergence stopped (stop_captain_rescope: material_scope_drift)",
       unresolved_blockers: ["b1"], evidence_paths: [], source: "cap-refusal",
     });
     fs.writeFileSync(ledgerFile, JSON.stringify(permLed, null, 2) + "\n");
@@ -2337,7 +2346,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
       ["pass", "--base", "main", "--out", path.join(sharedRoot, "out-b"), "--pass", "p3", "--", "--prior-rounds", "2"],
       { cwd: repoBDir, encoding: "utf8", timeout: 30_000, env: repoBEnv },
     );
-    expect(resB.status).toBe(3);
+    expect(resB.status, resB.stderr).toBe(0);
 
     // 1. Repo A's bucket MUST remain completely untouched (zero shadow file written to projects/repo/)
     expect(fs.existsSync(convergenceShadowPath({ GSTACK_STATE_ROOT: stateRoot }, "repo", branch))).toBe(false);
@@ -2366,7 +2375,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     }
   }, 60_000);
 
-  test("Pass 1 review fixes: failing-first regressions for derived gate findings, hindsight stripping, blank SHAs, locked-state poisoning, ancestor tree spoofing, review_log staleness, rollback env, and negative paths", () => {
+  test("Pass 1 review fixes: failing-first regressions for derived gate findings, hindsight stripping, blank SHAs, locked-state poisoning, ancestor tree spoofing, review_log staleness, the retired rollback env, and negative paths", () => {
     // 1. evaluateConvergence fails closed on blank/whitespace head SHAs (p1/specialist-batched#3)
     const blankShaInput = mkBaseInput({
       current_head_sha: "   ",
@@ -2386,15 +2395,15 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(blankRes.can_ship).toBe(false);
     expect(blankRes.stop_reasons).toContain("stale_revision_sha");
 
-    // 2. buildPilotPolicyConfig honors GSTACK_REVIEW_CONVERGENCE_ROLLBACK=1 alongside PILOT=1 (p1/red-team#4)
+    // 2. buildPilotPolicyConfig ignores the retired GSTACK_REVIEW_CONVERGENCE_ROLLBACK=1 alongside PILOT=1 (p1/red-team#4)
     const rbCfg = buildPilotPolicyConfig({}, {
       [CONVERGENCE_TOGGLE_ENV]: "1",
       [CONVERGENCE_ROLLBACK_ENV]: "1",
     });
     expect(rbCfg.pilot_enabled).toBe(true);
-    expect(rbCfg.rollback_state.active).toBe(true);
-    expect(rbCfg.rollback_state.reverted_to_policy).toBe("hard_two_round_cap");
-    expect(rbCfg.rollback_state.triggered_reasons).toContain("rollback_env_active");
+    expect(rbCfg.rollback_state.active).toBe(false);
+    expect(rbCfg.rollback_state.reverted_to_policy).toBe("pilot_active");
+    expect(rbCfg.rollback_state.triggered_reasons).toEqual([]);
 
     // 3. Derived findings_file preserves stamped unattended gate findings and disposition="open" precedence (p1/specialist-batched#1)
     const fx = makeShadowFixtureRepo("feat/p1-regressions");
@@ -2535,7 +2544,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(spoofEntry!.shadow_evaluation.would_stop_reasons).toContain("stale_tree_sha");
   });
 
-  test("Permanent 7-blocker regressions: isOpenFinding parity, env isolation, prior_stop_locked, clean R3 cap, round cost sum, cosmetic contradiction, missing evaluated_tree_sha", () => {
+  test("Permanent 7-blocker regressions: isOpenFinding parity, env isolation, prior_stop_locked, clean R3 ships, round cost sum, cosmetic contradiction, missing evaluated_tree_sha", () => {
     const h1 = "1111111111111111111111111111111111111111";
     const h2 = "2222222222222222222222222222222222222222";
     const h3 = "3333333333333333333333333333333333333333";
@@ -2641,7 +2650,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(staleLockRes!.shadow_evaluation.would_decision).toBe("stop_stale_revision");
     expect(staleLockRes!.lineage.prior_stop_locked).toBe(false);
 
-    // 4. Clean R3/R4 fails closed under rollback_state.active or pilot_enabled=false while clean R2 stays shippable
+    // 4. Clean R3 and clean R2 both stay shippable under the retired rollback_state.active and pilot_enabled=false
     const r3CleanBase = mkBaseInput({
       current_head_sha: h3,
       current_tree_sha: t3,
@@ -2655,11 +2664,11 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
       ...r3CleanBase,
       pilot_config: buildPilotPolicyConfig({ pilot_enabled: false }, {}),
     });
-    expect(r3PilotOff.decision).toBe("stop_hard_two_round_cap");
-    expect(r3PilotOff.can_ship).toBe(false);
+    expect(r3PilotOff.decision).toBe("converged_zero_blockers");
+    expect(r3PilotOff.can_ship).toBe(true);
     expect(r3PilotOff.allow_continue).toBe(false);
-    expect(r3PilotOff.pilot_active).toBe(false);
-    expect(r3PilotOff.stop_reasons).toEqual(["pilot_disabled_hard_two_round_cap"]);
+    expect(r3PilotOff.pilot_active).toBe(true);
+    expect(r3PilotOff.stop_reasons).toEqual([]);
 
     const r3Rollback = evaluateConvergence({
       ...r3CleanBase,
@@ -2668,14 +2677,14 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
         rollback_state: { active: true, triggered_at_utc: "2026-12-14T21:05:00Z", triggered_reasons: ["manual_rollback"], reverted_to_policy: "hard_two_round_cap" },
       }, {}),
     });
-    expect(r3Rollback.decision).toBe("stop_rollback_active");
-    expect(r3Rollback.can_ship).toBe(false);
+    expect(r3Rollback.decision).toBe("converged_zero_blockers");
+    expect(r3Rollback.can_ship).toBe(true);
     expect(r3Rollback.allow_continue).toBe(false);
-    expect(r3Rollback.rollback_triggered).toBe(true);
-    expect(r3Rollback.pilot_active).toBe(false);
-    expect(r3Rollback.stop_reasons).toEqual(["rollback_active_reverted_to_two_round_cap"]);
+    expect(r3Rollback.rollback_triggered).toBe(false);
+    expect(r3Rollback.pilot_active).toBe(true);
+    expect(r3Rollback.stop_reasons).toEqual([]);
 
-    // Positive control: clean R2 still ships under pilot_enabled=false / rollback active
+    // Clean R2 also ships under pilot_enabled=false
     const r2CleanOff = evaluateConvergence({
       ...mkBaseInput({
         current_head_sha: h2,
