@@ -68,7 +68,7 @@ describe('native FIXABLE by review class (GST-987)', () => {
     const labels = (extra: string[]) => {
       fs.rmSync(ledger, { force: true });
       const merged = path.join(dir, `${n++}.merged.jsonl`);
-      const r = spawnSync(path.join(ROOT, 'bin/gstack-review-dispatch'), ['collect', '--ledger', ledger, '--role', 'adversarial-native', '--output', out, '--merged', merged, ...extra], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
+      const r = spawnSync(path.join(ROOT, 'bin/gstack-review-dispatch'), ['collect', '--ledger', ledger, '--role', 'adversarial-native', '--output', out, '--merged', merged, ...extra], { cwd: ROOT, env: { ...process.env, GSTACK_HOME: path.join(dir, 'home') }, encoding: 'utf8', timeout: 60_000 });
       expect(r.stderr).toBe('');
       return fs.readFileSync(merged, 'utf8').trim().split('\n').map(l => JSON.parse(l).label);
     };
