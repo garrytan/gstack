@@ -1999,7 +1999,7 @@ fi
 
 # SQL DROP and TRUNCATE ask only when the command runs a SQL client or a
 # database call; the words in a grep pattern, a comment or a test file don't.
-_RX_SQL_CLI="(^|[[:space:];&|(\"'/])(psql|mysql|mysqlsh|mariadb|sqlite3|pgcli|usql|wrangler[[:space:]]+d1[[:space:]]+execute|turso[[:space:]]+db[[:space:]]+shell|invoke-sqlcmd|clickhouse(-client)?|duckdb|sqlcmd|snowsql|bq[[:space:]]+query|cockroach[[:space:]]+sql|mongosh|cqlsh|supabase[[:space:]]+db|prisma[[:space:]]+db[[:space:]]+execute|rails[[:space:]]+(db|dbconsole)|manage\.py[[:space:]]+dbshell)([^[:alnum:]_/]|\$)"
+_RX_SQL_CLI="(^|[[:space:];&|(\"'/])(psql|pg:psql|mysql|mysqlsh|mycli|mariadb|sqlite3|pgcli|usql|wrangler[[:space:]]+d1[[:space:]]+execute|turso[[:space:]]+db[[:space:]]+shell|invoke-sqlcmd|clickhouse(-client)?|duckdb|sqlcmd|snowsql|bq[[:space:]]+query|cockroach[[:space:]]+sql|mongosh|cqlsh|supabase[[:space:]]+db|prisma[[:space:]]+db[[:space:]]+execute|rails[[:space:]]+(db|dbconsole)|manage\.py[[:space:]]+dbshell)([^[:alnum:]_/]|\$)"
 _RX_SQL_CLIENT="${_RX_SQL_CLI}|\.(execute(script|many)?|query|exec|raw)[[:space:]]*[(]|executeraw|\.sql[[:space:]]*[(]|(^|[^[:alnum:]_])(sqlalchemy|pymysql)([^[:alnum:]_]|\$)|(^|[^[:alnum:]_])psycopg|(^|[^[:alnum:]_])sqlite3\.connect"
 _RX_DROP='drop[[:space:]]+(table|database|partition|keyspace|owned)'
 if [ -z "$WARN" ] && [[ $CMD_MEDIUM_LOWER =~ $_RX_DROP ]] && [[ $CMD_MEDIUM_LOWER =~ $_RX_SQL_CLIENT ]]; then
@@ -2031,37 +2031,17 @@ fi
 # SQL DELETE asks with or without a WHERE: a WHERE shows neither that the rows
 # are safe to lose nor that anyone meant to lose them. With a SQL client in the
 # command, DELETE a, b FROM, DELETE t WHERE and MERGE ... THEN DELETE count too.
-# A plain EXPLAIN plans the delete without running it, and a plain search or echo
-# of such SQL does not ask. Neither exception covers a DELETE FROM with nothing
-# after the table name, which the database rule below catches as text too.
+# SQL that is only searched for or printed asks as well. A plain EXPLAIN plans
+# the delete without running it, so it does not.
 _SQL_B="(^|[^[:alnum:]_]|[\\\\][nrt])"
-_SQL_G="([[:space:]]|[\\\\][nrt]|/[*][^*]*[*]/)+"
+_SQL_G="([[:space:]]|[\\\\][nrt]|/[*]([^*]|[*]+[^*/])*[*]+/|--[^${_NL}]*${_NL})+"
 _SQL_T="(%s|[]\"[:alnum:]_.\$\\\\{}@#[${_BT}-]+)"
 _SQL_MOD="((low_priority|quick|ignore|top[[:space:]]*[(][^()]*[)])${_SQL_G})*"
 _SQL_LIST="(${_SQL_T}([.][*])?([[:space:]]*,[[:space:]]*${_SQL_T}([.][*])?)*${_SQL_G})?"
 _RX_DELETE="${_SQL_B}delete${_SQL_G}from${_SQL_G}(only${_SQL_G})?${_SQL_T}((${_SQL_G}(as${_SQL_G})?[[:alnum:]_]+)?${_SQL_G}(where|using|returning|order|limit)([^[:alnum:]_]|\$)|[[:space:]]*(;|\"|'|[)]|\$))"
 _RX_DELETE_ANY="${_SQL_B}delete${_SQL_G}${_SQL_MOD}${_SQL_LIST}from${_SQL_G}${_SQL_T}|${_SQL_B}delete${_SQL_G}${_SQL_MOD}(${_SQL_T}${_SQL_G})?where([^[:alnum:]_]|\$)|${_SQL_B}then${_SQL_G}delete([^[:alnum:]_]|\$)|[\"'][[:space:]]*delete${_SQL_G}${_SQL_MOD}${_SQL_T}[[:space:]]*(;|\"|'|\$)"
-_RX_DELETE_BARE="(^|[\"';(${_NL}])[[:space:]]*delete${_SQL_G}${_SQL_MOD}${_SQL_T}[[:space:]]*(;|\"|'|\$)"
-_RX_EXPLAIN="(^|[^[:alnum:]_])explain([[:blank:]]+(query[[:blank:]]+plan|plan[[:blank:]]+for|verbose|extended|format[[:blank:]]*=[[:blank:]]*[a-z_]+))*[[:blank:]]+\$"
-_RX_SQL_RUN="${_RX_SQL_CLI%\(*}([[:space:]\"';&|)]|\$)"
-_RX_TEXT="^[[:space:]]*((if|while|until|then|do|else|time|sudo|command|!)[[:space:]]+)*(xargs([[:space:]]+(-[^[:space:]]+|[0-9]+))*[[:space:]]+)?([efz]?grep|rg|ag|ack|echo|printf|git([[:space:]]+-c[[:space:]]+[^[:space:]]+|[[:space:]]+-[^[:space:]]+)*[[:space:]]+(grep|log|show|diff))[[:space:]]"
-_RX_READER="^[[:space:]]*(head|tail|wc|sort|uniq|[ef]?grep|rg|less|more|cat|cut|nl|tr)([[:space:]]|\$)"
-# $1 is the statement up to the delete, $2 what follows it. Text only when the
-# whole command has no SQL client, redirect, substitution or function, and any
-# later pipe goes to a program that only reads. Anything less plain asks.
-_careful_sql_is_text() {
-  local t="$CMD_MEDIUM_LOWER" after="$2"
-  [[ $1 =~ $_RX_TEXT ]] || return 1
-  t="${t//2>&1/}"; t="${t//2>\/dev\/null/}"; t="${t//\$(git rev-parse --show-toplevel)/}"; t="${t//${_BT}delete/delete}"
-  case "$t" in *'>'*|*'$('*|*'<('*|*'() {'*|*"$_BT"*|*'printf -v'*) return 1 ;; esac
-  [[ $t =~ $_RX_SQL_RUN ]] && return 1
-  after="${after//||/;}"
-  while case "$after" in *'|'*) true ;; *) false ;; esac; do
-    after="${after#*|}"
-    [[ $after =~ $_RX_READER ]] || return 1
-  done
-  return 0
-}
+_RX_DELETE_BARE="(^|[\"';(${_NL}])[[:space:]]*delete${_SQL_G}${_SQL_MOD}${_SQL_T}[[:blank:]]*(;|\"|'|${_NL}|\$)"
+_RX_EXPLAIN="(^|[\"';(${_NL}]|[\\\\][nrt])[[:space:]]*explain(${_SQL_G}(query${_SQL_G}plan|plan${_SQL_G}for|verbose|extended|format[[:blank:]]*=[[:blank:]]*[a-z_]+))*${_SQL_G}\$"
 if [ -z "$WARN" ] && case "$CMD_MEDIUM_LOWER" in *delete*) true ;; *) false ;; esac; then
   _rx="$_RX_DELETE"
   if [[ $CMD_MEDIUM_LOWER =~ $_RX_SQL_CLIENT ]]; then _rx="$_RX_DELETE_ANY"; fi
@@ -2071,10 +2051,9 @@ if [ -z "$WARN" ] && case "$CMD_MEDIUM_LOWER" in *delete*) true ;; *) false ;; e
     _m="${BASH_REMATCH[0]}"; _n=$((_n + 1))
     _S="${_rest%%"$_m"*}"
     _rest="${_rest:$((${#_S} + ${#_m}))}"
-    _S="$_S${_m%%delete*}"; [ "${#_S}" -gt 2000 ] && _S="${_S:$((${#_S} - 2000))}"
-    _S="${_S##*[;&|$_NL]}"
-    if [[ $_S =~ $_RX_EXPLAIN ]]; then continue; fi
-    if [ "$_n" -le 50 ] && _careful_sql_is_text "$_S" "$_rest"; then continue; fi
+    _S="$_S${_m%%delete*}"
+    [ "${#_S}" -gt 500 ] && _S="x${_S:$((${#_S} - 500))}"
+    if [ "$_n" -le 20 ] && [[ $_S =~ $_RX_EXPLAIN ]]; then continue; fi
     WARN="Destructive: SQL DELETE detected. This deletes rows, and a WHERE clause does not make that safe or intended. Check which rows match and what depends on them."
     PATTERN="sql_delete"
     break

@@ -147,14 +147,26 @@ describe('reads and non-destructive work are not interrupted', () => {
   });
 
   test.each([
+    'git commit -m "Ask before DELETE FROM customers WHERE id = 1"',
+    'git branch --delete old && psql -c "SELECT * FROM customers"',
+    'psql -c "GRANT DELETE ON customers TO support"',
+    "node -e 'const m = /x/.exec(s); delete process.env.FOO; console.log(m)'",
+    'sort list.txt # delete from the list when done',
+    'grep -rn "ON DELETE CASCADE" src',
+    `psql -c "SELECT * FROM audit WHERE action = 'delete'"`,
+    'psql -c "EXPLAIN\nDELETE FROM customers WHERE id = 1"',
+    'psql <<SQL\nEXPLAIN VERBOSE\n  DELETE FROM customers WHERE id = 1;\nSQL',
+  ])('other work: %s', (command) => {
+    expect(check(command).decision).toBe('allow');
+  });
+});
+
+describe('text that contains a delete asks too', () => {
+  test.each([
     'grep -rn "DELETE FROM customers WHERE" src',
     'rg "db.query\\(.DELETE FROM customers WHERE" src',
     'git grep "DELETE FROM customers WHERE id"',
     'echo "DELETE FROM customers WHERE id = 1"',
-    'git commit -m "Ask before DELETE FROM customers WHERE id = 1"',
-    'git branch --delete old && psql -c "SELECT * FROM customers"',
-    'psql -c "GRANT DELETE ON customers TO support"',
-    'sort list.txt # delete from the list when done',
     'rg "DELETE FROM customers WHERE" src/db/psql.ts',
     "grep -rn 'query(`DELETE FROM customers WHERE' src",
     'grep -rn "DELETE FROM customers WHERE" src | grep -v test | head -20',
@@ -163,9 +175,9 @@ describe('reads and non-destructive work are not interrupted', () => {
     'find src -name "*.ts" | xargs grep -l "DELETE FROM customers WHERE"',
     'if grep -q "DELETE FROM customers WHERE" a.sql; then echo found; fi',
     'git -C app log -S "DELETE FROM customers WHERE"',
-    "node -e 'const m = /x/.exec(s); delete process.env.FOO; console.log(m)'",
-  ])('search, text and other work: %s', (command) => {
-    expect(check(command).decision).toBe('allow');
+    "grep 'DELETE FROM customers' src/a.sql",
+  ])('%s', (command) => {
+    expect(check(command).decision).toBe('ask');
   });
 });
 
@@ -176,6 +188,10 @@ describe('spellings that delete rows ask', () => {
     'psql -c "WITH gone AS (DELETE FROM customers WHERE id = 1 RETURNING *) SELECT * FROM gone"',
     'psql -c "DELETE FROM \\"customers\\" WHERE id = 1"',
     'psql -c "DELETE /* old */ FROM customers WHERE id = 1"',
+    'psql -c "DELETE /* old\n * rows ** */ FROM customers WHERE id = 1"',
+    'psql -c "DELETE -- suspended only\nFROM customers WHERE id = 1"',
+    'psql -c "DELETE\n-- suspended only\n-- and closed\nFROM customers WHERE id = 1"',
+    'sqlcmd <<SQL\nDELETE customers\nGO\nSQL',
     'mysql -e "DELETE c, i FROM customers c JOIN invoices i ON i.customer_id = c.id WHERE c.id = 1"',
     'mysql -e "DELETE LOW_PRIORITY FROM `customers` WHERE id = 1"',
     'sqlcmd -Q "DELETE dbo.customers WHERE id = 1"',
@@ -184,6 +200,8 @@ describe('spellings that delete rows ask', () => {
     'sqlcmd -Q "MERGE t USING s ON t.id = s.id WHEN MATCHED THEN DELETE;"',
     'clickhouse-client -q "ALTER TABLE customers DELETE WHERE id = 1"',
     'psql -c "ALTER TABLE events DROP PARTITION p1"',
+    'cqlsh -e "DROP KEYSPACE shop"',
+    'psql -c "DROP OWNED BY old_user"',
     'node -e "db.query(`DELETE FROM ${table} WHERE id = 1`)"',
     "python3 -c \"import sqlite3; sqlite3.connect('shop.db').execute('DELETE FROM customers WHERE id = 1')\"",
     'echo "DELETE FROM customers WHERE id = 1" | psql',
@@ -225,6 +243,13 @@ describe('spellings that delete rows ask', () => {
   test('the PowerShell tool asks too', () => {
     expect(check(`Invoke-Sqlcmd -Query "${SCOPED}"`, 'PowerShell').decision).toBe('ask');
   });
+});
+
+test('a long batch of plans is answered promptly, and a delete at its end asks', () => {
+  const plans = 'EXPLAIN DELETE FROM customers WHERE id = 1;\n'.repeat(3000);
+  const started = Date.now();
+  expect(check(`psql <<SQL\n${plans}DELETE FROM customers WHERE id = 1;\nSQL`).decision).toBe('ask');
+  expect(Date.now() - started).toBeLessThan(6_000);
 });
 
 describe('shell calls against calls made another way', () => {
