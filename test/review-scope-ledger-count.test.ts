@@ -193,23 +193,30 @@ describe('GST-951: the receipt counts every blocker the readers found', () => {
   });
 
   test('round 2 cases: another reviewer at a below-floor line, an extensionless path, one finding in two ledgers, no locus', () => {
-    const repo = branchWith([
-      review(0, 1, [
-        { fingerprint: 'src/auth.ts:42:testing', path: 'src/auth.ts', line: 42, severity: 'CRITICAL', blocking: false, action: 'noted', raised_by: 'testing' },
-        { fingerprint: 'bin/gstack-review-scope:262:logic', path: 'bin/gstack-review-scope', line: 262, severity: 'CRITICAL', blocking: true, action: 'fixed', raised_by: 'red-team' },
-        { fingerprint: 'x.ts:5:logic', path: 'x.ts', line: 5, severity: 'CRITICAL', blocking: true, action: 'fixed', raised_by: 'red-team' },
-      ]),
-      fixCheck(30, []),
-    ]);
-    const run = path.join(repo.root, 'run');
-    pass(path.join(run, 'p1'), [
-      ['specialist/testing', '[CRITICAL] src/auth.ts:42 the denied path has no test'],
-      ['outside-voice', '1. src/auth.ts:42 an unauthenticated caller reaches the handler. Blocks: yes\nRecommendation: fix 1 because it is open'],
-      ['red-team', '[CRITICAL] bin/gstack-review-scope:262 the refusal is skipped\n[CRITICAL] x.ts:5 the guard is inverted'],
-    ], named);
-    pass(path.join(run, 'fix-check'), [['fix-check', '[CRITICAL] x.ts:5 the guard is still inverted\n[CRITICAL] the retry loop never ends']]);
-    const s = loop(summary(repo, '--run', run));
-    expect(s).toMatchObject({ blocking_found: 4, fixed: 2, noted: 1, unrecorded: 2, ledgers_read: 2 });
+    const XTS = { fingerprint: 'x.ts:5:logic', path: 'x.ts', line: 5, severity: 'CRITICAL', blocking: true, action: 'fixed', raised_by: 'red-team' };
+    const count = (xts: object[]) => {
+      const repo = branchWith([
+        review(0, 1, [
+          { fingerprint: 'src/auth.ts:42:testing', path: 'src/auth.ts', line: 42, severity: 'CRITICAL', blocking: false, action: 'noted', raised_by: 'testing' },
+          { fingerprint: 'bin/gstack-review-scope:262:logic', path: 'bin/gstack-review-scope', line: 262, severity: 'CRITICAL', blocking: true, action: 'fixed', raised_by: 'red-team' },
+          ...xts,
+        ]),
+        fixCheck(30, []),
+      ]);
+      const run = path.join(repo.root, 'run');
+      pass(path.join(run, 'p1'), [
+        ['specialist/testing', '[CRITICAL] src/auth.ts:42 the denied path has no test'],
+        ['outside-voice', '1. src/auth.ts:42 an unauthenticated caller reaches the handler. Blocks: yes\nRecommendation: fix 1 because it is open'],
+        ['red-team', '[CRITICAL] bin/gstack-review-scope:262 the refusal is skipped\n[CRITICAL] x.ts:5 the guard is inverted'],
+      ], named);
+      pass(path.join(run, 'fix-check'), [['fix-check', '[CRITICAL] x.ts:5 the guard is still inverted\n[CRITICAL] the retry loop never ends']]);
+      return loop(summary(repo, '--run', run));
+    };
+    const bare = count([XTS]);
+    expect(bare).toMatchObject({ blocking_found: 6, fixed: 2, noted: 1, unrecorded: 4, ledgers_read: 2 });
+    expect(bare.unrecorded_ids).toEqual(expect.arrayContaining(['p1/red-team#2', 'fix-check/fix-check#1']));
+    const byId = count([{ ...XTS, ledger_id: 'p1/red-team#2' }, { ...XTS, raised_by: 'fix-check', ledger_id: 'fix-check/fix-check#1' }]);
+    expect(byId).toMatchObject({ blocking_found: 5, fixed: 3, noted: 1, unrecorded: 2, ledgers_read: 2 });
   });
 
   test('judgment decides: a folded duplicate counts once, a lead addition counts, a rejected judgment keeps the collected labels', () => {
@@ -297,16 +304,28 @@ describe('GST-986 item 5: fix-check passes and their findings count from the led
   });
 
   // Value: protects=a blocker the last fix-check raises again is not fixed: only a fix-check after its last occurrence follows it
-  //   (round 2 outside voice on this PR: the re-raised blocker read blocking_found=1 fixed=1 with nothing unrecorded);
+  //   (round 2 outside voice on this PR: the re-raised blocker read blocking_found=1 fixed=1 with nothing unrecorded), and each
+  //   ledger's finding needs its own id answered, since a line does not show that the fix-check meant the same defect;
   //   fails_when=an earlier occurrence's follow-up marks it fixed; seam=gstack-review-scope summary --run
   test('a blocker the last fix-check raises again stays unrecorded', () => {
-    const repo = branchWith([review(0, 1, [{ fingerprint: 'lib/a.ts:10:logic', raised_by: 'red-team' }])]);
-    const run = path.join(repo.root, 'run');
-    const step = (dir: string, readers: Array<[string, string]>) => { pass(path.join(run, dir), readers); Bun.sleepSync(5); };
-    step('p1', [['red-team', '[CRITICAL] lib/a.ts:10 the cap is never enforced']]);
-    step('fc1', [['fix-check', '[CRITICAL] lib/a.ts:10 the cap is still never enforced']]);
-    const s = loop(summary(repo, '--run', run));
-    expect(s).toMatchObject({ passes: 1, blocking_found: 1, fixed: 0, fix_checks: 1, unrecorded: 1 });
+    const CAP = { fingerprint: 'lib/a.ts:10:logic', path: 'lib/a.ts', line: 10, severity: 'CRITICAL', blocking: true, action: 'fixed' };
+    const FIRST = 'p1/red-team#1', AGAIN = 'fc1/fix-check#1';
+    for (const [rows, counts, left] of [
+      [[{ fingerprint: 'lib/a.ts:10:logic', raised_by: 'red-team' }], { blocking_found: 2, fixed: 0, unrecorded: 2 }, [FIRST, AGAIN]],
+      [[CAP], { blocking_found: 3, fixed: 1, unrecorded: 2 }, [FIRST, AGAIN]],
+      [[{ ledger_id: FIRST, fingerprint: 'lib/a.ts:10:logic', raised_by: 'red-team' }], { blocking_found: 2, fixed: 0, unrecorded: 2 }, [FIRST, AGAIN]],
+      [[{ ...CAP, ledger_id: FIRST }], { blocking_found: 2, fixed: 1, unrecorded: 1 }, [AGAIN]],
+      [[{ ...CAP, ledger_id: FIRST }, { ...CAP, ledger_id: AGAIN }], { blocking_found: 2, fixed: 2 }, undefined],
+    ] as Array<[object[], object, string[] | undefined]>) {
+      const repo = branchWith([review(0, 1, rows)]);
+      const run = path.join(repo.root, 'run');
+      const step = (dir: string, readers: Array<[string, string]>) => { pass(path.join(run, dir), readers); Bun.sleepSync(5); };
+      step('p1', [['red-team', '[CRITICAL] lib/a.ts:10 the cap is never enforced']]);
+      step('fc1', [['fix-check', '[CRITICAL] lib/a.ts:10 the cap is still never enforced']]);
+      const s = loop(summary(repo, '--run', run));
+      expect(s, JSON.stringify(rows)).toMatchObject({ passes: 1, fix_checks: 1, ...counts });
+      expect(s.unrecorded_ids?.sort(), JSON.stringify(rows)).toEqual(left?.sort());
+    }
   });
 
   // GST-1775 (gbrain#8730): a granted fix-check run with out <run>/p4 left its ledger in p4, and its row was logged
