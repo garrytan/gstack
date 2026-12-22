@@ -58,14 +58,14 @@ function fixture() {
   };
   const log = path.join(repo.home, 'projects', ok('slug', '--get', 'SLUG'), `${branch}-reviews.jsonl`);
   const start = () => ok('review-log', '--start', 'review');
-  ok('review-log', '--finish', start(), JSON.stringify({ ...pass, converged: false, findings: [{ id: 'first', path: 'limits.ts', action: 'fixed', severity: 'CRITICAL' }] }));
+  ok('review-log', '--finish', start(), JSON.stringify({ ...pass, converged: false, findings: [{ fingerprint: 'limits.ts:1:correctness', action: 'fixed', severity: 'CRITICAL' }] }));
   fs.writeFileSync(path.join(work, 'limits.ts'), 'export const limit = 1;\n');
   fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = 1;\n');
   git('commit', '-qam', 'fix size');
   git('push', '-qu', 'origin', branch);
   const head = git('rev-parse', 'HEAD');
   const tree = git('rev-parse', 'HEAD^{tree}');
-  saveReaderAnswers(repo, ['first']);
+  saveReaderAnswers(repo, ['limits.ts:1:correctness']);
   const run = path.join(root, 'second');
   fs.mkdirSync(run);
   const since = new Date().toISOString();
@@ -696,6 +696,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       f.repo.git('add', '.');
       f.repo.git('commit', '-qm', 'test: cover the worker size');
       const head = f.repo.git('rev-parse', 'HEAD');
+      saveReaderAnswers(f.repo, ['limits.ts:1:correctness']);
       const shim = path.join(f.root, 'platform-gh');
       fs.mkdirSync(shim);
       const reviews = JSON.stringify([[{ id: 99, user: { login: 'capy-ai[bot]' }, commit_id: head, state: 'COMMENTED' }]]);

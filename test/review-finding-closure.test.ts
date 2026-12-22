@@ -565,6 +565,7 @@ onPosix('a finding that a review or its owner answers still ships', () => {
   test('answers beside notes leave the row clean, and never stand in for an issue the row counted', () => {
     const b = branch();
     b.review([critical]);
+    saveReaderAnswers(b, [String(critical.fingerprint)]);
     const answer = b.closed(critical), noted = note('src/other.ts:1:maintainability', 'INFORMATIONAL');
     const statusOf = (o: Finding, findings: Finding[]) => {
       const token = b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!;

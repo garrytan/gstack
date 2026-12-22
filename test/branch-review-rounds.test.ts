@@ -12,7 +12,7 @@ import { CHECK_IDS } from '../lib/pregate/index';
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { host, runPass } from './helpers/review-pass-harness';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
-import { answeredByReviewer } from './helpers/reviewer-answer';
+import { answeredByReviewer, saveReaderAnswers } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(ROOT, 'bin', name);
@@ -1266,6 +1266,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     const dispR2 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outR2, '--pass', 'p2', '--', '--gate-tagged', '0', '--last', 'full', '--pass', '0', '--pass1-depth', 'light', '--range-base', orig.head, '--adversarial-ran', '--fixed-blocking', '--prior-rounds', '1', '--prior-full', '1']);
     expect(dispR2.status, String(dispR2.stderr)).toBe(0);
     expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
+    saveReaderAnswers(f, ['docs/bench.md:3:citation']);
     f.logReview({ status: 'clean', completed: true, converged: true, issues_found: 0, findings: [{
       fingerprint: 'docs/bench.md:3:citation', severity: 'CRITICAL', blocking: true, status: 'verified_closed',
       evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'docs/bench.md:3', verification_receipt: 'reviewer: read the fixed code' },

@@ -421,9 +421,6 @@ stop it. A branch whose clean review ran before briefs carried ids needs only th
 When only gate findings are left, no reader can close them, so the plan prints
 `NEXT: stop` and names `gstack-approvals gate`.
 
-A finding an author fixed before logging it is recorded `auto-fixed`, never open,
-so this rule does not cover it.
-
 `gstack-ship-receipt write` still prints `TRAILER_CLEAR:` (`cleared_by_trailer`,
 #4597) when a later clean full round read the commit whose `Review-Finding:`
 trailer names a finding this run lists open, and `REVIEW_CLEAR:`

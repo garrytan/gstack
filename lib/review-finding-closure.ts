@@ -119,13 +119,14 @@ const pathsOf = (f: Row, key: string): string[] => [...new Set([text(f.path), te
 
 /** Every blocking finding a review left open, with the later reviews that answered it, less those a gate or outside-the-diff disposition closed. */
 function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFinding[] {
-  const open = new Map<string, OpenFinding>();
+  const open = new Map<string, OpenFinding>(), byLedger = new Map<string, string>();
   for (const r of rows) {
     for (const f of findingsOf(r)) {
       const key = findingKey(f);
       if (!key) continue;
       const commit = text(r.commit_full).toLowerCase(), held = open.get(key);
-      if (r.skill === READER_ANSWER) { for (const x of open.values()) x.closures.push({ key, row: r }); continue; }
+      if (r.skill === READER_ANSWER) { for (const x of open.values()) x.closures.push({ key: byLedger.get(text(f.ledger_id)) ?? key, row: r }); continue; }
+      if (text(f.ledger_id)) byLedger.set(text(f.ledger_id), key);
       const raised = holdsOpen(f, outsideDiff), byAuthor = !raised && awaitsConfirmation(f);
       if (held && byAuthor) held.closures = held.closures.filter(c => c.row.skill !== READER_ANSWER || text(c.row.commit_full) === commit);
       if (raised || (!held && byAuthor)) {

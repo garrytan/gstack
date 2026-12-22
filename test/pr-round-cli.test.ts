@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
+import { answerClaims } from './helpers/reviewer-answer';
 
 const BIN = (n: string) => path.join(import.meta.dir, '..', 'bin', n);
 const dirs: string[] = [];
@@ -123,6 +124,7 @@ describe('gstack-ship-receipt stop preserves review_loop rounds in history', () 
       return git(dir, 'rev-parse', 'HEAD').stdout.trim();
     };
     const logRow = (skill: string, row: Record<string, unknown>) => {
+      answerClaims({ work: dir, env }, row.findings);
       const start = run('gstack-review-log', ['--start', skill]);
       expect(start.status, start.stderr).toBe(0);
       const finished = run('gstack-review-log', [JSON.stringify({ skill, timestamp: new Date().toISOString(), via: 'ship', completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, ...row }), '--finish', start.stdout.trim()]);

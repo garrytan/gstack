@@ -57,7 +57,7 @@ import {
 import { gitArgvIn } from './helpers/scratch-repo';
 import { host, runPass } from './helpers/review-pass-harness';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
-import { answeredByReviewer } from './helpers/reviewer-answer';
+import { answeredByReviewer, saveReaderAnswers } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -962,6 +962,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']).status).toBe(EXIT.ok);
     completeReadersInStage(f, p2Mf, new Set(['voices']), t6Line);
     judgeAndVerify(f, p2Mf);
+    saveReaderAnswers(f, ['src/billing.ts:2:h5-voice-blocker']);
     logReviewRow(f, 'review', { pass: 2, status: 'clean', findings: [answeredByReviewer(f, { fingerprint: 'src/billing.ts:2:h5-core', severity: 'CRITICAL', blocking: true })] });
     logReviewRow(f, 'adversarial-review', { pass: 2, status: 'clean', findings: [{
       fingerprint: 'src/billing.ts:2:h5-voice-blocker', severity: 'CRITICAL', blocking: true, status: 'verified_closed',

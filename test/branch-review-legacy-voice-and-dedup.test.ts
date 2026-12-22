@@ -51,6 +51,7 @@ import { runScriptSync } from '../lib/script-invocation';
 import { receiptRuns } from '../lib/ship-receipt';
 import { gitArgvIn } from './helpers/scratch-repo';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
+import { saveReaderAnswers } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -242,6 +243,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     expect(fs.existsSync(path.join(p2Out, 'pass-manifest.json'))).toBe(true);
 
     // Finish Round 2 cleanly.
+    saveReaderAnswers(f, ['docs/DEVICE_GUIDE.md:41:unsupported-citation']);
     const start2 = f.run('gstack-review-log', ['--start', 'review']);
     expect(start2.status, start2.err).toBe(EXIT.ok);
     const fin2 = f.run('gstack-review-log', [

@@ -13,6 +13,7 @@ import { checkoutTree } from '../lib/review-brief';
 import { readManifest } from '../lib/review-pass';
 import { runScriptSync } from '../lib/script-invocation';
 import { gitArgvIn } from './helpers/scratch-repo';
+import { saveReaderAnswers } from './helpers/reviewer-answer';
 
 const BIN = path.join(path.resolve(import.meta.dir, '..'), 'bin');
 const onPosix = process.platform === 'win32' ? describe.skip : describe;
@@ -49,7 +50,7 @@ function branch() {
     return { status: r.status, out: String(r.stdout ?? ''), err: String(r.stderr ?? '') };
   };
   const ok = (name: string, ...args: string[]) => { const r = bin(name, ...args); expect(r.status, `${name} ${args[0]}: ${r.err}${r.out}`).toBe(0); return r; };
-  return { root, work, bin, ok };
+  return { root, work, env, bin, ok };
 }
 type Branch = ReturnType<typeof branch>;
 
@@ -107,6 +108,7 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     expect(log(b, start(b), f).status).toBe(0);
     expect(summary(b)).toMatch(/\bopen=1/);
     expect(log(b, start(b), noted(pass.id, { category: 'performance' }), 2).status).toBe(1);
+    saveReaderAnswers(b, [pass.id]);
     const token = start(b), closed = path.join(b.root, 'closed.jsonl');
     fs.writeFileSync(closed, `${JSON.stringify({ fingerprint: pass.id, severity: 'HIGH', disposition: 'fixed', status: 'verified_closed', evidence: { reproducer_ref: 'src/app.ts:3' } })}\n`);
     b.ok('gstack-review-log', '--finish', token, '--findings', closed, JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true }));
@@ -163,11 +165,13 @@ onPosix('a serious finding is logged under the category its review recorded', ()
       { ...near, category: 'auth', action: 'fixed' }, { ...near, action: 'fixed' }, { ...near, category: 'data-loss', action: 'fixed' },
       { ...near, category: 'performance', action: 'fixed' }, { ...near, severity: 'INFORMATIONAL', category: 'correctness', action: 'noted', blocking: false },
     ];
+    const idOf = (f: Finding, i: number) => `src/app.ts:3:${f.category ?? 'unnamed'}-${i}`;
     for (const [i, f] of others.entries()) {
-      expect(log(b, start(b), { ...f, fingerprint: `src/app.ts:3:${f.category ?? 'unnamed'}-${i}` }, i + 1).status).toBe(0);
+      expect(log(b, start(b), { ...f, fingerprint: idOf(f, i) }, i + 1).status).toBe(0);
       expect(summary(b), JSON.stringify(f)).toMatch(/\bunrecorded=1/);
     }
     expect(log(b, start(b), { ledger_id: pass.id, severity: 'HIGH', category: 'data-loss', action: 'fixed' }, others.length + 1).status).toBe(0);
+    saveReaderAnswers(b, [pass.id, ...others.map(idOf)]);
     expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
   }, 120_000);
 
