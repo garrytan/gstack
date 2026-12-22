@@ -56,6 +56,22 @@ describe('review loop counts bind by finding id (GST-1168)', () => {
     expect(reviewLoopLine(s)).toContain('unbound=1');
   });
 
+  test('a row that confirms an earlier run\'s finding under an id this run reused leaves this run\'s finding open, in any order', () => {
+    const id = 'p1/specialist-batched#1', before = row('review', -600, [{ fingerprint: 'src/a.ts:3:bounds', severity: 'CRITICAL', action: 'open', blocking: true, ledger_id: id }]);
+    const old = { fingerprint: 'src/a.ts:3:bounds', severity: 'CRITICAL', status: 'verified_closed', disposition: 'fixed', ledger_id: id };
+    const found = { fingerprint: 'src/a.ts:12:performance', severity: 'CRITICAL', action: 'open', blocking: true, ledger_id: id };
+    const sum = (findings: object[], locus: string | null = 'src/a.ts:12', history = [before]) =>
+      summarizeReviewLoop([...history, row('review', 1, findings)], SINCE, [[blocker('p1', 'specialist-batched#1', locus)]], [pass(0, [id])]);
+    for (const locus of ['src/a.ts:12', null]) expect(sum([old], locus), String(locus)).toMatchObject({ blocking_found: 2, fixed: 1, unrecorded: 1 });
+    for (const both of [[found, old], [old, found]]) expect(sum(both)).toMatchObject({ blocking_found: 2, fixed: 1, open: [{ id, fingerprint: found.fingerprint }] });
+    const done = sum([old, { ...found, action: undefined, status: 'verified_closed', disposition: 'fixed' }]);
+    expect([done.blocking_found, done.fixed, done.unrecorded, done.open]).toEqual([2, 2, undefined, undefined]);
+    for (const [name, f, history] of [['its line moved', { ...old, fingerprint: 'src/a.ts:14:performance' }, [before]], ['no earlier run', old, []]] as const) {
+      const s = sum([f], 'src/a.ts:12', [...history]);
+      expect([s.blocking_found, s.fixed, s.unrecorded], name).toEqual([1, 1, undefined]);
+    }
+  });
+
   test('a ledger_id no ledger collected and a trailer naming nothing are unbound with their names', () => {
     const rows = [row('review', 1, [{ fingerprint: 'lib/z.ts:3:correctness', severity: 'CRITICAL', action: 'fixed', blocking: true, raised_by: 'specialist', ledger_id: 'p9/specialist#4' }])];
     const s = summarizeReviewLoop(rows, SINCE, [[]], [pass(0, [])], parseFixTrailers('abc1234def567', ['p1/targeted#2 reader=targeted', 'no-reader-field']));

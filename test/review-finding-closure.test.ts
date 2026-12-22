@@ -74,7 +74,7 @@ function branch() {
     head: () => git('rev-parse', 'HEAD'),
     commit: (file: string, text: string, message = 'change') => { put(file, text); git('commit', '-qam', message); },
     newRun: () => { Bun.sleepSync(1_100); since = new Date().toISOString(); },
-    review: (findings: Finding[], o: { pass?: number; skill?: string; file?: boolean; recorded?: boolean; older?: boolean } = {}) => {
+    review: (findings: Finding[], o: { pass?: number; skill?: string; file?: boolean; recorded?: boolean; older?: boolean; asRead?: boolean } = {}) => {
       const answered = findings.filter(f => f.status === 'verified_closed').map(f => String(f.fingerprint));
       if (o.older) {
         b.review(findings.filter(f => f.status !== 'verified_closed'), { ...o, older: false });
@@ -82,7 +82,7 @@ function branch() {
         fs.writeFileSync(b.log(), [...rows, JSON.stringify({ ...last, findings })].map(r => `${r}\n`).join(''));
         return;
       }
-      if (answered.length) saveReaderAnswers({ work, env }, answered);
+      if (answered.length && !o.asRead) saveReaderAnswers({ work, env }, answered);
       const open = findings.filter(f => f.action === 'open'), skill = o.skill ?? 'review';
       if (o.recorded) seedRecordedReview({ work, env, root, pass: o.pass, row: null });
       const token = ok('gstack-review-log', '--start', skill).out.trim().split('\n')[0]!;
@@ -788,12 +788,14 @@ onPosix('the reviewer is asked about each open finding by id', () => {
     expect(shipped.written, shipped.err).toBe(true);
   }, 240_000);
 
-  test('a confirmation still settles its finding when the fix moved its line', () => {
-    const b = branch(), id = readPass(b, 1, critical);
+  test('a confirmation still settles its finding when the fix moved its line, and one for a line the fix never moved it to does not', () => {
+    const b = branch(), id = readPass(b, 1, critical), at = (line: number) => confirms(b, { ...critical, fingerprint: `src/app.ts:${line}:privacy`, line }, id);
     b.review([{ ...critical, ledger_id: id }]);
     b.commit('src/app.ts', `// moved down\n${b.app('fixed')}`);
     readPass(b, 2, null);
-    b.review([confirms(b, { ...critical, fingerprint: 'src/app.ts:4:privacy', line: 4 }, id)], { pass: 2 });
+    const elsewhere = b.bin('gstack-review-log', '--finish', b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!, JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'clean', issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, findings: [at(6)] }));
+    expect([elsewhere.status, elsewhere.err.includes('no saved reviewer reply answers src/app.ts:6:privacy')], elsewhere.err).toEqual([1, true]);
+    b.review([at(4)], { pass: 2, asRead: true });
     const shipped = b.ship({ ledgers: path.join(b.root, 'run'), refused: true });
     expect(shipped.written, shipped.err).toBe(true);
   }, 240_000);

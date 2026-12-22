@@ -287,6 +287,31 @@ function sameSpot(a: string, b: string): boolean {
   return !!x && !!y && x[1] === y[1] && x[3] === y[3];
 }
 
+/** The lines of `file` at `to` that `line` at `from` became: the one it shifted to, or every line its rewrite put there. */
+function linesAfter(cwd: string, file: string, line: number, from: string, to: string): [number, number] {
+  const diff = String(spawnSync('git', ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', from, to, '--', file], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout ?? '');
+  let delta = 0;
+  for (const h of diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const [start, removed, put, added] = [Number(h[1]), Number(h[2] ?? 1), Number(h[3]), Number(h[4] ?? 1)];
+    if (removed && line >= start && line < start + removed) return [put, put + Math.max(added, 1) - 1];
+    if (removed ? start + removed <= line : start < line) delta += added - removed;
+  }
+  return [line + delta, line + delta];
+}
+
+/** The id the log already gives the finding a new row names by the line its fix moved it to: same reader id, file and category, on a line git shows that finding's line became. */
+export function loggedAs(cwd: string, f: Row, rows: readonly Row[], head: string): string {
+  const key = findingKey(f), id = readerId(f), at = LOCATED.exec(key);
+  if (!id || !at) return key;
+  for (const r of [...rows].reverse()) {
+    const g = findingsOf(r).find(x => readerId(x) === id && sameSpot(findingKey(x), key));
+    if (!g || !SHA.test(text(r.commit_full))) continue;
+    const [first, last] = linesAfter(cwd, at[1]!, Number(LOCATED.exec(findingKey(g))![2]), text(r.commit_full), head);
+    return Number(at[2]) >= first && Number(at[2]) <= last ? findingKey(g) : key;
+  }
+  return key;
+}
+
 export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingClosureInput): UnprovenFinding[] {
   const claimed = (o.claimed ?? []).map(f => ({ ...f, status: undefined, disposition: undefined, action: 'fixed' }));
   const rows = readShipRows(cwd, env, o);

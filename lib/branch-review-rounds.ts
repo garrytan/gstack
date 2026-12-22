@@ -29,7 +29,7 @@ import { isPersistedRollbackActive, validatePersistedConvergenceState } from './
 import { activeRejectedShipHolds, fromRecordedRefusal, isAttemptScopedStopReason, isOpenFindingStop, isOpenFindingStopBehind, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isStaleCapOnlyStop, isTransientRefusalReason, repeatsEarlierStop, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalOpenFindingStop } from './review-convergence-voices';
-import { blockingFindingsWithoutProof, claimsOpenCritical, findingKey, loggedFindingsOf, namedBefore, openBlockerList, readBranchShipRows, unloggedPassFindings, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
+import { blockingFindingsWithoutProof, claimsOpenCritical, findingKey, loggedAs, loggedFindingsOf, namedBefore, openBlockerList, readBranchShipRows, unloggedPassFindings, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
 import { keptPassFiles } from './kept-pass-files';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
@@ -4251,10 +4251,12 @@ export function unprovenFindingsReason(findings: readonly UnprovenFinding[], hea
 
 /** Why gstack-review-log refuses these findings' verified_closed: no saved reviewer reply answers them for HEAD's code. Undefined when every one has an answer. */
 export function unprovenClaims(cwd: string, env: Env, findings: unknown): string | undefined {
-  const claimed = (Array.isArray(findings) ? findings : []).filter(f => f && typeof f === 'object' && String(f.status ?? '').trim().toLowerCase() === 'verified_closed' && !hasGateTag(f));
-  const head = claimed.length ? git(cwd, ['rev-parse', 'HEAD']) : null;
+  const closes = (Array.isArray(findings) ? findings : []).filter(f => f && typeof f === 'object' && String(f.status ?? '').trim().toLowerCase() === 'verified_closed' && !hasGateTag(f));
+  const head = closes.length ? git(cwd, ['rev-parse', 'HEAD']) : null;
   const summary = head && readBranchRoundSummary(cwd, env, { head });
   if (!head || !summary) return;
+  const rows = readBranchShipRows(cwd, env, resolveStateRoot(env), { file: summary.review_log, branchId: createHash('sha256').update(summary.branch).digest('hex') });
+  const claimed = closes.map(f => ({ ...f, fingerprint: loggedAs(cwd, f, rows, head) }));
   const ids = new Set(claimed.map(findingKey));
   const left = unprovenFindingsAt(cwd, env, summary, { head, claimed }).filter(f => !f.gate && ids.has(f.finding)).map(f => f.finding);
   return left.length ? `no saved reviewer reply answers ${left.join(', ')} for ${head.slice(0, 12)}, and the row's own word does not close a finding; ask the reader gstack-review-plan names (every brief lists the open ids), save its reply with its \`EARLIER_CLOSED: <id> | <proof>\` line, or log the finding as it stands` : undefined;
