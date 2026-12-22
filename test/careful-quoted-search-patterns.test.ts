@@ -54,6 +54,9 @@ describe('check-careful.sh quoted search patterns (#5700)', () => {
     ['real root delete stays deny', 'rm -rf /', 'deny'],
     ['command substitution keeps its decision', 'echo $(rm -rf x)', 'ask'],
     ['unquoted second argument is not masked', 'grep pattern "quoted rm -rf" file', 'ask'],
+    // Review on #5713: ag runs its --pager value through sh -c, so masking
+    // that value would hide a real command from the guard.
+    ['a searcher flag value the searcher executes stays deny', "ag --pager 'rm -rf ~' target", 'deny'],
   ])('preserves executable decisions: %s', (_label, command, expected) => {
     expect(decide(command)).toBe(expected);
   });

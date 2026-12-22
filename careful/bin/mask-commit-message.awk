@@ -70,6 +70,23 @@ function handle_msg(s, n, i,    j, c, safe) {
   }
   return i
 }
+# safe_flag(word) — a grep-family option that never takes a shell-run value,
+# so the next quoted word can still be the pattern (values of anything else —
+# ag --pager, rg --pre, grep -f/-d/-m, unknown long options — stay unmasked).
+function safe_flag(word,    n, k, c) {
+  if (word ~ /^-[A-Za-z]+([ \t\n;&|()]|$)/) {
+    n = length(word)
+    for (k = 2; k <= n; k++) {
+      c = substr(word, k, 1)
+      if (c ~ /[ \t\n;&|()]/) break
+      if (index("inRrlLvcwxFEGPHhoqsUab", c) == 0) return 0
+    }
+    return 1
+  }
+  if (word ~ /^--(fixed-strings|line-number|recursive|ignore-case|invert-match|count|word-regexp|files-with-matches|after-context|before-context|context|extended-regexp|perl-regexp|with-filename|no-filename|only-matching|quiet|json|no-ignore|smart-case)(=[^ \t\n;&|()]*)?([ \t\n;&|()]|$)/) return 1
+  return 0
+}
+
 # flag S I — length of the message flag (with its trailing blanks) at S[I], or 0
 function flag(s, i,    rest, m) {
   rest = substr(s, i)
@@ -90,7 +107,7 @@ END {
   s = cmd
   n = length(s); sq = 0; dq = 0; bs = 0; i = 1
   atword = 1; words = 0; git = 0; gh = 0; commit = 0; masked = 0; piped = 0; unsure = 0
-  search = 0; pattern = 0; expectpat = 0
+  search = 0; pattern = 0; expectpat = 0; unsafeval = 0
   while (i <= n) {
     c = substr(s, i, 1)
     if (bs) { result = result c; bs = 0; i++; continue }
@@ -110,7 +127,7 @@ END {
     if (c == "&" && (substr(s, i - 1, 1) ~ /[<>]/ || substr(s, i + 1, 1) == ">")) { atword = 0; result = result c; i++; continue }
     if (c ~ /[;&|()\n]/) {
       if (c == "|" && masked && substr(s, i + 1, 1) != "|" && substr(s, i - 1, 1) != "|") piped = 1
-      atword = 1; words = 0; git = 0; gh = 0; commit = 0; search = 0; pattern = 0; expectpat = 0
+      atword = 1; words = 0; git = 0; gh = 0; commit = 0; search = 0; pattern = 0; expectpat = 0; unsafeval = 0
       result = result c; i++; continue
     }
     if (c == " " || c == "\t") { atword = 1; result = result c; i++; continue }
@@ -125,6 +142,17 @@ END {
       else if (words == 1 && rest ~ /^(grep|egrep|fgrep|rg|rga|ag)([ \t\n;&|()]|$)/) search = 1
       else if (git && words == 2 && rest ~ /^grep([ \t\n;&|()]|$)/) search = 2
       else if (search && substr(s, i, 1) == "-" && rest ~ /^(--regexp|-e)([ \t\n;&|()]|$)/) expectpat = 1
+      else if (search && substr(s, i, 1) == "-" && expectpat == 0) {
+        # #5700 review: a searcher flag whose value the searcher runs (ag
+        # --pager, rg --pre, grep -f/-d/-m and any unknown long option) must
+        # never be masked — masking it would hide a real command. Only the
+        # valueless options keep the next quoted word eligible as a pattern.
+        if (!safe_flag(rest)) unsafeval = 1
+      }
+      else if (search && unsafeval == 1) {
+        # This word is the value of an unknown flag: leave it whole.
+        pattern = 1; unsafeval = 0
+      }
       else if (search && (pattern == 0 || expectpat == 1) && substr(s, i, 1) ~ /^['"]$/) {
         # #5700: the quoted search pattern of a grep-family command is text,
         # not a command — mask it like a commit message so its content cannot
