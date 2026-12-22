@@ -7,6 +7,7 @@ import { ACCEPTANCE_EDITED, generatePlanCompletionAuditReview, generatePlanCompl
 import { HOST_PATHS } from '../scripts/resolvers/types';
 import { CAPY_LAUNCH_MARKERS } from '../scripts/lib/shard-engine';
 import { between, expectAbsent, expectMentions, expectOrdered, expectTokens } from './helpers/prompt-structure';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 
 const SHIP_DIR = path.join(__dirname, '..', 'ship');
 
@@ -243,6 +244,9 @@ test('push idempotency requires the live remote SHA and fails closed on transpor
     git('add', 'app'); git('commit', '-m', 'base');
     const remote = path.join(cwd, '.git/remote.git');
     git('init', '--bare', remote); git('remote', 'add', 'origin', remote);
+    git('push', 'origin', 'feature:main'); git('fetch', 'origin');
+    const reviews = fs.mkdtempSync(path.join(state, 'reviews-'));
+    seedRecordedReview({ work: cwd, env, root: reviews });
     const source = fs.readFileSync(path.join(SHIP_DIR, 'sections', 'verify-and-push.md.tmpl'), 'utf8');
     const step17 = source.slice(source.indexOf('## Step 17:'), source.indexOf('## Step 18:'));
     expect(step17).toContain('gstack-ship-release push');
@@ -251,6 +255,7 @@ test('push idempotency requires the live remote SHA and fails closed on transpor
     expect(push().stdout).toMatch(/PUSH: pushed remote=origin ref=feature head=[0-9a-f]{40}/);
     expect(push().stdout).toContain('PUSH: already_pushed remote=origin ref=feature head=');
     fs.appendFileSync(path.join(cwd, 'app'), 'new\n'); git('commit', '-am', 'new');
+    seedRecordedReview({ work: cwd, env, root: reviews });
     expect(push().stdout).toMatch(/PUSH: pushed /);
     fs.renameSync(remote, remote + '-offline');
     const unavailable = push();

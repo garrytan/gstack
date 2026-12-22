@@ -18,6 +18,7 @@ import { RELEASE_RESULT_CODES } from '../lib/result-codes-release';
 import { runScriptSync } from '../lib/script-invocation';
 import { BUMP_NEVER_KEY_VERSION, HISTORY_NO_REWRITE_KEY_VERSION, LAND_MERGE_COMMIT_PATHS_KEY_VERSION, POLICY_KEY_INTRODUCED, TRAIN_GATES_KEY_VERSION } from '../lib/ship-policy';
 import { cmpVersion, parseVersion } from '../lib/version-source';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { cleanup, commit, makeFixtureRepo, ROOT, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -85,6 +86,7 @@ describe('write records the review depth at the checked-out head', () => {
     for (const dir of ['bin', 'lib', 'scripts', 'crew']) fs.cpSync(path.join(ROOT, dir), path.join(installed, dir), sourceOnly);
     fs.writeFileSync(path.join(installed, 'VERSION'), '1.0.0.0\n');
     const body = path.join(repo.root, 'body.md');
+    seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root });
     const write = runScriptSync(path.join(installed, 'bin', 'gstack-ship-receipt'), ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body],
       { cwd: repo.work, encoding: 'utf8', timeout: 180_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...repo.env } });
     expect(write.status, write.stderr).toBe(EXIT.ok);
@@ -247,6 +249,8 @@ describe('the queue and a scoped second pass (GSTA-152 D6)', () => {
     const head = commit(repo, { 'lib/big.js': lines(80) });
     const body = path.join(repo.root, 'body.md');
     const loop = { passes: 2, blocking_found: 1, deferred: 0, fixed: 1, scope: 'frozen', dispatches: { specialist: 4, 'adversarial-native': 2, 'outside-voice': 1, 'fix-check': 1, 'red-team': 1 } };
+    const { run } = seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root, row: { status: 'issues_found', converged: false, findings: [{ fingerprint: 'lib/big.js:1:bug', severity: 'CRITICAL', blocking: true, action: 'fixed' }] } });
+    seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root, run, pass: 2 });
     expect(writeReceipt(repo, body, ['--review-loop', JSON.stringify(loop)]).status).toBe(EXIT.ok);
     expect(receiptIn(body).review_loop).toMatchObject({ passes: 2, dispatches: loop.dispatches });
     const bound = bindShippedReceipt(repo.work, 'origin/main', fs.readFileSync(body, 'utf8'), '7', [head]);

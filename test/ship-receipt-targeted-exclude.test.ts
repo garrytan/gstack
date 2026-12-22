@@ -51,6 +51,9 @@ describe('the receipt reads the targeted classes the review plan reads (GST-1900
     const plan = planOf(repo);
     expect(plan.review_exclude).toMatchObject({ state: 'active', excluded: 1, kept: 0 });
     expect(plan.targeted.classes).toEqual([]);
+    const bare = writeReceipt({ ...repo, reviewed: false }, plan.review_exclude.digest);
+    expect({ status: bare.status, dispatches: plan.dispatches }, bare.err).toEqual({ status: EXIT.ok, dispatches: [] });
+    expect(bare.err).toContain('REVIEWERS: not_required');
     const w = writeReceipt(repo, plan.review_exclude.digest);
     expect({ status: w.status, targeted: requiredIn(w.err) ?? null }).toEqual({ status: EXIT.ok, targeted: null });
     const text = fs.readFileSync(w.body, 'utf8');

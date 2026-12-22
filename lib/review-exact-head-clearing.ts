@@ -17,7 +17,8 @@ import {
 import { familyOf, unprovenCoverage } from './outside-voice-record';
 import { checkReviewedTree, promptHash } from './review-brief-check';
 import { readJsonl } from './headless-artifacts';
-import { canonicalPath, classifyLedgerEvents, quarantinedIds, rank, readLedger, roleOf, verify, type LedgerBlocker, type LedgerEvent } from './review-ledger';
+import { isCatastrophicOrOneWayFinding } from './review-finding-state';
+import { canonicalPath, classifyLedgerEvents, lineLocus, quarantinedIds, rank, readLedger, roleOf, verify, type LedgerBlocker, type LedgerEvent } from './review-ledger';
 import { parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import type { Manifest, PassReader } from './review-pass';
 import { verifySlices } from './review-slices';
@@ -559,7 +560,7 @@ function collectDisposedIds(findings: unknown, reviewScope: unknown): { deferred
     if (!f || typeof f !== 'object' || isGateFinding(f) || isReopenedFinding(f)) continue;
     const sev = rank(f.severity);
     const isDefOut = reviewScope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true) && extractFindingFilePath(f) !== null;
-    const isNotedNonBlk = f.action === 'noted' && f.blocking === false && (f.severity === undefined || (sev !== null && sev < 4));
+    const isNotedNonBlk = f.action === 'noted' && f.blocking === false && !isCatastrophicOrOneWayFinding(f) && (f.severity === undefined || (sev !== null && sev < 4));
     if (isDefOut) addExact(deferredOutsideIds, f.ledger_id);
     else if (isNotedNonBlk) addExact(notedNonBlockingIds, f.ledger_id);
   }
@@ -569,6 +570,11 @@ function collectDisposedIds(findings: unknown, reviewScope: unknown): { deferred
 function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, priorJudgedFiles: ReadonlySet<string>, hydratedDirPrefix?: string): { blockers: LedgerBlocker[]; deferredOutsideIds: Set<string> } {
   const { deferredOutsideIds, notedNonBlockingIds } = collectDisposedIds(priorRow.findings, priorRow.review_scope);
   const keyMatch = (set: ReadonlySet<string>, key?: string, id?: string) => Boolean((key && set.has(key)) || (!key && id && set.has(id)));
+  const readRows = (file: string): readonly Row[] => { try { const r = readJsonl(file); return r.errors.length ? [] : r.rows; } catch { return []; } };
+  const judged = [...priorJudgedFiles].map(jf => ({ dir: path.basename(path.dirname(jf)), rows: readRows(jf), merged: readRows(path.join(path.dirname(jf), 'merged.jsonl')) }));
+  const mergedFile = new Map<string, string | null>(judged.flatMap(({ dir, merged }) => merged.map(m => [`${dir}/${m.id}`, lineLocus(String(m.raw ?? ''))?.replace(/:\d+(?:[:-]\d+)*$/, '') ?? null] as const)));
+  // The judged finding decides: an inline note that leaves out its protected category disposes nothing.
+  for (const { dir, rows } of judged) for (const f of rows) if (isCatastrophicOrOneWayFinding(f)) for (const id of [f.ledger_id, f.id, `${dir}/${f.id}`]) notedNonBlockingIds.delete(String(id));
   const out: LedgerBlocker[] = [];
   const baseKeys = new Set<string>();
   const seenUndisposedFiles = new Set<string>();
@@ -592,11 +598,12 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
       const fp = extractFindingFilePath(f);
       const isFrozenDefOut = fp !== null && priorRow.review_scope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
       const defOutEntry = isFrozenDefOut || (fp !== null && keyMatch(deferredOutsideIds, qKey, rawId));
-      const isBlocker = f.blocking === true || (f.blocking !== false && sev !== null && sev >= 4);
+      const isProtected = isCatastrophicOrOneWayFinding(f), loc = fp ?? (isProtected && qKey ? mergedFile.get(qKey) ?? null : null);
+      const isBlocker = f.blocking === true || isProtected || (f.blocking !== false && sev !== null && sev >= 4);
       if (!isBlocker && !defOutEntry) continue;
       if (defOutEntry) { if (qKey) deferredOutsideIds.add(qKey); continue; }
-      if (fp) {
-        if (!seenUndisposedFiles.has(fp)) { seenUndisposedFiles.add(fp); out.push({ id: rawId ?? fp, ...(qKey ? { key: qKey } : {}), locus: `${fp}:1` }); }
+      if (loc) {
+        if (!seenUndisposedFiles.has(loc)) { seenUndisposedFiles.add(loc); out.push({ id: rawId ?? loc, ...(qKey ? { key: qKey } : {}), locus: `${loc}:1` }); }
       } else if ((dirPrefix || (qKey && parsePassQualifiedLedgerId(qKey))) && qKey && baseKeys.has(qKey)) {
         continue;
       } else if (!hasUndisposedPathless) {
@@ -606,10 +613,7 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
     }
   };
   if (Array.isArray(priorRow.findings)) addFrom(priorRow.findings, hydratedDirPrefix);
-  for (const jf of priorJudgedFiles) {
-    const dirName = path.basename(path.dirname(jf));
-    try { const r = readJsonl(jf); if (!r.errors.length) addFrom(r.rows, dirName); } catch { /* already verified */ }
-  }
+  for (const { dir, rows } of judged) addFrom(rows, dir);
   return { blockers: out, deferredOutsideIds };
 }
 

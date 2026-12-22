@@ -83,7 +83,7 @@ One re-audit at most. Edit discovered docs only, never `SKILL.md`/`.tmpl` (new r
 
 ## 7. Release: Steps 15, 16, 17
 
-Commit bisectably; `gstack-ship-release finish --base <base> --reviewed-tree <t> --reviewed-base <b>
+Commit bisectably; `gstack-ship-release finish --base <base> --review-run <dir> --reviewed-tree <t> --reviewed-base <b>
 --docs-post <post> --lane ... [--build <cmd>] --trailer '<t>' [--plan <line>]`: `PLAN:`, `ROUTE:`, `DOCS:`, `EVIDENCE:` (FRESH;
 STALE or MISSING reruns once), `PREGATE:`; print them, the last `Gate edits:` and each `tests_ran`. Unattended (`UNATTENDED_SHIP:`): skip Step 17 push and guard block (`HOOK_STATE:`, `HOOKS_IN_GIT_DIR:`, `PREPUSH_PROMPTED:`); `gstack-ship-release push` refuses (`PUSH: failed`). Never force-push. After parent push, `EVIDENCE: DEFERRED` runs `accept` (`NEXT:`); final-head repo gates run with CI.
 
@@ -91,7 +91,7 @@ STALE or MISSING reruns once), `PREGATE:`; print them, the last `Gate edits:` an
 
 - Step 18: the open-PR lookup; a plain `v<NEW_VERSION> ` title (`gstack-plain-title check`). `UNATTENDED_SHIP:` updates an open PR at HEAD only (no push/`pr-create`), else Step 18-H.
 - Step 19 body: plain lead, `sections/pr-body.md`, led under `CAPY_PR: on` (Step 19-C) by What changed/Why/Blast radius; Agent notes last (receipt, `gstack-approvals render --plan`, `REVIEW_LOOP:`). `gstack-prose-lint <top> --sections 'Why,Summary,Blast radius' --gate`; `gstack-issue-links`; `gstack-review-scope summary --since "$REVIEW_SINCE" --run <dir> && gstack-ship-receipt write --pr <n> --run <run dir name> --base <base> --gate @<f> --pregate <f> --issues @<f> --review-loop @<f> --docs @<f> --budget-record <rec> [--review-exclude <d>] [--outside-voice @<f>] [--review-targeted @<f>] --body <body>`; `gstack-post pr-body` and `pr-title` (open PR at pushed HEAD only; no `pr-create`). `SHIP_RECEIPT:` opens your report.
-- Steps 20-21 are skipped (L; no /retro row).
+- Steps 20-21: skip (L; no /retro row).
 - Step 22: `gstack-ship-budget close --reading R --credits C` (report `BUDGET_FINAL:`, `BUDGET_TIMELINE:`, any `METER:` line), then `gstack-ship-receipt result --pr <n>`: `GSTACK_RESULT: skill=ship status=complete head=<sha> run=<dir>`. Merge queue: `gstack-ship-queue ready --pr <n> [--screen|--no-screen]` at pushed head; paste output.
 
 ## Where each STOP sends you (paths under `<root>/ship/`)

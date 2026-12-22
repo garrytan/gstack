@@ -35,6 +35,7 @@ import {
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
 import { gitArgvIn } from './helpers/scratch-repo';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -114,13 +115,13 @@ function makeFixture(opts: { branch?: string; kind?: 'light' | 'full' } = {}): F
 }
 
 function runBin(f: Fixture, name: string, args: string[]) {
-  const r = runScriptSync(path.join(BIN, name), args, {
+  const r = withRecordedReview({ root: String(f.env.GSTACK_STATE_ROOT), env: f.env }, name, args, {}, f.dir, () => runScriptSync(path.join(BIN, name), args, {
     cwd: f.dir,
     env: f.env,
     encoding: 'utf8',
     timeout: 60_000,
     maxBuffer: 64 * 1024 * 1024,
-  });
+  }));
   return { status: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
 }
 

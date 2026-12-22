@@ -14,6 +14,7 @@ import { isConfigUnavailable, loadConfigFromBase, loadConfigFromHead } from './p
 import { canDispatch } from './pregate/workflows';
 import { buildRunCheck } from './pregate/run-check';
 import { reviewPlanTimeoutMs } from './review-collect';
+import { unplainBranch } from './plain-title';
 import { classifyDiff } from './review-depth';
 import { wtreeFingerprint } from './script-invocation';
 import { audit } from './ship-audit';
@@ -138,10 +139,12 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
   }
   const fetch = git(cwd, ['fetch', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], 300_000);
   if (fetch.status !== 0) { r.stop(`git fetch origin ${base} failed: ${firstLine(fetch.stderr)}; restore access first`); return false; }
-  const remoteHead = git(cwd, ['ls-remote', '--symref', 'origin', 'HEAD'], 60_000);
+  const remoteHead = git(cwd, ['ls-remote', '--symref', 'origin', 'HEAD', `refs/heads/${branch}`], 60_000);
   if (remoteHead.status !== 0) { r.stop(`git ls-remote origin HEAD failed: ${firstLine(remoteHead.stderr)}; restore access first`); return false; }
   const head = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(remoteHead.stdout)?.[1] ?? defaultBaseBranch(cwd).branch;
   if (branch === head) { r.stop(`on the base branch (${branch}): ship from a feature branch`); return false; }
+  const name = remoteHead.stdout.split('\n').some(l => l.endsWith(`\trefs/heads/${branch}`)) ? null : unplainBranch(top, branch);
+  if (name) { r.stop(`${name.stop}, then rerun; the review is recorded under the branch name, so a later rename would lose it`); return false; }
   const stat = git(cwd, ['diff', forkPoint(cwd, base), '--shortstat']).stdout.trim();
   const lines = [...stat.matchAll(/(\d+) (insertion|deletion)/g)].reduce((n, m) => n + Number(m[1]), 0);
   const commits = git(cwd, ['rev-list', '--count', `origin/${base}..HEAD`]).stdout.trim();

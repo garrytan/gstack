@@ -19,7 +19,7 @@ import * as path from 'node:path';
 import { isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import { SPECIALISTS } from './review-depth';
 import { collapseVerifiedCleanPassRowsInPlace } from './review-exact-head-clearing';
-import { classifyFindingState, findingBlocks, isEnforcedGateFinding, isGateFinding, isReopenedFinding } from './review-finding-state';
+import { classifyFindingState, findingBlocks, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isGateFinding, isReopenedFinding } from './review-finding-state';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
 import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
@@ -134,11 +134,13 @@ export function kindOf(finding: ScopeFinding, diffHunks?: HunkMap): Kind {
  * The blocking floor: a CRITICAL defect (a test that would fail, a production
  * break, a security or data-loss defect) its reviewer did not mark `Blocks: no`
  * (GST-1031). Advisories, test gaps, wording and INFORMATIONAL items are below
- * it and never trigger another pass.
+ * it and never trigger another pass. A HIGH or CRITICAL finding in a protected
+ * category (data loss, security, privacy, authority) blocks whatever its note
+ * says, as the record and ship checks decide it (isCatastrophicOrOneWayFinding).
  */
 export const statesNoBlock = (f: Record<string, any>) => String(f.stated?.blocks ?? '').toLowerCase() === 'no';
 export function isBlocking(finding: ScopeFinding, kind = kindOf(finding)): boolean {
-  return kind === 'defect' && String(finding.severity ?? '').toUpperCase() === 'CRITICAL' && !statesNoBlock(finding);
+  return isCatastrophicOrOneWayFinding(finding) || kind === 'defect' && String(finding.severity ?? '').toUpperCase() === 'CRITICAL' && !statesNoBlock(finding);
 }
 
 export interface ScopeInput { policy: ReviewScopePolicy; pass: number; diffHunks: HunkMap; rangeHunks: HunkMap | null; context?: number }
@@ -157,7 +159,7 @@ export function scopeFindings(findings: readonly ScopeFinding[], input: ScopeInp
     const blocking = isBlocking(finding, kind);
     const raised = raisedBy(finding);
     const placed = typeof finding.path === 'string' || fingerprintPath(finding.fingerprint) !== undefined;
-    const noteOnly = kind === 'advisory' || (kind === 'test-gap' && finding.state_matrix === UNTESTED_CELL) || (!blocking && isOptionalNitCategory(finding.category));
+    const noteOnly = !blocking && (kind === 'advisory' || (kind === 'test-gap' && finding.state_matrix === UNTESTED_CELL) || isOptionalNitCategory(finding.category));
     let scope: ScopeAction;
     if (input.policy === 'all') scope = 'fix';
     else if (noteOnly) scope = 'note';

@@ -13,6 +13,7 @@ import { runScriptSync } from '../lib/script-invocation';
 import { appendEvent, outsideVoiceRecord, readLedger, verify } from '../lib/review-ledger';
 import { familyOf, outsideProvenance, outsideVoiceProblem, parseOutsideStatus, sameFamily, UNPROVEN_FAMILY, UNPROVEN_NATIVE, unverifiedRead } from '../lib/outside-voice-record';
 import { validateReceipt } from '../lib/ship-receipt';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const DISPATCH = path.join(ROOT, 'bin', 'gstack-review-dispatch');
@@ -154,6 +155,7 @@ describe('gstack-ship-receipt write: outside_voice (GST-4140)', () => {
     git('-c', 'user.email=fixture@example.test', '-c', 'user.name=Fixture', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture');
     git('update-ref', 'refs/remotes/origin/main', 'HEAD');
     git('switch', '-q', '-c', 'feat');
+    seedRecordedReview({ work: repo, env, root: t });
     return t;
   };
   const write = (voice: string) => runScriptSync(RECEIPT, ['write', '--base', 'main', '--json', '--outside-voice', voice], { cwd: repo, env, encoding: 'utf8', timeout: 60_000 });

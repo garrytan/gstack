@@ -12,6 +12,7 @@ import * as path from 'node:path';
 import { checkoutTree, earlierOpenText } from '../lib/review-brief';
 import { readManifest } from '../lib/review-pass';
 import { runScriptSync } from '../lib/script-invocation';
+import { seedRecordedReview, withRecordedReview } from './helpers/recorded-review-fixture';
 import { gitArgvIn } from './helpers/scratch-repo';
 
 const BIN = path.join(path.resolve(import.meta.dir, '..'), 'bin');
@@ -54,6 +55,7 @@ function branch() {
   put('.gstack/ship-policy.json', `${JSON.stringify({ bump: 'patch', queue_mode: 'stamp-at-merge', changelog: 'CHANGELOG.md', history: 'squash-ok' })}\n`);
   put('src/app.ts', app('base'));
   put('src/other.ts', 'export const other = 1;\n');
+  put('src/kept.ts', 'export const kept = 1;\n');
   git('add', '-A'); git('commit', '-qm', 'base'); git('remote', 'add', 'origin', origin); git('push', '-q', 'origin', 'main');
   git('checkout', '-qb', 'feat');
   put('src/app.ts', app('broken')); put('src/other.ts', 'export const other = 2;\n');
@@ -69,8 +71,9 @@ function branch() {
     head: () => git('rev-parse', 'HEAD'),
     commit: (file: string, text: string, message = 'change') => { put(file, text); git('commit', '-qam', message); },
     newRun: () => { Bun.sleepSync(1_100); since = new Date().toISOString(); },
-    review: (findings: Finding[], o: { pass?: number; skill?: string; file?: boolean } = {}) => {
+    review: (findings: Finding[], o: { pass?: number; skill?: string; file?: boolean; recorded?: boolean } = {}) => {
       const open = findings.filter(f => f.action === 'open'), skill = o.skill ?? 'review';
+      if (o.recorded) seedRecordedReview({ work, env, root, pass: o.pass, row: null });
       const token = ok('gstack-review-log', '--start', skill).out.trim().split('\n')[0]!;
       if (o.file) {
         const file = path.join(state, `findings-${token}.jsonl`);
@@ -93,8 +96,9 @@ function branch() {
       const loop = path.join(root, 'loop.json'), body = path.join(root, 'body.md');
       fs.writeFileSync(body, `## Summary\n\nChange.\n${o.body ?? ''}`);
       ok('gstack-review-scope', 'summary', '--since', since, ...(o.ledgers ? ['--run', o.ledgers] : ['--no-ledger']), '--base', 'main', '--out', loop);
-      const w = bin('gstack-ship-receipt', 'write', '--base', 'main', '--session-kind', 'unattended', '--review-loop', `@${loop}`, '--body', body);
-      return { status: w.status, err: w.err, written: fs.readFileSync(body, 'utf8').includes('```gstack-ship-receipt') };
+      const write = ['write', '--base', 'main', '--session-kind', 'unattended', '--review-loop', `@${loop}`, '--body', body];
+      const w = withRecordedReview({ root, env }, 'gstack-ship-receipt', write, {}, work, () => { const { err, ...x } = bin('gstack-ship-receipt', ...write); return { ...x, stderr: err }; });
+      return { status: w.status, err: w.stderr, written: fs.readFileSync(body, 'utf8').includes('```gstack-ship-receipt') };
     },
   };
   return b;
@@ -126,6 +130,8 @@ onPosix('an open blocking finding does not disappear', () => {
     ['a new run lowers a blocking HIGH to a note', blockingHigh, b => { b.commit('src/other.ts', 'export const other = 3;\n'); b.newRun(); }, [note(CORRECTNESS)]],
     ['a new run rewords its category', critical, b => { b.commit('src/other.ts', 'export const other = 3;\n'); b.newRun(); }, [note('src/app.ts:3:maintainability')]],
     ['the author\'s own fixed row after the line changed', critical, b => b.commit('src/app.ts', b.app('fixed')), [{ ...critical, action: 'fixed' }]],
+    ['a new run defers a P0 as outside the diff', { ...raised('src/kept.ts:1:correctness', 'P0'), blocking: undefined }, b => b.newRun(), [{ ...raised('src/kept.ts:1:correctness', 'P0'), blocking: false, action: 'deferred', locus: 'outside', scope: 'defer' }]],
+    ['a new run notes a [CRITICAL]', { ...raised(CORRECTNESS, '[CRITICAL]'), blocking: undefined }, b => b.newRun(), [{ ...raised(CORRECTNESS, '[CRITICAL]'), blocking: false, action: 'noted' }]],
     ['a row says only auto-fixed after the line changed', critical, b => b.commit('src/app.ts', b.app('fixed')), [{ ...critical, action: 'auto-fixed' }]],
   ];
   for (const [name, first, between, second] of later) {
@@ -135,6 +141,27 @@ onPosix('an open blocking finding does not disappear', () => {
       between(b);
       b.review(second, { pass: 2 });
       expectRefused(b, String(first.fingerprint));
+    }, 120_000);
+  }
+
+  const unplaced: Array<[string, string]> = [
+    ['no file', 'The projection discloses a private field.'],
+    ['a filename without a line', 'app.ts discloses a private field.'],
+    ['another file named first', 'Compare src/other.ts:1 for context. The projection in src/app.ts:3 discloses a private field.'],
+  ];
+  for (const [shape, summary] of unplaced) {
+    test(`a privacy HIGH logged as a note with ${shape} outlives a change to another file, and its answer by id closes it`, () => {
+      const b = branch();
+      const id = 'p1/red-team#1', finding = { id: 'red-team#1', ledger_id: id, severity: 'HIGH', category: 'privacy', summary, action: 'noted', blocking: false };
+      b.review([finding]);
+      expectRefused(b, id);
+      b.commit('src/other.ts', 'export const other = 3;\n');
+      b.newRun();
+      b.review([]);
+      expectRefused(b, id);
+      b.commit('src/app.ts', b.app('fixed'));
+      b.review([b.closed({ fingerprint: id, severity: 'HIGH' })], { pass: 2 });
+      expectShips(b);
     }, 120_000);
   }
 
@@ -230,7 +257,7 @@ onPosix('the reviewer is asked about each open finding by id', () => {
     b.review([critical]);
     b.commit('src/app.ts', b.app('fixed'));
     b.newRun();
-    b.review([]);
+    b.review([], { recorded: true });
     expectRefused(b, PRIVACY);
 
     const run = path.join(b.root, 'run'), out = path.join(run, 'p1-earlier');

@@ -153,16 +153,17 @@ export function receiptReviewAtHead(repoRoot: string, base: string, binDir: stri
 /**
  * `write --platform-review <id>` (design C6, FOUN-63): the receipt says honestly that no /ship reader ran because the platform
  * review read this head. Allowed only under the base policy's review.platform on, on a light docs or tests diff with no numeric,
- * results or prereg claims, with capy-ai[bot]'s review <id> on the PR at this exact head.
+ * results or prereg claims, with capy-ai[bot]'s review <id> on the PR at this exact head (`reviewed`, when the push of a later
+ * commit asks about the head the review read).
  */
-export function platformReceiptDepth(repoRoot: string, base: string, depth: ReceiptDepth, head: string, id: string, pr?: string): { ok: true; depth: ReceiptDepth } | { ok: false; message: string } {
+export function platformReceiptDepth(repoRoot: string, base: string, depth: ReceiptDepth, head: string, id: string | undefined, pr?: string, reviewed = head): { ok: true; depth: ReceiptDepth } | { ok: false; message: string } {
   const branch = base.replace(/^origin\//, '');
   const baseSha = baseCommit(repoRoot, `origin/${branch}`);
   const { review } = basePolicy(repoRoot, baseSha.ok ? `origin/${branch}` : branch, baseSha.ok ? baseSha.out : null);
   if (review.platform !== 'on') return { ok: false, message: `--platform-review needs review.platform on in ${branch}'s .gstack/ship-policy.json; with platform review off at least one /ship reader runs` };
   const c = collectCommit(repoRoot, depth.base, head);
   if (depth.depth !== 'light' || !platformFits(depth.class, c.paths, depth.runtime_lines, scanNumbers(c.added))) return { ok: false, message: `head ${head.slice(0, 12)} needs ${depth.depth} review (${depth.class} class, ${depth.runtime_lines} runtime lines): the platform depth covers only docs or tests diffs with no numeric, results or prereg claims` };
-  const found = platformReviewAt(repoRoot, head, { pr, id });
+  const found = platformReviewAt(repoRoot, reviewed, { pr, id });
   if (!found.ok) return { ok: false, message: `--platform-review ${id}: ${found.reason}` };
   return { ok: true, depth: { ...depth, depth: 'platform', mode: 'platform', platform_review: found.review } };
 }
@@ -282,7 +283,7 @@ export function carryExcludeBinds(x: Exclusion, r: { review_exclude?: RecordedEx
   return (x.state === 'active' ? x.record.digest : 'none') === (e?.digest ?? 'none') || listOf(x) === (e ? recordedList(e) : EMPTY_LIST_SHA256);
 }
 /** The base write reads its policy from: origin/<branch> when it resolves, else the local branch. */
-function writeBase(root: string, base: string): { ref: string; sha: string | null } {
+export function writeBase(root: string, base: string): { ref: string; sha: string | null } {
   const branch = base.replace(/^origin\//, '');
   const baseSha = baseCommit(root, `origin/${branch}`);
   return baseSha.ok ? { ref: `origin/${branch}`, sha: baseSha.out } : { ref: branch, sha: git(root, ['rev-parse', '--verify', '--quiet', `${branch}^{commit}`]).out || null };
@@ -548,6 +549,40 @@ export function receiptDepthVerdict(root: string, baseRef: string, r: ShipReceip
   return { ok: false, line, message: `the receipt ${why}, but head ${head.slice(0, 12)} needs ${need.depth} (${need.reasons.join(', ')}${errs ? `; ${errs}` : ''}); the receipt is unchanged; run /gstack-ship on ${head.slice(0, 12)}` };
 }
 
+/**
+ * Whether the review plan runs no reader on `head`: a light docs diff with no numeric claims and no targeted class. Recomputed
+ * from git; only the gate scan, which reads a checkout and decides what the base policy excludes, comes from `receipt` where there is none. An input that cannot be read
+ * counts as needing one.
+ */
+export function needsNoReader(root: string, base: string, head: string, receipt?: ShipReceipt, at?: HeadInputs): boolean {
+  const { ref, sha } = writeBase(root, base);
+  const live = receipt ? undefined : receiptReviewAtHead(root, base, BIN_DIR, head);
+  const h = { ...(at ?? headInputs(root, ref, head, receipt)), ...(live ? { x: live.exclude } : {}) };
+  const gateTagged = !gateScanNeeded(h.c.paths, h.c.root) ? 0 : live ? live.depth.gate_scan?.tagged ?? null : boundScan(receipt!, head);
+  const need = depthOfCommitInput({ ...h.c, scope: h.scope, gateTagged, ...riskPathsOf(basePolicy(root, ref, sha).review), ...(h.x.state === 'active' ? { excluded: h.x.excluded } : {}) });
+  const excluded = h.x.state === 'active' ? h.x.excluded : new Set<string>();
+  const added = Object.fromEntries(Object.entries(h.c.added).filter(([p]) => !excluded.has(p)));
+  return need.class === 'docs' && need.depth === 'light' && !scanNumbers(added).publishes && !targetedAt(h, gateTagged).classes.length;
+}
+
+/** What a receipt that no reviewer run backs may say instead, in the words every shipping step prints. Never "passed". */
+export const REVIEWERS_NOT_REQUIRED = 'REVIEWERS: not_required (the review plan runs no reviewer on this docs-only diff)';
+
+/**
+ * What a receipt shows about its reviewers. It counts at least one gstack-review-dispatch ledger (write reads them itself, so a
+ * count passed in cannot supply it), names a platform review of this head, or covers a head the plan runs no reviewer on, which
+ * `note` says; anything else is a `problem`. The ledgers stay on the machine that reviewed, so a reader elsewhere checks the
+ * receipt's own record of them.
+ */
+export function receiptReviewers(root: string, base: string, r: ShipReceipt, head: string, at?: HeadInputs): { problem?: string; note?: string } {
+  const loop = r.review_loop;
+  if (loop?.ledgers_read && (loop.passes > 0 || loop.fix_checks || r.cleared_by_trailer?.length)) return {};
+  const platform = r.review_depth?.depth === 'platform' ? r.review_depth.platform_review : undefined;
+  if (platform?.head === head.toLowerCase()) return { note: `REVIEWERS: platform (GitHub review ${platform.id})` };
+  if (needsNoReader(root, base, head, r, at)) return { note: REVIEWERS_NOT_REQUIRED };
+  return { problem: `REVIEW_SUBSTANTIVE_MISSING: the receipt records no reviewer run (review_loop.ledgers_read) for ${head.slice(0, 12)}; where its reviewers ran through gstack-review-dispatch, gstack-ship-receipt write records them without repeating them; record other saved replies first with gstack-review-dispatch (pass, then sent and collect for each); run /gstack-ship only when no reviewer read this head` };
+}
+
 /** bindReceipt plus the owner exceptions, the review depth and the targeted pass: what READY, train build and land accept. A base that already contains the head refuses (BASE_CONTAINS_HEAD, GST-774) before any depth is computed, except for a PR GitHub already merged (`merged`: land resuming after a merge-only true merge), whose depth then reads the range with diff-scope's `--merged` and whose exclusion digest is not recomputed over that emptied range. */
 export function bindShippedReceipt(root: string, baseRef: string, body: string, pr: string | undefined, accepted: readonly string[], merged = false):
   | { ok: true; receipt: ShipReceipt; head: string; line: string; depthLine: string; targetedLine: string }
@@ -568,8 +603,10 @@ export function bindShippedReceipt(root: string, baseRef: string, body: string, 
   const gateTagged = boundScan(b.receipt, b.head) ?? (gateScanNeeded(at.c.paths, at.c.root) ? null : 0);
   const t = receiptTargetedVerdict(targetedAt(at, gateTagged).classes, b.receipt);
   if (!d.ok) return { ok: false, code: 'QUEUE_RECEIPT_DEPTH_RAISED', message: d.message!, line: b.line, depthLine: d.line, targetedLine: t.line };
+  const reviewers = merged ? {} : receiptReviewers(root, baseRef, b.receipt, b.head, at);
+  if (reviewers.problem) return { ok: false, code: 'QUEUE_RECEIPT_STALE', message: `${reviewers.problem}; the receipt is unchanged`, line: b.line, depthLine: d.line, targetedLine: t.line };
   if (!t.ok) return { ok: false, code: 'QUEUE_RECEIPT_TARGETED_MISSING', message: `${t.message}; the receipt is unchanged; run /gstack-ship on ${b.head.slice(0, 12)}`, line: b.line, depthLine: d.line, targetedLine: t.line };
-  return { ...b, depthLine: d.line, targetedLine: t.line };
+  return { ...b, depthLine: reviewers.note ? `${d.line}\n${reviewers.note}` : d.line, targetedLine: t.line };
 }
 
 /**

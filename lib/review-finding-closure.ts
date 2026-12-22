@@ -5,13 +5,13 @@
  * Reads the branch's whole review log and keeps each finding under its own id. A new /ship run, a clean review that does not answer it, a
  * lower severity, a note, a reworded category, a changed line or a fix trailer never closes one. What does: a later completed review that
  * records that id verified_closed (fixed, or no longer applies) with the evidence it checked, while the finding's files are unchanged
- * since; an owner ruling or gate disposition of that finding; or a deferral of a file the PR does not touch.
+ * since; an owner ruling or gate disposition of that finding; or, below critical, a deferral of a file the PR does not touch.
  */
 import * as fs from 'node:fs';
 import type { Env } from './approval-record';
 import { makeLazyOutsideDiff } from './branch-review-starts';
 import { isAuthoritativeForChannel } from './lab-provenance';
-import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding } from './review-finding-state';
+import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity } from './review-finding-state';
 import { rowGateDisposed } from './review-scope';
 import { checkStageTreeCarry } from './review-stage-carry';
 import { traceFinding } from './ruled-notes';
@@ -90,7 +90,7 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
       }
       const state = classifyFindingState(f, { mode: 'disposition', outsideDiff });
       const held = open.get(key);
-      if (held && ((held.gate && hasGateTag(f) && (state.isClosed || rowGateDisposed(r, f))) || state.isVerifiedOutsideDeferred)) open.delete(key);
+      if (held && ((held.gate && hasGateTag(f) && (state.isClosed || rowGateDisposed(r, f))) || (state.isVerifiedOutsideDeferred && !isRank4Severity(held.severity)))) open.delete(key);
       else if (text(f.status).toLowerCase() === 'verified_closed' && state.isClosed && hasClosureEvidence(f, commit) && readsOneCommit(r)) {
         for (const x of open.values()) x.closures.push({ key, row: r });
       }

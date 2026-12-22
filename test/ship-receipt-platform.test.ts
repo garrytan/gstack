@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { platformReceiptDepth, receiptDepthVerdict, receiptReviewAtHead } from '../lib/ship-receipt-depth';
+import { platformReceiptDepth, receiptDepthVerdict, receiptReviewAtHead, receiptReviewers } from '../lib/ship-receipt-depth';
 import { REVIEW_POLICY_KEY_VERSION } from '../lib/ship-policy';
 import { platformReviewAt } from '../lib/review-platform';
 import type { ShipReceipt } from '../lib/headless-artifacts';
@@ -57,6 +57,10 @@ describe('C6 receipt: review_depth platform, honest and bound to the exact head 
     expect(receiptDepthVerdict(dir, 'origin/main', r, head)).toMatchObject({ ok: true, line: expect.stringContaining('platform_review=99@') });
     const moved = { ...r, review_depth: { ...r.review_depth!, platform_review: { id: '99', head: 'b'.repeat(40), reviewer: 'capy-ai[bot]' } } } as ShipReceipt;
     expect(receiptDepthVerdict(dir, 'origin/main', moved, head).ok).toBe(false);
+    const code = repo({ review: { platform: 'on' } }, { 'src/b.ts': 'export const b = 2;\n' });
+    const named = (at: string) => receiptReviewers(code.dir, 'main', { ...r, head: code.head, review_depth: { ...r.review_depth!, platform_review: { id: '99', head: at, reviewer: 'capy-ai[bot]' } } } as ShipReceipt, code.head);
+    expect(named(code.head)).toEqual({ note: 'REVIEWERS: platform (GitHub review 99)' });
+    expect(named('b'.repeat(40)).problem).toContain('REVIEW_SUBSTANTIVE_MISSING');
   });
   test('refused: platform review off, runtime code, a results path, a review at another head', () => {
     const off = repo({}, { 'docs/howto.md': 'x\n' });

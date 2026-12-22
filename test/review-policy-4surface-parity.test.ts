@@ -725,6 +725,12 @@ describe('Both-outcomes workflow proof: hard-block vs ship-with-known-issues + v
     { name: 'catastrophic data-loss CRITICAL even with blocking:false and action:noted', fp: 'src/app.ts:1:data-loss', finding: { fingerprint: 'src/app.ts:1:data-loss', path: 'src/app.ts', line: 1, severity: 'CRITICAL', blocking: false, action: 'noted', category: 'data-loss' } },
     { name: 'catastrophic security/intrusion CRITICAL even with blocking:false and action:noted', fp: 'src/app.ts:2:security', finding: { fingerprint: 'src/app.ts:2:security', path: 'src/app.ts', line: 2, severity: 'CRITICAL', blocking: false, action: 'noted', category: 'security' } },
     { name: 'explicit one_way:true HIGH finding even with blocking:false and action:noted', fp: 'src/app.ts:3:schema-drop', finding: { fingerprint: 'src/app.ts:3:schema-drop', path: 'src/app.ts', line: 3, severity: 'HIGH', blocking: false, action: 'noted', one_way: true } },
+    ...([['HIGH', 'credential-leak'], ['HIGH', 'privacy'], ['HIGH', 'data-loss'], ['P1', 'auth'], ['HIGH', 'privilege-escalation'], ['HIGH', 'authority-breach']] as const).map(([severity, category], i) => ({
+      name: `${severity} ${category} finding noted with blocking:false, logged via real gstack-review-log`,
+      fp: `src/app.ts:${i + 10}:${category}`,
+      finding: { fingerprint: `src/app.ts:${i + 10}:${category}`, path: 'src/app.ts', line: i + 10, severity, blocking: false, action: 'noted', category },
+      sessionKind: 'unattended' as const,
+    })),
     { name: 'bare interactive kept without reason logged via real gstack-review-log', fp: 'src/app.ts:4:gate-integrity', finding: { fingerprint: 'src/app.ts:4:gate-integrity', path: 'src/app.ts', line: 4, severity: 'CRITICAL', blocking: true, gate: 'RH-15', gate_id: 'g-bare', action: 'kept' }, sessionKind: 'interactive' },
     { name: 'unattended kept with reason logged via real gstack-review-log cannot self-certify', fp: 'src/app.ts:5:gate-integrity', finding: { fingerprint: 'src/app.ts:5:gate-integrity', path: 'src/app.ts', line: 5, severity: 'CRITICAL', blocking: true, gate: 'RH-15', gate_id: 'g-unatt', actor: 'interactive', action: 'kept', reason: 'attempted unattended bypass' }, sessionKind: 'unattended' },
     { name: 'boolean gate:true with interactive kept+reason logged via real gstack-review-log', fp: 'src/app.ts:6:gate-integrity', finding: { fingerprint: 'src/app.ts:6:gate-integrity', path: 'src/app.ts', line: 6, severity: 'CRITICAL', blocking: true, gate: true, gate_id: 'g-bool', action: 'kept', reason: 'attempted bool bypass' }, sessionKind: 'interactive' },
@@ -740,7 +746,7 @@ describe('Both-outcomes workflow proof: hard-block vs ship-with-known-issues + v
         const start = runBin(p.repo, 'gstack-review-log', ['--start', 'review'], extraEnv);
         expect(start.status, tc.name + ': start ' + start.err).toBe(EXIT.ok);
         const logged = runBin(p.repo, 'gstack-review-log', [
-          JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, completed: true, converged: true, review_scope: 'frozen', timestamp: TS1, findings: [tc.finding] }),
+          JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'issues_found', issues_found: 1, critical: tc.finding.severity === 'CRITICAL' ? 1 : 0, informational: 0, completed: true, converged: true, review_scope: 'frozen', timestamp: TS1, findings: [tc.finding] }),
           '--finish', start.out.trim(),
         ], extraEnv);
         expect(logged.status, tc.name + ': log ' + logged.err).toBe(EXIT.ok);
@@ -766,21 +772,21 @@ describe('Both-outcomes workflow proof: hard-block vs ship-with-known-issues + v
     });
   }
 
-  test('Outcome 2a (SHIP WITH KNOWN ISSUES): ordinary reversible nonblocking CRITICAL note stays visible with no release veto across all 4 CLI surfaces + review-read', () => {
+  test.each(['CRITICAL', 'HIGH'])('Outcome 2a (SHIP WITH KNOWN ISSUES): ordinary reversible nonblocking %s note stays visible with no release veto across all 4 CLI surfaces + review-read', severity => {
     const p1 = setupRepo('e2e-ship-known-issues-');
     const noteFp = 'src/app.ts:1:logic';
-    const noteFinding = { fingerprint: noteFp, path: 'src/app.ts', line: 1, severity: 'CRITICAL', blocking: false, action: 'noted', locus: 'diff', kind: 'logic', raised_by: 'specialist-batched', reason: 'bounded reversible edge case tracked for follow-up' };
+    const noteFinding = { fingerprint: noteFp, path: 'src/app.ts', line: 1, severity, blocking: false, action: 'noted', locus: 'diff', kind: 'logic', raised_by: 'specialist-batched', reason: 'bounded reversible edge case tracked for follow-up' };
     const start1 = runBin(p1.repo, 'gstack-review-log', ['--start', 'review']);
     expect(start1.status, start1.err).toBe(EXIT.ok);
     const log1 = runBin(p1.repo, 'gstack-review-log', [
-      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, completed: true, converged: true, review_scope: 'frozen', timestamp: TS1, findings: [noteFinding] }),
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'issues_found', issues_found: 1, critical: severity === 'CRITICAL' ? 1 : 0, informational: 0, completed: true, converged: true, review_scope: 'frozen', timestamp: TS1, findings: [noteFinding] }),
       '--finish', start1.out.trim(),
     ]);
     expect(log1.status, log1.err).toBe(EXIT.ok);
 
     const read1 = JSON.parse(runBin(p1.repo, 'gstack-review-read', []).out.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
     expect(read1.review_freshness?.status).toBe('CURRENT');
-    expect(read1.nonblocking_notes).toContain(noteFp + ' (CRITICAL, noted)');
+    expect(read1.nonblocking_notes).toContain(`${noteFp} (${severity}, noted)`);
     expect(read1.findings.some((f: any) => f.fingerprint === noteFp && f.action === 'noted')).toBe(true);
 
     const plan1 = runBin(p1.repo, 'gstack-review-plan', ['--base', 'main', '--pass', '1', '--last', 'full', '--json']);

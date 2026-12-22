@@ -17,6 +17,7 @@ const issue = { ledger_id: id, action: 'open', fingerprint: 'docs/guide.md:3:cit
 function setup(initial = 2, finding = 'The missing citation leaves the timings unsupported.', date = '2026-01-02') {
   const repo = cloneFixture((baseTemplate ??= fixtureTemplate({ policy: null, prefix: 'citation-tpl-' })), 'citation-');
   repos.push(repo);
+  repo.reviewed = false;
   const { root, work, git } = repo;
   const run = (cmd: string, ...args: string[]) => {
     const r = runBin(repo, `gstack-${cmd}`, args, { GSTACK_SESSION_KIND: 'unattended' });
