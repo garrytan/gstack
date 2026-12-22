@@ -23,6 +23,7 @@ import { DISPATCH_INPUTS, awaitNonceRun, dedupeKey, dispatchWorkflow, findDuplic
 import { EXIT } from '../../lib/headless-artifacts';
 import type { TrainGate } from '../../lib/ship-policy';
 import { unresolvedCapStopAt } from '../../lib/branch-review-rounds';
+import { shareHoldsWithPr } from '../../lib/owner-hold';
 import { ready, type QueueContext } from '../../lib/ship-queue';
 import { classifyTrainHead } from './version-gate-train';
 import { git } from './ship-queue-gate';
@@ -207,6 +208,7 @@ function trainPlan(env: TrainEnv, body: string, baseSha: string, head: string, l
 
 function conditionalReady(env: TrainEnv, o: ReadyOptions, lines: string[]): TrainOut {
   const { ctx } = env;
+  if (!o.dryRun) for (const line of shareHoldsWithPr(ctx.repoRoot, o.pr)) process.stderr.write(`gstack-ship-queue ready: ${line}\n`);
   const head = git(ctx.repoRoot, ['rev-parse', 'HEAD']).out;
   const baseSha = git(ctx.repoRoot, ['rev-parse', `${env.remote}/${ctx.base}`]).out;
   const info = prInfo(ctx, o.pr);

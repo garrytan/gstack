@@ -4115,7 +4115,7 @@ export function recordDispatchedRound(
 
 export function recordBranchStop(
   cwd: string, env: Env,
-  opts: { run: string; head: string; tree: string; passes: number; unresolvedBlockers: string[]; evidencePaths?: string[]; reason?: string; reversibleOptOut?: boolean; transientRefusal?: boolean; explicitHumanStop?: boolean; branch?: string },
+  opts: { run: string; head: string; tree: string; passes: number; unresolvedBlockers: string[]; evidencePaths?: string[]; reason?: string; reversibleOptOut?: boolean; transientRefusal?: boolean; explicitHumanStop?: boolean; branch?: string; at?: string },
 ): { ok: true; summary: BranchRoundSummary } | { ok: false; error: string } {
   try {
     const held = withGateLock(cwd, () => withBranchLedgerLock(cwd, env, opts.branch, () => {
@@ -4130,7 +4130,7 @@ export function recordBranchStop(
       if (opts.unresolvedBlockers.length) for (let n = summary.rounds + 1; n <= totalRounds; n++) {
         ledger.rounds.push({ id: `${stopIdPrefix}:${opts.run}:${head.slice(0, 12)}:${n}`, round_kind: 'full', source: 'stop', run: opts.run, head, tree, started_at: now, completed_at: now, status: 'stopped', blocking_open: [...opts.unresolvedBlockers], evidence_paths: paths, ...prov });
       }
-      ledger.stops.push({ at: now, run: opts.run, head, tree, rounds: totalRounds, cap: BRANCH_ROUND_CAP, reason: opts.reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...new Set(opts.unresolvedBlockers)], evidence_paths: paths, source: 'stop', ...(opts.reversibleOptOut ? { reversible_opt_out: true as const } : {}), ...(opts.transientRefusal ? { transient_refusal: true as const } : {}), ...(opts.explicitHumanStop ? { explicit_human_stop: true as const } : {}), ...prov });
+      ledger.stops.push({ at: opts.at ?? now, run: opts.run, head, tree, rounds: totalRounds, cap: BRANCH_ROUND_CAP, reason: opts.reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...new Set(opts.unresolvedBlockers)], evidence_paths: paths, source: 'stop', ...(opts.reversibleOptOut ? { reversible_opt_out: true as const } : {}), ...(opts.transientRefusal ? { transient_refusal: true as const } : {}), ...(opts.explicitHumanStop ? { explicit_human_stop: true as const } : {}), ...prov });
       writeBranchRoundLedger(summary.file, ledger, env);
       return { ok: true as const, summary: readBranchRoundSummary(cwd, env, { branch: opts.branch }) ?? summary };
     }));

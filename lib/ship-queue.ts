@@ -39,6 +39,7 @@ import { bindShippedReceipt } from './ship-receipt-depth';
 import { isUnavailable, loadPolicyFromBase, type LoadedPolicy } from './ship-policy';
 import { finishPlanLine, readyPlan } from './plan-record';
 import { unresolvedCapStopAt } from './branch-review-rounds';
+import { shareHoldsWithPr } from './owner-hold';
 import {
   QUEUE_DIR_REL, applyStampPatch, commitForTree, currentAttempt, git, listAttempts, recomputeMergeTree, sha256, writeJsonAtomic,
   type AttemptRecord, type QueueFailure,
@@ -360,6 +361,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
     return fail({ code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing gstack-ship-queue ready from an experimental lab session (would write shared remote READY receipts); roll back to stable gstack first' }, [], 'none');
   }
   const run = PREGATE_OUT_REL;
+  for (const line of shareHoldsWithPr(ctx.repoRoot, o.pr)) process.stderr.write(`gstack-ship-queue ready: ${line}\n`);
   const unfetched = refreshBase(ctx);
   if (unfetched) return fail(unfetched, [], run);
   const policy = loadBasePolicy(ctx);

@@ -178,6 +178,10 @@ function hasTypedText(reason: string | undefined): boolean {
   return !DIRECT_PERMANENT_CONVERGENCE_STOP_RE.test(sanitized.replace(/stop_captain_rescope/gi, "")) && leftover(sanitized, OTHER_REFUSAL_TEXT_RE, COUNT_STOP_TEXT_RE, ATTEMPT_SCOPED_TEXT_RE) !== "";
 }
 
+/** A `stop` record holding a person's words, whichever version of gstack recorded it. */
+export const isTypedStop = (s: { source?: string; reason?: string; explicit_human_stop?: true }): boolean =>
+  s.source === "stop" && (s.explicit_human_stop === true || hasTypedText(s.reason));
+
 export interface PermanentStopLike {
   source?: string;
   mark?: string;
