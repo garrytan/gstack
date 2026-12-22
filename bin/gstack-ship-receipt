@@ -2419,6 +2419,10 @@ function cmdStop(rest: string[]): number {
       return EXIT.refused;
     }
   }
+  if (stopBodyToPost !== null && !receiptRuns(stopBodyToPost).some(r => r.mark === 'stop' && r.at === stopAt)) {
+    process.stderr.write("gstack-ship-receipt stop: the stop would not be readable in the PR body, so another machine could not see it; move the ship receipt into the body's Agent notes section and run this again; nothing recorded\n");
+    return EXIT.refused;
+  }
   const err = read?.ok && stopBodyToPost !== null ? postBody(rest, read.pr, stopBodyToPost) : null;
   if (err) { process.stderr.write(`gstack-ship-receipt stop: ${err}; nothing recorded\n`); return EXIT.fail; }
   const marked = changeRunRecord(repoRoot, 'stop', run, { stop: { head: found.head, tree: found.tree } });

@@ -529,14 +529,15 @@ export function placeRunEntry(body: string, entry: ReceiptRun): string {
   if (entry.mark && keptRuns(runs).some(r => JSON.stringify(r) === JSON.stringify(placed))) return body;
   const kept = keptRuns([...runs, placed!]);
   const block = '```' + RUNS_FENCE + '\n' + kept.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
-  const read = receiptSource(body), from = !read ? -1 : body.startsWith(read) ? 0 : body.lastIndexOf(read);
+  const read = receiptSource(body), { readable, notes: section } = splitAgentNotes(body);
+  const from = !read ? -1 : read === section ? body.indexOf(read, readable.length) : 0;
   const receipt = from < 0 ? null : /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(read);
   const at = from < 0 ? null : RUNS_RE.exec(read) ?? (receipt && { 0: '', index: receipt.index + receipt[0].length });
   if (at) {
     const start = from + at.index, end = start + at[0].length, atLineStart = body[start - 1] === '\n' || start === 0;
     return `${body.slice(0, start)}${at[0] ? '' : atLineStart ? '\n' : '\n\n'}${at[0].endsWith('\n') || (!at[0] && atLineStart) ? block : block.trimEnd()}${body.slice(end)}`;
   }
-  const notes = (splitAgentNotes(body).notes ?? '').trim();
+  const notes = (section ?? '').trim();
   return withAgentNotes(body.replace(/^\s+/, ''), (notes ? notes + '\n\n' : '') + block);
 }
 

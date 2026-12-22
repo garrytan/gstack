@@ -572,7 +572,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       ? row.review_binding.start_wtree.toLowerCase() : undefined;
     const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
     const isChangedStart = !!startWtree && (bindingState === 'changed' || startWtree !== tree);
-    const unfinished = row.completed === false || isUnboundRow(row);
+    const unfinished = row.completed !== true || isUnboundRow(row);
     const rawBid = typeof row.review_binding?.branch_id === 'string' ? row.review_binding.branch_id : typeof (row as Record<string, unknown>).logged_branch_id === 'string' ? String((row as Record<string, unknown>).logged_branch_id) : undefined;
     const rowBranchId = rawBid ? rawBid.toLowerCase() : undefined;
     const branchBindingOk = !rowBranchId || rowBranchId === expectedBranchId;
@@ -4172,9 +4172,9 @@ function strayFindings(logs: readonly string[], cwd: string, env: Env, branchId:
       const { head, tree } = resolveCommit(cwd, String(row.commit_full ?? row.commit ?? ''), rowTree);
       let ids: string[];
       if (typeof row.findings === 'number') {
-        // /codex logs a count and a gate, no list: the row itself is the finding, named so its owner can rule on it.
+        // /codex logs a count and a gate, no list: the row itself is the finding, named so its owner can rule on that run alone.
         const failed = /^fail(?:ed)?$/i.test(String(row.gate ?? '').trim()) || Number(row.critical) > 0;
-        ids = failed && row.findings > (Number(row.findings_fixed) || 0) ? [`${row.skill}@${head.slice(0, 12)}`] : [];
+        ids = failed && row.findings > (Number(row.findings_fixed) || 0) ? [`${row.skill}@${head.slice(0, 12)}-${createHash('sha256').update(line.trim()).digest('hex').slice(0, 8)}`] : [];
       } else {
         const { row: read, failed } = resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd });
         ids = [...rowOpenBlockers(read, outsideDiff), ...(failed || rowHasAnonymousOpenBlocker(read, outsideDiff) ? ['?::'] : [])];

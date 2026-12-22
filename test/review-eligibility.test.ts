@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -724,7 +725,8 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         f.ok('review-log', JSON.stringify({ skill, status: fine.gate === 'pass' ? 'clean' : 'issues_found', findings_fixed: 0, completed: true, converged: true, ...fine }));
         p.verify();
       }
-      const at = found(f), id = skill === 'codex-review' ? `codex-review@${f.head.slice(0, 12)}` : 'worker.ts:1:logic';
+      const at = found(f), runId = () => `codex-review@${f.head.slice(0, 12)}-${createHash('sha256').update(fs.readFileSync(f.log, 'utf8').trim().split('\n').at(-1)!).digest('hex').slice(0, 8)}`;
+      const id = skill === 'codex-review' ? runId() : 'worker.ts:1:logic';
       expect(lines(f.log).at(-1).review_binding.state).toBe(start === 'good' ? 'incomplete' : start === 'none' ? 'uncaptured' : 'changed');
       const q = pipeline(at);
       if (at === f) p.refusesToLand(id);
@@ -736,11 +738,18 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       rule(at, id);
       written(at, q);
       q.verify();
+      if (skill === 'codex-review' && start === 'good') {
+        found(at);
+        expect(runId()).not.toBe(id);
+        q.refusesToLand(runId());
+      }
       fs.rmSync(path.join(f.repo.home, 'projects', path.basename(path.dirname(f.log)), 'approvals'), { recursive: true, force: true });
       fs.writeFileSync(f.log, kept);
       const fixed = moved(at, 'worker.ts');
       const r = pipeline(fixed);
       fs.writeFileSync(r.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+      expect(rewrite(fixed, r).err).toContain(id);
+      log('review', { ...clean, pass: 3, completed: undefined })(fixed);
       expect(rewrite(fixed, r).err).toContain(id);
       log('review', { ...clean, pass: 3 })(fixed);
       written(fixed, r);
@@ -789,6 +798,11 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         critical(later, { fingerprint, ...more });
         log('codex-review', { ...clean, review_scope: undefined })(later);
         q.refusesToLand(fingerprint);
+        fs.writeFileSync(f.log, kept);
+      }
+      for (const action of ['skipped', 'reopened']) {
+        critical(later, { action }, { via: undefined, pass: undefined, review_scope: undefined });
+        q.refusesToLand('worker.ts:1:logic');
         fs.writeFileSync(f.log, kept);
       }
       log('review', { ...clean, findings: [{ fingerprint: 'worker.ts:1:logic', ledger_id: 'p1/testing#1', severity: 'CRITICAL', blocking: true, action: 'fixed' }] })(later);

@@ -19,5 +19,7 @@ This is a partial fix, and more changes to these checks will follow. If you alre
 - A complete, clean review of any later commit still closes an older critical finding without mentioning it, even if that finding was logged properly and never fixed.
 - A finding that was never logged can still be missed.
 - A critical finding that was logged as fixed or as minor doesn't stop landing, even if the code didn't change.
+- Some incomplete results from `/review`, or from the second-model check inside it, still don't stop landing.
+- When a docs-only change has a broken citation fixed through the short citation re-check, landing refuses until the change gets one more full review.
 - A critical finding logged on another machine after the pull request is marked ready isn't seen by the machine that lands it. Anyone who logs one from another machine must also put a typed hold on the pull request.
 - A review started after a pull request was marked ready, and never finished, doesn't stop landing.
