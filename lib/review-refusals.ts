@@ -27,11 +27,13 @@ export const REVIEW_REFUSALS: readonly ReviewRefusal[] = [
     clears: 'raise or unset the limit (GSTACK_OBJECTIVE_MAX_COST_USD, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS or {settings}), or correct the GSTACK_OBJECTIVE_* value named above',
   },
   {
-    why: 'the branch settings file, which holds its limits and stops, cannot be read',
+    why: 'the branch settings file, which holds its limits and stops, cannot be read or contradicts the recorded history',
     codes: [
       'persisted_state_corrupt_json', 'persisted_state_not_object', 'persisted_state_path_unsafe', 'persisted_state_symlink_or_oversize', 'persisted_state_unreadable',
       'invalid_persisted_lineage', 'invalid_persisted_pilot_config', 'invalid_persisted_policy', 'invalid_persisted_rollback_state', 'invalid_persisted_rounds',
       'invalid_objective_started_at', 'invalid_lineage_metrics', 'invalid_predecessor_attempt', 'invalid_predecessor_metrics', 'invalid_project_slug',
+      'anti_hindsight_violation', 'counter_reset_detected', 'cost_reset_detected', 'elapsed_reset_detected',
+      'missing_supersedes_lineage', 'missing_material_redesign', 'missing_inherited_reproducers',
     ],
     text: /invalid (?:persisted|predecessor) convergence state|invalid merged predecessor attempts|persisted convergence (?:state|rollback|corrupt)|invalid_fail_closed/i,
     clears: 'ask whoever set the limit, then repair or delete {settings} (or the same file of the earlier branch named above)',
@@ -79,8 +81,6 @@ export const FRESH_REVIEW_REASONS: readonly string[] = [
   'unverified_review_binding', 'review_binding_wtree_mismatch', 'git_tree_mismatch', 'invalid_round_commit_or_tree', 'invalid_range_base',
   'non_monotonic_git_ancestry', 'live_head_not_descendant_of_reviewed_head', 'future_round_timestamp', 'non_monotonic_round_timestamps', 'same_tree_closure_unverified',
   'tainted_unavailable_voice_row', 'tainted_skipped_voice_row', 'incomplete_authoritative_voice_row', 'unavailable_authoritative_voice_row', 'unmatched_authoritative_voice_row',
-  'anti_hindsight_violation', 'counter_reset_detected', 'cost_reset_detected', 'elapsed_reset_detected',
-  'missing_supersedes_lineage', 'missing_material_redesign', 'missing_inherited_reproducers',
   'stale_revision_sha', 'stale_tree_sha', 'stale_evidence_sha', 'invalid_finding_enum', 'missing_evidence_or_reproducer', 'invalid_evidence_reproducer_type', 'invalid_finding_evidence_shape',
 ];
 

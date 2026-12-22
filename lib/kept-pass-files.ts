@@ -6,11 +6,20 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { canonicalPath } from './branch-review-starts';
 import { resolveStateRoot, type StateRootEnv } from './state-root';
 
+/** One file however its path is spelled, resolving existing ancestor symlinks even before the leaf exists. */
+export function canonicalPath(f: string): string {
+  const abs = path.resolve(f);
+  try { return fs.realpathSync(abs); } catch {
+    const parent = path.dirname(abs);
+    return parent === abs ? abs : path.join(canonicalPath(parent), path.basename(abs));
+  }
+}
+
 const REFRESH = new Set(['output', 'judge', 'quarantined']);
-const NAMES = { ledger: 'review-ledger.jsonl', merged: 'merged.jsonl', judged: 'judged.jsonl' } as const;
+/** The ledger copy has its own name, so a search of a run folder that holds the state root never counts it as another pass. */
+const NAMES = { ledger: 'kept-ledger.jsonl', merged: 'merged.jsonl', judged: 'judged.jsonl' } as const;
 const dirOf = (ledger: string, env: StateRootEnv): string =>
   path.join(resolveStateRoot(env), 'review-pass-files', createHash('sha256').update(canonicalPath(ledger)).digest('hex').slice(0, 32));
 

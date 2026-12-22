@@ -331,6 +331,8 @@ export function evaluateLiveConvergenceGate(
     hostedError?: string;
     isSupersededStop?: (s: ShadowBranchStop) => boolean;
     postConvergenceNewHead?: boolean;
+    /** This exact code already had a review, or a stop recorded at this commit names a blocker it still has. */
+    nothingNewToReview?: boolean;
     requireNewCommitForOpenBlockers?: boolean;
     nowMs?: number;
     onAsyncAudit?: AsyncAuditHook;
@@ -432,7 +434,7 @@ export function evaluateLiveConvergenceGate(
     };
   }
 
-  if (args.postConvergenceNewHead === true || !onReviewedCode) {
+  if (args.postConvergenceNewHead === true || (!onReviewedCode && !args.nothingNewToReview)) {
     const admitted = evaluatePostConvergenceNewHeadAdmission(
       env,
       summary,

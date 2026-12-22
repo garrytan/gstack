@@ -23,7 +23,8 @@ import { parseVerdict, withoutVerdictLines } from './review-verdict';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 import { GATE_OUTCOMES } from './gate-outcomes';
 import { detectReturnedRefusal } from './outside-review-result';
-import { keepPassFiles } from './kept-pass-files';
+import { canonicalPath, keepPassFiles } from './kept-pass-files';
+export { canonicalPath };
 
 export type ReviewBlockedKind = 'pre_dispatch_incompatible' | 'returned_refusal';
 export interface ReviewBlockedRecord {
@@ -1211,15 +1212,6 @@ function unchangedOutput(o: LedgerEvent): string | undefined {
 /** Whether a reply names the tree its render recorded (GST-482), checked on the reply itself, never on an output event's editable fields. */
 const treeHolds = (render: LedgerEvent | undefined, reply: string | undefined) => !render || !('tree' in render)
   || (reply !== undefined && checkReviewedTree(reply, typeof render.tree === 'string' ? render.tree : null).ok);
-
-/** One file however its path is spelled, resolving existing ancestor symlinks even before the leaf exists. */
-export function canonicalPath(f: string): string {
-  const abs = path.resolve(f);
-  try { return fs.realpathSync(abs); } catch {
-    const parent = path.dirname(abs);
-    return parent === abs ? abs : path.join(canonicalPath(parent), path.basename(abs));
-  }
-}
 
 /** The merged.jsonl path this ledger's collected findings live in, if any output recorded findings. */
 export function collectedMergedPath(events: readonly LedgerEvent[]): string | null {

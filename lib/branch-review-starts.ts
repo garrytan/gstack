@@ -36,6 +36,8 @@ import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRu
 import { defaultBaseBranch, isOfflineEnv } from './default-base';
 import { resolveBase } from './gate-diff/git';
 import { atomicWriteSync } from './fs-atomic';
+import { canonicalPath } from './kept-pass-files';
+export { canonicalPath };
 import { spawnSync } from './spawn-sync';
 import { withFileLock } from './spend-ledger';
 import { resolveStateRoot } from './state-root';
@@ -1068,15 +1070,6 @@ export function canRetryIncompleteRound(
 ): boolean {
   const sameRev = r.head === rev.head && r.tree === rev.tree && (!r.wtree || r.wtree === rev.wtree);
   return sameRev && (r.superseded_attempts?.length ?? 0) < MAX_INCOMPLETE_RETRIES;
-}
-
-/** Canonical path resolving symlinks on the longest existing ancestor (mirrors review-ledger.ts). */
-export function canonicalPath(f: string): string {
-  const abs = path.resolve(f);
-  try { return fs.realpathSync(abs); } catch {
-    const parent = path.dirname(abs);
-    return parent === abs ? abs : path.join(canonicalPath(parent), path.basename(abs));
-  }
 }
 
 /** Read parsed JSONL objects from a review-ledger.jsonl without importing review-brief/scripts. */

@@ -66,14 +66,17 @@ function readableFiles(p: UnloggedPass, env: Env): UnloggedPass {
 
 const passName = (p: UnloggedPass): string => p.pass_id || path.basename(p.out ?? '') || p.head.slice(0, 12);
 
+/** The id the review ledger gave the finding; a row built from the judged findings file carries it as `id`. */
+const readerId = (f: Row): string => text(f.ledger_id) || (/#\d+$/.test(text(f.id)) ? text(f.id) : '');
+
 /** The blockers no row finding names, by the reader's id or, for a row that carries none, by exact file and line. Each row finding names one blocker; a blocker with no match stays open. */
 function unnamedBlockers(named: readonly Row[], blockers: ReadonlyMap<string, string | null>): string[] {
   const left = new Set(named), clean = (p: string) => p.replace(/^\.\//, '');
   const take = (match: (f: Row) => boolean): boolean => { const f = [...left].find(match); return !!f && left.delete(f); };
-  const byId = [...blockers.keys()].filter(id => !take(f => { const l = text(f.ledger_id); return l === id || l.endsWith(`/${id}`); }));
+  const byId = [...blockers.keys()].filter(id => !take(f => { const l = readerId(f); return l === id || l.endsWith(`/${id}`); }));
   return byId.filter(id => {
     const locus = clean(blockers.get(id) ?? '');
-    return !locus || !take(f => { const at = LOCATED.exec(findingKey(f)); return !text(f.ledger_id) && (at ? `${clean(at[1]!)}:${at[2]}` : `${clean(text(f.path) || text(f.file))}:${f.line}`) === locus; });
+    return !locus || !take(f => { const at = LOCATED.exec(findingKey(f)); return !readerId(f) && (at ? `${clean(at[1]!)}:${at[2]}` : `${clean(text(f.path) || text(f.file))}:${f.line}`) === locus; });
   });
 }
 

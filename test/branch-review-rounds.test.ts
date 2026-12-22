@@ -187,7 +187,8 @@ describe('pre-PR branch review rounds: counts are telemetry, recorded stops hold
     expect(String(pf2.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
     expect(String(pf2.stdout)).toMatch(/PR_REVIEW_ROUTE: full /);
 
-    // Two spent rounds alone never stop the plan, even when caller omits --prior-rounds.
+    // The reviewed commit still has an open blocker, so only a new commit is reviewed; two spent rounds alone never stop that plan, even when caller omits --prior-rounds.
+    f.commitFile('src/a.ts', 'export function value(): number {\n  return 3;\n}\n', 'fix: round 2');
     const planByCount = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
     expect(planByCount.status, String(planByCount.stderr)).toBe(0);
     expect(String(planByCount.stdout)).toContain('pr_rounds=2');

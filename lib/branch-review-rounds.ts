@@ -3518,6 +3518,8 @@ function decideDispatchGate(cwd: string, env: Env, opts: DispatchGateOptions): D
       prNumber: opts.hosted?.prNumber,
       hostedError: opts.hosted?.hostedError,
       postConvergenceNewHead,
+      nothingNewToReview: summary.evidence.valid || authSummaryRecords.some(r => !isStandaloneVoiceRow(r) && r.tree === rev.tree)
+        || summary.stops.some(x => isAuthoritativeForChannel(x, env) && x.head === rev.head && x.unresolved_blockers.some(b => summary.unresolved_blockers.includes(b))),
       requireNewCommitForOpenBlockers: opts.kind !== 'plan',
       isSupersededStop: s => isClearedForReview(s as BranchRoundStop, rev, summary, env),
       ...(opts.probeOnly ? { auditLatch: new Set<string>() } : {}),

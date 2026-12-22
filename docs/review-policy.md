@@ -214,7 +214,7 @@ one included, leads to a fresh full review instead.
 | `unconsumed_review_starts` | A review may still be running. Log it, or run `gstack-review-log --abort-start <token>`. |
 | `working_tree_dirty` | Commit or revert the edits. |
 | `hosted_pr_history_unavailable` | GitHub cannot be read, so an owner stop on the pull request cannot be ruled out. |
-| Files that may hide a limit or a hold | The branch's settings file (`review-convergence/<branchKey>.json`), its approvals, its link to an earlier branch's task, or a review log that is a symlink, too large or unreadable. The refusal names the file to repair or delete. |
+| Files that may hide a limit or a hold | The branch's settings file (`review-convergence/<branchKey>.json`), its approvals, its link to an earlier branch's task, or a review log that is a symlink, too large or unreadable. A settings file whose earlier attempts have a future date, a lowered total or no named successor counts as damaged. The refusal names the file to repair or delete. |
 
 A review that does not mention an earlier serious finding never stops the branch, however
 many reviews miss it and whichever file the fix was in. The next review runs in full, the
