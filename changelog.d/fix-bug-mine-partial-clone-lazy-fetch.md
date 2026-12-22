@@ -1,2 +1,0 @@
-### Fixed
-- Fix `gstack-bug-mine` (`mine`, `verify`, and `concentrate` / `/retro`) on `--filter=blob:none` partial clones: remove `GIT_NO_LAZY_FETCH=1` from shared `buildCleanGitEnv()` so history walks, revert diffs, and verified test commands no longer fail on missing promisor blobs or inherit `GIT_NO_LAZY_FETCH=1`, scope `GIT_NO_LAZY_FETCH=1` strictly to bounded blob inspection in `inspectProdFileBlobs`, and switch `concentrateBugHistory` to `--no-renames --name-only -z` for zero blob fetches.
