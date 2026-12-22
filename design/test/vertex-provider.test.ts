@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { checkMockup } from "../src/check";
 import { requireProvider, resolveProvider, saveApiKey, saveVertexProject, type ProviderKey } from "../src/auth";
 import { DESIGN_IMAGE_MODEL_ENV, DESIGN_MODEL_ENV, GEMINI_DEFAULT_MODELS } from "../src/models";
 import { geminiFailure, geminiSwitchFix, imageRequest, visionRequest } from "../src/provider";
@@ -148,6 +149,20 @@ describe("picking Vertex AI", () => {
     }
     expect(errors).toEqual([]);
   });
+});
+
+test("on OpenAI, a malformed saved project never breaks the unverified-organization fallback", async () => {
+  fs.mkdirSync(path.join(dir, ".gstack"));
+  fs.writeFileSync(configFile(), JSON.stringify({ vertex_project: "../other" }));
+  fs.writeFileSync(path.join(dir, "shot.png"), Buffer.from(TINY_PNG, "base64"));
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("Your organization must be verified", { status: 403 })) as unknown as typeof fetch;
+  try {
+    const checked = await checkMockup(path.join(dir, "shot.png"), "brief", { apiKey: "sk-unverified" });
+    expect(checked).toMatchObject({ status: "skipped", issues: expect.stringContaining("Fix: or use Gemini instead") });
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
 });
 
 describe("Vertex AI requests and failures", () => {

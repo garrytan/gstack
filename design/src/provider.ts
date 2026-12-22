@@ -150,7 +150,12 @@ export function isOpenAiVerificationError(status: number, body: string): boolean
 
 /** The last line of an OpenAI org-verification error: how to reach Gemini instead. */
 export function geminiSwitchFix(): string {
-  const gemini = resolveGeminiKeyInfo();
+  let gemini: ReturnType<typeof resolveGeminiKeyInfo> = null;
+  try {
+    gemini = resolveGeminiKeyInfo();
+  } catch {
+    // A malformed Vertex project must not replace the OpenAI error this line is added to.
+  }
   if (gemini) return `Fix: a Gemini key is configured (${describeKeySource("gemini", gemini)}); set GSTACK_DESIGN_PROVIDER=gemini to use it.`;
   return "Fix: or use Gemini instead: create a key at https://aistudio.google.com/apikey, turn on billing for its project (Gemini image models have no free tier), run $D setup --provider gemini, then set GSTACK_DESIGN_PROVIDER=gemini.";
 }
