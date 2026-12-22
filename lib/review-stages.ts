@@ -409,7 +409,7 @@ function evaluateFromSources(opts: {
     const kept = stages.filter(s => !dropped.includes(s));
     for (const role of ['red-team', 'outside-voice']) if (!kept.some(s => s.role === role)) {
       const base: StageState = { reader: role, stage: stageOfRole(role), role, lane: laneOfReader(role), mandatory: true, status: 'incomplete', tree: null, reason: 'not_planned' };
-      kept.push({ ...base, owner: 'lane', action: `this review started before ${role} became required; start a new review pass, which runs it` });
+      kept.push({ ...base, owner: 'lane', action: `this review started before ${role} became required; start a new review pass (gstack-review-dispatch pass, planned as pass 1), which runs it` });
     }
     stages.splice(0, stages.length, ...kept);
   }

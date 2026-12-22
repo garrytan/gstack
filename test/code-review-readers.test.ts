@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { CHECK_IDS } from '../lib/pregate';
+import { promptHash } from '../lib/review-brief-check';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { landDirect, verifyPin } from '../lib/ship-queue-land-direct';
@@ -11,6 +13,7 @@ const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
 const json = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const lines = (file: string) => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(s => JSON.parse(s)) : [];
+const RETIRED = ['specialist', 'specialist-batched', 'adversarial-native', 'targeted', 'fix-check'];
 const NAME = 'two-readers';
 const LOGGED = { skill: 'review', via: 'ship', review_scope: 'frozen', completed: true };
 type Said = { id?: string; line: number; text: string };
@@ -42,12 +45,19 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
   const roles = (p: { dispatches: Array<{ role: string }> }) => p.dispatches.map(d => d.role).sort();
   const commit = (file: string, text: string) => { put(file, text); git('add', '.'); git('commit', '-qm', 'fix'); git('push', '-q', 'origin', NAME); };
 
+  const older = (from: string) => (tool: string, ...args: string[]) => {
+    const r = spawnSync(path.join(from, 'bin', `gstack-${tool}`), args, { cwd: work, env: { ...process.env, ...repo.env } as Record<string, string>, encoding: 'utf8', timeout: 120_000 });
+    expect(r.status, r.stderr + r.stdout).toBe(0);
+    return r.stdout;
+  };
   /** One pass through the public commands: every planned reader answers, `says` holds what a reader reports, and `closes` the earlier findings it answers. */
-  const review = (n: number, o: { says?: Record<string, Said[]>; skip?: string[]; plan?: string[]; old?: string } = {}) => {
+  let outsideRan = false;
+  const review = (n: number, o: { says?: Record<string, Said[]>; closes?: Record<string, string>; skip?: string[]; answer?: string[]; unlogged?: boolean; plan?: string[]; also?: (manifest: string, ledger: string, tree: string) => void; from?: string } = {}) => {
     const dir = path.join(run, `p${n}`), manifest = path.join(dir, 'pass-manifest.json'), ledger = path.join(dir, 'review-ledger.jsonl');
-    const merged = path.join(dir, 'merged.jsonl'), judged = path.join(dir, 'judged.jsonl'), tree = git('rev-parse', 'HEAD^{tree}');
-    ok('review-dispatch', 'pass', '--base', 'main', '--out', dir, '--pass', `p${n}`, '--', '--gate-tagged', '0', ...(n > 1 ? ['--pass', String(n - 1), '--last', 'full', '--adversarial-ran'] : []), ...(o.plan ?? []));
+    const merged = path.join(dir, 'merged.jsonl'), judged = path.join(dir, 'judged.jsonl'), tree = `${git('rev-parse', 'HEAD^{tree}')} ${work}`;
+    (o.from ? older(o.from) : ok)('review-dispatch', 'pass', '--base', 'main', '--out', dir, '--pass', `p${n}`, '--', '--gate-tagged', '0', ...(n > 1 ? ['--pass', String(n - 1), '--last', 'full', ...(outsideRan ? ['--adversarial-ran'] : [])] : []), ...(o.plan ?? []));
     const planned = json(manifest).readers.map((r: { role: string }) => r.role).sort();
+    o.also?.(manifest, ledger, tree);
     let logged = false;
     const log = (skill: string, findings: unknown[]) => {
       const open = findings.filter(f => (f as { action: string }).action === 'open').length;
@@ -58,27 +68,30 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
       if (!fs.existsSync(merged)) fs.writeFileSync(merged, '');
       fs.writeFileSync(judged, found.map(m => JSON.stringify({ id: m.id, severity: 'CRITICAL', reason: 'loses rows' }) + '\n').join(''));
       ok('review-dispatch', 'judge', '--ledger', ledger, '--merged', merged, '--judged', judged);
-      log(skill, found.map(m => ({ id: m.id, ledger_id: `p${n}/${m.id}`, severity: 'CRITICAL', action: 'open', blocking: true, summary: 'loses rows', path: 'worker.ts', line: 1, category: 'data', fingerprint: 'worker.ts:1:data' })));
+      log(skill, found.map(m => ({ id: m.id, ledger_id: `p${n}/${m.id}`, severity: 'CRITICAL', action: 'open', blocking: true, summary: 'loses rows', path: 'worker.ts', line: 1, category: 'data', fingerprint: 'worker.ts:1:data' })).concat(Object.values(o.closes ?? {}).map(id => ({
+        fingerprint: id, severity: 'CRITICAL', blocking: true, summary: 'loses rows', path: 'worker.ts', line: 1, category: 'data', status: 'verified_closed', disposition: 'fixed',
+        evidence: { revision_sha: git('rev-parse', 'HEAD'), reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'worker.ts:1', verification_receipt: 'red team: worker.ts:1 keeps every row' },
+      }) as never)));
     };
-    for (const stage of ['red-team', 'voices']) {
-      const readers = json(manifest).readers.filter((r: { stage: string; role: string }) => r.stage === stage && !o.skip?.includes(r.role));
+    for (const stage of [...(o.answer ? ['specialists'] : []), 'red-team', 'voices']) {
+      const readers = json(manifest).readers.filter((r: { stage: string; role: string }) => r.stage === stage && !o.skip?.includes(r.role) && (!RETIRED.includes(r.role) || o.answer?.includes(r.role)));
+      if (stage === 'voices' && o.unlogged) break;
       if (stage === 'voices' && !logged) { settle('review'); logged = true; if (lines(merged).length) break; }
       if (!readers.length) continue;
-      ok('review-dispatch', 'stage', '--manifest', manifest, '--stage', stage);
+      if (stage !== 'specialists') ok('review-dispatch', 'stage', '--manifest', manifest, '--stage', stage);
       for (const { reader } of readers) {
         const r = json(manifest).readers.find((x: { reader: string }) => x.reader === reader);
         const mark = (state: string, ...a: string[]) => ok('review-dispatch', 'mark', '--manifest', manifest, '--reader', reader, '--state', state, ...a);
         mark('intent'); mark('created', '--path', String(readers.indexOf(r) + (stage === 'voices' ? 5 : 1)));
         ok('review-dispatch', 'sent', '--ledger', ledger, '--role', r.role, '--sent', r.file);
         const says = o.says?.[r.role] ?? [], output = path.join(dir, `${r.role}.md`);
-        fs.writeFileSync(output, `REVIEWED_TREE: ${tree} ${work}\nREVIEW_VERDICT: blocking=${says.length}\n\n${says.map((s, i) => `[CRITICAL] [F-${i + 1}] worker.ts:${s.line} — ${s.text}\nBlocks: yes\n`).join('\n') || 'NO FINDINGS'}\nRecommendation: ship because the checks pass\n`);
+        fs.writeFileSync(output, `REVIEWED_TREE: ${tree}\nREVIEW_VERDICT: blocking=${says.length}\n${o.closes?.[r.role] ? `EARLIER_CLOSED: ${o.closes[r.role]} | read worker.ts:1, every row is kept\n` : ''}\n${says.map((s, i) => `[CRITICAL] [F-${i + 1}] worker.ts:${s.line} — ${s.text}\nBlocks: yes\n`).join('\n') || 'NO FINDINGS'}\nRecommendation: ship because the checks pass\n`);
         ok('review-dispatch', 'collect', '--ledger', ledger, '--role', r.role, '--output', output, '--merged', merged, '--manifest', manifest,
           ...(r.role === 'outside-voice' ? ['--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'openai', '--native-model', 'google/gemini-4-neon'] : []));
         mark('collected');
       }
       if (stage === 'voices') {
-        ok('review-dispatch', 'judge', '--ledger', ledger, '--merged', merged, '--judged', judged);
-        log('adversarial-review', []);
+        settle('adversarial-review'); outsideRan = true;
         ok('review-dispatch', 'verify', '--ledger', ledger, '--outside-voice-out', path.join(run, 'voice.json'));
       }
     }
@@ -93,8 +106,8 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
     fs.writeFileSync(pregate, JSON.stringify({ schema_version: 1, head, tree, base: 'main', generated_at: new Date().toISOString(), verdict: 'pass', checks: CHECK_IDS.map(id => ({ id, status: 'pass' })), requires_remote: [] }));
     const summary = call('review-scope', 'summary', '--run', run, '--base', 'main', '--since', since, '--json', '--out', loop);
     if (summary.status !== 0) return { step: 'summary', err: summary.err + summary.out };
-    const ledgers = fs.readdirSync(run).filter(d => fs.existsSync(path.join(run, d, 'review-ledger.jsonl'))).flatMap(d => ['--ledger', path.join(run, d, 'review-ledger.jsonl')]);
-    const w = call('ship-receipt', 'write', '--pr', '42', '--head', head, '--base', 'main', '--ci', `@${ci}`, '--pregate', pregate, '--review-loop', `@${loop}`, '--outside-voice', `@${path.join(run, 'voice.json')}`, ...ledgers, '--run', 'run', '--body', body);
+    const last = fs.readdirSync(run).filter(d => fs.existsSync(path.join(run, d, 'review-ledger.jsonl'))).sort().at(-1)!;
+    const w = call('ship-receipt', 'write', '--pr', '42', '--head', head, '--base', 'main', '--ci', `@${ci}`, '--pregate', pregate, '--review-loop', `@${loop}`, '--outside-voice', `@${path.join(run, 'voice.json')}`, '--ledger', path.join(run, last, 'review-ledger.jsonl'), '--run', 'run', '--body', body);
     if (w.status !== 0) return { step: 'write', err: w.err + w.out };
     const v = call('ship-receipt', 'verify', '--body', body, '--root', work, '--json');
     if (v.status !== 0) return { step: 'verify', err: v.err + v.out };
@@ -120,6 +133,21 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
   return { repo, git, put, commit, call, ok, plan, roles, review, ship, run, work };
 }
 
+/** Turns a pass just planned into one an older gstack planned: three removed readers beside the two kept ones, two of them already rendered. */
+const olderSet = (manifest: string, ledger: string, tree: string) => {
+  const m = json(manifest), dir = path.dirname(manifest), kept = m.readers.find((r: { role: string }) => r.role === 'red-team');
+  for (const [role, stage, state] of [['specialist-batched', 'specialists', 'rendered'], ['targeted', 'specialists', 'rendered'], ['adversarial-native', 'voices', 'planned']] as const) {
+    const reader = { ...kept, reader: role, role, stage, state, title: `ship p1 ${role}` };
+    if (state === 'rendered') {
+      const text = `Read the change as ${role}.\n`, file = path.join(dir, 'briefs', `${role}.prompt.md`), sha256 = promptHash(text);
+      fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text);
+      Object.assign(reader, { file, sha256, bytes: text.length, chunks: 1, tree });
+      fs.appendFileSync(ledger, JSON.stringify({ event: 'rendered', reader: role, role, name: null, file, sha256, bytes: text.length, pass: 'p1', stage, workdir: tree.split(' ')[1], tree, verdict: 1, at: new Date().toISOString() }) + '\n');
+    }
+    m.readers.push(reader);
+  }
+  fs.writeFileSync(manifest, JSON.stringify(m));
+};
 const big = (n: number) => Array.from({ length: n }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n';
 const BOTH = ['outside-voice', 'red-team'];
 
@@ -140,9 +168,16 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     expect(text.split('\n').filter(l => /^DISPATCH: /.test(l)).map(l => l.split(' ')[1]!.replace(/[^a-z-]/g, '')).sort()).toEqual(BOTH);
   }, 60_000);
 
+  test('gate code asks for the outside voice once, then is done', () => {
+    const f = fixture({ 'bin/gstack-thing': big(20) });
+    const next = (...a: string[]) => { const p = JSON.parse(f.ok('review-plan', '--base', 'main', '--gate-tagged', '1', '--pass', '1', '--last', 'full', ...a, '--json')); return [p.class, p.next.step, f.roles(p)]; };
+    expect(next()).toEqual(['gate', 'voices', ['outside-voice']]);
+    expect(next('--adversarial-ran')).toEqual(['gate', 'done', []]);
+  }, 60_000);
+
   test('a removed reviewer cannot be rendered', () => {
     const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
-    for (const role of ['specialist', 'specialist-batched', 'adversarial-native', 'targeted', 'fix-check']) {
+    for (const role of RETIRED) {
       const r = f.call('review-dispatch', 'render', '--role', role, '--out', path.join(f.run, 'x'));
       expect(r.status).not.toBe(0);
       expect(r.err).toContain('no longer a code reviewer');
@@ -153,7 +188,7 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
     const p = f.review(1);
     expect(p.planned).toEqual(BOTH);
-    for (const q of ['expose private data or skip a permission check, including when a policy can\'t be read', 'including backups, previews and older running versions', 'bypass a confirmation', 'spend without a limit', 'send, publish or delete something we can\'t take back']) expect(p.brief('red-team')).toContain(q);
+    for (const q of ['expose private data or skip a permission check, including when a policy can\'t be read', 'including backups, previews and older running versions', 'skip a confirmation', 'spend without a limit', 'send, publish or delete something we can\'t take back']) expect(p.brief('red-team')).toContain(q);
     expect(f.plan('--pass', '1', '--last', 'full', '--adversarial-ran').next.step).toBe('done');
     expect(f.ship()).toEqual({ step: 'landed', err: '' });
   }, 120_000);
@@ -167,12 +202,64 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     expect(r.err).toContain(missing);
   }, 120_000);
 
-  test('a serious finding blocks, and after the fix only the red team reads again', () => {
+  test('a serious finding blocks, and after the fix the outside voice that never ran reads too', () => {
     const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
     f.review(1, { says: { 'red-team': [{ line: 1, text: 'Loses every row' }] } });
     expect(f.ship().step).not.toBe('landed');
     f.commit('worker.ts', 'export const size = 2;\n');
-    const next = f.plan('--pass', '1', '--last', 'full', '--adversarial-ran', '--fixed-blocking');
-    expect(f.roles(next)).toEqual(['red-team']);
+    const next = f.plan('--pass', '1', '--last', 'full', '--fixed-blocking');
+    expect(f.roles(next)).toEqual(BOTH);
   }, 120_000);
+
+  for (const answered of [true, false]) test(`the outside voice's critical is handed to the red team after the fix, and ${answered ? 'its answer closes it' : 'silence leaves it open'}`, () => {
+    const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+    f.review(1, { says: { 'outside-voice': [{ line: 1, text: 'Loses every row' }] } });
+    expect(f.ship().step).not.toBe('landed');
+    f.commit('worker.ts', 'export const size = 2;\n');
+    const p = f.review(2, { plan: ['--fixed-blocking'], ...(answered ? { closes: { 'red-team': 'worker.ts:1:data' } } : {}) });
+    expect(p.planned).toEqual(['red-team']);
+    expect(p.brief('red-team')).toContain('`worker.ts:1:data`');
+    const s = f.ship();
+    if (answered) expect(s).toEqual({ step: 'landed', err: '' });
+    else { expect(s.step).not.toBe('landed'); expect(s.err).toContain('worker.ts:1:data'); }
+  }, 180_000);
+
+  describe('a review an older gstack started with its larger set', () => {
+    test('finishes without the removed readers that never answered', () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+      const p = f.review(1, { also: olderSet });
+      expect(json(p.manifest).readers.filter((r: { state: string }) => r.state !== 'collected').map((r: { role: string }) => r.role).sort()).toEqual(['adversarial-native', 'specialist-batched', 'targeted']);
+      expect(f.ship()).toEqual({ step: 'landed', err: '' });
+    }, 120_000);
+    for (const missing of BOTH) test(`still needs the ${missing}`, () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+      f.review(1, { also: olderSet, skip: [missing] });
+      const s = f.ship();
+      expect(s.step).not.toBe('landed');
+      expect(s.err).toContain(missing);
+    }, 120_000);
+    test('that planned neither kept reader gets a new pass with both', () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+      f.review(1, { unlogged: true, skip: BOTH, also: (manifest, ledger, tree) => {
+        olderSet(manifest, ledger, tree);
+        const m = json(manifest);
+        fs.writeFileSync(manifest, JSON.stringify({ ...m, readers: m.readers.filter((r: { role: string }) => !BOTH.includes(r.role)) }));
+      } });
+      const s = f.ship();
+      expect(s.err).toContain('start a new review pass');
+      expect(f.roles(f.plan())).toEqual(BOTH);
+    }, 120_000);
+    for (const answered of [true, false]) test(`keeps a removed reader's critical open ${answered ? 'until the red team answers it' : 'when nobody answers it'}`, () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+      f.review(1, { also: olderSet, answer: ['specialist-batched'], says: { 'specialist-batched': [{ line: 1, text: 'Loses every row' }] } });
+      expect(f.ship().step).not.toBe('landed');
+      f.commit('worker.ts', 'export const size = 2;\n');
+      const p = f.review(2, { plan: ['--fixed-blocking'], ...(answered ? { closes: { 'red-team': 'worker.ts:1:data' } } : {}) });
+      expect(p.planned).toEqual(BOTH);
+      expect(p.brief('red-team')).toContain('`worker.ts:1:data`');
+      const s = f.ship();
+      if (answered) expect(s).toEqual({ step: 'landed', err: '' });
+      else { expect(s.step).not.toBe('landed'); expect(s.err).toContain('worker.ts:1:data'); }
+    }, 180_000);
+  });
 });

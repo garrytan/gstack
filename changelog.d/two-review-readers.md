@@ -1,0 +1,3 @@
+### Changed
+- **Code review now runs two reviewers of gstack's own: the outside voice and the red team.** `/gstack-ship` and `/review` no longer start checklists, specialists, the second reviewer of the same model family, or the targeted reader. The red team now asks first about harm that can't be undone: exposed data, deleted or damaged data, skipped confirmations, unlimited spending, and anything sent or published that can't be taken back. After a fix, only a reviewer with something left to answer reads again.
+- **A review that started with the larger set can finish.** Shipping and landing no longer wait for a reviewer gstack has removed. Every serious finding one of them raised stays open until it is answered.
