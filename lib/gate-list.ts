@@ -59,6 +59,10 @@ export interface GateList { schema_version: 1; run: string; gate_rev: number; it
   rec_hash_v?: 2;
   /** The plan's plain-language ask, read from the reviewed plan (lib/captain-brief.ts `buildEli5`); printed first. */
   eli5?: GateEli5;
+  /** What the owner always sees before approving, in the plan's own words (lib/autoplan-direct.ts). */
+  disclosures?: GateDisclosures;
+  /** Who reviewed the plan, in one plain sentence: nobody, or one reader on one named harm. Absent on a run whose reviewers were asked for. */
+  review?: string;
   /** The plan's `### Owner's words` (lib/autoplan-owner-text.ts): the quotes a challenge must name to keep the plan's direction; `verified` when a recorded owner reply holds it. */
   owner_words?: { status: 'ok' | 'malformed' | 'none'; quotes: Array<{ n: number; who: string; text: string; verified: boolean; ruling_verified?: boolean; line?: OwnerLine }>; reason?: string; fix?: string };
   /** A first version (a Day one section or `--first-version`): the owner brief adds the gstack-first-use line. */
@@ -67,6 +71,8 @@ export interface GateList { schema_version: 1; run: string; gate_rev: number; it
   carry_check?: { attempt: string; model: string; verdict: 'passed' | 'failed' | 'unavailable'; max_severity: string; findings: number; at: string } }
 /** The captain approvals shape (crew/docs/captain.md § Approvals), section text taken from the reviewed plan; '' when absent. */
 export interface GateEli5 { summary: string; before_after: string; why: string; cause: string; decisions: string; plan_file_sha256: string }
+export interface GateDisclosures { alternatives: string; trade_offs: string; cannot_undo: string; uncertain: string }
+export const DISCLOSURE_FIELDS = [['alternatives', 'Alternatives'], ['trade_offs', 'Trade-offs'], ['cannot_undo', "What can't be undone"], ['uncertain', "What's still uncertain"]] as const;
 export const ELI5_FIELDS = [['before_after', 'Before → after'], ['why', 'Why it matters'], ['cause', 'What caused this work'], ['decisions', 'Big decisions']] as const;
 
 export interface GateChoice { id: string; chosen: string; kind: 'auto' | 'approval'; how: 'recommended' | 'override' | 'auto_default'; prior?: boolean }
@@ -102,6 +108,8 @@ export function validateGateList(list: unknown): string[] {
     if (!g.eli5 || typeof g.eli5 !== 'object') problems.push('eli5 must be an object');
     else for (const k of ['summary', 'before_after', 'why', 'cause', 'decisions', 'plan_file_sha256'] as const) if (typeof g.eli5[k] !== 'string') problems.push(`eli5.${k} must be a string`);
   }
+  if (g.disclosures !== undefined) for (const [k] of DISCLOSURE_FIELDS) if (typeof g.disclosures?.[k] !== 'string' || !g.disclosures[k].trim()) problems.push(`disclosures.${k} must be a non-empty string`);
+  if (g.review !== undefined && (typeof g.review !== 'string' || !g.review.trim())) problems.push('review must be a non-empty string');
   if (!Array.isArray(g.items) || g.items.length === 0) return [...problems, 'items must be a non-empty array'];
   const seen = new Set<string>();
   g.items.forEach((item, i) => {
@@ -152,6 +160,8 @@ export function renderGate(list: GateList, page = 1, pageSize = PAGE_SIZE): stri
   lines.push(`GATE: run=${list.run} gate_rev=${list.gate_rev} items=${list.items.length} page=${current}/${pages}${list.title ? ` — ${list.title}` : ''}`);
   lines.push('');
   if (list.eli5 && current === 1) lines.push(...renderEli5(list.eli5), '');
+  if (list.review && current === 1) lines.push(`Review: ${list.review}`, '');
+  if (list.disclosures && current === 1) for (const [key, title] of DISCLOSURE_FIELDS) lines.push(`${title}:`, list.disclosures[key].trim(), '');
   if (list.owner_words && current === 1) lines.push(...renderOwnerWords(list.owner_words), '');
   if (list.carry_check) lines.push(`Carry check ${list.carry_check.attempt}: ${list.carry_check.verdict} (${list.carry_check.model}; ${list.carry_check.findings} finding(s), highest ${list.carry_check.max_severity}).`, '');
   list.items.slice(start, start + pageSize).forEach((item, i) => {

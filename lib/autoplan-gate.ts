@@ -28,7 +28,7 @@ import type { Phase } from './autoplan-prompts';
 import type { CrossfireCluster } from './autoplan-crossfire';
 import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, carriedDisagreeItem, clusterPeersOf, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, hasCluster2Challenge, prepareSingleProposal, resolveChallenge1Context, resolveChallengeCluster, resolveFindingGroup } from './autoplan-gate-crossfire';
 export { buildGateWhatChanged };
-import { FILES, RunError, allPhaseRows, journal as journalRow, now, readDecisions, seatState, seatsOf, syncSeatProjection, voiceRows, voiceTerminal, writeDecisions, type Amendment, type RunState, type Voice, type VoiceState } from './autoplan-state';
+import { FILES, RunError, allPhaseRows, journal as journalRow, now, readDecisions, seatState, seatsOf, syncSeatProjection, voiceRows, voiceTerminal, writeDecisions, type Amendment, type PhaseState, type RunState, type Voice, type VoiceState } from './autoplan-state';
 import { applyCapChoices, pendingDeltas, releaseUndispatched, roundCap, roundOf } from './autoplan-budget';
 import { evaluateCarry, gateEvidence, voidPendingCheck } from './autoplan-carry';
 import { buildEli5, capyRelayLine } from './captain-brief';
@@ -41,6 +41,7 @@ import { choiceMismatch } from './choice-page';
 import { expectedChoiceId, resolveGateReply } from './owner-brief-choice';
 import type { DecisionRow, FindingRow } from './headless-artifacts';
 import { readJsonl, sha256File } from './headless-artifacts';
+import { readDisclosures, reviewStatement } from './autoplan-direct';
 import { closeDraftDirectionsFile, loadBriefInputs } from './owner-brief';
 import { vaguePlanTerms } from './plan-reality';
 import { settle } from './spend-ledger';
@@ -60,6 +61,11 @@ function seconds(v: VoiceState | undefined): number | undefined {
 
 
 
+/** The one harm reader's findings as the run record shows them: no second voice, so no consensus table. */
+function harmRecord(ps: PhaseState, rows: FindingRow[]): string {
+  return [`ONE READER, NAMED HARM ONLY (${(ps.harms ?? []).join('; ')}): ${rows.length} finding(s)`, ...rows.map(r => `- [${r.severity}] ${r.title}${r.resolution ? ` -> ${r.resolution}` : ''} [${r.id}]`), ''].join('\n');
+}
+
 /** Reconcile, write `<phase>-consensus.{json,md}`, record timing, mark closed. Override errors throw before any write. */
 export function closePhase(state: RunState, phase: Phase, o: { overridesFile?: string; cwd?: string }): { consensus: ConsensusRecord } {
   const ps = state.phases[phase]!;
@@ -74,7 +80,7 @@ export function closePhase(state: RunState, phase: Phase, o: { overridesFile?: s
     ps.native?.status === 'completed' ? { rows: native, model: ps.native.model } : null,
     peerState?.status === 'completed' ? { rows: outside, model: peerState.model, provider: peerState.provider } : null, rec);
   attachCrossfireConsensus(state, phase, consensus, allRows, o.cwd);
-  const md = renderConsensus(consensus, allRows);
+  const md = phase === 'harm' ? harmRecord(ps, allRows) : renderConsensus(consensus, allRows);
   fs.writeFileSync(path.join(state.out, `${phase}-consensus.json`), JSON.stringify(consensus, null, 2) + '\n');
   fs.writeFileSync(path.join(state.out, `${phase}-consensus.md`), md);
   ps.consensus = { confirmed: consensus.confirmed, unverified: consensus.unverified, disagree: consensus.disagree, new: consensus.new, native_only: consensus.native_only, coverage: consensus.coverage };
@@ -135,7 +141,7 @@ export function closeDeferred(state: RunState, phase: Phase, o: { reason: string
   ps.deferred = { reason: o.reason, by: o.by, cause: o.cause, at, round, counts, ...(carried ? { carried_file: carried } : {}), blockers, open: open.length };
   const head = `DEFERRED: ${phase} closed accepted-with-findings at round ${round} (${o.reason}; by ${o.by}); open findings: ${severityText(counts)}; ${blockers.length ? `owner items: ${blockers.join(', ')}` : 'no Critical, urgent or user-challenge finding, so no owner item'}\n\n`;
   fs.writeFileSync(path.join(state.out, `${phase}-consensus.json`), JSON.stringify({ ...consensus, deferred: ps.deferred }, null, 2) + '\n');
-  fs.writeFileSync(path.join(state.out, `${phase}-consensus.md`), head + renderConsensus(consensus, current));
+  fs.writeFileSync(path.join(state.out, `${phase}-consensus.md`), head + (phase === 'harm' ? harmRecord(ps, current) : renderConsensus(consensus, current)));
   ps.consensus = { confirmed: consensus.confirmed, unverified: consensus.unverified, disagree: consensus.disagree, new: consensus.new, native_only: consensus.native_only, coverage: consensus.coverage, deferred: true };
   ps.closed_at = at;
   journalRow(state.out, { event: 'phase_deferred', phase, ...ps.deferred });
@@ -355,11 +361,13 @@ export function buildGate(state: RunState, gateRev: number): GateList {
     const found = settles(item.key);
     add(item, options => ['owner', [item.key, ...found.map(f => f.id)].join('+'), optionHash(options), hash(item.title), ...(item.basis ? [`basis=${hash(item.basis)}`] : []), ...(blockingProposal(found) ? [FINDING_ORIGIN] : [])].join('|'));
   }
+  if (state.direct) for (const item of items) if (item.cost) item.cost = 'a change to the plan starts no new reviewer';
   items.push(planApproval(state, items));
   const whatChanged = buildGateWhatChanged(state);
   const list: GateList = { schema_version: 1, run: state.run, gate_rev: gateRev, items, title: '/autoplan final approval gate', rec_rev: 0, rec_hash_v: 2,
     ...(quoted ? { owner_words: gateOwnerWords(owner) } : {}), ...(owner.firstVersion ? { first_version: true } : {}),
     ...(whatChanged ? { what_changed: whatChanged } : {}),
+    ...(state.direct ? { disclosures: readDisclosures(fs.readFileSync(state.active_plan, 'utf8'), path.basename(state.plan_input ?? state.active_plan)), review: reviewStatement(state) } : {}),
     ...(fs.existsSync(state.active_plan) ? { eli5: buildEli5(fs.readFileSync(state.active_plan, 'utf8'), state.active_plan) } : {}) };
   const problems = validateGateList(list);
   if (problems.length) throw new Error(`gate list invalid: ${problems.join('; ')}`);
@@ -372,9 +380,9 @@ function planApproval(state: RunState, items: GateItem[]): GateItem {
   const planFile = fs.existsSync(state.plan_source) ? state.plan_source : state.active_plan;
   const flags = vaguePlanTerms(fs.readFileSync(planFile, 'utf8')).map(v => `PLAN_REALITY ${JSON.stringify(v.phrase)} has no number, arm list or rule body (${path.basename(state.plan_input ?? planFile)}:${v.line}: ${v.text.length > 120 ? `${v.text.slice(0, 117)}...` : v.text}) (report only)`);
   return { id: 'p1', title: 'Plan approval', kind: 'approval', recommended: changes.length ? 'b' : 'a', item_class: 'p1', ...(flags.length ? { flags } : {}),
-    options: [{ key: 'a', text: 'approve as-is' }, { key: 'b', text: changes.length ? `approve with the recommended changes: ${changes.join(', ')}` : 'approve with the overrides above' },
-      { key: 'c', text: 'interrogate (ask questions; stays pending)' },
-      { key: 'd', text: `rerun every phase on the current plan, Eng last (to review an edited plan instead: gstack-autoplan revise --out ${state.out} --plan <file>)` }, { key: 'e', text: 'reject' }] };
+    options: [{ key: 'a', text: 'approve as-is' }, ...(state.direct && !items.some(i => i.id !== 'p1') ? [] : [{ key: 'b', text: changes.length ? `approve with the recommended changes: ${changes.join(', ')}` : 'approve with the overrides above' }]),
+      { key: 'c', text: state.direct ? 'ask questions first (nothing is approved yet)' : 'interrogate (ask questions; stays pending)' },
+      ...(state.direct ? [] : [{ key: 'd', text: `rerun every phase on the current plan, Eng last (to review an edited plan instead: gstack-autoplan revise --out ${state.out} --plan <file>)` }]), { key: 'e', text: 'reject' }] };
 }
 
 /**
@@ -462,7 +470,7 @@ export function finishGate(state: RunState): GateList {
   state.gate = { rev: gateRev, items: list.items.length, written_at: now() };
   exportRun(state);
   journalRow(state.out, { event: 'gate_written', gate_rev: gateRev, items: list.items.length, carried: list.items.filter(i => i.carried).map(i => i.id), ...gateEvidence(state, gateRev) });
-  evaluateCarry(state, prev, list);
+  if (!state.direct) evaluateCarry(state, prev, list);
   return list;
 }
 
