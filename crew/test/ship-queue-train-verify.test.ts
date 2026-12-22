@@ -122,6 +122,11 @@ describe('verify, freeze, repair and clear', () => {
     expect(trainJson(fx, nonce).merged).toEqual([]);
     setPrBody(fx, '1', shippedBody('1', stamped));
     expect(v().out).toContain(`SHIP_RECEIPT: pr=1 head=${stamped.slice(0, 12)} version=- base=main passes=1 blocking_found=0 deferred=0 (binds the current head)`);
+    setPrBody(fx, '1', shippedBody('1', stamped, { review_loop: undefined }));
+    const unreviewed = v();
+    expect(unreviewed.err).toMatch(/REVIEW_SUBSTANTIVE_MISSING: .*\(QUEUE_RECEIPT_STALE\)/);
+    expect(unreviewed.out).not.toContain('MERGE_CONDITION:');
+    setPrBody(fx, '1', shippedBody('1', stamped));
     const saved = fx.read().prs['1'];
     fx.write(d => { delete d.prs['1']; });
     const unreadable = v();

@@ -249,6 +249,8 @@ describe('the queue and a scoped second pass (GSTA-152 D6)', () => {
     const head = commit(repo, { 'lib/big.js': lines(80) });
     const body = path.join(repo.root, 'body.md');
     const loop = { passes: 2, blocking_found: 1, deferred: 0, fixed: 1, scope: 'frozen', dispatches: { specialist: 4, 'adversarial-native': 2, 'outside-voice': 1, 'fix-check': 1, 'red-team': 1 } };
+    const { run } = seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root, row: { status: 'issues_found', converged: false, findings: [{ fingerprint: 'lib/big.js:1:bug', severity: 'CRITICAL', blocking: true, action: 'fixed' }] } });
+    seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root, run, pass: 2 });
     expect(writeReceipt(repo, body, ['--review-loop', JSON.stringify(loop)]).status).toBe(EXIT.ok);
     expect(receiptIn(body).review_loop).toMatchObject({ passes: 2, dispatches: loop.dispatches });
     const bound = bindShippedReceipt(repo.work, 'origin/main', fs.readFileSync(body, 'utf8'), '7', [head]);

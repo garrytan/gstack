@@ -283,7 +283,7 @@ export function carryExcludeBinds(x: Exclusion, r: { review_exclude?: RecordedEx
   return (x.state === 'active' ? x.record.digest : 'none') === (e?.digest ?? 'none') || listOf(x) === (e ? recordedList(e) : EMPTY_LIST_SHA256);
 }
 /** The base write reads its policy from: origin/<branch> when it resolves, else the local branch. */
-function writeBase(root: string, base: string): { ref: string; sha: string | null } {
+export function writeBase(root: string, base: string): { ref: string; sha: string | null } {
   const branch = base.replace(/^origin\//, '');
   const baseSha = baseCommit(root, `origin/${branch}`);
   return baseSha.ok ? { ref: `origin/${branch}`, sha: baseSha.out } : { ref: branch, sha: git(root, ['rev-parse', '--verify', '--quiet', `${branch}^{commit}`]).out || null };
@@ -551,14 +551,17 @@ export function receiptDepthVerdict(root: string, baseRef: string, r: ShipReceip
 
 /**
  * Whether the review plan runs no reader on `head`: a light docs diff with no numeric claims and no targeted class. Recomputed
- * from git, never read from a receipt or a log row; an input that cannot be read counts as needing one.
+ * from git; only the gate scan, which reads a checkout, comes from `receipt` where there is none. An input that cannot be read
+ * counts as needing one.
  */
-export function needsNoReader(root: string, base: string, head: string, at?: HeadInputs): boolean {
+export function needsNoReader(root: string, base: string, head: string, receipt?: ShipReceipt, at?: HeadInputs): boolean {
   const { ref, sha } = writeBase(root, base);
-  const h = at ?? headInputs(root, ref, head);
-  const gateTagged = gateScanNeeded(h.c.paths, h.c.root) ? null : 0;
+  const h = at ?? headInputs(root, ref, head, receipt);
+  const gateTagged = !gateScanNeeded(h.c.paths, h.c.root) ? 0 : receipt ? boundScan(receipt, head) : receiptReviewAtHead(root, base, BIN_DIR, head).depth.gate_scan?.tagged ?? null;
   const need = depthOfCommitInput({ ...h.c, scope: h.scope, gateTagged, ...riskPathsOf(basePolicy(root, ref, sha).review), ...(h.x.state === 'active' ? { excluded: h.x.excluded } : {}) });
-  return need.class === 'docs' && need.depth === 'light' && !scanNumbers(h.c.added).publishes && !targetedAt(h, gateTagged).classes.length;
+  const excluded = h.x.state === 'active' ? h.x.excluded : new Set<string>();
+  const added = Object.fromEntries(Object.entries(h.c.added).filter(([p]) => !excluded.has(p)));
+  return need.class === 'docs' && need.depth === 'light' && !scanNumbers(added).publishes && !targetedAt(h, gateTagged).classes.length;
 }
 
 /** What a receipt that no reviewer run backs may say instead, in the words every shipping step prints. Never "passed". */
@@ -575,7 +578,7 @@ export function receiptReviewers(root: string, base: string, r: ShipReceipt, hea
   if (loop?.ledgers_read && (loop.passes > 0 || loop.fix_checks || r.cleared_by_trailer?.length)) return {};
   const platform = r.review_depth?.depth === 'platform' ? r.review_depth.platform_review : undefined;
   if (platform?.head === head.toLowerCase()) return { note: `REVIEWERS: platform (GitHub review ${platform.id})` };
-  if (needsNoReader(root, base, head, at)) return { note: REVIEWERS_NOT_REQUIRED };
+  if (needsNoReader(root, base, head, r, at)) return { note: REVIEWERS_NOT_REQUIRED };
   return { problem: `REVIEW_SUBSTANTIVE_MISSING: the receipt records no reviewer run (review_loop.ledgers_read) for ${head.slice(0, 12)}; where that review ran, gstack-ship-receipt write records it without repeating it; run /gstack-ship only when no reviewer read this head` };
 }
 

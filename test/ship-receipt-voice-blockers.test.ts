@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { extractReceipt, unruledOpenBlockers } from '../lib/ship-receipt';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 setDefaultTimeout(60_000);
@@ -68,7 +69,12 @@ describe('GST-3075: the receipt counts the voices\' blockers and refuses one sti
   });
 
   test('a voice blocker the next Step 9 pass fixed counts once as found and fixed, and the receipt is written', () => {
-    const { loop, w } = summaryThenWrite(branchWith([review(0, 1, []), voices(20, [blocker]), review(40, 2, [{ ...blocker, action: 'fixed' }])]));
+    const repo = branchWith([]);
+    const seed = { work: repo.work, env: repo.env, root: repo.root };
+    const { run } = seedRecordedReview({ ...seed, at: at(0) });
+    fs.appendFileSync(path.join(repo.home, 'projects', runBin(repo, 'gstack-slug', ['--get', 'SLUG']).out.trim(), 'feat-reviews.jsonl'), JSON.stringify(voices(20, [blocker])) + '\n');
+    seedRecordedReview({ ...seed, run, pass: 2, at: at(40), row: { findings: [{ ...blocker, action: 'fixed' }] } });
+    const { loop, w } = summaryThenWrite(repo);
     expect(loop).toMatchObject({ passes: 2, blocking_found: 1, fixed: 1, rounds: 2 });
     expect(loop.open).toBeUndefined();
     expect(w.status).toBe(EXIT.ok);

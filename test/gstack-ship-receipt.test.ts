@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { bindReceipt, classifyCarryPath, computeCensus, extractReceipt, parseReviewLoop, placeReceipt, planCarry, receiptSummaryLine, renderReceiptBlock, stampOnlyText } from '../lib/ship-receipt';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { cleanup, ghShim, makeFixtureRepo, makePr, recordAndBundle, restamp, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -704,6 +705,10 @@ describe('review_loop receipt input (harness lane E: the factory scorecard count
   // 4-core machine and tripped bun's 5 s per-test default about every other run; the loop case needs no stamped tree receipt.
   test('write --review-loop records the loop counters in the receipt and the SHIP_RECEIPT line', () => {
     const repo = fixture();
+    const noted = (n: number, action = 'noted') => ({ fingerprint: `src/a.ts:${n}:style`, severity: 'INFORMATIONAL', action });
+    const { run } = seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root, row: { status: 'issues_found', converged: false, findings: [
+      { fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'fixed' }, noted(2), noted(3), noted(4), noted(5, 'deferred')] } });
+    seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root, run, pass: 2 });
     const loopFile = path.join(repo.root, 'review-loop.json');
     fs.writeFileSync(loopFile, JSON.stringify({ passes: 2, blocking_found: 1, deferred: 1, noted: 3, fixed: 1, scope: 'frozen' }));
     const loopBody = path.join(repo.root, 'body-loop.md');
@@ -716,6 +721,9 @@ describe('review_loop receipt input (harness lane E: the factory scorecard count
     const written = extractReceipt(fs.readFileSync(loopBody, 'utf8'));
     expect(written.errors).toEqual([]);
     expect(Object.keys(written.receipt!).slice(-2)).toEqual(['review_loop', 'gate_dispositions']);
+    const typed = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '{"passes":7,"blocking_found":0,"deferred":0,"noted":0}']);
+    expect(typed.status, typed.err).toBe(EXIT.ok);
+    expect(extractReceipt(typed.out).receipt).toMatchObject({ review_loop: { passes: 2, blocking_found: 1, deferred: 1, noted: 3, fixed: 1 } });
   });
 
   test('parseReviewLoop keeps integer counters and drops the rest; write --review-loop refuses a malformed record and writes nothing', () => {

@@ -4,16 +4,17 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { branchRoundsPath, readBranchRoundLedger } from './branch-review-rounds';
+import { branchRoundsPath, readBranchRoundLedger, readBranchRoundSummary } from './branch-review-rounds';
 import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './lab-provenance';
-import { ambiguous, checkReviewSummary, git, missing, parseBaseArgs, readReviewRows, resolveDefaultBase, resolveValidatedBase } from './review-eligibility';
-import { readLedger } from './review-ledger';
+import { ambiguous, checkReviewSummary, git, mismatch, missing, parseBaseArgs, readReviewRows, resolveDefaultBase, resolveValidatedBase } from './review-eligibility';
+import { ledgerBlockers, readLedger } from './review-ledger';
 import { rowTime } from './review-scope';
 import { checkStageTreeCarry } from './review-stage-carry';
 import { isWorkdirClean } from './review-stages-validate';
-import { needsNoReader, platformReceiptDepth, receiptReviewAtHead, REVIEWERS_NOT_REQUIRED } from './ship-receipt-depth';
+import { needsNoReader, platformReceiptDepth, receiptReviewAtHead, REVIEWERS_NOT_REQUIRED, writeBase } from './ship-receipt-depth';
 import { BIN_DIR } from './script-invocation';
 import { readRunRecord } from './ship-run-record';
+import { spawnSync } from './spawn-sync';
 
 function hasLedgersInDir(dir: string): boolean {
   try {
@@ -23,13 +24,13 @@ function hasLedgersInDir(dir: string): boolean {
   }
 }
 
-interface RecordedRun { dir: string; since: string; tree: string }
+interface RecordedRun { dir: string; since: string; tree: string; mergeBase?: string }
 
 /** Whether any reviewer of the run in `dir` returned something. A run whose files are gone counts: what it found can no longer be ruled out. */
 function reviewersReturned(dir: string): boolean {
   try {
     const ledgers = (fs.readdirSync(dir, { recursive: true }) as string[]).filter(p => path.basename(p) === 'review-ledger.jsonl');
-    return !ledgers.length || ledgers.some(p => readLedger(path.join(dir, p)).some(e => e.event !== 'rendered' && e.event !== 'sent'));
+    return !ledgers.length || ledgers.some(p => readLedger(path.join(dir, p)).some(e => e.event === 'output'));
   } catch { return true; }
 }
 
@@ -58,15 +59,16 @@ export function targetedReadRecorded(dir: string, tree: string): boolean {
 function recordedReviewRun(root: string, env = process.env): RecordedRun | undefined {
   const loc = branchRoundsPath(root, env);
   const ledger = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
-  const at = (r: { out?: unknown; started_at: string; tree: string }, review: boolean) =>
-    (typeof r.out === 'string' && isAuthoritativeForChannel(r, env) ? [{ dir: path.dirname(r.out), at: r.started_at, tree: r.tree, review }] : []);
+  const at = (r: { out?: unknown; started_at: string; tree: string; merge_base?: string }, review: boolean) =>
+    (typeof r.out === 'string' && isAuthoritativeForChannel(r, env) ? [{ dir: path.dirname(r.out), at: r.started_at, tree: r.tree, mergeBase: r.merge_base, review }] : []);
   const all = [
     ...ledger.rounds.filter(r => r.source === 'dispatch').flatMap(r => at(r, !r.voices_only)),
     ...(ledger.voice_slots ?? []).flatMap(r => at(r, false)),
   ].filter(r => !plannedNoReader(r.dir)).sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
   const reviews = all.filter(r => r.review);
   const latest = reviews.findLast(r => reviewersReturned(r.dir)) ?? reviews.at(-1) ?? all.at(-1);
-  return latest && { dir: latest.dir, since: all.find(r => r.dir === latest.dir)!.at, tree: latest.tree };
+  const first = latest && all.find(r => r.dir === latest.dir)!;
+  return latest && { dir: latest.dir, since: first!.at, tree: latest.tree, mergeBase: first!.mergeBase };
 }
 
 /** When the run in `dir` started, or the newest recorded one; undefined when the ledger holds none or cannot be read. */
@@ -97,6 +99,29 @@ function rowCoversHead(root: string, base: string, head: string, row: Record<str
     || checkStageTreeCarry({ workdir: root, base, head, recordedTree, expectedTree, workdirClean: isWorkdirClean(root) }).ok);
 }
 
+/** Whether the run read less than HEAD ships on `base`: it began above this base's merge base, as when a stacked branch is retargeted. */
+function readFromLaterBase(root: string, base: string, run: RecordedRun): boolean {
+  const { ref } = writeBase(root, base);
+  const now = git(root, ['merge-base', ref, 'HEAD']);
+  return !!run.mergeBase && !!now && now !== run.mergeBase
+    && spawnSync('git', ['merge-base', '--is-ancestor', now, run.mergeBase], { cwd: root, timeout: 30_000 }).status === 0
+    && spawnSync('git', ['diff', '--quiet', now, run.mergeBase], { cwd: root, timeout: 60_000 }).status !== 0;
+}
+
+/** Whether the recorded run read other code, its last pass left no blocker, and the review plan runs no reviewer on what HEAD ships now. */
+function pastRunOutlived(root: string, base: string, run: RecordedRun): boolean {
+  const head = git(root, ['rev-parse', 'HEAD']);
+  if (git(root, ['rev-parse', 'HEAD^{tree}']) === run.tree || !needsNoReader(root, base, head)) return false;
+  const branch = readBranchRoundSummary(root);
+  if (!branch || branch.unresolved_blockers.length || branch.unlocated_blocking) return false;
+  try {
+    const ledgers = (fs.readdirSync(run.dir, { recursive: true }) as string[]).filter(p => path.basename(p) === 'review-ledger.jsonl');
+    const passOf = (p: string) => Number(/^p(\d+)(?:-voices)?$/.exec(path.basename(path.dirname(p)))?.[1] ?? Infinity);
+    const last = Math.max(...ledgers.map(passOf));
+    return ledgers.every(p => passOf(p) !== last || !ledgerBlockers(path.join(run.dir, p)).length);
+  } catch { return false; }
+}
+
 /**
  * Why this branch's own records do not clear shipping; undefined when they do. A reviewer run counts only through the ledgers
  * gstack-review-dispatch wrote, read back at HEAD's tree: a review-log row or a count someone passes in is a claim, not a run.
@@ -108,13 +133,18 @@ export function recordedReviewProblem(root: string, base: string, o: { since?: s
   let recorded: RecordedRun | undefined;
   try { recorded = recordedReviewRun(root); } catch (e) { return `${ambiguous}: the branch's recorded review runs are unreadable (${(e as Error).message})`; }
   const args = ['--base', base, ...(o.args ?? [])];
+  if (recorded && readFromLaterBase(root, base, recorded)) return `${mismatch}: the recorded review started at ${recorded.mergeBase!.slice(0, 12)}, but on ${base} this branch also ships the commits before it, which no reviewer read; run the review step against ${base}`;
   if (recorded && o.checkedRun && sameDir(o.checkedRun, recorded.dir)) return;
   if (recorded) {
     let summary: Record<string, any> = {};
     const since = reviewLogged(root, recorded);
     const check = (...extra: string[]) => checkReviewSummary(root, ['--since', since, '--run', recorded.dir, ...args, ...extra], undefined, s => { summary = s; });
     const problem = check();
-    if (problem && !((o.carries?.(recorded.tree, recorded.dir) || finishedReviewedTree(root) === recorded.tree) && !check('--reviewed-tree', recorded.tree))) return problem;
+    if (problem && !((o.carries?.(recorded.tree, recorded.dir) || finishedReviewedTree(root) === recorded.tree) && !check('--reviewed-tree', recorded.tree))) {
+      if (!pastRunOutlived(root, base, recorded)) return problem;
+      process.stderr.write(REVIEWERS_NOT_REQUIRED + '\n');
+      return;
+    }
     if (summary.review_complete !== true) return `${missing}: ${recorded.dir} holds no completed reviewer run; run the reviewers with gstack-review-dispatch, then log the pass`;
     o.onSummary?.(summary);
     return;
@@ -229,6 +259,7 @@ export function releaseReviewProblem(root: string, argv: readonly string[], allo
   if (run && (!since || (active && runName && runName !== active.run))) return ambiguous;
   const savedBase = savedMatchesHead ? resolveValidatedBase(root, saved?.base) : undefined;
   const base = parsedBase.base ?? savedBase ?? resolveDefaultBase(root);
-  const named = run ? checkReviewSummary(root, ['--base', base, '--since', since!, '--run', run, ...opts]) : undefined;
-  return named ?? recordedReviewProblem(root, base, { since, args: opts, ...(run ? { checkedRun: run } : {}) });
+  let complete = false;
+  const named = run ? checkReviewSummary(root, ['--base', base, '--since', since!, '--run', run, ...opts], undefined, s => { complete = s.review_complete === true; }) : undefined;
+  return named ?? recordedReviewProblem(root, base, { since, args: opts, ...(run && complete ? { checkedRun: run } : {}) });
 }

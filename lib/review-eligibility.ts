@@ -21,7 +21,7 @@ const positive = (value: unknown) => Number.isSafeInteger(value) && Number(value
 const validScope = (scope: any) => REVIEW_SCOPE_POLICIES.includes(scope);
 export const missing = 'REVIEW_SUBSTANTIVE_MISSING';
 export const ambiguous = 'REVIEW_EVIDENCE_AMBIGUOUS';
-const mismatch = 'REVIEW_TREE_MISMATCH';
+export const mismatch = 'REVIEW_TREE_MISMATCH';
 const incomplete = 'REVIEW_STAGES_INCOMPLETE';
 const omitted = 'REVIEW_UNRECORDED_BLOCKERS';
 const metadata = 'REVIEW_METADATA_MISSING';

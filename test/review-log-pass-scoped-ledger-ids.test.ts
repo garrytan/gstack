@@ -9,7 +9,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { collect, readJsonl, recordJudgment, type JudgedLine, type MergedLine } from '../lib/review-ledger';
+import { promptHash } from '../lib/review-brief-check';
 import { extractReceipt } from '../lib/ship-receipt';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
 setDefaultTimeout(120_000);
@@ -19,12 +21,23 @@ afterEach(() => { while (fxs.length) fxs.pop()!.cleanup(); });
 
 const OWNER_REF = 'APPROVAL-1:2026-12-01T10:00:00Z';
 
-function writeLedgerPass(dir: string, readers: Array<[string, string]>): string {
+function writeLedgerPass(dir: string, readers: Array<[string, string]>, tree?: string): string {
   fs.mkdirSync(dir, { recursive: true });
   const ledger = path.join(dir, 'review-ledger.jsonl');
   const mergedFile = path.join(dir, 'merged.jsonl');
   fs.writeFileSync(mergedFile, '');
-  for (const [reader, output] of readers) expect(collect(ledger, reader, output, mergedFile).review).toBe(true);
+  for (const [reader, output] of readers) {
+    if (!tree) { expect(collect(ledger, reader, output, mergedFile).review).toBe(true); continue; }
+    const [brief, reply] = [path.join(dir, `${reader}.prompt.md`), path.join(dir, `${reader}.out`)];
+    fs.writeFileSync(brief, 'Review the diff.\n');
+    const text = `REVIEWED_TREE: ${tree}\n\n${output}\n`;
+    fs.writeFileSync(reply, text);
+    const [sha256, at] = [promptHash('Review the diff.\n'), new Date().toISOString()];
+    for (const e of [{ event: 'rendered', role: reader, name: null, file: brief, bytes: 17, pass: path.basename(dir), stage: 'specialists', tree, verdict: 1 }, { event: 'sent', rendered: sha256, match: true }]) {
+      fs.appendFileSync(ledger, JSON.stringify({ ...e, reader, sha256, at }) + '\n');
+    }
+    expect(collect(ledger, reader, text, mergedFile, reply, undefined, { expected: tree, reported: tree, ok: true, moved: false }).review).toBe(true);
+  }
   const merged = readJsonl<MergedLine>(mergedFile);
   const judged: JudgedLine[] = merged.map(m => ({ id: m.id, severity: m.label }));
   const judgedFile = path.join(dir, 'judged.jsonl');
@@ -119,12 +132,13 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     const run = makeEnvRun(f);
     const since = new Date(Date.now() - 5_000).toISOString();
     const runDir = path.join(f.root, 'ship-run');
+    const readTree = () => `${f.git('rev-parse', 'HEAD^{tree}').stdout.trim()} ${fs.realpathSync(f.work)}`;
 
     // Pass 1: finds and fixes src/a.ts:10
     const s1 = run('gstack-review-log', ['--start', 'review']).stdout.trim();
     writeLedgerPass(path.join(runDir, 'p1'), [
       ['specialist-batched', '[CRITICAL] src/a.ts:10 missing interaction state guard'],
-    ]);
+    ], readTree());
     f.write({ 'src/a.ts': padLines(15, 'a2') });
     f.git('add', '-A');
     f.git('commit', '-qm', 'fix pass 1 finding', '--trailer', 'Review-Finding: p1/specialist-batched#1 reader=specialist');
@@ -136,7 +150,7 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
 
     // Pass 2: clean
     const s2 = run('gstack-review-log', ['--start', 'review']).stdout.trim();
-    writeLedgerPass(path.join(runDir, 'p2'), [['specialist-batched', 'NO FINDINGS']]);
+    writeLedgerPass(path.join(runDir, 'p2'), [['specialist-batched', 'NO FINDINGS']], readTree());
     expect(run('gstack-review-log', [JSON.stringify({
       skill: 'review', timestamp: new Date().toISOString(), via: 'ship', pass: 2, review_scope: 'frozen',
       completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [],
@@ -146,7 +160,7 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     const s3 = run('gstack-review-log', ['--start', 'review']).stdout.trim();
     writeLedgerPass(path.join(runDir, 'p3'), [
       ['specialist-batched', '[CRITICAL] src/b.ts:20 skipped state transition'],
-    ]);
+    ], readTree());
     expect(run('gstack-review-log', [JSON.stringify({
       skill: 'review', timestamp: new Date().toISOString(), via: 'ship', pass: 3, review_scope: 'frozen',
       completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0,
@@ -178,6 +192,7 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
 
     const rulingsOut = run('gstack-approvals', ['rulings']).stdout.trim();
     fs.writeFileSync(body, `Fixes a state transition.\n\n${rulingsOut}\n`);
+    seedRecordedReview({ work: f.work, env: { GSTACK_STATE_ROOT: f.state }, root: f.root, run: runDir, pass: 3, voices: true, at: since, row: null });
     const written = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r1', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
     expect(written.status, written.stderr).toBe(EXIT.ok);
     expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt?.review_loop).toMatchObject({ passes: 3, blocking_found: 2, fixed: 1 });

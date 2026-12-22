@@ -28,6 +28,10 @@ export interface RecordedReviewOptions {
   at?: string;
   /** The Step 9 pass it ran; 1 by default. */
   pass?: number;
+  /** An existing run directory this pass belongs to; a new one by default. */
+  run?: string;
+  /** Record the pass's Step 11 directory (p<N>-voices) instead of p<N>. */
+  voices?: boolean;
 }
 
 const reviewRow = (head: string, tree: string, mergeBase: string, at: string, row: Record<string, unknown> = {}) => JSON.stringify({
@@ -52,9 +56,9 @@ export function seedRecordedReview(o: RecordedReviewOptions): { run: string; sin
   const at = o.at ?? new Date().toISOString();
   const runs = path.join(o.root, 'recorded-reviews');
   fs.mkdirSync(runs, { recursive: true });
-  const run = fs.mkdtempSync(path.join(runs, 'run-'));
+  const run = o.run ?? fs.mkdtempSync(path.join(runs, 'run-'));
   const pass = `p${o.pass ?? 1}`;
-  const out = path.join(run, pass);
+  const out = path.join(run, o.voices ? `${pass}-voices` : pass);
   const file = (name: string, text: string) => { fs.writeFileSync(path.join(out, name), text); return path.join(out, name); };
   fs.mkdirSync(out);
   const reader = 'adversarial-native';
@@ -75,7 +79,7 @@ export function seedRecordedReview(o: RecordedReviewOptions): { run: string; sin
   const loc = branchRoundsPath(o.work, env);
   const rounds = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
   rounds.rounds.push({
-    id: `dispatch:${head.slice(0, 12)}:${tree.slice(0, 12)}:${path.basename(run)}`, round_kind: 'full', source: 'dispatch', pass_id: pass, out, ledger, merged, head, tree, wtree: tree,
+    id: `dispatch:${head.slice(0, 12)}:${tree.slice(0, 12)}:${path.basename(run)}:${path.basename(out)}`, round_kind: 'full', source: 'dispatch', pass_id: pass, out, ledger, merged, head, tree, wtree: tree,
     base, merge_base: mergeBase, started_at: at, status: 'clean', blocking_open: [], evidence_paths: [ledger],
   } as (typeof rounds.rounds)[number]);
   fs.mkdirSync(path.dirname(loc.file), { recursive: true });
@@ -146,9 +150,11 @@ export function ensureRecordedReview(o: RecordedReviewOptions): void {
     const last = logged.at(-1);
     const clean = last?.commit_full === head && last.completed && !rows.slice(rows.indexOf(last)).some(r => (r.findings ?? []).some((f: { action?: string }) => f.action === 'open'));
     const at = last?.review_binding?.started_at ?? last?.timestamp;
-    // git log --since reads whole seconds, so a run that starts within HEAD's own second would also cover HEAD's trailers.
-    const committed = 1000 * Number(spawnSync('git', ['show', '-s', '--format=%ct', 'HEAD'], { cwd: o.work, encoding: 'utf8', env, timeout: 30_000 }).stdout) + 1000;
-    if (clean && Date.parse(at) >= committed) return void seedRecordedReview({ ...o, at, pass: last.pass, row: null });
+    // git log --since reads whole seconds, so a run that starts within a commit's own second also covers that commit's trailers.
+    const [time, ...bodies] = spawnSync('git', ['log', '-20', '--format=%ct%n%B'], { cwd: o.work, encoding: 'utf8', env, timeout: 30_000 }).stdout.split('\n');
+    const committed = 1000 * Number(time) + (bodies.some(l => l.startsWith('Review-Finding:')) ? 1000 : 0);
+    const starts = logged.map(r => String(r.review_binding?.started_at ?? r.timestamp)).filter(t => Date.parse(t) >= committed).sort();
+    if (clean && Date.parse(at) >= committed) return void seedRecordedReview({ ...o, at: starts[0] ?? at, pass: last.pass, row: null });
     while (Date.now() < committed) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, committed - Date.now());
     seedRecordedReview(o);
   } catch { /* the command under test reports the same problem */ }
