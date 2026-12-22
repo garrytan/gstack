@@ -1354,7 +1354,7 @@ trailers, appended }`.
 
 ## Verbatim dispatch
 
-A driven `/gstack-ship` (ship/DRIVER.md) never lets the model write a reviewer's brief
+`/gstack-ship`, driven (ship/DRIVER.md) or not, never lets the model write a reviewer's brief
 or merge a reviewer's findings. The no-loss replays showed why: with briefs the
 parent filled in by hand, only 37 of 112 dispatched prompts matched the rendered
 ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
@@ -1655,4 +1655,5 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
 - `review/checklist.md`: `prereg-with-results` under Gate Integrity and `test-keyboard-count-loop` under Pass 2; `crew/bin/gstack-coauthor-trailers` for the contributor-credit trailers of a rewrite.
 - `lib/ship-receipt-prose.ts`, `gstack-ship-receipt read --check-prose`: the body's quoted counters against the receipt (`RECEIPT_PROSE_MISMATCH`, [ship-policy.md](ship-policy.md#ship-receipt)).
 - `lib/ship-receipt.ts`, `lib/headless-artifacts.ts`, `bin/gstack-ship-receipt`: the `review_loop` receipt object (including stage-tracking fields), its schema, the summary line, and `write --review-stages`/`--review-ledger`/`--review-manifest` fail-closed refusals (`RECEIPT_REVIEW_INCOMPLETE`, `STAGE_RESUME_STALE_TREE`).
+- `lib/recorded-review.ts`: finds the branch's recorded reviewer run and refuses `gstack-ship-receipt write` and `gstack-ship-release finish` and `push` when it does not clear what ships; `receiptReviewers` in `lib/ship-receipt-depth.ts` is the check `verify` and the queue run on the receipt (`test/review-eligibility.test.ts`).
 - `lib/no-stop.ts`, `bin/gstack-no-stop`, `lib/autoplan-carry.ts`: the [no-stop defaults](#no-stop), their ledger and the autoplan re-gate (`test/no-stop.test.ts`, `test/autoplan-carry.test.ts`).
