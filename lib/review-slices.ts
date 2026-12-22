@@ -105,16 +105,16 @@ export const TEST_SPECS = [
   'test/*', 'tests/*', '*/test/*', '*/tests/*', '*__tests__/*', 'fixtures/*', '*/fixtures/*', '*__fixtures__/*',
   '*.test.[jt]s', '*.test.[jt]sx', '*.test.[cm][jt]s', '*.spec.[jt]s', '*.spec.[jt]sx', '*.spec.[cm][jt]s', '*_test.go', '*_test.py',
 ];
-const TEST_RES = TEST_SPECS.map(w => new RegExp(`^${w.replace(/\./g, '\\.').replace(/\*/g, '.*')}$`));
+const TEST_RES = TEST_SPECS.map(w => new RegExp(`^${w.replace(/\./g, '\\.').replace(/\*/g, '.*')}$`, 's'));
 const isTest = (p: string) => TEST_RES.some(r => r.test(p));
 /** TEST_SPECS inside one slice: an item that is itself a test file or folder, else the patterns that match a file under it. */
 const summaryItems = (positives: readonly string[], files: readonly string[]): string[] => {
   const under = (q: string, w: string) => ':(top)' + q.replace(/[*?[\\]/g, '\\$&') + '/' + w;
   const items = positives.flatMap(p => {
     const q = p.slice(LITERAL.length);
-    if (files.includes(q)) return isTest(q) ? [p] : [];
-    if (isTest(`${q}/`)) return [p];
-    const inside = files.filter(f => f.startsWith(`${q}/`)).map(f => f.slice(q.length + 1));
+    const inside = files.filter(f => f.startsWith(`${q}/`)).map(f => f.slice(q.length + 1)), swapped = files.includes(q);
+    if (swapped ? isTest(q) : isTest(`${q}/`)) return [p];
+    if (inside.length && isTest(`${q}/`)) return [under(q, '*')];
     return TEST_SPECS.filter((_, n) => inside.some(f => TEST_RES[n]!.test(f))).map(w => under(q, w));
   });
   return items.length ? items : [under(positives[0]!.slice(LITERAL.length), TEST_SPECS[0]!)];

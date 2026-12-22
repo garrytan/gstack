@@ -220,17 +220,27 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     expect(read(fix.brief('red-team'), base, false)).not.toContain('src/a.test.ts');
     expect(read(fix.brief('red-team'), base, true)).toContain('src/a.test.ts');
   }, 180_000);
+  test('a path the base policy forbids stays out of every command in the red team\'s brief', () => {
+    const f = fixture({ 'src/open.ts': '1\n', 'src/open.test.ts': '1\n', 'src/private/note.md': '1\n', 'src/private/a.test.ts': '1\n' }, { min_gstack_version: '1.96.0.0', readers: { forbid_paths: ['src/private/**'] } });
+    const commands = [...f.review(1).brief('red-team').matchAll(/`(?:DIFF_BASE=\S+ && )?(git diff [^`\n]*)`/g)].map(m => m[1]!.replaceAll('"$DIFF_BASE"', 'main').replace(/^git diff(?: --stat| --name-status)?/, 'git diff --name-only'));
+    const shown = commands.map(c => spawnSync('bash', ['-c', c], { cwd: f.work, encoding: 'utf8', timeout: 20_000 }).stdout.trim().split('\n').sort());
+    expect(shown.sort((a, b) => a.length - b.length)).toEqual([['src/open.test.ts'], [`changelog.d/${NAME}.md`, 'src/open.ts'], [`changelog.d/${NAME}.md`, 'src/open.test.ts', 'src/open.ts']]);
+  }, 120_000);
   test('a large change read in parts shows every file once, in full or in summary', () => {
-    const files = ['app/a.ts', 'app/a.test.ts', 'app/sub/test.ts', 'lib/tests/b.py', 'lib/test.sh', 'lib/fixtures.ts', 'pkg/c.ts', 'pkg/d_test.go', 'test/e.ts'];
-    const f = fixture(Object.fromEntries(files.map(p => [p, '1\n'])));
+    const files = ['app/a.ts', 'app/a.test.ts', 'app/sub/test.ts', 'lib/tests/b.py', 'lib/test.sh', 'lib/fixtures.ts', 'pkg/c.ts', 'pkg/d_test.go', 'pkg/line\nbreak.test.ts', 'test/e.ts', 'tests', 'tests/a.ts'];
+    const f = fixture({});
+    f.git('checkout', '-q', 'main'); f.put('tests', '1\n'); f.git('add', '.'); f.git('commit', '-qm', 'a file named tests');
+    f.git('checkout', '-q', NAME); f.git('merge', '-q', '-m', 'merge', 'main'); f.git('rm', '-q', 'tests');
+    for (const p of files.filter(x => x !== 'tests')) f.put(p, '1\n');
+    f.git('add', '.'); f.git('commit', '-qm', 'many files');
     const parts = [files.slice(0, 5), [...files.slice(5), `changelog.d/${NAME}.md`]];
     const cut = sliceSelection(f.work, f.git('rev-parse', 'main'), { reader: 'red-team' }, parts.map(paths => ({ paths })));
     if (!cut.ok) throw new Error(JSON.stringify(cut.note));
-    const names = (specs: string) => spawnSync('bash', ['-c', `git diff --name-only main -- ${specs}`], { cwd: f.work, encoding: 'utf8', timeout: 20_000 }).stdout.trim().split('\n').filter(Boolean);
+    const names = (specs: string) => spawnSync('bash', ['-c', `git diff --name-only --no-renames -z main -- ${specs}`], { cwd: f.work, encoding: 'utf8', timeout: 20_000 }).stdout.split('\0').filter(Boolean);
     const seen = cut.slices.map(s => ({ full: names(`${s.items} ${TEST_SPECS.map(w => `':(exclude)${w}'`).join(' ')}`).sort(), summary: names(s.tests).sort() }));
     expect(seen).toEqual([
       { full: ['app/a.ts', 'app/sub/test.ts', 'lib/test.sh'], summary: ['app/a.test.ts', 'lib/tests/b.py'] },
-      { full: [`changelog.d/${NAME}.md`, 'lib/fixtures.ts', 'pkg/c.ts'], summary: ['pkg/d_test.go', 'test/e.ts'] },
+      { full: [`changelog.d/${NAME}.md`, 'lib/fixtures.ts', 'pkg/c.ts', 'tests'], summary: ['pkg/d_test.go', 'pkg/line\nbreak.test.ts', 'test/e.ts', 'tests/a.ts'] },
     ]);
   }, 60_000);
   test('a removed reviewer cannot be rendered', () => {
