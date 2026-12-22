@@ -119,11 +119,7 @@ export const RESULT_CODES = {
   },
   REVIEW_NOTE_CATEGORY: { anchor: 'review-note-category', doc: 'crew/docs/troubleshooting.md', summary: 'a HIGH or CRITICAL finding is filed as a note without the category its review recorded', fix: 'log the severity and category the review recorded; when it recorded none, name one in a copy of judged.jsonl and judge that' },
   REVIEW_ANSWER_UNPROVEN: { anchor: 'review-answer-unproven', doc: 'crew/docs/troubleshooting.md', summary: 'the row calls an earlier blocking finding closed, and no saved reviewer reply says so for this code', fix: 'have the reader the review plan names answer that id, save its reply, then log the row again' },
-  GATE_REV_STALE: {
-    anchor: 'gate-rev-stale', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the reply answers an older revision of the gate list',
-    fix: 'render the current gate list, read it, and reply with its gate_rev',
-  },
+  GATE_REV_STALE: { anchor: 'gate-rev-stale', doc: 'crew/docs/troubleshooting.md', summary: 'the reply answers an older revision of the gate list', fix: 'render the current gate list, read it, and reply with its gate_rev' },
   GATE_REPLY_UNPARSED: {
     anchor: 'gate-reply-unparsed', doc: 'crew/docs/troubleshooting.md',
     summary: 'part of the reply matched no gate item or option, so nothing was applied',
