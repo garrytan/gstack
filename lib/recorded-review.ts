@@ -31,7 +31,7 @@ function hasLedgersInDir(dir: string): boolean {
 interface RecordedRun { logBranch?: string; dir: string; since: string; tree: string; mergeBase?: string; apart: string[]; lost: string[] }
 
 /** What the pass directory `out` shows: its ledger's events, and its manifest's readers when it has one. */
-function passFiles(out: string): { events: ReturnType<typeof readLedger>; readers?: { reader: string; state?: string }[] } {
+function passFiles(out: string): { events: ReturnType<typeof readLedger>; readers?: { reader: string; state?: string; prompt_file?: string; output?: string }[] } {
   const [ledger, manifest] = ['review-ledger.jsonl', 'pass-manifest.json'].map(f => path.join(out, f)) as [string, string];
   return {
     events: fs.existsSync(ledger) ? readLedger(ledger) : [],
@@ -47,22 +47,30 @@ function reviewersReturned(out: string): boolean {
   } catch { return true; }
 }
 
-/** Whether the pass in `out` lost its ledger, its manifest, or a reply the manifest says was collected: what it found, or which readers it still owed, is unknown. */
-function ledgerLost(out: string): boolean {
+/** Whether the reply saved in `file` is still there and says something. */
+function savedReply(root: string, file?: string): boolean {
+  try { return !!file && !!fs.readFileSync(path.resolve(root, file), 'utf8').trim(); } catch { return false; }
+}
+
+/**
+ * Whether the pass in `out` lost its ledger, its manifest, or a reply the manifest says was collected: what it found, or which readers it
+ * still owed, is unknown. A reader added with `pass --extras` (`prompt_file`) never writes a ledger event; its saved reply is its record.
+ */
+function ledgerLost(root: string, out: string): boolean {
   try {
     const { events, readers } = passFiles(out);
     if (!readers) return !events.length || events.some(e => e.event === 'rendered' && !!e.pass);
-    return readers.some(r => (events.length ? r.state === 'collected' && !events.some(e => e.event === 'output' && e.reader === r.reader) : r.state !== 'planned'));
+    return readers.some(r => (r.prompt_file ? r.state === 'collected' && !savedReply(root, r.output) : events.length ? r.state === 'collected' && !events.some(e => e.event === 'output' && e.reader === r.reader) : r.state !== 'planned'));
   } catch { return true; }
 }
 
-/** Whether every pass of the run in `dir` planned no reader at all: the plan had nothing to send, so there is nothing to find there. */
+/** Whether the plan had no reviewer to send in any pass of the run in `dir`, only readers the caller added, so there is nothing to find there. */
 function plannedNoReader(dir: string): boolean {
   try {
     const files = (fs.readdirSync(dir, { recursive: true }) as string[]).map(p => path.join(dir, p));
     const plans = files.filter(p => path.basename(p) === 'pass-manifest.json');
     return plans.length > 0 && !files.some(p => path.basename(p) === 'review-ledger.jsonl')
-      && plans.every(p => { const readers = JSON.parse(fs.readFileSync(p, 'utf8')).readers; return Array.isArray(readers) && !readers.length; });
+      && plans.every(p => { const readers = JSON.parse(fs.readFileSync(p, 'utf8')).readers; return Array.isArray(readers) && readers.every(r => r.prompt_file); });
   } catch { return false; }
 }
 
@@ -99,7 +107,7 @@ function recordedReviewRun(root: string, base: string, env = process.env, branch
   const apart = all.filter(r => !r.review && r.dir !== latest.dir && Date.parse(r.at) >= Date.parse(inRun[0]!.at) && reviewersReturned(r.out));
   const outs = (rs: typeof all) => [...new Set(rs.map(r => r.out))];
   return { dir: latest.dir, since: inRun[0]!.at, tree: latest.tree, mergeBase: inRun[0]!.mergeBase,
-    apart: outs(apart).map(out => path.join(out, 'review-ledger.jsonl')), lost: outs([...inRun, ...apart]).filter(ledgerLost) };
+    apart: outs(apart).map(out => path.join(out, 'review-ledger.jsonl')), lost: outs([...inRun, ...apart]).filter(out => ledgerLost(root, out)) };
 }
 
 /** The run whose review covers this branch: its own newest, or, with none, that of the branch gstack-review-continuity proves it was renamed from unchanged. */
@@ -231,7 +239,7 @@ export function recordedReviewProblem(root: string, base: string, o: { since?: s
       process.stderr.write(REVIEWERS_NOT_REQUIRED + '\n');
       return;
     }
-    if (recorded.lost.length) return `${missing}: the reviewer ledger or pass-manifest.json in ${recorded.lost.join(', ')} is gone or cut short, so what the review found or still owed is unknown; restore it, or run the review step again in a new run directory${notRequired() ? `; for this docs-only change, ${waysOut}` : ''}`;
+    if (recorded.lost.length) return `${missing}: the reviewer ledger, pass-manifest.json or a saved reply in ${recorded.lost.join(', ')} is gone or cut short, so what the review found or still owed is unknown; restore it, or run the review step again in a new run directory${notRequired() ? `; for this docs-only change, ${waysOut}` : ''}`;
     if (summary.review_complete !== true) return `${missing}: ${recorded.dir} holds no completed reviewer run; run the reviewers with gstack-review-dispatch, then log the pass`;
     o.onSummary?.(summary);
     return;
