@@ -214,7 +214,7 @@ export function recordedReviewProblem(root: string, base: string, o: { since?: s
       process.stderr.write(REVIEWERS_NOT_REQUIRED + '\n');
       return;
     }
-    if (recorded.lost.length) return `${missing}: the reviewer ledger or pass-manifest.json in ${recorded.lost.join(', ')} is gone or cut short, so what the review found or still owed is unknown; restore it, or run the review step again in a new run directory`;
+    if (recorded.lost.length) return `${missing}: the reviewer ledger or pass-manifest.json in ${recorded.lost.join(', ')} is gone or cut short, so what the review found or still owed is unknown; restore it, run the review step again in a new run directory, or move a docs-only change to a new branch`;
     if (summary.review_complete !== true) return `${missing}: ${recorded.dir} holds no completed reviewer run; run the reviewers with gstack-review-dispatch, then log the pass`;
     o.onSummary?.(summary);
     return;
