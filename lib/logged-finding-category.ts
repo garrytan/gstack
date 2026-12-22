@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchRoundsPath } from './branch-rounds-path';
 import { isCatastrophicOrOneWayFinding, isFiledAsNote, isProtectedCategory, statedCategory } from './finding-category';
-import { classifyFindingState, hasGateTag } from './review-finding-state';
+import { classifyFindingState, findingBlocks, hasGateTag } from './review-finding-state';
 import { ledgerFindings, type LedgerFinding } from './review-ledger';
 import { parsePassQualifiedLedgerId } from './review-ledger-id';
 
@@ -31,9 +31,10 @@ function problemWith(f: Row, recorded: LedgerFinding): string | undefined {
     return `${f.ledger_id} was reviewed as ${recorded.category} at ${severity}, and this row records it under ${said || 'no category'}${said ? ` at ${f.severity ?? 'no severity'}` : ''} without a fix; log that severity and category, which keeps it open until it is fixed or its owner rules on it`;
   }
   if (!recorded.category && !isProtectedCategory(said)) {
-    return `${f.ledger_id} is HIGH or CRITICAL and neither its reviewer nor the judge said what it is about; add "category" to its line in judged.jsonl, run gstack-review-dispatch judge again, then log the same category`;
+    return `${f.ledger_id} is HIGH or CRITICAL and neither its reviewer nor the judge said what it is about; copy judged.jsonl, add "category" to its line in the copy, run gstack-review-dispatch judge with --judged <copy>, then log the same category (an entry logged from judged.jsonl stops counting if that file changes)`;
   }
   if (!recorded.category && !isCatastrophicOrOneWayFinding(f)) return `${f.ledger_id} was reviewed at ${severity}, and this row records it as ${said} at ${f.severity ?? 'no severity'}; log ${severity}, which keeps it open until it is fixed or its owner rules on it`;
+  if (said && findingBlocks({ ...f, severity, category: recorded.category || said }) && !findingBlocks(f)) return `${f.ledger_id} blocks as reviewed, ${recorded.category || said} at ${severity}, and not as this row records it, ${said} at ${f.severity ?? 'no severity'}; log it as reviewed`;
   return said || !isFiledAsNote(f) ? undefined : `${f.ledger_id} names no category; log the one its review recorded, ${recorded.category}`;
 }
 
@@ -53,7 +54,7 @@ export function mislabeledFindings(rows: unknown, env: NodeJS.ProcessEnv): strin
     let found = read.get(passDir);
     if (!found) {
       const ledger = passLedger(passes, passDir);
-      try { found = ledger && fs.existsSync(ledger) ? ledgerFindings(ledger) : []; } catch (e) { found = []; problems.push(unreadable(ledger!, e)); }
+      try { found = ledger ? ledgerFindings(ledger) : []; } catch (e) { found = []; problems.push(unreadable(ledger!, e)); }
       read.set(passDir, found);
     }
     return found;

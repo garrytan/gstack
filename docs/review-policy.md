@@ -46,16 +46,22 @@ the category names listed in `lib/finding-category.ts` count as protected.
 **The category comes from the review, not from the log entry.** A reviewer names
 it in its finding, or lead judgment adds `"category"` to the finding's line in
 `judged.jsonl`; `gstack-review-dispatch judge` lists the `HIGH` and `CRITICAL`
-ones still without a category. `gstack-review-log` finds each `ledger_id` in its
-pass's ledger and refuses a row that leaves such a finding unfixed while it
-omits the category, lowers a protected finding's severity or gives it an
-ordinary category (`REVIEW_NOTE_CATEGORY`). The run summary counts a protected
-finding the ledger holds until a row records it fixed, outside the diff at the
-file the review recorded, or ruled on, whatever any other row says. A `HIGH` or
-`CRITICAL` note with no category anywhere blocks. A row logged before this rule
-needs one later row, not a restarted review. For an ordinary note, log it again
-under the same id with its category. For a protected finding, once a reviewer
-confirms it is fixed or no longer applies, log that review with
+ones still without a category. If an entry was already logged from that file,
+edit a copy and pass it to `judge --judged`, because the entry stops counting
+when its file changes. `gstack-review-log` finds each `ledger_id` in its pass's
+ledger and refuses a row that leaves such a finding unfixed while it omits the
+category, lowers a protected finding's severity or gives it an ordinary category
+(`REVIEW_NOTE_CATEGORY`). The run summary counts a protected finding the ledger
+holds until a row records it fixed, outside the diff at the file the review
+recorded, or ruled on, whatever any other row says. A `HIGH` or `CRITICAL` note
+with no category anywhere blocks.
+
+A row answers a protected finding, or one with no category yet, only by its
+`ledger_id`: a row for the same line without that id leaves it `unrecorded`
+until a later row names it. A row logged before this rule needs one later row,
+not a restarted review. For an ordinary note, log it again under the same id
+with its category and the next pass number. For a protected finding, once a
+reviewer confirms it is fixed or no longer applies, log that review with
 `gstack-review-log --finish <token> --findings <file>`, where the file has a
 line with the finding's id as `fingerprint`, its `severity`, `disposition:
 "fixed"`, `status: "verified_closed"` and the evidence.

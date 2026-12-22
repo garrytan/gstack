@@ -20,7 +20,7 @@ import * as path from 'node:path';
 import { checkRequiredInput, checkReviewedTree, isReviewedTreeLine, promptHash, type TreeCheck } from './review-brief-check';
 import { isStateMatrixRecord } from './state-matrix';
 import { parseVerdict, withoutVerdictLines } from './review-verdict';
-import { isProtectedCategory, topicCategory } from './finding-category';
+import { isProtectedCategory, statedCategory, topicCategory } from './finding-category';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 import { GATE_OUTCOMES } from './gate-outcomes';
 import { detectReturnedRefusal } from './outside-review-result';
@@ -1236,7 +1236,7 @@ export function collectedMergedPath(events: readonly LedgerEvent[]): string | nu
  * included) so the summary can find its row.
  * A ledger, merged file or judged set it cannot read, or a judged set changed since judge, throws: the count is never a guess.
  */
-export interface LedgerBlocker { id: string; locus: string | null; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string; /** Set for a protected category: the file its reviewer or the judge recorded, null when only its prose cites one. */ protectedFile?: string | null }
+export interface LedgerBlocker { id: string; locus: string | null; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string; /** Set for a protected category: the file its reviewer or the judge recorded, null when only its prose cites one. */ protectedFile?: string | null; /** Neither its reviewer nor the judge said what it is about. */ unnamed?: true }
 export interface LedgerFinding { id: string; rank: number; locus: string | null; category: string; file: string | null; blocks: boolean }
 /** The record a JSON finding line holds, also when the parser appended the reply's next lines to it as ` | <line>`; {} for prose. */
 function jsonFinding(raw: string): Record<string, unknown> {
@@ -1259,6 +1259,11 @@ export function lineLocus(raw: string): string | null {
 export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   return ledgerFindings(ledger).filter(f => f.blocks || (f.rank >= 3 && isProtectedCategory(f.category)))
     .map(f => ({ id: f.id, locus: f.locus, ...(isProtectedCategory(f.category) ? { protectedFile: f.file } : {}) }));
+}
+/** What the run summary waits on: the blockers, and every HIGH or CRITICAL finding no one has named yet, since it may be protected. */
+export function summaryBlockers(ledger: string): LedgerBlocker[] {
+  const unnamed = ledgerFindings(ledger).filter(f => f.rank >= 3 && !f.category).map(f => ({ id: f.id, locus: f.locus, unnamed: true as const }));
+  return [...ledgerBlockers(ledger).filter(b => !unnamed.some(u => u.id === b.id)), ...unnamed];
 }
 /** Every finding the ledger holds after judgment, folded duplicates left out, with the category its reviewer or the judge named ('' when neither did). */
 export function ledgerFindings(ledger: string): LedgerFinding[] {
@@ -1305,7 +1310,7 @@ export function ledgerFindings(ledger: string): LedgerFinding[] {
     for (const id of oIds.filter(id => !gone.has(id))) {
       const line = lines.find(l => l.id === id) ?? fail(`collected id ${id} is missing from ${String(o.merged)}`);
       const own = jsonFinding(line.raw);
-      names.set(id, [own.category]);
+      names.set(id, [statedCategory(own)]);
       files.set(id, own.path);
       const ghost = ghosts?.get(id);
       if (ghost) {
@@ -1333,7 +1338,7 @@ export function ledgerFindings(ledger: string): LedgerFinding[] {
     const promotedByFold = new Set<string>();
     for (const j of jsonLines(text, String(verdict.judged)) as JudgedLine[]) {
       const kept = j.duplicate_of || j.id;
-      names.set(kept, [j.category, ...(names.get(kept) ?? []), ...(j.duplicate_of ? names.get(j.id) ?? [] : [])]);
+      names.set(kept, [statedCategory(j as unknown as Record<string, unknown>), ...(names.get(kept) ?? []), ...(j.duplicate_of ? names.get(j.id) ?? [] : [])]);
       files.set(kept, files.get(kept) ?? j.path);
       if (j.duplicate_of) {
         const srcRank = ranks.get(j.id) ?? 0;
