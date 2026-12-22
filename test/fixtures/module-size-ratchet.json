@@ -346,7 +346,8 @@
     { "file": "lib/result-codes-complexity-killer.ts", "movedFrom": "(new: dedicated result codes for /complexity-killer keeping lib/result-codes.ts within cap)" },
     { "file": "lib/complexity-killer/collect.ts", "movedFrom": "(new: thin read-only adapter composing ci-audit, prose-bill, retro-friction, and offline-hardened git)" },
     { "file": "lib/complexity-killer/analyze.ts", "movedFrom": "(new: fail-closed harm classification, allowlist safety locks, unit-separated ranking, and reversal recipes)" },
-    { "file": "lib/complexity-killer/render.ts", "movedFrom": "(new: always-on fail-closed redaction, four-part North Star renderer, and CLI entrypoint)" }
+    { "file": "lib/complexity-killer/render.ts", "movedFrom": "(new: always-on fail-closed redaction, four-part North Star renderer, and CLI entrypoint)" },
+    { "file": "lib/branch-review-abort.ts", "movedFrom": "lib/branch-review-rounds.ts (fail-closed zero-reader and separate-closed-round abort-start verification helpers)" }
   ],
   "residualFiles": [
     { "file": "scripts/test-free-shards.ts", "maxLines": 2361, "reason": "free lane policy after the shard engine took spawn, sandbox, logs, seeds and flags" },
