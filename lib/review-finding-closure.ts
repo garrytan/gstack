@@ -6,8 +6,8 @@
  * lower severity, a note, a reworded category, a changed line, a fix trailer or its author's own fixed row never closes one. What does: a
  * regression test recorded on both sides of the fix (lib/finding-proof.ts) that still holds at the commit being shipped; an owner ruling or
  * gate disposition of that finding; a reviewer's answer that confirms its fix and says why no test can show it, while the finding's files are unchanged since or
- * the PR no longer ships code; or, below critical, a deferral of a file the PR does not touch. Answers saved before a test was asked for keep
- * counting. An earlier review whose open findings cannot be read any more is held as one finding of its own, so a lost file never reads as a clean review.
+ * the PR no longer ships code; or, below critical, a deferral of a file the PR does not touch. An answer without that reason counts
+ * only when gstack saved it before 2026-12-23T03:00Z, when the rule began. An earlier review whose open findings cannot be read any more is held as one finding of its own, so a lost file never reads as a clean review.
  */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -18,7 +18,7 @@ import { isFiledAsNote, statedCategory } from './finding-category';
 import { FINDING_PROOF, provesFinding, type FindingProof, type ProofClaim } from './finding-proof';
 import { keptPassFiles } from './kept-pass-files';
 import { isAuthoritativeForChannel } from './lab-provenance';
-import { READER_ANSWER, UNACCEPTED_ANSWER, unacceptedFindings } from './reader-answer';
+import { givesReason, READER_ANSWER, UNACCEPTED_ANSWER, unacceptedFindings } from './reader-answer';
 import { FUTURE_CLOCK_SKEW_MS } from './review-convergence-types';
 import { carriesEarlierId, ledgerBlockers, namedFingerprints, rank, type MergedLine } from './review-ledger';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity, mapSeverity } from './review-finding-state';
@@ -257,16 +257,17 @@ const unlistedIn = (f: Row): Unlisted | undefined => (f as { [UNLISTED]?: Unlist
  */
 function standaloneFindings(r: Row, line: string): Row[] {
   const attempt = `${text(r.skill)}@${text(r.commit_full).slice(0, 12)}-${createHash('sha256').update(line.trim()).digest('hex').slice(0, 8)}`;
-  // A fix a /review or /codex row claimed before gstack asked for a test stays closed.
-  const listed = findingsOf(r).filter(f => r.closing_rule !== undefined || !awaitsConfirmation(f) || holdsOpen(f, undefined)).map((f, i) => { const key = findingKey(f); return LOCATED.test(key) && !key.startsWith('?:') ? f : { ...f, fingerprint: `${attempt}/${i + 1}` }; });
+  const listed = findingsOf(r).map((f, i) => { const key = findingKey(f); return LOCATED.test(key) && !key.startsWith('?:') ? f : { ...f, fingerprint: `${attempt}/${i + 1}` }; });
   const serious = listed.filter(f => holdsOpen(f, undefined) || unsaidClose(f)).length;
   const count = typeof r.findings === 'number' ? r.findings : undefined, left = (count ?? 0) - (Number(r.findings_fixed) || 0);
   const critical = Math.max(0, ...[r.critical, r.critical_gaps, r.blocking_count].map(n => Number(n) || 0)) - serious;
-  if (critical <= 0 && (serious || !(/^fail(?:ed)?$/i.test(text(r.gate) || text(r.status)) && (count === undefined || left > 0)))) return listed;
+  const failed = /^fail(?:ed)?$/i.test(text(r.gate) || text(r.status)), saidFixed = failed && critical <= 0 && count !== undefined && left <= 0;
+  if (critical <= 0 && (serious || !failed || listed.some(awaitsConfirmation))) return listed;
   const missing = left > 0 ? left : critical > 0 ? critical : 1;
   return [...listed, {
     fingerprint: attempt, severity: 'CRITICAL', blocking: true, action: 'open', [UNLISTED]: { skill: text(r.skill), commit: text(r.commit_full).toLowerCase(), count: missing } satisfies Unlisted,
-    summary: `a ${text(r.skill)} review logged ${left > 0 ? left : critical > 0 ? critical : 'an unknown number of'} unfixed blocking finding(s) here without listing them; read the code it read, or its saved output, and log that review again with each one listed`,
+    summary: saidFixed ? `a ${text(r.skill)} review failed here on serious finding(s) its row only says were fixed; log that review again with each one listed, then close each with a test`
+      : `a ${text(r.skill)} review logged ${left > 0 ? left : critical > 0 ? critical : 'an unknown number of'} unfixed blocking finding(s) here without listing them; read the code it read, or its saved output, and log that review again with each one listed`,
   }];
 }
 
@@ -436,8 +437,8 @@ export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput):
     return x.proofs.filter(p => (p.claim ?? 'fixed') === claim && p.test?.cases?.length >= x.several && provesFinding(p, raised) && namesItsTree({ commit_full: p.after.commit, tree: p.after.tree })).at(-1);
   };
   const heldTree = (p: Row | undefined): boolean => !!p && (carries(text(p.after.tree).toLowerCase()) || shipsNoCode());
-  /** A saved answer closes a finding only when it confirms a change to the code it was raised on and says why no test can show it; one saved before gstack asked still counts. */
-  const closes = (x: OpenFinding, c: OpenFinding['closures'][number]): boolean => c.said.untestable === undefined || (!!text(c.said.untestable) && (x.claimed || text(c.row.tree).toLowerCase() !== raisedOn(x).tree));
+  /** A saved answer closes a finding only when it confirms a change to the code it was raised on and says why no test can show it; one gstack saved before it asked still counts. */
+  const closes = (x: OpenFinding, c: OpenFinding['closures'][number]): boolean => givesReason(c.row, c.said) && (c.said.untestable === undefined || x.claimed || text(c.row.tree).toLowerCase() !== raisedOn(x).tree);
   let docsOnly: boolean | undefined;
   const shipsNoCode = () => (docsOnly ??= needsNoReader(cwd, o.base, o.head, undefined, undefined, undefined, env));
   const settled = new Set<string>();

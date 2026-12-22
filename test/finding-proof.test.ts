@@ -136,14 +136,17 @@ onPosix('what an author writes never closes a finding', () => {
     expectRefused(b, PRIVACY);
   }, 120_000);
 
-  test('a critical a /review run logs as fixed needs its test, and one logged before a test was asked for does not', () => {
+  test('a critical a /review run logs as fixed needs its test, and so does one an older version logged', () => {
     const b = branch(), other = 'src/other.ts:1:correctness';
     b.review([]);
     const at = { skill: 'review', timestamp: new Date().toISOString(), commit: b.head().slice(0, 7), commit_full: b.head(), status: 'clean' };
     append(b, { ...at, findings: [{ ...raised(other, 'CRITICAL'), action: 'fixed' }] });
-    expect(openIds(b)).toEqual([]);
+    expect(openIds(b)).toEqual([other]);
     b.ok('gstack-review-log', JSON.stringify({ skill: 'review', status: 'clean', findings: [{ ...critical, action: 'fixed' }] }));
-    expect(openIds(b)).toEqual([PRIVACY]);
+    expect(openIds(b).sort()).toEqual([PRIVACY, other].sort());
+    const refused = b.ship().err;
+    expect(refused).toContain(other);
+    expect(refused).toContain('gstack-review-log --fixed');
   }, 120_000);
 
   test('a failed review that only counts its blockers stays open until a row lists them', () => {
@@ -192,11 +195,25 @@ onPosix("a reviewer's answer", () => {
     expect(fs.readFileSync(path.join(b.root, 'body.md'), 'utf8')).toContain(`"closed_by_test"`);
   }, 240_000);
 
-  test('saved before a test was asked for still closes it', () => {
-    const b = branch();
+  test('without that reason still closes it when gstack saved it before 2026-12-23T03:00Z, and not from then on or with no time of its own', () => {
+    const b = branch(), earlier = '2026-12-22T12:00:00.000Z', from = '2026-12-23T03:00:00.000Z';
     b.review([critical]);
     fixed(b);
-    append(b, readerAnswerRow({ commit: b.head(), tree: b.git('rev-parse', 'HEAD^{tree}'), timestamp: new Date().toISOString() }, [PRIVACY]));
+    const kept = fs.readFileSync(b.log()), tree = b.git('rev-parse', 'HEAD^{tree}');
+    const reader = (timestamp?: string) => { const r = readerAnswerRow({ commit: b.head(), tree, timestamp: timestamp! }, [PRIVACY]); return { ...r, findings: r.findings.map(f => ({ ...f, untestable: undefined })) }; };
+    const review = (timestamp: string | undefined, started_at: string | undefined) => ({
+      skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, commit: b.head().slice(0, 7), commit_full: b.head(), tree, wtree: tree, dirty: false,
+      timestamp, review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree, started_at }, findings: [b.closed(critical)],
+    });
+    for (const [row, closes] of [
+      [reader('2026-12-23T02:59:59.000Z'), true], [reader(from), false], [reader(), false], [review(earlier, earlier), true], [review(from, earlier), false], [review(earlier, from), false], [review(earlier, undefined), false], [review(undefined, earlier), false],
+    ] as Array<[Record<string, unknown>, boolean]>) {
+      fs.writeFileSync(b.log(), kept);
+      append(b, row);
+      expect(openIds(b), JSON.stringify(row)).toEqual(closes ? [] : [PRIVACY]);
+    }
+    fs.writeFileSync(b.log(), kept);
+    append(b, reader(earlier));
     b.newRun();
     b.review([]);
     expectShips(b);

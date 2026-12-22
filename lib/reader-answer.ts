@@ -28,6 +28,16 @@ const bare = (id: string): string => id.trim().replace(/^(`|\*\*)(.*)\1$/, '$2')
 /** What a citation's factual reader writes to confirm its finding (lib/review-citation.ts). It names the finding by its ledger id, not its fingerprint. */
 const CITATION = /^CITATION_RESOLVED: (\S+) ([0-9a-f]{40,64}) \S+\s*$/;
 
+const REASON_ASKED_FROM = Date.parse('2026-12-23T03:00:00Z');
+/**
+ * Whether a saved answer says why no test can show the fix. One without the reason counts only when gstack saved it before it began to ask.
+ * Whoever logs a review row types its timestamp, so the start gstack recorded for that review has to be earlier too; with no recorded time it never counts.
+ */
+export function givesReason(row: Record<string, any>, said: { untestable?: unknown }): boolean {
+  if (said.untestable !== undefined) return typeof said.untestable === 'string' && said.untestable.trim() !== '';
+  return [row.timestamp, ...(row.skill === READER_ANSWER ? [] : [row.review_binding?.started_at])].every(t => Date.parse(String(t ?? '')) < REASON_ASKED_FROM);
+}
+
 /** `untestable`: why no regression test can show the fix; '' when the reader gave no reason, which closes nothing. `not_a_bug`: the reader's reason the finding was wrong, which closes nothing by itself; a test that passes on both sides does. */
 interface Answer { finding: string; proof: string; ledger_id?: string; untestable: string; not_a_bug?: string }
 const FORM = /^(?:untestable:\s*(.*?)|(not a bug))\s*(?:\|\s*(.*\S))?\s*$/i;

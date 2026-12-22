@@ -1277,8 +1277,8 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         at.ok('review-log', '--finish', token, row);
         return then;
       };
-      if (skill === 'codex-review') for (const fine of [{ gate: 'pass', findings: 2 }, { gate: 'fail', findings: 2, findings_fixed: 2 }]) {
-        f.ok('review-log', JSON.stringify({ skill, status: fine.gate === 'pass' ? 'clean' : 'issues_found', findings_fixed: 0, completed: true, converged: true, ...fine }));
+      if (skill === 'codex-review') {
+        f.ok('review-log', JSON.stringify({ skill, status: 'clean', gate: 'pass', findings: 2, findings_fixed: 0, completed: true, converged: true }));
         p.verify();
       }
       const at = found(f), runId = () => `codex-review@${f.head.slice(0, 12)}-${createHash('sha256').update(fs.readFileSync(f.log, 'utf8').trim().split('\n').at(-1)!).digest('hex').slice(0, 8)}`;

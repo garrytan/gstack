@@ -421,22 +421,21 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       expect(p.brief('red-team')).toContain('`worker.ts:1:data`');
       expect(f.ship()).toEqual({ step: 'landed', err: '' });
     }, 180_000);
-    test('/codex: a failed gate with a count and no list blocks under its own id until the owner rules on it, and a passed or fully fixed one does not', () => {
+    test('/codex: a failed gate with a count and no list blocks under its own id until the owner rules on it, whether or not it says all were fixed, and a passed one does not', () => {
       const f = fixture({ 'worker.ts': 'export const size = 1;\n' }), at = `codex-review@${f.git('rev-parse', 'HEAD').slice(0, 12)}-`;
       f.review(1);
       log(f, { skill: 'codex-review', status: 'clean', gate: 'pass', findings: 0, findings_fixed: 0 });
-      log(f, { skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 2, findings_fixed: 2 });
       expect(f.ship()).toEqual({ step: 'landed', err: '' });
-      const failed = () => {
-        log(f, { skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0 });
+      const failed = (fixed: number) => {
+        log(f, { skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 2, findings_fixed: fixed });
         const id = f.ship().err.match(new RegExp(`${at}[0-9a-f]{8}`))?.[0];
         expect(id).toBeString();
         return id!;
       };
-      const first = failed();
+      const first = failed(0);
       f.ok('approvals', 'rule', '--finding', first, '--head', f.git('rev-parse', 'HEAD'), '--reason', 'the owner accepts it', '--words', 'ship it as a note', '--by', 'Owner');
       expect(f.ship()).toEqual({ step: 'landed', err: '' });
-      expect(failed()).not.toBe(first);
+      expect(failed(2)).not.toBe(first);
     }, 180_000);
     const FOUND = { fingerprint: 'worker.ts:1:data', severity: 'CRITICAL', action: 'open', blocking: true, path: 'worker.ts', line: 1, category: 'data', summary: 'Loses every row' };
     const OPEN = { skill: 'review', status: 'issues_found', issues_found: 1, critical: 1, informational: 0, completed: true, converged: false };

@@ -40,7 +40,7 @@ export function answerClaims(repo: AnsweringRepo, findings: unknown): void {
 /** The row `collect` writes, for a test that writes the whole review log itself. */
 export const readerAnswerRow = (at: { commit: string; tree: string; timestamp: string }, ids: readonly string[]) => ({
   skill: READER_ANSWER, reader: 'adversarial-native', timestamp: at.timestamp, commit: at.commit.slice(0, 7), commit_full: at.commit, tree: at.tree,
-  findings: ids.map(fingerprint => ({ fingerprint, status: 'verified_closed', evidence: { revision_sha: at.commit, reproducer_type: 'trace_or_diff_proof', reproducer_ref: fingerprint, verification_receipt: 'adversarial-native: read the fixed code' } })),
+  findings: ids.map(fingerprint => ({ fingerprint, untestable: 'a canned reply has no test to run', status: 'verified_closed', evidence: { revision_sha: at.commit, reproducer_type: 'trace_or_diff_proof', reproducer_ref: fingerprint, verification_receipt: 'adversarial-native: read the fixed code' } })),
 });
 
 /** The finding a review row records once a reader has answered it. */

@@ -64,12 +64,12 @@ export function branch() {
     head: () => git('rev-parse', 'HEAD'),
     commit: (file: string, text: string, message = 'change') => { put(file, text); git('commit', '-qam', message); },
     newRun: () => { Bun.sleepSync(1_100); since = new Date().toISOString(); },
-    review: (findings: Finding[], o: { pass?: number; skill?: string; file?: boolean; recorded?: boolean; older?: boolean; asRead?: boolean } = {}) => {
+    review: (findings: Finding[], o: { pass?: number; skill?: string; file?: boolean; recorded?: boolean; older?: boolean | string; asRead?: boolean } = {}) => {
       const answered = findings.filter(f => f.status === 'verified_closed').map(f => String(f.fingerprint));
       if (o.older) {
         b.review(findings.filter(f => f.status !== 'verified_closed'), { ...o, older: false });
-        const rows = fs.readFileSync(b.log(), 'utf8').trim().split('\n'), last = JSON.parse(rows.pop()!);
-        fs.writeFileSync(b.log(), [...rows, JSON.stringify({ ...last, closing_rule: undefined, findings })].map(r => `${r}\n`).join(''));
+        const rows = fs.readFileSync(b.log(), 'utf8').trim().split('\n'), last = JSON.parse(rows.pop()!), at = typeof o.older === 'string' ? o.older : '2026-12-22T12:00:00.000Z';
+        fs.writeFileSync(b.log(), [...rows, JSON.stringify({ ...last, timestamp: at, review_binding: { ...last.review_binding, started_at: at }, closing_rule: undefined, findings })].map(r => `${r}\n`).join(''));
         return;
       }
       if (answered.length && !o.asRead) saveReaderAnswers({ work, env }, answered);

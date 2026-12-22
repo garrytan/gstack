@@ -42,7 +42,7 @@ import { resolveBase } from './gate-diff/git';
 import { atomicWriteSync } from './fs-atomic';
 import { canonicalPath } from './kept-pass-files';
 import { FINDING_PROOF, provesFinding } from './finding-proof';
-import { READER_ANSWER } from './reader-answer';
+import { givesReason, READER_ANSWER } from './reader-answer';
 export { canonicalPath };
 import { spawnSync } from './spawn-sync';
 import { withFileLock } from './spend-ledger';
@@ -932,7 +932,7 @@ export function readVerifiedClosuresAt(
     const at = Date.parse(String(r.timestamp ?? ''));
     if (failed || !Number.isFinite(at) || !Array.isArray(row.findings) || (r.skill !== READER_ANSWER && classifyReviewLogRowStatus(row, rowOpenBlockers(row)) !== 'clean')) continue;
     for (const f of row.findings) {
-      if (r.skill === READER_ANSWER && f?.untestable === '') continue;
+      if ((r.skill === READER_ANSWER || r.closing_rule === undefined) && !givesReason(r, f ?? {})) continue;
       if (String(f?.status ?? '').trim().toLowerCase() !== 'verified_closed' || !classifyFindingState(f).isClosed) continue;
       if (hasClosureEvidence(f, rev.head)) out.push({ id: findingId(f), at });
     }

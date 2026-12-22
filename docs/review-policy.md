@@ -474,7 +474,8 @@ counts as open too, even when no review ever logged it as open, and closes the s
 way. A `MEDIUM` or a note its author fixed needs nothing.
 
 A `/review` or `/codex` run that failed and logged only a count, or no list, is one open
-item named after that run (`review@<commit>-<id>`). Logging that review again with at
+item named after that run (`review@<commit>-<id>`), also when its row says every one was
+fixed. Logging that review again with at
 least that many serious findings listed replaces it. A reply gstack could not accept,
 because it read other code or says nothing readable, is on the list too
 (`UNACCEPTED_ANSWER_OPEN:`): each blocking finding in it stays open like any other, and a
@@ -484,8 +485,10 @@ Nothing else closes one: not a lower severity, a note, a reworded category, a ne
 run, a clean review that does not mention it, a changed line, a `Review-Finding:`
 trailer, an `auto-fixed` row or a row that says `verified_closed`. `gstack-review-log`
 refuses a `verified_closed` that nothing stands behind (`REVIEW_ANSWER_UNPROVEN`), and
-`"disposition":"closed"`, which does not say how the finding was settled. Answers and
-rows saved before a test was asked for still count, for exactly the code they covered.
+`"disposition":"closed"`, which does not say how the finding was settled. An answer
+that gives no reason a test can't show the fix counts only when gstack saved it before
+2026-12-23T03:00Z, by the time gstack recorded itself, and for exactly the code it
+covered. A fix that an older `/review` or `/codex` row only claims doesn't count at all.
 A row's `ledger_id` can name the pass by its folder or by the id given to `--pass`;
 when two passes could be meant and the finding's line does not tell them apart, it
 answers neither.
