@@ -13,6 +13,7 @@ import type { Env } from './approval-record';
 import { hasClosureEvidence, makeLazyOutsideDiff, readLedgerEvents } from './branch-review-starts';
 import { keptPassFiles } from './kept-pass-files';
 import { isAuthoritativeForChannel } from './lab-provenance';
+import { FUTURE_CLOCK_SKEW_MS } from './review-convergence-types';
 import { ledgerBlockers, rank, type MergedLine } from './review-ledger';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity } from './review-finding-state';
 import { rowGateDisposed } from './review-scope';
@@ -179,7 +180,8 @@ export function readBranchShipRows(cwd: string, env: Env, o: Pick<FindingClosure
 function readsOneCommit(r: Row): boolean {
   const tree = text(r.tree).toLowerCase(), b = r.review_binding;
   return REVIEW_SKILLS.has(r.skill) && r.completed === true && (b?.state === 'verified' || b?.state === 'incomplete') && SHA.test(tree) && SHA.test(text(r.commit_full))
-    && [b.start_wtree, b.end_wtree, r.wtree || tree, r.finish_wtree || tree].every(t => text(t).toLowerCase() === tree);
+    && [b.start_wtree, b.end_wtree, r.wtree || tree].every(t => text(t).toLowerCase() === tree)
+    && r.dirty !== true && Date.parse(text(r.timestamp) || text(r.ts)) <= Date.now() + FUTURE_CLOCK_SKEW_MS;
 }
 
 const pathsOf = (f: Row, key: string): string[] => [...new Set([text(f.path), text(f.file), text(f.cause?.path), LOCATED.exec(key)?.[1] ?? ''].map(p => p.replace(/^\.\//, '')).filter(p => p && p !== '?'))];

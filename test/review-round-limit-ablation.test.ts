@@ -1845,7 +1845,9 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     'names a commit that is not in the branch': rows => { rows.at(-1)!.commit_full = BAD; },
     'has findings without evidence': rows => { for (const f of rows.at(-1)!.findings) delete f.evidence; },
     'sits beside a clean row no round matches': rows => { const r = structuredClone(rows[0]!); r.review_binding.end_wtree = BAD; rows.splice(-1, 0, { ...r, pass: 9, status: 'clean', findings: [] }); },
-    'was logged from a working tree that is not its commit': rows => { const r = rows.at(-1)!; r.wtree = r.finish_wtree = BAD; },
+    'was logged from a working tree that is not its commit': rows => { rows.at(-1)!.wtree = BAD; },
+    'was logged with uncommitted edits': rows => { rows.at(-1)!.dirty = true; },
+    'has no time': rows => { delete rows.at(-1)!.timestamp; },
     'has outside readers at a commit no review read': rows => { rows.push({ ...structuredClone(rows.at(-1)!), skill: 'adversarial-review', source: 'codex', commit_full: BAD, tree: BAD, review_binding: { state: 'verified', start_wtree: BAD, end_wtree: BAD }, status: 'clean', findings: [] }); },
   };
   for (const [name, damage] of Object.entries(DAMAGED)) {
