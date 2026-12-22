@@ -420,7 +420,7 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
 
     // Log 5 INFORMATIONAL action='skipped' findings via --findings (produces status='issues_open', status_source='derived', critical_gaps=0, blocking_open=[])
     logDerivedReviewRow(f, 'review', { pass: 3, converged: true }, [
-      ...['src/app.ts:2:reliability', 'src/app.ts:3:reliability'].map(fingerprint => answeredByReviewer({ fingerprint, severity: 'CRITICAL' })), ...FIVE_INFO_NOTES,
+      ...['src/app.ts:2:reliability', 'src/app.ts:3:reliability'].map(fingerprint => answeredByReviewer(f, { fingerprint, severity: 'CRITICAL' })), ...FIVE_INFO_NOTES,
     ], 'p3-findings.jsonl');
 
     // Before rulings: unruled informational notes MUST stay fail-closed
@@ -849,7 +849,7 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
     expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'red-team']).status).toBe(EXIT.ok);
     completeReadersInStage(f, p2Mf, new Set(['red-team']), t2);
     logDerivedReviewRow(f, 'review', { pass: 2 }, [
-      answeredByReviewer({ fingerprint: 'src/app.ts:1:r1-bug', severity: 'CRITICAL' }),
+      answeredByReviewer(f, { fingerprint: 'src/app.ts:1:r1-bug', severity: 'CRITICAL' }),
       { fingerprint: 'src/app.ts:2:red-team', severity: 'CRITICAL', action: 'open', blocking: true },
       { fingerprint: 'src/app.ts:3:red-team', severity: 'CRITICAL', action: 'open', blocking: true },
       { fingerprint: 'src/app.ts:4:testing', severity: 'INFORMATIONAL', action: 'skipped', reason: 'Optional note.' },

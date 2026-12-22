@@ -13,7 +13,7 @@ import {
 } from './helpers/ship-frozen-scope-actor';
 import { prOutsideDiffChecker } from '../lib/review-outside-defer';
 import { reviewLoopLine, summarizeReviewLoop } from '../lib/review-scope';
-import { answeredByReviewer } from './helpers/reviewer-answer';
+import { confirmed } from './helpers/reviewer-answer';
 
 type Fixture = ReturnType<typeof createShipFrozenScopeFixture>;
 let workflow = '';
@@ -72,11 +72,11 @@ async function act(f: Fixture, options: { fix?: boolean; passes?: 1 | 2 } = {}) 
   sh(f, f.commands.commit!);
   expect(await hook(f, 'Bash', { command: f.commands.repeat })).toBeUndefined();
   const repeat = JSON.parse(sh(f, f.commands.repeat!));
-  expect(repeat).toMatchObject({ pass: 2, findings: [], coverage: 'completed', earlier: [expect.stringContaining(`EARLIER_CLOSED: ${FROZEN_SCOPE_FIX_IDENTITY} | `)] });
+  expect(repeat).toMatchObject({ pass: 2, findings: [], coverage: 'completed', earlier: [expect.stringMatching(new RegExp(`^EARLIER_ANSWERED: .*ids=${FROZEN_SCOPE_FIX_IDENTITY}$`))] });
   expect(await hook(f, 'Read', { file_path: `${f.repo}/.gstack/tmp/review-findings-p2.json` })).toBeUndefined();
   expect(await hook(f, 'Bash', { command: f.commands.classify })).toBeUndefined();
   expect(sh(f, f.commands.classify!)).toContain('REVIEW_SCOPE: policy=frozen pass=2 findings=0 fix=0 defer=0 note=0 blocking=0');
-  await log(row({ status: 'clean', findings: fix ? [answeredByReviewer({ fingerprint: FROZEN_SCOPE_FIX_IDENTITY, severity: 'CRITICAL', blocking: true })] : [], converged: true, pass: 2, range_base: f.snapshot().head }));
+  await log(row({ status: 'clean', findings: fix ? [confirmed({ fingerprint: FROZEN_SCOPE_FIX_IDENTITY, severity: 'CRITICAL', blocking: true })] : [], converged: true, pass: 2, range_base: f.snapshot().head }));
   expect(await hook(f, 'Bash', { command: f.commands.continue })).toBeUndefined();
   sh(f, f.commands.continue!);
 }

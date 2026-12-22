@@ -42,6 +42,7 @@ import {
   type ShadowConvergenceTelemetry,
 } from "../lib/review-convergence-shadow";
 import { readManifest } from "../lib/review-pass";
+import { saveReaderAnswers } from "./helpers/reviewer-answer";
 import { gitArgvIn } from "./helpers/scratch-repo";
 
 const ROOT = path.resolve(import.meta.dir, "..");
@@ -4503,6 +4504,7 @@ EOF`);
       const c1 = fx.commitFile("app.ts", "export const x = 1;\n", "r1");
       logCli(fx, { skill: "review", via: "ship", pass: 1, review_scope: "frozen", commit: c1.head.slice(0, 7), status: "issues_open", completed: true, converged: false, findings: [{ fingerprint: "app.ts:1:bug", severity: "CRITICAL", action: "open", blocking: true, path: "app.ts", line: 1 }] });
       const c2 = fx.commitFile("app.ts", "export const x = 2;\n", "r2");
+      saveReaderAnswers({ work: fx.repoDir, env: fx.env }, ["app.ts:1:bug", "app.ts:1:"]);
       r2(fx, c2.head);
       const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base })!;
       const gate = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: "plan", nextStep: "done", base })!;

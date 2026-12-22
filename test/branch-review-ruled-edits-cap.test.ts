@@ -322,9 +322,9 @@ function reachCappedH7(
           status: 'issues_found',
           pass: 2,
           converged: false,
-          findings: [answeredByReviewer({ id: 'R1-1', severity: 'CRITICAL', blocking: true }), { id: opts.r2Blocker, fingerprint: opts.r2Blocker, severity: 'CRITICAL', action: 'open', blocking: true }],
+          findings: [answeredByReviewer(f, { id: 'R1-1', severity: 'CRITICAL', blocking: true }), { id: opts.r2Blocker, fingerprint: opts.r2Blocker, severity: 'CRITICAL', action: 'open', blocking: true }],
         }
-      : { status: 'clean', pass: 2, converged: true, findings: [answeredByReviewer({ id: 'R1-1', severity: 'CRITICAL', blocking: true })] },
+      : { status: 'clean', pass: 2, converged: true, findings: [answeredByReviewer(f, { id: 'R1-1', severity: 'CRITICAL', blocking: true })] },
   );
   expect(readBranchRoundSummary(f.dir, f.env)?.rounds).toBe(2);
 
@@ -851,7 +851,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     f.git('commit', '-qm', 'fix: round 1');
     const h6 = f.head();
     completeRound(f, path.join(f.workDir, 'run/p2'), 'p2', ['--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1], {
-      status: 'clean', pass: 2, converged: true, findings: [answeredByReviewer({ id: 'R1-1', severity: 'CRITICAL', blocking: true })],
+      status: 'clean', pass: 2, converged: true, findings: [answeredByReviewer(f, { id: 'R1-1', severity: 'CRITICAL', blocking: true })],
     });
     // H7 deletes branch-added src/secrets.ts and edits src/billing.ts
     fs.unlinkSync(path.join(f.dir, 'src/secrets.ts'));

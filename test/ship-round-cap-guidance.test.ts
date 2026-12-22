@@ -162,7 +162,7 @@ function buildCappedBaseline(name: string) {
     { fingerprint: 'src/billing.ts:1:r2-f2', severity: 'HIGH', action: 'open', blocking: true },
     { fingerprint: 'src/billing.ts:1:r2-f3', severity: 'HIGH', action: 'open', blocking: true },
   ];
-  logReview(repo, env, 'review', { pass: 2, status: 'issues_found', findings: [answeredByReviewer({ fingerprint: 'src/auth.ts:1:r1-len', severity: 'HIGH', blocking: true }), ...r2Findings] });
+  logReview(repo, env, 'review', { pass: 2, status: 'issues_found', findings: [answeredByReviewer({ work: repo, env }, { fingerprint: 'src/auth.ts:1:r1-len', severity: 'HIGH', blocking: true }), ...r2Findings] });
   logReview(repo, env, 'codex-review', { pass: 2, status: 'issues_found', findings: r2Findings });
 
   // Owner fixes 2 findings + defers 1, commits with Review-Finding trailers -> H3
@@ -172,7 +172,7 @@ function buildCappedBaseline(name: string) {
     'test/app.test.ts': 'export const ok = true; export const v = 2;\n',
   }, 'fix: address round 2 findings\n\nReview-Finding: src/auth.ts:1:r2-f1\nReview-Finding: src/billing.ts:1:r2-f2');
 
-  for (const f of r2Findings) {
+  for (const f of [{ fingerprint: 'src/auth.ts:1:r1-len' }, ...r2Findings]) {
     const rr = runBin('gstack-approvals', [
       'rule', '--finding', f.fingerprint, '--head', h3.head,
       '--reason', 'Fixed in commit or deferred by owner',

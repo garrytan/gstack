@@ -262,7 +262,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
       'pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--',
       '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', rev1,
     ]).status).toBe(0);
-    f.logReview({ pass: 2, review_scope: 'frozen', converged: true, status: 'clean', issues_found: 0, findings: [answeredByReviewer({ fingerprint: 'src/a.ts:2:correctness', severity: 'CRITICAL', blocking: true })] });
+    f.logReview({ pass: 2, review_scope: 'frozen', converged: true, status: 'clean', issues_found: 0, findings: [answeredByReviewer(f, { fingerprint: 'src/a.ts:2:correctness', severity: 'CRITICAL', blocking: true })] });
 
     // On exact identical (rev2.head, rev2.tree), evidence is valid and preserved; no Round 3 is dispatched.
     const sClean = readBranchRoundSummary(f.dir, f.env)!;

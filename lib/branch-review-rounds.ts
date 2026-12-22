@@ -29,7 +29,7 @@ import { isPersistedRollbackActive, validatePersistedConvergenceState } from './
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
-import { blockingFindingsWithoutProof, type UnprovenFinding } from './review-finding-closure';
+import { blockingFindingsWithoutProof, findingKey, type UnprovenFinding } from './review-finding-closure';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
@@ -4116,7 +4116,7 @@ export function recordBranchReceiptRounds(
 /** The blocking findings earlier reviews of this branch left open that nothing has closed at `head`; the briefs, gstack-review-plan and every ship check read this one answer. */
 export function unprovenFindingsAt(
   cwd: string, env: Env, summary: BranchRoundSummary,
-  opts: { head: string; tree?: string; base?: string },
+  opts: { head: string; tree?: string; base?: string; claimed?: ReadonlyArray<Record<string, any>> },
 ): UnprovenFinding[] {
   const head = opts.head.toLowerCase(), base = resolveBaseBranch(cwd, opts.base);
   const tree = (opts.tree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '')).toLowerCase();
@@ -4127,7 +4127,7 @@ export function unprovenFindingsAt(
   const getGated = () => (gated ??= readable.flatMap(b => readGateDispositions(cwd, env, b)));
   return blockingFindingsWithoutProof(cwd, env, {
     reviewLogs: lineage.map(l => ({ file: l.file, branchId: createHash('sha256').update(l.branch).digest('hex') })), stateRoot: resolveStateRoot(env),
-    branch: summary.branch, head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
+    ...(opts.claimed ? { claimed: opts.claimed } : {}), branch: summary.branch, head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
     isRuled: (finding, gate) => {
       const gateIds = gate ? new Set([finding]) : undefined;
       return isFindingClosed(cwd, head, finding, getRuled(), getGated(), gateIds);
@@ -4136,7 +4136,18 @@ export function unprovenFindingsAt(
 }
 
 export function unprovenFindingsReason(findings: readonly UnprovenFinding[], head: string): string {
-  return `earlier reviews left ${findings.length} blocking finding${findings.length === 1 ? '' : 's'} open that no later review has answered at ${head.slice(0, 12)}: ${findings.map(f => f.finding).join(', ')}. A clean review, a note, a lower severity or a changed line closes none: a review must record each id with status verified_closed and the evidence it checked, or its owner must rule on it${findings.some(f => f.gate) ? `; only its owner's gstack-approvals gate closes a gate finding (${findings.filter(f => f.gate).map(f => f.finding).join(', ')})` : ''} (docs/review-policy.md#what-closes-a-finding)`;
+  return `earlier reviews left ${findings.length} blocking finding${findings.length === 1 ? '' : 's'} open that no later review has answered at ${head.slice(0, 12)}: ${findings.map(f => f.finding).join(', ')}. A clean review, a note, a lower severity or a changed line closes none: a reviewer must answer each id (EARLIER_CLOSED: <id> | <proof> in its reply, which its brief asks for), or its owner must rule on it${findings.some(f => f.gate) ? `; only its owner's gstack-approvals gate closes a gate finding (${findings.filter(f => f.gate).map(f => f.finding).join(', ')})` : ''} (docs/review-policy.md#what-closes-a-finding)`;
+}
+
+/** Why gstack-review-log refuses these findings' verified_closed: no saved reviewer reply answers them for HEAD's code. Undefined when every one has an answer. */
+export function unprovenClaims(cwd: string, env: Env, findings: unknown): string | undefined {
+  const claimed = (Array.isArray(findings) ? findings : []).filter(f => f && typeof f === 'object' && String(f.status ?? '').trim().toLowerCase() === 'verified_closed' && !hasGateTag(f));
+  const head = claimed.length ? git(cwd, ['rev-parse', 'HEAD']) : null;
+  const summary = head && readBranchRoundSummary(cwd, env, { head });
+  if (!head || !summary) return;
+  const ids = new Set(claimed.map(findingKey));
+  const left = unprovenFindingsAt(cwd, env, summary, { head, claimed }).filter(f => !f.gate && ids.has(f.finding)).map(f => f.finding);
+  return left.length ? `no saved reviewer reply answers ${left.join(', ')} for ${head.slice(0, 12)}, and the row's own word does not close a finding; ask the reader gstack-review-plan names (every brief lists the open ids), save its reply with its \`EARLIER_CLOSED: <id> | <proof>\` line, or log the finding as it stands` : undefined;
 }
 
 export type CapStopCheck =

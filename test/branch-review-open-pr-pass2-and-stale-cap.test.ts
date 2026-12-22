@@ -406,7 +406,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
       pr.ghEnv,
     );
     expect(readBranchRoundSummary(f.dir, f.env)?.rounds).toBe(2);
-    logReviewRow(f, 'review', { status: 'clean', pass: 2, findings: [answeredByReviewer({ id: 'F1', severity: 'CRITICAL', blocking: true })] }, pr.ghEnv);
+    logReviewRow(f, 'review', { status: 'clean', pass: 2, findings: [answeredByReviewer(f, { id: 'F1', severity: 'CRITICAL', blocking: true })] }, pr.ghEnv);
 
     // Step 11 --voices + stage voices + receipt write & verify all succeed cleanly at 2/2
     const s11Pass = runBin(f, 'gstack-review-dispatch', [
@@ -524,7 +524,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
       }
     }
     expect(runBin(f, 'gstack-review-dispatch', ['judge', '--ledger', m0.ledger, '--merged', m0.merged, '--judged', path.join(p2Out, 'judged.jsonl')]).status).toBe(EXIT.ok);
-    logReviewRow(f, 'review', { status: 'clean', pass: 2, findings: [answeredByReviewer({ id: 'M1', severity: 'CRITICAL', blocking: true })] });
+    logReviewRow(f, 'review', { status: 'clean', pass: 2, findings: [answeredByReviewer(f, { id: 'M1', severity: 'CRITICAL', blocking: true })] });
 
     // Step 11 --voices AND stage voices succeed on the shared manifest
     const s11Pass = runBin(f, 'gstack-review-dispatch', [

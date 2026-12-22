@@ -639,6 +639,21 @@ not written.
 **Fix.** Fix the findings file, not the claim, and log again. Omit the claimed
 fields and let the row be derived from the file.
 
+<a id="review-answer-unproven"></a>
+### `review-log: ... (REVIEW_ANSWER_UNPROVEN)`
+
+**Meaning.** The row records a blocking finding as `verified_closed`, but no
+reviewer's saved reply answers that id for the code at `HEAD`. The author's own
+word does not close a finding. The row was not written, and the start token is
+still good.
+
+**Fix.** Run `gstack-review-plan` and send the reader it names. Its brief lists
+the open ids, and it answers with a line `EARLIER_CLOSED: <id> | <proof>`. Saving
+the reply (`gstack-review-dispatch collect`, or `mark --state collected --output`
+for an extra reader) prints `EARLIER_ANSWERED:` and records the answer, so the row
+needs no entry for it. If the reader reports the finding still exists, log it as
+`open` ([what closes a finding](../../docs/review-policy.md#what-closes-a-finding)).
+
 <a id="review-note-category"></a>
 ### `review-log: ... (REVIEW_NOTE_CATEGORY)`
 
@@ -4467,8 +4482,8 @@ line names each id.
 
 **Fix.** For a finding an earlier review left open, run `gstack-review-plan` and
 follow its `NEXT:`: the reviewers' briefs list each id, and `NEXT: targeted` sends
-one reader for the ids alone. Log each one the reader found closed in that review's
-row with `"status":"verified_closed"` and its `evidence`
+one reader for the ids alone. Saving a reply records the ids it answers
+(`EARLIER_ANSWERED:`); there is nothing to log by hand
 ([what closes a finding](../../docs/review-policy.md#what-closes-a-finding)).
 An `unreadable-review:` id is an earlier review whose saved findings file is gone
 or edited: restore the file the line names, or answer that id the same way.

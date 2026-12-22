@@ -314,7 +314,7 @@ describe('persisted write/stop round history separates run-local executions from
     prePr.logRow('review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
     prePr.commitFile('src/a.ts', 'export const a = 2;\n', 'fix: address round 1');
     expect(prePr.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(prePr.ext, 'second-run', 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1]).status).toBe(0);
-    prePr.logRow('review', { pass: 2, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [answeredByReviewer({ fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', blocking: true })] });
+    prePr.logRow('review', { pass: 2, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [answeredByReviewer(prePr, { fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', blocking: true })] });
     const bodyPrePr = path.join(prePr.ext, 'pr-body.md');
     fs.writeFileSync(bodyPrePr, '## Summary\n\nOpened after pre-PR round 1.\n');
     const wrPrePr = prePr.run('gstack-ship-receipt', [
@@ -414,7 +414,7 @@ describe('persisted write/stop round history separates run-local executions from
     p3.commitFile('src/a.ts', 'export const a = 2;\n', 'feat: second head');
     expect(p3.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-B'], { GSTACK_LEASE_DIR: lease3 }).status).toBe(0);
     expect(p3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p3.ext, 'b', 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
-    p3.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [answeredByReviewer({ fingerprint: 'src/a.ts:1:x', severity: 'CRITICAL', blocking: true })] });
+    p3.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [answeredByReviewer(p3, { fingerprint: 'src/a.ts:1:x', severity: 'CRITICAL', blocking: true })] });
     const bodyP3 = path.join(p3.ext, 'pr-body.md');
     fs.writeFileSync(bodyP3, '## Summary\n\nB writes before A stops.\n');
     expect(p3.run('gstack-ship-receipt', [
@@ -666,7 +666,7 @@ describe('persisted write/stop round history separates run-local executions from
     expect(notes.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(notes.ext, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
     notes.logRow('review', {
       pass: 2, cycles: 1, completed: true, converged: true, status: 'issues_found', issues_found: 0, critical: 0, informational: 1,
-      findings: [answeredByReviewer({ fingerprint: 'src/a.ts:1:r1', severity: 'CRITICAL', blocking: true }), { fingerprint: 'src/a.ts:1:note', severity: 'INFORMATIONAL', action: 'noted', blocking: false }],
+      findings: [answeredByReviewer(notes, { fingerprint: 'src/a.ts:1:r1', severity: 'CRITICAL', blocking: true }), { fingerprint: 'src/a.ts:1:note', severity: 'INFORMATIONAL', action: 'noted', blocking: false }],
     });
     // Without a 3rd dispatch refusal, notes-only round 2 is NOT blocked and writes a receipt cleanly.
     expect(unresolvedCapStopAt(notes.dir, notes.env, { head: notes.head() }).blocked).toBe(false);
@@ -692,7 +692,7 @@ describe('persisted write/stop round history separates run-local executions from
     expect(unnorm.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(unnorm.ext, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
     unnorm.logRow('review', {
       pass: 2, cycles: 1, completed: true, converged: true, status: 'issues_found', issues_found: 0, critical: 0, informational: 1,
-      findings: [answeredByReviewer({ fingerprint: 'src/a.ts:1:r1', severity: 'CRITICAL', blocking: true }), { fingerprint: 'src/a.ts:1:note', severity: 'INFORMATIONAL', action: 'noted' }],
+      findings: [answeredByReviewer(unnorm, { fingerprint: 'src/a.ts:1:r1', severity: 'CRITICAL', blocking: true }), { fingerprint: 'src/a.ts:1:note', severity: 'INFORMATIONAL', action: 'noted' }],
     });
     expect(readBranchRoundSummary(unnorm.dir, unnorm.env)!.evidence.valid).toBe(false);
     expect(unresolvedCapStopAt(unnorm.dir, unnorm.env, { head: unnorm.head() }).blocked).toBe(false);

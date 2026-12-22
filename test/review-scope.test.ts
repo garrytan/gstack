@@ -16,7 +16,7 @@ import {
   UNTESTED_CELL, type ScopedFinding, type ScopeFinding,
 } from '../lib/review-scope';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
-import { answeredByReviewer } from './helpers/reviewer-answer';
+import { confirmed, readerAnswerRow } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -394,12 +394,13 @@ describe('gstack-review-scope (bin)', () => {
     const read = { completed: true, commit_full: head, tree, wtree: tree, review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree } };
     const rows = [
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T09:00:00Z', status: 'clean', review_scope: 'frozen', findings: [{ fingerprint: 'old:1:q', blocking: true, action: 'fixed' }] },
-      { skill: 'review-fix-check', via: 'ship', timestamp: '2026-10-26T09:10:00Z', status: 'clean', ...read, findings: [answeredByReviewer({ fingerprint: 'old:1:q', blocking: true })] },
+      readerAnswerRow({ commit: head, tree, timestamp: '2026-10-26T09:10:00Z' }, ['old:1:q']),
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:00:00Z', status: 'issues_found', review_scope: 'frozen', findings: [
         { fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }, { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
       { skill: 'adversarial-review', via: 'ship', timestamp: '2026-10-26T10:15:00Z', findings: [{ fingerprint: 'd:1:w', blocking: true }] },
+      readerAnswerRow({ commit: head, tree, timestamp: '2026-10-26T10:20:00Z' }, ['a:1:x']),
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:30:00Z', status: 'clean', review_scope: 'frozen', ...read, findings: [
-        answeredByReviewer({ fingerprint: 'a:1:x', blocking: true }),
+        confirmed({ fingerprint: 'a:1:x', blocking: true }),
         { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
       { skill: 'review', timestamp: '2026-10-26T10:40:00Z', findings: [{ fingerprint: 'e:1:v', blocking: true, action: 'fixed' }] },
     ];

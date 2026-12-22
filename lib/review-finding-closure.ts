@@ -3,9 +3,9 @@
  * commit being shipped (docs/review-policy.md#what-closes-a-finding).
  *
  * Reads the branch's whole review log and keeps each finding under its own id. A new /ship run, a clean review that does not answer it, a
- * lower severity, a note, a reworded category, a changed line, a fix trailer or its author's own fixed row never closes one. What does: a later completed review that
- * records that id verified_closed (fixed, or no longer applies) with the evidence it checked, while the finding's files are unchanged
- * since; an owner ruling or gate disposition of that finding; or, below critical, a deferral of a file the PR does not touch. An earlier
+ * lower severity, a note, a reworded category, a changed line, a fix trailer or its author's own fixed row never closes one. What does: a later
+ * reviewer that answers that id (lib/reader-answer.ts), or for a finding a review raised as open a completed row that records it verified_closed
+ * with evidence, while the finding's files are unchanged since or the PR no longer ships code; an owner ruling or gate disposition of that finding; or, below critical, a deferral of a file the PR does not touch. An earlier
  * review whose open findings cannot be read any more is held as one finding of its own, so a lost file never reads as a clean review.
  */
 import { createHash } from 'node:crypto';
@@ -15,10 +15,12 @@ import type { Env } from './approval-record';
 import { makeLazyOutsideDiff } from './branch-review-starts';
 import { isFiledAsNote, statedCategory } from './finding-category';
 import { isAuthoritativeForChannel } from './lab-provenance';
+import { READER_ANSWER } from './reader-answer';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity, mapSeverity } from './review-finding-state';
 import { rowGateDisposed } from './review-scope';
 import { checkStageTreeCarry } from './review-stage-carry';
 import { traceFinding } from './ruled-notes';
+import { needsNoReader } from './ship-receipt-depth';
 import { spawnSync } from './spawn-sync';
 
 type Row = Record<string, any>;
@@ -31,7 +33,7 @@ const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 const findingsOf = (r: Row): Row[] => (Array.isArray(r.findings) ? r.findings.filter((f: unknown) => f && typeof f === 'object' && !Array.isArray(f)) : []);
 
 /** The finding's identity across runs: its fingerprint, or its path, line and category. A ledger id repeats between runs, so it is only the last resort. */
-function findingKey(f: Row): string {
+export function findingKey(f: Row): string {
   const fp = text(f.fingerprint);
   if (fp && fp !== '?::') return fp;
   const { fingerprint: _f, ledger_id: _l, id: _i, ...located } = f;
@@ -42,7 +44,7 @@ function findingKey(f: Row): string {
 const holdsOpen = (f: Row, outsideDiff: OutsideDiff): boolean =>
   findingBlocks(f) && classifyFindingState(f, { mode: 'disposition', outsideDiff }).isOpen && isOpenFinding(f);
 
-/** A critical or blocking HIGH its author logged as fixed, which no review has confirmed. */
+/** A critical or blocking HIGH its author logged as fixed: only a reader's own answer confirms it. */
 const awaitsConfirmation = (f: Row): boolean => findingBlocks(f) && !hasGateTag(f) && text(f.status).toLowerCase() !== 'verified_closed'
   && !['medium', 'low', 'advisory'].includes(mapSeverity(f.severity, f.severity_tier) ?? '')
   && [f.action, f.disposition, f.status].some(v => ['fixed', 'auto-fixed'].includes(text(v).toLowerCase()));
@@ -59,11 +61,13 @@ function hasClosureEvidence(f: Row, commit: string): boolean {
 }
 
 export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string; gate?: true }
-interface OpenFinding extends Omit<UnprovenFinding, 'gate'> { gate: boolean; unnamed: boolean; committed: boolean; paths: string[]; closures: Array<{ key: string; row: Row }> }
+interface OpenFinding extends Omit<UnprovenFinding, 'gate'> { gate: boolean; byAuthor: boolean; unnamed: boolean; committed: boolean; paths: string[]; closures: Array<{ key: string; row: Row }> }
 
 export interface FindingClosureInput {
   reviewLogs: ReadonlyArray<{ file: string; branchId: string }>; stateRoot: string; branch: string; head: string; tree: string; base: string; baseRef: string;
   isRuled: (finding: string, gate: boolean) => boolean;
+  /** Findings a new log row calls verified_closed: each is held here as if its author had just fixed it, unless the log already holds it. */
+  claimed?: readonly Row[];
 }
 
 const lost = (finding: string, severity: string, summary: string) => [{ fingerprint: finding.replace(/\s/g, '-'), severity, summary, blocking: true, action: 'open' }];
@@ -88,7 +92,7 @@ function readBranchShipRows(cwd: string, env: Env, stateRoot: string, source: { 
   return log.split('\n').flatMap(line => {
     let r: Row;
     try { r = JSON.parse(line); } catch { return []; }
-    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !isAuthoritativeForChannel(r, env)) return [];
+    if (!r || typeof r !== 'object' || Array.isArray(r) || (r.via !== 'ship' && r.skill !== READER_ANSWER) || !isAuthoritativeForChannel(r, env)) return [];
     const branch = (text(r.review_binding?.branch_id) || text(r.logged_branch_id)).toLowerCase();
     if (branch && branch !== source.branchId) return [];
     return [r.status_source === 'derived' && !findingsOf(r).length ? savedFindings(r, stateRoot, cwd) : r];
@@ -121,9 +125,12 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
       const key = findingKey(f);
       if (!key) continue;
       const commit = text(r.commit_full).toLowerCase(), held = open.get(key);
-      if (holdsOpen(f, outsideDiff) || (!held && awaitsConfirmation(f))) {
+      if (r.skill === READER_ANSWER) { for (const x of open.values()) x.closures.push({ key, row: r }); continue; }
+      const raised = holdsOpen(f, outsideDiff), byAuthor = !raised && awaitsConfirmation(f);
+      if (held && byAuthor) held.closures = held.closures.filter(c => c.row.skill !== READER_ANSWER || text(c.row.commit_full) === commit);
+      if (raised || (!held && byAuthor)) {
         const severity = held && isRank4Severity(held.severity) ? held.severity : text(f.severity) || 'unclassified';
-        open.set(key, { finding: key, severity, summary: text(f.summary) || text(f.title), commit, gate: hasGateTag(f) || !!held?.gate, unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), paths: pathsOf(f, key), closures: [] });
+        open.set(key, { finding: key, severity, summary: text(f.summary) || text(f.title), commit, gate: hasGateTag(f) || !!held?.gate, byAuthor, unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), paths: pathsOf(f, key), closures: [] });
         continue;
       }
       if (held?.unnamed && isFiledAsNote(f) && statedCategory(f) !== '' && !findingBlocks(f)) { open.delete(key); continue; }
@@ -152,7 +159,8 @@ function sameSpot(a: string, b: string): boolean {
 }
 
 export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingClosureInput): UnprovenFinding[] {
-  const open = collectOpen(readShipRows(cwd, env, o), makeLazyOutsideDiff(cwd, o.base, env, o.head));
+  const claimed = (o.claimed ?? []).map(f => ({ ...f, status: undefined, disposition: undefined, action: 'fixed' }));
+  const open = collectOpen([{ commit_full: o.head, tree: o.tree, findings: claimed }, ...readShipRows(cwd, env, o)], makeLazyOutsideDiff(cwd, o.base, env, o.head));
   const known = new Map<string, boolean>();
   const once = (key: string, read: () => boolean): boolean => { const had = known.get(key); if (had !== undefined) return had; const v = read(); known.set(key, v); return v; };
   const ok = (args: string[]) => once(args.join('\0'), () => spawnSync('git', args, { cwd, timeout: 30_000 }).status === 0);
@@ -167,8 +175,12 @@ export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingCl
   };
   const at = (x: OpenFinding, commit: string) => (x.committed ? movedTo(cwd, x.finding, x.commit, commit) : x.finding);
   const answers = (x: OpenFinding, c: { key: string; row: Row }) => c.key === x.finding || (sameSpot(c.key, x.finding) && c.key === at(x, text(c.row.commit_full).toLowerCase()));
+  let docsOnly: boolean | undefined;
+  const shipsNoCode = () => (docsOnly ??= needsNoReader(cwd, o.base, o.head));
   return open.filter(x => {
-    if ((x.committed && isAncestor(x.commit, o.baseRef)) || (!x.gate && x.closures.some(c => answers(x, c) && stillHolds(x, c.row)))) return false;
+    if (x.committed && isAncestor(x.commit, o.baseRef)) return false;
+    const answered = x.gate ? [] : x.closures.filter(c => (!x.byAuthor || c.row.skill === READER_ANSWER) && answers(x, c));
+    if (answered.some(c => stillHolds(x, c.row)) || (answered.length && shipsNoCode())) return false;
     return !o.isRuled(x.finding, x.gate) && !o.isRuled(at(x, o.head), x.gate);
   }).map(({ finding, severity, summary, commit, gate }) => ({ finding, severity, summary, commit, ...(gate ? { gate: true as const } : {}) }));
 }

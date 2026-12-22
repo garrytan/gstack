@@ -29,6 +29,7 @@ import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, isDocsOnlyOutsideScope, promptHash, earlierOpenText, renderBrief, sectionTextsAll, sliceDiff, sliceNote, withWorkspace, type BriefRole, type EarlierOpenFinding, type Slots, type TreeCheck } from '../lib/review-brief';
 import { ledgerFindings, activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
+import { recordReaderAnswers } from '../lib/reader-answer';
 import { withFileLock } from '../lib/spend-ledger';
 import { citationOut, citationSend, recheckCitation, type CitationProof } from '../lib/review-citation';
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
@@ -1115,13 +1116,14 @@ function passStep(cmd: string): number {
     const audit = m.readers.find(x => x.reader === flag('--reader'));
     if (flag('--state') === 'collected' && audit?.prompt_file && audit.tree !== undefined) {
       if (!flag('--output')) { process.stderr.write(`gstack-review-dispatch mark: ${audit.reader} is collected with --output <its reply>, which must prove the checkout it reviewed\n`); return EXIT.usage; }
-      const tree = checkReviewedTree(readFile(flag('--output'), 'reader output')!, audit.tree);
+      const reply = readFile(flag('--output'), 'reader output')!, tree = checkReviewedTree(reply, audit.tree);
       if (!tree.ok) {
         markReader(m, audit.reader, 'failed', { output: flag('--output'), error: `reviewed another tree: ${tree.reported}` });
         writeManifest(file, m);
         process.stdout.write(wrongTree(audit.reader, tree));
         return EXIT.fail;
       }
+      process.stdout.write(recordReaderAnswers(checkoutRoot(), process.env, { reader: audit.reader, reply, tree: tree.expected, output: flag('--output')! }));
     }
     const r = markReader(m, flag('--reader') ?? '', flag('--state') as ReaderState, { path: flag('--path'), output: flag('--output'), error: flag('--error') });
     writeManifest(file, m);
@@ -1449,6 +1451,7 @@ function main(): number {
       }
       process.stdout.write(`COLLECT: reader=${reader} findings=${r.lines.length} sha256=${r.sha} merged=${merged}\n`);
       if (r.verdict) process.stdout.write(verdictLine(reader, r.verdict, r.lines.filter(l => /#(?:\d+\.)?v\d+$/.test(l.id)).map(l => l.id)));
+      if (effectiveTree) process.stdout.write(recordReaderAnswers(checkoutRoot(), process.env, { reader, reply: output, tree: effectiveTree.expected, output: outFile! }));
       return EXIT.ok;
     });
   }

@@ -365,13 +365,16 @@ the reviewers' briefs, `gstack-ship-receipt` and the ship queue read one answer
 (`lib/review-finding-closure.ts`) from the branch's whole review log, so it holds
 across passes and across /gstack-ship runs. Three things close it:
 
-- **A later completed review answers it by id.** Every reader's brief lists the
-  open ids and asks for each one. The review-log row then carries the finding
-  with `"status":"verified_closed"`, `"disposition":"fixed"` (or no disposition,
-  or `"action":"fixed"`, in an inline row) and `evidence`: `revision_sha`,
-  `reproducer_type`, `reproducer_ref` and `verification_receipt`, naming what was
-  read or run. The same form covers a fix, a false alarm and a finding that no
-  longer applies.
+- **A later reviewer answers it by id.** Every reader's brief lists the open ids
+  and asks for a line `EARLIER_CLOSED: <id> | <proof>`. When gstack saves the
+  reply it records that answer in the branch's review log, with the reader, the
+  commit it read and the reply's hash (`EARLIER_ANSWERED:`), so nobody copies it.
+  The same line covers a fix, a false alarm and a finding that no longer applies.
+  `gstack-review-log` also takes the finding with `"status":"verified_closed"` and
+  `evidence`, inline or through `--findings` with `"disposition":"fixed"`, but
+  refuses it when no saved reply answers that id for the current code
+  (`REVIEW_ANSWER_UNPROVEN`). Rows logged that way before this rule still count for
+  a finding a review raised as open.
 - **Its owner rules on it**: a [ruled note](ship-policy.md#ruled-notes), or a
   [gate disposition](ship-policy.md#gate-dispositions) for a gate finding.
 - **It is deferred on a file the PR does not touch**, which the PR diff proves.
@@ -382,9 +385,9 @@ row for the same id that names an ordinary one. A critical, or a finding that wa
 ever logged as blocking, is not.
 
 A critical or blocking HIGH that its author logged as `fixed` or `auto-fixed`
-counts as open too, even when no review ever logged it as open. The review its fix
-gets anyway is asked about it by id. A `MEDIUM` or a note its author fixed needs
-no answer.
+counts as open too, even when no review ever logged it as open. Only a reviewer's
+saved reply or an owner's ruling closes it. The review its fix gets anyway is asked
+about it by id. A `MEDIUM` or a note its author fixed needs no answer.
 
 Nothing else closes one: not a lower severity, a note, a reworded category, a new
 run, a clean review that does not mention it, a changed line, a `Review-Finding:`
@@ -392,7 +395,8 @@ trailer or an `auto-fixed` row. Those are evidence for the reviewer who answers.
 
 An answer holds while the finding's file is unchanged. A later commit that touches
 only other files, a version stamp, a plain docs edit or a clean base merge keeps
-it; an edit to the file needs a new answer. A finding with no file needs its answer
+it; an edit to the file needs a new answer, unless the PR now ships only docs that
+no reader has to review. A finding with no file needs its answer
 at the commit being shipped, or one that differs only by those carried changes.
 
 The same rule holds when the record moves. After a recorded branch rename the

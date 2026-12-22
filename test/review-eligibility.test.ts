@@ -15,6 +15,7 @@ import { ready, type QueueContext } from '../lib/ship-queue';
 import { landDirect, verifyPin } from '../lib/ship-queue-land-direct';
 import { promptHash } from '../lib/review-brief-check';
 import { seedRecordedReview } from './helpers/recorded-review-fixture';
+import { saveReaderAnswers } from './helpers/reviewer-answer';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -46,6 +47,7 @@ function fixture() {
   git('checkout', '-qb', branch);
   fs.writeFileSync(path.join(work, 'changelog.d', `${branch}.md`), 'Check the buffer size.\n');
   fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = 0;\n');
+  fs.writeFileSync(path.join(work, 'limits.ts'), 'export const limit = 0;\n');
   git('add', '.');
   git('commit', '-qm', 'first version');
   const call = (tool: string, ...args: string[]) => runBin(repo, `gstack-${tool}`, args);
@@ -56,14 +58,14 @@ function fixture() {
   };
   const log = path.join(repo.home, 'projects', ok('slug', '--get', 'SLUG'), `${branch}-reviews.jsonl`);
   const start = () => ok('review-log', '--start', 'review');
-  ok('review-log', '--finish', start(), JSON.stringify({ ...pass, converged: false, findings: [{ id: 'first', action: 'fixed', severity: 'CRITICAL' }] }));
+  ok('review-log', '--finish', start(), JSON.stringify({ ...pass, converged: false, findings: [{ id: 'first', path: 'limits.ts', action: 'fixed', severity: 'CRITICAL' }] }));
+  fs.writeFileSync(path.join(work, 'limits.ts'), 'export const limit = 1;\n');
   fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = 1;\n');
   git('commit', '-qam', 'fix size');
   git('push', '-qu', 'origin', branch);
   const head = git('rev-parse', 'HEAD');
   const tree = git('rev-parse', 'HEAD^{tree}');
-  ok('review-log', '--finish', ok('review-log', '--start', 'review-fix-check'), JSON.stringify({ ...pass, skill: 'review-fix-check', findings: [{ id: 'first', severity: 'CRITICAL', status: 'verified_closed',
-    evidence: { revision_sha: head, reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'worker.ts:1', verification_receipt: 'reader: size is 1' } }] }));
+  saveReaderAnswers(repo, ['first']);
   const run = path.join(root, 'second');
   fs.mkdirSync(run);
   const since = new Date().toISOString();

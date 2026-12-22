@@ -15,6 +15,7 @@ import { blockingFindingsWithoutProof } from '../lib/review-finding-closure';
 import { readManifest } from '../lib/review-pass';
 import { runScriptSync } from '../lib/script-invocation';
 import { seedRecordedReview, withRecordedReview } from './helpers/recorded-review-fixture';
+import { saveReaderAnswers } from './helpers/reviewer-answer';
 import { gitArgvIn } from './helpers/scratch-repo';
 
 const BIN = path.join(path.resolve(import.meta.dir, '..'), 'bin');
@@ -73,7 +74,9 @@ function branch() {
     head: () => git('rev-parse', 'HEAD'),
     commit: (file: string, text: string, message = 'change') => { put(file, text); git('commit', '-qam', message); },
     newRun: () => { Bun.sleepSync(1_100); since = new Date().toISOString(); },
-    review: (findings: Finding[], o: { pass?: number; skill?: string; file?: boolean; recorded?: boolean } = {}) => {
+    review: (findings: Finding[], o: { pass?: number; skill?: string; file?: boolean; recorded?: boolean; unanswered?: boolean } = {}) => {
+      const answered = findings.filter(f => f.status === 'verified_closed').map(f => String(f.fingerprint));
+      if (answered.length && !o.unanswered) saveReaderAnswers({ work, env }, answered);
       const open = findings.filter(f => f.action === 'open'), skill = o.skill ?? 'review';
       if (o.recorded) seedRecordedReview({ work, env, root, pass: o.pass, row: null });
       const token = ok('gstack-review-log', '--start', skill).out.trim().split('\n')[0]!;
@@ -227,7 +230,7 @@ onPosix('an open blocking finding outlives its record moving', () => {
     b.review([critical]);
     fs.rmSync(b.log());
     fs.mkdirSync(b.log());
-    const found = blockingFindingsWithoutProof(b.work, b.env, { reviewLogs: [{ file: b.log(), branchId: 'b' }], stateRoot: path.join(b.root, 's'), head: b.head(), tree: b.git('rev-parse', 'HEAD^{tree}'), base: 'main', baseRef: 'origin/main', isRuled: () => false });
+    const found = blockingFindingsWithoutProof(b.work, b.env, { reviewLogs: [{ file: b.log(), branchId: 'b' }], stateRoot: path.join(b.root, 's'), branch: 'feat', head: b.head(), tree: b.git('rev-parse', 'HEAD^{tree}'), base: 'main', baseRef: 'origin/main', isRuled: () => false });
     expect(found.map(f => f.finding)).toEqual(['unreadable-review-log:feat-reviews.jsonl']);
     fs.rmdirSync(b.log());
     expect(openIds(b)).toEqual([]);
