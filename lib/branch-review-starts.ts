@@ -12,16 +12,18 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { types as utilTypes } from 'node:util';
 import type { Env } from './approval-record';
+import { branchRoundsPath, passNamed, recordedPasses, type RecordedPass } from './branch-rounds-path';
+import { isFiledAsNote, statedCategory } from './finding-category';
 import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
 import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import {
   classifyFindingState, classifyReviewLogRowStatus, DERIVED_FAILED_SYM, findingBlocks, findingId, isOpenFinding,
-  hasGateTag, isRank4Severity, resolveAuthoritativeRowFindings, RESOLVED_FINDINGS_SYM,
+  hasGateTag, isAuthorizedNonBlockingNote, isRank4Severity, resolveAuthoritativeRowFindings, RESOLVED_FINDINGS_SYM,
   rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers,
   VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM,
 } from './review-finding-state';
-import { ledgerIdOf } from './review-ledger-id';
+import { ledgerIdOf, parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 
 export {
@@ -469,7 +471,7 @@ export function parsePlanHistoryArgs(args: readonly string[]): { priorRounds: nu
 export function resolveRowFindingsIfDerived(
   row: Record<string, any>,
   findingsCtx?: { stateRoot: string; cwd: string },
-): { row: Record<string, any>; failed: boolean } {
+): { row: Record<string, any>; failed: boolean; /** Its findings file is unchanged, and the blocking rules moved since it was logged. */ moved?: true } {
   const hasFileRef = (row.findings_file !== undefined && row.findings_file !== null)
     || (row.findings_sha256 !== undefined && row.findings_sha256 !== null);
   if (hasFileRef && row.findings !== undefined && row.findings !== null && !(Array.isArray(row.findings) && row.findings.length === 0)) {
@@ -480,8 +482,9 @@ export function resolveRowFindingsIfDerived(
   if (hasFileRef && !findingsCtx) return { row, failed: true };
   if (!findingsCtx && row.status_source !== 'derived') return { row, failed: false };
   const res = resolveAuthoritativeRowFindings(stripNullVoiceCounts(row), findingsCtx?.stateRoot ?? '', findingsCtx?.cwd ?? '');
-  if (!res.ok) return { row, failed: true };
+  if (!res.ok && !res.findings) return { row, failed: true };
   const { findings_file: _ff, findings_sha256: _fs, ...rest } = row;
+  if (!res.ok) return { row: { ...rest, findings: res.findings }, failed: false, moved: true };
   return { row: res.findings.length > 0 ? { ...rest, findings: res.findings } : (row.findings_file != null ? { ...rest, findings: [] } : row), failed: false };
 }
 
@@ -815,23 +818,21 @@ export function hasVoiceRowAt(
   return false;
 }
 
-/** The blockers the voices left open at this revision, less those a later review of the same tree verified closed by their ledger id. */
-export function readVoiceOpenBlockersAt(
-  reviewLogPath: string,
-  rev: { head: string; tree: string },
-  resolveCommitFn: (commit: string) => { head: string; tree: string },
-  findingsCtx?: { stateRoot: string; cwd: string; base?: string },
-  env: Env = process.env,
-  branchId?: string,
-  matchMode: 'exact' | 'tree' | 'amended-tree' = 'exact',
-): string[] {
+type ResolveCommit = (commit: string) => { head: string; tree: string };
+type VoiceMatch = 'exact' | 'tree' | 'amended-tree';
+interface RowAt { r: Record<string, any>; row: Record<string, any>; failed: boolean; moved?: true; /** A second-opinion row whose open findings count at this revision; the others can only answer one. */ counted: boolean }
+
+const reviewedTree = (r: Record<string, any>): boolean => r.completed === true && String(r.review_binding?.state ?? '').trim().toLowerCase() === 'verified'
+  && /^(?:clean|passed|issues_found|issues_open)$/i.test(String(r.status ?? '').trim());
+
+/** The /ship review and second-opinion rows of this revision's tree, oldest first. One that only newer blocking rules reopened leaves once a later second opinion of its kind reviewed the tree. */
+function reviewRowsAt(
+  reviewLogPath: string, rev: { head: string; tree: string }, resolveCommitFn: ResolveCommit, findingsCtx: { stateRoot: string; cwd: string; base?: string } | undefined, env: Env, branchId: string | undefined, matchMode: VoiceMatch,
+): RowAt[] {
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
-  const expBid = branchId?.toLowerCase();
-  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env, rev.head);
-  const out = new Set<string>();
-  const byLedgerId = new Map<string, string[]>();
+  const expBid = branchId?.toLowerCase(), rows: RowAt[] = [];
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let r: Record<string, any>;
@@ -845,49 +846,49 @@ export function readVoiceOpenBlockersAt(
     const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
     if (rowTree !== rev.tree) continue;
     const counted = r.skill !== 'review' && !(matchMode === 'exact' && head !== rev.head) && !(matchMode === 'amended-tree' && head === rev.head);
-    const eff = resolveRowFindingsIfDerived(r, findingsCtx);
-    const open = counted ? rowOpenBlockers(eff.row, outsideDiff) : [];
-    for (const b of open) out.add(b);
-    for (const f of Array.isArray(eff.row.findings) ? eff.row.findings : []) {
-      const id = f && typeof f === 'object' ? ledgerIdOf(f) : undefined;
-      if (!id) continue;
-      if (open.includes(findingId(f))) byLedgerId.set(id, [...(byLedgerId.get(id) ?? []), findingId(f)]);
-      else if (classifyFindingState(f).isClosed) for (const b of byLedgerId.get(id) ?? []) out.delete(b);
+    rows.push({ r, ...resolveRowFindingsIfDerived(r, findingsCtx), counted });
+  }
+  return rows.filter((x, i) => !(x.moved && rows.slice(i + 1).some(y => y.r.skill === x.r.skill && !y.failed && !y.moved && reviewedTree(y.r))));
+}
+
+/**
+ * The blockers the second opinions left open at this revision, less those a completed later review of the same tree answered by their ledger
+ * id: verified closed, or given a category when the only thing wrong was that a note had none. A gate-tagged one closes only on its own terms.
+ */
+export function readVoiceOpenBlockersAt(
+  reviewLogPath: string, rev: { head: string; tree: string }, resolveCommitFn: ResolveCommit, findingsCtx?: { stateRoot: string; cwd: string; base?: string }, env: Env = process.env, branchId?: string, matchMode: VoiceMatch = 'exact',
+): string[] {
+  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env, rev.head);
+  let passes: RecordedPass[] | undefined;
+  // Every /ship run starts again at p1, so an id names a finding only together with the run its pass directory was in when the row was logged.
+  const runOf = (id: string, r: Record<string, any>): string | undefined => {
+    const dir = parsePassQualifiedLedgerId(id)?.passDir;
+    if (!dir || !findingsCtx) return undefined;
+    try { passes ??= recordedPasses(branchRoundsPath(findingsCtx.cwd, env).file, env); } catch { passes = []; }
+    return (passNamed(passes, dir, String(r.timestamp ?? '')) ?? passNamed(passes, dir.replace(/-voices$/, ''), String(r.timestamp ?? '')))?.out;
+  };
+  let open: Array<{ fp: string; id?: string; r: Record<string, any>; f: Record<string, any> }> = [];
+  for (const { r, row, counted } of reviewRowsAt(reviewLogPath, rev, resolveCommitFn, findingsCtx, env, branchId, matchMode)) {
+    for (const f of Array.isArray(row.findings) ? row.findings : []) {
+      if (!f || typeof f !== 'object') continue;
+      const id = ledgerIdOf(f);
+      if (counted && rowOpenBlockers({ findings: [f] }, outsideDiff).length) { open.push({ fp: findingId(f), id, r, f }); continue; }
+      if (!id || !reviewedTree(r)) continue;
+      const qualified = !!parsePassQualifiedLedgerId(id), closed = classifyFindingState(f).isClosed, named = isAuthorizedNonBlockingNote(f) && statedCategory(f) !== '';
+      open = open.filter(o => !(o.id && !hasGateTag(o.f) && (closed || (named && isFiledAsNote(o.f) && !statedCategory(o.f) && !findingBlocks({ ...o.f, category: statedCategory(f) })))
+        && (qualified ? rowFindingMatchesOpenId(o.r, { ledger_id: o.id }, id, '') : o.id === id && o.r.pass === r.pass)
+        && runOf(id, o.r) === runOf(id, r)));
     }
   }
-  return [...out];
+  return [...new Set(open.map(o => o.fp))];
 }
 
 export function hasUnlocatedVoiceBlockerAt(
-  reviewLogPath: string,
-  rev: { head: string; tree: string },
-  resolveCommitFn: (commit: string) => { head: string; tree: string },
-  findingsCtx?: { stateRoot: string; cwd: string; base?: string },
-  env: Env = process.env,
-  branchId?: string,
-  matchMode: 'exact' | 'tree' | 'amended-tree' = 'exact',
+  reviewLogPath: string, rev: { head: string; tree: string }, resolveCommitFn: ResolveCommit, findingsCtx?: { stateRoot: string; cwd: string; base?: string }, env: Env = process.env, branchId?: string, matchMode: VoiceMatch = 'exact',
 ): boolean {
-  if (!fs.existsSync(reviewLogPath)) return false;
-  let text = '';
-  try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return false; }
-  const expBid = branchId?.toLowerCase();
   const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env, rev.head);
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    let r: Record<string, any>;
-    try { r = JSON.parse(line); } catch { continue; }
-    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? '')) || !isAuthoritativeForChannel(r, env)) continue;
-    const rowBid = rowBranchIdOf(r);
-    if (expBid && rowBid && rowBid !== expBid) continue;
-    const rawCommit = typeof r.commit_full === 'string' && SHA40_RE.test(r.commit_full) ? r.commit_full : String(r.commit ?? '');
-    if (!rawCommit) continue;
-    const { head, tree } = resolveCommitFn(rawCommit);
-    const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
-    if (rowTree !== rev.tree || (matchMode === 'exact' && head !== rev.head) || (matchMode === 'amended-tree' && head === rev.head)) continue;
-    const eff = resolveRowFindingsIfDerived(r, findingsCtx);
-    if (eff.failed || hasUnlocatedVoiceBlocker(r, outsideDiff, findingsCtx)) return true;
-  }
-  return false;
+  return reviewRowsAt(reviewLogPath, rev, resolveCommitFn, findingsCtx, env, branchId, matchMode)
+    .some(x => x.counted && (x.failed || hasUnlocatedVoiceBlocker(x.r, outsideDiff, findingsCtx)));
 }
 
 export function readManifestMeta(manifestFile?: string): ManifestStartMeta | null {

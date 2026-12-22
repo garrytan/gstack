@@ -9,6 +9,8 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { hasUnlocatedVoiceBlockerAt, readVoiceOpenBlockersAt } from '../lib/branch-review-starts';
 import { checkoutTree } from '../lib/review-brief';
 import { readManifest } from '../lib/review-pass';
 import { runScriptSync } from '../lib/script-invocation';
@@ -50,14 +52,14 @@ function branch() {
     return { status: r.status, out: String(r.stdout ?? ''), err: String(r.stderr ?? '') };
   };
   const ok = (name: string, ...args: string[]) => { const r = bin(name, ...args); expect(r.status, `${name} ${args[0]}: ${r.err}${r.out}`).toBe(0); return r; };
-  return { root, work, bin, ok };
+  return { root, work, state, env, bin, ok };
 }
 type Branch = ReturnType<typeof branch>;
 
 onPosix('a serious finding is logged under the category its review recorded', () => {
   /** One recorded pass whose first reader replies with `finding`, judged with `judged`; the other readers find nothing. */
-  function recordPass(b: Branch, finding: string, judged: Finding = {}, name = 'merged.jsonl') {
-    const out = path.join(b.root, 'run', 'p1'), merged = path.join(out, name), judgedFile = path.join(out, 'judged.jsonl');
+  function recordPass(b: Branch, finding: string, judged: Finding = {}, name = 'merged.jsonl', run = 'run') {
+    const out = path.join(b.root, run, 'p1'), merged = path.join(out, name), judgedFile = path.join(out, 'judged.jsonl');
     b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0');
     const mf = path.join(out, 'pass-manifest.json'), m = readManifest(mf);
     for (const [i, r] of m.readers.filter(x => x.file).entries()) {
@@ -125,6 +127,50 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     fs.writeFileSync(closed, `${JSON.stringify({ fingerprint: pass.id, severity: 'HIGH', disposition: 'fixed', status: 'verified_closed', evidence: { reproducer_ref: 'src/app.ts:3' } })}\n`);
     b.ok('gstack-review-log', '--finish', start(b), '--findings', closed, JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true }));
     expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
+  }, 120_000);
+
+  /** A second opinion on `finding` logged from a file, whose record then reads as it did before the blocking rules changed. */
+  function secondOpinion(b: Branch, name: string, before: Finding, finding: Finding) {
+    const file = path.join(b.root, `${name}.jsonl`), digest = () => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    fs.writeFileSync(file, `${JSON.stringify(before)}\n`);
+    b.ok('gstack-review-log', '--finish', b.ok('gstack-review-log', '--start', 'adversarial-review').out.trim().split('\n')[0]!, '--findings', file, JSON.stringify({
+      skill: 'adversarial-review', via: 'ship', pass: 1, source: 'in-host', phase: 'adversarial', gate: 'informational', completed: true, converged: true,
+    }));
+    const old = digest();
+    fs.writeFileSync(file, `${JSON.stringify(finding)}\n`);
+    for (const f of fs.readdirSync(b.root, { recursive: true, encoding: 'utf8' }).map(p => path.join(b.root, p))) if (f.endsWith('-reviews.jsonl')) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replaceAll(old, digest()));
+  }
+  /** What the branch still waits on at this commit from its second opinions. */
+  function waiting(b: Branch) {
+    const s = readBranchRoundSummary(b.work, b.env, { base: 'main' })!;
+    const at = [s.review_log, s.revision, () => s.revision, { stateRoot: b.state, cwd: b.work, base: 'main' }, b.env] as const;
+    return { open: readVoiceOpenBlockersAt(...at), unlocated: hasUnlocatedVoiceBlockerAt(...at), branch: s.unresolved_blockers };
+  }
+  const closedFile = (b: Branch, id: string) => { const f = path.join(b.root, 'closed.jsonl'); fs.writeFileSync(f, `${JSON.stringify({ fingerprint: id, severity: 'HIGH', disposition: 'fixed', status: 'verified_closed', evidence: { reproducer_ref: 'src/app.ts:3' } })}\n`); return f; };
+  const again = JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true });
+
+  test('a second opinion logged from a file before the rule clears with one answer by id or a fresh review', () => {
+    const plain = { path: 'src/app.ts', line: 3, category: 'performance' }, id = 'p1/specialist-batched#1', docs = { fingerprint: 'docs/a.md:1:docs', severity: 'INFORMATIONAL', category: 'docs', action: 'noted', blocking: false };
+    const open = { open: [id], unlocated: false, branch: [id] };
+    for (const how of ['closed', 'named', 'fresh']) {
+      const b = branch(), pass = recordPass(b, specialist('performance'));
+      expect(pass.id).toBe(id);
+      expect(log(b, start(b), docs).status).toBe(0);
+      secondOpinion(b, 'voice', noted(pass.id, plain), noted(pass.id, { ...plain, category: undefined }));
+      expect(waiting(b), how).toEqual(open);
+      if (how === 'closed') b.ok('gstack-review-log', '--finish', start(b), '--findings', closedFile(b, pass.id), again);
+      if (how === 'named') expect(log(b, start(b), noted(pass.id, plain), 2).status).toBe(0);
+      if (how === 'fresh') { secondOpinion(b, 'again', docs, docs); expect(log(b, start(b), docs, 2).status).toBe(0); }
+      expect(waiting(b), how).toEqual({ open: [], unlocated: false, branch: [] });
+    }
+  }, 240_000);
+
+  test('an answer from a later run does not close an earlier run\'s second-opinion finding with the same id', () => {
+    const b = branch(), pass = recordPass(b, specialist('privacy')), held = { ledger_id: pass.id, path: 'src/app.ts', line: 3, severity: 'HIGH', category: 'privacy', action: 'open', blocking: true };
+    secondOpinion(b, 'voice', held, held);
+    recordPass(b, specialist('privacy'), {}, 'merged.jsonl', 'later');
+    b.ok('gstack-review-log', '--finish', start(b), '--findings', closedFile(b, pass.id), again);
+    expect(waiting(b).open).toEqual([pass.id]);
   }, 120_000);
 
   const closings: Finding[] = [{ action: undefined }, { action: 'open' }, { action: 'accepted' }, { action: undefined, disposition: 'accepted' }, { action: undefined, disposition: 'rejected', category: 'performance' }];

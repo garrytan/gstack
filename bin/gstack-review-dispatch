@@ -173,12 +173,13 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       outside voice's, when it holds no finding, is recorded as unavailable coverage instead --unavailable '<reason>' (the outside voice only; refused when the
       output holds findings) records its failure text as missing coverage: COLLECT_UNAVAILABLE, and verify prints UNAVAILABLE and unavailable=N, never a review
   judge --ledger <f> --merged <merged.jsonl> --judged <judged.jsonl>
-      judged lines {"id","severity","category"?,"reason"?,"duplicate_of"?}: every merged id kept at its severity or above (a
+      judged lines {"id","severity","category"?,"path"?,"reason"?,"duplicate_of"?}: every merged id kept at its severity or above (a
       duplicate folds into one at least as severe); added and promoted findings need a reason. JUDGMENT: ok …, or
       JUDGMENT_REJECTED: dropped=… downgraded=… (exit 1). An empty merged.jsonl needs no judged file: judge writes an
       empty one and prints JUDGMENT: ok nothing to judge; a merge with findings and no judged file is refused (exit 2).
       CATEGORY_MISSING: <ids> lists HIGH and CRITICAL findings whose reviewer gave no category: add "category" to those lines
-      (what the harm is: privacy, data-loss, performance) and judge again, or gstack-review-log refuses to log them as notes
+      (what the harm is: privacy, data-loss, performance), and "path" (its file) when the reviewer recorded none, since only a recorded
+      file lets a protected finding be deferred as outside the diff; then judge again, or gstack-review-log refuses to log them as notes
   stage-status --manifest <file> [--ledger <file>] [--json]
       prints exact-tree bound, incomplete, and stale stage status (exits 0 only when all mandatory stages are bound on a clean tree)
   resume --manifest <file> --reader <reader>
@@ -1467,7 +1468,7 @@ function main(): number {
     process.stdout.write(r.ok ? `JUDGMENT: ok added=${r.added.length} promoted=${r.promoted.length} folded=${r.folded.length}${r.dismissed.length ? ` dismissed=${r.dismissed.length}` : ''}\n`
       : `JUDGMENT_REJECTED: dropped=${JSON.stringify(r.dropped)} downgraded=${JSON.stringify(r.downgraded)} unexplained=${JSON.stringify(r.unexplained)} invalid=${JSON.stringify(r.invalid)} (lead judgment may add or promote a finding, never drop or downgrade one; a summary_candidate line may be lowered with a reason, and so may a native adversarial line stating Blocks: no, to its one stated Severity and no lower)\n`);
     const unnamed = r.ok ? ledgerFindings(ledger).filter(f => f.rank >= 3 && !f.category).map(f => f.id) : [];
-    if (unnamed.length) process.stderr.write(`CATEGORY_MISSING: ${unnamed.join(' ')} (say what each is about with "category" in ${judged}, or in a copy if an entry was logged from it, then judge that file; gstack-review-log refuses to log one as a note without it)\n`);
+    if (unnamed.length) process.stderr.write(`CATEGORY_MISSING: ${unnamed.join(' ')} (say what each is about with "category", and which file it is in with "path" when the reviewer recorded none, in ${judged}, or in a copy if an entry was logged from it, then judge that file; gstack-review-log refuses to log one as a note without it)\n`);
     return r.ok ? EXIT.ok : EXIT.fail;
   }
   if (cmd === 'verify') {

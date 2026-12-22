@@ -262,11 +262,11 @@ function validateClaimedInlineFindings(row: Record<string, unknown>, list: Array
   return ['clean', 'passed'].includes(tok(row.status)) || recT > 0;
 }
 
-export function resolveAuthoritativeRowFindings(row: Record<string, unknown>, stateRoot: string, cwd: string): { ok: true; findings: Array<Record<string, unknown>> } | { ok: false; reason: string } {
+export function resolveAuthoritativeRowFindings(row: Record<string, unknown>, stateRoot: string, cwd: string): { ok: true; findings: Array<Record<string, unknown>> } | { ok: false; reason: string; /** As hydrateRowFindings. */ findings?: Array<Record<string, unknown>> } {
   if (typeof row.status !== 'string' || !row.status.trim() || NUMERIC_COUNT_KEYS.some(k => row[k] !== undefined && (typeof row[k] !== 'number' || !Number.isFinite(row[k]) || (row[k] as number) < 0))) return { ok: false, reason: 'review_row_invalid_status_or_counts' };
   if (row.findings_file !== undefined && row.findings_file !== null) {
     const h = hydrateRowFindings(row, { stateRoot, cwd });
-    return h.ok ? { ok: true, findings: h.findings.map(stripVoiceMeta) } : { ok: false, reason: h.reason };
+    return h.ok ? { ok: true, findings: h.findings.map(stripVoiceMeta) } : { ok: false, reason: h.reason, ...(h.findings ? { findings: h.findings.map(stripVoiceMeta) } : {}) };
   }
   if (row.findings_sha256 !== undefined && row.findings_sha256 !== null) return { ok: false, reason: 'orphan_findings_sha256' };
   if (typeof row.findings === 'number' && Number.isInteger(row.findings) && row.findings >= 0 && row.findings <= 200 && row.status_source !== 'derived' && (row.via === null || row.via === undefined || row.via === 'ship')) {
