@@ -1,0 +1,1 @@
+- The nightly Windows test run finishes inside its time limit again: each part now gets at most 9 minutes of planned tests instead of 12, so a slow GitHub runner no longer cancels it. The `gstack-doctor` browser test, which runs the doctor nine times in a row, gets 60 seconds instead of 30.
