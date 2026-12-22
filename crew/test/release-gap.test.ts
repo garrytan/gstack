@@ -199,6 +199,14 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     expect(w.stable()).toBe(w.base);
 
     for (const kind of [SCHEDULE, {}, { ref: bad }]) { const again = w.run(kind); expect(again.cut, again.why).toBeNull(); }
+    // One of the daily check's three reads says the bad version was released; the others wrongly say it was not.
+    for (const honest of [0, 1, 2]) {
+      let reads = 0;
+      const gh: Gh = (args) => (args[1] === 'view' && args[2] === 'v1.0.1' && reads++ !== honest ? { status: 1, stdout: '', stderr: 'release not found (HTTP 404)' } : w.gh(args));
+      const day = planDaily({ repo: 'o/r', git: w.git, gh, now: () => released + 24 * H, scheduled: true });
+      expect(day.planned.ok, 'read ' + honest).toBe(false);
+      expect(reads).toBeGreaterThan(honest);
+    }
     const fix = w.land();
     for (const at of [H, GAP - M]) {
       w.clock.now = released + at;
@@ -214,7 +222,7 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     expect(w.run({ ref: bad }).why).toStartWith('REFUSED: v1.0.1 was already released and stable was rolled back from it');
     w.broken.tagRead = '';
     for (const read of ['--points-at=' + bad, bad + ':VERSION']) {
-      const git: Git = (args) => (args.includes(read) ? { ok: false, out: 'fatal: unable to read tree' } : w.git(args));
+      const git: Git = (args) => (args.includes(read) ? { ok: false, out: '' } : w.git(args));
       expect(planRelease({ repo: 'o/r', git, gh: w.gh, now: () => released + H, ref: fix })).toMatchObject({ ok: false, code: 'FLOOR_UNKNOWN' });
     }
     for (let n = 0; n < 25; n++) w.must('tag', 'v9.9.' + n, fix);
@@ -235,9 +243,13 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     w.broken.create = true;
     expect(w.run(SCHEDULE).cut).toBeNull();
     expect(w.stable()).toBe(bad);
+    // A second run that planned the same cut finds stable already moved and must not push it again: a rollback just before that push would be undone.
+    const pushes: string[] = [];
+    const finish = () => { if (!overlapping.ok) throw new Error(overlapping.message); return cutRelease(overlapping.plan, { repo: 'o/r', git: (args) => { if (args[0] === 'push') pushes.push(args.at(-1)!); return w.git(args); }, gh: w.gh, notesDir: w.root }).lines; };
+    expect(finish().at(-1)).toStartWith('RELEASE: create failed');
+    expect(pushes).toEqual(['refs/tags/v1.0.1']);
     w.broken.create = false;
     w.clock.now += H;
-    w.runbook('GOOD=$(git rev-parse');
     const shim = path.join(w.root, 'shim'), calls = path.join(w.root, 'calls');
     fs.mkdirSync(shim);
     fs.writeFileSync(path.join(shim, 'gh'), '#!/usr/bin/env bash\necho "$*" >> ' + calls + '\n[ "$2" != view ]\n', { mode: 0o755 });
@@ -245,8 +257,8 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     expect(fs.readFileSync(calls, 'utf8')).toContain('release create v1.0.1 --verify-tag --prerelease');
     w.published.set('v1.0.1', w.clock.now);
     const withdrawn = w.clock.now;
-    if (!overlapping.ok) throw new Error(overlapping.message);
-    expect(cutRelease(overlapping.plan, { repo: 'o/r', git: w.git, gh: w.gh, notesDir: w.root }).lines.at(-1)).toBe('STABLE: refused: v1.0.1 was released after this run planned it');
+    w.runbook('GOOD=$(git rev-parse');
+    expect(finish().at(-1)).toStartWith('STABLE: refused: this changed after the run planned it: REFUSED: v1.0.1 was already released and stable was rolled back from it');
     expect(w.stable()).toBe(w.base);
 
     const fix = w.land();
@@ -276,18 +288,44 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     expect(w.run(SCHEDULE).cut).toBe('v1.0.3');
     expect(w.stable()).toBe(fix);
 
+    // A run that planned while v1.0.4 was unfinished sees it released and rolled back before its own push.
+    const plans = [fix, w.land(), w.land()].slice(1).map((ref) => {
+      w.clock.now += 25 * H;
+      const p = planRelease({ repo: 'o/r', git: w.git, gh: w.gh, now: () => w.clock.now, floorHours: 0, ref });
+      if (!p.ok) throw new Error(p.message);
+      if (p.plan.tag === 'v1.0.4') cutRelease(p.plan, { repo: 'o/r', git: w.noStable, gh: w.gh, notesDir: w.root });
+      return p.plan;
+    });
+    const cut = (n: number) => cutRelease(plans[n]!, { repo: 'o/r', git: w.git, gh: w.gh, notesDir: w.root });
+    // stable moved between the last check and the push: the lease stops it.
+    const racing: Git = (args) => { if (args[0] === 'push' && args.at(-1)!.endsWith(':refs/heads/stable')) w.must('push', '-q', '--force', 'origin', w.base + ':refs/heads/stable'); return w.git(args); };
+    expect(cutRelease(plans[0]!, { repo: 'o/r', git: racing, gh: w.gh, notesDir: w.root }).lines.at(-1)).toMatch(/^STABLE: push failed .*stale info/s);
+    expect(w.stable()).toBe(w.base);
+    w.must('push', '-q', '--force', 'origin', fix + ':refs/heads/stable');
+    expect(cut(0).ok).toBe(true);
+    w.must('push', '-q', '--force', 'origin', fix + ':refs/heads/stable');
+    w.clock.now += 6 * M;
+    expect(cut(1).lines.at(-1)).toStartWith('STABLE: refused: this changed after the run planned it: REFUSED_FLOOR: stable was rolled back from v1.0.4, released');
+    expect(w.stable()).toBe(fix);
+
     w.must('checkout', '-q', '-b', 'side');
-    w.commit('side', { VERSION: '1.0.3.1\n', 'CHANGELOG.md': '## [1.0.3.1] - 2026-12-15\n\n- **Side.**\n' });
-    w.must('tag', '-a', 'v1.0.3.1', '-m', 'made by hand');
+    w.commit('side', { VERSION: '1.0.5.1\n', 'CHANGELOG.md': '## [1.0.5.1] - 2026-12-15\n\n- **Side.**\n' });
+    w.must('tag', '-a', 'v1.0.5.1', '-m', 'made by hand');
     w.must('checkout', '-q', 'main');
     w.must('merge', '-q', '--no-ff', '-m', 'merge side', 'side');
     const next = w.land();
-    w.must('tag', 'v1.0.4', next);
+    w.must('tag', 'v1.0.6', next);
     w.clock.now += 25 * H;
-    expect(w.run(SCHEDULE).why).toStartWith('REFUSED: tag v1.0.4 is not an annotated release tag');
+    expect(w.run(SCHEDULE).why).toStartWith('REFUSED: tag v1.0.6 is not an annotated release tag');
     expect(w.stable()).toBe(fix);
-    w.must('tag', '-d', 'v1.0.4');
-    expect(w.run(SCHEDULE).cut).toBe('v1.0.4');
+    w.must('tag', '-d', 'v1.0.6');
+    expect(w.run(SCHEDULE).cut).toBe('v1.0.6');
+    // The first release of all has the same rule.
+    const first = w.land();
+    w.must('push', '-q', 'origin', ':refs/heads/stable');
+    w.must('update-ref', '-d', 'refs/remotes/origin/stable');
+    w.must('tag', 'v1.0.7', first);
+    expect(planRelease({ repo: 'o/r', git: w.git, gh: w.gh, now: () => w.clock.now, ref: first })).toMatchObject({ ok: false, code: 'REFUSED', message: expect.stringContaining('tag v1.0.7 is not an annotated release tag') });
   }, 60_000);
 
   // Value: protects=Garry's approval, given for that release, being the only way through the gap; fails_when=a verified security cut passes inside 24 h without one, one approval covers
@@ -302,7 +340,7 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     expect(bare.cut, bare.why).toBeNull();
     expect(bare.why).toStartWith('REFUSED_FLOOR: stable moved to v1.0.0 at 2026-12-15T14:01:00Z, 23.5 h ago; a run started by hand waits 24 h after a stable release, and a security cut inside that needs --security-approval');
     expect(bare.why).toContain('2026-12-16T14:01:00Z without that approval');
-    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1', 'Garry approved v1.0.1; hold v1.0.2']) {
+    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1', 'Garry approved v1.0.1; hold v1.0.2', 'Garry approved v1.0.1..v1.0.2', 'Garry approved v1.0.1, not 1.0.2']) {
       const wrong = w.run({ ref: fix, security, securityApproval: other });
       expect(wrong.why).toStartWith('REFUSED_SECURITY: the approval must name v1.0.1, the release it is for, and no other version');
     }
@@ -340,6 +378,13 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     w.must('tag', '-d', 'v1.0.5');
     const lost = () => { const p = planRelease({ repo: 'o/r', git: w.git, gh: w.gh, now: () => w.clock.now, ref: raced, security, securityApproval: 'Garry approved v1.0.5' }); if (!p.ok) throw new Error(p.message); return cutRelease(p.plan, { repo: 'o/r', git: w.git, gh: w.gh, notesDir: w.root }).lines.join('\n'); };
     for (const attempt of [1, 2]) expect(lost(), 'attempt ' + attempt).toContain('TAG: push failed');
+    // Or another run in this checkout pushed the ordinary tag after the approved one was planned.
+    w.must('push', '-q', 'origin', '--delete', 'v1.0.5');
+    w.must('tag', '-d', 'v1.0.5');
+    const planned = planRelease({ repo: 'o/r', git: w.git, gh: w.gh, now: () => w.clock.now, ref: raced, security, securityApproval: 'Garry approved v1.0.5' });
+    if (!planned.ok) throw new Error(planned.message);
+    w.must('tag', '-a', 'v1.0.5', '-m', 'gstack v1.0.5', raced);
+    expect(cutRelease(planned.plan, { repo: 'o/r', git: w.git, gh: w.gh, notesDir: w.root }).lines.at(-1)).toContain('REFUSED_SECURITY: tag v1.0.5 is already public and records no approval');
     expect(w.stable()).toBe(retried);
   }, 60_000);
 

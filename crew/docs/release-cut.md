@@ -299,15 +299,19 @@ dry run prints the plan and the limits' verdict (`FLOOR:` line) and exits 0.
 
 **Runs that overlap, and runs that stopped half-way.** One workflow run cuts at
 a time, and the push that moves `stable` fails if `stable` moved after the run
-read it, so of two cuts racing each other one releases and the other fails. A
+read it, so of two cuts racing each other one releases and the other fails.
+Right before that push the run reads origin again and repeats every check, so a
+release, tag or rollback made since it planned stops it. A
 cut pushes its tag, then moves `stable`, then publishes the release:
 
 - If it stopped after `stable` moved, finishing it is not a new release. A run
   without `ref` finishes it before it considers anything newer.
 - If it stopped after the tag, nothing was released and `stable` has not moved. A run
   without `ref` still picks the newest green commit. When that is the tagged one,
-  the run finishes the cut; any other commit waits out the gap from the tag. To
-  finish the tagged commit once main has moved on, run again with its `ref`.
+  a run that is due finishes the cut. Any other commit waits out the gap from the
+  tag. The daily check is due only when one of its triggers is, so a plain
+  hand-run cut can finish the commit sooner. Once main has moved on, give it the
+  tagged commit as `ref`.
 
 The tool cannot tell a cut that stopped after its tag from one that moved
 `stable`, failed to create its release and was then rolled back. That is why the
@@ -523,13 +527,26 @@ tool never releases a withdrawn version again; the fix is always a new one.
 Neither limit holds the rollback itself: it moves `stable` back by hand, any
 time, right after a release included.
 
-1. Hold every cut, scheduled and hand-run:
+1. Hold every cut, scheduled and hand-run, and cancel any run this lists:
 
    ```bash
    gh workflow disable weekly-release.yml
+   gh run list --workflow weekly-release.yml --limit 5 --json databaseId,status --jq '.[] | select(.status != "completed")'
    ```
 
-2. Move `stable` back to the last good release, leased on the bad commit so a
+2. Mark the bad release withdrawn, and create it if the cut failed before it
+   could. Do this first, because the tool then refuses that version, and never
+   delete the release: the gap counts from it, and a bad tag without one looks
+   like an unfinished cut, which a later run could finish by moving `stable` back
+   to it. If GitHub refuses, go on and run this again before step 5.
+
+   ```bash
+   TITLE="gstack v<bad version> (withdrawn)"
+   gh release view v<bad version> || gh release create v<bad version> --verify-tag --prerelease --title "$TITLE" --notes "Withdrawn."
+   gh release edit v<bad version> --prerelease --title "$TITLE"
+   ```
+
+3. Move `stable` back to the last good release, leased on the bad commit so a
    concurrent move fails instead of being overwritten:
 
    ```bash
@@ -542,22 +559,13 @@ time, right after a release included.
 
    Team installs that have not updated yet now stay on `v<good version>` at
    their next hourly check. The bad tag and its release stay (a tag never
-   changes). Mark the release withdrawn, and create it if the cut failed before
-   it could. Do this before step 4 and never delete the release: the gap counts
-   from it, and a bad tag without one looks like an unfinished cut, which a
-   later run could finish by moving `stable` back to it.
+   changes).
 
-   ```bash
-   TITLE="gstack v<bad version> (withdrawn)"
-   gh release view v<bad version> || gh release create v<bad version> --verify-tag --prerelease --title "$TITLE" --notes "Withdrawn."
-   gh release edit v<bad version> --prerelease --title "$TITLE"
-   ```
-
-3. Fix forward on main: a revert or fix PR whose fragment carries
+4. Fix forward on main: a revert or fix PR whose fragment carries
    `important: regression` (or `security`, `data-loss`). The Captain lands
    it, stamps and lands the release PR, and the release gate gates it.
 
-4. Release the fix and lift the hold. The fix is a new stable release, so it goes
+5. Release the fix and lift the hold. The fix is a new stable release, so it goes
    out only once [the gap](#the-one-a-day-gap) after the bad one has passed, unless
    it is a security fix Garry approved. The 72-hour floor counts from the good release. The dry run
    shows the candidate, or the time it can go:

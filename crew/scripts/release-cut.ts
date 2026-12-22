@@ -273,8 +273,8 @@ export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): {
   const version = git(['show', stable + ':VERSION']);
   const tag = 'v' + (version.ok ? version.out.trim() : '<VERSION>');
   const listed = version.ok ? git(['for-each-ref', '--points-at=' + stable, '--format=%(objecttype)%09%(creatordate:unix)', 'refs/tags/' + tag]) : null;
-  const failed = listed ? !listed.ok && listed.out : !/does not exist in|exists on disk/.test(version.out) && version.out;
-  if (failed) return { at: null, unreadable: true, why: 'cannot read the release tag at ' + stable.slice(0, 12) + ' (' + failed.slice(0, 120) + '), so its last move cannot be dated' };
+  const failed = [version, listed].find(r => r && !r.ok && !/does not exist in|exists on disk/.test(r.out));
+  if (failed) return { at: null, unreadable: true, why: 'cannot read the release tag at ' + stable.slice(0, 12) + ' (' + (failed.out.slice(0, 120) || 'git failed') + '), so its last move cannot be dated' };
   const [type, created] = listed?.ok && listed.out ? listed.out.split('\t') : [];
   if (type !== 'tag') return { at: null, why: 'no annotated ' + tag + ' tag points at stable ' + stable.slice(0, 12) + ', so its last move cannot be dated' };
   const at = Number(created) * 1000;
@@ -306,6 +306,9 @@ export function releasesPastStable(git: Git, gh: Gh, repo: string, stable: strin
 
 /** The newest of those that the gap counts from. The candidate's own unfinished tag is this cut's, not another release. */
 const newestPast = (releases: NewerRelease[], candidate: string) => releases.filter(r => r.published || r.sha !== candidate).sort((a, b) => b.at - a.at)[0] ?? null;
+/** Asked only after another read said the candidate was never released. */
+const wasReleased = (releases: NewerRelease[], candidate: string) => releases.some(r => r.published && r.sha === candidate);
+const MIXED_READ = 'GitHub says both that this version was released and that it was not, so this could release a withdrawn version again';
 const pastName = (r: NewerRelease) => (r.published ? 'stable was rolled back from ' + r.tag + ', released' : 'an unfinished cut tagged ' + r.tag);
 
 /** The floor verdict for moving stable from prevStable to sha. A refusal carries the message and the NEXT_ALLOWED text. */
@@ -316,7 +319,7 @@ export interface Floor { verdict: 'first' | 'finishing' | 'clear' | 'security' |
  * and a verified security cut passes it. The gap (gapEndsAt) counts from the newest release, one stable was rolled back from
  * included, and only a security cut approved for this release passes it. When either cannot be dated, the gap cannot be shown to have passed, so the same approval is needed.
  */
-export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: string | null; sha: string; exception: Exception | null; scheduled: boolean; now: number; floorHours?: number; past?: ReturnType<typeof releasesPastStable> }): Floor {
+export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: string | null; sha: string; exception: Exception | null; scheduled: boolean; now: number; floorHours?: number; pushing?: boolean }): Floor {
   const floor = o.floorHours ?? FLOOR_HOURS;
   if (o.prevStable === o.sha) return { verdict: 'finishing', line: 'FLOOR: not applied (finishing the cut that already moved stable)' };
   const approve = '--security-approval "<Garry\'s approval, naming the release v<X> it is for>"';
@@ -326,9 +329,10 @@ export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: str
   const moved = o.prevStable ? stableMovedAt(o.git, o.gh, o.repo, o.prevStable) : null;
   if (moved?.at === null) return unknown(moved.why, 'none until an annotated v<VERSION> tag dates the release stable points at');
   if (moved && !moved.published) return unknown('stable moved to ' + moved.tag + ' but its release is not published, so the tag cannot date the move; finish that cut first (a run without --ref finishes it)', 'once the release for ' + moved.tag + ' is published');
-  const past = o.past ?? releasesPastStable(o.git, o.gh, o.repo, o.prevStable);
+  const past = releasesPastStable(o.git, o.gh, o.repo, o.prevStable);
   if (!past.ok) return unknown(past.why, 'once the releases past stable can be read');
-  const newer = newestPast(past.releases, o.sha);
+  if (o.prevStable && wasReleased(past.releases, o.sha)) return { verdict: 'unknown', line: 'FLOOR: unknown', message: MIXED_READ, next: 'once GitHub answers the same each time' };
+  const newer = newestPast(o.pushing ? past.releases.filter(r => r.published) : past.releases, o.sha);
   // A tag dated in the future holds from now, not from that date.
   const movedAt = moved ? Math.min(moved.at, o.now) : -Infinity;
   const newerAt = newer ? Math.min(newer.at, o.now) : -Infinity;
@@ -421,6 +425,8 @@ export interface Plan {
   sha: string; version: string; tag: string; date: string; hotfix: boolean; via: string;
   prevStable: string | null; prevVersion: string | null; prevTag: string | null;
   tagExists: 'no' | 'same' | 'other'; stableAt: boolean; notes: string; skipped: string[];
+  /** Plans this same commit again from what git and GitHub say now. */
+  recheck: () => PlanResult;
   exception: Exception | null; floor: Floor; ridingAlong: number;
   name?: string;
   incidentRecord?: string;
@@ -440,6 +446,8 @@ export interface PlanOptions {
   securityApproval?: string;
   /** The floor in hours (default FLOOR_HOURS); the daily check plans at 0, the gap alone, and applies each trigger's own floor (crew/scripts/release-cadence.ts). */
   floorHours?: number;
+  /** The check right before stable moves: a tag another run pushed meanwhile holds nothing, or two runs would stop each other; the lease lets only one of them move stable. */
+  pushing?: boolean;
   /** Changelog fragments directory to check for unstamped fragments (default ship-policy changelog_fragments.dir or changelog.d). */
   fragmentsDir?: string;
 }
@@ -632,13 +640,11 @@ export function planRelease(o: PlanOptions): PlanResult {
   // release PR landed (docs/ship-policy.md#release-stamp). Anywhere else, a version was stamped twice.
   if (tagExists === 'other' && git(['merge-base', '--is-ancestor', existing.out, sha]).ok) return { ok: false, code: 'NO_RELEASE_PR', sha, message: 'tag ' + tag + ' already names ' + existing.out.slice(0, 12) + ', an earlier commit, not ' + sha.slice(0, 12) + ': VERSION has not moved since that release, so no release PR landed; the Captain runs gstack-release-stamp open and lands it, then the cut runs' };
   if (tagExists === 'other') return { ok: false, code: 'REFUSED', message: 'tag ' + tag + ' already names ' + existing.out.slice(0, 12) + ', not ' + sha.slice(0, 12) + '; a version is stamped once per merge, so this needs a look' };
-  // One read of the releases past stable settles both what this version is and what the gap counts from.
-  const past = prevStable === sha ? undefined : releasesPastStable(git, gh, repo, prevStable);
-  if (past && prevStable && tagExists === 'same') {
-    if (!past.ok) return { ok: false, code: 'FLOOR_UNKNOWN', message: past.why + '; this could release a withdrawn version again', next: 'once the releases past stable can be read' };
-    const own = past.releases.find(r => r.sha === sha);
-    if (!own) return { ok: false, code: 'REFUSED', message: 'tag ' + tag + ' is not an annotated release tag, so stable could not be dated after this cut; delete it if it was made by hand, and run the cut again' };
-    if (own.published) return { ok: false, code: 'REFUSED', message: tag + ' was already released and stable was rolled back from it; a withdrawn version is not released again, so the fix ships as a new version (crew/docs/release-cut.md#rolling-stable-back)' };
+  const own = tagExists === 'same' && prevStable !== sha ? stableMovedAt(git, gh, repo, sha) : null;
+  if (own) {
+    if (own.at === null && own.unreadable) return { ok: false, code: 'FLOOR_UNKNOWN', message: own.why + '; this could release a withdrawn version again', next: 'once the release for ' + tag + ' can be read' };
+    if (own.at === null) return { ok: false, code: 'REFUSED', message: 'tag ' + tag + ' is not an annotated release tag, so stable could not be dated after this cut; delete it if it was made by hand, and run the cut again' };
+    if (own.published && prevStable) return { ok: false, code: 'REFUSED', message: tag + ' was already released and stable was rolled back from it; a withdrawn version is not released again, so the fix ships as a new version (crew/docs/release-cut.md#rolling-stable-back)' };
   }
   if (prevStable === sha && tagExists === 'same' && gh(['release', 'view', tag, '--repo', repo, '--json', 'tagName']).status === 0) {
     if (unstampedGreen) return refuseUnstamped(unstampedGreen.sha, unstampedGreen.files);
@@ -679,7 +685,7 @@ export function planRelease(o: PlanOptions): PlanResult {
     if (!verified.ok) return { ok: false, code: 'REFUSED_SECURITY', message: verified.why };
     if ((o.securityApproval ?? '').length > 300) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval is over 300 characters, so the tag could not record all of it; shorten it' };
     const approval = o.securityApproval === undefined ? undefined : sanitizeReason(o.securityApproval);
-    if (approval !== undefined && [...new Set(approval.match(/(?<![\w.])v\d+(?:\.\d+)+(?!\w)/g))].join() !== tag) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval must name ' + tag + ', the release it is for, and no other version: one approval covers one release' };
+    if (approval !== undefined && [...new Set(approval.match(/v?\d+(?:\.\d+)+\w*/gi))].join() !== tag) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval must name ' + tag + ', the release it is for, and no other version: one approval covers one release' };
     if (approval !== undefined && tagExists === 'same' && recorded?.approval !== approval) return { ok: false, code: 'REFUSED_SECURITY', message: 'tag ' + tag + ' is already public and records ' + (recorded?.approval ? 'the approval "' + recorded.approval + '"; run it again with that same approval' : 'no approval, and a tag never changes; stamp and land a new release PR and have that version approved, or wait out the one-a-day gap and run it without an approval') };
     exception = { kind: 'security', reason, evidence: verified.evidence, ...(approval ? { approval } : {}) };
   }
@@ -691,9 +697,9 @@ export function planRelease(o: PlanOptions): PlanResult {
   if (!written.ok) return { ok: false, code: 'NOTES_MISSING', sha, message: written.why };
   if (incidentRecord && !incidentRecord.endsWith(' notes=' + createHash('sha256').update(written.body).digest('hex'))) return { ok: false, code: 'REFUSED', message: 'INCIDENT_PARTIAL: release notes differ from the annotated tag; crew/docs/release-cut.md#incident-partial' };
   const notes = written.body + (incidentRecord ? '\n\n' + incidentRecord + '\n' : '');
-  const floor = floorStatus({ git, gh, repo, prevStable, sha, exception, scheduled: Boolean(o.scheduled), now: o.now?.() ?? Date.now(), floorHours: o.floorHours, past });
+  const floor = floorStatus({ git, gh, repo, prevStable, sha, exception, scheduled: Boolean(o.scheduled), now: o.now?.() ?? Date.now(), floorHours: o.floorHours, pushing: o.pushing });
   const ridingAlong = written.versions - 1;
-  const plan: Plan = { sha, version, tag, date, hotfix, via, prevStable, prevVersion, prevTag, tagExists, stableAt: prevStable === sha, notes, skipped, exception, floor, ridingAlong, name, ...(incidentRecord ? { incidentRecord } : {}) };
+  const plan: Plan = { sha, version, tag, date, hotfix, via, prevStable, prevVersion, prevTag, tagExists, stableAt: prevStable === sha, recheck: () => planRelease({ ...o, ref: sha, pushing: true }), notes, skipped, exception, floor, ridingAlong, name, ...(incidentRecord ? { incidentRecord } : {}) };
   if (floor.verdict === 'refused' || floor.verdict === 'unknown') return { ok: false, code: floor.verdict === 'refused' ? 'REFUSED_FLOOR' : 'FLOOR_UNKNOWN', message: floor.message!, next: floor.next, plan };
   return { ok: true, plan };
 }
@@ -719,12 +725,19 @@ export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDi
   lines.push('TAG: ' + p.tag + (existing.ok ? ' already names ' + p.sha.slice(0, 12) : ' -> ' + p.sha.slice(0, 12) + ' pushed'));
   if (!p.stableAt) {
     if (p.prevStable && !git(['merge-base', '--is-ancestor', p.prevStable, p.sha]).ok) return { ok: false, lines: [...lines, 'STABLE: refused: ' + p.sha.slice(0, 12) + ' does not descend from stable ' + p.prevStable.slice(0, 12)] };
-    // The plan may be minutes old: another run can have released this version and stable been rolled back from it since.
-    const own = p.prevStable && !git(['ls-remote', 'origin', 'refs/heads/stable']).out.startsWith(p.sha) ? stableMovedAt(git, gh, o.repo, p.sha) : null;
-    if (own && (own.at === null || own.published)) return { ok: false, lines: [...lines, 'STABLE: refused: ' + (own.at === null ? own.why : p.tag + ' was released after this run planned it')] };
-    // The lease pins origin's stable to the commit the floor and the ancestry check read; a move in between fails the push.
-    const push = git(['push', '--force-with-lease=refs/heads/stable:' + (p.prevStable ?? ''), 'origin', p.sha + ':refs/heads/stable']);
-    if (!push.ok) return { ok: false, lines: [...lines, 'STABLE: push failed (stable moved since this plan read it, or the push was rejected): ' + push.out] };
+    // The plan may be minutes old: a release, a tag or a rollback since then counts, so every check runs again on what origin holds now.
+    const fetched = git(['fetch', '-q', '--tags', 'origin', '+refs/heads/*:refs/remotes/origin/*']);
+    if (!fetched.ok) return { ok: false, lines: [...lines, 'STABLE: refused: cannot read origin again before moving it: ' + fetched.out] };
+    const at = git(['rev-parse', '--verify', '-q', 'refs/remotes/origin/stable^{commit}']);
+    if (at.out !== p.sha) {
+      const lost = (why: string): CutResult => ({ ok: false, lines: [...lines, 'STABLE: push failed (stable moved since this plan read it, or the push was rejected): ' + why] });
+      if ((at.ok ? at.out : null) !== p.prevStable) return lost('not tried, stable is at ' + at.out.slice(0, 12) + ' now');
+      const again = p.recheck();
+      if (!again.ok) return { ok: false, lines: [...lines, 'STABLE: refused: this changed after the run planned it: ' + again.code + ': ' + again.message] };
+      // The lease pins origin's stable to the commit those checks read; a move in between fails the push.
+      const push = git(['push', '--force-with-lease=refs/heads/stable:' + (p.prevStable ?? ''), 'origin', p.sha + ':refs/heads/stable']);
+      if (!push.ok) return lost(push.out);
+    }
     lines.push('STABLE: ' + (p.prevStable ? p.prevStable.slice(0, 12) : 'none') + ' -> ' + p.sha.slice(0, 12));
   } else {
     lines.push('STABLE: already at ' + p.sha.slice(0, 12));
@@ -802,9 +815,10 @@ export function planDaily(o: PlanOptions & { fragmentsDir?: string }): { planned
   const effectiveFragDir = fragResolved.ok && fragResolved.dir ? fragResolved.dir : o.fragmentsDir;
   const moved = prev ? stableMovedAt(git, gh, repo, prev) : null;
   const past = releasesPastStable(git, gh, repo, prev);
-  if (!sha || !main.ok || !past.ok || (moved && moved.at === null)) {
+  const mixed = past.ok && planned.ok && Boolean(prev) && wasReleased(past.releases, planned.plan.sha);
+  if (!sha || !main.ok || !past.ok || mixed || (moved && moved.at === null)) {
     const waiting = main.ok ? importantChanges(git, prev, main.out, effectiveFragDir) : [];
-    const why = moved && moved.at === null ? moved.why : !past.ok ? past.why : 'origin/main does not resolve';
+    const why = moved && moved.at === null ? moved.why : !past.ok ? past.why : mixed ? MIXED_READ : 'origin/main does not resolve';
     const held: PlanResult = planned.ok ? { ok: false, code: 'FLOOR_UNKNOWN', message: why + '; the daily check cannot pick a trigger, so nothing is cut', next: 'none until the next daily run can date stable', plan: planned.plan } : planned;
     return { planned: held, decision: null, lines: waiting.length ? ['IMPORTANT_UNGATED: ' + waiting.map(c => c.kind + ' in ' + (c.pr ? '#' + c.pr : c.commit.slice(0, 12))).join(', ') + ' is on main but no cut can run (below)'] : [], important: [] };
   }
