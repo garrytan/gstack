@@ -1,9 +1,8 @@
 /**
  * gstack-release-gate (crew/lib/release-gate.ts, docs/ship-policy.md#release-gate):
- * the full paid gate on main's head at most once per cadence and only when main
- * moved, a release record in refs/notes/gstack-trains, a bisect of a red gate's
- * cases over the commits since the last green gate, and the hold release-cut
- * reads. GitHub is a fake gh (dispatch, run list, run view, artifact download);
+ * the paid gate on the newest releasable commit, a rerun of only the cases a
+ * change reaches with the source commit of every reused pass, and a red gate's
+ * failing cases checked against Stable. GitHub is a fake gh (dispatch, run list, run view, artifact download);
  * git, the notes ref and origin are real (a bare origin on disk).
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
@@ -15,19 +14,19 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
 import {
-  CLOCK_SKEW_MARGIN_MS, DISPATCH_CONFIRMATION_WINDOW_MS, MAX_RELEASE_ATTEMPTS, MAX_RUN_PAGES, MIN_INDEXING_DELAY_MS, OPEN_GATE_CADENCES, RELEASE_NOTES_BATCH_MAX_OIDS, RELEASE_TRIAL_RESERVATION_USD, RUNS_PER_PAGE,
-  activeHold, bisectGate, classifyRun, findRunByNonce, gateStatus, listUnstampedFragments, loadReleaseGate, loadReleaseGatePolicy, narrow, parseReport, planPrefixes, releaseRecords, runGate, verifyReleaseStampCommit,
+  CLOCK_SKEW_MARGIN_MS, DISPATCH_CONFIRMATION_WINDOW_MS, MAX_RELEASE_ATTEMPTS, MAX_RUN_PAGES, MIN_INDEXING_DELAY_MS, OPEN_GATE_CADENCES, RELEASE_NOTES_BATCH_MAX_OIDS, RUNS_PER_PAGE,
+  classifyRun, findRunByNonce, gateStatus, listUnstampedFragments, loadReleaseGate, loadReleaseGatePolicy, parseReport, releaseRecords, runGate,
   type GateEnv, type Run,
 } from '../lib/release-gate';
 import { BACKSTOP_CHECK, FLOOR_HOURS, REQUIRED_CHECK, cutRelease, planRelease, type Gh as CutGh } from '../scripts/release-cut';
 import { ciRest } from '../../test/helpers/ci-attempts-fixture';
 import { RELEASE_GATE_SCHEDULE_HOURS, releaseGateErrors, type ReleaseGatePolicy } from '../../lib/release-gate-policy';
 import { RELEASE_GATE_KEY_VERSION, validatePolicy } from '../../lib/ship-policy';
-import { NOTES_REF, fetchNotes, forgetNotes, noteName, persist, repoIdentity, type PrefixResult, type ReleaseRecord } from '../lib/ship-queue-train-record';
+import { NOTES_REF, fetchNotes, forgetNotes, noteName, persist, repoIdentity, type ReleaseRecord } from '../lib/ship-queue-train-record';
 import { gitIn, type Git } from '../scripts/train-gate';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
-const GATE: ReleaseGatePolicy = { cadence_hours: 8, gate_workflow: 'evals.yml', branch: 'main', stable_ref: 'stable', check_name: 'main-backstop', on_red: 'hold-release', bisect_spend_cap_usd: 40 };
+const GATE: ReleaseGatePolicy = { cadence_hours: 8, gate_workflow: 'evals.yml', branch: 'main', stable_ref: 'stable', check_name: 'main-backstop' };
 const roots: string[] = [];
 const savedStateRoot = process.env.GSTACK_STATE_ROOT;
 afterEach(() => { if (savedStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = savedStateRoot; });
@@ -169,7 +168,7 @@ describe('release gate: run', () => {
     expect(out.lines).toContain('RELEASE: green sha=' + head + ' stable=' + f.base + ' run=1000 cost=37.40');
     expect(out.lines.some(l => l.includes('flaky (failed once, passed its one rule-16 rerun in run 1000): judge-x'))).toBe(true);
     const [rec] = records(f);
-    expect(rec).toMatchObject({ kind: 'release', sha: head, verdict: 'GREEN', flaky: ['judge-x'], cost_usd: 37.4, since: f.base, attempts: 1, run: { id: 1000 } });
+    expect(rec).toMatchObject({ kind: 'release', sha: head, verdict: 'GREEN', flaky: ['judge-x'], cost_usd: 37.4, rerun_from: null, passes: [{ sha: head, run: 1000, cases: null }], attempts: 1, run: { id: 1000 } });
     expect(git(f.seed, 'ls-remote', 'origin', 'refs/heads/stable').split('\t')[0]).toBe(f.base);
 
     const again = runGate(envFor(f, fake.gh, 9), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
@@ -191,7 +190,7 @@ describe('release gate: run', () => {
     expect(runGate(envFor(f, fake.gh), { gate: null, label: 'origin/main@x', dryRun: false, ignoreCadence: false }).action).toBe('inert');
     const dry = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', dryRun: true, ignoreCadence: false });
     expect(dry.action).toBe('dry-run');
-    expect(dry.lines[0]).toBe('RELEASE: gate sha=' + f.c[4] + ' since=' + f.base.slice(0, 12) + ' (stable) pending=5 stable=' + f.base.slice(0, 12));
+    expect(dry.lines[0]).toBe('RELEASE: gate sha=' + f.c[4] + ' full pending=5 stable=' + f.base.slice(0, 12));
     expect(fake.dispatches).toHaveLength(0);
     expect(spawnSync('git', ['ls-remote', 'origin', NOTES_REF], { cwd: f.work, encoding: 'utf8', timeout: 30_000 }).stdout).toBe('');
 
@@ -203,7 +202,6 @@ describe('release gate: run', () => {
     const due = runGate(envFor(f, fake.gh, 7.5), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: false });
     expect(due.action, due.lines.join('\n')).toBe('gated');
     expect(fake.dispatches.map(d => d.inputs.expected_sha)).toEqual([f.c[4], next]);
-    expect(records(f).find(r => r.sha === next)?.since).toBe(f.c[4]);
   });
 
   // Value: protects=an INCOMPLETE census (only INFRA reds) is recorded as such, re-dispatched once by the next run (EVAL_POLICY.infraRedispatch), then
@@ -222,7 +220,7 @@ describe('release gate: run', () => {
     expect(third.action).toBe('skipped');
     expect(third.lines[0]).toContain('incomplete ' + MAX_RELEASE_ATTEMPTS + ' times');
     expect(fake.dispatches).toHaveLength(MAX_RELEASE_ATTEMPTS);
-    expect(activeHold(records(f), () => true)).toBeNull();
+    expect(records(f)[0]!.red_cases).toEqual([]);
   });
 
   // Value: protects=a successful gate run whose report-verdict artifact is missing records INCOMPLETE, prints no green line and publishes no gated
@@ -238,14 +236,14 @@ describe('release gate: run', () => {
   });
 
   // Value: protects=a gate run still going at the budget stays PENDING with its run, and the next run finishes that verdict on the old commit before
-  // gating main's new head, so a red verdict still records RED and holds release-cut after main moved; the new head is gated on the run after;
-  // fails_when=main moving orphans a PENDING record and its red verdict never becomes a hold; why_new=review finding (red-team, l1-p1); seam=fake gh;
+  // gating main's new head, so a red verdict still records RED after main moved; the new head is gated on the run after;
+  // fails_when=main moving orphans a PENDING record and its red verdict is lost; why_new=review finding (red-team, l1-p1); seam=fake gh;
   // no_claim=a real six-hour run
   test('an unfinished gate is finished on its own commit after main moves, then the new head is gated', () => {
     const f = fixture();
     let dispatched = 0;
     const fake = fakeGh(() => (dispatched++ === 0 ? { conclusion: 'failure', status: 'in_progress', artifacts: report('RED', ['case-a  rule  FAIL  VERDICT']) } : green()));
-    const gate = { ...GATE, bisect_spend_cap_usd: 0 };
+    const gate = GATE;
     const first = runGate({ ...envFor(f, fake.gh), deadline: 0 }, { gate, label: 'test', dryRun: false, ignoreCadence: true });
     expect(first.action).toBe('failed');
     expect(records(f)[0]).toMatchObject({ sha: f.c[4], verdict: 'PENDING', run: { id: 1000 } });
@@ -258,7 +256,7 @@ describe('release gate: run', () => {
     expect(second.sha).toBe(f.c[4]);
     expect(second.lines[0]).toContain('finishing the open gate on ' + f.c[4]!.slice(0, 12));
     expect(fake.dispatches).toHaveLength(1);
-    expect(activeHold(records(f), () => true)?.sha).toBe(f.c[4]);
+    expect(records(f)[0]).toMatchObject({ sha: f.c[4], verdict: 'RED', red_cases: ['case-a'] });
     const third = runGate(envFor(f, fake.gh), { gate, label: 'test', dryRun: false, ignoreCadence: true });
     expect(third.action, third.lines.join('\n')).toBe('gated');
     expect(third.sha).toBe(next);
@@ -280,14 +278,14 @@ describe('release gate: run', () => {
     expect(fake.dispatches).toHaveLength(0);
   });
 
-  // Value: protects=failed git notes list or cat-file blob after a successful fetch refuses runGate, bisectGate, and gateStatus with zero dispatches
-  // and nonzero CLI exit rather than returning [] and dropping an active RED release hold, while missing/empty refs and unrelated notes still pass;
-  // fails_when=notes list or cat-file error silently returns [] and dispatches a duplicate gate or reports HOLD: none;
+  // Value: protects=failed git notes list or cat-file blob after a successful fetch refuses runGate and gateStatus with zero dispatches
+  // and nonzero CLI exit rather than returning [], while missing/empty refs and unrelated notes still pass;
+  // fails_when=notes list or cat-file error silently returns [] and dispatches a duplicate gate or reports NEW_RED: none;
   // why_new=existing tests only exercised readable notes and pre-receive push failures; seam=wrapped Git runner and CLI git PATH shim; no_claim=real git object corruption
   test('failed git notes list or cat-file blob after a successful fetch refuses with zero dispatch; empty refs and unrelated notes still pass', () => {
     const f = fixture();
     const seedFake = fakeGh(() => ({ conclusion: 'failure', artifacts: report('RED', ['case-a  rule  FAIL  VERDICT']) }));
-    const seeded = runGate(envFor(f, seedFake.gh), { gate: { ...GATE, bisect_spend_cap_usd: 0 }, label: 'test', dryRun: false, ignoreCadence: true });
+    const seeded = runGate(envFor(f, seedFake.gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
     expect(seeded.action).toBe('held');
     git(f.seed, 'fetch', '-q', 'origin', '+' + NOTES_REF + ':' + NOTES_REF);
     git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', 'plain text note', f.c[0]!);
@@ -313,10 +311,9 @@ describe('release gate: run', () => {
     expect(runList.action).toBe('failed');
     expect(runList.sha).toBeNull();
     expect(runList.lines[0]).toContain('cannot read refs/notes/gstack-trains (cannot list ' + NOTES_REF + ': fatal: corrupt notes tree); nothing dispatched');
-    expect(bisectGate(listEnv, { gate: GATE, label: 'test', dryRun: false }).action).toBe('failed');
     const statusList = gateStatus(listEnv, { gate: GATE, label: 'test' });
     expect(statusList.action).toBe('failed');
-    expect(statusList.lines.some(l => l.startsWith('HOLD: none'))).toBe(false);
+    expect(statusList.lines.some(l => l.startsWith('NEW_RED: none'))).toBe(false);
     expect(fakeAfter.dispatches).toHaveLength(0);
 
     const failCat: Git = (args, opts) => {
@@ -340,10 +337,9 @@ describe('release gate: run', () => {
     expect(runCat.sha).toBeNull();
     expect(runCat.lines[0]).toContain('cannot read note ' + redBlob.slice(0, 12));
     expect(runCat.lines[0]).toContain('nothing dispatched');
-    expect(bisectGate(catEnv, { gate: GATE, label: 'test', dryRun: false }).action).toBe('failed');
     const statusCat = gateStatus(catEnv, { gate: GATE, label: 'test' });
     expect(statusCat.action).toBe('failed');
-    expect(statusCat.lines.some(l => l.startsWith('HOLD: none'))).toBe(false);
+    expect(statusCat.lines.some(l => l.startsWith('NEW_RED: none'))).toBe(false);
     expect(fakeAfter.dispatches).toHaveLength(0);
     expect(git(f.seed, 'ls-remote', 'origin', 'refs/heads/stable').split('\t')[0]).toBe(f.base);
 
@@ -374,7 +370,7 @@ describe('release gate: run', () => {
     expect(releaseRecords(gitIn(g.work), gKey)).toEqual({ ok: true, records: [] });
     const missingStatus = gateStatus(envFor(g, fakeAfter.gh), { gate: GATE, label: 'test' });
     expect(missingStatus.action).toBe('skipped');
-    expect(missingStatus.lines.some(l => l === 'HOLD: none')).toBe(true);
+    expect(missingStatus.lines.some(l => l === 'NEW_RED: none')).toBe(true);
 
     git(g.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', 'temp', g.c[0]!);
     git(g.seed, 'notes', '--ref=' + NOTES_REF, 'remove', g.c[0]!);
@@ -486,9 +482,9 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
     const ts = overrides.created_at ?? '2026-12-12T12:00:00.000Z';
     const rec: ReleaseRecord = {
       schema: 1, kind: 'release', repo_key: repoIdentity(f.work).key, sha, tree: git(f.work, 'rev-parse', sha + '^{tree}'),
-      branch: 'main', stable: f.base, since: f.base, nonce: 'gate.backstop-' + sha.slice(0, 12) + '-' + sha.slice(0, 12) + '-seed01',
+      branch: 'main', stable: f.base, nonce: 'gate.backstop-' + sha.slice(0, 12) + '-' + sha.slice(0, 12) + '-seed01',
       attempts: 1, run: null, dispatched_at: null, incomplete_reason: null, verdict: 'PENDING',
-      red_cases: [], flaky: [], cost_usd: null, detail: 'dispatching', bisect: null, created_at: ts, updated_at: ts,
+      red_cases: [], flaky: [], cost_usd: null, detail: 'dispatching', created_at: ts, updated_at: ts,
       ...overrides,
     };
     expect(persist(f.work, [rec], { remote: 'origin' }).pushed).toBe(true);
@@ -629,14 +625,14 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
       repo: 'o/r', repoRoot: f.work, remote: 'origin', gh: server.gh, git: gitIn(f.work),
       now: () => clock, sleep: ms => { clock += ms; }, random: () => 'aaa111', pollMs: 1, deadline: clock + 3_600_000,
     };
-    const gate = { ...GATE, bisect_spend_cap_usd: 0 };
+    const gate = GATE;
     const first = runGate(env, { gate, label: 'test', dryRun: false, ignoreCadence: true });
     expect(first.action, first.lines.join('\n')).toBe('held');
     expect(first.sha).toBe(oldHead);
     expect(server.dispatches).toHaveLength(0);
-    expect(activeHold(records(f), () => true)?.sha).toBe(oldHead);
+    expect(records(f)[0]).toMatchObject({ sha: oldHead, verdict: 'RED' });
 
-    // Next run gates the new head and lifts the hold.
+    // Next run gates the new head.
     const second = runGate(env, { gate, label: 'test', dryRun: false, ignoreCadence: true });
     expect(second.action, second.lines.join('\n')).toBe('gated');
     expect(second.sha).toBe(newHead);
@@ -743,11 +739,11 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
       repo: 'o/r', repoRoot: g.work, remote: 'origin', gh: gServer.gh, git: gitIn(g.work),
       now: () => gClock, sleep: () => {}, random: () => 'unc002', pollMs: 1, deadline: gClock + 3_600_000,
     };
-    const lateRed = runGate(gEnv, { gate: { ...GATE, bisect_spend_cap_usd: 0 }, label: 'test', dryRun: false, ignoreCadence: true });
+    const lateRed = runGate(gEnv, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
     expect(lateRed.action, lateRed.lines.join('\n')).toBe('held');
     expect(lateRed.sha).toBe(gOld);
     expect(gServer.dispatches).toHaveLength(0);
-    expect(activeHold(records(g), () => true)?.sha).toBe(gOld);
+    expect(records(g)[0]).toMatchObject({ sha: gOld, verdict: 'RED' });
   });
 
   // Value: protects=clock skew (120s margin), minimum indexing delay, API search error vs complete empty negative result, and uncertain dispatch error
@@ -900,9 +896,9 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
   }, 30_000);
 
   // Value: protects=truncated workflow_runs listings (GitHub's 1,000-result filtered cap or early empty page with total_count > fetched),
-  // persistent dispatch failure capping at MAX_RELEASE_ATTEMPTS, and anchored bisect round searches; fails_when=a truncated listing reads
-  // as authoritative absent and launches a duplicate $37 gate, a permanent HTTP 422 dispatch loops forever, or bisect polls unanchored
-  test('truncated 1,000-result listing fails closed, persistent 422 dispatch caps at MAX_RELEASE_ATTEMPTS, and bisect anchors its run search', () => {
+  // and persistent dispatch failure capping at MAX_RELEASE_ATTEMPTS; fails_when=a truncated listing reads
+  // as authoritative absent and launches a duplicate $37 gate or a permanent HTTP 422 dispatch loops forever
+  test('truncated 1,000-result listing fails closed, and a persistent 422 dispatch caps at MAX_RELEASE_ATTEMPTS', () => {
     const t0 = Date.parse('2026-12-12T12:00:00.000Z');
 
     // 1. Truncated listing: 10 full pages of 100 unrelated runs with total_count=1500, and early empty page while total_count > fetched.
@@ -1018,62 +1014,7 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
     expect(gServer.dispatches).toHaveLength(MAX_RELEASE_ATTEMPTS);
     expect(r4.lines[0]).toContain('diagnose');
 
-    // 3. Bisect round follow() passes created=>= anchor (round.created_at minus CLOCK_SKEW_MARGIN_MS), strictly distinct from recordAnchorMs.
-    const h = fixture();
-    const hHead = h.c[4]!;
-    const gateT = t0 + 60_000;
-    const bisectT = gateT + 3 * 3_600_000;
-    let hClock = gateT;
-    const hRuns: Run[] = [];
-    const hArtifacts = new Map<number, Record<string, Record<string, string>>>();
-    const hServer = paginatedGh({
-      runs: hRuns,
-      artifacts: hArtifacts,
-      onDispatch: (inputs) => {
-        if (inputs.cases) {
-          const prefixSha = (inputs.prefix_shas ?? '').split(',')[0]!;
-          const runId = 9500 + hServer.dispatches.length;
-          return {
-            run: {
-              id: runId, status: 'completed', conclusion: 'success', head_sha: hHead, event: 'workflow_dispatch',
-              display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/' + runId,
-              run_attempt: 1, created_at: new Date(hClock).toISOString(),
-            },
-            artifacts: {
-              ['gstack-train-record-bisect-' + prefixSha.slice(0, 12)]: {
-                'bisect-prefix.json': JSON.stringify({
-                  kind: 'train-bisect-prefix', nonce: inputs.nonce, prefix_sha: prefixSha, checked_out_sha: prefixSha,
-                  panels: [{ case: 'case-a', status: 'PASS', red_class: null, cost_usd: 1.5 }],
-                }),
-              },
-            },
-          };
-        }
-        // Advance clock by 3 hours once the RED gate completes so the bisect round gets a distinct created_at.
-        hClock = bisectT;
-        return {
-          run: {
-            id: 9400, status: 'completed', conclusion: 'failure', head_sha: hHead, event: 'workflow_dispatch',
-            display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/9400',
-            run_attempt: 1, created_at: new Date(gateT).toISOString(),
-          },
-          artifacts: report('RED', ['case-a  rule  FAIL  VERDICT']),
-        };
-      },
-    });
-    const hEnv: GateEnv = {
-      repo: 'o/r', repoRoot: h.work, remote: 'origin', gh: hServer.gh, git: gitIn(h.work),
-      now: () => hClock, sleep: () => {}, random: () => 'bis001', pollMs: 1, deadline: bisectT + 3_600_000,
-    };
-    const hRes = runGate(hEnv, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
-    expect(hRes.action, hRes.lines.join('\n')).toBe('held');
-    const gateCreated = '>=' + new Date(gateT - CLOCK_SKEW_MARGIN_MS).toISOString().replace(/\.\d{3}Z$/, 'Z');
-    const bisectCreated = '>=' + new Date(bisectT - CLOCK_SKEW_MARGIN_MS).toISOString().replace(/\.\d{3}Z$/, 'Z');
-    expect(bisectCreated).not.toBe(gateCreated);
-    expect(hServer.queries.some(q => q.created === gateCreated)).toBe(true);
-    expect(hServer.queries.some(q => q.created === bisectCreated)).toBe(true);
-
-    // 4. Concurrent CLI invocations racing to claim the same retry (or initial pending note): CAS rejects the second writer with 0 dispatches.
+    // 3. Concurrent CLI invocations racing to claim the same retry (or initial pending note): CAS rejects the second writer with 0 dispatches.
     const rc = fixture();
     const rcHead = rc.c[4]!;
     const rcPending = seedPending(rc, rcHead, { created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() });
@@ -1170,7 +1111,7 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
     expect(records(f).find(r => r.sha === head)).toMatchObject({ verdict: 'GREEN', attempts: 2, run: { id: 9701 } });
     expect(gitIn(f.work)(['for-each-ref', 'refs/notes/gstack-claim*']).out).toBe('');
 
-    // 2. Stale PENDING follower hitting deadline after another follower recorded RED on origin must NOT overwrite RED or drop the hold.
+    // 2. Stale PENDING follower hitting deadline after another follower recorded RED on origin must NOT overwrite RED.
     const g = fixture();
     const gHead = g.c[4]!;
     const gPending = seedPending(g, gHead, {
@@ -1211,186 +1152,118 @@ describe('release gate: pre-persisted nonce reconciliation', () => {
     const staleOut = runGate(staleEnv, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
     expect(staleOut.action).toBe('failed');
     expect(records(g).find(r => r.sha === gHead)).toMatchObject({ verdict: 'RED', red_cases: ['case-a'] });
-    expect(activeHold(records(g), () => true)?.sha).toBe(gHead);
     expect(gitIn(workB)(['for-each-ref', 'refs/notes/gstack-claim*']).out).toBe('');
   }, 30_000);
 });
 
-describe('release gate: red, bisect and the hold', () => {
-  // Value: protects=a red gate records RED (the hold release-cut reads), bisects only its red verdict cases on release-gate/<id> with prefixes between
-  // stable and the red head, narrows round by round to the first red commit after a green one, deletes the bisect branch, and prints first_bad; a later
-  // green gate on a newer commit lifts the hold; fails_when=a red gate moves or leaves stable releasable, the bisect blames the wrong commit, tests the
-  // known-red head again, leaks its branch, or a green gate on an older commit lifts the hold; why_new=new module; seam=fake gh; no_claim=a live bisect
-  test('red: RED record, a bisect that names first_bad, the branch cleaned up, and the hold until a later green', () => {
+describe('release gate: what a red case blocks, and what is rerun after a fix', () => {
+  const DOM = 'design-review-detector-shim-dom';
+  const SHIM = 'design-review-detector-shim';
+  /** A repository whose planner can rerun chosen cases, on Stable too. */
+  function rerunFixture() {
     const f = fixture();
-    const order = [f.base, ...f.c];
-    const fake = fakeGh((inputs) => {
-      if (!inputs.prefix_shas) return { conclusion: 'failure', artifacts: report('RED', ['case-a  rule  FAIL  VERDICT', 'case-z  rule  FAIL  INFRA']) };
-      const files: Record<string, Record<string, string>> = {};
-      for (const sha of inputs.prefix_shas.split(',')) {
-        const red = order.indexOf(sha) >= 3;
-        files['gstack-release-record-bisect-' + sha.slice(0, 12)] = { 'bisect-prefix.json': JSON.stringify({ schema: 1, kind: 'train-bisect-prefix', nonce: inputs.nonce, prefix_sha: sha, checked_out_sha: sha,
-          panels: [{ case: 'case-a', kind: 'rule', status: red ? 'FAIL' : 'PASS', red_class: red ? 'VERDICT' : null, cost_usd: 1.25 }] }) };
-      }
-      return { conclusion: 'success', artifacts: files };
-    });
-    const out = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
-    expect(out.action, out.lines.join('\n')).toBe('held');
-    expect(out.lines).toContain('RELEASE: red sha=' + f.c[4] + ' first_bad=' + f.c[2] + ' run=1000');
-    expect(fake.dispatches).toHaveLength(2);
-    const bisect = fake.dispatches[1]!;
-    expect(bisect.ref).toMatch(/^release-gate\/abc123-[0-9a-f]{12}$/);
-    expect(bisect.inputs).toMatchObject({ cases: 'case-a', prefix_shas: f.c.slice(0, 4).join(','), expected_sha: f.c[4] });
-    expect(bisect.inputs.nonce).toMatch(/^gate\.bisect-/);
-    expect(git(f.seed, 'ls-remote', 'origin', 'refs/heads/release-gate/*')).toBe('');
-    const recs = records(f);
-    expect(recs[0]).toMatchObject({ verdict: 'RED', red_cases: ['case-a'], bisect: { state: 'found', first_bad: f.c[2], good: f.c[1], bad: f.c[2], spent_usd: 5 } });
-    expect(git(f.seed, 'ls-remote', 'origin', 'refs/heads/stable').split('\t')[0]).toBe(f.base);
-    const isAncestor = (a: string, b: string) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd: f.work, timeout: 30_000 }).status === 0;
-    expect(activeHold(recs, isAncestor)?.sha).toBe(f.c[4]);
-    const status = gateStatus(envFor(f, fake.gh), { gate: GATE, label: 'test' });
-    expect(status.action).toBe('held');
-    expect(status.lines.find(l => l.startsWith('HOLD:'))).toContain('red on ' + f.c[4]);
-    const older: ReleaseRecord = { ...recs[0]!, sha: f.c[1]!, verdict: 'GREEN', bisect: null };
-    expect(activeHold([...recs, older], isAncestor)?.sha).toBe(f.c[4]);
-    const later: ReleaseRecord = { ...recs[0]!, sha: f.commit('fix'), verdict: 'GREEN', bisect: null };
-    git(f.work, 'fetch', '-q', 'origin');
-    expect(activeHold([later, ...recs], isAncestor)).toBeNull();
+    fs.mkdirSync(path.join(f.seed, 'scripts/lib'), { recursive: true });
+    fs.writeFileSync(path.join(f.seed, 'scripts/lib/paid-select.ts'), 'env.EVALS_RERUN_FROM\n');
+    const stable = f.commit('released');
+    git(f.seed, 'push', '-q', 'origin', 'main:stable');
+    return { ...f, stable, candidate: f.commit('candidate') };
+  }
+  /** What evals.yml publishes for a rerun that planned `cases` and gave each of `passed` a pass. */
+  const rerun = (inputs: Record<string, string>, cases: string[], failed: string[] = [], passed = cases.filter(c => !failed.includes(c))): Outcome => {
+    const base = report(failed.length ? 'RED' : 'GREEN', failed.map(c => c + '  rule  FAIL  VERDICT'), '0.40')['report-verdict-a1'];
+    return { conclusion: failed.length ? 'failure' : 'success', artifacts: { 'report-verdict-a1': { ...base, 'tested-sha.txt': inputs.expected_sha!,
+      'manifest.json': JSON.stringify({ tier: 'gate', selection: { e2e: cases, judges: [] }, entries: cases.map(c => ({ file: 'test/skill-e2e-design.test.ts#' + c, slice: 1, status: 'planned' })) }),
+      'trial-outcomes.jsonl': [...passed.map(c => ({ case: c, outcome: 'passed' })), ...failed.map(c => ({ case: c, outcome: 'failed' }))].map(o => JSON.stringify(o)).join('\n') } } };
+  };
+  const full = (inputs: Record<string, string>, failed: string[]): Outcome => ({ conclusion: failed.length ? 'failure' : 'success',
+    artifacts: { 'report-verdict-a1': { ...report(failed.length ? 'RED' : 'GREEN', failed.map(c => c + '  rule  FAIL  VERDICT'))['report-verdict-a1'], 'tested-sha.txt': inputs.expected_sha! } } });
+  const run = (f: { work: string }, gh: ReturnType<typeof fakeGh>['gh'], o: Partial<GateEnv> = {}) => runGate({ ...envFor(f, gh), ...o }, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+
+  // Value: protects=a case that fails on the candidate and passes on Stable blocks; its fix then runs that case alone, and the release record names the
+  // commit and run every other pass came from and why it still counts; fails_when=a new failure is let through, a one-test fix reruns the whole paid gate
+  // (December 22: $38 and a second release for one wrong test), or a reused pass has no source; why_new=replaces the hold and the bisect; seam=fake gh;
+  // no_claim=evals.yml's selection (test/paid-pr-profile.test.ts)
+  test('a new failure blocks, and its fix reruns that case only while the record names where every other pass came from', () => {
+    const f = rerunFixture();
+    const fake = fakeGh((inputs) => (inputs.evals_all === 'true' ? full(inputs, [DOM]) : rerun(inputs, inputs.cases!.split(','))));
+    const red = run(f, fake.gh);
+    expect(red.action, red.lines.join('\n')).toBe('held');
+    expect(fake.dispatches.map(d => [d.inputs.expected_sha, d.inputs.evals_all, d.inputs.rerun_from ?? '', d.inputs.cases ?? ''])).toEqual([
+      [f.candidate, 'true', '', ''], [f.stable, 'false', f.stable, DOM]]);
+    expect(records(f)[0]).toMatchObject({ sha: f.candidate, verdict: 'RED', red_cases: [DOM], existing_red: [] });
+    expect(run(f, fake.gh).action).toBe('skipped');
+
+    const fix = f.commit('fix the test');
+    const fixed = run(f, fake.gh);
+    expect(fixed.action, fixed.lines.join('\n')).toBe('gated');
+    expect(fake.dispatches).toHaveLength(3);
+    expect(fake.dispatches[2]!.inputs).toMatchObject({ evals_all: 'false', expected_sha: fix, rerun_from: f.candidate, cases: DOM });
+    const why = 'no file they use changed in ' + f.candidate.slice(0, 12) + '..' + fix.slice(0, 12);
+    expect(records(f).find(r => r.sha === fix)).toMatchObject({ verdict: 'GREEN', cost_usd: 0.4, passes: [
+      { sha: fix, run: 1002, cases: [DOM] }, { sha: f.candidate, run: 1000, cases: null, why }] });
+    expect(fixed.lines).toContain('RELEASE: reused passes from ' + f.candidate.slice(0, 12) + ' (run 1000): every other case; ' + why);
+    expect(git(f.seed, 'ls-remote', 'origin', 'refs/heads/stable').split('\t')[0]).toBe(f.stable);
   });
 
-  // Value: protects=the bisect spends within its cap: a 0 cap records no bisect and first_bad unknown, a small cap tests only the prefixes it covers
-  // and stops capped, and bisect --spend-cap resumes a capped one; fails_when=a bisect dispatches past its cap or a capped bisect cannot be resumed;
-  // why_new=new module; seam=fake gh; no_claim=real case prices
-  test('bisect spend: a zero cap skips it, a small cap stops capped, and bisect --spend-cap resumes', () => {
-    const f = fixture();
-    const fake = fakeGh((inputs) => (inputs.prefix_shas ? { conclusion: 'success', artifacts: {} } : { conclusion: 'failure', artifacts: report('RED', ['case-a  rule  FAIL  VERDICT', 'case-b  judge  FAIL']) }));
-    const none = runGate(envFor(f, fake.gh), { gate: { ...GATE, bisect_spend_cap_usd: 0 }, label: 'test', dryRun: false, ignoreCadence: true });
-    expect(none.lines).toContain('RELEASE: red sha=' + f.c[4] + ' first_bad=unknown run=1000');
-    expect(none.lines.some(l => l.includes('bisect unknown: bisect_spend_cap_usd is 0'))).toBe(true);
-    expect(fake.dispatches).toHaveLength(1);
+  // Value: protects=a case that also fails on Stable is reported for the notes and does not block, and later gates keep running it; a new failure beside
+  // it still blocks; fails_when=an existing problem holds a release, or an existing one hides a new one; why_new=COO rule, December 22; seam=fake gh
+  test('a case that also fails on Stable is named but does not block; a new failure beside it does', () => {
+    const f = rerunFixture();
+    const fake = fakeGh((inputs) => (inputs.expected_sha === f.stable ? rerun(inputs, inputs.cases!.split(','), [DOM])
+      : inputs.evals_all === 'true' ? full(inputs, [DOM]) : rerun(inputs, [DOM, SHIM], [DOM, SHIM])));
+    const out = run(f, fake.gh);
+    expect(out.action, out.lines.join('\n')).toBe('gated');
+    expect(out.lines).toContain('RELEASE: also failing on stable, so not new: ' + DOM + '; name each in the release notes with an owner and a date');
+    expect(records(f)[0]).toMatchObject({ verdict: 'GREEN', red_cases: [], existing_red: [DOM], cost_usd: 37.8 });
 
-    const g = fixture();
-    const fake2 = fakeGh((inputs) => (inputs.prefix_shas ? { conclusion: 'success', artifacts: {} } : { conclusion: 'failure', artifacts: report('RED', ['case-a  rule  FAIL  VERDICT', 'case-b  judge  FAIL']) }));
-    const capped = runGate(envFor(g, fake2.gh), { gate: { ...GATE, bisect_spend_cap_usd: 2 }, label: 'test', dryRun: false, ignoreCadence: true });
-    expect(capped.lines.some(l => l.includes('bisect capped: the next round needs $6.00 a prefix'))).toBe(true);
-    expect(fake2.dispatches).toHaveLength(1);
-    const plan = bisectGate(envFor(g, fake2.gh), { gate: GATE, label: 'test', spendCap: 30, dryRun: true });
-    expect(plan.lines.some(l => l.startsWith('RELEASE: bisect round 1: 2 case(s) on 4 of 4 commit(s)'))).toBe(true);
-    expect(fake2.dispatches).toHaveLength(1);
+    const next = f.commit('breaks another');
+    const mixed = run(f, fake.gh);
+    expect(mixed.action, mixed.lines.join('\n')).toBe('held');
+    expect(fake.dispatches[2]!.inputs).toMatchObject({ expected_sha: next, rerun_from: f.candidate, cases: DOM });
+    expect(records(f).find(r => r.sha === next)).toMatchObject({ verdict: 'RED', red_cases: [SHIM], existing_red: [DOM] });
+  });
+
+  // Value: protects=a rerun is green only when every case it owed has a pass, and a red that cannot be compared with Stable counts as new;
+  // fails_when=a planner that dropped the failing case, or an unreadable artifact, turns a red into a release; why_new=reuse must fail closed; seam=fake gh
+  test('a rerun that misses the failing case, or publishes no plan, is never green; a failure that cannot be compared is new', () => {
+    for (const bad of [(i: Record<string, string>) => rerun(i, [SHIM]), (i: Record<string, string>) => rerun(i, [DOM], [], []), (i: Record<string, string>) => full(i, [])]) {
+      const f = rerunFixture();
+      const fake = fakeGh((inputs) => (inputs.evals_all === 'true' ? full(inputs, [DOM]) : inputs.expected_sha === f.stable ? { conclusion: 'failure', artifacts: {} } : bad(inputs)));
+      const red = run(f, fake.gh);
+      expect(red.action).toBe('held');
+      expect(red.lines.join('\n')).toContain('so its failing cases count as new');
+      f.commit('fix');
+      expect(run(f, fake.gh).action).toBe('failed');
+      expect(records(f)[0]!.verdict).toBe('INCOMPLETE');
+    }
+  });
+
+  // Value: protects=a gate stopped while its failing cases run on Stable resumes that run instead of paying for another; fails_when=the budget ends and the
+  // next run dispatches again, or the commit is recorded red or green before the answer; why_new=second paid run inside one gate; seam=fake gh
+  test('a comparison with Stable that outlives the budget is resumed, not repeated', () => {
+    const f = rerunFixture();
+    const fake = fakeGh((inputs) => (inputs.evals_all === 'true' ? full(inputs, [DOM]) : { ...rerun(inputs, [DOM]), status: 'in_progress' }));
+    expect(run(f, fake.gh, { deadline: 0 }).action).toBe('failed');
+    expect(records(f)[0]).toMatchObject({ verdict: 'PENDING', stable_check: { sha: f.stable } });
+    fake.runs[1]!.status = 'completed';
+    expect(run(f, fake.gh).action).toBe('held');
+    expect(fake.dispatches).toHaveLength(2);
+  });
+
+  // Value: protects=a planner older than reruns would run the whole gate for a request to rerun one case, so neither a candidate nor Stable at such a
+  // commit is asked to; fails_when=the first release after this change pays for a second full gate; why_new=mixed versions; seam=fake gh
+  test('a commit whose planner cannot rerun chosen cases gets the full gate', () => {
+    const f = fixture();
+    const fake = fakeGh((inputs) => full(inputs, [DOM]));
+    expect(run(f, fake.gh).action).toBe('held');
+    const next = f.commit('fix');
+    expect(run(f, fake.gh).action).toBe('held');
+    expect(fake.dispatches.map(d => [d.inputs.expected_sha, d.inputs.evals_all])).toEqual([[f.c[4], 'true'], [next, 'true']]);
   });
 });
 
-describe('release gate: the bisect cap with unknown costs', () => {
-  // Value: protects=a bisect whose prefix records report cost_usd null (what crew/scripts/train-gate.ts writes today) books
-  // RELEASE_TRIAL_RESERVATION_USD per case and prefix, so a later round sees the spend and the bisect stops capped within its cap; fails_when=null
-  // costs count as $0 and every round reserves the whole cap again (about 4x the cap over MAX_BISECT_ROUNDS); why_new=review finding (targeted
-  // money, l1 fix-check); seam=fake gh; no_claim=real case prices
-  test('null prefix costs are charged at the reservation, and the bisect ends capped within its cap', () => {
-    const f = fixture();
-    const order = [f.base, ...f.c, ...[6, 7, 8, 9, 10, 11, 12].map(i => f.commit('c' + i))];
-    const fake = fakeGh((inputs) => {
-      if (!inputs.prefix_shas) return { conclusion: 'failure', artifacts: report('RED', ['case-a  rule  FAIL  VERDICT']) };
-      const files: Record<string, Record<string, string>> = {};
-      for (const sha of inputs.prefix_shas.split(',')) {
-        const red = order.indexOf(sha) >= 7;
-        files['gstack-release-record-bisect-' + sha.slice(0, 12)] = { 'bisect-prefix.json': JSON.stringify({ schema: 1, kind: 'train-bisect-prefix', nonce: inputs.nonce, prefix_sha: sha, checked_out_sha: sha,
-          panels: [{ case: 'case-a', kind: 'rule', status: red ? 'FAIL' : 'PASS', red_class: red ? 'VERDICT' : null, cost_usd: null }] }) };
-      }
-      return { conclusion: 'success', artifacts: files };
-    });
-    const out = runGate(envFor(f, fake.gh), { gate: { ...GATE, bisect_spend_cap_usd: 4 }, label: 'test', dryRun: false, ignoreCadence: true });
-    expect(out.action, out.lines.join('\n')).toBe('held');
-    const bisect = records(f)[0]!.bisect!;
-    expect(bisect).toMatchObject({ state: 'capped', spent_usd: 1.5 });
-    expect(bisect.spent_usd).toBeLessThanOrEqual(4);
-    expect(fake.dispatches).toHaveLength(2);
-    expect(fake.dispatches[1]!.inputs.prefix_shas!.split(',')).toHaveLength(1);
-  });
-  // Value: protects=a red prefix runs its case twice (one trial plus its one rule-16 rerun in crew/scripts/train-gate.ts runBisectPrefix),
-  // so each prefix reserves both trials and books the trials it ran, and the bisect ends capped at or under its dollar cap;
-  // fails_when=a round reserves one trial a prefix, dispatches more prefixes than the cap pays for once they rerun, and books
-  // half of what ran; why_new=GSTA-36 condition before adoption (l1 fix-check open note); seam=fake gh; no_claim=real case prices
-  test('a red case and its rule-16 rerun count against the cap: the bisect ends capped at or under bisect_spend_cap_usd', () => {
-    const f = fixture();
-    [6, 7, 8, 9, 10, 11, 12].forEach(i => f.commit('c' + i));
-    const fake = fakeGh((inputs) => {
-      if (!inputs.prefix_shas) return { conclusion: 'failure', artifacts: report('RED', ['case-a  rule  FAIL  VERDICT']) };
-      const files: Record<string, Record<string, string>> = {};
-      for (const sha of inputs.prefix_shas.split(',')) {
-        files['gstack-release-record-bisect-' + sha.slice(0, 12)] = { 'bisect-prefix.json': JSON.stringify({ schema: 1, kind: 'train-bisect-prefix', nonce: inputs.nonce, prefix_sha: sha, checked_out_sha: sha,
-          panels: [{ case: 'case-a', kind: 'rule', status: 'FAIL', red_class: 'VERDICT', cost_usd: null }] }) };
-      }
-      return { conclusion: 'success', artifacts: files };
-    });
-    const cap = 4;
-    const out = runGate(envFor(f, fake.gh), { gate: { ...GATE, bisect_spend_cap_usd: cap }, label: 'test', dryRun: false, ignoreCadence: true });
-    expect(out.action, out.lines.join('\n')).toBe('held');
-    const bisect = records(f)[0]!.bisect!;
-    const prefixesRun = fake.dispatches.slice(1).reduce((n, d) => n + d.inputs.prefix_shas!.split(',').length, 0);
-    const trialsRun = prefixesRun * 2;
-    expect(bisect.state).toBe('capped');
-    expect(bisect.spent_usd).toBe(trialsRun * RELEASE_TRIAL_RESERVATION_USD);
-    expect(trialsRun * RELEASE_TRIAL_RESERVATION_USD).toBeLessThanOrEqual(cap);
-    expect(prefixesRun).toBeGreaterThan(0);
-  });
-  // Value: protects=a running release bisect never spends past the current policy cap: a scheduled resume takes the current policy cap, so
-  // lowering bisect_spend_cap_usd (to 0 here) stops further rounds, and a one-off bisect --spend-cap applies to that invocation only and is not
-  // stored as a floor; fails_when=the stored cap only rises (Math.max), so a lowered policy keeps dispatching and a one-off raise keeps
-  // spending on every later scheduled run; why_new=GSTA-36 condition before adoption (targeted reader at 598467d); seam=fake gh; no_claim=real case prices
-  test('lowering the cap mid-bisect stops further spend, and a one-off --spend-cap is not stored', () => {
-    const f = fixture();
-    [6, 7, 8, 9, 10, 11, 12].forEach(i => f.commit('c' + i));
-    let roundStatus = 'in_progress';
-    const fake = fakeGh((inputs) => {
-      if (!inputs.prefix_shas) return { conclusion: 'failure', artifacts: report('RED', ['case-a  rule  FAIL  VERDICT']) };
-      const files: Record<string, Record<string, string>> = {};
-      for (const sha of inputs.prefix_shas.split(',')) {
-        files['gstack-release-record-bisect-' + sha.slice(0, 12)] = { 'bisect-prefix.json': JSON.stringify({ schema: 1, kind: 'train-bisect-prefix', nonce: inputs.nonce, prefix_sha: sha, checked_out_sha: sha,
-          panels: [{ case: 'case-a', kind: 'rule', status: 'PASS', red_class: null, cost_usd: null }] }) };
-      }
-      return { conclusion: roundStatus === 'in_progress' ? '' : 'success', status: roundStatus, artifacts: files };
-    });
-    const env = envFor(f, fake.gh);
-    runGate({ ...env, deadline: 0 }, { gate: { ...GATE, bisect_spend_cap_usd: 7 }, label: 'test', dryRun: false, ignoreCadence: true });
-    expect(fake.dispatches).toHaveLength(2);
-    expect(records(f)[0]!.bisect!.state).toBe('running');
-    Object.assign(fake.runs[1]!, { status: 'completed', conclusion: 'success' });
-    roundStatus = 'completed';
-
-    const lowered = bisectGate(env, { gate: { ...GATE, bisect_spend_cap_usd: 0 }, label: 'test', dryRun: false });
-    const afterLower = records(f)[0]!.bisect!;
-    expect(fake.dispatches, lowered.lines.join('\n')).toHaveLength(2);
-    expect(afterLower.state).toBe('capped');
-    expect(afterLower.spend_cap).toBe(0);
-
-    const oneOff = bisectGate(env, { gate: { ...GATE, bisect_spend_cap_usd: 0 }, label: 'test', spendCap: 40, dryRun: false });
-    expect(fake.dispatches.length, oneOff.lines.join('\n')).toBeGreaterThan(2);
-    expect(records(f)[0]!.bisect!.spend_cap).toBe(0);
-  });
-  test('a bisect capped under a lower cap resumes once bisect runs under a raised policy cap above what it spent', () => {
-    const f = fixture();
-    [6, 7, 8, 9, 10, 11, 12].forEach(i => f.commit('c' + i));
-    const fake = fakeGh((inputs) => {
-      if (!inputs.prefix_shas) return { conclusion: 'failure', artifacts: report('RED', ['case-a  rule  FAIL  VERDICT']) };
-      const files: Record<string, Record<string, string>> = {};
-      for (const sha of inputs.prefix_shas.split(',')) {
-        files['gstack-release-record-bisect-' + sha.slice(0, 12)] = { 'bisect-prefix.json': JSON.stringify({ schema: 1, kind: 'train-bisect-prefix', nonce: inputs.nonce, prefix_sha: sha, checked_out_sha: sha,
-          panels: [{ case: 'case-a', kind: 'rule', status: 'FAIL', red_class: 'VERDICT', cost_usd: null }] }) };
-      }
-      return { conclusion: 'success', artifacts: files };
-    });
-    const env = envFor(f, fake.gh);
-    runGate(env, { gate: { ...GATE, bisect_spend_cap_usd: 4 }, label: 'test', dryRun: false, ignoreCadence: true });
-    expect(records(f)[0]!.bisect!).toMatchObject({ state: 'capped', spent_usd: 3 });
-    expect(fake.dispatches).toHaveLength(2);
-    const raised = bisectGate(env, { gate: { ...GATE, bisect_spend_cap_usd: 80 }, label: 'test', dryRun: false });
-    expect(fake.dispatches.length, raised.lines.join('\n')).toBe(3);
-    expect(records(f)[0]!.bisect!.spend_cap).toBe(80);
-  });
-});
-
-describe('release gate: verdict, range and policy units', () => {
-  test('parseReport and classifyRun: verdict reds bisect, other classes keep a red incomplete, success is green, and a contradiction is incomplete', () => {
+describe('release gate: verdict and policy units', () => {
+  test('parseReport and classifyRun: verdict reds are red, other classes keep a red incomplete, success is green, and a contradiction is incomplete', () => {
     const r = parseReport(report('RED', ['case-a  rule  FAIL  VERDICT', 'judge one  judge  FAIL', 'case-z  rule  FAIL  INFRA'])['report-verdict-a1']['report.txt']);
     expect(r).toEqual({ verdict: 'RED', red: ['case-a', 'judge one'], other: ['case-z'], cost: 37.4 });
     expect(classifyRun({ status: 'completed', conclusion: 'failure' }, r)).toMatchObject({ verdict: 'RED', red: ['case-a', 'judge one'] });
@@ -1408,31 +1281,16 @@ describe('release gate: verdict, range and policy units', () => {
     expect(classifyRun({ status: 'completed', conclusion: 'success' }, { verdict: 'NONE', red: [], other: [], cost: null }).verdict).toBe('INCOMPLETE');
   });
 
-  test('planPrefixes spreads at most MAX_PREFIXES over the interior; narrow moves good and bad and refuses a non-monotone or missing result', () => {
-    const shas = Array.from({ length: 20 }, (_, i) => String(i).padStart(40, '0'));
-    expect(planPrefixes(shas.slice(0, 3))).toEqual(shas.slice(0, 3));
-    const picked = planPrefixes(shas, 7);
-    expect(picked).toHaveLength(7);
-    expect(new Set(picked).size).toBe(7);
-    expect(picked[0]).not.toBe(shas[0]);
-    const t = (rs: string[]) => rs.map((r, i): { sha: string; results: Record<string, PrefixResult> } => ({ sha: shas[i]!, results: r === '?' ? {} : { a: r === 'R' ? 'red' : 'green' } }));
-    expect(narrow({ good: 'g', bad: 'b' }, t(['G', 'G', 'R']), ['a'])).toEqual({ good: shas[1], bad: shas[2] });
-    expect(narrow({ good: 'g', bad: 'b' }, t(['G', 'G']), ['a'])).toEqual({ good: shas[1], bad: 'b' });
-    expect(narrow({ good: 'g', bad: 'b' }, t(['R', 'R']), ['a'])).toEqual({ good: 'g', bad: shas[0] });
-    expect(narrow({ good: 'g', bad: 'b' }, t(['G', 'R', 'G']), ['a'])).toEqual({ unknown: 'a is not monotone over the tested commits (GRG)' });
-    expect(narrow({ good: 'g', bad: 'b' }, t(['G', '?']), ['a'])).toHaveProperty('unknown');
-  });
-
   // Value: protects=the release_gate key is read only with min_gstack_version at its introducing version, validates every field (cadence at least the
-  // workflow schedule, a workflow file, branch names, hold-release), and --policy runs the same validation; fails_when=an older gstack reads the block
+  // workflow schedule, a workflow file, branch names), still accepts the two retired bisect keys older releases require, and --policy runs the same validation; fails_when=an older gstack reads the block
   // silently, a bad field passes, or the command-line policy skips validation; why_new=new key; seam=none; no_claim=the json adoption (a follow-up PR)
   test('policy: the release_gate key needs its min_gstack_version and every field; --policy is validated the same way', () => {
     const raw = { release_gate: GATE };
     expect(validatePolicy(raw).map(e => e.path)).toEqual(['release_gate']);
     expect(validatePolicy({ ...raw, min_gstack_version: RELEASE_GATE_KEY_VERSION })).toEqual([]);
-    expect(releaseGateErrors({ ...GATE, cadence_hours: RELEASE_GATE_SCHEDULE_HOURS - 1, on_red: 'freeze', stable_ref: 'main', extra: 1 }).map(e => e.path).sort())
-      .toEqual(['release_gate.cadence_hours', 'release_gate.extra', 'release_gate.on_red', 'release_gate.stable_ref']);
-    expect(releaseGateErrors({ cadence_hours: 8 }).filter(e => e.message.startsWith('missing'))).toHaveLength(6);
+    expect(releaseGateErrors({ ...GATE, cadence_hours: RELEASE_GATE_SCHEDULE_HOURS - 1, on_red: 'hold-release', bisect_spend_cap_usd: 80, stable_ref: 'main', extra: 1 }).map(e => e.path).sort())
+      .toEqual(['release_gate.cadence_hours', 'release_gate.extra', 'release_gate.stable_ref']);
+    expect(releaseGateErrors({ cadence_hours: 8 }).filter(e => e.message.startsWith('missing'))).toHaveLength(4);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-policy-'));
     roots.push(dir);
     const good = path.join(dir, 'good.json');
@@ -1457,7 +1315,7 @@ describe('release gate: verdict, range and policy units', () => {
   });
 });
 
-describe('release gate: unconditional open-gate reconciliation, positive stamp pinning, tested-sha validation, and 3-phase concurrent-merge fixture', () => {
+describe('release gate: unconditional open-gate reconciliation, releasable-commit selection, tested-sha validation, and 3-phase concurrent-merge fixture', () => {
   let stampedTemplate: { dir: string; origin: string; s0: string } | null = null;
   function getStampedTemplate() {
     if (stampedTemplate) return stampedTemplate;
@@ -1580,7 +1438,7 @@ describe('release gate: unconditional open-gate reconciliation, positive stamp p
     expect(gFake.dispatches[1]!.inputs.expected_sha).toBe(g.c[4]);
   }, 30_000);
 
-  test('positive release-stamp selection skips unstamped, empty-dir non-stamp, and rogue commits and refuses invalid --sha fail-closed', () => {
+  test('only a commit with no waiting notes and a version above Stable is gated; anything else is skipped, or refused with --sha', () => {
     const f = stampedFixture();
     const fake = fakeGh(() => green());
 
@@ -1598,47 +1456,23 @@ describe('release gate: unconditional open-gate reconciliation, positive stamp p
     const badExplicit = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', sha: f1, dryRun: false, ignoreCadence: true });
     expect(badExplicit.action).toBe('failed');
     expect(badExplicit.sha).toBeNull();
-    expect(badExplicit.lines.join('\n')).toContain('not a valid release-stamp commit');
+    expect(badExplicit.lines.join('\n')).toContain('it cannot be released (carries unstamped fragment(s): changelog.d/feat-1.md)');
     expect(fake.dispatches).toHaveLength(0);
 
-    // Negative control 2: rogue commit that folds the fragment AND bumps VERSION AND sneaks in a code file -> rejected by classifyRelease!
-    const rogue = f.commitFiles('rogue stamp with code edit', {
-      VERSION: '1.0.1.0\n',
-      'package.json': JSON.stringify({ name: 'demo', version: '1.0.1' }, null, 2) + '\n',
-      'CHANGELOG.md': '# Changelog\n\n## [1.0.1.0] - 2026-12-14\n\n- **Added feature 1.** Works.\n\n## [1.0.0.0] - 2026-12-01\n\n- **Initial release.** Baseline build.\n',
-      'changelog.d/feat-1.md': null,
-      'src/sneak.ts': 'export const sneak = true;\n',
-    });
-    const rRogue = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
-    expect(rRogue.action, rRogue.lines.join('\n')).toBe('skipped');
-    expect(rRogue.sha).toBeNull();
-    expect(fake.dispatches).toHaveLength(0);
-
-    // Negative control 3: clean commit with EMPTY changelog.d/ (0 fragments) and unchanged VERSION -> NOT selected!
-    const emptyChore = f.commitFiles('docs chore with empty changelog.d', { 'README.md': '# Demo\n' });
+    // Negative control 2: no waiting notes, but VERSION is the one Stable already released -> NOT selected.
+    const emptyChore = f.commitFiles('drop the note', { 'README.md': '# Demo\n', 'changelog.d/feat-1.md': null });
     expect(listUnstampedFragments(gitIn(f.seed), emptyChore, 'changelog.d')).toEqual({ ok: true, files: [] });
     const rEmpty = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
     expect(rEmpty.action, rEmpty.lines.join('\n')).toBe('skipped');
     expect(rEmpty.sha).toBeNull();
     expect(fake.dispatches).toHaveLength(0);
-    expect(rogue).toBeTruthy();
 
-    // Positive control: land a new fragment F2, then canonical release stamp S (1.0.2.0), then unstamped U1 on top -> selects exact S!
+    // Positive control: land a new fragment F2, then release stamp S (1.0.2.0), then unstamped U1 on top -> selects exact S!
     f.commitFiles('add feature 2 (#102)', {
       'src/feat2.ts': 'export const feat2 = 2;\n',
       'changelog.d/feat-2.md': '---\nbump: patch\n---\n- **Added feature 2.** Cleanly stamped.\n',
     });
     const stamped = f.stampRelease('1.0.2.0', ['- **Added feature 2.** Cleanly stamped.'], ['changelog.d/feat-2.md']);
-    const loaded = loadReleaseGatePolicy(f.seed, { base: 'main' });
-    expect('error' in loaded).toBe(false);
-    if ('error' in loaded) return;
-    expect(verifyReleaseStampCommit({ ...envFor(f, fake.gh), repoRoot: f.seed, git: gitIn(f.seed) }, loaded.policy, stamped)).toEqual({
-      ok: true, version: '1.0.2.0', fragments: ['changelog.d/feat-2.md'],
-    });
-    const unnormalizedPolicy = { ...loaded.policy, changelog_fragments: { ...loaded.policy.changelog_fragments!, dir: './changelog.d/' } };
-    expect(verifyReleaseStampCommit({ ...envFor(f, fake.gh), repoRoot: f.seed, git: gitIn(f.seed) }, unnormalizedPolicy, stamped)).toEqual({
-      ok: true, version: '1.0.2.0', fragments: ['changelog.d/feat-2.md'],
-    });
     f.commitFiles('unstamped follow-up (#103)', {
       'src/u1.ts': 'export const u1 = 1;\n',
       'changelog.d/u1.md': '---\nbump: patch\n---\n- **Unstamped follow-up.** Waits for next release.\n',
@@ -1653,7 +1487,7 @@ describe('release gate: unconditional open-gate reconciliation, positive stamp p
     // Subsequent run after S is GREEN (with only unstamped commits above S) skips with 0 extra dispatches.
     const afterGreen = runGate(envFor(f, fake.gh, 9), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
     expect(afterGreen.action, afterGreen.lines.join('\n')).toBe('skipped');
-    expect(afterGreen.sha).toBeNull();
+    expect(afterGreen.sha).toBe(stamped);
     expect(fake.dispatches).toHaveLength(1);
   }, 30_000);
 
@@ -1872,22 +1706,12 @@ describe('release gate: unconditional open-gate reconciliation, positive stamp p
       'changelog.d/u1.md': '---\nbump: patch\n---\n- **Unstamped.** Later.\n',
     });
 
-    // 1. Path normalization: ./changelog.d detects fragments and verifies stamps via normalized changelogDir; invalid paths fail closed.
+    // 1. Path normalization: ./changelog.d detects fragments; invalid paths fail closed.
     expect(listUnstampedFragments(gitIn(f.seed), movedMain, './changelog.d')).toEqual({ ok: true, files: ['changelog.d/u1.md'] });
     expect(listUnstampedFragments(gitIn(f.seed), movedMain, './changelog.d/')).toEqual({ ok: true, files: ['changelog.d/u1.md'] });
     expect(listUnstampedFragments(gitIn(f.seed), movedMain, '../escape').ok).toBe(false);
     expect(listUnstampedFragments(gitIn(f.seed), movedMain, '/etc').ok).toBe(false);
     expect(listUnstampedFragments(gitIn(f.seed), movedMain, ':(glob)changelog.d').ok).toBe(false);
-    const loadedPol = loadReleaseGatePolicy(f.seed, { base: 'main' });
-    expect('error' in loadedPol).toBe(false);
-    if (!('error' in loadedPol)) {
-      const envSeed = { ...envFor(f, fakeGh(() => green()).gh), repoRoot: f.seed, git: gitIn(f.seed) };
-      const dotSlashPol = { ...loadedPol.policy, changelog_fragments: { ...loadedPol.policy.changelog_fragments, dir: './changelog.d/' } };
-      expect(verifyReleaseStampCommit(envSeed, dotSlashPol, s1)).toMatchObject({ ok: true, version: '1.0.1.0' });
-      const badDirPol = { ...loadedPol.policy, changelog_fragments: { ...loadedPol.policy.changelog_fragments, dir: '../escape' } };
-      expect(verifyReleaseStampCommit(envSeed, badDirPol, s1)).toMatchObject({ ok: false, fatal: true });
-    }
-
     // 2. ls-remote failure for stable_ref fails closed instead of silently clearing c.stable.
     const baseEnv = envFor(f, fakeGh(() => green()).gh);
     const brokenLsRemote = runGate({
@@ -1957,7 +1781,6 @@ describe('release gate: unconditional open-gate reconciliation, positive stamp p
       tree: git(work, 'rev-parse', sha + '^{tree}'),
       branch: 'main',
       stable,
-      since: stable,
       nonce: 'gate.backstop-' + sha.slice(0, 8),
       attempts: 1,
       run: null,
@@ -1968,7 +1791,6 @@ describe('release gate: unconditional open-gate reconciliation, positive stamp p
       flaky: [],
       cost_usd: null,
       detail: 'pending',
-      bisect: null,
       created_at: iso,
       updated_at: iso,
       ...overrides,
@@ -1978,65 +1800,6 @@ describe('release gate: unconditional open-gate reconciliation, positive stamp p
     git(f.work, 'fetch', '-q', 'origin', 'main');
     expect(persist(f.work, [rec], { remote: 'origin' }).pushed).toBe(true);
   }
-
-  test('rollout switchover ignores pre-PR unstamped GREEN floor and verifyReleaseStampCommit handles release_tool cleanly and fails closed on tool crashes', () => {
-    const f = stampedFixture();
-    f.commitFiles('add feat 1 (#501)', {
-      'src/f1.ts': 'export const f1 = 1;\n',
-      'changelog.d/f1.md': '---\nbump: patch\n---\n- **Feat 1.** Ready.\n',
-    });
-    const stamped = f.stampRelease('1.0.1.0', ['- **Feat 1.** Ready.'], ['changelog.d/f1.md']);
-    const unstampedTop = f.commitFiles('unstamped commit above stamp (#502)', {
-      'src/u1.ts': 'export const u1 = 1;\n',
-      'changelog.d/u1.md': '---\nbump: patch\n---\n- **Unstamped top.** Later.\n',
-    });
-
-    // Seed a legacy pre-PR GREEN record on unstampedTop (newer than stamped).
-    const fake = fakeGh(() => green());
-    const legacyGreen = makeRecord(f.work, unstampedTop, f.s0, {
-      verdict: 'GREEN',
-      run: { id: 800, url: 'https://github.com/o/r/actions/runs/800' },
-      dispatched_at: new Date(T0).toISOString(),
-    });
-    writeNote(f, legacyGreen);
-
-    // Switchover: unstamped GREEN does NOT hide uncut stamp below it -> runGate selects and gates stamped!
-    const res = runGate(envFor(f, fake.gh, 9), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
-    expect(res.action, res.lines.join('\n')).toBe('gated');
-    expect(res.sha).toBe(stamped);
-    expect(fake.dispatches[0]!.inputs.expected_sha).toBe(stamped);
-
-    // Non-null release_tool + release_outputs: valid stamp passes; crashing release_tool propagates fatal=true -> action=failed (not skipped).
-    const loaded = loadReleaseGatePolicy(f.seed, { base: 'main' });
-    expect('error' in loaded).toBe(false);
-    if ('error' in loaded) return;
-    const withOkTool = { ...loaded.policy, release_tool: 'true', release_outputs: ['generated.txt'] };
-    expect(verifyReleaseStampCommit({ ...envFor(f, fake.gh), repoRoot: f.seed, git: gitIn(f.seed) }, withOkTool, stamped)).toMatchObject({ ok: true, version: '1.0.1.0' });
-
-    // Stamp a commit that modifies generated.txt with a failing release_tool -> fatal: true -> runGate fails closed (never silently skips!).
-    f.commitFiles('add feat 2 (#503)', {
-      'src/f2.ts': 'export const f2 = 2;\n',
-      'generated.txt': 'v1.0.1.0\n',
-      'changelog.d/f2.md': '---\nbump: patch\n---\n- **Feat 2.** Tool output.\n',
-    });
-    const s2 = f.commitFiles('chore: release 1.0.2.0', {
-      VERSION: '1.0.2.0\n',
-      'package.json': JSON.stringify({ name: 'demo', version: '1.0.2' }, null, 2) + '\n',
-      'CHANGELOG.md': '# Changelog\n\n## [1.0.2.0] - 2026-12-14\n\n- **Feat 2.** Tool output.\n\n- **Unstamped top.** Later.\n\n## [1.0.1.0] - 2026-12-14\n\n- **Feat 1.** Ready.\n\n## [1.0.0.0] - 2026-12-01\n\n- **Initial release.** Baseline build.\n',
-      'generated.txt': 'v1.0.2.0\n',
-      'changelog.d/f2.md': null,
-      'changelog.d/u1.md': null,
-    });
-    const withWorkingTool = { ...loaded.policy, release_tool: 'printf "v%s\n" "$GSTACK_RESTAMP_VERSION" > generated.txt', release_outputs: ['generated.txt'] };
-    expect(verifyReleaseStampCommit({ ...envFor(f, fake.gh), repoRoot: f.seed, git: gitIn(f.seed) }, withWorkingTool, s2)).toMatchObject({ ok: true, version: '1.0.2.0' });
-    const withBrokenTool = { ...loaded.policy, release_tool: 'echo boom >&2; exit 42', release_outputs: ['generated.txt'] };
-    const brokenCheck = verifyReleaseStampCommit({ ...envFor(f, fake.gh), repoRoot: f.seed, git: gitIn(f.seed) }, withBrokenTool, s2);
-    expect(brokenCheck.ok).toBe(false);
-    if (!brokenCheck.ok) expect(brokenCheck.fatal).toBe(true);
-    const failClosed = runGate(envFor(f, fake.gh, 18), { gate: GATE, label: 'test', policy: withBrokenTool, dryRun: false, ignoreCadence: true });
-    expect(failClosed.action).toBe('failed');
-    expect(failClosed.lines.join('\n')).toContain('release_tool');
-  }, 30_000);
 
   test('state-machine matrix: pending_unconfirmed_pre_dispatch across --sha, --dry-run, and --skip-open-gates', () => {
     const f = stampedFixture();
@@ -2076,53 +1839,6 @@ describe('release gate: unconditional open-gate reconciliation, positive stamp p
     expect(moved.sha).toBe(g.c[4]);
     expect(records(g).find(r => r.sha === g.c[3])?.verdict).toBe('INCOMPLETE');
     expect(records(g).find(r => r.sha === g.c[4])?.verdict).toBe('GREEN');
-  }, 30_000);
-
-  test('state-machine matrix: red_bisect_running across reconcile_default, --sha, --dry-run, and --skip-open-gates', () => {
-    const f = fixture();
-    const fake = fakeGh(() => green());
-    const runningBisect = {
-      state: 'running' as const, cases: ['case-a'], good: f.base, bad: f.c[3]!, first_bad: null,
-      spend_cap: 40, spent_usd: 0, detail: 'in progress', rounds: [],
-    };
-    writeNote(f, makeRecord(f.work, f.c[3]!, f.base, {
-      verdict: 'RED', red_cases: ['case-a'], run: { id: 910, url: 'https://github.com/o/r/actions/runs/910' },
-      dispatched_at: new Date(T0).toISOString(), bisect: runningBisect,
-    }));
-
-    // dry_run targeting same commit c[3] returns dry-run (not skipped) and writes nothing.
-    const drySame = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[3], dryRun: true, ignoreCadence: true });
-    expect(drySame.action).toBe('dry-run');
-    expect(drySame.sha).toBe(f.c[3]);
-    expect(drySame.lines.join('\n')).toContain('would resume bisect');
-
-    // dry_run targeting newer commit c[4] returns dry-run naming open gate c[3].
-    const dryMoved = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', dryRun: true, ignoreCadence: true });
-    expect(dryMoved.action).toBe('dry-run');
-    expect(dryMoved.sha).toBe(f.c[3]);
-
-    // skip_open_gates bypasses running bisect on c[3] and gates c[4] directly.
-    const bypassed = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], skipOpenGates: true, dryRun: false, ignoreCadence: true });
-    expect(bypassed.action).toBe('gated');
-    expect(bypassed.sha).toBe(f.c[4]);
-    expect(records(f).find(r => r.sha === f.c[3])?.bisect?.state).toBe('running');
-
-    // reconcile_with_sha without skipOpenGates resumes bisect on c[3] first (even with --sha c[4]).
-    const resumed = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], dryRun: false, ignoreCadence: true });
-    expect(resumed.sha).toBe(f.c[3]);
-    expect(records(f).find(r => r.sha === f.c[3])?.bisect?.state).not.toBe('running');
-
-    // reconcile_default (no --sha) resumes running bisect on c[3] before gating moved main.
-    const g = fixture();
-    const gFake = fakeGh(() => green());
-    writeNote(g, makeRecord(g.work, g.c[3]!, g.base, {
-      verdict: 'RED', red_cases: ['case-a'], run: { id: 911, url: 'https://github.com/o/r/actions/runs/911' },
-      dispatched_at: new Date(T0).toISOString(),
-      bisect: { ...runningBisect, good: g.base, bad: g.c[3]! },
-    }));
-    const resumedDefault = runGate(envFor(g, gFake.gh, 1), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
-    expect(resumedDefault.sha).toBe(g.c[3]);
-    expect(records(g).find(r => r.sha === g.c[3])?.bisect?.state).not.toBe('running');
   }, 30_000);
 
   test('state-machine matrix: incomplete_dispatch_unconfirmed across --sha, --dry-run, and --skip-open-gates', () => {
@@ -2174,7 +1890,6 @@ describe('releaseRecords: batched cat-file framing, invocation count, parity, an
     tree: hex('tree-' + idx),
     branch: 'main',
     stable: hex('base'),
-    since: hex('base'),
     nonce: 'gate.backstop-' + idx,
     attempts: 1,
     run: { id: 1000 + idx, url: 'https://github.com/o/r/actions/runs/' + (1000 + idx) },
@@ -2183,7 +1898,6 @@ describe('releaseRecords: batched cat-file framing, invocation count, parity, an
     flaky: [],
     cost_usd: 12.5,
     detail: 'ok',
-    bisect: null,
     created_at: new Date(Date.UTC(2026, 11, 1) + idx * 60_000).toISOString(),
     updated_at: new Date(Date.UTC(2026, 11, 1) + idx * 60_000).toISOString(),
     ...extra,

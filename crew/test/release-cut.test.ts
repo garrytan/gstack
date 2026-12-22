@@ -267,7 +267,7 @@ describe('release-cut: planning', () => {
   });
 
   // Value: protects=failed git notes list or cat-file blob after a successful fetch refuses the release cut (nonzero in CLI, zero release advancement)
-  // instead of returning empty records and silently dropping an active RED release hold, while empty refs and unrelated notes still pass;
+  // instead of returning empty records, while empty refs and unrelated notes still pass;
   // fails_when=notes list error or cat-file blob error falls through as no freeze and admits a commit via main-backstop;
   // why_new=the existing readTrainNotes test breaks fetch only and tests junk JSON blobs whose cat-file succeeded; seam=wrapped Git runner and CLI git/gh PATH shims; no_claim=real git object corruption
   test('readTrainNotes: failed git notes list or cat-file blob after a successful fetch refuses the cut; empty refs and unrelated notes still pass', () => {
@@ -277,10 +277,6 @@ describe('release-cut: planning', () => {
     git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', JSON.stringify({ kind: 'unrelated', note: 'hello' }), f.shas['1.0.1']!);
     git(f.seed, 'push', '-q', '-f', 'origin', NOTES_REF);
     const redBlob = git(f.seed, 'notes', '--ref=' + NOTES_REF, 'list', f.shas['1.0.2']!);
-
-    const baseline = planRelease({ repo: f.repo, git: f.git, gh: f.gh });
-    expect(baseline.ok).toBe(false);
-    if (!baseline.ok) { expect(baseline.code).toBe('REFUSED'); expect(baseline.message).toContain('release gate red on ' + f.shas['1.0.2']!.slice(0, 12)); }
 
     let listFetches = 0;
     const failList: Git = (args) => {
@@ -368,30 +364,34 @@ describe('release-cut: planning', () => {
   });
 });
 
-describe('release-cut: the release gate holds and gates (crew/lib/release-gate.ts records)', () => {
+describe('release-cut: the release gate\'s verdicts (crew/lib/release-gate.ts records)', () => {
   const release = (sha: string, verdict: string, run: number) => ({ schema: 1, kind: 'release', repo_key: 'k', sha, verdict, run: { id: run, url: 'u' }, red_cases: verdict === 'RED' ? ['case-a'] : [], created_at: 'x', updated_at: 'x' });
   const note = (f: ReturnType<typeof fixture>, record: unknown, on: string) => {
     git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', JSON.stringify(record), on);
     git(f.seed, 'push', '-q', '-f', 'origin', NOTES_REF);
   };
 
-  // Value: protects=a red release record is the freeze: every cut is refused while no green gate sits on a later commit that contains the red one,
-  // even when every check run is green, and an incomplete gate or a green gate on an older commit does not lift it; fails_when=release-cut releases a
-  // commit while the newest release gate is red, a green record anywhere clears the hold, or an INCOMPLETE gate clears it; why_new=the freeze tests know
-  // only the train freeze record; seam=none; no_claim=real refs/notes/gstack-trains content (fixture records shaped like ReleaseRecord)
-  test('a red release record refuses the cut; only a green gate on a later commit lifts it', () => {
+  // Value: protects=a red release gate keeps out its own commit and nothing else, and the paid runs a gate started do not count against the commit they
+  // happen to be listed on; fails_when=one bad test holds every later release, a red commit is released, or a run on Stable's commit marks main's head
+  // red for good; why_new=the hold on every cut is gone; seam=none; no_claim=real refs/notes/gstack-trains content (records shaped like ReleaseRecord)
+  test('a red release gate keeps out its own commit only, and its paid runs are not checks on that commit', () => {
     const f = fixture();
-    note(f, release(f.shas['1.0.2']!, 'RED', 41), f.shas['1.0.2']!);
-    note(f, release(f.shas['1.0.1']!, 'GREEN', 40), f.shas['1.0.1']!);
-    const held = planRelease({ repo: f.repo, git: f.git, gh: f.gh });
-    expect(held.ok).toBe(false);
-    if (!held.ok) { expect(held.code).toBe('REFUSED'); expect(held.message).toContain('release gate red on ' + f.shas['1.0.2']!.slice(0, 12)); }
-    note(f, release(f.shas['1.0.3']!, 'INCOMPLETE', 42), f.shas['1.0.3']!);
-    expect(planRelease({ repo: f.repo, git: f.git, gh: f.gh }).ok).toBe(false);
-    note(f, release(f.shas['1.0.3']!, 'GREEN', 43), f.shas['1.0.3']!);
-    const lifted = planRelease({ repo: f.repo, git: f.git, gh: f.gh });
-    expect(lifted.ok, JSON.stringify(lifted)).toBe(true);
-    if (lifted.ok) expect(lifted.plan.sha).toBe(f.shas['1.0.3']);
+    const [red, head] = [f.shas['1.0.2']!, f.shas['1.0.3']!];
+    note(f, release(red, 'RED', 41), red);
+    const cut = planRelease({ repo: f.repo, git: f.git, gh: f.gh });
+    expect(cut.ok, JSON.stringify(cut)).toBe(true);
+    if (cut.ok) expect(cut.plan.sha).toBe(head);
+    expect(JSON.stringify(planRelease({ repo: f.repo, git: f.git, gh: f.gh, ref: red }))).toContain('release gate run 41 is red');
+
+    f.state.checks[head] = [...GREEN, { id: 9, name: 'slices-report', status: 'completed', conclusion: 'failure' } as CheckRun];
+    const listed = (event: string) => { f.state.api = {
+      [`repos/o/r/actions/runs?head_sha=${head}&per_page=100`]: [{ workflow_runs: [{ id: 5, path: '.github/workflows/evals.yml', event, status: 'completed', conclusion: 'failure' }] }],
+      'repos/o/r/actions/runs/5/jobs?filter=all&per_page=100': [{ jobs: [{ id: 9 }] }] }; };
+    listed('workflow_dispatch');
+    const verdict = gateVerdict(f.gh, f.repo, head);
+    expect(verdict, JSON.stringify(verdict)).toMatchObject({ green: true });
+    listed('pull_request');
+    expect(gateVerdict(f.gh, f.repo, head)).toMatchObject({ green: false });
   });
 
   // Value: protects=a green release record gates its commit when the main-backstop check run is absent or neutral (the check publish failed or was
@@ -573,8 +573,8 @@ describe('release-cut: the cut sets aside its own check runs (GST-2463)', () => 
 
   // Value: protects=the 11-11 deadlock: with main's head still running its backstop and the cut's own job, a release-gated commit carrying a failed cut's
   // red check run, and stable on the older released commit, the cut picks the gated commit instead of falling back to the released one; a RED release
-  // record still refuses; fails_when=the cut skips the gated commit for its own red check run and reports NO_RELEASE_PR or NOTHING_NEW, or the
-  // exclusion lifts the release-gate hold; why_new=no test put the cut's own check runs on a candidate; seam=gh faked, git real; no_claim=a live cut
+  // record keeps the commit out; fails_when=the cut skips the gated commit for its own red check run and reports NO_RELEASE_PR or NOTHING_NEW, or the
+  // exclusion lets a red gate through; why_new=no test put the cut's own check runs on a candidate; seam=gh faked, git real; no_claim=a live cut
   test('the 11-11 state: head running its backstop and the cut, a gated commit with the failed cut\'s red run, stable on the released commit before it', () => {
     const f = fixture();
     const released = f.shas['1.0.2']!, gated = f.shas['1.0.3']!;
@@ -596,7 +596,7 @@ describe('release-cut: the cut sets aside its own check runs (GST-2463)', () => 
     note(f, releaseRecord(gated, 'RED', 43072520822), gated);
     const held = planRelease({ repo: f.repo, git: f.git, gh: f.gh, now: pastFloor });
     expect(held.ok).toBe(false);
-    if (!held.ok) { expect(held.code).toBe('REFUSED'); expect(held.message).toContain('release gate red on ' + gated.slice(0, 12)); }
+    if (!held.ok) expect(held.code).toBe('NOTHING_NEW');
   });
 });
 
@@ -2234,7 +2234,7 @@ describe('release-cut: fail-closed unstamped candidates, stale handling, and rol
     expect(f.state.released.has('v1.0.3')).toBe(false);
     fs.rmSync(hook);
 
-    // 2. Rollback scenario: a RED release-gate record on 1.0.3 holds stable at rolled-back 1.0.2 until a stamped fix-forward 1.0.4 gates GREEN.
+    // 2. Rollback scenario: a RED release-gate record on 1.0.3 keeps stable at rolled-back 1.0.2 until a stamped fix-forward 1.0.4 gates GREEN.
     const redNote = JSON.stringify({
       schema: 1, kind: 'release', repo_key: 'test', sha: f.shas['1.0.3'], tree: git(f.seed, 'rev-parse', f.shas['1.0.3'] + '^{tree}'),
       branch: 'main', stable: f.shas['1.0.2'], since: f.shas['1.0.2'], nonce: 'gate.backstop-red1', attempts: 1,
@@ -2249,12 +2249,11 @@ describe('release-cut: fail-closed unstamped candidates, stale handling, and rol
     const held = planRelease({ repo: f.repo, git: f.git, gh: f.gh, now: pastFloor });
     expect(held.ok).toBe(false);
     if (!held.ok) {
-      expect(held.code).toBe('REFUSED');
-      expect(held.message).toContain('release gate red');
+      expect(held.code).toBe('NOTHING_NEW');
     }
     expect(git(f.seed, 'ls-remote', 'origin', 'refs/heads/stable').split('\t')[0]).toBe(f.shas['1.0.2']);
 
-    // Land stamped fix-forward 1.0.4 with a GREEN release-gate record -> lifts hold and advances stable from 1.0.2 to 1.0.4.
+    // Land stamped fix-forward 1.0.4 with a GREEN release-gate record -> advances stable from 1.0.2 to 1.0.4.
     const fixSha = f.release('1.0.4', 'Fix-forward restores green release.');
     const greenNote = JSON.stringify({
       schema: 1, kind: 'release', repo_key: 'test', sha: fixSha, tree: git(f.seed, 'rev-parse', fixSha + '^{tree}'),

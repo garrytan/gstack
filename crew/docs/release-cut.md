@@ -24,6 +24,28 @@ scans to select an older clean, green stamped commit if one exists, or
 refusing when none exists or when `--ref` names an unstamped commit), so
 unlisted merges landing after a release PR never ride into that release.
 
+## What holds a release
+
+One release owner decides whether a version goes to `stable`, and nobody signs off
+a second time.
+
+- **Only a serious problem that is new compared with `stable` holds a release.**
+  The release gate checks each failing case against `stable` before it calls a
+  commit red ([release_gate](../../docs/ship-policy.md#release-gate)).
+- **A gap `stable` already has goes in the release notes, with an owner and a
+  date.** It holds a release only if the release makes it worse, or if the
+  repository's owner has to accept it.
+- **The owner is asked at most once per release**, and only about something new
+  and serious. Settle the list of gaps before asking.
+- **Reviews are not repeated.** What the merged pull requests' reviews and
+  receipts already settled is not matched or approved again for the release.
+- **A fix reruns what it can affect.** A fix to a test reruns that test, and needs
+  no changelog note and no second version. A fix to the product reruns the cases that
+  use it.
+
+Required CI, the tests, secret scanning, the install and upgrade checks, the
+floors below and [the rollback](#rolling-stable-back) stay as they are.
+
 ## What a release is
 
 Every day at 14:00 UTC (07:00 Pacific, 06:00 in winter) the **Stable
@@ -96,8 +118,9 @@ main-backstop` or `gated by train <nonce>`. The third is a GREEN release
 record (kind `release`) on the commit, written by the release gate
 ([docs/ship-policy.md#release-gate](../../docs/ship-policy.md#release-gate)) when the
 policy declares `release_gate`; the line then says `gated by release gate run
-<id>`. A RED release record with no GREEN one on a later commit that
-contains it refuses the cut like a freeze. Train evidence relaxes nothing
+<id>`. A RED one keeps out its own commit, whatever its
+check runs say, and holds no other. The paid runs a gate dispatches are not checks on the
+commit GitHub lists them under, so they are set aside. Train evidence relaxes nothing
 else: a red backstop run, a failed or missing `free-tests` run, any other red
 check run or a run still going keeps the commit out, and a record in any other
 state (`red`, `superseded`, `free-green`, …) is not evidence. A commit with
@@ -500,7 +523,8 @@ A pull request that touches `.github/workflows/weekly-release.yml`,
 `crew/scripts/release-cadence.ts`, `lib/changelog-fragments.ts` or `crew/lib/release-benchmark.ts` runs the same dry run against main as its own job
 (`Dry run against main`, read-only token), once plain and once as the daily
 check, so a change to the release tooling is exercised against real check runs
-before it merges.
+before it merges. There it only warns: `main`'s own release state is no reason to
+stop a pull request. The same refusals still stop a real cut.
 
 <a id="rolling-stable-back"></a>
 ## Rolling stable back
@@ -571,7 +595,6 @@ reset --hard 'v<good version>'`. Its next update check fast-forwards it to
 | `NO_GREEN_COMMIT: ...` with `SKIPPED:` lines | nothing in the window passed the gate; exit 1 (a dry run exits 0: the skips are its answer) |
 | `REFUSED: non-fast-forward: ...` | the candidate is behind stable; stable only moves forward |
 | `REFUSED: queue frozen since train ...` | the main backstop froze the queue; clear it first (docs/ship-policy.md) |
-| `REFUSED: release gate red on <sha> (<cases>) and no gate on a later commit is green; ...` | the release gate's hold: land the revert or fix-forward, stamp and land a release PR under `changelog_fragments`, then run `gstack-release-gate run --ignore-cadence` ([docs/ship-policy.md#release-gate](../../docs/ship-policy.md#release-gate)) |
 | `REFUSED: --ref/candidate <sha> carries unstamped <dir> fragment(s): ...` | the candidate still holds unstamped changelog fragments; stamp a release PR before cutting |
 | `REFUSED: stale version <v> at <sha> does not advance past stable <prevVersion>` | the candidate's VERSION is not strictly newer than `stable` (fail-closed stale-candidate guard) |
 | `REFUSED: tag v<X> already names <other sha>` | a version was stamped twice (the tag is on a commit that is not an ancestor of the candidate); needs a look before anything is cut |

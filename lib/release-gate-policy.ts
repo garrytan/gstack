@@ -1,12 +1,9 @@
 /**
  * The `release_gate` block of .gstack/ship-policy.json
- * (docs/ship-policy.md#release-gate): the full paid gate on the base branch
- * every few hours, run by crew/bin/gstack-release-gate from
- * .github/workflows/release-gate.yml, instead of a gate per train or
- * per push. The gate never writes the stable branch: crew/scripts/release-cut.ts
- * stays its only writer, reads a green gate as "gated" and holds every cut
- * while the newest gate is red. Validated here so lib/ship-policy.ts stays
- * one schema file.
+ * (docs/ship-policy.md#release-gate): what a commit on the base branch must pass
+ * before crew/scripts/release-cut.ts may release it, run by
+ * crew/bin/gstack-release-gate from .github/workflows/release-gate.yml.
+ * Validated here so lib/ship-policy.ts stays one schema file.
  */
 import type { PolicyError } from './ship-policy';
 
@@ -21,10 +18,6 @@ export interface ReleaseGatePolicy {
   stable_ref: string;
   /** The check run published on a gated commit, read by release-cut as gated. */
   check_name: string;
-  /** What a red gate does. hold-release: the red record keeps release-cut from cutting until a later gate is green. */
-  on_red: 'hold-release';
-  /** Cap over one red gate's bisect, at RELEASE_TRIAL_RESERVATION_USD per case trial; 0 skips the bisect. */
-  bisect_spend_cap_usd: number;
 }
 
 /** The cron step of release-gate.yml's schedule (crew/test/release-gate-workflow.test.ts pins it): no cadence gates more often. */
@@ -36,17 +29,17 @@ const FIELDS: Record<keyof ReleaseGatePolicy, (v: unknown) => string | null> = {
   branch: v => (typeof v === 'string' && REF.test(v) ? null : 'must be a branch name'),
   stable_ref: v => (typeof v === 'string' && REF.test(v) ? null : 'must be a branch name'),
   check_name: v => (typeof v === 'string' && /^[A-Za-z0-9_./-]{1,64}$/.test(v) ? null : 'must be a check-run name ([A-Za-z0-9_./-]{1,64})'),
-  on_red: v => (v === 'hold-release' ? null : 'must be hold-release'),
-  bisect_spend_cap_usd: v => (typeof v === 'number' && v >= 0 && v <= 500 ? null : 'must be dollars from 0 to 500'),
 };
+/** Ignored here. gstack releases up to 1.113 refuse a policy without them. */
+const RETIRED = ['on_red', 'bisect_spend_cap_usd'];
 
-export const RELEASE_GATE_EXPLANATION = '{ cadence_hours, gate_workflow, branch, stable_ref, check_name, on_red, bisect_spend_cap_usd } or null: the release gate (docs/ship-policy.md#release-gate). crew/bin/gstack-release-gate dispatches the full paid gate (gate_workflow) on the head of branch at most once per cadence_hours, only when branch moved since the last gate, records the verdict as a release note in refs/notes/gstack-trains and publishes check_name on the gated commit; a red gate bisects its red cases (bisect_spend_cap_usd, 0 skips) and, with on_red hold-release, keeps crew/scripts/release-cut.ts from moving stable_ref until a later gate is green. It never writes stable_ref. While the block is set, the per-push main backstop stands down. null keeps the per-push backstop.';
+export const RELEASE_GATE_EXPLANATION = '{ cadence_hours, gate_workflow, branch, stable_ref, check_name } or null: the release gate (docs/ship-policy.md#release-gate). crew/bin/gstack-release-gate runs gate_workflow on the newest commit of branch that could be released, at most once per cadence_hours: only the cases a change since the last gated commit reaches, or the full gate when no earlier one counts. It records the verdict in refs/notes/gstack-trains and publishes check_name on the commit, which crew/scripts/release-cut.ts needs before it moves stable_ref. A case that also fails on stable_ref does not block. While the block is set, the per-push main backstop stands down. null keeps the per-push backstop.';
 
 export function releaseGateErrors(raw: unknown): PolicyError[] {
   const g = raw as Record<string, unknown> | null;
   if (!g || typeof g !== 'object' || Array.isArray(g)) return [{ code: 'POLICY_INVALID', path: 'release_gate', message: `must be { ${Object.keys(FIELDS).join(', ')} } or null` }];
   const out: PolicyError[] = [];
-  for (const k of Object.keys(g)) if (!(k in FIELDS)) out.push({ code: 'POLICY_INVALID', path: `release_gate.${k}`, message: 'unknown key' });
+  for (const k of Object.keys(g)) if (!(k in FIELDS) && !RETIRED.includes(k)) out.push({ code: 'POLICY_INVALID', path: `release_gate.${k}`, message: 'unknown key' });
   for (const [k, check] of Object.entries(FIELDS)) {
     if (!(k in g)) { out.push({ code: 'POLICY_INVALID', path: `release_gate.${k}`, message: 'missing (every release_gate field is required)' }); continue; }
     const why = check(g[k]);
