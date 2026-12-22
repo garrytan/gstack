@@ -2838,7 +2838,8 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
       || (opts.kind === 'pass' && !opts.voicesOnly)
       || (opts.kind === 'render' && opts.role === 'targeted'))
     && (!capRefusedHere || (cleanUnchangedTree && evaluateRuledEditsAt(cwd, env, summary, rev.head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped }).ok));
-  if (((matched && !matchedFinalized) || sharedVoicesContinue) || (meta.voices_only && matchedVoice && sameStep9 && !voiceDone) || targetedManifestAllowed || (!matchedFinalized && !(isVoicesCall && !cleanUnchangedTree) && !blockerCapRefusalAtHead)) return { allowed: true, mode: 'resume', summary, lines: [] };
+  const ownRoundFinished = summary.records.some(r => isAuthoritativeForChannel(r, env) && !r.voices_only && !!r.completed_at && !!r.out && matchesAdmittedOut(mfDir, r.out));
+  if (((matched && !matchedFinalized) || sharedVoicesContinue) || (meta.voices_only && matchedVoice && sameStep9 && !voiceDone) || targetedManifestAllowed || (!matchedFinalized && !(isVoicesCall && !cleanUnchangedTree && ownRoundFinished) && !(capRefusedHere && isGenuineTargetedManifest(meta)) && !blockerCapRefusalAtHead)) return { allowed: true, mode: 'resume', summary, lines: [] };
   const why = matchedFinalized && isVoicesCall && !cleanUnchangedTree
       ? `working tree changed after round ${matched!.pass_id ?? matched!.id} finished (${rev.head.slice(0, 12)}/${rev.wtree.slice(0, 12)}); refusing Step 11 voices on mutated tree at ${summary.rounds}/${summary.cap}`
       : matchedFinalized
@@ -3341,7 +3342,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   const authSummaryRecords = summary.records.filter(r => isAuthoritativeForChannel(r, env));
   const fixRecords = authSummaryRecords.filter(r => !r.read_only);
   const lastCompletedRound = fixRecords
-    .filter(r => !r.voices_only && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'))
+    .filter(r => !isStandaloneVoiceRow(r) && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'))
     .at(-1);
   const lastCompletedIdx = lastCompletedRound ? authSummaryRecords.indexOf(lastCompletedRound) : -1;
   const cleanTail = lastCompletedIdx >= 0 ? authSummaryRecords.slice(lastCompletedIdx) : [];
@@ -3614,6 +3615,8 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       convReason = preservedHeadStop.reason;
     } else if (blockerCapRefusalAtHead) {
       convReason = summary.stops.findLast(s => isActiveCapRefusalAt(s, rev, summary, env) && s.unresolved_blockers.some(b => b && b !== '?::'))?.reason ?? 'an active review stop at this commit names an open blocker';
+    } else if (summary.stops.some(s => isActiveCapRefusalAt(s, rev, summary, env) && /\bCaptain rejected read_only_review for this HEAD\b/.test(s.reason ?? ''))) {
+      convReason = 'Captain rejected read_only_review for this HEAD';
     } else if (opts.readOnly && !readOnlyAuthRes.ok) {
       convReason = readOnlyAuthRes.refusalReason ?? 'read_only_review authorization required for exact HEAD';
     } else {

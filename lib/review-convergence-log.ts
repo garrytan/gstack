@@ -716,7 +716,7 @@ export function deriveAuthoritativeConvergenceInput(
   const rev = summary.revision;
   if (rev.dirty || rev.wtree !== rev.tree) return { ok: false, reason: "working_tree_dirty" };
   if (summary.unconsumed_starts.length > 0) return { ok: false, reason: "unconsumed_review_starts" };
-  const fixRecords = summary.records.filter((r) => !r.read_only && isAuthoritativeForChannel(r, env));
+  let fixRecords = summary.records.filter((r) => !r.read_only && isAuthoritativeForChannel(r, env));
   // Round counts (summary.rounds) are telemetry-only: duplicate pass finishes or external PR priors never block convergence derivation.
   if (fixRecords.length < 2) return { ok: false, reason: "insufficient_local_rounds_for_loop_check" };
   const stateRoot = resolveStateRoot(env);
@@ -750,6 +750,8 @@ export function deriveAuthoritativeConvergenceInput(
   if (logGroups.size > 1) scan.rounds.sort((a, b) => (parseIsoUtcMsStrict(a.timestamp) ?? 0) - (parseIsoUtcMsStrict(b.timestamp) ?? 0));
   const recon = reconcileScannedVoiceRows(scan.rounds, voiceSink.voices, voiceSink.unavailable, { head: rev.head, tree: rev.tree });
   if (!recon.ok) return { ok: false, reason: recon.reason };
+  const roundAtRev = scan.rounds.some((r) => r.head === rev.head || r.tree === rev.tree);
+  if (!roundAtRev) fixRecords = fixRecords.filter((r) => !(r.head === rev.head && r.tree === rev.tree && (r.voices_only || (r.source === "review-log" && ["adversarial-review", "codex-review"].includes(r.log_skill ?? "")))));
   for (let i = 0; i < fixRecords.length; i += 1) {
     const r = fixRecords[i]!;
     if (r.status === "clean" || r.status === "issues_found" || r.status === "stopped") continue;

@@ -531,8 +531,9 @@ describe('pre-PR branch review rounds: counts are telemetry, recorded stops hold
       expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
     }
 
-    // Complete Round 2 cleanly; a third pass on feat-legit-a is admitted.
+    // Complete Round 2 cleanly, then commit an edit; a third pass on feat-legit-a is admitted.
     f.logReview({ pass: 2, review_scope: 'frozen', converged: true, status: 'clean', issues_found: 0, findings: [] });
+    f.commitFile('src/third.ts', 'export const third = 3;\n', 'feat: edit after round 2');
     expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'p3-admitted'), '--pass', 'p3', '--', '--gate-tagged', '0']).status).toBe(0);
 
     // Prove real invocation count on feat-legit-a: 3 rounds counted (1 superseded crash attempt not counted), 1 round-3 manifest.
@@ -1034,6 +1035,7 @@ describe('pre-PR branch review rounds: counts are telemetry, recorded stops hold
     expect(fs.existsSync(path.join(outFresh2, 'pass-manifest.json'))).toBe(true);
     expect(readBranchRoundSummary(f2.dir, f2.env)!.rounds).toBe(3);
     f2.logReview({ pass: 1 });
+    f2.commitFile('src/after-fresh2.ts', 'export const afterFresh2 = true;\n', 'feat: edit after the carried review');
     const bareAfter2 = f2.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'fresh2-bare'), '--pass', 'p2', '--', '--gate-tagged', '0']);
     expect(bareAfter2.status, String(bareAfter2.stdout) + String(bareAfter2.stderr)).toBe(0);
     expect(fs.existsSync(path.join(runsRoot, 'fresh2-bare', 'pass-manifest.json'))).toBe(true);
@@ -1406,7 +1408,7 @@ describe('pre-PR branch review rounds: counts are telemetry, recorded stops hold
     fs.writeFileSync(stopBody, '## Summary\n\nBuild guide update.\n');
     const stopped = f.run('gstack-ship-receipt', ['stop', '--body', stopBody, '--run', 'docs-2to15-r2', '--since', since]);
     expect(stopped.status, String(stopped.stderr)).toBe(0);
-    // Fresh worker reading stopBody sees rounds=2, full=2 despite passes=0, and the stop's open blocker blocks --pass p3-voices --voices without flags BEFORE manifest creation.
+    // Fresh worker reading stopBody sees rounds=2, full=2 despite passes=0, and the stop names no reason, so a review may run; shipping still needs a clean full review.
     const freshHolder = makeFixture('feat-fresh-holder-2to15');
     const freshHist = freshHolder.run('gstack-ship-receipt', ['history', '--body', stopBody, '--pr', '98']);
     expect(freshHist.status, String(freshHist.stderr)).toBe(0);
@@ -1421,10 +1423,9 @@ describe('pre-PR branch review rounds: counts are telemetry, recorded stops hold
     fs.writeFileSync(path.join(freshStub, 'gh'), `#!/bin/sh\ncase "$*" in *"pr view"*) cat '${freshPrJson}';; *"pr list"*) echo 98;; *) exit 1;; esac\n`, { mode: 0o755 });
     const freshVoicesOut = path.join(runsRoot, 'fresh-p3-voices');
     const freshDisp3Voices = freshHolder.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', freshVoicesOut, '--pass', 'p3-voices', '--voices'], { PATH: freshStub + path.delimiter + (freshHolder.env.PATH ?? '') });
-    expect(freshDisp3Voices.status).toBe(3);
-    expect(String(freshDisp3Voices.stdout)).toContain('PR_ROUND_CAP:');
-    expect(fs.existsSync(path.join(freshVoicesOut, 'pass-manifest.json'))).toBe(false);
-    expect(fs.existsSync(freshVoicesOut)).toBe(false);
+    expect(freshDisp3Voices.status, String(freshDisp3Voices.stdout) + String(freshDisp3Voices.stderr)).toBe(0);
+    expect(String(freshDisp3Voices.stdout)).not.toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(path.join(freshVoicesOut, 'pass-manifest.json'))).toBe(true);
 
     // Exact CLI regression: restart via --pass p3-voices --voices WITHOUT flags on the SAME head H2 counts as the 3rd round, never as part of the 2nd.
     const p3SameHeadOut = path.join(runsRoot, 'p3-voices-same-head');

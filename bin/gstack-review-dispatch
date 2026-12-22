@@ -724,10 +724,15 @@ function pass(): number {
   const preHistory = parsePlanHistoryArgs(planArgs);
   const hydratedPass = hydrateOrRefuse('pass', preRoot, base, preHistory);
   if (!hydratedPass) return EXIT.refused;
-  const effectivePlanArgs = hydratedPass.priorRounds > preHistory.priorRounds || hydratedPass.priorFull > preHistory.priorFull
+  let effectivePlanArgs = hydratedPass.priorRounds > preHistory.priorRounds || hydratedPass.priorFull > preHistory.priorFull
     ? withPriorPlanArgs(planArgs, hydratedPass.priorRounds, hydratedPass.priorFull)
     : planArgs;
-  const text = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, false);
+  let text = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, false);
+  // This commit's full review is already clean, so a voices pass plans only the voices it still lacks.
+  if (own.includes('--voices') && /^NEXT: stop .*\(converged_zero_blockers\b/m.test(text.stdout ?? '')) {
+    effectivePlanArgs = [...effectivePlanArgs, '--voices-only'];
+    text = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, false);
+  }
   if (text.stopLine) { process.stderr.write(text.stopLine + '\n'); return EXIT.fail; }
   if (text.status !== 0) { process.stdout.write(text.stdout ?? ''); process.stderr.write(text.stderr ?? ''); return EXIT.fail; }
   const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);

@@ -568,7 +568,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after a recorde
       'render', '--role', 'targeted', '--classes', 'money', '--base', 'main',
       '--diff-base', f.mergeBase(), '--out', path.join(f.workDir, 'run/neg1-render'),
     ]);
-    expect(renderRes.status).toBe(EXIT.refused);
+    expect(renderRes.status, renderRes.out + renderRes.err).toBe(EXIT.refused);
     expect(renderRes.out + renderRes.err).toContain('PR_ROUND_CAP');
 
     // Gate B fails closed on unresolvedCapStopAt and receipt write
@@ -610,7 +610,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after a recorde
       'render', '--role', 'targeted', '--classes', 'money', '--base', 'main',
       '--diff-base', f.mergeBase(), '--out', path.join(f.workDir, 'run/neg2-render'),
     ]);
-    expect(renderRes.status).toBe(EXIT.refused);
+    expect(renderRes.status, renderRes.out + renderRes.err).toBe(EXIT.refused);
     expect(renderRes.out + renderRes.err).toContain('PR_ROUND_CAP');
 
     const passRes = runBin(f, 'gstack-review-dispatch', [

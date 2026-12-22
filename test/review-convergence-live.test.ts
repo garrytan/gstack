@@ -513,7 +513,7 @@ function readShadowRows(env: Record<string, string>, slug: string, branch: strin
 
 describe.skipIf(process.platform === "win32")("PR B live default-ON convergence dispatch (6 required behavioral cases, NO opt-in flag)", () => {
   test("Case 1: converging branch (12 -> 3) permits Round 3 through actual gstack-review-dispatch with NO opt-in flag", () => {
-    const { fx, h3 } = make12To3Fixture("feat/case1-converge-12-to-3");
+    const { fx, h3, r1Findings } = make12To3Fixture("feat/case1-converge-12-to-3");
     const outP3 = path.join(fx.root, "out-p3");
     const res = fx.runDispatch([
       "pass",
@@ -551,14 +551,15 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
 
     // After Round 3 closes the remaining 3 blockers (12 -> 3 -> 0), unresolvedCapStopAt allows ship
     fx.appendReviewRow(
-      mkVerifiedReviewRow({
+      { ...mkVerifiedReviewRow({
         pass: 3,
         head: h3,
         tree: fx.tree(),
         ts: new Date().toISOString(),
-        findings: [],
+        // The file changed again after round 2 closed the two criticals, so round 3 verifies them on this commit too.
+        findings: r1Findings.slice(0, 2).map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/r3-fix.test.ts", revision_sha: h3 } })),
         status: "clean",
-      }),
+      }), converged: true },
     );
     const postR3Stop = branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, {
       head: h3,
@@ -1407,7 +1408,7 @@ describe.skipIf(process.platform === "win32")("13 Pass-2 regression gates", () =
       "Prior attempt.",
       "",
       "```gstack-receipt-runs",
-      JSON.stringify({ run: "ship-closed-stop", head: "a".repeat(40), mark: "stop", review_loop: { passes: 2, blocking_found: 1, deferred: 0 } }),
+      JSON.stringify({ run: "ship-closed-stop", head: "a".repeat(40), mark: "stop", reason: "stop_critical_defect", review_loop: { passes: 2, blocking_found: 1, deferred: 0 } }),
       "```",
     ].join("\n");
     const ghJson = JSON.stringify([
@@ -1648,7 +1649,7 @@ EOF`,
       "PR body with stop.",
       "",
       "```gstack-receipt-runs",
-      JSON.stringify({ run: "ship-prior-stop", head: "a".repeat(40), mark: "stop", review_loop: { passes: 2, blocking_found: 1, deferred: 0 } }),
+      JSON.stringify({ run: "ship-prior-stop", head: "a".repeat(40), mark: "stop", reason: "stop_critical_defect", review_loop: { passes: 2, blocking_found: 1, deferred: 0 } }),
       "```",
     ].join("\n");
     const gate = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, {
@@ -3131,7 +3132,7 @@ EOF`);
       "",
       "```gstack-receipt-runs",
       JSON.stringify({ run: "r-old", head: mainSha, mark: "pass", review_loop: { passes: 1, blocking_found: 0, deferred: 0 } }),
-      JSON.stringify({ run: "r-stop", head: "deadbeef".repeat(5), mark: "stop", review_loop: { passes: 2, blocking_found: 1, deferred: 0 } }),
+      JSON.stringify({ run: "r-stop", head: "deadbeef".repeat(5), mark: "stop", reason: "stop_critical_defect", review_loop: { passes: 2, blocking_found: 1, deferred: 0 } }),
       "```",
     ].join("\n");
     const ghCl = fxCl.wireHostedGh(`cat <<'EOF'

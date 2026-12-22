@@ -179,10 +179,10 @@ describe('persisted write/stop round history separates run-local executions from
     const ghV = freshAfterV.stubGhForBody(bodyV, '502');
     const p3Out = path.join(freshAfterV.ext, 'p3-voices');
     const disp3 = freshAfterV.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p3Out, '--pass', 'p3-voices', '--voices'], ghV.pathEnv);
-    expect(disp3.status).toBe(3);
-    expect(String(disp3.stdout)).toContain('PR_ROUND_CAP:');
-    expect(fs.existsSync(path.join(p3Out, 'pass-manifest.json'))).toBe(false);
-    expect(fs.existsSync(p3Out)).toBe(false);
+    // The stop names no reason, so the next review runs; shipping still needs a clean full review after it.
+    expect(disp3.status, String(disp3.stdout) + String(disp3.stderr)).toBe(0);
+    expect(String(disp3.stdout)).not.toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(path.join(p3Out, 'pass-manifest.json'))).toBe(true);
 
     // 3. Same checkout where Run 1 ran locally and is ALREADY in PR body: Run 2 with 0 new stays 1; Run 2 with 1 genuine voices_only reaches 2 (not 3).
     const same = makeRepo('r5-same-checkout');

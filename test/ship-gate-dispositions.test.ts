@@ -241,7 +241,7 @@ describe('a disposition the lane makes for itself is refused or ignored (GST-249
 
   // Value: protects=a branch whose disposition row names a commit a rewrite and gc removed still ships (the 0a9a0c4 review's
   //   blocker): in a full clone that row is not applied; fails_when=git's exit 128 on the missing head strands write for good
-  test('write records an explicit empty gate_dispositions, and a row whose head a rewrite and gc removed is not applied', () => {
+  test('write records only the disposition made at HEAD, and a row whose head a rewrite and gc removed is not applied', () => {
     const { f, head } = firstPass();
     expect(gate(f, GATE, head).status).toBe(0);
     for (const args of [['commit', '-q', '--amend', '-m', 'feat rewritten'], ['push', '-q', '-f', 'origin', 'HEAD:refs/heads/feat'], ['reflog', 'expire', '--expire=now', '--all'], ['gc', '-q', '--prune=now']]) expect(f.git(...args).status).toBe(0);
@@ -252,10 +252,15 @@ describe('a disposition the lane makes for itself is refused or ignored (GST-249
     // Without a clean review on the rewritten commit, the open gate finding from the prior review still blocks write
     const blocked = f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '906', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
     expect(blocked.status).toBe(EXIT.refused);
-    // Once a clean pass lands on the rewritten commit, write succeeds with gate_dispositions: [] and never crashes on the GC'd head
+    // A clean pass that never mentions the finding does not close it; the owner's disposition on the rewritten commit does, and the GC'd head never crashes write
     log(f, 'review', { pass: 2, range_base: null, completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] });
     const ok = f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '906', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
-    expect(ok.status, ok.stderr).toBe(EXIT.ok);
-    expect(extractReceipt(ok.stdout).receipt?.gate_dispositions).toEqual([]);
+    expect([ok.status, ok.stderr]).toEqual([EXIT.refused, expect.stringContaining(GATE)]);
+    const rewritten = f.git('rev-parse', 'HEAD').stdout.trim();
+    expect(gate(f, GATE, rewritten).status).toBe(0);
+    fs.appendFileSync(body, run(f, 'gstack-approvals', ['dispositions']).stdout);
+    const again = f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '906', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
+    expect(again.status, again.stderr).toBe(EXIT.ok);
+    expect(extractReceipt(again.stdout).receipt?.gate_dispositions?.map(d => d.head)).toEqual([rewritten]);
   });
 });

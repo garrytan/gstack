@@ -74,16 +74,19 @@ const COUNT_STOP_TEXT_RE = new RegExp([
   "\\bunder(?= review_cap_mode=)",
   "at head [0-9a-f]{7,64} tree [0-9a-f]{7,64}",
   "and holds valid clean evidence on exact HEAD [0-9a-f]{7,64} tree [0-9a-f]{7,64}",
+  "branch <redacted> stopped at head [0-9a-f]{7,64} tree [0-9a-f]{7,64} and needs a disposition for the blockers below; the round count is telemetry only",
+  "branch <redacted> already holds valid clean evidence on exact HEAD [0-9a-f]{7,64} tree [0-9a-f]{7,64}; nothing new to review",
   "refusing further automated review dispatch until human disposition", "refusing a third automated review round",
   "(?:branch )?two-round (?:branch )?review cap(?: reached)?",
   "this PR already had \\d+ full review rounds? across its heads and /ship runs; a blocker goes to the lane's Captain \\(ship with it as a ruled note, or park\\), not an owner ask",
   "the read-only final review of a PR that already had \\d+ full review rounds? found a blocker; the lane's Captain decides \\(ship with the note, or park\\), not an owner ask",
   "(?:(?:predecessor )?persisted pilot_config\\.)?review_cap_mode=fixed2(?: \\([a-z0-9_:.-]+\\))?",
   "(?:predecessor )?persisted (?:pilot_config\\.(?:pilot_enabled=false|max_rounds(?:=\\d+)?)|rollback_state\\.active=true)",
+  "persisted convergence (?:rollback/)?corrupt state",
   "convergence rollback is active", "enforcing hard 2-round review cap", "halting active convergence round",
   "\\b(?:predecessor )?persisted_rollback_active\\b", "\\b(?:rollback_active|fixed2_opt_out|fixed2|stop_hard_two_round_cap|stop_rollback_active)\\b",
   "\\b(?:pilot_disabled_hard_two_round_cap|explicit_opt_out_fixed_two_round_cap|rollback_active_reverted_to_two_round_cap)\\b",
-  "\\b(?:hard_stop_after_r4(?:_no_r5_loop)?|r5_loop_prohibited)\\b", "(?:round \\d+ )?exceeds persisted max_rounds(?:[ =]\\(?\\d+\\)?)?",
+  "\\b(?:hard_stop_after_r4(?:_no_r5_loop)?|r5_loop_prohibited)\\b", "(?:(?:active convergence )?round \\d+ )?exceeds persisted max_rounds(?:[ =]\\(?\\d+\\)?)?",
   "convergence (?:fail-closed:|stopped\\b)", "\\b(?:stop_captain_rescope|stop_churning|closures_not_greater_than_new)\\b",
   "prior (?:(?:local/)?PR |permanent )?stop lock\\b", "prohibits further review rounds", "prohibits (?:continuing active convergence round|retroactive unlock)", "\\bstop_retroactive_unlock_forbidden\\b",
 ].join("|"), "gi");
@@ -99,7 +102,7 @@ const OTHER_REFUSAL_TEXT_RE = new RegExp([
   "convergence fail-closed: [a-z0-9]+(?:_[a-z0-9]+)+(?: \\([a-z0-9_:.-]+\\))?",
   "convergence stopped \\([a-z0-9_]+: [a-z0-9_]+(?:,[a-z0-9_]+)*\\)",
   "invalid (?:GSTACK_OBJECTIVE_[A-Z_]+|persisted convergence state)(?:; halting convergence continuation)?(?: \\([a-z0-9_]+\\))?",
-  "explicit rejected shipping authorization hold active(?: on branch=\\S+)? \\([^()]*; outcome=rejected\\)",
+  "explicit rejected shipping authorization hold active(?: on branch(?:=\\S+| <redacted>))? \\([^()]*\\)",
 ].join("|"), "gi");
 
 const leftover = (text: string, ...known: RegExp[]): string => known.reduce((t, re) => t.replace(re, " "), text).replace(/[\s()[\];:,.]+/g, " ").trim();
@@ -112,7 +115,7 @@ export function hasTypedTextBesideCount(reason: string | undefined): boolean {
   const sanitized = sanitizeStopReason(reason).trim();
   return hasCountStopText(sanitized)
     && !DIRECT_PERMANENT_CONVERGENCE_STOP_RE.test(sanitized.replace(/stop_captain_rescope/gi, ""))
-    && leftover(sanitized, OTHER_REFUSAL_TEXT_RE, ATTEMPT_SCOPED_TEXT_RE, COUNT_STOP_TEXT_RE) !== "";
+    && leftover(sanitized, OTHER_REFUSAL_TEXT_RE, COUNT_STOP_TEXT_RE, ATTEMPT_SCOPED_TEXT_RE) !== "";
 }
 
 export function isStaleCapOnlyStopReason(reason: string | undefined): boolean {
@@ -277,7 +280,7 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   if (stop.explicit_human_stop === true) return true;
   if (stop.soft_stop_refusal === true) return false;
   if (isStaleCapOnlyStop(stop)) return false;
-  if ((stop.source === "stop" || stop.mark === "stop" || !/^PR_ROUND_CAP\b/i.test(stop.reason ?? "") || STALE_CAP_ONLY_REASON_RE.test(stop.reason ?? "")) && hasTypedTextBesideCount(stop.reason)) return true;
+  if ((stop.source === "stop" || stop.mark === "stop") && hasTypedTextBesideCount(stop.reason)) return true;
   if (isTransientOrReversibleStop(stop)) return false;
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
   const sanitized = raw ? sanitizeStopReason(raw) : "";

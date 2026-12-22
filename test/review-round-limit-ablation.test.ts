@@ -30,9 +30,12 @@ import {
 } from '../lib/review-convergence-bridge';
 import { convergenceStatePath } from '../lib/review-convergence-approvals';
 import {
+  hasTypedTextBesideCount,
   isHardPermanentStopLock,
   isPermanentStopLock,
+  isStaleCapOnlyStop,
 } from '../lib/review-stop-policy';
+import { receiptRuns } from '../lib/ship-receipt';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -1062,7 +1065,10 @@ describe('an open critical finding blocks shipping, never the review that verifi
             const g = gate(o);
             expect(g.allowed, `${why} source=${source} stops=${stops.length} ${JSON.stringify(o)}: ${g.reason}`).toBe(admitted);
           }
-          expect(branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { head: fix.head, tree: fix.tree, base: 'main' }).blocked, `${why} source=${source} stops=${stops.length}`).toBe(!countOnly.includes(why) || stops.length > 1);
+          const ship = branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { head: fix.head, tree: fix.tree, base: 'main' });
+          expect(ship.blocked, `${why} source=${source} stops=${stops.length}`).toBe(true);
+          // With a count-only stop, only the critical the last round left open holds shipping.
+          if (countOnly.includes(why) && stops.length === 1) expect(ship.blocked && ship.reason).toContain('src.ts:1:rc-3');
         }
       }
     }
@@ -1160,5 +1166,137 @@ test('unavailable passes never add up to a stop, while rounds that keep reportin
       expect(g.allowed, `${kind} ${n}: ${g.reason}`).toBe(!stops);
       if (stops) expect(g.reason).toContain('repeated_identical_findings');
     }
+  }
+}, 120_000);
+
+describe('A stop is released only when nothing but count or ratio text is in it', () => {
+  const sha = 'a'.repeat(40);
+  const short = sha.slice(0, 12);
+  const wrap = (why: string) => `PR_ROUND_CAP: branch=feat/x rounds=3/2 head=${sha} tree=${sha} wtree=${sha} dirty=false (${why})`;
+  const RATIO = 'convergence stopped (stop_captain_rescope: closures_not_greater_than_new)';
+  const TYPED = [
+    'PR_ROUND_CAP: owner hold',
+    'PR_ROUND_CAP: owner said STOP, do not ship',
+    'PR_ROUND_CAP: security incident',
+    'PR_ROUND_CAP: owner rejected this ship',
+    'PR_ROUND_CAP: branch hold',
+    'PR_ROUND_CAP: reached the 2-round review cap (2/2) because the owner paused the launch',
+    `${RATIO}; owner hold`,
+    'closures_not_greater_than_new); owner hold',
+    wrap(`${RATIO}; owner hold`),
+    wrap('review_cap_mode=fixed2 (env:fixed2); enforcing hard 2-round review cap; privacy review pending'),
+  ];
+  const COUNT_ONLY = [
+    'PR_ROUND_CAP',
+    wrap(`branch feat/x reached the 2-round review cap (2/2) at head ${short} tree ${short}; refusing further automated review dispatch until human disposition`),
+    wrap(`branch feat/x already spent 2/2 review rounds and holds valid clean evidence on exact HEAD ${short} tree ${short}; refusing a third automated review round`),
+    wrap(`branch feat/x stopped at head ${short} tree ${short} and needs a disposition for the blockers below; the round count is telemetry only`),
+    wrap(RATIO),
+    wrap('convergence stopped (stop_churning: closures_not_greater_than_new)'),
+    wrap('review_cap_mode=fixed2 (env:fixed2); enforcing hard 2-round review cap'),
+    wrap(`prior permanent stop lock (${RATIO}) prohibits further review rounds (stop_retroactive_unlock_forbidden)`),
+    "PR_ROUND_CAP: this PR already had 2 full review rounds across its heads and /ship runs; a blocker goes to the lane's Captain (ship with it as a ruled note, or park), not an owner ask",
+  ];
+  const TRANSIENT = [
+    wrap('cap reached alongside unconsumed unmatched review start(s)'),
+    wrap('PR_HISTORY_UNAVAILABLE: hosted PR history check failed (gh: HTTP 502: Bad gateway)'),
+    wrap('convergence fail-closed: incomplete_or_unlocated_round_record'),
+    wrap('convergence stopped (stop_stale_revision: head_changed)'),
+    'PR_ROUND_CAP: working_tree_dirty',
+  ];
+
+  test('typed text beside the count locks; count, ratio and passing refusals alone do not', () => {
+    for (const reason of TYPED) {
+      expect(isHardPermanentStopLock({ source: 'stop', reason }), reason).toBe(true);
+      expect(isHardPermanentStopLock({ source: 'stop', mark: 'stop', reason, review_loop: { passes: 2, blocking_found: 0 } }), reason).toBe(true);
+      expect(isStaleCapOnlyStop({ source: 'cap-refusal', reason }), reason).toBe(false);
+    }
+    for (const reason of [...COUNT_ONLY, ...TRANSIENT]) {
+      expect(hasTypedTextBesideCount(reason), reason).toBe(false);
+      if (COUNT_ONLY.includes(reason) && !reason.includes('telemetry only')) expect(isStaleCapOnlyStop({ source: 'stop', reason }), reason).toBe(true);
+      expect(isPermanentStopLock({ source: 'stop', reason }), reason).toBe(false);
+    }
+  });
+
+  test('gstack-ship-receipt stop records a typed hold as a person\'s stop, and review and shipping both stay blocked', () => {
+    for (const [i, reason] of TYPED.slice(0, 7).entries()) {
+      const fx = makeTempRepo(`feat/typed-hold-${i}`);
+      const fix = seedRounds(fx, 1);
+      const body = path.join(fx.root, 'body.md');
+      fs.writeFileSync(body, '## Summary\n\nText.\n');
+      const stop = fx.runBin('gstack-ship-receipt', ['stop', '--body', body, '--run', 'typed-1', '--since', new Date(Date.now() - 3_600_000).toISOString(), '--reason', reason]);
+      expect(stop.status, stop.stderr).toBe(0);
+      expect(receiptRuns(fs.readFileSync(body, 'utf8')).at(-1)!.explicit_human_stop, reason).toBe(true);
+      const next = fx.commit('src.ts', 'export const later = 1;\n', 'later work');
+      for (const rev of [fix, next]) expect(branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { head: rev.head, tree: rev.tree, base: 'main' }).blocked, reason).toBe(true);
+      for (const o of [{ nextStep: 'full' as const }, { nextStep: 'done' as const }]) {
+        expect(branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', base: 'main', ...o })!.allowed, reason).toBe(false);
+      }
+    }
+  }, 120_000);
+});
+
+test('a PR-body stop with no reason lets the next review run and holds shipping until a clean full review; a named critical stays locked', () => {
+  const fx = makeTempRepo('feat/reasonless-body-stop');
+  const c1 = fx.commit('src.ts', 'export const r = 1;\n', 'c1');
+  const c2 = fx.commit('src.ts', 'export const r = 2;\n', 'c2');
+  const body = (o: object) => '## Summary\n\n```gstack-receipt-runs\n' + JSON.stringify({ run: 'old-run', head: c1.head, tree: c1.tree, mark: 'stop', review_loop: { passes: 2, rounds: 2, blocking_found: 3 }, ...o }) + '\n```\n';
+  const gate = (prBody: string, o: object = {}) => branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main', prBody, ...o })!;
+  const ship = (prBody: string) => branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { head: c2.head, tree: c2.tree, base: 'main', body: prBody });
+  const reasonless = body({});
+  const add = fx.runBin('gstack-approvals', ['add', '--ask', `Read-only review of ${c2.head}`, '--scope', `read_only_review ${c2.head}`, '--words', 'Approved for this head', '--by', 'Maintainer Lead', '--outcome', 'approved', '--branch', fx.branch]);
+  expect(add.status, add.stderr).toBe(0);
+  for (const o of [{}, { readOnly: true }]) {
+    expect(gate(reasonless, o).allowed, gate(reasonless, o).reason).toBe(true);
+    expect(gate(body({ reason: 'stop_critical_defect' }), o).allowed).toBe(false);
+  }
+  const before = ship(reasonless);
+  expect(before.blocked && before.reason).toContain('needs a clean full review');
+
+  const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+  fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
+  const review = (o: object) => fs.writeFileSync(sum.review_log, JSON.stringify({
+    skill: 'review', via: 'ship', pass: 1, commit_full: c2.head, tree: c2.tree, status: 'clean', completed: true, converged: true, timestamp: new Date().toISOString(),
+    review_binding: { state: 'verified', start_wtree: c2.tree, end_wtree: c2.tree }, findings: [], ...o,
+  }) + '\n');
+  review({ round_kind: 'scoped', scope: 'scoped' });
+  expect(ship(reasonless).blocked).toBe(true);
+  review({});
+  const after = ship(reasonless);
+  expect(after.blocked, after.blocked ? after.reason : '').toBe(false);
+  expect(ship(body({ reason: 'stop_critical_defect' })).blocked).toBe(true);
+}, 60_000);
+
+test('a critical left open by an earlier run ships only with proof of a fix, never because a later review omits it', () => {
+  const ID = 'src.ts:1:correctness';
+  const LINES = '// 2\n// 3\n// 4\n// 5\n// 6\n';
+  const cases: Record<string, { edit: (fx: ReturnType<typeof makeTempRepo>) => { head: string; tree: string }; closed?: boolean; blocked: boolean }> = {
+    'unrelated file changed': { edit: fx => fx.commit('other.ts', 'export const o = 1;\n', 'unrelated'), blocked: true },
+    'another line of the same file changed': { edit: fx => fx.commit('src.ts', `export const v = 1;\n${LINES}export const extra = 2;\n`, 'other line'), blocked: true },
+    'its own line changed': { edit: fx => fx.commit('src.ts', `export const v = 2;\n${LINES}export const extra = 1;\n`, 'fix the line'), blocked: false },
+    'a fix commit names it in a trailer': { edit: fx => fx.commit('other.ts', 'export const o = 2;\n', `fix elsewhere\n\nReview-Finding: ${ID} reader=specialist`), blocked: false },
+    'the review verified it closed': { edit: fx => fx.commit('other.ts', 'export const o = 3;\n', 'fix elsewhere'), closed: true, blocked: false },
+  };
+  for (const [name, c] of Object.entries(cases)) {
+    const fx = makeTempRepo(`feat/critical-across-runs-${Object.keys(cases).indexOf(name)}`);
+    const c1 = fx.commit('src.ts', `export const v = 1;\n${LINES}export const extra = 1;\n`, 'c1');
+    const c2 = c.edit(fx);
+    const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+    fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
+    const finding = (o: object) => ({ fingerprint: ID, path: 'src.ts', line: 1, category: 'correctness', severity: 'CRITICAL', blocking: true, summary: 'x', ...o });
+    const row = (rev: { head: string; tree: string }, minutesAgo: number, findings: object[], o: object) => {
+      const at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+      return JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, commit_full: rev.head, tree: rev.tree, completed: true, converged: true, timestamp: at,
+        review_binding: { state: 'verified', started_at: at, start_wtree: rev.tree, end_wtree: rev.tree }, findings, ...o,
+      });
+    };
+    fs.writeFileSync(sum.review_log, [
+      row(c1, 600, [finding({ action: 'open' })], { status: 'issues_found', issues_found: 1, critical: 1 }),
+      row(c2, 1, c.closed ? [finding({ status: 'verified_closed', evidence: { reproducer_type: 'test_case', reference: 'test/a.ts', revision_sha: c2.head } })] : [], { status: 'clean', issues_found: 0, critical: 0 }),
+    ].join('\n') + '\n');
+    const check = branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { head: c2.head, tree: c2.tree, base: 'main' });
+    expect(check.blocked, `${name}: ${check.blocked ? check.reason : 'shipped'}`).toBe(c.blocked);
+    if (check.blocked) expect(check.blockers).toEqual([ID]);
   }
 }, 120_000);

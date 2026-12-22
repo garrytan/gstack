@@ -274,7 +274,7 @@ export interface ShadowBranchRound {
   id: string; round_kind: "full" | "scoped"; head: string; tree: string; started_at: string; completed_at?: string;
   status: "in_progress" | "clean" | "issues_found" | "stopped"; blocking_open: string[];
   unlocated_blocking?: true; read_only?: true; convergence_mode?: true; convergence_round?: number;
-  out?: string; ledger?: string; last_activity_at?: string; superseded?: true;
+  out?: string; ledger?: string; last_activity_at?: string; superseded?: true; voices_only?: boolean; source?: string; log_skill?: string;
   superseded_attempts?: Array<{ pass_id?: string; out?: string; ledger?: string; started_at?: string; at: string; reason: string }>;
 }
 export interface ShadowBranchStop {

@@ -1745,15 +1745,18 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       JSON.stringify({ head: b1.head, tree: b1.tree, run: "bare-cap-stop", at: new Date().toISOString(), mark: "stop", review_loop: { passes: 2, blocking_found: 1, deferred: 0, rounds: 2 } }),
       "```",
     ].join("\n");
-    expect(isPermanentReceiptStop({ mark: "stop", review_loop: { passes: 2, blocking_found: 1 } })).toBe(true);
+    // A stop with no reason never refuses a review: blocking_found also counts findings already fixed. Shipping waits for a clean full review.
+    expect(isPermanentReceiptStop({ mark: "stop", review_loop: { passes: 2, blocking_found: 1 } })).toBe(false);
     expect(isHardPermanentStopLock({ source: "stop", mark: "stop", review_loop: { passes: 2, blocking_found: 1 } })).toBe(false);
     const gBareAuto = branchRounds.evaluateDispatchGate(fxBare.repoDir, fxBare.env, { base: "main", kind: "pass", nextStep: "full", prBody: bareBody });
-    expect(gBareAuto?.allowed).toBe(false);
+    expect(gBareAuto?.allowed, gBareAuto?.reason).toBe(true);
     const bAuth = spawnSync("bun", [...bunIsolationArgs(), APPROVALS_BIN, "add", "--ask", "read-only verify", "--words", "approve read-only b2", "--by", "Maintainer", "--scope", `read_only_review ${b2.head}`, "--outcome", "approved"], { cwd: fxBare.repoDir, env: fxBare.env, encoding: "utf8", timeout: 30_000 });
     expect(bAuth.status, String(bAuth.stderr)).toBe(0);
     const gBareRo = branchRounds.evaluateDispatchGate(fxBare.repoDir, fxBare.env, { base: "main", kind: "pass", nextStep: "full", readOnly: true, prBody: bareBody });
     expect(gBareRo?.allowed, gBareRo?.reason).toBe(true);
     expect(gBareRo?.mode).toBe("read-only-verify");
+    expect(branchRounds.unresolvedCapStopAt(fxBare.repoDir, fxBare.env, { branch: fxBare.branch, head: b2.head, tree: b2.tree, body: bareBody, base: "main" }).blocked).toBe(true);
+    fxBare.appendReviewRow(mkVerifiedRow({ pass: 1, head: b2.head, tree: b2.tree, ts: new Date().toISOString(), status: "clean", findings: [] }));
     expect(branchRounds.unresolvedCapStopAt(fxBare.repoDir, fxBare.env, { branch: fxBare.branch, head: b2.head, tree: b2.tree, body: bareBody, base: "main" }).blocked).toBe(false);
   }, 60_000);
 
@@ -1922,23 +1925,23 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(gateHuman?.allowed).toBe(false);
     expect(gateHuman?.reason).toContain("stop_retroactive_unlock_forbidden");
 
-    // Negative control 2: reasonless PR-body mark:stop WITHOUT a matching local reversible PR_ROUND_CAP ledger (or unrelated CLOSED PR head) stays 100% locked fail-closed
-    expect(isReceiptStopPermanentWithLedger(bodyRun, [], [])).toBe(true);
+    // Reasonless PR-body mark:stop WITHOUT a matching local cap refusal (or from an unrelated closed PR) admits the next review too
+    expect(isReceiptStopPermanentWithLedger(bodyRun, [], [])).toBe(false);
     const unrelatedBody = [
       "## Summary", "", "Unrelated closed PR.", "",
       "```gstack-receipt-runs",
       JSON.stringify({ head: "a".repeat(40), tree: "b".repeat(40), run: "closed-other", at: new Date().toISOString(), mark: "stop", review_loop: { passes: 2, blocking_found: 1, deferred: 0, rounds: 2 } }),
       "```",
     ].join("\n");
-    expect(isReceiptStopPermanentWithLedger(receiptRuns(unrelatedBody)[0]!, led.stops, led.rounds)).toBe(true);
-    expect(hasAuthoritativePriorStopLock(led, led.stops, unrelatedBody)).toBe(true);
+    expect(isReceiptStopPermanentWithLedger(receiptRuns(unrelatedBody)[0]!, led.stops, led.rounds)).toBe(false);
+    expect(hasAuthoritativePriorStopLock(led, led.stops, unrelatedBody)).toBe(false);
 
-    // Negative control 3: genuine permanent convergence stop in local ledger prevents reconciling any reasonless PR-body stop
+    // Negative control 2: a genuine permanent convergence stop in the local ledger still locks beside a reasonless PR-body stop
     const ledWithPerm = {
       ...led,
       stops: [...led.stops, { at: new Date().toISOString(), head: s.h2, tree: s.t2, rounds: 2, cap: 2, reason: "PR_ROUND_CAP: convergence stopped (stop_critical_defect)", unresolved_blockers: ["c1"], evidence_paths: [], source: "cap-refusal" as const }],
     };
-    expect(isReceiptStopPermanentWithLedger(bodyRun, ledWithPerm.stops, ledWithPerm.rounds)).toBe(true);
+    expect(isLegacyReasonlessCapStopReconciled(bodyRun, ledWithPerm.stops, ledWithPerm.rounds)).toBe(false);
     expect(hasAuthoritativePriorStopLock(ledWithPerm, ledWithPerm.stops, legacyPrBody)).toBe(true);
   }, 30_000);
 
@@ -2326,7 +2329,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     fs.writeFileSync(path.join(fakeBin, "gh"), "#!/usr/bin/env bash\ncat " + JSON.stringify(bareJsonPath) + "\n", { mode: 0o755 });
     const envWithGh = { ...fxHyd.env, PATH: fakeBin + ":" + (process.env.PATH ?? "") };
     const hyd = branchRounds.hydrateExternalPrHistory(fxHyd.repoDir, "main", envWithGh);
-    expect(hyd.hosted?.hasStopLock).toBe(true);
+    expect(hyd.hosted?.hasStopLock).toBe(false);
     expect(hyd.hosted?.hasHardStopLock).toBe(false);
     expect(JSON.parse(fs.readFileSync(hyd.summary!.file, "utf8")).external_prior_hard_stop_locked).toBe(false);
     const authRo = spawnSync("bun", [...bunIsolationArgs(), APPROVALS_BIN, "add", "--ask", "ro", "--words", "approve ro h2", "--by", "Maintainer", "--scope", "read_only_review " + h2.head, "--outcome", "approved"], { cwd: fxHyd.repoDir, env: fxHyd.env, encoding: "utf8", timeout: 30_000 });
@@ -2701,17 +2704,14 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     // Once read-only verification records a clean review on sf2, unresolvedCapStopAt unblocks cleanly
     fxSoft.appendReviewRow(mkVerifiedRow({ pass: 3, head: sf2.head, tree: sf2.tree, ts: new Date(Date.now() + 5_000).toISOString(), status: "clean", findings: [] }));
     expect(branchRounds.unresolvedCapStopAt(fxSoft.repoDir, fxSoft.env, { branch: fxSoft.branch, head: sf2.head, tree: sf2.tree, base: "main" }).blocked).toBe(false);
-    // Bare PR-body soft stop (not in ledger yet) also never self-escalates on refused dispatch
+    // Bare PR-body stop (not in ledger yet) never refuses a dispatch, so nothing escalates it
     const fxPrSoft = makeParityRepo("feat/t28-pr-body-soft-no-escalation");
     const ps1 = fxPrSoft.commitFile("ps.ts", "export const ps = 1;\n", "ps1");
     const ps2 = fxPrSoft.commitFile("ps.ts", "export const ps = 2;\n", "ps2");
     const barePrBody = ["## Summary", "", "Bare soft stop.", "", "```gstack-receipt-runs", JSON.stringify({ head: ps1.head, tree: ps1.tree, run: "pr-soft-1", at: t60sAgo, mark: "stop", review_loop: { passes: 2, blocking_found: 1, deferred: 0, rounds: 2 } }), "```"].join("\n");
-    const prRefused = branchRounds.recordDispatchedRound(fxPrSoft.repoDir, fxPrSoft.env, {
-      out: path.join(fxPrSoft.root, "p3-ref"), passId: "p3", ledger: path.join(fxPrSoft.root, "p3-ref/review-ledger.jsonl"), merged: path.join(fxPrSoft.root, "p3-ref/merged.jsonl"), base: "main", prBody: barePrBody,
-    });
-    expect(prRefused.ok).toBe(false);
-    expect(prRefused.gate.softStopOnly).toBe(true);
-    expect(fxPrSoft.readLedger().stops.some((s) => isHardPermanentStopLock(s))).toBe(false);
+    const prGate = branchRounds.evaluateDispatchGate(fxPrSoft.repoDir, fxPrSoft.env, { base: "main", kind: "pass", nextStep: "full", prBody: barePrBody });
+    expect(prGate?.allowed, prGate?.reason).toBe(true);
+    expect(fxPrSoft.readSummary(barePrBody).stops.some((s) => isHardPermanentStopLock(s))).toBe(false);
     const psAuth = spawnSync("bun", [...bunIsolationArgs(), APPROVALS_BIN, "add", "--ask", "ro pr soft", "--words", "approve ro ps2", "--by", "Maintainer", "--scope", `read_only_review ${ps2.head}`, "--outcome", "approved"], { cwd: fxPrSoft.repoDir, env: fxPrSoft.env, encoding: "utf8", timeout: 30_000 });
     expect(psAuth.status, String(psAuth.stderr)).toBe(0);
     const psRoGate = branchRounds.evaluateDispatchGate(fxPrSoft.repoDir, fxPrSoft.env, { base: "main", kind: "plan", nextStep: "full", readOnly: true, prBody: barePrBody });
@@ -3126,11 +3126,12 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(stageNullFallthrough?.reason).toContain("invalid_persisted_rollback_state");
     expect(stageNullFallthrough?.reversibleOptOut).toBeFalsy();
     expect(isReversibleTwoRoundCapReason(stageNullFallthrough?.reason)).toBe(false);
-    // Without that state the same three calls go ahead at 2 rounds: no count refuses them
+    // Without that state only the round-1 review row missing from the log refuses the same three calls; the count never does
     fs.rmSync(invStateFile);
     for (const call of [{ kind: "render", role: "red-team" }, { kind: "pass", voicesOnly: true, nextStep: "voices" }, { kind: "stage", stage: "specialists" }] as const) {
       const noCount = branchRounds.evaluateDispatchGate(fxInv.repoDir, fxInv.env, { base: "main", ...call });
-      expect(noCount?.allowed, `${call.kind}: ${noCount?.reason}`).toBe(true);
+      expect(noCount?.reason, call.kind).toContain("convergence fail-closed: missing_authoritative_review_log_row");
+      expect(noCount?.reason, call.kind).not.toMatch(/round review cap|third automated/);
     }
 
     // (q) clearLegacyStopLock prunes derived soft_stop_refusal cap-refusal entries when no non-soft local permanent stop exists

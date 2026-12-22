@@ -873,7 +873,7 @@ function main(): number {
       } else if (!sameNeedsVoices) {
         plan.next = { step: 'targeted', reason: `${verifiedReuse.reason} (targeted reader still required)` };
         plan.dispatches = targetedDispatches;
-      } else {
+      } else if (verifiedReuse.head !== headLower || pass > 0 || has('--voices-only')) {
         const keptVoices = plan.dispatches.filter(
           d => (d.role === 'adversarial-native' && sameNeedsNative)
             || (d.role === 'outside-voice' && sameNeedsOutside),

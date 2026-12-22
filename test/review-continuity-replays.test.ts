@@ -429,7 +429,8 @@ function setupAndCheckIsolatedParityCell(
   } else if (relation === 'unrelated_non_ancestor_clean') {
     fx.git('reset', '--hard', baseSha);
     const revSib = fx.commitFile('src/mod.ts', "export const v = 'sibling';\n", 'feat: unrelated non-ancestor');
-    fx.logReview({ pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+    // The commit that raised the critical is gone from this history, so the clean review says itself that the finding is closed.
+    fx.logReview({ pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: kind.source === 'cap-refusal' ? unresolvedBlockers.map(fingerprint => ({ fingerprint, severity: 'CRITICAL', action: 'closed', status: 'verified_closed' })) : [] });
     checkHead = revSib.head;
     checkTree = revSib.tree;
   } else if (relation === 'strict_descendant_new_tree_clean') {

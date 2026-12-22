@@ -67,9 +67,18 @@ describe('GST-3075: the receipt counts the voices\' blockers and refuses one sti
     expect(extractReceipt(w.out).receipt).toMatchObject({ review_loop: { passes: 1, blocking_found: 0 } });
   });
 
-  test('a voice blocker the next Step 9 pass fixed counts once as found and fixed, and the receipt is written', () => {
-    const { loop, w } = summaryThenWrite(branchWith([review(0, 1, []), voices(20, [blocker]), review(40, 2, [{ ...blocker, action: 'fixed' }])]));
-    expect(loop).toMatchObject({ passes: 2, blocking_found: 1, fixed: 1, rounds: 2 });
+  test('a voice blocker the next Step 9 pass fixed counts once as found and fixed, and the receipt is written once a clean pass on the commit verifies it closed', () => {
+    const rows = [review(0, 1, []), voices(20, [blocker]), review(40, 2, [{ ...blocker, action: 'fixed' }])];
+    expect(summaryThenWrite(branchWith(rows)).w.status).toBe(EXIT.refused);
+    const repo = branchWith(rows);
+    const [head, tree] = ['HEAD', 'HEAD^{tree}'].map(r => repo.git('rev-parse', r).trim());
+    const logDir = path.join(repo.home, 'projects', runBin(repo, 'gstack-slug', ['--get', 'SLUG']).out.trim());
+    fs.appendFileSync(path.join(logDir, 'feat-reviews.jsonl'), JSON.stringify({
+      ...review(40, 2, []), completed: true, converged: true, commit_full: head, tree, review_binding: { state: 'verified' },
+      findings: [{ ...blocker, action: 'closed', status: 'verified_closed' }],
+    }) + '\n');
+    const { loop, w } = summaryThenWrite(repo);
+    expect(loop).toMatchObject({ passes: 3, blocking_found: 1, fixed: 1, rounds: 3 });
     expect(loop.open).toBeUndefined();
     expect(w.status).toBe(EXIT.ok);
     expect(extractReceipt(w.out).receipt).toMatchObject({ review_loop: { blocking_found: 1, fixed: 1 } });

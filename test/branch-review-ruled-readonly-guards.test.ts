@@ -1033,6 +1033,12 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       ...freshTargetedCli,
       product_patch_id: f.patchId('HEAD'),
     };
+    // H7 edits the fixed file again after the clean round, so the H5 critical needs its own ruling on this commit.
+    expect(runBin(f, 'gstack-approvals', [
+      'rule', '--finding', 'src/billing.ts:2:h5-voice-blocker', '--head', rev7.head,
+      '--reason', 'the h5 fix still holds with the floor tweak',
+      '--words', 'Ship src/billing.ts:2:h5-voice-blocker as a ruled note', '--by', 'Captain Reviewer',
+    ]).status).toBe(EXIT.ok);
     const rulingsH7 = runBin(f, 'gstack-approvals', ['rulings', '--branch', 'feat/stopped-moved-voice']);
     expect(rulingsH7.status, rulingsH7.err).toBe(EXIT.ok);
     const bodyH7 = path.join(f.workDir, 'h7-body.md');
