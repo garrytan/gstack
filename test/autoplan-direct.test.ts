@@ -124,21 +124,26 @@ describe('a normal run starts no reviewer', () => {
     }, 30_000);
   }
 
-  // Value: protects=an unattended Capy run with reviewers switched off finishes with no plan reviewer demanded;
-  //   fails_when=next prints an ATTEMPT (the merged Eng reviewer 1.113.1.0 opened here); seam=Capy install verdict -> next -> approval step
-  test('on Capy, --crossfire off --no-outside goes straight to the approval step', () => {
-    const capy = capyRunner({ leanDefault: true });
-    try {
-      const out = path.join(TMP, 'none-capy', 'run');
-      const r = capy.ap(['next', '--out', out, '--plan', plan('none-capy'), '--crossfire', 'off', '--no-outside']);
-      expect(r.status, r.stderr).toBe(0);
-      expect(attempts(r.stdout)).toEqual([]);
-      expect(readRun(out).status).toBe('gate_pending');
-      const views = renders(out);
-      for (const title of FOUR) for (const [view, text] of Object.entries(views)) expect(text, `${view}: ${title}`).toContain(title);
-      for (const text of Object.values(views)) expect(text).toContain('No model reviewed this plan');
-    } finally { capy.cleanup(); }
-  });
+  // Value: protects=an unattended Capy run finishes with no plan reviewer demanded, whether its caller switched reviewers off or
+  //   passed the feature kind, on a plan about shared logins and access grants; fails_when=next prints an ATTEMPT (1.113.1.0
+  //   opened the merged Eng reviewer for both); seam=Capy install verdict -> next -> approval step
+  for (const flags of [['--crossfire', 'off', '--no-outside'], ['--kind', 'feature']]) {
+    test(`on Capy, ${flags.join(' ')} goes straight to the approval step`, () => {
+      const capy = capyRunner({ leanDefault: true });
+      try {
+        const name = `none-capy${flags.length}`;
+        const out = path.join(TMP, name, 'run');
+        const text = directPlan().replace('Add exponential backoff', 'Save each service login once, in the store that already keeps logins, and list which agent may use it. Add exponential backoff');
+        const r = capy.ap(['next', '--out', out, '--plan', plan(name, text), ...flags]);
+        expect(r.status, r.stderr).toBe(0);
+        expect(attempts(r.stdout)).toEqual([]);
+        expect(readRun(out).status).toBe('gate_pending');
+        const views = renders(out);
+        for (const title of FOUR) for (const [view, shown] of Object.entries(views)) expect(shown, `${view}: ${title}`).toContain(title);
+        for (const shown of Object.values(views)) expect(shown).toContain('No model reviewed this plan');
+      } finally { capy.cleanup(); }
+    }, 30_000);
+  }
 
   test('risky words, file names and a large plan start nothing: only a named harm does', () => {
     const text = directPlan().replace('Add exponential backoff', 'DROP TABLE old_jobs, rotate the auth token and change billing in db/migrations/9.sql. Add exponential backoff') + '\n';

@@ -127,12 +127,7 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
       'autoplan/SKILL.md',
       '.agents/skills/gstack-autoplan/SKILL.md',
     )) {
-      expect(text, `${label}: P2 must keep deliver agreed outcome and required-repair path`).toMatch(
-        /2\. \*\*Scoped fixes\*\* \(deliver agreed outcome \+ real bug\/root fixes & tests/i,
-      );
-      expect(text, `${label}: P2 must scope zero edits to verified-working rewrite review`).toMatch(
-        /verified-working rewrite review = zero edits, no speculative hardening, no unsolicited extras\/TODOs/i,
-      );
+      expect(text, label).toContain('If the code already does what was asked and its tests pass, "change nothing" is a complete plan. If a check shows a real bug, plan the root fix and its test.');
     }
 
     for (const { label, text } of variants(
