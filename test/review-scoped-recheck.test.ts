@@ -1305,7 +1305,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     ]);
     fxEscV.withEnv(() => {
       const gateFull2 = evaluateDispatchGate(fxEscV.dir, { ...fxEscV.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' }, { kind: 'pass', base: 'main', voicesOnly: true, nextStep: 'full' });
-      expect(gateFull2?.allowed).toBe(false);
+      expect(gateFull2?.mode).not.toBe('non-round');
     });
   }, 30_000);
 

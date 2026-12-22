@@ -887,7 +887,7 @@ describe('runtime state two-way provenance & rollback safety', () => {
           tree: tree5,
           rounds: 2,
           cap: 2,
-          reason: 'PR_ROUND_CAP',
+          reason: 'reviewer_coverage_missing',
           unresolved_blockers: ['app.ts::blocker-5'],
           evidence_paths: [],
           source: 'cap-refusal',

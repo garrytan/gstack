@@ -3566,7 +3566,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     } else {
       return {
         allowed: true,
-        mode: opts.voicesOnly ? 'non-round' : 'normal',
+        mode: 'normal',
         summary,
         lines: [],
       };
@@ -4236,7 +4236,8 @@ export function unresolvedCapStopAt(
       .filter(s => isAuthoritativeForChannel(s, env) && isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, stopRev, summary, env))
       .at(-1);
     const sameRevStops = summary.stops
-      .filter(s => isAuthoritativeForChannel(s, env) && (s.head === head || (tree && s.tree === tree)) && !isSupersededCapRefusal(s, stopRev, summary, env));
+      .filter(s => isAuthoritativeForChannel(s, env) && (s.head === head || (tree && s.tree === tree))
+        && (isStaleCapOnlyStop(s) ? s.unresolved_blockers.some(b => b && b !== '?::') : !isSupersededCapRefusal(s, stopRev, summary, env)));
     const preservedStop = !permanentStop
       ? sameRevStops.filter(s => isPreservedMachineLocalStopReason(s.reason)).at(-1)
       : undefined;

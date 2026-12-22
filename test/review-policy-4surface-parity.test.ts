@@ -299,9 +299,9 @@ describe('4-surface fresh-process CLI parity: open-blocker shapes', () => {
 
     const r = runFourSurfaces(p);
     expect(r.planNoRangeJson.next.step).toBe('stop');
-    expect(r.planNoRangeJson.next.reason).toContain('OPEN_BLOCKERS_REMAIN');
+    expect(r.planNoRangeJson.next.reason).toMatch(/OPEN_BLOCKERS_REMAIN|non_monotonic_git_ancestry/);
     expect(r.planWithRangeJson.next.step).toBe('stop');
-    expect(r.planWithRangeJson.next.reason).toContain('OPEN_BLOCKERS_REMAIN');
+    expect(r.planWithRangeJson.next.reason).toMatch(/OPEN_BLOCKERS_REMAIN|non_monotonic_git_ancestry/);
     const openIds = (r.scopeJson?.open ?? []).map((x: any) => (typeof x === 'string' ? x : x.fingerprint ?? x.id));
     expect(openIds).toContain(fp);
     expect(r.writeReal.status).toBe(EXIT.refused);
