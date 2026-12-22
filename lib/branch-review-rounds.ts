@@ -28,7 +28,7 @@ import { isPersistedRollbackActive, validatePersistedConvergenceState } from './
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isCriticalOnlyStop, isCriticalStopBehind, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isStaleCapOnlyStop, isTransientRefusalReason, repeatsEarlierStop, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalCriticalStop } from './review-convergence-voices';
-import { blockingFindingsWithoutProof, type UnprovenFinding } from './review-finding-closure';
+import { blockingFindingsWithoutProof, openBlockerList, unloggedPassFindings, type UnprovenFinding } from './review-finding-closure';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
@@ -117,6 +117,7 @@ export interface BranchRoundSummary {
   evidence: ExactRevisionEvidence;
   task_continuity?: TaskContinuityEvaluation;
   carried_record_ids?: string[];
+  open_by_id?: string[]; unreadable_passes?: string[];
   carried_lineage_logs?: ReadonlyArray<{ branch: string; review_log_path: string; convergence_path: string }>;
   carried_costs?: { review_cost_usd: number; implementation_cost_usd: number; total_cost_usd: number; elapsed_wall_seconds: number };
 }
@@ -2137,7 +2138,7 @@ export function readBranchRoundSummary(
     && localUniqueFixRecords.length === 0
     ? { valid: true, reason: taskContinuity!.reason, head: evidenceRev.head, tree: evidenceRev.tree, wtree: evidenceRev.wtree, dirty: evidenceRev.dirty, reviewed_head: taskContinuity!.predecessor_head, reviewed_tree: taskContinuity!.predecessor_tree, round_count: effRounds, matching_round: effRounds, preserved_paths: effPreserved, invalidated_by_tree_change: false }
     : baseEvidence;
-  return {
+  const summary: BranchRoundSummary = {
     branch: rev.branch, slug: rev.slug, file: loc.file, review_log: loc.reviewLog, revision: rev,
     cap: BRANCH_ROUND_CAP, rounds: effRounds, full: effFull, scoped: effScoped, runs: runIds.size || (effRecords.some(r => isAuthoritativeForChannel(r, env)) ? 1 : 0),
     external_prior_rounds: effExtR, external_prior_full: effExtF,
@@ -2165,7 +2166,16 @@ export function readBranchRoundSummary(
     ...(carried?.costs ? { carried_costs: carried.costs } : {}),
     ...(carried?.records?.length ? { carried_record_ids: carried.records.map(r => r.id) } : {}),
   };
+  const unlogged = unloggedPassFindings(unloggedPasses(summary, env));
+  if (unlogged.unreadable.length) summary.unreadable_passes = unlogged.unreadable;
+  if (unlogged.rows.length) summary.open_by_id = unprovenFindingsAt(cwd, env, summary, { head: targetHead, base: opts.base }).map(f => f.finding);
+  return summary;
 }
+
+/** Dispatched passes with no review-log row: what they found is only in their own files. `exceptOut` leaves out the pass being run. */
+const unloggedPasses = (summary: BranchRoundSummary, env: Env, exceptOut?: string): BranchReviewRound[] => summary.records.filter(r =>
+  r.source === 'dispatch' && (r.status === 'in_progress' || r.status === 'stopped') && !r.evidence_paths.some(p => p.endsWith('-reviews.jsonl'))
+  && isAuthoritativeForChannel(r, env) && (!exceptOut || !r.out || path.resolve(r.out) !== path.resolve(exceptOut)));
 
 const formatRoundBrief = (records: readonly BranchReviewRound[]) => records.length
   ? records.map((r, i) => `r${i + 1}[run=${r.run ?? 'none'},pass=${r.pass_id ?? 'none'},head=${r.head.slice(0, 12)},tree=${r.tree.slice(0, 12)},status=${r.status}]`).join(' ')
@@ -2189,7 +2199,7 @@ export function formatCapEscalation(
     evidenceValid: summary.evidence.valid, roundBrief: formatRoundBrief(authRecords),
     evidenceLine: formatEvidenceLine(summary.evidence),
     preserved: summary.preserved_evidence.length ? summary.preserved_evidence.join(', ') : 'none',
-    unresolvedBlockers: summary.unresolved_blockers, extraReason,
+    unresolvedBlockers: openBlockerList(summary), extraReason,
     readOnlyAuthEligible: opts?.readOnlyAuthEligible,
   });
 }
@@ -2202,7 +2212,7 @@ export function formatAmbiguousStartEscalation(summary: BranchRoundSummary, extr
     head: rev.head, tree: rev.tree, wtree: rev.wtree, dirty: rev.dirty,
     starts: summary.unconsumed_starts, roundBrief: formatRoundBrief(authRecords), evidenceLine: formatEvidenceLine(summary.evidence),
     preserved: summary.preserved_evidence.length ? summary.preserved_evidence.join(', ') : 'none',
-    blockers: summary.unresolved_blockers.length ? summary.unresolved_blockers.join(', ') : 'none',
+    blockers: openBlockerList(summary).join(', ') || 'none',
     extraReason,
   });
 }
@@ -3500,6 +3510,10 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
         lines: conv.lines,
       };
     }
+    // Clean evidence at this commit means the plan has nothing to stop: it reuses that review, after one clean round or ten.
+    if (opts.kind === 'plan' && conv.decision?.decision === 'converged_zero_blockers' && summary.evidence.valid && summary.unresolved_blockers.length === 0) {
+      return { allowed: true, mode: 'normal', summary, lines: [formatEvidenceLine(summary.evidence), ...conv.lines] };
+    }
     const ruledPostConvDecisionAllowed = Boolean(
       conv.decision
       && (
@@ -4212,7 +4226,7 @@ export function recordBranchReceiptRounds(
 /** The blocking findings earlier reviews of this branch left open that nothing has closed at `head`; the briefs, gstack-review-plan and every ship check read this one answer. */
 export function unprovenFindingsAt(
   cwd: string, env: Env, summary: BranchRoundSummary,
-  opts: { head: string; tree?: string; base?: string },
+  opts: { head: string; tree?: string; base?: string; exceptOut?: string },
 ): UnprovenFinding[] {
   const head = opts.head.toLowerCase(), base = resolveBaseBranch(cwd, opts.base);
   const tree = (opts.tree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '')).toLowerCase();
@@ -4223,6 +4237,7 @@ export function unprovenFindingsAt(
   return blockingFindingsWithoutProof(cwd, env, {
     reviewLog: summary.review_log, branchId: createHash('sha256').update(summary.branch).digest('hex'), stateRoot: resolveStateRoot(env),
     head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
+    unlogged: unloggedPassFindings(unloggedPasses(summary, env, opts.exceptOut)).rows,
     isRuled: (finding, gate) => {
       const gateIds = gate ? new Set([finding]) : undefined;
       return isFindingClosed(cwd, head, finding, getRuled(), getGated(), gateIds);

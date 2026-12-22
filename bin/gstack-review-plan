@@ -752,6 +752,9 @@ function main(): number {
         }
       }
     }
+    // The rounds before it already led to this clean review, so dispatch refuses to read the same commit again: only its voices are left.
+    const convergedHere = localAuthBranchRecords.some(r =>
+      r !== verifiedReuse?.record && !isStandaloneVoiceRow(r) && !r.read_only && !r.fix_range && (r.status === 'clean' || r.status === 'issues_found'));
     let scopedReuseAnchor: BranchReviewRound | null = null;
     if (verifiedReuse && verifiedReuse.record.round_kind === 'scoped') {
       const scopedRecIdx = localAuthBranchRecords.lastIndexOf(verifiedReuse.record);
@@ -873,7 +876,7 @@ function main(): number {
       } else if (!sameNeedsVoices) {
         plan.next = { step: 'targeted', reason: `${verifiedReuse.reason} (targeted reader still required)` };
         plan.dispatches = targetedDispatches;
-      } else if (verifiedReuse.head !== headLower || pass > 0 || has('--voices-only')) {
+      } else if (verifiedReuse.head !== headLower || pass > 0 || has('--voices-only') || convergedHere) {
         const keptVoices = plan.dispatches.filter(
           d => (d.role === 'adversarial-native' && sameNeedsNative)
             || (d.role === 'outside-voice' && sameNeedsOutside),
@@ -1064,6 +1067,7 @@ function main(): number {
   const another = plan.next.step === 'full' || plan.next.step === 'scoped';
   out.push(reviewPlanLine(plan, pass + (another ? 1 : 0), effectivePriorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
   for (const f of unproven) out.push(`EARLIER_OPEN: ${f.finding} severity=${f.severity} raised_at=${f.commit.slice(0, 12) || 'unknown'}`);
+  for (const p of branchSummary?.unreadable_passes ?? []) out.push(`EARLIER_UNREADABLE: pass=${p} was never logged and its files are missing or unreadable, so what it found is unknown`);
   if (taskContinuity && taskContinuity.status !== 'none') {
     const tcLine = formatTaskContinuityLine(taskContinuity);
     if (!branchGate?.lines.includes(tcLine)) out.push(tcLine);

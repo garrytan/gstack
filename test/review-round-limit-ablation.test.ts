@@ -1238,7 +1238,7 @@ describe('A stop is released only when nothing but count or ratio text is in it'
       'working_tree_dirty', 'stop_critical_defect', 'persisted_state_corrupt_json',
     ];
     for (const reason of machine) expect(isMachineWrittenStopReason(reason), reason).toBe(true);
-    for (const reason of [...TYPED, 'AMBIGUOUS_REVIEW_START: owner rejected this ship', 'TASK_CONTINUITY_HOLD: owner hold', 'PR_HISTORY_UNAVAILABLE: do not ship', '--blocking-open: owner hold', 'convergence fail-closed: owner says stop']) {
+    for (const reason of [...TYPED, 'AMBIGUOUS_REVIEW_START: owner rejected this ship', 'TASK_CONTINUITY_HOLD: owner hold', 'PR_HISTORY_UNAVAILABLE: do not ship', 'PR_HISTORY_UNAVAILABLE: hosted PR history check failed: owner hold, do not ship', '--blocking-open: owner hold', 'convergence fail-closed: owner says stop']) {
       expect(isMachineWrittenStopReason(reason), reason).toBe(false);
     }
   });
@@ -1401,6 +1401,59 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     expect(repeated.allowed).toBe(false);
     expect(repeated.reason).toContain('repeated_identical_findings');
   }, 60_000);
+
+  test('a critical only an unlogged pass\'s own files hold is listed by id, reaches the next reader and blocks shipping until a review answers that id', () => {
+    const FOUND = 'src/pay.ts:7:security', PROSE = 'src.ts:1:pass-1/outside-voice#1';
+    const lines = [
+      { id: 'red-team#1', reader: 'red-team', label: 'CRITICAL', raw: JSON.stringify({ severity: 'CRITICAL', path: 'src/pay.ts', line: 7, category: 'security', summary: 'the refund runs twice' }) },
+      { id: 'red-team#2', reader: 'red-team', label: 'INFORMATIONAL', raw: JSON.stringify({ severity: 'INFORMATIONAL', path: 'src/pay.ts', line: 9, category: 'style', summary: 'a note' }) },
+      { id: 'outside-voice#1', reader: 'outside-voice', label: 'CRITICAL', raw: '- CRITICAL: src.ts:1 drops the saved row' },
+    ];
+    const setup = (name: string, damage: (dir: string) => void = () => {}) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'unlogged-'));
+      TMP_ROOTS.push(dir);
+      const b = branchWith(name, (l, rows) => {
+        const first = l.rounds[0]!;
+        Object.assign(first, { status: 'in_progress', blocking_open: [], pass_id: 'pass-1', out: dir, ledger: path.join(dir, 'review-ledger.jsonl'), merged: path.join(dir, 'merged.jsonl') });
+        delete first.completed_at;
+        fs.writeFileSync(first.merged, lines.map(x => JSON.stringify(x)).join('\n') + '\n');
+        fs.writeFileSync(first.ledger, ['red-team', 'outside-voice'].map(reader => JSON.stringify({ event: 'output', reader, merged: first.merged, ids: lines.filter(x => x.reader === reader).map(x => x.id) })).join('\n') + '\n');
+        damage(dir);
+        rows.shift();
+      });
+      const open = () => branchRounds.unprovenFindingsAt(b.fx.repoDir, b.fx.env, branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!, { ...b.fix, base: 'main' }).map(f => f.finding);
+      const plan = () => { const r = b.fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']); return `${r.stdout}${r.stderr}`; };
+      const answer = (id: string) => {
+        const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
+        fs.appendFileSync(sum.review_log, `${JSON.stringify({ skill: 'review', via: 'ship', pass: 3, commit_full: b.fix.head, tree: b.fix.tree, status: 'clean', completed: true, converged: true, timestamp: new Date().toISOString(),
+          review_binding: { state: 'verified', start_wtree: b.fix.tree, end_wtree: b.fix.tree },
+          findings: [{ fingerprint: id, severity: 'CRITICAL', status: 'verified_closed', evidence: { revision_sha: b.fix.head, reproducer_ref: 'src.ts:1', verification_receipt: 'read the current file' } }] })}\n`);
+      };
+      return { ...b, open, plan, answer };
+    };
+
+    const b = setup('unlogged');
+    expect(b.open()).toEqual(expect.arrayContaining([FOUND, PROSE]));
+    expect(b.open().some(id => id.includes('style'))).toBe(false);
+    const printed = b.plan();
+    expect(printed).toContain('NEXT: full');
+    expect(printed).toContain(`EARLIER_OPEN: ${FOUND} severity=CRITICAL`);
+    expect(b.ship().blocked).toBe(true);
+    const held = branchRounds.formatCapEscalation(branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!, 'owner hold', b.fx.env).find(l => l.startsWith('UNRESOLVED_BLOCKERS:'))!;
+    expect(held).toContain(FOUND);
+    b.answer('red-team#1');
+    expect(b.open()).toContain(FOUND);
+    b.answer(FOUND);
+    expect(b.open()).not.toContain(FOUND);
+    expect(b.open()).toContain(PROSE);
+
+    const lost = setup('unlogged-lost', dir => fs.rmSync(dir, { recursive: true }));
+    expect(lost.plan()).toContain('EARLIER_UNREADABLE: pass=pass-1');
+    expect(branchRounds.formatCapEscalation(branchRounds.readBranchRoundSummary(lost.fx.repoDir, lost.fx.env, { base: 'main' })!, 'owner hold', lost.fx.env).join('\n')).toContain('unknown (the files of unlogged pass pass-1 are missing or unreadable)');
+    const cut = setup('unlogged-cut', dir => fs.rmSync(path.join(dir, 'review-ledger.jsonl')));
+    expect(cut.open()).toContain(FOUND);
+    expect(cut.plan()).toContain('EARLIER_UNREADABLE: pass=pass-1');
+  }, 120_000);
 
   const REFUSED: Record<string, { edit: (ledger: { rounds: Row[]; stops: Row[] }, rows: Row[], fix: { head: string; tree: string }) => void; env?: Record<string, string>; reason: RegExp }> = {
     'a record that names the wrong tree': { edit: (_l, rows) => { rows[1]!.tree = 'f'.repeat(40); rows[1]!.review_binding = { state: 'verified', start_wtree: 'f'.repeat(40), end_wtree: 'f'.repeat(40) }; }, reason: /convergence fail-closed/ },

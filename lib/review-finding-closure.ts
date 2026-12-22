@@ -2,15 +2,17 @@
  * review-finding-closure: which blocking findings earlier reviews of this branch left open still have no recorded disposition at the
  * commit being shipped (docs/review-policy.md#what-closes-a-finding).
  *
- * Reads the branch's whole review log and keeps each finding under its own id. A new /ship run, a clean review that does not answer it, a
- * lower severity, a note, a reworded category, a changed line or a fix trailer never closes one. What does: a later completed review that
+ * Reads the branch's whole review log, and the own files of a pass that was never logged, and keeps each finding under its own id.
+ * A new /ship run, a clean review that does not answer it, a lower severity, a note, a reworded category, a changed line or a fix trailer never closes one. What does: a later completed review that
  * records that id verified_closed (fixed, or no longer applies) with the evidence it checked, while the finding's files are unchanged
  * since; an owner ruling or gate disposition of that finding; or, below critical, a deferral of a file the PR does not touch.
  */
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { makeLazyOutsideDiff } from './branch-review-starts';
 import { isAuthoritativeForChannel } from './lab-provenance';
+import { ledgerBlockers, rank, readJsonl, type MergedLine } from './review-ledger';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity } from './review-finding-state';
 import { rowGateDisposed } from './review-scope';
 import { checkStageTreeCarry } from './review-stage-carry';
@@ -51,7 +53,56 @@ interface OpenFinding extends UnprovenFinding { gate: boolean; paths: string[]; 
 export interface FindingClosureInput {
   reviewLog: string; branchId: string; stateRoot: string; head: string; tree: string; base: string; baseRef: string;
   isRuled: (finding: string, gate: boolean) => boolean;
+  unlogged?: readonly Row[];
 }
+
+export interface UnloggedPass { pass_id?: string; out?: string; ledger?: string; merged?: string; head: string; tree: string; started_at: string }
+
+/**
+ * The blocking findings that only a pass's own files hold, because the pass was never logged: one row per pass, raised at the commit it
+ * read. A reader's id (`red-team#1`) repeats in every pass, so a finding is named by its path, line and category, or by its pass and id.
+ * `unreadable` names each pass whose files are missing or damaged, whose findings are therefore unknown.
+ */
+export function unloggedPassFindings(passes: readonly UnloggedPass[]): { rows: Row[]; unreadable: string[] } {
+  const rows: Row[] = [], unreadable: string[] = [];
+  for (const p of passes) {
+    const pass = p.pass_id || path.basename(p.out ?? '') || p.head.slice(0, 12);
+    let blockers: Map<string, string | null> | undefined, lines: MergedLine[] = [];
+    try { blockers = new Map(ledgerBlockers(p.ledger ?? '').map(b => [b.id, b.locus])); } catch { unreadable.push(pass); }
+    try { lines = readJsonl<MergedLine>(p.merged ?? ''); } catch { if (blockers?.size) unreadable.push(pass); }
+    const parsed = new Map(lines.map(l => {
+      let f: Row = {};
+      try { f = JSON.parse(l.raw); } catch { /* a prose finding */ }
+      return [l.id, { f: f && typeof f === 'object' ? f : {}, text: l.raw, label: l.label }] as const;
+    }));
+    const ids = new Set([...(blockers?.keys() ?? []), ...[...parsed].filter(([, x]) => (!blockers && (rank(x.label) ?? 0) >= 4) || findingBlocks(x.f)).map(([id]) => id)]);
+    if (!ids.size) continue;
+    rows.push({
+      skill: 'review', via: 'ship', commit_full: p.head, tree: p.tree, timestamp: p.started_at,
+      findings: [...ids].map(id => {
+        const { f = {}, text: raw = '', label = 'CRITICAL' } = parsed.get(id) ?? {};
+        const own = text(f.path) && Number.isInteger(f.line) && text(f.category) ? `${text(f.path).replace(/^\.\//, '')}:${f.line}:${text(f.category)}` : '';
+        const locus = blockers?.get(id);
+        return {
+          ...f, status: undefined, disposition: undefined, fingerprint: own || (locus ? `${locus}:${pass}/${id}` : `${pass}/${id}`),
+          severity: blockers?.has(id) ? 'CRITICAL' : text(f.severity) || label, blocking: true, action: 'open',
+          summary: text(f.summary) || raw.slice(0, 400),
+        };
+      }),
+    });
+  }
+  return { rows, unreadable: [...new Set(unreadable)] };
+}
+
+/** Every open blocker the stop and plan lines name, and each unlogged pass whose findings nobody can read. */
+export function openBlockerList(summary: { unresolved_blockers: readonly string[]; open_by_id?: readonly string[]; unreadable_passes?: readonly string[] }): string[] {
+  return [
+    ...new Set([...summary.unresolved_blockers, ...(summary.open_by_id ?? [])]),
+    ...(summary.unreadable_passes ?? []).map(p => `unknown (the files of unlogged pass ${p} are missing or unreadable)`),
+  ];
+}
+
+const rowStart = (r: Row): number => Date.parse(text(r.review_binding?.started_at) || text(r.timestamp) || text(r.ts)) || 0;
 
 function readBranchShipRows(cwd: string, env: Env, o: FindingClosureInput): Row[] {
   let log = '';
@@ -114,7 +165,12 @@ function sameSpot(a: string, b: string): boolean {
 }
 
 export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingClosureInput): UnprovenFinding[] {
-  const open = collectOpen(readBranchShipRows(cwd, env, o), makeLazyOutsideDiff(cwd, o.base, env, o.head));
+  const rows = readBranchShipRows(cwd, env, o);
+  for (const u of o.unlogged ?? []) {
+    const later = rows.findIndex(r => rowStart(r) > rowStart(u));
+    rows.splice(later < 0 ? rows.length : later, 0, u);
+  }
+  const open = collectOpen(rows, makeLazyOutsideDiff(cwd, o.base, env, o.head));
   const known = new Map<string, boolean>();
   const once = (key: string, read: () => boolean): boolean => { const had = known.get(key); if (had !== undefined) return had; const v = read(); known.set(key, v); return v; };
   const ok = (args: string[]) => once(args.join('\0'), () => spawnSync('git', args, { cwd, timeout: 30_000 }).status === 0);

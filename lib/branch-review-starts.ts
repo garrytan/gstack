@@ -1255,8 +1255,9 @@ export function formatCapEscalationLines(params: {
   const reason = params.extraReason ?? (params.evidenceValid
     ? `branch ${params.branch} already holds valid clean evidence on exact HEAD ${params.head.slice(0, 12)} tree ${params.tree.slice(0, 12)}; nothing new to review`
     : `branch ${params.branch} stopped at head ${params.head.slice(0, 12)} tree ${params.tree.slice(0, 12)} and needs a disposition for the blockers below; the round count is telemetry only`);
-  const ruleHint = params.unresolvedBlockers.length
-    ? `gstack-approvals rule --finding ${params.unresolvedBlockers[0]} --head ${params.head} --reason '<why it ships as a note>' --words '<owner exact words>' --by '<owner>' (or gstack-approvals gate for a gate finding) | `
+  const named = params.unresolvedBlockers.find(b => !b.startsWith('unknown '));
+  const ruleHint = named
+    ? `gstack-approvals rule --finding ${named} --head ${params.head} --reason '<why it ships as a note>' --words '<owner exact words>' --by '<owner>' (or gstack-approvals gate for a gate finding) | `
     : '';
   const readOnlyHint = params.readOnlyAuthEligible && !params.dirty && /^[0-9a-f]{40}$/i.test(params.head)
     ? `gstack-approvals add --ask "Authorize one read-only final verification review at ${params.head}" --scope "read_only_review ${params.head}" --words '<owner exact words>' --by '<owner>' --outcome approved (one non-mutating read-only full review of this exact HEAD; no fix round) | `

@@ -108,7 +108,7 @@ const OTHER_REFUSAL_TEXT_RE = new RegExp([
   "manifest <redacted> does not match the unconsumed unmatched review start\\(s\\) on branch <redacted>", "\\(?verified rounds=\\d+(?:/\\d+)?\\)?", "\\brounds=\\d+(?:/\\d+)?", "\\bunconsumed_starts=\\d+",
   "refusing to assume zero prior (?:rounds|dispatch(?: or launch a new pass| until reconciled)?)", "refusing unrelated manifest dispatch",
   "cap reached alongside unconsumed unmatched review start\\(s\\)", "\\bunconsumed_review_starts\\b", "unconsumed (?:unmatched review )?start(?:\\(s\\)| on branch)?", "\\bAMBIGUOUS_REVIEW_START\\b:?",
-  "PR_HISTORY_UNAVAILABLE: (?:hosted PR history check failed: [^;\\n]*|(?:transient )?gh (?:offline|timeout|auth failed))",
+  "\\(PR_HISTORY_UNAVAILABLE: hosted PR history check failed: [^;\\n]*\\)$", "PR_HISTORY_UNAVAILABLE: (?:transient )?gh (?:offline|timeout|auth failed)",
   "(?:hosted PR history (?:check failed|unavailable)|hosted check failed)(?: \\((?:[^()\\n]|\\([^()\\n]*\\))*\\))?", "\\b(?:PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable)\\b",
   "discovered PR review history could not be persisted", "branch <redacted> stop reached \\(see the reason above; round counts never stop a review\\)",
   `\\bTASK_CONTINUITY_HOLD\\b(?: \\((?:stop_owner_hold|ship_hold)\\))?(?:: (?:${TASK_CONTINUITY_TEXT.join("|")}))?`,
