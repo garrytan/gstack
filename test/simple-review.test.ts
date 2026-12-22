@@ -11,7 +11,7 @@ import { appendRows, buildRow, locate, type ApprovalRow, type StoreLocation } fr
 import type { GhRunner } from '../lib/ci-gate';
 import { holds, load, modeFor, parseReply, publicLine, record, risks, settle, shipProblems, spendStop, status, storeFor } from '../lib/simple-review';
 import { reviewerPrompt } from '../lib/simple-review-prompt';
-import { readView, riskOf } from '../lib/simple-review-view';
+import { readView, riskOf, sha256 } from '../lib/simple-review-view';
 import lastingCases from './fixtures/simple-review-lasting-harm.json';
 import { cleanup, cloneFixture, fixtureTemplate, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
@@ -382,6 +382,25 @@ describe('harm that undoing the change does not repair', () => {
     saved.reviews[0].lasting = null;
     fs.writeFileSync(f.store.file, JSON.stringify(saved));
     expect(f.needs()).toEqual([expect.stringContaining('two model families')]);
+  });
+
+  test('a saved reply with text after its answer still loads, keeps its blocker and needs a second family; a new one is refused', () => {
+    const f = setup();
+    f.review({ blockers: [bug], lasting_harm: undefined });
+    const resave = (tail: string) => {
+      const saved = JSON.parse(fs.readFileSync(f.store.file, 'utf8')), file = path.join(f.store.replies, saved.reviews[0].reply);
+      fs.appendFileSync(file, tail);
+      saved.reviews[0].reply_sha256 = sha256(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(f.store.file, JSON.stringify(saved));
+    };
+    resave('Elapsed: 00:37\nSee `src/app.ts`\n');
+    expect(f.needs().join('\n')).toMatch(/1 open blocker[^]*two model families/);
+    f.commit('src/app.ts', 'export const size = 1;\n');
+    expect(f.recheck()).toMatchObject({ ok: true });
+    expect(f.needs()).toEqual([expect.stringContaining('two model families (have: openai)')]);
+    expect(record(f.repo.work, f.store, f.view(), { reviewer: 'reader-3', family: 'google', raw: `${f.reply()}Elapsed: 00:37\n` })).toMatchObject({ ok: false });
+    resave('```json\n{"commit":"a"');
+    expect(() => f.state()).toThrow('is not complete');
   });
 
   test('every reviewer is asked about older running copies and about going back', () => {

@@ -41,11 +41,12 @@ const ONE_COMMIT = /^read_only_review\s+([0-9a-f]{40})$/i;
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const texts = (v: unknown): v is string[] => Array.isArray(v) && v.every(text);
 
-/** A usable reply, or why it is not one. An unusable reply is never a pass. Blockers without proof come back as claims. */
-export function parseReply(raw: string): { ok: true; reply: Reply } | { ok: false; reason: string } {
+/** A usable reply, or why it is not one. An unusable reply is never a pass. Blockers without proof come back as claims. `saved` is for a reply already in the record: an earlier version kept one with plain text after its last answer. */
+export function parseReply(raw: string, saved = false): { ok: true; reply: Reply } | { ok: false; reason: string } {
   const no = (reason: string) => ({ ok: false as const, reason });
   if (!raw.trim()) return no('the reply is empty');
   const start = [...raw.matchAll(/(?<=^|\n)```json/g)].at(-1)?.index;
+  if (saved) raw = raw.replace(/\n```[^\S\n]*\n(?:(?!\n```)[^])*$/, '\n```');
   let r: any;
   try { r = JSON.parse(start === undefined ? raw : /^```json[^\S\n]*\n([^]*)\n```\s*$/.exec(raw.slice(start))![1]!); } catch { return no('the reply has no complete json result (crashed, refused or cut short)'); }
   if (!r || typeof r !== 'object' || !text(r.commit) || !text(r.tree) || !text(r.base) || (r.mode !== 'full' && r.mode !== 'recheck')) return no('the reply does not name the commit, tree, base and mode it reviewed');
@@ -107,7 +108,7 @@ export function load(store: Store, branch: string, retrying?: string): State {
     if (!fs.existsSync(file)) throw new Error(`the saved reply from ${r.reviewer} is missing (${file}); restore it`);
     const raw = fs.readFileSync(file, 'utf8');
     if (sha256(raw) !== r.reply_sha256) throw new Error(`the saved reply from ${r.reviewer} no longer matches its hash (${file}); restore it`);
-    const p = parseReply(raw);
+    const p = parseReply(raw, true);
     if (!p.ok) throw new Error(`the saved reply from ${r.reviewer} is not complete: ${p.reason}`);
     if (p.reply.commit !== r.commit || p.reply.tree !== r.tree || p.reply.base !== r.merge_base || p.reply.mode !== r.mode || r.complete !== !p.reply.claims.length) throw new Error(`the record of the review by ${r.reviewer} does not match its saved reply; restore ${store.file}`);
     return p.reply;
@@ -222,7 +223,7 @@ export function record(cwd: string, store: Store, v: View, input: RecordInput): 
     fs.mkdirSync(store.replies, { recursive: true, mode: 0o700 });
     atomicWriteSync(path.join(store.replies, name), input.raw, { mode: 0o600 });
     s.reviews.push({ reviewer, family, mode: p.reply.mode, complete: !p.reply.claims.length, commit: v.commit, tree: v.tree, merge_base: v.mergeBase, product: v.product, reply: name, reply_sha256: sha256(input.raw), at: new Date().toISOString(), lasting: p.reply.lasting });
-    const replies = s.reviews.map(r => parseReply(fs.readFileSync(path.join(store.replies, r.reply), 'utf8'))).map(r => (r as { reply: Reply }).reply);
+    const replies = s.reviews.map(r => parseReply(fs.readFileSync(path.join(store.replies, r.reply), 'utf8'), true)).map(r => (r as { reply: Reply }).reply);
     Object.assign(s, fold(s.reviews, replies), { commit: v.commit, reviewer: [...new Set(s.reviews.filter(r => r.complete && current(cwd, v, r)).map(r => r.reviewer))] });
     save();
     return { ok: true, state: s, notes: p.reply.notes };
