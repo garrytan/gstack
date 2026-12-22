@@ -74,9 +74,15 @@ function branch() {
     head: () => git('rev-parse', 'HEAD'),
     commit: (file: string, text: string, message = 'change') => { put(file, text); git('commit', '-qam', message); },
     newRun: () => { Bun.sleepSync(1_100); since = new Date().toISOString(); },
-    review: (findings: Finding[], o: { pass?: number; skill?: string; file?: boolean; recorded?: boolean; unanswered?: boolean } = {}) => {
+    review: (findings: Finding[], o: { pass?: number; skill?: string; file?: boolean; recorded?: boolean; older?: boolean } = {}) => {
       const answered = findings.filter(f => f.status === 'verified_closed').map(f => String(f.fingerprint));
-      if (answered.length && !o.unanswered) saveReaderAnswers({ work, env }, answered);
+      if (o.older) {
+        b.review(findings.filter(f => f.status !== 'verified_closed'), { ...o, older: false });
+        const rows = fs.readFileSync(b.log(), 'utf8').trim().split('\n'), last = JSON.parse(rows.pop()!);
+        fs.writeFileSync(b.log(), [...rows, JSON.stringify({ ...last, findings })].map(r => `${r}\n`).join(''));
+        return;
+      }
+      if (answered.length) saveReaderAnswers({ work, env }, answered);
       const open = findings.filter(f => f.action === 'open'), skill = o.skill ?? 'review';
       if (o.recorded) seedRecordedReview({ work, env, root, pass: o.pass, row: null });
       const token = ok('gstack-review-log', '--start', skill).out.trim().split('\n')[0]!;
@@ -174,9 +180,9 @@ onPosix('an open blocking finding does not disappear', () => {
     const b = branch();
     b.review([critical]);
     b.commit('src/app.ts', b.app('fixed'));
-    b.review([{ ...critical, action: undefined, status: 'verified_closed' }], { pass: 2 });
+    b.review([{ ...critical, action: undefined, status: 'verified_closed' }], { pass: 2, older: true });
     expectRefused(b, PRIVACY);
-    b.review([b.closed(critical, { revision_sha: b.git('rev-parse', 'HEAD~1') })], { pass: 3 });
+    b.review([b.closed(critical, { revision_sha: b.git('rev-parse', 'HEAD~1') })], { pass: 3, older: true });
     expectRefused(b, PRIVACY);
   }, 120_000);
 
@@ -190,6 +196,73 @@ onPosix('an open blocking finding does not disappear', () => {
     b.commit('src/other.ts', 'export const other = 3;\n');
     b.review([], { pass: 4 });
     expect(b.plan().earlier_open.map((f: Finding) => f.finding).sort()).toEqual([CORRECTNESS, PRIVACY]);
+  }, 120_000);
+});
+
+onPosix('only a reviewer\'s saved reply confirms a finding', () => {
+  const start = (b: Branch) => b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!;
+  const row = (findings: Finding[], o: Finding = {}) => JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'clean', issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, findings, ...o });
+  for (const first of [critical, blockingHigh, { ...critical, action: 'fixed' }, raised(CORRECTNESS, 'MEDIUM')]) {
+    test(`a hand-written confirmation of a ${first.severity} logged as ${first.action} is refused until a reply answers it`, () => {
+      const b = branch(), id = String(first.fingerprint);
+      b.review([first]);
+      b.commit('src/app.ts', b.app('fixed'));
+      const claim = b.closed(first), token = start(b), file = path.join(b.root, 'claims.jsonl');
+      fs.writeFileSync(file, `${JSON.stringify({ ...claim, disposition: 'fixed' })}\n`);
+      const inline = () => b.bin('gstack-review-log', '--finish', token, row([claim]));
+      const saved = () => b.bin('gstack-review-log', '--finish', token, '--findings', file, row([], { findings: undefined, status: undefined, issues_found: undefined, critical: undefined, informational: undefined }));
+      for (const r of [inline(), saved()]) expect([r.status, r.err.includes('REVIEW_ANSWER_UNPROVEN'), r.err.includes(id)], r.err).toEqual([1, true, true]);
+      saveReaderAnswers(b, ['src/other.ts:1:correctness']);
+      expect(inline().status).toBe(1);
+      saveReaderAnswers(b, [id]);
+      const r = saved();
+      expect(r.status, r.err).toBe(0);
+      expectShips(b);
+    }, 120_000);
+  }
+
+  test('a critical first logged as already closed needs a reply too, and nobody logs a reply by hand', () => {
+    const b = branch();
+    b.commit('src/app.ts', b.app('fixed'));
+    const token = start(b), log = (json: string) => b.bin('gstack-review-log', '--finish', token, json);
+    expect(log(row([b.closed(critical)])).err).toContain('REVIEW_ANSWER_UNPROVEN');
+    expect(log(row([b.closed(critical)], { skill: 'reader-answer' })).status).toBe(1);
+    expect(log(row([b.closed(note(CORRECTNESS, 'INFORMATIONAL'))])).status).toBe(0);
+  }, 120_000);
+
+  test('a confirmation an older version logged still counts for a finding a review raised, and never for the author\'s own fix', () => {
+    for (const [first, ships] of [[critical, true], [{ ...critical, action: 'fixed' }, false]] as Array<[Finding, boolean]>) {
+      const b = branch();
+      b.review([first]);
+      b.commit('src/app.ts', b.app('fixed'));
+      b.review([b.closed(critical)], { pass: 2, older: true });
+      if (ships) expectShips(b); else expectRefused(b, PRIVACY);
+    }
+  }, 120_000);
+
+  test('an answer does not cover a fix its author logs again on later code', () => {
+    const b = branch();
+    b.review([{ ...critical, action: 'fixed' }]);
+    b.commit('src/app.ts', b.app('fixed'));
+    saveReaderAnswers(b, [PRIVACY]);
+    b.review([{ ...critical, action: 'fixed' }], { pass: 2 });
+    expect(b.plan().earlier_open).toBeUndefined();
+    b.commit('src/other.ts', 'export const other = 3;\n');
+    b.review([{ ...critical, action: 'fixed' }], { pass: 3 });
+    expectRefused(b, PRIVACY);
+  }, 120_000);
+
+  test('a branch cut back to docs keeps an answer it already had, and still owes one it never had', () => {
+    for (const answered of [true, false]) {
+      const b = branch();
+      b.review([critical]);
+      b.commit('src/app.ts', b.app('fixed'));
+      if (answered) saveReaderAnswers(b, [PRIVACY]);
+      b.git('reset', '-q', '--hard', 'origin/main');
+      b.put('GUIDE.md', '# Guide\n\nRun the worker from the project folder.\n');
+      b.git('add', '-A'); b.git('commit', '-qm', 'docs');
+      expect((b.plan().earlier_open ?? []).map((f: Finding) => f.finding)).toEqual(answered ? [] : [PRIVACY]);
+    }
   }, 120_000);
 });
 
@@ -546,9 +619,47 @@ onPosix('the reviewer is asked about each open finding by id', () => {
     fs.writeFileSync(judged, '');
     b.ok('gstack-review-dispatch', 'judge', '--ledger', m.ledger, '--merged', m.merged, '--judged', judged);
     b.ok('gstack-review-dispatch', 'verify', '--ledger', m.ledger, '--manifest', mf);
-    b.review([{ ...b.closed(critical), disposition: 'fixed' }], { skill: 'adversarial-review' });
+    expect(b.plan().earlier_open).toBeUndefined();
     expectShips(b);
   }, 180_000);
+
+  const spare = (b: Branch, reply: (tree: string) => string) => {
+    const out = path.join(b.root, 'run', 'p2'), prompt = path.join(b.root, 'spare.md'), saved = path.join(b.root, 'spare.txt');
+    fs.writeFileSync(prompt, 'Check whether the old finding is fixed.\n');
+    const extras = path.join(b.root, 'extras.json');
+    fs.writeFileSync(extras, JSON.stringify([{ name: 'old-findings', prompt_file: prompt }]));
+    b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p2', '--extras', extras, '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', b.git('rev-parse', 'HEAD~1'));
+    const mf = path.join(out, 'pass-manifest.json'), extra = () => readManifest(mf).readers.find(r => r.prompt_file)!;
+    if (!extra().file) b.ok('gstack-review-dispatch', 'stage', '--manifest', mf, '--stage', extra().stage);
+    fs.writeFileSync(saved, reply(checkoutTree(b.work)!));
+    return { brief: fs.readFileSync(extra().file!, 'utf8'), mark: (...state: string[]) => b.bin('gstack-review-dispatch', 'mark', '--manifest', mf, '--reader', extra().reader, '--state', ...(state.length ? state : ['collected', '--output', saved])) };
+  };
+  test('an extra reader is asked too, and saving its reply through mark records its answer', () => {
+    const b = branch();
+    b.review([{ ...critical, action: 'fixed' }]);
+    b.commit('src/app.ts', b.app('fixed'));
+    const x = spare(b, tree => `REVIEWED_TREE: ${tree}\nEARLIER_CLOSED: ${PRIVACY} | read src/app.ts:3, every row is kept\n`);
+    expect(x.brief).toContain(`\`${PRIVACY}\``);
+    expect(b.plan().earlier_open.map((f: Finding) => f.finding)).toEqual([PRIVACY]);
+    expect(x.mark().status).not.toBe(0);
+    expect(b.plan().earlier_open).toHaveLength(1);
+    for (const state of [['intent'], ['created', '--path', '1']]) expect(x.mark(...state).status).toBe(0);
+    const marked = x.mark();
+    expect([marked.status, marked.out.includes('EARLIER_ANSWERED: reader=')], marked.err + marked.out).toEqual([0, true]);
+    expect(b.plan().earlier_open).toBeUndefined();
+  }, 120_000);
+
+  test('an extra reader that reviewed another tree, or a checkout with uncommitted changes, answers nothing', () => {
+    const b = branch();
+    b.review([critical]);
+    b.commit('src/app.ts', b.app('fixed'));
+    const x = spare(b, tree => `REVIEWED_TREE: ${tree.replace(/^./, c => (c === '0' ? '1' : '0'))}\nEARLIER_CLOSED: ${PRIVACY} | read it\n`);
+    expect(x.mark().status).not.toBe(0);
+    b.put('src/app.ts', b.app('uncommitted'));
+    expect(saveReaderAnswers(b, [PRIVACY])).toContain('EARLIER_ANSWER_NOT_RECORDED:');
+    b.git('checkout', '-q', '--', 'src/app.ts');
+    expect(b.plan().earlier_open.map((f: Finding) => f.finding)).toEqual([PRIVACY]);
+  }, 120_000);
 
   test('a privacy HIGH with no file outlives a change to another file when its run saved the collected findings under another name', () => {
     const b = branch(), out = path.join(b.root, 'run', 'p1'), collected = path.join(out, 'collected-findings.jsonl'), judged = path.join(out, 'judged.jsonl');

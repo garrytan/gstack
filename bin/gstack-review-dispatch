@@ -1114,6 +1114,7 @@ function passStep(cmd: string): number {
       return EXIT.ok;
     }
     const audit = m.readers.find(x => x.reader === flag('--reader'));
+    let answered = () => '';
     if (flag('--state') === 'collected' && audit?.prompt_file && audit.tree !== undefined) {
       if (!flag('--output')) { process.stderr.write(`gstack-review-dispatch mark: ${audit.reader} is collected with --output <its reply>, which must prove the checkout it reviewed\n`); return EXIT.usage; }
       const reply = readFile(flag('--output'), 'reader output')!, tree = checkReviewedTree(reply, audit.tree);
@@ -1123,10 +1124,11 @@ function passStep(cmd: string): number {
         process.stdout.write(wrongTree(audit.reader, tree));
         return EXIT.fail;
       }
-      process.stdout.write(recordReaderAnswers(checkoutRoot(), process.env, { reader: audit.reader, reply, tree: tree.expected, output: flag('--output')! }));
+      answered = () => recordReaderAnswers(checkoutRoot(), process.env, { reader: audit.reader, reply, tree: tree.expected, output: flag('--output')! });
     }
     const r = markReader(m, flag('--reader') ?? '', flag('--state') as ReaderState, { path: flag('--path'), output: flag('--output'), error: flag('--error') });
     writeManifest(file, m);
+    process.stdout.write(answered());
     process.stdout.write(readerLine(m, r) + '\n');
     return EXIT.ok;
   }
