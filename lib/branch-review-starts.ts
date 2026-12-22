@@ -40,6 +40,7 @@ import { defaultBaseBranch, isOfflineEnv } from './default-base';
 import { resolveBase } from './gate-diff/git';
 import { atomicWriteSync } from './fs-atomic';
 import { canonicalPath } from './kept-pass-files';
+import { FINDING_PROOF, provesFinding } from './finding-proof';
 import { READER_ANSWER } from './reader-answer';
 export { canonicalPath };
 import { spawnSync } from './spawn-sync';
@@ -903,7 +904,7 @@ export function readVoiceOpenBlockersAt(
   return [...new Set(open.map(o => o.fp))];
 }
 
-/** The findings a reviewer's saved reply answered, or a completed, converged Step 9 review logged as verified_closed, at exactly this commit, with the time. */
+/** The findings a recorded test closed, a reviewer's saved reply answered with a reason no test can show them, or a completed, converged Step 9 review logged as verified_closed, at exactly this commit, with the time. */
 export function readVerifiedClosuresAt(
   reviewLogPath: string,
   rev: { head: string; tree: string },
@@ -918,14 +919,19 @@ export function readVerifiedClosuresAt(
     if (!line.trim()) continue;
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
-    if (!r || typeof r !== 'object' || Array.isArray(r) || (r.skill !== READER_ANSWER && (r.skill !== 'review' || r.via !== 'ship')) || !isAuthoritativeForChannel(r, env)) continue;
+    if (!r || typeof r !== 'object' || Array.isArray(r) || (r.skill !== READER_ANSWER && r.skill !== FINDING_PROOF && (r.skill !== 'review' || r.via !== 'ship')) || !isAuthoritativeForChannel(r, env)) continue;
     const rowBid = rowBranchIdOf(r);
     if (rowBid && rowBid !== branchId) continue;
+    if (r.skill === FINDING_PROOF) {
+      if ((r.claim ?? 'fixed') === 'fixed' && r.after?.commit === rev.head && r.after?.tree === rev.tree && provesFinding(r, r.before ?? {})) out.push({ id: String(r.finding), at: Date.parse(String(r.timestamp ?? '')) });
+      continue;
+    }
     if (String(r.commit_full ?? '').toLowerCase() !== rev.head || String(r.tree ?? '').toLowerCase() !== rev.tree) continue;
     const { row, failed } = resolveRowFindingsIfDerived(r, findingsCtx);
     const at = Date.parse(String(r.timestamp ?? ''));
     if (failed || !Number.isFinite(at) || !Array.isArray(row.findings) || (r.skill !== READER_ANSWER && classifyReviewLogRowStatus(row, rowOpenBlockers(row)) !== 'clean')) continue;
     for (const f of row.findings) {
+      if (r.skill === READER_ANSWER && f?.untestable === '') continue;
       if (String(f?.status ?? '').trim().toLowerCase() !== 'verified_closed' || !classifyFindingState(f).isClosed) continue;
       if (hasClosureEvidence(f, rev.head)) out.push({ id: findingId(f), at });
     }

@@ -29,7 +29,7 @@ import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, isDocsOnlyOutsideScope, promptHash, earlierOpenText, renderBrief, sectionTextsAll, sliceDiff, sliceNote, withWorkspace, type BriefRole, type EarlierOpenFinding, type Slots, type TreeCheck } from '../lib/review-brief';
 import { ledgerFindings, activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
-import { recordReaderAnswers } from '../lib/reader-answer';
+import { clearUnacceptedAnswer, recordReaderAnswers, recordUnacceptedAnswer } from '../lib/reader-answer';
 import { withFileLock } from '../lib/spend-ledger';
 import { citationOut, citationSend, recheckCitation, type CitationProof } from '../lib/review-citation';
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
@@ -485,6 +485,10 @@ const quote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 /** The reader's REVIEW_VERDICT line against what collect parsed (GST-2495), with the next step when they disagree or the line is malformed. */
 const verdictLine = (reader: string, v: VerdictCheck, added: string[]) => `COLLECT_VERDICT: reader=${reader} declared=${v.declared ?? v.state} parsed=${v.parsed}${v.state === 'valid' ? ` agrees=${v.agrees ? 'yes' : 'no'}` : ''}${added.length ? ` added=${added.join(',')}` : ''}${v.why ? ` why=${JSON.stringify(v.why)}` : ''}`
   + (v.state === 'malformed' || v.agrees === false ? ' (next: find the declared blocker via at=, promote it and fold the added row into it; lower a summary candidate with a reason; or take the review-loop exception; docs/review-policy.md#verdict-line)\n' : '\n');
+/** Put a saved reply that was not accepted on the branch's open list; collect keeps going when that fails, because its own refusal is already printed. */
+const holdUnaccepted = (reader: string, reply: string, output: string, why: string, reported?: string) => {
+  try { process.stdout.write(recordUnacceptedAnswer(checkoutRoot(), process.env, { reader, role: roleOf(reader), reply, output, why, reported })); } catch (e) { process.stderr.write(`gstack-review-dispatch: could not put ${reader}'s unaccepted answer on the open list: ${(e as Error).message}\n`); }
+};
 const wrongTree = (reader: string, t: TreeCheck) => `${t.moved ? 'COLLECT_TREE_MOVED' : 'COLLECT_WRONG_TREE'}: reader=${reader} reported=${JSON.stringify(t.reported)} expected=${JSON.stringify(t.expected)} (${t.moved ? 'the checkout moved after this brief was rendered' : 'the reply did not review the checkout its brief named'}; nothing merged; restore it with a fresh pass under a new --pass and --out)\n`;
 
 const PROGRAM_FILE = path.join(ROOT, 'lib', 'capy-review-pass.js');
@@ -1102,9 +1106,10 @@ function passStep(cmd: string): number {
         markReader(m, audit.reader, 'failed', { output: flag('--output'), error: `reviewed another tree: ${tree.reported}` });
         writeManifest(file, m);
         process.stdout.write(wrongTree(audit.reader, tree));
+        holdUnaccepted(audit.reader, reply, flag('--output')!, `it reported reading ${tree.reported}`, tree.reported);
         return EXIT.fail;
       }
-      answered = () => recordReaderAnswers(checkoutRoot(), process.env, { reader: audit.reader, reply, tree: tree.expected, output: flag('--output')! });
+      answered = () => (clearUnacceptedAnswer(checkoutRoot(), process.env, roleOf(audit.reader), audit.reader), recordReaderAnswers(checkoutRoot(), process.env, { reader: audit.reader, reply, tree: tree.expected, output: flag('--output')! }));
     }
     const r = markReader(m, flag('--reader') ?? '', flag('--state') as ReaderState, { path: flag('--path'), output: flag('--output'), error: flag('--error') });
     writeManifest(file, m);
@@ -1399,12 +1404,14 @@ function main(): number {
         const why = `reviewed another tree: reported ${tree.reported}, expected ${tree.expected}`;
         const r = collectKept(ledger, reader, output, merged, path.resolve(outFile!), why, undefined, true, outside);
         process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(why)} (missing outside coverage: unavailable, never clean)\n`);
+        holdUnaccepted(reader, output, outFile!, `it reported reading ${tree.reported}`, tree.reported);
         return EXIT.ok;
       }
       if (!returnedRefusal && inputCheck && !inputCheck.ok && mayBeUnavailable(reader) && !held()) {
         const why = `missing required input: ${inputCheck.reason}`;
         const r = collectKept(ledger, reader, output, merged, path.resolve(outFile!), why, undefined, true, outside);
         process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(why)} (missing outside coverage: unavailable, never clean)\n`);
+        holdUnaccepted(reader, output, outFile!, `it reported missing input: ${inputCheck.reason}`);
         return EXIT.ok;
       }
       const mf = flag('--manifest');
@@ -1415,11 +1422,13 @@ function main(): number {
       if (effectiveTree && !effectiveTree.ok) {
         if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `reviewed another tree: ${effectiveTree.reported}` }); writeManifest(mf, plan); }
         process.stdout.write(wrongTree(reader, effectiveTree));
+        holdUnaccepted(reader, output, outFile!, `it reported reading ${effectiveTree.reported}`, effectiveTree.reported);
         return EXIT.fail;
       }
       if (r.incompleteInput) {
         if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `missing required input: ${r.incompleteInput}` }); writeManifest(mf, plan); }
         process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} missing_required_input=${JSON.stringify(r.incompleteInput)} (the reader reported a missing or unreadable required review input; nothing merged; verify reports this brief NOT_COLLECTED and OUTPUT NOT_REVIEWED)\n`);
+        holdUnaccepted(reader, output, outFile!, `it reported missing input: ${r.incompleteInput}`);
         return EXIT.fail;
       }
       if (unavailable !== undefined) { process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(unavailable)} (missing outside coverage: unavailable, never clean)\n`); return EXIT.ok; }
@@ -1435,10 +1444,12 @@ function main(): number {
       }
       if (!r.review) {
         process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} (no finding and no ${cleanMarkers(reader).map(([m]) => m).join(' or ')} line: a refusal, an empty reply or a reader that never saw the diff is not a review; verify reports this brief NOT_COLLECTED)\n`);
+        holdUnaccepted(reader, output, outFile!, 'it states neither a finding nor a clean result');
         return EXIT.fail;
       }
       process.stdout.write(`COLLECT: reader=${reader} findings=${r.lines.length} sha256=${r.sha} merged=${merged}\n`);
       if (r.verdict) process.stdout.write(verdictLine(reader, r.verdict, r.lines.filter(l => /#(?:\d+\.)?v\d+$/.test(l.id)).map(l => l.id)));
+      clearUnacceptedAnswer(checkoutRoot(), process.env, roleOf(reader), reader);
       if (effectiveTree) process.stdout.write(recordReaderAnswers(checkoutRoot(), process.env, { reader, reply: output, tree: effectiveTree.expected, output: outFile! }));
       return EXIT.ok;
     });

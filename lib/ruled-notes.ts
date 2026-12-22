@@ -8,6 +8,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, renderMode, repoVisibility, type ApprovalRow, type Env } from './approval-record';
+import { loadPolicyFromBase, loadPolicyFromHead, resolveBaseBranch } from './ship-policy';
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON } from './security-findings';
@@ -31,6 +32,13 @@ const GSTACK_NAMED_CREW = /^GStack [A-Z]/;
 export const GSTACK_ACTOR_NAMES: readonly string[] = ['gstack', 'gstack no-stop default (K1)'];
 export const isGstackActorName = (by: string) => GSTACK_ACTOR_NAMES.some(n => n.toLowerCase() === by.trim().toLowerCase());
 export const isGstackActor = (by: string) => GSTACK_ACTOR.test(by.trim()) && !(GSTACK_NAMED_CREW.test(by.trim()) && !isGstackActorName(by));
+/** Why `by` may not accept a finding's risk here, or undefined. Only a maintainer the base branch's ship policy lists may, in their own words; a policy that lists none leaves it to whoever the record names. */
+export function acceptedBy(cwd: string, by: string, words: string): string | undefined {
+  const base = loadPolicyFromBase(cwd, resolveBaseBranch(cwd)), { maintainers } = ('unavailable' in base ? loadPolicyFromHead(cwd) : base).policy;
+  if (!maintainers.length) return;
+  if (!maintainers.some(m => new RegExp(`(?<![\\w-])${m}(?![\\w-])`, 'i').test(by))) return `only ${maintainers.join(' or ')} accepts a finding's risk in this repository, so --by names that login (\`Name (login)\` works); close it with a test instead: gstack-review-log --fixed <finding id> --test <file>`;
+  if (!words.trim()) return 'a finding ships unfixed only on its owner\'s own words, so rule needs --words <their exact words>';
+}
 export const RULED_NOTE_SCOPE = /^\s*ruled_note\b/;
 
 export const ruledNoteRow = (finding: string, head: string, reason: string) => ({ scope: `ruled_note ${finding} ${head}`, ask: `ruled_note ${finding} at ${head}: ${reason}` });
