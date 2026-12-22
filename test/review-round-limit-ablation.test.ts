@@ -1601,6 +1601,21 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     }, 60_000);
   }
 
+  test('two passes that never finished and no review log at all: the first one\'s critical is listed by id, the next full review runs, and shipping stays blocked', () => {
+    const b = branchWith('no-log-at-all', (l, rows) => {
+      unlogged(passFiles())(l, rows);
+      const cut = passFiles({ events: [{ event: 'sent', reader: 'testing' }, { event: 'cancelled', reader: 'testing' }], merged: '' });
+      Object.assign(l.rounds[1]!, { status: 'in_progress', blocking_open: [], pass_id: 'pass-2', ...cut });
+      delete l.rounds[1]!.completed_at;
+    });
+    fs.rmSync(branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!.review_log);
+    const g = b.gate();
+    expect(g.allowed, g.reason).toBe(true);
+    expect(g.summary.open_by_id).toEqual([PAY_ID]);
+    expect(b.ship().blocked).toBe(true);
+    expect(b.fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']).stdout).toContain(`EARLIER_OPEN: ${PAY_ID}`);
+  }, 60_000);
+
   test('a voices pass that was logged hands on nothing from its own files', () => {
     const b = branchWith('voices-logged', (l, rows) => {
       HIDDEN['a separate voices pass that was never logged']!.edit(l, rows);
