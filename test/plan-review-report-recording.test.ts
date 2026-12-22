@@ -243,7 +243,7 @@ test('canonical reports preserve both successful exits, terminal forms, metadata
   for (const outcome of actual.outcomes) {
     expect(outcome.entries).toHaveLength(1);
     expect(outcome.entries[0]).toMatchObject({ name: '/plan-review-report', suite: 'Plan Review Report E2E', tier: 'e2e', passed: true,
-      duration_ms: 25, cost_usd: 0.12, model: 'claude-opus-5-5', first_response_ms: 3, max_inter_turn_ms: 7 });
+      duration_ms: 25, cost_usd: 0.12, model: 'claude-opus-5-6', first_response_ms: 3, max_inter_turn_ms: 7 });
     expect(outcome.entries[0].output).toHaveLength(2000);
     expect(outcome.entries[0].transcript).toEqual(outcome.result.transcript);
   }
