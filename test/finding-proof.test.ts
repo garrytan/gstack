@@ -12,7 +12,7 @@ import { checkoutTree } from '../lib/review-brief';
 import { branch, CORRECTNESS, critical, expectRefused, expectShips, note, PRIVACY, raised, removeBranches, type Branch } from './helpers/finding-closure-fixture';
 import { readerAnswerRow, saveReaderAnswers } from './helpers/reviewer-answer';
 
-removeBranches();
+removeBranches({ GSTACK_SESSION_KIND: 'unattended' });
 const onPosix = process.platform === 'win32' ? describe.skip : describe;
 const TEST = 'test/app.test.ts';
 const asks = (value: string, more = '') => `import { expect, test } from 'bun:test';\nimport { three } from '../src/app';\ntest('three keeps the last row', () => { expect(three).toBe('${value}'); });\n${more}`;

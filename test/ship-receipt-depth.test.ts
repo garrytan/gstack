@@ -259,10 +259,11 @@ describe('the queue and a scoped second pass (GSTA-152 D6)', () => {
   // its head needs, with no schema change; fails_when=the queue reads review_loop.dispatches or passes as a depth signal; seam=bindShippedReceipt
   test('a scoped pass 2 receipt at the required depth binds, its dispatch roles recorded as written', () => {
     const repo = makeFixtureRepo(); repos.push(repo);
-    const head = commit(repo, { 'lib/big.js': lines(80) });
+    commit(repo, { 'lib/big.js': lines(79) });
     const body = path.join(repo.root, 'body.md');
     const loop = { passes: 2, blocking_found: 1, deferred: 0, fixed: 1, scope: 'frozen', dispatches: { specialist: 4, 'adversarial-native': 2, 'outside-voice': 1, 'fix-check': 1, 'red-team': 1 } };
     const { run } = seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root, row: { status: 'issues_found', converged: false, findings: [{ fingerprint: 'lib/big.js:1:bug', severity: 'CRITICAL', blocking: true, action: 'fixed' }] } });
+    const head = commit(repo, { 'lib/big.js': lines(80) });
     seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root, run, pass: 2, row: { findings: [answeredByReviewer(repo, { fingerprint: 'lib/big.js:1:bug', severity: 'CRITICAL', blocking: true })] } });
     expect(writeReceipt(repo, body, ['--review-loop', JSON.stringify(loop)]).status).toBe(EXIT.ok);
     expect(receiptIn(body).review_loop).toMatchObject({ passes: 2, dispatches: loop.dispatches });

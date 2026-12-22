@@ -59,9 +59,9 @@ type Branch = ReturnType<typeof branch>;
 
 onPosix('a serious finding is logged under the category its review recorded', () => {
   /** One pass over canned replies: the first reader's is `finding`, judged with `judged`, and the others find nothing. A `complete` one renders every stage. */
-  function recordPass(b: Branch, finding: string, judged: Finding = {}, name = 'merged.jsonl', run = 'run', complete = false) {
-    const out = path.join(b.root, run, 'p1'), merged = path.join(out, name), judgedFile = path.join(out, 'judged.jsonl');
-    b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0');
+  function recordPass(b: Branch, finding: string, judged: Finding = {}, name = 'merged.jsonl', run = 'run', complete = false, n = 'p1') {
+    const out = path.join(b.root, run, n), merged = path.join(out, name), judgedFile = path.join(out, 'judged.jsonl');
+    b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', n, '--', '--gate-tagged', '0');
     const mf = path.join(out, 'pass-manifest.json'), m = readManifest(mf), sent: string[] = [];
     for (const stage of ['sent', ...(complete ? ['first', 'specialists', 'red-team', 'voices'] : [])]) {
       if (readManifest(mf).readers.some(r => r.stage === stage && r.state === 'planned')) b.ok('gstack-review-dispatch', 'stage', '--stage', stage, '--manifest', mf);
@@ -80,8 +80,10 @@ onPosix('a serious finding is logged under the category its review recorded', ()
       const r = b.ok('gstack-review-dispatch', 'judge', '--ledger', m.ledger, '--merged', merged, '--judged', file);
       return r.out + r.err;
     };
-    return { id: `p1/${found[0].id}`, ledger: m.ledger, judged: judgedFile, judge, said: judge(judged) };
+    return { id: `${n}/${found[0].id}`, ledger: m.ledger, judged: judgedFile, judge, said: judge(judged) };
   }
+  /** Commit a fix, so a reviewer has a change to confirm. */
+  const fix = (b: Branch) => { fs.writeFileSync(path.join(b.work, 'src/app.ts'), "export const one = 1;\nexport const two = 2;\nexport const three = 'fixed';\n"); gitArgvIn(b.work, ['commit', '-qam', 'fix'], 30_000, b.env); };
   const start = (b: Branch) => b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!;
   const log = (b: Branch, token: string, f: Finding, pass = 1) => b.bin('gstack-review-log', '--finish', token, JSON.stringify({
     skill: 'review', via: 'ship', pass, review_scope: 'frozen', status: 'clean', issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, findings: [f],
@@ -115,6 +117,7 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     expect(log(b, start(b), f).status).toBe(0);
     expect(summary(b)).toMatch(/\bopen=1/);
     expect(log(b, start(b), noted(pass.id, { category: 'performance' }), 2).status).toBe(1);
+    fix(b);
     saveReaderAnswers(b, [pass.id]);
     const token = start(b), closed = path.join(b.root, 'closed.jsonl');
     fs.writeFileSync(closed, `${JSON.stringify({ fingerprint: pass.id, severity: 'HIGH', disposition: 'fixed', status: 'verified_closed', evidence: { reproducer_ref: 'src/app.ts:3' } })}\n`);
@@ -130,6 +133,7 @@ onPosix('a serious finding is logged under the category its review recorded', ()
       findings: [{ ledger_id: pass.id, fingerprint: 'src/app.ts:3:privacy', path: 'src/app.ts', line: 3, severity: 'HIGH', category: 'privacy', action: 'open', blocking: true }],
     }));
     expect(summary(b)).toMatch(/\bopen=1/);
+    fix(b);
     saveReaderAnswers(b, [pass.id, 'src/app.ts:3:privacy']);
     fs.writeFileSync(closed, `${JSON.stringify({ fingerprint: pass.id, severity: 'HIGH', disposition: 'fixed', status: 'verified_closed', evidence: { reproducer_ref: 'src/app.ts:3' } })}\n`);
     b.ok('gstack-review-log', '--finish', start(b), '--findings', closed, JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true }));
@@ -189,6 +193,7 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     }
     expect(log(b, token, noted(pass.id, { action: 'fixed' })).status).toBe(0);
     expect(summary(b)).toMatch(/ fixed=1 .*\bopen=1/);
+    fix(b);
     saveReaderAnswers(b, ['src/app.ts:3:privacy']);
     expect(summary(b)).toMatch(/ fixed=1 /);
     expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
@@ -256,6 +261,7 @@ onPosix('a serious finding is logged under the category its review recorded', ()
       expect(summary(b), JSON.stringify(f)).toMatch(/\bunrecorded=1/);
     }
     expect(log(b, start(b), { ledger_id: pass.id, severity: 'HIGH', category: 'data-loss', action: 'fixed' }, others.length + 1).status).toBe(0);
+    fix(b);
     saveReaderAnswers(b, [pass.id, ...others.map(idOf)]);
     expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
   }, 120_000);
@@ -295,6 +301,7 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     expect([refused.status, refused.err.includes('copy judged.jsonl')], refused.err).toEqual([1, true]);
     pass.judge({ category: 'performance' }, path.join(path.dirname(pass.judged), 'judged-named.jsonl'));
     expect(log(b, token, noted(pass.id, { category: 'performance' }), 2).status).toBe(0);
+    fix(b);
     saveReaderAnswers(b, [pass.id]);
     expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
     const said = JSON.parse(summary(b, '--json'));
@@ -374,7 +381,9 @@ onPosix('a serious finding is logged under the category its review recorded', ()
       expect(log(b, start(b), { ...at, fingerprint: 'src/app.ts:3:copy', category: 'copy', severity: 'HIGH', action: 'fixed', blocking: true }).status, severity).toBe(0);
       saveReaderAnswers(b, ['src/app.ts:3:copy']);
       expect(receipt(), severity).toEqual([3, false, true]);
+      fix(b);
       saveReaderAnswers(b, [pass.id]);
+      recordPass(b, JSON.stringify({ ...at, severity: 'LOW', category: 'copy', summary: 'the caption is long' }), { severity: 'LOW' }, 'merged.jsonl', 'run', true, 'p2');
       b.ok('gstack-review-log', '--finish', start(b), '--findings', closedFile(b, pass.id, severity), again);
       expect(receipt(), severity).toEqual([0, true, true]);
     }
