@@ -1891,6 +1891,7 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     const mkRun = (name: string, opts: {
       priorRow: Record<string, any>;
       priorJudged: Array<Record<string, any>>;
+      priorMerged?: Array<Record<string, any>>;
       priorLedgers: Array<{ id: string; key?: string; locus: string | null }>;
       latestHead: string;
       latestTree: string;
@@ -1900,7 +1901,7 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       extraRows?: Array<Record<string, any>>;
     }) => {
       const runDir = path.join(baseDir, name);
-      const mkPass = (passName: string, tree: string, diffBase: string, judgedRows: Array<Record<string, any>>, blkIds: string[]) => {
+      const mkPass = (passName: string, tree: string, diffBase: string, judgedRows: Array<Record<string, any>>, blkIds: string[], mergedRows: Array<Record<string, any>> = []) => {
         const dir = path.join(runDir, passName);
         fs.mkdirSync(dir, { recursive: true });
         const brief = path.join(dir, 'rt.md');
@@ -1911,7 +1912,7 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
         fs.writeFileSync(out, outText);
         const outSha = promptHash(outText);
         const merged = path.join(dir, 'merged.jsonl');
-        fs.writeFileSync(merged, '');
+        fs.writeFileSync(merged, mergedRows.map(x => JSON.stringify(x) + '\n').join(''));
         const judged = path.join(dir, 'judged.jsonl');
         const judgedText = judgedRows.map(x => JSON.stringify(x)).join('\n') + (judgedRows.length ? '\n' : '');
         fs.writeFileSync(judged, judgedText);
@@ -1931,7 +1932,7 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
         }));
         return { ledger, judged, judgedSha: crypto.createHash('sha256').update(Buffer.from(judgedText, 'utf8')).digest('hex') };
       };
-      const p1 = mkPass('p1', t1, baseSha1, opts.priorJudged, opts.priorLedgers.map(b => b.id));
+      const p1 = mkPass('p1', t1, baseSha1, opts.priorJudged, opts.priorLedgers.map(b => b.id), opts.priorMerged);
       const p2 = mkPass('p2', opts.latestTree, baseSha2, opts.latestJudged ?? [], []);
       const p1Row = {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: false, status: 'issues_found',
@@ -1988,6 +1989,36 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       latestTree: tSkill,
     });
     expect([...skillBaseRes.clearedPassNumbers]).toEqual([1]);
+
+    // A prior HIGH finding in a protected category is never dropped as a nonblocking note: its own file has to change. An ordinary HIGH note is.
+    const notedHigh = (category: string) => mkRun(`run-noted-high-${category}`, {
+      priorRow: { findings: [{ id: 'red-team#1', ledger_id: 'p1/red-team#1', severity: 'HIGH', category, blocking: false, action: 'noted', file: 'app.ts' }] },
+      priorJudged: [
+        { id: 'red-team#1', severity: 'HIGH', category, blocking: false, action: 'noted', file: 'app.ts' },
+        { id: 'red-team#2', severity: 'CRITICAL', blocking: true, file: 'SKILL.md' },
+      ],
+      priorLedgers: [{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'app.ts:1' }, { id: 'red-team#2', key: 'p1/red-team#2', locus: 'SKILL.md:1' }],
+      latestHead: cSkill,
+      latestTree: tSkill,
+    });
+    expect([...notedHigh('correctness').clearedPassNumbers]).toEqual([1]);
+    expect(notedHigh('privacy').clearedPassNumbers.size).toBe(0);
+    // Nor by an inline note that leaves out the category its judged finding carries. The ledger's blocker list holds no HIGH finding, so one judged without a file is placed by its reader's text.
+    const sparseNote = (category: string, file: Record<string, string>) => mkRun(`run-sparse-note-${category}-${Object.keys(file).length}`, {
+      priorRow: { findings: [{ id: 'red-team#1', ledger_id: 'p1/red-team#1', severity: 'HIGH', blocking: false, action: 'noted' }] },
+      priorJudged: [
+        { id: 'red-team#1', severity: 'HIGH', category, blocking: true, ...file },
+        { id: 'red-team#2', severity: 'CRITICAL', blocking: true, file: 'SKILL.md' },
+      ],
+      priorMerged: [{ id: 'red-team#1', reader: 'red-team', label: 'HIGH', raw: '1. app.ts:1 leaks an email address. Severity: High' }],
+      priorLedgers: [{ id: 'red-team#2', key: 'p1/red-team#2', locus: 'SKILL.md:1' }],
+      latestHead: cSkill,
+      latestTree: tSkill,
+    });
+    for (const file of [{ file: 'app.ts' }, {}] as Array<Record<string, string>>) {
+      expect([...sparseNote('correctness', file).clearedPassNumbers]).toEqual([1]);
+      expect(sparseNote('privacy', file).clearedPassNumbers.size).toBe(0);
+    }
 
     // 3a. Deferred outside finding sharing bare f.id with a real in-diff blocker on another file does NOT suppress that blocker
     const sharedIdRes = mkRun('run-shared-id-defout', {

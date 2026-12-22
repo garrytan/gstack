@@ -1242,7 +1242,7 @@ function legacyLineLocus(raw: string): string | null {
   } catch { /* a prose finding */ }
   return PATH_LOCUS.exec(raw)?.[0]?.replace(/^\.\//, '') ?? null;
 }
-function lineLocus(raw: string): string | null {
+export function lineLocus(raw: string): string | null {
   try {
     const o = JSON.parse(raw);
     if (o && typeof o.path === 'string' && Number.isInteger(o.line)) return `${o.path.replace(/^\.\//, '')}:${o.line}`;

@@ -32,6 +32,17 @@ reopened, unclassified (missing `blocking: false`), in-diff deferred
 `CRITICAL`, and protected-gate findings remain hard blockers across every
 consumer.
 
+**Protected categories block at `HIGH` too.** A `CRITICAL`, `P0`, `HIGH` or `P1`
+finding about data loss, credentials, privacy, auth, privilege or authority
+blocks while it is open, however it is noted, and closes only the way a
+`CRITICAL` one does: a fix, an owner ruling (`gstack-approvals rule`), or a
+verified outside-the-diff deferral. An ordinary `HIGH` finding can still ship as
+a nonblocking note, and `MEDIUM` and below keep their note in every category
+unless the finding is marked `catastrophic`, `one_way` or irreversible. At
+`HIGH`, a `red-team` or `cross-cutting` reviewer name alone does not protect a
+finding: its category decides, so name the harm or the ordinary topic there. Only
+the category names listed in `lib/review-finding-state.ts` count as protected.
+
 **Interactive acceptance vs protected gates:** on a string-tagged gate finding
 (`gate: "<tag>"`), `gstack-review-log` honors interactive `restored` or `kept`
 with a non-empty `reason` when it stamps `actor: "interactive"` at write time.
