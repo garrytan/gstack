@@ -128,9 +128,12 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
       if (r.skill === READER_ANSWER) { for (const x of open.values()) x.closures.push({ key: byLedger.get(text(f.ledger_id)) ?? key, row: r }); continue; }
       if (text(f.ledger_id)) byLedger.set(text(f.ledger_id), key);
       const raised = holdsOpen(f, outsideDiff), byAuthor = !raised && awaitsConfirmation(f);
+      // Two findings can carry one id, so the reviewer who answers it is shown what each of them said.
+      const said = text(f.summary) || text(f.title), before = held && !held.closures.length ? held.summary : '', summary = !before || said.includes(before) ? said : before.includes(said) ? before : `${before} Also reported there: ${said}`;
+      if (held?.byAuthor && byAuthor) held.summary = summary || held.summary;
       if (raised || (!held && byAuthor)) {
         const severity = held && isRank4Severity(held.severity) ? held.severity : text(f.severity) || 'unclassified';
-        open.set(key, { finding: key, severity, summary: text(f.summary) || text(f.title), commit, gate: hasGateTag(f) || !!held?.gate, byAuthor, unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), paths: pathsOf(f, key), closures: [] });
+        open.set(key, { finding: key, severity, summary, commit, gate: hasGateTag(f) || !!held?.gate, byAuthor, unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), paths: pathsOf(f, key), closures: [] });
         continue;
       }
       if (held?.unnamed && isFiledAsNote(f) && statedCategory(f) !== '' && !findingBlocks(f)) { open.delete(key); continue; }

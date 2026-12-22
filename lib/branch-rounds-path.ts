@@ -1,7 +1,9 @@
 /** Where a branch's recorded review rounds live. Kept free of the round logic so gstack-review-log can find them without loading the ship code. */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug } from './bin-context';
+import { isAuthoritativeForChannel } from './lab-provenance';
 import { remoteSlug } from './remote-identity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
@@ -50,4 +52,17 @@ export function branchRoundsPath(cwd: string, env: Env = process.env, explicitBr
   const file = path.join(stateRoot, 'projects', slug, 'review-rounds', `${branchKey(branch)}.json`);
   const reviewLog = path.join(stateRoot, 'projects', slug, `${sanitizeReviewBranch(branch)}-reviews.jsonl`);
   return { file, reviewLog, branch, slug };
+}
+
+export interface RecordedPass { out?: string; ledger?: string; started_at?: string }
+/** Every review pass and second-opinion slot the branch's rounds file records for this channel; none when it has no file, and it throws when the file can't be read. */
+export function recordedPasses(file: string, env: Env): RecordedPass[] {
+  if (!fs.existsSync(file)) return [];
+  const rounds = JSON.parse(fs.readFileSync(file, 'utf8'));
+  return [...rounds.rounds, ...(rounds.voice_slots ?? [])].filter(p => isAuthoritativeForChannel(p, env));
+}
+/** The newest recorded pass kept in a directory of this name, started by `before` when given; every /ship run starts again at `p1`. */
+export function passNamed(passes: readonly RecordedPass[], passDir: string, before?: string): RecordedPass | undefined {
+  return passes.filter(p => p.out && path.basename(p.out) === passDir && (!before || String(p.started_at ?? '') <= before))
+    .sort((a, b) => String(a.started_at ?? '').localeCompare(String(b.started_at ?? ''))).at(-1);
 }

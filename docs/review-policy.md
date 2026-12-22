@@ -46,9 +46,11 @@ the category names listed in `lib/finding-category.ts` count as protected.
 **The category comes from the review, not from the log entry.** A reviewer names
 it in its finding, or lead judgment adds `"category"` to the finding's line in
 `judged.jsonl`; `gstack-review-dispatch judge` lists the `HIGH` and `CRITICAL`
-ones still without a category. If an entry was already logged from that file,
-edit a copy and pass it to `judge --judged`, because the entry stops counting
-when its file changes. `gstack-review-log` finds each `ledger_id` in its pass's
+ones still without a category. When the reviewer recorded no file, add `"path"`
+to that line too: a protected finding can be deferred outside the diff only at a
+recorded file. If an entry was already logged from that file, edit a copy and
+pass it to `judge --judged`, because the entry stops counting when its file
+changes. `gstack-review-log` finds each `ledger_id` in its pass's
 ledger and refuses a row that leaves such a finding unfixed while it omits the
 category, lowers a protected finding's severity or gives it an ordinary category
 (`REVIEW_NOTE_CATEGORY`). The run summary counts a protected finding the ledger
@@ -56,14 +58,22 @@ holds until a row records it fixed, outside the diff at the file the review
 recorded, or ruled on, whatever any other row says. A `HIGH` or `CRITICAL` note
 with no category anywhere blocks.
 
-A row answers a protected finding, a `CRITICAL` gate finding or a `HIGH` with no
-category yet only by its `ledger_id`: a row for the same line without that id
-leaves it `unrecorded` until a later row names it. A deferral answers a protected
-finding only when it names the file the review recorded. A `severity_tier`, an
-irreversible harm or the security checklist in the reviewer's own record counts
-too, whatever the row leaves out. A row logged before this rule needs one later row,
-not a restarted review. For an ordinary note, log it again under the same id
-with its category and the next pass number. For a protected finding, once a
+A row without a `ledger_id` closes a finding only when it is the only finding of
+that pass the row could mean: the only one on its line, or the only one there
+from the row's `raised_by` reviewer. With two or more, each blocking one stays
+`unrecorded` until a row carries its id. A protected finding or a `CRITICAL` gate
+finding always needs its id. One with no category yet can be closed by a fix
+without an id, never by a note or a deferral. A deferral answers a protected
+finding only when it names the file the review recorded.
+
+The review's own records decide what a finding is, by the same check a log row
+gets: every reviewer's record and the judge's count, duplicates folded into it
+included, and so do a `severity_tier`, an irreversible harm and the `specialist`
+they name, whatever the row leaves out.
+
+A row logged before this rule needs one later row, not a restarted review. For an
+ordinary note, log it again under the same id with its category and the next pass
+number. For a protected finding, once a
 reviewer confirms it is fixed or no longer applies, log that review with
 `gstack-review-log --finish <token> --findings <file>`, where the file has a
 line with the finding's id as `fingerprint`, its `severity`, `disposition:
