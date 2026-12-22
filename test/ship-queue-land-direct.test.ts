@@ -1976,7 +1976,7 @@ describe('the review a READY note records (lib/ready-review.ts)', () => {
     for (const secret of [fx.repo.root, fs.realpathSync(fx.repo.root), os.hostname(), 'NO FINDINGS']) expect(text).not.toContain(secret);
     body(fx, '61', shippedBody('61', pin, { review_loop: { passes: 3, blocking_found: 0, deferred: 0, scope: 'frozen', ledgers_read: 3 } }));
     for (const r of lander(fx, '61', pin)) {
-      expect([r.status, r.err]).toEqual([EXIT.refused, expect.stringContaining('counts passes=3 blocking_found=0 fix_checks=0 ledgers_read=3, but the READY note recorded passes=1')]);
+      expect([r.status, r.err]).toEqual([EXIT.refused, expect.stringContaining('counts passes=3 blocking_found=0 fix_checks=0 ledgers_read=3, more than the READY note recorded: passes=1')]);
     }
     const typed = ready(fx, '61');
     expect([typed.status, typed.err]).toEqual([EXIT.refused, expect.stringContaining('rewrite the receipt with gstack-ship-receipt write')]);
@@ -2013,12 +2013,29 @@ describe('the review a READY note records (lib/ready-review.ts)', () => {
     markReady(fx, '64', pin, null);
     for (const r of lander(fx, '64', pin)) {
       expect([r.status, r.err]).toEqual([EXIT.refused, expect.stringContaining('does not say whether reviewers ran; an older gstack wrote it')]);
-      expect(r.err).toContain('run gstack-ship-queue ready --pr 64 again on the machine that holds this pull request\'s review files');
+      expect(r.err).toContain('git clone -q --depth 1 https://github.com/garrytan/gstack "$D" && "$D/bin/gstack-ship-queue" ready --pr 64 --no-screen; it reads the review already on record there');
     }
     expect(fx.read().mergeArgs).toBeUndefined();
     expect(ready(fx, '64').status).toBe(EXIT.ok);
     for (const r of lander(fx, '64', pin)) expect(r.status, r.err).toBe(EXIT.ok);
   }, 180_000);
+
+  test('a receipt an older gstack wrote without naming its reviewer run lands on what ready reads here, and never without a review', () => {
+    const fx = setup();
+    fx.repo.reviewed = false;
+    const pin = openPr(fx, '66', { ready: false, edit: work => fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = 1;\n') });
+    const loop = { passes: 1, blocking_found: 0, deferred: 0, scope: 'frozen' };
+    body(fx, '66', shippedBody('66', pin, { review_loop: loop }));
+    const none = ready(fx, '66');
+    expect([none.status, none.err]).toEqual([EXIT.refused, expect.stringContaining('REVIEW_SUBSTANTIVE_MISSING: the receipt records no reviewer run')]);
+    markReady(fx, '66', pin, null);
+    for (const r of lander(fx, '66', pin)) expect([r.status, r.err]).toEqual([EXIT.refused, expect.stringContaining('does not say whether reviewers ran')]);
+    review(fx, '66');
+    const ok = ready(fx, '66');
+    expect(ok.status, ok.err).toBe(EXIT.ok);
+    expect(ok.out).toContain('READY_REVIEW: reviewed passes=1 blocking_found=0 fix_checks=0 ledgers_read=1 readers=1');
+    for (const r of lander(fx, '66', pin)) expect(r.status, r.err).toBe(EXIT.ok);
+  }, 240_000);
 
   test('a docs-only pull request nobody reviewed is noted as not required, never as reviewed, and lands', () => {
     const fx = setup();

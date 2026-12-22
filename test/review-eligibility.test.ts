@@ -169,17 +169,20 @@ function pipeline(f: Fixture) {
       if (refusal) expect(JSON.stringify(result)).toContain(refusal);
     }
   };
+  const landing = () => {
+    const opts = { pr, pin: head, dryRun: true, acceptGateDispositions: [] };
+    return withState(() => [ready(ctx, { pr, pregate }), verifyPin(ctx, opts), landDirect(ctx, opts)]);
+  };
   const refusesToLand = (code: string) => {
     const v = call('ship-receipt', 'verify', '--body', body, '--root', work, '--json');
     expect(v.status, v.err + v.out).toBe(1);
     expect(v.err).toContain(code);
-    const opts = { pr, pin: head, dryRun: true, acceptGateDispositions: [] };
-    for (const result of withState(() => [ready(ctx, { pr, pregate }), verifyPin(ctx, opts), landDirect(ctx, opts)])) {
+    for (const result of landing()) {
       expect(result.ok, JSON.stringify(result)).toBe(false);
       expect(JSON.stringify(result)).toContain(code);
     }
   };
-  return { issue, verify, refusesToLand, text, body };
+  return { issue, verify, landing, refusesToLand, text, body };
 }
 
 describe.skipIf(process.platform === 'win32')('review evidence across logging, release and landing', () => {
@@ -412,7 +415,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       s.refuses('REVIEW_SCOPE_LEDGER', '--review-loop', `@${f.summary}`);
     }, 120_000);
 
-    test('a genuine review ships without naming its run, and its receipt stops landing once the evidence is gone', () => {
+    test('a genuine review ships without naming its run, and landing goes by what ready read, never by the receipt', () => {
       const f = fixture();
       dispatch(f);
       const s = finalSteps(f);
@@ -422,11 +425,11 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(receipt.review_loop).toMatchObject({ passes: 1, noted: 4, ledgers_read: 2, scope: 'frozen' });
       s.p.verify();
       for (const r of s.release()) expect(r.text).not.toContain('REVIEW_');
-      for (const review_loop of [undefined, { passes: 3, blocking_found: 0, deferred: 0 }]) {
-        const { review_loop: _, ...rest } = receipt;
-        fs.writeFileSync(s.p.body, renderReceiptBlock({ ...rest, ...(review_loop ? { review_loop } : {}) }));
-        s.p.refusesToLand('REVIEW_SUBSTANTIVE_MISSING');
-      }
+      const { review_loop: _, ...rest } = receipt;
+      fs.writeFileSync(s.p.body, renderReceiptBlock({ ...rest, review_loop: { passes: 3, blocking_found: 0, deferred: 0 } }));
+      for (const result of s.p.landing()) expect(result.failure?.message).toContain('counts passes=3');
+      fs.writeFileSync(s.p.body, renderReceiptBlock(rest));
+      for (const result of s.p.landing()) expect(result.ok, JSON.stringify(result)).toBe(true);
     }, 180_000);
 
     test('a docs change the plan gives no reader ships as not required, with no reviewer and no log row', () => {
