@@ -1,0 +1,1 @@
+- Shipping no longer adds a clean review round to a branch's record when a receipt or a stop claims more rounds than were recorded. Rounds that earlier versions added this way no longer count as reviews, so they can't close an open finding or make the next review smaller.

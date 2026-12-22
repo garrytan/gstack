@@ -38,7 +38,7 @@ import { spawnSync } from '../lib/spawn-sync';
 import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
 import { gitPath } from '../lib/git-path';
 import { replacedAttemptLines } from '../lib/review-finding-closure';
-import { checkOutsideRepoHoldsAndStops, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { checkOutsideRepoHoldsAndStops, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineWrittenStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
@@ -916,19 +916,6 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     if (!extPersisted.ok) {
       process.stderr.write(`gstack-ship-receipt write: BRANCH_LEDGER_PERSIST_FAILED (${extPersisted.error}); nothing written\n`);
       return EXIT.fail;
-    }
-  }
-  const receiptRounds = receipt.review_loop
-    ? Math.max(receipt.review_loop.passes, Math.max(0, (receipt.review_loop.rounds ?? 0) - (receipt.review_loop.fix_checks ?? 0)))
-    : 0;
-  if (receiptRounds > 0) {
-    const recTree = product.head_tree ?? git(['rev-parse', '--verify', '--quiet', `${receipt.head}^{tree}`], repoRoot) ?? '';
-    if (recTree) {
-      const roundsPersisted = recordBranchReceiptRounds(repoRoot, process.env, { run: receipt.run, head: receipt.head, tree: recTree, passes: receiptRounds, base });
-      if (!roundsPersisted.ok) {
-        process.stderr.write(`gstack-ship-receipt write: BRANCH_LEDGER_PERSIST_FAILED (${roundsPersisted.error}); nothing written\n`);
-        return EXIT.fail;
-      }
     }
   }
   if (body && pendingBodyWrite !== null) fs.writeFileSync(body, pendingBodyWrite);

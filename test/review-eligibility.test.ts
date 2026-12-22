@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { branchRoundsPath } from '../lib/branch-review-rounds';
+import { branchRoundsPath, readBranchRoundSummary, recordBranchStop } from '../lib/branch-review-rounds';
 import { releaseReviewProblem, saveFinishReviewContext } from '../lib/recorded-review';
 import { checkReviewSummary, evaluateReviewRun } from '../lib/review-eligibility';
 import { clearByTrailer } from '../lib/review-trailer-clearing';
@@ -385,6 +385,55 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const since = f.call('ship-release', 'push', '--branch', branch, '--review-since', f.since);
       expect(since.out + since.err).toContain('REVIEW_UNRECORDED_BLOCKERS');
     }, 120_000);
+
+    describe('rounds an earlier version added only to match a claimed count', () => {
+      const env = (f: Fixture) => ({ ...process.env, ...f.repo.env });
+      const claim = (f: Fixture) => {
+        const { file, branch: name, slug } = branchRoundsPath(f.work, env(f));
+        const at = new Date().toISOString();
+        const [head, tree] = [f.repo.git('rev-parse', 'HEAD'), f.repo.git('rev-parse', 'HEAD^{tree}')];
+        const kept = fs.existsSync(file) ? json(file) : { v: 1, branch: name, slug, updated_at: at, rounds: [], stops: [] };
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        write(file, { ...kept, rounds: [...kept.rounds, ...['receipt', 'lab:receipt', 'stop'].map((kind, i) => ({ id: `${kind}:earlier:${head.slice(0, 12)}:${i + 1}`, round_kind: 'full', source: kind === 'stop' ? 'stop' : 'receipt', head, tree, base: 'main',
+          started_at: at, completed_at: at, status: 'clean', blocking_open: [], evidence_paths: [file] }))] });
+      };
+      const next = (f: Fixture) => f.ok('review-plan', '--base', 'main').split('\n').find(l => l.startsWith('NEXT:'));
+
+      test('never close the finding a stop left open, in any final step or at landing', () => {
+        const f = fixture();
+        dispatch(f);
+        expect(f.summarize().status).toBe(0);
+        const p = pipeline(f);
+        expect(p.issue().status).toBe(0);
+        p.verify();
+        expect(recordBranchStop(f.work, env(f), { run: 'stopped', head: f.head, tree: f.tree, passes: 1, unresolvedBlockers: ['worker.ts:1:logic'] }).ok).toBe(true);
+        claim(f);
+        expect(recordBranchStop(f.work, env(f), { run: 'stopped', head: f.head, tree: f.tree, passes: 9, unresolvedBlockers: [] }).ok).toBe(true);
+        const summary = readBranchRoundSummary(f.work, env(f), { base: 'main' })!;
+        expect(summary.unresolved_blockers).toEqual(['worker.ts:1:logic']);
+        expect(summary.evidence.valid).toBe(false);
+        expect(next(f)).toStartWith('NEXT: full');
+        const body = p.text();
+        for (const r of [f.call('ship-release', 'push', '--branch', branch), f.call('ship-release', 'finish', '--base', 'main', '--reviewed-tree', f.tree, '--docs-post', 'absent'), p.issue()]) {
+          expect(r.status, r.out + r.err).not.toBe(0);
+          expect(r.out + r.err).toContain('worker.ts:1:logic');
+        }
+        fs.writeFileSync(p.body, body);
+        p.refusesToLand('worker.ts:1:logic');
+      }, 180_000);
+
+      test('count as no review, so a branch moved from another build gets its full review', () => {
+        const f = fixture();
+        fs.rmSync(f.log);
+        claim(f);
+        expect(readBranchRoundSummary(f.work, env(f), { base: 'main' })).toMatchObject({ rounds: 0, full: 0, records: [], evidence: { valid: false } });
+        expect(next(f)).toStartWith('NEXT: full');
+        f.ok('review-continuity', 'snapshot', '--task', 'T1', '--base', 'main');
+        f.repo.git('checkout', '-qb', 'moved');
+        f.ok('review-continuity', 'transition', '--task', 'T1', '--from', branch, '--to', 'moved', '--base', 'main');
+        expect(next(f)).toStartWith('NEXT: full');
+      }, 120_000);
+    });
 
     test('a clean log row is refused without a recorded run, whatever dispatches it claims', () => {
       const f = fixture();
