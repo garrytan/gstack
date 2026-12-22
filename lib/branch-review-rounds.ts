@@ -16,13 +16,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, VOICE_BLOCKING_OPEN_SYM, VOICE_GATE_BLOCKING_SYM, VOICE_UNLOCATED_BLOCKING_SYM, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, VOICE_BLOCKING_OPEN_SYM, VOICE_GATE_BLOCKING_SYM, VOICE_HAS_UNCERTIFIABLE_SYM, VOICE_UNCERTIFIABLE_BLOCKING_SYM, VOICE_UNLOCATED_BLOCKING_SYM, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, retainStableOpenBlockers, stampToolProvenance, type ToolChannel } from './lab-provenance';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
-import { classifyFindingState, findingBlocks, findingId, isGateFinding, isUncertifiableBlocker, resolveAuthoritativeRowFindings } from './review-finding-state';
+import { classifyFindingState, findingBlocks, findingId, isEnforcedGateFinding, isGateFinding, isUncertifiableBlocker, resolveAuthoritativeRowFindings } from './review-finding-state';
 import { checkActiveConvergenceGuard, checkExplicitConvergenceCeilings, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
 import { isPersistedRollbackActive, validatePersistedConvergenceState } from './review-convergence-log';
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
@@ -103,6 +103,7 @@ export interface BranchRoundSummary {
   records: BranchReviewRound[]; stops: BranchRoundStop[];
   preserved_evidence: string[]; unresolved_blockers: string[];
   gate_blocker_ids?: string[];
+  uncertifiable_blocker_ids?: string[];
   unlocated_blocking: boolean;
   unconsumed_starts: UnconsumedReviewStart[];
   rejected_ship_holds: RejectedShipHold[];
@@ -502,7 +503,8 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
   return { state: 'in_progress' };
 }
 
-function isFindingClosed(cwd: string, head: string, finding: string, ruled: readonly RuledNote[], gated: readonly GateDisposition[], gateIds?: ReadonlySet<string>): boolean {
+function isFindingClosed(cwd: string, head: string, finding: string, ruled: readonly RuledNote[], gated: readonly GateDisposition[], gateIds?: ReadonlySet<string>, uncertifiableIds?: ReadonlySet<string>): boolean {
+  if (uncertifiableIds?.has(finding)) return false;
   if (!gateIds?.has(finding)) {
     const fpMatch = /^(.+):[1-9]\d*:([^:\s]+)$/.exec(finding);
     for (const n of ruled) {
@@ -534,6 +536,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   const matchedIdx = new Set<number>();
   const promotableFoldIdx = new Set<number>();
   const ownIssuesIdx = new Set<number>(baseRecords.flatMap((r, i) => (r.status === 'issues_found' ? [i] : [])));
+  const uncertifiablePassIdx = new Set<number>();
   const dispatchedCommits = new Set<string>(), dispatchedTrees = new Set<string>();
   for (const r of baseRecords) if (r.source === 'dispatch') {
     const pfx = isLabOriginatedRecord(r) ? 'lab:' : 'stable:';
@@ -545,6 +548,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   const extPrior = Math.max(0, ledger.external_prior_rounds ?? 0);
   const outsideDiff = makeLazyOutsideDiff(cwd, base, env, targetHead);
   const gateBlockerIds = new Set<string>();
+  const uncertifiableBlockerIds = new Set<string>();
   for (const row of readShipReviewRows(reviewLogPath, { dispatchedCommits, dispatchedTrees, stateRoot, cwd, base, env, branchId: expectedBranchId, targetHead })) {
     const rawCommit = typeof row.commit_full === 'string' && SHA40.test(row.commit_full) ? row.commit_full : String(row.commit ?? '');
     const rowTree = typeof row.tree === 'string' && SHA40.test(row.tree) ? row.tree.toLowerCase() : '';
@@ -573,19 +577,25 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       if (!resolvedScalar.ok || resolvedScalar.findings.length > 0) scalarUnlocatedBlocking = true;
     }
     const open = rowOpenBlockers(effectiveRow, outsideDiff);
-    let hasUncertifiableBlocker = false;
+    let hasUncertifiableBlocker = (row as Record<string | symbol, unknown>)[VOICE_HAS_UNCERTIFIABLE_SYM] === true;
     for (const f of Array.isArray(effectiveRow.findings) ? effectiveRow.findings : []) {
       if (!f || typeof f !== 'object') continue;
       const reopenedOrContradictory = isUncertifiableBlocker(f);
+      const taglessGate = isGateFinding(f) && !isEnforcedGateFinding(f);
       if (!isGateFinding(f) && !reopenedOrContradictory) continue;
       if (classifyFindingState(f, { mode: 'disposition', outsideDiff }).isOpen) {
         if (reopenedOrContradictory) hasUncertifiableBlocker = true;
         const fid = findingId(f);
-        if (fid) gateBlockerIds.add(fid);
+        if (fid) {
+          if (isGateFinding(f)) gateBlockerIds.add(fid);
+          if (reopenedOrContradictory || taglessGate) uncertifiableBlockerIds.add(fid);
+        }
       }
     }
     const rawVoiceGate = (row as Record<string | symbol, unknown>)[VOICE_GATE_BLOCKING_SYM];
     if (Array.isArray(rawVoiceGate)) for (const g of rawVoiceGate) if (typeof g === 'string' && g.length > 0 && g !== '?::') gateBlockerIds.add(g);
+    const rawVoiceUncert = (row as Record<string | symbol, unknown>)[VOICE_UNCERTIFIABLE_BLOCKING_SYM];
+    if (Array.isArray(rawVoiceUncert)) for (const u of rawVoiceUncert) if (typeof u === 'string' && u.length > 0 && u !== '?::') uncertifiableBlockerIds.add(u);
     const rawVoiceOpen = (row as Record<string | symbol, unknown>)[VOICE_BLOCKING_OPEN_SYM];
     const voiceOpen = Array.isArray(rawVoiceOpen)
       ? rawVoiceOpen.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0 && x !== '?::')
@@ -679,6 +689,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       else promotableFoldIdx.delete(match);
       if (rowHasOwnIssues) ownIssuesIdx.add(match);
       else ownIssuesIdx.delete(match);
+      if (hasUncertifiableBlocker) uncertifiablePassIdx.add(match);
+      else uncertifiablePassIdx.delete(match);
       const target = baseRecords[match]!;
       target.status = status;
       target.blocking_open = mergedOpen;
@@ -733,6 +745,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           if (target.status !== 'stopped' || promotableFoldIdx.has(coveredIdx)) target.status = 'issues_found';
           target.unlocated_blocking = true;
         }
+        if (hasUncertifiableBlocker) uncertifiablePassIdx.add(coveredIdx);
         if (hasUnlocatedBlocking || hasUncertifiableBlocker || row.completed === false) {
           delete target.ruled_certifiable;
           delete target.non_blocking_open;
@@ -759,8 +772,9 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           ? 'issues_found'
           : baseStatus;
         target.blocking_open = unionOpen;
+        if (hasUncertifiableBlocker) uncertifiablePassIdx.add(dupPassIdx);
         if (unionUnlocated) target.unlocated_blocking = true;
-        if (rowRuledCertifiable && !unionUnlocated) target.ruled_certifiable = true;
+        if (rowRuledCertifiable && !unionUnlocated && !uncertifiablePassIdx.has(dupPassIdx)) target.ruled_certifiable = true;
         else delete target.ruled_certifiable;
         if (target.status !== 'issues_found' || unionOpen.length > 0 || unionUnlocated || !rowRuledCertifiable || prevUncertifiableEmpty || (rowHasOwnIssues && !nonBlockingOpen?.length)) {
           delete target.non_blocking_open;
@@ -774,6 +788,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         if (!target.base_sha && typeof row.base_sha === 'string' && SHA40.test(row.base_sha)) target.base_sha = row.base_sha.toLowerCase();
         if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
       } else {
+        if (hasUncertifiableBlocker) uncertifiablePassIdx.add(baseRecords.length);
         baseRecords.push({
           id: `review-log:${commitFull.slice(0, 12)}:${row.pass ?? row.skill ?? 'x'}:${stopRowTime(row) || rowAt}`,
           round_kind: (row.scope === 'scoped' || row.scope === 'fix-range' || row.review_scope === 'scoped' || row.review_scope === 'fix-range' || isFixRangeRow || (typeof row.fix_base === 'string' && row.fix_base.trim().length > 0)) ? 'scoped' : 'full',
@@ -839,7 +854,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     records.push(r);
   }
   records.sort((a, b) => (Date.parse(a.started_at) || 0) - (Date.parse(b.started_at) || 0));
-  return { records, retryable, gateBlockerIds };
+  return { records, retryable, gateBlockerIds, uncertifiableBlockerIds };
 }
 
 const isCleanWithoutOpen = (r: BranchReviewRound): boolean =>
@@ -970,10 +985,11 @@ function isRuledDispositionedRound(
   ruled: readonly RuledNote[],
   gated: readonly GateDisposition[],
   gateIds?: ReadonlySet<string>,
+  uncertifiableIds?: ReadonlySet<string>,
 ): boolean {
   if (r.status !== 'issues_found' || r.unlocated_blocking || r.ruled_certifiable !== true) return false;
   const realOpen = r.blocking_open.filter(b => b && b !== '?::');
-  if (realOpen.length > 0) return realOpen.every(b => isFindingClosed(cwd, head, b, ruled, gated, gateIds));
+  if (realOpen.length > 0) return realOpen.every(b => isFindingClosed(cwd, head, b, ruled, gated, gateIds, uncertifiableIds));
   const nonBlocking = (r.non_blocking_open ?? []).filter(b => b && b !== '?::' && !b.startsWith('?:'));
   return nonBlocking.length > 0 && nonBlocking.every(b => isNoteRuledForRound(cwd, head, r, b, ruled));
 }
@@ -1067,6 +1083,7 @@ export function isVerifiedResolvedRound(
   targetHead: string,
   r: BranchReviewRound,
   gateIds?: ReadonlySet<string>,
+  uncertifiableIds?: ReadonlySet<string>,
 ): boolean {
   if (r.fix_range) return false;
   if (r.wtree && r.wtree !== r.tree) return false;
@@ -1074,7 +1091,7 @@ export function isVerifiedResolvedRound(
   if (r.status !== 'issues_found' || r.unlocated_blocking || r.ruled_certifiable !== true) return false;
   const slug = resolveSlug(cwd, env);
   if (!hasApprovalsSource(resolveStateRoot(env), slug, branch, env)) return false;
-  return isRuledDispositionedRound(cwd, targetHead, r, readRuledNotes(cwd, env, branch), readGateDispositions(cwd, env, branch), gateIds);
+  return isRuledDispositionedRound(cwd, targetHead, r, readRuledNotes(cwd, env, branch), readGateDispositions(cwd, env, branch), gateIds, uncertifiableIds);
 }
 
 /** True when a scoped round (excluding unverified fix-range rows) is anchored by an earlier completed full round on a strict ancestor commit with matching merge base. */
@@ -1402,7 +1419,8 @@ function evaluateReadOnlyReviewAuth(
   const nonReadOnlyAuthCount = authRecs.filter(r => !r.read_only).length;
   if (summary.rounds > nonReadOnlyAuthCount) return { ok: false };
   const gateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;
-  if (!isVerifiedResolvedRound(cwd, env, summary.branch, rev.head, latestLocalFix, gateIds)) return { ok: false };
+  const uncertIds = summary.uncertifiable_blocker_ids?.length ? new Set(summary.uncertifiable_blocker_ids) : undefined;
+  if (!isVerifiedResolvedRound(cwd, env, summary.branch, rev.head, latestLocalFix, gateIds, uncertIds)) return { ok: false };
   if (!SHA40.test(latestLocalFix.head) || latestLocalFix.head === rev.head || latestLocalFix.tree === rev.tree) return { ok: false };
   if (!isAncestor(cwd, latestLocalFix.head, rev.head)) return { ok: false };
   return { ok: true, auth: { kind: 'self-verified', head: rev.head.toLowerCase() } };
@@ -1795,7 +1813,7 @@ export function readBranchRoundSummary(
   const loc = branchRoundsPath(cwd, env, rev.branch);
   const ledger = readBranchRoundLedger(loc.file, rev.branch, rev.slug);
   const targetHead = opts.head && SHA40.test(opts.head) ? opts.head.toLowerCase() : rev.head;
-  const { records, gateBlockerIds } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base, env, targetHead);
+  const { records, gateBlockerIds, uncertifiableBlockerIds } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base, env, targetHead);
 
   const fixRecords = records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
   const roStep9Records = records.filter(r => isCompletedLocalReadOnlyStep9(r, env));
@@ -1899,7 +1917,7 @@ export function readBranchRoundSummary(
   );
   const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   const branchIdHex = createHash('sha256').update(rev.branch).digest('hex');
-  for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex, 'exact', gateBlockerIds)) blockerCandidates.add(b);
+  for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex, 'exact', gateBlockerIds, uncertifiableBlockerIds)) blockerCandidates.add(b);
   const hasUnlocatedOpen = Boolean(
     hasStableUnlocatedOpen
     || hasLineageUnlocated
@@ -1914,7 +1932,7 @@ export function readBranchRoundSummary(
   const getGated = () => (gatedCache ??= canCheckApprovals ? readGateDispositions(cwd, env, rev.branch) : []);
   const unresolved_blockers = blockerCandidates.size > 0
     ? (canCheckApprovals
-        ? [...blockerCandidates].filter(b => !isFindingClosed(cwd, targetHead, b, getRuled(), getGated(), gateBlockerIds)).sort()
+        ? [...blockerCandidates].filter(b => !isFindingClosed(cwd, targetHead, b, getRuled(), getGated(), gateBlockerIds, uncertifiableBlockerIds)).sort()
         : [...blockerCandidates].sort())
     : [];
   const isStaleZeroReaderStart = (start: { token: string; skill: string; head: string; tree: string; wtree: string; started_at: string }): boolean => {
@@ -1961,7 +1979,7 @@ export function readBranchRoundSummary(
     rounds,
     preserved_evidence,
     hasUnlocatedOpen,
-    r => canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getRuled(), getGated(), gateBlockerIds),
+    r => canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getRuled(), getGated(), gateBlockerIds, uncertifiableBlockerIds),
     env,
     opts.base || currentMergeBase ? { base: opts.base, mergeBase: currentMergeBase } : undefined,
   );
@@ -1979,7 +1997,7 @@ export function readBranchRoundSummary(
       latest && latest.head === targetHead && latest.tree === targetTree && !evidenceRev.dirty
       && (!latest.wtree || latest.wtree === evidenceRev.wtree)
       && unresolved_blockers.length === 0 && !hasUnlocatedOpen
-      && (isCleanWithoutOpen(latest) || (canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, latest, getRuled(), getGated(), gateBlockerIds))),
+      && (isCleanWithoutOpen(latest) || (canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, latest, getRuled(), getGated(), gateBlockerIds, uncertifiableBlockerIds))),
     );
     return { clean, fullClean: Boolean(clean && !latest!.fix_range && (latest!.round_kind !== 'scoped' || hasAnchoredFullPrior(cwd, subList, latest!, opts.base))) };
   };
@@ -1988,7 +2006,7 @@ export function readBranchRoundSummary(
   const isUnruledEmptyIssues = (r: BranchReviewRound) =>
     r.status === 'issues_found'
     && r.blocking_open.length === 0
-    && !(canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getRuled(), getGated(), gateBlockerIds));
+    && !(canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getRuled(), getGated(), gateBlockerIds, uncertifiableBlockerIds));
   const hasLocalEmptyIssuesAtHead = Boolean(
     (latestCompleted && latestCompleted.head === targetHead && latestCompleted.tree === targetTree && isUnruledEmptyIssues(latestCompleted))
     || authCompleted.some(r => r.head === targetHead && r.tree === targetTree && (r.read_only || isStandaloneVoiceRow(r)) && isUnruledEmptyIssues(r)),
@@ -2024,6 +2042,7 @@ export function readBranchRoundSummary(
         const targetPrevUncertifiableEmpty = target.status === 'issues_found' && target.blocking_open.length === 0 && !target.non_blocking_open?.length;
         target.blocking_open = [...new Set([...target.blocking_open, ...r.blocking_open])];
         if (r.unlocated_blocking) target.unlocated_blocking = true;
+        if (r.ruled_certifiable !== true) delete target.ruled_certifiable;
         if (r.status === 'stopped') {
           target.status = 'stopped';
           delete target.ruled_certifiable;
@@ -2059,7 +2078,7 @@ export function readBranchRoundSummary(
   const effRecords = carried ? (localUniqueRecords.length > 0 ? [...foldedCarriedRecords, ...localUniqueRecords] : [...foldedCarriedRecords]) : records;
   const effPreserved = carried ? [...new Set([...preserved_evidence, carried.review_log_path, carried.ledger_path, ...carried.lineage_logs.map(l => l.review_log_path)])].sort() : preserved_evidence;
   const isUnchangedReuseCheck = Boolean(verifiedCarried && taskContinuity?.status === 'verified_unchanged' && !localFullCleanAtHead);
-  const isOpenBlocker = (b: string) => Boolean(b && b !== '?::' && !(canCheckApprovals && isFindingClosed(cwd, targetHead, b, getRuled(), getGated(), gateBlockerIds)));
+  const isOpenBlocker = (b: string) => Boolean(b && b !== '?::' && !(canCheckApprovals && isFindingClosed(cwd, targetHead, b, getRuled(), getGated(), gateBlockerIds, uncertifiableBlockerIds)));
   const openCarriedBlockers = carried && !localFullCleanAtHead
     ? carried.unresolved_blockers.filter(isOpenBlocker)
     : [];
@@ -2071,13 +2090,13 @@ export function readBranchRoundSummary(
   const getPredRuled = () => (predRuledCache ??= verifiedCarried?.predecessor_branch ? readRuledNotes(cwd, env, verifiedCarried.predecessor_branch) : []);
   const getPredGated = () => (predGatedCache ??= verifiedCarried?.predecessor_branch ? readGateDispositions(cwd, env, verifiedCarried.predecessor_branch) : []);
   const isCarriedBlockerClosed = (b: string, unmodifiedCarried: boolean) => Boolean(
-    unmodifiedCarried && verifiedCarried?.latest_certified && predCanCheckApprovals && isFindingClosed(cwd, targetHead, b, getPredRuled(), getPredGated(), gateBlockerIds),
+    unmodifiedCarried && verifiedCarried?.latest_certified && predCanCheckApprovals && isFindingClosed(cwd, targetHead, b, getPredRuled(), getPredGated(), gateBlockerIds, uncertifiableBlockerIds),
   );
   const sameTreeExtraBlockers = isUnchangedReuseCheck
     ? [
         ...checkedCarried.filter(r => r.tree === targetTree).flatMap(r => r.blocking_open.filter(b => !isCarriedBlockerClosed(b, !foldedWithLocalMutation.has(r)))),
         ...localUniqueRecords.filter(r => isAuthoritativeForChannel(r, env) && r.tree === targetTree).flatMap(r => r.blocking_open),
-        ...readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex, 'tree', gateBlockerIds),
+        ...readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex, 'tree', gateBlockerIds, uncertifiableBlockerIds),
       ].filter(isOpenBlocker)
     : [];
   const effBlockers = (openCarriedBlockers.length > 0 || sameTreeExtraBlockers.length > 0)
@@ -2089,8 +2108,8 @@ export function readBranchRoundSummary(
       || r.unlocated_blocking
       || r.blocking_open.some(b => isOpenBlocker(b) && !isCarriedBlockerClosed(b, unmodifiedCarried))
       || (r.status === 'issues_found' && !(
-        (canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getRuled(), getGated(), gateBlockerIds))
-        || (unmodifiedCarried && Boolean(verifiedCarried?.latest_certified) && predCanCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getPredRuled(), getPredGated(), gateBlockerIds))
+        (canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getRuled(), getGated(), gateBlockerIds, uncertifiableBlockerIds))
+        || (unmodifiedCarried && Boolean(verifiedCarried?.latest_certified) && predCanCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getPredRuled(), getPredGated(), gateBlockerIds, uncertifiableBlockerIds))
       ))
     ),
   );
@@ -2145,6 +2164,7 @@ export function readBranchRoundSummary(
     ...(ledger.external_prior_hard_stop_locked === true || bodyHardStopLock || opts.externalHardStopLocked || carried?.hard_stop_locked ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
     records: effRecords, stops: carried?.stops?.length ? [...carried.stops.filter(cs => !ledger.stops.some(ls => ls.at === cs.at && ls.head === cs.head && ls.tree === cs.tree && ls.source === cs.source && ls.reason === cs.reason)), ...ledger.stops] : ledger.stops, preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
     ...(gateBlockerIds.size > 0 ? { gate_blocker_ids: [...gateBlockerIds].sort() } : {}),
+    ...(uncertifiableBlockerIds.size > 0 ? { uncertifiable_blocker_ids: [...uncertifiableBlockerIds].sort() } : {}),
     unlocated_blocking: Boolean(hasUnlocatedOpen || carriedUnlocatedActive || hasSameTreeUnchangedFail),
     unconsumed_starts: carried?.unconsumed_starts?.length ? [...unconsumed_starts, ...carried.unconsumed_starts.filter(u => !unconsumed_starts.some(lu => lu.token === u.token))] : unconsumed_starts,
     rejected_ship_holds, evidence: effEvidence,
@@ -2298,7 +2318,8 @@ function evaluateRuledEditsAt(
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') reviewedBlockers.add(b);
   }
   const summaryGateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;
-  const unclosedReviewed = [...reviewedBlockers].filter(b => !isFindingClosed(cwd, head, b, ruledList, gatedList, summaryGateIds));
+  const summaryUncertIds = summary.uncertifiable_blocker_ids?.length ? new Set(summary.uncertifiable_blocker_ids) : undefined;
+  const unclosedReviewed = [...reviewedBlockers].filter(b => !isFindingClosed(cwd, head, b, ruledList, gatedList, summaryGateIds, summaryUncertIds));
   if (unclosedReviewed.length > 0) {
     return { ok: false, reason: `unresolved blockers from reviewed head ${reviewed.head.slice(0, 12)}: ${unclosedReviewed.join(', ')}` };
   }
@@ -2540,6 +2561,7 @@ function hasMovedHeadVerifiedStep9(
   }
   const carriedIds = new Set(summary.carried_record_ids ?? []);
   const gateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;
+  const uncertIds = summary.uncertifiable_blocker_ids?.length ? new Set(summary.uncertifiable_blocker_ids) : undefined;
   const authNonVoice = summary.records.filter(
     r => isAuthoritativeForChannel(r, env) && !carriedIds.has(r.id) && !isStandaloneVoiceRow(r) && !r.read_only && !r.fix_range
       && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'),
@@ -2554,7 +2576,7 @@ function hasMovedHeadVerifiedStep9(
     || lastReviewed.unlocated_blocking
     || !isAncestor(cwd, lastReviewed.head, rev.head)
     || (lastReviewed.round_kind === 'scoped' && !hasAnchoredFullPrior(cwd, authNonVoice, lastReviewed, base))
-    || !isVerifiedResolvedRound(cwd, env, summary.branch, rev.head, lastReviewed, gateIds)
+    || !isVerifiedResolvedRound(cwd, env, summary.branch, rev.head, lastReviewed, gateIds, uncertIds)
   ) return false;
   const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   const branchIdHex = createHash('sha256').update(summary.branch).digest('hex');
@@ -2564,9 +2586,10 @@ function hasMovedHeadVerifiedStep9(
   const voiceBlockersOpenAt = (target: { head: string; tree: string }): boolean => {
     if (hasUnlocatedVoiceBlockerAt(summary.review_log, target, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex)) return true;
     const voiceGateIds = new Set(gateIds);
-    const raw = readVoiceOpenBlockersAt(summary.review_log, target, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex, 'exact', voiceGateIds);
+    const voiceUncertIds = new Set(uncertIds);
+    const raw = readVoiceOpenBlockersAt(summary.review_log, target, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex, 'exact', voiceGateIds, voiceUncertIds);
     if (raw.length === 0) return false;
-    return !canCheckMovedApprovals || raw.some(b => !isFindingClosed(cwd, rev.head, b, movedRuled, movedGated, voiceGateIds));
+    return !canCheckMovedApprovals || raw.some(b => !isFindingClosed(cwd, rev.head, b, movedRuled, movedGated, voiceGateIds, voiceUncertIds));
   };
   if (voiceBlockersOpenAt({ head: lastReviewed.head, tree: lastReviewed.tree }) || voiceBlockersOpenAt(rev)) return false;
   const currentMb = resolveBaseMergeBase(cwd, base, rev.head);
@@ -2706,7 +2729,8 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     const real = s.unresolved_blockers.filter(b => b && b !== '?::');
     if (real.length === 0) return s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree;
     const mGateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;
-    return canCheckManifestApprovals && real.every(b => isFindingClosed(cwd, rev.head, b, getManifestRuled(), getManifestGated(), mGateIds));
+    const mUncertIds = summary.uncertifiable_blocker_ids?.length ? new Set(summary.uncertifiable_blocker_ids) : undefined;
+    return canCheckManifestApprovals && real.every(b => isFindingClosed(cwd, rev.head, b, getManifestRuled(), getManifestGated(), mGateIds, mUncertIds));
   };
   const exactValidForVoices = summary.evidence.valid
     && summary.evidence.head === rev.head
@@ -2719,12 +2743,13 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     && !(cleanUnchangedTree && hasPendingManifestVoices(meta) && !voiceDone && (isTransientOrReversibleStop(s) || isAttemptScopedStopReason(s.reason)) && s.unresolved_blockers.filter(b => b && b !== '?::').length === 0),
   );
   const manifestGateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;
+  const manifestUncertIds = summary.uncertifiable_blocker_ids?.length ? new Set(summary.uncertifiable_blocker_ids) : undefined;
   const matchedRuledDispositioned = Boolean(
     matchedRecord
     && matchedRecord.status === 'issues_found'
     && exactValidForVoices
     && canCheckManifestApprovals
-    && isRuledDispositionedRound(cwd, rev.head, matchedRecord, getManifestRuled(), getManifestGated(), manifestGateIds),
+    && isRuledDispositionedRound(cwd, rev.head, matchedRecord, getManifestRuled(), getManifestGated(), manifestGateIds, manifestUncertIds),
   );
   const step9AllowsVoices = matchedRecord?.status === 'clean'
     || matchedRuledDispositioned
@@ -3019,7 +3044,8 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       voiceRuled ??= readRuledNotes(cwd, env, summary.branch);
       voiceGated ??= readGateDispositions(cwd, env, summary.branch);
       const vGateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;
-      return real.every(b => isFindingClosed(cwd, rev.head, b, voiceRuled!, voiceGated!, vGateIds));
+      const vUncertIds = summary.uncertifiable_blocker_ids?.length ? new Set(summary.uncertifiable_blocker_ids) : undefined;
+      return real.every(b => isFindingClosed(cwd, rev.head, b, voiceRuled!, voiceGated!, vGateIds, vUncertIds));
     };
     const exactValidVoiceHead = summary.evidence.valid
       && summary.evidence.head === rev.head
@@ -3292,11 +3318,12 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   let tailRuledCache: readonly RuledNote[] | null = null;
   let tailGatedCache: readonly GateDisposition[] | null = null;
   const tailGateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;
+  const tailUncertIds = summary.uncertifiable_blocker_ids?.length ? new Set(summary.uncertifiable_blocker_ids) : undefined;
   const isTailRoundRuled = (r: BranchReviewRound): boolean => {
     if (!canCheckTailApprovals || r.status !== 'issues_found' || r.ruled_certifiable !== true) return false;
     tailRuledCache ??= readRuledNotes(cwd, env, summary.branch);
     tailGatedCache ??= readGateDispositions(cwd, env, summary.branch);
-    return isRuledDispositionedRound(cwd, rev.head, r, tailRuledCache, tailGatedCache, tailGateIds);
+    return isRuledDispositionedRound(cwd, rev.head, r, tailRuledCache, tailGatedCache, tailGateIds, tailUncertIds);
   };
   const lastRoundRuledClean = Boolean(lastCompletedRound && isTailRoundRuled(lastCompletedRound));
   const scopedAfterRuledFull = Boolean(
@@ -3313,8 +3340,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       if (!priorFull || priorFull.status !== 'issues_found' || priorFull.ruled_certifiable !== true) return false;
       tailRuledCache ??= readRuledNotes(cwd, env, summary.branch);
       tailGatedCache ??= readGateDispositions(cwd, env, summary.branch);
-      const tailGateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;
-      return isRuledDispositionedRound(cwd, rev.head, priorFull, tailRuledCache, tailGatedCache, tailGateIds);
+      return isRuledDispositionedRound(cwd, rev.head, priorFull, tailRuledCache, tailGatedCache, tailGateIds, tailUncertIds);
     })(),
   );
   const lastRoundClean = Boolean(
@@ -4254,8 +4280,9 @@ export function unresolvedCapStopAt(
       const stopRealBlockers = latestStop.unresolved_blockers.filter(b => b && b !== '?::');
       const stopHadLegacyPlaceholder = latestStop.unresolved_blockers.includes('?::');
       const capGateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;
+      const capUncertIds = summary.uncertifiable_blocker_ids?.length ? new Set(summary.uncertifiable_blocker_ids) : undefined;
       const openFromStop = stopRealBlockers.length
-        ? stopRealBlockers.filter(b => !isFindingClosed(cwd, head, b, getRuled(), getGated(), capGateIds))
+        ? stopRealBlockers.filter(b => !isFindingClosed(cwd, head, b, getRuled(), getGated(), capGateIds, capUncertIds))
         : [];
       if (openFromStop.length > 0) {
         return {
@@ -4292,9 +4319,10 @@ export function unresolvedCapStopAt(
       const atHead = summary.records.filter(r => isAuthoritativeForChannel(r, env) && (r.head === head || (tree && r.tree === tree)));
       const latestAtHead = atHead.filter(r => r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped').at(-1) ?? atHead.at(-1);
       const headGateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;
+      const headUncertIds = summary.uncertifiable_blocker_ids?.length ? new Set(summary.uncertifiable_blocker_ids) : undefined;
       const openAtHead = (latestAtHead?.blocking_open ?? [])
         .filter(b => b && b !== '?::')
-        .filter(b => !isFindingClosed(cwd, head, b, getRuled(), getGated(), headGateIds));
+        .filter(b => !isFindingClosed(cwd, head, b, getRuled(), getGated(), headGateIds, headUncertIds));
       if (openAtHead.length > 0) {
         return {
           blocked: true,
@@ -4847,6 +4875,7 @@ export function foldAuthoritativeReviewLogBlockers(
     fullDirty: boolean;
     openIds: string[];
     gateIds: Set<string>;
+    uncertifiableIds: Set<string>;
     unlocated: boolean;
     unreadable: boolean;
   }
@@ -4863,6 +4892,7 @@ export function foldAuthoritativeReviewLogBlockers(
     const unreadable = Boolean(row.findings_unread);
     const openIds: string[] = [];
     const gateIds = new Set<string>();
+    const uncertifiableIds = new Set<string>();
     let anonOpen = false;
     const rowGateDisps: string[] = Array.isArray(row.gate_dispositions) ? row.gate_dispositions.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0) : [];
     for (const f of Array.isArray(row.findings) ? row.findings : []) {
@@ -4871,12 +4901,12 @@ export function foldAuthoritativeReviewLogBlockers(
       if (!st.isOpen) continue;
       const fid = findingId(f);
       const reopenedOrContradictory = isUncertifiableBlocker(f);
-      if (st.hasGate && !reopenedOrContradictory) {
+      if (isEnforcedGateFinding(f) && !reopenedOrContradictory) {
         const byRowDisp = Boolean(typeof f.disposition === 'string' && rowGateDisps.includes(f.disposition) && (f.action === 'kept' || f.action === 'restored'));
         if (byRowDisp) continue;
         if (fid) gateIds.add(fid);
-      } else if (st.hasGate || isGateFinding(f) || reopenedOrContradictory) {
-        if (fid) gateIds.add(fid);
+      } else if (reopenedOrContradictory || isGateFinding(f)) {
+        if (fid) uncertifiableIds.add(fid);
       }
       if (fid) openIds.push(fid);
       else anonOpen = true;
@@ -4891,6 +4921,7 @@ export function foldAuthoritativeReviewLogBlockers(
       fullDirty: isFullDirty,
       openIds: [...new Set(openIds)],
       gateIds,
+      uncertifiableIds,
       unlocated: unreadable || anonOpen,
       unreadable,
     });
@@ -4898,6 +4929,7 @@ export function foldAuthoritativeReviewLogBlockers(
 
   const openSet = new Set<string>();
   const allGateIds = new Set<string>(opts.preBranch?.gate_blocker_ids ?? []);
+  const allUncertifiableIds = new Set<string>(opts.preBranch?.uncertifiable_blocker_ids ?? []);
   let unlocated = Boolean(opts.preBranch?.unlocated_blocking);
   let unreadableFindings = false;
   const supersedes = (prior: RowEval, later: RowEval) => {
@@ -4915,6 +4947,7 @@ export function foldAuthoritativeReviewLogBlockers(
     if (!cleared) {
       for (const id of cur.openIds) openSet.add(id);
       for (const gid of cur.gateIds) allGateIds.add(gid);
+      for (const uid of cur.uncertifiableIds) allUncertifiableIds.add(uid);
       if (cur.unlocated) unlocated = true;
       if (cur.unreadable) unreadableFindings = true;
     }
@@ -4923,7 +4956,7 @@ export function foldAuthoritativeReviewLogBlockers(
     if (b && b !== '?::') openSet.add(b);
   }
   const open = canCheckApprovals
-    ? [...openSet].filter(b => !isFindingClosed(opts.cwd, targetHead, b, ruled, gated, allGateIds)).sort()
+    ? [...openSet].filter(b => !isFindingClosed(opts.cwd, targetHead, b, ruled, gated, allGateIds, allUncertifiableIds)).sort()
     : [...openSet].sort();
   return { open, unlocated, unreadableFindings };
 }

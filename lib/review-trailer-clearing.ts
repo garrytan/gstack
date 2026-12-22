@@ -15,7 +15,7 @@ import { dispositionedOn, gateKey, readGateDispositions, ruledOn, type GateDispo
 import {
   BELOW_FLOOR_ACTIONS, classifyFindingState, CLOSED_DERIVED_ACTIONS, findingBlocks, hasGateTag,
   hydrateRowFindings, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isCriticalFinding,
-  isEnforcedGateFinding, isGateFinding, isNonBlockingBelowFloor, isOpenFinding,
+  isEnforcedGateFinding, isGateFinding, isNonBlockingBelowFloor, isOpenFinding, isUncertifiableBlocker,
 } from './review-finding-state';
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
@@ -210,7 +210,7 @@ function buildVerifiedGates(exact: readonly GateDisposition[], ranged: readonly 
 }
 
 function isRuledByOwner(f: Row, ruledFps?: ReadonlySet<string>, derived = false): boolean {
-  if (!ruledFps?.size || isGateFinding(f) || typeof f.fingerprint !== 'string' || !ruledFps.has(f.fingerprint)) return false;
+  if (!ruledFps?.size || isGateFinding(f) || isUncertifiableBlocker(f) || typeof f.fingerprint !== 'string' || !ruledFps.has(f.fingerprint)) return false;
   const act = parseFindingToken(f.action);
   const disp = parseFindingToken(f.disposition);
   const st = parseFindingToken(f.status);
@@ -234,7 +234,7 @@ function isOpenFindingItem(
   if (f.blocking !== undefined && f.blocking !== null && typeof f.blocking !== 'boolean') return true;
   const cs = classifyFindingState(f, { mode: 'disposition', outsideDiff: getOutsideDiff?.() });
   if (hasGateTag(f)) {
-    if (cs.isReopened || cs.isReg) return true;
+    if (cs.isReopened || cs.isReg || isUncertifiableBlocker(f)) return true;
     if (cs.isClosed) return false;
     const key = isEnforcedGateFinding(f)
       && typeof f.fingerprint === 'string' && typeof f.gate_id === 'string' && f.gate_id.trim().length > 0
@@ -247,8 +247,8 @@ function isOpenFindingItem(
       && (!st || st === 'open' || CLOSED_DERIVED_ACTIONS.has(st))) return false;
     return true;
   }
+  if (cs.isReopened || cs.isReg || isUncertifiableBlocker(f)) return true;
   if (isRuledByOwner(f, ruledFps, derived)) return false;
-  if (cs.isReopened || cs.isReg) return true;
   if (cs.isVerifiedOutsideDeferred) return false;
   if (isAuthorizedNonBlockingNote(f)) return false;
   if (derived && isOpenFinding(f)) return true;

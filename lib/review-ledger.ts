@@ -23,7 +23,7 @@ import { parseVerdict, withoutVerdictLines } from './review-verdict';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 import { GATE_OUTCOMES } from './gate-outcomes';
 import { detectReturnedRefusal } from './outside-review-result';
-import { findingBlocks, hasInvalidSeverity, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding, isProtectedBlocker, isRank4Severity } from './review-finding-state';
+import { findingBlocks, hasInvalidSeverity, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding, isProtectedBlocker, isRank4Severity, isReopenedFinding } from './review-finding-state';
 
 export type ReviewBlockedKind = 'pre_dispatch_incompatible' | 'returned_refusal';
 export interface ReviewBlockedRecord {
@@ -1175,7 +1175,7 @@ export function judge(merged: MergedLine[], judged: JudgedLine[]): Judgment {
     const rawObj = rawJsonObj(m.raw), noBlk = statesNoBlocks(m.raw);
     const mObj: Record<string, unknown> = { ...(rawObj ?? {}), id: m.id, severity: m.label, ...(noBlk && rawObj?.stated === undefined ? { stated: { blocks: 'no' } } : {}) };
     const mBlocks = isProtectedBlocker(mObj) || hasInvalidSeverity(mObj) || mObj.blocking === true || isRank4Severity(mObj.severity_tier) || (from >= 4 && !noBlk);
-    const mProtAtTarget = isProtectedBlocker({ ...(rawObj ?? {}), id: m.id, severity: target.severity });
+    const mProtAtTarget = isProtectedBlocker({ ...(rawObj ?? {}), id: m.id, severity: target.severity }) || rawObj?.blocking === true || isRank4Severity(rawObj?.severity_tier) || hasInvalidSeverity(rawObj);
     const tMerged = j.duplicate_of ? mergedById.get(target.id) : undefined;
     const targetObj: Record<string, unknown> = j.duplicate_of
       ? { ...(tMerged ? (rawJsonObj(tMerged.raw) ?? {}) : {}), ...(target as unknown as Record<string, unknown>) }
@@ -1195,6 +1195,7 @@ export function judge(merged: MergedLine[], judged: JudgedLine[]): Judgment {
     const badFold = Boolean(j.duplicate_of) && ((mBlocks && !findingBlocks(targetObj))
       || ((mBlocks || mProtAtTarget) && isExplicitDemote(targetObj))
       || (isGateFinding(mObj) && !isGateFinding(targetObj))
+      || (isReopenedFinding(mObj) && !isReopenedFinding(targetObj))
       || (isCatastrophicOrOneWayFinding(mObj) && !isCatastrophicOrOneWayFinding(targetObj) && hasExplicitTargetTopic(targetObj)));
     if (to < from) (!j.duplicate_of && !mProtAtTarget && j.reason?.trim() && (m.summary_candidate === true || summaryCandidate(m.raw) || statedLowering(m.reader, m.raw, to)) ? res.dismissed : res.downgraded).push(m.id);
     else if (j.duplicate_of) (badFold ? res.downgraded : res.folded).push(m.id);

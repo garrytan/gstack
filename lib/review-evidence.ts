@@ -10,7 +10,7 @@ import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outsid
 import {
   canonicalOrResolved, classifyFindingState, deriveReviewStatus, findingBlocks, hasGateTag, hydrateRowFindings,
   isAuthorizedNonBlockingNote, isCriticalFinding, isEnforcedGateFinding, isGateFinding, isOpenByAction, isOpenFinding,
-  isPathContainedIn, isReopenedFinding, isUncertifiableBlocker, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES, stampDerivedGateFindings, stampGateFindings,
+  isPathContainedIn, isUncertifiableBlocker, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES, stampDerivedGateFindings, stampGateFindings,
   validateAuthoritativeFindingsPath, visibleNonBlockingNotes, type FindingsPathValidationResult,
 } from './review-finding-state';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
@@ -576,7 +576,7 @@ const APPROVED_GATE_DISP_RE = /^a-[0-9a-f]{12}$/i;
 const isApprovedGateDisp = (f: Record<string, any>): boolean =>
   hasGateTag(f) && f.action === 'kept' && f.actor !== 'interactive'
   && typeof f.disposition === 'string' && APPROVED_GATE_DISP_RE.test(f.disposition.trim())
-  && !isReopenedFinding(f);
+  && !isUncertifiableBlocker(f);
 
 export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean): boolean => {
   if (!record(f) || isApprovedGateDisp(f)) return false;

@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { STRICT_GATE_CATEGORIES, isVerifiedOutsideDeferred } from './review-outside-defer';
-import { isSecurityFinding, isSecurityLedgerId, isSecurityRaiser, isStrictSecurityLedgerId } from './security-findings';
+import { isSecurityFinding, isSecurityLedgerId, isSecurityRaiser, isStrictSecurityLedgerId, isStrictSecurityRaiser } from './security-findings';
 import type { FindingSeverity as Severity } from './review-convergence-types';
 
 export const MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES = 8 * 1024 * 1024;
@@ -49,16 +49,16 @@ export const isGateFinding = (f: unknown): boolean => isPlainObj(f) && (hasGateT
 export const isReopenedFinding = (f: unknown): boolean => isPlainObj(f) && (f.reopened === true || f.is_regression === true || REOPENED_VALUES.has(tok(f.status)) || REOPENED_VALUES.has(tok(f.action)) || REOPENED_VALUES.has(tok(f.disposition)));
 export const hasExplicitNonSecurityTopic = (f: Record<string, unknown>): boolean => { const t = [catTok(f.category), fpCategory(f.fingerprint)].filter(Boolean); return t.length > 0 && t.every(x => NON_SECURITY_CATEGORIES.has(x)); };
 export const isCatastrophicOrOneWayFinding = (f: unknown): boolean =>
-  isPlainObj(f) && (hasExplicitCatastrophicAttr(f) || ((isRank4Severity(f.severity) || isRank4Severity(f.severity_tier) || hasInvalidSeverity(f) || hasUnratedOpenSev(f) || (f.severity !== undefined && mapSeverity(f.severity) === null) || (f.severity_tier !== undefined && mapSeverity(f.severity_tier) === null)) && (isSecurityFinding(f) || CATASTROPHIC_CATEGORIES.has(catTok(f.category)) || CATASTROPHIC_CATEGORIES.has(catTok(f.kind)) || CATASTROPHIC_CATEGORIES.has(catTok(f.specialist)) || CATASTROPHIC_CATEGORIES.has(fpCategory(f.fingerprint)) || isStrictSecurityLedgerId(f.ledger_id) || isStrictSecurityLedgerId(f.id) || ((isSecurityRaiser(f.raised_by) || isSecurityLedgerId(f.ledger_id) || isSecurityLedgerId(f.id)) && (hasInvalidSeverity(f) || hasUnratedOpenSev(f) || !hasExplicitNonSecurityTopic(f))))));
+  isPlainObj(f) && (hasExplicitCatastrophicAttr(f) || ((isRank4Severity(f.severity) || isRank4Severity(f.severity_tier) || hasInvalidSeverity(f) || hasUnratedOpenSev(f) || (f.severity !== undefined && mapSeverity(f.severity) === null) || (f.severity_tier !== undefined && mapSeverity(f.severity_tier) === null)) && (isSecurityFinding(f) || CATASTROPHIC_CATEGORIES.has(catTok(f.category)) || CATASTROPHIC_CATEGORIES.has(catTok(f.kind)) || CATASTROPHIC_CATEGORIES.has(catTok(f.specialist)) || CATASTROPHIC_CATEGORIES.has(fpCategory(f.fingerprint)) || isStrictSecurityRaiser(f.raised_by) || isStrictSecurityLedgerId(f.ledger_id) || isStrictSecurityLedgerId(f.id) || ((isSecurityRaiser(f.raised_by) || isSecurityLedgerId(f.ledger_id) || isSecurityLedgerId(f.id)) && (hasInvalidSeverity(f) || hasUnratedOpenSev(f) || !hasExplicitNonSecurityTopic(f))))));
 export const isProtectedBlocker = (f: unknown): boolean => isPlainObj(f) && (hasGateTag(f) || isGateFinding(f) || isReopenedFinding(f) || isCatastrophicOrOneWayFinding(f));
 export const isUncertifiableBlocker = (f: unknown): boolean => isPlainObj(f) && (isReopenedFinding(f) || (isRank4Severity(f.severity_tier) && tok((f.stated as Record<string, unknown> | undefined)?.blocks) === 'no'));
 export const isVerifiedInteractiveGateAcceptance = (f: unknown): boolean =>
   isPlainObj(f) && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive' && tok(f.action) === 'kept' && typeof f.reason === 'string' && f.reason.trim().length > 0 && !isReopenedFinding(f);
 export const isAuthorizedNonBlockingNote = (f: unknown): boolean => {
-  if (!isPlainObj(f) || isProtectedBlocker(f) || f.blocking === true || hasInvalidSeverity(f)) return false;
+  if (!isPlainObj(f) || isProtectedBlocker(f) || isUncertifiableBlocker(f) || f.blocking === true || hasInvalidSeverity(f)) return false;
   const act = tok(f.action), st = tok(f.status), disp = tok(f.disposition);
   if (act === 'open' || st === 'open' || disp === 'open') return false;
-  if ((f.blocking === false || (f.advisory === true && !isRank4Severity(f.severity_tier))) && act === 'noted' && (!st || st === 'noted') && (!disp || disp === 'noted')) return true;
+  if ((f.blocking === false || f.advisory === true) && !isRank4Severity(f.severity_tier) && act === 'noted' && (!st || st === 'noted') && (!disp || disp === 'noted')) return true;
   return tok(f.severity) === 'informational' && !isRank4Severity(f.severity_tier) && (act === 'skipped' || act === 'noted') && f.disposition === undefined && f.status === undefined;
 };
 export const isVisibleNonBlockingNote = (f: unknown): boolean => isAuthorizedNonBlockingNote(f);

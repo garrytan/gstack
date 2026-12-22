@@ -20,6 +20,11 @@ import {
   rulingGap,
   unresolvedFinding,
 } from '../lib/review-evidence';
+import {
+  findingBlocks,
+  isAuthorizedNonBlockingNote,
+  isCatastrophicOrOneWayFinding,
+} from '../lib/review-finding-state';
 import { ruledOn } from '../lib/gate-dispositions';
 import { classifyFindingState, isOpenByAction, isOpenFinding } from '../lib/review-finding-state';
 import { cleanup, commit, makeFixtureRepo, ROOT, write, type FixtureRepo } from './helpers/pregate-fixture';
@@ -630,6 +635,36 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
       const gateRow = mkRow(gateF);
       expect(reviewFreshness(gateRow, '1'.repeat(40), new Set([gateF.fingerprint]))?.status).toBe('UNVERIFIED');
       expect(ruledOn(process.cwd(), gateRow, [{ finding: gateF.fingerprint, head: realHead, reason: 'ok', by: 'owner', at: '2026-12-20T00:00:00Z', approval: 'r1' }])).toEqual([]);
+    }
+
+    // p3 red-team #1/#3/#5 regressions + legitimate nonblocking positive controls
+    const uncertReopened = { fingerprint: 'src/g.ts:10:logic', category: 'logic', severity: 'CRITICAL', action: 'open', reopened: true };
+    const uncertContra = { fingerprint: 'src/g.ts:20:logic', category: 'logic', severity: 'HIGH', severity_tier: 'critical', stated: { blocks: 'no' }, action: 'open' };
+    const uncertContraGate = { fingerprint: 'src/g.ts:30:gate', gate: 'check', gate_id: 'g1', severity: 'HIGH', severity_tier: 'critical', stated: { blocks: 'no' }, action: 'kept', actor: 'auto', disposition: 'a-123456789abc' };
+    expect(ruledOn(process.cwd(), mkRow(uncertReopened), [{ finding: uncertReopened.fingerprint, head: realHead, reason: 'ok', by: 'owner', at: '2026-12-20T00:00:00Z', approval: 'r2' }])).toEqual([]);
+    expect(ruledOn(process.cwd(), mkRow(uncertContra), [{ finding: uncertContra.fingerprint, head: realHead, reason: 'ok', by: 'owner', at: '2026-12-20T00:00:00Z', approval: 'r3' }])).toEqual([]);
+    expect(unresolvedFinding(uncertContraGate)).toBe(true);
+
+    const contraNoted = { severity: 'HIGH', severity_tier: 'critical', stated: { blocks: 'no' }, blocking: false, action: 'noted', category: 'logic' };
+    const tier4Noted = { severity: 'HIGH', severity_tier: 'critical', blocking: false, action: 'noted', category: 'logic' };
+    expect(isAuthorizedNonBlockingNote(contraNoted)).toBe(false);
+    expect(findingBlocks(contraNoted)).toBe(true);
+    expect(isAuthorizedNonBlockingNote(tier4Noted)).toBe(false);
+    expect(findingBlocks(tier4Noted)).toBe(true);
+
+    const strictSecRaiser = { raised_by: 'security', category: 'logic', fingerprint: 'src/auth.ts:10:logic', severity: 'CRITICAL', blocking: false, action: 'noted' };
+    expect(isCatastrophicOrOneWayFinding(strictSecRaiser)).toBe(true);
+    expect(isAuthorizedNonBlockingNote(strictSecRaiser)).toBe(false);
+    expect(findingBlocks(strictSecRaiser)).toBe(true);
+
+    // Positive controls: legitimate nonblocking notes stay nonblocking
+    for (const ctrl of [
+      { severity: 'Medium', blocking: false, action: 'noted', category: 'logic' },
+      { severity: 'INFORMATIONAL', action: 'noted', category: 'logic' },
+      { severity: 'CRITICAL', blocking: false, action: 'noted', category: 'logic', raised_by: 'red-team' },
+    ]) {
+      expect(isAuthorizedNonBlockingNote(ctrl)).toBe(true);
+      expect(findingBlocks(ctrl)).toBe(false);
     }
   });
 });

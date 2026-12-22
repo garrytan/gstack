@@ -2888,5 +2888,19 @@ describe('isolated block-level pre-pass invariants: unbounded starts, pre-Classi
     fs.writeFileSync(flJf, flJ.map(j => JSON.stringify(j) + '\n').join(''));
     expect(recordJudgment(pFileLoc.ledger, flRows, flJ, flJf, pFileLoc.merged).ok).toBe(true);
     expect(ledgerBlockers(pFileLoc.ledger)).toEqual([{ id: 'fl#1', locus: 'src/a.ts:10' }, { id: 'fl#2', locus: 'src/b.ts:20' }]);
+
+    // p3 red-team #4b/#4c: reject folding reopened onto non-reopened and dismissing blocking/rank-4 summary_candidate
+    expect(judge([
+      { id: 'logic#1', reader: 'logic', label: 'CRITICAL', raw: '{"severity":"CRITICAL","category":"logic","path":"src/a.ts","line":10}', output_sha256: 's' },
+      { id: 'logic#2', reader: 'logic', label: 'CRITICAL', raw: '{"severity":"CRITICAL","category":"logic","path":"src/a.ts","line":10,"reopened":true}', output_sha256: 's' },
+    ], [
+      { id: 'logic#1', severity: 'CRITICAL' },
+      { id: 'logic#2', severity: 'CRITICAL', duplicate_of: 'logic#1' },
+    ]).downgraded).toContain('logic#2');
+    expect(judge([
+      { id: 'logic#1', reader: 'logic', label: 'CRITICAL', summary_candidate: true, raw: '{"severity":"CRITICAL","severity_tier":"critical","blocking":true,"category":"logic","path":"src/a.ts","line":10}', output_sha256: 's' },
+    ], [
+      { id: 'logic#1', severity: 'Low', reason: 'summary only' },
+    ]).downgraded).toContain('logic#1');
   });
 });

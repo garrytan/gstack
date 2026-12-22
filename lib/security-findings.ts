@@ -33,11 +33,13 @@ export function isSecurityFinding(f: string | { fingerprint?: unknown; category?
 /** An id for a finding that names neither its location nor its text, and that cannot be guessed from the repository's paths alone. */
 export const opaqueFindingId = (fingerprint: string, detail: string) => 'sf-' + createHash('sha256').update(`${fingerprint}\u0000${detail}`).digest('hex').slice(0, 12);
 
-export function isSecurityRaiser(v: unknown): boolean {
+function matchSecurityRaiser(v: unknown, cats: ReadonlySet<string>): boolean {
   if (typeof v !== 'string' || v.includes(':') || v.includes('.')) return false;
   const norm = v.trim().replace(/#.*$/, '').toLowerCase().replace(/[\s_]+/g, '-');
-  return norm.length > 0 && norm.split('/').some(seg => SECURITY_CAT_SET.has(seg));
+  return norm.length > 0 && norm.split('/').some(seg => cats.has(seg));
 }
+export const isSecurityRaiser = (v: unknown): boolean => matchSecurityRaiser(v, SECURITY_CAT_SET);
+export const isStrictSecurityRaiser = (v: unknown): boolean => matchSecurityRaiser(v, STRICT_SECURITY_CAT_SET);
 function matchSecurityLedgerId(id: unknown, cats: ReadonlySet<string>): boolean {
   if (typeof id !== 'string') return false;
   const trimmed = id.trim();

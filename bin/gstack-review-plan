@@ -262,10 +262,11 @@ function main(): number {
     || branchSummary?.task_continuity?.decision?.review_action === 'blocked_by_hold',
   );
   const summaryGateIds = branchSummary?.gate_blocker_ids?.length ? new Set(branchSummary.gate_blocker_ids) : undefined;
+  const summaryUncertIds = branchSummary?.uncertifiable_blocker_ids?.length ? new Set(branchSummary.uncertifiable_blocker_ids) : undefined;
   const hasUnhealthyVoiceAt = (targetHead: string, targetTree: string): boolean => Boolean(branchSummary) && authBranchRecords.some(
     r => isStandaloneVoiceRow(r)
       && (r.head === targetHead || (targetTree !== '' && r.tree === targetTree))
-      && !isVerifiedResolvedRound(root, process.env, branchSummary!.branch, head.toLowerCase(), r, summaryGateIds),
+      && !isVerifiedResolvedRound(root, process.env, branchSummary!.branch, head.toLowerCase(), r, summaryGateIds, summaryUncertIds),
   );
   const voicesCoveredAt = (targetHead: string, targetTree: string) => {
     const scanned = branchSummary

@@ -16,7 +16,7 @@ import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
 import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import {
-  classifyFindingState, classifyReviewLogRowStatus, DERIVED_FAILED_SYM, findingBlocks, findingId, isGateFinding, isOpenFinding, isUncertifiableBlocker,
+  classifyFindingState, classifyReviewLogRowStatus, DERIVED_FAILED_SYM, findingBlocks, findingId, isEnforcedGateFinding, isGateFinding, isOpenFinding, isUncertifiableBlocker,
   hasGateTag, isRank4Severity, resolveAuthoritativeRowFindings, RESOLVED_FINDINGS_SYM,
   rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers,
   VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM,
@@ -24,6 +24,8 @@ import {
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 
 export const VOICE_GATE_BLOCKING_SYM = Symbol('gstack.voice_gate_blocking');
+export const VOICE_UNCERTIFIABLE_BLOCKING_SYM = Symbol('gstack.voice_uncertifiable_blocking');
+export const VOICE_HAS_UNCERTIFIABLE_SYM = Symbol('gstack.voice_has_uncertifiable');
 export {
   classifyReviewLogRowStatus, DERIVED_FAILED_SYM, findingBlocks, findingId,
   RESOLVED_FINDINGS_SYM, rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers,
@@ -688,6 +690,8 @@ export function readShipReviewRows(
   const coveringList = [...coveringReviews.values()];
   const mergedVoiceBlockers = new Map<string, Set<string>>();
   const mergedVoiceGateBlockers = new Map<string, Set<string>>();
+  const mergedVoiceUncertifiableBlockers = new Map<string, Set<string>>();
+  const mergedVoiceHasUncertifiable = new Set<string>();
   const mergedVoiceAnonBlocking = new Set<string>();
   const voiceGroups = new Map<string, Record<string, any>[]>();
   for (const v of voiceRows) {
@@ -721,12 +725,23 @@ export function readShipReviewRows(
         mergedVoiceBlockers.set(cov.key, set);
       }
       for (const vf of Array.isArray(vEff.row.findings) ? vEff.row.findings : []) {
-        if (!vf || typeof vf !== 'object' || !(isGateFinding(vf) || isUncertifiableBlocker(vf)) || !classifyFindingState(vf, { mode: 'disposition', outsideDiff }).isOpen) continue;
+        if (!vf || typeof vf !== 'object' || !classifyFindingState(vf, { mode: 'disposition', outsideDiff }).isOpen) continue;
+        const isUncert = isUncertifiableBlocker(vf);
+        const isTaglessGate = isGateFinding(vf) && !isEnforcedGateFinding(vf);
+        if (!isUncert && !isGateFinding(vf)) continue;
         const fid = findingId(vf);
+        if (isUncert && (!fid || !closedInReview.has(fid))) mergedVoiceHasUncertifiable.add(cov.key);
         if (fid && !closedInReview.has(fid)) {
-          const gset = mergedVoiceGateBlockers.get(cov.key) ?? new Set<string>();
-          gset.add(fid);
-          mergedVoiceGateBlockers.set(cov.key, gset);
+          if (isGateFinding(vf)) {
+            const gset = mergedVoiceGateBlockers.get(cov.key) ?? new Set<string>();
+            gset.add(fid);
+            mergedVoiceGateBlockers.set(cov.key, gset);
+          }
+          if (isUncert || isTaglessGate) {
+            const uset = mergedVoiceUncertifiableBlockers.get(cov.key) ?? new Set<string>();
+            uset.add(fid);
+            mergedVoiceUncertifiableBlockers.set(cov.key, uset);
+          }
         }
       }
       if (vEff.failed || hasUnlocatedVoiceBlocker(v.row, outsideDiff, findingsCtx)) mergedVoiceAnonBlocking.add(cov.key);
@@ -748,11 +763,15 @@ export function readShipReviewRows(
   for (const [key, { row: revRow }] of [...deduped.entries()].sort((a, b) => a[1].idx - b[1].idx)) {
     const extra = mergedVoiceBlockers.get(key);
     const extraGate = mergedVoiceGateBlockers.get(key);
+    const extraUncert = mergedVoiceUncertifiableBlockers.get(key);
+    const hasUncert = mergedVoiceHasUncertifiable.has(key);
     const hasAnon = mergedVoiceAnonBlocking.has(key);
-    if (extra?.size || extraGate?.size || hasAnon) {
+    if (extra?.size || extraGate?.size || extraUncert?.size || hasUncert || hasAnon) {
       const tagged: Record<string | symbol, any> = { ...revRow };
       if (extra?.size) tagged[VOICE_BLOCKING_OPEN_SYM] = [...extra];
       if (extraGate?.size) tagged[VOICE_GATE_BLOCKING_SYM] = [...extraGate];
+      if (extraUncert?.size) tagged[VOICE_UNCERTIFIABLE_BLOCKING_SYM] = [...extraUncert];
+      if (hasUncert) tagged[VOICE_HAS_UNCERTIFIABLE_SYM] = true;
       if (hasAnon) tagged[VOICE_UNLOCATED_BLOCKING_SYM] = true;
       out.push(tagged);
     } else {
@@ -835,6 +854,7 @@ export function readVoiceOpenBlockersAt(
   branchId?: string,
   matchMode: 'exact' | 'tree' | 'amended-tree' = 'exact',
   gateOut?: Set<string>,
+  uncertifiableOut?: Set<string>,
 ): string[] {
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
@@ -856,11 +876,16 @@ export function readVoiceOpenBlockersAt(
     if (rowTree !== rev.tree || (matchMode === 'exact' && head !== rev.head) || (matchMode === 'amended-tree' && head === rev.head)) continue;
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
     for (const b of rowOpenBlockers(eff.row, outsideDiff)) out.add(b);
-    if (gateOut && Array.isArray(eff.row.findings)) {
+    if ((gateOut || uncertifiableOut) && Array.isArray(eff.row.findings)) {
       for (const vf of eff.row.findings) {
-        if (!vf || typeof vf !== 'object' || !(isGateFinding(vf) || isUncertifiableBlocker(vf)) || !classifyFindingState(vf, { mode: 'disposition', outsideDiff }).isOpen) continue;
+        if (!vf || typeof vf !== 'object' || !classifyFindingState(vf, { mode: 'disposition', outsideDiff }).isOpen) continue;
+        const isUncert = isUncertifiableBlocker(vf);
+        const isTaglessGate = isGateFinding(vf) && !isEnforcedGateFinding(vf);
+        if (!isUncert && !isGateFinding(vf)) continue;
         const fid = findingId(vf);
-        if (fid) gateOut.add(fid);
+        if (!fid) continue;
+        if (isGateFinding(vf)) gateOut?.add(fid);
+        if (isUncert || isTaglessGate) uncertifiableOut?.add(fid);
       }
     }
   }

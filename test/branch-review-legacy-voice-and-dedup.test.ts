@@ -1834,7 +1834,30 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     }
     const sum = readBranchRoundSummary(fx.dir, fx.env)!;
     expect(sum.gate_blocker_ids).toContain(gateFp);
+    expect(sum.uncertifiable_blocker_ids).toContain(gateFp);
     expect(sum.unresolved_blockers).toContain(gateFp);
     expect(sum.unresolved_blockers).not.toContain(logicFp);
+
+    // p3 red-team #2: ancestor GateDisposition cannot close tagless gate-integrity or reopened enforced gate findings
+    const gd1 = fx.run('gstack-approvals', ['gate', '--finding', gateFp, '--gate-id', 'g-tagless', '--head', h1, '--reason', 'old disp', '--by', 'Maintainer', '--words', 'approved old']);
+    expect(gd1.status, gd1.out + gd1.err).toBe(EXIT.ok);
+    const sumAfterGate = readBranchRoundSummary(fx.dir, fx.env)!;
+    expect(sumAfterGate.unresolved_blockers).toContain(gateFp);
+    expect(sumAfterGate.uncertifiable_blocker_ids).toContain(gateFp);
+
+    const reopenedGateFp = 'docs/DEVICE_GUIDE.md:30:gate';
+    const gd2 = fx.run('gstack-approvals', ['gate', '--finding', reopenedGateFp, '--gate-id', 'g-reop', '--head', h1, '--reason', 'old disp', '--by', 'Maintainer', '--words', 'approved old']);
+    expect(gd2.status, gd2.out + gd2.err).toBe(EXIT.ok);
+    fx.appendLogRows([{
+      skill: 'adversarial-review', via: 'ship', pass: 1, timestamp: new Date(now + 600).toISOString(),
+      status: 'issues_found', source: 'outside-voice', outside_provider: 'openai', outside_status: 'completed',
+      phase: 'adversarial', completed: true, converged: false, commit_full: h1, tree: t1, wtree: t1,
+      review_binding: { state: 'verified', start_wtree: t1, end_wtree: t1 },
+      findings: [{ fingerprint: reopenedGateFp, gate: 'check', gate_id: 'g-reop', severity: 'CRITICAL', blocking: true, action: 'open', reopened: true }],
+    }]);
+    const sumReop = readBranchRoundSummary(fx.dir, fx.env)!;
+    expect(sumReop.unresolved_blockers).toContain(reopenedGateFp);
+    expect(sumReop.uncertifiable_blocker_ids).toContain(reopenedGateFp);
+    expect(sumReop.records.find(r => r.head === h1)?.ruled_certifiable).toBeUndefined();
   }, 60_000);
 });
