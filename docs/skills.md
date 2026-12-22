@@ -953,8 +953,9 @@ code, runs project tests, saves a report, or creates issues or PRs.
 
 `/plan-eng-review` applies the same criteria to the plan and proposed callers.
 `/review` checks the diff and related callers even on tiny changes. These scoped
-checks do not run the history audit. Optional extractions are advisory and require
-approval; they do not block a clean review or reduce its score. Actual defects
+checks do not run the history audit. Optional extractions are advisory: `/plan-eng-review`
+asks before adding one to the plan, and `/review` only notes it, without asking or
+editing. They do not block a clean review or reduce its score. Actual defects
 keep their normal fix handling.
 
 ## `/write-skill`
