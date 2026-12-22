@@ -224,7 +224,7 @@ test('canonical reports preserve both successful exits, terminal forms, metadata
   expect(actual.helperOptions).toHaveLength(2);
   for (const options of actual.helperOptions) expect(options.budgetMs).toBe(CAPTURE_LONG_MS);
   for (const call of actual.calls) {
-    expect(call).toMatchObject({ testName: 'plan-review-report', model: 'claude-opus-5-5', maxTurns: 20,
+    expect(call).toMatchObject({ testName: 'plan-review-report', model: 'claude-opus-5-6', maxTurns: 20,
       timeout: CAPTURE_LONG_MS, runId: 'public-report-free' });
     expect(call.signal).toBeInstanceOf(AbortSignal);
     expect(call.prompt).toContain('Read plan-eng-review/SKILL.md and plan-eng-review/sections/review-sections.md');
