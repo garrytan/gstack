@@ -11,7 +11,6 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { extractReceipt, unruledOpenBlockers } from '../lib/ship-receipt';
-import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 setDefaultTimeout(60_000);
@@ -33,10 +32,7 @@ function branchWith(rows: object[]): FixtureRepo {
   const slug = runBin(repo, 'gstack-slug', ['--get', 'SLUG']).out.trim();
   const logDir = path.join(repo.home, 'projects', slug);
   fs.mkdirSync(logDir, { recursive: true });
-  const [head, tree] = [repo.git('rev-parse', 'HEAD'), repo.git('rev-parse', 'HEAD^{tree}')];
-  const bound = { completed: true, converged: true, commit_full: head, tree, wtree: tree, review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree } };
-  fs.writeFileSync(path.join(logDir, 'feat-reviews.jsonl'), rows.map(r => JSON.stringify({ ...bound, ...r, review_binding: { ...bound.review_binding, started_at: (r as { timestamp: string }).timestamp } }) + '\n').join(''));
-  seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root, at: SINCE, row: null });
+  fs.writeFileSync(path.join(logDir, 'feat-reviews.jsonl'), rows.map(r => JSON.stringify(r) + '\n').join(''));
   return repo;
 }
 

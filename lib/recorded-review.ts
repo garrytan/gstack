@@ -33,6 +33,24 @@ function reviewersReturned(dir: string): boolean {
   } catch { return true; }
 }
 
+/** Whether every pass of the run in `dir` planned no reader at all: the plan had nothing to send, so there is nothing to find there. */
+function plannedNoReader(dir: string): boolean {
+  try {
+    const files = (fs.readdirSync(dir, { recursive: true }) as string[]).map(p => path.join(dir, p));
+    const plans = files.filter(p => path.basename(p) === 'pass-manifest.json');
+    return plans.length > 0 && !files.some(p => path.basename(p) === 'review-ledger.jsonl')
+      && plans.every(p => { const readers = JSON.parse(fs.readFileSync(p, 'utf8')).readers; return Array.isArray(readers) && !readers.length; });
+  } catch { return false; }
+}
+
+/** Whether a targeted reader of the run in `dir` returned a review of `tree`: what a `--review-targeted` record claims. */
+export function targetedReadRecorded(dir: string, tree: string): boolean {
+  try {
+    return (fs.readdirSync(dir, { recursive: true }) as string[]).filter(p => path.basename(p) === 'review-ledger.jsonl').some(p =>
+      readLedger(path.join(dir, p)).some(e => e.event === 'output' && /^targeted(?:[/#]|$)/.test(String(e.reader)) && e.review === true && e.tree_ok !== false && String(e.tree).split(' ')[0] === tree));
+  } catch { return false; }
+}
+
 /**
  * The newest review run gstack-review-dispatch recorded for this branch, found without the caller naming it. A run started and
  * dropped before any reviewer answered says nothing about the code, so it never makes an earlier finished review run again.
@@ -45,7 +63,7 @@ function recordedReviewRun(root: string, env = process.env): RecordedRun | undef
   const all = [
     ...ledger.rounds.filter(r => r.source === 'dispatch').flatMap(r => at(r, !r.voices_only)),
     ...(ledger.voice_slots ?? []).flatMap(r => at(r, false)),
-  ].sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
+  ].filter(r => !plannedNoReader(r.dir)).sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
   const reviews = all.filter(r => r.review);
   const latest = reviews.findLast(r => reviewersReturned(r.dir)) ?? reviews.at(-1) ?? all.at(-1);
   return latest && { dir: latest.dir, since: all.find(r => r.dir === latest.dir)!.at, tree: latest.tree };
@@ -86,7 +104,7 @@ function rowCoversHead(root: string, base: string, head: string, row: Record<str
  * never as passed, and a platform review that GitHub shows at HEAD. `checkedRun` names a run directory whose ledgers the caller already read; `carries` says whether a review of that tree still
  * covers HEAD by the caller's own evidence (a targeted read, a scoped review); `onSummary` gets the summary.
  */
-export function recordedReviewProblem(root: string, base: string, o: { since?: string; platform?: boolean; args?: readonly string[]; checkedRun?: string; carries?: (tree: string) => boolean; onSummary?: (summary: Record<string, any>) => void } = {}): string | undefined {
+export function recordedReviewProblem(root: string, base: string, o: { since?: string; platform?: boolean; args?: readonly string[]; checkedRun?: string; carries?: (tree: string, run: string) => boolean; onSummary?: (summary: Record<string, any>) => void } = {}): string | undefined {
   let recorded: RecordedRun | undefined;
   try { recorded = recordedReviewRun(root); } catch (e) { return `${ambiguous}: the branch's recorded review runs are unreadable (${(e as Error).message})`; }
   const args = ['--base', base, ...(o.args ?? [])];
@@ -96,7 +114,7 @@ export function recordedReviewProblem(root: string, base: string, o: { since?: s
     const since = reviewLogged(root, recorded);
     const check = (...extra: string[]) => checkReviewSummary(root, ['--since', since, '--run', recorded.dir, ...args, ...extra], undefined, s => { summary = s; });
     const problem = check();
-    if (problem && !(o.carries?.(recorded.tree) && !check('--reviewed-tree', recorded.tree))) return problem;
+    if (problem && !((o.carries?.(recorded.tree, recorded.dir) || finishedReviewedTree(root) === recorded.tree) && !check('--reviewed-tree', recorded.tree))) return problem;
     if (summary.review_complete !== true) return `${missing}: ${recorded.dir} holds no completed reviewer run; run the reviewers with gstack-review-dispatch, then log the pass`;
     o.onSummary?.(summary);
     return;
@@ -147,6 +165,13 @@ function readFinishReviewContext(root: string, env = process.env, head?: string,
     } catch { /* ignore unreadable context */ }
   }
   return fallback;
+}
+
+/** The reviewed tree `finish` last carried to HEAD, or undefined when it did not finish this HEAD or the checkout changed since. */
+function finishedReviewedTree(root: string): string | undefined {
+  const [head, headTree] = [git(root, ['rev-parse', 'HEAD']), git(root, ['rev-parse', '--verify', 'HEAD^{tree}'])];
+  const saved = readFinishReviewContext(root, process.env, head, headTree);
+  return saved && saved.head === head && saved.head_tree === headTree && isWorkdirClean(root) ? saved.reviewed_tree : undefined;
 }
 
 export function saveFinishReviewContext(root: string, argv: readonly string[]): void {

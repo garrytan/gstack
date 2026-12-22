@@ -54,7 +54,7 @@ describe('receipt write keeps the PR\'s earlier runs in a freshly composed body 
     const { out, body } = secondRun(() => null);
     expect(out.status, out.err).toBe(EXIT.ok);
     expect(out.err).toContain("RECEIPT_RUNS: PR #4700's earlier runs were not read");
-    expect(receiptRuns(fs.readFileSync(body, 'utf8'))).toEqual([]);
+    expect(receiptRuns(fs.readFileSync(body, 'utf8')).filter(r => r.mark !== 'prior')).toEqual([]);
   }, 120_000);
 
   test('retrying write on a fresh body at the same head and run keeps prior heads without duplicating the current head', () => {

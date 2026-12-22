@@ -53,7 +53,7 @@ import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { activeBlockedFromLedger, DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlockedLine, hasMatchedEpisodeAtTree, matchedEpisodeTrees, readLedger, verify as verifyReviewLedger } from '../lib/review-ledger';
 import { verifySlices } from '../lib/review-slices';
 import { checkReviewWrite, receiptReviewProblem } from '../lib/review-eligibility';
-import { recordedReviewProblem } from '../lib/recorded-review';
+import { recordedReviewProblem, targetedReadRecorded } from '../lib/recorded-review';
 import { citationClearance } from '../lib/review-citation';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
 import { versionAtRef } from '../lib/restamp';
@@ -768,7 +768,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       }
     }
     const problem = checkReviewWrite(repoRoot, base, at, headTreeSha ?? undefined, runFlag(rest), loopRaw, ledgerArg, rest.includes('--legacy-unique-proof'), citationReview ? byTrailer : undefined)
-      ?? recordedReviewProblem(repoRoot, base, { carries: tree => stageCarry.checkCarry({ ...stageCarry, recordedTree: `${tree} ${fs.realpathSync(repoRoot)}`, expectedTree: headTree, workdirClean }).ok, platform: platformId !== undefined, args: rest.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : [], onSummary: s => { const recorded = parseReviewLoop(s)!; reviewLoop = reviewLoop ? { ...reviewLoop, scope: reviewLoop.scope ?? recorded.scope, ledgers_read: recorded.ledgers_read } : withRunVoices(recorded); } });
+      ?? recordedReviewProblem(repoRoot, base, { carries: (tree, run) => (!targetedFreshAtHead || targetedReadRecorded(run, headTreeSha ?? '')) && stageCarry.checkCarry({ ...stageCarry, recordedTree: `${tree} ${fs.realpathSync(repoRoot)}`, expectedTree: headTree, workdirClean }).ok, platform: platformId !== undefined, args: rest.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : [], onSummary: s => { const recorded = parseReviewLoop(s)!; reviewLoop = reviewLoop ? { ...reviewLoop, scope: reviewLoop.scope ?? recorded.scope, ...(recorded.ledgers_read === undefined ? {} : { ledgers_read: recorded.ledgers_read }) } : withRunVoices(recorded); } });
     if (problem) {
       process.stderr.write(`gstack-ship-receipt write: ${problem}; nothing written\n`);
       return EXIT.refused;

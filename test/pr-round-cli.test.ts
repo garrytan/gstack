@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { reviewBeforeWrite } from './helpers/recorded-review-fixture';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const BIN = (n: string) => path.join(import.meta.dir, '..', 'bin', n);
 const dirs: string[] = [];
@@ -23,8 +23,7 @@ function repo() {
   fs.mkdirSync(path.join(dir, 'src')); fs.writeFileSync(path.join(dir, 'src', 'a.ts'), 'export const a = 1;\n'); git('add', '.'); git('commit', '-qm', 'feat');
   const env = { ...process.env, GSTACK_STATE_ROOT: state, GSTACK_APPROVALS_MIRROR: '0', GSTACK_CAPY: '' };
   const run = (bin: string, args: string[]) => {
-    reviewBeforeWrite({ root: state, env }, bin, args, {}, dir);
-    return spawnSync(BIN(bin), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env });
+    return withRecordedReview({ root: state, env }, bin, args, {}, dir, () => spawnSync(BIN(bin), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env }));
   };
   return { dir, head: git('rev-parse', 'HEAD').stdout.trim(), run };
 }
@@ -116,7 +115,7 @@ describe('gstack-ship-receipt stop preserves review_loop rounds in history', () 
     git(dir, 'commit', '-qm', 'feat: initial');
     const env = { ...process.env, GSTACK_STATE_ROOT: state, GSTACK_APPROVALS_MIRROR: '0', GSTACK_CAPY: '' };
     const run = (bin: string, args: string[], extraEnv: Record<string, string> = {}) =>
-      spawnSync(BIN(bin), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } });
+      withRecordedReview({ root: state, env }, bin, args, extraEnv, dir, () => spawnSync(BIN(bin), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } }));
     const commitFile = (rel: string, content: string, msg: string) => {
       fs.writeFileSync(path.join(dir, rel), content);
       git(dir, 'add', '.');

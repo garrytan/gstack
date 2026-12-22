@@ -11,7 +11,7 @@ import { resolveStateRoot } from './state-root';
 import { promptHash } from './review-brief-check';
 import { dedupeVerifiedCleanPassRows, resolveEffectiveRunDir } from './review-exact-head-clearing';
 import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, normalizeRetryParent, rank, readLedger, verify, type ClassifiedLedger, type ClassifiedOutput, type LedgerEvent } from './review-ledger';
-import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
+import { ledgerPass, REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
 import { fingerprintAliases, ruledNotes, shiftedRulings } from './ruled-notes';
 import { runScriptSync } from './script-invocation';
@@ -435,7 +435,8 @@ export function evaluateReviewRun(input: RunInput) {
   const rows = input.rows.filter(r => isAuthoritativeForChannel(r));
   const loopRows = rows.filter(r => r.skill === 'review' || r.skill === 'review-fix-check' || r.skill === 'adversarial-review');
   const runDirReal = resolveEffectiveRunDir(input.run, input.files);
-  const passes = dedupePassRows(rows, runDirReal);
+  // A start closed as stopped with no pass number and no findings reports no review, so it neither proves nor disputes another pass.
+  const passes = dedupePassRows(rows, runDirReal).filter(r => !(r.status === 'stopped' && r.completed === false && r.pass === undefined && Array.isArray(r.findings) && !r.findings.length && !r.findings_unread));
   const unreadRow = rows.find(r => typeof r.findings_unread === 'string' && r.findings_unread.trim().length > 0);
   const problem = (unreadRow ? `${ambiguous}: ${unreadRow.findings_unread}` : undefined) ?? loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
   if (problem) return { refusal: problem };
@@ -495,9 +496,11 @@ export function evaluateReviewRun(input: RunInput) {
       seenFiles.set(canonical, dirName);
       const passNum = Number(n);
       const matching = passes.filter(r => r.pass === passNum);
-      if (matching.length !== 1) return { refusal: ambiguous };
       const events = readLedger(file);
-      entries.push({ passNum, dirName, rowTree: matching[0]!.review_binding?.start_wtree, events, classified: classifyLedgerEvents(events) });
+      // A targeted-only read after the loop is not a review round and logs no pass row; its events still have to agree on one tree.
+      const ownTree = !matching.length && ledgerPass(file).targetedOnly ? parseTreeSha(events.find(e => e.event === 'rendered')?.tree) : undefined;
+      if (matching.length !== 1 && !ownTree) return { refusal: ambiguous };
+      entries.push({ passNum, dirName, rowTree: ownTree ?? matching[0]!.review_binding?.start_wtree, events, classified: classifyLedgerEvents(events) });
     }
     for (let i = 0; i < entries.length; i++) {
       const { rowTree, events, classified } = entries[i]!;
@@ -725,7 +728,8 @@ export function checkReviewSummary(root: string, args: string[], expected?: Row,
       return `${omitted}: ${capStopReason || 'unresolved cap stop'}`;
     }
   }
-  if (!expected && actual.open?.length) {
+  // A summary with no Step 9 pass and no fix check exits 0 only once the citation proof has cleared its one open finding.
+  if (!expected && actual.open?.length && (actual.passes || actual.fix_checks)) {
     const resolvedBase = parsed.base ?? resolveDefaultBase(root);
     const open = unruledOpenCount(root, actual.open, resolvedBase);
     if (open) return `${omitted}: ${open} open blockers`;

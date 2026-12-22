@@ -25,7 +25,7 @@ import { isLightReliabilityScope, matchRisk } from '../lib/review-risk';
 import { BriefError, checkoutTree, renderBrief, sectionTexts, sectionTextsAll, sectionTextsWithLight } from '../lib/review-brief';
 import { checklistFile, readManifest } from '../lib/review-pass';
 import { evaluateReviewStages, evaluateRunStages } from '../lib/review-stages';
-import { reviewBeforeWrite } from './helpers/recorded-review-fixture';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -42,8 +42,7 @@ function sh(cwd: string, env: Record<string, string>, cmd: string): string {
 }
 
 function runBin(cwd: string, env: Record<string, string>, name: string, args: string[]) {
-  reviewBeforeWrite({ root: String(env.GSTACK_STATE_ROOT), env: env }, name, args, {}, cwd);
-  return spawnSync(path.join(BIN, name), args, { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+  return withRecordedReview({ root: String(env.GSTACK_STATE_ROOT), env: env }, name, args, {}, cwd, () => spawnSync(path.join(BIN, name), args, { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }));
 }
 
 function makeFixtureRepo(files: Record<string, string>, branchFiles: Record<string, string>) {

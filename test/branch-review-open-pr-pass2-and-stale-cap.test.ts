@@ -38,7 +38,7 @@ import {
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
 import { gitArgvIn } from './helpers/scratch-repo';
-import { reviewBeforeWrite } from './helpers/recorded-review-fixture';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -185,14 +185,13 @@ esac
 }
 
 function runBin(f: Fixture, name: string, args: string[], customEnv?: Record<string, string>) {
-  reviewBeforeWrite({ root: String((customEnv ?? f.env).GSTACK_STATE_ROOT), env: (customEnv ?? f.env) }, name, args, {}, f.dir);
-  const r = runScriptSync(path.join(BIN, name), args, {
+  const r = withRecordedReview({ root: String((customEnv ?? f.env).GSTACK_STATE_ROOT), env: (customEnv ?? f.env) }, name, args, {}, f.dir, () => runScriptSync(path.join(BIN, name), args, {
     cwd: f.dir,
     env: customEnv ?? f.env,
     encoding: 'utf8',
     timeout: 60_000,
     maxBuffer: 64 * 1024 * 1024,
-  });
+  }));
   return { status: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
 }
 

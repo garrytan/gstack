@@ -44,7 +44,7 @@ import {
 } from '../lib/branch-review-rounds';
 import { evaluateTaskContinuity, recordTaskBranchTransition, recordTaskSnapshot } from '../lib/review-task-continuity';
 import { gitArgvIn } from './helpers/scratch-repo';
-import { reviewBeforeWrite } from './helpers/recorded-review-fixture';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -141,14 +141,13 @@ function makeFixture(branch: string): Fixture {
 }
 
 function runBin(f: Fixture, name: string, args: string[], envOverride?: Record<string, string>) {
-  reviewBeforeWrite({ root: String((envOverride ?? f.env).GSTACK_STATE_ROOT), env: (envOverride ?? f.env) }, name, args, {}, f.dir);
-  const r = runScriptSync(path.join(BIN, name), args, {
+  const r = withRecordedReview({ root: String((envOverride ?? f.env).GSTACK_STATE_ROOT), env: (envOverride ?? f.env) }, name, args, {}, f.dir, () => runScriptSync(path.join(BIN, name), args, {
     cwd: f.dir,
     env: envOverride ?? f.env,
     encoding: 'utf8',
     timeout: 60_000,
     maxBuffer: 32 * 1024 * 1024,
-  });
+  }));
   return { status: r.status, out: String(r.stdout ?? ''), err: String(r.stderr ?? '') };
 }
 
@@ -387,7 +386,7 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
 
     // Advance to H2, run Round 2 fix -> commit H3 so branch is at 2/2 cap for read-only verification Pass 3
     f.commitFile('src/app.ts', fs.readFileSync(path.join(f.dir, 'src/app.ts'), 'utf8') + 'export const r1Fix = 1;\n', 'fix: round 1');
-    const p2FixOut = path.join(f.workDir, 'p2-fix');
+    const p2FixOut = path.join(f.workDir, 'p2');
     expect(runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', p2FixOut, '--pass', 'p2', '--', '--gate-tagged', '0', '--depth-floor', 'full',
     ]).status).toBe(EXIT.ok);
@@ -408,9 +407,9 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
       '--by', 'Captain Reviewer',
     ]).status).toBe(EXIT.ok);
 
-    const roOut = path.join(f.workDir, 'p3-ro');
+    const roOut = path.join(f.workDir, 'p3');
     const roPass = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2',
+      'pass', '--base', 'main', '--out', roOut, '--pass', 'p3', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2',
     ]);
     expect(roPass.status, roPass.out + roPass.err).toBe(EXIT.ok);
     const roMf = path.join(roOut, 'pass-manifest.json');
@@ -438,7 +437,7 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
 
     // Record the pre-existing empty-blocker cap-refusal stop observed in the deadlock
     recordCapRefusal(f.dir, f.env, {
-      reason: `read-only final verification manifest ${roMf} already finalized round p3-ro at 2/2`,
+      reason: `read-only final verification manifest ${roMf} already finalized round p3 at 2/2`,
     });
 
     // Rule the 5th note at exact finalRev.head -> gstack-review-read CURRENT, evidence.valid === true

@@ -50,7 +50,7 @@ import { prReviewHistory } from '../lib/pr-review-history';
 import { runScriptSync } from '../lib/script-invocation';
 import { receiptRuns } from '../lib/ship-receipt';
 import { gitArgvIn } from './helpers/scratch-repo';
-import { reviewBeforeWrite } from './helpers/recorded-review-fixture';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -131,13 +131,12 @@ function makeFixture(branch = 'docs/sdk-prereqs-main'): Fixture {
     return { head: head(), tree: tree() };
   };
   const run = (bin: string, args: string[], extraEnv: Record<string, string> = {}) => {
-    reviewBeforeWrite({ root: String(env.GSTACK_STATE_ROOT), env }, bin, args, extraEnv, dir);
-    const r = runScriptSync(path.join(BIN, bin), args, {
+    const r = withRecordedReview({ root: String(env.GSTACK_STATE_ROOT), env }, bin, args, extraEnv, dir, () => runScriptSync(path.join(BIN, bin), args, {
       cwd: dir,
       encoding: 'utf8',
       timeout: 60_000,
       env: { ...env, ...extraEnv },
-    });
+    }));
     return { status: r.status ?? 1, out: String(r.stdout ?? ''), err: String(r.stderr ?? '') };
   };
   // Claim repo identity via gstack-slug (matches real gstack state setup without creating <branch>-review-rounds.json).

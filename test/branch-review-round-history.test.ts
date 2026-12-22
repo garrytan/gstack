@@ -16,7 +16,7 @@ import { prReviewHistory } from '../lib/pr-review-history';
 import { receiptRuns } from '../lib/ship-receipt';
 import { generateAdversarialStep } from '../scripts/resolvers/outside-voice-steps';
 import { HOST_PATHS } from '../scripts/resolvers/types';
-import { reviewBeforeWrite } from './helpers/recorded-review-fixture';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const REPO = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(REPO, 'bin', name);
@@ -66,9 +66,9 @@ function makeRepo(name: string) {
     GSTACK_APPROVALS_MIRROR: '0',
     GSTACK_CAPY: '',
   };
+  const fixture = { root: state, env, reviewed: true };
   const run = (bin: string, args: string[], extraEnv: Record<string, string> = {}) => {
-    reviewBeforeWrite({ root: state, env }, bin, args, extraEnv, dir);
-    return spawnSync(BIN(bin), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } });
+    return withRecordedReview(fixture, bin, args, extraEnv, dir, () => spawnSync(BIN(bin), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } }));
   };
   const commitFile = (rel: string, content: string, msg: string) => {
     const abs = path.join(dir, rel);
@@ -107,7 +107,7 @@ function makeRepo(name: string) {
     );
     return { pathEnv: { PATH: ghDir + path.delimiter + (env.PATH ?? '') }, sync };
   };
-  return { bare, dir, state, ext, env, git, run, commitFile, logRow, stubGhForBody, head: () => git(dir, 'rev-parse', 'HEAD') };
+  return { bare, dir, state, fixture, ext, env, git, run, commitFile, logRow, stubGhForBody, head: () => git(dir, 'rev-parse', 'HEAD') };
 }
 
 const receiptBody = (head: string, run: string, rounds = 1, passes = rounds) =>
@@ -214,23 +214,24 @@ describe('persisted write/stop round history separates run-local executions from
     expect(prReviewHistory(fs.readFileSync(bodySame, 'utf8'))).toMatchObject({ rounds: 2, full: 2, runs: 1, stubs: 1 });
     expect(receiptRuns(fs.readFileSync(bodySame, 'utf8')).some(r => r.mark === 'prior')).toBe(false);
 
-    // 4. Write path separation on fresh checkout: 1 receipt prior + 0 new stays 1; 1 receipt prior + 1 genuine voices_only reaches 2.
+    // 4. Write path separation on fresh checkout: 1 receipt prior + 0 new is refused (no reviewer read this head) and stays 1; 1 receipt prior + 1 genuine pass reaches 2.
     const wZero = makeRepo('r5-write-zero');
+    wZero.fixture.reviewed = false;
     const bodyWZero = path.join(wZero.ext, 'pr-body.md');
     fs.writeFileSync(bodyWZero, receiptBody(priorHead, 'run-1', 1, 1));
     expect(recordExternalPrHistory(wZero.dir, wZero.env, { priorRounds: 1, priorFull: 1 }).ok).toBe(true);
     const wrZero = wZero.run('gstack-ship-receipt', ['write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-2', '--review-loop', JSON.stringify({ passes: 0, blocking_found: 0, deferred: 0, rounds: 0 }), '--body', bodyWZero]);
-    expect(wrZero.status, String(wrZero.stderr)).toBe(0);
+    expect(wrZero.status, String(wrZero.stderr)).toBe(3);
+    expect(String(wrZero.stderr)).toContain('REVIEW_SUBSTANTIVE_MISSING');
     expect(prReviewHistory(fs.readFileSync(bodyWZero, 'utf8'))).toMatchObject({ rounds: 1, full: 1 });
 
     const wVoices = makeRepo('r5-write-voices');
     const bodyWVoices = path.join(wVoices.ext, 'pr-body.md');
     fs.writeFileSync(bodyWVoices, receiptBody(priorHead, 'run-1', 1, 1));
     expect(recordExternalPrHistory(wVoices.dir, wVoices.env, { priorRounds: 1, priorFull: 1 }).ok).toBe(true);
-    const outW2 = path.join(wVoices.ext, 'p2-voices');
-    expect(wVoices.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outW2, '--pass', 'p2', '--voices', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
-    expect(wVoices.run('gstack-review-dispatch', ['stage', '--manifest', path.join(outW2, 'pass-manifest.json'), '--stage', 'voices']).status).toBe(0);
-    const wrVoices = wVoices.run('gstack-ship-receipt', ['write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-2', '--review-loop', JSON.stringify({ passes: 0, blocking_found: 0, deferred: 0, rounds: 0 }), '--body', bodyWVoices]);
+    const outW2 = path.join(wVoices.ext, 'p2');
+    expect(wVoices.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outW2, '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
+    const wrVoices = wVoices.run('gstack-ship-receipt', ['write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-2', '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }), '--body', bodyWVoices]);
     expect(wrVoices.status, String(wrVoices.stderr)).toBe(0);
     expect(prReviewHistory(fs.readFileSync(bodyWVoices, 'utf8'))).toMatchObject({ rounds: 2, full: 2, runs: 2, stubs: 0 });
     expect(receiptRuns(fs.readFileSync(bodyWVoices, 'utf8')).some(r => r.mark === 'prior')).toBe(false);
@@ -294,6 +295,7 @@ describe('persisted write/stop round history separates run-local executions from
     const dCli = makeRepo('unreceipted-direct-cli');
     const bodyDCli = path.join(dCli.ext, 'pr-body.md');
     fs.writeFileSync(bodyDCli, '## Summary\n\nDirect CLI prior.\n');
+    expect(dCli.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(dCli.ext, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
     const wrDCli = dCli.run('gstack-ship-receipt', [
       'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-2',
       '--prior-rounds', '1', '--prior-full', '1',
@@ -354,12 +356,12 @@ describe('persisted write/stop round history separates run-local executions from
     const p2 = makeRepo('perm-b-before-a-write');
     const lease2 = path.join(p2.ext, 'leases');
     expect(p2.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-A'], { GSTACK_LEASE_DIR: lease2 }).status).toBe(0);
-    expect(p2.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p2.ext, 'a-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    expect(p2.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p2.ext, 'a', 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
     p2.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
     expect(p2.run('gstack-skill-end', ['--skill', 'ship', '--outcome', 'abort', '--session-id', 'run-A', '--tel-start', '0'], { GSTACK_LEASE_DIR: lease2 }).status).toBe(0);
 
     expect(p2.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-B'], { GSTACK_LEASE_DIR: lease2 }).status).toBe(0);
-    expect(p2.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p2.ext, 'b-p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
+    expect(p2.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p2.ext, 'b', 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
     p2.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
 
     const bodyP2 = path.join(p2.ext, 'pr-body.md');
@@ -405,12 +407,12 @@ describe('persisted write/stop round history separates run-local executions from
     const lease3 = path.join(p3.ext, 'leases');
     const sinceA3 = new Date(Date.now() - 5_000).toISOString();
     expect(p3.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-A'], { GSTACK_LEASE_DIR: lease3 }).status).toBe(0);
-    expect(p3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p3.ext, 'a-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    expect(p3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p3.ext, 'a', 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
     p3.logRow('review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/a.ts:1:x', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
     expect(p3.run('gstack-skill-end', ['--skill', 'ship', '--outcome', 'abort', '--session-id', 'run-A', '--tel-start', '0'], { GSTACK_LEASE_DIR: lease3 }).status).toBe(0);
     p3.commitFile('src/a.ts', 'export const a = 2;\n', 'feat: second head');
     expect(p3.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-B'], { GSTACK_LEASE_DIR: lease3 }).status).toBe(0);
-    expect(p3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p3.ext, 'b-p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
+    expect(p3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p3.ext, 'b', 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
     p3.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
     const bodyP3 = path.join(p3.ext, 'pr-body.md');
     fs.writeFileSync(bodyP3, '## Summary\n\nB writes before A stops.\n');
@@ -428,7 +430,7 @@ describe('persisted write/stop round history separates run-local executions from
     const p1r = makeRepo('perm-1round-false-cap');
     const lease1r = path.join(p1r.ext, 'leases');
     expect(p1r.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-A'], { GSTACK_LEASE_DIR: lease1r }).status).toBe(0);
-    expect(p1r.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p1r.ext, 'a-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    expect(p1r.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(p1r.ext, 'a', 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
     p1r.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
     expect(p1r.run('gstack-skill-end', ['--skill', 'ship', '--outcome', 'abort', '--session-id', 'run-A', '--tel-start', '0'], { GSTACK_LEASE_DIR: lease1r }).status).toBe(0);
     const sinceB1r = new Date(Date.now() + 10).toISOString();
@@ -454,12 +456,12 @@ describe('persisted write/stop round history separates run-local executions from
     // B must NOT conflate A's voices_only round or erase A by head matching -> cumulative stays 2.
     const sameH = makeRepo('perm-two-indep-same-head');
     const leaseSameH = path.join(sameH.ext, 'leases');
-    const outA = path.join(sameH.ext, 'a-voices');
+    const outA = path.join(sameH.ext, 'a', 'p1-voices');
     expect(sameH.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outA, '--pass', 'p1', '--voices', '--', '--gate-tagged', '0']).status).toBe(0);
     expect(sameH.run('gstack-review-dispatch', ['stage', '--manifest', path.join(outA, 'pass-manifest.json'), '--stage', 'voices']).status).toBe(0);
     sameH.logRow('adversarial-review', { critical: 0, informational: 1, findings: [{ fingerprint: 'src/a.ts:1:adv', ledger_id: 'p1/m1', severity: 'LOW', blocking: false, advisory: true, action: 'noted' }] });
     expect(sameH.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-B'], { GSTACK_LEASE_DIR: leaseSameH }).status).toBe(0);
-    expect(sameH.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(sameH.ext, 'b-full'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
+    expect(sameH.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(sameH.ext, 'b', 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
     sameH.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
     const bodySameH = path.join(sameH.ext, 'pr-body.md');
     fs.writeFileSync(bodySameH, '## Summary\n\nTwo independent same-head rounds.\n');
@@ -479,9 +481,9 @@ describe('persisted write/stop round history separates run-local executions from
     const ownW = makeRepo('perm-own-excess-write');
     const leaseOwnW = path.join(ownW.ext, 'leases');
     expect(ownW.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-B'], { GSTACK_LEASE_DIR: leaseOwnW }).status).toBe(0);
-    expect(ownW.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(ownW.ext, 'b1-incomplete'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
+    expect(ownW.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(ownW.ext, 'b1', 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
     ownW.commitFile('src/a.ts', 'export const a = 2;\n', 'feat: edit after incomplete dispatch');
-    expect(ownW.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(ownW.ext, 'b2-clean'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
+    expect(ownW.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(ownW.ext, 'b2', 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
     ownW.logRow('review', { pass: 1, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
     const bodyOwnW = path.join(ownW.ext, 'pr-body.md');
     fs.writeFileSync(bodyOwnW, '## Summary\n\nOwn excess write.\n');

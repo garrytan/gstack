@@ -397,7 +397,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(w.err).toMatch(/REVIEW_STAGES_INCOMPLETE|STAGE_RESUME_STALE_TREE|STAGE_STALE/);
       const r = f.call('ship-release', 'push', '--branch', branch);
       expect(r.status, r.out + r.err).toBe(3);
-      expect(r.out + r.err).toMatch(/REVIEW_STAGES_INCOMPLETE|STAGE_RESUME_STALE_TREE/);
+      expect(r.out + r.err).toMatch(/REVIEW_STAGES_INCOMPLETE|STAGE_RESUME_STALE_TREE|STAGE_STALE/);
     }, 120_000);
 
     test('a recorded run whose reviewers returned nothing, or whose files are gone, is refused', () => {

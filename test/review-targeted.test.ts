@@ -451,6 +451,7 @@ describe('the /ship commands carry the targeted record to the receipt (GST-464)'
     const args = expand();
     expect(args).toEqual(['--review-targeted', `@${recordPath}`]);
     expect(repo.git('ls-files', '--others', '--exclude-standard')).toBe('');
+    repo.git('checkout', '-q', '--', '.');
     const write = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'unattended', ...args, '--json']);
     expect(write.status, write.err).toBe(0);
     const receipt = JSON.parse(write.out) as ShipReceipt;

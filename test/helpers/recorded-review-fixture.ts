@@ -26,6 +26,8 @@ export interface RecordedReviewOptions {
   row?: Record<string, unknown> | null;
   /** When the run started; now by default. */
   at?: string;
+  /** The Step 9 pass it ran; 1 by default. */
+  pass?: number;
 }
 
 const reviewRow = (head: string, tree: string, mergeBase: string, at: string, row: Record<string, unknown> = {}) => JSON.stringify({
@@ -42,8 +44,8 @@ export function seedRecordedReview(o: RecordedReviewOptions): { run: string; sin
     return r.stdout.trim();
   };
   const base = o.base ?? 'main';
-  const head = git('rev-parse', 'HEAD');
   const tree = o.tree ?? git('rev-parse', 'HEAD^{tree}');
+  const head = git('log', '--format=%H %T').split('\n').find(l => l.endsWith(` ${tree}`))?.split(' ')[0] ?? git('rev-parse', 'HEAD');
   const remote = spawnSync('git', ['rev-parse', '--verify', '--quiet', `origin/${base}`], { cwd: o.work, env, timeout: 30_000 }).status === 0;
   const mergeBase = git('merge-base', remote ? `origin/${base}` : base, 'HEAD');
   const boundTree = `${tree} ${fs.realpathSync(o.work)}`;
@@ -51,7 +53,8 @@ export function seedRecordedReview(o: RecordedReviewOptions): { run: string; sin
   const runs = path.join(o.root, 'recorded-reviews');
   fs.mkdirSync(runs, { recursive: true });
   const run = fs.mkdtempSync(path.join(runs, 'run-'));
-  const out = path.join(run, 'p1');
+  const pass = `p${o.pass ?? 1}`;
+  const out = path.join(run, pass);
   const file = (name: string, text: string) => { fs.writeFileSync(path.join(out, name), text); return path.join(out, name); };
   fs.mkdirSync(out);
   const reader = 'adversarial-native';
@@ -59,63 +62,67 @@ export function seedRecordedReview(o: RecordedReviewOptions): { run: string; sin
   const reply = `REVIEWED_TREE: ${boundTree}\nREVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n`;
   const [prompt, output, merged, judged] = [file('brief.prompt.md', brief), file('reader.out', reply), file('merged.jsonl', ''), file('judged.jsonl', '')];
   const ledger = file('review-ledger.jsonl', [
-    { event: 'rendered', reader, role: reader, name: null, file: prompt, sha256: promptHash(brief), bytes: brief.length, pass: 'p1', stage: 'voices', workdir: fs.realpathSync(o.work), tree: boundTree, verdict: 1, at },
+    { event: 'rendered', reader, role: reader, name: null, file: prompt, sha256: promptHash(brief), bytes: brief.length, pass, stage: 'voices', workdir: fs.realpathSync(o.work), tree: boundTree, verdict: 1, at },
     { event: 'sent', reader, sha256: promptHash(brief), rendered: promptHash(brief), match: true, at },
     { event: 'output', reader, sha256: promptHash(reply), file: output, merged, ids: [], review: true, tree: boundTree, reported_tree: boundTree, tree_ok: true, verdict: { state: 'valid', parsed: 0, declared: 0, agrees: true }, at },
     { event: 'judge', ok: true, judged, judged_sha256: sha256(''), merged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0, at },
   ].map(e => JSON.stringify(e) + '\n').join(''));
   file('pass-manifest.json', JSON.stringify({
-    version: 1, pass: 'p1', out, ledger, merged, base, diff_base: mergeBase, next: 'full', plan_lines: [], merge_base: mergeBase, bound_head: head, bound_tree: tree,
-    readers: [{ reader, stage: 'voices', title: `ship p1 ${reader}`, state: 'collected', role: reader, effort: 'full', file: prompt, sha256: promptHash(brief), bytes: brief.length, chunks: 1, tree: boundTree, state_at: at, path: '1' }],
+    version: 1, pass, out, ledger, merged, base, diff_base: mergeBase, next: 'full', plan_lines: [], merge_base: mergeBase, bound_head: head, bound_tree: tree,
+    readers: [{ reader, stage: 'voices', title: `ship ${pass} ${reader}`, state: 'collected', role: reader, effort: 'full', file: prompt, sha256: promptHash(brief), bytes: brief.length, chunks: 1, tree: boundTree, state_at: at, path: '1' }],
   }));
   slugFromEnvironment(resolveStateRoot(env), o.work, { scope: 'repository', env });
   const loc = branchRoundsPath(o.work, env);
   const rounds = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
   rounds.rounds.push({
-    id: `dispatch:${head.slice(0, 12)}:${tree.slice(0, 12)}:${path.basename(run)}`, round_kind: 'full', source: 'dispatch', pass_id: 'p1', out, ledger, merged, head, tree, wtree: tree,
-    base, merge_base: mergeBase, started_at: at, status: 'in_progress', blocking_open: [], evidence_paths: [ledger],
+    id: `dispatch:${head.slice(0, 12)}:${tree.slice(0, 12)}:${path.basename(run)}`, round_kind: 'full', source: 'dispatch', pass_id: pass, out, ledger, merged, head, tree, wtree: tree,
+    base, merge_base: mergeBase, started_at: at, status: 'clean', blocking_open: [], evidence_paths: [ledger],
   } as (typeof rounds.rounds)[number]);
   fs.mkdirSync(path.dirname(loc.file), { recursive: true });
   fs.writeFileSync(loc.file, JSON.stringify(rounds));
-  if (o.row !== null) fs.appendFileSync(loc.reviewLog, reviewRow(head, tree, mergeBase, at, o.row));
+  if (o.row !== null) fs.appendFileSync(loc.reviewLog, reviewRow(head, tree, mergeBase, at, { ...(o.pass ? { pass: o.pass } : {}), ...o.row }));
   return { run, since: at };
 }
 
-/** Answer every reader the pass in `out` planned and nobody answered yet with a clean review of `tree`. */
-function answerReaders(out: string, tree: string): void {
+/** Answer every reader a pass in `out` planned or rendered and nobody answered yet with a clean review of the tree the pass read, else HEAD's. */
+function answerReaders(out: string, work: string): void {
+  const ledger = path.join(out, 'review-ledger.jsonl');
   const manifestFile = path.join(out, 'pass-manifest.json');
-  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-  const events = fs.existsSync(manifest.ledger) ? fs.readFileSync(manifest.ledger, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
+  const manifest = fs.existsSync(manifestFile) ? JSON.parse(fs.readFileSync(manifestFile, 'utf8')) : undefined;
+  const events = fs.existsSync(ledger) ? fs.readFileSync(ledger, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
   const at = new Date().toISOString();
   const add = (e: object) => events.push({ ...e, at });
-  const waiting = manifest.readers.filter((r: any) => !r.prompt_file && !r.superseded_by && !events.some(e => e.event === 'output' && e.reader === r.reader));
+  const planned: Record<string, any>[] = manifest?.readers ?? [...new Map(events.filter(e => e.event === 'rendered').map(e => [e.reader, e])).values()];
+  const waiting = planned.filter(r => !r.prompt_file && !r.superseded_by && !events.some(e => e.event === 'output' && e.reader === r.reader));
   if (!waiting.length) return;
+  const merged = manifest?.merged ?? path.join(out, 'merged.jsonl');
   for (const r of waiting) {
     const file = r.file ?? path.join(out, `${r.reader.replace(/[^\w.-]/g, '_')}.prompt.md`);
     if (!fs.existsSync(file)) fs.writeFileSync(file, 'Review the diff.\n');
     const sha = promptHash(fs.readFileSync(file, 'utf8'));
     const rendered = events.findLast(e => e.event === 'rendered' && e.reader === r.reader);
-    if (!rendered) add({ event: 'rendered', reader: r.reader, role: r.role, name: r.name ?? null, file, sha256: sha, bytes: fs.statSync(file).size, pass: manifest.pass, stage: r.stage, workdir: tree.split(' ')[1], tree, verdict: 1 });
+    const tree = rendered?.tree ?? r.tree ?? `${manifest?.bound_tree ?? spawnSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: work, encoding: 'utf8', timeout: 30_000 }).stdout.trim()} ${work}`;
+    if (!rendered) add({ event: 'rendered', reader: r.reader, role: r.role, name: r.name ?? null, file, sha256: sha, bytes: fs.statSync(file).size, pass: manifest.pass, stage: r.stage, workdir: work, tree, verdict: 1 });
     add({ event: 'sent', reader: r.reader, sha256: rendered?.sha256 ?? sha, rendered: rendered?.sha256 ?? sha, match: true });
-    const reply = `REVIEWED_TREE: ${tree}\nREVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n`;
+    const reply = `REVIEWED_TREE: ${tree}\nREVIEW_VERDICT: blocking=0\n\nNO FINDINGS\nRecommendation: approve because the diff is sound.\nVERDICT: CLEAN\n`;
     const output = `${file}.reply`;
     fs.writeFileSync(output, reply);
-    add({ event: 'output', reader: r.reader, sha256: promptHash(reply), file: output, merged: manifest.merged, ids: [], review: true, tree, reported_tree: tree, tree_ok: true, verdict: { state: 'valid', parsed: 0, declared: 0, agrees: true } });
-    Object.assign(r, { state: 'collected', file, sha256: rendered?.sha256 ?? sha, tree, state_at: at });
+    add({ event: 'output', reader: r.reader, sha256: promptHash(reply), file: output, merged, ids: [], review: true, tree, reported_tree: tree, tree_ok: true, verdict: { state: 'valid', parsed: 0, declared: 0, agrees: true } });
+    if (manifest) Object.assign(r, { state: 'collected', file, sha256: rendered?.sha256 ?? sha, tree, state_at: at });
   }
   const judged = path.join(out, 'judged.jsonl');
-  if (!fs.existsSync(manifest.merged)) fs.writeFileSync(manifest.merged, '');
+  if (!fs.existsSync(merged)) fs.writeFileSync(merged, '');
   const last = events.findLast(e => e.event === 'judge');
-  if (!last && !fs.readFileSync(manifest.merged, 'utf8').trim()) fs.writeFileSync(judged, '');
-  add(last ?? { event: 'judge', ok: true, judged, judged_sha256: sha256(''), merged: manifest.merged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 });
-  fs.writeFileSync(manifest.ledger, events.map(e => JSON.stringify(e) + '\n').join(''));
-  fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+  if (!last && !fs.readFileSync(merged, 'utf8').trim()) fs.writeFileSync(judged, '');
+  add(last ?? { event: 'judge', ok: true, judged, judged_sha256: sha256(''), merged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 });
+  fs.writeFileSync(ledger, events.map(e => JSON.stringify(e) + '\n').join(''));
+  if (manifest) fs.writeFileSync(manifestFile, JSON.stringify(manifest));
 }
 
 /**
  * Give the branch in `work` a finished recorded review when the test left none: the reviewers its newest dispatched pass still
- * waits for answer clean, or, with no pass on record, seedRecordedReview runs behind the review rows the test already logged. A
- * checkout it cannot describe is left alone.
+ * waits for answer clean, or, with no pass on record, seedRecordedReview runs behind the clean review the test logged on HEAD, or
+ * logs one. A checkout it cannot describe is left alone.
  */
 export function ensureRecordedReview(o: RecordedReviewOptions): void {
   const env = { ...process.env, ...o.env };
@@ -123,25 +130,40 @@ export function ensureRecordedReview(o: RecordedReviewOptions): void {
     const loc = branchRoundsPath(o.work, env);
     const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: o.work, encoding: 'utf8', env, timeout: 30_000 }).stdout.trim();
     const runs = readBranchRoundLedger(loc.file, loc.branch, loc.slug).rounds.filter(r => r.source === 'dispatch' && typeof r.out === 'string' && !r.voices_only);
-    const own = (r: (typeof runs)[number]) => path.basename(path.dirname(path.dirname(String(r.out)))) === 'recorded-reviews';
-    const logged = fs.existsSync(loc.reviewLog)
-      ? fs.readFileSync(loc.reviewLog, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(r => r.via === 'ship' && r.skill === 'review')
+    const rows = fs.existsSync(loc.reviewLog)
+      ? fs.readFileSync(loc.reviewLog, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(r => r.via === 'ship').sort((x, y) => Date.parse(x.timestamp) - Date.parse(y.timestamp))
       : [];
-    const foreign = runs.findLast(r => !own(r));
+    const logged = rows.filter(r => r.skill === 'review');
+    const foreign = runs.findLast(r => !String(r.out).includes('recorded-reviews'));
     if (foreign) {
-      if (fs.existsSync(path.join(String(foreign.out), 'pass-manifest.json'))) answerReaders(String(foreign.out), `${foreign.tree} ${fs.realpathSync(o.work)}`);
-      if (!logged.length) fs.appendFileSync(loc.reviewLog, reviewRow(foreign.head, foreign.tree, foreign.merge_base ?? foreign.head, new Date().toISOString()));
+      const run = path.dirname(String(foreign.out));
+      const passes = (fs.readdirSync(run, { recursive: true }) as string[]).filter(p => /^(?:pass-manifest\.json|review-ledger\.jsonl)$/.test(path.basename(p))).map(p => path.dirname(p));
+      for (const pass of new Set(passes)) answerReaders(path.join(run, pass), fs.realpathSync(o.work));
+      const pass = Number(/^p(\d+)$/.exec(path.basename(String(foreign.out)))?.[1] ?? 1);
+      if (!logged.length) fs.appendFileSync(loc.reviewLog, reviewRow(foreign.head, foreign.tree, foreign.merge_base ?? foreign.head, new Date().toISOString(), { pass }));
       return;
     }
-    if (runs.some(r => r.head === head)) return;
-    const began = runs.length ? undefined : logged.map(r => String(r.review_binding?.started_at ?? r.timestamp)).sort((x, y) => Date.parse(x) - Date.parse(y))[0];
-    seedRecordedReview(began ? { ...o, at: began, row: null } : o);
+    const last = logged.at(-1);
+    const clean = last?.commit_full === head && last.completed && !rows.slice(rows.indexOf(last)).some(r => (r.findings ?? []).some((f: { action?: string }) => f.action === 'open'));
+    const at = last?.review_binding?.started_at ?? last?.timestamp;
+    // git log --since reads whole seconds, so a run that starts within HEAD's own second would also cover HEAD's trailers.
+    const committed = 1000 * Number(spawnSync('git', ['show', '-s', '--format=%ct', 'HEAD'], { cwd: o.work, encoding: 'utf8', env, timeout: 30_000 }).stdout) + 1000;
+    if (clean && Date.parse(at) >= committed) return void seedRecordedReview({ ...o, at, pass: last.pass, row: null });
+    while (Date.now() < committed) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, committed - Date.now());
+    seedRecordedReview(o);
   } catch { /* the command under test reports the same problem */ }
 }
 
-/** A fixture's `gstack-ship-receipt write` runs on a recorded clean review unless the repo sets `reviewed: false`. */
-export function reviewBeforeWrite(repo: { root: string; env: Record<string, string | undefined>; reviewed?: boolean }, name: string, args: readonly string[], extraEnv: Record<string, string | undefined>, cwd: string): void {
-  if (path.basename(name) !== 'gstack-ship-receipt' || args[0] !== 'write' || repo.reviewed === false) return;
+/**
+ * Run a fixture's command. When `gstack-ship-receipt write` refuses only because no finished reviewer run is on record for HEAD, the
+ * run is recorded clean and the command runs once more; every other refusal is returned as is. A repo with `reviewed: false` never gets one.
+ */
+export function withRecordedReview<T extends { status: number | null; stderr?: string | null }>(repo: { root: string; env: Record<string, string | undefined>; reviewed?: boolean }, name: string, args: readonly string[], extraEnv: Record<string, string | undefined>, cwd: string, run: () => T): T {
+  const first = run();
+  const err = String(first.stderr ?? '');
+  if (path.basename(name) !== 'gstack-ship-receipt' || args[0] !== 'write' || repo.reviewed === false || first.status !== 3) return first;
+  if (!/^gstack-ship-receipt write: (REVIEW_|gstack-review-scope summary)/m.test(err) || /\bRECEIPT_|STAGE_RESUME_STALE_TREE|REVIEW_UNRECORDED_BLOCKERS/.test(err)) return first;
   const base = args.includes('--base') ? args[args.indexOf('--base') + 1] : undefined;
   ensureRecordedReview({ work: cwd, env: { ...repo.env, ...extraEnv }, root: repo.root, ...(base ? { base: base.replace(/^origin\//, '') } : {}) });
+  return run();
 }

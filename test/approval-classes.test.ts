@@ -277,7 +277,7 @@ describe('gstack-ship-receipt write enforces declared classes (APPROVAL_CITATION
     expect(bare.err).toMatch(/GBRA-60: unresolved \(GBRA-60 is neither a plan sha nor a GitHub comment or review URL\); an unverified citation must attest "for data-repair@[0-9a-f]{12}".*\(APPROVAL_CITATION_MISSING\)$/m);
     const attested = write(repo, '', ['--approval', `Approved by Garry 2026-10-16 via GBRA-60 for ${token}`]);
     expect(attested.status, attested.err).toBe(EXIT.ok);
-    expect(attested.err).toMatch(/^SHIP_RECEIPT: .* approval=unverified:data-repair$/m);
+    expect(attested.err).toMatch(/^SHIP_RECEIPT: .* approval=unverified:data-repair passes=1 blocking_found=0 deferred=0 rounds=1$/m);
     expect(JSON.parse(attested.out).approval.classes[0]).toMatchObject({ citation: 'unverified', binding: 'attested', via: 'GBRA-60', evidence: expect.stringMatching(/^unresolved: /) });
     commit(repo, { 'src/commands/repair/orphans.ts': 'export const y = 2;\n' }, 'more repair');
     const stale = write(repo, '', ['--approval', `Approved by Garry 2026-10-16 via GBRA-60 for ${token}`]);
@@ -301,12 +301,12 @@ describe('gstack-ship-receipt write enforces declared classes (APPROVAL_CITATION
     const w = write(repo, '');
     expect(w.status, w.err).toBe(EXIT.ok);
     expect(JSON.parse(w.out).approval).toEqual({ source: expect.stringMatching(/^origin\/main@[0-9a-f]{12}:/), status: 'checked', classes: [], report_only: ['migrations db/migrate/0250_x.sql:1 (added)'] });
-    expect(w.err).toMatch(/approval=none$/m);
+    expect(w.err).toMatch(/approval=none passes=1 blocking_found=0 deferred=0 rounds=1$/m);
     repo.git('remote', 'remove', 'origin');
     const gone = write(repo, '');
     expect(gone.status, gone.err).toBe(EXIT.ok);
     expect(gone.err).toMatch(/^APPROVAL_CLASSES: unavailable \(origin\/main is not a resolvable commit\); approval classes were not checked$/m);
-    expect(gone.err).toMatch(/approval=unchecked$/m);
+    expect(gone.err).toMatch(/approval=unchecked passes=1 blocking_found=0 deferred=0 rounds=1$/m);
     expect(JSON.parse(gone.out).approval).toMatchObject({ status: 'unavailable', classes: [] });
   }, 30_000);
 });
