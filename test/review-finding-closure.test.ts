@@ -83,7 +83,7 @@ function branch() {
       }
       ok('gstack-review-log', '--finish', token, JSON.stringify({
         skill, via: 'ship', pass: o.pass ?? 1, review_scope: 'frozen', status: open.length ? 'issues_found' : 'clean', issues_found: open.length,
-        critical: open.filter(f => f.severity === 'CRITICAL').length, informational: 0, completed: true, converged: true, findings,
+        critical: open.filter(f => f.severity === 'CRITICAL').length, informational: 0, completed: true, converged: !open.length, findings,
       }));
     },
     closed: (finding: Finding, evidence: Finding = {}): Finding => ({
@@ -195,6 +195,20 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     b.commit('src/app.ts', b.app('fixed'));
     b.newRun();
     b.review([{ ...b.closed(critical), action: 'fixed' }, { ...b.closed(blockingHigh), action: 'closed' }]);
+    expectShips(b);
+  }, 120_000);
+
+  test('an answer counts when the same review raises something new, so only the new finding needs another answer', () => {
+    const b = branch();
+    const other = raised('src/other.ts:1:correctness', 'HIGH');
+    b.review([critical]);
+    b.commit('src/app.ts', b.app('fixed'));
+    b.review([b.closed(critical), other], { pass: 2 });
+    b.commit('src/other.ts', 'export const other = 3;\n');
+    b.newRun();
+    b.review([]);
+    expect(b.plan().earlier_open.map((f: Finding) => f.finding)).toEqual([other.fingerprint]);
+    b.review([b.closed(other)], { pass: 2 });
     expectShips(b);
   }, 120_000);
 
