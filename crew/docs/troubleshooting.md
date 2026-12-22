@@ -639,6 +639,21 @@ not written.
 **Fix.** Fix the findings file, not the claim, and log again. Omit the claimed
 fields and let the row be derived from the file.
 
+<a id="review-note-category"></a>
+### `review-log: ... (REVIEW_NOTE_CATEGORY)`
+
+**Meaning.** The row files a `HIGH` or `CRITICAL` finding as a note (`noted`,
+`skipped`, `kept` or `deferred`), but its category does not match what the review
+recorded for that `ledger_id`, or nobody said what the finding is about. The row
+was not written, and the start token is still good.
+
+**Fix.** Log the severity and category the message names. When the review
+recorded none, add `"category"` to that finding's line in `judged.jsonl`, run
+`gstack-review-dispatch judge` again, then log the same category. A finding about
+data loss, credentials, privacy, auth, privilege or authority then stays open
+until it is fixed or its owner rules on it
+([review policy](../../docs/review-policy.md)).
+
 <a id="review-hybrid-findings-refused"></a>
 ### `REVIEW_HYBRID_FINDINGS_REFUSED`
 

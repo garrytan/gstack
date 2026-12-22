@@ -41,7 +41,22 @@ a nonblocking note, and `MEDIUM` and below keep their note in every category
 unless the finding is marked `catastrophic`, `one_way` or irreversible. At
 `HIGH`, a `red-team` or `cross-cutting` reviewer name alone does not protect a
 finding: its category decides, so name the harm or the ordinary topic there. Only
-the category names listed in `lib/review-finding-state.ts` count as protected.
+the category names listed in `lib/finding-category.ts` count as protected.
+
+**The category comes from the review, not from the log entry.** A reviewer names
+it in its finding, or lead judgment adds `"category"` to the finding's line in
+`judged.jsonl`; `gstack-review-dispatch judge` lists the `HIGH` and `CRITICAL`
+ones still without a category. `gstack-review-log` finds each `ledger_id` in its
+pass's ledger and refuses to log such a finding as a note when the row leaves the
+category out or gives an ordinary one to a protected finding
+(`REVIEW_NOTE_CATEGORY`). The run summary counts a protected finding the ledger
+holds until a row records it fixed, outside the diff or ruled on, whatever its
+note says. A `HIGH` or `CRITICAL` note with no category anywhere blocks. A row
+logged before this rule needs one answer, not a restarted review: once a reviewer
+confirms the finding is fixed or no longer applies, log that review with
+`gstack-review-log --finish <token> --findings <file>`, where the file has a line
+with the finding's id as `fingerprint`, its `severity`, `disposition: "fixed"`,
+`status: "verified_closed"` and the evidence.
 
 **Interactive acceptance vs protected gates:** on a string-tagged gate finding
 (`gate: "<tag>"`), `gstack-review-log` honors interactive `restored` or `kept`
@@ -118,7 +133,7 @@ incomplete coverage, which blocks until the reviewer is rerun.
 1. **Pass 1 reviews the whole diff** against the merge base. Every finding goes
    through `gstack-review-scope classify`, which stamps it with `locus` (`diff`:
    a hunk the PR changed, with three lines of context; `outside`: anything else),
-   `kind`, `blocking` and `scope`. Actionable defects in the diff are `fix`; advisories and optional nits (`style`, `naming`, `wording`, `simplification`, preference) stay `note` from pass 1 on (never auto-edited, never an interactive ASK, never a Pass-2 trigger). A blocking
+   `kind`, `blocking` and `scope`. Actionable defects in the diff are `fix`; advisories and optional nits (`style`, `naming`, `wording`, `simplification`, preference) stay `note` from pass 1 on, except a `HIGH` finding in a protected category (never auto-edited, never an interactive ASK, never a Pass-2 trigger). A blocking
    finding in code the PR did not change is `defer`: `gstack-review-scope defer`
    records it for the PR and files no issue, and the PR body lists it under
    `## Deferred findings`. Deferred findings never become issues; work someone

@@ -4,6 +4,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { join, resolve } from 'node:path';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
+import { mislabeledNotes } from './logged-finding-category';
 import { validateShipRow } from './review-eligibility';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
@@ -454,6 +455,8 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   rec = derived ? derived.rec : { ...rec, status_source: 'claimed' };
   validateFindingLedgerIds(rec.findings, rec);
   validateShipRow(rec, derived?.rows);
+  const mislabeled = mislabeledNotes(derived?.rows ?? rec.findings, env);
+  if (mislabeled.length) throw new ReviewLogError('REVIEW_NOTE_CATEGORY', resultLine('review-log', 'REVIEW_NOTE_CATEGORY', mislabeled.join('; ')));
   if (rec.skill === 'review' && rec.via === 'ship' && rec.completed === true && (!token || !token.trim())) {
     throw new ReviewLogError('REVIEW_FINISH_TOKEN_MISSING', resultLine(
       'review-log',
