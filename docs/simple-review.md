@@ -20,7 +20,7 @@ After a fix, run the same three steps. There is no round count and nothing to ap
 - **The last review must cover this exact commit and contents.** Any later change needs a recheck, including putting old code back. Merging a newer base branch with no conflict and no other edit does not. Moving the pull request to a wider base needs a full review.
 - **A crashed, empty, refused or cut-off reply is never a pass.** Run it again.
 - **Shipping needs** a clean checkout, the reviews above, no open blocker, no owner hold, green required checks, satisfied branch rules, and a pull request at the same commit.
-- **Spend:** `GSTACK_OBJECTIVE_MAX_COST_USD` stops new reviews once reached. Record costs with `--cost`. If a review was recorded without one, `gstack-simple-review settle --cost <total usd>` adds it later without a new review.
+- **Spend:** `GSTACK_OBJECTIVE_MAX_COST_USD` stops new reviews once reached. Record costs with `--cost`. If a review was recorded without one, `gstack-simple-review settle --cost <total usd>` adds it later without a new review. Give one total for every run without a cost, refused replies included.
 
 ## What it stores
 
@@ -30,6 +30,7 @@ One record per branch in `<state root>/projects/<slug>/simple-review/`: the comm
 
 ## What it does not do
 
+- The automatic rules read names, so they miss some deletions. They read the names of files, functions and classes, but not of every method inside a class. The reviewer's answer covers those.
 - Rating a change sensitive does not mean the bug will be found. The saved cases in `test/fixtures/simple-review-lasting-harm.json` check the rating only.
 - It cannot prove that a saved reply came from an independent model. It refuses a made-up count, but not a made-up reply.
 - Reviews follow the branch name. A renamed branch starts again with a full review, and does not inherit open blockers.

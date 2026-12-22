@@ -295,6 +295,8 @@ describe('harm that undoing the change does not repair', () => {
     ['an edit inside a function that deletes', 'src/keep.ts', 'export function pruneOld(n: number) {\n  const a = 1;\n  const b = 2;\n  return n;\n}\n', 'export function pruneOld(n: number) {\n  const a = 1;\n  const b = 2;\n  return n + 1;\n}\n', 'permanent deletion'],
     ['a migration', 'db/migrations/0042.sql', '', 'ALTER TABLE pages ADD COLUMN kind text;\n', 'old and new versions together'],
     ['a stored format version', 'src/store.ts', 'export const SCHEMA_VERSION = 3;\n', 'export const SCHEMA_VERSION = 4;\n', 'old and new versions together'],
+    ['a stored format version in a C header', 'src/store.h', '#define STORAGE_VERSION 3\n', '#define STORAGE_VERSION 4\n', 'old and new versions together'],
+    ['a stored format version in a private field', 'src/store.ts', 'export class Store {\n  #schemaVersion = 3;\n}\n', 'export class Store {\n  #schemaVersion = 4;\n}\n', 'old and new versions together'],
     ['a preview check', 'src/cli.ts', 'export const go = 1;\n', "export const go = args.includes('--dry-run') ? 0 : 1;\n", 'a preview that must not act'],
   ])('%s is rated sensitive', (_, path, before, after, why) => {
     expect(rated(path, before, after)).toContain(`${why}: ${path}`);
@@ -303,6 +305,7 @@ describe('harm that undoing the change does not repair', () => {
   test.each([
     ['clearing an in-memory cache', 'src/cache.ts', 'export const cache = new Map();\n', 'export const cache = new Map();\ncache.delete(1);\n'],
     ['a comment about a migration', 'src/note.ts', 'export const a = 1;\n', '// the old migration and its dry-run are gone\nexport const a = 1;\n'],
+    ['a script comment about a migration', 'src/note.sh', 'a=1\n', '# schema_version moved, dry-run is gone\n#\na=1\n'],
     ['importing a notice about migrations', 'src/main.ts', 'export const a = 1;\n', "import { notice } from './migrations-notice';\nexport const a = notice;\n"],
   ])('%s is not', (_, path, before, after) => {
     expect(rated(path, before, after)).toEqual([]);
@@ -446,6 +449,13 @@ describe('shipping', () => {
     expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toHaveLength(1);
   });
 
+  test('an approval of the same commit lifts a refused review', () => {
+    const f = setup();
+    approve(f, `read_only_review ${f.view().commit}`, 'rejected', 'Pat Owner');
+    approve(f, `read_only_review ${f.view().commit}`, 'approved', 'Pat Owner');
+    expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toEqual([]);
+  });
+
   test('a blocker saved while GitHub is being read still stops it', async () => {
     const f = setup();
     f.review();
@@ -473,7 +483,8 @@ test('a review recorded without its cost can be priced later, once, without a ne
   const env = { ...f.env, GSTACK_OBJECTIVE_MAX_COST_USD: '5' };
   f.review();
   expect(spendStop(f.state(), env)).toContain('settle --cost');
-  expect(settle(f.store, 'work', 1.5)).toMatchObject({ ok: true, state: { spent_usd: 1.5, unpriced: 0 } });
+  record(f.repo.work, f.store, f.view(), { reviewer: 'reader-1', family: 'openai', raw: '' });
+  expect(settle(f.store, 'work', 1.5)).toMatchObject({ ok: true, covered: 2, state: { spent_usd: 1.5, unpriced: 0 } });
   expect(spendStop(f.state(), env)).toBeNull();
   expect(f.state().reviews).toHaveLength(1);
   expect(settle(f.store, 'work', 1)).toMatchObject({ ok: false });
@@ -493,9 +504,12 @@ test('the command line: plan, record, status', () => {
   fs.writeFileSync(file, f.reply({ notes: ['consider a longer name'] }));
   expect(run('record', '--reviewer', 'reader-1', '--family', 'openai', '--reply', file, '--cost', '0.4')).toMatchObject({ status: 0, out: expect.stringContaining('REVIEW: ready') });
   expect(run('status', '--public').out).toContain('passed. 1 review(s)');
-  expect(run('settle', '--cost', '1.25')).toMatchObject({ status: 0, out: expect.stringContaining('COST: $1.65 recorded') });
+  expect(run('settle', '--cost', '1.25')).toMatchObject({ status: 0, out: expect.stringContaining('COST: $1.25 added for 1 reviewer run(s), refused replies included; $1.65') });
   expect(run('settle', '--cost', '1')).toMatchObject({ status: 1 });
   expect(run('settle', '--cost', 'lots')).toMatchObject({ status: 2 });
   expect(run('ship', '--public')).toMatchObject({ status: 2, err: expect.stringContaining('--repo is required') });
   expect(run('bogus')).toMatchObject({ status: 2 });
+  fs.writeFileSync(file, f.reply({ lasting_harm: { possible: true, why: 'rows are gone' } }));
+  expect(run('record', '--reviewer', 'reader-1', '--family', 'openai', '--reply', file, '--cost', '0').out).toContain('SENSITIVE: harm that may last: rows are gone');
+  expect(run('status', '--public').out).not.toContain('rows are gone');
 }, 60_000);

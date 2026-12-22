@@ -35,7 +35,7 @@ const DELETE_NAMES = ['delete', 'deletes', 'deleted', 'deletion', 'purge', 'purg
 const UPGRADE_NAMES = ['migrate', 'migrates', 'migration', 'migrations', 'rollback', 'downgrade'];
 const PREVIEW_LINE = /dry[-_ ]?run/i;
 const FORMAT_VERSION_LINE = /(?:schema|protocol|wire|format|storage)[_-]?version/i;
-const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*|#(?!\[)|--\s)/;
+const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*(?:[\s\/]|$)|#(?:[\s!#]|$)|--\s)/;
 const DECLARED = /\b(?:function|class|def|func|fn|sub)\s+[\w.]+|\b(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?(?:function|\(|\w+\s*=>)/g;
 
 export function lastingHarm(files: readonly string[], lines: Readonly<Record<string, readonly string[]>>, inside: Readonly<Record<string, readonly string[]>>): string[] {

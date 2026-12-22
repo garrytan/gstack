@@ -11,7 +11,7 @@ const HELP = `gstack-simple-review: one independent review, one record per branc
   plan   --family <model family> [--base <branch>]      print the reviewer's prompt for this commit
   record --reviewer <name> --family <model family> --reply <file> [--cost <usd>] [--base <branch>]
                                                          save the reviewer's reply
-  settle --cost <usd> [--base <branch>]                  add the total cost of reviews recorded without one
+  settle --cost <usd> [--base <branch>]                  add the total cost of every reviewer run saved without one, refused replies included
   status [--public] [--base <branch>]                    what is still needed (--public: counts only)
   ship   --repo <owner/name> --pr <number> [--base <branch>]
                                                          whether this exact commit may ship; it never merges
@@ -40,7 +40,7 @@ async function main(): Promise<number> {
     if (!/^\d+(\.\d+)?$/.test(cost)) throw new Error('--cost needs a dollar amount');
     const r = settle(store, v.branch, Number(cost));
     if (!r.ok) { say(`COST: not changed. ${r.reason}`); return 1; }
-    say(`COST: $${r.state.spent_usd.toFixed(2)} recorded for this branch`);
+    say(`COST: $${cost} added for ${r.covered} reviewer run(s), refused replies included; $${r.state.spent_usd.toFixed(2)} for this branch`);
     return 0;
   }
   const s = load(store, v.branch), st = status(cwd, v, s);
@@ -52,6 +52,7 @@ async function main(): Promise<number> {
     return 0;
   }
   if (command === 'status' && rest.includes('--public')) { say(publicLine(v, s, st)); return st.needs.length ? 1 : 0; }
+  for (const r of risks(v, s)) say(`SENSITIVE: ${r}`);
   for (const c of s.unproven) say(`CLAIM ${c.id} ${c.text}`);
   for (const b of st.open) say(`BLOCKER ${b.id} ${b.path}:${b.line} ${b.harm}`);
   const problems = command === 'ship' ? await shipProblems(cwd, store, v, { repo: need('--repo'), number: need('--pr') }, spawnGh) : [...st.needs, ...holds(cwd, v.branch, v.commit)];

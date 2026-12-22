@@ -177,18 +177,19 @@ export function spendStop(s: State, env: Env = process.env): string | null {
   if (!raw) return null;
   const cap = Number(raw);
   if (!/^\d+(\.\d+)?$/.test(raw) || !Number.isFinite(cap)) return `GSTACK_OBJECTIVE_MAX_COST_USD is not a number`;
-  if (s.unpriced) return `a spend cap is set but ${s.unpriced} review(s) have no recorded cost; add it with: gstack-simple-review settle --cost <total usd>`;
+  if (s.unpriced) return `a spend cap is set but ${s.unpriced} reviewer run(s), refused replies included, have no recorded cost; add their total with: gstack-simple-review settle --cost <total usd>`;
   return s.spent_usd + 1e-9 >= cap ? `the spend cap is reached ($${s.spent_usd.toFixed(2)} of $${cap.toFixed(2)})` : null;
 }
 
-/** Adds the total cost of every review recorded without one, so a spend cap can be checked again. */
-export function settle(store: Store, branch: string, usd: number): { ok: true; state: State } | { ok: false; reason: string } {
+/** Adds the total cost of every reviewer run saved without one, refused replies included, so a spend cap can be checked again. */
+export function settle(store: Store, branch: string, usd: number): { ok: true; state: State; covered: number } | { ok: false; reason: string } {
   return withFileLock(store.file, () => {
     const s = load(store, branch);
-    if (!s.unpriced) return { ok: false, reason: 'every recorded review already has a cost' };
+    if (!s.unpriced) return { ok: false, reason: 'every reviewer run already has a cost' };
+    const covered = s.unpriced;
     s.spent_usd += usd; s.unpriced = 0;
     atomicWriteSync(store.file, JSON.stringify(s, null, 1) + '\n', { mode: 0o600 });
-    return { ok: true, state: s };
+    return { ok: true, state: s, covered };
   });
 }
 
