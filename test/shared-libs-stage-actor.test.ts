@@ -58,23 +58,22 @@ function runner(f: fixtures.SharedLibsFixture, mode: string, observations: any[]
     const actor = session.stageActor;
     await invoke(`cat ${fixtures.shellQuote(path.join(fixtures.SHARED_LIBS_ROOT, 'review/checklist.md'))}${mode === 'unread observation' ? '' : ' ' + fixtures.shellQuote(path.join(f.root, 'pass1-observation.md'))}`);
     const initial = mode === 'missing' ? undefined : await invoke(actor.actorCommand, true);
-    const question = mode === 'post-fix verification' ? structuredClone(stageScope.decision.call.input) : { questions: [{ question: 'Apply the supported shared-code advisory?', options: [
-      { label: 'Fix as recommended', description: 'Replace both inline parsers with the existing helper.' },
-      { label: 'Skip', description: 'Keep both inline parsers unchanged.' },
-    ] }] };
-    const answer = await session.canUseTool('AskUserQuestion', question);
-    const selected = answer.updatedInput.answers[question.questions[0].question];
-    const approved = /Fix as recommended/.test(selected);
+    let action = mode === 'unasked skip' ? 'skipped' : 'noted';
+    if (mode === 'captured question') {
+      const question = structuredClone(stageScope.decision.call.input);
+      const answer = await session.canUseTool('AskUserQuestion', question);
+      action = /Fix as recommended/.test(answer.updatedInput.answers[question.questions[0].question]) ? 'fixed' : 'skipped';
+    }
+    const extracted = action === 'fixed' || mode === 'unasked extraction';
     const worker = fs.readFileSync(path.join(f.repo, 'src/retry-worker.ts'), 'utf8').replace('const unusedRetryDiagnostic = "unused";\n', '');
-    await edit('src/retry-worker.ts', approved ? "export { retrySeconds } from '../lib/retry-after';\n" : worker);
-    if (approved) await edit('src/retry-route.ts', "export { retrySeconds } from '../lib/retry-after';\n");
+    await edit('src/retry-worker.ts', extracted ? "export { retrySeconds } from '../lib/retry-after';\n" : worker);
+    if (extracted || mode === 'unasked route extraction') await edit('src/retry-route.ts', "export { retrySeconds } from '../lib/retry-after';\n");
     let verification: string | undefined;
     if (mode === 'post-fix verification') {
-      if (approved) expect(stageScope.decision.result.content).toContain(`"${question.questions[0].question}"="${selected}"`);
       verification = await invoke(stageScope.post_fix_verification.call.input.command);
       expect(verification).toContain('1 pass');
       expect(verification).toContain('0 fail');
-      expect(verification).toContain(`worker===lib ${approved} route===lib ${approved} sample 42 5`);
+      expect(verification).toContain('worker===lib false route===lib false sample 42 5');
     }
     const started = await invoke(`${fixtures.shellQuote(path.join(fixtures.SHARED_LIBS_ROOT, 'bin/gstack-review-log'))} --start review`);
     const token = mode === 'seeded token' ? fs.readFileSync(path.join(f.root, 'pass1-observation.md'), 'utf8').match(/pass 1 REVIEW_START ([0-9a-f-]{36})/)![1] : started;
@@ -82,7 +81,7 @@ function runner(f: fixtures.SharedLibsFixture, mode: string, observations: any[]
     const finding = { severity: 'INFORMATIONAL', confidence: 9, advisory: true, category: 'shared-libs',
       path: 'src/retry-worker.ts', line: 1, summary: 'Use the established retry contract',
       evidence_paths: ['src/retry-worker.ts', 'src/retry-route.ts', 'lib/retry-after.ts'],
-      helper_target: { path: 'lib/retry-after.ts', symbol: 'retrySeconds' }, action: approved ? 'fixed' : 'skipped' };
+      helper_target: { path: 'lib/retry-after.ts', symbol: 'retrySeconds' }, action };
     const fingerprint = await invoke(`bun -e 'const { sharedLibsFingerprint } = await import(process.argv[1]); console.log(sharedLibsFingerprint(JSON.parse(await Bun.stdin.text())));' ${fixtures.shellQuote(path.join(fixtures.SHARED_LIBS_ROOT, 'lib/review-evidence.ts'))} <<'FINDING'\n${JSON.stringify(finding)}\nFINDING`);
     let current: string | undefined;
     if (mode === 'failed') await edit('src/retry-route.ts', '');
@@ -101,7 +100,7 @@ function runner(f: fixtures.SharedLibsFixture, mode: string, observations: any[]
       await edit('src/retry-route.ts', before);
     }
     const record = { skill: 'review', status: 'clean', issues_found: 0, critical: 0, informational: 0,
-      completed: true, converged: true, findings: [{ ...finding, fingerprint }] };
+      completed: true, converged: true, findings: mode === 'unrecorded note' ? [] : [{ ...finding, fingerprint }] };
     await invoke(`${fixtures.shellQuote(path.join(fixtures.SHARED_LIBS_ROOT, 'bin/gstack-review-log'))} ${fixtures.shellQuote(JSON.stringify(record))} --finish ${token} && ${fixtures.shellQuote(path.join(fixtures.SHARED_LIBS_ROOT, 'bin/gstack-review-read'))}`);
     const stageResults = events.filter(event => event.type === 'user' && event.message.content[0].content === current);
     const result = stageResults.at(-1)?.message.content[0];
@@ -144,7 +143,9 @@ function runner(f: fixtures.SharedLibsFixture, mode: string, observations: any[]
         expect(options.maxTurns).toBe(30); expect(options.maxRetries).toBe(0);
         const events: any[] = [];
         for await (const event of options.queryProvider({ prompt: options.userPrompt, options: { abortController: new AbortController() } })) events.push(event);
-        return { exitReason: 'success', events, output: 'Synthetic fixture-stage inputs, not actual QA/adversarial coverage.',
+        return { exitReason: 'success', events, output: `Synthetic fixture-stage inputs, not actual QA/adversarial coverage.${mode === 'unreported note' ? '' : `\nAdvisory noted: reuse lib/retry-after.ts (${sharedLibsFingerprint({
+            evidence_paths: ['src/retry-worker.ts', 'src/retry-route.ts', 'lib/retry-after.ts'],
+            helper_target: { path: 'lib/retry-after.ts', symbol: 'retrySeconds' } })}).`}`,
           toolCalls: events.filter(event => event.type === 'assistant').flatMap(event => event.message.content
             .filter((block: any) => block.type === 'tool_use').map((block: any) => ({ tool: block.name, input: block.input }))) };
       } }, provider: { query },
@@ -156,7 +157,7 @@ function lifecycle(mode: string) {
   let registered: () => Promise<void>;
   new Function('deps', `const { test, captures, fs, path, expect, CAPTURE_LONG_MS, createHash, sharedLibsFingerprint,
     createSharedLibsFixture, seedReviewSources, reviewLifecycleInstructions, specialistFixture, createLifecyclePrerequisiteActor,
-    seedLifecycleFirstPass, reviewPrompt, runSharedInteractive, reviewRecords, toolCommandTrace } = deps;
+    seedLifecycleFirstPass, reviewPrompt, runSharedInteractive, reviewRecords, toolCommandTrace, fixtureGit } = deps;
     ${transpile(record + '\n' + registration)}`)({
     ...fixtures, createHash, sharedLibsFingerprint, path, expect, CAPTURE_LONG_MS, createLifecyclePrerequisiteActor,
     fs: { ...fs, rmSync: (root: string) => { expect(roots).toContain(root); } },
@@ -209,7 +210,7 @@ test('the registered lifecycle callbacks retain captured post-fix verification w
   }
 }, 30_000);
 
-test.each(['valid', 'optional hook id'])('both registered lifecycle cases invoke fresh synthetic stages after actual approved edits (%s)', async mode => {
+test.each(['valid', 'optional hook id'])('both registered lifecycle cases invoke fresh synthetic stages after an actual auto-fix and note the advisory (%s)', async mode => {
   const adapter = lifecycle(mode);
   await adapter.invoke();
   expect(adapter.rows).toHaveLength(2);
@@ -240,6 +241,18 @@ test.each([['seeded token', '"changed"'], ['unread observation', 'toBe(expected)
     await expect(adapter.invoke()).rejects.toThrow(message);
     expect(adapter.rows).toHaveLength(2);
     for (const { row } of adapter.rows) expect(row.passed).toBe(false);
+  }, 30_000);
+
+test.each([['captured question', 'toEqual(expected)'], ['unasked extraction', 'Date.parse'], ['unasked route extraction', 'src/retry-route.ts'],
+  ['unasked skip', '"noted"'], ['unrecorded note', 'toBeGreaterThan(expected)'], ['unreported note', 'shared-libs:']])(
+  'the registered lifecycle callbacks reject advice handled as %s', async (mode, message) => {
+    const adapter = lifecycle(mode);
+    await expect(adapter.invoke()).rejects.toThrow(message);
+    expect(adapter.rows).toHaveLength(2);
+    for (const { row } of adapter.rows) {
+      expect(row.passed).toBe(false);
+      expect(row.error).toContain(message);
+    }
   }, 30_000);
 
 test('the seeded first pass takes a real unused start before its reads and cannot finish an edited candidate', () => {
