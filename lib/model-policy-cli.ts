@@ -80,7 +80,7 @@ Roles:
                   provider recommendations are shown. gstack never switches your
                   session's model.
   eval-arms       The arms /eval-plan compares: defaults to the frontier eval
-                  pair (claude-opus-5-5 and gemini-4-neon). Anthropic honors
+                  pair (claude-opus-5-6 and gemini-4-neon). Anthropic honors
                   implementation_tier and model_<tier>_claude; the default
                   Google arm stays on gemini-4-neon unless model_<tier>_openai
                   is explicitly pinned or --provider openai is passed.

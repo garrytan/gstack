@@ -1044,7 +1044,7 @@ predictions with his answers.
   starts at the first recorded row on a crew gate, not at this release: check
   one `SHADOW: recorded` line on a real gate before counting days.
 - **The model and the cost.** `autoplan_shadow_model` (default
-  `claude-opus-5-5`) gets one call per gate: about $0.07 on your own API key.
+  `claude-opus-5-6`) gets one call per gate: about $0.07 on your own API key.
   The call sends the reviewed plan's Implementation plan section (cut to 40,000
   characters) and the gate questions to that provider, with an egress receipt
   of sink `autoplan-shadow` and consent `autoplan_shadow on`. Each call is

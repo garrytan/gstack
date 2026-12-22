@@ -4957,7 +4957,7 @@ of `arms:`, `inputs:`, `prompt:`, `panel:`, `report:`, `masking:`, `install:`
 or `audit:` (or says `none` for one of the last three), lists an arm that
 is not a `<model>#no-gstack` Arms line, or leaves a model in the comparison
 without its own no-gstack arm. Arms match on whole identities, so
-`claude-opus-5#no-gstack` does not cover `claude-opus-5-5`.
+`claude-opus-5#no-gstack` does not cover `claude-opus-5-6`.
 
 **Fix.** Add one `<model>#no-gstack` line per model under `## Arms`, list them
 on the `arms:` line, and fill the other keys: the same inputs, a plain
@@ -5171,7 +5171,7 @@ each arm and run it. The rule is in
 twice, so two arms would share one set of pilot attempts.
 
 **Fix.** Give each arm its own identity: `<model>` or `<model>#<loadout>`, for
-example `claude-opus-5-5` and `claude-opus-5-5#no-gstack`. Nothing was
+example `claude-opus-5-6` and `claude-opus-5-6#no-gstack`. Nothing was
 reserved.
 
 <a id="eval-price-missing"></a>

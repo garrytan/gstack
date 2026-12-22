@@ -572,10 +572,10 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
 
     const retryRes = runBin(dir, env, 'gstack-review-dispatch', ['retry', '--manifest', mfPath, '--reader', 'outside-voice', '--error-file', errFile]);
     expect(retryRes.status, retryRes.stdout + retryRes.stderr).toBe(EXIT.ok);
-    expect(retryRes.stdout).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-5');
+    expect(retryRes.stdout).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-6');
     const replacement = readManifest(mfPath).readers.find(r => r.retry_of === 'outside-voice')!;
     expect(replacement).toBeDefined();
-    expect(replacement.model?.model_id).toBe('anthropic/claude-opus-5-5');
+    expect(replacement.model?.model_id).toBe('anthropic/claude-opus-5-6');
 
     // Before replacement completes, superseded outside-voice is no longer required while replacement is incomplete.
     const preStatus = runBin(dir, env, 'gstack-review-dispatch', ['stage-status', '--manifest', mfPath, '--json']);
