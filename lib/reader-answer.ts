@@ -28,7 +28,7 @@ const bare = (id: string): string => id.trim().replace(/^(`|\*\*)(.*)\1$/, '$2')
 /** What a citation's factual reader writes to confirm its finding (lib/review-citation.ts). It names the finding by its ledger id, not its fingerprint. */
 const CITATION = /^CITATION_RESOLVED: (\S+) ([0-9a-f]{40,64}) \S+\s*$/;
 
-/** `untestable`: why no regression test can show the fix; '' when the reader gave no reason, which closes nothing. `not_a_bug`: the reader's reason the finding was wrong, which closes it beside a test that passes on both sides. */
+/** `untestable`: why no regression test can show the fix; '' when the reader gave no reason, which closes nothing. `not_a_bug`: the reader's reason the finding was wrong, which closes nothing by itself; a test that passes on both sides does. */
 interface Answer { finding: string; proof: string; ledger_id?: string; untestable: string; not_a_bug?: string }
 const FORM = /^(?:untestable:\s*(.*?)|(not a bug))\s*(?:\|\s*(.*\S))?\s*$/i;
 

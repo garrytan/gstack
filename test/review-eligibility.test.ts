@@ -2853,7 +2853,7 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
     process.env.GSTACK_STATE_ROOT = repo.home;
     try {
       const unanswered = checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger']);
-      expect(unanswered).toContain('no later review has answered');
+      expect(unanswered).toContain('nothing has closed');
       expect(unanswered).toContain(fp);
       fs.writeFileSync(log, [raiseRow, { ...cleanRow, findings: [answered(fp)] }].map(row => JSON.stringify(row) + '\n').join(''));
       expect(checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger'])).toBeUndefined();
@@ -3102,7 +3102,7 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
       const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
       expect(clearByTrailer(work, { head: h2, baseRef: 'origin/main', rows, open: [{ id: trailerId, fingerprint: trailerFp }] })).toEqual([{ id: trailerId, commit: h2, review: h2 }]);
       const unanswered = checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger']);
-      expect(unanswered).toContain(`no later review has answered at ${h2.slice(0, 12)}: ${trailerFp}. `);
+      expect(unanswered).toContain(`nothing has closed at ${h2.slice(0, 12)}: ${trailerFp}. `);
       fs.writeFileSync(log, raiseLine + JSON.stringify({ ...rows[1], findings: [answered(trailerFp)] }) + '\n');
       expect(checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger'])).toBeUndefined();
       // 2. Re-raised shiftedNewFp at h2 (after line 3 shifted unchanged to line 4) clears via shiftedRulings in an isolated repo

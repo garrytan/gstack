@@ -166,7 +166,7 @@ export function proveFinding(root: string, env: Env, o: { target: ProofTarget; t
         : claim === 'fixed' ? `no case fails at ${at} and passes at ${o.head.slice(0, 12)}, so ${file} does not show the bug; add a case that fails on the old code`
           : `no case of ${file} runs at both ${at} and ${o.head.slice(0, 12)}`);
     }
-    if (claim === 'fixed' && cases.length < (target.several ?? 1)) return no(`one review reported ${target.several} findings under ${target.finding}, and only ${list(cases)} fails at ${at}; add a failing case for each`);
+    if (cases.length < (target.several ?? 1)) return no(`one review reported ${target.several} findings under ${target.finding}, and only ${list(cases)} ${claim === 'fixed' ? 'fails' : 'passes'} at ${at}; add a case for each`);
     fs.mkdirSync(o.keep, { recursive: true, mode: 0o700 });
     const save = (side: 'before' | 'after', r: Ran, commit: string, tree: string): ProofSide => {
       const output = r.output.slice(-MAX_OUTPUT), to = path.join(o.keep, `${sha256(`${target.finding}\0${commit}\0${tree}`).slice(0, 12)}-${side}.txt`);
