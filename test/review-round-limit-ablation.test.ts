@@ -1,0 +1,889 @@
+import { afterAll, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawnSync } from '../lib/spawn-sync';
+import * as branchRounds from '../lib/branch-review-rounds';
+import {
+  formatBranchPreflightLines,
+  matchesOriginalInterruptedManifest,
+} from '../lib/branch-review-starts';
+import { reviewRoute, historyLine } from '../lib/pr-review-history';
+import { nextStep, planReview, type History, type PlanInput } from '../lib/review-depth';
+import {
+  buildPilotPolicyConfig,
+  CONVERGENCE_ROLLBACK_ENV,
+  CONVERGENCE_SCHEMA_VERSION_V2,
+  CONVERGENCE_TOGGLE_ENV,
+  evaluateConvergence,
+  evaluateRollback,
+  type DecisionPointInput,
+  type Finding,
+  type RoundSnapshot,
+} from '../lib/review-convergence';
+import {
+  evaluateLiveConvergenceGate,
+  resolveReviewCapMode,
+  REVIEW_CAP_MODE_ENV,
+} from '../lib/review-convergence-bridge';
+import { convergenceStatePath } from '../lib/review-convergence-approvals';
+import {
+  isHardPermanentStopLock,
+  isPermanentStopLock,
+} from '../lib/review-stop-policy';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const BIN = path.join(ROOT, 'bin');
+const TMP_ROOTS: string[] = [];
+
+afterAll(() => {
+  for (const dir of TMP_ROOTS) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+function shaHex(n: number): string {
+  return n.toString(16).padStart(40, '0').slice(-40);
+}
+
+function mkFinding(
+  id: string,
+  rc: string,
+  severity: Finding['severity'],
+  status: Finding['status'],
+  sha: string,
+  overrides: Partial<Finding> = {},
+): Finding {
+  return {
+    finding_id: id,
+    root_cause_id: rc,
+    classification: 'substantive_blocker',
+    severity,
+    status,
+    is_regression: status === 'new_regression',
+    evidence: {
+      revision_sha: sha,
+      reproducer_type: 'failing_regression_test',
+      reproducer_ref: `test/${rc}.test.ts`,
+      verification_receipt: `verified:${status}@${sha.slice(0, 8)}`,
+    },
+    ...overrides,
+  };
+}
+
+function mkConvInput(rounds: RoundSnapshot[], overrides: Partial<DecisionPointInput> = {}): DecisionPointInput {
+  const last = rounds[rounds.length - 1]!;
+  return {
+    schema_version: CONVERGENCE_SCHEMA_VERSION_V2,
+    decision_timestamp_utc: '2026-12-22T05:00:00Z',
+    current_head_sha: last.evaluated_head_sha,
+    current_tree_sha: last.evaluated_tree_sha ?? shaHex(9000 + rounds.length),
+    lineage: {
+      objective_id: 'obj-round-limit-ablation',
+      owner_captain: 'maintainer-lead',
+      current_pr_ref: 'example/repo#7',
+      supersedes_ref: null,
+      objective_started_at_utc: '2026-12-22T01:00:00Z',
+      current_pr_elapsed_wall_seconds: 1800,
+      current_pr_review_cost_usd: 12,
+      current_pr_implementation_cost_usd: 15,
+      predecessor_attempts: [],
+      material_redesign_declared: false,
+      material_redesign_rationale: null,
+      architectural_delta_summary: null,
+      inherited_reproducers: [],
+      prior_r171_stop_locked: false,
+    },
+    rounds,
+    captain_authorization: null,
+    ship_gates: {
+      mandatory_reviews_complete: true,
+      exact_final_code_verified: true,
+      required_ci_green: true,
+      hard_holds_clear: true,
+      native_decisions_clear: true,
+    },
+    pilot_config: buildPilotPolicyConfig({}, {}),
+    ...overrides,
+  };
+}
+
+function makeTempRepo(branch = 'feat/uncapped-review') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'uncap-review-'));
+  TMP_ROOTS.push(root);
+  const repoDir = path.join(root, 'repo');
+  const stateRoot = path.join(root, 'state');
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(stateRoot, { recursive: true });
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    PATH: `${BIN}${path.delimiter}${process.env.PATH ?? ''}`,
+    GSTACK_STATE_ROOT: stateRoot,
+    GSTACK_HOME: stateRoot,
+    GSTACK_PROJECT_SLUG: 'example-uncap-repo',
+    GSTACK_CAPY: '',
+    GSTACK_REVIEW_CAP_MODE: undefined,
+    GSTACK_REVIEW_CONVERGENCE_PILOT: undefined,
+    GSTACK_REVIEW_CONVERGENCE_ROLLBACK: undefined,
+    GSTACK_CONVERGENCE_DISABLED: undefined,
+    GSTACK_OBJECTIVE_MAX_COST_USD: undefined,
+    GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: undefined,
+    GIT_AUTHOR_NAME: 'Test Maintainer',
+    GIT_AUTHOR_EMAIL: 'maintainer@example.com',
+    GIT_COMMITTER_NAME: 'Test Maintainer',
+    GIT_COMMITTER_EMAIL: 'maintainer@example.com',
+  };
+  const git = (args: string[]) => {
+    const r = spawnSync('git', args, { cwd: repoDir, env, encoding: 'utf8', timeout: 15_000 });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+    return (r.stdout ?? '').trim();
+  };
+  git(['init', '-b', 'main']);
+  git(['remote', 'add', 'origin', 'https://github.com/example/uncap-repo.git']);
+  fs.writeFileSync(path.join(repoDir, 'src.ts'), 'export const value = 0;\n');
+  git(['add', '.']);
+  git(['commit', '-m', 'init']);
+  git(['checkout', '-b', branch]);
+
+  const commit = (file: string, content: string, msg: string) => {
+    fs.writeFileSync(path.join(repoDir, file), content);
+    git(['add', '.']);
+    git(['commit', '-m', msg]);
+    return {
+      head: git(['rev-parse', 'HEAD']).toLowerCase(),
+      tree: git(['rev-parse', 'HEAD^{tree}']).toLowerCase(),
+    };
+  };
+
+  const runBin = (name: string, args: string[], extraEnv: Record<string, string | undefined> = {}) =>
+    spawnSync(path.join(BIN, name), args, {
+      cwd: repoDir,
+      env: { ...env, ...extraEnv },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+
+  return { root, repoDir, stateRoot, env, branch, git, commit, runBin };
+}
+
+/** n completed full rounds on real commits, each closing the finding of the round before and opening one new one, then an unreviewed fix commit. */
+function seedRounds(fx: ReturnType<typeof makeTempRepo>, n: number, last: Record<string, unknown> = {}) {
+  const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+  const start = Date.now();
+  const at = (i: number) => new Date(start - (n - i + 1) * 60_000).toISOString();
+  const finding = (i: number, status: 'open' | 'verified_closed', head: string) => ({
+    root_cause_id: `src.ts:1:rc-${i}`, severity: 'medium', blocking: true, action: status === 'open' ? 'open' : 'closed', status, path: 'src.ts', line: 1, summary: `rc-${i}`,
+    evidence: { reproducer_type: 'test_case', reference: `test/rc-${i}.ts`, revision_sha: head },
+  });
+  const rounds: unknown[] = [];
+  const rows: unknown[] = [];
+  for (let i = 1; i <= n; i += 1) {
+    const c = fx.commit('src.ts', `export const seeded = ${i};\n`, `round ${i}`);
+    rounds.push({ id: `r${i}`, pass_id: `p${i}`, round_kind: 'full', source: 'dispatch', head: c.head, tree: c.tree, wtree: c.tree, started_at: at(i), completed_at: at(i), status: 'issues_found', blocking_open: [`src.ts:1:rc-${i}`], evidence_paths: [] });
+    rows.push({
+      skill: 'review', via: 'ship', pass: i, commit_full: c.head, tree: c.tree, status: 'issues_found', completed: true, timestamp: at(i),
+      review_binding: { state: 'verified', start_wtree: c.tree, end_wtree: c.tree },
+      findings: [...(i > 1 ? [finding(i - 1, 'verified_closed', c.head)] : []), finding(i, 'open', c.head)], ...(i === n ? last : {}),
+    });
+  }
+  fs.mkdirSync(path.dirname(sum.file), { recursive: true });
+  fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
+  if (n > 0) {
+    fs.writeFileSync(sum.file, JSON.stringify({ v: 1, branch: fx.branch, slug: sum.slug, rounds, stops: [] }, null, 2));
+    fs.writeFileSync(sum.review_log, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+  }
+  return { ...fx.commit('src.ts', 'export const seeded = "fixed";\n', 'fix after the last round'), slug: sum.slug };
+}
+
+function basePlanInput(history: History): PlanInput {
+  return {
+    paths: ['src/app.ts'],
+    perPath: [{ path: 'src/app.ts', lines: 30, binary: false }],
+    gateTagged: 0,
+    diffLines: 30,
+    history,
+    numbers: { publishes: false, claims: 0, fingerprint: '00000000' },
+  };
+}
+
+describe('Count-invariance across rounds 0, 2, 3, 10, 100', () => {
+  const COUNTS = [0, 2, 3, 10, 100] as const;
+
+  test('stateless planner (nextStep & planReview) is strictly invariant across round counts 0, 2, 3, 10, 100', () => {
+    // Fresh pass with priorFull = 0, 2, 3, 10, 100
+    const freshSteps = COUNTS.map((n) => nextStep({ fullPasses: 0, last: 'none', priorRounds: n, priorFull: n }, 'standard'));
+    for (const s of freshSteps) {
+      expect(s.step).toBe('full');
+      expect(s.readOnly).toBeUndefined();
+      expect(s.reason).not.toContain('PR_ROUND_CAP');
+      expect(s.reason).not.toContain('read-only');
+    }
+
+    // Follow-up fix pass with fullPasses = 0, 2, 3, 10, 100
+    const fixSteps = COUNTS.map((n) => nextStep({ fullPasses: n, last: 'full', fixedBlocking: true, rangeRuntimeLines: 10 }, 'standard'));
+    for (const s of fixSteps) {
+      expect(s.step).toBe('full');
+      expect(s.readOnly).toBeUndefined();
+      expect(s.reason).not.toContain('PR_ROUND_CAP');
+      expect(s.reason).not.toContain('read-only');
+    }
+
+    // Below-floor fixes on standard depth never silently become done or readOnly at any count
+    const belowSteps = COUNTS.map((n) => nextStep({ fullPasses: n, last: 'full', fixedBelow: true, rangeRuntimeLines: 5 }, 'standard'));
+    for (const s of belowSteps) {
+      expect(s.step).toBe('full');
+      expect(s.readOnly).toBeUndefined();
+    }
+
+    // planReview dispatches are identical across priorRounds/priorFull = 0, 2, 3, 10, 100
+    const plans = COUNTS.map((n) => planReview(basePlanInput({ fullPasses: 0, last: 'none', priorRounds: n, priorFull: n })));
+    const baseline = plans[0]!;
+    for (const p of plans.slice(1)) {
+      expect(p.next.step).toBe(baseline.next.step);
+      expect(p.next.readOnly).toBeUndefined();
+      expect(p.dispatches).toEqual(baseline.dispatches);
+    }
+
+    // reviewRoute never forces read-only and historyLine omits cap=2
+    for (const n of [1, 2, 3, 10, 100]) {
+      const route = reviewRoute({ full: n });
+      expect(route.route).not.toBe('read-only');
+      expect(route.reason).not.toContain('no fix round');
+    }
+    const hl = historyLine('42', { rounds: 10, full: 10, scoped: 0, fix_checks: 0, rechecks: 0, runs: 5, stubs: 0, heads: 10, first_full: shaHex(1), last_full: shaHex(10), source: 'pr-body' });
+    expect(hl).toContain('rounds=10');
+    expect(hl).not.toContain('cap=2');
+  });
+
+  test('CLI gstack-review-plan yields identical disposition for prior-rounds 0, 2, 3, 10, 100 even with legacy fixed2/rollback env', () => {
+    const fx = makeTempRepo('feat/plan-invariance');
+    fx.commit('src.ts', 'export const value = 1;\n', 'feat: update value');
+
+    const results = COUNTS.map((n) => {
+      const r = fx.runBin(
+        'gstack-review-plan',
+        ['--base', 'main', '--prior-rounds', String(n), '--prior-full', String(n), '--json'],
+        {
+          [REVIEW_CAP_MODE_ENV]: 'fixed2',
+          [CONVERGENCE_TOGGLE_ENV]: '0',
+          [CONVERGENCE_ROLLBACK_ENV]: '1',
+        },
+      );
+      expect(r.status, `count=${n} stderr=${r.stderr}`).toBe(0);
+      return JSON.parse(r.stdout) as { next: { step: string; readOnly?: boolean }; dispatches: unknown[]; branch_round_cap?: { blocked?: boolean; cap?: number | null } };
+    });
+
+    for (const res of results) {
+      expect(res.next.step).toBe('full');
+      expect(res.next.readOnly).toBeUndefined();
+      expect(res.branch_round_cap?.blocked).not.toBe(true);
+      expect(res.dispatches.length).toBe(results[0]!.dispatches.length);
+    }
+    expect(resolveReviewCapMode({ [REVIEW_CAP_MODE_ENV]: 'fixed2' }).mode).toBe('convergence');
+    expect(resolveReviewCapMode({ [CONVERGENCE_TOGGLE_ENV]: '0' }).mode).toBe('convergence');
+    expect(resolveReviewCapMode({ [CONVERGENCE_ROLLBACK_ENV]: '1' }).mode).toBe('convergence');
+  });
+
+  test('convergence evaluator is count-invariant across round counts 0/1, 2, 3, 10, 100 (and ignores legacy fixed2/max_rounds/rollback)', () => {
+    const buildProgressingRounds = (totalRounds: number): RoundSnapshot[] => {
+      const n = Math.max(1, totalRounds);
+      const rounds: RoundSnapshot[] = [];
+      for (let i = 1; i <= n; i += 1) {
+        const h = shaHex(i);
+        const t = shaHex(1000 + i);
+        const findings: Finding[] = [];
+        if (i > 1) {
+          findings.push(mkFinding(`c-${i}`, `rc-${i - 1}`, 'high', 'verified_closed', h));
+        }
+        findings.push(mkFinding(`o-${i}`, `rc-${i}`, 'medium', 'open', h));
+        rounds.push({
+          round_number: i,
+          pr_ref: 'example/repo#7',
+          evaluated_head_sha: h,
+          evaluated_tree_sha: t,
+          evaluated_at_utc: new Date(Date.UTC(2026, 11, 22, 1, i, 0)).toISOString(),
+          scope_drift_detected: false,
+          findings,
+        });
+      }
+      return rounds;
+    };
+
+    for (const total of [1, 2, 3, 10, 100]) {
+      const inp = mkConvInput(buildProgressingRounds(total), {
+        pilot_config: {
+          pilot_enabled: false,
+          toggle_env_var: CONVERGENCE_TOGGLE_ENV,
+          review_cap_mode: 'fixed2',
+          max_rounds: 2,
+          max_cumulative_cost_usd: null,
+          max_cumulative_elapsed_hours: null,
+          rollback_state: { active: true, triggered_reasons: ['legacy_rollback'], reverted_to_policy: 'hard_two_round_cap' },
+        },
+      });
+      const dec = evaluateConvergence(inp);
+      expect(dec.allow_continue, `total=${total}`).toBe(true);
+      expect(dec.can_ship, `total=${total}`).toBe(false);
+      expect(dec.stop_reasons, `total=${total}`).toEqual([]);
+    }
+  });
+
+  test('dispatch gate, manifest resume, and receipt unresolvedCapStopAt are count-invariant across 0, 2, 3, 10, 100', () => {
+    for (const n of COUNTS) {
+      const fx = makeTempRepo(`feat/invariance-${n}`);
+      const c1 = fx.commit('src.ts', `export const v = ${n + 1};\n`, 'feat: change');
+      const sum0 = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+      if (n > 0) {
+        fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+        fs.writeFileSync(sum0.file, JSON.stringify({
+          v: 1,
+          branch: fx.branch,
+          slug: sum0.slug,
+          external_prior_rounds: n,
+          external_prior_full: n,
+          rounds: [],
+          stops: [],
+        }, null, 2));
+      }
+
+      // Dispatch gate allows fresh pass identically at 0, 2, 3, 10, 100
+      const gate = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, {
+        kind: 'pass',
+        nextStep: 'full',
+        base: 'main',
+        priorRounds: n,
+        priorFull: n,
+      });
+      expect(gate?.allowed, `dispatch count=${n} reason=${gate?.reason}`).toBe(true);
+
+      // Interrupted manifest resume matches identically at 0, 2, 3, 10, 100
+      const passDir = path.join(fx.root, `pass-${n}`);
+      fs.mkdirSync(passDir, { recursive: true });
+      const ledgerFile = path.join(passDir, 'review-ledger.jsonl');
+      fs.writeFileSync(ledgerFile, JSON.stringify({ event: 'rendered' }) + '\n');
+      const mfPath = path.join(passDir, 'pass-manifest.json');
+      const tok = '11111111-1111-4111-8111-111111111111';
+      fs.writeFileSync(mfPath, JSON.stringify({ out: passDir, ledger: ledgerFile, diff_base: c1.head, log_starts: { review: tok } }));
+      const canResume = matchesOriginalInterruptedManifest(
+        fx.repoDir,
+        mfPath,
+        { out: passDir, ledger: ledgerFile, diff_base: c1.head, log_starts: { review: tok } },
+        n,
+        2,
+        [{ token: tok, file: '/tmp/start.json', skill: 'review', wtree: c1.tree, started_at: '2026-12-22T04:00:00Z', branch: fx.branch }],
+        { admittedInProgress: true },
+      );
+      expect(canResume, `resume count=${n}`).toBe(true);
+
+      // Receipt unresolvedCapStopAt allows clean head identically at 0, 2, 3, 10, 100
+      const recCheck = branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { head: c1.head, tree: c1.tree, base: 'main' });
+      expect(recCheck.blocked, `receipt clean count=${n}`).toBe(false);
+
+      // Preflight lines never say "capped"
+      if (n > 0) {
+        const preLines = formatBranchPreflightLines({
+          branch: fx.branch, rounds: n, cap: 2, full: n, scoped: 0, runs: 1, heads: 1, unconsumedCount: 0,
+          evidenceLine: 'REVIEW_EVIDENCE: none', ambiguousLines: [],
+        });
+        expect(preLines.join('\n')).not.toContain('PR_REVIEW_ROUTE: capped');
+      }
+    }
+  });
+});
+
+describe('Refusal replay: 7 closed and 9 new in round 3, with a recorded closures_not_greater_than_new stop', () => {
+  test('9 new > 7 closed, rounds=3/2, persisted stop_captain_rescope: closures_not_greater_than_new: next legitimate round proceeds, while unresolved critical blocks shipping', () => {
+    const fx = makeTempRepo('fix/rescope-successor-and-approval-race');
+    const c1 = fx.commit('src.ts', 'export const step = 1;\n', 'p1 commit');
+    const c2 = fx.commit('src.ts', 'export const step = 2;\n', 'p2 fixes');
+    const c3 = fx.commit('src.ts', 'export const step = 3;\n', 'p3 fixes');
+    const c4 = fx.commit('src.ts', 'export const step = 4;\n', 'p4 fixes for 9 p3 findings');
+
+    const sum0 = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+    fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+    fs.mkdirSync(path.dirname(sum0.review_log), { recursive: true });
+
+    const p1Ids = ['src.ts:1:p1-a', 'src.ts:2:p1-b', 'src.ts:3:p1-c'];
+    const p2Ids = Array.from({ length: 7 }, (_, i) => `src.ts:${10 + i}:p2-defect-${i + 1}`);
+    const p3Ids = Array.from({ length: 9 }, (_, i) => `src.ts:${30 + i}:p3-new-${i + 1}`);
+
+    const t1 = '2026-12-22T01:00:00.000Z';
+    const t2 = '2026-12-22T02:00:00.000Z';
+    const t3 = '2026-12-22T03:00:00.000Z';
+
+    // Persist p1-p3 ledger with rounds=3/2 AND the stop an older gstack recorded
+    fs.writeFileSync(sum0.file, JSON.stringify({
+      v: 1,
+      branch: fx.branch,
+      slug: sum0.slug,
+      rounds: [
+        { id: 'r1', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: t1, completed_at: t1, status: 'issues_found', blocking_open: p1Ids, evidence_paths: [] },
+        { id: 'r2', pass_id: 'p2', round_kind: 'full', source: 'dispatch', head: c2.head, tree: c2.tree, wtree: c2.tree, started_at: t2, completed_at: t2, status: 'issues_found', blocking_open: p2Ids, evidence_paths: [] },
+        { id: 'r3', pass_id: 'p3', round_kind: 'full', source: 'dispatch', head: c3.head, tree: c3.tree, wtree: c3.tree, started_at: t3, completed_at: t3, status: 'issues_found', blocking_open: p3Ids, convergence_mode: true, convergence_round: 3, evidence_paths: [] },
+      ],
+      stops: [
+        {
+          at: '2026-12-22T03:05:00.000Z',
+          head: c3.head,
+          tree: c3.tree,
+          rounds: 3,
+          cap: 2,
+          source: 'cap-refusal',
+          reason: `PR_ROUND_CAP: branch=${fx.branch} rounds=3/2 head=${c3.head} tree=${c3.tree} wtree=${c3.tree} dirty=false (convergence stopped (stop_captain_rescope: closures_not_greater_than_new))`,
+          unresolved_blockers: p3Ids,
+          evidence_paths: [],
+        },
+      ],
+    }, null, 2));
+
+    const mkLogFinding = (id: string, status: 'open' | 'verified_closed', head: string, sev: 'high' | 'medium' = 'medium') => ({
+      root_cause_id: id,
+      severity: sev,
+      blocking: true,
+      action: status === 'open' ? 'open' : 'closed',
+      status,
+      path: 'src.ts',
+      line: 1,
+      summary: id,
+      evidence: { reproducer_type: 'test_case', reference: `test/${id}.ts`, revision_sha: head },
+    });
+
+    fs.writeFileSync(sum0.review_log, [
+      {
+        skill: 'review', via: 'ship', pass: 1, commit_full: c1.head, tree: c1.tree, status: 'issues_found', completed: true, timestamp: t1,
+        review_binding: { state: 'verified', start_wtree: c1.tree, end_wtree: c1.tree },
+        findings: p1Ids.map((id) => mkLogFinding(id, 'open', c1.head, 'high')),
+      },
+      {
+        skill: 'review', via: 'ship', pass: 2, commit_full: c2.head, tree: c2.tree, status: 'issues_found', completed: true, timestamp: t2,
+        review_binding: { state: 'verified', start_wtree: c2.tree, end_wtree: c2.tree },
+        findings: [
+          ...p1Ids.map((id) => mkLogFinding(id, 'verified_closed', c2.head, 'high')),
+          ...p2Ids.map((id) => mkLogFinding(id, 'open', c2.head, 'high')),
+        ],
+      },
+      {
+        skill: 'review', via: 'ship', pass: 3, commit_full: c3.head, tree: c3.tree, status: 'issues_found', completed: true, timestamp: t3,
+        review_binding: { state: 'verified', start_wtree: c3.tree, end_wtree: c3.tree },
+        findings: [
+          ...p2Ids.map((id) => mkLogFinding(id, 'verified_closed', c3.head, 'high')),
+          ...p3Ids.map((id) => mkLogFinding(id, 'open', c3.head, 'medium')),
+        ],
+      },
+    ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+
+    // 1. Persisted closures_not_greater_than_new stop must NOT be treated as a permanent stop lock
+    expect(isPermanentStopLock({
+      source: 'cap-refusal',
+      rounds: 3,
+      reason: 'PR_ROUND_CAP: branch=fix/x rounds=3/2 (convergence stopped (stop_captain_rescope: closures_not_greater_than_new))',
+    })).toBe(false);
+
+    // 2. Live convergence gate + dispatch gate + CLI planner must admit round 4 on c4!
+    const summary = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+    const ledger = branchRounds.readBranchRoundLedger(summary.file, fx.branch, summary.slug);
+    const liveGate = evaluateLiveConvergenceGate(fx.repoDir, fx.env, { summary, ledger, base: 'main' });
+    expect(liveGate.allowed, `liveGate reason=${liveGate.reason}`).toBe(true);
+    expect(liveGate.decision?.allow_continue).toBe(true);
+    expect(liveGate.decision?.can_ship).toBe(false);
+    expect(liveGate.stopReasons).toEqual([]);
+
+    const dispGate = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main' });
+    expect(dispGate?.allowed, `dispGate reason=${dispGate?.reason}`).toBe(true);
+
+    const planRes = fx.runBin('gstack-review-plan', ['--base', 'main', '--json']);
+    expect(planRes.status, planRes.stderr).toBe(0);
+    const planJson = JSON.parse(planRes.stdout) as { next: { step: string; readOnly?: boolean }; branch_round_cap?: { blocked?: boolean } };
+    expect(planJson.next.step).toBe('full');
+    expect(planJson.next.readOnly).toBeUndefined();
+    expect(planJson.branch_round_cap?.blocked).toBe(false);
+
+    // 3. Now simulate an unresolved CRITICAL security finding at c4: shipping MUST remain strictly blocked!
+    const t4 = '2026-12-22T04:00:00.000Z';
+    const ledNow = JSON.parse(fs.readFileSync(summary.file, 'utf8'));
+    ledNow.rounds.push({
+      id: 'r4', pass_id: 'p4', round_kind: 'full', source: 'dispatch', head: c4.head, tree: c4.tree, wtree: c4.tree,
+      started_at: t4, completed_at: t4, status: 'issues_found', blocking_open: ['src.ts:99:critical-auth-bypass'], evidence_paths: [],
+    });
+    fs.writeFileSync(summary.file, JSON.stringify(ledNow, null, 2));
+    fs.appendFileSync(summary.review_log, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 4, commit_full: c4.head, tree: c4.tree, status: 'issues_found', completed: true, timestamp: t4,
+      review_binding: { state: 'verified', start_wtree: c4.tree, end_wtree: c4.tree },
+      findings: [
+        ...p3Ids.map((id) => mkLogFinding(id, 'verified_closed', c4.head, 'medium')),
+        {
+          id: 'src.ts:99:critical-auth-bypass',
+          root_cause_id: 'src.ts:99:critical-auth-bypass',
+          slug: 'critical-auth-bypass',
+          severity: 'critical',
+          blocking: true,
+          action: 'open',
+          status: 'open',
+          path: 'src.ts',
+          line: 99,
+          summary: 'Critical auth bypass allows unauthenticated admin access',
+          evidence: { reproducer_type: 'test_case', reference: 'test/auth-bypass.test.ts', revision_sha: c4.head },
+        },
+      ],
+    }) + '\n');
+
+    const receiptAtCrit = branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { head: c4.head, tree: c4.tree, base: 'main' });
+    expect(receiptAtCrit.blocked).toBe(true);
+    if (receiptAtCrit.blocked) expect(receiptAtCrit.blockers).toContain('src.ts:99:critical-auth-bypass');
+
+    const sumCrit = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+    const ledCrit = branchRounds.readBranchRoundLedger(sumCrit.file, fx.branch, sumCrit.slug);
+    const critConv = evaluateLiveConvergenceGate(fx.repoDir, fx.env, { summary: sumCrit, ledger: ledCrit, base: 'main' });
+    expect(critConv.decision?.can_ship).toBe(false);
+    expect(critConv.decision?.decision).toBe('stop_critical_defect');
+  });
+
+  test('stale cap-only persisted stop (ledger PR_ROUND_CAP + persisted fixed2/rollback/max_rounds state) never blocks clean exact-head review or landing', () => {
+    const fx = makeTempRepo('feat/stale-cap-stop');
+    const c1 = fx.commit('src.ts', 'export const s = 1;\n', 'c1');
+    const c2 = fx.commit('src.ts', 'export const s = 2;\n', 'c2');
+    const sum0 = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+    fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+    fs.mkdirSync(path.dirname(sum0.review_log), { recursive: true });
+
+    const t1 = '2026-12-22T01:00:00.000Z';
+    const t2 = '2026-12-22T02:00:00.000Z';
+    // Stale cap-only stop in ledger + stale reasonless PR-body stop at rounds=3
+    fs.writeFileSync(sum0.file, JSON.stringify({
+      v: 1,
+      branch: fx.branch,
+      slug: sum0.slug,
+      rounds: [
+        { id: 'r1', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: t1, completed_at: t1, status: 'clean', blocking_open: [], evidence_paths: [] },
+        { id: 'r2', pass_id: 'p2', round_kind: 'full', source: 'dispatch', head: c2.head, tree: c2.tree, wtree: c2.tree, started_at: t2, completed_at: t2, status: 'clean', blocking_open: [], evidence_paths: [] },
+      ],
+      stops: [
+        {
+          at: '2026-12-22T02:05:00.000Z',
+          head: c2.head,
+          tree: c2.tree,
+          rounds: 3,
+          cap: 2,
+          source: 'stop',
+          reason: 'PR_ROUND_CAP',
+          unresolved_blockers: [],
+          evidence_paths: [],
+        },
+        {
+          at: '2026-12-22T02:06:00.000Z',
+          head: c2.head,
+          tree: c2.tree,
+          rounds: 3,
+          cap: 2,
+          source: 'cap-refusal',
+          reason: `PR_ROUND_CAP: branch=${fx.branch} rounds=3/2 (reached the 2-round review cap (3/2))`,
+          unresolved_blockers: [],
+          evidence_paths: [],
+        },
+      ],
+    }, null, 2));
+    fs.writeFileSync(sum0.review_log, [
+      { skill: 'review', via: 'ship', pass: 1, commit_full: c1.head, tree: c1.tree, status: 'clean', completed: true, timestamp: t1, review_binding: { state: 'verified', start_wtree: c1.tree, end_wtree: c1.tree }, findings: [] },
+      { skill: 'review', via: 'ship', pass: 2, commit_full: c2.head, tree: c2.tree, status: 'clean', completed: true, timestamp: t2, review_binding: { state: 'verified', start_wtree: c2.tree, end_wtree: c2.tree }, findings: [] },
+    ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+
+    // Also write a stale persisted convergence state with fixed2 / pilot_enabled:false / max_rounds:2 / rollback_state.active:true
+    const convPath = convergenceStatePath(fx.env, sum0.slug, fx.branch);
+    fs.mkdirSync(path.dirname(convPath), { recursive: true });
+    fs.writeFileSync(convPath, JSON.stringify({
+      pilot_config: {
+        pilot_enabled: false,
+        review_cap_mode: 'fixed2',
+        max_rounds: 2,
+        rollback_state: { active: true, triggered_reasons: ['legacy_rollback'] },
+      },
+    }, null, 2));
+
+    const stalePrBody = '## Summary\n\n```gstack-receipt-runs\n' + JSON.stringify({
+      run: 'old-cap-run', head: c2.head, mark: 'stop', reason: 'PR_ROUND_CAP', review_loop: { passes: 3, rounds: 3, blocking_found: 0 },
+    }) + '\n```\n';
+
+    // Clean landing on c2 must NOT be blocked by stale cap-only stops
+    const landCheck = branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { head: c2.head, tree: c2.tree, base: 'main', body: stalePrBody });
+    expect(landCheck.blocked, landCheck.blocked ? landCheck.reason : '').toBe(false);
+
+    // Pushing c3 and dispatching another review must NOT be blocked by stale cap-only stops
+    fx.commit('src.ts', 'export const s = 3;\n', 'c3');
+    const dispCheck = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main', prBody: stalePrBody });
+    expect(dispCheck?.allowed, `dispCheck reason=${dispCheck?.reason}`).toBe(true);
+
+    // Ledger history is preserved verbatim (zero deletion of old count-only stop records)
+    const persistedAfter = JSON.parse(fs.readFileSync(sum0.file, 'utf8')) as { stops: Array<{ reason: string; rounds: number }> };
+    expect(persistedAfter.stops).toHaveLength(2);
+    expect(persistedAfter.stops[0]!.reason).toBe('PR_ROUND_CAP');
+    expect(persistedAfter.stops[1]!.rounds).toBe(3);
+  });
+
+  test('mixed-reason stops preserve every binding safety/owner/spend/critical restriction even alongside count-only or closures_not_greater_than_new text', () => {
+    const mixedCases: Array<{ label: string; stop: Parameters<typeof isPermanentStopLock>[0] }> = [
+      { label: 'cap + critical defect', stop: { source: 'cap-refusal', rounds: 3, reason: 'PR_ROUND_CAP: branch=fix/x rounds=3/2 (convergence stopped (stop_critical_defect: unresolved_critical_defect); reached the 2-round review cap (3/2))' } },
+      { label: 'closures_not_greater_than_new + material_scope_drift', stop: { source: 'cap-refusal', rounds: 3, reason: 'PR_ROUND_CAP: branch=fix/x rounds=3/2 (convergence stopped (stop_captain_rescope: closures_not_greater_than_new,material_scope_drift))' } },
+      { label: 'closures_not_greater_than_new + repeated_identical_findings', stop: { source: 'cap-refusal', rounds: 3, reason: 'PR_ROUND_CAP: branch=fix/x rounds=3/2 (convergence stopped (stop_captain_rescope: closures_not_greater_than_new,repeated_identical_findings))' } },
+      { label: 'cap + explicit spend ceiling', stop: { source: 'stop', rounds: 3, reason: 'PR_ROUND_CAP: branch=fix/x rounds=3/2 (stop_objective_cost_ceiling: cumulative objective cost ($120.00) reached ceiling ($100.00))' } },
+      { label: 'cap + explicit human stop', stop: { source: 'stop', rounds: 3, explicit_human_stop: true, reason: 'PR_ROUND_CAP: owner halted pending security review' } },
+      { label: 'cap + prior_r171_stop_locked', stop: { source: 'cap-refusal', rounds: 3, reason: 'PR_ROUND_CAP: prior_r171_stop_locked; reached the 2-round review cap (3/2)' } },
+    ];
+    for (const c of mixedCases) {
+      expect(isPermanentStopLock(c.stop), c.label).toBe(true);
+      expect(isHardPermanentStopLock(c.stop), c.label).toBe(true);
+    }
+
+    // Live dispatch & receipt stay blocked when a mixed-reason stop sits in the branch ledger
+    const fxMix = makeTempRepo('feat/mixed-reason-stop');
+    const mc1 = fxMix.commit('src.ts', 'export const m = 1;\n', 'mc1');
+    const mc2 = fxMix.commit('src.ts', 'export const m = 2;\n', 'mc2');
+    const mSum = branchRounds.readBranchRoundSummary(fxMix.repoDir, fxMix.env, { base: 'main' })!;
+    fs.mkdirSync(path.dirname(mSum.file), { recursive: true });
+    fs.writeFileSync(mSum.file, JSON.stringify({
+      v: 1, branch: fxMix.branch, slug: mSum.slug,
+      rounds: [],
+      stops: [{
+        at: '2026-12-22T02:00:00.000Z', head: mc1.head, tree: mc1.tree, rounds: 3, cap: 2, source: 'cap-refusal',
+        reason: 'PR_ROUND_CAP: branch=feat/mixed-reason-stop rounds=3/2 (convergence stopped (stop_captain_rescope: closures_not_greater_than_new,material_scope_drift))',
+        unresolved_blockers: [], evidence_paths: [],
+      }],
+    }, null, 2));
+    expect(branchRounds.evaluateDispatchGate(fxMix.repoDir, fxMix.env, { kind: 'pass', nextStep: 'full', base: 'main' })?.allowed).toBe(false);
+    expect(branchRounds.unresolvedCapStopAt(fxMix.repoDir, fxMix.env, { head: mc2.head, tree: mc2.tree, base: 'main' }).blocked).toBe(true);
+  });
+
+  test('a wrong --prior-rounds/--prior-full on one dispatch never locks the branch: the next correct call dispatches', () => {
+    const fx = makeTempRepo('feat/wrong-prior-flags');
+    fx.git(['remote', 'set-url', 'origin', path.join(fx.root, 'origin.git')]);
+    seedRounds(fx, 2);
+    const out = path.join(fx.root, 'p3');
+    const wrong = fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '1', '--json']);
+    expect(wrong.status, wrong.stderr).toBe(0);
+    const pass = (dir: string, id: string, prior: string[]) => fx.runBin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', dir, '--pass', id, '--', '--gate-tagged', '0', ...prior]);
+    const first = pass(out, 'p3', ['--prior-rounds', '2', '--prior-full', '1']);
+    expect(first.status, first.stdout + first.stderr).toBe(0);
+    const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+    const ledger = JSON.parse(fs.readFileSync(sum.file, 'utf8'));
+    // The state the wrong flags left behind on the affected branch: an external round no local record backs.
+    fs.writeFileSync(sum.file, JSON.stringify({ ...ledger, external_prior_rounds: 1, external_prior_full: 1, rounds: ledger.rounds.filter((r: { pass_id: string }) => r.pass_id !== 'p3') }, null, 2));
+    fs.rmSync(out, { recursive: true, force: true });
+    for (const prior of [[], ['--prior-rounds', '2', '--prior-full', '2'], ['--prior-rounds', '7', '--prior-full', '1']]) {
+      const plan = fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', ...prior, '--json']);
+      const parsed = JSON.parse(plan.stdout) as { next: { step: string; reason: string }; branch_round_cap?: { blocked?: boolean } };
+      expect(parsed.next.step, parsed.next.reason).toBe('full');
+      expect(parsed.branch_round_cap?.blocked).toBe(false);
+    }
+    const again = pass(path.join(fx.root, 'p3b'), 'p3b', []);
+    expect(again.status, again.stdout + again.stderr).toBe(0);
+    expect(again.stdout + again.stderr).not.toContain('authoritative_round_count_mismatch');
+  }, 60_000);
+
+  test('exact-head approval cannot be reused across different heads and Captain rejection blocks dispatch', () => {
+    const fxAppr = makeTempRepo('feat/approval-binding');
+    const a1 = fxAppr.commit('src.ts', 'export const a = 1;\n', 'a1');
+    const a2 = fxAppr.commit('src.ts', 'export const a = 2;\n', 'a2');
+
+    // Approve read_only_review for a1 ONLY
+    const addA1 = fxAppr.runBin('gstack-approvals', [
+      'add', '--ask', `Authorize read-only verification at ${a1.head}`,
+      '--scope', `read_only_review ${a1.head}`,
+      '--words', 'Approved read-only pass on exact head a1',
+      '--by', 'Maintainer Lead', '--outcome', 'approved', '--branch', fxAppr.branch,
+    ]);
+    expect(addA1.status, addA1.stderr).toBe(0);
+
+    // Exact-head approval matches a1, MUST NOT match a2 (no cross-head reuse!)
+    expect(branchRounds.readAuthorizedReadOnlyReview(fxAppr.repoDir, fxAppr.env, fxAppr.branch, a1.head)).not.toBeNull();
+    expect(branchRounds.readAuthorizedReadOnlyReview(fxAppr.repoDir, fxAppr.env, fxAppr.branch, a2.head)).toBeNull();
+
+    // Captain rejection on a2 strictly blocks dispatch on a2
+    const rejA2 = fxAppr.runBin('gstack-approvals', [
+      'add', '--ask', `Reject read-only verification at ${a2.head}`,
+      '--scope', `read_only_review ${a2.head}`,
+      '--words', 'Hold a2 until security follow-up lands',
+      '--by', 'Maintainer Lead', '--outcome', 'rejected', '--branch', fxAppr.branch,
+    ]);
+    expect(rejA2.status, rejA2.stderr).toBe(0);
+    const rejGate = branchRounds.evaluateDispatchGate(fxAppr.repoDir, fxAppr.env, { kind: 'pass', nextStep: 'full', base: 'main', postReview: true });
+    expect(rejGate?.allowed).toBe(false);
+    expect(rejGate?.reason).toContain('Captain rejected read_only_review');
+  });
+});
+
+describe('Negative controls remain strictly fail-closed', () => {
+  test('repeated identical open findings with 0 closures stop immediately without extra review work', () => {
+    const h1 = shaHex(1);
+    const h2 = shaHex(2);
+    const inp = mkConvInput([
+      {
+        round_number: 1, pr_ref: 'example/repo#99', evaluated_head_sha: h1, evaluated_tree_sha: shaHex(101), evaluated_at_utc: '2026-12-22T01:00:00Z', scope_drift_detected: false,
+        findings: [
+          mkFinding('f1', 'rc-sql-injection', 'high', 'open', h1),
+          mkFinding('f2', 'rc-race-cond', 'medium', 'open', h1),
+        ],
+      },
+      {
+        round_number: 2, pr_ref: 'example/repo#99', evaluated_head_sha: h2, evaluated_tree_sha: shaHex(102), evaluated_at_utc: '2026-12-22T02:00:00Z', scope_drift_detected: false,
+        findings: [
+          mkFinding('f3', 'rc-sql-injection', 'high', 'open', h2),
+          mkFinding('f4', 'rc-race-cond', 'medium', 'open', h2),
+        ],
+      },
+    ]);
+    const res = evaluateConvergence(inp);
+    expect(res.allow_continue).toBe(false);
+    expect(res.can_ship).toBe(false);
+    expect(res.decision).toBe('stop_captain_rescope');
+    expect(res.stop_reasons).toContain('repeated_identical_findings');
+  });
+
+  test('ineffective fix loop (reopened identical finding without net progress) stops immediately', () => {
+    const h1 = shaHex(1);
+    const h2 = shaHex(2);
+    const h3 = shaHex(3);
+    const inp = mkConvInput([
+      {
+        round_number: 1, pr_ref: 'example/repo#99', evaluated_head_sha: h1, evaluated_tree_sha: shaHex(101), evaluated_at_utc: '2026-12-22T01:00:00Z', scope_drift_detected: false,
+        findings: [mkFinding('f1', 'rc-osc', 'high', 'open', h1)],
+      },
+      {
+        round_number: 2, pr_ref: 'example/repo#99', evaluated_head_sha: h2, evaluated_tree_sha: shaHex(102), evaluated_at_utc: '2026-12-22T02:00:00Z', scope_drift_detected: false,
+        findings: [mkFinding('f2', 'rc-osc', 'high', 'verified_closed', h2)],
+      },
+      {
+        round_number: 3, pr_ref: 'example/repo#99', evaluated_head_sha: h3, evaluated_tree_sha: shaHex(103), evaluated_at_utc: '2026-12-22T03:00:00Z', scope_drift_detected: false,
+        findings: [mkFinding('f3', 'rc-osc', 'high', 'reopened', h3)],
+      },
+    ]);
+    const res = evaluateConvergence(inp);
+    expect(res.allow_continue).toBe(false);
+    expect(res.can_ship).toBe(false);
+    expect(res.decision).toBe('stop_captain_rescope');
+    expect(res.stop_reasons).toContain('ineffective_fix_loop');
+  });
+
+  test('unresolved security/privacy/data-loss blockers, scope drift, explicit spend ceiling, and explicit human stop still block cleanly', () => {
+    const h1 = shaHex(1);
+    const h2 = shaHex(2);
+
+    // 1. Unresolved critical security/privacy/data-loss defect blocks shipping & halts
+    const critInp = mkConvInput([
+      { round_number: 1, pr_ref: 'example/repo#99', evaluated_head_sha: h1, evaluated_tree_sha: shaHex(101), evaluated_at_utc: '2026-12-22T01:00:00Z', scope_drift_detected: false, findings: [mkFinding('c1', 'rc-1', 'high', 'open', h1), mkFinding('c2', 'rc-2', 'high', 'open', h1)] },
+      { round_number: 2, pr_ref: 'example/repo#99', evaluated_head_sha: h2, evaluated_tree_sha: shaHex(102), evaluated_at_utc: '2026-12-22T02:00:00Z', scope_drift_detected: false, findings: [mkFinding('c3', 'rc-1', 'high', 'verified_closed', h2), mkFinding('c4', 'rc-2', 'critical', 'open', h2)] },
+    ]);
+    const critRes = evaluateConvergence(critInp);
+    expect(critRes.can_ship).toBe(false);
+    expect(critRes.allow_continue).toBe(false);
+    expect(critRes.decision).toBe('stop_critical_defect');
+
+    // 2. Material scope drift still stops and persists as a real permanent stop lock
+    const driftInp = mkConvInput([
+      { round_number: 1, pr_ref: 'example/repo#99', evaluated_head_sha: h1, evaluated_tree_sha: shaHex(101), evaluated_at_utc: '2026-12-22T01:00:00Z', scope_drift_detected: false, findings: [mkFinding('d1', 'rc-1', 'high', 'open', h1)] },
+      { round_number: 2, pr_ref: 'example/repo#99', evaluated_head_sha: h2, evaluated_tree_sha: shaHex(102), evaluated_at_utc: '2026-12-22T02:00:00Z', scope_drift_detected: true, findings: [mkFinding('d2', 'rc-1', 'high', 'verified_closed', h2), mkFinding('d3', 'rc-2', 'medium', 'open', h2)] },
+    ]);
+    const driftRes = evaluateConvergence(driftInp);
+    expect(driftRes.allow_continue).toBe(false);
+    expect(driftRes.stop_reasons).toContain('material_scope_drift');
+    expect(isPermanentStopLock({ source: 'cap-refusal', reason: 'convergence stopped (stop_captain_rescope: material_scope_drift)' })).toBe(true);
+    expect(isHardPermanentStopLock({ source: 'stop', explicit_human_stop: true, reason: 'Owner stopped PR' })).toBe(true);
+
+    // 3. Explicit spending limit strictly halts continuation
+    const costInp = mkConvInput([
+      { round_number: 1, pr_ref: 'example/repo#99', evaluated_head_sha: h1, evaluated_tree_sha: shaHex(101), evaluated_at_utc: '2026-12-22T01:00:00Z', scope_drift_detected: false, findings: [mkFinding('e1', 'rc-1', 'high', 'open', h1)] },
+      { round_number: 2, pr_ref: 'example/repo#99', evaluated_head_sha: h2, evaluated_tree_sha: shaHex(102), evaluated_at_utc: '2026-12-22T02:00:00Z', scope_drift_detected: false, findings: [mkFinding('e2', 'rc-1', 'high', 'verified_closed', h2), mkFinding('e3', 'rc-2', 'low', 'open', h2)] },
+    ], {
+      pilot_config: buildPilotPolicyConfig({ max_cumulative_cost_usd: 20 }, {}),
+    });
+    const costRes = evaluateConvergence(costInp);
+    expect(costRes.allow_continue).toBe(false);
+    expect(costRes.decision).toBe('stop_objective_cost_ceiling');
+
+    // 4. Unresolved data-loss/privacy blocker blocks receipt at ANY round count (even round 1!)
+    const fx = makeTempRepo('feat/blocker-round1');
+    const c1 = fx.commit('src.ts', 'export const pii = true;\n', 'c1');
+    const sum0 = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+    fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+    fs.writeFileSync(sum0.file, JSON.stringify({
+      v: 1, branch: fx.branch, slug: sum0.slug,
+      rounds: [{ id: 'r1', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: '2026-12-22T01:00:00.000Z', completed_at: '2026-12-22T01:05:00.000Z', status: 'issues_found', blocking_open: ['src.ts:1:pii-leak'], evidence_paths: [] }],
+      stops: [],
+    }, null, 2));
+    const checkR1 = branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { head: c1.head, tree: c1.tree, base: 'main' });
+    expect(checkR1.blocked).toBe(true);
+    if (checkR1.blocked) expect(checkR1.blockers).toContain('src.ts:1:pii-leak');
+
+    // 5. Explicit human stop blocks dispatch & receipt
+    const fxHuman = makeTempRepo('feat/explicit-human-stop');
+    const hc1 = fxHuman.commit('src.ts', 'export const h = 1;\n', 'hc1');
+    const hSum = branchRounds.readBranchRoundSummary(fxHuman.repoDir, fxHuman.env, { base: 'main' })!;
+    fs.mkdirSync(path.dirname(hSum.file), { recursive: true });
+    fs.writeFileSync(hSum.file, JSON.stringify({
+      v: 1, branch: fxHuman.branch, slug: hSum.slug,
+      rounds: [],
+      stops: [{ at: '2026-12-22T01:00:00.000Z', head: hc1.head, tree: hc1.tree, rounds: 1, cap: 2, source: 'stop', explicit_human_stop: true, reason: 'Owner hold pending security sign-off', unresolved_blockers: [], evidence_paths: [] }],
+    }, null, 2));
+    expect(branchRounds.unresolvedCapStopAt(fxHuman.repoDir, fxHuman.env, { head: hc1.head, tree: hc1.tree, base: 'main' }).blocked).toBe(true);
+    expect(branchRounds.evaluateDispatchGate(fxHuman.repoDir, fxHuman.env, { kind: 'pass', nextStep: 'full', base: 'main' })?.allowed).toBe(false);
+
+    // 6. Rollback telemetry never recommends reverting to a 2-round cap
+    const rb = evaluateRollback({
+      r3_plus_post_merge_escapes: 0, r3_plus_post_merge_reverts: 0,
+      merges_with_unresolved_verified_blockers: 1, counter_reset_bypasses: 0, runaway_unstopped_loops: 0,
+      pilot_safe_completion_rate: 0.9, baseline_safe_completion_rate: 0.9,
+      pilot_cost_per_correct_shipment_usd: 10, baseline_cost_per_correct_shipment_usd: 10,
+      pilot_median_elapsed_hours_to_safe_land: 1, baseline_median_elapsed_hours_to_safe_land: 1,
+    });
+    expect(rb.rollback_triggered).toBe(true);
+    expect(rb.revert_to_hard_two_round_cap).toBe(false);
+    expect(rb.recommended_cap_mode).toBe('convergence');
+  });
+});
+
+describe('every protection fires at rounds 0, 1, 2, 3, 10 and 100, and nothing else does', () => {
+  for (const n of [0, 1, 2, 3, 10, 100]) {
+    test(`after ${n} rounds`, () => {
+      const fx = makeTempRepo(`feat/protect-${n}`);
+      const fix = seedRounds(fx, n);
+      const gate = (env: Record<string, string> = {}, o: Partial<Parameters<typeof branchRounds.evaluateDispatchGate>[2]> = {}) =>
+        branchRounds.evaluateDispatchGate(fx.repoDir, { ...fx.env, ...env }, { kind: 'pass', nextStep: 'full', base: 'main', ...o })!;
+
+      const open = gate();
+      expect(open.allowed, open.reason).toBe(true);
+      expect(open.summary.rounds).toBe(n);
+
+      const spend = gate({ GSTACK_OBJECTIVE_MAX_COST_USD: '50', GSTACK_OBJECTIVE_LIST_COST_USD: '51' });
+      expect(spend.allowed).toBe(false);
+      expect(spend.reason).toContain('objective_cost_ceiling_reached');
+      expect(gate({ GSTACK_OBJECTIVE_MAX_COST_USD: '50', GSTACK_OBJECTIVE_LIST_COST_USD: '49' }).allowed).toBe(true);
+
+      const conv = convergenceStatePath(fx.env, fix.slug, fx.branch);
+      fs.mkdirSync(path.dirname(conv), { recursive: true });
+      fs.writeFileSync(conv, JSON.stringify({ lineage: { current_pr_elapsed_wall_seconds: 7200 } }));
+      const elapsed = gate({ GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '1' });
+      expect(elapsed.allowed).toBe(false);
+      expect(elapsed.reason).toContain('objective_elapsed_time_ceiling_reached');
+      expect(gate({ GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '10' }).allowed).toBe(true);
+      fs.rmSync(conv);
+
+      for (const shape of [{ kind: 'pass' }, { kind: 'plan' }, { kind: 'stage' }, { kind: 'plan', postReview: true }] as const) {
+        const unapproved = gate({}, { ...shape, readOnly: true });
+        expect(unapproved.allowed, JSON.stringify(shape)).toBe(false);
+        expect(unapproved.reason).toContain('read_only_review authorization required for exact HEAD');
+      }
+
+      if (n > 0) {
+        const drifted = makeTempRepo(`feat/drift-${n}`);
+        seedRounds(drifted, n, { scope_drift_detected: true });
+        const drift = branchRounds.evaluateDispatchGate(drifted.repoDir, drifted.env, { kind: 'pass', nextStep: 'full', base: 'main' })!;
+        expect(drift.allowed).toBe(false);
+        expect(drift.reason).toContain('material_scope_drift');
+      }
+
+      const rejected = fx.runBin('gstack-approvals', ['add', '--ask', `Read-only review of ${fix.head}`, '--scope', `read_only_review ${fix.head}`, '--words', 'No, hold this head', '--by', 'Maintainer Lead', '--outcome', 'rejected', '--branch', fx.branch]);
+      expect(rejected.status, rejected.stderr).toBe(0);
+      const held = gate();
+      expect(held.allowed).toBe(false);
+      expect(held.reason).toContain('rejected read_only_review');
+    }, 120_000);
+  }
+});

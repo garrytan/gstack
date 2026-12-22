@@ -433,7 +433,7 @@ export const RELEASE_RESULT_CODES = {
   REVIEW_LOOP_EXCEPTION_INVALID: {
     anchor: 'review-loop-exception-invalid', doc: 'crew/docs/troubleshooting.md',
     summary: '--review-loop-exception was removed with fix-check grants (GST-3562 part 4), so write and finish refuse it and write nothing',
-    fix: 'drop the flag: an open finding at the round cap ships only as a ruled note the owner records with gstack-approvals rule',
+    fix: 'drop the flag: an open finding at an explicit stop ships only as a ruled note the owner records with gstack-approvals rule',
   },
   CI_CARRY_TREE_LOG_UNBOUND: {
     anchor: 'ci-carry-tree-log-unbound', doc: 'crew/docs/troubleshooting.md',

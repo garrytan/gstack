@@ -11,6 +11,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { atCap, overCap, roundOf } from '../lib/autoplan-budget';
 import { detectDocsOnly, docsClassPath } from '../lib/autoplan-scope';
 import { ROOT, SMALL_PLAN } from './helpers/autoplan-run-fixture';
 import { capyRunner, phaseVia, readJsonl, readRunJson, writePlan } from './helpers/autoplan-capy';
@@ -79,15 +80,29 @@ describe('a quiet revise after a capped one', () => {
 });
 
 describe('round budget', () => {
-  test('a new unattended run defaults to two rounds per phase', () => {
+  test('a new unattended run has no default round cap', () => {
     const s = start();
-    expect(s.first.stdout).toMatch(/^ROUNDS: ceo=1\/2 eng=1\/2 max_rounds=2 host_spend=unknown$/m);
-    expect(readRunJson(s.out).max_rounds).toBe(2);
+    expect(s.first.stdout).toMatch(/^ROUNDS: ceo=1\/none eng=1\/none max_rounds=none host_spend=unknown$/m);
+    expect(readRunJson(s.out).max_rounds).toBeNull();
   });
 
-  test('a resumed run keeps the max_rounds it persisted', () => {
+  test('a resumed run drops the default cap an older gstack persisted: every phase dispatches at round 3, 10 and 100', () => {
     const s = start();
-    fs.writeFileSync(path.join(s.out, 'run.json'), JSON.stringify({ ...readRunJson(s.out), max_rounds: 1 }, null, 2) + '\n');
+    const old = readRunJson(s.out);
+    delete old.max_rounds_explicit;
+    fs.writeFileSync(path.join(s.out, 'run.json'), JSON.stringify({ ...old, max_rounds: 2 }, null, 2) + '\n');
+    expect(r.ap(['status', '--out', s.out]).stdout).toMatch(/^ROUNDS: ceo=1\/none eng=1\/none max_rounds=none /m);
+    for (const round of [3, 10, 100]) {
+      const history = Array.from({ length: round - 1 }, () => ({ event: 'reopened', phase: 'ceo' }));
+      const state = { ...old, max_rounds: null, history };
+      expect(roundOf(state, 'ceo')).toBe(round);
+      expect(atCap(state, 'ceo')).toBe(false);
+      expect(overCap(state, 'ceo')).toBe(false);
+    }
+  });
+
+  test('a resumed run keeps the round cap its owner set', () => {
+    const s = start(['--max-rounds', '1']);
     expect(r.ap(['resume', '--out', s.out]).status).toBe(0);
     expect(readRunJson(s.out).max_rounds).toBe(1);
     expect(r.ap(['status', '--out', s.out]).stdout).toMatch(/^ROUNDS: ceo=1\/1 eng=1\/1 max_rounds=1 /m);

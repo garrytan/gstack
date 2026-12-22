@@ -147,9 +147,9 @@ describe('next --kind feature: one merged reviewer over the plan and the draft c
     expect(state.phases.dx.skipped).toBe('no developer-facing scope detected (lean)');
     expect(state.outside_enabled).toBe(false);
     expect(ps.outside).toMatchObject({ status: 'disabled', outcome: 'not_run', reason: 'lean' });
-    expect(state.max_rounds).toBe(1);
+    expect(state.max_rounds).toBeNull();
     expect(state.carry_forward).toBe(false);
-    expect(first.stdout).toMatch(/^LEAN: one reviewer \(ceo\+eng lenses\), native voice only, rounds<=1, one gate revision, no carry check \(R65; --full restores every phase and voice\)$/m);
+    expect(first.stdout).toMatch(/^LEAN: one reviewer \(ceo\+eng lenses\), native voice only, one gate revision, no carry check \(R65; --full restores every phase and voice\)$/m);
     expect(first.stdout.match(/^ATTEMPT: /gm)).toHaveLength(1);
     expect(first.stdout).toMatch(/^ATTEMPT: \S+ phase=eng voice=native /m);
   });
@@ -288,7 +288,7 @@ describe('which runs are lean', () => {
     const s = start('capy-full', ['--full']);
     expect(s.lean).toBeUndefined();
     expect(s.phase_order).toEqual(['ceo', 'eng']);
-    expect(s.max_rounds).toBe(2);
+    expect(s.max_rounds).toBeNull();
     expect(s.carry_forward).toBeUndefined();
   });
 

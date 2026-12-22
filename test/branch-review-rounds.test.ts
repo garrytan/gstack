@@ -171,9 +171,9 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     // Fresh --run ship-run-2 starts pre-PR (no PR open): preflight sees 2 prior branch rounds.
     const pf2 = f.run('gstack-ship-preflight', ['--base', 'main', '--run', 'ship-run-2']);
     expect(pf2.status, String(pf2.stdout) + String(pf2.stderr)).toBe(0);
-    expect(String(pf2.stdout)).toContain('PR_REVIEW_HISTORY: pr=none branch=feat-prepr-overrun rounds=2 cap=2 full=2');
+    expect(String(pf2.stdout)).toContain('PR_REVIEW_HISTORY: pr=none branch=feat-prepr-overrun rounds=2 full=2');
     expect(String(pf2.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
-    expect(String(pf2.stdout)).toMatch(/PR_REVIEW_ROUTE: capped /);
+    expect(String(pf2.stdout)).toMatch(/PR_REVIEW_ROUTE: full /);
 
     // gstack-review-plan refuses Round 3 even when caller omits --prior-rounds.
     const plan3 = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);

@@ -149,7 +149,7 @@ describe('prReviewHistory', () => {
     }));
     const h = prReviewHistory(body);
     expect(h).toMatchObject({ rounds: 3, full: 3, scoped: 0, fix_checks: 0, runs: 0, stubs: 1, heads: 1, first_full: sha('b'), last_full: sha('b') });
-    expect(reviewRoute(h).route).toBe('read-only');
+    expect(reviewRoute(h).route).toBe('full');
 
     const scopedBody = placeRunEntry('## Summary\nprose\n', stopMarker({
       head: sha('c'),
@@ -170,7 +170,7 @@ describe('prReviewHistory', () => {
       stopSame,
     ].reduce((b, e) => placeRunEntry(b, e), '## Summary\nprose\n');
     expect(prReviewHistory(sameHead)).toMatchObject({ rounds: 2, full: 2, stubs: 1, runs: 0 });
-    expect(reviewRoute(prReviewHistory(sameHead)).route).toBe('read-only');
+    expect(reviewRoute(prReviewHistory(sameHead)).route).toBe('full');
 
     // Stub written at head A after pass 1, then stop written at head B after pass 2 for the same run.
     const acrossHeads = [
@@ -243,7 +243,7 @@ describe('prReviewHistory', () => {
     // Subsequent new run writes a receipt: stopped rounds are preserved alongside the new receipt.
     const withNewRun = placeReceipt(stopped, receipt(sha('b'), { passes: 1, rounds: 1 }, { run: 'r2' }));
     expect(prReviewHistory(withNewRun)).toMatchObject({ rounds: 3, full: 3, runs: 1, stubs: 1, heads: 2, first_full: sha('a'), last_full: sha('b') });
-    expect(reviewRoute(prReviewHistory(withNewRun)).route).toBe('read-only');
+    expect(reviewRoute(prReviewHistory(withNewRun)).route).toBe('full');
 
     // Publishing a fresh body via mergeBodySections also preserves the live stopped run's rounds.
     const freshBody = placeReceipt('## Summary\nupdated\n', receipt(sha('b'), { passes: 1, rounds: 1 }, { run: 'r2' }));
@@ -265,7 +265,7 @@ describe('prReviewHistory', () => {
     // Reusing the same run id at a different head after a stop keeps the earlier stopped rounds.
     const reusedReceipt = placeReceipt(stopped, receipt(sha('b'), { passes: 1, rounds: 1 }, { run: 'r1' }));
     expect(prReviewHistory(reusedReceipt)).toMatchObject({ rounds: 3, full: 3, runs: 1, stubs: 1, heads: 2, first_full: sha('a'), last_full: sha('b') });
-    expect(reviewRoute(prReviewHistory(reusedReceipt)).route).toBe('read-only');
+    expect(reviewRoute(prReviewHistory(reusedReceipt)).route).toBe('full');
 
     const reusedStub = placeRunEntry(stopped, runStub({ head: sha('b'), run: 'r1', status: 'started', loop: loop({ passes: 1, rounds: 1 }) }));
     expect(prReviewHistory(reusedStub)).toMatchObject({ rounds: 3, full: 3, runs: 0, stubs: 2, heads: 2 });
@@ -283,7 +283,7 @@ describe('prReviewHistory', () => {
       runStub({ head: sha('b'), run: 'r1', status: 'started', loop: loop({ passes: 1, rounds: 1 }) }),
     );
     expect(prReviewHistory(priorReceiptThenStub)).toMatchObject({ rounds: 2, full: 2, runs: 1, stubs: 1, heads: 2 });
-    expect(reviewRoute(prReviewHistory(priorReceiptThenStub)).route).toBe('read-only');
+    expect(reviewRoute(prReviewHistory(priorReceiptThenStub)).route).toBe('full');
 
     // Stop -> void -> replacement stop at the same run and head counts the replacement once, not twice.
     const voidThenRestop = placeRunEntry(
@@ -294,7 +294,7 @@ describe('prReviewHistory', () => {
       stopMarker({ head: sha('a'), tree: sha('1'), run: 'r1', at: '2026-12-13T00:01:00Z', review_loop: loop({ passes: 1, rounds: 1 }) }),
     );
     expect(prReviewHistory(voidThenRestop)).toMatchObject({ rounds: 1, full: 1, runs: 0, stubs: 1, heads: 1 });
-    expect(reviewRoute(prReviewHistory(voidThenRestop)).route).toBe('final');
+    expect(reviewRoute(prReviewHistory(voidThenRestop)).route).toBe('full');
   });
 
   // Value: protects=stopFrom and stopReviewLoop apply the same rowTime (review_binding.started_at over timestamp) boundary;
@@ -324,7 +324,7 @@ describe('prReviewHistory', () => {
   test('official outside-only passes with passes=0 and rounds=2 preserve cumulative 2 across receipts and stops without breaking legacy fix_checks or 0-round stops', () => {
     const single = placeReceipt('', receipt(sha('a'), { passes: 0, blocking_found: 0, deferred: 0, rounds: 2 }, { run: 'outside-2' }));
     expect(prReviewHistory(single)).toMatchObject({ rounds: 2, full: 2, scoped: 0, runs: 1, stubs: 0 });
-    expect(reviewRoute(prReviewHistory(single)).route).toBe('read-only');
+    expect(reviewRoute(prReviewHistory(single)).route).toBe('full');
 
     let twoRuns = placeReceipt('', receipt(sha('a'), { passes: 0, blocking_found: 0, deferred: 0, rounds: 1 }, { run: 'outside-r1' }));
     twoRuns = placeReceipt(twoRuns, receipt(sha('b'), { passes: 0, blocking_found: 0, deferred: 0, rounds: 1 }, { run: 'outside-r2' }));
@@ -351,7 +351,7 @@ describe('prReviewHistory', () => {
     let body = placeRunEntry('## Summary\n', priorMarker({ head: sha('b'), rounds: 1, full: 1 }));
     body = placeReceipt(body, r2);
     expect(prReviewHistory(body)).toMatchObject({ rounds: 2, full: 2, scoped: 0, runs: 2, stubs: 0 });
-    expect(reviewRoute(prReviewHistory(body)).route).toBe('read-only');
+    expect(reviewRoute(prReviewHistory(body)).route).toBe('full');
     expect(isReceiptBlocked(r2, receiptRuns(body))).toBeNull();
 
     // Repeated placement replaces the singleton instead of duplicating it.
@@ -444,24 +444,24 @@ describe('route (F1: the merge head gets a full review; a re-check is advice onl
     expect(reviewRoute({ full: 0 })).toMatchObject({ route: 'first' });
   });
 
-  test('after one full round a new head gets a fresh full review, its last before merge, never the re-check', () => {
-    expect(reviewRoute({ full: 1 })).toMatchObject({ route: 'final', reason: expect.stringContaining('round 2 of 2') });
+  test('after one full round a new head gets a fresh full review (counts are telemetry-only)', () => {
+    expect(reviewRoute({ full: 1 })).toMatchObject({ route: 'full', reason: expect.stringContaining('telemetry-only') });
   });
 
-  test('at the cap a new head gets one read-only full review', () => {
-    expect(reviewRoute({ full: 2 })).toMatchObject({ route: 'read-only', reason: expect.stringContaining('no fix round') });
-    expect(reviewRoute({ full: 3 }).route).toBe('read-only');
+  test('after two or more full rounds a new head still gets a fresh full review with no round cap', () => {
+    expect(reviewRoute({ full: 2 })).toMatchObject({ route: 'full', reason: expect.stringContaining('no round limit') });
+    expect(reviewRoute({ full: 3 }).route).toBe('full');
   });
 
   test('a re-check carry from an old receipt adds no full round, so it never moves the route', () => {
     const r1 = receipt(sha('a'), { passes: 1, rounds: 1 }, { run: 'r1' });
     const body = placeReceipt(placeReceipt('', r1), carried(r1, sha('b'), 'scoped re-check by x (range-diff 3 lines)'));
-    expect(reviewRoute(prReviewHistory(body)).route).toBe('final');
+    expect(reviewRoute(prReviewHistory(body)).route).toBe('full');
   });
 
-  test('the history line carries no drift or re-check-blocker fields', () => {
+  test('the history line carries no drift, cap, or re-check-blocker fields', () => {
     const line = historyLine('7', prReviewHistory(placeReceipt('', receipt(sha('a'), { passes: 1, rounds: 1 }))));
-    expect(line).toStartWith('PR_REVIEW_HISTORY: pr=#7 rounds=1 cap=2 full=1 ');
+    expect(line).toStartWith('PR_REVIEW_HISTORY: pr=#7 rounds=1 full=1 ');
     expect(line).not.toMatch(/drift|recheck_blocked/);
   });
 });

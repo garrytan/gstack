@@ -4,7 +4,7 @@
  * Each class has one deterministic test here; anything that fails it, and any stop outside the four,
  * still stops for the owner.
  *
- * - scoped-fix-check: removed with fix-check grants (GST-3562 part 4); refused, so a convergence or fixed2 cap stop goes to the lane's
+ * - scoped-fix-check: removed with fix-check grants (GST-3562 part 4); refused, so a convergence stop goes to the lane's
  *   Captain. The class stays in NO_STOP_CLASSES so receipts written before still validate.
  * - test-timeout-fix: a fix whose every changed line, all in test files, only raises a timeout value.
  * - pregate-flake-rerun: one rerun of a failed pregate case at the same tree (CREW rule 16). One per branch.
@@ -115,7 +115,7 @@ export function checkNoStop(i: NoStopInput): NoStopVerdict {
   const cls = i.cls as NoStopClass;
   if (!i.reason.trim() || !i.evidence.trim()) return { ok: false, reason: 'a no-stop record needs a reason and evidence that resolves (run id, commit or file)' };
   const record = { class: cls, reason: i.reason.trim(), evidence: i.evidence.trim() };
-  if (cls === 'scoped-fix-check') return { ok: false, reason: "scoped-fix-check was removed with fix-check grants (GST-3562 part 4): a convergence or fixed2 cap stop goes to the lane's Captain, who ships it with notes or parks it" };
+  if (cls === 'scoped-fix-check') return { ok: false, reason: "scoped-fix-check was removed with fix-check grants (GST-3562 part 4): a convergence stop goes to the lane's Captain, who ships it with notes or parks it" };
   if (cls === 'pregate-flake-rerun' && i.prior.some(r => r.class === cls)) return { ok: false, reason: `one ${cls} per branch is recorded already; a second goes to the owner` };
   if (cls === 'pregate-flake-rerun') return { ok: true, record, detail: 'one rerun at the same tree (rule 16): green is flaky, red again is real' };
   if (cls === 'autoplan-regate') return { ok: false, reason: 'gstack-autoplan decides re-gates at the gate (lib/autoplan-carry.ts), never by hand' };

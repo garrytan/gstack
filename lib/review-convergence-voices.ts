@@ -99,6 +99,7 @@ export interface TrendRoundDedup {
 export interface MatchedTrendResult {
   unaccountedPriorBlocker: boolean;
   verifiedClosures: number;
+  unchangedOpen: number;
   newSubstantive: number;
   trendNewSubstantive: number;
   trendOpenCount: number;
@@ -117,6 +118,7 @@ export function computeMatchedVoiceTrend(
 ): MatchedTrendResult {
   let unaccountedPriorBlocker = false;
   let verifiedClosures = 0;
+  let unchangedOpen = 0;
   let newSubstantive = 0;
   let trendNewSubstantive = 0;
   let trendOpenCount = 0;
@@ -137,6 +139,7 @@ export function computeMatchedVoiceTrend(
     return {
       unaccountedPriorBlocker,
       verifiedClosures,
+      unchangedOpen: 0,
       newSubstantive: curDedup.openCount,
       trendNewSubstantive: curDedup.openCount,
       trendOpenCount: curDedup.openCount,
@@ -177,7 +180,8 @@ export function computeMatchedVoiceTrend(
       recurringClosed += 1;
       if (isV2 && curRc.max_rank >= 3 && !curRc.is_regression) reopenedSerious += 1;
     }
-    if (!wasOpenInPrev) newSubstantive += 1;
+    if (wasOpenInPrev) unchangedOpen += 1;
+    else newSubstantive += 1;
     const isFirstTimeNew = !wasOpenInPrev && !isRecurring && !curRc.is_regression && curRc.max_severity !== "critical" && curRc.allOpenFromFirstTimeVoice === true;
     if (isFirstTimeNew) continue;
     trendOpenCount += 1;
@@ -201,6 +205,7 @@ export function computeMatchedVoiceTrend(
   return {
     unaccountedPriorBlocker,
     verifiedClosures,
+    unchangedOpen,
     newSubstantive,
     trendNewSubstantive,
     trendOpenCount,
@@ -260,8 +265,7 @@ export function isLegacyReasonlessCapStopReconciled(
   if (entry.explicit_human_stop === true) return false;
   const raw = typeof entry.reason === "string" ? entry.reason.trim() : "";
   if (raw.length > 0 && !/^PR_ROUND_CAP$/i.test(raw)) return false;
-  const passes = entry.review_loop?.passes ?? entry.review_loop?.rounds ?? entry.rounds ?? 0;
-  if (passes > 2) return false;
+  // Round counts are telemetry-only; never restrict legacy cap reconciliation by pass count.
   if (localStops.some((s) => isHardPermanentStopLock(s))) return false;
   const isGenuineReversibleCap = (s: LocalStopMatchLike): boolean => {
     if (s.source !== "cap-refusal" && s.reversible_opt_out !== true) return false;

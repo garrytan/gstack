@@ -222,7 +222,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   Absent = every gate keeps its effort. GSTACK_CODEX_EFFORT
 #                           #   overrides it per run, /codex --effort per request;
 #                           #   /spec keeps medium (120 s budget).
-# review_cap_mode: convergence # convergence | fixed2. convergence: default-ON evidence-gated unbounded convergence continuation (zero round-count stops/approvals while unique root causes fall under cost/elapsed/defect ceilings); fixed2: restore hard 2-round cap
+# review_cap_mode: convergence # convergence (always active; fixed2 accepted as legacy no-op alias — review rounds are never capped by count; stops only on repeated identical findings, ineffective fix loops, scope drift, unresolved critical blockers, or explicit spend/human stops)
 # review_effort_tiers: on   # on | off. on: audits, trail reviewers and watchers
 #                           #   (nothing that can block a ship) run at light effort on
 #                           #   the same model; every reviewer keeps full.
@@ -433,7 +433,7 @@ lookup_default() {
     agent_model) echo "" ;; # empty = host (agents keep their own model); gstack-models resolve --role agent
     ux_design_model) echo "" ;; # empty = falls back to agent_model (then host); gstack-models resolve --role ux_design
     codex_effort) echo "" ;; # empty = each gate's own effort; /codex --effort, then GSTACK_CODEX_EFFORT, win (gstack-codex-probe run-with-timeout --effort)
-    review_cap_mode) echo "convergence" ;; # convergence | fixed2 — default-ON convergence review continuation or hard 2-round cap opt-out
+    review_cap_mode) echo "convergence" ;; # convergence — review rounds are uncapped by count (fixed2 accepted only as a legacy no-op alias)
     review_effort_tiers) echo "on" ;; # on | off — gstack-review-plan effort tiers (docs/model-policy.md#reasoning-effort)
     persistent_guard) echo "on" ;; # on | off — interactive Codex Persistent-mode safety notice (docs/model-policy.md#persistent-mode-guardrail)
     harness_start_hook) echo "" ;; # on | off — empty = each harness registration keeps its saved choice, else on (docs/hosts.md#start-hook)

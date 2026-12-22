@@ -129,6 +129,8 @@ export function readState(out: string): RunState {
   // The directory may have been moved or copied: paths inside it are re-rooted on every read.
   const previous = state.out;
   state.out = path.resolve(out);
+  // A cap the owner never set is an older gstack's default round cap: rounds are telemetry, so it no longer binds.
+  if (!state.max_rounds_explicit) state.max_rounds = null;
   for (const ps of Object.values(state.phases ?? {})) syncSeatProjection(ps);
   if (previous && previous !== state.out) {
     const reroot = (p: string | undefined) => (p && p.startsWith(previous + path.sep) ? path.join(state.out, path.relative(previous, p)) : p);

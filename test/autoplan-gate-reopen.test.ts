@@ -46,6 +46,10 @@ describe('GATE_WILL_REOPEN_REVIEW: whether relaying this gate now means a second
     expect(willReopenLine(no({ max_rounds: 1 }), '/o')).toBe('GATE_WILL_REOPEN_REVIEW: no (every phase rec reopens is at its round cap)');
     expect(willReopenLine(no({ lean: { kind: 'feature' }, max_rounds: 1, phase_order: ['eng'] }), '/o')).toBe('GATE_WILL_REOPEN_REVIEW: no (lean run: accepted changes apply without re-review)');
     expect(willReopenLine(no({ max_rounds: null as unknown as number }), '/o')).toBe('GATE_WILL_REOPEN_REVIEW: no (uncapped run: no round cap to finish first)');
+    // an unattended run has no cap: it folds fixes before its first owner ask, and relays the gate after that round
+    const unattended = (history: typeof reopened | []) => no({ max_rounds: null as unknown as number, session_kind: 'unattended', history: history as typeof base.history } as Partial<typeof base>);
+    expect(willReopenLine(unattended([]), '/o')).toStartWith('GATE_WILL_REOPEN_REVIEW: yes (rec reopens ceo,eng for a first confirm round: ceo=1/uncapped eng=1/uncapped)');
+    expect(unattended(reopened).will_reopen).toEqual([]);
     // a phase revise might add (Design, DX) never ran, so it has no round to finish first
     const unpinned = no({ scope_flags: {} as typeof base.scope_flags, history: reopened });
     expect(unpinned.reopens).toEqual(['ceo', 'design', 'dx', 'eng']);
@@ -81,7 +85,7 @@ function roundOneGate(name: string): { out: string; plan: string; gateOut: strin
 describe('the round-1 gate of a --full run', () => {
   test('prints GATE_WILL_REOPEN_REVIEW: yes and gate_cost.will_reopen_review; render --captain refuses with CAPTAIN_BRIEF_WILL_REOPEN unless --allow-reopen', () => {
     const { out, gateOut } = roundOneGate('round1');
-    expect(gateOut).toMatch(/^GATE_WILL_REOPEN_REVIEW: yes \(rec reopens [a-z,]+ with review rounds left: /m);
+    expect(gateOut).toMatch(/^GATE_WILL_REOPEN_REVIEW: yes \(rec reopens [a-z,]+ for a first confirm round: /m);
     expect(gateOut).not.toContain('RELAY:');
     const again = r.ap(['next', '--out', out, '--json']);
     expect(again.status, again.stderr).toBe(0);
@@ -106,7 +110,7 @@ describe('the round-1 gate of a --full run', () => {
     expect(allowed.stderr).toContain('(CAPTAIN_BRIEF_WILL_REOPEN)');
   });
 
-  test('pre-owner revise at gate_pending runs Round 2 first; its round-cap gate relays without --allow-reopen', () => {
+  test('pre-owner revise at gate_pending runs Round 2 first; the gate after it relays without --allow-reopen', () => {
     const { out, plan } = roundOneGate('preowner');
     const v2 = path.join(path.dirname(plan), 'plan-v2.md');
     fs.writeFileSync(v2, PLAN.replace('cap 30 s, jitter 10%.', 'cap 30 s, jitter 10%. After 8 attempts the job moves to a dead-letter table an operator can replay.'));
@@ -123,7 +127,7 @@ describe('the round-1 gate of a --full run', () => {
     expect(run.status).toBe('gate_pending');
     expect(run.gate_rev).toBe(2);
     expect(run.history.filter((h: any) => h.event === 'reopened').length).toBeGreaterThan(0);
-    expect(last).toMatch(/^GATE_WILL_REOPEN_REVIEW: no \(every phase rec reopens is at its round cap\)$/m);
+    expect(last).toMatch(/^GATE_WILL_REOPEN_REVIEW: no \(uncapped run: no round cap to finish first\)$/m);
     expect(last).toContain(`RELAY: gstack-owner-brief render --captain --out ${out} `);
     const again = r.ap(['next', '--out', out, '--json']);
     const cost = JSON.parse(again.stdout.trim().split('\n').filter(l => l.startsWith('{')).pop()!).gate_cost;

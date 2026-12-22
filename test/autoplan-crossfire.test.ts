@@ -278,7 +278,7 @@ Call stripe.charges.create in src/billing.ts when upgrading a workspace plan.
     const st = readRun(out);
     expect(st.crossfire.size_risk).toBe('high_risk_irreversible');
     expect(st.crossfire.planned_seats).toBe(3);
-    expect(st.max_rounds).toBeGreaterThanOrEqual(2);
+    expect(st.max_rounds).toBeNull();
     expect(st.phases.eng.seats['seat-2'].status).toBe('running');
 
     const seats: Array<{ seat: 'native' | 'outside' | 'seat-2'; model: string }> = [
@@ -847,7 +847,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const after = readRun(out);
     expect(after.crossfire.size_risk).toBe('high_risk_irreversible');
     expect(after.crossfire.planned_seats).toBe(3);
-    expect(after.max_rounds).toBeGreaterThanOrEqual(2);
+    expect(after.max_rounds).toBeNull();
     expect(after.status).toBe('running');
   }, 30_000);
 

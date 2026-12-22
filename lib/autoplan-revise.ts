@@ -200,11 +200,9 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
       crossfireEscalated = true;
       if (esc.plan.planned_seats >= 2 && !consentDenied && !offline && esc.plan.disabled_reason !== 'no_outside') { state.outside_enabled = true; delete state.outside_not_run; }
       else if (offline || consentDenied) { state.outside_enabled = false; state.outside_not_run = { reason: offline ? 'offline' : 'consent_missing', detail: consent && !consent.allowed ? consent.lines[0] : 'GSTACK_OFFLINE=1 disables external Crossfire seats' }; }
-      if (esc.plan.size_risk === 'high_risk_irreversible' && !state.max_rounds_explicit && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
       journal(out, { event: 'crossfire_escalated', k, size_risk: esc.plan.size_risk, planned_seats: esc.plan.planned_seats, risk_signals: esc.plan.risk_signals });
     }
   }
-  if (state.crossfire?.size_risk === 'high_risk_irreversible' && !state.max_rounds_explicit && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
   const escalatedPhases = crossfireEscalated && state.crossfire
     ? opened.filter(p => {
         const ps = state.phases[p];

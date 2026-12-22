@@ -1,0 +1,10 @@
+### Changed
+- Review rounds no longer have a limit. `/gstack-ship` and `/review` dispatch round 3, 10 or 100 on the same terms as round 1; the count is only reported. A round that finds more than it closes no longer stops the review either.
+- `/autoplan` no longer stops an unattended review after two rounds (or a lean one after one) and closes it with findings still open. `--max-rounds` still sets a cap when you want one, and a run an older gstack started drops the default it saved.
+- The old switches for a two-round cap (`review_cap_mode: fixed2`, `GSTACK_REVIEW_CAP_MODE`, `GSTACK_REVIEW_CONVERGENCE_ROLLBACK`, `GSTACK_REVIEW_CONVERGENCE_PILOT=0`) are accepted and do nothing.
+
+### Fixed
+- Explicit spend and time ceilings, scope drift and a rejected `read_only_review` now stop a review from the first round, not only after the second.
+- A review still stops when the same findings come back with none closed, or when fixes keep reopening findings that were closed.
+- One dispatch with a wrong `--prior-rounds` or `--prior-full` no longer locks the branch out of every later review.
+- A stop an older gstack recorded only because of a round count no longer blocks dispatch, the receipt or the queue. A stop that also names a safety, spend, owner or critical-defect reason still does, and every record stays in the ledger as written.

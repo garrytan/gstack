@@ -97,14 +97,12 @@ const HELP = `gstack-review-plan — the review depth of the next /ship step (do
                             (one targeted reader on HEAD, TARGETED_DELTA: names the range) when the only change since is docs the
                             receipt cannot carry the record across (a money, security or numeric claim; GST-1598)
   --post-review             plan the Step 9 that /ship Step 16 stage 2.1 inserted for edits after the review bound (finish's
-                            behavior STOP): they plan as a fix to a gate-class path, never a note, so below the round cap
-                            it is a pass on the range, and at the cap it stops for the lane's Captain; pass --pass and --last
-                            as the loop left them
+                            behavior STOP): they plan as a fix to a gate-class path, never a note, so they get a pass on
+                            the range; pass --pass and --last as the loop left them
   --pr <n>                  the PR whose platform review counts under review.platform on (default: this branch's PR)
   --prior-rounds <n>        R51 rounds earlier /ship runs on this PR already spent (printed as pr_rounds=)
-  --prior-full <n>          the full rounds among them: under review_cap_mode=convergence (default), continuation past
-                            2 rounds is evidence-gated on falling unique root causes; under review_cap_mode=fixed2, 2 full rounds
-                            hit PR_ROUND_CAP (no third fix round; blocker goes to the lane's Captain, never the owner).
+  --prior-full <n>          the full rounds among them. Both counts are telemetry: no number of rounds stops a review; it
+                            stops on evidence (the same findings back, a fix loop, scope drift, a ceiling or a hold).
                             Both come from the PR_REVIEW_FLAGS: line gstack-ship-preflight prints (gstack-ship-receipt history)
                             (docs/review-policy.md#rounds-per-pull-request; GST-2673)
   --declare-risk <classes>  risk classes the lane declares for the diff (comma list of ${RISK_CLASSES.join(', ')}): they join
@@ -114,8 +112,8 @@ const HELP = `gstack-review-plan — the review depth of the next /ship step (do
 Mode (R65, the base policy's review key): review.panel all (default) keeps today's panel on every class. review.panel risk
 (opt-in; its one-reader shape has not passed a no-loss replay) runs lean off risk class, and review.panel off everywhere: lean runs one reader: risk class gets the merged reader on review.risk_model
 (the native adversarial brief plus the checklists, the Red Team and the targeted brief), non-risk code the single reader at the
-lane's reasoning (cross-family when it publishes numbers), docs the core read, tests one batched testing reader (R51); repeat passes are convergence-gated by
-default (fixed2 opt-out restores the 2-round cap). review.platform on (any panel): a light diff with no numeric claims whose PR
+lane's reasoning (cross-family when it publishes numbers), docs the core read, tests one batched testing reader (R51); repeat passes stop on
+evidence, never on a round count. review.platform on (any panel): a light diff with no numeric claims whose PR
 carries capy-ai[bot]'s review at HEAD plans NEXT: platform and a planned SKIP for every reader.
 Depth (R51, risk not size): full on gate class, a risk class (money, auth, secret, security, data, review.risk_paths) or any DEPTH_ERROR;
 standard only by --depth-floor or a raise; otherwise light. TARGETED: the money,
@@ -169,7 +167,7 @@ function main(): number {
   if (!root) { process.stderr.write('gstack-review-plan: run it inside a git checkout\n'); return EXIT.fail; }
   process.chdir(root);
   const retired = ['--grant', '--fix-checks', '--round-grant', '--stop', '--fix-check-prompt'].filter(has);
-  if (retired.length) { process.stderr.write(`gstack-review-plan: ${retired.join(', ')}: fix-checks, round grants and owner grants were removed in GST-3562 part 4; a PR at its round cap goes to the lane's Captain (crew/docs/troubleshooting.md#pr-round-cap)\n`); return EXIT.usage; }
+  if (retired.length) { process.stderr.write(`gstack-review-plan: ${retired.join(', ')}: fix-checks, round grants and owner grants were removed in GST-3562 part 4; a stopped PR goes to the lane's Captain (crew/docs/troubleshooting.md#pr-round-cap)\n`); return EXIT.usage; }
   const priorRounds = Number(flag('--prior-rounds') ?? '0');
   const priorFull = Number(flag('--prior-full') ?? '0');
   if (![priorRounds, priorFull].every(n => Number.isInteger(n) && n >= 0)) { process.stderr.write('gstack-review-plan: --prior-rounds and --prior-full need integers >= 0 (PR_REVIEW_FLAGS: from gstack-ship-preflight)\n'); return EXIT.usage; }
@@ -469,7 +467,7 @@ function main(): number {
           && branchSummary.unresolved_blockers.length === 0
           && !branchSummary.unlocated_blocking,
         );
-        const postRound2 = branchSummary.full >= 2 || pass >= 2 || effectivePriorFull >= 2 || (pass + effectivePriorFull) >= 2;
+        // Round counts are telemetry-only; narrow recheck eligibility never depends on round count.
         const explicitPass1Full = flag('--pass1-depth') === 'full';
         const priorNonRisk = Boolean(
           !explicitPass1Full
@@ -504,7 +502,6 @@ function main(): number {
           && !hasNarrowExcludedPath
           && !postReview
           && !has('--read-only')
-          && !(resolveReviewCapMode(process.env).mode === 'fixed2' && postRound2)
           && !has('--blocking-open')
           && !has('--fixed-blocking')
           && !has('--touched-gate')
@@ -876,7 +873,7 @@ function main(): number {
       } else if (!sameNeedsVoices) {
         plan.next = { step: 'targeted', reason: `${verifiedReuse.reason} (targeted reader still required)` };
         plan.dispatches = targetedDispatches;
-      } else if (verifiedReuse.head !== headLower || branchSummary.rounds >= branchSummary.cap || pass > 0) {
+      } else if (verifiedReuse.head !== headLower || pass > 0) {
         const keptVoices = plan.dispatches.filter(
           d => (d.role === 'adversarial-native' && sameNeedsNative)
             || (d.role === 'outside-voice' && sameNeedsOutside),
@@ -909,7 +906,7 @@ function main(): number {
   if (
     plan.next.step === 'done' && !postReview && !ruledAll
     && branchSummary && branchSummary.unresolved_blockers.length > 0 && !branchSummary.unlocated_blocking
-    && branchSummary.rounds < branchSummary.cap && !branchSummary.revision.dirty
+    && !branchSummary.revision.dirty
     && !branchSummary.records.some(r =>
       isAuthoritativeForChannel(r, process.env)
       && (r.head.toLowerCase() === head.toLowerCase() || (branchSummary.revision.tree && r.tree === branchSummary.revision.tree))
@@ -923,7 +920,7 @@ function main(): number {
     branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary, claimedTaskId });
     if (branchGate && !branchGate.allowed) {
       if (plan.next.step !== 'stop' || branchSummary.unconsumed_starts.length > 0 || branchSummary.rejected_ship_holds.length > 0) {
-        plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
+        plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: branch review stop reached' };
       }
       plan.dispatches = [];
     } else if (branchGate?.allowed && (branchGate.mode === 'convergence-continue' || branchGate.mode === 'retry-incomplete') && branchGate.convergenceRound && !postReview && !ruledAll && !verifiedReuse) {
@@ -974,7 +971,7 @@ function main(): number {
       citation = citationPlan(plan, pass === 0 && last === 'full' && pass1Depth === 'light' &&
         has('--fixed-blocking') && has('--adversarial-ran') && !!rangeBase && fixRange?.runtime_lines === 0 &&
         !fixRange.touched_gate && !ruledAll && !targeted.classes.length && !active && gateTagged === 0 &&
-        !readers.forbid_paths.length && priorRounds <= 1 && priorFull <= 1 &&
+        !readers.forbid_paths.length &&
         !['--force', '--critical-found', '--fixed-below', '--blocking-open', '--touched-gate', '--post-review', '--gated', '--gate-tagged'].some(has),
         root, flag('--citation-ledger') ?? '', rangeBase ?? '', diffBase, review.risk_paths);
       Object.assign(plan, { citation });
@@ -989,7 +986,7 @@ function main(): number {
       branch: branchSummary.branch,
       rounds: branchSummary.rounds,
       full: branchSummary.full,
-      cap: branchSummary.cap,
+      cap: null,
       blocked: !branchGate.allowed,
       mode: branchGate.mode,
       convergence_round: branchGate.convergenceRound ?? null,

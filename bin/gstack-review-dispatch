@@ -116,16 +116,13 @@ function hydrateOrRefuse(
     if (cmd === 'pass' && hydrated.summary) {
       emitShadowTelemetrySafe(root, 'stop', { nextStep: null, standingAllowed: false, standingMode: 'blocked', snap: snapshotShadowSafe(hydrated.summary), hosted: hydrated.hosted });
     }
-    const prefix = hydrated.summary && hydrated.summary.rounds >= hydrated.summary.cap
-      ? `PR_ROUND_CAP: branch=${hydrated.summary.branch} rounds=${hydrated.summary.rounds}/${hydrated.summary.cap} `
-      : 'STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED ';
+    const prefix = 'STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED ';
     process.stdout.write(`${prefix}(discovered PR review history could not be persisted: ${hydrated.persistError})\n`);
     process.stderr.write(`gstack-review-dispatch ${cmd}: PR_HISTORY_PERSIST_FAILED (${hydrated.persistError})\n`);
     return null;
   }
   if (hydrated.hosted?.hostedError && hydrated.summary) {
-    const prefix = hydrated.summary.rounds >= hydrated.summary.cap ? 'PR_ROUND_CAP' : 'PR_HISTORY_UNAVAILABLE';
-    const line = `${prefix}: branch=${hydrated.summary.branch} rounds=${hydrated.summary.rounds}/${hydrated.summary.cap} (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: ${hydrated.hosted.hostedError})`;
+    const line = `PR_HISTORY_UNAVAILABLE: branch=${hydrated.summary.branch} rounds=${hydrated.summary.rounds} (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: ${hydrated.hosted.hostedError})`;
     emitShadowTelemetrySafe(root, 'stop', { nextStep: null, standingAllowed: false, standingMode: 'blocked', snap: snapshotShadowSafe(hydrated.summary), hosted: hydrated.hosted });
     process.stdout.write(`${line}\n`);
     process.stderr.write(`gstack-review-dispatch ${cmd}: ${line}\n`);
@@ -771,42 +768,6 @@ function pass(): number {
   }
   if (step === 'targeted' && own.includes('--voices')) { process.stderr.write('gstack-review-dispatch pass: NEXT: targeted cannot run with --voices; rerun pass without --voices\n'); return EXIT.usage; }
   if ((step === 'full' || step === 'scoped') && p.next.readOnly && !p.citation && own.includes('--voices')) { process.stderr.write(`gstack-review-dispatch pass: NEXT: ${step} (read-only) cannot run with --voices; rerun pass without --voices\n`); return EXIT.usage; }
-  const capInfo = p.branch_round_cap;
-  const exactHeadVerifiedAtCap = Boolean(
-    capInfo
-    && typeof capInfo.rounds === 'number'
-    && typeof capInfo.cap === 'number'
-    && capInfo.rounds >= capInfo.cap
-    && p.review_evidence?.valid
-    && p.review_evidence.head === capInfo.head
-    && p.review_evidence.tree === capInfo.tree
-    && (capInfo.unresolved_blockers?.length ?? 0) === 0
-    && !capInfo.dirty,
-  );
-  const callerPassedHistory = effectivePlanArgs.includes('--pass') || effectivePlanArgs.includes('--last');
-  const isTaskContinuityReuse = p.task_continuity?.status === 'verified_unchanged'
-    && p.task_continuity?.decision?.review_action === 'reuse_verified_review';
-  const passIdNumMatch = /^p(\d+)$/i.exec(id);
-  const explicitOverCapPassId = Boolean(passIdNumMatch && typeof capInfo?.cap === 'number' && Number(passIdNumMatch[1]) > capInfo.cap);
-  const redundantCappedAttempt = exactHeadVerifiedAtCap && !isTaskContinuityReuse && (
-    (step === 'done' && (own.includes('--voices') || (!callerPassedHistory && explicitOverCapPassId)))
-    || (step === 'voices' && !own.includes('--voices') && !callerPassedHistory)
-  );
-  if (redundantCappedAttempt) {
-    const taskFlagIdxEarly = effectivePlanArgs.indexOf('--task');
-    const claimedTaskIdEarly = taskFlagIdxEarly >= 0 && taskFlagIdxEarly + 1 < effectivePlanArgs.length ? effectivePlanArgs[taskFlagIdxEarly + 1] : undefined;
-    const dupGate = evaluateDispatchGate(root, process.env, {
-      kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'),
-      nextStep: own.includes('--voices') ? 'voices' : 'full', readOnly: false, base, ...planHistory,
-      hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId: claimedTaskIdEarly,
-    });
-    if (dupGate && !dupGate.allowed) {
-      emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: dupGate.mode, snap: snapshotShadowSafe(dupGate.summary), hosted: hydratedPass.hosted });
-      process.stdout.write([...planLines, ...dupGate.lines.filter(l => !planLines.includes(l))].join('\n') + '\n');
-      process.stderr.write(`gstack-review-dispatch pass: ${dupGate.reason ?? 'PR_ROUND_CAP'}\n`);
-      return EXIT.refused;
-    }
-  }
   if (step !== 'full' && step !== 'scoped' && step !== 'fix-check' && step !== 'targeted' && !(step === 'voices' && own.includes('--voices'))) { emitShadowTelemetrySafe(root, step === 'stop' ? 'stop' : 'pass', { nextStep: step, standingAllowed: step !== 'stop', standingMode: step === 'stop' ? 'blocked' : 'non-round', snap: snapshotShadowSafe(hydratedPass.summary), hosted: hydratedPass.hosted }); process.stdout.write([...planLines, `PASS: none next=${step} (no reviewer pass; follow NEXT)`].join('\n') + '\n'); return EXIT.ok; }
   const passLedger = flag('--ledger') ?? path.join(out, 'review-ledger.jsonl');
   const passMerged = path.join(path.resolve(out), 'merged.jsonl');

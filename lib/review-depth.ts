@@ -949,20 +949,13 @@ export interface NextStep { step: Step; reason: string; keepReader?: true; readO
  * fix-check grants are gone (GST-3562 part 4): at the cap a blocker goes to the lane's Captain.
  */
 export function nextStep(h: History, depth?: Depth): NextStep {
-  const n = prCapped(h, h.lean ? leanStep(h, depth) : loopStep(h, depth));
+  const n = h.lean ? leanStep(h, depth) : loopStep(h, depth);
   if (!h.gate || h.adversarialRan || (n.step !== 'stop' && n.step !== 'done')) return n;
   const voices = `gate class: Step 11's ${h.lean ? 'one reader' : 'voices (adversarial, outside, targeted)'} run${h.lean ? 's' : ''}`;
   if (n.step === 'done') return { step: 'voices', reason: `${voices} before the loop is done, then ask again with --adversarial-ran (${n.reason})`, thenDone: true };
   return { step: 'voices', reason: `${voices} before the owner's exit, then ask again with --adversarial-ran (${n.reason})` };
 }
 
-/**
- * R51 per pull request (GST-2673, docs/review-policy.md#rounds-per-pull-request): the rounds earlier /ship runs on this
- * PR spent count against FULL_PASS_CAP with this run's. At the cap a
- * below-floor fix ships as notes and anything else stops with PR_ROUND_CAP for the lane or its Captain, never the owner.
- * A PR already at the cap gets one read-only full review of this head: no fix round, the count does not reopen, and a
- * blocker stops with PR_ROUND_CAP as the lane's Captain's decision.
- */
 const NARROW_RECHECK_REASON = 'narrow follow-up repair on previously reviewed scope: scoped recheck of changed behavior and direct dependencies';
 
 function canNarrowRecheck(h: History): boolean {
@@ -977,44 +970,11 @@ function canNarrowRecheck(h: History): boolean {
     && h.rangeRuntimeLines <= SCOPED_RANGE_LINES;
 }
 
-function prCapped(h: History, n: NextStep): NextStep {
-  const prior = h.priorFull ?? 0;
-  const cap = FULL_PASS_CAP;
-  if (n.step === 'scoped' && n.narrowRecheck && !h.blockingOpen && !h.touchedGate) return n;
-  if (prior >= cap) {
-    if (h.last === 'none') return n.step === 'full' || n.step === 'scoped' ? { step: 'full', reason: `read-only final review (R51): this PR already had ${prior} full review rounds on earlier heads, so this head gets one full review with no fix round; a blocker goes to the lane's Captain as a decision and the count does not reopen`, keepReader: true, readOnly: true } : n;
-    if (n.step === 'done') return n;
-    if (h.fixedBelow && !h.fixedBlocking && !h.blockingOpen && !h.touchedGate && n.step !== 'stop') return { step: 'stop', reason: `a fix followed the read-only final review: ${CAPTAIN_DECIDES}` };
-    if (!h.fixedBlocking && !h.blockingOpen && !h.touchedGate && n.step !== 'stop') return { step: 'done', reason: `read-only final review done (R51): its below-floor findings ship as notes in the PR body and receipt, with no fix round` };
-    return { step: 'stop', reason: `PR_ROUND_CAP: the read-only final review of a PR that already had ${prior} full review rounds found a blocker; the lane's Captain decides (ship with the note, or park), not an owner ask` };
-  }
-  if (!prior || (n.step !== 'full' && n.step !== 'scoped')) return n;
-  const used = prior + h.fullPasses;
-  if (used < cap) return { ...n, reason: `${n.reason}; this PR already had ${prior} full review round${prior === 1 ? '' : 's'} on earlier heads, so this is its full round ${used + 1} of ${cap}${used + 1 === cap ? ', the last' : ''}` };
-  if (h.last !== 'none' && !h.blockingOpen) return used === cap
-    ? { step: 'full', reason: `${READ_ONLY_REVIEW}; this PR already had ${prior} full review round${prior === 1 ? '' : 's'} on earlier heads`, keepReader: true, readOnly: true }
-    : { step: 'stop', reason: `a fix followed the read-only final review: ${CAPTAIN_DECIDES}` };
-  return { step: 'stop', reason: `PR_ROUND_CAP: this PR already had ${used} full review round${used === 1 ? '' : 's'} across its heads and /ship runs; a blocker goes to the lane's Captain (ship with it as a ruled note, or park), not an owner ask` };
-}
-
-const READ_ONLY_REVIEW = 'read-only final review (R51): fixes changed code after the last round, so the final head gets one full review of the whole PR diff (the dispatcher stages it on the merge base) with no fix round (GST-3562 A)';
-const CAPTAIN_DECIDES = "the lane's Captain decides (R51): ship with it as a ruled note, or park";
-
 /**
- * A step that applied fixes in the last allowed round (GST-3562 A, R51): the final head gets one read-only full review, unless
- * the fixes are below-floor and change no runtime lines on a light diff; a fix after that read-only review stops for the lane's
- * Captain. Code a fix changed never ships unread now that the fix-check is gone.
- */
-function capStep(h: History, depth?: Depth): NextStep {
-  if (h.fullPasses > FULL_PASS_CAP) return { step: 'stop', reason: `a fix followed the read-only final review: ${CAPTAIN_DECIDES}` };
-  if (!h.fixedBlocking && !h.touchedGate && depth === 'light' && h.rangeRuntimeLines === 0) return { step: 'done', reason: `round cap ${FULL_PASS_CAP} reached: the below-floor fixes change no runtime lines and ship as notes in the PR body and receipt` };
-  return { step: 'full', reason: READ_ONLY_REVIEW, keepReader: true, readOnly: true };
-}
-
-/**
- * R65's lean table (GSTA-258): pass 1 is the one reviewer; any fix on a risk-class diff, and a fixed blocker or a gate-class
- * edit on any diff, earns the one reviewer's full pass on the range (round 2, the cap; GST-3562 A); below-floor fixes on a
- * light diff ship as notes; capStep says what a fix after round 2 gets.
+ * Lean transition table (round counts are telemetry-only; no review round limit):
+ * pass 1 is the one reviewer; any fix on a risk-class diff, and a fixed blocker or a gate-class
+ * edit on any diff, earns the one reviewer's full pass on the range (never a fix-check);
+ * below-floor fixes on a light diff that touch zero runtime lines ship as notes.
  */
 function leanStep(h: History, depth?: Depth): NextStep {
   if (h.last === 'none') {
@@ -1025,8 +985,7 @@ function leanStep(h: History, depth?: Depth): NextStep {
   if (!h.fixedBlocking && !h.fixedBelow && !h.touchedGate) return { step: 'done', reason: 'the step applied no edits' };
   if (depth === 'light' && !h.fixedBlocking && !h.touchedGate && h.rangeRuntimeLines === 0) return { step: 'done', reason: 'light depth: the below-floor fixes change no runtime lines, so they ship as notes in the PR body and receipt (R65)' };
   if (canNarrowRecheck(h)) return { step: 'scoped', reason: NARROW_RECHECK_REASON, narrowRecheck: true };
-  if (h.fullPasses >= FULL_PASS_CAP) return capStep(h, depth);
-  return { step: 'full', reason: `${h.fixedBlocking ? 'a blocking finding was fixed' : h.touchedGate ? 'a fix touched a gate-class path' : depth === 'light' ? 'below-floor fixes changed runtime lines' : 'below-floor fixes on a risk-class diff'}: round 2 is the one reviewer's full pass on the range, never a fix-check (R51, GST-3562 A)`, keepReader: true };
+  return { step: 'full', reason: `${h.fixedBlocking ? 'a blocking finding was fixed' : h.touchedGate ? 'a fix touched a gate-class path' : depth === 'light' ? 'below-floor fixes changed runtime lines' : 'below-floor fixes on a risk-class diff'}: follow-up pass is the one reviewer's full pass on the range, never a fix-check (R51, GST-3562 A)`, keepReader: true };
 }
 
 function loopStep(h: History, depth?: Depth): NextStep {
@@ -1035,10 +994,8 @@ function loopStep(h: History, depth?: Depth): NextStep {
     return { step: 'full', reason: 'pass 1 reviews the whole diff' };
   }
   const fixed = !!(h.fixedBlocking || h.fixedBelow || h.touchedGate);
-  if (h.blockingOpen && h.fullPasses >= FULL_PASS_CAP) return { step: 'stop', reason: `a blocking finding is open after ${FULL_PASS_CAP} rounds: name it for the owner` };
   if (h.blockingOpen) return { step: 'stop', reason: 'a blocking finding is still open in fix scope: name it for the owner' };
   if (!fixed) return { step: 'done', reason: 'the step applied no edits' };
-  if (h.fullPasses >= FULL_PASS_CAP && !canNarrowRecheck(h)) return capStep(h, depth);
   if (!h.fixedBlocking && !h.touchedGate && depth === 'light' && h.rangeRuntimeLines === 0) return { step: 'done', reason: 'light depth: the below-floor fixes change no runtime lines, so they ship as notes without a fix-check' };
   if (canNarrowRecheck(h)) return { step: 'scoped', reason: NARROW_RECHECK_REASON, narrowRecheck: true };
   if (h.fixedBlocking || h.touchedGate) {
@@ -1049,7 +1006,7 @@ function loopStep(h: History, depth?: Depth): NextStep {
     if (keep) return { step: 'full', reason: `a blocking finding was fixed and ${keep}: full pass on the range` };
     return { step: 'full', reason: `a blocking finding was fixed on a ${depth} diff with ${n} runtime lines in the fix range: full pass on the range, never a scoped pass, so every reader is in the pass record (GST-3562)`, keepReader: true, rangeReaders: true };
   }
-  return { step: 'full', reason: 'below-floor fixes changed code after round 1: round 2 is a full pass on the range, never a fix-check (R51, GST-3562 A)', keepReader: true };
+  return { step: 'full', reason: 'below-floor fixes changed code: follow-up pass is a full pass on the range, never a fix-check (R51, GST-3562 A)', keepReader: true };
 }
 
 // ---------------------------------------------------------------------------

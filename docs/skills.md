@@ -1113,7 +1113,7 @@ sets the defaults that keep it from coming back.
   its PRs is open, through `gstack-archive-check thread`. A thread
   mid-/ship or mid-merge gets `DEFER:` and nothing happens until that work finishes.
 - **Prevent.** One wait on all pending operations, quiet wakes, compact program returns, /gstack-ship run in the pull
-  request's own thread rather than a subagent, convergence-gated review loops (or two rounds under `fixed2` opt-out), and a fresh thread per automation run.
+  request's own thread rather than a subagent, review loops that stop on evidence, and a fresh thread per automation run.
 
 Sample scan output from an earlier threshold configuration (today only a thread marked standing gets `ROTATE`, past 250M; a crew thread past 500M gets `CHECK_IN`; a
 subagent past 50M gets `STOP` or `LOOK`; and a thread holding an open PR never rotates):

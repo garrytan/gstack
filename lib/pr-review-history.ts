@@ -666,23 +666,20 @@ export function stopFrom(rows: readonly Record<string, any>[], since: string, o:
   return { ok: true, head, tree: row.tree };
 }
 
-export type Route = { route: 'first' | 'final' | 'read-only'; reason: string };
+export type Route = { route: 'first' | 'full'; reason: string };
 
 /**
  * What review a head of the PR gets when carry can't keep its receipt (the PR's own lines changed; a head that only
- * merges in the base keeps it). Before any full round: the first review, as today. Below the cap: a fresh full review
- * of this head, the PR's last before merge. At the cap: one read-only full review of the final head, with no fix round,
- * whose blocker goes to the lane's Captain as a decision.
- * A scoped re-check is advice only and never stands in (GST-2673).
+ * merges in the base keeps it). Round counts are strictly telemetry-only (no review round limit): every unreviewed
+ * product change gets a fresh full review. A scoped re-check is advice only and never stands in.
  */
 export function reviewRoute(h: Pick<PrReviewHistory, 'full'>): Route {
   if (!h.full) return { route: 'first', reason: 'no full review round on this PR yet' };
-  if (h.full < FULL_PASS_CAP) return { route: 'final', reason: `the PR had ${h.full} full review round${h.full === 1 ? '' : 's'}; this head gets a fresh full review, the PR's round ${h.full + 1} of ${FULL_PASS_CAP} and its last before merge (R51)` };
-  return { route: 'read-only', reason: `the PR had ${h.full} full review rounds; this head gets one read-only full review: no fix round, a blocker goes to the lane's Captain as a decision, and the count does not reopen (R51)` };
+  return { route: 'full', reason: `the PR has ${h.full} prior full review round${h.full === 1 ? '' : 's'} (telemetry-only; no round limit); this head gets a fresh full review` };
 }
 
 const s12 = (s: string | null) => (s ? s.slice(0, 12) : 'none');
 
 export function historyLine(pr: string, h: PrReviewHistory): string {
-  return `PR_REVIEW_HISTORY: pr=#${pr} rounds=${h.rounds} cap=${FULL_PASS_CAP} full=${h.full} scoped=${h.scoped} fix_checks=${h.fix_checks} rechecks=${h.rechecks} runs=${h.runs} stubs=${h.stubs} heads_reviewed=${h.heads} first_full=${s12(h.first_full)} last_full=${s12(h.last_full)} source=${h.source}`;
+  return `PR_REVIEW_HISTORY: pr=#${pr} rounds=${h.rounds} full=${h.full} scoped=${h.scoped} fix_checks=${h.fix_checks} rechecks=${h.rechecks} runs=${h.runs} stubs=${h.stubs} heads_reviewed=${h.heads} first_full=${s12(h.first_full)} last_full=${s12(h.last_full)} source=${h.source}`;
 }

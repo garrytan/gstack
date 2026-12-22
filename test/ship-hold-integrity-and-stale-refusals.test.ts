@@ -665,7 +665,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(isPermanentStopLock({ source: 'cap-refusal', reason: legacyActiveCorrupt, rounds: 2 })).toBe(false);
     expect(isMachineLocalRefusalReason(newActiveCorrupt)).toBe(true);
     expect(isPermanentStopLock({ source: 'cap-refusal', reason: newActiveCorrupt, rounds: 2 })).toBe(false);
-    expect(isPermanentStopLock({ source: 'cap-refusal', reason: activeRollback, rounds: 2 })).toBe(true);
+    expect(isPermanentStopLock({ source: 'cap-refusal', reason: activeRollback, rounds: 2 })).toBe(false);
 
     // 3. Hosted PR mark:stop for cost ceiling stays permanent across machines while same-HEAD cap-refusal with blockers is never superseded
     const costReason = 'PR_ROUND_CAP: branch=feat/x rounds=1/2 (convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached))';

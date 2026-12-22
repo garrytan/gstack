@@ -22,8 +22,11 @@ export const sanitizeStopReason = (reason: string): string =>
     .replace(/\[scope=[^\]]*\]/gi, "[scope=<redacted>]")
     .replace(STOP_REASON_HOME_PATH_RE, "<redacted-path>");
 
+const REAL_RESCOPE_REASON_RE =
+  /(?:material_scope_drift|repeated_identical_findings|ineffective_fix_loop)/i;
+
 const DIRECT_PERMANENT_CONVERGENCE_STOP_RE =
-  /(?:stop_objective_elapsed_ceiling|objective_elapsed_time_ceiling_reached|stop_critical_defect|stop_captain_rescope|stop_severe_regression|stop_scope_drift|stop_anti_hindsight_violation|anti_hindsight_violation|anti_hindsight|counter_reset_detected|cost_reset_detected|elapsed_reset_detected|stop_counter_reset|prior_r171_stop_locked|persisted_rollback_active|persisted_state_unreadable|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state(?!\s*\(\s*persisted_state_corrupt_json\s*\))|cumulative objective elapsed time \([^)]*\) reached ceiling)/i;
+  /(?:stop_objective_elapsed_ceiling|objective_elapsed_time_ceiling_reached|stop_critical_defect|stop_captain_rescope|stop_severe_regression|stop_scope_drift|material_scope_drift|repeated_identical_findings|ineffective_fix_loop|stop_anti_hindsight_violation|anti_hindsight_violation|anti_hindsight|counter_reset_detected|cost_reset_detected|elapsed_reset_detected|stop_counter_reset|prior_r171_stop_locked|persisted_state_unreadable|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|cumulative objective elapsed time \([^)]*\) reached ceiling)/i;
 
 const PERMANENT_CONVERGENCE_STOP_RE = DIRECT_PERMANENT_CONVERGENCE_STOP_RE;
 
@@ -51,8 +54,36 @@ const FORMATTED_REJECTED_SHIP_HOLD_REASON_RE =
 const MACHINE_STOP_REASON_RE =
   /^(?:PR_ROUND_CAP(?::|\s|$)|PR_HISTORY_UNAVAILABLE(?::|\s|$)|AMBIGUOUS_REVIEW_START(?::|\s|$)|TASK_CONTINUITY_HOLD(?::|\s|$)|--blocking-open(?::|\s|$)|working_tree_dirty$|dirty_tree$|fixed2$|fixed2_opt_out$|rollback_active$|unconsumed_review_starts$|hosted_pr_history_unavailable$|convergence (?:fail-closed:|stopped\b|rollback is active)|review_cap_mode=fixed2\b|active convergence round\b|invalid GSTACK_OBJECTIVE_|invalid_(?:elapsed_hours_env|cost_env|fail_closed|persisted_|project_slug)|stop_(?:risk_escalation|lineage_violation|anti_hindsight_violation|counter_reset|stale_revision|evidence_incomplete|hard_two_round_cap|rollback_active|critical_defect|churning|severe_regression|scope_drift|captain_rescope|objective_cost_ceiling|objective_elapsed_ceiling|retroactive_unlock_forbidden)\b|hard_stop_after_r4|anti_hindsight_violation|working tree changed during active convergence round|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling|persisted_(?:rollback_active|state_unreadable|state_corrupt_json|state_not_object|state_symlink_or_oversize|state_path_unsafe)\b|persisted convergence (?:corrupt|rollback\/corrupt) state\b|persisted (?:rollback_state|pilot_config|lineage)\.|invalid persisted convergence state\b|prior (?:(?:local\/)?PR|permanent) stop lock\b|explicit rejected shipping authorization hold active(?:\s+on\s+branch=\S+)?\s+\([^()]*;\s*outcome=rejected\)$)/i;
 
+const NON_CAP_PERMANENT_OR_CORRUPT_RE =
+  /(?:stop_objective_elapsed_ceiling|objective_elapsed_time_ceiling_reached|stop_objective_cost_ceiling|cumulative objective (?:cost|elapsed time)\b[^;\n]*(?:reached ceiling|ceiling reached)|stop_critical_defect|unresolved_critical_defect|stop_severe_regression|stop_scope_drift|material_scope_drift|repeated_identical_findings|ineffective_fix_loop|stop_anti_hindsight_violation|anti_hindsight_violation|anti_hindsight|counter_reset_detected|cost_reset_detected|elapsed_reset_detected|stop_counter_reset|prior_r171_stop_locked|persisted_state_unreadable|persisted_state_corrupt_json|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|explicit rejected shipping authorization hold active|AMBIGUOUS_REVIEW_START|unconsumed_review_starts|unconsumed unmatched review start\(s\)|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|TASK_CONTINUITY_HOLD|working_tree_dirty|(?<![a-z0-9_])dirty_tree\b|--blocking-open)/i;
+
+const STALE_CAP_ONLY_REASON_RE =
+  /(?:^PR_ROUND_CAP$|PR_ROUND_CAP:[^\n]*?(?:reached the \d+-round review cap|already spent \d+\/\d+ review rounds|is at the \d+-round cap|hit the \d+-round cap|has reached the \d+-round cap|two-round (?:branch )?review cap|refusing a third automated review round)|review_cap_mode=fixed2|fixed2_opt_out|(?<![a-z0-9_.=])fixed2\b|(?<![a-z0-9_])rollback_active\b|persisted_rollback_active|persisted\s+rollback_state\.active=true|persisted\s+pilot_config\.(?:review_cap_mode|pilot_enabled|max_rounds)|convergence rollback is active|enforcing hard 2-round review cap|stop_hard_two_round_cap|stop_rollback_active|pilot_disabled_hard_two_round_cap|explicit_opt_out_fixed_two_round_cap|rollback_active_reverted_to_two_round_cap|hard_stop_after_r4|r5_loop_prohibited|exceeds persisted max_rounds|closures_not_greater_than_new)/i;
+
 const FAIL_CLOSED_OR_PERSISTED_FIXED2_RE =
-  /invalid_fail_closed|persisted_rollback_active|persisted\s+pilot_config\.|pilot_config\.review_cap_mode=fixed2/i;
+  /persisted_state_(?:unreadable|corrupt_json|not_object|symlink_or_oversize|path_unsafe)|invalid_persisted_|invalid persisted convergence state/i;
+
+export function isStaleCapOnlyStopReason(reason: string | undefined): boolean {
+  if (!reason) return false;
+  const sanitized = sanitizeStopReason(reason).trim();
+  if (!sanitized) return false;
+  if (NON_CAP_PERMANENT_OR_CORRUPT_RE.test(sanitized)) return false;
+  if (/stop_captain_rescope/i.test(sanitized)) {
+    return /closures_not_greater_than_new/i.test(sanitized) && !REAL_RESCOPE_REASON_RE.test(sanitized);
+  }
+  if (/stop_churning/i.test(sanitized)) {
+    return /closures_not_greater_than_new/i.test(sanitized) && !REAL_RESCOPE_REASON_RE.test(sanitized);
+  }
+  return STALE_CAP_ONLY_REASON_RE.test(sanitized);
+}
+
+export function isStaleCapOnlyStop(stop: PermanentStopLike): boolean {
+  if (stop.explicit_human_stop === true) return false;
+  const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
+  // A stop that records no reason is unknown, never proven count-only.
+  if (!raw) return false;
+  return isStaleCapOnlyStopReason(raw);
+}
 
 export interface PermanentStopLike {
   source?: string;
@@ -101,12 +132,14 @@ export function isMachineLocalRefusalReason(reason: string | undefined): boolean
 export function isPreservedMachineLocalStopReason(reason: string | undefined): boolean {
   if (!reason) return false;
   const sanitized = sanitizeStopReason(reason);
+  if (isStaleCapOnlyStopReason(sanitized)) return false;
   return !PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) && PRESERVED_MACHINE_LOCAL_STOP_RE.test(sanitized);
 }
 
 export function isReversibleTwoRoundCapReason(reason: string | undefined): boolean {
   if (!reason) return false;
   const sanitized = sanitizeStopReason(reason);
+  if (isStaleCapOnlyStopReason(sanitized)) return true;
   if (FAIL_CLOSED_OR_PERSISTED_FIXED2_RE.test(sanitized) || PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) || MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized)) {
     return false;
   }
@@ -166,6 +199,7 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   if (stop.mark !== undefined && stop.mark !== "stop") return false;
   if (stop.explicit_human_stop === true) return true;
   if (stop.soft_stop_refusal === true) return false;
+  if (isStaleCapOnlyStop(stop)) return false;
   if (isTransientOrReversibleStop(stop)) return false;
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
   const sanitized = raw ? sanitizeStopReason(raw) : "";
@@ -184,10 +218,9 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   }
   if (sanitized && ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized)) return false;
   if (stop.source === "stop" || stop.mark === "stop") {
-    if (sanitized && !/^PR_ROUND_CAP(?::|\s|$)/i.test(sanitized)) return true;
-    const loop = stop.review_loop;
-    if (loop) return (loop.passes ?? 0) >= 2 || (loop.rounds ?? 0) >= 2 || (loop.blocking_found ?? 0) > 0;
-    return typeof stop.rounds === "number" && stop.rounds >= 2;
+    if (sanitized) return !/^PR_ROUND_CAP(?::|\s|$)/i.test(sanitized);
+    // Reasonless legacy stop: the blocker it recorded holds it; its round count never does.
+    return (stop.review_loop?.blocking_found ?? 0) > 0 || (stop.unresolved_blockers?.some((b) => Boolean(b && b !== "?::")) ?? false);
   }
   return false;
 }

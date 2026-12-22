@@ -79,19 +79,21 @@ function validatePersistedPilotCfg(pc: Record<string, unknown> | null):
   if (!pc) return { ok: true, rollbackActive, pilotEnabled, capMode, maxRounds, maxCost, maxHours };
   if (pc.rollback_state !== undefined && pc.rollback_state !== null) {
     if (!isPlainObj(pc.rollback_state) || (pc.rollback_state.active !== undefined && typeof pc.rollback_state.active !== "boolean")) return { ok: false, reason: "invalid_persisted_rollback_state" };
-    rollbackActive = pc.rollback_state.active === true;
+    // Legacy rollback-to-2-round-cap flags are stale cap-only telemetry and never enforce a round cap.
+    rollbackActive = false;
   }
   if (pc.pilot_enabled !== undefined && typeof pc.pilot_enabled !== "boolean") return { ok: false, reason: "invalid_persisted_policy" };
   if (pc.review_cap_mode !== undefined && pc.review_cap_mode !== null) {
     if (typeof pc.review_cap_mode !== "string") return { ok: false, reason: "invalid_persisted_policy" };
     const m = pc.review_cap_mode.trim().toLowerCase();
     if (m !== "convergence" && m !== "fixed2") return { ok: false, reason: "invalid_persisted_policy" };
-    capMode = m;
   }
-  pilotEnabled = pc.pilot_enabled !== false && capMode !== "fixed2";
+  // Round-count caps (fixed2, pilot_enabled=false, max_rounds) are ablated; always normalize to uncapped convergence.
+  capMode = "convergence";
+  pilotEnabled = true;
   if (pc.max_rounds !== undefined && pc.max_rounds !== null) {
     if (typeof pc.max_rounds !== "number" || !Number.isInteger(pc.max_rounds) || pc.max_rounds < 1) return { ok: false, reason: "invalid_persisted_policy" };
-    maxRounds = pc.max_rounds;
+    maxRounds = null;
   }
   if (pc.max_cumulative_cost_usd !== undefined && pc.max_cumulative_cost_usd !== null) {
     if (typeof pc.max_cumulative_cost_usd !== "number" || !Number.isFinite(pc.max_cumulative_cost_usd) || pc.max_cumulative_cost_usd <= 0) return { ok: false, reason: "invalid_persisted_policy" };
@@ -715,7 +717,8 @@ export function deriveAuthoritativeConvergenceInput(
   if (rev.dirty || rev.wtree !== rev.tree) return { ok: false, reason: "working_tree_dirty" };
   if (summary.unconsumed_starts.length > 0) return { ok: false, reason: "unconsumed_review_starts" };
   const fixRecords = summary.records.filter((r) => !r.read_only && isAuthoritativeForChannel(r, env));
-  if (fixRecords.length !== summary.rounds || fixRecords.length < 2) return { ok: false, reason: "authoritative_round_count_mismatch" };
+  // Round counts (summary.rounds) are telemetry-only: duplicate pass finishes or external PR priors never block convergence derivation.
+  if (fixRecords.length < 2) return { ok: false, reason: "insufficient_local_rounds_for_loop_check" };
   const stateRoot = resolveStateRoot(env);
   const expectedBranchId = createHash("sha256").update(summary.branch).digest("hex");
   const readOnlyKeys = new Set<string>();

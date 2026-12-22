@@ -893,11 +893,10 @@ directly; see the outside-contributions section). Standing spend is the commones
 approval: `SPEND` in CREW.md names what the owner pre-approved (train gates, screens,
 bisects, the backstop, focused paid cases) with the owner's date and words and the explicit
 external/eval cap per rerun; crossing that explicit owner-set cap is a fresh owner ask.
-Under default `review_cap_mode=convergence`, review continuation past two rounds is
-evidence-gated on strictly falling unique root causes and severity with zero round-count stops
-or round-count approvals (revertible to the hard two-round cap via `fixed2` opt-out or rollback);
+Review rounds have no limit: the count is telemetry, and a review stops only on evidence
+([what stops a review](../../docs/review-policy.md#review-cap-mode-switches));
 there are no manual round or fix-check grants (GST-3562 part 4) and never an owner ask for
-another review round: once the convergence or `fixed2` dispatch gate stops (`PR_ROUND_CAP` /
+another review round: once the dispatch gate stops (`PR_ROUND_CAP` /
 `HUMAN_DISPOSITION_REQUIRED`), no further automated round dispatches across pre-PR or retry/resume
 runs. A clean final pass—or a properly normalized notes-only pass that `gstack-review-log` records
 as `status: 'clean'` with valid exact-revision evidence—ships normally without a ruling; explicit

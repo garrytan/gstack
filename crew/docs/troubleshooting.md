@@ -164,13 +164,13 @@ but the text still says it is not ready.
 ### `gstack-owner-brief render --captain: ... (CAPTAIN_BRIEF_WILL_REOPEN)`
 
 **Meaning.** The gate is still pending, and taking its recommendations reopens review
-phases that have a round left under `max_rounds` (`GATE_WILL_REOPEN_REVIEW: yes` under
+phases for another round (`GATE_WILL_REOPEN_REVIEW: yes` under
 `GATE:`). If you relay it now, the owner answers, the next round runs, and any new High or
 Critical finding asks the owner a second time. Exit 1, and the brief is not printed or written.
 
 **Fix.** Fold the fixes that need no owner into draft 2 and run
 `gstack-autoplan revise --out <dir> --plan <draft 2>` while the gate is pending, loop `next`
-through the reopened phases, then relay the new gate: at the round cap it renders cleanly.
+through the reopened phases, then relay the new gate: after that round it renders cleanly.
 Pass `--allow-reopen` only when the gate holds a real product fork that would make the next
 round throwaway work, or when there is nothing to fold (every recommended change needs the
 owner, or the revise prints `reopened=none`); the warning still prints. The gate's Capy
@@ -4396,7 +4396,7 @@ through land. See [gate dispositions](../../docs/ship-policy.md#gate-disposition
 fix-check because findings no owner had ruled on still held it open. Fix-checks
 and their grants were removed in GST-3562 part 4, so finish no longer prints this.
 
-**Fix.** While below the two-round cap, run /gstack-ship again on the current head (once two rounds are recorded, dispatch stops with `PR_ROUND_CAP` instead of starting a third pass). A blocker the review leaves
+**Fix.** Run /gstack-ship again on the current head. A blocker the review leaves
 open goes to the lane's Captain to park or close via the approval record: an
 ordinary (non-gate) blocker takes a ruled note with
 `gstack-approvals rule --finding <fingerprint> --head <commit> --reason '<why>'
@@ -4426,11 +4426,8 @@ also trigger `RECEIPT_BLOCKER_OPEN` on `gstack-ship-receipt write` and on
 Gate findings keep their own path (an `open` gate finding makes the
 PR a draft) and are not counted here.
 
-**Fix.** While below the two-round cap, fix the finding, commit, and run
-/gstack-ship again on the new head so its Step 9 row records it `fixed`. Once
-two rounds are already recorded, editing invalidates clean credit without
-resetting round counts and dispatch stops with `PR_ROUND_CAP`, so unresolved
-blockers must be dispositioned or parked. If an ordinary (non-gate) blocker should ship unfixed, record a ruled note
+**Fix.** Fix the finding, commit, and run
+/gstack-ship again on the new head so its Step 9 row records it `fixed`. If an ordinary (non-gate) blocker should ship unfixed, record a ruled note
 (`gstack-approvals rule`): relay the owner's cited approval with `--owner-ref`
 for a genuine blocker or anything outside delegated crew policy (enforced while
 a /gstack-ship run is open and expected even after it ends), or record under the
@@ -4449,7 +4446,7 @@ drop the finding, and never write the receipt by hand
 same flag) refused and wrote nothing: the review-loop exception was removed with
 fix-check grants in GST-3562 part 4.
 
-**Fix.** Drop the flag. An open finding at the round cap ships only as a Ruled
+**Fix.** Drop the flag. An open finding ships only as a Ruled
 note: the owner records it with `gstack-approvals rule`, and write lists it
 ([ship-policy.md](../../docs/ship-policy.md#ruled-notes)).
 
@@ -4593,7 +4590,7 @@ route (Step 1.4)`.
 read for its own content (a gate path, gate tags, agent prose or a secret line),
 and that edit changed the review selection. Write's docs-audit exception binds
 only docs the reviewers never read, so this change needs one reader first
-(GST-3532). It is not a review round, so the round cap doesn't stop it.
+(GST-3532). It is not a review round.
 
 **Fix.** Give one reader the packet the refusal names. Save its clean verdict
 outside the worktree as `{"head", "paths", "reviewer", "verdict": "clean",
@@ -4621,9 +4618,7 @@ When base context also moved next to reviewed hunks in other paths, their
 scoped-review sections join the same packet (GST-1561), the caps count the
 whole packet, and the packet names its `range_base`.
 
-**Fix.** Run /gstack-ship on HEAD: while below the two-round cap its review plan
-gives the head a full review, and once two rounds are recorded the branch
-dispatch gate stops with `PR_ROUND_CAP` for Captain/owner disposition
+**Fix.** Run /gstack-ship on HEAD: its review plan gives the head a full review
 ([rounds per pull request](../../docs/review-policy.md#rounds-per-pull-request)).
 The packet (`.git/gstack/recheck-<head12>.md`; `--dry-run` writes none) is
 advice for that run, never a substitute: in the replay behind this rule a
@@ -4638,14 +4633,19 @@ diff-only re-check caught none of 8 real faults that full rounds had caught
 (`<state root>/projects/<slug>/review-rounds/<branchKey>.json`, where
 `branchKey(branch)` in `lib/approval-record.ts` is the sanitized branch name
 plus a 10-hex SHA-256 hash suffix, reconciled with `<branch>-reviews.jsonl`)
-and/or PR receipt history found that this branch already used its two review
-rounds (R51), counted across every head, pre-PR restart, fresh `--run` ID,
-`review_scope`, and `/gstack-ship` run. `gstack-review-plan`,
-`gstack-review-dispatch` (`pass`, `render`, `stage`, `resume`), and
-`lib/capy-review-pass.js` mechanically refuse any third automated full review
-round before dispatch and print `PR_ROUND_CAP`, `STOP_RECORD`, `PRIOR_ROUNDS`,
+or the PR's receipt history holds evidence that stops this review: the same
+findings back with none closed, a fix loop, an open critical defect, scope
+drift, an explicit spend or time ceiling, a rejected or missing approval, or an
+owner stop. The reason in parentheses names which one. **The number of rounds is
+never the reason**: the code keeps its old name so tools that match it still
+work, and a stop an older gstack recorded only for a round count or for
+`closures_not_greater_than_new` no longer blocks
+([what stops a review](../../docs/review-policy.md#review-cap-mode-switches)).
+`gstack-review-plan`, `gstack-review-dispatch` (`pass`, `render`, `stage`,
+`resume`), and `lib/capy-review-pass.js` refuse before dispatch and print
+`PR_ROUND_CAP`, `STOP_RECORD`, `PRIOR_ROUNDS`,
 exact-revision `REVIEW_EVIDENCE:` status, `PRESERVED_EVIDENCE`,
-`UNRESOLVED_BLOCKERS`, and `HUMAN_DISPOSITION_REQUIRED`. Related branch-cap
+`UNRESOLVED_BLOCKERS`, and `HUMAN_DISPOSITION_REQUIRED`. Related
 signals: `AMBIGUOUS_REVIEW_START` / `UNCONSUMED_STARTS` (an unconsumed
 unmatched `.review-starts/<token>.json` token blocks new dispatches and
 unrelated manifests while allowing only the original matching pass manifest to
@@ -4654,7 +4654,7 @@ at 0 rounds prints `ACTIVE_REVIEW_START`), `ROUND_RETRY` (at most one retry of
 an incomplete failed/cancelled pass on the exact same
 `HEAD`/`HEAD^{tree}`/`wtree` without consuming an extra round),
 `REVIEW_CAP_STOP` (stderr warning emitted by `gstack-review-scope summary`,
-which merges cap blockers into the summary and still exits 0; fail-closed
+which merges stop blockers into the summary and still exits 0; fail-closed
 refusal happens at `gstack-ship-receipt write` (`RECEIPT_BLOCKER_OPEN`) and
 `gstack-ship-receipt verify` (`RECEIPT_BLOCKER_OPEN` on legacy receipts without
 `run_manifest`; `RECEIPT_INVALID: review_loop: …` on manifest-bearing
@@ -4662,20 +4662,16 @@ receipts)), and `CAP_STOP` (`gstack-ship-queue ready` fail-closed
 stop returning `QUEUE_NOT_READY`). Before a PR exists, `/gstack-ship` Step 1 prints no `PR_REVIEW_*` lines on
 normal success with 0 prior rounds and no unconsumed starts; once recorded
 branch rounds or unconsumed starts exist (`pr=none branch=…`), it prints
-`PR_REVIEW_HISTORY:`, `PR_REVIEW_FLAGS:`, and `PR_REVIEW_ROUTE:` as `final`
-(1 round), `capped` (2+ rounds), or `blocked` (unconsumed unmatched starts),
+`PR_REVIEW_HISTORY:`, `PR_REVIEW_FLAGS:`, and `PR_REVIEW_ROUTE:` as `full`
+(1 or more rounds) or `blocked` (unconsumed unmatched starts),
 and prints `PR_REVIEW_ROUTE: first (branch round ledger unreadable: …)` only
 when reading the branch round ledger throws. Once a PR is open,
-`gstack-ship-receipt history` prints `first|final|read-only` (`reviewRoute()`
+`gstack-ship-receipt history` prints `first|full` (`reviewRoute()`
 in `lib/pr-review-history.ts`), falling back to the branch ledger if history
-fails (or `first (history unavailable: …)` when neither has recorded rounds),
-where `read-only` is a historical PR-body route label only, not permission for
-a third automated review pass (still refused at dispatch with `PR_ROUND_CAP`
-without exact-HEAD owner authorization).
+fails (or `first (history unavailable: …)` when neither has recorded rounds).
 
 **Fix.** Do not restart `/gstack-ship` with a fresh `--run` ID or edit files
-to bypass the cap: editing after review invalidates exact-revision clean credit
-without resetting round counts. Escalate to the lane's Captain or owner to
+to bypass the stop: resolve what the reason names. Otherwise escalate to the lane's Captain or owner to
 decide whether to park, authorize one non-mutating read-only final verification
 review of the exact clean committed `HEAD`, or ship with explicit disposition.
 There are no round grants (GST-3562 part 4), so this never triggers an owner ask
@@ -4685,8 +4681,7 @@ a clean committed `HEAD` qualifies for read-only verification and lacks only
 owner authorization, `HUMAN_DISPOSITION_REQUIRED` prints the exact command:
 `gstack-approvals add --ask "Authorize one read-only final verification review at <HEAD>" --scope "read_only_review <HEAD>" --words "<owner exact words>" --by "<owner>" --outcome approved`.
 That approval admits one non-mutating full review bound to that exact `HEAD`
-and clean working tree without resetting fix-round counts (no fix round follows
-it; dirty trees, wrong-HEAD approvals, `--by gstack`, same-head unruled
+and clean working tree (dirty trees, wrong-HEAD approvals, `--by gstack`, same-head unruled
 blockers, and hard permanent stop locks still fail closed). An open non-gate blocking finding still needs a ruled note via
 `gstack-approvals rule` to ship (a gate finding carrying a `gate_id` is never
 closed by `rule` and requires `gstack-approvals gate` with the owner's words,

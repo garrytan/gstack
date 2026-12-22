@@ -976,17 +976,16 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       const envGh = { ...baseEnv, PATH: stubDir + path.delimiter + baseEnv.PATH };
       const hHosted = host(repoDir, envGh);
       hHosted.tools.thread.get = async () => { throw new Error('thread billing outage during hosted hydration'); };
-      // Real hosted-hydrated PR with 0 local review records already fails closed in dispatch (authoritative_round_count_mismatch, 0 subagents)
+      // Real hosted-hydrated PR with 0 local review records proceeds without authoritative_round_count_mismatch (counts are telemetry-only)
       const outHosted1 = path.join(root, 'out-hosted-1');
-      const resHostedFail = await runPass(hHosted, {
+      const resHostedOk = await runPass(hHosted, {
         base: 'main',
         out: outHosted1,
         pass: 'p1',
         planFlags: ['--gate-tagged', '0'],
       });
-      expect(resHostedFail).toContain('STOP: PR_ROUND_CAP:');
-      expect(resHostedFail).toContain('authoritative_round_count_mismatch');
-      expect(hHosted.creates).toHaveLength(0);
+      expect(resHostedOk).not.toContain('authoritative_round_count_mismatch');
+      expect(resHostedOk).toContain('NEXT: judge');
 
       // Defense-in-depth post-load guard: even if dispatch emits a convergence_mode=true manifest after local plan saw rounds=0, capy-review-pass.js stops with COST_SENSOR_UNAVAILABLE, cancels rendered briefs, and dispatches 0 subagents
       const shimDir = path.join(root, 'shim-conv-postload');
@@ -1586,10 +1585,12 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       expect(resUn11).toContain('NEXT: judge');
       expect(hUn.creates.length).toBeGreaterThan(createsBeforeV);
 
-      // No chained passes: adding a new commit H4 and attempting a second --post-review STILL stops with PR_ROUND_CAP
+      // Uncapped continuation: adding a new commit H4 and running --post-review proceeds (no round-count cap),
+      // while explicit Captain rejection on H4 STILL refuses dispatch with 0 new subagents
       fs.writeFileSync(path.join(fx.repoDir, 'src-app.ts'), Array.from({ length: 80 }, (_, i) => 'export const chained' + i + ' = ' + i + ';').join('\n') + '\n');
       git('add', '.');
       git('commit', '-m', 'fix: second post-review commit');
+      const h4Head = git('rev-parse', 'HEAD');
       const createsBeforeChain = hUn.creates.length;
       const resChain = await runPass(hUn, {
         base: 'main',
@@ -1597,8 +1598,25 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         pass: 'p4-ro-chained',
         planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
       });
-      expect(resChain).toContain('STOP: PR_ROUND_CAP:');
-      expect(hUn.creates.length).toBe(createsBeforeChain);
+      expect(resChain).not.toContain('STOP: PR_ROUND_CAP:');
+      expect(resChain).toContain('NEXT: judge');
+      expect(hUn.creates.length).toBeGreaterThan(createsBeforeChain);
+
+      // Positive control: explicit read_only_review rejection on H4 refuses --post-review dispatch with 0 new subagents
+      const rejRes = spawnSync(path.join(BIN, 'gstack-approvals'), [
+        'add', '--ask', `Hold H4 ${h4Head}`, '--scope', `read_only_review ${h4Head}`,
+        '--words', 'Rejected pending security check', '--by', 'Maintainer Lead', '--outcome', 'rejected',
+      ], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+      expect(rejRes.status, rejRes.stderr).toBe(0);
+      const createsBeforeRej = hUn.creates.length;
+      const resRej = await runPass(hUn, {
+        base: 'main',
+        out: path.join(fx.root, 'out-ro-rejected'),
+        pass: 'p5-ro-rejected',
+        planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+      });
+      expect(resRej).toContain('STOP:');
+      expect(hUn.creates.length).toBe(createsBeforeRej);
     }
 
     // 2. Explicit cap (GSTACK_OBJECTIVE_MAX_COST_USD=50): pre-pass AND mid-pass fail closed with COST_SENSOR_UNAVAILABLE and 0 new dispatches

@@ -84,13 +84,13 @@ export interface Manifest {
   fetch_policy?: EffectiveReaders;
   /** Each stage's fetch sweep (gstack-review-dispatch sweep): the start inventory, then the end verdict. */
   sweeps?: Partial<Record<Stage, StageSweep>>;
-  /** Branch round-cap tracking metadata (lib/branch-review-rounds.ts). */
+  /** Branch round telemetry and stop metadata (lib/branch-review-rounds.ts). */
   round_id?: string;
   bound_head?: string;
   bound_tree?: string;
-  /** True when admitted as a Captain-authorized read-only final verification pass at rounds >= cap. */
+  /** True when admitted as a Captain-authorized read-only final verification pass. */
   read_only?: true;
-  /** Convergence continuation metadata when admitted past the default 2-round cap. */
+  /** Convergence continuation metadata when admitted by the convergence gate. */
   convergence_mode?: true;
   convergence_round?: number;
   convergence_r4_approval?: string;

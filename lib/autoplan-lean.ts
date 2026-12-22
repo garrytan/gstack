@@ -5,7 +5,7 @@
  * phase alone with one native reviewer whose brief merges the CEO and Eng lenses
  * (Design and DX only when scope detects them), reads the draft code (a diff against
  * the base written into the phase's snapshot directory and hashed, or an honest
- * `none`), always asks about outside terms, one round, one gate revision
+ * `none`), always asks about outside terms, one gate revision
  * (lib/autoplan-revise.ts applies accepted changes without re-review) and no carry
  * check. `--full`, `--ceo-only` and every non-Capy or interactive session keep
  * today's run. The reviewer's receipt names the draft hash (`DRAFT:`), checked at submit.
@@ -50,7 +50,7 @@ export function leanLenses(scope: Scope): Phase[] {
 }
 
 export const leanLine = (state: RunState) =>
-  `LEAN: one reviewer (${leanLenses(state.scope).join('+')} lenses), native voice only, rounds<=${state.max_rounds ?? 'uncapped'}, one gate revision, no carry check (R65; --full restores every phase and voice)`;
+  `LEAN: one reviewer (${leanLenses(state.scope).join('+')} lenses), native voice only, ${state.max_rounds == null ? '' : `rounds<=${state.max_rounds}, `}one gate revision, no carry check (R65; --full restores every phase and voice)`;
 
 export const draftLine = (d: DraftInput) =>
   d.sha256 ? `DRAFT: ${d.sha256.slice(0, 12)} root=${d.root} base=${d.base} files=${d.files?.length ?? 0} bytes=${d.bytes}${d.shown_bytes ? ` shown=${d.shown_bytes}` : ''} (hashed into the snapshot; the reviewer's receipt names it)` : `DRAFT: none (${d.none})`;

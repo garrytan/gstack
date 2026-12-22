@@ -444,7 +444,7 @@ describe('the review estimate', () => {
     const dir = path.join(r.host.base, 'estimate');
     const out = path.join(dir, 'run');
     const first = r.ap(['next', '--out', out, '--plan', writePlan(dir), '--no-ui']);
-    expect(first.stdout).toMatch(/^REVIEW_ESTIMATE: phases=ceo,eng voices=2\+2 rounds<=2 attempts<=8 per_voice=5\.00 reservations<=40\.00 \(a reservation total, not a spend ceiling/m);
+    expect(first.stdout).toMatch(/^REVIEW_ESTIMATE: phases=ceo,eng voices=2\+2 rounds=uncapped attempts=4 per round, rounds uncapped per_voice=5\.00 reservations=unknown \(a reservation total, not a spend ceiling/m);
     expect(r.ap(['next', '--out', out]).stdout).not.toContain('REVIEW_ESTIMATE');
   });
 });

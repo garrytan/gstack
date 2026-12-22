@@ -566,20 +566,31 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
     expect(missingGateRes.decision).toBe("converged_zero_blockers");
     expect(missingGateRes.can_ship).toBe(false);
 
-    // 2. closures_not_greater_than_new halts flat/diverging churn
-    const churnInp = mkConvergingInput();
-    churnInp.rounds[1]!.findings = [
+    // 2. closures_not_greater_than_new is ablated (progress with new findings continues), while repeated_identical_findings with 0 closures halts
+    const progressInp = mkConvergingInput();
+    progressInp.rounds[1]!.findings = [
       mkFinding("ch-1", "rc-1", "high", "verified_closed", H2),
       mkFinding("ch-2", "rc-2", "high", "open", H2),
       mkFinding("ch-3", "rc-3", "medium", "open", H2),
       mkFinding("ch-4", "rc-4", "low", "open", H2),
       mkFinding("ch-5", "rc-5", "medium", "open", H2),
     ];
-    const churnRes = evaluateConvergence(churnInp);
-    expect(churnRes.allow_continue).toBe(false);
-    expect(churnRes.can_ship).toBe(false);
-    expect(churnRes.decision).toBe("stop_captain_rescope");
-    expect(churnRes.stop_reasons).toEqual(["closures_not_greater_than_new"]);
+    const progressRes = evaluateConvergence(progressInp);
+    expect(progressRes.allow_continue).toBe(true);
+    expect(progressRes.can_ship).toBe(false);
+
+    const stalledInp = mkConvergingInput();
+    stalledInp.rounds[1]!.findings = [
+      mkFinding("st-1", "rc-1", "high", "open", H2),
+      mkFinding("st-2", "rc-2", "high", "open", H2),
+      mkFinding("st-3", "rc-3", "medium", "open", H2),
+      mkFinding("st-4", "rc-4", "low", "open", H2),
+    ];
+    const stalledRes = evaluateConvergence(stalledInp);
+    expect(stalledRes.allow_continue).toBe(false);
+    expect(stalledRes.can_ship).toBe(false);
+    expect(stalledRes.decision).toBe("stop_captain_rescope");
+    expect(stalledRes.stop_reasons).toEqual(["repeated_identical_findings"]);
 
     // 3. unresolved_critical_defect halts immediately even when count drops
     const critInp = mkConvergingInput();
@@ -599,14 +610,13 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
     expect(driftRes.decision).toBe("stop_captain_rescope");
     expect(driftRes.stop_reasons).toEqual(["material_scope_drift"]);
 
-    // 5. Explicit manual fixed2 opt-out still halts at 2 rounds
+    // 5. Legacy fixed2/pilot=0 opt-out is ablated: productive work continues without a numeric cap
     const fixed2Inp = mkConvergingInput({
       pilot_config: buildPilotPolicyConfig({}, { [CONVERGENCE_TOGGLE_ENV]: "0" }),
     });
     const fixed2Res = evaluateConvergence(fixed2Inp);
-    expect(fixed2Res.allow_continue).toBe(false);
+    expect(fixed2Res.allow_continue).toBe(true);
     expect(fixed2Res.can_ship).toBe(false);
-    expect(fixed2Res.decision).toBe("stop_hard_two_round_cap");
 
     // 6. Safety/integrity breaches in evaluateRollback still trigger rollback (only 1.25x/1.20x cost/latency ratios removed)
     const rbSafety = evaluateRollback({
@@ -617,7 +627,8 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
       pilot_median_elapsed_hours_to_safe_land: 1, baseline_median_elapsed_hours_to_safe_land: 1,
     });
     expect(rbSafety.rollback_triggered).toBe(true);
-    expect(rbSafety.recommended_cap_mode).toBe("fixed2");
+    expect(rbSafety.recommended_cap_mode).toBe("convergence");
+    expect(rbSafety.revert_to_hard_two_round_cap).toBe(false);
     expect(rbSafety.triggered_reasons).toContain("merge_with_unresolved_verified_blocker");
 
     // 7. Repeated clean->issues->clean->issues oscillation halts on closures_not_greater_than_new (prevents 0->K->0->K loop)
@@ -639,9 +650,9 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
     const oscRes = evaluateConvergence(oscInp);
     expect(oscRes.allow_continue).toBe(false);
     expect(oscRes.decision).toBe("stop_captain_rescope");
-    expect(oscRes.stop_reasons).toContain("closures_not_greater_than_new");
+    expect(oscRes.stop_reasons).toContain("ineffective_fix_loop");
 
-    // 8. Starting-clean oscillation (R1 clean -> R2 issues -> R3 clean -> R4 issues) also halts at R4
+    // 8. Starting-clean oscillation (R1 clean -> R2 issues -> R3 clean -> R4 issues) with a different finding each time is new work, not a loop: it continues and never ships
     const cleanOscInp = mkConvergingInput({
       current_head_sha: H4,
       current_tree_sha: T4,
@@ -653,9 +664,8 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
       ],
     });
     const cleanOscRes = evaluateConvergence(cleanOscInp);
-    expect(cleanOscRes.allow_continue).toBe(false);
-    expect(cleanOscRes.decision).toBe("stop_captain_rescope");
-    expect(cleanOscRes.stop_reasons).toContain("closures_not_greater_than_new");
+    expect(cleanOscRes.allow_continue).toBe(true);
+    expect(cleanOscRes.can_ship).toBe(false);
 
     // 9. Negative objective_list_cost_usd fails validation; predecessor+round spend floors objective_list_cost_usd; explicit max cost honors objective_list_cost_usd
     const negListInp = mkConvergingInput();

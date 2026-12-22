@@ -5,7 +5,7 @@
 `DISPATCH: outside-voice`. Without the native line (light depth at runtime 0;
 above 0 the plan lists it beside the batched specialist), print `ADVERSARIAL: skipped (review plan)`;
 with neither line, take decision 3 of Finish the adversarial phase. The native pass takes its line's
-`checklists=` and `classes=` as render flags and runs on its `model=` (`lane`: yours). On `DISPATCH: targeted`, normal full/scoped passes run the targeted reader in the pass's `specialists` stage on the merge base (never RANGE_BASE); on `NEXT: voices` Step 11 runs it via `gstack-review-dispatch pass --voices`, while `NEXT: targeted` runs via `gstack-review-dispatch pass` without `--voices` (and without `input.stage: 'voices'`) so `review_exclude_paths` disclosure and round-cap guards stay intact. Run `verify --targeted-out .gstack/tmp/targeted.json` on the ledger that dispatched `targeted` (omit `--targeted-out` when verifying a separate voices-only ledger that did not dispatch `targeted` so the prior pass's file stays intact) to feed the receipt's `--review-targeted`. Collect the outside voice with `--native-model <your model id>`, and add `--outside-voice-out .gstack/tmp/outside-voice.json` to every `verify`, for the receipt's `--outside-voice`. Under a token cap,
+`checklists=` and `classes=` as render flags and runs on its `model=` (`lane`: yours). On `DISPATCH: targeted`, normal full/scoped passes run the targeted reader in the pass's `specialists` stage on the merge base (never RANGE_BASE); on `NEXT: voices` Step 11 runs it via `gstack-review-dispatch pass --voices`, while `NEXT: targeted` runs via `gstack-review-dispatch pass` without `--voices` (and without `input.stage: 'voices'`) so `review_exclude_paths` disclosure and stop-policy guards stay intact. Run `verify --targeted-out .gstack/tmp/targeted.json` on the ledger that dispatched `targeted` (omit `--targeted-out` when verifying a separate voices-only ledger that did not dispatch `targeted` so the prior pass's file stays intact) to feed the receipt's `--review-targeted`. Collect the outside voice with `--native-model <your model id>`, and add `--outside-voice-out .gstack/tmp/outside-voice.json` to every `verify`, for the receipt's `--outside-voice`. Under a token cap,
 reserve the planned voices as one batch (`gstack-ship-budget check --next dispatch:<roles>`) BEFORE calling `pass --voices` (if `pass --voices` refuses, free the unused reservation via `gstack-ship-budget release`)
 and add `--reservation <id>` to the `--start adversarial-review` call below.
 When dispatching Step 11 through `gstack-review-dispatch`, run `pass --voices` (or reuse Step 9's `pass-manifest.json`) BEFORE taking `--start adversarial-review` (early `adversarial-review` starts cannot be recovered via `--abort-start`), and bind each distinct token under its own key via `gstack-review-dispatch mark --manifest <pass-manifest.json> --log-start voices:adversarial-review --token <token>` (`voices:adversarial-review#2` for a second voice row, `voices:adversarial-review#3` for a rerun since `mark` keeps the first token per key) before `stage --stage voices` so `stage` does not refuse with `AMBIGUOUS_REVIEW_START`.
@@ -14,9 +14,9 @@ decision 2 nor 3: rerun Step 9's repeat decision with `--adversarial-ran` (a que
 `--blocking-open`); its `NEXT:` stands: only `stop` (Step 9.4's decision 2)
 follows voices, or a `fix-check` from a grant recorded before GST-3562 (item 3.5, then Step 11.5).
 After `NEXT: voices` whose reason says `before the loop is done`, Finish the adversarial phase applies its decisions as after `NEXT: done`:
-queued fixes take decision 2 (Step 9's plan keeps the round cap), and none take decision 3; later plans pass `--adversarial-ran`.
+queued fixes take decision 2, and none take decision 3; later plans pass `--adversarial-ran`.
 
-Before repeating review for a citation-only correction in a human guide after one verified factual voice and zero Step 9 passes, follow `docs/review-policy.md#citation-correction`. Pass the original `--citation-ledger` as proof. Only `CITATION_REVIEW:` authorizes the final factual read instead of the ordinary repeat. Keep both ledgers; require explicit resolution on the corrected tree. Missing proof or new claims: stop. Never invent a Step 9 row or dispatch a third round.
+Before repeating review for a citation-only correction in a human guide after one verified factual voice and zero Step 9 passes, follow `docs/review-policy.md#citation-correction`. Pass the original `--citation-ledger` as proof. Only `CITATION_REVIEW:` authorizes the final factual read instead of the ordinary repeat. Keep both ledgers; require explicit resolution on the corrected tree. Missing proof or new claims: stop. Never invent a Step 9 row.
 
 ## Step 11: Adversarial review
 
@@ -341,13 +341,13 @@ in order before leaving Step 11:
    Under `review_scope frozen`, scope the queue first as Step 9.4 item 0 does; when
    nothing is `scope: fix`, run item 3.5 (defer and render) and take decision 3.
    Otherwise, delegate continuation to `gstack-review-plan` and `gstack-review-dispatch`:
-   productive convergence never stops on round count; on `NEXT: stop` (churn, regression,
-   budget ceiling, or explicit `fixed2` opt-out), STOP for Captain/human disposition instead of
+   productive convergence never stops on round count; on `NEXT: stop` (repeated findings,
+   an ineffective fix loop, scope drift, a ceiling or a hold), STOP for Captain/human disposition instead of
    scheduling another Step 9 pass. When continuation is authorized, insert Steps 9, 10 and 11
    before the pending Step 11.5. Step 9 completes full review before fixes; any further repair
    inserts its checks ahead of remaining items. Fresh reviews after code edits are not recovery
    retries. Returning here or handing off never resets prior review history, cumulative cost/budget,
-   or Step 9's convergence/cap gate.
+   or Step 9's convergence gate.
 3. **Native complete with no queued fixes, or not dispatched:** Finish the memory updates below,
    then continue to Step 11.5. Never jump directly to release preparation.
 

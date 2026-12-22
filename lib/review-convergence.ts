@@ -60,42 +60,28 @@ const OPEN_STATUSES: ReadonlySet<FindingStatus> = new Set(["open", "reopened", "
 const NO_RATIONALE_DECISIONS: ReadonlySet<DecisionAction> = new Set(["allow_normal_r2", "allow_autonomous_r3", "allow_converging_continue", "converged_zero_blockers", "advisory_only_no_extra_pass"]);
 const NUM_EPS = 1e-6;
 
-export function isConvergencePilotEnabled(env: Record<string, string | undefined> = process.env): boolean {
-  const dis = env[CONVERGENCE_DISABLED_ENV]?.trim().toLowerCase();
-  if (dis === "1" || dis === "true" || dis === "yes") return false;
-  const pilot = env[CONVERGENCE_TOGGLE_ENV]?.trim().toLowerCase();
-  if (pilot === "0" || pilot === "false" || pilot === "off" || pilot === "no") return false;
-  const cap = env.GSTACK_REVIEW_CAP_MODE?.trim().toLowerCase();
-  if (cap && cap !== "convergence") return false;
+export function isConvergencePilotEnabled(_env: Record<string, string | undefined> = process.env): boolean {
   return true;
 }
 
-export function isRollbackEnvActive(env: Record<string, string | undefined> = process.env): boolean {
-  const rb = env[CONVERGENCE_ROLLBACK_ENV]?.trim().toLowerCase();
-  return rb === "1" || rb === "true" || rb === "yes";
+export function isRollbackEnvActive(_env: Record<string, string | undefined> = process.env): boolean {
+  return false;
 }
 
 export function buildPilotPolicyConfig(
   overrides: Partial<PilotPolicyConfig> = {},
-  env: Record<string, string | undefined> = process.env,
+  _env: Record<string, string | undefined> = process.env,
 ): PilotPolicyConfig {
-  const pilotEnabled = overrides.pilot_enabled !== undefined ? overrides.pilot_enabled : isConvergencePilotEnabled(env);
-  const envRollback = isRollbackEnvActive(env);
-  const capEnv = env.GSTACK_REVIEW_CAP_MODE?.trim().toLowerCase();
-  const capMode: "convergence" | "fixed2" = overrides.review_cap_mode ?? (capEnv && capEnv !== "convergence" ? "fixed2" : "convergence");
-  const baseRollback = overrides.rollback_state ?? { active: false, triggered_at_utc: null, triggered_reasons: [], reverted_to_policy: pilotEnabled ? "pilot_active" : "hard_two_round_cap" };
-  const rollbackActive = Boolean(baseRollback.active) || envRollback;
-  const rollbackReasons = envRollback ? sortedUnique([...(baseRollback.triggered_reasons ?? []), "rollback_env_active"]) : [...(baseRollback.triggered_reasons ?? [])];
   return {
-    pilot_enabled: pilotEnabled,
+    pilot_enabled: true,
     toggle_env_var: CONVERGENCE_TOGGLE_ENV,
-    review_cap_mode: capMode,
+    review_cap_mode: "convergence",
     pilot_activated_at_utc: overrides.pilot_activated_at_utc ?? null,
     max_rounds: null,
     max_cumulative_cost_usd: overrides.max_cumulative_cost_usd ?? null,
     max_cumulative_elapsed_hours: overrides.max_cumulative_elapsed_hours ?? null,
     async_audit_threshold_list_usd: overrides.async_audit_threshold_list_usd === undefined ? DEFAULT_ASYNC_AUDIT_THRESHOLD_LIST_USD : overrides.async_audit_threshold_list_usd,
-    rollback_state: { active: rollbackActive, triggered_at_utc: baseRollback.triggered_at_utc ?? null, triggered_reasons: rollbackReasons, reverted_to_policy: rollbackActive || !pilotEnabled || capMode === "fixed2" ? "hard_two_round_cap" : "pilot_active" },
+    rollback_state: { active: false, triggered_at_utc: null, triggered_reasons: [], reverted_to_policy: "pilot_active" },
   };
 }
 
@@ -338,6 +324,7 @@ interface RoundAnalysis {
   unaccountedPriorBlocker: boolean;
   invalidFindingEnum: boolean;
   severityEscalated: boolean;
+  unchangedOpen: number;
   trendNewSubstantive: number;
   trendOpenCount: number;
   trendMaxSeverityRank: number;
@@ -409,7 +396,7 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
 
   const trend = computeMatchedVoiceTrend(prevDedup, curDedup, previouslyClosed, isV2);
   if (trend.unaccountedPriorBlocker) unaccountedPriorBlocker = true;
-  const { verifiedClosures, newSubstantive, recurringClosed, severityEscalated } = trend;
+  const { verifiedClosures, unchangedOpen, newSubstantive, recurringClosed, severityEscalated } = trend;
   curDedup.seriousRegression += trend.reopenedSerious;
 
   let failingTestRepros = 0;
@@ -433,6 +420,7 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
     unaccountedPriorBlocker,
     invalidFindingEnum,
     severityEscalated,
+    unchangedOpen,
     trendNewSubstantive: trend.trendNewSubstantive,
     trendOpenCount: trend.trendOpenCount,
     trendMaxSeverityRank: trend.trendMaxSeverityRank,
@@ -457,10 +445,10 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
   };
 }
 
-function classifyUnderlyingTrajectory(gates: GateResults): TrajectoryClass {
+function classifyUnderlyingTrajectory(gates: GateResults, stalledOrLooping = false): TrajectoryClass {
   return !gates.zero_unresolved_critical
     ? "architecturally_blocked"
-    : gates.closures_gt_new_substantive && gates.zero_scope_drift
+    : !stalledOrLooping && gates.zero_scope_drift
       ? "converging"
       : "churning";
 }
@@ -525,10 +513,9 @@ function evaluateRoundTwoPlus(
   gates: GateResults,
   dedupSummary: DedupSummary,
   make: DecisionBuilder,
-  cfg: { isV2: boolean; rollbackActive: boolean; withinCost: boolean; withinElapsed: boolean; asyncAuditSignal: AsyncAuditSignal | null },
+  cfg: { isV2: boolean; withinCost: boolean; withinElapsed: boolean; unchangedOpen: number; asyncAuditSignal: AsyncAuditSignal | null },
 ): ConvergenceDecision {
   const zeroRecur = dedupSummary.recurring_closed_count === 0;
-  const underlying: TrajectoryClass = classifyUnderlyingTrajectory(gates);
   const advisorySignals: string[] = [];
   if (!gates.zero_serious_regressions) advisorySignals.push("serious_regression_detected");
   if (!zeroRecur) advisorySignals.push("resolved_defect_recurred");
@@ -536,16 +523,7 @@ function evaluateRoundTwoPlus(
   const prevRound = input.rounds.length >= 2 ? input.rounds[input.rounds.length - 2] : undefined;
   const prevOpen = dedupSummary.previous_deduped_open_count ?? 0;
   const bothTrees = Boolean(prevRound && nonEmpty(prevRound.evaluated_tree_sha) && nonEmpty(currentRound.evaluated_tree_sha));
-  // Count prior clean->issues transitions so a 2nd+ clean->issues oscillation cannot bypass closures_not_greater_than_new
-  let priorCleanToIssues = 0;
-  let prevClean = false;
-  for (let i = 0; i < input.rounds.length - 1; i++) {
-    const hasOpen = input.rounds[i]!.findings.some((f) => f.classification === "substantive_blocker" && f.status !== "verified_closed");
-    if (!hasOpen) prevClean = true;
-    else if (prevClean) { priorCleanToIssues += 1; prevClean = false; }
-  }
   const prevConvergedNewHead = prevOpen === 0
-    && priorCleanToIssues === 0
     && Boolean(
       prevRound
       && prevRound.scope_drift_detected !== true
@@ -557,9 +535,6 @@ function evaluateRoundTwoPlus(
   if (!prevConvergedNewHead && !gates.falling_severity) advisorySignals.push("severity_not_falling");
   const baseOpts = { gates, dedup: dedupSummary, advisorySignals, asyncAuditSignal: cfg.asyncAuditSignal };
 
-  if (cfg.rollbackActive) return make("stop_rollback_active", underlying, ["rollback_active_reverted_to_two_round_cap"], { ...baseOpts, rollbackTriggered: true, pilotActive: false });
-  if (input.pilot_config?.review_cap_mode === "fixed2") return make("stop_hard_two_round_cap", underlying, ["explicit_opt_out_fixed_two_round_cap"], { ...baseOpts, pilotActive: false });
-  if (input.pilot_config?.pilot_enabled !== true) return make("stop_hard_two_round_cap", underlying, ["pilot_disabled_hard_two_round_cap"], { ...baseOpts, pilotActive: false });
   if (!cfg.withinCost) {
     const cr = ["objective_cost_ceiling_reached", ...(!cfg.withinElapsed && cfg.isV2 ? ["objective_elapsed_time_ceiling_reached"] : [])];
     return make("stop_objective_cost_ceiling", "architecturally_blocked", cr, baseOpts);
@@ -569,8 +544,19 @@ function evaluateRoundTwoPlus(
     return make("stop_critical_defect", "architecturally_blocked", ["unresolved_critical_defect"], baseOpts);
   }
 
+  // Evidence-based no-progress / ineffective fix loop detection (never raw round count or new > closed):
+  // 1. repeated_identical_findings: previous round had open blockers, zero were verified closed, and identical open findings repeated.
+  // 2. ineffective_fix_loop: previously verified-closed identical findings reopened at least as fast as findings were closed.
+  const repeatedIdentical = !prevConvergedNewHead
+    && prevOpen > 0
+    && dedupSummary.verified_closures_count === 0
+    && cfg.unchangedOpen > 0;
+  const ineffectiveFixLoop = dedupSummary.recurring_closed_count > 0
+    && dedupSummary.verified_closures_count <= dedupSummary.recurring_closed_count;
+
   const convFail: string[] = [];
-  if (!prevConvergedNewHead && !gates.closures_gt_new_substantive) convFail.push("closures_not_greater_than_new");
+  if (repeatedIdentical) convFail.push("repeated_identical_findings");
+  if (ineffectiveFixLoop) convFail.push("ineffective_fix_loop");
   if (!gates.zero_scope_drift) convFail.push("material_scope_drift");
   if (convFail.length > 0) return make("stop_captain_rescope", "churning", convFail, baseOpts);
 
@@ -598,8 +584,8 @@ export function evaluateConvergence(input: DecisionPointInput, opts?: EvaluateCo
   const rawMaxElapsed = pilotCfg?.max_cumulative_elapsed_hours;
   const hasExplicitElapsedCap = rawMaxElapsed !== undefined && rawMaxElapsed !== null;
   const maxElapsed = hasExplicitElapsedCap ? (typeof rawMaxElapsed === "number" && Number.isFinite(rawMaxElapsed) && rawMaxElapsed > 0 ? rawMaxElapsed : 0) : null;
-  const rollbackActive = Boolean(pilotCfg?.rollback_state?.active);
-  const pilotActive = pilotCfg?.pilot_enabled === true && !rollbackActive && pilotCfg?.review_cap_mode !== "fixed2";
+  // Round-count caps and fixed2/rollback-to-cap modes are ablated; evidence-gated continuation is always active.
+  const pilotActive = true;
   const withinCost = Number.isFinite(totals.objective_total_cost_usd) && (maxCost === null || totals.objective_total_cost_usd < maxCost);
   const withinElapsed = Number.isFinite(totals.objective_elapsed_hours) && (maxElapsed === null || totals.objective_elapsed_hours < maxElapsed);
   const make = buildDecisionFactory(input.schema_version ?? CONVERGENCE_SCHEMA_VERSION, totals, pilotActive, withinCost, withinElapsed);
@@ -608,12 +594,12 @@ export function evaluateConvergence(input: DecisionPointInput, opts?: EvaluateCo
     return make("stop_anti_hindsight_violation", "architecturally_blocked", ["anti_hindsight_violation"], { antiHindsight: false, disposition: "temporarily_blocked" });
   }
   if (input.lineage.prior_r171_stop_locked) {
-    return make("stop_retroactive_unlock_forbidden", "architecturally_blocked", ["prior_r171_stop_locked"], { rollbackTriggered: isV2 ? rollbackActive : false });
+    return make("stop_retroactive_unlock_forbidden", "architecturally_blocked", ["prior_r171_stop_locked"], { rollbackTriggered: false });
   }
   const lineageReasons = checkLineageViolations(input, totals);
   if (lineageReasons.length > 0) {
     const resetHit = lineageReasons.includes("counter_reset_detected") || lineageReasons.includes("cost_reset_detected") || lineageReasons.includes("elapsed_reset_detected");
-    return make("stop_lineage_violation", "architecturally_blocked", lineageReasons, { rollbackTriggered: resetHit || (isV2 && rollbackActive) });
+    return make("stop_lineage_violation", "architecturally_blocked", lineageReasons, { rollbackTriggered: resetHit });
   }
 
   const currentRound = input.rounds[input.rounds.length - 1]!;
@@ -696,12 +682,6 @@ export function evaluateConvergence(input: DecisionPointInput, opts?: EvaluateCo
     onAsyncAudit: opts?.onAsyncAudit,
   });
 
-  if (currentRound.round_number > 2 && (rollbackActive || pilotCfg?.pilot_enabled !== true || pilotCfg?.review_cap_mode === "fixed2")) {
-    const underlying = classifyUnderlyingTrajectory(gates);
-    if (rollbackActive) return make("stop_rollback_active", underlying, ["rollback_active_reverted_to_two_round_cap"], { rollbackTriggered: true, pilotActive: false, gates, dedup: dedupSummary, asyncAuditSignal });
-    const why = pilotCfg?.review_cap_mode === "fixed2" ? "explicit_opt_out_fixed_two_round_cap" : "pilot_disabled_hard_two_round_cap";
-    return make("stop_hard_two_round_cap", underlying, [why], { pilotActive: false, gates, dedup: dedupSummary, asyncAuditSignal });
-  }
   if (curDedup.openCount === 0) {
     const shipFail: string[] = [];
     if (input.ship_gates?.mandatory_reviews_complete !== true) shipFail.push("mandatory_reviews_incomplete");
@@ -723,7 +703,7 @@ export function evaluateConvergence(input: DecisionPointInput, opts?: EvaluateCo
     return make("allow_normal_r2", "converging", [], { allowContinue: true, nextRound: 2, disposition: null, gates, dedup: dedupSummary, asyncAuditSignal });
   }
 
-  return evaluateRoundTwoPlus(input, currentRound, gates, dedupSummary, make, { isV2, rollbackActive, withinCost, withinElapsed, asyncAuditSignal });
+  return evaluateRoundTwoPlus(input, currentRound, gates, dedupSummary, make, { isV2, withinCost, withinElapsed, unchangedOpen: analysis.unchangedOpen, asyncAuditSignal });
 }
 
 export function evaluateRollback(input: RollbackEvaluationInput): RollbackDecision {
@@ -746,9 +726,9 @@ export function evaluateRollback(input: RollbackEvaluationInput): RollbackDecisi
   const triggered = reasons.length > 0;
   return {
     rollback_triggered: triggered,
-    revert_to_hard_two_round_cap: triggered,
+    revert_to_hard_two_round_cap: false,
     triggered_reasons: sortedUnique(reasons),
-    recommended_toggle_value: triggered ? "0" : "1",
-    ...(isV2Rb ? { recommended_cap_mode: (triggered ? "fixed2" : "convergence") as "fixed2" | "convergence" } : {}),
+    recommended_toggle_value: "1",
+    ...(isV2Rb ? { recommended_cap_mode: "convergence" as const } : {}),
   };
 }

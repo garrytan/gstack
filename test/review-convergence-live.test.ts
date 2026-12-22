@@ -881,26 +881,23 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
       "0",
     ];
 
-    // 6a: GSTACK_REVIEW_CAP_MODE=fixed2
+    // 6a: Legacy GSTACK_REVIEW_CAP_MODE=fixed2 no longer enforces a 2-round cap
     const c6a = make12To3Fixture("feat/case6a-optout-fixed2");
     const r6a = c6a.fx.runDispatch(args(path.join(c6a.fx.root, "out-p3")), { GSTACK_REVIEW_CAP_MODE: "fixed2" });
-    expect(r6a.status).toBe(3);
-    expect(r6a.stdout).toContain("PR_ROUND_CAP:");
-    expect(fs.existsSync(path.join(c6a.fx.root, "out-p3", "pass-manifest.json"))).toBe(false);
+    expect(r6a.status).toBe(0);
+    expect(fs.existsSync(path.join(c6a.fx.root, "out-p3", "pass-manifest.json"))).toBe(true);
 
-    // 6b: GSTACK_REVIEW_CONVERGENCE_PILOT=0
+    // 6b: Legacy GSTACK_REVIEW_CONVERGENCE_PILOT=0 no longer enforces a 2-round cap
     const c6b = make12To3Fixture("feat/case6b-optout-pilot0");
     const r6b = c6b.fx.runDispatch(args(path.join(c6b.fx.root, "out-p3")), { [CONVERGENCE_TOGGLE_ENV]: "0" });
-    expect(r6b.status).toBe(3);
-    expect(r6b.stdout).toContain("PR_ROUND_CAP:");
+    expect(r6b.status).toBe(0);
 
-    // 6c: GSTACK_REVIEW_CONVERGENCE_ROLLBACK=1
+    // 6c: Legacy GSTACK_REVIEW_CONVERGENCE_ROLLBACK=1 no longer enforces a 2-round cap
     const c6c = make12To3Fixture("feat/case6c-optout-rollback");
     const r6c = c6c.fx.runDispatch(args(path.join(c6c.fx.root, "out-p3")), { [CONVERGENCE_ROLLBACK_ENV]: "1" });
-    expect(r6c.status).toBe(3);
-    expect(r6c.stdout).toContain("PR_ROUND_CAP:");
+    expect(r6c.status).toBe(0);
 
-    // 6d: Persistent gstack-config set review_cap_mode fixed2 -> stops at 2; default is convergence; invalid fails
+    // 6d: Persistent gstack-config set review_cap_mode fixed2 is a legacy no-op; default is convergence; invalid still rejected
     const c6d = make12To3Fixture("feat/case6d-optout-config");
     const defVal = spawnSync(CONFIG_BIN, ["get", "review_cap_mode"], {
       cwd: c6d.fx.repoDir,
@@ -928,8 +925,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     expect(setFixed.status).toBe(0);
 
     const r6d = c6d.fx.runDispatch(args(path.join(c6d.fx.root, "out-p3")));
-    expect(r6d.status).toBe(3);
-    expect(r6d.stdout).toContain("PR_ROUND_CAP:");
+    expect(r6d.status).toBe(0);
   }, 45_000);
 
   test("Productive Rounds 1->7 (14->10->7->5->3->2->1->0) through actual gstack-review-plan + gstack-review-dispatch with ZERO count stops/approvals, v2 shadow round_index 5-7, and successor lineage", () => {

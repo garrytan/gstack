@@ -28,7 +28,7 @@ export {
   RESOLVED_FINDINGS_SYM, rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers,
   VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM,
 };
-import { isAttemptScopedStopReason, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isTransientOrReversibleStop } from './review-convergence-types';
+import { isAttemptScopedStopReason, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isStaleCapOnlyStop, isTransientOrReversibleStop } from './review-convergence-types';
 import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
@@ -996,7 +996,7 @@ export function isSelfDeadlockCapRefusal(
  * once completed). Never supersedes stops with blockers.
  */
 export function isSupersededCapRefusal(
-  stop: { source: string; head: string; tree: string; at: string; unresolved_blockers: readonly string[]; reason?: string; reversible_opt_out?: true; transient_refusal?: true },
+  stop: { source: string; head: string; tree: string; at: string; unresolved_blockers: readonly string[]; reason?: string; reversible_opt_out?: true; transient_refusal?: true; explicit_human_stop?: true },
   rev: { head: string; tree: string },
   state: {
     rounds: number;
@@ -1006,11 +1006,11 @@ export function isSupersededCapRefusal(
   env: Env = process.env,
 ): boolean {
   if (stop.source !== 'cap-refusal') return false;
+  if (isStaleCapOnlyStop(stop)) return true;
   if (isPermanentConvergenceStop(stop) || isPreservedMachineLocalStopReason(stop.reason)) return false;
   const isReversibleOrAttempt = isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason);
   if (!isReversibleOrAttempt && stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
   if (stop.head !== rev.head || stop.tree !== rev.tree) return false;
-  if (state.rounds < state.cap && !isMachineLocalRefusalReason(stop.reason)) return true;
   const stopMs = Date.parse(stop.at);
   if (!Number.isFinite(stopMs)) return false;
   return state.records.some(r => {
@@ -1174,8 +1174,7 @@ export function matchesOriginalInterruptedManifest(
   unconsumedStarts: readonly UnconsumedReviewStart[],
   opts: { admittedVoiceOut?: string; convergenceAllowed?: boolean; admittedInProgress?: boolean } = {},
 ): boolean {
-  const admittedVoice = Boolean(meta.voices_only && opts.admittedVoiceOut && meta.out && matchesAdmittedOut(meta.out, opts.admittedVoiceOut));
-  if (unconsumedStarts.length === 0 || (!opts.convergenceAllowed && ((admittedVoice || opts.admittedInProgress) ? rounds > cap : rounds >= cap))) return false;
+  if (unconsumedStarts.length === 0) return false;
   if (!meta.out || canonicalPath(meta.out) !== canonicalPath(path.dirname(manifestPath))) return false;
   if (!meta.diff_base) return false;
   const commitOk = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${meta.diff_base}^{commit}`], { cwd, encoding: 'utf8', timeout: 15_000 }).status === 0;
@@ -1204,9 +1203,9 @@ export interface EvidenceFormatInput {
   invalidated_by_tree_change: boolean;
 }
 
-export function formatEvidenceLine(ev: EvidenceFormatInput, cap: number): string {
+export function formatEvidenceLine(ev: EvidenceFormatInput, _cap?: number | null): string {
   const status = ev.valid ? 'valid' : ev.invalidated_by_tree_change ? 'invalidated' : 'none';
-  return `REVIEW_EVIDENCE: ${status} head=${ev.head} tree=${ev.tree} wtree=${ev.wtree} dirty=${ev.dirty} reviewed_head=${ev.reviewed_head ?? 'none'} reviewed_tree=${ev.reviewed_tree ?? 'none'} rounds=${ev.round_count}/${cap} (${ev.reason})`;
+  return `REVIEW_EVIDENCE: ${status} head=${ev.head} tree=${ev.tree} wtree=${ev.wtree} dirty=${ev.dirty} reviewed_head=${ev.reviewed_head ?? 'none'} reviewed_tree=${ev.reviewed_tree ?? 'none'} rounds=${ev.round_count} (${ev.reason})`;
 }
 
 export function formatCapEscalationLines(params: {
@@ -1218,8 +1217,8 @@ export function formatCapEscalationLines(params: {
 }): string[] {
   const blockers = params.unresolvedBlockers.length ? params.unresolvedBlockers.join(', ') : 'none';
   const reason = params.extraReason ?? (params.evidenceValid
-    ? `branch ${params.branch} already spent ${params.rounds}/${params.cap} review rounds and holds valid clean evidence on exact HEAD ${params.head.slice(0, 12)} tree ${params.tree.slice(0, 12)}; refusing a third automated review round`
-    : `branch ${params.branch} reached the ${params.cap}-round review cap (${params.rounds}/${params.cap}) at head ${params.head.slice(0, 12)} tree ${params.tree.slice(0, 12)}; refusing further automated review dispatch until human disposition`);
+    ? `branch ${params.branch} already holds valid clean evidence on exact HEAD ${params.head.slice(0, 12)} tree ${params.tree.slice(0, 12)}; nothing new to review`
+    : `branch ${params.branch} stopped at head ${params.head.slice(0, 12)} tree ${params.tree.slice(0, 12)} and needs a disposition for the blockers below; the round count is telemetry only`);
   const ruleHint = params.unresolvedBlockers.length
     ? `gstack-approvals rule --finding ${params.unresolvedBlockers[0]} --head ${params.head} --reason '<why it ships as a note>' --words '<owner exact words>' --by '<owner>' (or gstack-approvals gate for a gate finding) | `
     : '';
@@ -1244,12 +1243,10 @@ export function formatBranchPreflightLines(p: {
 }): string[] {
   if (p.rounds === 0 && p.unconsumedCount === 0) return [];
   const route = p.unconsumedCount > 0
-    ? `blocked (branch ${p.branch} has ${p.unconsumedCount} unconsumed unmatched review start(s); verified rounds=${p.rounds}/${p.cap}; refusing to assume zero prior dispatch until reconciled)`
-    : p.rounds >= p.cap
-      ? `capped (branch ${p.branch} already spent ${p.rounds}/${p.cap} review rounds pre-PR; further automated review dispatch is blocked until human disposition)`
-      : `final (branch ${p.branch} already spent ${p.rounds}/${p.cap} review round pre-PR; 1 full review round remains)`;
+    ? `blocked (branch ${p.branch} has ${p.unconsumedCount} unconsumed unmatched review start(s); verified rounds=${p.rounds}; refusing to assume zero prior dispatch until reconciled)`
+    : `full (branch ${p.branch} has ${p.rounds} prior review round(s); round counts are telemetry-only, no review round limit)`;
   const lines = [
-    `PR_REVIEW_HISTORY: pr=none branch=${p.branch} rounds=${p.rounds} cap=${p.cap} full=${p.full} scoped=${p.scoped} fix_checks=0 rechecks=0 runs=${p.runs} stubs=0 heads=${p.heads} source=branch-ledger`,
+    `PR_REVIEW_HISTORY: pr=none branch=${p.branch} rounds=${p.rounds} full=${p.full} scoped=${p.scoped} fix_checks=0 rechecks=0 runs=${p.runs} stubs=0 heads=${p.heads} source=branch-ledger`,
     `PR_REVIEW_FLAGS: --prior-rounds ${p.rounds} --prior-full ${p.full}`,
     `PR_REVIEW_ROUTE: ${route}`,
     p.evidenceLine,
@@ -1271,14 +1268,10 @@ export function formatAmbiguousStartLines(params: {
     .map(s => `${s.token}[skill=${s.skill},wtree=${s.wtree.slice(0, 12)},started_at=${s.started_at}]`)
     .join(' ');
   const reason = params.extraReason
-    ?? `branch ${params.branch} has ${params.starts.length} unconsumed unmatched review start(s) not bound to a recorded round (verified rounds=${params.rounds}/${params.cap}); refusing to assume zero prior dispatch or launch a new pass`;
-  const capHeader = params.rounds >= params.cap
-    ? [`PR_ROUND_CAP: branch=${params.branch} rounds=${params.rounds}/${params.cap} head=${params.head} tree=${params.tree} wtree=${params.wtree} dirty=${params.dirty} (cap reached alongside unconsumed unmatched review start(s))`]
-    : [];
+    ?? `branch ${params.branch} has ${params.starts.length} unconsumed unmatched review start(s) not bound to a recorded round (verified rounds=${params.rounds}); refusing to assume zero prior dispatch or launch a new pass`;
   return [
-    ...capHeader,
-    `AMBIGUOUS_REVIEW_START: branch=${params.branch} rounds=${params.rounds}/${params.cap} unconsumed_starts=${params.starts.length} head=${params.head} tree=${params.tree} wtree=${params.wtree} dirty=${params.dirty} (${reason})`,
-    `STOP_RECORD: branch=${params.branch} head=${params.head} tree=${params.tree} rounds=${params.rounds} cap=${params.cap} reason=${params.rounds >= params.cap ? 'PR_ROUND_CAP' : 'AMBIGUOUS_REVIEW_START'}`,
+    `AMBIGUOUS_REVIEW_START: branch=${params.branch} rounds=${params.rounds} unconsumed_starts=${params.starts.length} head=${params.head} tree=${params.tree} wtree=${params.wtree} dirty=${params.dirty} (${reason})`,
+    `STOP_RECORD: branch=${params.branch} head=${params.head} tree=${params.tree} rounds=${params.rounds} reason=AMBIGUOUS_REVIEW_START`,
     `UNCONSUMED_STARTS: ${startsBrief}`,
     `PRIOR_ROUNDS: ${params.roundBrief}`,
     params.evidenceLine,
