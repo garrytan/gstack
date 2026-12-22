@@ -800,8 +800,8 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         q.refusesToLand(fingerprint);
         fs.writeFileSync(f.log, kept);
       }
-      for (const action of ['skipped', 'reopened']) {
-        critical(later, { action }, { via: undefined, pass: undefined, review_scope: undefined });
+      for (const more of [{ action: 'skipped' }, { action: 'reopened' }, { ledger_id: 'p2/outside-voice#1' }]) {
+        critical(later, more, { via: undefined, pass: undefined, review_scope: undefined });
         q.refusesToLand('worker.ts:1:logic');
         fs.writeFileSync(f.log, kept);
       }

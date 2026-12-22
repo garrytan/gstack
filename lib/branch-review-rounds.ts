@@ -115,6 +115,8 @@ export interface BranchRoundSummary {
   preserved_evidence: string[]; unresolved_blockers: string[];
   /** Blocking findings no later full review of changed code read clean (`?::` when one has no location); a review of the same code cannot close one. */
   unanswered_findings: string[];
+  /** Those of them /gstack-ship did not log. No receipt closes one: only a full review of changed code or a ruling does. */
+  stray_findings: string[];
   gate_blocker_ids?: string[];
   unlocated_blocking: boolean;
   unconsumed_starts: UnconsumedReviewStart[];
@@ -2111,8 +2113,9 @@ export function readBranchRoundSummary(
     : unresolved_blockers;
   const raised = effRecords.filter(r => isAuthoritativeForChannel(r, env) && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'));
   const strays = strayFindings([...(carried?.lineage_logs ?? []).map(l => l.review_log_path), loc.reviewLog], cwd, env, branchIdHex, makeLazyOutsideDiff(cwd, opts.base, env, targetHead));
+  const openStrays = strays.filter(f => !raised.some(c => Date.parse(c.started_at) > f.at && c.tree !== f.tree && supersedesPrior(f, c))).map(f => f.id);
   const unanswered = [...new Set([
-    ...strays.filter(f => !raised.some(c => Date.parse(c.started_at) > f.at && c.tree !== f.tree && supersedesPrior(f, c))).map(f => f.id),
+    ...openStrays,
     ...raised.flatMap((r, i) => raised.slice(i + 1).some(c => c.tree !== r.tree && supersedesPrior(r, c)) ? [] : [...r.blocking_open, ...(r.unlocated_blocking ? ['?::'] : [])]),
     ...ledger.stops.filter(s => isAuthoritativeForChannel(s, env) && s.tree === targetTree).flatMap(s => s.unresolved_blockers.filter(b => b !== '?::')),
   ])].filter(b => b === '?::' || isOpenBlocker(b)).sort();
@@ -2180,6 +2183,7 @@ export function readBranchRoundSummary(
     records: effRecords, stops: stops.map(s => fromRecordedRefusal(s, stops)), preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
     ...(gateBlockerIds.size > 0 ? { gate_blocker_ids: [...gateBlockerIds].sort() } : {}),
     unanswered_findings: unanswered,
+    stray_findings: unanswered.filter(b => openStrays.includes(b)),
     unlocated_blocking: Boolean(hasUnlocatedOpen || carriedUnlocatedActive || hasSameTreeUnchangedFail),
     unconsumed_starts: carried?.unconsumed_starts?.length ? [...unconsumed_starts, ...carried.unconsumed_starts.filter(u => !unconsumed_starts.some(lu => lu.token === u.token))] : unconsumed_starts,
     rejected_ship_holds, evidence: effEvidence,
@@ -4282,7 +4286,7 @@ export function earlierReceiptReviewsMissing(summary: BranchRoundSummary | null,
 export function openFindingsOf(summary: BranchRoundSummary | null, cleared: ReadonlySet<string>): { blockers: string[]; detail: string } | undefined {
   const open = new Set([...(summary?.unresolved_blockers ?? []), ...(summary?.unanswered_findings ?? [])]);
   if (summary?.unlocated_blocking || open.delete('?::')) return { blockers: [], detail: 'unlocated or unreadable blocking review findings remain open on this branch' };
-  const blockers = [...open].filter(id => !cleared.has(id)).sort();
+  const blockers = [...open].filter(id => !cleared.has(id) || summary?.stray_findings.includes(id)).sort();
   return blockers.length ? { blockers, detail: blockers.join(', ') } : undefined;
 }
 
