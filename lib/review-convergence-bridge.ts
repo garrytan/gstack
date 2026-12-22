@@ -19,7 +19,7 @@ import { isAuthoritativeForChannel, isLabSession } from "./lab-provenance";
 import { SCOPE_DRIFT_STOP } from "./review-scope-drift";
 import { isSafePathUnderProjects } from "./review-convergence-approvals";
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from "./review-convergence-voices";
-import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, validatePersistedConvergenceState } from "./review-convergence-log";
+import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, validatePersistedConvergenceState, type AuthoritativeDerivationResult } from "./review-convergence-log";
 import {
   CONVERGENCE_DISABLED_ENV,
   CONVERGENCE_ROLLBACK_ENV,
@@ -304,6 +304,20 @@ function admitBeforeLoopEvidence(
     : { allowed: true, optedOut: false, capMode, convergenceRound, stopReasons: [], reason: "fewer than 2 local rounds to compare; no round limit", lines: [] };
 }
 
+/** What still refuses a review after an earlier pass that cannot be trusted. The pass itself never does: it proves no loop, and it never counts as clean. */
+function untrustedPassRefusal(derived: AuthoritativeDerivationResult, summary: ShadowBranchSummary): [string, string] | null {
+  if (!derived.untrusted) return null;
+  if (derived.untrusted.stopLocked) return ["stop_retroactive_unlock_forbidden", "convergence fail-closed: prior stop lock prohibits retroactive unlock (stop_retroactive_unlock_forbidden)"];
+  if (derived.untrusted.scopeDrift) return ["material_scope_drift", SCOPE_DRIFT_STOP];
+  const { head, tree } = summary.revision;
+  const unfixedHere = summary.unresolved_blockers.length > 0
+    && summary.records.some((r) => (r.head === head || r.tree === tree) && (r.status === "clean" || r.status === "issues_found") && (r.blocking_open?.length ?? 0) > 0);
+  return unfixedHere ? ["unfixed_blockers_on_reviewed_head", UNFIXED_ON_REVIEWED_HEAD] : null;
+}
+
+const untrustedPassLine = (summary: ShadowBranchSummary, reason?: string): string =>
+  `UNTRUSTED_EARLIER_PASS: branch=${summary.branch} reason=${reason} head=${summary.revision.head.slice(0, 12)}: this commit needs a fresh full review; the earlier pass is not clean and its findings stay open`;
+
 export function evaluateLiveConvergenceGate(
   cwd: string,
   env: Env,
@@ -358,20 +372,11 @@ export function evaluateLiveConvergenceGate(
     summary, ledger, base: args.base, persistedState: persisted.state, priorStopLocked: false, prNumber: args.prNumber, nowMs: args.nowMs,
   });
   if (!derived.ok || !derived.input) {
-    // An earlier pass that cannot be trusted earns a fresh full review: it proves no loop, and it never counts as clean.
-    if (derived.untrusted) {
-      if (derived.untrusted.stopLocked) return failClosed("stop_retroactive_unlock_forbidden", "convergence fail-closed: prior stop lock prohibits retroactive unlock (stop_retroactive_unlock_forbidden)");
-      if (derived.untrusted.scopeDrift) return failClosed("material_scope_drift", SCOPE_DRIFT_STOP);
-      const { head, tree } = summary.revision;
-      const unfixedHere = summary.unresolved_blockers.length > 0
-        && summary.records.some((r) => (r.head === head || r.tree === tree) && (r.status === "clean" || r.status === "issues_found") && (r.blocking_open?.length ?? 0) > 0);
-      if (unfixedHere) return failClosed("unfixed_blockers_on_reviewed_head", UNFIXED_ON_REVIEWED_HEAD);
-    }
     if (derived.untrusted || derived.reason === "insufficient_local_rounds_for_loop_check") {
+      const refusal = untrustedPassRefusal(derived, summary);
+      if (refusal) return failClosed(refusal[0], refusal[1]);
       const admitted = admitBeforeLoopEvidence(env, summary, capMode, persisted.state, args.nowMs ?? Date.now());
-      return admitted.allowed && derived.untrusted
-        ? { ...admitted, reason: `untrusted earlier pass (${derived.reason})`, lines: [`UNTRUSTED_EARLIER_PASS: branch=${summary.branch} reason=${derived.reason} head=${summary.revision.head.slice(0, 12)}: this commit needs a fresh full review; the earlier pass is not clean and its findings stay open`] }
-        : admitted;
+      return admitted.allowed && derived.untrusted ? { ...admitted, reason: `untrusted earlier pass (${derived.reason})`, lines: [untrustedPassLine(summary, derived.reason)] } : admitted;
     }
     const r = derived.reason ?? "evidence_incomplete";
     return failClosed(r, `convergence fail-closed: ${r}`);

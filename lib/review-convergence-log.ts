@@ -591,7 +591,8 @@ function buildAuthoritativeSnapshots(
     for (let j = bound; j >= 0; j -= 1) {
       if (rowMatchesRec(fixScanned[j]!, fixRecords[i]!)) { found = j; break; }
     }
-    if (found < 0) { untrusted = "missing_authoritative_review_log_row"; continue; }
+    if (found < 0 && fixRecords[i]!.status !== "stopped") return { ok: false, reason: "missing_authoritative_review_log_row" };
+    if (found < 0) { untrusted = "unfinished_review_pass"; continue; }
     matchedIdx.unshift(found); logged.unshift(fixRecords[i]!);
     bound = found - 1;
   }
@@ -722,7 +723,7 @@ export function deriveAuthoritativeConvergenceInput(
   let untrusted: string | undefined;
   for (const [p, allowedBranchIds] of logGroups) {
     const s = scanAuthoritativeReviewLog(p, stateRoot, cwd, { allowedBranchIds, readOnlyKeys, fixKeys, fixCommits, fixTrees, roWindowByKey, env, voiceSink });
-    if (s.reason === "review_log_missing") { untrusted ??= s.reason; continue; }
+    if (s.reason === "review_log_missing" && fixRecords.every((r) => r.status === "in_progress" || r.status === "stopped")) { untrusted ??= s.reason; continue; }
     if (!s.ok) return { ok: false, reason: s.reason };
     untrusted ??= s.untrusted; scan.rounds.push(...s.rounds); if (s.earliestTsMs !== null && (scan.earliestTsMs === null || s.earliestTsMs < scan.earliestTsMs)) scan.earliestTsMs = s.earliestTsMs;
   }
