@@ -31,7 +31,7 @@ import { isPersistedRollbackActive, validatePersistedConvergenceState } from './
 import { activeRejectedShipHolds, fromRecordedRefusal, isAttemptScopedStopReason, isOpenFindingStop, isOpenFindingStopBehind, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isStaleCapOnlyStop, isTransientRefusalReason, repeatsEarlierStop, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalOpenFindingStop } from './review-convergence-voices';
-import { claimsOpenCritical, findingClosureAt, findingKey, loggedAs, loggedFindingsOf, namedBefore, openBlockerList, readBranchShipRows, unloggedPassFindings, type FindingClosure, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
+import { claimsOpenCritical, findingClosureAt, findingKey, loggedAs, loggedFindingsOf, namedBefore, openBlockerList, readBranchShipRows, unloggedPassFindings, type FindingClosure, type FindingClosureInput, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
 import { keptPassFiles } from './kept-pass-files';
 import { isVoiceSkill, reachedReaders, reviewEventsOf, unfinishedReviewAt, unfinishedReviewReason, type ReviewEvent } from './unfinished-review';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
@@ -4257,7 +4257,7 @@ export const answeredFindingsAt = (...args: Parameters<typeof closureAt>): Reado
 
 function closureAt(
   cwd: string, env: Env, summary: BranchRoundSummary,
-  opts: { head: string; tree?: string; base?: string; exceptOut?: string; claimed?: ReadonlyArray<Record<string, any>> },
+  opts: { head: string; tree?: string; base?: string; exceptOut?: string; claimed?: ReadonlyArray<Record<string, any>>; onTested?: FindingClosureInput['onTested'] },
 ): FindingClosure {
   const head = opts.head.toLowerCase(), base = resolveBaseBranch(cwd, opts.base);
   const tree = (opts.tree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '')).toLowerCase();
@@ -4268,7 +4268,7 @@ function closureAt(
   const getGated = () => (gated ??= readable.flatMap(b => readGateDispositions(cwd, env, b)));
   return findingClosureAt(cwd, env, {
     reviewLogs: lineage.map(l => ({ file: l.file, branchId: createHash('sha256').update(l.branch).digest('hex'), carried: l.branch !== summary.branch })), stateRoot: resolveStateRoot(env),
-    ...(opts.claimed ? { claimed: opts.claimed } : {}), branch: summary.branch, head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
+    ...(opts.claimed ? { claimed: opts.claimed } : {}), onTested: opts.onTested, branch: summary.branch, head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
     unlogged: unloggedPassFindings(unloggedPassesFor(summary, opts.exceptOut), env).rows,
     isRuled: (finding, gate) => {
       const gateIds = gate ? new Set([finding]) : undefined;
@@ -4278,7 +4278,8 @@ function closureAt(
 }
 
 export function unprovenFindingsReason(findings: readonly UnprovenFinding[], head: string): string {
-  return `earlier reviews left ${findings.length} blocking finding${findings.length === 1 ? '' : 's'} open that no later review has answered at ${head.slice(0, 12)}: ${findings.map(f => f.finding).join(', ')}. A clean review, a note, a lower severity or a changed line closes none: a reviewer must answer each id (EARLIER_CLOSED: <id> | <proof> in its reply, which its brief asks for), or its owner must rule on it${findings.some(f => f.gate) ? `; only its owner's gstack-approvals gate closes a gate finding (${findings.filter(f => f.gate).map(f => f.finding).join(', ')})` : ''} (docs/review-policy.md#what-closes-a-finding)`;
+  const gated = findings.filter(f => f.gate).map(f => f.finding), rest = findings.filter(f => !f.gate).map(f => f.finding);
+  return `earlier reviews left ${findings.length} blocking finding${findings.length === 1 ? '' : 's'} open that nothing has closed at ${head.slice(0, 12)}: ${findings.map(f => f.finding).join(', ')}. A clean review, a note, a lower severity or a changed line closes none${rest.length ? `: record a test that fails on the code it was raised on and passes here (${rest.slice(0, 3).map(f => `gstack-review-log --fixed '${f}' --test <test file>`).join('; ')}), or have its owner accept the risk (gstack-approvals rule)` : ''}${gated.length ? `; only its owner's gstack-approvals gate closes a gate finding (${gated.join(', ')})` : ''} (docs/review-policy.md#what-closes-a-finding)`;
 }
 
 /** Why gstack-review-log refuses these findings' verified_closed: no saved reviewer reply answers them for HEAD's code. Undefined when every one has an answer. */
@@ -4291,7 +4292,7 @@ export function unprovenClaims(cwd: string, env: Env, findings: unknown): string
   const claimed = closes.map(f => ({ ...f, fingerprint: loggedAs(cwd, f, rows, head) }));
   const ids = new Set(claimed.map(findingKey));
   const left = unprovenFindingsAt(cwd, env, summary, { head, claimed }).filter(f => !f.gate && ids.has(f.finding)).map(f => f.finding);
-  return left.length ? `no saved reviewer reply answers ${left.join(', ')} for ${head.slice(0, 12)}, and the row's own word does not close a finding; ask the reader gstack-review-plan names (every brief lists the open ids), save its reply with its \`EARLIER_CLOSED: <id> | <proof>\` line, or log the finding as it stands` : undefined;
+  return left.length ? `no recorded test or saved reviewer answer closes ${left.join(', ')} at ${head.slice(0, 12)}, and the row's own word does not; run gstack-review-log --fixed <finding id> --test <test file>, which records the close by itself, or log the finding as it stands` : undefined;
 }
 
 type ReviewRecord = { id: string; row: Record<string, any> };

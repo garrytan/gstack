@@ -88,11 +88,8 @@ they name, whatever the row leaves out.
 
 A row logged before this rule needs one later row, not a restarted review. For an
 ordinary note, log it again under the same id with its category and the next pass
-number. For a protected finding, once a
-reviewer confirms it is fixed or no longer applies, log that review with
-`gstack-review-log --finish <token> --findings <file>`, where the file has a
-line with the finding's id as `fingerprint`, its `severity`, `disposition:
-"fixed"`, `status: "verified_closed"` and the evidence.
+number. A protected finding closes like any other blocking one
+([what closes a finding](#what-closes-a-finding)).
 
 **Interactive acceptance vs protected gates:** on a string-tagged gate finding
 (`gate: "<tag>"`), `gstack-review-log` honors interactive `restored` or `kept`
@@ -269,8 +266,8 @@ one included, leads to a fresh full review instead.
 
 A review that does not mention an earlier serious finding never stops the branch, however
 many reviews miss it and whichever file the fix was in. The next review runs in full, the
-plan lists the finding as `EARLIER_OPEN:`, and shipping stays blocked until a reviewer
-[closes it by id](#what-closes-a-finding). The first three stops in the table work the same
+plan lists the finding as `EARLIER_OPEN:`, and shipping stays blocked until it is
+[closed by id](#what-closes-a-finding). The first three stops in the table work the same
 way after a new commit: they hold shipping, not the review of a possible fix. There is no
 count of attempts; only an explicit spend or time ceiling ends a loop of failed fixes.
 
@@ -422,29 +419,41 @@ the count or the ratio. `gstack-breaker init
 <a id="what-closes-a-finding"></a>
 ### What closes a finding (GST-3260)
 
-An open blocking finding stays open, under its own id, until something answers
+An open blocking finding stays open, under its own id, until something closes
 that finding. The id is its `path:line:category` fingerprint. `gstack-review-plan`,
 the reviewers' briefs, `gstack-ship-receipt` and the ship queue read one answer
 (`lib/review-finding-closure.ts`) from the branch's whole review log, so it holds
-across passes and across /gstack-ship runs. Three things close it:
+across passes and across /gstack-ship runs. These close it:
 
-- **A later reviewer answers it by id.** Every reader's brief lists the open ids
-  and asks for a line `EARLIER_CLOSED: <id> | <proof>`. When gstack saves the
-  reply it records that answer in the branch's review log, with the reader, the
-  commit it read and the reply's hash (`EARLIER_ANSWERED:`), so nobody copies it.
-  The same line covers a fix, a false alarm and a finding that no longer applies.
-  `gstack-review-log` also takes the finding with `"status":"verified_closed"` and
-  `evidence`, inline or through `--findings` with `"disposition":"fixed"`, but
-  refuses it when no saved reply answers that id for the current code
-  (`REVIEW_ANSWER_UNPROVEN`). Rows logged that way before this rule still count for
-  a finding a review raised as open. A review whose
-  recorded tree is not its commit's tree answers nothing, and neither does
-  `"disposition":"closed"`, which does not say how the finding was settled:
-  `gstack-review-log` refuses it in a new row. A row's `ledger_id` can name the
-  pass by its folder or by the id given to `--pass`; when two passes could be
-  meant and the finding's line does not tell them apart, it answers neither.
-- **Its owner rules on it**: a [ruled note](ship-policy.md#ruled-notes), or a
-  [gate disposition](ship-policy.md#gate-dispositions) for a gate finding.
+- **A regression test shows it.** Commit the fix and a test, then run
+  `gstack-review-log --fixed '<id>' --test <file>`. gstack runs that file twice, each
+  time in its own temporary worktree: on the code the finding was raised on, with
+  `HEAD`'s test code added, and on `HEAD`. It records the result only when a case
+  fails on the first and passes on the second and nothing in the file fails at
+  `HEAD`. A test that cannot load on the old code shows nothing, so test through
+  code that was already there. bun, vitest, `node:test`, pytest and Rust `tests/*.rs`
+  files run today. The receipt lists each finding beside its test
+  (`closed_by_test`), so whoever reads it can judge whether the test is about that
+  finding. When one review reported several findings under the same id, the file needs
+  a failing case for each. A finding raised on uncommitted work can't be tested once
+  that code is gone.
+- **Its owner accepts the risk** in their own words, with a
+  [ruled note](ship-policy.md#ruled-notes), or a
+  [gate disposition](ship-policy.md#gate-dispositions) for a gate finding. When the
+  base branch's ship policy lists `maintainers`, only they can.
+- **A reviewer says no test can show it.** Every reader's brief lists the open ids.
+  A reader answers with `EARLIER_CLOSED: <id> | untestable: <why> | <proof>`, in a
+  review that is happening anyway; no reader is sent for it. Saving the reply records
+  the answer with the reader, the commit it read and the reply's hash
+  (`EARLIER_ANSWERED:`). An answer with no reason prints `EARLIER_NEEDS_TEST:` and
+  closes nothing.
+- **It was never a bug.** That takes both a test that passes on the two commits
+  (`gstack-review-log --not-a-bug '<id>' --test <file>`) and a reader's
+  `EARLIER_CLOSED: <id> | not a bug | <proof>`.
+- **Someone who did not write the change rules that the harm can be undone**, after
+  reading the finding in full: `gstack-approvals rule --can-be-undone --read-in-full`.
+  The finding stays listed as a ruled note and no longer blocks. gstack cannot check
+  who typed a ruling, so `--by` is their word.
 - **It is deferred on a file the PR does not touch**, which the PR diff proves.
   A critical finding (`CRITICAL` or `P0`) is never closed this way.
 
@@ -457,15 +466,35 @@ says. A row that records it as minor, or as a note, leaves it open in the review
 own files until a reviewer answers it or its owner rules on it.
 
 A critical or blocking HIGH that its author logged as `fixed` or `auto-fixed`
-counts as open too, even when no review ever logged it as open. Only a reviewer's
-saved reply or an owner's ruling closes it. The review its fix gets anyway is asked
-about it by id. A `MEDIUM` or a note its author fixed needs no answer.
+counts as open too, even when no review ever logged it as open, and closes the same
+way. A `MEDIUM` or a note its author fixed needs nothing.
+
+A `/review` or `/codex` run that failed and logged only a count, or no list, is one open
+item named after that run (`review@<commit>-<id>`). Logging that review again with at
+least that many serious findings listed replaces it. A reply gstack could not accept,
+because it read other code or says nothing readable, is on the list too
+(`UNACCEPTED_ANSWER_OPEN:`): each blocking finding in it stays open like any other, and a
+reply with none is an `unaccepted-answer:` item until that reviewer's next accepted reply.
 
 Nothing else closes one: not a lower severity, a note, a reworded category, a new
 run, a clean review that does not mention it, a changed line, a `Review-Finding:`
-trailer or an `auto-fixed` row. Those are evidence for the reviewer who answers.
+trailer, an `auto-fixed` row or a row that says `verified_closed`. `gstack-review-log`
+refuses a `verified_closed` that nothing stands behind (`REVIEW_ANSWER_UNPROVEN`), and
+`"disposition":"closed"`, which does not say how the finding was settled. Answers and
+rows saved before a test was asked for still count, for exactly the code they covered.
+A row's `ledger_id` can name the pass by its folder or by the id given to `--pass`;
+when two passes could be meant and the finding's line does not tell them apart, it
+answers neither.
 
-An answer holds while the finding's file is unchanged. A later commit that touches
+The review log is a local file, so whoever can edit it can fake a line in it. gstack
+does not guard against that.
+
+A recorded test holds at the commit it ran on, and across a version stamp, a plain docs
+edit or a clean base merge. After any other commit, `gstack-review-plan`,
+`gstack-review-scope summary` and `gstack-ship-receipt write` run it again by themselves
+(`FINDING_PROOF_RERUN:`, or `FINDING_PROOF_FAILED:` and the finding is open again).
+
+A reviewer's answer holds while the finding's file is unchanged. A later commit that touches
 only other files, a version stamp, a plain docs edit or a clean base merge keeps
 it; an edit to the file needs a new answer, unless the PR now ships only docs that
 no reader has to review. A finding with no file needs its answer
@@ -480,9 +509,9 @@ that left findings open and whose saved findings file is gone or edited is held 
 current code and answer that id. Raising a finding again never lowers it from
 critical and never drops its gate tag.
 
-When the loop is otherwise done and an id is still unanswered, `gstack-review-plan`
-prints `EARLIER_OPEN:` lines and `NEXT: targeted` with one native reader, whose
-brief asks about those ids. It is not a review round. A branch whose clean review ran before briefs carried ids needs only this.
+When the loop is otherwise done and an id is still open, `gstack-review-plan` prints
+`NEXT: prove` and an `EARLIER_OPEN:` line with the command that closes each id. It sends
+no reader.
 When only gate findings are left, no reader can close them, so the plan prints
 `NEXT: stop` and names `gstack-approvals gate`.
 
@@ -491,7 +520,7 @@ When only gate findings are left, no reader can close them, so the plan prints
 trailer names a finding this run lists open, and `REVIEW_CLEAR:`
 (`cleared_by_review`, GSKI-1 #4) when a commit changed that finding's own line and
 a later whole-PR review read it clean. They record how a listed finding was fixed;
-the finding still needs one of the three closures above. A security finding's raw
+the finding still needs one of the closures above. A security finding's raw
 `path:line:category` never appears in either, so no closure line puts its location
 in the PR body.
 
@@ -523,7 +552,7 @@ rows, `claim`) was removed in GST-3562 part 4.
 | a fix after an evidence stop | stop: the lane's Captain rules it a note (one `gstack-approvals rule --finding edit:<path>` per changed path, deletions included, which finish then routes as `RULED_EDIT`: [ruled edits](ship-policy.md#ruled-edits)) or parks the branch |
 | a full pass that leaves a blocking finding open (fixed or not) | stop: name it for the owner |
 | a stop (any row above) on gate class before Step 11's outside voice ran | Step 11's outside voice, then ask again with `--adversarial-ran` |
-| done (any row above) while an earlier blocking finding has no answer | targeted: the Red Team answers each id ([what closes a finding](#what-closes-a-finding)), then done |
+| done (any row above) while an earlier blocking finding is open | prove: record a regression test for each id ([what closes a finding](#what-closes-a-finding)), then done |
 | done (any row above) on gate class before Step 11's outside voice ran | Step 11's outside voice, then ask again with `--adversarial-ran`, which plans done (HARN-92) |
 
 GST-3562 A retired the fix-check (`nextStep` plans none; its 3,932,160-case replay
@@ -1004,7 +1033,7 @@ and matching is token-bounded: `costume` never reads as cost.
 
 | Class | Signal |
 |---|---|
-| money | a non-prose code path naming cost, spend, budget, billing, price, fee, invoice, metering/charge/credits, or a bare `ledger` (a segment where a non-billing review, round, branch, size, flaky, harness or decision qualifier immediately precedes `ledger` with no direct money token does not match by path, GST-6852); or a changed non-prose code line with an identifier ending in `_usd` or `Usd`, unless every such name on the line is a reported cost (made only of words like cost, total, per, trial, mean or sum) and the line has no cap, limit, budget, spend, price, fee, charge, refund, amount, reservation or estimate word (`MONEY_USD_WORDS` in `lib/review-risk.ts`), no `<` or `>` comparison and no number set on it (GST-962); any `spend_cap` spelling; a spend-binding pair (`reserve`/`bind`/`lease`/`settle` beside a spend word or `ledger`, `cap` beside `spend`/`usd`/`budget`/`cost`, or `cap` beside `ledger` outside non-billing review/round/size ledger files or qualified ledger mentions); or a call to a paid provider `lib/pricing.ts` prices. Non-executable policy/reference Markdown/text prose files (`PROSE_PATH`: `.md`, `.md.tmpl`, `.txt`, etc.; never code/script `.tmpl` files or files executable at either `mergeBase` or `HEAD`/worktree) never trigger `money`; on executable agent skill/prompt Markdown (`AGENT_SKILL_PROMPT_PATH`), review-process wording does not trigger `money` while changed `PAID_MONEY_LINE` (`--spend-cap`, paid-provider calls) or `usdMoney` lines still do (`secret`, `security`, `auth`, `data`, `eval` and `policy` still run on all prose). A data file no code reads under `doc/`, `docs/`, `wiki/`, `results/` or `reports/` counts as money only for a `spend_cap` or paid-provider line (GST-961); every other class still reads it |
+| money | a non-prose code path naming cost, spend, budget, billing, price, fee, invoice, metering/charge/credits, or a bare `ledger` (a segment where a non-billing review, round, branch, size, flaky, harness or decision qualifier immediately precedes `ledger` with no direct money token does not match by path, GST-6852); or a changed non-prose code line with an identifier ending in `_usd` or `Usd`, unless every such name on the line is a reported cost (made only of words like cost, total, per, trial, mean or sum) and the line has no cap, limit, budget, spend, price, fee, charge, refund, amount, reservation or estimate word (`MONEY_USD_WORDS` in `lib/review-risk.ts`), no `<` or `>` comparison and no number set on it (GST-962); any `spend_cap` spelling; a spend-binding pair (`reserve`/`bind`/`lease`/`settle` beside a spend word or `ledger`, `cap` beside `spend`/`usd`/`budget`/`cost`, or `cap` beside `ledger` outside non-billing review/round/size ledger files or qualified ledger mentions); or a call to a paid provider `lib/pricing.ts` prices. The text of a message or a pattern, and a line that only lists quoted names, name no money (`withoutMessages`); a `spend_cap` spelling, a paid-provider call, SQL and `${...}` code inside one still do. Non-executable policy/reference Markdown/text prose files (`PROSE_PATH`: `.md`, `.md.tmpl`, `.txt`, etc.; never code/script `.tmpl` files or files executable at either `mergeBase` or `HEAD`/worktree) never trigger `money`; on executable agent skill/prompt Markdown (`AGENT_SKILL_PROMPT_PATH`), review-process wording does not trigger `money` while changed `PAID_MONEY_LINE` (`--spend-cap`, paid-provider calls) or `usdMoney` lines still do (`secret`, `security`, `auth`, `data`, `eval` and `policy` still run on all prose). A data file no code reads under `doc/`, `docs/`, `wiki/`, `results/` or `reports/` counts as money only for a `spend_cap` or paid-provider line (GST-961); every other class still reads it |
 | gate | a hunk the gate scan tagged: a relaxed threshold, a skipped test, a loosened check |
 | auth | `SCOPE_AUTH` from `gstack-diff-scope`, on a code path with an auth, session, jwt, permission or role token in its name; a data file named for sessions (`recovered-sessions.jsonl`) outside a config location does not set `SCOPE_AUTH`, and `SCOPE_AUTH` fails safe: any name token containing auth sets it (`auth.ts`, `/auth/`, `oauth`, `useAuth.ts`, `nextauthmiddleware.ts`) except the authorship words `author`, `authors`, `authored`, `authoring`, `authorship`, `authority`, `authorities`, `coauthor` and `coauthors` |
 | secret | a secrets, credentials or keychain path, a dotenv file (`.env`, `.env.production`; not `.env.example`), an SSH private key (`id_rsa`) or a key-store extension (`.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.ppk`), by name alone; a token-named path by name too, except a style, engine, static markup, vector or structured-doc file (`token.gd`, `tokens.css`, `.scss`, `.sass`, `.less`, `.styl`, `.html`, `.htm`, `.svg`, `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`), which counts only when it is a regular non-executable file whose changed lines hold a credential value, OAuth token payload, credential variable read or have no text to read, since design tokens and their docs share the name (GST-1350; symlinks, executables, code, data, `.txt`, no-extension and binary token files stay secret by name); or a changed line that reads a key-named environment variable (`OPENAI_API_KEY`, `GH_TOKEN`) or a credential store |

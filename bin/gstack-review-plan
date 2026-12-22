@@ -53,6 +53,7 @@ import { citationPlan, type CitationProof } from '../lib/review-citation';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
 import { replacedAttemptLines, unreadableLogLines } from '../lib/review-finding-closure';
+import { proofCommand, rerunFindingProofs } from '../lib/finding-proof-log';
 import { evaluateDispatchGate, hasAnchoredFullPrior, isStandaloneVoiceRow, isVerifiedResolvedRound, readBranchRoundSummary, unprovenFindingsAt, unprovenFindingsReason, type BranchReviewRound, type DispatchGateResult } from '../lib/branch-review-rounds';
 import { evaluateStatelessContinuationPolicy, resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { evaluateTaskContinuity, formatTaskContinuityLine, scanLogVoicesAndClosed } from '../lib/review-task-continuity';
@@ -950,13 +951,12 @@ function main(): number {
     plan.next = { step: 'stop', reason: holdReason };
     plan.dispatches = [];
   }
+  if (branchSummary && plan.next.step !== 'stop') for (const l of rerunFindingProofs(root, process.env, base)) process.stderr.write(`${l}\n`);
   const unproven = branchSummary && plan.next.step !== 'stop' ? unprovenFindingsAt(root, process.env, branchSummary, { head, base }) : [];
   const answerable = unproven.filter(f => !f.gate);
   if (unproven.length && (plan.next.step === 'done' || plan.next.step === 'platform')) {
-    plan.next = answerable.length
-      ? { step: 'targeted', reason: `${unprovenFindingsReason(unproven, head)}; one reader answers them now, and it is not a review round` }
-      : { step: 'stop', reason: unprovenFindingsReason(unproven, head) };
-    plan.dispatches = !answerable.length ? [] : [{ role: 'red-team', name: 'red-team (earlier findings)', effort: ROLE_EFFORT['red-team'], exclude: active ? [...active.specs] : [], ...(active?.keep.length ? { keep: [...active.keep] } : {}) }];
+    plan.next = { step: answerable.length ? 'prove' : 'stop', reason: unprovenFindingsReason(unproven, head) };
+    plan.dispatches = [];
   }
   const targetedDeltaOut = delta?.state === 'dispatch' ? { range_base: delta.range_base, paths: delta.paths, classes: targeted.classes } : null;
   const selection = policySelection(active && { state: 'active', specs: active.specs, keep: active.keep, excerpt: active.excerpt }, readers);
@@ -1052,7 +1052,7 @@ function main(): number {
   if (targetedDeltaOut) out.push(`TARGETED_DELTA: range_base=${targetedDeltaOut.range_base} paths=${targetedDeltaOut.paths.join(',')} classes=${classList(targetedDeltaOut.classes)}`);
   const another = plan.next.step === 'full' || plan.next.step === 'scoped';
   out.push(reviewPlanLine(plan, pass + (another ? 1 : 0), effectivePriorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
-  for (const f of unproven) out.push(`EARLIER_OPEN: ${f.finding} severity=${f.severity} raised_at=${f.commit.slice(0, 12) || 'unknown'}${f.gate ? ' closes_with=gstack-approvals-gate' : ''}`);
+  for (const f of unproven) out.push(`EARLIER_OPEN: ${f.finding} severity=${f.severity} raised_at=${f.commit.slice(0, 12) || 'unknown'}${f.gate ? ' closes_with=gstack-approvals-gate' : ` closes_with=${JSON.stringify(proofCommand(f.finding))}`}`);
   for (const p of branchSummary?.unreadable_passes ?? []) out.push(`EARLIER_UNREADABLE: pass=${p} was never logged and its files are missing or unreadable, so what it found is unknown`);
   for (const file of branchSummary ? [...(branchSummary.carried_lineage_logs ?? []).map(l => l.review_log_path), branchSummary.review_log] : []) out.push(...unreadableLogLines(file));
   out.push(...replacedAttemptLines(branchSummary?.records ?? []));

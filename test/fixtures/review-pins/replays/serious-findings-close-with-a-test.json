@@ -1,0 +1,4 @@
+{
+  "replay": "serious-findings-close-with-a-test",
+  "justification": "Deterministic no-loss replay, no paid run. lib/review-depth.ts adds one member, 'prove', to the Step union and changes no table, so planReview and nextStep give the same plan for every input. ship/sections/review-army.md changes only the lead's instructions outside every cut span: the Earlier findings bullet and the NEXT list of the repeat decision. The brief-body test in test/review-packets-removed.test.ts shows every reviewer brief is byte-identical. bin/gstack-review-plan sends no reader for a finding a regression test can close, and test/finding-proof.test.ts shows that finding blocks the receipt until the test is recorded."
+}

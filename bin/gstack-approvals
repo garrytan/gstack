@@ -8,7 +8,7 @@
  *   gstack-approvals import --autoplan <run dir> [--by <whose words>] [--branch <name> | --stack <b1,b2,...>] [--json]
  *   gstack-approvals render [--no-heading] [--full | --redacted] [--branch <name>] [--plan <the brief's Plan line>]
  *   gstack-approvals plan-check --plan <the brief's Plan line>
- *   gstack-approvals rule --finding <fingerprint> --head <stop head> --reason <why> --words <exact words> --by <who ruled> [--owner-ref <thread>:<message>] [--not-security] [--json]
+ *   gstack-approvals rule --finding <fingerprint> --head <stop head> --reason <why> --words <exact words> --by <who ruled> [--owner-ref <thread>:<message>] [--not-security] [--can-be-undone --read-in-full] [--json]
  *   gstack-approvals rulings [--branch <name>]
  *   gstack-approvals gate --finding <fingerprint> --gate-id <gate_id> --head <stop head> --reason <the gate change> --words <exact words> --by <who recorded> [--json]
  *   gstack-approvals dispositions [--branch <name>]
@@ -30,7 +30,7 @@ import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { appendRows, branchExists, buildRow, importAutoplan, locate, readRecord, renderMode, renderRecord, repoVisibility, syncRecord, type RecordError, type StoreLocation } from '../lib/approval-record';
 import { isAuthoritativeForChannel } from '../lib/lab-provenance';
-import { isGstackActor, isRedTeamOnlyFinding, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, RULED_NOTE_SCOPE, ruledNoteRow, ruledNoteSource, ruledNotes, ruledNoteText } from '../lib/ruled-notes';
+import { acceptedBy, isGstackActor, isRedTeamOnlyFinding, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, RULED_NOTE_SCOPE, ruledNoteRow, ruledNoteSource, ruledNotes, ruledNoteText } from '../lib/ruled-notes';
 import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
 import { TEST_LANE_EXCEPTION_SCOPE, testLaneExceptionRow } from '../lib/test-lane-exception';
@@ -45,6 +45,7 @@ const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gs
           --stack writes the same rows to every branch of a stack; each branch is checked first, and one unknown branch writes none
   rule    --finding <fingerprint> --head <the stop head the owner ruled at> --reason <why it ships as a note, one line>
           --words <the owner's exact words> --by <who ruled> [--owner-ref <thread code>:<message id or timestamp>] [--not-security]
+          [--can-be-undone --read-in-full]
           the owner's ruling that a review finding ships as a disclosed note (docs/ship-policy.md#ruled-notes); the
           receipt write counts that finding closed at a head that holds the ruled head, and the receipt and PR body
           list it; inside this checkout's open /ship run it needs --owner-ref, the message the lane relays the owner's
@@ -52,6 +53,9 @@ const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gs
           on a repository gh does not report private, the line and receipt say relayed from a private message, and the
           ref stays in the row);
           the ref is ${OWNER_REF_SHAPE};
+          when the base branch's ship policy lists maintainers, only one of them accepts a finding: --by names that login;
+          --can-be-undone: whoever did not write the change rules, after reading the finding in full (--read-in-full), that the
+          harm it names can be undone; the finding stays listed and no longer blocks (docs/review-policy.md#what-closes-a-finding);
           --not-security: the owner's call that a red-team finding is not security class, so public text shows it;
           --finding edit:<path> rules an edit after the final review a note: finish routes that path at the head's bytes
           as RULED_EDIT instead of stopping (docs/ship-policy.md#ruled-edits);
@@ -103,7 +107,7 @@ function parse(args: string[]): { flags: Record<string, string>; bools: Set<stri
       const v = args[i + 1];
       if (v === undefined) return { flags, bools, error: `${a} needs a value` };
       flags[a] = v; i++;
-    } else if (a === '--json' || a === '--no-heading' || a === '--full' || a === '--redacted' || a === '--not-security') bools.add(a);
+    } else if (a === '--json' || a === '--no-heading' || a === '--full' || a === '--redacted' || a === '--not-security' || a === '--can-be-undone' || a === '--read-in-full') bools.add(a);
     else return { flags, bools, error: `unknown argument ${a}` };
   }
   return { flags, bools };
@@ -196,11 +200,15 @@ function main(argv: string[]): number {
       if (ownerRef !== undefined && !OWNER_REF.test(ownerRef)) return invalid(`--owner-ref is not ${OWNER_REF_SHAPE}`);
       if (ownerRef !== undefined && !(flags['--words'] ?? '').trim()) return invalid('--owner-ref relays the owner\'s ruling, so rule needs --words <the owner\'s exact words>');
       if (ownerRef !== undefined && !(flags['--by'] ?? '').trim()) return invalid('--owner-ref relays the owner\'s ruling, so rule needs --by <the owner>');
+      const undoable = bools.has('--can-be-undone');
+      if (undoable !== bools.has('--read-in-full')) return invalid(undoable ? '--can-be-undone needs --read-in-full: someone who did not write the change reads the whole finding before it stops blocking' : '--read-in-full goes with --can-be-undone');
+      const refusedBy = undoable || finding.startsWith('edit:') ? undefined : acceptedBy(process.cwd(), flags['--by'] ?? '', flags['--words'] ?? '');
+      if (refusedBy) return invalid(refusedBy);
       if (notSecurity && !isRedTeamOnlyFinding(finding)) return invalid('--not-security is the owner\'s call on a red-team/cross-cutting finding (path:line:red-team or path:line:cross-cutting); a security, auth or secret finding is security class by its category');
       const open = openShipRun(process.cwd());
       if (open && notSecurity) return invalid(`--not-security lifts a red-team finding's redaction, so it is recorded only outside a /ship run: ${open.line}; record it after the run ends`);
       if (open && ownerRef === undefined) return fail(cmd, { code: 'APPROVAL_RULING_RUN_OPEN', message: `${open.line}, and its own runner cannot rule on the run's findings: relay the owner's ruling with --owner-ref <thread code>:<message id or timestamp> --by <the owner> --words <their exact words>` });
-      const built = buildRow({ ...ruledNoteRow(finding, head.stdout.trim(), reason), words: flags['--words'] ?? '', by: flags['--by'] ?? '', date: flags['--date'], source: ruledNoteSource({ ownerRef, notSecurity }) }, loc.branch);
+      const built = buildRow({ ...ruledNoteRow(finding, head.stdout.trim(), undoable ? `can be undone, read in full: ${reason}` : reason), words: flags['--words'] ?? '', by: flags['--by'] ?? '', date: flags['--date'], source: ruledNoteSource({ ownerRef, notSecurity }) }, loc.branch);
       if ('code' in built) return fail(cmd, built);
       rows = [built];
     } else if (cmd === 'gate') {

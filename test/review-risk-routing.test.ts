@@ -43,6 +43,22 @@ describe('risk classes', () => {
     expect(risk(['src/run.ts', 'src/auth/session.ts'], lines, true)).toEqual(['money', 'auth', 'secret']);
     expect(targetedClasses({ paths: ['src/run.ts', 'src/auth/session.ts'], added: lines, removed: {}, scope: { SCOPE_AUTH: 'true' }, gateTagged: 0 }).classes).toEqual(['money', 'auth', 'secret']);
   });
+  // Value: protects=a stop message that names a cost ceiling is not billing code, and code that spends still is; fails_when=quoted text
+  //   counts as spending, or real spending beside, inside or under a string stops counting; seam=matchRisk
+  test('a cost named in a message is not money, and spending code still is', () => {
+    const money = (line: string) => risk(['src/run.ts'], { 'src/run.ts': [line] }).includes('money');
+    for (const line of [
+      'const STOP_CODE = `(?:stop_(?:hard_two_round_cap|objective_cost_ceiling|rollback_active)|${',
+      "throw new Error('settle the cost question before the next round');",
+      'const why = "the charge was already refunded";',
+      "throw new Error('the cost in USD is over the ceiling');",
+      "  'gate_reuse', 'gate', 'ci', 'ci_carried', 'spend_usd', 'calls',",
+    ]) expect(money(line), line).toBe(false);
+    for (const line of [
+      'await bindCheck(ledger, spend);', "log('done'); reserveBudget(run, amount);", 'if (cost > cap) stop("over");', "customer.charge(card, amount);",
+      'console.log(`total ${settle(budget)}`);', "db.run('UPDATE accounts SET credits = credits - 1');", "row['charged'] = true;", 'const spend_cap = "5";', "if (totals['spend_usd'] > limit) stop();", "caps = ['spend_usd', 'calls'].map(k => budget[k]);", "await fetch('https://api.openai.com/v1/responses');",
+    ]) expect(money(line), line).toBe(true);
+  });
 });
 
 describe('UI text and SVGs stay code (R51: the docs paths are deferred to an allowlist classifier)', () => {

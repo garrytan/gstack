@@ -416,10 +416,10 @@ function evaluateFromSources(opts: {
   const dropped = stages.filter(s => isRetiredRole(s.role) && s.status !== 'bound' && !answered.has(s.reader));
   if (dropped.length) {
     const kept = stages.filter(s => !dropped.includes(s));
-    const plans = opts.manifests.map(m => (m.plan_lines ?? []).join('\n'));
+    const manifests = opts.sources.flatMap(s => s.manifest ? [s.manifest] : []), plans = manifests.map(m => (m.plan_lines ?? []).join('\n'));
     const laterPass = plans.some(p => /^REVIEW_PLAN: .*\bpass=(?:[2-9]|\d{2,})\b/m.test(p));
     const lightDocs = kept.length > 0 && plans.some(p => /^REVIEW_CLASS: docs\b/m.test(p)) && !plans.some(p => /^REVIEW_DEPTH: full\b/m.test(p));
-    const needed = [...(lightDocs || (opts.manifests.length > 0 && opts.manifests.every(m => m.voices_only)) ? [] : ['red-team']), ...(lightDocs || laterPass ? [] : ['outside-voice'])];
+    const needed = [...(lightDocs || (manifests.length > 0 && manifests.every(m => m.voices_only)) ? [] : ['red-team']), ...(lightDocs || laterPass ? [] : ['outside-voice'])];
     for (const role of needed) if (!kept.some(s => s.role === role)) {
       const base: StageState = { reader: role, stage: stageOfRole(role), role, lane: laneOfReader(role), mandatory: true, status: 'incomplete', tree: null, reason: 'not_planned' };
       kept.push({ ...base, owner: 'lane', action: `this review started before ${role} became required; start a new review pass (gstack-review-dispatch pass, planned as pass 1), which runs it` });

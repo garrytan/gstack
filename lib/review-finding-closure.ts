@@ -3,10 +3,11 @@
  * commit being shipped (docs/review-policy.md#what-closes-a-finding).
  *
  * Reads the branch's whole review log, and the own files of a pass that was never logged, and keeps each finding under its own id. A new /ship run, a clean review that does not answer it, a
- * lower severity, a note, a reworded category, a changed line, a fix trailer or its author's own fixed row never closes one. What does: a later
- * reviewer that answers that id (lib/reader-answer.ts), or for a finding a review raised as open a completed row that records it verified_closed
- * with evidence, while the finding's files are unchanged since or the PR no longer ships code; an owner ruling or gate disposition of that finding; or, below critical, a deferral of a file the PR does not touch. An earlier
- * review whose open findings cannot be read any more is held as one finding of its own, so a lost file never reads as a clean review.
+ * lower severity, a note, a reworded category, a changed line, a fix trailer or its author's own fixed row never closes one. What does: a
+ * regression test recorded on both sides of the fix (lib/finding-proof.ts) that still holds at the commit being shipped; an owner ruling or
+ * gate disposition of that finding; a reviewer's answer that says why no test can show it, while the finding's files are unchanged since or
+ * the PR no longer ships code; or, below critical, a deferral of a file the PR does not touch. Answers saved before a test was asked for keep
+ * counting. An earlier review whose open findings cannot be read any more is held as one finding of its own, so a lost file never reads as a clean review.
  */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -14,9 +15,10 @@ import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { hasClosureEvidence, makeLazyOutsideDiff, readLedgerEvents } from './branch-review-starts';
 import { isFiledAsNote, statedCategory } from './finding-category';
+import { FINDING_PROOF, provesFinding, type FindingProof, type ProofClaim } from './finding-proof';
 import { keptPassFiles } from './kept-pass-files';
 import { isAuthoritativeForChannel } from './lab-provenance';
-import { READER_ANSWER } from './reader-answer';
+import { READER_ANSWER, UNACCEPTED_ANSWER, unacceptedFindings } from './reader-answer';
 import { FUTURE_CLOCK_SKEW_MS } from './review-convergence-types';
 import { carriesEarlierId, ledgerBlockers, namedFingerprints, rank, type MergedLine } from './review-ledger';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity, mapSeverity } from './review-finding-state';
@@ -59,8 +61,11 @@ const awaitsConfirmation = (f: Row): boolean => findingBlocks(f) && !hasGateTag(
 const onlyLacksCategory = (f: Row): boolean => isFiledAsNote(f) && statedCategory(f) === '' && !isRank4Severity(f.severity) && !isRank4Severity(f.severity_tier)
   && !findingBlocks({ ...f, category: 'unspecified' });
 
-export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string; gate?: true }
-interface OpenFinding extends Omit<UnprovenFinding, 'gate'> { gate: boolean; byAuthor: boolean; loggedAs?: string; unnamed: boolean; committed: boolean; paths: string[]; closures: Array<{ key: string; row: Row }> }
+/** `raised`: the code the finding was raised on. `test`: the recorded test that showed it closed at an earlier commit, to run again at this one. `several`: how many findings one review reported under this id, each of which needs its own failing case. */
+export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string; gate?: true; raised?: { commit: string; tree: string; paths: string[] }; test?: { file: string; claim: ProofClaim }; several?: number }
+/** What a row that only counts its blockers left unlisted; a later row of the same review that lists that many stands in for it. */
+interface Unlisted { skill: string; commit: string; count: number }
+interface OpenFinding extends Omit<UnprovenFinding, 'gate' | 'raised' | 'test' | 'several'> { several: number; gate: boolean; byAuthor: boolean; loggedAs?: string; unnamed: boolean; committed: boolean; tree: string; paths: string[]; closures: Array<{ key: string; row: Row; said: Row }>; proofs: Row[]; unlisted?: Unlisted; reader?: string }
 
 export interface FindingClosureInput {
   reviewLogs: readonly RowSource[]; stateRoot: string; branch: string; head: string; tree: string; base: string; baseRef: string;
@@ -68,6 +73,8 @@ export interface FindingClosureInput {
   unlogged?: readonly Row[];
   /** Findings a new log row calls verified_closed: each is held here as if its author had just fixed it, unless the log already holds it. */
   claimed?: readonly Row[];
+  /** Called with each finding a recorded test closed. */
+  onTested?: (finding: string, summary: string, proof: FindingProof) => void;
 }
 
 /** `named`: what the pass's own log rows list, when it was logged; only a blocker no row names is still held by its files alone. `known`: the open ids its round recorded, when its log row is gone or cannot be read. `claimsCritical`: such a row still counts an open critical. `earlier`: the findings named before this pass began. */
@@ -227,6 +234,8 @@ function savedFindings(r: Row, stateRoot: string, cwd: string, uncounted: boolea
   return { ...r, findings: lost(`unreadable-review:${id}`, critical ? 'CRITICAL' : 'HIGH', `a review left ${count || 'an unknown number of'} finding${count === 1 ? '' : 's'} open and its saved findings cannot be read (${path.basename(text(findings_file)) || 'no file'}: ${h.reason})`) };
 }
 
+/** Rows gstack writes itself from a saved reply or a test run. */
+const ANSWERS = new Set([READER_ANSWER, UNACCEPTED_ANSWER, FINDING_PROOF]);
 const STANDALONE_REVIEWS = new Set(['review', 'codex-review', 'adversarial-review', 'edge-case-audit']);
 
 /** The full commit a standalone row read; /codex logs a short one. */
@@ -236,6 +245,9 @@ function commitOf(cwd: string, r: Row): string {
   return String(spawnSync('git', ['rev-parse', '--verify', '--quiet', `${named}^{commit}`], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout ?? '').trim().toLowerCase() || named.toLowerCase();
 }
 
+const UNLISTED = Symbol('unlisted');
+const unlistedIn = (f: Row): Unlisted | undefined => (f as { [UNLISTED]?: Unlisted })[UNLISTED];
+
 /**
  * What a row /review or /codex logged outside /gstack-ship left open: the findings it lists, and one more when its counts or its gate say
  * it left a blocker it does not list open. /codex logs only a count and a gate. A finding with no file and line is named after its own
@@ -243,20 +255,22 @@ function commitOf(cwd: string, r: Row): string {
  */
 function standaloneFindings(r: Row, line: string): Row[] {
   const attempt = `${text(r.skill)}@${text(r.commit_full).slice(0, 12)}-${createHash('sha256').update(line.trim()).digest('hex').slice(0, 8)}`;
-  const listed = findingsOf(r).map((f, i) => { const key = findingKey(f); return LOCATED.test(key) && !key.startsWith('?:') ? f : { ...f, fingerprint: `${attempt}/${i + 1}` }; });
+  // A fix a /review or /codex row claimed before gstack asked for a test stays closed.
+  const listed = findingsOf(r).filter(f => r.closing_rule !== undefined || !awaitsConfirmation(f) || holdsOpen(f, undefined)).map((f, i) => { const key = findingKey(f); return LOCATED.test(key) && !key.startsWith('?:') ? f : { ...f, fingerprint: `${attempt}/${i + 1}` }; });
   const serious = listed.filter(f => holdsOpen(f, undefined) || unsaidClose(f)).length;
   const count = typeof r.findings === 'number' ? r.findings : undefined, left = (count ?? 0) - (Number(r.findings_fixed) || 0);
   const critical = Math.max(0, ...[r.critical, r.critical_gaps, r.blocking_count].map(n => Number(n) || 0)) - serious;
-  if (critical <= 0 && (serious || !(/^fail(?:ed)?$/i.test(text(r.gate)) && (count === undefined || left > 0)))) return listed;
+  if (critical <= 0 && (serious || !(/^fail(?:ed)?$/i.test(text(r.gate) || text(r.status)) && (count === undefined || left > 0)))) return listed;
+  const missing = left > 0 ? left : critical > 0 ? critical : 1;
   return [...listed, {
-    fingerprint: attempt, severity: 'CRITICAL', blocking: true, action: 'open',
-    summary: `a ${text(r.skill)} review logged ${left > 0 ? left : critical > 0 ? critical : 'an unknown number of'} unfixed blocking finding(s) here without listing them; read the code it read, or its saved output`,
+    fingerprint: attempt, severity: 'CRITICAL', blocking: true, action: 'open', [UNLISTED]: { skill: text(r.skill), commit: text(r.commit_full).toLowerCase(), count: missing } satisfies Unlisted,
+    summary: `a ${text(r.skill)} review logged ${left > 0 ? left : critical > 0 ? critical : 'an unknown number of'} unfixed blocking finding(s) here without listing them; read the code it read, or its saved output, and log that review again with each one listed`,
   }];
 }
 
 /** `carried`: the log of a branch this one was recorded as continuing. */
 type RowSource = { file: string; branchId: string; carried?: boolean };
-export const readBranchShipRows = (cwd: string, env: Env, stateRoot: string, source: RowSource): Row[] => readRows(cwd, env, stateRoot, source, r => r.via === 'ship' || r.skill === READER_ANSWER);
+export const readBranchShipRows = (cwd: string, env: Env, stateRoot: string, source: RowSource): Row[] => readRows(cwd, env, stateRoot, source, r => r.via === 'ship' || ANSWERS.has(r.skill));
 
 function readRows(cwd: string, env: Env, stateRoot: string, source: RowSource, keep: (r: Row) => boolean): Row[] {
   let log = '';
@@ -268,8 +282,9 @@ function readRows(cwd: string, env: Env, stateRoot: string, source: RowSource, k
     let r: Row;
     try { r = JSON.parse(line); } catch { return []; }
     if (!r || typeof r !== 'object' || Array.isArray(r) || !keep(r) || !isAuthoritativeForChannel(r, env)) return [];
-    const branch = (text(r.review_binding?.branch_id) || text(r.logged_branch_id)).toLowerCase(), standalone = r.via !== 'ship' && r.skill !== READER_ANSWER;
+    const branch = (text(r.review_binding?.branch_id) || text(r.logged_branch_id)).toLowerCase(), standalone = r.via !== 'ship' && !ANSWERS.has(r.skill);
     if (branch && branch !== source.branchId && !(standalone && source.carried)) return [];
+    if (r.skill === UNACCEPTED_ANSWER) return [{ ...r, findings: unacceptedFindings(r) }];
     const read = r.status_source === 'derived' && !findingsOf(r).length ? savedFindings(r, stateRoot, cwd, standalone) : r;
     if (!standalone) return [read];
     const own: Row = { ...read, commit_full: commitOf(cwd, r) };
@@ -279,7 +294,7 @@ function readRows(cwd: string, env: Env, stateRoot: string, source: RowSource, k
 
 /** The rows of every log this branch's history spans, oldest first: a recorded rename keeps the earlier branch's log. */
 function readShipRows(cwd: string, env: Env, o: FindingClosureInput): Row[] {
-  const rows = o.reviewLogs.flatMap(s => readRows(cwd, env, o.stateRoot, s, r => r.via === 'ship' || r.skill === READER_ANSWER || STANDALONE_REVIEWS.has(text(r.skill))));
+  const rows = o.reviewLogs.flatMap(s => readRows(cwd, env, o.stateRoot, s, r => r.via === 'ship' || ANSWERS.has(r.skill) || STANDALONE_REVIEWS.has(text(r.skill))));
   return o.reviewLogs.length > 1 ? rows.sort((a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0)) : rows;
 }
 
@@ -297,15 +312,23 @@ const readsItsCommit = (r: Row): boolean => (text(r.wtree) ? text(r.wtree).toLow
 
 const pathsOf = (f: Row, key: string): string[] => [...new Set([text(f.path), text(f.file), text(f.cause?.path), LOCATED.exec(key)?.[1] ?? ''].map(p => p.replace(/^\.\//, '')).filter(p => p && p !== '?'))];
 
-/** Every blocking finding a review left open, with the later reviews that answered it, less those a gate or outside-the-diff disposition closed. Only a /gstack-ship review closes one: it has a dispatch record, and /review and /codex do not. */
+/** The tree the review that wrote this row read; its commit may be the one its fixes made. */
+const treeRead = (r: Row): string => [r.review_binding?.start_wtree, r.review_binding?.range_start_wtree, r.wtree, r.tree].map(t => text(t).toLowerCase()).find(t => SHA.test(t)) ?? '';
+
+/** Every blocking finding a review left open, with the later reviews that answered it and the tests recorded for it, less those a gate or outside-the-diff disposition closed. Only a /gstack-ship review closes one: it has a dispatch record, and /review and /codex do not. */
 function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFinding[] {
   const open = new Map<string, OpenFinding>(), byLedger = new Map<string, string>();
   for (const r of rows) {
+    if (r.skill === FINDING_PROOF) { for (const x of open.values()) if (r.finding === x.finding || r.finding === x.loggedAs) x.proofs.push(r); continue; }
+    if (r.skill === UNACCEPTED_ANSWER) for (const x of open.values()) if (x.reader && x.reader === text(r.role)) open.delete(x.finding);
+    const listed = findingsOf(r).filter(f => holdsOpen(f, undefined) && !unlistedIn(f)).length;
+    for (const x of open.values()) if (listed && x.unlisted && x.unlisted.skill === r.skill && x.unlisted.commit === text(r.commit_full).toLowerCase() && listed >= x.unlisted.count) open.delete(x.finding);
+    const sharing = new Map<string, Set<string>>();
     for (const f of findingsOf(r)) {
       const key = findingKey(f);
       if (!key) continue;
       const commit = text(r.commit_full).toLowerCase(), held = open.get(key);
-      if (r.skill === READER_ANSWER) { for (const x of open.values()) x.closures.push({ key: byLedger.get(text(f.ledger_id)) ?? key, row: r }); continue; }
+      if (r.skill === READER_ANSWER) { for (const x of open.values()) x.closures.push({ key: byLedger.get(text(f.ledger_id)) ?? key, row: r, said: f }); continue; }
       if (unsaidClose(f) && (held || !findingBlocks(f))) continue;
       if (text(f.ledger_id)) byLedger.set(text(f.ledger_id), key);
       const raised = holdsOpen(f, outsideDiff) || unsaidClose(f), byAuthor = !raised && awaitsConfirmation(f);
@@ -314,15 +337,17 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
       if (held?.byAuthor && byAuthor) held.summary = summary || held.summary;
       if (raised || (!held && byAuthor)) {
         const severity = held && isRank4Severity(held.severity) ? held.severity : text(f.severity) || 'unclassified';
-        open.set(key, { finding: key, severity, summary, commit, gate: hasGateTag(f) || !!held?.gate, byAuthor: byAuthor || lowered(f) !== undefined, ...(lowered(f) ? { loggedAs: lowered(f) } : {}), unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), paths: pathsOf(f, key), closures: [] });
+        const here = (sharing.get(key) ?? new Set<string>()).add(said);
+        sharing.set(key, here);
+        open.set(key, { finding: key, several: Math.max(here.size, held?.several ?? 1), severity, summary, commit, gate: hasGateTag(f) || !!held?.gate, byAuthor: byAuthor || lowered(f) !== undefined, ...(lowered(f) ? { loggedAs: lowered(f) } : {}), unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), tree: treeRead(r), paths: pathsOf(f, key), closures: [], proofs: [], unlisted: unlistedIn(f), ...(f.unreadable === true ? { reader: text(r.role) } : {}) });
         continue;
       }
       if (r.via !== 'ship') continue;
       if (held?.unnamed && isFiledAsNote(f) && statedCategory(f) !== '' && !findingBlocks(f)) { open.delete(key); continue; }
       const state = classifyFindingState(f, { mode: 'disposition', outsideDiff });
       if (held && ((held.gate && hasGateTag(f) && (state.isClosed || rowGateDisposed(r, f))) || (state.isVerifiedOutsideDeferred && !isRank4Severity(held.severity)))) open.delete(key);
-      else if (text(f.status).toLowerCase() === 'verified_closed' && state.isClosed && hasClosureEvidence(f, commit) && readsOneCommit(r)) {
-        for (const x of open.values()) x.closures.push({ key, row: r });
+      else if (text(f.status).toLowerCase() === 'verified_closed' && state.isClosed && r.closing_rule === undefined && hasClosureEvidence(f, commit) && readsOneCommit(r)) {
+        for (const x of open.values()) x.closures.push({ key, row: r, said: f });
       }
     }
   }
@@ -368,7 +393,7 @@ export function loggedAs(cwd: string, f: Row, rows: readonly Row[], head: string
   return key;
 }
 
-/** `answered`: the ids of findings a reviewer's answer closed, as raised and as their untouched line reads now. */
+/** `answered`: the ids of findings a reviewer's answer closed or a recorded test closed, as raised and as their untouched line reads now. */
 export interface FindingClosure { open: UnprovenFinding[]; answered: Set<string> }
 
 export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput): FindingClosure {
@@ -395,18 +420,41 @@ export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput):
   };
   const at = (x: OpenFinding, commit: string) => (x.committed ? movedTo(cwd, x.finding, x.commit, commit) : x.finding);
   const answers = (x: OpenFinding, c: { key: string; row: Row }) => c.key === x.finding || c.key === x.loggedAs || (sameSpot(c.key, x.finding) && c.key === at(x, text(c.row.commit_full).toLowerCase()));
+  const treeAt = new Map<string, string>();
+  /** The code a finding was raised on: the tree its review read, and the newest commit of this branch that holds it. */
+  const raisedOn = (x: OpenFinding): { commit: string; tree: string } => {
+    if (!treeAt.size) for (const l of String(spawnSync('git', ['log', '-1000', '--format=%H %T', o.head], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout ?? '').split('\n')) { const [c, t] = l.split(' '); if (c && t && !treeAt.has(t)) treeAt.set(t, c); }
+    const own = SHA.test(x.commit) ? String(spawnSync('git', ['rev-parse', '--verify', '--quiet', `${x.commit}^{tree}`], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout ?? '').trim() : '';
+    const tree = x.tree || own;
+    return { commit: tree === own ? x.commit : treeAt.get(tree) ?? x.commit, tree };
+  };
+  const proofFor = (x: OpenFinding, claim: ProofClaim): Row | undefined => {
+    if (x.gate || !x.proofs.length) return;
+    const raised = raisedOn(x);
+    return x.proofs.filter(p => (p.claim ?? 'fixed') === claim && (claim !== 'fixed' || p.test?.cases?.length >= x.several) && provesFinding(p, raised) && namesItsTree({ commit_full: p.after.commit, tree: p.after.tree })).at(-1);
+  };
+  const heldTree = (p: Row | undefined): boolean => !!p && (carries(text(p.after.tree).toLowerCase()) || shipsNoCode());
+  /** A saved answer closes a finding only when it says why no test can show it, or that it was never a bug and a test shows that; one saved before gstack asked still counts. */
+  const closes = (x: OpenFinding, c: OpenFinding['closures'][number]): boolean =>
+    (c.said.untestable === undefined && c.said.not_a_bug === undefined) || !!text(c.said.untestable) || (!!text(c.said.not_a_bug) && heldTree(proofFor(x, 'not-a-bug')));
   let docsOnly: boolean | undefined;
   const shipsNoCode = () => (docsOnly ??= needsNoReader(cwd, o.base, o.head, undefined, undefined, undefined, env));
   const settled = new Set<string>();
   const left = open.filter(x => {
     if (x.committed && isAncestor(x.commit, o.baseRef)) return false;
-    const answered = x.gate ? [] : x.closures.filter(c => (!x.byAuthor || c.row.skill === READER_ANSWER) && answers(x, c) && namesItsTree(c.row));
-    if (answered.some(c => stillHolds(x, c.row)) || (answered.length && shipsNoCode())) {
-      for (const id of [x.finding, at(x, o.head), ...(x.loggedAs ? [x.loggedAs] : [])]) settled.add(id);
-      return false;
-    }
+    const settle = () => { for (const id of [x.finding, at(x, o.head), ...(x.loggedAs ? [x.loggedAs] : [])]) settled.add(id); return false; };
+    const tested = (claim: ProofClaim): boolean => { const p = proofFor(x, claim); if (!heldTree(p)) return false; o.onTested?.(x.finding, x.summary, p as FindingProof); return true; };
+    if (tested('fixed')) return settle();
+    const answered = x.gate ? [] : x.closures.filter(c => closes(x, c) && (!x.byAuthor || c.row.skill === READER_ANSWER) && answers(x, c) && namesItsTree(c.row));
+    if (answered.some(c => stillHolds(x, c.row)) || (answered.length && shipsNoCode())) { tested('not-a-bug'); return settle(); }
     return ![x.finding, at(x, o.head), ...(x.loggedAs ? [x.loggedAs] : [])].some(id => o.isRuled(id, x.gate));
   });
   for (const x of left) settled.delete(x.finding);
-  return { open: left.map(({ finding, severity, summary, commit, gate }) => ({ finding, severity, summary, commit, ...(gate ? { gate: true as const } : {}) })), answered: settled };
+  return { open: left.map(x => {
+    const stale = proofFor(x, 'fixed') ?? proofFor(x, 'not-a-bug');
+    return {
+      finding: x.finding, severity: x.severity, summary: x.summary, commit: x.commit, ...(x.several > 1 ? { several: x.several } : {}), ...(x.gate ? { gate: true as const } : { raised: { ...raisedOn(x), paths: x.paths } }),
+      ...(stale && !heldTree(stale) ? { test: { file: String(stale.test.file), claim: (stale.claim ?? 'fixed') as ProofClaim } } : {}),
+    };
+  }), answered: settled };
 }

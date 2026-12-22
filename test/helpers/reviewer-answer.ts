@@ -10,7 +10,7 @@ import { resolveStateRoot } from '../../lib/state-root';
 /** The fixture's checkout and its own state root; without one the reply would land in the developer's state. */
 export interface AnsweringRepo { work?: string; dir?: string; env?: Record<string, string | undefined>; state?: string }
 
-export function saveReaderAnswers(repo: AnsweringRepo, ids: readonly string[], proof = 'read the fixed code'): string {
+export function saveReaderAnswers(repo: AnsweringRepo, ids: readonly string[], proof = 'untestable: a canned reply has no test to run | read the fixed code'): string {
   if (!repo.env && !repo.state) throw new Error('saveReaderAnswers needs the fixture state root');
   const env = { ...process.env, ...(repo.env ?? { GSTACK_STATE_ROOT: repo.state, GSTACK_HOME: repo.state }) } as Record<string, string>;
   const work = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: repo.work ?? repo.dir, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
