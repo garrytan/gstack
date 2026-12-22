@@ -227,7 +227,37 @@ function savedFindings(r: Row, stateRoot: string, cwd: string): Row {
   return { ...r, findings: lost(`unreadable-review:${id}`, critical ? 'CRITICAL' : 'HIGH', `a review left ${count} finding${count === 1 ? '' : 's'} open and its saved findings cannot be read (${path.basename(text(findings_file)) || 'no file'}: ${h.reason})`) };
 }
 
-export function readBranchShipRows(cwd: string, env: Env, stateRoot: string, source: { file: string; branchId: string }): Row[] {
+const STANDALONE_REVIEWS = new Set(['review', 'codex-review', 'adversarial-review', 'edge-case-audit']);
+
+/** The full commit a standalone row read; /codex logs a short one. */
+function commitOf(cwd: string, r: Row): string {
+  const named = text(r.commit_full) || text(r.commit);
+  if (SHA.test(named) || !/^[0-9a-f]{4,64}$/i.test(named)) return named.toLowerCase();
+  return String(spawnSync('git', ['rev-parse', '--verify', '--quiet', `${named}^{commit}`], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout ?? '').trim().toLowerCase() || named.toLowerCase();
+}
+
+/**
+ * What a row /review or /codex logged outside /gstack-ship left open: the findings it lists, and one more when its counts or its gate say
+ * it left a blocker it does not list open. /codex logs only a count and a gate. A finding with no file and line is named after its own
+ * attempt, so a ruling on one attempt never settles the next.
+ */
+function standaloneFindings(r: Row): Row[] {
+  const attempt = `${text(r.skill)}@${text(r.commit_full).slice(0, 12) || 'unknown'}-${createHash('sha256').update(JSON.stringify([r.review_binding?.started_at, r.timestamp, r.ts, r.gate, r.findings])).digest('hex').slice(0, 8)}`;
+  const listed = findingsOf(r).map((f, i) => { const key = findingKey(f); return LOCATED.test(key) && !key.startsWith('?:') ? f : { ...f, fingerprint: `${attempt}/${i + 1}` }; });
+  const serious = listed.filter(f => holdsOpen(f, undefined) || unsaidClose(f)).length;
+  const count = typeof r.findings === 'number' ? r.findings : undefined, left = (count ?? 0) - (Number(r.findings_fixed) || 0);
+  const critical = Math.max(0, ...[r.critical, r.critical_gaps, r.blocking_count].map(n => Number(n) || 0)) - serious;
+  if (critical <= 0 && (serious || !(/^fail(?:ed)?$/i.test(text(r.gate)) && (count === undefined || left > 0)))) return listed;
+  return [...listed, {
+    fingerprint: attempt, severity: 'CRITICAL', blocking: true, action: 'open',
+    summary: `a ${text(r.skill)} review logged ${left > 0 ? left : critical > 0 ? critical : 'an unknown number of'} unfixed blocking finding(s) here without listing them; read the code it read, or its saved output`,
+  }];
+}
+
+type RowSource = { file: string; branchId: string };
+export const readBranchShipRows = (cwd: string, env: Env, stateRoot: string, source: RowSource): Row[] => readRows(cwd, env, stateRoot, source, r => r.via === 'ship' || r.skill === READER_ANSWER);
+
+function readRows(cwd: string, env: Env, stateRoot: string, source: RowSource, keep: (r: Row) => boolean): Row[] {
   let log = '';
   try { log = fs.readFileSync(source.file, 'utf8'); } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
@@ -236,16 +266,19 @@ export function readBranchShipRows(cwd: string, env: Env, stateRoot: string, sou
   return log.split('\n').flatMap(line => {
     let r: Row;
     try { r = JSON.parse(line); } catch { return []; }
-    if (!r || typeof r !== 'object' || Array.isArray(r) || (r.via !== 'ship' && r.skill !== READER_ANSWER) || !isAuthoritativeForChannel(r, env)) return [];
+    if (!r || typeof r !== 'object' || Array.isArray(r) || !keep(r) || !isAuthoritativeForChannel(r, env)) return [];
     const branch = (text(r.review_binding?.branch_id) || text(r.logged_branch_id)).toLowerCase();
     if (branch && branch !== source.branchId) return [];
-    return [r.status_source === 'derived' && !findingsOf(r).length ? savedFindings(r, stateRoot, cwd) : r];
+    const read = r.status_source === 'derived' && !findingsOf(r).length ? savedFindings(r, stateRoot, cwd) : r;
+    if (r.via === 'ship' || r.skill === READER_ANSWER) return [read];
+    const own: Row = { ...read, commit_full: commitOf(cwd, r) };
+    return [{ ...own, findings: standaloneFindings(own) }];
   });
 }
 
 /** The rows of every log this branch's history spans, oldest first: a recorded rename keeps the earlier branch's log. */
 function readShipRows(cwd: string, env: Env, o: FindingClosureInput): Row[] {
-  const rows = o.reviewLogs.flatMap(s => readBranchShipRows(cwd, env, o.stateRoot, s));
+  const rows = o.reviewLogs.flatMap(s => readRows(cwd, env, o.stateRoot, s, r => r.via === 'ship' || r.skill === READER_ANSWER || STANDALONE_REVIEWS.has(text(r.skill))));
   return o.reviewLogs.length > 1 ? rows.sort((a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0)) : rows;
 }
 
@@ -258,11 +291,12 @@ function readsOneCommit(r: Row): boolean {
 }
 
 /** The review read exactly its commit, so the finding is about committed code; on uncommitted work the row's commit is only the one beneath it. */
-const readsItsCommit = (r: Row): boolean => (text(r.wtree) ? text(r.wtree).toLowerCase() === text(r.tree).toLowerCase() : r.dirty !== true);
+const readsItsCommit = (r: Row): boolean => (text(r.wtree) ? text(r.wtree).toLowerCase() === text(r.tree).toLowerCase() : r.dirty !== true)
+  && [r.review_binding?.start_wtree, r.review_binding?.end_wtree].every(t => !SHA.test(text(t)) || !SHA.test(text(r.tree)) || text(t).toLowerCase() === text(r.tree).toLowerCase());
 
 const pathsOf = (f: Row, key: string): string[] => [...new Set([text(f.path), text(f.file), text(f.cause?.path), LOCATED.exec(key)?.[1] ?? ''].map(p => p.replace(/^\.\//, '')).filter(p => p && p !== '?'))];
 
-/** Every blocking finding a review left open, with the later reviews that answered it, less those a gate or outside-the-diff disposition closed. */
+/** Every blocking finding a review left open, with the later reviews that answered it, less those a gate or outside-the-diff disposition closed. Only a /gstack-ship review closes one: it has a dispatch record, and /review and /codex do not. */
 function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFinding[] {
   const open = new Map<string, OpenFinding>(), byLedger = new Map<string, string>();
   for (const r of rows) {
@@ -282,6 +316,7 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
         open.set(key, { finding: key, severity, summary, commit, gate: hasGateTag(f) || !!held?.gate, byAuthor: byAuthor || lowered(f) !== undefined, ...(lowered(f) ? { loggedAs: lowered(f) } : {}), unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), paths: pathsOf(f, key), closures: [] });
         continue;
       }
+      if (r.via !== 'ship') continue;
       if (held?.unnamed && isFiledAsNote(f) && statedCategory(f) !== '' && !findingBlocks(f)) { open.delete(key); continue; }
       const state = classifyFindingState(f, { mode: 'disposition', outsideDiff });
       if (held && ((held.gate && hasGateTag(f) && (state.isClosed || rowGateDisposed(r, f))) || (state.isVerifiedOutsideDeferred && !isRank4Severity(held.severity)))) open.delete(key);

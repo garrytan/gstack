@@ -11,6 +11,7 @@
  * persisted before its subagent is created and its path right after, so a resumed program
  * reconciles by deterministic title and never doubles a reader.
  */
+import { isRetiredRole } from './code-reviewers';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -187,7 +188,7 @@ export function buildManifest(o: {
   const selection = policySelection(o.reviewExclude, o.readers);
   for (const planned of o.dispatches) {
     const d = planned.role === 'fix-check' ? planned : selectFor(planned, selection);
-    const stage = d.role === 'targeted' && (o.next === 'targeted' || o.next === 'voices') ? 'voices' : STAGE_OF[d.role];
+    const stage = o.next === 'targeted' || (d.role === 'targeted' && o.next === 'voices') ? 'voices' : STAGE_OF[d.role];
     if (!stage) throw new BriefError(`a pass dispatches no ${d.role} reader`);
     if (o.voices && stage !== 'voices') continue;
     if (d.role === 'fix-check' && !o.fixCheck) throw new BriefError('the plan dispatches a fix-check: pass needs --fix-list, --hunks and --tests (decision 3.5\'s files; --callers optional)');
@@ -280,7 +281,8 @@ export function checklistFile(root: string, name: string, opts?: { lightReliabil
 /** Render one planned reader of a manifest into its brief file and ledger. */
 export function renderReader(m: Manifest, r: PassReader, t: SectionTexts, diffFor: (base: string, r: PassReader) => string): PassReader {
   assertPassLedgerDir(m.out, m.ledger);
-  const open = m.readers.filter(x => (x.stage === 'first' || x.stage === 'specialists') && x.state !== 'collected');
+  if (isRetiredRole(r.role)) throw new BriefError(`${r.reader} is no longer a code reviewer, so gstack does not dispatch it; the red team and the outside voice are the readers this pass still needs`);
+  const open = m.readers.filter(x => (x.stage === 'first' || x.stage === 'specialists') && x.state !== 'collected' && !isRetiredRole(x.role));
   if (r.stage === 'red-team' && open.length) throw new BriefError(`the Red Team renders after every earlier reader is collected; still open: ${open.map(x => x.reader).join(', ')}`);
   const briefs = path.join(m.out, 'briefs');
   fs.mkdirSync(briefs, { recursive: true, mode: 0o700 });
@@ -294,7 +296,7 @@ export function renderReader(m: Manifest, r: PassReader, t: SectionTexts, diffFo
 /** Render every planned reader of a stage. The Red Team renders only after every earlier reader is collected. */
 export function renderStage(m: Manifest, stage: Stage, t: SectionTexts, diffFor: (base: string, r: PassReader) => string): PassReader[] {
   assertPassLedgerDir(m.out, m.ledger);
-  const open = m.readers.filter(r => (r.stage === 'first' || r.stage === 'specialists') && r.state !== 'collected');
+  const open = m.readers.filter(r => (r.stage === 'first' || r.stage === 'specialists') && r.state !== 'collected' && !isRetiredRole(r.role));
   if (stage === 'red-team' && open.length) throw new BriefError(`the Red Team renders after every earlier reader is collected; still open: ${open.map(r => r.reader).join(', ')}`);
   const briefs = path.join(m.out, 'briefs');
   fs.mkdirSync(briefs, { recursive: true, mode: 0o700 });
@@ -302,7 +304,7 @@ export function renderStage(m: Manifest, stage: Stage, t: SectionTexts, diffFor:
   const workdir = checkoutRoot();
   const tree = checkoutTree(workdir);
   if (!tree) throw new BriefError(`cannot read HEAD^{tree} and the toplevel of ${workdir}; a brief names the checkout its reply must prove`);
-  for (const r of m.readers.filter(x => x.stage === stage && x.state === 'planned')) {
+  for (const r of m.readers.filter(x => x.stage === stage && x.state === 'planned' && !isRetiredRole(x.role))) {
     renderOneReader(m, r, stage, t, diffFor, briefs, workdir, tree);
     done.push(r);
   }
@@ -334,8 +336,7 @@ function renderOneReader(m: Manifest, r: PassReader, stage: Stage, t: SectionTex
       const findings = specialistFindings(m.merged);
       fs.writeFileSync(path.join(briefs, 'specialist-findings.jsonl'), findings, { mode: 0o600 });
       findingsSha = promptHash(findings);
-      const specialists = m.readers.filter(x => (x.slice?.index ?? 1) === 1).reduce((n, x) => n + (x.role === 'specialist' ? 1 : x.role === 'specialist-batched' ? (x.checklists ?? []).filter(c => c !== 'red-team' && c !== 'cross-cutting').length : 0), 0);
-      Object.assign(slots, { checklist: checklistFile(m.checklist_root, 'cross-cutting'), findings, specialists: String(specialists) });
+      Object.assign(slots, { checklist: checklistFile(m.checklist_root, 'cross-cutting'), findings });
     }
     let slice: Record<string, unknown> = {};
     if (role === 'outside-voice') {

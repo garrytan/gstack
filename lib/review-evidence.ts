@@ -493,8 +493,9 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // item 6), so a claimed issues_found is recorded clean with zero counts and Step 11.5 can bind it (GST-430). Only the
   // logger-stamped action counts (never a caller's status), and the findings must account for every claimed issue.
   // An answer to an earlier finding is none of this pass's issues, so it neither counts toward them nor holds the row open.
+  // A /review row outside /ship counts only what it left unresolved, so its critical count stands beside the fixed ones it lists.
   const own = Array.isArray(rec.findings) ? rec.findings.filter(f => !(record(f) && f.status === 'verified_closed' && f.action === undefined && !unresolvedFinding(f))) : [];
-  if (!findingsPath && (rec.skill === 'review' || rec.skill === 'review-fix-check') && rec.status === 'issues_found' && rec.completed === true &&
+  if (!findingsPath && (rec.via === 'ship' || !(Number(rec.critical) > 0)) && (rec.skill === 'review' || rec.skill === 'review-fix-check') && rec.status === 'issues_found' && rec.completed === true &&
       own.length > 0 && own.length >= Number(rec.issues_found ?? 0) &&
       own.filter(f => record(f) && isCriticalFinding(f)).length >= Number(rec.critical ?? 0) &&
       own.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f) && !unresolvedFinding(f))) {

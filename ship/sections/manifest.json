@@ -49,8 +49,8 @@
     {
       "id": "review-army",
       "file": "review-army.md",
-      "title": "Pre-landing review + specialist army",
-      "trigger": "pre-landing review and specialist dispatch (Step 9)"
+      "title": "Red Team, QA and fixes",
+      "trigger": "pre-landing review (Step 9)"
     },
     {
       "id": "shared-code-reuse",
@@ -67,8 +67,8 @@
     {
       "id": "adversarial",
       "file": "adversarial.md",
-      "title": "Adversarial review + learnings refresh",
-      "trigger": "adversarial review and learnings capture (Step 11)"
+      "title": "Outside voice + learnings refresh",
+      "trigger": "outside voice and learnings capture (Step 11)"
     },
     {
       "id": "release-prep",

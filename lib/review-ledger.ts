@@ -14,6 +14,7 @@
  * The parent's judged set may add or promote a finding and may fold a duplicate into one at least
  * as severe; it never drops or downgrades one. verify replays every check from the ledger alone.
  */
+import { isRetiredReader } from './code-reviewers';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -1826,7 +1827,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
         next_action: typeof b.next_action === 'string' && b.next_action.trim() ? b.next_action.trim() : DEFAULT_BLOCKED_NEXT_ACTION.pre_dispatch_incompatible,
         ...(renderTreeSha(r) ? { tree: renderTreeSha(r) } : {}),
       };
-      if (finalStatus !== 'SUPERSEDED') blocked.push(rec);
+      if (finalStatus !== 'SUPERSEDED' && !isRetiredReader(p.reader)) blocked.push(rec);
       blockedDetail = `${finalStatus === 'SUPERSEDED' ? ' blocked' : ''} kind=${rec.kind} review_complete=false next_action=${rec.next_action} reason=${JSON.stringify(rec.reason)}${p.lateAfterBlocked ? ' late_after_blocked' : ''}`;
     }
     rows.push({ kind: 'BRIEF', reader: p.label, status: finalStatus, detail: `rendered=${short(r.sha256)} sent=${p.sent.map(({ e }) => short(e.sha256)).join(',') || '-'}${p.voided ? ` voided=${p.voided}` : ''}${!p.cancelValid && !p.blockedValid && p.outputs.length && !p.collected && !p.unavailable ? ' not_reviewed' : ''}${cancelDetail}${blockedDetail}${tampered}${quarantine ? ' quarantined' : ''}` });
@@ -1911,7 +1912,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
           ...(renderTreeSha(render) ? { tree: renderTreeSha(render) } : {}),
           code: refusal.code,
         };
-        blocked.push(rec);
+        if (!isRetiredReader(reader)) blocked.push(rec);
         status = 'NOT_REVIEWED';
         notes.push('no_finding_no_clean_marker', `kind=${rec.kind}`, 'review_complete=false', `next_action=${rec.next_action}`, `reason=${JSON.stringify(rec.reason)}`);
       }
@@ -1960,7 +1961,8 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     const p = provenance(o)!;
     rows.push({ kind: 'OUTSIDE', reader: String(o.reader), status: 'SAME_FAMILY', detail: `model=${p.model} family=${p.family} native_family=${p.native_family} (a same-family read is never outside coverage)` });
   }
-  const clean = episodes.length > 0 && blocked.length === 0 && rows.every(r => ['MATCH', 'OK', 'VOIDED', 'UNAVAILABLE', 'SUPERSEDED', 'CLEAN', 'PARTIAL', 'RESOLVED'].includes(r.status));
+  const unwaited = (r: VerifyRow) => ((r.kind === 'BRIEF' && ['NOT_SENT', 'NOT_COLLECTED', 'CANCELLED', 'BLOCKED', 'QUARANTINED'].includes(r.status)) || (r.kind === 'OUTPUT' && ['NOT_REVIEWED', 'REFUSED', 'QUARANTINED'].includes(r.status))) && isRetiredReader(r.reader);
+  const clean = episodes.some(p => p.collected || !isRetiredReader(p.reader)) && blocked.length === 0 && rows.every(r => unwaited(r) || ['MATCH', 'OK', 'VOIDED', 'UNAVAILABLE', 'SUPERSEDED', 'CLEAN', 'PARTIAL', 'RESOLVED'].includes(r.status));
   rows.push(...verdicts);
   return { rows, clean, briefs: episodes.length, voided, unavailable: rows.filter(r => r.kind === 'BRIEF' && r.status === 'UNAVAILABLE').length, cancelled, blocked,
     verdicts: { asked: verdicts.length, agree: verdicts.filter(r => r.status === 'AGREES').length } };

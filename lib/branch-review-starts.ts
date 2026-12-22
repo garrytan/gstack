@@ -8,6 +8,7 @@
  * Never uses timestamp ordering or same-tree matching alone to dismiss an unmatched
  * start, never synthesizes a round, and never advises manual file deletion.
  */
+import { isRetiredRole } from './code-reviewers';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { types as utilTypes } from 'node:util';
@@ -1011,7 +1012,7 @@ export function passIdMatchesRowPass(passId: string | undefined, rowPass: unknow
 /** True when a shared Step 9+11 manifest still has unfinished planned Step 11 voice work. */
 export function hasPendingManifestVoices(meta: ManifestStartMeta | null | undefined): boolean {
   if (!meta || meta.voices_only || !Array.isArray(meta.readers)) return false;
-  const active = meta.readers.filter(r => r.stage === 'voices' && !r.quarantined && !r.superseded_by);
+  const active = meta.readers.filter(r => r.stage === 'voices' && !r.quarantined && !r.superseded_by && (r.state === 'collected' || !isRetiredRole(r.role)));
   if (active.length === 0) return false;
   const sweepOpen = Boolean(meta.sweeps?.voices?.start && !meta.sweeps?.voices?.end);
   return sweepOpen || active.some(r => r.state !== 'collected');
@@ -1031,13 +1032,13 @@ export function isGateClassManifest(meta: ManifestStartMeta | null | undefined):
 
 /**
  * True ONLY when a manifest is a genuine non-round pass (next='targeted', non-voices_only, stage='voices', no custom prompt_file): every
- * reader is role='targeted', or its one native reader answers the earlier findings the plan handed it (lib/review-finding-closure.ts).
+ * reader is role='targeted', or its one reader answers the earlier findings the plan handed it (lib/review-finding-closure.ts).
  */
 export function isGenuineTargetedManifest(meta: ManifestStartMeta | null | undefined): boolean {
   if (!meta || meta.next !== 'targeted' || meta.voices_only) return false;
   if (!Array.isArray(meta.readers) || meta.readers.length === 0) return false;
   const answersEarlier = meta.readers.length === 1 && Array.isArray(meta.earlier_open) && meta.earlier_open.length > 0;
-  return meta.readers.every(r => (r.role === 'targeted' || (answersEarlier && r.role === 'adversarial-native')) && r.stage === 'voices' && !r.prompt_file);
+  return meta.readers.every(r => (r.role === 'targeted' || (answersEarlier && (r.role === 'adversarial-native' || r.role === 'red-team'))) && r.stage === 'voices' && !r.prompt_file);
 }
 
 /** True only for a historical false self-deadlock cap-refusal written before Step 11 could continue on a clean Step 9 manifest. */

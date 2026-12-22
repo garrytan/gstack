@@ -21,6 +21,7 @@
  * Logic: lib/review-brief.ts (rendering from the sections), lib/review-ledger.ts (ledger, collect, judge, verify),
  * lib/review-pass.ts (the staged manifest) and lib/capy-review-pass.js (the Capy program that runs it).
  */
+import { isRetiredRole } from '../lib/code-reviewers';
 import { spawnSync } from '../lib/spawn-sync';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -263,6 +264,7 @@ function render(): number {
   const role = flag('--role') as BriefRole | undefined;
   const out = flag('--out');
   if (!role || !BRIEF_ROLES.includes(role) || !out) { process.stderr.write(`gstack-review-dispatch render: needs --role <${BRIEF_ROLES.join('|')}> and --out <dir>\n`); return EXIT.usage; }
+  if (isRetiredRole(role)) throw new BriefError(`${role} is no longer a code reviewer, so gstack does not dispatch it; code review runs only the red team and the outside voice`);
   const renderRoot = checkoutRoot();
   const renderDiffBase = flag('--diff-base');
   const renderBaseFlag = flag('--base');
@@ -1011,7 +1013,7 @@ function passStep(cmd: string): number {
       process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;
     }
-    const pending = m.readers.filter(r => r.stage === stage && r.state === 'planned');
+    const pending = m.readers.filter(r => r.stage === stage && r.state === 'planned' && !isRetiredRole(r.role));
     const moved = slicesMoved(pending);
     if (moved) throw new BriefError(`${moved}'s files changed since pass ${m.pass} planned its slices, so its slices no longer cover that reader's diff exactly; start a fresh pass under a new --pass and --out, which plans them again`);
     const over = ceiling('gstack-review-dispatch stage', m.base, m.out, pending, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
