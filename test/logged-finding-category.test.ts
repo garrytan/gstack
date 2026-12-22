@@ -194,6 +194,21 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
   }, 120_000);
 
+  test('an owner ruling clears a protected HIGH logged as a note, and nothing before it does', () => {
+    const b = branch(), pass = recordPass(b, specialist('privacy'), {}, 'merged.jsonl', 'run', true), body = path.join(b.root, 'body.md'), loop = path.join(b.root, 'loop.json');
+    const f = noted(pass.id, { category: 'privacy', fingerprint: 'src/app.ts:3:privacy' }), head = gitArgvIn(b.work, ['rev-parse', 'HEAD'], 30_000, b.env).stdout.toString().trim();
+    expect(log(b, start(b), f).status).toBe(0);
+    const receipt = (notes = '') => {
+      fs.writeFileSync(body, `## Summary\n\nChange.\n\n## Review notes\n\n${notes}\n`);
+      summary(b, '--out', loop);
+      return b.bin('gstack-ship-receipt', 'write', '--base', 'main', '--session-kind', 'unattended', '--review-loop', `@${loop}`, '--body', body);
+    };
+    expect(receipt().status).toBe(3);
+    b.ok('gstack-approvals', 'rule', '--finding', 'src/app.ts:3:privacy', '--head', head, '--reason', 'the field is public already', '--words', 'ship it as a note', '--by', 'Pat Reviewer');
+    const ruled = receipt(b.ok('gstack-approvals', 'rulings').out.split('\n').filter(l => l.includes('Ruled note:')).join('\n'));
+    expect(ruled.status, ruled.err).toBe(0);
+  }, 120_000);
+
   test('a deferral outside the change closes a protected HIGH only when the review put it in that file', () => {
     const b = branch(), pass = recordPass(b, specialist('privacy'));
     const outside = noted(pass.id, { action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/other.ts', line: 1, category: 'privacy' });
