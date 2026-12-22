@@ -67,19 +67,19 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     }
     const found = fs.readFileSync(merged, 'utf8').trim().split('\n').map(l => JSON.parse(l));
     expect(found).toHaveLength(1);
-    const judge = (extra: Finding) => {
-      fs.writeFileSync(judgedFile, `${JSON.stringify({ id: found[0].id, severity: 'HIGH', ...extra })}\n`);
-      const r = b.ok('gstack-review-dispatch', 'judge', '--ledger', m.ledger, '--merged', merged, '--judged', judgedFile);
+    const judge = (extra: Finding, file = judgedFile) => {
+      fs.writeFileSync(file, `${JSON.stringify({ id: found[0].id, severity: 'HIGH', ...extra })}\n`);
+      const r = b.ok('gstack-review-dispatch', 'judge', '--ledger', m.ledger, '--merged', merged, '--judged', file);
       return r.out + r.err;
     };
-    return { id: `p1/${found[0].id}`, ledger: m.ledger, judge, said: judge(judged) };
+    return { id: `p1/${found[0].id}`, ledger: m.ledger, judged: judgedFile, judge, said: judge(judged) };
   }
   const start = (b: Branch) => b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!;
   const log = (b: Branch, token: string, f: Finding, pass = 1) => b.bin('gstack-review-log', '--finish', token, JSON.stringify({
     skill: 'review', via: 'ship', pass, review_scope: 'frozen', status: 'clean', issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, findings: [f],
   }));
   const noted = (id: string, o: Finding): Finding => ({ ledger_id: id, severity: 'HIGH', action: 'noted', blocking: false, ...o });
-  const summary = (b: Branch) => b.bin('gstack-review-scope', 'summary', '--since', new Date(Date.now() - 60_000).toISOString(), '--run', path.join(b.root, 'run'), '--base', 'main').out;
+  const summary = (b: Branch, ...flags: string[]) => b.bin('gstack-review-scope', 'summary', ...flags, '--since', new Date(Date.now() - 60_000).toISOString(), '--run', path.join(b.root, 'run'), '--base', 'main').out;
   const PROSE = 'The projection discloses a private field. Severity: High';
   const specialist = (category: string) => JSON.stringify({ severity: 'HIGH', confidence: 9, path: 'src/app.ts', line: 3, category, summary: 'the projection discloses a private field', specialist: 'core' });
 
@@ -148,19 +148,70 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     expect([r.status, r.err.includes('privacy at HIGH')], r.err).toEqual([1, true]);
   }, 120_000);
 
-  test('a pass ledger that cannot be read refuses the note', () => {
+  test('a pass ledger that is damaged or missing refuses the note', () => {
     const b = branch(), pass = recordPass(b, specialist('performance')), token = start(b);
-    fs.appendFileSync(pass.ledger, '{\n');
-    const r = log(b, token, noted(pass.id, { category: 'performance' }));
-    expect([r.status, r.err.includes("can't be read")], r.err).toEqual([1, true]);
+    for (const spoil of [() => fs.appendFileSync(pass.ledger, '{\n'), () => fs.rmSync(pass.ledger)]) {
+      spoil();
+      const r = log(b, token, noted(pass.id, { category: 'performance' }));
+      expect([r.status, r.err.includes("can't be read")], r.err).toEqual([1, true]);
+    }
   }, 120_000);
 
-  test('another finding\'s fix on the same line does not stand in for a protected finding nobody logged', () => {
-    for (const other of [{ fingerprint: 'src/app.ts:3:style', severity: 'INFORMATIONAL', blocking: false }, { fingerprint: 'src/app.ts:3:performance', severity: 'HIGH', blocking: true }]) {
-      const b = branch(), token = (recordPass(b, specialist('data-loss'), { severity: 'CRITICAL', reason: 'it can lose data' }), start(b));
-      expect(log(b, token, { ...other, action: 'fixed' }).status).toBe(0);
-      expect(summary(b), other.fingerprint).toMatch(/\bunrecorded=1/);
+  test('a protected finding stays unrecorded until a row carries its id, however close another row is', () => {
+    const b = branch(), pass = recordPass(b, specialist('data-loss')), near = { path: 'src/app.ts', line: 3, severity: 'HIGH' };
+    const others: Finding[] = [
+      { ...near, category: 'auth', action: 'fixed' }, { ...near, action: 'fixed' }, { ...near, category: 'data-loss', action: 'fixed' },
+      { ...near, category: 'performance', action: 'fixed' }, { ...near, severity: 'INFORMATIONAL', category: 'correctness', action: 'noted', blocking: false },
+    ];
+    for (const [i, f] of others.entries()) {
+      expect(log(b, start(b), { ...f, fingerprint: `src/app.ts:3:${f.category ?? 'unnamed'}-${i}` }, i + 1).status).toBe(0);
+      expect(summary(b), JSON.stringify(f)).toMatch(/\bunrecorded=1/);
     }
+    expect(log(b, start(b), { ledger_id: pass.id, severity: 'HIGH', category: 'data-loss', action: 'fixed' }, others.length + 1).status).toBe(0);
+    expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
+  }, 120_000);
+
+  test('a serious finding nobody named waits for its category, whatever a row without its id says', () => {
+    const b = branch(), pass = recordPass(b, `1. src/app.ts:3: The total is slow. Severity: High`);
+    const other = { fingerprint: 'src/app.ts:3:performance', path: 'src/app.ts', line: 3, severity: 'HIGH', category: 'performance', action: 'noted', blocking: false };
+    expect(log(b, start(b), other).status).toBe(0);
+    expect(summary(b)).toMatch(/\bunrecorded=1/);
+    pass.judge({ category: 'performance' });
+    expect(summary(b)).toMatch(/blocking_found=0 .*noted=1 /);
+    expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
+  }, 120_000);
+
+  test('naming a finding in a copy of the judged file keeps the entry already logged from it', () => {
+    const b = branch(), pass = recordPass(b, `1. src/app.ts:3: The total is slow. Severity: High`);
+    pass.judge({ fingerprint: pass.id, action: 'noted', blocking: false });
+    const row = JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true });
+    b.ok('gstack-review-log', '--finish', start(b), '--findings', pass.judged, row);
+    const token = start(b), refused = log(b, token, noted(pass.id, { category: 'performance' }), 2);
+    expect([refused.status, refused.err.includes('copy judged.jsonl')], refused.err).toEqual([1, true]);
+    pass.judge({ category: 'performance' }, path.join(path.dirname(pass.judged), 'judged-named.jsonl'));
+    expect(log(b, token, noted(pass.id, { category: 'performance' }), 2).status).toBe(0);
+    expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
+    const said = JSON.parse(summary(b, '--json'));
+    expect([said.blocked, said.findings_unread]).toEqual([undefined, undefined]);
+  }, 120_000);
+
+  test('a protected category named only in the reviewer\'s fingerprint survives judgment', () => {
+    const reply = JSON.stringify({ severity: 'HIGH', confidence: 9, path: 'src/app.ts', line: 3, summary: 'the projection discloses a private field', fingerprint: 'src/app.ts:3:privacy:outside-voice' });
+    const b = branch(), pass = recordPass(b, reply, { category: 'performance' });
+    const r = log(b, start(b), noted(pass.id, { category: 'performance' }));
+    expect([r.status, r.err.includes('privacy at HIGH')], r.err).toEqual([1, true]);
+  }, 120_000);
+
+  test('a deferral closes no protected finding whose file was never recorded', () => {
+    const b = branch(), pass = recordPass(b, `1. Compare src/other.ts:1 for context. src/app.ts:3: ${PROSE}`, { category: 'privacy' });
+    expect(log(b, start(b), noted(pass.id, { action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/other.ts', line: 1, category: 'privacy' })).status).toBe(0);
+    expect(summary(b)).toMatch(/blocking_found=1 deferred=0 .*\bopen=1/);
+  }, 120_000);
+
+  test('a CRITICAL finding that blocks as reviewed is not logged as a note under another category', () => {
+    const b = branch(), pass = recordPass(b, specialist('gate'), { severity: 'CRITICAL', reason: 'the check can be skipped' });
+    const r = log(b, start(b), noted(pass.id, { severity: 'CRITICAL', category: 'correctness' }));
+    expect([r.status, r.err.includes('gate at CRITICAL')], r.err).toEqual([1, true]);
   }, 120_000);
 
   test('an ordinary note logged from a file before the rule counts once a later entry names its category', () => {
@@ -182,10 +233,11 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     expect(summary(b)).toMatch(/\bopen=1/);
     const later = path.join(b.root, 'later.jsonl');
     fs.writeFileSync(later, `${JSON.stringify(noted(pass.id, { category: 'performance' }))}\n`);
-    b.ok('gstack-review-log', '--finish', start(b), '--findings', later, row);
-    const said = summary(b);
-    expect(said).toMatch(/blocking_found=0 .*noted=1 /);
-    expect(said).not.toMatch(/\b(?:open|unrecorded|blocked)=|unchanged, but/);
+    b.ok('gstack-review-log', '--finish', start(b), '--findings', later, row.replace('"pass":1', '"pass":2'));
+    expect(summary(b)).toMatch(/blocking_found=0 .*noted=1 /);
+    expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
+    const said = JSON.parse(summary(b, '--json'));
+    expect([said.blocked, said.findings_unread]).toEqual([undefined, undefined]);
   }, 120_000);
 
   test('a HIGH nobody named is logged as a note once the judge says what it is about', () => {
@@ -203,13 +255,5 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     const b = branch(), pass = recordPass(b, specialist(category));
     expect(log(b, start(b), noted(pass.id, { category })).status).toBe(0);
     expect(summary(b)).toContain('blocking_found=0 deferred=0 noted=1');
-  }, 120_000);
-
-  test('the run summary holds a protected finding open when its row names no ledger id', () => {
-    const b = branch();
-    recordPass(b, specialist('data loss'));
-    expect(log(b, start(b), { fingerprint: 'src/app.ts:3:correctness', severity: 'INFORMATIONAL', category: 'correctness', path: 'src/app.ts', line: 3, action: 'noted', blocking: false }).status).toBe(0);
-    expect(summary(b)).toMatch(/blocking_found=1 deferred=0 noted=0 fixed=0 .*\bopen=1/);
-    expect(summary(b)).not.toContain('unrecorded=');
   }, 120_000);
 });
