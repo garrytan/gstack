@@ -31,7 +31,7 @@ export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalOpenFindingStop } from './review-convergence-voices';
 import { blockingFindingsWithoutProof, claimsOpenCritical, findingKey, loggedAs, loggedFindingsOf, namedBefore, openBlockerList, readBranchShipRows, unloggedPassFindings, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
 import { keptPassFiles } from './kept-pass-files';
-import { isVoiceSkill, reviewEventsOf, unfinishedReviewAt, unfinishedReviewReason, type ReviewEvent } from './unfinished-review';
+import { isVoiceSkill, reachedReaders, reviewEventsOf, unfinishedReviewAt, unfinishedReviewReason, type ReviewEvent } from './unfinished-review';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { bodyWithoutLiftedHolds, holdId, liftedHolds, liftHint, withoutLiftedHold, type LiftedHolds } from './owner-hold-lift';
 import { isTypedStop } from './review-stop-policy';
@@ -2220,7 +2220,7 @@ function startedReviews(cwd: string, env: Env, summary: BranchRoundSummary): { u
     const rowIsOlder = Date.parse(matched.completed_at ?? '') < Date.parse(matched.started_at);
     const r: BranchReviewRound = rowIsOlder ? { ...matched, status: 'in_progress', completed_at: undefined } : matched;
     const { state } = inspectDispatchRound(r), voices = r.voices_only === true;
-    if (state === 'cancelled_zero_readers' || r.status === 'stopped') continue;
+    if (state === 'cancelled_zero_readers' || r.status === 'stopped' || (state !== 'completed' && !reachedReaders(readManifestMeta(path.join(r.out ?? '', 'pass-manifest.json')), readLedgerEvents(r.ledger ?? '')))) continue;
     (state === 'completed' ? events.finished : events.unfinished).push({ voices, at: (state === 'completed' && r.completed_at) || r.started_at, head: r.head, tree: r.wtree ?? r.tree, label: voices ? 'second-model review' : 'review' });
   }
   for (const s of summary.unconsumed_starts) events.unfinished.push({ voices: isVoiceSkill(s.skill), at: s.started_at, head: s.head, tree: s.wtree, label: s.skill, token: s.token });

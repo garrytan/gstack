@@ -27,3 +27,9 @@ export function unfinishedReviewAt(events: { unfinished: readonly ReviewEvent[];
 
 export const unfinishedReviewReason = (e: ReviewEvent, head: string): string =>
   `REVIEW_UNFINISHED: a review of ${head.slice(0, 12)} (${e.label}) was started at ${e.at || 'an unknown time'} and never finished, so nobody has read its answer; finish it, or run ${e.voices ? 'the second-model review' : 'the review'} again on this commit${!e.token ? '' : e.label === 'codex-review' ? `, or log that it could not run with gstack-review-log --finish ${e.token} and status "unavailable"` : `, or drop the start with gstack-review-log --abort-start ${e.token}`}`;
+
+const BEFORE_ANY_READER = new Set(['program', 'rendered', 'cancelled', 'blocked']);
+/** Whether a prepared pass ever went to a reader. One nobody was sent has no answer to wait for; an unreadable one counts as sent. */
+export function reachedReaders(manifest: { readers?: ReadonlyArray<{ state?: string; path?: string; output?: string; quarantined?: unknown }> } | null, events: ReadonlyArray<{ event?: unknown }>): boolean {
+  return !manifest?.readers || manifest.readers.some(r => !!r.path || !!r.output || !!r.quarantined || !['planned', 'rendered'].includes(r.state ?? 'planned')) || events.some(e => !BEFORE_ANY_READER.has(String(e.event)));
+}
