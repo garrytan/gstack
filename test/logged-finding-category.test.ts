@@ -124,6 +124,7 @@ onPosix('a serious finding is logged under the category its review recorded', ()
       findings: [{ ledger_id: pass.id, fingerprint: 'src/app.ts:3:privacy', path: 'src/app.ts', line: 3, severity: 'HIGH', category: 'privacy', action: 'open', blocking: true }],
     }));
     expect(summary(b)).toMatch(/\bopen=1/);
+    saveReaderAnswers(b, [pass.id, 'src/app.ts:3:privacy']);
     fs.writeFileSync(closed, `${JSON.stringify({ fingerprint: pass.id, severity: 'HIGH', disposition: 'fixed', status: 'verified_closed', evidence: { reproducer_ref: 'src/app.ts:3' } })}\n`);
     b.ok('gstack-review-log', '--finish', start(b), '--findings', closed, JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true }));
     expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
@@ -204,6 +205,7 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     const b = branch(), pass = recordPass(b, specialist('privacy')), here = { path: 'src/app.ts', line: 3, raised_by: 'core' };
     expect(log(b, start(b), noted(pass.id, { category: 'privacy', ...here })).status).toBe(0);
     b.ok('gstack-review-log', JSON.stringify({ skill: 'review-late-defer', via: 'ship', status: 'clean', timestamp: new Date().toISOString(), findings: [{ ...here, severity: 'HIGH', category: 'auth', action: 'fixed' }] }));
+    saveReaderAnswers(b, ['src/app.ts:3:auth']);
     expect(summary(b)).toMatch(/\bopen=1/);
   }, 120_000);
 
@@ -226,6 +228,7 @@ onPosix('a serious finding is logged under the category its review recorded', ()
     expect([refused.status, refused.err.includes('copy judged.jsonl')], refused.err).toEqual([1, true]);
     pass.judge({ category: 'performance' }, path.join(path.dirname(pass.judged), 'judged-named.jsonl'));
     expect(log(b, token, noted(pass.id, { category: 'performance' }), 2).status).toBe(0);
+    saveReaderAnswers(b, [pass.id]);
     expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
     const said = JSON.parse(summary(b, '--json'));
     expect([said.blocked, said.findings_unread]).toEqual([undefined, undefined]);

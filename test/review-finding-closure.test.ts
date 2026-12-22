@@ -240,17 +240,25 @@ onPosix('only a reviewer\'s saved reply confirms a finding', () => {
     }
   }, 120_000);
 
-  test('an answer does not cover a fix its author logs again on later code', () => {
-    const b = branch();
-    b.review([{ ...critical, action: 'fixed' }]);
-    b.commit('src/app.ts', b.app('fixed'));
-    saveReaderAnswers(b, [PRIVACY]);
-    b.review([{ ...critical, action: 'fixed' }], { pass: 2 });
-    expect(b.plan().earlier_open).toBeUndefined();
-    b.commit('src/other.ts', 'export const other = 3;\n');
-    b.review([{ ...critical, action: 'fixed' }], { pass: 3 });
-    expectRefused(b, PRIVACY);
-  }, 120_000);
+  test('one reviewer\'s confirmation is enough, even from the one that raised it, until the finding\'s file changes', () => {
+    for (const action of ['open', 'fixed']) {
+      const b = branch(), raisedBy = { ...critical, action, raised_by: 'adversarial-native' };
+      b.review([raisedBy]);
+      b.commit('src/app.ts', b.app('fixed'));
+      expect(saveReaderAnswers(b, [PRIVACY])).toContain('EARLIER_ANSWERED: reader=adversarial-native');
+      expect(b.plan().earlier_open).toBeUndefined();
+      b.commit('src/other.ts', 'export const other = 3;\n');
+      b.newRun();
+      expect(b.plan().earlier_open).toBeUndefined();
+      b.review(action === 'fixed' ? [{ ...critical, action }] : []);
+      expectShips(b);
+      b.commit('src/app.ts', b.app('changed again'));
+      b.newRun();
+      expect(b.plan().earlier_open.map((f: Finding) => f.finding)).toEqual([PRIVACY]);
+      b.review([]);
+      expectRefused(b, PRIVACY);
+    }
+  }, 240_000);
 
   test('a branch cut back to docs keeps an answer it already had, and still owes one it never had', () => {
     for (const answered of [true, false]) {

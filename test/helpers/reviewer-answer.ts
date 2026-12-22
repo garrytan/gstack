@@ -4,7 +4,6 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { READER_ANSWER } from '../../lib/reader-answer';
 import { checkoutTree } from '../../lib/review-brief';
-import { findingKey } from '../../lib/review-finding-closure';
 import { runScriptSync } from '../../lib/script-invocation';
 import { resolveStateRoot } from '../../lib/state-root';
 
@@ -34,7 +33,7 @@ export function answeredByReviewer<T extends { fingerprint?: string; id?: string
 
 /** Save a reply that answers every finding a row is about to record as verified_closed, as the reader behind that row would have. */
 export function answerClaims(repo: AnsweringRepo, findings: unknown): void {
-  const ids = (Array.isArray(findings) ? findings : []).filter(f => f?.status === 'verified_closed').map(findingKey);
+  const ids = (Array.isArray(findings) ? findings : []).filter(f => f?.status === 'verified_closed').map(f => String(f.fingerprint ?? f.id));
   if (ids.length) saveReaderAnswers(repo, [...new Set(ids)]);
 }
 

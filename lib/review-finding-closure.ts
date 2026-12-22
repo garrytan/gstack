@@ -128,7 +128,6 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
       if (r.skill === READER_ANSWER) { for (const x of open.values()) x.closures.push({ key: byLedger.get(text(f.ledger_id)) ?? key, row: r }); continue; }
       if (text(f.ledger_id)) byLedger.set(text(f.ledger_id), key);
       const raised = holdsOpen(f, outsideDiff), byAuthor = !raised && awaitsConfirmation(f);
-      if (held && byAuthor) held.closures = held.closures.filter(c => c.row.skill !== READER_ANSWER || text(c.row.commit_full) === commit);
       if (raised || (!held && byAuthor)) {
         const severity = held && isRank4Severity(held.severity) ? held.severity : text(f.severity) || 'unclassified';
         open.set(key, { finding: key, severity, summary: text(f.summary) || text(f.title), commit, gate: hasGateTag(f) || !!held?.gate, byAuthor, unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), paths: pathsOf(f, key), closures: [] });

@@ -41,6 +41,7 @@ function fixture() {
   fs.mkdirSync(path.join(work, 'changelog.d'), { recursive: true });
   fs.writeFileSync(path.join(work, 'changelog.d', 'README.md'), '# changelog\n');
   fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = -1;\n');
+  fs.writeFileSync(path.join(work, 'limits.ts'), 'export const limit = -1;\n');
   git('add', '.');
   git('commit', '-qm', 'base files');
   git('push', '-q', 'origin', 'main');
