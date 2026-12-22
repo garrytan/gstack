@@ -39,7 +39,7 @@ import { evaluateRunStages, formatStageStatusLines } from '../lib/review-stages'
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 import { bindRunRows, runPass } from '../lib/review-row-binding';
 import { makeLazyOutsideDiff } from '../lib/branch-review-starts';
-import { readBranchRoundSummary, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { answeredFindingsAt, readBranchRoundSummary, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
 
@@ -251,18 +251,19 @@ function cmdSummary(rest: string[], json: boolean): number {
     } catch { /* fail closed to no clearing and keep standard summary refusals */ }
   }
   const outsideDiff = scopeRoot && scopeHead ? makeLazyOutsideDiff(scopeRoot, resolvedBase, process.env, scopeHead) : undefined;
+  const branchSummary = scopeRoot && scopeHead
+    ? (() => { try { return readBranchRoundSummary(scopeRoot, process.env, { base: resolvedBase, head: scopeHead }); } catch { return null; } })()
+    : null;
   const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers, {
     clearedFileIndices: exactHeadClearing.clearedFileIndices,
     clearedFindingFiles: exactHeadClearing.clearedFindingFiles,
     clearedPassNumbers: exactHeadClearing.clearedPassNumbers,
     runDirReal: exactHeadClearing.runDirReal ?? resolveEffectiveRunDir(run, files),
     outsideDiff,
+    ...(branchSummary ? { answered: answeredFindingsAt(scopeRoot!, process.env, branchSummary, { head: scopeHead!, base: resolvedBase }) } : {}),
   });
   if (summary.unbound) summary.unbound = summary.unbound.map(bound.reason);
   summary.open = summary.open?.map(o => (typeof o === 'string' ? bound.loggedId(o) : { ...o, id: bound.loggedId(o.id) }));
-  const branchSummary = scopeRoot && scopeHead
-    ? (() => { try { return readBranchRoundSummary(scopeRoot, process.env, { base: resolvedBase, head: scopeHead }); } catch { return null; } })()
-    : null;
   if (branchSummary?.unlocated_blocking) {
     summary.blocked = true;
     const unread = new Set(summary.findings_unread ?? []);

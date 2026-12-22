@@ -4242,6 +4242,9 @@ export function recordBranchStop(
 /** The blocking findings earlier reviews of this branch left open that nothing has closed at `head`; the briefs, gstack-review-plan and every ship check read this one answer. */
 export const unprovenFindingsAt = (...args: Parameters<typeof closureAt>): UnprovenFinding[] => closureAt(...args).open;
 
+/** The ids of the findings a later reviewer's own answer closed at `head`. */
+export const answeredFindingsAt = (...args: Parameters<typeof closureAt>): ReadonlySet<string> => closureAt(...args).answered;
+
 function closureAt(
   cwd: string, env: Env, summary: BranchRoundSummary,
   opts: { head: string; tree?: string; base?: string; exceptOut?: string; claimed?: ReadonlyArray<Record<string, any>> },

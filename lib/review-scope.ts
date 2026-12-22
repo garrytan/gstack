@@ -615,6 +615,7 @@ export interface SummarizeReviewLoopOptions {
   clearedFileIndices?: ReadonlySet<number>; clearedFindingFiles?: ReadonlySet<string>;
   clearedPassNumbers?: ReadonlySet<number>; runDirReal?: string;
   outsideDiff?: (path: string) => boolean;
+  /** The findings a later reviewer's own answer closed (answeredFindingsAt), which no log row has to repeat. */ answered?: ReadonlySet<string>;
 }
 
 export function summarizeReviewLoop(rows: readonly Record<string, any>[], since: string, allLedgers: readonly (readonly LedgerBlocker[])[] = [], allPasses: readonly LedgerPass[] = [], trailers: readonly FixTrailer[] = [], options?: SummarizeReviewLoopOptions): ReviewLoopSummary {
@@ -810,6 +811,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const claimsBlocker = (s: SeenFinding) => s.action === 'open' && !!s.bareLedgerId && (entriesByBareId.get(s.bareLedgerId) ?? []).some(c => c.blocker !== undefined);
   const blockers = [...seen].filter(([k, s]) => s.blocks || (!s.classified && (pairedIds.has(k) || claimsBlocker(s))));
   for (const [k, s] of blockers) {
+    if (!s.gate && s.action === 'open' && s.fingerprint && options?.answered?.has(s.fingerprint)) { s.disposed = true; s.action = 'fixed'; fixed.add(k); }
     const byFix = !s.gate && followedIds.has(k);
     const byExact = !s.gate && (verifiedClearedIds.has(k) || (!pairedIds.has(k) && s.fromClearedHydrated && !s.fromUnhydratedClearedPass)) && !s.fromUncleanRow;
     if (!s.disposed && !s.reopened && s.action !== 'open' && (byFix || byExact)) { s.disposed = true; fixed.add(k); }

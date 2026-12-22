@@ -59,7 +59,7 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
   };
   /** One pass through the public commands: every planned reader answers, `says` holds what a reader reports, and `closes` the earlier findings it answers. */
   let outsideRan = false;
-  const review = (n: number, o: { says?: Record<string, Said[]>; closes?: Record<string, string>; skip?: string[]; answer?: string[]; unlogged?: boolean; plan?: string[]; also?: (manifest: string, ledger: string, tree: string) => void; from?: string } = {}) => {
+  const review = (n: number, o: { says?: Record<string, Said[]>; closes?: Record<string, string>; retyped?: boolean; skip?: string[]; answer?: string[]; unlogged?: boolean; plan?: string[]; also?: (manifest: string, ledger: string, tree: string) => void; from?: string } = {}) => {
     const dir = path.join(run, `p${n}`), manifest = path.join(dir, 'pass-manifest.json'), ledger = path.join(dir, 'review-ledger.jsonl');
     const merged = path.join(dir, 'merged.jsonl'), judged = path.join(dir, 'judged.jsonl'), tree = `${git('rev-parse', 'HEAD^{tree}')} ${work}`;
     (o.from ? older(o.from) : ok)('review-dispatch', 'pass', '--base', 'main', '--out', dir, '--pass', `p${n}`, '--', '--gate-tagged', '0', ...(n > 1 ? ['--pass', String(n - 1), '--last', 'full', ...(outsideRan ? ['--adversarial-ran'] : [])] : []), ...(o.plan ?? []));
@@ -75,7 +75,7 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
       if (!fs.existsSync(merged)) fs.writeFileSync(merged, '');
       fs.writeFileSync(judged, found.map(m => JSON.stringify({ id: m.id, severity: 'CRITICAL', reason: 'loses rows' }) + '\n').join(''));
       ok('review-dispatch', 'judge', '--ledger', ledger, '--merged', merged, '--judged', judged);
-      log(skill, found.map(m => ({ id: m.id, ledger_id: `p${n}/${m.id}`, severity: 'CRITICAL', action: 'open', blocking: true, summary: 'loses rows', path: 'worker.ts', line: 1, category: 'data', fingerprint: 'worker.ts:1:data' })).concat(Object.values(o.closes ?? {}).map(id => ({
+      log(skill, found.map(m => ({ id: m.id, ledger_id: `p${n}/${m.id}`, severity: 'CRITICAL', action: 'open', blocking: true, summary: 'loses rows', path: 'worker.ts', line: 1, category: 'data', fingerprint: 'worker.ts:1:data' })).concat(Object.values(o.retyped ? o.closes ?? {} : {}).map(id => ({
         fingerprint: id, severity: 'CRITICAL', blocking: true, summary: 'loses rows', path: 'worker.ts', line: 1, category: 'data', status: 'verified_closed', disposition: 'fixed',
         evidence: { revision_sha: git('rev-parse', 'HEAD'), reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'worker.ts:1', verification_receipt: 'red team: worker.ts:1 keeps every row' },
       }) as never)));
@@ -279,16 +279,22 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     expect(f.roles(next)).toEqual(BOTH);
   }, 120_000);
 
-  for (const answered of [true, false]) test(`the outside voice's critical is handed to the red team after the fix, and ${answered ? 'its answer closes it' : 'silence leaves it open'}`, () => {
+  const HANDED: Array<[string, { file: string; closes: boolean; retyped?: boolean }]> = [
+    ['after the fix, and its answer closes it', { file: 'worker.ts', closes: true }],
+    ['after the fix, and its answer closes it when the author also logs it', { file: 'worker.ts', closes: true, retyped: true }],
+    ['with no change to its line, and its answer closes the false alarm', { file: 'other.ts', closes: true }],
+    ['after the fix, and silence leaves it open', { file: 'worker.ts', closes: false }],
+  ];
+  for (const [what, o] of HANDED) test(`the outside voice's critical is handed to the red team ${what}`, () => {
     const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
     f.review(1, { says: { 'outside-voice': [{ line: 1, text: 'Loses every row' }] } });
     expect(f.ship().step).not.toBe('landed');
-    f.commit('worker.ts', 'export const size = 2;\n');
-    const p = f.review(2, { plan: ['--fixed-blocking'], ...(answered ? { closes: { 'red-team': 'worker.ts:1:data' } } : {}) });
+    f.commit(o.file, 'export const size = 2;\n');
+    const p = f.review(2, { plan: [o.file === 'worker.ts' ? '--fixed-blocking' : '--blocking-open'], retyped: o.retyped, ...(o.closes ? { closes: { 'red-team': 'worker.ts:1:data' } } : {}) });
     expect(p.planned).toEqual(['red-team']);
     expect(p.brief('red-team')).toContain('`worker.ts:1:data`');
     const s = f.ship();
-    if (answered) expect(s).toEqual({ step: 'landed', err: '' });
+    if (o.closes) expect(s).toEqual({ step: 'landed', err: '' });
     else { expect(s.step).not.toBe('landed'); expect(s.err).toContain('worker.ts:1:data'); }
   }, 180_000);
 

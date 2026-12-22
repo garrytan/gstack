@@ -209,7 +209,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     expect(p.issue().status).toBe(0);
     p.verify();
     const voice = { ...pass, skill: 'codex-review', review_scope: undefined };
-    const log = (row: { skill: string }) => f.ok('review-log', '--finish', f.ok('review-log', '--start', row.skill), JSON.stringify(row));
+    const log = (row: { skill: string } & Record<string, unknown>) => f.ok('review-log', '--finish', f.ok('review-log', '--start', row.skill), JSON.stringify(row));
     const stopped = { status: 'stopped', completed: false, converged: false };
     for (const [unfinished, finished] of [
       [{ ...voice, pass: 3, ...stopped }, { ...voice, pass: 3 }],
