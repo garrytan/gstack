@@ -482,10 +482,12 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // A /ship pass whose findings were all fixed, or deferred or noted below the floor, left no open defect (review-army
   // item 6), so a claimed issues_found is recorded clean with zero counts and Step 11.5 can bind it (GST-430). Only the
   // logger-stamped action counts (never a caller's status), and the findings must account for every claimed issue.
+  // An answer to an earlier finding is none of this pass's issues, so it neither counts toward them nor holds the row open.
+  const own = Array.isArray(rec.findings) ? rec.findings.filter(f => !(record(f) && f.status === 'verified_closed' && f.action === undefined && !unresolvedFinding(f))) : [];
   if (!findingsPath && (rec.skill === 'review' || rec.skill === 'review-fix-check') && rec.status === 'issues_found' && rec.completed === true &&
-      Array.isArray(rec.findings) && rec.findings.length > 0 && rec.findings.length >= Number(rec.issues_found ?? 0) &&
-      rec.findings.filter(f => record(f) && isCriticalFinding(f)).length >= Number(rec.critical ?? 0) &&
-      rec.findings.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f) && !unresolvedFinding(f))) {
+      own.length > 0 && own.length >= Number(rec.issues_found ?? 0) &&
+      own.filter(f => record(f) && isCriticalFinding(f)).length >= Number(rec.critical ?? 0) &&
+      own.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f) && !unresolvedFinding(f))) {
     Object.assign(rec, { status: 'clean', issues_found: 0, critical: 0, informational: 0 });
   }
   for (const key of PROVENANCE_SPOOF_KEYS) delete rec[key];

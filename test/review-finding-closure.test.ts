@@ -410,6 +410,20 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     expectRefused(b, PRIVACY);
   }, 120_000);
 
+  test('an answer holds across an owner-ruled edit to its file, read from the branch or from another checkout', () => {
+    const b = branch();
+    b.review([critical]);
+    b.commit('src/app.ts', b.app('fixed'));
+    b.review([b.closed(critical)], { pass: 2 });
+    b.commit('src/app.ts', b.app('fixed', 'later'));
+    const head = b.head(), open = () => unresolvedCapStopAt(b.work, b.env, { branch: 'feat', head, base: 'main' });
+    expect(open()).toMatchObject({ blocked: true, blockers: [PRIVACY] });
+    b.ok('gstack-approvals', 'rule', '--finding', 'edit:src/app.ts', '--head', head, '--reason', 'renames one constant', '--words', 'ship the edit', '--by', 'Pat Reviewer');
+    expect(open()).toEqual({ blocked: false });
+    b.git('checkout', '-q', 'main');
+    expect(open()).toEqual({ blocked: false });
+  }, 120_000);
+
   for (const finding of [blockingHigh, raised(CORRECTNESS, 'CRITICAL')]) test(`an owner ruling on a ${finding.severity} finding ships`, () => {
     const b = branch();
     b.review([finding]);
@@ -441,6 +455,20 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     b.newRun();
     b.review([unnamed('HIGH', { category: 'performance' })]);
     expectShips(b);
+  }, 120_000);
+
+  test('answers beside notes leave the row clean, and never stand in for an issue the row counted', () => {
+    const b = branch();
+    b.review([critical]);
+    const answer = b.closed(critical), noted = note('src/other.ts:1:maintainability', 'INFORMATIONAL');
+    const statusOf = (o: Finding, findings: Finding[]) => {
+      const token = b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!;
+      const logged = b.bin('gstack-review-log', '--finish', token, JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'issues_found', issues_found: 0, critical: 0, informational: 1, completed: true, converged: true, ...o, findings }));
+      return logged.status ? 'refused' : JSON.parse(fs.readFileSync(b.log(), 'utf8').trim().split('\n').at(-1)!).status;
+    };
+    expect(statusOf({}, [answer, noted])).toBe('clean');
+    expect(statusOf({ issues_found: 1, critical: 1 }, [answer, noted])).not.toBe('clean');
+    expect(statusOf({ issues_found: 1 }, [answer, { ...noted, action: 'open' }])).toBe('issues_found');
   }, 120_000);
 
   for (const [name, rows] of [

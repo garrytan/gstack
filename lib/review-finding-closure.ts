@@ -57,7 +57,7 @@ export interface UnprovenFinding { finding: string; severity: string; summary: s
 interface OpenFinding extends Omit<UnprovenFinding, 'gate'> { gate: boolean; unnamed: boolean; committed: boolean; paths: string[]; closures: Array<{ key: string; row: Row }> }
 
 export interface FindingClosureInput {
-  reviewLogs: ReadonlyArray<{ file: string; branchId: string }>; stateRoot: string; head: string; tree: string; base: string; baseRef: string;
+  reviewLogs: ReadonlyArray<{ file: string; branchId: string }>; stateRoot: string; branch: string; head: string; tree: string; base: string; baseRef: string;
   isRuled: (finding: string, gate: boolean) => boolean;
 }
 
@@ -151,7 +151,7 @@ export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingCl
   const known = new Map<string, boolean>();
   const once = (key: string, read: () => boolean): boolean => { const had = known.get(key); if (had !== undefined) return had; const v = read(); known.set(key, v); return v; };
   const ok = (args: string[]) => once(args.join('\0'), () => spawnSync('git', args, { cwd, timeout: 30_000 }).status === 0);
-  const carries = (tree: string) => once(`carry\0${tree}`, () => checkStageTreeCarry({ workdir: cwd, base: o.base, head: o.head, env, recordedTree: tree, expectedTree: o.tree, workdirClean: true }).ok);
+  const carries = (tree: string) => once(`carry\0${tree}`, () => checkStageTreeCarry({ workdir: cwd, branch: o.branch, base: o.base, head: o.head, env, recordedTree: tree, expectedTree: o.tree, workdirClean: true }).ok);
   const isAncestor = (a: string, b: string) => SHA.test(a) && ok(['merge-base', '--is-ancestor', a, b]);
   /** The answer still holds at the commit being shipped: the finding's files are as that review read them, or everything since is what a review carries across. */
   const stillHolds = (x: OpenFinding, r: Row): boolean => {

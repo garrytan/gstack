@@ -42,6 +42,8 @@ export interface ReviewStagesReport {
 
 export interface StageTreeCarryInput {
   workdir: string;
+  /** Whose owner rulings count; the checked-out branch by default. */
+  branch?: string;
   base: string;
   head?: string | null;
   scoped?: readonly string[];
