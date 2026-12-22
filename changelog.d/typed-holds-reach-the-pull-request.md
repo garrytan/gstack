@@ -1,2 +1,0 @@
-### Fixed
-- A hold you type with `gstack-ship-receipt stop --reason "..."` and no `--pr` now stops every machine, not only the one you typed it on. gstack puts a marker with the time and an id in the branch's open pull request and never copies your words there. If GitHub can't take the marker, `stop` says other machines can't see the hold and exits 1. A pull request opened after the hold gets the marker when `gstack-ship-receipt write` or `gstack-ship-queue ready` runs on that machine, and `gstack-ship-receipt hold` adds it at any time.

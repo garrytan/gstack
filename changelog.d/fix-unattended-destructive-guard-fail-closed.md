@@ -1,1 +1,0 @@
-- Fail closed with a hard `deny` decision in unattended, headless, and spawned sessions on both Claude Code and Codex whenever the destructive-command guard runtime, wrapper, or classifier is unavailable or errors, while preserving interactive ask/block-to-ask prompts, benign command pass-through, and explicit `destructive_guard` opt-out.
