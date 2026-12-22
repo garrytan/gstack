@@ -62,6 +62,17 @@ function padLines(n: number, label: string): string {
   return Array.from({ length: n }, (_, i) => `export const ${label}_${i + 1} = ${i + 1};`).join('\n') + '\n';
 }
 
+/** A review row at `head` that answers earlier findings by id, as docs/review-policy.md#what-closes-a-finding asks. */
+const answerRow = (head: string, tree: string, timestamp: string, ids: string[]) => JSON.stringify({
+  skill: 'adversarial-review', via: 'ship', timestamp, commit: head.slice(0, 7), commit_full: head, tree, wtree: tree,
+  completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, source: 'claude', phase: 'adversarial',
+  review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree, started_at: timestamp },
+  findings: ids.map(fingerprint => ({
+    fingerprint, severity: 'CRITICAL', blocking: true, action: 'fixed', status: 'verified_closed',
+    evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: fingerprint, verification_receipt: 'adversarial-native: read the fixed line' },
+  })),
+}) + '\n';
+
 describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement', () => {
   test('gstack-review-log rejects bare ledger_id, writes nothing, preserves start token, and accepts pass-qualified retry', () => {
     const f = shipFixture({ 'src/b.ts': padLines(25, 'base') }, { 'src/b.ts': padLines(25, 'feat') });
@@ -591,6 +602,7 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
       { id: 'p1/specialist-batched#1', fingerprint: 'src/b.ts:10:missing-guard' },
     ]);
 
+    fs.appendFileSync(logFileOf(f, run), answerRow(commit2, tree2, ts(3), ['src/a.ts:10:outside-voice', 'src/b.ts:10:missing-guard']));
     const body = path.join(f.root, 'body.md');
     fs.writeFileSync(body, 'Fixes legacy blockers.\n');
     const written = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r1', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
@@ -707,6 +719,7 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     expect(loop.open).toEqual([{ id: 'p1/outside-voice#1', fingerprint: 'src/a.ts:10:outside-voice' }]);
     expect(loop.fixed).toBe(1);
 
+    fs.appendFileSync(logPath, answerRow(commit2, tree2, ts(3), ['src/a.ts:10:outside-voice']));
     const body = path.join(f.root, 'body.md');
     fs.writeFileSync(body, 'Fixes legacy bare trailer blocker.\n');
     const written = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r1', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);

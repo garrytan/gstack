@@ -1267,14 +1267,14 @@ test('a PR-body stop with no reason lets the next review run and holds shipping 
   expect(ship(body({ reason: 'stop_critical_defect' })).blocked).toBe(true);
 }, 60_000);
 
-test('a critical left open by an earlier run ships only with proof of a fix, never because a later review omits it', () => {
+test('a critical left open by an earlier run ships only once a review answers it by id, never on a changed line, a trailer or a review that omits it', () => {
   const ID = 'src.ts:1:correctness';
   const LINES = '// 2\n// 3\n// 4\n// 5\n// 6\n';
   const cases: Record<string, { edit: (fx: ReturnType<typeof makeTempRepo>) => { head: string; tree: string }; closed?: boolean; blocked: boolean }> = {
     'unrelated file changed': { edit: fx => fx.commit('other.ts', 'export const o = 1;\n', 'unrelated'), blocked: true },
     'another line of the same file changed': { edit: fx => fx.commit('src.ts', `export const v = 1;\n${LINES}export const extra = 2;\n`, 'other line'), blocked: true },
-    'its own line changed': { edit: fx => fx.commit('src.ts', `export const v = 2;\n${LINES}export const extra = 1;\n`, 'fix the line'), blocked: false },
-    'a fix commit names it in a trailer': { edit: fx => fx.commit('other.ts', 'export const o = 2;\n', `fix elsewhere\n\nReview-Finding: ${ID} reader=specialist`), blocked: false },
+    'its own line changed': { edit: fx => fx.commit('src.ts', `export const v = 2;\n${LINES}export const extra = 1;\n`, 'fix the line'), blocked: true },
+    'a fix commit names it in a trailer': { edit: fx => fx.commit('other.ts', 'export const o = 2;\n', `fix elsewhere\n\nReview-Finding: ${ID} reader=specialist`), blocked: true },
     'the review verified it closed': { edit: fx => fx.commit('other.ts', 'export const o = 3;\n', 'fix elsewhere'), closed: true, blocked: false },
   };
   for (const [name, c] of Object.entries(cases)) {
