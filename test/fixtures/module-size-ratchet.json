@@ -347,6 +347,7 @@
     { "file": "lib/complexity-killer/collect.ts", "movedFrom": "(new: thin read-only adapter composing ci-audit, prose-bill, retro-friction, and offline-hardened git)" },
     { "file": "lib/complexity-killer/analyze.ts", "movedFrom": "(new: fail-closed harm classification, allowlist safety locks, unit-separated ranking, and reversal recipes)" },
     { "file": "lib/complexity-killer/render.ts", "movedFrom": "(new: always-on fail-closed redaction, four-part North Star renderer, and CLI entrypoint)" },
+    { "file": "lib/ready-review.ts", "movedFrom": "(new: the review gstack-ship-queue ready records in the READY note and every landing route checks)" },
     { "file": "lib/branch-review-abort.ts", "movedFrom": "lib/branch-review-rounds.ts (fail-closed zero-reader and separate-closed-round abort-start verification helpers)" }
   ],
   "residualFiles": [

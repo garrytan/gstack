@@ -29,6 +29,7 @@ import { mergeManifest } from '../../lib/ship-queue-land';
 import { git, sha256, withIndex, type QueueFailure } from './ship-queue-gate';
 import { recordVerdict, screenVerdict, verdictLines } from './ship-queue-screen';
 import { stackTestLine, stackTests } from './ship-queue-stack-tests';
+import { readyReviewFailure } from '../../lib/ready-review';
 import { stampChain } from './ship-queue-train-stamp';
 import { WAVE_TRIGGER, checkWavePin } from './ship-queue-wave';
 import { DISPATCH_RUN_LIMIT, advanceGeneric, baseRedAdmission, bindTrainReceipt, gatedChain, genericNext, isCurrentAttempt, listWorkflowDispatchRuns, matchAttemptRun, trainLease, type VerifiedDispatchRun } from './ship-queue-train-gate';
@@ -376,6 +377,8 @@ function admitSlots(env: TrainEnv, pins: Array<{ pr: string; sha: string }>, dry
     if (!shipped.ok) return outRefused({ code: shipped.code, message: shipped.message }, [shipped.line, ...(shipped.depthLine ? [shipped.depthLine] : []), ...(shipped.targetedLine ? [`${shipped.targetedLine} pr=${p.pr}`] : [])], `#${p.pr}'s lane runs /gstack-ship, then ${Q} ready --pr ${p.pr} --screen|--no-screen; then ${Q} train build --prs <pins>`, 'none');
     lines.push(`${shipped.targetedLine} pr=${p.pr}`);
     if (!ready) return outRefused({ code: 'QUEUE_NOT_READY', message: `no READY receipt for #${p.pr} at ${info.headRefOid.slice(0, 12)} (local state or ${'refs/notes/gstack-trains'})` }, [], `the lane runs ${Q} ready --pr ${p.pr} --screen|--no-screen`, 'none');
+    const unreviewed = readyReviewFailure(p.pr, shipped.receipt, ready.review, info.headRefOid);
+    if (unreviewed) return outRefused(unreviewed, lines, unreviewed.fix, 'none');
     let screen = ready.screen;
     if (screen.choice === 'screen' && screen.run && slug === undefined) slug = repoSlug(ctx);
     const read = screen.choice === 'screen' && screen.run ? (slug ? screenVerdict(ctx, slug, screen.run) : { kind: 'unknown' as const, detail: 'the repository slug is unreadable' }) : null;

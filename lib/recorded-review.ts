@@ -112,6 +112,21 @@ function coveringRun(root: string, base: string): RecordedRun | undefined {
   return run && { ...run, logBranch: path.basename(branchRoundsPath(root, process.env, before.predecessor_branch).reviewLog, '-reviews.jsonl') };
 }
 
+/** The ledgers of the recorded run that covers this branch, for a caller that names what was read; undefined when this machine has no record of one. */
+export function recordedRunLedgers(root: string, base: string): string[] | undefined {
+  try {
+    const run = coveringRun(root, base);
+    return run && [...(fs.readdirSync(run.dir, { recursive: true }) as string[]).filter(p => path.basename(p) === 'review-ledger.jsonl').sort().map(p => path.join(run.dir, p)), ...run.apart];
+  } catch { return []; }
+}
+
+/** Whether `head` ships on `base` exactly the patch the recorded run read at `tree`, as after a base merge carried its receipt. */
+export function sameReviewedPatch(root: string, base: string, tree: string, head: string): boolean {
+  const from = coveringRun(root, base)?.mergeBase;
+  const read = from && patchId(root, from, tree, []);
+  return typeof read === 'string' && !!read && read === patchId(root, git(root, ['merge-base', writeBase(root, base).ref, head]), head, []);
+}
+
 /** When the run in `dir` started, or the newest recorded one; undefined when the ledger holds none or cannot be read. */
 function recordedSince(root: string, base: string, dir?: string): string | undefined {
   try {
