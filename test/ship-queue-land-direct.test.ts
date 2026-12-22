@@ -208,6 +208,9 @@ describe('a hold typed on one machine stops every machine', () => {
       expect(marked.split('<!--')[0]).toBe(body.split('<!--')[0]);
       expect(marked.endsWith('\nAfter.\n')).toBe(true);
     }
+    const old = fence({ schema_version: 1, pr: 1 });
+    const repeated = `${old}\n\nAgain:\n\n${old}\n\n${renderAgentNotes('nothing yet')}`;
+    expect(holdsNotIn(withHoldMarkers(repeated, [hold]), [hold])).toEqual([]);
   });
 
   for (const kind of ['code', 'docs'] as const) test(`without --pr, a ${kind} change with a receipt and READY is refused by the machine that lands it`, () => {

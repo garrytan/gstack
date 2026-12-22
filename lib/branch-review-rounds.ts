@@ -35,6 +35,7 @@ import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-pol
 import { pregateMirrorPath, readPregateFile } from './pregate';
 import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
 import type { ShipReceipt } from './headless-artifacts';
+import { clearByReview, clearByTrailer } from './review-trailer-clearing';
 import { baseMovedSince, hasDocsClaimSince, needsNoReader, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
 import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
@@ -65,6 +66,8 @@ export interface BranchReviewRound {
   convergence_mode?: true; convergence_round?: number; convergence_r4_approval?: string;
   head: string; tree: string; wtree?: string; base?: string; merge_base?: string; base_sha?: string; started_at: string; completed_at?: string;
   status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; non_blocking_open?: string[]; unlocated_blocking?: true; ruled_certifiable?: true; evidence_paths: string[];
+  /** Its row says the review did not finish, or that the code it read is unknown or moved: it can raise a finding and never close one. */
+  unfinished?: true;
   superseded_attempts?: Array<{ pass_id?: string; out?: string; ledger?: string; started_at?: string; at: string; reason: string }>;
   tool_channel?: ToolChannel; lab_name?: string; tool_sha?: string;
 }
@@ -526,6 +529,9 @@ function isFindingClosed(cwd: string, head: string, finding: string, ruled: read
   return gated.some(d => (d.finding === finding || gateKey(d.finding, d.gate_id) === finding) && isAncestor(cwd, d.head, head));
 }
 
+/** A review logged with no start token, or one the code changed under: gstack cannot tell what it read. */
+const isUnboundRow = (row: Record<string, any>): boolean => /^(?:uncaptured|changed)$/i.test(String(row.review_binding?.state ?? '').trim());
+
 function resolveCommit(cwd: string, commit: string, fallbackTree: string): { head: string; tree: string } {
   const head = SHA40.test(commit)
     ? commit.toLowerCase()
@@ -566,6 +572,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       ? row.review_binding.start_wtree.toLowerCase() : undefined;
     const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
     const isChangedStart = !!startWtree && (bindingState === 'changed' || startWtree !== tree);
+    const unfinished = row.completed === false || isUnboundRow(row);
     const rawBid = typeof row.review_binding?.branch_id === 'string' ? row.review_binding.branch_id : typeof (row as Record<string, unknown>).logged_branch_id === 'string' ? String((row as Record<string, unknown>).logged_branch_id) : undefined;
     const rowBranchId = rawBid ? rawBid.toLowerCase() : undefined;
     const branchBindingOk = !rowBranchId || rowBranchId === expectedBranchId;
@@ -684,6 +691,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       else ownIssuesIdx.delete(match);
       const target = baseRecords[match]!;
       target.status = status;
+      if (unfinished) target.unfinished = true;
+      else delete target.unfinished;
       target.blocking_open = mergedOpen;
       if (nonBlockingOpen) target.non_blocking_open = nonBlockingOpen;
       else delete target.non_blocking_open;
@@ -762,6 +771,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           ? 'issues_found'
           : baseStatus;
         target.blocking_open = unionOpen;
+        if (unfinished) target.unfinished = true;
+        else delete target.unfinished;
         if (unionUnlocated) target.unlocated_blocking = true;
         if (rowRuledCertifiable && !unionUnlocated) target.ruled_certifiable = true;
         else delete target.ruled_certifiable;
@@ -792,6 +803,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           started_at: typeof row.review_binding?.started_at === 'string' ? row.review_binding.started_at : rowAt,
           completed_at: rowAt,
           status,
+          ...(unfinished ? { unfinished: true as const } : {}),
           blocking_open: mergedOpen,
           ...(nonBlockingOpen ? { non_blocking_open: nonBlockingOpen } : {}),
           ...(hasUnlocatedBlocking ? { unlocated_blocking: true as const } : {}),
@@ -1857,16 +1869,16 @@ export function readBranchRoundSummary(
     : (optTree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${targetHead}^{tree}`]) ?? '').toLowerCase());
   const blockerCandidates = new Set<string>();
   let hasLineageUnlocated = false;
-  const supersedesPrior = (prior: BranchReviewRound, later: BranchReviewRound): boolean => {
-    if (later.unlocated_blocking || !isFullSupersedingRound(later)) return false;
-    const isStrictClean = later.status === 'clean' && !later.blocking_open.some(b => b && b !== '?::');
-    const isFullSubstantive = later.status === 'clean' || later.status === 'issues_found';
-    if (!isStrictClean && !isFullSubstantive) return false;
+  let branchTrees: Set<string> | undefined;
+  const supersedesPrior = (prior: Pick<BranchReviewRound, 'head'>, later: BranchReviewRound): boolean => {
+    if (later.unlocated_blocking || later.unfinished || !isFullSupersedingRound(later)) return false;
+    if (later.status !== 'clean' && later.status !== 'issues_found') return false;
     if (later.head === targetHead && (!targetTree || later.tree === targetTree)) return true;
-    // A squash or rebase keeps the reviewed tree under a new commit, and leaves the prior commit out of this history.
     if (targetTree && later.tree === targetTree) return true;
-    if (!later.head || !isAncestor(cwd, later.head, targetHead)) return false;
-    return !prior.head || isAncestor(cwd, prior.head, later.head) || !isAncestor(cwd, prior.head, targetHead);
+    if (!later.head || (prior.head && !isAncestor(cwd, prior.head, later.head))) return false;
+    // A squash or rebase keeps the reviewed tree under a new commit, so that review still read this history.
+    return isAncestor(cwd, later.head, targetHead)
+      || (branchTrees ??= new Set((git(cwd, ['log', '--format=%T', '-n', '1000', targetHead]) ?? '').split('\n'))).has(later.tree);
   };
   for (let i = 0; i < authCompleted.length; i++) {
     const r = authCompleted[i]!;
@@ -2098,7 +2110,9 @@ export function readBranchRoundSummary(
     ? [...new Set([...openCarriedBlockers, ...sameTreeExtraBlockers, ...unresolved_blockers])].sort()
     : unresolved_blockers;
   const raised = effRecords.filter(r => isAuthoritativeForChannel(r, env) && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'));
+  const strays = strayFindings([...(carried?.lineage_logs ?? []).map(l => l.review_log_path), loc.reviewLog], cwd, env, branchIdHex, makeLazyOutsideDiff(cwd, opts.base, env, targetHead));
   const unanswered = [...new Set([
+    ...strays.filter(f => !raised.some(c => Date.parse(c.started_at) > f.at && c.tree !== f.tree && supersedesPrior(f, c))).map(f => f.id),
     ...raised.flatMap((r, i) => raised.slice(i + 1).some(c => c.tree !== r.tree && supersedesPrior(r, c)) ? [] : [...r.blocking_open, ...(r.unlocated_blocking ? ['?::'] : [])]),
     ...ledger.stops.filter(s => isAuthoritativeForChannel(s, env) && s.tree === targetTree).flatMap(s => s.unresolved_blockers.filter(b => b !== '?::')),
   ])].filter(b => b === '?::' || isOpenBlocker(b)).sort();
@@ -4140,6 +4154,36 @@ export function recordBranchStop(
   } catch (e: unknown) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
 }
 
+/**
+ * Blocking findings left open by reviews /gstack-ship did not log, such as /review and /codex. They are no round of the branch's
+ * review, and an open one still stops landing until it closes the way any other does.
+ */
+function strayFindings(logs: readonly string[], cwd: string, env: Env, branchId: string, outsideDiff: ReturnType<typeof makeLazyOutsideDiff>): Array<{ id: string; head: string; tree: string; at: number }> {
+  return [...new Set(logs)].flatMap(file => {
+    let log = '';
+    try { log = fs.readFileSync(file, 'utf8'); } catch { return []; }
+    return log.split('\n').flatMap(line => {
+      let row: Record<string, any>;
+      try { row = JSON.parse(line); } catch { return []; }
+      if (!row || row.via === 'ship' || !['review', 'codex-review', 'adversarial-review', 'edge-case-audit'].includes(row.skill) || !isAuthoritativeForChannel(row, env)) return [];
+      const branch = row.review_binding?.branch_id ?? row.logged_branch_id;
+      if (file === logs.at(-1) && typeof branch === 'string' && branch.toLowerCase() !== branchId) return [];
+      const rowTree = typeof row.tree === 'string' && SHA40.test(row.tree) ? row.tree.toLowerCase() : '';
+      const { head, tree } = resolveCommit(cwd, String(row.commit_full ?? row.commit ?? ''), rowTree);
+      let ids: string[];
+      if (typeof row.findings === 'number') {
+        // /codex logs a count and a gate, no list: the row itself is the finding, named so its owner can rule on it.
+        const failed = /^fail(?:ed)?$/i.test(String(row.gate ?? '').trim()) || Number(row.critical) > 0;
+        ids = failed && row.findings > (Number(row.findings_fixed) || 0) ? [`${row.skill}@${head.slice(0, 12)}`] : [];
+      } else {
+        const { row: read, failed } = resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd });
+        ids = [...rowOpenBlockers(read, outsideDiff), ...(failed || rowHasAnonymousOpenBlocker(read, outsideDiff) ? ['?::'] : [])];
+      }
+      return ids.map(id => ({ id, head, tree, at: Date.parse(row.review_binding?.started_at ?? row.timestamp) || 0 }));
+    });
+  });
+}
+
 type ReviewRecord = { id: string; row: Record<string, any> };
 
 /** Every review in the branch's log, carried branches included. The id is a digest of the logged line, so a copied log gives the same ids. */
@@ -4158,12 +4202,10 @@ function reviewRecords(summary: BranchRoundSummary | null): ReviewRecord[] {
 }
 export const reviewRecordIds = (summary: BranchRoundSummary | null): string[] => [...new Set(reviewRecords(summary).map(r => r.id))];
 
-const sameCommit = (a: unknown, b: string): boolean => typeof a === 'string' && HEX_COMMIT.test(a) && (b.toLowerCase().startsWith(a.toLowerCase()) || a.toLowerCase().startsWith(b.toLowerCase()));
-const UNFINISHED_REVIEW = /^(?:incomplete|stopped|in_progress|unavailable|skipped|failed|error)$/i;
-/** A logged review that read the change to the end and that this session may rely on, whatever it found. */
+/** A logged review that read the change to the end, at code gstack knows, and that this session may rely on, whatever it found. */
 const isFinishedReview = ({ row }: ReviewRecord, env: Env): boolean =>
-  !['edge-case-audit', 'review-fix-check', 'review-late-defer'].includes(row.skill) && isAuthoritativeForChannel(row, env)
-  && row.completed !== false && !UNFINISHED_REVIEW.test(String(row.status ?? '').trim()) && (row.completed === true || Boolean(row.status));
+  ['review', 'codex-review', 'adversarial-review'].includes(row.skill) && isAuthoritativeForChannel(row, env)
+  && row.completed === true && /^(?:clean|passed|issues_found|issues_open)?$/i.test(String(row.status ?? '').trim()) && !isUnboundRow(row);
 
 const claimedReviews = (receipt: { review_loop?: ShipReceipt['review_loop'] }): number => Math.max(receipt.review_loop?.passes ?? 0, receipt.review_loop?.rounds ?? 0);
 const passes = (n: number) => `${n} review pass${n === 1 ? '' : 'es'}`;
@@ -4245,30 +4287,20 @@ export function openFindingsOf(summary: BranchRoundSummary | null, cleared: Read
 }
 
 /**
- * What `write` recorded as closed by a fix commit and a later review: each finding's id, and the fingerprint its log row gives it. The
- * receipt is only a claim, so the log has to hold that later review, finished, of a commit that contains the fix. It closes nothing
- * logged after the receipt either: finding ids restart in every run, so a later finding can carry a closed one's id.
+ * The findings `write` recorded as closed by a fix commit and a later review. The receipt is only a claim, so each one has to close
+ * again here, by `write`'s own rules and this machine's log. A finding logged since under the same id or place keeps it open.
  */
 function clearedInReceipt(cwd: string, env: Env, summary: BranchRoundSummary | null, receipt: ShipReceipt | undefined): Set<string> {
   const cleared = new Set<string>(), claims = [...(receipt?.cleared_by_trailer ?? []), ...(receipt?.cleared_by_review ?? [])];
   if (!claims.length) return cleared;
-  const listed = receipt!.reviews && new Set(receipt!.reviews), after: string[] = [];
-  const rows = reviewRecords(summary).map(r => {
-    const read = resolveRowFindingsIfDerived(r.row, { stateRoot: resolveStateRoot(env), cwd });
-    const findings: Array<Record<string, any>> = (Array.isArray(read.row.findings) ? read.row.findings : []).filter(f => f && typeof f === 'object');
-    return { ...r, findings, failed: read.failed, later: Boolean(listed && !listed.has(r.id)) };
-  });
-  if (rows.some(r => r.later && r.failed)) return cleared;
-  for (const { findings } of rows.filter(r => r.later)) for (const f of findings) if (isOpenFinding(f)) after.push(f.fingerprint, f.ledger_id, findingId(f));
-  for (const c of claims) {
-    const names = (f: Record<string, any>) => f.ledger_id === c.id || f.fingerprint === c.id || findingId(f) === c.id;
-    const raised = rows.findLastIndex(r => !r.later && r.findings.some(f => names(f) && isOpenFinding(f)));
-    const read = rows.some((r, i) => i > raised && !r.later && isFinishedReview(r, env) && sameCommit(r.row.commit_full ?? r.row.commit, c.review));
-    if (!read || !isAncestor(cwd, c.commit, c.review)) continue;
-    cleared.add(c.id);
-    for (const r of rows) if (!r.later) for (const f of r.findings) if (names(f) && typeof f.fingerprint === 'string') cleared.add(f.fingerprint);
+  const rows = reviewRecords(summary).filter(r => isAuthoritativeForChannel(r.row, env)).map(r => resolveRowFindingsIfDerived(r.row, { stateRoot: resolveStateRoot(env), cwd }).row);
+  const at = { head: receipt!.carry?.from ?? receipt!.head, baseRef: `origin/${receipt!.base.replace(/^origin\//, '')}`, rows };
+  for (const { id } of claims) {
+    const places = [...new Set(rows.flatMap(r => (Array.isArray(r.findings) ? r.findings : []).filter(f => f && (f.ledger_id === id || f.fingerprint === id) && typeof f.fingerprint === 'string').map(f => f.fingerprint as string)))];
+    const closed = places.filter(fingerprint => { const open = [{ id, fingerprint }]; return clearByTrailer(cwd, { ...at, open }).length || clearByReview(cwd, { ...at, open }).length; });
+    for (const place of closed) cleared.add(place);
+    if (places.length && closed.length === places.length) cleared.add(id);
   }
-  for (const name of after) cleared.delete(name);
   return cleared;
 }
 

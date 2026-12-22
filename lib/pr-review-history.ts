@@ -529,7 +529,7 @@ export function placeRunEntry(body: string, entry: ReceiptRun): string {
   if (entry.mark && keptRuns(runs).some(r => JSON.stringify(r) === JSON.stringify(placed))) return body;
   const kept = keptRuns([...runs, placed!]);
   const block = '```' + RUNS_FENCE + '\n' + kept.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
-  const read = receiptSource(body), from = read ? body.lastIndexOf(read) : -1;
+  const read = receiptSource(body), from = !read ? -1 : body.startsWith(read) ? 0 : body.lastIndexOf(read);
   const receipt = from < 0 ? null : /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(read);
   const at = from < 0 ? null : RUNS_RE.exec(read) ?? (receipt && { 0: '', index: receipt.index + receipt[0].length });
   if (at) {
