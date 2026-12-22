@@ -128,6 +128,21 @@ function readStrictApprovalFiles(loc: StoreLocation): { ok: true; rows: Approval
   return { ok: true, rows: readRecord(loc).rows, localIds, mirrorIds };
 }
 
+function predecessorStopDisqualificationReason(s: BranchRoundStop): string | null {
+  if (s.explicit_human_stop === true) return 'rescope_disqualified_explicit_human_stop';
+  if (s.source === 'stop') return 'rescope_disqualified_receipt_stop';
+  if (isPreservedMachineLocalStopReason(s.reason)) return 'rescope_disqualified_cost_or_preserved_stop';
+  const stripped = (s.reason ?? '').replace(/\bstop_captain_rescope\b/gi, '');
+  if (DISQUALIFYING_CONV_REASON_RE.test(stripped)) return 'rescope_disqualified_reason';
+  if (isHardPermanentStopLock({ ...s, reason: stripped })) return 'rescope_disqualified_permanent_stop';
+  return null;
+}
+
+/** True when a predecessor stop row disqualifies a rescope_successor (strips stop_captain_rescope only). */
+export function isPredecessorStopDisqualifyingForRescope(s: BranchRoundStop): boolean {
+  return predecessorStopDisqualificationReason(s) !== null;
+}
+
 /** Refinement 1: Narrow predecessor eligibility to explicit stop_captain_rescope ONLY. */
 export function checkPredecessorRescopeEligibility(
   cwd: string, env: Env,
@@ -149,14 +164,9 @@ export function checkPredecessorRescopeEligibility(
   const authStops: BranchRoundStop[] = (carried.stops ?? []).filter(s => isAuthoritativeForChannel(s, env));
   let hasExplicitRescopeStop = false;
   for (const s of authStops) {
-    if (s.explicit_human_stop === true) return { eligible: false, reason: 'rescope_disqualified_explicit_human_stop' };
-    if (s.source === 'stop') return { eligible: false, reason: 'rescope_disqualified_receipt_stop' };
-    if (isPreservedMachineLocalStopReason(s.reason)) return { eligible: false, reason: 'rescope_disqualified_cost_or_preserved_stop' };
-    const reason = s.reason ?? '';
-    const hasRescopeToken = STOP_CAPTAIN_RESCOPE_RE.test(reason);
-    const strippedReason = reason.replace(/\bstop_captain_rescope\b/gi, '');
-    if (DISQUALIFYING_CONV_REASON_RE.test(strippedReason)) return { eligible: false, reason: 'rescope_disqualified_reason' };
-    if (isHardPermanentStopLock({ ...s, reason: strippedReason })) return { eligible: false, reason: 'rescope_disqualified_permanent_stop' };
+    const disq = predecessorStopDisqualificationReason(s);
+    if (disq) return { eligible: false, reason: disq };
+    const hasRescopeToken = STOP_CAPTAIN_RESCOPE_RE.test(s.reason ?? '');
     if (hasRescopeToken) hasExplicitRescopeStop = true;
   }
   if (hasExplicitRescopeStop) return { eligible: true, source: 'persisted_stop' };
@@ -342,7 +352,7 @@ export function verifyInheritedReproducers(
     if (!id || !receiptId || !isSafeRepoRelPath(testPath) || hasSecret(id, env) || hasSecret(testPath, env)) return { ok: false, reason: 'rescope_invalid_inherited_reproducer_entry' };
     if (!fileExistsAsNonEmptyBlobInTree(cwd, rev.tree, testPath)) return { ok: false, reason: `rescope_reproducer_file_missing_in_tree (${testPath})` };
     const matching = atBindCommit ? receipts.filter(r => r.id === receiptId) : receipts.filter(r => r.id === receiptId || commandCoversPath(r.command, testPath));
-    const freshPass = matching.findLast(r => latestByCommand.get(r.command)?.id === r.id && r.status === 'pass' && r.head === rev.head && r.tree === rev.tree && r.merge_base === mergeBase && r.diff_sha256 === diffSha256 && commandCoversPath(r.command, testPath));
+    const freshPass = matching.findLast(r => latestByCommand.get(r.command)?.receipt_sha256 === r.receipt_sha256 && r.status === 'pass' && r.head === rev.head && r.tree === rev.tree && r.merge_base === mergeBase && r.diff_sha256 === diffSha256 && commandCoversPath(r.command, testPath));
     if (!freshPass) return { ok: false, reason: `rescope_reproducer_receipt_missing_or_stale (${id}: ${testPath})` };
   }
   return { ok: true };

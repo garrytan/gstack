@@ -601,7 +601,8 @@ function checkActiveConvergenceCeilings(
       if (predVal.data.listCost > predListCost) predListCost = predVal.data.listCost;
     }
   }
-  const mergedPreds = collectMergedPredecessorAttempts([...predStates, persistedState], new Date(nowMs).toISOString(), false);
+  const rh = summary.rescope_predecessor_hint;
+  const mergedPreds = collectMergedPredecessorAttempts([...predStates, persistedState], new Date(nowMs).toISOString(), false, rh?.attempt);
   if (!mergedPreds.ok) return `invalid merged predecessor attempts (${mergedPreds.reason}); halting active convergence round`;
   const dedupPredCost = mergedPreds.preds.reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0);
   const dedupPredWall = mergedPreds.preds.reduce((a, p) => a + p.elapsed_wall_seconds, 0);
@@ -617,7 +618,7 @@ function checkActiveConvergenceCeilings(
       ? "invalid persisted convergence state (invalid_persisted_policy); halting active convergence round"
       : "invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS; halting active convergence round";
   }
-  const cRev = summary.carried_costs?.review_cost_usd ?? 0, cImpl = summary.carried_costs?.implementation_cost_usd ?? 0, cWall = summary.carried_costs?.elapsed_wall_seconds ?? 0;
+  const cRev = rh ? 0 : (summary.carried_costs?.review_cost_usd ?? 0), cImpl = rh ? 0 : (summary.carried_costs?.implementation_cost_usd ?? 0), cWall = rh ? 0 : (summary.carried_costs?.elapsed_wall_seconds ?? 0);
   if (costPolicy.maxCostUsd !== null) {
     let envCost = 0;
     for (const k of ["GSTACK_OBJECTIVE_LIST_COST_USD", "GSTACK_OBJECTIVE_COST_USD", "GSTACK_OBJECTIVE_CHARGED_COST_USD"] as const) {

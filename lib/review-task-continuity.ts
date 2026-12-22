@@ -486,7 +486,7 @@ export function evaluateTaskContinuity(
     const predLoc = branchRoundsPath(cwd, env, snap.branch);
     const predLedger = readBranchRoundLedger(predLoc.file, snap.branch, predLoc.slug);
     const localCurSummary = readBranchRoundSummary(cwd, env, { branch: rev.branch, head: rev.head, base: baseRef, skipContinuity: true });
-    const hasLocalRoundAtBind = Boolean(localCurSummary?.records.some(r => isAuthoritativeForChannel(r, env) && !r.read_only && !isVoiceRec(r) && r.head === tr.to_head_at_bind && r.tree === tr.to_tree_at_bind));
+    const hasLocalRoundAtBind = Boolean(localCurSummary?.records.some(r => isAuthoritativeForChannel(r, env) && !r.read_only && !isVoiceRec(r) && (r.status === 'clean' || r.status === 'issues_found') && Boolean(r.completed_at) && r.head === tr.to_head_at_bind && r.tree === tr.to_tree_at_bind));
     const rescopeEval: RescopeSuccessorEvaluation = tr.rescope
       ? evaluateRescopeSuccessor(cwd, env, { taskId: task.task_id, slug: rev.slug, baseRef, snap, toBranch: rev.branch, toHeadAtBind: tr.to_head_at_bind, toTreeAtBind: tr.to_tree_at_bind, liveRev: rev, mergeBase: mb, diffSha256: dsha, spec: tr.rescope, carried, predSummary, predLedger, receipts: gov.receipts, hasLocalRoundAtBind })
       : { declared: true, eligible: false, verified: false, reason: 'rescope_missing_spec', approval_id: null, approved_by: null, original_rejection_reason: '', scope_summary: '', failure_surface_files: [], overlapping_substantive_files: [], inherited_reproducers_verified: false, predecessor_rounds_carried: carried.rounds, fresh_review_only: true };
@@ -500,9 +500,10 @@ export function evaluateTaskContinuity(
     }
     const blockingDispatchR = holds.blocking_dispatch || carried.persisted_convergence_rollback || curConvBlocked || localState.stopLocked;
     const blockingShipBaseR = holds.blocking_ship || carried.persisted_convergence_rollback || localOpen || opts.localFullCleanAtHead !== true;
-    const latestByCmdR = new Map<string, TaskTestReceipt>(); for (const r of gov.receipts) latestByCmdR.set(r.command, r);
-    const latestRecsR = [...latestByCmdR.values()], staleIdsR = latestRecsR.filter(r => !(r.status === 'pass' && !rev.dirty && r.tree === rev.tree && r.merge_base === mb && r.diff_sha256 === dsha)).map(r => r.id), receiptsFreshR = latestRecsR.length > 0 && staleIdsR.length === 0;
     const trMs = tsOf(tr.recorded_at);
+    const succReceipts = gov.receipts.filter(r => (r.head === tr.to_head_at_bind && r.tree === tr.to_tree_at_bind) || (r.head !== snap.head && r.tree !== snap.tree && tsOf(r.recorded_at) >= trMs));
+    const latestByCmdR = new Map<string, TaskTestReceipt>(); for (const r of succReceipts) latestByCmdR.set(r.command, r);
+    const latestRecsR = [...latestByCmdR.values()], staleIdsR = latestRecsR.filter(r => !(r.status === 'pass' && !rev.dirty && r.tree === rev.tree && r.merge_base === mb && r.diff_sha256 === dsha)).map(r => r.id), receiptsFreshR = latestRecsR.length > 0 && staleIdsR.length === 0;
     const succApprs = gov.approvals.filter(a => a.approved_head !== snap.head && tsOf(a.approved_at) >= trMs);
     const latestApprR = succApprs.at(-1) ?? null;
     const apprValidR = Boolean(latestApprR && !rev.dirty && latestApprR.approved_head === rev.head && latestApprR.approved_tree === rev.tree && !blockingShipBaseR && !blockingDispatchR && opts.localFullCleanAtHead === true);
@@ -543,7 +544,7 @@ export function evaluateTaskContinuity(
     decision: { review_action: action, gratuitous_full_review_avoided: action === 'reuse_verified_review', approval_transferred: exactContent && apprValid && exactHead, ship_allowed: exactContent && apprValid && predClean && receiptsFresh && !blockingShip },
   };
 }
-export function inspectBoundContinuityOutsideRepo(env: Env, slug: string, branch: string): { predecessorBranch: string | null; holdReason: string | null; error?: string } {
+export function inspectBoundContinuityOutsideRepo(env: Env, slug: string, branch: string, rev?: { head?: string; tree?: string }): { predecessorBranch: string | null; holdReason: string | null; isRescopeSuccessor?: boolean; error?: string } {
   if (!slug || !branch.trim()) return { predecessorBranch: null, holdReason: null };
   const paths = continuityPaths(env, slug), rb = resolveBindingFile(paths, branch, env);
   if (rb.state === 'error') return { predecessorBranch: null, holdReason: null, error: `continuity_binding_unreadable: ${rb.reason}` };
@@ -561,6 +562,25 @@ export function inspectBoundContinuityOutsideRepo(env: Env, slug: string, branch
   const snap = tr ? (task.snapshots ?? []).find(s => s && typeof s === 'object' && s.snapshot_id === b.snapshot_id && s.snapshot_digest === tr.snapshot_digest && s.branch === tr.from_branch && s.slug === slug && isAuthoritativeForChannel(s, env)) : null;
   if (!tr || !snap || tr.to_branch !== branch || !tr.from_branch?.trim() || tr.from_branch === branch) return { predecessorBranch: null, holdReason, error: 'continuity_transition_invalid' };
   const { lineage_digest: ld, transition_id: tid, ...trRest } = tr, exp = hashTagged('transition', { ...trRest, slug }); if (exp !== ld || ld !== b.lineage_digest || tid !== `tr-${exp.slice(0, 16)}`) return { predecessorBranch: null, holdReason, error: 'continuity_lineage_digest_mismatch' };
-  const sf = verifySnapshotFiles(env, paths.stateRoot, slug, snap); return sf.ok ? { predecessorBranch: tr.from_branch, holdReason } : { predecessorBranch: null, holdReason, error: sf.reason };
+  const sf = verifySnapshotFiles(env, paths.stateRoot, slug, snap);
+  if (!sf.ok) return { predecessorBranch: null, holdReason, error: sf.reason };
+  if (tr.kind === 'rescope_successor') {
+    if (!tr.rescope || !Array.isArray(tr.rescope.inherited_reproducers) || tr.rescope.inherited_reproducers.length === 0) return { predecessorBranch: null, holdReason, error: 'rescope_missing_spec' };
+    let rescopeHold = holdReason;
+    if (!rescopeHold) {
+      const shaEq = (a: string, x: string) => a === x || (x.length >= 12 && a.startsWith(x)) || (a.length >= 12 && x.startsWith(a));
+      const trMs = tsOf(tr.recorded_at), rHead = rev?.head?.trim().toLowerCase() || '', rTree = rev?.tree?.trim().toLowerCase() || '';
+      const succReceipts = gov.receipts.filter(r => (r.head === tr.to_head_at_bind && r.tree === tr.to_tree_at_bind) || (r.head !== snap.head && r.tree !== snap.tree && tsOf(r.recorded_at) >= trMs));
+      const latestByCmd = new Map<string, TaskTestReceipt>(); for (const r of succReceipts) latestByCmd.set(r.command, r);
+      const latestRecs = [...latestByCmd.values()];
+      const receiptsOk = latestRecs.length > 0 && latestRecs.every(r => r.status === 'pass' && (!rHead || shaEq(r.head.toLowerCase(), rHead)) && (!rTree || shaEq(r.tree.toLowerCase(), rTree)));
+      const latestAppr = gov.approvals.filter(a => a.approved_head !== snap.head && tsOf(a.approved_at) >= trMs).at(-1) ?? null;
+      const apprOk = Boolean(latestAppr && (!rHead || shaEq(latestAppr.approved_head.toLowerCase(), rHead)) && (!rTree || shaEq(latestAppr.approved_tree.toLowerCase(), rTree)));
+      if (!receiptsOk) rescopeHold = 'TASK_CONTINUITY_HOLD (rescope_successor): rescope_successor requires fresh passing test receipts at HEAD before shipping';
+      else if (!apprOk) rescopeHold = 'TASK_CONTINUITY_HOLD (rescope_successor): rescope_successor transfers no approval; fresh exact-head approval required after clean review';
+    }
+    return { predecessorBranch: tr.from_branch, holdReason: rescopeHold, isRescopeSuccessor: true };
+  }
+  return { predecessorBranch: tr.from_branch, holdReason };
 }
 export const formatTaskContinuityLine = (ev: TaskContinuityEvaluation): string => `TASK_CONTINUITY: ${[`status=${ev.status}`, `action=${ev.decision.review_action}`, ...(ev.task_id ? [`task=${ev.task_id}`] : []), ...(ev.predecessor_branch ? [`from=${ev.predecessor_branch}`] : []), ...(ev.rescope_successor ? [`rescope=${ev.rescope_successor.verified ? 'verified' : 'rejected'}`] : []), ...(ev.carried_history ? [`carried_rounds=${ev.carried_history.rounds}`] : []), ...(ev.changed_files.length ? [`changed_files=${ev.changed_files.length}`] : []), `approval_valid=${ev.exact_head_approval.valid}`, `blocking_ship=${ev.active_holds.blocking_ship}`].join(' ')} (${ev.reason})`;

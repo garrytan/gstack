@@ -479,11 +479,7 @@ function mapLogFindingsForRound(
   return { ok: true, findings: mapped, openMap: nextOpen };
 }
 
-export function collectMergedPredecessorAttempts(
-  states: ReadonlyArray<Record<string, unknown> | null | undefined>,
-  defaultStoppedAtIso: string,
-  requireRoundsUsed = true,
-): { ok: true; preds: PredecessorAttempt[] } | { ok: false; reason: string } {
+export function collectMergedPredecessorAttempts(states: ReadonlyArray<Record<string, unknown> | null | undefined>, defaultStoppedAtIso: string, requireRoundsUsed = true, extraAttempt?: PredecessorAttempt | null): { ok: true; preds: PredecessorAttempt[] } | { ok: false; reason: string } {
   const byKey = new Map<string, PredecessorAttempt>();
   for (let stateIdx = 0; stateIdx < states.length; stateIdx++) {
     const st = states[stateIdx], rawLin = st && isPlainObj(st.lineage) ? st.lineage : null;
@@ -519,6 +515,11 @@ export function collectMergedPredecessorAttempts(
       } else byKey.set(key, { pr_ref: prRef, head_sha: predHead, rounds_used: rawR, elapsed_wall_seconds: elapsedSec, review_cost_usd: revUsd, implementation_cost_usd: implUsd, disposition, preserved_reproducers: preserved, ...(closedIds ? { closed_root_cause_ids: closedIds } : {}), ...(openAtStop ? { open_root_cause_ids_at_stop: openAtStop } : {}), stopped_at_utc: stoppedAt });
     }
   }
+  if (extraAttempt) {
+    const eHead = extraAttempt.head_sha.trim().toLowerCase(), hit = [...byKey.values()].find((p) => p.pr_ref === extraAttempt.pr_ref || (eHead && p.head_sha.toLowerCase() === eHead));
+    if (hit) { hit.rounds_used = Math.max(hit.rounds_used, extraAttempt.rounds_used); hit.elapsed_wall_seconds = Math.max(hit.elapsed_wall_seconds, extraAttempt.elapsed_wall_seconds); hit.review_cost_usd = Math.max(hit.review_cost_usd, extraAttempt.review_cost_usd); hit.implementation_cost_usd = Math.max(hit.implementation_cost_usd, extraAttempt.implementation_cost_usd); hit.preserved_reproducers = [...new Set([...hit.preserved_reproducers, ...extraAttempt.preserved_reproducers])]; if (extraAttempt.closed_root_cause_ids?.length) hit.closed_root_cause_ids = [...new Set([...(hit.closed_root_cause_ids ?? []), ...extraAttempt.closed_root_cause_ids])]; }
+    else byKey.set(`extra:${extraAttempt.pr_ref}:${eHead}`, { ...extraAttempt, head_sha: eHead, preserved_reproducers: [...extraAttempt.preserved_reproducers] });
+  }
   return { ok: true, preds: [...byKey.values()] };
 }
 
@@ -532,9 +533,8 @@ function mergeMonotonicLineage(
   const pData = persistedVal ? persistedVal.data : null;
   const rawLin = persistedState && isPlainObj(persistedState.lineage) ? persistedState.lineage : null;
   const predLins = (predOverrides?.predStates ?? []).map((s) => (isPlainObj(s.lineage) ? s.lineage : null)).filter((x): x is Record<string, unknown> => x !== null);
-  const predsRes = collectMergedPredecessorAttempts([...(predOverrides?.predStates ?? []), persistedState], new Date(Math.min(earliestMs, nowMs)).toISOString(), true);
-  if (!predsRes.ok) return predsRes;
-  const rh = summary.rescope_predecessor_hint; const preds = rh && !predsRes.preds.some((p) => p.pr_ref === rh.attempt.pr_ref) ? [...predsRes.preds, rh.attempt] : predsRes.preds;
+  const rh = summary.rescope_predecessor_hint, predsRes = collectMergedPredecessorAttempts([...(predOverrides?.predStates ?? []), persistedState], new Date(Math.min(earliestMs, nowMs)).toISOString(), true, rh?.attempt);
+  if (!predsRes.ok) return predsRes; const preds = predsRes.preds;
   const inhOut: string[] = [];
   for (const lin of [...predLins, ...(rawLin ? [rawLin] : [])]) {
     if (!Array.isArray(lin.inherited_reproducers)) continue;

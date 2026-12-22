@@ -36,6 +36,7 @@ import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
 import { baseMovedSince, hasDocsClaimSince, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
 import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
+import { isPredecessorStopDisqualifyingForRescope } from './review-rescope-successor';
 import { evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
@@ -1621,7 +1622,7 @@ export function checkOutsideRepoHoldsAndStops(
   const effBranch = opts.branch?.trim() || '';
   if (envSlug && envSlug !== '.' && envSlug !== '..' && effBranch) {
     const stateRoot = resolveStateRoot(env);
-    const cont = inspectBoundContinuityOutsideRepo(env, envSlug, effBranch);
+    const cont = inspectBoundContinuityOutsideRepo(env, envSlug, effBranch, { head, tree });
     if (cont.error) {
       return { blocked: true, reason: `TASK_CONTINUITY_HOLD: ${cont.error}`, blockers: [] };
     }
@@ -1678,7 +1679,8 @@ export function checkOutsideRepoHoldsAndStops(
           };
         }
         const authStops = l.stops.filter(s => isAuthoritativeForChannel(s, env));
-        const hardStop = authStops.filter(s => isHardPermanentStopLock(s)).at(-1);
+        const isRescopePred = Boolean(cont.isRescopeSuccessor && cont.predecessorBranch && checkBranch === cont.predecessorBranch);
+        const hardStop = authStops.filter(s => isRescopePred ? isPredecessorStopDisqualifyingForRescope(s) : isHardPermanentStopLock(s)).at(-1);
         if (hardStop) {
           return {
             blocked: true,
@@ -2791,14 +2793,6 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
       || (opts.kind === 'pass' && !opts.voicesOnly)
       || (opts.kind === 'render' && opts.role === 'targeted'))
     && (!capRefusedHere || (cleanUnchangedTree && evaluateRuledEditsAt(cwd, env, summary, rev.head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped }).ok));
-  if (summary.rescope_predecessor_hint) {
-    const rescopeCeiling = checkExplicitConvergenceCeilings(env, summary);
-    if (rescopeCeiling) {
-      const code = /elapsed/i.test(rescopeCeiling) ? 'stop_objective_elapsed_ceiling' : /cost/i.test(rescopeCeiling) ? 'stop_objective_cost_ceiling' : 'stop_rollback_active';
-      const why = `convergence stopped (${code}: ${rescopeCeiling})`;
-      return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
-    }
-  }
   const nonConvOverCap = !isConvergenceManifest && summary.rounds > summary.cap;
   if ((!nonConvOverCap && ((matched && !matchedFinalized) || sharedVoicesContinue)) || (meta.voices_only && matchedVoice && sameStep9 && !voiceDone) || targetedManifestAllowed || (summary.rounds < summary.cap && !blockerCapRefusalAtHead)) return { allowed: true, mode: 'resume', summary, lines: [] };
   const why = matchedFinalized && isVoicesCall && !cleanUnchangedTree
@@ -2854,6 +2848,16 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const why = 'permanent persisted convergence stop lock (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)';
     const lines = formatCapEscalation(summary, why, env);
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
+  }
+
+  if (summary.rescope_predecessor_hint && !((opts.kind === 'plan' || opts.kind === 'pass') && opts.nextStep === 'done')) {
+    const rescopeCeiling = checkExplicitConvergenceCeilings(env, summary);
+    if (rescopeCeiling) {
+      const code = /elapsed/i.test(rescopeCeiling) ? 'stop_objective_elapsed_ceiling' : /cost/i.test(rescopeCeiling) ? 'stop_objective_cost_ceiling' : 'stop_rollback_active';
+      const why = `convergence stopped (${code}: ${rescopeCeiling})`;
+      const lines = formatCapEscalation(summary, why, env);
+      return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
+    }
   }
 
   const manifestFile = opts.manifestPath ?? (opts.out && fs.existsSync(path.join(opts.out, 'pass-manifest.json')) ? path.join(opts.out, 'pass-manifest.json') : undefined);
@@ -3183,6 +3187,20 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const why = externalStopLocked
       ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
       : 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
+    if (softStopOnly && opts.requireReadOnlyApproval === true && !opts.voicesOnly && shouldShowReadOnlyAuthHint(why)) {
+      const missingWhy = `READ_ONLY_APPROVAL_MISSING: exact-head read_only_review approval not persisted for ${rev.head}; persist approval and confirm with gstack-approvals verify --read-only-head ${rev.head}`;
+      const esc = formatCapEscalation(summary, missingWhy, env, { readOnlyAuthEligible: true });
+      return {
+        allowed: false,
+        mode: 'blocked',
+        summary,
+        reason: esc[0],
+        lines: [...esc, `READ_ONLY_APPROVAL_MISSING: ALLOW=no head=${rev.head} branch=${summary.branch} (no permanent stop recorded; verify with gstack-approvals verify --read-only-head ${rev.head})`],
+        transientRefusal: true,
+        readOnlyApprovalMissing: true,
+        softStopOnly: true,
+      };
+    }
     const lines = formatCapEscalation(summary, why, env, { readOnlyAuthEligible: softStopOnly && shouldShowReadOnlyAuthHint(why) });
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(softStopOnly ? { softStopOnly: true } : {}) };
   }
@@ -3226,28 +3244,10 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       };
     }
     if (summary.rounds < summary.cap) {
-      if (summary.rescope_predecessor_hint) {
-        const rescopeCeiling = checkExplicitConvergenceCeilings(env, summary);
-        if (rescopeCeiling) {
-          const code = /elapsed/i.test(rescopeCeiling) ? 'stop_objective_elapsed_ceiling' : /cost/i.test(rescopeCeiling) ? 'stop_objective_cost_ceiling' : 'stop_rollback_active';
-          const why = `convergence stopped (${code}: ${rescopeCeiling})`;
-          const lines = formatCapEscalation(summary, why, env);
-          return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
-        }
-      }
       return { allowed: true, mode: 'retry-incomplete', summary, supersedes: failedSameRev.id, lines: [`ROUND_RETRY: superseding incomplete pass ${failedSameRev.pass_id ?? failedSameRev.id} on exact ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)} without consuming an extra round`] };
     }
   }
   if (summary.rounds < summary.cap && !blockerCapRefusalAtHead) {
-    if (summary.rescope_predecessor_hint) {
-      const rescopeCeiling = checkExplicitConvergenceCeilings(env, summary);
-      if (rescopeCeiling) {
-        const code = /elapsed/i.test(rescopeCeiling) ? 'stop_objective_elapsed_ceiling' : /cost/i.test(rescopeCeiling) ? 'stop_objective_cost_ceiling' : 'stop_rollback_active';
-        const why = `convergence stopped (${code}: ${rescopeCeiling})`;
-        const lines = formatCapEscalation(summary, why, env);
-        return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
-      }
-    }
     return { allowed: true, mode: 'normal', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
   }
 
