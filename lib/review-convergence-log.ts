@@ -388,6 +388,8 @@ function mapLogFindingsForRound(
     const rawSt = typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
     const rawAct = typeof raw.action === "string" ? raw.action.trim().toLowerCase() : "";
     const explicitVerifiedClose = rawSt === "verified_closed" || rawAct === "closed";
+    // Confirming again that a finding is gone, which a change to its file asks for, neither reopens it nor closes one more.
+    if (rawIsClosed && explicitVerifiedClose && roundNumber > 1 && !matchesPriorOpen) { for (const a of allAliases) seenIds.add(a); continue; }
     const canVerifyClose = (rawIsClosed && (rawAct === "restored" || rawAct === "deferred" || verifiedInteractiveGate))
       || (explicitVerifiedClose
         ? (roundNumber === 1 || (treeChangedFromPrev && matchesPriorOpen))

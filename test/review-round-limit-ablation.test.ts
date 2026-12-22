@@ -1381,6 +1381,52 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     }, 60_000);
   }
 
+  test('a confirmed fix stays closed: confirming it again after its file changes runs every review, and a finding that comes back is open and blocks shipping', () => {
+    for (const action of ['fixed', undefined]) {
+      const fx = makeTempRepo(`feat/confirmed-${action ?? 'plain'}`);
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum.file), { recursive: true });
+      fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
+      const rounds: Row[] = [], rows: Row[] = [], start = Date.now() - 3_600_000;
+      let head = { head: '', tree: '' };
+      const gate = () => branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main' })!;
+      const round = (state: 'open' | 'confirmed') => {
+        const n = rounds.length + 1, at = new Date(start + n * 60_000).toISOString();
+        head = fx.commit('src.ts', `export const step = ${n};\n`, `round ${n}`);
+        const before = gate();
+        expect(before.allowed, `${action} review ${n}: ${before.reason}`).toBe(true);
+        rounds.push({ id: `r${n}`, pass_id: `p${n}`, round_kind: 'full', source: 'dispatch', ...head, wtree: head.tree, started_at: at, completed_at: at, status: state === 'open' ? 'issues_found' : 'clean', blocking_open: state === 'open' ? ['src.ts:1:data-loss'] : [], evidence_paths: [] });
+        rows.push({
+          skill: 'review', via: 'ship', pass: n, commit_full: head.head, tree: head.tree, timestamp: at, status: state === 'open' ? 'issues_found' : 'clean', completed: true, converged: true,
+          review_binding: { state: 'verified', start_wtree: head.tree, end_wtree: head.tree },
+          findings: [{
+            fingerprint: 'src.ts:1:data-loss', path: 'src.ts', line: 1, category: 'data-loss', severity: 'CRITICAL', blocking: true, summary: 'drops the saved row',
+            ...(state === 'open' ? { action: 'open' } : { action, status: 'verified_closed' }),
+            evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src.ts:1', verification_receipt: 'read the current file', revision_sha: head.head },
+          }],
+        });
+        fs.writeFileSync(sum.file, JSON.stringify({ v: 1, branch: fx.branch, slug: sum.slug, rounds, stops: [] }));
+        fs.writeFileSync(sum.review_log, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      };
+      const ship = () => branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { ...head, base: 'main' });
+      round('open');
+      expect(ship().blocked).toBe(true);
+      for (let i = 0; i < 4; i += 1) {
+        round('confirmed');
+        expect(ship().blocked, `${action} confirmation ${i + 1}`).toBe(false);
+      }
+      round('open');
+      const back = ship();
+      expect(back.blocked && back.reason).toContain('src.ts:1:data-loss');
+      round('confirmed');
+      round('open');
+      fx.commit('src.ts', 'export const step = "again";\n', 'fix again');
+      const loop = gate();
+      expect(loop.allowed).toBe(false);
+      expect(loop.reason).toContain('ineffective_fix_loop');
+    }
+  }, 120_000);
+
   test('an attempt a retry replaced: the plan prints the blocking findings its files hold', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'replaced-'));
     TMP_ROOTS.push(dir);
