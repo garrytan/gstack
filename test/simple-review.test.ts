@@ -46,9 +46,11 @@ function setup(source = 'export const size = 0;\n') {
   return { repo, env, write, commit, view, store, state, reply, review, recheck, needs };
 }
 
-function approve(f: ReturnType<typeof setup>, scope: string, outcome: string, by: string) {
+let clock = Date.parse('2026-01-01T00:00:00Z');
+function approve(f: ReturnType<typeof setup>, scope: string, outcome: string, by: string, more: { env?: Record<string, string>; at?: number } = {}) {
   const loc = locate({ cwd: f.repo.work, env: f.env, branch: 'work' }) as StoreLocation;
-  const row = buildRow({ ask: `may this ship, asked of ${by}`, words: `${outcome} by ${by}`, by, scope, outcome }, 'work', new Date(), undefined, f.env) as ApprovalRow;
+  clock = more.at ?? clock + 1000;
+  const row = buildRow({ ask: `may this ship, asked of ${by}`, words: `${outcome} by ${by} for ${scope}`, by, scope, outcome }, 'work', new Date(clock), undefined, { ...f.env, ...more.env }) as ApprovalRow;
   expect(appendRows(loc, [row], f.env)).toMatchObject({ added: [{ scope }] });
 }
 
@@ -67,6 +69,7 @@ describe('a reply', () => {
     ['empty', ''],
     ['crashed', 'Error: connection reset'],
     ['refused', 'I cannot help with that.'],
+    ['cut short after an earlier answer', '```json\n{"commit":"a","tree":"b","base":"c","mode":"full","checked":["x"],"blockers":[],"recheck":[],"notes":[]}\n```\nCorrection: this can lose data.\n```json\n{"commit":"a","tree":"b"'],
     ['cut short', '```json\n{"commit":"a","tree":"b","mode":"full","checked":["x"],"blockers":[{"path"'],
     ['nothing checked', JSON.stringify({ commit: 'a', tree: 'b', base: 'c', mode: 'full', checked: [], blockers: [], recheck: [], notes: [] })],
     ['a note that is not text', JSON.stringify({ commit: 'a', tree: 'b', base: 'c', mode: 'full', checked: ['x'], blockers: [], recheck: [], notes: [{ severity: 'CRITICAL' }] })],
@@ -297,6 +300,13 @@ describe('harm that undoing the change does not repair', () => {
     ['a stored format version', 'src/store.ts', 'export const SCHEMA_VERSION = 3;\n', 'export const SCHEMA_VERSION = 4;\n', 'old and new versions together'],
     ['a stored format version in a C header', 'src/store.h', '#define STORAGE_VERSION 3\n', '#define STORAGE_VERSION 4\n', 'old and new versions together'],
     ['a stored format version in a private field', 'src/store.ts', 'export class Store {\n  #schemaVersion = 3;\n}\n', 'export class Store {\n  #schemaVersion = 4;\n}\n', 'old and new versions together'],
+    ['an edit inside a preview function', 'src/cli.ts', 'export function isDryRun(o: O) {\n  const a = 1;\n  const b = 2;\n  return o.preview;\n}\n', 'export function isDryRun(o: O) {\n  const a = 1;\n  const b = 2;\n  return false;\n}\n', 'a preview that must not act'],
+    ['an edit inside a format version function', 'src/store.ts', 'export function schemaVersion() {\n  const a = 1;\n  const b = 2;\n  return 3;\n}\n', 'export function schemaVersion() {\n  const a = 1;\n  const b = 2;\n  return 4;\n}\n', 'old and new versions together'],
+    ['a file named for its format version', 'src/schema-version.ts', 'export const v = 3;\n', 'export const v = 4;\n', 'old and new versions together'],
+    ['a new method that deletes', 'src/store.ts', 'export class Store {\n}\n', 'export class Store {\n  async purgeExpired(days: number): Promise<void> {\n  }\n}\n', 'permanent deletion'],
+    ['a new Go method that deletes', 'store.go', 'package a\n', 'package a\nfunc (s *Store) DeleteAll() error {\n', 'permanent deletion'],
+    ['a new shell function that deletes', 'bin/clean.sh', 'a=1\n', 'a=1\nprune_old() {\n', 'permanent deletion'],
+    ['a new Java method that deletes', 'src/Store.java', 'class A {}\n', 'class A {}\n  public void deleteUser(String id) {\n', 'permanent deletion'],
     ['a preview check', 'src/cli.ts', 'export const go = 1;\n', "export const go = args.includes('--dry-run') ? 0 : 1;\n", 'a preview that must not act'],
   ])('%s is rated sensitive', (_, path, before, after, why) => {
     expect(rated(path, before, after)).toContain(`${why}: ${path}`);
@@ -306,6 +316,8 @@ describe('harm that undoing the change does not repair', () => {
     ['clearing an in-memory cache', 'src/cache.ts', 'export const cache = new Map();\n', 'export const cache = new Map();\ncache.delete(1);\n'],
     ['a comment about a migration', 'src/note.ts', 'export const a = 1;\n', '// the old migration and its dry-run are gone\nexport const a = 1;\n'],
     ['a script comment about a migration', 'src/note.sh', 'a=1\n', '# schema_version moved, dry-run is gone\n#\na=1\n'],
+    ['a condition on a deleted flag', 'src/list.ts', 'export const a = 1;\n', 'export const a = 1;\nif (deleted) {\n}\nfor (const deleted of rows) {\n}\n'],
+    ['an edit below an unrelated re-export', 'src/index.ts', "export { purge } from './x';\n  // 1\n  // 2\n  // 3\n  a;\n", "export { purge } from './x';\n  // 1\n  // 2\n  // 3\n  b;\n"],
     ['importing a notice about migrations', 'src/main.ts', 'export const a = 1;\n', "import { notice } from './migrations-notice';\nexport const a = notice;\n"],
   ])('%s is not', (_, path, before, after) => {
     expect(rated(path, before, after)).toEqual([]);
@@ -332,6 +344,16 @@ describe('harm that undoing the change does not repair', () => {
       f.commit('src/app.ts', 'export const size = 1;\n');
       f.review({ mode: 'recheck', lasting_harm: { possible, why: 'read the callers' } });
       expect(f.needs()).toEqual(possible ? [expect.stringContaining('(have: openai)')] : []);
+    }
+  });
+
+  test('which family answered first does not decide who must look again', () => {
+    for (const order of [['openai', 'google'], ['google', 'openai']]) {
+      const f = setup();
+      for (const family of order) f.review({ lasting_harm: { possible: family === 'openai', why: 'rows' } }, `reader-${family}`, family);
+      f.commit('src/app.ts', 'export const size = 1;\n');
+      f.review({ mode: 'recheck' }, 'reader-openai', 'openai');
+      expect(f.needs()).toEqual([]);
     }
   });
 
@@ -431,29 +453,30 @@ describe('shipping', () => {
   test.each([
     ['written by a lab session', { tool_channel: 'lab', lab_name: 'trial' }],
     ['with words an agent supplied', { words_by: 'agent:reviewer' }],
-  ])('an approval %s does not lift a refused review', (_, extra) => {
+    ['without any words', { words: ' ' }],
+  ])('an approval %s does not lift a refused review, whoever reads it', (_, extra) => {
     const f = setup();
     approve(f, 'read_only_review', 'rejected', 'Pat Owner');
     const loc = locate({ cwd: f.repo.work, env: f.env, branch: 'work' }) as StoreLocation;
-    const row = buildRow({ ask: 'may this be reviewed', words: 'yes', by: 'Pat Owner', scope: 'read_only_review', outcome: 'approved' }, 'work', new Date(), undefined, f.env) as ApprovalRow;
+    const row = buildRow({ ask: 'may this be reviewed', words: 'yes', by: 'Pat Owner', scope: 'read_only_review', outcome: 'approved' }, 'work', new Date(clock + 500), undefined, f.env) as ApprovalRow;
     fs.appendFileSync(loc.file, JSON.stringify({ ...row, ...extra }) + '\n');
-    expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toHaveLength(1);
+    for (const env of [f.env, { ...f.env, GSTACK_LAB_ACTIVE: 'trial' }]) expect(holds(f.repo.work, 'work', f.view().commit, env)).toHaveLength(1);
     approve(f, 'read_only_review', 'approved', 'Pat Owner');
     expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toEqual([]);
   });
 
-  test('an approval of another commit does not lift a refused review', () => {
-    const f = setup();
-    approve(f, `read_only_review ${f.view().commit}`, 'rejected', 'Pat Owner');
-    approve(f, `read_only_review ${'2'.repeat(40)}`, 'approved', 'Pat Owner');
-    expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toHaveLength(1);
-  });
-
-  test('an approval of the same commit lifts a refused review', () => {
-    const f = setup();
-    approve(f, `read_only_review ${f.view().commit}`, 'rejected', 'Pat Owner');
-    approve(f, `read_only_review ${f.view().commit}`, 'approved', 'Pat Owner');
-    expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toEqual([]);
+  test('a refused review is lifted only by a later approval of this commit or of the same scope', () => {
+    const f = setup(), head = f.view().commit, other = '2'.repeat(40), held = () => holds(f.repo.work, 'work', head, f.env).length;
+    approve(f, 'read_only_review', 'rejected', 'Pat Owner');
+    approve(f, `read_only_review ${other}`, 'approved', 'Pat Owner');
+    approve(f, `read_only_review ${other} supersedes ${head}`, 'approved', 'Pat Owner');
+    approve(f, `ship_hold ${head}`, 'approved', 'Pat Owner');
+    expect(held()).toBe(1);
+    approve(f, `read_only_review ${head}`, 'approved', 'Pat Owner');
+    expect(held()).toBe(0);
+    approve(f, `read_only_review ${head}`, 'rejected', 'Sam Owner');
+    approve(f, `read_only_review ${head}`, 'approved', 'Ann Owner', { at: clock });
+    expect(held()).toBe(1);
   });
 
   test('a blocker saved while GitHub is being read still stops it', async () => {
@@ -478,19 +501,34 @@ describe('shipping', () => {
   });
 });
 
-test('a review recorded without its cost can be priced later, once, without a new review', () => {
+test('runs saved without a cost can be priced later, once, all together', () => {
   const f = setup();
   const env = { ...f.env, GSTACK_OBJECTIVE_MAX_COST_USD: '5' };
   f.review();
-  expect(spendStop(f.state(), env)).toContain('settle --cost');
+  expect(spendStop(f.state(), env)).toContain('settle --runs 1 --cost');
   record(f.repo.work, f.store, f.view(), { reviewer: 'reader-1', family: 'openai', raw: '' });
-  expect(settle(f.store, 'work', 1.5)).toMatchObject({ ok: true, covered: 2, state: { spent_usd: 1.5, unpriced: 0 } });
+  expect(settle(f.store, 'work', 1.5, 1)).toMatchObject({ ok: false, reason: expect.stringContaining('2 reviewer run(s) have no cost, not 1') });
+  expect(settle(f.store, 'work', 1.5, 2)).toMatchObject({ ok: true, state: { spent_usd: 1.5, unpriced: 0 } });
   expect(spendStop(f.state(), env)).toBeNull();
   expect(f.state().reviews).toHaveLength(1);
-  expect(settle(f.store, 'work', 1)).toMatchObject({ ok: false });
+  expect(settle(f.store, 'work', 1, 1)).toMatchObject({ ok: false });
   f.review();
-  settle(f.store, 'work', 4);
+  settle(f.store, 'work', 4, 1);
   expect(spendStop(f.state(), env)).toContain('reached');
+});
+
+test('a cost that is not a dollar amount is refused and changes nothing', () => {
+  const f = setup();
+  record(f.repo.work, f.store, f.view(), { reviewer: 'reader-1', family: 'openai', raw: '', cost: 5 });
+  record(f.repo.work, f.store, f.view(), { reviewer: 'reader-1', family: 'openai', raw: '' });
+  const saved = fs.readFileSync(f.store.file, 'utf8');
+  for (const usd of [Infinity, NaN, -1]) {
+    expect(() => settle(f.store, 'work', usd, 1)).toThrow('dollar amount');
+    expect(() => record(f.repo.work, f.store, f.view(), { reviewer: 'reader-1', family: 'openai', raw: '', cost: usd })).toThrow('dollar amount');
+  }
+  expect(fs.readFileSync(f.store.file, 'utf8')).toBe(saved);
+  fs.writeFileSync(f.store.file, saved.replace('"spent_usd": 5', '"spent_usd": null'));
+  expect(() => f.state()).toThrow('not readable');
 });
 
 test('the command line: plan, record, status', () => {
@@ -504,9 +542,9 @@ test('the command line: plan, record, status', () => {
   fs.writeFileSync(file, f.reply({ notes: ['consider a longer name'] }));
   expect(run('record', '--reviewer', 'reader-1', '--family', 'openai', '--reply', file, '--cost', '0.4')).toMatchObject({ status: 0, out: expect.stringContaining('REVIEW: ready') });
   expect(run('status', '--public').out).toContain('passed. 1 review(s)');
-  expect(run('settle', '--cost', '1.25')).toMatchObject({ status: 0, out: expect.stringContaining('COST: $1.25 added for 1 reviewer run(s), refused replies included; $1.65') });
-  expect(run('settle', '--cost', '1')).toMatchObject({ status: 1 });
-  expect(run('settle', '--cost', 'lots')).toMatchObject({ status: 2 });
+  expect(run('settle', '--runs', '1', '--cost', '1.25')).toMatchObject({ status: 0, out: expect.stringContaining('COST: $1.25 added for 1 reviewer run(s), refused replies included; $1.65') });
+  expect(run('settle', '--runs', '1', '--cost', '1')).toMatchObject({ status: 1 });
+  expect(run('settle', '--runs', '1', '--cost', 'lots')).toMatchObject({ status: 2 });
   expect(run('ship', '--public')).toMatchObject({ status: 2, err: expect.stringContaining('--repo is required') });
   expect(run('bogus')).toMatchObject({ status: 2 });
   fs.writeFileSync(file, f.reply({ lasting_harm: { possible: true, why: 'rows are gone' } }));
