@@ -24,6 +24,7 @@ import { matchesAny, type ShipPolicy } from './ship-policy';
 import { ciAtHead, loadBasePolicy, type QueueContext, type StepOutput } from './ship-queue';
 import { QUEUE_DIR_REL, git, writeJsonAtomic, type QueueFailure } from '../crew/lib/ship-queue-gate';
 import { landPlan } from './plan-record';
+import { readyReviewFailure } from './ready-review';
 import { landMessage, mergeArgs, messageLines } from './squash-message';
 import { withAgentNotes } from './agent-notes';
 import { unresolvedCapStopAt } from './branch-review-rounds';
@@ -354,14 +355,16 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
   const pin = j?.reviewed_pin ?? recovered ?? info.headRefOid;
   const lines = [`LAND: #${o.pr} branch=${info.headRefName} pin=${pin}${j ? ` (resuming at ${j.phase})` : recovered ? ` (the head ${info.headRefOid.slice(0, 12)} is land's stamp commit; restamping from its pin)` : ''}`, ...(reset ? [reset] : [])];
   if (!git(root, ['fetch', '-q', 'origin', ctx.base]).ok) return fail(lines, { code: 'QUEUE_BASE_UNFETCHED', message: `cannot fetch origin/${ctx.base}; land checks the receipt against the current base, never a ref it did not refresh`, fix: `fix the fetch (git fetch origin ${ctx.base}), then rerun land` }, run);
-  const receipt = bindShippedReceipt(root, `origin/${ctx.base}`, info.body ?? '', o.pr, [pin], mergedResume);
+  const receipt = bindShippedReceipt(root, `origin/${ctx.base}`, info.body ?? '', o.pr, [pin], mergedResume, true);
   lines.push(receipt.line, ...(receipt.depthLine ? [receipt.depthLine] : []), ...(receipt.targetedLine ? [receipt.targetedLine] : []));
   if (!receipt.ok) return fail(lines, { code: receipt.code, message: receipt.message, fix: 'run /gstack-ship at the pinned head first' }, run);
   if (!policy.changelog_fragments) return fail(lines, { code: 'QUEUE_NOT_READY', message: 'the base policy has changelog_fragments off; land merges only under the key, where ready records the READY receipt it checks' }, run);
   const keys = repoIdentity(root).keys;
-  if (!loadReady(keys, o.pr, pin)) rebuildFromNotes(root, ctx.remote ?? 'origin');
+  if (!mergedResume || !loadReady(keys, o.pr, pin)) rebuildFromNotes(root, ctx.remote ?? 'origin');
   const readyNote = loadReady(keys, o.pr, pin);
   if (!readyNote) return fail(lines, { code: 'QUEUE_NOT_READY', message: `no READY receipt for #${o.pr} at the pin ${pin.slice(0, 12)}; ready checks the pregate and full_e2e evidence land merges on`, fix: `run gstack-ship-queue ready --pr ${o.pr}` }, run);
+  const unreviewed = mergedResume ? undefined : readyReviewFailure(o.pr, receipt.receipt, readyNote, pin);
+  if (unreviewed) return fail(lines, unreviewed, run);
   if (!mergedResume) {
     const releaseOwnedPreLock = () => {
       if (o.dryRun) return;

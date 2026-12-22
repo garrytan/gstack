@@ -597,7 +597,7 @@ export function receiptReviewers(root: string, base: string, r: ShipReceipt, hea
 }
 
 /** bindReceipt plus the owner exceptions, the review depth and the targeted pass: what READY, train build and land accept. A base that already contains the head refuses (BASE_CONTAINS_HEAD, GST-774) before any depth is computed, except for a PR GitHub already merged (`merged`: land resuming after a merge-only true merge), whose depth then reads the range with diff-scope's `--merged` and whose exclusion digest is not recomputed over that emptied range. */
-export function bindShippedReceipt(root: string, baseRef: string, body: string, pr: string | undefined, accepted: readonly string[], merged = false):
+export function bindShippedReceipt(root: string, baseRef: string, body: string, pr: string | undefined, accepted: readonly string[], merged = false, reviewNoted = false):
   | { ok: true; receipt: ShipReceipt; head: string; line: string; depthLine: string; targetedLine: string }
   | { ok: false; code: ReceiptBindingCode | 'BASE_CONTAINS_HEAD' | 'QUEUE_RECEIPT_DEPTH_RAISED' | 'QUEUE_RECEIPT_EXCEPTION_INVALID' | 'RECEIPT_INVALID' | 'QUEUE_RECEIPT_TARGETED_MISSING' | Extract<Exclusion, { state: 'refused' }>['code']; message: string; line: string; depthLine?: string; targetedLine?: string } {
   const b = bindReceipt(body, pr, accepted);
@@ -617,7 +617,7 @@ export function bindShippedReceipt(root: string, baseRef: string, body: string, 
   const t = receiptTargetedVerdict(targetedAt(at, gateTagged).classes, b.receipt);
   if (!d.ok) return { ok: false, code: 'QUEUE_RECEIPT_DEPTH_RAISED', message: d.message!, line: b.line, depthLine: d.line, targetedLine: t.line };
   const reviewers = merged ? {} : receiptReviewers(root, baseRef, b.receipt, b.head, at);
-  if (reviewers.problem) return { ok: false, code: 'QUEUE_RECEIPT_STALE', message: `${reviewers.problem}; the receipt is unchanged`, line: b.line, depthLine: d.line, targetedLine: t.line };
+  if (reviewers.problem && !reviewNoted) return { ok: false, code: 'QUEUE_RECEIPT_STALE', message: `${reviewers.problem}; the receipt is unchanged`, line: b.line, depthLine: d.line, targetedLine: t.line };
   if (!t.ok) return { ok: false, code: 'QUEUE_RECEIPT_TARGETED_MISSING', message: `${t.message}; the receipt is unchanged; run /gstack-ship on ${b.head.slice(0, 12)}`, line: b.line, depthLine: d.line, targetedLine: t.line };
   return { ...b, depthLine: reviewers.note ? `${d.line}\n${reviewers.note}` : d.line, targetedLine: t.line };
 }

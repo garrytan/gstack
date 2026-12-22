@@ -2893,7 +2893,10 @@ guard.
 coordinator could misread: the working tree has uncommitted tracked changes,
 HEAD is not the PR's pushed head (read through `gh pr view`), CI at that
 exact head is not green (failed, pending or unreadable), or the pregate result
-is missing, failed or recorded on another tree (`PREGATE_STALE`), or the branch has an unresolved cap stop / open cap blockers at HEAD (`CAP_STOP`). Under
+is missing, failed or recorded on another tree (`PREGATE_STALE`), or the branch has an unresolved cap stop / open cap blockers at HEAD (`CAP_STOP`). It is
+also a receipt whose reviewer counts the recorded review on this machine does not back,
+or, on a landing route, does not match the review the READY note records
+([the READY note's review](../../docs/ship-policy.md#ready-review)). Under
 `--dispatch-ci` it is also a dispatched workflow run that concluded red (a red
 run clears no pregate lane) or a `gh workflow run` that failed. It is also the trial-merge fetch (rule 14)
 running out of time (`GSTACK_TRIAL_FETCH_TIMEOUT_MS`, default 60 s) before
@@ -2913,7 +2916,9 @@ GitHub's macOS runner queue.
 **Fix.** Commit and push, wait for CI on that head, rerun
 `gstack-pregate run --allow-repo-commands` when the tree changed, then rerun
 `gstack-ship-queue ready --pr <n>`. The block it prints before refusing shows
-which line is not yet true. For `train land`, do what `NEXT:` says, then rerun
+which line is not yet true. When the message says an older gstack wrote the READY note,
+run the command it prints on the machine that reviewed the pull request; the installed gstack
+may be too old to help. If that machine is gone, run /gstack-ship again. For `train land`, do what `NEXT:` says, then rerun
 the same `train land` command; it adopts its own journaled stamp commit. For a
 trial-merge fetch timeout, fetch the named refs by hand
 (`git fetch origin <ref>`) or raise `GSTACK_TRIAL_FETCH_TIMEOUT_MS`, then

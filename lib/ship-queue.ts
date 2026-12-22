@@ -45,13 +45,14 @@ import {
 } from '../crew/lib/ship-queue-gate';
 import { wtreeFingerprint } from './script-invocation';
 import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
-import { nowIso, persistReadyReceipt, readyNoteUnpushed, readyPath, repoIdentity } from '../crew/lib/ship-queue-train-record';
+import { newestReady, nowIso, persistReadyReceipt, readyNoteUnpushed, readyPath, repoIdentity } from '../crew/lib/ship-queue-train-record';
 import { buildReceipt, type TreeReceipt } from './tree-receipt';
 import { gateAcceptance } from './gate-dispositions';
+import { readyReview, readyReviewLine, type ReadyReview } from './ready-review';
 
 export type Gh = (args: string[]) => { ok: boolean; out: string; err?: string };
 export interface QueueContext { repoRoot: string; base: string; gh: Gh; remote?: string }
-export interface StepOutput { ok: boolean; lines: string[]; failure?: QueueFailure; run: string }
+export interface StepOutput { ok: boolean; lines: string[]; failure?: QueueFailure; run: string; review?: ReadyReview }
 
 const fail = (failure: QueueFailure, lines: string[], run: string): StepOutput => ({ ok: false, lines, failure, run });
 
@@ -412,7 +413,8 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   if (foreign) { pregateOk = false; accepted = null; pregateLine += ` — ${foreign} (PREGATE_REMOTE_UNCLEARED)`; }
   const hasHeadRefNameKey = Object.prototype.hasOwnProperty.call(info, 'headRefName');
   const prBranch = typeof info.headRefName === 'string' && info.headRefName.trim() ? info.headRefName.trim() : undefined;
-  const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', o.pr, acceptedReceiptHeads(ctx, policy, head, info.body ?? ''));
+  const notesReview = !!(policy.policy.train || policy.policy.changelog_fragments);
+  const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', o.pr, acceptedReceiptHeads(ctx, policy, head, info.body ?? ''), false, notesReview);
   const gates = receipt.ok ? gateAcceptance({ cwd: ctx.repoRoot, branch: prBranch ?? '', pin: head, body: info.body ?? '', receipt: receipt.receipt }) : null;
   const capStop = (() => {
     if (!receipt.ok) return { blocked: false as const };
@@ -469,15 +471,19 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   const plan: ReturnType<typeof readyPlan> = policy.policy.train ? {} : readyPlan({ cwd: ctx.repoRoot, env: process.env, body: info.body ?? '', policyValue: policy.policy.plan_record, changed, fragmentsDir: policy.policy.changelog_fragments?.dir, finishLine: finishPlanLine(ctx.repoRoot, info.headRefName, head) });
   if (plan.line) lines.push(plan.line);
   if (plan.failure) return fail(plan.failure, lines, run);
+  const repo = repoIdentity(ctx.repoRoot);
+  const reviewed = notesReview
+    ? readyReview(ctx.repoRoot, ctx.base, o.pr, receipt.receipt, head, () => newestReady(ctx.repoRoot, ctx.remote ?? 'origin', repo.keys, o.pr, head)) : undefined;
+  if (reviewed && 'failure' in reviewed) return fail(reviewed.failure, lines, run);
+  if (reviewed) lines.push(readyReviewLine(reviewed.review));
   if (!policy.policy.train && policy.policy.changelog_fragments) {
-    const repo = repoIdentity(ctx.repoRoot);
     const now = nowIso();
     const remote = ctx.remote ?? 'origin';
-    const p = persistReadyReceipt(ctx.repoRoot, repo.keys, { schema: 1, kind: 'ready', repo_key: repo.key, pr: o.pr, head, base_sha: baseSha, ready_at: now, screen: { choice: 'no-screen', policy: null, nonce: null, run: null, merge_sha: null }, updated_at: now, ...(plan.record ? { plan: plan.record } : {}), ...(gates?.noteRows?.length ? { gate_dispositions: gates.noteRows } : {}) }, { remote });
+    const p = persistReadyReceipt(ctx.repoRoot, repo.keys, { schema: 1, kind: 'ready', repo_key: repo.key, pr: o.pr, head, base_sha: baseSha, ready_at: now, screen: { choice: 'no-screen', policy: null, nonce: null, run: null, merge_sha: null }, updated_at: now, ...(plan.record ? { plan: plan.record } : {}), ...(gates?.noteRows?.length ? { gate_dispositions: gates.noteRows } : {}), review: reviewed?.review }, { remote });
     lines.push(`READY_RECEIPT: ${readyPath(repo.key, o.pr, head)} (${p.detail})`);
     if (!p.pushed) return fail({ ...readyNoteUnpushed(o.pr, head, remote, p.detail), fix: `fix the notes push to ${remote} (the READY_RECEIPT line ends with its error), then rerun gstack-ship-queue ready --pr ${o.pr} with the same flags` }, lines, run);
   }
-  return { ok: true, lines, run };
+  return { ok: true, lines, run, review: reviewed?.review };
 }
 
 export interface StampOptions {

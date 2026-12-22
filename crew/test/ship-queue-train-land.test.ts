@@ -27,6 +27,7 @@ function stampedTrain(gate = GREEN_GATE, policy: Record<string, unknown> = POLIC
   return { fx, h1, h2, built, nonce };
 }
 const land = (fx: TrainFixture, nonce: string, pr: string) => queue(fx, ['train', 'land', '--train', nonce, '--pr', pr, '--no-wait']);
+const postBody = (fx: TrainFixture, pr: string, body: string) => fx.write(d => { (d.prs[pr] as any).body = body; });
 const originMain = (fx: TrainFixture) => fx.repo.git('--git-dir', fx.repo.origin, 'rev-parse', 'main');
 
 describe('stamped trains: build and land', () => {
@@ -66,7 +67,7 @@ describe('stamped trains: build and land', () => {
     void h2;
   }, 300_000);
 
-  // Value: protects=under GSTACK_PLAN_RECORD=require train land refuses a slot whose READY receipt has no plan record before pushing a stamp; fails_when=slotPlan's wiring in landUpdate is dropped or runs after the push; why_new=ship-queue-train tests cover train ready only, not train land; seam=none; no_claim=landDirect/stamp-commit slotPlan paths and a matching-plan land (train-built receipts carry no plan)
+  // Value: protects=under GSTACK_PLAN_RECORD=require train land refuses a slot whose READY receipt has no plan record before pushing a stamp; fails_when=slotReady's wiring in landUpdate is dropped or runs after the push; why_new=ship-queue-train tests cover train ready only, not train land; seam=none; no_claim=landDirect/stamp-commit slotReady paths and a matching-plan land (train-built receipts carry no plan)
   test('under GSTACK_PLAN_RECORD=require train land refuses a READY receipt with no plan record and pushes nothing', () => {
     const { fx, nonce } = stampedTrain();
     expect(queue(fx, ['train', 'verdict', '--train', nonce]).status).toBe(EXIT.ok);
@@ -78,6 +79,23 @@ describe('stamped trains: build and land', () => {
     expect(refused.out).not.toMatch(/^PUSHED: /m);
     expect(fx.repo.git('--git-dir', fx.repo.origin, 'rev-parse', 'refs/heads/pr-1')).toBe(before);
     expect(fx.read().prs['1']).not.toMatchObject({ state: 'MERGED' });
+  }, 300_000);
+
+  test('train build and train land refuse a slot whose READY note names no reviewers, or fewer passes than its receipt counts, and push nothing', () => {
+    const { fx, h1, nonce } = stampedTrain();
+    expect(queue(fx, ['train', 'verdict', '--train', nonce]).status).toBe(EXIT.ok);
+    const before = fx.repo.git('--git-dir', fx.repo.origin, 'rev-parse', 'refs/heads/pr-1');
+    postBody(fx, '1', shippedBody('1', h1, { review_loop: { passes: 2, blocking_found: 0, deferred: 0, scope: 'frozen', ledgers_read: 2 } }));
+    const typed = land(fx, nonce, '1');
+    expect([typed.status, typed.err]).toEqual([EXIT.refused, expect.stringContaining('more than the READY note recorded: passes=1')]);
+    postBody(fx, '1', shippedBody('1', h1));
+    readyReceipt(fx, '1', h1, { review: null });
+    const unnamed = land(fx, nonce, '1');
+    expect([unnamed.status, unnamed.err]).toEqual([EXIT.refused, expect.stringContaining('does not say whether reviewers ran')]);
+    const built = queue(fx, ['train', 'build', '--prs', `1@${h1}`, '--dry-run']);
+    expect(built.err).toContain('does not say whether reviewers ran');
+    expect([typed.out, unnamed.out].join('\n')).not.toMatch(/^PUSHED: /m);
+    expect(fx.repo.git('--git-dir', fx.repo.origin, 'rev-parse', 'refs/heads/pr-1')).toBe(before);
   }, 300_000);
 
   test('a foreign push to the PR branch is never overwritten; a merge outside the train freezes the queue', () => {

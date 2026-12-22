@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { slugFromEnvironment } from '../../lib/bin-context';
 import { branchRoundsPath, readBranchRoundLedger } from '../../lib/branch-review-rounds';
+import type { ReadyReview } from '../../lib/ready-review';
 import { promptHash } from '../../lib/review-brief-check';
 import { resolveStateRoot } from '../../lib/state-root';
 
@@ -165,14 +166,25 @@ export function ensureRecordedReview(o: RecordedReviewOptions): void {
   } catch { /* the command under test reports the same problem */ }
 }
 
+/** What `gstack-ship-queue ready` notes for a head whose receipt counts one clean pass, as shippedBody's does. */
+export function notedReviewOf(head: string, tree = head): ReadyReview {
+  return { state: 'reviewed', head, tree, passes: 1, ledgers_read: 1, readers: [{ role: 'adversarial-native', tree, reply_sha256: sha256('reply') }], ledger_sha256: [sha256('ledger')] };
+}
+
 /**
  * Run a fixture's command. When `gstack-ship-receipt write` refuses only because no finished reviewer run is on record for HEAD, the
- * run is recorded clean and the command runs once more; every other refusal is returned as is. A repo with `reviewed: false` never gets one.
+ * run is recorded clean and the command runs once more; so does `gstack-ship-queue ready` when this machine holds no review for a receipt that
+ * counts one. Every other refusal is returned as is. A repo with `reviewed: false` never gets one.
  */
 export function withRecordedReview<T extends { status: number | null; stderr?: string | null }>(repo: { root: string; env: Record<string, string | undefined>; reviewed?: boolean }, name: string, args: readonly string[], extraEnv: Record<string, string | undefined>, cwd: string, run: () => T): T {
   const first = run();
   const err = String(first.stderr ?? '');
-  if (path.basename(name) !== 'gstack-ship-receipt' || args[0] !== 'write' || repo.reviewed === false || first.status !== 3) return first;
+  if (repo.reviewed === false || first.status !== 3) return first;
+  if (path.basename(name) === 'gstack-ship-queue' && args[0] === 'ready' && err.includes('this machine has no record of that review')) {
+    seedRecordedReview({ work: cwd, env: { ...repo.env, ...extraEnv }, root: repo.root });
+    return run();
+  }
+  if (path.basename(name) !== 'gstack-ship-receipt' || args[0] !== 'write') return first;
   if (!/^gstack-ship-receipt write: (REVIEW_|gstack-review-scope summary)/m.test(err) || /\bRECEIPT_|STAGE_RESUME_STALE_TREE|REVIEW_UNRECORDED_BLOCKERS/.test(err)) return first;
   const base = args.includes('--base') ? args[args.indexOf('--base') + 1] : undefined;
   ensureRecordedReview({ work: cwd, env: { ...repo.env, ...extraEnv }, root: repo.root, ...(base ? { base: base.replace(/^origin\//, '') } : {}) });

@@ -39,6 +39,7 @@ import { resolveStateRoot } from './state-root';
 import { bindShippedReceipt } from './ship-receipt-depth';
 import { unresolvedCapStopAt } from './branch-review-rounds';
 import { gateAcceptance } from './gate-dispositions';
+import { readyReviewFailure, readyReviewLine } from './ready-review';
 import { landMessage, mergeArgs, messageLines, sectionText } from './squash-message';
 
 interface DirectPr { state: string; baseRefName?: string; headRefName: string; headRefOid: string; isCrossRepository: boolean; body: string; title?: string; mergeable?: string; mergeStateStatus?: string; mergeCommit?: { oid: string } | null }
@@ -51,7 +52,8 @@ export interface DirectOptions { pr: string; pin: string; body?: string; dryRun?
  * (docs/ship-policy.md#gate-dispositions).
  */
 export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | 'headRefName'>, pr: string, pin: string, accepted: readonly string[]): { lines: string[]; failure?: QueueFailure } {
-  const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', pr, [pin]);
+  const ready = loadReady(repoIdentity(ctx.repoRoot).keys, pr, pin);
+  const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', pr, [pin], false, !!ready);
   const lines = [receipt.line, ...(receipt.depthLine ? [receipt.depthLine] : []), ...(receipt.targetedLine ? [receipt.targetedLine] : [])];
   if (!receipt.ok) return { lines, failure: { code: receipt.code, message: receipt.message, fix: `run /gstack-ship at the pin, then gstack-ship-queue ready --pr ${pr}` } };
   const pinStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: pin, body: info.body ?? '', base: ctx.base });
@@ -67,7 +69,10 @@ export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | '
   }
   const waveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, ctx.remote ?? 'origin');
   if (waveHold) return { lines, failure: waveHold };
-  const noted = loadReady(repoIdentity(ctx.repoRoot).keys, pr, pin)?.gate_dispositions;
+  const unreviewed = ready && readyReviewFailure(pr, receipt.receipt, ready, pin);
+  if (unreviewed) return { lines, failure: unreviewed };
+  if (ready?.review) lines.push(readyReviewLine(ready.review));
+  const noted = ready?.gate_dispositions;
   const gates = gateAcceptance({ cwd: ctx.repoRoot, branch: info.headRefName, pin, body: info.body ?? '', receipt: receipt.receipt, accepted, noted });
   return { lines: [...lines, ...gates.lines], ...(gates.failure ? { failure: gates.failure } : {}) };
 }
@@ -75,7 +80,7 @@ export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | '
 /**
  * `gstack-ship-queue verify --pr <n> --pin <sha> [--accept-gate-disposition <id>]...`: land's pre-merge acceptance for a lander
  * that merges some other way (a pinned REST merge). Read-only: it fetches, binds the receipt and checks the gate dispositions
- * with pinAcceptance, prints each GATE_DISPOSITION line, and exits 0 only when every one is accepted. It merges nothing.
+ * with pinAcceptance, needs the READY note land needs, prints each GATE_DISPOSITION line, and exits 0 only when every one is accepted. It merges nothing.
  */
 export function verifyPin(ctx: QueueContext, o: { pr: string; pin: string; acceptGateDispositions: readonly string[] }): StepOutput {
   const root = ctx.repoRoot, run = 'none';
@@ -92,9 +97,13 @@ export function verifyPin(ctx: QueueContext, o: { pr: string; pin: string; accep
   const accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions);
   lines.push(...accepted.lines);
   if (accepted.failure) return fail(lines, accepted.failure);
+  const loaded = loadBasePolicy(ctx);
+  if ('code' in loaded) return fail(lines, loaded);
+  if ((loaded.policy.train || loaded.policy.changelog_fragments) && !loadReady(repoIdentity(root).keys, o.pr, o.pin)) return fail(lines, noReadyNote(o.pr, o.pin));
   return { ok: true, run, lines: [...lines, `VERIFY_PIN: ok #${o.pr} at ${o.pin.slice(0, 12)}: the receipt is bound to the pin and every gate disposition the store applies there is accepted`] };
 }
 
+const noReadyNote = (pr: string, pin: string): QueueFailure => ({ code: 'QUEUE_NOT_READY', message: `no READY note for #${pr} at the pin ${pin.slice(0, 12)}`, fix: `the lane runs gstack-ship-queue ready --pr ${pr} --no-screen at the pin` });
 const isSha = (s: string | undefined) => /^[0-9a-f]{40,64}$/.test(s ?? '');
 /** The hold a direct land sets while land.merged_checks run detached, outside its process group: a land that stops there needs a person. */
 const CHECKS_HOLD = 'land.merged_checks were running when it stopped, so a check may still run and the checkout\'s git directory was never compared';
@@ -388,7 +397,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     lines.push(...accepted.lines);
     if (accepted.failure) return fail(lines, accepted.failure);
     const readyNote = loadReady(keys, o.pr, o.pin);
-    if (!readyNote) return fail(lines, { code: 'QUEUE_NOT_READY', message: `no READY note for #${o.pr} at the pin ${o.pin.slice(0, 12)}`, fix: `the lane runs gstack-ship-queue ready --pr ${o.pr} --no-screen at the pin` });
+    if (!readyNote) return fail(lines, noReadyNote(o.pr, o.pin));
     const plan = landPlan({ env: process.env, policyValue: policy.plan_record, record: readyNote.plan, body: info.body ?? '' });
     if (plan.line) lines.push(plan.line);
     if (plan.failure) return fail(lines, plan.failure);

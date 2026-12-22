@@ -79,7 +79,7 @@ function fixture() {
 }
 
 type Fixture = ReturnType<typeof fixture>;
-function dispatch(f: Fixture, blockers = 0) {
+function dispatch(f: Fixture, blockers = 0, extras?: string) {
   const { run, work, tree, ok } = f;
   const cli = (...args: string[]) => ok('review-dispatch', ...args);
   const notes: object[] = [];
@@ -89,9 +89,17 @@ function dispatch(f: Fixture, blockers = 0) {
     const ledger = path.join(dir, 'review-ledger.jsonl');
     const merged = path.join(dir, 'merged.jsonl');
     const judged = path.join(dir, 'judged.jsonl');
-    cli('pass', '--base', 'main', '--out', dir, '--pass', 'p1', ...(voices ? ['--voices'] : []),
+    cli('pass', '--base', 'main', '--out', dir, '--pass', 'p1', ...(voices ? ['--voices'] : extras ? ['--extras', extras] : []),
       '--', ...(voices ? ['--pass', '1', '--last', 'full'] : []), '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
     if (voices) cli('stage', '--manifest', manifest, '--stage', 'voices');
+    else if (extras) {
+      const audit = (state: string, ...a: string[]) => cli('mark', '--manifest', manifest, '--reader', 'audit/earlier-findings', '--state', state, ...a);
+      const reply = path.join(dir, 'audit.txt');
+      fs.writeFileSync(reply, `REVIEWED_TREE: ${tree} ${work}\nREVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n`);
+      audit('intent');
+      audit('created', '--path', '9');
+      audit('collected', '--output', reply);
+    }
     for (const [i, role] of (voices ? ['adversarial-native', 'outside-voice', 'targeted'] : ['specialist-batched', 'targeted', 'red-team']).entries()) {
       if (role === 'red-team') cli('stage', '--manifest', manifest, '--stage', role);
       const reader = json(manifest).readers.find((r: any) => r.role === role);
@@ -169,17 +177,20 @@ function pipeline(f: Fixture) {
       if (refusal) expect(JSON.stringify(result)).toContain(refusal);
     }
   };
+  const landing = () => {
+    const opts = { pr, pin: head, dryRun: true, acceptGateDispositions: [] };
+    return withState(() => [ready(ctx, { pr, pregate }), verifyPin(ctx, opts), landDirect(ctx, opts)]);
+  };
   const refusesToLand = (code: string) => {
     const v = call('ship-receipt', 'verify', '--body', body, '--root', work, '--json');
     expect(v.status, v.err + v.out).toBe(1);
     expect(v.err).toContain(code);
-    const opts = { pr, pin: head, dryRun: true, acceptGateDispositions: [] };
-    for (const result of withState(() => [ready(ctx, { pr, pregate }), verifyPin(ctx, opts), landDirect(ctx, opts)])) {
+    for (const result of landing()) {
       expect(result.ok, JSON.stringify(result)).toBe(false);
       expect(JSON.stringify(result)).toContain(code);
     }
   };
-  return { issue, verify, refusesToLand, text, body };
+  return { issue, verify, landing, refusesToLand, text, body };
 }
 
 describe.skipIf(process.platform === 'win32')('review evidence across logging, release and landing', () => {
@@ -412,7 +423,48 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       s.refuses('REVIEW_SCOPE_LEDGER', '--review-loop', `@${f.summary}`);
     }, 120_000);
 
-    test('a genuine review ships without naming its run, and its receipt stops landing once the evidence is gone', () => {
+    test('a review with an extra reader ships while every reply is on record, and is refused once one is not', () => {
+      const f = fixture();
+      const prompt = path.join(f.root, 'earlier.prompt.md');
+      const extras = path.join(f.root, 'extras.json');
+      fs.writeFileSync(prompt, 'Check the earlier findings.\n');
+      write(extras, [{ name: 'earlier-findings', prompt_file: prompt }]);
+      dispatch(f, 0, extras);
+      const s = finalSteps(f);
+      const reply = path.join(f.primary, 'audit.txt');
+      const text = fs.readFileSync(reply, 'utf8');
+      expect(lines(f.ledger).some(e => String(e.reader).includes('earlier-findings'))).toBe(false);
+      const ships = () => { const w = s.write(); expect(w.status, w.err + w.out).toBe(0); };
+      ships();
+      for (const r of s.release()) expect(r.text).not.toContain('REVIEW_');
+      fs.writeFileSync(reply, '\n');
+      expect(s.write().err).toContain('is gone or cut short');
+      fs.rmSync(reply);
+      s.refuses('is gone or cut short');
+      fs.writeFileSync(reply, text);
+      const ledger = fs.readFileSync(f.ledger, 'utf8');
+      fs.writeFileSync(f.ledger, ledger.split('\n').filter(l => !l || !(JSON.parse(l).event === 'output' && String(JSON.parse(l).reader).startsWith('red-team'))).join('\n'));
+      s.refuses('REVIEW_STAGES_INCOMPLETE');
+    }, 180_000);
+
+    test('an extra reader on a docs-only change leaves it needing no reviewer', () => {
+      const f = fixture();
+      const s = finalSteps(f);
+      f.repo.git('reset', '-q', '--hard', 'origin/main');
+      fs.rmSync(f.log);
+      fs.writeFileSync(path.join(f.work, 'GUIDE.md'), '# Guide\n\nRun the worker from the project folder.\n');
+      f.repo.git('add', 'GUIDE.md');
+      f.repo.git('commit', '-qm', 'docs: add a guide');
+      const extras = path.join(f.root, 'extras.json');
+      const prompt = path.join(f.root, 'earlier.prompt.md');
+      fs.writeFileSync(prompt, 'Check the earlier findings.\n');
+      write(extras, [{ name: 'earlier-findings', prompt_file: prompt }]);
+      expect(f.ok('review-dispatch', 'pass', '--base', 'main', '--out', f.primary, '--pass', 'p1', '--extras', extras)).toContain('dispatches=0');
+      const w = f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended', '--body', s.p.body);
+      expect([w.status, w.err]).toEqual([0, expect.stringContaining('REVIEWERS: not_required')]);
+    }, 60_000);
+
+    test('a genuine review ships without naming its run, and landing goes by what ready read, never by the receipt', () => {
       const f = fixture();
       dispatch(f);
       const s = finalSteps(f);
@@ -422,11 +474,11 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(receipt.review_loop).toMatchObject({ passes: 1, noted: 4, ledgers_read: 2, scope: 'frozen' });
       s.p.verify();
       for (const r of s.release()) expect(r.text).not.toContain('REVIEW_');
-      for (const review_loop of [undefined, { passes: 3, blocking_found: 0, deferred: 0 }]) {
-        const { review_loop: _, ...rest } = receipt;
-        fs.writeFileSync(s.p.body, renderReceiptBlock({ ...rest, ...(review_loop ? { review_loop } : {}) }));
-        s.p.refusesToLand('REVIEW_SUBSTANTIVE_MISSING');
-      }
+      const { review_loop: _, ...rest } = receipt;
+      fs.writeFileSync(s.p.body, renderReceiptBlock({ ...rest, review_loop: { passes: 3, blocking_found: 0, deferred: 0 } }));
+      for (const result of s.p.landing()) expect(result.failure?.message).toContain('counts passes=3');
+      fs.writeFileSync(s.p.body, renderReceiptBlock(rest));
+      for (const result of s.p.landing()) expect(result.ok, JSON.stringify(result)).toBe(true);
     }, 180_000);
 
     test('a docs change the plan gives no reader ships as not required, with no reviewer and no log row', () => {
@@ -686,6 +738,40 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const code = f.call('ship-release', 'push', '--branch', branch);
       expect(code.out + code.err).toContain('REVIEW_SUBSTANTIVE_MISSING');
     }, 120_000);
+
+    test.each([false, true])('a docs change refused because an earlier review lost its files says how to ship it, and one full review does (landed: %p)', landed => {
+      const repo = makeFixtureRepo();
+      repos.push(repo);
+      repo.reviewed = false;
+      repo.git('checkout', '-qb', branch);
+      fs.writeFileSync(path.join(repo.work, 'worker.ts'), 'export const size = 1;\n');
+      repo.git('add', '.');
+      repo.git('commit', '-qm', 'add worker');
+      const { run } = seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root });
+      if (landed) {
+        const { file } = branchRoundsPath(repo.work, { ...process.env, ...repo.env });
+        const rounds = json(file);
+        rounds.rounds[0].wtree = '1'.repeat(40);
+        write(file, rounds);
+        repo.git('push', '-q', 'origin', `${branch}:main`);
+        repo.git('fetch', '-q', 'origin');
+      }
+      const receipt = () => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended']);
+      fs.rmSync(path.join(run, 'p1', 'pass-manifest.json'));
+      expect(receipt().err).not.toContain('--depth-floor full');
+      repo.git('reset', '-q', '--hard', 'origin/main');
+      fs.writeFileSync(path.join(repo.work, 'GUIDE.md'), '# Guide\n\nRun the worker from the project folder.\n');
+      repo.git('add', 'GUIDE.md');
+      repo.git('commit', '-qm', 'docs: add a guide');
+      const refused = receipt();
+      expect(refused.status, refused.err).toBe(3);
+      expect(refused.err).toContain('move the change to a new branch, or run /gstack-ship once with --depth-floor full');
+      expect(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--depth-floor', 'full']).out).toMatch(/dispatches=[1-9]/);
+      seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root });
+      const cleared = receipt();
+      expect(cleared.status, cleared.err).toBe(0);
+      expect(extractReceipt(cleared.out).receipt!.review_loop).toMatchObject({ passes: 1, ledgers_read: 1 });
+    }, 240_000);
 
     test.each([false, true])('a run dropped before any reviewer answered does not repeat a finished review; one that answered does count (cancelled: %p)', cancelled => {
       const repo = makeFixtureRepo();

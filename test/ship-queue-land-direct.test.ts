@@ -15,6 +15,8 @@ import { DEFAULT_POLICY, LAND_KEY_VERSION, MERGE_KEY_VERSION, RELEASE_GATE_KEY_V
 import { stampedFiles } from '../lib/ship-queue-land-direct';
 import { LAND_MERGE_COMMIT_PATHS_KEY_VERSION } from '../lib/ship-policy-keys';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { notedReviewOf, seedRecordedReview } from './helpers/recorded-review-fixture';
+import type { ReadyReview } from '../lib/ready-review';
 import { shippedBody } from './helpers/ship-queue-train-fixture';
 import { persist, repoIdentity } from '../crew/lib/ship-queue-train-record';
 import { rewriteStamps, tentativeMentions } from '../lib/restamp';
@@ -84,12 +86,12 @@ function setup(policy: Record<string, unknown> = POLICY): Fx {
 }
 
 /** The READY receipt gstack-ship-queue ready records (a note on origin refs/notes/gstack-trains), written from another state root. */
-function markReady(fx: Fx, pr: string, head: string): void {
+function markReady(fx: Fx, pr: string, head: string, review: ReadyReview | null = notedReviewOf(head)): void {
   const prior = process.env.GSTACK_STATE_ROOT;
   process.env.GSTACK_STATE_ROOT = path.join(fx.repo.root, 'ready-state');
   try {
     const now = new Date().toISOString();
-    persist(fx.repo.work, [{ schema: 1, kind: 'ready', repo_key: repoIdentity(fx.repo.work).key, pr, head, base_sha: fx.repo.git('rev-parse', 'origin/main'), ready_at: now, screen: { choice: 'no-screen', policy: null, nonce: null, run: null, merge_sha: null }, updated_at: now }]);
+    persist(fx.repo.work, [{ schema: 1, kind: 'ready', repo_key: repoIdentity(fx.repo.work).key, pr, head, base_sha: fx.repo.git('rev-parse', 'origin/main'), ready_at: now, screen: { choice: 'no-screen', policy: null, nonce: null, run: null, merge_sha: null }, updated_at: now, ...(review ? { review } : {}) }]);
   } finally { if (prior === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prior; }
 }
 
@@ -865,7 +867,7 @@ describe('land --pin: refusals (nothing merged)', () => {
       process.env.GSTACK_STATE_ROOT = path.join(fx.repo.root, 'ready-state');
       try {
         const now = new Date().toISOString();
-        persist(fx.repo.work, [{ schema: 1, kind: 'ready', repo_key: repoIdentity(fx.repo.work).key, pr: '26', head: pin, base_sha: fx.repo.git('rev-parse', 'origin/main'), ready_at: now, screen: { choice: 'no-screen', policy: null, nonce: null, run: null, merge_sha: null }, updated_at: now, plan: { line, state: 'exempt', reason: line.replace('Plan: exempt: ', ''), resolver: 1 } } as any]);
+        persist(fx.repo.work, [{ schema: 1, kind: 'ready', repo_key: repoIdentity(fx.repo.work).key, pr: '26', head: pin, base_sha: fx.repo.git('rev-parse', 'origin/main'), ready_at: now, screen: { choice: 'no-screen', policy: null, nonce: null, run: null, merge_sha: null }, updated_at: now, plan: { line, state: 'exempt', reason: line.replace('Plan: exempt: ', ''), resolver: 1 }, review: notedReviewOf(pin) } as any]);
       } finally { if (prior === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prior; }
     };
     notePlan('Plan: exempt: docs only');
@@ -1928,4 +1930,125 @@ describe('land --pin: repositories with no version source (#5296)', () => {
     const invalidRef = stampedFiles(fxBare.repo.work, DEFAULT_POLICY, '0'.repeat(40), 'HEAD');
     expect(invalidRef).toEqual({ error: expect.stringContaining('unknown ref') });
   }, 150_000);
+});
+
+describe('the review a READY note records (lib/ready-review.ts)', () => {
+  const queue = (fx: Fx, args: string[], state: string) => runBin(fx.repo, 'gstack-ship-queue', [...args, '--base', 'main'], { ...fx.env, GSTACK_STATE_ROOT: path.join(fx.repo.root, state) });
+  const ready = (fx: Fx, pr: string, state = 'lane') => {
+    fx.repo.git('checkout', '-q', 'pr-' + pr);
+    const head = fx.repo.git('rev-parse', 'HEAD');
+    const pregate = path.join(fx.repo.root, 'pregate.json');
+    fs.writeFileSync(pregate, JSON.stringify({ schema_version: 1, tree: runBin(fx.repo, 'gstack-wtree', []).out.trim(), head, verdict: 'pass', checks: FULL_CHECKS }));
+    const r = queue(fx, ['ready', '--pr', pr, '--pregate', pregate], state);
+    fx.repo.git('checkout', '-q', '--detach', 'origin/main');
+    return r;
+  };
+  const review = (fx: Fx, pr: string, blockers = 0) => {
+    fx.repo.git('checkout', '-q', 'pr-' + pr);
+    seedRecordedReview({ work: fx.repo.work, env: { ...fx.repo.env, GSTACK_STATE_ROOT: path.join(fx.repo.root, 'lane') }, root: fx.repo.root, blockers });
+    fx.repo.git('checkout', '-q', '--detach', 'origin/main');
+  };
+  const note = (fx: Fx) => {
+    const notes = (...a: string[]) => fx.repo.git('--git-dir', fx.repo.origin, 'notes', '--ref=refs/notes/gstack-trains', ...a);
+    return notes('list').split('\n').map(l => notes('show', l.split(' ')[1]!)).find(t => JSON.parse(t).kind === 'ready')!;
+  };
+  const body = (fx: Fx, pr: string, text: string) => fx.write(d => { d.prs[pr].body = text; });
+  const lander = (fx: Fx, pr: string, pin: string) => [queue(fx, ['verify', '--pr', pr, '--pin', pin], 'lander'), queue(fx, ['land', '--pr', pr, '--pin', pin], 'lander')];
+
+  test('ready records the reviewers it read here, and a count typed into the pull request afterwards cannot land', () => {
+    const fx = setup();
+    fx.repo.reviewed = false;
+    const pin = openPr(fx, '61', { ready: false });
+    for (const r of lander(fx, '61', pin)) expect([r.status, r.err]).toEqual([EXIT.refused, expect.stringContaining('no READY note for #61')]);
+    const none = ready(fx, '61');
+    expect([none.status, none.err]).toEqual([EXIT.refused, expect.stringContaining('this machine has no record of that review')]);
+    expect(none.err).toContain('run gstack-ship-queue ready --pr 61 again on the machine that holds this pull request\'s review files');
+    review(fx, '61');
+    const ok = ready(fx, '61');
+    expect(ok.status, ok.err).toBe(EXIT.ok);
+    expect(ok.out).toContain('READY_REVIEW: reviewed passes=1 blocking_found=0 fix_checks=0 ledgers_read=1 readers=1');
+    const text = note(fx);
+    expect(JSON.parse(text).review).toEqual({
+      state: 'reviewed', head: pin, tree: fx.repo.git('rev-parse', `${pin}^{tree}`), passes: 1, ledgers_read: 1,
+      readers: [{ role: 'adversarial-native', tree: fx.repo.git('rev-parse', `${pin}^{tree}`), reply_sha256: expect.stringMatching(/^[0-9a-f]{64}$/) }],
+      ledger_sha256: [expect.stringMatching(/^[0-9a-f]{64}$/)],
+    });
+    for (const secret of [fx.repo.root, fs.realpathSync(fx.repo.root), os.hostname(), 'NO FINDINGS']) expect(text).not.toContain(secret);
+    body(fx, '61', shippedBody('61', pin, { review_loop: { passes: 3, blocking_found: 0, deferred: 0, scope: 'frozen', ledgers_read: 3 } }));
+    for (const r of lander(fx, '61', pin)) {
+      expect([r.status, r.err]).toEqual([EXIT.refused, expect.stringContaining('counts passes=3 blocking_found=0 fix_checks=0 ledgers_read=3, more than the READY note recorded: passes=1')]);
+    }
+    const typed = ready(fx, '61');
+    expect([typed.status, typed.err]).toEqual([EXIT.refused, expect.stringContaining('rewrite the receipt with gstack-ship-receipt write')]);
+    expect(fx.read().mergeArgs).toBeUndefined();
+    body(fx, '61', shippedBody('61', pin));
+    const elsewhere = ready(fx, '61', 'lander');
+    expect(elsewhere.status, elsewhere.err).toBe(EXIT.ok);
+    expect(JSON.parse(note(fx)).review).toEqual(JSON.parse(text).review);
+    for (const r of lander(fx, '61', pin)) expect(r.status, r.err).toBe(EXIT.ok);
+    expect(fx.read().mergeArgs).toBeDefined();
+  }, 240_000);
+
+  test('ready refuses a recorded review of other code or with an open critical finding, whatever the receipt counts', () => {
+    const fx = setup();
+    fx.repo.reviewed = false;
+    openPr(fx, '62', { ready: false });
+    review(fx, '62', 1);
+    const open = ready(fx, '62');
+    expect([open.status, open.err]).toEqual([EXIT.refused, expect.stringContaining('REVIEW_UNRECORDED_BLOCKERS')]);
+    openPr(fx, '63', { ready: false, edit: work => fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = 1;\n') });
+    review(fx, '63');
+    fx.repo.git('checkout', '-q', 'pr-63');
+    fs.writeFileSync(path.join(fx.repo.work, 'worker.ts'), 'export const size = 2;\n');
+    fx.repo.git('commit', '-qam', 'change after the review');
+    fx.repo.git('push', '-q', '-f', 'origin', 'HEAD:refs/heads/pr-63');
+    body(fx, '63', shippedBody('63', fx.repo.git('rev-parse', 'HEAD')));
+    const moved = ready(fx, '63');
+    expect([moved.status, moved.err]).toEqual([EXIT.refused, expect.stringContaining('REVIEW_TREE_MISMATCH')]);
+  }, 180_000);
+
+  test('a note an older gstack wrote refuses with the way out, and rerunning ready lands it', () => {
+    const fx = setup();
+    const pin = openPr(fx, '64', { ready: false });
+    markReady(fx, '64', pin, null);
+    for (const r of lander(fx, '64', pin)) {
+      expect([r.status, r.err]).toEqual([EXIT.refused, expect.stringContaining('does not say whether reviewers ran; an older gstack wrote it')]);
+      expect(r.err).toContain('git clone -q --depth 1 https://github.com/garrytan/gstack "$D" && "$D/bin/gstack-ship-queue" ready --pr 64 --no-screen; it reads the review already on record there');
+    }
+    expect(fx.read().mergeArgs).toBeUndefined();
+    expect(ready(fx, '64').status).toBe(EXIT.ok);
+    for (const r of lander(fx, '64', pin)) expect(r.status, r.err).toBe(EXIT.ok);
+  }, 180_000);
+
+  test('a receipt an older gstack wrote without naming its reviewer run lands on what ready reads here, and never without a review', () => {
+    const fx = setup();
+    fx.repo.reviewed = false;
+    const pin = openPr(fx, '66', { ready: false, edit: work => fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = 1;\n') });
+    const loop = { passes: 1, blocking_found: 0, deferred: 0, scope: 'frozen' };
+    body(fx, '66', shippedBody('66', pin, { review_loop: loop }));
+    const none = ready(fx, '66');
+    expect([none.status, none.err]).toEqual([EXIT.refused, expect.stringContaining('REVIEW_SUBSTANTIVE_MISSING: the receipt records no reviewer run')]);
+    markReady(fx, '66', pin, null);
+    for (const r of lander(fx, '66', pin)) expect([r.status, r.err]).toEqual([EXIT.refused, expect.stringContaining('does not say whether reviewers ran')]);
+    review(fx, '66');
+    const ok = ready(fx, '66');
+    expect(ok.status, ok.err).toBe(EXIT.ok);
+    expect(ok.out).toContain('READY_REVIEW: reviewed passes=1 blocking_found=0 fix_checks=0 ledgers_read=1 readers=1');
+    for (const r of lander(fx, '66', pin)) expect(r.status, r.err).toBe(EXIT.ok);
+  }, 240_000);
+
+  test('a docs-only pull request nobody reviewed is noted as not required, never as reviewed, and lands', () => {
+    const fx = setup();
+    fx.repo.reviewed = false;
+    const pin = openPr(fx, '65', { ready: false, edit: work => { fs.rmSync(path.join(work, 'pr-65.txt')); fs.writeFileSync(path.join(work, 'GUIDE.md'), '# Guide\n\nRun the worker from the project folder.\n'); } });
+    body(fx, '65', shippedBody('65', pin, { review_loop: undefined }));
+    const ok = ready(fx, '65');
+    expect(ok.status, ok.err).toBe(EXIT.ok);
+    expect(ok.out).toContain('READY_REVIEW: not_required\n');
+    expect(JSON.parse(note(fx)).review).toEqual({ state: 'not_required', head: pin, tree: fx.repo.git('rev-parse', `${pin}^{tree}`) });
+    body(fx, '65', shippedBody('65', pin));
+    expect(lander(fx, '65', pin).map(r => [r.status, r.err.includes('counts reviewers, but the READY note recorded not_required')])).toEqual([[EXIT.refused, true], [EXIT.refused, true]]);
+    body(fx, '65', shippedBody('65', pin, { review_loop: undefined }));
+    for (const r of lander(fx, '65', pin)) expect(r.status, r.err).toBe(EXIT.ok);
+  }, 180_000);
 });

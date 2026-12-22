@@ -21,9 +21,9 @@ import type { QueueContext } from '../../lib/ship-queue';
 import { checkWaveConstituentHolds } from './ship-queue-wave';
 import { git } from './ship-queue-gate';
 import { bindReceipt } from '../../lib/ship-receipt';
-import { receiptReviewers } from '../../lib/ship-receipt-depth';
+import { readyReviewFailure } from '../../lib/ready-review';
 import { checkRun, execFor, prInfo, repoSlug } from './ship-queue-train-github';
-import { activeFreeze, attemptsOf, listTrains, nowIso, persist, rebuildFromNotes, trainFile, type FreezeRecord, type TrainRecord } from './ship-queue-train-record';
+import { activeFreeze, attemptsOf, listTrains, newestReady, nowIso, persist, rebuildFromNotes, trainFile, type FreezeRecord, type TrainRecord } from './ship-queue-train-record';
 import {
   effect, fetchBase, fetchTrainBranch, findTrain, frozenLines, nextFor, outFailed, outOk, outRefused, pinList, prState, prsArgs, save, trainEnv, type TrainEnv, type TrainOut,
 } from './ship-queue-train';
@@ -283,8 +283,8 @@ export async function verifyTrain(ctx: QueueContext, o: { pr: string; train: str
   if (waveHold) return outRefused(waveHold, lines, 'resolve the active owner shipping hold in gstack-approvals before merging', run);
   const shipped = bindReceipt(info.body, o.pr, [t.slots[i]!.head, head]);
   if (!shipped.ok) return outRefused({ code: shipped.code, message: shipped.message }, [...lines, shipped.line], `#${o.pr}'s lane runs /gstack-ship and READYs again; then ${Q} train build --prs <pins>`, run);
-  const reviewers = receiptReviewers(ctx.repoRoot, `${env.remote}/${ctx.base}`, shipped.receipt, shipped.head);
-  if (reviewers.problem) return outRefused({ code: 'QUEUE_RECEIPT_STALE', message: `${reviewers.problem}; the receipt is unchanged` }, [...lines, shipped.line], `#${o.pr}'s lane records its review in the receipt and READYs again; then ${Q} train build --prs <pins>`, run);
+  const unreviewed = readyReviewFailure(o.pr, shipped.receipt, newestReady(ctx.repoRoot, env.remote, env.repo.keys, o.pr, t.slots[i]!.head), t.slots[i]!.head);
+  if (unreviewed) return outRefused(unreviewed, [...lines, shipped.line], unreviewed.fix, run);
   if (!headRef) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `#${o.pr}'s current head was not read (${o.noFetch ? '--no-fetch' : 'the head fetch failed'}), and the pin it falls back to is unstamped by design, so the stamp cannot be proved` }, lines, `${Q} verify --pr ${o.pr} --train ${t.nonce}`, run);
   const stamp = stampProof(env, head, main);
   if ('rule' in stamp) return outRefused({ code: 'QUEUE_TRAIN_UNSTAMPED', message: `#${o.pr}'s head ${head.slice(0, 12)} is not stamped above main: ${stamp.rule}: ${stamp.detail}` }, lines, `#${o.pr}'s lane runs gstack-restamp --next on its head, commits what restamp staged, pushes, then ${Q} verify --pr ${o.pr} --train ${t.nonce}`, run);

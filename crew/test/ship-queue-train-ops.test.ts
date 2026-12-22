@@ -10,6 +10,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../../lib/headless-artifacts';
+import { seedRecordedReview } from '../../test/helpers/recorded-review-fixture';
 import { cleanup, runBin } from '../../test/helpers/restamp-fixture';
 import {
   GREEN_GATE, TRAIN_POLICY, dispatches, line, nonceOf, openPr, queue, readyReceipt, repoKey, trainJson, trainFixture, type Rule, type TrainFixture,
@@ -458,6 +459,7 @@ describe('ready --dispatch-ci', () => {
   test('skips a workflow the base has but the PR head predates, with a note, and dispatches the rest', () => {
     const { fx, head, pregate } = readyFixture();
     const { repo } = fx;
+    seedRecordedReview({ work: repo.work, env: { ...repo.env, ...fx.env }, root: repo.root });
     repo.git('checkout', '-q', 'origin/main');
     fs.mkdirSync(path.join(repo.work, '.github', 'workflows'), { recursive: true });
     fs.writeFileSync(path.join(repo.work, '.github', 'workflows', 'windows-smoke.yml'), 'name: Windows Smoke\n');
