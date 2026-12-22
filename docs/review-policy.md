@@ -1398,6 +1398,26 @@ That receipt has `schema_version: 2`, `review: "NOT REVIEWED: can be undone"` an
 step prints those words. It is refused once a review of the branch began: a logged review, a dispatched run, a stop, or an earlier
 receipt that lists or counts one. Holds, rejected approvals and required checks apply as they do to any change.
 
+<a id="unfinished-reviews"></a>
+### A review that started and never finished
+
+What an unfinished review found is unknown, so `ready`, `verify --pin` and `land` refuse while one is on record for the branch, even
+when it began after the receipt was written or a clean review followed it. They look at this machine's start tokens, the run folder of
+every dispatched pass, and the review log. The refusal names the review and gives the command that ends it:
+
+- **Finish it.** Log its result with `gstack-review-log --finish <token>`. A pass whose reviewers still owe an answer, or whose
+  findings nobody judged, is unfinished even after a result is logged. A review logged as not completed ends when a later one of its
+  kind (Step 9, or the second model) finishes.
+- **Cancel it.** `gstack-review-log --cancel <token or run folder> --reason "<why>"` puts the reason in the review log. It is refused
+  without a reason, once a reviewer has reported a serious finding, and when the run folder can't be read. The three commands look at
+  the folder again each time, so a serious answer that arrives later brings the refusal back.
+
+`--abort-start` still drops a start nobody read; without `--reason` it counts as unfinished until a reason is recorded with `--cancel`
+or a later review finishes. A pass that was planned and never sent to a reviewer doesn't count, and neither does a row saying that no
+review ran. When a pass has no start token and its run folder is gone, a later finished
+review of its kind answers this check, but `ready` still refuses because it can't count that pass. A review started on another
+machine isn't seen here.
+
 <a id="bounded-post-review-edits"></a>
 ### Bounded post-review edits (GST-1276, GST-1311)
 

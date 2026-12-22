@@ -943,6 +943,15 @@ function inspectReviewStartToken(token: string): { ok: true; skill: string } | {
   }
 }
 
+/** Name the pass's run folder in its start token, so a pass that never finishes can be traced from the token alone. */
+function stampPassFolder(token: string, out: string): void {
+  if (!inspectReviewStartToken(token).ok) return;
+  const file = path.join(path.dirname(branchRoundsPath(checkoutRoot()!, process.env).reviewLog), '.review-starts', `${token}.json`);
+  const tmp = `${file}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`;
+  fs.writeFileSync(tmp, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), pass_out: canonicalPath(out) }), { mode: 0o600, flag: 'wx' });
+  fs.renameSync(tmp, file);
+}
+
 function stampReviewStartToken(m: PassManifest, token: string, mustStampNarrow: boolean): { ok: true } | { ok: false; reason: string } {
   if (!/^[0-9a-f-]{36}$/i.test(token)) return { ok: false, reason: `invalid review-start token format (${token})` };
   try {
@@ -1088,6 +1097,7 @@ function passStep(cmd: string): number {
       }
       m.log_starts ??= {};
       m.log_starts[logStart] ??= token;
+      stampPassFolder(token, path.dirname(file));
       writeManifest(file, m);
       process.stdout.write(`LOG_START: ${logStart} token=${m.log_starts[logStart]}\n`);
       return EXIT.ok;

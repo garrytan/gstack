@@ -41,6 +41,7 @@ print_usage() {
   echo 'Usage: gstack-review-log [--finish TOKEN] [--findings FILE] (--payload JSON | [--] JSON)   (flags may appear before or after JSON)'
   echo '       gstack-review-log --start SKILL [--fix-range] [--reservation ID]'
   echo '       gstack-review-log --abort-start TOKEN [--reason TEXT]'
+  echo '       gstack-review-log --cancel TOKEN|RUN_FOLDER --reason TEXT'
   echo '       gstack-review-log --skip-record --skill <name> --reason <reason>'
   echo '       gstack-review-log --fixed|--not-a-bug FINDING --test FILE'
   echo '       gstack-review-log --check-shared-libs TOKEN < finding.json'
@@ -59,6 +60,11 @@ start_usage() {
 }
 abort_start_usage() {
   echo 'Usage: gstack-review-log --abort-start TOKEN [--reason TEXT]' >&2
+  echo 'Exit codes: 0 written · 1 rejected · 2 usage' >&2
+  exit 2
+}
+cancel_usage() {
+  echo 'Usage: gstack-review-log --cancel TOKEN|RUN_FOLDER --reason TEXT' >&2
   echo 'Exit codes: 0 written · 1 rejected · 2 usage' >&2
   exit 2
 }
@@ -91,6 +97,8 @@ ABORT_REASON=""
 ABORT_HAS_REASON=0
 PROVE_FINDING=""
 PROVE_TEST=""
+CANCEL_ID=""
+CANCEL_REASON=""
 
 case "$1" in
   --fixed|--not-a-bug)
@@ -183,6 +191,17 @@ case "$1" in
           ;;
       esac
     done
+    ;;
+  --cancel)
+    MODE=cancel
+    [ "$#" -ge 2 ] || cancel_usage
+    case "$2" in ""|--*) cancel_usage ;; esac
+    CANCEL_ID="$2"
+    shift 2
+    if [ "$#" -gt 0 ]; then
+      [ "$#" -eq 2 ] && [ "$1" = --reason ] || cancel_usage
+      CANCEL_REASON="$2"
+    fi
     ;;
   --check-shared-libs)
     [ "$#" -eq 2 ] || usage
@@ -406,6 +425,15 @@ if [ "$MODE" = abort-start ]; then
       ...(process.env.GSTACK_ABORT_HAS_REASON === "1" ? { reason: process.env.GSTACK_ABORT_REASON || "" } : {}),
       ...(beforeUnlink ? { beforeUnlink } : {}),
     });
+    if (!res.ok) { console.error(res.error); process.exit(1); }
+    console.log(res.line);
+  '
+  exit $?
+fi
+if [ "$MODE" = cancel ]; then
+  GSTACK_CANCEL_ID="$CANCEL_ID" GSTACK_CANCEL_REASON="$CANCEL_REASON" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    const { cancelUnfinishedReview } = await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\.ts$/, "branch-review-rounds.ts"));
+    const res = cancelUnfinishedReview(process.cwd(), process.env, { id: process.env.GSTACK_CANCEL_ID || "", reason: process.env.GSTACK_CANCEL_REASON || "" });
     if (!res.ok) { console.error(res.error); process.exit(1); }
     console.log(res.line);
   '

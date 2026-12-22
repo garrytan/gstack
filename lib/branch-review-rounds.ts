@@ -33,7 +33,6 @@ export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalOpenFindingStop } from './review-convergence-voices';
 import { claimsOpenCritical, findingClosureAt, findingKey, loggedAs, loggedFindingsOf, namedBefore, openBlockerList, readBranchShipRows, unloggedPassFindings, type FindingClosure, type FindingClosureInput, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
 import { keptPassFiles } from './kept-pass-files';
-import { isVoiceSkill, reachedReaders, reviewEventsOf, unfinishedReviewAt, unfinishedReviewReason, type ReviewEvent } from './unfinished-review';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { bodyWithoutLiftedHolds, holdId, liftedHolds, liftHint, REJECTION_RUN, rejectionHoldId, withoutLiftedHold, type LiftedHolds } from './owner-hold-lift';
 import { isTypedStop } from './review-stop-policy';
@@ -51,6 +50,7 @@ import { clearByReview, clearByTrailer } from './review-trailer-clearing';
 import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
 import { continuityPaths, evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
+import { cancelReview, unfinishedReviewProblem, unfinishedReviews, type DispatchedPass, type ReviewHistory } from './unfinished-review';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 import { isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding as isGateFindingRow, isNonBlockingBelowFloor, isOpenFinding, isRank4Severity, isReopenedFinding } from './review-finding-state';
@@ -2244,21 +2244,6 @@ function findUnloggedPasses(cwd: string, env: Env, summary: BranchRoundSummary, 
   ];
 }
 
-/** Every review this machine knows was started on the branch, by whether it finished. */
-function startedReviews(cwd: string, env: Env, summary: BranchRoundSummary): { unfinished: ReviewEvent[]; finished: ReviewEvent[] } {
-  const branchId = createHash('sha256').update(summary.branch).digest('hex');
-  const events = reviewEventsOf(readBranchShipRows(cwd, env, resolveStateRoot(env), { file: summary.review_log, branchId }));
-  for (const matched of summary.records.filter(x => x.source === 'dispatch' && isAuthoritativeForChannel(x, env))) {
-    const rowIsOlder = Date.parse(matched.completed_at ?? '') < Date.parse(matched.started_at);
-    const r: BranchReviewRound = rowIsOlder ? { ...matched, status: 'in_progress', completed_at: undefined } : matched;
-    const { state } = inspectDispatchRound(r), voices = r.voices_only === true;
-    if (state === 'cancelled_zero_readers' || r.status === 'stopped' || (state !== 'completed' && !reachedReaders(readManifestMeta(path.join(r.out ?? '', 'pass-manifest.json')), readLedgerEvents(r.ledger ?? '')))) continue;
-    (state === 'completed' ? events.finished : events.unfinished).push({ voices, at: (state === 'completed' && r.completed_at) || r.started_at, head: r.head, tree: r.wtree ?? r.tree, label: voices ? 'second-model review' : 'review' });
-  }
-  for (const s of summary.unconsumed_starts) events.unfinished.push({ voices: isVoiceSkill(s.skill), at: s.started_at, head: s.head, tree: s.wtree, label: s.skill, token: s.token });
-  return events;
-}
-
 /** The unlogged passes a reader rendered into `out` is told about: never its own, and a render outside every pass on record belongs to the ones still open on this commit. */
 function unloggedPassesFor(summary: BranchRoundSummary, out?: string): UnloggedPass[] {
   const all = summary.unlogged_passes ?? [];
@@ -4418,6 +4403,34 @@ function clearedInReceipt(cwd: string, env: Env, summary: BranchRoundSummary | n
   return cleared;
 }
 
+/** What this machine holds of every review of the branch, for reading which of them never ended. */
+function reviewHistory(cwd: string, env: Env, summary: BranchRoundSummary, head: string, base?: string): ReviewHistory {
+  const stateRoot = resolveStateRoot(env), branches = [summary.branch, ...(summary.carried_lineage_logs ?? []).map(l => l.branch)];
+  const baseTip = base ? git(cwd, ['rev-parse', '--verify', '--quiet', `origin/${base.replace(/^origin\//, '')}^{commit}`]) ?? '' : '';
+  const passes = [...new Set(branches)].flatMap(branch => {
+    const ledger = readBranchRoundLedger(branch === summary.branch ? summary.file : path.join(path.dirname(summary.file), `${branchKey(branch)}.json`), branch, summary.slug);
+    const step9 = ledger.rounds.filter(r => r.source === 'dispatch' && isAuthoritativeForChannel(r, env))
+      .map((r): DispatchedPass => ({ out: r.out, ledger: r.ledger, voices: r.voices_only === true, head: r.head, tree: r.tree, started_at: r.started_at }));
+    return [...step9, ...(ledger.voice_slots ?? []).filter(v => isAuthoritativeForChannel(v, env)).map((v): DispatchedPass => ({ out: v.out, voices: true, head: v.head, tree: v.tree, started_at: v.started_at }))];
+  });
+  return { stateRoot, slug: summary.slug, branches, passes, logs: [...(summary.carried_lineage_logs ?? []).map(l => l.review_log_path), summary.review_log],
+    holds: sha => isAncestor(cwd, sha, head) && !isAncestor(cwd, sha, baseTip) };
+}
+
+/** `gstack-review-log --cancel`: end a review of the checked-out branch that will not finish, with the reason on record. */
+export function cancelUnfinishedReview(cwd: string, env: Env, opts: { id: string; reason: string }): { ok: true; line: string } | { ok: false; error: string } {
+  const repo = git(cwd, ['rev-parse', '--show-toplevel']);
+  if (!repo) return { ok: false, error: 'CANCEL_REFUSED: not inside a git repository' };
+  try {
+    const held = withGateLock(repo, () => {
+      const summary = readBranchRoundSummary(repo, env);
+      if (!summary) return { ok: false as const, error: 'CANCEL_REFUSED: cannot read this branch\'s reviews' };
+      return cancelReview(reviewHistory(repo, env, summary, summary.revision.head), { log: summary.review_log, head: summary.revision.head }, opts, env);
+    });
+    return 'code' in held ? { ok: false, error: `CANCEL_REFUSED: ${held.code}: ${held.message}` } : held;
+  } catch (e: unknown) { return { ok: false, error: `CANCEL_REFUSED: ${(e as Error)?.message ?? String(e)}` }; }
+}
+
 export type CapStopCheck =
   | { blocked: false }
   | { blocked: true; reason: string; /** What answers it, when that is not a hold or a stop. */ fix?: string; blockers: string[]; head: string; tree: string; evidence_paths: string[] };
@@ -4590,8 +4603,8 @@ function capStopAt(
         };
       }
     }
-    const unfinished = unfinishedReviewAt(startedReviews(cwd, env, summary), stopRev);
-    if (unfinished) return { blocked: true, reason: unfinishedReviewReason(unfinished, head), blockers: [], head, tree, evidence_paths: summary.preserved_evidence };
+    const unfinished = unfinishedReviewProblem(unfinishedReviews(reviewHistory(cwd, env, summary, head, opts.base), env).filter(u => opts.requireBranch || u.head === head));
+    if (unfinished) return { blocked: true, reason: `REVIEW_UNFINISHED: ${unfinished.reason}; fix: ${unfinished.fix}`, blockers: [], head, tree, evidence_paths: summary.preserved_evidence };
     const unproven = unprovenFindingsAt(cwd, env, summary, { head, tree, base: opts.base });
     if (unproven.length > 0) {
       return {

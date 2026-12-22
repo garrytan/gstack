@@ -447,6 +447,9 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   if (rec.skill === 'review-start-abort' || rec.via === 'abort-start') {
     throw new Error('review-log: review-start-abort rows are written only by gstack-review-log --abort-start');
   }
+  if (rec.skill === 'review-cancelled' || rec.via === 'cancel') {
+    throw new Error('review-log: review-cancelled rows are written only by gstack-review-log --cancel');
+  }
   for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'findings_sha256', 'scope', 'fix_base', 'read_only', 'logged_branch_id', 'merge_base', 'base_sha']) delete rec[key];
   if (rec.skill === 'review') for (const key of ['outside_voice', 'outside_status', 'outside_provider']) delete rec[key];
   if (typeof rec.range_base === 'string' && rec.range_base.trim() && !/^[0-9a-f]{7,64}$/i.test(rec.range_base.trim())) {

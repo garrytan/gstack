@@ -217,7 +217,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       [{ ...pass, pass: 2, ...stopped }, undefined],
     ] as const) {
       log(unfinished);
-      p.refusesToLand(`REVIEW_UNFINISHED: a review of ${f.head.slice(0, 12)} (${unfinished.skill})`);
+      p.refusesToLand(`REVIEW_UNFINISHED: a ${unfinished.skill} of this branch`);
       if (finished) { log(finished); p.verify(); }
     }
   }, 300_000);
@@ -229,10 +229,10 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     expect(f.summarize().status).toBe(0);
     expect(p.issue().status).toBe(0);
     const started = f.ok('review-log', '--start', 'review');
-    p.refusesToLand(`or drop the start with gstack-review-log --abort-start ${started}`);
+    p.refusesToLand(`or cancel it with gstack-review-log --cancel ${started} --reason`);
     f.ok('review-log', '--finish', started, JSON.stringify({ ...pass, pass: 2 }));
     const unavailable = f.ok('review-log', '--start', 'codex-review');
-    p.refusesToLand(`or log that it could not run with gstack-review-log --finish ${unavailable}`);
+    p.refusesToLand(`gstack-review-log --finish ${unavailable}`);
     f.ok('review-log', '--finish', unavailable, JSON.stringify({ ...pass, skill: 'codex-review', review_scope: undefined, status: 'unavailable', completed: false, converged: false }));
     p.verify();
     const dir = path.join(f.root, 'third', 'p1');
@@ -1306,7 +1306,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       fs.writeFileSync(r.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
       expect(rewrite(fixed, r).err).toContain(id);
       log('review', { ...clean, pass: 3, completed: undefined })(fixed);
-      expect(rewrite(fixed, r).err).toContain(id);
+      expect(rewrite(fixed, r).err).toContain('was logged as not completed');
       log('review', { ...clean, pass: 3 })(fixed);
       written(fixed, r);
       r.verify();

@@ -5722,6 +5722,13 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 
 **Meaning.** A rerun of `run` found a run record whose VM the Ubicloud API could not check (an answer other than 200 or 404), so it refused to start a second VM that would leave the first one billing. Nothing was created. **Fix.** Rerun once the API answers.
 
+<a id="review-never-finished"></a>
+### `a review of this branch that started <time> … never finished, so what it found is unknown`
+
+**Meaning.** A review of the branch began on this machine and has no result, so `gstack-ship-queue ready`, `verify --pin` and `land` refuse. The same refusal covers a review logged as not completed and one dropped by `--abort-start` with no reason. The message gives the review's start token, or its run folder when it has none.
+
+**Fix.** Run the command in the message. Either finish the review and log it with `gstack-review-log --finish <token>`, or, when it won't finish, cancel it with `gstack-review-log --cancel <token or run folder> --reason "<why>"` from a checkout of the branch. `CANCEL_REFUSED` means the reason is missing, the review already reported a serious finding, or its results can't be read: finish that one instead. See [review-policy.md](../../docs/review-policy.md#unfinished-reviews).
+
 <a id="review-records-missing"></a>
 ### `REVIEW_RECORDS_MISSING`
 
