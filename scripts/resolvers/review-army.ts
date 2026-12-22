@@ -125,7 +125,7 @@ ${redTeamPrompt(ctx)}`}
 - A timeout does not prove the subagent stopped. Wait, or check its status; if you cannot confirm it stopped, stop without editing.
 - A failed, stopped or unusable reply leaves the review incomplete, never clean, and no other reviewer stands in for it. Run it again
   only once you have fixed what stopped it; otherwise stop and ask, naming the blocked reviewer and the repair it needs.
-- Edit nothing until both reviewers have returned.`;
+- Edit nothing until ${isShip ? 'the Red Team has returned. The outside voice reads later, in Step 11' : 'both reviewers have returned'}.`;
 }
 
 function generateFindingsMerge(ctx: TemplateContext): string {
