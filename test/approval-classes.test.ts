@@ -198,7 +198,7 @@ describe('gstack-ship-receipt write enforces declared classes (APPROVAL_CITATION
     expect(changes.err).toMatch(/requests changes; it is not an approval/);
     const ok = write(repo, `## Summary\n\nApproved by garrytan 2026-10-16 via ${COMMENT}\n`, [], ghApi(repo, { [COMMENT_API]: { user: { login: 'garrytan' }, body: `Approved: ${token}. Preview first, never at upgrade.` } }));
     expect(ok.status, ok.err).toBe(EXIT.ok);
-    expect(ok.err).toMatch(/^SHIP_RECEIPT: .* approval=verified$/m);
+    expect(ok.err).toMatch(/^SHIP_RECEIPT: .* approval=verified passes=1 blocking_found=0 deferred=0 rounds=1$/m);
     const receipt = JSON.parse(ok.out);
     expect(receipt.approval).toMatchObject({ status: 'checked', source: expect.stringMatching(/^origin\/main@[0-9a-f]{12}:\.gstack\/approval-classes\.json$/) });
     expect(receipt.approval.classes).toEqual([{ class: 'data-repair', scope: token, effects: ['src/commands/repair/accepted-takes.ts:1'], citation: 'verified', approved_by: 'garrytan', date: '2026-10-16', via: COMMENT, binding: 'token', evidence: 'comment by garrytan' }]);

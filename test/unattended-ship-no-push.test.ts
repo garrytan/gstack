@@ -17,6 +17,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
 setDefaultTimeout(120_000);
@@ -189,6 +190,7 @@ describe('unattended /gstack-ship fail-closed no-push and no-new-PR boundary', (
     // 2. Capy parent shell pushes and hands off pr-create via HOST_PUBLISH with GSTACK_SESSION_KIND unset and GSTACK_CAPY=1 preserved.
     const originUrl = process.platform === 'win32' ? f.origin.replace(/\\/g, '/') : f.origin;
     f.git('config', `url.${originUrl}.insteadOf`, 'https://github.com/fx/fx.git');
+    seedRecordedReview({ work: f.work, env: { GSTACK_STATE_ROOT: f.state, GSTACK_HOME: f.state }, root: f.root });
     const parentPush = runShell(`. "${launchFile}" && env -u GSTACK_SESSION_KIND "${RELEASE}" push --branch feat`);
     expect(parentPush.status, parentPush.stdout + parentPush.stderr).toBe(0);
     expect(lineOf(parentPush.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=feat head=[0-9a-f]{40}$/);

@@ -21,6 +21,7 @@ import { checkActiveConvergenceGuard, checkExplicitConvergenceCeilings } from '.
 import { EXIT } from '../lib/headless-artifacts';
 import { readManifest } from '../lib/review-pass';
 import { locate as locateApprovals } from '../lib/approval-record';
+import { reviewBeforeWrite } from './helpers/recorded-review-fixture';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(REPO_ROOT, 'bin', name);
@@ -36,6 +37,7 @@ function sh(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, ti
 }
 
 function runBin(binName: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+  reviewBeforeWrite({ root: String(env.GSTACK_STATE_ROOT), env: env }, binName, args, {}, cwd);
   return sh(BIN(binName), args, cwd, env);
 }
 

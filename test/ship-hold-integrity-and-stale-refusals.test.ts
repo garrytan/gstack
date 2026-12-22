@@ -41,6 +41,7 @@ import { receiptRuns } from '../lib/ship-receipt';
 import { landDirect, pinAcceptance } from '../lib/ship-queue-land-direct';
 import { runScriptSync } from '../lib/script-invocation';
 import { spawnSync } from '../lib/spawn-sync';
+import { reviewBeforeWrite } from './helpers/recorded-review-fixture';
 import { cleanup as cleanupRestamp } from './helpers/restamp-fixture';
 import {
   GREEN_GATE,
@@ -122,6 +123,7 @@ function makeFixture(branch: string, opts: { withPolicy?: boolean } = {}): Fixtu
     return (r.stdout ?? '').trim();
   };
   const runBin = (binPath: string, args: string[], runOpts: { env?: NodeJS.ProcessEnv } = {}) => {
+    reviewBeforeWrite({ root, env }, binPath, args, runOpts.env ?? {}, repo);
     const r = runScriptSync(binPath, args, {
       cwd: repo,
       env: runOpts.env ?? env,

@@ -23,7 +23,7 @@ function hasLedgersInDir(dir: string): boolean {
   }
 }
 
-interface RecordedRun { dir: string; since: string }
+interface RecordedRun { dir: string; since: string; tree: string }
 
 /** Whether any reviewer of the run in `dir` returned something. A run whose files are gone counts: what it found can no longer be ruled out. */
 function reviewersReturned(dir: string): boolean {
@@ -40,15 +40,15 @@ function reviewersReturned(dir: string): boolean {
 function recordedReviewRun(root: string, env = process.env): RecordedRun | undefined {
   const loc = branchRoundsPath(root, env);
   const ledger = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
-  const at = (r: { out?: unknown; started_at: string }, review: boolean) =>
-    (typeof r.out === 'string' && isAuthoritativeForChannel(r, env) ? [{ dir: path.dirname(r.out), at: r.started_at, review }] : []);
+  const at = (r: { out?: unknown; started_at: string; tree: string }, review: boolean) =>
+    (typeof r.out === 'string' && isAuthoritativeForChannel(r, env) ? [{ dir: path.dirname(r.out), at: r.started_at, tree: r.tree, review }] : []);
   const all = [
     ...ledger.rounds.filter(r => r.source === 'dispatch').flatMap(r => at(r, !r.voices_only)),
     ...(ledger.voice_slots ?? []).flatMap(r => at(r, false)),
   ].sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
   const reviews = all.filter(r => r.review);
   const latest = reviews.findLast(r => reviewersReturned(r.dir)) ?? reviews.at(-1) ?? all.at(-1);
-  return latest && { dir: latest.dir, since: all.find(r => r.dir === latest.dir)!.at };
+  return latest && { dir: latest.dir, since: all.find(r => r.dir === latest.dir)!.at, tree: latest.tree };
 }
 
 /** When the run in `dir` started, or the newest recorded one; undefined when the ledger holds none or cannot be read. */
@@ -61,6 +61,14 @@ function recordedSince(root: string, dir?: string): string | undefined {
 
 const real = (dir: string) => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } };
 const sameDir = (a: string, b: string) => real(a) === real(b);
+
+/** When the run began, or when its review row was logged if that came first: a reply recorded after the row still answers the same tree. */
+function reviewLogged(root: string, run: RecordedRun): string {
+  const rows = readReviewRows(root).filter(r => r.via === 'ship' && r.skill === 'review');
+  if (rows.some(r => rowTime(r) >= Date.parse(run.since))) return run.since;
+  const earlier = rows.filter(r => r.wtree === run.tree).sort((x, y) => rowTime(x) - rowTime(y)).at(-1);
+  return earlier ? new Date(rowTime(earlier)).toISOString() : run.since;
+}
 
 /** Whether the tree a log row read is `head`'s, or `head` differs only by what a finished review carries across (stamps, plain docs, a base merge). */
 function rowCoversHead(root: string, base: string, head: string, row: Record<string, any>): boolean {
@@ -75,17 +83,20 @@ function rowCoversHead(root: string, base: string, head: string, row: Record<str
  * Why this branch's own records do not clear shipping; undefined when they do. A reviewer run counts only through the ledgers
  * gstack-review-dispatch wrote, read back at HEAD's tree: a review-log row or a count someone passes in is a claim, not a run.
  * With no recorded run, only the two cases where the review plan runs no reader clear: a docs diff, printed as not required and
- * never as passed, and a platform review that GitHub shows at HEAD. `checkedRun` names a run directory whose ledgers the caller already read; `onSummary` gets the summary.
+ * never as passed, and a platform review that GitHub shows at HEAD. `checkedRun` names a run directory whose ledgers the caller already read; `carries` says whether a review of that tree still
+ * covers HEAD by the caller's own evidence (a targeted read, a scoped review); `onSummary` gets the summary.
  */
-export function recordedReviewProblem(root: string, base: string, o: { since?: string; platform?: boolean; args?: readonly string[]; checkedRun?: string; onSummary?: (summary: Record<string, any>) => void } = {}): string | undefined {
+export function recordedReviewProblem(root: string, base: string, o: { since?: string; platform?: boolean; args?: readonly string[]; checkedRun?: string; carries?: (tree: string) => boolean; onSummary?: (summary: Record<string, any>) => void } = {}): string | undefined {
   let recorded: RecordedRun | undefined;
   try { recorded = recordedReviewRun(root); } catch (e) { return `${ambiguous}: the branch's recorded review runs are unreadable (${(e as Error).message})`; }
   const args = ['--base', base, ...(o.args ?? [])];
   if (recorded && o.checkedRun && sameDir(o.checkedRun, recorded.dir)) return;
   if (recorded) {
     let summary: Record<string, any> = {};
-    const problem = checkReviewSummary(root, ['--since', recorded.since, '--run', recorded.dir, ...args], undefined, s => { summary = s; });
-    if (problem) return problem;
+    const since = reviewLogged(root, recorded);
+    const check = (...extra: string[]) => checkReviewSummary(root, ['--since', since, '--run', recorded.dir, ...args, ...extra], undefined, s => { summary = s; });
+    const problem = check();
+    if (problem && !(o.carries?.(recorded.tree) && !check('--reviewed-tree', recorded.tree))) return problem;
     if (summary.review_complete !== true) return `${missing}: ${recorded.dir} holds no completed reviewer run; run the reviewers with gstack-review-dispatch, then log the pass`;
     o.onSummary?.(summary);
     return;

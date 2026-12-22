@@ -28,6 +28,12 @@ export interface RecordedReviewOptions {
   at?: string;
 }
 
+const reviewRow = (head: string, tree: string, mergeBase: string, at: string, row: Record<string, unknown> = {}) => JSON.stringify({
+  skill: 'review', via: 'ship', timestamp: at, status: 'clean', issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, cycles: 0,
+  pass: 1, review_scope: 'frozen', findings: [], commit_full: head, commit: head.slice(0, 7), tree, wtree: tree, merge_base: mergeBase,
+  review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree, started_at: at }, ...row,
+}) + '\n';
+
 export function seedRecordedReview(o: RecordedReviewOptions): { run: string; since: string } {
   const env = { ...process.env, ...o.env };
   const git = (...args: string[]) => {
@@ -38,7 +44,8 @@ export function seedRecordedReview(o: RecordedReviewOptions): { run: string; sin
   const base = o.base ?? 'main';
   const head = git('rev-parse', 'HEAD');
   const tree = o.tree ?? git('rev-parse', 'HEAD^{tree}');
-  const mergeBase = git('merge-base', `origin/${base}`, 'HEAD');
+  const remote = spawnSync('git', ['rev-parse', '--verify', '--quiet', `origin/${base}`], { cwd: o.work, env, timeout: 30_000 }).status === 0;
+  const mergeBase = git('merge-base', remote ? `origin/${base}` : base, 'HEAD');
   const boundTree = `${tree} ${fs.realpathSync(o.work)}`;
   const at = o.at ?? new Date().toISOString();
   const runs = path.join(o.root, 'recorded-reviews');
@@ -70,29 +77,71 @@ export function seedRecordedReview(o: RecordedReviewOptions): { run: string; sin
   } as (typeof rounds.rounds)[number]);
   fs.mkdirSync(path.dirname(loc.file), { recursive: true });
   fs.writeFileSync(loc.file, JSON.stringify(rounds));
-  if (o.row !== null) fs.appendFileSync(loc.reviewLog, JSON.stringify({
-    skill: 'review', via: 'ship', timestamp: at, status: 'clean', issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, cycles: 0,
-    pass: 1, review_scope: 'frozen', findings: [], commit_full: head, commit: head.slice(0, 7), tree, wtree: tree, merge_base: mergeBase,
-    review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree, started_at: at }, ...o.row,
-  }) + '\n');
+  if (o.row !== null) fs.appendFileSync(loc.reviewLog, reviewRow(head, tree, mergeBase, at, o.row));
   return { run, since: at };
 }
 
-/** seedRecordedReview at HEAD unless the branch's record holds a run this helper did not write; a checkout it cannot describe (detached, no base) is left alone. */
+/** Answer every reader the pass in `out` planned and nobody answered yet with a clean review of `tree`. */
+function answerReaders(out: string, tree: string): void {
+  const manifestFile = path.join(out, 'pass-manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+  const events = fs.existsSync(manifest.ledger) ? fs.readFileSync(manifest.ledger, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
+  const at = new Date().toISOString();
+  const add = (e: object) => events.push({ ...e, at });
+  const waiting = manifest.readers.filter((r: any) => !r.prompt_file && !r.superseded_by && !events.some(e => e.event === 'output' && e.reader === r.reader));
+  if (!waiting.length) return;
+  for (const r of waiting) {
+    const file = r.file ?? path.join(out, `${r.reader.replace(/[^\w.-]/g, '_')}.prompt.md`);
+    if (!fs.existsSync(file)) fs.writeFileSync(file, 'Review the diff.\n');
+    const sha = promptHash(fs.readFileSync(file, 'utf8'));
+    const rendered = events.findLast(e => e.event === 'rendered' && e.reader === r.reader);
+    if (!rendered) add({ event: 'rendered', reader: r.reader, role: r.role, name: r.name ?? null, file, sha256: sha, bytes: fs.statSync(file).size, pass: manifest.pass, stage: r.stage, workdir: tree.split(' ')[1], tree, verdict: 1 });
+    add({ event: 'sent', reader: r.reader, sha256: rendered?.sha256 ?? sha, rendered: rendered?.sha256 ?? sha, match: true });
+    const reply = `REVIEWED_TREE: ${tree}\nREVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n`;
+    const output = `${file}.reply`;
+    fs.writeFileSync(output, reply);
+    add({ event: 'output', reader: r.reader, sha256: promptHash(reply), file: output, merged: manifest.merged, ids: [], review: true, tree, reported_tree: tree, tree_ok: true, verdict: { state: 'valid', parsed: 0, declared: 0, agrees: true } });
+    Object.assign(r, { state: 'collected', file, sha256: rendered?.sha256 ?? sha, tree, state_at: at });
+  }
+  const judged = path.join(out, 'judged.jsonl');
+  if (!fs.existsSync(manifest.merged)) fs.writeFileSync(manifest.merged, '');
+  const last = events.findLast(e => e.event === 'judge');
+  if (!last && !fs.readFileSync(manifest.merged, 'utf8').trim()) fs.writeFileSync(judged, '');
+  add(last ?? { event: 'judge', ok: true, judged, judged_sha256: sha256(''), merged: manifest.merged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 });
+  fs.writeFileSync(manifest.ledger, events.map(e => JSON.stringify(e) + '\n').join(''));
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+}
+
+/**
+ * Give the branch in `work` a finished recorded review when the test left none: the reviewers its newest dispatched pass still
+ * waits for answer clean, or, with no pass on record, seedRecordedReview runs behind the review rows the test already logged. A
+ * checkout it cannot describe is left alone.
+ */
 export function ensureRecordedReview(o: RecordedReviewOptions): void {
   const env = { ...process.env, ...o.env };
   try {
     const loc = branchRoundsPath(o.work, env);
     const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: o.work, encoding: 'utf8', env, timeout: 30_000 }).stdout.trim();
-    const runs = readBranchRoundLedger(loc.file, loc.branch, loc.slug).rounds.filter(r => r.source === 'dispatch');
-    if (runs.some(r => r.head === head || path.basename(path.dirname(path.dirname(String(r.out)))) !== 'recorded-reviews')) return;
-    seedRecordedReview(o);
+    const runs = readBranchRoundLedger(loc.file, loc.branch, loc.slug).rounds.filter(r => r.source === 'dispatch' && typeof r.out === 'string' && !r.voices_only);
+    const own = (r: (typeof runs)[number]) => path.basename(path.dirname(path.dirname(String(r.out)))) === 'recorded-reviews';
+    const logged = fs.existsSync(loc.reviewLog)
+      ? fs.readFileSync(loc.reviewLog, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(r => r.via === 'ship' && r.skill === 'review')
+      : [];
+    const foreign = runs.findLast(r => !own(r));
+    if (foreign) {
+      if (fs.existsSync(path.join(String(foreign.out), 'pass-manifest.json'))) answerReaders(String(foreign.out), `${foreign.tree} ${fs.realpathSync(o.work)}`);
+      if (!logged.length) fs.appendFileSync(loc.reviewLog, reviewRow(foreign.head, foreign.tree, foreign.merge_base ?? foreign.head, new Date().toISOString()));
+      return;
+    }
+    if (runs.some(r => r.head === head)) return;
+    const began = runs.length ? undefined : logged.map(r => String(r.review_binding?.started_at ?? r.timestamp)).sort((x, y) => Date.parse(x) - Date.parse(y))[0];
+    seedRecordedReview(began ? { ...o, at: began, row: null } : o);
   } catch { /* the command under test reports the same problem */ }
 }
 
 /** A fixture's `gstack-ship-receipt write` runs on a recorded clean review unless the repo sets `reviewed: false`. */
-export function reviewBeforeWrite(repo: { root: string; env: Record<string, string>; reviewed?: boolean }, name: string, args: readonly string[], extraEnv: Record<string, string>, cwd: string): void {
-  if (name !== 'gstack-ship-receipt' || args[0] !== 'write' || repo.reviewed === false) return;
+export function reviewBeforeWrite(repo: { root: string; env: Record<string, string | undefined>; reviewed?: boolean }, name: string, args: readonly string[], extraEnv: Record<string, string | undefined>, cwd: string): void {
+  if (path.basename(name) !== 'gstack-ship-receipt' || args[0] !== 'write' || repo.reviewed === false) return;
   const base = args.includes('--base') ? args[args.indexOf('--base') + 1] : undefined;
   ensureRecordedReview({ work: cwd, env: { ...repo.env, ...extraEnv }, root: repo.root, ...(base ? { base: base.replace(/^origin\//, '') } : {}) });
 }

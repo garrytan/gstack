@@ -44,6 +44,7 @@ describe('pregate invalidation', () => {
     expect(r.err).toMatch(/nothing written.*\(PREGATE_STALE\)/);
     expect(r.out).toBe('');
     // Re-running on the moved tree makes it current again.
+    repo.git('commit', '-qam', 'stamp the version');
     expect(run(repo, []).status).toBe(EXIT.ok);
     expect(receipt(repo).status).toBe(EXIT.ok);
   }, 30_000);

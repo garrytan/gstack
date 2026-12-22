@@ -56,6 +56,7 @@ import {
 } from '../lib/branch-review-rounds';
 import { gitArgvIn } from './helpers/scratch-repo';
 import { host, runPass } from './helpers/review-pass-harness';
+import { reviewBeforeWrite } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -219,6 +220,7 @@ function makeFixture(opts: { branch: string; kind?: 'code' | 'light' | 'money' }
 }
 
 function runBin(f: Fixture, name: string, args: string[], envOverride?: Record<string, string>) {
+  reviewBeforeWrite({ root: String((envOverride ?? f.env).GSTACK_STATE_ROOT), env: (envOverride ?? f.env) }, name, args, {}, f.dir);
   const r = runScriptSync(path.join(BIN, name), args, {
     cwd: f.dir,
     env: envOverride ?? f.env,

@@ -768,7 +768,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       }
     }
     const problem = checkReviewWrite(repoRoot, base, at, headTreeSha ?? undefined, runFlag(rest), loopRaw, ledgerArg, rest.includes('--legacy-unique-proof'), citationReview ? byTrailer : undefined)
-      ?? recordedReviewProblem(repoRoot, base, { platform: platformId !== undefined, args: rest.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : [], onSummary: s => { const recorded = parseReviewLoop(s)!; reviewLoop = reviewLoop ? { ...reviewLoop, scope: reviewLoop.scope ?? recorded.scope, ledgers_read: recorded.ledgers_read } : withRunVoices(recorded); } });
+      ?? recordedReviewProblem(repoRoot, base, { carries: tree => stageCarry.checkCarry({ ...stageCarry, recordedTree: `${tree} ${fs.realpathSync(repoRoot)}`, expectedTree: headTree, workdirClean }).ok, platform: platformId !== undefined, args: rest.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : [], onSummary: s => { const recorded = parseReviewLoop(s)!; reviewLoop = reviewLoop ? { ...reviewLoop, scope: reviewLoop.scope ?? recorded.scope, ledgers_read: recorded.ledgers_read } : withRunVoices(recorded); } });
     if (problem) {
       process.stderr.write(`gstack-ship-receipt write: ${problem}; nothing written\n`);
       return EXIT.refused;
@@ -2580,12 +2580,17 @@ function cmdVerify(rest: string[], json: boolean): number {
     ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.tool_channel', message: 'receipt was written by an experimental lab session and is not authoritative in stable mode' });
   }
   const reviewProblem = receiptReviewProblem(receiptObj, rootDir ?? process.cwd(), undefined, (root, baseName, baseRef, commit) => productPatchAgainstBase(root, productRules(root, baseName, []), baseRef, commit));
-  const reviewers = reviewProblem || ex.errors.length ? {} : receiptReviewers(git(['rev-parse', '--show-toplevel'], rootDir) ?? process.cwd(), String(receiptObj.base), ex.receipt, liveHead ?? String(receiptObj.head));
-  if (reviewers.note) process.stderr.write(reviewers.note + '\n');
-  const evidenceProblem = reviewProblem ?? reviewers.problem;
-  if (evidenceProblem && !ex.errors.some(e => e.path === 'ship-receipt.review_loop')) {
-    ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: evidenceProblem });
+  if (reviewProblem && !ex.errors.some(e => e.path === 'ship-receipt.review_loop')) {
+    ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: reviewProblem });
   }
+  const reviewersMissing = (legacy: boolean): boolean => {
+    const { problem, note } = receiptReviewers(git(['rev-parse', '--show-toplevel'], rootDir) ?? process.cwd(), String(receiptObj.base), ex.receipt!, liveHead ?? String(receiptObj.head));
+    if (note) process.stderr.write(note + '\n');
+    if (!problem) return false;
+    process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${problem} at ship-receipt.review_loop`) + '\n');
+    if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy, receipt: ex.receipt, mismatches: [], errors: [{ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: problem }] }) + '\n');
+    return true;
+  };
   const manifest = receiptObj.run_manifest;
   const nonManifestErrors = ex.errors.filter(e => e.path !== 'ship-receipt.run_manifest');
   const liveHeadMismatch: Array<{ field: string; expected: unknown; actual: unknown; reason: string }> = [];
@@ -2640,6 +2645,7 @@ function cmdVerify(rest: string[], json: boolean): number {
       if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: true, receipt: ex.receipt, mismatches: legacyMismatches, errors: [] }) + '\n');
       return EXIT.fail;
     }
+    if (reviewersMissing(true)) return EXIT.fail;
     process.stdout.write(json ? JSON.stringify({ ok: true, found: true, legacy: true, receipt: ex.receipt, mismatches: [] }) + '\n' : 'MANIFEST_VERIFY: legacy (no run_manifest)\n');
     return EXIT.ok;
   }
@@ -2665,6 +2671,7 @@ function cmdVerify(rest: string[], json: boolean): number {
     if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy: false, mismatches: allMismatches, errors: ex.errors, computed_manifest_sha: verified.computed_manifest_sha, ...(verified.computed_prompt_sha ? { computed_prompt_sha: verified.computed_prompt_sha } : {}) }) + '\n');
     return EXIT.fail;
   }
+  if (reviewersMissing(false)) return EXIT.fail;
   const m = manifest as RunManifest;
   const parts = [`manifest_sha=${m.manifest_sha.slice(0, 12)}`];
   if (m.prompt_sha) parts.push(`prompt_sha=${m.prompt_sha.slice(0, 12)}`);

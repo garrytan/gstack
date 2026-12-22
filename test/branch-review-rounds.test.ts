@@ -11,6 +11,7 @@ import { readBranchRoundSummary } from '../lib/branch-review-rounds';
 import { CHECK_IDS } from '../lib/pregate/index';
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { host, runPass } from './helpers/review-pass-harness';
+import { reviewBeforeWrite } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(ROOT, 'bin', name);
@@ -72,8 +73,10 @@ function makeFixture(branch = 'feat-cap'): Fixture {
     GSTACK_APPROVALS_MIRROR: '0',
     GSTACK_CAPY: '',
   };
-  const run = (binName: string, args: string[], extraEnv: Record<string, string> = {}) =>
-    spawnSync(BIN(binName), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } });
+  const run = (binName: string, args: string[], extraEnv: Record<string, string> = {}) => {
+    reviewBeforeWrite({ root: state, env }, binName, args, extraEnv, dir);
+    return spawnSync(BIN(binName), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } });
+  };
   const git = (...args: string[]) => runGit(dir, args);
   const head = () => git('rev-parse', 'HEAD').toLowerCase();
   const tree = () => git('rev-parse', 'HEAD^{tree}').toLowerCase();

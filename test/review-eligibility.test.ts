@@ -13,6 +13,7 @@ import { abandonMarker, placeRunEntry, runStub, stopMarker } from '../lib/pr-rev
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { landDirect, verifyPin } from '../lib/ship-queue-land-direct';
 import { promptHash } from '../lib/review-brief-check';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -33,6 +34,8 @@ function fixture() {
   repo.reviewed = false;
   Object.assign(repo.env, { GSTACK_MODEL_FAMILY: 'google', GSTACK_SESSION_KIND: 'spawned' });
   const { git, work, root } = repo;
+  fs.mkdirSync(repo.home, { recursive: true });
+  fs.writeFileSync(path.join(repo.home, '.redact-prepush-prompted'), '');
   fs.mkdirSync(path.join(work, 'changelog.d'), { recursive: true });
   fs.writeFileSync(path.join(work, 'changelog.d', 'README.md'), '# changelog\n');
   fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = -1;\n');
@@ -389,9 +392,9 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       fs.appendFileSync(path.join(f.work, 'worker.ts'), 'export const after = 1;\n');
       f.repo.git('commit', '-qam', 'change after the review');
       const head = f.repo.git('rev-parse', 'HEAD');
-      const w = s.writeAt(head);
+      const w = f.call('ship-receipt', 'write', '--pr', '42', '--head', head, '--base', 'main', '--session-kind', 'unattended', '--body', s.p.body);
       expect(w.status, w.err).toBe(3);
-      expect(w.err).toMatch(/REVIEW_STAGES_INCOMPLETE|STAGE_RESUME_STALE_TREE/);
+      expect(w.err).toMatch(/REVIEW_STAGES_INCOMPLETE|STAGE_RESUME_STALE_TREE|STAGE_STALE/);
       const r = f.call('ship-release', 'push', '--branch', branch);
       expect(r.status, r.out + r.err).toBe(3);
       expect(r.out + r.err).toMatch(/REVIEW_STAGES_INCOMPLETE|STAGE_RESUME_STALE_TREE/);
@@ -458,20 +461,28 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     }, 120_000);
 
     test('a run dropped before any reviewer answered does not repeat a finished review; one that answered does count', () => {
-      const f = fixture();
-      dispatch(f);
-      const s = finalSteps(f);
-      const out = path.join(f.root, 'third', 'p1');
-      f.ok('review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
-      const w = s.write();
-      expect(w.status, w.err + w.out).toBe(0);
-      const reader = json(path.join(out, 'pass-manifest.json')).readers.find((r: any) => r.role === 'red-team') ?? json(path.join(out, 'pass-manifest.json')).readers[0];
+      const repo = makeFixtureRepo();
+      repos.push(repo);
+      repo.reviewed = false;
+      repo.git('checkout', '-qb', branch);
+      fs.writeFileSync(path.join(repo.work, 'worker.ts'), 'export const size = 1;\n');
+      repo.git('add', '.');
+      repo.git('commit', '-qm', 'add worker');
+      seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root });
+      const out = path.join(repo.root, 'dropped', 'p1');
+      const cli = (...args: string[]) => { const r = runBin(repo, 'gstack-review-dispatch', args); expect(r.status, r.err + r.out).toBe(0); };
+      const receipt = () => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended']);
+      cli('pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
+      const kept = receipt();
+      expect(kept.status, kept.err + kept.out).toBe(0);
+      const reader = json(path.join(out, 'pass-manifest.json')).readers[0];
       const reply = path.join(out, 'reply.md');
-      fs.writeFileSync(reply, `REVIEWED_TREE: ${f.tree} ${f.work}\nREVIEW_VERDICT: blocking=1\n\n[CRITICAL] [F-1] worker.ts:1 — Check size\nBlocks: yes\n`);
-      const who = ['--ledger', path.join(out, 'review-ledger.jsonl'), '--role', reader.role];
-      f.ok('review-dispatch', 'sent', ...who, '--sent', reader.file);
-      f.ok('review-dispatch', 'collect', ...who, '--output', reply, '--merged', path.join(out, 'merged.jsonl'), '--manifest', path.join(out, 'pass-manifest.json'));
-      expect(s.write().status).toBe(3);
+      fs.writeFileSync(reply, `REVIEWED_TREE: ${repo.git('rev-parse', 'HEAD^{tree}')} ${repo.work}\nREVIEW_VERDICT: blocking=1\n\n[CRITICAL] [F-1] worker.ts:1 — Check size\nBlocks: yes\n`);
+      const who = ['--ledger', path.join(out, 'review-ledger.jsonl'), '--role', reader.role, ...(reader.name ? ['--name', reader.name] : [])];
+      cli('sent', ...who, '--sent', reader.file);
+      cli('collect', ...who, '--output', reply, '--merged', path.join(out, 'merged.jsonl'), '--manifest', path.join(out, 'pass-manifest.json'));
+      const answered = receipt();
+      expect(answered.status, answered.err + answered.out).toBe(3);
     }, 120_000);
   });
 

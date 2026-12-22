@@ -16,6 +16,7 @@ import { bindReceipt } from '../lib/ship-receipt';
 import { docsOutsideSectionText, isDocsOnlyOutsideScope, renderBrief, sectionTexts, sectionTextsWithDocs } from '../lib/review-brief';
 import { planCyberRetry, type Manifest } from '../lib/review-pass';
 import { changeRunRecord, readRunRecord } from '../lib/ship-run-record';
+import { reviewBeforeWrite } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const DISPATCH_BIN = path.join(ROOT, 'bin', 'gstack-review-dispatch');
@@ -70,6 +71,7 @@ function makeRepo(baseFiles: Record<string, string>, branchFiles: Record<string,
 }
 
 function runBin(bin: string, args: string[], cwd: string, env: Record<string, string | undefined>) {
+  reviewBeforeWrite({ root: String(env.GSTACK_STATE_ROOT), env }, bin, args, {}, cwd);
   return spawnSync('bun', ['--no-env-file', '--config=/dev/null', bin, ...args], {
     cwd,
     env: env as Record<string, string>,

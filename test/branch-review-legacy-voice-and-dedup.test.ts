@@ -50,6 +50,7 @@ import { prReviewHistory } from '../lib/pr-review-history';
 import { runScriptSync } from '../lib/script-invocation';
 import { receiptRuns } from '../lib/ship-receipt';
 import { gitArgvIn } from './helpers/scratch-repo';
+import { reviewBeforeWrite } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -130,6 +131,7 @@ function makeFixture(branch = 'docs/sdk-prereqs-main'): Fixture {
     return { head: head(), tree: tree() };
   };
   const run = (bin: string, args: string[], extraEnv: Record<string, string> = {}) => {
+    reviewBeforeWrite({ root: String(env.GSTACK_STATE_ROOT), env }, bin, args, extraEnv, dir);
     const r = runScriptSync(path.join(BIN, bin), args, {
       cwd: dir,
       encoding: 'utf8',

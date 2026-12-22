@@ -16,6 +16,7 @@ import { prReviewHistory } from '../lib/pr-review-history';
 import { receiptRuns } from '../lib/ship-receipt';
 import { generateAdversarialStep } from '../scripts/resolvers/outside-voice-steps';
 import { HOST_PATHS } from '../scripts/resolvers/types';
+import { reviewBeforeWrite } from './helpers/recorded-review-fixture';
 
 const REPO = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(REPO, 'bin', name);
@@ -65,8 +66,10 @@ function makeRepo(name: string) {
     GSTACK_APPROVALS_MIRROR: '0',
     GSTACK_CAPY: '',
   };
-  const run = (bin: string, args: string[], extraEnv: Record<string, string> = {}) =>
-    spawnSync(BIN(bin), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } });
+  const run = (bin: string, args: string[], extraEnv: Record<string, string> = {}) => {
+    reviewBeforeWrite({ root: state, env }, bin, args, extraEnv, dir);
+    return spawnSync(BIN(bin), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } });
+  };
   const commitFile = (rel: string, content: string, msg: string) => {
     const abs = path.join(dir, rel);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
