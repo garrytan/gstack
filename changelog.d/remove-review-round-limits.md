@@ -8,3 +8,5 @@
 - A review still stops when the same findings come back with none closed, or when fixes keep reopening findings that were closed.
 - One dispatch with a wrong `--prior-rounds` or `--prior-full` no longer locks the branch out of every later review.
 - A stop an older gstack recorded only because of a round count no longer blocks dispatch, the receipt or the queue. A stop that also names a safety, spend, owner or critical-defect reason still does, and every record stays in the ledger as written.
+- An interrupted, unlogged or unavailable review pass no longer stops a branch for good. The commit gets a fresh full review, and earlier findings stay open until it answers them.
+- A stop you type after one of gstack's own prefixes, such as `PR_ROUND_CAP: owner hold`, is recorded as your stop and keeps blocking.

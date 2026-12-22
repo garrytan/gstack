@@ -200,6 +200,16 @@ Spend, time, scope drift and a rejected approval are checked at every round, the
 first included. New findings outnumbering closed ones is not a stop: a deeper
 round that finds more is progress.
 
+An earlier pass that was interrupted, was never logged, did not record which files
+it read, or had an outside reader fail proves nothing, so it neither stops the
+branch nor counts as clean. The gate prints `UNTRUSTED_EARLIER_PASS:` and the
+commit gets a fresh full review; findings from earlier passes stay open until one
+answers them. The two repeated-fix stops at the top of the table need a trusted
+history, so they are off on a branch with such a pass. Everything else in the
+table still holds, and so do records that look altered or name another commit or
+tree: a binding that failed, a finished round whose log row is gone, a tree that
+does not match its commit, or a timestamp out of order.
+
 The old switches for a two-round cap (`GSTACK_REVIEW_CAP_MODE=fixed2`,
 `GSTACK_REVIEW_CONVERGENCE_ROLLBACK`, `GSTACK_REVIEW_CONVERGENCE_PILOT=0`,
 `GSTACK_CONVERGENCE_DISABLED`, `review_cap_mode: fixed2` in `config.yaml`, and
@@ -210,7 +220,9 @@ when it is corrupt, unsafe or holds a recorded stop lock. A stop an
 older gstack recorded only because of a round count, or only because new findings
 outnumbered closed ones (`closures_not_greater_than_new`), stays in the ledger as
 written and no longer blocks dispatch, the receipt or the queue. A stop that also
-names any reason in the table keeps blocking. `gstack-breaker init
+names any reason in the table, or holds any words gstack does not write, keeps
+blocking. A stop lock copied from the PR body clears the same way: only when the
+body can be read and every stop in it is about the count or the ratio. `gstack-breaker init
 --max-fix-rounds <n>` is a limit its caller sets for one breaker run.
 
 1. **Count.** `gstack-ship-receipt history --pr <n>` adds up the rounds the PR

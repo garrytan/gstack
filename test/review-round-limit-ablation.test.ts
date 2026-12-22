@@ -1325,3 +1325,102 @@ test('a critical left open by an earlier run ships only once a review answers it
     if (check.blocked) expect(check.blockers).toEqual([ID]);
   }
 }, 120_000);
+
+describe('an earlier pass that cannot be trusted gets a fresh full review: never a permanent stop, never a clean result', () => {
+  type Row = Record<string, any>;
+  /** Two rounds that left a critical open and a fix commit nobody reviewed, with the stored ledger and log handed to `edit`. */
+  function branchWith(name: string, edit: (ledger: { rounds: Row[]; stops: Row[] }, rows: Row[], fix: { head: string; tree: string }) => void) {
+    const fx = makeTempRepo(`feat/untrusted-${name}`);
+    const fix = seedRounds(fx, 2, 'critical');
+    const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+    const ledger = JSON.parse(fs.readFileSync(sum.file, 'utf8'));
+    const rows = fs.readFileSync(sum.review_log, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Row);
+    edit(ledger, rows, fix);
+    fs.writeFileSync(sum.file, JSON.stringify(ledger, null, 2));
+    fs.writeFileSync(sum.review_log, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+    const gate = (env: Record<string, string> = {}) => branchRounds.evaluateDispatchGate(fx.repoDir, { ...fx.env, ...env }, { kind: 'pass', nextStep: 'full', base: 'main' })!;
+    const ship = () => branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { ...fix, base: 'main' });
+    return { fx, fix, gate, ship };
+  }
+  const interrupt = (r: Row) => { r.status = 'stopped'; r.blocking_open = []; };
+  const voice = (at: Row, o: Row) => ({
+    skill: 'adversarial-review', via: 'ship', pass: at.pass, commit_full: at.commit_full, tree: at.tree, timestamp: at.timestamp, status: 'clean', completed: true, converged: false,
+    source: 'outside-voice', phase: 'adversarial', outside_provider: 'openai', outside_status: 'completed', review_binding: at.review_binding, findings: [], ...o,
+  });
+
+  const ADMITTED: Record<string, (ledger: { rounds: Row[]; stops: Row[] }, rows: Row[]) => void> = {
+    'a pass that was interrupted before it logged anything': (l, rows) => { interrupt(l.rounds[0]!); rows.shift(); },
+    'a pass that never recorded which files it read': (_l, rows) => { rows[0]!.review_binding.state = 'uncaptured'; },
+    'an outside reader that was unavailable': (_l, rows) => { rows.splice(1, 0, voice(rows[0]!, { status: 'unavailable', outside_status: 'unavailable', completed: false })); },
+    'an older stop about a review start nobody read': (l, rows) => {
+      interrupt(l.rounds[0]!);
+      l.stops.push({ at: rows[0]!.timestamp, head: rows[0]!.commit_full, tree: rows[0]!.tree, rounds: 1, cap: 2, reason: 'AMBIGUOUS_REVIEW_START', unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal', transient_refusal: true });
+      rows.shift();
+    },
+  };
+  for (const [name, edit] of Object.entries(ADMITTED)) {
+    test(`${name}: the next full review runs, and shipping stays blocked on the open critical`, () => {
+      const b = branchWith(`ok-${Object.keys(ADMITTED).indexOf(name)}`, edit);
+      const g = b.gate();
+      expect(g.allowed, g.reason).toBe(true);
+      const shipped = b.ship();
+      expect(shipped.blocked && shipped.reason).toContain('src.ts:1:rc-2');
+      b.fx.commit('src.ts', 'export const seeded = "fixed again";\n', 'another fix');
+      const again = b.gate();
+      expect(again.allowed, again.reason).toBe(true);
+    }, 60_000);
+  }
+
+  const REFUSED: Record<string, { edit: (ledger: { rounds: Row[]; stops: Row[] }, rows: Row[], fix: { head: string; tree: string }) => void; env?: Record<string, string>; reason: RegExp }> = {
+    'a record that names the wrong tree': { edit: (_l, rows) => { rows[1]!.tree = 'f'.repeat(40); rows[1]!.review_binding = { state: 'verified', start_wtree: 'f'.repeat(40), end_wtree: 'f'.repeat(40) }; }, reason: /convergence fail-closed/ },
+    'a review whose files changed while it ran': { edit: (_l, rows) => { rows[1]!.review_binding.state = 'failed'; }, reason: /convergence fail-closed/ },
+    'a finished round whose log row is gone': { edit: (_l, rows) => { rows.shift(); }, reason: /missing_authoritative_review_log_row/ },
+    'an interrupted pass, then a review that found the change left its scope': { edit: (l, rows) => { interrupt(l.rounds[0]!); rows.shift(); rows[0]!.scope_drift_detected = true; }, reason: /material_scope_drift/ },
+    'an interrupted pass on a branch over its spending limit': { edit: (l, rows) => { interrupt(l.rounds[0]!); rows.shift(); }, env: { GSTACK_OBJECTIVE_MAX_COST_USD: '1', GSTACK_OBJECTIVE_LIST_COST_USD: '5' }, reason: /cost/ },
+    'an interrupted pass on a branch its owner stopped': { edit: (l, rows, fix) => { interrupt(l.rounds[0]!); rows.shift(); l.stops.push({ at: new Date().toISOString(), head: fix.head, tree: fix.tree, rounds: 2, cap: null, reason: 'owner hold', unresolved_blockers: [], evidence_paths: [], source: 'stop', explicit_human_stop: true }); }, reason: /./ },
+  };
+  for (const [name, c] of Object.entries(REFUSED)) {
+    test(`${name} still refuses`, () => {
+      const g = branchWith(`no-${Object.keys(REFUSED).indexOf(name)}`, c.edit).gate(c.env);
+      expect(g.allowed).toBe(false);
+      expect(g.reason).toMatch(c.reason);
+    }, 60_000);
+  }
+
+  test('an interrupted pass never excuses the commit whose blockers are still unfixed', () => {
+    const b = branchWith('unfixed', (l, rows) => { interrupt(l.rounds[0]!); rows.shift(); });
+    b.fx.git(['reset', '--hard', 'HEAD~1']);
+    const g = b.gate();
+    expect(g.allowed).toBe(false);
+    expect(g.reason).toContain('must be fixed in a new commit');
+  }, 60_000);
+});
+
+test('stop flags copied from the PR body clear only when every stop in a readable body is about the round count or the ratio', () => {
+  const RATIO = 'convergence stopped (stop_captain_rescope: closures_not_greater_than_new)';
+  const cases: Record<string, { reasons: Array<string | undefined> | 'unreadable'; clears: boolean }> = {
+    'count and ratio only': { reasons: ['PR_ROUND_CAP', RATIO], clears: true },
+    'one typed hold beside a count stop': { reasons: ['PR_ROUND_CAP', 'owner hold'], clears: false },
+    'one stop with no reason': { reasons: ['PR_ROUND_CAP', undefined], clears: false },
+    'no stop left in the body': { reasons: [], clears: false },
+    'a body that cannot be read': { reasons: 'unreadable', clears: false },
+  };
+  for (const [name, c] of Object.entries(cases)) {
+    const fx = makeTempRepo(`feat/body-flags-${Object.keys(cases).indexOf(name)}`);
+    const c1 = fx.commit('src.ts', 'export const b = 1;\n', 'c1');
+    fx.commit('src.ts', 'export const b = 2;\n', 'c2');
+    const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+    fs.mkdirSync(path.dirname(sum.file), { recursive: true });
+    fs.writeFileSync(sum.file, JSON.stringify({ v: 1, branch: fx.branch, slug: sum.slug, rounds: [], stops: [], external_prior_rounds: 2, external_prior_full: 2, external_prior_stop_locked: true, external_prior_hard_stop_locked: true }));
+    const bin = path.join(fx.root, 'fake-bin');
+    fs.mkdirSync(bin, { recursive: true });
+    const list = path.join(fx.root, 'prs.json');
+    const runs = c.reasons === 'unreadable' ? [] : c.reasons.map((reason, i) => JSON.stringify({ run: `old-${i}`, head: c1.head, tree: c1.tree, mark: 'stop', ...(reason ? { reason } : {}), review_loop: { passes: 1, rounds: 1, blocking_found: 0 } }));
+    fs.writeFileSync(list, c.reasons === 'unreadable' ? 'not json' : JSON.stringify([{ number: 7, state: 'OPEN', isCrossRepository: false, body: '## Summary\n\n```gstack-receipt-runs\n' + runs.join('\n') + '\n```\n' }]));
+    fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\ncat '${list}'\n`, { mode: 0o755 });
+    branchRounds.hydrateExternalPrHistory(fx.repoDir, 'main', { ...fx.env, PATH: `${bin}${path.delimiter}${fx.env.PATH}` });
+    const after = JSON.parse(fs.readFileSync(sum.file, 'utf8'));
+    expect(after.external_prior_stop_locked, name).toBe(c.clears ? undefined : true);
+    expect(after.external_prior_hard_stop_locked, name).toBe(c.clears ? undefined : true);
+  }
+}, 60_000);
