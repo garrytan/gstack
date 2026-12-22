@@ -2031,77 +2031,50 @@ fi
 # SQL DELETE asks with or without a WHERE: a WHERE shows neither that the rows
 # are safe to lose nor that anyone meant to lose them. With a SQL client in the
 # command, DELETE a, b FROM, DELETE t WHERE and MERGE ... THEN DELETE count too.
-# SQL that is only searched for or printed does not ask (_AWK_SQL_TEXT).
-# A plain EXPLAIN plans the delete without running it.
+# A plain EXPLAIN plans the delete without running it, and a plain search or echo
+# of such SQL does not ask. Neither exception covers a DELETE FROM with nothing
+# after the table name, which the database rule below catches as text too.
 _SQL_B="(^|[^[:alnum:]_]|[\\\\][nrt])"
 _SQL_G="([[:space:]]|[\\\\][nrt]|/[*][^*]*[*]/)+"
 _SQL_T="(%s|[]\"[:alnum:]_.\$\\\\{}@#[${_BT}-]+)"
 _SQL_MOD="((low_priority|quick|ignore|top[[:space:]]*[(][^()]*[)])${_SQL_G})*"
 _SQL_LIST="(${_SQL_T}([.][*])?([[:space:]]*,[[:space:]]*${_SQL_T}([.][*])?)*${_SQL_G})?"
 _RX_DELETE="${_SQL_B}delete${_SQL_G}from${_SQL_G}(only${_SQL_G})?${_SQL_T}((${_SQL_G}(as${_SQL_G})?[[:alnum:]_]+)?${_SQL_G}(where|using|returning|order|limit)([^[:alnum:]_]|\$)|[[:space:]]*(;|\"|'|[)]|\$))"
-_RX_DELETE_ANY="${_SQL_B}delete${_SQL_G}${_SQL_MOD}${_SQL_LIST}from${_SQL_G}${_SQL_T}|${_SQL_B}delete${_SQL_G}${_SQL_MOD}(${_SQL_T}${_SQL_G})?where([^[:alnum:]_]|\$)|${_SQL_B}then${_SQL_G}delete([^[:alnum:]_]|\$)"
+_RX_DELETE_ANY="${_SQL_B}delete${_SQL_G}${_SQL_MOD}${_SQL_LIST}from${_SQL_G}${_SQL_T}|${_SQL_B}delete${_SQL_G}${_SQL_MOD}(${_SQL_T}${_SQL_G})?where([^[:alnum:]_]|\$)|${_SQL_B}then${_SQL_G}delete([^[:alnum:]_]|\$)|[\"'][[:space:]]*delete${_SQL_G}${_SQL_MOD}${_SQL_T}[[:space:]]*(;|\"|'|\$)"
 _RX_DELETE_BARE="(^|[\"';(${_NL}])[[:space:]]*delete${_SQL_G}${_SQL_MOD}${_SQL_T}[[:space:]]*(;|\"|'|\$)"
 _RX_EXPLAIN="(^|[^[:alnum:]_])explain([[:blank:]]+(query[[:blank:]]+plan|plan[[:blank:]]+for|verbose|extended|format[[:blank:]]*=[[:blank:]]*[a-z_]+))*[[:blank:]]+\$"
-# Exit 0 when the delete that starts record 2 is an argument of a search or of
-# echo or printf, and nothing runs it: it is not inside a command substitution,
-# and the output goes only to programs that read text. Quotes are followed, so a
-# separator inside quotes does not count. A command that does not parse asks.
-_AWK_SQL_TEXT='
-function scan(s,   i, n, c, from) {
-  n = length(s); from = 1
-  for (i = 1; i <= n; i++) {
-    c = substr(s, i, 1)
-    if (q == sq) { if (c == sq) { q = ""; from = i + 1 }; continue }
-    if (c == "\\") { if (q == "") { out = out substr(s, from, i - from); from = i + 2 }; i++; continue }
-    if (c == "\"" || (c == sq && q == "")) {
-      if (q == "") { out = out substr(s, from, i - from); q = c } else { q = ""; from = i + 1 }
-      if (c == sq && substr(s, i - 1, 1) == "$") bad = 1
-      continue
-    }
-    if (c == "`") tick = !tick
-    if (c == "(") { st[++top] = (i > 1 && substr(s, i - 1, 1) ~ /[$<>]/); subs += st[top] }
-    if (c == ")" && top > 0) subs -= st[top--]
-    if (cut && q == "" && c ~ /[;&|\n]/) { out = ""; from = i + 1 }
-  }
-  if (q == "") out = out substr(s, from)
+_RX_SQL_RUN="${_RX_SQL_CLI%\(*}([[:space:]\"';&|)]|\$)"
+_RX_TEXT="^[[:space:]]*((if|while|until|then|do|else|time|sudo|command|!)[[:space:]]+)*(xargs([[:space:]]+(-[^[:space:]]+|[0-9]+))*[[:space:]]+)?([efz]?grep|rg|ag|ack|echo|printf|git([[:space:]]+-c[[:space:]]+[^[:space:]]+|[[:space:]]+-[^[:space:]]+)*[[:space:]]+(grep|log|show|diff))[[:space:]]"
+_RX_READER="^[[:space:]]*(head|tail|wc|sort|uniq|[ef]?grep|rg|less|more|cat|cut|nl|tr)([[:space:]]|\$)"
+# $1 is the statement up to the delete, $2 what follows it. Text only when the
+# whole command has no SQL client, redirect, substitution or function, and any
+# later pipe goes to a program that only reads. Anything less plain asks.
+_careful_sql_is_text() {
+  local t="$CMD_MEDIUM_LOWER" after="$2"
+  [[ $1 =~ $_RX_TEXT ]] || return 1
+  t="${t//2>&1/}"; t="${t//2>\/dev\/null/}"; t="${t//\$(git rev-parse --show-toplevel)/}"; t="${t//${_BT}delete/delete}"
+  case "$t" in *'>'*|*'$('*|*'<('*|*'() {'*|*"$_BT"*|*'printf -v'*) return 1 ;; esac
+  [[ $t =~ $_RX_SQL_RUN ]] && return 1
+  after="${after//||/;}"
+  while case "$after" in *'|'*) true ;; *) false ;; esac; do
+    after="${after#*|}"
+    [[ $after =~ $_RX_READER ]] || return 1
+  done
+  return 0
 }
-BEGIN { RS = "\001"; sq = sprintf("%c", 39) }
-NR == 1 { cut = 1; scan($0); lead = out; if (subs || tick) bad = 1; out = ""; cut = 0; next }
-NR == 2 { scan($0); after = out; next }
-{ bad = 1 }
-END {
-  if (bad || q != "" || NR < 2) exit 1
-  n = split(lead, w, /[ \t(){}]+/)
-  for (i = 1; i <= n; i++) {
-    if (w[i] ~ /^(|sudo|env|command|if|while|until|then|do|else|time|!|.*=.*)$/) continue
-    if (w[i] == "xargs") { while (w[i + 1] ~ /^(-.*|[0-9]+|%|)$/ && i < n) i++; continue }
-    break
-  }
-  if (w[i] == "git") {
-    for (i++; w[i] ~ /^-/; i++) if (w[i] == "-c") i++
-    if (w[i] !~ /^(grep|log|show|diff)$/) exit 1
-  } else if (w[i] ~ /^(echo|printf)$/) exit (after ~ /[|>]/)
-  else if (w[i] !~ /^([efz]?grep|rg|ag|ack)$/) exit 1
-  gsub(/2>&1|[12&]?> ?\/dev\/null/, "", after)
-  gsub(/\|\|/, ";", after)
-  if (after ~ />/) exit 1
-  n = split(after, w, "|")
-  for (i = 2; i <= n; i++) if (w[i] !~ /^[ \t\n]*(head|tail|wc|sort|uniq|[ef]?grep|rg|less|more|cat|cut|nl|tr|sed|awk|column)([ \t\n;&)]|$)/) exit 1
-}'
 if [ -z "$WARN" ] && case "$CMD_MEDIUM_LOWER" in *delete*) true ;; *) false ;; esac; then
   _rx="$_RX_DELETE"
   if [[ $CMD_MEDIUM_LOWER =~ $_RX_SQL_CLIENT ]]; then _rx="$_RX_DELETE_ANY"; fi
   if [[ $CMD_MEDIUM_LOWER =~ $_RX_SQL_CLI ]]; then _rx="$_rx|$_RX_DELETE_BARE"; fi
   _rest="$CMD_MEDIUM_LOWER"; _n=0
   while [[ $_rest =~ $_rx ]]; do
-    _m="${BASH_REMATCH[0]}"
-    _pre="${_rest%%"$_m"*}"
-    _rest="${_rest:$((${#_pre} + ${#_m}))}"
-    _pre="${CMD_MEDIUM_LOWER:0:$((${#CMD_MEDIUM_LOWER} - ${#_rest} - ${#_m}))}${_m%%delete*}"
-    _S="$_pre"; [ "${#_S}" -gt 200 ] && _S="${_S:$((${#_S} - 200))}"
-    if [[ "${_S##*[;&|$_NL]}" =~ $_RX_EXPLAIN ]]; then continue; fi
-    _n=$((_n + 1))
-    if [ "$_n" -le 50 ] && printf '%s\001%s' "$_pre" "delete${_m#*delete}$_rest" | LC_ALL=C awk "$_AWK_SQL_TEXT" 2>/dev/null; then continue; fi
+    _m="${BASH_REMATCH[0]}"; _n=$((_n + 1))
+    _S="${_rest%%"$_m"*}"
+    _rest="${_rest:$((${#_S} + ${#_m}))}"
+    _S="$_S${_m%%delete*}"; [ "${#_S}" -gt 2000 ] && _S="${_S:$((${#_S} - 2000))}"
+    _S="${_S##*[;&|$_NL]}"
+    if [[ $_S =~ $_RX_EXPLAIN ]]; then continue; fi
+    if [ "$_n" -le 50 ] && _careful_sql_is_text "$_S" "$_rest"; then continue; fi
     WARN="Destructive: SQL DELETE detected. This deletes rows, and a WHERE clause does not make that safe or intended. Check which rows match and what depends on them."
     PATTERN="sql_delete"
     break
@@ -2147,7 +2120,7 @@ if [ -z "$WARN" ] && { [ "$_HIST" -eq 1 ] || [[ $CMD_MEDIUM =~ $_RX_BFG ]]; }; t
 fi
 
 # Databases, cloud and cluster resources.
-_RX_DB="prisma[[:space:]]+migrate[[:space:]]+reset|prisma[[:space:]]+db[[:space:]]+push[[:space:]]+${_NS}--(force-reset|accept-data-loss)|alembic[[:space:]]+downgrade[[:space:]]+(base|-[0-9])|supabase[[:space:]]+db[[:space:]]+reset|(rails|rake)[[:space:]]+db:(drop|reset|purge|schema:load)|manage\.py[[:space:]]+flush|(^|[[:space:];&|(])dropdb[[:space:]]|redis-cli([[:space:]]${_NS})?[^[:alnum:]_]flush(all|db)([^[:alnum:]_]|\$)|(^|[^[:alnum:]_])dropdatabase[[:space:]]*[(]|(^|[^[:alnum:]_])drop[[:space:]]+schema([^[:alnum:]_]|\$)"
+_RX_DB="prisma[[:space:]]+migrate[[:space:]]+reset|prisma[[:space:]]+db[[:space:]]+push[[:space:]]+${_NS}--(force-reset|accept-data-loss)|alembic[[:space:]]+downgrade[[:space:]]+(base|-[0-9])|supabase[[:space:]]+db[[:space:]]+reset|(rails|rake)[[:space:]]+db:(drop|reset|purge|schema:load)|manage\.py[[:space:]]+flush|(^|[[:space:];&|(])dropdb[[:space:]]|redis-cli([[:space:]]${_NS})?[^[:alnum:]_]flush(all|db)([^[:alnum:]_]|\$)|(^|[^[:alnum:]_])dropdatabase[[:space:]]*[(]|(^|[^[:alnum:]_])drop[[:space:]]+schema([^[:alnum:]_]|\$)|(^|[^[:alnum:]_])delete[[:space:]]+from[[:space:]]+[[:alnum:]_.\"${_BT}]+[[:space:]]*(;|\"|'|\$)"
 if [ -z "$WARN" ] && [[ $CMD_MEDIUM_LOWER =~ $_RX_DB ]]; then
   WARN="Destructive: resets, drops or empties a database."
   PATTERN="db_destructive"

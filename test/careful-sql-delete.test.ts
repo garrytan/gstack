@@ -124,7 +124,7 @@ describe('reads and non-destructive work are not interrupted', () => {
     "SELECT * FROM customers WHERE status = 'delete' AND id IN (SELECT customer_id FROM invoices)",
     'EXPLAIN QUERY PLAN SELECT * FROM customers',
     `EXPLAIN QUERY PLAN ${SCOPED}`,
-    `EXPLAIN ${WHOLE}`,
+    `EXPLAIN ${SCOPED}`,
     'PRAGMA table_info(customers)',
     '.schema',
   ])('%s', (sql) => {
@@ -148,7 +148,6 @@ describe('reads and non-destructive work are not interrupted', () => {
 
   test.each([
     'grep -rn "DELETE FROM customers WHERE" src',
-    "grep 'delete from customers' src/a.sql",
     'rg "db.query\\(.DELETE FROM customers WHERE" src',
     'git grep "DELETE FROM customers WHERE id"',
     'echo "DELETE FROM customers WHERE id = 1"',
@@ -158,7 +157,7 @@ describe('reads and non-destructive work are not interrupted', () => {
     'sort list.txt # delete from the list when done',
     'rg "DELETE FROM customers WHERE" src/db/psql.ts',
     "grep -rn 'query(`DELETE FROM customers WHERE' src",
-    'grep -rnE "UPDATE customers|DELETE FROM customers WHERE" src | grep -v "a|b" | head -20',
+    'grep -rn "DELETE FROM customers WHERE" src | grep -v test | head -20',
     'grep -rn "DELETE FROM customers WHERE" src 2>/dev/null | wc -l',
     'cd "$(git rev-parse --show-toplevel)" && rg "DELETE FROM customers WHERE" src',
     'find src -name "*.ts" | xargs grep -l "DELETE FROM customers WHERE"',
@@ -206,6 +205,17 @@ describe('spellings that delete rows ask', () => {
     "grep 'DELETE FROM customers WHERE' dump.sql | heroku pg:psql",
     `(grep "DELETE FROM customers" dump.sql; true) | mycli "prod"`,
     "grep -h 'DELETE FROM customers;' dump.sql > run.sql && mycli < run.sql",
+    `echo start # don't stop\npsql -c "DELETE FROM customers;" # won't undo`,
+    "grep -h 'DELETE FROM customers;' dump.sql | sort -o run.sql && psql -f run.sql",
+    `grep -h 'DELETE FROM customers;' dump.sql | awk '{print | "psql prod"}'`,
+    `grep -h 'DELETE FROM customers WHERE' dump.sql | awk '{print | "psql prod"}'`,
+    `node -e 'const mssql=require("mssql"); mssql.query("DELETE customers")'`,
+    'echo > run.sql "DELETE FROM customers;" && psql -f run.sql',
+    'echo > run.sql "DELETE FROM customers WHERE id = 1;" && psql -f run.sql',
+    'exec > run.sql\necho "DELETE FROM customers WHERE id = 1;"\npsql -f run.sql',
+    'printf -v q "DELETE FROM customers;" && psql -c "$q"',
+    'q() {\necho "DELETE FROM customers WHERE id = 1;"\n}\npsql -c "$(q)"',
+    `echo "$(echo ')'; psql -c 'DELETE FROM customers;')"`,
     'psql -c "DROP TABLE customers"',
     'psql -c "TRUNCATE customers"',
   ])('%s', (command) => {
