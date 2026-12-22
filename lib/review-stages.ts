@@ -249,35 +249,38 @@ function readSiblingManifest(ledgerFile: string): Manifest | null {
   return readManifest(mf);
 }
 
-/** Readers whose superseded_by chain resolves to an active planned reader (fail closed on dangling or cyclic links). */
-function supersededCoveredReaders(byReader: ReadonlyMap<string, PassReader>, plannedByReader: ReadonlyMap<string, PassReader>): Set<string> {
+/** One folder of a run: its ledger and the manifest beside it. */
+interface StageSource { ledger: string; manifest: Manifest | null }
+
+/** Superseded readers whose superseded_by chain ends at a planned reader nobody superseded (fail closed on dangling or cyclic links). */
+function supersededCoveredReaders(supersededBy: ReadonlyMap<string, string>, plannedByReader: ReadonlyMap<string, PassReader>): Set<string> {
   const covered = new Set<string>();
-  for (const [reader, r] of byReader) {
-    if (!r.superseded_by) continue;
+  for (const [reader, replacement] of supersededBy) {
     const seen = new Set<string>([reader]);
-    let cur: string | undefined = r.superseded_by;
-    while (cur && !seen.has(cur)) {
-      if (plannedByReader.has(cur)) { covered.add(reader); break; }
+    let cur = replacement;
+    while (supersededBy.has(cur) && !seen.has(cur)) {
       seen.add(cur);
-      cur = byReader.get(cur)?.superseded_by;
+      cur = supersededBy.get(cur)!;
     }
+    if (!seen.has(cur) && plannedByReader.has(cur)) covered.add(reader);
   }
   return covered;
 }
 
 function evaluateFromSources(opts: {
-  ledgers: readonly string[];
-  manifests: readonly Manifest[];
+  sources: readonly StageSource[];
   currentTree: string | null;
   workdirClean: boolean;
   carry?: StageTreeCarryContext;
 }): ReviewStagesReport {
   const episodesByReader = new Map<string, ReaderEvidence[]>();
+  const latestSource = new Map<string, StageSource>();
   let anyPassDir = false;
   let anyJudgeBad = false;
   let anyJudgeMissing = false;
   let anyOutput = false;
-  for (const lf of opts.ledgers) {
+  for (const source of opts.sources) {
+    const lf = source.ledger;
     const isPassDir = /^p\d+(?:-voices)?$/.test(path.basename(path.dirname(path.resolve(lf))));
     if (isPassDir) anyPassDir = true;
     const map = collectLedgerEvidence(lf, isPassDir);
@@ -289,6 +292,7 @@ function evaluateFromSources(opts: {
       const keepPrev = !!prev && Number.isFinite(prevMs) && Number.isFinite(nextMs) && prevMs > nextMs;
       if (!keepPrev) {
         episodesByReader.set(reader, episodes);
+        latestSource.set(reader, source);
       }
       if (ev.judgeBad) anyJudgeBad = true;
       if (ev.judgeMissing) anyJudgeMissing = true;
@@ -298,16 +302,19 @@ function evaluateFromSources(opts: {
 
   const byReader = new Map<string, PassReader>();
   const plannedByReader = new Map<string, PassReader>();
-  for (const m of opts.manifests) {
-    for (const r of m.readers) {
+  // A folder supersedes a reader for the whole run, however an earlier folder planned it, unless another folder ran that reader last.
+  const supersededBy = new Map<string, string>();
+  for (const source of opts.sources) {
+    for (const r of source.manifest?.readers ?? []) {
       if (r.prompt_file) continue;
       byReader.set(r.reader, r);
+      if (r.superseded_by && (latestSource.get(r.reader) ?? source) === source) supersededBy.set(r.reader, r.superseded_by);
       if (r.quarantined || r.superseded_by) continue;
       plannedByReader.set(r.reader, r);
     }
   }
 
-  const supersededCovered = supersededCoveredReaders(byReader, plannedByReader);
+  const supersededCovered = supersededCoveredReaders(supersededBy, plannedByReader);
   const rerunCoveredBases = new Set<string>();
   for (const pr of plannedByReader.keys()) {
     const rerun = parseRerunReader(pr);
@@ -315,8 +322,9 @@ function evaluateFromSources(opts: {
   }
   const allReaders = new Set<string>([
     ...plannedByReader.keys(),
-    ...[...episodesByReader.keys()].filter(r => !supersededCovered.has(r) && !rerunCoveredBases.has(r)),
-  ]);
+    ...supersededBy.keys(),
+    ...[...episodesByReader.keys()].filter(r => !rerunCoveredBases.has(r)),
+  ].filter(r => !supersededCovered.has(r)));
   const stages: StageState[] = [], answered = new Set<string>();
   const carryCache = new Map<string, StageTreeCarryResult>();
   let carriedMeta: ReviewStagesReport['carried'] | undefined;
@@ -468,8 +476,7 @@ export function evaluateReviewStages(opts: {
     ? { workdir, base: opts.base ?? manifest?.base ?? resolveBaseBranch(workdir), head: opts.head, scoped: opts.scoped, ...(opts.targetedAtHead !== undefined ? { targetedAtHead: opts.targetedAtHead } : {}), checkCarry: opts.carryCheck }
     : undefined;
   return evaluateFromSources({
-    ledgers: [opts.ledger],
-    manifests: manifest ? [manifest] : [],
+    sources: [{ ledger: opts.ledger, manifest }],
     currentTree,
     workdirClean,
     carry,
@@ -492,14 +499,14 @@ export function evaluateRunStages(opts: {
 }): ReviewStagesReport | null {
   const active = latestPassGroup(opts.ledgers);
   if (!active.length) return null;
-  const manifests = active.map(readSiblingManifest).filter((m): m is Manifest => m !== null);
+  const sources = active.map((ledger): StageSource => ({ ledger, manifest: readSiblingManifest(ledger) }));
   const workdir = opts.workdir ?? process.cwd();
   const currentTree = opts.currentTree !== undefined ? opts.currentTree : checkoutTree(workdir);
   const workdirClean = opts.workdirClean !== undefined ? opts.workdirClean : isWorkdirClean(workdir);
   const carry = opts.carryCheck
-    ? { workdir, base: opts.base ?? manifests.find(m => m.base)?.base ?? resolveBaseBranch(workdir), head: opts.head, scoped: opts.scoped, checkCarry: opts.carryCheck }
+    ? { workdir, base: opts.base ?? sources.find(s => s.manifest?.base)?.manifest?.base ?? resolveBaseBranch(workdir), head: opts.head, scoped: opts.scoped, checkCarry: opts.carryCheck }
     : undefined;
-  return evaluateFromSources({ ledgers: active, manifests, currentTree, workdirClean, carry });
+  return evaluateFromSources({ sources, currentTree, workdirClean, carry });
 }
 
 export function formatStageStatusLines(report: ReviewStagesReport): string[] {

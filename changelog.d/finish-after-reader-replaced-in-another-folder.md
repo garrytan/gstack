@@ -1,0 +1,2 @@
+### Fixed
+- `gstack-ship-release finish` no longer stops forever at `REVIEW_STAGES_INCOMPLETE` when an outside reader refused and its replacement answered in another folder of the same run (`p1` planned the reader, `p1-voices` replaced it). The refused reader now counts as replaced for the whole run, whatever order the folders are read in. The review stays incomplete when the replacement refused, was never collected, read older code or doesn't exist, including a missing replacement for a reader that never ran, which used to count as done.
