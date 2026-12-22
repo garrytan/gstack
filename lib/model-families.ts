@@ -16,7 +16,7 @@ export interface ModelFamilyEntry {
 }
 
 export const MODEL_FAMILIES: ReadonlyArray<ModelFamilyEntry> = Object.freeze([
-  { family: 'opus', provider: 'anthropic', model: 'claude-opus-5-5' },
+  { family: 'opus', provider: 'anthropic', model: 'claude-opus-5-6' },
   { family: 'fable', provider: 'anthropic', model: 'claude-fable-5-2' },
   { family: 'sonnet', provider: 'anthropic', model: 'claude-sonnet-5-5' },
   { family: 'haiku', provider: 'anthropic', model: 'claude-haiku-5-5' },

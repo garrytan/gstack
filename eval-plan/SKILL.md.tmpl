@@ -169,7 +169,7 @@ falling back to the repo's own policy document (`--policy-doc <path>`), or from
 and the per-item cost at the stated token estimate; `price=MISSING` (`EVAL_PRICE_MISSING`)
 means the model has no row in `lib/pricing.ts`: add the row from the provider's pricing
 page or drop the arm. Copy the priced arms into the Arms section. An arm identity
-`<model>#<loadout>` (for example `claude-opus-5-5#no-gstack`) is priced by its model and
+`<model>#<loadout>` (for example `{{NEWEST_MODEL:opus}}#no-gstack`) is priced by its model and
 gets its own pilot attempts; naming one identity twice is `EVAL_ARM_DUPLICATE`.
 
 Models under test are frontier models (`{{NEWEST_MODEL:opus}}`, `{{NEWEST_MODEL:neon}}`, at most one named

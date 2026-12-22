@@ -77,7 +77,7 @@ describe('model catalog', () => {
     expect(MODEL_CATALOG.map(e => [e.tier, e.provider, e.model])).toEqual([
       ['frontier', 'anthropic', 'claude-fable-5-2'],
       ['frontier', 'openai', 'gpt-6.3-astra'],
-      ['smart', 'anthropic', 'claude-opus-5-5'],
+      ['smart', 'anthropic', 'claude-opus-5-6'],
       ['smart', 'openai', 'gpt-6.2-sol'],
     ]);
     for (const entry of MODEL_CATALOG) {
@@ -99,7 +99,7 @@ describe('model catalog', () => {
   });
 
   test('eval rulers and the no-role Codex pattern stay independent of the catalog', () => {
-    expect(CLAUDE_CAPTURE_EVAL_MODEL).toBe('claude-opus-5-5');
+    expect(CLAUDE_CAPTURE_EVAL_MODEL).toBe('claude-opus-5-6');
     expect(CLAUDE_JUDGE_EVAL_MODEL).toBe('claude-fable-5-2');
     expect(CODEX_FRONTIER_MODEL).toBe('gpt-6.3-astra');
     for (const file of ['lib/eval-model.ts', 'scripts/resolvers/constants.ts']) {
@@ -530,7 +530,7 @@ describe('custom-provider settings scopes', () => {
 describe('implementation recommendation', () => {
   test('known hosts recommend their own provider; unknown hosts get both', () => {
     const { env } = fixture();
-    expect(resolveImplementationModels({ host: 'claude-code', env }).map(s => [s.provider, selected(s)])).toEqual([['anthropic', 'claude-opus-5-5']]);
+    expect(resolveImplementationModels({ host: 'claude-code', env }).map(s => [s.provider, selected(s)])).toEqual([['anthropic', 'claude-opus-5-6']]);
     expect(resolveImplementationModels({ host: 'codex', env }).map(s => [s.provider, selected(s)])).toEqual([['openai', 'gpt-6.2-sol']]);
     for (const host of ['unknown', undefined] as const) {
       expect(resolveImplementationModels({ host, env }).map(s => s.provider)).toEqual(['anthropic', 'openai']);

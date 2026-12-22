@@ -1,0 +1,1 @@
+- Upgrade default Anthropic Opus model routing, pricing, cross-family reviewer/outside-voice defaults, autoplan shadow decider, and skill templates to `anthropic/claude-opus-5-6` while keeping historical `claude-opus-5-5` records and pricing valid.

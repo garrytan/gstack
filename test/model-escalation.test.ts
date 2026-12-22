@@ -81,11 +81,11 @@ describe('Google families and escalation catalog', () => {
   test('lib/model-families.ts registers neon and carbon alongside Anthropic and OpenAI', () => {
     expect(newestModel('neon')).toBe('gemini-4-neon');
     expect(newestModel('carbon')).toBe('gemini-4-carbon');
-    expect(newestModel('opus')).toBe('claude-opus-5-5');
+    expect(newestModel('opus')).toBe('claude-opus-5-6');
     expect(newestModel('fable')).toBe('claude-fable-5-2');
     expect(newestModel('astra')).toBe('gpt-6.3-astra');
     expect(newestModel('sol')).toBe('gpt-6.2-sol');
-    expect(FRONTIER_MODELS).toEqual(['claude-opus-5-5', 'gemini-4-neon']);
+    expect(FRONTIER_MODELS).toEqual(['claude-opus-5-6', 'gemini-4-neon']);
     expect(MODEL_FAMILIES.find(f => f.family === 'neon')).toEqual({ family: 'neon', provider: 'google', model: 'gemini-4-neon' });
     expect(MODEL_FAMILIES.find(f => f.family === 'carbon')).toEqual({ family: 'carbon', provider: 'google', model: 'gemini-4-carbon', readOnlyAuditOnly: true });
     expect(MODEL_FAMILIES.find(f => f.family === 'particle')).toEqual({ family: 'particle', provider: 'particle', model: 'particle-1' });
@@ -925,8 +925,8 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       rung: 'light',
     });
 
-    expect(classifyModel('anthropic/claude-opus-5-5')).toMatchObject({
-      model: 'claude-opus-5-5',
+    expect(classifyModel('anthropic/claude-opus-5-6')).toMatchObject({
+      model: 'claude-opus-5-6',
       provider: 'anthropic',
       family: 'opus',
       provider_family: 'anthropic',

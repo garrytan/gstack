@@ -541,7 +541,7 @@ describe('a blind model panel as labeller: one vote per provider family', () => 
   test('judge --check refuses a panel left with fewer than three families, and panel models face the generation check', () => {
     const two = checkPrereg(late(PANEL.replace(FIVE, `${NEON}, ${CARBON}, ${ASTRA}, ${OPUS}`))).scoring;
     expect(checkJudgeLabels(two, voted(labels(100, 10)), arms, anchors(12)).problems).toContain("labels-by: the panel needs models from at least 3 provider families once the judge's family (openai) is left out; it has 2");
-    expect(checkPrereg(late(PANEL.replace(OPUS, 'anthropic/claude-opus-4-7'))).models.refused).toEqual([{ model: 'anthropic/claude-opus-4-7', role: 'reader', replacement: 'claude-opus-5-5' }]);
+    expect(checkPrereg(late(PANEL.replace(OPUS, 'anthropic/claude-opus-4-7'))).models.refused).toEqual([{ model: 'anthropic/claude-opus-4-7', role: 'reader', replacement: 'claude-opus-5-6' }]);
   });
 
   test('every row carries a vote from every weighted model; anchors are scored on the panel\'s label', () => {

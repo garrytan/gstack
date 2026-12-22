@@ -55,10 +55,10 @@ export const DISPATCHES: Dispatch[] = [
 export const STATUSES = ['helps', 'no-effect', 'hurts', 'untested', 'safety'] as const;
 export type Status = (typeof STATUSES)[number];
 export const R48_VERDICTS = ['KEEP', 'FIX-METHOD', 'CUT-CANDIDATE'] as const;
-/** R54: current frontier models under test (Opus 5.5 and Gemini 4 Neon); historical grandfathered rows with pre-cutoff Sol evidence stay accepted below. */
+/** R54: current frontier models under test (Opus 5.6 and Gemini 4 Neon); historical grandfathered rows with pre-cutoff Sol evidence stay accepted below. */
 export const FRONTIER_MODELS = [newestModel('opus'), newestModel('neon')];
 /** Literal historical frontier IDs accepted only for grandfathered evidence dated before SOL_CUTOFF_DATE. */
-export const HISTORICAL_FRONTIER_MODELS = ['gpt-6.2-sol', 'gpt-6.1-sol'];
+export const HISTORICAL_FRONTIER_MODELS = ['gpt-6.2-sol', 'gpt-6.1-sol', 'claude-opus-5-5'];
 const HISTORICAL_ACCEPTED_FRONTIER_MODELS = [...FRONTIER_MODELS, ...HISTORICAL_FRONTIER_MODELS];
 const SOL_CUTOFF_DATE = '2026-12-06';
 /** Undated docs/evals results files frozen before SOL_CUTOFF_DATE. */
@@ -398,7 +398,7 @@ function renderRanking(inv: Inventory): string[] {
 }
 
 function renderMeasureNext(inv: Inventory): string[] {
-  const out = ['## Measure next', '', 'Untested parts, largest load per run first. A fair test runs the claude_code preset, frontier models (Opus 5.5 and Gemini 4 Neon, plus at most one named low-cost primary) and a masked no-gstack arm ([TESTING_INTERNALS.md](TESTING_INTERNALS.md#no-gstack-arm)). Safety rows are not on this list.', '',
+  const out = ['## Measure next', '', 'Untested parts, largest load per run first. A fair test runs the claude_code preset, frontier models (Opus 5.6 and Gemini 4 Neon, plus at most one named low-cost primary) and a masked no-gstack arm ([TESTING_INTERNALS.md](TESTING_INTERNALS.md#no-gstack-arm)). Safety rows are not on this list.', '',
     '| Order | Part | Load per run (tokens) | Plan |', '|---|---|---|---|'];
   inv.parts.filter(p => p.status === 'untested').forEach((p, i) => out.push(`| ${i + 1} | ${p.key} | ${n(p.loadTokens)} | ${cell(p.ref.replace(/^plan: /, ''))} |`));
   return out;
