@@ -15,7 +15,7 @@ import { slugFromEnvironment } from './bin-context';
 import { readActiveRejectedShipHolds } from './branch-review-rounds';
 import { runCiGate, type GhRunner } from './ci-gate';
 import { atomicWriteSync } from './fs-atomic';
-import { isLabOriginatedRecord } from './lab-provenance';
+import { isLabOriginatedRecord, LAB_ACTIVE_ENV } from './lab-provenance';
 import { isGstackActor } from './ruled-notes';
 import { withFileLock } from './spend-ledger';
 import { resolveStateRoot } from './state-root';
@@ -45,7 +45,7 @@ const texts = (v: unknown): v is string[] => Array.isArray(v) && v.every(text);
 export function parseReply(raw: string): { ok: true; reply: Reply } | { ok: false; reason: string } {
   const no = (reason: string) => ({ ok: false as const, reason });
   if (!raw.trim()) return no('the reply is empty');
-  const start = [...raw.matchAll(/^```json/gm)].at(-1)?.index;
+  const start = [...raw.matchAll(/(?<=^|\n)```json/g)].at(-1)?.index;
   let r: any;
   try { r = JSON.parse(start === undefined ? raw : /^```json[^\S\n]*\n([^]*)\n```\s*$/.exec(raw.slice(start))![1]!); } catch { return no('the reply has no complete json result (crashed, refused or cut short)'); }
   if (!r || typeof r !== 'object' || !text(r.commit) || !text(r.tree) || !text(r.base) || (r.mode !== 'full' && r.mode !== 'recheck')) return no('the reply does not name the commit, tree, base and mode it reviewed');
@@ -159,9 +159,10 @@ export function status(cwd: string, v: View, s: State): Status {
   return { open, needs, families };
 }
 
-/** Owner holds: a rejected ship, merge or owner-hold approval, or a refused review no person has since approved for the same scope or this commit. An unreadable store holds. */
+/** Owner holds: a rejected ship, merge or owner-hold approval, or a refused review no person has since approved for the same scope or this commit. An unreadable store holds. Holds are read as a normal session too, so a lab approval never lifts one. */
 export function holds(cwd: string, branch: string, commit: string, env: Env = process.env): string[] {
-  const out = readActiveRejectedShipHolds(cwd, env, branch, { requireBranch: true }).map(h => `owner hold on ${h.scope} (${h.id})`);
+  const shipHolds = (e: Env) => readActiveRejectedShipHolds(cwd, e, branch, { requireBranch: true }).map(h => `owner hold on ${h.scope} (${h.id})`);
+  const out = [...new Set([...shipHolds(env), ...shipHolds({ ...env, [LAB_ACTIVE_ENV]: undefined })])];
   const loc = locate({ cwd, env, branch });
   if ('code' in loc) return [...out, `the approval record cannot be read (${loc.code})`];
   const read = readRecord(loc);

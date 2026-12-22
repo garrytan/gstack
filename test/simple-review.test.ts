@@ -51,7 +51,7 @@ function approve(f: ReturnType<typeof setup>, scope: string, outcome: string, by
   const loc = locate({ cwd: f.repo.work, env: f.env, branch: 'work' }) as StoreLocation;
   clock = more.at ?? clock + 1000;
   const row = buildRow({ ask: `may this ship, asked of ${by}`, words: `${outcome} by ${by} for ${scope}`, by, scope, outcome }, 'work', new Date(clock), undefined, { ...f.env, ...more.env }) as ApprovalRow;
-  expect(appendRows(loc, [row], f.env)).toMatchObject({ added: [{ scope }] });
+  expect(appendRows(loc, [row], { ...f.env, ...more.env })).toMatchObject({ added: [{ scope }] });
 }
 
 function github(head: string, over: { bucket?: string; pr?: object; head?: string } = {}): GhRunner {
@@ -78,6 +78,10 @@ describe('a reply', () => {
     const f = setup();
     expect(record(f.repo.work, f.store, f.view(), { reviewer: 'reader-1', family: 'openai', raw }).ok).toBe(false);
     expect(f.needs()).toEqual([expect.stringContaining('a full review')]);
+  });
+
+  test('a note that quotes a fence after an unusual line break is still one answer', () => {
+    expect(parseReply(`\`\`\`json\n${JSON.stringify({ commit: 'a', tree: 'b', base: 'c', mode: 'full', checked: ['x'], blockers: [], recheck: [], notes: ['see\u2028```json'] })}\n\`\`\``)).toMatchObject({ ok: true });
   });
 
   test('a claimed blocker without proof holds the review open until a reviewer answers it, and never hides a proven one', () => {
@@ -463,6 +467,15 @@ describe('shipping', () => {
     for (const env of [f.env, { ...f.env, GSTACK_LAB_ACTIVE: 'trial' }]) expect(holds(f.repo.work, 'work', f.view().commit, env)).toHaveLength(1);
     approve(f, 'read_only_review', 'approved', 'Pat Owner');
     expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toEqual([]);
+  });
+
+  test('a lab approval does not lift a shipping hold, whoever reads it', () => {
+    const f = setup(), lab = { GSTACK_LAB_ACTIVE: 'trial' };
+    approve(f, 'ship_hold', 'rejected', 'Pat Owner');
+    approve(f, 'ship_hold', 'approved', 'Pat Owner', { env: lab });
+    for (const env of [f.env, { ...f.env, ...lab }]) expect(holds(f.repo.work, 'work', f.view().commit, env)).toHaveLength(1);
+    approve(f, 'ship_hold', 'approved', 'Ann Owner');
+    for (const env of [f.env, { ...f.env, ...lab }]) expect(holds(f.repo.work, 'work', f.view().commit, env)).toEqual([]);
   });
 
   test('a refused review is lifted only by a later approval of this commit or of the same scope', () => {
