@@ -610,8 +610,8 @@ export function receiptReviewProblem(receipt: Row, root?: string, base?: string,
 const TARGETED_DESC = '(?:[a-z0-9_-]+(?:,[a-z0-9_-]+)*|docs-claim\\([a-z0-9_-]+(?:,[a-z0-9_-]+)*\\))';
 const TARGETED_ONLY_CAP_HINT = new RegExp(`^branch \\S+ (?:ruled edits since [0-9a-f]+ touch targeted class\\(es\\) \\(${TARGETED_DESC}\\), requiring a passing non-round targeted review|carries targeted class\\(es\\) \\(${TARGETED_DESC}\\) requiring a passing review_targeted record) on [0-9a-f]+ before shipping$`);
 
-export function readReviewRows(root: string, base?: string): Row[] {
-  const read = runScriptSync(path.join(import.meta.dir, '../bin/gstack-review-read'), base ? ['--base', base] : [], {
+export function readReviewRows(root: string, base?: string, logBranch?: string): Row[] {
+  const read = runScriptSync(path.join(import.meta.dir, '../bin/gstack-review-read'), [...(base ? ['--base', base] : []), ...(logBranch ? ['--log-branch', logBranch] : [])], {
     cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
   });
   if (read.status !== 0) return [];

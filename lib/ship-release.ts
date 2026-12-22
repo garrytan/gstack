@@ -766,7 +766,7 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   const remote = git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 120_000);
   if (remote.status !== 0) return refuse(`cannot verify the remote branch (${firstLine(remote.stderr)}): restore access before pushing`, 'PUSH_GIT_FAILED');
   if (remote.stdout.split(/\s/)[0] === local) { r.next('Step 18'); return `PUSH: already_pushed remote=origin ref=${branch} head=${local}`; }
-  const name = remote.stdout.trim() ? null : unplainBranch(cwd, branch);
+  const name = remote.stdout.trim() ? null : unplainBranch(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim(), branch);
   if (name) { if (name.matches) r.add(`BRANCH: refused ${name.matches}`); return refuse(`${name.stop}, then rerun push${name.matches ? ' --branch <new name>' : ''}`); }
   const p = git(cwd, ['push', '-u', 'origin', branch], 600_000);
   if (p.status !== 0) {

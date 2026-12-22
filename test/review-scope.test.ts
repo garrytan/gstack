@@ -441,6 +441,14 @@ describe('raised_by: which reviewer raised a classified finding (GSTA-152 D6)', 
     const old = { skill: 'review', via: 'ship', timestamp: '2026-10-28T10:00:00Z', findings: [{ fingerprint: 'src/a.ts:3:logic', blocking: true, action: 'fixed' }] };
     expect(summarizeReviewLoop([old], '2026-10-28T09:00:00Z')).toMatchObject({ passes: 1, blocking_found: 1, fixed: 1 });
   });
+
+  test('a review answers a finding with no location by its ledger id, and an answer to another id leaves it open', () => {
+    const at = (min: number, pass: number, findings: object[]) => ({ skill: 'review', via: 'ship', timestamp: `2026-10-28T10:0${min}:00Z`, review_scope: 'frozen', completed: true, pass, findings });
+    const raised = at(0, 1, [{ ledger_id: 'p1/red-team#1', severity: 'CRITICAL', summary: 'the projection discloses a private field', blocking: true, action: 'open' }]);
+    const answer = (fingerprint: string) => at(1, 2, [{ fingerprint, severity: 'CRITICAL', status: 'verified_closed' }]);
+    expect(summarizeReviewLoop([raised, answer('p1/red-team#1')], '2026-10-28T09:00:00Z').open).toBeUndefined();
+    expect(summarizeReviewLoop([raised, answer('p1/red-team#2')], '2026-10-28T09:00:00Z').open).toEqual(['p1/red-team#1']);
+  });
 });
 
 describe('GSTA-167 part 4b: untested state-matrix cells map below the floor per matrix cell, before the merge', () => {

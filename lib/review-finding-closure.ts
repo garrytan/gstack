@@ -118,10 +118,10 @@ function readBranchShipRows(cwd: string, env: Env, o: FindingClosureInput): Row[
   });
 }
 
-/** A completed review of one committed tree: what it says about a finding is about exactly that commit. */
+/** A completed review of one committed tree, converged or not (it may have raised something else): what it says about a finding is about exactly that commit. */
 function readsOneCommit(r: Row): boolean {
   const tree = text(r.tree).toLowerCase(), b = r.review_binding;
-  return REVIEW_SKILLS.has(r.skill) && r.completed === true && b?.state === 'verified' && SHA.test(tree) && SHA.test(text(r.commit_full))
+  return REVIEW_SKILLS.has(r.skill) && r.completed === true && (b?.state === 'verified' || b?.state === 'incomplete') && SHA.test(tree) && SHA.test(text(r.commit_full))
     && text(b.start_wtree).toLowerCase() === tree && text(b.end_wtree).toLowerCase() === tree;
 }
 

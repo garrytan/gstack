@@ -31,7 +31,7 @@ export interface ShipFx {
   markPrompted(): void;
   /** `finish` and `push` run on a recorded clean review of what they ship unless a test sets this false. */
   reviewed: boolean;
-  run(bin: string, args: string[], extraEnv?: Record<string, string>): { status: number | null; stdout: string; stderr: string };
+  run(bin: string, args: string[], extraEnv?: Record<string, string>, cwd?: string): { status: number | null; stdout: string; stderr: string };
   cleanup(): void;
 }
 
@@ -114,10 +114,10 @@ export function shipFixture(base: Record<string, string> = {}, feat: Record<stri
     gh: script => writeShim('gh', script),
     glab: script => writeShim('glab', script),
     markPrompted: () => { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(path.join(state, '.redact-prepush-prompted'), ''); },
-    run: (bin, args, extraEnv = {}) => {
+    run: (bin, args, extraEnv = {}, cwd = work) => {
       const runEnv = { ...env, ...extraEnv };
       if (bin === RELEASE) review(args, runEnv);
-      const r = withRecordedReview({ root, env: runEnv, reviewed: fx.reviewed }, bin, args, {}, work, () => runScriptSync(bin, args, { cwd: work, encoding: 'utf8', timeout: 300_000, env: runEnv }, { env: runEnv }));
+      const r = withRecordedReview({ root, env: runEnv, reviewed: fx.reviewed }, bin, args, {}, work, () => runScriptSync(bin, args, { cwd, encoding: 'utf8', timeout: 300_000, env: runEnv }, { env: runEnv }));
       if (bin === RELEASE && args[0] === 'finish' && r.status === 0) finishedAt = headNow();
       return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr || (r.error ? r.error.message : '') };
     },

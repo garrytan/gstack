@@ -83,7 +83,7 @@ function branch() {
       }
       ok('gstack-review-log', '--finish', token, JSON.stringify({
         skill, via: 'ship', pass: o.pass ?? 1, review_scope: 'frozen', status: open.length ? 'issues_found' : 'clean', issues_found: open.length,
-        critical: open.filter(f => f.severity === 'CRITICAL').length, informational: 0, completed: true, converged: true, findings,
+        critical: open.filter(f => f.severity === 'CRITICAL').length, informational: 0, completed: true, converged: !open.length, findings,
       }));
     },
     closed: (finding: Finding, evidence: Finding = {}): Finding => ({
@@ -198,6 +198,20 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     expectShips(b);
   }, 120_000);
 
+  test('an answer counts when the same review raises something new, so only the new finding needs another answer', () => {
+    const b = branch();
+    const other = raised('src/other.ts:1:correctness', 'HIGH');
+    b.review([critical]);
+    b.commit('src/app.ts', b.app('fixed'));
+    b.review([b.closed(critical), other], { pass: 2 });
+    b.commit('src/other.ts', 'export const other = 3;\n');
+    b.newRun();
+    b.review([]);
+    expect(b.plan().earlier_open.map((f: Finding) => f.finding)).toEqual([other.fingerprint]);
+    b.review([b.closed(other)], { pass: 2 });
+    expectShips(b);
+  }, 120_000);
+
   test('an answer logged through --findings with disposition fixed ships, and the author\'s disposition fixed alone does not', () => {
     const b = branch();
     b.review([critical]);
@@ -211,8 +225,9 @@ onPosix('a finding that a review or its owner answers still ships', () => {
 
   test('a false alarm answered with evidence at the same commit ships', () => {
     const b = branch();
-    b.review([{ ...critical, ledger_id: 'p1/adversarial-native#1', raised_by: 'adversarial-native' }, { ...critical, ledger_id: 'p1/red-team#2', raised_by: 'red-team' }]);
-    b.review([b.closed(critical)], { pass: 2 });
+    b.review([{ ...critical, ledger_id: 'p1/adversarial-native#1', raised_by: 'adversarial-native' }, { ...critical, ledger_id: 'p1/red-team#2', raised_by: 'red-team' }], { recorded: true });
+    b.newRun();
+    b.review([b.closed(critical)], { recorded: true });
     expectShips(b);
   }, 120_000);
 
@@ -285,6 +300,31 @@ onPosix('the reviewer is asked about each open finding by id', () => {
     b.review([{ ...b.closed(critical), disposition: 'fixed' }], { skill: 'adversarial-review' });
     expectShips(b);
   }, 180_000);
+
+  test('a privacy HIGH with no file outlives a change to another file when its run saved the collected findings under another name', () => {
+    const b = branch(), out = path.join(b.root, 'run', 'p1'), collected = path.join(out, 'collected-findings.jsonl'), judged = path.join(out, 'judged.jsonl');
+    b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0');
+    const mf = path.join(out, 'pass-manifest.json'), m = readManifest(mf), first = m.readers.filter(r => r.file);
+    expect(first.length).toBeGreaterThan(0);
+    for (const [i, r] of first.entries()) {
+      const who = ['--ledger', m.ledger, '--role', r.role ?? 'specialist', ...(r.name ? ['--name', r.name] : [])], reply = path.join(out, `reply-${i}.txt`);
+      fs.writeFileSync(reply, `REVIEWED_TREE: ${checkoutTree(b.work)}\n\n${i ? 'NO FINDINGS' : '1. The projection discloses a private field. Severity: High'}\nRecommendation: ship because nothing blocks\n`);
+      b.ok('gstack-review-dispatch', 'sent', ...who, '--sent', r.file!);
+      b.ok('gstack-review-dispatch', 'collect', ...who, '--output', reply, '--merged', collected, '--manifest', mf);
+    }
+    expect(fs.existsSync(path.join(out, 'merged.jsonl'))).toBe(false);
+    const found = fs.readFileSync(collected, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    expect(found).toHaveLength(1);
+    fs.writeFileSync(judged, `${JSON.stringify({ id: found[0].id, severity: 'HIGH', category: 'privacy', blocking: true })}\n`);
+    b.ok('gstack-review-dispatch', 'judge', '--ledger', m.ledger, '--merged', collected, '--judged', judged);
+    const id = `p1/${found[0].id}`;
+    b.review([{ id: found[0].id, ledger_id: id, severity: 'HIGH', category: 'privacy', summary: found[0].raw, action: 'noted', blocking: false }]);
+    expectRefused(b, id);
+    b.commit('src/other.ts', 'export const other = 3;\n');
+    b.newRun();
+    b.review([], { recorded: true });
+    expectRefused(b, id);
+  }, 120_000);
 
   test('the next review pass puts the open finding in its readers\' briefs', () => {
     const b = branch();
