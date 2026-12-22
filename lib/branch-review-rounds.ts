@@ -2148,17 +2148,24 @@ function findUnloggedPasses(cwd: string, env: Env, summary: BranchRoundSummary, 
   const branchId = createHash('sha256').update(summary.branch).digest('hex');
   const isUnlogged = (r: BranchReviewRound) => r.log_row_incomplete || ((r.status === 'in_progress' || r.status === 'stopped') && !r.evidence_paths.some(p => p.endsWith('-reviews.jsonl')));
   let rows: ReturnType<typeof readBranchShipRows> | undefined;
+  const readRows = () => (rows ??= readBranchShipRows(cwd, env, resolveStateRoot(env), { file: summary.review_log, branchId }));
+  /** A logged pass whose files can still be read, with what its rows say. */
+  const logged = (p: UnloggedPass): UnloggedPass[] | undefined => {
+    const named = loggedFindingsOf(readRows(), p);
+    return Array.isArray(named) && p.ledger && (fs.existsSync(p.ledger) || keptPassFiles(p.ledger, env)) ? [{ ...p, named, earlier: namedBefore(readRows(), p.started_at) }] : undefined;
+  };
   return [
     ...summary.records.filter(r => r.source === 'dispatch' && isAuthoritativeForChannel(r, env)).flatMap((r): UnloggedPass[] => {
       if (isUnlogged(r)) return [r];
-      const named = loggedFindingsOf(rows ??= readBranchShipRows(cwd, env, resolveStateRoot(env), { file: summary.review_log, branchId }), r);
+      const named = loggedFindingsOf(readRows(), r);
       if (named === 'no-row') return [{ ...r, known: r.blocking_open }];
-      if (!named) return [{ ...r, known: r.blocking_open, claimsCritical: claimsOpenCritical(rows, r) }];
-      return r.ledger && (fs.existsSync(r.ledger) || keptPassFiles(r.ledger, env)) ? [{ ...r, named, earlier: namedBefore(rows, r.started_at) }] : [];
+      if (!named) return [{ ...r, known: r.blocking_open, claimsCritical: claimsOpenCritical(readRows(), r) }];
+      return logged(r) ?? [];
     }),
-    ...slots.filter(v => isAuthoritativeForChannel(v, env) && !summary.records.some(r => r.out && matchesAdmittedOut(v.out, r.out))
-      && !hasVoiceRowAt(summary.review_log, v, c => resolveCommit(cwd, c, ''), Date.parse(v.started_at), env, branchId, true))
-      .map(v => ({ ...v, ledger: path.join(v.out, 'review-ledger.jsonl'), merged: path.join(v.out, 'merged.jsonl') })),
+    ...slots.filter(v => isAuthoritativeForChannel(v, env) && !summary.records.some(r => r.out && matchesAdmittedOut(v.out, r.out))).flatMap((v): UnloggedPass[] => {
+      const pass = { ...v, ledger: path.join(v.out, 'review-ledger.jsonl'), merged: path.join(v.out, 'merged.jsonl') };
+      return hasVoiceRowAt(summary.review_log, v, c => resolveCommit(cwd, c, ''), Date.parse(v.started_at), env, branchId, true) ? logged(pass) ?? [] : [pass];
+    }),
   ];
 }
 

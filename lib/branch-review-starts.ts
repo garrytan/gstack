@@ -21,6 +21,7 @@ import {
   rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers,
   VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM,
 } from './review-finding-state';
+import { ledgerIdOf } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 
 export {
@@ -819,6 +820,7 @@ export function hasVoiceRowAt(
   return false;
 }
 
+/** The blockers the voices left open at this revision, less those a later review of the same tree verified closed by their ledger id. */
 export function readVoiceOpenBlockersAt(
   reviewLogPath: string,
   rev: { head: string; tree: string },
@@ -834,20 +836,29 @@ export function readVoiceOpenBlockersAt(
   const expBid = branchId?.toLowerCase();
   const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env, rev.head);
   const out = new Set<string>();
+  const byLedgerId = new Map<string, string[]>();
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
-    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? '')) || !isAuthoritativeForChannel(r, env)) continue;
+    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !(r.skill === 'review' || VOICE_START_SKILLS.has(String(r.skill ?? ''))) || !isAuthoritativeForChannel(r, env)) continue;
     const rowBid = rowBranchIdOf(r);
     if (expBid && rowBid && rowBid !== expBid) continue;
     const rawCommit = typeof r.commit_full === 'string' && SHA40_RE.test(r.commit_full) ? r.commit_full : String(r.commit ?? '');
     if (!rawCommit) continue;
     const { head, tree } = resolveCommitFn(rawCommit);
     const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
-    if (rowTree !== rev.tree || (matchMode === 'exact' && head !== rev.head) || (matchMode === 'amended-tree' && head === rev.head)) continue;
+    if (rowTree !== rev.tree) continue;
+    const counted = r.skill !== 'review' && !(matchMode === 'exact' && head !== rev.head) && !(matchMode === 'amended-tree' && head === rev.head);
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
-    for (const b of rowOpenBlockers(eff.row, outsideDiff)) out.add(b);
+    const open = counted ? rowOpenBlockers(eff.row, outsideDiff) : [];
+    for (const b of open) out.add(b);
+    for (const f of Array.isArray(eff.row.findings) ? eff.row.findings : []) {
+      const id = f && typeof f === 'object' ? ledgerIdOf(f) : undefined;
+      if (!id) continue;
+      if (open.includes(findingId(f))) byLedgerId.set(id, [...(byLedgerId.get(id) ?? []), findingId(f)]);
+      else if (classifyFindingState(f).isClosed) for (const b of byLedgerId.get(id) ?? []) out.delete(b);
+    }
   }
   return [...out];
 }

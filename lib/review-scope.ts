@@ -22,6 +22,7 @@ import { collapseVerifiedCleanPassRowsInPlace } from './review-exact-head-cleari
 import { classifyFindingState, findingBlocks, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isGateFinding, isReopenedFinding } from './review-finding-state';
 import { carriesEarlierId, namedFingerprints, quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
 import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
+import { findingOutsidePaths } from './review-outside-defer';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
 import { parseSpecialistOutput } from './state-matrix';
 import {
@@ -405,8 +406,6 @@ type SeenFinding = {
   locus: string | null; raiser: string | null; classified: boolean; blocks: boolean; candidate: boolean;
   disposed: boolean; action?: string; gate: boolean; enforcedGate: boolean; reopened?: boolean; ledgerId?: string; bareLedgerId?: string;
   fromClearedHydrated?: boolean; fromUnhydratedClearedPass?: boolean; fromUncleanRow?: boolean;
-  /** The row records it fixed, closed or proven outside the diff: only that answers a protected finding (LedgerBlocker.protectedFile). */ answered?: boolean;
-  /** That answer is a deferral outside the diff, which the ledger's own file must bear out. */ outside?: boolean;
   fingerprint?: string; fallbackLabel?: string; legacy?: { bareId: string; pass?: number; unverified: boolean };
 };
 
@@ -642,6 +641,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const placeOf = new Map(ledgers.flatMap(l => l.flatMap(b => (b.key ? [[b.key, b.locus] as const] : []))));
   const earlier = namedFingerprints(rows.filter(r => r && r.via === 'ship' && isAuthoritativeForChannel(r) && rowTime(r) < sinceMs));
   const seen = new Map<string, SeenFinding>(), deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
+  // What the last row carrying a ledger finding's own id says of it: closed or not, or the files a deferral outside the diff names.
+  const answers = new Map<string, boolean | string[]>();
   const unreadReasons: string[] = [];
   /** Each finding whose ledger_id no ledger holds, with the first row that named it. */
   const misnamed = new Map<string, { reason: string; row: number }>(), firstNamed = new Map<string, number>();
@@ -735,8 +736,6 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         disposed: unrecordedOpen ? false : (!!prior?.disposed || disposedNow),
         action: verifiedGateClosed ? 'restored' : (openForSummary ? 'open' : (typeof f.action === 'string' ? f.action : (closedWithoutAction ? 'fixed' : prior?.action))),
         gate: !!prior?.gate || isGateFinding(f),
-        answered: verifiedGateClosed || cs.isClosed || (!hasAnyStateToken && !!prior?.answered),
-        outside: cs.isVerifiedOutsideDeferred,
         enforcedGate: !!prior?.enforcedGate || isEnforcedGateFinding(f),
         ...(prior?.fromClearedHydrated || rowIsClearedHydrated ? { fromClearedHydrated: true } : {}),
         ...(prior?.fromUnhydratedClearedPass || (rowInClearedPass && !rowIsClearedHydrated && !disposedNow && isBlockingEntry) ? { fromUnhydratedClearedPass: true } : {}),
@@ -749,6 +748,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ...(legacy ? { legacy } : {}),
       });
       if (closedWithoutAction) for (const [k, s] of answered.slice(1)) { s.disposed = true; s.action = 'fixed'; fixed.add(k); }
+      const ownKey = resolvedLedgerId ?? (ledgerKeys.has(f.fingerprint) ? f.fingerprint as string : undefined);
+      if (ownKey && (hasAnyStateToken || !answers.has(ownKey))) answers.set(ownKey, cs.isVerifiedOutsideDeferred ? findingOutsidePaths(f) ?? false : verifiedGateClosed || cs.isClosed);
       if (openForSummary || unrecordedOpen) { deferred.delete(id); noted.delete(id); fixed.delete(id); }
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted' && !openForSummary) noted.add(id);
@@ -776,15 +777,16 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const by = b.id.startsWith('fix-check') ? null : raiserOf(b.id);
       const key = b.key ?? b.id;
       const open = ([k]: [string, SeenFinding]) => !paired.has(`${n}\0${k}`);
-      // Two findings can share a line and a topic, so only its own id answers one that is protected or that nobody named; without that row it stays unrecorded.
-      const byId = b.protectedFile !== undefined || !!b.unnamed;
+      // Two findings can share a line and a topic, so only a row carrying its own id answers a held one; without that row it stays unrecorded.
+      const byId = b.heldFile !== undefined, answer = answers.get(key);
+      const answered = Array.isArray(answer) ? !!b.heldFile && answer.includes(b.heldFile) && !!options?.outsideDiff?.(b.heldFile) : !!answer;
       const id = [...seen].find(e => open(e) && (e[1].ledgerId === key || (byId && e[0] === key)))?.[0]
         ?? (b.locus && !byId ? [...seen].find(e => open(e) && !e[1].ledgerId && !e[1].bareLedgerId && e[1].candidate && e[1].locus === b.locus && (!e[1].raiser || !by || e[1].raiser === by))?.[0] : undefined);
       if (id) {
         paired.add(`${n}\0${id}`); pairedIds.add(id);
         const s = seen.get(id)!;
-        if (b.protectedFile !== undefined && (s.outside ? !(b.protectedFile && options?.outsideDiff?.(b.protectedFile)) : !s.answered && !s.blocks)) {
-          s.blocks = true; s.action = 'open'; deferred.delete(id); noted.delete(id);
+        if (byId && !answered && (!s.blocks || (s.disposed && s.action !== 'open'))) {
+          s.blocks = true; s.action = 'open'; deferred.delete(id); noted.delete(id); fixed.delete(id);
         }
         if (!verifiedCleared(n)) unclearedPairedIds.add(id);
         if (!((ledgerPasses[lastPaired.get(id) ?? -1]?.started ?? -Infinity) > (ledgerPasses[n]?.started ?? -Infinity))) lastPaired.set(id, n);

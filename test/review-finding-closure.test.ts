@@ -723,7 +723,7 @@ onPosix('the reviewer is asked about each open finding by id', () => {
 
   const listed = (b: Branch): string[] => (b.plan().earlier_open ?? []).map((f: Finding) => f.finding);
   /** One dispatched pass, both stages: its first reader reports `found`, each later one answers every earlier finding the plan lists. */
-  function readPass(b: Branch, n: number, found: Finding | null, run = 'run'): string {
+  function readPass(b: Branch, n: number, found: Finding | null, run = 'run', reply1 = JSON.stringify(found)): string {
     const earlier: string[] = found ? [] : listed(b);
     const out = path.join(b.root, run, `p${n}`), mf = path.join(out, 'pass-manifest.json'), judged = path.join(out, 'judged.jsonl');
     b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', `p${n}`, '--', '--gate-tagged', '0');
@@ -732,7 +732,7 @@ onPosix('the reviewer is asked about each open finding by id', () => {
       for (const r of readManifest(mf).readers.filter(x => x.file && !done.has(x.reader))) {
         const who = ['--ledger', ledger, '--role', r.role ?? 'specialist', ...(r.name ? ['--name', r.name] : [])], reply = path.join(out, `reply-${done.size}.txt`), brief = fs.readFileSync(r.file!, 'utf8');
         for (const id of earlier) expect(brief).toContain(`\`${id}\``);
-        fs.writeFileSync(reply, `REVIEWED_TREE: ${checkoutTree(b.work)}\n${earlier.map(id => `EARLIER_CLOSED: ${id} | read src/app.ts:3, every row is kept\n`).join('')}\n${found && !done.size ? JSON.stringify(found) : 'NO FINDINGS'}\nRecommendation: ship because nothing else blocks\n`);
+        fs.writeFileSync(reply, `REVIEWED_TREE: ${checkoutTree(b.work)}\n${earlier.map(id => `EARLIER_CLOSED: ${id} | read src/app.ts:3, every row is kept\n`).join('')}\n${found && !done.size ? reply1 : 'NO FINDINGS'}\nRecommendation: ship because nothing else blocks\n`);
         b.ok('gstack-review-dispatch', 'sent', ...who, '--sent', r.file!);
         b.ok('gstack-review-dispatch', 'collect', ...who, '--output', reply, '--merged', merged, '--manifest', mf);
         for (const st of [['intent'], ['created', '--path', '1'], ['collected', '--output', reply]]) b.ok('gstack-review-dispatch', 'mark', '--manifest', mf, '--reader', r.reader, '--state', ...st);
@@ -768,6 +768,53 @@ onPosix('the reviewer is asked about each open finding by id', () => {
       }
     }, 240_000);
   }
+
+  const ordinary = raised(CORRECTNESS, 'CRITICAL'), minor = { ...ordinary, severity: 'INFORMATIONAL', blocking: false };
+  const ruledNotes = (b: Branch) => b.ok('gstack-approvals', 'rulings').out.split('\n').filter(l => l.includes('Ruled note:')).join('\n');
+  const rule = (b: Branch, finding: string) => b.ok('gstack-approvals', 'rule', '--finding', finding, '--head', b.head(), '--reason', 'bounded and reversible', '--words', 'ship it as a note', '--by', 'Pat Reviewer');
+  for (const [how, row, by] of [
+    ['a minor note', () => ({ ...minor, action: 'noted' }), 'reader'],
+    ['a HIGH note', () => ({ ...minor, severity: 'HIGH', action: 'noted' }), 'owner'],
+    ['minor and fixed', () => ({ ...minor, action: 'fixed' }), 'reader'],
+    ['a minor note without its id', () => ({ ...minor, action: 'noted', ledger_id: undefined }), 'reader'],
+  ] as Array<[string, () => Finding, 'reader' | 'owner']>) {
+    test(`a critical the judge confirmed and its author logged as ${how} stays open until ${by === 'reader' ? 'a reviewer answers it' : 'its owner rules on it'}`, () => {
+      const b = branch(), run = path.join(b.root, 'run'), id = readPass(b, 1, ordinary);
+      b.review([{ ledger_id: id, ...row() }]);
+      const before = b.ship({ ledgers: run, refused: true });
+      expect([before.written, before.err.includes(CORRECTNESS)], before.err).toEqual([false, true]);
+      expect(listed(b)).toEqual([CORRECTNESS]);
+      if (by === 'owner') rule(b, CORRECTNESS);
+      else {
+        b.commit('src/app.ts', b.app('fixed'));
+        expect(b.ship({ ledgers: run, refused: true }).written).toBe(false);
+        expect(listed(b)).toEqual([CORRECTNESS]);
+        readPass(b, 2, null);
+        b.review([], { pass: 2 });
+      }
+      const shipped = b.ship({ ledgers: run, refused: true, body: ruledNotes(b) });
+      expect(shipped.written, shipped.err).toBe(true);
+    }, 240_000);
+  }
+
+  test('a confirmed critical its author logged as minor and confirmed fixed waits for the ruling on the id that row gave it', () => {
+    const b = branch(), run = path.join(b.root, 'run'), id = readPass(b, 1, ordinary, 'run', '[CRITICAL] src/app.ts:3 the total drops the last row');
+    b.review([{ ...b.closed(minor), blocking: false, ledger_id: id }], { asRead: true });
+    expect(b.ship({ ledgers: run, refused: true }).written).toBe(false);
+    expect(listed(b)).toEqual([`src/app.ts:3:${id}`]);
+    rule(b, CORRECTNESS);
+    const shipped = b.ship({ ledgers: run, refused: true, body: ruledNotes(b) });
+    expect(shipped.written, shipped.err).toBe(true);
+  }, 240_000);
+
+  test('a ruling on another line a row gave a confirmed critical does not close it', () => {
+    const b = branch(), id = readPass(b, 1, ordinary);
+    b.review([{ ...note('src/app.ts:6:style', 'INFORMATIONAL'), ledger_id: id }]);
+    rule(b, 'src/app.ts:6:style');
+    const r = b.ship({ ledgers: path.join(b.root, 'run'), refused: true });
+    expect([r.written, r.err.includes(CORRECTNESS)], r.err).toEqual([false, true]);
+  }, 240_000);
+
   /** The row's finding with its fix confirmed, carrying `ledger_id` when one is given. */
   const confirms = (b: Branch, f: Finding, ledger_id?: string): Finding => ({ ...b.closed(f), ...(ledger_id ? { ledger_id } : {}) });
 

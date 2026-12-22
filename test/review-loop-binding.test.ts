@@ -60,7 +60,7 @@ describe('review loop counts bind by finding id (GST-1168)', () => {
     const id = 'p1/specialist-batched#1', before = row('review', -600, [{ fingerprint: 'src/a.ts:3:bounds', severity: 'CRITICAL', action: 'open', blocking: true, ledger_id: id }]);
     const old = { fingerprint: 'src/a.ts:3:bounds', severity: 'CRITICAL', status: 'verified_closed', disposition: 'fixed', ledger_id: id };
     const found = { fingerprint: 'src/a.ts:12:performance', severity: 'CRITICAL', action: 'open', blocking: true, ledger_id: id };
-    const sum = (findings: object[], locus: string | null = 'src/a.ts:12', history = [before]) =>
+    const sum = (findings: Record<string, unknown>[], locus: string | null = 'src/a.ts:12', history = [before]) =>
       summarizeReviewLoop([...history, row('review', 1, findings)], SINCE, [[blocker('p1', 'specialist-batched#1', locus)]], [pass(0, [id])]);
     for (const locus of ['src/a.ts:12', null]) expect(sum([old], locus), String(locus)).toMatchObject({ blocking_found: 2, fixed: 1, unrecorded: 1 });
     for (const both of [[found, old], [old, found]]) expect(sum(both)).toMatchObject({ blocking_found: 2, fixed: 1, open: [{ id, fingerprint: found.fingerprint }] });
