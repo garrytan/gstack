@@ -117,7 +117,7 @@ function check(args: string[]): number {
     if (!json) for (const f of shape) process.stdout.write(bodyFindingLine(f, older || severity === 'warned') + '\n');
     findings.push(...shape.map(f => ({ ...f, severity: older ? 'warned' : severity })));
   }
-  if (annotate) for (const f of findings) if (f.severity === 'warned') process.stdout.write(warningAnnotation('Wording, does not block', `"${clean(f.match)}" (${f.code} ${f.kind}): ${f.hint}`) + '\n');
+  if (annotate) for (const f of findings) if (f.severity === 'warned') process.stdout.write(warningAnnotation('Wording (not blocking)', `"${clean(f.match)}" (${f.code} ${f.kind}): ${f.hint}`) + '\n');
   const refused = findings.filter(f => f.severity === 'refused').length;
   const warned = findings.length - refused;
   return done(refused ? `refused=${refused}${warned ? ` warned=${warned}` : ''}` : warned ? `warned=${warned}` : 'ok', findings);

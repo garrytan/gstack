@@ -67,7 +67,7 @@ function main(argv: string[]): number {
   }
   if (flags.has('--json')) process.stdout.write(JSON.stringify({ findings: result.findings, scanned: result.scanned, empty: result.empty }, null, 2) + '\n');
   else process.stdout.write(renderProseLint(result));
-  if (flags.has('--annotate')) for (const f of result.findings) process.stdout.write(warningAnnotation('Wording, does not block', `${f.rule} "${f.match}": ${f.hint}`, { file: f.file, line: f.line }) + '\n');
+  if (flags.has('--annotate')) for (const f of result.findings) process.stdout.write(warningAnnotation('Wording (not blocking)', `${f.rule} "${f.match}": ${f.hint}`, { file: f.file, line: f.line }) + '\n');
   if (result.findings.length && flags.has('--gate')) {
     process.stderr.write(resultLine('gstack-prose-lint', 'PROSE_LINT_FOUND', `${result.findings.length} finding${result.findings.length === 1 ? '' : 's'}`) + '\n');
     return EXIT.fail;

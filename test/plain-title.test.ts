@@ -253,7 +253,7 @@ describe('bin/gstack-plain-title', () => {
   test('findings warn and exit 0 by default, and --annotate prints one escaped ::warning line each', () => {
     const r = run(dirs.policy, ['check', '--title', 'fix(a\n::error::x): pregate', '--annotate']);
     expect([r.status, r.last]).toEqual([0, 'PLAIN_TITLE: warned=2']);
-    expect(r.stdout.split('\n').filter(l => l.startsWith('::')).map(l => l.split('::')[1])).toEqual(['warning title=Wording, does not block', 'warning title=Wording, does not block'].map(l => l.replace(', ', '%2C ')));
+    expect(r.stdout.split('\n').filter(l => l.startsWith('::')).map(l => l.split('::')[1])).toEqual(Array(2).fill('warning title=Wording (not blocking)'));
     expect(run(dirs.policy, ['check', '--title', 'Plain words', '--annotate']).stdout).toBe('PLAIN_TITLE: ok\n');
     expect(run(dirs.policy, ['check', '--title', 'x', '--annotate', '--json']).status).toBe(2);
   });
