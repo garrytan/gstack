@@ -1322,6 +1322,7 @@ function evaluateReadOnlyReviewAuth(
   }
   const explicit = readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head);
   if (explicit) return { ok: true, auth: { kind: 'approved', ...explicit } };
+  if (opts.requireReadOnlyApproval === true) return { ok: false };
   if (!allowSameHeadActive && !opts.postReview) return { ok: false };
   const capMode = resolveReviewCapMode(env);
   if (capMode.resolved === 'invalid_fail_closed') {
@@ -2790,6 +2791,14 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
       || (opts.kind === 'pass' && !opts.voicesOnly)
       || (opts.kind === 'render' && opts.role === 'targeted'))
     && (!capRefusedHere || (cleanUnchangedTree && evaluateRuledEditsAt(cwd, env, summary, rev.head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped }).ok));
+  if (summary.rescope_predecessor_hint) {
+    const rescopeCeiling = checkExplicitConvergenceCeilings(env, summary);
+    if (rescopeCeiling) {
+      const code = /elapsed/i.test(rescopeCeiling) ? 'stop_objective_elapsed_ceiling' : /cost/i.test(rescopeCeiling) ? 'stop_objective_cost_ceiling' : 'stop_rollback_active';
+      const why = `convergence stopped (${code}: ${rescopeCeiling})`;
+      return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
+    }
+  }
   const nonConvOverCap = !isConvergenceManifest && summary.rounds > summary.cap;
   if ((!nonConvOverCap && ((matched && !matchedFinalized) || sharedVoicesContinue)) || (meta.voices_only && matchedVoice && sameStep9 && !voiceDone) || targetedManifestAllowed || (summary.rounds < summary.cap && !blockerCapRefusalAtHead)) return { allowed: true, mode: 'resume', summary, lines: [] };
   const why = matchedFinalized && isVoicesCall && !cleanUnchangedTree
@@ -3217,10 +3226,30 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       };
     }
     if (summary.rounds < summary.cap) {
+      if (summary.rescope_predecessor_hint) {
+        const rescopeCeiling = checkExplicitConvergenceCeilings(env, summary);
+        if (rescopeCeiling) {
+          const code = /elapsed/i.test(rescopeCeiling) ? 'stop_objective_elapsed_ceiling' : /cost/i.test(rescopeCeiling) ? 'stop_objective_cost_ceiling' : 'stop_rollback_active';
+          const why = `convergence stopped (${code}: ${rescopeCeiling})`;
+          const lines = formatCapEscalation(summary, why, env);
+          return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
+        }
+      }
       return { allowed: true, mode: 'retry-incomplete', summary, supersedes: failedSameRev.id, lines: [`ROUND_RETRY: superseding incomplete pass ${failedSameRev.pass_id ?? failedSameRev.id} on exact ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)} without consuming an extra round`] };
     }
   }
-  if (summary.rounds < summary.cap && !blockerCapRefusalAtHead) return { allowed: true, mode: 'normal', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
+  if (summary.rounds < summary.cap && !blockerCapRefusalAtHead) {
+    if (summary.rescope_predecessor_hint) {
+      const rescopeCeiling = checkExplicitConvergenceCeilings(env, summary);
+      if (rescopeCeiling) {
+        const code = /elapsed/i.test(rescopeCeiling) ? 'stop_objective_elapsed_ceiling' : /cost/i.test(rescopeCeiling) ? 'stop_objective_cost_ceiling' : 'stop_rollback_active';
+        const why = `convergence stopped (${code}: ${rescopeCeiling})`;
+        const lines = formatCapEscalation(summary, why, env);
+        return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
+      }
+    }
+    return { allowed: true, mode: 'normal', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
+  }
 
   const gateFCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   const hasUnlocatedAtHead = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && r.unlocated_blocking)
@@ -4004,7 +4033,7 @@ export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { ru
 export function recordDispatchedRound(
   cwd: string,
   env: Env,
-  opts: { out: string; passId: string; ledger: string; merged: string; base: string; mergeBase?: string; baseSha?: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; postReview?: boolean; nextStep?: string; readOnly?: boolean; blockingOpen?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; hosted?: HostedPrSnapshot; prBody?: string; lockOpts?: LedgerLockOptions; claimedTaskId?: string },
+  opts: { out: string; passId: string; ledger: string; merged: string; base: string; mergeBase?: string; baseSha?: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; postReview?: boolean; requireReadOnlyApproval?: boolean; nextStep?: string; readOnly?: boolean; blockingOpen?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; hosted?: HostedPrSnapshot; prBody?: string; lockOpts?: LedgerLockOptions; claimedTaskId?: string },
 ): { ok: true; gate: DispatchGateResult; round?: BranchReviewRound } | { ok: false; gate: DispatchGateResult } {
   let caughtError: string | null = null;
   let held:
@@ -4016,7 +4045,7 @@ export function recordDispatchedRound(
     held = withGateLock(cwd, () => withBranchLedgerLock(cwd, env, opts.branch, () => withContinuityProjectLock(cwd, env, () => {
     const gate = evaluateDispatchGate(cwd, env, {
       kind: 'pass', out: opts.out, passId: opts.passId,
-      voicesOnly: opts.voicesOnly, auditOnly: opts.auditOnly, postReview: opts.postReview, nextStep: opts.nextStep, readOnly: opts.readOnly, blockingOpen: opts.blockingOpen, branch: opts.branch, base: opts.base,
+      voicesOnly: opts.voicesOnly, auditOnly: opts.auditOnly, postReview: opts.postReview, requireReadOnlyApproval: opts.requireReadOnlyApproval, nextStep: opts.nextStep, readOnly: opts.readOnly, blockingOpen: opts.blockingOpen, branch: opts.branch, base: opts.base,
       priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last,
       hosted: opts.hosted, prBody: opts.prBody, claimedTaskId: opts.claimedTaskId,
     });

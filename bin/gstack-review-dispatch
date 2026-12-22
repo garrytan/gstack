@@ -728,9 +728,13 @@ function pass(): number {
   const preHistory = parsePlanHistoryArgs(planArgs);
   const hydratedPass = hydrateOrRefuse('pass', preRoot, base, preHistory);
   if (!hydratedPass) return EXIT.refused;
-  const effectivePlanArgs = hydratedPass.priorRounds > preHistory.priorRounds || hydratedPass.priorFull > preHistory.priorFull
+  const requireRoApproval = own.includes('--require-read-only-approval') || planArgs.includes('--require-read-only-approval');
+  const baseEffectivePlanArgs = hydratedPass.priorRounds > preHistory.priorRounds || hydratedPass.priorFull > preHistory.priorFull
     ? withPriorPlanArgs(planArgs, hydratedPass.priorRounds, hydratedPass.priorFull)
     : planArgs;
+  const effectivePlanArgs = requireRoApproval && !baseEffectivePlanArgs.includes('--require-read-only-approval')
+    ? [...baseEffectivePlanArgs, '--require-read-only-approval']
+    : baseEffectivePlanArgs;
   const text = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, false);
   if (text.stopLine) { process.stderr.write(text.stopLine + '\n'); return EXIT.fail; }
   if (text.status !== 0) { process.stdout.write(text.stdout ?? ''); process.stderr.write(text.stderr ?? ''); return EXIT.fail; }
@@ -886,7 +890,7 @@ function pass(): number {
   if (needsRoundRecord) {
     const admitted = recordDispatchedRound(root, process.env, {
       out, passId: id, ledger: passLedger, merged: passMerged, base, mergeBase: mergeBase ?? undefined, baseSha,
-      run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
+      run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), requireReadOnlyApproval: effectivePlanArgs.includes('--require-read-only-approval'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
       hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
     });
     if (!admitted.ok) {

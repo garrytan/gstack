@@ -499,19 +499,21 @@ export function evaluateTaskContinuity(
       });
     }
     const blockingDispatchR = holds.blocking_dispatch || carried.persisted_convergence_rollback || curConvBlocked || localState.stopLocked;
-    const blockingShipR = holds.blocking_ship || carried.persisted_convergence_rollback || localOpen || opts.localFullCleanAtHead !== true;
+    const blockingShipBaseR = holds.blocking_ship || carried.persisted_convergence_rollback || localOpen || opts.localFullCleanAtHead !== true;
     const latestByCmdR = new Map<string, TaskTestReceipt>(); for (const r of gov.receipts) latestByCmdR.set(r.command, r);
     const latestRecsR = [...latestByCmdR.values()], staleIdsR = latestRecsR.filter(r => !(r.status === 'pass' && !rev.dirty && r.tree === rev.tree && r.merge_base === mb && r.diff_sha256 === dsha)).map(r => r.id), receiptsFreshR = latestRecsR.length > 0 && staleIdsR.length === 0;
     const trMs = tsOf(tr.recorded_at);
     const succApprs = gov.approvals.filter(a => a.approved_head !== snap.head && tsOf(a.approved_at) >= trMs);
     const latestApprR = succApprs.at(-1) ?? null;
-    const apprValidR = Boolean(latestApprR && !rev.dirty && latestApprR.approved_head === rev.head && latestApprR.approved_tree === rev.tree && !blockingShipR && !blockingDispatchR && opts.localFullCleanAtHead === true);
+    const apprValidR = Boolean(latestApprR && !rev.dirty && latestApprR.approved_head === rev.head && latestApprR.approved_tree === rev.tree && !blockingShipBaseR && !blockingDispatchR && opts.localFullCleanAtHead === true);
+    const blockingShipR = blockingShipBaseR || !receiptsFreshR || !apprValidR;
     const apprReasonR = !latestApprR ? 'rescope_successor transfers no approval; fresh exact-head approval required after clean review' : !apprValidR ? 'fresh exact-head approval on successor requires clean full review and zero holds' : 'fresh exact-head approval verified for successor HEAD+tree';
+    const shipHoldReasonR = !receiptsFreshR ? 'rescope_successor requires fresh passing test receipts at HEAD before shipping' : apprReasonR;
     const changedFilesR = (gitOut(cwd, ['-c', 'diff.ignoreSubmodules=none', '-c', `diff.orderFile=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`, '-c', 'diff.relative=false', 'diff', '--ignore-submodules=none', '--no-relative', '--name-only', '--no-renames', snap.tree, rev.tree]) ?? '').split('\n').map(s => s.trim()).filter(Boolean);
     const stopWhyR = holds.stop_owner_hold && !carried.persisted_convergence_rollback && !curConvBlocked && !localState.stopLocked ? 'stop_owner_hold active' : (curConvBlocked || carried.persisted_convergence_rollback) ? 'persisted convergence rollback or stop lock active' : 'local permanent stop lock active (stop_retroactive_unlock_forbidden)';
     const actionR = blockingDispatchR ? 'blocked_by_hold' : 'full_review_required';
     return {
-      status: 'verified_changed', reason: blockingDispatchR ? stopWhyR : rescopeEval.reason, task_id: task.task_id,
+      status: 'verified_changed', reason: blockingDispatchR ? stopWhyR : (opts.localFullCleanAtHead === true && blockingShipR ? shipHoldReasonR : rescopeEval.reason), task_id: task.task_id,
       predecessor_branch: snap.branch, predecessor_head: snap.head, predecessor_tree: snap.tree, predecessor_merge_base: snap.merge_base,
       current_branch: rev.branch, current_head: rev.head, current_tree: rev.tree, current_merge_base: mb, current_diff_sha256: dsha,
       exact_head_matches: false, exact_content_matches: false, carried_history: carried, changed_files: changedFilesR,

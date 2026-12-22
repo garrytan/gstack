@@ -432,6 +432,44 @@ describe.skipIf(process.platform === 'win32')('r5: exact-head approval-race corr
     expect(permCli.status).toBe(EXIT.refused);
     expect(String(permCli.stdout) + String(permCli.stderr)).toContain('stop_retroactive_unlock_forbidden');
     expect(String(permCli.stdout) + String(permCli.stderr)).not.toContain('READ_ONLY_APPROVAL_MISSING');
+
+    // --post-review --require-read-only-approval on a clean 2-round branch with a clean descendant commit
+    // MUST NOT fall back to self-verified without a persisted read_only_review row
+    const cleanBranch = 'fix/clean-post-review-require-ro';
+    const fxClean = makeFixture(cleanBranch);
+    const cr1 = fxClean.commitFile('src/session-lock.ts', 'export function acquireLock(id: string): boolean { return id.length > 1; }\n', 'r1');
+    fxClean.logReview({ pass: 1, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+    const cr2 = fxClean.commitFile('src/session-lock.ts', 'export function acquireLock(id: string): boolean { return id.length > 2; }\n', 'r2');
+    fxClean.logReview({ pass: 2, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+    fxClean.writeRounds(cleanBranch, [
+      { id: 'c-r1', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: cr1.head, tree: cr1.tree, wtree: cr1.tree, started_at: new Date(Date.now() - 120_000).toISOString(), completed_at: new Date(Date.now() - 110_000).toISOString(), status: 'clean', blocking_open: [], evidence_paths: [] },
+      { id: 'c-r2', pass_id: 'p2', round_kind: 'full', source: 'dispatch', head: cr2.head, tree: cr2.tree, wtree: cr2.tree, started_at: new Date(Date.now() - 60_000).toISOString(), completed_at: new Date(Date.now() - 50_000).toISOString(), status: 'clean', blocking_open: [], evidence_paths: [] },
+    ], []);
+    const cr3 = fxClean.commitFile('src/session-lock.ts', 'export function acquireLock(id: string): boolean { return id.length > 3; }\n', 'r3 descendant');
+    const cleanLoc = branchRoundsPath(fxClean.dir, fxClean.env, cleanBranch);
+    const reqGate = evaluateDispatchGate(fxClean.dir, fxClean.env, {
+      kind: 'pass', base: 'main', nextStep: 'full', readOnly: true, postReview: true, requireReadOnlyApproval: true,
+    });
+    expect(reqGate?.allowed).toBe(false);
+    expect(reqGate?.readOnlyApprovalMissing).toBe(true);
+    expect(reqGate?.reason).toContain('READ_ONLY_APPROVAL_MISSING');
+    const reqCli = fxClean.run('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(mkTmp('rs-out-req-ro-'), 'p3'), '--pass', 'p3',
+      '--require-read-only-approval', '--', '--post-review', '--adversarial-ran',
+    ]);
+    expect(reqCli.status).toBe(EXIT.refused);
+    expect(String(reqCli.stdout) + String(reqCli.stderr)).toContain('READ_ONLY_APPROVAL_MISSING');
+    expect(readBranchRoundLedger(cleanLoc.file, cleanBranch, cleanLoc.slug).stops).toHaveLength(0);
+    expect(fxClean.run('gstack-approvals', [
+      'add', '--ask', `Authorize post-review read-only pass at ${cr3.head}`,
+      '--scope', `read_only_review ${cr3.head}`, '--words', 'Approved explicit post-review',
+      '--by', 'Captain Lead', '--outcome', 'approved', '--branch', cleanBranch,
+    ]).status).toBe(0);
+    const reqGateAfter = evaluateDispatchGate(fxClean.dir, fxClean.env, {
+      kind: 'pass', base: 'main', nextStep: 'full', readOnly: true, postReview: true, requireReadOnlyApproval: true,
+    });
+    expect(reqGateAfter?.allowed).toBe(true);
+    expect(reqGateAfter?.mode).toBe('read-only-verify');
   }, 60_000);
 
   test('gstack-approvals verify rejects wrong-HEAD, self-actor, and rejected read_only_review approvals', () => {
@@ -586,6 +624,14 @@ describe.skipIf(process.platform === 'win32')('r5: bounded rescope_successor tra
     expect(sumBefore!.unresolved_blockers.length).toBeGreaterThan(0);
     expect(sumBefore!.evidence.valid).toBe(false);
 
+    // Below-cap inherited spending/elapsed ceiling check: predecessor carried $60.75 / 2400s, so Pass 1 MUST halt if ceiling is exceeded
+    const belowCapCostBlocked = evaluateDispatchGate(fx.dir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '50' }, { kind: 'pass', base: 'main', nextStep: 'full' });
+    expect(belowCapCostBlocked?.allowed).toBe(false);
+    expect(belowCapCostBlocked?.reason).toContain('stop_objective_cost_ceiling');
+    const belowCapElapsedBlocked = evaluateDispatchGate(fx.dir, { ...fx.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '0.5' }, { kind: 'pass', base: 'main', nextStep: 'full' });
+    expect(belowCapElapsedBlocked?.allowed).toBe(false);
+    expect(belowCapElapsedBlocked?.reason).toContain('stop_objective_elapsed_ceiling');
+
     const gatePass1 = evaluateDispatchGate(fx.dir, fx.env, { kind: 'pass', base: 'main', nextStep: 'full' });
     expect(gatePass1?.allowed).toBe(true);
     expect(gatePass1?.mode).toBe('normal');
@@ -597,8 +643,15 @@ describe.skipIf(process.platform === 'win32')('r5: bounded rescope_successor tra
       status: 'clean', blocking_open: [], evidence_paths: [],
     }], []);
 
-    const shipAfterClean = unresolvedCapStopAt(fx.dir, fx.env, { branch: succBranch, head: succTip.head, tree: succTip.tree, base: 'main' });
-    expect(shipAfterClean.blocked).toBe(false);
+    // Clean local full review alone MUST STILL keep blocking_ship=true until fresh exact-head approval is recorded on successor HEAD
+    const shipCleanUnapproved = unresolvedCapStopAt(fx.dir, fx.env, { branch: succBranch, head: succTip.head, tree: succTip.tree, base: 'main' });
+    expect(shipCleanUnapproved.blocked).toBe(true);
+    if (shipCleanUnapproved.blocked) expect(shipCleanUnapproved.reason).toContain('TASK_CONTINUITY_HOLD');
+
+    // Recording fresh exact-head approval on successor HEAD after clean full review + fresh test receipts unblocks shipping
+    expect(recordExactHeadApproval(fx.dir, fx.env, { taskId, scope: 'successor exact-head ship approval', by: 'Release Owner' }).ok).toBe(true);
+    const shipAfterCleanAndApproval = unresolvedCapStopAt(fx.dir, fx.env, { branch: succBranch, head: succTip.head, tree: succTip.tree, base: 'main' });
+    expect(shipAfterCleanAndApproval.blocked).toBe(false);
   }, 60_000);
 
   test('two-pass churning fixture (stops=[], changed binding): qualifies for bounded rescope_successor and carries predecessor attempt into successor convergence', () => {
