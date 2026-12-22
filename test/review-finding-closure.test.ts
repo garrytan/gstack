@@ -69,9 +69,15 @@ function branch() {
     head: () => git('rev-parse', 'HEAD'),
     commit: (file: string, text: string, message = 'change') => { put(file, text); git('commit', '-qam', message); },
     newRun: () => { Bun.sleepSync(1_100); since = new Date().toISOString(); },
-    review: (findings: Finding[], o: { pass?: number; skill?: string } = {}) => {
+    review: (findings: Finding[], o: { pass?: number; skill?: string; file?: boolean } = {}) => {
       const open = findings.filter(f => f.action === 'open'), skill = o.skill ?? 'review';
       const token = ok('gstack-review-log', '--start', skill).out.trim().split('\n')[0]!;
+      if (o.file) {
+        const file = path.join(state, `findings-${token}.jsonl`);
+        fs.writeFileSync(file, findings.map(f => `${JSON.stringify(f)}\n`).join(''));
+        ok('gstack-review-log', '--findings', file, JSON.stringify({ skill, via: 'ship', pass: o.pass ?? 1, review_scope: 'frozen', completed: true, converged: true }), '--finish', token);
+        return;
+      }
       ok('gstack-review-log', '--finish', token, JSON.stringify({
         skill, via: 'ship', pass: o.pass ?? 1, review_scope: 'frozen', status: open.length ? 'issues_found' : 'clean', issues_found: open.length,
         critical: open.filter(f => f.severity === 'CRITICAL').length, informational: 0, completed: true, converged: true, findings,
@@ -165,6 +171,17 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     expectShips(b);
   }, 120_000);
 
+  test('an answer logged through --findings with disposition fixed ships, and the author\'s disposition fixed alone does not', () => {
+    const b = branch();
+    b.review([critical]);
+    b.commit('src/app.ts', b.app('fixed'));
+    b.newRun();
+    b.review([{ ...critical, action: undefined, disposition: 'fixed' }], { file: true });
+    expectRefused(b, PRIVACY);
+    b.review([{ ...b.closed(critical), disposition: 'fixed' }], { file: true, pass: 2 });
+    expectShips(b);
+  }, 120_000);
+
   test('a false alarm answered with evidence at the same commit ships', () => {
     const b = branch();
     b.review([{ ...critical, ledger_id: 'p1/adversarial-native#1', raised_by: 'adversarial-native' }, { ...critical, ledger_id: 'p1/red-team#2', raised_by: 'red-team' }]);
@@ -238,7 +255,7 @@ onPosix('the reviewer is asked about each open finding by id', () => {
     fs.writeFileSync(judged, '');
     b.ok('gstack-review-dispatch', 'judge', '--ledger', m.ledger, '--merged', m.merged, '--judged', judged);
     b.ok('gstack-review-dispatch', 'verify', '--ledger', m.ledger, '--manifest', mf);
-    b.review([b.closed(critical)], { skill: 'adversarial-review' });
+    b.review([{ ...b.closed(critical), disposition: 'fixed' }], { skill: 'adversarial-review' });
     expectShips(b);
   }, 180_000);
 

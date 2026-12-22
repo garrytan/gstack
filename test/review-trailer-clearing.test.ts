@@ -1763,9 +1763,9 @@ describe('Round-2 surgical rebuild: range diff-union, conjunctive openness, stri
     expect(withStateEnv(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rowsAfter, open }))).toEqual([
       { id: secId, commit: fixHead, review: fixHead },
     ]);
-    expect(withStateEnv(() => checkReviewSummary(g.f.work, ['--base', 'main', '--since', g.since, '--no-ledger']))).toBeUndefined();
     const { w } = summaryThenWrite(g, [], secFp);
     expect(w.status, w.stderr).toBe(0);
+    expect(withStateEnv(() => checkReviewSummary(g.f.work, ['--base', 'main', '--since', g.since, '--no-ledger']))).toBeUndefined();
     expect(w.stderr).toContain('REVIEW_CLEAR: ' + secId);
     // Negative control: adding an unruled second finding or a gate finding on the sibling still blocks!
     const siblingWithExtra = rowsAfter.map(r => r.skill === 'adversarial-review' && r.commit_full === fixHead

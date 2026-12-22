@@ -339,7 +339,8 @@ across passes and across /gstack-ship runs. Three things close it:
 
 - **A later completed review answers it by id.** Every reader's brief lists the
   open ids and asks for each one. The review-log row then carries the finding
-  with `"status":"verified_closed"` and `evidence`: `revision_sha`,
+  with `"status":"verified_closed"`, `"disposition":"fixed"` (or no disposition,
+  or `"action":"fixed"`, in an inline row) and `evidence`: `revision_sha`,
   `reproducer_type`, `reproducer_ref` and `verification_receipt`, naming what was
   read or run. The same form covers a fix, a false alarm and a finding that no
   longer applies.

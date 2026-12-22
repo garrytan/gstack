@@ -4508,7 +4508,7 @@ EOF`);
       const gate = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: "plan", nextStep: "done", base })!;
       return { sum, gate, cap: branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { branch: fx.branch, head: c2.head, tree: c2.tree, base }) };
     };
-    const answered = { fingerprint: "app.ts:1:bug", severity: "CRITICAL", blocking: true, status: "verified_closed", evidence: { reproducer_type: "trace_or_diff_proof", reproducer_ref: "app.ts:1", verification_receipt: "reviewer: read the fixed code" } };
+    const answered = { fingerprint: "app.ts:1:bug", severity: "CRITICAL", blocking: true, disposition: "fixed", status: "verified_closed", evidence: { reproducer_type: "trace_or_diff_proof", reproducer_ref: "app.ts:1", verification_receipt: "reviewer: read the fixed code" } };
     const cleanCases = [
       runCase("feat/r2-restored", (fx, h) => logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "clean", completed: true, converged: true, findings: [answered, { fingerprint: "app.ts:1:gate", severity: "CRITICAL", gate: "sec", gate_id: "g1", action: "restored", blocking: true, path: "app.ts", line: 1 }] }, { CLAUDE_CODE_ENTRYPOINT: "cli" })),
       runCase("feat/r2-out-def", (fx, h) => logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "clean", completed: true, converged: true, findings: [answered, { fingerprint: "untouched.ts:1:bug", severity: "CRITICAL", locus: "outside", scope: "defer", action: "deferred", blocking: true, path: "untouched.ts", line: 1 }] }), "master"),

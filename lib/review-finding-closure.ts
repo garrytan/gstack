@@ -107,19 +107,30 @@ function movedTo(cwd: string, finding: string, from: string, to: string): string
   return at ? `${at[1]}:${at[2]}:${m[3]}` : finding;
 }
 
+/** Same path and category: the only ids a moved line of `a` can have. */
+function sameSpot(a: string, b: string): boolean {
+  const x = LOCATED.exec(a), y = LOCATED.exec(b);
+  return !!x && !!y && x[1] === y[1] && x[3] === y[3];
+}
+
 export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingClosureInput): UnprovenFinding[] {
   const open = collectOpen(readBranchShipRows(cwd, env, o), makeLazyOutsideDiff(cwd, o.base, env, o.head));
-  const ok = (args: string[]) => spawnSync('git', args, { cwd, timeout: 30_000 }).status === 0;
+  const known = new Map<string, boolean>();
+  const once = (key: string, read: () => boolean): boolean => { const had = known.get(key); if (had !== undefined) return had; const v = read(); known.set(key, v); return v; };
+  const ok = (args: string[]) => once(args.join('\0'), () => spawnSync('git', args, { cwd, timeout: 30_000 }).status === 0);
+  const carries = (tree: string) => once(`carry\0${tree}`, () => checkStageTreeCarry({ workdir: cwd, base: o.base, head: o.head, env, recordedTree: tree, expectedTree: o.tree, workdirClean: true }).ok);
   const isAncestor = (a: string, b: string) => SHA.test(a) && ok(['merge-base', '--is-ancestor', a, b]);
   /** The answer still holds at the commit being shipped: the finding's files are as that review read them, or everything since is what a review carries across. */
   const stillHolds = (x: OpenFinding, r: Row): boolean => {
     const at = text(r.commit_full).toLowerCase();
-    const known = x.paths.length > 0 && x.paths.every(p => ok(['cat-file', '-e', `${x.commit}:${p}`]) || ok(['cat-file', '-e', `${at}:${p}`]));
-    return (known && isAncestor(at, o.head) && ok(['diff', '--quiet', '--no-ext-diff', '--no-textconv', at, o.head, '--', ...x.paths.map(p => `:(top,literal)${p}`)]))
-      || checkStageTreeCarry({ workdir: cwd, base: o.base, head: o.head, env, recordedTree: text(r.tree).toLowerCase(), expectedTree: o.tree, workdirClean: true }).ok;
+    const located = x.paths.length > 0 && x.paths.every(p => ok(['cat-file', '-e', `${x.commit}:${p}`]) || ok(['cat-file', '-e', `${at}:${p}`]));
+    return (located && isAncestor(at, o.head) && ok(['diff', '--quiet', '--no-ext-diff', '--no-textconv', at, o.head, '--', ...x.paths.map(p => `:(top,literal)${p}`)]))
+      || carries(text(r.tree).toLowerCase());
   };
+  const answers = (x: OpenFinding, c: { key: string; row: Row }) => c.key === x.finding
+    || (sameSpot(c.key, x.finding) && c.key === movedTo(cwd, x.finding, x.commit, text(c.row.commit_full).toLowerCase()));
   return open.filter(x => {
-    if (o.isRuled(x.finding, x.gate) || o.isRuled(movedTo(cwd, x.finding, x.commit, o.head), x.gate) || isAncestor(x.commit, o.baseRef)) return false;
-    return x.gate || !x.closures.some(c => (c.key === x.finding || c.key === movedTo(cwd, x.finding, x.commit, text(c.row.commit_full).toLowerCase())) && stillHolds(x, c.row));
+    if (isAncestor(x.commit, o.baseRef) || (!x.gate && x.closures.some(c => answers(x, c) && stillHolds(x, c.row)))) return false;
+    return !o.isRuled(x.finding, x.gate) && !o.isRuled(movedTo(cwd, x.finding, x.commit, o.head), x.gate);
   }).map(({ finding, severity, summary, commit }) => ({ finding, severity, summary, commit }));
 }
