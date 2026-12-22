@@ -18,30 +18,30 @@ import { atomicWriteSync } from './fs-atomic';
 import { isGstackActor } from './ruled-notes';
 import { withFileLock } from './spend-ledger';
 import { resolveStateRoot } from './state-root';
-import { basePolicy, git, isAncestor, riskOf, sha256, type View } from './simple-review-view';
+import { basePolicy, isAncestor, readView, riskOf, sha256, type View } from './simple-review-view';
 
 type Env = NodeJS.ProcessEnv;
 export type Mode = 'full' | 'recheck';
 export interface Blocker { id: string; path: string; line: number; harm: string; proof: string; security: boolean; raised_by: string; raised_diff: string }
-export interface Resolution { id: string; verdict: 'fixed' | 'not_a_bug'; by: string; commit: string; proof: string; security: boolean; review: number }
-export interface Review { reviewer: string; family: string; mode: Mode; commit: string; tree: string; diff_id: string; product: string[]; reply: string; reply_sha256: string; at: string }
+/** A blocker a reviewer claimed without proof. It holds the review open until a later reviewer answers it with proof. */
+export interface Claim { id: string; text: string }
+export interface Resolution { id: string; verdict: 'fixed' | 'not_a_bug'; by: string; commit: string; harm: string; proof: string; security: boolean; review: number }
+export interface Review { reviewer: string; family: string; mode: Mode; complete: boolean; commit: string; tree: string; merge_base: string; diff_id: string; product: string[]; reply: string; reply_sha256: string; at: string }
 export interface State {
-  version: 1; branch: string; commit: string | null; reviewer: string[]; open_blockers: Blocker[]; resolutions: Resolution[];
+  version: 1; branch: string; commit: string | null; reviewer: string[]; open_blockers: Blocker[]; resolutions: Resolution[]; unproven: Claim[];
   reviews: Review[];
-  /** Blockers a rejected reply claimed without proof; the next reviewer must prove or dismiss them. */
-  unproven: string[];
   spent_usd: number; unpriced: number;
 }
-export interface Reply { commit: string; tree: string; mode: Mode; checked: string[]; blockers: Array<{ path: string; line: number; harm: string; proof: string; security: boolean }>; recheck: Array<{ id: string; verdict: string; proof: string }>; notes: string[] }
+export interface Reply { commit: string; tree: string; mode: Mode; checked: string[]; blockers: Array<{ path: string; line: number; harm: string; proof: string; security: boolean }>; claims: string[]; recheck: Array<{ id: string; verdict: string; proof: string }>; notes: string[] }
 export interface Status { open: Blocker[]; needs: string[]; families: string[] }
 
 const REVIEW_REJECTION = /^\s*read_only_review\b/i;
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const texts = (v: unknown): v is string[] => Array.isArray(v) && v.every(text);
 
-/** A complete reply, or why it is not one. An incomplete reply is never a pass; claims it could not prove are returned so they are not lost. */
-export function parseReply(raw: string): { ok: true; reply: Reply } | { ok: false; reason: string; claims: string[] } {
-  const no = (reason: string, claims: string[] = []) => ({ ok: false as const, reason, claims });
+/** A usable reply, or why it is not one. An unusable reply is never a pass. Blockers without proof come back as claims. */
+export function parseReply(raw: string): { ok: true; reply: Reply } | { ok: false; reason: string } {
+  const no = (reason: string) => ({ ok: false as const, reason });
   if (!raw.trim()) return no('the reply is empty');
   const fences = [...raw.matchAll(/^```json\s*\n([\s\S]*?)\n```\s*$/gm)];
   let r: any;
@@ -55,9 +55,8 @@ export function parseReply(raw: string): { ok: true; reply: Reply } | { ok: fals
     if (!proven) claims.push(`${b?.path ?? 'unknown file'}:${b?.line ?? '?'} ${b?.harm ?? 'no description'}`);
     else blockers.push({ path: text(b.path) ? b.path : 'unknown file', line: Number.isInteger(b.line) ? b.line : 0, harm: b.harm, proof: `${b.proof.kind}: ${b.proof.detail}`, security: b.security !== false });
   }
-  if (claims.length) return no(`${claims.length} blocker(s) came without a harm and a test, reproduction or trace: ${claims.join('; ')}`, claims);
   const recheck = r.recheck.filter((c: any) => c && text(c.id) && text(c.verdict)).map((c: any) => ({ id: c.id, verdict: c.verdict, proof: text(c.proof) ? c.proof : '' }));
-  return { ok: true, reply: { commit: r.commit, tree: r.tree, mode: r.mode, checked: r.checked, blockers, recheck, notes: r.notes } };
+  return { ok: true, reply: { commit: r.commit, tree: r.tree, mode: r.mode, checked: r.checked, blockers, claims, recheck, notes: r.notes } };
 }
 
 export interface Store { file: string; replies: string }
@@ -67,22 +66,24 @@ export function storeFor(cwd: string, branch: string, env: Env = process.env): S
 }
 
 /** Replays the saved replies in order. The only way a blocker opens or closes. */
-function fold(reviews: readonly Review[], replies: readonly Reply[]): Pick<State, 'open_blockers' | 'resolutions'> {
-  let open: Blocker[] = [];
+function fold(reviews: readonly Review[], replies: readonly Reply[]): Pick<State, 'open_blockers' | 'resolutions' | 'unproven'> {
+  let open: Blocker[] = [], unproven: Claim[] = [];
   const resolutions: Resolution[] = [];
   reviews.forEach((review, i) => {
     const reply = replies[i]!;
     for (const c of reply.recheck) {
+      if (c.proof && (['fixed', 'not_a_bug'].includes(c.verdict) || (c.verdict === 'real' && reply.blockers.length))) unproven = unproven.filter(u => u.id !== c.id);
       const b = open.find(o => o.id === c.id);
       if (!b || !c.proof) continue;
       const closes = c.verdict === 'fixed' ? review.diff_id !== b.raised_diff : c.verdict === 'not_a_bug' && review.reviewer === b.raised_by;
       if (!closes) continue;
       open = open.filter(o => o !== b);
-      resolutions.push({ id: b.id, verdict: c.verdict as Resolution['verdict'], by: review.reviewer, commit: review.commit, proof: c.proof, security: b.security, review: i });
+      resolutions.push({ id: b.id, verdict: c.verdict as Resolution['verdict'], by: review.reviewer, commit: review.commit, harm: `${b.path}:${b.line} ${b.harm}`, proof: c.proof, security: b.security, review: i });
     }
     reply.blockers.forEach((b, n) => open.push({ id: `B${i + 1}.${n + 1}`, ...b, raised_by: review.reviewer, raised_diff: review.diff_id }));
+    reply.claims.forEach((text, n) => unproven.push({ id: `C${i + 1}.${n + 1}`, text }));
   });
-  return { open_blockers: open, resolutions };
+  return { open_blockers: open, resolutions, unproven };
 }
 
 /** The branch's record, checked against its saved replies. Throws when a reply is missing or changed, or the record disagrees with the replies. `retrying` is the hash of a reply being recorded again after a crash left its file behind. */
@@ -90,7 +91,7 @@ export function load(store: Store, branch: string, retrying?: string): State {
   const saved = (fs.existsSync(store.replies) ? fs.readdirSync(store.replies) : []).filter(f => !f.includes('.tmp.') && !(retrying && f.endsWith(`-${retrying.slice(0, 12)}.txt`)));
   if (!fs.existsSync(store.file)) {
     if (saved.length) throw new Error(`the review record is gone but ${saved.length} saved reply file(s) remain in ${store.replies}: restore ${store.file}`);
-    return { version: 1, branch, commit: null, reviewer: [], open_blockers: [], resolutions: [], reviews: [], unproven: [], spent_usd: 0, unpriced: 0 };
+    return { version: 1, branch, commit: null, reviewer: [], open_blockers: [], resolutions: [], unproven: [], reviews: [], spent_usd: 0, unpriced: 0 };
   }
   const s = JSON.parse(fs.readFileSync(store.file, 'utf8')) as State;
   if (s.version !== 1 || s.branch !== branch || !Array.isArray(s.reviews)) throw new Error(`the review record ${store.file} is not readable`);
@@ -101,54 +102,60 @@ export function load(store: Store, branch: string, retrying?: string): State {
     if (sha256(raw) !== r.reply_sha256) throw new Error(`the saved reply from ${r.reviewer} no longer matches its hash (${file}); restore it`);
     const p = parseReply(raw);
     if (!p.ok) throw new Error(`the saved reply from ${r.reviewer} is not complete: ${p.reason}`);
+    if (p.reply.commit !== r.commit || p.reply.tree !== r.tree || p.reply.mode !== r.mode || r.complete !== !p.reply.claims.length) throw new Error(`the record of the review by ${r.reviewer} does not match its saved reply; restore ${store.file}`);
     return p.reply;
   });
   const known = new Set(s.reviews.map(r => path.basename(r.reply))), stray = saved.find(f => !known.has(f));
   if (stray) throw new Error(`${path.join(store.replies, stray)} is a saved reply the record does not list: record it again`);
   const derived = fold(s.reviews, replies);
-  if (JSON.stringify(derived) !== JSON.stringify({ open_blockers: s.open_blockers, resolutions: s.resolutions })) throw new Error(`the open blockers in ${store.file} do not match the saved replies; restore the file`);
+  if (JSON.stringify(derived) !== JSON.stringify({ open_blockers: s.open_blockers, resolutions: s.resolutions, unproven: s.unproven })) throw new Error(`the open blockers in ${store.file} do not match the saved replies; restore the file`);
   return s;
 }
 
-const covered = (reviews: readonly Review[], product: readonly string[]) => {
-  const read = new Set(reviews.filter(r => r.mode === 'full').flatMap(r => r.product));
-  return reviews.some(r => r.mode === 'full') && product.every(p => read.has(p));
+/** Whether complete full reviews read every product file in this range. A review of a narrower range (another base) does not count. */
+const covered = (cwd: string, v: View, reviews: readonly Review[]) => {
+  const full = reviews.filter(r => r.complete && r.mode === 'full' && isAncestor(cwd, r.merge_base, v.mergeBase)), read = new Set(full.flatMap(r => r.product));
+  return full.length > 0 && v.product.every(p => read.has(p));
 };
-const current = (cwd: string, v: View, r: Review) => (r.commit === v.commit && r.tree === v.tree) || (r.diff_id === v.diffId && isAncestor(cwd, r.commit, v.commit));
+const current = (cwd: string, v: View, r: Review) => r.diff_id === v.diffId && isAncestor(cwd, r.commit, v.commit);
+/** The last complete review, by one family or by anyone. An older review never counts: later ones may have fixed what it saw. */
+export const lastReview = (s: State, family?: string) => s.reviews.findLast(r => r.complete && (!family || r.family === family));
 
-/** Whether a family's last review still stands: it saw this exact diff, or nothing risky changed since and no security blocker was closed after it. */
+/** Whether a family's last review still stands: it saw this exact diff, or nothing risky changed since; and no security blocker was closed after it. */
 function stands(cwd: string, v: View, s: State, family: string): boolean {
-  const last = s.reviews.findLastIndex(r => r.family === family), r = s.reviews[last]!;
-  if (s.reviews.some(x => x.family === family && current(cwd, v, x)) && !s.resolutions.some(x => x.security && x.review > last)) return true;
-  if (!isAncestor(cwd, r.commit, v.commit) || s.resolutions.some(x => x.security && x.review > last)) return false;
+  const r = lastReview(s, family);
+  if (!r || s.resolutions.some(x => x.security && x.review > s.reviews.indexOf(r))) return false;
+  if (current(cwd, v, r)) return true;
+  if (!isAncestor(cwd, r.commit, v.commit)) return false;
   return riskOf(cwd, r.commit, v.commit, [...new Set([...v.files, ...r.product])], basePolicy(cwd, v.mergeBase, v.base).riskPaths).length === 0;
 }
 
-export function modeFor(v: View, s: State, family?: string): Mode {
-  const mine = v.risk.length && family ? s.reviews.filter(r => r.family === family) : s.reviews;
-  return covered(mine, v.product) ? 'recheck' : 'full';
+export function modeFor(cwd: string, v: View, s: State, family: string): Mode {
+  return covered(cwd, v, v.risk.length ? s.reviews.filter(r => r.family === family) : s.reviews) ? 'recheck' : 'full';
 }
 
 export function status(cwd: string, v: View, s: State): Status {
-  const needs: string[] = [], open = s.open_blockers;
+  const needs: string[] = [], open = s.open_blockers, last = lastReview(s), whole = covered(cwd, v, s.reviews);
   if (!v.clean) needs.push('commit or remove the uncommitted changes');
   if (open.length) needs.push(`${open.length} open blocker(s): ${open.map(b => b.id).join(', ')}; fix each one, then have a reviewer recheck it`);
-  const families = [...new Set(s.reviews.map(r => r.family))].filter(f => (v.risk.length ? covered(s.reviews.filter(r => r.family === f), v.product) : true) && stands(cwd, v, s, f));
-  if (!s.reviews.some(r => current(cwd, v, r))) needs.push(`a ${modeFor(v, s)} review of commit ${v.commit.slice(0, 12)}`);
-  else if (!covered(s.reviews, v.product)) needs.push('a full review: files were added that no full review has read');
+  if (s.unproven.length) needs.push(`${s.unproven.length} claim(s) without proof: ${s.unproven.map(c => c.id).join(', ')}; the next reviewer must prove or dismiss each one`);
+  if (!whole) needs.push(`a full review of commit ${v.commit.slice(0, 12)}`);
+  else if (!last || !current(cwd, v, last)) needs.push(`a recheck review of commit ${v.commit.slice(0, 12)}`);
+  const families = [...new Set(s.reviews.map(r => r.family))].filter(f => (!v.risk.length || covered(cwd, v, s.reviews.filter(r => r.family === f))) && stands(cwd, v, s, f));
   if (v.risk.length && families.length < 2) needs.push(`a sensitive change needs reviewers from two model families (have: ${families.join(', ') || 'none'})`);
   return { open, needs, families };
 }
 
-/** Owner holds: a rejected ship, merge or owner-hold approval, or a rejected review authorization no person has since approved. An unreadable store holds. */
-export function holds(cwd: string, branch: string, env: Env = process.env): string[] {
+/** Owner holds: a rejected ship, merge or owner-hold approval, or a refused review no person has since approved for the same scope or this commit. An unreadable store holds. */
+export function holds(cwd: string, branch: string, commit: string, env: Env = process.env): string[] {
   const out = readActiveRejectedShipHolds(cwd, env, branch, { requireBranch: true }).map(h => `owner hold on ${h.scope} (${h.id})`);
   const loc = locate({ cwd, env, branch });
   if ('code' in loc) return [...out, `the approval record cannot be read (${loc.code})`];
   const read = readRecord(loc);
   if (read.state === 'unavailable') return [...out, 'the approval record cannot be read'];
-  const last = read.rows.filter(r => REVIEW_REJECTION.test(r.scope) && (r.outcome === 'rejected' || (r.outcome === 'approved' && !isGstackActor(r.by)))).sort((a, b) => a.recorded_at.localeCompare(b.recorded_at)).at(-1);
-  return last?.outcome === 'rejected' ? [...out, `the owner refused this review (${last.id})`] : out;
+  const rows = read.rows.filter(r => REVIEW_REJECTION.test(r.scope)).sort((a, b) => a.recorded_at.localeCompare(b.recorded_at));
+  const refused = rows.filter((r, i) => r.outcome === 'rejected' && !rows.slice(i + 1).some(a => a.outcome === 'approved' && !isGstackActor(a.by) && (a.scope === r.scope || a.scope.includes(commit))));
+  return [...out, ...refused.map(r => `the owner refused this review (${r.id})`)];
 }
 
 /** Why no new reviewer may start, from the owner's spend cap: reached, unreadable, or set while an earlier review has no known price. */
@@ -158,49 +165,52 @@ export function spendStop(s: State, env: Env = process.env): string | null {
   const cap = Number(raw);
   if (!/^\d+(\.\d+)?$/.test(raw) || !Number.isFinite(cap)) return `GSTACK_OBJECTIVE_MAX_COST_USD is not a number`;
   if (s.unpriced) return `a spend cap is set but ${s.unpriced} review(s) have no recorded cost; pass --cost when recording`;
-  return s.spent_usd >= cap ? `the spend cap is reached ($${s.spent_usd.toFixed(2)} of $${cap.toFixed(2)})` : null;
+  return s.spent_usd + 1e-9 >= cap ? `the spend cap is reached ($${s.spent_usd.toFixed(2)} of $${cap.toFixed(2)})` : null;
 }
 
 export interface RecordInput { reviewer: string; family: string; raw: string; cost?: number }
-/** Saves one reviewer reply. An incomplete reply, or one for another commit, is not saved as a review; its cost and any unproven claims are. */
+/** Saves one reviewer reply. An unusable reply, or one for another commit, is not a review; only its cost is kept. A reply with unproven claims keeps its proven blockers but does not count as a finished review. */
 export function record(cwd: string, store: Store, v: View, input: RecordInput): { ok: true; state: State; notes: string[] } | { ok: false; reason: string } {
   const reviewer = input.reviewer.trim(), family = input.family.trim().toLowerCase();
   if (!reviewer || !family || /^(author|self|me)$/i.test(reviewer)) return { ok: false, reason: 'name the independent reviewer and its model family; the author cannot review' };
   return withFileLock(store.file, () => {
     const s = load(store, v.branch, sha256(input.raw));
     const save = () => atomicWriteSync(store.file, JSON.stringify(s, null, 1) + '\n', { mode: 0o600 });
-    const refuse = (reason: string, claims: string[] = []) => { s.unproven = [...new Set([...s.unproven, ...claims])]; save(); return { ok: false as const, reason }; };
+    const refuse = (reason: string) => { save(); return { ok: false as const, reason }; };
     if (input.cost === undefined) s.unpriced += 1; else s.spent_usd += input.cost;
     const p = parseReply(input.raw);
-    if (!p.ok) return refuse(`${p.reason}. Nothing passed; run the review again`, p.claims);
+    if (!p.ok) return refuse(`${p.reason}. Nothing passed; run the review again`);
     if (!v.clean || p.reply.commit !== v.commit || p.reply.tree !== v.tree) return refuse('the code changed since this review started. Run the review again on the current commit');
-    const need = modeFor(v, s, family);
+    const need = modeFor(cwd, v, s, family);
     if (need === 'full' && p.reply.mode !== 'full') return refuse('this commit needs a full review, and the reply only rechecked corrections');
     const name = `${String(s.reviews.length + 1).padStart(3, '0')}-${sha256(input.raw).slice(0, 12)}.txt`;
     fs.mkdirSync(store.replies, { recursive: true, mode: 0o700 });
     atomicWriteSync(path.join(store.replies, name), input.raw, { mode: 0o600 });
-    s.reviews.push({ reviewer, family, mode: p.reply.mode, commit: v.commit, tree: v.tree, diff_id: v.diffId, product: v.product, reply: name, reply_sha256: sha256(input.raw), at: new Date().toISOString() });
+    s.reviews.push({ reviewer, family, mode: p.reply.mode, complete: !p.reply.claims.length, commit: v.commit, tree: v.tree, merge_base: v.mergeBase, diff_id: v.diffId, product: v.product, reply: name, reply_sha256: sha256(input.raw), at: new Date().toISOString() });
     const replies = s.reviews.map(r => parseReply(fs.readFileSync(path.join(store.replies, r.reply), 'utf8'))).map(r => (r as { reply: Reply }).reply);
-    Object.assign(s, fold(s.reviews, replies), { commit: v.commit, reviewer: [...new Set(s.reviews.filter(r => current(cwd, v, r)).map(r => r.reviewer))], unproven: [] });
+    Object.assign(s, fold(s.reviews, replies), { commit: v.commit, reviewer: [...new Set(s.reviews.filter(r => r.complete && current(cwd, v, r)).map(r => r.reviewer))] });
     save();
     return { ok: true, state: s, notes: p.reply.notes };
   });
 }
 
-/** Every reason this exact commit may not ship; empty means it may. Reads GitHub for the required checks, the branch rules and the PR's head. */
-export async function shipProblems(cwd: string, v: View, s: State, pr: { repo: string; number: string }, gh: GhRunner, env: Env = process.env): Promise<string[]> {
-  const out = [...status(cwd, v, s).needs, ...holds(cwd, v.branch, env)];
+/** Every reason this exact commit may not ship; empty means it may. Reads GitHub first and the record last, so a blocker or hold saved meanwhile counts. */
+export async function shipProblems(cwd: string, store: Store, v: View, pr: { repo: string; number: string }, gh: GhRunner, env: Env = process.env): Promise<string[]> {
+  const out: string[] = [];
   const ci = await runCiGate({ repo: pr.repo, pr: pr.number, expectHead: v.commit, excludes: [], waitSeconds: 0, intervalSeconds: 60, registrationWaitSeconds: 0 }, gh);
   if (ci.verdict !== 'PASS') out.push(`required checks: ${ci.verdict} ${ci.lines.find(l => /^(CHECK|CAUSE)/.test(l)) ?? ''}`.trim());
   const r = gh(['pr', 'view', pr.number, '--repo', pr.repo, '--json', 'state,isDraft,headRefOid,headRefName,baseRefName,mergeStateStatus']);
   let info: any = null;
   try { info = r.status === 0 ? JSON.parse(r.stdout) : null; } catch { info = null; }
-  if (!info) return [...out, 'GitHub did not return the pull request'];
-  if (info.state !== 'OPEN' || info.isDraft) out.push('the pull request is not open and ready');
-  if (info.headRefOid !== v.commit || info.headRefName !== v.branch || info.baseRefName !== v.base) out.push('the pull request is not this branch at this commit');
-  if (info.mergeStateStatus !== 'CLEAN') out.push(`GitHub's branch rules are not satisfied (${info.mergeStateStatus})`);
-  if (git(cwd, ['rev-parse', 'HEAD']).trim() !== v.commit) out.push('the commit moved while it was being checked');
-  return out;
+  if (!info) out.push('GitHub did not return the pull request');
+  else {
+    if (info.state !== 'OPEN' || info.isDraft) out.push('the pull request is not open and ready');
+    if (info.headRefOid !== v.commit || info.headRefName !== v.branch || info.baseRefName !== v.base) out.push('the pull request is not this branch at this commit');
+    if (info.mergeStateStatus !== 'CLEAN') out.push(`GitHub's branch rules are not satisfied (${info.mergeStateStatus})`);
+  }
+  const now = readView(cwd, v.base);
+  if (now.commit !== v.commit || now.branch !== v.branch) out.push('the commit moved while it was being checked');
+  return [...status(cwd, now, load(store, v.branch)).needs, ...holds(cwd, v.branch, v.commit, env), ...out];
 }
 
 /** The line that may go in a public pull request: counts only, never a finding's text, file or line. */

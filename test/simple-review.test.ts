@@ -76,12 +76,18 @@ describe('a reply', () => {
     expect(f.needs()).toEqual([expect.stringContaining('a full review')]);
   });
 
-  test('a claimed blocker without proof is refused, and the next reviewer is told about it', () => {
+  test('a claimed blocker without proof holds the review open until a reviewer answers it, and never hides a proven one', () => {
     const f = setup();
-    expect(f.review({ blockers: [{ ...bug, proof: { kind: 'opinion', detail: 'feels wrong' } }] })).toMatchObject({ ok: false });
-    expect(f.state().unproven).toEqual(['src/app.ts:1 the size is wrong for an empty list']);
-    expect(reviewerPrompt(f.view(), 'full', [], f.state().unproven)).toContain('claimed these without proof');
-    expect(f.review()).toMatchObject({ ok: true, state: { unproven: [] } });
+    f.review();
+    f.review({ blockers: [bug, { ...bug, line: 2, proof: { kind: 'opinion', detail: 'feels wrong' } }] });
+    expect(f.state().open_blockers).toHaveLength(1);
+    expect(f.needs().join('\n')).toContain('1 claim(s) without proof: C2.1');
+    expect(reviewerPrompt(f.view(), 'full', f.state())).toContain('- C2.1 src/app.ts:2');
+    f.review({ notes: ['nothing about the claim'] });
+    f.review({ recheck: [{ id: 'C2.1', verdict: 'real', proof: 'no blocker listed' }, { id: 'C2.1', verdict: 'not_a_bug', proof: '' }] });
+    expect(f.state().unproven).toHaveLength(1);
+    f.review({ recheck: [{ id: 'C2.1', verdict: 'not_a_bug', proof: 'src/app.ts:2 does not exist' }] });
+    expect(f.state().unproven).toEqual([]);
   });
 
   test('no severity, status or duplicate field stops a proven blocker from blocking', () => {
@@ -96,14 +102,14 @@ describe('closing a blocker', () => {
   test('any number of fix and recheck rounds may continue, and the last one ships', async () => {
     const f = setup();
     for (let i = 1; i <= 6; i++) {
-      f.review({ mode: modeFor(f.view(), f.state()), blockers: [bug, bug] });
+      f.review({ mode: modeFor(f.repo.work, f.view(), f.state(), 'openai'), blockers: [bug, bug] });
       expect(f.needs()[0]).toContain('2 open blocker');
       f.commit('src/app.ts', `export const size = ${i};\n`);
       expect(f.recheck()).toMatchObject({ ok: true });
       expect(f.needs()).toEqual([]);
     }
     const v = f.view();
-    expect(await shipProblems(f.repo.work, v, f.state(), { repo: 'o/r', number: '1' }, github(v.commit), f.env)).toEqual([]);
+    expect(await shipProblems(f.repo.work, f.store, v, { repo: 'o/r', number: '1' }, github(v.commit), f.env)).toEqual([]);
   }, 60_000);
 
   test.each([
@@ -150,6 +156,27 @@ describe('which commit a review covers', () => {
     expect(f.needs()).toEqual([expect.stringContaining('uncommitted')]);
   });
 
+  test('putting back the code that raised a blocker needs a new review, which is told what was fixed', () => {
+    const f = setup();
+    f.review({ blockers: [bug] });
+    f.commit('src/app.ts', 'export const size = 1;\n');
+    f.recheck();
+    f.repo.git('reset', '-q', '--hard', 'HEAD~1');
+    expect(f.needs()).toEqual([expect.stringContaining('a recheck review')]);
+    expect(reviewerPrompt(f.view(), 'recheck', f.state())).toContain('Fixed earlier');
+  });
+
+  test('a pull request moved to a wider base needs a full review of the wider range', () => {
+    const f = setup();
+    f.repo.git('push', '-q', 'origin', 'work:parent');
+    f.commit('src/app.ts', 'export const size = 1;\n');
+    const child = readView(f.repo.work, 'parent');
+    const raw = f.reply();
+    expect(record(f.repo.work, f.store, child, { reviewer: 'reader-1', family: 'openai', raw })).toMatchObject({ ok: true });
+    expect(status(f.repo.work, child, f.state()).needs).toEqual([]);
+    expect(f.needs()).toEqual([expect.stringContaining('a full review')]);
+  });
+
   test('a clean merge of the base branch keeps the review', () => {
     const f = setup();
     f.review();
@@ -169,7 +196,7 @@ describe('which commit a review covers', () => {
     f.repo.git('fetch', '-q');
     f.commit('src/data.json', '{}\n');
     expect(f.view().excluded).toEqual(['src/data.json']);
-    expect(reviewerPrompt(f.view(), 'full', [], [])).toContain('- src/data.json');
+    expect(reviewerPrompt(f.view(), 'full', f.state())).toContain('- src/data.json');
   });
 });
 
@@ -195,6 +222,12 @@ describe('sensitive changes', () => {
     f.commit('src/label.ts', "export const label = 'b';\n");
     f.recheck();
     expect(f.needs()).toEqual([]);
+  });
+
+  test('a workflow is sensitive even when its name looks like a test', () => {
+    const f = setup();
+    f.commit('.github/workflows/build.test.yml', 'on: push\n');
+    expect(f.view().risk).toContain('release gate: .github/workflows/build.test.yml');
   });
 
   test('a change that cannot be classified counts as sensitive', () => {
@@ -254,7 +287,7 @@ describe('shipping', () => {
     const f = setup();
     f.review();
     const v = f.view();
-    const problems = await shipProblems(f.repo.work, v, f.state(), { repo: 'o/r', number: '1' }, github(v.commit, over), f.env);
+    const problems = await shipProblems(f.repo.work, f.store, v, { repo: 'o/r', number: '1' }, github(v.commit, over), f.env);
     expect(problems.join('\n')).toContain(reason);
   });
 
@@ -262,11 +295,27 @@ describe('shipping', () => {
     const f = setup();
     f.review();
     approve(f, scope, 'rejected', 'Pat Owner');
-    expect(holds(f.repo.work, 'work', f.env)).toHaveLength(1);
+    expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toHaveLength(1);
     approve(f, scope, 'approved', 'gstack /ship');
-    expect(holds(f.repo.work, 'work', f.env)).toHaveLength(1);
+    expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toHaveLength(1);
     approve(f, scope, 'approved', 'Pat Owner');
-    expect(holds(f.repo.work, 'work', f.env)).toEqual([]);
+    expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toEqual([]);
+  });
+
+  test('an approval of another commit does not lift a refused review', () => {
+    const f = setup();
+    approve(f, `read_only_review ${f.view().commit}`, 'rejected', 'Pat Owner');
+    approve(f, `read_only_review ${'2'.repeat(40)}`, 'approved', 'Pat Owner');
+    expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toHaveLength(1);
+  });
+
+  test('a blocker saved while GitHub is being read still stops it', async () => {
+    const f = setup();
+    f.review();
+    const v = f.view(), gh = github(v.commit);
+    let saved = false;
+    const slow: GhRunner = args => { if (!saved) { saved = true; f.review({ blockers: [bug] }, 'reader-2', 'google'); } return gh(args); };
+    expect((await shipProblems(f.repo.work, f.store, v, { repo: 'o/r', number: '1' }, slow, f.env)).join('\n')).toContain('1 open blocker');
   });
 
   test('the spend cap stops new reviews once reached, when unreadable, and when a cost is unknown', () => {
@@ -277,6 +326,7 @@ describe('shipping', () => {
     expect(cap('lots')).toContain('not a number');
     expect(cap('5')).toContain('no recorded cost');
     expect(cap('5', { ...f.state(), unpriced: 0, spent_usd: 5 })).toContain('reached');
+    expect(cap('0.8', { ...f.state(), unpriced: 0, spent_usd: 0.1 + 0.7 })).toContain('reached');
     expect(cap('5', { ...f.state(), unpriced: 0, spent_usd: 4 })).toBeNull();
   });
 });
@@ -285,11 +335,13 @@ test('the command line: plan, record, status', () => {
   const f = setup();
   const run = (...args: string[]) => runBin(f.repo, 'gstack-simple-review', [...args, '--base', 'main']);
   expect(run('status')).toMatchObject({ status: 1, out: expect.stringContaining('NEEDS: a full review') });
-  expect(run('plan')).toMatchObject({ status: 0, out: expect.stringContaining(`Commit: ${f.view().commit}`) });
+  expect(run('plan')).toMatchObject({ status: 2 });
+  expect(run('plan', '--family', 'openai')).toMatchObject({ status: 0, out: expect.stringContaining(`Commit: ${f.view().commit}`) });
   const file = path.join(f.repo.root, 'reply.txt');
   expect(run('record', '--reviewer', 'reader-1', '--family', 'openai', '--reply', file)).toMatchObject({ status: 1, out: expect.stringContaining('the reply is empty') });
   fs.writeFileSync(file, f.reply({ notes: ['consider a longer name'] }));
   expect(run('record', '--reviewer', 'reader-1', '--family', 'openai', '--reply', file, '--cost', '0.4')).toMatchObject({ status: 0, out: expect.stringContaining('REVIEW: ready') });
   expect(run('status', '--public').out).toContain('passed. 1 review(s)');
+  expect(run('ship', '--public')).toMatchObject({ status: 2, err: expect.stringContaining('--repo is required') });
   expect(run('bogus')).toMatchObject({ status: 2 });
 }, 60_000);

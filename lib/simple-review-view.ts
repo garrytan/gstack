@@ -24,7 +24,7 @@ export interface View {
 }
 
 export const sha256 = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
-const TEST_PATH = /(^|\/)(tests?|__tests__|spec|fixtures|testdata)\/|[._-](test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$/i;
+const TEST_PATH = /(^|\/)(tests?|__tests__|testdata)\/|\.(test|spec)\.[a-z]+$|_(test|spec)\.(go|py|rb|exs?)$|(^|\/)test_[^/]+\.py$/i;
 const RELEASE_PATH = /(^|\/)\.(github|gstack|circleci|buildkite)\/|(^|\/)\.gitlab-ci\.yml$/;
 const RELEASE_TOKENS = ['ship', 'release', 'deploy', 'publish', 'gate', 'pregate', 'review', 'approval', 'approvals'];
 const SECOND_REVIEWER_RISKS = new Set(['money', 'auth', 'secret', 'security', 'data', 'policy']);
@@ -35,7 +35,7 @@ export function git(cwd: string, args: readonly string[]): string {
   return r.stdout;
 }
 const names = (cwd: string, args: readonly string[]) => git(cwd, ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', ...args]).split('\0').filter(Boolean);
-const isProduct = (p: string) => !TEST_PATH.test(p) && (!PROSE_PATH.test(p) || AGENT_SKILL_PROMPT_PATH.test(p));
+const isProduct = (p: string) => RELEASE_PATH.test(p) || (!TEST_PATH.test(p) && (!PROSE_PATH.test(p) || AGENT_SKILL_PROMPT_PATH.test(p)));
 
 export function isAncestor(cwd: string, older: string, newer: string): boolean {
   const r = spawnSync('git', ['merge-base', '--is-ancestor', older, newer], { cwd, encoding: 'utf8', timeout: 30_000 });
