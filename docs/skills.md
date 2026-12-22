@@ -675,7 +675,7 @@ Findings get action, not just listed. Obvious mechanical fixes (dead code, stale
 
 ### Two reviewers
 
-`/review` and `/gstack-ship` review code with two readers and nothing else. The **Red Team** is a subagent that looks for harm the tests would miss: exposed private data or a skipped permission check, lost or damaged data, a bypassed confirmation, unlimited spend, and anything sent or published that can't be taken back. The **outside voice** is a model from another family (Codex from Claude Code, Claude Code from Codex) reading the same diff; when it can't run, the report says so and why. A script, not a reviewer, lists any test, threshold or check the diff loosens.
+`/review` and `/gstack-ship` review code with two readers and nothing else. The **Red Team** (`/review` calls it the cross-cutting review) is a subagent that looks for harm the tests would miss: exposed private data or a skipped permission check, lost or damaged data, a bypassed confirmation, unlimited spend, and anything sent or published that can't be taken back. The **outside voice** is a model from another family (Codex from Claude Code, Claude Code from Codex) reading the same diff; when it can't run, the report says so and why. A script, not a reviewer, lists any test, threshold or check the diff loosens.
 
 There is no checklist pass, specialist panel, edge-case audit or second native reader, and no `--army` or `--deep`. The benchmark notes for `/review --army` in the README and [context-bill.md](context-bill.md) describe the earlier version.
 

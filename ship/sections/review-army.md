@@ -81,7 +81,7 @@ open, whoever raised it, and the reply answers each one.
 4. **Merge** two reports of one defect (same `fingerprint`, else `path:line:category`) and keep both sources. Never merge a defect with advice.
 
 `quality_score` is `max(0, 10 - (critical * 2 + informational * 0.5))` over merged non-advisory findings. `specialists` is
-`{"red-team":{"dispatched":true,"findings":N,"critical":N,"informational":N}}`, or `{}` when no Red Team ran.
+`{"red-team":{"dispatched":true,"findings":N,"critical":N,"informational":N}}`, or `{}` when it did not run.
 
 ### Step 9.2.1: Exploratory QA (before Fix-First)
 

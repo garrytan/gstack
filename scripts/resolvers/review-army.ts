@@ -54,6 +54,12 @@ function diffBase(ctx: TemplateContext): string {
 
 /** The Red Team's framing, fixture handling and prompt. /review sends them; in /ship gstack-review-dispatch renders them into the brief. */
 function redTeamPrompt(ctx: TemplateContext): string {
+  const text = redTeamText(ctx);
+  // Gemini CLI refuses $(...) in a command, and its /review prints DIFF_BASE instead.
+  return ctx.host === 'gemini' && ctx.skillName === 'review' ? text.replaceAll(`${diffBase(ctx)} && `, '').replaceAll('"$DIFF_BASE"', '<DIFF_BASE>') : text;
+}
+
+function redTeamText(ctx: TemplateContext): string {
   const isShip = ctx.skillName === 'ship';
   return `${isShip ? '4. **Defensive framing (Security specialist and the Red Team below only).** ' : ''}Begin the prompt with:
 "${DEFENSIVE_REVIEW_FRAMING}"
@@ -106,7 +112,7 @@ const dispatchNote = (ctx: TemplateContext) => ctx.host === 'codex' ? `via ${COD
 
 function generateRedTeam(ctx: TemplateContext): string {
   const isShip = ctx.skillName === 'ship';
-  return `## Step ${isShip ? '9.1' : '4'}: Red Team${isShip ? ' (on \`DISPATCH: red-team\`)' : ''}
+  return `## Step ${isShip ? '9.1: Red Team' : '4: Cross-cutting review'}${isShip ? ' (on \`DISPATCH: red-team\`)' : ''}
 
 One subagent reads the whole diff (from pass 2 on, the fix range) for harm the tests would miss.
 Launch it ${dispatchNote(ctx)}.
@@ -135,7 +141,7 @@ function generateFindingsMerge(ctx: TemplateContext): string {
 4. **Merge** two reports of one defect (same \`fingerprint\`, else \`path:line:category\`) and keep both sources. Never merge a defect with advice.
 
 \`quality_score\` is \`max(0, 10 - (critical * 2 + informational * 0.5))\` over merged non-advisory findings. \`specialists\` is
-\`{"${isShip ? 'red-team' : 'cross-cutting'}":{"dispatched":true,"findings":N,"critical":N,"informational":N}}\`, or \`{}\` when no Red Team ran.`;
+\`{"${isShip ? 'red-team' : 'cross-cutting'}":{"dispatched":true,"findings":N,"critical":N,"informational":N}}\`, or \`{}\` when it did not run.`;
 }
 
 export function generateReviewArmy(ctx: TemplateContext): string {

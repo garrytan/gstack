@@ -111,7 +111,7 @@ If skipped fingerprints exist, shortlist files changed in committed, staged, and
 git diff --name-only <prior-review-commit>
 \`\`\`
 
-For every combined finding, including gate scan, Red Team, exploratory QA, outside voice and valid actionable Greptile findings, check:
+For every combined finding, including gate scan, cross-cutting review, exploratory QA, outside voice and valid actionable Greptile findings, check:
 - Does its fingerprint match a previously skipped finding, with the same advisory/defect kind and scope? Never use a skipped advisory to suppress a real defect, including a defect with a colliding supplied fingerprint.
 - ${ORDINARY_SKIP_EVIDENCE_LINES.join('\n  ')}
 

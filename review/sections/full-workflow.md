@@ -217,7 +217,7 @@ Use this host's installation, never the product tree. If missing or unreadable, 
 
 QA's `sections/...` and `templates/...` paths resolve from installed QA SKILL.md, not caller/product.
 
-Then run Step 4 (Red Team) and Step 4.8 (outside voice) as `SKILL.md` directs, and judge
+Then run Step 4 (Cross-cutting review) and Step 4.8 (outside voice) as `SKILL.md` directs, and judge
 what they return by Step 4.9. Do not add a review pass of your own.
 
 ## Confidence Calibration
@@ -318,7 +318,7 @@ STOP without edits.
 Terminal failure does not block fixes from independent evidence. Missing required
 output still makes the pass incomplete, even after the reader is stopped.
 
-Combine gate scan, Red Team, Step 4.7 QA, outside voice and VALID & ACTIONABLE review bot findings.
+Combine gate scan, Cross-cutting review, Step 4.7 QA, outside voice and VALID & ACTIONABLE review bot findings.
 For QA findings, assign confidence (1–10) from replay/code evidence using Confidence
 Calibration; retain Step 4.7's severity, not a severity inferred from confidence.
 Run Step 5.0 severity/prior-skip dedup on all
@@ -354,7 +354,7 @@ If skipped fingerprints exist, shortlist files changed in committed, staged, and
 git diff --name-only <prior-review-commit>
 ```
 
-For every combined finding, including gate scan, Red Team, exploratory QA, outside voice and valid actionable Greptile findings, check:
+For every combined finding, including gate scan, cross-cutting review, exploratory QA, outside voice and valid actionable Greptile findings, check:
 - Does its fingerprint match a previously skipped finding, with the same advisory/defect kind and scope? Never use a skipped advisory to suppress a real defect, including a defect with a colliding supplied fingerprint.
 - Compare supporting source and finding evidence with the saved decision, including
   committed, staged, unstaged and non-ignored untracked source, not just HEAD.
@@ -535,10 +535,10 @@ Before replying, run greptile-triage.md's **Escalation Detection** to pick Tier 
 
 ### 2. Fill the record
 
-- `COMPLETED`: true only when the Red Team and the outside voice finish (or the outside
+- `COMPLETED`: true only when the cross-cutting review and the outside voice finish (or the outside
   voice's preflight printed why it could not run), and every required Step 4.7 probe passes.
   Any failed, blocked, inconclusive or not-run required probe means false, as does
-  a failed Red Team. `/gstack-ship` named-risk acceptance cannot complete `/review`.
+  a failed Cross-cutting review. `/gstack-ship` named-risk acceptance cannot complete `/review`.
 - `CONVERGED`: true only for a completed zero-edit pass; `CYCLES` counts editing
   passes, not findings or reviewer attempts.
 - `STATUS`: `clean` only when completed with zero unresolved non-advisory
@@ -546,11 +546,11 @@ Before replying, run greptile-triage.md's **Escalation Detection** to pick Tier 
   zero counts and `completed:false`; explain the gap. Advice never blocks clean
   status or relaxes completion, convergence, start-token or missing-reviewer rules.
 
-The outside voice cannot stand in for the Red Team, or the Red Team for it, and outside
+The outside voice cannot stand in for the cross-cutting review, or the cross-cutting review for it, and outside
 `unverified` or `unavailable` is missing coverage, never a pass.
 
-- Use Step 4.6's `specialists` object unchanged. A host with no Red Team step uses `{}`.
-- Build `findings` from Step 5's combined findings (gate scan, Red Team,
+- Use Step 4.6's `specialists` object unchanged. A host with no Cross-cutting review step uses `{}`.
+- Build `findings` from Step 5's combined findings (gate scan, Cross-cutting review,
   outside voice, actionable review bot, verified exploratory QA findings) and invocation actions. Retain `fingerprint`, `severity`
   (`CRITICAL|INFORMATIONAL`), `action`, and any `advisory`, `evidence_paths`,
   `helper_target`. Recheck source after fixes. The logger uses `sharedLibsFingerprint`,

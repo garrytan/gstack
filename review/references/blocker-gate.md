@@ -15,7 +15,7 @@ Lazy reference for `/review`. Load when calibrating borderline blocking calls, d
 
 ## 4-Gate Evidence Bar & Self-Verification
 
-Mark a finding `CRITICAL` (and hard-blocking only under the hard-block classes above) ONLY when all 4 hold: (1) exact `path:line` anchors on primary and every secondary affected file (never emit file-only citations); (2) verbatim on-disk source quote at each cited line (drop immediately if absent on disk); (3) concrete reachable trigger and step-by-step execution trace; (4) caller/validator/guard/framework check confirming nothing prevents it. Before reporting, re-read every cited `path:line` (drop failed premises) and collapse duplicate root causes across passes into ONE canonical finding with inline secondary anchors `(also: caller.ts:18)` and merged attribution (`confirmed by: red-team+outside-voice`).
+Mark a finding `CRITICAL` (and hard-blocking only under the hard-block classes above) ONLY when all 4 hold: (1) exact `path:line` anchors on primary and every secondary affected file (never emit file-only citations); (2) verbatim on-disk source quote at each cited line (drop immediately if absent on disk); (3) concrete reachable trigger and step-by-step execution trace; (4) caller/validator/guard/framework check confirming nothing prevents it. Before reporting, re-read every cited `path:line` (drop failed premises) and collapse duplicate root causes across passes into ONE canonical finding with inline secondary anchors `(also: caller.ts:18)` and merged attribution (`confirmed by: cross-cutting+outside-voice`).
 
 ## Advisory Review-Continuation Control (3 Questions)
 
