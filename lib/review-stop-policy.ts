@@ -60,10 +60,48 @@ const NON_CAP_PERMANENT_OR_CORRUPT_RE =
   /(?:stop_objective_elapsed_ceiling|objective_elapsed_time_ceiling_reached|stop_objective_cost_ceiling|cumulative objective (?:cost|elapsed time)\b[^;\n]*(?:reached ceiling|ceiling reached)|stop_critical_defect|unresolved_critical_defect|stop_severe_regression|stop_scope_drift|material_scope_drift|repeated_identical_findings|ineffective_fix_loop|stop_anti_hindsight_violation|anti_hindsight_violation|anti_hindsight|counter_reset_detected|cost_reset_detected|elapsed_reset_detected|stop_counter_reset|prior_r171_stop_locked|persisted_state_unreadable|persisted_state_corrupt_json|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|explicit rejected shipping authorization hold active|AMBIGUOUS_REVIEW_START|unconsumed_review_starts|unconsumed unmatched review start\(s\)|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|TASK_CONTINUITY_HOLD|working_tree_dirty|(?<![a-z0-9_])dirty_tree\b|--blocking-open)/i;
 
 const STALE_CAP_ONLY_REASON_RE =
-  /(?:^PR_ROUND_CAP$|PR_ROUND_CAP:[^\n]*?(?:reached the \d+-round review cap|already spent \d+\/\d+ review rounds|already had \d+ full review rounds?|is at the \d+-round cap|hit the \d+-round cap|has reached the \d+-round cap|two-round (?:branch )?review cap|refusing a third automated review round)|review_cap_mode=fixed2|fixed2_opt_out|(?<![a-z0-9_.=])fixed2\b|(?<![a-z0-9_])rollback_active\b|persisted_rollback_active|persisted\s+rollback_state\.active=true|persisted\s+pilot_config\.(?:review_cap_mode|pilot_enabled|max_rounds)|convergence rollback is active|enforcing hard 2-round review cap|stop_hard_two_round_cap|stop_rollback_active|pilot_disabled_hard_two_round_cap|explicit_opt_out_fixed_two_round_cap|rollback_active_reverted_to_two_round_cap|hard_stop_after_r4|r5_loop_prohibited|exceeds persisted max_rounds|closures_not_greater_than_new)/i;
+  /(?:^PR_ROUND_CAP$|(?:blocked|retried) at review cap|\d+-round (?:review )?cap\b|already spent \d+\/\d+ review rounds|already had \d+ full review rounds?|PR_ROUND_CAP:[^\n]*?(?:reached the \d+-round review cap|already spent \d+\/\d+ review rounds|already had \d+ full review rounds?|is at the \d+-round cap|hit the \d+-round cap|has reached the \d+-round cap|two-round (?:branch )?review cap|refusing a third automated review round)|review_cap_mode=fixed2|fixed2_opt_out|(?<![a-z0-9_.=])fixed2\b|(?<![a-z0-9_])rollback_active\b|persisted_rollback_active|persisted\s+rollback_state\.active=true|persisted\s+pilot_config\.(?:review_cap_mode|pilot_enabled|max_rounds)|convergence rollback is active|enforcing hard 2-round review cap|stop_hard_two_round_cap|stop_rollback_active|pilot_disabled_hard_two_round_cap|explicit_opt_out_fixed_two_round_cap|rollback_active_reverted_to_two_round_cap|hard_stop_after_r4|r5_loop_prohibited|exceeds persisted max_rounds|closures_not_greater_than_new)/i;
 
 const FAIL_CLOSED_OR_PERSISTED_FIXED2_RE =
   /persisted_state_(?:unreadable|corrupt_json|not_object|symlink_or_oversize|path_unsafe)|invalid_persisted_|invalid persisted convergence state/i;
+
+/** Every decision and reason code gstack has put inside a stop of its own. A code outside this list was typed by someone. */
+const STOP_CODE = `(?:stop_(?:anti_hindsight_violation|captain_rescope|churning|counter_reset|critical_defect|evidence_incomplete|hard_two_round_cap|lineage_violation|objective_cost_ceiling|objective_elapsed_ceiling|retroactive_unlock_forbidden|risk_escalation|rollback_active|scope_drift|severe_regression|stale_revision)|${`
+  active_convergence_ceiling_reached advisory_only_no_extra_pass anti_hindsight_violation authoritative_round_count_mismatch
+  branch_binding_digest_mismatch branch_binding_unreadable ci_not_green closures_not_greater_than_new config_symlink_or_oversize config_unreadable
+  consecutive_legacy_scalar_rounds_unverified continuity_binding_digest_mismatch continuity_binding_non_authoritative continuity_binding_unreadable
+  continuity_lineage_digest_mismatch continuity_transition_invalid converged_zero_blockers cost_reset_detected counter_reset_bypass_detected
+  counter_reset_detected elapsed_reset_detected exact_final_code_unverified explicit_opt_out_fixed_two_round_cap findings_file_derived_mismatch
+  findings_file_digest_invalid findings_file_digest_mismatch findings_file_escapes_roots findings_file_invalid findings_file_malformed
+  findings_file_not_derived findings_file_symlink_or_oversize findings_file_unreadable fixed2_opt_out future_round_timestamp git_tree_mismatch
+  governance_invalid hard_two_round_cap hosted_pr_history_unavailable identity_mismatch incomplete_authoritative_voice_row
+  incomplete_or_unlocated_round_record ineffective_fix_loop insufficient_local_rounds_for_loop_check invalid_cost_env invalid_elapsed_hours_env
+  invalid_evidence_reproducer_type invalid_fail_closed invalid_finding_enum invalid_finding_evidence_shape invalid_lineage_metrics
+  invalid_objective_started_at invalid_or_unreadable_convergence_state invalid_persisted_lineage invalid_persisted_pilot_config invalid_persisted_policy
+  invalid_persisted_rollback_state invalid_persisted_rounds invalid_predecessor_attempt invalid_predecessor_metrics invalid_project_slug
+  invalid_range_base invalid_rollback_metric invalid_round_commit_or_tree invalid_target_head_sha lab_binding_non_authoritative
+  lab_stable_binding_conflict legacy_scalar_latest_round_unverified lineage_digest_mismatch live_head_not_descendant_of_reviewed_head
+  mandatory_reviews_incomplete material_scope_drift merge_with_unresolved_verified_blocker
+  missing_authoritative_review_log_row missing_evidence_or_reproducer missing_inherited_reproducers
+  missing_material_redesign missing_predecessor_snapshot missing_supersedes_lineage missing_supersedes_ref missing_transition native_decision_pending
+  no_ship_rows no_structured_convergence_state non_monotonic_git_ancestry non_monotonic_round_timestamps non_verified_in_progress_round
+  non_verified_stopped_round not_object objective_cost_ceiling_reached objective_elapsed_time_ceiling_reached origin_binding_mismatch
+  orphan_findings_sha256 persisted_rollback_active persisted_state_corrupt_json persisted_state_not_object persisted_state_path_unsafe
+  persisted_state_symlink_or_oversize persisted_state_unreadable pilot_disabled_hard_two_round_cap predecessor_artifact_modified_after_snapshot
+  predecessor_artifact_unsafe predecessor_has_no_review_artifacts r4_approval_mirror_error repeated_identical_findings review_binding_wtree_mismatch
+  review_log_malformed_json review_log_missing review_log_path_unsafe review_log_row_not_object review_log_symlink_or_oversize review_log_unreadable
+  review_row_claimed_counts_mismatch review_row_derived_mismatch review_row_finding_not_object review_row_findings_not_array
+  review_row_invalid_status_or_counts review_row_missing_findings_payload risk_escalation_detected rollback_active runaway_loop_unstopped
+  same_tree_closure_unverified serious_regression_detected severe_regression_detected severity_not_falling snapshot_digest_mismatch
+  snapshot_git_integrity_mismatch snapshot_invalid snapshot_source_digests_invalid stale_evidence_sha stale_revision_sha stale_tree_sha
+  symlink_or_oversize tainted_skipped_voice_row tainted_unavailable_voice_row task_record_invalid unaccounted_prior_blocker unaccounted_review_log_row
+  unavailable_authoritative_voice_row unconsumed_review_starts unfinished_review_pass unfixed_blockers_on_reviewed_head unknown_blocking_severity
+  unlocated_blocking_finding unmatched_authoritative_voice_row unreadable_file unreadable_or_corrupt_json unresolved_blockers_mismatch
+  unresolved_critical_defect unsafe_or_symlink_path unverified_review_binding working_tree_dirty
+`.trim().split(/\s+/).join("|")})(?![a-z0-9_])`;
+const CAP_MODE_SOURCE = "(?:default|env:(?:rollback|disabled|pilot_off|fixed2|convergence|invalid_fail_closed)|config:(?:fixed2|convergence|invalid_fail_closed))";
+/** Text gstack copies in from elsewhere (GitHub's own error, the detail after a stop code), unless it reads like someone's hold. */
+const NO_HOLD_WORD = "(?![^\\n]*\\b(?:owner|hold|holds|held|paused?|captain|legal|privacy|do[ _-]?not|don't|no[ _-]?ship)\\b)";
 
 /** Every phrase gstack's own round-count and ratio stops were written with. Text outside this list was typed by someone, or names another reason. */
 const COUNT_STOP_TEXT_RE = new RegExp([
@@ -80,9 +118,12 @@ const COUNT_STOP_TEXT_RE = new RegExp([
   "(?:branch )?two-round (?:branch )?review cap(?: reached)?",
   "this PR already had \\d+ full review rounds? across its heads and /ship runs; a blocker goes to the lane's Captain \\(ship with it as a ruled note, or park\\), not an owner ask",
   "the read-only final review of a PR that already had \\d+ full review rounds? found a blocker; the lane's Captain decides \\(ship with the note, or park\\), not an owner ask",
-  "(?:(?:predecessor )?persisted pilot_config\\.)?review_cap_mode=fixed2(?: \\([a-z0-9_:.-]+\\))?",
+  `(?:(?:predecessor )?persisted pilot_config\\.)?review_cap_mode=fixed2(?: \\(${CAP_MODE_SOURCE}\\))?`,
   "(?:predecessor )?persisted (?:pilot_config\\.(?:pilot_enabled=false|max_rounds(?:=\\d+)?)|rollback_state\\.active=true)",
   "persisted convergence (?:rollback/)?corrupt state",
+  "manifest <redacted> is not an active admitted round and(?= branch)", "\\bcapped(?= \\(branch)", "pre-PR; further automated review dispatch is blocked until human disposition",
+  "at [0-9a-f]{7,64}/[0-9a-f]{7,64} (?:with no valid clean review on this exact revision; park for human review|and targeted classes for ruled edits since [0-9a-f]{7,64} could not be computed; fail closed)",
+  "(?:(?:Step 11 voices|post-review scoped|review render) )?dispatch blocked at review cap", "incomplete review round cannot be retried at review cap",
   "convergence rollback is active", "enforcing hard 2-round review cap", "halting active convergence round",
   "\\b(?:predecessor )?persisted_rollback_active\\b", "\\b(?:rollback_active|fixed2_opt_out|fixed2|stop_hard_two_round_cap|stop_rollback_active)\\b",
   "\\b(?:pilot_disabled_hard_two_round_cap|explicit_opt_out_fixed_two_round_cap|rollback_active_reverted_to_two_round_cap)\\b",
@@ -96,7 +137,7 @@ const TASK_CONTINUITY_TEXT = [
   "(?:carried )?permanent stop lock (?:active|prohibits further review rounds) \\(stop_retroactive_unlock_forbidden\\)",
   "origin branch owned by task continuity", "no cross-branch task continuity binding for this branch",
   "unbound_branch_for_claimed_task \\(\\S+\\): task name alone never transfers review continuity or approval",
-  "claimed_task_mismatch: expected \\S+, got \\S+", "[a-z0-9]+(?:_[a-z0-9]+)+(?:: [a-z0-9]+(?:_[a-z0-9]+)+)?(?: \\([\\w./-]+\\))?",
+  "claimed_task_mismatch: expected \\S+, got \\S+", `${STOP_CODE}(?:: (?:${STOP_CODE}|missing|not_object))?(?: \\([\\w./-]+\\))?`,
   "verified identical task \\S+ \\(\\S+ -> \\S+\\): \\d+ verified round\\(s\\) retained on unchanged tree\\+diff",
   "verified task \\S+ unchanged on \\S+ but predecessor has unreviewed head, open blockers, or unverified status",
   "verified task \\S+ changed \\(\\d+ file\\(s\\), dirty=\\w+, base_moved=\\w+\\): retaining \\d+ prior round\\(s\\) and blockers; full review and fresh approval required",
@@ -108,17 +149,18 @@ const OTHER_REFUSAL_TEXT_RE = new RegExp([
   "manifest <redacted> does not match the unconsumed unmatched review start\\(s\\) on branch <redacted>", "\\(?verified rounds=\\d+(?:/\\d+)?\\)?", "\\brounds=\\d+(?:/\\d+)?", "\\bunconsumed_starts=\\d+",
   "refusing to assume zero prior (?:rounds|dispatch(?: or launch a new pass| until reconciled)?)", "refusing unrelated manifest dispatch",
   "cap reached alongside unconsumed unmatched review start\\(s\\)", "\\bunconsumed_review_starts\\b", "unconsumed (?:unmatched review )?start(?:\\(s\\)| on branch)?", "\\bAMBIGUOUS_REVIEW_START\\b:?",
-  "\\(PR_HISTORY_UNAVAILABLE: hosted PR history check failed: [^;\\n]*\\)$", "PR_HISTORY_UNAVAILABLE: (?:transient )?gh (?:offline|timeout|auth failed)",
-  "(?:hosted PR history (?:check failed|unavailable)|hosted check failed)(?: \\((?:[^()\\n]|\\([^()\\n]*\\))*\\))?", "\\b(?:PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable)\\b",
+  `\\(PR_HISTORY_UNAVAILABLE: hosted PR history check failed: ${NO_HOLD_WORD}[^;\\n]*\\)$`, "PR_HISTORY_UNAVAILABLE: (?:transient )?gh (?:offline|timeout|auth failed)",
+  `(?:hosted PR history (?:check failed|unavailable)|hosted check failed)(?: \\(${NO_HOLD_WORD}(?:[^()\\n]|\\([^()\\n]*\\))*\\))?`, "\\b(?:PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable)\\b",
   "discovered PR review history could not be persisted", "branch <redacted> stop reached \\(see the reason above; round counts never stop a review\\)",
   `\\bTASK_CONTINUITY_HOLD\\b(?: \\((?:stop_owner_hold|ship_hold)\\))?(?:: (?:${TASK_CONTINUITY_TEXT.join("|")}))?`,
   "--blocking-open: fix open blockers before dispatching another pass", "--blocking-open",
   "working_tree_dirty(?:: clean or commit edits before post-review read-only verification)?", "\\bdirty_tree\\b", "working tree changed during active convergence round(?: \\d+)?(?: \\([0-9a-f]+/[0-9a-f]+\\))?",
   "open blockers on reviewed HEAD must be fixed in a new commit before dispatching another pass",
-  "convergence fail-closed: (?:predecessor )?[a-z0-9]+(?:_[a-z0-9]+)+(?: \\([a-z0-9_:.-]+\\))?", "persisted convergence state invalid",
-  "convergence stopped \\([a-z0-9_]+: [a-z0-9_]+(?:,[a-z0-9_]+)*\\)", "(?:halting )?active convergence round(?: \\d+)?(?: blocked)?",
-  "invalid (?:GSTACK_OBJECTIVE_[A-Z_]+|persisted convergence state)(?:; halting convergence continuation)?(?: \\([a-z0-9_]+\\))?", "\\b(?:invalid_(?:elapsed_hours_env|cost_env|fail_closed)|persisted_state_corrupt_json)\\b",
-  "explicit rejected shipping authorization hold active(?: on branch(?:=\\S+| <redacted>))? \\([^()]*\\)",
+  `convergence fail-closed: (?:predecessor )?${STOP_CODE}(?: \\((?:${CAP_MODE_SOURCE}|${STOP_CODE})\\))?`, "persisted convergence state invalid",
+  `convergence stopped \\(${STOP_CODE}: ${STOP_CODE}(?:,${STOP_CODE})*\\)`, "(?:halting )?active convergence round(?: \\d+)?(?: blocked)?",
+  `invalid (?:GSTACK_OBJECTIVE_[A-Z_]+|persisted convergence state)(?:; halting convergence continuation)?(?: \\(${STOP_CODE}\\))?`, "\\b(?:invalid_(?:elapsed_hours_env|cost_env|fail_closed)|persisted_state_corrupt_json)\\b",
+  "explicit rejected shipping authorization hold active(?: on branch(?:=\\S+| <redacted>))? \\((?:[^()]*; outcome=rejected|scope=\\w+)\\)",
+  `^(?=stop_)${STOP_CODE}: ${NO_HOLD_WORD}[^\\n]*$`,
 ].join("|"), "gi");
 
 const leftover = (text: string, ...known: RegExp[]): string => known.reduce((t, re) => t.replace(re, " "), text).replace(/[\s()[\];:,.]+/g, " ").trim();
@@ -136,9 +178,9 @@ export function hasTypedTextBesideCount(reason: string | undefined): boolean {
   return hasCountStopText(sanitized) && hasTypedText(sanitized);
 }
 
-/** True when a new stop is gstack's own words from start to end. A refusal prefix with anything typed after it is a person's stop; a `stop_*` code may carry a detail. */
+/** True when a new stop is gstack's own words from start to end. A refusal prefix with anything typed after it is a person's stop; a `stop_*` code may carry a detail that reads like no one's hold. */
 export const isMachineWrittenStopReason = (reason: string | undefined): boolean =>
-  isMachineStopReason(reason) && (isPreservedMachineLocalStopReason(reason) || /^stop_[a-z_]+\b/i.test(reason!.trim()) || !hasTypedText(sanitizeStopReason(reason ?? "").trim()));
+  (isMachineStopReason(reason) || isStaleCapOnlyStopReason(reason)) && (isPreservedMachineLocalStopReason(reason) || !hasTypedText(sanitizeStopReason(reason ?? "").trim()));
 
 export function isStaleCapOnlyStopReason(reason: string | undefined): boolean {
   if (!reason) return false;
@@ -302,7 +344,7 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   if (stop.explicit_human_stop === true) return true;
   if (stop.soft_stop_refusal === true) return false;
   if (isStaleCapOnlyStop(stop)) return false;
-  if ((stop.source === "stop" || stop.mark === "stop") && hasTypedTextBesideCount(stop.reason)) return true;
+  if ((stop.source === "stop" || stop.mark === "stop") && hasTypedText(sanitizeStopReason(stop.reason ?? "").trim())) return true;
   if (isTransientOrReversibleStop(stop)) return false;
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
   const sanitized = raw ? sanitizeStopReason(raw) : "";

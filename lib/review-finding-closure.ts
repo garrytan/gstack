@@ -10,10 +10,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Env } from './approval-record';
-import { makeLazyOutsideDiff } from './branch-review-starts';
+import { makeLazyOutsideDiff, readLedgerEvents } from './branch-review-starts';
 import { isAuthoritativeForChannel } from './lab-provenance';
-import { ledgerBlockers, rank, readJsonl, type MergedLine } from './review-ledger';
-import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity } from './review-finding-state';
+import { ledgerBlockers, rank, type MergedLine } from './review-ledger';
+import { classifyFindingState, findingBlocks, findingId, hasClosureEvidence, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity } from './review-finding-state';
 import { rowGateDisposed } from './review-scope';
 import { checkStageTreeCarry } from './review-stage-carry';
 import { traceFinding } from './ruled-notes';
@@ -40,13 +40,6 @@ function findingKey(f: Row): string {
 const holdsOpen = (f: Row, outsideDiff: OutsideDiff): boolean =>
   findingBlocks(f) && classifyFindingState(f, { mode: 'disposition', outsideDiff }).isOpen && isOpenFinding(f);
 
-function hasClosureEvidence(f: Row, commit: string): boolean {
-  const ev = f.evidence;
-  if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return false;
-  const at = text(ev.revision_sha).toLowerCase();
-  return (!at || at === commit) && ['reproducer_ref', 'reference', 'verification_receipt'].some(k => text(ev[k]) !== '');
-}
-
 export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string }
 interface OpenFinding extends UnprovenFinding { gate: boolean; paths: string[]; closures: Array<{ key: string; row: Row }> }
 
@@ -56,26 +49,51 @@ export interface FindingClosureInput {
   unlogged?: readonly Row[];
 }
 
-export interface UnloggedPass { pass_id?: string; out?: string; ledger?: string; merged?: string; head: string; tree: string; started_at: string }
+/** `named`: what the pass's own log rows list, when it was logged; only a blocker its row leaves out altogether is still held by its files alone. */
+export interface UnloggedPass { pass_id?: string; out?: string; ledger?: string; merged?: string; head: string; tree: string; started_at: string; named?: readonly Row[] }
+
+const passName = (p: UnloggedPass): string => p.pass_id || path.basename(p.out ?? '') || p.head.slice(0, 12);
+
+/** Rows and ledgers share no exact id, so a row naming the same reader id or the same file, or one naming no file at all, may be this finding. */
+const isNamed = (named: readonly Row[], id: string, locus: string | null | undefined): boolean => named.some(f => {
+  const paths = pathsOf(f, findingKey(f));
+  return text(f.ledger_id).endsWith(id) || !paths.length || (locus ? paths.includes(locus.replace(/:\d+$/, '').replace(/^\.\//, '')) : true);
+});
+
+/** What the log rows of the pass that read `p`'s tree list, or undefined when it has none or one cannot be read in full. */
+export function loggedFindingsOf(rows: readonly Row[], p: { head: string; tree: string }): Row[] | undefined {
+  const own = rows.filter(r => REVIEW_SKILLS.has(r.skill) && (text(r.commit_full).toLowerCase() === p.head || [r.tree, r.review_binding?.start_wtree].some(t => text(t).toLowerCase() === p.tree)));
+  return own.length && own.every(r => Array.isArray(r.findings) && (r.status_source !== 'derived' || r.findings.length || r.findings_from)) ? own.flatMap(findingsOf) : undefined;
+}
 
 /**
- * The blocking findings that only a pass's own files hold, because the pass was never logged: one row per pass, raised at the commit it
- * read. A reader's id (`red-team#1`) repeats in every pass, so a finding is named by its path, line and category, or by its pass and id.
+ * The blocking findings that only a pass's own files hold, because the pass was never logged or its row leaves them out: one row per pass,
+ * raised at the commit it read. A reader's id (`red-team#1`) repeats in every pass, so a finding is named by its path, line and category, or by its pass and id.
+ * A finding whose reader the ledger never recorded, as when the run died between the two writes, is judged by its own label.
  * `unreadable` names each pass whose files are missing or damaged, whose findings are therefore unknown.
  */
 export function unloggedPassFindings(passes: readonly UnloggedPass[]): { rows: Row[]; unreadable: string[] } {
   const rows: Row[] = [], unreadable: string[] = [];
   for (const p of passes) {
-    const pass = p.pass_id || path.basename(p.out ?? '') || p.head.slice(0, 12);
-    let blockers: Map<string, string | null> | undefined, lines: MergedLine[] = [];
+    const pass = passName(p);
+    let blockers: Map<string, string | null> | undefined, merged = '';
     try { blockers = new Map(ledgerBlockers(p.ledger ?? '').map(b => [b.id, b.locus])); } catch { unreadable.push(pass); }
-    try { lines = readJsonl<MergedLine>(p.merged ?? ''); } catch { if (blockers?.size) unreadable.push(pass); }
+    try { merged = fs.readFileSync(p.merged ?? '', 'utf8'); } catch { if (blockers?.size) unreadable.push(pass); }
+    const recorded = new Set(readLedgerEvents(p.ledger ?? '').flatMap(e => (e.event === 'output' && Array.isArray(e.ids) ? e.ids : [])));
+    const lines = merged.split('\n').filter(l => l.trim()).flatMap(l => {
+      let m: MergedLine | null = null;
+      try { m = JSON.parse(l); } catch { /* reported below */ }
+      if (typeof m?.id === 'string' && typeof m.raw === 'string') return [m];
+      unreadable.push(pass);
+      return [];
+    });
     const parsed = new Map(lines.map(l => {
       let f: Row = {};
       try { f = JSON.parse(l.raw); } catch { /* a prose finding */ }
       return [l.id, { f: f && typeof f === 'object' ? f : {}, text: l.raw, label: l.label }] as const;
     }));
-    const ids = new Set([...(blockers?.keys() ?? []), ...[...parsed].filter(([, x]) => (!blockers && (rank(x.label) ?? 0) >= 4) || findingBlocks(x.f)).map(([id]) => id)]);
+    const ids = new Set([...(blockers?.keys() ?? []), ...[...parsed].filter(([id, x]) => ((!blockers || !recorded.has(id)) && (rank(x.label) ?? 0) >= 4) || findingBlocks(x.f)).map(([id]) => id)]);
+    if (p.named) for (const id of ids) if (!blockers?.has(id) || isNamed(p.named, id, blockers.get(id))) ids.delete(id);
     if (!ids.size) continue;
     rows.push({
       skill: 'review', via: 'ship', commit_full: p.head, tree: p.tree, timestamp: p.started_at,
@@ -91,7 +109,7 @@ export function unloggedPassFindings(passes: readonly UnloggedPass[]): { rows: R
       }),
     });
   }
-  return { rows, unreadable: [...new Set(unreadable)] };
+  return { rows, unreadable: [...new Set(unreadable)].filter(x => !passes.some(p => p.named && passName(p) === x)) };
 }
 
 /** Every open blocker the stop and plan lines name, and each unlogged pass whose findings nobody can read. */
@@ -114,7 +132,7 @@ export function replacedAttemptLines(records: ReadonlyArray<UnloggedPass & { sup
 
 const rowStart = (r: Row): number => Date.parse(text(r.review_binding?.started_at) || text(r.timestamp) || text(r.ts)) || 0;
 
-function readBranchShipRows(cwd: string, env: Env, o: FindingClosureInput): Row[] {
+export function readBranchShipRows(cwd: string, env: Env, o: Pick<FindingClosureInput, 'reviewLog' | 'branchId' | 'stateRoot'>): Row[] {
   let log = '';
   try { log = fs.readFileSync(o.reviewLog, 'utf8'); } catch { return []; }
   return log.split('\n').flatMap(line => {

@@ -25,7 +25,7 @@ const REOPENED_VALUES = new Set(['reopened', 'new_regression', 'regression']);
 const CLOSED_DISP = new Set(['fixed', 'auto-fixed', 'resolved', 'closed', 'verified_closed']);
 const VERIFIED_DISP = new Set(['resolved', 'fixed']);
 const RESOLVED_DISPOSITIONS = new Set(['accepted', 'partially_accepted', 'rejected', 'deferred', 'fixed']);
-const CLOSED_STATUSES = new Set(['resolved', 'fixed', 'closed']);
+const CLOSED_STATUSES = new Set(['resolved', 'fixed', 'closed', 'verified_closed']);
 export const CLOSED_DERIVED_ACTIONS = new Set(['fixed', 'auto-fixed', 'resolved', 'closed']);
 export const BELOW_FLOOR_ACTIONS = new Set(['noted', 'deferred', 'skipped', 'kept']);
 const NORMALIZE_DERIVED_ACTIONS = new Set(['fixed', 'auto-fixed', 'deferred', 'noted']);
@@ -185,6 +185,14 @@ export function isOpenByAction(row: Record<string, unknown>): boolean {
   if (row.action === 'noted') return !isAuthorizedNonBlockingNote(row) || row.blocking !== false;
   if (row.action === 'deferred') return row.blocking !== false || isCriticalFinding(row) || isCatastrophicOrOneWayFinding(row);
   return true;
+}
+
+/** The evidence that lets a review close a finding: what it checked, at no other commit than the one it read. */
+export function hasClosureEvidence(f: Record<string, unknown>, commit: string): boolean {
+  const ev = f.evidence;
+  if (!isPlainObj(ev)) return false;
+  const at = tok(ev.revision_sha);
+  return (!at || at === commit) && ['reproducer_ref', 'reference', 'verification_receipt'].some(k => tok(ev[k]) !== '');
 }
 
 export function isOpenFinding(row: Record<string, unknown>): boolean {

@@ -11,6 +11,7 @@ import { FUTURE_CLOCK_SKEW_MS, canonicalRootCauseKey, classifyFindingOpenState, 
 export { resolveAuthoritativeRowFindings };
 import { CONVERGENCE_SCHEMA_VERSION_V2, CONVERGENCE_TOGGLE_ENV, clampLiveCosts, computeActiveReviewSeconds, earliestRecordStartMs, parseEnvUsdStrict, resolveExplicitCostCap, resolveExplicitElapsedCap, type DecisionPointInput, type Finding, type ObjectiveLineage, type PilotPolicyConfig, type PredecessorAttempt, type RoundSnapshot, type FindingSeverity as Severity, type StopDisposition, type ShadowBranchLedger, type ShadowBranchRound, type ShadowBranchSummary } from "./review-convergence-types";
 import { inferRawFindingVoiceClass, markTrailingReadOnlyOverlaps, normalizeVoiceClass, pinStep9FindingsVoiceClass } from "./review-convergence-voices";
+import { latestReviewScopeDriftStop } from "./review-scope-drift";
 import { resolveStateRoot } from "./state-root";
 type Env = NodeJS.ProcessEnv;
 
@@ -395,7 +396,7 @@ function mapLogFindingsForRound(
         ? (roundNumber === 1 || (treeChangedFromPrev && matchesPriorOpen))
         : (roundNumber > 1 && treeChangedFromPrev && matchesPriorOpen && scanned.bindingState !== "changed"));
     const isOpen = rawIsOpen || (rawIsClosed && !canVerifyClose);
-    const claimed = rawAct === "fixed" || rawAct === "auto-fixed";
+    const claimed = (rawAct === "fixed" || rawAct === "auto-fixed") && scanned.bindingState !== "changed";
     const claimedBefore = [...prevOpenIds.entries()].some(([id, m]) => m.claimed && (allAliases.includes(id) || m.aliases.some((a) => allAliases.includes(a))));
 
     const fallbackRef = pathExact ? `${pathExact}:${raw.line ?? ""}` : rootCauseId;
@@ -599,7 +600,7 @@ function buildAuthoritativeSnapshots(
     for (let j = bound; j >= 0; j -= 1) {
       if (rowMatchesRec(fixScanned[j]!, fixRecords[i]!)) { found = j; break; }
     }
-    if (found < 0 && fixRecords[i]!.status !== "stopped" && fixRecords[i]!.completed_at) return { ok: false, reason: "missing_authoritative_review_log_row" };
+    if (found < 0 && fixRecords[i]!.status !== "stopped" && fixRecords[i]!.completed_at && !fixRecords[i]!.log_row_incomplete) return { ok: false, reason: "missing_authoritative_review_log_row" };
     if (found < 0) { untrusted = "unfinished_review_pass"; continue; }
     matchedIdx.unshift(found); logged.unshift(fixRecords[i]!);
     bound = found - 1;
@@ -775,7 +776,7 @@ export function deriveAuthoritativeConvergenceInput(
   const elapsedPolicy = resolveExplicitElapsedCap(env, maxHours); if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
   const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, predPriorStopLocked, args.prNumber, { maxHours, startedMs: predStartedMs, predStates, requireStrictCostEnv: costPolicy.maxCostUsd !== null });
   if (!lineageRes.ok) return { ok: false, reason: lineageRes.reason };
-  if (untrusted) return { ok: false, reason: untrusted, untrusted: { scopeDrift: scan.rounds.findLast((r) => !r.readOnly)?.scopeDriftDetected === true, stopLocked: lineageRes.lineage.prior_r171_stop_locked } };
+  if (untrusted) return { ok: false, reason: untrusted, untrusted: { scopeDrift: scan.rounds.findLast((r) => !r.readOnly)?.scopeDriftDetected === true || latestReviewScopeDriftStop(summary.review_log, summary.branch, env) !== null, stopLocked: lineageRes.lineage.prior_r171_stop_locked } };
   const mergedPilotConfig: PilotPolicyConfig = {
     pilot_enabled: pilotEnabled, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: capMode, max_rounds: null,
     max_cumulative_cost_usd: costPolicy.maxCostUsd, max_cumulative_elapsed_hours: elapsedPolicy.maxHours,

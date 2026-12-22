@@ -1189,6 +1189,19 @@ describe('A stop is released only when nothing but count or ratio text is in it'
     'closures_not_greater_than_new); owner hold',
     wrap(`${RATIO}; owner hold`),
     wrap('review_cap_mode=fixed2 (env:fixed2); enforcing hard 2-round review cap; privacy review pending'),
+    wrap('convergence stopped (stop_owner_hold: do_not_ship)'),
+    wrap('convergence stopped (stop_captain_rescope: closures_not_greater_than_new,owner_rejected_ship)'),
+    `${RATIO}; review_cap_mode=fixed2 (do-not-ship)`,
+    'convergence stopped (stop_stale_revision: owner_rejected_ship)',
+    'convergence fail-closed: owner_said_do_not_ship',
+    'PR_ROUND_CAP: hosted PR history unavailable (owner said do not ship)',
+    'PR_HISTORY_UNAVAILABLE: hosted PR history check failed (owner said do not ship)',
+    'explicit rejected shipping authorization hold active (owner says no)',
+    'TASK_CONTINUITY_HOLD: do_not_ship',
+    'working_tree_dirty; owner hold',
+    'stop_stale_revision: owner rejected this ship',
+    'stop_risk_escalation: legal says do not ship',
+    'stop_evidence_incomplete, owner hold',
   ];
   const COUNT_ONLY = [
     'PR_ROUND_CAP',
@@ -1198,6 +1211,12 @@ describe('A stop is released only when nothing but count or ratio text is in it'
     wrap(RATIO),
     wrap('convergence stopped (stop_churning: closures_not_greater_than_new)'),
     wrap('review_cap_mode=fixed2 (env:fixed2); enforcing hard 2-round review cap'),
+    ...['dispatch', 'Step 11 voices dispatch', 'post-review scoped dispatch', 'review render dispatch'].flatMap(what => [`${what} blocked at review cap`, wrap(`${what} blocked at review cap`)]),
+    wrap('incomplete review round cannot be retried at review cap'),
+    wrap('manifest /tmp/p2/pass-manifest.json is not an active admitted round and branch feat/x has reached the 2-round cap (2/2)'),
+    wrap('capped (branch feat/x already spent 2/2 review rounds pre-PR; further automated review dispatch is blocked until human disposition)'),
+    ...['with no valid clean review on this exact revision; park for human review', `and targeted classes for ruled edits since ${short} could not be computed; fail closed`].map(end => wrap(`branch feat/x hit the 2-round cap at ${short}/${short} ${end}`)),
+    'manifest /tmp/p2/pass-manifest.json already finalized round p2 and branch feat/x is at the 2-round cap (2/2)',
     wrap(`prior permanent stop lock (${RATIO}) prohibits further review rounds (stop_retroactive_unlock_forbidden)`),
     "PR_ROUND_CAP: this PR already had 2 full review rounds across its heads and /ship runs; a blocker goes to the lane's Captain (ship with it as a ruled note, or park), not an owner ask",
   ];
@@ -1205,7 +1224,7 @@ describe('A stop is released only when nothing but count or ratio text is in it'
     wrap('cap reached alongside unconsumed unmatched review start(s)'),
     wrap('PR_HISTORY_UNAVAILABLE: hosted PR history check failed (gh: HTTP 502: Bad gateway)'),
     wrap('convergence fail-closed: incomplete_or_unlocated_round_record'),
-    wrap('convergence stopped (stop_stale_revision: head_changed)'),
+    wrap('convergence stopped (stop_stale_revision: stale_revision_sha)'),
     'PR_ROUND_CAP: working_tree_dirty',
   ];
 
@@ -1220,6 +1239,15 @@ describe('A stop is released only when nothing but count or ratio text is in it'
       if (COUNT_ONLY.includes(reason) && !reason.includes('telemetry only')) expect(isStaleCapOnlyStop({ source: 'stop', reason }), reason).toBe(true);
       expect(isPermanentStopLock({ source: 'stop', reason }), reason).toBe(false);
     }
+  });
+
+  test('every reason code the stop writers use today is known text, so a new code never locks a branch', () => {
+    const lib = path.join(import.meta.dir, '../lib');
+    const codes = fs.readdirSync(lib).filter(f => /^review-(?:convergence.*|task-continuity)\.ts$/.test(f)).flatMap(f =>
+      [...fs.readFileSync(path.join(lib, f), 'utf8').matchAll(/(?:reason: |reason = |untrusted \?\?= |untrusted = |gap \?\?= |[rR]easons\.push\(|Fail\.push\()["']([a-z0-9]+(?:_[a-z0-9]+)+)["']/g)].map(m => m[1]!));
+    expect(codes.length).toBeGreaterThan(60);
+    const holds = new Set(['hard_hold_active']);
+    expect([...new Set(codes)].filter(c => !holds.has(c) && !isMachineWrittenStopReason(`convergence fail-closed: ${c}`))).toEqual([]);
   });
 
   test('a new stop is a machine stop only when gstack wrote every word of it', () => {
@@ -1358,7 +1386,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
       const r = Object.assign(l.rounds[0]!, { status: 'in_progress', blocking_open: [], out: dir, ledger: path.join(dir, 'review-ledger.jsonl'), merged: path.join(dir, 'merged.jsonl') });
       delete r.completed_at;
       fs.writeFileSync(path.join(dir, 'pass-manifest.json'), JSON.stringify({ readers: [{ stage: 'specialists', state: 'collected' }] }));
-      fs.writeFileSync(r.ledger, `${JSON.stringify({ event: 'judge', ok: true })}\n`);
+      fs.writeFileSync(r.ledger, [{ event: 'output', reader: 'testing', ids: [] }, { event: 'judge', ok: true }].map(e => JSON.stringify(e)).join('\n') + '\n');
       fs.writeFileSync(r.merged, '');
       rows.shift();
     },
@@ -1523,11 +1551,95 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     expect(cut.plan()).toContain('EARLIER_UNREADABLE: pass=pass-1');
   }, 120_000);
 
+  const PAY = { id: 'red-team#1', reader: 'red-team', label: 'CRITICAL', raw: JSON.stringify({ severity: 'CRITICAL', path: 'src/pay.ts', line: 7, category: 'security', summary: 'the refund runs twice' }) };
+  /** A pass's own files, holding one critical. */
+  const passFiles = (o: { events?: object[]; merged?: string } = {}) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'files-'));
+    TMP_ROOTS.push(dir);
+    const ledger = path.join(dir, 'review-ledger.jsonl'), merged = path.join(dir, 'merged.jsonl');
+    fs.writeFileSync(merged, o.merged ?? `${JSON.stringify(PAY)}\n`);
+    fs.writeFileSync(ledger, (o.events ?? [{ event: 'output', reader: 'red-team', merged, ids: ['red-team#1'] }]).map(e => JSON.stringify(e)).join('\n') + '\n');
+    return { out: dir, ledger, merged };
+  };
+  const unlogged = (files: object) => (l: { rounds: Row[] }, rows: Row[]) => {
+    Object.assign(l.rounds[0]!, { status: 'in_progress', blocking_open: [], pass_id: 'pass-1', ...files });
+    delete l.rounds[0]!.completed_at;
+    rows.shift();
+  };
+  const PAY_ID = 'src/pay.ts:7:security';
+  const HIDDEN: Record<string, { edit: (ledger: { rounds: Row[]; voice_slots?: Row[] }, rows: Row[]) => void; unreadable?: string }> = {
+    'a separate voices pass that was never logged': {
+      edit: (l) => { const r = l.rounds[1]!; l.voice_slots = [{ head: r.head, tree: r.tree, out: passFiles().out, pass_id: 'voices-1', started_at: r.started_at }]; },
+    },
+    'a pass whose log row never completed': {
+      edit: (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); Object.assign(rows[0]!, { status: 'unavailable', completed: false, findings: [] }); },
+    },
+    'a pass logged as finished without a finding its reader raised': { edit: (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); rows[0]!.findings = []; rows[0]!.status = 'clean'; } },
+    'a pass whose log row names only another file': { edit: (l) => { Object.assign(l.rounds[0]!, passFiles()); } },
+    'a run that died before its ledger recorded the reply': { edit: (l, rows) => unlogged(passFiles({ events: [{ event: 'sent', reader: 'red-team' }] }))(l, rows) },
+    'a findings file with lines nobody can read': {
+      edit: (l, rows) => unlogged(passFiles({ merged: `null\n${JSON.stringify({ id: 'red-team#2', raw: 42 })}\nnot json\n${JSON.stringify(PAY)}\n` }))(l, rows), unreadable: 'pass-1',
+    },
+  };
+  for (const [name, c] of Object.entries(HIDDEN)) {
+    test(`${name}: its critical is listed by id, the next full review runs, and shipping stays blocked`, () => {
+      const b = branchWith(`hidden-${Object.keys(HIDDEN).indexOf(name)}`, c.edit);
+      const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
+      expect(sum.open_by_id).toContain(PAY_ID);
+      expect(sum.unreadable_passes).toEqual(c.unreadable ? [c.unreadable] : undefined);
+      expect(branchRounds.unprovenFindingsAt(b.fx.repoDir, b.fx.env, sum, { ...b.fix, base: 'main' }).map(f => f.finding)).toContain(PAY_ID);
+      const g = b.gate();
+      expect(g.allowed, g.reason).toBe(true);
+      expect(b.ship().blocked).toBe(true);
+    }, 60_000);
+  }
+
+  test('a voices pass that was logged hands on nothing from its own files', () => {
+    const b = branchWith('voices-logged', (l, rows) => {
+      HIDDEN['a separate voices pass that was never logged']!.edit(l, rows);
+      rows.push(voice(rows[1]!, {}));
+    });
+    expect(branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!.open_by_id ?? []).not.toContain(PAY_ID);
+  }, 60_000);
+
+  test('a pass whose log row names the finding, or its file, hands on nothing from its own files', () => {
+    for (const [i, named] of [{ fingerprint: PAY_ID }, { path: 'src/pay.ts', line: 12, category: 'money' }, { fingerprint: 'src/other.ts:3:security', ledger_id: 'p1/red-team#1' }].entries()) {
+      const b = branchWith(`row-names-it-${i}`, (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); rows[0]!.findings.push({ severity: 'CRITICAL', action: 'fixed', summary: 'the refund runs twice', ...named }); });
+      const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
+      expect(sum.open_by_id, JSON.stringify(named)).toBeUndefined();
+    }
+  }, 60_000);
+
+  test('a pass whose readers were sent but never answered is not a clean pass', () => {
+    const b = branchWith('sent-only', (l, rows) => {
+      const files = passFiles({ events: [{ event: 'sent', reader: 'testing' }], merged: '' });
+      fs.writeFileSync(path.join(files.out, 'pass-manifest.json'), JSON.stringify({ readers: [{ stage: 'specialists', state: 'collected' }] }));
+      unlogged(files)(l, rows);
+    });
+    expect(branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!.records[0]!.status).not.toBe('clean');
+  }, 60_000);
+
+  test('a critical stop is released only by a closure that says what it checked at this commit', () => {
+    for (const [evidence, released] of [[undefined, false], [{ revision_sha: 'HEAD' }, false], [{ reproducer_ref: 'src.ts:1', revision_sha: 'f'.repeat(40) }, false], [{ reproducer_ref: 'src.ts:1', revision_sha: 'HEAD' }, true]] as const) {
+      const b = branchWith(`critical-proof-${TMP_ROOTS.length}`, (l, rows, fix) => {
+        const last = l.rounds[1]!;
+        l.stops.push({ at: new Date(Date.now() - 1_000).toISOString(), head: last.head, tree: last.tree, rounds: 2, cap: 2, source: 'stop', reason: 'convergence stopped (stop_critical_defect: unresolved_critical_defect)', unresolved_blockers: ['src.ts:1:rc-2'], evidence_paths: [] });
+        const at = new Date().toISOString(), wt = { start_wtree: fix.tree, end_wtree: fix.tree };
+        l.rounds.push({ ...last, id: 'r3', pass_id: 'p3', head: fix.head, tree: fix.tree, wtree: fix.tree, started_at: at, completed_at: at, status: 'clean', blocking_open: [] });
+        rows.push({ ...rows[1]!, pass: 3, commit_full: fix.head, tree: fix.tree, timestamp: at, status: 'clean', converged: true, review_binding: { ...rows[1]!.review_binding, ...wt },
+          findings: [{ fingerprint: 'src.ts:1:rc-2', severity: 'critical', path: 'src.ts', line: 1, status: 'verified_closed', ...(evidence ? { evidence: { ...evidence, ...(evidence.revision_sha === 'HEAD' ? { revision_sha: fix.head } : {}) } } : {}) }] });
+      });
+      const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
+      expect(branchRounds.criticalStopRelease(b.fx.repoDir, b.fx.env, sum, b.fix)(sum.stops.at(-1)!), JSON.stringify(evidence)).toBe(released);
+    }
+  }, 120_000);
+
   const REFUSED: Record<string, { edit: (ledger: { rounds: Row[]; stops: Row[] }, rows: Row[], fix: { head: string; tree: string }) => void; env?: Record<string, string>; reason: RegExp }> = {
     'a record that names the wrong tree': { edit: (_l, rows) => { rows[1]!.tree = 'f'.repeat(40); rows[1]!.review_binding = { state: 'verified', start_wtree: 'f'.repeat(40), end_wtree: 'f'.repeat(40) }; }, reason: /convergence fail-closed/ },
     'a review whose files changed while it ran': { edit: (_l, rows) => { rows[1]!.review_binding.state = 'failed'; }, reason: /convergence fail-closed/ },
     'a finished round whose log row is gone': { edit: (_l, rows) => { rows.shift(); }, reason: /missing_authoritative_review_log_row/ },
     'an interrupted pass, then a review that found the change left its scope': { edit: (l, rows) => { interrupt(l.rounds[0]!); rows.shift(); rows[0]!.scope_drift_detected = true; }, reason: /material_scope_drift/ },
+    'an older unavailable voice, then an outside voice that found the change left its scope': { edit: (_l, rows) => { rows.splice(1, 0, voice(rows[0]!, { status: 'unavailable', outside_status: 'unavailable', completed: false })); rows.push(voice(rows[2]!, { scope_drift_detected: true })); }, reason: /material_scope_drift/ },
     'an interrupted pass on a branch over its spending limit': { edit: (l, rows) => { interrupt(l.rounds[0]!); rows.shift(); }, env: { GSTACK_OBJECTIVE_MAX_COST_USD: '1', GSTACK_OBJECTIVE_LIST_COST_USD: '5' }, reason: /cost/ },
     'an interrupted pass on a branch its owner stopped': { edit: (l, rows, fix) => { interrupt(l.rounds[0]!); rows.shift(); l.stops.push({ at: new Date().toISOString(), head: fix.head, tree: fix.tree, rounds: 2, cap: null, reason: 'owner hold', unresolved_blockers: [], evidence_paths: [], source: 'stop', explicit_human_stop: true }); }, reason: /./ },
   };

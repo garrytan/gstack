@@ -215,8 +215,9 @@ An earlier pass that was interrupted, was never logged, did not record which fil
 it read, or had an outside reader fail proves nothing, so it neither stops the
 branch nor counts as clean. The gate prints `UNTRUSTED_EARLIER_PASS:` and the
 commit gets a fresh full review; findings from earlier passes stay open until one
-answers them. That includes findings only a never-logged pass's own files hold: the
-plan lists them as `EARLIER_OPEN:`, or prints `EARLIER_UNREADABLE:` when those files
+answers them. That includes findings held only in the own files of a pass, or of a
+separate voices pass, that was never logged or whose log row never completed: the
+plan lists them as `EARLIER_OPEN:`, and prints `EARLIER_UNREADABLE:` when those files
 are missing or damaged. An attempt that a retry of the same commit replaced is
 different: its findings are printed as `EARLIER_ATTEMPT_NOT_CARRIED:` by the plan and
 the receipt, and nothing asks a reviewer to answer them. The two repeated-fix stops at the top of the table need a trusted

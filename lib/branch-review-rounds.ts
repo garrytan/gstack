@@ -28,7 +28,7 @@ import { isPersistedRollbackActive, validatePersistedConvergenceState } from './
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isCriticalOnlyStop, isCriticalStopBehind, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isStaleCapOnlyStop, isTransientRefusalReason, repeatsEarlierStop, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalCriticalStop } from './review-convergence-voices';
-import { blockingFindingsWithoutProof, openBlockerList, unloggedPassFindings, type UnprovenFinding } from './review-finding-closure';
+import { blockingFindingsWithoutProof, loggedFindingsOf, openBlockerList, readBranchShipRows, unloggedPassFindings, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
@@ -66,6 +66,8 @@ export interface BranchReviewRound {
   head: string; tree: string; wtree?: string; base?: string; merge_base?: string; base_sha?: string; started_at: string; completed_at?: string;
   status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; non_blocking_open?: string[]; unlocated_blocking?: true; ruled_certifiable?: true; evidence_paths: string[];
   superseded_attempts?: Array<{ pass_id?: string; out?: string; ledger?: string; started_at?: string; at: string; reason: string }>;
+  /** In memory only: its log row never completed, so what the pass found is only in its own files. */
+  log_row_incomplete?: true;
   tool_channel?: ToolChannel; lab_name?: string; tool_sha?: string;
 }
 
@@ -117,7 +119,7 @@ export interface BranchRoundSummary {
   evidence: ExactRevisionEvidence;
   task_continuity?: TaskContinuityEvaluation;
   carried_record_ids?: string[];
-  open_by_id?: string[]; unreadable_passes?: string[];
+  open_by_id?: string[]; unreadable_passes?: string[]; unlogged_passes?: UnloggedPass[];
   carried_lineage_logs?: ReadonlyArray<{ branch: string; review_log_path: string; convergence_path: string }>;
   carried_costs?: { review_cost_usd: number; implementation_cost_usd: number; total_cost_usd: number; elapsed_wall_seconds: number };
 }
@@ -491,11 +493,13 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
   if (manifest.sweeps && Object.values(manifest.sweeps).some(s => (s.attempt ?? 0) > 1 && s.end?.verdict === 'violation')) {
     return { state: 'incomplete_retryable' };
   }
+  const events = readLedgerEvents(r.ledger ?? '');
+  const outputs = events.filter(e => e.event === 'output');
+  const nothingRaised = (): boolean => outputs.every(e => !Array.isArray(e.ids) || e.ids.length === 0)
+    && (!r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim());
   if (r.ledger && fs.existsSync(r.ledger)) {
-    const events = readLedgerEvents(r.ledger);
     if (events.some(e => e.event === 'judge' && e.ok === true)) {
-      const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
-      return { state: 'completed', judgedClean: mergedEmpty };
+      return { state: 'completed', judgedClean: nothingRaised() };
     }
     if (!r.completed_at && isZeroReaderCancelledLedger(r.ledger, manifest, events)) {
       return { state: 'cancelled_zero_readers' };
@@ -505,8 +509,7 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     if ([...latestByReader.values()].some(ev => ev === 'cancelled')) return { state: 'incomplete_retryable' };
   }
   if (active.length > 0 && active.every(x => x.state === 'collected')) {
-    const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
-    return { state: 'completed', judgedClean: mergedEmpty };
+    return { state: 'completed', judgedClean: new Set(outputs.map(e => e.reader)).size >= active.length && nothingRaised() };
   }
   return { state: 'in_progress' };
 }
@@ -690,6 +693,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       else delete target.unlocated_blocking;
       if (rowRuledCertifiable) target.ruled_certifiable = true;
       else delete target.ruled_certifiable;
+      if (row.completed === false) target.log_row_incomplete = true;
+      else delete target.log_row_incomplete;
       target.completed_at = rowAt;
       target.wtree = isChangedStart && startWtree && wtree === target.tree ? startWtree : wtree;
       if (!target.base_sha && typeof row.base_sha === 'string' && SHA40.test(row.base_sha)) target.base_sha = row.base_sha.toLowerCase();
@@ -750,6 +755,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         const target = baseRecords[dupPassIdx]!;
         const unionOpen = [...new Set([...target.blocking_open, ...mergedOpen])];
         const unionUnlocated = Boolean(target.unlocated_blocking || hasUnlocatedBlocking);
+        if (row.completed !== false) delete target.log_row_incomplete;
         const dupCanPromote = canPromoteFoldedVoiceBlocker;
         const prevUncertifiableEmpty = ownIssuesIdx.has(dupPassIdx) && target.blocking_open.length === 0 && !target.non_blocking_open?.length;
         const hasOwnIssues = ownIssuesIdx.has(dupPassIdx) || rowHasOwnIssues;
@@ -2166,16 +2172,39 @@ export function readBranchRoundSummary(
     ...(carried?.costs ? { carried_costs: carried.costs } : {}),
     ...(carried?.records?.length ? { carried_record_ids: carried.records.map(r => r.id) } : {}),
   };
-  const unlogged = unloggedPassFindings(unloggedPasses(summary, env));
+  summary.unlogged_passes = findUnloggedPasses(cwd, env, summary, ledger.voice_slots ?? []);
+  const unlogged = unloggedPassFindings(summary.unlogged_passes);
   if (unlogged.unreadable.length) summary.unreadable_passes = unlogged.unreadable;
   if (unlogged.rows.length) summary.open_by_id = unprovenFindingsAt(cwd, env, summary, { head: targetHead, base: opts.base }).map(f => f.finding);
   return summary;
 }
 
-/** Dispatched passes with no review-log row: what they found is only in their own files. `exceptOut` leaves out the pass being run. */
-const unloggedPasses = (summary: BranchRoundSummary, env: Env, exceptOut?: string): BranchReviewRound[] => summary.records.filter(r =>
-  r.source === 'dispatch' && (r.status === 'in_progress' || r.status === 'stopped') && !r.evidence_paths.some(p => p.endsWith('-reviews.jsonl'))
-  && isAuthoritativeForChannel(r, env) && (!exceptOut || !r.out || path.resolve(r.out) !== path.resolve(exceptOut)));
+/** Dispatched passes, and separate voices passes, with no completed review-log row, or one that leaves out what they found: that is only in their own files. */
+function findUnloggedPasses(cwd: string, env: Env, summary: BranchRoundSummary, slots: readonly BranchVoiceSlot[]): UnloggedPass[] {
+  const branchId = createHash('sha256').update(summary.branch).digest('hex');
+  const isUnlogged = (r: BranchReviewRound) => r.log_row_incomplete || ((r.status === 'in_progress' || r.status === 'stopped') && !r.evidence_paths.some(p => p.endsWith('-reviews.jsonl')));
+  let rows: ReturnType<typeof readBranchShipRows> | undefined;
+  return [
+    ...summary.records.filter(r => r.source === 'dispatch' && isAuthoritativeForChannel(r, env)).flatMap((r): UnloggedPass[] => {
+      if (isUnlogged(r)) return [r];
+      if (!r.ledger || !fs.existsSync(r.ledger)) return [];
+      const named = loggedFindingsOf(rows ??= readBranchShipRows(cwd, env, { reviewLog: summary.review_log, branchId, stateRoot: resolveStateRoot(env) }), r);
+      return named ? [{ ...r, named }] : [];
+    }),
+    ...slots.filter(v => isAuthoritativeForChannel(v, env) && !summary.records.some(r => r.out && matchesAdmittedOut(v.out, r.out))
+      && !hasVoiceRowAt(summary.review_log, v, c => resolveCommit(cwd, c, ''), Date.parse(v.started_at), env, branchId, true))
+      .map(v => ({ ...v, ledger: path.join(v.out, 'review-ledger.jsonl'), merged: path.join(v.out, 'merged.jsonl') })),
+  ];
+}
+
+/** The unlogged passes a reader rendered into `out` is told about: never its own, and a render outside every pass on record belongs to the ones still open on this commit. */
+function unloggedPassesFor(summary: BranchRoundSummary, out?: string): UnloggedPass[] {
+  const all = summary.unlogged_passes ?? [];
+  if (!out) return all;
+  const own = canonicalPath(out), isOwn = (p: UnloggedPass) => !!p.out && matchesAdmittedOut(own, p.out);
+  const registered = all.some(isOwn) || summary.records.some(r => r.out && matchesAdmittedOut(own, r.out));
+  return all.filter(p => !isOwn(p) && (registered || p.head !== summary.revision.head));
+}
 
 const formatRoundBrief = (records: readonly BranchReviewRound[]) => records.length
   ? records.map((r, i) => `r${i + 1}[run=${r.run ?? 'none'},pass=${r.pass_id ?? 'none'},head=${r.head.slice(0, 12)},tree=${r.tree.slice(0, 12)},status=${r.status}]`).join(' ')
@@ -4237,7 +4266,7 @@ export function unprovenFindingsAt(
   return blockingFindingsWithoutProof(cwd, env, {
     reviewLog: summary.review_log, branchId: createHash('sha256').update(summary.branch).digest('hex'), stateRoot: resolveStateRoot(env),
     head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
-    unlogged: unloggedPassFindings(unloggedPasses(summary, env, opts.exceptOut)).rows,
+    unlogged: unloggedPassFindings(unloggedPassesFor(summary, opts.exceptOut)).rows,
     isRuled: (finding, gate) => {
       const gateIds = gate ? new Set([finding]) : undefined;
       return isFindingClosed(cwd, head, finding, getRuled(), getGated(), gateIds);
