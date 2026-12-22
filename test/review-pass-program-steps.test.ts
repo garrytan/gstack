@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { withWorkspace } from '../lib/review-brief';
 import { PARENT_ONLY_QA, type Manifest } from '../lib/review-pass';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { ROOT, BIN, spec, manifest, repo, host, runPass, bin } from './helpers/review-pass-harness';
 
 describe('Capy pass program (fake host, real bins)', () => {
@@ -147,6 +148,7 @@ describe('Capy pass program (fake host, real bins)', () => {
     const { dir, env } = repo();
     const sh = (c: string) => spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
     const rangeBase = sh('git rev-parse HEAD').stdout.trim();
+    seedRecordedReview({ work: dir, env, root: path.join(dir, '.state') });
     expect(sh('echo "export const fix = 1;" >> src/a.ts && git commit -qam fix').status).toBe(0);
     const out = path.join(dir, '.state/run/p2');
     const h = host(dir, env);
@@ -188,6 +190,7 @@ describe('Capy pass program (fake host, real bins)', () => {
     const sh = (c: string) => spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
     const mergeBase = sh('git merge-base main HEAD').stdout.trim();
     const rangeBase = sh('git rev-parse HEAD').stdout.trim();
+    seedRecordedReview({ work: dir, env, root: path.join(dir, '.state') });
     expect(sh('echo "export const fix = 2;" >> src/a.ts && git commit -qam fix').status).toBe(0);
     type M = { diff_base: string; readers: { role?: string; stage: string; diff_base?: string }[] };
     const at = (m: M, r: { diff_base?: string }) => r.diff_base ?? m.diff_base;
