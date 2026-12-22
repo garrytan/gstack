@@ -730,7 +730,7 @@ export function readShipReviewRows(
         const isTaglessGate = isGateFinding(vf) && !isEnforcedGateFinding(vf);
         if (!isUncert && !isGateFinding(vf)) continue;
         const fid = findingId(vf);
-        if (isUncert && (!fid || !closedInReview.has(fid))) mergedVoiceHasUncertifiable.add(cov.key);
+        if ((isUncert || isTaglessGate) && (!fid || !closedInReview.has(fid))) mergedVoiceHasUncertifiable.add(cov.key);
         if (fid && !closedInReview.has(fid)) {
           if (isGateFinding(vf)) {
             const gset = mergedVoiceGateBlockers.get(cov.key) ?? new Set<string>();
@@ -849,12 +849,12 @@ export function readVoiceOpenBlockersAt(
   reviewLogPath: string,
   rev: { head: string; tree: string },
   resolveCommitFn: (commit: string) => { head: string; tree: string },
-  findingsCtx?: { stateRoot: string; cwd: string; base?: string },
-  env: Env = process.env,
-  branchId?: string,
-  matchMode: 'exact' | 'tree' | 'amended-tree' = 'exact',
-  gateOut?: Set<string>,
-  uncertifiableOut?: Set<string>,
+  findingsCtx: { stateRoot: string; cwd: string; base?: string } | undefined,
+  env: Env,
+  branchId: string | undefined,
+  matchMode: 'exact' | 'tree' | 'amended-tree',
+  gateOut: Set<string>,
+  uncertifiableOut: Set<string>,
 ): string[] {
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
@@ -876,7 +876,7 @@ export function readVoiceOpenBlockersAt(
     if (rowTree !== rev.tree || (matchMode === 'exact' && head !== rev.head) || (matchMode === 'amended-tree' && head === rev.head)) continue;
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
     for (const b of rowOpenBlockers(eff.row, outsideDiff)) out.add(b);
-    if ((gateOut || uncertifiableOut) && Array.isArray(eff.row.findings)) {
+    if (Array.isArray(eff.row.findings)) {
       for (const vf of eff.row.findings) {
         if (!vf || typeof vf !== 'object' || !classifyFindingState(vf, { mode: 'disposition', outsideDiff }).isOpen) continue;
         const isUncert = isUncertifiableBlocker(vf);
@@ -884,8 +884,8 @@ export function readVoiceOpenBlockersAt(
         if (!isUncert && !isGateFinding(vf)) continue;
         const fid = findingId(vf);
         if (!fid) continue;
-        if (isGateFinding(vf)) gateOut?.add(fid);
-        if (isUncert || isTaglessGate) uncertifiableOut?.add(fid);
+        if (isGateFinding(vf)) gateOut.add(fid);
+        if (isUncert || isTaglessGate) uncertifiableOut.add(fid);
       }
     }
   }

@@ -3279,6 +3279,30 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
       expect(clearByReview(f.dir, { head: h3, baseRef: 'main', rows: [guardedRow, validCleanAtH2], open: [{ id: 'p1/specialist#1', fingerprint: 'src/app.ts:1:logic' }] }), label).toEqual([]);
     }
   });
+
+  test('p4 specialist-batched #1: fixed contradictory rank-4 finding clears while open/noted still fail closed', () => {
+    const f = mkWholePrRepo({ withTrailer: false });
+    const openRow = mkOpenRow(f.h1, f.t1);
+    const makeRow = (action: string) => mkCleanRow(f.h2, f.t2, {
+      range_base: f.h1, diff_base: f.mergeBase,
+      findings: [{
+        fingerprint: 'src/app.ts:9:contra', severity_tier: 'critical',
+        stated: { blocks: 'no' }, blocking: true, action,
+      }],
+    });
+    expect(clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, makeRow('fixed')], open: WHOLE_OPEN }).length).toBe(1);
+    expect(clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, makeRow('noted')], open: WHOLE_OPEN })).toEqual([]);
+    expect(clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, makeRow('open')], open: WHOLE_OPEN })).toEqual([]);
+    const authNotedContra = mkCleanRow(f.h2, f.t2, {
+      range_base: f.h1, diff_base: f.mergeBase,
+      findings: [{
+        fingerprint: 'src/app.ts:9:contra', severity_tier: 'critical',
+        stated: { blocks: 'no' }, blocking: false, action: 'noted',
+        authorized_nonblocking_note: true,
+      }],
+    });
+    expect(clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, authNotedContra], open: WHOLE_OPEN })).toEqual([]);
+  });
 });
 
 

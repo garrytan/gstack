@@ -460,11 +460,11 @@ function main(): number {
         const postRangeRoundsOk = reviewedRangeIdx >= 0 && localAuthBranchRecords
           .slice(reviewedRangeIdx + 1)
           .filter(r => !isStandaloneVoiceRow(r) && !r.read_only && !r.fix_range && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'))
-          .every(r => !r.unlocated_blocking && !hasUnhealthyVoiceAt(r.head, r.tree) && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r, summaryGateIds));
+          .every(r => !r.unlocated_blocking && !hasUnhealthyVoiceAt(r.head, r.tree) && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r, summaryGateIds, summaryUncertIds));
         const priorRoundResolved = Boolean(
           reviewedAtRangeBase
           && !reviewedAtRangeBase.unlocated_blocking
-          && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, reviewedAtRangeBase, summaryGateIds)
+          && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, reviewedAtRangeBase, summaryGateIds, summaryUncertIds)
           && postRangeRoundsOk
           && !hasUnhealthyVoiceAt(resolvedLower, resolvedTree)
           && branchSummary.unresolved_blockers.length === 0
@@ -683,7 +683,7 @@ function main(): number {
             && !hasUnhealthyVoiceAt(r.head, r.tree)
             && recordMatchesExactBase(r)
             && (r.round_kind !== 'scoped' || hasAnchoredFullPrior(root, localAuthBranchRecords, r, ref))
-            && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r, summaryGateIds),
+            && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r, summaryGateIds, summaryUncertIds),
         )
       : undefined;
     if (exactRec && !inspectPriorReviewPoint(currentMergeBaseLower, headLower, stamps, exactRec.base_sha).escalated) {
@@ -704,7 +704,7 @@ function main(): number {
         && (!lastReviewed.wtree || lastReviewed.wtree === lastReviewed.tree)
         && !hasUnhealthyVoiceAt(lastReviewed.head, lastReviewed.tree)
         && recordMatchesAncestorBase(lastReviewed)
-        && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, lastReviewed, summaryGateIds)
+        && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, lastReviewed, summaryGateIds, summaryUncertIds)
         && !lastReviewed.unlocated_blocking
         && (lastReviewed.round_kind !== 'scoped' || hasAnchoredFullPrior(root, localAuthBranchRecords, lastReviewed, ref))
         && lastReviewed.head !== headLower
@@ -770,7 +770,7 @@ function main(): number {
               && recordMatchesAncestorBase(r)
               && (!verifiedReuse!.record.merge_base || r.merge_base?.toLowerCase() === verifiedReuse!.record.merge_base.toLowerCase())
               && !r.unlocated_blocking
-              && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r, summaryGateIds)
+              && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r, summaryGateIds, summaryUncertIds)
               && r.head !== verifiedReuse!.head
               && git(['merge-base', '--is-ancestor', r.head, verifiedReuse!.head]) !== null,
           )
@@ -779,7 +779,7 @@ function main(): number {
       const postAnchorRoundsOk = anchorIdx >= 0 && localAuthBranchRecords
         .slice(anchorIdx + 1, scopedRecIdx)
         .filter(r => !isStandaloneVoiceRow(r) && !r.read_only && !r.fix_range && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'))
-        .every(r => !r.unlocated_blocking && !hasUnhealthyVoiceAt(r.head, r.tree) && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r, summaryGateIds));
+        .every(r => !r.unlocated_blocking && !hasUnhealthyVoiceAt(r.head, r.tree) && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r, summaryGateIds, summaryUncertIds));
       const expectedBaseName = ref.replace(/^origin\//, '');
       const manifestCheck = candidateAnchor && candidateAnchor.merge_base
         ? readVerifiedScopedReuseManifest(

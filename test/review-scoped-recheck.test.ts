@@ -1124,7 +1124,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
       const frRec = sumFix.records.find(r => r.fix_range === true);
       expect(frRec).toBeDefined();
       expect(hasAnchoredFullPrior(fxFix.dir, sumFix.records, frRec!, 'main')).toBe(false);
-      expect(isVerifiedResolvedRound(fxFix.dir, fxFix.env, sumFix.branch, hf2.head, frRec!)).toBe(false);
+      expect(isVerifiedResolvedRound(fxFix.dir, fxFix.env, sumFix.branch, hf2.head, frRec!, undefined, undefined)).toBe(false);
       // Anchor merge_base mismatch on a non-fix-range scoped record fails closed.
       const fakeScoped = { ...frRec!, fix_range: undefined, merge_base: 'a'.repeat(40) };
       expect(hasAnchoredFullPrior(fxFix.dir, sumFix.records, fakeScoped, 'main')).toBe(false);

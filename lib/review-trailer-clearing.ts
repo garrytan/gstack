@@ -234,8 +234,9 @@ function isOpenFindingItem(
   if (f.blocking !== undefined && f.blocking !== null && typeof f.blocking !== 'boolean') return true;
   const cs = classifyFindingState(f, { mode: 'disposition', outsideDiff: getOutsideDiff?.() });
   if (hasGateTag(f)) {
-    if (cs.isReopened || cs.isReg || isUncertifiableBlocker(f)) return true;
+    if (cs.isReopened || cs.isReg) return true;
     if (cs.isClosed) return false;
+    if (isUncertifiableBlocker(f)) return true;
     const key = isEnforcedGateFinding(f)
       && typeof f.fingerprint === 'string' && typeof f.gate_id === 'string' && f.gate_id.trim().length > 0
       ? gateKey(f.fingerprint, f.gate_id)
@@ -247,7 +248,8 @@ function isOpenFindingItem(
       && (!st || st === 'open' || CLOSED_DERIVED_ACTIONS.has(st))) return false;
     return true;
   }
-  if (cs.isReopened || cs.isReg || isUncertifiableBlocker(f)) return true;
+  if (cs.isReopened || cs.isReg) return true;
+  if (isUncertifiableBlocker(f)) return !(cs.isClosed && !cs.isVerifiedOutsideDeferred) || (derived && isOpenFinding(f));
   if (isRuledByOwner(f, ruledFps, derived)) return false;
   if (cs.isVerifiedOutsideDeferred) return false;
   if (isAuthorizedNonBlockingNote(f)) return false;

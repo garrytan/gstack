@@ -39,6 +39,7 @@ import {
   recordDispatchedRound,
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
+import { recordTaskBranchTransition } from '../lib/review-task-continuity';
 import {
   findingId,
   priorLocalRecordsForWrite,
@@ -1487,7 +1488,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     expect(incSum1.records[0]?.status).toBe('stopped');
     expect(incSum1.records[0]?.ruled_certifiable).toBeUndefined();
     expect(incSum1.evidence.valid).toBe(false);
-    expect(isVerifiedResolvedRound(fInc.dir, fInc.env, 'feat/incomplete-voice-never-certifies', incH1, incSum1.records[0]!)).toBe(false);
+    expect(isVerifiedResolvedRound(fInc.dir, fInc.env, 'feat/incomplete-voice-never-certifies', incH1, incSum1.records[0]!, undefined, undefined)).toBe(false);
     // Descendant clean scoped pass MUST NOT anchor on the non-converged incomplete round.
     const incRev2 = fInc.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nScoped tweak after incomplete.\n', 'fix: inc2');
     fInc.appendLogRows([
@@ -1757,7 +1758,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       '--reason', 'Bounded nonblocking voice note ruled at head',
       '--words', 'Ruled nonblocking at ' + dlH2, '--by', 'Maintainer',
     ]).status).toBe(EXIT.ok);
-    expect(isVerifiedResolvedRound(fDupLoc.dir, fDupLoc.env, 'feat/dup-pass-clean-located-voice', dlH2, dlRec)).toBe(true);
+    expect(isVerifiedResolvedRound(fDupLoc.dir, fDupLoc.env, 'feat/dup-pass-clean-located-voice', dlH2, dlRec, undefined, undefined)).toBe(true);
     // Clean main-only merge at 2/2 cap relies on hasMovedHeadVerifiedStep9 -> isVerifiedResolvedRound(dlRec).
     expect(gitArgvIn(fDupLoc.dir, ['checkout', 'main'], 30_000, fDupLoc.env).status).toBe(0);
     fDupLoc.commitFile('docs/MAIN_ONLY_NOTE.md', '# Main only\n', 'chore: advance main');
@@ -1844,6 +1845,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     const sumAfterGate = readBranchRoundSummary(fx.dir, fx.env)!;
     expect(sumAfterGate.unresolved_blockers).toContain(gateFp);
     expect(sumAfterGate.uncertifiable_blocker_ids).toContain(gateFp);
+    expect(sumAfterGate.records.find(r => r.head === h1)?.ruled_certifiable).toBeUndefined();
 
     const reopenedGateFp = 'docs/DEVICE_GUIDE.md:30:gate';
     const gd2 = fx.run('gstack-approvals', ['gate', '--finding', reopenedGateFp, '--gate-id', 'g-reop', '--head', h1, '--reason', 'old disp', '--by', 'Maintainer', '--words', 'approved old']);
@@ -1859,5 +1861,145 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     expect(sumReop.unresolved_blockers).toContain(reopenedGateFp);
     expect(sumReop.uncertifiable_blocker_ids).toContain(reopenedGateFp);
     expect(sumReop.records.find(r => r.head === h1)?.ruled_certifiable).toBeUndefined();
+  }, 60_000);
+
+  test('p4 targeted #1/#2/#3: non-optional uncertifiable propagation across review-plan, branch continuity, and ruled-edits', () => {
+    // #1: bin/gstack-review-plan passes summaryUncertIds so a ruled reopened non-gate blocker cannot anchor a scoped pass.
+    const f1 = makeFixture('feat/p4-targeted-plan-uncert');
+    const h1 = f1.head(), t1 = f1.tree();
+    const reopFp = 'docs/DEVICE_GUIDE.md:21:reopened-logic';
+    const now = Date.now() + 20_000;
+    f1.appendLogRows([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(now).toISOString(),
+        status: 'issues_found', completed: true, converged: false, commit_full: h1, tree: t1, wtree: t1,
+        review_binding: { state: 'verified', start_wtree: t1, end_wtree: t1 },
+        findings: [{ fingerprint: reopFp, category: 'logic', severity: 'CRITICAL', blocking: true, action: 'open', reopened: true }],
+      },
+    ]);
+    expect(f1.run('gstack-approvals', ['rule', '--finding', reopFp, '--head', h1, '--reason', 'note', '--by', 'Maintainer', '--words', 'noted']).status).toBe(EXIT.ok);
+    const sum1 = readBranchRoundSummary(f1.dir, f1.env)!;
+    expect(sum1.gate_blocker_ids ?? []).not.toContain(reopFp);
+    expect(sum1.uncertifiable_blocker_ids).toContain(reopFp);
+    expect(sum1.unresolved_blockers).toContain(reopFp);
+    const rec1 = sum1.records.find(r => r.head === h1)!;
+    expect(isVerifiedResolvedRound(f1.dir, f1.env, sum1.branch, h1, rec1, new Set(sum1.gate_blocker_ids ?? []), new Set(sum1.uncertifiable_blocker_ids ?? []))).toBe(false);
+    f1.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nFollow-up edit h2.\n', 'fix: h2');
+    const planRes = f1.run('gstack-review-plan', ['--base', 'main', '--json']);
+    expect(planRes.status, planRes.out + planRes.err).toBe(EXIT.ok);
+    const planJson = JSON.parse(planRes.out);
+    expect(planJson.scope_decision?.mode ?? planJson.plan?.next?.step).not.toBe('scoped');
+    expect(planJson.verified_reuse ?? null).toBeNull();
+
+    // #2: CarriedPredecessorHistory preserves gate_blocker_ids and uncertifiable_blocker_ids across task branch transition.
+    const f2 = makeFixture('feat/p4-targeted-cont-from');
+    const cH1 = f2.head(), cT1 = f2.tree();
+    const contGateFp = 'docs/DEVICE_GUIDE.md:22:cont-gate';
+    const contReopFp = 'docs/DEVICE_GUIDE.md:23:cont-reop';
+    f2.appendLogRows([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(now + 1000).toISOString(),
+        status: 'issues_found', completed: true, converged: false, commit_full: cH1, tree: cT1, wtree: cT1,
+        review_binding: { state: 'verified', start_wtree: cT1, end_wtree: cT1 },
+        findings: [
+          { fingerprint: contGateFp, category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'open' },
+          { fingerprint: contReopFp, category: 'logic', severity: 'CRITICAL', blocking: true, action: 'open', reopened: true },
+        ],
+      },
+    ]);
+    const coRes = Bun.spawnSync(['git', 'checkout', '-b', 'feat/p4-targeted-cont-to'], { cwd: f2.dir, env: f2.env, timeout: 30_000 });
+    expect(coRes.exitCode).toBe(0);
+    const tr = recordTaskBranchTransition(f2.dir, f2.env, {
+      taskId: 'TASK-P4-CONT',
+      fromBranch: 'feat/p4-targeted-cont-from',
+      toBranch: 'feat/p4-targeted-cont-to',
+      base: 'main',
+    });
+    expect(tr.ok).toBe(true);
+    for (const fp of [contGateFp, contReopFp]) {
+      expect(f2.run('gstack-approvals', ['rule', '--finding', fp, '--head', cH1, '--reason', 'note on successor', '--by', 'Maintainer', '--words', 'noted']).status).toBe(EXIT.ok);
+    }
+    const sum2 = readBranchRoundSummary(f2.dir, f2.env)!;
+    expect(sum2.task_continuity?.carried_history?.gate_blocker_ids).toContain(contGateFp);
+    expect(sum2.task_continuity?.carried_history?.uncertifiable_blocker_ids).toContain(contGateFp);
+    expect(sum2.task_continuity?.carried_history?.uncertifiable_blocker_ids).toContain(contReopFp);
+    expect(sum2.gate_blocker_ids).toContain(contGateFp);
+    expect(sum2.uncertifiable_blocker_ids).toContain(contGateFp);
+    expect(sum2.uncertifiable_blocker_ids).toContain(contReopFp);
+    expect(sum2.unresolved_blockers).toContain(contGateFp);
+    expect(sum2.unresolved_blockers).toContain(contReopFp);
+
+    // #3: evaluateRuledEditsAt propagates post-review voice gate/uncertifiable blockers so ruled notes cannot clear cap stop.
+    const f3 = makeFixture('feat/p4-targeted-ruled-edits');
+    const eH1 = f3.head(), eT1 = f3.tree();
+    f3.appendLogRows([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(now + 2000).toISOString(),
+        status: 'clean', completed: true, converged: true, commit_full: eH1, tree: eT1, wtree: eT1,
+        review_binding: { state: 'verified', start_wtree: eT1, end_wtree: eT1 },
+        findings: [],
+      },
+      {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', timestamp: new Date(now + 2500).toISOString(),
+        status: 'clean', completed: true, converged: true, commit_full: eH1, tree: eT1, wtree: eT1,
+        review_binding: { state: 'verified', start_wtree: eT1, end_wtree: eT1 },
+        findings: [],
+      },
+    ]);
+    const midRev = f3.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nPost-review edit h2.\n', 'fix: post-review edit h2');
+    const midReopFp = 'docs/DEVICE_GUIDE.md:25:post-review-reopened';
+    const midGateFp = 'docs/DEVICE_GUIDE.md:26:post-review-gate';
+    f3.appendLogRows([
+      {
+        skill: 'adversarial-review', via: 'ship', timestamp: new Date(now + 3000).toISOString(),
+        status: 'issues_found', completed: true, converged: false, commit_full: midRev.head, tree: midRev.tree, wtree: midRev.tree,
+        review_binding: { state: 'verified', start_wtree: midRev.tree, end_wtree: midRev.tree },
+        findings: [
+          { fingerprint: midReopFp, category: 'logic', severity: 'CRITICAL', blocking: true, action: 'open', reopened: true },
+          { fingerprint: midGateFp, category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'open' },
+        ],
+      },
+    ]);
+    const eRev3 = f3.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nPost-review edit h3.\n', 'fix: post-review edit h3');
+    recordCapRefusal(f3.dir, f3.env, { run: 'p4-ruled-edits-run', reason: 'PR_ROUND_CAP at h3', base: 'main' });
+    for (const fp of [midReopFp, midGateFp, 'edit:docs/DEVICE_GUIDE.md']) {
+      expect(f3.run('gstack-approvals', ['rule', '--finding', fp, '--head', eRev3.head, '--reason', 'note', '--by', 'Maintainer', '--words', 'noted']).status).toBe(EXIT.ok);
+    }
+    const stop3 = unresolvedCapStopAt(f3.dir, f3.env, { head: eRev3.head, tree: eRev3.tree, base: 'main' });
+    expect(stop3.blocked).toBe(true);
+
+    // Positive control: when the post-review voice finding is an ordinary non-gate, non-reopened blocker and ruled along with the edit, cap stop clears.
+    const f3Ok = makeFixture('feat/p4-targeted-ruled-edits-ok');
+    const okH1 = f3Ok.head(), okT1 = f3Ok.tree();
+    f3Ok.appendLogRows([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(now + 4000).toISOString(),
+        status: 'clean', completed: true, converged: true, commit_full: okH1, tree: okT1, wtree: okT1,
+        review_binding: { state: 'verified', start_wtree: okT1, end_wtree: okT1 },
+        findings: [],
+      },
+      {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', timestamp: new Date(now + 4500).toISOString(),
+        status: 'clean', completed: true, converged: true, commit_full: okH1, tree: okT1, wtree: okT1,
+        review_binding: { state: 'verified', start_wtree: okT1, end_wtree: okT1 },
+        findings: [],
+      },
+    ]);
+    const okMid = f3Ok.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nOrdinary edit h2.\n', 'fix: ordinary h2');
+    const ordFp = 'docs/DEVICE_GUIDE.md:27:ordinary-logic';
+    f3Ok.appendLogRows([
+      {
+        skill: 'adversarial-review', via: 'ship', timestamp: new Date(now + 5000).toISOString(),
+        status: 'issues_found', completed: true, converged: false, commit_full: okMid.head, tree: okMid.tree, wtree: okMid.tree,
+        review_binding: { state: 'verified', start_wtree: okMid.tree, end_wtree: okMid.tree },
+        findings: [{ fingerprint: ordFp, category: 'logic', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      },
+    ]);
+    const okRev3 = f3Ok.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nOrdinary edit h3.\n', 'fix: ordinary h3');
+    recordCapRefusal(f3Ok.dir, f3Ok.env, { run: 'p4-ruled-edits-ok-run', reason: 'PR_ROUND_CAP at ok h3', base: 'main' });
+    for (const fp of [ordFp, 'edit:docs/DEVICE_GUIDE.md']) {
+      expect(f3Ok.run('gstack-approvals', ['rule', '--finding', fp, '--head', okRev3.head, '--reason', 'ordinary note', '--by', 'Maintainer', '--words', 'noted']).status).toBe(EXIT.ok);
+    }
+    expect(unresolvedCapStopAt(f3Ok.dir, f3Ok.env, { head: okRev3.head, tree: okRev3.tree, base: 'main' }).blocked).toBe(false);
   }, 60_000);
 });
