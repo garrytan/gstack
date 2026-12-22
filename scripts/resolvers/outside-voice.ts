@@ -47,18 +47,18 @@ fi`;
 /** Caller-owned workflow role. Only enumerated plan-review generators pass it; everything else stays no-role. */
 export type OutsideRole = 'plan-review';
 
-export function outsideVoicePreflight(ctx: TemplateContext, opts: { disabledBehavior: 'skip-all' | 'codex-only' | 'opt-in'; nativeReview?: boolean; role?: OutsideRole; nativeDispatched?: boolean; nativePassName?: string; nativeInlineSmallLowRisk?: boolean; redTeam?: boolean }): string {
+export function outsideVoicePreflight(ctx: TemplateContext, opts: { disabledBehavior: 'skip-all' | 'codex-only' | 'opt-in'; nativeReview?: boolean; role?: OutsideRole; nativeDispatched?: boolean; nativePassName?: string; nativeInlineSmallLowRisk?: boolean; redTeam?: string }): string {
   const v = outsideVoiceFor(ctx);
   if (v.id === 'codex' && (opts.disabledBehavior === 'codex-only' || (opts.disabledBehavior === 'skip-all' && !opts.role))) {
     let preflight = outsideVoiceLabels(ctx, codexPreflight({ disabledBehavior: opts.disabledBehavior, nativeReview: opts.nativeReview, role: !!opts.role, nativeDispatched: opts.nativeDispatched, nativePassName: opts.nativePassName, nativeInlineSmallLowRisk: opts.nativeInlineSmallLowRisk, redTeam: opts.redTeam }));
-    if (ctx.host === 'gemini' && ctx.skillName === 'review' && opts.nativeReview) {
+    if (ctx.host === 'gemini' && ctx.skillName === 'review' && (opts.nativeReview || opts.redTeam)) {
       const geminiBin = toShellPath(ctx.paths.binDir);
       const geminiCmd = `${runtimeRootPrelude(ctx)}\nif [ -x "${geminiBin}/gstack-codex-probe" ]; then "${geminiBin}/gstack-codex-probe" preflight --native-review; else "${geminiBin}/gstack-review-precision" preflight --host gemini; fi`;
       preflight = preflight.replace(/```bash\n[\s\S]*?\n```/, `\`\`\`bash\n${geminiCmd}\n\`\`\``);
     } else {
       preflight = preflight.replace('```bash\n', `\`\`\`bash\n${runtimeRootPrelude(ctx)}\n`);
     }
-    if (opts.redTeam) preflight = preflight.replace(" and follow the workflow's native-review instructions below", '; the Red Team still runs');
+    if (opts.redTeam) preflight = preflight.replace(" and follow the workflow's native-review instructions below", `; the ${opts.redTeam} still runs`);
     if (['plan-eng-review', 'plan-ceo-review'].includes(ctx.skillName)) {
       preflight = preflight.replace("follow the workflow's native-review instructions below",
         'construct the prompt below, then follow **Native fallback**');

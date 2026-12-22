@@ -24,7 +24,7 @@ triggers:
 contract:
   version: 1
   items:
-    - { id: red-team, kind: agent_dispatch, match: authorized defensive-security review, task_name: red-team }
+    - { id: cross-cutting, kind: agent_dispatch, match: authorized defensive-security review, task_name: cross-cutting }
     - { id: outside-voice, kind: outside_voice, pass: edge-case }
     - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits], precision_gate: true }
 ---
@@ -35,7 +35,7 @@ contract:
 
 Finish only when each of these exists (contract v1):
 
-- `red-team`: an Agent dispatch for the red team, its prompt including "authorized defensive-security review".
+- `cross-cutting`: an Agent dispatch for the cross cutting, its prompt including "authorized defensive-security review".
 - `outside-voice`: Step 4.8's `gstack-outside-voice --pass edge-case` status, or a non-ready `CODEX_MODE:`.
 - `review-report`: a `Pre-Landing Review` with Gate edits filled in (`none: <why>` where the skill's own stop rule leaves one empty); run `gstack-review-precision gate` if CRITICAL >= 1.
 
@@ -89,7 +89,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 |------|-------------------|
 | leaving Step 1.5 | `sections/plan-completion.md` |
 | full | `sections/full-workflow.md` |
-| Select surfaces and read QA methods | Inline in [Step 4](#step-4-red-team); setup and probes run in Step 4.7 |
+| Select surfaces and read QA methods | Inline in [Step 4](#step-4-cross-cutting-review); setup and probes run in Step 4.7 |
 | 4 | `sections/review-army.md` |
 | 4.8 | `sections/edge-case-audit.md` |
 | 5.0 | `sections/shared-code-reuse.md` |
@@ -98,7 +98,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 2. `[ "${GSTACK_OFFLINE:-0}" = 0 ] && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base> && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"` (offline: `GSTACK_OFFLINE=1`); `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`.
 3. `gstack-contributor-mode detect`(`--contributor`;`CONTRIBUTOR_MODE: on`:Steps 4–5&5.8).
 4. **One shell call before reading the diff:** 1.2-1.3, `gstack-review-log --start review` (keep `REVIEW_START`), and the gate scan `gstack-gate-diff "$DIFF_BASE"` (keep `GATE_SUMMARY:` and its read-level hunks).
-5. **Two reviewers, always both:** the Red Team (Step 4) and the outside voice (Step 4.8). Run no checklist, specialist, edge-case audit or second native reader, even when asked for a "full" or "deep" review.
+5. **Two reviewers, always both:** the cross-cutting review (Step 4) and the outside voice (Step 4.8). Run no checklist, specialist, edge-case audit or second native reader, even when asked for a "full" or "deep" review.
 ## Step 1.5: Scope Drift Detection
 Only with a plan file:
 > **STOP.** Before leaving Step 1.5, Read `~/.claude/skills/gstack/review/sections/plan-completion.md` and execute it
@@ -109,7 +109,7 @@ Only with a plan file:
 Read `git diff "$DIFF_BASE"`,each file from `git ls-files --others --exclude-standard`,and callers, so you can judge what the reviewers report. Answer the one question on each gate-scan hunk. Interactive run with edits:
 > **STOP.** Before full, Read `~/.claude/skills/gstack/review/sections/full-workflow.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-## Step 4: Red Team
+## Step 4: Cross-cutting review
 > **STOP.** Before 4, Read `~/.claude/skills/gstack/review/sections/review-army.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 ## Step 4.8: Outside voice

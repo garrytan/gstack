@@ -18,7 +18,7 @@ Answer each question from the code, for this change. A "yes" is a CRITICAL findi
 
 - Can this expose private data or skip a permission check, including when a policy can't be read?
 - Can it delete or damage data, including backups, previews and older running versions?
-- Can it bypass a confirmation?
+- Can it skip a confirmation?
 - Can it spend without a limit?
 - Can it send, publish or delete something we can't take back?
 

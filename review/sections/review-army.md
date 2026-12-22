@@ -1,6 +1,6 @@
 <!-- AUTO-GENERATED from review-army.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
-## Step 4: Red Team
+## Step 4: Cross-cutting review
 
 One subagent reads the whole diff (from pass 2 on, the fix range) for harm the tests would miss.
 Launch it through the Agent tool (`subagent_type: "general-purpose"`; pass `run_in_background: false` when available, since subagents run in the background by default from Claude Code v2.1.198; A launch receipt means it went background: await its completion notice.).
@@ -34,4 +34,4 @@ don't cover."
 4. **Merge** two reports of one defect (same `fingerprint`, else `path:line:category`) and keep both sources. Never merge a defect with advice.
 
 `quality_score` is `max(0, 10 - (critical * 2 + informational * 0.5))` over merged non-advisory findings. `specialists` is
-`{"cross-cutting":{"dispatched":true,"findings":N,"critical":N,"informational":N}}`, or `{}` when no Red Team ran.
+`{"cross-cutting":{"dispatched":true,"findings":N,"critical":N,"informational":N}}`, or `{}` when it did not run.

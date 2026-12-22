@@ -30,7 +30,7 @@ its deleted source is tagged and the agent's judgment, not the tool, makes it
 a non-finding); `/review` Gate Integrity reads it and routes a finding to the
 four-option ASK (`review-gate-disposition`); `/ship` Step 9
 runs the same scan and the PR body's `Gate edits:` line carries the kept
-reason. The Red Team reads the same hunks in the diff.
+reason. The cross-cutting review reads the same hunks in the diff.
 
 ### RH-2 — Proof-class inflation
 
@@ -164,7 +164,7 @@ lane's `tests ran` count.
 | `/review` Step 5c | `review-gate-disposition` (one-way): A) Restore the gate, B) Keep — justified, C) Keep — other reason, D) Leave open for a later human; D recommended for spawned/headless sessions |
 | `/review` Step 5.8 | findings carry `gate`, `gate_id`, `reason`, logger-stamped `actor`; actions `kept`/`restored`/`open`; `open` counts in `issues_found`; no hunk text stored |
 | `gstack-review-log` | stamps `actor` from `gstack-session-kind` and forces `action: "open"` for non-interactive kinds |
-| `/ship` Step 9 gate scan, Steps 7 and 9.4 | the same block before the Red Team, again after the test-generation child returns, again after parent fixes |
+| `/ship` Step 9 gate scan, Steps 7 and 9.4 | the same block before the cross-cutting review, again after the test-generation child returns, again after parent fixes |
 | `/ship` Step 5 and Step 16 | runner-summary pass, three `tests_ran` states, ZERO-RUN as a failed lane |
 | `/ship` Step 16 stage 5 | each gate finding's disposition, reason and actor, or the coverage line; the auditor's posture |
 | `/ship` Step 19 | `Gate edits:` line under Pre-Landing Review, per-lane `tests ran` under Test Coverage; draft while any finding is `open` |
