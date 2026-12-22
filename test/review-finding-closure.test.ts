@@ -271,6 +271,22 @@ onPosix('only a reviewer\'s saved reply confirms a finding', () => {
     }
   }, 240_000);
 
+  for (const confirmed of [false, true]) {
+    test(`a critical logged as fixed${confirmed ? ' and confirmed' : ''}, whose fix a later commit removes, still blocks after a clean review that never mentions it`, () => {
+      const b = branch();
+      b.review([{ ...critical, action: 'fixed' }]);
+      b.commit('src/app.ts', b.app('fixed'));
+      if (confirmed) saveReaderAnswers(b, [PRIVACY]);
+      b.review([], { pass: 2 });
+      if (confirmed) expectShips(b); else expectRefused(b, PRIVACY);
+      b.commit('src/app.ts', b.app('fix removed'));
+      b.newRun();
+      expect(b.plan().earlier_open.map((f: Finding) => f.finding)).toEqual([PRIVACY]);
+      b.review([]);
+      expectRefused(b, PRIVACY);
+    }, 120_000);
+  }
+
   test('a branch cut back to docs keeps an answer it already had, and still owes one it never had', () => {
     for (const answered of [true, false]) {
       const b = branch();
