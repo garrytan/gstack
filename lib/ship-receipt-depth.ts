@@ -236,21 +236,12 @@ export function parseReviewTargeted(value: unknown, productPatchId: string, prod
 
 export interface DepthVerdict { ok: boolean; line: string; message?: string }
 
-/**
- * The classes the head needs against the classes a done targeted pass covered; a required class left uncovered (no pass,
- * a failed or unrun pass, or a pass on other classes) is refused (GST-966). A receipt with neither gstack_version nor
- * review_depth predates targeted receipts, as receiptDepthVerdict treats it, and is accepted as legacy.
- */
+/** The targeted reader no longer runs, so nothing waits for one: a record an older review left is printed, and its findings stay in the review log. */
 export function receiptTargetedVerdict(required: readonly TargetedClass[], r: ShipReceipt): DepthVerdict {
   const rt = r.review_targeted;
   const covered: readonly string[] = rt?.status === 'done' ? rt.classes : [];
-  const missing = required.filter(c => !covered.includes(c));
-  const verdict = !missing.length ? 'ok' : rt?.status === 'failed' ? 'failed' : 'missing';
-  const line = `REVIEW_TARGETED: required=${classList(required)} receipt=${rt ? classList(covered) : 'legacy'} verdict=${verdict}`;
-  if (!missing.length) return { ok: true, line };
-  if (!rt && !r.review_depth && !r.gstack_version) return { ok: true, line: `${line} (legacy receipt, written before receipts recorded review_targeted; accepted)` };
-  const why = !rt ? 'records no targeted pass' : rt.status === 'failed' ? 'records that its targeted pass failed' : rt.status === 'not-run' ? 'records that its targeted pass did not run' : `covers ${classList(covered)} only`;
-  return { ok: false, line, message: `the head requires the targeted reader on ${missing.join(', ')}, but the receipt ${why}` };
+  const line = `REVIEW_TARGETED: required=${classList(required)} receipt=${rt ? classList(covered) : 'none'} verdict=not-required`;
+  return { ok: true, line };
 }
 
 /** The head's committed range against the base, read once for the depth verdict and the targeted line. */

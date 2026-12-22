@@ -12,6 +12,7 @@
  *   - Single-stage resume refuses on a stale or dirty tree (STAGE_RESUME_STALE_TREE) and never
  *     substitutes a lighter or docs-only brief for a mandatory security stage.
  */
+import { isRetiredRole } from './code-reviewers';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkoutTree } from './review-brief';
@@ -402,6 +403,16 @@ function evaluateFromSources(opts: {
     stages.push({ ...base, ...guidanceFor(base, opts.currentTree) });
   }
 
+  // A review that started before code review became the red team and the outside voice finishes without the readers it no longer needs.
+  const dropped = stages.filter(s => isRetiredRole(s.role) && s.status !== 'bound');
+  if (dropped.length) {
+    const kept = stages.filter(s => !dropped.includes(s));
+    for (const role of ['red-team', 'outside-voice']) if (!kept.some(s => s.role === role)) {
+      const base: StageState = { reader: role, stage: stageOfRole(role), role, lane: laneOfReader(role), mandatory: true, status: 'incomplete', tree: null, reason: 'not_planned' };
+      kept.push({ ...base, owner: 'lane', action: `this review started before ${role} became required; start a new review pass, which runs it` });
+    }
+    stages.splice(0, stages.length, ...kept);
+  }
   const bound = stages.filter(s => s.status === 'bound');
   const incomplete = stages.filter(s => s.status === 'incomplete');
   const stale = stages.filter(s => s.status === 'stale');

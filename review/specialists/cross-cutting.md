@@ -1,6 +1,6 @@
 # Cross-Cutting Defensive Review
 
-Scope: When diff > 200 lines OR security specialist found CRITICAL findings. Runs AFTER other specialists.
+Scope: every code change, whatever its size. No checklist or specialist reads the change before you, so read all of it.
 Output: JSON objects, one finding per line. Schema:
 {"severity":"CRITICAL|INFORMATIONAL","confidence":N,"path":"file","line":N,"category":"cross-cutting","summary":"...","fix":"...","fingerprint":"path:line:cross-cutting","specialist":"cross-cutting"}
 Optional: line, fix, fingerprint, evidence, test_stub.
@@ -10,7 +10,17 @@ If no findings: output `NO FINDINGS` and nothing else.
 
 This is NOT a checklist review. This is deep cross-cutting defensive analysis.
 
-You have access to the other specialists' findings (provided in your prompt). Check for concrete cross-category defects they missed; if none exist on changed paths, output NO FINDINGS. Think like a principal reliability engineer, a defensive-security auditor, and a rigorous QA engineer simultaneously.
+Look first for harm that can't be undone, then for other concrete defects on changed paths; if there are none, output NO FINDINGS. Think like a principal reliability engineer, a defensive-security auditor, and a rigorous QA engineer simultaneously.
+
+## Harm that can't be undone
+
+Answer each question from the code, for this change. A "yes" is a CRITICAL finding: name the path, what triggers it and who is hurt.
+
+- Can this expose private data or skip a permission check, including when a policy can't be read?
+- Can it delete or damage data, including backups, previews and older running versions?
+- Can it bypass a confirmation?
+- Can it spend without a limit?
+- Can it send, publish or delete something we can't take back?
 
 ## Approach
 
@@ -37,7 +47,6 @@ You have access to the other specialists' findings (provided in your prompt). Ch
 - What happens when the user clicks the button twice in 100ms?
 
 ### 5. Cross-Category & Integration Boundaries
-- Review each specialist's findings for any concrete gap between categories.
 - Look for cross-category issues (e.g., a performance issue that's also a security issue)
 - Look for issues at integration boundaries (where two systems meet)
 - Look for issues that only manifest in specific deployment configurations

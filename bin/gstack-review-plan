@@ -285,7 +285,8 @@ function main(): number {
   const DEPTH_RANK: Record<Depth, number> = { light: 0, standard: 1, full: 2 };
   const CLASS_RANK_LOCAL: Record<string, number> = { docs: 0, tests: 1, code: 2, gate: 3 };
   const wholeClassInput = { ...collected, ...exclusionInput, ...riskPaths, scope, gateTagged };
-  const targeted = targetedClasses({ ...collected, scope, gateTagged, ...(active ? { excluded: active.excluded } : {}) });
+  // No targeted reader runs any more, so no class asks for one.
+  const targeted = { ...targetedClasses({ ...collected, scope, gateTagged, ...(active ? { excluded: active.excluded } : {}) }), classes: [] as TargetedClass[] };
   const wholeDepth = depthOfCommitInput({ ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], scope, gateTagged, floor });
   const reviewPolicySemanticKey = (commitRef: string): string | null => reviewPolicySemanticKeyAt(root, commitRef);
   const curPolicyFiles = reviewPolicySemanticKey(baseSha.toLowerCase());
@@ -563,7 +564,7 @@ function main(): number {
   const fixedPost = !ruledAll && postReview && pass > 0;
   const planBaseInput = {
     ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
-    criticalFound: has('--critical-found'), adversarialRan: narrowRepair ? narrowVoicesCovered : has('--adversarial-ran'), reviewedNumbers: narrowRepair ? (narrowOutsideVoiceCovered ? recoveredReviewedNumbers : undefined) : (flag('--reviewed-numbers') ?? recoveredReviewedNumbers),
+    criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran') || (narrowRepair && narrowVoicesCovered), reviewedNumbers: narrowRepair ? (narrowOutsideVoiceCovered ? recoveredReviewedNumbers : undefined) : (flag('--reviewed-numbers') ?? recoveredReviewedNumbers),
   };
   const planHistoryInput: History = { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth: effectivePass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview, ...(narrowRepair ? { narrowRepair: true } : {}) };
   let plan = planReview({
@@ -971,7 +972,7 @@ function main(): number {
   const unproven = branchSummary && plan.next.step !== 'stop' ? unprovenFindingsAt(root, process.env, branchSummary, { head, base }) : [];
   if (unproven.length && plan.next.step === 'done') {
     plan.next = { step: 'targeted', reason: `${unprovenFindingsReason(unproven, head)}; one reader answers them now, and it is not a review round` };
-    plan.dispatches = [{ role: 'adversarial-native', name: 'adversarial-native (earlier findings)', effort: ROLE_EFFORT['adversarial-native'], exclude: active ? [...active.specs] : [], ...(active?.keep.length ? { keep: [...active.keep] } : {}) }];
+    plan.dispatches = [{ role: 'red-team', name: 'red-team (earlier findings)', effort: ROLE_EFFORT['red-team'], exclude: active ? [...active.specs] : [], ...(active?.keep.length ? { keep: [...active.keep] } : {}) }];
   }
   const targetedDeltaOut = delta?.state === 'dispatch' ? { range_base: delta.range_base, paths: delta.paths, classes: targeted.classes } : null;
   const selection = policySelection(active && { state: 'active', specs: active.specs, keep: active.keep, excerpt: active.excerpt }, readers);

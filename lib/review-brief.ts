@@ -336,7 +336,7 @@ function renderRole(role: BriefRole, slots: Slots, t: SectionTexts, hold: (key: 
     case 'red-team': {
       if (lightRel) throw new BriefError('red-team: light_reliability is forbidden for red-team briefs');
       const item = readChecklist(need(slots, 'checklist'));
-      const body = fill(t.redTeam, [['{merged findings summary}', (slots.findings ?? '').trim() || '(none)'], ['by N specialists', `by ${need(slots, 'specialists')} specialists`],
+      const body = fill(t.redTeam, [['{merged findings summary}', (slots.findings ?? '').trim() || '(none)'],
         ['Read the checklist at {red-team checklist path}', `Read the included ${item.name} checklist below`], ['<diff-base>', diffBase]], role);
       return `${fixtures(`${t.framing}\n\n${t.fixtures}\n\n${body}`)}\n\n${hold('checklists', formatChecklists([item], role))}`;
     }

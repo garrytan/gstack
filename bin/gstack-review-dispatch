@@ -21,6 +21,7 @@
  * Logic: lib/review-brief.ts (rendering from the sections), lib/review-ledger.ts (ledger, collect, judge, verify),
  * lib/review-pass.ts (the staged manifest) and lib/capy-review-pass.js (the Capy program that runs it).
  */
+import { isRetiredRole } from '../lib/code-reviewers';
 import { spawnSync } from '../lib/spawn-sync';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -258,6 +259,7 @@ function render(): number {
   const role = flag('--role') as BriefRole | undefined;
   const out = flag('--out');
   if (!role || !BRIEF_ROLES.includes(role) || !out) { process.stderr.write(`gstack-review-dispatch render: needs --role <${BRIEF_ROLES.join('|')}> and --out <dir>\n`); return EXIT.usage; }
+  if (isRetiredRole(role)) throw new BriefError(`${role} is no longer a code reviewer, so gstack does not dispatch it; code review runs only the red team and the outside voice`);
   const renderRoot = checkoutRoot();
   const renderDiffBase = flag('--diff-base');
   const renderBaseFlag = flag('--base');

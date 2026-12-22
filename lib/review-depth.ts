@@ -13,6 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ResultCodeName } from './result-codes';
 import { matchesAny } from './ship-policy';
+import { RETIRED_SKIP } from './code-reviewers';
 import { decodeCharRefs, DOC_SECRET_LINE, isLightReliabilityScope, matchRisk, RESULTS_TREE, RISK_CLASSES, RISK_RULES, SECRET_PATH, secretPath, SVG_PATH, svgActive, TOKEN_PATH, type RiskClass } from './review-risk';
 export { isLightReliabilityScope };
 
@@ -1122,7 +1123,30 @@ export function keepCommand(d: Dispatch): string | null {
 
 /** The reviewers the next step dispatches at its depth, with each role's effort tier and excluded pathspecs. */
 export function planReview(i: PlanInput): ReviewPlan {
-  return planReviewAt(i, (h, d) => nextStep(h, d));
+  const { narrowRepair: _, ...history } = i.history;
+  return twoReaders(i, planReviewAt({ ...i, history, targeted: undefined }, (h, d) => nextStep(h, d)));
+}
+
+/**
+ * Who reviews: the red team and the outside voice, whatever the change's size, risk or review.panel. After a fix the red team reads
+ * the range and answers every open finding; the outside voice joins when it never ran or the published numbers changed. A docs
+ * diff keeps only the outside voice its numbers ask for, and the reader its fix needs.
+ */
+function twoReaders(i: PlanInput, plan: ReviewPlan): ReviewPlan {
+  const { step } = plan.next;
+  if (step === 'done' || step === 'stop' || step === 'platform') return { ...plan, dispatches: [] };
+  const x = i.exclusion;
+  const reader = (role: 'red-team' | 'outside-voice', name: string = role): Dispatch => ({ role, name, effort: ROLE_EFFORT[role], exclude: [...(x?.specs ?? [])], ...(x?.keep.length ? { keep: [...x.keep] } : {}) });
+  const planned = (role: Role) => plan.dispatches.find(d => d.role === role)?.name;
+  const numbersChanged = i.numbers.publishes && i.reviewedNumbers !== undefined && i.reviewedNumbers !== i.numbers.fingerprint;
+  const docs = plan.class === 'docs';
+  const redTeam = step !== 'voices' && (docs ? !!planned('red-team') : true);
+  const outside = docs ? !!planned('outside-voice') : i.history.fullPasses === 0 || !i.adversarialRan || numbersChanged;
+  return {
+    ...plan,
+    dispatches: [...(redTeam ? [reader('red-team')] : []), ...(outside ? [reader('outside-voice', numbersChanged ? 'outside-voice (numbers changed)' : 'outside-voice')] : [])],
+    skipped: [RETIRED_SKIP, ...(outside ? [] : [docs ? 'outside-voice (docs class, no numeric claims)' : 'outside-voice (it already read this change; the red team reads the fix and answers what is open)'])],
+  };
 }
 
 /** planReview with the transition table passed in, so a no-loss replay can plan the step an earlier table chose. */
