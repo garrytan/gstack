@@ -243,17 +243,48 @@ is kept in a git stash; `gstack-brain-sync --status` names the stash and the
 `git -C ~/.gstack --literal-pathspecs restore --source=<stash> -- <path>`
 command that brings it back.
 
-JSON files such as `developer-profile.json` have no merge driver, so a
-merge can leave conflict markers in them. The sync parses every staged
-`.json` file and holds back one that does not parse (status `held`, rule
-`invalid-json`) until you repair it, and `gstack-doctor` warns when a synced profile or
-decision snapshot holds conflict markers.
+When both machines changed one of these files, brain-sync settles it in that
+same merge, commits and pushes. The other machine gets the result on its next
+pull:
+
+- **`developer-profile.json`** is merged field by field. Every session either
+  machine logged is kept, oldest first, and the signal counts, topics and
+  shown resources are rebuilt from the merged sessions. A session one machine
+  removed stays removed. For your declared preferences, each dimension comes from the machine that
+  changed it; if both changed the same one, the later `declared_at` wins. The
+  inferred values come whole from the machine that derived them last.
+- **`builder-journey.md`** is one generated story, so two versions are never
+  pasted together: the newer one is kept, and `--status` prints the
+  `git show` command for the other. `/office-hours` writes it again from
+  session 5 on.
+- **`decisions.active.json`** is rebuilt from the merged decision log, as
+  described below.
+
+Both machines' versions from before the merge stay in git: find them with
+`git -C ~/.gstack log -- developer-profile.json`. If you had an uncommitted
+change to the profile, it is merged the same way, and the copy from before
+also stays in a git stash that `--status` names.
+
+This needs no setup and does not depend on your `.gitattributes`. A machine
+that was already stuck on such a conflict recovers on its first sync after
+upgrading, even when it has nothing new to commit. If it retried a push in the
+last 10 minutes and has nothing new to commit, it waits out those 10 minutes.
+
+Some merges still need you: both machines changed a profile field gstack does
+not know, one of them deleted the file, or another file conflicts. brain-sync
+then aborts the merge, and `--status` names every conflicted file on each run
+until it is settled. The steps are in
+[gbrain-sync-errors.md](gbrain-sync-errors.md#merging-origin-failed).
+
+A merge you run yourself can leave conflict markers in a JSON file. The sync
+parses every staged `.json` file and holds back one that does not parse
+(status `held`, rule `invalid-json`) until you repair it, and `gstack-doctor`
+warns when a synced profile or decision snapshot holds conflict markers.
 
 A project's decision snapshot, `decisions.active.json`, is never merged: it
 is rebuilt from that project's `decisions.jsonl`, which merges like any other
 `.jsonl` file. When two machines each log a decision between pushes, their
-snapshots conflict; if every conflict in brain-sync's merge is such a snapshot,
-brain-sync rebuilds each one from the merged log, commits the merge and pushes,
+snapshots conflict, and brain-sync rebuilds each one from the merged log,
 whether or not your `.gitattributes` predates this. The one exception is a log
 that lost lines on either side since the machines last agreed, as
 `gstack-decision-log --compact` does to redacted decisions: the merged log is

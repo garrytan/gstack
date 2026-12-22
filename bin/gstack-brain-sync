@@ -176,6 +176,9 @@ remote_auth_hint() {
 #   ts            same as last_drain_at (kept for older readers)
 #   held          [{path, rule, dependents[], fixes[]}]: one entry per flagged
 #                 path; rule is the scanner rule name, never the matched text
+#   merge_error   why the last merge of origin failed, while the branches still
+#                 differ; read back by the next drain, so a run that merges
+#                 nothing keeps naming the cause and every conflicted file
 #   message       human detail for --status; never printed at skill start
 # Only status, the counts and the timestamps feed skill start's attention
 # lines, each clamped to a closed set, digits, or a timestamp shape.
@@ -183,9 +186,9 @@ write_status() {
   local code="$1" msg="$2${ST_NOTE}" ts last_push=""
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
   [ -f "$LAST_PUSH_FILE" ] && last_push=$(head -1 "$LAST_PUSH_FILE" 2>/dev/null || echo "")
-  python3 - "$STATUS_FILE" "$code" "$msg" "$ts" "$last_push" "$ST_DRAINABLE" "$ST_HELD" "$ST_CASE_HELD" "$ST_CASE_NAMES" <<'PYEOF' 2>/dev/null || true
+  python3 - "$STATUS_FILE" "$code" "$msg" "$ts" "$last_push" "$ST_DRAINABLE" "$ST_HELD" "$ST_CASE_HELD" "$ST_CASE_NAMES" "$MERGE_ERR" <<'PYEOF' 2>/dev/null || true
 import json, re, sys
-path, code, msg, ts, last_push, drainable, held, case_held, case_names = sys.argv[1:10]
+path, code, msg, ts, last_push, drainable, held, case_held, case_names, merge_error = sys.argv[1:11]
 try:
     held = [h for h in json.loads(held) if isinstance(h, dict)]
 except Exception:
@@ -207,6 +210,8 @@ data = {
     "held": held,
     "message": msg,
 }
+if merge_error:
+    data["merge_error"] = merge_error
 with open(path, "w") as f:
     json.dump(data, f)
     f.write("\n")
@@ -304,7 +309,7 @@ PYEOF
 # files to fix) and carry the unpushed count in the message.
 # $1 code, $2 message, $3 unpushed local commits.
 write_drain_status() {
-  local unpushed="$3 local commit(s) are not pushed yet; the push retries at a skill start at most every 10 minutes (commits made outside gstack-brain-sync are never auto-pushed: push them with 'git -C $GSTACK_HOME push origin HEAD')"
+  local unpushed="$3 local commit(s) are not pushed yet; the push retries at a skill start at most every 10 minutes (commits made outside gstack-brain-sync are never auto-pushed: push them with 'git -C $GSTACK_HOME push origin HEAD')${MERGE_ERR:+; merging origin failed: $MERGE_ERR}"
   if [ "${3:-0}" -eq 0 ]; then
     write_status "$1" "$2"
   elif [ "$1" = held ] || [ "$1" = collision ]; then
@@ -312,6 +317,17 @@ write_drain_status() {
   else
     write_status "push_failed" "$unpushed; this drain: $2"
   fi
+}
+
+# merge_error from the last status write; empty when there was none.
+last_merge_error() {
+  python3 - "$STATUS_FILE" <<'PYEOF' 2>/dev/null || true
+import json, sys
+with open(sys.argv[1]) as f:
+    err = json.load(f).get("merge_error")
+if isinstance(err, str):
+    print(err)
+PYEOF
 }
 
 # Read config; return 0 if sync active, 1 otherwise.
@@ -753,16 +769,10 @@ transcripts_consented() {
 # stays in the kept stash entry, which the status names with the command
 # that restores it.
 MERGE_ERR=""
-# decisions.active.json is derived from decisions.jsonl (rebuildSnapshot in
-# lib/gstack-decision.ts), so two machines' snapshots are never merged as
-# bytes (#4174). When a stopped merge's only conflicts are snapshots whose
-# logs merged cleanly and only grew on both sides, each is rebuilt from its
-# merged log and the merge is concluded. The jsonl-append driver takes the
-# union of base, ours and theirs, so a log that lost lines on one side
-# (--compact expunging a redacted decision) would get them back; that merge
-# is left to abort as before. Anything else returns 1 and the caller aborts
-# the merge, which also undoes a partial rebuild. Works without the
-# .gitattributes line, so repositories initialized before it recover too.
+MERGE_CONFLICT_DOC="https://github.com/garrytan/gstack/blob/main/docs/gbrain-sync-errors.md#merging-origin-failed"
+RESOLVE_ERR=""
+RESOLVE_NOTE=""
+BRAIN_SYNC_IDENT=(-c user.email="gstack@localhost" -c user.name="gstack-brain-sync")
 is_project_repo_identity_path() {
   local rel="$1" slug
   case "$rel" in
@@ -1035,13 +1045,72 @@ EOF
   return 0
 }
 
-rebuild_conflicted_snapshots() {
+# Resolve developer-profile.json from the three versions git left in the index:
+# lib/developer-profile-merge.ts merges them field by field (#3763). Returns 1,
+# with the reason in RESOLVE_ERR and the working tree untouched, when a side is
+# missing or the merge would have to choose for the person.
+merge_conflicted_profile() {
+  local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME")
+  local p=developer-profile.json dir tmp="" rc=0
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/brain-sync-profile.XXXXXX") || return 1
+  "${lit[@]}" cat-file blob ":1:$p" > "$dir/base" 2>/dev/null || : > "$dir/base"
+  if ! "${lit[@]}" cat-file blob ":2:$p" > "$dir/ours" 2>/dev/null || ! "${lit[@]}" cat-file blob ":3:$p" > "$dir/theirs" 2>/dev/null; then
+    RESOLVE_ERR="$p: one side deleted it"
+    rc=1
+  elif ! command -v bun >/dev/null 2>&1; then
+    RESOLVE_ERR="$p: bun is not on PATH to merge it"
+    rc=1
+  elif tmp=$(mktemp "$GSTACK_HOME/$p.tmp.XXXXXX") \
+    && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$SCRIPT_DIR/../lib/developer-profile-merge.ts" \
+      "$dir/base" "$dir/ours" "$dir/theirs" > "$tmp" 2> "$dir/err" \
+    && [ -s "$tmp" ] && mv -f "$tmp" "$GSTACK_HOME/$p"; then
+    "${lit[@]}" add -f -- "$p" >/dev/null 2>&1 || rc=1
+  else
+    RESOLVE_ERR="$p: $(head -1 "$dir/err" 2>/dev/null | head -c 200)"
+    rm -f "$tmp"
+    rc=1
+  fi
+  rm -rf "$dir"
+  return "$rc"
+}
+
+# builder-journey.md is a narrative /office-hours writes whole, so two of them
+# are never combined: the side whose last commit of it is newer stays, and
+# RESOLVE_NOTE names the commit that holds the other.
+pick_conflicted_journey() {
+  local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME")
+  local p=builder-journey.md ours theirs keep=--theirs other
+  "${lit[@]}" cat-file -e ":2:$p" 2>/dev/null && "${lit[@]}" cat-file -e ":3:$p" 2>/dev/null \
+    || { RESOLVE_ERR="$p: one side deleted it"; return 1; }
+  ours=$("${lit[@]}" log -1 --format='%ct %h' HEAD -- "$p" 2>/dev/null)
+  theirs=$("${lit[@]}" log -1 --format='%ct %h' MERGE_HEAD -- "$p" 2>/dev/null)
+  other="${ours#* }"
+  if [ "${ours%% *}" -gt "${theirs%% *}" ] 2>/dev/null; then keep=--ours; other="${theirs#* }"; fi
+  "${lit[@]}" checkout "$keep" -- "$p" >/dev/null 2>&1 && "${lit[@]}" add -f -- "$p" >/dev/null 2>&1 || return 1
+  RESOLVE_NOTE="; $p was rewritten on both machines: the newer one is kept, the other is at git -C $GSTACK_HOME show $other:$p"
+}
+
+# Finish a stopped merge when gstack has a rule for every conflicted file:
+# developer-profile.json, builder-journey.md (above) and decision snapshots.
+# decisions.active.json is derived from decisions.jsonl (rebuildSnapshot in
+# lib/gstack-decision.ts), so two machines' snapshots are never merged as
+# bytes (#4174): each is rebuilt from its merged log, provided that log merged
+# cleanly and only grew on both sides. The jsonl-append driver takes the
+# union of base, ours and theirs, so a log that lost lines on one side
+# (--compact expunging a redacted decision) would get them back; that merge
+# is left to abort. Any other conflict returns 1 and the caller aborts the
+# merge, which also undoes a partial resolution. None of this needs a
+# .gitattributes line, so repositories initialized earlier recover too.
+resolve_conflicted_merge() {
   local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME") slugs=()
-  local p slug base side
+  local p slug base side err profile=0 journey=0
+  RESOLVE_ERR=""
+  RESOLVE_NOTE=""
   "${lit[@]}" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || return 1
-  base=$("${lit[@]}" merge-base HEAD MERGE_HEAD 2>/dev/null) || return 1
   while IFS= read -r -d '' p; do
     case "$p" in
+      developer-profile.json) profile=1 ;;
+      builder-journey.md) journey=1 ;;
       projects/*/decisions.active.json)
         slug="${p#projects/}"; slug="${slug%/decisions.active.json}"
         case "$slug" in ''|*/*|.|..) return 1 ;; esac
@@ -1052,29 +1121,63 @@ rebuild_conflicted_snapshots() {
         ;;
     esac
   done < <("${lit[@]}" diff -z --name-only --diff-filter=U 2>/dev/null)
-  [ "${#slugs[@]}" -gt 0 ] || return 1
-  command -v bun >/dev/null 2>&1 || return 1
-  for slug in "${slugs[@]}"; do
-    p="projects/$slug/decisions.jsonl"
-    "${lit[@]}" cat-file -e ":0:$p" 2>/dev/null || return 1
-    "${lit[@]}" diff --quiet -- "$p" 2>/dev/null || return 1
-    if "${lit[@]}" cat-file -e "$base:$p" 2>/dev/null; then
-      for side in HEAD MERGE_HEAD; do
-        [ -z "$(LC_ALL=C comm -23 <("${lit[@]}" show "$base:$p" 2>/dev/null | LC_ALL=C sort -u) \
-          <("${lit[@]}" show "$side:$p" 2>/dev/null | LC_ALL=C sort -u))" ] || return 1
-      done
-    fi
-    GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
-      "$SCRIPT_DIR/gstack-decision-log" --rebuild-snapshot "$slug" >/dev/null 2>&1 || return 1
-    "${lit[@]}" add -f -- "projects/$slug/decisions.active.json" >/dev/null 2>&1 || return 1
-  done
-  "${lit[@]}" commit -q --no-edit >/dev/null 2>&1
+  [ $(( profile + journey + ${#slugs[@]} )) -gt 0 ] || return 1
+  if [ "$profile" = 1 ]; then merge_conflicted_profile || return 1; fi
+  if [ "$journey" = 1 ]; then pick_conflicted_journey || return 1; fi
+  if [ "${#slugs[@]}" -gt 0 ]; then
+    command -v bun >/dev/null 2>&1 || return 1
+    base=$("${lit[@]}" merge-base HEAD MERGE_HEAD 2>/dev/null) || return 1
+    for slug in "${slugs[@]}"; do
+      p="projects/$slug/decisions.jsonl"
+      "${lit[@]}" cat-file -e ":0:$p" 2>/dev/null || return 1
+      "${lit[@]}" diff --quiet -- "$p" 2>/dev/null || return 1
+      if "${lit[@]}" cat-file -e "$base:$p" 2>/dev/null; then
+        for side in HEAD MERGE_HEAD; do
+          [ -z "$(LC_ALL=C comm -23 <("${lit[@]}" show "$base:$p" 2>/dev/null | LC_ALL=C sort -u) \
+            <("${lit[@]}" show "$side:$p" 2>/dev/null | LC_ALL=C sort -u))" ] || return 1
+        done
+      fi
+      GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+        "$SCRIPT_DIR/gstack-decision-log" --rebuild-snapshot "$slug" >/dev/null 2>&1 || return 1
+      "${lit[@]}" add -f -- "projects/$slug/decisions.active.json" >/dev/null 2>&1 || return 1
+    done
+  fi
+  if ! err=$("${lit[@]}" "${BRAIN_SYNC_IDENT[@]}" commit -q --no-edit 2>&1 >/dev/null); then
+    RESOLVE_ERR="git commit failed: $(printf '%s\n' "$err" | head -1 | head -c 200)"
+    return 1
+  fi
 }
 
+# Profile writers read, change and rename the whole file under
+# developer-profile.json.lock (bin/gstack-developer-profile), and
+# gstack-question-log starts one in the background after each answer. One that
+# read the profile before the merge and renamed after it would drop the other
+# machine's sessions, so the merge holds the same lock. A lock left by a killed
+# writer is taken over by the next writer, not here.
 merge_origin_keeping_local_edits() {
+  local lock="$GSTACK_HOME/developer-profile.json.lock" token="$$-$RANDOM$RANDOM" waited_ms=0 rc=0
+  local give_up_ms="${GSTACK_PROFILE_LOCK_TIMEOUT_MS:-10000}"
+  if git -C "$GSTACK_HOME" diff --quiet HEAD "origin/$1" -- developer-profile.json 2>/dev/null; then
+    merge_origin_unlocked "$1"
+    return
+  fi
+  until gstack_lock_take "$lock" owner "$token"; do
+    if [ "$waited_ms" -ge "$give_up_ms" ]; then
+      MERGE_ERR="another gstack process holds $lock; the next sync retries the merge"
+      return 1
+    fi
+    sleep 0.05
+    waited_ms=$(( waited_ms + 50 ))
+  done
+  merge_origin_unlocked "$1" || rc=$?
+  [ "$(cat "$lock/owner" 2>/dev/null)" != "$token" ] || rm -rf "$lock"
+  return "$rc"
+}
+
+merge_origin_unlocked() {
   local branch="$1" out rc=0 p stash_before="" stash_sha=""
   local diff_base="" incoming_p="" dir_untracked="" ancestor="" next_ancestor=""
-  local id_backup_dir="" id_idx=0 id_moved=0
+  local id_backup_dir="" id_idx=0 id_moved=0 conflicted=""
   local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME") blocking=() incoming_collisions=() stashed_identities=()
   # Git's ort 3-way merge ignores --no-overwrite-ignore and clobbers gitignored
   # untracked files; preflight incoming paths (including directory-to-file
@@ -1155,10 +1258,22 @@ merge_origin_keeping_local_edits() {
       id_idx=$((id_idx + 1))
     done
   fi
-  out=$("${lit[@]}" merge --no-edit --no-overwrite-ignore "origin/$branch" 2>&1) || rc=$?
-  [ "$rc" -ne 0 ] && rebuild_conflicted_snapshots && rc=0
+  out=$("${lit[@]}" "${BRAIN_SYNC_IDENT[@]}" merge --no-edit --no-overwrite-ignore "origin/$branch" 2>&1) || rc=$?
   if [ "$rc" -ne 0 ]; then
-    MERGE_ERR=$(printf '%s\n' "$out" | grep -m1 -E '^(CONFLICT|error|fatal)' || printf '%s\n' "$out" | head -1)
+    while IFS= read -r -d '' p; do
+      conflicted="$conflicted${conflicted:+, }$p"
+    done < <("${lit[@]}" diff -z --name-only --diff-filter=U 2>/dev/null)
+    if [ -n "$conflicted" ] && resolve_conflicted_merge; then
+      rc=0
+      ST_NOTE="$ST_NOTE$RESOLVE_NOTE"
+    fi
+  fi
+  if [ "$rc" -ne 0 ]; then
+    if [ -n "$conflicted" ]; then
+      MERGE_ERR="Merge conflict in $conflicted${RESOLVE_ERR:+ ($RESOLVE_ERR)}; merge by hand: $MERGE_CONFLICT_DOC"
+    else
+      MERGE_ERR=$(printf '%s\n' "$out" | grep -m1 -E '^(CONFLICT|error|fatal)' || printf '%s\n' "$out" | head -1)
+    fi
     "${lit[@]}" merge --abort >/dev/null 2>&1 || true
     if [ -n "$id_backup_dir" ]; then
       id_idx=0
@@ -1181,7 +1296,11 @@ merge_origin_keeping_local_edits() {
   fi
   [ -n "$stash_sha" ] || return "$rc"
   out=$("${lit[@]}" stash pop -q 2>&1) && return "$rc"
-  local paths="" args="" failed=0
+  local paths="" args="" failed=0 profile_merged=0
+  if [ -n "$("${lit[@]}" ls-files --unmerged -- developer-profile.json 2>/dev/null)" ] && merge_conflicted_profile; then
+    profile_merged=1
+    ST_NOTE="$ST_NOTE; local edits to developer-profile.json were merged into the remote version; the copy from before is saved in stash $stash_sha"
+  fi
   while IFS= read -r -d '' p; do
     if "${lit[@]}" cat-file -e "HEAD:$p" 2>/dev/null; then
       "${lit[@]}" checkout -q HEAD -- "$p" >/dev/null 2>&1 || failed=1
@@ -1192,11 +1311,11 @@ merge_origin_keeping_local_edits() {
     args="$args $(printf '%q' "$p")"
   done < <("${lit[@]}" diff -z --name-only --diff-filter=U 2>/dev/null)
   "${lit[@]}" reset -q >/dev/null 2>&1 || failed=1
-  if [ -z "$paths" ] || [ "$failed" = 1 ]; then
+  if [ "$failed" = 1 ] || { [ -z "$paths" ] && [ "$profile_merged" = 0 ]; }; then
     MERGE_ERR="local edits could not be put back after merging origin/$branch ($(printf '%s\n' "$out" | head -1)); they are saved in git -C $GSTACK_HOME stash list"
     return 1
   fi
-  ST_NOTE="$ST_NOTE; local edits to$paths conflicted with the merged remote version, which is kept; the local edits are saved in stash $stash_sha (get them back: git -C $GSTACK_HOME --literal-pathspecs restore --source=$stash_sha --$args)"
+  [ -z "$paths" ] || ST_NOTE="$ST_NOTE; local edits to$paths conflicted with the merged remote version, which is kept; the local edits are saved in stash $stash_sha (get them back: git -C $GSTACK_HOME --literal-pathspecs restore --source=$stash_sha --$args)"
   return "$rc"
 }
 
@@ -1219,6 +1338,34 @@ guard_unpublished_range() {
   [ "$rc" -eq 0 ] && return 0
   BRAIN_ADVANCE_ARMED=0
   return 1
+}
+
+# After a rejected push: fetch origin, merge it, and push the result, each send
+# receipted fail-closed. Returns 0 when the push reached the remote; otherwise
+# MERGE_ERR says why the merge failed, if it did.
+merge_and_push() {
+  local host="$1" branch
+  GSTACK_HOME="$GSTACK_HOME" _receipted_git closed brain-sync "$host" curated-memory-git-fetch "artifacts_sync_mode!=off" \
+    bash -c 'git -C "$1" fetch origin 2>/dev/null' _ "$GSTACK_HOME" || return 1
+  MERGE_ERR=""
+  branch=$(git -C "$GSTACK_HOME" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)
+  merge_origin_keeping_local_edits "$branch" && guard_unpublished_range || return 1
+  validate_outgoing_paths || exit 0
+  GSTACK_HOME="$GSTACK_HOME" _receipted_git closed brain-sync "$host" curated-memory-git-push "artifacts_sync_mode!=off" \
+    bash -c 'git -C "$1" push origin HEAD 2>/dev/null' _ "$GSTACK_HOME" || return 1
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$LAST_PUSH_FILE"
+  date +%s > "$LAST_PULL_FILE" 2>/dev/null || true
+  rm -f "$PULL_STATUS_FILE" 2>/dev/null || true
+}
+
+# A drain that commits nothing never reaches the push above, so commits an
+# earlier failed merge left behind would wait for new work. When the run-start
+# retry was rejected (it sets STRANDED_HOST), merge and push here instead: after
+# anything queued had its chance to be committed, so queued edits are not
+# set aside for the merge.
+STRANDED_HOST=""
+merge_stranded_commits() {
+  [ -n "$STRANDED_HOST" ] && merge_and_push "$STRANDED_HOST"
 }
 
 # Finalize the drain: delete exactly the spool record files this drain
@@ -1983,7 +2130,7 @@ subcmd_once() {
   # silently auto-publish a user's manual ~/.gstack commit the moment a bot
   # commit sat in front of it). User commits ride along when a REAL drain
   # pushes, as before — the detector never publishes work it didn't create.
-  local det_branch det_unpushed det_total=0 det_now det_last
+  local det_branch det_unpushed det_total=0 det_now det_last det_err
   det_branch=$(git -C "$GSTACK_HOME" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
   # Detached HEAD reads as the literal "HEAD" — origin/HEAD usually resolves,
   # so without this exclusion the detector would retry a doomed push forever.
@@ -1996,14 +2143,18 @@ subcmd_once() {
     det_now=$(date +%s)
     det_last=$(cat "$GSTACK_HOME/.brain-last-push-attempt" 2>/dev/null || echo 0)
     case "$det_last" in ''|*[!0-9]*) det_last=0 ;; esac
+    git -C "$GSTACK_HOME" merge-base --is-ancestor "origin/$det_branch" HEAD 2>/dev/null || MERGE_ERR=$(last_merge_error)
     if [ "$det_unpushed" -gt 0 ] && [ "$det_unpushed" -eq "$det_total" ] && [ $(( det_now - det_last )) -ge 600 ] && guard_unpublished_range; then
       echo "$det_now" > "$GSTACK_HOME/.brain-last-push-attempt" 2>/dev/null || true
       local det_host
       det_host=$(remote_host)
-      if GSTACK_HOME="$GSTACK_HOME" _receipted_git closed brain-sync "$det_host" curated-memory-git-push "artifacts_sync_mode!=off" \
-          bash -c 'GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=30 -C "$1" push origin HEAD 2>/dev/null' _ "$GSTACK_HOME"; then
+      if det_err=$(GSTACK_HOME="$GSTACK_HOME" _receipted_git closed brain-sync "$det_host" curated-memory-git-push "artifacts_sync_mode!=off" \
+          bash -c 'LC_ALL=C GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=30 -C "$1" push origin HEAD 2>&1' _ "$GSTACK_HOME"); then
         date -u +%Y-%m-%dT%H:%M:%SZ > "$LAST_PUSH_FILE"
         det_total=0
+        MERGE_ERR=""
+      else
+        case "$det_err" in *'[rejected]'*) STRANDED_HOST="$det_host" ;; esac
       fi
     fi
   fi
@@ -2022,6 +2173,7 @@ subcmd_once() {
   if ! spool_has_records && [ ! -s "$QUEUE" ] && [ ! -s "$QUEUE.migrating" ]; then
     local empty_code=idle
     [ "$REMOVALS_PUSHED" = 1 ] && empty_code=ok
+    merge_stranded_commits && det_total=0
     write_drain_status "$empty_code" "queue empty" "$det_total"
     exit 0
   fi
@@ -2065,6 +2217,7 @@ subcmd_once() {
     local summary idle_code=idle
     summary=$(queue_summary "$class_file")
     [ "$ST_CASE_HELD" -gt 0 ] && idle_code=collision
+    merge_stranded_commits && det_total=0
     write_drain_status "$idle_code" "no stageable changes${summary:+ ($summary)}" "$det_total"
     exit 0
   fi
@@ -2121,6 +2274,7 @@ subcmd_once() {
   git -C "$GSTACK_HOME" diff --cached --quiet >/dev/null 2>&1 || cached_rc=$?
   if [ "$cached_rc" -eq 0 ]; then
     finalize_queue "$snapshot_file" "$class_file" "$paths_file"
+    merge_stranded_commits && det_total=0
     if [ "$ok_code" != "ok" ]; then
       write_drain_status "$ok_code" "nothing else to sync" "$det_total"
     else
@@ -2188,25 +2342,10 @@ subcmd_once() {
       exit 0
     fi
 
-    # Try a fetch-and-merge + retry. The fetch and the retry push are their
-    # own attempted-egress ops, each receipted fail-closed (a refusal falls
-    # through to the push_failed path below).
-    if GSTACK_HOME="$GSTACK_HOME" _receipted_git closed brain-sync "$push_host" curated-memory-git-fetch "artifacts_sync_mode!=off" \
-        bash -c 'git -C "$1" fetch origin 2>/dev/null' _ "$GSTACK_HOME"; then
-      local branch
-      branch=$(git -C "$GSTACK_HOME" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)
-      if merge_origin_keeping_local_edits "$branch" && guard_unpublished_range; then
-        validate_outgoing_paths || exit 0
-        if GSTACK_HOME="$GSTACK_HOME" _receipted_git closed brain-sync "$push_host" curated-memory-git-push "artifacts_sync_mode!=off" \
-            bash -c 'git -C "$1" push origin HEAD 2>/dev/null' _ "$GSTACK_HOME"; then
-          finalize_queue "$snapshot_file" "$class_file" "$paths_file"
-          date -u +%Y-%m-%dT%H:%M:%SZ > "$LAST_PUSH_FILE"
-          date +%s > "$LAST_PULL_FILE" 2>/dev/null || true
-          rm -f "$PULL_STATUS_FILE" 2>/dev/null || true
-          write_status "$ok_code" "pushed $n file(s) after rebase"
-          exit 0
-        fi
-      fi
+    if merge_and_push "$push_host"; then
+      finalize_queue "$snapshot_file" "$class_file" "$paths_file"
+      write_status "$ok_code" "pushed $n file(s) after rebase"
+      exit 0
     fi
     # Commit exists locally; the run-start detector re-pushes it next time.
     local push_reason
@@ -2218,6 +2357,7 @@ subcmd_once() {
   }
 
   # Success: drained records leave the spool (retained + post-snapshot survive).
+  MERGE_ERR=""
   finalize_queue "$snapshot_file" "$class_file" "$paths_file"
   date -u +%Y-%m-%dT%H:%M:%SZ > "$LAST_PUSH_FILE"
   write_status "$ok_code" "pushed $n file(s)"

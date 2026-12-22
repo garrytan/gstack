@@ -40,7 +40,7 @@ cause, the held files and the fix.
 |---|---|---|---|
 | `held` | The secret scan or the JSON check held back flagged files and synced the rest | `status=held held=<N>. Sync is holding back <N> file(s) that the secret scan flagged or that are not valid JSON; everything else still syncs. See which files and how to fix them: <bin> --status` | Edit the file so the scan no longer matches, or `<bin> --skip-file <path>` (permanent; undo with `--unskip-file <path>`), or repair a file that is not valid JSON |
 | `blocked` | A re-scan still flagged after the hold, or a file would be held during an unfinished git merge, so nothing was committed | `status=blocked. Sync committed nothing: a flagged file could not be held back on its own, or held files are part of an unfinished git merge. See the fix: <bin> --status` | Edit or skip the files `--status` names, or clear the batch with `<bin> --drop-queue --yes`. For an unfinished merge, repair the held files or finish the merge; skipping files or dropping the queue does not clear it |
-| `push_failed` | A commit is saved locally but the push failed | `status=push_failed. Synced files are committed locally but the push failed; it retries at skill start. See the cause: <bin> --status` | The fix `--status` names (usually `gh auth status`) |
+| `push_failed` | A commit is saved locally but the push failed | `status=push_failed. Synced files are committed locally but the push failed; it retries at skill start. See the cause: <bin> --status` | The fix `--status` names (usually `gh auth status`; for `merging origin failed`, [these steps](#merging-origin-failed)) |
 | `error` | The drain stopped before committing and kept the queue | `status=error. The last sync stopped before committing; the queue is kept and retried. See the cause: <bin> --status` | The cause `--status` names: a git index lock, a commit hook, a `git add` failure |
 | `unknown` | The status file holds a status code outside this table | `status=unknown. The sync status file is unreadable. See it: <bin> --status` | Run `<bin> --once` to rewrite it |
 | stale-push | No push for 24 hours while the drain's `drainable` count is above zero | `stale-push. Files are ready to sync but nothing has been pushed for over 24 hours. See why: <bin> --status` | The waiting reason `--status` names (a coupled group waiting for a consistent generation, a `git add` failure) |
@@ -120,15 +120,67 @@ git's error appears after the colon.
 or repo access revoked. The line is git's own error, not its `To <remote>`
 banner or `hint:` lines. After a rejected push, brain-sync fetches and merges
 the other machine's commits; when that merge fails, the status adds
-`; merging origin failed: <reason>` (for example `CONFLICT (content): Merge
-conflict in developer-profile.json`).
+`; merging origin failed: <reason>`, covered [below](#merging-origin-failed).
 
 **Fix.** Look at `~/.gstack/.brain-sync-status.json` for more detail, or run:
 ```bash
 cd ~/.gstack && git status && git push origin HEAD
 ```
 to see git's full error. The queue is cleared after any push attempt, but
-your local commit still exists — the next skill run will retry the push.
+your local commit still exists: the next skill run will retry the push.
+
+---
+
+<a id="merging-origin-failed"></a>
+## `merging origin failed: Merge conflict in <files>`
+
+**Problem.** This machine and another both changed the listed files, and
+brain-sync could not combine them. Until they are merged, this machine neither
+pushes nor pulls (`--pull` reports `non_fast_forward`). Nothing is lost: your
+commits are kept locally and the merge was undone.
+
+**Cause.** brain-sync settles conflicts in `developer-profile.json`,
+`builder-journey.md` and `decisions.active.json` itself (see
+[Two-machine conflicts](gbrain-sync.md#two-machine-conflicts)), so upgrade
+gstack first if one of those is listed: the next sync of an upgraded machine
+clears it. What remains is a case it will not decide for you, given in
+parentheses when it concerns the profile (`both machines changed "<field>"`,
+`one side deleted it`), a decision log one machine compacted, or a conflict in
+some other file. The status lists every conflicted file, and repeats the list
+on later runs until the merge is done.
+
+**Fix.** Merge by hand, then push:
+
+1. Start the merge. It stops and leaves the conflicts in place:
+   ```bash
+   cd ~/.gstack && git fetch origin && git merge "origin/$(git branch --show-current)"
+   ```
+2. Settle each listed file:
+   - `developer-profile.json`: edit it, remove the conflict markers, and keep
+     the `sessions` entries of both sides. Taking one side whole drops the
+     other machine's sessions from the file.
+   - `builder-journey.md`: keep one side, with
+     `git checkout --ours -- builder-journey.md` (this machine) or `--theirs`
+     (the other).
+   - `projects/<slug>/decisions.active.json`: never edit it. Run
+     `~/.claude/skills/gstack/bin/gstack-decision-log --rebuild-snapshot <slug>`.
+     If a machine redacted and compacted a decision, first remove that
+     decision's line from `projects/<slug>/decisions.jsonl` if the merge
+     brought it back, and add that file in step 3 too.
+   - Any other file: edit it and remove the markers.
+3. Finish and push:
+   ```bash
+   git add -f -- <each file you settled>
+   git commit --no-edit && git push origin HEAD
+   ```
+
+To give up partway, run `git merge --abort`; it puts everything back.
+
+If the reason is instead `another gstack process holds
+<...>/developer-profile.json.lock`, there is nothing to merge by hand: the next
+sync retries. If it repeats, a killed process left the lock behind; run
+`~/.claude/skills/gstack/bin/gstack-developer-profile --reconcile`, which takes
+over an abandoned lock.
 
 ---
 
