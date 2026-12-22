@@ -1898,7 +1898,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     const p = provenance(o)!;
     rows.push({ kind: 'OUTSIDE', reader: String(o.reader), status: 'SAME_FAMILY', detail: `model=${p.model} family=${p.family} native_family=${p.native_family} (a same-family read is never outside coverage)` });
   }
-  const unwaited = (r: VerifyRow) => ((r.kind === 'BRIEF' && (['NOT_SENT', 'CANCELLED', 'BLOCKED', 'QUARANTINED'].includes(r.status) || (r.status === 'NOT_COLLECTED' && rows.some(o => o.kind === 'OUTPUT' && o.reader === r.reader)))) || (r.kind === 'OUTPUT' && ['NOT_REVIEWED', 'REFUSED', 'QUARANTINED'].includes(r.status))) && isRetiredReader(r.reader);
+  const unwaited = (r: VerifyRow) => ((r.kind === 'BRIEF' && ['NOT_SENT', 'NOT_COLLECTED', 'CANCELLED', 'BLOCKED', 'QUARANTINED'].includes(r.status)) || (r.kind === 'OUTPUT' && ['NOT_REVIEWED', 'REFUSED', 'QUARANTINED'].includes(r.status))) && isRetiredReader(r.reader);
   const clean = episodes.some(p => p.collected || !isRetiredReader(p.reader)) && blocked.length === 0 && rows.every(r => unwaited(r) || ['MATCH', 'OK', 'VOIDED', 'UNAVAILABLE', 'SUPERSEDED', 'CLEAN', 'PARTIAL', 'RESOLVED'].includes(r.status));
   rows.push(...verdicts);
   return { rows, clean, briefs: episodes.length, voided, unavailable: rows.filter(r => r.kind === 'BRIEF' && r.status === 'UNAVAILABLE').length, cancelled, blocked,

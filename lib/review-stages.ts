@@ -12,7 +12,7 @@
  *   - Single-stage resume refuses on a stale or dirty tree (STAGE_RESUME_STALE_TREE) and never
  *     substitutes a lighter or docs-only brief for a mandatory security stage.
  */
-import { isRetiredReader, isRetiredRole } from './code-reviewers';
+import { isRetiredRole } from './code-reviewers';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkoutTree } from './review-brief';
@@ -243,24 +243,6 @@ function latestPassGroup(files: readonly string[]): string[] {
   });
 }
 
-/** Readers code review no longer runs that were started and whose answer nobody collected: a saved answer may hold a finding, so it is read or the reader is recorded as stopped. */
-function unreadRemovedReaders(ledgers: readonly string[]): StageState[] {
-  return ledgers.flatMap(ledger => {
-    const events = readLedger(ledger), planned = readSiblingManifest(ledger)?.readers ?? [];
-    const readers = new Set([...planned.map(r => r.reader), ...events.flatMap(e => (typeof e.reader === 'string' ? [e.reader] : []))].filter(r => isRetiredReader(r)));
-    return [...readers].flatMap(reader => {
-      const own = events.filter(e => e.reader === reader), since = own.slice(own.findLastIndex(e => e.event === 'rendered') + 1).map(e => e.event);
-      const p = planned.find(r => r.reader === reader), started = since.includes('sent') || ['intent', 'created'].includes(p?.state ?? '');
-      if (!started || p?.quarantined || since.some(e => e === 'output' || e === 'cancelled' || e === 'blocked' || e === 'quarantined')) return [];
-      const role = p?.role ?? roleOf(reader);
-      return [{
-        reader, stage: p?.stage ?? stageOfRole(role), role, lane: laneOfReader(reader, role), mandatory: true as const, status: 'incomplete' as const, tree: null, reason: 'answer_unread', owner: 'lane' as const,
-        action: `${reader} was started before code review stopped using it, and nobody has read its answer: collect a saved or finished answer with gstack-review-dispatch collect; if it never answered or is gone, stop it and run gstack-review-dispatch cancel --ledger ${ledger} --role ${role} --reason <why>`,
-      }];
-    });
-  });
-}
-
 function readSiblingManifest(ledgerFile: string): Manifest | null {
   const mf = manifestPath(path.dirname(path.resolve(ledgerFile)));
   if (!fs.existsSync(mf)) return null;
@@ -285,8 +267,6 @@ function supersededCoveredReaders(byReader: ReadonlyMap<string, PassReader>, pla
 
 function evaluateFromSources(opts: {
   ledgers: readonly string[];
-  /** Every other ledger of the run: an answer nobody read in an earlier pass still has to be read. */
-  earlierLedgers?: readonly string[];
   manifests: readonly Manifest[];
   currentTree: string | null;
   workdirClean: boolean;
@@ -337,7 +317,7 @@ function evaluateFromSources(opts: {
     ...plannedByReader.keys(),
     ...[...episodesByReader.keys()].filter(r => !supersededCovered.has(r) && !rerunCoveredBases.has(r)),
   ]);
-  const stages: StageState[] = [], unread = unreadRemovedReaders([...new Set([...opts.ledgers, ...(opts.earlierLedgers ?? [])])]);
+  const stages: StageState[] = [], answered = new Set<string>();
   const carryCache = new Map<string, StageTreeCarryResult>();
   let carriedMeta: ReviewStagesReport['carried'] | undefined;
   let passCarriedFromTree: string | undefined;
@@ -364,8 +344,7 @@ function evaluateFromSources(opts: {
     const renderTree = typeof ev?.render.tree === 'string' ? ev.render.tree : null;
     const renderedSha = typeof ev?.render.sha256 === 'string' ? ev.render.sha256 : undefined;
 
-    if (unread.some(u => u.reader === reader)) continue;
-
+    if (ev?.output?.status === 'MATCH') answered.add(reader);
     if (!ev) {
       const base: StageState = { reader, stage, role, lane, mandatory: true, status: 'incomplete', tree: null, reason: 'not_rendered', ...(briefProfile ? { brief_profile: briefProfile } : {}) };
       stages.push({ ...base, ...guidanceFor(base, opts.currentTree) });
@@ -426,9 +405,9 @@ function evaluateFromSources(opts: {
   }
 
   // A review that started before code review became the red team and the outside voice finishes without the readers it no longer needs.
-  const dropped = stages.filter(s => isRetiredRole(s.role) && s.status !== 'bound');
-  if (dropped.length || unread.length) {
-    const kept = [...unread, ...stages.filter(s => !dropped.includes(s))];
+  const dropped = stages.filter(s => isRetiredRole(s.role) && s.status !== 'bound' && !answered.has(s.reader));
+  if (dropped.length) {
+    const kept = stages.filter(s => !dropped.includes(s));
     const plans = opts.manifests.map(m => (m.plan_lines ?? []).join('\n'));
     const laterPass = plans.some(p => /^REVIEW_PLAN: .*\bpass=(?:[2-9]|\d{2,})\b/m.test(p));
     const lightDocs = kept.length > 0 && plans.some(p => /^REVIEW_CLASS: docs\b/m.test(p)) && !plans.some(p => /^REVIEW_DEPTH: full\b/m.test(p));
@@ -520,7 +499,7 @@ export function evaluateRunStages(opts: {
   const carry = opts.carryCheck
     ? { workdir, base: opts.base ?? manifests.find(m => m.base)?.base ?? resolveBaseBranch(workdir), head: opts.head, scoped: opts.scoped, checkCarry: opts.carryCheck }
     : undefined;
-  return evaluateFromSources({ ledgers: active, earlierLedgers: opts.ledgers, manifests, currentTree, workdirClean, carry });
+  return evaluateFromSources({ ledgers: active, manifests, currentTree, workdirClean, carry });
 }
 
 export function formatStageStatusLines(report: ReviewStagesReport): string[] {

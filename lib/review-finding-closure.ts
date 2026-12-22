@@ -162,17 +162,46 @@ export function replacedAttemptLines(records: ReadonlyArray<UnloggedPass & { sup
 
 const rowStart = (r: Row): number => Date.parse(text(r.review_binding?.started_at) || text(r.timestamp) || text(r.ts)) || 0;
 
-export function readBranchShipRows(cwd: string, env: Env, o: Pick<FindingClosureInput, 'reviewLog' | 'branchId' | 'stateRoot'>): Row[] {
+const STANDALONE_REVIEWS = new Set(['review', 'codex-review', 'adversarial-review', 'edge-case-audit']);
+
+/** The full commit a standalone row read; /codex logs a short one. */
+function commitOf(cwd: string, r: Row): string {
+  const named = text(r.commit_full) || text(r.commit);
+  if (SHA.test(named) || !/^[0-9a-f]{4,64}$/i.test(named)) return named.toLowerCase();
+  return String(spawnSync('git', ['rev-parse', '--verify', '--quiet', `${named}^{commit}`], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout ?? '').trim().toLowerCase() || named.toLowerCase();
+}
+
+/**
+ * What a row /review or /codex logged outside /gstack-ship left open without listing it. /codex logs a count and a gate, so the row itself
+ * is the finding, under an id its owner can rule on.
+ */
+function unlistedFinding(r: Row): Row[] {
+  const count = typeof r.findings === 'number' ? r.findings : undefined, left = (count ?? 0) - (Number(r.findings_fixed) || 0);
+  const critical = [r.critical, r.critical_gaps, r.blocking_count].map(Number).find(n => n > 0) ?? 0;
+  if (!critical && !(/^fail(?:ed)?$/i.test(text(r.gate).trim()) && (count === undefined || left > 0))) return [];
+  return [{
+    fingerprint: `${text(r.skill)}@${text(r.commit_full).slice(0, 12) || 'unknown'}`, severity: 'CRITICAL', blocking: true, action: 'open',
+    summary: `a ${text(r.skill)} review logged ${left > 0 ? left : critical || 'an unknown number of'} unfixed blocking finding(s) here without listing them; read the code it read, or its saved output`,
+  }];
+}
+
+type RowSource = Pick<FindingClosureInput, 'reviewLog' | 'branchId' | 'stateRoot'>;
+export const readBranchShipRows = (cwd: string, env: Env, o: RowSource): Row[] => readRows(cwd, env, o, r => r.via === 'ship');
+
+function readRows(cwd: string, env: Env, o: RowSource, keep: (r: Row) => boolean): Row[] {
   let log = '';
   try { log = fs.readFileSync(o.reviewLog, 'utf8'); } catch { return []; }
   return log.split('\n').flatMap(line => {
     let r: Row;
     try { r = JSON.parse(line); } catch { return []; }
-    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !isAuthoritativeForChannel(r, env)) return [];
+    if (!r || typeof r !== 'object' || Array.isArray(r) || !keep(r) || !isAuthoritativeForChannel(r, env)) return [];
     const branch = (text(r.review_binding?.branch_id) || text(r.logged_branch_id)).toLowerCase();
     if (branch && branch !== o.branchId) return [];
     const h = r.status_source === 'derived' && !findingsOf(r).length ? hydrateRowFindings(r, { stateRoot: o.stateRoot, cwd, verifySha256: true }) : undefined;
-    return [h?.ok ? { ...r, findings: h.findings, findings_from: r.findings_file } : r];
+    const read: Row = h?.ok ? { ...r, findings: h.findings, findings_from: r.findings_file } : r;
+    if (r.via === 'ship') return [read];
+    const own: Row = { ...read, commit_full: commitOf(cwd, r) };
+    return [findingsOf(own).length ? own : { ...own, findings: unlistedFinding(own) }];
   });
 }
 
@@ -225,7 +254,7 @@ function sameSpot(a: string, b: string): boolean {
 }
 
 export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingClosureInput): UnprovenFinding[] {
-  const rows = readBranchShipRows(cwd, env, o);
+  const rows = readRows(cwd, env, o, r => r.via === 'ship' || STANDALONE_REVIEWS.has(text(r.skill)));
   for (const u of o.unlogged ?? []) {
     const later = rows.findIndex(r => rowStart(r) > rowStart(u));
     rows.splice(later < 0 ? rows.length : later, 0, u);

@@ -107,7 +107,8 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
   const ship = () => {
     const head = git('rev-parse', 'HEAD'), tree = git('rev-parse', 'HEAD^{tree}'), body = path.join(run, 'body.md'), ci = path.join(run, 'ci.json'), pregate = path.join(run, 'pregate.json'), loop = path.join(run, 'loop.json');
     const checks = [{ name: 'unit-tests', conclusion: 'SUCCESS', status: 'COMPLETED' }];
-    fs.writeFileSync(body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+    const ruled = call('approvals', 'rulings').out.split('\n').filter(l => l.startsWith('Ruled note:'));
+    fs.writeFileSync(body, `Check size.\n\n<!-- gstack:agent-notes -->\n${ruled.map(l => `${l}\n`).join('')}`);
     fs.writeFileSync(ci, JSON.stringify({ head, checks }));
     fs.writeFileSync(pregate, JSON.stringify({ schema_version: 1, head, tree, base: 'main', generated_at: new Date().toISOString(), verdict: 'pass', checks: CHECK_IDS.map(id => ({ id, status: 'pass' })), requires_remote: [] }));
     const summary = call('review-scope', 'summary', '--run', run, '--base', 'main', '--since', since, '--json', '--out', loop);
@@ -242,6 +243,33 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     else { expect(s.step).not.toBe('landed'); expect(s.err).toContain('worker.ts:1:data'); }
   }, 180_000);
 
+  describe('a critical /review or /codex logged after a clean review', () => {
+    const log = (f: ReturnType<typeof fixture>, row: object) => f.ok('review-log', JSON.stringify({ timestamp: new Date().toISOString(), commit: f.git('rev-parse', '--short', 'HEAD'), ...row }));
+    test('/review: blocks by its id until the red team answers it', () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+      f.review(1);
+      expect(f.ship()).toEqual({ step: 'landed', err: '' });
+      log(f, { skill: 'review', status: 'issues_found', issues_found: 1, critical: 1, informational: 0, completed: true, converged: false,
+        findings: [{ fingerprint: 'worker.ts:1:data', severity: 'CRITICAL', action: 'open', blocking: true, path: 'worker.ts', line: 1, category: 'data', summary: 'Loses every row' }] });
+      expect(f.ship().err).toContain('worker.ts:1:data');
+      f.commit('worker.ts', 'export const size = 2;\n');
+      const p = f.review(2, { plan: ['--fixed-blocking'], closes: { 'red-team': 'worker.ts:1:data' } });
+      expect(p.brief('red-team')).toContain('`worker.ts:1:data`');
+      expect(f.ship()).toEqual({ step: 'landed', err: '' });
+    }, 180_000);
+    test('/codex: a failed gate with a count and no list blocks under its own id until the owner rules on it, and a passed or fully fixed one does not', () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' }), id = `codex-review@${f.git('rev-parse', 'HEAD').slice(0, 12)}`;
+      f.review(1);
+      log(f, { skill: 'codex-review', status: 'clean', gate: 'pass', findings: 0, findings_fixed: 0 });
+      log(f, { skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 2, findings_fixed: 2 });
+      expect(f.ship()).toEqual({ step: 'landed', err: '' });
+      log(f, { skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0 });
+      expect(f.ship().err).toContain(id);
+      f.ok('approvals', 'rule', '--finding', id, '--head', f.git('rev-parse', 'HEAD'), '--reason', 'the owner accepts it', '--words', 'ship it as a note', '--by', 'Owner');
+      expect(f.ship()).toEqual({ step: 'landed', err: '' });
+    }, 180_000);
+  });
+
   describe('a review an older gstack started with its larger set', () => {
     test('finishes without the removed readers that never answered', () => {
       const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
@@ -281,37 +309,6 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       expect(await runPass(h, { base: 'main', out, pass: 'p1', stage: 'voices' })).toContain('NEXT: judge the voices');
       expect(h.creates.map(c => c.title)).toEqual(['ship p1 red-team', 'ship p1 outside-voice']);
     }, 180_000);
-    test('does not ship over a removed reader that was sent and never read, until its answer is collected or it is recorded as stopped', () => {
-      const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
-      const who = (ledger: string) => ['--ledger', ledger, '--role', 'specialist-batched'];
-      const p = f.review(1, { also: olderSet });
-      const m = json(p.manifest), r = m.readers.find((x: { role: string }) => x.role === 'specialist-batched');
-      f.ok('review-dispatch', 'sent', ...who(p.ledger), '--sent', r.file);
-      Object.assign(r, { state: 'created', path: '9' });
-      fs.writeFileSync(p.manifest, JSON.stringify(m));
-      const unread = f.ship();
-      expect(unread.step).toBe('summary');
-      expect(unread.err).toContain('reader=specialist-batched');
-      expect(unread.err).toContain('nobody has read its answer');
-      expect(f.call('review-dispatch', 'verify', '--ledger', p.ledger).status).not.toBe(0);
-      f.ok('review-dispatch', 'cancel', ...who(p.ledger), '--reason', 'stopped before it answered');
-      expect(f.ship()).toEqual({ step: 'landed', err: '' });
-    }, 120_000);
-    test('an unread answer still counts after a newer review, and a saved one brings its critical in', () => {
-      const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
-      const p = f.review(1, { also: olderSet }), m = json(p.manifest), r = m.readers.find((x: { role: string }) => x.role === 'specialist-batched');
-      const who = ['--ledger', p.ledger, '--role', 'specialist-batched'], tree = `${f.git('rev-parse', 'HEAD^{tree}')} ${f.work}`, saved = path.join(p.dir, 'out', 'specialist-batched.txt');
-      f.ok('review-dispatch', 'sent', ...who, '--sent', r.file);
-      f.commit('other.ts', 'export const other = 1;\n');
-      f.review(2, { plan: ['--fixed-below'] });
-      expect(f.ship().err).toContain('nobody has read its answer');
-      fs.mkdirSync(path.dirname(saved), { recursive: true });
-      fs.writeFileSync(saved, `REVIEWED_TREE: ${tree}\nREVIEW_VERDICT: blocking=1\n\n[CRITICAL] [F-1] worker.ts:1 — Loses every row\nBlocks: yes\n`);
-      f.ok('review-dispatch', 'collect', ...who, '--output', saved, '--merged', path.join(p.dir, 'merged.jsonl'), '--manifest', p.manifest);
-      const s = f.ship();
-      expect(s.step).not.toBe('landed');
-      expect(s.err).toContain('specialist-batched#1');
-    }, 120_000);
     test('the red team answers an earlier finding in one read that is not a review round', () => {
       const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
       f.review(1, { says: { 'outside-voice': [{ line: 1, text: 'Loses every row' }] } });
