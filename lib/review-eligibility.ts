@@ -11,6 +11,7 @@ import { resolveStateRoot } from './state-root';
 import { promptHash } from './review-brief-check';
 import { dedupeVerifiedCleanPassRows, resolveEffectiveRunDir } from './review-exact-head-clearing';
 import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, normalizeRetryParent, rank, readLedger, verify, type ClassifiedLedger, type ClassifiedOutput, type LedgerEvent } from './review-ledger';
+import { auditOnlyTree } from './review-row-binding';
 import { ledgerPass, REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
 import { fingerprintAliases, ruledNotes, shiftedRulings } from './ruled-notes';
@@ -498,7 +499,7 @@ export function evaluateReviewRun(input: RunInput) {
       const matching = passes.filter(r => r.pass === passNum);
       const events = readLedger(file);
       // A targeted-only read after the loop is not a review round and logs no pass row; its events still have to agree on one tree.
-      const ownTree = !matching.length && ledgerPass(file).targetedOnly ? parseTreeSha(events.find(e => e.event === 'rendered')?.tree) : undefined;
+      const ownTree = matching.length ? undefined : ledgerPass(file).targetedOnly ? parseTreeSha(events.find(e => e.event === 'rendered')?.tree) : auditOnlyTree(file, rows);
       if (matching.length !== 1 && !ownTree) return { refusal: ambiguous };
       entries.push({ passNum, dirName, rowTree: ownTree ?? matching[0]!.review_binding?.start_wtree, events, classified: classifyLedgerEvents(events) });
     }

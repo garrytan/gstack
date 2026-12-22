@@ -425,7 +425,9 @@ across passes and across /gstack-ship runs. Three things close it:
   a finding a review raised as open. A review whose
   recorded tree is not its commit's tree answers nothing, and neither does
   `"disposition":"closed"`, which does not say how the finding was settled:
-  `gstack-review-log` refuses it in a new row.
+  `gstack-review-log` refuses it in a new row. A row's `ledger_id` can name the
+  pass by its folder or by the id given to `--pass`; when two passes could be
+  meant and the finding's line does not tell them apart, it answers neither.
 - **Its owner rules on it**: a [ruled note](ship-policy.md#ruled-notes), or a
   [gate disposition](ship-policy.md#gate-dispositions) for a gate finding.
 - **It is deferred on a file the PR does not touch**, which the PR diff proves.

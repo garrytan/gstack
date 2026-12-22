@@ -54,15 +54,16 @@ export function branchRoundsPath(cwd: string, env: Env = process.env, explicitBr
   return { file, reviewLog, branch, slug };
 }
 
-export interface RecordedPass { out?: string; ledger?: string; started_at?: string }
+export interface RecordedPass { pass_id?: string; out?: string; ledger?: string; started_at?: string }
 /** Every review pass and second-opinion slot the branch's rounds file records for this channel; none when it has no file, and it throws when the file can't be read. */
 export function recordedPasses(file: string, env: Env): RecordedPass[] {
   if (!fs.existsSync(file)) return [];
   const rounds = JSON.parse(fs.readFileSync(file, 'utf8'));
   return [...rounds.rounds, ...(rounds.voice_slots ?? [])].filter(p => isAuthoritativeForChannel(p, env));
 }
-/** The newest recorded pass kept in a directory of this name, started by `before` when given; every /ship run starts again at `p1`. */
+/** The newest recorded pass kept in a directory of this name, else given this pass id, started by `before` when given; every /ship run starts again at `p1`. */
 export function passNamed(passes: readonly RecordedPass[], passDir: string, before?: string): RecordedPass | undefined {
-  return passes.filter(p => p.out && path.basename(p.out) === passDir && (!before || String(p.started_at ?? '') <= before))
+  const inTime = passes.filter(p => p.out && (!before || String(p.started_at ?? '') <= before)), inDir = inTime.filter(p => path.basename(p.out!) === passDir);
+  return (inDir.length ? inDir : inTime.filter(p => p.pass_id === passDir))
     .sort((a, b) => String(a.started_at ?? '').localeCompare(String(b.started_at ?? ''))).at(-1);
 }

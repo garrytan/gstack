@@ -873,10 +873,18 @@ export function readVoiceOpenBlockersAt(
   const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env, rev.head);
   let passes: RecordedPass[] | undefined;
   // Every /ship run starts again at p1, so an id names a finding only together with the run its pass directory was in when the row was logged.
+  const recorded = (): RecordedPass[] => {
+    try { passes ??= findingsCtx ? recordedPasses(branchRoundsPath(findingsCtx.cwd, env).file, env) : []; } catch { passes = []; }
+    return passes;
+  };
+  // A row can name the pass by the id given to --pass instead of its directory.
+  const inDir = (id: string, r: Record<string, any>): string => {
+    const at = parsePassQualifiedLedgerId(id), out = at && passNamed(recorded(), at.passDir, String(r.timestamp ?? ''))?.out;
+    return at && out ? `${path.basename(out)}/${at.bareId}` : id;
+  };
   const runOf = (id: string, r: Record<string, any>): string | undefined => {
-    const dir = parsePassQualifiedLedgerId(id)?.passDir;
-    if (!dir || !findingsCtx) return undefined;
-    try { passes ??= recordedPasses(branchRoundsPath(findingsCtx.cwd, env).file, env); } catch { passes = []; }
+    const dir = parsePassQualifiedLedgerId(id)?.passDir, passes = recorded();
+    if (!dir) return undefined;
     return (passNamed(passes, dir, String(r.timestamp ?? '')) ?? passNamed(passes, dir.replace(/-voices$/, ''), String(r.timestamp ?? '')))?.out;
   };
   let open: Array<{ fp: string; id?: string; r: Record<string, any>; f: Record<string, any> }> = [];
@@ -888,7 +896,7 @@ export function readVoiceOpenBlockersAt(
       if (!id || !reviewedTree(r)) continue;
       const qualified = !!parsePassQualifiedLedgerId(id), closed = classifyFindingState(f).isClosed, named = isAuthorizedNonBlockingNote(f) && statedCategory(f) !== '';
       open = open.filter(o => !(o.id && !hasGateTag(o.f) && (closed || (named && isFiledAsNote(o.f) && !statedCategory(o.f) && !findingBlocks({ ...o.f, category: statedCategory(f) })))
-        && (qualified ? rowFindingMatchesOpenId(o.r, { ledger_id: o.id }, id, '') : o.id === id && o.r.pass === r.pass)
+        && (qualified ? rowFindingMatchesOpenId(o.r, { ledger_id: inDir(o.id, o.r) }, inDir(id, r), '') : o.id === id && o.r.pass === r.pass)
         && runOf(id, o.r) === runOf(id, r)));
     }
   }

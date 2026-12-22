@@ -1,0 +1,2 @@
+### Fixed
+- A finished review is no longer refused as `REVIEW_EVIDENCE_AMBIGUOUS` because its log entries name a pass by the id given to `--pass` rather than by its folder, or because a one-reader recheck in between made the second full review the third folder. `gstack-review-scope summary` now matches an entry to the reply it answers when exactly one fits, by pass id or by folder, and accepts the ids `EARLIER_OPEN` prints. It still refuses when two passes could fit or none does, so an entry can't close another pass's finding that has the same number.
