@@ -174,13 +174,13 @@ function commitOf(cwd: string, r: Row): string {
 
 /**
  * What a row /review or /codex logged outside /gstack-ship left open: the findings it lists, and one more when its counts or its gate say
- * it left a blocker it does not list. /codex logs only a count and a gate. An unlisted or unlocated finding is named after its own
+ * it left a blocker it does not list open. /codex logs only a count and a gate. A finding with no file and line is named after its own
  * attempt, so a ruling on one attempt never settles the next.
  */
 function standaloneFindings(r: Row): Row[] {
   const attempt = `${text(r.skill)}@${text(r.commit_full).slice(0, 12) || 'unknown'}-${createHash('sha256').update(JSON.stringify([r.review_binding?.started_at, r.timestamp, r.ts, r.gate, r.findings])).digest('hex').slice(0, 8)}`;
-  const listed = findingsOf(r).map((f, i) => { const key = findingKey(f); return key.includes(':') ? f : { ...f, fingerprint: `${attempt}/${key || i + 1}` }; });
-  const serious = listed.filter(f => findingBlocks(f) || isRank4Severity(f.severity)).length;
+  const listed = findingsOf(r).map((f, i) => { const key = findingKey(f); return LOCATED.test(key) && !key.startsWith('?:') ? f : { ...f, fingerprint: `${attempt}/${i + 1}` }; });
+  const serious = listed.filter(f => holdsOpen(f, undefined) || unsaidClose(f)).length;
   const count = typeof r.findings === 'number' ? r.findings : undefined, left = (count ?? 0) - (Number(r.findings_fixed) || 0);
   const critical = Math.max(0, ...[r.critical, r.critical_gaps, r.blocking_count].map(n => Number(n) || 0)) - serious;
   if (critical <= 0 && (serious || !(/^fail(?:ed)?$/i.test(text(r.gate)) && (count === undefined || left > 0)))) return listed;

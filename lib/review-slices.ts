@@ -105,7 +105,7 @@ export const TEST_SPECS = ['test/*', 'tests/*', '*[/_.]test[/.]*', '*[/_]tests[/
 const IS_TEST = /(^|\/)tests?(\/|$)|[/_.]test[/.]|[/_]tests[/_]|fixture|\.spec\./;
 /** TEST_SPECS inside one slice: an item whose path already matches, else the patterns under it. A file that does not match has nothing to summarise. */
 const summaryItems = (positives: readonly string[], files: readonly string[]): string[] => {
-  const under = (q: string) => TEST_SPECS.map(w => ':(top)' + q.replace(/[*?[\\]/g, '\\$&') + '/' + w);
+  const under = (q: string) => [...TEST_SPECS, 'test.*'].map(w => ':(top)' + q.replace(/[*?[\\]/g, '\\$&') + '/' + w);
   const items = positives.flatMap(p => { const q = p.slice(LITERAL.length); return IS_TEST.test(q) ? [p] : files.includes(q) ? [] : under(q); });
   return items.length ? items : under(positives[0]!.slice(LITERAL.length));
 };

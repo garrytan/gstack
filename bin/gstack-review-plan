@@ -380,7 +380,6 @@ function main(): number {
   let stamps = new Set<string>();
   let own: string | null = null;
   let narrowRepair = false;
-  let narrowVoicesCovered = false;
   let narrowNativeVoiceCovered = false;
   let narrowOutsideVoiceCovered = false;
   let narrowRangeResolved: string | null = null;
@@ -430,31 +429,12 @@ function main(): number {
         const priorRangeInfo = resolvedBase ? inspectPriorReviewPoint(resolvedBase, resolved, stamps, reviewedAtRangeBase?.base_sha) : null;
         const priorCommit = priorRangeInfo?.priorCommit ?? null;
         const priorDepth = priorRangeInfo?.priorDepth ?? null;
-        const priorNumbers = priorCommit && !priorCommit.errors.length ? scanNumbers(kept(priorCommit.added)) : null;
         const wholeNumbers = scanNumbers(kept(added));
         const headTree = git(['rev-parse', '--verify', '--quiet', 'HEAD^{tree}'])?.trim().toLowerCase() ?? '';
         const priorRangeVoices = resolvedTree ? voicesCoveredAt(resolvedLower, resolvedTree) : { nativeVoice: false, outsideVoice: false };
         const curHeadVoices = headTree && !hasUnhealthyVoiceAt(headLower, headTree) ? voicesCoveredAt(headLower, headTree) : { nativeVoice: false, outsideVoice: false };
         const effectiveNativeVoice = priorRangeVoices.nativeVoice || curHeadVoices.nativeVoice;
         const effectiveOutsideVoice = priorRangeVoices.outsideVoice || curHeadVoices.outsideVoice;
-        const neededNative = Boolean(
-          !priorDepth
-          || priorDepth.class === 'gate'
-          || wholeDepth.class === 'gate'
-          || (priorDepth.class === 'code' && (priorDepth.depth !== 'light' || priorDepth.runtimeLines > 0))
-          || (wholeDepth.class === 'code' && (wholeDepth.depth !== 'light' || wholeDepth.runtimeLines > 0)),
-        );
-        const neededOutside = Boolean(
-          !priorDepth
-          || priorDepth.class === 'gate'
-          || wholeDepth.class === 'gate'
-          || (priorDepth.depth !== 'light' && priorDepth.class === 'code')
-          || (wholeDepth.depth !== 'light' && wholeDepth.class === 'code')
-          || priorNumbers?.publishes
-          || wholeNumbers.publishes,
-        );
-        const rangeVoicesDone = (!neededNative || effectiveNativeVoice)
-          && (!neededOutside || effectiveOutsideVoice);
         const reviewedRangeIdx = reviewedAtRangeBase ? localAuthBranchRecords.lastIndexOf(reviewedAtRangeBase) : -1;
         const postRangeRoundsOk = reviewedRangeIdx >= 0 && localAuthBranchRecords
           .slice(reviewedRangeIdx + 1)
@@ -549,7 +529,6 @@ function main(): number {
           : null;
         if (narrowBaseEligible && narrowRangeCheck?.ok) {
           narrowRepair = true;
-          narrowVoicesCovered = rangeVoicesDone;
           narrowNativeVoiceCovered = effectiveNativeVoice;
           narrowOutsideVoiceCovered = effectiveOutsideVoice;
           narrowRangeResolved = resolved;
@@ -564,7 +543,7 @@ function main(): number {
   const fixedPost = !ruledAll && postReview && pass > 0;
   const planBaseInput = {
     ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
-    criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran') || (narrowRepair && narrowVoicesCovered), reviewedNumbers: narrowRepair ? (narrowOutsideVoiceCovered ? recoveredReviewedNumbers : undefined) : (flag('--reviewed-numbers') ?? recoveredReviewedNumbers),
+    criticalFound: has('--critical-found'), adversarialRan: narrowRepair ? narrowOutsideVoiceCovered : has('--adversarial-ran'), reviewedNumbers: narrowRepair ? (narrowOutsideVoiceCovered ? recoveredReviewedNumbers : undefined) : (flag('--reviewed-numbers') ?? recoveredReviewedNumbers),
   };
   const planHistoryInput: History = { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth: effectivePass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview, ...(narrowRepair ? { narrowRepair: true } : {}) };
   let plan = planReview({

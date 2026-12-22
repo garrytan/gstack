@@ -294,14 +294,16 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     }, 180_000);
     const FOUND = { fingerprint: 'worker.ts:1:data', severity: 'CRITICAL', action: 'open', blocking: true, path: 'worker.ts', line: 1, category: 'data', summary: 'Loses every row' };
     const OPEN = { skill: 'review', status: 'issues_found', issues_found: 1, critical: 1, informational: 0, completed: true, converged: false };
-    test('a critical it counts but does not list, or lists with no path or id, still blocks', () => {
+    test('a critical it counts but does not list, or lists with no path or line, still blocks', () => {
       const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
       f.review(1);
       log(f, { ...OPEN, findings: [{ ...FOUND, severity: 'INFORMATIONAL', blocking: false, action: 'noted', category: 'naming', fingerprint: 'worker.ts:1:naming' }] });
       const { fingerprint: _f, path: _p, line: _l, category: _c, ...unplaced } = FOUND;
       log(f, { ...OPEN, findings: [unplaced] });
+      for (const summary of ['Drops the last row', 'Drops the first row']) log(f, { ...OPEN, findings: [{ ...unplaced, category: 'data', summary }] });
+      log(f, { ...OPEN, findings: [{ ...FOUND, action: 'fixed' }] });
       const { err } = f.ship();
-      expect(new Set(err.match(/review@[0-9a-f]{12}-[0-9a-f]{8}(?:\/1)?/g)).size).toBe(2);
+      expect(new Set(err.match(/review@[0-9a-f]{12}-[0-9a-f]{8}(?:\/1)?/g)).size).toBe(5);
     }, 120_000);
     test('another /review cannot close it, because only a /gstack-ship review has a dispatch record', () => {
       const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
@@ -362,6 +364,7 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       const first = await runPass(h, { base: 'main', out, pass: 'p1' });
       expect(first).toContain('NEXT: judge (Phase 4)');
       expect(first).toContain('REMOVED_READER_STOPPED: specialist-batched');
+      expect(first).toContain('REMOVED_READER_UNREAD: adversarial-native has several subagents');
       expect(h.stops).toEqual(['2']);
       expect(fs.readFileSync(m.merged, 'utf8')).toContain('the export loses every row');
       expect(await runPass(h, { base: 'main', out, pass: 'p1', stage: 'voices' })).toContain('NEXT: judge the voices');
