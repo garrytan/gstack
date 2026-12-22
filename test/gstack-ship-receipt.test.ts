@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { bindReceipt, classifyCarryPath, computeCensus, extractReceipt, parseReviewLoop, placeReceipt, planCarry, receiptSummaryLine, renderReceiptBlock, stampOnlyText } from '../lib/ship-receipt';
 import { cleanup, ghShim, makeFixtureRepo, makePr, recordAndBundle, restamp, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 const repos: FixtureRepo[] = [];
 const fixture = () => { const r = makeFixtureRepo({ prefix: 'ship-receipt-' }); repos.push(r); return r; };
@@ -49,7 +50,7 @@ describe('gstack-ship-receipt write', () => {
     const parsed = extractReceipt(ok.out);
     expect(parsed.found).toBe(true);
     expect(parsed.errors).toEqual([]);
-    expect(Object.keys(parsed.receipt!)).toEqual(['schema_version', 'pr', 'head', 'version', 'base', 'gated_tree', 'predecessor', 'tree', 'gate_reuse', 'gate', 'ci', 'spend_usd', 'session_kind', 'artifacts_consumed', 'run', 'thread', 'policy', 'queue_mode', 'preregistration', 'history', 'head_tree', 'product_patch_id', 'gstack_version', 'review_depth', 'gate_dispositions']);
+    expect(Object.keys(parsed.receipt!)).toEqual(['schema_version', 'pr', 'head', 'version', 'base', 'gated_tree', 'predecessor', 'tree', 'gate_reuse', 'gate', 'ci', 'spend_usd', 'session_kind', 'artifacts_consumed', 'run', 'thread', 'policy', 'queue_mode', 'preregistration', 'history', 'head_tree', 'product_patch_id', 'gstack_version', 'review_depth', 'reviews', 'gate_dispositions']);
     expect(parsed.receipt).toMatchObject({ schema_version: 1, pr: 42, head, version: '1.2.4.0', base: 'main', tree: 'same-modulo-stamps', spend_usd: 0.42, ci: { checks: { pass: 3 } } });
     expect(parsed.receipt!.head_tree).toBe(repo.git('rev-parse', 'HEAD^{tree}'));
     expect(parsed.receipt!.product_patch_id).toMatch(/^([0-9a-f]{40}|none)$/);
@@ -157,11 +158,11 @@ describe('gstack-ship-receipt result (/ship terminal line, GBRA-108)', () => {
     const head = repo.git('rev-parse', 'HEAD');
     const state = path.join(repo.root, 'state');
     const env = { ...ghShim(repo, {
-      5: { headRefOid: head, body: placeReceipt('Prose.\n', { schema_version: 1, pr: 5, head, base: 'main', queue_mode: 'stamp-at-merge' } as any) },
-      6: { headRefOid: head, body: placeReceipt('Prose.\n', { schema_version: 1, pr: 6, head: 'b'.repeat(40), base: 'main' } as any) },
+      5: { headRefOid: head, body: placeReceipt('Prose.\n', { schema_version: 1, pr: 5, head, base: 'main', reviews: [LISTED_REVIEW], queue_mode: 'stamp-at-merge' } as any) },
+      6: { headRefOid: head, body: placeReceipt('Prose.\n', { schema_version: 1, pr: 6, head: 'b'.repeat(40), base: 'main', reviews: [LISTED_REVIEW] } as any) },
       7: { headRefOid: head, body: 'No receipt here.\n' },
-      9: { headRefOid: 'd'.repeat(40), body: placeReceipt('Prose.\n', { schema_version: 1, pr: 9, head, base: 'main' } as any) },
-      10: { body: placeReceipt('Prose.\n', { schema_version: 1, pr: 10, head, base: 'main' } as any) },
+      9: { headRefOid: 'd'.repeat(40), body: placeReceipt('Prose.\n', { schema_version: 1, pr: 9, head, base: 'main', reviews: [LISTED_REVIEW] } as any) },
+      10: { body: placeReceipt('Prose.\n', { schema_version: 1, pr: 10, head, base: 'main', reviews: [LISTED_REVIEW] } as any) },
     }), GSTACK_STATE_ROOT: state, GSTACK_SESSION_KIND: 'unattended' };
     const ok = runBin(repo, 'gstack-ship-receipt', ['result', '--pr', '5'], env);
     expect(ok.status).toBe(EXIT.ok);
@@ -201,7 +202,7 @@ describe('gstack-ship-receipt result (/ship terminal line, GBRA-108)', () => {
 
     const bodyFile = path.join(repo.work, '.gstack/tmp/ship-receipt.md');
     fs.mkdirSync(path.dirname(bodyFile), { recursive: true });
-    fs.writeFileSync(bodyFile, renderReceiptBlock({ schema_version: 1, head, base: 'main' } as any));
+    fs.writeFileSync(bodyFile, renderReceiptBlock({ schema_version: 1, head, base: 'main', reviews: [LISTED_REVIEW] } as any));
     const handoff = runBin(repo, 'gstack-ship-receipt', ['result', '--body', bodyFile, '--out', path.join(repo.root, 'run-out')], env);
     expect(handoff.status).toBe(EXIT.ok);
     expect(handoff.out.trim()).toBe(`GSTACK_RESULT: skill=ship status=complete head=${head} run=${path.join(repo.root, 'run-out')}`);
@@ -237,7 +238,7 @@ describe('gstack-ship-receipt result (/ship terminal line, GBRA-108)', () => {
     expect(missing.err).toContain("the receipt's body carries no ship receipt");
     expect(missing.err).not.toContain('PR #-');
     const staleFile = path.join(dir, 'stale.md');
-    fs.writeFileSync(staleFile, renderReceiptBlock({ schema_version: 1, head: 'c'.repeat(40), base: 'main' } as any));
+    fs.writeFileSync(staleFile, renderReceiptBlock({ schema_version: 1, head: 'c'.repeat(40), base: 'main', reviews: [LISTED_REVIEW] } as any));
     const stale = runBin(repo, 'gstack-ship-receipt', ['result', '--body', staleFile], env);
     expect(stale.status).toBe(EXIT.refused);
     expect(stale.err).toContain(`the receipt's ship receipt is for cccccccccccc, not the head ${head.slice(0, 12)} being merged`);
@@ -246,12 +247,12 @@ describe('gstack-ship-receipt result (/ship terminal line, GBRA-108)', () => {
     const invalid = runBin(repo, 'gstack-ship-receipt', ['result', '--body', invalidFile], env);
     expect([invalid.status, invalid.out.trim()]).toEqual([EXIT.refused, 'GSTACK_RESULT: skill=ship status=refused run=-']);
     expect(invalid.err).toMatch(/the receipt's ship receipt is invalid \(.*\).*\(QUEUE_RECEIPT_MISSING/);
-    const otherPrEnv = { ...env, ...ghShim(repo, { 8: { headRefOid: head, body: placeReceipt('Prose.\n', { schema_version: 1, pr: 99, head, base: 'main' } as any) } }) };
+    const otherPrEnv = { ...env, ...ghShim(repo, { 8: { headRefOid: head, body: placeReceipt('Prose.\n', { schema_version: 1, pr: 99, head, base: 'main', reviews: [LISTED_REVIEW] } as any) } }) };
     const otherPr = runBin(repo, 'gstack-ship-receipt', ['result', '--pr', '8'], otherPrEnv);
     expect([otherPr.status, otherPr.out.trim()]).toEqual([EXIT.refused, 'GSTACK_RESULT: skill=ship status=refused run=-']);
     expect(otherPr.err).toContain("PR #8's ship receipt names pr=99, not this PR");
     const pinned = path.join(dir, 'pinned.md');
-    fs.writeFileSync(pinned, renderReceiptBlock({ schema_version: 1, head: 'c'.repeat(40), base: 'main' } as any));
+    fs.writeFileSync(pinned, renderReceiptBlock({ schema_version: 1, head: 'c'.repeat(40), base: 'main', reviews: [LISTED_REVIEW] } as any));
     const override = runBin(repo, 'gstack-ship-receipt', ['result', '--body', pinned, '--head', 'c'.repeat(40), '--out', path.join(repo.root, 'pinned-out')], env);
     expect([override.status, override.out.trim()]).toEqual([EXIT.ok, `GSTACK_RESULT: skill=ship status=complete head=${'c'.repeat(40)} run=${path.join(repo.root, 'pinned-out')}`]);
     expect(JSON.parse(fs.readFileSync(path.join(repo.root, 'pinned-out', 'ship-run.json'), 'utf8')).head).toBe('c'.repeat(40));
@@ -304,7 +305,7 @@ describe('gstack-ship-receipt carry (harness lane E row 3: receipt follows a hea
     const head = repo.git('rev-parse', 'HEAD');
     const state = path.join(repo.root, 'state');
     const body = path.join(repo.root, 'body.md');
-    fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 5, head: reviewed, base: 'main', queue_mode: 'stamp-at-merge', review_loop: { passes: 2, blocking_found: 1, deferred: 1 } } as any));
+    fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 5, head: reviewed, base: 'main', reviews: [LISTED_REVIEW], queue_mode: 'stamp-at-merge', review_loop: { passes: 2, blocking_found: 1, deferred: 1 } } as any));
     const env = { GSTACK_STATE_ROOT: state, GSTACK_SESSION_KIND: 'unattended' };
     const dry = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--dry-run'], env);
     expect(dry.status).toBe(EXIT.ok);
@@ -352,7 +353,7 @@ describe('gstack-ship-receipt carry (harness lane E row 3: receipt follows a hea
     const reviewed = repo.git('rev-parse', 'HEAD');
     const env = { GSTACK_STATE_ROOT: path.join(repo.root, 'state') };
     const foreign = path.join(repo.root, 'foreign.md');
-    fs.writeFileSync(foreign, placeReceipt('x\n', { schema_version: 1, pr: 5, head: 'c'.repeat(40), base: 'main' } as any));
+    fs.writeFileSync(foreign, placeReceipt('x\n', { schema_version: 1, pr: 5, head: 'c'.repeat(40), base: 'main', reviews: [LISTED_REVIEW] } as any));
     repo.git('commit', '-q', '--allow-empty', '-m', 'empty follow-up');
     const notAncestor = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', foreign], env);
     expect(notAncestor.status).toBe(EXIT.refused);
@@ -368,7 +369,7 @@ describe('gstack-ship-receipt carry (harness lane E row 3: receipt follows a hea
     const shimDir = path.join(repo.root, 'gh2');
     fs.mkdirSync(shimDir);
     const posted = path.join(shimDir, 'posted.md');
-    const prBody = placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 8, head: reviewed, base: 'main' } as any);
+    const prBody = placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 8, head: reviewed, base: 'main', reviews: [LISTED_REVIEW] } as any);
     fs.writeFileSync(path.join(shimDir, 'pr.json'), JSON.stringify({ body: prBody, headRefOid: head }));
     fs.writeFileSync(path.join(shimDir, 'gh'), [
       '#!/bin/sh',
@@ -463,7 +464,7 @@ describe('gstack-ship-receipt carry (harness lane E row 3: receipt follows a hea
     repo.git('commit', '-qam', 'stamp 1.2.4.0');
     const head = repo.git('rev-parse', 'HEAD');
     const body = path.join(repo.root, 'body.md');
-    fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 6, head: reviewed, base: 'main', version: '1.2.3.0' } as any));
+    fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 6, head: reviewed, base: 'main', reviews: [LISTED_REVIEW], version: '1.2.3.0' } as any));
     const env = { GSTACK_STATE_ROOT: path.join(repo.root, 'state'), GSTACK_SESSION_KIND: 'unattended' };
     const carried = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--out', path.join(repo.root, 'carry-run'), '--json'], env);
     expect(carried.status).toBe(EXIT.ok);
@@ -545,7 +546,7 @@ describe('gstack-ship-receipt carry (harness lane E row 3: receipt follows a hea
       for (const [rel, text] of Object.entries(extra)) put(rel, text);
       repo.git('add', '-A'); repo.git('commit', '-qm', 'merge main; entry into a fragment');
       const body = path.join(repo.root, 'body.md');
-      fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 6, head: reviewed, base: 'main', version: '1.2.3.0' } as any));
+      fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 6, head: reviewed, base: 'main', reviews: [LISTED_REVIEW], version: '1.2.3.0' } as any));
       const env = { GSTACK_STATE_ROOT: path.join(repo.root, 'state'), GSTACK_SESSION_KIND: 'unattended' };
       return { reviewed, head: repo.git('rev-parse', 'HEAD'), out: runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--dry-run'], env) };
     };
@@ -576,7 +577,7 @@ describe('gstack-ship-receipt carry (harness lane E row 3: receipt follows a hea
     repo.git('commit', '-qam', 'reviewed');
     const reviewed = repo.git('rev-parse', 'HEAD');
     const body = path.join(repo.root, 'body.md');
-    fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 6, head: reviewed, base: 'main' } as any));
+    fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 6, head: reviewed, base: 'main', reviews: [LISTED_REVIEW] } as any));
     const env = { GSTACK_STATE_ROOT: path.join(repo.root, 'state'), GSTACK_SESSION_KIND: 'unattended' };
     // a carry-able commit (a test) with a pending product edit beside it: the pending edit is not in what the carry compares
     fs.mkdirSync(path.join(repo.work, 'test'), { recursive: true });
@@ -616,7 +617,7 @@ describe('gstack-ship-receipt carry (harness lane E row 3: receipt follows a hea
     repo.git('checkout', '-q', 'feat'); repo.git('merge', '-q', '--no-edit', 'main');
     const b = repo.git('rev-parse', 'HEAD');
     const body = path.join(repo.root, 'body.md');
-    fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 6, head: a, base: 'main' } as any));
+    fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 6, head: a, base: 'main', reviews: [LISTED_REVIEW] } as any));
     const env = { GSTACK_STATE_ROOT: path.join(repo.root, 'state'), GSTACK_SESSION_KIND: 'unattended' };
     expect(runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body], env).status).toBe(EXIT.ok);
     fs.mkdirSync(path.join(repo.work, 'test'), { recursive: true });
@@ -656,7 +657,7 @@ describe('gstack-ship-receipt carry (harness lane E row 3: receipt follows a hea
     const posted = path.join(shimDir, 'posted.md');
     const prJson = path.join(shimDir, 'pr.json');
     const editRc = path.join(shimDir, 'edit-rc');
-    const prBody = placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 8, head: reviewed, base: 'main' } as any);
+    const prBody = placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 8, head: reviewed, base: 'main', reviews: [LISTED_REVIEW] } as any);
     fs.writeFileSync(path.join(shimDir, 'gh'), [
       '#!/bin/sh',
       `if [ "$1" = pr ] && [ "$2" = view ]; then [ -f "${prJson}" ] || { echo "gh: HTTP 502" >&2; exit 1; }; cat "${prJson}"; exit 0; fi`,

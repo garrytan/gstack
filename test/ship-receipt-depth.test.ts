@@ -18,6 +18,7 @@ import { RELEASE_RESULT_CODES } from '../lib/result-codes-release';
 import { runScriptSync } from '../lib/script-invocation';
 import { BUMP_NEVER_KEY_VERSION, HISTORY_NO_REWRITE_KEY_VERSION, LAND_MERGE_COMMIT_PATHS_KEY_VERSION, POLICY_KEY_INTRODUCED, TRAIN_GATES_KEY_VERSION } from '../lib/ship-policy';
 import { cmpVersion, parseVersion } from '../lib/version-source';
+import { seedListedReview } from './helpers/recorded-review-fixture';
 import { cleanup, commit, makeFixtureRepo, ROOT, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -85,6 +86,7 @@ describe('write records the review depth at the checked-out head', () => {
     for (const dir of ['bin', 'lib', 'scripts', 'crew']) fs.cpSync(path.join(ROOT, dir), path.join(installed, dir), sourceOnly);
     fs.writeFileSync(path.join(installed, 'VERSION'), '1.0.0.0\n');
     const body = path.join(repo.root, 'body.md');
+    seedListedReview(repo.work, repo.env);
     const write = runScriptSync(path.join(installed, 'bin', 'gstack-ship-receipt'), ['write', '--pr', '7', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body],
       { cwd: repo.work, encoding: 'utf8', timeout: 180_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...repo.env } });
     expect(write.status, write.stderr).toBe(EXIT.ok);

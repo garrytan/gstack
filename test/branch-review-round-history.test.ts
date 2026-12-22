@@ -16,6 +16,7 @@ import { prReviewHistory } from '../lib/pr-review-history';
 import { receiptRuns } from '../lib/ship-receipt';
 import { generateAdversarialStep } from '../scripts/resolvers/outside-voice-steps';
 import { HOST_PATHS } from '../scripts/resolvers/types';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const REPO = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(REPO, 'bin', name);
@@ -65,8 +66,10 @@ function makeRepo(name: string) {
     GSTACK_APPROVALS_MIRROR: '0',
     GSTACK_CAPY: '',
   };
-  const run = (bin: string, args: string[], extraEnv: Record<string, string> = {}) =>
-    spawnSync(BIN(bin), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } });
+  const fixture = { root: state, env, reviewed: true };
+  const run = (bin: string, args: string[], extraEnv: Record<string, string> = {}) => {
+    return withRecordedReview(fixture, bin, args, extraEnv, dir, () => spawnSync(BIN(bin), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } }));
+  };
   const commitFile = (rel: string, content: string, msg: string) => {
     const abs = path.join(dir, rel);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
@@ -211,13 +214,14 @@ describe('persisted write/stop round history separates run-local executions from
     expect(prReviewHistory(fs.readFileSync(bodySame, 'utf8'))).toMatchObject({ rounds: 2, full: 2, runs: 1, stubs: 1 });
     expect(receiptRuns(fs.readFileSync(bodySame, 'utf8')).some(r => r.mark === 'prior')).toBe(false);
 
-    // 4. Write path separation on fresh checkout: 1 receipt prior + 0 new stays 1; 1 receipt prior + 1 genuine voices_only reaches 2.
+    // 4. Write path separation on fresh checkout: 1 receipt prior + 0 new is refused (that review is not on record here) and stays 1; 1 receipt prior + 1 genuine voices_only reaches 2.
     const wZero = makeRepo('r5-write-zero');
     const bodyWZero = path.join(wZero.ext, 'pr-body.md');
     fs.writeFileSync(bodyWZero, receiptBody(priorHead, 'run-1', 1, 1));
     expect(recordExternalPrHistory(wZero.dir, wZero.env, { priorRounds: 1, priorFull: 1 }).ok).toBe(true);
     const wrZero = wZero.run('gstack-ship-receipt', ['write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-2', '--review-loop', JSON.stringify({ passes: 0, blocking_found: 0, deferred: 0, rounds: 0 }), '--body', bodyWZero]);
-    expect(wrZero.status, String(wrZero.stderr)).toBe(0);
+    expect(wrZero.status, String(wrZero.stderr)).toBe(3);
+    expect(String(wrZero.stderr)).toContain('REVIEW_RECORDS_MISSING');
     expect(prReviewHistory(fs.readFileSync(bodyWZero, 'utf8'))).toMatchObject({ rounds: 1, full: 1 });
 
     const wVoices = makeRepo('r5-write-voices');
@@ -227,6 +231,7 @@ describe('persisted write/stop round history separates run-local executions from
     const outW2 = path.join(wVoices.ext, 'p2-voices');
     expect(wVoices.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outW2, '--pass', 'p2', '--voices', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
     expect(wVoices.run('gstack-review-dispatch', ['stage', '--manifest', path.join(outW2, 'pass-manifest.json'), '--stage', 'voices']).status).toBe(0);
+    wVoices.logRow('adversarial-review', { status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
     const wrVoices = wVoices.run('gstack-ship-receipt', ['write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-2', '--review-loop', JSON.stringify({ passes: 0, blocking_found: 0, deferred: 0, rounds: 0 }), '--body', bodyWVoices]);
     expect(wrVoices.status, String(wrVoices.stderr)).toBe(0);
     expect(prReviewHistory(fs.readFileSync(bodyWVoices, 'utf8'))).toMatchObject({ rounds: 2, full: 2, runs: 2, stubs: 0 });
@@ -291,6 +296,7 @@ describe('persisted write/stop round history separates run-local executions from
     const dCli = makeRepo('unreceipted-direct-cli');
     const bodyDCli = path.join(dCli.ext, 'pr-body.md');
     fs.writeFileSync(bodyDCli, '## Summary\n\nDirect CLI prior.\n');
+    expect(dCli.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(dCli.ext, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
     const wrDCli = dCli.run('gstack-ship-receipt', [
       'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-2',
       '--prior-rounds', '1', '--prior-full', '1',
@@ -323,6 +329,7 @@ describe('persisted write/stop round history separates run-local executions from
     const bodyOld = path.join(withOld.ext, 'pr-body.md');
     fs.writeFileSync(bodyOld, receiptBody('b'.repeat(40), 'run-1', 1, 1));
     expect(withOld.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(withOld.ext, 'p2'), '--pass', 'p1', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
+    withOld.logRow('adversarial-review', { status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
     const wrOld = withOld.run('gstack-ship-receipt', [
       'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-2',
       '--prior-rounds', '1', '--prior-full', '1',

@@ -187,7 +187,7 @@ function constituentProblem(ctx: QueueContext, pr: string, pin: string, prefetch
   if (info.baseRefName && info.baseRefName !== ctx.base) return { failure: fail('QUEUE_WAVE_MOVED', `#${pr} targets ${info.baseRefName}, not ${ctx.base}; a stacked PR would carry its parent's commits into the wave`) };
   if (info.headRefOid !== pin) return { failure: fail('QUEUE_WAVE_MOVED', `#${pr} moved: pinned ${short(pin)}, head is now ${short(info.headRefOid)}`) };
   const stop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: info.headRefOid, body: info.body ?? '', base: ctx.base });
-  if (stop.blocked) return { failure: fail('QUEUE_NOT_READY', stop.reason) };
+  if (stop.blocked) return { failure: { ...fail('QUEUE_NOT_READY', stop.reason), fix: stop.fix } };
   return null;
 }
 
