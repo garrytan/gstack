@@ -8,6 +8,7 @@
 import * as fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import type { ShipReceipt } from './headless-artifacts';
+import { isNotReviewed, NOT_REVIEWED } from './not-reviewed';
 import { recordedReviewProblem, recordedRunLedgers, sameReviewedPatch } from './recorded-review';
 import { git } from './review-eligibility';
 import { readLedger } from './review-ledger';
@@ -20,7 +21,7 @@ const COUNTS = ['passes', 'blocking_found', 'fix_checks', 'ledgers_read'] as con
 type Counts = Partial<Record<(typeof COUNTS)[number], number>>;
 
 export interface ReadyReview extends Counts {
-  state: 'reviewed' | 'platform' | 'not_required';
+  state: 'reviewed' | 'platform' | 'not_required' | 'not_reviewed';
   head: string; tree: string;
   /** Each reply that counted as a review: its role, the tree it read and its hash; the model when the ledger names one. */
   readers?: Array<{ role: string; tree: string; reply_sha256: string; model?: string }>;
@@ -59,6 +60,9 @@ export const readyReviewLine = (r: ReadyReview): string => `READY_REVIEW: ${r.st
 export function readyReview(root: string, base: string, pr: string, receipt: ShipReceipt, head: string, prior?: () => ReadyNote | null): { review: ReadyReview } | { failure: Failure } {
   const refuse = (message: string, fix = fixFor(pr), code: Failure['code'] = 'QUEUE_NOT_READY') => ({ failure: { code, message, fix } });
   const tree = git(root, ['rev-parse', '--verify', `${head}^{tree}`]);
+  if (isNotReviewed(receipt)) return recordedRunLedgers(root, base)
+    ? refuse(`the receipt says ${NOT_REVIEWED}, but a review of it is on record`, 'finish that review where it started, then run gstack-ship-receipt write without --not-reviewed')
+    : { review: { state: 'not_reviewed', head, tree } };
   const claim = receiptReviewers(root, `origin/${base}`, receipt, head);
   const platform = receipt.review_depth?.depth === 'platform';
   const unread: ReadyReview = { state: platform ? 'platform' : 'not_required', head, tree };
@@ -92,6 +96,7 @@ export function readyReviewFailure(pr: string, receipt: ShipReceipt, note: Ready
   const noted = note?.review;
   if (!noted) return refuse(`the READY note for #${pr} at ${head.slice(0, 12)} does not say whether reviewers ran; an older gstack wrote it`, oldNoteFix(pr, note?.screen));
   if (noted.head !== head) return refuse(`the READY note for #${pr} records a review for ${String(noted.head).slice(0, 12)}, not ${head.slice(0, 12)}`);
+  if (isNotReviewed(receipt) !== (noted.state === 'not_reviewed')) return refuse(`the READY note for #${pr} records ${noted.state}, which is not what the receipt says`);
   const loop = receipt.review_loop;
   if (noted.state === 'reviewed') {
     if (!noted.readers?.length || !noted.ledgers_read) return refuse(`the READY note for #${pr} says reviewers ran but names none`);

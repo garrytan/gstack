@@ -18,7 +18,8 @@ export const sanitizeStopReason = (reason: string): string =>
   reason
     .replace(/\bbranch=\S+/gi, "branch=<redacted>")
     .replace(/\bbranch\s+\S+/gi, "branch <redacted>")
-    .replace(/\bmanifest\s+\S+/gi, "manifest <redacted>")
+    .replace(/\bmanifest\s+(?:(?:\/|[A-Za-z]:[\\/])[^\n]*?pass-manifest\.json|\S+)/gi, "manifest <redacted>")
+    .replace(/\bvoices (pass|stage) \((?:\/|[A-Za-z]:[\\/])[^\n]*?\)(?= is already dispatched)/gi, "voices $1 (<redacted>)")
     .replace(/\[scope=[^\]]*\]/gi, "[scope=<redacted>]")
     .replace(STOP_REASON_HOME_PATH_RE, "<redacted-path>");
 
@@ -183,15 +184,26 @@ const leftover = (text: string, ...known: RegExp[]): string => known.reduce((t, 
 
 const hasCountStopText = (sanitized: string): boolean => /^PR_ROUND_CAP\b/i.test(sanitized) || /closures_not_greater_than_new/i.test(sanitized) || STALE_CAP_ONLY_REASON_RE.test(sanitized);
 
-function hasTypedText(sanitized: string): boolean {
-  return !DIRECT_PERMANENT_CONVERGENCE_STOP_RE.test(sanitized.replace(/stop_captain_rescope/gi, ""))
-    && leftover(sanitized, OTHER_REFUSAL_TEXT_RE, COUNT_STOP_TEXT_RE, ATTEMPT_SCOPED_TEXT_RE) !== "";
+const LIMIT = "\\([$\\d.,hs>= ]+\\)";
+/** The rest of what gstack writes in a stop that stays locked. Its codes may stand alone there. */
+const LASTING_STOP_TEXT_RE = new RegExp([
+  "(?:\\b(?:permanent|preserved) )?\\b(?:persisted convergence (?:state|stop)|(?:PR-body|external PR|PR) stop|stop) lock(?: on \\S+(?= \\(| at [0-9a-f]))?(?: at [0-9a-f]{7,64}(?:/[0-9a-f]{7,64})?)?(?= \\()",
+  "\\bprior PR hard stop(?=;)", "\\binvalid persisted convergence state\\b", "\\bpersisted convergence rollback/corrupt state\\b",
+  `\\bcumulative objective (?:cost|elapsed time) (?:${LIMIT} reached ceiling ${LIMIT}|ceiling reached ${LIMIT})`,
+  "\\bprior_r171_stop_locked\\b", `(?<![a-z0-9_])${STOP_CODE}`,
+].join("|"), "gi");
+
+/** True when a stop says something gstack never writes, such as an owner's typed hold after one of gstack's own codes. */
+function hasTypedText(reason: string | undefined): boolean {
+  const sanitized = sanitizeStopReason(reason ?? "").trim();
+  const lasting = PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) || MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized) ? [LASTING_STOP_TEXT_RE] : [];
+  return leftover(sanitized, OTHER_REFUSAL_TEXT_RE, COUNT_STOP_TEXT_RE, ATTEMPT_SCOPED_TEXT_RE, ...lasting) !== "";
 }
 
 /** True when a round-count or ratio stop also says something gstack never writes, such as an owner's typed hold. Only that text is known not to be about the count, so the stop stays locked. */
 export function hasTypedTextBesideCount(reason: string | undefined): boolean {
   const sanitized = sanitizeStopReason(reason ?? "").trim();
-  return hasCountStopText(sanitized) && hasTypedText(sanitized);
+  return hasCountStopText(sanitized) && hasTypedText(reason);
 }
 
 const REFUSAL_DETAIL_RE = /(\bhosted PR history (?:check failed|unavailable)|\bapproval store unreadable or malformed)(?:: | \()[^\n]*$/i;
@@ -212,7 +224,7 @@ export function fromRecordedRefusal<S extends PermanentStopLike>(stop: S, stops:
 
 /** True when a new stop is gstack's own words from start to end. A refusal prefix with anything typed after it is a person's stop. */
 export const isMachineWrittenStopReason = (reason: string | undefined): boolean =>
-  (isMachineStopReason(reason) || isStaleCapOnlyStopReason(reason)) && (isPreservedMachineLocalStopReason(reason) || !hasTypedText(sanitizeStopReason(reason ?? "").trim()));
+  (isMachineStopReason(reason) || isStaleCapOnlyStopReason(reason)) && (isPreservedMachineLocalStopReason(reason) || !hasTypedText(reason));
 
 export function isStaleCapOnlyStopReason(reason: string | undefined): boolean {
   if (!reason) return false;
@@ -268,7 +280,7 @@ export const repeatsEarlierStop = (s: PermanentStopLike): boolean => /stop_retro
 
 /** A `stop` record holding a person's words, whichever version of gstack recorded it. */
 export const isTypedStop = (s: { source?: string; reason?: string; explicit_human_stop?: true }): boolean =>
-  s.source === "stop" && (s.explicit_human_stop === true || hasTypedText(sanitizeStopReason(s.reason ?? "").trim()));
+  s.source === "stop" && (s.explicit_human_stop === true || hasTypedText(s.reason));
 
 export interface PermanentStopLike {
   source?: string;
@@ -387,8 +399,7 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   if (stop.soft_stop_refusal === true) return false;
   if (isStaleCapOnlyStop(stop)) return false;
   if (stop.source === "stop" || stop.mark === "stop") {
-    const text = sanitizeStopReason(stop.reason ?? "").trim();
-    if (hasTypedText(text) || /\bpersisted convergence state lock\b/i.test(text)) return true;
+    if (hasTypedText(stop.reason) || /\bpersisted convergence state lock\b/i.test(stop.reason ?? "")) return true;
   }
   if (isTransientOrReversibleStop(stop)) return false;
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";

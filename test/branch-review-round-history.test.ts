@@ -339,6 +339,7 @@ describe('persisted write/stop round history separates run-local executions from
     const bodyOld = path.join(withOld.ext, 'pr-body.md');
     fs.writeFileSync(bodyOld, receiptBody('b'.repeat(40), 'run-1', 1, 1));
     expect(withOld.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(withOld.ext, 'p2'), '--pass', 'p1', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
+    withOld.logRow('adversarial-review', { status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
     const wrOld = withOld.run('gstack-ship-receipt', [
       'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-2',
       '--prior-rounds', '1', '--prior-full', '1',

@@ -37,6 +37,7 @@ import { productPatchAgainstBase, productRules } from '../lib/ship-receipt-patch
 import {
   branchRoundsPath,
   readBranchRoundSummary,
+  reviewRecordIds,
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
 import { gitArgvIn } from './helpers/scratch-repo';
@@ -1170,11 +1171,12 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after a recorde
       head: h7B, tree: tree7B, base: 'main', productPatchId: patch7B,
       reviewTargeted: { status: 'done', classes: ['auth'], rules: TARGETED_RULES, brief_sha: authBrief, findings: 0, raised_by: 'targeted', product_patch_id: patch7B },
     }).blocked).toBe(true);
+    const reviewsB = reviewRecordIds(readBranchRoundSummary(fB.dir, fB.env, { base: 'main' }));
     // B1 (minimal legacy), B2 (gate_scan.tagged=null, no review_targeted), B4 (gate_scan.tagged=null, wrong class) -> verify + unresolvedCapStopAt MUST refuse
     const badBReceipts: Array<{ name: string; receipt: Record<string, unknown> }> = [
-      { name: 'B1-legacy-minimal', receipt: { schema_version: 1, head: h7B, head_tree: tree7B, base: 'main', review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 } } },
-      { name: 'B2-null-gatescan-no-targeted', receipt: { schema_version: 1, gstack_version: '1.111.3.0', head: h7B, head_tree: tree7B, base: 'main', product_patch_id: patch7B, review_depth: { depth: 'full', class: 'code', runtime_lines: 10, rules: 'r', base: 'main', registry: 'reg', gate_scan: { tagged: null, head: h7B }, reasons: [], risk: ['money'], mode: 'panel' }, review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 } } },
-      { name: 'B4-null-gatescan-wrong-class', receipt: { schema_version: 1, gstack_version: '1.111.3.0', head: h7B, head_tree: tree7B, base: 'main', product_patch_id: patch7B, review_depth: { depth: 'full', class: 'code', runtime_lines: 10, rules: 'r', base: 'main', registry: 'reg', gate_scan: { tagged: null, head: h7B }, reasons: [], risk: ['money'], mode: 'panel' }, review_targeted: { status: 'done', classes: ['auth'], rules: TARGETED_RULES, brief_sha: authBrief, findings: 0, raised_by: 'targeted', product_patch_id: patch7B }, review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 } } },
+      { name: 'B1-legacy-minimal', receipt: { schema_version: 1, reviews: reviewsB, head: h7B, head_tree: tree7B, base: 'main', review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 } } },
+      { name: 'B2-null-gatescan-no-targeted', receipt: { schema_version: 1, reviews: reviewsB, gstack_version: '1.111.3.0', head: h7B, head_tree: tree7B, base: 'main', product_patch_id: patch7B, review_depth: { depth: 'full', class: 'code', runtime_lines: 10, rules: 'r', base: 'main', registry: 'reg', gate_scan: { tagged: null, head: h7B }, reasons: [], risk: ['money'], mode: 'panel' }, review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 } } },
+      { name: 'B4-null-gatescan-wrong-class', receipt: { schema_version: 1, reviews: reviewsB, gstack_version: '1.111.3.0', head: h7B, head_tree: tree7B, base: 'main', product_patch_id: patch7B, review_depth: { depth: 'full', class: 'code', runtime_lines: 10, rules: 'r', base: 'main', registry: 'reg', gate_scan: { tagged: null, head: h7B }, reasons: [], risk: ['money'], mode: 'panel' }, review_targeted: { status: 'done', classes: ['auth'], rules: TARGETED_RULES, brief_sha: authBrief, findings: 0, raised_by: 'targeted', product_patch_id: patch7B }, review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 } } },
     ];
     for (const c of badBReceipts) {
       const bf = path.join(fB.workDir, `${c.name}.md`);
@@ -1185,7 +1187,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after a recorde
     }
     // Positive control B_ok: valid carried targeted record from H6 covering ['money'] clears unresolvedCapStopAt
     const okBodyB = bBase + '\n' + fence + 'gstack-ship-receipt\n' + JSON.stringify({
-      schema_version: 1, head: h7B, head_tree: tree7B, base: 'main', product_patch_id: patch7B,
+      schema_version: 1, reviews: reviewsB, head: h7B, head_tree: tree7B, base: 'main', product_patch_id: patch7B,
       review_targeted: { status: 'done', classes: ['money'], rules: TARGETED_RULES, brief_sha: moneyBrief, findings: 0, raised_by: 'targeted', product_patch_id: patch7B, read: h6B },
       review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 },
     }) + '\n' + fence + '\n';

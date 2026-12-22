@@ -77,6 +77,7 @@ import { openRelease } from '../lib/release-stamp';
 import { changeRunRecord, readRunRecord, runRecordPath } from '../lib/ship-run-record';
 import { bindPreflightLedger, endClosedRun, liveRun } from '../lib/ship-run-live';
 import { stopReviewLoop } from '../lib/pr-review-history';
+import { LISTED_REVIEW, seedListedReview } from './helpers/recorded-review-fixture';
 import {
   cleanupFixtures,
   cleanupSeed,
@@ -3368,7 +3369,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
       fs.writeFileSync(stablePregatePath, stablePregateRaw, 'utf8');
 
       const stableReceiptAtH1 = orderReceipt({
-        schema_version: 1, head: h1, head_tree: t1, base: 'main', version: 'none', run: 'run-st-h1',
+        schema_version: 1, head: h1, head_tree: t1, base: 'main', reviews: [LISTED_REVIEW], version: 'none', run: 'run-st-h1',
         gate: { status: 'pass' }, ci: { status: 'pass' },
         pregate: 'pass',
         review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 },
@@ -3377,6 +3378,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
       fs.writeFileSync(bodyFile, placeReceipt('PR body\n', stableReceiptAtH1), 'utf8');
 
       const receiptBin = path.resolve(__dirname, '..', 'bin', 'gstack-ship-receipt');
+      seedListedReview(repo, labEnv);
       const carryRes = spawnSync('bun', ['--no-env-file', '--config=/dev/null', receiptBin, 'carry', '--body', bodyFile, '--base', 'main', '--head', h2, '--allow-repo-commands'], {
         cwd: repo, env: labEnv, encoding: 'utf8', timeout: 30_000,
       });

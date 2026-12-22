@@ -1342,6 +1342,24 @@ accepts ships as a [ruled note](ship-policy.md#ruled-notes), never in prose unde
 (`FIX_CHECK:`, `fix_checked=`, `REVIEW_LOOP_EXCEPTION:`) were removed with fix-check
 grants in GST-3562 part 4.
 
+<a id="not-reviewed"></a>
+### The reviews behind a receipt, and changes with none
+
+Each machine keeps its own review log, so an empty log never means a review found nothing. `write` lists every review in the
+branch's log as `reviews` (a digest of each logged line), and refuses with
+[`REVIEW_RECORDS_MISSING`](../crew/docs/troubleshooting.md#review-records-missing) when it can't account for them. The receipt check,
+`ready`, `verify --pin` and `land` read the log on their own machine and refuse a receipt that lists a review they don't have, or
+that lists none for a change that needs one. At least one listed review has to be finished: an unfinished one,
+one logged without its start token or that the code changed under, or an audit or fix check alone, doesn't count. A blocking finding in any
+logged review still counts as open, `/review` and `/codex` included. When the machine that reviewed the change is gone, `write` replaces its receipt on any machine that has one complete, clean
+review of the exact commit. The list is empty only for a docs-only diff the plan runs no reviewer on, or one the hosting
+service reviewed, which `review_depth.platform_review` names.
+
+A change nobody reviewed because undoing it puts everything back says so: `gstack-ship-receipt write --not-reviewed "<how to undo it>"`.
+That receipt has `schema_version: 2`, `review: "NOT REVIEWED: can be undone"` and `undo`, and no review field, and every shipping
+step prints those words. It is refused once a review of the branch began: a logged review, a dispatched run, a stop, or an earlier
+receipt that lists or counts one. Holds, rejected approvals and required checks apply as they do to any change.
+
 <a id="bounded-post-review-edits"></a>
 ### Bounded post-review edits (GST-1276, GST-1311)
 

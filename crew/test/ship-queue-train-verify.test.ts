@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { mergeChangelogs, parseChangelog } from '../../lib/changelog-check';
 import { EXIT } from '../../lib/headless-artifacts';
+import { LISTED_REVIEW } from '../../test/helpers/recorded-review-fixture';
 import { cleanup } from '../../test/helpers/restamp-fixture';
 import { coordinatorClone } from '../../test/helpers/ship-queue-fixture';
 import { laneStamp, markMerged, publishMain, twoPrTrain } from '../../test/helpers/ship-queue-train-cases';
@@ -111,7 +112,7 @@ describe('verify, freeze, repair and clear', () => {
     expect(trainJson(fx, nonce).merged).toEqual([]);
     setPrBody(fx, '1', '');
     expect(v().err).toContain('(QUEUE_RECEIPT_MISSING)');
-    setPrBody(fx, '1', '```gstack-ship-receipt\n{"schema_version":1}\n```\n');
+    setPrBody(fx, '1', `\`\`\`gstack-ship-receipt\n{"schema_version":1,"reviews":["${LISTED_REVIEW}"]}\n\`\`\`\n`);
     const invalid = v();
     expect(invalid.err).toMatch(/PR #1's ship receipt is invalid \(.*\).*\(QUEUE_RECEIPT_MISSING\)/);
     expect(invalid.out).not.toContain('MERGE_CONDITION:');

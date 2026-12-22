@@ -63,7 +63,7 @@ export interface UnprovenFinding { finding: string; severity: string; summary: s
 interface OpenFinding extends Omit<UnprovenFinding, 'gate'> { gate: boolean; byAuthor: boolean; loggedAs?: string; unnamed: boolean; committed: boolean; paths: string[]; closures: Array<{ key: string; row: Row }> }
 
 export interface FindingClosureInput {
-  reviewLogs: ReadonlyArray<{ file: string; branchId: string }>; stateRoot: string; branch: string; head: string; tree: string; base: string; baseRef: string;
+  reviewLogs: readonly RowSource[]; stateRoot: string; branch: string; head: string; tree: string; base: string; baseRef: string;
   isRuled: (finding: string, gate: boolean) => boolean;
   unlogged?: readonly Row[];
   /** Findings a new log row calls verified_closed: each is held here as if its author had just fixed it, unless the log already holds it. */
@@ -216,15 +216,15 @@ const rowStart = (r: Row): number => Date.parse(text(r.review_binding?.started_a
 
 const lost = (finding: string, severity: string, summary: string) => [{ fingerprint: finding.replace(/\s/g, '-'), severity, summary, blocking: true, action: 'open' }];
 
-/** A row's saved findings. Bytes that match the row's digest are read under today's rules whatever its counts say; unreadable ones stay open when the row counted any. */
-function savedFindings(r: Row, stateRoot: string, cwd: string): Row {
+/** A row's saved findings. Bytes that match the row's digest are read under today's rules whatever its counts say; unreadable ones stay open when the row counted any, or always when `uncounted`. */
+function savedFindings(r: Row, stateRoot: string, cwd: string, uncounted: boolean): Row {
   const { status_source, findings_file, findings_sha256, session_kind } = r;
   const h = hydrateRowFindings(findings_sha256 ? { status_source, findings_file, findings_sha256, session_kind } : r, { stateRoot, cwd, verifySha256: true });
   if (h.ok) return { ...r, findings: h.findings, findings_from: findings_file };
   const critical = Number(r.critical_gaps) > 0, count = Math.max(Number(r.findings_open) || 0, Number(r.critical_gaps) || 0);
-  if (!count) return r;
+  if (!count && !uncounted) return r;
   const id = createHash('sha256').update(JSON.stringify([findings_file, findings_sha256, r.timestamp, r.commit_full])).digest('hex').slice(0, 12);
-  return { ...r, findings: lost(`unreadable-review:${id}`, critical ? 'CRITICAL' : 'HIGH', `a review left ${count} finding${count === 1 ? '' : 's'} open and its saved findings cannot be read (${path.basename(text(findings_file)) || 'no file'}: ${h.reason})`) };
+  return { ...r, findings: lost(`unreadable-review:${id}`, critical ? 'CRITICAL' : 'HIGH', `a review left ${count || 'an unknown number of'} finding${count === 1 ? '' : 's'} open and its saved findings cannot be read (${path.basename(text(findings_file)) || 'no file'}: ${h.reason})`) };
 }
 
 const STANDALONE_REVIEWS = new Set(['review', 'codex-review', 'adversarial-review', 'edge-case-audit']);
@@ -241,8 +241,8 @@ function commitOf(cwd: string, r: Row): string {
  * it left a blocker it does not list open. /codex logs only a count and a gate. A finding with no file and line is named after its own
  * attempt, so a ruling on one attempt never settles the next.
  */
-function standaloneFindings(r: Row): Row[] {
-  const attempt = `${text(r.skill)}@${text(r.commit_full).slice(0, 12) || 'unknown'}-${createHash('sha256').update(JSON.stringify([r.review_binding?.started_at, r.timestamp, r.ts, r.gate, r.findings])).digest('hex').slice(0, 8)}`;
+function standaloneFindings(r: Row, line: string): Row[] {
+  const attempt = `${text(r.skill)}@${text(r.commit_full).slice(0, 12)}-${createHash('sha256').update(line.trim()).digest('hex').slice(0, 8)}`;
   const listed = findingsOf(r).map((f, i) => { const key = findingKey(f); return LOCATED.test(key) && !key.startsWith('?:') ? f : { ...f, fingerprint: `${attempt}/${i + 1}` }; });
   const serious = listed.filter(f => holdsOpen(f, undefined) || unsaidClose(f)).length;
   const count = typeof r.findings === 'number' ? r.findings : undefined, left = (count ?? 0) - (Number(r.findings_fixed) || 0);
@@ -254,7 +254,8 @@ function standaloneFindings(r: Row): Row[] {
   }];
 }
 
-type RowSource = { file: string; branchId: string };
+/** `carried`: the log of a branch this one was recorded as continuing. */
+type RowSource = { file: string; branchId: string; carried?: boolean };
 export const readBranchShipRows = (cwd: string, env: Env, stateRoot: string, source: RowSource): Row[] => readRows(cwd, env, stateRoot, source, r => r.via === 'ship' || r.skill === READER_ANSWER);
 
 function readRows(cwd: string, env: Env, stateRoot: string, source: RowSource, keep: (r: Row) => boolean): Row[] {
@@ -267,12 +268,12 @@ function readRows(cwd: string, env: Env, stateRoot: string, source: RowSource, k
     let r: Row;
     try { r = JSON.parse(line); } catch { return []; }
     if (!r || typeof r !== 'object' || Array.isArray(r) || !keep(r) || !isAuthoritativeForChannel(r, env)) return [];
-    const branch = (text(r.review_binding?.branch_id) || text(r.logged_branch_id)).toLowerCase();
-    if (branch && branch !== source.branchId) return [];
-    const read = r.status_source === 'derived' && !findingsOf(r).length ? savedFindings(r, stateRoot, cwd) : r;
-    if (r.via === 'ship' || r.skill === READER_ANSWER) return [read];
+    const branch = (text(r.review_binding?.branch_id) || text(r.logged_branch_id)).toLowerCase(), standalone = r.via !== 'ship' && r.skill !== READER_ANSWER;
+    if (branch && branch !== source.branchId && !(standalone && source.carried)) return [];
+    const read = r.status_source === 'derived' && !findingsOf(r).length ? savedFindings(r, stateRoot, cwd, standalone) : r;
+    if (!standalone) return [read];
     const own: Row = { ...read, commit_full: commitOf(cwd, r) };
-    return [{ ...own, findings: standaloneFindings(own) }];
+    return [{ ...own, findings: standaloneFindings(own, line) }];
   });
 }
 
@@ -367,7 +368,10 @@ export function loggedAs(cwd: string, f: Row, rows: readonly Row[], head: string
   return key;
 }
 
-export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingClosureInput): UnprovenFinding[] {
+/** `answered`: the ids of findings a reviewer's answer closed, as raised and as their untouched line reads now. */
+export interface FindingClosure { open: UnprovenFinding[]; answered: Set<string> }
+
+export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput): FindingClosure {
   const claimed = (o.claimed ?? []).map(f => ({ ...f, status: undefined, disposition: undefined, action: 'fixed' }));
   const rows = readShipRows(cwd, env, o);
   for (const u of o.unlogged ?? []) {
@@ -393,10 +397,16 @@ export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingCl
   const answers = (x: OpenFinding, c: { key: string; row: Row }) => c.key === x.finding || c.key === x.loggedAs || (sameSpot(c.key, x.finding) && c.key === at(x, text(c.row.commit_full).toLowerCase()));
   let docsOnly: boolean | undefined;
   const shipsNoCode = () => (docsOnly ??= needsNoReader(cwd, o.base, o.head, undefined, undefined, undefined, env));
-  return open.filter(x => {
+  const settled = new Set<string>();
+  const left = open.filter(x => {
     if (x.committed && isAncestor(x.commit, o.baseRef)) return false;
     const answered = x.gate ? [] : x.closures.filter(c => (!x.byAuthor || c.row.skill === READER_ANSWER) && answers(x, c) && namesItsTree(c.row));
-    if (answered.some(c => stillHolds(x, c.row)) || (answered.length && shipsNoCode())) return false;
+    if (answered.some(c => stillHolds(x, c.row)) || (answered.length && shipsNoCode())) {
+      for (const id of [x.finding, at(x, o.head), ...(x.loggedAs ? [x.loggedAs] : [])]) settled.add(id);
+      return false;
+    }
     return ![x.finding, at(x, o.head), ...(x.loggedAs ? [x.loggedAs] : [])].some(id => o.isRuled(id, x.gate));
-  }).map(({ finding, severity, summary, commit, gate }) => ({ finding, severity, summary, commit, ...(gate ? { gate: true as const } : {}) }));
+  });
+  for (const x of left) settled.delete(x.finding);
+  return { open: left.map(({ finding, severity, summary, commit, gate }) => ({ finding, severity, summary, commit, ...(gate ? { gate: true as const } : {}) })), answered: settled };
 }

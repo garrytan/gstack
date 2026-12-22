@@ -171,21 +171,42 @@ export function notedReviewOf(head: string, tree = head): ReadyReview {
   return { state: 'reviewed', head, tree, passes: 1, ledgers_read: 1, readers: [{ role: 'adversarial-native', tree, reply_sha256: sha256('reply') }], ledger_sha256: [sha256('ledger')] };
 }
 
+/** A review run on its own, outside /gstack-ship: finished and on record, and counted as no round, so it changes no count a test asserts. */
+const ROW = JSON.stringify({ skill: 'codex-review', timestamp: '2026-10-18T07:00:00.000Z', status: 'clean', completed: true, issues_found: 0, critical: 0, findings: [] });
+export const LISTED_REVIEW = createHash('sha256').update(ROW).digest('hex').slice(0, 16);
+
+/** Log it for every branch in `work` and on its origin, and for each branch in `also`. */
+export function seedListedReview(work: string, extra: Record<string, string | undefined>, also: string[] = []): void {
+  const env = { ...process.env, ...extra };
+  const git = (...args: string[]) => (spawnSync('git', args, { cwd: work, encoding: 'utf8', env, timeout: 30_000 }).stdout ?? '').split('\n');
+  slugFromEnvironment(resolveStateRoot(env), work, { scope: 'repository', env });
+  const branches = new Set([...also, ...git('for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads'), ...git('ls-remote', '--heads', 'origin').map(l => l.split('refs/heads/')[1] ?? '')].filter(Boolean));
+  for (const branch of branches) {
+    const log = branchRoundsPath(work, env, branch).reviewLog;
+    if (fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes(ROW)) continue;
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.appendFileSync(log, ROW + '\n');
+  }
+}
+
 /**
- * Run a fixture's command. When `gstack-ship-receipt write` refuses only because no finished reviewer run is on record for HEAD, the
- * run is recorded clean and the command runs once more; so does `gstack-ship-queue ready` when this machine holds no review for a receipt that
- * counts one. Every other refusal is returned as is. A repo with `reviewed: false` never gets one.
+ * Run a fixture's command with LISTED_REVIEW on record before one that reads a receipt. When `gstack-ship-receipt write` refuses only because
+ * no finished reviewer run is on record for HEAD, the run is recorded clean and the command runs once more; so does `gstack-ship-queue ready`
+ * when this machine holds no review for a receipt that counts one. Every other refusal is returned as is. A repo with `reviewed: false` never gets one.
  */
 export function withRecordedReview<T extends { status: number | null; stderr?: string | null }>(repo: { root: string; env: Record<string, string | undefined>; reviewed?: boolean }, name: string, args: readonly string[], extraEnv: Record<string, string | undefined>, cwd: string, run: () => T): T {
+  const bin = path.basename(name);
+  if (repo.reviewed !== false && (bin === 'gstack-ship-queue' || (bin === 'gstack-ship-receipt' && ['result', 'carry', 'verify'].includes(args[0]!)))) seedListedReview(cwd, { ...repo.env, ...extraEnv });
   const first = run();
   const err = String(first.stderr ?? '');
   if (repo.reviewed === false || first.status !== 3) return first;
-  if (path.basename(name) === 'gstack-ship-queue' && args[0] === 'ready' && err.includes('this machine has no record of that review')) {
+  if (bin === 'gstack-ship-queue' && args[0] === 'ready' && err.includes('this machine has no record of that review')) {
     seedRecordedReview({ work: cwd, env: { ...repo.env, ...extraEnv }, root: repo.root });
     return run();
   }
-  if (path.basename(name) !== 'gstack-ship-receipt' || args[0] !== 'write') return first;
-  if (!/^gstack-ship-receipt write: (REVIEW_|gstack-review-scope summary)/m.test(err) || /\bRECEIPT_|STAGE_RESUME_STALE_TREE|REVIEW_UNRECORDED_BLOCKERS/.test(err)) return first;
+  if (bin !== 'gstack-ship-receipt' || args[0] !== 'write') return first;
+  const unlisted = /(?:no review of this change is on record|every review on record for this change is unfinished|this receipt says).*REVIEW_RECORDS_MISSING/.test(err);
+  if ((!unlisted && !/^gstack-ship-receipt write: (REVIEW_|gstack-review-scope summary)/m.test(err)) || /\bRECEIPT_|STAGE_RESUME_STALE_TREE|REVIEW_UNRECORDED_BLOCKERS/.test(err)) return first;
   const base = args.includes('--base') ? args[args.indexOf('--base') + 1] : undefined;
   ensureRecordedReview({ work: cwd, env: { ...repo.env, ...extraEnv }, root: repo.root, ...(base ? { base: base.replace(/^origin\//, '') } : {}) });
   return run();

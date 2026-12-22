@@ -9,7 +9,7 @@
  */
 import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
-import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
+import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, receiptSource, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
 import { findingBlocks, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isReopenedFinding } from './review-finding-state';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
@@ -54,7 +54,7 @@ const supersedesLoop = (next: ReceiptRun['review_loop'], prev: ReceiptRun['revie
 /** Every entry the body records, oldest first: the runs block, then the current receipt. */
 function entries(body: string, env: NodeJS.ProcessEnv = process.env): ReceiptRun[] {
   const current = extractReceipt(body).receipt;
-  return [...receiptRuns(body), ...(current && typeof current.head === 'string' ? [receiptRun(current)] : [])].filter(r => isAuthoritativeForChannel(r, env));
+  return [...receiptRuns(body), ...(current && current.schema_version !== 2 && typeof current.head === 'string' ? [receiptRun(current)] : [])].filter(r => isAuthoritativeForChannel(r, env));
 }
 
 function reviewedEntries(body: string, env: NodeJS.ProcessEnv = process.env): { all: ReceiptRun[]; reviewed: Map<string, ReceiptRun>; rechecks: number } {
@@ -516,7 +516,8 @@ export function prExternalPriorRounds(
 /**
  * Put one entry in the runs block: a stub replaces the same run's earlier stub, a prior marker
  * replaces the matching prior singleton, and any other entry is appended.
- * The receipt, when there is one, is unchanged; a body without one gets the block in its Agent notes section.
+ * The receipt, when there is one, is unchanged; a body without one gets the block in its Agent notes section. The block goes where
+ * receiptRuns reads it, never beside a receipt quoted in the readable part.
  */
 export function placeRunEntry(body: string, entry: ReceiptRun): string {
   const entryLab = isLabOriginatedRecord(entry);
@@ -528,13 +529,15 @@ export function placeRunEntry(body: string, entry: ReceiptRun): string {
   if (entry.mark && keptRuns(runs).some(r => JSON.stringify(r) === JSON.stringify(placed))) return body;
   const kept = keptRuns([...runs, placed!]);
   const block = '```' + RUNS_FENCE + '\n' + kept.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
-  if (RUNS_RE.test(body)) return body.replace(RUNS_RE, () => block);
-  if (extractReceipt(body).found) {
-    const end = /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(body)!;
-    const at = end.index + end[0].length;
-    return body.slice(0, at) + '\n' + block + body.slice(at);
+  const read = receiptSource(body), { readable, notes: section } = splitAgentNotes(body);
+  const from = !read ? -1 : read === section ? body.indexOf(read, readable.length) : 0;
+  const receipt = from < 0 ? null : /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(read);
+  const at = from < 0 ? null : RUNS_RE.exec(read) ?? (receipt && { 0: '', index: receipt.index + receipt[0].length });
+  if (at) {
+    const start = from + at.index, end = start + at[0].length, atLineStart = body[start - 1] === '\n' || start === 0;
+    return `${body.slice(0, start)}${at[0] ? '' : atLineStart ? '\n' : '\n\n'}${at[0].endsWith('\n') || (!at[0] && atLineStart) ? block : block.trimEnd()}${body.slice(end)}`;
   }
-  const notes = (splitAgentNotes(body).notes ?? '').trim();
+  const notes = (section ?? '').trim();
   return withAgentNotes(body.replace(/^\s+/, ''), (notes ? notes + '\n\n' : '') + block);
 }
 

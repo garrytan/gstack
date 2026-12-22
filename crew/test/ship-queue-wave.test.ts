@@ -13,6 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../../lib/headless-artifacts';
 import { WAVE_HELP, areaKey, groupWaves, isHubFile, type PlanPr } from '../lib/ship-queue-wave';
+import { seedListedReview } from '../../test/helpers/recorded-review-fixture';
 import { cleanup, runBin } from '../../test/helpers/restamp-fixture';
 import { line, openPr, queue, readyReceipt, shippedBody, trainFixture, type TrainFixture } from '../../test/helpers/ship-queue-train-fixture';
 import { CHECK_IDS } from '../../lib/pregate/index';
@@ -263,6 +264,7 @@ describe('ready and train build read the wave', () => {
     expect([moved.status, moved.err]).toEqual([EXIT.refused, expect.stringContaining('#2 moved')]);
     expect(moved.err).toContain('(QUEUE_WAVE_MOVED');
     fx.write(d => { (d.prs['10'] as any).headRefName = 'wave/nope-000000000000'; });
+    seedListedReview(fx.repo.work, { ...fx.repo.env, ...fx.env }, ['wave/nope-000000000000']);
     const unknown = queue(fx, ['train', 'build', '--prs', `10@${head}`, '--dry-run']);
     expect([unknown.status, unknown.err]).toEqual([EXIT.refused, expect.stringContaining('(QUEUE_WAVE_UNKNOWN')]);
   }, 180_000);

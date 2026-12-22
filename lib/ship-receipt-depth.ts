@@ -34,6 +34,7 @@ import { reviewPolicy, type ReviewPolicy } from './ship-policy-review';
 import { TARGETED_CLASSES, classList, targetedClasses, type TargetedClass } from './review-targeted';
 import { runDiffScope } from './diff-scope';
 import { normalizeLockfile } from './evidence-bundle';
+import { isNotReviewed, NOT_REVIEWED } from './not-reviewed';
 import { runScriptSync } from './script-invocation';
 import { parseUnifiedDiff, versionAtRef } from './restamp';
 import { branchSides } from './stamp-only';
@@ -599,6 +600,7 @@ export function bindShippedReceipt(root: string, baseRef: string, body: string, 
   if (!based.ok) return based;
   const problems = exceptionProblems(body, b.receipt);
   if (problems.length) return { ok: false, code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: `the receipt's owner exception does not stand: ${problems.join('; ')}`, line: b.line };
+  if (isNotReviewed(b.receipt)) return { ...b, depthLine: `${NOT_REVIEWED} (undo: ${b.receipt.undo})`, targetedLine: '' };
   const at = headInputs(root, baseRef, b.head, b.receipt, merged);
   if (at.x.state === 'refused') return { ok: false, code: at.x.code, message: at.x.lines.join('; '), line: b.line };
   const mismatch = merged ? null : excludeMismatch(at.x, b.receipt, b.head, baseRef);

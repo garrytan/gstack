@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import { EXIT, parseResult } from '../lib/headless-artifacts';
 import { renderReceiptBlock } from '../lib/ship-receipt';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
@@ -17,7 +18,7 @@ describe('GSTACK_RESULT head= token (GST-1179)', () => {
     const repo = makeFixtureRepo({ prefix: 'ship-result-head-' }); repos.push(repo);
     const head = repo.git('rev-parse', 'HEAD');
     const body = path.join(repo.root, 'body.md');
-    fs.writeFileSync(body, renderReceiptBlock({ schema_version: 1, head, base: 'main' } as any));
+    fs.writeFileSync(body, renderReceiptBlock({ schema_version: 1, head, base: 'main', reviews: [LISTED_REVIEW] } as any));
     const out = path.join(repo.root, 'run');
     const r = runBin(repo, 'gstack-ship-receipt', ['result', '--body', body, '--out', out], { GSTACK_STATE_ROOT: path.join(repo.root, 'state') });
     expect(r.status).toBe(EXIT.ok);

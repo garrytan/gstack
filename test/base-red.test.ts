@@ -16,7 +16,7 @@ import { classifyBaseRed, parseEvidence, pausePath, readPause, receiptBaseRed, s
 import { EXIT } from '../lib/headless-artifacts';
 import { bindReceipt, extractReceipt, placeReceipt, receiptSummaryLine } from '../lib/ship-receipt';
 import { BASE_RED_KEY_VERSION, validatePolicy, type BaseRedPolicy } from '../lib/ship-policy';
-import { seedRecordedReview } from './helpers/recorded-review-fixture';
+import { LISTED_REVIEW, seedListedReview, seedRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const ID = { GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
@@ -142,7 +142,8 @@ describe('pause, receipt and wait', () => {
     if (typeof pause === 'string') throw new Error(pause);
     const head = git('rev-parse', 'HEAD');
     const bodyFile = path.join(root, 'body.md');
-    fs.writeFileSync(bodyFile, placeReceipt('## Summary\n', { schema_version: 1, pr: 7, head, base: 'main', base_red: receiptBaseRed(pause) } as any));
+    fs.writeFileSync(bodyFile, placeReceipt('## Summary\n', { schema_version: 1, pr: 7, head, base: 'main', reviews: [LISTED_REVIEW], base_red: receiptBaseRed(pause) } as any));
+    seedListedReview(work, { GSTACK_STATE_ROOT: state });
     const res = bin('gstack-ship-receipt', ['result', '--body', bodyFile, '--head', head, '--out', path.join(root, 'run')]);
     expect(res.status).toBe(EXIT.fail);
     expect(res.stdout.trim()).toBe(`GSTACK_RESULT: skill=ship status=incomplete head=${head} run=${path.join(root, 'run')}`);
@@ -248,6 +249,7 @@ describe('coverage audit additions', () => {
       expect([r.status, r.stderr.includes('--base-red: '), r.stderr.includes('nothing written'), fs.readFileSync(body, 'utf8')]).toEqual([EXIT.usage, true, true, 'prose\n']);
     }
     seedRecordedReview({ work, env: { GSTACK_STATE_ROOT: state }, root });
+    seedListedReview(work, { GSTACK_STATE_ROOT: state });
     const ok = run(file);
     expect(ok.status).toBe(EXIT.ok);
     const head = git('rev-parse', 'HEAD');

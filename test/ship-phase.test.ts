@@ -15,6 +15,7 @@ import { extractReceipt, orderReceipt, placeReceipt, receiptSummaryLine, validat
 import { replayLines, resultLines, runPhase } from '../lib/ship-phase';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { shipFixture } from './helpers/ship-bin-fixture';
+import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN_DIR = path.join(ROOT, 'bin');
@@ -598,7 +599,7 @@ describe('calls per phase and calls= in the receipt', () => {
       repo.git('commit', '-qam', 'test: fix expectation');
       const head = repo.git('rev-parse', 'HEAD');
       const body = path.join(repo.root, 'body.md');
-      fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 5, head: reviewed, base: 'main', ...(calls === undefined ? {} : { calls }) } as any));
+      fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 5, head: reviewed, base: 'main', reviews: [LISTED_REVIEW], ...(calls === undefined ? {} : { calls }) } as any));
       const carried = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body], { GSTACK_STATE_ROOT: path.join(repo.root, 'state'), GSTACK_SESSION_KIND: 'unattended' });
       expect(carried.status, carried.out + carried.err).toBe(0);
       const after = extractReceipt(fs.readFileSync(body, 'utf8'));

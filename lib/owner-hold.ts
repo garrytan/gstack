@@ -9,7 +9,7 @@ import { holdId, MARKER_RE } from './owner-hold-lift';
 import { placeRunEntry, stopMarker } from './pr-review-history';
 import { isTypedStop } from './review-stop-policy';
 import { BIN_DIR, runScriptSync } from './script-invocation';
-import { receiptRuns } from './ship-receipt';
+import { publicReceiptLeaks, receiptRuns } from './ship-receipt';
 
 export { holdId } from './owner-hold-lift';
 
@@ -22,14 +22,19 @@ export function typedHolds(cwd: string, env: Env = process.env): Hold[] {
   return stops.filter((s, i) => stops.findIndex(t => t.reason === s.reason) === i);
 }
 
+/** What the pull request says in place of a hold's own words; another machine's marker already says it. */
+export const holdMarkerReason = (h: Pick<Hold, 'run' | 'head' | 'at' | 'reason'>): string =>
+  MARKER_RE.test(h.reason ?? '') ? h.reason! : `Owner hold, set ${h.at}. See the machine that set it (${holdId(h)})`;
+
 export const holdsNotIn = (body: string, holds: readonly Hold[]): Hold[] => {
   const shown = receiptRuns(body).filter(r => r.mark === 'stop');
-  return holds.filter(h => !shown.some(r => r.run === h.run && r.head.toLowerCase() === h.head.toLowerCase() && (r.at === h.at || r.reason === h.reason)));
+  return holds.filter(h => !shown.some(r => r.reason === holdMarkerReason(h)
+    || (r.run === h.run && r.head.toLowerCase() === h.head.toLowerCase() && (r.at === h.at || r.reason === h.reason))));
 };
 
+/** `body` with a marker for each hold. A run name that may not be public is replaced by the hold's id. */
 export const withHoldMarkers = (body: string, holds: readonly Hold[], env?: NodeJS.ProcessEnv): string => holds.reduce((b, h) => placeRunEntry(b, stopMarker({
-  head: h.head, tree: h.tree, run: h.run ?? 'unknown', at: h.at, explicit_human_stop: true, env,
-  reason: `Owner hold, set ${h.at}. See the machine that set it (${holdId(h)})`,
+  head: h.head, tree: h.tree, run: publicReceiptLeaks({ run: h.run }).length ? holdId(h) : h.run ?? 'unknown', at: h.at, explicit_human_stop: true, env, reason: holdMarkerReason(h),
 })), body);
 
 /** `gstack-ship-queue ready`'s call: put this machine's holds into the pull request before anything else can refuse. */

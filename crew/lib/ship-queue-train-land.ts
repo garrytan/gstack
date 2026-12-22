@@ -151,7 +151,7 @@ async function mergeAt(ctx: QueueContext, s: Slot, head: string, base: string): 
   const mergeStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: target.headRefName, requireBranch: true, head: s.pin, body: target.body ?? '', base: ctx.base });
   if (mergeStop.blocked) {
     if (s.lock.held?.lock.phase !== 'merging' && s.lock.held?.lock.phase !== 'pushing') s.lock.effect = false;
-    return outRefused({ code: 'QUEUE_NOT_READY', message: mergeStop.reason }, s.lines, 'resolve the active owner shipping hold or stop lock before merging', s.run);
+    return outRefused({ code: 'QUEUE_NOT_READY', message: mergeStop.reason, fix: mergeStop.fix }, s.lines, 'resolve the active owner shipping hold or stop lock before merging', s.run);
   }
   const mergeWaveHold = checkWaveConstituentHolds(s.env, target.headRefName);
   if (mergeWaveHold) {
@@ -375,7 +375,7 @@ async function landSlot(ctx: QueueContext, s: Slot, chain: Link[], o: TrainLandO
   const slotStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: pin, body: info.body ?? '', base: ctx.base });
   if (slotStop.blocked) {
     if (s.lock.held?.lock.phase !== 'merging' && s.lock.held?.lock.phase !== 'pushing') s.lock.effect = false;
-    return outRefused({ code: 'QUEUE_NOT_READY', message: slotStop.reason }, s.lines, 'resolve the active owner shipping hold or stop lock before merging', run);
+    return outRefused({ code: 'QUEUE_NOT_READY', message: slotStop.reason, fix: slotStop.fix }, s.lines, 'resolve the active owner shipping hold or stop lock before merging', run);
   }
   const slotWaveHold = checkWaveConstituentHolds(env, info.headRefName);
   if (slotWaveHold) {

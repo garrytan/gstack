@@ -14,6 +14,7 @@ import { TARGETED_RULES, targetedBriefSha } from '../lib/review-targeted';
 import { extractReceipt, placeReceipt } from '../lib/ship-receipt';
 import { receiptDepthAtHead, targetedClassesSince } from '../lib/ship-receipt-depth';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 setDefaultTimeout(180_000);
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -249,7 +250,7 @@ describe('write and carry refuse a receipt the queue\'s targeted verdict refuses
     try { depth = receiptDepthAtHead(repo.work, 'main', path.join(ROOT, 'bin'), head); } finally {
       for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     }
-    const versioned = { schema_version: 1, pr: 5, head, base: 'main', gstack_version: '1.92.75.0', review_depth: depth };
+    const versioned = { schema_version: 1, pr: 5, head, base: 'main', reviews: [LISTED_REVIEW], gstack_version: '1.92.75.0', review_depth: depth };
     const covered = { ...versioned, review_targeted: { classes: ['money'], rules: TARGETED_RULES, brief_sha: targetedBriefSha(), product_patch_id: 'p', status: 'done', findings: 0, raised_by: 'targeted' } };
     commit(repo, 'test/charge.test.ts', 'test("cap", () => {});\n', 'test only');
     let n = 0;
@@ -266,7 +267,7 @@ describe('write and carry refuse a receipt the queue\'s targeted verdict refuses
     const ok = carry(covered);
     expect(ok.status, ok.err).toBe(EXIT.ok);
     expect(ok.out).toContain('CARRY: carried from');
-    const legacy = carry({ schema_version: 1, pr: 5, head, base: 'main' });
+    const legacy = carry({ schema_version: 1, pr: 5, head, base: 'main', reviews: [LISTED_REVIEW] });
     expect(legacy.status, legacy.err).toBe(EXIT.ok);
   });
 });

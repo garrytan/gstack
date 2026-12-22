@@ -63,7 +63,7 @@ export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | '
       failure: {
         code: 'QUEUE_NOT_READY',
         message: pinStop.reason,
-        fix: 'resolve the active owner shipping hold or stop lock before merging',
+        fix: pinStop.fix ?? 'resolve the active owner shipping hold or stop lock before merging',
       },
     };
   }
@@ -383,7 +383,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   const keys = repoIdentity(root).keys;
   rebuildFromNotes(root, ctx.remote ?? 'origin');
   const directStop = unresolvedCapStopAt(root, process.env, { branch: info.headRefName, requireBranch: true, head: o.pin, body: info.body ?? '', base: ctx.base });
-  if (directStop.blocked) return fail(lines, { code: 'QUEUE_NOT_READY', message: directStop.reason, fix: 'resolve the active owner shipping hold or stop lock before merging' });
+  if (directStop.blocked) return fail(lines, { code: 'QUEUE_NOT_READY', message: directStop.reason, fix: directStop.fix ?? 'resolve the active owner shipping hold or stop lock before merging' });
   const directWaveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, remote, keys);
   if (directWaveHold) return fail(lines, directWaveHold);
   if (release) lines.push(`RELEASE: v${release.version} folds ${release.fragments.length} fragment(s) and changes nothing but the stamp, so it needs no /ship receipt or READY note`);
@@ -484,7 +484,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     if (liveInfo.headRefOid !== o.pin) return fail(lines, { code: 'QUEUE_LAND_PIN_MOVED', message: `#${o.pr}'s head moved to ${liveInfo.headRefOid.slice(0, 12)}, not the pin ${o.pin.slice(0, 12)}` });
     if (liveInfo.baseRefName && liveInfo.baseRefName !== ctx.base) return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} targets ${liveInfo.baseRefName}, not ${ctx.base}` });
     const preMergeStop = unresolvedCapStopAt(root, process.env, { branch: liveInfo.headRefName, requireBranch: true, head: o.pin, body: liveInfo.body ?? '', base: ctx.base });
-    if (preMergeStop.blocked) return fail(lines, { code: 'QUEUE_NOT_READY', message: preMergeStop.reason, fix: 'resolve the active owner shipping hold or stop lock before merging' });
+    if (preMergeStop.blocked) return fail(lines, { code: 'QUEUE_NOT_READY', message: preMergeStop.reason, fix: preMergeStop.fix ?? 'resolve the active owner shipping hold or stop lock before merging' });
     const preMergeWaveHold = checkWaveConstituentHoldsForContext(ctx, liveInfo.headRefName, remote, keys);
     if (preMergeWaveHold) return fail(lines, preMergeWaveHold);
     if (o.repair) {

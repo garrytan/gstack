@@ -17,20 +17,21 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isClaimedRound, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVerifiedClosuresAt, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isClaimedRound, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVerifiedClosuresAt, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart, resolveRowFindingsIfDerived } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { branchRoundsPath, resolveBranchName, resolveSlug } from './branch-rounds-path';
 export { branchRoundsPath } from './branch-rounds-path';
 import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, retainStableOpenBlockers, stampToolProvenance, type ToolChannel } from './lab-provenance';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
+import { isNotReviewed, NOT_REVIEWED } from './not-reviewed';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, resolveAuthoritativeRowFindings } from './review-finding-state';
 import { checkActiveConvergenceGuard, checkExplicitConvergenceCeilings, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
 import { isPersistedRollbackActive, validatePersistedConvergenceState } from './review-convergence-log';
 import { activeRejectedShipHolds, fromRecordedRefusal, isAttemptScopedStopReason, isOpenFindingStop, isOpenFindingStopBehind, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isStaleCapOnlyStop, isTransientRefusalReason, repeatsEarlierStop, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalOpenFindingStop } from './review-convergence-voices';
-import { blockingFindingsWithoutProof, claimsOpenCritical, findingKey, loggedAs, loggedFindingsOf, namedBefore, openBlockerList, readBranchShipRows, unloggedPassFindings, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
+import { claimsOpenCritical, findingClosureAt, findingKey, loggedAs, loggedFindingsOf, namedBefore, openBlockerList, readBranchShipRows, unloggedPassFindings, type FindingClosure, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
 import { keptPassFiles } from './kept-pass-files';
 import { isVoiceSkill, reachedReaders, reviewEventsOf, unfinishedReviewAt, unfinishedReviewReason, type ReviewEvent } from './unfinished-review';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
@@ -43,7 +44,9 @@ import { convergenceStatePath } from './review-convergence-approvals';
 import { clearsRefusal } from './review-refusals';
 import { latestReviewScopeDriftStop } from './review-scope-drift';
 import { extractReceipt, receiptRuns, sameRun, type ReceiptRun } from './ship-receipt';
-import { baseMovedSince, hasDocsClaimSince, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
+import { baseMovedSince, hasDocsClaimSince, needsNoReader, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
+import type { ShipReceipt } from './headless-artifacts';
+import { clearByReview, clearByTrailer } from './review-trailer-clearing';
 import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
 import { continuityPaths, evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
@@ -73,6 +76,8 @@ export interface BranchReviewRound {
   convergence_mode?: true; convergence_round?: number; convergence_r4_approval?: string;
   head: string; tree: string; wtree?: string; base?: string; merge_base?: string; base_sha?: string; started_at: string; completed_at?: string;
   status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; non_blocking_open?: string[]; unlocated_blocking?: true; ruled_certifiable?: true; evidence_paths: string[];
+  /** Its row says the review did not finish, or that the code it read is unknown or moved: it can raise a finding and never close one. */
+  unfinished?: true;
   superseded_attempts?: Array<{ pass_id?: string; out?: string; ledger?: string; started_at?: string; at: string; reason: string }>;
   /** In memory only: its log row never completed, so what the pass found is only in its own files. */
   log_row_incomplete?: true;
@@ -121,6 +126,8 @@ export interface BranchRoundSummary {
   external_prior_rounds?: number; external_prior_full?: number; has_external_rounds?: boolean; external_prior_stop_locked?: true; external_prior_hard_stop_locked?: boolean;
   records: BranchReviewRound[]; stops: BranchRoundStop[];
   preserved_evidence: string[]; unresolved_blockers: string[];
+  /** Blocking findings no later full review of changed code read clean and no reviewer answered by id (`?::` when one has no location). */
+  unanswered_findings: string[];
   gate_blocker_ids?: string[];
   unlocated_blocking: boolean;
   unconsumed_starts: UnconsumedReviewStart[];
@@ -498,6 +505,9 @@ function isFindingClosed(cwd: string, head: string, finding: string, ruled: read
   return gated.some(d => (d.finding === finding || gateKey(d.finding, d.gate_id) === finding) && isAncestor(cwd, d.head, head));
 }
 
+/** A review logged with no start token, or one the code changed under: gstack cannot tell what it read. */
+const isUnboundRow = (row: Record<string, any>): boolean => /^(?:uncaptured|changed)$/i.test(String(row.review_binding?.state ?? '').trim());
+
 function resolveCommit(cwd: string, commit: string, fallbackTree: string): { head: string; tree: string } {
   const head = SHA40.test(commit)
     ? commit.toLowerCase()
@@ -538,6 +548,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       ? row.review_binding.start_wtree.toLowerCase() : undefined;
     const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
     const isChangedStart = !!startWtree && (bindingState === 'changed' || startWtree !== tree);
+    const unfinished = row.completed !== true || isUnboundRow(row);
     const rawBid = typeof row.review_binding?.branch_id === 'string' ? row.review_binding.branch_id : typeof (row as Record<string, unknown>).logged_branch_id === 'string' ? String((row as Record<string, unknown>).logged_branch_id) : undefined;
     const rowBranchId = rawBid ? rawBid.toLowerCase() : undefined;
     const branchBindingOk = !rowBranchId || rowBranchId === expectedBranchId;
@@ -656,6 +667,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       else ownIssuesIdx.delete(match);
       const target = baseRecords[match]!;
       target.status = status;
+      if (unfinished) target.unfinished = true;
+      else delete target.unfinished;
       target.blocking_open = mergedOpen;
       if (nonBlockingOpen) target.non_blocking_open = nonBlockingOpen;
       else delete target.non_blocking_open;
@@ -737,6 +750,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           ? 'issues_found'
           : baseStatus;
         target.blocking_open = unionOpen;
+        if (unfinished) target.unfinished = true;
+        else delete target.unfinished;
         if (unionUnlocated) target.unlocated_blocking = true;
         if (rowRuledCertifiable && !unionUnlocated) target.ruled_certifiable = true;
         else delete target.ruled_certifiable;
@@ -767,6 +782,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           started_at: typeof row.review_binding?.started_at === 'string' ? row.review_binding.started_at : rowAt,
           completed_at: rowAt,
           status,
+          ...(unfinished ? { unfinished: true as const } : {}),
           blocking_open: mergedOpen,
           ...(nonBlockingOpen ? { non_blocking_open: nonBlockingOpen } : {}),
           ...(hasUnlocatedBlocking ? { unlocated_blocking: true as const } : {}),
@@ -1867,14 +1883,16 @@ export function readBranchRoundSummary(
     : (optTree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${targetHead}^{tree}`]) ?? '').toLowerCase());
   const blockerCandidates = new Set<string>();
   let hasLineageUnlocated = false;
-  const supersedesPrior = (prior: BranchReviewRound, later: BranchReviewRound): boolean => {
-    if (later.unlocated_blocking || !isFullSupersedingRound(later)) return false;
-    const isStrictClean = later.status === 'clean' && !later.blocking_open.some(b => b && b !== '?::');
-    const isFullSubstantive = later.status === 'clean' || later.status === 'issues_found';
-    if (!isStrictClean && !isFullSubstantive) return false;
+  let branchTrees: Set<string> | undefined;
+  const supersedesPrior = (prior: Pick<BranchReviewRound, 'head'>, later: BranchReviewRound): boolean => {
+    if (later.unlocated_blocking || later.unfinished || !isFullSupersedingRound(later)) return false;
+    if (later.status !== 'clean' && later.status !== 'issues_found') return false;
     if (later.head === targetHead && (!targetTree || later.tree === targetTree)) return true;
-    if (!later.head || !isAncestor(cwd, later.head, targetHead)) return false;
-    return !prior.head || isAncestor(cwd, prior.head, later.head);
+    if (targetTree && later.tree === targetTree) return true;
+    if (!later.head || (prior.head && !isAncestor(cwd, prior.head, later.head))) return false;
+    // A squash or rebase keeps the reviewed tree under a new commit, so that review still read this history.
+    return isAncestor(cwd, later.head, targetHead)
+      || (branchTrees ??= new Set((git(cwd, ['log', '--format=%T', '-n', '1000', targetHead]) ?? '').split('\n'))).has(later.tree);
   };
   for (let i = 0; i < authCompleted.length; i++) {
     const r = authCompleted[i]!;
@@ -2107,6 +2125,11 @@ export function readBranchRoundSummary(
   const effBlockers = (openCarriedBlockers.length > 0 || sameTreeExtraBlockers.length > 0)
     ? [...new Set([...openCarriedBlockers, ...sameTreeExtraBlockers, ...unresolved_blockers])].sort()
     : unresolved_blockers;
+  const raised = effRecords.filter(r => isAuthoritativeForChannel(r, env) && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'));
+  const unanswered = [...new Set([
+    ...raised.flatMap((r, i) => raised.slice(i + 1).some(c => c.tree !== r.tree && supersedesPrior(r, c)) ? [] : [...r.blocking_open, ...(r.unlocated_blocking ? ['?::'] : [])]),
+    ...ledger.stops.filter(s => isAuthoritativeForChannel(s, env) && s.tree === targetTree).flatMap(s => s.unresolved_blockers.filter(b => b !== '?::')),
+  ])].filter(b => b === '?::' || isOpenBlocker(b)).sort();
   const sameTreeRecUnhealthy = (r: BranchReviewRound, unmodifiedCarried = false) => Boolean(
     r.tree === targetTree && (
       r.status === 'stopped'
@@ -2171,6 +2194,7 @@ export function readBranchRoundSummary(
     ...((ledger.external_prior_hard_stop_locked === true && !externalIsMirror) || bodyHardStopLock || opts.externalHardStopLocked || carried?.hard_stop_locked ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
     records: effRecords, stops, ...(lifted.size ? { lifted_holds: lifted } : {}), ...(holdHint ? { hold_hint: holdHint } : {}), preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
     ...(gateBlockerIds.size > 0 ? { gate_blocker_ids: [...gateBlockerIds].sort() } : {}),
+    unanswered_findings: unanswered,
     unlocated_blocking: Boolean(hasUnlocatedOpen || carriedUnlocatedActive || hasSameTreeUnchangedFail),
     unconsumed_starts: carried?.unconsumed_starts?.length ? [...unconsumed_starts, ...carried.unconsumed_starts.filter(u => !unconsumed_starts.some(lu => lu.token === u.token))] : unconsumed_starts,
     rejected_ship_holds, evidence: effEvidence,
@@ -2183,7 +2207,11 @@ export function readBranchRoundSummary(
   summary.unlogged_passes = findUnloggedPasses(cwd, env, summary, ledger.voice_slots ?? []);
   const unlogged = unloggedPassFindings(summary.unlogged_passes, env);
   if (unlogged.unreadable.length) summary.unreadable_passes = unlogged.unreadable;
-  if (unlogged.rows.length) summary.open_by_id = unprovenFindingsAt(cwd, env, summary, { head: targetHead, base: opts.base }).map(f => f.finding);
+  if (unlogged.rows.length || unanswered.length) {
+    const { open, answered } = closureAt(cwd, env, summary, { head: targetHead, base: opts.base });
+    if (unlogged.rows.length) summary.open_by_id = open.map(f => f.finding);
+    summary.unanswered_findings = unanswered.filter(b => !answered.has(b));
+  }
   return summary;
 }
 
@@ -4212,10 +4240,12 @@ export function recordBranchStop(
 }
 
 /** The blocking findings earlier reviews of this branch left open that nothing has closed at `head`; the briefs, gstack-review-plan and every ship check read this one answer. */
-export function unprovenFindingsAt(
+export const unprovenFindingsAt = (...args: Parameters<typeof closureAt>): UnprovenFinding[] => closureAt(...args).open;
+
+function closureAt(
   cwd: string, env: Env, summary: BranchRoundSummary,
   opts: { head: string; tree?: string; base?: string; exceptOut?: string; claimed?: ReadonlyArray<Record<string, any>> },
-): UnprovenFinding[] {
+): FindingClosure {
   const head = opts.head.toLowerCase(), base = resolveBaseBranch(cwd, opts.base);
   const tree = (opts.tree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '')).toLowerCase();
   const lineage = [...(summary.carried_lineage_logs ?? []).filter(l => l.branch !== summary.branch).map(l => ({ branch: l.branch, file: l.review_log_path })), { branch: summary.branch, file: summary.review_log }];
@@ -4223,8 +4253,8 @@ export function unprovenFindingsAt(
   let ruled: readonly RuledNote[] | undefined, gated: readonly GateDisposition[] | undefined;
   const getRuled = () => (ruled ??= readable.flatMap(b => readRuledNotes(cwd, env, b)));
   const getGated = () => (gated ??= readable.flatMap(b => readGateDispositions(cwd, env, b)));
-  return blockingFindingsWithoutProof(cwd, env, {
-    reviewLogs: lineage.map(l => ({ file: l.file, branchId: createHash('sha256').update(l.branch).digest('hex') })), stateRoot: resolveStateRoot(env),
+  return findingClosureAt(cwd, env, {
+    reviewLogs: lineage.map(l => ({ file: l.file, branchId: createHash('sha256').update(l.branch).digest('hex'), carried: l.branch !== summary.branch })), stateRoot: resolveStateRoot(env),
     ...(opts.claimed ? { claimed: opts.claimed } : {}), branch: summary.branch, head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
     unlogged: unloggedPassFindings(unloggedPassesFor(summary, opts.exceptOut), env).rows,
     isRuled: (finding, gate) => {
@@ -4251,14 +4281,134 @@ export function unprovenClaims(cwd: string, env: Env, findings: unknown): string
   return left.length ? `no saved reviewer reply answers ${left.join(', ')} for ${head.slice(0, 12)}, and the row's own word does not close a finding; ask the reader gstack-review-plan names (every brief lists the open ids), save its reply with its \`EARLIER_CLOSED: <id> | <proof>\` line, or log the finding as it stands` : undefined;
 }
 
+type ReviewRecord = { id: string; row: Record<string, any> };
+
+/** Every review in the branch's log, carried branches included. The id is a digest of the logged line, so a copied log gives the same ids. */
+function reviewRecords(summary: BranchRoundSummary | null): ReviewRecord[] {
+  const files = summary ? [...(summary.carried_lineage_logs ?? []).map(l => l.review_log_path), summary.review_log] : [];
+  return [...new Set(files)].flatMap(file => {
+    let log = '';
+    try { log = fs.readFileSync(file, 'utf8'); } catch { return []; }
+    return log.split('\n').flatMap(line => {
+      try {
+        const row = JSON.parse(line);
+        return REVIEW_RECORD_SKILLS.has(row.skill) ? [{ id: createHash('sha256').update(line.trim()).digest('hex').slice(0, 16), row }] : [];
+      } catch { return []; }
+    });
+  });
+}
+export const reviewRecordIds = (summary: BranchRoundSummary | null): string[] => [...new Set(reviewRecords(summary).map(r => r.id))];
+
+/** A logged review that read the change to the end, at code gstack knows, and that this session may rely on, whatever it found. */
+const isFinishedReview = ({ row }: ReviewRecord, env: Env): boolean =>
+  ['review', 'codex-review', 'adversarial-review'].includes(row.skill) && isAuthoritativeForChannel(row, env)
+  && row.completed === true && /^(?:clean|passed|issues_found|issues_open)?$/i.test(String(row.status ?? '').trim()) && !isUnboundRow(row);
+
+const claimedReviews = (receipt: { review_loop?: ShipReceipt['review_loop'] }): number => Math.max(receipt.review_loop?.passes ?? 0, receipt.review_loop?.rounds ?? 0);
+const passes = (n: number) => `${n} review pass${n === 1 ? '' : 'es'}`;
+const unknownFinding = 'so a finding they left open cannot be ruled out';
+
+/** The reviews a receipt lists that this machine has no record of. */
+function unheldReviews(summary: BranchRoundSummary | null, receipt: ShipReceipt): string | undefined {
+  const here = new Set(reviewRecordIds(summary)), listed = receipt.reviews ?? [], missing = listed.filter(id => !here.has(id));
+  return missing.length ? `the review records for this pull request are not all on this machine (${missing.length} of the ${listed.length} its receipt lists are missing), ${unknownFinding}` : undefined;
+}
+
+/** What shows that a review of this change began, finished or not: a logged review, a dispatched run, a stop, or a receipt in `bodies` that lists or counts one. */
+function reviewStarted(summary: BranchRoundSummary | null, env: Env, bodies: readonly string[]): string | undefined {
+  const logged = reviewRecordIds(summary).length;
+  if (logged) return `this branch's review log holds ${logged}`;
+  if (summary) {
+    const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
+    const run = [...summary.records, ...(ledger.voice_slots ?? [])].find(r => isAuthoritativeForChannel(r, env));
+    if (run) return `one started at ${run.head.slice(0, 12)}${'out' in run && run.out ? ` (${run.out})` : ''}`;
+    if (summary.stops.length || summary.unconsumed_starts.length) return 'one started and did not finish';
+  }
+  for (const body of bodies) {
+    const receipt = extractReceipt(body).receipt;
+    const shown = [...receiptRuns(body), ...(receipt ? [receipt] : [])].find(r => claimedReviews(r) || r.review_loop?.fix_checks || ('reviews' in r && (r.reviews as string[] | undefined)?.length));
+    if (shown) return `the pull request records one at ${String(shown.head).slice(0, 12)}`;
+  }
+}
+
+/**
+ * Why a receipt does not account for the reviews of its change: it lists none, lists some this machine has no record of, or says none
+ * ran where one was needed or began. An empty review log is never read as a review that found nothing.
+ */
+export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRoundSummary | null, receipt: ShipReceipt, bodies: readonly string[]): { reason: string; fix: string } | undefined {
+  const again = 'run /gstack-ship again on the machine where the reviews ran, or review the change again on this one';
+  if (isNotReviewed(receipt)) {
+    const began = reviewStarted(summary, env, bodies);
+    return began ? { reason: `the receipt says ${NOT_REVIEWED}, but a review of it is on record: ${began}`, fix: 'finish that review where it started, then run gstack-ship-receipt write without --not-reviewed' } : undefined;
+  }
+  if (!receipt.reviews) return { reason: `this receipt was written by an earlier gstack and does not say which reviews ran, ${unknownFinding}`, fix: again };
+  const unheld = unheldReviews(summary, receipt), claimed = claimedReviews(receipt);
+  if (unheld) return { reason: unheld, fix: again };
+  const listed = new Set(receipt.reviews);
+  if (reviewRecords(summary).some(r => listed.has(r.id) && isFinishedReview(r, env))) return;
+  if (claimed && !listed.size) return { reason: `this receipt says ${passes(claimed)} ran and lists no record of one, ${unknownFinding}`, fix: again };
+  const base = `origin/${receipt.base.replace(/^origin\//, '')}`;
+  if (receipt.review_depth?.depth === 'platform' || isAncestor(cwd, receipt.head, git(cwd, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) ?? '')) return;
+  let exempt = false;
+  try { exempt = needsNoReader(cwd, receipt.base, receipt.head, receipt); } catch { /* an unreadable diff counts as needing a review */ }
+  if (exempt) return;
+  return listed.size ? { reason: 'every review on record for this change is unfinished, or is one this session cannot rely on', fix: 'run /gstack-ship and let a review finish, then run it to write the receipt' } : {
+    reason: 'no review of this change is on record, and it is not one that needs none, such as a docs-only change',
+    fix: 'run /gstack-ship on the machine where its reviews ran; or, when undoing the change would put everything back, run gstack-ship-receipt write with --not-reviewed "<how to undo it>"',
+  };
+}
+
+/**
+ * Why `write` cannot replace a receipt the pull request already carries: that one shows reviews this machine does not hold. One complete
+ * clean review of the exact commit here answers it, so a change is not stuck when the machine that reviewed it is gone.
+ */
+export function earlierReceiptReviewsMissing(summary: BranchRoundSummary | null, body: string, head: string, env: Env): string | undefined {
+  const earlier = extractReceipt(body).receipt, at = head.toLowerCase();
+  if (!earlier || isNotReviewed(earlier)) return;
+  if (summary?.evidence.valid && summary.evidence.head.toLowerCase() === at
+    && summary.records.some(r => r.head.toLowerCase() === at && r.status === 'clean' && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env))) return;
+  if (earlier.reviews) return unheldReviews(summary, earlier);
+  const claimed = claimedReviews(earlier), here = reviewRecordIds(summary).length;
+  return claimed <= here ? undefined : `the pull request's receipt counts ${passes(claimed)} and this machine has ${here} on record, so a finding the others left open cannot be ruled out`;
+}
+
+/**
+ * The blocking findings still open on the branch, less those `cleared` holds: what gstack-ship-receipt write refuses on, and so what
+ * keeps a receipt written by an earlier version from passing verify, ready or land.
+ */
+export function openFindingsOf(summary: BranchRoundSummary | null, cleared: ReadonlySet<string>): { blockers: string[]; detail: string } | undefined {
+  const open = new Set([...(summary?.unresolved_blockers ?? []), ...(summary?.unanswered_findings ?? [])]);
+  if (summary?.unlocated_blocking || open.delete('?::')) return { blockers: [], detail: 'unlocated or unreadable blocking review findings remain open on this branch' };
+  const blockers = [...open].filter(id => !cleared.has(id)).sort();
+  return blockers.length ? { blockers, detail: blockers.join(', ') } : undefined;
+}
+
+/**
+ * The findings `write` recorded as closed by a fix commit and a later review. The receipt is only a claim, so each one has to close
+ * again here, by `write`'s own rules and this machine's log. A finding logged since under the same id or place keeps it open.
+ */
+function clearedInReceipt(cwd: string, env: Env, summary: BranchRoundSummary | null, receipt: ShipReceipt | undefined): Set<string> {
+  const cleared = new Set<string>(), claims = [...(receipt?.cleared_by_trailer ?? []), ...(receipt?.cleared_by_review ?? [])];
+  if (!claims.length) return cleared;
+  const rows = reviewRecords(summary).filter(r => isAuthoritativeForChannel(r.row, env)).map(r => resolveRowFindingsIfDerived(r.row, { stateRoot: resolveStateRoot(env), cwd }).row);
+  const at = { head: receipt!.carry?.from ?? receipt!.head, baseRef: `origin/${receipt!.base.replace(/^origin\//, '')}`, rows };
+  for (const { id } of claims) {
+    const places = [...new Set(rows.flatMap(r => (Array.isArray(r.findings) ? r.findings : []).filter(f => f && (f.ledger_id === id || f.fingerprint === id) && typeof f.fingerprint === 'string').map(f => f.fingerprint as string)))];
+    const closed = places.filter(fingerprint => { const open = [{ id, fingerprint }]; return clearByTrailer(cwd, { ...at, open }).length || clearByReview(cwd, { ...at, open }).length; });
+    for (const place of closed) cleared.add(place);
+    if (places.length && closed.length === places.length) cleared.add(id);
+  }
+  return cleared;
+}
+
 export type CapStopCheck =
   | { blocked: false }
-  | { blocked: true; reason: string; blockers: string[]; head: string; tree: string; evidence_paths: string[] };
+  | { blocked: true; reason: string; /** What answers it, when that is not a hold or a stop. */ fix?: string; blockers: string[]; head: string; tree: string; evidence_paths: string[] };
 
 function capStopAt(
   cwd: string,
   env: Env,
-  opts: { branch?: string; requireBranch?: boolean; requireResolvedBranch?: boolean; head: string; tree?: string; body?: string; base?: string; reviewTargeted?: ReviewTargeted; targetedReadHead?: string; productPatchId?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[]; summary: BranchRoundSummary | null },
+  opts: { branch?: string; requireBranch?: boolean; requireResolvedBranch?: boolean; head: string; tree?: string; body?: string; base?: string; reviewTargeted?: ReviewTargeted; targetedReadHead?: string; productPatchId?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[]; /** The findings `write` is closing, before the body carries its receipt. */ cleared?: ReadonlySet<string>; summary: BranchRoundSummary | null },
 ): CapStopCheck {
   const head = opts.head.toLowerCase();
   const tree = opts.tree ?? '';
@@ -4474,6 +4624,17 @@ function capStopAt(
         };
       }
     }
+    const open = openFindingsOf(summary, opts.cleared ?? clearedInReceipt(cwd, env, summary, current));
+    if (open) {
+      return {
+        blocked: true,
+        reason: open.blockers.length ? `the review log still has blocking findings open on this branch: ${open.detail}` : open.detail,
+        fix: 'fix each open finding and run /gstack-ship again, or have its owner rule on it (docs/review-policy.md#what-closes-a-finding)',
+        blockers: open.blockers, head, tree, evidence_paths: summary?.preserved_evidence ?? [],
+      };
+    }
+    const unknown = rawCurrent && !opts.cleared ? reviewRecordsProblem(cwd, env, summary, rawCurrent, [opts.body]) : undefined;
+    if (unknown) return { blocked: true, ...unknown, blockers: [], head, tree, evidence_paths: summary?.preserved_evidence ?? [] };
   }
   return { blocked: false };
 }
@@ -4498,6 +4659,7 @@ export function branchPreflightLines(summary: BranchRoundSummary, env: Env = pro
   });
 }
 
+const REVIEW_RECORD_SKILLS = new Set(['review', 'review-fix-check', 'review-late-defer', 'adversarial-review', 'edge-case-audit', 'codex-review']);
 const REVIEW_LOG_BLOCK_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'design-review-lite', 'ship']);
 const PRE_DISPATCH_LEDGER_EVENTS = new Set(['program', 'rendered', 'cancelled', 'blocked']);
 

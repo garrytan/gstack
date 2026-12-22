@@ -763,6 +763,11 @@ export const RELEASE_RESULT_CODES = {
     summary: 'a child process reported an error (ENOBUFS when its output passed maxBuffer) even though its exit status may be 0, so its output may be cut off and was not used',
     fix: 'rerun once; if the output really is that large (a huge diff or file list), narrow the range or paths, and report a repeat to the gstack maintainers with the command named here',
   },
+  REVIEW_RECORDS_MISSING: {
+    anchor: 'review-records-missing', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the reviews behind this change are not all on record here, or none is and nothing says why, so no receipt is written',
+    fix: 'run /gstack-ship again on the machine where the reviews ran, or review this commit here; only when no review ran and undoing the change would put everything back, run gstack-ship-receipt write with --not-reviewed "<how to undo it>"',
+  },
   RECEIPT_REVIEW_INCOMPLETE: {
     anchor: 'receipt-review-incomplete', doc: 'crew/docs/troubleshooting.md',
     summary: 'one or more mandatory review stages are incomplete on this tree, so bound functional stages cannot substitute for full review and no ship receipt was written',

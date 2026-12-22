@@ -277,7 +277,7 @@ export async function verifyTrain(ctx: QueueContext, o: { pr: string; train: str
   const verifyHeads = [t.slots[i]!.head, ...(head.toLowerCase() !== t.slots[i]!.head.toLowerCase() ? [head] : [])];
   for (const h of verifyHeads) {
     const verifyStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: h, body: info.body ?? '', base: ctx.base });
-    if (verifyStop.blocked) return outRefused({ code: 'QUEUE_NOT_READY', message: verifyStop.reason }, lines, 'resolve the active owner shipping hold or stop lock before merging', run);
+    if (verifyStop.blocked) return outRefused({ code: 'QUEUE_NOT_READY', message: verifyStop.reason, fix: verifyStop.fix }, lines, 'resolve the active owner shipping hold or stop lock before merging', run);
   }
   const waveHold = checkWaveConstituentHolds(env, info.headRefName);
   if (waveHold) return outRefused(waveHold, lines, 'resolve the active owner shipping hold in gstack-approvals before merging', run);

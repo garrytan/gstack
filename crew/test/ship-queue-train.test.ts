@@ -19,6 +19,7 @@ import { parseChangelog } from '../../lib/changelog-check';
 import { EXIT } from '../../lib/headless-artifacts';
 import { baseOverlap } from '../lib/ship-queue-train';
 import { TRAIN_HELP } from '../lib/ship-queue-train-cli';
+import { LISTED_REVIEW } from '../../test/helpers/recorded-review-fixture';
 import { BASE_POLICY, cleanup, runBin } from '../../test/helpers/restamp-fixture';
 import { coordinatorClone } from '../../test/helpers/ship-queue-fixture';
 import { publishMain, twoPrTrain } from '../../test/helpers/ship-queue-train-cases';
@@ -582,7 +583,7 @@ describe('train build', () => {
     const stale = queue(fx, ['train', 'build', '--prs', `1@${h1},2@${h2}`, '--dry-run']);
     expect(stale.status).toBe(EXIT.refused);
     expect(stale.err).toMatch(new RegExp(`PR #2's ship receipt is for aaaaaaaaaaaa, not the head ${h2.slice(0, 12)} being merged.*\\(QUEUE_RECEIPT_STALE\\)`));
-    setPrBody(fx, '2', '```gstack-ship-receipt\n{"schema_version":1}\n```\n');
+    setPrBody(fx, '2', `\`\`\`gstack-ship-receipt\n{"schema_version":1,"reviews":["${LISTED_REVIEW}"]}\n\`\`\`\n`);
     expect(queue(fx, ['train', 'build', '--prs', `1@${h1},2@${h2}`, '--dry-run']).err).toMatch(/PR #2's ship receipt is invalid \(.*\).*\(QUEUE_RECEIPT_MISSING\)/);
     setPrBody(fx, '2', shippedBody('1', h2));
     expect(queue(fx, ['train', 'build', '--prs', `1@${h1},2@${h2}`, '--dry-run']).err).toMatch(/PR #2's ship receipt names pr=1, not this PR.*\(QUEUE_RECEIPT_STALE\)/);
