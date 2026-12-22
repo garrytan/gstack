@@ -36,7 +36,7 @@ import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
 import { baseMovedSince, hasDocsClaimSince, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
 import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
-import { isPredecessorStopDisqualifyingForRescope } from './review-rescope-successor';
+import { isPredecessorStopDisqualifyingForRescope, verifyReadOnlyHeadApproval } from './review-rescope-successor';
 import { evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
@@ -1137,20 +1137,8 @@ export function readAuthorizedReadOnlyReview(
   if (!SHA40.test(head)) return null;
   const slug = resolveSlug(cwd, env);
   if (!hasApprovalsSource(resolveStateRoot(env), slug, branch, env)) return null;
-  const loc = locateWithEnvSlug(cwd, branch, env);
-  if ('code' in loc) return null;
-  const target = head.toLowerCase();
-  let match: { id: string; by: string; head: string; words: string } | null = null;
-  for (const r of readRecord(loc).rows) {
-    if (!isAuthoritativeForChannel(r, env)) continue;
-    if (r.outcome !== 'approved') continue;
-    if (!r.by?.trim() || isGstackActor(r.by)) continue;
-    if (!r.words?.trim() || r.words_by) continue;
-    const m = READ_ONLY_REVIEW_SCOPE.exec(r.scope.trim());
-    if (!m || m[1]!.toLowerCase() !== target) continue;
-    match = { id: r.id, by: r.by.trim(), head: target, words: r.words.trim() };
-  }
-  return match;
+  const verified = verifyReadOnlyHeadApproval(cwd, env, branch, head);
+  return verified.ok ? { id: verified.id, by: verified.by, head: verified.head, words: verified.words } : null;
 }
 
 function checkReadOnlyReviewRejection(
@@ -1313,7 +1301,7 @@ function evaluateReadOnlyReviewAuth(
   const predBranch = summary.task_continuity?.predecessor_branch ?? undefined;
   const rejAtHead = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: predBranch });
   if (rejAtHead.storeError) {
-    return { ok: false, refusalReason: `approval store unreadable or malformed (${rejAtHead.storeError})` };
+    return { ok: false, refusalReason: `approval store unreadable or malformed (${rejAtHead.storeError})`, suppressHint: true };
   }
   if (rejAtHead.rejectedAtHead) {
     return { ok: false, refusalReason: 'Captain rejected read_only_review for this HEAD', suppressHint: true };
@@ -1515,10 +1503,10 @@ export function readActiveRejectedShipHolds(
   }
   const stateRoot = resolveStateRoot(env);
   const slug = resolveSlug(cwd, env);
-  const predBound = inspectBoundContinuityOutsideRepo(env, slug, effectiveBranch);
+  const predBound = inspectBoundContinuityOutsideRepo(env, slug, effectiveBranch, { cwd });
   if (predBound.error) {
     return [{
-      id: 'APPROVAL_RECORD_UNREADABLE',
+      id: predBound.error.startsWith('rescope_') ? predBound.error : 'APPROVAL_RECORD_UNREADABLE',
       scope: 'ship_hold',
       by: 'approval-store',
       ask: `approval store continuity check failed (${predBound.error}); refusing to skip shipping hold check`,
@@ -1622,7 +1610,7 @@ export function checkOutsideRepoHoldsAndStops(
   const effBranch = opts.branch?.trim() || '';
   if (envSlug && envSlug !== '.' && envSlug !== '..' && effBranch) {
     const stateRoot = resolveStateRoot(env);
-    const cont = inspectBoundContinuityOutsideRepo(env, envSlug, effBranch, { head, tree });
+    const cont = inspectBoundContinuityOutsideRepo(env, envSlug, effBranch, { head, tree, cwd });
     if (cont.error) {
       return { blocked: true, reason: `TASK_CONTINUITY_HOLD: ${cont.error}`, blockers: [] };
     }
@@ -3116,7 +3104,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       || resolveReviewCapMode(env).resolved === 'invalid_fail_closed'
       || (!readOnlyAuthRes.ok && readOnlyAuthRes.suppressHint === true)
       || checkExplicitConvergenceCeilings(env, summary) !== null
-      || checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined }).rejectedAtHead
+      || (() => { const rj = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined }); return Boolean(rj.rejectedAtHead || rj.storeError); })()
     ) {
       return false;
     }

@@ -303,7 +303,7 @@ export interface ShadowBranchSummary {
   carried_lineage_logs?: ReadonlyArray<{ branch: string; review_log_path: string; convergence_path: string }>;
   carried_costs?: { review_cost_usd: number; implementation_cost_usd: number; total_cost_usd: number; elapsed_wall_seconds: number };
   carried_record_ids?: readonly string[];
-  rescope_predecessor_hint?: { attempt: PredecessorAttempt; supersedes_ref: string; material_redesign_rationale: string; architectural_delta_summary: string; inherited_reproducers: string[] };
+  rescope_predecessor_hint?: { attempt: PredecessorAttempt; supersedes_ref: string; material_redesign_rationale: string; architectural_delta_summary: string; inherited_reproducers: string[]; predecessor_started_at_utc?: string | null };
 }
 
 export interface ShadowTimingTelemetry {

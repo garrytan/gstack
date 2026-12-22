@@ -636,7 +636,9 @@ function checkActiveConvergenceCeilings(
     }
   }
   if (elapsedPolicy.maxHours !== null) {
-    const effStartedMs = d?.startedMs !== null && d?.startedMs !== undefined ? (predStartedMs !== null ? Math.min(d.startedMs, predStartedMs) : d.startedMs) : predStartedMs;
+    const rhStartMs = rh?.predecessor_started_at_utc ? Date.parse(rh.predecessor_started_at_utc) : NaN;
+    const basePredStart = Number.isFinite(rhStartMs) ? (predStartedMs !== null ? Math.min(predStartedMs, rhStartMs) : rhStartMs) : predStartedMs;
+    const effStartedMs = d?.startedMs !== null && d?.startedMs !== undefined ? (basePredStart !== null ? Math.min(d.startedMs, basePredStart) : d.startedMs) : basePredStart;
     const liveWall = elapsedPolicy.enforceRawWallClock && effStartedMs !== null ? Math.max(0, Math.round((nowMs - effStartedMs) / 1000)) : 0;
     const allRecords = (extraRecords?.length ? [...summary.records, ...extraRecords] : summary.records).filter((r) => isAuthoritativeForChannel(r, env));
     const carriedIdSet = new Set(summary.carried_record_ids ?? []);

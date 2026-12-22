@@ -26,7 +26,7 @@
  * directory, links resolved. Every field passes the secret scanner before
  * anything is written.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -209,6 +209,7 @@ export function readRecord(loc: StoreLocation): ReadResult {
   for (const r of [...readAlsoRows, ...mirrored, ...local]) {
     const prev = byId.get(r.id);
     if (prev && !isLabOriginatedRecord(prev) && isLabOriginatedRecord(r)) continue;
+    if (prev && prev.outcome === 'rejected' && r.outcome !== 'rejected') continue;
     byId.set(r.id, r);
   }
   const rows = [...byId.values()].sort((a, b) => a.recorded_at.localeCompare(b.recorded_at));
@@ -294,9 +295,10 @@ export function buildRow(input: NewRow, branch: string, now = new Date(), runId?
     if (s.oversize || hits.length) return { code: 'APPROVAL_RECORD_SECRET', message: `field ${k}: ${s.oversize ? 'oversize input' : [...new Set(hits.map(f => f.id))].join(', ')}` };
   }
   const prov = stampToolProvenance(env);
+  const scopePart = fields.scope.trim();
   const idParts = prov.tool_channel === 'lab'
-    ? ['lab', fields.source, date, fields.ask, fields.words, fields.by]
-    : [fields.source, date, fields.ask, fields.words, fields.by];
+    ? ['lab', fields.source, date, fields.ask, fields.words, fields.by, scopePart, outcome]
+    : [fields.source, date, fields.ask, fields.words, fields.by, scopePart, outcome];
   const id = 'a-' + createHash('sha256').update(idParts.join('\u0000')).digest('hex').slice(0, 12);
   return { schema_version: 1, id, date, ask: fields.ask.trim(), words: fields.words.trim(), by: fields.by.trim(), scope: fields.scope.trim(), pending: fields.pending.trim(), outcome, source: fields.source, branch, recorded_at: now.toISOString(), ...prov };
 }
@@ -317,15 +319,20 @@ function readNonV1Lines(file: string | undefined): string[] {
 
 function writeAtomicFsync(filePath: string, payload: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  const fd = fs.openSync(tmp, 'w', 0o600);
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${randomBytes(6).toString('hex')}.tmp`;
+  let fd = -1;
   try {
+    fd = fs.openSync(tmp, 'w', 0o600);
     fs.writeSync(fd, payload, 0, 'utf8');
     fs.fsyncSync(fd);
-  } finally {
     fs.closeSync(fd);
+    fd = -1;
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    if (fd >= 0) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw err;
   }
-  fs.renameSync(tmp, filePath);
 }
 
 function appendLinesFsync(filePath: string, lines: readonly string[]): void {

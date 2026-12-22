@@ -16,7 +16,7 @@ import { spawnSync } from './spawn-sync';
 import { resolveBase } from './gate-diff/git';
 import { resolveStateRoot } from './state-root';
 import { branchRoundsPath, hasAnchoredFullPrior, isVerifiedResolvedRound, readBranchRoundLedger, readBranchRoundSummary, readExactRevision, type BranchReviewRound, type BranchRoundLedger, type BranchRoundStop, type ExactRevision } from './branch-review-rounds';
-import { buildRescopePredecessorHint, computeRescopeApprovalBinding, evaluateRescopeSuccessor, type InheritedReproducerRef, type RescopePredecessorHint, type RescopeSuccessorEvaluation, type RescopeSuccessorSpec } from './review-rescope-successor';
+import { buildRescopePredecessorHint, computeRescopeApprovalBinding, evaluateRescopeSuccessor, verifyRescopeApprovalStore, type InheritedReproducerRef, type RescopePredecessorHint, type RescopeSuccessorEvaluation, type RescopeSuccessorSpec } from './review-rescope-successor';
 
 type Env = NodeJS.ProcessEnv;
 const SHA40_RE = /^[0-9a-f]{40}$/i, SHA64_RE = /^[0-9a-f]{64}$/i, TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -544,7 +544,7 @@ export function evaluateTaskContinuity(
     decision: { review_action: action, gratuitous_full_review_avoided: action === 'reuse_verified_review', approval_transferred: exactContent && apprValid && exactHead, ship_allowed: exactContent && apprValid && predClean && receiptsFresh && !blockingShip },
   };
 }
-export function inspectBoundContinuityOutsideRepo(env: Env, slug: string, branch: string, rev?: { head?: string; tree?: string }): { predecessorBranch: string | null; holdReason: string | null; isRescopeSuccessor?: boolean; error?: string } {
+export function inspectBoundContinuityOutsideRepo(env: Env, slug: string, branch: string, rev?: { head?: string; tree?: string; cwd?: string }): { predecessorBranch: string | null; holdReason: string | null; isRescopeSuccessor?: boolean; error?: string } {
   if (!slug || !branch.trim()) return { predecessorBranch: null, holdReason: null };
   const paths = continuityPaths(env, slug), rb = resolveBindingFile(paths, branch, env);
   if (rb.state === 'error') return { predecessorBranch: null, holdReason: null, error: `continuity_binding_unreadable: ${rb.reason}` };
@@ -566,6 +566,13 @@ export function inspectBoundContinuityOutsideRepo(env: Env, slug: string, branch
   if (!sf.ok) return { predecessorBranch: null, holdReason, error: sf.reason };
   if (tr.kind === 'rescope_successor') {
     if (!tr.rescope || !Array.isArray(tr.rescope.inherited_reproducers) || tr.rescope.inherited_reproducers.length === 0) return { predecessorBranch: null, holdReason, error: 'rescope_missing_spec' };
+    const apprCheck = verifyRescopeApprovalStore(rev?.cwd ?? process.cwd(), env, {
+      taskId: task.task_id, slug, fromBranch: snap.branch, fromHead: snap.head, fromTree: snap.tree,
+      toBranch: branch, toHeadAtBind: tr.to_head_at_bind, toTreeAtBind: tr.to_tree_at_bind,
+      scopeSummary: tr.rescope.scope_summary, rejectionReason: tr.rescope.original_rejection_reason,
+      expectedBindingSha256: tr.rescope.approval_binding_sha256,
+    });
+    if (!apprCheck.ok) return { predecessorBranch: null, holdReason, error: apprCheck.reason };
     let rescopeHold = holdReason;
     if (!rescopeHold) {
       const shaEq = (a: string, x: string) => a === x || (x.length >= 12 && a.startsWith(x)) || (a.length >= 12 && x.startsWith(a));

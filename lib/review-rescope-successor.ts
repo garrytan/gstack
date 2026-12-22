@@ -18,7 +18,7 @@ import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 import type { BranchRoundLedger, BranchRoundStop, BranchRoundSummary, ExactRevision } from './branch-review-rounds';
 import type { CarriedPredecessorHistory, TaskSnapshotPointer, TaskTestReceipt } from './review-task-continuity';
-import type { PredecessorAttempt } from './review-convergence-types';
+import { computeActiveReviewSeconds, earliestRecordStartMs, type PredecessorAttempt } from './review-convergence-types';
 
 type Env = NodeJS.ProcessEnv;
 const SHA40_RE = /^[0-9a-f]{40}$/i;
@@ -46,14 +46,14 @@ export interface RescopeSuccessorEvaluation {
 }
 export interface RescopePredecessorHint {
   attempt: PredecessorAttempt; supersedes_ref: string; material_redesign_rationale: string;
-  architectural_delta_summary: string; inherited_reproducers: string[];
+  architectural_delta_summary: string; inherited_reproducers: string[]; predecessor_started_at_utc?: string | null;
 }
 export interface RescopeApprovalBindingInput {
   task_id: string; slug: string; from_branch: string; from_head: string; from_tree: string;
   to_branch: string; to_head: string; to_tree: string; scope_summary: string; rejection_reason: string;
 }
 export type ReadOnlyApprovalVerifyResult =
-  | { ok: true; id: string; by: string; head: string; branch: string; persisted_local: boolean; persisted_mirror: boolean }
+  | { ok: true; id: string; by: string; head: string; branch: string; words: string; persisted_local: boolean; persisted_mirror: boolean }
   | { ok: false; code: 'READ_ONLY_APPROVAL_MISSING' | 'APPROVAL_RECORD_INVALID' | 'APPROVAL_RECORD_UNAVAILABLE'; reason: string };
 
 const sha256 = (data: string): string => createHash('sha256').update(data).digest('hex');
@@ -130,11 +130,13 @@ function readStrictApprovalFiles(loc: StoreLocation): { ok: true; rows: Approval
 
 function predecessorStopDisqualificationReason(s: BranchRoundStop): string | null {
   if (s.explicit_human_stop === true) return 'rescope_disqualified_explicit_human_stop';
-  if (s.source === 'stop') return 'rescope_disqualified_receipt_stop';
-  if (isPreservedMachineLocalStopReason(s.reason)) return 'rescope_disqualified_cost_or_preserved_stop';
-  const stripped = (s.reason ?? '').replace(/\bstop_captain_rescope\b/gi, '');
+  const reason = s.reason ?? '';
+  if (s.source === 'stop' && !STOP_CAPTAIN_RESCOPE_RE.test(reason)) return 'rescope_disqualified_receipt_stop';
+  if (isPreservedMachineLocalStopReason(reason)) return 'rescope_disqualified_cost_or_preserved_stop';
+  const stripped = reason.replace(/\bstop_captain_rescope\b/gi, '');
   if (DISQUALIFYING_CONV_REASON_RE.test(stripped)) return 'rescope_disqualified_reason';
-  if (isHardPermanentStopLock({ ...s, reason: stripped })) return 'rescope_disqualified_permanent_stop';
+  const checkStop = s.source === 'stop' ? { ...s, source: 'cap-refusal' as const, reason: stripped } : { ...s, reason: stripped };
+  if (isHardPermanentStopLock(checkStop)) return 'rescope_disqualified_permanent_stop';
   return null;
 }
 
@@ -158,18 +160,19 @@ export function checkPredecessorRescopeEligibility(
       return { eligible: false, reason: !val.ok ? `rescope_disqualified_corrupt_convergence (${val.reason})` : 'rescope_disqualified_prior_r171_or_rollback_lock' };
     }
   }
-  if (predSummary?.external_prior_hard_stop_locked === true || predLedger?.external_prior_hard_stop_locked === true) {
-    return { eligible: false, reason: 'rescope_disqualified_external_hard_stop' };
-  }
+  const extHard = predSummary?.external_prior_hard_stop_locked === true
+    || (predSummary?.external_prior_stop_locked === true && predSummary.external_prior_hard_stop_locked !== false)
+    || predLedger?.external_prior_hard_stop_locked === true
+    || (predLedger?.external_prior_stop_locked === true && predLedger.external_prior_hard_stop_locked !== false);
+  if (extHard) return { eligible: false, reason: 'rescope_disqualified_external_hard_stop' };
   const authStops: BranchRoundStop[] = (carried.stops ?? []).filter(s => isAuthoritativeForChannel(s, env));
-  let hasExplicitRescopeStop = false;
+  let hasCorroboratingRescopeStop = false;
   for (const s of authStops) {
     const disq = predecessorStopDisqualificationReason(s);
     if (disq) return { eligible: false, reason: disq };
-    const hasRescopeToken = STOP_CAPTAIN_RESCOPE_RE.test(s.reason ?? '');
-    if (hasRescopeToken) hasExplicitRescopeStop = true;
+    if (s.source !== 'stop' && STOP_CAPTAIN_RESCOPE_RE.test(s.reason ?? '')) hasCorroboratingRescopeStop = true;
   }
-  if (hasExplicitRescopeStop) return { eligible: true, source: 'persisted_stop' };
+  if (hasCorroboratingRescopeStop) return { eligible: true, source: 'persisted_stop' };
   if (predSummary && predLedger && carried.rounds >= 2 && !carried.permanent_stop_locked) {
     const snapSummary: BranchRoundSummary = { ...predSummary, revision: { ...predSummary.revision, head: snapHead.toLowerCase(), tree: snapTree.toLowerCase(), wtree: snapTree.toLowerCase(), dirty: false, branch: predBranch } };
     const conv = evaluateLiveConvergenceGate(cwd, env, { summary: snapSummary, ledger: predLedger, base: baseRef, requireNewCommitForOpenBlockers: false, auditLatch: new Set<string>() });
@@ -196,9 +199,22 @@ export function verifyRescopeSuccessorApproval(
   } else if (liveRev.head !== toHeadAtBind.toLowerCase() && !isGitAncestor(cwd, toHeadAtBind, liveRev.head)) {
     return { ok: false, reason: 'rescope_successor_non_descendant_revision' };
   }
+  return verifyRescopeApprovalStore(cwd, env, { taskId, slug, fromBranch, fromHead, fromTree, toBranch, toHeadAtBind, toTreeAtBind, scopeSummary, rejectionReason, expectedBindingSha256 });
+}
+
+/** Git-free rescope_successor approval binding + store check (shared across in-repo and outside-repo verification). */
+export function verifyRescopeApprovalStore(
+  cwd: string, env: Env,
+  params: {
+    taskId: string; slug: string; fromBranch: string; fromHead: string; fromTree: string;
+    toBranch: string; toHeadAtBind: string; toTreeAtBind: string;
+    scopeSummary: string; rejectionReason: string; expectedBindingSha256?: string;
+  },
+): { ok: true; approvalId: string; approvedBy: string; bindingSha256: string } | { ok: false; reason: string } {
+  const { taskId, slug, fromBranch, fromHead, fromTree, toBranch, toHeadAtBind, toTreeAtBind, scopeSummary, rejectionReason, expectedBindingSha256 } = params;
   const computedBinding = computeRescopeApprovalBinding({ task_id: taskId, slug, from_branch: fromBranch, from_head: fromHead, from_tree: fromTree, to_branch: toBranch, to_head: toHeadAtBind, to_tree: toTreeAtBind, scope_summary: scopeSummary, rejection_reason: rejectionReason });
   if (expectedBindingSha256 && expectedBindingSha256.toLowerCase() !== computedBinding) return { ok: false, reason: 'rescope_approval_binding_digest_mismatch' };
-  const loc = locateWithEnvSlug(cwd, env, toBranch);
+  const loc = locateWithEnvSlug(cwd, { ...env, GSTACK_PROJECT_SLUG: slug }, toBranch);
   if ('code' in loc) return { ok: false, reason: `rescope_approval_store_unavailable: ${loc.message}` };
   const strict = readStrictApprovalFiles(loc);
   if (!strict.ok) return { ok: false, reason: `rescope_approval_store_corrupt: ${strict.error}` };
@@ -259,26 +275,36 @@ export function extractPredecessorFailureFiles(cwd: string, env: Env, stateRoot:
   return [...files].sort();
 }
 
-function stripCommentAndWhitespace(line: string): string {
-  const t = line.trim();
-  if (!t || t.startsWith('//') || t.startsWith('/*') || t.startsWith('*/') || t.startsWith('*') || t.startsWith('#') || t.startsWith('--')) return '';
-  return t.replace(/\/\*.*?\*\//g, '').replace(/\s+/g, ' ').trim();
+function stripCommentsAndNormalize(src: string): string {
+  let out = '', inBlock = false, quote: string | null = null;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]!, nxt = src[i + 1] ?? '';
+    if (inBlock) { if (ch === '*' && nxt === '/') { inBlock = false; i++; out += ' '; } continue; }
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < src.length) { out += src[++i]!; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; out += ch; continue; }
+    if (ch === '/' && nxt === '*') { inBlock = true; i++; continue; }
+    if ((ch === '/' && nxt === '/') || (ch === '-' && nxt === '-') || ch === '#') {
+      while (i < src.length && src[i] !== '\n') i++;
+      out += ' ';
+      continue;
+    }
+    out += ch;
+  }
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 function fileHasSubstantiveCodeDelta(cwd: string, fromTree: string, toTree: string, file: string): boolean {
   const diff = gitOut(cwd, ['-c', 'diff.ignoreSubmodules=none', '-c', 'diff.relative=false', 'diff', '--no-renames', '--no-color', '-U0', fromTree, toTree, '--', file]);
   if (!diff) return false;
   if (/^Binary files .* differ$/m.test(diff)) return true;
-  const added = new Map<string, number>(), removed = new Map<string, number>();
-  for (const rawLine of diff.split('\n')) {
-    if (rawLine.startsWith('+++') || rawLine.startsWith('---') || rawLine.startsWith('@@') || rawLine.startsWith('diff ') || rawLine.startsWith('index ')) continue;
-    if (rawLine.startsWith('+')) { const norm = stripCommentAndWhitespace(rawLine.slice(1)); if (norm) added.set(norm, (added.get(norm) ?? 0) + 1); }
-    else if (rawLine.startsWith('-')) { const norm = stripCommentAndWhitespace(rawLine.slice(1)); if (norm) removed.set(norm, (removed.get(norm) ?? 0) + 1); }
-  }
-  if (added.size === 0 && removed.size === 0) return false;
-  if (added.size !== removed.size) return true;
-  for (const [k, count] of added) if (removed.get(k) !== count) return true;
-  return false;
+  const before = gitOut(cwd, ['show', `${fromTree}:${file}`]) ?? '';
+  const after = gitOut(cwd, ['show', `${toTree}:${file}`]) ?? '';
+  return stripCommentsAndNormalize(before) !== stripCommentsAndNormalize(after);
 }
 
 /** Refinement 3a/3b: Substantive non-cosmetic redesign overlapping predecessor failure surface. */
@@ -422,16 +448,28 @@ export function evaluateRescopeSuccessor(
 export function buildRescopePredecessorHint(predBranch: string, predHead: string, carried: CarriedPredecessorHistory, spec: RescopeSuccessorSpec, stoppedAtUtc: string): RescopePredecessorHint {
   const reproIds = spec.inherited_reproducers.map(r => r.id.trim()).filter(Boolean);
   const stopTs = carried.stops?.at(-1)?.at ?? carried.records.at(-1)?.completed_at ?? carried.records.at(-1)?.started_at ?? stoppedAtUtc;
+  const nowMs = Date.now();
+  const activeSec = carried.records.length > 0 ? computeActiveReviewSeconds(carried.records, nowMs) : 0;
+  let predStartMs: number | null = carried.records.length > 0 ? earliestRecordStartMs(carried.records, nowMs) : null;
+  if (carried.records.length > 0 && predStartMs === nowMs) {
+    const validStarts = carried.records.map(r => Date.parse(r.started_at)).filter(Number.isFinite);
+    predStartMs = validStarts.length > 0 ? Math.min(...validStarts) : null;
+  }
+  if (predStartMs === null) {
+    const stopStarts = (carried.stops ?? []).map(s => Date.parse(s.at)).filter(Number.isFinite);
+    if (stopStarts.length > 0) predStartMs = Math.min(...stopStarts);
+  }
   return {
     attempt: {
       pr_ref: `branch:${predBranch}`, head_sha: predHead.toLowerCase(), rounds_used: Math.max(1, carried.rounds),
       review_cost_usd: carried.costs.review_cost_usd, implementation_cost_usd: carried.costs.implementation_cost_usd,
-      elapsed_wall_seconds: carried.costs.elapsed_wall_seconds, disposition: 'implementation_rejected',
+      elapsed_wall_seconds: Math.max(carried.costs.elapsed_wall_seconds, activeSec), disposition: 'implementation_rejected',
       stopped_at_utc: stopTs,
       preserved_reproducers: reproIds, closed_root_cause_ids: [],
     },
     supersedes_ref: `branch:${predBranch}`, material_redesign_rationale: spec.redesign_rationale,
     architectural_delta_summary: spec.architectural_delta_summary, inherited_reproducers: reproIds,
+    predecessor_started_at_utc: predStartMs !== null ? new Date(predStartMs).toISOString() : null,
   };
 }
 
@@ -456,5 +494,5 @@ export function verifyReadOnlyHeadApproval(cwd: string, env: Env, branch: string
   }
   if (!latest) return { ok: false, code: 'READ_ONLY_APPROVAL_MISSING', reason: `no durably persisted read_only_review approval for ${trimmedHead} on branch ${loc.branch}` };
   if (latest.outcome === 'rejected') return { ok: false, code: 'READ_ONLY_APPROVAL_MISSING', reason: `read_only_review approval for ${trimmedHead} on branch ${loc.branch} was explicitly rejected (${latest.row.id})` };
-  return { ok: true, id: latest.row.id, by: latest.row.by.trim(), head: trimmedHead, branch: loc.branch, persisted_local: strict.localIds.has(latest.row.id), persisted_mirror: strict.mirrorIds.has(latest.row.id) };
+  return { ok: true, id: latest.row.id, by: latest.row.by.trim(), head: trimmedHead, branch: loc.branch, words: latest.row.words.trim(), persisted_local: strict.localIds.has(latest.row.id), persisted_mirror: strict.mirrorIds.has(latest.row.id) };
 }

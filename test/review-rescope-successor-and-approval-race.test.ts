@@ -33,6 +33,7 @@ import {
   branchRoundsPath,
   checkOutsideRepoHoldsAndStops,
   evaluateDispatchGate,
+  readAuthorizedReadOnlyReview,
   readBranchRoundLedger,
   readBranchRoundSummary,
   unresolvedCapStopAt,
@@ -1422,5 +1423,174 @@ describe('Pass 1 review regression suite (continuity, ceilings, outside-repo, ap
     ]);
     expect(missingReq.status).toBe(EXIT.refused);
     expect(String(missingReq.stderr)).toContain('rescope_missing_required_reproducer');
+  }, 60_000);
+});
+
+describe('Pass 2 review regression suite (ID uniqueness, outside-repo revocation, read-only parity, receipt stop, elapsed start, comment strip)', () => {
+  test('same-day rescope revocation & second-HEAD read_only_review never collide on id; outside-repo check fails closed on revocation or store deletion', () => {
+    const predBranch = 'fix/p2-revoke-pred';
+    const succBranch = 'fix/p2-revoke-succ';
+    const taskId = 'TASK-P2-REVOKE';
+    const fx = makeFixture(predBranch);
+    const { lastCommit: predTip } = seedMultiPassChurnPredecessor(fx, predBranch, { withStopCaptainRescope: true });
+    fx.git('checkout', '-qb', succBranch, 'main');
+    fx.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+    const succTip = fx.commitFile('src/session-lock.ts', 'export function acquireFencedLock(owner: string): number { return owner.length + 77; }\n', 'redesign');
+    expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId, base: 'main', id: 'rcpt-p2r-1', command: 'bun test test/session-lock.repro.test.ts', status: 'pass' }).ok).toBe(true);
+
+    // Approve rescope_successor
+    const appr = fx.run('gstack-approvals', [
+      'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succBranch, '--to-head', succTip.head, '--scope-summary', 'Fenced lock redesign',
+      '--reason', 'stop_captain_rescope: lock churn', '--words', 'Decision recorded', '--by', 'Captain Lead', '--branch', succBranch,
+    ]);
+    expect(appr.status, String(appr.stderr)).toBe(0);
+    expect(fx.run('gstack-review-continuity', [
+      'transition', '--task', taskId, '--from', predBranch, '--to', succBranch, '--base', 'main',
+      '--kind', 'rescope_successor', '--rejection-reason', 'stop_captain_rescope: lock churn',
+      '--scope-summary', 'Fenced lock redesign', '--redesign-rationale', 'Monotonic fencing removes lock races',
+      '--architectural-delta', 'Replaced acquireLock with acquireFencedLock in src/session-lock.ts',
+      '--reproducer', 'repro-1:test/session-lock.repro.test.ts:rcpt-p2r-1',
+    ]).status).toBe(0);
+    expect(recordExactHeadApproval(fx.dir, fx.env, { taskId, scope: 'ship ok', by: 'Release Owner' }).ok).toBe(true);
+
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'outside-p2-rev-'));
+    tmpDirs.push(outDir);
+    const outEnv = { ...fx.env, GSTACK_PROJECT_SLUG: branchRoundsPath(fx.dir, fx.env, succBranch).slug };
+    expect(checkOutsideRepoHoldsAndStops(outDir, outEnv, { branch: succBranch, head: succTip.head, tree: succTip.tree }).blocked).toBe(false);
+
+    // Same-day revocation with IDENTICAL --words and --by MUST get a distinct id (NOT 'already present') and block outside-repo!
+    const revoke = fx.run('gstack-approvals', [
+      'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succBranch, '--to-head', succTip.head, '--scope-summary', 'Fenced lock redesign',
+      '--reason', 'stop_captain_rescope: lock churn', '--words', 'Decision recorded', '--by', 'Captain Lead', '--outcome', 'rejected', '--branch', succBranch,
+    ]);
+    expect(revoke.status, String(revoke.stderr)).toBe(0);
+    expect(String(revoke.stdout)).not.toContain('already present');
+    const outRevoked = checkOutsideRepoHoldsAndStops(outDir, outEnv, { branch: succBranch, head: succTip.head, tree: succTip.tree });
+    expect(outRevoked.blocked).toBe(true);
+    if (outRevoked.blocked) expect(outRevoked.reason).toContain('rescope_approval_rejected');
+
+    // Second same-day read_only_review on HEAD2 with identical --ask/--words/--by MUST NOT collide with HEAD1!
+    const head2 = fx.commitFile('src/session-lock.ts', 'export function acquireFencedLock(owner: string): number { return owner.length + 88; }\n', 'h2').head;
+    const ro1 = fx.run('gstack-approvals', ['add', '--ask', 'ro check', '--scope', `read_only_review ${succTip.head}`, '--words', 'Approved', '--by', 'Captain Lead', '--branch', succBranch]);
+    const ro2 = fx.run('gstack-approvals', ['add', '--ask', 'ro check', '--scope', `read_only_review ${head2}`, '--words', 'Approved', '--by', 'Captain Lead', '--branch', succBranch]);
+    expect(ro1.status).toBe(0);
+    expect(ro2.status).toBe(0);
+    expect(String(ro2.stdout)).not.toContain('already present');
+    expect(readAuthorizedReadOnlyReview(fx.dir, fx.env, succBranch, head2)).not.toBeNull();
+  }, 60_000);
+
+  test('readAuthorizedReadOnlyReview enforces isValidRescopeActor + branch parity, plan normalizes readOnly without --pass 2, and corrupt store does not emit READ_ONLY_APPROVAL_MISSING', () => {
+    const branch = 'fix/p2-ro-parity';
+    const fx = makeFixture(branch);
+    const c1 = fx.commitFile('src/a.ts', 'export const a = 1;\n', 'c1');
+    const c2 = fx.commitFile('src/a.ts', 'export const a = 2;\n', 'c2');
+    const c3 = fx.commitFile('src/a.ts', 'export const a = 3;\n', 'c3');
+
+    // Disallowed non-human actor (--by claude / --by bot) MUST NOT unlock readAuthorizedReadOnlyReview
+    expect(fx.run('gstack-approvals', ['add', '--ask', 'ro', '--scope', `read_only_review ${c3.head}`, '--words', 'ok', '--by', 'claude', '--branch', branch]).status).toBe(0);
+    expect(readAuthorizedReadOnlyReview(fx.dir, fx.env, branch, c3.head)).toBeNull();
+
+    // Valid Captain approval unlocks plan normalization even WITHOUT --pass 2 --last full
+    expect(fx.run('gstack-approvals', ['add', '--ask', 'ro', '--scope', `read_only_review ${c3.head}`, '--words', 'Approved exact head', '--by', 'Captain Lead', '--branch', branch]).status).toBe(0);
+    const now = Date.now();
+    fx.writeRounds(branch, [
+      { id: 'r1', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: new Date(now - 90_000).toISOString(), completed_at: new Date(now - 70_000).toISOString(), status: 'issues_found', blocking_open: ['src/a.ts:1:x'], evidence_paths: [] },
+      { id: 'r2', pass_id: 'p2', round_kind: 'full', source: 'dispatch', head: c2.head, tree: c2.tree, wtree: c2.tree, started_at: new Date(now - 60_000).toISOString(), completed_at: new Date(now - 40_000).toISOString(), status: 'clean', blocking_open: [], evidence_paths: [] },
+    ], []);
+    expect(readAuthorizedReadOnlyReview(fx.dir, fx.env, branch, c3.head)).not.toBeNull();
+    const planRo = fx.run('gstack-review-plan', ['--base', 'main', '--require-read-only-approval', '--json'], { ...fx.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' });
+    expect(planRo.status, String(planRo.stderr)).toBe(0);
+    const pj = JSON.parse(String(planRo.stdout).trim().split('\n').find(l => l.startsWith('{'))!);
+    expect(pj.next.step).toBe('full');
+    expect(pj.next.readOnly).toBe(true);
+
+    // Corrupt approval store MUST NOT return transient READ_ONLY_APPROVAL_MISSING
+    const c4 = fx.commitFile('src/a.ts', 'export const a = 4;\n', 'c4');
+    const apprPathRes = fx.run('gstack-approvals', ['path', '--branch', branch]);
+    const apprFile = String(apprPathRes.stdout).trim().split('\n')[0]!.replace(/^(?:RECORD|local):\s*/i, '').trim();
+    fs.appendFileSync(apprFile, '{corrupt json line\n');
+    const corruptGate = evaluateDispatchGate(fx.dir, { ...fx.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' }, {
+      kind: 'pass', base: 'main', nextStep: 'full', readOnly: true, requireReadOnlyApproval: true,
+    });
+    expect(corruptGate?.allowed).toBe(false);
+    expect(corruptGate?.readOnlyApprovalMissing).not.toBe(true);
+    expect(c4.head).not.toBe(c3.head);
+  }, 60_000);
+
+  test('closed /ship receipt stop with corroborated stop_captain_rescope qualifies, predecessor round start enforces MAX_ELAPSED_HOURS without --elapsed-sec, and trailing/multiline comments are rejected as cosmetic', () => {
+    const predBranch = 'fix/p2-shipstop-pred';
+    const succBranch = 'fix/p2-shipstop-succ';
+    const taskId = 'TASK-P2-SHIPSTOP';
+    const fx = makeFixture(predBranch);
+    const { lastCommit: predTip } = seedMultiPassChurnPredecessor(fx, predBranch, { withStopCaptainRescope: true });
+    // Backdate predecessor rounds to 5 hours ago AND append a gstack-ship-receipt source:'stop' row (closing the /ship run)
+    const predLoc = branchRoundsPath(fx.dir, fx.env, predBranch);
+    const predLed = readBranchRoundLedger(predLoc.file, predBranch, predLoc.slug);
+    const fiveHoursAgo = new Date(Date.now() - 5 * 3600 * 1000).toISOString();
+    const fourHoursAgo = new Date(Date.now() - 4 * 3600 * 1000).toISOString();
+    const agedRounds = predLed.rounds.map((r, i) => i === 0 ? { ...r, started_at: fiveHoursAgo, completed_at: fourHoursAgo } : r);
+    const closedStops: BranchRoundStop[] = [...predLed.stops, {
+      at: new Date().toISOString(), head: predTip.head, tree: predTip.tree, rounds: 4, cap: 2,
+      source: 'stop', reason: 'convergence stopped (stop_captain_rescope: closures_not_greater_than_new)',
+      unresolved_blockers: ['src/session-lock.ts:1:lock-stale-takeover-4'], evidence_paths: [],
+    }];
+    fx.writeRounds(predBranch, agedRounds, closedStops);
+    // Snapshot WITHOUT --elapsed-sec!
+    expect(fx.run('gstack-review-continuity', ['snapshot', '--task', taskId, '--base', 'main', '--branch', predBranch]).status).toBe(0);
+
+    // 1. Trailing // comment + multi-line /* ... */ comment-only change on failure file MUST be rejected as cosmetic
+    const succCosmetic = 'fix/p2-cosmetic-block';
+    fx.git('checkout', '-qb', succCosmetic, predTip.head);
+    const origSrc = fs.readFileSync(path.join(fx.dir, 'src/session-lock.ts'), 'utf8');
+    fx.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+    const cosmTip = fx.commitFile('src/session-lock.ts', `/*\nmulti-line note without stars\n*/\n${origSrc.trimEnd()} // trailing note\n`, 'cosmetic comments');
+    expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId, base: 'main', id: 'rcpt-cosm', command: 'bun test test/session-lock.repro.test.ts', status: 'pass' }).ok).toBe(true);
+    expect(fx.run('gstack-approvals', [
+      'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succCosmetic, '--to-head', cosmTip.head, '--scope-summary', 'Cosmetic attempt',
+      '--reason', 'stop_captain_rescope: lock churn', '--words', 'Approved', '--by', 'Captain Lead', '--branch', succCosmetic,
+    ]).status).toBe(0);
+    const cosmTr = fx.run('gstack-review-continuity', [
+      'transition', '--task', taskId, '--from', predBranch, '--to', succCosmetic, '--base', 'main',
+      '--kind', 'rescope_successor', '--rejection-reason', 'stop_captain_rescope: lock churn',
+      '--scope-summary', 'Cosmetic attempt', '--redesign-rationale', 'Claimed redesign with trailing comments only',
+      '--architectural-delta', 'Only comments added to src/session-lock.ts',
+      '--reproducer', 'repro-1:test/session-lock.repro.test.ts:rcpt-cosm',
+    ]);
+    expect(cosmTr.status).toBe(EXIT.refused);
+    expect(String(cosmTr.stderr)).toMatch(/cosmetic|comment|failure.surface/i);
+
+    // 2. Real substantive redesign on succBranch MUST succeed even with source:'stop' row closing the /ship run
+    fx.git('checkout', '-qb', succBranch, 'main');
+    fx.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+    const succTip = fx.commitFile('src/session-lock.ts', 'export function acquireFencedLock(owner: string): number { return owner.length + 515; }\n', 'real redesign');
+    expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId, base: 'main', id: 'rcpt-ss-1', command: 'bun test test/session-lock.repro.test.ts', status: 'pass' }).ok).toBe(true);
+    expect(fx.run('gstack-approvals', [
+      'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succBranch, '--to-head', succTip.head, '--scope-summary', 'Fenced lock redesign',
+      '--reason', 'stop_captain_rescope: lock churn', '--words', 'Approved', '--by', 'Captain Lead', '--branch', succBranch,
+    ]).status).toBe(0);
+    const okTr = fx.run('gstack-review-continuity', [
+      'transition', '--task', taskId, '--from', predBranch, '--to', succBranch, '--base', 'main',
+      '--kind', 'rescope_successor', '--rejection-reason', 'stop_captain_rescope: lock churn',
+      '--scope-summary', 'Fenced lock redesign', '--redesign-rationale', 'Monotonic fencing tokens eliminate stale lock races',
+      '--architectural-delta', 'Replaced acquireLock with acquireFencedLock in src/session-lock.ts',
+      '--reproducer', 'repro-1:test/session-lock.repro.test.ts:rcpt-ss-1',
+    ]);
+    expect(okTr.status, String(okTr.stderr)).toBe(0);
+
+    // 3. Even WITHOUT --elapsed-sec or convergence-state file, predecessor round started 5h ago MUST block Round 1 under MAX_ELAPSED_HOURS=4!
+    const elapGate = evaluateDispatchGate(fx.dir, { ...fx.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '4' }, { kind: 'pass', base: 'main', nextStep: 'full' });
+    expect(elapGate?.allowed).toBe(false);
+    expect(elapGate?.reason).toContain('stop_objective_elapsed_ceiling');
+
+    // 4. Outside-repo check allows closed source:'stop' stop_captain_rescope predecessor once successor has approval + receipt
+    expect(recordExactHeadApproval(fx.dir, fx.env, { taskId, scope: 'ship ok', by: 'Release Owner' }).ok).toBe(true);
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'outside-p2-ss-'));
+    tmpDirs.push(outDir);
+    const outEnv = { ...fx.env, GSTACK_PROJECT_SLUG: branchRoundsPath(fx.dir, fx.env, succBranch).slug };
+    expect(checkOutsideRepoHoldsAndStops(outDir, outEnv, { branch: succBranch, head: succTip.head, tree: succTip.tree }).blocked).toBe(false);
   }, 60_000);
 });

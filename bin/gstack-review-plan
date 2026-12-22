@@ -926,8 +926,8 @@ function main(): number {
         plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
       }
       plan.dispatches = [];
-    } else if (branchGate?.allowed && branchGate.mode === 'read-only-verify' && plan.next.step === 'stop' && has('--require-read-only-approval') && !ruledAll && !verifiedReuse) {
-      plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 0, last: 'none', blockingOpen: false } });
+    } else if (branchGate?.allowed && branchGate.mode === 'read-only-verify' && (plan.next.step === 'stop' || plan.next.readOnly !== true) && !ruledAll && !verifiedReuse) {
+      plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 0, last: 'none', blockingOpen: false, rangeRuntimeLines: undefined } });
       plan.next = { step: 'full', readOnly: true, reason: branchGate.lines[0] ?? 'read-only final verification authorized' };
     } else if (branchGate?.allowed && (branchGate.mode === 'convergence-continue' || branchGate.mode === 'retry-incomplete') && branchGate.convergenceRound && !postReview && !ruledAll && !verifiedReuse) {
       const convHistory = last === 'none'

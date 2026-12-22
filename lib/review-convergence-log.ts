@@ -549,7 +549,8 @@ function mergeMonotonicLineage(
   const inheritedReproducers = [...new Set([...inhOut, ...(rh?.inherited_reproducers ?? [])])];
 
   const rawStartMs = pData?.startedMs !== null && pData?.startedMs !== undefined ? (predOverrides?.startedMs !== null && predOverrides?.startedMs !== undefined ? Math.min(pData.startedMs, predOverrides.startedMs) : pData.startedMs) : (predOverrides?.startedMs ?? null);
-  const startMs = rawStartMs !== null ? Math.min(earliestMs, rawStartMs) : earliestMs;
+  const rhStartMs = rh?.predecessor_started_at_utc ? parseIsoUtcMsStrict(rh.predecessor_started_at_utc) : null;
+  const startMs = Math.min(earliestMs, ...(rawStartMs !== null ? [rawStartMs] : []), ...(rhStartMs !== null ? [rhStartMs] : []));
   const effMaxHours = pData?.maxHours !== null && pData?.maxHours !== undefined ? (predOverrides?.maxHours !== null && predOverrides?.maxHours !== undefined ? Math.min(pData.maxHours, predOverrides.maxHours) : pData.maxHours) : (predOverrides?.maxHours ?? null);
   const elapsedPolicy = resolveExplicitElapsedCap(env, effMaxHours);
   if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
