@@ -53,8 +53,8 @@ export interface FindingClosureInput {
   unlogged?: readonly Row[];
 }
 
-/** `named`: what the pass's own log rows list, when it was logged; only a blocker no row names is still held by its files alone. `known`: the open ids its round recorded, when its log row is gone. */
-export interface UnloggedPass { pass_id?: string; out?: string; ledger?: string; merged?: string; head: string; tree: string; started_at: string; named?: readonly Row[]; known?: readonly string[] }
+/** `named`: what the pass's own log rows list, when it was logged; only a blocker no row names is still held by its files alone. `known`: the open ids its round recorded, when its log row is gone or cannot be read. `claimsCritical`: such a row still counts an open critical. */
+export interface UnloggedPass { pass_id?: string; out?: string; ledger?: string; merged?: string; head: string; tree: string; started_at: string; named?: readonly Row[]; known?: readonly string[]; claimsCritical?: boolean }
 
 /** The pass with files that can be read: its own, else the copy saved when its replies were collected. */
 function readableFiles(p: UnloggedPass, env: Env): UnloggedPass {
@@ -80,9 +80,16 @@ function unnamedBlockers(named: readonly Row[], blockers: ReadonlyMap<string, st
   });
 }
 
+const ownRows = (rows: readonly Row[], p: { head: string; tree: string }): Row[] =>
+  rows.filter(r => REVIEW_SKILLS.has(r.skill) && (text(r.commit_full).toLowerCase() === p.head || [r.tree, r.review_binding?.start_wtree].some(t => text(t).toLowerCase() === p.tree)));
+
+/** Whether a row of this pass that lists no findings still says it left a critical one open. */
+export const claimsOpenCritical = (rows: readonly Row[], p: { head: string; tree: string }): boolean =>
+  ownRows(rows, p).some(r => !findingsOf(r).length && text(r.status).toLowerCase() !== 'clean' && [r.critical, r.critical_gaps, r.blocking_count].some(n => Number(n) > 0));
+
 /** What the log rows of the pass that read `p`'s tree list: 'no-row' when the log has none, undefined when one cannot be read in full. */
 export function loggedFindingsOf(rows: readonly Row[], p: { head: string; tree: string }): Row[] | 'no-row' | undefined {
-  const own = rows.filter(r => REVIEW_SKILLS.has(r.skill) && (text(r.commit_full).toLowerCase() === p.head || [r.tree, r.review_binding?.start_wtree].some(t => text(t).toLowerCase() === p.tree)));
+  const own = ownRows(rows, p);
   if (!own.length) return 'no-row';
   return own.every(r => Array.isArray(r.findings) && (r.status_source !== 'derived' || r.findings.length || r.findings_from)) ? own.flatMap(findingsOf) : undefined;
 }
@@ -115,6 +122,7 @@ export function unloggedPassFindings(passes: readonly UnloggedPass[], env: Env =
     }));
     const ids = new Set(p.named ? unnamedBlockers(p.named, blockers ?? new Map()) : [...(blockers?.keys() ?? []), ...[...parsed].filter(([id, x]) => ((!blockers || !recorded.has(id)) && (rank(x.label) ?? 0) >= 4) || findingBlocks(x.f)).map(([id]) => id)]);
     const known = (p.known ?? []).filter(id => id && id !== '?::');
+    if (p.claimsCritical && !ids.size && !known.length) known.push(`${pass}@${p.head.slice(0, 12)}/unlisted-critical`);
     if (!ids.size && !known.length) continue;
     rows.push({
       skill: 'review', via: 'ship', commit_full: p.head, tree: p.tree, timestamp: p.started_at,
@@ -171,7 +179,7 @@ export function readBranchShipRows(cwd: string, env: Env, o: Pick<FindingClosure
 function readsOneCommit(r: Row): boolean {
   const tree = text(r.tree).toLowerCase(), b = r.review_binding;
   return REVIEW_SKILLS.has(r.skill) && r.completed === true && (b?.state === 'verified' || b?.state === 'incomplete') && SHA.test(tree) && SHA.test(text(r.commit_full))
-    && text(b.start_wtree).toLowerCase() === tree && text(b.end_wtree).toLowerCase() === tree;
+    && [b.start_wtree, b.end_wtree, r.wtree || tree, r.finish_wtree || tree].every(t => text(t).toLowerCase() === tree);
 }
 
 const pathsOf = (f: Row, key: string): string[] => [...new Set([text(f.path), text(f.file), text(f.cause?.path), LOCATED.exec(key)?.[1] ?? ''].map(p => p.replace(/^\.\//, '')).filter(p => p && p !== '?'))];

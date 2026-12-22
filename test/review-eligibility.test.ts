@@ -370,12 +370,12 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(recordedRounds(f)).toEqual([]);
     }, 120_000);
 
-    test('four recorded blockers are refused when the log row and the documented summary both report none', () => {
+    test('four recorded blockers are refused when the log row reports none, and the documented summary counts them', () => {
       const f = fixture();
       dispatch(f, 4);
       const s = finalSteps(f);
       s.documentedSummary();
-      expect(json(f.summary)).toMatchObject({ passes: 1, blocking_found: 0 });
+      expect(json(f.summary)).toMatchObject({ passes: 1, blocking_found: 4 });
       s.refuses({ write: 'worker.ts:4:p1/specialist-batched#4', release: 'REVIEW_UNRECORDED_BLOCKERS' }, '--review-loop', `@${f.summary}`);
       const since = f.call('ship-release', 'push', '--branch', branch, '--review-since', f.since);
       expect(since.out + since.err).toContain('REVIEW_UNRECORDED_BLOCKERS');

@@ -28,7 +28,7 @@ import { isPersistedRollbackActive, validatePersistedConvergenceState } from './
 import { activeRejectedShipHolds, fromRecordedRefusal, isAttemptScopedStopReason, isOpenFindingStop, isOpenFindingStopBehind, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isStaleCapOnlyStop, isTransientRefusalReason, repeatsEarlierStop, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalOpenFindingStop } from './review-convergence-voices';
-import { blockingFindingsWithoutProof, loggedFindingsOf, openBlockerList, readBranchShipRows, unloggedPassFindings, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
+import { blockingFindingsWithoutProof, claimsOpenCritical, loggedFindingsOf, openBlockerList, readBranchShipRows, unloggedPassFindings, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
 import { keptPassFiles } from './kept-pass-files';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
@@ -2193,7 +2193,8 @@ function findUnloggedPasses(cwd: string, env: Env, summary: BranchRoundSummary, 
       if (isUnlogged(r)) return [r];
       const named = loggedFindingsOf(rows ??= readBranchShipRows(cwd, env, { reviewLog: summary.review_log, branchId, stateRoot: resolveStateRoot(env) }), r);
       if (named === 'no-row') return [{ ...r, known: r.blocking_open }];
-      return named && r.ledger && (fs.existsSync(r.ledger) || keptPassFiles(r.ledger, env)) ? [{ ...r, named }] : [];
+      if (!named) return [{ ...r, known: r.blocking_open, claimsCritical: claimsOpenCritical(rows, r) }];
+      return r.ledger && (fs.existsSync(r.ledger) || keptPassFiles(r.ledger, env)) ? [{ ...r, named }] : [];
     }),
     ...slots.filter(v => isAuthoritativeForChannel(v, env) && !summary.records.some(r => r.out && matchesAdmittedOut(v.out, r.out))
       && !hasVoiceRowAt(summary.review_log, v, c => resolveCommit(cwd, c, ''), Date.parse(v.started_at), env, branchId, true))

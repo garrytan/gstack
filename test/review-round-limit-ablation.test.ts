@@ -1719,7 +1719,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     rows.shift();
   };
   const PAY_ID = 'src/pay.ts:7:security';
-  const HIDDEN: Record<string, { edit: (ledger: { rounds: Row[]; voice_slots?: Row[] }, rows: Row[]) => void; unreadable?: string; id?: string }> = {
+  const HIDDEN: Record<string, { edit: (ledger: { rounds: Row[]; voice_slots?: Row[] }, rows: Row[]) => void; unreadable?: string; id?: string | RegExp }> = {
     'a separate voices pass that was never logged': {
       edit: (l) => { const r = l.rounds[1]!; l.voice_slots = [{ head: r.head, tree: r.tree, out: passFiles().out, pass_id: 'voices-1', started_at: r.started_at }]; },
     },
@@ -1727,6 +1727,10 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
       edit: (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); Object.assign(rows[0]!, { status: 'unavailable', completed: false, findings: [] }); },
     },
     'a pass logged as finished without a finding its reader raised': { edit: (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); rows[0]!.findings = []; rows[0]!.status = 'clean'; } },
+    'a pass whose log row lost its findings list': { edit: (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); delete rows[0]!.findings; } },
+    'a pass with no files left whose log row lost its findings list but still counts a critical': {
+      edit: (l, rows) => { Object.assign(l.rounds[0]!, { pass_id: 'pass-1', blocking_open: [] }); delete rows[0]!.findings; Object.assign(rows[0]!, { status: 'issues_found', issues_found: 1, critical: 1 }); }, id: /^pass-1@[0-9a-f]{12}\/unlisted-critical$/, unreadable: 'pass-1',
+    },
     'a pass whose log row names only another file': { edit: (l) => { Object.assign(l.rounds[0]!, passFiles()); } },
     'a pass whose log row names only another finding in the same file': { edit: (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); rows[0]!.findings.push({ fingerprint: 'src/pay.ts:12:style', severity: 'LOW', action: 'noted', blocking: false }); } },
     'a pass whose log row names another reader\'s finding on the same line': { edit: (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); rows[0]!.findings.push({ fingerprint: 'src/pay.ts:7:style', ledger_id: 'p1/testing#1', severity: 'LOW', action: 'noted', blocking: false }); } },
@@ -1744,7 +1748,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     test(`${name}: its critical is listed by id, the next full review runs, and shipping stays blocked`, () => {
       const b = branchWith(`hidden-${Object.keys(HIDDEN).indexOf(name)}`, c.edit);
       const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
-      const id = c.id ?? PAY_ID;
+      const id = c.id instanceof RegExp ? sum.open_by_id!.find(x => (c.id as RegExp).test(x)) ?? String(c.id) : c.id ?? PAY_ID;
       expect(sum.open_by_id).toContain(id);
       expect(sum.unreadable_passes).toEqual(c.unreadable ? [c.unreadable] : undefined);
       expect(branchRounds.unprovenFindingsAt(b.fx.repoDir, b.fx.env, sum, { ...b.fix, base: 'main' }).map(f => f.finding)).toContain(id);
@@ -1841,6 +1845,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     'names a commit that is not in the branch': rows => { rows.at(-1)!.commit_full = BAD; },
     'has findings without evidence': rows => { for (const f of rows.at(-1)!.findings) delete f.evidence; },
     'sits beside a clean row no round matches': rows => { const r = structuredClone(rows[0]!); r.review_binding.end_wtree = BAD; rows.splice(-1, 0, { ...r, pass: 9, status: 'clean', findings: [] }); },
+    'was logged from a working tree that is not its commit': rows => { const r = rows.at(-1)!; r.wtree = r.finish_wtree = BAD; },
     'has outside readers at a commit no review read': rows => { rows.push({ ...structuredClone(rows.at(-1)!), skill: 'adversarial-review', source: 'codex', commit_full: BAD, tree: BAD, review_binding: { state: 'verified', start_wtree: BAD, end_wtree: BAD }, status: 'clean', findings: [] }); },
   };
   for (const [name, damage] of Object.entries(DAMAGED)) {
