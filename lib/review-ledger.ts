@@ -1238,7 +1238,13 @@ export function collectedMergedPath(events: readonly LedgerEvent[]): string | nu
  */
 export interface LedgerBlocker { id: string; locus: string | null; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string; /** Set for a protected category: the file its reviewer or the judge recorded, null when only its prose cites one. */ protectedFile?: string | null }
 export interface LedgerFinding { id: string; rank: number; locus: string | null; category: string; file: string | null; blocks: boolean }
-const jsonFinding = (raw: string): Record<string, unknown> => { try { const o = JSON.parse(raw); return o && typeof o === 'object' ? o : {}; } catch { return {}; } };
+/** The record a JSON finding line holds, also when the parser appended the reply's next lines to it as ` | <line>`; {} for prose. */
+function jsonFinding(raw: string): Record<string, unknown> {
+  for (let end = raw.length; raw.startsWith('{') && end > 0; end = raw.lastIndexOf(' | ', end - 1)) {
+    try { const o = JSON.parse(raw.slice(0, end)); return o && typeof o === 'object' ? o : {}; } catch { /* a line appended after the record */ }
+  }
+  return {};
+}
 function legacyLineLocus(raw: string): string | null {
   try {
     const o = JSON.parse(raw);
@@ -1247,11 +1253,8 @@ function legacyLineLocus(raw: string): string | null {
   return PATH_LOCUS.exec(raw)?.[0]?.replace(/^\.\//, '') ?? null;
 }
 export function lineLocus(raw: string): string | null {
-  try {
-    const o = JSON.parse(raw);
-    if (o && typeof o.path === 'string' && Number.isInteger(o.line)) return `${o.path.replace(/^\.\//, '')}:${o.line}`;
-  } catch { /* a prose finding */ }
-  return linePathLoci(raw)[0] ?? null;
+  const o = jsonFinding(raw);
+  return typeof o.path === 'string' && Number.isInteger(o.line) ? `${o.path.replace(/^\.\//, '')}:${o.line}` : linePathLoci(raw)[0] ?? null;
 }
 export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   return ledgerFindings(ledger).filter(f => f.blocks || (f.rank >= 3 && isProtectedCategory(f.category)))

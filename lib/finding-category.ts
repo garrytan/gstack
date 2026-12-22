@@ -6,8 +6,8 @@ import { isSecurityFinding } from './security-findings';
 
 /** Compared after spaces and underscores become hyphens. */
 const PROTECTED_CATEGORIES = new Set([
-  'data-loss', 'dataloss', 'data-corruption', 'security', 'intrusion', 'auth', 'authn', 'authz', 'authentication', 'authorization', 'permission', 'permissions', 'authority', 'authority-breach',
-  'privacy', 'privacy-breach', 'secret', 'secrets', 'red-team', 'cross-cutting', 'credential', 'credentials', 'credential-leak',
+  'data-loss', 'dataloss', 'data-corruption', 'security', 'intrusion', 'auth', 'authn', 'authz', 'authentication', 'authorization', 'permission', 'permissions', 'authority', 'authority-breach', 'access-control', 'branch-protection',
+  'privacy', 'privacy-breach', 'privacy-pii', 'secret', 'secrets', 'red-team', 'cross-cutting', 'credential', 'credentials', 'credential-leak', 'credential-exposure',
   'rce', 'injection', 'sql-injection', 'command-injection', 'privilege', 'privileges', 'privilege-escalation', 'trust-boundary', 'catastrophic', 'one-way',
   'irreversible',
 ]);

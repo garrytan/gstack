@@ -1,13 +1,14 @@
 /**
- * Refuses a review-log row that files a HIGH or CRITICAL finding as a note under a category its reviewer and the judge did not give it.
+ * Refuses a review-log row that leaves a HIGH or CRITICAL finding unanswered under a category or severity its reviewer and the judge did not give it.
  *
  * The row's `ledger_id` names the finding in its pass's own ledger, found through the branch's recorded rounds. An id no recorded pass
  * holds is judged by the row alone (lib/finding-category.ts), and the run summary counts what the ledgers hold (ledgerBlockers).
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { branchRoundsPath, readBranchRoundLedger } from './branch-review-rounds';
+import { branchRoundsPath } from './branch-rounds-path';
 import { isCatastrophicOrOneWayFinding, isFiledAsNote, isProtectedCategory, statedCategory } from './finding-category';
-import { hasGateTag } from './review-finding-state';
+import { classifyFindingState, hasGateTag } from './review-finding-state';
 import { ledgerFindings, type LedgerFinding } from './review-ledger';
 import { parsePassQualifiedLedgerId } from './review-ledger-id';
 
@@ -24,39 +25,43 @@ function passLedger(passes: readonly RecordedPass[], passDir: string): string | 
 
 function problemWith(f: Row, recorded: LedgerFinding): string | undefined {
   if (recorded.rank < 3) return undefined;
-  const said = statedCategory(f);
+  const said = statedCategory(f), severity = recorded.rank === 4 ? 'CRITICAL' : 'HIGH';
   if (isProtectedCategory(recorded.category)) {
     if (said && isCatastrophicOrOneWayFinding(f)) return undefined;
-    return `${f.ledger_id} was reviewed as ${recorded.category} at ${recorded.rank === 4 ? 'CRITICAL' : 'HIGH'}, and this row files it as a note under ${said || 'no category'}; log that severity and category, which keeps it open until it is fixed or its owner rules on it`;
+    return `${f.ledger_id} was reviewed as ${recorded.category} at ${severity}, and this row records it under ${said || 'no category'}${said ? ` at ${f.severity ?? 'no severity'}` : ''} without a fix; log that severity and category, which keeps it open until it is fixed or its owner rules on it`;
   }
   if (!recorded.category && !isProtectedCategory(said)) {
     return `${f.ledger_id} is HIGH or CRITICAL and neither its reviewer nor the judge said what it is about; add "category" to its line in judged.jsonl, run gstack-review-dispatch judge again, then log the same category`;
   }
-  return said ? undefined : `${f.ledger_id} names no category; log the one its review recorded, ${recorded.category}`;
+  if (!recorded.category && !isCatastrophicOrOneWayFinding(f)) return `${f.ledger_id} was reviewed at ${severity}, and this row records it as ${said} at ${f.severity ?? 'no severity'}; log ${severity}, which keeps it open until it is fixed or its owner rules on it`;
+  return said || !isFiledAsNote(f) ? undefined : `${f.ledger_id} names no category; log the one its review recorded, ${recorded.category}`;
 }
 
-export function mislabeledNotes(rows: unknown, env: NodeJS.ProcessEnv): string[] {
-  const notes = Array.isArray(rows) ? rows.filter((f): f is Row => f && typeof f === 'object' && typeof f.ledger_id === 'string' && isFiledAsNote(f) && !hasGateTag(f)) : [];
+export function mislabeledFindings(rows: unknown, env: NodeJS.ProcessEnv): string[] {
+  const notes = Array.isArray(rows) ? rows.filter((f): f is Row => f && typeof f === 'object' && typeof f.ledger_id === 'string' && f.blocking !== true && !hasGateTag(f) && !classifyFindingState(f, { mode: 'disposition' }).isClosed) : [];
   if (!notes.length || !env.GSTACK_REVIEW_REPO) return [];
+  const unreadable = (what: string, e: unknown) => `${what} can't be read, so the category of ${notes.map(f => f.ledger_id).join(', ')} can't be checked (${e instanceof Error ? e.message : String(e)})`;
   let passes: RecordedPass[];
+  const { file } = branchRoundsPath(env.GSTACK_REVIEW_REPO, env);
+  if (!fs.existsSync(file)) return [];
   try {
-    const at = branchRoundsPath(env.GSTACK_REVIEW_REPO, env);
-    const rounds = readBranchRoundLedger(at.file, at.branch, at.slug);
+    const rounds = JSON.parse(fs.readFileSync(file, 'utf8'));
     passes = [...rounds.rounds, ...(rounds.voice_slots ?? [])];
-  } catch { return []; }
-  const read = new Map<string, LedgerFinding[]>();
+  } catch (e) { return [unreadable(file, e)]; }
+  const read = new Map<string, LedgerFinding[]>(), problems: string[] = [];
   const findingsIn = (passDir: string): LedgerFinding[] => {
     let found = read.get(passDir);
     if (!found) {
       const ledger = passLedger(passes, passDir);
-      try { found = ledger ? ledgerFindings(ledger) : []; } catch { found = []; }
+      try { found = ledger && fs.existsSync(ledger) ? ledgerFindings(ledger) : []; } catch (e) { found = []; problems.push(unreadable(ledger!, e)); }
       read.set(passDir, found);
     }
     return found;
   };
-  return notes.flatMap(f => {
+  const mislabeled = notes.flatMap(f => {
     const id = parsePassQualifiedLedgerId(f.ledger_id);
     const recorded = id && findingsIn(id.passDir).find(r => r.id === id.bareId);
     return (recorded && problemWith(f, recorded)) || [];
   });
+  return [...problems, ...mislabeled];
 }

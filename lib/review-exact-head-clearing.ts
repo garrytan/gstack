@@ -604,7 +604,7 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
       const isBlocker = f.blocking === true || isCatastrophicOrOneWayFinding(f) || (f.blocking !== false && sev !== null && sev >= 4);
       if (!isBlocker && !defOutEntry) continue;
       if (defOutEntry) { if (qKey) deferredOutsideIds.add(qKey); continue; }
-      if (!fp && isCatastrophicOrOneWayFinding(f) && !base.some(b => b.protectedFile && b.key === qKey)) unplaced = true;
+      if (!fp && isCatastrophicOrOneWayFinding(f) && !base.some(b => b.key === qKey && (b.protectedFile || (b.protectedFile === undefined && b.locus)))) unplaced = true;
       if (fp) {
         if (!seenUndisposedFiles.has(fp)) { seenUndisposedFiles.add(fp); out.push({ id: rawId ?? fp, ...(qKey ? { key: qKey } : {}), locus: `${fp}:1` }); }
       } else if ((dirPrefix || (qKey && parsePassQualifiedLedgerId(qKey))) && qKey && baseKeys.has(qKey)) {

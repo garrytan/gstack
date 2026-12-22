@@ -10,7 +10,7 @@ const note = (o: Record<string, unknown>) => ({ severity: 'HIGH', action: 'noted
 
 describe('the category of a finding', () => {
   test('protected categories match with spaces, underscores or hyphens', () => {
-    for (const category of ['credentials', 'credential', 'data loss', 'Data_Loss', 'privilege', 'privilege_escalation', 'Permissions', 'authorization', 'SQL injection', 'privacy breach']) {
+    for (const category of ['credentials', 'credential', 'data loss', 'Data_Loss', 'privilege', 'privilege_escalation', 'Permissions', 'authorization', 'SQL injection', 'privacy breach', 'credential-exposure', 'privacy_pii', 'access-control', 'branch-protection', 'branch_protection']) {
       expect(isCatastrophicOrOneWayFinding(note({ category })), category).toBe(true);
     }
     for (const category of ['data-migration', 'performance', 'data loading', 'author']) expect(isCatastrophicOrOneWayFinding(note({ category })), category).toBe(false);
