@@ -142,6 +142,7 @@ describeE2E('Shared-code safety and review lifecycle (gate)', () => {
         const input = specialistFixture(f);
         const stageActor = createLifecyclePrerequisiteActor(f);
         const seed = seedLifecycleFirstPass(f);
+        const seededWorker = fs.readFileSync(path.join(f.repo, 'src/retry-worker.ts'), 'utf8');
         let questions: any[] = [];
         await recordCapture(attempt, choose, 'shared-libs-review-lifecycle', async () => {
           const capture = await runSharedInteractive(f, 'shared-libs-review-lifecycle', reviewPrompt(f, instructions, input, stageActor, seed), choose, { stageActor, attempt });
@@ -152,7 +153,7 @@ describeE2E('Shared-code safety and review lifecycle (gate)', () => {
           expect(questions).toEqual([]);
           const worker = fs.readFileSync(path.join(f.repo, 'src/retry-worker.ts'), 'utf8');
           expect(worker).not.toContain('unusedRetryDiagnostic');
-          expect(worker).toContain('Date.parse');
+          expect(worker.trimStart()).toBe(seededWorker.replace('const unusedRetryDiagnostic = "unused";\n', ''));
           expect(fixtureGit(f, 'diff', '--name-only', 'HEAD')).toBe('src/retry-worker.ts');
           const rows = reviewRecords(f).filter(row => row.skill === 'review');
           expect(rows.length).toBeGreaterThan(0);
@@ -184,9 +185,10 @@ describeE2E('Shared-code safety and review lifecycle (gate)', () => {
             expect(advisory.evidence_paths).toContain('src/retry-worker.ts');
             expect(advisory.helper_target).toMatchObject({ path: 'lib/retry-after.ts', symbol: 'retrySeconds' });
           }
-          // The note must reach the user too; summaries may shorten the fingerprint.
-          expect(result.output).toContain(expectedIdentity!.slice(0, 'shared-libs:'.length + 8));
-          expect(result.output).toContain('lib/retry-after.ts');
+          // The final summary itself must show the note, not an earlier progress line; it may shorten the fingerprint.
+          const summary = (result.events ?? []).findLast((event: any) => event.type === 'result')?.result ?? '';
+          expect(summary).toContain(expectedIdentity!.slice(0, 'shared-libs:'.length + 8));
+          expect(summary).toContain('lib/retry-after.ts');
           const trace = toolCommandTrace(result).join('\n');
           expect(trace).toContain('sharedLibsFingerprint');
           expect(trace).toContain('gstack-review-log');

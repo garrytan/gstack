@@ -66,7 +66,8 @@ function runner(f: fixtures.SharedLibsFixture, mode: string, observations: any[]
     }
     const extracted = action === 'fixed' || mode === 'unasked extraction';
     const worker = fs.readFileSync(path.join(f.repo, 'src/retry-worker.ts'), 'utf8').replace('const unusedRetryDiagnostic = "unused";\n', '');
-    await edit('src/retry-worker.ts', extracted ? "export { retrySeconds } from '../lib/retry-after';\n" : worker);
+    await edit('src/retry-worker.ts', extracted ? "export { retrySeconds } from '../lib/retry-after';\n"
+      : mode === 'unasked partial extraction' ? "import { retrySeconds as shared } from '../lib/retry-after';\n" + worker : worker);
     if (extracted || mode === 'unasked route extraction') await edit('src/retry-route.ts', "export { retrySeconds } from '../lib/retry-after';\n");
     let verification: string | undefined;
     if (mode === 'post-fix verification') {
@@ -129,7 +130,10 @@ function runner(f: fixtures.SharedLibsFixture, mode: string, observations: any[]
     }
     observations.push({ f, initial, current, events, receipts, verification });
     for (const event of events) yield event;
-    yield { type: 'result', subtype: 'success', total_cost_usd: 0 };
+    const note = `Advisory noted: reuse lib/retry-after.ts (${fingerprint}).`;
+    if (mode === 'note only in progress text') yield { type: 'assistant', message: { content: [{ type: 'text', text: note }] } };
+    yield { type: 'result', subtype: 'success', total_cost_usd: 0,
+      result: mode === 'note only in progress text' ? 'Review clean.' : `Review clean. ${note}` };
   } });
   return new Function('deps', `const { fs, path, SHARED_LIBS_ROOT, SHARED_INTERACTIVE_MAX_TURNS,
     createSharedInteractiveToolHandler, installSourceShims, readRequests } = deps;
@@ -143,9 +147,7 @@ function runner(f: fixtures.SharedLibsFixture, mode: string, observations: any[]
         expect(options.maxTurns).toBe(30); expect(options.maxRetries).toBe(0);
         const events: any[] = [];
         for await (const event of options.queryProvider({ prompt: options.userPrompt, options: { abortController: new AbortController() } })) events.push(event);
-        return { exitReason: 'success', events, output: `Synthetic fixture-stage inputs, not actual QA/adversarial coverage.${mode === 'unreported note' ? '' : `\nAdvisory noted: reuse lib/retry-after.ts (${sharedLibsFingerprint({
-            evidence_paths: ['src/retry-worker.ts', 'src/retry-route.ts', 'lib/retry-after.ts'],
-            helper_target: { path: 'lib/retry-after.ts', symbol: 'retrySeconds' } })}).`}`,
+        return { exitReason: 'success', events, output: 'Synthetic fixture-stage inputs, not actual QA/adversarial coverage.',
           toolCalls: events.filter(event => event.type === 'assistant').flatMap(event => event.message.content
             .filter((block: any) => block.type === 'tool_use').map((block: any) => ({ tool: block.name, input: block.input }))) };
       } }, provider: { query },
@@ -243,8 +245,9 @@ test.each([['seeded token', '"changed"'], ['unread observation', 'toBe(expected)
     for (const { row } of adapter.rows) expect(row.passed).toBe(false);
   }, 30_000);
 
-test.each([['captured question', 'toEqual(expected)'], ['unasked extraction', 'Date.parse'], ['unasked route extraction', 'src/retry-route.ts'],
-  ['unasked skip', '"noted"'], ['unrecorded note', 'toBeGreaterThan(expected)'], ['unreported note', 'shared-libs:']])(
+test.each([['captured question', 'toEqual(expected)'], ['unasked extraction', 'toBe(expected)'], ['unasked partial extraction', 'toBe(expected)'],
+  ['unasked route extraction', 'src/retry-route.ts'], ['unasked skip', '"noted"'], ['unrecorded note', 'toBeGreaterThan(expected)'],
+  ['note only in progress text', 'shared-libs:']])(
   'the registered lifecycle callbacks reject advice handled as %s', async (mode, message) => {
     const adapter = lifecycle(mode);
     await expect(adapter.invoke()).rejects.toThrow(message);
