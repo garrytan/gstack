@@ -11,6 +11,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { makeLazyOutsideDiff, readLedgerEvents } from './branch-review-starts';
+import { keptPassFiles } from './kept-pass-files';
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { ledgerBlockers, rank, type MergedLine } from './review-ledger';
 import { classifyFindingState, findingBlocks, findingId, hasClosureEvidence, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity } from './review-finding-state';
@@ -55,6 +56,14 @@ export interface FindingClosureInput {
 /** `named`: what the pass's own log rows list, when it was logged; only a blocker no row names is still held by its files alone. `known`: the open ids its round recorded, when its log row is gone. */
 export interface UnloggedPass { pass_id?: string; out?: string; ledger?: string; merged?: string; head: string; tree: string; started_at: string; named?: readonly Row[]; known?: readonly string[] }
 
+/** The pass with files that can be read: its own, else the copy saved when its replies were collected. */
+function readableFiles(p: UnloggedPass, env: Env): UnloggedPass {
+  try {
+    if (ledgerBlockers(p.ledger ?? '').length || fs.existsSync(p.merged ?? '')) return p;
+  } catch { /* fall back to the saved copy */ }
+  return { ...p, ...keptPassFiles(p.ledger, env) };
+}
+
 const passName = (p: UnloggedPass): string => p.pass_id || path.basename(p.out ?? '') || p.head.slice(0, 12);
 
 /** The blockers no row finding names, by the reader's id or, for a row that carries none, by exact file and line. Each row finding names one blocker; a blocker with no match stays open. */
@@ -81,10 +90,10 @@ export function loggedFindingsOf(rows: readonly Row[], p: { head: string; tree: 
  * A finding whose reader the ledger never recorded, as when the run died between the two writes, is judged by its own label.
  * `unreadable` names each pass whose files are missing or damaged, whose findings are therefore unknown.
  */
-export function unloggedPassFindings(passes: readonly UnloggedPass[]): { rows: Row[]; unreadable: string[] } {
+export function unloggedPassFindings(passes: readonly UnloggedPass[], env: Env = process.env): { rows: Row[]; unreadable: string[] } {
   const rows: Row[] = [], unreadable: string[] = [];
-  for (const p of passes) {
-    const pass = passName(p);
+  for (const found of passes) {
+    const p = readableFiles(found, env), pass = passName(p);
     let blockers: Map<string, string | null> | undefined, merged = '';
     try { blockers = new Map(ledgerBlockers(p.ledger ?? '').map(b => [b.id, b.locus])); } catch { unreadable.push(pass); }
     try { merged = fs.readFileSync(p.merged ?? '', 'utf8'); } catch { if (blockers?.size) unreadable.push(pass); }

@@ -23,6 +23,7 @@ import { parseVerdict, withoutVerdictLines } from './review-verdict';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 import { GATE_OUTCOMES } from './gate-outcomes';
 import { detectReturnedRefusal } from './outside-review-result';
+import { keepPassFiles } from './kept-pass-files';
 
 export type ReviewBlockedKind = 'pre_dispatch_incompatible' | 'returned_refusal';
 export interface ReviewBlockedRecord {
@@ -53,6 +54,7 @@ export const roleOf = (reader: string) => reader.split(/[/#]/)[0]!;
 
 export function appendEvent(ledger: string, e: LedgerEvent): void {
   fs.appendFileSync(ledger, JSON.stringify({ ...e, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
+  keepPassFiles(ledger, String(e.event));
 }
 export function readLedger(ledger: string): LedgerEvent[] {
   let text: string;

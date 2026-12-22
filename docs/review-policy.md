@@ -211,7 +211,7 @@ one included, leads to a fresh full review instead.
 | `objective_cost_ceiling_reached`, `objective_elapsed_time_ceiling_reached` | An explicit ceiling (`GSTACK_OBJECTIVE_MAX_COST_USD`, `GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS`) is reached. |
 | Approval stops | `read_only_review` was rejected, or a read-only pass has no approval for this exact HEAD. |
 | Owner holds and stops | A typed hold, an explicit human stop, or a recorded stop lock. Whoever placed it clears it. |
-| `unconsumed_review_starts` | A review may still be running. Log it, or run `gstack-review-log --abort-start <token>`. A start whose run folder no longer exists is ignored: nothing can still be writing there. |
+| `unconsumed_review_starts` | A review may still be running. Log it, or run `gstack-review-log --abort-start <token>`. |
 | `working_tree_dirty` | Commit or revert the edits. |
 | `hosted_pr_history_unavailable` | GitHub cannot be read, so an owner stop on the pull request cannot be ruled out. |
 | Files that may hide a limit or a hold | The branch's settings file (`review-convergence/<branchKey>.json`), its approvals, its link to an earlier branch's task, or a review log that is a symlink, too large or unreadable. The refusal names the file to repair or delete. |
@@ -236,8 +236,12 @@ round, a findings file that changed, or a finding with no evidence. The gate pri
 commit gets a fresh full review; findings from earlier passes stay open until one
 answers them. That includes findings held only in the own files of a pass, or of a
 separate voices pass, that was never logged or whose log row never completed: the
-plan lists them as `EARLIER_OPEN:`, and prints `EARLIER_UNREADABLE:` when those files
-are missing or damaged. An attempt that a retry of the same commit replaced is
+plan lists them as `EARLIER_OPEN:`. Each reply is copied under the state root as it is
+collected (`lib/kept-pass-files.ts`), so losing the run folder loses none of them. The
+plan prints `EARLIER_UNREADABLE:` when the files and that copy are both missing or damaged,
+and the commit still gets its fresh full review. A review start whose run folder is gone
+is never `AMBIGUOUS_REVIEW_START`, because no reviewer can still be writing there; one
+whose folder still exists is. An attempt that a retry of the same commit replaced is
 different: its findings are printed as `EARLIER_ATTEMPT_NOT_CARRIED:` by the plan and
 the receipt, and nothing asks a reviewer to answer them. The two repeated-fix stops at the top of the table need a trusted
 history, so they are off on a branch with such a pass. Everything else in the
