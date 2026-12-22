@@ -386,6 +386,22 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(since.out + since.err).toContain('REVIEW_UNRECORDED_BLOCKERS');
     }, 120_000);
 
+    test('uncommitted code is committed before its review, as Step 9 says, and ships after that one review', () => {
+      const f = fixture();
+      const step9 = fs.readFileSync(path.join(import.meta.dir, '..', 'ship', 'sections', 'review-army.md'), 'utf8').split('\n').find(l => l.startsWith('Set CYCLES to 0 on first entry'))!;
+      expect(step9.slice(0, step9.indexOf('PASS_HEAD='))).toContain('committing uncommitted work');
+      const unreviewed = finalSteps(f);
+      unreviewed.refuses('REVIEW_SUBSTANTIVE_MISSING');
+      fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 2;\n');
+      f.repo.git('commit', '-qam', 'raise the size');
+      f.repo.git('push', '-q', 'origin', branch);
+      const at = { ...f, head: f.repo.git('rev-parse', 'HEAD'), tree: f.repo.git('rev-parse', 'HEAD^{tree}') };
+      dispatch(at);
+      const s = finalSteps(at), w = s.write();
+      expect(w.status, w.err + w.out).toBe(0);
+      for (const r of s.release()) expect(r.text).not.toContain('REVIEW_');
+    }, 180_000);
+
     describe('rounds an earlier version added only to match a claimed count', () => {
       const env = (f: Fixture) => ({ ...process.env, ...f.repo.env });
       const claim = (f: Fixture) => {
