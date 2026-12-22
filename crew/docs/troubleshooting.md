@@ -4450,6 +4450,8 @@ follow its `NEXT:`: the reviewers' briefs list each id, and `NEXT: targeted` sen
 one reader for the ids alone. Log each one the reader found closed in that review's
 row with `"status":"verified_closed"` and its `evidence`
 ([what closes a finding](../../docs/review-policy.md#what-closes-a-finding)).
+An `unreadable-review:` id is an earlier review whose saved findings file is gone
+or edited: restore the file the line names, or answer that id the same way.
 
 For a finding this run left open while below the two-round cap, fix it, commit, and
 run /gstack-ship again on the new head, whose review answers it by id. Once

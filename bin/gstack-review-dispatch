@@ -362,7 +362,7 @@ function render(): number {
   const outsideDocsOnly = role === 'outside-voice' && !!diffBase
     ? (planMatchesDiffBase ? outsideDocsScopeFromPlan(sel.plan!) : (resolvable ? outsideDocsScopeAt(workdir, diffBase) : false))
     : false;
-  const earlierOpen = renderGate && gateBase && role !== 'fix-check' ? unprovenFindingsAt(renderRoot, process.env, renderGate.summary, { head: renderGate.summary.revision.head, base: gateBase }) : [];
+  const earlierOpen = renderGate && gateBase && role !== 'fix-check' ? unprovenFindingsAt(renderRoot, process.env, renderGate.summary, { head: renderGate.summary.revision.head, base: gateBase }).filter(f => !f.gate) : [];
   const slots: Slots = {
     name, diff_base: diffBase, exclude: sel.exclude, stack: flag('--stack'), test_fw: flag('--test-fw'),
     learnings: readFile(flag('--learnings-file'), 'learnings'), checklist, checklists: checklists?.join(','),

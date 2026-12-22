@@ -173,7 +173,7 @@ export function classifyFindingState(
   const closed = !isReopened && !isReg && !explicitOpen && (
     outsideDef || (mode === 'disposition'
       ? ((p => p.length ? p.every(t => CLOSED_DISP.has(t)) : !isOpenFinding(item))([act, st, disp].filter(Boolean)))
-      : (act !== 'auto-fixed' && act !== 'fixed' && Boolean(st || disp || act) && (!st || stClosed) && (!disp || VERIFIED_DISP.has(disp)) && (!act || act === 'closed' || act === 'resolved')))
+      : (Boolean(st || disp || act) && (!st || stClosed) && (!disp || VERIFIED_DISP.has(disp)) && (!act || act === 'closed' || act === 'resolved' || (st === 'verified_closed' && (act === 'fixed' || act === 'auto-fixed')))))
   );
   return { isOpen: !closed, isClosed: closed, isReopened, isReg, hasGate: false, isVerifiedOutsideDeferred: outsideDef };
 }

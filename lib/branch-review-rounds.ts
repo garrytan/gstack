@@ -4160,12 +4160,13 @@ export function unprovenFindingsAt(
 ): UnprovenFinding[] {
   const head = opts.head.toLowerCase(), base = resolveBaseBranch(cwd, opts.base);
   const tree = (opts.tree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '')).toLowerCase();
-  const canReadApprovals = hasApprovalsSource(resolveStateRoot(env), summary.slug, summary.branch, env);
+  const lineage = [...(summary.carried_lineage_logs ?? []).filter(l => l.branch !== summary.branch).map(l => ({ branch: l.branch, file: l.review_log_path })), { branch: summary.branch, file: summary.review_log }];
+  const readable = lineage.map(l => l.branch).filter(b => hasApprovalsSource(resolveStateRoot(env), summary.slug, b, env));
   let ruled: readonly RuledNote[] | undefined, gated: readonly GateDisposition[] | undefined;
-  const getRuled = () => (ruled ??= canReadApprovals ? readRuledNotes(cwd, env, summary.branch) : []);
-  const getGated = () => (gated ??= canReadApprovals ? readGateDispositions(cwd, env, summary.branch) : []);
+  const getRuled = () => (ruled ??= readable.flatMap(b => readRuledNotes(cwd, env, b)));
+  const getGated = () => (gated ??= readable.flatMap(b => readGateDispositions(cwd, env, b)));
   return blockingFindingsWithoutProof(cwd, env, {
-    reviewLog: summary.review_log, branchId: createHash('sha256').update(summary.branch).digest('hex'), stateRoot: resolveStateRoot(env),
+    reviewLogs: lineage.map(l => ({ file: l.file, branchId: createHash('sha256').update(l.branch).digest('hex') })), stateRoot: resolveStateRoot(env),
     head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
     isRuled: (finding, gate) => {
       const gateIds = gate ? new Set([finding]) : undefined;
@@ -4175,7 +4176,7 @@ export function unprovenFindingsAt(
 }
 
 export function unprovenFindingsReason(findings: readonly UnprovenFinding[], head: string): string {
-  return `earlier reviews left ${findings.length} blocking finding${findings.length === 1 ? '' : 's'} open that no later review has answered at ${head.slice(0, 12)}: ${findings.map(f => f.finding).join(', ')}. A clean review, a note, a lower severity or a changed line closes none: a review must record each id with status verified_closed and the evidence it checked, or its owner must rule on it (docs/review-policy.md#what-closes-a-finding)`;
+  return `earlier reviews left ${findings.length} blocking finding${findings.length === 1 ? '' : 's'} open that no later review has answered at ${head.slice(0, 12)}: ${findings.map(f => f.finding).join(', ')}. A clean review, a note, a lower severity or a changed line closes none: a review must record each id with status verified_closed and the evidence it checked, or its owner must rule on it${findings.some(f => f.gate) ? `; only its owner's gstack-approvals gate closes a gate finding (${findings.filter(f => f.gate).map(f => f.finding).join(', ')})` : ''} (docs/review-policy.md#what-closes-a-finding)`;
 }
 
 export type CapStopCheck =

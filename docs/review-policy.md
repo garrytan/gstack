@@ -369,10 +369,21 @@ only other files, a version stamp, a plain docs edit or a clean base merge keeps
 it; an edit to the file needs a new answer. A finding with no file needs its answer
 at the commit being shipped, or one that differs only by those carried changes.
 
+The same rule holds when the record moves. After a recorded branch rename the
+earlier branch's log, rulings and gate dispositions still count. A finding raised
+on uncommitted work never counts as already on the base branch. An earlier review
+that left findings open and whose saved findings file is gone or edited is held as
+`unreadable-review:<id>`, and a review log that exists and cannot be read as
+`unreadable-review-log:<name>`: restore the file, or have the next review read the
+current code and answer that id. Raising a finding again never lowers it from
+critical and never drops its gate tag.
+
 When the loop is otherwise done and an id is still unanswered, `gstack-review-plan`
 prints `EARLIER_OPEN:` lines and `NEXT: targeted` with one native reader, whose
 brief asks about those ids. It is not a review round, so the round cap does not
 stop it. A branch whose clean review ran before briefs carried ids needs only this.
+When only gate findings are left, no reader can close them, so the plan prints
+`NEXT: stop` and names `gstack-approvals gate`.
 
 A finding an author fixed before logging it is recorded `auto-fixed`, never open,
 so this rule does not cover it.

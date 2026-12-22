@@ -9,7 +9,9 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { evaluateDispatchGate, readBranchRoundSummary, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { checkoutTree, earlierOpenText } from '../lib/review-brief';
+import { blockingFindingsWithoutProof } from '../lib/review-finding-closure';
 import { readManifest } from '../lib/review-pass';
 import { runScriptSync } from '../lib/script-invocation';
 import { seedRecordedReview, withRecordedReview } from './helpers/recorded-review-fixture';
@@ -67,7 +69,7 @@ function branch() {
   const ok = (name: string, ...args: string[]) => { const r = bin(name, ...args); expect(r.status, `${name} ${args[0]}: ${r.err}${r.out}`).toBe(0); return r; };
   let since = new Date(Date.now() - 60_000).toISOString();
   const b = {
-    root, work, git, bin, ok, app, put,
+    root, work, env, git, bin, ok, app, put, log: () => path.join(state, 'projects', fs.readdirSync(path.join(state, 'projects'))[0]!, 'feat-reviews.jsonl'),
     head: () => git('rev-parse', 'HEAD'),
     commit: (file: string, text: string, message = 'change') => { put(file, text); git('commit', '-qam', message); },
     newRun: () => { Bun.sleepSync(1_100); since = new Date().toISOString(); },
@@ -92,7 +94,7 @@ function branch() {
     }),
     plan: () => JSON.parse(ok('gstack-review-plan', '--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--adversarial-ran', '--json').out),
     ship: (o: { ledgers?: string; body?: string } = {}) => {
-      git('push', '-qf', 'origin', 'feat');
+      git('push', '-qf', 'origin', 'HEAD');
       const loop = path.join(root, 'loop.json'), body = path.join(root, 'body.md');
       fs.writeFileSync(body, `## Summary\n\nChange.\n${o.body ?? ''}`);
       ok('gstack-review-scope', 'summary', '--since', since, ...(o.ledgers ? ['--run', o.ledgers] : ['--no-ledger']), '--base', 'main', '--out', loop);
@@ -188,7 +190,145 @@ onPosix('an open blocking finding does not disappear', () => {
   }, 120_000);
 });
 
+onPosix('an open blocking finding outlives its record moving', () => {
+  const savedFindings = (b: Branch) => { const dir = path.join(b.root, 's'); return path.join(dir, fs.readdirSync(dir).find(f => f.startsWith('findings-'))!); };
+  const moveOn = (b: Branch) => { b.commit('src/other.ts', `export const other = ${Date.now()};\n`); b.newRun(); };
+  const openIds = (b: Branch): string[] => (b.plan().earlier_open ?? []).map((f: Finding) => String(f.finding));
+
+  test('an earlier review whose findings file is gone or edited stays open until a review answers for it', () => {
+    for (const lose of [(f: string) => fs.rmSync(f), (f: string) => fs.writeFileSync(f, '')]) {
+      const b = branch();
+      b.review([critical], { file: true });
+      lose(savedFindings(b));
+      moveOn(b);
+      b.review([]);
+      const [id] = openIds(b);
+      expect(id).toStartWith('unreadable-review:');
+      expectRefused(b, id!);
+      b.review([b.closed({ fingerprint: id, severity: 'CRITICAL' })], { pass: 2 });
+      expectShips(b);
+    }
+  }, 180_000);
+
+  test('an unchanged findings file is read under today\'s rules when its row was counted under older ones, and a lost file with nothing open holds nothing', () => {
+    const b = branch(), privacy = { ...note(PRIVACY, 'HIGH'), summary: 'The projection discloses a private field.' };
+    b.review([privacy], { file: true });
+    const rows = fs.readFileSync(b.log(), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    fs.writeFileSync(b.log(), rows.map(x => `${JSON.stringify({ ...x, status: 'clean', unresolved: 0, critical_gaps: 0, findings_open: 0, findings_resolved: 1 })}\n`).join(''));
+    moveOn(b);
+    b.review([]);
+    expectRefused(b, PRIVACY);
+    fs.rmSync(savedFindings(b));
+    expect(openIds(b)).toEqual([]);
+  }, 120_000);
+
+  test('a review log that exists and cannot be read refuses instead of reading as empty', () => {
+    const b = branch();
+    b.review([critical]);
+    fs.rmSync(b.log());
+    fs.mkdirSync(b.log());
+    const found = blockingFindingsWithoutProof(b.work, b.env, { reviewLogs: [{ file: b.log(), branchId: 'b' }], stateRoot: path.join(b.root, 's'), head: b.head(), tree: b.git('rev-parse', 'HEAD^{tree}'), base: 'main', baseRef: 'origin/main', isRuled: () => false });
+    expect(found.map(f => f.finding)).toEqual(['unreadable-review-log:feat-reviews.jsonl']);
+    fs.rmdirSync(b.log());
+    expect(openIds(b)).toEqual([]);
+  }, 120_000);
+
+  test('a critical raised on uncommitted work at the base commit stays open once committed, and one whose commit landed does not', () => {
+    const b = branch();
+    b.git('reset', '-q', 'HEAD~1');
+    b.review([critical]);
+    b.git('commit', '-qam', 'feature');
+    moveOn(b);
+    b.review([]);
+    expectRefused(b, PRIVACY);
+
+    const landed = branch();
+    landed.review([critical]);
+    landed.git('push', '-q', 'origin', 'feat:main');
+    moveOn(landed);
+    landed.review([]);
+    expectShips(landed);
+  }, 180_000);
+
+  test('a recorded branch rename keeps its open finding, and the answer or ruling it already had', () => {
+    const renamed = (first: Finding, answer?: (b: Branch) => void): Branch => {
+      const b = branch();
+      b.review([first]);
+      answer?.(b);
+      moveOn(b);
+      b.review([], { recorded: true });
+      b.ok('gstack-review-continuity', 'snapshot', '--task', 'T1', '--base', 'main');
+      b.git('branch', '-m', 'renamed');
+      b.ok('gstack-review-continuity', 'transition', '--task', 'T1', '--from', 'feat', '--to', 'renamed', '--base', 'main');
+      return b;
+    };
+    const write = (b: Branch) => b.bin('gstack-ship-receipt', 'write', '--base', 'main', '--session-kind', 'unattended');
+    const open = renamed(critical), refused = write(open);
+    expect(refused.status).not.toBe(0);
+    expect(refused.err).toContain('RECEIPT_BLOCKER_OPEN');
+    expect(refused.err).toContain(PRIVACY);
+    expect(open.plan().next.step).not.toBe('done');
+    open.review([open.closed(critical)], { pass: 2 });
+    expectShips(open);
+    const answered = renamed(critical, b => b.review([b.closed(critical)], { pass: 2 })), kept = write(answered);
+    expect(openIds(answered)).toEqual([]);
+    expect(kept.status, kept.err).toBe(0);
+    expect(openIds(renamed(blockingHigh, b => { b.ok('gstack-approvals', 'rule', '--finding', CORRECTNESS, '--head', b.head(), '--reason', 'bounded and reversible', '--words', 'ship it as a note', '--by', 'Pat Reviewer'); }))).toEqual([]);
+  }, 240_000);
+
+  test('raising a critical again as a blocking HIGH does not make it closable by a deferral', () => {
+    const b = branch(), id = 'src/kept.ts:1:correctness';
+    b.review([raised(id, 'CRITICAL')]);
+    b.review([raised(id, 'HIGH')], { pass: 2 });
+    moveOn(b);
+    b.review([{ ...raised(id, 'HIGH'), blocking: false, action: 'deferred', locus: 'outside', scope: 'defer' }]);
+    expectRefused(b, id);
+  }, 120_000);
+
+  test('an open gate finding stops for its owner instead of paying for a reader whose answer cannot close it', () => {
+    const b = branch(), gate = { gate: 'RH-15', gate_id: 'gate-1' };
+    b.review([{ ...critical, ...gate }]);
+    b.review([critical], { pass: 2 });
+    moveOn(b);
+    b.review([]);
+    const plan = b.plan();
+    expect(plan.next.step).toBe('stop');
+    expect(plan.next.reason).toContain('gstack-approvals gate');
+    expect(plan.dispatches).toEqual([]);
+    expectRefused(b, PRIVACY);
+  }, 120_000);
+
+  test('an earlier open finding gets its reader when a platform review would otherwise stand in for every reader', () => {
+    const b = branch();
+    b.review([critical]);
+    b.git('checkout', '-q', 'main');
+    b.put('.gstack/ship-policy.json', `${JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(b.work, '.gstack/ship-policy.json'), 'utf8')), min_gstack_version: '1.94.30.0', review: { platform: 'on' } })}\n`);
+    b.git('commit', '-qam', 'turn on platform review');
+    b.git('push', '-q', 'origin', 'main');
+    b.git('checkout', '-qB', 'feat', 'main');
+    b.put('docs/guide.md', '# Guide\n\nRead this first.\n');
+    b.git('add', '-A'); b.git('commit', '-qm', 'docs');
+    const shim = path.join(b.root, 'gh-shim');
+    fs.mkdirSync(shim);
+    fs.writeFileSync(path.join(shim, 'gh'), `#!/bin/sh\ncase "$1" in\n  pr) echo '{"number":42}' ;;\n  api) echo '${JSON.stringify([[{ id: 99, user: { login: 'capy-ai[bot]' }, commit_id: b.head(), state: 'COMMENTED' }]])}' ;;\nesac\n`, { mode: 0o755 });
+    b.env.PATH = `${shim}:${b.env.PATH}`;
+    const plan = JSON.parse(b.ok('gstack-review-plan', '--base', 'main', '--gate-tagged', '0', '--pass', '0', '--last', 'none', '--pr', '42', '--json').out);
+    expect(plan.next.step).toBe('targeted');
+    expect(plan.dispatches).toHaveLength(1);
+    expect(plan.earlier_open.map((f: Finding) => f.finding)).toEqual([PRIVACY]);
+  }, 120_000);
+});
+
 onPosix('a finding that a review or its owner answers still ships', () => {
+  test('a below-critical blocker deferred on a file outside the PR ships', () => {
+    const b = branch(), kept = raised('src/kept.ts:1:correctness', 'HIGH');
+    b.review([kept]);
+    b.commit('src/other.ts', 'export const other = 3;\n');
+    b.newRun();
+    b.review([{ ...kept, blocking: false, action: 'deferred', locus: 'outside', scope: 'defer' }]);
+    expectShips(b);
+  }, 120_000);
+
   test('a real fix clears in the one review that runs anyway, across runs, with or without an action beside verified_closed', () => {
     const b = branch();
     b.review([critical, blockingHigh]);
@@ -197,6 +337,29 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     b.review([{ ...b.closed(critical), action: 'fixed' }, { ...b.closed(blockingHigh), action: 'closed' }]);
     expectShips(b);
   }, 120_000);
+
+  for (const action of ['fixed', undefined]) {
+    test(`confirming a fix again after its file changes never stops the branch, and a finding that comes back blocks it (action ${action ?? 'left out'})`, () => {
+      const b = branch(), sum = readBranchRoundSummary(b.work, b.env, { base: 'main' })!, rounds: Finding[] = [], rows: Finding[] = [];
+      for (const f of [sum.file, sum.review_log]) fs.mkdirSync(path.dirname(f), { recursive: true });
+      const pass = (state: 'open' | 'confirmed') => {
+        const n = rounds.length + 1, at = new Date(Date.now() - 3_600_000 + n * 60_000).toISOString();
+        b.commit('src/app.ts', b.app(`step ${n}`));
+        const head = b.head(), tree = b.git('rev-parse', 'HEAD^{tree}'), status = state === 'open' ? 'issues_found' : 'clean';
+        const gate = evaluateDispatchGate(b.work, b.env, { kind: 'pass', nextStep: 'full', base: 'main' })!;
+        expect(gate.allowed, `review ${n}: ${gate.reason}`).toBe(true);
+        rounds.push({ id: `r${n}`, pass_id: `p${n}`, round_kind: 'full', source: 'dispatch', head, tree, wtree: tree, started_at: at, completed_at: at, status, blocking_open: state === 'open' ? [PRIVACY] : [], evidence_paths: [] });
+        rows.push({
+          skill: 'review', via: 'ship', pass: n, commit_full: head, tree, wtree: tree, timestamp: at, status, completed: true, converged: true, review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree },
+          findings: [state === 'open' ? critical : { ...b.closed(critical), action }],
+        });
+        fs.writeFileSync(sum.file, JSON.stringify({ v: 1, branch: 'feat', slug: sum.slug, rounds, stops: [] }));
+        fs.writeFileSync(sum.review_log, rows.map(r => `${JSON.stringify(r)}\n`).join(''));
+        return unresolvedCapStopAt(b.work, b.env, { head, tree, base: 'main' }).blocked;
+      };
+      expect((['open', 'confirmed', 'confirmed', 'confirmed', 'open', 'confirmed'] as const).map(pass)).toEqual([true, false, false, false, true, false]);
+    }, 120_000);
+  }
 
   test('an answer counts when the same review raises something new, so only the new finding needs another answer', () => {
     const b = branch();
@@ -246,9 +409,9 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     expectRefused(b, PRIVACY);
   }, 120_000);
 
-  test('an owner ruling on the finding ships', () => {
+  for (const finding of [blockingHigh, raised(CORRECTNESS, 'CRITICAL')]) test(`an owner ruling on a ${finding.severity} finding ships`, () => {
     const b = branch();
-    b.review([blockingHigh]);
+    b.review([finding]);
     b.ok('gstack-approvals', 'rule', '--finding', CORRECTNESS, '--head', b.head(), '--reason', 'bounded and reversible', '--words', 'ship it as a note', '--by', 'Pat Reviewer');
     b.commit('src/other.ts', 'export const other = 3;\n');
     b.newRun();

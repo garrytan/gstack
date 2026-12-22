@@ -5,9 +5,12 @@
  * Reads the branch's whole review log and keeps each finding under its own id. A new /ship run, a clean review that does not answer it, a
  * lower severity, a note, a reworded category, a changed line or a fix trailer never closes one. What does: a later completed review that
  * records that id verified_closed (fixed, or no longer applies) with the evidence it checked, while the finding's files are unchanged
- * since; an owner ruling or gate disposition of that finding; or, below critical, a deferral of a file the PR does not touch.
+ * since; an owner ruling or gate disposition of that finding; or, below critical, a deferral of a file the PR does not touch. An earlier
+ * review whose open findings cannot be read any more is held as one finding of its own, so a lost file never reads as a clean review.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { makeLazyOutsideDiff } from './branch-review-starts';
 import { isAuthoritativeForChannel } from './lab-provenance';
@@ -45,26 +48,47 @@ function hasClosureEvidence(f: Row, commit: string): boolean {
   return (!at || at === commit) && ['reproducer_ref', 'reference', 'verification_receipt'].some(k => text(ev[k]) !== '');
 }
 
-export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string }
-interface OpenFinding extends UnprovenFinding { gate: boolean; paths: string[]; closures: Array<{ key: string; row: Row }> }
+export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string; gate?: true }
+interface OpenFinding extends Omit<UnprovenFinding, 'gate'> { gate: boolean; committed: boolean; paths: string[]; closures: Array<{ key: string; row: Row }> }
 
 export interface FindingClosureInput {
-  reviewLog: string; branchId: string; stateRoot: string; head: string; tree: string; base: string; baseRef: string;
+  reviewLogs: ReadonlyArray<{ file: string; branchId: string }>; stateRoot: string; head: string; tree: string; base: string; baseRef: string;
   isRuled: (finding: string, gate: boolean) => boolean;
 }
 
-function readBranchShipRows(cwd: string, env: Env, o: FindingClosureInput): Row[] {
+const lost = (finding: string, severity: string, summary: string) => [{ fingerprint: finding.replace(/\s/g, '-'), severity, summary, blocking: true, action: 'open' }];
+
+/** A row's saved findings. Bytes that match the row's digest are read under today's rules whatever its counts say; unreadable ones stay open when the row counted any. */
+function savedFindings(r: Row, stateRoot: string, cwd: string): Row {
+  const { status_source, findings_file, findings_sha256, session_kind } = r;
+  const h = hydrateRowFindings(findings_sha256 ? { status_source, findings_file, findings_sha256, session_kind } : r, { stateRoot, cwd, verifySha256: true });
+  if (h.ok) return { ...r, findings: h.findings, findings_from: findings_file };
+  const critical = Number(r.critical_gaps) > 0, count = Math.max(Number(r.findings_open) || 0, Number(r.critical_gaps) || 0);
+  if (!count) return r;
+  const id = createHash('sha256').update(JSON.stringify([findings_file, findings_sha256, r.timestamp, r.commit_full])).digest('hex').slice(0, 12);
+  return { ...r, findings: lost(`unreadable-review:${id}`, critical ? 'CRITICAL' : 'HIGH', `a review left ${count} finding${count === 1 ? '' : 's'} open and its saved findings cannot be read (${path.basename(text(findings_file)) || 'no file'}: ${h.reason})`) };
+}
+
+function readBranchShipRows(cwd: string, env: Env, stateRoot: string, source: { file: string; branchId: string }): Row[] {
   let log = '';
-  try { log = fs.readFileSync(o.reviewLog, 'utf8'); } catch { return []; }
+  try { log = fs.readFileSync(source.file, 'utf8'); } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' ? [] : [{ findings: lost(`unreadable-review-log:${path.basename(source.file)}`, 'CRITICAL', `the branch's review log cannot be read (${code})`) }];
+  }
   return log.split('\n').flatMap(line => {
     let r: Row;
     try { r = JSON.parse(line); } catch { return []; }
     if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !isAuthoritativeForChannel(r, env)) return [];
     const branch = (text(r.review_binding?.branch_id) || text(r.logged_branch_id)).toLowerCase();
-    if (branch && branch !== o.branchId) return [];
-    const h = r.status_source === 'derived' && !findingsOf(r).length ? hydrateRowFindings(r, { stateRoot: o.stateRoot, cwd, verifySha256: true }) : undefined;
-    return [h?.ok ? { ...r, findings: h.findings, findings_from: r.findings_file } : r];
+    if (branch && branch !== source.branchId) return [];
+    return [r.status_source === 'derived' && !findingsOf(r).length ? savedFindings(r, stateRoot, cwd) : r];
   });
+}
+
+/** The rows of every log this branch's history spans, oldest first: a recorded rename keeps the earlier branch's log. */
+function readShipRows(cwd: string, env: Env, o: FindingClosureInput): Row[] {
+  const rows = o.reviewLogs.flatMap(s => readBranchShipRows(cwd, env, o.stateRoot, s));
+  return o.reviewLogs.length > 1 ? rows.sort((a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0)) : rows;
 }
 
 /** A completed review of one committed tree, converged or not (it may have raised something else): what it says about a finding is about exactly that commit. */
@@ -73,6 +97,9 @@ function readsOneCommit(r: Row): boolean {
   return REVIEW_SKILLS.has(r.skill) && r.completed === true && (b?.state === 'verified' || b?.state === 'incomplete') && SHA.test(tree) && SHA.test(text(r.commit_full))
     && text(b.start_wtree).toLowerCase() === tree && text(b.end_wtree).toLowerCase() === tree;
 }
+
+/** The review read exactly its commit, so the finding is about committed code; on uncommitted work the row's commit is only the one beneath it. */
+const readsItsCommit = (r: Row): boolean => (text(r.wtree) ? text(r.wtree).toLowerCase() === text(r.tree).toLowerCase() : r.dirty !== true);
 
 const pathsOf = (f: Row, key: string): string[] => [...new Set([text(f.path), text(f.file), text(f.cause?.path), LOCATED.exec(key)?.[1] ?? ''].map(p => p.replace(/^\.\//, '')).filter(p => p && p !== '?'))];
 
@@ -83,13 +110,13 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
     for (const f of findingsOf(r)) {
       const key = findingKey(f);
       if (!key) continue;
-      const commit = text(r.commit_full).toLowerCase();
+      const commit = text(r.commit_full).toLowerCase(), held = open.get(key);
       if (holdsOpen(f, outsideDiff)) {
-        open.set(key, { finding: key, severity: text(f.severity) || 'unclassified', summary: text(f.summary) || text(f.title), commit, gate: hasGateTag(f), paths: pathsOf(f, key), closures: [] });
+        const severity = held && isRank4Severity(held.severity) ? held.severity : text(f.severity) || 'unclassified';
+        open.set(key, { finding: key, severity, summary: text(f.summary) || text(f.title), commit, gate: hasGateTag(f) || !!held?.gate, committed: readsItsCommit(r), paths: pathsOf(f, key), closures: [] });
         continue;
       }
       const state = classifyFindingState(f, { mode: 'disposition', outsideDiff });
-      const held = open.get(key);
       if (held && ((held.gate && hasGateTag(f) && (state.isClosed || rowGateDisposed(r, f))) || (state.isVerifiedOutsideDeferred && !isRank4Severity(held.severity)))) open.delete(key);
       else if (text(f.status).toLowerCase() === 'verified_closed' && state.isClosed && hasClosureEvidence(f, commit) && readsOneCommit(r)) {
         for (const x of open.values()) x.closures.push({ key, row: r });
@@ -114,7 +141,7 @@ function sameSpot(a: string, b: string): boolean {
 }
 
 export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingClosureInput): UnprovenFinding[] {
-  const open = collectOpen(readBranchShipRows(cwd, env, o), makeLazyOutsideDiff(cwd, o.base, env, o.head));
+  const open = collectOpen(readShipRows(cwd, env, o), makeLazyOutsideDiff(cwd, o.base, env, o.head));
   const known = new Map<string, boolean>();
   const once = (key: string, read: () => boolean): boolean => { const had = known.get(key); if (had !== undefined) return had; const v = read(); known.set(key, v); return v; };
   const ok = (args: string[]) => once(args.join('\0'), () => spawnSync('git', args, { cwd, timeout: 30_000 }).status === 0);
@@ -127,10 +154,10 @@ export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingCl
     return (located && isAncestor(at, o.head) && ok(['diff', '--quiet', '--no-ext-diff', '--no-textconv', at, o.head, '--', ...x.paths.map(p => `:(top,literal)${p}`)]))
       || carries(text(r.tree).toLowerCase());
   };
-  const answers = (x: OpenFinding, c: { key: string; row: Row }) => c.key === x.finding
-    || (sameSpot(c.key, x.finding) && c.key === movedTo(cwd, x.finding, x.commit, text(c.row.commit_full).toLowerCase()));
+  const at = (x: OpenFinding, commit: string) => (x.committed ? movedTo(cwd, x.finding, x.commit, commit) : x.finding);
+  const answers = (x: OpenFinding, c: { key: string; row: Row }) => c.key === x.finding || (sameSpot(c.key, x.finding) && c.key === at(x, text(c.row.commit_full).toLowerCase()));
   return open.filter(x => {
-    if (isAncestor(x.commit, o.baseRef) || (!x.gate && x.closures.some(c => answers(x, c) && stillHolds(x, c.row)))) return false;
-    return !o.isRuled(x.finding, x.gate) && !o.isRuled(movedTo(cwd, x.finding, x.commit, o.head), x.gate);
-  }).map(({ finding, severity, summary, commit }) => ({ finding, severity, summary, commit }));
+    if ((x.committed && isAncestor(x.commit, o.baseRef)) || (!x.gate && x.closures.some(c => answers(x, c) && stillHolds(x, c.row)))) return false;
+    return !o.isRuled(x.finding, x.gate) && !o.isRuled(at(x, o.head), x.gate);
+  }).map(({ finding, severity, summary, commit, gate }) => ({ finding, severity, summary, commit, ...(gate ? { gate: true as const } : {}) }));
 }
