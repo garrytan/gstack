@@ -176,7 +176,7 @@ export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingCl
   const at = (x: OpenFinding, commit: string) => (x.committed ? movedTo(cwd, x.finding, x.commit, commit) : x.finding);
   const answers = (x: OpenFinding, c: { key: string; row: Row }) => c.key === x.finding || (sameSpot(c.key, x.finding) && c.key === at(x, text(c.row.commit_full).toLowerCase()));
   let docsOnly: boolean | undefined;
-  const shipsNoCode = () => (docsOnly ??= needsNoReader(cwd, o.base, o.head));
+  const shipsNoCode = () => (docsOnly ??= needsNoReader(cwd, o.base, o.head, undefined, undefined, undefined, env));
   return open.filter(x => {
     if (x.committed && isAncestor(x.commit, o.baseRef)) return false;
     const answered = x.gate ? [] : x.closures.filter(c => (!x.byAuthor || c.row.skill === READER_ANSWER) && answers(x, c));
