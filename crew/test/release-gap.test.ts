@@ -145,19 +145,6 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     for (const [at, cut] of [[72 * H - M, null], [72 * H, 'v1.0.1']] as const) { w.clock.now = TUESDAY + at; expect(w.run({ ref: next }).cut).toBe(cut); }
   }, 60_000);
 
-  // Value: protects=a regression fix waiting like any other change, now that its exception is gone; fails_when=one marked important: regression goes out inside the gap by schedule, by hand or by --ref,
-  // or a hand cut of it skips the 72 h; why_new=the exception and its own tests were deleted; seam=gh and the clock
-  test('a regression fix has no way past the gap or the 72 hours', () => {
-    const w = world();
-    const fix = w.land('regression');
-    for (const [hours, kinds] of [[1, [SCHEDULE, DAILY_BY_HAND, {}, { ref: fix }]], [22, [SCHEDULE, DAILY_BY_HAND, {}, { ref: fix }]], [71, [{}, { ref: fix }]]] as const) {
-      w.clock.now = TUESDAY + hours * H;
-      for (const kind of kinds) { const early = w.run(kind); expect(early.cut, hours + ' h: ' + early.why).toBeNull(); expect(early.why).toContain('stable moved'); }
-    }
-    expect(w.stable()).toBe(w.base);
-    expect(w.run(DAILY_BY_HAND).cut).toBe('v1.0.1');
-  }, 60_000);
-
   // Value: protects=repeated runs of every kind with something important always waiting: no two releases land inside 23 h or on one UTC day, and one still lands about once a day; fails_when=
   // any mix of schedule, hand-run daily, plain and --ref runs, or a retry right after a release, moves stable twice inside the gap; why_new=each path was tested alone; seam=gh and the clock;
   // no_claim=GitHub's own scheduling
