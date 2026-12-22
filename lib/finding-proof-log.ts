@@ -8,7 +8,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { readBranchRoundSummary, unprovenFindingsAt } from './branch-review-rounds';
-import { closedByTest, proveFinding, type ClosedByTest, type ProofClaim, type ProofResult } from './finding-proof';
+import { branchRoundsPath } from './branch-rounds-path';
+import { closedByTest, FINDING_PROOF, proveFinding, type ClosedByTest, type ProofClaim, type ProofResult } from './finding-proof';
 import { stampToolProvenance } from './lab-provenance';
 import type { FindingClosureInput, UnprovenFinding } from './review-finding-closure';
 import { bodyShowing } from './shared-findings';
@@ -23,9 +24,16 @@ function openAt(cwd: string, env: Env, base?: string, onTested?: FindingClosureI
   const summary = root && head ? readBranchRoundSummary(root, env, { head, ...(base ? { base } : {}), ...(prBody ? { prBody } : {}) }) : null;
   return summary ? { root, head, summary, open: unprovenFindingsAt(root, env, summary, { head, onTested, ...(base ? { base } : {}) }) } : undefined;
 }
+/** Whether any review log of this project holds a recorded test; reading the branch's open findings takes seconds, and most branches have no test to look at. A renamed branch keeps its old log here too. */
+function anyRecorded(cwd: string, env: Env): boolean {
+  const dir = path.dirname(branchRoundsPath(cwd, env).reviewLog);
+  return fs.existsSync(dir) && fs.readdirSync(dir).some(f => f.endsWith('-reviews.jsonl') && fs.readFileSync(path.join(dir, f)).includes(`"${FINDING_PROOF}"`));
+}
+
 /** Each finding a recorded test closed at HEAD, beside that test, for the receipt; undefined when there is none. */
 export function testedFindings(cwd: string, env: Env, base: string): ClosedByTest[] | undefined {
   const closed: ClosedByTest[] = [];
+  if (!anyRecorded(cwd, env)) return;
   openAt(cwd, env, base, (finding, summary, proof) => closed.push(closedByTest(finding, summary, proof)));
   return closed.length ? closed : undefined;
 }
@@ -55,7 +63,7 @@ export function recordFindingProof(cwd: string, env: Env, o: { finding: string; 
 
 /** Run again each recorded test whose result was for an earlier commit; returns a line for each. */
 export function rerunFindingProofs(cwd: string, env: Env, base?: string): string[] {
-  const at = openAt(cwd, env, base);
+  const at = anyRecorded(cwd, env) ? openAt(cwd, env, base) : undefined;
   return (at?.open ?? []).filter(f => f.test && f.raised).map(f => {
     const done = record(at!, env, f, f.test!.file, f.test!.claim);
     return done.ok ? `FINDING_PROOF_RERUN: ${f.finding} test=${f.test!.file} still holds at ${at!.head.slice(0, 12)}`

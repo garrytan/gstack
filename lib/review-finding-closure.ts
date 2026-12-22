@@ -65,7 +65,7 @@ const onlyLacksCategory = (f: Row): boolean => isFiledAsNote(f) && statedCategor
 export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string; gate?: true; raised?: { commit: string; tree: string; paths: string[] }; test?: { file: string; claim: ProofClaim }; several?: number }
 /** What a row that only counts its blockers left unlisted; a later row of the same review that lists that many stands in for it. */
 interface Unlisted { skill: string; commit: string; count: number }
-interface OpenFinding extends Omit<UnprovenFinding, 'gate' | 'raised' | 'test' | 'several'> { several: number; gate: boolean; byAuthor: boolean; loggedAs?: string; unnamed: boolean; committed: boolean; tree: string; paths: string[]; closures: Array<{ key: string; row: Row; said: Row }>; proofs: Row[]; unlisted?: Unlisted; reader?: string }
+interface OpenFinding extends Omit<UnprovenFinding, 'gate' | 'raised' | 'test' | 'several'> { several: number; gate: boolean; byAuthor: boolean; claimed: boolean; loggedAs?: string; unnamed: boolean; committed: boolean; tree: string; paths: string[]; closures: Array<{ key: string; row: Row; said: Row }>; proofs: Row[]; unlisted?: Unlisted; reader?: string }
 
 export interface FindingClosureInput {
   reviewLogs: readonly RowSource[]; stateRoot: string; branch: string; head: string; tree: string; base: string; baseRef: string;
@@ -246,6 +246,8 @@ function commitOf(cwd: string, r: Row): string {
 }
 
 const UNLISTED = Symbol('unlisted');
+/** On the row that stands for findings a new log row calls verified_closed, whose own code nobody recorded. */
+const CLAIMED = Symbol('claimed');
 const unlistedIn = (f: Row): Unlisted | undefined => (f as { [UNLISTED]?: Unlisted })[UNLISTED];
 
 /**
@@ -335,11 +337,11 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
       // Two findings can carry one id, so the reviewer who answers it is shown what each of them said.
       const said = text(f.summary) || text(f.title), before = held && !held.closures.length ? held.summary : '', summary = !before || said.includes(before) ? said : before.includes(said) ? before : `${before} Also reported there: ${said}`;
       if (held?.byAuthor && byAuthor) held.summary = summary || held.summary;
-      if (raised || (!held && byAuthor)) {
+      if (raised || ((!held || held.claimed) && byAuthor)) {
         const severity = held && isRank4Severity(held.severity) ? held.severity : text(f.severity) || 'unclassified';
         const here = (sharing.get(key) ?? new Set<string>()).add(said);
         sharing.set(key, here);
-        open.set(key, { finding: key, several: Math.max(here.size, held?.several ?? 1), severity, summary, commit, gate: hasGateTag(f) || !!held?.gate, byAuthor: byAuthor || lowered(f) !== undefined, ...(lowered(f) ? { loggedAs: lowered(f) } : {}), unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), tree: treeRead(r), paths: pathsOf(f, key), closures: [], proofs: [], unlisted: unlistedIn(f), ...(f.unreadable === true ? { reader: text(r.role) } : {}) });
+        open.set(key, { finding: key, several: Math.max(here.size, held?.several ?? 1), severity, summary, commit, gate: hasGateTag(f) || !!held?.gate, byAuthor: byAuthor || lowered(f) !== undefined, claimed: CLAIMED in r, ...(lowered(f) ? { loggedAs: lowered(f) } : {}), unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), tree: treeRead(r), paths: pathsOf(f, key), closures: [], proofs: [], unlisted: unlistedIn(f), ...(f.unreadable === true ? { reader: text(r.role) } : {}) });
         continue;
       }
       if (r.via !== 'ship') continue;
@@ -403,7 +405,7 @@ export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput):
     const later = rows.findIndex(r => rowStart(r) > rowStart(u));
     rows.splice(later < 0 ? rows.length : later, 0, u);
   }
-  const open = collectOpen([{ commit_full: o.head, tree: o.tree, findings: claimed }, ...rows], makeLazyOutsideDiff(cwd, o.base, env, o.head));
+  const open = collectOpen([{ commit_full: o.head, tree: o.tree, [CLAIMED]: true, findings: claimed }, ...rows], makeLazyOutsideDiff(cwd, o.base, env, o.head));
   const known = new Map<string, boolean>();
   const once = (key: string, read: () => boolean): boolean => { const had = known.get(key); if (had !== undefined) return had; const v = read(); known.set(key, v); return v; };
   const ok = (args: string[]) => once(args.join('\0'), () => spawnSync('git', args, { cwd, timeout: 30_000 }).status === 0);
@@ -435,7 +437,7 @@ export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput):
   };
   const heldTree = (p: Row | undefined): boolean => !!p && (carries(text(p.after.tree).toLowerCase()) || shipsNoCode());
   /** A saved answer closes a finding only when it confirms a change to the code it was raised on and says why no test can show it; one saved before gstack asked still counts. */
-  const closes = (x: OpenFinding, c: OpenFinding['closures'][number]): boolean => c.said.untestable === undefined || (!!text(c.said.untestable) && text(c.row.tree).toLowerCase() !== raisedOn(x).tree);
+  const closes = (x: OpenFinding, c: OpenFinding['closures'][number]): boolean => c.said.untestable === undefined || (!!text(c.said.untestable) && (x.claimed || text(c.row.tree).toLowerCase() !== raisedOn(x).tree));
   let docsOnly: boolean | undefined;
   const shipsNoCode = () => (docsOnly ??= needsNoReader(cwd, o.base, o.head, undefined, undefined, undefined, env));
   const settled = new Set<string>();

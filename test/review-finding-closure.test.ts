@@ -268,7 +268,7 @@ onPosix('an open blocking finding outlives its record moving', () => {
     expect(open.plan().next.step).not.toBe('done');
     open.review([open.closed(critical)], { pass: 2 });
     expectShips(open);
-    const answered = renamed(critical, b => b.review([b.closed(critical)], { pass: 2 })), kept = write(answered);
+    const answered = renamed(critical, b => { b.commit('src/app.ts', b.app('fixed')); b.review([b.closed(critical)], { pass: 2 }); }), kept = write(answered);
     expect(openIds(answered)).toEqual([]);
     expect(kept.status, kept.err).toBe(0);
     expect(openIds(renamed(blockingHigh, b => { b.ok('gstack-approvals', 'rule', '--finding', CORRECTNESS, '--head', b.head(), '--reason', 'bounded and reversible', '--words', 'ship it as a note', '--by', 'Pat Reviewer'); }))).toEqual([]);
@@ -528,6 +528,7 @@ onPosix('a finding that a review or its owner answers still ships', () => {
   test('answers beside notes leave the row clean, and never stand in for an issue the row counted', () => {
     const b = branch();
     b.review([critical]);
+    b.commit('src/app.ts', b.app('fixed'));
     saveReaderAnswers(b, [String(critical.fingerprint)]);
     const answer = b.closed(critical), noted = note('src/other.ts:1:maintainability', 'INFORMATIONAL');
     saveReaderAnswers(b, [PRIVACY]);
@@ -667,7 +668,7 @@ onPosix('the reviewer is asked about each open finding by id', () => {
   }
 
   for (const [what, finding] of [['protected HIGH', raised(PRIVACY, 'HIGH')], ['MEDIUM note', note('src/app.ts:3:style')]] as const) {
-    test(`a ${what} logged under a mistyped id never locks its branch: its answers ship at the same commit, or a clean full review of the next one does`, () => {
+    test(`a ${what} logged under a mistyped id never locks its branch: ${finding.blocking ? 'its answers ship with the review of its fix, and not before' : 'its answers ship at the same commit'}, or a clean full review of the next one does`, () => {
       for (const again of [false, true]) {
         const b = branch(), run = path.join(b.root, 'run'), id = readPass(b, 1, finding), wrong = id.replace(/#\d+$/, '#7');
         b.review([{ ledger_id: wrong, severity: finding.severity, category: finding.category, action: 'noted', blocking: false }]);
@@ -680,6 +681,11 @@ onPosix('the reviewer is asked about each open finding by id', () => {
         if (again) readPass(b, 2, null);
         const answer = (o: Finding, pass: number) => b.review(open.map(fingerprint => b.closed({ fingerprint, severity: finding.severity, ...(fingerprint === wrong ? {} : o) })), { pass });
         if (finding.blocking) {
+          if (!again) {
+            expect(() => answer({ ledger_id: id }, 2)).toThrow('REVIEW_ANSWER_UNPROVEN');
+            b.commit('src/app.ts', b.app('fixed'));
+            readPass(b, 2, null);
+          }
           answer({}, 2);
           const unnamed = b.ship({ ledgers: run, refused: true });
           expect([unnamed.written, unnamed.err.includes(id)], unnamed.err).toEqual([false, true]);
