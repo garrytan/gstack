@@ -3,7 +3,7 @@
  * commit being shipped (docs/review-policy.md#what-closes-a-finding).
  *
  * Reads the branch's whole review log and keeps each finding under its own id. A new /ship run, a clean review that does not answer it, a
- * lower severity, a note, a reworded category, a changed line or a fix trailer never closes one. What does: a later completed review that
+ * lower severity, a note, a reworded category, a changed line, a fix trailer or its author's own fixed row never closes one. What does: a later completed review that
  * records that id verified_closed (fixed, or no longer applies) with the evidence it checked, while the finding's files are unchanged
  * since; an owner ruling or gate disposition of that finding; or, below critical, a deferral of a file the PR does not touch. An earlier
  * review whose open findings cannot be read any more is held as one finding of its own, so a lost file never reads as a clean review.
@@ -15,7 +15,7 @@ import type { Env } from './approval-record';
 import { makeLazyOutsideDiff } from './branch-review-starts';
 import { isFiledAsNote, statedCategory } from './finding-category';
 import { isAuthoritativeForChannel } from './lab-provenance';
-import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity } from './review-finding-state';
+import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity, mapSeverity } from './review-finding-state';
 import { rowGateDisposed } from './review-scope';
 import { checkStageTreeCarry } from './review-stage-carry';
 import { traceFinding } from './ruled-notes';
@@ -41,6 +41,11 @@ function findingKey(f: Row): string {
 
 const holdsOpen = (f: Row, outsideDiff: OutsideDiff): boolean =>
   findingBlocks(f) && classifyFindingState(f, { mode: 'disposition', outsideDiff }).isOpen && isOpenFinding(f);
+
+/** A critical or blocking HIGH its author logged as fixed, which no review has confirmed. */
+const awaitsConfirmation = (f: Row): boolean => findingBlocks(f) && !hasGateTag(f) && text(f.status).toLowerCase() !== 'verified_closed'
+  && !['medium', 'low', 'advisory'].includes(mapSeverity(f.severity, f.severity_tier) ?? '')
+  && [f.action, f.disposition, f.status].some(v => ['fixed', 'auto-fixed'].includes(text(v).toLowerCase()));
 
 /** A note below critical that blocks only because its row names no category; a later row for the same id may supply one. */
 const onlyLacksCategory = (f: Row): boolean => isFiledAsNote(f) && statedCategory(f) === '' && !isRank4Severity(f.severity) && !isRank4Severity(f.severity_tier)
@@ -116,7 +121,7 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
       const key = findingKey(f);
       if (!key) continue;
       const commit = text(r.commit_full).toLowerCase(), held = open.get(key);
-      if (holdsOpen(f, outsideDiff)) {
+      if (holdsOpen(f, outsideDiff) || (!held && awaitsConfirmation(f))) {
         const severity = held && isRank4Severity(held.severity) ? held.severity : text(f.severity) || 'unclassified';
         open.set(key, { finding: key, severity, summary: text(f.summary) || text(f.title), commit, gate: hasGateTag(f) || !!held?.gate, unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), paths: pathsOf(f, key), closures: [] });
         continue;

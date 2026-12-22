@@ -27,6 +27,7 @@ import { readBranchRoundSummary } from '../lib/branch-review-rounds';
 import { extractReceipt } from '../lib/ship-receipt';
 import { changeRunRecord } from '../lib/ship-run-record';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { answeredByReviewer } from './helpers/reviewer-answer';
 
 setDefaultTimeout(60_000);
 
@@ -390,7 +391,7 @@ describe('4-surface fresh-process CLI parity: clean negative controls', () => {
   test('genuine clean derived row passes all 4 surfaces cleanly', () => {
     const p = setupRepo('parity-clean-');
     const findingsFile = path.join(p.stateDir, 'clean-findings.jsonl');
-    const rawLine = JSON.stringify({ fingerprint: 'src/app.ts:1:fixed', severity: 'CRITICAL', blocking: true, action: 'fixed', disposition: 'fixed' }) + '\n';
+    const rawLine = JSON.stringify({ ...answeredByReviewer({ fingerprint: 'src/app.ts:1:fixed', severity: 'CRITICAL', blocking: true }), action: 'fixed', disposition: 'fixed' }) + '\n';
     fs.writeFileSync(findingsFile, rawLine);
     const derivedClean = makeReviewRow(p, {
       status: 'clean',
@@ -516,10 +517,10 @@ describe('4-surface fresh-process CLI parity: clean negative controls', () => {
       findings_resolved: 1,
     });
     delete derivedClean.findings;
-    writeLog(p, [derivedClean]);
+    writeLog(p, [derivedClean, makeReviewRow(p, { skill: 'review-fix-check', status: 'clean', timestamp: new Date(Date.parse(TS1) + 1000).toISOString(), findings: [answeredByReviewer({ fingerprint: 'src/app.ts:2:bug', severity: 'CRITICAL', blocking: true })] })]);
 
     const readOut = runBin(p.repo, 'gstack-review-read', []).out;
-    const readRow = JSON.parse(readOut.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+    const readRow = readOut.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l)).find(row => row.status_source === 'derived');
     expect(readRow.review_freshness?.status).toBe('CURRENT');
     expect(readRow.findings?.[0]?.status).toBe('fixed');
 
@@ -538,7 +539,7 @@ describe('4-surface fresh-process CLI parity: clean negative controls', () => {
   test('derived --findings disposition-only closure (disposition:fixed, no action) passes all 4 surfaces through real gstack-review-read', () => {
     const p = setupRepo('parity-disp-only-');
     const findingsFile = path.join(p.stateDir, 'disp-only-closed.jsonl');
-    const rawLine = JSON.stringify({ fingerprint: 'src/app.ts:3:bug', severity: 'CRITICAL', blocking: true, disposition: 'fixed' }) + '\n';
+    const rawLine = JSON.stringify({ ...answeredByReviewer({ fingerprint: 'src/app.ts:3:bug', severity: 'CRITICAL', blocking: true }), disposition: 'fixed' }) + '\n';
     fs.writeFileSync(findingsFile, rawLine);
     const derivedClean = makeReviewRow(p, {
       status: 'clean',

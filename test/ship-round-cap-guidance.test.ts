@@ -22,6 +22,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { readManifest } from '../lib/review-pass';
 import { locate as locateApprovals } from '../lib/approval-record';
 import { ensureRecordedReview, seedRecordedReview, withRecordedReview } from './helpers/recorded-review-fixture';
+import { answeredByReviewer } from './helpers/reviewer-answer';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(REPO_ROOT, 'bin', name);
@@ -161,7 +162,7 @@ function buildCappedBaseline(name: string) {
     { fingerprint: 'src/billing.ts:1:r2-f2', severity: 'HIGH', action: 'open', blocking: true },
     { fingerprint: 'src/billing.ts:1:r2-f3', severity: 'HIGH', action: 'open', blocking: true },
   ];
-  logReview(repo, env, 'review', { pass: 2, status: 'issues_found', findings: r2Findings });
+  logReview(repo, env, 'review', { pass: 2, status: 'issues_found', findings: [answeredByReviewer({ fingerprint: 'src/auth.ts:1:r1-len', severity: 'HIGH', blocking: true }), ...r2Findings] });
   logReview(repo, env, 'codex-review', { pass: 2, status: 'issues_found', findings: r2Findings });
 
   // Owner fixes 2 findings + defers 1, commits with Review-Finding trailers -> H3

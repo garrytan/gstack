@@ -57,6 +57,7 @@ import {
 import { gitArgvIn } from './helpers/scratch-repo';
 import { host, runPass } from './helpers/review-pass-harness';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
+import { answeredByReviewer } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -357,6 +358,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       issues_found: 2,
       critical: 2,
       findings: [
+        answeredByReviewer({ fingerprint: 'src/app.ts:1:r1-bug', severity: 'CRITICAL', blocking: true }),
         { fingerprint: 'src/app.ts:2:red-team', severity: 'CRITICAL', action: 'open', blocking: true },
         { fingerprint: 'src/app.ts:3:red-team', severity: 'CRITICAL', action: 'open', blocking: true },
       ],
@@ -887,7 +889,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', roMfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
     completeReadersInStage(f, roMfPath, new Set(['voices']), t3);
     const { stagesOut, targetedOut } = judgeAndVerify(f, roMfPath);
-    logReviewRow(f, 'review', { pass: 3, status: 'clean', findings: [] });
+    logReviewRow(f, 'review', { pass: 3, status: 'clean', findings: ['src/billing.ts:2:r1', 'src/billing.ts:2:r2'].map(fingerprint => answeredByReviewer({ fingerprint, severity: 'CRITICAL', blocking: true })) });
     logReviewRow(f, 'adversarial-review', { pass: 3, status: 'clean', findings: [] });
 
     // Clean completion certifies H3 evidence without incrementing fix-round churn (rounds === 2) and unblocks receipt write
@@ -960,7 +962,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']).status).toBe(EXIT.ok);
     completeReadersInStage(f, p2Mf, new Set(['voices']), t6Line);
     judgeAndVerify(f, p2Mf);
-    logReviewRow(f, 'review', { pass: 2, status: 'clean', findings: [] });
+    logReviewRow(f, 'review', { pass: 2, status: 'clean', findings: [answeredByReviewer({ fingerprint: 'src/billing.ts:2:h5-core', severity: 'CRITICAL', blocking: true })] });
     logReviewRow(f, 'adversarial-review', { pass: 2, status: 'clean', findings: [{
       fingerprint: 'src/billing.ts:2:h5-voice-blocker', severity: 'CRITICAL', blocking: true, status: 'verified_closed',
       evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/billing.ts:2', verification_receipt: 'reviewer: read the fixed code' },

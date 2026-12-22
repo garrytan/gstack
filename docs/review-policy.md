@@ -381,6 +381,11 @@ A HIGH note that is open only because it names no category is answered by a late
 row for the same id that names an ordinary one. A critical, or a finding that was
 ever logged as blocking, is not.
 
+A critical or blocking HIGH that its author logged as `fixed` or `auto-fixed`
+counts as open too, even when no review ever logged it as open. The review its fix
+gets anyway is asked about it by id. A `MEDIUM` or a note its author fixed needs
+no answer.
+
 Nothing else closes one: not a lower severity, a note, a reworded category, a new
 run, a clean review that does not mention it, a changed line, a `Review-Finding:`
 trailer or an `auto-fixed` row. Those are evidence for the reviewer who answers.

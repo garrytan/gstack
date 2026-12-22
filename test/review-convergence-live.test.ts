@@ -4514,7 +4514,7 @@ EOF`);
       runCase("feat/r2-out-def", (fx, h) => logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "clean", completed: true, converged: true, findings: [answered, { fingerprint: "untouched.ts:1:bug", severity: "CRITICAL", locus: "outside", scope: "defer", action: "deferred", blocking: true, path: "untouched.ts", line: 1 }] }), "master"),
       runCase("feat/r2-der-fix", (fx, h) => {
         const f = path.join(fx.stateRoot, "r2f.jsonl");
-        fs.writeFileSync(f, JSON.stringify({ schema_version: 1, run: "r1", id: "F-f", phase: "review", voice: "native", severity: "Critical", title: "F", file: "app.ts", line: 1, disposition: "fixed" }) + "\n" + JSON.stringify({ schema_version: 1, run: "r1", id: "F-b", phase: "review", voice: "native", title: "B", file: "app.ts", line: 1, ...answered }) + "\n");
+        fs.writeFileSync(f, JSON.stringify({ schema_version: 1, run: "r1", id: "F-f", phase: "review", voice: "native", severity: "Critical", title: "F", file: "app.ts", line: 1, disposition: "fixed", status: "verified_closed", evidence: answered.evidence }) + "\n" + JSON.stringify({ schema_version: 1, run: "r1", id: "F-b", phase: "review", voice: "native", title: "B", file: "app.ts", line: 1, ...answered }) + "\n");
         logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "clean", completed: true, converged: true, findings: [] }, {}, f);
       }),
     ];

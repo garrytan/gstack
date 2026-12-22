@@ -62,6 +62,8 @@ function fixture() {
   git('push', '-qu', 'origin', branch);
   const head = git('rev-parse', 'HEAD');
   const tree = git('rev-parse', 'HEAD^{tree}');
+  ok('review-log', '--finish', ok('review-log', '--start', 'review-fix-check'), JSON.stringify({ ...pass, skill: 'review-fix-check', findings: [{ id: 'first', severity: 'CRITICAL', status: 'verified_closed',
+    evidence: { revision_sha: head, reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'worker.ts:1', verification_receipt: 'reader: size is 1' } }] }));
   const run = path.join(root, 'second');
   fs.mkdirSync(run);
   const since = new Date().toISOString();
@@ -72,7 +74,7 @@ function fixture() {
   const summarize = (...extra: string[]) => call('review-scope', 'summary', '--run', run, '--base', 'main', '--since', since, '--json', '--out', summary, ...extra);
   const changeRow = (patch: object) => {
     const rows = lines(log);
-    Object.assign(rows[1], patch);
+    Object.assign(rows[2], patch);
     fs.writeFileSync(log, rows.map(r => JSON.stringify(r) + '\n').join(''));
   };
   return { repo, work, root, log, head, tree, run, since, primary, ledger, judged, summary, call, ok, start, summarize, changeRow };
@@ -199,12 +201,12 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     const derivedFile = path.join(f.run, 'derived-findings.jsonl');
     fs.writeFileSync(derivedFile, JSON.stringify({ fingerprint: 'worker.ts:1:check', severity: 'CRITICAL', action: 'open', blocking: true }) + '\n');
     expect(f.call('review-log', '--finish', token, '--findings', derivedFile, JSON.stringify({ ...pass, findings: undefined, completed: true, converged: false, critical: 2 })).err).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
-    expect(lines(f.log)).toHaveLength(1);
+    expect(lines(f.log)).toHaveLength(2);
     expect(f.call('review-log', '--finish', token, '--findings', derivedFile, JSON.stringify({ ...pass, findings: undefined, completed: true, converged: false, critical: 1 })).status).toBe(0);
-    expect(lines(f.log)[1].status_source).toBe('derived');
+    expect(lines(f.log)[2].status_source).toBe('derived');
     const token2 = f.start();
     expect(f.call('review-log', '--finish', token2, JSON.stringify(pass)).status).toBe(0);
-    expect(lines(f.log)[2].review_binding.state).toBe('verified');
+    expect(lines(f.log)[3].review_binding.state).toBe('verified');
   }, 60_000);
 
   test('only the original, unique clean run can recover a missing association, without changing its log', () => {
@@ -241,7 +243,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     fs.mkdirSync(path.join(f.run, 'p2-voices'));
     expect(f.summarize(legacy).err).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
     fs.rmdirSync(path.join(f.run, 'p2-voices'));
-    const saved = lines(f.log)[1];
+    const saved = lines(f.log)[2];
     const wholeSec = saved.review_binding.started_at.replace(/\.\d+Z$/, 'Z');
     f.changeRow({ timestamp: wholeSec });
     expect(f.summarize(legacy).status).toBe(0);

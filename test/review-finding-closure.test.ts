@@ -423,6 +423,35 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     expect(r.written, r.err).toBe(true);
   }, 120_000);
 
+  for (const [how, row, file] of [
+    ['a critical logged only as auto-fixed', { ...critical, action: 'auto-fixed' }, false],
+    ['a blocking HIGH logged only as fixed', { ...blockingHigh, action: 'fixed' }, false],
+    ['a critical whose saved finding says only disposition fixed', { ...critical, action: undefined, disposition: 'fixed' }, true],
+    ['a critical whose saved finding says only status fixed', { ...critical, action: undefined, status: 'fixed' }, true],
+  ] as Array<[string, Finding, boolean]>) {
+    test(`${how} is asked about in the review its fix gets anyway, and ships once that review answers it`, () => {
+      const b = branch(), id = String(row.fingerprint), first = b.head();
+      b.review([row], { file });
+      b.commit('src/app.ts', b.app('fixed'));
+      const next = JSON.parse(b.ok('gstack-review-plan', '--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', first, '--json').out);
+      expect([next.next.step, JSON.stringify(next.earlier_open)]).toEqual(['full', expect.stringContaining(id)]);
+      b.newRun();
+      b.review([]);
+      expectRefused(b, id);
+      b.review([b.closed({ ...row, disposition: undefined })], { pass: 2 });
+      expectShips(b);
+    }, 120_000);
+  }
+
+  test('a MEDIUM or a note its author fixed needs no answer', () => {
+    const b = branch();
+    b.review([raised(CORRECTNESS, 'MEDIUM', { action: 'fixed' }), { ...note('src/app.ts:2:testing', 'HIGH'), action: 'fixed' }]);
+    b.commit('src/app.ts', b.app('fixed'));
+    b.newRun();
+    b.review([]);
+    expectShips(b);
+  }, 120_000);
+
   test('controls: a clean review, and an ordinary HIGH first recorded as a note', () => {
     const b = branch();
     b.review([note(CORRECTNESS, 'HIGH')]);

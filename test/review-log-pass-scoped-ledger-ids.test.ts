@@ -13,6 +13,7 @@ import { promptHash } from '../lib/review-brief-check';
 import { extractReceipt } from '../lib/ship-receipt';
 import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { answeredByReviewer } from './helpers/reviewer-answer';
 
 setDefaultTimeout(120_000);
 const BIN = path.dirname(RELEASE);
@@ -164,7 +165,7 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     writeLedgerPass(path.join(runDir, 'p2'), [['specialist-batched', 'NO FINDINGS']], readTree());
     expect(run('gstack-review-log', [JSON.stringify({
       skill: 'review', timestamp: new Date().toISOString(), via: 'ship', pass: 2, review_scope: 'frozen',
-      completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [],
+      completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [answeredByReviewer({ fingerprint: 'src/a.ts:10:interaction-states', severity: 'CRITICAL', blocking: true })],
     }), '--finish', s2]).status).toBe(0);
 
     // Pass 3: leaves src/b.ts:20 open
@@ -342,7 +343,7 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
         commit: commit2.slice(0, 7), commit_full: commit2, tree: tree2, wtree: tree2,
         completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0,
         review_binding: { state: 'verified', start_wtree: tree2, end_wtree: tree2, started_at: ts(3) },
-        findings: [],
+        findings: [answeredByReviewer({ fingerprint: 'src/a.ts:10:outside-voice', severity: 'CRITICAL', blocking: true })],
       },
     ];
     fs.writeFileSync(logFileOf(f, run), legacyRows.map(r => JSON.stringify(r) + '\n').join(''));
@@ -458,7 +459,7 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
         commit: commit2.slice(0, 7), commit_full: commit2, tree: tree2,
         completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0,
         review_binding: { state: 'incomplete', start_wtree: tree2, end_wtree: tree2, started_at: ts(2) },
-        findings: [{ fingerprint: 'src/b.ts:23:skipped-transition', severity: 'CRITICAL', blocking: true, action: 'open', raised_by: 'specialist', ledger_id: 'specialist-batched#1' }],
+        findings: [answeredByReviewer({ fingerprint: 'src/a.ts:10:first-issue', severity: 'CRITICAL', blocking: true }), { fingerprint: 'src/b.ts:23:skipped-transition', severity: 'CRITICAL', blocking: true, action: 'open', raised_by: 'specialist', ledger_id: 'specialist-batched#1' }],
       },
     ];
     fs.writeFileSync(logFileOf(f, run), legacyRows.map(r => JSON.stringify(r) + '\n').join(''));

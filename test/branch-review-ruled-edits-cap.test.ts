@@ -41,6 +41,7 @@ import {
 } from '../lib/branch-review-rounds';
 import { gitArgvIn } from './helpers/scratch-repo';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
+import { answeredByReviewer } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -209,7 +210,7 @@ function logReviewRow(
     status: 'clean' | 'issues_found';
     pass?: number;
     converged?: boolean;
-    findings?: Array<{ id?: string; fingerprint?: string; severity: string; action: string; blocking?: boolean; summary?: string }>;
+    findings?: Array<{ id?: string; fingerprint?: string; severity: string; action?: string; blocking?: boolean; summary?: string }>;
   },
 ): void {
   const start = runBin(f, 'gstack-review-log', ['--start', skill]);
@@ -240,7 +241,7 @@ function completeRound(
     status: 'clean' | 'issues_found';
     pass: number;
     converged?: boolean;
-    findings?: Array<{ id?: string; fingerprint?: string; severity: string; action: string; blocking?: boolean }>;
+    findings?: Array<{ id?: string; fingerprint?: string; severity: string; action?: string; blocking?: boolean }>;
   },
 ): string {
   const res = runBin(f, 'gstack-review-dispatch', [
@@ -321,9 +322,9 @@ function reachCappedH7(
           status: 'issues_found',
           pass: 2,
           converged: false,
-          findings: [{ id: opts.r2Blocker, fingerprint: opts.r2Blocker, severity: 'CRITICAL', action: 'open', blocking: true }],
+          findings: [answeredByReviewer({ id: 'R1-1', severity: 'CRITICAL', blocking: true }), { id: opts.r2Blocker, fingerprint: opts.r2Blocker, severity: 'CRITICAL', action: 'open', blocking: true }],
         }
-      : { status: 'clean', pass: 2, converged: true },
+      : { status: 'clean', pass: 2, converged: true, findings: [answeredByReviewer({ id: 'R1-1', severity: 'CRITICAL', blocking: true })] },
   );
   expect(readBranchRoundSummary(f.dir, f.env)?.rounds).toBe(2);
 
@@ -850,7 +851,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     f.git('commit', '-qm', 'fix: round 1');
     const h6 = f.head();
     completeRound(f, path.join(f.workDir, 'run/p2'), 'p2', ['--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1], {
-      status: 'clean', pass: 2, converged: true,
+      status: 'clean', pass: 2, converged: true, findings: [answeredByReviewer({ id: 'R1-1', severity: 'CRITICAL', blocking: true })],
     });
     // H7 deletes branch-added src/secrets.ts and edits src/billing.ts
     fs.unlinkSync(path.join(f.dir, 'src/secrets.ts'));
