@@ -232,7 +232,7 @@ function review(t: Target, p: Pull, row: Row, block: Block, repoKeys: readonly s
       if (!bodyBound.ok) {
         block('review', 'ship_receipt', `Run /gstack-ship: ${bodyBound.code}`);
       } else if (hasLocalHead) {
-        const bound = bindShippedReceipt(process.cwd(), `origin/${t.base}`, p.body ?? '', String(p.number), [row.head]);
+        const bound = bindShippedReceipt(process.cwd(), `origin/${t.base}`, p.body ?? '', String(p.number), [row.head], false, !!remoteReady?.review);
         if (!bound.ok) {
           block('review', 'ship_receipt', `Run /gstack-ship: ${bound.code}`);
         } else {

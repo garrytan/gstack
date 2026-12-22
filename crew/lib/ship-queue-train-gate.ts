@@ -62,12 +62,13 @@ export function gatedChain(nonce: string, prefixes: readonly TrainPrefix[], stam
  * bindShippedReceipt for a train slot. A conditional receipt (its base_red block) binds only for a slot whose READY
  * carried the condition (`ready --base-red --fixer`): the owner-exception and review-depth checks then run on the
  * receipt without that block, so the condition is the READY's to carry and every other check still applies.
+ * Every caller then checks the READY note's review (lib/ready-review.ts), so a receipt that names no reviewer run is not refused here.
  */
 export function bindTrainReceipt(root: string, baseRef: string, body: string, pr: string, accepted: readonly string[], conditional: boolean): ReturnType<typeof bindShippedReceipt> {
-  const b = bindShippedReceipt(root, baseRef, body, pr, accepted);
+  const b = bindShippedReceipt(root, baseRef, body, pr, accepted, false, true);
   if (b.ok || b.code !== 'QUEUE_RECEIPT_CONDITIONAL' || !conditional) return b;
   const { base_red: _, ...rest } = extractReceipt(body).receipt!;
-  return bindShippedReceipt(root, baseRef, placeReceipt(body, rest as ShipReceipt), pr, accepted);
+  return bindShippedReceipt(root, baseRef, placeReceipt(body, rest as ShipReceipt), pr, accepted, false, true);
 }
 
 /** Per-run price reservation of a command gate: its timeout plus overhead, at the list price. */

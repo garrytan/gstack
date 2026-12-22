@@ -123,12 +123,15 @@ describe('verify, freeze, repair and clear', () => {
     setPrBody(fx, '1', shippedBody('1', stamped));
     expect(v().out).toContain(`SHIP_RECEIPT: pr=1 head=${stamped.slice(0, 12)} version=- base=main passes=1 blocking_found=0 deferred=0 (binds the current head)`);
     setPrBody(fx, '1', shippedBody('1', stamped, { review_loop: undefined }));
+    expect(v().out).toContain('MERGE_CONDITION:');
+    readyReceipt(fx, '1', h1, { review: null });
     const unreviewed = v();
-    expect(unreviewed.err).toMatch(/REVIEW_SUBSTANTIVE_MISSING: .*\(QUEUE_RECEIPT_STALE\)/);
+    expect(unreviewed.err).toMatch(/does not say whether reviewers ran.*\(QUEUE_NOT_READY\)/);
     expect(unreviewed.out).not.toContain('MERGE_CONDITION:');
+    readyReceipt(fx, '1', h1);
     setPrBody(fx, '1', shippedBody('1', stamped, { review_loop: { passes: 2, blocking_found: 0, deferred: 0, scope: 'frozen', ledgers_read: 2 } }));
     const typed = v();
-    expect(typed.err).toMatch(/counts passes=2 .*but the READY note recorded passes=1.*\(QUEUE_NOT_READY\)/);
+    expect(typed.err).toMatch(/counts passes=2 .*more than the READY note recorded: passes=1.*\(QUEUE_NOT_READY\)/);
     expect(typed.out).not.toContain('MERGE_CONDITION:');
     setPrBody(fx, '1', shippedBody('1', stamped));
     const saved = fx.read().prs['1'];

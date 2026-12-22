@@ -45,7 +45,7 @@ import {
 } from '../crew/lib/ship-queue-gate';
 import { wtreeFingerprint } from './script-invocation';
 import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
-import { notedReview, nowIso, persistReadyReceipt, readyNoteUnpushed, readyPath, repoIdentity } from '../crew/lib/ship-queue-train-record';
+import { newestReady, nowIso, persistReadyReceipt, readyNoteUnpushed, readyPath, repoIdentity } from '../crew/lib/ship-queue-train-record';
 import { buildReceipt, type TreeReceipt } from './tree-receipt';
 import { gateAcceptance } from './gate-dispositions';
 import { readyReview, readyReviewLine, type ReadyReview } from './ready-review';
@@ -413,7 +413,8 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   if (foreign) { pregateOk = false; accepted = null; pregateLine += ` — ${foreign} (PREGATE_REMOTE_UNCLEARED)`; }
   const hasHeadRefNameKey = Object.prototype.hasOwnProperty.call(info, 'headRefName');
   const prBranch = typeof info.headRefName === 'string' && info.headRefName.trim() ? info.headRefName.trim() : undefined;
-  const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', o.pr, acceptedReceiptHeads(ctx, policy, head, info.body ?? ''));
+  const notesReview = !!(policy.policy.train || policy.policy.changelog_fragments);
+  const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', o.pr, acceptedReceiptHeads(ctx, policy, head, info.body ?? ''), false, notesReview);
   const gates = receipt.ok ? gateAcceptance({ cwd: ctx.repoRoot, branch: prBranch ?? '', pin: head, body: info.body ?? '', receipt: receipt.receipt }) : null;
   const capStop = (() => {
     if (!receipt.ok) return { blocked: false as const };
@@ -471,8 +472,8 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   if (plan.line) lines.push(plan.line);
   if (plan.failure) return fail(plan.failure, lines, run);
   const repo = repoIdentity(ctx.repoRoot);
-  const reviewed = policy.policy.train || policy.policy.changelog_fragments
-    ? readyReview(ctx.repoRoot, ctx.base, o.pr, receipt.receipt, head, () => notedReview(ctx.repoRoot, ctx.remote ?? 'origin', repo.keys, o.pr, head)) : undefined;
+  const reviewed = notesReview
+    ? readyReview(ctx.repoRoot, ctx.base, o.pr, receipt.receipt, head, () => newestReady(ctx.repoRoot, ctx.remote ?? 'origin', repo.keys, o.pr, head)) : undefined;
   if (reviewed && 'failure' in reviewed) return fail(reviewed.failure, lines, run);
   if (reviewed) lines.push(readyReviewLine(reviewed.review));
   if (!policy.policy.train && policy.policy.changelog_fragments) {

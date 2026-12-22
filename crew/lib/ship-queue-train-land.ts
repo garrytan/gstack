@@ -40,7 +40,7 @@ import { landPlan } from '../../lib/plan-record';
 import { readyReviewFailure } from '../../lib/ready-review';
 import { extractReceipt } from '../../lib/ship-receipt';
 import { landMessage, mergeArgs, messageLines } from '../../lib/squash-message';
-import { TERMINAL_STATES, activeFreeze, attemptsOf, freezeLockCleared, loadReady, notedReview, nowIso, trainFile, type LandingRecord, type TrainRecord } from './ship-queue-train-record';
+import { TERMINAL_STATES, activeFreeze, attemptsOf, freezeLockCleared, loadReady, newestReady, nowIso, trainFile, type LandingRecord, type TrainRecord } from './ship-queue-train-record';
 import { fetchBase, fetchTrainBranch, findTrain, frozenLines, nextFor, outFailed, outPending, outRefused, save, trainEnv, type TrainEnv, type TrainOut } from './ship-queue-train';
 import { confirmMerged, stopped } from './ship-queue-train-verify';
 
@@ -198,7 +198,7 @@ function confirmed(s: Slot, mainSha: string, line: string): TrainOut {
 function slotReady(s: Slot, info: PrInfo): TrainOut | null {
   const pr = s.t.slots[s.i]!.pr;
   const receipt = extractReceipt(info.body).receipt;
-  const unreviewed = receipt && readyReviewFailure(pr, receipt, notedReview(s.env.ctx.repoRoot, s.env.remote, s.env.repo.keys, pr, s.pin), s.pin);
+  const unreviewed = receipt && readyReviewFailure(pr, receipt, newestReady(s.env.ctx.repoRoot, s.env.remote, s.env.repo.keys, pr, s.pin), s.pin);
   if (unreviewed) return outRefused(unreviewed, s.lines, unreviewed.fix, s.run);
   const plan = landPlan({ env: process.env, policyValue: s.env.policy.policy.plan_record, record: loadReady(s.env.repo.keys, pr, s.pin)?.plan, body: info.body });
   if (plan.line) s.lines.push(plan.line);

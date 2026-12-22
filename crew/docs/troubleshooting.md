@@ -2916,9 +2916,9 @@ GitHub's macOS runner queue.
 **Fix.** Commit and push, wait for CI on that head, rerun
 `gstack-pregate run --allow-repo-commands` when the tree changed, then rerun
 `gstack-ship-queue ready --pr <n>`. The block it prints before refusing shows
-which line is not yet true. When the message names the READY note or the review record, run
-`ready` again on the machine that holds the pull request's review files; if that machine is
-gone, run /gstack-ship again. For `train land`, do what `NEXT:` says, then rerun
+which line is not yet true. When the message says an older gstack wrote the READY note,
+run the command it prints on the machine that reviewed the pull request; the installed gstack
+may be too old to help. If that machine is gone, run /gstack-ship again. For `train land`, do what `NEXT:` says, then rerun
 the same `train land` command; it adopts its own journaled stamp commit. For a
 trial-merge fetch timeout, fetch the named refs by hand
 (`git fetch origin <ref>`) or raise `GSTACK_TRIAL_FETCH_TIMEOUT_MS`, then

@@ -239,11 +239,14 @@ as it does under a train, because `land` reads the note on origin.
 The note also records the review `ready` read on this machine, with the check
 `gstack-ship-receipt write` runs, and `ready` prints it as `READY_REVIEW:`:
 `reviewed` with its counts, `platform`, or `not_required` for a docs-only change the
-review plan runs no reviewer on. `land`, `land --pin`, `verify --pin`, `train build`,
-`train land` and `verify --train` refuse a receipt whose counts differ from the note,
-and a note without a review (an older gstack wrote it), with `QUEUE_NOT_READY`: run
-`ready` again on the machine that holds the review files. On any other machine `ready`
-keeps the review origin's note already records for that head. The note is public, so it
+review plan runs no reviewer on. The note is what landing goes by, so a receipt an older
+gstack wrote without naming its reviewer run still lands once `ready` has read that run.
+`land`, `land --pin`, `verify --pin`, `train build`, `train land` and `verify --train`
+refuse with `QUEUE_NOT_READY` a receipt that counts more passes than the note, and a note
+without a review (an older gstack wrote it). That refusal prints the command to run on the
+machine that reviewed the pull request, from its checkout: it runs `ready` from a fresh
+clone of gstack's main, because the installed gstack may be the one that wrote the note.
+On any other machine `ready` keeps the review origin's note already records for that head. The note is public, so it
 holds commits, counts, reviewer roles, model names and hashes, never a reviewer's words,
 a file path or a machine name. A release PR needs no READY note, so none of this applies
 to it. The note is not signed: someone who can push to `refs/notes/gstack-trains` can

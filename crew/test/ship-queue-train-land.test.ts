@@ -81,13 +81,13 @@ describe('stamped trains: build and land', () => {
     expect(fx.read().prs['1']).not.toMatchObject({ state: 'MERGED' });
   }, 300_000);
 
-  test('train build and train land refuse a slot whose READY note names no reviewers, or fewer than its receipt counts, and push nothing', () => {
+  test('train build and train land refuse a slot whose READY note names no reviewers, or fewer passes than its receipt counts, and push nothing', () => {
     const { fx, h1, nonce } = stampedTrain();
     expect(queue(fx, ['train', 'verdict', '--train', nonce]).status).toBe(EXIT.ok);
     const before = fx.repo.git('--git-dir', fx.repo.origin, 'rev-parse', 'refs/heads/pr-1');
     postBody(fx, '1', shippedBody('1', h1, { review_loop: { passes: 2, blocking_found: 0, deferred: 0, scope: 'frozen', ledgers_read: 2 } }));
     const typed = land(fx, nonce, '1');
-    expect([typed.status, typed.err]).toEqual([EXIT.refused, expect.stringContaining('but the READY note recorded passes=1')]);
+    expect([typed.status, typed.err]).toEqual([EXIT.refused, expect.stringContaining('more than the READY note recorded: passes=1')]);
     postBody(fx, '1', shippedBody('1', h1));
     readyReceipt(fx, '1', h1, { review: null });
     const unnamed = land(fx, nonce, '1');

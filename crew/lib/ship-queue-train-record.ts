@@ -268,10 +268,10 @@ const keyList = (k: RepoKeys): readonly string[] => (typeof k === 'string' ? [k]
 const firstOf = <T>(k: RepoKeys, read: (key: string) => T | null): T | null => { for (const key of keyList(k)) { const r = read(key); if (r) return r; } return null; };
 
 export const loadFreeze = (repoKeys: RepoKeys) => firstOf(repoKeys, key => readJson<FreezeRecord>(freezePath(key), 'freeze'));
-/** The review the newest READY note for this head records, read from the remote's notes and this machine. */
-export function notedReview(repoRoot: string, remote: string, repoKeys: RepoKeys, pr: string, head: string): ReadyReview | undefined {
+/** The newest READY note for this head, from the remote's notes and this machine. */
+export function newestReady(repoRoot: string, remote: string, repoKeys: RepoKeys, pr: string, head: string): ReadyReceipt | null {
   rebuildFromNotes(repoRoot, remote);
-  return loadReady(repoKeys, pr, head)?.review;
+  return loadReady(repoKeys, pr, head);
 }
 export const loadReady = (repoKeys: RepoKeys, pr: string, head: string) => firstOf(repoKeys, key => readJson<ReadyReceipt>(readyPath(key, pr, head), 'ready'));
 export const activeFreeze = (repoKeys: RepoKeys): FreezeRecord | null => firstOf(repoKeys, key => { const f = readJson<FreezeRecord>(freezePath(key), 'freeze'); return f && !f.cleared_at ? f : null; });

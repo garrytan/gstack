@@ -32,7 +32,7 @@ import { execFor, prInfo, repoSlug } from './ship-queue-train-github';
 import { bindTrainReceipt } from './ship-queue-train-gate';
 import { readyReview, readyReviewLine } from '../../lib/ready-review';
 import { extractReceipt } from '../../lib/ship-receipt';
-import { loadReady, notedReview, nowIso, persist, persistReadyReceipt, readyNoteUnpushed, readyPath, rebuildFromNotes, type ReadyReceipt, type ScreenChoice } from './ship-queue-train-record';
+import { loadReady, newestReady, nowIso, persist, persistReadyReceipt, readyNoteUnpushed, readyPath, rebuildFromNotes, type ReadyReceipt, type ScreenChoice } from './ship-queue-train-record';
 import { baseOverlap, fetchBase, mergeCommit, outOk, outPending, outRefused, trainEnv, type TrainEnv, type TrainOut } from './ship-queue-train';
 import { checkWavePin } from './ship-queue-wave';
 import { finishPlanLine, readyPlan } from '../../lib/plan-record';
@@ -230,7 +230,7 @@ function conditionalReady(env: TrainEnv, o: ReadyOptions, lines: string[]): Trai
   if (!shipped.ok) return outRefused({ code: shipped.code, message: shipped.message }, lines, `run /gstack-ship on ${head.slice(0, 12)}, then ready again`, 'none');
   const plan = trainPlan(env, info.body, baseSha, head, lines);
   if (plan.failure) return outRefused(plan.failure, lines, plan.failure.fix, 'none');
-  const reviewed = readyReview(ctx.repoRoot, ctx.base, o.pr, shipped.receipt, head, () => notedReview(ctx.repoRoot, env.remote, env.repo.keys, o.pr, head));
+  const reviewed = readyReview(ctx.repoRoot, ctx.base, o.pr, shipped.receipt, head, () => newestReady(ctx.repoRoot, env.remote, env.repo.keys, o.pr, head));
   if ('failure' in reviewed) return outRefused(reviewed.failure, lines, reviewed.failure.fix, 'none');
   lines.push(readyReviewLine(reviewed.review));
   const now = nowIso();

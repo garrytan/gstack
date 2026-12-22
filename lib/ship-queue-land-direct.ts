@@ -52,7 +52,8 @@ export interface DirectOptions { pr: string; pin: string; body?: string; dryRun?
  * (docs/ship-policy.md#gate-dispositions).
  */
 export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | 'headRefName'>, pr: string, pin: string, accepted: readonly string[]): { lines: string[]; failure?: QueueFailure } {
-  const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', pr, [pin]);
+  const ready = loadReady(repoIdentity(ctx.repoRoot).keys, pr, pin);
+  const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', pr, [pin], false, !!ready);
   const lines = [receipt.line, ...(receipt.depthLine ? [receipt.depthLine] : []), ...(receipt.targetedLine ? [receipt.targetedLine] : [])];
   if (!receipt.ok) return { lines, failure: { code: receipt.code, message: receipt.message, fix: `run /gstack-ship at the pin, then gstack-ship-queue ready --pr ${pr}` } };
   const pinStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: pin, body: info.body ?? '', base: ctx.base });
@@ -68,8 +69,7 @@ export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | '
   }
   const waveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, ctx.remote ?? 'origin');
   if (waveHold) return { lines, failure: waveHold };
-  const ready = loadReady(repoIdentity(ctx.repoRoot).keys, pr, pin);
-  const unreviewed = ready && readyReviewFailure(pr, receipt.receipt, ready.review, pin);
+  const unreviewed = ready && readyReviewFailure(pr, receipt.receipt, ready, pin);
   if (unreviewed) return { lines, failure: unreviewed };
   if (ready?.review) lines.push(readyReviewLine(ready.review));
   const noted = ready?.gate_dispositions;
