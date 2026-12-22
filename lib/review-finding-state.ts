@@ -33,7 +33,7 @@ const SEV_MAP: Record<string, Severity> = { critical: 'critical', p0: 'critical'
 
 const isPlainObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const tok = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
-const fpCategory = (fp: unknown): string => (typeof fp === 'string' && fp.includes(':') ? fp.slice(fp.lastIndexOf(':') + 1).trim().toLowerCase() : '');
+const fpLabels = (fp: unknown): string[] => (typeof fp === 'string' ? fp.split(':').slice(1).map(tok).filter(p => p && !/^l?\d[\d,l-]*$/.test(p)) : []).filter((_, i, all) => i === 0 || i === all.length - 1);
 const stripVoiceMeta = ({ _voice_class: _a, voice_class: _b, voice: _c, ...rest }: Record<string, unknown>) => rest;
 
 export const isRank4Severity = (s: unknown): boolean => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
@@ -47,12 +47,12 @@ export const isGateFinding = (f: unknown): boolean => isPlainObj(f) && (hasGateT
 export const isReopenedFinding = (f: unknown): boolean => isPlainObj(f) && (f.reopened === true || f.is_regression === true || REOPENED_VALUES.has(tok(f.status)) || REOPENED_VALUES.has(tok(f.action)) || REOPENED_VALUES.has(tok(f.disposition)));
 export const isCatastrophicOrOneWayFinding = (f: unknown): boolean => {
   if (!isPlainObj(f)) return false;
-  const rev = tok(f.reversibility);
+  const rev = tok(f.reversibility), critical = isRank4Severity(f.severity) || isRank4Severity(f.severity_tier);
   if (f.catastrophic === true || f.one_way === true || rev === 'one-way' || rev === 'one_way' || rev === 'irreversible' || CATASTROPHIC_CATEGORIES.has(tok(f.consequence)) || CATASTROPHIC_CATEGORIES.has(tok(f.harm))) return true;
-  const critical = isRank4Severity(f.severity) || isRank4Severity(f.severity_tier);
   if (!critical && !isHighSeverity(f.severity) && !isHighSeverity(f.severity_tier)) return false;
-  const specialist = !critical && REVIEWER_LABELS.has(tok(f.specialist)) ? undefined : f.specialist;
-  return isSecurityFinding({ ...f, specialist }) || [f.category, f.kind, specialist].some(v => CATASTROPHIC_CATEGORIES.has(tok(v))) || CATASTROPHIC_CATEGORIES.has(fpCategory(f.fingerprint));
+  const isReviewer = (v: unknown) => !critical && REVIEWER_LABELS.has(tok(v)), slots = fpLabels(f.fingerprint), specialist = isReviewer(f.specialist) ? undefined : f.specialist;
+  const named = [tok(f.category), slots.length > 1 ? slots[0] : ''].some(v => v && !isReviewer(v)), labels = named ? slots.filter(v => !isReviewer(v)) : slots;
+  return isSecurityFinding({ category: f.category, specialist, fingerprint: labels[0] === slots[0] ? f.fingerprint : undefined }) || [f.category, f.kind, specialist, ...labels].some(v => CATASTROPHIC_CATEGORIES.has(tok(v)));
 };
 export const isVerifiedInteractiveGateAcceptance = (f: unknown): boolean =>
   isPlainObj(f) && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive' && tok(f.action) === 'kept' && typeof f.reason === 'string' && f.reason.trim().length > 0 && !isReopenedFinding(f);
@@ -254,8 +254,8 @@ export function hydrateRowFindings(
     if (!isPlainObj(parsed)) return { ok: false, reason: 'findings_file_malformed', detail: `its findings file ${rawFp} no longer holds what the row recorded (malformed)` };
     rows.push(parsed);
   }
-  const { matched, derived } = matchDerivedFindings(row, rows, ctx.requireAllDerivedKeys === true);
-  if (!matched || !derived) return { ok: false, reason: 'findings_file_derived_mismatch', detail: `its findings file ${rawFp} no longer holds what the row recorded (${derived?.findings_open ?? '?'} open of ${derived?.findings_total ?? '?'} now, ${row.findings_open} of ${row.findings_total} logged)` };
+  const { matched, derived } = matchDerivedFindings(row, rows, ctx.requireAllDerivedKeys === true), rulesMoved = !badDigest && row.findings_sha256 !== undefined && derived?.findings_total === row.findings_total && Number(derived?.findings_open) > Number(row.findings_open);
+  if (!matched || !derived) return { ok: false, reason: 'findings_file_derived_mismatch', detail: rulesMoved ? `its findings file ${rawFp} is unchanged, but the blocking rules moved since it was logged (${derived!.findings_open} open of ${derived!.findings_total} now, ${row.findings_open} logged): close the open findings and log the review again` : `its findings file ${rawFp} no longer holds what the row recorded (${derived?.findings_open ?? '?'} open of ${derived?.findings_total ?? '?'} now, ${row.findings_open} of ${row.findings_total} logged)` };
   if (badDigest) return badDigest;
   return { ok: true, findings: matched, derived };
 }

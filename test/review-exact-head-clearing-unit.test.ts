@@ -2002,6 +2002,21 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     });
     expect([...notedHigh('correctness').clearedPassNumbers]).toEqual([1]);
     expect(notedHigh('privacy').clearedPassNumbers.size).toBe(0);
+    // Nor by an inline note that leaves out the category its judged finding carries, whether the file is on the judged finding or only in the ledger.
+    const sparseNote = (category: string, file: Record<string, string>) => mkRun(`run-sparse-note-${category}-${Object.keys(file).length}`, {
+      priorRow: { findings: [{ id: 'red-team#1', ledger_id: 'p1/red-team#1', severity: 'HIGH', blocking: false, action: 'noted' }] },
+      priorJudged: [
+        { id: 'red-team#1', severity: 'HIGH', category, blocking: true, ...file },
+        { id: 'red-team#2', severity: 'CRITICAL', blocking: true, file: 'SKILL.md' },
+      ],
+      priorLedgers: [{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'app.ts:1' }, { id: 'red-team#2', key: 'p1/red-team#2', locus: 'SKILL.md:1' }],
+      latestHead: cSkill,
+      latestTree: tSkill,
+    });
+    for (const file of [{ file: 'app.ts' }, {}] as Array<Record<string, string>>) {
+      expect([...sparseNote('correctness', file).clearedPassNumbers]).toEqual([1]);
+      expect(sparseNote('privacy', file).clearedPassNumbers.size).toBe(0);
+    }
 
     // 3a. Deferred outside finding sharing bare f.id with a real in-diff blocker on another file does NOT suppress that blocker
     const sharedIdRes = mkRun('run-shared-id-defout', {

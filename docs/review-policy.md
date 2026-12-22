@@ -40,7 +40,8 @@ verified outside-the-diff deferral. An ordinary `HIGH` finding can still ship as
 a nonblocking note, and `MEDIUM` and below keep their note in every category
 unless the finding is marked `catastrophic`, `one_way` or irreversible. At
 `HIGH`, a `red-team` or `cross-cutting` reviewer name alone does not protect a
-finding: its category decides, so name the harm or the ordinary topic there.
+finding: its category decides, so name the harm or the ordinary topic there. Only
+the category names listed in `lib/review-finding-state.ts` count as protected.
 
 **Interactive acceptance vs protected gates:** on a string-tagged gate finding
 (`gate: "<tag>"`), `gstack-review-log` honors interactive `restored` or `kept`

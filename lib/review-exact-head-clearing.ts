@@ -570,6 +570,9 @@ function collectDisposedIds(findings: unknown, reviewScope: unknown): { deferred
 function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, priorJudgedFiles: ReadonlySet<string>, hydratedDirPrefix?: string): { blockers: LedgerBlocker[]; deferredOutsideIds: Set<string> } {
   const { deferredOutsideIds, notedNonBlockingIds } = collectDisposedIds(priorRow.findings, priorRow.review_scope);
   const keyMatch = (set: ReadonlySet<string>, key?: string, id?: string) => Boolean((key && set.has(key)) || (!key && id && set.has(id)));
+  const judged = [...priorJudgedFiles].map(jf => { try { const r = readJsonl(jf); return { dir: path.basename(path.dirname(jf)), rows: r.errors.length ? [] : r.rows }; } catch { return { dir: '', rows: [] }; } });
+  // The judged finding decides: an inline note that leaves out its protected category disposes nothing.
+  for (const { dir, rows } of judged) for (const f of rows) if (isCatastrophicOrOneWayFinding(f)) for (const id of [f.ledger_id, f.id, `${dir}/${f.id}`]) notedNonBlockingIds.delete(String(id));
   const out: LedgerBlocker[] = [];
   const baseKeys = new Set<string>();
   const seenUndisposedFiles = new Set<string>();
@@ -607,10 +610,7 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
     }
   };
   if (Array.isArray(priorRow.findings)) addFrom(priorRow.findings, hydratedDirPrefix);
-  for (const jf of priorJudgedFiles) {
-    const dirName = path.basename(path.dirname(jf));
-    try { const r = readJsonl(jf); if (!r.errors.length) addFrom(r.rows, dirName); } catch { /* already verified */ }
-  }
+  for (const { dir, rows } of judged) addFrom(rows, dir);
   return { blockers: out, deferredOutsideIds };
 }
 

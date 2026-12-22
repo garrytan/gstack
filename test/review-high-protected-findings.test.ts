@@ -1,11 +1,15 @@
 /** A HIGH or P1 finding in a protected category blocks while open, however it is noted; ordinary HIGH notes and lower severities do not. */
 import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { hasBlockingOrUnlocatedVoiceRow } from '../lib/branch-review-starts';
 import { stopReviewLoop } from '../lib/pr-review-history';
 import { isOpenFindingEntry } from '../lib/review-clean-row-dedupe';
 import { reviewFreshness, unresolvedFinding } from '../lib/review-evidence';
 import {
-  classifyFindingState, deriveReviewStatus, findingBlocks, isAuthorizedNonBlockingNote, isOpenFinding,
+  classifyFindingState, deriveReviewStatus, findingBlocks, hydrateRowFindings, isAuthorizedNonBlockingNote, isOpenFinding,
   resolveFindingBlockingAndSeverity, rowHasOpenBlockingFinding,
 } from '../lib/review-finding-state';
 import { isBlocking, scopeFindings, summarizeReviewLoop } from '../lib/review-scope';
@@ -103,5 +107,38 @@ describe('HIGH findings in protected categories', () => {
       expect(findingBlocks(finding('CRITICAL', 'correctness', { ...NOTED, specialist }))).toBe(true);
     }
     expect(decisions(finding('HIGH', 'correctness', { ...NOTED, specialist: 'security' }))).toEqual(BLOCKED);
+  });
+
+  test('a fingerprint is read by its category slot, with or without the reviewer after it', () => {
+    const only = (severity: string, labels: string, extra: Record<string, unknown> = {}) => ({ fingerprint: `src/app.ts:3:${labels}`, severity, ...NOTED, ...extra });
+    for (const severity of ['HIGH', 'P1', 'CRITICAL']) for (const category of PROTECTED) for (const labels of [category, `${category}:outside-voice`, `${category}:red-team`, `outside-voice:${category}`]) {
+      expect(decisions(only(severity, labels)), `${severity} ${labels}`).toEqual(BLOCKED);
+    }
+    for (const labels of ['correctness:red-team', 'correctness:cross-cutting', 'correctness:outside-voice']) expect(decisions(only('HIGH', labels)), labels).toEqual(ALLOWED);
+    expect(decisions(only('HIGH', 'red-team', { category: 'correctness' }))).toEqual(ALLOWED);
+    expect(decisions(only('HIGH', 'red-team', { category: 'privacy' }))).toEqual(BLOCKED);
+    for (const labels of ['red-team', 'red-team:pending']) expect(decisions(only('HIGH', labels)), labels).toEqual(BLOCKED);
+    expect(findingBlocks(only('CRITICAL', 'correctness:red-team'))).toBe(true);
+    expect(decisions(only('MEDIUM', 'privacy:outside-voice'))).toEqual(ALLOWED);
+  });
+
+  test('a row logged clean before the rule changed is refused with that reason, and an edited findings file with the other', () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'high-row-'));
+    try {
+      const file = path.join(cwd, '.gstack', 'findings.jsonl');
+      fs.mkdirSync(path.dirname(file));
+      const text = JSON.stringify(finding('HIGH', 'privacy')) + '\n';
+      fs.writeFileSync(file, text);
+      const logged = {
+        status: 'clean', status_source: 'derived', unresolved: 0, issues_found: 0, critical_gaps: 0, findings_total: 1, findings_open: 0, findings_resolved: 1,
+        findings_file: file, findings_sha256: createHash('sha256').update(text).digest('hex'),
+      };
+      const read = () => hydrateRowFindings(logged, { stateRoot: cwd, cwd });
+      expect(read()).toMatchObject({ ok: false, reason: 'findings_file_derived_mismatch', detail: expect.stringContaining('is unchanged, but the blocking rules moved since it was logged (1 open of 1 now, 0 logged)') });
+      fs.writeFileSync(file, text + text);
+      expect(read()).toMatchObject({ ok: false, reason: 'findings_file_digest_mismatch' });
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });
