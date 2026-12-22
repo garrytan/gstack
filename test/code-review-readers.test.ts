@@ -395,6 +395,27 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       } });
       expect(f.ship()).toEqual({ step: 'landed', err: '' });
     }, 120_000);
+    test('a finding it never logged still ships after two rounds: a third is refused, and logging the answer is enough', () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' }), said = [{ line: 1, text: 'Deletes every row on startup' }];
+      const p1 = f.review(1, { unlogged: true, also: olderSet, answer: ['specialist-batched'], says: { 'specialist-batched': said, 'red-team': said } });
+      const merged = path.join(p1.dir, 'merged.jsonl'), judged = path.join(p1.dir, 'judged.jsonl'), found = lines(merged);
+      fs.writeFileSync(judged, found.map(m => JSON.stringify({ id: m.id, severity: 'CRITICAL', reason: 'loses rows' }) + '\n').join(''));
+      f.ok('review-dispatch', 'judge', '--ledger', p1.ledger, '--merged', merged, '--judged', judged);
+      const fixed = (role: string, pass: number) => {
+        const { id } = found.find(m => m.id.startsWith(role));
+        f.ok('review-log', '--finish', f.ok('review-log', '--start', 'review').split('\n')[0]!, JSON.stringify({ ...LOGGED, pass, converged: pass > 1, status: 'clean', issues_found: 0, critical: 0, informational: 0,
+          findings: [{ id, ledger_id: `p1/${id}`, severity: 'CRITICAL', action: 'fixed', blocking: true, summary: 'loses rows', path: 'worker.ts', line: 1, category: 'data', fingerprint: `worker.ts:1:${role}` }] }));
+      };
+      fixed('red-team', 1);
+      f.commit('worker.ts', 'export const size = 2;\n');
+      f.review(2, { plan: ['--fixed-blocking'] });
+      const stopped = f.ship();
+      expect([stopped.step, stopped.err.includes('REVIEW_UNRECORDED_BLOCKERS: unrecorded=1')]).toEqual(['summary', true]);
+      const third = f.call('review-dispatch', 'pass', '--base', 'main', '--out', path.join(f.repo.root, 'p3'), '--pass', 'p3', '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--adversarial-ran', '--fixed-blocking');
+      expect([third.status, `${third.out}${third.err}`.includes('PR_ROUND_CAP')]).toEqual([3, true]);
+      fixed('specialist-batched', 2);
+      expect(f.ship()).toEqual({ step: 'landed', err: '' });
+    }, 120_000);
     test('resumes under the pass program without starting or waiting for a removed reader, and keeps an answer one already gave', async () => {
       const { dir, env } = passRepo(), out = path.join(dir, '.state/run/p1'), manifest = path.join(out, 'pass-manifest.json');
       const planned = dispatchBin(dir, env, ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']);

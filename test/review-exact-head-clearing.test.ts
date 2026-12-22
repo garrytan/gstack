@@ -240,6 +240,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
       findings: [{ ledger_id: 'p1/specialist-batched#1', fingerprint: 'worker.ts:1:specialist-batched', severity: 'CRITICAL', blocking: true, action: 'fixed', raised_by: 'specialist-batched' }],
     }));
     expect(unrecorded()).toEqual([false, undefined]);
+    expect(f.summarize().status).toBe(0);
   });
 
   test('docs-only --findings derived pass clears when every cited doc file is edited (no phantom pathless blocker)', () => {
