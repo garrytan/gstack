@@ -280,7 +280,7 @@ export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): {
   const at = Number(created) * 1000;
   const view = gh(['release', 'view', tag, '--repo', repo, '--json', 'publishedAt']);
   if (view.status !== 0) {
-    if (/release not found|HTTP 404/i.test(view.stderr) && !/HTTP (?!404)\d/i.test(view.stderr)) return { tag, at, published: false };
+    if (/^(?:release )?not found(?: \(HTTP 404\))?$|^HTTP 404\b/i.test(view.stderr.trim())) return { tag, at, published: false };
     return { at: null, unreadable: true, why: 'cannot read the release for ' + tag + ' (' + (view.stderr.trim().slice(0, 120) || 'gh exit ' + view.status) + '), so its last move cannot be dated' };
   }
   const published = Date.parse(parseJson<{ publishedAt?: string }>(view)?.publishedAt ?? '');
@@ -359,7 +359,7 @@ export function sanitizeReason(reason: string): string {
 }
 
 /** Each word that holds a dotted number, without the punctuation around it. A score such as 9.8 counts, because 1.2 can be a version. */
-const versionsNamed = (text: string) => [...new Set(text.split(' ').filter(w => /\d\.\d/.test(w)).map(w => w.replace(/^["'([*]+|["')\].,;:!?*]+$/g, '')))];
+const versionsNamed = (text: string) => [...new Set(text.split(' ').filter(w => /\d\.\d/.test(w)).map(w => w.replace(/^["'([]+|["')\].,;:!?]+$/g, '')))];
 
 /**
  * Ties a security reason to the commits in (from, to]. The reason must name a

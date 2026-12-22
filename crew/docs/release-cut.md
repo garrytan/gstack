@@ -540,7 +540,7 @@ time, right after a release included.
 
    ```bash
    gh workflow disable weekly-release.yml
-   for s in in_progress queued pending waiting requested; do
+   for s in requested waiting pending queued in_progress; do
      gh run list --workflow weekly-release.yml --all --status "$s" --limit 100 --json databaseId,event,status --jq '.[]'
    done
    ```

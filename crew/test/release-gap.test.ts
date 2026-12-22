@@ -230,7 +230,7 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     // Only gh's own answer means there is no release; a failed read whose text happens to say "not found" does not.
     let stderr = '';
     const proxy: Gh = (args) => (args[1] === 'view' && args[2] === 'v1.0.1' && args.includes('publishedAt') ? { status: 1, stdout: '', stderr } : w.gh(args));
-    for (stderr of ['HTTP 503: backend not found', 'HTTP 503: release not found']) expect(planRelease({ repo: 'o/r', git: w.git, gh: proxy, now: () => w.clock.now, ref: bad })).toMatchObject({ ok: false, code: 'FLOOR_UNKNOWN' });
+    for (stderr of ['HTTP 503: backend not found', 'HTTP 503: release not found', 'HTTP/2 503: release not found']) expect(planRelease({ repo: 'o/r', git: w.git, gh: proxy, now: () => w.clock.now, ref: bad })).toMatchObject({ ok: false, code: 'FLOOR_UNKNOWN' });
     w.broken.tagRead = 'v1.0.1';
     expect(w.run({ ref: bad }).why).toStartWith('REFUSED: v1.0.1 was already released and stable was rolled back from it');
     w.broken.tagRead = '';
@@ -275,9 +275,9 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     w.clock.now += H;
     const shim = path.join(w.root, 'shim'), calls = path.join(w.root, 'calls');
     fs.mkdirSync(shim);
-    fs.writeFileSync(path.join(shim, 'gh'), '#!/usr/bin/env bash\necho "$*" >> ' + calls + '\n[ "$2" != view ] || exit 1\ncase "$*" in\n  *"--status in_progress"*) echo "7 stalled" ;;\n  "run list"*--status*) ;;\n  "run list"*) echo "9 completed" ;;\nesac\n', { mode: 0o755 });
-    // A stalled run started before many newer ones is still on step 1's list: runs that already finished cannot push it off.
-    expect(w.runbook('gh run list', shim)).toBe('7 stalled\n');
+    fs.writeFileSync(path.join(shim, 'gh'), '#!/usr/bin/env bash\necho "$*" >> ' + calls + '\n[ "$2" != view ] || exit 1\ncase "$*" in\n  *"--status $(cat ' + calls + '.run)"*) echo "7 stalled" ;;\n  "run list"*--status*) echo in_progress > ' + calls + '.run ;;\n  "run list"*) echo "9 completed" ;;\nesac\n', { mode: 0o755 });
+    // A stalled run is on step 1's list however many newer runs have finished, and so is one that starts while the list is being read.
+    for (const status of ['in_progress', 'queued']) { fs.writeFileSync(calls + '.run', status); expect(w.runbook('gh run list', shim)).toBe('7 stalled\n'); }
     w.runbook('gh release create', shim);
     expect(fs.readFileSync(calls, 'utf8')).toContain('release create v1.0.1 --verify-tag --prerelease');
     w.published.set('v1.0.1', w.clock.now);
@@ -369,7 +369,7 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     expect(bare.cut, bare.why).toBeNull();
     expect(bare.why).toStartWith('REFUSED_FLOOR: stable moved to v1.0.0 at 2026-12-15T14:01:00Z, 23.5 h ago; a run started by hand waits 24 h after a stable release, and a security cut inside that needs --security-approval');
     expect(bare.why).toContain('2026-12-16T14:01:00Z without that approval');
-    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1', 'Garry approved v1.0.1; hold v1.0.2', 'Garry approved v1.0.1..v1.0.2', 'Garry approved v1.0.1, not 1.0.2', 'Garry approved version 1.2; hold v1.0.1', 'Garry approved v1.0.1 (CVSS 9.8)', 'Garry approved v1.0.1-rc.1', 'Garry approved v1.0.1~rc1', 'Garry approved v1.0.1+']) {
+    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1', 'Garry approved v1.0.1; hold v1.0.2', 'Garry approved v1.0.1..v1.0.2', 'Garry approved v1.0.1, not 1.0.2', 'Garry approved version 1.2; hold v1.0.1', 'Garry approved v1.0.1 (CVSS 9.8)', 'Garry approved v1.0.1-rc.1', 'Garry approved v1.0.1~rc1', 'Garry approved v1.0.1+', 'Garry approved v1.0.1.*']) {
       const wrong = w.run({ ref: fix, security, securityApproval: other });
       expect(wrong.why).toStartWith('REFUSED_SECURITY: the approval must name v1.0.1, the release it is for, and no other version');
     }
