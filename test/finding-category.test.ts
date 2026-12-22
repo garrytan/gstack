@@ -132,16 +132,29 @@ describe('a row with no ledger_id', () => {
     }
   });
 
-  test('closes a finding only when it is the one finding of its pass that line holds', () => {
+  test('closes a finding only when it is the one finding of the run that line holds', () => {
     for (const category of [undefined, 'correctness']) {
       const A = { category }, said = String(category);
       expect(count([['p1', 'specialist-batched', A]], fix()), said).toEqual({ unrecorded: 0, fixed: 1 });
       expect(count([['p1', 'specialist-batched', A, COPY]], fix()), said).toEqual({ unrecorded: 1, fixed: 1 });
       expect(count([['p1', 'specialist-batched', A], ['p1-voices', 'red-team', COPY]], fix()), said).toEqual({ unrecorded: 1, fixed: 1 });
-      expect(count([['p1', 'specialist-batched', A], ['p2', 'red-team', COPY]], fix()), said).toEqual({ unrecorded: 0, fixed: 1 });
+      expect(count([['p1', 'specialist-batched', A], ['p2', 'red-team', COPY]], fix()), said).toEqual({ unrecorded: 1, fixed: 1 });
+      expect(count([['p1', 'red-team', COPY], ['p2', 'specialist-batched', A]], fix()), said).toEqual({ unrecorded: 1, fixed: 1 });
+      expect(count([['p1', 'specialist-batched', A], ['p2', 'red-team', { ...COPY, line: 4 }]], fix()), said).toEqual({ unrecorded: 0, fixed: 1 });
       expect(count([['p1', 'specialist-batched', A], ['p1-voices', 'red-team', COPY]], fix({ raised_by: 'specialist-batched' })), said).toEqual({ unrecorded: 0, fixed: 1 });
       expect(count([['p1', 'specialist-batched', A, { ...COPY, line: 4 }]], fix()), said).toEqual({ unrecorded: 0, fixed: 1 });
       expect(count([['p1', 'specialist-batched', A, { ...COPY, line: 4 }]], fix({ fingerprint: key('specialist-batched#2') })), said).toEqual({ unrecorded: 1, fixed: 1 });
+    }
+  });
+
+  test('closes neither of two passes that raised a finding, and a fix that names each id closes both', () => {
+    const drafts = { summary: 'saving the form permanently deletes all saved drafts' }, first = 'p1/specialist-batched#1', again = 'p2/specialist-batched#1';
+    for (const severity of ['CRITICAL', 'HIGH']) {
+      const twice: Pass[] = [['p1', 'specialist-batched', { severity, ...drafts }], ['p2', 'specialist-batched', { severity, ...drafts }]];
+      const named = (id: string) => fix({ fingerprint: 'src/app.ts:3:', category: undefined, severity, ledger_id: id });
+      expect(count(twice, fix({ severity })).unrecorded, severity).toBe(2);
+      expect(count(twice, named(again)), severity).toEqual({ unrecorded: 1, fixed: 1 });
+      expect(count(twice, named(first), named(again)), severity).toEqual({ unrecorded: 0, fixed: 2 });
     }
   });
 
