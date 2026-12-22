@@ -9,6 +9,7 @@ import { generateAutoplanReviewFile } from '../scripts/resolvers/composition';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { E2E_TOUCHFILES } from './helpers/touchfiles';
 import { AUTOPLAN_SIBLING_METHODOLOGIES } from '../scripts/discover-skills';
+import { stripMacOsAsideBlocks } from '../bin/gstack-autoplan-snapshot';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const REVIEWS = ['plan-ceo-review', 'plan-design-review', 'plan-devex-review', 'plan-eng-review'];
@@ -38,9 +39,10 @@ function assertBundle(result: ReturnType<typeof methodology>, expected: string[]
   expect(manifest.sources.map((part: any) => part.path)).toEqual(expected);
   for (const part of manifest.sources) {
     const actual = fs.readFileSync(part.path);
-    expect(bundle.subarray(part.startByte, part.endByte)).toEqual(actual);
+    const expectedBytes = Buffer.from(stripMacOsAsideBlocks(actual.toString('utf8')), 'utf8');
+    expect(bundle.subarray(part.startByte, part.endByte)).toEqual(expectedBytes);
     expect(createHash('sha256').update(actual).digest('hex')).toBe(part.sha256);
-    expect(actual.length).toBe(part.bytes);
+    expect(expectedBytes.length).toBe(part.bytes);
   }
   if (process.platform !== 'win32') expect(fs.statSync(manifest.methodologyPath).mode & 0o777).toBe(0o444);
   const active = path.join(path.dirname(manifest.restorePath), 'active.md');

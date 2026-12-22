@@ -519,7 +519,44 @@ function phaseName(phase: string): string {
   return phase;
 }
 
-function methodologyContent(phase: string, skillFile: string) {
+const MACOS_ASIDE_HEADING = '## Web research runs in Aside';
+const MACOS_ASIDE_END = 'Never install Aside yourself; mention aside.com at most once per run. Continue the skill.';
+
+/** Omit the macOS-only Aside web-research block on non-darwin hosts; fail safe (leave untouched) if markers or section boundaries are malformed. */
+export function stripMacOsAsideBlocks(text: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'darwin') return text;
+  let out = '';
+  let cursor = 0;
+  while (cursor < text.length) {
+    const start = text.indexOf(MACOS_ASIDE_HEADING, cursor);
+    if (start < 0) { out += text.slice(cursor); break; }
+    const atLineStart = start === 0 || text[start - 1] === '\n';
+    const afterHeading = start + MACOS_ASIDE_HEADING.length;
+    const headingEndsLine = afterHeading < text.length && (text[afterHeading] === '\n' || (text[afterHeading] === '\r' && text[afterHeading + 1] === '\n'));
+    if (!atLineStart || !headingEndsLine) {
+      out += text.slice(cursor, afterHeading);
+      cursor = afterHeading;
+      continue;
+    }
+    const endIdx = text.indexOf(MACOS_ASIDE_END, afterHeading);
+    if (endIdx < 0) { out += text.slice(cursor); break; }
+    if (/\n## /.test(text.slice(afterHeading, endIdx))) {
+      out += text.slice(cursor, afterHeading);
+      cursor = afterHeading;
+      continue;
+    }
+    let cutEnd = endIdx + MACOS_ASIDE_END.length;
+    if (text[cutEnd] === '\r' && text[cutEnd + 1] === '\n') cutEnd += 2;
+    else if (text[cutEnd] === '\n') cutEnd += 1;
+    if (text[cutEnd] === '\r' && text[cutEnd + 1] === '\n') cutEnd += 2;
+    else if (text[cutEnd] === '\n') cutEnd += 1;
+    out += text.slice(cursor, start);
+    cursor = cutEnd;
+  }
+  return out;
+}
+
+function methodologyContent(phase: string, skillFile: string, platform: NodeJS.Platform = process.platform) {
   phaseName(phase);
   const skill = `plan-${phase === 'dx' ? 'devex' : phase}-review`;
   if (!isAbsolute(skillFile) || (basename(skillFile) !== 'SKILL.md' && basename(skillFile) !== `${skill}.md`)) throw new Error('Expected an absolute installed SKILL.md path');
@@ -561,11 +598,13 @@ function methodologyContent(phase: string, skillFile: string) {
   let offset = 0;
   const sources = parts.map(part => {
     const header = Buffer.from(`<!-- Autoplan methodology source: ${JSON.stringify(part.path)} -->\n`);
-    chunks.push(header, part.bytes, Buffer.from('\n\n'));
+    const emittedText = stripMacOsAsideBlocks(part.text, platform);
+    const emittedBytes = emittedText === part.text ? part.bytes : Buffer.from(emittedText, 'utf8');
+    chunks.push(header, emittedBytes, Buffer.from('\n\n'));
     const startByte = offset + header.length;
-    offset = startByte + part.bytes.length + 2;
-    return { path: part.path, resolvedPath: part.resolvedPath, sha256: sha256(part.text), bytes: part.bytes.length,
-      startByte, endByte: startByte + part.bytes.length };
+    offset = startByte + emittedBytes.length + 2;
+    return { path: part.path, resolvedPath: part.resolvedPath, sha256: sha256(part.text), bytes: emittedBytes.length,
+      startByte, endByte: startByte + emittedBytes.length };
   });
   const content = Buffer.concat(chunks);
   return { content, sources };
@@ -581,10 +620,10 @@ function methodologyReadRanges(lines: number) {
 }
 
 /** One complete current-phase load target, not evidence that an agent read it. */
-export function prepareMethodology(phase: string, skillFile: string, restorePath: string) {
+export function prepareMethodology(phase: string, skillFile: string, restorePath: string, platform: NodeJS.Platform = process.platform) {
   const restore = realpathSync(restorePath);
   if (!statSync(restore).isFile()) throw new Error('Expected the existing restore-point file');
-  const { content, sources } = methodologyContent(phase, skillFile);
+  const { content, sources } = methodologyContent(phase, skillFile, platform);
   const directory = mkdtempSync(join(dirname(restore), `autoplan-${phase}-methodology-`));
   try {
     const methodologyPath = join(directory, 'methodology.md');
@@ -603,7 +642,7 @@ export function prepareMethodology(phase: string, skillFile: string, restorePath
 }
 
 /** Require preparation, never treat a supplied artifact/hash as proof of reading. */
-function requireMethodology(phase: string, restore: string, methodologyPath: string) {
+function requireMethodology(phase: string, restore: string, methodologyPath: string, platform: NodeJS.Platform = process.platform) {
   if (typeof methodologyPath !== 'string' || !isAbsolute(methodologyPath) || basename(methodologyPath) !== 'methodology.md') {
     throw new Error('Expected METHODOLOGY_PATH from methodology PHASE SKILL_FILE RESTORE_PATH; Read it completely before create');
   }
@@ -626,7 +665,7 @@ function requireMethodology(phase: string, restore: string, methodologyPath: str
       typeof manifest.sources[0]?.path !== 'string') {
     throw new Error('Methodology identity does not match this phase and restore point');
   }
-  const { content, sources } = methodologyContent(phase, manifest.sources[0].path);
+  const { content, sources } = methodologyContent(phase, manifest.sources[0].path, platform);
   if (!readFileSync(methodologyPath).equals(content) || manifest.sha256 !== sha256(content.toString('utf8')) ||
       manifest.bytes !== content.length || manifest.lines !== content.toString('utf8').split('\n').length ||
       JSON.stringify(manifest.readRanges) !== JSON.stringify(methodologyReadRanges(manifest.lines)) ||
@@ -637,12 +676,12 @@ function requireMethodology(phase: string, restore: string, methodologyPath: str
     manifestSha256: createHash('sha256').update(manifestBytes).digest('hex') };
 }
 
-export function createSnapshot(phase: string, activePlan: string, restorePath: string, methodologyPath: string) {
+export function createSnapshot(phase: string, activePlan: string, restorePath: string, methodologyPath: string, platform: NodeJS.Platform = process.platform) {
   phaseName(phase);
   const source = realpathSync(activePlan);
   const restore = realpathSync(restorePath);
   if (source === restore || !statSync(restore).isFile()) throw new Error('Expected a separate restore-point file');
-  const methodology = requireMethodology(phase, restore, methodologyPath);
+  const methodology = requireMethodology(phase, restore, methodologyPath, platform);
   const plan = readFileSync(source, 'utf8');
   const sourceContent = extractImplementationPlan(plan);
   const review = plan.slice(implementationBounds(plan).reviewStart);
