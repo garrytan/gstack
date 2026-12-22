@@ -403,6 +403,35 @@ describe.skipIf(process.platform === 'win32')('r5: exact-head approval-race corr
     expect(afterLock?.allowed).toBe(false);
     expect(afterLock?.readOnlyApprovalMissing).not.toBe(true);
     expect(afterLock?.reason).toContain('stop_retroactive_unlock_forbidden');
+
+    // Already permanently stopped branch (stop_critical_defect in ledger.stops) with --require-read-only-approval
+    // MUST NOT return READ_ONLY_APPROVAL_MISSING and MUST preserve the permanent stop refusal
+    const permBranch = 'fix/already-perm-stopped';
+    const fxPerm = makeFixture(permBranch);
+    const { lastCommit: permTip } = seedMultiPassChurnPredecessor(fxPerm, permBranch, { withStopCaptainRescope: false });
+    const permLoc = branchRoundsPath(fxPerm.dir, fxPerm.env, permBranch);
+    const permLed = readBranchRoundLedger(permLoc.file, permBranch, permLoc.slug);
+    fxPerm.writeRounds(permBranch, permLed.rounds, [{
+      at: new Date().toISOString(), head: permTip.head, tree: permTip.tree, rounds: 4, cap: 2,
+      source: 'cap-refusal', reason: 'convergence stopped (stop_critical_defect: auth bypass)',
+      unresolved_blockers: ['src/session-lock.ts:1:lock-stale-takeover-4'], evidence_paths: [],
+    }]);
+    const permNext = fxPerm.commitFile('src/session-lock.ts', 'export function acquireLock(id: string): boolean { return Boolean(id); }\n', 'post-perm-stop commit');
+    expect(permNext.head).not.toBe(permTip.head);
+    const permGate = evaluateDispatchGate(fxPerm.dir, fxPerm.env, {
+      kind: 'pass', base: 'main', nextStep: 'full', readOnly: true, requireReadOnlyApproval: true,
+    });
+    expect(permGate?.allowed).toBe(false);
+    expect(permGate?.readOnlyApprovalMissing).not.toBe(true);
+    expect(permGate?.reason).toContain('stop_retroactive_unlock_forbidden');
+    expect(permGate?.reason).not.toContain('READ_ONLY_APPROVAL_MISSING');
+    const permCli = fxPerm.run('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(mkTmp('rs-out-perm-'), 'p5'), '--pass', 'p5',
+      '--require-read-only-approval', '--', '--pass', '2', '--last', 'full', '--fixed-blocking', '--adversarial-ran',
+    ]);
+    expect(permCli.status).toBe(EXIT.refused);
+    expect(String(permCli.stdout) + String(permCli.stderr)).toContain('stop_retroactive_unlock_forbidden');
+    expect(String(permCli.stdout) + String(permCli.stderr)).not.toContain('READ_ONLY_APPROVAL_MISSING');
   }, 60_000);
 
   test('gstack-approvals verify rejects wrong-HEAD, self-actor, and rejected read_only_review approvals', () => {
@@ -433,6 +462,35 @@ describe.skipIf(process.platform === 'win32')('r5: exact-head approval-race corr
       '--words', 'revoked c2', '--by', 'Captain Lead', '--outcome', 'rejected', '--branch', branch,
     ]).status).toBe(0);
     expect(fx.run('gstack-approvals', ['verify', '--read-only-head', c2.head, '--branch', branch]).status).toBe(EXIT.refused);
+
+    // Cross-branch isolation (including slash/dash branchKey collision sharing the same .jsonl file):
+    // an approved read_only_review row on fix/verify-target MUST NOT satisfy fix-verify/target at the same commit SHA
+    const otherBranch = 'fix/verify-target';
+    const collidingBranch = 'fix-verify/target';
+    fx.git('checkout', '-qb', otherBranch, c2.head);
+    fx.git('checkout', '-qb', collidingBranch, c2.head);
+    expect(fx.run('gstack-approvals', [
+      'add', '--ask', 'ro c2 on other branch', '--scope', `read_only_review ${c2.head}`,
+      '--words', 'approved other branch', '--by', 'Captain Lead', '--outcome', 'approved', '--branch', otherBranch,
+    ]).status).toBe(0);
+    expect(fx.run('gstack-approvals', ['verify', '--read-only-head', c2.head, '--branch', otherBranch]).status).toBe(0);
+    expect(fx.run('gstack-approvals', ['verify', '--read-only-head', c2.head, '--branch', collidingBranch]).status).toBe(EXIT.refused);
+    // Even if another branch's approval row is copied into this branch's approval store / mirror at the same commit SHA,
+    // verifyReadOnlyHeadApproval MUST reject the mismatched r.branch fail-closed
+    const apprDir = path.join(fx.env.GSTACK_STATE_ROOT!, 'projects', branchRoundsPath(fx.dir, fx.env, otherBranch).slug, 'approvals');
+    const files = fs.readdirSync(apprDir).filter(f => f.endsWith('.jsonl'));
+    const otherFile = files.find(f => fs.readFileSync(path.join(apprDir, f), 'utf8').includes(`"branch":"${otherBranch}"`));
+    expect(otherFile).toBeTruthy();
+    const otherRow = fs.readFileSync(path.join(apprDir, otherFile!), 'utf8');
+    // Seed target branch file, then append the foreign-branch row into it
+    expect(fx.run('gstack-approvals', [
+      'add', '--ask', 'unrelated scope', '--scope', 'unrelated_scope',
+      '--words', 'unrelated', '--by', 'Captain Lead', '--outcome', 'approved', '--branch', collidingBranch,
+    ]).status).toBe(0);
+    const targetFile = fs.readdirSync(apprDir).filter(f => f.endsWith('.jsonl')).find(f => fs.readFileSync(path.join(apprDir, f), 'utf8').includes(`"branch":"${collidingBranch}"`));
+    expect(targetFile).toBeTruthy();
+    fs.appendFileSync(path.join(apprDir, targetFile!), otherRow);
+    expect(fx.run('gstack-approvals', ['verify', '--read-only-head', c2.head, '--branch', collidingBranch]).status).toBe(EXIT.refused);
   }, 60_000);
 });
 
@@ -645,6 +703,8 @@ describe.skipIf(process.platform === 'win32')('r5: bounded rescope_successor tra
       { name: 'stop_objective_cost_ceiling', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_objective_cost_ceiling: ceiling)' } },
       { name: 'explicit_human_stop', stop: { source: 'stop', explicit_human_stop: true, reason: 'Owner stopped PR' } },
       { name: 'combined_smuggled_reason', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_captain_rescope; stop_critical_defect)' } },
+      { name: 'bare_critical_defect_under_rescope', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_captain_rescope: critical_defect)' } },
+      { name: 'bare_anti_hindsight_under_rescope', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_captain_rescope; anti_hindsight)' } },
       { name: 'persisted_rollback_active', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_captain_rescope: closures_not_greater_than_new)' }, persistedRollback: true },
       { name: 'persisted_prior_r171_locked', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_captain_rescope: closures_not_greater_than_new)' }, priorR171: true },
     ];
@@ -902,5 +962,50 @@ describe.skipIf(process.platform === 'win32')('r5: bounded rescope_successor tra
       return { tip, reproFlag: 'repro-1:test/session-lock.repro.test.ts:missing' };
     });
     expect(rSameTree.status).toBe(EXIT.refused);
+
+    // Command boundary check: receipt running test/session-lock.repro.test.ts.bak MUST NOT satisfy test/session-lock.repro.test.ts
+    const succPrefixCmd = 'fix/cosmetic-neg-prefix-cmd';
+    const rPrefixCmd = tryCase(succPrefixCmd, () => {
+      fx.git('checkout', '-qb', succPrefixCmd, 'main');
+      fx.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+      const tip = fx.commitFile('src/session-lock.ts', 'export function acquireFencedLock(owner: string): number { return owner.length + 11; }\n', 'real redesign');
+      expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId, base: 'main', id: 'rcpt-bak', command: 'bun test test/session-lock.repro.test.ts.bak', status: 'pass' }).ok).toBe(true);
+      return { tip, reproFlag: 'repro-1:test/session-lock.repro.test.ts:rcpt-bak' };
+    });
+    expect(rPrefixCmd.status).toBe(EXIT.refused);
+    expect(String(rPrefixCmd.stderr)).toMatch(/receipt|reproducer/i);
+
+    // Mixed [product, test] failure surface: editing ONLY the test file (zero product change) MUST be refused
+    const mixedPred = 'fix/mixed-fail-pred-1';
+    const mixedSucc = 'fix/mixed-fail-succ-2';
+    const mixedTask = 'TASK-MIXED-FAIL';
+    const fxM = makeFixture(mixedPred);
+    fxM.commitFile('test/session-lock.test.ts', 'test("orig", () => {});\n', 'seed test');
+    const { lastCommit: mixedPredTip } = seedMultiPassChurnPredecessor(fxM, mixedPred, { withStopCaptainRescope: true });
+    const mixedLoc = branchRoundsPath(fxM.dir, fxM.env, mixedPred);
+    const mixedLed = readBranchRoundLedger(mixedLoc.file, mixedPred, mixedLoc.slug);
+    const updatedRounds = mixedLed.rounds.map((r, i) => i === mixedLed.rounds.length - 1
+      ? { ...r, blocking_open: ['src/session-lock.ts:1:lock-stale-takeover-4', 'test/session-lock.test.ts:1:test-gap'] }
+      : r);
+    fxM.writeRounds(mixedPred, updatedRounds, mixedLed.stops);
+    fxM.git('checkout', '-qb', mixedSucc, mixedPredTip.head);
+    fxM.commitFile('test/session-lock.repro.test.ts', 'test("repro", () => {});\n', 'add repro');
+    const mixedSuccTip = fxM.commitFile('test/session-lock.test.ts', 'test("orig", () => { expect(1 + 1).toBe(2); });\n', 'test-only edit leaving product untouched');
+    expect(recordTaskTestReceipt(fxM.dir, fxM.env, { taskId: mixedTask, base: 'main', id: 'rcpt-mixed', command: 'bun test test/session-lock.repro.test.ts', status: 'pass' }).ok).toBe(true);
+    expect(fxM.run('gstack-approvals', [
+      'rescope-successor', '--task', mixedTask, '--from', mixedPred, '--from-head', mixedPredTip.head,
+      '--to', mixedSucc, '--to-head', mixedSuccTip.head, '--scope-summary', 'Test only attempt',
+      '--reason', 'stop_captain_rescope: lock churn', '--words', 'Approved', '--by', 'Captain Lead', '--branch', mixedSucc,
+    ]).status).toBe(0);
+    const rTestOnly = fxM.run('gstack-review-continuity', [
+      'transition', '--task', mixedTask, '--from', mixedPred, '--to', mixedSucc, '--base', 'main',
+      '--kind', 'rescope_successor', '--rejection-reason', 'stop_captain_rescope: lock churn',
+      '--scope-summary', 'Test only attempt',
+      '--redesign-rationale', 'Claimed redesign with test-only change',
+      '--architectural-delta', 'Edited test/session-lock.test.ts without touching src/session-lock.ts',
+      '--reproducer', 'repro-1:test/session-lock.repro.test.ts:rcpt-mixed',
+    ]);
+    expect(rTestOnly.status).toBe(EXIT.refused);
+    expect(String(rTestOnly.stderr)).toMatch(/failure.surface|unrelated|cosmetic/i);
   }, 60_000);
 });

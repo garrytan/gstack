@@ -155,6 +155,7 @@ export function checkPredecessorRescopeEligibility(
     const reason = s.reason ?? '';
     const hasRescopeToken = STOP_CAPTAIN_RESCOPE_RE.test(reason);
     const strippedReason = reason.replace(/\bstop_captain_rescope\b/gi, '');
+    if (DISQUALIFYING_CONV_REASON_RE.test(strippedReason)) return { eligible: false, reason: 'rescope_disqualified_reason' };
     if (isHardPermanentStopLock({ ...s, reason: strippedReason })) return { eligible: false, reason: 'rescope_disqualified_permanent_stop' };
     if (hasRescopeToken) hasExplicitRescopeStop = true;
   }
@@ -279,15 +280,19 @@ export function verifySubstantiveRedesign(cwd: string, snap: TaskSnapshotPointer
   const substantiveFiles = changedFiles.filter(f => fileHasSubstantiveCodeDelta(cwd, snap.tree, rev.tree, f));
   if (substantiveFiles.length === 0) return { ok: false, reason: 'rescope_cosmetic_no_substantive_delta' };
   if (failureFiles.length > 0) {
-    const failSet = new Set(failureFiles);
-    const overlapping = substantiveFiles.filter(f => failSet.has(f));
+    const productFailureFiles = failureFiles.filter(f => !NON_PRODUCT_PATH_RE.test(f));
+    const substantiveProductFiles = substantiveFiles.filter(f => !NON_PRODUCT_PATH_RE.test(f));
+    const targetFailureFiles = productFailureFiles.length > 0 ? productFailureFiles : failureFiles;
+    const targetPool = productFailureFiles.length > 0 ? substantiveProductFiles : substantiveFiles;
+    const failSet = new Set(targetFailureFiles);
+    const overlapping = targetPool.filter(f => failSet.has(f));
     if (overlapping.length > 0) return { ok: true, overlappingFiles: overlapping, substantiveFiles };
     const touchedCosmetically = changedFiles.some(f => failSet.has(f));
     return {
       ok: false,
       reason: touchedCosmetically
-        ? `rescope_cosmetic_only_on_failure_surface: comments/whitespace only on failure-surface files (${failureFiles.slice(0, 5).join(', ')})`
-        : `rescope_unrelated_edit_only: successor delta does not substantively modify predecessor failure-surface files (${failureFiles.slice(0, 5).join(', ')})`,
+        ? `rescope_cosmetic_only_on_failure_surface: comments/whitespace only on failure-surface files (${targetFailureFiles.slice(0, 5).join(', ')})`
+        : `rescope_unrelated_edit_only: successor delta does not substantively modify predecessor failure-surface files (${targetFailureFiles.slice(0, 5).join(', ')})`,
     };
   }
   const predRuntimeFiles = new Set((gitOut(cwd, ['-c', 'diff.ignoreSubmodules=none', '-c', 'diff.relative=false', 'diff', '--no-renames', '--name-only', snap.merge_base, snap.head]) ?? '').split('\n').map(normalizeRelPath).filter(f => f && !NON_PRODUCT_PATH_RE.test(f)));
@@ -307,7 +312,9 @@ function fileExistsAsNonEmptyBlobInTree(cwd: string, treeSha: string, relPath: s
   return false;
 }
 
-const commandCoversPath = (command: string, relPath: string): boolean => command.replace(/\\/g, '/').includes(relPath);
+const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const commandCoversPath = (command: string, relPath: string): boolean =>
+  new RegExp(`(?:^|[\\s"'=:(])(?:\\./)?${escapeRegex(relPath)}(?=$|[\\s"'):;,])`).test(command.replace(/\\/g, '/'));
 
 /** Refinement 3c/3d: Explicit redesign declaration + committed, fresh-receipt-verified inherited reproducers. */
 export function verifyInheritedReproducers(
@@ -428,7 +435,7 @@ export function verifyReadOnlyHeadApproval(cwd: string, env: Env, branch: string
   if (!strict.ok) return { ok: false, code: 'APPROVAL_RECORD_UNAVAILABLE', reason: strict.error };
   let latest: { outcome: 'approved' | 'rejected'; ts: number; row: ApprovalRow } | null = null;
   for (const r of strict.rows) {
-    if (!isAuthoritativeForChannel(r, env) || !isValidRescopeActor(r.by ?? '')) continue;
+    if (r.branch !== loc.branch || !isAuthoritativeForChannel(r, env) || !isValidRescopeActor(r.by ?? '')) continue;
     const m = READ_ONLY_REVIEW_SCOPE_RE.exec((r.scope ?? '').trim());
     if (!m || m[1]!.toLowerCase() !== trimmedHead) continue;
     if (r.outcome === 'approved' && (!r.words?.trim() || r.words_by)) continue;
