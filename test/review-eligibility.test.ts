@@ -199,6 +199,50 @@ function pipeline(f: Fixture) {
 }
 
 describe.skipIf(process.platform === 'win32')('review evidence across logging, release and landing', () => {
+  test('a review started after a good receipt and never finished stops ready, verify and land until it finishes', () => {
+    const f = fixture();
+    dispatch(f);
+    const p = pipeline(f);
+    expect(f.summarize().status).toBe(0);
+    expect(p.issue().status).toBe(0);
+    p.verify();
+    const voice = { ...pass, skill: 'codex-review', review_scope: undefined };
+    const log = (row: { skill: string }) => f.ok('review-log', '--finish', f.ok('review-log', '--start', row.skill), JSON.stringify(row));
+    const stopped = { status: 'stopped', completed: false, converged: false };
+    for (const [unfinished, finished] of [
+      [{ ...voice, pass: 3, ...stopped }, { ...voice, pass: 3 }],
+      [{ ...voice, ...stopped }, voice],
+      [{ ...pass, pass: 2, ...stopped }, undefined],
+    ] as const) {
+      log(unfinished);
+      p.refusesToLand(`REVIEW_UNFINISHED: a review of ${f.head.slice(0, 12)} (${unfinished.skill})`);
+      if (finished) { log(finished); p.verify(); }
+    }
+  }, 300_000);
+
+  test('a review that was only started, or whose readers never answered, stops ready, verify and land', () => {
+    const f = fixture();
+    dispatch(f);
+    const p = pipeline(f);
+    expect(f.summarize().status).toBe(0);
+    expect(p.issue().status).toBe(0);
+    const started = f.ok('review-log', '--start', 'review');
+    p.refusesToLand(`or drop the start with gstack-review-log --abort-start ${started}`);
+    f.ok('review-log', '--finish', started, JSON.stringify({ ...pass, pass: 2 }));
+    const unavailable = f.ok('review-log', '--start', 'codex-review');
+    p.refusesToLand(`or log that it could not run with gstack-review-log --finish ${unavailable}`);
+    f.ok('review-log', '--finish', unavailable, JSON.stringify({ ...pass, skill: 'codex-review', review_scope: undefined, status: 'unavailable', completed: false, converged: false }));
+    p.verify();
+    const dir = path.join(f.root, 'third', 'p1');
+    fs.mkdirSync(path.dirname(dir));
+    f.ok('review-dispatch', 'pass', '--base', 'main', '--out', dir, '--pass', 'p1', '--', '--prior-rounds', '2', '--prior-full', '2', '--depth-floor', 'full', '--gate-tagged', '1');
+    const manifest = path.join(dir, 'pass-manifest.json');
+    for (const state of [['intent'], ['created', '--path', '7']]) {
+      f.ok('review-dispatch', 'mark', '--manifest', manifest, '--reader', json(manifest).readers[0].reader, '--state', ...state);
+    }
+    p.refusesToLand('REVIEW_UNFINISHED');
+  }, 300_000);
+
   test('invalid new ship rows cannot consume a review start or silently omit blockers', () => {
     const f = fixture();
     const token = f.start();

@@ -31,6 +31,7 @@ export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalOpenFindingStop } from './review-convergence-voices';
 import { blockingFindingsWithoutProof, claimsOpenCritical, findingKey, loggedAs, loggedFindingsOf, namedBefore, openBlockerList, readBranchShipRows, unloggedPassFindings, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
 import { keptPassFiles } from './kept-pass-files';
+import { isVoiceSkill, reviewEventsOf, unfinishedReviewAt, unfinishedReviewReason, type ReviewEvent } from './unfinished-review';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { bodyWithoutLiftedHolds, holdId, liftedHolds, liftHint, withoutLiftedHold, type LiftedHolds } from './owner-hold-lift';
 import { isTypedStop } from './review-stop-policy';
@@ -2209,6 +2210,21 @@ function findUnloggedPasses(cwd: string, env: Env, summary: BranchRoundSummary, 
       return hasVoiceRowAt(summary.review_log, v, c => resolveCommit(cwd, c, ''), Date.parse(v.started_at), env, branchId, true) ? logged(pass) ?? [] : [pass];
     }),
   ];
+}
+
+/** Every review this machine knows was started on the branch, by whether it finished. */
+function startedReviews(cwd: string, env: Env, summary: BranchRoundSummary): { unfinished: ReviewEvent[]; finished: ReviewEvent[] } {
+  const branchId = createHash('sha256').update(summary.branch).digest('hex');
+  const events = reviewEventsOf(readBranchShipRows(cwd, env, resolveStateRoot(env), { file: summary.review_log, branchId }));
+  for (const matched of summary.records.filter(x => x.source === 'dispatch' && isAuthoritativeForChannel(x, env))) {
+    const rowIsOlder = Date.parse(matched.completed_at ?? '') < Date.parse(matched.started_at);
+    const r: BranchReviewRound = rowIsOlder ? { ...matched, status: 'in_progress', completed_at: undefined } : matched;
+    const { state } = inspectDispatchRound(r), voices = r.voices_only === true;
+    if (state === 'cancelled_zero_readers' || r.status === 'stopped') continue;
+    (state === 'completed' ? events.finished : events.unfinished).push({ voices, at: (state === 'completed' && r.completed_at) || r.started_at, head: r.head, tree: r.wtree ?? r.tree, label: voices ? 'second-model review' : 'review' });
+  }
+  for (const s of summary.unconsumed_starts) events.unfinished.push({ voices: isVoiceSkill(s.skill), at: s.started_at, head: s.head, tree: s.wtree, label: s.skill, token: s.token });
+  return events;
 }
 
 /** The unlogged passes a reader rendered into `out` is told about: never its own, and a render outside every pass on record belongs to the ones still open on this commit. */
@@ -4472,6 +4488,8 @@ function capStopAt(
         };
       }
     }
+    const unfinished = unfinishedReviewAt(startedReviews(cwd, env, summary), stopRev);
+    if (unfinished) return { blocked: true, reason: unfinishedReviewReason(unfinished, head), blockers: [], head, tree, evidence_paths: summary.preserved_evidence };
     const unproven = unprovenFindingsAt(cwd, env, summary, { head, tree, base: opts.base });
     if (unproven.length > 0) {
       return {
