@@ -6,3 +6,4 @@
 - An unrelated edit no longer asks both reviewers to look again just because the branch also contains a sensitive file.
 - `gstack-simple-review settle --through <run> --cost <usd>` adds the cost of reviews recorded without one, so a branch with a spend limit can continue. It stops if another review arrived meanwhile.
 - `gstack-simple-review` refuses a reply whose last answer was cut off, and a cost that is not a real dollar amount.
+- `gstack-simple-review` keeps the open blockers in a review record saved before this release and asks for the reviews again, because the old record could count a review from a lab session. An older gstack refuses a record saved by this one.

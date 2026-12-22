@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { branchKey } from '../lib/approval-record';
+import { appendRows, branchKey, buildRow, locate, type ApprovalRow, type StoreLocation } from '../lib/approval-record';
 import { branchRoundsPath, checkOutsideRepoHoldsAndStops, evaluateDispatchGate, readBranchRoundSummary, recordBranchStop, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { EXIT } from '../lib/headless-artifacts';
 import { checkActiveConvergenceGuard } from '../lib/review-convergence-bridge';
@@ -38,6 +38,7 @@ import {
   recordTaskSnapshot,
   recordTaskTestReceipt,
 } from '../lib/review-task-continuity';
+import { holds } from '../lib/simple-review';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(ROOT, 'bin', name);
@@ -373,6 +374,27 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evBaseMoved?.decision.approval_transferred).toBe(false);
     expect(evBaseMoved?.decision.ship_allowed).toBe(false);
   }, 30_000);
+
+  test('the small review path keeps a shipping hold set in a lab session on the branch this one continues', () => {
+    const fx = makeFixture('feat/lab-hold-v1');
+    fx.commitFile('src/a.ts', 'export const a = 1;\n', 'feat: a');
+    const say = (outcome: string, branch: string, at: string, env: NodeJS.ProcessEnv) => {
+      const loc = locate({ cwd: fx.dir, env, branch }) as StoreLocation;
+      appendRows(loc, [buildRow({ ask: 'may this ship', words: `${outcome}, says Pat`, by: 'Pat Owner', scope: 'ship_hold', outcome }, branch, new Date(at), undefined, env) as ApprovalRow], env);
+    };
+    const lab = { ...fx.env, GSTACK_LAB_ACTIVE: 'trial' };
+    say('rejected', 'feat/lab-hold-v1', '2026-12-17T10:00:00Z', lab);
+    fx.logReview({ pass: 1, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+    expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-205', base: 'main', reviewCostUsd: 1, implCostUsd: 1, elapsedWallSeconds: 1 })).toMatchObject({ ok: true });
+    fx.git('checkout', '-qb', 'feat/lab-hold-v2');
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-205', fromBranch: 'feat/lab-hold-v1', toBranch: 'feat/lab-hold-v2', base: 'main' }).ok).toBe(true);
+    const held = () => [fx.env, lab].map(env => holds(fx.dir, 'feat/lab-hold-v2', fx.head(), env).length);
+    expect(held()).toEqual([1, 1]);
+    say('approved', 'feat/lab-hold-v2', '2026-12-17T11:00:00Z', lab);
+    expect(held()).toEqual([1, 1]);
+    say('approved', 'feat/lab-hold-v2', '2026-12-17T12:00:00Z', fx.env);
+    expect(held()).toEqual([0, 0]);
+  });
 
   test('Case 2b: changed work retains predecessor open CRITICAL blockers, ship_hold, stop_owner_hold, permanent stop lock, and convergence ceilings', () => {
     const fx = makeFixture('feat/blocker-v1');

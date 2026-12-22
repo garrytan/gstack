@@ -510,6 +510,13 @@ describe('shipping', () => {
     for (const env of [f.env, { ...f.env, ...lab }]) expect(holds(f.repo.work, 'work', f.view().commit, env)).toEqual([]);
   });
 
+  test.each([['a normal', {}], ['a lab', { GSTACK_LAB_ACTIVE: 'trial' }]])('approving a review of this commit does not lift a shipping hold the owner set in %s session', (_, from) => {
+    const f = setup(), head = f.view().commit;
+    approve(f, 'ship_hold', 'rejected', 'Pat Owner', { env: from });
+    approve(f, `read_only_review ${head}`, 'approved', 'Pat Owner');
+    for (const env of [f.env, { ...f.env, GSTACK_LAB_ACTIVE: 'trial' }]) expect(holds(f.repo.work, 'work', head, env)).toHaveLength(1);
+  });
+
   test('a refused review is lifted only by a later approval of this commit or of the same scope', () => {
     const f = setup(), head = f.view().commit, other = '2'.repeat(40), held = () => holds(f.repo.work, 'work', head, f.env).length;
     approve(f, 'read_only_review', 'rejected', 'Pat Owner');
@@ -574,9 +581,10 @@ test('an old total never prices a run that arrived after another caller paid the
   expect(settle(f.store, 'work', 1, seen)).toMatchObject({ ok: false });
   expect(spendStop(f.state(), env)).toContain('1 of 2 reviewer run(s)');
   const saved = JSON.parse(fs.readFileSync(f.store.file, 'utf8'));
+  expect(saved.version).toBe(2);
   delete saved.runs;
-  fs.writeFileSync(f.store.file, JSON.stringify(saved));
-  expect(f.state().runs).toBe(1);
+  fs.writeFileSync(f.store.file, JSON.stringify({ ...saved, version: 1 }));
+  expect(f.state()).toMatchObject({ version: 2, runs: 1 });
 });
 
 test('a review recorded in a lab session can block, but never counts, closes or dismisses anything', () => {
@@ -592,6 +600,22 @@ test('a review recorded in a lab session can block, but never counts, closes or 
   lab({ blockers: [{ ...bug, claim: 'C3.1' }] });
   expect(f.state()).toMatchObject({ open_blockers: [{ id: 'B3.1' }, { id: 'B5.1' }], unproven: [{ id: 'C3.1' }] });
   expect(f.needs().join('\n')).toContain('a recheck review of commit');
+});
+
+test('a record from version 1 keeps its blockers, but no review in it counts and an older copy cannot read what replaces it', () => {
+  const f = setup();
+  f.review({ blockers: [bug] });
+  f.commit('src/app.ts', 'export const size = 1;\n');
+  f.recheck();
+  f.review({}, 'reader-2', 'google');
+  expect(f.needs()).toEqual([]);
+  fs.writeFileSync(f.store.file, JSON.stringify({ ...JSON.parse(fs.readFileSync(f.store.file, 'utf8')), version: 1 }));
+  expect(f.state()).toMatchObject({ version: 2, reviewer: [], open_blockers: [{ id: 'B1.1' }], resolutions: [] });
+  expect(f.needs().join('\n')).toMatch(/1 open blocker[^]*a full review/);
+  f.review({ recheck: [{ id: 'B1.1', verdict: 'fixed', proof: 'ran it' }] });
+  expect(f.needs()).toEqual([]);
+  expect(JSON.parse(fs.readFileSync(f.store.file, 'utf8')).version).toBe(2);
+  expect(publicLine(f.view(), f.state(), status(f.repo.work, f.view(), f.state()))).toContain('passed. 1 review(s)');
 });
 
 test('a cost that is not a dollar amount is refused and changes nothing', () => {

@@ -1429,6 +1429,7 @@ function readValidatedApprovalHoldRows(
   storeFiles: readonly string[],
   env: Env,
   anchorRoots: readonly string[] = [],
+  labRejections = false,
 ): { rows: Array<ReturnType<typeof readRecord>['rows'][number]> } | { error: string } {
   const rows: Array<ReturnType<typeof readRecord>['rows'][number]> = [];
   const seenExact = new Set<string>();
@@ -1473,7 +1474,7 @@ function readValidatedApprovalHoldRows(
         return { error: `malformed approval row at ${file}:${idx + 1}; inspect and repair or remove the malformed line` };
       }
       const typed = row as unknown as ReturnType<typeof readRecord>['rows'][number];
-      if (!isAuthoritativeForChannel(typed, env)) continue;
+      if (!isAuthoritativeForChannel(typed, env) && !(labRejections && typed.outcome === 'rejected')) continue;
       const dedupKey = JSON.stringify([typed.id, typed.scope, typed.outcome, typed.recorded_at, typed.by ?? '', typed.words ?? '', typed.source ?? '', (typed as any).words_by ?? '']);
       if (seenExact.has(dedupKey)) continue;
       seenExact.add(dedupKey);
@@ -1487,7 +1488,7 @@ export function readActiveRejectedShipHolds(
   cwd: string,
   env: Env = process.env,
   branch?: string,
-  opts?: { requireBranch?: boolean; requireResolvedBranch?: boolean },
+  opts?: { requireBranch?: boolean; requireResolvedBranch?: boolean; labRejections?: boolean },
 ): RejectedShipHold[] {
   const explicitBranch = branch?.trim() || '';
   if (opts?.requireBranch && !explicitBranch) {
@@ -1569,7 +1570,7 @@ export function readActiveRejectedShipHolds(
     }
     const storeFiles = [...new Set([...(loc.read_also ?? []), loc.mirror, loc.file, ...capyMirrors.files].filter((f): f is string => Boolean(f)))];
     const anchorRoots = [stateRoot, ...(env.GSTACK_APPROVALS_DIR ? [env.GSTACK_APPROVALS_DIR] : []), ...capyMirrors.anchorRoots];
-    const parsedRows = readValidatedApprovalHoldRows(storeFiles, env, anchorRoots);
+    const parsedRows = readValidatedApprovalHoldRows(storeFiles, env, anchorRoots, opts?.labRejections);
     if ('error' in parsedRows) {
       return [{
         id: 'APPROVAL_RECORD_UNREADABLE',
