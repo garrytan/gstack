@@ -590,6 +590,7 @@ export function receiptReviewers(root: string, base: string, r: ShipReceipt, hea
   if (loop?.ledgers_read && (loop.passes > 0 || loop.fix_checks || r.cleared_by_trailer?.length)) return {};
   const platform = r.review_depth?.depth === 'platform' ? r.review_depth.platform_review : undefined;
   if (platform?.head === head.toLowerCase()) return { note: `REVIEWERS: platform (GitHub review ${platform.id})` };
+  if (spawnSync('git', ['cat-file', '-e', `${head}^{commit}`], { cwd: root, timeout: 30_000 }).status !== 0) return { problem: `REVIEW_SUBSTANTIVE_MISSING: the receipt records no reviewer run, and commit ${head.slice(0, 12)} is not in this checkout, so whether it needed one is unknown; git fetch origin ${head} and retry` };
   if (needsNoReader(root, base, head, r, at)) return { note: REVIEWERS_NOT_REQUIRED };
   return { problem: `REVIEW_SUBSTANTIVE_MISSING: the receipt records no reviewer run (review_loop.ledgers_read) for ${head.slice(0, 12)}; where its reviewers ran through gstack-review-dispatch, gstack-ship-receipt write records them without repeating them; record other saved replies first with gstack-review-dispatch (pass, then sent and collect for each); run /gstack-ship only when no reviewer read this head` };
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # gstack-review-read — read review log and config for dashboard
-# Usage: gstack-review-read
+# Usage: gstack-review-read [--base <branch>] [--all-channels] [--log-branch <name>]: --log-branch reads <name>-reviews.jsonl,
+# as for a branch renamed after its review (gstack-review-continuity).
 #
 # Emits, in order: reviews JSONL with computed review_freshness, ---CONFIG--- (skip_eng_review),
 # ---HEAD--- (short sha), ---WTREE--- (current working-tree fingerprint from
@@ -43,6 +44,7 @@ while [ "$#" -gt 0 ]; do
     --base) [ "$#" -ge 2 ] && { REVIEW_BASE="$2"; shift 2; continue; } ;;
     --base=*) REVIEW_BASE="${1#--base=}"; shift; continue ;;
     --all-channels) ALL_CHANNELS=1; shift; continue ;;
+    --log-branch) case "${2:-}" in ""|*[!A-Za-z0-9._-]*) echo "$0: --log-branch needs a review log's branch name" >&2; exit 1 ;; esac; BRANCH="$2"; shift 2; continue ;;
   esac
   shift
 done

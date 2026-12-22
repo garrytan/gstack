@@ -61,6 +61,7 @@ describe('C6 receipt: review_depth platform, honest and bound to the exact head 
     const named = (at: string) => receiptReviewers(code.dir, 'main', { ...r, head: code.head, review_depth: { ...r.review_depth!, platform_review: { id: '99', head: at, reviewer: 'capy-ai[bot]' } } } as ShipReceipt, code.head);
     expect(named(code.head)).toEqual({ note: 'REVIEWERS: platform (GitHub review 99)' });
     expect(named('b'.repeat(40)).problem).toContain('REVIEW_SUBSTANTIVE_MISSING');
+    expect(receiptReviewers(dir, 'main', { ...r, head: 'b'.repeat(40), review_depth: undefined } as ShipReceipt, 'b'.repeat(40)).problem).toContain('is not in this checkout');
   });
   test('refused: platform review off, runtime code, a results path, a review at another head', () => {
     const off = repo({}, { 'docs/howto.md': 'x\n' });

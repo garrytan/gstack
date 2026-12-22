@@ -570,6 +570,12 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       repo.git('commit', '-qm', 'chore: bump version');
       const stamped = receipt('main');
       expect(stamped.status, stamped.err + stamped.out).toBe(0);
+      land(() => {
+        fs.appendFileSync(path.join(repo.work, 'parent.ts'), 'export const later = 2;\n');
+        repo.git('commit', '-qam', 'extend parent');
+      });
+      const moved = receipt('main');
+      expect(moved.status, moved.err + moved.out).toBe(0);
       repo.git('checkout', '-qb', 'second');
       commit('second');
       repo.git('checkout', '-q', branch);
@@ -582,6 +588,53 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(diverged.err).toContain('which no reviewer read');
     }, 120_000);
 
+    test('a branch renamed after its review keeps it once the rename is on record, and only while unchanged', () => {
+      const f = fixture();
+      dispatch(f);
+      const renamed = 'renamed';
+      const refused = /\bREVIEW_(?:SUBSTANTIVE_MISSING|EVIDENCE_AMBIGUOUS|TREE_MISMATCH)\b/;
+      f.ok('review-continuity', 'snapshot', '--task', 'T1', '--base', 'main');
+      f.repo.git('branch', '-m', renamed);
+      const steps = () => [
+        f.call('ship-release', 'push', '--branch', renamed),
+        f.call('ship-release', 'push', '--branch', renamed, '--review-run', f.run),
+        f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended'),
+      ];
+      for (const r of steps()) expect(r.out + r.err).toMatch(refused);
+      f.ok('review-continuity', 'transition', '--task', 'T1', '--from', branch, '--to', renamed, '--base', 'main');
+      const kept = steps();
+      for (const r of kept) expect(r.out + r.err).not.toMatch(refused);
+      expect(kept[2]!.status, kept[2]!.err).toBe(0);
+      expect(extractReceipt(kept[2]!.out).receipt!.review_loop).toMatchObject({ ledgers_read: 2 });
+      fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 3;\n');
+      f.repo.git('commit', '-qam', 'change code');
+      for (const r of steps()) expect(r.out + r.err).toMatch(refused);
+    }, 180_000);
+
+    test('a platform review of the head answers for code changed after an earlier recorded review', () => {
+      const f = fixture();
+      dispatch(f);
+      f.repo.git('checkout', '-q', 'main');
+      const policyFile = path.join(f.work, '.gstack', 'ship-policy.json');
+      write(policyFile, { ...json(policyFile), review: { platform: 'on' } });
+      f.repo.git('commit', '-qam', 'turn on platform review');
+      f.repo.git('push', '-q', 'origin', 'main');
+      f.repo.git('checkout', '-qB', branch, 'main');
+      fs.mkdirSync(path.join(f.work, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(f.work, 'test', 'worker.test.ts'), "import { size } from '../worker';\n\nif (size < 0) throw new Error('size');\n");
+      f.repo.git('add', '.');
+      f.repo.git('commit', '-qm', 'test: cover the worker size');
+      const head = f.repo.git('rev-parse', 'HEAD');
+      const shim = path.join(f.root, 'platform-gh');
+      fs.mkdirSync(shim);
+      const reviews = JSON.stringify([[{ id: 99, user: { login: 'capy-ai[bot]' }, commit_id: head, state: 'COMMENTED' }]]);
+      fs.writeFileSync(path.join(shim, 'gh'), `#!/bin/sh\ncase "$1" in\n  pr) echo '{"number":42}' ;;\n  api) echo '${reviews}' ;;\nesac\n`, { mode: 0o755 });
+      const w = runBin(f.repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended', '--platform-review', '99'], { PATH: `${shim}:${process.env.PATH}` });
+      expect(w.status, w.err).toBe(0);
+      expect(w.err).not.toContain('REVIEWERS: not_required');
+      expect(extractReceipt(w.out).receipt).toMatchObject({ review_depth: { depth: 'platform', platform_review: { id: '99', head } } });
+    }, 120_000);
+
     test('a branch cut back to docs after a code review ships as not required, unless that review left a blocker open', () => {
       for (const [blockers, apart] of [[0, 0], [4, 0], [1, 1]] as const) {
         const f = fixture();
@@ -592,14 +645,31 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         f.repo.git('add', 'GUIDE.md');
         f.repo.git('commit', '-qm', 'docs: add a guide');
         const push = f.call('ship-release', 'push', '--branch', branch);
+        const named = f.call('ship-release', 'push', '--branch', branch, '--review-run', f.run);
         const w = f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended');
-        for (const r of [push, w]) {
+        for (const r of [push, named, w]) {
           if (blockers) expect(r.status, r.out + r.err).toBe(3);
           else expect(r.err).toContain('REVIEWERS: not_required');
           if (blockers) expect(r.out + r.err).not.toContain('REVIEWERS: not_required');
         }
         if (!blockers) expect(w.status, w.err).toBe(0);
       }
+    }, 300_000);
+
+    test('a branch name used again after its reviewed change landed is not held to that review, whose files may be gone', () => {
+      const f = fixture();
+      dispatch(f);
+      f.repo.git('push', '-q', 'origin', `${branch}:main`);
+      fs.rmSync(f.run, { recursive: true });
+      fs.rmSync(f.log);
+      fs.writeFileSync(path.join(f.work, 'GUIDE.md'), '# Guide\n\nRun the worker from the project folder.\n');
+      f.repo.git('add', 'GUIDE.md');
+      f.repo.git('commit', '-qm', 'docs: add a guide');
+      expect(f.call('ship-release', 'push', '--branch', branch).err).toContain('REVIEWERS: not_required');
+      fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 4;\n');
+      f.repo.git('commit', '-qam', 'change code');
+      const code = f.call('ship-release', 'push', '--branch', branch);
+      expect(code.out + code.err).toContain('REVIEW_SUBSTANTIVE_MISSING');
     }, 120_000);
 
     test.each([false, true])('a run dropped before any reviewer answered does not repeat a finished review; one that answered does count (cancelled: %p)', cancelled => {
