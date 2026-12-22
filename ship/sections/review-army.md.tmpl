@@ -96,7 +96,7 @@ Before edits, wait for return or confirm termination of every dispatched reader/
 
 ### Decide whether to repeat Step 9
 
-After persistence, with a PR open run `gstack-review-scope summary --since "$REVIEW_SINCE" --run .gstack/tmp/<SESSION_ID>` (`--no-ledger` when the plan had no `DISPATCH:` line) `--out .gstack/tmp/review-loop.json && gstack-ship-receipt stub --pr <n> --run <SESSION_ID> --review-loop @.gstack/tmp/review-loop.json` (on `NEXT: stop`, also run `gstack-ship-receipt stop --pr <n> --run <SESSION_ID> --since "$REVIEW_SINCE"`). On `REVIEW_BLOCKED:` (`pre_dispatch_incompatible` or unrecovered `returned_refusal`), run `gstack-ship-receipt stop --run <SESSION_ID> --ledger <ledger>` and `gstack-ship-receipt result`, then STOP with no receipt.
+After persistence, with a PR open run `gstack-review-scope summary --since "$REVIEW_SINCE" --no-ledger --out .gstack/tmp/review-loop.json && gstack-ship-receipt stub --pr <n> --run <SESSION_ID> --review-loop @.gstack/tmp/review-loop.json` (on `NEXT: stop`, also run `gstack-ship-receipt stop --pr <n> --run <SESSION_ID> --since "$REVIEW_SINCE"`). On `REVIEW_BLOCKED:` (`pre_dispatch_incompatible` or unrecovered `returned_refusal`), run `gstack-ship-receipt stop --run <SESSION_ID> --ledger <ledger>` and `gstack-ship-receipt result`, then STOP with no receipt.
 
 **Advisory 3-question control** (base strictly on observed pass evidence; NEVER collapse the three independent questions into one decision):
 1. **Continue targeted repair?** (`continue_repair`: `"yes" | "no" | "abstain"`) — `"yes"` to repair concrete open defects; `"no"` when clean or to halt/rescope; `"abstain"` if evidence is missing.

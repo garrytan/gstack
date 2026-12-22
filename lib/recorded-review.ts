@@ -9,6 +9,7 @@ import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './
 import { ambiguous, checkReviewSummary, git, mismatch, missing, parseBaseArgs, readReviewRows, resolveDefaultBase, resolveValidatedBase } from './review-eligibility';
 import { ledgerBlockers, readLedger } from './review-ledger';
 import { rowTime } from './review-scope';
+import { evaluateTaskContinuity } from './review-task-continuity';
 import { checkStageTreeCarry } from './review-stage-carry';
 import { isWorkdirClean } from './review-stages-validate';
 import { needsNoReader, platformReceiptDepth, receiptReviewAtHead, REVIEWERS_NOT_REQUIRED, writeBase } from './ship-receipt-depth';
@@ -26,8 +27,8 @@ function hasLedgersInDir(dir: string): boolean {
   }
 }
 
-/** `apart`: ledgers of Step 11 readers that answered after this run started, saved in another run directory, as when a second session resumed it. `lost`: passes whose ledger no longer shows what they found. */
-interface RecordedRun { dir: string; since: string; tree: string; mergeBase?: string; apart: string[]; lost: string[] }
+/** `apart`: ledgers of Step 11 readers that answered after this run started, saved in another run directory, as when a second session resumed it. `lost`: passes whose ledger no longer shows what they found. `logBranch`: whose review log holds its rows, when it is not this branch's. */
+interface RecordedRun { logBranch?: string; dir: string; since: string; tree: string; mergeBase?: string; apart: string[]; lost: string[] }
 
 /** What the pass directory `out` shows: its ledger's events, and its manifest's readers when it has one. */
 function passFiles(out: string): { events: ReturnType<typeof readLedger>; readers?: { reader: string; state?: string }[] } {
@@ -75,13 +76,17 @@ export function targetedReadRecorded(dir: string, tree: string): boolean {
 
 /**
  * The newest review run gstack-review-dispatch recorded for this branch, found without the caller naming it. A run started and
- * dropped before any reviewer answered says nothing about the code, so it never makes an earlier finished review run again.
+ * dropped before any reviewer answered says nothing about the code, so it never makes an earlier finished review run again, and one
+ * whose commit the base already holds read an earlier change that used this branch name.
  */
-function recordedReviewRun(root: string, env = process.env): RecordedRun | undefined {
-  const loc = branchRoundsPath(root, env);
+function recordedReviewRun(root: string, base: string, env = process.env, branch?: string): RecordedRun | undefined {
+  const loc = branchRoundsPath(root, env, branch);
   const ledger = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
-  const at = (r: { out?: unknown; started_at: string; tree: string; merge_base?: string }, review: boolean) =>
-    (typeof r.out === 'string' && isAuthoritativeForChannel(r, env) ? [{ out: r.out, dir: path.dirname(r.out), at: r.started_at, tree: r.tree, mergeBase: r.merge_base, review }] : []);
+  const { ref } = writeBase(root, base);
+  const landed = new Map<string, boolean>();
+  const onBase = (head = '') => landed.get(head) ?? landed.set(head, /^[0-9a-f]{40,64}$/.test(head) && spawnSync('git', ['merge-base', '--is-ancestor', head, ref], { cwd: root, timeout: 30_000 }).status === 0).get(head)!;
+  const at = (r: { out?: unknown; started_at: string; head?: string; tree: string; merge_base?: string }, review: boolean) =>
+    (typeof r.out === 'string' && isAuthoritativeForChannel(r, env) && !onBase(r.head) ? [{ out: r.out, dir: path.dirname(r.out), at: r.started_at, tree: r.tree, mergeBase: r.merge_base, review }] : []);
   const all = [
     ...ledger.rounds.filter(r => r.source === 'dispatch').flatMap(r => at(r, !r.voices_only)),
     ...(ledger.voice_slots ?? []).flatMap(r => at(r, false)),
@@ -96,12 +101,27 @@ function recordedReviewRun(root: string, env = process.env): RecordedRun | undef
     apart: outs(apart).map(out => path.join(out, 'review-ledger.jsonl')), lost: outs([...inRun, ...apart]).filter(ledgerLost) };
 }
 
+/** The run whose review covers this branch: its own newest, or, with none, that of the branch gstack-review-continuity proves it was renamed from unchanged. */
+function coveringRun(root: string, base: string): RecordedRun | undefined {
+  const own = recordedReviewRun(root, base);
+  if (own) return own;
+  const before = evaluateTaskContinuity(root, process.env, { base });
+  if (before?.decision.review_action !== 'reuse_verified_review' || !before.predecessor_branch) return;
+  const run = recordedReviewRun(root, base, process.env, before.predecessor_branch);
+  return run && { ...run, logBranch: path.basename(branchRoundsPath(root, process.env, before.predecessor_branch).reviewLog, '-reviews.jsonl') };
+}
+
 /** When the run in `dir` started, or the newest recorded one; undefined when the ledger holds none or cannot be read. */
-function recordedSince(root: string, dir?: string): string | undefined {
+function recordedSince(root: string, base: string, dir?: string): string | undefined {
   try {
-    const recorded = recordedReviewRun(root);
+    const recorded = coveringRun(root, base);
     return recorded && (!dir || sameDir(dir, recorded.dir)) ? recorded.since : undefined;
   } catch { return undefined; }
+}
+
+/** Whether `run` is the recorded run itself: then the branch's record also knows a rename, a docs-only cut or a platform review that came after it. */
+function sameRecordedRun(root: string, base: string, run: string): boolean {
+  try { const recorded = coveringRun(root, base); return !!recorded && sameDir(run, recorded.dir); } catch { return false; }
 }
 
 const real = (dir: string) => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } };
@@ -109,7 +129,7 @@ const sameDir = (a: string, b: string) => real(a) === real(b);
 
 /** When the run began, or when its review row was logged if that came first: a reply recorded after the row still answers the same tree. */
 function reviewLogged(root: string, run: RecordedRun): string {
-  const rows = readReviewRows(root).filter(r => r.via === 'ship' && r.skill === 'review');
+  const rows = readReviewRows(root, undefined, run.logBranch).filter(r => r.via === 'ship' && r.skill === 'review');
   if (rows.some(r => rowTime(r) >= Date.parse(run.since))) return run.since;
   const earlier = rows.filter(r => r.wtree === run.tree).sort((x, y) => rowTime(x) - rowTime(y)).at(-1);
   return earlier ? new Date(rowTime(earlier)).toISOString() : run.since;
@@ -126,7 +146,8 @@ function rowCoversHead(root: string, base: string, head: string, row: Record<str
 
 /**
  * Whether HEAD ships code on `base` that the run never read: commits below where it started that this base lacks, as when a stacked
- * branch is retargeted. Code this base already holds, as after the parent was squash-merged, was read, and so was the same patch over both ranges.
+ * branch is retargeted. Code this base already holds, as after the parent was squash-merged, was read, and so was a commit
+ * that ships the reviewed patch, plus the stamps, plain docs and base merges a finished review carries across.
  */
 function readFromLaterBase(root: string, base: string, run: RecordedRun): boolean {
   const { ref } = writeBase(root, base);
@@ -139,13 +160,19 @@ function readFromLaterBase(root: string, base: string, run: RecordedRun): boolea
   const [below, differs] = [changed(git(root, ['merge-base', now, run.mergeBase])), changed(now)];
   if (below && differs && !below.some(p => differs.includes(p))) return false;
   const read = patchId(root, run.mergeBase, run.tree, []);
-  return typeof read !== 'string' || read !== patchId(root, now, 'HEAD', []);
+  if (typeof read !== 'string') return true;
+  const expectedTree = git(root, ['rev-parse', 'HEAD^{tree}']);
+  for (const line of git(root, ['log', '--first-parent', '--format=%H %T', `${now}..HEAD`]).split('\n')) {
+    const [commit, recordedTree] = line.split(' ') as [string, string];
+    if (recordedTree !== expectedTree && !checkStageTreeCarry({ workdir: root, base, head: 'HEAD', recordedTree, expectedTree, workdirClean: isWorkdirClean(root) }).ok) return true;
+    if (read === patchId(root, git(root, ['merge-base', ref, commit]), commit, [])) return false;
+  }
+  return true;
 }
 
-/** Whether the recorded run read other code, its last pass left no blocker, and the review plan runs no reviewer on what HEAD ships now. */
-function pastRunOutlived(root: string, base: string, run: RecordedRun, declared?: readonly RiskClass[]): boolean {
-  const head = git(root, ['rev-parse', 'HEAD']);
-  if (git(root, ['rev-parse', 'HEAD^{tree}']) === run.tree || !needsNoReader(root, base, head, undefined, undefined, declared)) return false;
+/** Whether the recorded run read other code and its last pass left no blocker, so a later platform review or a docs-only cut answers for HEAD instead. */
+function pastRunOutlived(root: string, run: RecordedRun): boolean {
+  if (git(root, ['rev-parse', 'HEAD^{tree}']) === run.tree) return false;
   const branch = readBranchRoundSummary(root);
   if (!branch || branch.unresolved_blockers.length || branch.unlocated_blocking) return false;
   try {
@@ -165,17 +192,24 @@ function pastRunOutlived(root: string, base: string, run: RecordedRun, declared?
  */
 export function recordedReviewProblem(root: string, base: string, o: { since?: string; platform?: boolean; args?: readonly string[]; declared?: readonly RiskClass[]; checkedRun?: string; carries?: (tree: string, run: string) => boolean; onSummary?: (summary: Record<string, any>) => void } = {}): string | undefined {
   let recorded: RecordedRun | undefined;
-  try { recorded = recordedReviewRun(root); } catch (e) { return `${ambiguous}: the branch's recorded review runs are unreadable (${(e as Error).message})`; }
+  try { recorded = coveringRun(root, base); } catch (e) { return `${ambiguous}: the branch's recorded review runs are unreadable (${(e as Error).message})`; }
   const args = ['--base', base, ...(o.args ?? [])];
+  const head = git(root, ['rev-parse', 'HEAD']);
+  const newestRow = () => readReviewRows(root).filter(r => r.via === 'ship' && r.skill === 'review').sort((x, y) => rowTime(x) - rowTime(y)).at(-1);
+  const notRequired = () => needsNoReader(root, base, head, undefined, undefined, o.declared);
+  const platformRead = (row?: Record<string, any>) => row?.depth === 'platform' && rowCoversHead(root, base, head, row)
+    && platformReceiptDepth(root, base, receiptReviewAtHead(root, base, BIN_DIR, head).depth, head, undefined, undefined, String(row.commit_full)).ok;
   if (recorded && readFromLaterBase(root, base, recorded)) return `${mismatch}: the recorded review started at ${recorded.mergeBase!.slice(0, 12)}, but on ${base} this branch also ships the commits before it, which no reviewer read; run the review step against ${base}`;
   if (recorded && !recorded.lost.length && !recorded.apart.length && o.checkedRun && sameDir(o.checkedRun, recorded.dir)) return;
   if (recorded) {
     let summary: Record<string, any> = {};
     const since = reviewLogged(root, recorded);
-    const check = (...extra: string[]) => checkReviewSummary(root, ['--since', since, '--run', recorded.dir, ...recorded.apart.flatMap(f => ['--ledger', f]), ...args, ...extra], undefined, s => { summary = s; });
+    const check = (...extra: string[]) => checkReviewSummary(root, ['--since', since, '--run', recorded.dir, ...recorded.apart.flatMap(f => ['--ledger', f]), ...(recorded.logBranch ? ['--log-branch', recorded.logBranch] : []), ...args, ...extra], undefined, s => { summary = s; });
     const problem = check();
     if (problem && !((o.carries?.(recorded.tree, recorded.dir) || finishedReviewedTree(root) === recorded.tree) && !check('--reviewed-tree', recorded.tree))) {
-      if (recorded.lost.length || !pastRunOutlived(root, base, recorded, o.declared)) return problem;
+      if (recorded.lost.length || !pastRunOutlived(root, recorded)) return problem;
+      if (o.platform || platformRead(newestRow())) return;
+      if (!notRequired()) return problem;
       process.stderr.write(REVIEWERS_NOT_REQUIRED + '\n');
       return;
     }
@@ -184,20 +218,19 @@ export function recordedReviewProblem(root: string, base: string, o: { since?: s
     o.onSummary?.(summary);
     return;
   }
-  const latest = readReviewRows(root).filter(r => r.via === 'ship' && r.skill === 'review').sort((x, y) => rowTime(x) - rowTime(y)).at(-1);
-  const head = git(root, ['rev-parse', 'HEAD']);
-  const notRequired = needsNoReader(root, base, head, undefined, undefined, o.declared);
-  if (!latest && !notRequired) return `${missing}: no review is recorded for this branch; run the review step, then retry`;
+  const latest = newestRow();
+  const docsOnly = notRequired();
+  if (!latest && !docsOnly) return `${missing}: no review is recorded for this branch; run the review step, then retry`;
   if (latest) {
     const since = o.since && rowTime(latest) >= Date.parse(o.since) ? o.since : new Date(rowTime(latest)).toISOString();
     const problem = checkReviewSummary(root, ['--since', since, '--no-ledger', ...args], undefined, o.onSummary);
     if (problem || o.platform) return problem;
   }
-  if (notRequired) {
+  if (docsOnly) {
     process.stderr.write(REVIEWERS_NOT_REQUIRED + '\n');
     return;
   }
-  if (latest!.depth === 'platform' && rowCoversHead(root, base, head, latest!) && platformReceiptDepth(root, base, receiptReviewAtHead(root, base, BIN_DIR, head).depth, head, undefined, undefined, String(latest!.commit_full)).ok) return;
+  if (platformRead(latest)) return;
   return `${missing}: the review log has a review, but no reviewer run is recorded for it. Record replies you already have with gstack-review-dispatch (pass, then sent and collect for each); run a reviewer only when there is no reply for this code`;
 }
 
@@ -246,14 +279,14 @@ export function saveFinishReviewContext(root: string, argv: readonly string[]): 
   const phase = process.env.GSTACK_SHIP_PHASE_LOG;
   const phaseRun = phase ? path.resolve(path.dirname(phase), '../..') : undefined;
   const run = [flag('--review-run'), phaseRun].find(dir => dir && hasLedgersInDir(dir));
-  const since = flag('--review-since') ?? active?.started_at ?? recordedSince(root, run);
+  const parsedBase = parseBaseArgs(argv, root);
+  const baseArg = parsedBase.invalid === undefined ? parsedBase.base : undefined;
+  const since = flag('--review-since') ?? active?.started_at ?? recordedSince(root, baseArg ?? resolveDefaultBase(root), run);
   if (!since && !run) return;
   const file = finishContextFile(root);
   const head = git(root, ['rev-parse', 'HEAD']);
   const headTree = git(root, ['rev-parse', '--verify', 'HEAD^{tree}']);
   if (!file || !since || !head || !headTree) return;
-  const parsedBase = parseBaseArgs(argv, root);
-  const baseArg = parsedBase.invalid === undefined ? parsedBase.base : undefined;
   const reviewedTree = flag('--reviewed-tree');
   const ctx: FinishReviewContext = {
     ...(run ? { run: path.basename(path.resolve(run)) } : active ? { run: active.run } : {}),
@@ -285,16 +318,17 @@ export function releaseReviewProblem(root: string, argv: readonly string[], allo
   const runName = run ? path.basename(path.resolve(run)) : undefined;
   const savedMatchesRun = !!saved && (!runName || !saved.run || saved.run === runName);
   const savedMatchesHead = savedMatchesRun && !!head && saved.head === head && saved.head_tree === headTree && isWorkdirClean(root);
-  const since = flag('--review-since') ?? active?.started_at ?? (savedMatchesRun ? saved.since : undefined) ?? recordedSince(root, run);
+  const savedBase = savedMatchesHead ? resolveValidatedBase(root, saved?.base) : undefined;
+  const base = parsedBase.base ?? savedBase ?? resolveDefaultBase(root);
+  const since = flag('--review-since') ?? active?.started_at ?? (savedMatchesRun ? saved.since : undefined) ?? recordedSince(root, base, run);
   const reviewedTree = allowReviewedTree ? flag('--reviewed-tree') : (savedMatchesHead ? saved.reviewed_tree : undefined);
   const opts = [
     ...(argv.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : []),
     ...(reviewedTree ? ['--reviewed-tree', reviewedTree] : []),
   ];
   if (run && (!since || (active && runName && runName !== active.run))) return ambiguous;
-  const savedBase = savedMatchesHead ? resolveValidatedBase(root, saved?.base) : undefined;
-  const base = parsedBase.base ?? savedBase ?? resolveDefaultBase(root);
   let complete = false;
   const named = run ? checkReviewSummary(root, ['--base', base, '--since', since!, '--run', run, ...opts], undefined, s => { complete = s.review_complete === true; }) : undefined;
-  return named ?? recordedReviewProblem(root, base, { since, args: opts, ...(run && complete ? { checkedRun: run } : {}) });
+  const problem = named && !sameRecordedRun(root, base, run!) ? named : recordedReviewProblem(root, base, { since, args: opts, ...(run && complete ? { checkedRun: run } : {}) });
+  return problem && (named ?? problem);
 }
