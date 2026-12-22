@@ -85,6 +85,20 @@ export function isStaleCapOnlyStop(stop: PermanentStopLike): boolean {
   return isStaleCapOnlyStopReason(raw);
 }
 
+const CRITICAL_ONLY_STOP_RE =
+  /convergence stopped \(stop_critical_defect: unresolved_critical_defect(?:,closures_not_greater_than_new)?\)/gi;
+
+/** True when an open critical finding is the only thing this machine-recorded stop names. */
+export function isCriticalOnlyStop(stop: PermanentStopLike): boolean {
+  if (stop.explicit_human_stop === true || typeof stop.reason !== "string") return false;
+  const sanitized = sanitizeStopReason(stop.reason);
+  const rest = sanitized.replace(CRITICAL_ONLY_STOP_RE, "");
+  return rest !== sanitized
+    && !NON_CAP_PERMANENT_OR_CORRUPT_RE.test(rest)
+    && !DIRECT_PERMANENT_CONVERGENCE_STOP_RE.test(rest)
+    && !PRESERVED_MACHINE_LOCAL_STOP_RE.test(rest);
+}
+
 export interface PermanentStopLike {
   source?: string;
   mark?: string;

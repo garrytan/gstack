@@ -27,6 +27,7 @@ import {
   computeActiveReviewSeconds,
   earliestRecordStartMs,
   evaluateAsyncAuditSignal,
+  isCriticalOnlyStop,
   isPreservedMachineLocalStopReason,
   isTransientOrReversibleStop,
   isTransientOrReversibleStopReason,
@@ -271,7 +272,7 @@ export function hasAuthoritativePriorStopLock(
   const allStops = (ledger.stops.length > 0 ? ledger.stops : stops).filter((s) => isAuthoritativeForChannel(s, env));
   const authRounds = ledger.rounds.filter((r) => isAuthoritativeForChannel(r, env));
   const activeStop = (s: ShadowBranchStop): boolean =>
-    isAuthoritativeForChannel(s, env) && isStopPermanentWithLedger(s, allStops, authRounds) && !(s.source === "cap-refusal" && isSupersededStop?.(s));
+    isAuthoritativeForChannel(s, env) && isStopPermanentWithLedger(s, allStops, authRounds) && !((s.source === "cap-refusal" || isCriticalOnlyStop(s)) && isSupersededStop?.(s));
   if (stops.some(activeStop) || ledger.stops.some(activeStop)) return true;
   if (prBody && receiptRuns(prBody).some((r) => isAuthoritativeForChannel(r, env) && isReceiptStopPermanentWithLedger(r, allStops, authRounds))) return true;
   return false;

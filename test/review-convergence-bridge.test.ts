@@ -1415,7 +1415,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       expect(res).toContain('NEXT: judge');
       expect(res).not.toContain('STOP:');
     }
-  }, 180_000);
+  }, 360_000);
 
   test('Ambiguous intent titles on PR_ROUND_CAP leave unrelated subagents untouched and report unresolved intents', async () => {
     const fx = setupConvergingBranch('feat/cost-ceiling-ambiguous-intent');

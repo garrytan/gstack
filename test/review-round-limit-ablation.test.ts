@@ -985,6 +985,50 @@ describe('an open critical finding blocks shipping, never the review that verifi
     expect(fixed.status, fixed.stdout + fixed.stderr).toBe(0);
   }, 120_000);
 
+  for (const n of [1, 2, 3, 10, 100]) {
+    test(`a critical-only stop an older gstack recorded after ${n} rounds lets the fix be checked and still blocks shipping`, () => {
+      const fx = makeTempRepo(`feat/old-critical-stop-${n}`);
+      const fix = seedRounds(fx, n, 'critical');
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+      const ledger = JSON.parse(fs.readFileSync(sum.file, 'utf8'));
+      const reviewed = ledger.rounds.at(-1);
+      const original = `PR_ROUND_CAP: branch=${fx.branch} rounds=${n}/2 (convergence stopped (stop_critical_defect: unresolved_critical_defect))`;
+      const repeat = `PR_ROUND_CAP: branch=${fx.branch} rounds=${n}/2 (prior permanent stop lock (${original}) prohibits further review rounds (stop_retroactive_unlock_forbidden))`;
+      const row = (rev: { head: string; tree: string }, source: string, reason: string, extra: object = {}) => ({
+        at: new Date().toISOString(), head: rev.head, tree: rev.tree, rounds: n, cap: 2, source, reason, unresolved_blockers: [`src.ts:1:rc-${n}`], evidence_paths: [], ...extra,
+      });
+      const withStops = (...stops: object[]) => fs.writeFileSync(sum.file, JSON.stringify({ ...ledger, stops }, null, 2));
+      const gate = (nextStep = 'full') => branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep, base: 'main' } as Parameters<typeof branchRounds.evaluateDispatchGate>[2])!;
+
+      for (const stops of [
+        [row(reviewed, 'cap-refusal', original)],
+        [row(reviewed, 'stop', original)],
+        [row(reviewed, 'cap-refusal', original), row(fix, 'cap-refusal', repeat)],
+      ]) {
+        withStops(...stops);
+        const before = fs.readFileSync(sum.file, 'utf8');
+        const g = gate();
+        expect(g.allowed, g.reason).toBe(true);
+        expect(gate('done').allowed).toBe(false);
+        expect(branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { head: fix.head, tree: fix.tree, base: 'main' }).blocked).toBe(true);
+        expect(fs.readFileSync(sum.file, 'utf8')).toBe(before);
+      }
+
+      if (n !== 3) return;
+      for (const [label, stop] of [
+        ['same head', row(fix, 'cap-refusal', original)],
+        ['repeat without its original', row(fix, 'cap-refusal', repeat)],
+        ['with scope drift', row(reviewed, 'cap-refusal', original.replace('unresolved_critical_defect)', 'unresolved_critical_defect,material_scope_drift)'))],
+        ['with a repeated finding', row(reviewed, 'cap-refusal', original.replace('unresolved_critical_defect)', 'unresolved_critical_defect,repeated_identical_findings)'))],
+        ['with a spend ceiling', row(reviewed, 'stop', `${original}; stop_objective_elapsed_ceiling`)],
+        ['set by a person', row(reviewed, 'stop', original, { explicit_human_stop: true })],
+      ] as const) {
+        withStops(stop);
+        expect(gate().allowed, label).toBe(false);
+      }
+    }, 240_000);
+  }
+
   test('scope drift or an unmoved repeat of the critical finding still stops the round, post-review included', () => {
     for (const label of ['material_scope_drift', 'repeated_identical_findings'] as const) {
       const fx = makeTempRepo(`feat/critical-${label.slice(0, 8)}`);
