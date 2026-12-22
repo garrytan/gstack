@@ -301,9 +301,10 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       const { fingerprint: _f, path: _p, line: _l, category: _c, ...unplaced } = FOUND;
       log(f, { ...OPEN, findings: [unplaced] });
       for (const summary of ['Drops the last row', 'Drops the first row']) log(f, { ...OPEN, findings: [{ ...unplaced, category: 'data', summary }] });
+      log(f, { ...OPEN, issues_found: 2, informational: 1, findings: [{ ...FOUND, action: 'fixed' }, { ...FOUND, severity: 'INFORMATIONAL', blocking: false, action: 'open', category: 'naming', fingerprint: 'worker.ts:1:naming' }] });
       log(f, { ...OPEN, findings: [{ ...FOUND, action: 'fixed' }] });
       const { err } = f.ship();
-      expect(new Set(err.match(/review@[0-9a-f]{12}-[0-9a-f]{8}(?:\/1)?/g)).size).toBe(5);
+      expect(new Set(err.match(/review@[0-9a-f]{12}-[0-9a-f]{8}(?:\/1)?/g)).size).toBe(6);
     }, 120_000);
     test('another /review cannot close it, because only a /gstack-ship review has a dispatch record', () => {
       const f = fixture({ 'worker.ts': 'export const size = 1;\n' });

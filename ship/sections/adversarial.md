@@ -1,6 +1,7 @@
 <!-- AUTO-GENERATED from adversarial.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
-**Step 9's last plan governs this step:** run the outside voice only on `DISPATCH: outside-voice`. Without that line print
+**Step 9's last full-pass plan governs this step:** run the outside voice only on its `DISPATCH: outside-voice` line, or on that line of
+a later `NEXT: voices` plan. A `NEXT: done` plan after a clean pass doesn't cancel it. Without that line print
 `ADVERSARIAL: skipped (review plan)` and take decision 3 of Finish the adversarial phase. Never start another reviewer here.
 
 - **Record it.** Collect the outside voice with `--native-model <your model id>`, and add `--outside-voice-out .gstack/tmp/outside-voice.json` to every `verify`, for the receipt's `--outside-voice`.
