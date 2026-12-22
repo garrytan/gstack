@@ -32,6 +32,7 @@ import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
 import { pregateMirrorPath, readPregateFile } from './pregate';
+import { criticalFindingsWithoutProof } from './review-critical-closure';
 import { latestReviewScopeDriftStop } from './review-scope-drift';
 import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
 import { baseMovedSince, hasDocsClaimSince, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
@@ -4363,6 +4364,19 @@ export function unresolvedCapStopAt(
           blocked: true,
           reason: `branch ${summary.branch} has unresolved unlocated blocking finding(s) at ${head.slice(0, 12)}; log file-scoped finding ids or park for human review`,
           blockers: [], head, tree, evidence_paths: summary.preserved_evidence,
+        };
+      }
+      const base = resolveBaseBranch(cwd, opts.base);
+      const unproven = criticalFindingsWithoutProof(cwd, env, {
+        reviewLog: summary.review_log, branchId: createHash('sha256').update(summary.branch).digest('hex'), stateRoot: resolveStateRoot(env),
+        head, tree: tree || summary.revision.tree, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
+        isRuled: id => isFindingClosed(cwd, head, id, getRuled(), getGated(), headGateIds),
+      });
+      if (unproven.length > 0) {
+        return {
+          blocked: true,
+          reason: `branch ${summary.branch} has critical findings with no proof of a fix at ${head.slice(0, 12)}: ${unproven.join(', ')}; a clean full review of this commit must follow a fix that carries the finding's Review-Finding trailer or changes its own line, or list the finding with status verified_closed`,
+          blockers: unproven, head, tree, evidence_paths: summary.preserved_evidence,
         };
       }
     }
