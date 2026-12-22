@@ -59,12 +59,10 @@ describe('UI text and SVGs stay code (R51: the docs paths are deferred to an all
 });
 
 describe('round 2 never ships an unread gate edit', () => {
-  // Value: protects=a gate-class edit after round 1 is always read again or goes to the owner (GST-3562 A: round 2's gate edit
-  //   gets the read-only full review of the final head, a gate edit after it stops); fails_when=a round-2 gate edit
+  // Value: protects=a gate-class edit after round 1 is always read again, whatever the round count; fails_when=a later gate edit
   //   returns done; seam=nextStep
-  test('a gate edit in round 2 gets the read-only full review, one after it stops for the owner; a plain below-floor fix on a light no-runtime range finishes', () => {
-    expect(nextStep({ fullPasses: 2, last: 'full', fixedBelow: true, touchedGate: true })).toMatchObject({ step: 'full', reason: expect.stringContaining('read-only final review (R51)') });
-    expect(nextStep({ fullPasses: 3, last: 'full', fixedBelow: true, touchedGate: true }).step).toBe('stop');
+  test('a gate edit in any later round gets a full pass; a plain below-floor fix on a light no-runtime range finishes', () => {
+    for (const fullPasses of [2, 3, 10]) expect(nextStep({ fullPasses, last: 'full', fixedBelow: true, touchedGate: true }).step).toBe('full');
     expect(nextStep({ fullPasses: 2, last: 'full', fixedBelow: true, rangeRuntimeLines: 0 }, 'light').step).toBe('done');
   });
 });

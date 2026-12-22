@@ -355,29 +355,29 @@ describe('round 2 after a small blocker fix is a full pass in the manifest (GST-
   }, 120_000);
 });
 
-describe('two-round PR history hard cap blocks a third automated full dispatch even without local branch state', () => {
-  test('1 prior full round + 1 finished pass in this run refuses a third full dispatch with PR_ROUND_CAP', () => {
+describe('PR history is counted, never a reason to refuse a full dispatch', () => {
+  test('1 prior full round + 1 finished pass in this run still dispatches the next full pass', () => {
     const { dir, env } = repo();
     const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
     const rangeBase = sh('git rev-parse HEAD');
     sh('for i in $(seq 1 24); do echo "export const f$i = $i;" >> src/fix.ts; done && git add -A && git commit -qm "fix: pre-landing review fixes"');
     const out = path.join(dir, '.state/run/p2');
     const p = bin(dir, env, ['pass', '--base', 'main', '--out', out, '--pass', 'p2', '--diff-base', rangeBase, '--', '--prior-rounds', '1', '--prior-full', '1', '--pass', '1', '--last', 'full', '--pass1-depth', 'standard', '--fixed-blocking', '--adversarial-ran', '--range-base', rangeBase.slice(0, 7)]);
-    expect(p.status, p.stdout + p.stderr).toBe(3);
-    expect(p.stdout).toMatch(/^NEXT: stop \(PR_ROUND_CAP:/m);
-    expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(false);
+    expect(p.status, p.stdout + p.stderr).toBe(0);
+    expect(p.stdout).not.toContain('PR_ROUND_CAP');
+    expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(true);
   }, 120_000);
 
-  test('a fresh worker run on a PR whose two full rounds are already spent refuses dispatch with PR_ROUND_CAP', () => {
+  test('a fresh worker run on a PR with two full rounds behind it dispatches', () => {
     const { dir, env } = repo();
     const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
     const oldHead = sh('git rev-parse HEAD');
     sh('echo "export const later = 1;" >> src/fix.ts && git add -A && git commit -qm "fix: change after the last round"');
     const out = path.join(dir, '.state/run/p1');
     const p = bin(dir, env, ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--diff-base', oldHead, '--', '--prior-rounds', '2', '--prior-full', '2']);
-    expect(p.status, p.stdout + p.stderr).toBe(3);
-    expect(p.stdout).toMatch(/^NEXT: stop \(PR_ROUND_CAP:/m);
-    expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(false);
+    expect(p.status, p.stdout + p.stderr).toBe(0);
+    expect(p.stdout).not.toContain('PR_ROUND_CAP');
+    expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(true);
   }, 120_000);
 });
 

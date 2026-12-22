@@ -739,29 +739,20 @@ describe('Negative controls remain strictly fail-closed', () => {
     expect(res.stop_reasons).toContain('repeated_identical_findings');
   });
 
-  test('ineffective fix loop (reopened identical finding without net progress) stops immediately', () => {
-    const h1 = shaHex(1);
-    const h2 = shaHex(2);
-    const h3 = shaHex(3);
-    const inp = mkConvInput([
-      {
-        round_number: 1, pr_ref: 'example/repo#99', evaluated_head_sha: h1, evaluated_tree_sha: shaHex(101), evaluated_at_utc: '2026-12-22T01:00:00Z', scope_drift_detected: false,
-        findings: [mkFinding('f1', 'rc-osc', 'high', 'open', h1)],
-      },
-      {
-        round_number: 2, pr_ref: 'example/repo#99', evaluated_head_sha: h2, evaluated_tree_sha: shaHex(102), evaluated_at_utc: '2026-12-22T02:00:00Z', scope_drift_detected: false,
-        findings: [mkFinding('f2', 'rc-osc', 'high', 'verified_closed', h2)],
-      },
-      {
-        round_number: 3, pr_ref: 'example/repo#99', evaluated_head_sha: h3, evaluated_tree_sha: shaHex(103), evaluated_at_utc: '2026-12-22T03:00:00Z', scope_drift_detected: false,
-        findings: [mkFinding('f3', 'rc-osc', 'high', 'reopened', h3)],
-      },
-    ]);
-    const res = evaluateConvergence(inp);
-    expect(res.allow_continue).toBe(false);
-    expect(res.can_ship).toBe(false);
-    expect(res.decision).toBe('stop_captain_rescope');
-    expect(res.stop_reasons).toContain('ineffective_fix_loop');
+  test('one reopen after a clean round gets another fix; the same finding back after a second clean round is a loop and stops', () => {
+    const rounds = (['open', 'verified_closed', 'reopened', 'verified_closed', 'reopened'] as const).map((status, i) => ({
+      round_number: i + 1, pr_ref: 'example/repo#99', evaluated_head_sha: shaHex(i + 1), evaluated_tree_sha: shaHex(101 + i), evaluated_at_utc: `2026-12-22T0${i + 1}:00:00Z`, scope_drift_detected: false,
+      findings: [mkFinding(`f${i + 1}`, 'rc-osc', 'high', status, shaHex(i + 1))],
+    }));
+    const once = evaluateConvergence(mkConvInput(rounds.slice(0, 3)));
+    expect(once.allow_continue).toBe(true);
+    expect(once.can_ship).toBe(false);
+    expect(once.stop_reasons).toEqual([]);
+    const twice = evaluateConvergence(mkConvInput(rounds));
+    expect(twice.allow_continue).toBe(false);
+    expect(twice.can_ship).toBe(false);
+    expect(twice.decision).toBe('stop_captain_rescope');
+    expect(twice.stop_reasons).toEqual(['ineffective_fix_loop']);
   });
 
   test('unresolved security/privacy/data-loss blockers, scope drift, explicit spend ceiling, and explicit human stop still block cleanly', () => {

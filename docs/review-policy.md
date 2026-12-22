@@ -189,7 +189,7 @@ caught on another crew's PRs.
 | Stop | Evidence |
 |---|---|
 | `repeated_identical_findings` | The round before had open blockers, none was verified closed, and the same findings (matched by root cause or fingerprint) are open again. |
-| `ineffective_fix_loop` | A finding verified closed earlier is open again, and no more findings closed than came back. |
+| `ineffective_fix_loop` | A finding verified closed earlier is open again, and no more findings closed than came back. The first reopen after a clean round is a fix that missed, not a loop, and gets another round. |
 | `unresolved_critical_defect` | A critical finding is still open in the latest round. |
 | `material_scope_drift` | The latest review recorded that the change left its scope. |
 | `objective_cost_ceiling_reached`, `objective_elapsed_time_ceiling_reached` | An explicit ceiling (`GSTACK_OBJECTIVE_MAX_COST_USD`, `GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS`) is reached. |

@@ -523,6 +523,14 @@ function evaluateRoundTwoPlus(
   const prevRound = input.rounds.length >= 2 ? input.rounds[input.rounds.length - 2] : undefined;
   const prevOpen = dedupSummary.previous_deduped_open_count ?? 0;
   const bothTrees = Boolean(prevRound && nonEmpty(prevRound.evaluated_tree_sha) && nonEmpty(currentRound.evaluated_tree_sha));
+  // One reopen after a clean round is a fix that missed, not a loop; only a finding that comes back after a second clean round loops.
+  let reopenedAfterClean = 0;
+  let prevClean = false;
+  for (const r of input.rounds.slice(0, -1)) {
+    const hasOpen = r.findings.some((f) => f.classification === "substantive_blocker" && f.status !== "verified_closed");
+    if (hasOpen && prevClean) reopenedAfterClean += 1;
+    prevClean = !hasOpen;
+  }
   const prevConvergedNewHead = prevOpen === 0
     && Boolean(
       prevRound
@@ -548,7 +556,8 @@ function evaluateRoundTwoPlus(
     && prevOpen > 0
     && dedupSummary.verified_closures_count === 0
     && cfg.unchangedOpen > 0;
-  const ineffectiveFixLoop = dedupSummary.recurring_closed_count > 0
+  const ineffectiveFixLoop = !(prevConvergedNewHead && reopenedAfterClean === 0)
+    && dedupSummary.recurring_closed_count > 0
     && dedupSummary.verified_closures_count <= dedupSummary.recurring_closed_count;
 
   const convFail: string[] = [];

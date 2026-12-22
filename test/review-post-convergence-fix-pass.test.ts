@@ -206,12 +206,12 @@ function mkConvergenceInput(
 }
 
 describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-HEAD fix-pass admission", () => {
-  test("admits plan, pass, and CLI dispatch (while refusing standalone render without manifest) when prior verified pass closed clean (blocking=0) and a new commit advances HEAD", () => {
+  test("admits plan, pass, standalone render and CLI dispatch when prior verified pass closed clean (blocking=0) and a new commit advances HEAD", () => {
     const { tmp, repo, env, commits } = initTestRepo();
     seedVerifiedCleanR3(repo, env, commits);
 
     const standaloneRender = evaluateDispatchGate(repo, env, { kind: "render", role: "specialist", base: "main" });
-    expect(standaloneRender?.allowed).toBe(false);
+    expect(standaloneRender?.allowed).toBe(true);
 
     for (const opts of [
       { kind: "plan" as const, base: "main" },
@@ -341,7 +341,7 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
     ], c4!.head, c4!.tree));
     expect(conv.allow_continue).toBe(false);
     expect(conv.decision).toBe("stop_captain_rescope");
-    expect(conv.stop_reasons).toEqual(["closures_not_greater_than_new"]);
+    expect(conv.stop_reasons).toEqual(["repeated_identical_findings"]);
     expect(conv.advisory_signals).toContain("severity_not_falling");
 
     // 4. Reopening a previously-closed medium defect after prevOpen === 0 on a new HEAD surfaces non-blocking advisory while keeping can_ship=false
@@ -381,24 +381,23 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
     expect(recurConv.advisory_signals).toContain("resolved_defect_recurred");
   });
 
-  test("negative controls: blocks fixed2 opt-out, permanent stop lock, dirty tree, unfixed reviewed HEAD, same HEAD, empty tree, blockingOpen, external rounds, and hard convergence stops", () => {
+  test("negative controls: blocks permanent stop lock, dirty tree, unfixed reviewed HEAD, same HEAD, empty tree, blockingOpen, external rounds, and hard convergence stops", () => {
     const { repo, env, commits } = initTestRepo();
     const [c1, c2, c3, c4] = commits;
     const { t0, t1, t2 } = seedVerifiedCleanR3(repo, env, commits);
 
-    // 1. Explicit fixed2 opt-out must still refuse
+    // 1. The retired two-round switch no longer refuses
     const fixed2Gate = evaluateDispatchGate(repo, { ...env, GSTACK_REVIEW_CAP_MODE: "fixed2" }, { kind: "pass", base: "main" });
-    expect(fixed2Gate?.allowed).toBe(false);
-    expect(fixed2Gate?.reversibleOptOut).toBe(true);
+    expect(fixed2Gate?.allowed).toBe(true);
 
     // 2. --blocking-open must still refuse
     const blockingOpenGate = evaluateDispatchGate(repo, env, { kind: "pass", base: "main", blockingOpen: true });
     expect(blockingOpenGate?.allowed).toBe(false);
 
-    // 3. Unaccounted external prior round must still refuse
+    // 3. An unaccounted external prior round is a count and never refuses
     seedVerifiedCleanR3(repo, env, commits, { external_prior_rounds: 1 });
     const extGate = evaluateDispatchGate(repo, env, { kind: "pass", base: "main" });
-    expect(extGate?.allowed).toBe(false);
+    expect(extGate?.allowed).toBe(true);
 
     // 4. Permanent stop lock must still refuse
     seedVerifiedCleanR3(repo, env, commits, {

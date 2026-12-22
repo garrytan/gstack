@@ -1058,7 +1058,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const gateRhCleared = evaluateDispatchGate(fxRh.dir, fxRh.env, { kind: 'plan', nextStep: 'done', base: 'main' })!;
     expect(gateRhCleared.allowed).toBe(true);
 
-    // 7q: Predecessor persisted rollback_state.active=true MUST block verified_unchanged continuity, dispatch, and unresolvedCapStopAt
+    // 7q: Predecessor persisted prior_r171_stop_locked=true MUST block verified_unchanged continuity, dispatch, and unresolvedCapStopAt
     const fxRb = makeFixture('feat/rb-v1');
     fxRb.commitFile('src/rb.ts', 'export const rb = 1;\n', 'feat: rb');
     seedThreeCleanRounds(fxRb, true);
@@ -1066,7 +1066,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const rbConvDir = path.join(fxRb.env.GSTACK_STATE_ROOT!, 'projects', rbSlug, 'review-convergence');
     fs.mkdirSync(rbConvDir, { recursive: true });
     fs.writeFileSync(path.join(rbConvDir, `${branchKey('feat/rb-v1')}.json`), JSON.stringify({
-      schema_version: '2.0.0', pilot_config: { rollback_state: { active: true, reason: 'manual_rollback', activated_at: '2026-12-18T01:00:00Z' } },
+      schema_version: '2.0.0', lineage: { prior_r171_stop_locked: true },
     }) + '\n');
     expect(recordTaskSnapshot(fxRb.dir, fxRb.env, { taskId: 'TASK-RB', base: 'main' }).ok).toBe(true);
     fxRb.git('checkout', '-qb', 'feat/rb-v2');

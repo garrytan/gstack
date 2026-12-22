@@ -806,12 +806,12 @@ describe('Suite (iii): multi-pass stop-loop oscillation characterization and iso
       expect(prefixDecision.decision).toBe('allow_converging_continue');
 
       const reboundDecision = evaluateConvergence(buildOscillationInput(seq6.slice(0, 4)));
-      expect(reboundDecision.allow_continue).toBe(false);
-      expect(reboundDecision.decision).toBe('stop_captain_rescope');
+      expect(reboundDecision.allow_continue).toBe(true);
+      expect(reboundDecision.decision).toBe('allow_converging_continue');
 
       const fullSixDecision = evaluateConvergence(buildOscillationInput(seq6));
-      expect(fullSixDecision.allow_continue).toBe(false);
-      expect(fullSixDecision.decision).toBe('stop_captain_rescope');
+      expect(fullSixDecision.allow_continue).toBe(true);
+      expect(fullSixDecision.can_ship).toBe(false);
 
       const seq4 = fx3.oscillating_sequences.four_pass_rebound;
       expect(seq4).toEqual([2, 1, 4, 3]);
@@ -819,8 +819,7 @@ describe('Suite (iii): multi-pass stop-loop oscillation characterization and iso
       const pass3Rebound = evaluateConvergence(buildOscillationInput(seq4.slice(0, 3), true));
       expect(pass3Rebound.allow_continue).toBe(false);
       expect(pass3Rebound.can_ship).toBe(false);
-      expect(pass3Rebound.decision).toBe('stop_captain_rescope');
-      expect(pass3Rebound.stop_reasons).toContain('closures_not_greater_than_new');
+      expect(pass3Rebound.stop_reasons).toEqual(['ineffective_fix_loop']);
 
       const pass4AfterStop = buildOscillationInput(seq4, true);
       pass4AfterStop.lineage.prior_r171_stop_locked = true;
@@ -856,7 +855,7 @@ describe('Suite (iii): multi-pass stop-loop oscillation characterization and iso
     expect(isPermanentStopLock(churningAsStop)).toBe(true);
     expect(isHardPermanentStopLock(churningAsStop)).toBe(true);
 
-    // Ledger reconciliation: legacy reasonless PR_ROUND_CAP reconciles against matching reversible local cap-refusal
+    // A bare PR_ROUND_CAP is count-only and never permanent; a hard lock beside it stays permanent on its own
     const legacyCap = { source: 'stop', reason: 'PR_ROUND_CAP', rounds: 2, head: 'a'.repeat(40), tree: 'b'.repeat(40) };
     const localRevCap = {
       source: 'cap-refusal',
@@ -866,9 +865,9 @@ describe('Suite (iii): multi-pass stop-loop oscillation characterization and iso
       tree: 'b'.repeat(40),
     };
     const localHardLock = { source: 'stop', reason: 'stop_critical_defect: unresolved blocker', head: 'a'.repeat(40), tree: 'b'.repeat(40) };
-    expect(isStopPermanentWithLedger(legacyCap)).toBe(true);
+    expect(isStopPermanentWithLedger(legacyCap)).toBe(false);
     expect(isStopPermanentWithLedger(legacyCap, [localRevCap])).toBe(false);
-    expect(isStopPermanentWithLedger(legacyCap, [localRevCap, localHardLock])).toBe(true);
+    expect(isStopPermanentWithLedger(localHardLock, [localRevCap, localHardLock])).toBe(true);
   });
 
   describe.skipIf(process.platform === 'win32')('isolated git-backed 24-cell unresolvedCapStopAt matrix and zero-blocker permanent-lock controls', () => {

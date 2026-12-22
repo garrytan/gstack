@@ -239,11 +239,11 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
 
     const reviewPolicy = flat(read('docs/review-policy.md'));
     expect(reviewPolicy).not.toContain('Two rounds is the hard cap:');
-    expect(reviewPolicy).toContain('Two rounds is the cap** under `review_cap_mode=fixed2` opt-out');
+    expect(reviewPolicy).toContain('**No round limit**');
 
     const shipPolicy = flat(read('docs/ship-policy.md'));
     expect(shipPolicy).not.toContain('Step 9.4 and Step 11 both stop at two cumulative rounds across every scope');
-    expect(shipPolicy).toContain('Convergence-gated rounds by default; two rounds is the cap under `fixed2` opt-out');
+    expect(shipPolicy).toContain('No round limit; the loop stops on evidence');
 
     const skillsDoc = flat(read('docs/skills.md'));
     expect(skillsDoc).not.toContain('It stops after five runs or when the same failure comes back twice');
