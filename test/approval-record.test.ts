@@ -10,7 +10,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseCitations } from '../lib/approval-citations';
-import { APPROVALS_TABLE_HEADER, branchKey, buildRow, captainApprovalsDir, cell, importAutoplan, locate, pathLabels, readRecord, renderRecord, type StoreLocation } from '../lib/approval-record';
+import { readActiveRejectedShipHolds } from '../lib/branch-review-rounds';
+import { APPROVALS_TABLE_HEADER, branchKey, buildRow, captainApprovalsDir, cell, importAutoplan, locate, pathLabels, readRecord, renderRecord, type ApprovalRow, type StoreLocation } from '../lib/approval-record';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const dirs: string[] = [];
@@ -58,6 +59,67 @@ describe('gstack-approvals add and render', () => {
     expect(r.out).toContain('| Date | Asked | Exact words | Outcome | Covers | Still pending |');
     expect(r.out.match(/^\| \d{4}-\d{2}-\d{2} \|/gm)?.length).toBe(1);
     expect(r.out).toContain('“rec” (Garry (via GStack Minder)) | approved |');
+  });
+
+  // Value: protects=the owner's "no" is on record and blocks, whatever approval it repeats the words of; fails_when=the row's id leaves
+  //   out the outcome or the scope, so the rejection is skipped as already present and exits 0; seam=gstack-approvals add and
+  //   readActiveRejectedShipHolds; no_claim=what an owner meant by repeating an approval after a rejection
+  describe('a row is already present only when it says the same thing', () => {
+    const fx = () => {
+      const cwd = repo(), env = { GSTACK_STATE_ROOT: tmp('appr-state-') };
+      const add = (outcome: string, scope = 'ship hold') => {
+        const r = bin(['add', '--ask', 'Ship it?', '--words', 'as we said', '--by', 'Sam', '--source', 'slack:12:34', '--date', '2026-12-22', '--scope', scope, '--outcome', outcome], { cwd, env });
+        expect(r.status, r.err).toBe(0);
+        return { id: /^APPROVAL_RECORDED: (a-[0-9a-f]{12})/.exec(r.out)![1]!, present: r.out.includes('(already present)') };
+      };
+      const file = path.join(env.GSTACK_STATE_ROOT, 'projects/acme-widgets/approvals', `${branchKey('feature/capy-asks')}.jsonl`);
+      const listed = () => JSON.parse(bin(['list', '--json'], { cwd, env }).out).rows as ApprovalRow[];
+      const rows = () => listed().map(r => [r.outcome, r.scope]);
+      const holds = () => readActiveRejectedShipHolds(cwd, { ...process.env, GSTACK_APPROVALS_DIR: '', GSTACK_PROJECT_SLUG: 'acme-widgets', ...env }, 'feature/capy-asks').map(h => h.scope);
+      return { file, add, listed, rows, holds };
+    };
+
+    test('a rejection that repeats an approval is saved and blocks; the same rejection twice is saved once', () => {
+      const f = fx();
+      const yes = f.add('approved'), no = f.add('rejected');
+      expect([yes.present, no.present, no.id === yes.id]).toEqual([false, false, false]);
+      expect(f.holds()).toEqual(['ship hold']);
+      expect(f.add('rejected')).toEqual({ id: no.id, present: true });
+      expect(f.add('approved')).toEqual({ id: yes.id, present: true });
+      expect(f.rows()).toEqual([['approved', 'ship hold'], ['rejected', 'ship hold']]);
+      expect(f.holds()).toEqual(['ship hold']);
+    });
+
+    test('the other order: the later approval is saved and lifts the hold, and a rejection repeated after it blocks again', () => {
+      const f = fx();
+      const no = f.add('rejected');
+      expect(f.add('approved', 'Ship-Hold').present).toBe(false);
+      expect(f.holds()).toEqual([]);
+      const again = f.add('rejected');
+      expect([again.present, again.id === no.id]).toEqual([false, false]);
+      expect(f.holds()).toEqual(['ship hold']);
+      expect(f.add('rejected')).toEqual({ id: again.id, present: true });
+      expect(f.rows()).toEqual([['rejected', 'ship hold'], ['approved', 'Ship-Hold'], ['rejected', 'ship hold']]);
+    });
+
+    test('rows that differ only in scope are both saved, under their own ids', () => {
+      const f = fx();
+      const ids = [f.add('approved', 'the plan'), f.add('approved', 'the plan and its follow-up'), f.add('rejected', 'merge hold')].map(r => { expect(r.present).toBe(false); return r.id; });
+      expect(new Set(ids).size).toBe(3);
+      expect(f.rows()).toEqual([['approved', 'the plan'], ['approved', 'the plan and its follow-up'], ['rejected', 'merge hold']]);
+      expect(f.holds()).toEqual(['merge hold']);
+    });
+
+    test('a record an older gstack wrote keeps its ids, and adding its rows again adds nothing', () => {
+      const f = fx();
+      const old = (outcome: string, words: string) => ({ ...buildRow({ ask: 'Ship it?', words, by: 'Sam', scope: 'ship hold', source: 'slack:12:34', date: '2026-12-22' }, 'feature/capy-asks', new Date('2026-12-22T08:00:00Z')) as ApprovalRow, outcome });
+      const saved = [old('approved', 'yes'), old('rejected', 'as we said')];
+      fs.mkdirSync(path.dirname(f.file), { recursive: true });
+      fs.writeFileSync(f.file, saved.map(r => JSON.stringify(r) + '\n').join(''));
+      expect(saved.map(r => r.id)).toEqual(['a-3c6a215a0046', 'a-f0ea169eed59']);
+      expect(f.add('rejected')).toEqual({ id: saved[1]!.id, present: true });
+      expect(f.listed().map(r => r.id)).toEqual(saved.map(r => r.id));
+    });
   });
 
   test('an empty record says so, and the branch flag selects another record', () => {
@@ -660,6 +722,19 @@ describe('import --autoplan --stack', () => {
     expect(r.out).toMatch(/^APPROVAL_IMPORTED_STACK: branches=2 added=2$/m);
     for (const b of ['feature/one', 'feature/two']) expect(bin(['render', '--full', '--branch', b], { cwd, env }).out).toContain('Garry: Do it');
     expect(bin(['import', '--autoplan', run, '--by', 'Garry', '--stack', 'feature/one,feature/two'], { cwd, env }).out).toMatch(/^APPROVAL_IMPORTED_STACK: branches=2 added=0$/m);
+  });
+
+  test('a plan rejected after it was approved with the same words, in one gate revision, is imported to every branch and kept on a retry', () => {
+    const run = tmp('appr-run-');
+    autoplanRun(run, [{ by: 'human', words: 'as we said', at: '2026-10-29T03:40:00.000Z', p1: 'a' }]);
+    const rows = path.join(run, 'decisions.jsonl');
+    const cwd = stackRepo(), env = { GSTACK_STATE_ROOT: tmp('appr-state-') };
+    const args = ['import', '--autoplan', run, '--by', 'Sam', '--stack', 'feature/one,feature/two'];
+    expect(bin(args, { cwd, env }).out).toMatch(/^APPROVAL_IMPORTED_STACK: branches=2 added=2$/m);
+    fs.appendFileSync(rows, fs.readFileSync(rows, 'utf8').replaceAll('2026-10-29T03:40', '2026-10-29T04:40').replaceAll('"chosen":"a"', '"chosen":"e"'));
+    expect(bin(args, { cwd, env }).out).toMatch(/^APPROVAL_IMPORTED_STACK: branches=2 added=2$/m);
+    expect(bin(args, { cwd, env }).out).toMatch(/^APPROVAL_IMPORTED_STACK: branches=2 added=0$/m);
+    for (const b of ['feature/one', 'feature/two']) expect(bin(['list', '--branch', b], { cwd, env }).out.match(/ (approved|rejected) /g)).toEqual([' approved ', ' rejected ']);
   });
 
   test('one unknown branch writes nothing to any branch', () => {

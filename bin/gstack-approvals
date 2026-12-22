@@ -217,7 +217,7 @@ function main(argv: string[]): number {
       const res = recordGateDisposition(process.cwd(), loc, built);
       if ('code' in res) return fail(cmd, res);
       if (json) process.stdout.write(JSON.stringify({ added: res.added.map(r => r.id), skipped: res.skipped, file: loc.file, mirror: loc.mirror ?? null }) + '\n');
-      else process.stdout.write(`APPROVAL_RECORDED: ${built.id}${res.skipped ? ' (already present)' : ''} ${recorded(loc)}\n`);
+      else process.stdout.write(`APPROVAL_RECORDED: ${res.ids[0]}${res.skipped ? ' (already present)' : ''} ${recorded(loc)}\n`);
       return res.mirrorError ? fail(cmd, res.mirrorError) : EXIT.ok;
     } else if (cmd === 'add') {
       if (RULED_NOTE_SCOPE.test(flags['--scope'] ?? '')) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a ruled_note scope is recorded with gstack-approvals rule' });
@@ -237,7 +237,7 @@ function main(argv: string[]): number {
     const res = appendRows(loc, rows);
     if ('code' in res) return fail(cmd, res);
     if (json) process.stdout.write(JSON.stringify({ added: res.added.map(r => r.id), skipped: res.skipped, file: loc.file, mirror: loc.mirror ?? null }) + '\n');
-    else if (cmd !== 'import') process.stdout.write(`APPROVAL_RECORDED: ${rows[0]!.id}${res.skipped ? ' (already present)' : ''} ${recorded(loc)}\n`);
+    else if (cmd !== 'import') process.stdout.write(`APPROVAL_RECORDED: ${res.ids[0]}${res.skipped ? ' (already present)' : ''} ${recorded(loc)}\n`);
     else process.stdout.write(`APPROVAL_IMPORTED: n=${res.added.length} skipped=${res.skipped} ${recorded(loc)}\n`);
     if (res.mirrorError) return fail(cmd, res.mirrorError);
     return EXIT.ok;

@@ -200,16 +200,16 @@ function readRows(file: string | undefined): ApprovalRow[] {
 
 export interface ReadResult { rows: ApprovalRow[]; state: 'present' | 'empty' | 'unavailable'; restored: boolean }
 
-/** The union of the local record and its mirror (local wins on the same id), oldest first. */
+/** The union of the local record and its mirror (local wins on the same id, scope and outcome), oldest first. */
 export function readRecord(loc: StoreLocation): ReadResult {
   const local = readRows(loc.file);
   const mirrored = readRows(loc.mirror);
   const readAlsoRows = (loc.read_also ?? []).flatMap(readRows);
   const byId = new Map<string, ApprovalRow>();
   for (const r of [...readAlsoRows, ...mirrored, ...local]) {
-    const prev = byId.get(r.id);
+    const key = [r.id, r.scope, r.outcome].join('\u0000'), prev = byId.get(key);
     if (prev && !isLabOriginatedRecord(prev) && isLabOriginatedRecord(r)) continue;
-    byId.set(r.id, r);
+    byId.set(key, r);
   }
   const rows = [...byId.values()].sort((a, b) => a.recorded_at.localeCompare(b.recorded_at));
   const hasReadAlsoBacking = !loc.mirror_refused && (loc.read_also ?? []).some(p => fs.existsSync(path.dirname(path.dirname(p))));
@@ -258,6 +258,8 @@ const GRANT_STOP_ROW = /^\| .* \| (review_round_grant [0-9a-f]{40} pr=[1-9]\d* k
  */
 const RELAYED_CHANNEL_SOURCE = /^(telegram|slack|discord|matrix|mattermost|zulip|teams|irc|feishu|lark|wecom|dingtalk|capy|linear|github):(-?\d{1,20}):(\d{1,20})$/;
 
+const rowId = (parts: readonly string[]) => 'a-' + createHash('sha256').update(parts.join('\u0000')).digest('hex').slice(0, 12);
+
 /**
  * Validate and secret-scan one row; the error names the field and rule, never the text. `runId` (import only) is a
  * minted autoplan run id and the offset where the importer placed it in each field: pii.phone.e164 and pii.cc read its
@@ -297,7 +299,7 @@ export function buildRow(input: NewRow, branch: string, now = new Date(), runId?
   const idParts = prov.tool_channel === 'lab'
     ? ['lab', fields.source, date, fields.ask, fields.words, fields.by]
     : [fields.source, date, fields.ask, fields.words, fields.by];
-  const id = 'a-' + createHash('sha256').update(idParts.join('\u0000')).digest('hex').slice(0, 12);
+  const id = rowId(outcome === 'approved' ? idParts : [...idParts, fields.scope, outcome]);
   return { schema_version: 1, id, date, ask: fields.ask.trim(), words: fields.words.trim(), by: fields.by.trim(), scope: fields.scope.trim(), pending: fields.pending.trim(), outcome, source: fields.source, branch, recorded_at: now.toISOString(), ...prov };
 }
 
@@ -329,11 +331,20 @@ function writeMirror(loc: StoreLocation, rows: ApprovalRow[]): RecordError | und
   } catch (e: any) { return { code: 'APPROVAL_RECORD_WRITE_FAILED', message: `mirror ${loc.mirror}: ${e.code ?? e.message} (the local row is kept)` }; }
 }
 
-export interface AppendResult { added: ApprovalRow[]; skipped: number; mirrorError?: RecordError }
+/** `ids`: the id each given row has in the record, in order: its own, or that of the row already there. */
+export interface AppendResult { added: ApprovalRow[]; skipped: number; ids: string[]; mirrorError?: RecordError }
 
 const isSharedDriveMirror = (loc: StoreLocation) => loc.mirror_source === 'captain drive' || loc.mirror_source === 'project-user drive';
 
-/** Append rows not already present (by id) as single-line appends, then mirror the merged record. */
+/** The scope as the hold check compares it (lib/review-stop-policy.ts activeRejectedShipHolds). */
+const scopeKey = (scope: string) => scope.trim().toLowerCase().replace(/[\s_-]+/g, '_');
+/** Whether two rows record the same answer. A re-imported plan answer keeps the scope it was first recorded with, so it never comes to cover a plan edited since. */
+const sameAnswer = (a: ApprovalRow, b: ApprovalRow) => (['source', 'date', 'ask', 'words', 'by', 'outcome'] as const).every(k => a[k]?.trim() === b[k]?.trim()) && (a.scope === b.scope || /^autoplan:/i.test(b.source));
+
+/**
+ * Append the rows whose answer is not already present as single-line appends, then mirror the merged record. A rejection given again
+ * after a later approval of its scope is a new answer. A row whose id an earlier, different row holds gets its own.
+ */
 export function appendRows(loc: StoreLocation, rows: ApprovalRow[], env: Env = process.env): AppendResult | RecordError {
   for (const r of rows) {
     if (!r || typeof r !== 'object' || (r as any).schema_version !== 1) {
@@ -344,9 +355,19 @@ export function appendRows(loc: StoreLocation, rows: ApprovalRow[], env: Env = p
   if (!inLab && rows.some(r => isLabOriginatedRecord(r))) {
     return { code: 'APPROVAL_RECORD_INVALID', message: 'refusing to append a lab-originated approval row in a stable session' };
   }
-  const have = new Set(readRecord(loc).rows.filter(r => inLab || !isLabOriginatedRecord(r)).map(r => r.id));
+  const have = readRecord(loc).rows.filter(r => isLabOriginatedRecord(r) === inLab);
+  const ids: string[] = [];
+  const unsaved = rows.flatMap(r => {
+    const last = have.findLast(h => sameAnswer(h, r));
+    const lifted = !!last && r.outcome === 'rejected' && have.some(h => scopeKey(h.scope) === scopeKey(r.scope) && h.outcome === 'approved' && h.recorded_at > last.recorded_at && h.recorded_at < r.recorded_at);
+    const row = have.some(h => h.id === r.id) ? { ...r, id: rowId([r.id, r.scope, r.outcome, r.recorded_at]) } : r;
+    ids.push(last && !lifted ? last.id : row.id);
+    if (last && !lifted) return [];
+    have.push(row);
+    return [row];
+  });
   const prov = stampToolProvenance(env);
-  const fresh = rows.filter(r => !have.has(r.id)).map(r => {
+  const fresh = unsaved.map(r => {
     const clean: Record<string, unknown> = { ...(r as unknown as Record<string, unknown>) };
     for (const k of PROVENANCE_SPOOF_KEYS) delete clean[k];
     return { ...clean, ...prov } as unknown as ApprovalRow;
@@ -361,7 +382,7 @@ export function appendRows(loc: StoreLocation, rows: ApprovalRow[], env: Env = p
   const mirrorError = !canMirrorInLab
     ? undefined
     : writeMirror(loc, inLab ? allRows : allRows.filter(r => !isLabOriginatedRecord(r)));
-  return { added: fresh, skipped: rows.length - fresh.length, ...(mirrorError ? { mirrorError } : {}) };
+  return { added: fresh, skipped: rows.length - fresh.length, ids, ...(mirrorError ? { mirrorError } : {}) };
 }
 
 /** Re-mirror the merged record (after a failed mirror write, or to restore a local copy from the mirror). */
