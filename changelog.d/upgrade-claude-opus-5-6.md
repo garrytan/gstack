@@ -1,0 +1,2 @@
+- Upgrade default Anthropic Opus model routing, pricing, cross-family reviewer/outside-voice defaults, autoplan shadow decider, and skill templates to `anthropic/claude-opus-5-6` while keeping historical `claude-opus-5-5` records and pricing valid.
+- Claude Opus 5.6 needs 30-day data retention on the Claude API. If your organization uses zero data retention and is not eligible to use Opus 5.6 that way, its requests return a 400 error: keep Opus 5.5 with `gstack-config set agent_model anthropic/claude-opus-5-5` and `gstack-config set autoplan_shadow_model claude-opus-5-5`.

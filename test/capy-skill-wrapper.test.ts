@@ -1713,7 +1713,7 @@ describe('capy skill: vendored text and support file', () => {
     expect(text.split('\n').length).toBeLessThanOrEqual(90);
     // Slimmed from 26,548 B by delegating duplicated approval/model policy prose to captain.md, capy-asks, and docs/model-policy.md.
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16500);
-    expect(text).not.toMatch(/gemini-4-neon|gemini-4-carbon|claude-opus-5-5|claude-fable-5-2|gpt-6\.[23]-astra|gpt-6\.2-sol|GPT-6\.3 Astra/i);
+    expect(text).not.toMatch(/gemini-4-neon|gemini-4-carbon|claude-opus-5-[56]|claude-fable-5-2|gpt-6\.[23]-astra|gpt-6\.2-sol|GPT-6\.3 Astra/i);
     expect(text).not.toMatch(/\b(?:GSTA|GBRA|HARN|TRUT|FOUN|ALPH|GEVA|GST)-\d+/);
     expect(text).not.toMatch(/\bR\d{1,3}\b/);
     for (const token of ['--check', 'GSTACK_LAUNCH', '^gstack: ok', 'gstack: fail not-installed', 'gstack-pregate sealed', 'autoplan/DRIVER.md', 'first report', 'upgrade skipped:', 'pass: {']) {
@@ -1817,7 +1817,7 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     expect(missing(text)).toEqual([]);
     // Zero private org/internal path leaks or hardcoded model IDs in public factory.md.
     expect(text).not.toMatch(/org-gstack-gbrain|software-factory\/|rules-reference\.md|\bBT-\d+/i);
-    expect(text).not.toMatch(/gemini-4-neon|gemini-4-carbon|claude-opus-5-5|claude-fable-5-2|gpt-6\.[23]-astra|gpt-6\.2-sol/i);
+    expect(text).not.toMatch(/gemini-4-neon|gemini-4-carbon|claude-opus-5-[56]|claude-fable-5-2|gpt-6\.[23]-astra|gpt-6\.2-sol/i);
     // Negative controls: dropping any single critical invariant or canonical link fails the check.
     expect(missing(text.replace(/gstack-first-use visual-gate/g, 'manual-check'))).toContain('first-use-link');
     expect(missing(text.replace(/never loosen a test/g, 'adjust test'))).toContain('flake-single-rerun-no-loosen');

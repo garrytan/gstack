@@ -30,7 +30,7 @@ describe('a cyber_policy refusal is its own outcome (R95)', () => {
     expect(GATE_OUTCOMES.cyber_policy_refused.state).toBe('unavailable');
     const line = gateOutcomeLine('Outside voice', 'cyber_policy_refused', c.detail);
     expect(line).toContain('missing coverage, not a pass');
-    expect(line).toContain('Claude Opus 5.5');
+    expect(line).toContain('Claude Opus 5.6');
     expect(line).not.toMatch(/rerun it on GPT-6(?:\.3)? Astra/i);
     expect(line).toContain('docs/troubleshooting.md#outside-review-cyber-policy');
   });

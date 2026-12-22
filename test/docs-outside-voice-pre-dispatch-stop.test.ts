@@ -915,7 +915,7 @@ describe('Control 6: fail-closed edge cases (policy context, clean-marker refusa
     const nextGoogle = planCyberRetry(mGoogle, mGoogle.readers[0]!, ['google']);
     expect(nextGoogle).not.toBeNull();
     expect(nextGoogle!.name).toBe('opus-read-only');
-    expect(nextGoogle!.model?.model_id).toBe('anthropic/claude-opus-5-5');
+    expect(nextGoogle!.model?.model_id).toBe('anthropic/claude-opus-5-6');
     expect(nextGoogle!.read_only).toBeUndefined();
 
     // If Opus itself refused a docs_only brief on a Google lane, never resend the identical prompt to Opus or fall back to Astra.
@@ -967,8 +967,8 @@ describe('Control 6: fail-closed edge cases (policy context, clean-marker refusa
 
     const crossProvider = runRetry('cross', 'google/gemini-4-neon', 'openai/gpt-6.2-sol');
     expect(crossProvider.status, crossProvider.stderr).toBe(0);
-    expect(crossProvider.stdout).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-5 brief=original');
-    expect(crossProvider.stdout).toContain('Claude Opus 5.5');
+    expect(crossProvider.stdout).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-6 brief=original');
+    expect(crossProvider.stdout).toContain('Claude Opus 5.6');
     expect(crossProvider.stdout).not.toMatch(/rerun it on GPT-6(?:\.3)? Astra/i);
 
     const sameAnthropic = runRetry('same-anth', 'google/gemini-4-neon', 'anthropic/claude-opus-5-5');
