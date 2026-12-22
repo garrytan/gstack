@@ -2053,9 +2053,11 @@ construction:
    `gstack-review-scope classify --base <base> --pass 1 --findings <file>`, which
    gives each one a `locus` (`diff`: a hunk the PR changed, with three lines of
    context; `outside`: anything else), a `kind`, `blocking` and a `scope`.
-   `blocking` is a CRITICAL defect: a test that would fail, a production break, a
-   security or data-loss defect. Everything else (an advisory, an informational
-   item, a test gap, a wording note) is below the floor. Pass 1 fixes actionable
+   `blocking` is a CRITICAL defect (a test that would fail, a production break, a
+   security or data-loss defect) or an open `HIGH` finding in a
+   [protected category](review-policy.md#the-blocking-floor), even one marked
+   advisory. Everything else (another advisory, an informational item, a test gap,
+   a wording note) is below the floor. Pass 1 fixes actionable
    defects in the diff (`scope: fix`), while advisories and optional nits stay
    `scope: note` from pass 1 on (never auto-edited, never an interactive ASK,
    never a Pass-2 trigger). A CRITICAL `testing` finding on a test file the diff does
@@ -2202,8 +2204,9 @@ fixed finding cannot be ruled and already reads resolved (gbrain#10036, GST-3501
 On any stopped review row, the final review and the native reader included,
 `gstack-review-read` names the findings that still need one: its UNVERIFIED reason
 ends `N finding(s) still need an owner ruling at this head: <fingerprint>
-(<severity>, <action>); …`, ten names at most. A `noted` or `deferred` CRITICAL is on
-that list, because neither action closes a CRITICAL—except a `deferred` CRITICAL
+(<severity>, <action>); …`, ten names at most. A `noted` or `deferred` CRITICAL, or
+`HIGH` in a protected category, is on that list, because neither action closes
+one—except a `deferred` one
 placed outside the diff on an untouched base file (`locus: "outside"`, not a gate
 finding, verified against the git diff by `gstack-review-read`)—and a gate finding
 is listed with the `gate_id` its gate disposition needs, since a ruling never closes one
