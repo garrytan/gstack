@@ -3813,8 +3813,11 @@ records a platform review of that head passes too
 ([what the receipt records](../../docs/review-policy.md#what-the-receipt-records)).
 
 **Fix.** For `REVIEW_SUBSTANTIVE_MISSING`, rerun `gstack-ship-receipt write` on the
-machine where the review ran, which records that run without another review, and post
-the body; run /gstack-ship only when no reviewer read this head. For any other cause,
+machine where the review ran, which records reviewers that ran through
+`gstack-review-dispatch` without another review, and post the body. Replies saved any
+other way are recorded first, with `gstack-review-dispatch` `pass`, then `sent` and
+`collect` for each; that pass counts as a review round. Run /gstack-ship only when no
+reviewer read this head. For any other cause,
 rerun /gstack-ship on the current head so the receipt names it. Then rerun
 `gstack-ship-queue ready --pr <n> --screen|--no-screen`. A lane never stamps
 to fix this: the stamp comes only when the slot is called.

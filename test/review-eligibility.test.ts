@@ -478,6 +478,34 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(r.out + r.err).toContain('REVIEW_');
     }, 120_000);
 
+    test('a voice review a second session saved in its own folder still counts, clean or not', () => {
+      for (const blockers of [0, 1]) {
+        const f = fixture();
+        dispatch(f);
+        seedRecordedReview({ work: f.work, env: f.repo.env, root: f.root, voices: true, blockers, row: null });
+        const release = (...named: string[]) => f.call('ship-release', 'push', '--branch', branch, ...named);
+        for (const r of [release(), release('--review-since', f.since, '--review-run', f.run), f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended')]) {
+          if (blockers) expect(r.status, r.out + r.err).toBe(3);
+          if (blockers) expect(r.out + r.err).toMatch(/blocking_found=1 .*ledgers_read=3/);
+          else expect(r.out + r.err).not.toContain('REVIEW_');
+        }
+      }
+    }, 180_000);
+
+    test('losing one pass\'s ledger never hides what that pass found', () => {
+      const f = fixture();
+      dispatch(f, 4);
+      fs.rmSync(path.join(f.run, 'p1', 'review-ledger.jsonl'));
+      for (const named of [[], ['--review-since', f.since, '--review-run', f.run]]) {
+        const push = f.call('ship-release', 'push', '--branch', branch, ...named);
+        expect(push.status, push.out + push.err).toBe(3);
+        expect(push.out + push.err).toContain('the reviewer ledger of p1 in');
+      }
+      const w = f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended');
+      expect(w.status, w.err).toBe(3);
+      expect(w.err).toContain('the reviewer ledger of p1 in');
+    }, 120_000);
+
     test('a review of a stacked branch against its parent does not clear the parent\'s commits for main', () => {
       const repo = makeFixtureRepo();
       repos.push(repo);
@@ -498,6 +526,26 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const main = receipt('main');
       expect(main.status, main.err + main.out).toBe(3);
       expect(main.err).toContain('which no reviewer read');
+      const land = (work: () => void) => {
+        repo.git('checkout', '-q', 'main');
+        work();
+        repo.git('push', '-q', 'origin', 'main');
+        repo.git('checkout', '-q', branch);
+        repo.git('merge', '-q', '--no-edit', 'main');
+      };
+      land(() => { repo.git('merge', '-q', '--squash', 'parent'); repo.git('commit', '-qm', 'land parent'); });
+      const landed = receipt('main');
+      expect(landed.status, landed.err + landed.out).toBe(0);
+      repo.git('checkout', '-qb', 'second');
+      commit('second');
+      repo.git('checkout', '-q', branch);
+      repo.git('merge', '-q', '--no-edit', 'second');
+      commit('grandchild');
+      land(() => commit('other'));
+      seedRecordedReview({ work: repo.work, env: repo.env, root: repo.root, base: 'second' });
+      const diverged = receipt('main');
+      expect(diverged.status, diverged.err + diverged.out).toBe(3);
+      expect(diverged.err).toContain('which no reviewer read');
     }, 120_000);
 
     test('a branch cut back to docs after a code review ships as not required, unless that review left a blocker open', () => {

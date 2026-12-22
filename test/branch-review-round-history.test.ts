@@ -312,7 +312,7 @@ describe('persisted write/stop round history separates run-local executions from
     expect(prePr.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(prePr.ext, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
     prePr.logRow('review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
     prePr.commitFile('src/a.ts', 'export const a = 2;\n', 'fix: address round 1');
-    expect(prePr.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(prePr.ext, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1]).status).toBe(0);
+    expect(prePr.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(prePr.ext, 'second-run', 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1]).status).toBe(0);
     prePr.logRow('review', { pass: 2, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
     const bodyPrePr = path.join(prePr.ext, 'pr-body.md');
     fs.writeFileSync(bodyPrePr, '## Summary\n\nOpened after pre-PR round 1.\n');

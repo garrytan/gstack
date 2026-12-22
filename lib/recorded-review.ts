@@ -12,6 +12,7 @@ import { rowTime } from './review-scope';
 import { checkStageTreeCarry } from './review-stage-carry';
 import { isWorkdirClean } from './review-stages-validate';
 import { needsNoReader, platformReceiptDepth, receiptReviewAtHead, REVIEWERS_NOT_REQUIRED, writeBase } from './ship-receipt-depth';
+import { patchId } from './ship-receipt-patch';
 import { BIN_DIR } from './script-invocation';
 import { readRunRecord } from './ship-run-record';
 import { spawnSync } from './spawn-sync';
@@ -24,7 +25,8 @@ function hasLedgersInDir(dir: string): boolean {
   }
 }
 
-interface RecordedRun { dir: string; since: string; tree: string; mergeBase?: string }
+/** `apart`: ledgers of Step 11 readers that answered after this run started, saved in another run directory, as when a second session resumed it. */
+interface RecordedRun { dir: string; since: string; tree: string; mergeBase?: string; apart: string[] }
 
 /** Whether any reviewer of the run in `dir` returned something. A run whose files are gone counts: what it found can no longer be ruled out. */
 function reviewersReturned(dir: string): boolean {
@@ -60,7 +62,7 @@ function recordedReviewRun(root: string, env = process.env): RecordedRun | undef
   const loc = branchRoundsPath(root, env);
   const ledger = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
   const at = (r: { out?: unknown; started_at: string; tree: string; merge_base?: string }, review: boolean) =>
-    (typeof r.out === 'string' && isAuthoritativeForChannel(r, env) ? [{ dir: path.dirname(r.out), at: r.started_at, tree: r.tree, mergeBase: r.merge_base, review }] : []);
+    (typeof r.out === 'string' && isAuthoritativeForChannel(r, env) ? [{ out: r.out, dir: path.dirname(r.out), at: r.started_at, tree: r.tree, mergeBase: r.merge_base, review }] : []);
   const all = [
     ...ledger.rounds.filter(r => r.source === 'dispatch').flatMap(r => at(r, !r.voices_only)),
     ...(ledger.voice_slots ?? []).flatMap(r => at(r, false)),
@@ -68,7 +70,8 @@ function recordedReviewRun(root: string, env = process.env): RecordedRun | undef
   const reviews = all.filter(r => r.review);
   const latest = reviews.findLast(r => reviewersReturned(r.dir)) ?? reviews.at(-1) ?? all.at(-1);
   const first = latest && all.find(r => r.dir === latest.dir)!;
-  return latest && { dir: latest.dir, since: first!.at, tree: latest.tree, mergeBase: first!.mergeBase };
+  const apart = all.filter(r => !r.review && r.dir !== latest!.dir && Date.parse(r.at) >= Date.parse(first!.at) && reviewersReturned(r.dir));
+  return latest && { dir: latest.dir, since: first!.at, tree: latest.tree, mergeBase: first!.mergeBase, apart: [...new Set(apart.map(r => path.join(r.out, 'review-ledger.jsonl')))] };
 }
 
 /** When the run in `dir` started, or the newest recorded one; undefined when the ledger holds none or cannot be read. */
@@ -99,13 +102,27 @@ function rowCoversHead(root: string, base: string, head: string, row: Record<str
     || checkStageTreeCarry({ workdir: root, base, head, recordedTree, expectedTree, workdirClean: isWorkdirClean(root) }).ok);
 }
 
-/** Whether the run read less than HEAD ships on `base`: it began above this base's merge base, as when a stacked branch is retargeted. */
+/**
+ * Whether HEAD ships code on `base` that the run never read: commits below where it started that this base lacks, as when a stacked
+ * branch is retargeted. The same patch over both ranges, as after the parent was squash-merged, was read.
+ */
 function readFromLaterBase(root: string, base: string, run: RecordedRun): boolean {
   const { ref } = writeBase(root, base);
   const now = git(root, ['merge-base', ref, 'HEAD']);
-  return !!run.mergeBase && !!now && now !== run.mergeBase
-    && spawnSync('git', ['merge-base', '--is-ancestor', now, run.mergeBase], { cwd: root, timeout: 30_000 }).status === 0
-    && spawnSync('git', ['diff', '--quiet', now, run.mergeBase], { cwd: root, timeout: 60_000 }).status !== 0;
+  if (!run.mergeBase || !now || now === run.mergeBase || git(root, ['rev-list', '--count', run.mergeBase, `^${now}`]) === '0') return false;
+  const read = patchId(root, run.mergeBase, run.tree, []);
+  return typeof read !== 'string' || read !== patchId(root, now, 'HEAD', []);
+}
+
+/** The recorded passes of the run in `dir` whose reviewers were sent something and whose ledger is gone: what they found is unknown. */
+function lostLedgers(root: string, dir: string): string[] {
+  const loc = branchRoundsPath(root);
+  const { rounds, voice_slots = [] } = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
+  const outs = [...rounds.filter(r => r.source === 'dispatch'), ...voice_slots].map(r => r.out).filter((out): out is string => typeof out === 'string' && sameDir(path.dirname(out), dir));
+  return [...new Set(outs)].filter(out => {
+    if (fs.existsSync(path.join(out, 'review-ledger.jsonl'))) return false;
+    try { return JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')).readers.some((r: { state?: string }) => r.state !== 'planned'); } catch { return true; }
+  }).map(out => path.basename(out));
 }
 
 /** Whether the recorded run read other code, its last pass left no blocker, and the review plan runs no reviewer on what HEAD ships now. */
@@ -134,17 +151,19 @@ export function recordedReviewProblem(root: string, base: string, o: { since?: s
   try { recorded = recordedReviewRun(root); } catch (e) { return `${ambiguous}: the branch's recorded review runs are unreadable (${(e as Error).message})`; }
   const args = ['--base', base, ...(o.args ?? [])];
   if (recorded && readFromLaterBase(root, base, recorded)) return `${mismatch}: the recorded review started at ${recorded.mergeBase!.slice(0, 12)}, but on ${base} this branch also ships the commits before it, which no reviewer read; run the review step against ${base}`;
-  if (recorded && o.checkedRun && sameDir(o.checkedRun, recorded.dir)) return;
+  const lost = recorded ? lostLedgers(root, recorded.dir) : [];
+  if (recorded && !lost.length && !recorded.apart.length && o.checkedRun && sameDir(o.checkedRun, recorded.dir)) return;
   if (recorded) {
     let summary: Record<string, any> = {};
     const since = reviewLogged(root, recorded);
-    const check = (...extra: string[]) => checkReviewSummary(root, ['--since', since, '--run', recorded.dir, ...args, ...extra], undefined, s => { summary = s; });
+    const check = (...extra: string[]) => checkReviewSummary(root, ['--since', since, '--run', recorded.dir, ...recorded.apart.flatMap(f => ['--ledger', f]), ...args, ...extra], undefined, s => { summary = s; });
     const problem = check();
     if (problem && !((o.carries?.(recorded.tree, recorded.dir) || finishedReviewedTree(root) === recorded.tree) && !check('--reviewed-tree', recorded.tree))) {
-      if (!pastRunOutlived(root, base, recorded)) return problem;
+      if (lost.length || !pastRunOutlived(root, base, recorded)) return problem;
       process.stderr.write(REVIEWERS_NOT_REQUIRED + '\n');
       return;
     }
+    if (lost.length) return `${missing}: the reviewer ledger of ${lost.join(', ')} in ${recorded.dir} is gone, so what it found is unknown; restore it, or run the review step again in a new run directory`;
     if (summary.review_complete !== true) return `${missing}: ${recorded.dir} holds no completed reviewer run; run the reviewers with gstack-review-dispatch, then log the pass`;
     o.onSummary?.(summary);
     return;

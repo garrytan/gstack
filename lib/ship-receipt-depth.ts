@@ -551,13 +551,14 @@ export function receiptDepthVerdict(root: string, baseRef: string, r: ShipReceip
 
 /**
  * Whether the review plan runs no reader on `head`: a light docs diff with no numeric claims and no targeted class. Recomputed
- * from git; only the gate scan, which reads a checkout, comes from `receipt` where there is none. An input that cannot be read
+ * from git; only the gate scan, which reads a checkout and decides what the base policy excludes, comes from `receipt` where there is none. An input that cannot be read
  * counts as needing one.
  */
 export function needsNoReader(root: string, base: string, head: string, receipt?: ShipReceipt, at?: HeadInputs): boolean {
   const { ref, sha } = writeBase(root, base);
-  const h = at ?? headInputs(root, ref, head, receipt);
-  const gateTagged = !gateScanNeeded(h.c.paths, h.c.root) ? 0 : receipt ? boundScan(receipt, head) : receiptReviewAtHead(root, base, BIN_DIR, head).depth.gate_scan?.tagged ?? null;
+  const live = receipt ? undefined : receiptReviewAtHead(root, base, BIN_DIR, head);
+  const h = { ...(at ?? headInputs(root, ref, head, receipt)), ...(live ? { x: live.exclude } : {}) };
+  const gateTagged = !gateScanNeeded(h.c.paths, h.c.root) ? 0 : live ? live.depth.gate_scan?.tagged ?? null : boundScan(receipt!, head);
   const need = depthOfCommitInput({ ...h.c, scope: h.scope, gateTagged, ...riskPathsOf(basePolicy(root, ref, sha).review), ...(h.x.state === 'active' ? { excluded: h.x.excluded } : {}) });
   const excluded = h.x.state === 'active' ? h.x.excluded : new Set<string>();
   const added = Object.fromEntries(Object.entries(h.c.added).filter(([p]) => !excluded.has(p)));
@@ -579,7 +580,7 @@ export function receiptReviewers(root: string, base: string, r: ShipReceipt, hea
   const platform = r.review_depth?.depth === 'platform' ? r.review_depth.platform_review : undefined;
   if (platform?.head === head.toLowerCase()) return { note: `REVIEWERS: platform (GitHub review ${platform.id})` };
   if (needsNoReader(root, base, head, r, at)) return { note: REVIEWERS_NOT_REQUIRED };
-  return { problem: `REVIEW_SUBSTANTIVE_MISSING: the receipt records no reviewer run (review_loop.ledgers_read) for ${head.slice(0, 12)}; where that review ran, gstack-ship-receipt write records it without repeating it; run /gstack-ship only when no reviewer read this head` };
+  return { problem: `REVIEW_SUBSTANTIVE_MISSING: the receipt records no reviewer run (review_loop.ledgers_read) for ${head.slice(0, 12)}; where its reviewers ran through gstack-review-dispatch, gstack-ship-receipt write records them without repeating them; record other saved replies first with gstack-review-dispatch (pass, then sent and collect for each); run /gstack-ship only when no reviewer read this head` };
 }
 
 /** bindReceipt plus the owner exceptions, the review depth and the targeted pass: what READY, train build and land accept. A base that already contains the head refuses (BASE_CONTAINS_HEAD, GST-774) before any depth is computed, except for a PR GitHub already merged (`merged`: land resuming after a merge-only true merge), whose depth then reads the range with diff-scope's `--merged` and whose exclusion digest is not recomputed over that emptied range. */

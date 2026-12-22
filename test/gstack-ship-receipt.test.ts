@@ -721,9 +721,11 @@ describe('review_loop receipt input (harness lane E: the factory scorecard count
     const written = extractReceipt(fs.readFileSync(loopBody, 'utf8'));
     expect(written.errors).toEqual([]);
     expect(Object.keys(written.receipt!).slice(-2)).toEqual(['review_loop', 'gate_dispositions']);
-    const typed = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '{"passes":7,"blocking_found":0,"deferred":0,"noted":0}']);
-    expect(typed.status, typed.err).toBe(EXIT.ok);
-    expect(extractReceipt(typed.out).receipt).toMatchObject({ review_loop: { passes: 2, blocking_found: 1, deferred: 1, noted: 3, fixed: 1 } });
+    for (const passes of [7, 1]) {
+      const typed = runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended', '--review-loop', JSON.stringify({ passes, blocking_found: 0, deferred: 0, noted: 0 })]);
+      expect(typed.status, typed.err).toBe(EXIT.ok);
+      expect(extractReceipt(typed.out).receipt).toMatchObject({ review_loop: { passes: 2, blocking_found: 1, deferred: 1, noted: 3, fixed: 1 } });
+    }
   });
 
   test('parseReviewLoop keeps integer counters and drops the rest; write --review-loop refuses a malformed record and writes nothing', () => {
