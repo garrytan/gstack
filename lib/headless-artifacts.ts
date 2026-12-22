@@ -10,6 +10,7 @@
  * --findings (findings), and the B-runner/C-stamp tools that stack on them.
  * Docs: docs/unattended.md. Error codes: lib/result-codes.ts.
  */
+import type { ClosedByTest } from './finding-proof';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -140,6 +141,8 @@ export interface ShipReceipt {
   cleared_by_trailer?: Array<{ id: string; commit: string; review: string }>;
   /** The open blockers a fix with no Review-Finding trailer closed: it changed the finding's file after the finding was raised, and a later full round read it clean (clearByReview, GSKI-1 #4). */
   cleared_by_review?: Array<{ id: string; commit: string; review: string }>;
+  /** Each blocking finding a regression test closed, beside that test (lib/finding-proof.ts). */
+  closed_by_test?: ClosedByTest[];
   /** The owner's rulings that a finding ships as a disclosed note (gstack-approvals rule, lib/ruled-notes.ts); the PR body lists each one word for word (GST-1537). */
   ruled_notes?: Array<{ finding: string; head: string; by: string; reason: string; at: string; approval: string; relayed?: string; not_security?: true }>;
   /** The owner's dispositions of gate findings (gstack-approvals gate, lib/gate-dispositions.ts); the PR body lists each one word for word (GST-2491). */
@@ -309,6 +312,7 @@ export const ARTIFACT_SCHEMAS = {
       review_loop_exception: { type: 'object' }, review_round_grants: { type: 'array' }, cleared_by_grant: { type: 'object' },
       cleared_by_trailer: { type: 'array', items: { type: 'object', required: ['id', 'commit', 'review'], properties: { id: str, commit: str, review: str } } },
       cleared_by_review: { type: 'array', items: { type: 'object', required: ['id', 'commit', 'review'], properties: { id: str, commit: str, review: str } } },
+      closed_by_test: { type: 'array', items: { type: 'object', required: ['finding', 'said', 'test', 'cases', 'failed_at', 'passed_at'], properties: { finding: str, said: str, test: str, cases: strList, failed_at: str, passed_at: str } } },
       ruled_notes: { type: 'array', items: { type: 'object', required: ['finding', 'head', 'by', 'reason', 'at', 'approval'], properties: { finding: str, head: str, by: str, reason: str, at: str, approval: str, relayed: str, not_security: { const: true } } } },
       gate_dispositions: { type: 'array', items: { type: 'object', required: ['finding', 'gate_id', 'head', 'by', 'reason', 'words', 'at', 'approval'], properties: { finding: str, gate_id: str, head: str, by: str, reason: str, words: str, at: str, approval: str } } },
       mechanical: strList,

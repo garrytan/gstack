@@ -117,11 +117,10 @@ export const RESULT_CODES = {
     summary: 'the review-log row claims a status or count that its findings file contradicts',
     fix: 'log through `--findings <file>` and let the row be derived; fix the findings file, not the claim',
   },
-  GATE_REV_STALE: {
-    anchor: 'gate-rev-stale', doc: 'crew/docs/troubleshooting.md',
-    summary: 'the reply answers an older revision of the gate list',
-    fix: 'render the current gate list, read it, and reply with its gate_rev',
-  },
+  REVIEW_NOTE_CATEGORY: { anchor: 'review-note-category', doc: 'crew/docs/troubleshooting.md', summary: 'a HIGH or CRITICAL finding is filed as a note without the category its review recorded', fix: 'log the severity and category the review recorded; when it recorded none, name one in a copy of judged.jsonl and judge that' },
+  FINDING_NOT_PROVED: { anchor: 'finding-not-proved', doc: 'crew/docs/troubleshooting.md', summary: 'the test did not show the finding closed, so nothing was recorded', fix: 'follow the printed reason: usually a case that fails on the code the finding was raised on and passes at HEAD, committed first' },
+  REVIEW_ANSWER_UNPROVEN: { anchor: 'review-answer-unproven', doc: 'crew/docs/troubleshooting.md', summary: 'the row calls an earlier blocking finding closed, and no recorded test or saved reviewer answer shows that for this code', fix: 'run gstack-review-log --fixed <finding id> --test <file> with a regression test, or log the finding as it stands' },
+  GATE_REV_STALE: { anchor: 'gate-rev-stale', doc: 'crew/docs/troubleshooting.md', summary: 'the reply answers an older revision of the gate list', fix: 'render the current gate list, read it, and reply with its gate_rev' },
   GATE_REPLY_UNPARSED: {
     anchor: 'gate-reply-unparsed', doc: 'crew/docs/troubleshooting.md',
     summary: 'part of the reply matched no gate item or option, so nothing was applied',

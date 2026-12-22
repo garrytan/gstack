@@ -1,0 +1,6 @@
+### Changed
+- **A blocking review finding now closes with a regression test, not with a second reviewer's word.** Commit the fix and a test, then run `gstack-review-log --fixed '<finding id>' --test <file>`: gstack runs the test on the code the finding was raised on and on `HEAD`, and records it only when it fails on the first and passes on the second. `gstack-review-plan` prints the exact command as `NEXT: prove` instead of sending another reviewer, later commits rerun the test by themselves, and the receipt lists each finding beside its test. A reviewer can still close one by saying why no test can show it. Findings closed before this stay closed.
+- `gstack-approvals rule` accepts a finding's risk only from a login in the base branch's `maintainers`, when that list is set, and only with their exact words. `--can-be-undone --read-in-full` records that someone who did not write the change read the finding and judged the harm reversible; it stays listed and stops blocking.
+### Fixed
+- A failed `/review` or `/codex` run that logged only a count of its blockers stays open until those findings are listed.
+- A reviewer's saved answer that gstack can't accept, for example because it doesn't say which code it read, now goes on the open list instead of only printing a warning.

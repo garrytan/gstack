@@ -16,6 +16,7 @@ import {
   UNTESTED_CELL, type ScopedFinding, type ScopeFinding,
 } from '../lib/review-scope';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { confirmed, readerAnswerRow } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -389,17 +390,22 @@ describe('gstack-review-scope (bin)', () => {
     expect(branch).toBe('feat');
     const logDir = path.join(repo.home, 'projects', slug);
     fs.mkdirSync(logDir, { recursive: true });
+    const [head, tree] = ['HEAD', 'HEAD^{tree}'].map(r => repo.git('rev-parse', r));
+    const read = { completed: true, commit_full: head, tree, wtree: tree, review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree } };
     const rows = [
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T09:00:00Z', status: 'clean', review_scope: 'frozen', findings: [{ fingerprint: 'old:1:q', blocking: true, action: 'fixed' }] },
+      readerAnswerRow({ commit: head, tree, timestamp: '2026-10-26T09:10:00Z' }, ['old:1:q']),
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:00:00Z', status: 'issues_found', review_scope: 'frozen', findings: [
         { fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }, { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
       { skill: 'adversarial-review', via: 'ship', timestamp: '2026-10-26T10:15:00Z', findings: [{ fingerprint: 'd:1:w', blocking: true }] },
-      { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:30:00Z', status: 'clean', review_scope: 'frozen', findings: [
+      readerAnswerRow({ commit: head, tree, timestamp: '2026-10-26T10:20:00Z' }, ['a:1:x']),
+      { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:30:00Z', status: 'clean', review_scope: 'frozen', ...read, findings: [
+        confirmed({ fingerprint: 'a:1:x', blocking: true }),
         { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
       { skill: 'review', timestamp: '2026-10-26T10:40:00Z', findings: [{ fingerprint: 'e:1:v', blocking: true, action: 'fixed' }] },
     ];
     fs.writeFileSync(path.join(logDir, `${branch}-reviews.jsonl`), rows.map(r => JSON.stringify(r)).join('\n') + '\n{not json\n');
-    const expected = { passes: 2, blocking_found: 3, deferred: 1, noted: 1, fixed: 1, scope: 'frozen', unrecorded: 1, open: [{ id: 'd:1:w', fingerprint: 'd:1:w' }], rounds: 2, refusal: 'REVIEW_UNRECORDED_BLOCKERS: unrecorded=1' };
+    const expected = { passes: 2, blocking_found: 3, deferred: 1, noted: 1, fixed: 1, scope: 'frozen', unrecorded: 1, unrecorded_ids: ['d:1:w'], open: [{ id: 'd:1:w', fingerprint: 'd:1:w' }], rounds: 2, refusal: 'REVIEW_UNRECORDED_BLOCKERS: unrecorded=1 (d:1:w): a review that answers each by that id clears it' };
     const out = path.join(repo.root, 'review-loop.json');
     const r = runBin(repo, 'gstack-review-scope', ['summary', '--no-ledger', '--since', '2026-10-26T09:30:00Z', '--out', out, '--json']);
     expect(r.status).toBe(EXIT.refused);

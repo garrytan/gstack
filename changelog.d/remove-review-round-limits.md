@@ -1,7 +1,12 @@
+---
+important: blocker
+---
 ### Changed
 - Review rounds no longer have a limit. `/gstack-ship` and `/review` dispatch round 3, 10 or 100 on the same terms as round 1; the count is only reported. A round that finds more than it closes no longer stops the review either.
 - `/autoplan` no longer stops an unattended review after two rounds (or a lean one after one) and closes it with findings still open. `--max-rounds` still sets a cap when you want one, and a run an older gstack started drops the default it saved.
 - The old switches for a two-round cap (`review_cap_mode: fixed2`, `GSTACK_REVIEW_CAP_MODE`, `GSTACK_REVIEW_CONVERGENCE_ROLLBACK`, `GSTACK_REVIEW_CONVERGENCE_PILOT=0`) are accepted and do nothing.
+- A small, low-risk change gets fewer repeat reviewers. Fixing its blocker no longer adds the Red Team and a second-model review to the next pass; an open blocker, a new critical finding or a risky change still does. A small change at standard depth gets the Red Team only for those reasons or above 200 runtime lines.
+- `/gstack-ship` launches exactly the reviewers its plan lists. The older size and scope rules in its instructions, which could name others, are gone.
 
 ### Fixed
 - Explicit spend and time ceilings, scope drift and a rejected `read_only_review` now stop a review from the first round, not only after the second.

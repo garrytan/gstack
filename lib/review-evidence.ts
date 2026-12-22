@@ -4,6 +4,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { join, resolve } from 'node:path';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
+import { mislabeledFindings } from './logged-finding-category';
 import { validateShipRow } from './review-eligibility';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
@@ -275,7 +276,7 @@ export class ReviewLogError extends Error {
 }
 
 /** "closed" does not say how a finding was settled, and a finding that was only ruled out of scope would leave the open list with it. */
-function validateFindingDispositions(findings: unknown): void {
+export function validateFindingDispositions(findings: unknown): void {
   if (!Array.isArray(findings)) return;
   const bad = findings.find(f => record(f) && typeof f.disposition === 'string' && f.disposition.trim().toLowerCase() === 'closed') as { fingerprint?: unknown; ledger_id?: unknown } | undefined;
   if (!bad) return;
@@ -464,6 +465,8 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   validateFindingLedgerIds(rec.findings, rec);
   validateFindingDispositions(rec.findings);
   validateShipRow(rec, derived?.rows);
+  const mislabeled = mislabeledFindings(derived?.rows ?? rec.findings, env);
+  if (mislabeled.length) throw new ReviewLogError('REVIEW_NOTE_CATEGORY', resultLine('review-log', 'REVIEW_NOTE_CATEGORY', mislabeled.join('; ')));
   if (rec.skill === 'review' && rec.via === 'ship' && rec.completed === true && (!token || !token.trim())) {
     throw new ReviewLogError('REVIEW_FINISH_TOKEN_MISSING', resultLine(
       'review-log',
@@ -490,10 +493,12 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // item 6), so a claimed issues_found is recorded clean with zero counts and Step 11.5 can bind it (GST-430). Only the
   // logger-stamped action counts (never a caller's status), and the findings must account for every claimed issue.
   // A /review row outside /ship counts only what it left unresolved, so its critical count stands beside the fixed ones it lists.
+  // An answer to an earlier finding is none of this pass's issues, so it neither counts toward them nor holds the row open.
+  const own = Array.isArray(rec.findings) ? rec.findings.filter(f => !(record(f) && f.status === 'verified_closed' && f.action === undefined && !unresolvedFinding(f))) : [];
   if (!findingsPath && (rec.via === 'ship' || !(Number(rec.critical) > 0)) && (rec.skill === 'review' || rec.skill === 'review-fix-check') && rec.status === 'issues_found' && rec.completed === true &&
-      Array.isArray(rec.findings) && rec.findings.length > 0 && rec.findings.length >= Number(rec.issues_found ?? 0) &&
-      rec.findings.filter(f => record(f) && isCriticalFinding(f)).length >= Number(rec.critical ?? 0) &&
-      rec.findings.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f) && !unresolvedFinding(f))) {
+      own.length > 0 && own.length >= Number(rec.issues_found ?? 0) &&
+      own.filter(f => record(f) && isCriticalFinding(f)).length >= Number(rec.critical ?? 0) &&
+      own.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f) && !unresolvedFinding(f))) {
     Object.assign(rec, { status: 'clean', issues_found: 0, critical: 0, informational: 0 });
   }
   for (const key of PROVENANCE_SPOOF_KEYS) delete rec[key];
@@ -652,7 +657,7 @@ const same = (a: unknown, b: unknown) => typeof a === 'string' && a === b;
 /**
  * GST-3296 (harness-evals#515): gstack-review-read's view of the findings rulings match on a stopped row that lists none
  * inline. A Step 9 row logged with `--findings <file>` (status_source derived) takes that file's findings while the file still
- * derives the counts the row recorded. An adversarial-review row that lists none takes the findings of the review row of the
+ * derives the counts the row recorded, or is unchanged and only the blocking rules moved, so a later row can answer each finding. An adversarial-review row that lists none takes the findings of the review row of the
  * same pass, commit and bound tree, which carries Step 11's queued findings, so its rulings must cover that whole pass. A
  * clean row is left alone, and a file that cannot be read or no longer matches attaches nothing and sets `findings_unread`.
  */
@@ -667,7 +672,7 @@ export function withCollectedFindings(
     delete rec.findings_unread;
     if (rec.status_source !== 'derived' || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
     const h = hydrateRowFindings(rec, { stateRoot, cwd, requireAllDerivedKeys: true, verifySha256: true });
-    if (!h.ok) { rec.findings_unread = h.detail; continue; }
+    if (!h.ok && !h.findings) { rec.findings_unread = h.detail; continue; }
     rec.findings = h.findings;
     rec.findings_from = rec.findings_file;
   }

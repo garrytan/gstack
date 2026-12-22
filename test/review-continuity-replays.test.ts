@@ -47,6 +47,7 @@ import {
 } from '../lib/review-stop-policy';
 import type { TaskContinuityEvaluation } from '../lib/review-task-continuity';
 import type { TrailerClearing } from '../lib/review-trailer-clearing';
+import { answerClaims } from './helpers/reviewer-answer';
 import {
   FINDINGS_CONTRACT_5630_5633_DATA,
   PR_CHAIN_5626_5637_DATA,
@@ -207,6 +208,7 @@ function makeRepoFixture(branch = 'feat/replay-branch'): RepoFixture {
   };
 
   const logReview = (row: Record<string, unknown>, skill = 'review', startArgs: string[] = []) => {
+    answerClaims({ work: dir, env }, row.findings);
     const start = runBin('gstack-review-log', ['--start', skill, ...startArgs]);
     expect(start.status, String(start.stderr)).toBe(0);
     const payload = {

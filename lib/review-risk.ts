@@ -48,6 +48,12 @@ export const REPORTED_COST_WORDS = ['cost', 'costs', 'total', 'totals', 'usd', '
 export const MONEY_USD_WORDS = ['cap', 'caps', 'limit', 'limits', 'max', 'maximum', 'min', 'budget', 'budgets', 'ceiling', 'allowance', 'threshold', 'spend', 'spent', 'spending', 'price', 'prices', 'pricing', 'fee', 'fees', 'bill', 'billing', 'paid', 'payment', 'charge', 'refund', 'amount', 'invoice', 'reserve', 'reservation', 'estimate'];
 /** A reported cost compared with `<` or `>` (never an arrow or a shift), or set to a number. */
 export const USD_COMPARE = [/<>|(?<![=\-<>])[<>](?![<>])/, /(?:_usd|Usd)\b["']?\s{0,20}[:=]\s{0,20}-?\d/i];
+/** A quoted literal on one line, closed or running to its end, and the statements whose quoted text is code. */
+export const QUOTED_TEXT = [/"(?:\\.|[^"\\])*(?:"|$)|(?<![\w<&])'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*(?:`|$)/g, /\b(?:select|insert|update|delete|merge|call)\b[^"'`]{0,200}\b(?:from|into|set|values)\b/i];
+/** A line that is only a list of quoted names, such as a record's field names. */
+export const NAME_LIST = /^\s*\[?\s*(?:(?:'[\w.-]+'|"[\w.-]+")\s*,\s*){3,}(?:'[\w.-]+'|"[\w.-]+")?\s*\]?\s*[,;)]*\s*$/;
+/** `line` without what its messages and patterns say: "cost" in an error text spends nothing. A short quoted name (a field or key), a SQL statement and a template's `${...}` code stay. */
+export const withoutMessages = (line: string): string => NAME_LIST.test(line) ? '' : line.replace(QUOTED_TEXT[0]!, q => (/^.[\w-]*.$/.test(q) && tokens(q).length <= 2) || QUOTED_TEXT[1]!.test(q) ? q : ` ${[...q.matchAll(/\$\{([^}]*)\}?/g)].map(m => m[1]).join(' ')} `);
 /** Docs and results trees: an unread data file there names no money by its path or a reported cost (GST-961). */
 export const RESULTS_TREE = /(^|\/)(?:docs?|wiki|results|reports)\//i;
 /** Any spend_cap spelling and paid-provider call sites (the providers lib/pricing.ts prices). */
@@ -294,7 +300,7 @@ export const RISK_RULES = createHash('sha256').update(JSON.stringify({
   RISK_CLASSES, MONEY_PATH_TOKENS, NON_MONEY_LEDGER_QUALIFIERS, FINANCIAL_WORDS, NON_BILLING_REVIEW_FILES, AUTH_PATH_TOKENS, AUTH_PATH_PREFIXES, AUTH_SECURITY_FALLBACK_TOKENS, KEY_NAME, SECURITY_PATH_TOKENS, DATA_PATH_TOKENS, EVAL_PATH_TOKENS,
   MONEY_LINE_TOKENS, MONEY_PAIRS, SPEND_PAIRS, REPORTED_COST_WORDS, MONEY_USD_WORDS,
   SECRET_SCAN,
-  patterns: Object.entries({ HASH_MANIFEST_LINE: [HASH_MANIFEST_LINE], PROSE_PATH: [PROSE_PATH], AGENT_SKILL_PROMPT_PATH: [AGENT_SKILL_PROMPT_PATH], DOC_SECRET_LINE, CONFIG_DATA_PATH: [CONFIG_DATA_PATH], STATS_SCRIPT: [STATS_SCRIPT], MONEY_LINE, PAID_MONEY_LINE, USD_COMPARE, RESULTS_TREE: [RESULTS_TREE], PRICE_USD_KEY: [PRICE_USD_KEY], PRICE_KEY_EXEMPT: [PRICE_KEY_EXEMPT], SECRET_LINE, SECRET_PATH: [SECRET_PATH], TOKEN_PATH: [TOKEN_PATH], TOKEN_SOURCE: [TOKEN_SOURCE], HTML_SVG_PATH: [HTML_SVG_PATH], TOKEN_SECRET_LINE, SECURITY_LINE, SECURITY_JOINED, DATA_LINE, SVG_PATH: [SVG_PATH], SVG_ACTIVE, SWIFT_PATH: [SWIFT_PATH], SWIFT_TEST_PATH: [SWIFT_TEST_PATH], SWIFT_SECURITY_LINE, SWIFT_DATA_LINE }).map(([k, v]) => [k, v.map(r => '/' + r.source + '/' + r.flags)]),
+  patterns: Object.entries({ HASH_MANIFEST_LINE: [HASH_MANIFEST_LINE], PROSE_PATH: [PROSE_PATH], AGENT_SKILL_PROMPT_PATH: [AGENT_SKILL_PROMPT_PATH], DOC_SECRET_LINE, CONFIG_DATA_PATH: [CONFIG_DATA_PATH], STATS_SCRIPT: [STATS_SCRIPT], MONEY_LINE, QUOTED_TEXT, NAME_LIST: [NAME_LIST], PAID_MONEY_LINE, USD_COMPARE, RESULTS_TREE: [RESULTS_TREE], PRICE_USD_KEY: [PRICE_USD_KEY], PRICE_KEY_EXEMPT: [PRICE_KEY_EXEMPT], SECRET_LINE, SECRET_PATH: [SECRET_PATH], TOKEN_PATH: [TOKEN_PATH], TOKEN_SOURCE: [TOKEN_SOURCE], HTML_SVG_PATH: [HTML_SVG_PATH], TOKEN_SECRET_LINE, SECURITY_LINE, SECURITY_JOINED, DATA_LINE, SVG_PATH: [SVG_PATH], SVG_ACTIVE, SWIFT_PATH: [SWIFT_PATH], SWIFT_TEST_PATH: [SWIFT_TEST_PATH], SWIFT_SECURITY_LINE, SWIFT_DATA_LINE }).map(([k, v]) => [k, v.map(r => '/' + r.source + '/' + r.flags)]),
 })).digest('hex').slice(0, 16);
 
 export const tokens = (p: string) => p.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -370,10 +376,11 @@ export function matchRisk(i: RiskInput): Map<RiskClass, string> {
         if (skillPrompt) {
           if (hasPaidMoneyLine(line) || (money && usdMoney(line))) hit('money', 'spend cap or paid call in skill prompt: ' + p);
         } else if (!prose) {
-          if (hasPaidMoneyLine(line) || (money && usdMoney(line))) {
+          const code = money && (MONEY_LINE_HINT.test(line) || usdMoney(line)) ? withoutMessages(line) : '';
+          if (hasPaidMoneyLine(line) || usdMoney(code)) {
             hit('money', 'money line: ' + p);
-          } else if (money && MONEY_LINE_HINT.test(line)) {
-            const lt = tokens(line);
+          } else if (code) {
+            const lt = tokens(code);
             if (namesMoney(lt, MONEY_LINE_TOKENS) || pairs(lt, SPEND_PAIRS) || isLedgerCapMoney(p, lt)) {
               hit('money', 'money line: ' + p);
             }

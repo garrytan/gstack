@@ -1031,11 +1031,14 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const wt = cleanCheckout();
     const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
     const findings = '1. **CRITICAL**: auth.ts:3 leaks a token\nBlocks: yes\n\nRecommendation: request changes\n';
+    const out = tmp();
+    const ledger = path.join(out, 'review-ledger.jsonl');
+    const merged = path.join(out, 'merged.jsonl');
+    const brief = field(run(['render', '--role', 'outside-voice', '--out', out, '--diff-base', head], wt).stdout, 'file');
+    const rendered = new Map(fs.readdirSync(out).map(f => [f, fs.readFileSync(path.join(out, f))]));
     const voice = (reply: string) => {
-      const out = tmp();
-      const ledger = path.join(out, 'review-ledger.jsonl');
-      const merged = path.join(out, 'merged.jsonl');
-      const brief = field(run(['render', '--role', 'outside-voice', '--out', out, '--diff-base', head], wt).stdout, 'file');
+      for (const f of fs.readdirSync(out)) fs.rmSync(path.join(out, f), { recursive: true, force: true });
+      for (const [f, bytes] of rendered) fs.writeFileSync(path.join(out, f), bytes);
       const send = () => run(['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', brief], wt);
       let n = 0;
       const take = (text: string) => { const f = path.join(out, `ov${++n}.out`); fs.writeFileSync(f, text); return run(['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', f, '--merged', merged], wt); };

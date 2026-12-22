@@ -20,6 +20,11 @@
 # With a findings file: gstack-review-log --findings findings.jsonl '{...}'
 #   status/unresolved/issues_found/critical_gaps are DERIVED from the file (B7);
 #   a claimed value that disagrees is rejected with REVIEW_STATUS_MISMATCH.
+# After fixing a blocking finding: gstack-review-log --fixed '<finding id>' --test <file>
+#   runs the test on the code the finding was raised on and on HEAD, and records
+#   the result only when a case fails on the first and passes on the second
+#   (docs/review-policy.md#what-closes-a-finding). --not-a-bug takes a test that
+#   passes on both, for a finding that was wrong.
 # Help: gstack-review-log --help | -h (prints usage to stdout, exits 0)
 # Exit: 0 written · 1 rejected (binding or validation failed; stderr says why) · 2 usage.
 # Diff reviews get wtree only from a consumed, matching start capture on an
@@ -37,6 +42,7 @@ print_usage() {
   echo '       gstack-review-log --start SKILL [--fix-range] [--reservation ID]'
   echo '       gstack-review-log --abort-start TOKEN [--reason TEXT]'
   echo '       gstack-review-log --skip-record --skill <name> --reason <reason>'
+  echo '       gstack-review-log --fixed|--not-a-bug FINDING --test FILE'
   echo '       gstack-review-log --check-shared-libs TOKEN < finding.json'
   echo '       gstack-review-log --help | -h'
   echo 'Ship review rows require a numeric pass, review_scope (frozen|diff-plus-blocking|all) and findings with dispositions for every reported issue.'
@@ -83,8 +89,16 @@ CHECK_TOKEN=""
 ABORT_TOKEN=""
 ABORT_REASON=""
 ABORT_HAS_REASON=0
+PROVE_FINDING=""
+PROVE_TEST=""
 
 case "$1" in
+  --fixed|--not-a-bug)
+    MODE="${1#--}"
+    [ "$#" -eq 4 ] && [ "$3" = --test ] && [ -n "$2" ] && [ -n "$4" ] || { echo "Usage: gstack-review-log $1 FINDING --test FILE" >&2; exit 2; }
+    PROVE_FINDING="$2"
+    PROVE_TEST="$4"
+    ;;
   --skip-record)
     MODE=skip-record
     shift
@@ -357,6 +371,18 @@ if [ "$MODE" = skip-record ]; then
   [ -s "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ] || { echo "gstack-review-log: skip record verification failed" >&2; exit 1; }
   exit 0
 fi
+if [ "$MODE" = fixed ] || [ "$MODE" = not-a-bug ]; then
+  GSTACK_PROVE_CLAIM="$MODE" GSTACK_PROVE_FINDING="$PROVE_FINDING" GSTACK_PROVE_TEST="$PROVE_TEST" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    const lib = name => import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\.ts$/, name + ".ts"));
+    const { recordFindingProof } = await lib("finding-proof-log");
+    const { GSTACK_PROVE_CLAIM: claim, GSTACK_PROVE_FINDING: finding, GSTACK_PROVE_TEST: test } = process.env;
+    const done = recordFindingProof(process.cwd(), process.env, { finding, test, claim });
+    if (done.ok) { console.log(done.line); process.exit(0); }
+    console.error((await lib("result-codes")).resultLine("review-log", "FINDING_NOT_PROVED", done.line));
+    process.exit(1);
+  '
+  exit $?
+fi
 if [ "$MODE" = abort-start ]; then
   GSTACK_ABORT_TOKEN="$ABORT_TOKEN" GSTACK_ABORT_REASON="$ABORT_REASON" GSTACK_ABORT_HAS_REASON="$ABORT_HAS_REASON" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
     const fs = await import("node:fs");
@@ -450,12 +476,24 @@ fi
 # validation failure reaches stderr as its own line (never folded into
 # "invalid JSON"), and exits 1 with nothing written.
 STAMPED=$(printf '%s' "$INPUT" | GSTACK_REVIEW_TOKEN="$TOKEN" GSTACK_REVIEW_FINDINGS="$FINDINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
-const { bindReview, isCrossChannelReviewToken } = await import(process.env.GSTACK_REVIEW_LIB);
+const { bindReview, isCrossChannelReviewToken, validateFindingDispositions } = await import(process.env.GSTACK_REVIEW_LIB);
 let rec;
 try { rec = JSON.parse(await Bun.stdin.text()); } catch (e) { console.error('gstack-review-log: invalid JSON, skipping (' + e.message + ')'); process.exit(1); }
 if (!rec || Array.isArray(rec) || typeof rec !== 'object') { console.error('gstack-review-log: invalid JSON, skipping (expected an object)'); process.exit(1); }
+if (rec.skill === 'finding-proof') { console.error('gstack-review-log: gstack records a regression test only by running it: gstack-review-log --fixed <finding id> --test <file>'); process.exit(1); }
+if (rec.skill === 'reader-answer' || rec.skill === 'unaccepted-answer') { console.error('gstack-review-log: gstack-review-dispatch records what a reviewer answered from its saved reply; nobody logs it by hand'); process.exit(1); }
+const claims = process.env.GSTACK_REVIEW_FINDINGS ? await Bun.file(process.env.GSTACK_REVIEW_FINDINGS).text().catch(() => '') : JSON.stringify(rec.findings ?? []);
+if (rec.via === 'ship' && /verified_closed/i.test(claims)) {
+  const lib = name => import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\\.ts\$/, name + '.ts'));
+  const { unprovenClaims } = await lib('branch-review-rounds');
+  const findings = process.env.GSTACK_REVIEW_FINDINGS ? claims.split('\\n').flatMap(l => { try { return [JSON.parse(l)]; } catch { return []; } }) : rec.findings;
+  try { validateFindingDispositions(findings); } catch (e) { console.error(e.message); process.exit(1); }
+  const unproven = unprovenClaims(process.cwd(), process.env, findings);
+  if (unproven) { console.error((await lib('result-codes')).resultLine('review-log', 'REVIEW_ANSWER_UNPROVEN', unproven)); process.exit(1); }
+}
 let bound;
 try {
+  rec.closing_rule = 'test';
   bound = bindReview(rec, process.env.GSTACK_REVIEW_TOKEN, process.env, process.env.GSTACK_REVIEW_FINDINGS || undefined);
   console.log(JSON.stringify(bound));
 } catch (e) { console.error(e.message); process.exit(1); }

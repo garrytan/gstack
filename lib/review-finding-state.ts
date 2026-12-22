@@ -3,10 +3,11 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { isCatastrophicOrOneWayFinding, isRank4Severity } from './finding-category';
 import { isVerifiedOutsideDeferred } from './review-outside-defer';
-import { isSecurityFinding } from './security-findings';
 import type { FindingSeverity as Severity } from './review-convergence-types';
 
+export { isCatastrophicOrOneWayFinding, isRank4Severity };
 export const MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES = 8 * 1024 * 1024;
 export const RESOLVED_FINDINGS_SYM = Symbol('gstack.resolved_findings');
 export const DERIVED_FAILED_SYM = Symbol('gstack.derived_failed');
@@ -19,8 +20,6 @@ const DERIVED_CHECK_KEYS = ['status', 'issues_found', 'findings_open', 'unresolv
 const NUMERIC_COUNT_KEYS = ['issues_found', 'issues_open', 'findings_open', 'findings_fixed', 'unresolved', 'critical', 'critical_gaps', 'informational', 'findings_total', 'blocking_count'] as const;
 const GATE_STAMP_KINDS = new Set(['unattended', 'spawned', 'headless']);
 const GATE_CATEGORIES = new Set(['gate', 'gate-integrity', 'prereg-with-results']);
-const CATASTROPHIC_CATEGORIES = new Set(['data-loss', 'data_loss', 'dataloss', 'data-corruption', 'data_corruption', 'security', 'intrusion', 'auth', 'authn', 'authz', 'authority', 'authority-breach', 'authority_breach', 'privacy', 'privacy-breach', 'privacy_breach', 'secret', 'secrets', 'red-team', 'cross-cutting', 'credential-leak', 'credential_leak', 'rce', 'injection', 'sql-injection', 'command-injection', 'privilege-escalation', 'trust-boundary', 'catastrophic', 'one-way', 'one_way', 'irreversible']);
-const REVIEWER_LABELS = new Set(['red-team', 'cross-cutting']);
 const REOPENED_VALUES = new Set(['reopened', 'new_regression', 'regression']);
 const CLOSED_DISP = new Set(['fixed', 'auto-fixed', 'resolved', 'closed', 'verified_closed']);
 const VERIFIED_DISP = new Set(['resolved', 'fixed']);
@@ -33,11 +32,8 @@ const SEV_MAP: Record<string, Severity> = { critical: 'critical', p0: 'critical'
 
 const isPlainObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const tok = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
-const fpLabels = (fp: unknown): string[] => (typeof fp === 'string' ? fp.split(':').slice(1).map(tok).filter(p => p && !/^l?\d[\d,l-]*$/.test(p)) : []).filter((_, i, all) => i === 0 || i === all.length - 1);
 const stripVoiceMeta = ({ _voice_class: _a, voice_class: _b, voice: _c, ...rest }: Record<string, unknown>) => rest;
 
-export const isRank4Severity = (s: unknown): boolean => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
-const isHighSeverity = (s: unknown): boolean => typeof s === 'string' && /^(?:high|p1)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
 export const isCriticalFinding = (row: Record<string, unknown>): boolean => isRank4Severity(row.severity);
 export const isKnownBelowFloorSeverity = (s: unknown): boolean => typeof s === 'string' && /^(?:high|medium|p2|informational|low|p3|investigate)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
 export const isNonBlockingAllowedSeverity = (s: unknown): boolean => s === undefined || isKnownBelowFloorSeverity(s) || (typeof s === 'string' && /^(?:p1|fixable)$/i.test(s.trim().replace(/^\[|\]$/g, '')));
@@ -45,15 +41,6 @@ export const isEnforcedGateFinding = (f: unknown): boolean => isPlainObj(f) && (
 export const hasGateTag = (f: unknown): boolean => isPlainObj(f) && (isEnforcedGateFinding(f) || (typeof f.gate_id === 'string' && f.gate_id.trim().length > 0));
 export const isGateFinding = (f: unknown): boolean => isPlainObj(f) && (hasGateTag(f) || GATE_CATEGORIES.has(tok(f.category)) || GATE_CATEGORIES.has(tok(f.kind)));
 export const isReopenedFinding = (f: unknown): boolean => isPlainObj(f) && (f.reopened === true || f.is_regression === true || REOPENED_VALUES.has(tok(f.status)) || REOPENED_VALUES.has(tok(f.action)) || REOPENED_VALUES.has(tok(f.disposition)));
-export const isCatastrophicOrOneWayFinding = (f: unknown): boolean => {
-  if (!isPlainObj(f)) return false;
-  const rev = tok(f.reversibility), critical = isRank4Severity(f.severity) || isRank4Severity(f.severity_tier);
-  if (f.catastrophic === true || f.one_way === true || rev === 'one-way' || rev === 'one_way' || rev === 'irreversible' || CATASTROPHIC_CATEGORIES.has(tok(f.consequence)) || CATASTROPHIC_CATEGORIES.has(tok(f.harm))) return true;
-  if (!critical && !isHighSeverity(f.severity) && !isHighSeverity(f.severity_tier)) return false;
-  const isReviewer = (v: unknown) => !critical && REVIEWER_LABELS.has(tok(v)), slots = fpLabels(f.fingerprint), specialist = isReviewer(f.specialist) ? undefined : f.specialist;
-  const named = [tok(f.category), slots.length > 1 ? slots[0] : ''].some(v => v && !isReviewer(v)), labels = named ? slots.filter(v => !isReviewer(v)) : slots;
-  return isSecurityFinding({ category: f.category, specialist, fingerprint: labels[0] === slots[0] ? f.fingerprint : undefined }) || [f.category, f.kind, specialist, ...labels].some(v => CATASTROPHIC_CATEGORIES.has(tok(v)));
-};
 export const isVerifiedInteractiveGateAcceptance = (f: unknown): boolean =>
   isPlainObj(f) && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive' && tok(f.action) === 'kept' && typeof f.reason === 'string' && f.reason.trim().length > 0 && !isReopenedFinding(f);
 export const isAuthorizedNonBlockingNote = (f: unknown): boolean => {
@@ -212,7 +199,7 @@ export function classifyReviewLogRowStatus(row: Record<string, any>, open: reado
   return row.completed === true && row.converged === true && tok(row.review_binding?.state) === 'verified' && (raw === 'clean' || raw === 'passed') ? 'clean' : 'stopped';
 }
 
-function matchDerivedFindings(row: Record<string, unknown>, findings: Array<Record<string, unknown>>, requireAll = false): { matched: Array<Record<string, unknown>> | null; derived?: Record<string, unknown> } {
+function matchDerivedFindings(row: Record<string, unknown>, findings: Array<Record<string, unknown>>, requireAll = false): { matched: Array<Record<string, unknown>> | null; stamped?: Array<Record<string, unknown>>; derived?: Record<string, unknown> } {
   const rawKind = typeof row.session_kind === 'string' ? row.session_kind.trim().toLowerCase() : undefined;
   if (rawKind !== undefined && !GATE_STAMP_KINDS.has(rawKind)) return { matched: null };
   const stamped = findings.map(r => ({ ...r }));
@@ -222,13 +209,13 @@ function matchDerivedFindings(row: Record<string, unknown>, findings: Array<Reco
   if (matches(derived)) return { matched: stamped, derived };
   const legacyOpen = stamped.filter(r => isOpenFinding(r) || (isCriticalFinding(r) && isAuthorizedNonBlockingNote(r)));
   const legacy: Record<string, unknown> = { status: legacyOpen.length === 0 ? 'clean' : 'issues_open', unresolved: legacyOpen.length, issues_found: stamped.length, critical_gaps: legacyOpen.filter(isCriticalFinding).length, findings_total: stamped.length, findings_open: legacyOpen.length, findings_resolved: stamped.length - legacyOpen.length };
-  return { matched: matches(legacy) ? stamped : null, derived };
+  return { matched: matches(legacy) ? stamped : null, stamped, derived };
 }
 
 export function hydrateRowFindings(
   row: Record<string, unknown>,
   ctx: { stateRoot: string; cwd: string; requireAllDerivedKeys?: boolean; allowHydratedFrom?: boolean; requireSha256?: boolean; verifySha256?: boolean },
-): { ok: true; findings: Array<Record<string, unknown>>; derived: Record<string, unknown> } | { ok: false; reason: string; detail: string } {
+): { ok: true; findings: Array<Record<string, unknown>>; derived: Record<string, unknown> } | { ok: false; reason: string; detail: string; /** The unchanged file's findings, when only the blocking rules moved since the row was logged. */ findings?: Array<Record<string, unknown>> } {
   if (typeof row.findings_file !== 'string' || !row.findings_file.trim()) return { ok: false, reason: 'findings_file_invalid', detail: 'findings_file is empty or invalid' };
   if (row.status_source !== 'derived') return { ok: false, reason: 'findings_file_not_derived', detail: 'findings_file requires status_source=derived' };
   const hydratedFrom = ctx.allowHydratedFrom === true && typeof row.findings_from === 'string' && row.findings_from === row.findings_file;
@@ -254,8 +241,8 @@ export function hydrateRowFindings(
     if (!isPlainObj(parsed)) return { ok: false, reason: 'findings_file_malformed', detail: `its findings file ${rawFp} no longer holds what the row recorded (malformed)` };
     rows.push(parsed);
   }
-  const { matched, derived } = matchDerivedFindings(row, rows, ctx.requireAllDerivedKeys === true), rulesMoved = !badDigest && row.findings_sha256 !== undefined && derived?.findings_total === row.findings_total && Number(derived?.findings_open) > Number(row.findings_open);
-  if (!matched || !derived) return { ok: false, reason: 'findings_file_derived_mismatch', detail: rulesMoved ? `its findings file ${rawFp} is unchanged, but the blocking rules moved since it was logged (${derived!.findings_open} open of ${derived!.findings_total} now, ${row.findings_open} logged): close the open findings and log the review again` : `its findings file ${rawFp} no longer holds what the row recorded (${derived?.findings_open ?? '?'} open of ${derived?.findings_total ?? '?'} now, ${row.findings_open} of ${row.findings_total} logged)` };
+  const { matched, stamped, derived } = matchDerivedFindings(row, rows, ctx.requireAllDerivedKeys === true), rulesMoved = !badDigest && row.findings_sha256 !== undefined && derived?.findings_total === row.findings_total && Number(derived?.findings_open) > Number(row.findings_open);
+  if (!matched || !derived) return { ok: false, reason: 'findings_file_derived_mismatch', ...(rulesMoved ? { findings: stamped } : {}), detail: rulesMoved ? `its findings file ${rawFp} is unchanged, but the blocking rules moved since it was logged (${derived!.findings_open} open of ${derived!.findings_total} now, ${row.findings_open} logged): close the open findings and log the review again` : `its findings file ${rawFp} no longer holds what the row recorded (${derived?.findings_open ?? '?'} open of ${derived?.findings_total ?? '?'} now, ${row.findings_open} of ${row.findings_total} logged)` };
   if (badDigest) return badDigest;
   return { ok: true, findings: matched, derived };
 }
@@ -275,11 +262,11 @@ function validateClaimedInlineFindings(row: Record<string, unknown>, list: Array
   return ['clean', 'passed'].includes(tok(row.status)) || recT > 0;
 }
 
-export function resolveAuthoritativeRowFindings(row: Record<string, unknown>, stateRoot: string, cwd: string): { ok: true; findings: Array<Record<string, unknown>> } | { ok: false; reason: string } {
+export function resolveAuthoritativeRowFindings(row: Record<string, unknown>, stateRoot: string, cwd: string): { ok: true; findings: Array<Record<string, unknown>> } | { ok: false; reason: string; /** As hydrateRowFindings. */ findings?: Array<Record<string, unknown>> } {
   if (typeof row.status !== 'string' || !row.status.trim() || NUMERIC_COUNT_KEYS.some(k => row[k] !== undefined && (typeof row[k] !== 'number' || !Number.isFinite(row[k]) || (row[k] as number) < 0))) return { ok: false, reason: 'review_row_invalid_status_or_counts' };
   if (row.findings_file !== undefined && row.findings_file !== null) {
     const h = hydrateRowFindings(row, { stateRoot, cwd });
-    return h.ok ? { ok: true, findings: h.findings.map(stripVoiceMeta) } : { ok: false, reason: h.reason };
+    return h.ok ? { ok: true, findings: h.findings.map(stripVoiceMeta) } : { ok: false, reason: h.reason, ...(h.findings ? { findings: h.findings.map(stripVoiceMeta) } : {}) };
   }
   if (row.findings_sha256 !== undefined && row.findings_sha256 !== null) return { ok: false, reason: 'orphan_findings_sha256' };
   if (typeof row.findings === 'number' && Number.isInteger(row.findings) && row.findings >= 0 && row.findings <= 200 && row.status_source !== 'derived' && (row.via === null || row.via === undefined || row.via === 'ship')) {

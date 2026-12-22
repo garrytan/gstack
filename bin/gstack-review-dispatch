@@ -29,7 +29,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, isDocsOnlyOutsideScope, promptHash, earlierOpenText, renderBrief, sectionTextsAll, sliceDiff, sliceNote, withWorkspace, type BriefRole, type EarlierOpenFinding, type Slots, type TreeCheck } from '../lib/review-brief';
-import { activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
+import { ledgerFindings, activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
+import { clearUnacceptedAnswer, recordReaderAnswers, recordUnacceptedAnswer } from '../lib/reader-answer';
 import { withFileLock } from '../lib/spend-ledger';
 import { citationOut, citationSend, recheckCitation, type CitationProof } from '../lib/review-citation';
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
@@ -52,6 +53,7 @@ import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rer
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
 import { activeRunId, branchRoundsPath, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, unprovenFindingsAt, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult, type HostedPrSnapshot } from '../lib/branch-review-rounds';
+import { reviewedUpTo } from '../lib/recorded-review';
 import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
 import { isLabOriginatedRecord, isLabSession } from '../lib/lab-provenance';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
@@ -172,10 +174,13 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       outside voice's, when it holds no finding, is recorded as unavailable coverage instead --unavailable '<reason>' (the outside voice only; refused when the
       output holds findings) records its failure text as missing coverage: COLLECT_UNAVAILABLE, and verify prints UNAVAILABLE and unavailable=N, never a review
   judge --ledger <f> --merged <merged.jsonl> --judged <judged.jsonl>
-      judged lines {"id","severity","reason"?,"duplicate_of"?}: every merged id kept at its severity or above (a
+      judged lines {"id","severity","category"?,"path"?,"reason"?,"duplicate_of"?}: every merged id kept at its severity or above (a
       duplicate folds into one at least as severe); added and promoted findings need a reason. JUDGMENT: ok …, or
       JUDGMENT_REJECTED: dropped=… downgraded=… (exit 1). An empty merged.jsonl needs no judged file: judge writes an
-      empty one and prints JUDGMENT: ok nothing to judge; a merge with findings and no judged file is refused (exit 2)
+      empty one and prints JUDGMENT: ok nothing to judge; a merge with findings and no judged file is refused (exit 2).
+      CATEGORY_MISSING: <ids> lists HIGH and CRITICAL findings whose reviewer gave no category: add "category" to those lines
+      (what the harm is: privacy, data-loss, performance), and "path" (its file) when the reviewer recorded none, since only a recorded
+      file lets a protected finding be deferred as outside the diff; then judge again, or gstack-review-log refuses to log them as notes
   stage-status --manifest <file> [--ledger <file>] [--json]
       prints exact-tree bound, incomplete, and stale stage status (exits 0 only when all mandatory stages are bound on a clean tree)
   resume --manifest <file> --reader <reader>
@@ -362,7 +367,7 @@ function render(): number {
   const outsideDocsOnly = role === 'outside-voice' && !!diffBase
     ? (planMatchesDiffBase ? outsideDocsScopeFromPlan(sel.plan!) : (resolvable ? outsideDocsScopeAt(workdir, diffBase) : false))
     : false;
-  const earlierOpen = renderGate && gateBase && role !== 'fix-check' ? unprovenFindingsAt(renderRoot, process.env, renderGate.summary, { head: renderGate.summary.revision.head, base: gateBase, exceptOut: out }) : [];
+  const earlierOpen = renderGate && gateBase && role !== 'fix-check' ? unprovenFindingsAt(renderRoot, process.env, renderGate.summary, { head: renderGate.summary.revision.head, base: gateBase, exceptOut: out }).filter(f => !f.gate) : [];
   const slots: Slots = {
     name, diff_base: diffBase, exclude: sel.exclude, stack: flag('--stack'), test_fw: flag('--test-fw'),
     learnings: readFile(flag('--learnings-file'), 'learnings'), checklist, checklists: checklists?.join(','),
@@ -482,6 +487,10 @@ const quote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 /** The reader's REVIEW_VERDICT line against what collect parsed (GST-2495), with the next step when they disagree or the line is malformed. */
 const verdictLine = (reader: string, v: VerdictCheck, added: string[]) => `COLLECT_VERDICT: reader=${reader} declared=${v.declared ?? v.state} parsed=${v.parsed}${v.state === 'valid' ? ` agrees=${v.agrees ? 'yes' : 'no'}` : ''}${added.length ? ` added=${added.join(',')}` : ''}${v.why ? ` why=${JSON.stringify(v.why)}` : ''}`
   + (v.state === 'malformed' || v.agrees === false ? ' (next: find the declared blocker via at=, promote it and fold the added row into it; lower a summary candidate with a reason; or take the review-loop exception; docs/review-policy.md#verdict-line)\n' : '\n');
+/** Put a saved reply that was not accepted on the branch's open list; collect keeps going when that fails, because its own refusal is already printed. */
+const holdUnaccepted = (reader: string, reply: string, output: string, why: string, reported?: string) => {
+  try { process.stdout.write(recordUnacceptedAnswer(checkoutRoot(), process.env, { reader, role: roleOf(reader), reply, output, why, reported })); } catch (e) { process.stderr.write(`gstack-review-dispatch: could not put ${reader}'s unaccepted answer on the open list: ${(e as Error).message}\n`); }
+};
 const wrongTree = (reader: string, t: TreeCheck) => `${t.moved ? 'COLLECT_TREE_MOVED' : 'COLLECT_WRONG_TREE'}: reader=${reader} reported=${JSON.stringify(t.reported)} expected=${JSON.stringify(t.expected)} (${t.moved ? 'the checkout moved after this brief was rendered' : 'the reply did not review the checkout its brief named'}; nothing merged; restore it with a fresh pass under a new --pass and --out)\n`;
 
 const PROGRAM_FILE = path.join(ROOT, 'lib', 'capy-review-pass.js');
@@ -817,7 +826,9 @@ function pass(): number {
   const requested = explicitBase ?? rangeBase;
   const baseMerged = !!requested && !!mergeBase && requested !== mergeBase && spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status === 1;
   if (baseMerged) planLines.push(`RANGE_BASE_MOVED: ${requested!.slice(0, 12)} predates a merge of ${base} (merge base now ${mergeBase!.slice(0, 12)}), so every reader reads the whole PR diff from the merge base and nothing that merge brought is reviewed as the PR's change`);
-  const diffBase = baseMerged ? mergeBase : requested ?? mergeBase;
+  const startUnread = !!explicitBase && !!mergeBase && !baseMerged && explicitBase !== mergeBase && !reviewedUpTo(root, explicitBase);
+  if (startUnread) planLines.push(`RANGE_BASE_UNREAD: no review on this machine read this branch up to ${explicitBase!.slice(0, 12)}, so every reader reads the whole PR diff from the merge base ${mergeBase!.slice(0, 12)}`);
+  const diffBase = baseMerged || startUnread ? mergeBase : requested ?? mergeBase;
   if (!diffBase) throw new BriefError(`no merge base between ${base} and HEAD`);
   const extrasFile = flag('--extras');
   const { extras, lines } = withAuditModel(extrasFile ? JSON.parse(readFile(extrasFile, 'extras')!) as Extra[] : []);
@@ -1089,18 +1100,22 @@ function passStep(cmd: string): number {
       return EXIT.ok;
     }
     const audit = m.readers.find(x => x.reader === flag('--reader'));
+    let answered = () => '';
     if (flag('--state') === 'collected' && audit?.prompt_file && audit.tree !== undefined) {
       if (!flag('--output')) { process.stderr.write(`gstack-review-dispatch mark: ${audit.reader} is collected with --output <its reply>, which must prove the checkout it reviewed\n`); return EXIT.usage; }
-      const tree = checkReviewedTree(readFile(flag('--output'), 'reader output')!, audit.tree);
+      const reply = readFile(flag('--output'), 'reader output')!, tree = checkReviewedTree(reply, audit.tree);
       if (!tree.ok) {
         markReader(m, audit.reader, 'failed', { output: flag('--output'), error: `reviewed another tree: ${tree.reported}` });
         writeManifest(file, m);
         process.stdout.write(wrongTree(audit.reader, tree));
+        holdUnaccepted(audit.reader, reply, flag('--output')!, `it reported reading ${tree.reported}`, tree.reported);
         return EXIT.fail;
       }
+      answered = () => (clearUnacceptedAnswer(checkoutRoot(), process.env, roleOf(audit.reader), audit.reader), recordReaderAnswers(checkoutRoot(), process.env, { reader: audit.reader, reply, tree: tree.expected, output: flag('--output')! }));
     }
     const r = markReader(m, flag('--reader') ?? '', flag('--state') as ReaderState, { path: flag('--path'), output: flag('--output'), error: flag('--error') });
     writeManifest(file, m);
+    process.stdout.write(answered());
     process.stdout.write(readerLine(m, r) + '\n');
     return EXIT.ok;
   }
@@ -1391,12 +1406,14 @@ function main(): number {
         const why = `reviewed another tree: reported ${tree.reported}, expected ${tree.expected}`;
         const r = collectKept(ledger, reader, output, merged, path.resolve(outFile!), why, undefined, true, outside);
         process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(why)} (missing outside coverage: unavailable, never clean)\n`);
+        holdUnaccepted(reader, output, outFile!, `it reported reading ${tree.reported}`, tree.reported);
         return EXIT.ok;
       }
       if (!returnedRefusal && inputCheck && !inputCheck.ok && mayBeUnavailable(reader) && !held()) {
         const why = `missing required input: ${inputCheck.reason}`;
         const r = collectKept(ledger, reader, output, merged, path.resolve(outFile!), why, undefined, true, outside);
         process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(why)} (missing outside coverage: unavailable, never clean)\n`);
+        holdUnaccepted(reader, output, outFile!, `it reported missing input: ${inputCheck.reason}`);
         return EXIT.ok;
       }
       const mf = flag('--manifest');
@@ -1407,11 +1424,13 @@ function main(): number {
       if (effectiveTree && !effectiveTree.ok) {
         if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `reviewed another tree: ${effectiveTree.reported}` }); writeManifest(mf, plan); }
         process.stdout.write(wrongTree(reader, effectiveTree));
+        holdUnaccepted(reader, output, outFile!, `it reported reading ${effectiveTree.reported}`, effectiveTree.reported);
         return EXIT.fail;
       }
       if (r.incompleteInput) {
         if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `missing required input: ${r.incompleteInput}` }); writeManifest(mf, plan); }
         process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} missing_required_input=${JSON.stringify(r.incompleteInput)} (the reader reported a missing or unreadable required review input; nothing merged; verify reports this brief NOT_COLLECTED and OUTPUT NOT_REVIEWED)\n`);
+        holdUnaccepted(reader, output, outFile!, `it reported missing input: ${r.incompleteInput}`);
         return EXIT.fail;
       }
       if (unavailable !== undefined) { process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(unavailable)} (missing outside coverage: unavailable, never clean)\n`); return EXIT.ok; }
@@ -1427,10 +1446,13 @@ function main(): number {
       }
       if (!r.review) {
         process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} (no finding and no ${cleanMarkers(reader).map(([m]) => m).join(' or ')} line: a refusal, an empty reply or a reader that never saw the diff is not a review; verify reports this brief NOT_COLLECTED)\n`);
+        holdUnaccepted(reader, output, outFile!, 'it states neither a finding nor a clean result');
         return EXIT.fail;
       }
       process.stdout.write(`COLLECT: reader=${reader} findings=${r.lines.length} sha256=${r.sha} merged=${merged}\n`);
       if (r.verdict) process.stdout.write(verdictLine(reader, r.verdict, r.lines.filter(l => /#(?:\d+\.)?v\d+$/.test(l.id)).map(l => l.id)));
+      clearUnacceptedAnswer(checkoutRoot(), process.env, roleOf(reader), reader);
+      if (effectiveTree) process.stdout.write(recordReaderAnswers(checkoutRoot(), process.env, { reader, reply: output, tree: effectiveTree.expected, output: outFile! }));
       return EXIT.ok;
     });
   }
@@ -1451,6 +1473,8 @@ function main(): number {
     if (nothing) fs.rmSync(judged, { force: true });
     process.stdout.write(r.ok ? `JUDGMENT: ok added=${r.added.length} promoted=${r.promoted.length} folded=${r.folded.length}${r.dismissed.length ? ` dismissed=${r.dismissed.length}` : ''}\n`
       : `JUDGMENT_REJECTED: dropped=${JSON.stringify(r.dropped)} downgraded=${JSON.stringify(r.downgraded)} unexplained=${JSON.stringify(r.unexplained)} invalid=${JSON.stringify(r.invalid)} (lead judgment may add or promote a finding, never drop or downgrade one; a summary_candidate line may be lowered with a reason, and so may a native adversarial line stating Blocks: no, to its one stated Severity and no lower)\n`);
+    const unnamed = r.ok ? ledgerFindings(ledger).filter(f => f.rank >= 3 && !f.category).map(f => f.id) : [];
+    if (unnamed.length) process.stderr.write(`CATEGORY_MISSING: ${unnamed.join(' ')} (say what each is about with "category", and which file it is in with "path" when the reviewer recorded none, in ${judged}, or in a copy if an entry was logged from it, then judge that file; gstack-review-log refuses to log one as a note without it)\n`);
     return r.ok ? EXIT.ok : EXIT.fail;
   }
   if (cmd === 'verify') {

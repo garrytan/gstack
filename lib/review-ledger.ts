@@ -21,6 +21,9 @@ import * as path from 'node:path';
 import { checkRequiredInput, checkReviewedTree, isReviewedTreeLine, promptHash, type TreeCheck } from './review-brief-check';
 import { isStateMatrixRecord } from './state-matrix';
 import { parseVerdict, withoutVerdictLines } from './review-verdict';
+import { isCatastrophicOrOneWayFinding, isProtectedCategory, statedCategory, topicCategory } from './finding-category';
+import { findingBlocks, isGateFinding } from './review-finding-state';
+import { isSecurityFinding } from './security-findings';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 import { GATE_OUTCOMES } from './gate-outcomes';
 import { detectReturnedRefusal } from './outside-review-result';
@@ -1157,7 +1160,8 @@ export function readJsonl<T>(file: string): T[] {
   return fs.readFileSync(file, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as T);
 }
 
-export interface JudgedLine { id: string; severity: string; reason?: string; duplicate_of?: string }
+/** `category` says what the finding is about when the reviewer gave none; a HIGH or CRITICAL one cannot be logged as a note without it. */
+export interface JudgedLine { id: string; severity: string; category?: string; path?: string; reason?: string; duplicate_of?: string }
 export interface Judgment { ok: boolean; dropped: string[]; downgraded: string[]; unexplained: string[]; invalid: string[]; added: string[]; promoted: string[]; folded: string[]; dismissed: string[] }
 
 /** The lead-judgment rule: every merged finding survives at its severity or above, except a summary candidate lowered with a reason (dismissed); additions and promotions carry a reason. */
@@ -1223,12 +1227,36 @@ export function collectedMergedPath(events: readonly LedgerEvent[]): string | nu
  * The blocking findings a run's ledger holds (GST-951): every collected line whose label ranks CRITICAL and whose reader did not state
  * `Blocks: no` (GST-1031: the count keys on Blocks; lead judgment raising such a line above its label counts it), raised to its judged
  * severity when the newest judge accepted a judged set that is unchanged since; lead judgment's additions count and a folded
- * duplicate does not. Every reader counts the same way, whatever it is and whether or not Step 9.4 classified its findings.
+ * duplicate does not. A finding whose reviewer or judge names a protected category (lib/finding-category.ts) counts from HIGH up, whatever its row says. Every reader counts the same way, whatever it is and whether or not Step 9.4 classified its findings.
  * Each carries its locus (a JSON finding's path:line, else the first path:line its text names, an extensionless bin/ path
  * included) so the summary can find its row.
  * A ledger, merged file or judged set it cannot read, or a judged set changed since judge, throws: the count is never a guess.
  */
-export interface LedgerBlocker { id: string; locus: string | null; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string }
+export interface LedgerBlocker { id: string; locus: string | null; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string; /** Set for a protected category: the file its reviewer or the judge recorded, null when only its prose cites one. */ protectedFile?: string | null; /** Set when it blocks even filed as a note (protected, a gate finding, or one no one categorized), so a row for its line alone does not answer it: its recorded file, or null. */ heldFile?: string | null; /** Its rank when it is held only because no one named it: a fix with no id can still answer it (lib/review-scope.ts). */ unnamed?: number }
+export interface LedgerFinding { id: string; rank: number; locus: string | null; /** What holds it, else what it is about; '' when no one named it. */ category: string; /** The one file the records that hold it name, else null. */ file: string | null; blocks: boolean; /** It blocks even filed as a note. */ held: boolean }
+/** The record a JSON finding line holds, also when the parser appended the reply's next lines to it as ` | <line>`; {} for prose. */
+function jsonFinding(raw: string): Record<string, unknown> {
+  for (let end = raw.length; raw.startsWith('{') && end > 0; end = raw.lastIndexOf(' | ', end - 1)) {
+    try { const o = JSON.parse(raw.slice(0, end)); return o && typeof o === 'object' ? o : {}; } catch { /* a line appended after the record */ }
+  }
+  return {};
+}
+/** What a record says about its finding's subject. Its state fields stay out: only a log row says whether a finding is open. */
+const SUBJECT_FIELDS = ['kind', 'specialist', 'fingerprint', 'gate', 'gate_id', 'catastrophic', 'one_way', 'reversibility', 'consequence', 'harm'];
+/**
+ * Why a finding of this rank would block even filed as a note, by the check log rows get (findingBlocks): the category a row must carry,
+ * '' when no one named it, undefined when it wouldn't block. A record with no category of its own takes the finding's.
+ */
+function heldAs(o: Record<string, unknown>, r: number, category: string): string | undefined {
+  const own = statedCategory(o), reviewer = r === 4 && isSecurityFinding({ category: o.category, specialist: o.specialist });
+  const f = { ...Object.fromEntries(SUBJECT_FIELDS.map(k => [k, o[k]])), category: own || (r === 4 && isProtectedCategory(o.category)) ? o.category : category, severity: r === 4 ? 'CRITICAL' : 'HIGH', action: 'noted', blocking: false };
+  if (r < 3 || !findingBlocks(f)) return undefined;
+  const marked = isCatastrophicOrOneWayFinding({ ...f, severity: undefined });
+  return topicCategory([own, o.kind, o.consequence, o.harm, o.specialist].filter(isProtectedCategory)) || (marked ? 'one-way' : isGateFinding(f) ? 'gate' : reviewer ? 'security' : category);
+}
+/** The rank a record gives a finding: the higher of its label and its tier, and at least HIGH once it marks the harm irreversible. */
+const recordedRank = (label: string, o: Record<string, unknown>): number =>
+  Math.max(rank(label) ?? 0, typeof o.severity_tier === 'string' ? rank(o.severity_tier) ?? 0 : 0, isCatastrophicOrOneWayFinding({ ...o, severity: undefined, severity_tier: undefined }) ? 3 : 0);
 function legacyLineLocus(raw: string): string | null {
   try {
     const o = JSON.parse(raw);
@@ -1237,13 +1265,37 @@ function legacyLineLocus(raw: string): string | null {
   return PATH_LOCUS.exec(raw)?.[0]?.replace(/^\.\//, '') ?? null;
 }
 export function lineLocus(raw: string): string | null {
-  try {
-    const o = JSON.parse(raw);
-    if (o && typeof o.path === 'string' && Number.isInteger(o.line)) return `${o.path.replace(/^\.\//, '')}:${o.line}`;
-  } catch { /* a prose finding */ }
-  return linePathLoci(raw)[0] ?? null;
+  const o = jsonFinding(raw);
+  return typeof o.path === 'string' && Number.isInteger(o.line) ? `${o.path.replace(/^\.\//, '')}:${o.line}` : linePathLoci(raw)[0] ?? null;
+}
+const PLACED = /^(?:\.\/)?(.+?):(\d+):/;
+/** Every fingerprint the given rows name, alone and with the ledger_id written beside it. */
+export function namedFingerprints(rows: readonly Record<string, any>[]): Set<string> {
+  return new Set(rows.flatMap(r => (Array.isArray(r?.findings) ? r.findings : [])).flatMap((f: any) => {
+    const fp = typeof f?.fingerprint === 'string' ? f.fingerprint.trim() : '';
+    return fp ? [fp, ...(typeof f.ledger_id === 'string' ? [`${f.ledger_id}\0${fp}`] : [])] : [];
+  }));
+}
+/**
+ * Ledger ids restart in every run, so a row that settles an earlier finding can carry an id this run gave to another one. True when the
+ * row's fingerprint is one an earlier row already named and this run's reader put its finding somewhere else; when the reader gave no
+ * place, the earlier row must have had this same id. A line that only moved is a new fingerprint, so its id still binds.
+ */
+export function carriesEarlierId(fingerprint: string, ledgerId: string, locus: string | null, earlier: ReadonlySet<string>): boolean {
+  const at = PLACED.exec(fingerprint);
+  if (!at || !earlier.has(fingerprint)) return false;
+  return locus ? locus.replace(/^\.\//, '') !== `${at[1]}:${at[2]}` : earlier.has(`${ledgerId}\0${fingerprint}`);
 }
 export function ledgerBlockers(ledger: string): LedgerBlocker[] {
+  return ledgerFindings(ledger).filter(f => f.blocks || (f.held && isProtectedCategory(f.category)))
+    .map(f => ({ id: f.id, locus: f.locus, ...(f.held && isProtectedCategory(f.category) ? { protectedFile: f.file } : {}) }));
+}
+/** What the run summary waits on: the blockers, and every finding that would block even filed as a note. */
+export function summaryBlockers(ledger: string, found: readonly LedgerFinding[] = ledgerFindings(ledger)): LedgerBlocker[] {
+  return found.filter(f => f.blocks || f.held).map(f => ({ id: f.id, locus: f.locus, ...(f.held ? { heldFile: f.file } : {}), ...(f.held && !f.category ? { unnamed: f.rank } : {}) }));
+}
+/** Every finding the ledger holds after judgment, folded duplicates left out, with the category its reviewer or the judge named ('' when neither did). */
+export function ledgerFindings(ledger: string): LedgerFinding[] {
   const fail = (why: string): never => { throw new Error(`${ledger}: ${why}`); };
   const read = (file: unknown, what: string): string => {
     try { return fs.readFileSync(String(file), 'utf8'); } catch { return fail(`${what} ${String(file)} is unreadable`); }
@@ -1257,6 +1309,7 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   const raws = new Map<string, string>();
   const readers = new Map<string, string>();
   const loci = new Map<string, string | null>();
+  const records = new Map<string, Array<Record<string, unknown>>>();
   const candidates = new Set<string>();
   const gone = quarantinedIds(events);
   const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
@@ -1285,6 +1338,8 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
     }
     for (const id of oIds.filter(id => !gone.has(id))) {
       const line = lines.find(l => l.id === id) ?? fail(`collected id ${id} is missing from ${String(o.merged)}`);
+      const own = jsonFinding(line.raw);
+      records.set(id, [own]);
       const ghost = ghosts?.get(id);
       if (ghost) {
         ghostIds.add(id);
@@ -1296,7 +1351,7 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
         loci.set(id, lineLocus(ghost.raw));
         continue;
       }
-      ranks.set(id, rank(line.label) ?? 0);
+      ranks.set(id, recordedRank(line.label, own));
       if (statesNoBlocks(line.raw)) unblocking.set(id, rank(line.label) ?? 0);
       raws.set(id, line.raw);
       if (line.summary_candidate === true) candidates.add(id);
@@ -1310,10 +1365,13 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
     if (promptHash(text) !== verdict.judged_sha256) fail(`judged set ${String(verdict.judged)} changed since judge`);
     const promotedByFold = new Set<string>();
     for (const j of jsonLines(text, String(verdict.judged)) as JudgedLine[]) {
+      const kept = j.duplicate_of || j.id;
+      const judgment = { ...j } as Record<string, unknown>;
+      records.set(kept, [judgment, ...(j.duplicate_of ? records.get(j.id) ?? [] : []), ...(records.get(kept) ?? [])]);
       if (j.duplicate_of) {
-        const srcRank = ranks.get(j.id) ?? 0;
-        if (srcRank >= 4 && !(srcRank <= (unblocking.get(j.id) ?? -1))) {
-          unblocking.delete(j.duplicate_of);
+        const srcRank = Math.max(ranks.get(j.id) ?? 0, recordedRank('', judgment));
+        if (srcRank >= 3 && !(srcRank <= (unblocking.get(j.id) ?? -1))) {
+          if (srcRank >= 4) unblocking.delete(j.duplicate_of);
           promotedByFold.add(j.duplicate_of);
           ranks.set(j.duplicate_of, Math.max(ranks.get(j.duplicate_of) ?? 0, srcRank));
           const foldedLocus = loci.get(j.id) ?? lineLocus(j.reason ?? '');
@@ -1332,11 +1390,16 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
           if (rLocus) loci.set(j.id, rLocus);
         }
       }
-      ranks.set(j.id, dismissed ? jr : Math.max(ranks.get(j.id) ?? 0, jr));
+      ranks.set(j.id, dismissed ? jr : Math.max(ranks.get(j.id) ?? 0, recordedRank(j.severity, judgment)));
       if (!loci.has(j.id)) loci.set(j.id, lineLocus(j.reason ?? ''));
     }
   }
-  return [...ranks].filter(([id, r]) => r >= 4 && !(r <= (unblocking.get(id) ?? -1))).map(([id]) => ({ id, locus: loci.get(id) ?? null }));
+  return [...ranks].map(([id, r]) => {
+    const said = records.get(id) ?? [], category = topicCategory(said.map(statedCategory));
+    const holds = said.map(o => heldAs(o, r, category)), held = holds.some(h => h !== undefined);
+    const files = new Set(said.flatMap((o, i) => ((!held || holds[i] !== undefined) && typeof o.path === 'string' && o.path.trim() ? [o.path.trim().replace(/^\.\//, '')] : [])));
+    return { id, rank: r, locus: loci.get(id) ?? null, category: topicCategory([...holds, category]), file: files.size === 1 ? [...files][0]! : null, blocks: r >= 4 && !(r <= (unblocking.get(id) ?? -1)), held };
+  });
 }
 
 /**

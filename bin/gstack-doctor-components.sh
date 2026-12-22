@@ -126,6 +126,9 @@ gstack_result_anchor() {
     ARTIFACT_GUARD_LINE_MISSING) printf '%s' 'artifact-guard-line-missing' ;;
     GUARD_NOT_INSTALLED) printf '%s' 'guard-not-installed' ;;
     REVIEW_STATUS_MISMATCH) printf '%s' 'review-status-mismatch' ;;
+    REVIEW_NOTE_CATEGORY) printf '%s' 'review-note-category' ;;
+    FINDING_NOT_PROVED) printf '%s' 'finding-not-proved' ;;
+    REVIEW_ANSWER_UNPROVEN) printf '%s' 'review-answer-unproven' ;;
     GATE_REV_STALE) printf '%s' 'gate-rev-stale' ;;
     GATE_REPLY_UNPARSED) printf '%s' 'gate-reply-unparsed' ;;
     ANSWER_BY_REQUIRED) printf '%s' 'answer-by-required' ;;
@@ -639,6 +642,9 @@ gstack_result_doc() {
     ARTIFACT_GUARD_LINE_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
     GUARD_NOT_INSTALLED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     REVIEW_STATUS_MISMATCH) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    REVIEW_NOTE_CATEGORY) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    FINDING_NOT_PROVED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    REVIEW_ANSWER_UNPROVEN) printf '%s' 'crew/docs/troubleshooting.md' ;;
     GATE_REV_STALE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     GATE_REPLY_UNPARSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     ANSWER_BY_REQUIRED) printf '%s' 'crew/docs/troubleshooting.md' ;;

@@ -38,6 +38,7 @@ import {
   isStaleCapOnlyStop,
 } from '../lib/review-stop-policy';
 import { receiptRuns } from '../lib/ship-receipt';
+import { readerAnswerRow } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -1773,19 +1774,25 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     expect(b.fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']).stdout).toContain(`EARLIER_OPEN: ${PAY_ID}`);
   }, 60_000);
 
-  test('a voices pass that was logged hands on nothing from its own files', () => {
-    const b = branchWith('voices-logged', (l, rows) => {
-      HIDDEN['a separate voices pass that was never logged']!.edit(l, rows);
-      rows.push(voice(rows[1]!, {}));
-    });
-    expect(branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!.open_by_id ?? []).not.toContain(PAY_ID);
+  const openIds = (b: ReturnType<typeof branchWith>) => {
+    const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
+    return { sum, open: branchRounds.unprovenFindingsAt(b.fx.repoDir, b.fx.env, sum, { head: b.fix.head, base: 'main' }).map(f => f.finding).filter(x => !x.startsWith('src.ts:1:rc-')) };
+  };
+  test('a voices pass logged without the critical its reader raised keeps that critical open, and one logged with it lists it once', () => {
+    for (const [name, findings] of [['left-out', []], ['named', [{ fingerprint: PAY_ID, severity: 'CRITICAL', action: 'reported', summary: 'the refund runs twice' }]]] as const) {
+      const b = branchWith(`voices-logged-${name}`, (l, rows) => {
+        HIDDEN['a separate voices pass that was never logged']!.edit(l, rows);
+        rows.push(voice(rows[1]!, { findings, status: findings.length ? 'issues_found' : 'clean' }));
+      });
+      expect(openIds(b).open, name).toEqual([PAY_ID]);
+    }
   }, 60_000);
 
-  test('a pass whose log row names the finding by its reader id or its exact line hands on nothing from its own files', () => {
-    for (const [i, named] of [{ fingerprint: PAY_ID }, { path: './src/pay.ts', line: 7, category: 'money' }, { fingerprint: 'src/other.ts:3:security', ledger_id: 'p1/red-team#1' }].entries()) {
+  test('a pass whose log row names the finding by its reader id or its exact line hands on nothing from its own files, and the finding stays open', () => {
+    for (const [i, [named, id]] of ([[{ fingerprint: PAY_ID }, PAY_ID], [{ path: './src/pay.ts', line: 7, category: 'money' }, './src/pay.ts:7:money'], [{ fingerprint: 'src/other.ts:3:security', ledger_id: 'p1/red-team#1' }, 'src/other.ts:3:security']] as const).entries()) {
       const b = branchWith(`row-names-it-${i}`, (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); rows[0]!.findings.push({ severity: 'CRITICAL', action: 'fixed', summary: 'the refund runs twice', ...named }); });
-      const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
-      expect(sum.open_by_id, JSON.stringify(named)).toBeUndefined();
+      const { sum, open } = openIds(b);
+      expect([sum.open_by_id, open], JSON.stringify(named)).toEqual([undefined, [id]]);
     }
   }, 60_000);
 
@@ -1820,6 +1827,59 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
       expect(branchRounds.openFindingStopRelease(b.fx.repoDir, b.fx.env, sum, b.fix)(sum.stops.at(-1)!), JSON.stringify(evidence)).toBe(released);
     }
   }, 120_000);
+
+  test('a critical answered at this commit ships only when the answer comes from a row that says when it read which committed code', () => {
+    const cases: Record<string, { damage: (r: Row) => void; ships: boolean }> = {
+      'an ordinary row': { damage: () => {}, ships: true },
+      'logged with uncommitted edits': { damage: r => { r.dirty = true; }, ships: false },
+      'no time': { damage: r => { delete r.timestamp; }, ships: false },
+      'a time an hour from now': { damage: r => { r.timestamp = new Date(Date.now() + 3_600_000).toISOString(); }, ships: false },
+      'read from a working tree that is not its commit': { damage: r => { r.wtree = 'f'.repeat(40); }, ships: false },
+    };
+    for (const [name, c] of Object.entries(cases)) {
+      const b = branchWith(`answer-${Object.keys(cases).indexOf(name)}`, (_l, rows, fix) => {
+        const at = new Date().toISOString();
+        const answer: Row = { ...structuredClone(rows[1]!), pass: 3, commit_full: fix.head, tree: fix.tree, timestamp: at, status: 'clean', completed: true, converged: true,
+          review_binding: { state: 'verified', started_at: at, start_wtree: fix.tree, end_wtree: fix.tree },
+          findings: rows.flatMap(r => r.findings).map(f => ({ ...f, action: undefined, status: 'verified_closed', evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src.ts:1', verification_receipt: 'read the fixed line', revision_sha: fix.head } })) };
+        c.damage(answer);
+        rows.push(answer);
+      });
+      const shipped = b.ship();
+      expect(shipped.blocked, `${name}: ${shipped.blocked ? shipped.reason : 'shipped'}`).toBe(!c.ships);
+      if (shipped.blocked) expect(shipped.reason, name).toContain('src.ts:1:rc-2');
+    }
+  }, 120_000);
+
+  test('after a clean full review, a reader\'s saved answer releases an old stop about that finding, and an answer about another finding does not', () => {
+    for (const [id, released] of [['src.ts:1:rc-2', true], ['src.ts:1:rc-9', false]] as const) {
+      const b = branchWith(`reader-answer-${released}`, (l, rows, fix) => {
+        const last = l.rounds[1]!;
+        l.stops.push({ at: new Date(Date.now() - 1_000).toISOString(), head: last.head, tree: last.tree, rounds: 2, cap: 2, source: 'stop', reason: 'convergence stopped (stop_critical_defect: unresolved_critical_defect)', unresolved_blockers: ['src.ts:1:rc-2'], evidence_paths: [] });
+        const at = new Date().toISOString();
+        l.rounds.push({ ...last, id: 'r3', pass_id: 'p3', head: fix.head, tree: fix.tree, wtree: fix.tree, started_at: at, completed_at: at, status: 'clean', blocking_open: [] });
+        rows.push(readerAnswerRow({ commit: fix.head, tree: fix.tree, timestamp: at }, [id]));
+        rows.push({ ...rows[1]!, pass: 3, commit_full: fix.head, tree: fix.tree, timestamp: at, status: 'clean', converged: true, findings: [], review_binding: { ...rows[1]!.review_binding, start_wtree: fix.tree, end_wtree: fix.tree } });
+      });
+      const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
+      expect(branchRounds.openFindingStopRelease(b.fx.repoDir, b.fx.env, sum, b.fix)(sum.stops.at(-1)!), id).toBe(released);
+    }
+  }, 60_000);
+
+  test('a review-log line that is not a JSON object is named in the plan, is never a clean review, and the next full review runs', () => {
+    const b = branchWith('bad-line', () => {});
+    const file = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!.review_log;
+    const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+    fs.writeFileSync(file, [lines[0]!, lines[1]!.slice(0, 80)].join('\n') + '\n');
+    const plan = b.fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
+    expect(plan.stdout, plan.stderr).toContain('NEXT: full');
+    expect(plan.stdout).toContain(`EARLIER_UNREADABLE: line 2 of ${file} is not a JSON object`);
+    expect(plan.stdout).not.toContain('EARLIER_UNREADABLE: line 1 of');
+    const g = b.gate();
+    expect(g.allowed, g.reason).toBe(true);
+    const shipped = b.ship();
+    expect(shipped.blocked && shipped.reason).toContain('src.ts:1:rc-');
+  }, 60_000);
 
   const REFUSED: Record<string, { edit: (ledger: { rounds: Row[]; stops: Row[] }, rows: Row[], fix: { head: string; tree: string }) => void; env?: Record<string, string>; reason: RegExp }> = {
     'a review whose files changed while it ran, on a branch whose latest review found it left its scope': { edit: (_l, rows) => { rows[0]!.review_binding.state = 'failed'; rows[1]!.scope_drift_detected = true; }, reason: /material_scope_drift/ },

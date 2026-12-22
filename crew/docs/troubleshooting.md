@@ -639,6 +639,49 @@ not written.
 **Fix.** Fix the findings file, not the claim, and log again. Omit the claimed
 fields and let the row be derived from the file.
 
+<a id="review-answer-unproven"></a>
+### `review-log: ... (REVIEW_ANSWER_UNPROVEN)`
+
+**Meaning.** The row records a blocking finding as `verified_closed`, but no
+recorded test or reviewer's saved reply closes that id for the code at `HEAD`. The
+author's own word does not close a finding. The row was not written, and the start
+token is still good.
+
+**Fix.** Commit the fix and a test that fails without it, then run
+`gstack-review-log --fixed '<id>' --test <file>`. That records the close, so the row
+needs no entry for it. When the finding still exists, log it as `open`
+([what closes a finding](../../docs/review-policy.md#what-closes-a-finding)).
+
+<a id="finding-not-proved"></a>
+### `review-log: ... (FINDING_NOT_PROVED)`
+
+**Meaning.** `gstack-review-log --fixed` or `--not-a-bug` ran the test, or could not
+run it, and the result does not show the finding closed. Nothing was recorded and the
+finding stays open. The line says why: the test is not committed, the id is not open,
+no case fails on the code the finding was raised on, the test cannot load there, a case
+fails at `HEAD`, gstack does not know the test's runner, or the review read uncommitted
+work that is gone.
+
+**Fix.** Follow the reason. Usually the test needs a case that fails without the fix,
+reached through code that existed before it. When no test can show the bug, a reviewer
+says so in the next review
+([what closes a finding](../../docs/review-policy.md#what-closes-a-finding)).
+
+<a id="review-note-category"></a>
+### `review-log: ... (REVIEW_NOTE_CATEGORY)`
+
+**Meaning.** The row leaves a `HIGH` or `CRITICAL` finding unfixed, but its
+category or severity does not match what the review recorded for that `ledger_id`,
+nobody said what the finding is about, or the review's records can't be read. The
+row was not written, and the start token is still good.
+
+**Fix.** Log the severity and category the message names. When the review
+recorded none, add `"category"` to that finding's line in `judged.jsonl`, run
+`gstack-review-dispatch judge` again, then log the same category. A finding about
+data loss, credentials, privacy, auth, privilege or authority then stays open
+until it is fixed or its owner rules on it
+([review policy](../../docs/review-policy.md)).
+
 <a id="review-hybrid-findings-refused"></a>
 ### `REVIEW_HYBRID_FINDINGS_REFUSED`
 
@@ -4447,17 +4490,17 @@ also trigger `RECEIPT_BLOCKER_OPEN` on `gstack-ship-receipt write` and on
 Gate findings keep their own path (an `open` gate finding makes the
 PR a draft) and are not counted here.
 It also refuses when any earlier review of this branch, in this run or an older
-one, left a blocking finding open that no later review has answered by id. The
-line names each id.
+one, left a blocking finding open that nothing has closed since. The line names
+each id.
 
-**Fix.** For a finding an earlier review left open, run `gstack-review-plan` and
-follow its `NEXT:`: the reviewers' briefs list each id, and `NEXT: targeted` sends
-one reader for the ids alone. Log each one the reader found closed in that review's
-row with `"status":"verified_closed"` and its `evidence`
+**Fix.** For a finding an earlier review left open, commit the fix and a test that
+fails without it, then run `gstack-review-log --fixed '<id>' --test <file>`
 ([what closes a finding](../../docs/review-policy.md#what-closes-a-finding)).
+An `unreadable-review:` id is an earlier review whose saved findings file is gone
+or edited: restore the file the line names, or answer that id the same way.
 
 For a finding this run left open, fix it, commit, and run /gstack-ship again on
-the new head, whose review answers it by id. If an ordinary (non-gate) blocker should ship unfixed, record a ruled note
+the new head, with a test for it recorded the same way. If an ordinary (non-gate) blocker should ship unfixed, record a ruled note
 (`gstack-approvals rule`): relay the owner's cited approval with `--owner-ref`
 for a genuine blocker or anything outside delegated crew policy (enforced while
 a /gstack-ship run is open and expected even after it ends), or record under the

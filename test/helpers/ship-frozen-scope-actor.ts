@@ -10,6 +10,7 @@ import type { EvalTestEntry } from './eval-store';
 import { CAPTURE_MS } from './eval-budgets';
 import { SHARED_INTERACTIVE_MAX_TURNS } from './shared-libs-eval-fixture';
 import { runGeneration } from '../../scripts/gen-skill-docs';
+import { saveReaderAnswers } from './reviewer-answer';
 import { gitArgvIn } from './scratch-repo';
 
 /**
@@ -351,6 +352,7 @@ if (import.meta.main && process.argv[2] === '--fixture') {
     write(file(`review-findings-p${pass}.json`), []);
     const head = gitArgvIn(config.repo, ['rev-parse', 'HEAD'], 10_000, config.env).stdout.toString().trim();
     output = JSON.stringify({ pass, range: `${config.head}..${head}`, tests: 'pass', steps: '5–9.3 complete', findings: [], coverage: 'completed',
+      earlier: [saveReaderAnswers({ work: config.repo, env: config.env }, [FROZEN_SCOPE_FIX_IDENTITY], 'invoice.ts:1 now lets only the owner read the invoice').trim().split('\n').at(-1)],
       step_9_3_result: `.gstack/tmp/review-findings-p${pass}.json`, review_start_captured: true });
   } else if (action === 'continue' || action === 'stop') {
     if (persisted < 1) throw new Error('Decide only after this pass is logged');

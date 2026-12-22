@@ -554,9 +554,9 @@ function lockfileStampOnly(root: string, from: string | null | undefined, head: 
  * from git; only the gate scan, which reads a checkout and decides what the base policy excludes, comes from `receipt` where there is none. An input that cannot be read
  * counts as needing one.
  */
-export function needsNoReader(root: string, base: string, head: string, receipt?: ShipReceipt, at?: HeadInputs, declared = (receipt?.review_depth?.declared ?? []) as readonly RiskClass[]): boolean {
+export function needsNoReader(root: string, base: string, head: string, receipt?: ShipReceipt, at?: HeadInputs, declared = (receipt?.review_depth?.declared ?? []) as readonly RiskClass[], env?: Env): boolean {
   const { ref, sha } = writeBase(root, base);
-  const live = receipt ? undefined : receiptReviewAtHead(root, base, BIN_DIR, head);
+  const live = receipt ? undefined : receiptReviewAtHead(root, base, BIN_DIR, head, [], { env });
   const read = at ?? headInputs(root, ref, head, receipt);
   const stampOnly = [...(read.c.stampOnly ?? []), ...read.c.paths.filter(p => lockfileStampOnly(root, read.c.mergeBase, head, p))];
   const h = { ...read, c: { ...read.c, stampOnly }, ...(live ? { x: live.exclude } : {}) };

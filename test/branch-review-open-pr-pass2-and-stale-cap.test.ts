@@ -37,6 +37,7 @@ import {
 } from '../lib/branch-review-rounds';
 import { gitArgvIn } from './helpers/scratch-repo';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
+import { answeredByReviewer } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -246,7 +247,7 @@ function logReviewRow(
     status: 'clean' | 'issues_found';
     pass?: number;
     converged?: boolean;
-    findings?: Array<{ id?: string; fingerprint?: string; severity: string; action: string; blocking?: boolean }>;
+    findings?: Array<{ id?: string; fingerprint?: string; severity: string; action?: string; blocking?: boolean }>;
     token?: string;
     timestamp?: string;
   },
@@ -411,7 +412,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
       pr.ghEnv,
     );
     expect(readBranchRoundSummary(f.dir, f.env)?.rounds).toBe(2);
-    logReviewRow(f, 'review', { status: 'clean', pass: 2 }, pr.ghEnv);
+    logReviewRow(f, 'review', { status: 'clean', pass: 2, findings: [answeredByReviewer(f, { id: 'F1', severity: 'CRITICAL', blocking: true })] }, pr.ghEnv);
 
     // Step 11 --voices + stage voices + receipt write & verify all succeed cleanly at 2/2
     const s11Pass = runBin(f, 'gstack-review-dispatch', [
@@ -529,7 +530,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
       }
     }
     expect(runBin(f, 'gstack-review-dispatch', ['judge', '--ledger', m0.ledger, '--merged', m0.merged, '--judged', path.join(p2Out, 'judged.jsonl')]).status).toBe(EXIT.ok);
-    logReviewRow(f, 'review', { status: 'clean', pass: 2 });
+    logReviewRow(f, 'review', { status: 'clean', pass: 2, findings: [answeredByReviewer(f, { id: 'M1', severity: 'CRITICAL', blocking: true })] });
 
     // Step 11 --voices AND stage voices succeed on the shared manifest
     const s11Pass = runBin(f, 'gstack-review-dispatch', [

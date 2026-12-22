@@ -17,6 +17,7 @@ import { securityFingerprints } from '../lib/security-findings';
 import { ruledOn } from '../lib/gate-dispositions';
 import { extractReceipt } from '../lib/ship-receipt';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { saveReaderAnswers } from './helpers/reviewer-answer';
 
 setDefaultTimeout(120_000);
 const BIN = path.dirname(RELEASE);
@@ -41,6 +42,7 @@ const rowsOf = (g: LoggedRun) => g.run('gstack-review-read', []).stdout.split('\
 
 /** The reviewer's own answer to a finding, by its id, at the committed HEAD (docs/review-policy.md#what-closes-a-finding). */
 function answer(g: LoggedRun, fingerprint: string) {
+  saveReaderAnswers(g.f, [fingerprint]);
   logRow(g, 'adversarial-review', {
     status: 'clean', source: 'claude', phase: 'adversarial', gate: 'informational', completed: true, converged: true, issues_found: 0, critical: 0,
     findings: [{ fingerprint, severity: 'CRITICAL', action: 'fixed', status: 'verified_closed', evidence: { revision_sha: headOf(g.f), reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/x.ts:1', verification_receipt: 'adversarial-native: read the fixed line' } }],

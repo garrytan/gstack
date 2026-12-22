@@ -51,7 +51,8 @@ import { reviewPaths } from '../lib/ship-budget';
 import { citationPlan, type CitationProof } from '../lib/review-citation';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
-import { replacedAttemptLines } from '../lib/review-finding-closure';
+import { replacedAttemptLines, unreadableLogLines } from '../lib/review-finding-closure';
+import { proofCommand, rerunFindingProofs } from '../lib/finding-proof-log';
 import { evaluateDispatchGate, hasAnchoredFullPrior, isStandaloneVoiceRow, isVerifiedResolvedRound, readBranchRoundSummary, unprovenFindingsAt, unprovenFindingsReason, type BranchReviewRound, type DispatchGateResult } from '../lib/branch-review-rounds';
 import { evaluateStatelessContinuationPolicy, resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { evaluateTaskContinuity, formatTaskContinuityLine, scanLogVoicesAndClosed } from '../lib/review-task-continuity';
@@ -70,7 +71,7 @@ const HELP = `gstack-review-plan — the review depth of the next /ship step (do
                             not the number of the pass about to run: plan pass 2 with --pass 1 --last full. Inside an open /ship
                             run, --last full refuses (exit 2) a --pass other than the passes this branch's review log holds for it
   --last none|full          the step that just finished (default none: plan pass 1)
-  --fixed-blocking          the finished step fixed a blocking finding (raises light to standard)
+  --fixed-blocking          the finished step fixed a blocking finding (the next full pass reads the fix)
   --citation-ledger <file>  prove a human guide's citation-only correction for its final full factual read (docs/review-policy.md#citation-correction)
   --fixed-below             the finished step fixed findings below the floor
   --blocking-open           a blocking finding is still open in fix scope
@@ -948,10 +949,12 @@ function main(): number {
     plan.next = { step: 'stop', reason: holdReason };
     plan.dispatches = [];
   }
+  if (branchSummary && plan.next.step !== 'stop') for (const l of rerunFindingProofs(root, process.env, base)) process.stderr.write(`${l}\n`);
   const unproven = branchSummary && plan.next.step !== 'stop' ? unprovenFindingsAt(root, process.env, branchSummary, { head, base }) : [];
-  if (unproven.length && plan.next.step === 'done') {
-    plan.next = { step: 'targeted', reason: `${unprovenFindingsReason(unproven, head)}; one reader answers them now, and it is not a review round` };
-    plan.dispatches = [{ role: 'red-team', name: 'red-team (earlier findings)', effort: ROLE_EFFORT['red-team'], exclude: active ? [...active.specs] : [], ...(active?.keep.length ? { keep: [...active.keep] } : {}) }];
+  const answerable = unproven.filter(f => !f.gate);
+  if (unproven.length && (plan.next.step === 'done' || plan.next.step === 'platform')) {
+    plan.next = { step: answerable.length ? 'prove' : 'stop', reason: unprovenFindingsReason(unproven, head) };
+    plan.dispatches = [];
   }
   const targetedDeltaOut = delta?.state === 'dispatch' ? { range_base: delta.range_base, paths: delta.paths, classes: targeted.classes } : null;
   const selection = policySelection(active && { state: 'active', specs: active.specs, keep: active.keep, excerpt: active.excerpt }, readers);
@@ -1019,7 +1022,7 @@ function main(): number {
   if (has('--json') || jsonOutPath) {
     const { runtimeLines, stepDepth, depthReasons, ...rest } = plan;
     const compacted = compactPlanPaths({ perPath, paths, deleted, stampOnly, drawings: collected.drawings, executables: collected.executables, consumed: collected.consumed, excluded: active?.excluded });
-    const payload = JSON.stringify({ ...rest, scope_decision: scopeDecision, ...branchCapJson, ...(unproven.length ? { earlier_open: unproven } : {}), ...(taskContinuity ? { task_continuity: taskContinuity } : {}), review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
+    const payload = JSON.stringify({ ...rest, scope_decision: scopeDecision, ...branchCapJson, ...(answerable.length ? { earlier_open: answerable } : {}), ...(unproven.length > answerable.length ? { earlier_open_gates: unproven.filter(f => f.gate) } : {}), ...(taskContinuity ? { task_continuity: taskContinuity } : {}), review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
       ...(exclusion.state === 'head-only' || exclusion.state === 'fallback' ? { review_exclude: exclusion } : active ? { review_exclude: { state: 'active', ...active.record, specs: active.specs, keep: active.keep, excerpt: active.excerpt, kept_files: active.kept, content: active.content, references: active.references, ...(active.vendored ? { vendored_selection: active.vendored } : {}), ...(active.built ? { built_selection: active.built } : {}) } } : {}) }) + '\n';
     if (jsonOutPath) {
       try {
@@ -1047,8 +1050,9 @@ function main(): number {
   if (targetedDeltaOut) out.push(`TARGETED_DELTA: range_base=${targetedDeltaOut.range_base} paths=${targetedDeltaOut.paths.join(',')} classes=${classList(targetedDeltaOut.classes)}`);
   const another = plan.next.step === 'full' || plan.next.step === 'scoped';
   out.push(reviewPlanLine(plan, pass + (another ? 1 : 0), effectivePriorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
-  for (const f of unproven) out.push(`EARLIER_OPEN: ${f.finding} severity=${f.severity} raised_at=${f.commit.slice(0, 12) || 'unknown'}`);
+  for (const f of unproven) out.push(`EARLIER_OPEN: ${f.finding} severity=${f.severity} raised_at=${f.commit.slice(0, 12) || 'unknown'}${f.gate ? ' closes_with=gstack-approvals-gate' : ` closes_with=${JSON.stringify(proofCommand(f.finding))}`}`);
   for (const p of branchSummary?.unreadable_passes ?? []) out.push(`EARLIER_UNREADABLE: pass=${p} was never logged and its files are missing or unreadable, so what it found is unknown`);
+  for (const file of branchSummary ? [...(branchSummary.carried_lineage_logs ?? []).map(l => l.review_log_path), branchSummary.review_log] : []) out.push(...unreadableLogLines(file));
   out.push(...replacedAttemptLines(branchSummary?.records ?? []));
   if (taskContinuity && taskContinuity.status !== 'none') {
     const tcLine = formatTaskContinuityLine(taskContinuity);

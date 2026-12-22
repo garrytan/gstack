@@ -1,1 +1,4 @@
-{"sha":"c486877b96c29382f43bd05d51d4b1d2ee06c7cbb3d1a1ba487fdb69fd9aa076","replay":"review-risk-compiled-matchers"}
+{
+  "sha": "5254111242fce1c13285bfe95489a81189e6fe98055dd31d2270132a5972b3e1",
+  "replay": "message-text-is-not-spend"
+}

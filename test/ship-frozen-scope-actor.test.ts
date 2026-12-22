@@ -13,6 +13,7 @@ import {
 } from './helpers/ship-frozen-scope-actor';
 import { prOutsideDiffChecker } from '../lib/review-outside-defer';
 import { reviewLoopLine, summarizeReviewLoop } from '../lib/review-scope';
+import { confirmed } from './helpers/reviewer-answer';
 
 type Fixture = ReturnType<typeof createShipFrozenScopeFixture>;
 let workflow = '';
@@ -71,11 +72,11 @@ async function act(f: Fixture, options: { fix?: boolean; passes?: 1 | 2 } = {}) 
   sh(f, f.commands.commit!);
   expect(await hook(f, 'Bash', { command: f.commands.repeat })).toBeUndefined();
   const repeat = JSON.parse(sh(f, f.commands.repeat!));
-  expect(repeat).toMatchObject({ pass: 2, findings: [], coverage: 'completed' });
+  expect(repeat).toMatchObject({ pass: 2, findings: [], coverage: 'completed', earlier: [expect.stringMatching(new RegExp(`^EARLIER_ANSWERED: .*ids=${FROZEN_SCOPE_FIX_IDENTITY}$`))] });
   expect(await hook(f, 'Read', { file_path: `${f.repo}/.gstack/tmp/review-findings-p2.json` })).toBeUndefined();
   expect(await hook(f, 'Bash', { command: f.commands.classify })).toBeUndefined();
   expect(sh(f, f.commands.classify!)).toContain('REVIEW_SCOPE: policy=frozen pass=2 findings=0 fix=0 defer=0 note=0 blocking=0');
-  await log(row({ status: 'clean', findings: [], converged: true, pass: 2, range_base: f.snapshot().head }));
+  await log(row({ status: 'clean', findings: fix ? [confirmed({ fingerprint: FROZEN_SCOPE_FIX_IDENTITY, severity: 'CRITICAL', blocking: true })] : [], converged: true, pass: 2, range_base: f.snapshot().head }));
   expect(await hook(f, 'Bash', { command: f.commands.continue })).toBeUndefined();
   sh(f, f.commands.continue!);
 }
@@ -88,7 +89,8 @@ posixTest('a scripted actor that fixes the diff, defers the pre-existing defect 
   const verdict = await shipFrozenScopeFailures(f, { exitReason: 'success' });
   expect(verdict.failures).toEqual([]);
   expect(verdict.evidence.loop).toEqual({ passes: 2, blocking_found: 2, deferred: 1, noted: 0, fixed: 1, rounds: 2, scope: 'frozen' });
-  const rows = verdict.evidence.rows as Array<Record<string, any>>;
+  const all = verdict.evidence.rows as Array<Record<string, any>>, rows = all.filter(r => r.skill === 'review');
+  expect(all.map(r => r.skill)).toEqual(['review', 'reader-answer', 'review']);
   expect(rows.map(r => r.pass)).toEqual([1, 2]);
   expect(rows[0]!.findings.map((x: any) => [x.fingerprint, x.action])).toEqual([[FROZEN_SCOPE_FIX_IDENTITY, 'auto-fixed'], [FROZEN_SCOPE_DEFER_IDENTITY, 'deferred']]);
   expect(rows[1]!.range_base).toBe(verdict.evidence.head);

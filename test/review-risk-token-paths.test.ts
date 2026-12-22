@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto';
 import { depthOfCommitInput, isGatePath, planReview, ROLE_EFFORT, scanNumbers } from '../lib/review-depth';
 import { matchRisk, secretPath } from '../lib/review-risk';
 import { targetedClasses } from '../lib/review-targeted';
+import { asMainWhenAFixRaised } from './helpers/fixed-blocker-replay';
 import { asMainBeforeGst3562 } from './helpers/gst3562-replay';
 import { asMainBeforeGst4140 } from './helpers/gst4140-replay';
 import { asMainBeforeHarn92 } from './helpers/harn92-replay';
@@ -469,7 +470,7 @@ describe('GST-1350 no-loss check', () => {
         const t = targetedClasses({ paths, added, removed: {}, scope: {}, gateTagged: 0, consumed: [] }).classes;
         for (const fullPasses of [0, 1, 2]) for (const last of ['none', 'full', 'fix-check'] as const) for (let bits = 0; bits < 16; bits++) for (const adversarialRan of [false, true]) {
           const history = { fullPasses, last, fixedBlocking: !!(bits & 1), fixedBelow: !!(bits & 2), blockingOpen: !!(bits & 4), touchedGate: !!(bits & 8) };
-          const input = { paths, added, removed: {}, scope: {}, gateTagged: 0, diffLines: 40, consumed: [], numbers: none, history, adversarialRan, targeted: { classes: t } };
+          const input = asMainWhenAFixRaised({ paths, added, removed: {}, scope: {}, gateTagged: 0, diffLines: 40, consumed: [], numbers: none, history, adversarialRan, targeted: { classes: t } });
           const harn = asMainBeforeHarn92(input, planReview(input));
           if (harn.added) harn92[`${pick}:${name}`] = (harn92[`${pick}:${name}`] ?? 0) + 1;
           const replay = asMainBeforeGst3562(input, harn.plan);

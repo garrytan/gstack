@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey } from './approval-record';
 import { sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { hasBlockingOrUnlocatedVoiceRow, hasUnlocatedVoiceBlockerAt, makeLazyOutsideDiff, readVoiceOpenBlockersAt, withLedgerFileLock, type LedgerLockOptions, type UnconsumedReviewStart } from './branch-review-starts';
+import { hasBlockingOrUnlocatedVoiceRow, hasUnlocatedVoiceBlockerAt, isClaimedRound, makeLazyOutsideDiff, readVoiceOpenBlockersAt, withLedgerFileLock, type LedgerLockOptions, type UnconsumedReviewStart } from './branch-review-starts';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance, type StampedProvenanceFields } from './lab-provenance';
 import { scan as scanSecrets } from './redact-engine';
 import { validatePersistedConvergenceState } from './review-convergence-log';
@@ -179,7 +179,7 @@ function findArtifactCommit(cwd: string, env: Env, projectDir: string, branch: s
     if (best && gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${best}^{commit}`])) return best;
   }
   const led = readSafeJson<BranchRoundLedger>(projectDir, path.join(projectDir, rels.ledger_rel));
-  const last = led.ok ? (led.data.rounds ?? []).filter(r => isAuthoritativeForChannel(r, env) && SHA40_RE.test(r.head)).at(-1)?.head.toLowerCase() : null;
+  const last = led.ok ? (led.data.rounds ?? []).filter(r => !isClaimedRound(r) && isAuthoritativeForChannel(r, env) && SHA40_RE.test(r.head)).at(-1)?.head.toLowerCase() : null;
   return last && gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${last}^{commit}`]) ? last : null;
 }
 function buildSnapshot(cwd: string, env: Env, branch: string, base: string | undefined, opts: { reviewCostUsd?: number; implCostUsd?: number; elapsedWallSeconds?: number; allowMissingRef?: boolean } = {}): { ok: true; snapshot: TaskSnapshotPointer; slug: string } | { ok: false; error: string } {

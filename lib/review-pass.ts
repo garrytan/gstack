@@ -314,7 +314,7 @@ export function renderStage(m: Manifest, stage: Stage, t: SectionTexts, diffFor:
 function renderOneReader(m: Manifest, r: PassReader, stage: Stage, t: SectionTexts, diffFor: (base: string, r: PassReader) => string, briefs: string, workdir: string, tree: string): void {
     if (r.prompt_file) {
       let text: string;
-      try { text = withWorkspace(fs.readFileSync(r.prompt_file, 'utf8'), workdir, m.fetch_policy); } catch { throw new BriefError(`cannot read ${r.reader}'s prompt file ${r.prompt_file}`); }
+      try { text = withWorkspace([fs.readFileSync(r.prompt_file, 'utf8'), ...(m.earlier_open?.length ? [earlierOpenText(m.earlier_open)] : [])].join('\n\n'), workdir, m.fetch_policy); } catch { throw new BriefError(`cannot read ${r.reader}'s prompt file ${r.prompt_file}`); }
       const file = path.join(briefs, `${safe(r.reader)}.prompt.md`);
       fs.writeFileSync(file, text, { mode: 0o600 });
       Object.assign(r, { file, sha256: promptHash(text), bytes: Buffer.byteLength(text), chunks: chunkCount(text), state: 'rendered', tree });

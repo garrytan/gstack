@@ -30,12 +30,10 @@ export interface ReadyReview extends Counts {
 interface ReadyNote { review?: ReadyReview; screen?: { choice: string; policy: string | null } }
 interface Failure { code: 'QUEUE_NOT_READY' | 'QUEUE_RECEIPT_STALE'; message: string; fix: string }
 
-const GSTACK_MAIN = 'https://github.com/garrytan/gstack';
 const fixFor = (pr: string) => `run gstack-ship-queue ready --pr ${pr} again on the machine that holds this pull request's review files; if that machine is gone, run /gstack-ship again`;
-/** The installed gstack may be the one that wrote the note, so the way out runs ready from a fresh checkout of main. */
 const oldNoteFix = (pr: string, screen?: ReadyNote['screen']) => {
   const choice = screen?.choice === 'screen' ? `--screen${screen.policy === 'broad' ? ' --broad' : ''}` : '--no-screen';
-  return `on the machine that reviewed the pull request, from its checkout, run ready with gstack's main: D=$(mktemp -d) && git clone -q --depth 1 ${GSTACK_MAIN} "$D" && "$D/bin/gstack-ship-queue" ready --pr ${pr} ${choice}; it reads the review already on record there; if that machine is gone, run /gstack-ship again`;
+  return `on the machine that reviewed the pull request, from its checkout, run gstack-ship-queue ready --pr ${pr} ${choice} with this same gstack build; it reads the review already on record, so nothing is reviewed again; if that machine is gone, run /gstack-ship again`;
 };
 const said = (c: Counts = {}) => COUNTS.map(k => `${k}=${c[k] ?? 0}`).join(' ');
 

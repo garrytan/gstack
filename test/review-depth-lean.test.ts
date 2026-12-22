@@ -6,6 +6,7 @@ import { appendEvent, verify } from '../lib/review-ledger';
 import * as os from 'node:os';
 import { createHash } from 'node:crypto';
 import { matchRisk } from '../lib/review-risk';
+import { asMainWhenAFixRaised } from './helpers/fixed-blocker-replay';
 import { asMainBeforeGst3562 } from './helpers/gst3562-replay';
 import { renderBrief, sectionTexts, sliceDiff, sliceNote } from '../lib/review-brief';
 import { validatePolicy, DEFAULT_POLICY, REVIEW_POLICY_KEY_VERSION } from '../lib/ship-policy';
@@ -208,7 +209,7 @@ describe('GST-3562 part 3 no-loss replay: round 2 after a small blocking fix is 
     for (const [name, paths] of Object.entries(fixtures)) for (const panel of ['all', 'off', 'risk'] as const) for (const depth of depths) for (const rangeRuntimeLines of [0, 1, 24, 150]) for (const adversarialRan of [true, false])
     for (const reviewed of [undefined, 'same', 'stale'] as const) for (const targeted of [undefined, { classes: ['money'] }]) for (const force of [undefined, ['security']]) {
       const numbers = reviewed ? counted : none;
-      const input = base({ paths, ...depth, numbers, ...(reviewed ? { reviewedNumbers: reviewed === 'same' ? counted.fingerprint : 'stale' } : {}), history: { fullPasses: 1, last: 'full', fixedBlocking: true, rangeRuntimeLines }, adversarialRan, ...(targeted ? { targeted } : {}), ...(force ? { force } : {}), shape: lean({ panel }) });
+      const input = asMainWhenAFixRaised(base({ paths, ...depth, numbers, ...(reviewed ? { reviewedNumbers: reviewed === 'same' ? counted.fingerprint : 'stale' } : {}), history: { fullPasses: 1, last: 'full', fixedBlocking: true, rangeRuntimeLines }, adversarialRan, ...(targeted ? { targeted } : {}), ...(force ? { force } : {}), shape: lean({ panel }) }));
       const plan = planReview(input);
       expect([name, panel, depth, plan.next.step, plan.dispatches.some(d => d.role === 'fix-check')]).toEqual([name, panel, depth, 'full', false]);
       const { kind } = asMainBeforeGst3562(input, plan);

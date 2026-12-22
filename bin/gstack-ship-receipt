@@ -38,7 +38,7 @@ import { spawnSync } from '../lib/spawn-sync';
 import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
 import { gitPath } from '../lib/git-path';
 import { replacedAttemptLines } from '../lib/review-finding-closure';
-import { checkOutsideRepoHoldsAndStops, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { checkOutsideRepoHoldsAndStops, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineWrittenStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
@@ -54,6 +54,8 @@ import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { activeBlockedFromLedger, DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlockedLine, hasMatchedEpisodeAtTree, matchedEpisodeTrees, readLedger, verify as verifyReviewLedger } from '../lib/review-ledger';
 import { verifySlices } from '../lib/review-slices';
 import { checkReviewWrite, receiptReviewProblem } from '../lib/review-eligibility';
+import { closedByTestLine } from '../lib/finding-proof';
+import { rerunFindingProofs, testedFindings } from '../lib/finding-proof-log';
 import { recordedReviewProblem, targetedReadRecorded } from '../lib/recorded-review';
 import { citationClearance } from '../lib/review-citation';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
@@ -528,6 +530,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', '--branch override is not permitted on write; branch binds solely to the checkout symbolic branch; nothing written') + '\n');
     return EXIT.refused;
   }
+  for (const line of rerunFindingProofs(repoRoot, process.env, base)) process.stderr.write(line + '\n');
   const rejectedShipHolds = readActiveRejectedShipHolds(repoRoot, process.env, undefined, { requireResolvedBranch: true });
   if (rejectedShipHolds.length > 0) {
     process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${formatRejectedShipHoldsReason(rejectedShipHolds)}; nothing written`) + '\n');
@@ -814,7 +817,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       policy: flag(rest, '--policy') ?? tree?.policy, queue_mode: flag(rest, '--queue-mode'), preregistration: flag(rest, '--preregistration'), history: flag(rest, '--history'),
       ...pregate, issues: issuesFile ? receiptIssuesFrom(issuesFile) : undefined, approval: approval.kind === 'ok' ? approval.approval : undefined,
       review_loop: reviewLoop, ...(docs?.ok ? { docs: docs.docs } : {}), ...product,
-      gstack_version: installedGstackVersion(), review_depth: reviewDepth, cleared_by_trailer: byTrailer.length ? byTrailer : undefined, cleared_by_review: byReview.length ? byReview : undefined, ruled_notes: ruledNotes.length ? ruledNotes.map(publicRuledNote) : undefined, gate_dispositions: gateDispositions.map(publicGateDisposition), mechanical: mechanical.length ? mechanical : undefined, review_targeted: targeted?.ok ? targeted.targeted : undefined,
+      gstack_version: installedGstackVersion(), review_depth: reviewDepth, cleared_by_trailer: byTrailer.length ? byTrailer : undefined, cleared_by_review: byReview.length ? byReview : undefined, closed_by_test: testedFindings(repoRoot, process.env, base), ruled_notes: ruledNotes.length ? ruledNotes.map(publicRuledNote) : undefined, gate_dispositions: gateDispositions.map(publicGateDisposition), mechanical: mechanical.length ? mechanical : undefined, review_targeted: targeted?.ok ? targeted.targeted : undefined,
       design: review.frontend ? { mode: 'static', reason: 'no preview declared' } : undefined,
       base_red: pause ? receiptBaseRed(pause) : undefined,
       review_exclude: receiptExclude(review.exclude),
@@ -854,7 +857,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   }
   const block = renderReceiptBlock(receipt);
   const closed = [...(receipt.cleared_by_trailer ?? []).map(t => `Closed by fix ${t.commit.slice(0, 12)}: ${t.id} (a later full review at ${t.review.slice(0, 12)} read it clean)`),
-    ...(receipt.cleared_by_review ?? []).map(t => `Closed by fix ${t.commit.slice(0, 12)}: ${t.id} (no Review-Finding trailer; it changed the finding's file after it was raised, and a later full review at ${t.review.slice(0, 12)} read it clean)`)];
+    ...(receipt.cleared_by_review ?? []).map(t => `Closed by fix ${t.commit.slice(0, 12)}: ${t.id} (no Review-Finding trailer; it changed the finding's file after it was raised, and a later full review at ${t.review.slice(0, 12)} read it clean)`), ...(receipt.closed_by_test ?? []).map(closedByTestLine)];
   let pendingBodyWrite: string | null = null;
   if (body) {
     const existed = fs.existsSync(body);
@@ -916,19 +919,6 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     if (!extPersisted.ok) {
       process.stderr.write(`gstack-ship-receipt write: BRANCH_LEDGER_PERSIST_FAILED (${extPersisted.error}); nothing written\n`);
       return EXIT.fail;
-    }
-  }
-  const receiptRounds = receipt.review_loop
-    ? Math.max(receipt.review_loop.passes, Math.max(0, (receipt.review_loop.rounds ?? 0) - (receipt.review_loop.fix_checks ?? 0)))
-    : 0;
-  if (receiptRounds > 0) {
-    const recTree = product.head_tree ?? git(['rev-parse', '--verify', '--quiet', `${receipt.head}^{tree}`], repoRoot) ?? '';
-    if (recTree) {
-      const roundsPersisted = recordBranchReceiptRounds(repoRoot, process.env, { run: receipt.run, head: receipt.head, tree: recTree, passes: receiptRounds, base });
-      if (!roundsPersisted.ok) {
-        process.stderr.write(`gstack-ship-receipt write: BRANCH_LEDGER_PERSIST_FAILED (${roundsPersisted.error}); nothing written\n`);
-        return EXIT.fail;
-      }
     }
   }
   if (body && pendingBodyWrite !== null) fs.writeFileSync(body, pendingBodyWrite);

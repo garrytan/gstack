@@ -1,0 +1,4 @@
+{
+  "replay": "message-text-is-not-spend",
+  "justification": "Deterministic no-loss replay, no paid run. lib/review-risk.ts drops the text of messages and patterns (QUOTED_TEXT, withoutMessages) and lines that only list quoted names (NAME_LIST) before the money-word and USD checks in matchRisk; other short quoted names, SQL statements and ${...} code stay, and the spend-cap and paid-provider checks still read the whole line. Replay of matchRisk over the 51 first-parent main commits up to 7a96b7f1c, before and after: 49 give the same classes and 9 of the 51 still name money. The two that change held a money word only in text: 6e080d180 in a sentence of prompt text in bin/gstack-skill-start, and 9af2e1d6a in a list of quoted words in lib/gate-review-dead-removal.ts. test/review-risk-routing.test.ts keeps real spending controls as money."
+}

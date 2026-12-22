@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { branchRoundsPath } from '../lib/branch-review-rounds';
+import { branchRoundsPath, readBranchRoundSummary, recordBranchStop } from '../lib/branch-review-rounds';
 import { releaseReviewProblem, saveFinishReviewContext } from '../lib/recorded-review';
 import { checkReviewSummary, evaluateReviewRun } from '../lib/review-eligibility';
 import { clearByTrailer } from '../lib/review-trailer-clearing';
@@ -15,6 +15,7 @@ import { ready, type QueueContext } from '../lib/ship-queue';
 import { landDirect, verifyPin } from '../lib/ship-queue-land-direct';
 import { promptHash } from '../lib/review-brief-check';
 import { seedRecordedReview } from './helpers/recorded-review-fixture';
+import { saveReaderAnswers } from './helpers/reviewer-answer';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -40,12 +41,14 @@ function fixture() {
   fs.mkdirSync(path.join(work, 'changelog.d'), { recursive: true });
   fs.writeFileSync(path.join(work, 'changelog.d', 'README.md'), '# changelog\n');
   fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = -1;\n');
+  fs.writeFileSync(path.join(work, 'limits.ts'), 'export const limit = -1;\n');
   git('add', '.');
   git('commit', '-qm', 'base files');
   git('push', '-q', 'origin', 'main');
   git('checkout', '-qb', branch);
   fs.writeFileSync(path.join(work, 'changelog.d', `${branch}.md`), 'Check the buffer size.\n');
   fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = 0;\n');
+  fs.writeFileSync(path.join(work, 'limits.ts'), 'export const limit = 0;\n');
   git('add', '.');
   git('commit', '-qm', 'first version');
   const call = (tool: string, ...args: string[]) => runBin(repo, `gstack-${tool}`, args);
@@ -56,12 +59,14 @@ function fixture() {
   };
   const log = path.join(repo.home, 'projects', ok('slug', '--get', 'SLUG'), `${branch}-reviews.jsonl`);
   const start = () => ok('review-log', '--start', 'review');
-  ok('review-log', '--finish', start(), JSON.stringify({ ...pass, converged: false, findings: [{ id: 'first', action: 'fixed', severity: 'CRITICAL' }] }));
+  ok('review-log', '--finish', start(), JSON.stringify({ ...pass, converged: false, findings: [{ fingerprint: 'limits.ts:1:correctness', action: 'fixed', severity: 'CRITICAL' }] }));
+  fs.writeFileSync(path.join(work, 'limits.ts'), 'export const limit = 1;\n');
   fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = 1;\n');
   git('commit', '-qam', 'fix size');
   git('push', '-qu', 'origin', branch);
   const head = git('rev-parse', 'HEAD');
   const tree = git('rev-parse', 'HEAD^{tree}');
+  saveReaderAnswers(repo, ['limits.ts:1:correctness']);
   const run = path.join(root, 'second');
   fs.mkdirSync(run);
   const since = new Date().toISOString();
@@ -72,7 +77,7 @@ function fixture() {
   const summarize = (...extra: string[]) => call('review-scope', 'summary', '--run', run, '--base', 'main', '--since', since, '--json', '--out', summary, ...extra);
   const changeRow = (patch: object) => {
     const rows = lines(log);
-    Object.assign(rows[1], patch);
+    Object.assign(rows[2], patch);
     fs.writeFileSync(log, rows.map(r => JSON.stringify(r) + '\n').join(''));
   };
   return { repo, work, root, log, head, tree, run, since, primary, ledger, judged, summary, call, ok, start, summarize, changeRow };
@@ -207,12 +212,12 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     const derivedFile = path.join(f.run, 'derived-findings.jsonl');
     fs.writeFileSync(derivedFile, JSON.stringify({ fingerprint: 'worker.ts:1:check', severity: 'CRITICAL', action: 'open', blocking: true }) + '\n');
     expect(f.call('review-log', '--finish', token, '--findings', derivedFile, JSON.stringify({ ...pass, findings: undefined, completed: true, converged: false, critical: 2 })).err).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
-    expect(lines(f.log)).toHaveLength(1);
+    expect(lines(f.log)).toHaveLength(2);
     expect(f.call('review-log', '--finish', token, '--findings', derivedFile, JSON.stringify({ ...pass, findings: undefined, completed: true, converged: false, critical: 1 })).status).toBe(0);
-    expect(lines(f.log)[1].status_source).toBe('derived');
+    expect(lines(f.log)[2].status_source).toBe('derived');
     const token2 = f.start();
     expect(f.call('review-log', '--finish', token2, JSON.stringify(pass)).status).toBe(0);
-    expect(lines(f.log)[2].review_binding.state).toBe('verified');
+    expect(lines(f.log)[3].review_binding.state).toBe('verified');
   }, 60_000);
 
   test('only the original, unique clean run can recover a missing association, without changing its log', () => {
@@ -249,7 +254,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     fs.mkdirSync(path.join(f.run, 'p2-voices'));
     expect(f.summarize(legacy).err).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
     fs.rmdirSync(path.join(f.run, 'p2-voices'));
-    const saved = lines(f.log)[1];
+    const saved = lines(f.log)[2];
     const wholeSec = saved.review_binding.started_at.replace(/\.\d+Z$/, 'Z');
     f.changeRow({ timestamp: wholeSec });
     expect(f.summarize(legacy).status).toBe(0);
@@ -380,6 +385,55 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const since = f.call('ship-release', 'push', '--branch', branch, '--review-since', f.since);
       expect(since.out + since.err).toContain('REVIEW_UNRECORDED_BLOCKERS');
     }, 120_000);
+
+    describe('rounds an earlier version added only to match a claimed count', () => {
+      const env = (f: Fixture) => ({ ...process.env, ...f.repo.env });
+      const claim = (f: Fixture) => {
+        const { file, branch: name, slug } = branchRoundsPath(f.work, env(f));
+        const at = new Date().toISOString();
+        const [head, tree] = [f.repo.git('rev-parse', 'HEAD'), f.repo.git('rev-parse', 'HEAD^{tree}')];
+        const kept = fs.existsSync(file) ? json(file) : { v: 1, branch: name, slug, updated_at: at, rounds: [], stops: [] };
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        write(file, { ...kept, rounds: [...kept.rounds, ...['receipt', 'lab:receipt', 'stop'].map((kind, i) => ({ id: `${kind}:earlier:${head.slice(0, 12)}:${i + 1}`, round_kind: 'full', source: kind === 'stop' ? 'stop' : 'receipt', head, tree, base: 'main',
+          started_at: at, completed_at: at, status: 'clean', blocking_open: [], evidence_paths: [file] }))] });
+      };
+      const next = (f: Fixture) => f.ok('review-plan', '--base', 'main').split('\n').find(l => l.startsWith('NEXT:'));
+
+      test('never close the finding a stop left open, in any final step or at landing', () => {
+        const f = fixture();
+        dispatch(f);
+        expect(f.summarize().status).toBe(0);
+        const p = pipeline(f);
+        expect(p.issue().status).toBe(0);
+        p.verify();
+        expect(recordBranchStop(f.work, env(f), { run: 'stopped', head: f.head, tree: f.tree, passes: 1, unresolvedBlockers: ['worker.ts:1:logic'] }).ok).toBe(true);
+        claim(f);
+        expect(recordBranchStop(f.work, env(f), { run: 'stopped', head: f.head, tree: f.tree, passes: 9, unresolvedBlockers: [] }).ok).toBe(true);
+        const summary = readBranchRoundSummary(f.work, env(f), { base: 'main' })!;
+        expect(summary.unresolved_blockers).toEqual(['worker.ts:1:logic']);
+        expect(summary.evidence.valid).toBe(false);
+        expect(next(f)).toStartWith('NEXT: full');
+        const body = p.text();
+        for (const r of [f.call('ship-release', 'push', '--branch', branch), f.call('ship-release', 'finish', '--base', 'main', '--reviewed-tree', f.tree, '--docs-post', 'absent'), p.issue()]) {
+          expect(r.status, r.out + r.err).not.toBe(0);
+          expect(r.out + r.err).toContain('worker.ts:1:logic');
+        }
+        fs.writeFileSync(p.body, body);
+        p.refusesToLand('worker.ts:1:logic');
+      }, 180_000);
+
+      test('count as no review, so a branch moved from another build gets its full review', () => {
+        const f = fixture();
+        fs.rmSync(f.log);
+        claim(f);
+        expect(readBranchRoundSummary(f.work, env(f), { base: 'main' })).toMatchObject({ rounds: 0, full: 0, records: [], evidence: { valid: false } });
+        expect(next(f)).toStartWith('NEXT: full');
+        f.ok('review-continuity', 'snapshot', '--task', 'T1', '--base', 'main');
+        f.repo.git('checkout', '-qb', 'moved');
+        f.ok('review-continuity', 'transition', '--task', 'T1', '--from', branch, '--to', 'moved', '--base', 'main');
+        expect(next(f)).toStartWith('NEXT: full');
+      }, 120_000);
+    });
 
     test('a clean log row is refused without a recorded run, whatever dispatches it claims', () => {
       const f = fixture();
@@ -561,7 +615,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         const release = (...named: string[]) => f.call('ship-release', 'push', '--branch', branch, ...named);
         for (const r of [release(), release('--review-since', f.since, '--review-run', f.run), f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended')]) {
           if (blockers) expect(r.status, r.out + r.err).toBe(3);
-          if (blockers) expect(r.out + r.err).toMatch(/blocking_found=1 .*ledgers_read=3/);
+          if (blockers) expect(r.out + r.err).toMatch(/blocking_found=1 .*ledgers_read=3|earlier reviews left 1 blocking finding open .*: worker\.ts:1:p1\/adversarial-native#1\./);
           else expect(r.out + r.err).not.toContain('REVIEW_');
         }
       }
@@ -694,6 +748,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       f.repo.git('add', '.');
       f.repo.git('commit', '-qm', 'test: cover the worker size');
       const head = f.repo.git('rev-parse', 'HEAD');
+      saveReaderAnswers(f.repo, ['limits.ts:1:correctness']);
       const shim = path.join(f.root, 'platform-gh');
       fs.mkdirSync(shim);
       const reviews = JSON.stringify([[{ id: 99, user: { login: 'capy-ai[bot]' }, commit_id: head, state: 'COMMENTED' }]]);
