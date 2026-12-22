@@ -339,25 +339,26 @@ onPosix('a finding that a review or its owner answers still ships', () => {
   }, 120_000);
 
   for (const action of ['fixed', undefined]) {
-    test(`confirming a fix again after its file changes never stops the branch, and a finding that comes back blocks it (action ${action ?? 'left out'})`, () => {
+    test(`a commit to another file or to its own file after a confirmed fix never stops the branch, and a finding that comes back blocks shipping (action ${action ?? 'left out'})`, () => {
       const b = branch(), sum = readBranchRoundSummary(b.work, b.env, { base: 'main' })!, rounds: Finding[] = [], rows: Finding[] = [];
       for (const f of [sum.file, sum.review_log]) fs.mkdirSync(path.dirname(f), { recursive: true });
-      const pass = (state: 'open' | 'confirmed') => {
+      const pass = (state: 'open' | 'confirmed' | 'elsewhere') => {
         const n = rounds.length + 1, at = new Date(Date.now() - 3_600_000 + n * 60_000).toISOString();
-        b.commit('src/app.ts', b.app(`step ${n}`));
+        if (state === 'elsewhere') b.commit('src/other.ts', `export const other = ${n};\n`);
+        else b.commit('src/app.ts', b.app(`step ${n}`));
         const head = b.head(), tree = b.git('rev-parse', 'HEAD^{tree}'), status = state === 'open' ? 'issues_found' : 'clean';
         const gate = evaluateDispatchGate(b.work, b.env, { kind: 'pass', nextStep: 'full', base: 'main' })!;
         expect(gate.allowed, `review ${n}: ${gate.reason}`).toBe(true);
         rounds.push({ id: `r${n}`, pass_id: `p${n}`, round_kind: 'full', source: 'dispatch', head, tree, wtree: tree, started_at: at, completed_at: at, status, blocking_open: state === 'open' ? [PRIVACY] : [], evidence_paths: [] });
         rows.push({
           skill: 'review', via: 'ship', pass: n, commit_full: head, tree, wtree: tree, timestamp: at, status, completed: true, converged: true, review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree },
-          findings: [state === 'open' ? critical : { ...b.closed(critical), action }],
+          findings: state === 'elsewhere' ? [] : [state === 'open' ? critical : { ...b.closed(critical), action }],
         });
         fs.writeFileSync(sum.file, JSON.stringify({ v: 1, branch: 'feat', slug: sum.slug, rounds, stops: [] }));
         fs.writeFileSync(sum.review_log, rows.map(r => `${JSON.stringify(r)}\n`).join(''));
         return unresolvedCapStopAt(b.work, b.env, { head, tree, base: 'main' }).blocked;
       };
-      expect((['open', 'confirmed', 'confirmed', 'confirmed', 'open', 'confirmed'] as const).map(pass)).toEqual([true, false, false, false, true, false]);
+      expect((['open', 'confirmed', 'elsewhere', 'confirmed', 'confirmed', 'open', 'confirmed'] as const).map(pass)).toEqual([true, false, false, false, false, true, false]);
     }, 120_000);
   }
 
