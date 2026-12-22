@@ -377,6 +377,10 @@ across passes and across /gstack-ship runs. Three things close it:
 - **It is deferred on a file the PR does not touch**, which the PR diff proves.
   A critical finding (`CRITICAL` or `P0`) is never closed this way.
 
+A HIGH note that is open only because it names no category is answered by a later
+row for the same id that names an ordinary one. A critical, or a finding that was
+ever logged as blocking, is not.
+
 Nothing else closes one: not a lower severity, a note, a reworded category, a new
 run, a clean review that does not mention it, a changed line, a `Review-Finding:`
 trailer or an `auto-fixed` row. Those are evidence for the reviewer who answers.

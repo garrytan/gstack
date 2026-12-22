@@ -428,6 +428,31 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     b.review([note(CORRECTNESS, 'HIGH')]);
     expectShips(b);
   }, 120_000);
+
+  const SPOT = 'src/app.ts:3', unnamed = (severity: string, o: Finding = {}): Finding => ({ fingerprint: SPOT, severity, summary: 'the total is slow', blocking: false, action: 'noted', ...o });
+  test('a HIGH note open only because it named no category ships once a later row names an ordinary one', () => {
+    const b = branch();
+    b.review([unnamed('HIGH')]);
+    expectRefused(b, SPOT);
+    b.newRun();
+    b.review([]);
+    expectRefused(b, SPOT);
+    b.commit('src/other.ts', 'export const other = 3;\n');
+    b.newRun();
+    b.review([unnamed('HIGH', { category: 'performance' })]);
+    expectShips(b);
+  }, 120_000);
+
+  for (const [name, rows] of [
+    ['a CRITICAL noted with no category', [unnamed('CRITICAL')]],
+    ['a HIGH that was blocking before it was noted with no category', [unnamed('HIGH', { blocking: true, action: 'open' }), unnamed('HIGH')]],
+  ] as Array<[string, Finding[]]>) {
+    test(`${name} stays open when a later row names an ordinary category`, () => {
+      const b = branch();
+      for (const [i, row] of [...rows, unnamed(String(rows[0]!.severity), { category: 'performance' })].entries()) b.review([row], { pass: i + 1 });
+      expectRefused(b, SPOT);
+    }, 120_000);
+  }
 });
 
 onPosix('the reviewer is asked about each open finding by id', () => {

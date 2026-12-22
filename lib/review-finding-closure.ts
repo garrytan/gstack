@@ -13,6 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { makeLazyOutsideDiff } from './branch-review-starts';
+import { isFiledAsNote, statedCategory } from './finding-category';
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity } from './review-finding-state';
 import { rowGateDisposed } from './review-scope';
@@ -41,6 +42,10 @@ function findingKey(f: Row): string {
 const holdsOpen = (f: Row, outsideDiff: OutsideDiff): boolean =>
   findingBlocks(f) && classifyFindingState(f, { mode: 'disposition', outsideDiff }).isOpen && isOpenFinding(f);
 
+/** A note below critical that blocks only because its row names no category; a later row for the same id may supply one. */
+const onlyLacksCategory = (f: Row): boolean => isFiledAsNote(f) && statedCategory(f) === '' && !isRank4Severity(f.severity) && !isRank4Severity(f.severity_tier)
+  && !findingBlocks({ ...f, category: 'unspecified' });
+
 function hasClosureEvidence(f: Row, commit: string): boolean {
   const ev = f.evidence;
   if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return false;
@@ -49,7 +54,7 @@ function hasClosureEvidence(f: Row, commit: string): boolean {
 }
 
 export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string; gate?: true }
-interface OpenFinding extends Omit<UnprovenFinding, 'gate'> { gate: boolean; committed: boolean; paths: string[]; closures: Array<{ key: string; row: Row }> }
+interface OpenFinding extends Omit<UnprovenFinding, 'gate'> { gate: boolean; unnamed: boolean; committed: boolean; paths: string[]; closures: Array<{ key: string; row: Row }> }
 
 export interface FindingClosureInput {
   reviewLogs: ReadonlyArray<{ file: string; branchId: string }>; stateRoot: string; head: string; tree: string; base: string; baseRef: string;
@@ -113,9 +118,10 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
       const commit = text(r.commit_full).toLowerCase(), held = open.get(key);
       if (holdsOpen(f, outsideDiff)) {
         const severity = held && isRank4Severity(held.severity) ? held.severity : text(f.severity) || 'unclassified';
-        open.set(key, { finding: key, severity, summary: text(f.summary) || text(f.title), commit, gate: hasGateTag(f) || !!held?.gate, committed: readsItsCommit(r), paths: pathsOf(f, key), closures: [] });
+        open.set(key, { finding: key, severity, summary: text(f.summary) || text(f.title), commit, gate: hasGateTag(f) || !!held?.gate, unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), paths: pathsOf(f, key), closures: [] });
         continue;
       }
+      if (held?.unnamed && isFiledAsNote(f) && statedCategory(f) !== '' && !findingBlocks(f)) { open.delete(key); continue; }
       const state = classifyFindingState(f, { mode: 'disposition', outsideDiff });
       if (held && ((held.gate && hasGateTag(f) && (state.isClosed || rowGateDisposed(r, f))) || (state.isVerifiedOutsideDeferred && !isRank4Severity(held.severity)))) open.delete(key);
       else if (text(f.status).toLowerCase() === 'verified_closed' && state.isClosed && hasClosureEvidence(f, commit) && readsOneCommit(r)) {
