@@ -47,16 +47,18 @@ the category names listed in `lib/finding-category.ts` count as protected.
 it in its finding, or lead judgment adds `"category"` to the finding's line in
 `judged.jsonl`; `gstack-review-dispatch judge` lists the `HIGH` and `CRITICAL`
 ones still without a category. `gstack-review-log` finds each `ledger_id` in its
-pass's ledger and refuses to log such a finding as a note when the row leaves the
-category out or gives an ordinary one to a protected finding
-(`REVIEW_NOTE_CATEGORY`). The run summary counts a protected finding the ledger
-holds until a row records it fixed, outside the diff or ruled on, whatever its
-note says. A `HIGH` or `CRITICAL` note with no category anywhere blocks. A row
-logged before this rule needs one answer, not a restarted review: once a reviewer
-confirms the finding is fixed or no longer applies, log that review with
-`gstack-review-log --finish <token> --findings <file>`, where the file has a line
-with the finding's id as `fingerprint`, its `severity`, `disposition: "fixed"`,
-`status: "verified_closed"` and the evidence.
+pass's ledger and refuses a row that leaves such a finding unfixed while it
+omits the category, lowers a protected finding's severity or gives it an
+ordinary category (`REVIEW_NOTE_CATEGORY`). The run summary counts a protected
+finding the ledger holds until a row records it fixed, outside the diff at the
+file the review recorded, or ruled on, whatever any other row says. A `HIGH` or
+`CRITICAL` note with no category anywhere blocks. A row logged before this rule
+needs one later row, not a restarted review. For an ordinary note, log it again
+under the same id with its category. For a protected finding, once a reviewer
+confirms it is fixed or no longer applies, log that review with
+`gstack-review-log --finish <token> --findings <file>`, where the file has a
+line with the finding's id as `fingerprint`, its `severity`, `disposition:
+"fixed"`, `status: "verified_closed"` and the evidence.
 
 **Interactive acceptance vs protected gates:** on a string-tagged gate finding
 (`gate: "<tag>"`), `gstack-review-log` honors interactive `restored` or `kept`

@@ -199,7 +199,7 @@ export function classifyReviewLogRowStatus(row: Record<string, any>, open: reado
   return row.completed === true && row.converged === true && tok(row.review_binding?.state) === 'verified' && (raw === 'clean' || raw === 'passed') ? 'clean' : 'stopped';
 }
 
-function matchDerivedFindings(row: Record<string, unknown>, findings: Array<Record<string, unknown>>, requireAll = false): { matched: Array<Record<string, unknown>> | null; derived?: Record<string, unknown> } {
+function matchDerivedFindings(row: Record<string, unknown>, findings: Array<Record<string, unknown>>, requireAll = false): { matched: Array<Record<string, unknown>> | null; stamped?: Array<Record<string, unknown>>; derived?: Record<string, unknown> } {
   const rawKind = typeof row.session_kind === 'string' ? row.session_kind.trim().toLowerCase() : undefined;
   if (rawKind !== undefined && !GATE_STAMP_KINDS.has(rawKind)) return { matched: null };
   const stamped = findings.map(r => ({ ...r }));
@@ -209,13 +209,13 @@ function matchDerivedFindings(row: Record<string, unknown>, findings: Array<Reco
   if (matches(derived)) return { matched: stamped, derived };
   const legacyOpen = stamped.filter(r => isOpenFinding(r) || (isCriticalFinding(r) && isAuthorizedNonBlockingNote(r)));
   const legacy: Record<string, unknown> = { status: legacyOpen.length === 0 ? 'clean' : 'issues_open', unresolved: legacyOpen.length, issues_found: stamped.length, critical_gaps: legacyOpen.filter(isCriticalFinding).length, findings_total: stamped.length, findings_open: legacyOpen.length, findings_resolved: stamped.length - legacyOpen.length };
-  return { matched: matches(legacy) ? stamped : null, derived };
+  return { matched: matches(legacy) ? stamped : null, stamped, derived };
 }
 
 export function hydrateRowFindings(
   row: Record<string, unknown>,
   ctx: { stateRoot: string; cwd: string; requireAllDerivedKeys?: boolean; allowHydratedFrom?: boolean; requireSha256?: boolean; verifySha256?: boolean },
-): { ok: true; findings: Array<Record<string, unknown>>; derived: Record<string, unknown> } | { ok: false; reason: string; detail: string } {
+): { ok: true; findings: Array<Record<string, unknown>>; derived: Record<string, unknown> } | { ok: false; reason: string; detail: string; /** The unchanged file's findings, when only the blocking rules moved since the row was logged. */ findings?: Array<Record<string, unknown>> } {
   if (typeof row.findings_file !== 'string' || !row.findings_file.trim()) return { ok: false, reason: 'findings_file_invalid', detail: 'findings_file is empty or invalid' };
   if (row.status_source !== 'derived') return { ok: false, reason: 'findings_file_not_derived', detail: 'findings_file requires status_source=derived' };
   const hydratedFrom = ctx.allowHydratedFrom === true && typeof row.findings_from === 'string' && row.findings_from === row.findings_file;
@@ -241,8 +241,8 @@ export function hydrateRowFindings(
     if (!isPlainObj(parsed)) return { ok: false, reason: 'findings_file_malformed', detail: `its findings file ${rawFp} no longer holds what the row recorded (malformed)` };
     rows.push(parsed);
   }
-  const { matched, derived } = matchDerivedFindings(row, rows, ctx.requireAllDerivedKeys === true), rulesMoved = !badDigest && row.findings_sha256 !== undefined && derived?.findings_total === row.findings_total && Number(derived?.findings_open) > Number(row.findings_open);
-  if (!matched || !derived) return { ok: false, reason: 'findings_file_derived_mismatch', detail: rulesMoved ? `its findings file ${rawFp} is unchanged, but the blocking rules moved since it was logged (${derived!.findings_open} open of ${derived!.findings_total} now, ${row.findings_open} logged): close the open findings and log the review again` : `its findings file ${rawFp} no longer holds what the row recorded (${derived?.findings_open ?? '?'} open of ${derived?.findings_total ?? '?'} now, ${row.findings_open} of ${row.findings_total} logged)` };
+  const { matched, stamped, derived } = matchDerivedFindings(row, rows, ctx.requireAllDerivedKeys === true), rulesMoved = !badDigest && row.findings_sha256 !== undefined && derived?.findings_total === row.findings_total && Number(derived?.findings_open) > Number(row.findings_open);
+  if (!matched || !derived) return { ok: false, reason: 'findings_file_derived_mismatch', ...(rulesMoved ? { findings: stamped } : {}), detail: rulesMoved ? `its findings file ${rawFp} is unchanged, but the blocking rules moved since it was logged (${derived!.findings_open} open of ${derived!.findings_total} now, ${row.findings_open} logged): close the open findings and log the review again` : `its findings file ${rawFp} no longer holds what the row recorded (${derived?.findings_open ?? '?'} open of ${derived?.findings_total ?? '?'} now, ${row.findings_open} of ${row.findings_total} logged)` };
   if (badDigest) return badDigest;
   return { ok: true, findings: matched, derived };
 }

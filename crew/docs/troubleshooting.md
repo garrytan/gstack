@@ -642,10 +642,10 @@ fields and let the row be derived from the file.
 <a id="review-note-category"></a>
 ### `review-log: ... (REVIEW_NOTE_CATEGORY)`
 
-**Meaning.** The row files a `HIGH` or `CRITICAL` finding as a note (`noted`,
-`skipped`, `kept` or `deferred`), but its category does not match what the review
-recorded for that `ledger_id`, or nobody said what the finding is about. The row
-was not written, and the start token is still good.
+**Meaning.** The row leaves a `HIGH` or `CRITICAL` finding unfixed, but its
+category or severity does not match what the review recorded for that `ledger_id`,
+nobody said what the finding is about, or the review's records can't be read. The
+row was not written, and the start token is still good.
 
 **Fix.** Log the severity and category the message names. When the review
 recorded none, add `"category"` to that finding's line in `judged.jsonl`, run

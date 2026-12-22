@@ -4,7 +4,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { join, resolve } from 'node:path';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
-import { mislabeledNotes } from './logged-finding-category';
+import { mislabeledFindings } from './logged-finding-category';
 import { validateShipRow } from './review-eligibility';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
@@ -455,7 +455,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   rec = derived ? derived.rec : { ...rec, status_source: 'claimed' };
   validateFindingLedgerIds(rec.findings, rec);
   validateShipRow(rec, derived?.rows);
-  const mislabeled = mislabeledNotes(derived?.rows ?? rec.findings, env);
+  const mislabeled = mislabeledFindings(derived?.rows ?? rec.findings, env);
   if (mislabeled.length) throw new ReviewLogError('REVIEW_NOTE_CATEGORY', resultLine('review-log', 'REVIEW_NOTE_CATEGORY', mislabeled.join('; ')));
   if (rec.skill === 'review' && rec.via === 'ship' && rec.completed === true && (!token || !token.trim())) {
     throw new ReviewLogError('REVIEW_FINISH_TOKEN_MISSING', resultLine(
@@ -644,7 +644,7 @@ const same = (a: unknown, b: unknown) => typeof a === 'string' && a === b;
 /**
  * GST-3296 (harness-evals#515): gstack-review-read's view of the findings rulings match on a stopped row that lists none
  * inline. A Step 9 row logged with `--findings <file>` (status_source derived) takes that file's findings while the file still
- * derives the counts the row recorded. An adversarial-review row that lists none takes the findings of the review row of the
+ * derives the counts the row recorded, or is unchanged and only the blocking rules moved, so a later row can answer each finding. An adversarial-review row that lists none takes the findings of the review row of the
  * same pass, commit and bound tree, which carries Step 11's queued findings, so its rulings must cover that whole pass. A
  * clean row is left alone, and a file that cannot be read or no longer matches attaches nothing and sets `findings_unread`.
  */
@@ -659,7 +659,7 @@ export function withCollectedFindings(
     delete rec.findings_unread;
     if (rec.status_source !== 'derived' || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
     const h = hydrateRowFindings(rec, { stateRoot, cwd, requireAllDerivedKeys: true, verifySha256: true });
-    if (!h.ok) { rec.findings_unread = h.detail; continue; }
+    if (!h.ok && !h.findings) { rec.findings_unread = h.detail; continue; }
     rec.findings = h.findings;
     rec.findings_from = rec.findings_file;
   }
