@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.113.3.0] - 2026-12-22
+
+### Fixed
+- The `design-review-detector-shim-dom` E2E test check (`domScanOfRun`) now resolves any shell variable assigned earlier in the same command to a single plain or chained plain value, while still rejecting `--changed` source scans, other directories, conflicting or unresolvable values, and assignments that appear only after the scan.
+
 ## [1.113.2.0] - 2026-12-22
 
 - Consolidate review finding classification and authoritative `findings_file` hydration into a single owner (`lib/review-finding-state.ts`), closing split-brain gaps across `gstack-review-plan`, `gstack-review-scope`, `gstack-review-read`, and `gstack-ship-receipt` so reopened, conflicting fixed/deferred, critical non-blocking deferred, gate-tagged (including boolean `gate: true`), non-ancestor clean, and missing/tampered/symlink/escaped `findings_file` rows (including clean derived rows) consistently fail closed across all CLI surfaces, while refusing hybrid `--findings` + inline rows at write time (`REVIEW_HYBRID_FINDINGS_REFUSED`).
