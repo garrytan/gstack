@@ -1206,7 +1206,7 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
   });
 
   // Value: protects=a case that also fails on Stable is reported for the notes and does not block, and later gates keep running it; a new failure beside
-  // it still blocks; fails_when=an existing problem holds a release, or an existing one hides a new one; why_new=COO rule, December 22; seam=fake gh
+  // it still blocks; fails_when=an existing problem holds a release, or an existing one hides a new one; why_new=existing failures used to block; seam=fake gh
   test('a case that also fails on Stable is named but does not block; a new failure beside it does', () => {
     const f = rerunFixture();
     const fake = fakeGh((inputs) => (inputs.expected_sha === f.stable ? rerun(inputs, inputs.cases!.split(','), [DOM])
