@@ -5,16 +5,14 @@
  *     back into gstack-review-plan --pass N as --prior-rounds, while preserving exact
  *     external prior-PR history for fresh checkouts and zero under-counting.
  *  2. Historical zero-blocker cap-refusal stop recovery: a stale source='cap-refusal'
- *     stop with unresolved_blockers=[] at (head, tree) is superseded once reconciled
- *     rounds < cap or a valid non-voice dispatch round subsequently starts at (head, tree)
- *     with started_at > stop.at, allowing pass, render, stage, targeted, Step 11 --voices,
+ *     stop recorded only for a round count never blocks, allowing pass, render, stage, targeted, Step 11 --voices,
  *     and receipt write/verify to complete without manual ledger edits while keeping
- *     blocker-bearing and real 2/2 cap-refusal stops strictly fail-closed.
+ *     blocker-bearing and scope-drift cap-refusal stops strictly fail-closed.
  *
  * Value: protects=Pass 2 on open/draft PRs with live PR hydration and automatic recovery
  * from historical zero-blocker cap-refusal stops; fails_when=open-PR Pass 2 self-amplifies
- * to PR_ROUND_CAP, fresh-holder external PR history drops below real rounds, combined
- * external+local rounds under-count past 2/2, or real cap-refusal stops bypass fail-closed
+ * its round count, fresh-holder external PR history drops below real rounds, combined
+ * external+local rounds under-count, or real cap-refusal stops bypass fail-closed
  * gates; why_new=exercises live gh PR hydration across Pass 1 -> Pass 2 and full stale vs
  * active cap-refusal transitions across every dispatch and receipt command;
  * seam=lib/pr-review-history.ts, lib/branch-review-starts.ts, lib/branch-review-rounds.ts,
@@ -62,6 +60,14 @@ interface Fixture {
     setBody: (next: string) => void;
     ghEnv: Record<string, string>;
   };
+}
+
+/** Records scope drift on the newest /ship review row: a stop that holds at any round count. */
+function markScopeDrift(f: { dir: string; env: Record<string, string> }): void {
+  const log = readBranchRoundSummary(f.dir, f.env)!.review_log;
+  const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
+  rows.findLast(r => r.skill === 'review' && r.via === 'ship')!.scope_drift_detected = true;
+  fs.writeFileSync(log, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
 }
 
 function makeFixture(opts: { branch?: string; kind?: 'light' | 'money' | 'gate' } = {}): Fixture {
@@ -571,13 +577,13 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     expect(hist.out).toContain('PR_REVIEW_FLAGS: --prior-rounds 1 --prior-full 1');
     expect(hist.out).toContain('PR_REVIEW_ROUTE: full');
 
-    // Pass 1 on fresh checkout hydrates external PR history and runs as Round 2/2 (even with --prior-rounds omitted)
+    // Pass 1 on fresh checkout hydrates external PR history and runs as Round 2 (even with --prior-rounds omitted)
     const p1Out = path.join(f.workDir, 'run/p1');
     const p1Mf = completeStep9Only(f, p1Out, 'p1', [], pr.ghEnv);
     expect(readBranchRoundSummary(f.dir, f.env)?.rounds).toBe(2);
     logReviewRow(f, 'review', { status: 'clean', pass: 1 }, pr.ghEnv);
 
-    // Step 11 --voices completes cleanly at 2/2
+    // Step 11 --voices completes cleanly after two rounds
     const s11 = runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--voices', '--', '--gate-tagged', '0',
     ], pr.ghEnv);
@@ -586,15 +592,16 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     completeStep11Voices(f, p1Mf, checkoutTree(f.dir)!, pr.ghEnv);
     logReviewRow(f, 'adversarial-review', { status: 'clean' }, pr.ghEnv);
 
-    // Any further pass MUST refuse PR_ROUND_CAP
+    // A further pass on a new commit dispatches and counts on top of the external and local rounds
     fs.appendFileSync(path.join(f.dir, 'src/util.ts'), 'export const extra = 1;\n');
     f.git('add', '-A');
-    f.git('commit', '-qm', 'extra edit after 2/2');
-    const p2Refused = runBin(f, 'gstack-review-dispatch', [
+    f.git('commit', '-qm', 'extra edit after round 2');
+    const p2Admitted = runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p2'), '--pass', 'p2', '--', '--gate-tagged', '0',
     ], pr.ghEnv);
-    expect(p2Refused.status).toBe(EXIT.refused);
-    expect(p2Refused.out + p2Refused.err).toContain('PR_ROUND_CAP');
+    expect(p2Admitted.status, p2Admitted.out + p2Admitted.err).toBe(EXIT.ok);
+    expect(p2Admitted.out + p2Admitted.err).not.toContain('PR_ROUND_CAP');
+    expect(readBranchRoundSummary(f.dir, f.env)?.rounds).toBe(3);
 
     // Standalone cmdHistory without --pr-only preserves local branch ledger rounds (e.g. pre-PR local round on empty PR body),
     // while --pr-only reports pure PR-body counts only.
@@ -629,24 +636,28 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     const pr = f.wireOpenPr('51', priorReceiptBody('b'.repeat(40), 'other-worker-run', 1, 1));
     expect(readBranchRoundSummary(f.dir, f.env)?.rounds).toBe(1);
 
-    // Attempting Pass 2 (--pass 1 --last full, omitting --prior-rounds) MUST compute rounds=2/2 and REFUSE PR_ROUND_CAP
-    const p2Out = path.join(f.workDir, 'run/p2-blocked');
+    // Attempting Pass 2 (--pass 1 --last full, omitting --prior-rounds) MUST count both earlier rounds and record itself as the third
+    const p2Out = path.join(f.workDir, 'run/p2-third');
     const p2 = runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', p2Out, '--pass', 'p2',
       '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1,
     ], pr.ghEnv);
-    expect(p2.status).toBe(EXIT.refused);
-    expect(p2.out + p2.err).toContain('PR_ROUND_CAP');
-    expect(fs.existsSync(path.join(p2Out, 'pass-manifest.json'))).toBe(false);
-    // Durable ledger MUST now reflect 2/2 so even a subsequent bare call without gh stays refused
-    expect(readBranchRoundSummary(f.dir, f.env)?.rounds).toBe(2);
+    expect(p2.status, p2.out + p2.err).toBe(EXIT.ok);
+    expect(p2.out + p2.err).not.toContain('PR_ROUND_CAP');
+    expect(fs.existsSync(path.join(p2Out, 'pass-manifest.json'))).toBe(true);
+    // Durable ledger MUST now reflect 3, and a subsequent bare call whose gh lookup fails stays refused
+    expect(readBranchRoundSummary(f.dir, f.env)?.rounds).toBe(3);
+    const failingGh = path.join(f.rootTmp, 'gh-failing');
+    fs.mkdirSync(failingGh);
+    fs.writeFileSync(path.join(failingGh, 'gh'), '#!/bin/sh\necho "gh: lookup failed" >&2\nexit 1\n', { mode: 0o755 });
     const bareAfter = runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p2-bare'), '--pass', 'p2-bare', '--', '--gate-tagged', '0',
-    ]);
+    ], { ...f.env, PATH: failingGh + path.delimiter + (f.env.PATH ?? '') });
     expect(bareAfter.status).toBe(EXIT.refused);
-    expect(bareAfter.out + bareAfter.err).toContain('PR_ROUND_CAP');
+    expect(bareAfter.out + bareAfter.err).toContain('PR_HISTORY_UNAVAILABLE');
+    expect(readBranchRoundSummary(f.dir, f.env)?.rounds).toBe(3);
 
-    // 1b. Prior receipt (rounds=1) + active run's started stub (rounds=1) + passedInRun=1 MUST STILL refuse PR_ROUND_CAP
+    // 1b. Prior receipt (rounds=1) + active run's started stub (rounds=1) + passedInRun=1 MUST count both rounds before this one
     const f2 = makeFixture({ branch: 'feat/neg1-prior-plus-stub', kind: 'light' });
     const leaseDir2 = path.join(f2.workDir, 'leases');
     const pr2 = f2.wireOpenPr('52', '## Summary\n\nInitial.\n');
@@ -668,10 +679,11 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
       'pass', '--base', 'main', '--out', path.join(f2.workDir, 'run/p2b'), '--pass', 'p2b',
       '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1b,
     ], pr2.ghEnv);
-    expect(p2b.status).toBe(EXIT.refused);
-    expect(p2b.out + p2b.err).toContain('PR_ROUND_CAP');
+    expect(p2b.status, p2b.out + p2b.err).toBe(EXIT.ok);
+    expect(p2b.out + p2b.err).not.toContain('PR_ROUND_CAP');
+    expect(readBranchRoundSummary(f2.dir, f2.env)?.rounds).toBe(3);
 
-    // 1c. Excess active started stub (rounds=2) when caller under-reports --pass 1 MUST STILL refuse PR_ROUND_CAP
+    // 1c. Excess active started stub (rounds=2) when caller under-reports --pass 1 MUST count both stub rounds before this one
     const f3 = makeFixture({ branch: 'feat/neg1-excess-stub', kind: 'light' });
     const leaseDir3 = path.join(f3.workDir, 'leases');
     const pr3 = f3.wireOpenPr('53', '## Summary\n\nExcess stub.\n');
@@ -691,11 +703,12 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
       'pass', '--base', 'main', '--out', path.join(f3.workDir, 'run/p2c'), '--pass', 'p2c',
       '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1c,
     ], pr3.ghEnv);
-    expect(p2c.status).toBe(EXIT.refused);
-    expect(p2c.out + p2c.err).toContain('PR_ROUND_CAP');
+    expect(p2c.status, p2c.out + p2c.err).toBe(EXIT.ok);
+    expect(p2c.out + p2c.err).not.toContain('PR_ROUND_CAP');
+    expect(readBranchRoundSummary(f3.dir, f3.env)?.rounds).toBe(3);
   }, 120_000);
 
-  test('Negative 2: real cap-refusal stops (with unresolved_blockers > 0 OR real 2/2 with no subsequent round) stay strictly fail-closed across pass, render, stage, targeted, --voices, and receipt write', () => {
+  test('Negative 2: real cap-refusal stops (with unresolved_blockers > 0 OR recorded scope drift) stay strictly fail-closed across pass, render, stage, targeted, --voices, and receipt write', () => {
     // 2a. Cap-refusal stop with unresolved_blockers.length > 0 at H2/T2
     const fBlock = makeFixture({ branch: 'feat/neg2-blockers', kind: 'money' });
     completeStep9Only(fBlock, path.join(fBlock.workDir, 'run/p1'), 'p1');
@@ -758,7 +771,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     expect(wrA.status).toBe(EXIT.refused);
     expect(wrA.err).toContain('RECEIPT_BLOCKER_OPEN');
 
-    // 2b. Real 2/2 cap-refusal stop with unresolved_blockers=[] and NO subsequent valid round
+    // 2b. Scope-drift cap-refusal stop with unresolved_blockers=[]
     //     (NOT a pending Step 11 self-deadlock), including AFTER an earlier superseded stale stop at H2/T2!
     const fReal = makeFixture({ branch: 'feat/neg2-real-2of2', kind: 'money' });
     const h1r = fReal.head();
@@ -782,16 +795,18 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     });
     expect(readBranchRoundSummary(fReal.dir, fReal.env)?.rounds).toBe(2);
 
-    // Real 3rd pass refusal at H2/T2 AFTER Round 2 MUST append a NEW active cap-refusal stop (not deduped against earlier superseded stop!)
+    // Scope drift recorded on Round 2: the 3rd pass refusal at H2/T2 MUST append a NEW active cap-refusal stop (not deduped against earlier superseded stop!)
+    markScopeDrift(fReal);
     const refP3r = runBin(fReal, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fReal.workDir, 'run/p3'), '--pass', 'p3', '--', '--gate-tagged', '0',
     ]);
     expect(refP3r.status).toBe(EXIT.refused);
     expect(refP3r.out + refP3r.err).toContain('PR_ROUND_CAP');
+    expect(refP3r.out + refP3r.err).toContain('material_scope_drift');
     const stopsAfterReal = readBranchRoundSummary(fReal.dir, fReal.env)!.stops.filter(s => s.head === h2r && s.tree === tree2r && s.source === 'cap-refusal');
     expect(stopsAfterReal.length).toBeGreaterThanOrEqual(2);
 
-    // Every downstream path MUST refuse on this real 2/2 cap-refusal:
+    // Every downstream path MUST refuse on this scope-drift cap-refusal:
     // 1. pass
     expect(runBin(fReal, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fReal.workDir, 'run/p4'), '--pass', 'p4', '--', '--gate-tagged', '0',
@@ -816,7 +831,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     // 6. receipt write (RECEIPT_BLOCKER_OPEN)
     expect(unresolvedCapStopAt(fReal.dir, fReal.env, { head: h2r, tree: tree2r }).blocked).toBe(true);
     const bodyB = path.join(fReal.workDir, 'body-b.md');
-    fs.writeFileSync(bodyB, '## Summary\n\nReal 2/2 cap refusal write.\n');
+    fs.writeFileSync(bodyB, '## Summary\n\nScope-drift cap refusal write.\n');
     const wrB = runBin(fReal, 'gstack-ship-receipt', [
       'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'neg2b',
       '--review-loop', JSON.stringify({ passes: 2, blocking_found: 1, deferred: 0, fixed: 1, noted: 1, rounds: 2 }),
@@ -825,7 +840,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     expect(wrB.status).toBe(EXIT.refused);
     expect(wrB.err).toContain('RECEIPT_BLOCKER_OPEN');
 
-    // 2c. Also test a real 2/2 cap-refusal on an unreviewed H3/T3 AFTER a clean Round 2 + docs-only NEXT: targeted attempt on H3/T3 (explicit fixed2 cap)
+    // 2c. Also test a scope-drift cap-refusal on an unreviewed H3/T3 AFTER a clean Round 2 + docs-only NEXT: targeted attempt on H3/T3
     const fH3 = makeFixture({ branch: 'feat/neg2-h3-targeted', kind: 'money' });
     completeStep9Only(fH3, path.join(fH3.workDir, 'run/p1'), 'p1');
     logReviewRow(fH3, 'review', { status: 'clean', pass: 1 });
@@ -840,46 +855,46 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     fs.writeFileSync(path.join(fH3.dir, 'docs/billing.md'), '# Billing\n\ncharge() now caps spend at 50 USD.\n');
     fH3.git('add', '-A');
     fH3.git('commit', '-qm', 'docs: add billing claim');
-    const fixed2Env = { ...fH3.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
-    // Refused Pass 3 on H3/T3 under fixed2 writes a real 2/2 cap-refusal at H3/T3 with no subsequent round
+    markScopeDrift(fH3);
+    // Refused Pass 3 on H3/T3 writes a scope-drift cap-refusal at H3/T3 with no subsequent round
     expect(runBin(fH3, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fH3.workDir, 'run/p3'), '--pass', 'p3', '--', '--gate-tagged', '0',
-    ], fixed2Env).status).toBe(EXIT.refused);
+    ]).status).toBe(EXIT.refused);
     // Now NEXT: targeted on that same cap-refused H3/T3 MUST also refuse!
     const targRefused = runBin(fH3, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fH3.workDir, 'run/pt'), '--pass', 'pt',
       '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', cleanHead, '--targeted-ran', oldPatch,
-    ], fixed2Env);
+    ]);
     expect(targRefused.status).toBe(EXIT.refused);
     expect(targRefused.out + targRefused.err).toContain('PR_ROUND_CAP');
   }, 120_000);
 
   test('Negative 3: targeted money/gate audit controls (--prior-full only, disjoint bare pass/render/history, ended-run stub, reconciled timestamp monotonicity, strict >, prBody stop check, prExternalPriorRounds edge cases)', () => {
-    // 3a. --prior-full 2 without --prior-rounds persists both external_prior_rounds and external_prior_full and stays blocked on follow-up bare pass
+    // 3a. --prior-full 2 without --prior-rounds persists both external_prior_rounds and external_prior_full and a follow-up bare pass keeps the count
     const fPf = makeFixture({ branch: 'feat/neg3-prior-full-only', kind: 'light' });
     const pf1 = runBin(fPf, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fPf.workDir, 'run/p1'), '--pass', 'p1',
       '--', '--gate-tagged', '0', '--prior-full', '2',
     ]);
-    expect(pf1.status).toBe(EXIT.refused);
-    expect(pf1.out + pf1.err).toContain('PR_ROUND_CAP');
+    expect(pf1.status, pf1.out + pf1.err).toBe(EXIT.ok);
+    expect(pf1.out + pf1.err).not.toContain('PR_ROUND_CAP');
     const pfSum = readBranchRoundSummary(fPf.dir, fPf.env)!;
-    expect(pfSum.rounds).toBe(2);
-    expect(pfSum.full).toBe(2);
+    expect(pfSum.rounds).toBe(3);
+    expect(pfSum.full).toBe(3);
     const pfRaw = JSON.parse(fs.readFileSync(pfSum.file, 'utf8'));
     expect(pfRaw.external_prior_rounds).toBe(2);
     expect(pfRaw.external_prior_full).toBe(2);
     const pf2 = runBin(fPf, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fPf.workDir, 'run/p2'), '--pass', 'p2', '--', '--gate-tagged', '0',
     ]);
-    expect(pf2.status).toBe(EXIT.refused);
-    expect(pf2.out + pf2.err).toContain('PR_ROUND_CAP');
-    // Even if a pre-fix ledger held external_prior_full=2 with external_prior_rounds=0, readBranchRoundSummary must still report rounds=2
+    expect(pf2.status, pf2.out + pf2.err).toBe(EXIT.ok);
+    expect(pf2.out + pf2.err).not.toContain('PR_ROUND_CAP');
+    // Even if a pre-fix ledger held external_prior_full=2 with external_prior_rounds=0, readBranchRoundSummary must still report rounds=3
     pfRaw.external_prior_rounds = 0;
     fs.writeFileSync(pfSum.file, JSON.stringify(pfRaw, null, 2) + '\n');
-    expect(readBranchRoundSummary(fPf.dir, fPf.env)?.rounds).toBe(2);
+    expect(readBranchRoundSummary(fPf.dir, fPf.env)?.rounds).toBe(3);
 
-    // 3b. Disjoint external PR receipt + local round blocks bare pass, render, and cmdHistory (while overlapping same-run receipt does not double-count)
+    // 3b. Disjoint external PR receipt + local round both count for bare pass, render, and cmdHistory (while overlapping same-run receipt does not double-count)
     const fDisj = makeFixture({ branch: 'feat/neg3-disjoint-bare', kind: 'light' });
     const leaseDirD = path.join(fDisj.workDir, 'leases');
     const prDisj = fDisj.wireOpenPr('61', '## Summary\n\nNo prior receipts yet.\n');
@@ -895,17 +910,19 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     const hDisjPrOnly = runBin(fDisj, 'gstack-ship-receipt', ['history', '--pr', '61', '--base', 'main', '--pr-only', '--json'], prDisj.ghEnv);
     expect(hDisjPrOnly.status, hDisjPrOnly.out + hDisjPrOnly.err).toBe(EXIT.ok);
     expect(JSON.parse(hDisjPrOnly.out).rounds).toBe(1);
-    // Bare pass (omitting --pass 1 --last full) AND render both detect 2/2 and refuse PR_ROUND_CAP
+    // Bare pass (omitting --pass 1 --last full) AND render both run on the combined count
     const barePass = runBin(fDisj, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fDisj.workDir, 'run/p2-bare'), '--pass', 'p2-bare', '--', '--gate-tagged', '0',
     ], prDisj.ghEnv);
-    expect(barePass.status).toBe(EXIT.refused);
-    expect(barePass.out + barePass.err).toContain('PR_ROUND_CAP');
+    expect(barePass.status, barePass.out + barePass.err).toBe(EXIT.ok);
+    expect(barePass.out + barePass.err).not.toContain('PR_ROUND_CAP');
+    expect(readBranchRoundSummary(fDisj.dir, fDisj.env)?.rounds).toBe(3);
     const bareRender = runBin(fDisj, 'gstack-review-dispatch', [
       'render', '--role', 'specialist', '--name', 'security', '--base', 'main', '--diff-base', fDisj.mergeBase(), '--out', path.join(fDisj.workDir, 'run/r-bare'),
     ], prDisj.ghEnv);
-    expect(bareRender.status).toBe(EXIT.refused);
-    expect(bareRender.out + bareRender.err).toContain('PR_ROUND_CAP');
+    expect(bareRender.status, bareRender.out + bareRender.err).toBe(EXIT.ok);
+    expect(bareRender.out + bareRender.err).not.toContain('PR_ROUND_CAP');
+    expect(readBranchRoundSummary(fDisj.dir, fDisj.env)?.rounds).toBe(3);
     // Overlapping same-run receipt on a fresh fixture still merges to 1 (no double-count)
     const fSame = makeFixture({ branch: 'feat/neg3-same-run', kind: 'light' });
     const leaseDirS = path.join(fSame.workDir, 'leases');
@@ -928,7 +945,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
       '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }),
     ], prEnd.ghEnv).status).toBe(EXIT.ok);
     prEnd.setBody(fs.readFileSync(prEnd.bodyFile, 'utf8'));
-    // Even while open, an empty local state root (records=[]) caps passedInRun at 0 -> stub NOT erased -> rounds becomes 2/2
+    // Even while open, an empty local state root (records=[]) caps passedInRun at 0 -> stub NOT erased -> rounds becomes 2
     const ephState1 = path.join(fEnd.workDir, 'eph-open');
     fs.mkdirSync(ephState1, { recursive: true });
     const ephEnv1 = { ...prEnd.ghEnv, GSTACK_STATE_ROOT: ephState1, GSTACK_HOME: ephState1, GSTACK_STATE_DIR: ephState1, HOME: ephState1 };
@@ -951,8 +968,9 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
       'pass', '--base', 'main', '--out', path.join(fEnd.workDir, 'run/p-eph-ab'), '--pass', 'p-eph-ab',
       '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1e,
     ], ephEnv2);
-    expect(pEphAb.status).toBe(EXIT.refused);
-    expect(pEphAb.out + pEphAb.err).toContain('PR_ROUND_CAP');
+    expect(pEphAb.status, pEphAb.out + pEphAb.err).toBe(EXIT.ok);
+    expect(pEphAb.out + pEphAb.err).not.toContain('PR_ROUND_CAP');
+    expect(readBranchRoundSummary(fEnd.dir, ephEnv2)?.rounds).toBe(3);
 
     // 3d. appendCapRefusalStop monotonic against reconciled review-log completed_at (future clock skew)
     const fClk = makeFixture({ branch: 'feat/neg3-clock-skew', kind: 'light' });
@@ -977,7 +995,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     expect(clkStop.unresolved_blockers.length).toBeGreaterThan(0);
     expect(unresolvedCapStopAt(fClk.dir, fClk.env, { head: h2c, tree: t2c }).blocked).toBe(true);
 
-    // 3e. Strict startMs > stopMs in isSupersededCapRefusal AND unresolvedCapStopAt honors prBody rounds
+    // 3e. Strict startMs > stopMs in isSupersededCapRefusal AND unresolvedCapStopAt honors a prBody stop, never prBody rounds
     const sameTs = '2026-12-14T12:00:00.000Z';
     expect(isSupersededCapRefusal(
       { source: 'cap-refusal', head: 'a'.repeat(40), tree: 'b'.repeat(40), at: sameTs, unresolved_blockers: [] },
@@ -996,7 +1014,11 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     const t2p = fPrStop.git('rev-parse', 'HEAD^{tree}');
     recordCapRefusal(fPrStop.dir, fPrStop.env, { reason: 'PR_ROUND_CAP' });
     const prBodyDisjoint = priorReceiptBody('e'.repeat(40), 'other-pr-worker', 1, 1);
-    expect(unresolvedCapStopAt(fPrStop.dir, fPrStop.env, { head: h2p, tree: t2p, body: prBodyDisjoint }).blocked).toBe(true);
+    expect(unresolvedCapStopAt(fPrStop.dir, fPrStop.env, { head: h2p, tree: t2p, body: prBodyDisjoint }).blocked).toBe(false);
+    const prBodyStopped = `${prBodyDisjoint}\n\`\`\`gstack-receipt-runs\n`
+      + JSON.stringify({ head: 'e'.repeat(40), run: 'other-pr-worker', mark: 'stop', reason: 'PR_ROUND_CAP: convergence stopped (stop_captain_rescope: material_scope_drift)' })
+      + '\n```\n';
+    expect(unresolvedCapStopAt(fPrStop.dir, fPrStop.env, { head: h2p, tree: t2p, body: prBodyStopped }).blocked).toBe(true);
 
     // 3f. prExternalPriorRounds edge cases: NaN passedInRun, mark:'prior' with status:'started', and scoped stub
     const scopedStubBody = '## Summary\n\n```gstack-receipt-runs\n'
@@ -1024,7 +1046,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
       + '\n```\n';
     expect(prExternalPriorRounds(scopedCoveredPrior, { localRecords: [{ run: 'run-x', head: 'c'.repeat(40), round_kind: 'scoped' }] }))
       .toEqual({ rounds: 2, full: 1, unmatchedRounds: 1, unmatchedFull: 1 });
-    // End-to-end CLI check: run-less local review-log round + disjoint external PR receipt refuses bare pass & unresolvedCapStopAt stays blocked
+    // End-to-end CLI check: run-less local review-log round + disjoint external PR receipt both count on a bare pass & unresolvedCapStopAt stays clear
     const fRunless = makeFixture({ branch: 'feat/neg3-runless-disjoint', kind: 'light' });
     const prRunless = fRunless.wireOpenPr('64', priorReceiptBody('b'.repeat(40), 'other-worker-run', 1, 1));
     logReviewRow(fRunless, 'review', { status: 'clean', pass: 1 });
@@ -1037,8 +1059,9 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     const pRunless = runBin(fRunless, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fRunless.workDir, 'run/p2'), '--pass', 'p2', '--', '--gate-tagged', '0',
     ], prRunless.ghEnv);
-    expect(pRunless.status).toBe(EXIT.refused);
-    expect(pRunless.out + pRunless.err).toContain('PR_ROUND_CAP');
-    expect(unresolvedCapStopAt(fRunless.dir, fRunless.env, { head: fRunless.head(), body: fs.readFileSync(prRunless.bodyFile, 'utf8') }).blocked).toBe(true);
+    expect(pRunless.status, pRunless.out + pRunless.err).toBe(EXIT.ok);
+    expect(pRunless.out + pRunless.err).not.toContain('PR_ROUND_CAP');
+    expect(readBranchRoundSummary(fRunless.dir, fRunless.env)?.rounds).toBe(3);
+    expect(unresolvedCapStopAt(fRunless.dir, fRunless.env, { head: fRunless.head(), body: fs.readFileSync(prRunless.bodyFile, 'utf8') }).blocked).toBe(false);
   }, 120_000);
 });

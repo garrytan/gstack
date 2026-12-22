@@ -641,7 +641,7 @@ describe('branch-review-starts ledger locking and concurrency', () => {
     expect(fs.existsSync(`${loc.file}.lock`)).toBe(false);
   });
 
-  test('two separate clones racing recordDispatchedRound enforce fixed2 cap without lost rounds or cap bypass', async () => {
+  test('two separate clones racing recordDispatchedRound past two rounds admit and record every round without lost updates', async () => {
     const fx = makeTwoCloneFixture('cross-clone-dispatch-cap');
     const roundsMod = path.join(ROOT, 'lib/branch-review-rounds.ts');
     const workerScript = `
@@ -688,10 +688,10 @@ describe('branch-review-starts ledger locking and concurrency', () => {
     for (const r of results) expect(r.code, r.err).toBe(0);
 
     const totalAdmitted = results.reduce((sum, r) => sum + Number(r.out.trim()), 0);
-    expect(totalAdmitted).toBe(2);
+    expect(totalAdmitted).toBe(4);
     const loc = branchRoundsPath(fx.cloneA, fx.env, fx.branch);
     const ledger = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
-    expect(ledger.rounds.length).toBe(2);
+    expect(ledger.rounds.length).toBe(4);
     expect(fs.existsSync(`${loc.file}.lock`)).toBe(false);
   });
 

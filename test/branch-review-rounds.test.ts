@@ -1,6 +1,6 @@
 /**
- * Mechanical pre-PR two-round branch review cap, exact-revision evidence retention,
- * structured human escalation, and fail-closed downstream checks.
+ * Pre-PR branch review round counting (telemetry, never a stop), recorded-stop enforcement,
+ * exact-revision evidence retention, structured human escalation, and fail-closed downstream checks.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -120,8 +120,18 @@ function countManifests(dir: string): number {
   return total;
 }
 
-describe('pre-PR two-round branch review cap (4a-4f)', () => {
-  test('4a: pre-PR restart with fresh --run IDs cannot bypass the 2-round cap before dispatch', async () => {
+const SCOPE_DRIFT = 'material_scope_drift';
+
+/** Records scope drift on the newest /ship review row: a stop that holds at any round count. */
+function markScopeDrift(f: Fixture): void {
+  const log = readBranchRoundSummary(f.dir, f.env)!.review_log;
+  const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
+  rows.findLast(r => r.skill === 'review' && r.via === 'ship')!.scope_drift_detected = true;
+  fs.writeFileSync(log, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+}
+
+describe('pre-PR branch review rounds: counts are telemetry, recorded stops hold (4a-4k)', () => {
+  test('4a: pre-PR restart with fresh --run IDs plans on at two rounds and cannot bypass a scope-drift stop before dispatch', async () => {
     const f = makeFixture('feat-prepr-overrun');
     const runsRoot = mkTmp('br-cap-runs-');
     const since = new Date(Date.now() - 5_000).toISOString();
@@ -175,10 +185,18 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(String(pf2.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
     expect(String(pf2.stdout)).toMatch(/PR_REVIEW_ROUTE: full /);
 
-    // gstack-review-plan refuses Round 3 even when caller omits --prior-rounds.
+    // Two spent rounds alone never stop the plan, even when caller omits --prior-rounds.
+    const planByCount = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
+    expect(planByCount.status, String(planByCount.stderr)).toBe(0);
+    expect(String(planByCount.stdout)).toContain('pr_rounds=2');
+    expect(String(planByCount.stdout)).toMatch(/^NEXT: full /m);
+    expect(String(planByCount.stdout)).not.toContain('PR_ROUND_CAP:');
+
+    // Recorded scope drift stops the plan for the same fresh run.
+    markScopeDrift(f);
     const plan3 = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
     expect(plan3.status, String(plan3.stderr)).toBe(0);
-    expect(String(plan3.stdout)).toMatch(/^NEXT: stop \(PR_ROUND_CAP:/m);
+    expect(String(plan3.stdout)).toMatch(/^NEXT: stop \(convergence stopped \(stop_scope_drift: material_scope_drift\)\)$/m);
     expect(String(plan3.stdout)).not.toMatch(/^DISPATCH:/m);
     expect(String(plan3.stdout)).toContain('STOP_RECORD: branch=feat-prepr-overrun head=' + f.head());
     expect(String(plan3.stdout)).toContain('UNRESOLVED_BLOCKERS: src/a.ts:2:correctness');
@@ -192,6 +210,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     const disp3 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', run2Out, '--pass', 'p1', '--', '--gate-tagged', '0']);
     expect(disp3.status).toBe(3);
     expect(String(disp3.stdout)).toContain('PR_ROUND_CAP:');
+    expect(String(disp3.stdout)).toContain(SCOPE_DRIFT);
     expect(String(disp3.stdout)).toContain('STOP_RECORD:');
     expect(fs.existsSync(run2Out)).toBe(false);
 
@@ -261,7 +280,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     ]).status).toBe(0);
     f.logReview({ pass: 2, review_scope: 'frozen', converged: true, status: 'clean', issues_found: 0, findings: [] });
 
-    // On exact identical (rev2.head, rev2.tree), evidence is valid and preserved; no Round 3 is dispatched.
+    // On exact identical (rev2.head, rev2.tree), evidence is valid and preserved; the plan is done.
     const sClean = readBranchRoundSummary(f.dir, f.env)!;
     expect(sClean.rounds).toBe(2);
     expect(sClean.evidence.valid).toBe(true);
@@ -275,25 +294,25 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(String(donePlan.stdout)).toMatch(/^NEXT: done /m);
     expect(String(donePlan.stdout)).toContain(`REVIEW_EVIDENCE: valid head=${rev2.head} tree=${rev2.tree}`);
 
-    // Attempting a 3rd automated review on the same clean tree is refused (preserving evidence instead of re-running).
+    // Explicitly asking for a 3rd review of the same clean tree is admitted and keeps the clean evidence.
     const redundant = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'p3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
-    expect(redundant.status).toBe(3);
+    expect(redundant.status, String(redundant.stdout) + String(redundant.stderr)).toBe(0);
     expect(String(redundant.stdout)).toContain('REVIEW_EVIDENCE: valid');
-    expect(fs.existsSync(path.join(runsRoot, 'p3'))).toBe(false);
+    expect(fs.existsSync(path.join(runsRoot, 'p3', 'pass-manifest.json'))).toBe(true);
 
     // Uncommitted working-tree edit invalidates clean credit WITHOUT resetting round count.
     fs.writeFileSync(path.join(f.dir, 'src', 'a.ts'), 'export function value(): number {\n  return 99;\n}\n');
     const sDirty = readBranchRoundSummary(f.dir, f.env)!;
-    expect(sDirty.rounds).toBe(2);
+    expect(sDirty.rounds).toBe(3);
     expect(sDirty.evidence.valid).toBe(false);
     expect(sDirty.evidence.dirty).toBe(true);
     expect(sDirty.evidence.invalidated_by_tree_change).toBe(true);
     expect(fs.existsSync(path.join(p2Out, 'pass-manifest.json'))).toBe(true);
 
-    // Committing the edit moves HEAD and HEAD^{tree}: clean credit stays invalid, round count stays 2, Round 3 refused.
+    // Committing the edit moves HEAD and HEAD^{tree}: clean credit stays invalid, round count stays 3, the next round is admitted.
     const rev3 = f.commitFile('src/a.ts', 'export function value(): number {\n  return 99;\n}\n', 'feat: edit after clean pass');
     const sMoved = readBranchRoundSummary(f.dir, f.env)!;
-    expect(sMoved.rounds).toBe(2);
+    expect(sMoved.rounds).toBe(3);
     expect(sMoved.evidence.valid).toBe(false);
     expect(sMoved.evidence.head).toBe(rev3.head);
     expect(sMoved.evidence.tree).toBe(rev3.tree);
@@ -301,14 +320,14 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(sMoved.evidence.reviewed_tree).toBe(rev2.tree);
     expect(sMoved.evidence.invalidated_by_tree_change).toBe(true);
 
-    const blockedAfterEdit = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'p3b'), '--pass', 'p3b', '--', '--gate-tagged', '0']);
-    expect(blockedAfterEdit.status).toBe(3);
-    expect(String(blockedAfterEdit.stdout)).toContain('REVIEW_EVIDENCE: invalidated');
-    expect(String(blockedAfterEdit.stdout)).toContain('rounds=2/2');
-    expect(fs.existsSync(path.join(runsRoot, 'p3b'))).toBe(false);
+    const admittedAfterEdit = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'p3b'), '--pass', 'p3b', '--', '--gate-tagged', '0']);
+    expect(admittedAfterEdit.status, String(admittedAfterEdit.stdout) + String(admittedAfterEdit.stderr)).toBe(0);
+    expect(String(admittedAfterEdit.stdout)).toContain('REVIEW_EVIDENCE: invalidated');
+    expect(String(admittedAfterEdit.stdout)).toContain('rounds=3 (');
+    expect(fs.existsSync(path.join(runsRoot, 'p3b', 'pass-manifest.json'))).toBe(true);
   }, 120_000);
 
-  test('4c: unresolved blockers at cap emit structured escalation and fail closed across scope, receipt write/verify, and queue ready', () => {
+  test('4c: unresolved blockers after two rounds emit structured escalation and fail closed across scope, receipt write/verify, and queue ready', () => {
     const f = makeFixture('feat-fail-closed');
     const runsRoot = mkTmp('br-cap-fc-');
     const since1 = new Date(Date.now() - 5_000).toISOString();
@@ -337,7 +356,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(String(stop.stdout)).toContain('PRESERVED_EVIDENCE:');
     expect(String(stop.stdout)).toContain('HUMAN_DISPOSITION_REQUIRED:');
 
-    // 1. gstack-review-scope summary surfaces unresolved cap-stop blocker even with a clean pass attempt.
+    // 1. gstack-review-scope summary surfaces the unresolved stop blocker even with a clean pass attempt.
     const scopeRes = f.run('gstack-review-scope', ['summary', '--since', since1, '--no-ledger', '--json']);
     expect(scopeRes.status, String(scopeRes.stderr)).toBe(0);
     expect(String(scopeRes.stderr)).toContain('REVIEW_CAP_STOP:');
@@ -356,7 +375,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(String(writeBlocked.stderr)).toContain('RECEIPT_BLOCKER_OPEN');
     expect(String(writeBlocked.stderr)).toContain('src/a.ts:2:correctness');
 
-    // 3. gstack-ship-receipt verify fails closed on a forged receipt body at the capped head.
+    // 3. gstack-ship-receipt verify fails closed on a forged receipt body at the stopped head.
     const forgedBody = path.join(runsRoot, 'forged-body.md');
     const forgedReceipt = {
       schema_version: 1,
@@ -374,7 +393,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(verifyBlocked.status).toBe(1);
     expect(String(verifyBlocked.stderr)).toContain('RECEIPT_BLOCKER_OPEN');
 
-    // 4. gstack-ship-queue ready fails closed at the capped head with unresolved blockers.
+    // 4. gstack-ship-queue ready fails closed at the stopped head with unresolved blockers.
     const pregateFile = path.join(runsRoot, 'pregate.json');
     fs.writeFileSync(pregateFile, JSON.stringify({
       schema_version: 1,
@@ -455,7 +474,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(verifyOk.status, String(verifyOk.stderr)).toBe(0);
   }, 120_000);
 
-  test('4d: 1- and 2-round pre-PR flows, crash retries, cyber_policy retries, and separate branches work normally', () => {
+  test('4d: 1-, 2- and 3-round pre-PR flows, crash retries, cyber_policy retries, and separate branches work normally', () => {
     const f = makeFixture('feat-legit-a');
     const runsRoot = mkTmp('br-cap-legit-');
 
@@ -488,7 +507,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(f.run('gstack-review-dispatch', ['mark', '--manifest', p2Manifest, '--reader', firstSpec.reader, '--state', 'created', '--path', '1']).status).toBe(0);
     expect(f.run('gstack-review-dispatch', ['mark', '--manifest', p2Manifest, '--reader', firstSpec.reader, '--state', 'failed', '--error', 'worker crash']).status).toBe(0);
 
-    // Same-round crash recovery on exact same (head, tree) supersedes failed p2 without triggering the 2-round cap.
+    // Same-round crash recovery on exact same (head, tree) supersedes failed p2 without adding a round.
     const p2RetryOut = path.join(runsRoot, 'p2-retry');
     const p2Retry = f.run('gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', p2RetryOut, '--pass', 'p2r', '--',
@@ -512,17 +531,17 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
       expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
     }
 
-    // Complete Round 2 cleanly; branch feat-legit-a is now at 2/2.
+    // Complete Round 2 cleanly; a third pass on feat-legit-a is admitted.
     f.logReview({ pass: 2, review_scope: 'frozen', converged: true, status: 'clean', issues_found: 0, findings: [] });
-    expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'p3-blocked'), '--pass', 'p3', '--', '--gate-tagged', '0']).status).toBe(3);
+    expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'p3-admitted'), '--pass', 'p3', '--', '--gate-tagged', '0']).status).toBe(0);
 
-    // Prove real invocation count on feat-legit-a: 2 rounds counted (1 superseded crash attempt), 0 round-3 manifests.
+    // Prove real invocation count on feat-legit-a: 3 rounds counted (1 superseded crash attempt not counted), 1 round-3 manifest.
     const branchASummary = readBranchRoundSummary(f.dir, f.env)!;
-    expect(branchASummary.rounds).toBe(2);
+    expect(branchASummary.rounds).toBe(3);
     expect(branchASummary.records[1]?.superseded_attempts?.length).toBe(1);
-    expect(fs.existsSync(path.join(runsRoot, 'p3-blocked'))).toBe(false);
+    expect(fs.existsSync(path.join(runsRoot, 'p3-admitted', 'pass-manifest.json'))).toBe(true);
 
-    // Branch isolation: separate branch feat-legit-b starts at 0/2 and dispatches Round 1 normally.
+    // Branch isolation: separate branch feat-legit-b starts at 0 and dispatches Round 1 normally.
     f.git('checkout', '-qb', 'feat-legit-b', 'main');
     f.commitFile('src/b.ts', 'export const b = 1;\n', 'feat: separate branch');
     expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(0);
@@ -674,7 +693,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(readBranchRoundSummary(f.dir, f.env)!.unconsumed_starts).toEqual([]);
     expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', legitOut, '--pass', 'p1']).status).toBe(0);
 
-    // 5. 2 finished rounds + partial unlogged pass (1 output + unmatched start on same tree) fails closed on BOTH cap & start.
+    // 5. 2 finished rounds + partial unlogged pass (1 output + unmatched start on same tree) fails closed on the start, never on the count.
     f.git('checkout', '-qb', 'feat-two-plus-partial', 'main');
     f.commitFile('src/d.ts', 'export const d = 1;\n', 'feat: r1');
     f.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ fingerprint: 'src/d.ts:1:bug', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
@@ -687,10 +706,10 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(partialSummary.unconsumed_starts).toHaveLength(1);
     const partialBlocked = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'p3-partial'), '--pass', 'p3', '--', '--gate-tagged', '0']);
     expect(partialBlocked.status).toBe(3);
-    expect(String(partialBlocked.stdout)).toContain('PR_ROUND_CAP:');
+    expect(String(partialBlocked.stdout)).not.toContain('PR_ROUND_CAP:');
     expect(String(partialBlocked.stdout)).toContain('AMBIGUOUS_REVIEW_START:');
 
-    // Non-dispatch audit-only passes (Step 14.5 docs audit) are never blocked by the review round cap or unconsumed review starts.
+    // Non-dispatch audit-only passes (Step 14.5 docs audit) are never blocked by unconsumed review starts.
     const auditPrompt = path.join(runsRoot, 'docs-audit-prompt.md');
     const auditExtras = path.join(runsRoot, 'docs-audit-extras.json');
     fs.writeFileSync(auditPrompt, 'Audit docs freshness only.\n');
@@ -742,7 +761,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(atH1.evidence.valid).toBe(false);
     expect(atH1.unresolved_blockers).toEqual(['src/a.ts:1:issue-1', 'src/a.ts:1:issue-2']);
 
-    // Advance to fresh head H2/T2: still counts 1 (not 0/3/4), zero fresh-head credit, plans round 2 of 2.
+    // Advance to fresh head H2/T2: still counts 1 (not 0/3/4), zero fresh-head credit, plans another full pass.
     const rev2 = f.commitFile('src/a.ts', 'export function value(): number {\n  return 42;\n}\n', 'fix: newer head');
     const atH2 = readBranchRoundSummary(f.dir, f.env)!;
     expect(atH2.rounds).toBe(1);
@@ -758,7 +777,8 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     const planH2 = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
     expect(planH2.status, String(planH2.stderr)).toBe(0);
     expect(String(planH2.stdout)).toContain('pr_rounds=1');
-    expect(String(planH2.stdout)).toContain('full round 2 of 2');
+    expect(String(planH2.stdout)).toMatch(/^NEXT: full /m);
+    expect(String(planH2.stdout)).not.toContain('full round 2 of 2');
     expect(String(planH2.stdout)).toContain('REVIEW_EVIDENCE: invalidated');
 
     // Read-only calls on a fresh empty state root write zero slug-cache or repo-identity files into HOME/.gstack or stateRoot.
@@ -791,7 +811,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(String(forgedVoicesStage.stdout)).toContain('AMBIGUOUS_REVIEW_START:');
   }, 120_000);
 
-  test('4g: incomplete retries are bounded to 1 on the exact revision, edits after a failed pass count toward the cap, and post-loop targeted passes stay admitted at 2/2', () => {
+  test('4g: only one incomplete retry on the exact revision is free of a round, edits after a failed pass count it, and post-loop targeted passes stay admitted after two rounds', () => {
     const f = makeFixture('feat-retry-bounds');
     const runsRoot = mkTmp('br-cap-bounds-');
 
@@ -821,16 +841,17 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(r1.status, String(r1.stdout) + String(r1.stderr)).toBe(0);
     expect(String(r1.stdout)).toContain('ROUND_RETRY:');
 
-    // If that retry ALSO fails, retry budget (MAX_INCOMPLETE_RETRIES=1) is exhausted: Round 2 now counts (2/2) and a 2nd retry is REFUSED.
+    // If that retry ALSO fails, retry budget (MAX_INCOMPLETE_RETRIES=1) is exhausted: Round 2 now counts and a 2nd retry is an ordinary counted round.
     failFirstSpecialist(p2r1Out);
     expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
     const p2r2Out = path.join(runsRoot, 'p2-retry-2');
     const r2 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2r2Out, '--pass', 'p2r2', '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', rev1]);
-    expect(r2.status).toBe(3);
-    expect(String(r2.stdout)).toContain('PR_ROUND_CAP:');
-    expect(fs.existsSync(p2r2Out)).toBe(false);
+    expect(r2.status, String(r2.stdout) + String(r2.stderr)).toBe(0);
+    expect(String(r2.stdout)).not.toContain('ROUND_RETRY:');
+    expect(fs.existsSync(path.join(p2r2Out, 'pass-manifest.json'))).toBe(true);
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(3);
 
-    // Separate branch: failing Round 2 then committing a new edit counts failed Round 2 (2/2) and refuses a fresh normal round.
+    // Separate branch: failing Round 2 then committing a new edit counts failed Round 2 and admits a fresh normal round.
     f.git('checkout', '-qb', 'feat-fail-then-edit', 'main');
     f.commitFile('src/e.ts', 'export const e = 1;\n', 'feat: e1');
     expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'e-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(0);
@@ -840,16 +861,17 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     const eP2Out = path.join(runsRoot, 'e-p2');
     expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', eP2Out, '--pass', 'p2', '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', eRev1]).status).toBe(0);
     failFirstSpecialist(eP2Out);
-    // Commit a small edit instead of retrying on the same revision -> failed Round 2 now counts as 2/2.
+    // Commit a small edit instead of retrying on the same revision -> failed Round 2 now counts.
     f.commitFile('src/e.ts', 'export const e = 3;\n', 'chore: tweak after fail');
     expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
     const eP3Out = path.join(runsRoot, 'e-p3');
     const eP3 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', eP3Out, '--pass', 'p3', '--', '--gate-tagged', '0']);
-    expect(eP3.status).toBe(3);
-    expect(String(eP3.stdout)).toContain('PR_ROUND_CAP:');
-    expect(fs.existsSync(eP3Out)).toBe(false);
+    expect(eP3.status, String(eP3.stdout) + String(eP3.stderr)).toBe(0);
+    expect(String(eP3.stdout)).not.toContain('ROUND_RETRY:');
+    expect(fs.existsSync(path.join(eP3Out, 'pass-manifest.json'))).toBe(true);
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(3);
 
-    // Separate branch at 2/2 clean rounds: a post-loop docs-only edit triggering NEXT: targeted dispatches without cap refusal or extra rounds.
+    // Separate branch after 2 rounds: a post-loop docs-only edit triggering NEXT: targeted dispatches without a refusal or extra rounds.
     f.git('checkout', '-qb', 'feat-targeted-at-cap', 'main');
     f.commitFile('lib/billing.ts', 'export function charge(cents: number) { return cents * 100; }\n', 'feat: billing');
     f.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ fingerprint: 'lib/billing.ts:1:money', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
@@ -867,7 +889,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     const passT = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', tOut, '--pass', 't1', '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', cleanHead, '--targeted-ran', ranPatch]);
     expect(passT.status, String(passT.stdout) + String(passT.stderr)).toBe(0);
     expect(String(passT.stdout)).toContain('MANIFEST: file=');
-    // Resuming and staging that targeted manifest at 2/2 also succeeds, and rounds/stops remain clean.
+    // Resuming and staging that targeted manifest also succeeds, and rounds/stops remain clean.
     expect(f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', tOut, '--pass', 't1']).status).toBe(0);
     expect(f.run('gstack-review-dispatch', ['stage', '--manifest', path.join(tOut, 'pass-manifest.json'), '--stage', 'voices']).status).toBe(0);
     const renderT = f.run('gstack-review-dispatch', ['render', '--role', 'targeted', '--classes', 'money', '--base', 'main', '--diff-base', f.mergeBase(), '--out', path.join(runsRoot, 'render-targeted')]);
@@ -877,7 +899,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(afterT.stops).toEqual([]);
   }, 180_000);
 
-  test('4h: incomplete review rows never earn clean credit, ruled cap-refusals unblock receipt/queue, and multi-head receipt writes do not double-count rounds', () => {
+  test('4h: incomplete review rows never earn clean credit, ruled dispatch refusals unblock receipt/queue, and multi-head receipt writes do not double-count rounds', () => {
     const f = makeFixture('feat-round1-fixes');
     const runsRoot = mkTmp('br-cap-r1-');
 
@@ -930,7 +952,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     ]).status).toBe(0);
     expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(1);
 
-    // 3. Round 2 with open blocker -> attempted 3rd dispatch writes cap-refusal -> owner rules every blocker -> receipt write/verify unblock.
+    // 3. Round 2 with open blocker -> attempted dispatch on the unfixed head writes cap-refusal -> owner rules every blocker -> receipt write/verify unblock.
     const f3 = makeFixture('feat-cap-refusal-ruled');
     f3.commitFile('src/k.ts', 'export const k = 1;\n', 'feat: k1');
     expect(f3.run('gstack-ship-preflight', ['--base', 'main', '--run', 'cr-run-1']).status).toBe(0);
@@ -944,6 +966,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     // Attempt 3rd dispatch BEFORE recording owner ruling -> persists source='cap-refusal' stop.
     const capRef = f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr-p3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
     expect(capRef.status).toBe(3);
+    expect(String(capRef.stdout)).toContain('convergence fail-closed: incomplete_or_unlocated_round_record');
     expect(readBranchRoundSummary(f3.dir, f3.env)!.stops.some(s => s.source === 'cap-refusal')).toBe(true);
 
     // Owner rules the blocker via gstack-approvals rule -> receipt write & verify unblock cleanly.
@@ -966,7 +989,8 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     // Multi-head 2-pass receipt write at H2 does not double-count into 3 rounds.
     expect(readBranchRoundSummary(f3.dir, f3.env)!.rounds).toBe(2);
 
-    // Negative control: an unreviewed edit H3 after cap-refusal stays blocked even though H2's blocker was ruled.
+    // Negative control: scope drift recorded on the last review blocks an unreviewed edit H3 even though H2's blocker was ruled.
+    markScopeDrift(f3);
     f3.commitFile('src/k.ts', 'export const k = 3;\n', 'feat: unreviewed k3');
     expect(f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr-p4'), '--pass', 'p4', '--', '--gate-tagged', '0']).status).toBe(3);
     const writeUnreviewed = f3.run('gstack-ship-receipt', [
@@ -977,7 +1001,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(writeUnreviewed.status).toBe(3);
   }, 180_000);
 
-  test('4i: fresh worker with PR-history-only 2/2 blocks dispatch before launch (including omitted planFlags via live callers); 1-prior-round carry/restart preserves same-round completion, targeted-only passes, and exact dispatch count', async () => {
+  test('4i: fresh worker with PR-history-only rounds dispatches on the count and blocks before launch on a recorded PR stop (including omitted planFlags via live callers); 1-prior-round carry/restart preserves same-round completion, targeted-only passes, and exact dispatch count', async () => {
     const runsRoot = mkTmp('br-cap-4i-');
 
     // A. Fresh worker (absent local state) reading real PR body with 2 prior full rounds via gstack-ship-receipt history.
@@ -991,28 +1015,31 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(String(hist2.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
     expect(readBranchRoundSummary(f2.dir, f2.env)!.rounds).toBe(0);
 
-    // Plan blocks with PR_ROUND_CAP, zero dispatches, and no stale clean credit.
+    // Two prior rounds from PR history plan another full pass, with no stale clean credit.
     const planFresh2 = f2.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2', '--json']);
     expect(planFresh2.status).toBe(0);
     const pj2 = JSON.parse(String(planFresh2.stdout));
-    expect(pj2.next.step).toBe('stop');
-    expect(pj2.next.reason).toContain('PR_ROUND_CAP');
-    expect(pj2.dispatches).toEqual([]);
-    expect(pj2.branch_round_cap.blocked).toBe(true);
+    expect(pj2.next.step).toBe('full');
+    expect(pj2.next.reason).not.toContain('PR_ROUND_CAP');
+    expect(pj2.dispatches.map((d: { role: string }) => d.role)).toContain('specialist');
+    expect(pj2.branch_round_cap.blocked).toBe(false);
+    expect(pj2.branch_round_cap.cap).toBeNull();
     expect(pj2.branch_round_cap.rounds).toBe(2);
     expect(pj2.review_evidence.valid).toBe(false);
 
-    // Dispatch pass refuses (exit 3) before manifest creation and persists external prior floor so bare retries stay blocked too.
+    // Dispatch pass is admitted and persists the external prior floor, so a later bare call keeps the full count.
     const outFresh2 = path.join(runsRoot, 'fresh2-p1');
     const dispFresh2 = f2.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outFresh2, '--pass', 'p1', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']);
-    expect(dispFresh2.status).toBe(3);
-    expect(fs.existsSync(path.join(outFresh2, 'pass-manifest.json'))).toBe(false);
+    expect(dispFresh2.status, String(dispFresh2.stdout) + String(dispFresh2.stderr)).toBe(0);
+    expect(fs.existsSync(path.join(outFresh2, 'pass-manifest.json'))).toBe(true);
+    expect(readBranchRoundSummary(f2.dir, f2.env)!.rounds).toBe(3);
+    f2.logReview({ pass: 1 });
     const bareAfter2 = f2.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'fresh2-bare'), '--pass', 'p2', '--', '--gate-tagged', '0']);
-    expect(bareAfter2.status).toBe(3);
-    expect(fs.existsSync(path.join(runsRoot, 'fresh2-bare', 'pass-manifest.json'))).toBe(false);
-    expect(readBranchRoundSummary(f2.dir, f2.env)!.rounds).toBe(2);
+    expect(bareAfter2.status, String(bareAfter2.stdout) + String(bareAfter2.stderr)).toBe(0);
+    expect(fs.existsSync(path.join(runsRoot, 'fresh2-bare', 'pass-manifest.json'))).toBe(true);
+    expect(readBranchRoundSummary(f2.dir, f2.env)!.rounds).toBe(4);
 
-    // Round 3 regression: an in-flight pass-1 --start review on a fresh checkout with --prior-rounds 1 stays accepted (while --prior-rounds 2 still blocks).
+    // Round 3 regression: an in-flight pass-1 --start review on a fresh checkout stays accepted at any prior round count.
     const fStart = makeFixture('feat-fresh-inflight-prior1');
     const tok1 = fStart.run('gstack-review-log', ['--start', 'review']);
     expect(tok1.status).toBe(0);
@@ -1020,16 +1047,17 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(planInFlight.status, String(planInFlight.stderr)).toBe(0);
     expect(String(planInFlight.stdout)).toContain('ACTIVE_REVIEW_START:');
     expect(String(planInFlight.stdout)).not.toContain('AMBIGUOUS_REVIEW_START:');
-    const planCappedStart = fStart.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']);
-    expect(planCappedStart.status).toBe(0);
-    expect(String(planCappedStart.stdout)).toContain('AMBIGUOUS_REVIEW_START:');
+    const planTwoPriorStart = fStart.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']);
+    expect(planTwoPriorStart.status).toBe(0);
+    expect(String(planTwoPriorStart.stdout)).toContain('ACTIVE_REVIEW_START:');
+    expect(String(planTwoPriorStart.stdout)).not.toContain('AMBIGUOUS_REVIEW_START:');
     const startDispOut = path.join(runsRoot, 'inflight-prior1-unmatched');
     const dispInFlight = fStart.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', startDispOut, '--pass', 'p1', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']);
     expect(dispInFlight.status).toBe(3);
     expect(String(dispInFlight.stdout)).toContain('AMBIGUOUS_REVIEW_START:');
     expect(fs.existsSync(path.join(startDispOut, 'pass-manifest.json'))).toBe(false);
 
-    // B. Fresh worker with 1 prior full round in PR history: admits round 2 once, allows same-round stage completion, blocks 3rd dispatch across old & fresh run IDs and stale/updated PR flags without double-counting.
+    // B. Fresh worker with 1 prior full round in PR history: admits round 2 once, allows same-round stage completion, and blocks further dispatch on scope drift across old & fresh run IDs and stale/updated PR flags without double-counting.
     const f1 = makeFixture('feat-fresh-pr-1of2');
     f1.commitFile('src/billing.ts', 'export function charge(cents: number) { return cents * 100; }\n', 'feat: add billing charge');
     expect(f1.run('gstack-ship-preflight', ['--base', 'main', '--run', 'fresh-run-1']).status).toBe(0);
@@ -1041,28 +1069,14 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(actualDispatches).toBe(1);
     expect(readBranchRoundSummary(f1.dir, f1.env)!.rounds).toBe(2);
 
-    // Same-round completion (manifest resume + stage rendering) works cleanly at 2/2.
+    // Same-round completion (manifest resume + stage rendering) works cleanly after two rounds.
     expect(f1.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', out1, '--pass', 'p1', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
     expect(f1.run('gstack-review-dispatch', ['stage', '--manifest', path.join(out1, 'pass-manifest.json'), '--stage', 'voices']).status).toBe(0);
     const rev1 = f1.head();
     f1.logReview({ pass: 1, review_scope: 'frozen', completed: true, converged: true, status: 'clean', issues_found: 0, findings: [] });
     expect(readBranchRoundSummary(f1.dir, f1.env)!.rounds).toBe(2);
 
-    // Restart attempts with old run ID, fresh run ID, stale --prior-rounds 1, updated --prior-rounds 2, and bare call all refuse (0 extra full dispatches).
-    for (const [idx, extra] of [
-      ['stale-same', ['--prior-rounds', '1', '--prior-full', '1']],
-      ['updated-fresh', ['--prior-rounds', '2', '--prior-full', '2']],
-      ['bare-fresh', []],
-    ] as const) {
-      const tryOut = path.join(runsRoot, `fresh1-try-${idx}`);
-      const res = f1.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', tryOut, '--pass', `p-${idx}`, '--', '--gate-tagged', '0', ...extra]);
-      expect(res.status, `attempt ${idx}`).toBe(3);
-      if (fs.existsSync(path.join(tryOut, 'pass-manifest.json'))) actualDispatches++;
-    }
-    expect(actualDispatches).toBe(1);
-    expect(readBranchRoundSummary(f1.dir, f1.env)!.rounds).toBe(2);
-
-    // Valid post-loop targeted-only check stays admitted at 2/2.
+    // Valid post-loop targeted-only check stays admitted after two rounds.
     const oldPatch = JSON.parse(String(f1.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).stdout)).targeted.targeted_patch_id;
     f1.commitFile('docs/billing.md', '# Billing\n\ncharge() now caps spend at 50 USD.\n', 'docs: add billing claim');
     const targetedOut = path.join(runsRoot, 'fresh1-targeted');
@@ -1071,11 +1085,28 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(String(dispT.stdout)).toMatch(/^NEXT: targeted /m);
     expect(readBranchRoundSummary(f1.dir, f1.env)!.rounds).toBe(2);
 
-    // C. Live callers with omitted planFlags ([]) on hosted GitHub remote with open 2/2 PR:
-    //    (C1) gstack-ship-preflight persists PR history so later runPass(planFlags:[]) / bare plan / bare dispatch stay blocked even if gh later disappears;
-    //    (C2) direct runPass(planFlags:[]) and direct render WITHOUT prior preflight still discover and persist 2/2 PR history before launching any subagent or manifest.
+    // Restart attempts with old run ID, fresh run ID, stale --prior-rounds 1, updated --prior-rounds 2, and bare call all refuse on recorded scope drift (0 extra full dispatches).
+    markScopeDrift(f1);
+    for (const [idx, extra] of [
+      ['stale-same', ['--prior-rounds', '1', '--prior-full', '1']],
+      ['updated-fresh', ['--prior-rounds', '2', '--prior-full', '2']],
+      ['bare-fresh', []],
+    ] as const) {
+      const tryOut = path.join(runsRoot, `fresh1-try-${idx}`);
+      const res = f1.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', tryOut, '--pass', `p-${idx}`, '--', '--gate-tagged', '0', ...extra]);
+      expect(res.status, `attempt ${idx}`).toBe(3);
+      expect(String(res.stdout), `attempt ${idx}`).toContain(SCOPE_DRIFT);
+      if (fs.existsSync(path.join(tryOut, 'pass-manifest.json'))) actualDispatches++;
+    }
+    expect(actualDispatches).toBe(1);
+    expect(readBranchRoundSummary(f1.dir, f1.env)!.rounds).toBe(2);
+
+    // C. Live callers with omitted planFlags ([]) on hosted GitHub remote with an open PR whose last run recorded a scope-drift stop:
+    //    (C1) gstack-ship-preflight persists PR history so a later bare plan keeps the count, and runPass(planFlags:[]) / bare dispatch refuse when gh later fails;
+    //    (C2) direct runPass(planFlags:[]) and direct render WITHOUT prior preflight still discover the stop and persist PR history before launching any subagent or manifest.
+    const prStop = (head: string, run: string) => JSON.stringify({ head, run, mark: 'stop', reason: `PR_ROUND_CAP: convergence stopped (stop_captain_rescope: ${SCOPE_DRIFT})` });
     const prBodyJson = path.join(runsRoot, 'pr-body-live.json');
-    fs.writeFileSync(prBodyJson, JSON.stringify({ body: fs.readFileSync(prBody2, 'utf8') }));
+    fs.writeFileSync(prBodyJson, JSON.stringify({ body: fs.readFileSync(prBody2, 'utf8').replace(`${JSON.stringify(r1)}\n`, `${JSON.stringify(r1)}\n${prStop(r2.head, r2.run)}\n`) }));
     const wireHostedPr = (fx: Fixture, prNumber: string) => {
       const ghUrl = 'https://github.com/fx/fx.git';
       fx.git('config', `url.${fx.bare}.insteadOf`, ghUrl);
@@ -1089,26 +1120,28 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
       return { stubDir, envWithGh: { ...fx.env, PATH: stubDir + path.delimiter + (fx.env.PATH ?? '') } };
     };
 
-    // C1: preflight -> remove gh -> live Capy runPass with planFlags:[] + bare plan + bare dispatch pass all refuse (0 subagents, 0 manifests).
+    // C1: preflight -> gh starts failing -> live Capy runPass with planFlags:[] + bare dispatch pass refuse (0 subagents, 0 manifests); the bare plan keeps the persisted count.
     const fLive1 = makeFixture('feat-live-preflight-omit-flags');
-    const { envWithGh: envLive1 } = wireHostedPr(fLive1, '92');
+    const { stubDir: stubLive1, envWithGh: envLive1 } = wireHostedPr(fLive1, '92');
     const pfLive = fLive1.run('gstack-ship-preflight', ['--base', 'main'], { PATH: envLive1.PATH! });
     expect(pfLive.status, String(pfLive.stdout) + String(pfLive.stderr)).toBe(0);
     expect(String(pfLive.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
     expect(readBranchRoundSummary(fLive1.dir, fLive1.env)!.rounds).toBe(2);
-    // Run live Capy pass program WITHOUT stub gh and WITH omitted planFlags: []!
-    const hLive1 = host(fLive1.dir, fLive1.env);
+    // Run live Capy pass program with gh failing and WITH omitted planFlags: []!
+    fs.writeFileSync(path.join(stubLive1, 'gh'), '#!/bin/sh\necho "gh: lookup failed" >&2\nexit 1\n', { mode: 0o755 });
+    const hLive1 = host(fLive1.dir, envLive1);
     const live1Out = path.join(runsRoot, 'live1-capy-omit');
     const capyLive1 = await runPass(hLive1, { base: 'main', out: live1Out, pass: 'p1', planFlags: [] });
-    expect(capyLive1).toContain('STOP: PR_ROUND_CAP:');
+    expect(capyLive1).toContain('STOP: PR_HISTORY_UNAVAILABLE:');
     expect(hLive1.creates).toHaveLength(0);
     expect(fs.existsSync(path.join(live1Out, 'pass-manifest.json'))).toBe(false);
-    expect(String(fLive1.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']).stdout)).toContain('NEXT: stop (PR_ROUND_CAP:');
-    const bareDisp1 = fLive1.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'live1-disp-omit'), '--pass', 'p2', '--', '--gate-tagged', '0']);
+    const barePlan1 = String(fLive1.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0'], { PATH: envLive1.PATH! }).stdout);
+    expect(barePlan1).toContain('pr_rounds=2');
+    const bareDisp1 = fLive1.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'live1-disp-omit'), '--pass', 'p2', '--', '--gate-tagged', '0'], { PATH: envLive1.PATH! });
     expect(bareDisp1.status).toBe(3);
     expect(fs.existsSync(path.join(runsRoot, 'live1-disp-omit', 'pass-manifest.json'))).toBe(false);
 
-    // C2: NO prior preflight -> direct live Capy runPass with planFlags: [] discovers 2/2 PR history, persists it, and blocks (0 subagents, 0 manifests).
+    // C2: NO prior preflight -> direct live Capy runPass with planFlags: [] discovers the PR stop, persists PR history, and blocks (0 subagents, 0 manifests).
     const fLive2 = makeFixture('feat-live-direct-omit-flags');
     const { envWithGh: envLive2 } = wireHostedPr(fLive2, '93');
     expect(readBranchRoundSummary(fLive2.dir, fLive2.env)!.rounds).toBe(0);
@@ -1119,8 +1152,9 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(hLive2.creates).toHaveLength(0);
     expect(fs.existsSync(path.join(live2Out, 'pass-manifest.json'))).toBe(false);
     expect(readBranchRoundSummary(fLive2.dir, fLive2.env)!.rounds).toBe(2);
+    expect(String(fLive2.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']).stdout)).toMatch(/^NEXT: stop \(PR_ROUND_CAP:/m);
 
-    // C3: NO prior preflight -> direct bare gstack-review-dispatch render discovers 2/2 PR history and refuses (exit 3, 0 prompts).
+    // C3: NO prior preflight -> direct bare gstack-review-dispatch render discovers the PR stop and refuses (exit 3, 0 prompts).
     const fLive3 = makeFixture('feat-live-direct-render');
     const { envWithGh: envLive3 } = wireHostedPr(fLive3, '94');
     const live3Out = path.join(runsRoot, 'live3-render');
@@ -1130,7 +1164,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(fs.existsSync(live3Out)).toBe(false);
     expect(readBranchRoundSummary(fLive3.dir, fLive3.env)!.rounds).toBe(2);
 
-    // C4 (R4 G3): persist failure on known 2/2 PR history (both unwritable state path and held gate lock) MUST fail closed across preflight, live runPass(planFlags:[]), and render.
+    // C4 (R4 G3): persist failure on known PR history (both unwritable state path and held gate lock) MUST fail closed across preflight, live runPass(planFlags:[]), and render.
     const fLock = makeFixture('feat-live-persist-fail');
     const { envWithGh: envLock } = wireHostedPr(fLock, '95');
     const badStateFile = path.join(runsRoot, 'not-a-dir-state');
@@ -1140,7 +1174,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(String(pfPersistFail.stdout)).toContain('could not persist PR #95 review history');
     const rendPersistFail = fLock.run('gstack-review-dispatch', ['render', '--role', 'specialist', '--name', 'correctness', '--base', 'main', '--diff-base', fLock.mergeBase(), '--out', path.join(runsRoot, 'lock-render')], { PATH: envLock.PATH!, GSTACK_STATE_ROOT: badStateFile });
     expect(rendPersistFail.status).toBe(3);
-    expect(String(rendPersistFail.stdout)).toContain('PR_ROUND_CAP:');
+    expect(String(rendPersistFail.stdout)).toContain('STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED');
     expect(fs.existsSync(path.join(runsRoot, 'lock-render'))).toBe(false);
     // Simulate a held .git/gstack-gate-disposition.lock during live Capy runPass(planFlags:[]): must STILL refuse before launch.
     const gateLockDir = path.join(fLock.dir, '.git', 'gstack-gate-disposition.lock');
@@ -1149,14 +1183,14 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
       const hLock = host(fLock.dir, envLock);
       const lockOut = path.join(runsRoot, 'lock-capy');
       const capyLock = await runPass(hLock, { base: 'main', out: lockOut, pass: 'p1', planFlags: [] });
-      expect(capyLock).toContain('STOP: PR_ROUND_CAP:');
+      expect(capyLock).toContain('STOP: PR_HISTORY_PERSIST_FAILED:');
       expect(hLock.creates).toHaveLength(0);
       expect(fs.existsSync(path.join(lockOut, 'pass-manifest.json'))).toBe(false);
     } finally {
       fs.rmSync(gateLockDir, { recursive: true, force: true });
     }
 
-    // C5 (R4 G4 + passes=0, rounds=2): persisted 1/2 PR history followed by remote cross-worker bump to 2/2 (passes=0, rounds=2) with omitted planFlags:[] MUST block without preflight.
+    // C5 (R4 G4 + passes=0, rounds=2): persisted 1-round PR history followed by a remote cross-worker bump to 2 rounds (passes=0, rounds=2) and a recorded stop, with omitted planFlags:[] MUST block without preflight.
     const fBump = makeFixture('feat-live-cross-worker-bump');
     const prBodyDynamic = path.join(runsRoot, 'pr-body-bump.json');
     const outPass1Body = `## Summary\n\nOne outside-only pass.\n\n\`\`\`gstack-ship-receipt\n${JSON.stringify({ schema_version: 1, head: '1'.repeat(40), run: 'w1', review_loop: { passes: 0, blocking_found: 0, deferred: 0, rounds: 1 } })}\n\`\`\`\n`;
@@ -1172,8 +1206,8 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(pfBump1.status, String(pfBump1.stderr)).toBe(0);
     expect(String(pfBump1.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 1 --prior-full 1');
     expect(readBranchRoundSummary(fBump.dir, fBump.env)!.rounds).toBe(1);
-    // Remote worker bumps PR body from 1/2 -> 2/2 (passes=0, rounds=2); this checkout skips preflight and omits planFlags:[].
-    fs.writeFileSync(prBodyDynamic, JSON.stringify({ body: outPass2Body }));
+    // Remote worker bumps PR body from 1 to 2 rounds (passes=0, rounds=2) and records its stop; this checkout skips preflight and omits planFlags:[].
+    fs.writeFileSync(prBodyDynamic, JSON.stringify({ body: `${outPass2Body}\n\`\`\`gstack-receipt-runs\n${prStop('2'.repeat(40), 'w2')}\n\`\`\`\n` }));
     const hBump = host(fBump.dir, envBump);
     const bumpOut = path.join(runsRoot, 'bump-capy');
     const capyBump = await runPass(hBump, { base: 'main', out: bumpOut, pass: 'p1', planFlags: [] });
@@ -1182,7 +1216,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(fs.existsSync(path.join(bumpOut, 'pass-manifest.json'))).toBe(false);
     expect(readBranchRoundSummary(fBump.dir, fBump.env)!.rounds).toBe(2);
 
-    // C6: Fresh holder reading PR body with passes=0, rounds=2 preserves cumulative 2 without double-counting and blocks 3rd dispatch.
+    // C6: Fresh holder reading PR body with passes=0, rounds=2 preserves cumulative 2 without double-counting and dispatches the third round.
     const fFreshZeroPass = makeFixture('feat-fresh-passes0-rounds2');
     const prBodyZeroPass = path.join(runsRoot, 'pr-body-passes0-rounds2.md');
     fs.writeFileSync(prBodyZeroPass, outPass2Body);
@@ -1191,12 +1225,12 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(String(histZeroPass.stdout)).toMatch(/^PR_REVIEW_HISTORY: pr=#97 rounds=2 full=2 /m);
     expect(String(histZeroPass.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
     const dispZeroPass = fFreshZeroPass.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'zero-pass-try'), '--pass', 'p1', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']);
-    expect(dispZeroPass.status).toBe(3);
-    expect(String(dispZeroPass.stdout)).toContain('PR_ROUND_CAP:');
-    expect(readBranchRoundSummary(fFreshZeroPass.dir, fFreshZeroPass.env)!.rounds).toBe(2);
+    expect(dispZeroPass.status, String(dispZeroPass.stdout) + String(dispZeroPass.stderr)).toBe(0);
+    expect(String(dispZeroPass.stdout)).not.toContain('PR_ROUND_CAP:');
+    expect(readBranchRoundSummary(fFreshZeroPass.dir, fFreshZeroPass.env)!.rounds).toBe(3);
   }, 180_000);
 
-  test('4j: Step 11 outside-only prior round (no Step 9 review row) counts as 1 cumulative round, preserves zero local Step 9, binds correction to new revision, and blocks 3rd dispatch', () => {
+  test('4j: Step 11 outside-only prior round (no Step 9 review row) counts as 1 cumulative round, preserves zero local Step 9, binds correction to new revision, and admits a 3rd dispatch', () => {
     const f = makeFixture('feat-step11-only-docs');
     const runsRoot = mkTmp('br-cap-4j-');
 
@@ -1250,10 +1284,10 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(String(planText.stdout)).toContain('PASS_COUNT: finished=0 next_pass=1');
     expect(String(planText.stdout)).toMatch(/REVIEW_PLAN: class=docs .* pr_rounds=1 /);
     expect(String(planText.stdout)).toContain(`REVIEW_EVIDENCE: none head=${fixed.head} tree=${fixed.tree}`);
-    expect(String(planText.stdout)).toContain('rounds=1/2');
+    expect(String(planText.stdout)).toContain('rounds=1 (');
     const planJson = JSON.parse(String(f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--last', 'full', '--pass', '0', '--pass1-depth', 'light', '--range-base', orig.head, '--adversarial-ran', '--fixed-blocking', '--prior-rounds', '1', '--prior-full', '1', '--json']).stdout));
     expect(planJson.branch_round_cap.rounds).toBe(1);
-    expect(planJson.branch_round_cap.cap).toBe(2);
+    expect(planJson.branch_round_cap.cap).toBeNull();
     expect(planJson.branch_round_cap.blocked).toBe(false);
     expect(planJson.branch_round_cap.head).toBe(fixed.head);
     expect(planJson.branch_round_cap.tree).toBe(fixed.tree);
@@ -1268,12 +1302,14 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(afterR2.rounds).toBe(2);
     expect(afterR2.evidence.valid).toBe(true);
 
-    // Any 3rd dispatch attempt (old or fresh run ID) is blocked with PR_ROUND_CAP (zero duplicate/third send).
+    // A 3rd dispatch on a new commit is admitted and counts once on top of the two rounds.
+    f.commitFile('docs/bench.md', `# Benchmark\n\nSee [source](docs/evidence.md) (updated).\n\n${timings}\n`, 'docs: follow-up edit');
     const outR3 = path.join(runsRoot, 'docs-r3');
     const dispR3 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outR3, '--pass', 'p3', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']);
-    expect(dispR3.status).toBe(3);
-    expect(String(dispR3.stdout)).toContain('PR_ROUND_CAP:');
-    expect(fs.existsSync(path.join(outR3, 'pass-manifest.json'))).toBe(false);
+    expect(dispR3.status, String(dispR3.stdout) + String(dispR3.stderr)).toBe(0);
+    expect(String(dispR3.stdout)).not.toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(path.join(outR3, 'pass-manifest.json'))).toBe(true);
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(3);
   }, 180_000);
 
   test('4k: official voices_only dispatch pass (2->15 docs shape, manifest+ledger, skill=adversarial-review, 0 Step 9) counts 1 round and preserves passes=0/rounds=2; standalone pre-review stays 0; normal multi-row counts once', () => {
@@ -1352,9 +1388,9 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(fp2).not.toBe(fp1);
     expect(String(plan2.stdout)).toContain('PASS_COUNT: finished=0 next_pass=1');
     expect(String(plan2.stdout)).toContain(`REVIEW_EVIDENCE: none head=${c2.head} tree=${c2.tree}`);
-    expect(String(plan2.stdout)).toContain('rounds=1/2');
+    expect(String(plan2.stdout)).toContain('rounds=1 (');
 
-    // Second official voices_only pass reaches 2/2 (still 0 Step 9 rows); gstack-ship-receipt stop writes passes=0, rounds=2 and blocks any 3rd send BEFORE manifest creation locally and on a fresh holder.
+    // Second official voices_only pass reaches 2 rounds (still 0 Step 9 rows); gstack-ship-receipt stop writes passes=0, rounds=2 with the open blocker and blocks a fresh holder BEFORE manifest creation.
     const out2 = path.join(runsRoot, 'voices-p2');
     const disp2 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', out2, '--pass', 'p2', '--voices', '--', '--gate-tagged', '0', '--last', 'full', '--pass', '0', '--range-base', c1.head, '--adversarial-ran', '--fixed-blocking']);
     expect(disp2.status, String(disp2.stderr)).toBe(0);
@@ -1366,19 +1402,11 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     }, 'adversarial-review');
     expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
 
-    // Exact CLI regression: restart via --pass p3-voices --voices WITHOUT flags on the SAME head H2 MUST block BEFORE creating any manifest.
-    const p3SameHeadOut = path.join(runsRoot, 'p3-voices-same-head');
-    const disp3VoicesSame = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p3SameHeadOut, '--pass', 'p3-voices', '--voices']);
-    expect(disp3VoicesSame.status).toBe(3);
-    expect(String(disp3VoicesSame.stdout)).toContain('PR_ROUND_CAP:');
-    expect(fs.existsSync(path.join(p3SameHeadOut, 'pass-manifest.json'))).toBe(false);
-    expect(fs.existsSync(p3SameHeadOut)).toBe(false);
-
     const stopBody = path.join(runsRoot, 'stop-body-2to15.md');
     fs.writeFileSync(stopBody, '## Summary\n\nBuild guide update.\n');
     const stopped = f.run('gstack-ship-receipt', ['stop', '--body', stopBody, '--run', 'docs-2to15-r2', '--since', since]);
     expect(stopped.status, String(stopped.stderr)).toBe(0);
-    // Fresh worker reading stopBody sees rounds=2, full=2 despite passes=0, and blocks --pass p3-voices --voices without flags BEFORE manifest creation.
+    // Fresh worker reading stopBody sees rounds=2, full=2 despite passes=0, and the stop's open blocker blocks --pass p3-voices --voices without flags BEFORE manifest creation.
     const freshHolder = makeFixture('feat-fresh-holder-2to15');
     const freshHist = freshHolder.run('gstack-ship-receipt', ['history', '--body', stopBody, '--pr', '98']);
     expect(freshHist.status, String(freshHist.stderr)).toBe(0);
@@ -1398,17 +1426,26 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(fs.existsSync(path.join(freshVoicesOut, 'pass-manifest.json'))).toBe(false);
     expect(fs.existsSync(freshVoicesOut)).toBe(false);
 
-    // Local 3rd send on a subsequent commit via both plain pass and --pass p3-voices --voices without flags also refuses BEFORE manifest creation.
+    // Exact CLI regression: restart via --pass p3-voices --voices WITHOUT flags on the SAME head H2 counts as the 3rd round, never as part of the 2nd.
+    const p3SameHeadOut = path.join(runsRoot, 'p3-voices-same-head');
+    const disp3VoicesSame = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p3SameHeadOut, '--pass', 'p3-voices', '--voices']);
+    expect(disp3VoicesSame.status, String(disp3VoicesSame.stdout) + String(disp3VoicesSame.stderr)).toBe(0);
+    expect(String(disp3VoicesSame.stdout)).not.toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(path.join(p3SameHeadOut, 'pass-manifest.json'))).toBe(true);
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(3);
+
+    // Sends on a subsequent commit via both plain pass and --pass p3-voices --voices without flags are admitted too.
     f.commitFile('docs/guide.md', '# Build Guide\n\n- Cold build: 12ms\n- Peak memory: 256ms\n\nSee [build evidence](docs/build-evidence.md) (updated).\n', 'docs: follow-up tweak');
     const p3NewHeadVoicesOut = path.join(runsRoot, 'p3-voices-new-head');
     const disp3NewHeadVoices = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p3NewHeadVoicesOut, '--pass', 'p3-voices', '--voices']);
-    expect(disp3NewHeadVoices.status).toBe(3);
-    expect(String(disp3NewHeadVoices.stdout)).toContain('PR_ROUND_CAP:');
-    expect(fs.existsSync(path.join(p3NewHeadVoicesOut, 'pass-manifest.json'))).toBe(false);
+    expect(disp3NewHeadVoices.status, String(disp3NewHeadVoices.stdout) + String(disp3NewHeadVoices.stderr)).toBe(0);
+    expect(String(disp3NewHeadVoices.stdout)).not.toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(path.join(p3NewHeadVoicesOut, 'pass-manifest.json'))).toBe(true);
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(4);
     const disp3 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'voices-p3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
-    expect(disp3.status).toBe(3);
-    expect(String(disp3.stdout)).toContain('PR_ROUND_CAP:');
-    expect(fs.existsSync(path.join(runsRoot, 'voices-p3', 'pass-manifest.json'))).toBe(false);
+    expect(disp3.status, String(disp3.stdout) + String(disp3.stderr)).toBe(0);
+    expect(String(disp3.stdout)).not.toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(path.join(runsRoot, 'voices-p3', 'pass-manifest.json'))).toBe(true);
 
     // 2. Locked pre-review nonexecution/stop negative control: bare standalone adversarial-review with NO official dispatch stays 0 rounds.
     const fBare = makeFixture('feat-bare-prereview-adv');

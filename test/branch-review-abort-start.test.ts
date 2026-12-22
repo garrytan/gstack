@@ -157,7 +157,7 @@ function makePassDir(root: string, name: string, manifest: Record<string, unknow
 }
 
 describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
-  test('1. 0-reader orphan start at rounds=2/2 + read_only_review deadlocks before abort and recovers cleanly', () => {
+  test('1. 0-reader orphan start after two rounds + approved read_only_review deadlocks before abort and recovers cleanly', () => {
     const f = makeFixture('feat/orphan-readonly', 'two-clean');
     const auth = f.runBin(APPROVALS, ['add', '--ask', `read_only ${f.c3.head}`, '--scope', `read_only_review ${f.c3.head}`, '--words', `Approved read-only at ${f.c3.head}`, '--by', 'Captain']);
     expect(auth.code, auth.err).toBe(0);
@@ -169,7 +169,7 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
 
     const outBlocked = path.join(f.root, 'out-blocked');
     fs.mkdirSync(outBlocked);
-    const blocked = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outBlocked, '--pass', 'p3', '--diff-base', f.c2.head, '--', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', f.c2.head, '--pass1-depth', 'light', '--read-only']);
+    const blocked = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outBlocked, '--pass', 'p3', '--diff-base', f.c2.head, '--', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', f.c2.head, '--pass1-depth', 'light', '--post-review']);
     expect(blocked.code).toBe(3);
     expect(blocked.out + blocked.err).toContain('AMBIGUOUS_REVIEW_START');
 
@@ -196,7 +196,7 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
 
     const outRecovered = path.join(f.root, 'out-recovered');
     fs.mkdirSync(outRecovered);
-    const recovered = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outRecovered, '--pass', 'p3', '--diff-base', f.c2.head, '--', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', f.c2.head, '--pass1-depth', 'light', '--read-only']);
+    const recovered = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outRecovered, '--pass', 'p3', '--diff-base', f.c2.head, '--', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', f.c2.head, '--pass1-depth', 'light', '--post-review']);
     expect(recovered.code, recovered.out + recovered.err).toBe(0);
     expect(recovered.out + recovered.err).toContain('READ_ONLY_VERIFICATION: authorized');
 

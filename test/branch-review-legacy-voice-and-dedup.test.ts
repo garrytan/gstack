@@ -2,23 +2,23 @@
  * Deterministic regressions for legacy pre-ledger via:ship voice rows and
  * modern same-pass sibling voice deduplication:
  *  - Legacy pre-ledger via:ship adversarial-review / edge-case-audit rows count
- *    natively as 1/2 (remaining=1) without requiring <branch>-review-rounds.json,
+ *    natively as 1 round without requiring <branch>-review-rounds.json,
  *    preserving exact original commit_full/tree attribution and blocking findings
- *    so Round 2 succeeds and Round 3 fails closed at PR_ROUND_CAP (2/2).
+ *    so later rounds dispatch on the full count (telemetry, never a stop).
  *  - Modern same-pass sibling adversarial-review / edge-case-audit rows on a
  *    commit/tree/pass already covered by skill:review deduplicate/merge into that
- *    same round (1/2, not 2/2) without dropping real blocking findings and without
+ *    same round (1, not 2) without dropping real blocking findings and without
  *    emitting a non-file-scoped ?:: placeholder; Pass 2 dispatch succeeds.
  *  - Standalone non-via:ship reviews, unexecuted disabled/skipped stubs, and bare
  *    non-execution rows stay 0 rounds, while two genuine distinct via:ship
- *    adversarial-review rounds enforce PR_ROUND_CAP (2/2) fail-closed.
+ *    adversarial-review rounds count as 2 and Round 3 dispatches as the third.
  *
- * Value: protects=pre-ledger via:ship voice round retention (1/2, remaining=1),
+ * Value: protects=pre-ledger via:ship voice round retention (1 round),
  * exact historical head/tree attribution on receipt write, modern same-pass sibling
- * dedup without ?:: placeholders, and fail-closed 2/2 enforcement;
- * fails_when=pre-ledger via:ship adversarial-review resets 1/2 to 0/2, same-pass
- * review+adversarial-review double-counts to 2/2 or emits ?::, standalone non-ship
- * reviews burn ship rounds, two real rounds under-count below 2/2, or merging a
+ * dedup without ?:: placeholders, and an exact cumulative count;
+ * fails_when=pre-ledger via:ship adversarial-review resets 1 round to 0, same-pass
+ * review+adversarial-review double-counts to 2 or emits ?::, standalone non-ship
+ * reviews burn ship rounds, two real rounds under-count below 2, or merging a
  * sibling voice row drops real blocking findings;
  * why_new=exercises the pre-ledger absent-rounds-json boundary and same-pass
  * review+voice dedup/blocker-preservation boundary directly;
@@ -151,7 +151,7 @@ function makeFixture(branch = 'docs/sdk-prereqs-main'): Fixture {
 }
 
 describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () => {
-  test('Positive 1 (pre-ledger 1/2 regression fixture): absent <branch>-review-rounds.json preserves rounds=1/2, remaining=1, original head/tree, Round 2 succeeds, Round 3 fails closed', () => {
+  test('Positive 1 (pre-ledger one-round regression fixture): absent <branch>-review-rounds.json preserves rounds=1, original head/tree, Rounds 2 and 3 dispatch on the cumulative count', () => {
     const f = makeFixture('docs/sdk-prereqs-legacy-1of2');
     const loc = branchRoundsPath(f.dir, f.env);
     expect(fs.existsSync(loc.file)).toBe(false);
@@ -198,7 +198,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     // Commit trimmed Round 2 candidate on current branch.
     const rev2 = f.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nRepository-verified prerequisites only.\n', 'docs: trim to verified prerequisites');
 
-    // Summary asserts BOTH rounds=1/2 AND remaining=1 round, with exact original head/tree & blocking finding preserved.
+    // Summary asserts rounds=1, with exact original head/tree & blocking finding preserved.
     const preSummary = readBranchRoundSummary(f.dir, f.env)!;
     expect(preSummary.rounds).toBe(1);
     expect(preSummary.full).toBe(1);
@@ -211,30 +211,28 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     expect(preSummary.unresolved_blockers).toEqual(['docs/DEVICE_GUIDE.md:41:unsupported-citation']);
     expect(preSummary.evidence.valid).toBe(false);
 
-    // gstack-ship-preflight --base main emits PR_REVIEW_HISTORY (rounds=1 cap=2), PR_REVIEW_FLAGS, and PR_REVIEW_ROUTE: full (1 remaining).
+    // gstack-ship-preflight --base main emits PR_REVIEW_HISTORY (rounds=1), PR_REVIEW_FLAGS, and PR_REVIEW_ROUTE: full.
     const leaseDir = path.join(f.workDir, 'leases');
     const preflight = f.run('gstack-ship-preflight', ['--base', 'main', '--run', 'legacy-r2'], { GSTACK_LEASE_DIR: leaseDir });
     expect(preflight.status, preflight.out + preflight.err).toBe(EXIT.ok);
     expect(preflight.out).toContain('PR_REVIEW_HISTORY: pr=none branch=docs/sdk-prereqs-legacy-1of2 rounds=1 full=1');
     expect(preflight.out).toContain('PR_REVIEW_FLAGS: --prior-rounds 1 --prior-full 1');
-    expect(preflight.out).toContain('PR_REVIEW_ROUTE: full');
-    expect(preflight.out).toContain('1 full review round remains');
-    expect(preflight.out).toContain('rounds=1/2');
+    expect(preflight.out).toContain('PR_REVIEW_ROUTE: full (branch docs/sdk-prereqs-legacy-1of2 has 1 prior review round(s); round counts are telemetry-only, no review round limit)');
+    expect(preflight.out).toContain('rounds=1 (');
 
-    // Bare gstack-review-plan --base main (without --prior-rounds!) sees 1 spent round (pr_rounds=1, rounds=1/2, remaining=1).
+    // Bare gstack-review-plan --base main (without --prior-rounds!) sees 1 spent round (pr_rounds=1, rounds=1).
     const planText = f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
     expect(planText.status, planText.out + planText.err).toBe(EXIT.ok);
     expect(planText.out).toContain('pr_rounds=1');
-    expect(planText.out).toContain('rounds=1/2');
-    expect(planText.out).toContain('full round 2 of 2');
+    expect(planText.out).toContain('rounds=1 (');
+    expect(planText.out).toMatch(/^NEXT: full /m);
     expect(planText.out).not.toContain('PR_ROUND_CAP:');
     const planJson = JSON.parse(f.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).out);
     expect(planJson.branch_round_cap.rounds).toBe(1);
-    expect(planJson.branch_round_cap.cap).toBe(2);
-    expect(planJson.branch_round_cap.cap - planJson.branch_round_cap.rounds).toBe(1);
+    expect(planJson.branch_round_cap.cap).toBeNull();
     expect(planJson.branch_round_cap.blocked).toBe(false);
 
-    // Round 2 dispatch SUCCEEDS (1 remaining -> 2/2).
+    // Round 2 dispatch SUCCEEDS.
     const p2Out = path.join(f.workDir, 'run/p2');
     const disp2 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--', '--gate-tagged', '0']);
     expect(disp2.status, disp2.out + disp2.err).toBe(EXIT.ok);
@@ -281,15 +279,16 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     expect(priorEntry?.head).not.toBe(rev2.head);
     expect(prReviewHistory(bodyText)).toMatchObject({ rounds: 2, full: 2, heads: 2, first_full: legacyHead });
 
-    // Round 3 MUST still fail closed at PR_ROUND_CAP (2/2) with zero manifest created.
+    // Round 3 on a new commit dispatches and counts on top of the legacy round.
     f.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nThird unreviewed edit.\n', 'docs: third edit');
     const p3Out = path.join(f.workDir, 'run/p3');
     const disp3 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p3Out, '--pass', 'p3', '--', '--gate-tagged', '0']);
-    expect(disp3.status).toBe(EXIT.refused);
-    expect(disp3.out + disp3.err).toContain('PR_ROUND_CAP:');
-    expect(fs.existsSync(p3Out)).toBe(false);
+    expect(disp3.status, disp3.out + disp3.err).toBe(EXIT.ok);
+    expect(disp3.out + disp3.err).not.toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(path.join(p3Out, 'pass-manifest.json'))).toBe(true);
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(3);
 
-    // Legacy via:ship edge-case-audit without <branch>-review-rounds.json also counts natively as 1/2 (remaining=1).
+    // Legacy via:ship edge-case-audit without <branch>-review-rounds.json also counts natively as 1 round.
     const fEdge = makeFixture('docs/legacy-edge-case-1of2');
     const edgeHead = '74eedbb400000000000000000000000000000010';
     const edgeTree = 'b5ae8c2300000000000000000000000000000020';
@@ -308,7 +307,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     expect(edgeSummary.records[0]?.tree).toBe(edgeTree);
   }, 120_000);
 
-  test('Positive 2 (modern same-pass sibling dedup): Pass 1 review + adversarial-review on same SHA/pass stays 1/2, emits zero ?:: placeholder, self-heals stale ?:: refusal, and Pass 2 dispatch succeeds', () => {
+  test('Positive 2 (modern same-pass sibling dedup): Pass 1 review + adversarial-review on same SHA/pass stays 1 round, emits zero ?:: placeholder, self-heals stale ?:: refusal, and Pass 2 dispatch succeeds', () => {
     const f = makeFixture('feat/modern-same-pass-dedup');
     const h1 = f.head();
     const t1 = f.tree();
@@ -371,7 +370,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     // Commit Pass 1 fix -> H2/T2.
     const rev2 = f.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nFixed after Pass 1.\n', 'fix: address pass 1');
 
-    // Reconciled round count is 1/2 (NOT 2/2) and emits ZERO ?:: placeholder!
+    // Reconciled round count is 1 (NOT 2) and emits ZERO ?:: placeholder!
     const afterP1 = readBranchRoundSummary(f.dir, f.env)!;
     expect(afterP1.rounds).toBe(1);
     expect(afterP1.cap - afterP1.rounds).toBe(1);
@@ -504,7 +503,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     expect(summary.records).toEqual([]);
   });
 
-  test('Negative 2: two distinct commits/rounds with via:ship adversarial-review count as 2/2 and enforce PR_ROUND_CAP fail-closed', () => {
+  test('Negative 2: two distinct commits/rounds with via:ship adversarial-review count as 2 rounds and Round 3 dispatches as the third', () => {
     const f = makeFixture('feat/two-distinct-legacy-adv');
     const h1 = f.head();
     const t1 = f.tree();
@@ -532,15 +531,16 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     expect(summary.records).toHaveLength(2);
     expect(summary.records.map(r => r.head)).toEqual([h1, rev2.head]);
 
-    // Attempting Round 3 MUST fail closed with PR_ROUND_CAP before creating any manifest.
+    // Round 3 on a new commit dispatches; the count never refuses it.
     f.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nRound 3 attempt.\n', 'docs: r3');
     const p3Out = path.join(f.workDir, 'run/p3');
     const disp3 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p3Out, '--pass', 'p3', '--', '--gate-tagged', '0']);
-    expect(disp3.status).toBe(EXIT.refused);
-    expect(disp3.out + disp3.err).toContain('PR_ROUND_CAP:');
-    expect(fs.existsSync(p3Out)).toBe(false);
+    expect(disp3.status, disp3.out + disp3.err).toBe(EXIT.ok);
+    expect(disp3.out + disp3.err).not.toContain('PR_ROUND_CAP:');
+    expect(fs.existsSync(path.join(p3Out, 'pass-manifest.json'))).toBe(true);
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(3);
 
-    // Distinct explicit passes (pass: 1 and pass: 2) on the exact same commit/tree also count as 2/2.
+    // Distinct explicit passes (pass: 1 and pass: 2) on the exact same commit/tree also count as 2 rounds.
     const fSameTree = makeFixture('feat/two-passes-same-tree');
     const sh1 = fSameTree.head();
     const st1 = fSameTree.tree();
@@ -944,7 +944,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     expect(mPassAfter.mode).toBe('read-only-verify');
   }, 60_000);
 
-  test('Negative 5: genuinely stopped rounds, hard stops, non-ancestor HEADs, dirty trees, unapproved HEADs, and active HEAD voice blockers still fail closed', () => {
+  test('Negative 5: genuinely stopped rounds never earn the read-only pass; hard stops, non-ancestor HEADs, dirty trees, unapproved HEADs, and active HEAD voice blockers still fail closed', () => {
     const dispatchStub = (f: Fixture, passId: string) => {
       const outDir = path.join(f.workDir, passId);
       fs.mkdirSync(outDir, { recursive: true });
@@ -1062,7 +1062,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     expect(hardGate.allowed).toBe(false);
     expect(hardGate.reason).toContain('stop_retroactive_unlock_forbidden');
 
-    // 5c. Explicitly stopped/incomplete skill=review rows (status="stopped" / completed=false) MUST stay status="stopped" even when sibling voice rows attach open blockers, keeping read_only_review blocked.
+    // 5c. Explicitly stopped/incomplete skill=review rows (status="stopped" / completed=false) MUST stay status="stopped" even when sibling voice rows attach open blockers: an approved read_only_review gets an ordinary counted round, never the read-only pass.
     const fStopped = makeFixture('feat/explicit-stopped-voice-neg');
     const sH1 = fStopped.head(), sT1 = fStopped.tree();
     dispatchStub(fStopped, 'p1');
@@ -1107,7 +1107,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       'add', '--ask', `ro ${sH3}`, '--scope', `read_only_review ${sH3}`,
       '--words', `Approved read-only at ${sH3}`, '--by', 'Maintainer', '--outcome', 'approved',
     ]).status).toBe(EXIT.ok);
-    expect(evaluateDispatchGate(fStopped.dir, fStopped.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+    expect(evaluateDispatchGate(fStopped.dir, fStopped.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })).toMatchObject({ allowed: true, mode: 'normal' });
 
     // 5d. Non-ancestor HEAD (diverged branch reset off main) MUST fail closed even with valid Captain read_only_review approval.
     const div = seedMovedCommitFixture('feat/non-ancestor-voice-neg');
@@ -1119,7 +1119,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     ]).status).toBe(EXIT.ok);
     expect(evaluateDispatchGate(div.f.dir, div.f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
 
-    // 5e. Cancelled/aborted/uncaptured or omitted-completed review rows with direct-folded voice blockers MUST stay status="stopped" and fail closed.
+    // 5e. Cancelled/aborted/uncaptured or omitted-completed review rows with direct-folded voice blockers MUST stay status="stopped" and never earn the read-only pass.
     const fCancel = makeFixture('feat/cancelled-aborted-direct-fold');
     const xH1 = fCancel.head(), xT1 = fCancel.tree();
     dispatchStub(fCancel, 'p1');
@@ -1164,7 +1164,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       'add', '--ask', `ro ${xH3}`, '--scope', `read_only_review ${xH3}`,
       '--words', `Approved read-only at ${xH3}`, '--by', 'Maintainer', '--outcome', 'approved',
     ]).status).toBe(EXIT.ok);
-    expect(evaluateDispatchGate(fCancel.dir, fCancel.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+    expect(evaluateDispatchGate(fCancel.dir, fCancel.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })).toMatchObject({ allowed: true, mode: 'normal' });
 
     // 5f. Explicitly stopped rounds whose sibling voice rows carry unlocated/anonymous blockers MUST stay status="stopped" while preserving unlocated_blocking=true.
     const fUnloc = makeFixture('feat/stopped-unlocated-voice-neg');
@@ -1216,7 +1216,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       'add', '--ask', `ro ${uH3}`, '--scope', `read_only_review ${uH3}`,
       '--words', `Approved read-only at ${uH3}`, '--by', 'Maintainer', '--outcome', 'approved',
     ]).status).toBe(EXIT.ok);
-    expect(evaluateDispatchGate(fUnloc.dir, fUnloc.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+    expect(evaluateDispatchGate(fUnloc.dir, fUnloc.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })).toMatchObject({ allowed: true, mode: 'normal' });
 
     // 5g. Duplicate same-pass cancelled row (dupPassIdx) and pre-ledger stopped rows without dispatchStub (pushedIdx) stay status="stopped".
     const fDupPre = makeFixture('feat/dup-and-preledger-stopped');
@@ -1267,9 +1267,9 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       'add', '--ask', `ro ${dH3}`, '--scope', `read_only_review ${dH3}`,
       '--words', `Approved read-only at ${dH3}`, '--by', 'Maintainer', '--outcome', 'approved',
     ]).status).toBe(EXIT.ok);
-    expect(evaluateDispatchGate(fDupPre.dir, fDupPre.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+    expect(evaluateDispatchGate(fDupPre.dir, fDupPre.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })).toMatchObject({ allowed: true, mode: 'normal' });
 
-    // 5h. Independent status="clean" guard checks: uncaptured binding, omitted completed, omitted review_binding, and narrowed fix-range rows MUST stay status="stopped" and fail closed.
+    // 5h. Independent status="clean" guard checks: uncaptured binding, omitted completed, omitted review_binding, and narrowed fix-range rows MUST stay status="stopped" and never earn the read-only pass.
     const fGuards = makeFixture('feat/clean-binding-completed-guards');
     const gH1 = fGuards.head(), gT1 = fGuards.tree();
     dispatchStub(fGuards, 'p1');
@@ -1312,9 +1312,9 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       'add', '--ask', 'ro ' + gH3, '--scope', 'read_only_review ' + gH3,
       '--words', 'Approved read-only at ' + gH3, '--by', 'Maintainer', '--outcome', 'approved',
     ]).status).toBe(EXIT.ok);
-    expect(evaluateDispatchGate(fGuards.dir, fGuards.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+    expect(evaluateDispatchGate(fGuards.dir, fGuards.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })).toMatchObject({ allowed: true, mode: 'normal' });
 
-    // 5h-2. Unbound (missing review_binding) and fix-range rows with status="clean", completed=true + voice blockers MUST stay status="stopped" and fail closed.
+    // 5h-2. Unbound (missing review_binding) and fix-range rows with status="clean", completed=true + voice blockers MUST stay status="stopped" and never earn the read-only pass.
     const fUnbound = makeFixture('feat/unbound-and-fixrange-guards');
     const bH1 = fUnbound.head(), bT1 = fUnbound.tree();
     dispatchStub(fUnbound, 'p1');
@@ -1356,7 +1356,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       'add', '--ask', 'ro ' + bH3, '--scope', 'read_only_review ' + bH3,
       '--words', 'Approved read-only at ' + bH3, '--by', 'Maintainer', '--outcome', 'approved',
     ]).status).toBe(EXIT.ok);
-    expect(evaluateDispatchGate(fUnbound.dir, fUnbound.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+    expect(evaluateDispatchGate(fUnbound.dir, fUnbound.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })).toMatchObject({ allowed: true, mode: 'normal' });
 
     // 5i. Later same-pass stopped/cancelled duplicate row (dupPassIdx) MUST clear promotableFoldIdx so neither direct-folded nor coveredIdx voice blockers promote the pass.
     const fSticky = makeFixture('feat/dup-pass-clears-promotable');
@@ -1413,7 +1413,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       'add', '--ask', 'ro ' + kH3, '--scope', 'read_only_review ' + kH3,
       '--words', 'Approved read-only at ' + kH3, '--by', 'Maintainer', '--outcome', 'approved',
     ]).status).toBe(EXIT.ok);
-    expect(evaluateDispatchGate(fSticky.dir, fSticky.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+    expect(evaluateDispatchGate(fSticky.dir, fSticky.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })).toMatchObject({ allowed: true, mode: 'normal' });
 
     // 5i-2. movedCommit changed-binding review followed by same-pass stopped duplicate MUST clear promotableFoldIdx before coveredIdx voice fold.
     const fStickyMoved = makeFixture('feat/dup-pass-moved-clears-promotable');
@@ -1458,7 +1458,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       'add', '--ask', 'ro ' + smH3, '--scope', 'read_only_review ' + smH3,
       '--words', 'Approved read-only at ' + smH3, '--by', 'Maintainer', '--outcome', 'approved',
     ]).status).toBe(EXIT.ok);
-    expect(evaluateDispatchGate(fStickyMoved.dir, fStickyMoved.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+    expect(evaluateDispatchGate(fStickyMoved.dir, fStickyMoved.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })).toMatchObject({ allowed: true, mode: 'normal' });
 
     // 5j. Non-converged incomplete, status="completed", and unchanged-tree changed rows MUST NOT promote to issues_found or certify evidence/scoped-priors when a voice blocker folds in.
     const fInc = makeFixture('feat/incomplete-voice-never-certifies');
@@ -1598,7 +1598,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     const elseSum3 = readBranchRoundSummary(fElse.dir, fElse.env)!;
     expect(elseSum3.evidence.valid).toBe(false);
 
-    // 5l. dupPassIdx transition-table regressions: (a) stopped -> verified clean recovers clean/valid; (b) clean -> clean+anonVoice -> cancelled stays stopped & refuses read_only_review; (c) changed+anonVoice -> verified clean stays issues_found without ruled_certifiable.
+    // 5l. dupPassIdx transition-table regressions: (a) stopped -> verified clean recovers clean/valid; (b) clean -> clean+anonVoice -> cancelled stays stopped & earns no read-only pass; (c) changed+anonVoice -> verified clean stays issues_found without ruled_certifiable.
     const fRec = makeFixture('feat/dup-pass-stopped-to-clean');
     const rH1 = fRec.head(), rT1 = fRec.tree();
     dispatchStub(fRec, 'p1');
@@ -1621,7 +1621,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     expect(recSum.records[0]?.status).toBe('clean');
     expect(recSum.evidence.valid).toBe(true);
 
-    // 5l-2. clean -> verified clean + anonVoice -> cancelled MUST stay stopped (not ownIssues) and refuse read_only_review on descendant.
+    // 5l-2. clean -> verified clean + anonVoice -> cancelled MUST stay stopped (not ownIssues) and earn no read-only pass on descendant.
     const fAnonCan = makeFixture('feat/dup-pass-anon-voice-then-cancelled');
     const acH1 = fAnonCan.head(), acT1 = fAnonCan.tree();
     dispatchStub(fAnonCan, 'p1');
@@ -1677,7 +1677,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       'add', '--ask', 'ro ' + acH3, '--scope', 'read_only_review ' + acH3,
       '--words', 'Approved read-only at ' + acH3, '--by', 'Maintainer', '--outcome', 'approved',
     ]).status).toBe(EXIT.ok);
-    expect(evaluateDispatchGate(fAnonCan.dir, fAnonCan.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+    expect(evaluateDispatchGate(fAnonCan.dir, fAnonCan.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })).toMatchObject({ allowed: true, mode: 'normal' });
 
     // 5l-3. changed + anonVoice -> verified clean MUST enter dupPassIdx, stay issues_found (not clean), and MUST NOT set ruled_certifiable.
     const fChgClean = makeFixture('feat/dup-pass-changed-anon-to-clean');
