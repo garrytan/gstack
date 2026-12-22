@@ -34,7 +34,9 @@ a second time.
   commit red ([release_gate](../../docs/ship-policy.md#release-gate)).
 - **A gap `stable` already has goes in the release notes, with an owner and a
   date.** It holds a release only if the release makes it worse, or if the
-  repository's owner has to accept it.
+  repository's owner has to accept it. The cut lists each paid test the gate found
+  failing on both under **Known problems** in the notes; add the owner and the date
+  there.
 - **The owner is asked at most once per release**, and only about something new
   and serious. Settle the list of gaps before asking.
 - **Reviews are not repeated.** What the merged pull requests' reviews and
@@ -266,7 +268,7 @@ gh workflow run weekly-release.yml -f daily=true -f dry_run=false
 | `DAILY: cut (…)`, then the plan and `TAG:` / `STABLE:` / `RELEASE:` | exit 0 (1 if a cut step fails) | plan, exit 0 |
 | `DAILY: no-op: …` or `DAILY: wait: …` | exit 0, notice | exit 0, notice |
 | `NO_RELEASE_PR: …` or `STABLE_STALE: …` | exit 1, error | exit 0, warning |
-| any other refusal (a freeze, `NO_GREEN_COMMIT`, `FLOOR_UNKNOWN`, a non-fast-forward, a version tagged on an unrelated commit) | exit 1, as for any cut | as for any dry run |
+| any other refusal (a freeze, `NO_GREEN_COMMIT`, `FLOOR_UNKNOWN`, a non-fast-forward, a version tagged on an unrelated commit) | exit 1, as for any cut | exit 0, warning |
 
 ## The 72-hour floor
 
@@ -523,8 +525,9 @@ A pull request that touches `.github/workflows/weekly-release.yml`,
 `crew/scripts/release-cadence.ts`, `lib/changelog-fragments.ts` or `crew/lib/release-benchmark.ts` runs the same dry run against main as its own job
 (`Dry run against main`, read-only token), once plain and once as the daily
 check, so a change to the release tooling is exercised against real check runs
-before it merges. There it only warns: `main`'s own release state is no reason to
-stop a pull request. The same refusals still stop a real cut.
+before it merges. A dry run prints a refusal as a warning and exits 0, because
+`main`'s own release state is no reason to stop a pull request. A crash or bad
+arguments still fail it, and the same refusal stops a real cut.
 
 <a id="rolling-stable-back"></a>
 ## Rolling stable back

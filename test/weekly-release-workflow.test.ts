@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import { FLOOR_HOURS, SCHEDULED_GRACE_HOURS } from '../crew/scripts/release-cut';
 import { FORCED_AFTER_HOURS, IMPORTANT_FLOOR_HOURS, REGULAR_DAYS } from '../crew/scripts/release-cadence';
 
-type Step = { name?: string; 'continue-on-error'?: boolean; uses?: string; if?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
+type Step = { name?: string; uses?: string; if?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
 type Job = { name?: string; if?: string; permissions?: Record<string, string>; 'timeout-minutes'?: number; steps: Step[] };
 type Workflow = { on: Record<string, any>; concurrency: { group: string; 'cancel-in-progress': boolean }; permissions?: unknown; jobs: Record<string, Job> };
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -93,8 +93,7 @@ describe('weekly-release.yml', () => {
     expect(plan.run).toContain(BUN_RUN + ' --repo "$GITHUB_REPOSITORY" --summary "$GITHUB_STEP_SUMMARY" --dry-run\n');
     expect(plan.run).toContain(BUN_RUN + ' --repo "$GITHUB_REPOSITORY" --summary "$GITHUB_STEP_SUMMARY" --dry-run --daily\n');
     expect(plan.run).not.toContain('--ref');
-    expect(plan['continue-on-error']).toBe(true);
-    expect(JSON.stringify(wf.jobs.cut)).not.toContain('continue-on-error');
+    expect(JSON.stringify(wf.jobs)).not.toContain('continue-on-error');
     for (const job of Object.values(wf.jobs)) {
       expect(job['timeout-minutes']).toBe(20);
       for (const step of job.steps) if (step.run) expect(step.run).not.toMatch(/\b(bun install|bun test|EVALS=)/);

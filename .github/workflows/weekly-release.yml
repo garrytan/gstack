@@ -166,9 +166,7 @@ jobs:
         with:
           bun-version: 1.4.2
 
-      # Warns only: main's own release state is no reason to stop a pull request. The cut job's refusals still stop a release.
       - name: Plan only
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

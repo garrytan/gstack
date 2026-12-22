@@ -326,7 +326,8 @@ describe('release-cut: planning', () => {
       expect(cliList.status, cliList.stdout + cliList.stderr).toBe(1);
       expect(cliList.stdout.split('\n')[0]).toBe('REFUSED: cannot list ' + NOTES_REF + ': fatal: corrupt notes tree');
       const cliListDry = runCli('if [ "$1" = "notes" ] && [ "$3" = "list" ]; then echo "fatal: corrupt notes tree" >&2; exit 128; fi', '--dry-run');
-      expect(cliListDry.status, cliListDry.stdout + cliListDry.stderr).toBe(1);
+      expect(cliListDry.status, cliListDry.stdout + cliListDry.stderr).toBe(0);
+      expect(cliListDry.stdout.split('\n')[0]).toStartWith('REFUSED: cannot list ');
       const cliCat = runCli('if [ "$1" = "cat-file" ] && [ "$2" = "blob" ] && [ "$3" = "' + redBlob + '" ]; then echo "fatal: missing blob object" >&2; exit 128; fi');
       expect(cliCat.status, cliCat.stdout + cliCat.stderr).toBe(1);
       expect(cliCat.stdout.split('\n')[0]).toContain('REFUSED: cannot read note ' + redBlob.slice(0, 12));
@@ -406,6 +407,14 @@ describe('release-cut: the release gate\'s verdicts (crew/lib/release-gate.ts re
     const gated = planRelease({ repo: f.repo, git: f.git, gh: f.gh });
     expect(gated.ok, JSON.stringify(gated)).toBe(true);
     if (gated.ok) { expect(gated.plan.sha).toBe(head); expect(gated.plan.via).toBe('release gate run 77'); }
+    expect(gated.ok && gated.plan.notes).not.toContain('Known problems');
+    // A case that fails on stable too is let through by the gate, so the notes name it without anyone remembering to; by either route in.
+    note(f, { ...release(head, 'GREEN', 78), existing_red: ['case-a', 'case-b'] }, head);
+    for (const checks of [f.state.checks[head]!, GREEN]) {
+      f.state.checks[head] = checks;
+      const known = planRelease({ repo: f.repo, git: f.git, gh: f.gh });
+      expect(known.ok && known.plan.notes).toContain('### Known problems\n\nThese checks fail in this release. They also failed on the stable release it was compared with.\n\n- `case-a`\n- `case-b`\n');
+    }
     f.state.checks[head] = [...GREEN.filter(c => c.name !== BACKSTOP_CHECK), { name: 'quality', status: 'completed', conclusion: 'failure' }];
     const red = planRelease({ repo: f.repo, git: f.git, gh: f.gh });
     if (red.ok) expect(red.plan.sha).not.toBe(head);
@@ -721,7 +730,7 @@ describe('release-cut: train evidence gates a commit whose backstop never settle
     expect(cli.status, cli.stdout + cli.stderr).toBe(0);
     expect(cli.stdout.split('\n')[0]).toBe('CANDIDATE: ' + head + ' (' + git(f.seed, 'show', '-s', '--format=%cs', head) + ') [hotfix: --ref] gated by train t9');
     const unnamed = run('--repo', f.repo, '--dry-run', '--ref', head, '--required-check', 'ci', '--backstop-check', 'nightly-backstop');
-    expect(unnamed.status).toBe(1);
+    expect(unnamed.status).toBe(0);
     expect(unnamed.stdout.split('\n')[0]).toBe('REFUSED: --ref ' + head.slice(0, 12) + ' is not green: nightly-backstop concluded neutral');
   });
 });
@@ -1005,11 +1014,11 @@ describe.skipIf(process.platform === 'win32')('release-cut: the workflow entry p
     const shim = path.join(f.base, 'shim');
     fs.mkdirSync(shim);
     fs.writeFileSync(path.join(shim, 'gh'), '#!/usr/bin/env bash\necho "gh $*" >> "' + path.join(f.base, 'gh.log') + '"\ncase "$*" in\n' + ciShimCases(GREEN) + '  "release view v1.0.3 "*) echo \'{\"tagName\":\"v1.0.3\"}\' ;;\n  *) exit 1 ;;\nesac\n', { mode: 0o755 });
-    const run = (...args: string[]) => spawnSync(process.execPath, [...bunIsolationArgs(), 'run', path.join(path.resolve(import.meta.dir, '..', '..'), 'crew', 'scripts', 'release-cut.ts'), ...args],
-      { cwd: f.work, encoding: 'utf8', timeout: 60_000, env: cliEnv(shim) });
+    const run = (env: Record<string, string>, ...args: string[]) => spawnSync(process.execPath, [...bunIsolationArgs(), 'run', path.join(path.resolve(import.meta.dir, '..', '..'), 'crew', 'scripts', 'release-cut.ts'), ...args],
+      { cwd: f.work, encoding: 'utf8', timeout: 60_000, env: cliEnv(shim, env) });
 
     const summary = path.join(f.base, 'summary.md');
-    const dry = run('--repo', f.repo, '--dry-run', '--summary', summary);
+    const dry = run({}, '--repo', f.repo, '--dry-run', '--summary', summary);
     expect(dry.status, dry.stdout + dry.stderr).toBe(0);
     expect(dry.stdout).toContain('CANDIDATE: ' + f.shas['1.0.3'] + ' (');
     expect(dry.stdout).toContain('VERSION: 1.0.3 -> tag v1.0.3');
@@ -1027,30 +1036,37 @@ describe.skipIf(process.platform === 'win32')('release-cut: the workflow entry p
     expect(releaseCalls.filter(l => !l.startsWith('gh release list --repo ' + BENCHMARK.repo + ' '))).toEqual([]);
     expect(dry.stdout).toContain('BENCHMARK: unreadable (gh release list failed');
 
-    const usage = run('--dry-run');
+    const usage = run({}, '--dry-run');
     expect(usage.status).toBe(2);
     expect(usage.stderr).toContain('usage: release-cut.ts --repo owner/name');
 
     git(f.seed, 'tag', 'v1.0.3', f.shas['1.0.3']!);
     git(f.seed, 'push', '-q', 'origin', 'refs/tags/v1.0.3', f.shas['1.0.3'] + ':refs/heads/stable');
     f.refresh();
-    const quiet = run('--repo', f.repo, '--dry-run');
+    const quiet = run({}, '--repo', f.repo, '--dry-run');
     expect(quiet.status, quiet.stdout + quiet.stderr).toBe(0);
     expect(quiet.stdout.split('\n')[0]).toBe('NOTHING_NEW: origin/main ' + f.shas['1.0.3']!.slice(0, 12) + ' is already released as v1.0.3; nothing newer is green');
 
-    const refused = run('--repo', f.repo, '--dry-run', '--ref', f.shas['1.0.1']!);
-    expect(refused.status).toBe(1);
-    expect(refused.stdout).toContain('REFUSED: non-fast-forward');
+    const refusal = ['--repo', f.repo, '--ref', f.shas['1.0.1']!];
+    for (const [args, status, level] of [[['--dry-run'], 0, 'warning'], [[], 1, 'error']] as const) {
+      const refused = run({ GITHUB_ACTIONS: 'true' }, ...refusal, ...args);
+      expect(refused.status, refused.stdout + refused.stderr).toBe(status);
+      expect(refused.stdout).toContain('REFUSED: non-fast-forward');
+      expect(refused.stdout).toContain('::' + level + ' title=release-cut REFUSED::');
+    }
+    const crashed = run({}, ...refusal, '--dry-run', '--summary', path.join(f.base, 'no-such-directory', 'summary.md'));
+    expect(crashed.status).toBe(1);
+    expect(crashed.stderr).toContain('ENOENT');
 
     // Nothing green: the real cut goes red (exit 1), a dry run has answered (exit 0) and names every skip.
     fs.writeFileSync(path.join(shim, 'gh'), '#!/usr/bin/env bash\ncase "$*" in\n' + ciShimCases(GREEN.filter(c => c.name !== BACKSTOP_CHECK)) + '  *) exit 1 ;;\nesac\n', { mode: 0o755 });
     git(f.seed, 'push', '-q', '--delete', 'origin', 'stable', 'refs/tags/v1.0.3');
     f.refresh(); git(f.work, 'tag', '-d', 'v1.0.3');
-    const noneDry = run('--repo', f.repo, '--dry-run');
+    const noneDry = run({}, '--repo', f.repo, '--dry-run');
     expect(noneDry.status, noneDry.stdout + noneDry.stderr).toBe(0);
     expect(noneDry.stdout.split('\n')[0]).toContain('NO_GREEN_COMMIT: no green commit among 4 on origin/main');
     expect(noneDry.stdout).toContain('SKIPPED: ' + f.shas['1.0.3']!.slice(0, 12) + ': no ' + BACKSTOP_CHECK + ' check run');
-    const noneCut = run('--repo', f.repo);
+    const noneCut = run({}, '--repo', f.repo);
     expect(noneCut.status).toBe(1);
     expect(execFileSync('git', ['ls-remote', f.origin, 'refs/heads/stable', 'refs/tags/*'], { encoding: 'utf8', timeout: 30_000 }).trim()).toBe('');
   });

@@ -129,8 +129,8 @@ function parseJson<T>(r: { status: number | null; stdout: string }): T | null {
 export type Verdict = { green: true; via: string } | { green: false; why: string; pending: boolean };
 interface CheckRun { id?: number; name: string; status: string; conclusion: string | null }
 
-/** Main commits a green, merging or merged train record lists in merged[], by sha and by tree, each naming the train; `release` and `red` map a commit the release gate passed or failed to its run (crew/lib/release-gate.ts). */
-export interface TrainEvidence { bySha: Map<string, string>; byTree: Map<string, string>; release?: Map<string, string>; red?: Map<string, string> }
+/** Main commits a green, merging or merged train record lists in merged[], by sha and by tree, each naming the train; `release` and `red` map a commit the release gate passed or failed to its run, and `existing` a passed one to the cases that also fail on stable (crew/lib/release-gate.ts). */
+export interface TrainEvidence { bySha: Map<string, string>; byTree: Map<string, string>; release?: Map<string, string>; red?: Map<string, string>; existing?: Map<string, string[]> }
 export interface GateOptions { requiredCheck?: string; backstopCheck?: string; evidence?: TrainEvidence; treeOf?: (sha: string) => string | null }
 
 /**
@@ -189,7 +189,7 @@ export type TrainNotes =
   | { ok: false; error: string; freeze: null; evidence: TrainEvidence };
 interface NoteRecord {
   kind?: string; state?: string; nonce?: string; merged?: Array<{ sha?: string; tree?: string }>; cleared_at?: string | null; reason?: string; train?: string;
-  sha?: string; verdict?: string; run?: { id?: number } | null; main?: { sha?: string } | null;
+  sha?: string; verdict?: string; run?: { id?: number } | null; existing_red?: string[]; main?: { sha?: string } | null;
 }
 type NoteRecordsResult = { ok: true; records: NoteRecord[] } | { ok: false; error: string };
 
@@ -233,7 +233,7 @@ export function readTrainNotes(git: Git, notesRef = NOTES_REF): TrainNotes {
   const read = readNoteRecords(git, NOTES_LOCAL, notesRef);
   if (!read.ok) return { ok: false, error: read.error, freeze: null, evidence: empty() };
   if (read.records.length === 0) return { ok: true, error: null, freeze: null, evidence: empty() };
-  const evidence: TrainEvidence = { bySha: new Map(), byTree: new Map(), release: new Map(), red: new Map() };
+  const evidence: TrainEvidence = { bySha: new Map(), byTree: new Map(), release: new Map(), red: new Map(), existing: new Map() };
   let freeze: string | null = null;
   let backstopMain: string | null = null;
   for (const r of read.records) {
@@ -243,6 +243,7 @@ export function readTrainNotes(git: Git, notesRef = NOTES_REF): TrainNotes {
     }
     if (r.kind === 'release' && typeof r.sha === 'string' && /^[0-9a-f]{40}$/.test(r.sha)) {
       if (r.verdict === 'GREEN' || r.verdict === 'RED') evidence[r.verdict === 'GREEN' ? 'release' : 'red']!.set(r.sha, String(r.run?.id ?? '?'));
+      if (r.verdict === 'GREEN' && r.existing_red?.length) evidence.existing!.set(r.sha, r.existing_red);
     }
     if (r.kind !== 'train' || typeof r.nonce !== 'string' || !r.nonce || !['green', 'merging', 'merged'].includes(r.state ?? '')) continue;
     for (const m of Array.isArray(r.merged) ? r.merged : []) {
@@ -668,7 +669,7 @@ export function planRelease(o: PlanOptions): PlanResult {
   const changelog = git(['show', sha + ':CHANGELOG.md']);
   const date = git(['show', '-s', '--format=%cs', sha]).out;
   const hotfix = Boolean(o.ref || incidentRecord);
-  const written = releaseNotes({ repo, name, version, date, prevVersion, prevTag, entries: changelog.ok ? changelogEntries(changelog.out) : [], hotfix, first: !before, exception, sources: changeSources(git, before, sha) });
+  const written = releaseNotes({ repo, name, version, date, prevVersion, prevTag, entries: changelog.ok ? changelogEntries(changelog.out) : [], hotfix, first: !before, exception, stillFailing: trains.evidence.existing?.get(sha), sources: changeSources(git, before, sha) });
   if (!written.ok) return { ok: false, code: 'NOTES_MISSING', sha, message: written.why };
   if (incidentRecord && !incidentRecord.endsWith(' notes=' + createHash('sha256').update(written.body).digest('hex'))) return { ok: false, code: 'REFUSED', message: 'INCIDENT_PARTIAL: release notes differ from the annotated tag; crew/docs/release-cut.md#incident-partial' };
   const notes = written.body + (incidentRecord ? '\n\n' + incidentRecord + '\n' : '');
@@ -854,12 +855,11 @@ if (import.meta.main) {
   }
   if (!planned.ok) {
     emit([planned.code + ': ' + planned.message, ...(planned.next ? ['NEXT_ALLOWED: ' + planned.next] : []), ...(planned.skipped ?? []).map(s => 'SKIPPED: ' + s), ...(planned.plan ? describePlan(planned.plan, false, repo) : [])]);
-    // A dry run that finds nothing green or no release PR has done its job,
-    // and so has a floor hold on a dry run or on the schedule: the policy
-    // working, not a fault. Every other refusal goes red so someone looks.
-    const hold = (planned.code === 'REFUSED_FLOOR' && (dryRun || scheduled)) || (planned.code === 'NO_RELEASE_PR' && dryRun);
-    if (planned.code !== 'NOTHING_NEW' && planned.code !== 'NO_GREEN_COMMIT') annotate(hold ? (planned.code === 'NO_RELEASE_PR' ? 'warning' : 'notice') : 'error', planned.code, planned.code + ': ' + planned.message + (planned.next ? ' NEXT_ALLOWED: ' + planned.next : ''));
-    process.exit(planned.code === 'NOTHING_NEW' || (dryRun && planned.code === 'NO_GREEN_COMMIT') || hold ? 0 : 1);
+    // A dry run that is refused has done its job, so it warns; a crash or bad arguments still fail it. A floor
+    // hold on the schedule is the policy working, not a fault. Every other refusal goes red so someone looks.
+    const hold = dryRun || (planned.code === 'REFUSED_FLOOR' && scheduled);
+    if (planned.code !== 'NOTHING_NEW' && (dryRun || planned.code !== 'NO_GREEN_COMMIT')) annotate(dryRun ? 'warning' : hold ? 'notice' : 'error', planned.code, planned.code + ': ' + planned.message + (planned.next ? ' NEXT_ALLOWED: ' + planned.next : ''));
+    process.exit(planned.code === 'NOTHING_NEW' || hold ? 0 : 1);
   }
   // The weekly benchmark (crew/lib/release-benchmark.ts): every cut plan prints its BENCHMARK: line; with
   // BENCHMARK.hold on, a standing HOLD waits, goes red or refuses the cut as benchmarkGate says.
