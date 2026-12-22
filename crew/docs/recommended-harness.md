@@ -243,10 +243,11 @@ one place, and run it once by hand before enabling it.
 
 `.github/workflows/weekly-release.yml` ("Stable release") runs
 `crew/scripts/release-cut.ts --daily` every day at 14:00 UTC: a regular cut on Monday
-and Thursday, an important change's cut after 24 hours and a forced cut when
+and Thursday, an important change's cut after 23 hours and a forced cut when
 `stable` is a week old ([the daily check](release-cut.md#the-daily-check)). It never
 moves `stable` more than once in 72 hours otherwise, except for a verified
-security or regression fix (`--security` or `--regression`, with `--ref`): it takes the newest green commit on main's first-parent history
+security fix (`--security`, with `--ref`), which inside 23 hours of the last release
+also needs the owner's approval (`--security-approval`): it takes the newest green commit on main's first-parent history
 (its required check succeeded, the backstop check succeeded, every check run
 completed and none failed, no active freeze), tags it `v<VERSION>`, publishes a
 GitHub Release whose notes list every change in the CHANGELOG versions since

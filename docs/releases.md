@@ -2,13 +2,13 @@
 
 gstack publishes tagged releases on the `stable` channel alongside continuous merges on `main`. New installs and team-mode installs follow `stable` by default; contributor checkouts and Capy crew machines follow `main`. For a short weekly digest of user-visible changes, see [docs/weekly/](weekly/).
 
-> **Cutting or rolling back a release as a maintainer?** The automated release workflow, daily check, 72-hour floor, security/regression exceptions, weekly benchmark gate, dry runs, and rollback runbook live in [crew/docs/release-cut.md](../crew/docs/release-cut.md).
+> **Cutting or rolling back a release as a maintainer?** The automated release workflow, daily check, 23-hour gap and 72-hour floor, security exception, weekly benchmark gate, dry runs, and rollback runbook live in [crew/docs/release-cut.md](../crew/docs/release-cut.md).
 
 ## Channels
 
 | Channel | Follows | Who |
 |---|---|---|
-| `stable` | `refs/heads/stable`: the twice-weekly release (at most once per 72 hours), an important change's cut within about a day (24-hour floor), a forced cut when it is a week old, plus any security or regression cut off-cycle | new installs, team mode (`./setup --team`) |
+| `stable` | `refs/heads/stable`: the twice-weekly release (at most once per 72 hours), an important change's cut within about a day, a forced cut when it is a week old, plus any security cut off-cycle; two releases are never less than 23 hours apart, except a security release the owner approved | new installs, team mode (`./setup --team`) |
 | `main` | every merge to main | contributor checkouts, installs set up before stable became the default, Capy crew machines |
 
 The config key is `update_channel` (`bin/gstack-config`):
@@ -101,10 +101,10 @@ Both paths fast-forward to your configured channel ref (`origin/stable` or `orig
 ## Release cadence and weekly highlights
 
 - **Regular cuts:** `stable` updates on Monday and Thursday (at most once every 72 hours) from the newest green, gated commit on `main`.
-- **Urgent fixes:** important bug fixes can promote within about 24 hours, and verified security or regression fixes can cut off-cycle.
+- **Urgent fixes:** important bug fixes, regressions included, can promote within about a day, and verified security fixes can cut off-cycle. Two stable releases are never less than 23 hours apart, except a security release the owner approved.
 - **Release notes and weekly digests:** every release creates an annotated `v<VERSION>` tag and a GitHub Release listing one plain-English line per change with its PR link. For a quick weekly summary of the biggest user-visible changes, read [docs/weekly/](weekly/).
 
 ## For maintainers
 
 <a id="weekly-benchmark"></a><a id="release-notes"></a>
-The release-cut runbook — including [what a release is](../crew/docs/release-cut.md#what-a-release-is), [release notes](../crew/docs/release-cut.md#release-notes), [the daily check](../crew/docs/release-cut.md#the-daily-check), [the 72-hour floor](../crew/docs/release-cut.md#the-72-hour-floor), [security](../crew/docs/release-cut.md#security-releases) and [regression](../crew/docs/release-cut.md#regression-releases) cuts, [weekly benchmark](../crew/docs/release-cut.md#weekly-benchmark) holding, [manual hotfix cuts](../crew/docs/release-cut.md#cutting-a-release-by-hand-hotfixes), [dry runs](../crew/docs/release-cut.md#dry-runs), [rolling stable back](../crew/docs/release-cut.md#rolling-stable-back), and [outcome codes](../crew/docs/release-cut.md#outcomes) — lives in [crew/docs/release-cut.md](../crew/docs/release-cut.md).
+The release-cut runbook — including [what a release is](../crew/docs/release-cut.md#what-a-release-is), [release notes](../crew/docs/release-cut.md#release-notes), [the daily check](../crew/docs/release-cut.md#the-daily-check), [the 23-hour gap and the 72-hour floor](../crew/docs/release-cut.md#the-23-hour-gap), [security](../crew/docs/release-cut.md#security-releases) cuts, [weekly benchmark](../crew/docs/release-cut.md#weekly-benchmark) holding, [manual hotfix cuts](../crew/docs/release-cut.md#cutting-a-release-by-hand-hotfixes), [dry runs](../crew/docs/release-cut.md#dry-runs), [rolling stable back](../crew/docs/release-cut.md#rolling-stable-back), and [outcome codes](../crew/docs/release-cut.md#outcomes) — lives in [crew/docs/release-cut.md](../crew/docs/release-cut.md).

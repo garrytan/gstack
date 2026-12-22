@@ -1,0 +1,275 @@
+/**
+ * release-gap (free): two stable releases are never less than 23 hours apart, however the cut was started (crew/docs/release-cut.md#the-23-hour-gap).
+ * One timeline per test: a real bare origin, real plans and cuts, gh faked, and a clock that dates the tags and the releases. The race runs the CLI twice at once.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { bunIsolationArgs } from '../../lib/bun-isolation';
+import { cutRelease, planDaily, planRelease, type Gh, type Git, type PlanResult } from '../scripts/release-cut';
+import { ciRest, ciShimCases } from '../../test/helpers/ci-attempts-fixture';
+
+const ROOT = path.resolve(import.meta.dir, '..', '..');
+const H = 3_600_000, M = 60_000;
+const GAP = 23 * H;
+const GREEN = [{ name: 'free-tests', status: 'completed', conclusion: 'success' }, { name: 'main-backstop', status: 'completed', conclusion: 'success' }];
+const TUESDAY = Date.parse('2026-12-15T14:01:00Z');
+const roots: string[] = [];
+afterEach(() => { for (const r of roots.splice(0)) fs.rmSync(r, { recursive: true, force: true }); });
+
+type Run = { daily?: boolean; scheduled?: boolean; ref?: string; security?: string; securityApproval?: string };
+const SCHEDULE: Run = { daily: true, scheduled: true };
+const DAILY_BY_HAND: Run = { daily: true };
+
+/** main and stable at a released v1.0.0, dated by the clock. */
+function world(start = TUESDAY) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-gap-'));
+  roots.push(root);
+  const origin = path.join(root, 'origin.git'), work = path.join(root, 'work');
+  const clock = { now: start };
+  const env = () => { const at = Math.floor(clock.now / 1000) + ' +0000'; return { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at }; };
+  const git: Git = (args) => { const r = spawnSync('git', args, { cwd: work, encoding: 'utf8', timeout: 30_000, env: env() }); return r.status === 0 ? { ok: true, out: r.stdout.replace(/\n$/, '') } : { ok: false, out: r.stderr.trim() }; };
+  const must = (...args: string[]) => { const r = git(args); if (!r.ok) throw new Error('git ' + args.join(' ') + ': ' + r.out); return r.out.trim(); };
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin], { timeout: 30_000, env: env() });
+  fs.mkdirSync(work);
+  must('init', '-q', '-b', 'main');
+  must('remote', 'add', 'origin', origin);
+  let log = '', patch = -1;
+  const commit = (message: string, files: Record<string, string | null>) => {
+    for (const [file, text] of Object.entries(files)) {
+      const at = path.join(work, file);
+      if (text === null) fs.rmSync(at); else { fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, text); }
+    }
+    must('add', '-A'); must('commit', '-q', '-m', message); must('push', '-q', 'origin', 'main');
+    return must('rev-parse', 'HEAD');
+  };
+  /** An important change and the release PR that stamps it; returns the stamped commit. */
+  const land = (important = 'regression') => {
+    const version = '1.0.' + ++patch;
+    log = '## [' + version + '] - 2026-12-15\n\n- **Change ' + version + '.**\n\n' + log;
+    commit('fix ' + version + ' (GHSA-2345-cfgh-jmpq)', { 'changelog.d/fix.md': '---\nimportant: ' + important + '\n---\n- **The important fix works again.**\n' });
+    return commit('release ' + version, { VERSION: version + '\n', 'CHANGELOG.md': '# Changelog\n\n' + log, 'changelog.d/fix.md': null });
+  };
+  const published = new Map<string, number>();
+  const broken = { create: false };
+  const gh: Gh = (args) => {
+    const rest = ciRest(args, { check_runs: GREEN });
+    if (rest) return rest;
+    const at = published.get(args[2]!);
+    if (args[0] === 'release' && args[1] === 'view' && at !== undefined) return { status: 0, stdout: JSON.stringify({ publishedAt: new Date(at).toISOString(), tagName: args[2] }), stderr: '' };
+    if (args[0] === 'release' && args[1] === 'create' && !broken.create) { published.set(args[2]!, clock.now); return { status: 0, stdout: '', stderr: '' }; }
+    return { status: 1, stdout: '', stderr: args[1] === 'create' ? 'HTTP 502' : 'release not found (HTTP 404)' };
+  };
+  const refresh = () => { must('fetch', '-q', 'origin', '+refs/heads/*:refs/remotes/origin/*'); must('fetch', '-q', '--tags', 'origin'); };
+  /** What the workflow does for one run at the clock's time: plan, and cut when the plan says so. */
+  const run = (o: Run, tools: { git?: Git } = {}): { cut: string | null; why: string; planned: PlanResult } => {
+    refresh();
+    const { daily, ...rest } = o;
+    const options = { repo: 'o/r', git, gh, now: () => clock.now, ...rest };
+    const day = daily ? planDaily(options) : null;
+    const planned = day ? day.planned : planRelease(options);
+    if (day?.decision && day.decision.action !== 'cut') return { cut: null, why: day.decision.lines.join('\n'), planned };
+    if (!planned.ok) return { cut: null, why: planned.code + ': ' + planned.message + '\n' + planned.next, planned };
+    const done = cutRelease(planned.plan, { repo: 'o/r', git: tools.git ?? git, gh, notesDir: root });
+    refresh();
+    return { cut: done.ok ? planned.plan.tag : null, why: done.lines.join('\n'), planned };
+  };
+  const stable = () => must('ls-remote', origin, 'refs/heads/stable').split('\t')[0]!;
+  const base = land();
+  run({});
+  if (stable() !== base) throw new Error('v1.0.0 was not released');
+  return { root, origin, work, clock, land, run, stable, published, broken, must, base, git };
+}
+
+const gaps = (published: Map<string, number>) => { const at = [...published.values()].sort((a, b) => a - b); return at.slice(1).map((t, i) => t - at[i]!); };
+
+describe.skipIf(process.platform === 'win32')('two stable releases are never less than 23 hours apart', () => {
+  // Value: protects=the 23 h minimum on the shortest path there is, an important change, for the schedule and by hand; fails_when=either kind of run cuts at 22:59,
+  // waits past 23:00, or an ordinary hand cut stops waiting 72 h; why_new=the schedule cut at 21 h and a hand-run check waited 24; seam=gh and the clock; no_claim=GitHub's cron timing
+  test('22h59m is refused and 23h00m is allowed, on the schedule and by hand; a plain hand cut still waits 72 h', () => {
+    for (const kind of [SCHEDULE, DAILY_BY_HAND]) {
+      const w = world();
+      const next = w.land();
+      w.clock.now = TUESDAY + GAP - M;
+      const early = w.run(kind);
+      expect(early.cut, early.why).toBeNull();
+      expect(early.why).toContain('NEXT_ALLOWED: 2026-12-16T13:01:00Z');
+      expect(w.stable()).toBe(w.base);
+      w.clock.now = TUESDAY + GAP;
+      const plain = w.run({ ref: next });
+      expect(plain.why).toStartWith('REFUSED_FLOOR: stable moved to v1.0.0 at 2026-12-15T14:01:00Z, 23.0 h ago; a hand-run cut needs 72 h;');
+      expect(w.run(kind).cut).toBe('v1.0.1');
+      expect(w.stable()).toBe(next);
+    }
+    const w = world();
+    const next = w.land();
+    for (const [at, cut] of [[72 * H - M, null], [72 * H, 'v1.0.1']] as const) { w.clock.now = TUESDAY + at; expect(w.run({ ref: next }).cut).toBe(cut); }
+  }, 60_000);
+
+  // Value: protects=repeated runs of every kind with something important always waiting: no two releases land inside 23 h, and one still lands about once a day; fails_when=
+  // any mix of schedule, hand-run daily, plain and --ref runs, or a retry right after a release, moves stable twice inside the gap; why_new=each path was tested alone; seam=gh and the clock;
+  // no_claim=GitHub's own scheduling
+  test('five days of overlapping runs with an important change always waiting: every gap is at least 23 h', () => {
+    const w = world();
+    for (let day = 1; day <= 5; day++) {
+      const next = w.land();
+      const base = TUESDAY + day * 24 * H;
+      // An early hand-run check, the 14:00 run started at an uneven delay, and three more runs straight after it.
+      for (const [offset, kind] of [[-5 * H, DAILY_BY_HAND], [[90, 0, 150, 5, 0][day - 1]! * M - 30 * M, SCHEDULE], [3 * H, SCHEDULE], [3 * H + M, DAILY_BY_HAND], [3 * H + 2 * M, { ref: next }], [3 * H + 3 * M, {}]] as const) {
+        w.clock.now = base + offset;
+        w.run(kind);
+      }
+    }
+    const between = gaps(w.published);
+    expect(between.length).toBeGreaterThanOrEqual(4);
+    expect(Math.min(...between), between.map(g => (g / H).toFixed(2)).join(' ')).toBeGreaterThanOrEqual(GAP);
+  }, 120_000);
+
+  // Value: protects=a retry finishing the release it started, at each place a cut can stop, though main has moved to a newer releasable commit; fails_when=the retry
+  // releases the newer commit instead, or the newer one goes out inside 23 h of it; why_new=a cut stopped before stable moved was retried on whatever was newest; seam=a refused push and a failed gh release create
+  test('a cut that stopped after its tag, or after stable moved, is finished by the retry; the newer commit waits out the gap', () => {
+    for (const stop of ['tag', 'stable'] as const) {
+      const w = world();
+      const first = w.land();
+      w.clock.now = TUESDAY + 24 * H;
+      w.broken.create = stop === 'stable';
+      const half = w.run(SCHEDULE, stop === 'tag' ? { git: (args) => (args[0] === 'push' && args.at(-1)!.endsWith(':refs/heads/stable') ? { ok: false, out: 'connection reset' } : w.git(args)) } : {});
+      expect(half.cut, half.why).toBeNull();
+      expect(w.stable()).toBe(stop === 'tag' ? w.base : first);
+      expect([...w.published.keys()]).toEqual(['v1.0.0']);
+      w.broken.create = false;
+
+      const newer = w.land();
+      w.clock.now += 10 * M;
+      const forced = w.run({ ref: newer });
+      expect(forced.why).toMatch(/^(REFUSED_FLOOR|FLOOR_UNKNOWN): /);
+      const retry = w.run(DAILY_BY_HAND);
+      expect(retry.cut, retry.why).toBe('v1.0.1');
+      expect(w.stable()).toBe(first);
+      const released = w.clock.now;
+      w.clock.now = released + GAP - M;
+      expect(w.run(SCHEDULE).cut).toBeNull();
+      w.clock.now = released + GAP;
+      expect(w.run(SCHEDULE).cut).toBe('v1.0.2');
+    }
+  }, 60_000);
+
+  // Value: protects=the rollback runbook working minutes after a release, exactly as written, and not opening a way to release twice; fails_when=the documented commands stop moving
+  // stable back, the withdrawn commit or its fix is cut inside 23 h of it, or the fix is held past that; why_new=the gap was counted from the release rolled back to; seam=gh and the clock
+  test('the documented rollback works right after a release; the fix-forward still waits 23 h from the withdrawn release', () => {
+    const w = world();
+    const bad = w.land();
+    w.clock.now = TUESDAY + 24 * H;
+    expect(w.run(SCHEDULE).cut).toBe('v1.0.1');
+    const released = w.clock.now;
+
+    const doc = fs.readFileSync(path.join(ROOT, 'crew/docs/release-cut.md'), 'utf8');
+    const block = [...doc.matchAll(/^ *```bash\n([\s\S]*?)^ *```$/gm)].map(m => m[1]!).find(b => b.includes('GOOD=$(git rev-parse'))!;
+    w.clock.now = released + 5 * M;
+    const back = spawnSync('bash', ['-euo', 'pipefail', '-c', block.replace('v<good version>', 'v1.0.0')], { cwd: w.work, encoding: 'utf8', timeout: 30_000 });
+    expect(back.status, back.stdout + back.stderr).toBe(0);
+    expect(w.stable()).toBe(w.base);
+
+    for (const kind of [SCHEDULE, {}, { ref: bad }]) { const again = w.run(kind); expect(again.cut, again.why).toBeNull(); }
+    const fix = w.land();
+    for (const at of [H, GAP - M]) {
+      w.clock.now = released + at;
+      for (const kind of [SCHEDULE, DAILY_BY_HAND, {}, { ref: fix }]) { const early = w.run(kind); expect(early.cut, early.why).toBeNull(); expect(early.why).toContain('stable was rolled back from v1.0.1, released'); }
+    }
+    expect(w.stable()).toBe(w.base);
+    w.clock.now = released + GAP;
+    expect(w.run(SCHEDULE).cut).toBe('v1.0.2');
+    expect(w.stable()).toBe(fix);
+  }, 60_000);
+
+  // Value: protects=Garry's approval, given for that release, being the only way through the gap; fails_when=a verified security cut passes inside 23 h without one, one approval covers
+  // another release, the approval is not in the public tag, it lets an ordinary cut through, or a security cut past 23 h starts needing it; why_new=--security alone passed any gap;
+  // seam=gh and the clock; no_claim=who wrote the approval text: the tool records it and cannot check
+  test('a security cut inside 23 h needs an approval naming its release; past 23 h it does not', () => {
+    const w = world();
+    const fix = w.land('security');
+    const security = 'GHSA-2345-cfgh-jmpq: tar path traversal';
+    w.clock.now = TUESDAY + GAP - M;
+    const bare = w.run({ ref: fix, security });
+    expect(bare.cut, bare.why).toBeNull();
+    expect(bare.why).toStartWith('REFUSED_FLOOR: stable moved to v1.0.0 at 2026-12-15T14:01:00Z, 23.0 h ago; two stable releases are at least 23 h apart, and a security cut inside that needs --security-approval');
+    expect(bare.why).toContain('2026-12-16T13:01:00Z without that approval');
+    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1']) {
+      const wrong = w.run({ ref: fix, security, securityApproval: other });
+      expect(wrong.why).toStartWith('REFUSED_SECURITY: the approval must name v1.0.1, the release it is for');
+    }
+    expect(w.run({ ref: fix, securityApproval: 'Garry approved v1.0.1' }).why).toStartWith('REFUSED_SECURITY: --security-approval needs --security');
+    expect(w.run({ ref: fix, security: 'urgent', securityApproval: 'Garry approved v1.0.1' }).why).toStartWith('REFUSED_SECURITY: the reason names no');
+    expect(w.stable()).toBe(w.base);
+    const approved = w.run({ ref: fix, security, securityApproval: 'Garry approved v1.0.1 on 2026-12-16:\n"ship it"' });
+    expect(approved.cut, approved.why).toBe('v1.0.1');
+    if (approved.planned.ok) expect(approved.planned.plan.floor.line).toStartWith('FLOOR: bypassed by the approved security exception (stable moved to v1.0.0');
+    expect(w.must('tag', '-l', '--format=%(contents)', 'v1.0.1')).toEndWith('Approved: Garry approved v1.0.1 on 2026-12-16: "ship it"');
+
+    const next = w.land('security');
+    w.clock.now += GAP;
+    expect(w.run({ ref: next, security }).cut).toBe('v1.0.2');
+  }, 60_000);
+
+  // Value: protects=Thursday's regular cut after a Monday one, which finishes minutes after its run started, and the week-old cut, the two reasons the scheduled slack stays on those
+  // floors; fails_when=the slack leaves them (Thursday is 71.9 h later and nothing cuts until Monday); why_new=the slack was tested as a number, not for the slot it saves;
+  // seam=gh and the clock (observed start times: 14:01 to 14:02, published 4 to 6 minutes later)
+  test('a Monday release that finishes at 14:06 does not cost Thursday its cut: 71.9 h passes only with the scheduled slack', () => {
+    const monday = Date.parse('2026-12-14T14:06:00Z');
+    const w = world(monday);
+    const next = w.land();
+    w.clock.now = monday + 72 * H - 5 * M;
+    expect(new Date(w.clock.now).toISOString()).toBe('2026-12-17T14:01:00.000Z');
+    const noSlack = w.run({ ref: next });
+    expect(noSlack.why).toStartWith('REFUSED_FLOOR: stable moved to v1.0.0 at 2026-12-14T14:06:00Z, 71.9 h ago; a hand-run cut needs 72 h;');
+    expect(w.run({ scheduled: true }).cut).toBe('v1.0.1');
+  }, 60_000);
+
+  // Value: protects=two runs that both planned before either released, the case the workflow's one-at-a-time rule normally prevents, including one started by an event this workflow does
+  // not have yet; fails_when=both publish a release, or a later run releases again; why_new=only a stable moved by hand between plan and push was tested; seam=a gh shim that holds each
+  // run between its plan and its cut until both have planned; no_claim=GitHub's concurrency groups
+  test('two runs racing from the same plan make one release, whatever started them, and the next run makes none', async () => {
+    for (const [hours, pair] of [
+      [25, [{ event: 'schedule', args: ['--daily'] }, { event: 'workflow_run', args: ['--daily'] }]],
+      [73, [{ event: 'workflow_dispatch', args: ['--ref', 0] }, { event: 'workflow_dispatch', args: ['--ref', 1] }]],
+    ] as const) {
+      const w = world(Date.now() - hours * H - M);
+      const refs = [w.land(), w.land()];
+      const state = path.join(w.root, 'state'), shim = path.join(w.root, 'shim');
+      fs.mkdirSync(state); fs.mkdirSync(shim);
+      fs.writeFileSync(path.join(state, 'v1.0.0'), JSON.stringify({ publishedAt: new Date(w.clock.now).toISOString() }));
+      fs.writeFileSync(path.join(shim, 'gh'), '#!/usr/bin/env bash\nS=' + state + '\ncase "$*" in\n' + ciShimCases(GREEN)
+        + '  "release list "*) touch "$S/planned.$$"; for _ in $(seq 1 300); do [ "$(ls "$S" | grep -c planned)" -ge 2 ] && break; sleep 0.1; done; echo "[]" ;;\n'
+        + '  "release view "*) cat "$S/$3" 2>/dev/null || { echo "release not found" >&2; exit 1; } ;;\n'
+        + '  "release create "*) set -C; { echo "{\\"publishedAt\\":\\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\\"}" > "$S/$3"; } 2>/dev/null || { echo "already exists" >&2; exit 1; } ;;\n  *) echo "HTTP 404" >&2; exit 1 ;;\nesac\n', { mode: 0o755 });
+      const cli = (n: number, event: string, args: readonly (string | number)[]) => new Promise<{ status: number | null; out: string }>((resolve) => {
+        const cwd = path.join(w.root, 'clone' + n);
+        execFileSync('git', ['clone', '-q', w.origin, cwd], { timeout: 30_000 });
+        for (const [k, v] of [['user.name', 'run' + n], ['user.email', 'r@x']]) execFileSync('git', ['config', k!, v!], { cwd, timeout: 30_000 });
+        const env: Record<string, string | undefined> = { ...process.env, PATH: shim + path.delimiter + process.env.PATH, GITHUB_EVENT_NAME: event };
+        for (const k of ['GITHUB_ACTIONS', 'GITHUB_STEP_SUMMARY']) delete env[k];
+        const child = spawn(process.execPath, [...bunIsolationArgs(), 'run', path.join(ROOT, 'crew/scripts/release-cut.ts'), '--repo', 'o/r', ...args.map(a => (typeof a === 'number' ? refs[a]! : a))], { cwd, env, timeout: 60_000 });
+        let out = '';
+        for (const s of [child.stdout, child.stderr]) s.on('data', d => { out += d; });
+        child.on('close', status => resolve({ status, out }));
+      });
+      const raced = await Promise.all(pair.map((p, n) => cli(n, p.event, p.args)));
+      const log = raced.map(r => r.status + '\n' + r.out).join('\n----\n');
+      expect(fs.readdirSync(state).filter(f => f.startsWith('planned')).length, log).toBe(2);
+      const released = () => fs.readdirSync(state).filter(f => f.startsWith('v')).sort();
+      expect(released(), log).toHaveLength(2);
+      expect(raced.filter(r => r.status === 0).length, log).toBeGreaterThanOrEqual(1);
+      const at = w.stable();
+      expect(refs).toContain(at);
+      expect(released()).toContain('v' + w.must('show', at + ':VERSION'));
+
+      for (const [n, event, ...args] of [[2, 'schedule', '--daily'], [3, 'workflow_run', '--daily'], [4, 'workflow_dispatch', '--ref', 1]] as const) {
+        const later = await cli(n, event, args);
+        expect(released(), later.out).toHaveLength(2);
+        expect(w.stable()).toBe(at);
+      }
+    }
+  }, 180_000);
+});

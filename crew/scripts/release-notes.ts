@@ -76,7 +76,6 @@ export type Notes = { ok: true; body: string; versions: number } | { ok: false; 
 type Group = 'new' | 'fix' | 'maintainers';
 
 const GROUPS: Array<[Group, string]> = [['new', "What's new"], ['fix', 'Fixes'], ['maintainers', 'Changes for maintainers']];
-export const KIND_LABEL = { security: 'Security', regression: 'Regression' } as const;
 const HEADING_GROUP: Array<[RegExp, Group]> = [
   [/^(tests?|testing|ci|for contributors|contributors|internal|maintainers?|chores?|infrastructure)\b/i, 'maintainers'],
   [/^(fixed|fixes|bug ?fixes|security)\b/i, 'fix'],
@@ -194,8 +193,8 @@ function groupOf(line: string, heading: string, files: string[]): Group {
   return FIX_WORDS.test(line) ? 'fix' : 'new';
 }
 
-export function releaseKind(hotfix: boolean, exception: Exception | null | undefined): 'security' | 'regression' | 'hotfix' | 'regular' {
-  return exception ? exception.kind : hotfix ? 'hotfix' : 'regular';
+export function releaseKind(hotfix: boolean, exception: Exception | null | undefined): 'security' | 'hotfix' | 'regular' {
+  return exception ? 'security' : hotfix ? 'hotfix' : 'regular';
 }
 
 /** The release notes for versions in (prevVersion, version], or why there are none to publish. */
@@ -248,7 +247,7 @@ export function releaseNotes(n: NotesInput): Notes {
   const render = (omitted: number) => [
     '## ' + name + ' v' + n.version + (kind === 'regular' ? '' : ' (' + kind + ' release)'),
     '',
-    ...(n.exception ? ['**' + KIND_LABEL[n.exception.kind] + ' release:** `' + n.exception.reason + '` (verified: ' + n.exception.evidence + '). Every version since the previous release ships with it.', ''] : []),
+    ...(n.exception ? ['**Security release:** `' + n.exception.reason + '` (verified: ' + n.exception.evidence + '). Every version since the previous release ships with it.', ''] : []),
     ...(n.first || !n.prevVersion ? ['First tagged release: the ' + span.length + ' version' + plural + (n.prevVersion ? ' since v' + n.prevVersion : '') + '; the [full changelog](' + changelogUrl + ') has every earlier one.', ''] : []),
     ...GROUPS.filter(([g]) => grouped[g].length).flatMap(([g, title]) => ['### ' + title, '', ...grouped[g], '']),
     ...(omitted ? [omitted + (omitted === 1 ? ' more change is' : ' more changes are') + ' in the [full changelog](' + changelogUrl + ').', ''] : []),

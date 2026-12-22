@@ -43,9 +43,10 @@ commit on main and:
 
 A tag and its release never change. `stable` is a moving pointer: always a
 commit on main's first-parent history, moved only by this workflow, only
-forward, and at most once every 72 hours, except for an important change
-(24 hours, [the daily check](#the-daily-check)) or a verified security or
-regression fix (below).
+forward, at most once every 72 hours, or 23 hours for an important change
+([the daily check](#the-daily-check)). Two stable releases are never less than
+23 hours apart ([the gap](#the-23-hour-gap)); only a security release Garry
+approved goes out sooner ([security releases](#security-releases)).
 
 **Green** means, on that exact commit: the `free-tests` check run succeeded
 (the status main requires), the commit was gated (below), every check run on
@@ -172,12 +173,13 @@ one of three triggers holds, each over its own floor since `stable` last moved:
 
 | Trigger | When | Floor |
 |---|---|---|
-| important | a commit in `stable`..candidate added a `changelog.d` fragment marked `important:` | 24 hours |
+| important | a commit in `stable`..candidate added a `changelog.d` fragment marked `important:` | 23 hours ([the gap](#the-23-hour-gap)) |
 | forced | `stable` is 7 days old and the candidate is newer than `stable` | 168 hours |
 | regular | it is Monday or Thursday (UTC) | 72 hours ([the floor](#the-72-hour-floor)) |
 
-A scheduled run gets the same 3-hour grace for late cron starts on every floor
-(21, 165 and 69 hours); a hand-run daily check gets none. With no trigger the
+A scheduled run gets 3 hours of grace for late cron starts on the 72-hour and
+7-day floors (69 and 165 hours). The 23 hours get none, for any run, and a
+hand-run daily check gets none anywhere. With no trigger the
 run changes nothing, exits 0 with a notice and says why:
 `DAILY: no-op: nothing important since stable; stable moved 50.0 h ago; …`. An
 important change still under its floor is `DAILY: wait: …` with
@@ -205,10 +207,9 @@ important: security
 
 Any other value is `CHANGELOG_FRAGMENT_INVALID`. The marker is attested, not
 verified: it is the PR author's claim, reviewed with the diff like `bump:`.
-The words match the two verified exceptions: a fix that cannot wait 24 hours
-still uses a hand-run [security](#security-releases) or
-[regression](#regression-releases) cut, which checks labels and passes the
-floor. The daily check reads each fragment at the commit that added it, so the
+A fix that cannot wait 23 hours has one way through: a
+[security](#security-releases) cut Garry approved. A regression, data-loss or
+blocker fix waits. The daily check reads each fragment at the commit that added it, so the
 release stamp folding and deleting the file does not hide it. A fragment that
 lands after the release PR was stamped is rejected as unstamped until the next
 release PR folds it, so unlisted changes never ride into an earlier stamped
@@ -230,7 +231,7 @@ checks are holding main.
 release PR; the [release gate](../../docs/ship-policy.md#release-gate) gates that
 stamped release commit at its next 8-hour slot (up to about 4.5 hours of run);
 the next 14:00 UTC run
-cuts once `stable` is 24 hours old. That is usually within a day and at worst
+cuts once `stable` is 23 hours old. That is usually within a day and at worst
 about 40 hours (estimated, not measured). Running the daily check by hand once
 the gate is green skips the wait for 14:00:
 
@@ -245,55 +246,75 @@ gh workflow run weekly-release.yml -f daily=true -f dry_run=false
 | `NO_RELEASE_PR: …` or `STABLE_STALE: …` | exit 1, error | exit 0, warning |
 | any other refusal (a freeze, `NO_GREEN_COMMIT`, `FLOOR_UNKNOWN`, a non-fast-forward, a version tagged on an unrelated commit) | exit 1, as for any cut | as for any dry run |
 
-## The 72-hour floor
+<a id="the-23-hour-gap"></a>
+## The 23-hour gap and the 72-hour floor
 
-`stable` moves at most once every 72 hours (Garry, 2026-10-27), except for an
-important change, whose floor is 24 hours ([the daily check](#the-daily-check),
-R74). Every cut, scheduled or by hand, with or without `ref`, checks when
-`stable` last moved:
-the creation time of the annotated `v<VERSION>` tag (VERSION read at `stable`)
-pointing at `stable`, or the publish time of that tag's GitHub Release when it
-is later (a cut whose `stable` push was retried after the tag was pushed is
-dated by its release). Any other tag on that commit is ignored, so a hand-made
-extra tag can neither date the move nor stall later cuts.
-A cut inside the floor changes nothing and prints, as its first two lines:
+Two limits hold every cut, scheduled or by hand, with or without `ref`:
+
+| Limit | Counts from | Holds | Slack for a scheduled run | What passes it |
+|---|---|---|---|---|
+| The gap, 23 hours | the newest stable release, including one `stable` was rolled back from | every cut | none | a security cut with Garry's approval of that release |
+| The floor, 72 hours | when `stable` last moved | every cut but an important change's | 3 hours | an important change, after 23 hours; a verified security cut |
+
+The gap is the shortest time allowed between two stable releases, not a target
+(Garry's once-a-day limit, 2026-12-22). It replaced a 24-hour important floor
+that a scheduled run could pass at 21 hours. The floor keeps ordinary cuts at
+twice a week (Garry, 2026-10-27).
+
+A release is dated by the creation time of its annotated `v<VERSION>` tag
+(VERSION read at that commit), or the publish time of that tag's GitHub Release
+when it is later (a cut whose `stable` push was retried after the tag was pushed
+is dated by its release). Any other tag on that commit is ignored, so a
+hand-made extra tag can neither date a release nor stall later cuts.
+A cut inside a limit changes nothing and prints, as its first two lines:
 
 ```
-REFUSED_FLOOR: stable moved to v1.91.300.0 at 2026-11-02T14:04:51Z, 47.2 h ago; a hand-run cut needs 72 h; a security fix passes with --security "<GHSA-…|CVE-…|#n>: why" --ref <fix sha>, a regression fix with --regression "#n: worked in v<X>: why" --ref <fix sha>
+REFUSED_FLOOR: stable moved to v1.91.300.0 at 2026-11-02T14:04:51Z, 47.2 h ago; a hand-run cut needs 72 h; a security fix passes with --security "<GHSA-…|CVE-…|#n>: why" --ref <fix sha>
 NEXT_ALLOWED: 2026-11-05T14:04:51Z for a hand-run cut; 2026-11-05T11:04:51Z for a scheduled run
 ```
 
-followed by the plan it would have run. Monday to Thursday is exactly 72
-hours, so scheduled runs, and only scheduled runs (`GITHUB_EVENT_NAME=schedule`,
-which no dispatch input can set), get a 3-hour grace for GitHub's late cron
-starts: a Thursday run 69 hours after a late Monday cut still cuts. Two
-regular moves are therefore never less than 69 hours apart, and a hand-run cut
-always needs the full 72. Thursday to Monday is 96 hours.
+followed by the plan it would have run. Monday 14:00 to Thursday 14:00 is
+exactly 72 hours, and a cut finishes a few minutes after its run starts, so
+without slack every Monday release would hold Thursday's regular cut. Scheduled
+runs, and only scheduled runs (`GITHUB_EVENT_NAME=schedule`, which no dispatch
+input can set), get 3 hours on the 72-hour and 7-day limits: a Thursday run 69
+hours after a late Monday cut still cuts. Thursday to Monday is 96 hours.
 
 A refused hand cut exits 1 with an error annotation. A refused scheduled run
 exits 0 with a notice annotation and the same lines in the step summary: that
-is the policy working (a security or regression cut on Wednesday restarts the
-floor and holds Thursday, and Monday's cut carries everything), not a fault. A dry run prints the plan and
-the floor verdict (`FLOOR:` line) and exits 0.
+is the policy working (an important or security release on Wednesday restarts the
+floor and holds Thursday, and Monday's cut carries everything), not a fault. A
+dry run prints the plan and the limits' verdict (`FLOOR:` line) and exits 0.
 
-Two cases are not held. The first cut, before `stable` exists, has nothing to
-measure. Finishing a half-done cut (`stable` already at the candidate, release
-missing) is not a new move, and a run without `ref` finishes that cut before
-it considers anything newer.
+**Runs that overlap, and runs that stopped half-way.** One workflow run cuts at
+a time, and the push that moves `stable` fails if `stable` moved after the run
+read it, so of two cuts racing each other one releases and the other fails. A
+cut pushes its tag, then moves `stable`, then publishes the release:
 
-The floor fails closed when it cannot date the move. Three cases are
-`FLOOR_UNKNOWN`, red on every trigger, and only a verified security cut gets
-past them (a regression cut passes a dated floor only). They are a `stable` that no annotated `v<VERSION>` tag dates
-(only this tool moves `stable` and it tags first, so that state means someone
-moved it by hand), a release that cannot be read (a GitHub API error is not
-"no release"), and a `ref` cut while `stable`'s own release is still
-unpublished (its tag may be days older than the push). A tag dated in the
-future holds the floor from now, not from that date. The floor binds the
-release tool, not a writer pushing `stable` directly; that would take a branch
-ruleset limiting `stable` to the Actions bot.
+- stopped after `stable` moved: finishing it is not a new release, and a run
+  without `ref` finishes it before it considers anything newer.
+- stopped after the tag: the tag holds the gap against every other commit. For
+  those 23 hours a run without `ref` picks that commit first, while its checks
+  are still green, so a retry finishes the release it started.
 
-Breakage that is not a regression of an earlier stable release (a new
-feature that misbehaves, say) waits for the floor; an affected install can
+The first cut, before `stable` exists, has no floor to measure.
+
+A date that cannot be read fails closed. These cases are `FLOOR_UNKNOWN`, red on
+every trigger, and only a security cut with Garry's approval gets past them,
+since nothing shows that 23 hours have passed: a `stable` that no annotated
+`v<VERSION>` tag dates (only this tool moves `stable` and it tags first, so that
+state means someone moved it by hand), a release that cannot be read (a GitHub
+API error is not "no release"), and a `ref` cut while `stable`'s own release is
+still unpublished (its tag may be days older than the push). A tag dated in the
+future holds from now, not from that date.
+
+**What the limits do not cover.** They bind the release tool, not a person or
+job that pushes `stable` directly; that would take a branch ruleset limiting
+`stable` to the Actions bot. "Re-run jobs" on an old workflow run also uses the
+release tool as it was at that run's commit, with that commit's limits, for the
+30 days GitHub allows re-runs. Start a new run instead.
+
+Any other breakage waits for the limits; an affected install can
 follow main meanwhile (`gstack-config set update_channel main`) and the next
 scheduled cut brings it back.
 
@@ -312,8 +333,7 @@ audit line without touching either ref.
 
 ## Security releases
 
-A security fix is one of the two exceptions to the floor (the other is a
-regression fix, below); a cut carries one exception, never both. Run the workflow by hand
+A security fix is the only exception to the 72-hour floor. Run the workflow by hand
 with `ref` set to the stamped fix commit on main (under `changelog_fragments`,
 stamp and land the release PR first so `ref` carries no unstamped fragments) and
 `security` set to a reason that names what it fixes:
@@ -321,6 +341,22 @@ stamp and land the release PR first so `ref` carries no unstamped fragments) and
 ```bash
 gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f security="GHSA-xxxx-xxxx-xxxx: tar path traversal" -f dry_run=false
 ```
+
+**Inside 23 hours of the last stable release it also needs Garry's approval of
+that release**, each time, in `security_approval`:
+
+```bash
+gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f security="GHSA-xxxx-xxxx-xxxx: tar path traversal" -f security_approval="Garry approved v<X> on <date>: <his words>" -f dry_run=false
+```
+
+The approval must name the `v<VERSION>` being released, so one approval never
+covers a second release. Without it the cut is `REFUSED_FLOOR` with the time it
+could go without one. The text goes into the public tag message as `Approved:`
+and into the run's log. **The tool records the approval and cannot check it:**
+anyone who can start the workflow can type it, so it is a statement by the
+person running the cut, and only they and Garry know it is true. Never write one
+Garry did not give. A security cut more than 23 hours after the last release
+needs no approval.
 
 The reason must name a `GHSA-…`, a `CVE-…` or an issue or pull request
 `#<n>`, and the tool checks that it is tied to the commits being released
@@ -357,55 +393,9 @@ A security cut that stopped half-way after moving `stable` is finished by
 the next run with the reason and evidence its tag recorded, without checking
 them again. A tag that records a security cut but never moved `stable` gets
 no such pass: the cut is refused (`REFUSED_SECURITY`) until it runs again
-with `security`, `ref` and the reason its tag recorded, and verifies. The floor then counts from the security
+with `security`, `ref` and the reason its tag recorded, and verifies, with the
+approval again if it is still inside the gap. Both limits then count from the security
 release, and the next regular cut's notes list only the versions after it.
-
-## Regression releases
-
-A regression fix is the other exception (Garry, 2026-10-28: "Regression"). A
-regression is a fix for behavior that worked in an earlier stable release and
-is broken on the current one. A maintainer declares it by putting the
-`regression` label on the issue or pull request (labelling needs triage
-access; create the label once if the repository lacks it), and the person
-running the cut names it in the `regression` input, with `ref` set to the
-stamped fix commit on main (under `changelog_fragments`, stamp and land the
-release PR first so `ref` carries no unstamped fragments):
-
-```bash
-gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f regression="#3601: worked in v1.91.300.0: the update check stopped running" -f dry_run=false
-```
-
-The reason must name exactly one release `v<X>` and at least one `#<n>`.
-All of these must hold, or the cut is `REFUSED_REGRESSION` with what it
-checked:
-
-1. `v<X>` is an annotated release tag strictly behind the current `stable`
-   whose GitHub Release is published (not a draft): an earlier stable release
-   team installs actually ran, which a tag left behind by a half-done cut is
-   not. The current stable
-   itself does not count, since a fix for something it still does right needs
-   no exception.
-2. `#<n>` carries the `regression` label (a `security` label does not count,
-   nor the reverse) and a commit in `stable`..`ref` references it (the squash
-   subject `(#<n>)` does).
-
-**Verified:** the release tag, its place behind `stable` and its published
-release, the label, and
-that the labelled issue or PR is in the released span. **Attested, not
-verified:** that the behavior really worked in `v<X>` and that this change
-restores it; the label and the public reason carry that claim.
-
-Everything else matches a security cut. `ref` is required, `regression` and
-`security` together are refused, every version between `stable` and the fix
-rides along (`RIDING_ALONG:`), and the sanitized reason and evidence go into
-the tag message (`Regression:` / `Verified:`) and the notes
-(``**Regression release:** `<reason>` (verified: <evidence>)``). A half-done
-regression cut finishes from its tag's record, and a regression tag that never
-moved `stable` is refused until it runs again with `regression` and the reason
-its tag recorded, and verifies.
-Unlike a security cut, a regression cut does not pass `FLOOR_UNKNOWN`. The
-floor counts from the regression release, so the next scheduled cut may be
-held.
 
 <a id="weekly-benchmark"></a>
 ## Weekly benchmark
@@ -440,7 +430,7 @@ is switched off again. A standing HOLD does this:
 
 | Cut | What happens |
 |---|---|
-| Its span holds an `important: security`, `data-loss` or `regression` change, or it is a security or regression cut | Cuts, with a warning that the held commit ships with the fix |
+| Its span holds an `important: security`, `data-loss` or `regression` change, or it is a security cut | Cuts, with a warning that the held commit ships with the fix |
 | Regular (Monday or Thursday), or important with only `blocker` changes | `REFUSED_BENCHMARK`: waits, with a notice and exit 0 |
 | Forced (`stable` 7 days old) | `STABLE_STALE` naming the hold: red, so someone fixes, reverts or waives (Garry, 2026-11-23: a HOLD outlasts the 7-day rule) |
 | Hand-run | `REFUSED_BENCHMARK`: exit 1 |
@@ -462,7 +452,7 @@ version like any other change (under `merge: direct`, from the next [release
 PR](../../docs/ship-policy.md#release-stamp), which has to land before the cut). To put it on stable before the next scheduled
 cut, run the workflow by hand with the stamped release commit's SHA (under
 `changelog_fragments`, unstamped `--ref` commits are refused fail-closed), once
-the 72-hour floor allows it (a security or regression fix uses its input instead):
+the 72-hour floor allows it (an important fix goes after 23 hours through the daily check run by hand, `-f daily=true`; a security fix uses its input):
 
 ```bash
 gh workflow run weekly-release.yml -f ref=<full sha on main> -f dry_run=false
@@ -509,8 +499,9 @@ before it merges.
 install backwards, so a rollback stops the bad release from reaching more
 installs and the fix ships forward. Installs that already updated stay on the
 bad release until the fix-forward cut. Do the steps in order; step 1 matters,
-because the next daily run would otherwise cut the bad commit again (the floor
-dates the move by the older release's tag, so nothing holds it).
+because a daily run would otherwise cut the bad commit again once the gap ends.
+Neither limit holds the rollback itself: it moves `stable` back by hand, any
+time, right after a release included.
 
 1. Hold every cut, scheduled and hand-run:
 
@@ -532,7 +523,7 @@ dates the move by the older release's tag, so nothing holds it).
    Team installs that have not updated yet now stay on `v<good version>` at
    their next hourly check. The bad tag and its release stay (a tag never
    changes); say so on the release, which release-cut reads only for existence
-   and publish time:
+   and publish time (never delete it: the gap counts from it):
 
    ```bash
    gh release edit v<bad version> --prerelease --title "gstack v<bad version> (withdrawn)"
@@ -542,8 +533,10 @@ dates the move by the older release's tag, so nothing holds it).
    `important: regression` (or `security`, `data-loss`). The Captain lands
    it, stamps and lands the release PR, and the release gate gates it.
 
-4. Release the fix and lift the hold. The floor counts from the good release,
-   so it is clear; the dry run shows the candidate first:
+4. Release the fix and lift the hold. The fix is a new stable release, so it goes
+   out no sooner than 23 hours after the bad one, unless it is a security fix
+   Garry approved. The 72-hour floor counts from the good release. The dry run
+   shows the candidate, or the time it can go:
 
    ```bash
    gh workflow enable weekly-release.yml
@@ -575,16 +568,15 @@ reset --hard 'v<good version>'`. Its next update check fast-forwards it to
 | `REFUSED: --ref/candidate <sha> carries unstamped <dir> fragment(s): ...` | the candidate still holds unstamped changelog fragments; stamp a release PR before cutting |
 | `REFUSED: stale version <v> at <sha> does not advance past stable <prevVersion>` | the candidate's VERSION is not strictly newer than `stable` (fail-closed stale-candidate guard) |
 | `REFUSED: tag v<X> already names <other sha>` | a version was stamped twice (the tag is on a commit that is not an ancestor of the candidate); needs a look before anything is cut |
-| `REFUSED_FLOOR: stable moved to v<X> at <time>, <h> h ago; ...` | inside the 72-hour floor; nothing changed. Exit 1 by hand, 0 on the schedule or a dry run |
+| `REFUSED_FLOOR: stable moved to v<X> at <time>, <h> h ago; ...` (or `stable was rolled back from v<X>, ...`, `an unfinished cut tagged v<X> ...`) | inside the 72-hour floor or the 23-hour gap; nothing changed. Exit 1 by hand, 0 on the schedule or a dry run |
 | `NEXT_ALLOWED: <time> for a hand-run cut; <time> for a scheduled run` | follows every `REFUSED_FLOOR` (and `FLOOR_UNKNOWN`, where it says why there is no time) |
-| `FLOOR_UNKNOWN: ...` | stable's last move cannot be dated (no annotated `v<VERSION>` tag, an unreadable release, or an unpublished release under a `ref` cut); exit 1 on every trigger |
-| `REFUSED_SECURITY: ...` | `security` without `ref`, a reason the tool cannot tie to the released commits, a security tag that never moved stable run without `security`, or a rerun whose reason differs from the one its unmoved tag recorded; exit 1 on every trigger (the workflow stops `security` without `ref` before the script runs) |
-| `REFUSED_REGRESSION: ...` | `regression` without `ref` or beside `security`, a reason without one earlier stable `v<X>` and a regression-labelled `#<n>` in the span, a regression tag that never moved stable run without `regression`, or a rerun whose reason differs from the one its unmoved tag recorded; exit 1 on every trigger (the workflow stops `regression` without `ref` before the script runs) |
-| `FLOOR: clear|refused|unknown|none|not applied|bypassed by the security|regression exception (...)` | the floor verdict, in every plan |
-| ``SECURITY: `<reason>` (verified: <evidence>)`` or ``REGRESSION: `<reason>` (verified: <evidence>)``, `RIDING_ALONG: <n> other versions ship with the fix` | an exception cut's plan |
+| `FLOOR_UNKNOWN: ...` | stable's last move cannot be dated (no annotated `v<VERSION>` tag, an unreadable release, or an unpublished release under a `ref` cut) or a newer release cannot be read; exit 1 on every trigger |
+| `REFUSED_SECURITY: ...` | `security` without `ref`, `security_approval` without `security` or not naming the release's `v<VERSION>`, a reason the tool cannot tie to the released commits, a security tag that never moved stable run without `security`, or a rerun whose reason differs from the one its unmoved tag recorded; exit 1 on every trigger (the workflow stops `security` without `ref` before the script runs) |
+| `FLOOR: clear|refused|unknown|none|not applied|bypassed by the (approved) security exception (...)` | the floor verdict, in every plan |
+| ``SECURITY: `<reason>` (verified: <evidence>)``, ``APPROVED: `<approval>` (recorded as given; ...)``, `RIDING_ALONG: <n> other versions ship with the fix` | a security cut's plan |
 | `TAG:`, `STABLE:`, `RELEASE:` | what the cut did; a re-run reports each step as already done and finishes a step an earlier run did not reach |
 | `DAILY: cut (important|forced|regular: ...)` | the daily check's trigger and floor; the plan and the cut follow |
-| `DAILY: no-op: ...`, `DAILY: wait: ...` | the daily check found no trigger, or an important change still under its 24-hour floor (`NEXT_ALLOWED:` follows); exit 0 with a notice |
+| `DAILY: no-op: ...`, `DAILY: wait: ...` | the daily check found no trigger, or a cut that is due but still under the 23-hour gap (`NEXT_ALLOWED:` follows); exit 0 with a notice |
 | `IMPORTANT_UNGATED: ...` | an important change landed but no green, gated commit holds it yet; informational |
 | `NO_RELEASE_PR: ...` | the candidate's VERSION has not moved (already released on an earlier commit, or unchanged from its parent while carrying unstamped changelog fragments): no release PR folded the changes yet, so the Captain stamps a release PR. A plain cut always reports it; the daily check reports it only when a trigger is due. Exit 1 (0, with a warning, on a dry run) |
 | `NOTES_MISSING: ...` | the CHANGELOG at the candidate has no entry for its version, or a version in the span lists no change ([Release notes](#release-notes)); nothing is tagged or published. Exit 1 |

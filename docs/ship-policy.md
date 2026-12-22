@@ -1210,8 +1210,8 @@ release gate replaces the backstop with one full paid gate at most every
 (skipping fail-closed when none exists), or on main's head when main moved and
 `changelog_fragments` is absent. It
 feeds the stable release (docs/releases.md) and never writes `stable` itself:
-`crew/scripts/release-cut.ts` stays the only writer, with its floors (72 hours, 24
-for an important change) and its security and regression exceptions unchanged.
+`crew/scripts/release-cut.ts` stays the only writer, with its limits (72 hours, 23
+for an important change and between any two releases) and its security exception unchanged.
 
 The surface is off unless main's `.gstack/ship-policy.json` declares the
 block, with `min_gstack_version` at least the release that introduced the key
@@ -3110,7 +3110,7 @@ The front matter may also mark the change important for the stable release:
 `important: security|regression|data-loss|blocker` (one value, beside any
 `bump:`; any other key or value is `CHANGELOG_FRAGMENT_INVALID`). A gated change
 with that field reaches `stable` through [the daily
-check](../crew/docs/release-cut.md#the-daily-check) once `stable` is 24 hours old, instead of
+check](../crew/docs/release-cut.md#the-daily-check) once `stable` is 23 hours old, instead of
 waiting for Monday or Thursday. Mark only what the table there allows; the
 reviewer checks the claim with the diff. A READY whose fragment carries the
 field says `rides the daily cut` and names the value, and the Captain stamps a
