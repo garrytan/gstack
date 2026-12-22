@@ -407,7 +407,7 @@ export function parseFixTrailers(commit: string, values: readonly string[]): Fix
  */
 type SeenFinding = {
   locus: string | null; raiser: string | null; classified: boolean; blocks: boolean; candidate: boolean; high: boolean;
-  disposed: boolean; action?: string; gate: boolean; enforcedGate: boolean; reopened?: boolean; ledgerId?: string; bareLedgerId?: string;
+  disposed: boolean; /** A reviewer's answer closed it (`status: verified_closed`) and nothing raised it since; the author's own `fixed` never sets this. */ confirmed?: boolean; action?: string; gate: boolean; enforcedGate: boolean; reopened?: boolean; ledgerId?: string; bareLedgerId?: string;
   fromClearedHydrated?: boolean; fromUnhydratedClearedPass?: boolean; fromUncleanRow?: boolean;
   fingerprint?: string; fallbackLabel?: string; legacy?: { bareId: string; pass?: number; unverified: boolean };
 };
@@ -538,6 +538,11 @@ function applyFixTrailer(
 ): void {
   const seenDirect = [...seen].filter(([k, s]) => k === t.finding || s.ledgerId === t.finding || s.fingerprint === t.finding);
   if (seenDirect.length === 1) { seenDirect[0]![1].disposed = true; fixed.add(seenDirect[0]![0]); return; }
+  // Several readers can raise one defect, so its fix commit names them all; a pushed trailer cannot be reworded.
+  if (seenDirect.length > 1 && seenDirect.every(([, s]) => s.fingerprint === t.finding && s.confirmed && s.disposed && s.action !== 'open')) {
+    for (const [k] of seenDirect) fixed.add(k);
+    return;
+  }
   if (seenDirect.length > 1) {
     unbound.push(`trailer ${t.commit.slice(0, 12)} Review-Finding: ${t.finding} reader=${t.reader}: matches multiple findings (${seenDirect.map(([k, s]) => s.ledgerId ?? s.fingerprint ?? k).join(', ')})`);
     return;
@@ -743,6 +748,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         candidate: !!prior?.candidate || f.severity === undefined || rank(f.severity) === 4 || rank(f.raw_severity) === 4 || f.blocking === true || blocksCanonical || reopenedNow,
         high: !!prior?.high || rank(f.severity) === 3,
         disposed: unrecordedOpen ? false : (!!prior?.disposed || disposedNow),
+        confirmed: !openForSummary && !unrecordedOpen && (!!prior?.confirmed || (statusTok === 'verified_closed' && cs.isClosed)),
         action: verifiedGateClosed ? 'restored' : (openForSummary ? 'open' : (typeof f.action === 'string' ? f.action : (closedWithoutAction ? 'fixed' : prior?.action))),
         gate: !!prior?.gate || isGateFinding(f),
         enforcedGate: !!prior?.enforcedGate || isEnforcedGateFinding(f),
@@ -756,7 +762,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ...(fallbackLabel ? { fallbackLabel } : {}),
         ...(legacy ? { legacy } : {}),
       });
-      if (closedWithoutAction) for (const [k, s] of answered.slice(1)) { s.disposed = true; s.action = 'fixed'; fixed.add(k); }
+      if (closedWithoutAction) for (const [k, s] of answered.slice(1)) { s.disposed = true; s.confirmed = true; s.action = 'fixed'; fixed.add(k); }
       const ownKey = resolvedLedgerId ?? (ledgerKeys.has(f.fingerprint) ? f.fingerprint as string : undefined);
       if (ownKey && (hasAnyStateToken || !answers.has(ownKey))) answers.set(ownKey, cs.isVerifiedOutsideDeferred ? findingOutsidePaths(f) ?? false : verifiedGateClosed || cs.isClosed);
       if (openForSummary || unrecordedOpen) { deferred.delete(id); noted.delete(id); fixed.delete(id); }

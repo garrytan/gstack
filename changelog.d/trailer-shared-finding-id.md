@@ -1,0 +1,2 @@
+### Fixed
+- **A fix commit that names a finding several reviewers raised no longer blocks your branch.** When two or more readers report the same defect, `gstack-review-scope summary` used to refuse the fix commit's `Review-Finding:` line with `REVIEW_SCOPE_UNBOUND ... matches multiple findings`, and a pushed commit can't be reworded. It now accepts the line once a reviewer has closed every copy of that finding. It still refuses while one copy is open, when only the author marked it fixed, or when the line matches findings with different ids.

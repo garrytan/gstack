@@ -444,6 +444,47 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
     expect(unboundOnly.unbound?.some(u => /trailer eeeeeeeeeeee.*cannot bind to unbound finding/.test(u))).toBe(true);
   });
 
+  describe('a Review-Finding trailer whose finding several readers raised', () => {
+    const SHARED = 'src/lock.ts:1051:testing';
+    const readers = ['specialist-batched', 'red-team', 'adversarial-native', 'outside-voice', 'targeted'];
+    const raised = (id: string, fingerprint = SHARED, action = 'open') => ({ fingerprint, severity: 'CRITICAL', action, blocking: true, raised_by: id.split(/[/#]/)[1], ledger_id: id });
+    const confirmed = (id: string, fingerprint = SHARED) => ({ fingerprint, severity: 'CRITICAL', blocking: true, status: 'verified_closed', disposition: 'fixed', ledger_id: id });
+    const ids = readers.map(r => `p1/${r}#1`);
+    const sum = (answers: Record<string, unknown>[], finding = SHARED, found = ids.map(id => raised(id))) => summarizeReviewLoop(
+      [row('review', 1, found, { pass: 1, commit: '1111111' }), row('review', 20, answers, { pass: 2, commit: '2222222' })],
+      SINCE, [], [], parseFixTrailers('579318181d5b0000', [`${finding} reader=specialist-batched`]),
+    );
+    const refused = (s: ReturnType<typeof sum>) => s.unbound?.filter(u => u.includes('trailer 579318181d5b') && u.includes('matches multiple findings')).length;
+
+    test('binds when a reviewer closed all five, answered one by one or once for the shared id', () => {
+      const { ledger_id: _, ...once } = confirmed(ids[0]!);
+      for (const answers of [ids.map(id => confirmed(id)), [once]]) {
+        const s = sum(answers);
+        expect({ found: s.blocking_found, fixed: s.fixed, unrecorded: s.unrecorded, open: s.open, unbound: s.unbound })
+          .toEqual({ found: 5, fixed: 5, unrecorded: undefined, open: undefined, unbound: undefined });
+      }
+    });
+
+    test('is refused while one is still open, raised again, or marked fixed only by the author', () => {
+      const four = ids.slice(0, 4).map(id => confirmed(id)), last = ids[4]!;
+      for (const [name, answers, open] of [
+        ['still open', four, 1],
+        ['raised again', [...four, confirmed(last), raised(last)], 1],
+        ['raised again, then fixed by the author', [...four, confirmed(last), raised(last), raised(last, SHARED, 'fixed')], undefined],
+        ['fixed by the author', [...four, raised(last, SHARED, 'fixed')], undefined],
+      ] as Array<[string, Record<string, unknown>[], number | undefined]>) {
+        const s = sum(answers);
+        expect([refused(s), s.open?.length], name).toEqual([1, open]);
+      }
+    });
+
+    test('is refused when it names two findings with different ids, even with both closed', () => {
+      const two = [['p1/red-team#1', 'src/a.ts:10:testing'], ['p2/red-team#1', 'src/b.ts:20:testing']] as const;
+      const s = sum(two.map(([id, fp]) => confirmed(id, fp)), 'red-team#1', two.map(([id, fp]) => raised(id, fp)));
+      expect([refused(s), s.fixed, s.open]).toEqual([1, 2, undefined]);
+    });
+  });
+
   test('two legacy voice rows on the same commit with bare ledger_id and no path or fingerprint are not dropped by row dedupe', () => {
     const rows = [
       row('review', 1, [], { pass: 1, commit: 'aaaaaaa' }),

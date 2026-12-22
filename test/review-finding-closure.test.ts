@@ -221,6 +221,16 @@ onPosix('only a reviewer\'s saved reply confirms a finding', () => {
     }, 120_000);
   }
 
+  test('a fix commit naming an id five readers raised ships once a reviewer closes it, and is refused before that', () => {
+    const b = branch(), readers = ['specialist-batched', 'red-team', 'adversarial-native', 'outside-voice', 'targeted'];
+    b.review(readers.map(r => ({ ...blockingHigh, raised_by: r, ledger_id: `p1/${r}#1` })));
+    b.commit('src/app.ts', b.app('fixed'), `fix\n\nReview-Finding: ${CORRECTNESS} reader=adversarial-native`);
+    const before = b.ship({ refused: true });
+    expect([before.written, before.err.includes('REVIEW_SCOPE_UNBOUND'), before.err.includes('matches multiple findings')], before.err).toEqual([false, true, true]);
+    b.review([b.closed(blockingHigh)], { pass: 2 });
+    expectShips(b);
+  }, 120_000);
+
   test('two findings under one id are both put to the reviewer who answers it', () => {
     for (const action of ['open', 'fixed']) {
       const b = branch(), other = 'The total also counts a deleted row.';
