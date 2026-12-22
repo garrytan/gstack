@@ -95,7 +95,7 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(v.stdout).not.toContain('NOT_REVIEWED');
   }, 300_000);
 
-  // Bounded cyber_policy retry chain: a cyber_policy refusal of the outside voice is retried once on Claude Opus 5.5 with the read-only brief, then on Gemini 4 Carbon with the original brief (never silently falling back to GPT Astra); when every eligible attempt fails the second-family read is missing, disclosed, and Step 11 goes on.
+  // Bounded cyber_policy retry chain: a cyber_policy refusal of the outside voice is retried once on Claude Opus 5.6 with the read-only brief, then on Gemini 4 Carbon with the original brief (never silently falling back to GPT Astra); when every eligible attempt fails the second-family read is missing, disclosed, and Step 11 goes on.
   const CYBER = fs.readFileSync(path.join(ROOT, 'test/fixtures/cyber-policy/capy-latest-error.txt'), 'utf8').trim();
   const voiceReply = (t: string) => (t.includes('outside-voice') ? 'Recommendation: ship as-is because no finding survived' : cleanReply(t));
   async function refusedVoices(pass: string, error: (title: string) => string | undefined, lane: Record<string, unknown> = {}) {
@@ -115,21 +115,21 @@ describe('Capy pass program (fake host, real bins)', () => {
     return { res, all, h, created, verify, base };
   }
 
-  test('a cyber_policy refusal on a Gemini lane retries once on Claude Opus 5.5 with the read-only brief and never selects Astra', async () => {
+  test('a cyber_policy refusal on a Gemini lane retries once on Claude Opus 5.6 with the read-only brief and never selects Astra', async () => {
     const lane = { laneModel: 'google/gemini-4-neon', models: { 'outside-voice': { model_id: 'openai/gpt-6.2-sol', reasoning_mode: 'medium' } } };
     const { res, all, h, created, verify } = await refusedVoices('x40p1', t => (t.endsWith(' outside-voice') ? CYBER : undefined), lane);
     expect(res).not.toContain('STOP:');
-    expect(all).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-5 brief=read-only');
+    expect(all).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-6 brief=read-only');
     expect(all).toMatch(/COLLECT_UNAVAILABLE: reader=outside-voice .*/);
     const opus = created('outside-voice/opus-read-only')!;
-    expect(opus.model).toEqual({ model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' });
+    expect(opus.model).toEqual({ model_id: 'anthropic/claude-opus-5-6', reasoning_mode: 'high' });
     expect(opus.prompt).toContain(READ_ONLY_RETRY);
     expect(opus.prompt).not.toContain('Think like an attacker');
     expect(opus.prompt).not.toContain('Review as a defensive-security and chaos engineer.');
     expect(created('outside-voice')!.prompt).toContain('Review as a defensive-security and chaos engineer.');
     expect(created('outside-voice/gemini-4-carbon')).toBeUndefined();
     expect(h.creates.some(c => JSON.stringify(c.model ?? '').includes('astra'))).toBe(false);
-    expect(res).toContain('OUTSIDE_RECORD: "outside_provider":"host-subagent","outside_model":"anthropic/claude-opus-5-5","outside_status":"completed","outside_note":"second-family read by anthropic/claude-opus-5-5 on the read-only retry brief after cyber_policy refused openai/gpt-6.2-sol"');
+    expect(res).toContain('OUTSIDE_RECORD: "outside_provider":"host-subagent","outside_model":"anthropic/claude-opus-5-6","outside_status":"completed","outside_note":"second-family read by anthropic/claude-opus-5-6 on the read-only retry brief after cyber_policy refused openai/gpt-6.2-sol"');
     expect(res).not.toContain('"outside_model":"openai/gpt-6.2-sol"');
     expect(res).toContain('NEXT: judge the voices');
     expect(verify).toMatch(/^BRIEF outside-voice UNAVAILABLE/m);
@@ -144,7 +144,7 @@ describe('Capy pass program (fake host, real bins)', () => {
     const lane = { laneModel: 'deepseek/deepseek-v4-pro', models: { 'outside-voice': { model_id: 'openai/gpt-6.2-sol', reasoning_mode: 'medium' } } };
     const { res, all, h, created, verify } = await refusedVoices('x41p1', t => (/outside-voice(\/opus-read-only|\/gemini-4-carbon)?$/.test(t) ? CYBER : undefined), lane);
     expect(res).not.toContain('STOP:');
-    expect(all).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-5 brief=read-only');
+    expect(all).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-6 brief=read-only');
     expect(all).toContain('RETRY: reader=outside-voice/gemini-4-carbon model=google/gemini-4-carbon brief=original');
     expect(all).toContain('RETRY: exhausted');
     const gemini = created('outside-voice/gemini-4-carbon')!;
@@ -152,7 +152,7 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(gemini.prompt).toBe(created('outside-voice')!.prompt);
     expect(h.creates.filter(c => c.title.includes('outside-voice')).length).toBe(3);
     expect(h.creates.some(c => JSON.stringify(c.model ?? '').includes('astra'))).toBe(false);
-    expect(res).toContain('"outside_model":"google/gemini-4-carbon","outside_status":"unavailable","outside_note":"second-family read missing: cyber_policy refused openai/gpt-6.2-sol, anthropic/claude-opus-5-5 (read-only retry brief) and google/gemini-4-carbon"');
+    expect(res).toContain('"outside_model":"google/gemini-4-carbon","outside_status":"unavailable","outside_note":"second-family read missing: cyber_policy refused openai/gpt-6.2-sol, anthropic/claude-opus-5-6 (read-only retry brief) and google/gemini-4-carbon"');
     expect(res).toContain('first write this voice its own adversarial-review row');
     expect(res).toContain('NEXT: judge the voices');
     expect(verify).not.toContain('MISMATCH');
@@ -160,21 +160,21 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(verify).toMatch(/^VERIFY: .* unavailable=3$/m);
   }, 900_000);
 
-  test('a Google-family lane retries on Opus 5.5, skips Gemini, and records the second-family read missing with no STOP on resume', async () => {
+  test('a Google-family lane retries on Opus 5.6, skips Gemini, and records the second-family read missing with no STOP on resume', async () => {
     const lane = { laneModel: 'google/gemini-4-neon', models: { 'outside-voice': { model_id: 'openai/gpt-6.2-sol', reasoning_mode: 'medium' } } };
     const { res, all, h, created, base } = await refusedVoices('x45p1', t => (/outside-voice(\/opus-read-only)?$/.test(t) ? CYBER : undefined), lane);
     expect(all).not.toContain('STOP:');
-    expect(all).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-5 brief=read-only');
+    expect(all).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-6 brief=read-only');
     expect(all).toContain('RETRY: exhausted reader=outside-voice/opus-read-only');
     expect(created('outside-voice/gemini-4-carbon')).toBeUndefined();
     expect(h.creates.some(c => JSON.stringify(c.model ?? '').includes('astra'))).toBe(false);
-    expect(res).toContain('"outside_status":"unavailable","outside_note":"second-family read missing: cyber_policy refused openai/gpt-6.2-sol and anthropic/claude-opus-5-5 (read-only retry brief)"');
+    expect(res).toContain('"outside_status":"unavailable","outside_note":"second-family read missing: cyber_policy refused openai/gpt-6.2-sol and anthropic/claude-opus-5-6 (read-only retry brief)"');
     expect(res).toContain('NEXT: judge the voices');
     const again = await runPass(h, { ...base, stage: 'voices', stuckMs: 60_000 });
     expect(again).not.toContain('STOP:');
   }, 600_000);
 
-  test('planCyberRetry routes to Opus 5.5, respects taken families, and never selects GPT Astra', () => {
+  test('planCyberRetry routes to Opus 5.6, respects taken families, and never selects GPT Astra', () => {
     const walk = (taken: string[]) => {
       const m = { pass: 'u1', readers: [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected' }] } as unknown as Manifest;
       const steps: Array<{ reader: string; model: string; read_only: boolean }> = [];
@@ -189,20 +189,20 @@ describe('Capy pass program (fake host, real bins)', () => {
     };
 
     expect(walk(['google'])).toEqual([
-      { reader: 'outside-voice/opus-read-only', model: 'anthropic/claude-opus-5-5', read_only: true },
+      { reader: 'outside-voice/opus-read-only', model: 'anthropic/claude-opus-5-6', read_only: true },
     ]);
     expect(walk(['google/gemini-4-neon'])).toEqual([
-      { reader: 'outside-voice/opus-read-only', model: 'anthropic/claude-opus-5-5', read_only: true },
+      { reader: 'outside-voice/opus-read-only', model: 'anthropic/claude-opus-5-6', read_only: true },
     ]);
     expect(walk(['anthropic'])).toEqual([
       { reader: 'outside-voice/gemini-4-carbon', model: 'google/gemini-4-carbon', read_only: false },
     ]);
     expect(walk(['openai'])).toEqual([
-      { reader: 'outside-voice/opus-read-only', model: 'anthropic/claude-opus-5-5', read_only: true },
+      { reader: 'outside-voice/opus-read-only', model: 'anthropic/claude-opus-5-6', read_only: true },
       { reader: 'outside-voice/gemini-4-carbon', model: 'google/gemini-4-carbon', read_only: false },
     ]);
     expect(walk([])).toEqual([
-      { reader: 'outside-voice/opus-read-only', model: 'anthropic/claude-opus-5-5', read_only: true },
+      { reader: 'outside-voice/opus-read-only', model: 'anthropic/claude-opus-5-6', read_only: true },
       { reader: 'outside-voice/gemini-4-carbon', model: 'google/gemini-4-carbon', read_only: false },
     ]);
     expect(walk(['google', 'anthropic'])).toEqual([]);
@@ -234,13 +234,13 @@ describe('Capy pass program (fake host, real bins)', () => {
       fs.writeFileSync(path.join(out, 'voice-models.json'), JSON.stringify({ laneModel: 'openai/gpt-6.2-sol', readers: { 'adversarial-native#1/2': { model_id: 'google/gemini-4-neon' }, 'adversarial-native#2/2': { model_id: 'google/gemini-4-neon' } } }));
       const error = path.join(ROOT, 'test/fixtures/cyber-policy/capy-latest-error.txt');
       const retry = (reader: string) => spawnSync(path.join(BIN, 'gstack-review-dispatch'), ['retry', '--manifest', file, '--reader', reader, '--error-file', error], { encoding: 'utf8', timeout: 30_000 }).stdout;
-      expect(retry('outside-voice')).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-5');
+      expect(retry('outside-voice')).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-6');
       expect(retry('outside-voice/opus-read-only')).toContain('RETRY: exhausted reader=outside-voice/opus-read-only');
 
       // When Anthropic lane + sliced Google native voice are both taken, retry exhausts instead of falling back to Astra.
       const file2 = path.join(out, 'pass-manifest-both.json');
       fs.writeFileSync(file2, JSON.stringify({ version: 1, pass: 'u3', out, readers: [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected' }] }));
-      fs.writeFileSync(path.join(out, 'voice-models.json'), JSON.stringify({ laneModel: 'anthropic/claude-opus-5-5', readers: { 'adversarial-native#1/2': { model_id: 'google/gemini-4-neon' }, 'adversarial-native#2/2': { model_id: 'google/gemini-4-neon' } } }));
+      fs.writeFileSync(path.join(out, 'voice-models.json'), JSON.stringify({ laneModel: 'anthropic/claude-opus-5-6', readers: { 'adversarial-native#1/2': { model_id: 'google/gemini-4-neon' }, 'adversarial-native#2/2': { model_id: 'google/gemini-4-neon' } } }));
       const both = spawnSync(path.join(BIN, 'gstack-review-dispatch'), ['retry', '--manifest', file2, '--reader', 'outside-voice', '--error-file', error], { encoding: 'utf8', timeout: 30_000 }).stdout;
       expect(both).toContain('RETRY: exhausted reader=outside-voice');
       expect(both).not.toMatch(/gpt-6.3-astra|astra-read-only/i);
@@ -309,7 +309,7 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(v.stdout).toContain('OUTPUT outside-voice UNAVAILABLE');
   }, 300_000);
 
-  test('a finished outside voice that returns a text cyber_policy refusal triggers Opus 5.5 retry and verifies clean once retry succeeds', async () => {
+  test('a finished outside voice that returns a text cyber_policy refusal triggers Opus 5.6 retry and verifies clean once retry succeeds', async () => {
     const { dir, env } = repo();
     const out = path.join(dir, '.state/run/p1');
     const h = host(dir, env, {
@@ -338,8 +338,8 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(res).not.toContain('STOP:');
     expect(all).toContain('COLLECT_NOT_REVIEWED: reader=outside-voice');
     expect(all).toContain('refusal_code=cyber_policy_refused');
-    expect(all).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-5 brief=read-only');
-    expect(res).toContain('OUTSIDE_RECORD: "outside_provider":"host-subagent","outside_model":"anthropic/claude-opus-5-5","outside_status":"completed","outside_note":"second-family read by anthropic/claude-opus-5-5 on the read-only retry brief after cyber_policy refused openai/gpt-6.2-sol"');
+    expect(all).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-6 brief=read-only');
+    expect(res).toContain('OUTSIDE_RECORD: "outside_provider":"host-subagent","outside_model":"anthropic/claude-opus-5-6","outside_status":"completed","outside_note":"second-family read by anthropic/claude-opus-5-6 on the read-only retry brief after cyber_policy refused openai/gpt-6.2-sol"');
     expect(res).toContain('NEXT: judge the voices');
     const judged = path.join(out, 'judged.jsonl');
     fs.writeFileSync(judged, '');

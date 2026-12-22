@@ -278,7 +278,7 @@ cheap:
 - **Task-class routing and complementary parallel work.** Keep routine Capy lanes, bounded
   bugs, and production reviews (`specialist`, `red-team`, `adversarial-native`, `targeted`,
   `docs`, Step 14.5) on `google/gemini-4-neon` (`xhigh`), with no automatic GPT-6.3 Astra
-  selection and no silent Astra/Sol fallback. Use `anthropic/claude-opus-5-5` solely for
+  selection and no silent Astra/Sol fallback. Use `anthropic/claude-opus-5-6` solely for
   mechanical Step 11 cross-family `outside-voice` (`COLLECT_SAME_FAMILY`) and `cyber_policy`
   retry fallback. Explicit local Codex lanes (`gstack-crew --harness codex`) require a real
   Codex execution host (not just a model label; when unavailable, keep the applicable existing

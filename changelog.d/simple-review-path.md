@@ -1,0 +1,1 @@
+- Add `gstack-simple-review`, a small review path that runs beside the current one and is off by default: one independent review of the final diff, a second from another model family for sensitive changes, and one record per branch. A blocker needs proof, only a reviewer can close it, and there is no round limit. See [docs/simple-review.md](docs/simple-review.md).

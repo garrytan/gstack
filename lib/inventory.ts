@@ -54,13 +54,17 @@ export const DISPATCHES: Dispatch[] = [
 export const STATUSES = ['helps', 'no-effect', 'hurts', 'untested', 'safety'] as const;
 export type Status = (typeof STATUSES)[number];
 export const R48_VERDICTS = ['KEEP', 'FIX-METHOD', 'CUT-CANDIDATE'] as const;
-/** R54: current frontier models under test (Opus 5.5 and Gemini 4 Neon); historical grandfathered rows with pre-cutoff Sol evidence stay accepted below. */
+/** R54: current frontier models under test (Opus 5.6 and Gemini 4 Neon); historical grandfathered rows with pre-cutoff Sol evidence stay accepted below. */
 export const FRONTIER_MODELS = [newestModel('opus'), newestModel('neon')];
-/** Literal historical frontier IDs accepted only for grandfathered evidence dated before SOL_CUTOFF_DATE. */
-export const HISTORICAL_FRONTIER_MODELS = ['gpt-6.2-sol', 'gpt-6.1-sol'];
+/** Literal historical frontier IDs accepted only for grandfathered evidence dated before each model's retirement cutoff. */
+export const HISTORICAL_FRONTIER_MODELS = ['gpt-6.2-sol', 'gpt-6.1-sol', 'claude-opus-5-5'];
+const HISTORICAL_MODEL_CUTOFFS: Readonly<Record<string, string>> = {
+  'gpt-6.2-sol': '2026-12-06',
+  'gpt-6.1-sol': '2026-12-06',
+  'claude-opus-5-5': '2026-12-22',
+};
 const HISTORICAL_ACCEPTED_FRONTIER_MODELS = [...FRONTIER_MODELS, ...HISTORICAL_FRONTIER_MODELS];
-const SOL_CUTOFF_DATE = '2026-12-06';
-/** Undated docs/evals results files frozen before SOL_CUTOFF_DATE. */
+/** Undated docs/evals results files frozen before the Sol cutoff in HISTORICAL_MODEL_CUTOFFS. */
 const HISTORICAL_SOL_RESULT_FILES = [
   'docs/evals/pr-round-count-results.md',
   'docs/evals/ship-conductor-fold-results.md',
@@ -102,13 +106,17 @@ function validIsoDate(d: string): boolean {
   return !Number.isNaN(ms) && new Date(ms).toISOString().startsWith(d);
 }
 
-function hasHistoricalSolEvidence(entry: Record<string, unknown>): boolean {
+function hasHistoricalFrontierEvidence(entry: Record<string, unknown>): boolean {
   if (entry.grandfathered !== true) return false;
   if (!Array.isArray(entry.sources) || !entry.sources.length || !entry.sources.every(str)) return false;
+  const models = Array.isArray(entry.models) && entry.models.every(str) ? entry.models.map(normalizeInventoryModel) : [];
+  const cutoffs = models.map(m => HISTORICAL_MODEL_CUTOFFS[m]).filter((c): c is string => Boolean(c));
+  if (!cutoffs.length) return false;
+  const cutoff = cutoffs.sort()[0]!;
   let anchoredPreCutoff = false;
   for (const s of entry.sources) {
     const dates = [...s.matchAll(ISO_DATE_RE)].map(m => m[1]!).filter(validIsoDate);
-    if (dates.some(d => d >= SOL_CUTOFF_DATE)) return false;
+    if (dates.some(d => d >= cutoff)) return false;
     if (dates.length > 0 || HISTORICAL_SOL_RESULT_RE.test(s)) anchoredPreCutoff = true;
   }
   return anchoredPreCutoff;
@@ -147,7 +155,7 @@ export function validateEntry(key: string, entry: unknown): LedgerProblem[] {
     add('LEDGER_FIELD_INVALID', 'caveats is a list of limits on a helps, no-effect or hurts result');
   if (status === 'helps' || status === 'no-effect' || status === 'hurts') {
     if (!Array.isArray(entry.sources) || !entry.sources.length || !entry.sources.every(str)) add('LEDGER_SOURCES_MISSING', `${status} needs sources: one or more run ids or results files`);
-    if (!frontierModels(entry.models, hasHistoricalSolEvidence(entry))) add('LEDGER_MODELS_NOT_FRONTIER', `models must include ${FRONTIER_MODELS.join(' or ')} plus at most one named low-cost primary, never Haiku or Sonnet (R54)`);
+    if (!frontierModels(entry.models, hasHistoricalFrontierEvidence(entry))) add('LEDGER_MODELS_NOT_FRONTIER', `models must include ${FRONTIER_MODELS.join(' or ')} plus at most one named low-cost primary, never Haiku or Sonnet (R54)`);
     if (entry.prompt !== 'preset') add('LEDGER_PROMPT_NOT_PRESET', 'prompt must be "preset" (the claude_code system prompt, not the Agent SDK stub)');
     if (!str(entry.scope)) add('LEDGER_SCOPE_MISSING', 'scope must say what was measured');
     if (entry.masked !== true) add('LEDGER_UNMASKED', 'masked must be true: the no-gstack arm was masked from the Capy drives and gstack installs');
@@ -397,7 +405,7 @@ function renderRanking(inv: Inventory): string[] {
 }
 
 function renderMeasureNext(inv: Inventory): string[] {
-  const out = ['## Measure next', '', 'Untested parts, largest load per run first. A fair test runs the claude_code preset, frontier models (Opus 5.5 and Gemini 4 Neon, plus at most one named low-cost primary) and a masked no-gstack arm ([TESTING_INTERNALS.md](TESTING_INTERNALS.md#no-gstack-arm)). Safety rows are not on this list.', '',
+  const out = ['## Measure next', '', 'Untested parts, largest load per run first. A fair test runs the claude_code preset, frontier models (Opus 5.6 and Gemini 4 Neon, plus at most one named low-cost primary) and a masked no-gstack arm ([TESTING_INTERNALS.md](TESTING_INTERNALS.md#no-gstack-arm)). Safety rows are not on this list.', '',
     '| Order | Part | Load per run (tokens) | Plan |', '|---|---|---|---|'];
   inv.parts.filter(p => p.status === 'untested').forEach((p, i) => out.push(`| ${i + 1} | ${p.key} | ${n(p.loadTokens)} | ${cell(p.ref.replace(/^plan: /, ''))} |`));
   return out;

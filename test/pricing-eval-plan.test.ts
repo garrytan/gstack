@@ -41,7 +41,7 @@ describe('lib/pricing', () => {
   });
 
   test('the default eval-arms tier (smart) is priced out of the box', () => {
-    for (const model of ['claude-opus-5-5', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra']) expect(hasPricing(model)).toBe(true);
+    for (const model of ['claude-opus-5-6', 'claude-opus-5-5', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra']) expect(hasPricing(model)).toBe(true);
   });
 
   test('claude-haiku-5-5, gpt-6-luna, gemini-4-argon, gemini-4-neon, gemini-4-carbon and third-family calibration models are priced', () => {
@@ -161,21 +161,21 @@ describe('arms', () => {
     expect(none.errors.map(e => e.code)).toEqual(['EVAL_ARMS_UNRESOLVED']);
   });
 
-  test('default unconfigured eval-arms resolution selects Opus 5.5 and Gemini 4 Neon while preserving explicit OpenAI pins', () => {
+  test('default unconfigured eval-arms resolution selects Opus 5.6 and Gemini 4 Neon while preserving explicit OpenAI pins', () => {
     const host = capyHost();
     try {
       const r = resolveArms({ cwd: host.base, env: host.env });
       expect(r.errors).toEqual([]);
       expect(r.source).toBe('policy:eval-arms');
       expect(r.arms.map(a => [a.model, a.provider, a.priced])).toEqual([
-        ['claude-opus-5-5', 'anthropic', true],
+        ['claude-opus-5-6', 'anthropic', true],
         ['gemini-4-neon', 'google', true],
       ]);
       const raw = modelsMain(['resolve', '--role', 'eval-arms', '--json'], host.env, process.platform, host.base);
       expect(raw.code).toBe(0);
       const parsed = JSON.parse(raw.stdout) as { selections: ModelSelection[]; catalog: { entries: Array<{ provider: string }> } };
       expect(parsed.selections.map(s => describeSelection(s))).toEqual([
-        expect.stringContaining('eval-arms via anthropic: claude-opus-5-5'),
+        expect.stringContaining('eval-arms via anthropic: claude-opus-5-6'),
         expect.stringContaining('eval-arms via google: gemini-4-neon'),
       ]);
       expect(parsed.selections[1]).toMatchObject({ provider: 'google', catalog: null, source: { kind: 'eval-default' } });
@@ -185,7 +185,7 @@ describe('arms', () => {
       const pinned = resolveArms({ cwd: host.base, env: host.env });
       expect(pinned.errors).toEqual([]);
       expect(pinned.arms.map(a => [a.model, a.provider])).toEqual([
-        ['claude-opus-5-5', 'anthropic'],
+        ['claude-opus-5-6', 'anthropic'],
         ['gpt-6.2-sol', 'openai'],
       ]);
     } finally { host.cleanup(); }
@@ -223,7 +223,7 @@ describe('dry run', () => {
     expect(small.pass).toBe(false);
     expect(small.checks.frontier).toMatchObject({ ok: false, small_tier: ['claude-haiku-5-5', 'claude-sonnet-5-5#no-gstack'], tier_question: null });
     const avgIn = Math.ceil((estimateTokens('hello world') + estimateTokens('second row')) / 2);
-    expect(small.checks.frontier.recost_usd['claude-opus-5-5']).toBe(2 * 2 * estimateCostUsd({ input: avgIn, output: REASONING_OUTPUT_FLOOR }, 'claude-opus-5-5'));
+    expect(small.checks.frontier.recost_usd['claude-opus-5-6']).toBe(2 * 2 * estimateCostUsd({ input: avgIn, output: REASONING_OUTPUT_FLOOR }, 'claude-opus-5-6'));
     expect(small.checks.frontier.recost_usd['gemini-4-neon']).toBe(2 * 2 * estimateCostUsd({ input: avgIn, output: REASONING_OUTPUT_FLOOR }, 'gemini-4-neon'));
     expect(small.checks.frontier.recost_usd['gemini-4-neon']).toBeGreaterThan(0);
     expect(small.checks.frontier.recost_usd['gpt-6.2-sol']).toBeUndefined();

@@ -47,7 +47,7 @@ const config = (e: Record<string, string>, args: string[]) => spawnSync(path.joi
 describe('value grammar', () => {
   test('host, a family and <provider>/<model> parse; anything else is refused', () => {
     expect(parseAgentModel('host')).toEqual({ kind: 'host' });
-    expect(parseAgentModel(' opus ')).toEqual({ kind: 'model', provider: 'anthropic', model: 'claude-opus-5-5', family: 'opus' });
+    expect(parseAgentModel(' opus ')).toEqual({ kind: 'model', provider: 'anthropic', model: 'claude-opus-5-6', family: 'opus' });
     expect(parseAgentModel('OPUS')).toMatchObject({ family: 'opus' });
     expect(parseAgentModel('Host')).toEqual({ kind: 'host' });
     expect(parseAgentModel('openai/gpt-6.1-sol')).toEqual({ kind: 'model', provider: 'openai', model: 'gpt-6.1-sol', family: null });
@@ -84,7 +84,7 @@ describe('precedence and sources', () => {
     expect(resolveAgentModel({ env: e })).toMatchObject({ status: 'host', id: null, source: { kind: 'default' } });
     fs.mkdirSync(path.dirname(prefs), { recursive: true });
     fs.writeFileSync(prefs, '# my picks\nagent_model: opus\n');
-    expect(resolveAgentModel({ env: e })).toMatchObject({ status: 'selected', id: 'anthropic/claude-opus-5-5', family: 'opus', source: { kind: 'preferences', path: prefs } });
+    expect(resolveAgentModel({ env: e })).toMatchObject({ status: 'selected', id: 'anthropic/claude-opus-5-6', family: 'opus', source: { kind: 'preferences', path: prefs } });
     setConfig(e, 'agent_model: openai/gpt-6.1-sol\n');
     expect(resolveAgentModel({ env: e })).toMatchObject({ id: 'openai/gpt-6.1-sol', source: { kind: 'config' }, sources: { config: 'openai/gpt-6.1-sol', preferences: 'opus' } });
     expect(resolveAgentModel({ env: e, request: 'fable' })).toMatchObject({ id: 'anthropic/claude-fable-5-2', source: { kind: 'request', path: null } });
@@ -104,7 +104,7 @@ describe('precedence and sources', () => {
     expect(config(e, ['set', 'agent_model', 'host']).status).toBe(0);
     expect(resolveAgentModel({ env: e })).toMatchObject({ status: 'host', source: { kind: 'config' } });
     expect(config(e, ['unset', 'agent_model']).status).toBe(0);
-    expect(resolveAgentModel({ env: e })).toMatchObject({ id: 'anthropic/claude-opus-5-5', source: { kind: 'preferences' } });
+    expect(resolveAgentModel({ env: e })).toMatchObject({ id: 'anthropic/claude-opus-5-6', source: { kind: 'preferences' } });
   });
 
   test('a broken preferences file never blocks a request or this machine\'s config.yaml, and its raw value is never echoed', () => {
@@ -161,7 +161,7 @@ describe('a bad agent_model never stops the other roles', () => {
     setConfig(e, 'agent_model: opus\n');
     const after = JSON.parse(modelsMain(['list', '--json'], e, 'linux', base).stdout);
     expect(after.selections).toEqual(before.selections);
-    expect(after.agent).toMatchObject({ role: 'agent', id: 'anthropic/claude-opus-5-5' });
+    expect(after.agent).toMatchObject({ role: 'agent', id: 'anthropic/claude-opus-5-6' });
     expect(after.agent.exemptions.join(' ')).toMatch(/plan-review.*eval-arms/);
   });
 
@@ -423,8 +423,8 @@ describe('ux_design role (alias design) and ux_design_model preference', () => {
     expect(googleReview.excludedFamily).toBe('google');
     expect(googleReview.allowedFamilies).toEqual(['anthropic', 'openai']);
     expect(googleReview.allowedFamilies).not.toContain('google');
-    expect(googleReview.recommended).toEqual(['anthropic/claude-opus-5-5', 'openai/gpt-6.3-astra']);
-    expect(googleReview.primary).toBe('anthropic/claude-opus-5-5');
+    expect(googleReview.recommended).toEqual(['anthropic/claude-opus-5-6', 'openai/gpt-6.3-astra']);
+    expect(googleReview.primary).toBe('anthropic/claude-opus-5-6');
     expect(isCrossFamilyReviewer('google/gemini-4-neon', 'google/gemini-4-carbon')).toBe(false);
     expect(isCrossFamilyReviewer('google/gemini-4-neon', 'google/gemini-4-neon')).toBe(false);
     expect(isCrossFamilyReviewer('google/gemini-4-neon', 'anthropic/claude-opus-5-5')).toBe(true);
@@ -435,8 +435,8 @@ describe('ux_design role (alias design) and ux_design_model preference', () => {
     expect(openaiReview.excludedFamily).toBe('openai');
     expect(openaiReview.allowedFamilies).toEqual(['anthropic', 'google']);
     expect(openaiReview.allowedFamilies).not.toContain('openai');
-    expect(openaiReview.recommended).toEqual(['anthropic/claude-opus-5-5', 'google/gemini-4-neon']);
-    expect(openaiReview.primary).toBe('anthropic/claude-opus-5-5');
+    expect(openaiReview.recommended).toEqual(['anthropic/claude-opus-5-6', 'google/gemini-4-neon']);
+    expect(openaiReview.primary).toBe('anthropic/claude-opus-5-6');
     expect(isCrossFamilyReviewer('openai/gpt-6.2-astra', 'openai/gpt-6.2-sol')).toBe(false);
     expect(isCrossFamilyReviewer('openai/gpt-6.2-astra', 'anthropic/claude-opus-5-5')).toBe(true);
     expect(isCrossFamilyReviewer('openai/gpt-6.2-astra', 'google/gemini-4-neon')).toBe(true);

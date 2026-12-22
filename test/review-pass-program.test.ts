@@ -275,8 +275,8 @@ describe('Capy pass program (fake host, real bins)', () => {
     };
     const { GSTACK_PREFERENCES_FILE: _, ...noFile } = env;
     const opus = audit('d-opus', { ...env, GSTACK_PREFERENCES_FILE: prefs });
-    expect(opus.model).toEqual({ model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'low' });
-    expect(opus.stdout).toContain('AUDIT_MODEL: anthropic/claude-opus-5-5 reasoning=low (agent_model');
+    expect(opus.model).toEqual({ model_id: 'anthropic/claude-opus-5-6', reasoning_mode: 'low' });
+    expect(opus.stdout).toContain('AUDIT_MODEL: anthropic/claude-opus-5-6 reasoning=low (agent_model');
     expect(audit('d-none', noFile).model).toEqual({ model_id: 'anthropic/claude-sonnet-5-5', reasoning_mode: 'low' });
     const given = { model_id: 'anthropic/claude-haiku-5-5', reasoning_mode: 'low' };
     expect(audit('d-given', { ...env, GSTACK_PREFERENCES_FILE: prefs }, given).model).toEqual(given);
@@ -311,9 +311,9 @@ describe('Capy pass program (fake host, real bins)', () => {
       return { stdout: r.stdout, model: (n: string) => readers.find(x => x.reader === `audit/${n}`)!.model };
     };
     const opus = run('a-opus', { ...env, GSTACK_PREFERENCES_FILE: prefs });
-    expect([opus.model('coverage'), opus.model('plan')]).toEqual([{ model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'low' }, { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'low' }]);
+    expect([opus.model('coverage'), opus.model('plan')]).toEqual([{ model_id: 'anthropic/claude-opus-5-6', reasoning_mode: 'low' }, { model_id: 'anthropic/claude-opus-5-6', reasoning_mode: 'low' }]);
     expect(opus.model('given')).toEqual(given);
-    expect(opus.stdout).toContain('AUDIT_MODEL: anthropic/claude-opus-5-5 reasoning=low (agent_model');
+    expect(opus.stdout).toContain('AUDIT_MODEL: anthropic/claude-opus-5-6 reasoning=low (agent_model');
     const { GSTACK_PREFERENCES_FILE: _, ...noFile } = env;
     expect(run('a-none', noFile).model('plan')).toEqual({ model_id: 'anthropic/claude-sonnet-5-5', reasoning_mode: 'low' });
   }, 240_000);
