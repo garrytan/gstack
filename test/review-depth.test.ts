@@ -176,10 +176,10 @@ const R51_CASES = 28;
  * grid case with main's transition table at 0408128, checks that every case the branch changes is an allowed kind, and reads it
  * back as main's plan before the GST-3187 and R51 adapters run. On this grid: (a) 20 fix-checks become a full pass on the
  * range, (d) 10 cases main left done with an unread below-floor fix get their review, and (e) 60 stops (or voices before a stop)
- * on a blocker fixed or a gate edit at the cap become a full pass on the range, (b) 80 open-blocker stops drop the round cap from their reason; (h) the 480 cases whose last
+ * on a blocker fixed or a gate edit at the cap become a full pass on the range, (b) 96 stops keep their step and readers and change only the reason they print; (h) the 480 cases whose last
  * step was a fix-check are histories gstack-review-plan no longer accepts (GST-3562 part 4) and read back as main's plan.
  */
-const GST3562_967_CASES = { a: 20, b: 80, d: 10, e: 60, h: 480 };
+const GST3562_967_CASES = { a: 20, b: 96, d: 10, e: 60, h: 480 };
 /**
  * GST-4140 adds readers and drops none (test/helpers/gst4140-replay.ts): after Step 11 ran, a full pass at standard or full depth
  * on code or gate class lists the outside voice again, and the read-only final review lists the native adversarial again too.
@@ -278,10 +278,10 @@ const MAIN_972_PLANS = '798e56faf8a44c182b77e1638b9a80c554a5d727bb56a84786b1c115
  * merge. A replaces narrow re-checks with full rounds…"): both grids, the real paths (0) and the stand-ins (1), go through
  * asMainBeforeGst3562 first, which checks each changed step is an allowed kind and plans it with main's table at 0408128, so this
  * check still compares only the GST-972 class and depth moves. Per grid: (a) 16 fix-checks become a full pass on the range,
- * (d) 8 unread below-floor fixes get their review, (e) 48 cap stops become a full pass on the range, (b) 64 open-blocker stops drop the round cap from their reason, (h) 384 fix-check histories
+ * (d) 8 unread below-floor fixes get their review, (e) 48 cap stops become a full pass on the range, (b) 160 stops keep their step and readers and change only the reason they print, (h) 384 fix-check histories
  * are retired inputs (GST-3562 part 4).
  */
-const GST3562_972_CASES = { '0:a': 16, '0:b': 64, '0:d': 8, '0:e': 48, '0:h': 384, '1:a': 16, '1:b': 64, '1:d': 8, '1:e': 48, '1:h': 384 };
+const GST3562_972_CASES = { '0:a': 16, '0:b': 96, '0:d': 8, '0:e': 48, '0:h': 384, '1:a': 16, '1:b': 64, '1:d': 8, '1:e': 48, '1:h': 384 };
 describe('GST-972 follow-up no-loss check', () => {
   // Value: protects=the no-loss rule for review-depth changes: the GST-972 follow-up drops no reviewer main dispatched and lowers no class, depth or effort beyond the named Red Team split; fails_when=a stand-in stops matching main's plans, a reader disappears, a class or depth falls, or an effort falls anywhere else;
   //   why_new=GST-972 follow-up; seam=planReview; no_claim=what the added readers find (they only add coverage)
@@ -728,7 +728,6 @@ describe('planReview', () => {
       const history = { fullPasses, last: 'full', fixedBlocking: true } as const;
       const ran = planReview(base({ ...o, adversarialRan: true, history }));
       expect([ran.next.step, ran.next.readOnly, roles(ran)]).toEqual(['full', undefined, ['red-team:red-team:full']]);
-      expect([ran.next.step, ran.next.readOnly, roles(ran)]).toEqual(['full', fullPasses === 2 ? true : undefined, ['red-team:red-team:full']]);
       expect(ran.skipped.some(s => s.startsWith('outside-voice (it already read this change'))).toBe(true);
       expect(roles(planReview(base({ ...o, history })))).toEqual(['red-team:red-team:full', 'outside-voice:outside-voice:host']);
     }

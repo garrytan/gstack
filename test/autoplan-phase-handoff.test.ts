@@ -149,7 +149,7 @@ test('taste overrides follow the existing affected-phase and final Eng rerun rul
   const skill = source('autoplan/sections/gate-and-completion.md.tmpl');
   const override = skill.split('- B:')[1]!.split('- B2:')[0]!;
   expect(override).toContain('before re-presenting the gate');
-  expect(override).toContain('same 3-cycle cap as D');
+  expect(override).not.toMatch(/cycle cap|max \d+ cycles/);
   expect(skill).toContain('scope→1, design→2, dx→2.5, test plan→3, arch→3');
   expect(skill).not.toContain('scope→1B');
 });

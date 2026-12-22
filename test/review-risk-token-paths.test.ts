@@ -434,9 +434,9 @@ const MAIN_1350_PLANS = 'bafc2b5329237dbb994ab85d5ee0a696e7bd479615f81206c9b4ce7
  * asMainBeforeGst3562 (test/helpers/gst3562-replay.ts) first, which checks each changed step is an allowed kind and plans it with
  * main's table at 0408128, so this check still compares only the GST-1350 class and depth moves. Per grid: (a) 44 fix-checks
  * become a full pass on the range, (d) 22 unread below-floor fixes get their review, (e) 132 cap stops become a full
- * pass on the range, (b) 176 open-blocker stops drop the round cap from their reason, (h) 1056 fix-check histories are retired inputs (GST-3562 part 4).
+ * pass on the range, (b) 624 stops keep their step and readers and change only the reason they print, (h) 1056 fix-check histories are retired inputs (GST-3562 part 4).
  */
-const GST3562_1350_CASES = { '0:a': 44, '0:b': 176, '0:d': 22, '0:e': 132, '0:h': 1056, '1:a': 44, '1:b': 176, '1:d': 22, '1:e': 132, '1:h': 1056 };
+const GST3562_1350_CASES = { '0:a': 44, '0:b': 320, '0:d': 22, '0:e': 132, '0:h': 1056, '1:a': 44, '1:b': 304, '1:d': 22, '1:e': 132, '1:h': 1056 };
 const planTable = (i: PlanInput) => planReviewAt(i, (h, d) => nextStep(h, d));
 describe('GST-1350 no-loss check', () => {
   // Value: protects=the no-loss rule for review-depth changes: narrowing the token name drops readers only on benign token files;

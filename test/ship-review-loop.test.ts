@@ -5,7 +5,7 @@
  * to run /ship again — 5-10 manual invocations on a branch with a few
  * auto-fixable findings, violating the skill's fully-automated contract.
  * The rendered section must instruct a bounded in-invocation loop
- * (re-test, re-review, max 3 fix cycles) and must never terminate an
+ * (re-test, re-review, no fixed number of cycles) and must never terminate an
  * AUTO-FIX result with a rerun request.
  */
 import { describe, test, expect } from 'bun:test';
