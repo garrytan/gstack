@@ -1,3 +1,6 @@
+---
+important: blocker
+---
 ### Changed
 - Review rounds no longer have a limit. `/gstack-ship` and `/review` dispatch round 3, 10 or 100 on the same terms as round 1; the count is only reported. A round that finds more than it closes no longer stops the review either.
 - `/autoplan` no longer stops an unattended review after two rounds (or a lean one after one) and closes it with findings still open. `--max-rounds` still sets a cap when you want one, and a run an older gstack started drops the default it saved.
