@@ -75,6 +75,16 @@ export interface GateDisclosures { alternatives: string; trade_offs: string; can
 export const DISCLOSURE_FIELDS = [['alternatives', 'Alternatives'], ['trade_offs', 'Trade-offs'], ['cannot_undo', "What can't be undone"], ['uncertain', "What's still uncertain"]] as const;
 export const ELI5_FIELDS = [['before_after', 'Before → after'], ['why', 'Why it matters'], ['cause', 'What caused this work'], ['decisions', 'Big decisions']] as const;
 
+/** The only harms that start a reader: each stays done after the change is reverted. */
+export const HARM_KINDS = ['data lost for good', 'private data exposed', 'access widened', 'outside effect'] as const;
+
+export const DISCLOSURE_TEMPLATE = [
+  '### Alternatives', '<each other way you considered, and why this one>',
+  '### Trade-offs', '<what this choice costs>',
+  "### What can't be undone", `<"Nothing: <why>", or what stays done after a revert. A harm if the plan is wrong gets its own line: "- Harm (${HARM_KINDS.join(' | ')}): <what happens>">`,
+  "### What's still uncertain", '<what you do not know yet, or "Nothing: <why>">',
+].join('\n');
+
 export interface GateChoice { id: string; chosen: string; kind: 'auto' | 'approval'; how: 'recommended' | 'override' | 'auto_default'; prior?: boolean }
 export interface ParsedReply {
   valid: boolean; gate_rev: number; reply: string; choices: GateChoice[]; pending: string[]; unparsed: string[];

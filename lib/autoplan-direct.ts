@@ -21,7 +21,7 @@ import { reviewHash, wrapBare } from './autoplan-plan-text';
 import { sectionHeadings } from '../bin/gstack-autoplan-snapshot';
 import { RunError, voiceRows, type PhaseState, type RunState } from './autoplan-state';
 import { findSection } from './markdown-sections';
-import { DISCLOSURE_FIELDS, type GateDisclosures } from './gate-list';
+import { DISCLOSURE_FIELDS, HARM_KINDS, type GateDisclosures } from './gate-list';
 
 export interface DirectMode { base?: string; /** The harms a reader was started on. */ read: string[] }
 
@@ -34,16 +34,7 @@ const ALIASES: Record<keyof GateDisclosures, string[]> = {
 };
 const sectionOf = (part: string, key: keyof GateDisclosures, title: string): string => findSection(part, [title, ...ALIASES[key]])?.body.trim() ?? '';
 
-/** The only harms that start a reader: each stays done after the change is reverted. */
-export const HARM_KINDS = ['data lost for good', 'private data exposed', 'access widened', 'outside effect'] as const;
 const HARM_LINE = /^\s*(?:[-*+]|\d+[.)])\s+\**harm\**\s*(?:\(([^)]*)\))?\**\s*:\**\s*(.*)$/i;
-
-export const DISCLOSURE_TEMPLATE = [
-  '### Alternatives', '<each other way you considered, and why this one>',
-  '### Trade-offs', '<what this choice costs>',
-  "### What can't be undone", `<"Nothing: <why>", or what stays done after a revert. A harm if the plan is wrong gets its own line: "- Harm (${HARM_KINDS.join(' | ')}): <what happens>">`,
-  "### What's still uncertain", '<what you do not know yet, or "Nothing: <why>">',
-].join('\n');
 
 /** The plan without its private Review record and restore-point comment: what the disclosures are read from and the reader is given. */
 export function planPart(text: string): string {

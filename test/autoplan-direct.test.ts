@@ -13,7 +13,8 @@ import * as path from 'node:path';
 import { ROOT, SMALL_PLAN, autoplan, env, journal, readRun } from './helpers/autoplan-run-fixture';
 import { capyRunner } from './helpers/autoplan-capy';
 import { OLDER_LEAN_RUN } from './helpers/older-lean-run';
-import { HARM_KINDS, readHarms } from '../lib/autoplan-direct';
+import { readHarms } from '../lib/autoplan-direct';
+import { HARM_KINDS } from '../lib/gate-list';
 import { captureDraft } from '../lib/autoplan-draft';
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-direct-'));

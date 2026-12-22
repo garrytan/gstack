@@ -9,7 +9,7 @@
  * --help` and the gate parser.
  */
 import { FILES } from '../../lib/autoplan-state';
-import { DISCLOSURE_TEMPLATE, HARM_KINDS } from '../../lib/autoplan-direct';
+import { DISCLOSURE_TEMPLATE, HARM_KINDS } from '../../lib/gate-list';
 import { PHASES, RESULT_FORMAT } from '../../lib/autoplan-prompts';
 import { SCOPE_FLAG_TOKENS } from '../../lib/autoplan-scope';
 import { RESULT_CODES } from '../../lib/result-codes';
