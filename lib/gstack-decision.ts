@@ -18,7 +18,7 @@ import { randomUUID } from "crypto";
 import { existsSync, readFileSync, appendFileSync, statSync, openSync, closeSync, unlinkSync } from "fs";
 import { atomicWriteSync } from "./fs-atomic";
 import { appendJsonl, readJsonl, hasInjection } from "./jsonl-store";
-import { scan } from "./redact-engine";
+import { mayHoldCredential, scan } from "./redact-engine";
 import { resolveStateRoot } from "./state-root";
 
 export type DecisionKind = "decide" | "supersede" | "redact";
@@ -175,14 +175,12 @@ export function validateDecide(input: Partial<DecisionEvent>, opts: { stampTs?: 
       error: `decision contains a HIGH-tier secret (${redacted.counts.HIGH} finding(s)); rotate + remove it, do not log secrets`,
     };
   }
-  // MEDIUM = PII / credential-shaped content. The taxonomy says "confirm via
-  // AskUserQuestion", but this store is NON-INTERACTIVE and syncs cross-machine,
-  // so there is no confirm path — fail closed rather than silently persist + sync a
-  // secret that later resurfaces into agent context.
-  if (redacted.counts.MEDIUM > 0) {
+  // A MEDIUM key or password shape would need a question, and this store is
+  // non-interactive, so it is refused. The user's own personal text is theirs to log.
+  if (mayHoldCredential(redacted, freeText)) {
     return {
       ok: false,
-      error: `decision contains MEDIUM-tier sensitive content (${redacted.counts.MEDIUM} finding(s): PII or credential-shaped). This store is non-interactive and syncs across machines, so it fails closed — remove or rephrase the value before logging.`,
+      error: `decision contains MEDIUM-tier credential-shaped content (possibly a password or key). Remove or rephrase the value before logging.`,
     };
   }
 
