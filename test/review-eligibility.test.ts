@@ -1399,7 +1399,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         q.refusesToLand('worker.ts:1:logic');
         fs.writeFileSync(f.log, kept);
       }
-      log('review', { ...clean, findings: [{ fingerprint: 'worker.ts:1:logic', ledger_id: 'p1/testing#1', severity: 'CRITICAL', blocking: true, action: 'fixed' }] })(later);
+      log('review', { ...clean, findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'fixed' }] })(later);
       q.verify();
     }, 240_000);
   });
