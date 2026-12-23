@@ -75,6 +75,7 @@ jobs:
         if: steps.policy.outputs.release == 'true'
         with:
           bun-version: 1.4.2
+          no-cache: true
 
       - name: Gate main's head when it moved
         id: gate

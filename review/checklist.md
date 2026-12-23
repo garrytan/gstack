@@ -238,11 +238,11 @@ the fix, it's ASK.
 **Optional nits and `[ADVISORY]` suggestions stay note-only** — never AUTO-FIX, never an interactive ASK, never a blocker, and never a reason for another pass.
 
 **Severity glossary** (the words /ship's review loop budgets by; docs/review-policy.md):
-- **blocker**: the intended case is wrong. A test would fail, production breaks, or data or secrets are lost. CRITICAL; fixed on every pass, or named to the owner at the cap.
+- **blocker**: the intended case is wrong. A test would fail, production breaks, or data or secrets are lost. CRITICAL; fixed on every pass, or named to the owner.
 - **should**: a real bug a caller will hit, inside the intended case. Fixed when it is in the diff on pass 1; noted when outside the diff or on pass 2+ (blocking defects outside the diff defer under `frozen`).
 - **nit / advisory**: everything optional — style, naming, wording, simplification, extraction advice, and "I would have done it differently". Recorded as a named note only (never auto-edited, never an interactive ASK, never a reason for another pass).
 - **concrete-harm bar**: asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts.
-Two stop rules follow from the budget: if a pass's fixes grew the diff past what the request needs, cut that growth first; and reaching the cap approves nothing, so a standing blocker is reported, not waved through.
+If a pass's fixes grew the diff past what the request needs, cut that growth first. A standing blocker is reported, not waved through.
 
 ---
 

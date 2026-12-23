@@ -13,7 +13,7 @@
  *     - lib/review-evidence.ts (spoof stripping + lab reviewFreshness cannot certify stable)
  *     - lib/run-manifest.ts (provenance outside MANIFEST_FIELD_KEYS -> byte-identical manifest_sha)
  *     - lib/approval-record.ts + lib/review-convergence-approvals.ts (preserve stable rows,
- *       lab R4 approval never authorizes stable, unknown schema_version fails closed)
+ *       lab approval never authorizes stable, unknown schema_version fails closed)
  *     - lib/branch-review-starts.ts (writeLedgerFileJson refuses v!=1, preserves stable
  *       external_prior_stop_locked, stable stops, and completed stable rounds under lab writes)
  *     - lib/branch-review-rounds.ts (rolling back from lab to stable preserves all history,
@@ -40,7 +40,6 @@ import {
 import { bindReview, isCrossChannelReviewToken, reviewFreshness } from '../lib/review-evidence';
 import { appendTelemetryRunManifest, buildTelemetryRunManifestRecord } from '../lib/run-manifest';
 import { appendRows, buildRow, importAutoplan, locate, readRecord, syncRecord } from '../lib/approval-record';
-import { verifyR4ApprovalMirror } from '../lib/review-convergence-approvals';
 import { discoverOpenPrHistory, isSupersededCapRefusal, readShipReviewRows, writeLedgerFileJson } from '../lib/branch-review-starts';
 import {
   branchPreflightLines,
@@ -48,7 +47,6 @@ import {
   evaluateDispatchGate,
   formatCapEscalation,
   hydrateExternalPrHistory,
-  readAuthorizedReadOnlyReview,
   readBranchRoundSummary,
   reconcileExternalPrHistoryFromBody,
   recordBranchStop,
@@ -59,7 +57,7 @@ import { clearByTrailer } from '../lib/review-trailer-clearing';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { evaluateReviewRun, saveFinishReviewContext } from '../lib/review-eligibility';
 import { ledgerWords } from '../lib/autoplan-gate-items';
-import { hasAuthoritativePriorStopLock } from '../lib/review-convergence-bridge';
+import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { readRuledNotes, ruledNoteRow, shiftedRulings } from '../lib/ruled-notes';
 import { appliedGateDispositions, gateDispositions, gateDispositionRow, readGateDispositions, recordGateDisposition } from '../lib/gate-dispositions';
 import { readTestLaneExceptions, testLaneExceptionRow } from '../lib/test-lane-exception';
@@ -340,7 +338,7 @@ describe('runtime state two-way provenance & rollback safety', () => {
     expect(persisted.lab_name).toBe('exp-1');
   });
 
-  test('approvals preserve stable rows on lab append, ignore lab R4 overrides in stable mode, and reject schema_version > 1', () => {
+  test('approvals preserve stable rows on lab append, the lab row stays marked, and an unknown schema_version approves nothing', () => {
     const { repo, head, branch } = makeGitRepo('gstack-appr-');
     const stateRoot = makeTmp('gstack-appr-state-');
     const baseEnv = { GSTACK_STATE_ROOT: stateRoot, GSTACK_APPROVALS_MIRROR: '0', HOME: stateRoot };
@@ -389,56 +387,10 @@ describe('runtime state two-way provenance & rollback safety', () => {
     expect(all[0]!.id).toBe(stablePlan.id);
     expect(all[1]!.tool_channel).toBe('lab');
 
-    // Stable R4 verifier ignores lab-originated R4 approval; lab R4 verifier sees it.
-    const stableCheck = verifyR4ApprovalMirror(repo, baseEnv, branch, head, {
-      slug: loc.slug,
-      nowMs: Date.parse('2026-12-16T22:10:00Z'),
-    });
-    expect(stableCheck.ok).toBe(true);
-    expect(stableCheck.authorized).toBe(false);
-
-    const labCheck = verifyR4ApprovalMirror(repo, labEnv, branch, head, {
-      slug: loc.slug,
-      nowMs: Date.parse('2026-12-16T22:10:00Z'),
-    });
-    expect(labCheck.ok).toBe(true);
-    expect(labCheck.authorized).toBe(true);
-
-    // A stable R4 row authorizes both stable and lab.
-    const stableR4 = buildRow(
-      {
-        ask: 'Authorize round 4 in stable',
-        words: 'Approved round 4',
-        by: 'Captain',
-        scope: `convergence_r4 ${branch} ${head}`,
-      },
-      branch,
-      new Date('2026-12-16T22:06:00Z'),
-      undefined,
-      baseEnv,
-    );
-    expect('code' in stableR4).toBe(false);
-    if ('code' in stableR4) return;
-    appendRows(loc, [stableR4], baseEnv);
-    const stableCheck2 = verifyR4ApprovalMirror(repo, baseEnv, branch, head, {
-      slug: loc.slug,
-      nowMs: Date.parse('2026-12-16T22:10:00Z'),
-    });
-    expect(stableCheck2.ok).toBe(true);
-    expect(stableCheck2.authorized).toBe(true);
-
-    // Unknown schema_version=2 fails closed with an explicit error.
-    fs.appendFileSync(
-      loc.file,
-      JSON.stringify({ ...stableR4, schema_version: 2, id: 'a-future-v2' }) + '\n',
-      'utf8',
-    );
-    const futureCheck = verifyR4ApprovalMirror(repo, baseEnv, branch, head, {
-      slug: loc.slug,
-      nowMs: Date.parse('2026-12-16T22:10:00Z'),
-    });
-    expect(futureCheck.ok).toBe(false);
-    expect(futureCheck.error).toContain('schema_version=2');
+    // A row with an unknown schema_version approves nothing.
+    fs.appendFileSync(loc.file, JSON.stringify({ ...stablePlan, schema_version: 2, id: 'a-future-v2' }) + '\n', 'utf8');
+    expect(approvalGrants(repo, baseEnv)(stablePlan.id)?.id).toBe(stablePlan.id);
+    expect(approvalGrants(repo, baseEnv)('a-future-v2')).toBeNull();
   });
 
   test('writeLedgerFileJson rejects v!=1 and protects stable stop locks, stops, and completed rounds under lab writes', () => {
@@ -470,7 +422,7 @@ describe('runtime state two-way provenance & rollback safety', () => {
       tree: STABLE_SHA,
       rounds: 2,
       cap: 2,
-      reason: 'PR_ROUND_CAP',
+      reason: 'REVIEW_STOPPED',
       unresolved_blockers: ['src/auth.ts::sqli'],
       evidence_paths: [],
       source: 'stop',
@@ -517,7 +469,7 @@ describe('runtime state two-way provenance & rollback safety', () => {
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     expect(saved.external_prior_stop_locked).toBe(true);
     expect(saved.stops.length).toBe(1);
-    expect(saved.stops[0].reason).toBe('PR_ROUND_CAP');
+    expect(saved.stops[0].reason).toBe('REVIEW_STOPPED');
     expect(saved.rounds.map((r: any) => r.id)).toContain('stable-r1');
     const savedLab = saved.rounds.find((r: any) => r.id === 'lab-r2');
     expect(savedLab.tool_channel).toBe('lab');
@@ -754,9 +706,9 @@ describe('runtime state two-way provenance & rollback safety', () => {
     const stableSummary3 = readBranchRoundSummary(repo3, stableEnv3, { branch: branch3 });
     expect(stableSummary3!.evidence.valid).toBe(true);
 
-    // Scenario D: lab fix passes do NOT consume stable's 2-round cap, and an already-cleared
+    // Scenario D: lab fix passes are not counted as stable rounds, and an already-cleared
     // stable stop stays cleared even after a later lab pass.
-    const { repo: repo4, head: head4, treeSha: tree4, branch: branch4 } = makeGitRepo('gstack-rounds-cap-');
+    const { repo: repo4, head: head4, treeSha: tree4, branch: branch4 } = makeGitRepo('gstack-rounds-count-');
     const stateRoot4 = makeTmp('gstack-rounds-state4-');
     const stableEnv4 = { GSTACK_STATE_ROOT: stateRoot4, GSTACK_APPROVALS_MIRROR: '0', HOME: stateRoot4 };
     const stopRes4 = recordBranchStop(repo4, stableEnv4, {
@@ -823,11 +775,9 @@ describe('runtime state two-way provenance & rollback safety', () => {
       tree: tree4,
       at: '2026-12-17T01:30:00Z',
       unresolved_blockers: [] as string[],
-      reversible_opt_out: true as const,
+      reason: 'convergence fail-closed: persisted_state_corrupt_json',
     };
     const labOnlyState = {
-      rounds: 2,
-      cap: 2,
       records: [
         {
           source: 'dispatch',
@@ -858,8 +808,8 @@ describe('runtime state two-way provenance & rollback safety', () => {
       tool_channel: 'lab' as const,
       lab_name: 'exp-1',
     };
-    expect(hasAuthoritativePriorStopLock({ branch: branch4, slug: 'test', rounds: [], stops: [labPermStop] }, [labPermStop], undefined, undefined, stableEnv4)).toBe(false);
-    expect(hasAuthoritativePriorStopLock({ branch: branch4, slug: 'test', rounds: [], stops: [labPermStop] }, [labPermStop], undefined, undefined, { ...stableEnv4, GSTACK_LAB_ACTIVE: 'exp-1' })).toBe(true);
+    expect(isAuthoritativeForChannel(labPermStop, stableEnv4) && isStopPermanentWithLedger(labPermStop)).toBe(false);
+    expect(isAuthoritativeForChannel(labPermStop, { ...stableEnv4, GSTACK_LAB_ACTIVE: 'exp-1' }) && isStopPermanentWithLedger(labPermStop)).toBe(true);
 
     // unresolvedCapStopAt does not let a lab-only review satisfy allStopBlockersDispositioned on stable.
     const { repo: repo5, head: head5, treeSha: tree5, branch: branch5 } = makeGitRepo('gstack-cap-disp-');
@@ -887,7 +837,7 @@ describe('runtime state two-way provenance & rollback safety', () => {
           tree: tree5,
           rounds: 2,
           cap: 2,
-          reason: 'PR_ROUND_CAP',
+          reason: 'REVIEW_STOPPED',
           unresolved_blockers: ['app.ts::blocker-5'],
           evidence_paths: [],
           source: 'cap-refusal',
@@ -949,15 +899,15 @@ describe('runtime state two-way provenance & rollback safety', () => {
     expect(labRow.id).not.toBe(stableRow.id);
     expect(appendRows(loc, [labRow], labEnv)).toMatchObject({ added: [expect.objectContaining({ id: labRow.id })] });
 
-    // Stable readAuthorizedReadOnlyReview rejects the lab-only authorization; lab sees it.
-    expect(readAuthorizedReadOnlyReview(repo, stableEnv, branch, head)).toBeNull();
-    expect(readAuthorizedReadOnlyReview(repo, labEnv, branch, head)?.id).toBe(labRow.id);
+    // Stable never reads the lab's approval; lab sees it.
+    expect(approvalGrants(repo, stableEnv)(labRow.id)).toBeNull();
+    expect(approvalGrants(repo, labEnv)(labRow.id)?.id).toBe(labRow.id);
 
     // Stable reapproval with identical wording appends cleanly (not skipped as duplicate!).
     const reapprove = appendRows(loc, [stableRow], stableEnv);
     expect('code' in reapprove).toBe(false);
     if (!('code' in reapprove)) expect(reapprove.added.length).toBe(1);
-    expect(readAuthorizedReadOnlyReview(repo, stableEnv, branch, head)?.id).toBe(stableRow.id);
+    expect(approvalGrants(repo, stableEnv)(stableRow.id)?.id).toBe(stableRow.id);
 
     // 2. Lab ruled-note, gate-disposition, test-lane-exception, flaky-exception, and plan-record rows are rejected by stable readers.
     const ruledFields = ruledNoteRow('app.ts::bug-1', head, 'Accepted in lab');
@@ -1463,7 +1413,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     const labMf = path.join(labOut, 'pass-manifest.json');
     fs.writeFileSync(
       labMf,
-      JSON.stringify({ version: 1, pass: 'p3', out: labOut, bound_head: head, bound_tree: treeSha, round_id: 'dispatch:lab-r3', convergence_mode: true, convergence_round: 3, readers: [] }),
+      JSON.stringify({ version: 1, pass: 'p3', out: labOut, bound_head: head, bound_tree: treeSha, round_id: 'dispatch:lab-r3', readers: [] }),
       'utf8',
     );
     writeLedgerFileJson(
@@ -1476,18 +1426,17 @@ describe('Pass 3 cross-channel isolation regressions', () => {
         rounds: [
           { id: 'r1', round_kind: 'full', source: 'dispatch', head, tree: treeSha, started_at: '2026-12-17T00:10:00Z', completed_at: '2026-12-17T00:15:00Z', status: 'issues_found', blocking_open: ['app.ts::b1'], evidence_paths: [] },
           { id: 'r2', round_kind: 'full', source: 'dispatch', head, tree: treeSha, started_at: '2026-12-17T00:20:00Z', completed_at: '2026-12-17T00:25:00Z', status: 'issues_found', blocking_open: ['app.ts::b1'], evidence_paths: [] },
-          { id: 'dispatch:lab-r3', round_kind: 'full', source: 'dispatch', out: labOut, pass_id: 'p3', head, tree: treeSha, wtree: treeSha, started_at: '2026-12-17T00:30:00Z', status: 'in_progress', convergence_mode: true, convergence_round: 3, blocking_open: [], evidence_paths: [], tool_channel: 'lab', lab_name: 'exp-1' },
+          { id: 'dispatch:lab-r3', round_kind: 'full', source: 'dispatch', out: labOut, pass_id: 'p3', head, tree: treeSha, wtree: treeSha, started_at: '2026-12-17T00:30:00Z', status: 'in_progress', blocking_open: [], evidence_paths: [], tool_channel: 'lab', lab_name: 'exp-1' },
         ],
         stops: [],
       },
       stableEnv,
     );
-    const fixed2Env = { ...stableEnv, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
-    const gateManifest = evaluateDispatchGate(repo, fixed2Env, { kind: 'stage', manifestPath: labMf, branch });
-    expect(gateManifest?.allowed).toBe(false);
-    const gateRetry = evaluateDispatchGate(repo, fixed2Env, { kind: 'pass', out: makeTmp('gstack-stable-out-'), passId: 'p3', branch });
+    const gateRetry = evaluateDispatchGate(repo, stableEnv, { kind: 'pass', out: makeTmp('gstack-stable-out-'), passId: 'p3', branch, pass: 2, last: 'full' });
     expect(gateRetry?.mode).not.toBe('retry-incomplete');
     expect(gateRetry?.allowed).toBe(false);
+    const gateManifest = evaluateDispatchGate(repo, stableEnv, { kind: 'stage', manifestPath: labMf, branch });
+    expect(gateManifest?.allowed).toBe(false);
   });
 
   test('gstack-review-log --skip-record blocks multiline env injection and gstack-ship-receipt history ignores lab rounds on stable', () => {
@@ -1605,8 +1554,8 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     // preserves duplicate stable entries, and never overwrites a lab entry sharing a stable ID.
     const ledgerFile = path.join(sr, 'queue-ledger.json');
     const baseRound = { id: 'dispatch:run1:' + head.slice(0, 12) + ':1', round_kind: 'full', source: 'dispatch', head, tree: treeSha, started_at: '2026-12-17T01:00:00Z', completed_at: '2026-12-17T01:00:00Z', status: 'clean', blocking_open: [], evidence_paths: [] };
-    const dupStop1 = { at: '2026-12-17T01:00:00Z', head, tree: treeSha, reason: 'PR_ROUND_CAP', source: 'stop', run: 'r1', rounds: 2, cap: 2, unresolved_blockers: ['a.ts::1'], evidence_paths: [] };
-    const dupStop2 = { at: '2026-12-17T01:00:00Z', head, tree: treeSha, reason: 'PR_ROUND_CAP', source: 'cap-refusal', run: 'r2', rounds: 2, cap: 2, unresolved_blockers: ['a.ts::2'], evidence_paths: [] };
+    const dupStop1 = { at: '2026-12-17T01:00:00Z', head, tree: treeSha, reason: 'REVIEW_STOPPED', source: 'stop', run: 'r1', rounds: 2, cap: 2, unresolved_blockers: ['a.ts::1'], evidence_paths: [] };
+    const dupStop2 = { at: '2026-12-17T01:00:00Z', head, tree: treeSha, reason: 'REVIEW_STOPPED', source: 'cap-refusal', run: 'r2', rounds: 2, cap: 2, unresolved_blockers: ['a.ts::2'], evidence_paths: [] };
     fs.writeFileSync(ledgerFile, JSON.stringify({ v: 1, branch, slug: 'example-p4', updated_at: '2026-12-17T01:00:00Z', rounds: [baseRound], stops: [dupStop1, dupStop2] }), 'utf8');
 
     const labEnv = { GSTACK_STATE_ROOT: sr, HOME: sr, GSTACK_LAB_ACTIVE: 'exp-1', GSTACK_LAB_HEAD: LAB_SHA };
@@ -1732,7 +1681,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     expect(stableSummary.evidence.reviewed_head).toBeNull();
     expect(stableSummary.evidence.reviewed_tree).toBeNull();
     expect(branchPreflightLines(stableSummary, stableEnv)).toEqual([]);
-    expect(formatCapEscalation(stableSummary, undefined, stableEnv).join('\n')).toContain('PRIOR_ROUNDS: none');
+    expect(formatCapEscalation(stableSummary, 'open blocking findings', stableEnv).join('\n')).toContain('PRIOR_ROUNDS: none');
     // When 1 stable round + 1 lab round on a second head coexist, preflight reports heads=1 and runs=1.
     const otherHead = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
     writeLedgerFileJson(
@@ -3122,8 +3071,8 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     const labBind = bindReceipt(labBody, '5545', [head], { env: labEnv });
     expect(labBind.ok).toBe(true);
     const labStopBody = placeRunEntry('', stopMarker({ head, tree: headTree, run: 'r-lab-stop', reason: 'lab permanent stop', explicit_human_stop: true, env: labEnv }));
-    expect(hasAuthoritativePriorStopLock({ rounds: [], stops: [] } as any, [], labStopBody, undefined, stableEnv)).toBe(false);
-    expect(hasAuthoritativePriorStopLock({ rounds: [], stops: [] } as any, [], labStopBody, undefined, labEnv)).toBe(true);
+    expect(receiptRuns(labStopBody).some(r => isAuthoritativeForChannel(r, stableEnv) && isReceiptStopPermanentWithLedger(r))).toBe(false);
+    expect(receiptRuns(labStopBody).some(r => isAuthoritativeForChannel(r, labEnv) && isReceiptStopPermanentWithLedger(r))).toBe(true);
 
     // 4. gstack-evidence stamps lab provenance and stable check/passed ignore lab rows
     const evRun = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-evidence'), 'run', '--label', 'p11unit', '--', 'echo', '1 pass'], {
@@ -3320,7 +3269,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
 
       // 3a. unresolvedCapStopAt: lab clean receipt cannot clear stable stopAtHead, and lab permanent stop cannot lock stable
       const stableStopBody = placeRunEntry('PR body\n', stopMarker({
-        head: h2, tree: t2, run: 'run-st-stop', reason: 'PR_ROUND_CAP',
+        head: h2, tree: t2, run: 'run-st-stop', reason: 'REVIEW_STOPPED',
         review_loop: { passes: 1, blocking_found: 2, deferred: 0, rounds: 1 },
         env: stableEnv,
       }));
