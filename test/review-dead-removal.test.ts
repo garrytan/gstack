@@ -607,11 +607,11 @@ describe('CLI planner & verifyNarrowRecheckManifest parity, bindings, drift, and
     const h1 = fx.commitFile('src/formatter.ts', baseSrc, 'feat: formatter with private helper and export');
     fx.seedCleanFull(h1.head, h1.tree, base1);
 
-    // 1. Positive: private helper removal + multi-byte UTF-8 comment stays scoped in BOTH planner and verifier
+    // 1. Positive: private helper removal + multi-byte UTF-8 comment. The planner sends the red team; the verifier still accepts a narrow recheck an older gstack ran
     const hPriv = fx.commitFile('src/formatter.ts', '// café — résumé\n' + bigModule('export function publicApi(x: number): number { return x * 2; }'), 'refactor: drop private helper');
     const privPlan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
     const privVer = verifyNarrowRecheckManifest({ workdir: fx.dir, head: hPriv.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, hPriv.head) });
-    expect(privPlan.next.step).toBe('scoped');
+    expect([privPlan.next.step, privPlan.dispatches.map((d: { role: string }) => d.role)]).toEqual(['full', ['red-team']]);
     expect(privVer.ok).toBe(true);
     expect(privVer.excluded).toEqual(['generated/summary.md']);
     expect(privVer.riskPaths).toEqual(['src/critical/**']);
@@ -633,13 +633,13 @@ describe('CLI planner & verifyNarrowRecheckManifest parity, bindings, drift, and
     expect(cmtVer.ok).toBe(false);
     expect(cmtVer.reasons.some(r => r.startsWith('removed_export:'))).toBe(true);
 
-    // 4. runtimeLines 150 vs 151 boundary in BOTH planner and verifier
+    // 4. runtimeLines 150 vs 151 boundary in the verifier; the planner sends the red team either way
     fx.git(['reset', '--hard', '-q', h1.head]);
     const lines150 = Array.from({ length: SCOPED_RANGE_LINES }, (_, i) => `const v${i} = ${i};`).join('\n');
     const h150 = fx.commitFile('src/formatter.ts', baseSrc + lines150 + '\n', 'feat: 150 lines');
     const plan150 = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
     const ver150 = verifyNarrowRecheckManifest({ workdir: fx.dir, head: h150.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, h150.head) });
-    expect(plan150.next.step).toBe('scoped');
+    expect([plan150.next.step, plan150.dispatches.map((d: { role: string }) => d.role)]).toEqual(['full', ['red-team']]);
     expect(ver150.ok).toBe(true);
 
     fx.git(['reset', '--hard', '-q', h1.head]);

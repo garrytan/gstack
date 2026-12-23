@@ -80,11 +80,11 @@ function newShip(f: Fixture, sc: Scenario): { calls: Call[]; ending: string } {
   let ending = 'done';
   let adversarialRan = false;
   for (let i = 0; i < 6; i++) {
-    const plan = planReview({ ...base(f), history: h, criticalFound: sc === 'blocker' && i === 0, adversarialRan });
+    const plan = planReview({ ...base(f), history: h, criticalFound: sc === 'blocker' && i === 0, adversarialRan, ...(adversarialRan ? { reviewedNumbers: f.numbers.fingerprint } : {}) });
     if (plan.next.step === 'done' || plan.next.step === 'stop' || plan.next.step === 'platform' || plan.next.step === 'targeted') { ending = plan.next.step; break; }
     const diffBytes = plan.next.step === 'fix-check' ? f.diff_bytes * FIX_CHECK_FRACTION : h.fullPasses === 0 ? f.diff_bytes : f.diff_bytes * RANGE_FRACTION;
     for (const d of plan.dispatches) calls.push({ role: d.role, name: d.name, effort: d.effort, diffBytes: d.role === 'outside-voice' ? f.diff_bytes : diffBytes });
-    adversarialRan ||= plan.dispatches.some(d => d.role === 'adversarial-native');
+    adversarialRan ||= plan.dispatches.some(d => d.role === 'outside-voice');
     if (plan.next.step === 'voices') continue;
     const o = outcomes[sc][Math.min(i, outcomes[sc].length - 1)] ?? {};
     const last = plan.next.step === 'scoped' || plan.next.step === 'fix-check' ? 'full' : plan.next.step;

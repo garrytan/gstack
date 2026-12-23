@@ -229,28 +229,19 @@ export function parseReviewTargeted(value: unknown, productPatchId: string, prod
     : rawRuled;
   const headDiffers = !!opts?.currentHead && v.head.toLowerCase() !== opts.currentHead.toLowerCase();
   const claimChanged = headDiffers && (v.classes as string[]).length > 0 && !!opts?.docsClaimSince?.(v.head);
-  if ((moved && !ruled) || claimChanged || (classesSince && classesSince(v.head)?.length !== 0)) return bad(ancestor && !ancestor(v.head) ? `the targeted reader read ${v.head.slice(0, 12)}, which is not an ancestor of HEAD (usually after a rebase or a redone merge resolution, which rewrites the commit the reader read): a targeted record carries only from HEAD or an ancestor of it${read === productPatchId ? ', even when the product patch is unchanged' : ''}, so run the targeted reader on HEAD, rerun gstack-review-dispatch verify --targeted-out and write again` : `the targeted reader read ${v.head.slice(0, 12)}, whose product patch ${read?.slice(0, 12) ?? 'cannot be read'} is not this receipt's ${productPatchId.slice(0, 12)}: the product changed after the read (only release stamps and a docs change with no numeric, results, prereg, eval, money or security claim carry the record, and so does a change whose every path is covered by owner rulings or plain docs with no targeted class in it, beside paths only a base merge moved), so run the targeted reader on HEAD and verify again`);
+  if ((moved && !ruled) || claimChanged || (classesSince && classesSince(v.head)?.length !== 0)) return bad(ancestor && !ancestor(v.head) ? `the targeted reader read ${v.head.slice(0, 12)}, which is not an ancestor of HEAD (usually after a rebase or a redone merge resolution, which rewrites the commit the reader read): a targeted record carries only from HEAD or an ancestor of it${read === productPatchId ? ', even when the product patch is unchanged' : ''}, so write again without --review-targeted: gstack no longer runs that reader and needs no record of it` : `the targeted reader read ${v.head.slice(0, 12)}, whose product patch ${read?.slice(0, 12) ?? 'cannot be read'} is not this receipt's ${productPatchId.slice(0, 12)}: the product changed after the read (only release stamps and a docs change with no numeric, results, prereg, eval, money or security claim carry the record, and so does a change whose every path is covered by owner rulings or plain docs with no targeted class in it, beside paths only a base merge moved), so write again without --review-targeted: gstack no longer runs that reader and needs no record of it`);
   const classes = TARGETED_CLASSES.filter(c => (v.classes as string[]).includes(c));
   return { ok: true, targeted: { classes, rules: v.rules as string, brief_sha: v.brief_sha, product_patch_id: productPatchId, status: v.status as ReviewTargeted['status'], findings: v.findings, raised_by: (v.raised_by as string).trim(), ...(ruled ? { read: v.head, ruled_edits: ruled.map(n => ({ path: n.finding.slice('edit:'.length), approval: n.approval, by: n.by })) } : {}) } };
 }
 
 export interface DepthVerdict { ok: boolean; line: string; message?: string }
 
-/**
- * The classes the head needs against the classes a done targeted pass covered; a required class left uncovered (no pass,
- * a failed or unrun pass, or a pass on other classes) is refused (GST-966). A receipt with neither gstack_version nor
- * review_depth predates targeted receipts, as receiptDepthVerdict treats it, and is accepted as legacy.
- */
+/** The targeted reader no longer runs, so nothing waits for one: a record an older review left is printed, and its findings stay in the review log. */
 export function receiptTargetedVerdict(required: readonly TargetedClass[], r: ShipReceipt): DepthVerdict {
   const rt = r.review_targeted;
   const covered: readonly string[] = rt?.status === 'done' ? rt.classes : [];
-  const missing = required.filter(c => !covered.includes(c));
-  const verdict = !missing.length ? 'ok' : rt?.status === 'failed' ? 'failed' : 'missing';
-  const line = `REVIEW_TARGETED: required=${classList(required)} receipt=${rt ? classList(covered) : 'legacy'} verdict=${verdict}`;
-  if (!missing.length) return { ok: true, line };
-  if (!rt && !r.review_depth && !r.gstack_version) return { ok: true, line: `${line} (legacy receipt, written before receipts recorded review_targeted; accepted)` };
-  const why = !rt ? 'records no targeted pass' : rt.status === 'failed' ? 'records that its targeted pass failed' : rt.status === 'not-run' ? 'records that its targeted pass did not run' : `covers ${classList(covered)} only`;
-  return { ok: false, line, message: `the head requires the targeted reader on ${missing.join(', ')}, but the receipt ${why}` };
+  const line = `REVIEW_TARGETED: required=${classList(required)} receipt=${rt ? classList(covered) : 'none'} verdict=not-required`;
+  return { ok: true, line };
 }
 
 /** The head's committed range against the base, read once for the depth verdict and the targeted line. */

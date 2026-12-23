@@ -8,6 +8,7 @@
  * Never uses timestamp ordering or same-tree matching alone to dismiss an unmatched
  * start, never synthesizes a round, and never advises manual file deletion.
  */
+import { isRetiredRole } from './code-reviewers';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { types as utilTypes } from 'node:util';
@@ -955,7 +956,7 @@ export function passIdMatchesRowPass(passId: string | undefined, rowPass: unknow
 /** True when a shared Step 9+11 manifest still has unfinished planned Step 11 voice work. */
 export function hasPendingManifestVoices(meta: ManifestStartMeta | null | undefined): boolean {
   if (!meta || meta.voices_only || !Array.isArray(meta.readers)) return false;
-  const active = meta.readers.filter(r => r.stage === 'voices' && !r.quarantined && !r.superseded_by);
+  const active = meta.readers.filter(r => r.stage === 'voices' && !r.quarantined && !r.superseded_by && (r.state === 'collected' || !isRetiredRole(r.role)));
   if (active.length === 0) return false;
   const sweepOpen = Boolean(meta.sweeps?.voices?.start && !meta.sweeps?.voices?.end);
   return sweepOpen || active.some(r => r.state !== 'collected');

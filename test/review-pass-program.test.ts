@@ -8,7 +8,15 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { promptHash, withWorkspace } from '../lib/review-brief';
 import { type Manifest } from '../lib/review-pass';
-import { BIN, manifest, repo, host, PROGRAM, runPass, bin } from './helpers/review-pass-harness';
+import { BIN, repo, host, PROGRAM, runPass, bin } from './helpers/review-pass-harness';
+
+/** One audit reader, which settles before the Red Team renders. */
+const audit = (dir: string) => {
+  const file = path.join(dir, '.state/audit.prompt.md');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, 'Plan completion brief\n');
+  return [{ name: 'plan', prompt_file: file }];
+};
 
 describe('Capy pass program (fake host, real bins)', () => {
   test('gstack-review-dispatch program serves the checked-in file verbatim with its sha', () => {
@@ -18,39 +26,38 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(JSON.parse(body!)).toBe(PROGRAM);
   });
 
-  test('one pass: specialists, then the Red Team on their collected lines; every prompt is the rendered brief; the ledger verifies clean', async () => {
+  test('one pass: the audit reader, then the Red Team; every prompt is the rendered brief; the ledger verifies clean', async () => {
     const { dir, env } = repo();
     const out = path.join(dir, '.state/run/p1');
-    const h = host(dir, env, { output: t => (t.endsWith('specialist-batched') ? 'High: src/a.ts:3 the export is untested' : 'NO FINDINGS') });
+    const h = host(dir, env, { output: t => (t.endsWith('red-team') ? 'High: src/a.ts:3 the export is untested' : 'NO FINDINGS') });
     const medium = { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'medium' };
-    const res = await runPass(h, { base: 'main', out, pass: 'x1p1', planFlags: ['--depth-floor', 'full'], models: { specialist: medium, 'red-team': medium } });
+    const res = await runPass(h, { base: 'main', out, pass: 'x1p1', planFlags: ['--depth-floor', 'full'], models: { 'red-team': medium }, extras: [{ ...audit(dir)[0]!, model: medium }] });
     expect(h.creates.every(c => JSON.stringify(c.model) === JSON.stringify(medium))).toBe(true);
     expect(res).toContain('NEXT: judge (Phase 4)');
     const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as Manifest;
     const active = m.readers.filter(r => r.stage !== 'voices');
-    expect(h.creates.map(c => c.title)).toEqual(active.map(r => r.title));
+    expect(h.creates.map(c => c.title).sort()).toEqual(active.map(r => r.title).sort());
     expect(h.creates.at(-1)!.title).toBe('ship x1p1 red-team');
     for (const r of active) expect(h.creates.find(c => c.title === r.title)!.prompt).toBe(fs.readFileSync(r.file!, 'utf8'));
-    expect(h.creates.at(-1)!.prompt).toContain('the export is untested');
     expect(active.every(r => r.state === 'collected')).toBe(true);
     const merged = fs.readFileSync(m.merged, 'utf8').trim().split('\n').map(l => JSON.parse(l) as { id: string; label: string });
     fs.writeFileSync(path.join(out, 'judged.jsonl'), merged.map(l => JSON.stringify({ id: l.id, severity: l.label }) + '\n').join(''));
     expect(bin(dir, env, ['judge', '--ledger', m.ledger, '--merged', m.merged, '--judged', path.join(out, 'judged.jsonl')]).status).toBe(0);
     const v = bin(dir, env, ['verify', '--ledger', m.ledger]);
-    expect(v.stdout).toContain('VERIFY: clean briefs=' + active.length);
+    expect(v.stdout).toContain('VERIFY: clean briefs=1 ');
   }, 180_000);
 
   test('a pass past its 200 s window returns NEXT: poll and the rerun resumes without creating any reader twice', async () => {
     const { dir, env } = repo();
     const out = path.join(dir, '.state/run/p1');
     const h = host(dir, env, { pollsToFinish: 30 });
-    const first = await runPass(h, { base: 'main', out, pass: 'x2p1', planFlags: ['--depth-floor', 'full'], logStart: ['review'] });
+    const first = await runPass(h, { base: 'main', out, pass: 'x2p1', planFlags: ['--depth-floor', 'full'], extras: audit(dir), logStart: ['review'] });
     expect(first).toContain('NEXT: poll');
     expect(first).toMatch(/REVIEW_LOG_START: review token=\S+/);
-    expect(first).toMatch(/RUNNING: specialist-batched state=created path=1/);
+    expect(first).toMatch(/RUNNING: audit\/plan state=created path=1/);
     const created = h.creates.length;
     let res = '';
-    for (let i = 0; i < 6 && !res.includes('NEXT: judge'); i++) res = await runPass(h, { base: 'main', out, pass: 'x2p1', planFlags: ['--depth-floor', 'full'], logStart: ['review'] });
+    for (let i = 0; i < 6 && !res.includes('NEXT: judge'); i++) res = await runPass(h, { base: 'main', out, pass: 'x2p1', planFlags: ['--depth-floor', 'full'], extras: audit(dir), logStart: ['review'] });
     expect(res).toContain('NEXT: judge');
     expect(res).not.toContain('REVIEW_PLAN:');
     expect(res).not.toContain('REVIEW_LOG_START:');
@@ -61,36 +68,36 @@ describe('Capy pass program (fake host, real bins)', () => {
   test('a create whose result was lost is reconciled by title on resume; a create that never ran stops the pass as ambiguous', async () => {
     const { dir, env } = repo();
     let lost = true;
-    const h = host(dir, env, { createThrows: t => (t.endsWith('specialist-batched') && lost ? (lost = false, 'after') : undefined) });
+    const h = host(dir, env, { createThrows: t => (t.endsWith('red-team') && lost ? (lost = false, 'after') : undefined) });
     const input = { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'x3p1', planFlags: ['--depth-floor', 'full'] };
     expect(await runPass(h, input)).toContain('STOP: pass program error: create result lost');
     expect(await runPass(h, input)).toContain('NEXT: judge');
-    expect(h.creates.filter(c => c.title === 'ship x3p1 specialist-batched')).toHaveLength(1);
+    expect(h.creates.filter(c => c.title === 'ship x3p1 red-team')).toHaveLength(1);
 
     const b = repo();
-    const h2 = host(b.dir, b.env, { createThrows: t => (t.endsWith('specialist-batched') ? 'before' : undefined) });
+    const h2 = host(b.dir, b.env, { createThrows: t => (t.endsWith('red-team') ? 'before' : undefined) });
     const input2 = { ...input, out: path.join(b.dir, '.state/run/p1'), pass: 'x4p1' };
     expect(await runPass(h2, input2)).toContain('create lost before it ran');
     const again = await runPass(h2, input2);
-    expect(again).toContain('STOP: specialist-batched was being created when the last program ended and 0 subagents carry its title');
+    expect(again).toContain('STOP: red-team was being created when the last program ended and 0 subagents carry its title');
   }, 240_000);
 
   test('a failed reader stops the pass before the Red Team; a reader refused at the cap is queued and started later', async () => {
     const { dir, env } = repo();
-    const h = host(dir, env, { fail: t => t.endsWith('specialist-batched') });
-    const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'x5p1', planFlags: ['--depth-floor', 'full'] });
-    expect(res).toMatch(/STOP: specialist-batched \(subagent \d+\) failed/);
+    const h = host(dir, env, { fail: t => t.endsWith('audit/plan') });
+    const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'x5p1', planFlags: ['--depth-floor', 'full'], extras: audit(dir) });
+    expect(res).toMatch(/STOP: audit\/plan \(subagent \d+\) failed/);
     expect(h.creates.some(c => c.title.endsWith('red-team'))).toBe(false);
 
     const b = repo();
-    const h2 = host(b.dir, b.env, { reject: t => t.endsWith('specialist-batched') });
+    const h2 = host(b.dir, b.env, { reject: t => t.endsWith('red-team') });
     const res2 = await runPass(h2, { base: 'main', out: path.join(b.dir, '.state/run/p1'), pass: 'x6p1', planFlags: ['--depth-floor', 'full'] });
-    expect(res2).toContain('DISPATCHED: specialist-batched path=1 queued');
+    expect(res2).toContain('DISPATCHED: red-team path=1 queued');
     expect(res2).toContain('NEXT: judge');
     expect(h2.starts).toEqual([[1]]);
   }, 240_000);
 
-  test('an audit reader marked first settles before any specialist starts; its output is returned, never merged', async () => {
+  test('an audit reader marked first settles before any reviewer starts; its output is returned, never merged', async () => {
     const { dir, env } = repo();
     const out = path.join(dir, '.state/run/p1');
     fs.mkdirSync(out, { recursive: true });
@@ -122,11 +129,11 @@ describe('Capy pass program (fake host, real bins)', () => {
 
   test('a rerun after a failed reader stops again instead of polling forever', async () => {
     const { dir, env } = repo();
-    const h = host(dir, env, { fail: t => t.endsWith('specialist-batched') });
-    const input = { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'x12p1', planFlags: ['--depth-floor', 'full'] };
-    expect(await runPass(h, input)).toMatch(/STOP: specialist-batched \(subagent \d+\) failed/);
+    const h = host(dir, env, { fail: t => t.endsWith('audit/plan') });
+    const input = { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'x12p1', planFlags: ['--depth-floor', 'full'], extras: audit(dir) };
+    expect(await runPass(h, input)).toMatch(/STOP: audit\/plan \(subagent \d+\) failed/);
     const again = await runPass(h, input);
-    expect(again).toMatch(/STOP: specialist-batched \(subagent \d+\) failed; .*new --pass and --out/);
+    expect(again).toMatch(/STOP: audit\/plan \(subagent \d+\) failed; .*new --pass and --out/);
     expect(again).not.toContain('NEXT: poll');
     expect(h.creates.some(c => c.title.endsWith('red-team'))).toBe(false);
   }, 240_000);
@@ -144,7 +151,7 @@ describe('Capy pass program (fake host, real bins)', () => {
 
   test('a queued reader whose start result was lost is reconciled from the subagent list on the rerun', async () => {
     const { dir, env } = repo();
-    const h = host(dir, env, { reject: t => t.endsWith('specialist-batched') });
+    const h = host(dir, env, { reject: t => t.endsWith('red-team') });
     const realStart = h.tools.subagent.start;
     let lose = true;
     h.tools.subagent.start = (async ({ indices }: { indices: number[] }) => {
@@ -157,7 +164,7 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(await runPass(h, input)).toContain('STOP: pass program error: start result lost');
     const res = await runPass(h, input);
     expect(res).toContain('NEXT: judge');
-    expect(h.creates.filter(c => c.title === 'ship x14p1 specialist-batched')).toHaveLength(1);
+    expect(h.creates.filter(c => c.title === 'ship x14p1 red-team')).toHaveLength(1);
   }, 240_000);
 
   test('a budget note that stops the run stops the pass instead of ending on NEXT: judge', async () => {
@@ -465,7 +472,7 @@ describe('Capy pass program (fake host, real bins)', () => {
         call++;
         return { cost: { tokens: 1000 * call, dollars: call === 1 ? '$42.50' : '$48.75', charged_dollars: '$1.25' } };
       };
-      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost1', planFlags: ['--depth-floor', 'full'] });
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost1', planFlags: ['--depth-floor', 'full'], extras: audit(dir) });
       expect(res).toContain('NEXT: judge (Phase 4)');
       expect(res).toContain('BUDGET_NOTE: skipped (missing input.record/input.step)');
       expect(seenIds.length).toBeGreaterThanOrEqual(2);
@@ -664,14 +671,14 @@ describe('Capy pass program (fake host, real bins)', () => {
       // Unmatched intent reader (empty subagent.list) reports unresolvedIntents instead of zero prompts dispatched
       const mfPath7 = path.join(out, 'pass-manifest.json');
       const mf7 = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<Record<string, unknown>> };
-      const sp7 = mf7.readers.find(x => x.stage === 'specialists')!;
+      const sp7 = mf7.readers.find(x => x.stage === 'red-team')!;
       sp7.state = 'intent';
       delete sp7.path;
       fs.writeFileSync(mfPath7, JSON.stringify(mf7));
       hShim.tools.subagent.list = (async () => ({ tasks: [] })) as never;
       const rUnres = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
       expect(rUnres).toContain('STOP: PR_ROUND_CAP:');
-      expect(rUnres).toContain('unresolved intent reader(s) specialist-batched');
+      expect(rUnres).toContain('unresolved intent reader(s) red-team');
       expect(rUnres).not.toContain('zero prompts or subagents dispatched');
 
       // Standalone AMBIGUOUS_REVIEW_START (rounds < cap, no PR_ROUND_CAP) preserves active subagents
@@ -723,7 +730,7 @@ describe('Capy pass program (fake host, real bins)', () => {
         ['cap+ambig', 'printf "PR_ROUND_CAP: branch=feat rounds=3/2 (objective_cost_ceiling_reached)\\nAMBIGUOUS_REVIEW_START: stray start\\nSTOP_RECORD: branch=feat rounds=3 cap=2 reason=PR_ROUND_CAP\\n"; exit 3', 'STOP: PR_ROUND_CAP: branch two-round review cap reached', true],
       ] as const) {
         const mfCap = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<Record<string, unknown>> };
-        const spCap = mfCap.readers.find(x => x.stage === 'specialists')!;
+        const spCap = mfCap.readers.find(x => x.stage === 'red-team')!;
         spCap.state = 'created';
         spCap.path = '1';
         delete spCap.error;
@@ -736,21 +743,21 @@ describe('Capy pass program (fake host, real bins)', () => {
           { mode: 0o755 },
         );
         const hCap = host(dir, { ...env, PATH: shimDir + path.delimiter + env.PATH }, { hang: () => true });
-        await hCap.tools.subagent.create({ tasks: [{ title: 'ship p1 specialist-batched', prompt: label }], start: { machine: 'shared' } });
+        await hCap.tools.subagent.create({ tasks: [{ title: 'ship p1 red-team', prompt: label }], start: { machine: 'shared' } });
         const rCapCase = await runPass(hCap, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
         expect(rCapCase, label).toContain(wantStop);
         const mfCapAfter = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<{ stage: string; state: string }> };
         if (expectStopped) {
           expect(rCapCase, label).toContain('stopped active subagent(s) 1');
           expect(hCap.stops, label).toEqual(['1']);
-          expect(mfCapAfter.readers.find(x => x.stage === 'specialists')!.state, label).toBe('failed');
+          expect(mfCapAfter.readers.find(x => x.stage === 'red-team')!.state, label).toBe('failed');
         } else {
           expect(rCapCase, label).toContain('existing active subagent(s) 1 left running');
           expect(hCap.stops, label).toEqual([]);
-          expect(mfCapAfter.readers.find(x => x.stage === 'specialists')!.state, label).toBe('created');
+          expect(mfCapAfter.readers.find(x => x.stage === 'red-team')!.state, label).toBe('created');
         }
       }
-      // Restore specialist-batched state='created' for subsequent locked-ledger & symlink checks
+      // Restore red-team state='created' for subsequent locked-ledger & symlink checks
       sp7.state = 'created';
       sp7.path = '1';
       fs.writeFileSync(mfPath7, JSON.stringify(mf7));
@@ -779,13 +786,12 @@ describe('Capy pass program (fake host, real bins)', () => {
 
       // Symlinked ledger matches manifestOwned and branch containing reason=PR_HISTORY_PERSIST_FAILED still stops active subagent
       const mfSym = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<Record<string, unknown>> };
-      mfSym.readers.find(x => x.stage === 'specialists')!.state = 'created';
-      mfSym.readers.find(x => x.stage === 'specialists')!.path = '1';
-      mfSym.readers.find(x => x.stage === 'red-team')!.state = 'planned';
+      mfSym.readers.find(x => x.stage === 'red-team')!.state = 'created';
+      mfSym.readers.find(x => x.stage === 'red-team')!.path = '1';
       fs.writeFileSync(mfPath7, JSON.stringify(mfSym));
       const symOut = path.join(dir, '.state/run/p1-link');
       fs.symlinkSync(out, symOut);
-      await hShim.tools.subagent.create({ tasks: [{ title: 'ship p1 specialist-batched', prompt: 'running' }], start: { machine: 'shared' } });
+      await hShim.tools.subagent.create({ tasks: [{ title: 'ship p1 red-team', prompt: 'running' }], start: { machine: 'shared' } });
       const rSymMatch = await runPass(hShim, { base: 'main', out, ledger: path.join(symOut, 'review-ledger.jsonl'), pass: 'p1', planFlags: ['--depth-floor', 'full'] });
       expect(rSymMatch).toContain('STOP: PR_ROUND_CAP:');
       expect(rSymMatch).toContain('stopped active subagent(s) 1');
@@ -797,7 +803,7 @@ describe('Capy pass program (fake host, real bins)', () => {
       const { dir, env } = repo();
       const out = path.join(dir, '.state/run/p1');
       const h = host(dir, env, { hang: () => true });
-      const r1 = await runPass(h, { base: 'main', out, pass: 'p1', budgetMs: 1, tickMs: 1, planFlags: ['--depth-floor', 'full'] });
+      const r1 = await runPass(h, { base: 'main', out, pass: 'p1', budgetMs: 1, tickMs: 1, planFlags: ['--depth-floor', 'full'], extras: audit(dir) });
       expect(r1).toContain('NEXT: poll');
       const mfPath = path.join(out, 'pass-manifest.json');
       const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };

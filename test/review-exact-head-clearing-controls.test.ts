@@ -32,7 +32,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     const p1 = f.dispatchPass({
       passNum: 1,
       roles: FAST_ROLES,
-      blockersByRole: { 'specialist-batched': 1, 'red-team': 1 },
+      blockersByRole: { 'red-team': 2 },
       logMode: 'derived',
       converged: false,
       commitFixBeforeFinish: {
@@ -278,7 +278,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
       skill: 'review', via: 'ship', pass: 3, review_scope: 'all', completed: true, converged: true,
       commit_full: p2Head, tree: p2Tree, wtree: p2Tree,
       review_binding: { state: 'verified', started_at: new Date(Date.now() + 500).toISOString(), start_wtree: p2Tree, end_wtree: p2Tree },
-      findings: [{ ledger_id: 'p1/specialist-batched#1', severity: 'CRITICAL', blocking: true }],
+      findings: [{ ledger_id: 'p1/red-team#1', severity: 'CRITICAL', blocking: true }],
     });
     writeJsonl(f.log, rows);
     expect(JSON.parse(f.summarize().out).unrecorded).toBe(3);

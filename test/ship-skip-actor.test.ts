@@ -702,6 +702,9 @@ test('bindReview keeps issues_found when a skipped Forced-CRITICAL finding stays
 
     const retained = bindReview({
       skill: 'review',
+      via: 'ship',
+      pass: 1,
+      review_scope: 'all',
       status: 'issues_found',
       issues_found: 1,
       critical: 1,
@@ -714,6 +717,9 @@ test('bindReview keeps issues_found when a skipped Forced-CRITICAL finding stays
 
     const omitted = bindReview({
       skill: 'review',
+      via: 'ship',
+      pass: 1,
+      review_scope: 'all',
       status: 'issues_found',
       issues_found: 1,
       critical: 1,

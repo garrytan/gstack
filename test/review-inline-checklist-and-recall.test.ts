@@ -15,8 +15,6 @@ import {
   selectDiffTriggeredSpecialists,
 } from '../lib/review-precision';
 import { checkContract, lookupContract, type Transcript } from '../lib/skill-contract';
-import { HOST_PATHS } from '../scripts/resolvers/types';
-import { generateReviewInlineOutsidePreflight } from '../scripts/resolvers/outside-voice';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const PRECISION_BIN = path.join(ROOT, 'bin', 'gstack-review-precision');
@@ -562,8 +560,8 @@ describe('structural active checklist emission in gstack-review-precision select
     expect(plainJson.stdout).not.toContain('ACTIVE_CHECKLIST_BEGIN');
     expect(JSON.parse(plainJson.stdout).prType).toBe('application');
 
-    // Real checkContract passes when inline edge-case audit runs, and STILL rejects when assistant omits it (no spoofing from select output)
-    const foundContract = lookupContract('review', path.join(ROOT, 'review'), path.join(ROOT, 'review', 'SKILL.md'));
+    // An installed older /review still passes checkContract when its inline edge-case audit runs, and STILL rejects when assistant omits it (no spoofing from select output)
+    const foundContract = lookupContract('review', path.join(ROOT, 'review'), path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'review-before-two-reviewers.md'));
     expect(foundContract && 'contract' in foundContract).toBe(true);
     if (!foundContract || !('contract' in foundContract)) throw new Error('expected review contract');
     const contract = foundContract.contract;
@@ -696,7 +694,7 @@ describe('structural active checklist emission in gstack-review-precision select
   });
 });
 
-describe('single-pass-inline prompt calibration and Gemini shell hint without budget regression', () => {
+describe('review calibration and Gemini shell rules without budget regression', () => {
   const renderedOut = fs.mkdtempSync(path.join(TEMP, 'all-hosts-'));
   for (const host of ['codex', 'gemini'] as const) {
     const gen = spawnSync(
@@ -709,7 +707,7 @@ describe('single-pass-inline prompt calibration and Gemini shell hint without bu
     }
   }
 
-  test('Claude, Codex, and Gemini review/SKILL.md wire ACTIVE_CHECKLIST and replace blanket suppression with recall-preserving precision rules', () => {
+  test('Claude, Codex, and Gemini review/SKILL.md read no checklist and keep recall-preserving precision rules', () => {
     const docs: Array<[string, string]> = [
       ['claude', fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf8')],
       ['codex', fs.readFileSync(path.join(renderedOut, '.agents', 'skills', 'gstack-review', 'SKILL.md'), 'utf8')],
@@ -717,15 +715,16 @@ describe('single-pass-inline prompt calibration and Gemini shell hint without bu
     ];
 
     for (const [label, doc] of docs) {
-      expect(doc, label).toContain('0 subagents unless 4/"full review"/"structured review"/"P1 gate"');
-      expect(doc, label).toContain('inline:Step 1 `ACTIVE_CHECKLIST`(if present);else Read');
+      expect(doc, label).not.toContain('ACTIVE_CHECKLIST');
+      expect(doc, label).not.toContain('checklist.md');
+      expect(doc, label).toContain('Run no checklist, specialist, edge-case audit or second native reader');
       expect(doc, label).not.toContain('`NO FINDINGS` > false blockers');
       expect(doc, label).not.toContain('<=4 drop');
       expect(doc, label).not.toContain('minor bugs/docs/guesses');
       expect(doc, label).toContain('report traced bugs');
       expect(doc, label).toContain('5-6 med(traced+caveat)');
-      expect(doc, label).toContain('minor bugs/docs/5-6 med(drop guesses)');
-      expect(doc, label).toContain('Step 4.7/Step 4.8(inline:keep 4.7 smoke)');
+      expect(doc, label).toContain('minor bugs, docs, 5-6 med (drop guesses)');
+      expect(doc, label).toContain('Interactive: Step 4.7 QA first');
       expect(doc, label).toContain('`NO FINDINGS` iff clean');
       expect(doc, label).toContain('no commit/push/PR (`/gstack-ship`)');
     }
@@ -737,18 +736,8 @@ describe('single-pass-inline prompt calibration and Gemini shell hint without bu
     expect(fullWorkflow).toContain('lower-impact real defects');
 
     const geminiDoc = docs.find(([label]) => label === 'gemini')![1];
-    expect(geminiDoc).toContain('bare commands, no shell command substitution');
     expect(geminiDoc).not.toMatch(/\$\(/);
     expect(geminiDoc).not.toMatch(/<\(/);
-
-    const geminiPreflight = generateReviewInlineOutsidePreflight({
-      skillName: 'review',
-      tmplPath: 'review/SKILL.md.tmpl',
-      host: 'gemini',
-      paths: HOST_PATHS.gemini,
-    });
-    expect(geminiPreflight).toContain('bare commands, no shell command substitution');
-    expect(geminiPreflight).not.toMatch(/\$\(/);
 
     const budget = spawnSync(process.execPath, [...bunIsolationArgs(), PRECISION_BIN, 'budget'], {
       cwd: ROOT,

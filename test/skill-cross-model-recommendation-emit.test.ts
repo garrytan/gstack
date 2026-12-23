@@ -51,18 +51,11 @@ describe('cross-model synthesis emit instructions', () => {
     expect(tmpl).toMatch(/Recommendation:\s*<action>\s*because/);
   });
 
-  test('scripts/resolvers/outside-voice-steps.ts Claude adversarial subagent prompt requires Recommendation', () => {
-    const resolver = generateAdversarialStep({ host: 'claude', paths: HOST_PATHS.claude, skillName: 'review', tmplPath: 'review/SKILL.md.tmpl' });
-    // The Claude subagent prompt must instruct the model to emit a final
-    // canonical Recommendation line.
-    expect(resolver).toMatch(/Claude edge-case audit[^\n]*[\s\S]+?Recommendation:\s*<action>\s*because/);
-  });
-
   test('scripts/resolvers/outside-voice-steps.ts Codex adversarial command requires Recommendation', () => {
     const resolver = generateAdversarialStep({ host: 'claude', paths: HOST_PATHS.claude, skillName: 'review', tmplPath: 'review/SKILL.md.tmpl' });
     // The codex exec command's prompt string must include the emit
     // instruction. Match within the codex defensive audit section.
-    expect(resolver).toMatch(/Codex defensive audit pass[\s\S]+?Recommendation:\s*<action>\s*because/);
+    expect(resolver).toMatch(/Codex outside voice[\s\S]+?Recommendation:\s*<action>\s*because/);
   });
 });
 

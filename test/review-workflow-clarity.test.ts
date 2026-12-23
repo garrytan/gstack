@@ -57,7 +57,7 @@ test('Review audit and prior-Skip clarifications do not route Ship through Revie
 
 test('review collects every source before its single parent fix phase', () => {
   const skeletonMarkers = [
-    '## Step 4: Critical pass', '{{SECTION:review-army}}',
+    '## Step 4: Cross-cutting review', '{{SECTION:review-army}}',
     '{{SECTION:edge-case-audit}}', '## Step 5: Fix-First Review',
     '## Step 5.8: Persist Eng Review result',
   ];
@@ -65,8 +65,7 @@ test('review collects every source before its single parent fix phase', () => {
   expect(skelPos.every(position => position >= 0)).toBe(true);
   expect(skelPos).toEqual([...skelPos].sort((a, b) => a - b));
   const markers = [
-    '## Step 4: Critical pass', '### TODOS cross-reference',
-    '### Documentation staleness check', '{{QA_REVIEW}}',
+    '## Step 4: Prepare QA, then run the two reviewers', '{{QA_REVIEW}}',
     '## Step 5: Fix-First Review', '{{CROSS_REVIEW_DEDUP}}',
     '### Step 5a:', '### Step 5b:', '### Step 5c:', '### Step 5d:',
     '## Step 5.8: Persist Eng Review result',
@@ -78,11 +77,11 @@ test('review collects every source before its single parent fix phase', () => {
   expectMentions(skill.replace(/\s+/g, ' '), [['do not', 'reviewed', 'source']], 'skill.replace(/\s+/g,  )');
 });
 
-test('review settles adversarial attempts before fixing and has one full-pass back edge', () => {
+test('review settles the outside voice before fixing and has one full-pass back edge', () => {
   const generated = readFileSync(join(root, 'review/sections/edge-case-audit.md'), 'utf8');
   const decision = skill.slice(skill.indexOf('## Step 5.8: Persist Eng Review result')).replace(/\s+/g, ' ');
-  expect(generated).toContain('## Step 4.8: Edge-case audit');
-  expectMentions(generated, [['do not', 'during', 'edit']], 'generated');
+  expect(generated).toContain('## Step 4.8: Outside voice');
+  expectMentions(generated, [['without editing', 'during', 'step 4.8']], 'generated');
   expect(decision).toMatch(/a pass covers Steps 3–5/i);
   expect(decision).toContain('Below 3, repeat Steps 3–5 with a new REVIEW_START');
   expect(decision).not.toContain('Route Step');
@@ -90,11 +89,10 @@ test('review settles adversarial attempts before fixing and has one full-pass ba
   expectMentions(decision, [['without', 'summary', 'fourth']], 'decision');
 });
 
-test('review small-diff and failed-reader paths retain QA and the required adversarial pass', () => {
+test('a failed cross-cutting review is never clean', () => {
   const army = generateReviewArmy({ skillName: 'review', tmplPath: 'review/SKILL.md.tmpl',
     host: 'claude', paths: HOST_PATHS.claude });
-  expect(army).not.toContain('design-lite');
-  expectMentions(army.replace(/\s+/g, ' '), [['never', 'dispatched', 'incomplete']], 'review army');
+  expectMentions(army.replace(/\s+/g, ' '), [['failed', 'incomplete', 'never clean']], 'review army');
   expect(army).not.toContain('skip silently');
 });
 
@@ -104,10 +102,10 @@ test('review defines QA confidence, severity, impact selection and numeric versi
   expect(flat).toMatch(/retain Step 4\.7's severity/i);
 });
 
-test('review emits scope check after the plan audit and before the checklist', () => {
+test('review emits scope check after the plan audit and before the diff read', () => {
   const skelMarkers = [
     '{{SECTION:plan-completion}}',
-    '## Step 2: Read the checklist',
+    '## Step 3: Get the diff',
   ];
   const positions = skelMarkers.map(marker => skeleton.indexOf(marker));
   expect(positions.every(position => position >= 0)).toBe(true);
@@ -120,43 +118,12 @@ test('review emits scope check after the plan audit and before the checklist', (
 
 test('review composes confidence-tagged findings into one final report with explicit incomplete coverage', () => {
   const flat = skill.replace(/\s+/g, ' ');
-  expect(flat).toContain('CRITICAL/INFORMATIONAL');
+  expect(flat).toContain('CRITICAL|INFORMATIONAL');
   const report = flat.slice(flat.indexOf('### Report the final review'), flat.indexOf('{{LEARNINGS_LOG}}'));
   expect(report).toMatch(/one final report/i);
   expect(report).toMatch(/unresolved non-advisory defects/i);
   expect(report).toMatch(/[Ss]tate INCOMPLETE if `COMPLETED` is false/);
   expect(report).toContain('`## Exploratory QA and Verification Results`');
-});
-
-test('small-diff persistence uses an empty specialist map without manufacturing skipped coverage', () => {
-  const army = generateReviewArmy({ skillName: 'review', tmplPath: 'review/SKILL.md.tmpl',
-    host: 'claude', paths: HOST_PATHS.claude });
-  expect(army).toContain('DIFF_LINES < 50, keep `specialists: {}`');
-  expect(skill.replace(/\s+/g, ' ')).toMatch(/Step 4\.6's `specialists` object unchanged/i);
-  const ship = readFileSync(join(root, 'ship/sections/review-army.md.tmpl'), 'utf8');
-  expect(ship).toContain('`specialists`: `{}` for a small-diff skip');
-  expect(ship.replace(/\s+/g, ' ')).toMatch(/all required probes pass/i);
-  // Value: protects=the small-diff instruction and the specialist record agree that State Machines is the one specialist a
-  // small diff may still dispatch (item 9 decides), so the record never contradicts the dispatch (gate 40454750574 judged
-  // "skip all except State Machines" beside an unconditional `{}` record); fails_when=either sentence drops the State
-  // Machines allowance while the other keeps it, another specialist joins the exemption, or the small-diff line stops keeping
-  // the parent-owned probes and core shared-code checks; why_new=the `{}` pin above matches both the old and the new record
-  // wording; seam=none; no_claim=the ship persist line, which still says `{}` for every small-diff skip.
-  for (const skillName of ['review', 'ship']) {
-    const section = generateReviewArmy({ skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, host: 'claude', paths: HOST_PATHS.claude });
-    const small = section.match(/^\*\*If DIFF_LINES < 50:\*\*[^\n]*/m)![0];
-    expect(small, skillName).toContain('Skip all specialists except State Machines (item 9 decides it).');
-    expect(small, skillName).toContain('an empty or State Machines-only specialist list');
-    expect(small, skillName).toContain('never the parent-owned smoke probes or core shared-code checks');
-    expect(small.replace(/State Machines/g, ''), skillName).not.toMatch(/Testing|Maintainability|Security|Performance|Data Migration|API Contract|Design|Simplification|Red Team/);
-    if (skillName === 'ship') {
-      expect(section, skillName).toContain('9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown');
-    } else {
-      expect(section, skillName).toContain('9. **State Machines** — if `SCOPE_STATE_MACHINE=true` or state-machine/transition/workflow paths changed');
-      expect(section, skillName).toContain('on `DIFF_LINES <= 300`, `unknown` alone does NOT dispatch State Machines');
-    }
-  }
-  expect(army).toContain('For DIFF_LINES < 50, keep `specialists: {}` (or `state-machines` alone when it dispatched); do not manufacture per-specialist scope records.');
 });
 
 test('caller QA runs charter and setup after resource loading and has a severity for unmatched functional failures', () => {
@@ -184,7 +151,7 @@ test('caller QA runs charter and setup after resource loading and has a severity
 test('review prepares context and deduplicates before classifying findings', () => {
   const positions = [
     '## Step 3.5: Diff scans', '## Step 3.6: Gather review context',
-    '{{LEARNINGS_SEARCH}}', '{{ASIDE_RESEARCH}}', '## Step 4: Critical pass',
+    '{{LEARNINGS_SEARCH}}', '{{ASIDE_RESEARCH}}', '## Step 4: Prepare QA, then run the two reviewers',
     '## Step 5: Fix-First Review', '{{CROSS_REVIEW_DEDUP}}',
     '**Keep decisions through fix cycles:**', '### Step 5a: Classify each finding',
   ].map(marker => skill.indexOf(marker));
@@ -193,14 +160,14 @@ test('review prepares context and deduplicates before classifying findings', () 
   expect(skill).toMatch(/before Step 5a classification/i);
 });
 
-test('review owns the complete persistence contract after the adversarial read', () => {
+test('review owns the complete persistence contract after the outside voice', () => {
   const step = skill.slice(skill.indexOf('## Step 5.8: Persist Eng Review result'));
   expect(skeleton.indexOf('{{SECTION:edge-case-audit}}')).toBeLessThan(skeleton.indexOf('## Step 5.8: Persist Eng Review result'));
   expect(adversarial).not.toContain('### Before persisting Eng Review (Step 5.8)');
   for (const token of [
     'repeat Steps 3–5', 'at most 3 fix cycles', 'original `evidence_paths`/`helper_target`',
     'snapshot_covered_paths', 'REVIEW_START', 'COMPLETED', 'CONVERGED', 'CYCLES', 'Step 4.7',
-    'native Step 4.8 edge-case audit pass', 'named-risk', 'zero counts', '`completed:false`',
+    'the cross-cutting review and the outside voice finish', 'named-risk', 'zero counts', '`completed:false`',
     '`specialists`', '`findings`', 'explicit Skip', 'sharedLibsFingerprint', '`review_binding`',
   ]) expect(step.toLowerCase().replace(/\s+/g, ' ')).toContain(token.toLowerCase());
   expect(step.indexOf('### 1. Re-review after edits'))
@@ -213,9 +180,9 @@ test('review owns the complete persistence contract after the adversarial read',
   expect(step).toContain('`## Exploratory QA and Verification Results`');
 });
 
-test('review distinguishes required native coverage from optional outside coverage', () => {
+test('a failed outside voice is missing coverage, never a pass', () => {
   const section = readFileSync(join(root, 'review/sections/edge-case-audit.md'), 'utf8');
-  expectMentions(section, [['only', 'non-blocking', 'audit']], 'section');
+  expect(section.replace(/\s+/g, ' ')).toContain('a failed run is missing coverage. Say so; it is never a pass, and the cross-cutting review does not replace it.');
   expect(section).not.toContain('All errors are non-blocking');
 });
 
@@ -236,7 +203,6 @@ test('caller QA defines execution, evidence ownership and report adaptation befo
       host: 'claude', paths: HOST_PATHS.claude }).replace(/\s+/g, ' ');
     expect(generated).toMatch(/never overwrite another run/i);
     expectMentions(generated, [['without', 'current', 'updates']], 'generated');
-    expect(generated).toContain('Use checklist severity');
     if (skillName === 'review') {
       expect(generated).toContain('`## Exploratory QA and Verification Results`');
       expect(generated).toContain('`### Browser results`');
@@ -315,13 +281,12 @@ test('review finalization ownership: affected QA reuse cannot replace a full rev
   expectMentions(flat, [['never', 'prior-record', 'prior-cycle']], 'flat');
 });
 
-test('review finalization ownership: required native completion and optional outside records stay separate', () => {
+test('review finalization ownership: neither reviewer stands in for the other', () => {
   const step = skill.slice(skill.indexOf('### 2. Fill the record'));
   const flat = step.replace(/\s+/g, ' ');
   expectMentions(flat, [['not', 'inconclusive', 'required']], 'flat');
   expect(flat).toMatch(/`\/gstack-ship` named-risk acceptance cannot complete `\/review`/i);
-  expectMentions(flat, [['cannot', 'substitute', 'native']], 'flat');
-  expect(flat).toMatch(/structured-review gate still applies/i);
+  expectMentions(flat, [['cannot stand in', 'outside voice', 'cross-cutting review']], 'flat');
   expect(flat).toContain('zero counts and `completed:false`');
   expect(flat).toContain('`CONVERGED`: true only for a completed zero-edit pass');
 });
@@ -378,8 +343,8 @@ test('the final Scope Check is emitted once, in Step 3 after the full diff read,
   expect(skill.split("emit Step 1.5's final Scope Check")).toHaveLength(2);
   const audit = generatePlanCompletionAuditReview(ctx);
   const flatAudit = audit.replace(/\s+/g, ' ');
-  expect(flatAudit).toContain('B/C continue to Step 2. None of these choices authorizes shipping');
-  expect(flatAudit).not.toContain('continue to the final Scope Check and Step 2');
+  expect(flatAudit).toContain('B/C continue to Step 2.5. None of these choices authorizes shipping');
+  expect(flatAudit).not.toContain('continue to the final Scope Check and Step 2.5');
   expect(flatAudit).toContain("emit the single final Scope Check in Step 3, after its full diff read, from Step 1.5's provisional notes and this plan context:");
   expect(flatAudit).toContain("`Diff read` records Step 3's full-diff read; `Scope Check: CLEAN`, and options B and C above, count as approved only with `Diff read: full` recorded.");
   expect(audit.split('Scope Check: [CLEAN / DRIFT DETECTED / REQUIREMENTS MISSING]')).toHaveLength(2);
@@ -390,7 +355,7 @@ test('the final Scope Check is emitted once, in Step 3 after the full diff read,
   expect(rendered).toContain('> **STOP.** Before leaving Step 1.5, Read');
   expect(rendered).not.toContain("finishing Step 1.5's Scope Check");
   const scope = generateScopeDrift(ctx).replace(/\s+/g, ' ');
-  expect(scope).toContain('it resolves the HIGH-impact decision before Step 2; Step 3 emits the single final Scope Check after its full diff read.');
+  expect(scope).toContain('it resolves the HIGH-impact decision before Step 2.5; Step 3 emits the single final Scope Check after its full diff read.');
   expect(scope).not.toMatch(/emits the single final Scope Check before Step 2/);
   expect(scope).not.toContain('Scope Check: [CLEAN');
   expect(skill).not.toContain('Scope Check: [CLEAN');
@@ -444,117 +409,19 @@ for (const skillName of ['review', 'ship']) {
   const army = generateReviewArmy(ctx);
   const flat = army.replace(/\s+/g, ' ');
 
-  // PR gate run 38981523623 (ship-exploratory-plan-checks): the block sourced the scope signals
-  // without printing them, so the agent appended its own echo to see SCOPE_FRONTEND.
-  test(`${skillName} clarity: the scope block prints every signal specialist selection reads`, () => {
-    const block = between(army, '### Detect stack and scope', '### Read specialist hit rates');
-    expect(block).toContain("/gstack-diff-scope <base> 2>/dev/null) || true\nset | grep '^SCOPE_'\n");
-    const selection = between(army, '### Select specialists', '### Adaptive gating');
-    const used = [...new Set(selection.match(/SCOPE_[A-Z_]+/g))];
-    expect(used.length).toBeGreaterThan(0);
-    const flags = between(readFileSync(join(root, 'bin/gstack-diff-scope'), 'utf8'), '_print_flags() {', '}');
-    for (const signal of used) {
-      if (flags.includes(`echo "${signal}=`)) continue;
-      // PR gate run 39002269281: a signal gstack-diff-scope does not print comes from a detect helper the scope
-      // block itself runs, never from a command named only in selection prose.
-      const helper = /bin\/(gstack-[a-z-]+) detect\b/.exec(block.split('\n').find(line => line.includes(signal))!)?.[1];
-      expect(helper, signal).toBeDefined();
-      expect(readFileSync(join(root, 'bin', helper!), 'utf8'), signal).toContain(`${signal}=\${`);
-      expect(selection, signal).not.toMatch(/\bdetect\b/);
-    }
+  test(`${skillName} clarity: a failed reviewer never certifies coverage`, () => {
+    expectMentions(flat, [['confirm', 'stopped', 'without editing']], 'flat');
+    expectMentions(flat, [['timeout', 'does not', 'stopped']], 'flat');
+    expectMentions(flat, [['failed', 'incomplete', 'never clean', 'no other reviewer']], 'flat');
   });
 
-  test(`${skillName} clarity: the state-machine signal checks the detector's exit status and fails toward dispatch`, () => {
-    const block = between(army, '### Detect stack and scope', '### Read specialist hit rates');
-    expect(block).toContain(`_SM=$(${HOST_PATHS.claude.binDir}/gstack-state-matrix detect --base <base>) || _SM=SCOPE_STATE_MACHINE=unknown; source <(echo "$_SM")\n`);
-    expect(block.indexOf('SCOPE_STATE_MACHINE=unknown')).toBeLessThan(block.indexOf("set | grep '^SCOPE_'"));
-    const selection = between(army, '### Select specialists', '### Adaptive gating').replace(/\s+/g, ' ');
-    if (skillName === 'ship') {
-      expect(selection).toContain('9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown: read');
-    } else {
-      expect(selection).toContain('9. **State Machines** — if `SCOPE_STATE_MACHINE=true` or state-machine/transition/workflow paths changed (on `DIFF_LINES > 300`, also if `SCOPE_STATE_MACHINE=unknown`; on `DIFF_LINES <= 300`, `unknown` alone does NOT dispatch State Machines unless `--state-machines` or `--all-specialists` is passed): read');
-    }
-    // /review delta on 51f1e02: a fixed .gstack/tmp/state-machines.md let a second review check the previous run's
-    // output (Write refuses an unread existing file) and commit it; each run now checks the new file outfile prints.
-    expect(selection).toContain('/gstack-state-matrix outfile`, Read the file it prints, write the full output there, then run `');
-    expect(selection).toContain('/gstack-state-matrix check <file>` on it.');
-    expect(selection).not.toContain('.gstack/tmp/state-machines.md');
-    expect(selection).not.toContain('<<');
-    expect(selection).not.toContain('pipe output');
-  });
-
-  test(`${skillName} clarity: the scope block run against a failing detector prints unknown and keeps its stderr`, () => {
-    const stubs = mkdtempSync(join(realpathSync(tmpdir()), 'scope-block-'));
-    try {
-      const block = /\`\`\`bash\n([\s\S]*?)\n\`\`\`/.exec(between(generateReviewArmy({ ...ctx, paths: { ...ctx.paths, binDir: stubs } }),
-        '### Detect stack and scope', '### Read specialist hit rates'))![1].replaceAll('<base>', 'main');
-      writeFileSync(join(stubs, 'gstack-diff-scope'), '#!/bin/sh\necho SCOPE_FRONTEND=false\n', { mode: 0o755 });
-      const run = (detector: string) => {
-        writeFileSync(join(stubs, 'gstack-state-matrix'), `#!/bin/sh\n${detector}\n`, { mode: 0o755 });
-        return spawnSync('bash', ['-c', block], { cwd: stubs, encoding: 'utf8', timeout: 10_000 });
-      };
-      const failed = run("echo SCOPE_STATE_MACHINE=false; echo '# no merge base with origin/main; run: git fetch origin main'; echo 'detector crashed' >&2; exit 2");
-      expect(failed.stdout).toMatch(/^SCOPE_STATE_MACHINE=unknown$/m);
-      expect(failed.stdout).not.toMatch(/^SCOPE_STATE_MACHINE=false$/m);
-      expect(failed.stderr).toContain('detector crashed');
-      expect(run('exit 127').stdout).toMatch(/^SCOPE_STATE_MACHINE=unknown$/m);
-      const silent = run("echo 'detector found no git' >&2; exit 3");
-      expect(silent.stdout).toMatch(/^SCOPE_STATE_MACHINE=unknown$/m);
-      expect(silent.stderr).toContain('detector found no git');
-      const lateFail = run("echo SCOPE_STATE_MACHINE=true; echo SCOPE_LEAK=1; exit 1");
-      expect(lateFail.stdout).toMatch(/^SCOPE_STATE_MACHINE=unknown$/m);
-      expect(lateFail.stdout).not.toContain('SCOPE_LEAK');
-      const detected = run("echo SCOPE_STATE_MACHINE=true; echo '# state-machine: src/takes.ts:4 proposal,accept'");
-      expect(detected.stdout).toMatch(/^SCOPE_STATE_MACHINE=true$/m);
-      expect(detected.stdout).toMatch(/^SCOPE_FRONTEND=false$/m);
-      expect(run('echo SCOPE_STATE_MACHINE=false').stdout).toMatch(/^SCOPE_STATE_MACHINE=false$/m);
-      if (skillName === 'ship') {
-        expect(block).toContain("DIFF_LINES=$(git diff \"$DIFF_BASE\" --numstat | awk '{n+=$1+$2} END {print n+0}')");
-      } else {
-        expect(block).toContain('DIFF_LINES=$((_TRACKED_LINES + _UNTRACKED_LINES))');
-        expect(block).toContain('echo "DIFF_BASE: unavailable"');
-      }
-    } finally { rmSync(stubs, { recursive: true, force: true }); }
-  });
-
-  test(`${skillName} clarity: terminal failure permits independent work but never certifies coverage`, () => {
-    expectMentions(flat, [['confirm', 'finished', 'stopped']], 'flat');
-    expectMentions(flat, [['does not', 'termination', 'timeout']], 'flat');
-    expect(flat).toMatch(/stop path without edits/i);
-    expectMentions(flat, [['never', 'dispatched', 'incomplete']], 'flat');
-    const redTeam = flat.slice(flat.indexOf(skillName === 'ship' ? '### Red Team dispatch' : '### Cross-Cutting Defensive Review dispatch'));
-    expectMentions(redTeam, [['confirm', 'incomplete', 'stopped']], 'redTeam');
-    expect(redTeam).toContain('stages 1–8');
-  });
-
-  test(`${skillName} clarity: ordered specialist merge separates validation from scoring and provenance`, () => {
-    const markers = ['#### 1. Parse outputs', '#### 2. Validate severity',
-      '#### 3. Identify and merge', '#### 4. Lead judgment', '#### 5. Apply specialist confidence gates',
-      '#### 6. Score and present specialists', '#### 7. Save specialist activity',
-      '#### 8. Hand off to Fix-First'];
-    const positions = markers.map(marker => army.indexOf(marker));
-    expect(positions.every(position => position >= 0)).toBe(true);
-    expect(positions).toEqual([...positions].sort((a, b) => a - b));
-    const validation = flat.slice(flat.indexOf('#### 2.'), flat.indexOf('#### 3.'));
-    expect(validation).toContain('remove `advisory` and retain its `CRITICAL` severity');
-    expect(validation).toMatch(/never downgrade severity/i);
-    const merge = flat.slice(flat.indexOf('#### 3.'), flat.indexOf('#### 4.'));
-    expect(merge.indexOf('Partition defects and advisories')).toBeLessThan(merge.indexOf('grouping by fingerprint'));
-    for (const token of ['sharedLibsFingerprint', 'literal JSON on stdin', '+1 (cap at 10)']) expect(merge).toContain(token);
-    for (const rule of [/never trust a supplied hash/i, /missing\/malformed metadata cannot deduplicate/i,
-      /core findings never earn a specialist confidence boost/i]) expect(merge).toMatch(rule);
-    for (const gate of ['Confidence 7+', 'Confidence 5-6', 'Confidence 3-4', 'Confidence 1-2']) expect(army).toContain(gate);
-    const judgment = flat.slice(flat.indexOf('#### 4.'), flat.indexOf('#### 5.'));
-    for (const filter of [/nit gravity/i, /hypothetical, not actual/i, /case that does not exist/i, /different design is not a defect/i, /missing context/i]) expect(judgment).toMatch(filter);
-    expect(judgment).toContain('returned `NO FINDINGS` was right');
-    const scoring = flat.slice(flat.indexOf('#### 6.'), flat.indexOf('#### 7.'));
-    expect(scoring).toMatch(/only specialist findings enter this header and `quality_score`/i);
-    expect(scoring).toMatch(/non-advisory/i);
-    expect(scoring).toContain('quality_score = max(0, 10 - (critical_count * 2 + informational_count * 0.5))');
-    expect(flat).toMatch(/advisory findings count in the stats `findings` field/i);
-    expectMentions(flat, [['only', 'specialist', 'findings']], 'flat');
-    expectMentions(flat, [['not', 'specialist', 'core-only']], 'flat');
-    expect(flat).toContain('note-only');
+  test(`${skillName} clarity: the merge validates a finding, its severity and its source before scoring`, () => {
+    expectOrdered(army, ['1. **Parse.**', '2. **Read the code behind each finding**', '3. **Severity.**', '4. **Merge**', '`quality_score`'], `${skillName} merge`);
+    expect(flat).toContain('drop `advisory`, keep CRITICAL');
+    expect(flat).toMatch(/never lower a severity/i);
+    expect(flat).toMatch(/never merge a defect with advice/i);
+    for (const filter of [/no call site or input that reaches it/i, /documents otherwise/i, /another design with no failing case/i, /only naming and style/i]) expect(flat).toMatch(filter);
+    expect(flat).toContain('max(0, 10 - (critical * 2 + informational * 0.5))');
   });
 
   test(`${skillName} clarity: shared-code reuse gives executable decisions and retains checker safeguards`, () => {
@@ -681,13 +548,12 @@ test('the eval-threshold suppression no longer removes a relaxed gate from the h
   expectTokens(line, ['verified', 'unverified'], 'threshold suppression');
 });
 
-test('review runs the gate scan before slop, carries the listing into Step 4 and asks the four gate options in order', () => {
-  expectOrdered(skill, ['## Step 3.5: Diff scans', '{{GATE_SCAN_BLOCK}}', 'bun run slop:diff', '## Step 3.6:',
-    '## Step 4: Critical pass', '### Step 5c:', 'review-gate-disposition',
+test('review runs the gate scan before the reviewers and asks the four gate options in order', () => {
+  expectOrdered(skill, ['## Step 3.5: Diff scans', '{{GATE_SCAN_BLOCK}}', '## Step 3.6:',
+    '## Step 4: Prepare QA', '### Step 5c:', 'review-gate-disposition',
     'A) Restore the gate', 'B) Keep — justified', 'C) Keep — other reason', 'D) Leave open for a later human',
     '### Step 5d:', '## Step 5.8:'], 'review skill');
   expect(skill.match(/\{\{GATE_SCAN_BLOCK\}\}/g)).toHaveLength(1);
-  expectTokens(between(skill, '## Step 4: Critical pass', '### Shared-code opportunities'), ['GATE_SUMMARY:', '`gate`', '`gate_id`'], 'Step 4 gate carry');
   const ask = compact(between(skill, '### Step 5c:', '### Step 5d:'));
   expect(ask).toContain('<gstack-qid:review-gate-disposition>');
   expectMentions(ask, [

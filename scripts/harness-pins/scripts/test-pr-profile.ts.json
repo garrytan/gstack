@@ -1,1 +1,1 @@
-{"blob":"28b5e7793d03d962100779e56fec116b15eaf3d8","since":10,"nonBehavioral":"Classify standalone openclaw/skills/** as free-only in FREE_ONLY_PR_FILES; no paid eval case reads OpenClaw skills, so no case behavior or verdict can change"}
+{"blob":"bb9b1b8e8111b1d0e6c5f5e5061b290a6ca8bdac","since":10,"nonBehavioral":"the /review section list follows the renamed steps, and paid cases for removed reviewers left the PR profile"}
