@@ -10,7 +10,7 @@ import { generateQAMethodReads, generateQAResource } from '../scripts/resolvers/
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { runBashScript } from './helpers/bash-script';
 import { PARITY_INVARIANTS, runParityChecks } from './helpers/parity-harness';
-import { expectMentions, expectTokens } from './helpers/prompt-structure';
+import { expectMentions, expectOrdered, expectTokens } from './helpers/prompt-structure';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const owned = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-qa-sections-'));
@@ -132,7 +132,8 @@ describe('QA-only cross-host lazy rendering', () => {
       const entry = fs.readFileSync(path.join(rendered, dir, 'SKILL.md'), 'utf8');
       const browserRead = generateQAResource(context(host.name, 'qa-only'), ['browser-setup']);
       expect(entry).toContain(browserRead);
-      expect(entry.indexOf('**Browser surface only:**')).toBeLessThan(entry.indexOf(browserRead));
+      expect(entry.indexOf('**Browser app:**')).toBeLessThan(entry.indexOf(browserRead));
+      expect(entry.indexOf(browserRead)).toBeLessThan(entry.indexOf('**API, CLI, job, worker or webhook:**'));
       expect(browserRead).toContain(sectionPath(context(host.name, 'qa-only'), 'qa', 'browser-setup'));
       expect(browserRead).toContain("this host's installed caller skill");
       expect(browserRead).toContain('No product-directory or cross-host substitutes');
@@ -169,12 +170,10 @@ describe('QA-only cross-host lazy rendering', () => {
         expect(entry).toContain(sectionPath(context(host.name, skill), skill, 'exploratory'));
         expect(entry).not.toContain('## Functional modes');
         const explorer = fs.readFileSync(path.join(rendered, dir, 'sections/exploratory.md'), 'utf8');
-        const functionalRead = 'Read `sections/system-functional.md` in full.';
+        const functionalRead = 'Read `sections/system-functional.md` in full';
         expect(entry).not.toContain(functionalRead);
-        expect(entry).toContain(skill === 'qa' ? "Follow the shared section's ordered preparation" : 'Load the shared preparation gate now');
         expect(explorer).toContain(generateQAMethodReads(context(host.name, skill)));
-        const stages = ['1. Read `sections/scope.md`', 'in full and select the surfaces', functionalRead,
-          'Read `sections/qa-patterns.md` in full.', 'Write a **charter**', '1. First demonstrate success'];
+        const stages = ['1. Read `sections/scope.md`', functionalRead, 'Write a **charter**', '1. First demonstrate success'];
         const positions = stages.map(stage => explorer.indexOf(stage));
         expect(positions.every(position => position >= 0)).toBe(true);
         expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -185,15 +184,7 @@ describe('QA-only cross-host lazy rendering', () => {
           expect(entry).toContain('`--exhaustive` changes only the fix tier');
           for (const tier of ['**Quick:** Fix critical + high severity only', '**Standard:** + medium severity (default)', '**Exhaustive:** + low/cosmetic severity']) expect(entry).toContain(tier);
         } else {
-          expectMentions(entry, [['never', 'product', 'write']], 'entry');
-          const browserSetup = entry.indexOf('## Browser Setup (conditional)');
-          const selectedChecks = entry.indexOf('## Run the Selected Checks');
-          expect(browserSetup).toBeGreaterThan(0);
-          expect(selectedChecks).toBeGreaterThan(browserSetup);
-          expect(entry.lastIndexOf(sectionPath(context(host.name, skill), skill, 'exploratory'))).toBeLessThan(browserSetup);
-          expect(entry.slice(browserSetup, selectedChecks)).not.toContain(functionalRead);
-          expectMentions(entry, [['do not', 'preparation', 'section']], 'entry');
-          expect(entry).toContain('Defer charters, clocks and probes to');
+          expectMentions(entry, [['never', 'change', 'product tests']], 'entry');
           expectMentions(explorer, [['before', 'complete', 'charters']], 'explorer');
           expect(explorer).toContain('## 3. Parent handoff');
           expect(explorer).toContain('Return test_stub proposals');
@@ -202,7 +193,7 @@ describe('QA-only cross-host lazy rendering', () => {
         }
       }
       const browser = fs.readFileSync(path.join(rendered, qaDirectory, 'sections/qa-patterns.md'), 'utf8');
-      expect(browser).toContain('### Regression (`--regression <baseline>`)');
+      expect(browser).toContain('`--regression <report>`');
       expect(browser).not.toContain('## Functional modes');
     });
 
@@ -253,134 +244,59 @@ describe('QA-only cross-host lazy rendering', () => {
 });
 
 describe('installed QA pointers', () => {
-  test('QA-only reads methods and finalization before their dependent writes', () => {
+  test('QA-only reads its method before testing and its report rules before the report', () => {
     const source = fs.readFileSync(path.join(ROOT, 'qa-only/SKILL.md.tmpl'), 'utf8');
-    const stages = ['Load the shared preparation gate now', '{{SECTION:exploratory}}',
-      '## Prepare Report Artifacts', '## Run the Selected Checks', 'With its required Reads complete and report ownership resolved, Write the charters',
-      '### Assemble the report', '{{SECTION:reporting}}', '### Write the checked report'];
-    const positions = stages.map(stage => source.indexOf(stage));
-    expect(positions.every(position => position >= 0)).toBe(true);
-    expect(positions).toEqual([...positions].sort((a, b) => a - b));
-    expect(source.indexOf('Write identical content')).toBeGreaterThan(source.indexOf('{{SECTION:reporting}}'));
-    expect(source).not.toContain('{{SLUG_SETUP}}');
-    expect(source).not.toContain('{{SLUG_EVAL}}');
-    expectMentions(source, [['not', 'finalization', 'preparation']], 'source');
-    expectTokens(source, ['**Charters**'], 'source');
-    expectMentions(source, [['before', 'preserve', 'charters']], 'source');
+    expectOrdered(source, ['## Request Parameters', '## Test', '{{QA_RESOURCE:browser-setup}}', '{{SECTION:exploratory}}',
+      '{{QA_RESOURCE:worst-case}}', '## Report', '{{SECTION:reporting}}', '$REPORT_DIR/qa-report-{target}-{YYYY-MM-DD}.md'], 'source');
+    for (const token of ['{{SLUG_SETUP}}', '{{SLUG_EVAL}}', '{{SECTION:browser-setup}}', '{{QA_METHOD_READS}}', '{{LEARNINGS_LOG}}', 'qa-report-{domain}']) expect(source).not.toContain(token);
+    expectTokens(source, ['`--quick`', '`--regression <previous-report-or-baseline>`'], 'source');
   });
 
-  test('QA-only defines standalone permissions, mixed modes and outside changes', () => {
-    const source = ['qa-only/SKILL.md.tmpl', 'qa-only/sections/reporting.md.tmpl']
-      .map(file => fs.readFileSync(path.join(ROOT, file), 'utf8')).join('\n').replace(/\s+/g, ' ');
-    expect(source).toContain('**caller** means this /qa-only workflow');
-    expect(source).toContain('**Owned** means created for this run or explicitly assigned to it, not merely writable');
-    expectMentions(source, [['does not', 'permission', 'invoking']], 'source');
-    expectMentions(source, [['do not', 'forbidden', 'create']], 'source');
-    expectMentions(source, [['unless', 'selected', 'surfaces']], 'source');
-    expectMentions(source, [['reading', 'source', 'allowed']], 'source');
-    expectTokens(source, ['`TODOS.md`'], 'source');
-    expect(source).toContain('defaulting to functional then browser');
-    expectMentions(source, [['does not', 'switching', 'absolute']], 'source');
-    expect(source).toContain('CLI executable basename');
-    expect(source).toContain('**No explicit permission:** skip learning-store writes and continue to the report');
-    expect(source).toContain('**Explicit permission:** Read the named store first');
-    expect(source).toContain('Do not run logging helpers');
-    expect(source).not.toContain('{{LEARNINGS_LOG}}');
+  test('QA-only keeps its permissions, one report per run and separate places for a mixed run', () => {
+    const source = fs.readFileSync(path.join(ROOT, 'qa-only/SKILL.md.tmpl'), 'utf8').replace(/\s+/g, ' ');
+    expectMentions(source, [
+      ['running /qa-only is not permission'],
+      ['production access', "user's permission", 'naming the target'],
+      ['only the report', 'test data you made'],
+      ['never overwrite an earlier run'],
+      ['ask which one', '--quick', '--regression'],
+      ['regression test', 'goes in the report', 'never in the repository'],
+    ], 'source');
     for (const host of ALL_HOST_CONFIGS) {
       const directory = host.name === 'claude' ? 'qa-only' : `${host.hostSubdir}/skills/gstack-qa-only`;
       const explorer = fs.readFileSync(path.join(rendered, directory, 'sections/exploratory.md'), 'utf8').replace(/\s+/g, ' ');
-      expectMentions(explorer, [['do not', 'yourself', 'product']], 'explorer');
+      expectMentions(explorer, [['do not', 'yourself', 'product'], ['not', 'separator', 'child']], 'explorer');
       expect(explorer).toContain('Keep the original limits/notes');
+      expect(explorer).toMatch(/also tests a browser app, they use REPORT_DIR\/functional, with one final report at REPORT_DIR/);
     }
   });
 
-  test('report-only scope, modes and output overrides precede browser setup', () => {
-    const source = fs.readFileSync(path.join(ROOT, 'qa-only/SKILL.md.tmpl'), 'utf8');
-    const stages = ['## Request Parameters', '## Test Plan Context', '{{LEARNINGS_SEARCH}}',
-      '## Select Surfaces and Isolation', '{{SECTION:exploratory}}', '## Prepare Report Artifacts',
-      '## Browser Setup (conditional)', '{{QA_RESOURCE:browser-setup}}', '## Run the Selected Checks'];
-    const positions = stages.map(stage => source.indexOf(stage));
-    for (const position of positions) expect(position).toBeGreaterThan(-1);
-    expect(positions).toEqual([...positions].sort((a, b) => a - b));
-    expect(source).not.toContain('{{SECTION:browser-setup}}');
-    expect(source).not.toContain('{{QA_METHOD_READS}}');
-    expect(source).toContain('Load the shared preparation gate now');
-    expectMentions(source, [['does not', 'parsing', 'records']], 'source');
-    expectTokens(source, ['`--quick`', '`--regression`'], 'source');
-    expectMentions(source, [['ask', 'supplied', 'choose']], 'source');
-    expect(source).toContain('$REPORT_DIR/qa-report-{target}-{YYYY-MM-DD}.md');
-    expect(source).not.toContain('qa-report-{domain}');
-    expect(source.indexOf('Set `REPORT_FILE`')).toBeLessThan(source.indexOf('## Browser Setup (conditional)'));
-    expectTokens(source, ['`REPORT_FILE`'], 'source');
-    expectMentions(source.replace(/\s+/g, ' '), [['not', 'charters', 'findings']], 'source.replace(/\s+/g,  )');
-    const browser = fs.readFileSync(path.join(ROOT, 'qa/sections/browser-setup.md.tmpl'), 'utf8');
-    expectMentions(browser, [['do not', 'setup/install', 'cookie-import']], 'browser');
-    expect(browser).toContain('scope section\'s ownership rules apply even to LOCAL browser targets');
-  });
-
-  test('QA-only distinguishes shared browser artifacts from per-surface clocks and checkpoints', () => {
-    for (const host of ALL_HOST_CONFIGS) {
-      const directory = host.name === 'claude' ? 'qa-only' : `${host.hostSubdir}/skills/gstack-qa-only`;
-      const source = fs.readFileSync(path.join(rendered, directory, 'SKILL.md'), 'utf8');
-      const start = source.indexOf('### Output Structure');
-      expect(start).toBeGreaterThan(-1);
-      const layout = source.slice(start, source.indexOf('\n---', start));
-      expect(layout).toContain('`REPORT_DIR` stays the report root throughout the run');
-      expectTokens(layout.replace(/\s+/g, ' '), ['`$REPORT_DIR/screenshots/`', '`$REPORT_DIR/baseline.json`'], 'layout.replace(/\s+/g,  )');
-      expectMentions(layout.replace(/\s+/g, ' '), [['only', 'browser-only', 'screenshots']], 'layout.replace(/\s+/g,  )');
-      expectMentions(layout, [['only', 'mixed-surface', 'checkpoints']], 'layout');
-      expect(layout).toContain('| One surface (browser or functional) | `$REPORT_DIR` |');
-      expect(layout).toContain('| Mixed: browser probes | `$REPORT_DIR/browser` |');
-      expect(layout).toContain('| Mixed: functional probes | `$REPORT_DIR/functional` |');
-      expect(layout.replace(/\s+/g, ' ')).toContain('only when timed, `deadline.json`');
-      expect(layout).toContain('Caller-fixed paths override this layout');
-      expectTokens(layout.replace(/\s+/g, ' '), ['`REPORT_DIR`'], 'layout.replace(/\s+/g,  )');
-      expectMentions(layout.replace(/\s+/g, ' '), [['do not', 'directory', 'reassign']], 'layout.replace(/\s+/g,  )');
-    }
-  });
-
-  test('QA-only persists its plan before probes and separates observed facts from hypotheses', () => {
+  test('functional reports separate observed facts from hypotheses and name what was not measured', () => {
     for (const host of ALL_HOST_CONFIGS) {
       const directory = host.name === 'claude' ? 'qa-only' : `${host.hostSubdir}/skills/gstack-qa-only`;
       const entry = fs.readFileSync(path.join(rendered, directory, 'SKILL.md'), 'utf8');
       const reporting = fs.readFileSync(path.join(rendered, directory, 'sections/reporting.md'), 'utf8');
       const directive = SECTION(context(host.name, 'qa-only'), ['reporting']);
       expect(entry).toContain(directive);
-      expect(entry.indexOf(directive)).toBeGreaterThan(entry.indexOf('### Assemble the report'));
-      expectMentions(entry, [['does not', 'authorize', 'restart']], 'entry');
-      expect(entry).toContain('Do not preload reporting');
+      expect(entry.indexOf(directive)).toBeGreaterThan(entry.indexOf('## Report'));
       expect(directive).toContain('Read `sections/reporting.md`');
       expect(directive).toContain('Missing/unreadable assets block required QA');
       expect(entry).not.toContain('## 1. Establish each finding once');
-      const source = (entry + '\n' + reporting).replace(/\s+/g, ' ');
-      expectMentions(source, [['wait', 'successful', 'ownership']], 'source');
-      expect(source).toContain('A failed baseline contract stays failed');
-      expectMentions(source, [['does not', 'establish', 'exception']], 'source');
-      expectMentions(source, [['does not', 'inaccessible', 'page-text']], 'source');
-      expectMentions(source, [['not', 'measurement', 'latency']], 'source');
+      const source = reporting.replace(/\s+/g, ' ');
       expect(source).toContain('**Probe budget** (configured limit)');
       expect(source).toContain('**Guarded command time** (sum of measured child spans)');
       expect(source).toContain('**Total session elapsed**: `unmeasured` for the invocation whose report is being written');
-      expectMentions(source, [['not', 'deadline', 'window']], 'source');
-      expectMentions(source, [['do not', 'status/write', 'receipts']], 'source');
-      expectMentions(source, [['only', 'dispatched', 'follow-up']], 'source');
-      expectMentions(source, [['not', 'acknowledgement', 'finished']], 'source');
       expectTokens(source, ['**Measured interval**'], 'source');
-      expectMentions(source, [['must', 'boundaries', 'start/end']], 'source');
-      expectMentions(source, [['not', 'exception-shaped', 'operation']], 'source');
-      expectMentions(source, [['not', 'confirmation', 'completion']], 'source');
-      expectMentions(source, [['do not', 'conservative', 'paraphrase']], 'source');
-      const exploratory = fs.readFileSync(path.join(rendered, directory, 'sections/exploratory.md'), 'utf8').replace(/\s+/g, ' ');
-      expectMentions(exploratory, [['not', 'separator', 'child']], 'exploratory');
-      expectMentions(source, [['do not', 'exception-only', 'console-only']], 'source');
-      expectMentions(source, [['only', 'consistency', 'report']], 'source');
-      expectMentions(source, [['only', 'caller-authorized', 'destination']], 'source');
-      expectTokens(source, ['`REPORT_FILE`'], 'source');
-      expectMentions(source, [['do not', 'automatic', 'learning']], 'source');
-      const stages = ['## 1. Establish each finding once', '## 2. Fill timing fields', '## 3. Assemble and check'];
-      const positions = stages.map(stage => reporting.indexOf(stage));
-      expect(positions.every(position => position >= 0)).toBe(true);
-      expect(positions).toEqual([...positions].sort((a, b) => a - b));
+      expectMentions(source, [
+        ['does not', 'establish', 'exception'], ['does not', 'inaccessible', 'page-text'], ['not', 'measurement', 'latency'],
+        ['not', 'deadline', 'window'], ['do not', 'status/write', 'receipts'], ['only', 'dispatched', 'follow-up'],
+        ['not', 'acknowledgement', 'finished'], ['must', 'boundaries', 'start/end'], ['not', 'exception-shaped', 'operation'],
+        ['not', 'confirmation', 'completion'], ['do not', 'conservative', 'paraphrase'], ['do not', 'exception-only', 'console-only'],
+        ['only', 'consistency', 'report'], ['only', 'caller-authorized', 'destination'],
+      ], 'source');
+      expect(source).toContain('**No explicit permission:** skip learning-store writes and continue to the report');
+      expect(source).toContain('Do not run logging helpers');
+      expectOrdered(reporting, ['## 1. Establish each finding once', '## 2. Fill timing fields', '## 3. Assemble and check'], 'reporting');
     }
   });
 
@@ -467,9 +383,8 @@ describe('installed QA pointers', () => {
               }
               const explorer = fs.readFileSync(path.join(path.dirname(entry), 'sections/exploratory.md'), 'utf8');
               expect(body).not.toContain(generateQAMethodReads(context(host.name, skill)));
-              expect(body).toContain(skill === 'qa' ? "Follow the shared section's ordered preparation" : 'Load the shared preparation gate now');
               expect(explorer).toContain(generateQAMethodReads(context(host.name, skill)));
-              expect(explorer.indexOf('in full and select the surfaces')).toBeLessThan(explorer.indexOf('Read `sections/system-functional.md`'));
+              expect(explorer.indexOf('Read `sections/scope.md`')).toBeLessThan(explorer.indexOf('Read `sections/system-functional.md`'));
               expect(explorer.indexOf('Read `sections/system-functional.md`')).toBeLessThan(explorer.indexOf('Write a **charter**'));
               const qaName = host.name === 'claude' && !prefix ? 'qa' : 'gstack-qa';
               const qaDirectory = path.join(registry, qaName);
