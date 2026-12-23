@@ -2413,7 +2413,7 @@ function runGbrainImportOnce(
       const url = used.GBRAIN_DATABASE_URL?.trim() || used.DATABASE_URL?.trim();
       if (url) baseEnv.GBRAIN_DATABASE_URL = url;
       const trust = brainTrust(baseEnv);
-      if (!trust.personal || trust.id !== runBrain?.id) {
+      if (!trust.personal || trust.id !== runBrain?.id || !isolated(trust, sourceId)) {
         resolve({ status: 1, stdout: "", stderr: "nothing was sent: the brain changed during this run. Run it again to use the new one", timedOut: false });
         return;
       }
@@ -2493,7 +2493,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
     && existsSync(resumeDir)
     && checkOwnedStagingDir(resumeDir, GSTACK_HOME).ok;
   // Pages staged while the brain was the user's own are not resumed into one that is not.
-  const wrongBrain = resumable && stagedPages(resumeDir, (text) => keptFromBrain(text, trust));
+  const wrongBrain = resumable && stagedPages(resumeDir, (text) => keptFromBrain(text, trust) || (noRepository(text) && !isolated(trust, stagedSource(resumeDir))));
   if (wrongBrain) cleanupStagingDir(resumeDir);
   const resuming = resumable && !wrongBrain;
 
@@ -2625,9 +2625,15 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
 
   // A4: unattributed transcripts stay on this machine, out of the publishable
   // remote-http staging too, unless the brain is the user's own.
-  const keptLocal = new Set(prep.prepared.filter((p) => isUnattributed(p) && keptFromBrain(p.rendered_body, trust)));
+  const unattributed = prep.prepared.filter(isUnattributed);
+  const kept = unattributed.filter((p) => keptFromBrain(p.rendered_body, trust));
   const why = trust.why || "their folder is gone or Git could not read it, so a repository policy you set could apply to them";
-  if (keptLocal.size > 0) reportPage(`kept ${keptLocal.size} unattributed transcript(s) on this machine: ${why}`);
+  if (kept.length > 0) reportPage(`kept ${kept.length} unattributed transcript(s) on this machine: ${why}`);
+  const elsewhere = unattributed.filter((p) => !kept.includes(p) && !isolated(trust, targetSource(p, state.sessions[p.source_path])));
+  if (elsewhere.length > 0) {
+    reportPage(`kept ${elsewhere.length} unattributed transcript(s) on this machine: an earlier version of each is in a gbrain source other people may search`);
+  }
+  const keptLocal = new Set([...kept, ...elsewhere]);
   const toImport = prep.prepared.filter((p) => !keptLocal.has(p));
   base.kept_local = keptLocal.size;
 
@@ -2804,6 +2810,16 @@ function targetSource(p: PreparedPage, entry: StateEntry | undefined): string | 
 
 function isUnattributed(p: PreparedPage): boolean {
   return p.type === "transcript" && (!p.git_remote || p.git_remote === "_unattributed");
+}
+
+/** A session with no repository enters a remote brain only through its own source, which no other search includes. */
+function isolated(trust: BrainTrust, sourceId: string | null): boolean {
+  return trust.id === "local" || sourceId === UNATTRIBUTED_SOURCE_ID;
+}
+
+/** The gbrain source a staging directory was made for; null = gbrain's default routing. */
+function stagedSource(stagingDir: string): string | null {
+  return basename(stagingDir).match(/-src-([a-z0-9-]+)$/)?.[1] ?? null;
 }
 
 /** Read from the pages themselves: a page can keep the path of a repository it no longer resolves to. */
@@ -3428,10 +3444,9 @@ function verifyResumeDir(
     console.error(`[memory-ingest] ERR: ${msg}`);
     return { error: msg, scannerFailed };
   }
-  const m = basename(stagingDir).match(/-src-([a-z0-9-]+)$/);
   return {
     stagingDir,
-    sourceId: m ? m[1] : null,
+    sourceId: stagedSource(stagingDir),
     staged,
     preserveOnShortfall: strict,
     // gbrain's count covers every saved page, not only the ones still mapped.

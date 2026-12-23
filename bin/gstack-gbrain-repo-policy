@@ -102,13 +102,8 @@ require_jq() {
 normalize() {
   local url="$1"
   [ -z "$url" ] && { echo ""; return 0; }
-  # Strip protocol:// and, in that form, user:password@. A password must never become part of a key.
-  case "$url" in
-    *://*)
-      url="${url#*://}"
-      local authority="${url%%/*}"
-      url="${authority##*@}${url#"$authority"}" ;;
-  esac
+  # Strip protocol://
+  url="${url#*://}"
   # Strip userinfo (git@, user:password@, etc.) — everything up to and
   # including the first @ iff an @ appears before the first / or :.
   case "$url" in
@@ -234,16 +229,35 @@ _tier_rank() {
   case "$1" in deny) echo 0 ;; read-only) echo 1 ;; read-write) echo 2 ;; *) echo 3 ;; esac
 }
 
-# jq filter for $key's tier. A remote set before normalize dropped user:password@
-# was stored as "user/password@host/path"; its strictest such entry still counts.
-TIER_OF='(.[$key] // ([to_entries[] | select(.key | endswith("@" + $key)) | .value] | if index("deny") then "deny" elif index("read-only") then "read-only" else .[0] end))'
+# repo_name URL — what every form of a remote's URL has in common. normalize keeps user:password@, and then also a
+# port's colon, in the key, so one repository can sit in the store under several keys.
+repo_name() {
+  local url="$1" authority
+  case "$url" in
+    *://*)
+      url="${url#*://}"; authority="${url%%/*}"
+      url="https://${authority##*@}${url#"$authority"}" ;;
+  esac
+  normalize "$url" | tr ':' '/'
+}
 
-# merge_legacy_tier KEY TIER — TIER, or the other root's deny/read-only tier
+# jq: whether an entry's key is another form of the remote named $name.
+SAME_REPO='def same_repo: .key | gsub(":"; "/") | . == $name or endswith("@" + $name);'
+
+# tier_in FILE URL DEFAULT — the tier FILE holds for URL, tightened by a deny or read-only that it holds for the
+# same repository under another form of the URL. Never looser than the entry for URL itself.
+tier_in() {
+  jq -r --arg key "$(normalize "$2")" --arg name "$(repo_name "$2")" --arg default "$3" "$SAME_REPO"'
+    (.[$key] // $default) as $own | [$own, (to_entries[] | select(same_repo) | .value)]
+    | if index("deny") then "deny" elif index("read-only") then "read-only" else $own end' "$1"
+}
+
+# merge_legacy_tier URL TIER — TIER, or the other root's deny/read-only tier
 # when that is more restrictive. Never more permissive than TIER.
 merge_legacy_tier() {
-  local key="$1" tier="$2" other
+  local url="$1" tier="$2" other
   if [ -z "$LEGACY_POLICY_FILE" ]; then printf '%s\n' "$tier"; return 0; fi
-  other=$(jq -r --arg key "$key" "$TIER_OF // \"none\"" "$LEGACY_POLICY_FILE" 2>/dev/null) || other="none"
+  other=$(tier_in "$LEGACY_POLICY_FILE" "$url" none 2>/dev/null) || other="none"
   case "$other" in
     deny|read-only)
       if [ "$(_tier_rank "$other")" -lt "$(_tier_rank "$tier")" ]; then tier="$other"; fi ;;
@@ -293,7 +307,7 @@ cmd_get_batch() {
     while IFS= read -r url || [ -n "$url" ]; do
       key=$(normalize "$url")
       if [ -z "$key" ]; then printf 'none\n'; continue; fi
-      merge_legacy_tier "$key" none
+      merge_legacy_tier "$url" none
     done
     return 0
   fi
@@ -315,7 +329,7 @@ cmd_get_batch() {
       printf 'none\n'
       continue
     fi
-    merge_legacy_tier "$key" "$(jq -r --arg key "$key" "$TIER_OF // \"none\"" "$POLICY_FILE")"
+    merge_legacy_tier "$url" "$(tier_in "$POLICY_FILE" "$url" none)"
   done
 }
 
@@ -340,12 +354,12 @@ cmd_get() {
   fi
   ensure_file
   local tier
-  tier=$(jq -r --arg key "$key" "$TIER_OF // \"unset\"" "$POLICY_FILE")
+  tier=$(tier_in "$POLICY_FILE" "$url" unset)
   if [ -n "$LEGACY_POLICY_FILE" ] && ! jq empty "$LEGACY_POLICY_FILE" 2>/dev/null; then
     echo "gstack-gbrain-repo-policy: ignoring corrupt $LEGACY_POLICY_FILE (inspect or remove it)" >&2
     LEGACY_POLICY_FILE=""
   fi
-  merge_legacy_tier "$key" "$tier"
+  merge_legacy_tier "$url" "$tier"
 }
 
 cmd_set() {
@@ -371,6 +385,11 @@ cmd_set() {
   else
     jq --arg key "$key" --arg tier "$tier" '.[$key] = $tier' "$POLICY_FILE" > "$tmp"
   fi
+  mv "$tmp" "$POLICY_FILE"
+  # The newest answer is for the repository, so its entries under other forms of the URL follow it.
+  tmp=$(mktemp "$POLICY_FILE.tmp.XXXXXX")
+  jq --arg name "$(repo_name "$url")" --arg tier "$tier" "$SAME_REPO"'
+    reduce (to_entries[] | select(same_repo and .value != $tier) | .key) as $key (.; .[$key] = $tier | '"$DROP_MEMORABLE_OPTIN"')' "$POLICY_FILE" > "$tmp"
   mv "$tmp" "$POLICY_FILE"
   chmod 0600 "$POLICY_FILE"
   echo "Set $key → $tier"

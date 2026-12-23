@@ -823,6 +823,23 @@ process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write
       expect(existsSync(dir)).toBe(false);
     });
 
+    it("a session an older gstack put in gbrain's default source stays local, not sent there again", () => {
+      setConfig({ engine: "pglite", database_path: join(home, ".gbrain", "brain.pglite") });
+      const path = source("an ordinary note");
+      expect(run([]).status).toBe(0);
+      const file = join(env.GSTACK_HOME, ".transcript-ingest-state.json");
+      const state = JSON.parse(readFileSync(file, "utf8"));
+      state.sessions[path].source_id = "default";
+      writeFileSync(file, JSON.stringify(state));
+      rmSync(join(home, "imported.json"), { force: true });
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const other = JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: PRIVATE }] } });
+      writeFileSync(path, `${readFileSync(path, "utf8").trimEnd()}\n${other}\n`);
+      config("set", offeredKey(run([]).stderr), "personal");
+      expect(run([]).stderr).toContain("an earlier version of each is in a gbrain source other people may search");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
     it("a page that kept a repository's path but has no repository is not resumed into a shared brain", () => {
       setConfig({ engine: "postgres", database_url: URL_PG });
       const dir = resume(`---\ntype: transcript\ngit_remote: _unattributed\n---\n\n${PRIVATE}\n`);

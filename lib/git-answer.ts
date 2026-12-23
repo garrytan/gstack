@@ -14,6 +14,12 @@ function insideGitFolder(folder: string): boolean {
   }
 }
 
+/** Without the variables that point Git at another repository than `folder`, such as inside a Git hook. */
+function envFor(): NodeJS.ProcessEnv {
+  const { GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_CONFIG, GIT_CEILING_DIRECTORIES, ...rest } = process.env;
+  return { ...rest, LC_ALL: "C" };
+}
+
 /**
  * Git's output for `folder`; "" when the folder is gone, is in no repository, or has no such remote. Throws when Git
  * is missing, timed out, or could not read the repository, including a `.git` that is broken.
@@ -21,7 +27,7 @@ function insideGitFolder(folder: string): boolean {
 export function gitAnswer(folder: string, args: string[], timeout = 5000): string {
   const cwd = resolve(folder);
   if (!existsSync(cwd)) return "";
-  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout, env: { ...process.env, LC_ALL: "C" } });
+  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout, env: envFor() });
   if (r.status === 0) return r.stdout.trim();
   const said = r.stderr || "";
   if (/No such remote|must be run in a work tree/i.test(said)) return "";

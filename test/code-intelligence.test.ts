@@ -329,6 +329,41 @@ exec "${Bun.which("git")}" "$@"
     expect(sendVerdict(cloneOf("signed-in", `https://demo:${"place"}holder@example.invalid/acme/widget.git`), env)).toBe("policy");
   });
 
+  test("a no covers a clone whose URL leaves the user to SSH config, or names the default port", () => {
+    setProvider("gbrain", env);
+    setConsent(cloneOf("kept"), false, env);
+    for (const [i, url] of ["example.invalid:acme/widget", "git@example.invalid:acme/widget.git", "ssh://git@example.invalid:22/acme/widget", "https://example.invalid:443/acme/widget.git"].entries()) {
+      expect(sendVerdict(cloneOf(`form${i}`, url), env), url).toBe("kept_out");
+    }
+    expect(sendVerdict(cloneOf("other-port", "https://example.invalid:8443/acme/widget.git"), env)).toBe("ok");
+  });
+
+  test("a no or a deny on any of several origin URLs holds", () => {
+    setProvider("gbrain", env);
+    const many = cloneOf("many", "https://one.invalid/acme/widget.git");
+    for (const url of ["https://example.invalid/acme/widget.git", "https://three.invalid/acme/widget.git"]) execFileSync("git", ["-C", many, "remote", "set-url", "--add", "origin", url], { timeout: 30_000 });
+    setConsent(cloneOf("kept"), false, env);
+    expect(sendVerdict(many, env)).toBe("kept_out");
+    fs.rmSync(path.join(home, "code-intelligence.json"));
+    setProvider("gbrain", env);
+    execFileSync(path.join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy"), ["set", "https://example.invalid/acme/widget.git", "deny"], { env, encoding: "utf-8", timeout: 30_000 });
+    expect(sendVerdict(many, env)).toBe("policy");
+  });
+
+  test("the folder's own repository is asked about, even inside a Git hook of another one", () => {
+    setProvider("gbrain", env);
+    const kept = cloneOf("kept"), other = cloneOf("other", "https://example.invalid/acme/gadget.git");
+    setConsent(kept, false, env);
+    fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ ...readSelection(env), consents: {} }));
+    const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE };
+    Object.assign(process.env, { GIT_DIR: path.join(other, ".git"), GIT_WORK_TREE: other });
+    try {
+      expect(sendVerdict(kept, env)).toBe("kept_out");
+    } finally {
+      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  });
+
   test("a damaged trust policy blocks the send and is left as it is", () => {
     setProvider("gbrain", env);
     const repo = cloneOf("repo"), policy = path.join(home, "gbrain-repo-policy.json");

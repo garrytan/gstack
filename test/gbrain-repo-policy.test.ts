@@ -400,17 +400,43 @@ describe('gstack-gbrain-sync code stage honors the repo policy (#2140 sync path)
     expect(batch({ GSTACK_TEST_LEGACY_ROOT: legacy, GSTACK_HOME: other }).status).toBe(2);
   });
 
-  test('a password in a remote is never kept, and a deny set through such a remote covers every form of it', () => {
-    const signedIn = `https://demo:${'place'}holder@github.com/acme/widget.git`;
-    const [plain, ssh] = ['https://github.com/acme/widget', 'git@github.com:acme/widget.git'];
-    const batch = (url: string) => spawnSync(BIN, ['get', '--batch'], { input: `${url}\n`, encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_HOME: tmpHome } }).stdout.trim();
-    const set = spawnSync(BIN, ['set', signedIn, 'deny'], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_HOME: tmpHome } });
-    expect(set.stdout + set.stderr + fs.readFileSync(policyFile(), 'utf-8')).not.toContain('holder');
-    for (const url of [signedIn, plain, ssh]) expect(batch(url), url).toBe('deny');
-    // The key an older gstack stored for that remote.
-    fs.writeFileSync(policyFile(), JSON.stringify({ _schema_version: 2, 'demo/placeholder@github.com/acme/widget': 'deny' }));
-    for (const url of [signedIn, plain, ssh]) expect(batch(url), url).toBe('deny');
-    expect(batch('https://github.com/acme/other')).toBe('none');
+  const policyCli = (args: string[], input = '') => spawnSync(BIN, args, { input, encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_HOME: tmpHome, GSTACK_TEST_LEGACY_ROOT: '' } });
+  const signedIn = `https://demo:${'place'}holder@github.com/acme/widget.git`;
+  const storeOf = (entries: Record<string, unknown>) => fs.writeFileSync(policyFile(), JSON.stringify({ _schema_version: 2, ...entries }));
+
+  test('a deny set through any form of a remote covers every form of it, and a new answer replaces it', () => {
+    const forms = [signedIn, 'https://github.com/acme/widget', 'git@github.com:acme/widget.git'];
+    for (const from of forms) {
+      fs.rmSync(policyFile(), { force: true });
+      expect(policyCli(['set', from, 'deny']).status).toBe(0);
+      for (const url of forms) {
+        expect(policyCli(['get', '--batch'], `${url}\n`).stdout.trim(), `${from} ${url}`).toBe('deny');
+        expect(policyCli(['get', url]).stdout.trim(), `${from} ${url}`).toBe('deny');
+      }
+      expect(policyCli(['get', '--batch'], 'https://github.com/acme/other\n').stdout.trim()).toBe('none');
+      expect(policyCli(['set', forms[1], 'read-write']).status).toBe(0);
+      for (const url of forms) expect(policyCli(['get', '--batch'], `${url}\n`).stdout.trim(), `${from} ${url}`).not.toBe('deny');
+    }
+  });
+
+  test('an entry an older gstack stored for a signed-in remote keeps its restriction', () => {
+    storeOf({ 'github.com/acme/widget': 'read-write', 'demo/placeholder@github.com/acme/widget': 'deny', 'demo/placeholder@git.invalid:8443/acme/widget': 'deny' });
+    for (const url of [signedIn, 'https://github.com/acme/widget', `https://demo:${'place'}holder@git.invalid:8443/acme/widget`, 'https://git.invalid:8443/acme/widget']) {
+      expect(policyCli(['get', '--batch'], `${url}\n`).stdout.trim(), url).toBe('deny');
+    }
+    expect(policyCli(['memorable', 'get', signedIn]).stdout.trim()).toBe('deny\toff');
+  });
+
+  test('a deny on a signed-in clone is refused without printing or saving its login', () => {
+    makeRepo();
+    expect(spawnSync('git', ['-C', repoDir, 'remote', 'set-url', 'origin', signedIn], { timeout: 30_000 }).status).toBe(0);
+    for (const tier of ['deny', 'read-only']) {
+      storeOf({ 'github.com/acme/widget': tier });
+      const r = runSync();
+      expect(r.text).toContain(`repo policy is ${tier} for https://github.com/acme/widget.git`);
+      const state = path.join(tmpHome, '.gbrain-sync-state.json');
+      expect(r.text + (fs.existsSync(state) ? fs.readFileSync(state, 'utf-8') : '')).not.toContain('holder');
+    }
   });
 
   test('batch refuses when it cannot tell whether a store exists', () => {

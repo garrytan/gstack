@@ -117,12 +117,18 @@ const real = (p: string): string => {
 
 const git = (repoPath: string, ...args: string[]): string => gitAnswer(repoPath, args);
 
-/** The origin as Git contacts it and, when a `url.*.insteadOf` rule rewrites it, as configured: a policy or a "no" can hold either. */
+/** Every URL of the origin, as Git contacts it and as configured (a `url.*.insteadOf` rule rewrites it): a policy or a "no" can hold any of them. */
 function originUrls(repoPath: string): string[] {
-  const used = git(repoPath, "remote", "get-url", "origin");
-  return used ? [...new Set([used, git(repoPath, "config", "--get", "remote.origin.url")])] : [];
+  const used = git(repoPath, "remote", "get-url", "--all", "origin");
+  return used ? [...new Set(`${used}\n${git(repoPath, "config", "--get-all", "remote.origin.url")}`.split("\n").filter(Boolean))] : [];
 }
-const origins = (repoPath: string): string[] => [...new Set(originUrls(repoPath).map((u) => canonicalizeRemote(u).toLowerCase()).filter(Boolean))];
+
+/** One name for a repository however its URL is written: with a login or without, over HTTPS or SSH, with SSH's user left to its config. */
+function originName(url: string): string {
+  const name = canonicalizeRemote(url.replace(/^(ssh:\/\/[^/]*):22\/|^(https:\/\/[^/]*):443\//i, "$1$2/")).toLowerCase();
+  return url.includes("://") ? name : name.replace(/^([^/:]+):/, "$1/");
+}
+const origins = (repoPath: string): string[] => [...new Set(originUrls(repoPath).map(originName).filter(Boolean))];
 const topLevel = (repoPath: string): string => real(git(repoPath, "rev-parse", "--show-toplevel") || repoPath);
 const commonDir = (repoPath: string): string => git(repoPath, "rev-parse", "--path-format=absolute", "--git-common-dir");
 
