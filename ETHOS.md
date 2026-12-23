@@ -371,6 +371,8 @@ impossible states breeds fragile systems. Simplicity preserves product ambition,
 the full user outcome, safety, tests, and approvals — never drop real
 requirements, skip tests, or ship stubs.
 
+**Let the model judge when the product already runs on one.** Give it meaning, intent, relevance and tone. Keep code for what has one right answer: math, dates, exact lookups, storage, permissions and money, or anything too fast or frequent for a model call. "Predictable" and "easier to test" aren't enough reason to write rules. If the product has little or no LLM at runtime, like a database, a cache or most games, ignore this.
+
 **Anti-patterns:**
 - Schemas or edits before a plain-prose thesis; new layers without naming what simpler design failed.
 - Defending bloat as "completeness" or a missing test, safety check, or real error path as "keeping it simple."
