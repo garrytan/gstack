@@ -12,7 +12,7 @@
 
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
-import { execFileSync } from "child_process";
+import { spawnSync } from "child_process";
 import { hasRepoPolicyStore, repoPolicyTier } from "../gbrain-repo-policy-client";
 import { canonicalizeRemote } from "../gstack-memory-helpers";
 import type { CodeProviderId, OpClass } from "./contract";
@@ -24,15 +24,13 @@ export interface Selection {
   consents: Record<string, boolean>;
   /** Canonical origins of repositories marked "no", so another clone or a deleted folder stays out too. */
   keptOut: string[];
-  /** Repositories whose first-use line was printed. */
-  noticed: string[];
   /** Provider id → the absolute repo path it last indexed (so search finds it). */
   roots: Record<string, string>;
   /** User explicitly chose no indexing — never offer again. */
   declined: boolean;
 }
 
-const EMPTY: Selection = { provider: null, consents: {}, keptOut: [], noticed: [], roots: {}, declined: false };
+const EMPTY: Selection = { provider: null, consents: {}, keptOut: [], roots: {}, declined: false };
 
 function storePath(env: NodeJS.ProcessEnv = process.env): string {
   const home = resolveStateRoot(env);
@@ -48,7 +46,6 @@ export function readSelection(env: NodeJS.ProcessEnv = process.env): Selection {
       provider: raw.provider ?? null,
       consents: raw.consents && typeof raw.consents === "object" ? raw.consents : {},
       keptOut: Array.isArray(raw.keptOut) ? raw.keptOut : [],
-      noticed: Array.isArray(raw.noticed) ? raw.noticed : [],
       roots: raw.roots && typeof raw.roots === "object" ? raw.roots : {},
       declined: raw.declined === true,
     };
@@ -57,13 +54,14 @@ export function readSelection(env: NodeJS.ProcessEnv = process.env): Selection {
   }
 }
 
-function write(selection: Selection, env: NodeJS.ProcessEnv = process.env): void {
-  const p = storePath(env);
+function save(p: string, value: unknown): void {
   mkdirSync(dirname(p), { recursive: true });
   const tmp = `${p}.tmp.${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(selection, null, 2), "utf-8");
+  writeFileSync(tmp, JSON.stringify(value, null, 2), "utf-8");
   renameSync(tmp, p);
 }
+
+const write = (selection: Selection, env: NodeJS.ProcessEnv = process.env): void => save(storePath(env), selection);
 
 export function setProvider(provider: CodeProviderId | null, env: NodeJS.ProcessEnv = process.env): Selection {
   // Choosing a provider clears a prior decline; clearing to null records one,
@@ -81,37 +79,68 @@ const real = (p: string): string => {
   }
 };
 
+/** Git's answer for a folder; "" when there is none (not a repository, no such remote). Throws when Git could not say. */
 const git = (repoPath: string, ...args: string[]): string => {
-  try {
-    return execFileSync("git", ["-C", resolve(repoPath), ...args], { encoding: "utf-8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return "";
-  }
+  const cwd = resolve(repoPath);
+  if (!existsSync(cwd)) return "";
+  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 5000, env: { ...process.env, LC_ALL: "C" } });
+  if (r.status === 0) return r.stdout.trim();
+  if (/not a git repository|No such remote|must be run in a work tree/i.test(r.stderr ?? "")) return "";
+  throw new Error(`Git could not read ${cwd}: ${(r.stderr || r.error?.message || "no answer").trim().split("\n")[0]}`);
 };
 
 const origin = (repoPath: string): string => canonicalizeRemote(git(repoPath, "remote", "get-url", "origin")).toLowerCase();
 const topLevel = (repoPath: string): string => real(git(repoPath, "rev-parse", "--show-toplevel") || repoPath);
 const commonDir = (repoPath: string): string => git(repoPath, "rev-parse", "--path-format=absolute", "--git-common-dir");
 
-/** Record the user's yes or no for one repository (repo path resolved to absolute). */
+/**
+ * Record the user's yes or no for one repository. The newest answer wins: it replaces one recorded under another path
+ * to the same folder, and a "no" also drops an older "yes" for its worktrees and other clones, and for folders that
+ * are gone or that Git cannot read. When Git cannot say which
+ * repository this is, the answer is recorded for the folder alone and this throws.
+ */
 export function setConsent(repoPath: string, consented: boolean, env: NodeJS.ProcessEnv = process.env): Selection {
+  let url = "", common = "", failed: unknown;
+  try {
+    url = origin(repoPath);
+    common = commonDir(repoPath);
+  } catch (err) {
+    failed = err;
+  }
+  const replaced = (p: string): boolean => {
+    try {
+      return !existsSync(p) || (!!common && commonDir(p) === common) || (!!url && origin(p) === url);
+    } catch {
+      return true;
+    }
+  };
+  const at = real(repoPath);
+  const older = Object.entries(readSelection(env).consents).filter(([p, yes]) => real(p) === at || (!consented && yes && replaced(p))).map(([p]) => p);
+  // Read after the Git calls, so an answer given meanwhile is kept.
   const current = readSelection(env);
-  const url = origin(repoPath);
   const keptOut = current.keptOut.filter((u) => u !== url);
   if (!consented && url) keptOut.push(url);
-  const next: Selection = { ...current, consents: { ...current.consents, [resolve(repoPath)]: consented }, keptOut };
+  const consents = { ...current.consents };
+  for (const p of older) delete consents[p];
+  consents[resolve(repoPath)] = consented;
+  const next: Selection = { ...current, consents, keptOut };
   write(next, env);
+  if (failed) throw failed;
   return next;
 }
 
 /**
  * Whether the user marked this repository "no". A "no" also covers the folders inside it, its worktrees and its
- * other clones; a "yes" for this exact folder or its top level wins over a "no" recorded elsewhere.
+ * other clones; a "yes" for this exact folder or its top level wins over a "no" recorded elsewhere. Throws when Git
+ * could not say which repository this is.
  */
-function isKeptOut(repoPath: string, sel: Selection): boolean {
-  const answers = new Map(Object.entries(sel.consents).map(([p, v]) => [real(p), v]));
-  const at = real(repoPath), top = topLevel(repoPath);
-  const own = answers.get(at) ?? answers.get(top);
+export function isKeptOut(repoPath: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const sel = readSelection(env);
+  const noes = Object.keys(sel.consents).filter((p) => !sel.consents[p]);
+  if (noes.length === 0 && sel.keptOut.length === 0) return false;
+  const answers = new Map(Object.entries(sel.consents).map(([p, v]) => [real(p), v && !noes.some((n) => real(n) === real(p))]));
+  const at = real(repoPath);
+  const own = answers.get(at) ?? answers.get(topLevel(repoPath));
   if (own !== undefined) return !own;
   for (let dir = at; ; dir = dirname(dir)) {
     if (answers.get(dir) === false) return true;
@@ -120,14 +149,28 @@ function isKeptOut(repoPath: string, sel: Selection): boolean {
   const url = origin(repoPath);
   if (url && sel.keptOut.includes(url)) return true;
   const common = commonDir(repoPath);
-  return [...answers].some(([p, v]) => !v && ((common && commonDir(p) === common) || (url && origin(p) === url)));
+  return noes.some((p) => (!!common && commonDir(p) === common) || (!!url && origin(p) === url));
 }
 
-/** True once per repository: the caller prints the first-use line. A repository the user said yes to needs none. */
+/**
+ * True once per repository: the caller prints the first-use line. A repository the user said yes to needs none. Kept
+ * in its own file, so recording a notice can never undo an answer given at the same moment.
+ */
 export function firstUse(repoPath: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  const sel = readSelection(env), top = topLevel(repoPath);
-  if (sel.noticed.includes(top) || sel.consents[top] === true || sel.consents[resolve(repoPath)] === true) return false;
-  write({ ...sel, noticed: [...sel.noticed, top] }, env);
+  let top = resolve(repoPath);
+  try {
+    top = topLevel(repoPath);
+  } catch {}
+  const { consents } = readSelection(env);
+  if (consents[top] === true || consents[resolve(repoPath)] === true) return false;
+  const p = join(dirname(storePath(env)), "code-intelligence-noticed.json");
+  let noticed: string[] = [];
+  try {
+    const raw = JSON.parse(readFileSync(p, "utf-8"));
+    if (Array.isArray(raw)) noticed = raw;
+  } catch {}
+  if (noticed.includes(top)) return false;
+  save(p, [...noticed, top]);
   return true;
 }
 
@@ -157,16 +200,23 @@ function repoPolicyVeto(repoPath: string, opClass: OpClass, env: NodeJS.ProcessE
   return res.tier === "read-only" && opClass === "write"; // read-only: writes never, reads pass
 }
 
+/** `unreadable`: Git could not say which repository this is, so a "no" or a `deny` might apply and nothing is sent. */
+export type Verdict = "ok" | "no_provider" | "kept_out" | "policy" | "unreadable";
+
 /**
  * Whether the chosen provider may have this repository's content, and if not, why. `opClass` defaults to
  * "write" so a caller that doesn't classify its op gets the fail-closed answer; pass "read" only for ops
  * that write no pages (search / export / status).
  */
-export function sendVerdict(repoPath: string, env: NodeJS.ProcessEnv = process.env, opClass: OpClass = "write"): "ok" | "no_provider" | "kept_out" | "policy" {
+export function sendVerdict(repoPath: string, env: NodeJS.ProcessEnv = process.env, opClass: OpClass = "write"): Verdict {
   const sel = readSelection(env);
   if (sel.provider === null) return "no_provider";
-  if (isKeptOut(repoPath, sel)) return "kept_out";
-  return repoPolicyVeto(repoPath, opClass, env) ? "policy" : "ok";
+  try {
+    if (isKeptOut(repoPath, env)) return "kept_out";
+    return repoPolicyVeto(repoPath, opClass, env) ? "policy" : "ok";
+  } catch {
+    return "unreadable";
+  }
 }
 
 export function hasConsent(repoPath: string, env: NodeJS.ProcessEnv = process.env, opClass: OpClass = "write"): boolean {

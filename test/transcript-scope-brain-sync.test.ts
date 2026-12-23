@@ -137,6 +137,59 @@ describe.skipIf(process.platform === 'win32')('scoped consent end to end', () =>
   });
 });
 
+describe.skipIf(process.platform === 'win32')('a session with no repository, staged while the brain was marked personal', () => {
+  const mark = (trust: 'personal' | 'shared') => {
+    const id = run('gstack-config', 'endpoint-hash').out.trim();
+    expect(run('gstack-config', 'set', `brain_trust_policy@${id}`, trust).status).toBe(0);
+  };
+  const app = () => `---\nagent: claude-code\nsession_id: a\ngit_remote: github.com/acme/app\nsource_path: /src/a\ntype: transcript\n---\n\nbody\n`;
+  const PAGES: Array<[string, string]> = [
+    ['no repository line', app().replace('git_remote: github.com/acme/app\n', '')],
+    ['an _unattributed line under a repository path', app().replace('github.com/acme/app', '_unattributed')],
+  ];
+  const stage = (page: string) => {
+    initArtifacts();
+    expect(run('gstack-config', 'set', 'transcript_ingest_mode', 'all').status).toBe(0);
+    mkdirSync(join(gstackHome, 'transcripts/run-1-1/acme-app'), { recursive: true });
+    writeFileSync(join(gstackHome, 'transcripts/run-1-1/acme-app/own.md'), page);
+    writeFileSync(join(gstackHome, 'transcripts/run-1-1/acme-app/app.md'), app());
+    for (const name of ['own', 'app']) run('gstack-brain-enqueue', `transcripts/run-1-1/acme-app/${name}.md`);
+    writeFileSync(join(gstackHome, '.transcript-ingest-state.json'), JSON.stringify({ sessions: { '/src/a': {} } }));
+  };
+
+  for (const [label, page] of PAGES) {
+    test(`${label}: published while personal; removed unpublished once the brain is marked shared`, () => {
+      stage(page);
+      mark('shared');
+      expect(run('gstack-brain-sync', '--once').status).toBe(0);
+      expect(remoteFiles()).toEqual(['transcripts/run-1-1/acme-app/app.md']);
+      expect(stagedOnDisk()).toEqual(['transcripts/run-1-1/acme-app/app.md']);
+      expect(JSON.parse(readFileSync(join(gstackHome, '.transcript-ingest-state.json'), 'utf-8')).sessions).toEqual({});
+
+      mark('personal');
+      writeFileSync(join(gstackHome, 'transcripts/run-1-1/acme-app/own.md'), page);
+      run('gstack-brain-enqueue', 'transcripts/run-1-1/acme-app/own.md');
+      writeFileSync(join(gstackHome, '.brain-last-push-attempt'), '0');
+      expect(run('gstack-brain-sync', '--once').status).toBe(0);
+      expect(remoteFiles().sort()).toEqual(['transcripts/run-1-1/acme-app/app.md', 'transcripts/run-1-1/acme-app/own.md']);
+    });
+  }
+
+  test('already in an unpushed commit when the brain is marked shared: rewritten out before the push', () => {
+    stage(PAGES[0][1]);
+    mark('personal');
+    const hook = join(remote, 'hooks', 'pre-receive');
+    writeFileSync(hook, '#!/bin/sh\nexit 1\n');
+    chmodSync(hook, 0o755);
+    expect(run('gstack-brain-sync', '--once').status).toBe(0);
+    rmSync(hook);
+    writeFileSync(join(gstackHome, '.brain-last-push-attempt'), '0');
+    mark('shared');
+    expect(run('gstack-brain-sync', '--once').err).toContain('removed 1 excluded transcript pages from unpublished sync commits');
+    expect(remoteFiles()).toEqual(['transcripts/run-1-1/acme-app/app.md']);
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('the unpublished range is scanned before every push', () => {
   function strandCommit(): void {
     initArtifacts();

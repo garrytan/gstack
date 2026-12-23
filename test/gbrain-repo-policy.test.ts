@@ -390,6 +390,19 @@ describe('gstack-gbrain-sync code stage honors the repo policy (#2140 sync path)
     expect(code?.detail?.status).toBe('skipped-policy-read-only');
   });
 
+  test('a repository marked "no" for code search → clean skip, gbrain never gets its code', () => {
+    makeRepo();
+    const marked = spawnSync('bun', [path.join(ROOT, 'bin', 'gstack-code-intelligence'), 'consent', repoDir, 'no'], {
+      encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_HOME: tmpHome, HOME: tmpHome },
+    });
+    expect(marked.status).toBe(0);
+    const r = runSync();
+    expect(r.status).toBe(0);
+    expect(r.text).toContain('you marked this repository "no"');
+    const code = r.stages.find((s: any) => s.name === 'code');
+    expect(code?.detail?.status).toBe('skipped-kept-out');
+  });
+
   test('store exists but unreadable → fail-closed refusal, never bypassed', () => {
     if (!canRevokeReads()) return; // chmod is advisory here (win32, root, DAC-override containers)
     makeRepo();

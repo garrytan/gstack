@@ -71,8 +71,7 @@ import {
   withErrorContext,
 } from "../lib/gstack-memory-helpers";
 import { execGbrainText, gbrainConfigDir, spawnGbrain, spawnGbrainAsync } from "../lib/gbrain-exec";
-import { brainTrust } from "../lib/brain-trust";
-import { classifyGbrainMcpEntry, type GbrainMcpEntry } from "../lib/gbrain-mcp-locality";
+import { brainTrust, isRemoteHttpBrain } from "../lib/brain-trust";
 import { constrainSourceId, parseSourcesList } from "../lib/gbrain-sources";
 import {
   BISECT_AFTER_REFUSALS,
@@ -104,6 +103,7 @@ import { checkOwnedStagingDir, STAGING_MARKER } from "../lib/staging-guard";
 import { hasRepoPolicyStore, repoPolicyTierBatch } from "../lib/gbrain-repo-policy-client";
 import { resolveStateRoot, mergedStateRoots, type StateRootEnv } from "../lib/state-root";
 import {
+  noRepository,
   cutoffExclusion,
   purgeStagedTranscripts,
   readTranscriptConsent,
@@ -2184,22 +2184,8 @@ function makePersistentTranscriptDir(): string {
  */
 let remoteHttpMcpMode: boolean | undefined;
 function isRemoteHttpMcpMode(): boolean {
-  remoteHttpMcpMode ??= readRemoteHttpMcpMode();
+  remoteHttpMcpMode ??= isRemoteHttpBrain();
   return remoteHttpMcpMode;
-}
-
-function readRemoteHttpMcpMode(): boolean {
-  const home = process.env.HOME || homedir();
-  const claudeJsonPath = join(home, ".claude.json");
-  if (!existsSync(claudeJsonPath)) return false;
-  try {
-    const parsed = JSON.parse(readFileSync(claudeJsonPath, "utf-8")) as {
-      mcpServers?: { gbrain?: GbrainMcpEntry };
-    };
-    return classifyGbrainMcpEntry(parsed.mcpServers?.gbrain) === "remote";
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -2411,6 +2397,12 @@ function runGbrainImportOnce(
         ? `${ceiling}${delimiter}${process.env.GIT_CEILING_DIRECTORIES}`
         : ceiling,
     };
+    // Asked again here: the walk and the secret scan can take minutes, and the import goes to the brain configured now.
+    const trust = brainTrust(baseEnv);
+    if (!trust.personal && stagedUnattributed(stagingDir)) {
+      resolve({ status: 1, stdout: "", stderr: `nothing was sent: the brain changed during this run, and ${trust.why}`, timedOut: false });
+      return;
+    }
     const child = spawnGbrainAsync(
       [
         "import",
@@ -2472,7 +2464,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   const t0 = Date.now();
   const ctx = makeWalkContext(args, state, scope);
   const remoteHttpMode = isRemoteHttpMcpMode();
-  const trust = brainTrust(remoteHttpMode);
+  const trust = brainTrust();
   const resumeDir = process.env.GSTACK_INGEST_RESUME_DIR;
   const resumable = !args.noWrite && !remoteHttpMode
     && typeof resumeDir === "string"
@@ -2792,8 +2784,10 @@ function isUnattributed(p: PreparedPage): boolean {
   return p.type === "transcript" && (!p.git_remote || p.git_remote === "_unattributed");
 }
 
+/** Read from the pages themselves: a page can keep the path of a repository it no longer resolves to. */
 function stagedUnattributed(stagingDir: string): boolean {
-  return readdirSync(stagingDir, { recursive: true }).some((p) => /^transcripts\/[^/]+\/_unattributed\//.test(String(p).split("\\").join("/")));
+  return readdirSync(stagingDir, { recursive: true }).map(String).filter((p) => p.endsWith(".md"))
+    .some((p) => noRepository(readFileSync(join(stagingDir, p), "utf-8")));
 }
 
 /** Per-repository transcript source id: gbrain-valid, stable per canonical remote. */

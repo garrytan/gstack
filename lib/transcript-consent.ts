@@ -27,6 +27,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
+import { brainTrust } from './brain-trust';
 import { canonicalizeRemote } from './gstack-memory-helpers';
 import { mergedStateRoots, readKeyFromRoot, resolveStateRoot } from './state-root';
 
@@ -227,15 +228,23 @@ export function pageFrontmatter(text: string): Record<string, string> {
   return out;
 }
 
+/** A transcript page of a session with no repository. */
+export function noRepository(text: string): boolean {
+  const fm = pageFrontmatter(text);
+  return fm.type === 'transcript' && (!fm.git_remote || fm.git_remote === '_unattributed');
+}
+
 /**
  * Why a staged page under transcripts/ must not sync, or null. Pages typed as
  * another memory type (artifacts staged in a remote-http run dir) are never
- * excluded here. Without consent every transcript page is excluded.
+ * excluded here. Without consent every transcript page is excluded. A page with
+ * no repository syncs only while the brain is the user's own (lib/brain-trust.ts).
  */
-export function pageExclusion(c: TranscriptConsent, text: string): TranscriptExclusion | 'not-consented' | null {
+export function pageExclusion(c: TranscriptConsent, text: string, ownBrain: () => boolean = () => brainTrust().personal): TranscriptExclusion | 'not-consented' | 'not-personal' | null {
   const fm = pageFrontmatter(text);
   if (fm.type && fm.type !== 'transcript') return null;
   if (!c.affirmative) return 'not-consented';
+  if (noRepository(text) && !ownBrain()) return 'not-personal';
   return sessionExclusion(c, { startedAt: fm.session_started_at || fm.start_time, remote: fm.git_remote });
 }
 
@@ -268,6 +277,12 @@ function walkMarkdown(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+/** Asks once per pass: the answer needs files that can be megabytes. */
+function askedOnce(): () => boolean {
+  let own: boolean | undefined;
+  return () => (own ??= brainTrust().personal);
+}
+
 /** Drop ingest fingerprints so a later widening re-stages these sources. */
 function clearFingerprints(home: string, sourcePaths: string[]): void {
   if (sourcePaths.length === 0) return;
@@ -294,12 +309,13 @@ function clearFingerprints(home: string, sourcePaths: string[]): void {
 
 /**
  * Remove staged transcript pages that are not yet published and fall outside
- * a scoped consent (cutoff or allowlist). Without consent pages are kept, as
+ * a scoped consent (cutoff or allowlist), or that have no repository when the
+ * brain is not the user's own. Without consent pages are kept, as
  * before: they wait in the queue until the user consents. Published pages are
  * left alone; removing them from the brain is a separate operation.
  */
 export function purgeStagedTranscripts(home: string, c: TranscriptConsent): number {
-  if (!c.affirmative || !isScoped(c)) return 0;
+  if (!c.affirmative) return 0;
   const dir = path.join(home, 'transcripts');
   if (!fs.existsSync(dir)) return 0;
   const ref = upstreamRef(home);
@@ -307,6 +323,7 @@ export function purgeStagedTranscripts(home: string, c: TranscriptConsent): numb
     ref ? git(home, ['ls-tree', '-r', '--name-only', ref, '--', 'transcripts']).out.split('\n').filter(Boolean) : [],
   );
   const sources: string[] = [];
+  const ownBrain = askedOnce();
   let removed = 0;
   for (const file of walkMarkdown(dir)) {
     const rel = path.relative(home, file).split(path.sep).join('/');
@@ -317,7 +334,7 @@ export function purgeStagedTranscripts(home: string, c: TranscriptConsent): numb
     } catch {
       continue;
     }
-    if (pageExclusion(c, text) === null) continue;
+    if (pageExclusion(c, text, ownBrain) === null) continue;
     fs.rmSync(file, { force: true });
     removed++;
     const source = pageFrontmatter(text).source_path;
@@ -360,6 +377,7 @@ export function guardUnpublished(home: string, c: TranscriptConsent): GuardResul
   purgeStagedTranscripts(home, c);
   const inHead = new Set(git(home, ['ls-tree', '-r', '--name-only', 'HEAD', '--', 'transcripts']).out.split('\n').filter(Boolean));
   const excluded: string[] = [];
+  const ownBrain = askedOnce();
   for (const rel of touched) {
     let text: string | null = null;
     if (inHead.has(rel)) text = git(home, ['show', `HEAD:${rel}`]).out;
@@ -367,7 +385,7 @@ export function guardUnpublished(home: string, c: TranscriptConsent): GuardResul
       const sha = git(home, ['log', '-n1', '--format=%H', '--diff-filter=AM', range, '--', rel]).out.trim();
       if (sha) text = git(home, ['show', `${sha}:${rel}`]).out;
     }
-    if (text !== null && pageExclusion(c, text) !== null) excluded.push(rel);
+    if (text !== null && pageExclusion(c, text, ownBrain) !== null) excluded.push(rel);
   }
   if (excluded.length === 0) return { status: 'clean', removed: [] };
   const authors = new Set(git(home, ['log', '--no-merges', '--format=%an', range]).out.split('\n').filter(Boolean));

@@ -14,6 +14,7 @@ import { existsSync, readFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { buildGbrainEnv, gbrainConfigDir } from "./gbrain-exec";
+import { classifyGbrainMcpEntry, type GbrainMcpEntry } from "./gbrain-mcp-locality";
 import { readConfigKey } from "./state-root";
 
 export interface BrainTrust {
@@ -53,18 +54,24 @@ function postgresAddress(url: string): string | null {
   }
 }
 
-function remoteMcpUrl(env: NodeJS.ProcessEnv): string | null {
+function gbrainMcpEntry(env: NodeJS.ProcessEnv): GbrainMcpEntry | undefined {
   try {
-    const entry = JSON.parse(readFileSync(join(env.HOME || homedir(), ".claude.json"), "utf-8"))?.mcpServers?.gbrain;
-    const url = entry?.url ?? entry?.transport?.url;
-    return typeof url === "string" && url ? url : null;
+    return JSON.parse(readFileSync(join(env.HOME || homedir(), ".claude.json"), "utf-8"))?.mcpServers?.gbrain;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
-export function brainTrust(remoteHttpMode: boolean, env: NodeJS.ProcessEnv = process.env): BrainTrust {
-  if (remoteHttpMode) return judge(remoteMcpUrl(env), env);
+/** The agent talks to a brain over HTTP on another machine, so pages are staged for it instead of imported here. */
+export function isRemoteHttpBrain(env: NodeJS.ProcessEnv = process.env): boolean {
+  return classifyGbrainMcpEntry(gbrainMcpEntry(env), env) === "remote";
+}
+
+export function brainTrust(env: NodeJS.ProcessEnv = process.env): BrainTrust {
+  if (isRemoteHttpBrain(env)) {
+    const url = gbrainMcpEntry(env)?.url;
+    return judge(typeof url === "string" && url ? url : null, env);
+  }
   const dir = gbrainConfigDir(env);
   if (!dir) return judge(null, env);
   const file = join(dir, "config.json");
@@ -79,6 +86,6 @@ export function brainTrust(remoteHttpMode: boolean, env: NodeJS.ProcessEnv = pro
   if (cfg.remote_mcp) return judge(typeof cfg.remote_mcp.mcp_url === "string" ? cfg.remote_mcp.mcp_url : null, env);
   const used = buildGbrainEnv({ baseEnv: env });
   const url = used.GBRAIN_DATABASE_URL?.trim() || used.DATABASE_URL?.trim() || (typeof cfg.database_url === "string" ? cfg.database_url.trim() : "");
-  if (!url || (cfg.engine === "pglite" && url === String(cfg.database_url).trim())) return { personal: true, why: "" };
+  if (!url) return { personal: true, why: "" };
   return judge(postgresAddress(url), env);
 }

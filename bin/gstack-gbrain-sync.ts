@@ -63,6 +63,7 @@ import { buildGbrainEnv, spawnGbrain, spawnGbrainAsync, execGbrainJson, NEEDS_SH
 import { repoPolicyTier as sharedRepoPolicyTier } from "../lib/gbrain-repo-policy-client";
 import { checkOwnedStagingDir } from "../lib/staging-guard";
 import { resolveStateRoot } from "../lib/state-root";
+import { isKeptOut } from "../lib/code-intelligence/selection";
 import type { TranscriptConsent } from "./gstack-memory-ingest";
 import {
   describeTranscriptPolicy,
@@ -115,6 +116,8 @@ interface CodeStageDetail {
     | "refused-reclone"
     | "refused-egress-receipt"
     | "skipped-policy-read-only"
+    | "skipped-kept-out"
+    | "refused-kept-out-unreadable"
     | "refused-policy-deny"
     | "refused-policy-unreadable";
 }
@@ -1621,6 +1624,30 @@ async function runCodeImport(args: CliArgs, previous?: SyncState): Promise<Stage
       duration_ms: Date.now() - t0,
       summary: `refused: ${why}`,
       detail: { source_id: sourceId, source_path: root, status: tier === "deny" ? "refused-policy-deny" : "refused-policy-unreadable" },
+    };
+  }
+
+  let keptOut: boolean;
+  try {
+    keptOut = isKeptOut(root);
+  } catch (err) {
+    return {
+      name: "code",
+      ran: true,
+      ok: false,
+      duration_ms: Date.now() - t0,
+      summary: `refused: could not check whether you marked this repository "no" (${err instanceof Error ? err.message : err})`,
+      detail: { source_id: sourceId, source_path: root, status: "refused-kept-out-unreadable" },
+    };
+  }
+  if (keptOut) {
+    return {
+      name: "code",
+      ran: false,
+      ok: true,
+      duration_ms: Date.now() - t0,
+      summary: `skipped — you marked this repository "no". Change with: gstack-code-intelligence consent '${root}' yes`,
+      detail: { source_id: sourceId, source_path: root, status: "skipped-kept-out" },
     };
   }
 

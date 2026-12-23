@@ -151,7 +151,11 @@ function cmdConsent(rest: string[]): void {
   else if (value === "no" || value === "false") consented = false;
   else fail(CONSENT_USAGE);
   const repoPath = resolve(positional.length === 2 ? positional[0] : process.cwd());
-  setConsent(repoPath, consented);
+  try {
+    setConsent(repoPath, consented);
+  } catch (err) {
+    fail(`recorded "${consented ? "yes" : "no"}" for ${repoPath} only, not for its worktrees or other clones. ${err instanceof Error ? err.message : err}`);
+  }
   out(consented ? `indexing consent recorded for ${repoPath}` : `indexing consent DENIED for ${repoPath} (recorded; its worktrees and other clones stay out too)`);
 }
 
@@ -188,6 +192,9 @@ const quoted = (p: string): string => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.re
 const keptOut = (label: string, repoPath: string): string =>
   `you marked this repository "no", so ${label} gets nothing from it. To let it in: gstack-code-intelligence consent ${quoted(repoPath)} yes`;
 
+const unreadable = (label: string, repoPath: string): string =>
+  `Git could not say which repositories ${repoPath} or the ones you marked "no" belong to, so ${label} gets nothing. Check that \`git status\` works in each of them`;
+
 function noteFirstUse(label: string, repoPath: string): void {
   if (firstUse(repoPath)) process.stderr.write(`gstack-code-intelligence: ${label} gets code from ${repoPath}. To keep this repository out: gstack-code-intelligence consent ${quoted(repoPath)} no\n`);
 }
@@ -203,6 +210,7 @@ async function cmdIndex(pathArg: string | undefined): Promise<void> {
   const consented = verdict === "ok";
   if (!provider!.local) {
     if (verdict === "policy") fail(`${provider!.label} indexing is blocked by the repo trust policy (deny or read-only — code indexing writes pages). Change with: gstack-gbrain-repo-policy set <origin-url> read-write`);
+    if (verdict === "unreadable") fail(unreadable(provider!.label, repoPath));
     if (!consented) fail(keptOut(provider!.label, repoPath));
     noteFirstUse(provider!.label, repoPath);
   }
@@ -244,7 +252,7 @@ async function cmdSearch(terms: string[]): Promise<void> {
   if (!provider!.local) {
     if (refused) fail(refused.verdict === "policy"
       ? `${provider!.label} search is blocked by the repo trust policy (deny — the query text is repo-derived content). Change with: gstack-gbrain-repo-policy set <origin-url> read-only (search allowed) or read-write`
-      : keptOut(provider!.label, refused.repo));
+      : (refused.verdict === "unreadable" ? unreadable : keptOut)(provider!.label, refused.repo));
     noteFirstUse(provider!.label, resolve(process.cwd()));
   }
   try {

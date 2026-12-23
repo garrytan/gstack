@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync, statSync, chmodSync, readdirSync, symlinkSync, utimesSync, copyFileSync, realpathSync } from "fs";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync, statSync, chmodSync, readdirSync, symlinkSync, utimesSync, copyFileSync, realpathSync, renameSync } from "fs";
 import { tmpdir } from "os";
 import { basename, dirname, join } from "path";
 import { spawnSync } from "child_process";
@@ -796,6 +796,13 @@ process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write
       });
     }
 
+    it("a leftover Postgres address in a PGLite config is judged, because gbrain is given it", () => {
+      setConfig({ engine: "pglite", database_url: URL_PG });
+      source(PRIVATE);
+      expect(run([]).stderr).toContain("not marked personal or shared");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
     it("a brain on this machine still gets them unmarked", () => {
       setConfig({ engine: "pglite", database_path: join(home, ".gbrain", "brain.pglite") });
       source(PRIVATE);
@@ -816,6 +823,34 @@ process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write
       expect(r.stderr).toContain("marked shared");
       expect(sent()).not.toContain(PRIVATE);
       expect(existsSync(dir)).toBe(false);
+    });
+
+    it("a page that kept a repository's path but has no repository is not resumed into a shared brain", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const dir = resume(`---\ntype: transcript\ngit_remote: _unattributed\n---\n\n${PRIVATE}\n`);
+      mkdirSync(join(dir, "transcripts", "codex", "acme-app"), { recursive: true });
+      renameSync(join(dir, "nested", "extra.md"), join(dir, "transcripts", "codex", "acme-app", "extra.md"));
+      source("another conversation");
+      run([]);
+      expect(sent()).not.toContain(PRIVATE);
+      expect(existsSync(dir)).toBe(false);
+    });
+
+    it("a brain switched to a shared one while pages are scanned gets nothing", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const path = source(PRIVATE);
+      config("set", offeredKey(run([]).stderr), "personal");
+      const shared = JSON.stringify({ engine: "postgres", database_url: "postgresql://team@team.example.invalid/brain" });
+      writeFileSync(join(bin, "gitleaks"), `#!/bin/sh
+[ "$1" = version ] && { echo 8.30.1; exit 0; }
+printf '%s' '${shared}' > "$HOME/.gbrain/config.json"
+while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; done
+`, { mode: 0o700 });
+      const r = run(["--scan-secrets"]);
+      expect(r.status, r.stderr).not.toBe(0);
+      expect(r.stderr).toContain("nothing was sent: the brain changed during this run");
+      expect(sent()).not.toContain(PRIVATE);
+      expect(sessions()[path]).toBeUndefined();
     });
   });
 

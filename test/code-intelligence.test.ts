@@ -28,6 +28,8 @@ import {
   setProvider,
   setConsent,
   hasConsent,
+  sendVerdict,
+  firstUse,
   setRoot,
   getRoot,
   resolveSelectedProvider,
@@ -185,6 +187,72 @@ describe("selection store + provider-OFF", () => {
     });
     fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain", consents: { [a]: false } }));
     expect(hasConsent(b, env)).toBe(false);
+  });
+
+  const cloneOf = (name: string, url = "https://example.invalid/acme/widget.git"): string => {
+    const dir = path.join(home, name);
+    fs.mkdirSync(dir);
+    execFileSync("git", ["init", "-q", dir], { timeout: 30_000 });
+    execFileSync("git", ["-C", dir, "remote", "add", "origin", url], { timeout: 30_000 });
+    return dir;
+  };
+
+  test("the newest answer wins: a no replaces an older yes on another clone, and a later yes replaces the no", () => {
+    setProvider("gbrain", env);
+    const [first, second] = [cloneOf("first"), cloneOf("second")];
+    const other = cloneOf("other", "https://example.invalid/acme/gadget.git");
+    for (const repo of [first, other]) setConsent(repo, true, env);
+    setConsent(second, false, env);
+    expect(hasConsent(first, env)).toBe(false);
+    expect(readSelection(env).consents[other]).toBe(true);
+    setConsent(first, true, env);
+    expect(hasConsent(first, env)).toBe(true);
+  });
+
+  test("a no given from a subfolder or through a symlink replaces the yes on the repository", () => {
+    setProvider("gbrain", env);
+    const repo = cloneOf("repo");
+    const sub = path.join(repo, "sub"), link = path.join(home, "link");
+    fs.mkdirSync(sub);
+    fs.symlinkSync(repo, link);
+    setConsent(repo, true, env);
+    setConsent(sub, false, env);
+    expect(hasConsent(repo, env)).toBe(false);
+    setConsent(link, false, env);
+    setConsent(repo, true, env);
+    expect(hasConsent(link, env)).toBe(true);
+    setConsent(link, false, env);
+    expect(hasConsent(link, env)).toBe(false);
+    expect(hasConsent(repo, env)).toBe(false);
+    fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain", consents: { [link]: false, [repo]: true } }));
+    expect(hasConsent(repo, env)).toBe(false);
+  });
+
+  test("the first-use notice is remembered without writing the file that holds the answers", () => {
+    setProvider("gbrain", env);
+    const store = path.join(home, "code-intelligence.json");
+    const before = fs.statSync(store);
+    const repo = cloneOf("repo");
+    expect(firstUse(repo, env)).toBe(true);
+    expect(firstUse(repo, env)).toBe(false);
+    const after = fs.statSync(store);
+    expect([after.ino, after.mtimeMs]).toEqual([before.ino, before.mtimeMs]);
+  });
+
+  test("when Git cannot read the repository, a no or a deny elsewhere is not skipped: nothing is sent", () => {
+    setProvider("gbrain", env);
+    const [kept, broken] = [cloneOf("kept"), cloneOf("broken")];
+    fs.writeFileSync(path.join(broken, ".git", "config"), "[remote\n");
+    expect(hasConsent(broken, env)).toBe(true);
+    setConsent(kept, false, env);
+    expect(sendVerdict(broken, env)).toBe("unreadable");
+    expect(sendVerdict(broken, env, "read")).toBe("unreadable");
+    fs.rmSync(path.join(home, "code-intelligence.json"));
+    setProvider("gbrain", env);
+    execFileSync(path.join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy"), ["set", "https://example.invalid/acme/widget.git", "deny"], { env, encoding: "utf-8", timeout: 30_000 });
+    expect(sendVerdict(broken, env)).toBe("unreadable");
+    expect(() => setConsent(broken, false, env)).toThrow("Git could not read");
+    expect(readSelection(env).consents[broken]).toBe(false);
   });
 
   test("indexed root persists per provider (so search reads the same graph)", () => {

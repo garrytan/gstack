@@ -17,6 +17,7 @@ export {
   hasConsent,
   sendVerdict,
   firstUse,
+  isKeptOut,
   setRoot,
   getRoot,
   type Selection,

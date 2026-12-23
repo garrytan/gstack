@@ -423,7 +423,8 @@ remote-HTTP MCP brain), and it is marked shared, not marked at all, or its
 address could not be read. gstack can't tell who a session with no repository
 is meant for, so only a brain marked personal gets one. The kept sessions are
 not marked ingested and are not written to the publishable
-`~/.gstack/transcripts/` staging either.
+`~/.gstack/transcripts/` staging either. Pages staged there while the brain was
+marked personal are removed at the next sync if they were not published yet.
 
 **Fix.** Nothing to do if that is what you want. If only you can read the
 brain, run the command the message prints
