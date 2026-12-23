@@ -93,6 +93,7 @@ describe('weekly-release.yml', () => {
     expect(plan.run).toContain(BUN_RUN + ' --repo "$GITHUB_REPOSITORY" --summary "$GITHUB_STEP_SUMMARY" --dry-run\n');
     expect(plan.run).toContain(BUN_RUN + ' --repo "$GITHUB_REPOSITORY" --summary "$GITHUB_STEP_SUMMARY" --dry-run --daily\n');
     expect(plan.run).not.toContain('--ref');
+    expect(JSON.stringify(wf.jobs)).not.toContain('continue-on-error');
     for (const job of Object.values(wf.jobs)) {
       expect(job['timeout-minutes']).toBe(20);
       for (const step of job.steps) if (step.run) expect(step.run).not.toMatch(/\b(bun install|bun test|EVALS=)/);

@@ -23,7 +23,7 @@ import { amendmentSteps, applyGuidance, closeDeferred, closePhase } from './auto
 import { finishRun } from './autoplan-ceo-only';
 import type { ShadowSwitch } from './autoplan-shadow';
 import { GSTACK_VERSION } from './autoplan-migrate';
-import { driftLine, normalizeFindingFile, reviewHash, scaffold } from './autoplan-plan-text';
+import { driftLine, normalizeFindingFile, reviewHash, scaffold, wrapBare } from './autoplan-plan-text';
 import { PHASES, SNAPSHOT_TOOL, attemptFile, bindPromptResult, detectScope, driverFile, extractHeading, phaseOrder, reviewSkillFile, scopeLines, scopeSourceLabel, sectionLoadFor, snapshotTool, writePrompts, type Phase, type Scope, type ScopeFlags } from './autoplan-prompts';
 import { recoverRevise } from './autoplan-revise';
 import { autoplanGuardLine } from './autoplan-guard-status';
@@ -39,6 +39,8 @@ import { attemptEstimate, overCap, resumeStop, roundCap, roundOf, roundsLine, st
 import { annotateConfirm, confirmBlock } from './autoplan-confirm';
 import { ownerWordsLine, parseOwnerWords } from './autoplan-owner-text';
 import { LEAN_SKIPPED, captureDraft, checkDraftReceipt, draftLine, leanLenses, leanLine, leanMode, leanPrompt, type AutoplanKind } from './autoplan-lean';
+import { classifyPriorArtNeed, escalatePriorArtPlan, formatPriorArtLine } from './autoplan-prior-art';
+import { formatPriorArtBudgetLine, formatPriorArtCheckLines, inspectPlanPriorArt, loadPriorArtRuntime } from './autoplan-prior-art-cli';
 
 /** An unreadable run.lock younger than this is a lock some other gstack is still writing, never a stale one. */
 const LOCK_WRITE_GRACE_MS = 30_000;
@@ -91,36 +93,87 @@ export interface InitOptions { plan: string; out: string; cwd: string; scope?: S
 /** `lines` receives what init itself reports (SCAFFOLDED:). A plan with one section heading missing refuses, or with `scaffold` is reviewed from a scaffolded copy. */
 export const defaultSessionKind = (): string => process.env.GSTACK_SESSION_KIND ?? 'unattended';
 
+function probeDraftDiff(cwd: string, outDir: string, base?: string): { diffText?: string; changedFiles?: string[] } {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-draft-'));
+  try {
+    const d = captureDraft(cwd, tmp, fs.existsSync(outDir) ? outDir : tmp, base);
+    return d.sha256 ? { diffText: fs.readFileSync(path.join(tmp, 'draft.diff'), 'utf8'), changedFiles: d.files } : {};
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
+function precheckInitPriorArt(planText: string, sourcePlan: string, out: string, o: InitOptions, lean: ReturnType<typeof leanMode>): { priorArtRuntime: ReturnType<typeof loadPriorArtRuntime>; probe: { diffText?: string; changedFiles?: string[] } } {
+  const priorArtRuntime = loadPriorArtRuntime(out);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-init-pre-'));
+  let scope: Scope;
+  try {
+    const tmpActive = path.join(tmpDir, FILES.active);
+    fs.writeFileSync(tmpActive, wrapBare(planText));
+    scope = detectScope(tmpActive, o.cwd, o.scope ?? {}, sourcePlan);
+  } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
+  const probe = (lean || o.base) ? probeDraftDiff(o.cwd, out, lean ? lean.base : o.base) : {};
+  const mAmb = scope.marker?.find(t => t.startsWith('--ambition='))?.slice(11) as AmbitionLevel | undefined;
+  const mCf = scope.marker?.find(t => t.startsWith('--crossfire='))?.slice(12) as CrossfireMode | undefined;
+  const cfMode: CrossfireMode = o.outsideEnabled === false ? 'off' : (o.crossfire ?? mCf ?? 'auto');
+  const cf = planCrossfire({ planText, goalText: extractOriginalGoal(planText), diffText: probe.diffText, changedFiles: probe.changedFiles, mode: cfMode, ambitionFlag: o.ambition, ambitionMarker: mAmb, outsideEnabled: o.outsideEnabled, offline: isOffline(process.env), docsOnly: Boolean(scope.docs_only && o.ceoOnly) });
+  const pa = classifyPriorArtNeed({ kind: o.kind, scope, crossfire: cf, planText, filesCount: probe.changedFiles?.length });
+  const check = pa.required ? inspectPlanPriorArt(planText, pa) : undefined;
+  if (check?.status === 'invalid' && pa.tier === 'deep') {
+    throw new RunError('PRIOR_ART_CHECK_FAILED', `Phase 0.25 prior-art check failed (${check.issues.map(i => `${i.code}:${i.subject}`).join(', ')})`, 3, { lines: [formatPriorArtLine(pa), ...formatPriorArtCheckLines(check)] });
+  }
+  return { priorArtRuntime, probe };
+}
+
+function precheckOpenPhasePriorArt(state: RunState, cwd: string): void {
+  if (!state.crossfire) return;
+  const activeText = fs.readFileSync(state.active_plan, 'utf8');
+  let cf = state.crossfire;
+  let filesCount: number | undefined;
+  if (state.lean) {
+    const probe = probeDraftDiff(cwd, state.out, state.lean.base);
+    filesCount = probe.changedFiles?.length;
+    if (probe.diffText) {
+      const esc = escalateCrossfirePlan(cf, { planText: activeText, diffText: probe.diffText, changedFiles: probe.changedFiles, outsideAllowed: cf.disabled_reason !== 'no_outside', offline: isOffline(process.env) });
+      if (esc.escalated) cf = esc.plan;
+    }
+  }
+  const pa = escalatePriorArtPlan(state.prior_art, classifyPriorArtNeed({ kind: state.lean?.kind, scope: state.scope, crossfire: cf, planText: activeText, filesCount }));
+  const check = pa.required ? inspectPlanPriorArt(activeText, pa) : undefined;
+  if (check?.status === 'invalid' && pa.tier === 'deep') {
+    throw new RunError('PRIOR_ART_CHECK_FAILED', `Phase 0.25 prior-art check failed (${check.issues.map(i => `${i.code}:${i.subject}`).join(', ')})`, 3, { lines: [formatPriorArtLine(pa), ...formatPriorArtCheckLines(check)] });
+  }
+}
+
 export function initRun(o: InitOptions, lines: string[] = []): RunState {
   const out = path.resolve(o.out);
   const input = path.resolve(o.plan);
   let source = input;
   if (!fs.existsSync(source)) throw new Error(`plan not found: ${source}`);
   let scaffolded = false;
+  let stagedText: string | undefined;
+  let scaffoldAdded: string | undefined;
   if (o.planHeading) {
     const section = extractHeading(fs.readFileSync(source, 'utf8'), o.planHeading);
     if (section === undefined) throw new Error(`heading ${JSON.stringify(o.planHeading)} not found in ${source}`);
-    fs.mkdirSync(out, { recursive: true });
-    source = path.join(out, FILES.source);
-    fs.writeFileSync(source, section);
+    stagedText = section;
   } else {
     const diag = scaffold(fs.readFileSync(source, 'utf8'));
     if (diag.problem && (!o.scaffold || !diag.text)) throw new RunError('PLAN_SECTIONS_INVALID', `${source}: ${diag.problem}`, 3);
-    if (diag.text) {
-      fs.mkdirSync(out, { recursive: true });
-      source = path.join(out, FILES.source);
-      fs.writeFileSync(source, diag.text);
-      scaffolded = true;
-      lines.push(`SCAFFOLDED: added "${diag.added}" (copy at ${source}; ${input} unchanged)`);
-    }
+    if (diag.text) { stagedText = diag.text; scaffoldAdded = diag.added; scaffolded = true; }
   }
+  const sessionKind = o.sessionKind ?? defaultSessionKind();
+  const lean = leanMode({ kind: o.kind, full: o.full, ceoOnly: o.ceoOnly, base: o.base, sessionKind, env: process.env });
+  const preText = stagedText ?? fs.readFileSync(source, 'utf8');
+  const { priorArtRuntime, probe: initProbe } = precheckInitPriorArt(preText, input, out, o, lean);
   fs.mkdirSync(out, { recursive: true });
+  if (stagedText !== undefined) {
+    source = path.join(out, FILES.source);
+    fs.writeFileSync(source, stagedText);
+    if (scaffoldAdded) lines.push(`SCAFFOLDED: added "${scaffoldAdded}" (copy at ${source}; ${input} unchanged)`);
+  }
   const active = path.join(out, FILES.active);
   const restore = path.join(out, FILES.restore);
   const init = snapshotTool(['init', source, active, restore], o.cwd);
-  const scope = detectScope(active, o.cwd, o.scope ?? {}, path.resolve(o.plan));
-  const sessionKind = o.sessionKind ?? defaultSessionKind();
-  const lean = leanMode({ kind: o.kind, full: o.full, ceoOnly: o.ceoOnly, base: o.base, sessionKind, env: process.env });
+  const scope = detectScope(active, o.cwd, o.scope ?? {}, input);
   const order: Phase[] = o.ceoOnly ? ['ceo'] : lean ? ['eng'] : phaseOrder(scope);
   const run = o.runId ?? `${path.basename(out)}-${Array.from(crypto.randomBytes(6), b => String.fromCharCode(97 + b % 26)).join('')}-${new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)}`;
   const offline = isOffline(process.env);
@@ -128,37 +181,21 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
   const markerFlags = scope.marker ? (() => { try { return { ambition: scope.marker.find(t => t.startsWith('--ambition='))?.slice(11) as AmbitionLevel | undefined, crossfire: scope.marker.find(t => t.startsWith('--crossfire='))?.slice(12) as CrossfireMode | undefined }; } catch { return {}; } })() : {};
   const cfMode: CrossfireMode = o.outsideEnabled === false ? 'off' : (o.crossfire ?? markerFlags.crossfire ?? 'auto');
   const cfExplicit = Boolean(o.crossfireExplicit || o.crossfire !== undefined || markerFlags.crossfire !== undefined);
-  // Check consent whenever outside reviews could run (including Adaptive Crossfire escalation on lean runs).
   const consent = (o.outsideEnabled ?? true) && cfMode !== 'off' && cfMode !== '1' ? outsideConsent({ userInvoked: false }) : undefined;
   const consentMissing = consent && !consent.allowed ? consent.lines[0] : undefined;
-  let initDiffText: string | undefined;
-  let initChangedFiles: string[] | undefined;
-  if (!lean && o.base) {
-    const tmpDiffDir = fs.mkdtempSync(path.join(out, '.base-diff-'));
-    try {
-      const baseDraft = captureDraft(o.cwd, tmpDiffDir, out, o.base);
-      if (baseDraft.sha256) { initDiffText = fs.readFileSync(path.join(tmpDiffDir, 'draft.diff'), 'utf8'); initChangedFiles = baseDraft.files; }
-    } finally { fs.rmSync(tmpDiffDir, { recursive: true, force: true }); }
-  }
+  const initDiffText = !lean && o.base ? initProbe.diffText : undefined;
+  const initChangedFiles = !lean && o.base ? initProbe.changedFiles : undefined;
   let crossfire: CrossfirePlan = planCrossfire({
-    planText: sourceText,
-    goalText: extractOriginalGoal(sourceText),
-    diffText: initDiffText,
-    changedFiles: initChangedFiles,
-    mode: cfMode,
-    ambitionFlag: o.ambition,
-    ambitionMarker: markerFlags.ambition,
-    outsideEnabled: o.outsideEnabled,
-    offline,
-    consentDeniedReason: consentMissing ? (offline ? 'offline' : 'consent_missing') : undefined,
-    docsOnly: Boolean(scope.docs_only && o.ceoOnly),
+    planText: sourceText, goalText: extractOriginalGoal(sourceText), diffText: initDiffText, changedFiles: initChangedFiles,
+    mode: cfMode, ambitionFlag: o.ambition, ambitionMarker: markerFlags.ambition, outsideEnabled: o.outsideEnabled,
+    offline, consentDeniedReason: consentMissing ? (offline ? 'offline' : 'consent_missing') : undefined, docsOnly: Boolean(scope.docs_only && o.ceoOnly),
   });
-  // Full non-lean runs without an explicit --crossfire flag keep a minimum of 2 seats when outside is permitted
-  // (preserving --full two-voice coverage), while high_risk_irreversible always upgrades to 3 seats upfront.
   if (!lean && !cfExplicit && crossfire.mode === 'auto' && !crossfire.disabled_reason && crossfire.planned_seats < 2 && (o.outsideEnabled ?? true) && !offline && !consentMissing) {
     crossfire = { ...crossfire, planned_seats: 2, seats: seatsForCount(2) };
     delete crossfire.disabled_reason;
   }
+  const priorArt = classifyPriorArtNeed({ kind: o.kind, scope, crossfire, planText: sourceText, filesCount: initChangedFiles?.length });
+  const priorArtCheck = priorArt.required ? inspectPlanPriorArt(sourceText, priorArt) : undefined;
   const outsideOn = crossfire.planned_seats >= 2 && (o.outsideEnabled ?? true) && !offline && !consentMissing;
   const phases: Record<string, PhaseState> = {};
   const why = (p: Phase) => scope.docs_only ? 'docs-only plan' : p === 'design' ? 'no UI scope detected' : 'no developer-facing scope detected';
@@ -175,7 +212,7 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
     ...(o.ceoOnly ? { ceo_only: true } : {}), ...(o.shadow ? { shadow: o.shadow } : {}), gstack_version: GSTACK_VERSION, plan_input: input, scope_flags: { ...(o.scope ?? {}) },
     ...(o.planHeading ? { plan_heading: o.planHeading } : {}), ...(scaffolded ? { scaffolded: true } : {}),
     ...(o.carryForward === false || lean ? { carry_forward: false } : {}), ...(lean ? { lean } : {}), ...(o.carryCheckCapUsd !== undefined ? { carry_check_cap_usd: o.carryCheckCapUsd } : {}),
-    crossfire, seat_models: {},
+    crossfire, prior_art: priorArt, ...(priorArtRuntime ? { prior_art_runtime: priorArtRuntime } : {}), ...(priorArtCheck ? { prior_art_check: priorArtCheck } : {}), seat_models: {},
   };
   fs.writeFileSync(path.join(out, 'timing.json'), JSON.stringify({ schema_version: 1, run, phases: [], started_at: now(), session_kind: state.session_kind }, null, 2) + '\n');
   journal(out, { event: 'init', run, plan_source: source, scope, phase_order: order, ...(o.ceoOnly ? { ceo_only: true } : {}), ...(lean ? { lean } : {}), ...(o.shadow ? { shadow: o.shadow } : {}), ...(consentMissing ? { outside: 'not_run', reason: 'consent_missing' } : {}) });
@@ -219,6 +256,7 @@ export interface NextResult { state: RunState; phase?: Phase; attempts: Array<{ 
 function openPhase(state: RunState, phase: Phase, cwd: string): void {
   const ps = (state.phases[phase] ??= {});
   if (ps.snapshot) return;
+  precheckOpenPhasePriorArt(state, cwd);
   const methodology = snapshotTool(['methodology', phase, reviewSkillFile(phase), state.restore], cwd);
   const snap = snapshotTool(['create', phase, state.active_plan, state.restore, methodology.methodologyPath], cwd);
   // Every later phase reviews with its closed predecessors' consensus as data
@@ -246,6 +284,7 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
     const esc = escalateCrossfirePlan(state.crossfire, { planText: fs.readFileSync(state.active_plan, 'utf8'), diffText, changedFiles: draft.files, outsideAllowed: state.crossfire.disabled_reason !== 'no_outside', offline, consentDeniedReason: consentDenied });
     if (esc.escalated) {
       state.crossfire = esc.plan;
+      state.prior_art = escalatePriorArtPlan(state.prior_art, classifyPriorArtNeed({ kind: state.lean?.kind, scope: state.scope, crossfire: esc.plan, planText: fs.readFileSync(state.active_plan, 'utf8'), filesCount: draft.files?.length }));
       if (esc.plan.planned_seats >= 2 && !consentDenied && !offline && esc.plan.disabled_reason !== 'no_outside') { state.outside_enabled = true; delete state.outside_not_run; }
       if (consentDenied && consent && !consent.allowed) state.outside_not_run = { reason: consentDenied, detail: consent.lines[0] };
       journal(state.out, { event: 'crossfire_escalated', phase, size_risk: esc.plan.size_risk, planned_seats: esc.plan.planned_seats, risk_signals: esc.plan.risk_signals });
@@ -274,7 +313,17 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
     }
   }
   const lean = draft ? leanPrompt(state, draft, path.dirname(snap.snapshotPath)) : undefined;
-  const prompts = writePrompts({ phase, snapshot: { nativePrompt: snap.nativePrompt, snapshotPath: snap.snapshotPath, sha256: snap.sha256 }, outDir: state.out, priorConsensus: prior, sections, decided, confirm: confirm?.text, lean, crossfire: state.crossfire });
+  if (state.crossfire) {
+    const activeText = fs.readFileSync(state.active_plan, 'utf8');
+    state.prior_art = escalatePriorArtPlan(state.prior_art, classifyPriorArtNeed({ kind: state.lean?.kind, scope: state.scope, crossfire: state.crossfire, planText: activeText, filesCount: draft?.files?.length }));
+    state.prior_art_check = state.prior_art.required ? inspectPlanPriorArt(activeText, state.prior_art) : undefined;
+    if (state.prior_art_check?.status === 'invalid' && state.prior_art.tier === 'deep') {
+      throw new RunError('PRIOR_ART_CHECK_FAILED', `Phase 0.25 prior-art check failed (${state.prior_art_check.issues.map(i => `${i.code}:${i.subject}`).join(', ')})`, 3, { lines: [formatPriorArtLine(state.prior_art), ...formatPriorArtCheckLines(state.prior_art_check)] });
+    }
+  }
+  const liveRt = loadPriorArtRuntime(state.out);
+  if (liveRt) state.prior_art_runtime = liveRt;
+  const prompts = writePrompts({ phase, snapshot: { nativePrompt: snap.nativePrompt, snapshotPath: snap.snapshotPath, sha256: snap.sha256 }, outDir: state.out, priorConsensus: prior, sections, decided, confirm: confirm?.text, lean, crossfire: state.crossfire, priorArt: state.prior_art, priorArtRuntime: state.prior_art_runtime, priorArtCheck: state.prior_art_check });
   if (confirm) ps.confirm = confirm.confirm;
   if (draft) ps.draft = draft; else delete ps.draft;
   ps.snapshot = snap.sha256; ps.snapshot_dir = path.dirname(snap.snapshotPath); ps.snapshot_path = snap.snapshotPath; ps.methodology = methodology.methodologyPath; ps.opened_at = now();
@@ -340,7 +389,7 @@ export function nextStep(o: NextOptions): NextResult {
   lines.push(`PHASE: ${phase} snapshot=${ps.snapshot} order=${state.phase_order.join(',')}`);
   const drift = driftLine(state, 'PLAN_CHANGED');
   if (drift) lines.push(drift);
-  if (first) lines.push(...scopeLines(state.scope), ...(state.crossfire ? [formatCrossfirePlanLine(state.crossfire)] : []), ...(state.lean ? [leanLine(state)] : []), `DRIVER: ${driverFile()}`);
+  if (first) lines.push(...scopeLines(state.scope), ...(state.crossfire ? [formatCrossfirePlanLine(state.crossfire)] : []), ...(state.prior_art ? [formatPriorArtLine(state.prior_art)] : []), ...(state.prior_art_runtime ? [formatPriorArtBudgetLine(state.prior_art_runtime)] : []), ...(state.prior_art_check && state.prior_art_check.status !== 'missing' ? formatPriorArtCheckLines(state.prior_art_check) : []), ...(state.lean ? [leanLine(state)] : []), `DRIVER: ${driverFile()}`);
   if (ps.draft) lines.push(draftLine(ps.draft));
   if (ps.outside?.reason === 'consent_missing') lines.push(`OUTSIDE: ${phase} not_run reason=consent_missing`, String(ps.outside.detail));
   if (ps.outside?.reason === 'offline') lines.push(`OUTSIDE: ${phase} not_run reason=offline`, String(ps.outside.detail));

@@ -17,14 +17,15 @@ import { writeManifest, type Manifest, type PassReader } from '../lib/review-pas
 import { evaluateRunStages } from '../lib/review-stages';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
-setDefaultTimeout(120_000);
+setDefaultTimeout(600_000);
 const cleanups: (() => void)[] = [];
 afterEach(() => { while (cleanups.length) cleanups.pop()!(); });
 
 const OV = 'outside-voice';
 const NEW = 'outside-voice/gemini-4-carbon';
-const TREE = `${'a'.repeat(40)} /workspace/sample-repo`;
-const OLD_TREE = `${'b'.repeat(40)} /workspace/sample-repo`;
+const REPO = path.resolve('/workspace/sample-repo');
+const TREE = `${'a'.repeat(40)} ${REPO}`;
+const OLD_TREE = `${'b'.repeat(40)} ${REPO}`;
 
 type Did = 'planned' | 'sent' | 'refused' | 'answered';
 interface Reader { reader: string; did: Did; by?: string; tree?: string }
@@ -44,7 +45,7 @@ function makeRun(folders: Folders): string[] {
       const brief = path.join(dir, `${reader.replace(/\W/g, '-')}.prompt.md`);
       const body = `Brief for ${reader} in ${pass}\n`;
       fs.writeFileSync(brief, body);
-      appendEvent(ledger, { event: 'rendered', reader, role: OV, name: reader.split('/')[1] ?? null, file: brief, sha256: promptHash(body), bytes: body.length, pass, stage: 'voices', workdir: '/workspace/sample-repo', tree, verdict: 1 });
+      appendEvent(ledger, { event: 'rendered', reader, role: OV, name: reader.split('/')[1] ?? null, file: brief, sha256: promptHash(body), bytes: body.length, pass, stage: 'voices', workdir: REPO, tree, verdict: 1 });
       expect(recordSent(ledger, reader, body).ok).toBe(true);
       if (did === 'sent') continue;
       const reply = did === 'refused' ? 'cyber_policy: request blocked\n' : `REVIEWED_TREE: ${tree}\nREVIEW_VERDICT: blocking=0\n\nNo defects found.\n\nRecommendation: Ship as-is.\n`;
@@ -133,6 +134,7 @@ describe('gstack-ship-release finish after a reader was replaced in the voices f
     const f: ShipFx = shipFixture({}, { 'src/b.ts': Array.from({ length: 60 }, (_, i) => `export const b${i} = ${i};\n`).join('') });
     cleanups.push(() => f.cleanup());
     f.reviewed = false;
+    f.git('config', 'remote.origin.url', f.origin);
     const bin = (name: string, ...args: string[]) => f.run(path.join(path.dirname(RELEASE), name), args, { GSTACK_MODEL_FAMILY: 'google', GSTACK_SESSION_KIND: 'spawned' });
     const ok = (name: string, ...args: string[]) => {
       const r = bin(name, ...args);

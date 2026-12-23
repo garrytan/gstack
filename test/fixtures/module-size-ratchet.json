@@ -349,7 +349,9 @@
     { "file": "lib/complexity-killer/render.ts", "movedFrom": "(new: always-on fail-closed redaction, four-part North Star renderer, and CLI entrypoint)" },
     { "file": "lib/ready-review.ts", "movedFrom": "(new: the review gstack-ship-queue ready records in the READY note and every landing route checks)" },
     { "file": "lib/branch-review-abort.ts", "movedFrom": "lib/branch-review-rounds.ts (fail-closed zero-reader and separate-closed-round abort-start verification helpers)" },
-    { "file": "lib/unfinished-review.ts", "movedFrom": "(new: which reviews of a branch started and never ended, the landing refusal for them, and cancelling one with a reason)" }
+    { "file": "lib/unfinished-review.ts", "movedFrom": "(new: which reviews of a branch started and never ended, the landing refusal for them, and cancelling one with a reason)" },
+    { "file": "lib/autoplan-prior-art.ts", "movedFrom": "(new: deterministic prior-art-first classification, dual-ceiling research budget tracker, live-status verification checks, and attribution validators for /autoplan)" },
+    { "file": "lib/autoplan-prior-art-cli.ts", "movedFrom": "(new: operational CLI subcommand handler, persisted dual-ceiling budget enforcer, and Markdown prior-art section inspector for bin/gstack-autoplan)" }
   ],
   "residualFiles": [
     { "file": "scripts/test-free-shards.ts", "maxLines": 2361, "reason": "free lane policy after the shard engine took spawn, sandbox, logs, seeds and flags" },

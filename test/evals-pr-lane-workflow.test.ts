@@ -171,9 +171,9 @@ describe('evals.yml dispatch contract for eval:bg (CEO-17/29, DX-1, ENG-8/12)', 
 
   test('dispatch inputs: evals_all, base_ref, base_sha, expected_sha, nonce, pr_receipts, and the train inputs', () => {
     // cases, prefix_shas, screen_pr, screen_merge_sha and screen_policy (GSTA-49 T1b) are validated by the route job.
-    expect(Object.keys(inputs).sort()).toEqual(['base_ref', 'base_sha', 'cases', 'evals_all', 'expected_sha', 'nonce', 'pr_receipts', 'prefix_shas', 'screen_merge_sha', 'screen_policy', 'screen_pr']);
+    expect(Object.keys(inputs).sort()).toEqual(['base_ref', 'base_sha', 'cases', 'evals_all', 'expected_sha', 'nonce', 'pr_receipts', 'prefix_shas', 'rerun_from', 'screen_merge_sha', 'screen_policy', 'screen_pr']);
     expect(inputs.evals_all).toMatchObject({ type: 'boolean', default: true });
-    for (const name of ['base_ref', 'base_sha', 'expected_sha', 'nonce', 'pr_receipts', 'cases', 'prefix_shas', 'screen_pr', 'screen_merge_sha', 'screen_policy']) expect(inputs[name]).toMatchObject({ type: 'string', default: '' });
+    for (const name of ['base_ref', 'base_sha', 'expected_sha', 'nonce', 'pr_receipts', 'cases', 'rerun_from', 'prefix_shas', 'screen_pr', 'screen_merge_sha', 'screen_policy']) expect(inputs[name]).toMatchObject({ type: 'string', default: '' });
   });
 
   test('the nonce is reflected in the run name so the dispatcher resolves its own run', () => {
@@ -182,7 +182,8 @@ describe('evals.yml dispatch contract for eval:bg (CEO-17/29, DX-1, ENG-8/12)', 
   });
 
   test('evals_all=false dispatches run the PR profile on the requested base; evals_all runs the full census', () => {
-    expect(workflow.env.EVALS_PROFILE).toBe("${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.evals_all)) && 'pr' || 'full' }}");
+    // A release gate rerun (rerun_from) selects from the full gate's cases, so it takes the full profile.
+    expect(workflow.env.EVALS_PROFILE).toBe("${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.evals_all && inputs.rerun_from == '')) && 'pr' || 'full' }}");
     // A dispatched screen diffs against its merge commit's first parent (route's screen_base; empty for every other run).
     expect(step('plan-slices', 'Emit run manifest')?.env?.EVALS_BASE).toBe("${{ needs.route.outputs.screen_base || inputs.base_sha || (inputs.base_ref != '' && format('origin/{0}', inputs.base_ref)) || '' }}");
   });

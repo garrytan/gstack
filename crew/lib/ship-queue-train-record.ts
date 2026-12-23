@@ -131,22 +131,30 @@ export interface ReadyReceipt {
   /** What ready read of the head's recorded review (lib/ready-review.ts); a landing route refuses a note without it. */
   review?: ReadyReview;
 }
-/** One release-gate bisect round (crew/lib/release-gate.ts): the prefixes it dispatched on release-gate/<id> and what each case did there. */
-export interface ReleaseBisectRound { nonce: string; ref: string; run: { id: number; url: string } | null; prefixes: Array<{ sha: string; results: Record<string, PrefixResult> }>; created_at?: string }
-/** A red release gate's bisect over the first-parent commits after the last green gate: first_bad once good and bad are adjacent. */
-export interface ReleaseBisect {
-  cases: string[]; good: string | null; bad: string; first_bad: string | null; spend_cap: number; spent_usd: number;
-  state: 'running' | 'found' | 'unknown' | 'capped'; detail: string; rounds: ReleaseBisectRound[];
-}
+/** Which commit's gate run passed these cases; null is every other case of the full gate. `why`: on a reused pass, why it still counts at the record's commit. */
+export interface ReleasePass { sha: string; run: number; cases: string[] | null; why?: string }
 /** The release gate's verdict on one commit of the gated branch (crew/lib/release-gate.ts), the evidence crew/scripts/release-cut.ts reads. */
 export interface ReleaseRecord {
-  schema: 1; kind: 'release'; repo_key: string; sha: string; tree: string; branch: string; stable: string | null; since: string | null;
-  nonce: string; attempts: number; run: { id: number; url: string } | null; verdict: 'PENDING' | 'GREEN' | 'RED' | 'INCOMPLETE';
+  schema: 1; kind: 'release'; repo_key: string; sha: string; tree: string; branch: string; stable: string | null;
+  nonce: string; attempts: number; run: { id: number; url: string; attempt?: number } | null; verdict: 'PENDING' | 'GREEN' | 'RED' | 'INCOMPLETE';
+  /** The earlier gated commit whose passes this gate reused; absent or null for a full gate. */
+  rerun_from?: string | null;
+  passes?: ReleasePass[];
+  /** Cases this gate had to run and pass whatever changed: they failed or had no result on an earlier commit. */
+  owed?: string[];
+  /** Cases that failed on an earlier commit and are gone from the gate, so nothing shows they are fixed: named in the release notes. */
+  removed_red?: string[];
+  /** Failing cases that also fail on Stable: named in the release notes, never a reason to hold. red_cases are new. */
+  existing_red?: string[];
+  /** Planned cases the run gave no verdict on. */
+  no_result?: string[];
+  /** The run of a red gate's failing cases on Stable's commit. */
+  stable_check?: { sha: string; nonce: string; dispatched_at: string } | null;
   /** ISO timestamp when gh workflow run accepted this nonce; absent or null while a pre-dispatch send is unconfirmed. */
   dispatched_at?: string | null;
   /** Set to 'dispatch_unconfirmed' past the confirmation window; excluded from automatic re-dispatch while still followed for late verdicts. */
   incomplete_reason?: 'dispatch_unconfirmed' | null;
-  red_cases: string[]; flaky: string[]; cost_usd: number | null; detail: string; bisect: ReleaseBisect | null; created_at: string; updated_at: string;
+  red_cases: string[]; flaky: string[]; cost_usd: number | null; detail: string; created_at: string; updated_at: string;
 }
 /** What `land --pin` merged (docs/ship-policy.md#land-direct): the pin, the base it landed on and the verified merge commit. */
 export interface LandNote { schema: 1; kind: 'land'; repo_key: string; pr: string; pin: string; base_sha: string; merge_sha: string; tree: string; landed_at: string; updated_at: string }
