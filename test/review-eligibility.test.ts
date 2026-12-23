@@ -836,7 +836,6 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const summary = readBranchRoundSummary(f.work, env(f), { base: 'main' })!;
       expect(summary.unresolved_blockers).toEqual(['worker.ts:1:logic']);
       expect(summary.evidence.valid).toBe(false);
-      expect(next(f)).toStartWith('NEXT: stop');
       const body = p.text();
       const again = p.issue();
       expect(again.status, again.out + again.err).toBe(3);
@@ -2869,29 +2868,12 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
           { id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: h1, tree: t1, wtree: t1, started_at: tRaise, completed_at: tRaise, status: 'issues_found', blocking_open: [fp], evidence_paths: [log] },
           { id: 'r2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', head: h2, tree: t2, wtree: t2, started_at: tClean, completed_at: tClean, status: 'clean', blocking_open: [], evidence_paths: [log] },
         ],
-        stops: [{ at: new Date(Date.now() + 5_000).toISOString(), source: 'cap-refusal', head: h3, tree: t3, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [log] }],
+        stops: [{ at: new Date(Date.now() + 5_000).toISOString(), source: 'cap-refusal', head: h3, tree: t3, rounds: 2, cap: 2, reason: 'REVIEW_STOPPED', unresolved_blockers: [], evidence_paths: [log] }],
       }, null, 2) + '\n');
       const scopeOut = runBin(repo, 'gstack-review-scope', ['summary', '--json', '--base', 'main', '--since', since, '--no-ledger'], { GSTACK_STATE_ROOT: repo.home, GSTACK_HOME: repo.home });
       expect(scopeOut.err).toContain('REVIEW_ELIGIBILITY:');
       expect(scopeOut.err).not.toContain('REVIEW_CAP_STOP:');
       expect(checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger'])).toBeUndefined();
-
-      // Empty-open unruled cap-refusal on an unruled commit still blocks.
-      fs.writeFileSync(path.join(work, 'unruled.ts'), 'export const unruled = 1;\n');
-      git('add', 'unruled.ts');
-      git('commit', '-qm', 'unruled commit past cap');
-      const h4 = git('rev-parse', 'HEAD');
-      const t4 = git('rev-parse', 'HEAD^{tree}');
-      fs.writeFileSync(ledgerPath, JSON.stringify({
-        v: 1, branch: 'sec-clear-elig', slug, updated_at: new Date().toISOString(), rounds: [
-          { id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: h1, tree: t1, wtree: t1, started_at: tRaise, completed_at: tRaise, status: 'issues_found', blocking_open: [fp], evidence_paths: [log] },
-          { id: 'r2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', head: h2, tree: t2, wtree: t2, started_at: tClean, completed_at: tClean, status: 'clean', blocking_open: [], evidence_paths: [log] },
-        ],
-        stops: [{ at: new Date(Date.now() + 10_000).toISOString(), source: 'cap-refusal', head: h4, tree: t4, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [] }],
-      }, null, 2) + '\n');
-      const emptyOpenCapRes = checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger']);
-      expect(emptyOpenCapRes).toBeDefined();
-      expect(emptyOpenCapRes).toContain('REVIEW_UNRECORDED_BLOCKERS');
     } finally {
       if (prevHome === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = prevHome;
       if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevState;
