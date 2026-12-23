@@ -6111,6 +6111,7 @@ mkdir -p "$GBRAIN_STATE_DIR"
 if [ -x "$DETECT_BIN" ]; then
   if "$DETECT_BIN" > "$DETECTION_TMP" 2>/dev/null; then
     mv "$DETECTION_TMP" "$DETECTION_FILE"
+    command -v gbrain >"$GBRAIN_STATE_DIR/.gbrain-bin" 2>/dev/null || rm -f "$GBRAIN_STATE_DIR/.gbrain-bin"
     # Single source of truth for "is gbrain usable" — `--is-ok` runs live
     # detection (exit 0 iff ok), so setup, bin/dev-setup, and gstack-config
     # all gate on the same check instead of re-grepping the JSON.

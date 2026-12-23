@@ -8,7 +8,7 @@
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanupFixtures, cleanupSeed, makeFixture, makeSource, put, runSetup, type Fixture } from './helpers/install-fixture';
 
@@ -37,10 +37,10 @@ const addGbrain = (f: Fixture, sources = `echo '{"sources":[]}'`) => {
   put(join(f.commands, 'gbrain'), `#!/bin/sh\ncase "$*" in\n  --version*) echo 'gbrain 0.41.20' ;;\n  'sources list'*) ${sources} ;;\n  *) echo '{}' ;;\nesac\n`, 0o755);
   if (!existsSync(join(f.home, '.gbrain/config.json'))) put(join(f.home, '.gbrain/config.json'), '{"engine":"pglite"}\n');
 };
-const settled = (f: Fixture, status = 'ok') => {
+const settled = (f: Fixture, status = 'ok', end = 'done') => {
   const read = (name: string) => (existsSync(state(f, name)) ? readFileSync(state(f, name), 'utf8') : '');
   for (let i = 0; i < 600; i++) {
-    if (read('.gbrain-refresh').startsWith('done\n') && read('gbrain-detection.json').includes(`"gbrain_local_status": "${status}"`)) return;
+    if (read('.gbrain-refresh').startsWith(`${end}\n`) && read('gbrain-detection.json').includes(`"gbrain_local_status": "${status}"`)) return;
     Bun.sleepSync(100);
   }
   throw new Error('the background refresh never finished');
@@ -117,6 +117,48 @@ describe.skipIf(process.platform === 'win32')('gbrain installed after gstack', (
     start(f);
     settled(f);
     expect(skill(f)).toContain(HELP);
+  }, 240_000);
+
+  test('a refresh that saved its check but was killed before the skills changed, or whose render failed, is finished later', () => {
+    const f = fresh();
+    setup(f);
+    addGbrain(f);
+    const generator = join(install(f), 'scripts/gen-skill-docs.ts');
+    renameSync(generator, `${generator}.away`);
+    start(f);
+    settled(f, 'ok', 'failed');
+    expect(skill(f)).not.toContain(HELP);
+    expect(started(f)).toBe('');
+    renameSync(`${generator}.away`, generator);
+
+    const mark = state(f, '.gbrain-refresh');
+    const failed = readFileSync(mark, 'utf8');
+    const hourAgo = Date.now() / 1000 - 61 * 60;
+    utimesSync(join(f.home, '.gbrain/config.json'), hourAgo - 60, hourAgo - 60);
+    utimesSync(mark, hourAgo, hourAgo);
+    start(f);
+    settled(f);
+    expect(skill(f)).toContain(HELP);
+
+    setup(f);
+    const gone = spawnSync('sh', ['-c', 'echo $$'], { encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    put(mark, failed.replace('failed', gone));
+    const at = checked(f);
+    start(f);
+    settled(f);
+    expect(checked(f)).toBeGreaterThan(at);
+    expect(started(f)).toBe('');
+  }, 240_000);
+
+  test('gbrain that was there at setup and is removed before the first skill is noticed', () => {
+    const f = fresh();
+    addGbrain(f);
+    setup(f);
+    expect(skill(f)).toContain(HELP);
+    rmSync(join(f.commands, 'gbrain'));
+    start(f);
+    settled(f, 'no-cli');
+    expect(skill(f)).not.toContain(HELP);
   }, 240_000);
 
   test('a running refresh is not started twice; a pid that outlived its refresh does not block the next one', () => {
