@@ -16,19 +16,20 @@ export const isCredential = (f: Finding): boolean => f.tier === 'HIGH' || f.cate
 const PERSON_TRAILER = /^[A-Za-z][A-Za-z-]*-by: /;
 /** Trailers tools write whose name ends in "session" or whose path does, so env.kv reads the rest as that name's secret. */
 const TOOL_TRAILER = /^(?:Claude-Session: https:\/\/claude\.ai\/code\/session_\w+|Review-Finding: [\w./@-]+:\d+:[a-z-]+(?: reader=[\w-]+)?)\s*$/;
+/** What can follow a value on its line and still be a secret: something assigned, joined or quoted that holds a digit. */
+const LATER_VALUE = /(?:[=+|?"'`]|:(?!\/\/))>?\s*(?=\S{8})\S*\d/;
+
 /**
  * Whether a finding stops the push. A named value without a digit only warns: `auth: centralize logic` and a letters-only password
- * look the same. What follows it on the line is scanned again, since the engine reads `auth: rotated secret=<value>` as one finding.
+ * look the same. The engine reports one finding for `auth: rotated secret=<value>`, so the rest of the line is checked too.
  */
 function refuses(f: Finding, line: string): boolean {
-  for (let at: Finding | undefined = f, rest = line; at;) {
-    if (at.id !== 'env.kv') return isCredential(at);
-    const value = /^[^\s'"]*/.exec(rest.slice(at.col - 1))![0];
-    if (!value || /\d/.test(value)) return true;
-    rest = rest.slice(at.col - 1 + value.length);
-    at = scan(rest).findings.filter(isCredential).sort((a, b) => a.col - b.col)[0];
-  }
-  return false;
+  if (f.id !== 'env.kv') return isCredential(f);
+  const from = line.slice(f.col - 1);
+  const quote = /["'`]/.exec(line[f.col - 2] ?? '')?.[0];
+  const end = quote ? from.indexOf(quote) + 1 : 0;
+  const value = from.slice(0, end) + /^\S*/.exec(from.slice(end))![0];
+  return !value || /\d/.test(value) || LATER_VALUE.test(from);
 }
 
 /** Git without replace refs or grafts: a push sends the real history whatever those say. */

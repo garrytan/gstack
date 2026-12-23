@@ -91,11 +91,11 @@ describe('which commits are read', () => {
 
 describe('what refuses', () => {
   // Value: protects=a value with a digit and every provider key refuse, while subjects such as "auth: centralize logic" only warn; fails_when=ordinary subjects stop a push, or a letters-only word hides a real secret later on its line;
-  //   why_new=env.kv reads "auth: <word>" as a secret named auth and stops there; seam=the real scanner; no_claim=a named secret made only of letters, which warns
+  //   why_new=env.kv reads "auth: <word>" as a secret named auth and stops there; seam=the real scanner; no_claim=a named secret without a digit, which warns
   test('a letters-only value warns; one with a digit refuses, even later on the same line', () => {
     const f = fixture();
     const letters = 'qzwkvhtr' + 'mplxgbnd';
-    for (const message of ['auth: authentication middleware', 'auth: centralize logic: part two', 'auth: reauthentication', 'auth: sign-in/sign-out flow', 'session: GoogleAuthProvider, again', 'Rotate\n\ntoken: revocation endpoint', `ADMIN_PASSWORD=${letters}`]) {
+    for (const message of ['auth: authentication middleware', 'auth: centralize logic: part two', 'auth: reauthentication', 'auth: sign-in/sign-out flow', 'auth: centralize logic, see https://example.com/pull/123 (#123)', 'session: GoogleAuthProvider, again', 'Rotate\n\ntoken: revocation endpoint', `ADMIN_PASSWORD=${letters}`]) {
       const quiet = f.commit(message);
       expect(named(f.check()), message).toEqual([]);
       expect(f.check().other.map(x => `${x.commit} ${x.id}`), message).toContain(`${quiet} env.kv`);
@@ -103,7 +103,9 @@ describe('what refuses', () => {
     f.git(['push', '-q', 'origin', 'main']);
     const value = 'hV7q' + 'Zp2Lw9Xt';
     for (const [message, line, id] of [[`Rotate\n\nadmin_password: ${value}`, 3, 'env.kv'], [`token: ${value} for staging`, 1, 'env.kv'], [`auth: rotate ${AWS}`, 1, 'aws.access_key'],
-      ...['update config/secret=', 'centralize config/secret=', 'centralize password: ', 'centralize secret=', 'centralize password: documentation secret='].map(rest => [`auth: ${rest}${value}`, 1, 'env.kv'] as const)] as const) {
+      ...['update config/secret=', 'centralize config/secret=', 'centralize password: ', 'centralize secret=', 'centralize password: documentation secret='].map(rest => [`auth: ${rest}${value}`, 1, 'env.kv'] as const),
+      ...[`API_TOKEN="${letters}" DB_PASSWORD="${value}" bun run x`, `password: "${letters}" + "${value}"`, `password = documentation + "${value}"`, `password: ${letters}"${value}`, `password: "documentation of ${value}"`, `secret: (${letters}),password: ${value}`, `auth: centralize the staging password: ${value}`]
+        .map(text => [text, 1, 'env.kv'] as const)] as const) {
       const bad = f.commit(message);
       expect([...new Set(named(f.check()))], message.replace(value, '<value>')).toEqual([`${bad} ${line} ${id}`]);
       f.git(['push', '-q', 'origin', 'main']);
