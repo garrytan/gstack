@@ -231,7 +231,7 @@ export class SourcebotProvider implements CodeProvider {
         bytes: Buffer.byteLength(body),
         sha256: sha256Hex(body),
         consent: receipt.consented
-          ? "code-intelligence provider=sourcebot (non-loopback SOURCEBOT_URL) + per-repo consented=true"
+          ? "code-intelligence provider=sourcebot (non-loopback SOURCEBOT_URL) + chosen, repository not kept out, consented=true"
           : "code-intelligence provider=sourcebot (non-loopback SOURCEBOT_URL) + consent=unchecked (liveness probe only; content-bearing ops assert consent before sending)",
       });
     }

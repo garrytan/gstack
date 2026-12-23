@@ -92,7 +92,7 @@ export interface OpOptions {
   /** Timeout in ms for the underlying op. */
   timeout?: number;
   /**
-   * Explicit per-repo consent that repo content may leave the machine. Required
+   * The user's provider choice covers this repository, so its content may leave the machine. Required
    * for non-local providers on register_source / refresh / add / search (the
    * search query text is repo-derived content). The recorded value also feeds
    * the egress receipt, which attests the ACTUAL consent state — never assumed.
@@ -187,7 +187,7 @@ export function assertCapability(provider: CodeProvider, capability: CodeProvide
 
 /**
  * Repo-scoped egress consent gate. Non-local providers must not move repo
- * content off the machine without explicit per-repo consent. Local providers
+ * content off the machine unless the user's provider choice covers the repo. Local providers
  * (nothing leaves the machine) are exempt.
  */
 export function assertEgressConsent(provider: CodeProvider, opts?: OpOptions): void {
@@ -195,7 +195,7 @@ export function assertEgressConsent(provider: CodeProvider, opts?: OpOptions): v
   if (opts?.consented === true) return;
   throw new CodeProviderError(
     "PROVIDER_NOT_CONSENTED",
-    `${provider.label} would send repo content off this machine; per-repo indexing consent is required`,
+    `${provider.label} would send repo content off this machine, and your provider choice does not cover this repository`,
     provider.id,
   );
 }
