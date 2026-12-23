@@ -1077,7 +1077,7 @@ describe('land --pin: refusals (nothing merged)', () => {
     const missing = land(fx, '17', pin);
     refused(fx, missing, 'QUEUE_LAND_CHECKS');
     expect(missing.err).toContain('Check VERSION is not stale vs queue');
-    expect(missing.out + missing.err).toContain('cannot be dispatched, so edit the PR title or body to rerun it');
+    expect(missing.out + missing.err).toContain('cannot be dispatched, so edit the PR title to rerun it');
   }, 90_000);
 
   // Value: protects=land never merges a pin whose failed check run sits in an earlier workflow-run attempt that GitHub's default filter=latest hides
