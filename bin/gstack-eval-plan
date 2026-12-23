@@ -38,9 +38,9 @@ import { spawnSync } from 'node:child_process';
 import { frozenDate, renderModelGenerations, modelGenerationProblems } from '../lib/eval-plan-checks';
 import { armIdentities, armModel, checkPrereg, DEFAULT_TOKENS, dryRun, pilotReport, preregTemplate, quickLookTemplate, priceGate, releasePilot, renderArms, renderDryRun, renderGatePrice, renderPilotReport, renderPreregDiagnostics, resolveArms, resolvePlanSource, runPreregDiagnostics, sectionBody, settlePilot, startPilot } from '../lib/eval-plan';
 import { checkResults } from '../lib/eval-plan-report';
-import { checkJudgeLabels, hashAnchors, renderJudgeLabels, STAGE0_CHECKS_SINCE, type ReadRun } from '../lib/eval-plan-checks';
+import { checkJudgeLabels, hashAnchors, renderJudgeLabels, type ReadRun } from '../lib/eval-plan-checks';
 import {
-  evaluateAANoiseFile, GATE_INTEGRITY_CHECKS_SINCE, materializeGraderLock, monteCarloNullCalibration,
+  evaluateAANoiseFile, materializeGraderLock, monteCarloNullCalibration,
   renderAANoise, renderMaterializeGrader, renderMonteCarlo, renderSelftest, renderVerifyGrader,
   runGraderSelftest, verifyGraderLock, type AANoiseMode, type SelftestOrder,
 } from '../lib/eval-gate-integrity';
@@ -189,17 +189,15 @@ function doPrereg(rest: string[]): number {
   if (rest.includes('--json')) process.stdout.write(JSON.stringify({ file, ...r, diagnostics_run: run }) + '\n');
   else {
     const gi = r.gate_integrity;
-    process.stdout.write(`PREREG: ${r.ok ? 'ok' : 'incomplete'} present=${r.present.length}/${r.present.length + r.missing.length + r.empty.length}${r.missing.length ? ` missing=${r.missing.join(',')}` : ''}${r.empty.length ? ` empty=${r.empty.join(',')}` : ''}${r.comparison.stack ? ` stack=${r.comparison.stack}` : ''}${r.no_gstack.required ? ` no_gstack_arm=${r.no_gstack.ok ? 'ok' : r.no_gstack.problems[0] === 'missing section' ? 'missing' : 'incomplete'}` : ''}${d ? ` diagnostics=${d.errors.length ? 'invalid' : d.expected.length}` : ''}${r.quick ? ` kind=quick-look cap=${r.quick.cap ?? 'missing'}` : ''}${r.loop.interim_required ? ' interim_look=required' : ''}${r.loop.stage0_required ? ` stage0=${r.loop.warnings.length ? 'warn' : 'required'}` : ''}${gi.required ? ` gate_integrity=${gi.warnings.length ? 'warn' : gi.ok ? 'ok' : 'failed'}` : ''}${r.models.ok ? '' : ' models=refused'}${r.grandfathered ? ` frozen=${r.frozen} result_checks=exempt` : ''}${r.loop_grandfathered ? `${r.grandfathered ? '' : ` frozen=${r.frozen}`} loop_checks=exempt` : ''} file=${file}\n`);
+    process.stdout.write(`PREREG: ${r.ok ? 'ok' : 'incomplete'} present=${r.present.length}/${r.present.length + r.missing.length + r.empty.length}${r.missing.length ? ` missing=${r.missing.join(',')}` : ''}${r.empty.length ? ` empty=${r.empty.join(',')}` : ''}${r.comparison.stack ? ` stack=${r.comparison.stack}` : ''}${r.no_gstack.required ? ` no_gstack_arm=${r.no_gstack.ok ? 'ok' : r.no_gstack.problems[0] === 'missing section' ? 'missing' : 'incomplete'}` : ''}${d ? ` diagnostics=${d.errors.length ? 'invalid' : d.expected.length}` : ''}${r.quick ? ` kind=quick-look cap=${r.quick.cap ?? 'missing'}` : ''}${r.loop.interim_required ? ' interim_look=required' : ''}${gi.required ? ` gate_integrity=${!gi.ok ? 'failed' : gi.warnings.length ? 'warn' : 'ok'}` : ''}${r.models.ok ? '' : ' models=refused'}${r.grandfathered ? ` frozen=${r.frozen} result_checks=exempt` : ''}${r.loop_grandfathered ? `${r.grandfathered ? '' : ` frozen=${r.frozen}`} loop_checks=exempt` : ''} file=${file}\n`);
     if (runnable && !allowed) process.stdout.write(`PREREG_COMMAND: summarizer=${JSON.stringify(d.summarizer)} fixture=${d.fixture} cwd=${repoRoot}\n`);
     if (run) process.stdout.write(renderPreregDiagnostics(run));
     process.stdout.write(renderModelGenerations(r.models));
-    for (const w of r.loop.warnings) process.stdout.write(`PREREG_WARN: ${w.section.toLowerCase()}: ${w.message} (a warning for a plan frozen before ${STAGE0_CHECKS_SINCE}; a refusal from then on)\n`);
-    for (const w of gi.warnings) process.stdout.write(`PREREG_WARN: gate-integrity: ${w.message} (a warning for a plan frozen before ${GATE_INTEGRITY_CHECKS_SINCE}; a refusal from then on)\n`);
+    for (const w of r.loop.warnings) process.stdout.write(`PREREG_WARN: ${w.section.toLowerCase()}: ${w.message}\n`);
+    for (const w of gi.warnings) process.stdout.write(`PREREG_WARN: gate-integrity: ${w.message}\n`);
   }
-  const incomplete = [...r.missing.map(m => `missing ${m}`), ...r.empty.map(e => `empty ${e}`), ...r.comparison.errors.map(e => `comparison: ${e}`), ...r.decisions.errors.map(e => `decisions: ${e}`), ...r.scoring.errors.map(e => `scoring: ${e}`), ...r.loop.errors.filter(e => e.section !== 'Stage 0').map(e => `${e.section.toLowerCase()}: ${e.message}`), ...(r.quick?.errors ?? []).map(e => `quick look: ${e}`), ...(d?.errors ?? []).map(e => `diagnostics: ${e}`)];
+  const incomplete = [...r.missing.map(m => `missing ${m}`), ...r.empty.map(e => `empty ${e}`), ...r.comparison.errors.map(e => `comparison: ${e}`), ...r.decisions.errors.map(e => `decisions: ${e}`), ...r.scoring.errors.map(e => `scoring: ${e}`), ...r.loop.errors.map(e => `${e.section.toLowerCase()}: ${e.message}`), ...(r.quick?.errors ?? []).map(e => `quick look: ${e}`), ...(d?.errors ?? []).map(e => `diagnostics: ${e}`)];
   if (incomplete.length) process.stderr.write(resultLine('gstack-eval-plan prereg', 'PREREG_INCOMPLETE', incomplete.join('; ')) + '\n');
-  const stage0 = r.loop.errors.filter(e => e.section === 'Stage 0').map(e => e.message);
-  if (stage0.length) process.stderr.write(resultLine('gstack-eval-plan prereg', 'EVAL_STAGE0_UNPROVEN', `stage 0: ${stage0.join('; ')}`) + '\n');
   for (const code of new Set(r.gate_integrity.errors.map(e => e.code))) process.stderr.write(resultLine('gstack-eval-plan prereg', code, r.gate_integrity.errors.filter(e => e.code === code).map(e => e.message).join('; ')) + '\n');
   if (!r.models.ok) process.stderr.write(resultLine('gstack-eval-plan prereg', 'EVAL_MODEL_OLD_GENERATION', modelGenerationProblems(r.models).join('; ')) + '\n');
   if (!r.no_gstack.ok) process.stderr.write(resultLine('gstack-eval-plan prereg', 'PREREG_NO_GSTACK_ARM', `no-gstack arm: ${r.no_gstack.problems.join('; ')}`) + '\n');
@@ -221,6 +219,7 @@ function doResults(rest: string[]): number {
   if (rest.includes('--json')) process.stdout.write(JSON.stringify({ prereg, results, ...r }) + '\n');
   else process.stdout.write(`RESULTS: ${r.ok ? 'ok' : 'incomplete'} no_gstack_rows=${r.no_gstack.filter(id => r.found.includes(id)).length}/${r.no_gstack.length} rows=${r.found.length}/${r.required.length} file=${results}\n`);
   if (r.judge && !rest.includes('--json')) process.stdout.write(renderJudgeLabels(r.judge));
+  if (!rest.includes('--json')) for (const w of r.warnings) process.stderr.write(`RESULTS_WARN: (${w.code}) ${w.message}\n`);
   for (const code of new Set(r.issues.map(i => i.code))) process.stderr.write(resultLine('gstack-eval-plan results', code, r.issues.filter(i => i.code === code).map(i => i.message).join('; ')) + '\n');
   return r.ok ? EXIT.ok : EXIT.fail;
 }
