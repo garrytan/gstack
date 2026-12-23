@@ -569,14 +569,14 @@ export function applyCoverageHoldChoices(
         (state.round_grants ??= {})[phase] = (state.round_grants[phase] ?? 0) + 1;
         journal(state.out, { event: 'budget_changed', by: by ?? 'gate', round_grant: { phase, cap: roundCap(state, phase) }, item: item.id, reason: 'coverage_hold' });
         reopen.add(phase);
-        lines.push(`ROUND_GRANTED: ${phase} cap=${roundCap(state, phase)} (${item.id}b coverage_hold by ${by ?? 'gate'})`);
+        lines.push(`ROUND_GRANTED: ${phase} cap=${roundCap(state, phase) ?? 'none'} (${item.id}b coverage_hold by ${by ?? 'gate'})`);
       }
       if (phase !== 'eng' && state.phase_order.includes('eng') && !granted.has('eng')) {
         granted.add('eng');
         (state.round_grants ??= {}).eng = (state.round_grants.eng ?? 0) + 1;
         journal(state.out, { event: 'budget_changed', by: by ?? 'gate', round_grant: { phase: 'eng', cap: roundCap(state, 'eng') }, item: item.id, reason: `eng reruns after ${phase} coverage_hold` });
         reopen.add('eng');
-        lines.push(`ROUND_GRANTED: eng cap=${roundCap(state, 'eng')} (reruns after ${phase}; ${item.id}b coverage_hold by ${by ?? 'gate'})`);
+        lines.push(`ROUND_GRANTED: eng cap=${roundCap(state, 'eng') ?? 'none'} (reruns after ${phase}; ${item.id}b coverage_hold by ${by ?? 'gate'})`);
       }
     }
   }

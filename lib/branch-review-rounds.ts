@@ -3315,7 +3315,6 @@ const isFinishedReview = ({ row }: ReviewRecord, env: Env): boolean =>
   && row.completed === true && /^(?:clean|passed|issues_found|issues_open)?$/i.test(String(row.status ?? '').trim()) && !isUnboundRow(row);
 
 const claimedReviews = (receipt: { review_loop?: ShipReceipt['review_loop'] }): number => Math.max(receipt.review_loop?.passes ?? 0, receipt.review_loop?.rounds ?? 0);
-const passes = (n: number) => `${n} review pass${n === 1 ? '' : 'es'}`;
 const unknownFinding = 'so a finding they left open cannot be ruled out';
 
 /** The reviews a receipt lists that this machine has no record of. */
@@ -3352,11 +3351,10 @@ export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRound
     return began ? { reason: `the receipt says ${NOT_REVIEWED}, but a review of it is on record: ${began}`, fix: 'finish that review where it started, then run gstack-ship-receipt write without --not-reviewed' } : undefined;
   }
   if (!receipt.reviews) return { reason: `this receipt was written by an earlier gstack and does not say which reviews ran, ${unknownFinding}`, fix: again };
-  const unheld = unheldReviews(summary, receipt), claimed = claimedReviews(receipt);
+  const unheld = unheldReviews(summary, receipt);
   if (unheld) return { reason: unheld, fix: again };
   const listed = new Set(receipt.reviews);
   if (reviewRecords(summary).some(r => listed.has(r.id) && isFinishedReview(r, env))) return;
-  if (claimed && !listed.size) return { reason: `this receipt says ${passes(claimed)} ran and lists no record of one, ${unknownFinding}`, fix: again };
   const base = `origin/${receipt.base.replace(/^origin\//, '')}`;
   if (receipt.review_depth?.depth === 'platform' || isAncestor(cwd, receipt.head, git(cwd, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) ?? '')) return;
   let exempt = false;
@@ -3378,8 +3376,9 @@ export function earlierReceiptReviewsMissing(summary: BranchRoundSummary | null,
   if (summary?.evidence.valid && summary.evidence.head.toLowerCase() === at
     && summary.records.some(r => r.head.toLowerCase() === at && r.status === 'clean' && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env))) return;
   if (earlier.reviews) return unheldReviews(summary, earlier);
-  const claimed = claimedReviews(earlier), here = reviewRecordIds(summary).length;
-  return claimed <= here ? undefined : `the pull request's receipt counts ${passes(claimed)} and this machine has ${here} on record, so a finding the others left open cannot be ruled out`;
+  const code = new Set([at, earlier.head.toLowerCase()]);
+  const readHere = summary?.records.some(r => code.has(r.head.toLowerCase()) && /^(?:clean|issues_found)$/.test(r.status ?? '') && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env));
+  return readHere || claimedReviews(earlier) <= reviewRecordIds(summary).length ? undefined : 'the pull request\'s receipt shows a review and this machine has no finished one of that code on record, so a finding it left open cannot be ruled out';
 }
 
 /**

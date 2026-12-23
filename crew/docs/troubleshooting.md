@@ -164,13 +164,12 @@ but the text still says it is not ready.
 ### `gstack-owner-brief render --captain: ... (CAPTAIN_BRIEF_WILL_REOPEN)`
 
 **Meaning.** The gate is still pending, and taking its recommendations reopens review
-phases that have a round left under `max_rounds` (`GATE_WILL_REOPEN_REVIEW: yes` under
-`GATE:`). If you relay it now, the owner answers, the next round runs, and any new High or
+phases that can still run a round (`GATE_WILL_REOPEN_REVIEW: yes` under `GATE:`). If you relay it now, the owner answers, the next round runs, and any new High or
 Critical finding asks the owner a second time. Exit 1, and the brief is not printed or written.
 
 **Fix.** Fold the fixes that need no owner into draft 2 and run
 `gstack-autoplan revise --out <dir> --plan <draft 2>` while the gate is pending, loop `next`
-through the reopened phases, then relay the new gate: at the round cap it renders cleanly.
+through the reopened phases, then relay the new gate: once its recommendations reopen nothing, it renders cleanly.
 Pass `--allow-reopen` only when the gate holds a real product fork that would make the next
 round throwaway work, or when there is nothing to fold (every recommended change needs the
 owner, or the revise prints `reopened=none`); the warning still prints. The gate's Capy
@@ -2572,7 +2571,7 @@ directory, and this one already holds files.
 
 **Meaning.** An agent answered the gate (`--by agent:<id>`) without recording
 what the owner actually said, or answered a `uc` item (a user challenge, a
-reviewer's proposal, a day-one or cut question, or a round-cap approval, which
+reviewer's proposal, a day-one or cut question, or an approval at a typed round limit, which
 only the owner settles) in its own words
 (`--words-by agent:<id>`). Nothing was applied.
 
@@ -4658,7 +4657,7 @@ branch rounds or unconsumed starts exist (`pr=none branch=…`), it prints
 `PR_REVIEW_HISTORY:`, `PR_REVIEW_FLAGS:`, and `PR_REVIEW_ROUTE:` as `open` or `blocked` (unconsumed unmatched starts),
 and prints `PR_REVIEW_ROUTE: first (branch round ledger unreadable: …)` only
 when reading the branch round ledger throws. Once a PR is open,
-`gstack-ship-receipt history` prints `first|final` (`reviewRoute()`
+`gstack-ship-receipt history` prints `first|repeat` (`reviewRoute()`
 in `lib/pr-review-history.ts`), falling back to the branch ledger if history
 fails (or `first (history unavailable: …)` when neither has recorded rounds).
 

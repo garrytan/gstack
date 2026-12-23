@@ -2,7 +2,6 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { renderSpecCap, type SpecCapVerification } from './spec-review-cap';
 
 export const OFFICE_HOURS_DIMENSIONS = ['completeness', 'consistency', 'clarity', 'scope', 'feasibility'] as const;
 export type OfficeHoursDimension = typeof OFFICE_HOURS_DIMENSIONS[number];
@@ -31,7 +30,7 @@ export interface OfficeHoursReview {
   findings: OfficeHoursFinding[];
   prior: OfficeHoursPriorStatus[];
 }
-export type OfficeHoursReviewStop = 'CONTINUE' | 'PASS' | 'CONVERGENCE' | 'MAX_ITERATIONS';
+export type OfficeHoursReviewStop = 'CONTINUE' | 'PASS' | 'UNCHANGED';
 export interface OfficeHoursReviewMetrics {
   iterations: number;
   issues_found: number;
@@ -57,8 +56,8 @@ function nonempty(value: unknown, label: string): string {
 export function validateOfficeHoursReview(value: unknown, previous?: OfficeHoursReview): OfficeHoursReview {
   const review = object(value, ['version', 'round', 'document', 'quality_score', 'dimensions', 'findings', 'prior'], 'artifact');
   if (review.version !== 2) fail('unsupported version; expected 2');
-  if (!Number.isInteger(review.round) || review.round < 1 || review.round > 3
-      || review.round !== (previous?.round ?? 0) + 1) fail('rounds must be contiguous, starting at 1, with at most 3 rounds');
+  if (!Number.isInteger(review.round) || review.round < 1
+      || review.round !== (previous?.round ?? 0) + 1) fail('rounds must be contiguous, starting at 1');
   nonempty(review.document, 'document');
   if (!path.isAbsolute(review.document)) fail('document must be an absolute path');
   if (previous && review.document !== previous.document) fail('review history targets different documents');
@@ -115,18 +114,7 @@ export function validateOfficeHoursReview(value: unknown, previous?: OfficeHours
 
 const blockingIn = (review: OfficeHoursReview) => review.findings.filter(finding => finding.severity === 'blocking');
 /** Minor findings are recorded, never a reason for another round. */
-/** Callers may lower the 3-round cap; reaching it stops at MAX_ITERATIONS. */
-export function officeHoursMaxRounds(value: unknown = 3): number {
-  const rounds = typeof value === 'string' && /^[0-9]+$/.test(value) ? Number(value) : value;
-  if (!Number.isInteger(rounds) || (rounds as number) < 1 || (rounds as number) > 3) fail('max rounds must be 1, 2, or 3');
-  return rounds as number;
-}
-function stopFor(review: OfficeHoursReview, maxRounds = 3): OfficeHoursReviewStop {
-  const blocking = new Set(blockingIn(review).map(finding => finding.id));
-  if (blocking.size === 0) return 'PASS';
-  if (review.prior.some(status => status.status === 'persisting' && blocking.has(status.current_id!))) return 'CONVERGENCE';
-  return review.round >= maxRounds ? 'MAX_ITERATIONS' : 'CONTINUE';
-}
+const stopFor = (review: OfficeHoursReview): OfficeHoursReviewStop => blockingIn(review).length ? 'CONTINUE' : 'PASS';
 function metricsFor(rounds: readonly OfficeHoursReview[]): OfficeHoursReviewMetrics {
   const last = rounds.at(-1);
   return {
@@ -140,18 +128,17 @@ function metricsFor(rounds: readonly OfficeHoursReview[]): OfficeHoursReviewMetr
     attempted_fix_rounds: Math.max(0, rounds.length - 1),
   };
 }
-export function assessOfficeHoursReviews(values: readonly unknown[], maxRounds = 3): {
+export function assessOfficeHoursReviews(values: readonly unknown[]): {
   rounds: OfficeHoursReview[]; stop: OfficeHoursReviewStop; metrics: OfficeHoursReviewMetrics;
 } {
-  officeHoursMaxRounds(maxRounds);
-  if (!Array.isArray(values) || values.length === 0 || values.length > maxRounds) fail(`supply 1 to ${maxRounds} review rounds`);
+  if (!Array.isArray(values) || values.length === 0) fail('supply at least 1 review round');
   const rounds: OfficeHoursReview[] = [];
   for (const value of values) {
     const previous = rounds.at(-1);
-    if (previous && stopFor(previous, maxRounds) !== 'CONTINUE') fail('another round follows a terminal review outcome');
+    if (previous && stopFor(previous) !== 'CONTINUE') fail('another round follows a terminal review outcome');
     rounds.push(validateOfficeHoursReview(value, previous));
   }
-  return { rounds, stop: stopFor(rounds.at(-1)!, maxRounds), metrics: metricsFor(rounds) };
+  return { rounds, stop: stopFor(rounds.at(-1)!), metrics: metricsFor(rounds) };
 }
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
 /** The exact line diff between two reviewed design versions, with 2 lines of context per hunk. */
@@ -188,12 +175,12 @@ export function officeHoursSnapshotChanges(verdictPath: string, round: number): 
   };
   return officeHoursDesignChanges(snapshot(round - 1), snapshot(round));
 }
-export function loadOfficeHoursReviews(paths: readonly string[], maxRounds = 3): OfficeHoursReview[] {
+export function loadOfficeHoursReviews(paths: readonly string[]): OfficeHoursReview[] {
   const values = paths.map(file => {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch (cause) { throw new Error(`Office-hours review: cannot read artifact ${file}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause }); }
   });
-  const rounds = values.length ? assessOfficeHoursReviews(values, maxRounds).rounds : [];
+  const rounds = values.length ? assessOfficeHoursReviews(values).rounds : [];
   for (const review of rounds.slice(1)) verifyOfficeHoursCitations(review, officeHoursSnapshotChanges(paths[review.round - 1], review.round).changed);
   return rounds;
 }
@@ -204,7 +191,7 @@ export function officeHoursVerdictReceipt(round: number, verdictPath: string, by
   return `OFFICE_HOURS_VERDICT round=${round} sha256=${createHash('sha256').update(bytes).digest('hex')} path=${verdictPath}`;
 }
 export function parseOfficeHoursVerdictReceipt(response: string): OfficeHoursVerdictReceipt {
-  const match = /^OFFICE_HOURS_VERDICT round=([1-3]) sha256=([0-9a-f]{64}) path=(.+)$/.exec(response.trim());
+  const match = /^OFFICE_HOURS_VERDICT round=([1-9][0-9]*) sha256=([0-9a-f]{64}) path=(.+)$/.exec(response.trim());
   if (!match || !path.isAbsolute(match[3])) fail('reviewer response is not exactly one verdict receipt line');
   return { round: Number(match[1]), sha256: match[2], path: match[3] };
 }
@@ -220,8 +207,8 @@ export function verifyOfficeHoursVerdictReceipt(response: string, { round, verdi
 }
 
 /** The caller validates the complete history before supplying its last verdict. */
-export function renderOfficeHoursReviewerPrompt({ document, verdictPath, previous, changes, maxRounds = 3 }: {
-  document: string; verdictPath: string; previous?: OfficeHoursReview; changes?: string; maxRounds?: number;
+export function renderOfficeHoursReviewerPrompt({ document, verdictPath, previous, changes }: {
+  document: string; verdictPath: string; previous?: OfficeHoursReview; changes?: string;
 }): string {
   for (const [label, value] of [['document', document], ['verdictPath', verdictPath]]) {
     nonempty(value, label);
@@ -229,7 +216,7 @@ export function renderOfficeHoursReviewerPrompt({ document, verdictPath, previou
     if (/[\r\n]/.test(value)) fail(`${label} must fit on one line`);
   }
   if (previous && path.resolve(previous.document) !== path.resolve(document)) fail('review prompt targets a different document');
-  if (previous && stopFor(previous, officeHoursMaxRounds(maxRounds)) !== 'CONTINUE') fail('cannot prepare another round after a terminal review');
+  if (previous && stopFor(previous) !== 'CONTINUE') fail('cannot prepare another round after a terminal review');
   if ((previous === undefined) !== (changes === undefined)) fail('later rounds, and only later rounds, need the captured design changes');
   const round = (previous?.round ?? 0) + 1;
   const fence = '`'.repeat(Math.max(3, ...[...(changes ?? '').matchAll(/`+/g)].map(run => run[0].length + 1)));
@@ -318,17 +305,17 @@ function renderFindings(findings: readonly OfficeHoursFinding[]): string {
   if (!findings.length) return 'No unresolved findings.';
   return findings.map(finding => `### ${finding.id} — ${finding.dimension} (${finding.severity})\n\n**Problem**\n\n${quote(finding.problem)}\n\n**Remedy**\n\n${quote(finding.remedy)}`).join('\n\n');
 }
-export function renderOfficeHoursReview(values: readonly unknown[], unavailable?: string, maxRounds = 3, cap: SpecCapVerification | null = null): {
+export function renderOfficeHoursReview(values: readonly unknown[], unavailable?: string, unchanged = false): {
   concerns: string; report: string; metrics: OfficeHoursReviewMetrics; stop: OfficeHoursReviewStop | 'UNREVIEWED';
 } {
   if (unavailable !== undefined) nonempty(unavailable, 'unavailable reason');
-  const assessment = values.length ? assessOfficeHoursReviews(values, maxRounds) : null;
+  const assessment = values.length ? assessOfficeHoursReviews(values) : null;
   if (!assessment && unavailable === undefined) fail('no review ran; supply an explicit unavailable reason');
   if (unavailable !== undefined && assessment && assessment.stop !== 'CONTINUE') fail('an unavailable attempt cannot follow a terminal review');
-  if (unavailable === undefined && assessment?.stop === 'CONTINUE') fail('review is not terminal; fix and re-review before finalizing');
+  if (unavailable === undefined && assessment?.stop === 'CONTINUE' && !unchanged) fail('review is not terminal; fix and re-review before finalizing');
   const rounds = assessment?.rounds ?? [];
   const metrics = metricsFor(rounds);
-  const stop = unavailable !== undefined ? 'UNREVIEWED' : assessment!.stop;
+  const stop = unavailable !== undefined ? 'UNREVIEWED' : assessment!.stop === 'CONTINUE' ? 'UNCHANGED' : assessment!.stop;
   const disposition = stop === 'UNREVIEWED' ? 'UNREVIEWED' : stop === 'PASS' ? 'COMPLETED' : 'CONCERNS_RECORDED';
   const findings = renderFindings(rounds.at(-1)?.findings ?? []);
   const status = `Disposition: ${disposition}\n\nStop: ${stop}`
@@ -341,10 +328,9 @@ export function renderOfficeHoursReview(values: readonly unknown[], unavailable?
     + `Unresolved findings in the last completed inventory: ${metrics.remaining} (${metrics.remaining_blocking} blocking, ${metrics.remaining_minor} minor).\n\n`
     + `Completed fix-and-review transitions: ${metrics.attempted_fix_rounds} (rounds, not edits).`;
   const persistence = rounds.at(-1)?.prior.filter(item => item.status !== 'resolved') ?? [];
-  if (cap && (stop === 'PASS' || stop === 'UNREVIEWED')) fail('cap verification applies only to a review stopped with blocking findings');
   const links = (persistence.length ? '\n\n### Prior finding evidence\n\n' + persistence.map(item =>
     `**${item.id} → ${item.current_id} (${item.status})**\n\n${quote(item.evidence)}`).join('\n\n') : '')
-    + (cap ? `\n\n${renderSpecCap(cap)}` : '');
+    + (stop === 'UNCHANGED' ? `\n\n### Unresolved blocking findings\n\n${blockingIn(rounds.at(-1)!).map((f, i) => `${i + 1}. ${f.id} — ${f.dimension}: ${f.problem.split(/\r?\n/)[0]}`).join('\n')}\n\nDecision: spec not re-verified — the design has not changed since round ${rounds.length}. Approval stays blocked until a changed design is reviewed or the owner accepts these findings.` : '');
   return {
     concerns: `${marker('concerns', 'start')}\n## Reviewer Concerns\n\n${status}\n\n${findings}${links}\n${marker('concerns', 'end')}`,
     report: `${marker('report', 'start')}\n## Spec Review\n\n${status}\n\n${table}\n\n${totals}\n\n${findings}${links}\n${marker('report', 'end')}`,
@@ -391,6 +377,12 @@ function blockRange(text: string, kind: 'concerns' | 'report'): [number, number]
 export function extractOfficeHoursReviewBlock(text: string, kind: 'concerns' | 'report'): string | null {
   const range = blockRange(text, kind);
   return range ? text.slice(...range).replace(/\r\n/g, '\n') : null;
+}
+/** Whether two versions are the same design: the finalizer's own concerns block, the approval status, spacing and rules are not changes. */
+export function sameDesign(a: string, b: string): boolean {
+  const [one, two] = [a, b].map(text => text.replace(extractOfficeHoursReviewBlock(text, 'concerns') ?? '', '')
+    .replace(/^(\W*Status:\W*)(?:DRAFT|APPROVED)\s*$/m, '$1').replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, '').replace(/\s+/g, ''));
+  return one === two;
 }
 export function replaceOfficeHoursReviewBlock(text: string, kind: 'concerns' | 'report', block: string): string {
   const owned = blockRange(text, kind);

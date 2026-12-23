@@ -201,7 +201,6 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
     ] as const) {
       const n = flat(text);
       expect(n, label).toContain('Treat recurring defects as an engineering lead');
-      expect(n, label).toContain('separate whether this version can ship from whether the goal is worth pursuing');
       expect(n, label).toContain('explicit user hold');
     }
 

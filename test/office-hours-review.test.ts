@@ -7,7 +7,6 @@ import {
   renderOfficeHoursReview, renderOfficeHoursReviewerPrompt, extractOfficeHoursReviewBlock, replaceOfficeHoursReviewBlock,
   officeHoursVerdictReceipt, officeHoursDesignChanges, verifyOfficeHoursCitations, type OfficeHoursReview,
 } from '../lib/office-hours-review';
-import { parseSpecFixes, verifySpecFixesAtCap, renderSpecCap } from '../lib/spec-review-cap';
 import { expectMentions } from './helpers/prompt-structure';
 import { copyOfficeHoursFormatter } from './helpers/office-hours-formatter-fixture';
 
@@ -153,16 +152,13 @@ describe('office-hours prepared reviewer input', () => {
     const options = { document: '/tmp/design.md', verdictPath: '/tmp/reviews/round-1.json' };
     expect(preceding(renderOfficeHoursReviewerPrompt(options))).toBe(null);
     expect(() => renderOfficeHoursReviewerPrompt({ ...options, previous: review(1, 0) })).toThrow('terminal');
-    expect(() => renderOfficeHoursReviewerPrompt({ ...options, previous: recurrence()[1] })).toThrow('terminal');
-    const max = review(3);
-    expect(() => renderOfficeHoursReviewerPrompt({ ...options, previous: max })).toThrow('terminal');
     expect(() => renderOfficeHoursReviewerPrompt({ ...options, document: 'design.md' })).toThrow('absolute');
     expect(() => renderOfficeHoursReviewerPrompt({ ...options, verdictPath: '/tmp/review\nother.json' })).toThrow('one line');
     expect(() => renderOfficeHoursReviewerPrompt({ ...options, previous: { ...review(), document: '/tmp/other.md' } })).toThrow('different document');
   });
 });
 
-describe('office-hours severity-based convergence', () => {
+describe('office-hours severity decides whether another round runs', () => {
   test('minor findings alone PASS and are recorded, never fixed by another round', () => {
     const result = renderOfficeHoursReview([review(1, 2, 'minor')]);
     expect(result.stop).toBe('PASS');
@@ -177,21 +173,21 @@ describe('office-hours severity-based convergence', () => {
     expect(() => renderOfficeHoursReviewerPrompt({ document: '/tmp/design.md', verdictPath: '/tmp/round-2.json', previous: review(1, 1, 'minor') })).toThrow('terminal');
   });
 
-  test('blocking findings CONTINUE until round 3 even beside minor ones', () => {
+  test('blocking findings CONTINUE even beside minor ones', () => {
     const first = review(1, 1);
     first.findings.push({ ...first.findings[0], id: 'R1-2', severity: 'minor' });
     expect(assessOfficeHoursReviews([first]).stop).toBe('CONTINUE');
     expect(renderOfficeHoursReview([first], 'timeout').report).toContain('| 1 | 1 | 1 | 0 | 7/10 |');
   });
 
-  test('a persisting blocking prior converges; a persisting minor prior does not', () => {
-    expect(assessOfficeHoursReviews(recurrence()).stop).toBe('CONVERGENCE');
+  test('a persisting blocking prior needs another round; a persisting minor prior does not', () => {
+    expect(assessOfficeHoursReviews(recurrence()).stop).toBe('CONTINUE');
     const [first, second] = recurrence();
     first.findings[0].severity = 'minor';
     second.findings[0].severity = 'minor';
     expect(assessOfficeHoursReviews([first, second]).stop).toBe('PASS');
     second.findings[0].severity = 'blocking';
-    expect(assessOfficeHoursReviews([first, second]).stop).toBe('CONVERGENCE');
+    expect(assessOfficeHoursReviews([first, second]).stop).toBe('CONTINUE');
   });
 
   test('the reviewer prompt defines both severities with an example of each', () => {
@@ -236,7 +232,7 @@ describe('office-hours delta re-review', () => {
   });
 
   test('a persisting prior keeps its finding without a citation, and later rounds with only minor findings PASS', () => {
-    expect(assessOfficeHoursReviews(recurrence()).stop).toBe('CONVERGENCE');
+    expect(assessOfficeHoursReviews(recurrence()).stop).toBe('CONTINUE');
     const [first] = recurrence();
     const second = review(2, 2, 'minor');
     second.prior = first.findings.map(finding => ({ id: finding.id, status: 'resolved' as const, evidence: 'The design now defines it.', current_id: null }));
@@ -278,59 +274,13 @@ describe('office-hours delta re-review', () => {
   });
 });
 
-describe('office-hours caller round limit', () => {
-  test('--max-rounds lowers the cap; reaching it stops at MAX_ITERATIONS with the usual dispositions', () => {
-    const [first] = recurrence();
-    const second = review(2, 1);
-    second.prior = first.findings.map(finding => ({ id: finding.id, status: 'resolved' as const, evidence: 'The design now defines it.', current_id: null }));
-    second.findings[0].changed_text = 'Rosters are now saved nightly to disk.';
-    expect(assessOfficeHoursReviews([first, second]).stop).toBe('CONTINUE');
-    expect(assessOfficeHoursReviews([first, second], 2).stop).toBe('MAX_ITERATIONS');
-    expect(renderOfficeHoursReview([first, second], undefined, 2).report).toContain('Disposition: CONCERNS_RECORDED\n\nStop: MAX_ITERATIONS');
-    expect(() => renderOfficeHoursReview([first, second])).toThrow('not terminal');
-    expect(assessOfficeHoursReviews([review(1, 1)], 1).stop).toBe('MAX_ITERATIONS');
-    expect(() => assessOfficeHoursReviews([first, second, review(3)], 2)).toThrow('supply 1 to 2 review rounds');
-    expect(() => renderOfficeHoursReviewerPrompt({ document: '/tmp/design.md', verdictPath: '/tmp/round-3.json', previous: second, changes: '(no changes)', maxRounds: 2 })).toThrow('terminal');
-    for (const invalid of [0, 4, 2.5, '2x']) expect(() => assessOfficeHoursReviews([first], invalid as number)).toThrow('max rounds must be 1, 2, or 3');
-  });
-
-  test('the helper applies the same limit to prepare, seal, check and finalize', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'office-rounds-'));
-    try {
-      const run = (...args: string[]) => Bun.spawnSync([process.execPath, cli, ...args], { cwd: dir, stdout: 'pipe', stderr: 'pipe', timeout: 5000 });
-      const design = path.join(dir, 'design.md'), outDir = path.join(dir, 'reviews');
-      fs.writeFileSync(design, '# Design\n\n## Approach\nRosters stay in memory.\n');
-      fs.mkdirSync(outDir);
-      const first = JSON.parse(String(run('prepare', '--max-rounds', '2', '--design', design, '--out-dir', outDir).stdout));
-      expect(first.dispatch).toContain("seal --max-rounds 2 --design '");
-      fs.writeFileSync(first.verdictPath, JSON.stringify({ ...review(1, 1), document: fs.realpathSync(design) }));
-      fs.appendFileSync(design, 'Rosters are now saved nightly to disk.\n');
-      const second = JSON.parse(String(run('prepare', '--max-rounds', '2', '--design', design, '--out-dir', outDir, first.verdictPath).stdout));
-      const round2 = { ...review(2, 1), document: fs.realpathSync(design), prior: [{ id: 'R1-1', status: 'resolved', evidence: 'The Approach now defines it.', current_id: null }] };
-      round2.findings[0].changed_text = 'saved nightly to disk';
-      fs.writeFileSync(second.verdictPath, JSON.stringify(round2));
-      expect(run('seal', '--max-rounds', '2', '--design', design, '--verdict', second.verdictPath, first.verdictPath).exitCode).toBe(0);
-      const receipt = officeHoursVerdictReceipt(2, second.verdictPath, fs.readFileSync(second.verdictPath));
-      const files = [first.verdictPath, second.verdictPath];
-      expect(JSON.parse(String(run('check', '--max-rounds', '2', '--receipt', receipt, ...files).stdout)).stop).toBe('MAX_ITERATIONS');
-      expect(JSON.parse(String(run('check', '--receipt', receipt, ...files).stdout)).stop).toBe('CONTINUE');
-      expect(String(run('prepare', '--max-rounds', '2', '--design', design, '--out-dir', outDir, ...files).stderr)).toContain('terminal');
-      expect(String(run('finalize', '--design', design, ...files).stderr)).toContain('not terminal');
-      const finalized = run('finalize', '--max-rounds', '2', '--design', design, ...files);
-      expect(finalized.exitCode, String(finalized.stderr)).toBe(0);
-      expect(JSON.parse(String(finalized.stdout)).stop).toBe('MAX_ITERATIONS');
-      expect(run('check', '--max-rounds', '4', '--receipt', receipt, ...files).exitCode).toBe(1);
-    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  });
-});
-
 describe('office-hours lifecycle and deterministic preservation', () => {
-  test('convergence precedes further editing even when another finding is new', () => {
+  test('an unchanged design ends the review with every open finding recorded, new ones included', () => {
     const rounds = recurrence();
     rounds[1].findings.push({ id: 'R2-2', dimension: 'clarity', severity: 'minor', changed_text: null, problem: 'Encoding fallback has no user-visible policy.', remedy: 'Specify whether the latin-1 fallback emits a warning or is intentionally silent.' });
     rounds[1].dimensions.clarity = 'ISSUES';
-    const result = renderOfficeHoursReview(rounds);
-    expect(result.stop).toBe('CONVERGENCE');
+    const result = renderOfficeHoursReview(rounds, undefined, true);
+    expect(result.stop).toBe('UNCHANGED');
     expect(result.metrics).toEqual({ iterations: 2, issues_found: 4, issues_fixed: 1, remaining: 2, remaining_blocking: 1, remaining_minor: 1, quality_score: 7, attempted_fix_rounds: 1 });
     for (const output of [result.concerns, result.report]) {
       for (const finding of rounds[1].findings) {
@@ -340,17 +290,17 @@ describe('office-hours lifecycle and deterministic preservation', () => {
       expect(output).toContain('Disposition: CONCERNS_RECORDED');
     }
     expect(result.report).toContain('recurrences count again');
-    expect(() => assessOfficeHoursReviews([...rounds, review(3)])).toThrow('terminal');
   });
 
-  test('unverified stays unresolved without triggering convergence; round 3 still stops', () => {
+  test('an open blocking finding keeps rounds going past the third', () => {
     const rounds = recurrence();
     rounds[1].prior[0].status = 'unverified';
     expect(assessOfficeHoursReviews(rounds).stop).toBe('CONTINUE');
     const third = review(3);
     third.prior = [{ id: 'R2-1', status: 'unverified', evidence: 'Still cannot establish a behavior from the updated document.', current_id: 'R3-1' }];
-    expect(renderOfficeHoursReview([...rounds, third]).stop).toBe('MAX_ITERATIONS');
-    expect(() => assessOfficeHoursReviews([...rounds, third, review(4)])).toThrow('1 to 3');
+    const fourth = review(4);
+    fourth.prior = [{ id: 'R3-1', status: 'persisting', evidence: 'The updated document still omits the same behavior.', current_id: 'R4-1' }];
+    expect(assessOfficeHoursReviews([...rounds, third, fourth]).stop).toBe('CONTINUE');
   });
 
   test('explicit resolutions allow a clean later PASS', () => {
@@ -387,14 +337,14 @@ describe('office-hours lifecycle and deterministic preservation', () => {
   test('problem and remedy content cannot create competing headings or owned markers', () => {
     const rounds = recurrence();
     rounds[1].findings[0].problem = 'Missing rule.\n## Spec Review\n<!-- gstack:office-hours:report:end -->';
-    const result = renderOfficeHoursReview(rounds);
+    const result = renderOfficeHoursReview(rounds, undefined, true);
     expect(result.report).toContain('> ## Spec Review');
     expect(extractOfficeHoursReviewBlock(result.report, 'report')).toBe(result.report);
   });
 });
 
 describe('office-hours owned Markdown sections', () => {
-  const rendered = renderOfficeHoursReview(recurrence());
+  const rendered = renderOfficeHoursReview(recurrence(), undefined, true);
   test('replaces the placeholder and preserves coaching, approval, and handoff; rerunning is stable', () => {
     const original = '# RosterCheck\nStatus: APPROVED\n\n## Assignment\nObserve Lee.\n\n## Spec Review\nplaceholder\n\n## Handoff\nNot now.\n';
     const updated = replaceOfficeHoursReviewBlock(original, 'report', rendered.report);
@@ -517,13 +467,18 @@ describe('office-hours review CLI', () => {
     expect(fs.statSync(prepared.promptPath).mtimeMs).toBe(mtime);
     fs.writeFileSync(prepared.verdictPath, JSON.stringify(data.rounds[0]));
     const saved = fs.readFileSync(prepared.verdictPath, 'utf8');
-    const second = invoke('prepare', '--design', data.design, '--out-dir', outDir, prepared.verdictPath);
+    const again = () => invoke('prepare', '--design', data.design, '--out-dir', outDir, prepared.verdictPath);
+    expect(String(again().stderr)).toContain('the design has not changed since round 1');
+    expect(fs.existsSync(path.join(outDir, 'round-2.prompt.md'))).toBe(false);
+    const revised = before + 'Cancellation closes the roster.\n';
+    fs.writeFileSync(data.design, revised);
+    const second = again();
     expect(second.exitCode, second.stderr.toString()).toBe(0);
     const next = JSON.parse(second.stdout.toString());
     expect(next.round).toBe(2);
-    expect(fs.readFileSync(next.promptPath, 'utf8')).toBe(renderOfficeHoursReviewerPrompt({ document: data.design, verdictPath: next.verdictPath, previous: data.rounds[0], changes: '(no changes)' }));
+    expect(fs.readFileSync(next.promptPath, 'utf8')).toBe(renderOfficeHoursReviewerPrompt({ document: data.design, verdictPath: next.verdictPath, previous: data.rounds[0], changes: officeHoursDesignChanges(before, revised).diff }));
     expect(fs.readFileSync(prepared.verdictPath, 'utf8')).toBe(saved);
-    expect(fs.readFileSync(data.design, 'utf8')).toBe(before);
+    expect(fs.readFileSync(data.design, 'utf8')).toBe(revised);
   }));
   test('seal validates the saved verdict and prints the receipt that check requires', () => fixture((dir, invoke) => {
     const data = files(dir), outDir = path.join(dir, 'reviews');
@@ -555,8 +510,35 @@ describe('office-hours review CLI', () => {
     expect(stderr('check', '--receipt', `\`${receipt}\``, prepared.verdictPath)).toContain('receipt line');
     expect(stderr('check', '--receipt', receipt, data.artifacts[0])).toContain('different verdict path');
     expect(stderr('check', '--receipt', receipt, ...data.artifacts)).toContain('not round 2');
+    fs.appendFileSync(data.design, 'Cancellation closes the roster.\n');
     const next = JSON.parse(stdout('prepare', '--design', data.design, '--out-dir', outDir, prepared.verdictPath));
     expect(next.dispatch).toContain(`--verdict ${quote(next.verdictPath)} ${quote(fs.realpathSync(prepared.verdictPath))}`);
+  }));
+  test('four rounds are allowed while the design changes each time, even when the same finding persists', () => fixture((dir, invoke) => {
+    const design = path.join(dir, 'design.md'), files: string[] = [];
+    fs.writeFileSync(design, '# Design\n');
+    for (let round = 1; round <= 4; round++) {
+      fs.appendFileSync(design, `Cancellation draft ${round}.\n`);
+      const prepared = invoke('prepare', '--design', design, '--out-dir', dir, ...files);
+      expect(prepared.exitCode, String(prepared.stderr)).toBe(0);
+      const { verdictPath } = JSON.parse(String(prepared.stdout));
+      fs.writeFileSync(verdictPath, JSON.stringify({ ...review(round), document: design,
+        prior: round === 1 ? [] : [{ id: `R${round - 1}-1`, status: 'persisting', evidence: 'Cancellation is still undefined.', current_id: `R${round}-1` }] }));
+      const sealed = invoke('seal', '--design', design, '--verdict', verdictPath, ...files);
+      expect(sealed.exitCode, String(sealed.stderr)).toBe(0);
+      files.push(verdictPath);
+      expect(JSON.parse(String(invoke('check', '--receipt', String(sealed.stdout), ...files).stdout)).stop).toBe('CONTINUE');
+    }
+    expect(String(invoke('prepare', '--design', design, '--out-dir', dir, ...files).stderr)).toContain('has not changed since round 4');
+    expect(JSON.parse(String(invoke('finalize', '--design', design, ...files).stdout))).toMatchObject({ stop: 'UNCHANGED', metrics: { iterations: 4, remaining_blocking: 1 } });
+  }));
+  test('recording an unchanged review and approving it is not a design change', () => fixture((dir, invoke) => {
+    const data = files(dir);
+    expect(invoke('finalize', '--design', data.design, ...data.artifacts).exitCode).toBe(0);
+    const again = invoke('prepare', '--design', data.design, '--out-dir', dir, ...data.artifacts);
+    fs.writeFileSync(data.design, fs.readFileSync(data.design, 'utf8').replace('Status: DRAFT', 'Status: APPROVED'));
+    const report = invoke('finalize', '--design', data.design, '--report', data.report, ...data.artifacts);
+    expect({ anotherRound: again.exitCode, reportAfterApproval: report.exitCode }).toEqual({ anotherRound: 1, reportAfterApproval: 0 });
   }));
   test('prepare refuses stale output, malformed or terminal history, and incomplete ordered history', () => fixture((dir, invoke) => {
     const data = files(dir), outDir = path.join(dir, 'reviews');
@@ -568,7 +550,7 @@ describe('office-hours review CLI', () => {
     fs.unlinkSync(path.join(outDir, 'round-1.prompt.md'));
     fs.writeFileSync(path.join(outDir, 'round-1.json'), '{}');
     expect(invokePrepare().stderr.toString()).toContain('already exists');
-    expect(invokePrepare(...data.artifacts).stderr.toString()).toContain('terminal');
+    expect(invokePrepare('--max-rounds', '2', ...data.artifacts).stderr.toString()).toContain('invalid option');
     expect(invokePrepare(data.artifacts[1]).exitCode).toBe(1);
     fs.writeFileSync(data.artifacts[0], '{bad');
     expect(invokePrepare(data.artifacts[0]).exitCode).toBe(1);
@@ -586,6 +568,7 @@ describe('office-hours review CLI', () => {
     const aliasArtifact = path.join(dir, 'round-2.prompt.md');
     const saved = JSON.stringify(data.rounds[0]);
     fs.writeFileSync(aliasArtifact, saved);
+    fs.appendFileSync(data.design, 'Cancellation closes the roster.\n');
     expect(invoke('prepare', '--design', data.design, '--out-dir', dir, aliasArtifact).stderr.toString()).toContain('overlaps');
     expect(fs.readFileSync(aliasArtifact, 'utf8')).toBe(saved);
   }));
@@ -594,16 +577,14 @@ describe('office-hours review CLI', () => {
     const receipt = officeHoursVerdictReceipt(2, data.artifacts[1], fs.readFileSync(data.artifacts[1]));
     const check = invoke('check', '--receipt', receipt, ...data.artifacts);
     expect(check.exitCode, check.stderr.toString()).toBe(0);
-    expect(JSON.parse(check.stdout.toString()).stop).toBe('CONVERGENCE');
+    expect(JSON.parse(check.stdout.toString()).stop).toBe('CONTINUE');
     expect(fs.readFileSync(data.design, 'utf8')).toBe(before);
     const finalized = invoke('finalize', '--design', data.design, '--report', data.report, ...data.artifacts);
     expect(finalized.exitCode, finalized.stderr.toString()).toBe(0);
-    // Stopped at the cap with a blocking finding and an unchanged design: the record names the gap and blocks approval.
-    const cap = verifySpecFixesAtCap(data.rounds[1], before, before, null)!;
-    expect(cap.line).toBe('1 fixes unconfirmed (design unchanged since round 2)');
-    expect(JSON.parse(String(finalized.stdout)).cap).toEqual({ line: cap.line, decision: 'spec not re-verified', verified: [], unconfirmed: ['R2-1'] });
-    const expected = renderOfficeHoursReview(data.rounds, undefined, 3, cap);
-    expect(expected.concerns).toContain('### Unresolved at the cap\n\n1. R2-1 — completeness (blocking): Problem 1 remains undefined.\n\n1 fixes unconfirmed');
+    // A blocking finding is open and the design has not changed: the record names the gap and blocks approval.
+    const expected = renderOfficeHoursReview(data.rounds, undefined, true);
+    expect(expected.stop).toBe('UNCHANGED');
+    expect(expected.concerns).toContain('### Unresolved blocking findings\n\n1. R2-1 — completeness: Problem 1 remains undefined.\n\nDecision: spec not re-verified — the design has not changed since round 2.');
     expect(extractOfficeHoursReviewBlock(fs.readFileSync(data.design, 'utf8'), 'concerns')).toBe(expected.concerns);
     expect(extractOfficeHoursReviewBlock(fs.readFileSync(data.report, 'utf8'), 'report')).toBe(expected.report);
     expect(fs.readFileSync(data.report, 'utf8')).toContain('## Handoff\nNot now.');
@@ -611,35 +592,6 @@ describe('office-hours review CLI', () => {
     const beforeRepeat = [fs.statSync(data.design).mtimeMs, fs.statSync(data.report).mtimeMs];
     expect(invoke('finalize', '--design', data.design, '--report', data.report, ...data.artifacts).exitCode).toBe(0);
     expect([fs.statSync(data.design).mtimeMs, fs.statSync(data.report).mtimeMs]).toEqual(beforeRepeat);
-  }));
-  test('at the cap, --fixes verifies listed fixes deterministically (issues verified: k of N) and never launches a reviewer; PASS refuses it', () => fixture((dir, invoke) => {
-    const data = files(dir);
-    const fixes = path.join(dir, 'fixes.json');
-    fs.writeFileSync(fixes, JSON.stringify([{ id: 'R2-1', applied_text: 'Cancellation closes the roster within one hour.' }]));
-    // the fix text is not in the design yet: unconfirmed even though a fixes file names it
-    fs.appendFileSync(data.design, '\n## Notes\nUnrelated edit.\n');
-    let finalized = invoke('finalize', '--design', data.design, '--fixes', fixes, ...data.artifacts);
-    expect(finalized.exitCode, String(finalized.stderr)).toBe(0);
-    expect(JSON.parse(String(finalized.stdout)).cap).toMatchObject({ line: '1 fixes unconfirmed', decision: 'spec not re-verified', unconfirmed: ['R2-1'] });
-    // apply the fix: the excerpt is present now and absent from the round-2 snapshot
-    fs.writeFileSync(data.design, fs.readFileSync(data.design, 'utf8').replace('<!-- gstack:office-hours:concerns:start -->', '## Cancellation\nCancellation closes the roster within one hour.\n\n<!-- gstack:office-hours:concerns:start -->'));
-    finalized = invoke('finalize', '--design', data.design, '--fixes', fixes, ...data.artifacts);
-    expect(finalized.exitCode, String(finalized.stderr)).toBe(0);
-    expect(JSON.parse(String(finalized.stdout)).cap).toEqual({ line: 'issues verified: 1 of 1', decision: null, verified: ['R2-1'], unconfirmed: [] });
-    const concerns = extractOfficeHoursReviewBlock(fs.readFileSync(data.design, 'utf8'), 'concerns')!;
-    expect(concerns).toContain('issues verified: 1 of 1');
-    expect(concerns).toContain('never a review verdict; no reviewer was launched past the cap');
-    expect(concerns).not.toContain('Decision: spec not re-verified');
-    expect(concerns).toContain('Disposition: CONCERNS_RECORDED\n\nStop: CONVERGENCE');
-    // a PASS review has no cap record and refuses --fixes
-    const clean = review(1, 0); clean.document = data.design;
-    const passFile = path.join(dir, 'pass-1.json');
-    fs.writeFileSync(passFile, JSON.stringify(clean));
-    expect(String(invoke('finalize', '--design', data.design, '--fixes', fixes, passFile).stderr)).toContain('--fixes applies only');
-    expect(JSON.parse(String(invoke('finalize', '--design', data.design, passFile).stdout)).cap).toBeNull();
-    expect(() => parseSpecFixes([{ id: 'R2-1', applied_text: 'short' }])).toThrow('at least 8 characters');
-    expect(() => renderOfficeHoursReview([clean], undefined, 3, verifySpecFixesAtCap(data.rounds[1], 'a', 'b', null))).toThrow('cap verification applies only');
-    expect(renderSpecCap(verifySpecFixesAtCap(data.rounds[1], 'a', 'b', null)!)).toContain('1 fixes unconfirmed\n');
   }));
   test('invalid artifact cannot be ignored by --unreviewed and no destination changes', () => fixture((dir, invoke) => {
     const data = files(dir), before = fs.readFileSync(data.design, 'utf8');

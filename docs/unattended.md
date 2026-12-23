@@ -585,7 +585,7 @@ The example above is the full run. The first `next` also takes `--kind`:
   bound with `--attest` has no receipt at all, so its deviation says the
   draft was not bound. `run`, which pays for both voices, stays the full run
   unless `--kind feature` asks for the lean one. There is no outside
-  voice, `--max-rounds` defaults to 1, carry-forward is off, and the gate has
+  voice, carry-forward is off, and the gate has
   one revision: `revise --incorporates` applies the owner's accepted changes
   without re-review (`APPLIED: … (lean run: one gate revision; …)`) and
   approves. The gate and `gstack-owner-brief render --captain` relay work as
@@ -707,7 +707,7 @@ is still open, run an interactive owner discussion (`/office-hours` or
    `owner_reply`; a later gate never carries them (`CARRY: no`), and
    `gstack-approvals import` lists that row under the agent, not the owner.
    They never settle a `uc` item (a user challenge, a reviewer's proposal, a
-   day-one or cut question, or a round-cap approval):
+   day-one or cut question, or an approval at a typed round limit):
    a reply in an agent's own words that would choose one, by `rec`, `as-is`
    or a token, is refused (`OWNER_REPLY_REQUIRED`) and nothing is applied;
    such a reply may still answer the `d` items and leave the `uc` items to
@@ -811,7 +811,7 @@ Inside `/autoplan`, Adaptive Crossfire replaces the fixed binary Outside Voice s
   - `small_reversible` (<= 3 files, <= 120 LOC, no irreversible risk): **1 seat** (fast and cheap under `--crossfire auto` or `--kind feature`).
   - `standard`: **2 parallel distinct model families**.
   - `large_narrow` (mechanical/bulk migrations): **2 parallel distinct model families** with an **anti-scope-creep lock** (correctness, missed call sites, regressions, rollback only).
-  - `high_risk_irreversible` (data loss, privacy/PII, auth/security, billing/money, or external side effects): **3 parallel distinct model families upfront** regardless of small diff size; disables quiet-apply on `revise` and raises `max_rounds >= 2`.
+  - `high_risk_irreversible` (data loss, privacy/PII, auth/security, billing/money, or external side effects): **3 parallel distinct model families upfront** regardless of small diff size; disables quiet-apply on `revise`.
 - **Orthogonal ambition** (`--ambition narrow|standard|ambitious` or plan scope marker `--ambition=...`; negation-aware inference when unset): controls questioning depth separately from change size so `ambitious` probes for a 10x better outcome and simplest path even on a tiny edit, while `narrow` stays crisp with zero expansion.
 - **Override, privacy & roster honesty:** `--crossfire auto|1|2|3|off`, `--no-outside`, `codex_reviews=disabled`, and `GSTACK_OFFLINE=1` are honored strictly. Same-family clones refuse with `MODEL_FAMILY_CONFLICT`. Unavailable or unconfigured seats produce explicit `CROSSFIRE_COVERAGE:` warnings (`degraded`, `roster_capped`, `single_family`, `disabled`), emit `0` `confirmed` rows with fewer than 2 distinct families, and surface a dedicated high-risk coverage acknowledgment item at the approval gate.
 - **Verified-evidence resolution & "What Actually Changed":** Reviewers receive the `ORIGINAL USER GOAL` verbatim and can attach `evidence` (`file_line` or `diff` with an exact in-repo snippet quote) in `gstack-findings` rows. Verified evidence outweighs unverified disagreement (no voting down verified failures), the strongest dissent is preserved, and `gate.json`, `review-record.md`, and owner/captain briefs render a **What Actually Changed** summary with advisory telemetry before final approval.
@@ -931,7 +931,7 @@ item, "do it" cases included, goes to the owner.
   when the owner answers the gate, the plan is revised, a new gate is
   written, or the delta changed after dispatch.
 
-At the round cap, a `revise` that only incorporates recommendations the owner
+At a round limit someone typed with `--max-rounds`, a `revise` that only incorporates recommendations the owner
 took in his own words (each decision approved as recommended, none in an
 agent's own words) raises no gate at all: the owner already approved exactly
 those changes. The capped phases' deltas are recorded `accepted` with

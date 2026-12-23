@@ -603,7 +603,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     const hist = runBin(f, 'gstack-ship-receipt', ['history', '--pr', '71', '--base', 'main'], pr.ghEnv);
     expect(hist.status, hist.out + hist.err).toBe(EXIT.ok);
     expect(hist.out).toContain('rounds=1');
-    expect(hist.out).toContain('PR_REVIEW_ROUTE: final');
+    expect(hist.out).toContain('PR_REVIEW_ROUTE: repeat');
 
     // Pass 2 self-heals external_prior_rounds from 1 -> 0, supersedes the stale cap-refusal, and dispatches cleanly
     const p2 = runBin(f, 'gstack-review-dispatch', [

@@ -4,7 +4,7 @@
  * A feature, the default for an unattended Capy run, gets the lean run: one native
  * reviewer whose brief merges the CEO and Eng lenses (Design and DX only when scope
  * detects them), reads the draft code (a diff against the base, hashed into the
- * snapshot, or an honest `draft: none`), always asks about outside terms, one round,
+ * snapshot, or an honest `draft: none`), always asks about outside terms, no round limit,
  * one gate revision and no carry check. `--full` restores every phase and voice, and
  * the gate still relays through `gstack-owner-brief render --captain`.
  */
@@ -138,7 +138,7 @@ describe('next --kind feature: one merged reviewer over the plan and the draft c
   const promptFile = path.join(out, 'eng-native-prompt.md');
   const prompt = fs.existsSync(promptFile) ? fs.readFileSync(promptFile, 'utf8') : '';
 
-  test('one phase, native voice only, one round, no carry check', () => {
+  test('one phase, native voice only, no round limit, no carry check', () => {
     expect(first.status).toBe(0);
     expect(state.lean).toEqual({ kind: 'feature', source: 'flag', base: 'main' });
     expect(state.phase_order).toEqual(['eng']);
@@ -147,9 +147,9 @@ describe('next --kind feature: one merged reviewer over the plan and the draft c
     expect(state.phases.dx.skipped).toBe('no developer-facing scope detected (lean)');
     expect(state.outside_enabled).toBe(false);
     expect(ps.outside).toMatchObject({ status: 'disabled', outcome: 'not_run', reason: 'lean' });
-    expect(state.max_rounds).toBe(1);
+    expect(state.max_rounds).toBeNull();
     expect(state.carry_forward).toBe(false);
-    expect(first.stdout).toMatch(/^LEAN: one reviewer \(ceo\+eng lenses\), native voice only, rounds<=1, one gate revision, no carry check \(R65; --full restores every phase and voice\)$/m);
+    expect(first.stdout).toMatch(/^LEAN: one reviewer \(ceo\+eng lenses\), native voice only, rounds=uncapped, one gate revision, no carry check \(R65; --full restores every phase and voice\)$/m);
     expect(first.stdout.match(/^ATTEMPT: /gm)).toHaveLength(1);
     expect(first.stdout).toMatch(/^ATTEMPT: \S+ phase=eng voice=native /m);
   });
@@ -215,6 +215,27 @@ describe('next --kind feature: one merged reviewer over the plan and the draft c
     expect(rev.stdout).toMatch(/^APPROVED: gate_rev=1 /m);
     expect(readRun(out).status).toBe('complete');
     expect(readRun(out).gate_rev).toBe(1);
+  });
+});
+
+describe('a lean run has no round limit', () => {
+  test('rounds two to four run while a changed plan has a High finding open; an unchanged plan starts none', () => {
+    const cwd = repo('rounds', true), out = path.join(TMP, 'rounds', 'run');
+    const draft = (round: number) => plan('rounds-next', SMALL_PLAN.replace('cap 30 s', `cap ${30 + round} s`));
+    expect(run(['next', '--kind', 'feature', '--base', 'main', '--out', out, '--plan', plan('rounds'), '--no-ui'], cwd).status).toBe(0);
+    for (let round = 1; round <= 4; round++) {
+      if (round > 1) {
+        expect(run(['revise', '--out', out, '--plan', draft(round)], cwd).stdout).toMatch(/^REVISED: plan=\S+ reopened=eng$/m);
+        expect(run(['next', '--out', out], cwd).stdout).toMatch(/^ATTEMPT: \S+ phase=eng voice=native /m);
+      }
+      const result = reviewLean(path.join(out, 'eng-native-prompt.md'), HIGH);
+      const s = run(['submit', '--out', out, '--phase', 'eng', '--voice', 'native', '--result', result, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(out).phases.eng.native.attempt], cwd);
+      expect(s.stdout, s.stderr).toMatch(/^GATE: gate_rev=/m);
+    }
+    const attempts = readRun(out).attempt_counter;
+    expect(run(['revise', '--out', out, '--plan', draft(4)], cwd).stdout).toMatch(/^REVISED: plan=\S+ reopened=none$/m);
+    expect(run(['next', '--out', out], cwd).stdout).not.toContain('ATTEMPT:');
+    expect(readRun(out)).toMatchObject({ status: 'gate_pending', attempt_counter: attempts });
   });
 });
 
@@ -288,7 +309,7 @@ describe('which runs are lean', () => {
     const s = start('capy-full', ['--full']);
     expect(s.lean).toBeUndefined();
     expect(s.phase_order).toEqual(['ceo', 'eng']);
-    expect(s.max_rounds).toBe(2);
+    expect(s.max_rounds).toBeNull();
     expect(s.carry_forward).toBeUndefined();
   });
 

@@ -236,7 +236,7 @@ describe('review Step 3 and Step 5.8 instructions', () => {
 
   test('an edited pass is logged before the repeat, kept out of Step 5.0, and a fix-range pass is never the final review', () => {
     const edited = flat58.indexOf("Edited: increment CYCLES once, then fill and save the record below with `converged:false`. Step 5.0 never treats this invocation's records as prior reviews.");
-    const repeat = flat58.indexOf('Below 3, repeat Steps 3–5 with a new REVIEW_START.');
+    const repeat = flat58.indexOf('Then repeat Steps 3–5 with a new REVIEW_START.');
     const none = flat58.indexOf('No edits: after a full pass, fill the record below. A fix-range pass is never final: repeat Steps 3–5 with a full start.');
     expect(edited).toBeGreaterThan(-1);
     expect(repeat).toBeGreaterThan(edited);

@@ -3,7 +3,7 @@
  * A fixed interview exercises real opinion/design/review/approval/handoff work.
  * Free completion regressions live in office-hours-completion.test.ts.
  *
- * This full start-to-finish workflow (1–3 real spec-review rounds, ~20 min) is
+ * This full start-to-finish workflow (up to two real spec-review rounds, ~20 min) is
  * marathon tier. skill-e2e-office-hours-design-draft.test.ts runs the same
  * interview only through the checkpoint that creates the design (~5 min) in
  * the periodic lane.
@@ -15,7 +15,7 @@ import { describeE2ETier } from './helpers/e2e-gate';
 import { setupSkillDir, skillFromWorktree, captureSectionReads } from './helpers/auq-sdk-capture';
 import { CARVE_GUARDS } from './helpers/carve-guards';
 import { copyOfficeHoursFormatter } from './helpers/office-hours-formatter-fixture';
-import { observedSpecFixes, validateOfficeHoursCompletion, validateOfficeHoursReviewerHandoffs, validateOfficeHoursReviewArtifacts, validateOfficeHoursReviewPreservation } from './helpers/office-hours-completion';
+import { validateOfficeHoursCompletion, validateOfficeHoursReviewerHandoffs, validateOfficeHoursReviewArtifacts, validateOfficeHoursReviewPreservation } from './helpers/office-hours-completion';
 
 const describeMarathon = describeE2ETier('marathon');
 const runId = `office-hours-section-loading-${process.env.EVALS_RUN_ID ?? 'local'}`;
@@ -46,12 +46,12 @@ describeMarathon('/office-hours full section-loading workflow (marathon)', () =>
     // Copy the real formatter and its local imports into the fixture.
     // This exercises production code while keeping all outputs in the sandbox.
     const formatter = copyOfficeHoursFormatter(planDir);
-    // Two rounds keep the live run inside its budget: round 1 (full) and round 2 (delta) run here; round 3 and CONVERGENCE are covered by free validator tests.
+    // Two rounds keep the live run inside its budget: round 1 (full) and round 2 (delta) run here; later rounds and UNCHANGED are covered by free validator tests.
     const reviewRounds = 2;
     const capture = await captureSectionReads({
       planDir, skillName: guard.skill, scenario: guard.scenario,
       artifactCommands: `${PILOT_SCOPE}
-Use ${formatter} for prepare/check/finalize. As the caller, I set a ${reviewRounds}-round spec-review limit for this run: pass --max-rounds ${reviewRounds} to every formatter prepare, check and finalize command. Bash is only for those commands and creating the local review directory. Use Read for skills, sections, reviewer prompts and designs, never Bash. Reviewers must save verdicts with Write as the prepared contract requires. Use targeted Edit for local design revisions, preserving every finding and remedy. Do not inspect formatter source unless its command fails. Keep all artifacts inside this fixture.
+Use ${formatter} for prepare/check/finalize. I want at most ${reviewRounds} spec reviews in this run: if the last one leaves blocking findings open, do not edit the design for them; finalize and record them. Bash is only for those commands and creating the local review directory. Use Read for skills, sections, reviewer prompts and designs, never Bash. Reviewers must save verdicts with Write as the prepared contract requires. Use targeted Edit for local design revisions, preserving every finding and remedy. Do not inspect formatter source unless its command fails. Keep all artifacts inside this fixture.
 Delivery throughout this non-interactive run: keep chat to brief progress and actual decision acknowledgements. Write the complete diagnostic, premise challenge, alternatives, independent opinion and rationale into the design instead of first publishing a separate walkthrough in chat. After design approval, write the full relationship closing and handoff directly into REPORT.md. These file writes deliver the required content; do not narrate it in full and then transcribe it again.
 Completion delivery, after the full workflow and design approval:
 1. Compose REPORT.md as a completion record: summarize each phase's outcome and actual decisions with their rationale, and link the approved design and saved review evidence. The design retains the detailed diagnostic, alternatives, and independent opinion; do not replay those as a second transcript. Include the full actual Assignment, coaching/relationship closing, approval outcome, and Handoff, including the user's declined downstream launch. This changes delivery only; complete every required phase and preserve all findings.
@@ -67,18 +67,17 @@ Completion delivery, after the full workflow and design approval:
       designContent: fs.existsSync(designPath) ? fs.readFileSync(designPath, 'utf-8') : null,
     });
     const artifactPaths = [...new Set(capture.toolCalls.filter(call => call.tool === 'Write'
-      && /(?:^|[\\/])round-[123]\.json$/.test(String(call.input?.file_path ?? '')))
+      && /(?:^|[\\/])round-\d+\.json$/.test(String(call.input?.file_path ?? '')))
       .map(call => path.resolve(planDir, String(call.input.file_path))))];
     const artifacts = artifactPaths.map(artifactPath => ({ path: artifactPath,
       content: fs.existsSync(artifactPath) ? fs.readFileSync(artifactPath, 'utf-8') : null,
     }));
     const snapshots = [...new Set(artifactPaths.map(artifactPath => path.dirname(artifactPath)))].filter(dir => fs.existsSync(dir)).flatMap(dir =>
-      fs.readdirSync(dir).filter(name => /^round-[123]\.design\.md$/.test(name))
+      fs.readdirSync(dir).filter(name => /^round-\d+\.design\.md$/.test(name))
         .map(name => ({ path: path.join(dir, name), content: fs.readFileSync(path.join(dir, name), 'utf-8') })));
     const reviewEvidence = validateOfficeHoursReviewArtifacts({
       ...capture, designPath,
       designContent: fs.existsSync(designPath) ? fs.readFileSync(designPath, 'utf-8') : null,
-      fixes: observedSpecFixes(capture.toolCalls),
     }, artifacts, snapshots, reviewRounds);
     validateOfficeHoursReviewerHandoffs({
       ...capture, designPath,
