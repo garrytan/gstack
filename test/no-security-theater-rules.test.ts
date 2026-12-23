@@ -68,12 +68,15 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     const engSkill = flat(read('plan-eng-review/SKILL.md'));
     const engSections = flat(read('plan-eng-review/sections/review-sections.md'));
 
+    // /plan-eng-review keeps the rule in its section file: its SKILL.md is at the size limit.
+    expect(ceoSkill).toContain(USER_TEXT_RULE);
+    expect(engSections).toContain(USER_TEXT_RULE);
+
     for (const [name, text] of [
       ['plan-ceo-review/SKILL.md', ceoSkill],
       ['plan-eng-review/SKILL.md', engSkill],
     ] as const) {
       expect(text, name).toMatch(/concrete (?:named )?harm/i);
-      expect(text, name).toContain(USER_TEXT_RULE);
       expect(text, name).toMatch(/coverage/i);
       expect(text, name).toMatch(/never (?:be )?default `\(recommended\)`/i);
       expect(text, name).toMatch(/public commits\/posts/i);
