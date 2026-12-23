@@ -1,0 +1,4 @@
+{
+  "replay": "let-the-model-judge",
+  "justification": "Free no-loss replay. review/specialists/simplification.md gains one line in its list of things to hunt and loses nothing: every earlier line, the output format, the five tags and the suppressions are unchanged. Its findings are always advisory and never block. No text the red team or outside-voice brief is built from (sectionTexts) changed, so both of those prompts are byte-identical."
+}
