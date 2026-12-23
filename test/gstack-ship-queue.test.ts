@@ -401,10 +401,10 @@ describe('ready', () => {
     expect(ok.out.split('\n')[0]).toBe(`READY #1 ${stamped} STAMP_VERSION=1.2.5.0`);
   }, 180_000);
 
-  // Value: protects=a head whose required targeted reader is missing or failed is never READY (GST-966, gstack-evals#140);
-  // fails_when=ready prints REVIEW_TARGETED verdict=missing or failed and still exits 0, or refuses a covered or unrequired head;
-  // seam=bindShippedReceipt (ready, train build and land share it); no_claim=the ledger recording a clean reader as failed (GSTA-167)
-  test('ready refuses QUEUE_RECEIPT_TARGETED_MISSING when a required targeted class is missing or failed, and passes a covered head', () => {
+  // Value: protects=a review that ran only the red team and the outside voice is READY without the targeted reader gstack removed, whatever an older receipt says about it;
+  // fails_when=ready refuses a head because its receipt has no targeted record, or a failed one;
+  // seam=bindShippedReceipt (ready, train build and land share it); no_claim=an open finding the older reader raised, which the review log still blocks
+  test('ready never waits for a targeted record: a missing, failed or covered one on an auth head all pass', () => {
     const repo = fixture();
     const head = makePr(repo, 'pr-auth', { file: 'session.ts' });
     const pregate = pregateFor(repo, head);
@@ -412,21 +412,15 @@ describe('ready', () => {
     const base = repo.git('rev-parse', 'origin/main');
     const depth = { gstack_version: '1.92.61.0', review_depth: { depth: 'full' as const, class: 'code' as const, runtime_lines: 1, rules: '551486253e156572', base, registry: base, gate_scan: { tagged: 0, head }, reasons: ['runtime=1'], risk: [] } };
     const targeted = (status: 'done' | 'failed') => ({ ...depth, review_targeted: { classes: ['auth' as const], rules: 'r', brief_sha: 'a'.repeat(64), product_patch_id: 'p', status, findings: 0, raised_by: 'targeted' } });
-    const legacy = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], shim(shippedBody('1', head, depth)));
-    expect(line(legacy.out, 'REVIEW_TARGETED:')).toBe('REVIEW_TARGETED: required=auth receipt=legacy verdict=missing');
-    expect(legacy.status).toBe(EXIT.refused);
-    expect(legacy.err).toMatch(/requires the targeted reader on auth.*records no targeted pass.*\(QUEUE_RECEIPT_TARGETED_MISSING\)/);
-    const failed = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], shim(shippedBody('1', head, targeted('failed'))));
-    expect(line(failed.out, 'REVIEW_TARGETED:')).toBe('REVIEW_TARGETED: required=auth receipt=none verdict=failed');
-    expect(failed.status).toBe(EXIT.refused);
-    expect(failed.err).toMatch(/requires the targeted reader on auth.*targeted pass failed.*\(QUEUE_RECEIPT_TARGETED_MISSING\)/);
-    const done = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], shim(shippedBody('1', head, targeted('done'))));
-    expect(done.status, done.err).toBe(EXIT.ok);
-    expect(line(done.out, 'REVIEW_TARGETED:')).toBe('REVIEW_TARGETED: required=auth receipt=auth verdict=ok');
+    for (const [extra, covered] of [[depth, 'none'], [targeted('failed'), 'none'], [targeted('done'), 'auth']] as const) {
+      const run = queue(repo, ['ready', '--pr', '1', '--pregate', pregate], shim(shippedBody('1', head, extra)));
+      expect(run.status, run.err).toBe(EXIT.ok);
+      expect(line(run.out, 'REVIEW_TARGETED:')).toBe(`REVIEW_TARGETED: required=auth receipt=${covered} verdict=not-required`);
+    }
     const plain = makePr(repo, 'pr-plain');
     const unrequired = queue(repo, ['ready', '--pr', '1', '--pregate', pregateFor(repo, plain)], ghQueueShim(repo, { prs: { '1': { headRefOid: plain, body: shippedBody('1', plain) } }, checks: { [plain]: green } }));
     expect(unrequired.status, unrequired.err).toBe(EXIT.ok);
-    expect(line(unrequired.out, 'REVIEW_TARGETED:')).toBe('REVIEW_TARGETED: required=none receipt=legacy verdict=ok');
+    expect(line(unrequired.out, 'REVIEW_TARGETED:')).toBe('REVIEW_TARGETED: required=none receipt=none verdict=not-required');
   }, 120_000);
 
   // Value: protects=the re-READY after a slot's stamp push accepts the receipt /ship wrote for the pinned head, and only then;
@@ -654,6 +648,10 @@ describe('ready reads all of CI at the head (review #3235 P1-5)', () => {
     const last = readyWith({ check_runs: [{ ...title, completed_at: '2026-11-09T17:30:00Z' }, free] }, undefined, { workflow_runs: [wf(42664900000, 'Plain title', 410784741, 115581108609, 'success', '2026-11-09T17:29:00Z'), jobless, startup] });
     expect(line(last.r.out, 'ci: ')).toBe(`ci: red at ${last.at} (passed=2 failed=1 pending=0 skipped=0)`);
     expect(last.r.status).toBe(EXIT.refused);
+    const notNeeded = { ...title, id: 129351707699, name: 'Plain title not needed', conclusion: 'skipped', completed_at: '2026-11-09T18:28:20Z', check_suite: { id: 115590000001 } };
+    const skippedLater = readyWith({ check_runs: [{ ...title, completed_at: '2026-11-09T17:30:00Z' }, free, notNeeded] }, undefined, { workflow_runs: [wf(42674265700, 'Plain title', 410784741, 115590000001, 'skipped', '2026-11-09T18:27:59Z'), jobless] });
+    expect(line(skippedLater.r.out, 'ci: ')).toBe(`ci: red at ${skippedLater.at} (passed=2 failed=1 pending=0 skipped=1)`);
+    expect(skippedLater.r.status).toBe(EXIT.refused);
     const queued = readyWith({ check_runs: [{ ...title, completed_at: '2026-11-09T17:30:00Z' }, free] }, undefined, { workflow_runs: [{ ...wf(42674265699, 'Plain title', 410784741, 115590000000, 'success', '2026-11-09T18:27:59Z'), status: 'queued', conclusion: null }, jobless] });
     expect(line(queued.r.out, 'ci: ')).toBe(`ci: red at ${queued.at} (passed=2 failed=1 pending=0 skipped=0)`);
     expect(queued.r.status).toBe(EXIT.refused);

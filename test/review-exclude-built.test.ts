@@ -20,6 +20,7 @@ import { excludeMismatch, receiptReviewAtHead } from '../lib/ship-receipt-depth'
 import { REVIEW_BUILT_KEY_VERSION } from '../lib/ship-policy';
 import { cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 import { shippedBody } from './helpers/ship-queue-train-fixture';
+import { seedListedReview } from './helpers/recorded-review-fixture';
 
 setDefaultTimeout(120_000);
 const repos: FixtureRepo[] = [];
@@ -489,6 +490,7 @@ describe('review_exclude_paths with review_built', () => {
     });
 
     const coldRoot = path.join(repo.root, 'cold-lander');
+    seedListedReview(repo.work, { GSTACK_STATE_ROOT: coldRoot });
     const prevState = process.env.GSTACK_STATE_ROOT;
     process.env.GSTACK_STATE_ROOT = coldRoot;
     try {
@@ -589,6 +591,7 @@ describe('review_exclude_paths with review_built', () => {
       review_exclude: exclPlan as never,
     });
     const coldRoot = path.join(repo.root, 'cold-gitdir-lander');
+    seedListedReview(repo.work, { GSTACK_STATE_ROOT: coldRoot });
     const child = runLandDirectChild({ repoRoot: repo.work, base: 'main', pr: '101', pin, body, stateRoot: coldRoot, allowRepoCommands: true });
     const res = child.result;
     expect(res.ok).toBe(false);
@@ -754,6 +757,7 @@ describe('review_exclude_paths with review_built', () => {
       review_exclude: exclPlan as never,
     });
     const coldRoot = path.join(repo.root, 'cold-proc-lander');
+    seedListedReview(repo.work, { GSTACK_STATE_ROOT: coldRoot });
     const child = runLandDirectChild({
       repoRoot: repo.work, base: 'main', pr: '103', pin, body, stateRoot: coldRoot, allowRepoCommands: true,
       extraEnv: { GSTACK_TEST_LAND_ENV_PROBE: secretVal },

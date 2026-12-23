@@ -22,6 +22,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { checkoutTree } from '../lib/review-brief';
 import { readManifest } from '../lib/review-pass';
 import { readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -38,9 +39,9 @@ function sh(cwd: string, env: Record<string, string>, cmd: string): string {
 }
 
 function runBin(cwd: string, env: Record<string, string>, name: string, args: string[]) {
-  return spawnSync(path.join(BIN, name), args, {
+  return withRecordedReview({ env: env }, name, args, {}, cwd, () => spawnSync(path.join(BIN, name), args, {
     cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
-  });
+  }));
 }
 
 function makeFixtureRepo(branch = 'feat/stage-resume-cap') {
@@ -73,7 +74,7 @@ function makeFixtureRepo(branch = 'feat/stage-resume-cap') {
 
 function cleanReplyFor(role: string, tree: string): string {
   const header = `REVIEWED_TREE: ${tree}\nREVIEW_VERDICT: blocking=0`;
-  if (role === 'adversarial-native' || role === 'outside-voice') {
+  if (role === 'outside-voice') {
     return `${header}\n\nNo issues found after reading the branch diff.\n\nRecommendation: approve`;
   }
   return `${header}\n\nNO FINDINGS`;
@@ -107,6 +108,14 @@ function markCollected(dir: string, env: Record<string, string>, mfPath: string,
   expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', reader, '--state', 'collected']).status).toBe(EXIT.ok);
 }
 
+function completeRedTeam(dir: string, env: Record<string, string>, mfPath: string, tree: string): void {
+  expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'red-team']).status).toBe(EXIT.ok);
+  const m = readManifest(mfPath);
+  const rt = m.readers.find(r => r.reader === 'red-team')!;
+  completeReader(dir, env, m.ledger, m.merged, rt.file!, rt.role!, rt.name, tree);
+  markCollected(dir, env, mfPath, rt.reader);
+}
+
 function logReviewPass(dir: string, env: Record<string, string>, skill: 'review' | 'adversarial-review', status: 'clean' | 'issues_found', findings?: Array<{ id: string; severity: string; action: string }>): void {
   const start = runBin(dir, env, 'gstack-review-log', ['--start', skill]);
   expect(start.status, start.stdout + start.stderr).toBe(EXIT.ok);
@@ -132,17 +141,7 @@ function runCompletePass(dir: string, env: Record<string, string>, out: string, 
   expect(res.status, res.stdout + res.stderr).toBe(EXIT.ok);
   const mfPath = path.join(out, 'pass-manifest.json');
   const tree = checkoutTree(dir)!;
-  const m0 = readManifest(mfPath);
-  for (const r of m0.readers.filter(x => x.stage === 'first' || x.stage === 'specialists')) {
-    completeReader(dir, env, m0.ledger, m0.merged, r.file!, r.role!, r.name, tree);
-    markCollected(dir, env, mfPath, r.reader);
-  }
-  expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'red-team']).status).toBe(EXIT.ok);
-  const m1 = readManifest(mfPath);
-  for (const r of m1.readers.filter(x => x.stage === 'red-team')) {
-    completeReader(dir, env, m1.ledger, m1.merged, r.file!, r.role!, r.name, tree);
-    markCollected(dir, env, mfPath, r.reader);
-  }
+  completeRedTeam(dir, env, mfPath, tree);
   expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
   const m2 = readManifest(mfPath);
   for (const r of m2.readers.filter(x => x.stage === 'voices')) {
@@ -173,15 +172,13 @@ describe('combined decoupled stage-resume and two-round branch cap', () => {
     expect(readBranchRoundSummary(dir, env)?.rounds).toBe(2);
 
     const mfPath = path.join(p2Out, 'pass-manifest.json');
-    const m0 = readManifest(mfPath);
-    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
-    completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree2);
-    markCollected(dir, env, mfPath, spec.reader);
+    completeRedTeam(dir, env, mfPath, tree2);
 
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
     const mV = readManifest(mfPath);
-    const targeted = mV.readers.find(r => r.reader === 'targeted')!;
-    // Targeted was sent but returned no output (NOT_COLLECTED)
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', mV.ledger, '--role', 'targeted', '--sent', targeted.file!]).status).toBe(EXIT.ok);
+    const outside = mV.readers.find(r => r.reader === 'outside-voice')!;
+    // The outside voice was sent but returned no output (NOT_COLLECTED)
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', mV.ledger, '--role', 'outside-voice', '--sent', outside.file!]).status).toBe(EXIT.ok);
 
     // Receipt write refuses incomplete mandatory stage
     const badReceipt = path.join(workDir, 'bad-receipt.json');
@@ -199,20 +196,20 @@ describe('combined decoupled stage-resume and two-round branch cap', () => {
     expect(refusedP3.stdout + refusedP3.stderr).toContain('PR_ROUND_CAP');
 
     // Single-stage resume on admitted in-flight round 2 succeeds without consuming a 3rd round
-    const res1 = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'targeted']);
+    const res1 = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'outside-voice']);
     expect(res1.status, res1.stdout + res1.stderr).toBe(EXIT.ok);
-    expect(res1.stdout).toContain('STAGE_RESUME: reader=targeted');
+    expect(res1.stdout).toContain('STAGE_RESUME: reader=outside-voice');
     expect(res1.stdout).toContain('attempt=1');
     expect(readBranchRoundSummary(dir, env)?.rounds).toBe(2);
 
-    // Functional specialist was NOT re-rendered
-    const specRenders = fs.readFileSync(mV.ledger, 'utf8').split('\n').filter(l => l.includes('"event":"rendered"') && l.includes('"reader":"specialist-batched"')).length;
-    expect(specRenders).toBe(1);
+    // The red team was NOT re-rendered
+    const redTeamRenders = fs.readFileSync(mV.ledger, 'utf8').split('\n').filter(l => l.includes('"event":"rendered"') && l.includes('"reader":"red-team"')).length;
+    expect(redTeamRenders).toBe(1);
 
     // Second resume of the same unbound reader hits STAGE_RESUME_CAP before mutating ledger/manifest
     const ledgerBefore = fs.readFileSync(mV.ledger, 'utf8');
     const manifestBefore = fs.readFileSync(mfPath, 'utf8');
-    const res2 = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'targeted']);
+    const res2 = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'outside-voice']);
     expect(res2.status).toBe(EXIT.refused);
     expect(res2.stderr).toContain('STAGE_RESUME_CAP');
     expect(fs.readFileSync(mV.ledger, 'utf8')).toBe(ledgerBefore);
@@ -287,14 +284,7 @@ describe('combined decoupled stage-resume and two-round branch cap', () => {
     const mfPath = path.join(p2Out, 'pass-manifest.json');
     const m0 = readManifest(mfPath);
     const tree2 = checkoutTree(dir)!;
-    for (const r of m0.readers.filter(x => x.stage === 'specialists')) {
-      completeReader(dir, env, m0.ledger, m0.merged, r.file!, r.role!, r.name, tree2);
-      markCollected(dir, env, mfPath, r.reader);
-    }
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'red-team']).status).toBe(EXIT.ok);
-    const rt = readManifest(mfPath).readers.find(r => r.reader === 'red-team')!;
-    completeReader(dir, env, m0.ledger, m0.merged, rt.file!, rt.role!, rt.name, tree2);
-    markCollected(dir, env, mfPath, rt.reader);
+    completeRedTeam(dir, env, mfPath, tree2);
     expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
     const ov = readManifest(mfPath).readers.find(r => r.reader === 'outside-voice')!;
     expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', m0.ledger, '--role', 'outside-voice', '--sent', ov.file!]).status).toBe(EXIT.ok);
@@ -318,9 +308,7 @@ describe('combined decoupled stage-resume and two-round branch cap', () => {
     const mfPath = path.join(p1Out, 'pass-manifest.json');
     const m0 = readManifest(mfPath);
     const tree1 = checkoutTree(dir)!;
-    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
-    completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree1);
-    markCollected(dir, env, mfPath, spec.reader);
+    completeRedTeam(dir, env, mfPath, tree1);
     expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
     const ov = readManifest(mfPath).readers.find(r => r.reader === 'outside-voice')!;
     expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', m0.ledger, '--role', 'outside-voice', '--sent', ov.file!]).status).toBe(EXIT.ok);
@@ -391,15 +379,13 @@ exit 1
     expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     const mfPath = path.join(p2Out, 'pass-manifest.json');
     const m0 = readManifest(mfPath);
-    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
-    completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree2);
-    markCollected(dir, env, mfPath, spec.reader);
+    completeRedTeam(dir, env, mfPath, tree2);
 
     // Dirty tracked edit refuses resume with STAGE_RESUME_STALE_TREE and zero mutation
     fs.appendFileSync(path.join(dir, 'src/server.ts'), '// dirty\n');
     const ledgerBefore = fs.readFileSync(m0.ledger, 'utf8');
     const manifestBefore = fs.readFileSync(mfPath, 'utf8');
-    const dirtyRes = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'red-team']);
+    const dirtyRes = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'outside-voice']);
     expect(dirtyRes.status).toBe(EXIT.refused);
     expect(dirtyRes.stderr).toContain('STAGE_RESUME_STALE_TREE');
     expect(fs.readFileSync(m0.ledger, 'utf8')).toBe(ledgerBefore);
@@ -418,7 +404,7 @@ exit 1
     expect(wStaleBeforeStop.stderr).toContain('STAGE_RESUME_STALE_TREE');
     expect(fs.existsSync(staleReceipt1)).toBe(false);
 
-    const staleRes = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'red-team']);
+    const staleRes = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'outside-voice']);
     expect(staleRes.status).toBe(EXIT.refused);
     expect(staleRes.stderr).toContain('STAGE_RESUME_STALE_TREE');
     expect(fs.readFileSync(m0.ledger, 'utf8')).toBe(ledgerBefore);
@@ -443,12 +429,7 @@ exit 1
     const origOut = path.join(workDir, 'run/p1-orig');
     expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', origOut, '--pass', 'p1-orig', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     const origMf = path.join(origOut, 'pass-manifest.json');
-    const mOrig = readManifest(origMf);
-    const tree1 = checkoutTree(dir)!;
-    for (const r of mOrig.readers.filter(x => x.stage === 'specialists')) {
-      completeReader(dir, env, mOrig.ledger, mOrig.merged, r.file!, r.role!, r.name, tree1);
-      markCollected(dir, env, origMf, r.reader);
-    }
+    completeRedTeam(dir, env, origMf, checkoutTree(dir)!);
 
     // Clone an unrelated manifest before simulating a pre-ledger interrupted start
     const otherOut = path.join(workDir, 'run/p1-other');
@@ -479,16 +460,16 @@ exit 1
     // Unrelated manifest refuses AMBIGUOUS_REVIEW_START before any mutation
     const ledgerBefore = fs.readFileSync(otherLedger, 'utf8');
     const manifestBefore = fs.readFileSync(otherMf, 'utf8');
-    const blocked = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', otherMf, '--reader', 'red-team']);
+    const blocked = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', otherMf, '--reader', 'outside-voice']);
     expect(blocked.status).toBe(EXIT.refused);
     expect(blocked.stdout + blocked.stderr).toContain('AMBIGUOUS_REVIEW_START');
     expect(fs.readFileSync(otherLedger, 'utf8')).toBe(ledgerBefore);
     expect(fs.readFileSync(otherMf, 'utf8')).toBe(manifestBefore);
 
     // Original matching manifest (holding token in log_starts) succeeds
-    const allowed = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', origMf, '--reader', 'red-team']);
+    const allowed = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', origMf, '--reader', 'outside-voice']);
     expect(allowed.status, allowed.stdout + allowed.stderr).toBe(EXIT.ok);
-    expect(allowed.stdout).toContain('STAGE_RESUME: reader=red-team');
+    expect(allowed.stdout).toContain('STAGE_RESUME: reader=outside-voice');
   }, 60_000);
 
   test('7. no-PR historical completed round (stale tree + abandoned run marker): current-holder auto-preserves 1 once; changed-holder requires explicit bound prior', () => {
@@ -707,9 +688,7 @@ exit 1
     const mfPath = path.join(p2Out, 'pass-manifest.json');
     const m0 = readManifest(mfPath);
     const tree2 = checkoutTree(dir)!;
-    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
-    completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree2);
-    markCollected(dir, env, mfPath, spec.reader);
+    completeRedTeam(dir, env, mfPath, tree2);
     expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
     const ov = readManifest(mfPath).readers.find(r => r.reader === 'outside-voice')!;
     expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', m0.ledger, '--role', 'outside-voice', '--sent', ov.file!]).status).toBe(EXIT.ok);
@@ -748,7 +727,7 @@ exit 1
       const outW = path.join(workDir, 'write-out.md');
       const wLocked = runBin(dir, env, 'gstack-ship-receipt', [
         'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'lock-w',
-        '--review-loop', JSON.stringify({ passes: 2, blocking_found: 0, deferred: 0, rounds: 2 }),
+        '--review-loop', JSON.stringify({ passes: 2, blocking_found: 0, deferred: 0, rounds: 2 }), '--prior-rounds', '2', '--prior-full', '2',
         '--body', bodyW, '--out', outW,
       ]);
       expect(wLocked.status).toBe(EXIT.fail);
@@ -810,13 +789,13 @@ exit 1
 
     // Subdirectory render under p2Out/sub MUST refuse at 2/2 even before finalization
     const mb = sh(dir, env, 'git merge-base main HEAD');
-    const subRender = runBin(dir, env, 'gstack-review-dispatch', ['render', '--role', 'specialist', '--name', 'correctness', '--base', 'main', '--diff-base', mb, '--out', path.join(p2Out, 'sub')]);
+    const subRender = runBin(dir, env, 'gstack-review-dispatch', ['render', '--role', 'outside-voice', '--base', 'main', '--diff-base', mb, '--out', path.join(p2Out, 'sub')]);
     expect(subRender.status).toBe(EXIT.refused);
     expect(subRender.stdout + subRender.stderr).toContain('PR_ROUND_CAP');
 
     // Finalize round 2 with review-log row -> render into p2Out itself MUST now also refuse
     logReviewPass(dir, env, 'review', 'issues_found', [{ id: 'src/server.ts:3:money', severity: 'CRITICAL', action: 'open' }]);
-    const finRender = runBin(dir, env, 'gstack-review-dispatch', ['render', '--role', 'specialist', '--name', 'correctness', '--base', 'main', '--diff-base', mb, '--out', p2Out]);
+    const finRender = runBin(dir, env, 'gstack-review-dispatch', ['render', '--role', 'outside-voice', '--base', 'main', '--diff-base', mb, '--out', p2Out]);
     expect(finRender.status).toBe(EXIT.refused);
     expect(finRender.stdout + finRender.stderr).toContain('PR_ROUND_CAP');
 
@@ -842,18 +821,19 @@ exit 1
     expect(fan2.stdout + fan2.stderr).toContain('PR_ROUND_CAP');
   }, 60_000);
 
-  test('15. logged failed round 2 refuses retry-incomplete at 2/2, and render --role fix-check hydrates 2/2 PR history', () => {
-    const { dir, env, workDir } = makeFixtureRepo('feat/retry-and-fixcheck');
+  test('15. logged failed round 2 refuses retry-incomplete at 2/2, and render --role outside-voice hydrates 2/2 PR history', () => {
+    const { dir, env, workDir } = makeFixtureRepo('feat/retry-and-render');
     runCompletePass(dir, env, path.join(workDir, 'run/p1'), 'p1');
     fs.appendFileSync(path.join(dir, 'src/server.ts'), 'export const retry_block_usd = 8;\n');
     sh(dir, env, 'git add -A && git commit -qm round2-logged-fail');
     const p2Out = path.join(workDir, 'run/p2');
     expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     const p2Mf = path.join(p2Out, 'pass-manifest.json');
-    const spec = readManifest(p2Mf).readers.find(r => r.stage === 'specialists')!;
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', p2Mf, '--reader', spec.reader, '--state', 'intent']).status).toBe(EXIT.ok);
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', p2Mf, '--reader', spec.reader, '--state', 'created', '--path', '1']).status).toBe(EXIT.ok);
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', p2Mf, '--reader', spec.reader, '--state', 'failed', '--error', 'crash']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'red-team']).status).toBe(EXIT.ok);
+    const redTeam = readManifest(p2Mf).readers.find(r => r.stage === 'red-team')!;
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', p2Mf, '--reader', redTeam.reader, '--state', 'intent']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', p2Mf, '--reader', redTeam.reader, '--state', 'created', '--path', '1']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', p2Mf, '--reader', redTeam.reader, '--state', 'failed', '--error', 'crash']).status).toBe(EXIT.ok);
     // Log a stopped review-log row for round 2 -> total is 2/2 and retry-incomplete MUST NOT admit a 3rd full pass
     const start = runBin(dir, env, 'gstack-review-log', ['--start', 'review']);
     const commit = sh(dir, env, 'git rev-parse --short HEAD');
@@ -864,15 +844,15 @@ exit 1
     expect(p3.stdout + p3.stderr).toContain('PR_ROUND_CAP');
     expect(fs.existsSync(path.join(p3Out, 'pass-manifest.json'))).toBe(false);
 
-    // render --role fix-check on fresh checkout with fake gh reporting 2/2 PR history MUST refuse
-    sh(dir, env, 'git remote add origin https://github.com/example/fixcheck-cap.git');
-    const fakeBin = path.join(workDir, 'fake-gh-fc');
+    // render --role outside-voice on fresh checkout with fake gh reporting 2/2 PR history MUST refuse
+    sh(dir, env, 'git remote add origin https://github.com/example/render-cap.git');
+    const fakeBin = path.join(workDir, 'fake-gh-render');
     fs.mkdirSync(fakeBin, { recursive: true });
     const headSha = sh(dir, env, 'git rev-parse HEAD');
     const prBody = ['<!-- gstack:agent-notes -->', '```gstack-receipt-runs', JSON.stringify({ run: 'prior-1', head: headSha, review_loop: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen' } }), '```'].join('\n');
     fs.writeFileSync(path.join(fakeBin, 'gh'), `#!/usr/bin/env bash
 if [[ "$1" == "pr" && "$2" == "list" ]]; then
-  if [[ "$*" == *"--jq"* ]]; then echo '5373'; else echo '[{"number":5373,"headRefName":"feat/retry-and-fixcheck"}]'; fi
+  if [[ "$*" == *"--jq"* ]]; then echo '5373'; else echo '[{"number":5373,"headRefName":"feat/retry-and-render"}]'; fi
   exit 0
 fi
 if [[ "$1" == "pr" && "$2" == "view" ]]; then
@@ -887,12 +867,10 @@ JSON
 fi
 exit 1
 `, { mode: 0o755 });
-    const fcEnv: Record<string, string> = { ...env, GSTACK_STATE_ROOT: path.join(workDir, 'fresh-fc'), PATH: `${fakeBin}:${env.PATH ?? ''}` };
-    const fl = path.join(workDir, 'fix.txt'), hu = path.join(workDir, 'hunks.txt'), te = path.join(workDir, 'tests.txt');
-    fs.writeFileSync(fl, 'fix1\n'); fs.writeFileSync(hu, 'diff\n'); fs.writeFileSync(te, 'ok\n');
-    const fcOut = path.join(workDir, 'run/fc');
-    const fcRes = runBin(dir, fcEnv, 'gstack-review-dispatch', ['render', '--role', 'fix-check', '--base', 'main', '--out', fcOut, '--fix-list', fl, '--hunks', hu, '--tests', te]);
-    expect(fcRes.status).toBe(EXIT.refused);
-    expect(fcRes.stdout + fcRes.stderr).toContain('PR_ROUND_CAP');
+    const renderEnv: Record<string, string> = { ...env, GSTACK_STATE_ROOT: path.join(workDir, 'fresh-render'), PATH: `${fakeBin}:${env.PATH ?? ''}` };
+    const renderOut = path.join(workDir, 'run/render');
+    const renderRes = runBin(dir, renderEnv, 'gstack-review-dispatch', ['render', '--role', 'outside-voice', '--base', 'main', '--diff-base', sh(dir, env, 'git merge-base main HEAD'), '--out', renderOut]);
+    expect(renderRes.status).toBe(EXIT.refused);
+    expect(renderRes.stdout + renderRes.stderr).toContain('PR_ROUND_CAP');
   }, 60_000);
 });

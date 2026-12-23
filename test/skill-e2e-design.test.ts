@@ -814,24 +814,32 @@ function sourceScanAgainstMain(commands: string[], invocations: string[], repoDi
   return targets.join() === 'index.html,styles.css';
 }
 
-/** CI 38980005793: the agent ran the generated DOM block, which scans `"$_REPORT/dom/$_RUN"` with `_RUN="run1"`
- * assigned in the same command. A DOM scan counts when one of its own arguments, after that command's literal
- * `_REPORT=`/`_RUN=` assignments are substituted, is the run directory; `scan --changed` (source mode), a scan of
- * another directory, quoted heredoc text and a non-literal or conflicting assignment never count. */
+/** CI 38980005793 and 51179060331: the agent keeps the report folder in a variable of its own choosing (`_REPORT`, `R`) and
+ * scans `"$R/dom/run1"`. A DOM scan counts when one of its own arguments is the run directory once variables set earlier in the
+ * same command to one plain value are filled in; `scan --changed` (source mode), another directory, quoted heredoc text, and a
+ * value that is unknown, set twice differently or set only after the scan never count. */
 function domScanOfRun(command: string, runDir: string): boolean {
-  const shell = executedShellText(command);
-  const assigned = new Map<string, Set<string>>();
-  for (const m of shell.matchAll(/(?<![\w$])(_REPORT|_RUN)=(?:"([^"$`\\]*)"|'([^']*)'|([^\s;&|<>()"'$`\\]*))(?=[\s;&|)]|$)/g)) {
-    assigned.set(m[1]!, (assigned.get(m[1]!) ?? new Set()).add(m[2] ?? m[3] ?? m[4] ?? ''));
+  const values = new Map<string, string | null>();
+  const wordsOf = (text: string) => text.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? [];
+  const plain = (word: string): string | null => {
+    const quoted = /^(["'])([\s\S]*)\1$/.exec(word);
+    const text = quoted?.[1] === "'" ? quoted[2]!
+      : (quoted ? quoted[2]! : word).replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, braced?: string, bare?: string) => values.get((braced ?? bare)!) ?? all);
+    return /[$`\\"']/.test(text) ? null : text;
+  };
+  for (const statement of executedShellText(command).split(/[;\n]|&&|\|\|/)) {
+    const words = wordsOf(statement.replace(/^\s*export\s/, ''));
+    const assigned = words.map(w => /^(\w+)(\+?)=([\s\S]*)$/.exec(w));
+    const only = assigned.every(Boolean);
+    for (const a of only ? assigned : assigned.slice(0, assigned.indexOf(null))) {
+      const value = only && !a![2] ? plain(a![3]!) : null;
+      values.set(a![1]!, values.has(a![1]!) && values.get(a![1]!) !== value ? null : value);
+    }
+    const scan = /gstack-design-detect\.ts scan ([^&|<>]*)/.exec(statement);
+    const args = (scan?.[1]!.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(plain);
+    if (!args.includes('--changed') && args.some(a => a?.replace(/\/+$/, '') === runDir)) return true;
   }
-  const resolved = shell.replace(/\$(?:\{(_REPORT|_RUN)\}|(_REPORT|_RUN)(?!\w))/g, (all, braced?: string, bare?: string) => {
-    const values = assigned.get((braced ?? bare)!);
-    return values?.size === 1 ? [...values][0]! : all;
-  });
-  return [...resolved.matchAll(/gstack-design-detect\.ts scan ([^\n;&|<>]*)/g)].some(scan => {
-    const args = (scan[1]!.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(arg => arg.replace(/^(["'])(.*)\1$/, '$2').replace(/\/+$/, ''));
-    return !args.includes('--changed') && args.includes(runDir);
-  });
+  return false;
 }
 
 if (!evalsEnabled) test('plugin handoff credits an executed source scan whose base resolved to main', () => {

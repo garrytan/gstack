@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import codex from '../hosts/codex';
 import { BACKED_BY } from '../scripts/resolvers/contract-done-means';
 import {
-  CODEX_SKIPPED_KINDS, ITEM_KINDS, UnknownShape, checkContract, parseTranscript, skillLoads, transcriptContract,
+  CODEX_SKIPPED_KINDS, ITEM_KINDS, UnknownShape, checkContract, parseTranscript, lookupContract, skillLoads, transcriptContract,
   type Contract, type Transcript,
 } from '../lib/skill-contract';
 import { CONTRACT_HOOK, J1_TRANSCRIPT, ROOT, hookEnv, runHook, skillsDir, tmpDir } from './helpers/skill-contract-fixture';
@@ -27,8 +27,10 @@ const STOPS = JSON.parse(read('stop-payloads.json')) as { payload: Record<string
 /** exec-read-blocked.jsonl as it stood at the first Stop: everything before the hook's <hook_prompt> message. */
 const AT_FIRST_STOP = lines('exec-read-blocked.jsonl').slice(0, lines('exec-read-blocked.jsonl').findIndex(l => l.includes('<hook_prompt')));
 const BIN = path.join(ROOT, 'bin', 'gstack-skill-contract');
-const realReview = (t: Transcript) => {
-  const found = transcriptContract(t, 'gstack-review', {});
+/** The contract of installed copies from before /review ran only two reviewers. The rollouts above ran under it. */
+const OLD_REVIEW = path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'review-before-two-reviewers.md');
+const realReview = (_t: Transcript) => {
+  const found = lookupContract('gstack-review', path.dirname(OLD_REVIEW), OLD_REVIEW);
   if (!('contract' in found)) throw new Error(found.error);
   return found.contract;
 };
@@ -281,7 +283,9 @@ describe('checkContract on Codex with the real /review contract', () => {
   test('the contract comes from gstack\'s own review/SKILL.md, all three items', () => {
     const t = rollout('exec-read-met.jsonl');
     expect(transcriptContract(t, 'gstack-review', {})).toMatchObject({ file: path.join(ROOT, 'review', 'SKILL.md') });
-    expect(realReview(t).items.map(i => i.kind)).toEqual(['selected_specialists_dispatched', 'agent_dispatch', 'outside_voice', 'report_labels']);
+    const now = transcriptContract(t, 'gstack-review', {});
+    if (!('contract' in now)) throw new Error(now.error);
+    expect(now.contract.items.map(i => i.kind)).toEqual(['agent_dispatch', 'outside_voice', 'report_labels']);
   });
 
   test('specialists-dispatched is skipped on Codex and only there', () => {
@@ -318,10 +322,10 @@ describe('checkContract on Codex with the real /review contract', () => {
     });
   });
 
-  test('CODEX_SKIPPED_KINDS is exactly the kinds whose resolver Codex suppresses', () => {
+  test('Codex renders every step /review checks now, and skips only the specialist item of older installed copies', () => {
     const suppressed = new Set(codex.suppressedResolvers ?? []);
-    const expected = ITEM_KINDS.filter(k => { const b = BACKED_BY[k]; return !!b && suppressed.has(b.resolver); });
-    expect([...CODEX_SKIPPED_KINDS]).toEqual(expected);
+    expect(ITEM_KINDS.filter(k => { const b = BACKED_BY[k]; return !!b && suppressed.has(b.resolver); })).toEqual([]);
+    expect([...CODEX_SKIPPED_KINDS]).toEqual(['selected_specialists_dispatched']);
   });
 });
 
@@ -426,7 +430,7 @@ describe('encrypted spawn messages: Codex multi-agent v2 with OpenAI models (GST
   test('gstack-skill-contract check passes the encrypted run', () => {
     const work = tmpDir('gstack-codex-enc-');
     try {
-      const r = spawnSync(BIN, ['check', '--transcript', path.join(DIR, 'exec-sol-encrypted-spawn.jsonl'), '--skill', 'gstack-review'], { env: hookEnv(work, work, { GSTACK_INSTALLED_SKILLS_DIR: '', HOME: work }), encoding: 'utf8', timeout: 20_000 });
+      const r = spawnSync(BIN, ['check', '--transcript', path.join(DIR, 'exec-sol-encrypted-spawn.jsonl'), '--skill', 'gstack-review', '--skill-file', OLD_REVIEW], { env: hookEnv(work, work, { GSTACK_INSTALLED_SKILLS_DIR: '', HOME: work }), encoding: 'utf8', timeout: 20_000 });
       expect(r.status).toBe(0);
       expect(r.stdout).toStartWith('SKILL_CONTRACT_MET gstack-review');
     } finally {
@@ -503,7 +507,7 @@ describe('the Stop hook on Codex', () => {
   });
 
   test('gstack-skill-contract check reads a Codex rollout against gstack\'s own contract', () => {
-    const check = (name: string) => spawnSync(BIN, ['check', '--transcript', path.join(DIR, name), '--skill', 'gstack-review'], { env: hookEnv(state, skills, { GSTACK_INSTALLED_SKILLS_DIR: '', HOME: work }), encoding: 'utf8', timeout: 20_000 });
+    const check = (name: string) => spawnSync(BIN, ['check', '--transcript', path.join(DIR, name), '--skill', 'gstack-review', '--skill-file', OLD_REVIEW], { env: hookEnv(state, skills, { GSTACK_INSTALLED_SKILLS_DIR: '', HOME: work }), encoding: 'utf8', timeout: 20_000 });
     const met = check('exec-read-met.jsonl');
     expect(met.status).toBe(0);
     expect(met.stdout).toStartWith('SKILL_CONTRACT_MET gstack-review');

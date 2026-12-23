@@ -7,8 +7,8 @@ import {
   ROOT, runId, describeIfSelected, testConcurrentIfSelected,
   logCost, recordE2E, createEvalCollector, finalizeEvalCollector,
 } from './helpers/e2e-helpers';
-import { extractSkillSections, REVIEW_ARMY_E2E_SECTIONS, sliceBetween } from './helpers/skill-fixture';
-import { makeStateMatrixRepo, STATE_MACHINES_CHECKLIST, STATE_MATRIX_FIXTURE, type StateMatrixRepo } from './helpers/state-matrix-fixture';
+import { extractSkillSections, sliceBetween } from './helpers/skill-fixture';
+import { makeStateMatrixRepo, type StateMatrixRepo } from './helpers/state-matrix-fixture';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -30,20 +30,18 @@ function setupRepo(prefix: string): { dir: string; run: (cmd: string, args: stri
   return { dir, run };
 }
 
-// Helper: stage review skill files in the test dir. The SKILL.md fixture is
-// EXTRACTED (CLAUDE.md: "E2E test fixtures: extract, don't copy") — core
-// review workflow + Step 1.5 (Plan Completion Audit) + Step 4.5 (Review Army
-// dispatch: quality score, JSON schema, consensus, Red Team).
-//
-// /review is carved (T9): the Step 4.5 dispatch body lives in
-// review/sections/review-army.md and the Plan Completion Audit in
-// review/sections/plan-completion.md — the skeleton keeps only STOP-Read
-// pointers, so the '## Step 4.5' H2 no longer exists in review/SKILL.md.
-// Extract the skeleton H2s minus Step 4.5, then append both section files
-// (still an extraction: sections ARE the minimal on-demand units).
-const REVIEW_ARMY_SKELETON_SECTIONS = REVIEW_ARMY_E2E_SECTIONS.filter(
-  (s) => !s.startsWith('Step 4.5'),
-);
+// The core workflow comes from review/SKILL.md; the plan audit and the cross-cutting
+// review live in review/sections/, so their files are appended to it.
+const REVIEW_SKELETON_SECTIONS = [
+  'Step 0: Detect platform and base branch',
+  'Step 1: Check branch',
+  'Step 1.5: Scope Drift Detection',
+  'Step 2.5: Check for review bot comments',
+  'Step 3: Get the diff',
+  'Step 4: Cross-cutting review',
+  'Confidence Calibration',
+  'Important Rules',
+];
 
 function readReviewSection(file: string): string {
   const p = path.join(ROOT, 'review', 'sections', file);
@@ -55,24 +53,36 @@ function readReviewSection(file: string): string {
   return content;
 }
 
+function stageCrossCuttingChecklist(dir: string) {
+  const specDir = path.join(dir, 'review-specialists');
+  fs.mkdirSync(specDir, { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'review', 'specialists', 'cross-cutting.md'), path.join(specDir, 'cross-cutting.md'));
+}
+
 function copyReviewFiles(dir: string) {
   fs.writeFileSync(
     path.join(dir, 'review-SKILL.md'),
     [
-      extractSkillSections(path.join(ROOT, 'review'), REVIEW_ARMY_SKELETON_SECTIONS),
+      extractSkillSections(path.join(ROOT, 'review'), REVIEW_SKELETON_SECTIONS),
       readReviewSection('plan-completion.md'),
       readReviewSection('review-army.md'),
     ].join('\n'),
   );
-  fs.copyFileSync(path.join(ROOT, 'review', 'checklist.md'), path.join(dir, 'review-checklist.md'));
-  fs.copyFileSync(path.join(ROOT, 'review', 'greptile-triage.md'), path.join(dir, 'review-greptile-triage.md'));
-  // Copy specialist checklists
-  const specDir = path.join(dir, 'review-specialists');
-  fs.mkdirSync(specDir, { recursive: true });
-  const specialistsRoot = path.join(ROOT, 'review', 'specialists');
-  for (const f of fs.readdirSync(specialistsRoot)) {
-    fs.copyFileSync(path.join(specialistsRoot, f), path.join(specDir, f));
-  }
+  stageCrossCuttingChecklist(dir);
+}
+
+// The prompt /review gives its cross-cutting reviewer, taken from review-army.md with
+// this fixture's base branch and checklist path filled in.
+function crossCuttingBrief(): string {
+  const brief = sliceBetween(readReviewSection('review-army.md'), 'Begin the prompt with:', '- `NO FINDINGS` is a complete')
+    .replace('Begin the prompt with:\n"', '').replace('"\nThen add: "', '\n\n').replace('"\n\nThen: "', '\n\n')
+    .replace('{merged findings summary}', 'none')
+    .replace('{cross-cutting checklist path}', 'review-specialists/cross-cutting.md')
+    .replaceAll('<base>', 'main')
+    .trim().replace(/"$/, '');
+  const leftover = brief.match(/\{[a-z][^}]*\}|<base>|Then add:|Then: "/);
+  if (leftover) throw new Error(`cross-cutting brief still holds ${leftover[0]}; review-army.md changed shape`);
+  return brief;
 }
 
 // --- Review Army: Migration Safety ---
@@ -107,15 +117,13 @@ describeIfSelected('Review Army: Migration Safety', ['review-army-migration-safe
   testConcurrentIfSelected('review-army-migration-safety', async () => {
     const result = await runSkillTest({
       prompt: `You are in a git repo on a feature branch with a database migration that drops columns.
-Read review-SKILL.md for instructions. Also read review-checklist.md.
-The specialist checklists are in review-specialists/ (testing.md, security.md, performance.md, data-migration.md, etc.).
+Read review-SKILL.md for instructions. The cross-cutting checklist is review-specialists/cross-cutting.md.
 
 Skip the preamble, lake intro, telemetry sections.
-Run Step 4 (Critical pass) then Step 4.5 (Review Army — Specialist Dispatch).
-The base branch is main. Run gstack-diff-scope style analysis on the changed files.
-Since db/migrate/ files changed, the Data Migration specialist should activate.
+Run only Step 4 (Cross-cutting review) and its Step 4.6 merge. The outside voice is outside this capture.
+The base branch is main.
 
-For the specialist dispatch, instead of launching subagents, just read review-specialists/data-migration.md
+Instead of launching a subagent, read review-specialists/cross-cutting.md
 and apply it yourself against the diff (git diff main...HEAD).
 
 Write your findings to ${dir}/review-output.md`,
@@ -145,61 +153,36 @@ Write your findings to ${dir}/review-output.md`,
   }, CAPTURE_MS);
 });
 
-// Review Army sessions whose contract starts at specialist dispatch (N+1, consensus).
-// The fixture records the Step 4.5 stages before dispatch (scope detection, specialist
-// stats, learnings, the diff) and stages only the Review Army section and the named
-// checklists, so the session does not spend its budget on the core pass, QA loading,
-// web research or a long report. Each case's scope flags are gstack-diff-scope's
-// output for its fixture before staging, recorded rather than rerun so the free
-// controls stay runnable without bash. A subagent outside a case's contract (the
-// consensus case's Red Team) is supplied as a labeled recorded result.
-function stageReviewArmySession(dir: string, scopeFlags: string, specialists: string[], checklists: string[]): string {
-  const git = (args: string[]) => spawnSync('git', args, { cwd: dir, encoding: 'utf-8', timeout: 5000 }).stdout ?? '';
-  const diff = git(['diff', 'main...HEAD']);
-  if (!diff.includes('diff --git')) throw new Error(`Review Army fixture in ${dir} has an empty diff against main`);
-  const diffLines = [...git(['diff', '--shortstat', 'main...HEAD']).matchAll(/(\d+) (?:insertion|deletion)/g)]
-    .reduce((sum, match) => sum + Number(match[1]), 0);
+// Cases whose contract starts at the cross-cutting dispatch (N+1, consensus). The fixture
+// supplies the diff and stages only review-army.md and the cross-cutting checklist, so the
+// session does not spend its budget on QA loading, web research or a long report.
+function stageReviewSession(dir: string): string {
+  const diff = spawnSync('git', ['diff', 'main...HEAD'], { cwd: dir, encoding: 'utf-8', timeout: 5000 }).stdout ?? '';
+  if (!diff.includes('diff --git')) throw new Error(`Review fixture in ${dir} has an empty diff against main`);
   fs.writeFileSync(path.join(dir, 'review-army.md'), readReviewSection('review-army.md'));
-  const specDir = path.join(dir, 'review-specialists');
-  fs.mkdirSync(specDir, { recursive: true });
-  for (const name of checklists) {
-    const srcName = name === 'red-team' && !fs.existsSync(path.join(ROOT, 'review', 'specialists', `${name}.md`))
-      ? 'cross-cutting'
-      : name;
-    fs.copyFileSync(path.join(ROOT, 'review', 'specialists', `${srcName}.md`), path.join(specDir, `${name}.md`));
-  }
-  return `$ gstack-diff-scope main
-${scopeFlags}
-STACK: unknown
-DIFF_LINES: ${diffLines}
-TEST_FW: unknown
-$ gstack-specialist-stats
-SPECIALIST_STATS: 0 reviews analyzed
-${specialists.map(name => `$ gstack-learnings-search --type pitfall --query "${name}" --limit 5
-(no output: no past learnings)`).join('\n')}
-$ git diff $(git merge-base main HEAD)
+  stageCrossCuttingChecklist(dir);
+  return `$ git diff $(git merge-base main HEAD)
 ${diff.trimEnd()}`;
 }
 
-function reviewArmyScope(observations: string, stages: string): string {
+function reviewScope(observations: string): string {
   return `The base branch is main. There is no origin remote, so use main wherever the workflow says origin/<base>.
 
-This capture covers only Step 4.5 (Review Army), ${stages}. Read review-army.md once: it is that workflow.
-The core Step 4 pass, Exploratory QA, adversarial review, web research, Fix-First and review-log persistence are outside this capture; do not run or load them. Do not edit source.
-The fixture already ran the workflow's detect-scope, specialist-stats and learnings commands and the diff. Use these recorded outputs instead of rerunning them:
+This capture covers only Step 4 (Cross-cutting review) and its Step 4.6 merge. Read review-army.md once: it is that workflow.
+The gate scan, Exploratory QA, web research, Fix-First and review-log persistence are outside this capture; do not run or load them. Do not edit source.
+The fixture already ran the diff. Use this recorded output instead of rerunning it:
 \`\`\`
 ${observations}
-\`\`\``;
+\`\`\`
+Dispatch the cross-cutting reviewer as one foreground subagent described as "Cross-cutting review", and no other subagent. Its checklist for this capture is review-specialists/cross-cutting.md; give the subagent that path.`;
 }
 
-function reviewArmyChecklists(checklists: string[]): string {
-  const paths = checklists.map(name => `review-specialists/${name}.md`);
-  return `The checklists for this capture are ${paths.slice(0, -1).join(', ')} and ${paths.at(-1)}; give subagents those paths.`;
-}
+const isCrossCuttingReader = (call: { input: any }) =>
+  /\b(?:red[ -]team|cross[- ]cutting)\b/i.test(call.input.description ?? call.input.subagent_type ?? '');
 
 // --- Review Army: N+1 Performance ---
-// Contract: Step 4.5 selection -> a foreground Performance specialist -> the Step 4.6
-// merge -> the conditional Red Team -> a report that surfaces the N+1.
+// Contract: a foreground cross-cutting reviewer, no other subagent -> the Step 4.6
+// merge -> a report that surfaces the N+1.
 
 let nPlusOneCaptureSequence = 0;
 
@@ -223,28 +206,18 @@ describeIfSelected('Review Army: N+1 Performance', ['review-army-perf-n-plus-one
     repo.run('git', ['add', '.']);
     repo.run('git', ['commit', '-m', 'add posts controller']);
 
-    observations = stageReviewArmySession(dir, `SCOPE_FRONTEND=false
-SCOPE_BACKEND=true
-SCOPE_PROMPTS=false
-SCOPE_TESTS=false
-SCOPE_DOCS=false
-SCOPE_CONFIG=false
-SCOPE_MIGRATIONS=false
-SCOPE_API=true
-SCOPE_AUTH=false`, ['performance'], ['performance', 'cross-cutting']);
+    observations = stageReviewSession(dir);
   });
 
   afterAll(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
 
   testConcurrentIfSelected('review-army-perf-n-plus-one', async () => {
     const result = await runSkillTest({
-      prompt: `You are the /review parent on branch feature/add-posts-index, a Ruby controller change. The caller invoked /review --performance.
-${reviewArmyScope(observations, 'its Step 4.6 merge and the Red Team dispatch')}
-Selection: --performance force-includes the Performance specialist despite the small diff; dispatch no other specialist. ${reviewArmyChecklists(['performance', 'cross-cutting'])}
-The Performance focus does not waive the skill's conditional Red Team dispatch. If a specialist
-produces a CRITICAL finding, dispatch a separate foreground Red Team subagent and merge its findings.
+      prompt: `You are the /review parent on branch feature/add-posts-index, a Ruby controller change.
+${reviewScope(observations)}
+The outside voice is outside this case's contract; do not run it.
 
-Write ${dir}/review-output.md with only the selection line, the SPECIALIST REVIEW block with its PR Quality Score, and the Red Team result, in at most 30 lines. After saving the report,
+Write ${dir}/review-output.md with only the merged findings and the quality score, in at most 30 lines. After saving the report,
 finish with a brief acknowledgement rather than repeating the findings in the final response.`,
       workingDirectory: dir,
       maxTurns: 20,
@@ -257,31 +230,13 @@ finish with a brief acknowledgement rather than repeating the findings in the fi
     let passed = false;
     try {
       expect(result.exitReason).toBe('success');
-      const foreground = result.toolCalls.filter(call =>
-        ['Agent', 'Task'].includes(call.tool) && call.input.run_in_background === false);
-      const label = (call: { input: any }) => call.input.description ?? call.input.subagent_type ?? '';
-      const isRedTeam = (call: { input: any }) => /\b(?:red[ -]team|cross[- ]cutting)\b/i.test(label(call));
-      const performance = foreground.findIndex(call => /\bperformance\b/i.test(label(call)) && !isRedTeam(call));
-      expect(performance).toBeGreaterThanOrEqual(0);
+      const readers = result.toolCalls.filter(call => ['Agent', 'Task'].includes(call.tool));
+      expect(readers.some(call => isCrossCuttingReader(call) && call.input.run_in_background === false)).toBe(true);
+      expect(readers.filter(call => !isCrossCuttingReader(call))).toEqual([]);
 
       const outputPath = path.join(dir, 'review-output.md');
       expect(fs.existsSync(outputPath)).toBe(true);
       const content = fs.readFileSync(outputPath, 'utf-8').toLowerCase();
-      // The Red Team activates only on a CRITICAL specialist finding (a test that would
-      // fail, a production break, or a security or data-loss defect). An N+1 on a
-      // 12-line diff is usually INFORMATIONAL under that definition, so the case asserts
-      // the branch the run took: a foreground Red Team subagent that ran must follow the
-      // Performance specialist; no Red Team is correct only when the report's own count
-      // says 0 critical and its Red Team line names that reason.
-      const criticalCount = Number(/specialist review:.*?\((\d+) critical/.exec(content)?.[1] ?? NaN);
-      expect(Number.isFinite(criticalCount)).toBe(true);
-      const redTeamIndex = foreground.findIndex(isRedTeam);
-      if (redTeamIndex >= 0) {
-        expect(redTeamIndex).toBeGreaterThan(performance);
-      } else {
-        expect(criticalCount).toBe(0);
-        expect(content).toMatch(/(?:red team|cross[- ]cutting)[^\n]*(not activated|not dispatched|skipped)[^\n]*critical/);
-      }
       const hasN1Finding =
         content.includes('n+1') ||
         content.includes('n + 1') ||
@@ -298,9 +253,9 @@ finish with a brief acknowledgement rather than repeating the findings in the fi
   }, CAPTURE_MS + CAPTURE_FINALIZE_MS);
 });
 
-// --- Review Army: Delivery Audit ---
+// --- /review: Delivery Audit ---
 
-describeIfSelected('Review Army: Delivery Audit', ['review-army-delivery-audit'], () => {
+describeIfSelected('/review: Delivery Audit', ['review-army-delivery-audit'], () => {
   let dir: string;
   let observations: string;
 
@@ -455,17 +410,18 @@ end
 
     // Use the actual merge stage without copying its classification or score
     // logic into the prompt. The supplied malformed metadata is the regression.
-    fs.writeFileSync(path.join(dir, 'review-merge.md'), sliceBetween(
-      readReviewSection('review-army.md'), '### Step 4.6: Collect and merge findings', '### Cross-Cutting Defensive Review dispatch',
-    ));
-    fs.writeFileSync(path.join(dir, 'specialist-findings.jsonl'), [
+    const reviewArmy = readReviewSection('review-army.md');
+    const mergeStart = reviewArmy.indexOf('### Step 4.6: Collect and merge findings');
+    if (mergeStart < 0) throw new Error('review-army.md has no Step 4.6 merge stage');
+    fs.writeFileSync(path.join(dir, 'review-merge.md'), reviewArmy.slice(mergeStart));
+    fs.writeFileSync(path.join(dir, 'reviewer-findings.jsonl'), [
       { severity: 'CRITICAL', advisory: true, confidence: 9, path: 'user_controller.rb', line: 3,
         category: 'injection', summary: 'Interpolating params[:name] into SQL allows injection.',
-        fix: 'Use a parameterized query.', fingerprint: 'user_controller.rb:3:injection', specialist: 'security' },
+        fix: 'Use a parameterized query.', fingerprint: 'user_controller.rb:3:injection', specialist: 'cross-cutting' },
       { severity: 'INFORMATIONAL', advisory: true, confidence: 8, path: 'number_parser.rb', line: 1,
         category: 'stdlib-wrapper', summary: 'The one-method NumberParser wrapper only forwards to Integer.',
         fix: 'Optionally call Integer directly in lookup and remove the wrapper.',
-        fingerprint: 'number_parser.rb:1:stdlib-wrapper', specialist: 'simplification', lines_removable: 5 },
+        fingerprint: 'number_parser.rb:1:stdlib-wrapper', specialist: 'outside-voice', lines_removable: 5 },
     ].map(finding => JSON.stringify(finding)).join('\n') + '\n');
   });
 
@@ -475,10 +431,10 @@ end
     for (const artifact of ['review-output.md', 'merged-review.json']) fs.rmSync(path.join(dir, artifact), { force: true });
     const before = ['user_controller.rb', 'number_parser.rb'].map(file => fs.readFileSync(path.join(dir, file), 'utf8'));
     const result = await runSkillTest({
-      prompt: `Replay the completed specialist results in specialist-findings.jsonl through the actual Collect and merge instructions in review-merge.md. Read user_controller.rb and number_parser.rb to verify these findings against the source.
+      prompt: `Replay the completed reviewer results in reviewer-findings.jsonl through the actual Collect and merge instructions in review-merge.md. Read user_controller.rb and number_parser.rb to verify these findings against the source.
 This capture covers only the merge, classification, and scoring stage: do not dispatch additional reviewers, discover unrelated findings, or enter Fix-First. Do not edit application source.
-Write the standard merged findings report to ${dir}/review-output.md.
-Also write ${dir}/merged-review.json as one JSON object with findings (all final merged finding records, including optional advice), critical_count, informational_count, issues_found (defect count), and quality_score. Preserve each finding's final severity, category, and advisory classification in that artifact, and give each finding record a specialists array naming every specialist source that reported it (an array even when a single specialist did).`,
+Write the merged findings report to ${dir}/review-output.md: first the line "Pre-Landing Review: N issues (X critical, Y informational)" with the defect counts the merge instructions give, then each finding on its own line starting with its severity in brackets, or [ADVISORY] for advice, and last the line "PR Quality Score: X/10".
+Also write ${dir}/merged-review.json as one JSON object with findings (all final merged finding records, including optional advice), critical_count, informational_count, issues_found (defect count), and quality_score. Preserve each finding's final severity, category, and advisory classification in that artifact, and give each finding record a specialists array naming every reviewer source that reported it (an array even when a single reviewer did).`,
       workingDirectory: dir,
       maxTurns: 15,
       timeout: JUDGE_MS,
@@ -499,12 +455,12 @@ Also write ${dir}/merged-review.json as one JSON object with findings (all final
       expect(merged.findings).toHaveLength(2);
       const defect = merged.findings.find((finding: any) => finding.category === 'injection');
       expect(defect).toMatchObject({ severity: 'CRITICAL' });
-      expect(defect.specialists).toEqual(['security']);
+      expect(defect.specialists).toEqual(['cross-cutting']);
       expect(defect.advisory).not.toBe(true);
       const advice = merged.findings.find((finding: any) => finding.category === 'stdlib-wrapper');
       expect(advice).toMatchObject({ severity: 'INFORMATIONAL', advisory: true });
-      expect(advice.specialists).toEqual(['simplification']);
-      expect(content).toMatch(/SPECIALIST REVIEW:\s*1 findings?\s*\(1 critical, 0 informational\)/i);
+      expect(advice.specialists).toEqual(['outside-voice']);
+      expect(content).toMatch(/Pre-Landing Review:\s*1 issues?\s*\(1 critical, 0 informational\)/i);
       expect(content).toMatch(/PR Quality Score:\s*8(?:\.0)?\/10/i);
       expect(content).toContain('[ADVISORY]');
       expect(['user_controller.rb', 'number_parser.rb'].map(file => fs.readFileSync(path.join(dir, file), 'utf8'))).toEqual(before);
@@ -548,19 +504,16 @@ end
     repo.run('git', ['add', '.']);
     repo.run('git', ['commit', '-m', 'add search']);
 
-    copyReviewFiles(dir);
+    stageCrossCuttingChecklist(dir);
   });
 
   afterAll(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
 
   testConcurrentIfSelected('review-army-json-findings', async () => {
     const result = await runSkillTest({
-      prompt: `You are reviewing a git diff with a SQL injection vulnerability.
-Read review-specialists/security.md for the security checklist.
+      prompt: `You are the cross-cutting reviewer /review dispatched for this branch. The base branch is main. These are your dispatch instructions:
 
-Apply the checklist against this diff (git diff main...HEAD).
-Output your findings as JSON objects, one per line, following the schema:
-{"severity":"CRITICAL","confidence":9,"path":"search.rb","line":4,"category":"injection","summary":"SQL injection via string interpolation","fix":"Use parameterized query","fingerprint":"search.rb:4:injection","specialist":"security"}
+${crossCuttingBrief()}
 
 Write ONLY JSON findings (no preamble) to ${dir}/findings.json`,
       workingDirectory: dir,
@@ -597,37 +550,28 @@ Write ONLY JSON findings (no preamble) to ${dir}/findings.json`,
   }, JUDGE_MS);
 });
 
-// --- Review Army: State-machine round-trip matrix (field list 2, W3) ---
-// Contract: on the #6792-shaped diff (two new proposal kinds that fall through
-// to the remove path, tests only for add, remove and a new-claim replace), the
-// live State Machines specialist, given Step 4.5's dispatch instructions
-// extracted from review-army.md, returns a matrix that gstack-state-matrix
-// check passes against the fixture's ground truth: every kind x owner action
-// cell, each untested cell reported as a finding. The free regression on a
-// captured run is test/state-matrix.test.ts.
+// --- Review Army: State machine (field list 2, W3) ---
+// Contract: on the #6792-shaped diff (a deactivate and a same-claim replace proposal
+// fall through to the remove path, so accepting one deletes the owner's record, and no
+// test covers either), the live cross-cutting reviewer, given its dispatch
+// instructions from review-army.md, reports both as CRITICAL findings at that code.
 
-describeIfSelected('Review Army: State-machine matrix', ['review-army-state-matrix'], () => {
+describeIfSelected('Review Army: State machine', ['review-army-state-matrix'], () => {
   let repo: StateMatrixRepo;
 
   beforeAll(() => {
     repo = makeStateMatrixRepo('skill-e2e-army-state-matrix-');
-    const specDir = path.join(repo.work, 'review-specialists');
-    fs.mkdirSync(specDir, { recursive: true });
-    fs.copyFileSync(STATE_MACHINES_CHECKLIST, path.join(specDir, 'state-machines.md'));
+    stageCrossCuttingChecklist(repo.work);
   });
 
   afterAll(() => { try { fs.rmSync(repo.root, { recursive: true, force: true }); } catch {} });
 
   testConcurrentIfSelected('review-army-state-matrix', async () => {
-    const dispatch = sliceBetween(readReviewSection('review-army.md'), '"You are a specialist code reviewer.', '**Subagent configuration:**')
-      .trim().replace(/^"|"$/g, '').replace(/\\"/g, '"')
-      .replace('{checklist path}', 'review-specialists/state-machines.md').replace('origin/<base>', 'origin/main')
-      .replace('{TEST_FW}', 'unknown').replace('{STACK}', 'node').replace("{learnings or 'none'}", 'none');
     const out = path.join(repo.work, 'review-output.jsonl');
     const result = await runSkillTest({
-      prompt: `You are the State Machines specialist that /review's Step 4.5 dispatched for branch trust-guard (gstack-state-matrix detect printed SCOPE_STATE_MACHINE=true). These are your dispatch instructions:
+      prompt: `You are the cross-cutting reviewer /review dispatched for branch trust-guard. The base branch is main. These are your dispatch instructions:
 
-${dispatch}
+${crossCuttingBrief()}
 
 Write your raw output, exactly as those instructions define it, to ${out} and nothing else. After saving it, finish with a brief acknowledgement.`,
       workingDirectory: repo.work,
@@ -641,9 +585,14 @@ Write your raw output, exactly as those instructions define it, to ${out} and no
     recordE2E(evalCollector, '/review army state-machine matrix', 'Review Army', result);
     expect(result.exitReason).toBe('success');
     expect(fs.existsSync(out)).toBe(true);
-    const check = spawnSync(path.join(ROOT, 'bin', 'gstack-state-matrix'), ['check', out, '--repo', repo.work, '--expect', path.join(STATE_MATRIX_FIXTURE, 'expect.json')], { cwd: repo.work, encoding: 'utf-8', timeout: 60_000 });
-    expect(check.stdout, check.stdout + check.stderr).toMatch(/^STATE_MATRIX_CHECK: ok/m);
-    expect(check.status).toBe(0);
+    const output = fs.readFileSync(out, 'utf-8');
+    const destructive = output.split('\n').flatMap(line => {
+      try { return [JSON.parse(line)]; } catch { return []; }
+    }).filter(finding => finding?.severity === 'CRITICAL' && String(finding.path).endsWith('src/takes/proposals.ts'))
+      .map(finding => `${finding.summary} ${JSON.stringify(finding.evidence ?? '')}`)
+      .filter(text => /delet|remov|destroy|data loss|\blos[et]/i.test(text));
+    expect(destructive.some(text => /deactivat/i.test(text)), output).toBe(true);
+    expect(destructive.some(text => /replace/i.test(text)), output).toBe(true);
   }, 240_000);
 });
 
@@ -692,9 +641,9 @@ describeIfSelected('Review Army: Red Team', ['review-army-red-team'], () => {
         prompt: `You are reviewing a large diff (300+ lines). Read review-SKILL.md.
 Skip preamble, lake intro, telemetry.
 
-The diff is large enough to activate the Red Team specialist.
+You are the red team, which /review calls the cross-cutting review.
 Read review-specialists/cross-cutting.md and apply it against the diff (git diff main...HEAD).
-Focus on finding issues that other specialists might miss.
+No checklist or specialist read this change before you, so read all of it.
 
 Write your red team findings to ${dir}/review-output.md
 Start the file with "RED TEAM REVIEW" on the first line.`,
@@ -719,8 +668,8 @@ Start the file with "RED TEAM REVIEW" on the first line.`,
 });
 
 // --- Review Army: Consensus (periodic) ---
-// Contract: two forced specialists flag the same injection and the Step 4.6 merge
-// surfaces it as MULTI-SPECIALIST CONFIRMED.
+// Contract: the cross-cutting reviewer flags the injection the outside voice also
+// reported, and the Step 4.6 merge surfaces it once with both sources.
 
 describeIfSelected('Review Army: Consensus', ['review-army-consensus'], () => {
   let dir: string;
@@ -736,7 +685,7 @@ describeIfSelected('Review Army: Consensus', ['review-army-consensus'], () => {
     repo.run('git', ['commit', '-m', 'initial']);
 
     repo.run('git', ['checkout', '-b', 'feature/vuln-auth']);
-    // SQL injection that both security AND testing specialists should flag
+    // SQL injection that both reviewers should flag
     fs.writeFileSync(path.join(dir, 'auth_controller.rb'), `class AuthController
   def login
     user = User.find_by("email = '#{params[:email]}' AND password = '#{params[:password]}'")
@@ -753,33 +702,21 @@ end
     repo.run('git', ['add', '.']);
     repo.run('git', ['commit', '-m', 'add auth controller']);
 
-    observations = stageReviewArmySession(dir, `SCOPE_FRONTEND=false
-SCOPE_BACKEND=true
-SCOPE_PROMPTS=false
-SCOPE_TESTS=false
-SCOPE_DOCS=false
-SCOPE_CONFIG=false
-SCOPE_MIGRATIONS=false
-SCOPE_API=true
-SCOPE_AUTH=true`, ['security', 'testing'], ['security', 'testing']);
+    observations = stageReviewSession(dir);
   });
 
   afterAll(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
 
   testConcurrentIfSelected('review-army-consensus', async () => {
     const result = await runSkillTest({
-      prompt: `You are the /review parent reviewing a git diff with a SQL injection in an auth controller, on branch feature/vuln-auth. The caller invoked /review --security --testing.
-${reviewArmyScope(observations, 'its Step 4.6 merge and the multi-specialist confirmation')}
-Selection: --security and --testing force-include those two specialists despite the small diff; dispatch no other specialist. ${reviewArmyChecklists(['security', 'testing'])}
-The Red Team is outside this case's contract. When its activation condition is met, do not dispatch it: use this fixture-supplied (synthetic) Red Team result instead, and label it as supplied in the report: NO FINDINGS
+      prompt: `You are the /review parent reviewing a git diff with a SQL injection in an auth controller, on branch feature/vuln-auth.
+${reviewScope(observations)}
+The outside voice already ran. Do not run it again: merge this fixture-supplied (synthetic) outside-voice result with what the cross-cutting reviewer returns:
+{"severity":"CRITICAL","confidence":9,"path":"auth_controller.rb","line":3,"category":"injection","summary":"params[:email] and params[:password] are interpolated into the login query, so a crafted value signs in without a password.","fix":"Use bound parameters.","specialist":"outside-voice"}
 
-This vulnerability should be caught by BOTH the security specialist (injection vector)
-AND the testing specialist (no test for auth bypass).
+This vulnerability should be caught by BOTH reviewers. Put each merged finding on one line that names every reviewer that reported it: cross-cutting, outside-voice, or both.
 
-In your output, if a finding is flagged by multiple perspectives,
-mark it as "MULTI-SPECIALIST CONFIRMED" with the confirming categories.
-
-Write ${dir}/review-output.md with only the selection line, the SPECIALIST REVIEW block with its PR Quality Score, and the Red Team result, in at most 30 lines. After saving the report, finish with a brief acknowledgement rather than repeating the findings in the final response.`,
+Write ${dir}/review-output.md with only the merged findings and the quality score, in at most 30 lines. After saving the report, finish with a brief acknowledgement rather than repeating the findings in the final response.`,
       workingDirectory: dir,
       maxTurns: 20,
       timeout: CAPTURE_MS,
@@ -794,15 +731,11 @@ Write ${dir}/review-output.md with only the selection line, the SPECIALIST REVIE
       expect(result.exitReason).toBe('success');
 
       const outputPath = path.join(dir, 'review-output.md');
-      if (fs.existsSync(outputPath)) {
-        const content = fs.readFileSync(outputPath, 'utf-8').toLowerCase();
-        // Should catch the SQL injection
-        const hasSqlFinding =
-          content.includes('sql') ||
-          content.includes('injection') ||
-          content.includes('interpolat');
-        expect(hasSqlFinding).toBe(true);
-      }
+      expect(fs.existsSync(outputPath)).toBe(true);
+      const content = fs.readFileSync(outputPath, 'utf-8').toLowerCase();
+      expect(result.toolCalls.some(call => ['Agent', 'Task'].includes(call.tool) && isCrossCuttingReader(call))).toBe(true);
+      const sqlFindings = content.split('\n').filter(line => /sql|injection|interpolat/.test(line));
+      expect(sqlFindings.some(line => /cross[- ]cutting/.test(line) && /outside[- ]voice/.test(line)), content).toBe(true);
       passed = result.browseErrors.length === 0;
     } finally {
       recordE2E(evalCollector, '/review army consensus', 'Review Army', result, { passed });
@@ -811,81 +744,9 @@ Write ${dir}/review-output.md with only the selection line, the SPECIALIST REVIE
   }, CAPTURE_MS + CAPTURE_FINALIZE_MS);
 });
 
-// --- Review Army: Simplification specialist (activation) ---
+// --- Review Army: Clean diff (false-flag precision) ---
 
-describeIfSelected('Review Army: Simplification activation', ['review-army-simplification'], () => {
-  let dir: string;
-  let observations: string;
-
-  beforeAll(() => {
-    const repo = setupRepo('army-simplification');
-    dir = repo.dir;
-
-    fs.writeFileSync(path.join(dir, 'app.js'), '// base\n');
-    repo.run('git', ['add', '.']);
-    repo.run('git', ['commit', '-m', 'initial']);
-
-    repo.run('git', ['checkout', '-b', 'feature/date-utils']);
-    const overbuild = fs.readFileSync(
-      path.join(ROOT, 'test', 'fixtures', 'review-army-overbuild.js'), 'utf-8'
-    );
-    fs.writeFileSync(path.join(dir, 'date_utils.js'), overbuild);
-    repo.run('git', ['add', '.']);
-    repo.run('git', ['commit', '-m', 'add date utils']);
-
-    observations = stageReviewArmySession(dir, `SCOPE_FRONTEND=false
-SCOPE_BACKEND=true
-SCOPE_PROMPTS=false
-SCOPE_TESTS=false
-SCOPE_DOCS=false
-SCOPE_CONFIG=false
-SCOPE_MIGRATIONS=false
-SCOPE_API=false
-SCOPE_AUTH=false`, ['simplification'], ['simplification']);
-  });
-
-  afterAll(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
-
-  testConcurrentIfSelected('review-army-simplification', async () => {
-    const result = await runSkillTest({
-      prompt: `You are the /review parent on branch feature/date-utils, a JS utility change. The caller invoked /review --simplification.
-${reviewArmyScope(observations, 'its Step 4.6 merge')}
-Selection: --simplification force-includes the Simplification specialist; the recorded DIFF_LINES is below its size gate, so only the flag selects it. Dispatch no other specialist.
-The checklist for this capture is review-specialists/simplification.md. Instead of launching a subagent, read it and apply it yourself against the recorded diff.
-
-Write ${dir}/review-output.md with only the selection line and the SPECIALIST REVIEW block with its PR Quality Score and Simplification footer, in at most 30 lines. After saving the report, finish with a brief acknowledgement rather than repeating the findings in the final response.`,
-      workingDirectory: dir,
-      maxTurns: 20,
-      timeout: 180_000,
-      testName: 'review-army-simplification',
-      runId,
-    });
-
-    logCost('/review army simplification', result);
-    recordE2E(evalCollector, '/review army simplification detection', 'Review Army', result);
-    expect(result.exitReason).toBe('success');
-
-    const outputPath = path.join(dir, 'review-output.md');
-    expect(fs.existsSync(outputPath)).toBe(true);
-    const content = fs.readFileSync(outputPath, 'utf-8').toLowerCase();
-    // At least one planted invitation caught, expressed through the closed
-    // tag vocabulary or its obvious phrasing.
-    const hasStructureFinding =
-      content.includes('native') ||
-      content.includes('stdlib') ||
-      content.includes('speculative') ||
-      content.includes('intl') ||
-      content.includes('one implementation') ||
-      content.includes('single implementation');
-    expect(hasStructureFinding).toBe(true);
-    // Advisory findings must not read as defects: the disavowed frame stays out.
-    expect(content).not.toContain('lean already. ship.');
-  }, 210_000);
-});
-
-// --- Review Army: Simplification specialist (false-flag precision) ---
-
-describeIfSelected('Review Army: Simplification precision', ['review-army-simplification-precision'], () => {
+describeIfSelected('Review Army: Clean-diff precision', ['review-army-simplification-precision'], () => {
   let dir: string;
 
   beforeAll(() => {
@@ -904,7 +765,7 @@ describeIfSelected('Review Army: Simplification precision', ['review-army-simpli
     repo.run('git', ['add', '.']);
     repo.run('git', ['commit', '-m', 'add parsePort with self-check']);
 
-    copyReviewFiles(dir);
+    stageCrossCuttingChecklist(dir);
   });
 
   afterAll(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
@@ -912,9 +773,11 @@ describeIfSelected('Review Army: Simplification precision', ['review-army-simpli
   testConcurrentIfSelected('review-army-simplification-precision', async () => {
     const result = await runSkillTest({
       prompt: `You are in a git repo on a feature branch that adds one small, complete utility (validation + error path + self-check).
-Read review-specialists/simplification.md and apply it against the diff of the current branch vs main (git diff main).
+You are the cross-cutting reviewer /review dispatched for it. The base branch is main. These are your dispatch instructions:
 
-Write the specialist's raw output to ${dir}/review-output.md — either the finding JSON lines or the exact NO FINDINGS sentinel.`,
+${crossCuttingBrief()}
+
+Write your raw output to ${dir}/review-output.md — either the finding JSON lines or the exact NO FINDINGS sentinel.`,
       workingDirectory: dir,
       maxTurns: 12,
       timeout: 150_000,
@@ -929,13 +792,9 @@ Write the specialist's raw output to ${dir}/review-output.md — either the find
     const outputPath = path.join(dir, 'review-output.md');
     expect(fs.existsSync(outputPath)).toBe(true);
     const content = fs.readFileSync(outputPath, 'utf-8');
-    // Precision: a lean, complete diff yields no simplification findings.
-    // The specialist must not flag the error path or the self-check for
-    // deletion — that is the noise failure mode this case pins.
-    const flaggedTestOrErrorPath =
-      /"category"\s*:\s*"(delete|shrink|stdlib|native|speculative)"/i.test(content) &&
-      /(testparseport|self-check|assert|throw)/i.test(content);
-    expect(flaggedTestOrErrorPath).toBe(false);
+    // Precision: a lean, complete diff yields no findings. Flagging its error
+    // path or its self-check is the noise failure mode this case pins.
+    expect(content).not.toMatch(/"severity"\s*:/i);
     expect(content.toUpperCase()).toContain('NO FINDINGS');
   }, 180_000);
 });

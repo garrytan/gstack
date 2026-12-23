@@ -70,11 +70,11 @@ sections. Read a section in full before doing its step; do not work from memory.
 | a paid eval case or free shard failed (Steps 5–6) | `sections/measure.md` |
 | auditing test coverage of the diff (Step 7) | `sections/test-coverage.md` |
 | auditing plan completion, verification, and scope drift (Step 8) | `sections/plan-completion.md` |
-| pre-landing review and specialist dispatch (Step 9) | `sections/review-army.md` |
+| pre-landing review (Step 9) | `sections/review-army.md` |
 | exploratory QA before Fix-First (Step 9.2.1) | Use the QA Read directive in `sections/review-army.md` |
 | reusing explicitly skipped shared-code advice (Step 9.3) | `sections/shared-code-reuse.md` |
 | addressing review bot comments on an open PR (Step 10) | `sections/greptile.md` |
-| adversarial review and learnings capture (Step 11) | `sections/adversarial.md` |
+| outside voice and learnings capture (Step 11) | `sections/adversarial.md` |
 | binding reviews and preparing release (Steps 11.5, 12, 14, 14.5, 15) | `sections/release-prep.md` |
 | writing the CHANGELOG entry (Step 13) | `sections/changelog.md` |
 | auditing docs on every ship (Step 14.5) | `sections/documentation.md` |
@@ -98,11 +98,11 @@ If the ask is App Store/TestFlight distribution for an Apple app, read `sections
 > in full. Do not work from memory — that section is the source of truth for this step.
 > **STOP.** Before auditing plan completion, verification, and scope drift (Step 8), Read `sections/plan-completion.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-> **STOP.** Before pre-landing review and specialist dispatch (Step 9), Read `sections/review-army.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
+> **STOP.** Before pre-landing review (Step 9), Read `sections/review-army.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 > **STOP.** Before addressing review bot comments on an open PR (Step 10), Read `sections/greptile.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-> **STOP.** Before adversarial review and learnings capture (Step 11), Read `sections/adversarial.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
+> **STOP.** Before outside voice and learnings capture (Step 11), Read `sections/adversarial.md` relative to the installed `gstack-ship` SKILL.md directory and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Steps 11.5–15: Bind Reviews, Release Prep & Docs Audit

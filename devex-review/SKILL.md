@@ -629,7 +629,7 @@ success for a newer failure. Ship metrics are not review records.
 | Eng Review | `review` or `plan-eng-review` | (DIFF) or (PLAN) |
 | CEO Review | `plan-ceo-review` | — |
 | Design Review | `plan-design-review` or `design-review-lite` | (FULL) or (LITE) |
-| Adversarial | `adversarial-review`, `edge-case-audit`, or legacy `codex-review` | — |
+| Outside voice (code) | `adversarial-review`, `edge-case-audit`, or legacy `codex-review` | — |
 | Outside Voice | `codex-plan-review` from CEO or Eng review | — |
 
 Keep each record's host, source, outside_provider, outside_status and phase.
@@ -671,8 +671,7 @@ Eng Review is required by default; `gstack-config set skip_eng_review true` disa
 Other rows add context, not a substitute for Eng Review:
 - Recommend CEO Review for product/scope decisions, not routine fixes.
 - Recommend Design Review for UI/UX work, not backend, infrastructure or prompt-only work.
-- Adversarial review always includes a native pass. Available, enabled outside
-  challenges supplement it; diffs of 200+ lines also get the structured P1 gate.
+- A code review is the Red Team and the outside voice, nothing else.
 - Outside Voice is the default-on plan review after CEO/Eng review. `codex_reviews`
   disables that extra step. Provider failure uses native fallback and records
   missing outside coverage; this dashboard row never gates shipping.

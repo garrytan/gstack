@@ -1,1 +1,0 @@
-- Added executable dry-run non-dispatch tests for `bin/gstack-ship-release` covering all 24 protected-verb, flag-spelling, and audit-log combinations with independent pre-refusal attempt observation, before/after state snapshots, disconnected-observer inconclusive checks, and an explicit 12-variant regression calibration script.

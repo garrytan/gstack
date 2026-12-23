@@ -23,7 +23,6 @@ import {
   extractSkillBody,
   extractSkillHead,
   REVIEW_E2E_SECTIONS,
-  REVIEW_ARMY_E2E_SECTIONS,
   RETRO_E2E_SECTIONS,
   CODEX_REVIEW_E2E_SECTIONS,
   extractCodexReviewExcerpt,
@@ -296,14 +295,13 @@ describe('error polarity', () => {
 describe('real-skill pins: section lists used by E2E fixtures', () => {
   test('REVIEW_E2E_SECTIONS extracts from review/SKILL.md', () => {
     const out = extractSkillSections(path.join(ROOT, 'review'), REVIEW_E2E_SECTIONS);
-    expect(out).toContain('## Step 4: Critical pass (core review)');
+    expect(out).toContain('## Step 4: Cross-cutting review');
     expect(out).toContain('## Important Rules');
     // Drops the shared preamble and the untested workflow tail.
     expect(out).not.toContain('## Telemetry (run last)');
     expect(out).not.toContain('## Step 5: Fix-First Review');
-    expect(out).not.toContain('review/sections/review-army.md');
-    // Step 4's Evidence-Backed Blocker Gate survives the extraction, and the carved sideways-sweep paragraph lives in full-workflow.md.
-    expect(out).toContain('Evidence-Backed Blocker Gate');
+    // The Evidence-Backed Blocker Gate stays in the skeleton, and the carved sideways-sweep paragraph lives in full-workflow.md.
+    expect(fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8')).toContain('Evidence-Backed Blocker Gate');
     const fullWorkflow = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'full-workflow.md'), 'utf-8');
     expect(fullWorkflow).toContain('Sideways sweep (every finding; reads code OUTSIDE the diff).');
     // Meaningfully smaller than the source.
@@ -311,30 +309,12 @@ describe('real-skill pins: section lists used by E2E fixtures', () => {
     expect(out.length).toBeLessThan(full.length * 0.5);
   });
 
-  test('REVIEW_ARMY_E2E_SECTIONS extracts from review/SKILL.md + carved sections', () => {
-    // /review is carved (T9): the Step 4.5 dispatch body lives in
-    // sections/review-army.md and the Plan Completion Audit in
-    // sections/plan-completion.md — the skeleton keeps only STOP-Read pointers.
-    // The E2E fixture (test/skill-e2e-review-army.test.ts) extracts the
-    // skeleton H2s minus Step 4.5, then appends both section files; this pin
-    // mirrors that exact construction so a section rename or an empty carve
-    // still fails FREE before a paid E2E setup throw.
-    const skeletonSections = REVIEW_ARMY_E2E_SECTIONS.filter(
-      (s) => !s.startsWith('Step 4.5'),
-    );
-    const out = extractSkillSections(path.join(ROOT, 'review'), skeletonSections);
-    expect(out).toContain('## Step 1.5: Scope Drift Detection');
-    expect(out).not.toContain('## Telemetry (run last)');
-
-    const planCompletion = fs.readFileSync(
-      path.join(ROOT, 'review', 'sections', 'plan-completion.md'), 'utf-8');
-    expect(planCompletion).toContain('PLAN COMPLETION AUDIT');
-
-    const army = fs.readFileSync(
-      path.join(ROOT, 'review', 'sections', 'review-army.md'), 'utf-8');
-    expect(army).toContain('## Step 4.5: Review Army — Specialist Dispatch');
-    expect(army).toContain('quality_score');
-    expect(army).toContain('MULTI-SPECIALIST CONFIRMED');
+  test('the carved /review sections keep the cross-cutting dispatch, the merge and the plan audit', () => {
+    const section = (name: string) => fs.readFileSync(path.join(ROOT, 'review', 'sections', name), 'utf-8');
+    expect(extractSkillSections(path.join(ROOT, 'review'), ['Step 1.5: Scope Drift Detection'])).toContain('## Step 1.5: Scope Drift Detection');
+    expect(section('plan-completion.md')).toContain('PLAN COMPLETION AUDIT');
+    expect(section('review-army.md')).toContain('## Step 4: Cross-cutting review');
+    expect(section('review-army.md')).toContain('quality_score');
   });
 
   test('RETRO_E2E_SECTIONS skeleton extracts from retro/SKILL.md + carved section', () => {
@@ -363,7 +343,7 @@ describe('real-skill pins: section lists used by E2E fixtures', () => {
     const codexReview = path.join(ROOT, '.agents', 'skills', 'gstack-review');
     if (!fs.existsSync(path.join(codexReview, 'SKILL.md'))) return; // gitignored artifact, absent in fresh checkouts
     const out = extractSkillSections(codexReview, CODEX_REVIEW_E2E_SECTIONS);
-    expect(out).toContain('## Step 4: Critical pass (core review)');
+    expect(out).toContain('## Step 4: Cross-cutting review');
     expect(out).not.toContain('## Telemetry (run last)');
   });
 

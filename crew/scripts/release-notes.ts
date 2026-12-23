@@ -31,7 +31,7 @@ export interface FragmentSource { pr: number | null; files: string[]; changes: C
 /** The commit that added a version's heading: its pull request (null for a release commit), its files, and the fragments it folded in path order. */
 export interface VersionSource { pr: number | null; files: string[]; fragments: FragmentSource[] }
 export interface NotesSources { versions: Record<string, VersionSource>; error?: string }
-export interface NotesInput { repo: string; name?: string; version: string; date: string; prevVersion: string | null; prevTag: string | null; entries: ChangelogEntry[]; hotfix: boolean; first?: boolean; exception?: Exception | null; sources?: NotesSources }
+export interface NotesInput { repo: string; name?: string; version: string; date: string; prevVersion: string | null; prevTag: string | null; entries: ChangelogEntry[]; hotfix: boolean; first?: boolean; exception?: Exception | null; known?: { failing: string[]; removed: string[] }; sources?: NotesSources }
 
 const REPO_NAME_RE = /^[A-Za-z0-9._-]+$/;
 const REPO_SEGMENT_RE = /^[A-Za-z0-9._:-]+$/;
@@ -251,6 +251,9 @@ export function releaseNotes(n: NotesInput): Notes {
     ...(n.exception ? ['**' + KIND_LABEL[n.exception.kind] + ' release:** `' + n.exception.reason + '` (verified: ' + n.exception.evidence + '). Every version since the previous release ships with it.', ''] : []),
     ...(n.first || !n.prevVersion ? ['First tagged release: the ' + span.length + ' version' + plural + (n.prevVersion ? ' since v' + n.prevVersion : '') + '; the [full changelog](' + changelogUrl + ') has every earlier one.', ''] : []),
     ...GROUPS.filter(([g]) => grouped[g].length).flatMap(([g, title]) => ['### ' + title, '', ...grouped[g], '']),
+    ...(n.known ? ['### Known problems', ''] : []),
+    ...(n.known?.failing.length ? ['These checks fail in this release. They also failed on the stable release it was compared with.', '', ...n.known.failing.map(id => '- `' + id + '`'), ''] : []),
+    ...(n.known?.removed.length ? ['These checks did not pass on an earlier commit and were then removed, so nothing shows the problem is fixed.', '', ...n.known.removed.map(id => '- `' + id + '`'), ''] : []),
     ...(omitted ? [omitted + (omitted === 1 ? ' more change is' : ' more changes are') + ' in the [full changelog](' + changelogUrl + ').', ''] : []),
     (n.prevTag ? '[Compare ' + n.prevTag + '...v' + n.version + '](https://github.com/' + n.repo + '/compare/' + n.prevTag + '...v' + n.version + ') · ' : '') + '[Full changelog](' + changelogUrl + ')',
     '',

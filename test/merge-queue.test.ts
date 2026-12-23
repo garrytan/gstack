@@ -2563,7 +2563,7 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
     expect(repBadEx.landNow).toEqual([]);
     expect(repBadEx.rows[0]!.reasons).toContain('ship_receipt');
 
-    // Red-team #5: empty gate_scan.head '' and review_targeted status !== 'done' or missing gate class block unfetched READY
+    // Red-team #5: empty gate_scan.head '' blocks unfetched READY; an older receipt's targeted record never does
     const emptyScanHeadPull = mkPull(1, {
       headRefOid: B, headRefName: 'work1',
       body: renderReceiptBlock(orderReceipt({
@@ -2584,8 +2584,7 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
       } as any)),
     });
     const repBadTargeted = await inventory(mkUnitApi(badTargetedPull), directTarget, [badTargetedPull], verifiedId, [], undefined, Date.parse('2025-04-03T00:00:00Z'), notesStub);
-    expect(repBadTargeted.landNow).toEqual([]);
-    expect(repBadTargeted.rows[0]!.reasons).toContain('ship_receipt');
+    expect(repBadTargeted.rows[0]!.reasons).not.toContain('ship_receipt');
   }, 45_000);
 
   test('Pass-2 #7: missing GraphQL notes blobs fail closed, missing alias fails closed, malformed freeze fails closed, and gitEnv runs under C locale', async () => {
@@ -2769,6 +2768,17 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
       totalCount: 1, pageInfo: { hasNextPage: false },
       nodes: [{ id: 's1', status: 'COMPLETED', conclusion: 'FAILURE', workflowRun: null, checkRuns: { totalCount: 1 } }],
     }, [passCheck('s1')])).toEqual({ kind: 'fallback', reason: 'failed_suite_needs_gate' });
+    // A later run whose only job was skipped checked nothing, so the failed run before it still counts; a later run that passed replaces it
+    const titleRun = (id: string, databaseId: number, conclusion: string, totalCount: number) => ({
+      id, status: 'COMPLETED', conclusion, checkRuns: { totalCount },
+      workflowRun: { databaseId, runAttempt: 1, event: 'pull_request_target', createdAt: `2025-04-01T00:0${databaseId}:00Z`, workflow: { id: 'W1', name: 'Plain title' } },
+    });
+    const afterFailure = (conclusion: string) => evaluateCheckSuites(
+      { totalCount: 2, pageInfo: { hasNextPage: false }, nodes: [titleRun('F', 1, 'FAILURE', 0), titleRun('L', 2, conclusion, 1)] },
+      [{ ...passCheck('L'), conclusion }],
+    );
+    expect(afterFailure('SKIPPED')).toMatchObject({ kind: 'failed', name: 'Plain title (run 1, no jobs)' });
+    expect(afterFailure('SUCCESS')).toEqual({ kind: 'ok' });
     // Per-suite linked checkSuite.id catches second suite S2 whose runs are missing from rollup even though S1 is present
     expect(evaluateCheckSuites({
       totalCount: 2, pageInfo: { hasNextPage: false },
@@ -2880,31 +2890,38 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
       review_depth: baseRd(), ...over,
     } as any);
 
-    // 1. risk:auth (both via rd.risk and reasons without trailing space) requires targeted auth
+    // 1. risk:auth (both via rd.risk and reasons without trailing space) needs no targeted record
     expect(verifyUnfetchedReceiptDepth(mkReceipt({
       review_depth: baseRd({ reasons: ['risk:auth', 'runtime=10'], risk: ['auth'] }),
-    }), B, DEFAULT_POLICY).some(p => p.includes('required targeted review class auth'))).toBe(true);
+    }), B, DEFAULT_POLICY)).toEqual([]);
 
-    // 2. --declare-risk sets risk:['auth'], declared:['auth'], detected:[] -> must NOT falsely require targeted auth
+    // 2. --declare-risk sets risk:['auth'], declared:['auth'], detected:[] needs none either
     expect(verifyUnfetchedReceiptDepth(mkReceipt({
       review_depth: baseRd({ reasons: ['risk:auth', 'runtime=10'], risk: ['auth'], declared: ['auth'], detected: [] }),
     }), B, DEFAULT_POLICY)).toEqual([]);
 
-    // 3. class:'gate' with gate_scan.tagged === 0 must NOT require targeted 'gate'
+    // 3. class:'gate' with gate_scan.tagged === 0 needs none
     expect(verifyUnfetchedReceiptDepth(mkReceipt({
       review_depth: baseRd({ class: 'gate', gate_scan: { tagged: 0, head: B }, reasons: ['gate-class', 'runtime=10'] }),
     }), B, DEFAULT_POLICY)).toEqual([]);
 
-    // 4. class:'gate' with gate_scan.tagged === 1 without review_targeted MUST block
+    // 4. class:'gate' with gate_scan.tagged === 1 needs none, and a class below gate still blocks
     expect(verifyUnfetchedReceiptDepth(mkReceipt({
       review_depth: baseRd({ class: 'gate', gate_scan: { tagged: 1, head: B }, reasons: ['gate-class', 'runtime=10'] }),
-    }), B, DEFAULT_POLICY).some(p => p.includes('required targeted review class gate'))).toBe(true);
+    }), B, DEFAULT_POLICY)).toEqual([]);
+    expect(verifyUnfetchedReceiptDepth(mkReceipt({
+      review_depth: baseRd({ class: 'code', depth: 'light', gate_scan: { tagged: 1, head: B }, reasons: ['runtime=10'] }),
+    }), B, DEFAULT_POLICY).some(p => p.includes('below required full depth'))).toBe(true);
 
-    // 5. Classifier error in rd.reasons (error:scope_error) forces all four targeted classes
+    // 5. Classifier error in rd.reasons (error:scope_error) still needs full depth, with or without an older targeted record
     expect(verifyUnfetchedReceiptDepth(mkReceipt({
       review_depth: baseRd({ reasons: ['error:scope_error', 'runtime=10'] }),
       review_targeted: { status: 'done', classes: ['gate'] },
-    }), B, DEFAULT_POLICY).some(p => p.includes('required targeted review class'))).toBe(true);
+    }), B, DEFAULT_POLICY)).toEqual([]);
+    expect(verifyUnfetchedReceiptDepth(mkReceipt({
+      review_depth: baseRd({ depth: 'light', reasons: ['error:scope_error', 'runtime=10'] }),
+      review_targeted: { status: 'done', classes: ['money', 'gate', 'auth', 'secret'] },
+    }), B, DEFAULT_POLICY).some(p => p.includes('below required full depth'))).toBe(true);
     expect(verifyUnfetchedReceiptDepth(mkReceipt({
       review_depth: baseRd({ reasons: ['error:scope_error', 'runtime=10'] }),
       review_targeted: { status: 'done', classes: ['money', 'gate', 'auth', 'secret'] },

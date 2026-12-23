@@ -137,6 +137,7 @@ export function evaluateCheckSuites(
     workflowKey(o) !== '' &&
     workflowKey(o) === workflowKey(w) &&
     isNewerSuite(o, w) &&
+    String(o.conclusion ?? '').toUpperCase() !== 'SKIPPED' &&
     (started(o) || (o.status.toUpperCase() === 'COMPLETED' && String(o.conclusion ?? '').toUpperCase() !== 'CANCELLED'));
 
   for (const s of wfSuites) {

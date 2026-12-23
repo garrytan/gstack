@@ -49,8 +49,9 @@ by a daily pass; nothing is retried into green.
   ruled note in its own voice only where the repository's or crew's policy explicitly
   delegates that ruling ([ship-policy.md](../../docs/ship-policy.md#ruled-notes),
   [gate dispositions](../../docs/ship-policy.md#gate-dispositions)). It
-  archives only its own crew threads, each when its plan for that thread says the work is
-  done and never while it still owns open work ([No orphaned work](#no-orphaned-work)); it
+  archives only its own crew threads, each when every step the owner approved for it is
+  delivered, handed back, dropped by the owner or owned elsewhere, and never while it still
+  owns open work ([No orphaned work](#no-orphaned-work)); it
   knows each thread's next step, so nobody else archives them. A thread outside
   every crew belongs to the owner and stays as it is: no Captain archives it, flags it or
   lists it for archiving unless the owner asks, even when the Captain's own automation
@@ -183,6 +184,14 @@ invalidates an already-approved plan's premise while scope stays unchanged, or a
 owner-only decision, and it brings each decision with a plain-language explanation of every
 option: what it is, why it matters, what each answer does, and what it costs. A gate code
 or a tool's result line alone is not an ask.
+
+**Before you stop on unfinished work,** answer this in your report: *What useful work can
+still be done safely while you wait? If none, who will resume this task, and what event will
+trigger it?* Do the safe work first, unless a hard stop, the owner's pause or another
+thread's ownership rules it out; "none" is a fine answer. Name only someone who has been
+told. If you can't name both the person and the event, say so and tell the controller, who
+finds the step an owner before the thread stops ([No orphaned work](#no-orphaned-work)). The
+question gives no new permission.
 
 When a mid-build finding invalidates an approved plan's premise (for example, a setting
 the plan turns on was deliberately disabled to prevent another failure, or the goal is
@@ -328,6 +337,19 @@ successor when X happens" comes true. In November 2026 gbrain's queue reached 22
 partly this way: eight trains and a finished feature sat for 1 to 8 days with no owner,
 went stale and conflicting, and started to look like junk.
 
+- **Every approved step has a live owner.** In the turn the owner approves a plan or a card,
+  list each step they approved, going live included. Each step belongs to a live thread that
+  is doing it or has accepted it with a date, or to the Captain or another live owner who has
+  been told, on an issue of its own that gives a date or says what starts it. Once a step is
+  merged, going live still needs an owner. One issue for the whole plan doesn't count, and
+  neither does a line in the notes. Unless the owner set the wait, tell them what the step is
+  behind, and tell them in the same turn if that changes, whoever changed it.
+- **A step closes only when it is delivered, handed back or dropped by the owner.** Handed
+  back means the owner has been told what blocks it. When a person will use the step, the
+  proof is a passing `gstack-first-use` check on the delivered build, or a written record
+  that someone other than the builder finished that person's task on it, signed in the way
+  that person will. A stand-in sign-in, a key added by a test or a local copy leaves the step
+  open, with the missing part named. A library or an internal script closes on its own tests.
 - **Never archive a thread that holds an open PR (R91).** A thread stays, idle if need be,
   until every PR it opened or carries is merged or closed. Work that has to move gets its
   successor started first, and the successor subscribes to every open PR (the
@@ -419,8 +441,13 @@ the PRs waiting to merge.
 
 ## Plan before build
 
-A lane that builds something plans first. Its first act after the session-start install
-check, before any product code, is a `/autoplan` run on its brief, sized to the work. A
+A lane that builds a substantive feature, architectural change, or external integration
+plans first — triggering `/autoplan` automatically with Phase 0.25 prior-art grounding
+**regardless of UI or DX scope** (`gstack-autoplan classify --plan <plan.md>` emits the
+deterministic `PRIOR_ART:` tier and ceilings; bug fixes `--kind fix`, trivial reversible
+changes, and small mechanical `<= 5`-file no-risk refactors skip with zero ceremony). Its
+first act after the session-start install check, before any product code, is a `/autoplan`
+run on its brief, sized to the work. A
 brand-new app is the exception: it skips `/autoplan`'s review chain for one approved page
 naming the first five things the owner will do on day one, proves a working slice of it for
 at most $250 and 3 threads before fanning out into a bigger multi-thread build
@@ -797,7 +824,7 @@ anything else goes to a repair lane. An infra-only census earns one re-dispatch.
 backstop gate runs on every push to the base branch and freezes the queue when it finds
 a tree no green train covered; one repair PR at its exact head clears the freeze. A
 policy with a `release_gate` block swaps that per-push backstop for one full gate on main
-every 8 hours, whose red verdict holds the stable release instead of freezing the queue
+every 8 hours, whose red verdict keeps that commit out of stable instead of freezing the queue
 ([ship-policy.md#release-gate](../../docs/ship-policy.md#release-gate)).
 
 **Wave PRs when the queue is long.** Every slot pays its own

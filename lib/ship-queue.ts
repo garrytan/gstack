@@ -39,6 +39,7 @@ import { bindShippedReceipt } from './ship-receipt-depth';
 import { isUnavailable, loadPolicyFromBase, type LoadedPolicy } from './ship-policy';
 import { finishPlanLine, readyPlan } from './plan-record';
 import { unresolvedCapStopAt } from './branch-review-rounds';
+import { shareHoldsWithPr } from './owner-hold';
 import {
   QUEUE_DIR_REL, applyStampPatch, commitForTree, currentAttempt, git, listAttempts, recomputeMergeTree, sha256, writeJsonAtomic,
   type AttemptRecord, type QueueFailure,
@@ -203,7 +204,7 @@ function supersededLines(runs: Array<Record<string, unknown>>, judged: Array<Rec
  * check unless a later run of the same workflow at this head replaced it; that run's own checks then count (Plain
  * title on #4225 failed with no jobs and passed two minutes later; gstack-evals#303's second sealed run had no later one).
  * A later run replaces it only once that run has check runs or has finished; while it is still queued with no jobs the
- * failure still counts. A run cancelled before any job never ran: a concurrency group cancels a pending run when a newer
+ * failure still counts, and a later run whose jobs were all skipped checked nothing, so it replaces nothing. A run cancelled before any job never ran: a concurrency group cancels a pending run when a newer
  * one at another SHA arrives (the main backstop at 526f604f911e), so it is not counted. "Has jobs" means its suite is in
  * latestSuites (its latest attempt ran jobs), so a passing first attempt never hides a rerun that failed with no jobs; a
  * suite whose earlier-attempt runs already count a failure (judged) adds no second entry.
@@ -220,7 +221,7 @@ export function joblessRuns(latestSuites: Set<string>, judged: Array<Record<stri
     const wEv = ev(w);
     return (oEv === 'pull_request' && (wEv === 'workflow_dispatch' || !wEv)) || (wEv === 'workflow_dispatch' && (!oEv || oEv === 'pull_request'));
   };
-  const replaces = (o: Record<string, unknown>, w: Record<string, unknown>) => o !== w && workflow(o) === workflow(w) && !crossEventBlocked(o, w) && newer(o, w) && (started(o) || (o.status === 'completed' && o.conclusion !== 'cancelled'));
+  const replaces = (o: Record<string, unknown>, w: Record<string, unknown>) => o !== w && workflow(o) === workflow(w) && !crossEventBlocked(o, w) && newer(o, w) && o.conclusion !== 'skipped' && (started(o) || (o.status === 'completed' && o.conclusion !== 'cancelled'));
   return workflowRuns
     .filter(w => w.status === 'completed' && !['success', 'skipped', 'neutral', 'cancelled'].includes(String(w.conclusion)) && !started(w) && !failedSuites.has(String(w.check_suite_id ?? '')))
     .filter(w => !workflow(w) || !workflowRuns.some(o => replaces(o, w)))
@@ -360,6 +361,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
     return fail({ code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing gstack-ship-queue ready from an experimental lab session (would write shared remote READY receipts); roll back to stable gstack first' }, [], 'none');
   }
   const run = PREGATE_OUT_REL;
+  for (const line of shareHoldsWithPr(ctx.repoRoot, o.pr)) process.stderr.write(`gstack-ship-queue ready: ${line}\n`);
   const unfetched = refreshBase(ctx);
   if (unfetched) return fail(unfetched, [], run);
   const policy = loadBasePolicy(ctx);
@@ -463,7 +465,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   if (gate && !gate.ok) return fail({ code: 'QUEUE_GATE_MISSING', message: `full_e2e is set and no passing gate is bound to ${head.slice(0, 12)}: ${gate.line}` }, lines, run);
   if (!receipt.ok) return fail({ code: receipt.code, message: receipt.message }, lines, run);
   if (gates?.failure) return fail(gates.failure, lines, run);
-  if (capStop.blocked) return fail({ code: 'QUEUE_NOT_READY', message: capStop.reason }, lines, run);
+  if (capStop.blocked) return fail({ code: 'QUEUE_NOT_READY', message: capStop.reason, ...(capStop.fix ? { fix: capStop.fix } : {}) }, lines, run);
   if (waveHold) return fail(waveHold, lines, run);
   if (stalled.length) return fail({ code: 'QUEUE_NOT_READY', message: `the trial merges (rule 14) ran out of time waiting on git fetch ${ctx.remote ?? 'origin'} ${stalled.join(' ')}`, fix: `fetch those refs by hand (git fetch ${ctx.remote ?? 'origin'} <ref>), then rerun ready; GSTACK_TRIAL_FETCH_TIMEOUT_MS raises the limit` }, lines, run);
   const plan: ReturnType<typeof readyPlan> = policy.policy.train ? {} : readyPlan({ cwd: ctx.repoRoot, env: process.env, body: info.body ?? '', policyValue: policy.policy.plan_record, changed, fragmentsDir: policy.policy.changelog_fragments?.dir, finishLine: finishPlanLine(ctx.repoRoot, info.headRefName, head) });

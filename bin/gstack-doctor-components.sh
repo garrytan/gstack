@@ -398,6 +398,7 @@ gstack_result_anchor() {
     PUSH_REJECTED) printf '%s' 'push-rejected' ;;
     PUSH_GIT_FAILED) printf '%s' 'push-git-failed' ;;
     SPAWN_OUTPUT_INCOMPLETE) printf '%s' 'spawn-output-incomplete' ;;
+    REVIEW_RECORDS_MISSING) printf '%s' 'review-records-missing' ;;
     RECEIPT_REVIEW_INCOMPLETE) printf '%s' 'receipt-review-incomplete' ;;
     STAGE_RESUME_STALE_TREE) printf '%s' 'stage-resume-stale-tree' ;;
     REVIEW_FINISH_TOKEN_MISSING) printf '%s' 'review-finish-token-missing' ;;
@@ -479,6 +480,7 @@ gstack_result_anchor() {
     ARTIFACT_OWNER_WORDS) printf '%s' 'artifact-owner-words' ;;
     CROSSFIRE_FLAG_INVALID) printf '%s' 'crossfire-flag-invalid' ;;
     CROSSFIRE_COVERAGE_DEGRADED) printf '%s' 'crossfire-coverage-degraded' ;;
+    PRIOR_ART_CHECK_FAILED) printf '%s' 'prior-art-check-failed' ;;
     AUTOPLAN_INTERNAL) printf '%s' 'autoplan-internal' ;;
     BROWSE_TAB_UNRECOVERABLE) printf '%s' 'browse-tab-unrecoverable' ;;
     BROWSE_SESSION_INVALID) printf '%s' 'browse-session-invalid' ;;
@@ -911,6 +913,7 @@ gstack_result_doc() {
     PUSH_REJECTED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PUSH_GIT_FAILED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     SPAWN_OUTPUT_INCOMPLETE) printf '%s' 'docs/troubleshooting.md' ;;
+    REVIEW_RECORDS_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
     RECEIPT_REVIEW_INCOMPLETE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     STAGE_RESUME_STALE_TREE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     REVIEW_FINISH_TOKEN_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
@@ -992,6 +995,7 @@ gstack_result_doc() {
     ARTIFACT_OWNER_WORDS) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CROSSFIRE_FLAG_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CROSSFIRE_COVERAGE_DEGRADED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    PRIOR_ART_CHECK_FAILED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     AUTOPLAN_INTERNAL) printf '%s' 'crew/docs/troubleshooting.md' ;;
     BROWSE_TAB_UNRECOVERABLE) printf '%s' 'docs/troubleshooting.md' ;;
     BROWSE_SESSION_INVALID) printf '%s' 'docs/troubleshooting.md' ;;
