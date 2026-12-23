@@ -115,7 +115,9 @@ characters, the part of a description Hermes's skills index shows.
 
 Every gstack skill starts with a command in its Preamble (`gstack-skill-start`) that sets up the session: whether it runs unattended, questions, consent, upgrade checks. In OpenClaw and Hermes, agents read gstack's skills but almost never run that command (1 start in 29 chances in harness tests). The start hook is a small `gstack-start` plugin that puts one note of about 210 characters on every user turn, telling the agent to run that command first, exactly as written, with no pipe.
 
-It is on by default (gstack-evals#369: a line on the prompt naming a skill got Opus 5.5 to load it in 58 of 60 sessions, where a skill relying on its description loaded in 0 of 60). Turning it on changes the harness's own settings:
+It is on by default. In tests of this hook on Opus 5.5 (harness-evals#214 and #226, November 2026), the OpenClaw agent ran the start command in 16 of 16 trials with it and 1 of 16 without. The Hermes agent ran it in 8 of 16 trials against 0 of 16, and all 8 were on one of the two tasks. The tests show that the command runs, not that the work gets better: tasks succeeded in 16 of 16 trials with and without the hook.
+
+Turning it on changes the harness's own settings:
 
 | | OpenClaw | Hermes |
 |---|---|---|

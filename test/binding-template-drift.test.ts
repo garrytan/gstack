@@ -97,10 +97,11 @@ describe('content-binding template drift', () => {
   });
 
   test('diff callers capture before reading and consume the original token', () => {
-    const review = rendered('review/sections/full-workflow.md');
-    expect(review).toContain('gstack-review-log --start review\ngit diff "$DIFF_BASE"');
-    expect(review).toContain('--finish REVIEW_START');
-    expect(review).toContain('"completed":COMPLETED,"converged":CONVERGED,"cycles":CYCLES');
+    const review = rendered('review/SKILL.md');
+    expect(review.indexOf('gstack-review-log --start review')).toBeGreaterThan(-1);
+    expect(review.indexOf('gstack-review-log --start review')).toBeLessThan(review.indexOf('Read `git diff "$DIFF_BASE"`'));
+    expect(review).toContain('--finish <token>');
+    expect(review).toContain('"completed":<B>,"converged":<B>');
     const army = rendered('ship/sections/review-army.md');
     expect(army).toContain('Capture `REVIEW_START` before reading the diff, in this exact order');
     expect(army).toContain('--finish REVIEW_START');

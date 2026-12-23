@@ -39,18 +39,7 @@
         "plan-mode-no-op",
         "plan-review-prosons-format",
         "plan-review-report",
-        "review-army-delivery-audit",
         "review-dashboard-via",
-        "review-exploratory-small-cli",
-        "shared-libs-review-index-flags",
-        "shared-libs-review-lifecycle",
-        "shared-libs-review-path-eligibility",
-        "shared-libs-review-prior-coverage",
-        "shared-libs-review-revalidation",
-        "ship-exploratory-late-input",
-        "ship-exploratory-plan-checks",
-        "ship-exploratory-small-cli",
-        "ship-exploratory-unavailable",
         "ship-skipped-queued-finding"
       ],
       "llmJudge": []
