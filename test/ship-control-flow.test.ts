@@ -41,7 +41,7 @@ describe('ship source controller', () => {
   });
 
   test('the review plan drives the repeat, and Step 11.5 binds the Red Team record, not an earlier outside read', () => {
-    const decide = review.slice(review.indexOf('### Decide whether to repeat Step 9'), review.indexOf('**Required-probe parent gate:**'));
+    const decide = review.slice(review.indexOf('### Decide whether to repeat Step 9'), review.indexOf('**Required-check gate:**'));
     for (const flag of ['--fixed-blocking', '--fixed-below', '--blocking-open', '--touched-gate', '--critical-found', '--adversarial-ran', '--reviewed-numbers <fp>']) expect(decide).toContain(flag);
     expect(decide).toContain('its `NEXT:` alone picks the next decision: `stop` 2, `full` 3, `done` 4, `platform` 4.');
     expect(compact(read('ship/sections/adversarial.md.tmpl'))).toContain("**Step 9's last full-pass plan governs this step:** run the outside voice only on its `DISPATCH: outside-voice` line");
@@ -71,7 +71,7 @@ describe('ship source controller', () => {
     expectMentions(text, [['not', 'permission', 'children']], 'text');
     expect(review).toContain('**No edits in this pass:**');
     expectMentions(review, [['only', 'continue', 'clears']], 'review');
-    expectMentions(review, [['block', 'failed/unavailable', 'continuation']], 'review');
+    expectMentions(review, [['blocks', 'failed', 'could not run', 'continuation']], 'review');
     expectMentions(review, [['cannot', 'test/security', 'independent']], 'review');
     expectMentions(text, [['never', 'approvals', 'expands']], 'text');
     expect(text).not.toContain('eligible zero-edit pass');
@@ -196,7 +196,7 @@ describe('ship source controller', () => {
     const noPlan = compact(text.slice(text.indexOf('**No plan file found:**')));
     expectMentions(noPlan, [['only', 'completion', 'audit']], 'noPlan');
     expect(noPlan).toContain('Step 8.1');
-    expect(noPlan).toMatch(/Step 9 QA still runs/i);
+    expect(noPlan).toMatch(/then Step 9\./);
     expect(noPlan).not.toContain('Skip entirely');
   });
 
@@ -207,7 +207,7 @@ describe('ship source controller', () => {
     expect(positions.every(position => position >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a,b) => a-b));
     expect(text).toContain('must match, with `review_freshness` `CURRENT`');
-    expectMentions(text, [['does not', 'failed', 'probes']], 'text');
+    expectMentions(text, [['does not', 'failed', 'checks']], 'text');
   });
 
   test('late classification and docs freshness are ordered decisions, not metadata assumptions', () => {
@@ -258,12 +258,12 @@ describe('ship source controller', () => {
     expectMentions(fixes, [['before', 'affected', 'pending']], 'fixes');
     expectMentions(fixes, [['approval', 'pre-existing', 'verified']], 'fixes');
     expectMentions(decisions.slice(positions[3]), [['only', 'continue', 'clears']], 'decisions.slice(positions[3])');
-    expectMentions(review, [['never', 'inconclusive', 'required']], 'review');
+    expectMentions(review, [['could not run', 'not run', 'never passes']], 'review');
   });
 
   test('comment fixes resume triage and preserve settled approvals and replies', () => {
     const section = compact(read('ship/sections/greptile.md.tmpl'));
-    expectMentions(review, [['before', 'complete', 'applying']], 'review');
+    expectMentions(review, [['before', 'finish', 'applying']], 'review');
     expectMentions(section, [['no', 'continue', 'queued']], 'section');
     expectMentions(section, [['does not', 'optional', 'triage']], 'section');
     expect(section).not.toContain('return to Step 9');
@@ -305,7 +305,7 @@ describe('ship source controller', () => {
     const binding = compact(entry.slice(bindingStart, entry.indexOf('## Step 12:')));
     for (const field of ['skill:"review"', 'via:"ship"', 'review_binding.start_wtree', 'review_binding.end_wtree', '`review_freshness` `CURRENT`']) expect(binding).toContain(field);
     expectMentions(binding, [['never', 'attach', 'tokens']], 'binding');
-    expectMentions(binding, [['does not', 'failed', 'probes']], 'binding');
+    expectMentions(binding, [['does not', 'failed', 'checks']], 'binding');
     expect(binding).toContain('`9 → 10 → 11 → 11.5` before Step 12');
   });
 

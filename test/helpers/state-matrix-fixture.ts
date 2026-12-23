@@ -12,7 +12,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 export const STATE_MATRIX_FIXTURE = path.resolve(import.meta.dir, '..', 'fixtures', 'state-matrix-6792');
-export const STATE_MACHINES_CHECKLIST = path.resolve(import.meta.dir, '..', '..', 'review', 'specialists', 'state-machines.md');
 
 export interface StateMatrixRepo { root: string; work: string; git: (...args: string[]) => string }
 

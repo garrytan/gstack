@@ -21,7 +21,7 @@ const wholeBytes = (file: string) => {
 };
 
 describe('the parts manifest', () => {
-  // Value: protects=the parent gets every byte of review-army.md, adversarial.md, documentation.md and review/checklist.md exactly once, and Steps 8.1-8.2 whole, so moving the reads into phase programs loses nothing; fails_when=a heading split skips or repeats bytes, a section grows past what one return can carry, or a part is scheduled after the phase that first uses it;
+  // Value: protects=the parent gets every byte of review-army.md, adversarial.md, and documentation.md exactly once, and Steps 8.1-8.2 whole, so moving the reads into phase programs loses nothing; fails_when=a heading split skips or repeats bytes, a section grows past what one return can carry, or a part is scheduled after the phase that first uses it;
   //   why_new=C5 moved section reads from prose into a bin; seam=none; no_claim=what the parent does with the text
   test('whole files are covered byte for byte once, Steps 8.1-8.2 are exact, parts fit one return and run in phase order', () => {
     for (const f of WHOLE) {

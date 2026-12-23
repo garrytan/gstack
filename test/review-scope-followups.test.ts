@@ -30,28 +30,3 @@ describe('late defers from Step 11', () => {
     expect(reviewFreshness({ ...late, skill: 'review' }, 'abc')?.status).toBe('UNVERIFIED');
   });
 });
-
-describe('checklist rules with ids (docs/review-policy.md)', () => {
-  const checklist = fs.readFileSync(path.resolve(import.meta.dir, '../review/checklist.md'), 'utf8');
-  const policy = fs.readFileSync(path.resolve(import.meta.dir, '../docs/review-policy.md'), 'utf8');
-  const section = (first: string, last: string) => checklist.slice(checklist.indexOf(first), checklist.indexOf(last));
-
-  test('prereg-with-results is a Pass 1 gate-integrity ASK finding about the pairing, repaired by a split', () => {
-    const gate = section('#### Gate Integrity', '#### Approval Classes and Data Repairs');
-    expect(gate).toContain('`prereg-with-results`, ASK');
-    expect(gate).toMatch(/preregistration .*results, scores or verdict/);
-    expect(gate).toContain('the finding is the pairing, not either half');
-    expect(gate).toMatch(/split them \(the preregistration lands first/);
-    expect(policy).toContain('`prereg-with-results` (Pass 1, Gate Integrity, ASK)');
-  });
-
-  test('test-keyboard-count-loop is a Pass 2 informational rule that keeps a counted loop only when the count is the behavior', () => {
-    const pass2 = section('### Pass 2 — INFORMATIONAL', '## Sideways sweep');
-    expect(pass2).toContain('#### Keyboard-Count Test Loops');
-    expect(pass2).toContain('(`test-keyboard-count-loop`)');
-    expect(pass2).toContain('Locate the target by role, label or test id');
-    expect(pass2).toContain('a counted loop stays only when the count itself is the behavior under test');
-    expect(policy).toContain('`test-keyboard-count-loop` (Pass 2, informational)');
-    expect(policy).toContain('gstack-coauthor-trailers');
-  });
-});

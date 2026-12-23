@@ -55,7 +55,7 @@ describe('docs-audit edits to code-classed policy prose (GST-1276: #3970, #3985)
     expect(lineOf(ask.stdout, 'STOP')).toContain(`bounded edits since review in ${rel} (audit prose)`);
     const packet = packetOf(ask.stdout);
     expect(fs.readFileSync(packet, 'utf8')).toContain('the binary exclusion is plain docs carry');
-    expect(fs.readFileSync(packet, 'utf8')).toContain('## money');
+    expect(fs.readFileSync(packet, 'utf8')).toContain('Hard-block security, data-loss, and authority boundary');
     const unbound = finish(f, reviewed, post, ['--reviewed-base', reviewedBase, '--context-reviewed', record(f, [rel], null)]);
     expect([unbound.status, lineOf(unbound.stdout, 'STOP')]).toEqual([3, expect.stringContaining('packet_sha256')]);
     const ok = finish(f, reviewed, post, ['--reviewed-base', reviewedBase, '--context-reviewed', record(f, [rel], packet)]);
@@ -86,9 +86,9 @@ describe('docs-audit edits to code-classed policy prose (GST-1276: #3970, #3985)
     const c = finish(big.f, big.reviewed, big.post, ['--reviewed-base', big.reviewedBase]);
     expect([c.status, lineOf(c.stdout, 'ROUTE_BOUNDED_REFUSED')]).toEqual([3, expect.stringContaining('changed 22 lines since review (at most 20)')]);
 
-    const gate = audited('review/specialists/targeted.md');
+    const gate = audited('review/specialists/cross-cutting.md');
     const d = finish(gate.f, gate.reviewed, gate.post, ['--reviewed-base', gate.reviewedBase]);
-    expect([d.status, lineOf(d.stdout, 'STOP')]).toEqual([3, behaviorStop('review/specialists/targeted.md')]);
+    expect([d.status, lineOf(d.stdout, 'STOP')]).toEqual([3, behaviorStop('review/specialists/cross-cutting.md')]);
   });
 });
 

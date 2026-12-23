@@ -104,7 +104,7 @@ const HELP = `gstack-review-plan — the review depth of the next /ship step (do
   --allow-repo-commands     authorize executing base-declared review_built commands in isolated staging (default reads cache offline)
 
 Readers: code and tests get two, the Red Team and the outside voice, under every review.panel setting; docs get the outside voice
-when they publish numbers and both on risk class. After a fix the Red Team alone reads the range.
+when they publish numbers and both on risk class. After a fix that changes code, both read the fix range.
  review.platform on (any panel): a light diff with no numeric claims whose PR
 carries capy-ai[bot]'s review at HEAD plans NEXT: platform and a planned SKIP for every reader.
 Depth (R51, risk not size): full on gate class, a risk class (money, auth, secret, security, data, review.risk_paths) or any DEPTH_ERROR;

@@ -103,25 +103,6 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     expect(briefs.outside).toContain(USER_TEXT_RULE);
   });
 
-  test('review/specialists/security.md flags concrete harms only while keeping all security categories', () => {
-    const sec = flat(read('review/specialists/security.md'));
-    expect(sec).toMatch(/Scope Boundary — Concrete Harm Only/i);
-    expect(sec).toMatch(/concrete named harm/i);
-    expect(sec).toMatch(/denial of service or availability loss/i);
-    expect(sec).toMatch(/policy not yet confirmed/i);
-    for (const heading of [
-      '### Input Validation at Trust Boundaries',
-      '### Auth & Authorization Boundary Enforcement',
-      '### Input Validation & Interpolation Safety (beyond SQL)',
-      '### Cryptographic Misuse',
-      '### Secrets Exposure',
-      '### XSS via Escape Hatches',
-      '### Deserialization',
-    ]) {
-      expect(sec, heading).toContain(heading);
-    }
-  });
-
   test('capy/skill/gstack/captain.md enforces rules 1-4 and verbatim bulk-approval relay', () => {
     const cap = flat(read('capy/skill/gstack/captain.md'));
     expect(cap).toMatch(/Never invent scope, data, or compliance restrictions/i);

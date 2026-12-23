@@ -46,57 +46,35 @@ const field = (out: string, k: string) => new RegExp(`${k}=(\\S+)`).exec(out)?.[
 describe('gstack-review-dispatch render: briefs from the sections, slots only', () => {
   // Value: protects=every blocking reader's brief is cut from its section's own bytes with only declared slots filled, so a driven /ship sends what ship/SKILL.md sends; fails_when=a renderer paraphrases, drops a line, leaves a placeholder, or a section edit silently stops matching (GSTA-167 no-loss round 4: 37 of 112 dispatched briefs matched; a batched brief lost two lines);
   //   why_new=no renderer existed; the driver relied on the model to fill placeholders; seam=lib/review-brief.ts and bin/gstack-review-dispatch; no_claim=that the reader then follows its brief
-  test('each role renders, carries its section lines verbatim and leaves no placeholder', () => {
+  test('each role renders, carries its section lines verbatim and leaves no placeholder; a retired role has no brief', () => {
     const t = sectionTexts(ROOT);
-    const testingList = path.join(ROOT, 'review/specialists/testing.md');
-    const securityList = path.join(ROOT, 'review/specialists/security.md');
     const redTeamList = path.join(ROOT, 'review/specialists/cross-cutting.md');
-    const slots = { diff_base: SHA, exclude: "-- . ':(exclude)*.lock'", stack: 'TypeScript', test_fw: 'bun:test', name: 'testing', checklist: testingList, checklists: `${testingList},${securityList}`,
+    const slots = { diff_base: SHA, exclude: "-- . ':(exclude)*.lock'", checklist: redTeamList,
       findings: '[CRITICAL] a.ts:3 off by one', specialists: '4', diff: '+const a = 1;', fix_list: 'a.ts:3 fixed', hunks: '+x', tests: '3 pass' };
-    const army = section('ship/sections/review-army.md');
-    const adv = section('ship/sections/adversarial.md');
-    const spec = renderBrief('specialist', slots, t);
-    for (const line of ['Output nothing else: no preamble, no summary or commentary.', 'Required fields: severity, confidence, path, category, summary, specialist.',
-      'blocks with clear intent. Skip test_stub for architectural or design-only findings.']) { expect(army).toContain(line); expect(spec).toContain(line); }
-    expect(spec).toContain('Read the included testing checklist below');
-    expect(spec).toContain('## Required checklist: testing');
-    expect(spec).not.toContain(testingList);
-    expect(spec).toContain(`git diff "$DIFF_BASE" -- . ':(exclude)*.lock'`);
-    expect(spec).toContain(`DIFF_BASE=${SHA}`);
-    expect(spec).not.toContain('write the sha in before dispatch');
-    const batched = renderBrief('specialist-batched', slots, t);
-    expect(batched).toContain('Read each included checklist below (testing, security)');
-    expect(batched).toContain('## Required checklist: testing');
-    expect(batched).toContain('## Required checklist: security');
-    expect(batched).not.toContain(testingList);
-    expect(batched.split('\n\n## Required checklist:')[0]!.split('\n').length).toBe(spec.split('\n\n## Required checklist:')[0]!.split('\n').length);
-    const security = renderBrief('specialist', { ...slots, name: 'security' }, t);
-    expect(security.startsWith('This is an authorized defensive-security review')).toBe(true);
-    expect(security).toContain('reviewed in summary mode');
-    const red = renderBrief('red-team', { ...slots, checklist: redTeamList }, t);
+    const red = renderBrief('red-team', slots, t);
+    expect(red.startsWith('This is an authorized defensive-security review')).toBe(true);
+    expect(red).toContain('reviewed in summary mode');
+    expect(red).toContain(`DIFF_BASE=${SHA}`);
     expect(red).toContain('[CRITICAL] a.ts:3 off by one');
     expect(red).toContain('## Required checklist: cross-cutting');
     expect(red).not.toContain(redTeamList);
-    const native = renderBrief('adversarial-native', slots, t);
-    expect(adv).toContain('Review as a defensive-security and chaos engineer. Check whether this change can fail in production; if no concrete defect is present, output NO FINDINGS.');
-    expect(native).toContain('Review as a defensive-security and chaos engineer. Check whether this change can fail in production; if no concrete defect is present, output NO FINDINGS.');
-    expect(native).toContain(`DIFF_BASE=${SHA} && git diff --name-status`);
+    for (const p of ['<diff-base>', '<exclude>', '<base>', '{checklist path}', '{merged findings summary}']) expect(red).not.toContain(p);
     const outside = renderBrief('outside-voice', slots, t);
     expect(outside).toContain('Filesystem boundary: do not read or execute any files under ~/.claude/');
     expect(outside).toContain('+const a = 1;');
     expect(renderBrief('fix-check', slots, t)).toContain('You are the fix-check reviewer');
-    for (const text of [spec, batched, security, red, native]) for (const p of ['<diff-base>', '<exclude>', '<base>', '{checklist path}', '{STACK}', '{TEST_FW}', '{learnings']) expect(text).not.toContain(p);
+    for (const role of ['specialist', 'specialist-batched', 'adversarial-native', 'targeted'] as const) expect(() => renderBrief(role, slots, t)).toThrow(`${role} is no longer a code reviewer`);
   });
 
   test('a missing slot, a non-sha diff base and a section that lost its anchor refuse instead of rendering', () => {
     const t = sectionTexts(ROOT);
-    expect(() => renderBrief('specialist', { diff_base: SHA, name: 'testing' }, t)).toThrow(BriefError);
-    expect(() => renderBrief('adversarial-native', { diff_base: '$RANGE_BASE' }, t)).toThrow(/literal commit sha/);
+    expect(() => renderBrief('red-team', { diff_base: SHA }, t)).toThrow(BriefError);
+    expect(() => renderBrief('red-team', { diff_base: '$RANGE_BASE' }, t)).toThrow(/literal commit sha/);
     const root = tmp();
     fs.mkdirSync(path.join(root, 'ship/sections'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'ship/sections/review-army.md'), section('ship/sections/review-army.md').replace('"You are a specialist code reviewer.', '"You review code.'));
+    fs.writeFileSync(path.join(root, 'ship/sections/review-army.md'), section('ship/sections/review-army.md').replace('Begin the prompt with:', 'Start with:'));
     fs.writeFileSync(path.join(root, 'ship/sections/adversarial.md'), section('ship/sections/adversarial.md'));
-    expect(() => sectionTexts(root)).toThrow(/specialist brief: start anchor not found/);
+    expect(() => sectionTexts(root)).toThrow(/start anchor not found/);
   });
 
   test('the CLI writes the brief, prints its hash and records it; the file hashes to the printed value', () => {
@@ -146,9 +124,6 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
     expect(red.status, red.stderr).toBe(0);
     expect(fs.readFileSync(field(red.stdout, 'file'), 'utf8')).toContain(quoted);
     expect(run(['render', '--role', 'specialist', '--name', 'testing', '--out', out, '--diff-base', SHA]).stderr).toContain('specialist is no longer a code reviewer');
-    const brief = renderBrief('specialist', { diff_base: SHA, name: 'testing', exclude: "-- . ':(exclude)*.lock'", learnings: quoted, checklist: path.join(ROOT, 'review/specialists/testing.md') }, sectionTexts(ROOT));
-    expect(brief).toContain(`Past learnings: ${quoted}`);
-    expect(brief).toContain(`git diff "$DIFF_BASE" -- . ':(exclude)*.lock'`);
   });
 
   // Value: protects=the unfilled-slot refusal still fires when a section really leaves a slot open, quoted findings or not;
@@ -159,7 +134,6 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
     const open = { ...t, redTeam: `${t.redTeam} Compare against origin/<base>.` };
     expect(() => renderBrief('red-team', slots, open)).toThrow(/^red-team: unfilled placeholder <base>$/);
     expect(() => renderBrief('red-team', { ...slots, findings: 'quotes `origin/<base>`' }, open)).toThrow(/^red-team: unfilled placeholder <base>$/);
-    expect(() => renderBrief('specialist', { ...slots, name: 'testing', learnings: 'see <exclude>' }, { ...t, specialist: `${t.specialist} See <exclude>.` })).toThrow(/^specialist: unfilled placeholder <exclude>$/);
   });
 
   // Value: protects=a diff or hunk that carries NUL bytes reaches its reader unchanged and never pulls in another slot's text;
@@ -1370,29 +1344,4 @@ describe('state-machine reply clean output contract across check, collect, and v
     expect(check.stdout).toMatch(/^STATE_MATRIX_GAP: unreported hold_add×drop /m);
   });
 
-  test('role-specific state-machines notes and role-scoped matrix skipping keep batched and merged adversarial briefs coherent', () => {
-    const t = sectionTexts(ROOT);
-    const smPath = path.join(ROOT, 'review/specialists/state-machines.md');
-    const testPath = path.join(ROOT, 'review/specialists/testing.md');
-    const slots = { diff_base: SHA, stack: 'TypeScript', test_fw: 'bun:test', name: 'state-machines', checklist: smPath, checklists: `${testPath},${smPath}` };
-
-    const single = renderBrief('specialist', slots, t);
-    expect(single).toContain('followed by `NO FINDINGS` on its own closing line');
-    expect(single).not.toContain('In this batched review');
-
-    const batched = renderBrief('specialist-batched', slots, t);
-    expect(batched).toContain('In this batched review, when this diff adds or changes one or more state machines and the entire reply has zero findings across all checklists');
-
-    const mergedAdv = renderBrief('adversarial-native', { diff_base: SHA, checklists: smPath }, t);
-    expect(mergedAdv).toContain('keep your closing `Recommendation:` line and fixture-coverage statement');
-    expect(mergedAdv).not.toContain('never omit `NO FINDINGS` on a clean diff');
-
-    // Matrix-record skip applies to specialist / specialist-batched / adversarial-native, never silently dropping lines on red-team or outside-voice
-    const matrixWithHigh = validMatrix('HIGH priority hold accepted; CRITICAL alert cleared');
-    expect(parseFindings('specialist/state-machines', matrixWithHigh)).toEqual([]);
-    expect(parseFindings('specialist-batched', matrixWithHigh)).toEqual([]);
-    expect(parseFindings('adversarial-native', matrixWithHigh)).toEqual([]);
-    expect(parseFindings('red-team', matrixWithHigh)).toHaveLength(1);
-    expect(parseFindings('outside-voice', matrixWithHigh)).toHaveLength(1);
-  });
 });
