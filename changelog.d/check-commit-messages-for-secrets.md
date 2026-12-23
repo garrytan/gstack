@@ -1,0 +1,3 @@
+- **gstack now stops a push when a commit message holds a secret.** `gstack-ship-release push` and the optional pre-push hook used to read only the changed lines, so a key pasted into a commit message became public. They now read each message being pushed, name the commit and the line without printing the value, and say how to reword it.
+- An email address, phone number or IP address in a message gets a warning. So does a password without a digit in it, because gstack can't tell it from ordinary words. `Co-authored-by` lines don't.
+- `gstack-post fold` now says when a pull request body holds an email address or other private data.
