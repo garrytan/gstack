@@ -313,7 +313,7 @@ Diff reviews use the `review_freshness` grade computed by `gstack-review-read`, 
 
 A captured pass with different start/end content grades STALE, as does a previously verified pass whose fingerprint no longer matches. Missing or reused start receipts, legacy log-only records, incomplete or nonconverged passes, and unresolved findings cannot grade CURRENT; missing evidence grades UNVERIFIED. Ship telemetry is not a review pass. After fixes, run a genuine full re-review with a new start receipt rather than capturing one only to log the result. Completion remains reviewer-reported, not independent proof that a model read the source.
 
-Plan-file reviews retain their existing seven-day freshness handling and optional plan-hash comparison; repository-content rules do not apply to them. A diff review must grade CURRENT before it can clear Eng Review, in addition to the dashboard's existing age and clean-status requirements.
+Plan-file reviews use the commit comparison and an optional plan-hash comparison; repository-content rules do not apply to them. No review record expires because of its age: it goes stale only when the reviewed code or plan changes. A diff review must grade CURRENT before it can clear Eng Review, in addition to the dashboard's clean-status requirement.
 
 ### Plan-to-QA flow
 

@@ -852,7 +852,7 @@ describe('REVIEW_DASHBOARD resolver', () => {
     expect(content).toContain('| Eng Review | `review` or `plan-eng-review` | (DIFF) or (PLAN) |');
     expect(content).toContain('**Content-first rule:** For `review`');
     expect(content).toContain('**Plan records** (plan-ceo-review, plan-eng-review');
-    expect(content.replace(/\s+/g, ' ')).toContain('CLEARED requires the selected Eng Review to be `clean`, within 7 days and fresh under step 2');
+    expect(content.replace(/\s+/g, ' ')).toContain('CLEARED requires the selected Eng Review to be `clean` and fresh under step 2');
   });
 
   test('shared dashboard propagates review source to plan-eng-review', () => {
@@ -866,7 +866,7 @@ describe('REVIEW_DASHBOARD resolver', () => {
     expect(content).toContain('VERDICT');
     expect(content).toContain('CLEARED');
     expect(content).toContain('Eng Review');
-    expect(content).toContain('7 days');
+    expect(content).toContain('A record never expires because of its age');
     expect(content).toContain('Design Review');
     expect(content).toContain('skip_eng_review');
   });

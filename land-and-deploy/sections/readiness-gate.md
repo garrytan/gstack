@@ -20,7 +20,7 @@ Parse the output. For each review skill (plan-eng-review, plan-ceo-review,
 plan-design-review, design-review-lite, codex-review, review, edge-case-audit,
 adversarial-review, codex-plan-review):
 
-1. Find the most recent entry within the last 7 days.
+1. Find the most recent entry, whatever its age.
 2. **Content-first rule (diff-scoped rows only: `review`, `edge-case-audit`, `adversarial-review`,
    `codex-review`, ship-stage entries, `design-review-lite`).** Use the helper's
    computed `review_freshness.status` and show its `reason`. Only **CURRENT**
@@ -34,8 +34,8 @@ adversarial-review, codex-plan-review):
    per-source/phase missing coverage when present; an unknown value is not a pass.
    Ship telemetry reports metrics, not review coverage; it never satisfies a review row.
    Plan-tier rows (plan-eng-review, plan-ceo-review, plan-design-review,
-   codex-plan-review) grade a plan file — they retain the 7-day logic and commit
-   heuristic below. Never use repo fingerprints to certify a plan.
+   codex-plan-review) grade a plan file — they use the commit heuristic
+   below. Never use repo fingerprints to certify a plan.
 3. Extract its `commit` field.
 4. Compare against current HEAD: `git rev-list --count STORED_COMMIT..HEAD`.
    **If this command fails** (the stored commit was rebased away and is
