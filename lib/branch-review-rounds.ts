@@ -25,7 +25,7 @@ import { remoteSlug } from './remote-identity';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, resolveAuthoritativeRowFindings } from './review-finding-state';
 import { checkSpendCeilings, isTransientOrReversibleStop, unreadCostNote } from './review-convergence-bridge';
 import { readPersistedReviewState, validatePersistedConvergenceState } from './review-convergence-log';
-import { activeRejectedShipHolds, fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type RejectedShipHold } from './review-convergence-types';
+import { activeRejectedShipHolds, fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, printedReason, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
@@ -1507,7 +1507,7 @@ export function checkOutsideRepoHoldsAndStops(
         if (l.external_prior_hard_stop_locked === true) {
           return {
             blocked: true,
-            reason: `permanent external PR stop lock on ${checkBranch} (prior PR hard stop; stop_retroactive_unlock_forbidden); ${STOP_WITHOUT_REASON}`,
+            reason: `permanent external PR stop lock on ${checkBranch} (prior PR hard stop; stop_retroactive_unlock_forbidden); ${checkBranch === effBranch ? STOP_WITHOUT_REASON : 'no reason was saved with this stop, and gstack cannot lift one carried over from another branch'}`,
             blockers: [],
           };
         }
@@ -2280,7 +2280,7 @@ function checkRuledEditsCapClear(
   return reason ? { cleared: false, reason } : { cleared: true };
 }
 
-const STOP_WITHOUT_REASON = "no reason was saved with this stop; if the owner agrees, `gstack-review-continuity lift-stop --by <owner> --reason <why>` lifts it";
+const STOP_WITHOUT_REASON = "no reason was saved with this stop; `gstack-review-continuity lift-stop --by <owner> --reason <why>` lifts it if the owner agrees and no pull request of this branch still gives one";
 
 const stopWithoutReasonLines = (summary: BranchRoundSummary, opts: DispatchGateOptions): string[] =>
   summary.stop_without_reason && !opts.hosted?.hasStopLock && !opts.hosted?.hasHardStopLock ? [`STOP_WITHOUT_REASON: ${STOP_WITHOUT_REASON}`] : [];
@@ -2871,20 +2871,28 @@ export function recordExternalPrHistory(cwd: string, env: Env = process.env, opt
     return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;
   } catch (e: unknown) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
 }
-/** A refusal gstack recorded only because of a stop saved on this branch without its reason. */
-const REPEATS_SAVED_STOP = /(?:^|\()prior PR stop lock prohibits further review rounds \((?:prior_r171_stop_locked; )?stop_retroactive_unlock_forbidden\)\)?$/;
+/** All of a refusal gstack recorded only because of a stop saved on this branch without its reason. */
+const REPEATS_SAVED_STOP = /^prior PR stop lock prohibits further review rounds \((?:prior_r171_stop_locked; )?stop_retroactive_unlock_forbidden\)$/;
 
 /** Lift the stop this branch saved without a reason, on the owner's word. A stop that has a reason, a hold and an open finding stay. */
-export function liftStopWithoutReason(cwd: string, env: Env, opts: { by: string; reason: string; branch?: string }): { ok: true; branch: string } | { ok: false; error: string } {
+export function liftStopWithoutReason(cwd: string, env: Env, opts: { by: string; reason: string }): { ok: true; branch: string } | { ok: false; error: string } {
   const by = opts.by.trim(), reason = opts.reason.trim();
+  if (isLabSession(env)) return { ok: false, error: 'a lab session cannot lift a stop; nothing changed' };
   if (!isValidActor(by) || !reason || hasSecret(by, env) || hasSecret(reason, env)) return { ok: false, error: 'name the owner who agreed and why; gstack or an agent cannot lift a stop' };
-  const held = withGateLock(cwd, () => withBranchLedgerLock(cwd, env, opts.branch, () => {
-    const loc = branchRoundsPath(cwd, env, opts.branch);
+  const loc = branchRoundsPath(cwd, env);
+  const saved = readBranchRoundLedger(loc.file, loc.branch, loc.slug).stops.filter(st => isAuthoritativeForChannel(st, env));
+  const prs = discoverOpenPrHistory(cwd, resolveBaseBranch(cwd), env, { localStops: saved });
+  if (prs?.hostedError) return { ok: false, error: `cannot read this branch's pull requests, which may still give the reason (${prs.hostedError}); nothing changed` };
+  if (prs?.hasStopLock || prs?.hasHardStopLock) {
+    const why = receiptRuns(prs.prBody ?? '').filter(r => isAuthoritativeForChannel(r, env) && isReceiptStopPermanentWithLedger(r, saved)).at(-1)?.reason;
+    return { ok: false, error: `a pull request of branch ${loc.branch} still holds this stop in its description (${why ?? 'no reason there either'}); nothing changed` };
+  }
+  const held = withGateLock(cwd, () => withBranchLedgerLock(cwd, env, loc.branch, () => {
     const l = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
     if (!l.external_prior_stop_locked && !l.external_prior_hard_stop_locked) return { ok: false as const, error: `branch ${loc.branch} has no stop saved without a reason; nothing changed` };
-    const repeats = (st: BranchRoundStop) => isAuthoritativeForChannel(st, env) && st.explicit_human_stop !== true && REPEATS_SAVED_STOP.test(st.reason ?? '');
+    const repeats = (st: BranchRoundStop) => isAuthoritativeForChannel(st, env) && st.explicit_human_stop !== true && REPEATS_SAVED_STOP.test(printedReason(st.reason ?? ''));
     l.lifted_stops = [...(l.lifted_stops ?? []), { by, reason, at: new Date().toISOString(), ...(l.external_prior_hard_stop_locked !== undefined ? { hard: l.external_prior_hard_stop_locked } : {}), refusals: l.stops.filter(repeats) }];
-    l.stops = l.stops.filter(st => !repeats(st));
+    l.stops = l.stops.flatMap(st => !repeats(st) ? [st] : st.unresolved_blockers.length ? [{ ...st, source: 'stop' as const, reason: REASONLESS_STOP }] : []);
     delete l.external_prior_stop_locked;
     delete l.external_prior_hard_stop_locked;
     writeBranchRoundLedger(loc.file, l, env);

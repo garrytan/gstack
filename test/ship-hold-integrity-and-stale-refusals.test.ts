@@ -728,11 +728,48 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
   test('lifting a stop saved without its reason leaves a stop that has one', () => {
     const f = makeFixture('feat/stop-with-reason');
     fs.mkdirSync(path.dirname(f.ledgerPath), { recursive: true });
-    const typed = { source: 'stop', reason: 'the owner wants the design changed first', at: '2026-12-17T10:00:00.000Z', head: f.c1.head, tree: f.c1.tree, rounds: 1, evidence_paths: [], unresolved_blockers: [] };
+    const generated = 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
+    const typed = { source: 'stop', reason: `the owner wants the design changed first (${generated})`, at: '2026-12-17T10:00:00.000Z', head: f.c1.head, tree: f.c1.tree, rounds: 1, evidence_paths: [], unresolved_blockers: [] };
     fs.writeFileSync(f.ledgerPath, JSON.stringify({ v: 1, branch: f.branch, slug: f.slug, updated_at: typed.at, external_prior_stop_locked: true, external_prior_hard_stop_locked: true, rounds: [], stops: [typed] }));
     expect(f.runBin(path.join(BIN, 'gstack-review-continuity'), ['lift-stop', '--by', 'Owner', '--reason', 'the old pull request is closed']).code).toBe(0);
     expect(unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' })).toMatchObject({ blocked: true, reason: expect.stringContaining(typed.reason) });
-    expect(JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).stops).toHaveLength(1);
+    expect(JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).stops).toEqual([typed]);
+  }, 60_000);
+
+  test('lifting a stop saved without its reason keeps its open finding, and a wrong command changes nothing', () => {
+    const f = makeFixture('feat/stop-with-finding');
+    fs.mkdirSync(path.dirname(f.ledgerPath), { recursive: true });
+    const stop = { source: 'cap-refusal', reason: 'prior PR stop lock prohibits further review rounds (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)', at: '2026-12-17T10:00:00.000Z', head: f.c1.head, tree: f.c1.tree, rounds: 1, evidence_paths: [], unresolved_blockers: ['worker.ts:1:logic'] };
+    fs.writeFileSync(f.ledgerPath, JSON.stringify({ v: 1, branch: f.branch, slug: f.slug, updated_at: stop.at, external_prior_stop_locked: true, external_prior_hard_stop_locked: true, rounds: [], stops: [stop] }));
+    const saved = fs.readFileSync(f.ledgerPath, 'utf8');
+    const lift = (args: string[], env: NodeJS.ProcessEnv = {}) => f.runBin(path.join(BIN, 'gstack-review-continuity'), ['lift-stop', ...args], { env: { ...f.env, ...env } });
+    for (const args of [['--by', '--reason', 'closed'], ['--by', 'Owner', '--reason', 'closed', '--branch'], ['--by', 'Owner', '--reason', ' '], ['--by', 'Owner', '--reason', 'closed', '--brnach', 'x']]) {
+      expect(lift(args).code, args.join(' ')).not.toBe(0);
+    }
+    expect(lift(['--by', 'Owner', '--reason', 'closed'], { GSTACK_LAB_ACTIVE: 'trial' }).err).toContain('a lab session cannot lift a stop');
+    expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(saved);
+    f.git(['config', 'remote.origin.url', 'https://github.com/example/old-stops.git']);
+    const answers = path.join(f.root, 'gh-bin');
+    fs.mkdirSync(answers);
+    const github = { GSTACK_OFFLINE: '', GSTACK_PROJECT_SLUG: f.slug, PATH: `${answers}:${f.env.PATH ?? process.env.PATH ?? ''}` };
+    const gh = (script: string) => fs.writeFileSync(path.join(answers, 'gh'), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    const prs = (reason: string) => fs.writeFileSync(path.join(f.root, 'prs.json'), JSON.stringify([
+      { number: 2, state: 'OPEN', body: 'New PR' },
+      { number: 1, state: 'CLOSED', body: '```gstack-receipt-runs\n' + JSON.stringify({ run: 'old', head: f.c1.head, mark: 'stop', reason, ...(reason.startsWith('the owner') ? { explicit_human_stop: true } : {}) }) + '\n```\n' },
+    ]));
+    gh('exit 1');
+    expect(lift(['--by', 'Owner', '--reason', 'closed'], github).err).toContain("cannot read this branch's pull requests");
+    prs('the owner wants the design changed first');
+    gh(`cat '${path.join(f.root, 'prs.json')}'`);
+    expect(lift(['--by', 'Owner', '--reason', 'closed'], github).err).toContain('still holds this stop in its description (the owner wants the design changed first)');
+    expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(saved);
+    prs('PR_ROUND_CAP');
+    const lifted = lift(['--by', 'Owner', '--reason', 'closed'], github);
+    expect(lifted.code, lifted.err).toBe(0);
+    f.git(['config', '--unset', 'remote.origin.url']);
+    expect(unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' })).toMatchObject({ blocked: true, blockers: ['worker.ts:1:logic'] });
+    expect(f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0']).out).not.toContain('no reason was saved');
+    expect(JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).lifted_stops[0].refusals).toEqual([stop]);
   }, 60_000);
 
   test('non-authoritative hosted PR snapshot never downgrades fail-closed external_prior_hard_stop_locked', () => {

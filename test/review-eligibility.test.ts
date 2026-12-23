@@ -2179,6 +2179,14 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
       { dirName: 'p3', events: [...rs('red-team', 's3', T3), cleanOut('red-team', T3)] },
     ], [p1Row, p2MidRow, p3Row], T3)).toEqual({ mode: 'strict' });
 
+    // A voice saved under another round's number answers for the round that read its code: a later answer clears an earlier refusal, never the other way round.
+    const refused = (sha: string, tree: string) => [...rs('outside-voice', sha, tree), { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', tree: full(tree), reported_tree: full(tree), tree_ok: true, ids: [] }];
+    const answered = (sha: string, tree: string) => [...rs('outside-voice', sha, tree), cleanOut('outside-voice', tree)];
+    const p3Red = { dirName: 'p3', events: [...rs('red-team', 's3', T3), cleanOut('red-team', T3)] };
+    expect(evalMulti([{ dirName: 'p1-voices', events: refused('s2', T2) }, { dirName: 'p2-voices', events: answered('s1', T1) }, p3Red], [p1Row, p2MidRow, p3Row], T3)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    expect(evalMulti([{ dirName: 'p1-voices', events: answered('s2', T2) }, { dirName: 'p2-voices', events: refused('s1', T1) }, p3Red], [p1Row, p2MidRow, p3Row], T3)).toEqual({ mode: 'strict' });
+    expect(evalMulti([{ dirName: 'p1-voices', events: answered('s2', T2) }, { dirName: 'p2-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] }, p3Red], [p1Row, p2MidRow, p3Row], T3)).toEqual({ mode: 'strict' });
+
     // 5. Cross-pass slice guard: partial sliced p2 (even matching #2/2 without #1/2!), huge denominator, and malformed slices ALL fail closed; complete #1/2 + #2/2 clears.
     expect(evalMulti([
       { dirName: 'p1-voices', events: [...rs('outside-voice#2/2', 's1', T1), { event: 'output', reader: 'outside-voice#2/2', review: false, unavailable: 'timeout', ids: [] }] },

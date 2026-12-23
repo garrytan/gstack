@@ -4663,10 +4663,11 @@ fails (or `first (history unavailable: …)` when neither has recorded rounds).
 
 **Fix.** Clear what the reason names, then run `/gstack-ship` again: fix the open
 finding and commit, raise the limit you set, or have the owner lift the hold. If it
-says no reason was saved with the stop (`STOP_WITHOUT_REASON`), an earlier gstack
-kept only that an old pull request was stopped. Once the owner agrees, run
-`gstack-review-continuity lift-stop --by <owner> --reason <why>`; it never lifts a stop
-that has a reason, or one the pull request's description still holds. Never
+says no reason was saved with the stop (`STOP_WITHOUT_REASON`), this branch's record
+kept only that an old pull request was stopped. Once the owner agrees, check out the
+branch and run `gstack-review-continuity lift-stop --by <owner> --reason <why>`. It reads
+the branch's pull requests first and lifts nothing while one of them still holds the stop,
+or while they can't be read. A stop that has a reason and an open finding stay. Never
 use a fresh `--run` ID to get past it. An open non-gate blocking finding still needs a ruled note via
 `gstack-approvals rule` to ship (a gate finding carrying a `gate_id` is never
 closed by `rule` and requires `gstack-approvals gate` with the owner's words,

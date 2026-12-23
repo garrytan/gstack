@@ -237,7 +237,7 @@ function supersededAcrossLedgers(
     const isLaterPass = other.passNum > self.passNum;
     const isSamePassSibling = allowSamePass && other.passNum === self.passNum && other.dirName !== self.dirName && Number.isFinite(targetAt);
     if (!isLaterPass && !isSamePassSibling) continue;
-    const allowEqualAt = self.dirName === `p${self.passNum}` && other.dirName === `p${self.passNum}-voices`;
+    const allowEqualAt = !self.dirName.endsWith('-voices') && other.dirName.endsWith('-voices');
     for (let epIdx = 0; epIdx < other.classified.episodes.length; epIdx++) {
       const ep = other.classified.episodes[epIdx]!;
       const laterRetriedSlice = isLaterPass && targetIsOutside && !ep.quarantined && ep.mismatched === 0 && !ep.blockedValid && !ep.cancelValid
@@ -497,11 +497,11 @@ export function evaluateReviewRun(input: RunInput) {
       seenFiles.set(canonical, dirName);
       const passNum = Number(n);
       const events = readLedger(file);
-      const sameTree = passes.filter(r => events.some(e => e.event === 'output' && parseTreeSha(e.tree) === parseTreeSha(r.review_binding?.start_wtree)));
+      const sameTree = passes.filter(r => events.some(e => (e.event === 'rendered' || e.event === 'output') && parseTreeSha(e.tree) === parseTreeSha(r.review_binding?.start_wtree)));
       const sameNumber = passes.find(r => r.pass === passNum);
       const row = sameTree.find(r => r === sameNumber) ?? (dirName.endsWith('-voices') || !sameNumber ? sameTree.at(-1) : undefined) ?? sameNumber;
       if (!row) return { refusal: ambiguous };
-      entries.push({ passNum, dirName, rowTree: row.review_binding?.start_wtree, events, classified: classifyLedgerEvents(events) });
+      entries.push({ passNum: row.pass ?? passNum, dirName, rowTree: row.review_binding?.start_wtree, events, classified: classifyLedgerEvents(events) });
     }
     for (let i = 0; i < entries.length; i++) {
       const { rowTree, events, classified } = entries[i]!;
