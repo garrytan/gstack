@@ -69,7 +69,7 @@ function lostSkills(w: World, firstSetup: string) {
   utimesSync(seen, new Date(firstSetup), new Date(firstSetup));
 }
 
-describe.skipIf(process.platform === 'win32')('an upgrade keeps the skills people have', () => {
+describe.skipIf(process.platform === 'win32')('bin/gstack-skill-upgrade.sh', () => {
   for (const host of HOSTS) {
     test(`${host}: an install from before skill packs keeps every skill, and a second run changes and says nothing`, () => {
       const w = world(host);
