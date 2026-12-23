@@ -280,13 +280,13 @@ test('push publishes to branch.<name>.pushRemote and leaves origin alone', () =>
     git('init', '--bare', origin); git('remote', 'add', 'origin', origin);
     git('init', '--bare', fork); git('remote', 'add', 'fork', fork);
     git('config', 'branch.feature.pushRemote', 'fork');
-    const push = () => spawnSync(path.join(SHIP_DIR, '..', 'bin', 'gstack-ship-release'), ['push', '--branch', 'feature'], { cwd, env, encoding: 'utf8', timeout: 60_000 });
+    const run = (...args: string[]) => spawnSync(path.join(SHIP_DIR, '..', 'bin', 'gstack-ship-release'), args, { cwd, env, encoding: 'utf8', timeout: 60_000 });
+    const push = () => run('push', '--branch', 'feature');
     expect(push().stdout).toMatch(/PUSH: pushed remote=fork ref=feature head=[0-9a-f]{40}/);
     expect(git('ls-remote', '--heads', 'fork', 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD'));
     expect(git('ls-remote', '--heads', 'origin')).toBe('');
     expect(push().stdout).toContain('PUSH: already_pushed remote=fork ref=feature head=');
-    const accept = spawnSync(path.join(SHIP_DIR, '..', 'bin', 'gstack-ship-release'), ['accept', '--base', 'main', '--lane', 'free=true', '--wait', '0'], { cwd, env, encoding: 'utf8', timeout: 60_000 });
-    expect(accept.stdout).toContain("accept carries lanes from origin's CI, which runs on a branch pushed to fork only once its pull request opens");
+    expect(run('accept', '--base', 'main', '--lane', 'free=true', '--wait', '0').stdout).toContain("accept carries lanes from origin's CI, which runs on a branch pushed to fork only once its pull request opens");
     // branch.<name>.pushRemote outranks remote.pushDefault, which outranks origin.
     const third = path.join(cwd, '.git/third.git');
     git('init', '--bare', third); git('remote', 'add', 'third', third);

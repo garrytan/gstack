@@ -612,8 +612,9 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
 
 /**
  * The remote a push of `branch` goes to (branch.<branch>.pushRemote, then remote.pushDefault, then origin) and its push URL, so a
- * fork contributor publishes to the fork. Only a configured remote name passes: git would read a name starting with `-` as an
- * option, and `.` or a bare URL would make the pushed-head check read the local repository or skip the remote's push URL.
+ * fork contributor publishes to the fork. Only a configured remote name passes (git remote get-url refuses the rest): git would read a
+ * name starting with `-` as an option, and `.` or a bare URL would make the pushed-head check read the local repository or skip the
+ * remote's push URL.
  */
 function pushRemote(cwd: string, branch: string): { name: string; url: string } | { error: string } {
   let name = 'origin';
@@ -622,7 +623,6 @@ function pushRemote(cwd: string, branch: string): { name: string; url: string } 
     if (read.status === 0) { name = read.stdout.trim(); break; }
     if (read.status !== 1) return { error: `git config --get ${key} failed (${firstLine(read.stderr)})` };
   }
-  if (!name || name === '.' || name.startsWith('-')) return { error: `the branch's push remote is not a configured remote name` };
   const urls = git(cwd, ['remote', 'get-url', '--push', '--all', '--', name]);
   if (urls.status !== 0 || !urls.stdout.trim()) return { error: `the branch's push remote is not a configured remote name` };
   const list = urls.stdout.trim().split('\n');
