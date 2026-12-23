@@ -137,11 +137,6 @@ Identity and reason only; no hunk text.>
 <Step 9.4's saved `## Deferred findings` and `## Review notes` sections, verbatim, as their own
 sections here; omit each when empty. References only: never a closing keyword.>
 
-## Exploratory QA
-<Step 9's current surfaces/charters, reproducers, approved regressions and red/green
-proof, fixes and blocked/inconclusive/not-run coverage. Never present stale or
-unavailable results as passing.>
-
 ## Eval Results
 <If evals ran: suite names, pass/fail counts, cost dashboard summary. If skipped: "No prompt-related files changed — evals skipped.">
 

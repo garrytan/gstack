@@ -101,7 +101,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<diff-base>': { grammar: REF, what: 'diff base ref detected by the skill' },
   '<detected-base-branch>': { grammar: REF, what: 'base branch detected by the skill' },
   '<branch-name>': { grammar: REF, what: 'current branch (git branch --show-current)' },
-  '<prior-review-commit>': { grammar: /^[0-9a-f]{7,40}$/, what: 'commit sha' },
 
   // Paths printed by earlier gstack blocks or chosen by the skill.
   '<body-file-name>': { grammar: ID, what: 'basename of the mktemp body file printed by the previous block' },

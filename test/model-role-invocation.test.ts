@@ -156,7 +156,6 @@ describe('plan-review role membership in shared generators', () => {
     ['office-hours', ctx => RESOLVERS.DESIGN_SKETCH(ctx)],
     ['review', generateAdversarialStep],
     ['ship', generateAdversarialStep],
-    ['ship', ctx => RESOLVERS.DESIGN_REVIEW_LITE(ctx)],
     ['document-release', generateCodexDocReview],
   ];
   for (const host of ['claude', 'codex'] as const) {

@@ -35,7 +35,7 @@ export function docsAuditPacket(root: string, head: string, files: ReadonlyArray
     sections.push(`## ${p}\n\n\`\`\`diff\n${hunks.join('\n').trimEnd()}\n\`\`\`\n`);
   }
   const text = [`# Scoped review: the docs audit edited docs the reviewers read\n\nHEAD ${head.slice(0, 12)}. After the review, /ship's Step 14.5 docs audit changed these docs, which the review read for their own content (a gate path, gate tags, agent prose or a secret line). Read each change as gate text: does it still say what the code does, and does it change what a gate, cap, reviewer, approval, secret or money rule says? This one read replaces another review round (docs/review-policy.md#docs-audit-edits-to-reviewed-docs). Report clean, or findings at the blocking floor.\n`,
-    ...sections, `## Targeted brief\n\n${packetBrief()}\n`].join('\n');
+    ...sections, `## What to look for\n\n${packetBrief()}\n`].join('\n');
   return { ok: true, text, sha256: createHash('sha256').update(text).digest('hex') };
 }
 

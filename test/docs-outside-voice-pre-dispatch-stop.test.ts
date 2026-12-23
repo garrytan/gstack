@@ -114,9 +114,9 @@ describe('unit contracts: gate outcomes, refusal detection, and docs-only outsid
     expect(isDocsOnlyOutsideScope({})).toBe(false);
   });
 
-  test('renderBrief uses outsideDocs when docs_only=1, leaves 6-key sectionTexts() unchanged, and keeps standard defensive-security outside brief intact', () => {
+  test('renderBrief uses outsideDocs when docs_only=1, leaves sectionTexts() with its own four keys, and keeps standard defensive-security outside brief intact', () => {
     const baseT = sectionTexts(ROOT);
-    expect(Object.keys(baseT)).toEqual(['specialist', 'framing', 'fixtures', 'redTeam', 'native', 'outside']);
+    expect(Object.keys(baseT)).toEqual(['framing', 'fixtures', 'redTeam', 'outside']);
     const docsText = docsOutsideSectionText(ROOT);
     expect(createHash('sha256').update(docsText).digest('hex')).toBe('186eb92ac245eb952b2342d82e5399290c1f387a32322c8b24347d0270d7847f');
     const t = sectionTextsWithDocs(ROOT);

@@ -1,1 +1,1 @@
-{"blob":"284ea0bf1782909a5ca3cf0453e10a40c341e6b0","since":11,"nonBehavioral":"removes the pass criterion of a deleted case; no remaining case reads it"}
+{"blob":"c75862e469feb4f31c9f465c28edff3dbd74157f","since":11,"nonBehavioral":"Removes the cases whose files were deleted and names the new /review section headings; every other case launches and is judged as before"}

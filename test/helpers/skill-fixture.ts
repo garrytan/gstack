@@ -38,17 +38,13 @@ import { SHARED_POINTER_HEADING, readSharedSections, readSkillEffective } from '
 // Keep these verbatim against the H2 headings in the generated SKILL.md files.
 // If gen-skill-docs renames a heading, test/skill-fixture.test.ts fails free.
 
-/** /review E2E (sql-injection, enum-completeness, design-lite): the core
+/** /review E2E (sql-injection, enum-completeness): the core
  *  review workflow without the shared preamble, outside voice, or Fix-First. */
 export const REVIEW_E2E_SECTIONS = [
-  'Step 0: Detect platform and base branch',
-  'Step 1: Check branch',
-  'Step 2.5: Check for review bot comments',
-  'Step 3: Get the diff',
-  'Step 4: Cross-cutting review',
-  'Step 4.9: Judge the findings',
-  'Confidence Calibration',
-  'Important Rules',
+  'Security and authority boundaries (mandatory)',
+  'Step 1: Find the diff',
+  'Step 3: Review it',
+  'Step 4: Two more readers, for harm that can\'t be undone or when asked',
 ];
 
 /** /retro E2E (retro, retro-base-branch): the repo-scoped retro flow
@@ -71,13 +67,10 @@ export const RETRO_E2E_SECTIONS = [
  *  (.agents/skills/gstack-review/SKILL.md). Same core workflow as
  *  REVIEW_E2E_SECTIONS. */
 export const CODEX_REVIEW_E2E_SECTIONS = [
-  'Step 0: Detect platform and base branch',
-  'Step 1: Check branch',
-  'Step 3: Get the diff',
-  'Step 4: Cross-cutting review',
-  'Step 4.9: Judge the findings',
-  'Confidence Calibration',
-  'Important Rules',
+  'Security and authority boundaries (mandatory)',
+  'Step 1: Find the diff',
+  'Step 3: Review it',
+  'Step 4: Two more readers, for harm that can\'t be undone or when asked',
 ];
 
 // ─── Parsing internals ──────────────────────────────────────────────────────
@@ -315,7 +308,7 @@ export function extractDesignResearchContract(skill: string): string {
  * review-mode section, skipping the Section index and STOP pointers whose
  * install paths don't exist in a temp fixture. The fixture seeds no install, so
  * every ~/.claude/skills/gstack/ path (bin/ helpers and lib/ scripts alike)
- * points at this checkout, as review-design-lite does.
+ * points at this checkout, as review-sql-injection does.
  */
 export function extractCodexReviewExcerpt(root: string): string {
   const full = fs.readFileSync(path.join(root, 'codex', 'SKILL.md'), 'utf-8');
