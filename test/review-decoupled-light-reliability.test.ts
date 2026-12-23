@@ -521,6 +521,13 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     const numbered = [save('p1', fs.readFileSync(m1.ledger, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>)), save('p2-voices', earlier), save('p2', p2Red), save('p3-voices', voice)];
     expect(evaluateRunStages({ ledgers: numbered, workdir: dir, currentTree: tree2, workdirClean: true })!.stale, 'an earlier voice under the latest number').toEqual([]);
     expect(evaluateRunStages({ ledgers: numbered.slice(0, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.stale, 'it belongs to the review that read its code').toEqual([]);
+    save('p2-voices', earlier.filter(e => e.event !== 'output'));
+    expect(evaluateRunStages({ ledgers: numbered.slice(0, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.review_complete, 'nobody collected the earlier voice').toBe(false);
+    expect(evaluateRunStages({ ledgers: numbered.slice(0, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.stale.map(e => e.reader)).toEqual(['outside-voice#1/2']);
+    expect(evaluateRunStages({ ledgers: numbered, workdir: dir, currentTree: tree2, workdirClean: true })!.incomplete, 'the latest review has another voice').toEqual([]);
+    const retried = save('p1-voices', earlier.map(e => ({ ...e, at: '2026-12-02T00:00:00.000Z' })));
+    expect(evaluateRunStages({ ledgers: [...numbered.slice(0, 3), retried], workdir: dir, currentTree: tree2, workdirClean: true })!.review_complete, 'a later voice read the earlier code').toBe(true);
+    save('p2-voices', earlier);
     expect(evaluateRunStages({ ledgers: [numbered[0]!, save('p1-voices', earlier.filter(e => e.event !== 'output').map(e => ({ ...e, tree: tree2 }))), save('p2', events)], workdir: dir, currentTree: tree2, workdirClean: true })!.incomplete, 'the latest review has its own voice').toEqual([]);
     expect(evaluateRunStages({ ledgers: numbered.slice(1, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.stale, 'the only voice read other code').not.toEqual([]);
   }, 30_000);

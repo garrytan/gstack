@@ -244,14 +244,18 @@ function latestPassGroup(files: readonly string[]): string[] {
   const trees = new Set(latest.map(e => e.tree)), start = Math.min(...latest.map(e => Date.parse(String(e.at))));
   const sameCode = (f: string) => renders(f).some(e => trees.has(e.tree));
   const startedLater = (f: string) => renders(f).some(e => !(Date.parse(String(e.at)) < start));
-  const ownVoice = withRenders.some(f => passNum(f) === maxPass && sameCode(f) && (voices(f) || renders(f).some(e => String(e.reader).startsWith('outside-voice'))));
+  const outside = (f: string) => voices(f) || renders(f).some(e => String(e.reader).startsWith('outside-voice'));
+  const ownVoice = withRenders.some(f => passNum(f) === maxPass && sameCode(f) && outside(f));
   const earlierTrees = new Set(withRenders.filter(f => !voices(f) && passNum(f) !== maxPass).flatMap(renders).map(e => e.tree));
+  const answered = (f: string) => readLedger(f).every((e, i, all) => e.event !== 'rendered' || all.some((o, at) => at > i && o.event === 'output' && o.reader === e.reader));
+  const lastStart = (f: string) => Math.max(...renders(f).map(e => Date.parse(String(e.at))));
+  const replaced = (f: string) => withRenders.some(o => o !== f && outside(o) && answered(o) && lastStart(o) > lastStart(f));
   // An outside voice belongs to the latest review by the code it read, whatever number it was saved under. Under a number no other
-  // reader has, it also belongs when it started later.
+  // reader has, it also belongs when it started later. One saved under the latest number that nobody collected stays until a later one is.
   return withRenders.filter(f => {
     const n = passNum(f);
     if (n === null) return true;
-    if (n === maxPass) return !voices(f) || sameCode(f) || startedLater(f) || !renders(f).every(e => earlierTrees.has(e.tree));
+    if (n === maxPass) return !voices(f) || sameCode(f) || startedLater(f) || !renders(f).every(e => earlierTrees.has(e.tree)) || (!answered(f) && !replaced(f));
     if (readers.has(n)) return voices(f) && !ownVoice && sameCode(f);
     return sameCode(f) || startedLater(f);
   });
