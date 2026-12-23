@@ -206,6 +206,28 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     expect(lineOf(r.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
     expect(r.stdout).not.toContain('UPSTREAM:');
     expect(lineOf(f.run(RELEASE, ['push', '--branch', 'feat']).stdout, 'PUSH')).toMatch(/^PUSH: already_pushed /);
+    // A second push address without the commit still gets it.
+    const second = f.git('remote', 'get-url', 'origin').stdout.trim();
+    f.git('config', '--add', 'remote.origin.pushurl', second);
+    expect(lineOf(f.run(RELEASE, ['push', '--branch', 'feat']).stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
+    expect(f.git('--git-dir', second, 'rev-parse', 'refs/heads/feat').stdout.trim()).toBe(f.git('rev-parse', 'HEAD').stdout.trim());
+  });
+
+  // Value: protects=only the branch's own state on origin decides; fails_when=an unpushed tag hides a pushed branch, or push reports
+  //   pushed when git would send no branch or origin has no address; why_new=review finding; seam=the dry run in pushOnce
+  test('push: tags, a submodule-only push and an origin with no address do not pass for the branch', () => {
+    const f = fx({ '.gstack/pregate.json': policyText() });
+    ready(f);
+    const push = () => f.run(RELEASE, ['push', '--branch', 'feat']).stdout;
+    f.git('config', 'push.recurseSubmodules', 'only');
+    expect(lineOf(push(), 'PUSH')).toBe('PUSH: failed reason=PUSH_GIT_FAILED');
+    f.git('config', '--unset', 'push.recurseSubmodules');
+    expect(lineOf(push(), 'PUSH')).toMatch(/^PUSH: pushed /);
+    f.git('config', 'push.followTags', 'true'); f.git('tag', '-a', 'v9', '-m', 'v9');
+    expect(lineOf(push(), 'PUSH')).toMatch(/^PUSH: already_pushed /);
+    f.git('clone', '--bare', '-q', f.git('remote', 'get-url', 'origin').stdout.trim(), path.join(f.work, '.git/origin.git'));
+    f.git('config', '--remove-section', 'remote.origin'); fs.symlinkSync('.git/origin.git', path.join(f.work, 'origin'));
+    expect(lineOf(push(), 'STOP')).toContain('origin has no address');
   });
 
   // Value: protects=a commit that only another repository holds is still pushed; fails_when=push reads an address already rewritten,

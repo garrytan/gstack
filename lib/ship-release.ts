@@ -790,11 +790,13 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   if (guards.stop) return refuse(guards.stop, guards.code);
   const local = git(cwd, ['rev-parse', '--verify', 'HEAD^{commit}']).stdout.trim();
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(local)) return refuse('git could not name the commit at HEAD: repair the repository, then rerun push');
+  const urls = pushUrls(cwd, 'origin');
+  if (!urls.length) return refuse('cannot verify the remote branch (origin has no address): restore access before pushing', 'PUSH_GIT_FAILED');
   // A dry run asks every push URL, with the remote's own settings, where the branch is: = at HEAD, * new. Exit 1 is a rejected update, which the push below reports.
   const ask = () => {
-    const x = git(cwd, ['push', '--dry-run', '--no-verify', '--porcelain', 'origin', `${local}:refs/heads/${branch}`], 120_000);
+    const x = git(cwd, ['push', '--dry-run', '--no-verify', '--no-follow-tags', '--porcelain', 'origin', `${local}:refs/heads/${branch}`], 120_000);
     const states: string[] = x.stdout.match(/^[ =*!+-](?=\t)/gm) ?? [];
-    return { read: x.status === 0 || x.status === 1, error: firstLine(x.stderr), isNew: states.includes('*'), holds: x.status === 0 && states.length > 0 && states.every(s => s === '=') };
+    return { read: states.length > 0 && (x.status === 0 || x.status === 1), error: firstLine(x.stderr) || 'git push would send no branch', isNew: states.includes('*'), holds: x.status === 0 && states.every(s => s === '=') };
   };
   const remote = ask();
   if (!remote.read) return refuse(`cannot verify the remote branch (${remote.error}): restore access before pushing`, 'PUSH_GIT_FAILED');
@@ -803,7 +805,7 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   try { if (remote.isNew) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
   catch (e: any) { return refuse(`.gstack/plain-titles.json is invalid (${e.message}): fix it, then rerun push`); }
   if (plain.length) r.add(`BRANCH: warning ${plain.map(f => `"${f.match}"`).join(', ')} not plain words (docs/ship-policy.md#plain-titles); pushing it as named`);
-  const messages = scanPushedMessages(cwd, { localSha: local, urls: pushUrls(cwd, 'origin') });
+  const messages = scanPushedMessages(cwd, { localSha: local, urls });
   if ('error' in messages) return refuse(`the commit messages could not be scanned for secrets (${messages.error}): repair it, then rerun push`);
   if (messages.secrets.length) return refuse(`a commit message holds a secret, and a pushed message is public: ${describeMessages(messages.secrets)}; ${messages.fix}, then rerun push`);
   if (messages.other.length) r.add(`COMMITS: warning a message may hold private data, and a pushed message is public: ${describeMessages(messages.other)}`);
