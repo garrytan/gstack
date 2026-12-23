@@ -312,7 +312,9 @@ function releaseOn(git: Git, gh: Gh, repo: string, commit: string): Moved & { dr
  * pin later runs to stable. published is false when the release does not exist
  * yet (a half-done cut, whose tag may predate the stable push); a release that
  * cannot be read leaves the move undated. A stable no cut tagged is dated by the
- * newest published release behind it, named in `behind`.
+ * newest published release behind it, named in `behind`; when GitHub cannot say
+ * whether the newest tagged one was published, `behind` still names it and the
+ * move stays undated.
  */
 export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): Moved {
   const own = releaseOn(git, gh, repo, stable);
@@ -330,16 +332,16 @@ export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): M
 }
 
 /** The commit the last release shipped: stable, or the release behind a stable no cut tagged. */
-const lastReleased = (stable: string | null, moved: Moved | null) => (moved && moved.at !== null && moved.behind) || stable;
+const lastReleased = (stable: string | null, moved: Moved | null) => moved?.behind ?? stable;
 
 /** The floor verdict for moving stable from prevStable to sha. A refusal carries the message and the NEXT_ALLOWED text. */
 export interface Floor { verdict: 'first' | 'finishing' | 'clear' | 'security' | 'regression' | 'refused' | 'unknown'; line: string; message?: string; next?: string }
 
 /** A regression cut passes only a dated floor; an undatable or unpublished stable stays security-only. */
-export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: string | null; sha: string; exception: Exception['kind'] | null; scheduled: boolean; now: number; floorHours?: number }): Floor {
+export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: string | null; sha: string; exception: Exception['kind'] | null; scheduled: boolean; now: number; floorHours?: number; moved?: Moved | null }): Floor {
   const floor = o.floorHours ?? FLOOR_HOURS;
   if (!o.prevStable) return { verdict: 'first', line: 'FLOOR: none (no stable yet; this cut creates it)' };
-  const moved = stableMovedAt(o.git, o.gh, o.repo, o.prevStable);
+  const moved = { ...(o.moved ?? stableMovedAt(o.git, o.gh, o.repo, o.prevStable)) };
   if (o.prevStable === o.sha && !moved.behind) return { verdict: 'finishing', line: 'FLOOR: not applied (finishing the cut that already moved stable)' };
   if (moved.at === null) {
     if (o.exception === 'security') return { verdict: 'security', line: 'FLOOR: bypassed by the security exception (' + moved.why + ')' };
@@ -723,9 +725,9 @@ export function planRelease(o: PlanOptions): PlanResult {
   if (!written.ok) return { ok: false, code: 'NOTES_MISSING', sha, message: written.why };
   if (incidentRecord && !incidentRecord.endsWith(' notes=' + createHash('sha256').update(written.body).digest('hex'))) return { ok: false, code: 'REFUSED', message: 'INCIDENT_PARTIAL: release notes differ from the annotated tag; crew/docs/release-cut.md#incident-partial' };
   const notes = written.body + (incidentRecord ? '\n\n' + incidentRecord + '\n' : '');
-  const floor = floorStatus({ git, gh, repo, prevStable, sha, exception: exception?.kind ?? null, scheduled: Boolean(o.scheduled), now: o.now?.() ?? Date.now(), floorHours: o.floorHours });
+  const floor = floorStatus({ git, gh, repo, prevStable, sha, exception: exception?.kind ?? null, scheduled: Boolean(o.scheduled), now: o.now?.() ?? Date.now(), floorHours: o.floorHours, moved });
   const ridingAlong = written.versions - 1;
-  const plan: Plan = { sha, version, tag, date, hotfix, via, prevStable, prevVersion, prevTag, tagExists, stableAt: prevStable === sha, notes, skipped, exception, floor, ridingAlong, name, ...(incidentRecord ? { incidentRecord } : {}), ...(untagged && moved && moved.at !== null ? { behind: { tag: moved.tag, sha: released! } } : {}) };
+  const plan: Plan = { sha, version, tag, date, hotfix, via, prevStable, prevVersion, prevTag, tagExists, stableAt: prevStable === sha, notes, skipped, exception, floor, ridingAlong, name, ...(incidentRecord ? { incidentRecord } : {}), ...(untagged ? { behind: { tag: 'v' + prevVersion, sha: released! } } : {}) };
   if (floor.verdict === 'refused' || floor.verdict === 'unknown') return { ok: false, code: floor.verdict === 'refused' ? 'REFUSED_FLOOR' : 'FLOOR_UNKNOWN', message: floor.message!, next: floor.next, plan };
   return { ok: true, plan };
 }
@@ -749,8 +751,9 @@ function publishCheck(gh: Gh, repo: string, sha: string, name: string, title: st
 
 /**
  * Push stable with the check runs a branch rule may require: STABLE_CHECK, and the gate's own when only a note records
- * that the commit passed it. A check that cannot be published never stops the push: the rule decides. A push that fails
- * takes STABLE_CHECK back by renaming it, neutral, so the commit cannot reach stable later and reads green to gateVerdict.
+ * that the commit passed it. A check that cannot be published never stops the push: the rule decides. STABLE_CHECK is
+ * good for this push only: once it is over, renaming the check run, neutral, takes the pass off the commit, so neither a
+ * failed cut nor a release rolled back later can reach stable through it. Neutral reads green to gateVerdict.
  */
 function pushStable(p: Plan, git: Git, gh: Gh, repo: string, checks?: StableChecks): { ok: boolean; out: string; lines: string[] } {
   const args = ['push', '--atomic', ...pushArgs(p)];
@@ -758,7 +761,7 @@ function pushStable(p: Plan, git: Git, gh: Gh, repo: string, checks?: StableChec
   const lines: string[] = [];
   const publish = (name: string, title: string) => {
     const made = publishCheck(gh, repo, p.sha, name, title, checks.runUrl);
-    lines.push('CHECK: ' + name + ('id' in made ? ' success on ' + p.sha.slice(0, 12) : ' not published (' + made.why + '); a rule on stable that requires it refuses the push'));
+    lines.push('CHECK: ' + name + ('id' in made ? ' published on ' + p.sha.slice(0, 12) : ' not published (' + made.why + '); a rule on stable that requires it refuses the push'));
     return 'id' in made ? made.id : null;
   };
   if (p.via !== checks.backstop) publish(checks.backstop, 'Gated by ' + p.via);
@@ -770,9 +773,10 @@ function pushStable(p: Plan, git: Git, gh: Gh, repo: string, checks?: StableChec
     (checks.sleep ?? Bun.sleepSync)(ms);
     push = git(args);
   }
-  if (!push.ok && id !== null) {
-    const back = gh(['api', '-X', 'PATCH', '-f', 'name=' + STABLE_CHECK + ' (not released)', '-f', 'conclusion=neutral', '-f', 'output[title]=The push to stable failed', '-f', 'output[summary]=' + p.tag + ' was not released by this run', 'repos/' + repo + '/check-runs/' + id]);
-    lines.push('CHECK: ' + STABLE_CHECK + (back.status === 0 ? ' withdrawn from ' : ' could not be withdrawn from ') + p.sha.slice(0, 12));
+  if (id !== null) {
+    const outcome = push.ok ? 'released' : 'not released';
+    const back = gh(['api', '-X', 'PATCH', '-f', 'name=' + STABLE_CHECK + ' (' + outcome + ')', '-f', 'conclusion=neutral', '-f', 'output[title]=' + p.tag + ' ' + outcome, '-f', 'output[summary]=This run\'s push to stable is over (crew/docs/release-cut.md#who-can-move-stable)', 'repos/' + repo + '/check-runs/' + id]);
+    if (back.status !== 0) lines.push('CHECK: ' + STABLE_CHECK + ' could not be taken off ' + p.sha.slice(0, 12) + ' after the push (' + (back.stderr.replace(/\s+/g, ' ').trim().slice(0, 160) || 'gh exit ' + back.status) + '); a rule on stable would still let this commit through');
   }
   return { ...push, lines };
 }

@@ -449,8 +449,9 @@ held.
 Right before it pushes `stable`, a cut publishes a successful check run named
 `stable-release` on the exact commit it releases. A branch rule on `stable` that
 requires `stable-release` from GitHub Actions then lets the release through and
-refuses any other push, whoever makes it. The cut makes the check run itself, so
-an urgent release never waits for anything else to publish it.
+refuses a push of any commit without it. The cut makes the check run itself, so
+an urgent release never waits for anything else to publish it. This stops a push
+made by mistake, not someone who writes a workflow that publishes the same check.
 
 - **Only a real cut publishes it,** after every refusal: a dry run, a refused cut
   and a run that only finishes a release publish nothing. A rule that requires
@@ -458,10 +459,12 @@ an urgent release never waits for anything else to publish it.
   gate, the cut publishes that check run as well.
 - **If GitHub refuses the push because it has not seen a new check run yet,** the
   cut waits 5, 15 and 30 seconds and tries again.
-- **If the push still fails,** the cut renames its check run to `stable-release
-  (not released)`, neutral, so nothing else can push that commit to `stable`. A
-  neutral check run never makes a commit red for a later cut. Neither the tag nor
-  `stable` has moved; run the cut again.
+- **It is good for one push.** Once the push is over, the cut renames its check run to
+  `stable-release (released)` or `stable-release (not released)`, neutral, so a
+  release that is [rolled back](#rolling-stable-back) later can't come back through
+  it. A neutral check run never makes a commit red for a later cut.
+- **If the push still fails,** neither the tag nor `stable` has moved. Run the cut
+  again.
 - **If the check run cannot be published,** the log says so and the cut pushes
   anyway. Without a rule that is a normal release; with one, GitHub refuses it.
 - **Never name a workflow job `stable-release`:** GitHub would file a passing check
