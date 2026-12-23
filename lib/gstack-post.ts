@@ -347,7 +347,7 @@ function keepRuns(current: string, next: Section[], m: ReturnType<typeof mergeSp
   const at = notesAt(m.body);
   if (!posted) {
     const own = m.body.slice(0, at) + m.body.slice(at).replace(READER_RUNS_RE, "");
-    const prior = extractReceipt(own).found ? undefined : extractReceipt(current).receipt;
+    const prior = extractReceipt(own).receipt ? undefined : extractReceipt(current).receipt;
     const line = prior && !isNotReviewed(prior) ? JSON.stringify(receiptRun(prior)) : "";
     const blocks: string[] = current.slice(notesAt(current)).match(READER_RUNS_RE) ?? [];
     if (line) blocks[0] = blocks[0]?.replace(/\r?\n```[ \t]*(?:\r?\n)?$/, () => `\n${line}\n\`\`\`\n`) ?? `\`\`\`${RUNS_FENCE}\n${line}\n\`\`\`\n`;

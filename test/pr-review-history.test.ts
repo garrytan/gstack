@@ -143,6 +143,8 @@ describe('prReviewHistory', () => {
       expect(posted).toContain('Extra notes');
       expect(post(posted)).toBe(posted);
     }
+    const damaged = withAgentNotes('## Summary\nnew prose\n', '```gstack-ship-receipt\nnot json\n```');
+    expect(receiptRuns(mergeBodySections(old, damaged).body).map(r => r.run)).toEqual(['r1']);
   });
 
   // Value: protects=an unfinished run's serious count from a review list that says nothing about it; fails_when=a stub or stop counts as
