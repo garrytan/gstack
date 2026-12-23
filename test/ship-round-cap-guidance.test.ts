@@ -627,12 +627,27 @@ describe.skipIf(process.platform === 'win32')('what still refuses a review after
     const c1 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 10; }\n' }, 'feat: c1');
     logReview(fx.repo, fx.env, 'review', { pass: 1, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
     decide(fx, c1.head, 'rejected');
+    const open = [{ fingerprint: 'src/app.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open' }];
+    for (const [i, unfinished, status] of [[2, { status: 'stopped', issues_found: 0, blocking_count: 0, findings: [] }, 'stopped'], [3, { status: 'issues_found', issues_found: 1, critical: 1, findings: open }, 'issues_found']] as const) {
+      fx.commit({ 'src/app.ts': `export function calc(x: number): number { return x + ${i}0; }\n` }, `feat: read ${i}`);
+      logReview(fx.repo, fx.env, 'review', { pass: i, completed: false, converged: false, ...unfinished });
+      fx.commit({ 'src/app.ts': `export function calc(x: number): number { return x + ${i}1; }\n` }, `feat: next ${i}`);
+      const last = readBranchRoundSummary(fx.repo, fx.env)!.records.at(-1)!;
+      expect([last.status, !!last.completed_at]).toEqual([status, true]);
+      expect(refusal(fx)).toStartWith(REJECTED_SINCE);
+    }
+  }, 60_000);
+
+  test('a rejection holds at the next commit when no review of the branch has finished', () => {
+    const fx = makeRepo('rejection-no-finished-round');
+    const c1 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 10; }\n' }, 'feat: c1');
+    for (const pass of [1, 2]) logReview(fx.repo, fx.env, 'review', { pass, completed: false, converged: false, status: 'stopped', issues_found: 0, blocking_count: 0, findings: [] });
+    expect(refusal(fx)).toBeNull();
+    decide(fx, c1.head, 'rejected');
     fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 20; }\n' }, 'feat: c2');
-    logReview(fx.repo, fx.env, 'review', { pass: 2, completed: false, converged: false, status: 'stopped', issues_found: 0, blocking_count: 0, findings: [] });
-    fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 30; }\n' }, 'feat: c3');
-    const last = readBranchRoundSummary(fx.repo, fx.env)!.records.at(-1)!;
-    expect([last.status, !!last.completed_at]).toEqual(['stopped', true]);
     expect(refusal(fx)).toStartWith(REJECTED_SINCE);
+    decide(fx, c1.head, 'approved');
+    expect(refusal(fx)).toBeNull();
   }, 60_000);
 
   test('only a finished review counts as having read this exact code', () => {

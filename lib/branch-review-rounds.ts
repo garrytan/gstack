@@ -32,7 +32,7 @@ import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
 import { pregateMirrorPath, readPregateFile } from './pregate';
-import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
+import { extractReceipt, receiptRuns, receiptRunsIntact, sameRun } from './ship-receipt';
 import type { ShipReceipt } from './headless-artifacts';
 import { clearByReview, clearByTrailer } from './review-trailer-clearing';
 import { baseMovedSince, hasDocsClaimSince, needsNoReader, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
@@ -1192,7 +1192,7 @@ function checkReadOnlyReviewRejection(
     }
   }
   const rejectedAtHead = latestByHead.get(target)?.outcome === 'rejected';
-  let rejectedSinceFloor = false;
+  let rejectedSinceFloor = !floor && floorMs === undefined && [...latestByHead].some(([sha, entry]) => entry.outcome === 'rejected' && sha !== target);
   if (floor || (floorMs !== undefined && Number.isFinite(floorMs))) {
     for (const [sha, entry] of latestByHead) {
       if (entry.outcome !== 'rejected' || sha === target) continue;
@@ -2031,7 +2031,7 @@ export function formatAmbiguousStartEscalation(summary: BranchRoundSummary, extr
 /** How a stop with no reason is saved: a gstack from before December 23, 2026 on the same machine locks the branch for good on any word it doesn't know. */
 const REASONLESS_STOP = 'PR_ROUND_CAP';
 
-const completedReview = (r: BranchReviewRound): boolean => !r.voices_only && !!r.completed_at && (r.status === 'clean' || r.status === 'issues_found');
+const completedReview = (r: BranchReviewRound): boolean => !r.voices_only && !r.unfinished && !!r.completed_at && (r.status === 'clean' || r.status === 'issues_found');
 
 const isActivePreservedStopAt = (
   s: BranchRoundStop,
@@ -2486,7 +2486,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     return changed === null || changed.split('\0').some(p => p !== '' && classifyPath(p, cwd) === 'code');
   };
   const staleRound = isVoicesCall && matchedFinalized && !cleanUnchangedTree ? matched
-    : isVoicesCall && !matched && !sameStep9
+    : isVoicesCall && !matched
       ? summary.records.find(r => isLabOriginatedRecord(r) === inLab && !r.voices_only && !!r.completed_at && r.tree !== rev.tree && matchesAdmittedOut(mfDir, r.out) && codeChangedSince(r))
       : undefined;
   if ((matched && !matchedFinalized) || sharedVoicesContinue || (meta.voices_only && matchedVoice && sameStep9 && !voiceDone) || targetedManifestAllowed || (!blockerCapRefusalAtHead && !staleRound && !(isVoicesCall && otherSharedStarted))) return { allowed: true, mode: 'resume', summary, lines: [] };
@@ -2872,7 +2872,7 @@ function setReconciledExternalPrior(
       const prevR = l.external_prior_rounds ?? 0;
       const prevF = l.external_prior_full ?? 0;
       const hadExternalStopLock = l.external_prior_stop_locked === true;
-      const clearStop = opts.clearLegacyStopLock === true && opts.hasStopLock !== true && opts.hasHardStopLock !== true && hadExternalStopLock;
+      const clearStop = opts.clearLegacyStopLock === true && opts.hasStopLock !== true && opts.hasHardStopLock !== true && hadExternalStopLock && l.external_prior_hard_stop_locked !== true;
       const setHardFalse = opts.authoritativeHardStopCheck === true && opts.hasHardStopLock === false && l.external_prior_hard_stop_locked === undefined && (!hadExternalStopLock || opts.hasStopLock === true);
       const stopDirty = (opts.hasStopLock === true && !l.external_prior_stop_locked) || (opts.hasHardStopLock === true && l.external_prior_hard_stop_locked !== true) || setHardFalse || clearStop;
       if (nextExtR !== prevR || nextExtF !== prevF || stopDirty) {
@@ -3066,9 +3066,8 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   const effPriorR = Math.max(prR, found.unmatchedRounds);
   const effPriorF = Math.max(prF, found.unmatchedFull);
   const clearLegacyStopLock = Boolean(
-    found.authoritative && !found.hasStopLock && !found.hasHardStopLock && ledger.external_prior_stop_locked === true
-    && found.prBody && receiptRuns(found.prBody).some(r => isAuthoritativeForChannel(r, env) && r.mark === 'stop'
-      && (ledger.external_prior_hard_stop_locked !== true || namesRoundCount(r.reason))),
+    found.authoritative && !found.hasStopLock && !found.hasHardStopLock && ledger.external_prior_stop_locked === true && ledger.external_prior_hard_stop_locked !== true
+    && found.prBody && receiptRunsIntact(found.prBody) && receiptRuns(found.prBody).some(r => isAuthoritativeForChannel(r, env) && r.mark === 'stop'),
   );
   const persisted = (canAuthoritativelyReconcile || clearLegacyStopLock)
     ? setReconciledExternalPrior(cwd, env, { unmatchedRounds: canAuthoritativelyReconcile ? reconciledR : Math.max(prevExtR, found.unmatchedRounds), unmatchedFull: canAuthoritativelyReconcile ? reconciledF : Math.max(prevExtF, found.unmatchedFull), hasStopLock: found.hasStopLock, hasHardStopLock: found.hasHardStopLock, authoritativeHardStopCheck: found.authoritative, clearLegacyStopLock, branch: opts.branch })

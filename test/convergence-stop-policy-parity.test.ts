@@ -639,6 +639,10 @@ describe("which saved stops still hold", () => {
     const capped = (usd: string) => checkSpendCeilings({ ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: usd }, spent as typeof sum, [], nowMs);
     expect(capped("10")).toContain("spending limit reached");
     expect(capped("10.01")).toBeNull();
+    const live = (cost: string) => checkSpendCeilings({ ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: "10.0000001", GSTACK_OBJECTIVE_LIST_COST_USD: cost }, sum, [], nowMs);
+    expect(live("10.0000001")).toContain("spending limit reached");
+    expect(live("10.0000002")).toContain("spending limit reached");
+    expect(live("9.99")).toBeNull();
   }, 30_000);
 
   test("T18: open findings at a stopped commit refuse another review there; the fix commit is reviewed", () => {
@@ -1694,13 +1698,16 @@ describe("which saved stops still hold", () => {
     expect(prunedLedger.external_prior_stop_locked).toBeUndefined();
     expect(prunedLedger.stops.some((s: { soft_stop_refusal?: true }) => s.soft_stop_refusal === true)).toBe(false);
     expect(prunedLedger.stops.some((s: { reversible_opt_out?: true }) => s.reversible_opt_out === true)).toBe(true);
-    // A lock an older gstack saved as hard clears only when a trend stop it wrote in the PR body explains it
+    // A soft lock clears when a trend stop in an intact PR record explains it; a hard one, or a damaged record, keeps it
     const trend = "convergence stopped (stop_captain_rescope: closures_not_greater_than_new)";
-    for (const [reason, cleared] of [[trend, true], [undefined, false], [`${trend}; hold until Monday`, false]] as const) {
-      fs.writeFileSync(prSumBefore.file, JSON.stringify({ ...prunedLedger, external_prior_stop_locked: true, external_prior_hard_stop_locked: true }));
-      fs.writeFileSync(prJsonPath, JSON.stringify([{ number: 88, state: "OPEN", body: reason ? prHydBody.replace('"mark":"stop"', `"mark":"stop","reason":${JSON.stringify(reason)}`) : prHydBody }]));
+    const runsOf = (reason: string) => prHydBody.replace('"mark":"stop"', `"mark":"stop","reason":${JSON.stringify(reason)}`);
+    const damaged = runsOf(trend).replace(/\n```\s*$/, `\n{"head":"${"a".repeat(40)}","mark":"stop","explicit_human_stop":true,"reason":"hold until Monday"\n\`\`\`\n`);
+    expect(damaged).toContain("hold until Monday");
+    for (const [body, hard, cleared] of [[runsOf(trend), false, true], [runsOf(trend), true, false], [damaged, false, false], [runsOf(`${trend}; hold until Monday`), false, false]] as const) {
+      fs.writeFileSync(prSumBefore.file, JSON.stringify({ ...prunedLedger, external_prior_stop_locked: true, external_prior_hard_stop_locked: hard }));
+      fs.writeFileSync(prJsonPath, JSON.stringify([{ number: 88, state: "OPEN", body }]));
       branchRounds.hydrateExternalPrHistory(fxPrune.repoDir, "main", { ...fxPrune.env, PATH: prFakeBin + ":" + (process.env.PATH ?? "") });
-      expect(JSON.parse(fs.readFileSync(prSumBefore.file, "utf8")).external_prior_hard_stop_locked, String(reason)).toBe(cleared ? undefined : true);
+      expect(JSON.parse(fs.readFileSync(prSumBefore.file, "utf8")).external_prior_stop_locked, `${hard} ${body.slice(-200)}`).toBe(cleared ? undefined : true);
     }
 
     // (m) earliestRecordStartMs honors earlier superseded_attempts[].started_at under raw wall-clock caps & ignores invalid timestamps

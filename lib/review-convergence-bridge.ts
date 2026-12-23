@@ -96,7 +96,8 @@ export function checkSpendCeilings(
     }
     const curRev = Math.max(d?.curRev ?? 0, d?.roundsRevUsd ?? 0) + cRev;
     const curImpl = Math.max(d?.curImpl ?? 0, d?.roundsImplUsd ?? 0) + cImpl;
-    const totalCost = Number(Math.max(envCost, dedupPredCost + curRev + curImpl, predListCost).toFixed(6));
+    const spent = Math.max(envCost, dedupPredCost + curRev + curImpl, predListCost);
+    const totalCost = Math.max(spent, Number(spent.toFixed(6)));
     if (totalCost >= costPolicy.maxCostUsd) {
       return `spending limit reached: cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${costPolicy.maxCostUsd.toFixed(2)}), the limit set for these reviews`;
     }

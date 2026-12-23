@@ -494,17 +494,21 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
     fs.appendFileSync(path.join(f.dir, 'src/util.ts'), 'export const later = true;\n');
     f.git('add', '-A');
     f.git('commit', '-qm', 'code after step 9');
-    for (const args of [
-      ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--voices', '--', '--gate-tagged', '0'],
-      ['stage', '--manifest', p1Mf, '--stage', 'voices'],
-    ]) {
-      const stale = runBin(f, 'gstack-review-dispatch', args);
-      expect(stale.status, stale.out + stale.err).toBe(EXIT.refused);
-      expect(stale.out + stale.err).toContain('working tree changed after round p1 finished');
-      expect([fs.readFileSync(ledger, 'utf8'), fs.readFileSync(p1Mf, 'utf8')]).toEqual(before);
-    }
+    const refusesP1 = () => {
+      for (const args of [
+        ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--voices', '--', '--gate-tagged', '0'],
+        ['stage', '--manifest', p1Mf, '--stage', 'voices'],
+      ]) {
+        const stale = runBin(f, 'gstack-review-dispatch', args);
+        expect(stale.status, stale.out + stale.err).toBe(EXIT.refused);
+        expect(stale.out + stale.err).toContain('working tree changed after round p1 finished');
+        expect([fs.readFileSync(ledger, 'utf8'), fs.readFileSync(p1Mf, 'utf8')]).toEqual(before);
+      }
+    };
+    refusesP1();
     const p2 = runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p2'), '--pass', 'p2', '--', '--gate-tagged', '0']);
     expect(p2.status, p2.out + p2.err).toBe(EXIT.ok);
+    refusesP1();
 
     const d = makeFixture({ branch: 'feat/voices-docs-commit', kind: 'light' });
     const dMf = completeStep9Only(d, path.join(d.workDir, 'run/p1'), 'p1');
