@@ -397,7 +397,7 @@ export function workspaceStep(dir: string, verdict = false): string {
  * The verdict ask every blocking reader's brief carries right after the fingerprint step (GST-2495, lib/review-verdict.ts): one
  * machine-readable count of the reply's blocking findings, which collect checks against the findings it parses.
  */
-export const VERDICT_ASK = 'Put `REVIEW_VERDICT: blocking=<n>` on the second line, right under it: n is how many findings in your reply block the merge by this brief\'s own rule, 0 when none; add ` at=<path>:<line>,…` for those findings that have a location. Write it once, on its own line, outside any code block; it does not replace your findings or the ending this brief asks for.';
+export const VERDICT_ASK = 'Put `REVIEW_VERDICT: blocking=<n>` on the second line, right under it: n is how many findings in your reply block the merge by this brief\'s own rule, 0 when none. A finding only about how the pull request\'s title or description is worded never blocks, so mark it INFORMATIONAL or `Blocks: no`; one saying that text gives away a secret or anything private does. Add ` at=<path>:<line>,…` for those findings that have a location. Write it once, on its own line, outside any code block; it does not replace your findings or the ending this brief asks for.';
 
 /**
  * The process rule every dispatched brief carries inside its workspace paragraph (GST-3360): readers often share a machine with

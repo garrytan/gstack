@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { canonicalOrResolved, checkoutRootOf, isAboutPrWording } from './pr-wording';
 import { isVerifiedOutsideDeferred } from './review-outside-defer';
 import { isSecurityFinding } from './security-findings';
 import type { FindingSeverity as Severity } from './review-convergence-types';
@@ -44,10 +43,8 @@ export const isEnforcedGateFinding = (f: unknown): boolean => isPlainObj(f) && (
 export const hasGateTag = (f: unknown): boolean => isPlainObj(f) && (isEnforcedGateFinding(f) || (typeof f.gate_id === 'string' && f.gate_id.trim().length > 0));
 export const isGateFinding = (f: unknown): boolean => isPlainObj(f) && (hasGateTag(f) || GATE_CATEGORIES.has(tok(f.category)) || GATE_CATEGORIES.has(tok(f.kind)));
 export const isReopenedFinding = (f: unknown): boolean => isPlainObj(f) && (f.reopened === true || f.is_regression === true || REOPENED_VALUES.has(tok(f.status)) || REOPENED_VALUES.has(tok(f.action)) || REOPENED_VALUES.has(tok(f.disposition)));
-/** A finding about how the pull request's own title or description is worded: a note at any severity (lib/pr-wording.ts). */
-export const isPrWordingFinding = (f: unknown): boolean => isPlainObj(f) && !isGateFinding(f) && isAboutPrWording(f);
 export const isCatastrophicOrOneWayFinding = (f: unknown): boolean => {
-  if (!isPlainObj(f) || isPrWordingFinding(f)) return false;
+  if (!isPlainObj(f)) return false;
   const rev = tok(f.reversibility);
   if (f.catastrophic === true || f.one_way === true || rev === 'one-way' || rev === 'one_way' || rev === 'irreversible' || CATASTROPHIC_CATEGORIES.has(tok(f.consequence)) || CATASTROPHIC_CATEGORIES.has(tok(f.harm))) return true;
   if (!(isRank4Severity(f.severity) || isRank4Severity(f.severity_tier))) return false;
@@ -71,12 +68,19 @@ export const isPathContainedIn = (rootDir: string, candidate: string): boolean =
   const rel = path.relative(path.resolve(rootDir), path.resolve(candidate));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 };
+export const canonicalOrResolved = (dir: string): string => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } };
+
+function resolveCheckoutRoot(dir: string): string {
+  let cur = canonicalOrResolved(dir), prev = '';
+  while (cur && cur !== prev) { if (fs.existsSync(path.join(cur, '.git'))) return cur; prev = cur; cur = path.dirname(cur); }
+  return dir;
+}
 
 export function validateAuthoritativeFindingsPath(rawFindingsFile: string, stateRoot: string, cwd: string, resolveBase?: string): FindingsPathValidationResult {
   const rawFp = rawFindingsFile.trim();
   if (!rawFp) return { ok: false, reason: 'findings_file_invalid', filePath: '' };
   const isAbs = path.isAbsolute(rawFp), filePath = isAbs ? path.resolve(rawFp) : path.resolve(resolveBase || cwd, rawFp);
-  const checkoutRoot = cwd ? checkoutRootOf(cwd) ?? cwd : '';
+  const checkoutRoot = cwd ? resolveCheckoutRoot(cwd) : '';
   const rawRoots = isAbs ? [stateRoot, checkoutRoot, cwd, os.tmpdir()].filter(Boolean) : [checkoutRoot, cwd].filter(Boolean);
   const allowedRoots = [...new Set(rawRoots.flatMap(r => { try { return [r, fs.realpathSync(r)]; } catch { return [r]; } }))];
   if (!allowedRoots.length || !allowedRoots.some(r => isPathContainedIn(r, filePath))) return { ok: false, reason: 'findings_file_escapes_roots', filePath };
@@ -131,14 +135,12 @@ export function mapSeverity(raw: unknown, tierOverride?: unknown): Severity | nu
   return src[1] && trimmed === 'CRITICAL' ? 'high' : (SEV_MAP[trimmed.toLowerCase()] ?? null);
 }
 export function findingBlocks(f: Record<string, any>): boolean {
-  if (isPrWordingFinding(f)) return false;
   if (hasGateTag(f) || f.blocking === true || isCatastrophicOrOneWayFinding(f)) return true;
   if (isAuthorizedNonBlockingNote(f)) return false;
   return (isRank4Severity(f.severity) || isRank4Severity(f.severity_tier)) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
 }
 
 export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>): { isBlocking: boolean; severity: Severity | null } {
-  if (isPrWordingFinding(item)) return { isBlocking: false, severity: 'advisory' };
   const mapped = mapSeverity(item.severity, item.severity_tier);
   if (isCatastrophicOrOneWayFinding(item)) return { isBlocking: true, severity: mapped === 'advisory' || mapped === null ? 'critical' : mapped };
   if (isAuthorizedNonBlockingNote(item)) return { isBlocking: false, severity: mapped ?? 'advisory' };

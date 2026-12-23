@@ -73,10 +73,10 @@ function sweepStalePatchDirs(root: string): void {
  * path is an output of an entry with a `command` there. A proven name with glob
  * syntax is product too: the carry uses these paths as pathspec globs.
  */
-export function verifiedOutputs(repoRoot: string, base: string, pregateFile: string | undefined, env: NodeJS.ProcessEnv = process.env): string[] {
+export function verifiedOutputs(repoRoot: string, base: string, pregateFile: string | undefined, env: NodeJS.ProcessEnv = process.env, tree?: string): string[] {
   if (!pregateFile) return [];
   const parsed = readPregateFile(pregateFile).file;
-  if (!parsed || !isAuthoritativeForChannel(parsed, env)) return [];
+  if (!parsed || (tree && parsed.tree.toLowerCase() !== tree) || !isAuthoritativeForChannel(parsed, env)) return [];
   const regen = parsed.checks.find(c => c.id === 'regen');
   if (!regen || regen.status !== 'pass' || !regen.proven?.length) return [];
   const load = loadRegistryFromBase(repoRoot, base);
@@ -88,8 +88,7 @@ export function verifiedOutputs(repoRoot: string, base: string, pregateFile: str
 /** verifiedOutputs from whichever pregate record on this machine is for `tree`: the checkout's own, else the one mirrored by tree. */
 export function verifiedOutputsAt(repoRoot: string, base: string, tree: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const records = [...(isLabSession(env) ? ['pregate.lab.json'] : []), 'pregate.json'].map(f => path.join(repoRoot, '.gstack', 'tmp', f));
-  return [...records, pregateMirrorPath(tree, env)].filter(f => fs.existsSync(f) && readPregateFile(f).file?.tree.toLowerCase() === tree)
-    .map(f => verifiedOutputs(repoRoot, base, f, env)).find(outputs => outputs.length) ?? [];
+  return [...records, pregateMirrorPath(tree, env)].filter(f => fs.existsSync(f)).map(f => verifiedOutputs(repoRoot, base, f, env, tree)).find(outputs => outputs.length) ?? [];
 }
 
 const HARNESS_MANIFEST = 'scripts/harness-version.json';
