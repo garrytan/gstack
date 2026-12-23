@@ -48,8 +48,9 @@ import { resolveStateRoot } from '../lib/state-root';
 function evalHistoryDir(): string {
   const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-budget-slug-'));
   try {
-    const cache = path.join(resolveStateRoot(), 'slug-cache');
-    if (fs.existsSync(cache)) fs.cpSync(cache, path.join(stateRoot, 'slug-cache'), { recursive: true });
+    try {
+      fs.cpSync(path.join(resolveStateRoot(), 'slug-cache'), path.join(stateRoot, 'slug-cache'), { recursive: true });
+    } catch { /* no cache yet, or another process is writing to it: gstack-slug works out what is missing */ }
     const found = spawnSync('bash', ['-c', '.claude/skills/gstack/bin/gstack-slug 2>/dev/null || ~/.claude/skills/gstack/bin/gstack-slug 2>/dev/null'], {
       encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_STATE_ROOT: stateRoot },
     });
