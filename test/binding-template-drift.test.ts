@@ -140,7 +140,10 @@ describe('content-binding template drift', () => {
       expect(positions.every(position => position >= 0)).toBe(true);
       expect(positions).toEqual([...positions].sort((a, b) => a - b));
       expectMentions(text, [['never', 'substitute', 'success']], 'text');
-      expect(text).toContain('CLEARED requires the selected Eng Review to be `clean`, within 7 days and fresh under step 2');
+      expect(text).toContain('CLEARED requires the selected Eng Review to be `clean` and fresh under step 2');
+      expect(text).toContain('A record never expires because of its age');
+      expect(text).toContain('a mismatch makes the record stale');
+      expect(text).not.toMatch(/7[- ]days?|seven[- ]day/i);
       expect(text).toContain('STALE or UNVERIFIED cannot clear Eng Review');
       expect(text).toContain('Missing `review_freshness`, including legacy log-only records, means UNVERIFIED');
       expectMentions(text, [['never', 'convergence', 'approval']], 'text');
