@@ -284,7 +284,7 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
       expect(used()).toBe('');
     });
 
-    test(`${host}: without git, a force-push that would ask is blocked, since the default branch is unknown`, () => {
+    test(`${host}: with no git that runs, a force-push is blocked, since the default branch is unknown`, () => {
       const repo = path.join(tmp, 'repo');
       const git = (...args: string[]) => expect(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo, encoding: 'utf8', timeout: 20_000 }).status).toBe(0);
       fs.mkdirSync(repo);
@@ -292,11 +292,26 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
       git('commit', '-q', '--allow-empty', '-m', 'init');
       git('update-ref', 'refs/remotes/origin/release/2.0', 'HEAD');
       git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/release/2.0');
-      const push = (command: string, PATH: string) => parsed(hook(rel, JSON.stringify({ ...JSON.parse(payload(command)), cwd: repo }), { ...HEADLESS, PATH }));
+      const push = (command: string, PATH: string, env: Record<string, string> = HEADLESS) => parsed(hook(rel, JSON.stringify({ ...JSON.parse(payload(command)), cwd: repo }), { ...env, PATH }));
       const noGit = toolDir('no-git', [...TOOLS.filter(t => t !== 'git'), 'python3', 'node']);
+      const brokenGit = `${path.dirname(fakeBun(path.join(tmp, 'broken-git', 'git'), 'exit 127'))}:${noGit}`;
+      const onlyBun = path.join(tmp, 'only-bun');
+      fs.mkdirSync(onlyBun);
+      fs.symlinkSync(process.execPath, path.join(onlyBun, 'bun'));
+      const home = path.join(tmp, 'bun-home');
+      workingBun(path.join(home, '.bun', 'bin', 'bun'), 'found');
+      const unknown = /^\[careful\] The destructive-command check failed on this command \(git does not run here.* Blocked in this headless session because the destructive-command guard is unavailable\.$/;
       expect(push('git push -f origin release/2.0', noBun).hookSpecificOutput.permissionDecisionReason).toStartWith('[careful][HIGH] ');
       expect(push('git push -f origin feature', noBun).systemMessage).toContain('force-push');
-      for (const command of ['git push -f origin release/2.0', 'rm -rf /var/data; /opt/git/bin/git push -f origin release/2.0']) expect(push(command, noGit)).toEqual(blocked('headless'));
+      for (const command of ['git push -f', 'git push -f origin release/2.0', 'rm -rf /var/data; /opt/git/bin/git push -f origin release/2.0']) {
+        for (const [PATH, env] of [[noGit, HEADLESS], [brokenGit, HEADLESS], [noGit, { ...HEADLESS, HOME: home }], [`${onlyBun}:${noGit}`, HEADLESS]] as Array<[string, Record<string, string>]>) {
+          const out = push(command, PATH, env).hookSpecificOutput;
+          expect(out.permissionDecision).toBe('deny');
+          expect(out.permissionDecisionReason).toMatch(unknown);
+        }
+      }
+      expect(used()).toContain('found');
+      expect(push('git push --force-with-lease origin feature', noGit).systemMessage).toContain('force-push');
       expect(push('git push origin feature', noGit)).toEqual(pass);
       expect(push('rm -rf /var/data', noGit).systemMessage).toContain('recursive delete');
     });

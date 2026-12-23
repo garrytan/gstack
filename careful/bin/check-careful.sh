@@ -189,6 +189,7 @@ _HI_DISK=0
 _RM_UNSAFE=0
 _OUTSIDE=0
 _PUSH_DENY=""
+_PUSH_UNREAD=0
 _PUSH_FORCE=0
 _PUSH_DELETE=0
 _HIST=0
@@ -1163,7 +1164,8 @@ _careful_default_branch() {
 }
 
 # A forced push (not --force-with-lease alone) that lands on main, master or
-# the default branch, named or as the current branch.
+# the default branch, named or as the current branch. Without a git that runs
+# here, the default and current branch are unknown, not somewhere else.
 _careful_push_default() {
   local j=0 r hit="" def cur="" bare=0
   [ "$nr" -gt 0 ] || bare=1
@@ -1188,7 +1190,7 @@ _careful_push_default() {
       if [ -n "$cur" ] && { [ "$cur" = main ] || [ "$cur" = master ] || [ "$cur" = "$def" ]; }; then hit="$cur"; fi
     fi
   fi
-  [ -z "$hit" ] || _PUSH_DENY="$hit"
+  if [ -n "$hit" ]; then _PUSH_DENY="$hit"; elif ! git --version >/dev/null 2>&1; then _PUSH_UNREAD=1; fi
   return 0
 }
 
@@ -1608,6 +1610,10 @@ if [ "$_HI_DISK" -eq 1 ] || [ "$_WIPEFS_HI" -eq 1 ] || [ "$_HI_REDIR" -eq 1 ] ||
 fi
 if [ "$_REDIR_OVER" -eq 1 ]; then
   gstack_hook_decision ask "[careful] This command writes to more than 64 folders under disk-like names, more than the destructive-command check looks up, so it could not be fully checked. Approve only if you know what it does."
+  exit 0
+fi
+if [ "$_PUSH_UNREAD" -eq 1 ]; then
+  gstack_hook_decision ask "[careful] The destructive-command check failed on this command (git does not run here, so whether this force-push hits the default branch is unknown), so it could not be checked. Approve only if you know what it does."
   exit 0
 fi
 

@@ -109,7 +109,7 @@ gstack_guard_shell_check() {
   done
   [ "$_gc_host" != codex ] || export GSTACK_HOOK_HOST=codex
   IFS= read -r -d '' -t 2 _gc_in || _gc_rc=$?
-  [ "$_gc_rc" -eq 1 ] && [ "${#_gc_in}" -le 2097152 ] || return 1
+  [ "$_gc_rc" -eq 1 ] && (LC_ALL=C; [ "${#_gc_in}" -le 2097152 ]) || return 1
   case "${_gc_in#"${_gc_in%%[![:space:]]*}"}" in "{"*) ;; *) return 1 ;; esac
   gstack_guard_timed 6 "${BASH:-bash}" "$_gc_check" < <(printf '%s' "$_gc_in") || return 1
   _gc_out="${_gstack_guard_out%$'\r'}"
@@ -128,9 +128,6 @@ gstack_guard_shell_check() {
   _gc_rest="${_gc_rest//$_gc_esc/#}"
   case "${_gc_rest//$_gc_uni/#}" in ""|*[\"\\[:cntrl:]]*) return 1 ;; esac
   case "$_gc_out" in "${_gc_pre}deny"*) printf '%s\n' "$_gc_out"; return 0 ;; esac
-  # Without git the script can't tell a force-push to the default branch, which
-  # it denies, from one it only asks about.
-  case "$_gc_in" in *push*) command -v git >/dev/null 2>&1 || return 1 ;; esac
   # Asks that mean "could not be checked" block instead (UNVERIFIED_CLASSIFIER_ASK_RE).
   _gc_rest="${_gc_reason#\[careful\] }"
   case "${_gc_rest#careful }" in
