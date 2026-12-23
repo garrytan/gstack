@@ -755,6 +755,13 @@ describe('gstack-ship-release: GitLab host routing and strict glab contract', ()
     expect(draftShim.ghCalls()).toEqual([]);
     expect(draftShim.glabCalls()).toEqual([['mr', 'list', '--source-branch', 'feat', '--per-page', '100', '--output', 'json']]);
 
+    // The lookup lists origin's merge requests only, so a push to another remote stops until the user approves
+    fDraft.git('remote', 'add', 'fork', path.join(fDraft.root, 'nowhere'));
+    fDraft.git('config', 'branch.feat.pushRemote', 'fork');
+    const elsewhere = fDraft.run(RELEASE, ['push', '--branch', 'feat', '--gate-open', '2']);
+    expect(elsewhere.stdout).toContain('covers only branches pushed to origin, not fork');
+    expect(lineOf(elsewhere.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
+
     // Legacy GitLab work_in_progress: true is also treated as draft
     const fWip = fx();
     readyPrompted(fWip);

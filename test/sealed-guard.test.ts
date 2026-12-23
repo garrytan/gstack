@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { resolveVisibility } from '../lib/sealed-guard';
+import { commitsMissingAt, resolveVisibility, sameRepository } from '../lib/sealed-guard';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const PREPUSH = path.join(ROOT, 'bin', 'gstack-redact-prepush');
@@ -75,9 +75,9 @@ function commit(s: Scratch, files: Record<string, string | Buffer | null>, msg =
 const policy = (sealed: unknown) => JSON.stringify({ sealed }, null, 2) + '\n';
 
 /** Drive the hook exactly as git does for `git push origin results` (a new remote branch). */
-function hook(s: Scratch, extraEnv: Record<string, string> = {}) {
+function hook(s: Scratch, extraEnv: Record<string, string> = {}, to = ['origin', s.origin]) {
   const head = sh(s.work, s.env, ['rev-parse', 'HEAD']);
-  const r = spawnSync('bun', [PREPUSH, 'origin', s.origin], { cwd: s.work, input: `refs/heads/results ${head} refs/heads/results ${ZERO}\n`, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...s.env, ...extraEnv } });
+  const r = spawnSync('bun', [PREPUSH, ...to], { cwd: s.work, input: `refs/heads/results ${head} refs/heads/results ${ZERO}\n`, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...s.env, ...extraEnv } });
   return { code: r.status, err: r.stderr ?? '' };
 }
 
@@ -223,6 +223,157 @@ describe('gstack-pregate sealed (the standalone preflight before any push or PR 
     expect(after.status).toBe(0);
     expect(after.stdout).toMatch(/^SEALED: clear findings=0 commits=0/m);
   });
+
+  test('the guard judges where the push goes: a fork, and every push URL', () => {
+    const s = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) });
+    commit(s, { 'runs/c1/transcript.jsonl': '{}\n' });
+    sh(s.work, s.env, ['push', '-q', 'origin', 'results']);
+    expect(preflight(s).out).toMatch(/^SEALED: clear findings=0 commits=0/m);
+    // Origin is private and already has the commit; the fork is neither.
+    const fork = path.join(s.root, 'fork.git');
+    sh(s.work, s.env, ['init', '-q', '--bare', fork]); sh(s.work, s.env, ['remote', 'add', 'fork', fork]);
+    sh(s.work, s.env, ['config', 'branch.results.pushRemote', 'fork']);
+    fs.writeFileSync(path.join(s.state, '.redact-prepush-prompted'), '');
+    const r = spawnSync(path.join(ROOT, 'bin', 'gstack-ship-release'), ['push', '--branch', 'results', '--base', 'main'], { cwd: s.work, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...s.env } });
+    expect(r.stdout, r.stderr).toContain('SEALED: refused');
+    expect(sh(s.work, s.env, ['ls-remote', '--heads', 'fork'])).toBe('');
+
+    // One public mirror among the push URLs makes the destination public.
+    const m = scratch({ '.gstack/pregate.json': policy(SEALED) });
+    commit(m, { 'runs/c1/transcript.jsonl': '{}\n' });
+    const url = (name: string) => `https://github.com/acme-example/${name}.git`;
+    const checked_at = Date.now();
+    fs.writeFileSync(path.join(m.state, 'sealed-visibility.json'), JSON.stringify({ entries: { 'acme-example/evals': { visibility: 'private', checked_at }, 'acme-example/mirror': { visibility: 'public', checked_at } } }));
+    sh(m.work, m.env, ['remote', 'set-url', 'origin', url('evals')]);
+    m.env.GIT_ALLOW_PROTOCOL = 'file'; // the push URLs are asked for their branches; the test stays off the network
+    expect(preflight(m).out).toMatch(/^SEALED: warned findings=1 .* visibility=private /m);
+    for (const name of ['evals', 'mirror']) sh(m.work, m.env, ['remote', 'set-url', '--add', '--push', 'origin', url(name)]);
+    expect(preflight(m).out).toMatch(/^SEALED: refused findings=2 commits=2 .* visibility=public /m); // neither URL can be read, so main's commit counts as new
+  }, 60_000);
+
+  test('a fork never fetched is asked for its branches: what it already has is not this push', () => {
+    const old = scratch({ '.gstack/pregate.json': policy(SEALED), 'runs/old/transcript.jsonl': '{}\n' });
+    commit(old, { 'docs/x.md': 'x\n' });
+    const oldFork = path.join(old.root, 'fork.git');
+    sh(old.work, old.env, ['clone', '-q', '--bare', old.origin, oldFork]); sh(old.work, old.env, ['remote', 'add', 'fork', oldFork]);
+    expect(preflight(old, ['--remote', 'fork']).out).toMatch(/^SEALED: clear findings=0 commits=1 /m);
+  }, 60_000);
+
+  test('an origin that pushes to another repository: neither its refs nor its private policy count there', () => {
+    const split = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) });
+    commit(split, { 'runs/c1/transcript.jsonl': '{}\n' });
+    sh(split.work, split.env, ['push', '-q', 'origin', 'results']);
+    const elsewhere = path.join(split.root, 'elsewhere.git');
+    sh(split.work, split.env, ['init', '-q', '--bare', elsewhere]); sh(split.work, split.env, ['remote', 'set-url', '--push', 'origin', elsewhere]);
+    sh(split.work, split.env, ['push', '-q', 'origin', 'main']);
+    const refused = preflight(split);
+    expect(refused.out).toMatch(/^SEALED: refused findings=1 .* visibility=unknown /m);
+    expect(refused.err).not.toContain('A private destination: set');
+    sh(split.work, split.env, ['push', '-q', 'origin', 'results']);
+    expect(preflight(split).out).toMatch(/^SEALED: clear findings=0 commits=0/m);
+  }, 60_000);
+
+  test('the hook ignores the private setting a public mirror copied from origin', () => {
+    const s = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) });
+    const mirror = path.join(s.root, 'mirror.git');
+    sh(s.work, s.env, ['clone', '-q', '--bare', s.origin, mirror]); sh(s.work, s.env, ['remote', 'add', 'mirror', mirror]); sh(s.work, s.env, ['fetch', '-q', 'mirror']);
+    commit(s, { 'runs/c1/transcript.jsonl': '{}\n' });
+    expect(hook(s).code).toBe(0); // origin itself: warned only
+    const r = hook(s, {}, ['mirror', mirror]);
+    expect(r.code, r.err).toBe(1);
+    expect(r.err).not.toContain('A private destination: set');
+    sh(s.work, s.env, ['remote', 'add', 'also', s.origin]);
+    expect(preflight(s, ['--remote', 'also']).out).toMatch(/^SEALED: warned /m); // origin under a second name
+    sh(s.work, s.env, ['update-ref', '-d', 'refs/remotes/origin/main']);
+    expect(preflight(s, ['--remote', 'mirror']).out).toMatch(/^SEALED: refused findings=1 /m); // only the mirror's copy is here
+    sh(s.work, s.env, ['fetch', '-q', 'origin']); sh(s.work, s.env, ['config', '--remove-section', 'remote.origin']);
+    expect(hook(s, {}, ['mirror', mirror]).code).toBe(1); // origin's refs are here, its address is not
+    sh(s.work, s.env, ['update-ref', 'refs/remotes/origin/trunk', 'refs/remotes/origin/main']); sh(s.work, s.env, ['update-ref', '-d', 'refs/remotes/origin/main']);
+    sh(s.work, s.env, ['update-ref', '--no-deref', '-d', 'refs/remotes/origin/HEAD']);
+    expect(hook(s, {}, ['mirror', mirror]).code).toBe(1); // nor is a default branch the hook can name
+  }, 60_000);
+
+  test('the hook checks a fork never fetched against origin\'s policy', () => {
+    const s = scratch({ '.gstack/pregate.json': policy(SEALED) });
+    commit(s, { '.gstack/pregate.json': '{}\n', 'runs/c1/transcript.jsonl': '{}\n' });
+    const fork = path.join(s.root, 'fork.git');
+    sh(s.work, s.env, ['clone', '-q', '--bare', s.origin, fork]); sh(s.work, s.env, ['remote', 'add', 'fork', fork]);
+    const r = hook(s, {}, ['fork', fork]);
+    expect(r.code, r.err).toBe(1);
+  }, 60_000);
+
+  test('a push address that a read would rewrite to another repository counts as holding nothing', () => {
+    const s = scratch({}), bare = path.join(s.root, 'public.git'), full = path.join(s.root, 'private.git');
+    commit(s, { 'a.txt': 'a\n' });
+    sh(s.work, s.env, ['init', '-q', '--bare', bare]); sh(s.work, s.env, ['clone', '-q', '--bare', s.work, full]);
+    const missing = () => { const r = commitsMissingAt(s.work, sh(s.work, s.env, ['rev-parse', 'HEAD']), [bare], { ...process.env, ...s.env }); return 'commits' in r ? r.commits.length : r.error; };
+    expect(missing()).toBe(2);
+    sh(s.work, s.env, ['config', `url.${full}.insteadOf`, bare]);
+    expect(missing()).toBe(2);
+  }, 60_000);
+
+  test('with no origin, a private policy does not cover a different push address', () => {
+    const s = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) }), out = path.join(s.root, 'out.git');
+    commit(s, { 'runs/c1/transcript.jsonl': '{}\n' });
+    sh(s.work, s.env, ['init', '-q', '--bare', out]);
+    sh(s.work, s.env, ['remote', 'rename', 'origin', 'up']); sh(s.work, s.env, ['remote', 'set-url', '--push', 'up', out]);
+    expect(preflight(s, ['--remote', 'up']).out).toMatch(/^SEALED: refused /m);
+  }, 60_000);
+
+  test('an origin with HTTPS fetch and SSH push addresses is one repository to the hook: its policy and base count', () => {
+    const ssh = 'git@git.example:acme/evals.git';
+    const split = (files: Record<string, string>) => {
+      const s = scratch({ '.gstack/pregate.json': policy(SEALED) });
+      commit(s, files);
+      sh(s.work, s.env, ['remote', 'set-url', 'origin', 'https://git.example/acme/evals.git']); sh(s.work, s.env, ['remote', 'set-url', '--push', 'origin', ssh]);
+      return s;
+    };
+    const push = (s: Scratch) => hook(s, { GIT_ALLOW_PROTOCOL: 'file' }, ['origin', ssh]);
+    const dropped = push(split({ '.gstack/pregate.json': '{}\n', 'runs/c1/transcript.jsonl': '{}\n' }));
+    expect(dropped.code, dropped.err).toBe(1);
+
+    const landed = split({ 'runs/c1/transcript.jsonl': '{}\n' });
+    const sha = sh(landed.work, landed.env, ['rev-parse', 'HEAD']);
+    sh(landed.work, landed.env, ['checkout', '-q', 'main']); commit(landed, { 'docs/x.md': 'x\n' });
+    sh(landed.work, landed.env, ['cherry-pick', sha]); sh(landed.work, landed.env, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+    sh(landed.work, landed.env, ['checkout', '-q', 'results']);
+    const { err } = push(landed); // still refused: the unreadable address makes main's own policy text count as new
+    expect(err).toContain('its patch landed on the base');
+    expect(err).not.toContain('runs/c1/transcript.jsonl');
+  }, 60_000);
+
+  test('origin refs left after its address is gone: their private policy covers no other push address', () => {
+    const s = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) }), out = path.join(s.root, 'out.git');
+    commit(s, { 'runs/c1/transcript.jsonl': '{}\n' });
+    sh(s.work, s.env, ['init', '-q', '--bare', out]);
+    sh(s.work, s.env, ['config', '--remove-section', 'remote.origin']); sh(s.work, s.env, ['remote', 'add', 'up', out]);
+    const r = hook(s, {}, [out, out]);
+    expect(r.code, r.err).toBe(1);
+    expect(preflight(s, ['--remote', 'up']).out).toMatch(/^SEALED: refused /m);
+  }, 60_000);
+
+  test('sameRepository: one repository in two forms, and near misses', () => {
+    for (const [a, b, same] of [
+      ['https://github.com/acme/evals', 'ssh://git@ssh.github.com:443/Acme/evals.git', true],
+      ['https://git.example/acme/evals', 'git@git.example:acme/evals.git', true],
+      ['/x/evals', '/x/evals.git', false],
+      ['alice@h:evals.git', 'bob@h:evals.git', false],
+      ['https://h:8443/a/e.git', 'https://h/a/e.git', false],
+      ['git@h:/srv/e.git', 'git@h:srv/e.git', false],
+      ['https://github.com/acme/evals', 'git@github-work:acme/evals.git', false],
+      ['https://git.example/scm/team/evals', 'https://git.example/team/evals', false],
+      ['git@git.example:scm/team/evals.git', 'git@git.example:team/evals.git', false],
+      ['ssh://git@git.example/scm/team/evals', 'https://git.example/team/evals', false],
+    ] as Array<[string, string, boolean]>) expect(sameRepository(a, b), `${a} ${b}`).toBe(same);
+  });
+
+  test('two spellings of one address are one repository', () => {
+    const spelled = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) });
+    commit(spelled, { 'runs/c1/transcript.jsonl': '{}\n' });
+    sh(spelled.work, spelled.env, ['remote', 'set-url', 'origin', 'https://git.example.invalid/acme/evals.git']);
+    sh(spelled.work, spelled.env, ['remote', 'set-url', '--push', 'origin', 'git@git.example.invalid:acme/evals.git']);
+    expect(preflight(spelled).out).toMatch(/^SEALED: warned findings=1 commits=1 .* visibility=private /m);
+  }, 60_000);
 });
 
 const MANIFEST = { paths: ['**/sealed/**'], allow_paths: ['**/sealed/*/MANIFEST.json'], answer_markers: ['SEALED ANSWER:'] };

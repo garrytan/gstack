@@ -750,12 +750,12 @@ export const RELEASE_RESULT_CODES = {
   },
   PUSH_REJECTED: {
     anchor: 'push-rejected', doc: 'crew/docs/troubleshooting.md',
-    summary: 'git push was rejected: the remote branch has commits this branch lacks (non-fast-forward) or the remote refused the update, so nothing was pushed',
+    summary: 'git push was rejected: the remote branch has commits this branch lacks (non-fast-forward) or the remote refused the update, so nothing was pushed to that address',
     fix: 'for a non-fast-forward, fetch and merge the remote under Step 3\'s conflict rules, run Steps 5-16 again, then rerun push; when the remote refused the update (GH007 email privacy, a protected branch), change what the STOP: line names instead (for GH007, the noreply email on every commit); never force-push',
   },
   PUSH_GIT_FAILED: {
     anchor: 'push-git-failed', doc: 'crew/docs/troubleshooting.md',
-    summary: 'git could not read the remote branch or git push failed for another reason (authentication, a pre-push hook or the network), so nothing was pushed',
+    summary: 'git could not read the remote branch or git push failed for another reason (authentication, a pre-push hook or the network); nothing was pushed, except that a remote with several push URLs may have the commit at some of them',
     fix: 'repair the cause git printed in the STOP: line, repeat Step 16, then rerun push; never bypass a guard',
   },
   SPAWN_OUTPUT_INCOMPLETE: {

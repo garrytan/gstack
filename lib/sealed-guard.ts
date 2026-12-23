@@ -48,6 +48,7 @@ import * as path from 'node:path';
 import { sha256Hex, writeReceipt } from './egress-receipt';
 import { containedRelative, globToRegExp } from './ship-policy';
 import { DEFAULT_IDENTIFIER_KEYS, identifierKeyError, joinFindings, labelKeyError } from './sealed-join';
+import { canonicalRemote } from './remote-identity';
 import { resolveStateRoot } from './state-root';
 
 export const SEALED_CONFIG_PATH = '.gstack/pregate.json';
@@ -192,6 +193,22 @@ export function publishedCommits(repoRoot: string, o: { localSha: string; remote
   return { commits: r.out.split('\n').filter(Boolean) };
 }
 
+/** Commits any of `urls` lacks, each asked for its own branches; one that cannot be read, or that a url.*.insteadOf rule would swap for another repository when asked, counts as holding nothing. */
+export function commitsMissingAt(repoRoot: string, localSha: string, urls: string[], env?: NodeJS.ProcessEnv): { commits: string[] } | { error: string } {
+  const missing = new Set<string>();
+  for (const url of urls) {
+    const asked = sameRepository(git(repoRoot, ['ls-remote', '--get-url', '--', url]).out.trim(), url);
+    const ls = !asked ? { ok: false, out: '' } : askRemote(repoRoot, url, ['ls-remote', '--heads', '--', url], PULL_BUDGET_MS, 'push-head-read', 'the sealed guard reads the branch heads at each push URL, to check every commit one of them lacks', env);
+    if (!ls.ok) process.stderr.write(`[sealed-guard] could not read the branches at ${remoteHost(url)}: every reachable commit counts as new there\n`);
+    const shas = ls.ok ? ls.out.split('\n').map(l => l.split('\t')[0]!).filter(s => HEX.test(s)) : [];
+    const here = shas.length ? git(repoRoot, ['cat-file', '--batch-check'], shas.join('\n') + '\n').out.split('\n').filter(l => l.split(' ')[1] === 'commit').map(l => l.split(' ')[0]!) : [];
+    const r = git(repoRoot, ['rev-list', '--stdin'], [localSha, ...here.map(s => `^${s}`)].join('\n') + '\n');
+    if (!r.ok) return { error: `git rev-list failed: ${r.err.slice(0, 200)}` };
+    for (const c of r.out.split('\n')) if (c) missing.add(c);
+  }
+  return { commits: [...missing] };
+}
+
 export function rangeCommits(repoRoot: string, range: string): { commits: string[] } | { error: string } {
   const r = git(repoRoot, ['rev-list', range]);
   if (!r.ok) return { error: `git rev-list ${range} failed: ${r.err.slice(0, 200)}` };
@@ -268,8 +285,21 @@ export function scanCommits(repoRoot: string, commits: string[], policy: SealedP
 
 /** `owner/repo` for a GitHub remote URL; null for anything else (a local path, another host). */
 export function githubSlug(url: string | null | undefined): string | null {
-  const m = /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/.exec((url ?? '').trim());
+  const m = /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@(?:github\.com|ssh\.github\.com:443)\/|git@github\.com:)([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/.exec((url ?? '').trim());
   return m ? `${m[1]}/${m[2]}` : null;
+}
+
+/** An address whose user, port and path say nothing beyond host and repository. */
+const PLAIN_ADDRESS = /^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/git@)[^@/:]+\/(?!\/)|^git@[^/:]+:(?!\/)/i;
+
+const SCM_PATH = /^(?:(?:https|ssh):\/\/[^/]+\/|git@[^/:]+:)scm\//i;
+
+/** Two addresses of one repository: equal, one GitHub repository, or its plain HTTPS and SSH forms (canonicalRemote drops a leading scm/, so both must have it). Anything less certain is another repository. */
+export function sameRepository(a: string, b: string): boolean {
+  if (a === b) return true;
+  const [x, y] = [githubSlug(a), githubSlug(b)];
+  if (x || y) return x?.toLowerCase() === y?.toLowerCase();
+  return PLAIN_ADDRESS.test(a) && PLAIN_ADDRESS.test(b) && SCM_PATH.test(a) === SCM_PATH.test(b) && canonicalRemote(a).canonical === canonicalRemote(b).canonical;
 }
 
 export interface VisibilityOptions { env?: NodeJS.ProcessEnv; gh?: (args: string[]) => { ok: boolean; out: string }; now?: number }
@@ -301,10 +331,16 @@ export interface SealedReport {
   status: 'no-policy' | 'clear' | 'refused' | 'warned' | 'error';
   policyLabels: string[]; commits: number; skipped: SkippedCommit[]; notes: string[]; findings: SealedFinding[]; exempt: ExemptFinding[]; waived: Array<SealedFinding & { reason: string }>; ignoredWaivers: Array<{ rule: string; path: string; sha: string; commit: string }>;
   visibility: Visibility; visibilitySource: string; target: string; error?: string;
+  /** Set when the base policy's `visibility: private` does not cover the destination. */
+  otherRepo?: boolean;
 }
 
 export interface EvaluateOptions {
   repoRoot: string; targets: Array<{ commits: string[]; pushedSha: string }>; baseRef: string | null; baseLabel?: string; remoteUrl: string | null; target: string;
+  /** Every URL the push writes to, when known: one that is not private makes the destination public. */
+  pushUrls?: string[];
+  /** The push writes to another repository than the policy's: its `visibility: private` describes its own repository only. */
+  otherRepo?: boolean;
   /** The destination remote whose refs/pull/<n>/head prove a commit is already published; null skips that lookup. */
   remoteName?: string | null; skip?: boolean;
   env?: NodeJS.ProcessEnv; gh?: VisibilityOptions['gh'];
@@ -326,6 +362,14 @@ function remoteHost(url: string | null): string {
   return m?.[1] ?? 'local';
 }
 
+/** One receipted git read of a remote. */
+function askRemote(repoRoot: string, url: string | null, args: string[], timeout: number, payloadClass: string, consent: string, env?: NodeJS.ProcessEnv): { ok: boolean; out: string; err: string } {
+  try { writeReceipt({ sink: 'sealed-guard', host: remoteHost(url), payloadClass, bytes: 0, sha256: sha256Hex(args.join(' ')), consent, env }); }
+  catch (err) { process.stderr.write(`[sealed-guard] egress receipt could not be written (${(err as Error).message}); proceeding (fail-open)\n`); }
+  const r = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', timeout, maxBuffer: 256 * 1024 * 1024 });
+  return { ok: r.status === 0 && !r.error, out: r.stdout ?? '', err: (r.stderr || String(r.error ?? '')).trim() };
+}
+
 /** Listed commits the destination already has: ancestors of refs/pull/<n>/head for the squashes `(#n)` on the base since the merge-base. */
 function publishedViaPulls(o: EvaluateOptions, listed: Set<string>, mbs: string[], notes: string[]): Map<string, number> {
   const out = new Map<string, number>();
@@ -340,10 +384,7 @@ function publishedViaPulls(o: EvaluateOptions, listed: Set<string>, mbs: string[
   const remote = (args: string[]) => {
     const left = deadline - Date.now();
     if (left <= 0) return { ok: false, out: '', err: `the ${PULL_BUDGET_MS / 1000} s budget ran out` };
-    try { writeReceipt({ sink: 'sealed-guard', host: remoteHost(url), payloadClass: 'pull-ref-read', bytes: 0, sha256: sha256Hex(args.join(' ')), consent: 'the sealed guard reads the destination\'s own refs/pull/<n>/head for the squashes on its base, to skip commits it already holds', env: o.env }); }
-    catch (err) { process.stderr.write(`[sealed-guard] egress receipt could not be written (${(err as Error).message}); proceeding (fail-open)\n`); }
-    const r = spawnSync('git', args, { cwd: o.repoRoot, encoding: 'utf8', timeout: left });
-    return { ok: r.status === 0 && !r.error, out: r.stdout ?? '', err: (r.stderr || String(r.error ?? '')).trim() };
+    return askRemote(o.repoRoot, url, args, left, 'pull-ref-read', 'the sealed guard reads the destination\'s own refs/pull/<n>/head for the squashes on its base, to skip commits it already holds', o.env);
   };
   const ls = remote(['ls-remote', o.remoteName, ...prs.map(n => `refs/pull/${n}/head`)]);
   if (!ls.ok) { notes.push(`could not list refs/pull/<n>/head on ${o.remoteName} (${ls.err.slice(0, 120)}): published commits are scanned`); return out; }
@@ -421,6 +462,11 @@ function alreadyPublished(o: EvaluateOptions, listed: string[]): { skipped: Skip
   }
 }
 
+function destinationVisibility(o: EvaluateOptions): { visibility: Visibility; source: string } {
+  const seen = (o.pushUrls?.length ? o.pushUrls : [o.remoteUrl]).map(u => resolveVisibility(u, { env: o.env, gh: o.gh }));
+  return seen.find(v => v.visibility !== 'private') ?? seen[0]!;
+}
+
 /** The whole guard for one push (or range): policies, commits, findings, waivers, visibility, verdict. */
 export function evaluateSealed(o: EvaluateOptions): SealedReport {
   const blank = { ...sealedErrorReport('', o.target), error: undefined };
@@ -464,9 +510,9 @@ export function evaluateSealed(o: EvaluateOptions): SealedReport {
     ignored.set(`${a.rule}\t${a.path}\t${a.sha}\t${f.commit}`, { rule: a.rule, path: a.path, sha: a.sha, commit: f.commit });
   }
   const ignoredWaivers = [...ignored.values()];
-  const vis = policy.visibility ? { visibility: policy.visibility as Visibility, source: `${VISIBILITY_OVERRIDE_KEY} override` } : resolveVisibility(o.remoteUrl, { env: o.env, gh: o.gh });
+  const vis = policy.visibility && !(o.otherRepo && policy.visibility === 'private') ? { visibility: policy.visibility as Visibility, source: `${VISIBILITY_OVERRIDE_KEY} override` } : destinationVisibility(o);
   const status = findings.length === 0 ? 'clear' : vis.visibility === 'private' ? 'warned' : 'refused';
-  return { status, policyLabels: labels, commits: commits.length, skipped, notes, findings, exempt, waived, ignoredWaivers, visibility: vis.visibility, visibilitySource: vis.source, target: o.target };
+  return { status, policyLabels: labels, commits: commits.length, skipped, notes, findings, exempt, waived, ignoredWaivers, visibility: vis.visibility, visibilitySource: vis.source, target: o.target, ...(o.otherRepo ? { otherRepo: true } : {}) };
 }
 
 const where = (f: SealedFinding) => `${f.file || '(unknown file)'}${f.line ? `:${f.line}` : ''}`;
@@ -494,7 +540,7 @@ export function renderSealed(r: SealedReport, context: string): string {
   } else if (r.status === 'refused') {
     lines.push(`\n⛔ ${context} BLOCKED the publication of ${r.target} (${vis}) — sealed or eval output in ${r.commits} published commit(s):`, ...body, ...join);
     const exemptable = r.findings.some(f => !f.rule.startsWith('sealed.label_join')) ? ` exempt a publishable path with a sealed.allow_paths glob in the base branch's ${SEALED_CONFIG_PATH},` : '';
-    lines.push(`Remove it from every published commit before this branch reaches a public repository,${exemptable} or waive one reviewed finding with a \`rule<TAB>path<TAB>full-commit-sha<TAB>reason\` line in the base branch's ${SEALED_ALLOW_PATH}. A private destination: set ${VISIBILITY_OVERRIDE_KEY} "private" in the base branch's ${SEALED_CONFIG_PATH} (SEALED_OUTPUT_REFUSED)`);
+    lines.push(`Remove it from every published commit before this branch reaches a public repository,${exemptable} or waive one reviewed finding with a \`rule<TAB>path<TAB>full-commit-sha<TAB>reason\` line in the base branch's ${SEALED_ALLOW_PATH}.${r.otherRepo ? ' If this address is the policy\'s own repository, set its fetch and push addresses to the same form.' : ` A private destination: set ${VISIBILITY_OVERRIDE_KEY} "private" in the base branch's ${SEALED_CONFIG_PATH}`} (SEALED_OUTPUT_REFUSED)`);
   } else if (r.status === 'warned') {
     lines.push(`${context}: warning — sealed or eval output in a push to a private destination (${vis}); it would be refused for a public one:`, ...body, ...join);
   }

@@ -206,14 +206,18 @@ an outside probe can tell that `/gstack-ship` pushed without looking for a
 `git push` call:
 
 ```
-PUSH: pushed remote=origin ref=<branch> head=<full sha>
-PUSH: already_pushed remote=origin ref=<branch> head=<full sha>
+PUSH: pushed remote=<remote> ref=<branch> head=<full sha>
+PUSH: already_pushed remote=<remote> ref=<branch> head=<full sha>
 PUSH: failed reason=<code>
 ```
 
+`<remote>` is the branch's push remote: `branch.<branch>.pushRemote`, then
+`remote.pushDefault`, then `origin`.
+
 `pushed` means this run's `git push` updated the branch; `already_pushed`
 means the remote branch already pointed at HEAD, so nothing was sent. `failed`
-means nothing was pushed, with one of three codes:
+means nothing was pushed (a remote with several push URLs may have the
+commit at some of them), with one of three codes:
 [`PUSH_REFUSED`](../crew/docs/troubleshooting.md#push-refused) (a check stopped it before
 `git push` ran), [`PUSH_REJECTED`](../crew/docs/troubleshooting.md#push-rejected)
 (non-fast-forward, or the remote refused the update) and

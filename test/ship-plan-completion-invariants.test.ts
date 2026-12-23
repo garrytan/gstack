@@ -261,6 +261,83 @@ test('push idempotency requires the live remote SHA and fails closed on transpor
   } finally { fs.rmSync(cwd, { recursive: true, force: true }); fs.rmSync(state, { recursive: true, force: true }); }
 }, 120_000);
 
+// A fork contributor cannot push to origin: the push goes to the branch's push remote.
+test('push publishes to branch.<name>.pushRemote and leaves origin alone', () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-push-fork-'));
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-push-fork-root-'));
+  fs.writeFileSync(path.join(state, '.redact-prepush-prompted'), '');
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GSTACK_STATE_ROOT: state, GSTACK_HOME: state,
+    GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
+    GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' };
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', timeout: 30_000 });
+    if (r.status !== 0) throw new Error(r.stderr || String(r.error));
+    return r.stdout.trim();
+  };
+  try {
+    git('init', '-b', 'feature');
+    fs.writeFileSync(path.join(cwd, 'app'), 'base\n');
+    git('add', 'app'); git('commit', '-m', 'base');
+    const origin = path.join(cwd, '.git/origin.git');
+    const fork = path.join(cwd, '.git/fork.git');
+    git('init', '--bare', origin); git('remote', 'add', 'origin', origin);
+    git('init', '--bare', fork); git('remote', 'add', 'fork', fork);
+    git('config', 'branch.feature.pushRemote', 'fork');
+    const run = (...args: string[]) => spawnSync(path.join(SHIP_DIR, '..', 'bin', 'gstack-ship-release'), args, { cwd, env, encoding: 'utf8', timeout: 60_000 });
+    const push = () => run('push', '--branch', 'feature');
+    expect(push().stdout).toMatch(/PUSH: pushed remote=fork ref=feature head=[0-9a-f]{40}/);
+    expect(git('ls-remote', '--heads', 'fork', 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD'));
+    expect(git('ls-remote', '--heads', 'origin')).toBe('');
+    expect(push().stdout).toContain('PUSH: already_pushed remote=fork ref=feature head=');
+    expect(run('accept', '--base', 'main', '--lane', 'free=true', '--wait', '0').stdout).toContain('this one goes to fork: run the deferred lanes here with gstack-ship-preflight --tests-only --run-uncarried-here --base main');
+    // branch.<name>.pushRemote outranks remote.pushDefault, which outranks origin.
+    const third = path.join(cwd, '.git/third.git');
+    git('init', '--bare', third); git('remote', 'add', 'third', third);
+    git('config', 'remote.pushDefault', 'third');
+    expect(push().stdout).toContain('PUSH: already_pushed remote=fork ref=feature head=');
+    git('config', '--unset', 'branch.feature.pushRemote');
+    expect(push().stdout).toMatch(/PUSH: pushed remote=third ref=feature head=[0-9a-f]{40}/);
+    // push.default=upstream on a branch that tracks main must not move main.
+    git('push', 'third', 'feature:main'); git('fetch', 'third');
+    git('branch', '--set-upstream-to', 'third/main'); git('config', 'push.default', 'upstream');
+    git('commit', '--allow-empty', '-m', 'tracked');
+    const main = git('ls-remote', '--heads', 'third', 'refs/heads/main');
+    expect(push().stdout).toContain('PUSH: pushed remote=third ref=feature head=');
+    expect(git('ls-remote', '--heads', 'third', 'refs/heads/main')).toBe(main);
+    expect(git('ls-remote', '--heads', 'third', 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD'));
+    // A name git would read as an option, `.`, or a bare URL never reaches git as a remote.
+    git('remote', 'add', '--', '-x', fork);
+    for (const name of ['.', '--upload-pack=touch pwned', '-x', fork]) {
+      git('config', 'branch.feature.pushRemote', name);
+      const refused = push();
+      expect(refused.stdout).toContain("STOP: the branch's push remote is not a configured remote name");
+      expect(refused.stdout.trimEnd().split('\n').pop()).toBe('PUSH: failed reason=PUSH_GIT_FAILED');
+    }
+    expect(fs.existsSync(path.join(cwd, 'pwned'))).toBe(false);
+    // The branch is read by remote name, so per-remote settings still apply: this rewrite would send a read by URL to a missing path.
+    git('config', 'branch.feature.pushRemote', 'third');
+    git('config', `url.${third}.moved.insteadOf`, third);
+    fs.renameSync(third, `${third}.moved`);
+    expect(push().stdout).toContain('PUSH: already_pushed remote=third ref=feature head=');
+    git('config', '--unset', `url.${third}.moved.insteadOf`);
+    fs.renameSync(`${third}.moved`, third);
+    // A push URL that differs from the fetch URL is where the branch is read.
+    git('remote', 'set-url', '--push', 'third', origin);
+    expect(push().stdout).toContain('PUSH: pushed remote=third ref=feature head=');
+    expect(git('ls-remote', '--heads', origin, 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD'));
+    // A remote with several push URLs, such as a primary and a mirror, is pushed to all of them, and again when only one is behind.
+    git('remote', 'set-url', '--add', '--push', 'third', third);
+    git('commit', '--allow-empty', '-m', 'next');
+    expect(push().stdout).toContain('PUSH: pushed remote=third ref=feature head=');
+    const atHead = () => { for (const url of [origin, third]) expect(git('ls-remote', '--heads', url, 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD')); };
+    atHead();
+    git('-C', origin, 'update-ref', 'refs/heads/feature', git('rev-parse', 'HEAD~1'));
+    expect(push().stdout).toContain('PUSH: pushed remote=third ref=feature head=');
+    atHead();
+    expect(push().stdout).toContain('PUSH: already_pushed remote=third ref=feature head=');
+  } finally { fs.rmSync(cwd, { recursive: true, force: true }); fs.rmSync(state, { recursive: true, force: true }); }
+}, 120_000);
+
 // F1 (#2768, #2800): the Plan Completion Audit used to fall back to "the newest
 // plan file from the last day" and to any plan naming the repo, so a branch
 // with no plan was audited against an unrelated one, and repo-committed

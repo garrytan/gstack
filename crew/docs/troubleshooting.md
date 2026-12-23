@@ -2341,7 +2341,12 @@ one line in the base branch's
 `.gstack/sealed-allow.tsv`: `rule<TAB>path<TAB>sha<TAB>reason`, where `sha` is
 the full commit sha (a shortened one is ignored and named on stderr). A private
 destination sets `"visibility": "private"` under `sealed` in the base branch's
-`.gstack/pregate.json`. Capy's pull-request tool may not run local hooks, so
+`.gstack/pregate.json`. That setting covers origin's repository only: a push to
+another repository, such as a fork, is judged by that repository's own
+visibility. Plain HTTPS and SSH addresses of one repository match, but an SSH
+host alias does not match either: if origin's fetch and push addresses differ
+that way, set both to the same form or the setting is ignored. Capy's
+pull-request tool may not run local hooks, so
 run `gstack-pregate sealed` yourself before any push or PR creation.
 
 **`could not read the published commits: git diff-tree -p failed (<why>)`.**
@@ -2820,7 +2825,8 @@ origin cannot be reached, from its local stable ref and release tags.
 **Meaning.** `gstack-ship-release push` stopped before `git push` ran and
 ended with `PUSH: failed reason=PUSH_REFUSED`: an unattended session (`GSTACK_SESSION_KIND=unattended`), a usage error, HEAD on another
 branch than Step 1 saved, the unanswered one-time pre-push offer, open gate
-findings on a ready PR, sealed output, the early secrets scan, the pre-push
+findings on a ready PR (on GitLab, also when the branch goes to a remote other
+than origin, where the merge-request lookup cannot see it), sealed output, the early secrets scan, the pre-push
 guards, a secret in the branch name or a commit message, or an invalid
 `.gstack/plain-titles.json`. Nothing was
 pushed. [The push line](../../docs/unattended.md#push-line).
@@ -2833,7 +2839,7 @@ pushed. [The push line](../../docs/unattended.md#push-line).
 
 **Meaning.** `git push` was rejected: the remote branch has commits this
 branch lacks (non-fast-forward), or the remote refused the update. Nothing
-was pushed.
+was pushed to that address.
 
 **Fix.** For a non-fast-forward, fetch and inspect the remote, merge it under
 Step 3's conflict rules, run Steps 5-16 again, then rerun push. When the remote
@@ -2849,13 +2855,18 @@ first. Never force-push.
 <a id="push-git-failed"></a>
 ### `PUSH_GIT_FAILED`
 
-**Meaning.** `git ls-remote` could not read the remote branch, or
+**Meaning.** git could not read the remote branch, or
 `git push` failed for a reason other than a rejection: authentication, a
-pre-push hook or the network. Nothing was pushed.
+pre-push hook or the network. It is also the code when the branch's push
+remote is not a configured remote name (`.`, a name starting with `-`, or a
+URL), or `git config` could not be read. Nothing was pushed, except that a
+remote with several push URLs may have the commit at some of them; a rerun
+pushes to all of them.
 
 **Fix.** Repair the cause git printed in the `STOP:` line, repeat Step 16
 (even when the content is unchanged), then rerun push. Never bypass a failed
-guard.
+guard. For a push-remote stop, point `branch.<branch>.pushRemote` (or
+`remote.pushDefault`) at a remote `git remote` lists.
 
 <a id="queue-not-ready"></a>
 ### `QUEUE_NOT_READY`

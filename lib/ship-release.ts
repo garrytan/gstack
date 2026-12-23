@@ -613,6 +613,22 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
 }
 
 /**
+ * The remote a push of `branch` goes to (branch.<branch>.pushRemote, then remote.pushDefault, then origin), so a fork contributor
+ * publishes to the fork. Only a configured remote name without a leading `-` passes: git would read a name starting
+ * with `-` as an option, and `.` or a bare URL would skip the remote's own settings.
+ */
+function pushRemote(cwd: string, branch: string): { name: string } | { error: string } {
+  let name = 'origin';
+  for (const key of [`branch.${branch}.pushRemote`, 'remote.pushDefault']) {
+    const read = git(cwd, ['config', '--get', key]);
+    if (read.status === 0) { name = read.stdout.trim(); break; }
+    if (read.status !== 1) return { error: `git config --get ${key} failed (${firstLine(read.stderr)})` };
+  }
+  if (name.startsWith('-') || git(cwd, ['remote', 'get-url', '--push', '--', name]).status !== 0) return { error: `the branch's push remote is not a configured remote name` };
+  return { name };
+}
+
+/**
  * Final-tree CI acceptance (design fix A1): after push, each mapped lane is carried only from a green run at the pushed
  * HEAD's exact, clean tree; the rest are reused or run; every lane must be FRESH, and the pregate reruns on that tree.
  */
@@ -624,9 +640,12 @@ export async function accept(argv: readonly string[], cwd: string): Promise<Repo
   const branch = git(cwd, ['branch', '--show-current']).stdout.trim();
   if (!branch) return r.stop('detached HEAD: accept needs the feature branch');
   const head = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
+  const to = pushRemote(cwd, branch);
+  if ('error' in to) return r.stop(`${to.error}: point branch.${branch}.pushRemote at a configured remote, then rerun accept`);
+  if (to.name !== 'origin') return r.stop(`accept carries lanes only from CI on a branch pushed to origin, and this one goes to ${to.name}: run the deferred lanes here with gstack-ship-preflight --tests-only --run-uncarried-here --base ${base} and the same --lane arguments`);
   const remote = git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 120_000);
   if (remote.status !== 0) return r.stop(`cannot read origin/${branch} (${firstLine(remote.stderr)}): restore access, then rerun accept`);
-  if (remote.stdout.split(/\s/)[0] !== head) return r.stop(`HEAD ${head.slice(0, 12)} is not origin/${branch}: run gstack-ship-release push first; accept carries only a run at the pushed head`);
+  if (remote.stdout.split(/\s/)[0] !== head) return r.stop(`HEAD ${head.slice(0, 12)} is not origin/${branch}: run gstack-ship-release push first; accept carries only a run at the pushed head (if origin pushes to another address, run the deferred lanes here with gstack-ship-preflight --tests-only --run-uncarried-here --base ${base} and the same --lane arguments)`);
   const mapped = mappedLanes(cwd, base, list);
   if (!mapped.size) return r.stop(`no --lane command is a key of origin/${base}'s .gstack/pregate.json ship_lanes_from: nothing comes from CI, so finish runs every lane here`);
   const runCheck = buildRunCheck(cwd, null, true, base);
@@ -752,6 +771,8 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   const prompted = fs.existsSync(path.join(resolveStateRoot(process.env), '.redact-prepush-prompted'));
   r.add(`REDACT_PREPUSH: ${guard} prompted=${prompted ? 'yes' : 'no'}`);
   if (guard !== 'true' && !prompted) return refuse('Step 17\'s one-time pre-push guard offer is unanswered: run the guard block and ask it, then rerun push');
+  const to = pushRemote(cwd, branch);
+  if ('error' in to) return refuse(`${to.error}: point branch.${branch}.pushRemote at a configured remote, then rerun push`, 'PUSH_GIT_FAILED');
   const gateOpen = Number(flag('--gate-open') ?? '0');
   if (gateOpen > 0) {
     const explicitHost = parseGitHost(readHostFlag(argv).value);
@@ -761,10 +782,11 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
       const label = open.kind === 'MR' ? `MR !${open.number}` : `PR #${open.number}`;
       return refuse(`${gateOpen} open gate finding(s) and ready ${label}: spawned/headless sessions stop here; otherwise ask (resolve now, or publish with the banner and rerun with --gate-open-approved)`);
     }
+    if (open.kind === 'MR' && to.name !== 'origin' && !has('--gate-open-approved')) return refuse(`${gateOpen} open gate finding(s), and the merge-request lookup covers only branches pushed to origin, not ${to.name}: check for a ready merge request from ${to.name}; if there is none, or the user agrees to publish, rerun with --gate-open-approved`);
   }
-  const sealed = bin(cwd, 'gstack-pregate', ['sealed'], 120_000);
+  const sealed = bin(cwd, 'gstack-pregate', ['sealed', '--remote', to.name], 120_000);
   r.add(`SEALED: ${sealed.status === 0 ? 'clear' : sealed.status === 1 ? 'refused' : `not checked (exit ${sealed.status})`}`);
-  if (sealed.status === 1) return refuse(`sealed output would be published: ${firstLine(sealed.stderr)}; remove it from the commits, then repeat Step 16`);
+  if (sealed.status === 1) return refuse(`sealed output would be published: ${/^.*BLOCKED.*$/m.exec(sealed.stderr)?.[0] ?? firstLine(sealed.stderr)}; remove it from the commits, then repeat Step 16`);
   if (sealed.status !== 0) return refuse(`the sealed-output guard did not run (exit ${sealed.status}: ${firstLine(sealed.stderr || sealed.stdout)}); repair it, then rerun push`);
   if (has('--early')) {
     const where = gitPath(cwd, 'gstack/pregate-early-push.json');
@@ -780,18 +802,20 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   if (guards.stop) return refuse(guards.stop, guards.code);
   const local = git(cwd, ['rev-parse', '--verify', 'HEAD^{commit}']).stdout.trim();
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(local)) return refuse('git could not name the commit at HEAD: repair the repository, then rerun push');
-  const remote = git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 120_000);
-  if (remote.status !== 0) return refuse(`cannot verify the remote branch (${firstLine(remote.stderr)}): restore access before pushing`, 'PUSH_GIT_FAILED');
-  if (remote.stdout.split(/\s/)[0] === local) { r.next('Step 18'); return `PUSH: already_pushed remote=origin ref=${branch} head=${local}`; }
+  // A dry run asks every push URL, with the remote's own settings, where the branch is: = at HEAD, * new. Exit 1 is a rejected update, which the push below reports.
+  const remote = git(cwd, ['push', '--dry-run', '--no-verify', '--porcelain', '--', to.name, `${local}:refs/heads/${branch}`], 120_000);
+  if (remote.status !== 0 && remote.status !== 1) return refuse(`cannot verify the remote branch (${firstLine(remote.stderr)}): restore access before pushing`, 'PUSH_GIT_FAILED');
+  const states: string[] = remote.stdout.match(/^[ =*!+-](?=\t)/gm) ?? [];
+  if (states.length && states.every(s => s === '=')) { r.next('Step 18'); return `PUSH: already_pushed remote=${to.name} ref=${branch} head=${local}`; }
   let plain: PlainFinding[] = [];
-  try { if (!remote.stdout.trim()) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
+  try { if (states.includes('*')) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
   catch (e: any) { return refuse(`.gstack/plain-titles.json is invalid (${e.message}): fix it, then rerun push`); }
   if (plain.length) r.add(`BRANCH: warning ${plain.map(f => `"${f.match}"`).join(', ')} not plain words (docs/ship-policy.md#plain-titles); pushing it as named`);
-  const messages = scanPushedMessages(cwd, { localSha: local, urls: pushUrls(cwd, 'origin') });
+  const messages = scanPushedMessages(cwd, { localSha: local, urls: pushUrls(cwd, to.name) });
   if ('error' in messages) return refuse(`the commit messages could not be scanned for secrets (${messages.error}): repair it, then rerun push`);
   if (messages.secrets.length) return refuse(`a commit message holds a secret, and a pushed message is public: ${describeMessages(messages.secrets)}; ${messages.fix}, then rerun push`);
   if (messages.other.length) r.add(`COMMITS: warning a message may hold private data, and a pushed message is public: ${describeMessages(messages.other)}`);
-  const p = git(cwd, ['push', 'origin', `${local}:refs/heads/${branch}`], 600_000);
+  const p = git(cwd, ['push', '--', to.name, `${local}:refs/heads/${branch}`], 600_000);
   if (p.status !== 0) {
     if (/^remote: error: GH007:|\[remote rejected\][^\n]*\(push declined due to email privacy restrictions\)/m.test(p.stderr)) return refuse(`GitHub refused the push (GH007): a commit carries the private email address your account blocks from command-line pushes. Set git config user.email to your GitHub noreply address (github.com/settings/emails), rewrite every commit that carries the private one (git rebase origin/${flag('--base') ?? '<base>'} --exec 'git commit --amend --reset-author --no-edit'), repeat Step 16, then push; a fetch and merge will not fix it`, 'PUSH_REJECTED');
     if (/^ ! \[rejected\][^\n]*\((?:non-fast-forward|fetch first)\)$/m.test(p.stderr)) return refuse('non-fast-forward: fetch and merge the remote under Step 3\'s conflict rules, run Steps 5-16, then push again; never force-push', 'PUSH_REJECTED');
@@ -800,10 +824,10 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
     if (declined) return refuse(`the remote refused the push (${quoted ? quoted.slice(0, 240) : 'its reason is withheld: the secret scanner could not redact it'}): change what it names, repeat Step 16, then push; a fetch and merge will not fix it; never force-push or bypass a guard`, 'PUSH_REJECTED');
     return refuse(`push failed (${firstLine(p.stderr)}): repair the auth, hook or network cause, repeat Step 16, then push; never bypass a guard`, 'PUSH_GIT_FAILED');
   }
-  git(cwd, ['config', `branch.${branch}.remote`, 'origin']);
+  git(cwd, ['config', `branch.${branch}.remote`, to.name]);
   git(cwd, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`]);
   r.next('Step 18');
-  return `PUSH: pushed remote=origin ref=${branch} head=${local}`;
+  return `PUSH: pushed remote=${to.name} ref=${branch} head=${local}`;
 }
 
 export async function release(argv: readonly string[], cwd: string): Promise<{ text: string; exit: number }> {

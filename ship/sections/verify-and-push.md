@@ -218,7 +218,8 @@ A new PR or an existing draft needs no question: Step 19 creates or keeps the dr
 ```
 
 It checks the branch, the offer, the gate above (`--gate-open <n>`, `--host <platform>` only if auto-detection stops; `--gate-open-approved` is B),
-the sealed and push guards, then `git ls-remote --heads origin refs/heads/<branch-name>` against HEAD: a failed lookup STOPs,
+the sealed and push guards, then reads `refs/heads/<branch-name>` on the branch's push remote (`branch.<branch-name>.pushRemote`,
+then `remote.pushDefault`, then origin; it must be a configured remote) against HEAD: a failed lookup STOPs,
 a match is `already_pushed` (Step 18), else `git push -u`. It ends with
 `PUSH: pushed|already_pushed|failed …`; quote it.
 
@@ -230,7 +231,7 @@ a match is `already_pushed` (Step 18), else `git push -u`. It ends with
 Never force-push. Only a successful push or `already_pushed` proceeds.
 
 After `EVIDENCE: DEFERRED`, run Step 5's `gstack-ship-release accept`; a `STOP:` there
-is a failed lane (stage 4). Continue to Step 18. No documentation writer runs after push.
+is a failed lane (stage 4), except that for a branch pushed to a fork it names the command that runs the lanes here: run it. Continue to Step 18. No documentation writer runs after push.
 
 ---
 

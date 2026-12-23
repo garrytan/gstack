@@ -31,7 +31,7 @@ describe("/ship Step 6.5 early Greptile PR", () => {
     expect(s).toContain("**`GREPTILE_EARLY: ask`** (a public repo");
     expect(s).toContain("gstack-greptile-early consent yes` (A) or `consent no` (B)");
     expect(s).toContain("show the user the printed `Greptile: found …` line");
-    const push = early.indexOf("git push -u origin <branch-name>");
+    const push = early.indexOf("git push -u <remote> <branch-name>");
     const title = early.indexOf("{{FREE_TEXT_FILE:TITLE_FILE=early-title}}");
     const open = early.indexOf('gstack-greptile-early open --base <base> --title-file "$TITLE_FILE"');
     expect(push).toBeGreaterThan(0);
