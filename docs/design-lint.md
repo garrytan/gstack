@@ -256,7 +256,7 @@ waiver can answer it.
 | `slow-ui-duration` | ask | motion | a control transition or animation longer than 300ms (dialogs, drawers, sheets and toasts excepted) | 150 to 250ms |
 | `static-will-change` | ask | motion | will-change declared unconditionally outside interaction or active-animation states, or on a broad selector | apply will-change only during active interaction or animation states, never statically or on broad selectors |
 | `continuous-blur-animation` | ask | motion | blur() or backdrop-filter animated continuously in an infinite animation | pre-render static blur and animate opacity or transform instead of blurring every frame |
-| `content-hidden-at-rest` | blocks | 62 | a reveal class hiding content until JavaScript runs | visible by default; hide only under a .js class, or animate from visible with @starting-style |
+| `content-hidden-at-rest` | blocks | 62 | a reveal class hiding content until JavaScript runs, or hiding it for good because the revealing rule is outranked | visible by default; hide only under a .js class that the revealing rule repeats, or animate from visible with @starting-style |
 | `emoji-decoration` | blocks | 30a | an emoji standing in for an icon | one icon library, custom SVG, or typography |
 | `two-icon-libraries` | ask | 30b | two icon libraries on one page | one library |
 | `unlabeled-decoration` | blocks | 33 | a decorative <svg>, <canvas> or CSS-art element with neither aria-hidden="true" nor a label | hide it or name it |
