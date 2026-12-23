@@ -9,10 +9,11 @@ no, and `gstack-config set telemetry off` turns it off at any time.
 - **What's sent, per skill run:** skill name, event type, outcome
   (success/error/abort), duration, gstack version, OS and CPU architecture,
   whether the browser was used, whether the run was live or a test, a session
-  id, the count of live session markers (below), the error class, the failed
-  step and an error message (each passed through gstack's secret and
-  file-path redaction, which also removes URLs, and cut to 200 characters). `community` adds a stable device
-  ID; `anonymous` sends no device ID. Prompt-injection detections add the attacking
+  id, the count of live session markers (below) and the error class (why an
+  error run ended, from the `exit_reason` list below). The skill name,
+  outcome and session id are short labels gstack or your agent fills in, cut
+  to 200 characters; your machine doesn't check them against a list.
+  `community` adds a stable device ID; `anonymous` sends no device ID. Prompt-injection detections add the attacking
   page's domain, a payload hash, a confidence score, the detection layer and
   the verdict.
 - **Each skill run also sends** these labels, each a pick from a
@@ -51,14 +52,24 @@ no, and `gstack-config set telemetry off` turns it off at any time.
   labelled `capy`. Any other value, or two such lines, is off. A second line,
   `telemetry_capy_source: gt`, labels the rows `gt` instead (gstack's
   maintainer's own machines); any other label is `capy`.
-- **What's never sent:** code, file paths, repo names, branch names, prompts,
-  or any other content you write.
+- **What gstack never sends in telemetry:** code, file paths, repo names,
+  branch names, prompts, error messages, or a description of the step that
+  failed.
+- **Older versions did send error text.** They sent an error message and the
+  failed step, up to 200 characters each. Recent ones masked secrets and file
+  paths first, but the masking could miss names, public web hosts, repo and
+  branch names, code, and passwords written in plain sentences. An older install
+  keeps sending both until you update it (`/gstack-upgrade`) or turn
+  telemetry off; the [changelog](../CHANGELOG.md) names the version that
+  stopped. Updating also covers runs an older version logged but hadn't
+  uploaded yet: they go out without those two fields. It doesn't delete what
+  was already sent, or the copy in your own log below.
 - **What stays on your machine:** opted in, each run is also logged to
   `~/.gstack/analytics/skill-usage.jsonl` (under your state root; see
   [docs/state-root.md](state-root.md)) with the repo name and branch, so
   `gstack-analytics` can show your own dashboard. `gstack-telemetry-sync`
-  deletes those two fields (and, for `anonymous`, the device ID) before
-  anything is uploaded. With telemetry off, gstack logs no usage analytics at
+  deletes those two fields (and, for `anonymous`, the device ID), and any
+  error text an older version logged there, before anything is uploaded. With telemetry off, gstack logs no usage analytics at
   all; nothing new is written there.
 - **Where it goes:** [Supabase](https://supabase.com) (an open-source Firebase
   alternative). The schema is in [`supabase/migrations/`](../supabase/migrations/),
