@@ -2875,11 +2875,11 @@ export function recordExternalPrHistory(cwd: string, env: Env = process.env, opt
 const REPEATS_SAVED_STOP = /^prior PR stop lock prohibits further review rounds \((?:prior_r171_stop_locked; )?stop_retroactive_unlock_forbidden\)$/;
 
 /** Lift the stop this branch saved without a reason, on the owner's word. A stop that has a reason, a hold and an open finding stay. */
-export function liftStopWithoutReason(cwd: string, env: Env, opts: { by: string; reason: string }): { ok: true; branch: string } | { ok: false; error: string } {
+export function liftStopWithoutReason(cwd: string, callerEnv: Env, opts: { by: string; reason: string }): { ok: true; branch: string } | { ok: false; error: string } {
   const by = opts.by.trim(), reason = opts.reason.trim();
-  if (isLabSession(env)) return { ok: false, error: 'a lab session cannot lift a stop; nothing changed' };
-  if (!isValidActor(by) || !reason || hasSecret(by, env) || hasSecret(reason, env)) return { ok: false, error: 'name the owner who agreed and why; gstack or an agent cannot lift a stop' };
-  claimSlugForWrite(cwd, env);
+  if (isLabSession(callerEnv)) return { ok: false, error: 'a lab session cannot lift a stop; nothing changed' };
+  if (!isValidActor(by) || !reason || hasSecret(by, callerEnv) || hasSecret(reason, callerEnv)) return { ok: false, error: 'name the owner who agreed and why; gstack or an agent cannot lift a stop' };
+  const env = { ...callerEnv, GSTACK_PROJECT_SLUG: claimSlugForWrite(cwd, callerEnv) };
   const loc = branchRoundsPath(cwd, env);
   const before = readBranchRoundLedger(loc.file, loc.branch, loc.slug), saved = before.stops.filter(st => isAuthoritativeForChannel(st, env));
   if (!before.external_prior_stop_locked && !before.external_prior_hard_stop_locked) return { ok: false, error: `branch ${loc.branch} has no stop saved without a reason; nothing changed` };

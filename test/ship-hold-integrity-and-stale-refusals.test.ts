@@ -800,10 +800,10 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(saved);
   }, 60_000);
 
-  test('lifting a stop saved without its reason never touches the stop of another repository with the same short name', () => {
+  test.each([['a short', 'other'], ['a very long', path.join('o'.repeat(140), 'p'.repeat(140), 'other')]])('lifting a stop saved without its reason from %s path never touches the stop of another repository with the same short name', (_what, otherDir) => {
     const { f, saved } = stopWithFinding('stop-of-another-repository');
     const { GSTACK_PROJECT_SLUG: _slug, ...env } = f.env;
-    const [mine, other] = [['mine', 'case/forms-ui'], ['other', 'case-forms/ui']].map(([dir, origin]) => {
+    const [mine, other] = [['mine', 'case/forms-ui'], [otherDir, 'case-forms/ui']].map(([dir, origin]) => {
       const at = path.join(f.root, dir!);
       f.git(['clone', '-q', f.repo, at]);
       f.git(['config', 'remote.origin.url', `https://github.com/${origin}.git`], at);
