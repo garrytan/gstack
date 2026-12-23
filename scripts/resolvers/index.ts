@@ -37,7 +37,7 @@ import { generateGateScanBlock } from './gate-scan';
 import { generateInvokeSkill, generateCeoModeHandoffHook } from './composition';
 import { generateReviewArmy, generateReviewerPrompts } from './review-army';
 import { generateDxFramework, generateDxErrorCompact, generateDxErrorItems } from './dx';
-import { generateGBrainContextLoad, generateGBrainSaveResults, generateBrainPreflight, generateBrainCacheRefresh, generateBrainWriteBack } from './gbrain';
+import { generateGBrainContextLoad, generateGBrainSaveResults, generateBrainPreflight, generateBrainCacheRefresh } from './gbrain';
 import { generateTasksSectionEmit } from './tasks-section';
 import { SECTION, SECTION_INDEX } from './sections';
 import { DESIGN_CRAFT_RULE, DESIGN_MOTION_TABLE, DESIGN_PERSUADE_CHECKS } from './design-craft';
@@ -194,7 +194,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   GBRAIN_SAVE_RESULTS: generateGBrainSaveResults,
   BRAIN_PREFLIGHT: generateBrainPreflight,
   BRAIN_CACHE_REFRESH: generateBrainCacheRefresh,
-  BRAIN_WRITE_BACK: generateBrainWriteBack,
   TASKS_SECTION_EMIT: generateTasksSectionEmit,
   COORDINATOR_CONTRACT: generateCoordinatorContract,
   AUTOPLAN_DISCLOSURES: generateAutoplanDisclosures,

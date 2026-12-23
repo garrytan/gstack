@@ -823,7 +823,6 @@ export const WINDOWS_PROBE_SAFE: string[] = [
   'test/regression-pr1169-mktemp-fallbacks.test.ts',
   'test/resolvers-gbrain-save-results.test.ts',
   'test/skill-preflight-budget.test.ts',
-  'test/takes-fence-fallback.test.ts',
   'test/terse-build.test.ts',
   'test/typecheck-test-ratchet.test.ts',
 ];

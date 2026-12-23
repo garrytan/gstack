@@ -586,6 +586,24 @@ describe('gstack-skill-start behavior', () => {
     }
   });
 
+  // Value: protects=someone who left the removed gbrain write-back on is told once and their session carries on;
+  //   fails_when=the notice is missing, repeats, or shows to someone who never set it or set it off; seam=none
+  test.each([
+    ['the environment', { BRAIN_CALIBRATION_WRITEBACK: '1' }, '', 1],
+    ['config.yaml', {}, 'brain_calibration_writeback: true\n', 1],
+    ['nowhere', {}, '', 0],
+    ['off values', { BRAIN_CALIBRATION_WRITEBACK: 'false' }, 'brain_calibration_writeback: off # note\n', 0],
+  ])('the removed calibration write-back, set in %s, is announced once at most', (_where, env, config, shown) => {
+    const gh = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ss-calwb-'));
+    fs.writeFileSync(path.join(gh, 'config.yaml'), `update_check: false\n${config}`);
+    try {
+      const count = () => (runStart([], { GSTACK_HOME: gh, ...env }).match(/^GSTACK_INSTRUCTION_BEGIN: calibration-writeback-removed /gm) ?? []).length;
+      expect([count(), count()]).toEqual([shown, 0]);
+    } finally {
+      fs.rmSync(gh, { recursive: true, force: true });
+    }
+  });
+
   test('feature acknowledgement markers stay in GSTACK_HOME through a project-local bin symlink', () => {
     const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ss-project-'));
     const projectSkillRoot = path.join(projectRoot, '.agents', 'skills', 'gstack');

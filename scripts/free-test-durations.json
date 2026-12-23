@@ -1791,7 +1791,6 @@
     "test/sync-gbrain-cycle-freshness.test.ts": 56,
     "test/sync-gbrain-readiness-fixture.test.ts": 117,
     "test/sync-gbrain-source-probe.test.ts": 439,
-    "test/takes-fence-fallback.test.ts": 14,
     "test/task-class-routing-policy.test.ts": 66,
     "test/tasks-prior.test.ts": 1431,
     "test/tasks-section-jq.test.ts": 23,

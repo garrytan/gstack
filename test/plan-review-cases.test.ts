@@ -588,7 +588,7 @@ describe('Eng approved-work decision gate', () => {
       /failures use the write policy's recovery/i]);
     ordered(template, ['### TODOS.md updates', '{{PLAN_REVIEW_APPROVAL_CHECK}}', '## Required outputs',
       '{{PLAN_FILE_REVIEW_REPORT}}', '## Review Log', '{{REVIEW_DASHBOARD}}', '## Next Steps — Review Chaining',
-      '## Learning hooks', '{{BRAIN_WRITE_BACK}}']);
+      '## Learning hooks']);
     expect(template.split('{{PLAN_REVIEW_APPROVAL_CHECK}}')).toHaveLength(2);
     expect(template.split('{{BRAIN_CACHE_REFRESH}}')).toHaveLength(2);
     expect(closing).not.toMatch(/return to the entrypoint/i);

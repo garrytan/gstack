@@ -1037,7 +1037,7 @@ Continue through the blocks below in file order:
 4. **Required Outputs:** follow the three stages below: prepare the plan body and summary, save and verify the terminal report, then publish the summary in chat.
 5. **Cleanup and history:** archive old CEO plans only if the user approved it (otherwise skip cleanup), attempt Review Log under the Artifact outcomes policy, then display the dashboard with the actual logging outcome.
 6. **Navigation:** choose Next Steps and any docs/designs promotion; queue the next skill. For a substantive answer, call 0D for only that change, repeat Approval readiness and Required Outputs, then repeat step 5. Resume navigation without asking settled choices again. Navigation alone does not reopen decisions.
-7. **Learnings:** finish learning and brain write-back, then run the EXIT PLAN MODE GATE below (verifying completed work and saved readiness without asking again) and confirm **Section self-check**. After a passing gate, refresh the cache, run telemetry last, then exit or return to the caller.
+7. **Learnings:** finish learning, then run the EXIT PLAN MODE GATE below (verifying completed work and saved readiness without asking again) and confirm **Section self-check**. After a passing gate, refresh the cache, run telemetry last, then exit or return to the caller.
 
 ### Outside Voice Integration Rule
 
@@ -1810,7 +1810,7 @@ At the end of the review, if the vision produced a compelling feature direction,
 
 If promoted and those writes are permitted, copy the CEO plan content to `docs/designs/{FEATURE}.md` (create the directory if needed) and update the original CEO plan's `status` from `ACTIVE` to `PROMOTED`. Otherwise present the proposed design document in chat, marked not persisted; do not claim promotion occurred.
 
-## Learnings and brain write-back
+## Learnings
 
 Finish these review tasks without changing the plan, then continue to
 the EXIT PLAN MODE GATE below.
@@ -1841,34 +1841,6 @@ staleness detection: if those files are later deleted, the learning can be flagg
 already knows. A good test: would this insight save time in a future session? If yes, log it.
 
 
-
-## Brain Calibration Write-Back (gated)
-
-Skip unless `BRAIN_CALIBRATION_WRITEBACK` is set and the preamble/brain-health
-output or gstack config shows `brain_trust_policy@<endpoint-hash>=personal`.
-If unknown, skip. If both gates pass, record one durable
-typed prediction with `mcp__gbrain__takes_add`; if unavailable, use
-`mcp__gbrain__put_page` with a gstack:takes fence block.
-
-Take frontmatter:
-```yaml
-kind: bet
-holder: <user identity from whoami>
-claim: <one-line prediction the skill is making>
-weight: 0.8
-since_date: <today's date>
-expected_resolution: <date in 1-3 months depending on skill>
-source_skill: plan-ceo-review
-```
-
-After write, invalidate affected digests:
-
-```bash
-SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) || true
-  ~/.claude/skills/gstack/bin/gstack-brain-cache invalidate product --project "$SLUG" 2>/dev/null || true
-  ~/.claude/skills/gstack/bin/gstack-brain-cache invalidate goals --project "$SLUG" 2>/dev/null || true
-  ~/.claude/skills/gstack/bin/gstack-brain-cache invalidate competitive-intel --project "$SLUG" 2>/dev/null || true
-```
 
 ---
 

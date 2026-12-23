@@ -14,7 +14,7 @@ This doc serves two audiences:
 | Host + detection state | What renders in the planning-skill SKILL.md |
 |---|---|
 | Any host + `gstack-config gbrain-refresh` reports `gbrain_local_status: "ok"` | Compressed brain-aware blocks render. Agent reads this doc on-demand when it actually saves. ~250 token overhead per planning skill. |
-| Any host + gbrain not detected | Blocks suppressed at gen-time. Zero token overhead. Calibration takes still render (separate resolver, host-agnostic). |
+| Any host + gbrain not detected | Blocks suppressed at gen-time. Zero token overhead. |
 | GBrain or Hermes host | Blocks always render regardless of detection — these hosts ship gbrain integration as a first-class concern. |
 
 `.gbrain-source` selects the source for **reads and writes** made from that
@@ -232,13 +232,6 @@ If you're on Supabase or thin-client MCP and writes aren't landing:
 
 ## What's NOT verified by automation
 
-- **Calibration takes (`takes_add`)**: today these fall back to
-  fence-block writes inside a `gbrain put` because
-  `BRAIN_CALIBRATION_WRITEBACK` is FALSE pending gbrain v0.42+ shipping
-  the `takes_add` MCP op. When the flag flips, re-run the probe in this
-  doc against `/office-hours` and confirm `gbrain takes_list` surfaces a
-  `kind=bet` entry with the expected weight (0.9 for office-hours, per
-  `scripts/brain-cache-spec.ts:151-157`).
 - **Per-skill E2E for the other 4 planning skills**: only `/office-hours`
   has fake-CLI E2E coverage (`test/skill-e2e-office-hours-brain-writeback.test.ts`).
   The resolver unit test (`test/resolvers-gbrain-save-results.test.ts`)
