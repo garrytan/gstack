@@ -176,6 +176,31 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-skill-upgrade.sh', () 
     expect(skills()).not.toContain('gstack-browse');
   }, 180_000);
 
+  for (const harness of ['hermes', 'openclaw']) {
+    test(`${harness}: refreshing only that registration keeps its skills and applies --add-include`, () => {
+      const f = makeFixture();
+      const src = makeSource(f, join(f.home, 'gstack'));
+      const setup = (...args: string[]) => {
+        const r = runSetup(f, join(src, 'setup'), args);
+        expect(r.status, r.stdout + r.stderr).toBe(0);
+      };
+      const skills = () => [...new Set((readdirSync(join(f.home, `.${harness}/skills`), { recursive: true }) as string[])
+        .filter(p => p.endsWith('/SKILL.md')).map(p => p.split('/').at(-2)!.replace(/^gstack-/, '')))].sort();
+      setup('--host', harness, '--pack', 'design,browser');
+      sh(f, ['bash', join(src, 'bin/gstack-config'), 'unset', 'skill_packs']);
+      const ledgers = join(f.home, '.gstack/harness');
+      for (const n of readdirSync(ledgers).filter(n => n.endsWith('.ledger'))) {
+        put(join(ledgers, n), readFileSync(join(ledgers, n), 'utf8').replace(/^meta\tversion\t.*$/m, 'meta\tversion\t1.106.1.0'));
+      }
+      const had = skills();
+      expect(had).toContain('design-review');
+      expect(had).not.toContain('digital-twin');
+      setup('--refresh-registered', '--host', harness, '--add-include', 'digital-twin');
+      expect(skills()).toEqual([...had, 'digital-twin'].sort());
+      expect(existsSync(join(f.home, '.claude/skills'))).toBe(false);
+    }, 180_000);
+  }
+
   test('a quiet, unattended upgrade still names a retired skill, and the next skill start passes it on once', () => {
     const w = world('claude');
     w.beforePacks();

@@ -1592,9 +1592,11 @@ claude	"*) ;;
          exit 1 ;;
     esac
   fi
-  # --add-include goes to the children as given: each first keeps the skills an older install has, then adds these.
+  # Each child setup first keeps the skills an older install has, then takes --add-include as given.
+  # With only harness registrations (Hermes, OpenClaw) no child runs, so both happen here.
   _RF_ADD_INCLUDE=""
-  if [ "$ADD_INCLUDE_SET" -eq 1 ] && [ "$INCLUDE_SET" -eq 0 ]; then _RF_ADD_INCLUDE="$ADD_INCLUDE_ARG"; ADD_INCLUDE_SET=0; fi
+  if [ -z "$_RF_TARGETS" ]; then gstack_keep_existing_skills
+  elif [ "$ADD_INCLUDE_SET" -eq 1 ] && [ "$INCLUDE_SET" -eq 0 ]; then _RF_ADD_INCLUDE="$ADD_INCLUDE_ARG"; ADD_INCLUDE_SET=0; fi
   # The children read skill_packs, claude_overlay_model and claude_loadout, so the parent saves them first.
   _persist_skill_packs
   [ "$LOADOUT_SET" -eq 1 ] && _persist_claude_loadout

@@ -42,6 +42,8 @@ _skill_upgrade_command() {
 # _skill_targets — "host<TAB>skills directory" for each host this run installs.
 _skill_targets() {
   local d
+  # A refresh of harness registrations alone picks no host.
+  [ -n "${INSTALL_CLAUDE:-}" ] || return 0
   if [ "$INSTALL_CLAUDE" -eq 1 ]; then
     d="$HOME/.claude/skills"
     if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then d="${GSTACK_CLAUDE_INSTALL_ROOT%/}"
