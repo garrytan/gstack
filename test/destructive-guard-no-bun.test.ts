@@ -208,10 +208,20 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
 
     test(`${host}: a Bun off PATH is the check's JSON reader too when there is no python3 or node`, () => {
       const root = checkout('bun-only');
-      fs.writeFileSync(path.join(root, '.gstack-bun-path'), `${process.execPath}\n`);
-      const PATH = toolDir('bun-only-path', TOOLS);
-      for (const command of ['echo test', 'npm test && echo ok']) expect(parsed(hook(rel, payload(command), { ...HEADLESS, PATH }, root))).toEqual(pass);
-      expect(parsed(hook(rel, payload('rm -rf /'), { ...HEADLESS, PATH }, root)).hookSpecificOutput.permissionDecisionReason).toStartWith('[careful][HIGH] ');
+      const saved = path.join(tmp, 'only-bun', 'bun');
+      fs.mkdirSync(path.dirname(saved));
+      fs.symlinkSync(process.execPath, saved);
+      fs.writeFileSync(path.join(root, '.gstack-bun-path'), `${saved}\n`);
+      const none = toolDir('bun-only-path', TOOLS);
+      const broken = `${path.dirname(fakeBun(path.join(tmp, 'broken', 'bun'), 'exit 127'))}:${none}`;
+      // Over 32 KB the hook leaves the parsing to the check script.
+      const long = `cat > notes.txt <<'EOF'\n${'a line of notes\n'.repeat(2_600)}EOF`;
+      for (const PATH of [none, broken]) {
+        for (const command of ['echo test', 'npm test && echo ok', long]) expect(parsed(hook(rel, payload(command), { ...HEADLESS, PATH }, root))).toEqual(pass);
+        for (const command of ['rm -rf /', `${long}\nrm -rf /`]) {
+          expect(parsed(hook(rel, payload(command), { ...HEADLESS, PATH }, root)).hookSpecificOutput.permissionDecisionReason).toStartWith('[careful][HIGH] ');
+        }
+      }
     });
 
     test(`${host}: redirects into more than 64 disk-like folders block, as they do with Bun`, () => {
