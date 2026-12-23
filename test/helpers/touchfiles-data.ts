@@ -1022,6 +1022,7 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
   // Fires when the behavioral layer under test (reuse ladder + bounded
   // closer resolvers), the judge, the fixtures, or the harness change.
   'arm-benchmark-native-overbuild': [
+    'test/helpers/benchmark-judge-call.ts', 'lib/outside-voice-api.ts',
     'scripts/resolvers/preamble/generate-search-before-building.ts',
     'scripts/resolvers/preamble/generate-voice-directive.ts',
     'test/fixtures/arm-benchmark/**',
@@ -1031,6 +1032,7 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
     'test/skill-e2e-arm-benchmark.test.ts',
     'ship/SKILL.md', 'test/helpers/e2e-gate.ts'],
   'arm-benchmark-crud-endpoint': [
+    'test/helpers/benchmark-judge-call.ts', 'lib/outside-voice-api.ts',
     'scripts/resolvers/preamble/generate-search-before-building.ts',
     'scripts/resolvers/preamble/generate-voice-directive.ts',
     'test/fixtures/arm-benchmark/**',
@@ -1040,6 +1042,7 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
     'test/skill-e2e-arm-benchmark.test.ts',
     'ship/SKILL.md', 'test/helpers/e2e-gate.ts'],
   'arm-benchmark-bugfix-decoys': [
+    'test/helpers/benchmark-judge-call.ts', 'lib/outside-voice-api.ts',
     'scripts/resolvers/preamble/generate-search-before-building.ts',
     'scripts/resolvers/preamble/generate-voice-directive.ts',
     'test/fixtures/arm-benchmark/**',

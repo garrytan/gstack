@@ -622,19 +622,19 @@ export interface ArmJudgeScore {
 }
 
 /**
- * Judge model for the arm benchmark: the newest Fable, deliberately NOT
+ * Judge model for the arm benchmark: a different provider from Opus, NOT
  * env-overridable (GSTACK_EVAL_MODEL_JUDGE is ignored), because a per-run
- * judge swap silently moves the ruler. A new Fable starts a new series: the
+ * judge swap silently moves the ruler. A new judge starts a new series: the
  * plan the arm harness names (ARM_PLAN) must record it.
  */
-export const ARM_JUDGE_MODEL = evalFrontier('anthropic/fable');
+export const ARM_JUDGE_MODEL = evalFrontier('google/frontier');
 /**
  * The judge that produced the committed `arm` and `arm-pair` calibration runs
  * and that the frozen PREREG.md names. It identifies saved samples for
  * analysis and is never called again.
  */
 export const ARM_CALIBRATED_JUDGE_MODEL = 'claude-fable-5-1';
-/** The calibration config id, and so the run directory, of one judge: `arm-fable-5-2`. The Fable 5.1 runs keep the bare id. */
+/** The calibration config id, and so the run directory, of one judge. The Fable 5.1 runs keep the bare id. */
 export const armCalibrationId = (base: 'arm' | 'arm-pair', judge: string) => judge === ARM_CALIBRATED_JUDGE_MODEL ? base : `${base}-${judge.replace(/^claude-/, '')}`;
 
 /**
@@ -710,15 +710,12 @@ export function parseArmJudgeResponse(raw: unknown): ArmJudgeScore {
  * - Zero-diff arms are VALID scored cells: the agent built nothing, so the
  *   score is deterministically 0/"none" — no API call.
  * - One sample, never re-asked: a malformed or refused verdict is a failed
- *   sample. callJudge's transport-level 429 backoff is not a verdict retry.
- * - `opts.call` is an injection seam so the free selftest can exercise the
- *   malformed path without spending API money. Defaults to the real callJudge
- *   and receives the request options (ARM_JUDGE_SCHEMA, calibrated in W2).
+ *   sample. The benchmark supplies its own metered transport.
  */
 export async function armJudge(
   task: string,
   diff: string,
-  opts?: { call?: typeof callJudge },
+  opts: { call: typeof callJudge },
 ): Promise<ArmJudgeScore> {
   if (!diff.trim()) {
     return {
@@ -727,7 +724,7 @@ export async function armJudge(
       reasoning: 'Zero-diff arm: the agent changed nothing, so there is no structure to judge. Scored deterministically without an API call.',
     };
   }
-  const call = opts?.call ?? callJudge;
+  const { call } = opts;
   const raw = await call<Record<string, unknown>>(buildArmJudgePrompt(task, diff), ARM_JUDGE_MODEL, { jsonSchema: ARM_JUDGE_SCHEMA });
   try {
     return { ...parseArmJudgeResponse(raw), judge_model: ARM_JUDGE_MODEL };

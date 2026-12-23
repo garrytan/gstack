@@ -22,6 +22,7 @@ import {
   type ArmJudgeScore, type JudgeResponseMeta,
 } from './llm-judge';
 import { estimateCostUsd } from './pricing';
+import { callBenchmarkJudge } from './benchmark-judge-call';
 import { ARM_JUDGE_RESERVE_USD, metered } from './arm-benchmark-harness';
 import { CORPUS_ROOT, loadCorpus, savedRunModel, type CalibrationConfig, type CorpusItem, type SampleRecord } from '../../scripts/judge-calibration';
 
@@ -100,7 +101,7 @@ export interface PairVerdict { winner: 'x' | 'y' | 'tie'; orders: PairOrderResul
  */
 export async function armPairJudge(task: string, x: string, y: string, opts?: { call?: typeof callJudge }): Promise<PairVerdict> {
   if (!x.trim() && !y.trim()) return { winner: 'tie', orders: [], mean: { x: 0, y: 0 } };
-  const call = opts?.call ?? callJudge;
+  const call = opts?.call ?? callBenchmarkJudge;
   const judge = async (order: 'xy' | 'yx'): Promise<PairOrderResult> => {
     const [a, b] = order === 'xy' ? [x, y] : [y, x];
     const raw = await call<Record<string, unknown>>(buildArmPairPrompt(task, a, b), ARM_PAIR_JUDGE_MODEL, { jsonSchema: ARM_PAIR_SCHEMA });
@@ -124,7 +125,7 @@ export async function armPairJudge(task: string, x: string, y: string, opts?: { 
  * benchmark's spend ledger and settles to its priced usage (or to unknown,
  * kept at the reservation, when the response carried none).
  */
-export function meteredJudgeCall(spend: string, prefix: string, base: typeof callJudge = callJudge): typeof callJudge {
+export function meteredJudgeCall(spend: string, prefix: string, base: typeof callJudge = callBenchmarkJudge): typeof callJudge {
   let n = 0;
   return (async (prompt: string, model?: string, opts?: Parameters<typeof callJudge>[2]) => {
     const attempt = `${prefix}:judge${++n}`;

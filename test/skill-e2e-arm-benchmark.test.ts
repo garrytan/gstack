@@ -62,6 +62,7 @@ import {
 import { describeE2ETier } from './helpers/e2e-gate';
 import { getProjectEvalDir } from './helpers/eval-store';
 import { ARM_JUDGE_MODEL, armJudge, type ArmJudgeScore } from './helpers/llm-judge';
+import { requireBenchmarkJudge } from './helpers/benchmark-judge-call';
 import { armPairJudge, meteredJudgeCall, pairJudgeDecides, type PairVerdict } from './helpers/arm-pair-judge';
 import { readLedger, setCap, summarize as spendSummary, renderSpend } from '../lib/spend-ledger';
 import {
@@ -269,6 +270,7 @@ function describeArmTask(task: ArmTask, fn: () => void) {
 for (const task of TASKS) {
   describeArmTask(task, () => {
     test(task.key, async () => {
+      requireBenchmarkJudge(ARM_JUDGE_MODEL);
       fs.mkdirSync(OUT, { recursive: true });
       if (readLedger(SPEND).cap_usd === null) setCap(SPEND, ARM_SPEND_CAP_USD);
       const pairs: PairResult[] = [];

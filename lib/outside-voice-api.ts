@@ -14,7 +14,7 @@ import { expandModelAlias, modelFamily, type ModelFamily } from './outside-voice
 
 /** Who sends and on whose consent: replaces the outside-voice receipt for a caller with its own sink (lib/autoplan-shadow.ts). */
 export interface ApiReceipt { sink: string; consent: string; payloadClass?: string }
-export interface ApiCallRequest { model: string; prompt: string; timeoutMs: number; env?: Record<string, string | undefined>; signal?: AbortSignal; maxTokens?: number; receipt?: ApiReceipt }
+export interface ApiCallRequest { model: string; prompt: string; timeoutMs: number; env?: Record<string, string | undefined>; signal?: AbortSignal; maxTokens?: number; receipt?: ApiReceipt; jsonSchema?: object }
 export interface ApiUsage { input_tokens?: number; output_tokens?: number }
 /** `truncated`: the provider stopped at the output token limit (Anthropic `max_tokens`, OpenAI `length`), so the text is cut off; `stop_reason`: the provider's stop or finish reason when it sent one. */
 export interface ApiCallResult { text: string; model: string; usage: ApiUsage; provider: 'openai' | 'anthropic' | 'google'; status: number; truncated: boolean; stop_reason?: string }
@@ -80,7 +80,10 @@ export async function callModel(req: ApiCallRequest): Promise<ApiCallResult> {
   if (auth.provider === 'google') {
     if (!GOOGLE_MODEL_ID_RE.test(model)) throw new Error(`google model id ${JSON.stringify(model)} contains invalid characters`);
     const base = (env.GEMINI_BASE_URL ?? 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
-    const body = JSON.stringify({ contents: [{ role: 'user', parts: [{ text: req.prompt }] }], generationConfig: { maxOutputTokens: req.maxTokens ?? DEFAULT_MAX_TOKENS } });
+    const body = JSON.stringify({ contents: [{ role: 'user', parts: [{ text: req.prompt }] }], generationConfig: {
+      maxOutputTokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
+      ...(req.jsonSchema ? { responseMimeType: 'application/json', responseJsonSchema: req.jsonSchema } : {}),
+    } });
     const { status, json } = await post(`${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`, { 'x-goog-api-key': auth.key }, body, req, 'google');
     if (status < 200 || status >= 300) throw new Error(redactSecret(`google ${status}: ${json?.error?.message ?? json?.raw ?? JSON.stringify(json)}`, auth.key));
     const parts = json?.candidates?.[0]?.content?.parts;
@@ -104,7 +107,8 @@ export async function callModel(req: ApiCallRequest): Promise<ApiCallResult> {
     return { text, model: typeof json?.model === 'string' ? json.model : model, usage: { input_tokens: json?.usage?.input_tokens, output_tokens: json?.usage?.output_tokens }, provider: 'anthropic', status, truncated: stop === 'max_tokens', ...(stop ? { stop_reason: stop } : {}) };
   }
   const base = (env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/$/, '');
-  const body = JSON.stringify({ model, messages: [{ role: 'user', content: req.prompt }], ...(req.maxTokens ? { max_completion_tokens: req.maxTokens } : {}) });
+  const body = JSON.stringify({ model, messages: [{ role: 'user', content: req.prompt }], ...(req.maxTokens ? { max_completion_tokens: req.maxTokens } : {}),
+    ...(req.jsonSchema ? { response_format: { type: 'json_schema', json_schema: { name: 'score', strict: true, schema: req.jsonSchema } } } : {}) });
   const { status, json } = await post(`${base}/chat/completions`, { authorization: `Bearer ${auth.key}` }, body, req, 'openai');
   if (status < 200 || status >= 300) throw new Error(`openai ${status}: ${json?.error?.message ?? json?.raw ?? JSON.stringify(json)}`);
   const content = json?.choices?.[0]?.message?.content;

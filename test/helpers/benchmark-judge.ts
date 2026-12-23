@@ -1,7 +1,7 @@
 /**
- * Benchmark quality judge — wraps llm-judge.ts for multi-provider scoring.
+ * Benchmark quality judge for anonymous, multi-provider scoring.
  *
- * The judge uses the shared frontier Claude eval default. It sees
+ * One independent provider sees
  * the prompt + N provider outputs and scores each on: correctness, completeness,
  * code quality, edge case handling. 0-10 per dimension; overall = average.
  *
@@ -9,42 +9,43 @@
  * different judges are never compared. A reply cut off or without scores is an
  * error, not a silently unscored report.
  *
- * Judge adds ~$0.05 per benchmark run. Gated by --judge CLI flag.
+ * Gated by the --judge CLI flag.
  */
 
 import type { BenchmarkReport, BenchmarkEntry } from './benchmark-runner';
-import { resolveEvalModel } from '../../lib/eval-model';
+import { evalFrontier } from '../../lib/eval-frontier';
+import { modelFamily } from '../../lib/outside-voice-runner';
+import { callBenchmarkJudge } from './benchmark-judge-call';
+
+export function benchmarkJudge(families: BenchmarkEntry['family'][]): string {
+  if (!families.includes('gemini')) return evalFrontier('google/frontier');
+  if (!families.includes('gpt')) return evalFrontier('openai/frontier');
+  throw new Error('No independent benchmark judge: omit GPT or Gemini, or run without --judge.');
+}
 
 export async function judgeEntries(report: BenchmarkReport): Promise<void> {
-  if (!process.env.ANTHROPIC_API_KEY) {
-    throw new Error('ANTHROPIC_API_KEY not set — judge requires Anthropic access.');
-  }
-  const { default: Anthropic } = await import('@anthropic-ai/sdk').catch(() => {
-    throw new Error('@anthropic-ai/sdk not installed — run `bun add @anthropic-ai/sdk` if you want the judge.');
-  });
-  const client = new (Anthropic as unknown as new (opts: { apiKey: string }) => {
-    messages: { create: (params: Record<string, unknown>) => Promise<{ model?: string; stop_reason?: string | null; content: Array<{ type: string; text: string }> }> };
-  })({ apiKey: process.env.ANTHROPIC_API_KEY! });
-
   const successful = report.entries.filter(e => e.available && e.result && !e.result.error);
   if (successful.length === 0) return;
-
-  const judgePrompt = buildJudgePrompt(report.prompt, successful);
-  const judge = resolveEvalModel('judge');
-  const msg = await client.messages.create({
-    model: judge,
-    max_tokens: 2048,
-    messages: [{ role: 'user', content: judgePrompt }],
+  const judge = benchmarkJudge(report.entries.map(e => e.family));
+  if (successful.some(e => modelFamily(e.result!.modelUsed) === modelFamily(judge))) {
+    throw new Error('The served model and judge must be independent');
+  }
+  const raw = await callBenchmarkJudge<{ scores: Record<string, number>[] }>(buildJudgePrompt(report.prompt, successful), judge, { max_tokens: 2048 });
+  if (!Array.isArray(raw?.scores) || raw.scores.length !== successful.length) throw new Error('Expected one score per output');
+  const scores = raw.scores.sort((a, b) => a.output! - b.output!).map((s, i) => {
+    const { correctness, completeness, code_quality, edge_cases } = s;
+    const dimensions = { correctness, completeness, code_quality, edge_cases };
+    const values = Object.values(dimensions);
+    if (s.output !== i + 1 || !values.every((n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 10)) {
+      throw new Error(`Invalid score for output ${i + 1}`);
+    }
+    return { dimensions: dimensions as Record<string, number>, overall: Math.round(values.reduce((a, b) => a + b, 0) / values.length) };
   });
-  const textBlock = msg.content.find(c => c.type === 'text');
-  if (msg.stop_reason === 'max_tokens') throw new Error(`judge ${judge} was cut off at max_tokens=2048`);
-  const scores = textBlock ? parseScores(textBlock.text, successful.length) : [];
-  if (scores.length !== successful.length) throw new Error(`judge ${judge} returned ${scores.length} of ${successful.length} scores (stop_reason=${msg.stop_reason ?? 'unknown'})`);
   for (let i = 0; i < successful.length; i++) {
     const s = scores[i]!;
     successful[i].qualityScore = s.overall;
     successful[i].qualityDetails = s.dimensions;
-    successful[i].qualityJudge = msg.model ?? judge;
+    successful[i].qualityJudge = judge;
   }
 }
 
@@ -60,7 +61,7 @@ function buildJudgePrompt(prompt: string, entries: BenchmarkEntry[]): string {
   entries.forEach((e, i) => {
     const r = e.result!;
     const out = r.output.length > 3000 ? r.output.slice(0, 3000) + '\n[...truncated...]' : r.output;
-    lines.push(`=== Output ${i + 1}: ${r.modelUsed} ===`);
+    lines.push(`=== Output ${i + 1} ===`);
     lines.push(out);
     lines.push('');
   });
@@ -79,29 +80,4 @@ function buildJudgePrompt(prompt: string, entries: BenchmarkEntry[]): string {
   lines.push('');
   lines.push('overall = rounded average of the 4 dimensions. No other commentary.');
   return lines.join('\n');
-}
-
-interface ParsedScore {
-  overall: number;
-  dimensions: Record<string, number>;
-}
-
-function parseScores(raw: string, expectedCount: number): ParsedScore[] {
-  const match = raw.match(/\{[\s\S]*\}/);
-  if (!match) return [];
-  try {
-    const obj = JSON.parse(match[0]);
-    if (!Array.isArray(obj.scores)) return [];
-    return obj.scores.slice(0, expectedCount).map((s: Record<string, number>) => ({
-      overall: Number(s.overall ?? 0),
-      dimensions: {
-        correctness: Number(s.correctness ?? 0),
-        completeness: Number(s.completeness ?? 0),
-        code_quality: Number(s.code_quality ?? 0),
-        edge_cases: Number(s.edge_cases ?? 0),
-      },
-    }));
-  } catch {
-    return [];
-  }
 }

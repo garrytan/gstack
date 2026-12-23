@@ -217,7 +217,7 @@ describe('judge calibration harness (free, stubbed provider)', () => {
 describe('committed calibration configurations and corpora', () => {
   test('comparison (1) changes only the JSON schema; prompts come from the eval builders', async () => {
     const { CALIBRATION_CONFIGS } = await import('../crew/scripts/judge-calibration-configs');
-    expect(CALIBRATION_CONFIGS.map(config => config.id)).toEqual(['arm', 'arm-fable-5-2']);
+    expect(CALIBRATION_CONFIGS.map(config => config.id)).toEqual(['arm', `arm-${ARM_JUDGE_MODEL}`]);
     expect(CALIBRATION_CONFIGS.map(config => config.priority)).toEqual([1, 2]);
     for (const config of CALIBRATION_CONFIGS) {
       const { jsonSchema, ...rest } = config.newOptions;
@@ -251,8 +251,8 @@ describe('committed calibration configurations and corpora', () => {
   test('historical configs refuse pricing, run and resume before any provider call; each has a live successor on the newest judge and the same corpus', async () => {
     const { all } = await loadCalibrationConfigs();
     expect(all.map(c => [c.id, c.historical, c.model])).toEqual([
-      ['arm', true, 'claude-fable-5-1'], ['arm-fable-5-2', false, ARM_JUDGE_MODEL],
-      ['arm-pair', true, 'claude-fable-5-1'], ['arm-pair-fable-5-2', false, ARM_JUDGE_MODEL],
+      ['arm', true, 'claude-fable-5-1'], [`arm-${ARM_JUDGE_MODEL}`, false, ARM_JUDGE_MODEL],
+      ['arm-pair', true, 'claude-fable-5-1'], [`arm-pair-${ARM_JUDGE_MODEL}`, false, ARM_JUDGE_MODEL],
     ]);
     const reached = async () => { throw new Error('a provider was reached'); };
     for (const old of all.filter(c => c.historical)) {

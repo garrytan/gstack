@@ -1,7 +1,7 @@
 # arm-benchmark on the newest models (series arm-benchmark-2026-12)
 
 kind: quick look
-question: do the harness, both arms and both judges run cleanly on the newest Opus and Fable, and do the two arms differ enough to be worth a counted run
+question: do the harness, both arms and both judges run cleanly on the newest Opus and Neon, and do the two arms differ enough to be worth a counted run
 decision: whether to open a counted run with its own preregistration
 stop: at the spend cap, or after 3 pairs on each of the 3 tasks
 cap: $25
@@ -22,16 +22,16 @@ A previous-release arm is not included: the two extracted sections are byte-iden
 | role | model | earlier series |
 |---|---|---|
 | both arms | claude-opus-5-6 | claude-opus-5-5 |
-| per-diff and paired judge | claude-fable-5-2 | claude-fable-5-1 |
+| per-diff and paired judge | gemini-4-neon | claude-fable-5-1 |
 
-The judge is unchecked on Fable 5.2: the saved `arm` and `arm-pair` calibrations measured Fable 5.1 only. So the paired judge does not decide, and the per-diff score is a diagnostic. The judge is also from the arms' own model family. For both reasons this look publishes no number.
+Use the same independent judge on both sides. Neon has not been calibrated: the saved `arm` and `arm-pair` calibrations measured Fable 5.1 only. The paired judge does not decide until its own calibration passes, and the per-diff score is a diagnostic. This look publishes no number.
 
 ## Estimated spend
 | item | calls | estimate |
 |---|---|---|
 | cells | 18 | $1.58, at $0.0876 per Opus skill cell (model panel, 2026-10-30) |
-| per-diff judge | 18 | $0.41, at 1,895 input and 191 output tokens per call |
-| paired judge | 18 | $0.72, at 3,424 input and 319 output tokens per call |
-| total | | about $2.71 |
+| per-diff judge | 18 | $0.15, at 1,895 input and 191 output tokens per call |
+| paired judge | 18 | $0.27, at 3,424 input and 319 output tokens per call |
+| total | | about $2.00 |
 
-Token counts per judge call come from the saved Fable 5.1 calibrations, priced at Fable 5.2's $8 and $40 per million tokens. Opus 5.6 costs $4 and $20, the same as Opus 5.5. The newest models may use more or fewer tokens, and arm-benchmark cells were never measured on their own. Repeating both calibrations on Fable 5.2 would cost about $10.70 ($4.92 per-diff, $5.78 paired); the configs are `arm-fable-5-2` and `arm-pair-fable-5-2`. That needs a separate go-ahead and has not been run.
+Token counts per judge call come from the saved Fable 5.1 calibrations, priced at Neon's $3 and $15 per million tokens. Opus 5.6 costs $4 and $20. Token counts may differ, especially for thinking, and arm-benchmark cells were never measured on their own. Both labelled calibrations on Neon would cost about $4.01 combined. Neither has run.

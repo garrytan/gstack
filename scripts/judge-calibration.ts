@@ -26,8 +26,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import Anthropic from '@anthropic-ai/sdk';
-import { callJudge, JudgeRefusalError, type CallJudgeOptions, type JudgeResponseMeta } from '../test/helpers/llm-judge';
+import { callBenchmarkJudge, requireBenchmarkJudge } from '../test/helpers/benchmark-judge-call';
+import { JudgeRefusalError, type CallJudgeOptions, type JudgeResponseMeta } from '../test/helpers/llm-judge';
 import { JUDGE_MS } from '../test/helpers/eval-budgets';
 import { estimateCostUsd } from '../test/helpers/pricing';
 
@@ -164,7 +164,7 @@ export function undispatched(calls: PlannedCall[], records: SampleRecord[]): Pla
   return calls.filter(call => !done.has(`${call.item.id}/${call.phase}/${call.sample}`));
 }
 
-export async function runSample(config: CalibrationConfig, planned: PlannedCall, call: JudgeCall = callJudge as JudgeCall,
+export async function runSample(config: CalibrationConfig, planned: PlannedCall, call: JudgeCall = callBenchmarkJudge,
   clock: () => number = () => performance.now()): Promise<SampleRecord> {
   assertLive(config);
   let meta: JudgeResponseMeta | null = null;
@@ -375,18 +375,18 @@ async function main(args: string[]): Promise<void> {
   const { all: configs } = await loadCalibrationConfigs();
   const command = args[0];
   if (command === 'manifest') {
-    const client = new Anthropic();
-    const entries = await priceManifest(configs.filter(config => !config.historical), async (model, prompt) =>
-      (await client.messages.countTokens({ model, messages: [{ role: 'user', content: prompt }] })).input_tokens);
+    const entries = await priceManifest(configs.filter(config => !config.historical), async (_model, prompt) =>
+      Math.ceil(Buffer.byteLength(prompt) / 3));
     const budget = Number(flag(args, 'budget') ?? 90);
     let running = 0;
-    const manifest = { generated_at: new Date().toISOString(), budget_usd: budget,
+    const manifest = { generated_at: new Date().toISOString(), budget_usd: budget, input_estimate: '3 UTF-8 bytes per token, offline',
       entries: entries.map(entry => ({ ...entry, cumulative_usd: +(running += entry.estimated_cost_usd).toFixed(4), within_budget: running <= budget })) };
     // One file per config: the root manifest.json is the record of the 2026-10 comparison.
     for (const entry of manifest.entries) {
       fs.mkdirSync(path.join(CORPUS_ROOT, entry.config), { recursive: true });
       fs.writeFileSync(path.join(CORPUS_ROOT, entry.config, 'manifest.json'), JSON.stringify({ ...manifest, entries: [entry] }, null, 2) + '\n');
     }
+    console.log(`Estimated input: ${manifest.input_estimate}`);
     console.table(manifest.entries);
     return;
   }
@@ -404,12 +404,13 @@ async function main(args: string[]): Promise<void> {
     if (command === 'resume' && !fs.existsSync(samplesPath)) throw new Error(`${samplesPath} is missing; nothing to resume`);
     const prior: SampleRecord[] = command === 'resume' ? fs.readFileSync(samplesPath, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
     if (command === 'resume') assertSavedRun(config, prior, savedResult());
-    fs.mkdirSync(runsDir, { recursive: true });
     const budgetUsd = Number(flag(args, 'budget'));
     if (!Number.isFinite(budgetUsd) || budgetUsd <= 0) throw new Error('--budget <usd> is required');
+    requireBenchmarkJudge(config.model);
+    fs.mkdirSync(runsDir, { recursive: true });
     const concurrency = Number(flag(args, 'concurrency') ?? 6);
     const onRecord = (record: SampleRecord) => fs.appendFileSync(samplesPath, JSON.stringify(record) + '\n');
-    let spent = 0, stopped: string | null = null;
+    let spent = prior.reduce((sum, sample) => sum + sample.cost_usd, 0), stopped: string | null = null;
     // Development items first; the held-out third is dispatched only after, with the same frozen requests.
     for (const split of ['dev', 'heldout'] as const) {
       const outcome = await runCalls(config, undispatched(planCalls(items, split), prior), { budgetUsd: budgetUsd - spent, concurrency, onRecord });

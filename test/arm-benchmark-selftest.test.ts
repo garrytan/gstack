@@ -192,8 +192,7 @@ describe('arm benchmark selftest (free, no API)', () => {
   });
 
   test('armJudge: zero diff scores deterministically as none with no API call', async () => {
-    // No ANTHROPIC client is ever constructed on this path — safe keyless.
-    const score = await armJudge(TASKS[0].ticket, '   \n');
+    const score = await armJudge(TASKS[0].ticket, '   \n', { call: async () => { throw new Error('unexpected judge call'); } });
     expect(score.over_engineering).toBe(0);
     expect(score.construct).toBe('none');
     expect(score.judge_model).toBeUndefined();
@@ -318,8 +317,8 @@ describe('no-gstack arm, trials, ledger and paired judge (GST-469, free)', () =>
     for (const id of ids) expect(armModel(id)).toBe(ARM_MODEL);
   });
 
-  test('new runs use only the newest Opus and Fable, as a new series that publishes no number', () => {
-    expect([ARM_MODEL, ARM_JUDGE_MODEL, ARM_PAIR_JUDGE_MODEL]).toEqual([evalFrontier('anthropic/opus'), evalFrontier('anthropic/fable'), evalFrontier('anthropic/fable')]);
+  test('new runs use only the newest Opus and Neon, as a new series that publishes no number', () => {
+    expect([ARM_MODEL, ARM_JUDGE_MODEL, ARM_PAIR_JUDGE_MODEL]).toEqual([evalFrontier('anthropic/opus'), evalFrontier('google/frontier'), evalFrontier('google/frontier')]);
     for (const model of [ARM_MODEL, ARM_JUDGE_MODEL]) {
       expect(hasPricing(model), `${model} has no price row`).toBe(true);
       expect(plan, `ARM_PLAN does not name ${model}; a newer model needs a new plan file and series`).toContain(`| ${model} |`);

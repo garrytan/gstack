@@ -103,9 +103,9 @@ and `plan-ceo-split-overflow` (periodic or marathon). Calibrating any of them me
 building a labelled corpus first. `test/helpers/benchmark-judge.ts` scores
 `gstack-model-benchmark --judge` output for people and gates no test.
 
-## Arm benchmark judge on `claude-fable-5-2` (2026-12-22): not calibrated
+## Arm benchmark judge on `gemini-4-neon` (2026-12-23): not calibrated
 
-New arm-benchmark runs use the newest Fable (`ARM_JUDGE_MODEL`) and start a new
+New arm-benchmark runs use Neon (`ARM_JUDGE_MODEL`), independent of Claude, and start a new
 series (`test/fixtures/arm-benchmark/BASELINE-2026-12.md`). The saved `arm` and
 `arm-pair` runs above stay labelled `claude-fable-5-1` (`ARM_CALIBRATED_JUDGE_MODEL`)
 and do not certify the new judge: `pairJudgeDecides` refuses a calibration made with
@@ -115,9 +115,10 @@ and save under their own directories:
 
 | Live config | Corpus | Calls | Estimate |
 |---|---|---|---|
-| `arm-fable-5-2` | `arm` | 216 | $4.92 |
-| `arm-pair-fable-5-2` | `arm-pair` | 144 | $5.78 |
+| `arm-gemini-4-neon` | `arm` | 216 | $1.85 |
+| `arm-pair-gemini-4-neon` | `arm-pair` | 144 | $2.17 |
 
-Estimates use the saved token counts at $8 and $40 per million tokens. Neither run has
-been made. `manifest` prices only live configs and writes `<config>/manifest.json`; the
+Estimates use the saved token counts at $3 and $15 per million tokens. Neither run has
+been made. `manifest` estimates live configs offline at 3 UTF-8 bytes per input token
+and writes `<config>/manifest.json`; the
 `manifest.json` in this directory is the record of the October comparison.
