@@ -266,13 +266,13 @@ export function fromRecordedRefusal<S extends PermanentStopLike>(stop: S, stops:
 }
 
 export function isMachineLocalRefusalReason(reason: string | undefined): boolean {
-  if (!reason) return false;
+  if (!reason || isCountOnlyStopReason(reason)) return false;
   const sanitized = sanitizeStopReason(reason);
   return !PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) && MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized);
 }
 
 export function isPreservedMachineLocalStopReason(reason: string | undefined): boolean {
-  if (!reason) return false;
+  if (!reason || isCountOnlyStopReason(reason)) return false;
   const sanitized = sanitizeStopReason(reason);
   return !PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) && PRESERVED_MACHINE_LOCAL_STOP_RE.test(sanitized);
 }

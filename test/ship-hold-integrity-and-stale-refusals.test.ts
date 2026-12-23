@@ -522,6 +522,16 @@ describePosix('old persisted c1 machine-local refusals do not hard-lock fresh cl
       expect(planRes.out, tc.name).toMatch(/^NEXT: full /m);
     }
   }, 60_000);
+
+  test('a stop saved only because a round found more than it closed does not hold the same commit either', () => {
+    const f = makeFixture('feat/trend-stop-same-commit');
+    f.writeLedger([], [{
+      at: '2026-12-17T10:00:00.000Z', head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, unresolved_blockers: [], evidence_paths: [],
+      source: 'cap-refusal', reason: 'REVIEW_STOPPED: convergence stopped (stop_churning: closures_not_greater_than_new)',
+    }]);
+    expect(evaluateDispatchGate(f.repo, f.env, { kind: 'pass', base: 'main' })).toMatchObject({ allowed: true });
+    expect(unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' }).blocked).toBe(false);
+  }, 60_000);
 });
 
 describePosix('protected shipping integrity checks and explicit holds remain fail-closed', () => {
