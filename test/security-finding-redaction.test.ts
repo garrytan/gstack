@@ -86,7 +86,7 @@ describe('a security ruling on a public repository', () => {
     const f = shipFixture({ 'src/x.ts': 'export const x = 1;\n' }, { 'src/x.ts': 'export const x = 2;\n' });
     ships.push(f);
     const gh = path.join(f.root, 'stub', 'gh');
-    fs.writeFileSync(gh, '#!/bin/sh\ncase "$*" in *visibility*) echo PUBLIC ;; *) exit 1 ;; esac\n', { mode: 0o755 });
+    fs.writeFileSync(gh, '#!/bin/sh\ncase "$*" in *visibility*) echo PUBLIC ;; *" -q "*|*" --jq "*) exit 1 ;; "pr view "*--json*body*) echo \'{}\' ;; *) exit 1 ;; esac\n', { mode: 0o755 });
     const run = (bin: string, args: string[]) => f.run(path.join(BIN, bin), args, { GSTACK_APPROVALS_MIRROR: '0' });
     const head = f.git('rev-parse', 'HEAD').stdout.trim();
     const ruled = run('gstack-approvals', ['rule', '--finding', 'src/x.ts:1:security', '--head', head, '--reason', SECRET_REASON, '--words', 'note it', '--by', 'Fixture Owner']);
@@ -159,12 +159,13 @@ describe('a red-team finding the owner ruled not security class (gstack-evals #3
   test.skipIf(process.platform === 'win32')('rule --not-security prints the finding; a security category refuses the flag', () => {
     const f = shipFixture({ 'src/x.ts': 'export const x = 1;\n' }, { 'src/x.ts': 'export const x = 2;\n' });
     ships.push(f);
-    fs.writeFileSync(path.join(f.root, 'stub', 'gh'), '#!/bin/sh\ncase "$*" in *visibility*) echo PUBLIC ;; *) exit 1 ;; esac\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(f.root, 'stub', 'gh'), '#!/bin/sh\ncase "$*" in *visibility*) echo PUBLIC ;; *" -q "*|*" --jq "*) exit 1 ;; "pr view "*--json*body*) echo \'{}\' ;; *) exit 1 ;; esac\n', { mode: 0o755 });
     const run = (bin: string, args: string[]) => f.run(path.join(BIN, bin), args, { GSTACK_APPROVALS_MIRROR: '0' });
     const head = f.git('rev-parse', 'HEAD').stdout.trim();
     const reason = 'the routing pilot picks its four extra tasks before the seed is fixed';
     const rule = (finding: string, extra: string[]) => run('gstack-approvals', ['rule', '--finding', finding, '--head', head, '--reason', reason, '--words', 'a note, fix it by a dated change', '--by', 'Fixture Owner', ...extra]);
     expect(rule('src/x.ts:1:security', ['--not-security']).status).toBe(EXIT.usage);
+    expect(rule('src/x.ts:1:security:red-team', ['--not-security']).status).toBe(EXIT.usage);
     const marker = path.resolve(f.work, f.git('rev-parse', '--git-path', 'gstack-ship-run').stdout.trim());
     fs.writeFileSync(marker, 'ship-run-1\n');
     const inRun = rule('src/x.ts:2:red-team', ['--not-security', '--owner-ref', 'GSTA-36:2026-11-19T12:29:59Z']);

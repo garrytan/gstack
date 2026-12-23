@@ -281,6 +281,30 @@ describe('finish (Steps 15-16)', () => {
     const built = g.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', snapshot(g), '--lane', LANE, '--build', `printf '{"name":"fx","version":"1.0.0","scripts":{"postinstall":"x"}}\\n' > package.json`]);
     expect([built.status, built.stdout.includes('STOP: behavior, tests or build inputs changed since review (package.json)')]).toEqual([3, true]);
   });
+
+  // Value: protects=finish rejects the removed --review-loop-exception flag in all CLI forms without contradictory /gstack-ship restart prose and keeps post-review behavior edits failing closed with exit 3;
+  //   fails_when=--review-loop-exception bypasses finish, prints stale restart advice, or stops failing closed on post-review edits; seam=lib/ship-release.ts finishStages, gstack-wtree
+  test('finish refuses --review-loop-exception without restart advice and still fails closed on post-review edits', () => {
+    const f = fx();
+    const reviewed = wtree(f);
+    const post = snapshot(f);
+    for (const extra of [['--review-loop-exception'], ['--review-loop-exception', 'grant-1'], ['--review-loop-exception=grant-1']]) {
+      const refused = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE, ...extra]);
+      expect(refused.status, refused.stdout + refused.stderr).toBe(3);
+      expect(refused.stdout).toContain('STOP: --review-loop-exception was removed with fix-check grants');
+      expect(refused.stdout).toContain("route it to the lane's Captain to rule as a note or park (docs/ship-policy.md#ruled-edits)");
+      expect(refused.stdout).not.toContain('keep it and run /gstack-ship again');
+      expect(refused.stdout).not.toContain('run /gstack-ship again');
+    }
+    f.write({ 'src/a.ts': 'export const a = 42;\n' }); f.commit('post-review behavior edit');
+    const postEdit = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE]);
+    expect(postEdit.status, postEdit.stdout + postEdit.stderr).toBe(3);
+    expect(postEdit.stdout).toContain('STOP: behavior, tests or build inputs changed since review (src/a.ts): insert 5–11.5 → 12–14 → 16');
+    const postEditWithFlag = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE, '--review-loop-exception=grant-1']);
+    expect(postEditWithFlag.status, postEditWithFlag.stdout + postEditWithFlag.stderr).toBe(3);
+    expect(postEditWithFlag.stdout).toContain('STOP: --review-loop-exception was removed with fix-check grants');
+    expect(postEditWithFlag.stdout).not.toContain('run /gstack-ship again');
+  });
 });
 
 describe('push (Step 17)', () => {
@@ -307,16 +331,21 @@ describe('push (Step 17)', () => {
     expect(lineOf(f.run(RELEASE, ['push', '--branch', 'feat']).stdout, 'PUSH')).toMatch(/^PUSH: already_pushed remote=origin ref=feat head=[0-9a-f]{40}$/);
   });
 
-  // Value: protects=an unattended push defers the one-time guard offer instead of stopping, and leaves the offer open for the next interactive session (no marker, no hook); fails_when=unattended push stops on the offer (replays 8G #34, 8G #36 and 9G each spent calls on it), writes .redact-prepush-prompted, or installs a hook;
-  //   why_new=the offer stopped every unattended run; seam=gstack-config, git push; no_claim=the interactive guard block
-  test('unattended, an unanswered guard offer is deferred: it pushes, writes no marker and installs no hook', () => {
-    const f = fx();
-    const r = f.run(RELEASE, ['push', '--branch', 'feat'], { GSTACK_SESSION_KIND: 'unattended' });
-    expect(r.status, r.stdout + r.stderr).toBe(0);
-    expect(lineOf(r.stdout, 'REDACT_PREPUSH')).toBe('REDACT_PREPUSH: false prompted=no deferred=unattended');
-    expect(lineOf(r.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=feat head=[0-9a-f]{40}$/);
-    expect(fs.existsSync(path.join(f.state, '.redact-prepush-prompted'))).toBe(false);
-    expect(fs.existsSync(path.join(f.work, '.git', 'hooks', 'pre-push'))).toBe(false);
+  // Value: protects=unattended sessions fail closed on gstack-ship-release push across all three pre-push hook states (disabled unprompted, disabled prompted, enabled) with unchanged bare origin; fails_when=an unattended push reaches origin or defers the interactive pre-push offer;
+  //   why_new=reconciles gstack-ship-release push with UNATTENDED_SHIP no-push contract; seam=git ls-remote against isolated bare origin; no_claim=hosted GitHub remotes
+  test('unattended, push refuses across all three pre-push hook configurations with unchanged bare origin', () => {
+    for (const cfg of ['disabled-unprompted', 'disabled-prompted', 'enabled'] as const) {
+      const f = fx();
+      if (cfg === 'disabled-prompted') f.markPrompted();
+      if (cfg === 'enabled') { fs.mkdirSync(f.state, { recursive: true }); fs.writeFileSync(path.join(f.state, 'config.yaml'), 'redact_prepush_hook: true\n'); }
+      const before = f.git('ls-remote', '--heads', f.origin).stdout.trim();
+      const r = f.run(RELEASE, ['push', '--branch', 'feat'], { GSTACK_SESSION_KIND: 'unattended' });
+      expect(r.status, `${cfg}: ${r.stdout}${r.stderr}`).toBe(3);
+      expect(r.stdout).toContain('STOP: UNATTENDED_SHIP: no push, no new PR');
+      expect(lineOf(r.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
+      expect(f.git('ls-remote', '--heads', f.origin).stdout.trim()).toBe(before);
+      expect(fs.existsSync(path.join(f.work, '.git', 'hooks', 'pre-push'))).toBe(false);
+    }
   });
 
   // Value: protects=a rejected push stops with the merge-and-reverify route and never force-pushes; fails_when=the bin retries with force or reports success;
@@ -338,10 +367,11 @@ describe('push (Step 17)', () => {
   //   fails_when=any output holding "rejected" is read as a non-fast-forward and sends the user into a merge and a rerun of Steps 5-16 (#4738); seam=git push against a bare origin whose pre-receive hook declines; no_claim=GitHub's exact wording beyond the GH007 code
   test('a remote refusal stops with its reason, and GH007 says to use the no-reply email, not to merge (#4738)', () => {
     const f = fx();
+    f.markPrompted();
     const hook = path.join(f.origin, 'hooks', 'pre-receive');
     const decline = (lines: string[]) => fs.writeFileSync(hook, `#!/bin/sh\n${lines.map(l => `echo '${l}' >&2`).join('\n')}\nexit 1\n`, { mode: 0o755 });
     decline(['error: GH007: Your push would publish a private email address.', 'You can make your email public or disable this protection by visiting:', 'https://github.com/settings/emails']);
-    const gh007 = f.run(RELEASE, ['push', '--branch', 'feat'], { GSTACK_SESSION_KIND: 'unattended' });
+    const gh007 = f.run(RELEASE, ['push', '--branch', 'feat']);
     expect(gh007.status, gh007.stdout + gh007.stderr).toBe(3);
     expect(gh007.stdout).toContain('GH007');
     expect(gh007.stdout).toContain('user.email');
@@ -351,7 +381,7 @@ describe('push (Step 17)', () => {
     expect(lineOf(gh007.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REJECTED');
     f.git('branch', '-m', 'fix-non-fast-forward-GH007');
     decline(['Trace: 0123abcd', 'error: GH006: Protected branch update failed for refs/heads/fix-non-fast-forward-GH007.']);
-    const protectedBranch = f.run(RELEASE, ['push', '--branch', 'fix-non-fast-forward-GH007'], { GSTACK_SESSION_KIND: 'unattended' });
+    const protectedBranch = f.run(RELEASE, ['push', '--branch', 'fix-non-fast-forward-GH007']);
     expect(protectedBranch.status).toBe(3);
     expect(protectedBranch.stdout).toContain('the remote refused the push (GH006: Protected branch update failed');
     expect(protectedBranch.stdout).not.toContain('merge the remote');
@@ -359,38 +389,67 @@ describe('push (Step 17)', () => {
     expect(lineOf(protectedBranch.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REJECTED');
     const token = `ghp_${'a'.repeat(36)}`;
     decline([`error: GH013: Push cannot contain secrets: ${token}`]);
-    const secret = f.run(RELEASE, ['push', '--branch', 'fix-non-fast-forward-GH007'], { GSTACK_SESSION_KIND: 'unattended' });
+    const secret = f.run(RELEASE, ['push', '--branch', 'fix-non-fast-forward-GH007']);
     expect(secret.stdout).toContain('the remote refused the push (GH013: Push cannot contain secrets');
     expect(secret.stdout).not.toContain(token);
     decline(['nope']);
-    const plain = f.run(RELEASE, ['push', '--branch', 'fix-non-fast-forward-GH007'], { GSTACK_SESSION_KIND: 'unattended' });
+    const plain = f.run(RELEASE, ['push', '--branch', 'fix-non-fast-forward-GH007']);
     expect(plain.stdout).toContain('the remote refused the push (pre-receive hook declined)');
     expect(lineOf(plain.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REJECTED');
     expect(f.git('ls-remote', '--heads', 'origin').stdout.trim()).not.toContain('fix-non-fast-forward');
   });
 
-  // Value: protects=a never-pushed branch whose name breaks the repo's plain-words policy stops before the push, and a plain name pushes; fails_when=a coded or jargon branch name reaches origin, or a plain one is refused;
+  // Value: protects=a never-pushed branch whose name breaks the repo's plain-words policy warns and still pushes, and a plain name pushes with no warning; fails_when=wording stops the push or the warning is lost;
   //   why_new=plain public record (docs/ship-policy.md#plain-titles); seam=.gstack/plain-titles.json, git ls-remote; no_claim=branches already on origin
-  test('a never-pushed branch name with a tracker code or coined term in its front stops; a plain name pushes', () => {
+  test('a never-pushed branch name with a tracker code or coined term in its front warns and pushes; a plain name pushes without one', () => {
     const f = fx();
+    f.markPrompted();
     f.write({ '.gstack/plain-titles.json': JSON.stringify({ codes: ['\\bGST-\\d+\\b'], terms: ['pregate'], allow: [], since: '2026-11-08', exempt_branch_prefixes: ['release/'] }) });
     f.commit('policy');
     f.git('branch', '-m', 'gst-1825-pregate-fix');
-    const r = f.run(RELEASE, ['push', '--branch', 'gst-1825-pregate-fix'], { GSTACK_SESSION_KIND: 'unattended' });
-    expect(r.status, r.stdout + r.stderr).toBe(3);
-    expect(lineOf(r.stdout, 'BRANCH')).toContain('BRANCH: refused');
-    expect(r.stdout).toContain('is not plain words');
+    const r = f.run(RELEASE, ['push', '--branch', 'gst-1825-pregate-fix']);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(lineOf(r.stdout, 'BRANCH')).toContain('BRANCH: warning "gst-1825", "pregate" not plain words');
+    expect(lineOf(r.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=gst-1825-pregate-fix head=[0-9a-f]{40}$/);
     f.git('branch', '-m', 'faster-checks-gst-1825');
-    const ok = f.run(RELEASE, ['push', '--branch', 'faster-checks-gst-1825'], { GSTACK_SESSION_KIND: 'unattended' });
+    const ok = f.run(RELEASE, ['push', '--branch', 'faster-checks-gst-1825']);
     expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    expect(ok.stdout).not.toContain('BRANCH: warning');
     expect(lineOf(ok.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=faster-checks-gst-1825 head=[0-9a-f]{40}$/);
+  });
+
+  // Value: protects=a credential in a branch name never reaches origin or the terminal, whether or not the wording policy flags the name; fails_when=the name is pushed or its value is printed, or an issue list that looks like a phone number stops the push;
+  //   why_new=a pushed ref is public and no other scan reads its name; seam=git push against the fixture's bare origin; no_claim=a plain git push outside gstack
+  test('a branch name holding a token is refused, beside flagged wording and alone, without printing it', () => {
+    const f = fx();
+    f.markPrompted();
+    f.write({ '.gstack/plain-titles.json': JSON.stringify({ codes: [], terms: ['pregate'], allow: [], since: '2026-11-08', exempt_branch_prefixes: ['release/'] }) });
+    f.commit('policy');
+    const aws = 'AKIA' + '1234567890ABCDEF';
+    const gh = 'ghp_' + 'a1B2c3D4e5'.repeat(4).slice(0, 36);
+    const google = 'AIza' + 'Sy1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'.slice(0, 35);
+    const jwt = ['eyJ' + 'hbGciOiJIUzI1NiJ9', 'eyJ' + 'zdWIiOiI0MiJ9', 'dBjftJeZ4CVPmB92K27u'].join('.');
+    for (const [name, value, rule] of [[`fix/pregate-${aws}`, aws, 'aws.access_key'], [`pregate_${aws}_fix`, aws, 'aws.access_key'], [`fix/faster-${gh}`, gh, 'github.pat'], [`fix/maps-${google}`, google, 'google.api_key'], [`pregate-${jwt}`, jwt, 'jwt']] as const) {
+      f.git('branch', '-m', name);
+      for (const saved of [name, 'another-branch']) {
+        const r = f.run(RELEASE, ['push', '--branch', saved]);
+        expect(r.status, r.stdout.replaceAll(value, '<token>')).toBe(3);
+        expect(r.stdout.includes(value) || r.stderr.includes(value)).toBe(false);
+        expect(r.stdout).toContain(`the branch name holds a secret (${rule})`);
+        expect(lineOf(r.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
+      }
+      expect(f.git('ls-remote', '--heads', 'origin').stdout.includes(value)).toBe(false);
+    }
+    f.git('branch', '-m', 'rebuild-5272-5273-5274');
+    const listed = f.run(RELEASE, ['push', '--branch', 'rebuild-5272-5273-5274']);
+    expect(listed.status, listed.stdout + listed.stderr).toBe(0);
+    expect(lineOf(listed.stdout, 'BRANCH')).toContain('may hold private data (pii.phone.e164)');
   });
 });
 
 describe('push: one stable PUSH line outside tools can match (GST-3053)', () => {
   // Value: protects=every push run ends with exactly one PUSH: line, pushed or already_pushed with remote, branch and full head, or failed with a registered reason code, so a probe or report can tell that /ship pushed without seeing a git push call;
   //   fails_when=a push prints no line, two lines, a short sha, or a reason code with no troubleshooting row; why_new=harness-evals#487 graded 48 real /ship pushes as no push; seam=git push and ls-remote against the fixture's bare origin; no_claim=hosted remotes
-  const UNATTENDED = { GSTACK_SESSION_KIND: 'unattended' };
   const pushLines = (out: string) => out.split('\n').filter(l => l.startsWith('PUSH: '));
   const last = (out: string) => out.trimEnd().split('\n').pop();
   const remoteHead = (f: ShipFx) => f.git('ls-remote', '--heads', 'origin', 'refs/heads/feat').stdout.split(/\s/)[0];
@@ -401,9 +460,9 @@ describe('push: one stable PUSH line outside tools can match (GST-3053)', () => 
   };
 
   test('a push ends with PUSH: pushed naming the remote, the branch and the full head', () => {
-    const f = fx();
+    const f = fx(); f.markPrompted();
     const head = f.git('rev-parse', 'HEAD').stdout.trim();
-    const r = f.run(RELEASE, ['push', '--branch', 'feat'], UNATTENDED);
+    const r = f.run(RELEASE, ['push', '--branch', 'feat']);
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(pushLines(r.stdout)).toEqual([`PUSH: pushed remote=origin ref=feat head=${head}`]);
     expect(last(r.stdout)).toBe(`PUSH: pushed remote=origin ref=feat head=${head}`);
@@ -411,10 +470,10 @@ describe('push: one stable PUSH line outside tools can match (GST-3053)', () => 
   });
 
   test('a rerun at the pushed head ends with PUSH: already_pushed and pushes nothing new', () => {
-    const f = fx();
+    const f = fx(); f.markPrompted();
     const head = f.git('rev-parse', 'HEAD').stdout.trim();
-    expect(f.run(RELEASE, ['push', '--branch', 'feat'], UNATTENDED).status).toBe(0);
-    const again = f.run(RELEASE, ['push', '--branch', 'feat'], UNATTENDED);
+    expect(f.run(RELEASE, ['push', '--branch', 'feat']).status).toBe(0);
+    const again = f.run(RELEASE, ['push', '--branch', 'feat']);
     expect(again.status, again.stdout + again.stderr).toBe(0);
     expect(pushLines(again.stdout)).toEqual([`PUSH: already_pushed remote=origin ref=feat head=${head}`]);
     expect(last(again.stdout)).toBe(`PUSH: already_pushed remote=origin ref=feat head=${head}`);
@@ -422,25 +481,25 @@ describe('push: one stable PUSH line outside tools can match (GST-3053)', () => 
   });
 
   test('a refused, rejected or failed push ends with PUSH: failed and its reason code, with the exit status unchanged', () => {
-    const f = fx();
+    const f = fx(); f.markPrompted();
     const usage = f.run(RELEASE, ['push']);
     expect(usage.status).toBe(2);
     failed(usage.stderr, 'PUSH_REFUSED');
-    const moved = f.run(RELEASE, ['push', '--branch', 'other'], UNATTENDED);
+    const moved = f.run(RELEASE, ['push', '--branch', 'other']);
     expect(moved.status).toBe(3);
     failed(moved.stdout, 'PUSH_REFUSED');
     expect(remoteHead(f)).toBe('');
     fs.writeFileSync(path.join(f.work, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-    const hooked = f.run(RELEASE, ['push', '--branch', 'feat'], UNATTENDED);
+    const hooked = f.run(RELEASE, ['push', '--branch', 'feat']);
     expect(hooked.status).toBe(3);
     expect(hooked.stdout).toContain('STOP: push failed');
     failed(hooked.stdout, 'PUSH_GIT_FAILED');
     expect(remoteHead(f)).toBe('');
     fs.rmSync(path.join(f.work, '.git', 'hooks', 'pre-push'));
-    expect(f.run(RELEASE, ['push', '--branch', 'feat'], UNATTENDED).status).toBe(0);
+    expect(f.run(RELEASE, ['push', '--branch', 'feat']).status).toBe(0);
     f.git('reset', '-q', '--hard', 'HEAD~1');
     f.write({ 'src/z.ts': 'export const z = 1;\n' }); f.commit('diverge');
-    const rejected = f.run(RELEASE, ['push', '--branch', 'feat'], UNATTENDED);
+    const rejected = f.run(RELEASE, ['push', '--branch', 'feat']);
     expect(rejected.status).toBe(3);
     expect(rejected.stdout).toContain('STOP: non-fast-forward');
     failed(rejected.stdout, 'PUSH_REJECTED');

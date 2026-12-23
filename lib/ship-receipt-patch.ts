@@ -11,6 +11,7 @@ import { spawnSync } from './spawn-sync';
 import { isRegistryUnavailable, loadRegistryFromBase } from './regen';
 import { gitPath } from './git-path';
 import { readPregateFile } from './pregate/index';
+import { isAuthoritativeForChannel } from './lab-provenance';
 import { isUnavailable, loadPolicyFromBase, matchesAny, type ShipPolicy } from './ship-policy';
 import { stampOnlyLine, type BranchSide } from './stamp-only';
 import { CARRY_METADATA_GLOBS, CARRY_TEST_GLOBS, classifyCarryPath, landedStackParent } from './ship-receipt';
@@ -72,9 +73,11 @@ function sweepStalePatchDirs(root: string): void {
  * path is an output of an entry with a `command` there. A proven name with glob
  * syntax is product too: the carry uses these paths as pathspec globs.
  */
-export function verifiedOutputs(repoRoot: string, base: string, pregateFile: string | undefined): string[] {
+export function verifiedOutputs(repoRoot: string, base: string, pregateFile: string | undefined, env: NodeJS.ProcessEnv = process.env): string[] {
   if (!pregateFile) return [];
-  const regen = readPregateFile(pregateFile).file?.checks.find(c => c.id === 'regen');
+  const parsed = readPregateFile(pregateFile).file;
+  if (!parsed || !isAuthoritativeForChannel(parsed, env)) return [];
+  const regen = parsed.checks.find(c => c.id === 'regen');
   if (!regen || regen.status !== 'pass' || !regen.proven?.length) return [];
   const load = loadRegistryFromBase(repoRoot, base);
   if (isRegistryUnavailable(load) || load.errors.length || regen.inputs?.registry !== load.source.label) return [];

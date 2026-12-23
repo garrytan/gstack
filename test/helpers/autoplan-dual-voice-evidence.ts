@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { isImmutableReadOnlyMode } from '../../bin/gstack-autoplan-snapshot';
 import { loadAutoplanMethodologyBinding } from './autoplan-method-read-audit';
 import { claudeOutsideExecutions } from './outside-voice-evidence';
 
@@ -71,7 +72,7 @@ export function autoplanDualVoiceEvidence(transcript: unknown[], options: Autopl
       if (realpathSync(existing) !== existing) return false;
       if (immutable) {
         const stat = lstatSync(file);
-        if (!stat.isFile() || stat.size > 32 * 1024 * 1024 || process.platform !== 'win32' && (stat.mode & 0o777) !== 0o444) return false;
+        if (!stat.isFile() || stat.size > 32 * 1024 * 1024 || (process.platform !== 'win32' && !isImmutableReadOnlyMode(stat.mode))) return false;
       }
       return true;
     } catch { return false; }

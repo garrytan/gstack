@@ -1,27 +1,40 @@
 name: Plain title
 
 # Checks that a PR's title reads in everyday words (R76, docs/ship-policy.md#plain-titles).
-# The title is refused in the front: tracker codes, project-only words and a
-# type(scope): prefix. One trailing group of references like (ABC-123) or (#4122)
-# is fine. The body is refused when it breaks the plain shape (docs/writing-prs.md);
-# the branch name and the commit subjects only warn.
+# The check names tracker codes, project-only words and a type(scope): prefix in
+# the title's front (one trailing group of references like (ABC-123) or (#4122)
+# is fine), a body that breaks the plain shape (docs/writing-prs.md), and the
+# branch name and commit subjects. Wording can be edited at any time, so every
+# finding is a warning and the check passes. It fails only when the PR cannot be
+# read or the checker does not run: --mode warn exits 0 for every finding, so any
+# other exit is a broken check.
 # PRs created before the policy's since date are exempt.
 #
 # WHY pull_request_target: it runs the base repository's copy of this workflow,
 # of bin/gstack-plain-title and of .gstack/plain-titles.json, so a PR cannot
 # change the rule it is checked against, and a title edit reruns the check.
 #
+# WHEN it runs: GitHub needs this check on every new commit, so it runs when a
+# PR opens, reopens or gets a push, and when an edit changes the title or the
+# base branch. An edit to the description alone starts no machine. GitHub cannot
+# filter that at the trigger, so the job skips, and a skipped run would count as
+# passing over a broken one if it carried the required name. The job's name is
+# therefore an expression that is "Plain title" only when the job runs. GitHub
+# lists a skipped job under the expression's own text, and the commit keeps its
+# last real "Plain title".
+#
 # WHY this is SAFE:
 #   - The job checks out the BASE repo (no ref:) and never runs PR code.
 #   - The token is read-only (contents: read, pull-requests: read).
 #   - The title, branch, body and created_at arrive only through env: and are
 #     written to files with printf '%s'. No PR field is inlined into run:.
-#   - Only the checker's match lines reach the log; PR text is never echoed.
+#   - Only the checker's match lines reach the log and the warnings, escaped
+#     (lib/workflow-command.ts); PR text is never echoed.
 # test/plain-title-workflow-safety.test.ts is the static tripwire for all of it.
 
 on:
   pull_request_target:
-    types: [opened, edited, synchronize, reopened, ready_for_review]
+    types: [opened, edited, synchronize, reopened]
 
 permissions:
   contents: read
@@ -29,22 +42,31 @@ permissions:
 
 jobs:
   plain-title:
-    name: Plain title
-    # No job-level if: every event, a base change included, reruns the title
-    # check, because a skipped run would count as passing over a refused title.
-    runs-on: ubuntu-24.04
+    # The opposite of if:, so only a job that runs is called "Plain title".
+    name: ${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base && 'Plain title not needed' || 'Plain title' }}
+    if: ${{ github.event.action != 'edited' || github.event.changes.title || github.event.changes.base }}
+    runs-on: ${{ (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 5
-    # A newer event for the same PR cancels the older run.
+    # A push cancels the older commit's run. Each edit gets its own group: two
+    # edits in one second would otherwise leave a cancelled "Plain title" beside
+    # the good one on the same commit.
     concurrency:
-      group: plain-title-${{ github.event.pull_request.number }}
+      group: plain-title-${{ github.event.action != 'edited' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     steps:
-      # Base repo only: trusted code. No PR-head checkout.
+      # Base repo only: trusted code. No PR-head checkout. Sparse-checkout only
+      # the directories bin/gstack-plain-title loads (enforced by
+      # test/plain-title-workflow-safety.test.ts).
       - name: Checkout base repo (trusted)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
+          sparse-checkout: |
+            .gstack
+            bin
+            lib
+            crew/lib
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -58,13 +80,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUM: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+          EVENT_ACTION: ${{ github.event.action }}
         run: |
           set -euo pipefail
+          # An event without the PR must fail here: an empty title has no findings, so it would pass unread.
+          jq -e '.pull_request.title | type == "string" and length > 0' "$GITHUB_EVENT_PATH" > /dev/null
           printf '%s' "$PR_TITLE" > "$RUNNER_TEMP/pr-title.txt"
           # The body comes from the event file: a large body overflows one environment string (E2BIG).
           jq -j '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/pr-body.txt"
-          # Commit subjects are a warning only: skip quietly when the API read fails.
-          if ! gh api --paginate "repos/$REPO/pulls/$PR_NUM/commits" \
+          # Commit subjects are a warning only and cannot change on an edit; skip
+          # the paginated API read on it.
+          if [ "$EVENT_ACTION" = "edited" ]; then
+            : > "$RUNNER_TEMP/pr-commits.txt"
+          elif ! gh api --paginate "repos/$REPO/pulls/$PR_NUM/commits" \
               --jq '.[] | select((.parents | length) < 2) | .commit.message | split("\n")[0]' \
               > "$RUNNER_TEMP/pr-commits.txt" 2>/dev/null; then
             : > "$RUNNER_TEMP/pr-commits.txt"
@@ -76,28 +104,21 @@ jobs:
         run: |
           set -euo pipefail
           bun --no-env-file --config=/dev/null bin/gstack-plain-title check \
-            --title-file "$RUNNER_TEMP/pr-title.txt" --created-at "$PR_CREATED_AT" --mode refuse
+            --title-file "$RUNNER_TEMP/pr-title.txt" --created-at "$PR_CREATED_AT" --mode warn --annotate
 
       # The body: its opening, at most three lines before the first fold, and no
-      # listed word above the Agent notes fold (docs/writing-prs.md). A PR created
-      # before the policy's body_since date, or from a generated branch the policy
-      # exempts (release notes repeat CHANGELOG text), only gets warnings. Only a
-      # branch in this repository counts as exempt: a fork names its own branches.
+      # listed word above the Agent notes fold (docs/writing-prs.md).
       - name: Check the body
         if: ${{ !cancelled() }}
         env:
-          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
-          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
         run: |
           set -euo pipefail
-          exempt_branch=""
-          if [ "$PR_HEAD_REPO" = "$GITHUB_REPOSITORY" ]; then exempt_branch="$PR_BRANCH"; fi
           bun --no-env-file --config=/dev/null bin/gstack-plain-title check \
-            --body-file "$RUNNER_TEMP/pr-body.txt" --head-branch "$exempt_branch" \
-            --created-at "$PR_CREATED_AT" --mode refuse
+            --body-file "$RUNNER_TEMP/pr-body.txt" \
+            --created-at "$PR_CREATED_AT" --mode warn --annotate
 
-      - name: Check the branch name and commit subjects (warnings only)
+      - name: Check the branch name and commit subjects
         if: ${{ !cancelled() }}
         env:
           PR_BRANCH: ${{ github.event.pull_request.head.ref }}
@@ -106,4 +127,4 @@ jobs:
           set -euo pipefail
           bun --no-env-file --config=/dev/null bin/gstack-plain-title check \
             --branch "$PR_BRANCH" \
-            --commits-file "$RUNNER_TEMP/pr-commits.txt" --created-at "$PR_CREATED_AT" --mode warn
+            --commits-file "$RUNNER_TEMP/pr-commits.txt" --created-at "$PR_CREATED_AT" --mode warn --annotate

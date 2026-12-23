@@ -85,7 +85,7 @@ branch that changes the policy.
 | `merge` | `train` \| `direct` | `train` | `direct` lands each READY PR at its own green head with [`land --pr <n> --pin <sha>`](#land-direct): no train and no stamp commit, and `train build` refuses. A PR then leaves VERSION, the `package.json` version and the CHANGELOG at its merge base, and the release sets them. Needs `changelog_fragments`, and the stamping `land --pr <n>` refuses under it. `train` keeps merge trains. Read from the base revision only. Needs `min_gstack_version`. |
 | `land` | `{ merged_checks?, docs_only_skip?, merge_commit_paths?, merged_ci? }` or `null` | `null` | Under `merge: direct`, the shell commands (1 to 16, one line of at most 512 characters each, 15 minutes each) [`land --pin`](#land-direct) runs on the pin merged onto the base tip when the base moved past the pin's merge base; it lands only when every one exits 0. They are repo commands, so land runs them only with `--allow-repo-commands`, never under `--dry-run`. `null` lands a stale base untested with a `STALE_BASE: warn` line. `docs_only_skip` lists `merged_checks` commands to skip for a docs-only pin ([pregate.md](pregate.md#docs-only)) and needs `min_gstack_version` at its own release (`LAND_DOCS_ONLY_SKIP_KEY_VERSION`), because older releases refuse it. `merge_commit_paths` (1 to 64 git glob pathspecs, no `..`) makes every land form keep a merge commit, with the plain subject and body, for a PR that changes a matching path, such as an eval results PR whose run records point to its own commits; with it, `merged_checks` may be left out, and it needs `min_gstack_version` at its own release (`LAND_MERGE_COMMIT_PATHS_KEY_VERSION`). `merged_ci` (`{ workflow, profile }`) dispatches that workflow on the merged commit after any `merged_checks` pass, or waits on an earlier land's run of it on the same merged tree, and lands only when that run passes the named run profile of `.gstack/pregate.json` ([land --pin](#land-direct)); with it, `merged_checks` may be left out, and an older gstack ignores it with a warning. Any other key under `land` is a warning, ignored. Read from the base revision only. Needs `min_gstack_version`. |
 | `docs_only` | `{ allow, deny?, tests? }` or `null` | `null` | Human-docs paths beyond `README.md`, `docs/**.md` and `changelog.d/*.md` for the [docs-only class](pregate.md#repo-docs-paths) (`{ "allow": ["wiki/board/**.md"] }`). `allow` (1 to 16) takes narrow Markdown globs: each ends in `.md`, starts with a literal directory or file name, and passes through no hidden, code, test or agent directory; `**`, `*`, `*.md` and patterns naming agent files are `POLICY_INVALID` with an example of a narrow one. `deny` (up to 64 globs) removes paths, built-in ones included. `tests` (up to 16 test files) are the repository's checks for those directories: the docs lane runs them, and a non-prose file that reads an allowed directory refuses the class unless it is tied to one; a listed test missing from the branch refuses it too. The built-in deny list always wins. Any other key under `docs_only` is a warning, and the classifier then ignores `allow`. Read from the base revision only; a pull request that edits this file is never docs-only. Needs `min_gstack_version`. |
-| `release_gate` | `{ cadence_hours, gate_workflow, branch, stable_ref, check_name, on_red, bisect_spend_cap_usd }` or `null` | `null` | One full paid gate on main every `cadence_hours` (8 to 168) instead of the per-push main backstop, feeding the stable release; see [release_gate](#release-gate). Every field is required: `on_red` is `hold-release`, `bisect_spend_cap_usd` 0 to 500 (0 skips the bisect). `null` keeps the per-push backstop. Needs `min_gstack_version`. |
+| `release_gate` | `{ cadence_hours, gate_workflow, branch, stable_ref, check_name }` or `null` | `null` | One full paid gate on main every `cadence_hours` (8 to 168) instead of the per-push main backstop, feeding the stable release; see [release_gate](#release-gate). Every field is required. `null` keeps the per-push backstop. Needs `min_gstack_version`. |
 | `bookkeeping` | glob list | `[]` | <a id="bookkeeping"></a>Root-anchored globs of bookkeeping tables a verify or ratchet step rewrites (size baselines, serial lists, limits), each ending in `.tsv`, `.csv` or `.txt` and never under `.gstack/` or `.github/` (`["scripts/*-baseline.tsv"]`). A matching file changed at most 20 lines after review binds, first touched or not, takes finish's [one scoped reader](review-policy.md#bounded-post-review-edits) instead of Steps 5–11.5; the reader still reads every changed row. Read from the base revision only. Needs `min_gstack_version`. |
 | `mechanical_retake` | `[{ path, template, fields, regen }]` | `[]` | A version or rules constant a branch may have to retake after a base merge, next to `bookkeeping`'s bounded kind: `path` is one literal file, `template` the whole line with one `{n}` (`const RULE_NUMBERS := {n}`), `fields` the `{ glob, field }` fixture fields that carry the same value, and `regen` the [`.gstack/generated.json`](pregate.md#generated) entry ids whose command regenerates its goldens. A post-review edit finish proves to be only that retake routes as `mechanical=`, with no reader and no review round; see [mechanical retakes](#mechanical-retake). At most 8 constants and 16 fields or ids each; no glob, `..`, `.gstack/` or `.github/` path. Read from the base revision only. Needs `min_gstack_version`. |
 | `test_code` | glob list | `[]` | Root-anchored globs of test code the built-in test names miss, never under `.gstack/` or `.github/`, and never matching a file there (`["tests/**/*.gd"]` for GDScript checks). A matching file changed after review routes as test code, one scoped reader of its test hunks, instead of behavior, beside the built-in globs; shared `helpers/` and `fixtures/` files stay behavior. See [test code and Godot UID sidecars](#test-code). Read from the base revision only. Needs `min_gstack_version`. |
@@ -1201,14 +1201,13 @@ every lane to the per-PR queue at once. `--urgent` ships one PR alone,
 and `train build --prs <list without it>` drops a PR at any step.
 
 <a id="release-gate"></a>
-## `release_gate`: one full gate on main every 8 hours
+## `release_gate`: the paid gate on main every 8 hours
 
 Trains gate each batch of PRs, and the main backstop gates every push. The
-release gate replaces the backstop with one full paid gate at most every
-`cadence_hours` — pinned to the newest verified release-stamp commit in
-`(max(last_green, stable), main]` when `changelog_fragments` is configured
-(skipping fail-closed when none exists), or on main's head when main moved and
-`changelog_fragments` is absent. It
+release gate replaces the backstop with one paid gate at most every
+`cadence_hours`, on the newest commit that could be released. The first gate runs
+every case. A later one runs only the cases a change reaches and the cases that
+have not passed yet, and reuses every other pass. It
 feeds the stable release (docs/releases.md) and never writes `stable` itself:
 `crew/scripts/release-cut.ts` stays the only writer, with its floors (72 hours, 24
 for an important change) and its security and regression exceptions unchanged.
@@ -1220,21 +1219,15 @@ block, with `min_gstack_version` at least the release that introduced the key
 ```json
 "release_gate": {
   "cadence_hours": 8, "gate_workflow": "evals.yml", "branch": "main",
-  "stable_ref": "stable", "check_name": "main-backstop",
-  "on_red": "hold-release", "bisect_spend_cap_usd": 40
+  "stable_ref": "stable", "check_name": "main-backstop"
 }
 ```
 
 Every field is required. `cadence_hours` runs from 8 (the workflow's
 schedule) to 168. `check_name` is the check run release-cut reads as gated,
-so gstack keeps `main-backstop`. `bisect_spend_cap_usd` caps one red gate's
-bisect (0 skips it). Each case reserves two trials on every prefix, one trial
-and its one rule-16 rerun, and books the trials it ran at $1.50 each, since
-prefix records carry no cost. So the cap bounds trials at that price, not
-the bill: trials that cost more can carry a bisect past it. A running bisect
-follows the policy's cap (lowering it to 0 stops it, and `bisect` resumes a
-capped one once the cap exceeds what it spent); `bisect --spend-cap` applies
-to that one run only.
+so gstack keeps `main-backstop`. Two older fields, `on_red` and
+`bisect_spend_cap_usd`, are accepted and do nothing. gstack's own policy still
+carries them, because releases up to 1.113 refuse a block without them.
 
 **What runs.** `.github/workflows/release-gate.yml` fires every 8 hours and
 on a manual dispatch from main. Without the block it stops after a git-and-jq
@@ -1242,25 +1235,21 @@ policy read, so no paid work starts and nothing is written. With the block it ru
 `gstack-release-gate run`, which:
 
 1. first finishes any fresh open gate unconditionally (any pending gate, with
-   or without a recorded run id, a red gate's unfinished bisect, or a late run
+   or without a recorded run id, or a late run
    found for a fresh unconfirmed dispatch), even when `--sha` is passed, so
    concurrent merges never orphan a verdict or start a duplicate paid run
    (`--skip-open-gates` is the explicit escape hatch to skip open-gate
    reconciliation). An open gate older than three cadences stops holding up
    subsequent candidates;
 2. when `changelog_fragments` is configured, selects the newest first-parent
-   commit in `(max(last_green, stable), main]` that positively passes release-
-   stamp verification (`classifyRelease` against its first parent: zero
-   unstamped fragments remaining in `changelog.d/`, at least one fragment
-   folded, strict `VERSION` bump, and clean stamp diff). If no eligible
-   release-stamp commit exists in that span, it skips fail-closed without
-   dispatching (so between release PRs no paid gate runs until the next stamp
-   lands, and any later bisect covers commits since the last clean green gate;
-   an explicit `--sha` that fails release-stamp verification or sits behind
-   `stable` is refused). When `changelog_fragments` is absent, it gates main's head
-   once main has moved since `stable` or the last gate. Skips when the last
-   gate is younger than `cadence_hours` (`--ignore-cadence` overrides only
-   the age);
+   commit in `(stable, main]` that could be released: no changelog note waits
+   in `changelog.d/`, and its `VERSION` is above `stable`'s. A commit above the
+   release commit that adds no note, such as a fix to a test, counts, so it needs
+   no second version. If there is none, it skips and dispatches nothing. An
+   explicit `--sha` that cannot be released, or sits behind `stable`, is refused.
+   When `changelog_fragments` is absent, it gates main's head once main has moved
+   since `stable` or the last gate. Skips when the last gate is younger than
+   `cadence_hours` (`--ignore-cadence` overrides only the age);
 3. writes a `release` record (`gstack-trains:release:<repo>:<sha>`) with its
    pre-persisted nonce to `refs/notes/gstack-trains` before it dispatches, and
    records `dispatched_at` after dispatch succeeds (stopping and printing the
@@ -1270,8 +1259,8 @@ policy read, so no paid work starts and nothing is written. With the block it ru
    1,000-result filtered cap); a pending record without `dispatched_at` waits
    through a minimum indexing delay, dispatches only on a complete negative
    search, and caps repeated dispatch failures at two attempts;
-4. dispatches the full gate on `branch` with `expected_sha` pinned to the
-   selected commit and reads its verdict, `tested-sha.txt`, and flake
+4. dispatches the gate on `branch` with `expected_sha` pinned to the
+   selected commit ([what it runs](#release-gate-reuse)) and reads its verdict, `tested-sha.txt`, and flake
    records. On a default-branch `workflow_dispatch`, `evals.yml` verifies
    fail-closed in `route` that `expected_sha` is a full 40-hex ancestor of
    `github.sha`, checks out exact `expected_sha` across every job
@@ -1290,9 +1279,13 @@ policy read, so no paid work starts and nothing is written. With the block it ru
    re-dispatch while later runs keep following its saved nonce for late
    verdicts; any other INCOMPLETE gate is re-dispatched once by the next run,
    then left for a person;
-6. on RED, bisects the red cases over main's first-parent commits since the
-   last green gate (at most 4 rounds, within the spend cap) and records the
-   first bad commit;
+6. on RED, runs the failing cases on `stable`'s commit. A case that fails there,
+   and fails its one rerun there too, is not new: the record lists it under `existing_red`, the gate prints
+   it for the release notes, and it does not hold the release. When every failing
+   case is like that and every other case has a result, the record is GREEN. A
+   case that passes on `stable`, that could not be run there, whose rerun was lost,
+   or that failed there because of the provider (rejected credentials, an API
+   error, a stalled stream) is new and stays in `red_cases`;
 7. publishes `check_name` on the gated commit from a separate job that holds
    `checks: write` and runs no repository code: success for a green gate,
    failure for a red one, and neutral when the gate has no verdict yet (still
@@ -1304,14 +1297,33 @@ policy read, so no paid work starts and nothing is written. With the block it ru
    until a later release-gate run on it succeeds (release-cut reads the
    latest check run of each name).
 
+<a id="release-gate-reuse"></a>
+**What a gate reruns, and what it reuses.** When an earlier commit on the same
+history already has a GREEN or RED record, the gate passes the closest such commit to
+`evals.yml` as `rerun_from`. The planner then selects every gate case that uses a
+file changed since that commit, plus the cases that commit did not pass and any
+that failed on a commit in between. If one of those cases is no longer in the gate,
+the full gate runs, and the release notes name the removed case. A fix to
+one test runs that test. A fix to product code runs the cases that use it. A
+version stamp runs nothing. A change to a file every case shares, or to one the
+planner cannot place, runs the full gate, and so does a commit whose planner is
+older than this option.
+
+The record says where each pass came from. `passes` lists every commit and run
+whose passes count, the cases taken from it, and why they still count: `no file
+they use changed in <old>..<new>`. The gate prints the same as `RELEASE: reused
+passes from …`. A gate that gave no result for a case it planned or owed is INCOMPLETE,
+never GREEN. The results come from the run's `collector-outcomes.json`, not from
+its printed report: a case that never ran, that failed on infrastructure or whose
+panel is incomplete has no result, and a run with a problem that no case explains
+passes nothing. Reused passes do not expire, so a change outside the repository (a
+model, an installed CLI) is not caught until a full gate runs.
+
 **What release-cut reads.** A GREEN release record on a commit counts as
-gated, the same as a successful `main-backstop` check run. A RED record
-with no GREEN record on a later commit that contains it holds every cut, like a
-queue freeze: the `REFUSED` line names the red sha and cases. Land the revert
-or the fix-forward (and under `changelog_fragments`, stamp and land a release
-PR with `gstack-release-stamp open` first so an eligible stamp commit exists),
-then gate again with `gstack-release-gate run --ignore-cadence` (or dispatch
-the workflow). Nothing else clears a hold.
+gated, the same as a successful `main-backstop` check run. A RED one publishes
+that check as a failure, which keeps out its own commit and no other. Land the
+fix and gate again with `gstack-release-gate run --ignore-cadence`, or dispatch the
+workflow. There is no other hold to clear.
 
 **The per-push backstop stands down.** `evals-main-backstop.yml` keeps its
 push trigger. While the block is set, its policy step reports `train=false`,
@@ -1320,15 +1332,14 @@ is never gated twice. Trains keep running until the train lane retires them.
 
 ```bash
 gstack-release-gate run [--dry-run] [--sha <sha>] [--ignore-cadence] [--skip-open-gates]
-gstack-release-gate status     # the newest record, the hold if any, pending commits
-gstack-release-gate bisect [--sha <sha>] [--spend-cap <usd>] [--dry-run]
+gstack-release-gate status     # the newest record, its new failures if any, pending commits
 ```
 
 Common flags: `--repo`, `--policy <file>` (read the block from a file instead
 of main, for a dry run or a proof before adoption), `--remote`,
 `--summary`, `--outputs`, `--poll-seconds`, `--budget-minutes`. Every line
 starts with `RELEASE:`. Exit 0 means gated, skipped, inert or a dry run; 1
-means held (red), failed, incomplete or a refused policy; 2 is a usage error.
+means red, failed, incomplete or a refused policy; 2 is a usage error.
 
 **Escape hatch.** Remove the block on main. The per-push backstop gates the
 next push again, and release-cut reads its check runs as before.
@@ -1351,7 +1362,7 @@ which carry the workflow consequences the skill prose would otherwise spell out:
 | `ship: preregistration: …` | `gstack-evidence ancestor --from-policy --base <base>` must print only `ANCESTOR: ok` before push |
 | `ship: release_tool: …` | the command runs only inside `gstack-restamp` (staging worktree, outputs confined to `release_outputs`) |
 | `ship: review_scope …` | Step 9.4 item 0 runs `gstack-review-scope classify` on each pass's findings; see [review_scope](#review-scope) |
-| `ship: changelog_fragments <dir>: …` | Step 12 writes no version; Step 13 writes the entry as `<dir>/<branch-slug>.md` (entry text only, `bump:` front matter only when the change warrants more than the policy bump), never an `[Unreleased]` section, linted with `gstack-prose-lint <file> --gate`; `gstack-ship-queue land` assigns the version; see [changelog fragments](#changelog-fragments) |
+| `ship: changelog_fragments <dir>: …` | Step 12 writes no version; Step 13 writes the entry as `<dir>/<branch-slug>.md` (entry text only, `bump:` front matter only when the change warrants more than the policy bump), never an `[Unreleased]` section, linted with `gstack-prose-lint <file>` (warnings only); `gstack-ship-queue land` assigns the version; see [changelog fragments](#changelog-fragments) |
 
 <a id="preflight-result-codes"></a>
 `gstack-ship-preflight` stops with a named code where a quiet fallback would cost
@@ -1708,8 +1719,8 @@ can be read by and not the receipts it adds (GST-1435), and its git calls stay t
 
 **What readers run.** Every reader's `DIFF_CMD:` gains one
 `':(top,exclude,glob)<pattern>'` item per applied pattern, and the fixture
-command the security specialist, the Red Team and the native adversarial pass
-read through gets the same items. A git exclude beats any positive pathspec, so
+command the Red Team
+reads through gets the same items. A git exclude beats any positive pathspec, so
 kept files under an applied pattern come back through a second command,
 `DIFF_KEEP: <reader> git diff <diff-base> -- ':(top,literal)<path>' …`, which every
 brief names. That command is bounded by its argument bytes (24,000 across all
@@ -2055,8 +2066,10 @@ construction:
    context; `outside`: anything else), a `kind`, `blocking` and a `scope`.
    `blocking` is a CRITICAL defect: a test that would fail, a production break, a
    security or data-loss defect. Everything else (an advisory, an informational
-   item, a test gap, a wording note) is below the floor. Pass 1 fixes findings in
-   the diff (`scope: fix`). A CRITICAL `testing` finding on a test file the diff does
+   item, a test gap, a wording note) is below the floor. Pass 1 fixes actionable
+   defects in the diff (`scope: fix`), while advisories and optional nits stay
+   `scope: note` from pass 1 on (never auto-edited, never an interactive ASK,
+   never a Pass-2 trigger). A CRITICAL `testing` finding on a test file the diff does
    not touch (an unchanged test the diff breaks) is a blocking defect and `scope: fix`,
    since the test passed on the base (HARN-92). Any other blocking finding in code the PR did not change is
    `scope: defer`: `gstack-review-scope defer` records it for the PR, files no
@@ -2068,33 +2081,38 @@ construction:
    `scope: note` and go under `## Review notes` in the PR body.
 2. **Pass 2 and later review the range since the previous pass.** Each pass saves
    `PASS_HEAD`; the next pass sets `RANGE_BASE` to it, diffs `RANGE_BASE..HEAD`
-   for every reviewer (the core checklist, specialists, Red Team, the outside
+   for every reviewer (the Red Team and the outside
    voice; the gate scan and QA probes keep the whole candidate) and classifies
    with `--range-base <sha>`. Only a blocking finding in that range (`locus:
    fix-range`) or in the diff is `scope: fix`; nothing below the floor earns a
    pass. `NO FINDINGS` is the expected reviewer result for a clean range, never a
    failed review.
-3. **Two rounds is the cap** (R51), stepped by the
-   [transition table](review-policy.md#transitions); a full pass counts as a
-   round, and every round 2 is a full pass on the range: any code change after
-   round 1 gets one, with no exception (GST-3562 A and part 3). A pass that applied no edits
-   continues to Step 10: the loop ships with its deferred and noted items named in
-   the PR body. A blocking finding still open after the last allowed step stops
-   the run and names the finding (path, severity, problem) instead of a third round:
-   the PR either parks or ships with its open notes once each open non-gate blocker
+3. **Convergence-gated rounds by default; two rounds is the cap under `fixed2` opt-out**
+   (R51, [rounds per pull request](review-policy.md#rounds-per-pull-request)),
+   stepped by the [transition table](review-policy.md#transitions); a full pass
+   counts as a round, and every round 2 is a full pass on the range: any code
+   change after round 1 gets one, with no exception (GST-3562 A and part 3).
+   Under default `review_cap_mode=convergence`, automated rounds continue while
+   unique root causes and severity fall and stop on non-convergence/churn,
+   safety stops, explicit caller limits, or explicit owner holds. A pass that
+   applied no edits continues to Step 10: the loop ships with its deferred and
+   noted items named in the PR body. A blocking finding still open after the
+   active policy stops the run names the finding (path, severity, problem): the
+   PR either parks or ships with its open notes once each open non-gate blocker
    has a [ruled note](#ruled-notes) (`gstack-approvals rule`) and any open gate
    finding has a [gate disposition](#gate-dispositions) (`gstack-approvals gate`,
    since `rule` never closes a gate finding). Under crew policy
    ([captain.md](../crew/docs/captain.md#roles)), the lane's Captain decides whether
-   to park or ship with explicit disposition (never a third automated round) and
-   may record a ruled note directly only where the repository's or crew's policy
-   delegates that ruling; shipping past a genuine blocking finding is otherwise
-   a cited owner approval relayed in the owner's words with `--owner-ref` (and
-   a gate finding always requires the owner's words via `gstack-approvals gate`).
-   Once two review rounds (full, scoped, official `voices_only`, or PR-history
-   rounds) are recorded in the branch round ledger or PR history, the branch
-   dispatch gate refuses any third automated full review round (`PR_ROUND_CAP`)
-   across pre-PR and retry/resume runs. A clean round 2—or a properly normalized
+   to park or ship with explicit disposition once the active stop policy halts
+   the loop and may record a ruled note directly only where the repository's or
+   crew's policy delegates that ruling; shipping past a genuine blocking finding
+   is otherwise a cited owner approval relayed in the owner's words with
+   `--owner-ref` (and a gate finding always requires the owner's words via
+   `gstack-approvals gate`). Under `fixed2` opt-out, once two review rounds
+   (full, scoped, official `voices_only`, or PR-history rounds) are recorded in
+   the branch round ledger or PR history, the branch dispatch gate refuses any
+   third automated full review round (`PR_ROUND_CAP`) across pre-PR and
+   retry/resume runs. A clean round 2—or a properly normalized
    notes-only round 2 that `gstack-review-log` records as `status: 'clean'` with
    valid exact-revision evidence—ships normally without a ruling (if a third
    dispatch is attempted and refused on a head whose round-2 row remained
@@ -2131,6 +2149,15 @@ older gstack reads as `legacy` and an unreadable record as `unreadable`; both
 block until abandoned. The record guards against mistakes, such as a base merge
 under a run's readers; it is not proof of who
 the owner is.
+
+**Holds typed into `stop`.** Words you type in `gstack-ship-receipt stop --reason`
+hold the branch for review and landing. With `--pr`, they go into the pull
+request as you typed them. Without it they stay on that machine, and the open
+pull request gets a marker with the time and an id, so other machines stop too.
+If GitHub can't take the marker, `stop` prints `HOLD_NOT_SHARED` and exits 1. A
+pull request opened later gets the marker from `gstack-ship-receipt write` or
+`gstack-ship-queue ready` on that machine, or from `gstack-ship-receipt hold`;
+until one of them runs, other machines can't see the hold.
 
 <a id="ruled-notes"></a>
 **Ruled notes (GST-1537).** R51's other answer to an open finding is a ruling
@@ -2284,9 +2311,7 @@ file deleted after its edit was ruled stops finish (rule the deletion at the hea
 that deleted it), and a file re-created after its deletion was ruled, or re-created
 and deleted again, stops finish too. A rename is a deletion and an addition (git
 compares with `--no-renames`), so it takes two rulings, one for the old path and one
-for the new. A ruled deletion still counts toward the targeted read: deleting money, auth, secret
-or gate code, or a docs claim, gets one targeted reader on HEAD before the receipt
-carries, as a ruled edit to it would.
+for the new. A ruling settles the edit it names: no reviewer runs again for it.
 
 A ruling that does not clear its path prints `RULED_EDIT_REFUSED: <path> (<why>; …)`
 and finish stops. A gate-class path, and a test the gate scan promotes to a behavior
@@ -2311,9 +2336,7 @@ that did not clear, and when every path the fix range changed is cleared and the
 gate scan tags no other path in it, `FIX_RANGE:` reports `runtime_lines=0 ruled=<n>`
 and the range plans as no fix instead of asking for every voice again. Release
 stamps in the range (Step 12's VERSION and CHANGELOG) need no ruling (HARN-1).
-A PR with targeted classes still gets one targeted reader on HEAD when no
-targeted record covers the ruled bytes; that read is not a review round, and its
-ledger needs no review row. On a branch that already hit the two-round cap and
+On a branch that already hit the two-round cap and
 recorded a `cap-refusal` stop on HEAD, once zero unresolved blockers remain, the
 working tree is clean, and every changed path since the latest completed reviewed
 head carries a verified owner `edit:<path>` ruling, `gstack-review-plan` and
@@ -2360,8 +2383,12 @@ That ruling's lines show its reason and its location as `<path>:<line> (red-team
 <a id="gate-dispositions"></a>
 **Gate dispositions (GST-2491).** A ruling never closes a gate finding (a loosened
 gate the review logged with a `gate` tag and the hunk identity `gate_id`). In an
-interactive session the human answers `review-gate-disposition`; in an unattended
-one `gstack-review-log` logs every gate finding `open`, and the log stays so. When
+interactive session the human answers `review-gate-disposition`, and
+`gstack-review-log` honors `restored` or `kept` with a non-empty `reason` on a
+string-tagged gate when it stamps `actor: "interactive"` at write time (bare
+`kept` without a reason and boolean `gate: true` always stay `open`); in an
+unattended, spawned, headless, or derived (`--findings`) session
+`gstack-review-log` logs every gate finding `open`, and the log stays so. When
 the owner approved the gate change, the owner's answer goes through the approval
 record instead, recorded outside the lane's /gstack-ship run at the stop head, one finding
 per row:
@@ -2413,6 +2440,11 @@ line each for the PR body; `gstack-ship-receipt write` records them as
 `gate_dispositions` and refuses a `--body` that does not carry each line word for
 word; and the READY block prints each as `GATE_DISPOSITION:`
 ([troubleshooting](../crew/docs/troubleshooting.md#gate-finding-open-unattended)).
+Authorized nonblocking notes (`blocking: false`, `action: "noted"` for ordinary
+reversible risk) stay visible in `findings` and `nonblocking_notes` without
+blocking release; catastrophic/one-way, reopened, unclassified, in-diff deferred
+`CRITICAL`, and protected-gate findings remain hard blockers across all
+consumers (`lib/review-finding-state.ts`).
 
 <a id="gate-disposition-acceptance"></a>
 **Who authorizes a disposition.** A lane is a same-user agent, so it can still forge
@@ -2520,9 +2552,13 @@ instead of `defer`. `review_scope: all` is the opt-back to the earlier scope:
 every finding is `scope: fix` on every pass and reviewers read the whole diff
 each time. Across all `review_scope` values (`frozen`, `diff-plus-blocking`,
 and `all`), the durable branch dispatch gate (`lib/branch-review-rounds.ts`)
-still enforces the hard two-round cap before dispatch (`PR_ROUND_CAP`);
+still enforces the convergence or `fixed2` dispatch gate before launch (`PR_ROUND_CAP`);
 `review_scope` governs finding deferral, diff range, and Step 9.4's fixing
-scope within those two rounds (Step 9.4 and Step 11 both stop at two cumulative rounds across every scope). `show-effective` prints the choice as a `ship: review_scope …`
+scope within the active convergence or `fixed2` dispatch policy (under
+`fixed2`, Step 9.4 and Step 11 stop at two cumulative rounds across every
+scope; under default `convergence`, continuation stops on
+non-convergence/churn, safety stops, explicit caller limits, or explicit owner
+holds). `show-effective` prints the choice as a `ship: review_scope …`
 line, and the codes a refusal ends with are
 [`REVIEW_SCOPE_INPUT`](../crew/docs/troubleshooting.md#review-scope-input),
 [`REVIEW_SCOPE_RANGE`](../crew/docs/troubleshooting.md#review-scope-range) and
@@ -2876,8 +2912,8 @@ A `RECEIPT_CARRY_PRODUCT_CHANGED` on linear history against the reviewed base
 whose range-diff, plus the diff of the changed product paths, is at most 400
 lines and 64 KB, with no binary path and a receipt that
 records its review depth, also prints `RECHECK: advisory … packet=<file>`: one reader may read
-that packet for advice, but it never rebinds the receipt, so the head runs /gstack-ship: while below the two-round cap its plan
-reviews HEAD in full, and once two rounds are recorded the branch dispatch gate stops with `PR_ROUND_CAP` for Captain/owner disposition ([scoped re-check](../crew/docs/troubleshooting.md#receipt-carry-recheck), J1; advice
+that packet for advice, but it never rebinds the receipt, so the head runs /gstack-ship: while the active convergence or `fixed2` dispatch policy allows another round its plan
+reviews HEAD in full, and when the active stop policy halts dispatch (or after two rounds under `fixed2`) the branch dispatch gate stops with `PR_ROUND_CAP` for Captain/owner disposition ([scoped re-check](../crew/docs/troubleshooting.md#receipt-carry-recheck), J1; advice
 only since GST-2673, [rounds per pull request](review-policy.md#rounds-per-pull-request)).
 
 **Changed and context paths together (GST-1561).** When the base also moved
@@ -2899,7 +2935,7 @@ stays byte-identical, so the PR now removes `83`, a line no review read. A head
 counts as the reviewed one only when the PR's own added and removed lines are
 both byte-identical ([rounds per pull request](review-policy.md#rounds-per-pull-request)),
 so carry refuses with `RECEIPT_CARRY_PRODUCT_CHANGED` and the head runs /gstack-ship:
-while below the two-round cap its plan reviews it in full (`lib/ship-patch.ts` `comparePath`), and once two rounds are recorded the branch dispatch gate stops with `PR_ROUND_CAP` for Captain/owner disposition. GST-1561 had
+while the active convergence or `fixed2` dispatch policy allows another round its plan reviews it in full (`lib/ship-patch.ts` `comparePath`), and when the active stop policy halts dispatch (or after two rounds under `fixed2`) the branch dispatch gate stops with `PR_ROUND_CAP` for Captain/owner disposition. GST-1561 had
 sent it to the one scoped reader instead. A [mechanical retake](#mechanical-retake)
 does not apply here, since the branch retook nothing.
 
@@ -3108,7 +3144,7 @@ branch adds against the base count.
 
 **/gstack-ship.** `show-effective` prints a `ship: changelog_fragments` line, so /gstack-ship
 writes no version in Step 12 and writes Step 13's entry as
-`<dir>/<branch-slug>.md`, linted with `gstack-prose-lint <file> --gate`, never an
+`<dir>/<branch-slug>.md`, linted with `gstack-prose-lint <file>` (warnings only), never an
 `[Unreleased]` section.
 
 **The fold.** `gstack-restamp` (and so `land`) concatenates the fragment
@@ -3131,7 +3167,8 @@ that touches no release file still has to prove its entry. Under the key, an
 unstamped head must keep VERSION, the manifest `version` key and every
 released CHANGELOG section at its merge base's values, and add at least one
 valid fragment (a legacy `[Unreleased]`-only entry passes during migration;
-a `[bot]` author, such as Dependabot, needs none). Other manifest edits, a
+a `[bot]` author, such as Dependabot, needs none, and neither does one that
+changes only files under a `test/` directory). Other manifest edits, a
 dependency or a script, pass. A head made by the merge step, a commit whose
 parents are [pin, base], must carry the base's version plus the effective
 bump of the fragments its pin adds; a stacked pin's parent fragment whose
@@ -3785,7 +3822,8 @@ section at the end, below the `<!-- gstack:agent-notes -->` marker. The checker
 skips that section. [writing-prs.md](writing-prs.md) has the whole shape, the
 default word list and the commit every merge makes.
 
-What the checker refuses in the front:
+Wording is always a warning. It can be edited after the fact, so it never stops a
+post, a push, a check or a merge. What the checker names in the front:
 
 - a tracker code matching one of the policy's `codes` patterns;
 - a word or phrase from `terms` (whole words, any case; in branch names a
@@ -3806,7 +3844,7 @@ What the checker refuses in the front:
 Each repository opts in by committing `.gstack/plain-titles.json`
 (`gstack-plain-title init` writes an example; `gstack-plain-title validate`
 checks it). Without the file every check passes with
-`PLAIN_TITLE: none (no policy)`, so gstack's own word list never blocks
+`PLAIN_TITLE: none (no policy)`, so gstack's own word list never warns in
 another project. The keys:
 
 | Key | Meaning |
@@ -3814,16 +3852,16 @@ another project. The keys:
 | `codes` | Regex patterns for tracker codes, matched in any case. Keep them narrow: `\\b(?:GST\|GSTA)-\\d+\\b`, not every `ABC-123`, so `UTF-8` stays readable. |
 | `terms` | The project's own words that mean nothing to an outside reader. |
 | `allow` | `{ "text", "reason" }` entries. A refused match inside an allowed phrase passes. Every entry says why. |
-| `since` | A date (`YYYY-MM-DD`, midnight UTC). PRs created before it are exempt, so nothing already open breaks. |
+| `since` | A date (`YYYY-MM-DD`, midnight UTC). PRs created before it are not checked. |
 | `exempt_branch_prefixes` | Branch prefixes that gstack's own tools generate; those branches are not checked, and their bodies only warn. |
 | `replace_default_terms` | `true` uses `terms` alone; by default gstack's own list (outside voice, pregate, receipt, ledger, fix-check, carry, stamp, restamp, train, lane, soak and their plurals) is added to it. |
-| `body_since` | A date: the body shape refuses only for PRs created on or after it (default: `since`), so open PRs are not broken by the new rule. |
+| `body_since` | A date: under `--mode refuse`, the body shape refuses only for PRs created on or after it (default: `since`). |
 | `unfolded_headings` | Heading texts, without the `## ` and in any case, of PR body sections that another check in the repository reads, such as `Wall of shame review report`. gstack-post leaves those sections open where they are, and the body shape check does not count them against the three-line limit or as text outside a fold. Listed words and receipt placement are still checked there ([writing-prs.md](writing-prs.md#sections-kept-open)). |
 
 The smallest valid file is
 `{"codes": [], "terms": [], "replace_default_terms": true, "since": "YYYY-MM-DD"}`,
-plus `unfolded_headings` if you need it. Any file turns on refusals: a
-`word(scope):` title prefix and a body that breaks the shape are refused for PRs
+plus `unfolded_headings` if you need it. Any file turns on the warnings: a
+`word(scope):` title prefix and a body that breaks the shape are named for PRs
 opened on or after `since`. A repository that only needs one section kept
 open, and wants no other checks, can skip the file and use the
 `<!-- gstack-post: keep-unfolded -->` line under that heading instead.
@@ -3847,14 +3885,18 @@ gstack's own merge process, so titles say "merge several PRs together" instead.
 
 1. **/gstack-ship, before posting.** /gstack-ship writes a plain title and runs
    `gstack-plain-title check` on the title, the branch (before its first
-   push), the PR opening and the changelog fragment, and rewrites anything it
-   refuses.
+   push), the PR opening and the changelog fragment, rewrites what it names
+   once, and carries on.
 2. **gstack-post, before posting.** `gstack-post pr-title` and `pr-create`
-   run the title check first and post nothing when it refuses.
+   run the title check first, print what it finds and still post. The credential
+   and private-data scan of the same bytes is separate and still refuses.
 3. **The "Plain title" CI check** (`.github/workflows/plain-title.yml`). It
-   runs on every new PR, on each push, and when the title or body is edited.
-   It fails on a refused title and only warns about the branch name, the
-   opening and commit subjects, because those cannot always be fixed in place.
+   runs on every new PR, on each push, and when the title or base branch
+   changes. Editing the description alone starts no machine: GitHub lists a
+   skipped job named by the workflow's name expression, never "Plain title", and
+   the commit keeps its last real result.
+   Every finding is a warning on the run, and the check passes. It fails only
+   when the PR cannot be read, the policy is invalid or the checker crashes.
    It runs on `pull_request_target` with a read-only token and the base
    repository's checkout, so a PR is checked against the policy and checker
    already on main and cannot change either; the PR text reaches the checker
@@ -3862,8 +3904,9 @@ gstack's own merge process, so titles say "merge several PRs together" instead.
    same reason.
 
 `gstack-plain-title check` exits 0 when everything passes, the policy is
-missing, the PR is exempt or there are only warnings; 1 when something is
-refused; 2 on a usage error; 3 when the policy is invalid. Each finding is
+missing, the PR is exempt or there are only warnings, which is every finding
+unless `--mode refuse` is passed; 1 when something is refused under that flag;
+2 on a usage error; 3 when the policy is invalid. Each finding is
 one `PLAIN_TITLE:` line naming only the matched words, and the last line is
 `PLAIN_TITLE: ok | refused=<n> | warned=<n> | exempt (created before <since>) | none (no policy)`.
 Codes and fixes: [troubleshooting.md](troubleshooting.md#plain-title-refused).
@@ -3873,50 +3916,10 @@ Codes and fixes: [troubleshooting.md](troubleshooting.md#plain-title-refused).
 The rollout took two merges. The first shipped the checker, the writers and the
 workflow. The second added `"Plain title"` to gstack's
 `changelog_fragments.required_checks`, so `gstack-ship-queue land` refuses a
-PR whose check is red or missing. A PR opened before the workflow existed has no
-run until its title or body is edited or a commit is pushed; do one of those
+PR whose check is red (the checker did not run) or missing. A PR opened before the workflow existed has no
+run until its title is edited or a commit is pushed; do one of those
 before landing it. The workflow reads the PR body from the event file, not an
 environment variable, so a very long body still reaches the checker.
-
-<a id="test-changes"></a>
-## Test changes: what a pull request does to its own tests (flag only)
-
-`.github/workflows/test-changes.yml` adds a **Test changes** check to every pull
-request in this repository. It is a two-week, flag-only trial (GST-3386): it is not
-a required check, and a flag never turns it red. A run that fails because the scan
-itself broke does show red, and `gstack-ship-queue land` refuses a pull request with
-any failed check at its head, so rerun that job from the Actions page before landing.
-
-It reports three things in the check's summary:
-
-- hunks that `bin/gstack-gate-diff` tags as removing or skipping a test (RH-1),
-  adding a suppression (RH-13), bypassing a gate (RH-14) or relaxing a gate value
-  (RH-15), by path and hunk id;
-- the number of test declarations the pull request adds and removes;
-- edits to the files that run or define this repository's own checks: any
-  workflow, `.gstack/`, `package.json`, the lockfile, `bunfig.toml`, the free-suite
-  shard runner and engine, `scripts/ci-tree-reuse.ts`, `lib/run-evidence.ts` and
-  `test/land-merged-checks.txt`.
-
-The workflow runs on `pull_request_target`, so main's copy of the workflow, of
-`scripts/test-changes-report.ts` and of the gate scan reports on the pull request,
-and the pull request can't edit the checker. It checks out main only, fetches the
-pull request's commits as git objects, and reads them with
-`gstack-gate-diff <base> --head <sha>`, which diffs merge-base to that commit without
-touching the working tree. The report names paths, tags and hunk ids, never the
-pull request's line content. A flag never turns the check red. The check fails only
-when the scan itself fails, so a broken run is never read as a quiet pull request.
-
-Each flag wants a reason in the pull request or a reviewer's ruling. The flags
-don't replace /review's and /gstack-ship's gate findings, which still need an owner ruling
-([gate dispositions](#gate-dispositions)).
-
-Replayed over the 303 landings on main from 2026-11-07 to 2026-11-21
-(`gstack-gate-diff --commit` on each landing), 24 (8%) carried at
-least one of the four tags and 50 (17%) edited a listed check file, about 12 and
-25 a week. The trial counts how many flags had a reason. A rule that would make
-`gstack-ship-queue land` refuse a pull request that edits its own checks without an
-owner ruling is out of scope until the trial reports.
 
 ## Approval classes
 

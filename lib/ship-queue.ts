@@ -26,22 +26,26 @@
  *   gate-ahead  crew/lib/ship-queue-gate.ts.
  */
 import * as fs from 'node:fs';
+import { isLabSession } from './lab-provenance';
 import * as path from 'node:path';
 import type { PregateFile } from './headless-artifacts';
 import { mirrorGap, pregateMirrorPath, readPregateFile, verifyPregate, PREGATE_OUT_REL } from './pregate/index';
 import { exceptionConsumerProblem, flakyExceptionLines } from './pregate/flaky-exception';
 import { ensureTmpExcluded, restamp, versionAtRef } from './restamp';
 import type { ResultCodeName } from './result-codes';
+import { findEvalsDispatchSuites, partitionAdvisoryChecks, type AdvisoryCheck } from './ci-advisory';
 import { extractReceipt, readyTailLines } from './ship-receipt';
 import { bindShippedReceipt } from './ship-receipt-depth';
 import { isUnavailable, loadPolicyFromBase, type LoadedPolicy } from './ship-policy';
 import { finishPlanLine, readyPlan } from './plan-record';
 import { unresolvedCapStopAt } from './branch-review-rounds';
+import { shareHoldsWithPr } from './owner-hold';
 import {
   QUEUE_DIR_REL, applyStampPatch, commitForTree, currentAttempt, git, listAttempts, recomputeMergeTree, sha256, writeJsonAtomic,
   type AttemptRecord, type QueueFailure,
 } from '../crew/lib/ship-queue-gate';
 import { wtreeFingerprint } from './script-invocation';
+import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
 import { nowIso, persistReadyReceipt, readyNoteUnpushed, readyPath, repoIdentity } from '../crew/lib/ship-queue-train-record';
 import { buildReceipt, type TreeReceipt } from './tree-receipt';
 import { gateAcceptance } from './gate-dispositions';
@@ -139,18 +143,20 @@ function readAllPages(ctx: QueueContext, endpoint: string, key: 'check_runs' | '
 type CheckRun = { name?: unknown; id?: unknown; status?: unknown; completed_at?: unknown; app?: unknown };
 const runRank = (r: CheckRun) => (r.status !== 'completed' ? Infinity : typeof r.completed_at === 'string' ? Date.parse(r.completed_at) : NaN);
 /** One app's check name, or null for a run that is never collapsed (no name, or completed with no readable completed_at). */
-function checkKey(r: CheckRun): string | null {
+function checkKey(r: CheckRun & { check_suite?: unknown }, evalsDispatchSuites?: Set<string>): string | null {
   if (typeof r.name !== 'string' || !r.name || Number.isNaN(runRank(r))) return null;
   const app = (r.app as { id?: unknown } | null | undefined)?.id;
-  return `${typeof app === 'number' || typeof app === 'string' ? app : ''}\0${r.name}`;
+  const suite = evalsDispatchSuites?.size ? String((r.check_suite as { id?: unknown } | null | undefined)?.id ?? '') : '';
+  const ns = suite && evalsDispatchSuites?.has(suite) ? 'evals-dispatch\0' : '';
+  return `${ns}${typeof app === 'number' || typeof app === 'string' ? app : ''}\0${r.name}`;
 }
 
-export function latestRunPerName<T extends CheckRun>(runs: T[]): T[] {
+export function latestRunPerName<T extends CheckRun>(runs: T[], evalsDispatchSuites?: Set<string>): T[] {
   const latest = new Map<string, T>();
   const standalone: T[] = [];
   const id = (r: T) => (typeof r.id === 'number' ? r.id : Number(r.id) || 0);
   for (const r of runs) {
-    const key = checkKey(r);
+    const key = checkKey(r, evalsDispatchSuites);
     if (key === null) { standalone.push(r); continue; }
     const have = latest.get(key);
     if (!have || runRank(r) > runRank(have) || (runRank(r) === runRank(have) && id(r) > id(have))) latest.set(key, r);
@@ -181,10 +187,10 @@ export function replacedCancels<T extends CheckRun & { conclusion?: unknown }>(r
  * branch-only dispatch that replaced a red pull_request run, which tested the merge with the base (reports/GSTA-461.md
  * item 7). It only warns: the verdict is latestRunPerName's. A rerun in the same suite prints nothing.
  */
-function supersededLines(runs: Array<Record<string, unknown>>, judged: Array<Record<string, unknown>>): string[] {
-  const winners = new Map(judged.map(r => [checkKey(r), r] as const).filter(([k]) => k !== null));
+function supersededLines(runs: Array<Record<string, unknown>>, judged: Array<Record<string, unknown>>, evalsDispatchSuites?: Set<string>): string[] {
+  const winners = new Map(judged.map(r => [checkKey(r, evalsDispatchSuites), r] as const).filter(([k]) => k !== null));
   return runs.flatMap(r => {
-    const key = checkKey(r);
+    const key = checkKey(r, evalsDispatchSuites);
     const by = key === null ? undefined : winners.get(key);
     if (!by || by === r || r.status !== 'completed' || PASSING.includes(String(r.conclusion))) return [];
     if (by.status !== 'completed' || !PASSING.includes(String(by.conclusion)) || suiteOf(r) === suiteOf(by)) return [];
@@ -198,7 +204,7 @@ function supersededLines(runs: Array<Record<string, unknown>>, judged: Array<Rec
  * check unless a later run of the same workflow at this head replaced it; that run's own checks then count (Plain
  * title on #4225 failed with no jobs and passed two minutes later; gstack-evals#303's second sealed run had no later one).
  * A later run replaces it only once that run has check runs or has finished; while it is still queued with no jobs the
- * failure still counts. A run cancelled before any job never ran: a concurrency group cancels a pending run when a newer
+ * failure still counts, and a later run whose jobs were all skipped checked nothing, so it replaces nothing. A run cancelled before any job never ran: a concurrency group cancels a pending run when a newer
  * one at another SHA arrives (the main backstop at 526f604f911e), so it is not counted. "Has jobs" means its suite is in
  * latestSuites (its latest attempt ran jobs), so a passing first attempt never hides a rerun that failed with no jobs; a
  * suite whose earlier-attempt runs already count a failure (judged) adds no second entry.
@@ -209,7 +215,13 @@ export function joblessRuns(latestSuites: Set<string>, judged: Array<Record<stri
   const order = (w: Record<string, unknown>) => [Date.parse(String(w.created_at ?? '')) || 0, Number(w.id) || 0] as const;
   const newer = (a: Record<string, unknown>, b: Record<string, unknown>) => order(a)[0] > order(b)[0] || (order(a)[0] === order(b)[0] && order(a)[1] > order(b)[1]);
   const started = (w: Record<string, unknown>) => latestSuites.has(String(w.check_suite_id ?? ''));
-  const replaces = (o: Record<string, unknown>, w: Record<string, unknown>) => o !== w && workflow(o) === workflow(w) && newer(o, w) && (started(o) || (o.status === 'completed' && o.conclusion !== 'cancelled'));
+  const ev = (w: Record<string, unknown>) => String(w.event ?? '').trim().toLowerCase();
+  const crossEventBlocked = (o: Record<string, unknown>, w: Record<string, unknown>) => {
+    const oEv = ev(o);
+    const wEv = ev(w);
+    return (oEv === 'pull_request' && (wEv === 'workflow_dispatch' || !wEv)) || (wEv === 'workflow_dispatch' && (!oEv || oEv === 'pull_request'));
+  };
+  const replaces = (o: Record<string, unknown>, w: Record<string, unknown>) => o !== w && workflow(o) === workflow(w) && !crossEventBlocked(o, w) && newer(o, w) && o.conclusion !== 'skipped' && (started(o) || (o.status === 'completed' && o.conclusion !== 'cancelled'));
   return workflowRuns
     .filter(w => w.status === 'completed' && !['success', 'skipped', 'neutral', 'cancelled'].includes(String(w.conclusion)) && !started(w) && !failedSuites.has(String(w.check_suite_id ?? '')))
     .filter(w => !workflow(w) || !workflowRuns.some(o => replaces(o, w)))
@@ -224,23 +236,26 @@ export function joblessRuns(latestSuites: Set<string>, judged: Array<Record<stri
  * judged by that list alone, so a rerun whose matrix dropped a failed job retires it; a suite only filter=all names (its
  * latest attempt had no jobs) is judged by its earlier attempts. latestRunPerName then picks the newest run per name.
  */
-export function ciAtHead(ctx: QueueContext, sha: string): { line: string; green: boolean; none: boolean; checks: Array<{ name: string; status: string; conclusion: string | null }>; contexts: Array<{ name: string; state: string }>; superseded: string[] } {
+export function ciAtHead(ctx: QueueContext, sha: string): { line: string; green: boolean; none: boolean; checks: Array<{ name: string; status: string; conclusion: string | null }>; advisory: AdvisoryCheck[]; contexts: Array<{ name: string; state: string }>; superseded: string[] } {
   const at = sha.slice(0, 12);
   const latest = readAllPages(ctx, `repos/{owner}/{repo}/commits/${sha}/check-runs`, 'check_runs');
-  if ('error' in latest) return { line: `unknown at ${at} (${latest.error})`, green: false, none: false, checks: [], contexts: [], superseded: [] };
+  if ('error' in latest) return { line: `unknown at ${at} (${latest.error})`, green: false, none: false, checks: [], advisory: [], contexts: [], superseded: [] };
   const all = readAllPages(ctx, `repos/{owner}/{repo}/commits/${sha}/check-runs?filter=all`, 'check_runs');
-  if ('error' in all) return { line: `unknown at ${at} (${all.error})`, green: false, none: false, checks: [], contexts: [], superseded: [] };
+  if ('error' in all) return { line: `unknown at ${at} (${all.error})`, green: false, none: false, checks: [], advisory: [], contexts: [], superseded: [] };
   const statuses = readAllPages(ctx, `repos/{owner}/{repo}/commits/${sha}/status`, 'statuses');
-  if ('error' in statuses) return { line: `unknown at ${at} (${statuses.error})`, green: false, none: false, checks: [], contexts: [], superseded: [] };
+  if ('error' in statuses) return { line: `unknown at ${at} (${statuses.error})`, green: false, none: false, checks: [], advisory: [], contexts: [], superseded: [] };
   const workflowRuns = readAllPages(ctx, `repos/{owner}/{repo}/actions/runs?head_sha=${sha}`, 'workflow_runs');
-  if ('error' in workflowRuns) return { line: `unknown at ${at} (${workflowRuns.error})`, green: false, none: false, checks: [], contexts: [], superseded: [] };
+  if ('error' in workflowRuns) return { line: `unknown at ${at} (${workflowRuns.error})`, green: false, none: false, checks: [], advisory: [], contexts: [], superseded: [] };
+  const evalsDispatchSuites = findEvalsDispatchSuites(workflowRuns.items);
   const latestSuites = new Set(latest.items.map(suiteOf).filter(Boolean));
   const latestIds = new Set(latest.items.map(r => String(r.id ?? '')).filter(Boolean));
   const candidates = [...latest.items, ...all.items.filter(r => suiteOf(r) ? !latestSuites.has(suiteOf(r)) : !!r.id && !latestIds.has(String(r.id)))];
-  const judged = latestRunPerName(candidates);
+  const judged = latestRunPerName(candidates, evalsDispatchSuites);
+  const { gating, advisory, unexplainedFailedEvalSuites } = partitionAdvisoryChecks(judged, candidates, workflowRuns.items);
+  const joblessSuites = new Set([...latestSuites].filter(s => !unexplainedFailedEvalSuites.has(s)));
   const checks = [
-    ...judged.map(c => ({ name: String(c.name ?? ''), status: String(c.status ?? ''), conclusion: c.conclusion === undefined || c.conclusion === null ? null : String(c.conclusion) })),
-    ...joblessRuns(latestSuites, judged, workflowRuns.items),
+    ...gating.map(c => ({ name: String(c.name ?? ''), status: String(c.status ?? ''), conclusion: c.conclusion === undefined || c.conclusion === null ? null : String(c.conclusion) })),
+    ...joblessRuns(joblessSuites, gating, workflowRuns.items),
   ];
   const verdicts = [
     ...checks.map(c => c.status !== 'completed' ? 'pending' : c.conclusion === 'success' ? 'passed' : c.conclusion === 'skipped' || c.conclusion === 'neutral' ? 'skipped' : 'failed'),
@@ -249,7 +264,8 @@ export function ciAtHead(ctx: QueueContext, sha: string): { line: string; green:
   const count = (v: string) => verdicts.filter(x => x === v).length;
   const [passed, failed, pending, skipped] = [count('passed'), count('failed'), count('pending'), count('skipped')];
   const green = verdicts.length > 0 && pending === 0 && failed === 0;
-  return { line: `${green ? 'green' : pending ? 'pending' : verdicts.length ? 'red' : 'none'} at ${at} (passed=${passed} failed=${failed} pending=${pending} skipped=${skipped})`, green, none: verdicts.length === 0, checks, contexts: statuses.items.map(s => ({ name: String(s.context ?? ''), state: String(s.state ?? '') })), superseded: supersededLines(candidates, judged) };
+  const advSuffix = advisory.length ? ` advisory=${advisory.length}` : '';
+  return { line: `${green ? 'green' : pending ? 'pending' : verdicts.length ? 'red' : 'none'} at ${at} (passed=${passed} failed=${failed} pending=${pending} skipped=${skipped}${advSuffix})`, green, none: verdicts.length === 0, checks, advisory, contexts: statuses.items.map(s => ({ name: String(s.context ?? ''), state: String(s.state ?? '') })), superseded: supersededLines(candidates, gating, evalsDispatchSuites) };
 }
 
 /**
@@ -341,7 +357,11 @@ export function trialMergeLines(ctx: QueueContext, pr: string, head: string, cha
 }
 
 export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gateExit?: number; gateLog?: string }): StepOutput {
+  if (isLabSession(process.env)) {
+    return fail({ code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing gstack-ship-queue ready from an experimental lab session (would write shared remote READY receipts); roll back to stable gstack first' }, [], 'none');
+  }
   const run = PREGATE_OUT_REL;
+  for (const line of shareHoldsWithPr(ctx.repoRoot, o.pr)) process.stderr.write(`gstack-ship-queue ready: ${line}\n`);
   const unfetched = refreshBase(ctx);
   if (unfetched) return fail(unfetched, [], run);
   const policy = loadBasePolicy(ctx);
@@ -392,9 +412,28 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   }
   const foreign = accepted && exceptionConsumerProblem(accepted, head, o.pr);
   if (foreign) { pregateOk = false; accepted = null; pregateLine += ` — ${foreign} (PREGATE_REMOTE_UNCLEARED)`; }
+  const hasHeadRefNameKey = Object.prototype.hasOwnProperty.call(info, 'headRefName');
+  const prBranch = typeof info.headRefName === 'string' && info.headRefName.trim() ? info.headRefName.trim() : undefined;
   const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', o.pr, acceptedReceiptHeads(ctx, policy, head, info.body ?? ''));
-  const gates = receipt.ok ? gateAcceptance({ cwd: ctx.repoRoot, branch: info.headRefName ?? '', pin: head, body: info.body ?? '', receipt: receipt.receipt }) : null;
-  const capStop = receipt.ok ? unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName ?? undefined, head, body: info.body ?? '', base: ctx.base }) : { blocked: false as const };
+  const gates = receipt.ok ? gateAcceptance({ cwd: ctx.repoRoot, branch: prBranch ?? '', pin: head, body: info.body ?? '', receipt: receipt.receipt }) : null;
+  const capStop = (() => {
+    if (!receipt.ok) return { blocked: false as const };
+    const heads = [head, ...(receipt.receipt.head.toLowerCase() !== head.toLowerCase() ? [receipt.receipt.head] : [])];
+    for (const h of heads) {
+      const check = unresolvedCapStopAt(ctx.repoRoot, process.env, {
+        branch: prBranch,
+        requireBranch: hasHeadRefNameKey,
+        requireResolvedBranch: true,
+        head: h,
+        body: info.body ?? '',
+        base: ctx.base,
+      });
+      if (check.blocked) return check;
+    }
+    return { blocked: false as const };
+  })();
+  const waveBranch = prBranch || (!hasHeadRefNameKey ? git(ctx.repoRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']).out.trim() : '');
+  const waveHold = receipt.ok && waveBranch.startsWith('wave/') ? checkWaveConstituentHoldsForContext(ctx, waveBranch, ctx.remote ?? 'origin', undefined, { requirePinnedHead: true }) : null;
   const attempt = currentAttempt(ctx.repoRoot, o.pr);
   const changed = git(ctx.repoRoot, ['-c', 'core.quotePath=false', 'diff', '--name-only', `${baseSha}...${head}`]).out.split('\n').filter(Boolean);
   const hint = conflictHint(info.mergeable, ci, info.headRefName, info.isCrossRepository === true, head);
@@ -426,7 +465,8 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   if (gate && !gate.ok) return fail({ code: 'QUEUE_GATE_MISSING', message: `full_e2e is set and no passing gate is bound to ${head.slice(0, 12)}: ${gate.line}` }, lines, run);
   if (!receipt.ok) return fail({ code: receipt.code, message: receipt.message }, lines, run);
   if (gates?.failure) return fail(gates.failure, lines, run);
-  if (capStop.blocked) return fail({ code: 'QUEUE_NOT_READY', message: capStop.reason }, lines, run);
+  if (capStop.blocked) return fail({ code: 'QUEUE_NOT_READY', message: capStop.reason, ...(capStop.fix ? { fix: capStop.fix } : {}) }, lines, run);
+  if (waveHold) return fail(waveHold, lines, run);
   if (stalled.length) return fail({ code: 'QUEUE_NOT_READY', message: `the trial merges (rule 14) ran out of time waiting on git fetch ${ctx.remote ?? 'origin'} ${stalled.join(' ')}`, fix: `fetch those refs by hand (git fetch ${ctx.remote ?? 'origin'} <ref>), then rerun ready; GSTACK_TRIAL_FETCH_TIMEOUT_MS raises the limit` }, lines, run);
   const plan: ReturnType<typeof readyPlan> = policy.policy.train ? {} : readyPlan({ cwd: ctx.repoRoot, env: process.env, body: info.body ?? '', policyValue: policy.policy.plan_record, changed, fragmentsDir: policy.policy.changelog_fragments?.dir, finishLine: finishPlanLine(ctx.repoRoot, info.headRefName, head) });
   if (plan.line) lines.push(plan.line);
@@ -509,6 +549,9 @@ function stampCommit(ctx: QueueContext, o: StampOptions, j: StampJournal): Queue
  * unfinished stage or return the stored outcome. Never pushes.
  */
 export function stamp(ctx: QueueContext, o: StampOptions): StepOutput {
+  if (isLabSession(process.env)) {
+    return fail({ code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing gstack-ship-queue stamp from an experimental lab session; roll back to stable gstack first' }, [], 'none');
+  }
   const run = stampJournalRel(o.pr);
   const file = path.join(ctx.repoRoot, run);
   ensureTmpExcluded(ctx.repoRoot);

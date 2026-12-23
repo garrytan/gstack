@@ -332,6 +332,85 @@ describe('gstack-doctor --check', () => {
     expect(row(f, ['--for', 'autoplan']).rows.browser.status).toBe('SKIP');
   });
 
+  test('browser probe honors chromiumSandbox policy, GSTACK_CHROMIUM_PATH, non-POSIX timeout fallback, and prioritizes fatal diagnostic lines', () => {
+    const f = makeFixture();
+    installCodex(f);
+    const optsFile = path.join(f.root, 'doctor-launch-opts.json');
+    const customChromium = path.join(f.root, 'custom-chromium');
+    write(path.join(f.root, 'node_modules/playwright/index.js'), [
+      'const fs = require("fs");',
+      'module.exports.chromium = { launch: async (o) => {',
+      '  fs.writeFileSync(' + JSON.stringify(optsFile) + ', JSON.stringify(o ?? {}));',
+      '  return { version: () => "159.0.8154.6", close: async () => {}, newPage: async () => ({ setContent: async () => {}, title: async () => "gstack smoke test" }) };',
+      '} };',
+    ].join('\n'));
+    const ok = row(f, ['--for', 'qa'], { GSTACK_CHROMIUM_NO_SANDBOX: '1', GSTACK_CHROMIUM_PATH: customChromium });
+    expect(ok.status, ok.out).toBe(0);
+    const opts = JSON.parse(fs.readFileSync(optsFile, 'utf8'));
+    expect(opts.chromiumSandbox).toBe(false);
+    expect(opts.handleSIGTERM).toBe(false);
+    expect(opts.executablePath.replace(/\\/g, '/')).toBe(customChromium.replace(/\\/g, '/'));
+
+    const nonRootHost = process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0 && !fs.existsSync('/.dockerenv');
+    if (nonRootHost) {
+      const def = row(f, ['--for', 'qa'], { GSTACK_CHROMIUM_NO_SANDBOX: '0', CI: '', CONTAINER: '' });
+      expect(def.status, def.out).toBe(0);
+      expect(JSON.parse(fs.readFileSync(optsFile, 'utf8')).chromiumSandbox).toBe(true);
+    }
+
+    const badTimeoutDir = path.join(f.home, 'bad-timeout');
+    write(path.join(badTimeoutDir, 'timeout'), '#!/usr/bin/env bash\necho "ERROR: Invalid syntax."\nexit 1\n', 0o755);
+    const jsonRes = doctor(f, ['--check', '--require', 'browser', '--json'], { PATH: badTimeoutDir + path.delimiter + (process.env.PATH ?? '') });
+    expect(jsonRes.status, jsonRes.out).toBe(0);
+    const parsed = JSON.parse(jsonRes.out);
+    expect(parsed.rows.find((x: { id: string }) => x.id === 'browser')?.status).toBe('PASS');
+
+    const homePosix = f.home.replace(/\\/g, '/');
+    write(path.join(f.root, 'node_modules/playwright/index.js'),
+      'module.exports.chromium = { launch: async () => { throw new Error(' + JSON.stringify('[ERROR:bus.cc] benign dbus noise\n[pid=9][err] ' + homePosix + '/cache/chrome: error while loading shared libraries: libglib-2.0.so.0: cannot open shared object file') + '); } };');
+    const broken = row(f, ['--for', 'qa']);
+    expect(broken.status).toBe(1);
+    expect(broken.rows.browser.status).toBe('FAIL');
+    expect(broken.rows.browser.rest).toContain('libglib-2.0.so.0');
+    expect(broken.rows.browser.rest).toContain('~/cache/chrome');
+    expect(broken.rows.browser.rest).not.toContain(homePosix + '/cache/chrome');
+    expect(broken.rows.browser.rest).not.toContain('bus.cc');
+    const brokenJson = doctor(f, ['--check', '--require', 'browser', '--json']);
+    expect(brokenJson.status).toBe(1);
+    const parsedBroken = JSON.parse(brokenJson.out);
+    const browserRow = parsedBroken.rows.find((x: { id: string }) => x.id === 'browser');
+    expect(browserRow?.detail).toContain('~/cache/chrome');
+    expect(browserRow?.detail).not.toContain(homePosix + '/cache/chrome');
+
+    // Checkout directly under HOME masks HOME in both text and JSON browser fix fields.
+    const parentOfRoot = path.dirname(f.root);
+    const parentPosix = parentOfRoot.replace(/\\/g, '/');
+    const underHome = row(f, ['--for', 'qa'], { HOME: parentOfRoot });
+    expect(underHome.rows.browser.status).toBe('FAIL');
+    expect(underHome.rows.browser.rest).toContain('fix: ~/gstack/bin/gstack-browser-ensure');
+    expect(underHome.rows.browser.rest).not.toContain(parentPosix);
+    const underHomeJson = JSON.parse(doctor(f, ['--check', '--require', 'browser', '--json'], { HOME: parentOfRoot }).out);
+    const underHomeRow = underHomeJson.rows.find((x: { id: string }) => x.id === 'browser');
+    expect(underHomeRow?.fix).toBe('~/gstack/bin/gstack-browser-ensure');
+    expect(underHomeRow?.fix).not.toContain(parentPosix);
+
+    // Portable in-process watchdog bounds hung probe even with a non-POSIX timeout stub.
+    write(path.join(f.root, 'node_modules/playwright/index.js'), [
+      'module.exports.chromium = { launch: async () => ({',
+      '  version: () => "159.0.8154.6",',
+      '  newPage: async () => ({ setContent: async () => {}, title: async () => "gstack smoke test" }),',
+      '  close: async () => new Promise(() => { setInterval(() => {}, 10000); }),',
+      '}) };',
+    ].join('\n'));
+    const hung = doctor(f, ['--check', '--require', 'browser', '--json'], {
+      PATH: badTimeoutDir + path.delimiter + (process.env.PATH ?? ''),
+      GSTACK_BROWSER_PROBE_TIMEOUT_MS: '400',
+    });
+    expect(hung.status).toBe(1);
+    const parsedHung = JSON.parse(hung.out);
+    expect(parsedHung.rows.find((x: { id: string }) => x.id === 'browser')?.detail).toContain('timed out');
+  });
+
   test('state root: GSTACK_EPHEMERAL=1 reports durable=no in --check (PASS) and warns in the dashboard', () => {
     const f = makeFixture();
     const r = row(f, [], { GSTACK_EPHEMERAL: '1' });

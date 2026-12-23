@@ -12,7 +12,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkpointRoot, listGenerations, repoOf } from './autoplan-checkpoint';
-import { FILES, readJournal, type RunState } from './autoplan-state';
+import { FILES, readJournal, seatState, seatsOf, type RunState, type Voice } from './autoplan-state';
 import { sha256File, validateRun, type ValidationError, type ValidationResult } from './headless-artifacts';
 
 /** What initRun (lib/autoplan-run.ts) writes on every run, whatever its kind; gstack_version is absent on runs before 1.91.96. */
@@ -48,8 +48,9 @@ export function checkWriter(m: RunState, runDir: string, env: NodeJS.ProcessEnv 
   const rows = readJournal(runDir);
   if (!rows.some(r => r.event === 'init' && r.run === m.run)) mismatch(FILES.journal, `no init row for run ${m.run}`);
   for (const [phase, ps] of Object.entries(m.phases ?? {})) {
-    for (const voice of ['native', 'outside'] as const) {
-      const v = ps?.[voice];
+    const seats = [...new Set<Voice>(['native', 'outside', ...seatsOf(ps)])];
+    for (const voice of seats) {
+      const v = seatState(ps, voice);
       if (!v) continue;
       for (const a of v.attempts ?? []) {
         if (!rows.some(r => r.event === 'dispatched' && r.attempt === a.attempt && r.phase === phase && r.voice === voice)) mismatch(FILES.journal, `${phase} ${voice} attempt ${a.attempt} was never journaled as dispatched`);

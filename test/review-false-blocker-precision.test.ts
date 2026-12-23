@@ -5,8 +5,6 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { ALL_HOST_CONFIGS } from '../hosts';
-import { generateReviewInlineOutsidePreflight } from '../scripts/resolvers/outside-voice';
-import { HOST_PATHS } from '../scripts/resolvers/types';
 import { checkContract, parseContract, type Transcript } from '../lib/skill-contract';
 import { readFrontmatter } from '../lib/skill-route';
 import {
@@ -1573,7 +1571,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       expect(content).toContain('Evidence-Backed Blocker Gate');
       expect(content).toContain('path:line');
       expect(content).toContain('Read-Only Sandbox Calibration');
-      expect(content).toContain('Focused Specialists');
+      expect(content).toContain('Two reviewers, always both');
       expect(content).toContain('Pre-Report Self-Verify & Dedup');
       expect(content).toContain('stripped bundles');
       expect(content).toContain('NO FINDINGS');
@@ -1582,7 +1580,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
   });
 
   test('progressive-disclosure reference docs exist on Claude and every external host render', () => {
-    const refNames = ['blocker-gate.md', 'specialist-dispatch.md', 'secondary-flows.md'];
+    const refNames = ['blocker-gate.md', 'secondary-flows.md'];
     for (const name of refNames) {
       const content = fs.readFileSync(path.join(ROOT, 'review/references', name), 'utf8');
       expect(content.trim().length).toBeGreaterThan(200);
@@ -1599,29 +1597,16 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     }
   });
 
-  test('specialist-dispatch.md right-sizes <=300-line diffs while preserving uncapped >300-line dispatch and review/SKILL.md calibrates CRITICAL vs INFORMATIONAL symmetrically', () => {
-    const dispatchDoc = fs.readFileSync(path.join(ROOT, 'review/references/specialist-dispatch.md'), 'utf8');
-    const armyDoc = fs.readFileSync(path.join(ROOT, 'review/sections/review-army.md'), 'utf8');
+  test('review/SKILL.md calibrates CRITICAL vs INFORMATIONAL symmetrically', () => {
     const blockerDoc = fs.readFileSync(path.join(ROOT, 'review/references/blocker-gate.md'), 'utf8');
     const skillDoc = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
     const codexDoc = fs.readFileSync(path.join(renderedAllHostsDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8');
-    expect(dispatchDoc).toContain('SCOPE_BACKEND=true');
-    expect(dispatchDoc).toContain('DIFF_LINES > 200');
-    expect(dispatchDoc).toContain('DIFF_LINES <= 300');
-    expect(dispatchDoc).toContain('no fan-out cap');
-    expect(dispatchDoc).toContain('--army');
-    expect(armyDoc).toContain('DIFF_LINES > 200');
-    expect(armyDoc).toContain('Lean default (single-pass inline — 0 subagents)');
-    expect(armyDoc).toContain('Opt-in Review Army');
-    expect(armyDoc).not.toContain('at most 4');
     expect(blockerDoc).toContain('Symmetric Severity Calibration');
     expect(blockerDoc).toContain('Silent safety or upgrade-gate skips');
     expect(blockerDoc).toContain('Broken CLI flag, argument, or exit-code contracts');
-    expect(dispatchDoc).toContain('--force <name>');
-    expect(dispatchDoc).toContain('--diff-lines <DIFF_LINES>');
     for (const doc of [skillDoc, codexDoc]) {
       expect(doc).toContain('Verified concrete behavioral defect = `CRITICAL`');
-      expect(doc).toContain('Never downgrade a verified bug to `INFORMATIONAL`');
+      expect(doc).toContain('would fail a test, break production, or lose data or secrets (blocks); reversible non-security bugs ship noted.');
       expect(doc).toContain('Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`');
       expect(doc).toContain('Broken CLI/API contract = `CRITICAL`');
       expect(doc).toContain('One root cause = one finding');
@@ -1631,7 +1616,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
       expect(doc).toContain('gstack-review-precision gate');
     }
     expect(skillDoc).toContain('precision_gate: true');
-    expect(skillDoc).toContain('inline_default: true');
+    expect(skillDoc).not.toContain('inline_default');
     expect(skillDoc).toContain('Gate edits:');
     expect(skillDoc).toContain('gstack-contributor-mode detect');
   });
@@ -3239,58 +3224,23 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     }
   });
 
-  test('inline /review fast path executes preflight cleanly on Claude and Codex and satisfies real checkContract end to end', () => {
+  test('/review reads the diff once and always runs both reviewers, and an older inline /review still satisfies its own contract end to end', () => {
     const claudeDoc = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
     const codexDoc = fs.readFileSync(path.join(renderedAllHostsDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8');
 
     expect(Buffer.byteLength(claudeDoc)).toBeLessThanOrEqual(10_020);
-
-    const claudePreflight = generateReviewInlineOutsidePreflight({
-      skillName: 'review',
-      tmplPath: 'review/SKILL.md.tmpl',
-      host: 'claude',
-      paths: HOST_PATHS.claude,
-    });
-    const codexPreflight = generateReviewInlineOutsidePreflight({
-      skillName: 'review',
-      tmplPath: 'review/SKILL.md.tmpl',
-      host: 'codex',
-      paths: HOST_PATHS.codex,
-    });
-    expect(claudePreflight).toContain('gstack-codex-probe preflight --native-review 2>/dev/null || gstack-review-precision preflight --host claude');
-    expect(codexPreflight).not.toContain('gstack-codex-probe');
-    expect(codexPreflight).toContain('gstack-review-precision preflight --host codex');
-    expect(codexPreflight).toContain('Claude Code outside voice');
-
-    expect(claudeDoc).toContain('gstack-codex-probe preflight --native-review 2>/dev/null || gstack-review-precision preflight --host claude');
-    expect(claudeDoc).toContain('gstack-review-precision select --diff-base "$DIFF_BASE" --markers');
-
-    expect(codexDoc).not.toContain('gstack-codex-probe');
-    expect(codexDoc).toContain('gstack-review-precision preflight --host codex');
-    expect(codexDoc).toContain('Claude Code outside voice');
-
     for (const doc of [claudeDoc, codexDoc]) {
-      expect(doc).toContain('"full review"');
-      expect(doc).toContain('"structured review"');
-      expect(doc).toContain('"P1 gate"');
-      expect(doc).toContain('--deep');
-      expect(doc).toContain('--all-specialists');
-
+      expect(doc).toContain('Two reviewers, always both');
+      for (const gone of ['gstack-review-precision select', '--all-specialists', '--army', 'single-pass-inline']) expect(doc).not.toContain(gone);
       const startIdx = doc.indexOf('gstack-review-log --start review');
-      const selectIdx = doc.indexOf('gstack-review-precision select --diff-base');
+      const readIdx = doc.indexOf('Read `git diff "$DIFF_BASE"`');
       const finishIdx = doc.indexOf('--finish');
       expect(startIdx).toBeGreaterThan(-1);
-      expect(selectIdx).toBeGreaterThan(startIdx);
-      expect(finishIdx).toBeGreaterThan(selectIdx);
+      expect(readIdx).toBeGreaterThan(startIdx);
+      expect(finishIdx).toBeGreaterThan(readIdx);
       expect(doc).toContain('`main`/`master`');
-      expect(doc).toContain('before reading diff/code');
-      expect(doc).toContain('git diff "$DIFF_BASE"');
       expect(doc).toContain('each file from `git ls-files --others --exclude-standard`');
-      expect(doc).toContain('skip `full-workflow.md`');
-      expect(doc).toContain('keep 4.7 smoke');
       expect(doc).toContain('references/blocker-gate.md');
-      expect(doc).toContain('references/secondary-flows.md');
-      expect(doc).toContain('skip `STOP` reads');
     }
 
     // 1. Execute real preflight CLI for both Claude and Codex hosts
@@ -3428,7 +3378,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     }
 
     // 2. End-to-end replay through the real skill-contract checker (Claude + Codex)
-    const parsedContract = parseContract(readFrontmatter(path.join(ROOT, 'review/SKILL.md')) ?? '');
+    const parsedContract = parseContract(readFrontmatter(path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'review-before-two-reviewers.md')) ?? '');
     expect(parsedContract && 'contract' in parsedContract).toBe(true);
     if (!parsedContract || !('contract' in parsedContract)) throw new Error('expected contract');
     const contract = parsedContract.contract;

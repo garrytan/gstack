@@ -49,7 +49,7 @@ Reentry never resets the count or authorizes a launch.
 
 > Execute /document-release as a SPAWNED ship-owned subagent. Read `${HOME}/.claude/skills/gstack/document-release/SKILL.md` and its sections. Branch: `<branch>`, base: `<base>`. Candidate: `<candidate-path>`. Audit id: `<audit-id>`. Mode: `<mode>`.
 >
-> Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `. Report its actual `SESSION_KIND: spawned` echo, never prompt/file claims. Missing marker/inputs/assets blocks immediately.
+> Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `. Echo its actual `SESSION_KIND: spawned` on a bare standalone line (no prose or quotes), never prompt/file claims. Missing marker/inputs/assets blocks immediately.
 >
 > Capy launch env: `. <launch-file>`, your install check's `GSTACK_LAUNCH_FILE:` path; never `export $(...)`, `env`, `printenv` or bare `set` in a fence.
 >

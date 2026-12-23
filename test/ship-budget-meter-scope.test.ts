@@ -122,32 +122,62 @@ describe('meter scope (GST-467)', () => {
     }
   });
 
-  // Value: protects=a /ship run metering its own counter (its thread's own jam, or a task row) can't grow past R70's 50M stop-and-look line (100M before Capy's token counts halved on 2026-11-15); fails_when=an observe-mode own-counter or --reading-from task start with no cap stays uncapped, its note past 50M doesn't stop, a task-row run is labeled tree, or none, an explicit cap, admit mode, a shared "this" reading or a tree-metered run get the default;
-  //   why_new=FOUN-4's Subagent 40 reached 485M over five /ship runs in one context (GST-1279); GST-3466 moved /ship into the thread's own counter; a tree reading would count sibling lanes (autoplan review d2); seam=none; no_claim=that the lane passes the title
-  test('an observe-mode /ship run metering its own counter gets the 50M default; none, an explicit cap, a shared or tree meter does not', () => {
+  // Value: protects=default /ship runs impose no automatic token cap (exit 0 past 50M/150M), while explicit caller-supplied --token-cap or GSTACK_SHIP_TOKEN_CAP is still enforced cleanly (exit 3 when exceeded);
+  test('default observe/admit runs have no token cap and never exit 3, while explicit caller-supplied caps still enforce exit 3', () => {
     const sub = ['--mode', 'observe', '--reading', '10000000', '--credits', '100', '--reading-from', 'task'];
     const h = fresh();
     const s = h.sb(['start', '--record', h.record(), ...sub]);
     expect(s.code, s.err).toBe(0);
-    expect(s.out).toContain('BUDGET_DEFAULT_CAP: 50M (a /ship run metering its own counter; --token-cap <n> or none to change it)');
+    expect(s.out).not.toContain('BUDGET_DEFAULT_CAP');
     expect(s.out).not.toContain(TREE);
+    expect(h.field(s.out, 'BUDGET', 'admission_cap')).toBe('none');
     const run = h.field(s.out, 'BUDGET_RUN', 'id');
-    expect(h.sb(['note', '--run', run, '--step', '6', '--reading', '50000000', '--credits', '150']).code).toBe(0);
-    expect(h.sb(['note', '--run', run, '--step', '9', '--reading', '62500000', '--credits', '160']).code).toBe(3);
-    const viaEnv = fresh();
-    expect(viaEnv.sb(['start', '--record', viaEnv.record(), '--mode', 'observe', '--reading', '10000000'], { GSTACK_SHIP_TASK_TITLE: 'ship #1 at abc1234 q7x2' }).out).toContain('BUDGET_DEFAULT_CAP: 50M');
-    for (const own of [['--mode', 'observe', '--reading', '1000000000'], ['--mode', 'observe', '--reading', '1000000000', '--reading-from', 'own']]) {
-      const o = fresh();
-      expect(o.sb(['start', '--record', o.record(), ...own]).out).toContain('BUDGET_DEFAULT_CAP: 50M');
-    }
-    for (const [args, env] of [[[...sub, '--token-cap', 'none'], {}], [sub, { GSTACK_SHIP_TOKEN_CAP: 'none' }], [[...sub, '--token-cap', '200M'], {}],
-      [['--mode', 'observe', '--reading', '1000000000', '--meter-scope', 'tree'], {}], [['--reading', '1000000000', '--reading-from', 'task'], {}],
-      [['--mode', 'observe', '--reading', '1000000000', '--reading-from', 'this'], {}],
-      [['--mode', 'observe', '--reading', '1000000000', '--subagent', '--reading-from', 'this'], {}]] as const) {
+    expect(h.sb(['note', '--run', run, '--step', '6', '--reading', '65000000', '--credits', '150']).code).toBe(0);
+    const over150m = h.sb(['note', '--run', run, '--step', '9', '--reading', '165000000', '--credits', '260']);
+    expect(over150m.code).toBe(0);
+    expect(h.field(over150m.out, 'BUDGET', 'verdict')).toBe('continue');
+
+    // Default observe runs with GSTACK_SHIP_TASK_TITLE or --reading-from own also stay uncapped
+    for (const [args, env] of [
+      [['--mode', 'observe', '--reading', '10M'], { GSTACK_SHIP_TASK_TITLE: 'ship #1 at abc1234 q7x2' }],
+      [['--mode', 'observe', '--reading', '1000M'], {}],
+      [['--mode', 'observe', '--reading', '1000M', '--reading-from', 'own'], {}],
+      [[...sub, '--token-cap', 'none'], {}],
+      [sub, { GSTACK_SHIP_TOKEN_CAP: 'none' }],
+      [['--mode', 'observe', '--reading', '1000M', '--meter-scope', 'tree'], {}],
+      [['--reading', '1000M', '--reading-from', 'task'], {}],
+      [['--mode', 'observe', '--reading', '1000M', '--reading-from', 'this'], {}],
+      [['--mode', 'observe', '--reading', '1000M', '--subagent', '--reading-from', 'this'], {}],
+    ] as const) {
       const o = fresh();
       const out = o.sb(['start', '--record', o.record(), ...args], env);
       expect(out.code, out.err).toBe(0);
       expect(out.out).not.toContain('BUDGET_DEFAULT_CAP');
+      expect(o.field(out.out, 'BUDGET', 'admission_cap')).toBe('none');
+    }
+
+    // Uncapped admit mode with --delegate never does not stop on context_threshold
+    const uncappedAdmit = fresh();
+    const uaStart = uncappedAdmit.sb(['start', '--record', uncappedAdmit.record(), '--reading', '0', '--delegate', 'never']);
+    expect(uaStart.code, uaStart.err).toBe(0);
+    const uaCheck = uncappedAdmit.sb(['check', '--run', uncappedAdmit.field(uaStart.out, 'BUDGET_RUN', 'id'), '--step', '8', '--next', '9', '--reading', '500000']);
+    expect(uaCheck.code, uaCheck.out + uaCheck.err).toBe(0);
+    expect(uncappedAdmit.field(uaCheck.out, 'BUDGET', 'verdict')).toBe('continue');
+
+    // Explicit caller-supplied --token-cap and GSTACK_SHIP_TOKEN_CAP are strictly honored
+    for (const [args, env] of [
+      [[...sub, '--token-cap', '50M'], {}],
+      [sub, { GSTACK_SHIP_TOKEN_CAP: '50M' }],
+    ] as const) {
+      const capped = fresh();
+      const cs = capped.sb(['start', '--record', capped.record(), ...args], env);
+      expect(cs.code, cs.err).toBe(0);
+      expect(capped.field(cs.out, 'BUDGET', 'admission_cap')).toBe('50000000');
+      const crun = capped.field(cs.out, 'BUDGET_RUN', 'id');
+      expect(capped.sb(['note', '--run', crun, '--step', '6', '--reading', '50000000', '--credits', '150']).code).toBe(0);
+      const stop = capped.sb(['note', '--run', crun, '--step', '9', '--reading', '62500000', '--credits', '160']);
+      expect(stop.code).toBe(3);
+      expect(stop.out).toContain('STOP: reason=budget_exhausted');
     }
   });
 

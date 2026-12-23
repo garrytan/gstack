@@ -477,18 +477,21 @@ describe('non-replay safety & Bun.serve idleTimeout (CLI integration)', () => {
     const targetPort = (targetServer.address() as { port: number }).port;
 
     // Dying daemon: answers /health once so ensureServer() hands off to sendCommand(),
-    // then immediately closes its listening socket and kills its dummy PID so POST /command
+    // after closing its listening socket and killing its dummy PID, so POST /command
     // hits genuine ECONNREFUSED against a dead PID.
     const dyingPidChild = spawnSleepPid(60);
     const dyingPid = dyingPidChild.pid!;
     let dyingServerClosed = false;
     const dyingServer = http.createServer((req, res) => {
       if (req.url === '/health') {
-        try { dyingPidChild.kill('SIGKILL'); } catch {}
         dyingServer.close();
         dyingServerClosed = true;
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Connection': 'close' });
-        res.end(JSON.stringify({ status: 'healthy' }));
+        // The CLI reads the PID as soon as its POST is refused, and a killed child still counts as alive until it is reaped.
+        dyingPidChild.once('exit', () => {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Connection': 'close' });
+          res.end(JSON.stringify({ status: 'healthy' }));
+        });
+        dyingPidChild.kill('SIGKILL');
         return;
       }
       res.writeHead(500);

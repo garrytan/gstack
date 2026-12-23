@@ -1142,6 +1142,44 @@ describe('prune-stale', () => {
     expect(s.hooks.PostToolUse[0]._gstack_source).toBe('plan-tune-cathedral');
   });
 
+  test('env -u BASH_ENV prefix round-trips through ensure-event, liveness, --repoint, quoting, and = path safety', () => {
+    const canon = mkCanon(tmpDir);
+    const canonGuard = path.join(canon, 'hosts', 'claude', 'hooks', 'destructive-guard-hook');
+    fs.writeFileSync(canonGuard, '#!/bin/sh\n', { mode: 0o755 });
+
+    // 1. Plain path keeps unquoted path after env -u BASH_ENV bash, stays idempotent and alive.
+    const r1 = runIso(['ensure-event', '--event', 'PreToolUse', '--command', `env -u BASH_ENV bash ${canonGuard}`, '--source', 'gstack-destructive-guard', '--timeout', '10', '--matcher', 'Bash|PowerShell']);
+    expect(r1.exitCode).toBe(0);
+    expect(settings().hooks.PreToolUse[0].hooks[0].command).toBe(`env -u BASH_ENV bash ${canonGuard}`);
+    const r2 = runIso(['ensure-event', '--event', 'PreToolUse', '--command', `env -u BASH_ENV bash ${canonGuard}`, '--source', 'gstack-destructive-guard', '--timeout', '10', '--matcher', 'Bash|PowerShell']);
+    expect(r2.stdout).toContain('unchanged');
+    const keepLive = runIso(['prune-stale']);
+    expect(keepLive.stdout).toContain('removed 0');
+    expect(settings().hooks.PreToolUse).toHaveLength(1);
+
+    // 2. --repoint preserves env -u BASH_ENV bash and quotes only the target path when it holds spaces.
+    const spaced = mkCanon(tmpDir, 'canon with spaces');
+    const spacedGuard = path.join(spaced, 'hosts', 'claude', 'hooks', 'destructive-guard-hook');
+    fs.writeFileSync(spacedGuard, '#!/bin/sh\n', { mode: 0o755 });
+    const rep = runIso(['prune-stale', '--repoint', spaced]);
+    expect(rep.stdout).toContain('repointed 1');
+    expect(settings().hooks.PreToolUse[0].hooks[0].command).toBe(`env -u BASH_ENV bash "${spacedGuard}"`);
+    expect(runIso(['prune-stale']).stdout).toContain('removed 0');
+
+    // 3. Path containing '=' without explicit bash prefix promotes bash so POSIX env never treats path as NAME=VALUE.
+    const eqRoot = mkCanon(tmpDir, 'dir=one');
+    const eqGuard = path.join(eqRoot, 'hosts', 'claude', 'hooks', 'destructive-guard-hook');
+    fs.writeFileSync(eqGuard, '#!/bin/sh\n', { mode: 0o755 });
+    const eqRes = runIso(['ensure-event', '--event', 'PreToolUse', '--command', `env -u BASH_ENV ${eqGuard}`, '--source', 'gstack-destructive-guard', '--timeout', '10', '--matcher', 'Bash|PowerShell']);
+    expect(eqRes.exitCode).toBe(0);
+    expect(settings().hooks.PreToolUse[0].hooks[0].command).toBe(`env -u BASH_ENV bash ${eqGuard}`);
+
+    // 4. remove-source removes the wrapped registration cleanly.
+    const rem = runIso(['remove-source', '--source', 'gstack-destructive-guard']);
+    expect(rem.exitCode).toBe(0);
+    expect(settings().hooks?.PreToolUse).toBeUndefined();
+  });
+
   test('--repoint collapses exact duplicates preferring the tagged twin', () => {
     const canon = mkCanon(tmpDir);
     const cmd = `${canon}/hosts/claude/hooks/question-log-hook`;

@@ -399,3 +399,83 @@ describe('gstack-review-log subcommands backwards compatibility', () => {
     expect(rows.at(-1)).toMatchObject({ skill: 'review', status: 'skipped', reason: 'time_budget', completed: false });
   });
 });
+
+describe('gstack-review-log fail-loud missing --finish token for completed /ship reviews', () => {
+  test('rejects tokenless skill:"review", via:"ship", completed:true with REVIEW_FINISH_TOKEN_MISSING without writing an uncaptured row or consuming pending start tokens', () => {
+    const pendingToken = startReview();
+    const shipPayload = JSON.stringify({
+      skill: 'review',
+      via: 'ship',
+      pass: 1,
+      review_scope: 'frozen',
+      completed: true,
+      converged: true,
+      status: 'clean',
+      findings: [],
+    });
+
+    const missing = runLog([shipPayload]);
+    expect(missing.code).toBe(1);
+    expect(missing.err).toContain('REVIEW_FINISH_TOKEN_MISSING');
+    expect(readRows()).toEqual([]);
+    expect(startFiles()).toEqual([`${pendingToken}.json`]);
+
+    const whitespaceToken = runLog(['--finish', '   ', shipPayload]);
+    expect(whitespaceToken.code).toBe(1);
+    expect(whitespaceToken.err).toContain('REVIEW_FINISH_TOKEN_MISSING');
+    expect(readRows()).toEqual([]);
+    expect(startFiles()).toEqual([`${pendingToken}.json`]);
+
+    // Retry with the valid --finish token succeeds and writes a verified binding
+    const withFinish = runLog(['--finish', pendingToken, shipPayload]);
+    expect(withFinish.code, withFinish.err).toBe(0);
+    const rows = readRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ skill: 'review', via: 'ship', completed: true, status: 'clean' });
+    expect(rows[0]?.review_binding?.state).toBe('verified');
+    expect(startFiles()).toEqual([]);
+  });
+
+  test('preserves review-late-defer, --skip-record, incomplete /ship rows, and standalone non-ship reviews without --finish', () => {
+    const lateDefer = runLog([JSON.stringify({
+      skill: 'review-late-defer',
+      via: 'ship',
+      pass: 1,
+      status: 'issues_found',
+      findings: [{ fingerprint: 'app.ts:1:late', severity: 'INFORMATIONAL', blocking: false, action: 'deferred' }],
+    })]);
+    expect(lateDefer.code, lateDefer.err).toBe(0);
+
+    const incompleteShip = runLog([JSON.stringify({
+      skill: 'review',
+      via: 'ship',
+      pass: 1,
+      review_scope: 'frozen',
+      completed: false,
+      converged: false,
+      status: 'unavailable',
+      findings: [],
+    })]);
+    expect(incompleteShip.code, incompleteShip.err).toBe(0);
+
+    const standalone = runLog([JSON.stringify({
+      skill: 'review',
+      completed: true,
+      converged: true,
+      status: 'clean',
+      findings: [],
+    })]);
+    expect(standalone.code, standalone.err).toBe(0);
+
+    const skip = runLog(['--skip-record', '--skill', 'review', '--reason', 'time_budget']);
+    expect(skip.code, skip.err).toBe(0);
+
+    const rows = readRows();
+    expect(rows.map(r => [r.skill, r.via ?? null, r.status])).toEqual([
+      ['review-late-defer', 'ship', 'issues_found'],
+      ['review', 'ship', 'unavailable'],
+      ['review', null, 'clean'],
+      ['review', null, 'skipped'],
+    ]);
+  });
+});

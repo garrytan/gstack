@@ -54,7 +54,7 @@
     },
     "release": {
       "description": "Deployments, post-ship canary monitoring, release docs, upgrades, and modernization.",
-      "count": 8,
+      "count": 9,
       "skills": [
         "build-check",
         "canary",
@@ -62,18 +62,20 @@
         "gstack-upgrade",
         "land-and-deploy",
         "landing-report",
+        "merge-queue",
         "modernize",
         "setup-deploy"
       ]
     },
     "ops": {
       "description": "Operational telemetry, retros, benchmarks, context save/restore, crew coordination, and cloud runners.",
-      "count": 12,
+      "count": 13,
       "skills": [
         "benchmark",
         "benchmark-models",
         "captain",
         "ci-audit",
+        "complexity-killer",
         "context-restore",
         "context-save",
         "eval-plan",
@@ -187,6 +189,14 @@
       "description": "OpenAI Codex CLI wrapper: three modes. Use for: codex review, second opinion, outside voice challenge. (gstack)",
       "path": "codex/SKILL.md",
       "template_path": "codex/SKILL.md.tmpl"
+    },
+    {
+      "name": "complexity-killer",
+      "dir": "complexity-killer",
+      "pack": "ops",
+      "description": "Rank safe simplifications across CI, hooks, rules, and docs: cost, harm, safe cut, and rollback. Read-only. (gstack)",
+      "path": "complexity-killer/SKILL.md",
+      "template_path": "complexity-killer/SKILL.md.tmpl"
     },
     {
       "name": "context-restore",
@@ -405,6 +415,14 @@
       "template_path": "make-pdf/SKILL.md.tmpl"
     },
     {
+      "name": "merge-queue",
+      "dir": "merge-queue",
+      "pack": "release",
+      "description": "Rank pull requests by what can land and who can unblock the rest. (gstack)",
+      "path": "merge-queue/SKILL.md",
+      "template_path": "merge-queue/SKILL.md.tmpl"
+    },
+    {
       "name": "modernize",
       "dir": "modernize",
       "pack": "release",
@@ -480,7 +498,7 @@
       "name": "runaway-stopper",
       "dir": "runaway-stopper",
       "pack": "ops",
-      "description": "Find runaway Capy threads and subagents, stop or rotate them safely, and prevent repeats. Use for: find runaway threads, stop runaway jobs. (gstack)",
+      "description": "Observe Capy thread/subagent spend and stalls; stop or rotate stuck jobs safely. Use for: find runaway threads, stop runaway jobs. (gstack)",
       "path": "runaway-stopper/SKILL.md",
       "template_path": "runaway-stopper/SKILL.md.tmpl"
     },

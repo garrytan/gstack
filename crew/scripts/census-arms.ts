@@ -24,7 +24,7 @@ import { newestModel } from '../../lib/model-families';
 export interface CensusArm { host: EvalHost; model?: string }
 
 export const CENSUS_ARMS: Readonly<Record<string, CensusArm>> = Object.freeze({
-  // No model: the Claude runners' capture default (claude-opus-5-5 since TM1).
+  // No model: the Claude runners' capture default (newestModel('opus')).
   'claude-opus': { host: 'claude' },
   'codex-sol': { host: 'codex', model: newestModel('sol') },
   'claude-fable': { host: 'claude', model: newestModel('fable') },

@@ -60,7 +60,7 @@ DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome
 ```bash
 ~/.claude/skills/gstack/bin/gstack-skill-end --skill SKILL_NAME --outcome OUTCOME --session-id ID --tel-start TS --used-browse YN --error-message "E" --failed-step "S" --exit-reason R --invoked I --model-family F --checks C 2>/dev/null || true
 ```
-- Ask one decision per `AskUserQuestion`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`;Full:~/.claude/skills/gstack/references/preamble-full.md
+- Ask one decision per `AskUserQuestion`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`;Recoverable:undo harm?,unknown!=reversible,keep controls;Full:~/.claude/skills/gstack/references/preamble-full.md
 
 # /design-taste — Reference Taste Specimen Canvas
 
@@ -78,7 +78,7 @@ _TASTE_DIR=$(mktemp -d "$GSTACK_STATE_ROOT/projects/$SLUG/design-taste-XXXXXX")
 echo "TASTE_DIR=$_TASTE_DIR"
 ```
 
-**Live URL** (`--engine aside` when ready and confirmed, else `--engine browse --browse-bin "$B"`):
+**Live URL** (`--engine aside` when ready and confirmed, else `--engine browse --browse-bin "$B"`; phone slices resize the CSS viewport without `mobile: true` emulation — use `$B device` for phone/touch emulation):
 
 ```bash
 bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-measure.ts site "<url>" "<outdir>" --engine aside

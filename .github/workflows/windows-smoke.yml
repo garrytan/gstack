@@ -36,81 +36,63 @@ env:
   BUN_CONFIG_HTTP_IDLE_TIMEOUT: '30'
 
 jobs:
-  # Trunk Dynamic CI, LEARNING ONLY (GST-1847; free-tests.yml has the full
-  # rationale). Trunk records whether it would have run or skipped windows-smoke
-  # on same-repository pull requests; every job still runs. Trunk keys verdicts
-  # by workflow file, so each observed workflow carries its own observer. No job
-  # needs it, no condition reads it and it exports no outputs, so a mode change
-  # in Trunk's dashboard cannot skip anything. It checks out nothing, runs no
-  # pull-request code, holds no GITHUB_TOKEN scopes, never fails the run, and
-  # skips fork pull requests, pushes and dispatches. docs/TESTING_INTERNALS.md.
-  trunk-dynamic-ci:
-    name: Trunk Dynamic CI (learning only, windows-smoke)
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    continue-on-error: true
-    permissions: {}
-    env:
-      TRUNK_API_TOKEN: ${{ secrets.TRUNK_API_TOKEN }}
-    steps:
-      - name: Record Trunk's verdicts for windows-smoke (nothing reads them)
-        if: env.TRUNK_API_TOKEN != ''
-        timeout-minutes: 3
-        continue-on-error: true
-        uses: trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef # v0.1.13
-        env:
-          TRUNK_DISABLE_TELEMETRY: 'true'
-        with:
-          token: ${{ env.TRUNK_API_TOKEN }}
-          job-keys: windows-smoke
-          github-token: ''
-          enable-annotation: 'true'
-
   # R81 (docs/pregate.md#docs-only): windows-smoke is a required check, and gstack's
-  # land counts only a check that concluded success, so the job always runs; its steps
-  # skip only when docs-scope succeeded and said docs-only. A crashed or failed
-  # classifier runs the smoke.
-  docs-scope:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      docs_only: ${{ steps.scope.outputs.docs_only }}
+  # land counts only a check that concluded success, so the job always runs; it runs
+  # ./.github/actions/docs-scope in-job (avoiding a duplicate ubuntu-24.04 docs-scope
+  # job alongside free-tests.yml) and skips the smoke steps only when docs-scope
+  # succeeded and said docs-only. A crashed or failed classifier runs the smoke.
+  windows-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
           persist-credentials: false
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2
-      - id: scope
+
+      - id: docs-scope
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 5
+        continue-on-error: true
         uses: ./.github/actions/docs-scope
 
-  windows-smoke:
-    needs: docs-scope
-    if: ${{ !cancelled() }}
-    runs-on: windows-latest
-    timeout-minutes: 15
-    env:
-      DOCS_ONLY: ${{ needs.docs-scope.result == 'success' && needs.docs-scope.outputs.docs_only == 'true' }}
-    steps:
+      - name: Record docs-scope gate and clean up base checkout
+        if: success()
+        env:
+          DOCS_SCOPE_OUTCOME: ${{ steps.docs-scope.outcome }}
+          DOCS_SCOPE_ONLY: ${{ steps.docs-scope.outputs.docs_only }}
+        run: |
+          if [ "$DOCS_SCOPE_OUTCOME" = success ] && [ "$DOCS_SCOPE_ONLY" = true ]; then
+            echo 'DOCS_ONLY=true' >> "$GITHUB_ENV"
+          else
+            echo 'DOCS_ONLY=false' >> "$GITHUB_ENV"
+          fi
+          if [ -d .docs-scope-base ]; then
+            chmod -R u+w .docs-scope-base 2>/dev/null || true
+            for _ in 1 2 3; do
+              if rm -rf .docs-scope-base 2>/dev/null; then
+                break
+              fi
+              sleep 1
+            done
+            if [ -d .docs-scope-base ]; then
+              echo "::warning::Could not remove .docs-scope-base on Windows; excluding it from git status"
+              EXCLUDE=$(git rev-parse --git-path info/exclude)
+              mkdir -p "$(dirname "$EXCLUDE")"
+              printf '\n/.docs-scope-base/\n' >> "$EXCLUDE"
+            fi
+          fi
+        shell: bash
+
       - name: A docs-only pull request owes no Windows smoke
         if: env.DOCS_ONLY == 'true'
         run: |
           echo 'Docs-only pull request (docs/pregate.md#docs-only): docs-scope passed, so the smoke steps were skipped.' >> "$GITHUB_STEP_SUMMARY"
         shell: bash
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: env.DOCS_ONLY != 'true'
-        with:
-          persist-credentials: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        if: env.DOCS_ONLY != 'true'
-        with:
-          bun-version: 1.4.2
 
       - name: Configure git identity (required by tests that init temp repos)
         if: env.DOCS_ONLY != 'true'

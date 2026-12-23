@@ -20,6 +20,9 @@ import { listReceipts, sha256Hex } from '../lib/egress-receipt';
 
 const ROOT = path.resolve(import.meta.path, '..', '..');
 const LIB = path.join(ROOT, 'bin', 'gstack-egress-lib.sh');
+const HAS_ZSH = Boolean(Bun.which('zsh'));
+const ZSH_REQUIRED = Boolean(process.env.CI) && process.platform !== 'win32';
+const SKIP_ZSH = !HAS_ZSH && !ZSH_REQUIRED;
 
 const received: string[] = [];
 const server = Bun.serve({
@@ -51,6 +54,20 @@ afterEach(() => {
 // in-process listener the script curls against.
 async function runBash(script: string) {
   const proc = Bun.spawn(['bash', '-c', script], {
+    env: { ...process.env, GSTACK_HOME: home },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  const [stdout, stderr, status] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { status, stdout, stderr };
+}
+
+async function runZsh(script: string) {
+  const proc = Bun.spawn(['zsh', '-f', '-c', script], {
     env: { ...process.env, GSTACK_HOME: home },
     stdout: 'pipe',
     stderr: 'pipe',
@@ -182,5 +199,144 @@ describe('_receipted_git', () => {
     expect(result.status).toBe(3);
     expect(fs.existsSync(marker)).toBe(false); // command never ran
     expect(result.stderr).toContain('brain-sync NOT sent');
+  });
+});
+
+describe('_gstack_egress_run under zsh (#5478)', () => {
+  test('zsh is installed on non-Windows CI runners', () => {
+    if (ZSH_REQUIRED) expect(HAS_ZSH).toBe(true);
+  });
+
+  for (const [label, runner, skip] of [
+    ['bash', runBash, false],
+    ['zsh', runZsh, SKIP_ZSH],
+  ] as const) {
+    test.skipIf(skip)(`_gstack_egress_run propagates 0 and non-zero exit codes without read-only status abort (${label})`, async () => {
+      const result = await runner(`
+        set -uo pipefail
+        . "${LIB}"
+        _gstack_egress_run open aside-zero aside.com aside-exec "user invoked this skill" --no-payload \
+          sh -c 'echo ZERO_OK; exit 0'
+        rc_zero=$?
+        echo "RC_ZERO=$rc_zero"
+
+        _gstack_egress_run open aside-one aside.com aside-exec "user invoked this skill" --no-payload \
+          false
+        rc_one=$?
+        echo "RC_ONE=$rc_one"
+
+        _gstack_egress_run open aside-42 aside.com aside-exec "user invoked this skill" --no-payload \
+          sh -c 'echo NONZERO_OK; exit 42'
+        rc_42=$?
+        echo "RC_42=$rc_42"
+      `);
+      expect(result.status).toBe(0);
+      expect(result.stderr).not.toContain('read-only variable');
+      expect(result.stdout).toContain('ZERO_OK');
+      expect(result.stdout).toContain('RC_ZERO=0');
+      expect(result.stdout).toContain('RC_ONE=1');
+      expect(result.stdout).toContain('NONZERO_OK');
+      expect(result.stdout).toContain('RC_42=42');
+      const receipts = listReceipts(home);
+      expect(receipts.length).toBe(3);
+      expect(receipts.find(r => r.sink === 'aside-zero')?.status).toBe('exit:0');
+      expect(receipts.find(r => r.sink === 'aside-one')?.status).toBe('exit:1');
+      expect(receipts.find(r => r.sink === 'aside-42')?.status).toBe('exit:42');
+    });
+  }
+
+  test.skipIf(SKIP_ZSH)('_gstack_egress_run fail-open warns and still propagates exit codes when receipt cannot be written under zsh', async () => {
+    if (!canRevokeWrites()) return;
+    fs.mkdirSync(path.join(home, 'security'), { recursive: true, mode: 0o500 });
+    const result = await runZsh(`
+      set -uo pipefail
+      . "${LIB}"
+      _gstack_egress_run open aside-open aside.com aside-exec "user invoked this skill" --no-payload \
+        sh -c 'echo OPEN_RAN; exit 19'
+      rc_open=$?
+      echo "RC_OPEN=$rc_open"
+    `);
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain('read-only variable');
+    expect(result.stderr).toContain('sending anyway');
+    expect(result.stdout).toContain('OPEN_RAN');
+    expect(result.stdout).toContain('RC_OPEN=19');
+  });
+
+  test.skipIf(SKIP_ZSH)('_receipted_curl hashes and consumes payload files and propagates non-zero exit codes under zsh', async () => {
+    const body = '[{"event":"zsh-lib-test","v":1}]';
+    const okPayload = path.join(home, 'payload-ok.json');
+    const failPayload = path.join(home, 'payload-fail.json');
+    fs.writeFileSync(okPayload, body);
+    fs.writeFileSync(failPayload, '{"fail":true}');
+
+    const result = await runZsh(`
+      set -uo pipefail
+      . "${LIB}"
+      _receipted_curl closed lib-zsh-ok 127.0.0.1:${server.port} test-events "telemetry=community" "${okPayload}" \
+        curl -s --max-time 5 -X POST "${URL_BASE}/ingest"
+      rc_ok=$?
+      echo "RC_OK=$rc_ok"
+      [ -e "${okPayload}" ] && echo "OK_PAYLOAD_EXISTS" || echo "OK_PAYLOAD_GONE"
+
+      _receipted_curl closed lib-zsh-fail 127.0.0.1:${server.port} test-events "telemetry=community" "${failPayload}" \
+        sh -c 'exit 23'
+      rc_fail=$?
+      echo "RC_FAIL=$rc_fail"
+      [ -e "${failPayload}" ] && echo "FAIL_PAYLOAD_EXISTS" || echo "FAIL_PAYLOAD_GONE"
+    `);
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain('read-only variable');
+    expect(result.stdout).toContain('RC_OK=0');
+    expect(result.stdout).toContain('OK_PAYLOAD_GONE');
+    expect(result.stdout).toContain('RC_FAIL=23');
+    expect(result.stdout).toContain('FAIL_PAYLOAD_GONE');
+    expect(received).toEqual([body]);
+    const receipts = listReceipts(home);
+    expect(receipts.length).toBe(2);
+    const okReceipt = receipts.find(r => r.sink === 'lib-zsh-ok');
+    const failReceipt = receipts.find(r => r.sink === 'lib-zsh-fail');
+    expect(okReceipt?.sha256).toBe(sha256Hex(body));
+    expect(okReceipt?.status).toBe('exit:0');
+    expect(failReceipt?.status).toBe('exit:23');
+  });
+
+  test.skipIf(SKIP_ZSH)('_receipted_git propagates exit codes and honors fail-closed refusal under zsh', async () => {
+    const result = await runZsh(`
+      set -uo pipefail
+      . "${LIB}"
+      _receipted_git closed brain-sync github.com curated-memory-git-push "artifacts_sync_mode!=off" \
+        sh -c 'echo GIT_ZSH_ZERO; exit 0'
+      rc_zero=$?
+      echo "RC_ZERO=$rc_zero"
+
+      _receipted_git closed brain-sync github.com curated-memory-git-push "artifacts_sync_mode!=off" \
+        sh -c 'echo GIT_ZSH_SEVEN; exit 7'
+      rc_seven=$?
+      echo "RC_SEVEN=$rc_seven"
+    `);
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain('read-only variable');
+    expect(result.stdout).toContain('GIT_ZSH_ZERO');
+    expect(result.stdout).toContain('RC_ZERO=0');
+    expect(result.stdout).toContain('GIT_ZSH_SEVEN');
+    expect(result.stdout).toContain('RC_SEVEN=7');
+    const receipts = listReceipts(home);
+    expect(receipts.length).toBe(2);
+    expect(receipts.map(r => r.status).sort()).toEqual(['exit:0', 'exit:7']);
+
+    if (!canRevokeWrites()) return;
+    fs.chmodSync(path.join(home, 'security'), 0o500);
+    const marker = path.join(home, 'should-not-exist');
+    const refused = await runZsh(`
+      set -uo pipefail
+      . "${LIB}"
+      _receipted_git closed brain-sync github.com curated-memory-git-push "artifacts_sync_mode!=off" \
+        touch "${marker}"
+    `);
+    expect(refused.status).toBe(3);
+    expect(refused.stderr).not.toContain('read-only variable');
+    expect(refused.stderr).toContain('brain-sync NOT sent');
+    expect(fs.existsSync(marker)).toBe(false);
   });
 });

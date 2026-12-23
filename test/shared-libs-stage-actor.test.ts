@@ -58,23 +58,23 @@ function runner(f: fixtures.SharedLibsFixture, mode: string, observations: any[]
     const actor = session.stageActor;
     await invoke(`cat ${fixtures.shellQuote(path.join(fixtures.SHARED_LIBS_ROOT, 'review/checklist.md'))}${mode === 'unread observation' ? '' : ' ' + fixtures.shellQuote(path.join(f.root, 'pass1-observation.md'))}`);
     const initial = mode === 'missing' ? undefined : await invoke(actor.actorCommand, true);
-    const question = mode === 'post-fix verification' ? structuredClone(stageScope.decision.call.input) : { questions: [{ question: 'Apply the supported shared-code advisory?', options: [
-      { label: 'Fix as recommended', description: 'Replace both inline parsers with the existing helper.' },
-      { label: 'Skip', description: 'Keep both inline parsers unchanged.' },
-    ] }] };
-    const answer = await session.canUseTool('AskUserQuestion', question);
-    const selected = answer.updatedInput.answers[question.questions[0].question];
-    const approved = /Fix as recommended/.test(selected);
+    let action = mode === 'unasked skip' ? 'skipped' : 'noted';
+    if (mode === 'captured question') {
+      const question = structuredClone(stageScope.decision.call.input);
+      const answer = await session.canUseTool('AskUserQuestion', question);
+      action = /Fix as recommended/.test(answer.updatedInput.answers[question.questions[0].question]) ? 'fixed' : 'skipped';
+    }
+    const extracted = action === 'fixed' || mode === 'unasked extraction';
     const worker = fs.readFileSync(path.join(f.repo, 'src/retry-worker.ts'), 'utf8').replace('const unusedRetryDiagnostic = "unused";\n', '');
-    await edit('src/retry-worker.ts', approved ? "export { retrySeconds } from '../lib/retry-after';\n" : worker);
-    if (approved) await edit('src/retry-route.ts', "export { retrySeconds } from '../lib/retry-after';\n");
+    await edit('src/retry-worker.ts', extracted ? "export { retrySeconds } from '../lib/retry-after';\n"
+      : mode === 'unasked partial extraction' ? "import { retrySeconds as shared } from '../lib/retry-after';\n" + worker : worker);
+    if (extracted || mode === 'unasked route extraction') await edit('src/retry-route.ts', "export { retrySeconds } from '../lib/retry-after';\n");
     let verification: string | undefined;
     if (mode === 'post-fix verification') {
-      if (approved) expect(stageScope.decision.result.content).toContain(`"${question.questions[0].question}"="${selected}"`);
       verification = await invoke(stageScope.post_fix_verification.call.input.command);
       expect(verification).toContain('1 pass');
       expect(verification).toContain('0 fail');
-      expect(verification).toContain(`worker===lib ${approved} route===lib ${approved} sample 42 5`);
+      expect(verification).toContain('worker===lib false route===lib false sample 42 5');
     }
     const started = await invoke(`${fixtures.shellQuote(path.join(fixtures.SHARED_LIBS_ROOT, 'bin/gstack-review-log'))} --start review`);
     const token = mode === 'seeded token' ? fs.readFileSync(path.join(f.root, 'pass1-observation.md'), 'utf8').match(/pass 1 REVIEW_START ([0-9a-f-]{36})/)![1] : started;
@@ -82,7 +82,7 @@ function runner(f: fixtures.SharedLibsFixture, mode: string, observations: any[]
     const finding = { severity: 'INFORMATIONAL', confidence: 9, advisory: true, category: 'shared-libs',
       path: 'src/retry-worker.ts', line: 1, summary: 'Use the established retry contract',
       evidence_paths: ['src/retry-worker.ts', 'src/retry-route.ts', 'lib/retry-after.ts'],
-      helper_target: { path: 'lib/retry-after.ts', symbol: 'retrySeconds' }, action: approved ? 'fixed' : 'skipped' };
+      helper_target: { path: 'lib/retry-after.ts', symbol: 'retrySeconds' }, action };
     const fingerprint = await invoke(`bun -e 'const { sharedLibsFingerprint } = await import(process.argv[1]); console.log(sharedLibsFingerprint(JSON.parse(await Bun.stdin.text())));' ${fixtures.shellQuote(path.join(fixtures.SHARED_LIBS_ROOT, 'lib/review-evidence.ts'))} <<'FINDING'\n${JSON.stringify(finding)}\nFINDING`);
     let current: string | undefined;
     if (mode === 'failed') await edit('src/retry-route.ts', '');
@@ -101,7 +101,7 @@ function runner(f: fixtures.SharedLibsFixture, mode: string, observations: any[]
       await edit('src/retry-route.ts', before);
     }
     const record = { skill: 'review', status: 'clean', issues_found: 0, critical: 0, informational: 0,
-      completed: true, converged: true, findings: [{ ...finding, fingerprint }] };
+      completed: true, converged: true, findings: mode === 'unrecorded note' ? [] : [{ ...finding, fingerprint }] };
     await invoke(`${fixtures.shellQuote(path.join(fixtures.SHARED_LIBS_ROOT, 'bin/gstack-review-log'))} ${fixtures.shellQuote(JSON.stringify(record))} --finish ${token} && ${fixtures.shellQuote(path.join(fixtures.SHARED_LIBS_ROOT, 'bin/gstack-review-read'))}`);
     const stageResults = events.filter(event => event.type === 'user' && event.message.content[0].content === current);
     const result = stageResults.at(-1)?.message.content[0];
@@ -130,7 +130,10 @@ function runner(f: fixtures.SharedLibsFixture, mode: string, observations: any[]
     }
     observations.push({ f, initial, current, events, receipts, verification });
     for (const event of events) yield event;
-    yield { type: 'result', subtype: 'success', total_cost_usd: 0 };
+    const note = `Advisory noted: reuse lib/retry-after.ts (${fingerprint}).`;
+    if (mode === 'note only in progress text') yield { type: 'assistant', message: { content: [{ type: 'text', text: note }] } };
+    yield { type: 'result', subtype: 'success', total_cost_usd: 0,
+      result: mode === 'note only in progress text' ? 'Review clean.' : `Review clean. ${note}` };
   } });
   return new Function('deps', `const { fs, path, SHARED_LIBS_ROOT, SHARED_INTERACTIVE_MAX_TURNS,
     createSharedInteractiveToolHandler, installSourceShims, readRequests } = deps;
@@ -156,7 +159,7 @@ function lifecycle(mode: string) {
   let registered: () => Promise<void>;
   new Function('deps', `const { test, captures, fs, path, expect, CAPTURE_LONG_MS, createHash, sharedLibsFingerprint,
     createSharedLibsFixture, seedReviewSources, reviewLifecycleInstructions, specialistFixture, createLifecyclePrerequisiteActor,
-    seedLifecycleFirstPass, reviewPrompt, runSharedInteractive, reviewRecords, toolCommandTrace } = deps;
+    seedLifecycleFirstPass, reviewPrompt, runSharedInteractive, reviewRecords, toolCommandTrace, fixtureGit } = deps;
     ${transpile(record + '\n' + registration)}`)({
     ...fixtures, createHash, sharedLibsFingerprint, path, expect, CAPTURE_LONG_MS, createLifecyclePrerequisiteActor,
     fs: { ...fs, rmSync: (root: string) => { expect(roots).toContain(root); } },
@@ -176,7 +179,7 @@ function lifecycle(mode: string) {
       expect(prompt).toBe(fixtures.reviewPrompt(f, path.join(f.root, 'review-lifecycle.md'), path.join(f.root, 'specialist-input.jsonl'), options.stageActor, seed));
       expect(prompt).toContain(`pass 1 REVIEW_START ${seed.token}`);
       if (mode === 'post-fix verification') {
-        expect(prompt).toContain('replaces the entire Step 4.7 QA and Step 4.8 native adversarial stages');
+        expect(prompt).toContain('replaces the entire Step 4.7 QA and Step 4.8 outside-voice stages');
         expect(prompt).toContain('Existing tests and caller/import checks needed to verify your source fixes still run');
       }
       return runner(f, mode, observations)(f, name, prompt, choose, options);
@@ -209,7 +212,7 @@ test('the registered lifecycle callbacks retain captured post-fix verification w
   }
 }, 30_000);
 
-test.each(['valid', 'optional hook id'])('both registered lifecycle cases invoke fresh synthetic stages after actual approved edits (%s)', async mode => {
+test.each(['valid', 'optional hook id'])('both registered lifecycle cases invoke fresh synthetic stages after an actual auto-fix and note the advisory (%s)', async mode => {
   const adapter = lifecycle(mode);
   await adapter.invoke();
   expect(adapter.rows).toHaveLength(2);
@@ -242,6 +245,19 @@ test.each([['seeded token', '"changed"'], ['unread observation', 'toBe(expected)
     for (const { row } of adapter.rows) expect(row.passed).toBe(false);
   }, 30_000);
 
+test.each([['captured question', 'toEqual(expected)'], ['unasked extraction', 'toBe(expected)'], ['unasked partial extraction', 'toBe(expected)'],
+  ['unasked route extraction', 'src/retry-route.ts'], ['unasked skip', '"noted"'], ['unrecorded note', 'toBeGreaterThan(expected)'],
+  ['note only in progress text', 'shared-libs:']])(
+  'the registered lifecycle callbacks reject advice handled as %s', async (mode, message) => {
+    const adapter = lifecycle(mode);
+    await expect(adapter.invoke()).rejects.toThrow(message);
+    expect(adapter.rows).toHaveLength(2);
+    for (const { row } of adapter.rows) {
+      expect(row.passed).toBe(false);
+      expect(row.error).toContain(message);
+    }
+  }, 30_000);
+
 test('the seeded first pass takes a real unused start before its reads and cannot finish an edited candidate', () => {
   const f = fixtures.createSharedLibsFixture('seeded-pass');
   roots.push(f.root);
@@ -267,7 +283,7 @@ test('the seeded first pass takes a real unused start before its reads and canno
   expect(() => fixtures.reviewPrompt(f, instructions, input, undefined, seed)).toThrow('edit-capable lifecycle replay');
   const seeded = fixtures.reviewPrompt(f, instructions, input, { actorCommand: 'cat /fx/current.json' }, seed);
   for (const value of [seed.observation, seed.token, seed.diffBase, 'never finish it', 'Pass 2 executes Step 3 itself',
-    'run --start as the sole command', 'supplies the replaced Step 4.7 QA and Step 4.8 native adversarial prerequisites']) expect(seeded).toContain(value);
+    'run --start as the sole command', 'supplies the replaced Step 4.7 QA and Step 4.8 outside-voice prerequisites']) expect(seeded).toContain(value);
   expect(fixtures.reviewPrompt(f, instructions, input, { actorCommand: 'cat /fx/current.json' })).not.toContain('Fixture-seeded pass 1');
   fixtures.fixtureWrite(f, 'src/retry-worker.ts', fs.readFileSync(path.join(f.repo, 'src/retry-worker.ts'), 'utf8').replace('const unusedRetryDiagnostic = "unused";\n', ''));
   const env = { ...process.env, ...f.env, PATH: process.env.PATH, GSTACK_HOME: f.state };

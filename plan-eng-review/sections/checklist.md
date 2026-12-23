@@ -13,6 +13,7 @@ Eng phase steps and required outputs for `bin/gstack-autoplan` (unattended or
 2. Sections 1–4 in order: architecture (with the design-twice pass when the
    plan adds a module or boundary), code quality, test, performance
    (`perf` scope). Continue after the outside voice.
+   **Selective handoff trace (advisory — no new stage, no mandatory report):** Alongside normal local inspection, before drawing a handoff trace, name all three from source: (1) the changed handoff, (2) two actors or paths relying on the same outcome, and (3) one concrete consequence of disagreement (lost/duplicated work, wrong permission, incorrect durable result, or external effect). If you cannot name all three from source, skip the diagram silently; ordinary inspection stays. Read-only observations and local display caches alone do not qualify. When all three hold, trace one object from source (`file:line`), interrupt at each handoff, check what survives and what resumes, and reuse that trace across Architecture, Simplification, Failure Modes, and Test Review; require executable evidence before deleting safeguards or recovery paths.
 3. Final planning decisions, then the finish sequence below in order.
 
 ### Required outputs → producing section

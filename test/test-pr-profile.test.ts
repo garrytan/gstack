@@ -62,6 +62,28 @@ describe('fast PR coverage policy', () => {
     expect(prompt.needsFullValidation || prompt.deferredPromptFiles.length > 0 || prompt.e2e.length > 0).toBe(true);
   });
 
+  // Value: protects=standalone OpenClaw skills under openclaw/skills/** classify as free-only without triggering false full-validation failures while preserving full prompt coverage on gstack skills and non-skill OpenClaw templates; fails_when=openclaw/skills/gstack-openclaw-ceo-review/SKILL.md triggers needsFullValidation or missingCoverage, or a real gstack SKILL.md loses coverage;
+  //   why_new=isPromptFile matched /(?:^|\/)SKILL\.md$/ for openclaw/skills/*/SKILL.md even though no paid eval reads standalone OpenClaw skills; seam=FREE_ONLY_PR_FILES in scripts/test-pr-profile.ts; no_claim=the train gate's full census
+  test('standalone OpenClaw skills (openclaw/skills/**) are free-only while gstack skills and other openclaw files keep coverage', () => {
+    const result = select({
+      selectedE2E: [], selectedJudges: [],
+      changedFiles: ['openclaw/skills/gstack-openclaw-ceo-review/SKILL.md', 'openclaw/skills/gstack-openclaw-retro/SKILL.md'],
+      derived: null,
+    });
+    expect([result.mode, result.unknownFiles, result.missingCoverage, result.e2e, result.needsFullValidation]).toEqual(['pr', [], [], [], false]);
+    const real = selectPrProfile({
+      selectedE2E: [], selectedJudges: [],
+      changedFiles: ['openclaw/skills/gstack-openclaw-ceo-review/SKILL.md'],
+    });
+    expect([real.mode, real.unknownFiles, real.missingCoverage, real.needsFullValidation]).toEqual(['pr', [], [], false]);
+    const gstackPrompt = select({ selectedE2E: [], selectedJudges: [], changedFiles: ['plan-ceo-review/SKILL.md'], derived: null });
+    expect(gstackPrompt.needsFullValidation || gstackPrompt.deferredPromptFiles.length > 0 || gstackPrompt.e2e.length > 0).toBe(true);
+    const openclawTemplate = select({ selectedE2E: [], selectedJudges: [], changedFiles: ['openclaw/templates/gstack-full-CLAUDE.md'], derived: null });
+    expect(openclawTemplate.unknownFiles).toContain('openclaw/templates/gstack-full-CLAUDE.md');
+    const mapped = selectTests(['openclaw/skills/gstack-openclaw-ceo-review/SKILL.md'], { ...maps.e2eTouchfiles, 'openclaw-case': ['openclaw/skills/**'] }, []).selected;
+    expect(mapped).toEqual(['openclaw-case']);
+  });
+
   // Value: protects=a changelog.d fragment (every PR carries one since v1.91.342.0) has no eval dependents, so it never restores the full gate, while a touchfile that names a fragment still selects its case; fails_when=a fragment-only PR selects every gate shard as a "real unknown dependency" (GST-400, #3668);
   //   why_new=knownNonBehaviorFile predates changelog_fragments; seam=.gstack/ship-policy.json changelog_fragments.dir; no_claim=the shadow exercised-path block
   test('a changelog.d fragment has no eval dependents; a touchfile naming one still selects its case (GST-400)', () => {
@@ -101,7 +123,7 @@ describe('fast PR coverage policy', () => {
   });
 
   test('docs, free tests and touchfile-map edits do not accidentally spend on the full gate', () => {
-    for (const file of ['README.md', 'docs/testing.md', 'crew/docs/captain.md', 'crew/docs/recommended-harness.md', '.gstack/ci-audit.json', 'VERSION', 'AGENTS.md', 'CLAUDE.md', 'agents-digest/gstack-AGENTS.md', 'test/new-parser.test.ts', 'test/helpers/touchfiles-data.ts']) {
+    for (const file of ['README.md', 'BROWSER.md', 'docs/testing.md', 'crew/docs/captain.md', 'crew/docs/recommended-harness.md', '.gstack/ci-audit.json', 'VERSION', 'AGENTS.md', 'CLAUDE.md', 'agents-digest/gstack-AGENTS.md', 'test/new-parser.test.ts', 'test/helpers/touchfiles-data.ts']) {
       expect(select({ changedFiles: [file], selectedE2E: [], selectedJudges: [] }).mode).toBe('pr');
     }
     // Negative control: crew/docs/** exemption never waives crew runtime code or crew/README.md.

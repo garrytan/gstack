@@ -132,7 +132,7 @@ describe('ruledNotes reads only approved owner rulings (GST-1537)', () => {
 describe('a ruling relayed into an open /ship run (GBRA-108, gbrain #9762)', () => {
   test('without --owner-ref it refuses as APPROVAL_RULING_RUN_OPEN; with one it records and marks the ruling relayed', () => {
     const { f, passHead } = rulingHead();
-    f.gh('[ "$1" = repo ] && echo PRIVATE; exit 0');
+    f.gh('[ "$1" = repo ] && echo PRIVATE; case "$*" in *" -q "*|*" --jq "*) ;; "pr view "*--json*body*) echo \'{}\' ;; esac; exit 0');
     const marker = path.resolve(f.work, f.git('rev-parse', '--git-path', 'gstack-ship-run').stdout.trim());
     fs.writeFileSync(marker, 'ship-9762-abc\n');
     const bare = rule(f, RACE, passHead, 'GBrain Minder (GBRA-108)');
@@ -256,7 +256,8 @@ const HE498_IN_HOST = { source: 'in-host', completed: true, converged: false, st
 const HE498_SUBAGENT = { source: 'host-subagent', completed: true, converged: false, status: 'issues_found', issues_found: null, critical: null, informational: null,
   findings: [...R22.slice(18, 21).map(x => crit(x, 'open', 'adversarial-native')), ...INFO] };
 const FALLBACK = 'missing start capture or incomplete/nonconverged pass';
-const named = (fps: string[]) => `${fps.length} finding(s) still need an owner ruling at this head: ${fps.slice(0, 10).map(x => `${x} (CRITICAL, ${R22.includes(x) ? 'open' : 'noted'})`).join('; ')}${fps.length > 10 ? `; +${fps.length - 10} more` : ''} (a noted or deferred CRITICAL still counts as open)`;
+const GAP_NOTE = '(deferred, unclassified, catastrophic/one-way, reopened, and protected-gate findings still count as open)';
+const named = (fps: string[]) => `${fps.length} finding(s) still need an owner ruling at this head: ${fps.slice(0, 10).map(x => `${x} (CRITICAL, ${R22.includes(x) ? 'open' : 'noted'})`).join('; ')}${fps.length > 10 ? `; +${fps.length - 10} more` : ''} ${GAP_NOTE}`;
 function finalRows() {
   const f = shipFixture({ 'src/x.ts': 'export const x = 1;\n' }, { 'src/x.ts': 'export const x = 2;\n' });
   ships.push(f);
@@ -273,22 +274,28 @@ const rowsAt = (f: ShipFx) => run(f, 'gstack-review-read', []).stdout.split('\n-
 //   noted CRITICAL, names a ruled finding, or a noted CRITICAL clears without its own ruling; seam=gstack-review-read over
 //   rows from gstack-review-log and rulings from gstack-approvals rule; no_claim=finish's route
 describe('a stopped review names the findings its rulings leave open (harness-evals#498 after a26529ac, GST-3267)', () => {
-  test('#498 final shape: 22 rulings leave the 7 noted CRITICAL duplicates named, and ruling them binds every row', () => {
+  test('#498 final shape: ruling the 22 real blockers binds every row CURRENT while the 7 noted CRITICAL duplicates stay visible without vetoing release', () => {
     const { f, head } = finalRows();
     for (const x of R22) expect(rule(f, x, head, 'harness minder (HARN-1)').status).toBe(0);
     const [review, inHost, subagent] = rowsAt(f);
-    expect([review.review_freshness, inHost.review_freshness, subagent.review_freshness.status]).toEqual([
-      { status: 'UNVERIFIED', reason: `${FALLBACK}: ${named([...DUP_T, ...DUP_N])}` },
-      { status: 'UNVERIFIED', reason: `${FALLBACK}: ${named(DUP_N)}` },
-      'CURRENT',
-    ]);
-    for (const x of [...DUP_T, ...DUP_N]) expect(rule(f, x, head, 'harness minder (HARN-1)').status).toBe(0);
-    expect(rowsAt(f).map(r => [r.review_freshness.status, r.review_freshness.reason])).toEqual(Array(3).fill(['CURRENT', 'completed clean pass on unchanged content']));
+    expect([review.review_freshness, inHost.review_freshness, subagent.review_freshness]).toEqual(
+      Array(3).fill({ status: 'CURRENT', reason: 'completed clean pass on unchanged content' }),
+    );
+    // Authorized nonblocking notes (including noted CRITICAL duplicates for ordinary reversible risk) stay visible in findings and nonblocking_notes
+    for (const fp of [...DUP_T, ...DUP_N]) {
+      expect(review.nonblocking_notes).toContain(`${fp} (CRITICAL, noted)`);
+      expect(review.findings.some((item: any) => item.fingerprint === fp)).toBe(true);
+    }
+    for (const fp of DUP_N) {
+      expect(inHost.nonblocking_notes).toContain(`${fp} (CRITICAL, noted)`);
+    }
   });
 
-  test('with no rulings every holding finding counts, capped at ten names', () => {
+  test('with no rulings every blocking finding counts, capped at ten names, while noted duplicates remain visible nonblocking notes', () => {
     const { f } = finalRows();
-    expect(rowsAt(f)[0].review_freshness.reason).toBe(`${FALLBACK}: ${named([...R22, ...DUP_T, ...DUP_N])}`);
+    const row = rowsAt(f)[0];
+    expect(row.review_freshness.reason).toBe(`${FALLBACK}: ${named(R22)}`);
+    for (const fp of [...DUP_T, ...DUP_N]) expect(row.nonblocking_notes).toContain(`${fp} (CRITICAL, noted)`);
   });
 
   test('a pass that did not complete, or whose findings do not account for its claim, keeps or explains the plain reason', () => {
@@ -311,7 +318,7 @@ describe('a stopped review names the findings its rulings leave open (harness-ev
       findings: [crit('src/x.ts:1:dup', 'deferred', 'specialist'), gate] });
     const head = f.git('rev-parse', 'HEAD').stdout.trim();
     expect(rule(f, gate.fingerprint, head, 'harness minder (HARN-1)').status).toBe(0);
-    expect(rowsAt(f)[0].review_freshness.reason).toBe(`${FALLBACK}: 2 finding(s) still need an owner ruling at this head: src/x.ts:1:dup (CRITICAL, deferred); ${gate.fingerprint} (CRITICAL, open; gate g-x3 needs a gate disposition, not a ruling) (a noted or deferred CRITICAL still counts as open)`);
+    expect(rowsAt(f)[0].review_freshness.reason).toBe(`${FALLBACK}: 2 finding(s) still need an owner ruling at this head: src/x.ts:1:dup (CRITICAL, deferred); ${gate.fingerprint} (CRITICAL, open; gate g-x3 needs a gate disposition, not a ruling) ${GAP_NOTE}`);
   });
 });
 
@@ -372,15 +379,67 @@ describe('rulings close a stopped review whose findings are in its findings file
   test('one blocker left unruled keeps both rows UNVERIFIED and names it', () => {
     const { f, head } = he515();
     ruleAll(f, head, HE515_OPEN.slice(0, 8));
-    const left = `${FALLBACK}: 1 finding(s) still need an owner ruling at this head: ${HE515_OPEN[8]} (CRITICAL, open) (a noted or deferred CRITICAL still counts as open)`;
+    const left = `${FALLBACK}: 1 finding(s) still need an owner ruling at this head: ${HE515_OPEN[8]} (CRITICAL, open) ${GAP_NOTE}`;
     expect(he515Rows(f).map(r => r.review_freshness)).toEqual(Array(2).fill({ status: 'UNVERIFIED', reason: left }));
   });
 
-  test('a noted CRITICAL in the findings file still needs its own ruling', () => {
+  test('ordinary noted CRITICAL stays visible without vetoing release, while catastrophic noted CRITICAL in findings file still blocks', () => {
     const dup = { fingerprint: 'scripts/mcp-at-scale/run.ts:637:money', severity: 'CRITICAL', blocking: false, action: 'noted', raised_by: 'adversarial-native', locus: 'diff' };
     const { f, head } = he515([...HE515_FINDINGS, dup]);
     ruleAll(f, head, HE515_OPEN);
-    expect(he515Rows(f)[0].review_freshness.reason).toBe(`${FALLBACK}: 1 finding(s) still need an owner ruling at this head: ${dup.fingerprint} (CRITICAL, noted) (a noted or deferred CRITICAL still counts as open)`);
+    const [reviewOk, nativeOk] = he515Rows(f);
+    expect([reviewOk.review_freshness, nativeOk.review_freshness]).toEqual(Array(2).fill({ status: 'CURRENT', reason: 'completed clean pass on unchanged content' }));
+    expect(reviewOk.nonblocking_notes).toContain(`${dup.fingerprint} (CRITICAL, noted)`);
+    expect(reviewOk.findings.some((item: any) => item.fingerprint === dup.fingerprint)).toBe(true);
+
+    const cat = { fingerprint: 'scripts/mcp-at-scale/run.ts:638:data-loss', severity: 'CRITICAL', blocking: false, action: 'noted', raised_by: 'adversarial-native', locus: 'diff' };
+    const { f: fCat, head: headCat } = he515([...HE515_FINDINGS, cat]);
+    ruleAll(fCat, headCat, HE515_OPEN);
+    expect(he515Rows(fCat)[0].review_freshness.reason).toBe(`${FALLBACK}: 1 finding(s) still need an owner ruling at this head: ${cat.fingerprint} (CRITICAL, noted) ${GAP_NOTE}`);
+    expect(he515Rows(fCat)[0].nonblocking_notes ?? []).not.toContain(`${cat.fingerprint} (CRITICAL, noted)`);
+  });
+
+  test('pre-unification historical derived rows with noted CRITICAL legacy counters hydrate cleanly and bind CURRENT', () => {
+    const dup = { fingerprint: 'scripts/mcp-at-scale/run.ts:637:money', severity: 'CRITICAL', blocking: false, action: 'noted', raised_by: 'adversarial-native', locus: 'diff' };
+    const { f, head } = he515([...HE515_FINDINGS, dup]);
+    const findLog = (fx: ShipFx) => {
+      const proj = path.join(fx.state, 'projects');
+      for (const slug of fs.readdirSync(proj)) {
+        const hit = fs.readdirSync(path.join(proj, slug)).find(name => name.endsWith('-reviews.jsonl'));
+        if (hit) return path.join(proj, slug, hit);
+      }
+      throw new Error('no review log');
+    };
+    const logPath = findLog(f);
+    const lines = fs.readFileSync(logPath, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const revRow = lines.find((r: any) => r.skill === 'review' && r.status_source === 'derived');
+    expect(revRow).toBeTruthy();
+    Object.assign(revRow, { findings_open: 10, unresolved: 10, critical_gaps: 10, findings_resolved: 5 });
+    fs.writeFileSync(logPath, lines.map((r: any) => JSON.stringify(r)).join('\n') + '\n');
+    ruleAll(f, head, HE515_OPEN);
+    const [reviewOk, nativeOk] = he515Rows(f);
+    expect(reviewOk.findings_unread).toBeUndefined();
+    expect([reviewOk.review_freshness, nativeOk.review_freshness]).toEqual(Array(2).fill({ status: 'CURRENT', reason: 'completed clean pass on unchanged content' }));
+    expect(reviewOk.nonblocking_notes).toContain(`${dup.fingerprint} (CRITICAL, noted)`);
+
+    const fSolo = shipFixture({ 'src/x.ts': 'export const x = 1;\n' }, { 'src/x.ts': 'export const x = 2;\n' });
+    ships.push(fSolo);
+    fs.mkdirSync(fSolo.state, { recursive: true });
+    const soloFile = path.join(fSolo.state, 'solo-legacy.jsonl');
+    fs.writeFileSync(soloFile, JSON.stringify(dup) + '\n');
+    const tok = run(fSolo, 'gstack-review-log', ['--start', 'review']).stdout.trim();
+    expect(run(fSolo, 'gstack-review-log', [
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: '2026-11-20T05:58:00Z', completed: true, converged: true }),
+      '--findings', soloFile, '--finish', tok,
+    ]).status).toBe(0);
+    const soloLog = findLog(fSolo);
+    const soloLines = fs.readFileSync(soloLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    Object.assign(soloLines[0], { status: 'issues_open', findings_open: 1, unresolved: 1, critical_gaps: 1, findings_resolved: 0 });
+    fs.writeFileSync(soloLog, soloLines.map((r: any) => JSON.stringify(r)).join('\n') + '\n');
+    const soloRead = rowsAt(fSolo)[0];
+    expect(soloRead.findings_unread).toBeUndefined();
+    expect(soloRead.review_freshness).toEqual({ status: 'CURRENT', reason: 'completed clean pass on unchanged content' });
+    expect(soloRead.nonblocking_notes).toContain(`${dup.fingerprint} (CRITICAL, noted)`);
   });
 
   test('a pass that did not complete stays UNVERIFIED after every ruling', () => {

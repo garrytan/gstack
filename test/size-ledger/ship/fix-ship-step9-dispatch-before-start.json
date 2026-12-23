@@ -1,0 +1,4 @@
+{
+  "bytes": 2626,
+  "why": "Document token-cap check before pass, dispatch-before-start, and mark --log-start ordering in Step 9, Step 11, budget-handoff, and ship driver (#5497)"
+}

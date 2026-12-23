@@ -43,6 +43,26 @@ set -euo pipefail
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+_lab_early_active=0
+if [ -r "$SCRIPT_DIR/gstack-lab-env.sh" ]; then
+  . "$SCRIPT_DIR/gstack-lab-env.sh" 2>/dev/null && gstack_lab_active && _lab_early_active=1
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _lab_early_active=1 ;; esac
+  if [ "$_lab_early_active" -eq 0 ]; then
+    if printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+      _lab_early_active=1
+    else
+      _le_t="${GSTACK_LAB_ACTIVE:-}"
+      while [ "${_le_t# }" != "$_le_t" ]; do _le_t="${_le_t# }"; done
+      while [ "${_le_t% }" != "$_le_t" ]; do _le_t="${_le_t% }"; done
+      case "$(printf '%s' "$_le_t" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _lab_early_active=1 ;; esac
+    fi
+  fi
+fi
+if [ "$_lab_early_active" -eq 1 ]; then
+  echo "LAB_SYNC_REFUSED: refusing gstack-brain-restore while GSTACK_LAB_ACTIVE is set; roll back to stable gstack first" >&2
+  exit 3
+fi
 CONFIG_BIN="$SCRIPT_DIR/gstack-config"
 
 # Egress receipt helpers (_receipted_git): fail-open for user-directed

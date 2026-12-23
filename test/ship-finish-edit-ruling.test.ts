@@ -93,7 +93,7 @@ describe('finish honours an edit ruling after the final review (GST-3775)', () =
     for (const p of ['test/x.test.ts', routed]) expect(rule(f, p, stopHead).status).toBe(0);
     const r = finish(f, reviewed, post);
     expect([r.status, r.stdout]).toEqual([3, expect.stringContaining(`${STOPPED} (${routed})`)]);
-    expect(lineOf(r.stdout, 'RULED_EDIT_REFUSED')).toBe(`RULED_EDIT_REFUSED: ${routed} (no file at ${stopHead.slice(0, 12)} or in the tree finish routes, and no commit up to ${stopHead.slice(0, 12)} deleted a file git held under this spelling: a ruling covers a file git holds or deleted under exactly this spelling; keep the edit and run /gstack-ship again, docs/ship-policy.md#ruled-edits)`);
+    expect(lineOf(r.stdout, 'RULED_EDIT_REFUSED')).toBe(`RULED_EDIT_REFUSED: ${routed} (no file at ${stopHead.slice(0, 12)} or in the tree finish routes, and no commit up to ${stopHead.slice(0, 12)} deleted a file git held under this spelling: a ruling covers a file git holds or deleted under exactly this spelling; docs/ship-policy.md#ruled-edits)`);
     expect(r.stdout).toContain('RULED_EDIT: test/x.test.ts (');
     expect(r.stdout).toMatch(new RegExp(`^RULED_NOTE: edit:test/\\uFFFDy\\.test\\.ts at .* \\(no RULED_EDIT at this head; not applied\\)$`, 'm'));
   });
@@ -295,7 +295,7 @@ describe('ruledEdits on deleted paths (GST-4139)', () => {
     const head = r.commit({ 'dir/inner.ts': null, 'src/gone.ts': null }, 'delete');
     const out = ruledAt(r.dir, ['src/gonee.ts', 'dir'], [note('src/gonee.ts', head), note('dir', head)]);
     expect(out.ruled).toEqual([]);
-    expect(out.refused).toEqual(['src/gonee.ts', 'dir'].map(p => `${p} (no file at ${head.slice(0, 12)} or in the tree finish routes, and no commit up to ${head.slice(0, 12)} deleted a file git held under this spelling: a ruling covers a file git holds or deleted under exactly this spelling; keep the edit and run /gstack-ship again, docs/ship-policy.md#ruled-edits)`));
+    expect(out.refused).toEqual(['src/gonee.ts', 'dir'].map(p => `${p} (no file at ${head.slice(0, 12)} or in the tree finish routes, and no commit up to ${head.slice(0, 12)} deleted a file git held under this spelling: a ruling covers a file git holds or deleted under exactly this spelling; docs/ship-policy.md#ruled-edits)`));
   });
 
   test('deleting after an edit ruling, re-creating after a deletion ruling, and re-creating then re-deleting all refuse', () => {

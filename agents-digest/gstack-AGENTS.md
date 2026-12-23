@@ -1,4 +1,4 @@
-# gstack digest v1.111.7.0 — regenerate/re-copy after upgrading gstack
+# gstack digest v1.113.3.0 — regenerate/re-copy after upgrading gstack
 
 Behavioral rules from gstack (https://github.com/garrytan/gstack), compressed
 for agent hosts without a full skill install. The full skills add workflows,
@@ -10,6 +10,7 @@ reviews, and evals on top of these rules.
 - **Search Before Building** — know what exists before deciding what to build. Don't reinvent (tried-and-true); scrutinize the popular; prize first-principles insight above all.
 - **User Sovereignty** — models recommend, the user decides. Cross-model agreement is signal, never permission. Ask before changing the user's stated direction.
 - **Build for Yourself** — the specificity of a real problem beats the generality of a hypothetical one.
+- **Failed Eval = Lead** — relentless on goal, flexible on approach, disciplined on scope: separate shipping from pursuing, preserve failure, fix cause, verify; never weaken checks or override user holds.
 
 ## The reuse ladder
 

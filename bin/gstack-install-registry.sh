@@ -27,8 +27,19 @@
 # (bin/gstack-lock.sh).
 
 # Same-path and containment checks (bin/gstack-path-spelling.sh).
-. "$(dirname "${BASH_SOURCE[0]}")/gstack-path-spelling.sh" 2>/dev/null || true
-. "$(dirname "${BASH_SOURCE[0]}")/gstack-lock.sh" 2>/dev/null || gstack_lock_take() { echo "gstack: $(dirname "${BASH_SOURCE[0]}")/gstack-lock.sh is missing; reinstall with ./setup" >&2; return 2; }
+# Guard optional sources before calling `.`: in macOS bash 3.2 (and POSIX mode),
+# `.` is a special builtin whose missing-file error aborts a non-interactive
+# shell under `set -e` before `||` can run.
+_gstack_reg_dir="$(dirname "${BASH_SOURCE[0]}")"
+if [ -f "$_gstack_reg_dir/gstack-path-spelling.sh" ] && [ -r "$_gstack_reg_dir/gstack-path-spelling.sh" ]; then
+  . "$_gstack_reg_dir/gstack-path-spelling.sh" 2>/dev/null || true
+fi
+if [ -f "$_gstack_reg_dir/gstack-lock.sh" ] && [ -r "$_gstack_reg_dir/gstack-lock.sh" ]; then
+  . "$_gstack_reg_dir/gstack-lock.sh"
+else
+  gstack_lock_take() { echo "gstack: $(dirname "${BASH_SOURCE[0]}")/gstack-lock.sh is missing; reinstall with ./setup" >&2; return 2; }
+fi
+unset _gstack_reg_dir
 
 # gstack_install_move_hint SRC HOST — when HOST's runtime root ROOT is SRC (the
 # checkout) or contains it, `./setup --host HOST` would replace the checkout
@@ -171,8 +182,8 @@ EOF
 # docs/ADDING_A_HOST.md): keyed by the root's realpath, so two installs never
 # share or overwrite a render.
 gstack_install_render_dir() {
-  local real
-  real="$(cd "$2" 2>/dev/null && pwd -P)" || real="$2"
+  local real parent
+  parent="$(cd "$(dirname "$2")" 2>/dev/null && pwd -P)" && real="${parent%/}/$(basename "$2")" || real="$2"
   printf '%s/render/installs/%s-%s\n' "${GSTACK_STATE_ROOT:?gstack-install-registry: GSTACK_STATE_ROOT is not set}" "$1" "$(printf '%s' "$real" | cksum | awk '{print $1}')"
 }
 

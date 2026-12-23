@@ -215,6 +215,14 @@ if (!engine.engine) {
 if (standaloneSvgVerify) {
   const dv = await import('../lib/diagram-verify');
   const verified = await dv.verifySvgFile(file, { ...verifyOpts, timeoutMs: spec.timeoutMs });
+  if (verified.summary.exitCode !== 0 && !verified.engine) {
+    const after = pickEngine();
+    if (!after.engine) {
+      console.log(after.probe.reason);
+      console.error(`ERROR: ${verified.renderError ?? after.error}`);
+      process.exit(2);
+    }
+  }
   console.log(`ENGINE=${verified.engine ?? engine.engine}`);
   if (verified.renderError) console.error(`ERROR: ${verified.renderError}`);
   for (const line of dv.formatVerifySummaryLines(verified.summary)) console.log(line);
@@ -260,14 +268,21 @@ if (standaloneSvgVerify) {
   let exitCode = 0;
   try {
     const result = await render(spec);
-    // The engine is reported from the RESULT: render() may have fallen back to
-    // gstack's own browser when Aside died mid-run, and this line must say so.
-    console.log(`ENGINE=${result.engine ?? engine.engine}`);
-    if (!result.ok) {
+    const after = !result.ok && !result.engine ? pickEngine() : null;
+    if (after && !after.engine) {
+      console.log(after.probe.reason);
+      console.error(`ERROR: ${result.error ?? after.error}`);
+      if (!quiet && result.stdout.trim()) console.error(result.stdout.trim().split('\n').slice(-12).join('\n'));
+      exitCode = verify ? 2 : 1;
+    } else if (!result.ok) {
+      console.log(`ENGINE=${result.engine ?? engine.engine}`);
       console.error(`ERROR: ${result.error}`);
       if (!quiet) console.error(result.stdout.trim().split('\n').slice(-12).join('\n'));
       exitCode = verify ? 2 : 1;
     } else {
+      // The engine is reported from the RESULT: render() may have fallen back to
+      // gstack's own browser when Aside died mid-run, and this line must say so.
+      console.log(`ENGINE=${result.engine ?? engine.engine}`);
       for (const out of result.outputs) {
         if (fallbackSvgPath && out === fallbackSvgPath) continue;
         console.log(`OK ${out}`);

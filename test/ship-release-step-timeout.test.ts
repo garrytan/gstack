@@ -181,7 +181,7 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     const w: FakeWorld = { runs: [run] as FakeWorld['runs'], jobs: { 7: [{ name: 'suite', conclusion: 'success', completed_at: at(5) }] }, trees: { 7: { run_id: 7, run_attempt: 1, event: 'workflow_dispatch', sha: head, tree, files: TESTS, tests: 1, os: 'Linux' } } };
     fs.writeFileSync(path.join(f.root, 'world.json'), JSON.stringify(w));
     f.gh(fakeGhScript(path.join(f.root, 'world.json')));
-    const early = f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'], { GSTACK_SESSION_KIND: 'unattended' });
+    const early = (f.markPrompted(), f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main']));
     expect(early.status, early.stdout).toBe(0);
     slow(f);
     const r = f.run(RELEASE, ['accept', '--base', 'main', '--lane', `free=${FREE}`, '--wait', '0', '--step-timeout', '2']);

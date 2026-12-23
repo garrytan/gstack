@@ -46,7 +46,7 @@ describe('OpenAI frontier default resolution (openai/gpt-6.3-astra)', () => {
     // Non-Astra seats stay untouched.
     expect(newestModel('carbon')).toBe('gemini-4-carbon');
     expect(newestModel('neon')).toBe('gemini-4-neon');
-    expect(newestModel('opus')).toBe('claude-opus-5-5');
+    expect(newestModel('opus')).toBe('claude-opus-5-6');
     expect(newestModel('fable')).toBe('claude-fable-5-2');
     expect(newestModel('sol')).toBe('gpt-6.2-sol');
     expect(catalogEntry('openai', 'smart').model).toBe('gpt-6.2-sol');
@@ -121,14 +121,14 @@ describe('OpenAI frontier default resolution (openai/gpt-6.3-astra)', () => {
     expect(familyConflict('openai/gpt-6.3-astra', 'openai/gpt-6.2-sol')).toBeDefined();
 
     const retryOpus = CYBER_RETRIES.find(r => r.name === 'opus-read-only');
-    expect(retryOpus?.model.model_id).toBe('anthropic/claude-opus-5-5');
+    expect(retryOpus?.model.model_id).toBe('anthropic/claude-opus-5-6');
     expect(CYBER_RETRIES.some(r => /astra|sol/i.test(r.name) || /^openai\//i.test(r.model.model_id))).toBe(false);
   });
 
   test('visual-gate defaults recommend openai/gpt-6.3-astra while still recognizing prior Astra IDs', () => {
     expect(recommendedVisualJudges('anthropic')).toEqual(['google/gemini-4-carbon', 'openai/gpt-6.3-astra']);
-    expect(recommendedVisualJudges('google')).toEqual(['anthropic/claude-opus-5-5', 'openai/gpt-6.3-astra']);
-    expect(recommendedVisualJudges('openai')).toEqual(['google/gemini-4-carbon', 'anthropic/claude-opus-5-5']);
+    expect(recommendedVisualJudges('google')).toEqual(['anthropic/claude-opus-5-6', 'openai/gpt-6.3-astra']);
+    expect(recommendedVisualJudges('openai')).toEqual(['google/gemini-4-carbon', 'anthropic/claude-opus-5-6']);
 
     expect(knownVisualJudgeFamily('openai/gpt-6.3-astra')).toBe('openai');
     expect(knownVisualJudgeFamily('openrouter/openai/gpt-6.3-astra')).toBe('openai');
@@ -175,8 +175,13 @@ describe('OpenAI frontier default resolution (openai/gpt-6.3-astra)', () => {
     expect(currentReplacement('gpt-6.3-astra')).toBeNull();
     expect(DEFAULT_CODEX_FALLBACK_MODEL).toBe('gpt-6.3-astra');
 
+    // factory.md links to docs/first-use-check.md and docs/model-policy.md without hardcoding model IDs.
+    const firstUseDoc = fs.readFileSync(path.join(ROOT, 'docs', 'first-use-check.md'), 'utf8');
+    expect(firstUseDoc).toContain('gpt-6.3-astra');
+    expect(firstUseDoc).not.toContain('gpt-6.2-astra');
     const factoryMd = fs.readFileSync(path.join(ROOT, 'capy', 'skill', 'gstack', 'factory.md'), 'utf8');
-    expect(factoryMd).toContain('gpt-6.3-astra');
+    expect(factoryMd).toContain('docs/first-use-check.md');
     expect(factoryMd).not.toContain('gpt-6.2-astra');
+    expect(factoryMd).not.toContain('gpt-6.3-astra');
   });
 });

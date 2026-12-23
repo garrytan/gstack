@@ -99,6 +99,8 @@ describe("resolveMemoryIngestSources (#2922)", () => {
       "transcript": "/home/u/.claude/projects/x/s.jsonl",
       "eureka": "analytics/eureka.jsonl",
       "learning": "projects/acme/learnings.jsonl",
+      "decision": "projects/acme/decisions.jsonl",
+      "checkpoint": "projects/acme/checkpoints/2026-01-01-wip.md",
       "timeline": "projects/acme/timeline.jsonl",
       "ceo-plan": "projects/acme/ceo-plans/plan.md",
       "design-doc": "projects/acme/u-main-design-20260101.md",

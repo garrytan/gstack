@@ -53,6 +53,7 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 | `/modernize` | release + deploy |
 | `/canary` | release + deploy |
 | `/landing-report` | release + deploy |
+| `/merge-queue` | release + deploy |
 | `/document-release` | release + deploy |
 | `/document-generate` | release + deploy |
 | `/setup-deploy` | release + deploy |
@@ -63,6 +64,7 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 | `/retro` | operational + memory |
 | `/health` | operational + memory |
 | `/ci-audit` | operational + memory |
+| `/complexity-killer` | operational + memory |
 | `/captain` | operational + memory |
 | `/benchmark` | operational + memory |
 | `/ubicloud` | operational + memory |

@@ -8,6 +8,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, renderMode, repoVisibility, type ApprovalRow, type Env } from './approval-record';
+import { isAuthoritativeForChannel } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON } from './security-findings';
 import { rowFindingMatchesOpenId } from './review-ledger-id';
@@ -65,6 +66,9 @@ export const repoRuledNotes = (notes: RuledNote[], cwd: string, env: Env = proce
 /** OWNER_REF in words, for the refusals and help that name it; a refusal never echoes the rejected ref, which may hold anything (#4718). */
 export const OWNER_REF_SHAPE = '<thread code>:<message id or timestamp>, where the thread code is an uppercase letter, then uppercase letters or digits, a dash and a number from 1, and the message part starts with a letter or digit (GSTA-36:2026-11-19T12:29:59Z)';
 const RED_TEAM = /:(?:red-team|cross-cutting)$/i;
+/** True only when a finding's security status comes solely from a trailing :red-team / :cross-cutting tag, never an inner security/auth/secret/cross-cutting segment. */
+export const isRedTeamOnlyFinding = (finding: string): boolean =>
+  isSecurityFinding(finding) && RED_TEAM.test(finding) && !isSecurityFinding(finding.replace(RED_TEAM, ''));
 
 /** Legacy and neutral category suffix aliases for a finding fingerprint (`:red-team` <-> `:cross-cutting`). */
 export function fingerprintAliases(fp: string): string[] {
@@ -85,7 +89,7 @@ export function ruledNotes(rows: readonly ApprovalRow[]): RuledNote[] {
     byFinding.delete(key);
     const source = r.source.split(' ');
     const relayed = source.find(t => t.startsWith('relayed:'))?.slice('relayed:'.length);
-    const notSecurity = source.includes('not-security') && RED_TEAM.test(finding);
+    const notSecurity = source.includes('not-security') && isRedTeamOnlyFinding(finding);
     byFinding.set(key, { finding, head, by: r.by, reason: ask[3]!, at: r.recorded_at, approval: r.id, ...(relayed && OWNER_REF.test(relayed) ? { relayed } : {}), ...(notSecurity ? { not_security: true as const } : {}) });
   }
   return [...byFinding.values()];
@@ -116,7 +120,7 @@ function hasPossibleApprovalsStore(cwd: string, env: Env, explicitBranch?: strin
 export function readRuledNotes(cwd: string, env: Env = process.env, branch?: string): RuledNote[] {
   if (!hasPossibleApprovalsStore(cwd, env, branch)) return [];
   const loc = locate({ cwd, env, ...(branch ? { branch } : {}) });
-  return 'code' in loc ? [] : ruledNotes(readRecord(loc).rows);
+  return 'code' in loc ? [] : ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env)));
 }
 
 /**
@@ -125,7 +129,7 @@ export function readRuledNotes(cwd: string, env: Env = process.env, branch?: str
  * written without the `:red-team` fingerprint tail the public-text guards refuse.
  */
 export const publicRuledNote = (n: RuledNote): RuledNote => !isSecurityFinding(n.finding) ? n
-  : n.not_security && RED_TEAM.test(n.finding) ? { ...n, finding: n.finding.replace(RED_TEAM, ' (red-team, ruled not security class)') }
+  : n.not_security && isRedTeamOnlyFinding(n.finding) ? { ...n, finding: n.finding.replace(RED_TEAM, ' (red-team, ruled not security class)') }
   : { ...n, finding: REDACTED_FINDING, reason: REDACTED_REASON };
 
 /**
@@ -183,7 +187,7 @@ export function ruledEdits(cwd: string, paths: readonly string[], now: string, e
   for (const p of paths) {
     const why = edits.filter(n => n.finding === `edit:${p}`).map(n => [n, refusal(n, p)] as const);
     const ok = why.filter(([, w]) => !w).at(-1);
-    if (ok) ruled.set(p, ok[0]); else if (why.length) refused.push(`${p} (${why.at(-1)![1]}; keep the edit and run /gstack-ship again, docs/ship-policy.md#ruled-edits)`);
+    if (ok) ruled.set(p, ok[0]); else if (why.length) refused.push(`${p} (${why.at(-1)![1]}; docs/ship-policy.md#ruled-edits)`);
   }
   return { ruled, refused };
 }
@@ -239,7 +243,7 @@ export function shiftedRulings(cwd: string, open: readonly unknown[], rows: read
     const id = typeof o === 'string' ? o : (o as any)?.id, fp = typeof o === 'string' ? o : (o as any)?.fingerprint;
     const m = typeof id === 'string' && typeof fp === 'string' ? /^(.+):[1-9]\d*:([^:\s]+)$/.exec(fp) : null;
     if (!m) continue;
-    const raisedAt = rows.filter(r => typeof r?.commit_full === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(r.commit_full) && Array.isArray(r.findings)
+    const raisedAt = rows.filter(r => isAuthoritativeForChannel(r) && typeof r?.commit_full === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(r.commit_full) && Array.isArray(r.findings)
       && r.findings.some((f: any) => f && f.action === 'open' && f.fingerprint === fp && rowFindingMatchesOpenId(r, f, id, fp))).at(-1)?.commit_full as string | undefined;
     const note = raisedAt && notes.find(n => n.finding !== fp && n.finding.startsWith(`${m[1]}:`) && n.finding.endsWith(`:${m[2]}`) && onHead(n.head) && shiftedFinding(cwd, n.finding, n.head, raisedAt) === fp);
     if (note) out.push({ finding: fp, head: note.head, line: `RULED_SHIFT: ${id} is ${note.finding} ruled at ${note.head.slice(0, 12)} (approval ${note.approval}); only lines above it changed by ${raisedAt!.slice(0, 12)}, so the ruling covers it` });

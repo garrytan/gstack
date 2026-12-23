@@ -12,6 +12,8 @@ import { gitArgvIn } from './helpers/scratch-repo';
 import { buildRow, type ApprovalRow } from '../lib/approval-record';
 import { GATE_SOURCE, gateDispositionDigest, gateDispositionRow, gateDispositions } from '../lib/gate-dispositions';
 import { RECEIPT_RE } from '../lib/plan-reality';
+import { SHA } from '../lib/review-clean-row-dedupe';
+import { recordTaskSnapshot } from '../lib/review-task-continuity';
 import { extractDirectSubjectShas, extractFallbackRevertShas } from '../lib/retro-second-look-parse';
 import { ruledNotes } from '../lib/ruled-notes';
 import { testLaneExceptionRow, testLaneExceptions } from '../lib/test-lane-exception';
@@ -61,6 +63,10 @@ test('a run manifest and a dismissal record take a 40- or 64-hex commit and no l
     expect(validateRunManifest({ head: id, base_sha: id, manifest_sha: computeManifestSha({ head: id, base_sha: id }) }).ok).toBe(ok);
     expect(validateDismissalRecord({ ...dismissal, created_at_commit: id }).ok).toBe(ok);
   }
+});
+
+test('a review row names a 40- or 64-hex commit and no length between', () => {
+  for (const [n, ok] of [[40, true], [64, true], [50, false]] as const) expect(SHA.test('f'.repeat(n))).toBe(ok);
 });
 
 const tmps: string[] = [];
@@ -119,5 +125,20 @@ describe('a SHA-256 repository', () => {
     const r = runScriptSync(path.join(import.meta.dir, '..', 'bin', 'gstack-approvals'), ['add', '--ask', `Authorize read-only final verification review at ${head}`, '--scope', `read_only_review ${head}`, '--words', 'one read-only pass', '--by', 'Captain Reviewer'], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
     expect(r.status, String(r.stderr)).toBe(0);
     expect(readAuthorizedReadOnlyReview(dir, env, 'feat/ro', head)?.head).toBe(head);
+  });
+
+  test('a review task snapshot binds a 64-hex head, tree and merge base', () => {
+    const { dir, env, git, commit } = setup();
+    const base = commit(1);
+    git('checkout', '-q', '-b', 'feat/task');
+    const head = commit(2);
+    const log = (...args: string[]) => runScriptSync(path.join(import.meta.dir, '..', 'bin', 'gstack-review-log'), args, { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
+    const start = log('--start', 'review');
+    expect(start.status, String(start.stderr)).toBe(0);
+    const row = log(JSON.stringify({ skill: 'review', status: 'clean', critical: 0, findings: [], completed: true, converged: true }), '--finish', String(start.stdout).trim());
+    expect(row.status, String(row.stderr)).toBe(0);
+    const snap = recordTaskSnapshot(dir, env, { taskId: 'T-1', base: 'main' });
+    expect(JSON.stringify(snap)).toContain(`"head":"${head}"`);
+    expect(JSON.stringify(snap)).toContain(`"merge_base":"${base}"`);
   });
 });

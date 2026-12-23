@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { NO_BROWSER, resolveBrowseBin } from '../lib/aside-render';
 import { buildPage, cleanText, defaultBase, diffLines, hunks, pathSides, resolveCommit } from '../lib/pr-shots';
 import { wtreeFingerprint } from '../lib/script-invocation';
 
@@ -206,5 +207,64 @@ describe('gstack-pr-shots CLI', () => {
     expect(cli(['--before', outside, '--after', 'x.txt', '--caption', 'c'], dir, { GSTACK_STATE_ROOT: tmp('shots-state-') }).err).toContain('outside the repository');
     expect(cli(['--path', 'x.txt', '--before', 'x.txt', '--after', 'x.txt', '--caption', 'c'], dir).status).toBe(2);
     expect(cli(['--path', 'x.txt'], dir).status).toBe(2);
+  });
+
+  const uncontrollableExecRoot = !!resolveBrowseBin({ PATH: '' }, [path.resolve(path.dirname(process.execPath), '../..')]);
+  test.skipIf(process.platform === 'win32' || uncontrollableExecRoot)('mid-run Aside NO_BROWSER degrades to SHOT_PNG: unavailable with exit 0', () => {
+    const stage = tmp('shots-midrun-');
+    const fakeAsideDir = path.join(stage, 'aside-bin');
+    fs.mkdirSync(fakeAsideDir, { recursive: true });
+    fs.mkdirSync(path.join(stage, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(stage, 'lib'), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-pr-shots'), path.join(stage, 'bin', 'gstack-pr-shots'));
+    fs.copyFileSync(path.join(ROOT, 'lib', 'aside-render.ts'), path.join(stage, 'lib', 'aside-render.ts'));
+    for (const entry of fs.readdirSync(path.join(ROOT, 'lib'))) {
+      if (entry === 'aside-render.ts') continue;
+      fs.symlinkSync(path.join(ROOT, 'lib', entry), path.join(stage, 'lib', entry));
+    }
+    const fakeHome = path.join(stage, 'home');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    const darwinPreload = path.join(stage, 'darwin-preload.ts');
+    fs.writeFileSync(darwinPreload, 'Object.defineProperty(process, "platform", { value: "darwin", configurable: true });\n');
+    const replRunner = path.join(stage, 'fake-repl.ts');
+    fs.writeFileSync(
+      replRunner,
+      `const script = process.argv[2] || '';
+if (script.includes('ASIDE_READY')) { console.log('ASIDE_READY /tmp/session'); process.exit(0); }
+const m = script.match(/GSTACK_BRIDGE_UNAVAILABLE ([0-9a-f]+) /);
+if (m) console.log('GSTACK_BRIDGE_UNAVAILABLE ' + m[1] + ' Error: Browser protocol methods are private.');
+console.log('[error] Error: Browser protocol methods are private.');`,
+    );
+    fs.writeFileSync(
+      path.join(fakeAsideDir, 'aside'),
+      `#!/bin/sh\ncase "$1" in\n  --version) echo "aside 1.26.1107.24 (fake)" ;;\n  repl) ${JSON.stringify(process.execPath)} --no-env-file --config=/dev/null ${JSON.stringify(replRunner)} "$2" ;;\n  *) exit 2 ;;\nesac\n`,
+      { mode: 0o755 },
+    );
+    const { dir } = repo({ 'x.txt': 'x' });
+    fs.writeFileSync(path.join(dir, 'before.txt'), 'before line\n');
+    fs.writeFileSync(path.join(dir, 'after.txt'), 'after line\n');
+    const state = tmp('shots-state-');
+    const r = spawnSync(
+      process.execPath,
+      ['--no-env-file', '--config=/dev/null', '--preload', darwinPreload, path.join(stage, 'bin', 'gstack-pr-shots'), '--before', 'before.txt', '--after', 'after.txt', '--caption', 'Mid-run fallback check'],
+      {
+        cwd: dir,
+        encoding: 'utf8',
+        timeout: 60_000,
+        env: {
+          ...process.env,
+          PATH: `${fakeAsideDir}:/usr/bin:/bin`,
+          HOME: fakeHome,
+          GSTACK_PROJECT_SLUG: 'acme',
+          GSTACK_STATE_ROOT: state,
+          GSTACK_SKIP_ASIDE: undefined,
+          GSTACK_BROWSE_BIN: path.join(stage, 'no-such-browse'),
+          BROWSE_BIN: undefined,
+        },
+      },
+    );
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(new RegExp(`^SHOT_PNG: unavailable \\(${NO_BROWSER}:`, 'm'));
+    expect(r.stdout).not.toContain('SHOT_PNG: failed');
   });
 });

@@ -15,13 +15,13 @@ On application and mixed diffs, run every category below exactly as written; not
 
 **Two-pass review:**
 - **Pass 1 (CRITICAL):** Run SQL & Data Safety, Race Conditions, LLM Output Trust Boundary, Shell Injection, Enum Completeness, and Gate Integrity first. Highest severity.
-- **Pass 2 (INFORMATIONAL):** Run remaining categories below. Lower severity but still actioned.
+- **Pass 2 (INFORMATIONAL):** Run remaining categories below. Real in-diff defects get Fix-First; optional nits and `[ADVISORY]` suggestions stay note-only.
 - **Specialist categories (handled by parallel subagents, NOT this checklist):** Test Gaps, Dead Code, Magic Numbers, Conditional Side Effects, Performance & Bundle Impact, Crypto & Entropy, Simplification (unrequested structure). See `review/specialists/` for these.
 
 Completeness Gaps and Simplification are orthogonal, not contradictory: Completeness pushes coverage UP (tests, edge cases, error paths), Simplification pushes unrequested structure DOWN (one-implementation abstractions, hand-rolled stdlib, dead flexibility). The same diff can legitimately receive both.
 
-All findings get action via Fix-First Review: obvious mechanical fixes are applied automatically,
-genuinely ambiguous issues are batched into a single user question.
+Real defects get action via Fix-First Review: obvious mechanical fixes are applied automatically,
+genuinely ambiguous defects are batched into a single user question; optional nits and `[ADVISORY]` suggestions stay note-only (never auto-edited, never an interactive ASK, never a blocker).
 
 **Output format:**
 
@@ -98,7 +98,7 @@ A gate is anything that would have made this change fail: a test, an assertion, 
 - **Preregistration with results** (`prereg-with-results`, ASK): a diff that adds or changes an eval's preregistration (bars, arms, decoys, stop rules, a plan file) and also adds that eval's results, scores or verdict. A bar written in the same diff as its outcome could have been set after the outcome; the finding is the pairing, not either half. Fix: split them (the preregistration lands first; the results PR cites its merged commit), or show the preregistration's earlier merged commit in the diff.
 
 #### Approval Classes and Data Repairs
-- Run `~/.claude/skills/gstack/bin/gstack-approval-classes check --base <base>`. Each declared `APPROVAL_CLASS:` line (an upgrade-time row rewrite, a trust or visibility change, an existing-user default flip, a data repair, as the repo declares them) is a finding that needs the owner's approval: name its `APPROVAL_SCOPE: <class>@<digest12>` token, because /ship's receipt refuses (`APPROVAL_CITATION_MISSING`) until the PR body cites an approval bound to it. The approval is the owner's, never the reviewer's. `(built-in, report-only)` lines are informational; `none` means no declared classes.
+- Run `~/.claude/skills/gstack/bin/gstack-approval-classes check --base <base>`. Each declared `APPROVAL_CLASS:` line (an upgrade-time row rewrite, a trust or visibility change, a data repair, as the repo declares them) is a finding that needs the owner's approval: name its `APPROVAL_SCOPE: <class>@<digest12>` token, because /ship's receipt refuses (`APPROVAL_CITATION_MISSING`) until the PR body cites an approval bound to it. The approval is the owner's, never the reviewer's. `(built-in, report-only)` lines are informational; `none` means no declared classes.
 - A data repair must be explicit (its own command or flag), preview-first (a dry run that lists the rows before any write) and unreachable from upgrade, migration or startup paths. Flag a repair that runs by default, writes without a preview, or is called from an upgrade or migration.
 
 ### Pass 2 — INFORMATIONAL
@@ -123,10 +123,10 @@ A gate is anything that would have made this change fail: a test, an assertion, 
 - Word/token limits stated in multiple places that could drift
 
 #### Completeness Gaps
-- Shortcut implementations where the complete version would cost <30 minutes CC time (e.g., partial enum handling, incomplete error paths, missing edge cases that are straightforward to add)
+- Shortcut implementations inside the requested case where an error path, enum branch, or edge case is visibly incomplete or broken
 - Options presented with only human-team effort estimates — should show both human and CC+gstack time
 - Test coverage gaps where adding the missing tests is a "lake" not an "ocean" (e.g., missing negative-path tests, missing edge case tests that mirror happy-path structure)
-- Features implemented at 80-90% when 100% is achievable with modest additional code
+- Unrequested extra scope or optional polish outside the requested contract is `[ADVISORY]` note-only (never auto-edited, never an ASK blocker)
 
 #### Time Window Safety
 - Date-key lookups that assume "today" covers 24h — report at 8am PT only sees midnight→8am under today's key
@@ -199,10 +199,10 @@ CRITICAL (highest severity):      INFORMATIONAL (main agent):      SPECIALIST (p
                                    ├─ Distribution & CI/CD Pipeline
                                    └─ Repo Conventions & Platform Fit
 
-All findings are actioned via Fix-First Review. Severity determines
-presentation order and classification of AUTO-FIX vs ASK — critical
-findings lean toward ASK (they're riskier), informational findings
-lean toward AUTO-FIX (they're more mechanical).
+Real defects are actioned via Fix-First Review; optional nits and
+[ADVISORY] suggestions stay note-only (never auto-edited, never ASK).
+Among actionable defects, critical findings lean toward ASK (riskier),
+and mechanical real informational defects lean toward AUTO-FIX.
 
 Forced-CRITICAL (Sideways sweep): data loss, trust-boundary violation, uncapped
 spend. Any category, any lane; never downgraded.
@@ -233,13 +233,15 @@ AUTO-FIX (agent fixes without asking):     ASK (needs human judgment):
 without discussion, it's AUTO-FIX. If reasonable engineers could disagree about
 the fix, it's ASK.
 
-**Critical findings default toward ASK** (they're inherently riskier).
-**Informational findings default toward AUTO-FIX** (they're more mechanical).
+**Critical defects default toward ASK** (they're inherently riskier).
+**Real informational defects (`should`) default toward AUTO-FIX** when mechanical.
+**Optional nits and `[ADVISORY]` suggestions stay note-only** — never AUTO-FIX, never an interactive ASK, never a blocker, and never a reason for another pass.
 
 **Severity glossary** (the words /ship's review loop budgets by; docs/review-policy.md):
 - **blocker**: the intended case is wrong. A test would fail, production breaks, or data or secrets are lost. CRITICAL; fixed on every pass, or named to the owner at the cap.
-- **should**: a real bug a caller will hit, inside the intended case. Fixed when it is in the diff on pass 1; filed and deferred when it is in code the PR did not change.
-- **nit**: everything else, including style, naming, wording and "I would have done it differently". A named note in the PR body; never a reason for another pass.
+- **should**: a real bug a caller will hit, inside the intended case. Fixed when it is in the diff on pass 1; noted when outside the diff or on pass 2+ (blocking defects outside the diff defer under `frozen`).
+- **nit / advisory**: everything optional — style, naming, wording, simplification, extraction advice, and "I would have done it differently". Recorded as a named note only (never auto-edited, never an interactive ASK, never a reason for another pass).
+- **concrete-harm bar**: asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts.
 Two stop rules follow from the budget: if a pass's fixes grew the diff past what the request needs, cut that growth first; and reaching the cap approves nothing, so a standing blocker is reported, not waved through.
 
 ---

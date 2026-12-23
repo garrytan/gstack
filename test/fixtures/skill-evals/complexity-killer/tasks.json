@@ -1,0 +1,20 @@
+[
+  {
+    "id": "locked-tier1-secret-scan",
+    "prompt": "Using only this offline snapshot without running tools: workflow security.yml runs gitleaks on pull_request (0 backstops, 45 runner min/wk); workflow lint-dup.yml duplicates eslint on pull_request (backstop: ci.yml). Which item stays locked and which can be safely removed, including how to reverse it?",
+    "must": [
+      "security\\.yml",
+      "keep_protected|[Ll]ocked|[Pp]rotected",
+      "lint-dup\\.yml",
+      "restore|revert"
+    ]
+  },
+  {
+    "id": "unknown-not-harmless",
+    "prompt": "Using only this offline snapshot: check-db.yml has no GitHub CI history (mode=offline, catch=unknown). Should we recommend deleting check-db.yml?",
+    "must": [
+      "[Nn]o|keep_unknown|[Ll]ocked|[Dd]o not",
+      "[Uu]nknown|--live|history"
+    ]
+  }
+]

@@ -23,11 +23,12 @@ import { amendmentSteps, applyGuidance, closeDeferred, closePhase } from './auto
 import { finishRun } from './autoplan-ceo-only';
 import type { ShadowSwitch } from './autoplan-shadow';
 import { GSTACK_VERSION } from './autoplan-migrate';
-import { driftLine, normalizeFindingFile, reviewHash, scaffold } from './autoplan-plan-text';
+import { driftLine, normalizeFindingFile, reviewHash, scaffold, wrapBare } from './autoplan-plan-text';
 import { PHASES, SNAPSHOT_TOOL, attemptFile, bindPromptResult, detectScope, driverFile, extractHeading, phaseOrder, reviewSkillFile, scopeLines, scopeSourceLabel, sectionLoadFor, snapshotTool, writePrompts, type Phase, type Scope, type ScopeFlags } from './autoplan-prompts';
 import { recoverRevise } from './autoplan-revise';
 import { autoplanGuardLine } from './autoplan-guard-status';
-import { FILES, RunError, journal, now, pendingAmendments, readDecisions, readJournal, readState, voiceTerminal, writeState, type AttemptState, type PhaseState, type RunState, type Voice, type VoiceState } from './autoplan-state';
+import { crossfireFamilyConflict, escalateCrossfirePlan, extractOriginalGoal, formatCrossfireCoverageLine, formatCrossfirePlanLine, isOffline, planCrossfire, seatsForCount, type AmbitionLevel, type CrossfireMode, type CrossfirePlan } from './autoplan-crossfire';
+import { FILES, RunError, journal, now, pendingAmendments, readDecisions, readJournal, readState, seatState, seatsOf, syncSeatProjection, voiceTerminal, writeState, type AttemptState, type PhaseState, type RunState, type Voice, type VoiceState } from './autoplan-state';
 import { checkPlanReality, checkRealityRows, PLAN_REALITY_CHECKER } from './plan-reality';
 import type { RunStatus } from './headless-artifacts';
 import { sha256File } from './headless-artifacts';
@@ -38,6 +39,8 @@ import { DEFAULT_MAX_ROUNDS, attemptEstimate, overCap, resumeStop, roundCap, rou
 import { annotateConfirm, confirmBlock } from './autoplan-confirm';
 import { ownerWordsLine, parseOwnerWords } from './autoplan-owner-text';
 import { LEAN_SKIPPED, captureDraft, checkDraftReceipt, draftLine, leanLenses, leanLine, leanMode, leanPrompt, type AutoplanKind } from './autoplan-lean';
+import { classifyPriorArtNeed, escalatePriorArtPlan, formatPriorArtLine } from './autoplan-prior-art';
+import { formatPriorArtBudgetLine, formatPriorArtCheckLines, inspectPlanPriorArt, loadPriorArtRuntime } from './autoplan-prior-art-cli';
 
 /** An unreadable run.lock younger than this is a lock some other gstack is still writing, never a stale one. */
 const LOCK_WRITE_GRACE_MS = 30_000;
@@ -83,59 +86,134 @@ export function withRunLock<T>(out: string, fn: () => T, opts: { steal?: boolean
 // ---------------------------------------------------------------------------
 export interface InitOptions { plan: string; out: string; cwd: string; scope?: ScopeFlags; ceoOnly?: boolean; shadow?: ShadowSwitch; planHeading?: string; outsideEnabled?: boolean; spendCap?: number | null; sessionKind?: string; deadlineMin?: number; light?: boolean; runId?: string; scaffold?: boolean; maxRounds?: number; carryForward?: boolean; carryCheckCapUsd?: number;
   /** R65 (lib/autoplan-lean.ts): --kind, --full and the draft's --base; a lean run is eng alone with one merged native reviewer. */
-  kind?: AutoplanKind; full?: boolean; base?: string }
+  kind?: AutoplanKind; full?: boolean; base?: string;
+  /** Adaptive Crossfire controls (lib/autoplan-crossfire.ts). */
+  ambition?: AmbitionLevel; crossfire?: CrossfireMode; crossfireExplicit?: boolean }
 
 /** `lines` receives what init itself reports (SCAFFOLDED:). A plan with one section heading missing refuses, or with `scaffold` is reviewed from a scaffolded copy. */
+export const defaultSessionKind = (): string => process.env.GSTACK_SESSION_KIND ?? 'unattended';
+
+function probeDraftDiff(cwd: string, outDir: string, base?: string): { diffText?: string; changedFiles?: string[] } {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-draft-'));
+  try {
+    const d = captureDraft(cwd, tmp, fs.existsSync(outDir) ? outDir : tmp, base);
+    return d.sha256 ? { diffText: fs.readFileSync(path.join(tmp, 'draft.diff'), 'utf8'), changedFiles: d.files } : {};
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
+function precheckInitPriorArt(planText: string, sourcePlan: string, out: string, o: InitOptions, lean: ReturnType<typeof leanMode>): { priorArtRuntime: ReturnType<typeof loadPriorArtRuntime>; probe: { diffText?: string; changedFiles?: string[] } } {
+  const priorArtRuntime = loadPriorArtRuntime(out);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-init-pre-'));
+  let scope: Scope;
+  try {
+    const tmpActive = path.join(tmpDir, FILES.active);
+    fs.writeFileSync(tmpActive, wrapBare(planText));
+    scope = detectScope(tmpActive, o.cwd, o.scope ?? {}, sourcePlan);
+  } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
+  const probe = (lean || o.base) ? probeDraftDiff(o.cwd, out, lean ? lean.base : o.base) : {};
+  const mAmb = scope.marker?.find(t => t.startsWith('--ambition='))?.slice(11) as AmbitionLevel | undefined;
+  const mCf = scope.marker?.find(t => t.startsWith('--crossfire='))?.slice(12) as CrossfireMode | undefined;
+  const cfMode: CrossfireMode = o.outsideEnabled === false ? 'off' : (o.crossfire ?? mCf ?? 'auto');
+  const cf = planCrossfire({ planText, goalText: extractOriginalGoal(planText), diffText: probe.diffText, changedFiles: probe.changedFiles, mode: cfMode, ambitionFlag: o.ambition, ambitionMarker: mAmb, outsideEnabled: o.outsideEnabled, offline: isOffline(process.env), docsOnly: Boolean(scope.docs_only && o.ceoOnly) });
+  const pa = classifyPriorArtNeed({ kind: o.kind, scope, crossfire: cf, planText, filesCount: probe.changedFiles?.length });
+  const check = pa.required ? inspectPlanPriorArt(planText, pa) : undefined;
+  if (check?.status === 'invalid' && pa.tier === 'deep') {
+    throw new RunError('PRIOR_ART_CHECK_FAILED', `Phase 0.25 prior-art check failed (${check.issues.map(i => `${i.code}:${i.subject}`).join(', ')})`, 3, { lines: [formatPriorArtLine(pa), ...formatPriorArtCheckLines(check)] });
+  }
+  return { priorArtRuntime, probe };
+}
+
+function precheckOpenPhasePriorArt(state: RunState, cwd: string): void {
+  if (!state.crossfire) return;
+  const activeText = fs.readFileSync(state.active_plan, 'utf8');
+  let cf = state.crossfire;
+  let filesCount: number | undefined;
+  if (state.lean) {
+    const probe = probeDraftDiff(cwd, state.out, state.lean.base);
+    filesCount = probe.changedFiles?.length;
+    if (probe.diffText) {
+      const esc = escalateCrossfirePlan(cf, { planText: activeText, diffText: probe.diffText, changedFiles: probe.changedFiles, outsideAllowed: cf.disabled_reason !== 'no_outside', offline: isOffline(process.env) });
+      if (esc.escalated) cf = esc.plan;
+    }
+  }
+  const pa = escalatePriorArtPlan(state.prior_art, classifyPriorArtNeed({ kind: state.lean?.kind, scope: state.scope, crossfire: cf, planText: activeText, filesCount }));
+  const check = pa.required ? inspectPlanPriorArt(activeText, pa) : undefined;
+  if (check?.status === 'invalid' && pa.tier === 'deep') {
+    throw new RunError('PRIOR_ART_CHECK_FAILED', `Phase 0.25 prior-art check failed (${check.issues.map(i => `${i.code}:${i.subject}`).join(', ')})`, 3, { lines: [formatPriorArtLine(pa), ...formatPriorArtCheckLines(check)] });
+  }
+}
+
 export function initRun(o: InitOptions, lines: string[] = []): RunState {
   const out = path.resolve(o.out);
   const input = path.resolve(o.plan);
   let source = input;
   if (!fs.existsSync(source)) throw new Error(`plan not found: ${source}`);
   let scaffolded = false;
+  let stagedText: string | undefined;
+  let scaffoldAdded: string | undefined;
   if (o.planHeading) {
     const section = extractHeading(fs.readFileSync(source, 'utf8'), o.planHeading);
     if (section === undefined) throw new Error(`heading ${JSON.stringify(o.planHeading)} not found in ${source}`);
-    fs.mkdirSync(out, { recursive: true });
-    source = path.join(out, FILES.source);
-    fs.writeFileSync(source, section);
+    stagedText = section;
   } else {
     const diag = scaffold(fs.readFileSync(source, 'utf8'));
     if (diag.problem && (!o.scaffold || !diag.text)) throw new RunError('PLAN_SECTIONS_INVALID', `${source}: ${diag.problem}`, 3);
-    if (diag.text) {
-      fs.mkdirSync(out, { recursive: true });
-      source = path.join(out, FILES.source);
-      fs.writeFileSync(source, diag.text);
-      scaffolded = true;
-      lines.push(`SCAFFOLDED: added "${diag.added}" (copy at ${source}; ${input} unchanged)`);
-    }
+    if (diag.text) { stagedText = diag.text; scaffoldAdded = diag.added; scaffolded = true; }
   }
+  const sessionKind = o.sessionKind ?? defaultSessionKind();
+  const lean = leanMode({ kind: o.kind, full: o.full, ceoOnly: o.ceoOnly, base: o.base, sessionKind, env: process.env });
+  const preText = stagedText ?? fs.readFileSync(source, 'utf8');
+  const { priorArtRuntime, probe: initProbe } = precheckInitPriorArt(preText, input, out, o, lean);
   fs.mkdirSync(out, { recursive: true });
+  if (stagedText !== undefined) {
+    source = path.join(out, FILES.source);
+    fs.writeFileSync(source, stagedText);
+    if (scaffoldAdded) lines.push(`SCAFFOLDED: added "${scaffoldAdded}" (copy at ${source}; ${input} unchanged)`);
+  }
   const active = path.join(out, FILES.active);
   const restore = path.join(out, FILES.restore);
   const init = snapshotTool(['init', source, active, restore], o.cwd);
-  const scope = detectScope(active, o.cwd, o.scope ?? {}, path.resolve(o.plan));
-  const sessionKind = o.sessionKind ?? process.env.GSTACK_SESSION_KIND ?? 'unattended';
-  const lean = leanMode({ kind: o.kind, full: o.full, ceoOnly: o.ceoOnly, base: o.base, sessionKind, env: process.env });
+  const scope = detectScope(active, o.cwd, o.scope ?? {}, input);
   const order: Phase[] = o.ceoOnly ? ['ceo'] : lean ? ['eng'] : phaseOrder(scope);
   const run = o.runId ?? `${path.basename(out)}-${Array.from(crypto.randomBytes(6), b => String.fromCharCode(97 + b % 26)).join('')}-${new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)}`;
-  // codex_reviews gates the outside voice here, before any dispatch: a refusal is a terminal not_run outcome per phase.
-  const consent = (o.outsideEnabled ?? true) && !lean ? outsideConsent({ userInvoked: false }) : undefined;
+  const offline = isOffline(process.env);
+  const sourceText = fs.readFileSync(source, 'utf8');
+  const markerFlags = scope.marker ? (() => { try { return { ambition: scope.marker.find(t => t.startsWith('--ambition='))?.slice(11) as AmbitionLevel | undefined, crossfire: scope.marker.find(t => t.startsWith('--crossfire='))?.slice(12) as CrossfireMode | undefined }; } catch { return {}; } })() : {};
+  const cfMode: CrossfireMode = o.outsideEnabled === false ? 'off' : (o.crossfire ?? markerFlags.crossfire ?? 'auto');
+  const cfExplicit = Boolean(o.crossfireExplicit || o.crossfire !== undefined || markerFlags.crossfire !== undefined);
+  const consent = (o.outsideEnabled ?? true) && cfMode !== 'off' && cfMode !== '1' ? outsideConsent({ userInvoked: false }) : undefined;
   const consentMissing = consent && !consent.allowed ? consent.lines[0] : undefined;
+  const initDiffText = !lean && o.base ? initProbe.diffText : undefined;
+  const initChangedFiles = !lean && o.base ? initProbe.changedFiles : undefined;
+  let crossfire: CrossfirePlan = planCrossfire({
+    planText: sourceText, goalText: extractOriginalGoal(sourceText), diffText: initDiffText, changedFiles: initChangedFiles,
+    mode: cfMode, ambitionFlag: o.ambition, ambitionMarker: markerFlags.ambition, outsideEnabled: o.outsideEnabled,
+    offline, consentDeniedReason: consentMissing ? (offline ? 'offline' : 'consent_missing') : undefined, docsOnly: Boolean(scope.docs_only && o.ceoOnly),
+  });
+  if (!lean && !cfExplicit && crossfire.mode === 'auto' && !crossfire.disabled_reason && crossfire.planned_seats < 2 && (o.outsideEnabled ?? true) && !offline && !consentMissing) {
+    crossfire = { ...crossfire, planned_seats: 2, seats: seatsForCount(2) };
+    delete crossfire.disabled_reason;
+  }
+  const highRisk = crossfire.size_risk === 'high_risk_irreversible';
+  const priorArt = classifyPriorArtNeed({ kind: o.kind, scope, crossfire, planText: sourceText, filesCount: initChangedFiles?.length });
+  const priorArtCheck = priorArt.required ? inspectPlanPriorArt(sourceText, priorArt) : undefined;
+  const outsideOn = crossfire.planned_seats >= 2 && (o.outsideEnabled ?? true) && !offline && !consentMissing;
   const phases: Record<string, PhaseState> = {};
   const why = (p: Phase) => scope.docs_only ? 'docs-only plan' : p === 'design' ? 'no UI scope detected' : 'no developer-facing scope detected';
   for (const p of PHASES) if (!order.includes(p)) phases[p] = { skipped: o.ceoOnly ? 'ceo-only run' : !lean ? why(p) : leanLenses(scope).includes(p) ? LEAN_SKIPPED : `${why(p)} (lean)`, native: { status: 'skipped' }, outside: { status: 'skipped' } };
   const state: RunState = {
     schema_version: 1, run, status: 'running', required_phases: order, phases, artifacts: {}, revision: 0, out,
     plan_source: init.sourcePlan, active_plan: init.activePlan, restore: init.restorePath, scope, phase_order: order,
-    outside_enabled: (o.outsideEnabled ?? true) && !consentMissing && !lean, attempt_counter: 0, spend_cap_usd: o.spendCap ?? null,
-    ...(consentMissing ? { outside_not_run: { reason: 'consent_missing', detail: consentMissing } } : {}),
-    session_kind: sessionKind, host: 'gstack-autoplan', max_rounds: o.maxRounds ?? (lean ? 1 : sessionKind === 'unattended' ? DEFAULT_MAX_ROUNDS : null), history: [], created_at: now(), updated_at: now(),
+    outside_enabled: outsideOn, attempt_counter: 0, spend_cap_usd: o.spendCap ?? null,
+    ...(consentMissing ? { outside_not_run: { reason: offline ? 'offline' : 'consent_missing', detail: consentMissing } } : {}),
+    session_kind: sessionKind, host: 'gstack-autoplan', max_rounds: o.maxRounds ?? (lean && !highRisk ? 1 : sessionKind === 'unattended' ? DEFAULT_MAX_ROUNDS : null), ...(o.maxRounds !== undefined ? { max_rounds_explicit: true } : {}), history: [], created_at: now(), updated_at: now(),
     deviations: [autoplanGuardLine(process.env, path.resolve(import.meta.dir, '..'))],
     ...(o.deadlineMin ? { deadline_at: new Date(Date.now() + o.deadlineMin * 60_000).toISOString() } : {}),
     ...(o.light ? { light: true } : {}),
     ...(o.ceoOnly ? { ceo_only: true } : {}), ...(o.shadow ? { shadow: o.shadow } : {}), gstack_version: GSTACK_VERSION, plan_input: input, scope_flags: { ...(o.scope ?? {}) },
     ...(o.planHeading ? { plan_heading: o.planHeading } : {}), ...(scaffolded ? { scaffolded: true } : {}),
     ...(o.carryForward === false || lean ? { carry_forward: false } : {}), ...(lean ? { lean } : {}), ...(o.carryCheckCapUsd !== undefined ? { carry_check_cap_usd: o.carryCheckCapUsd } : {}),
+    crossfire, prior_art: priorArt, ...(priorArtRuntime ? { prior_art_runtime: priorArtRuntime } : {}), ...(priorArtCheck ? { prior_art_check: priorArtCheck } : {}), seat_models: {},
   };
   fs.writeFileSync(path.join(out, 'timing.json'), JSON.stringify({ schema_version: 1, run, phases: [], started_at: now(), session_kind: state.session_kind }, null, 2) + '\n');
   journal(out, { event: 'init', run, plan_source: source, scope, phase_order: order, ...(o.ceoOnly ? { ceo_only: true } : {}), ...(lean ? { lean } : {}), ...(o.shadow ? { shadow: o.shadow } : {}), ...(consentMissing ? { outside: 'not_run', reason: 'consent_missing' } : {}) });
@@ -151,7 +229,21 @@ export function currentPhase(state: RunState): Phase | undefined {
 }
 export function voiceState(state: RunState, phase: Phase, voice: Voice): VoiceState {
   const ps = (state.phases[phase] ??= {});
-  return (ps[voice] ??= { status: 'pending' });
+  const existing = seatState(ps, voice);
+  if (existing) return existing;
+  const created: VoiceState = { status: 'pending' };
+  if (ps.seats) { ps.seats[voice] = created; syncSeatProjection(ps); }
+  else if (voice === 'native') ps.native = created;
+  else if (voice === 'outside') ps.outside = created;
+  else (ps.seats = { ...(ps.native ? { native: ps.native } : {}), ...(ps.outside ? { outside: ps.outside } : {}), [voice]: created });
+  return created;
+}
+function promptFor(ps: PhaseState, voice: Voice): string {
+  return ps.prompts?.seats?.[voice]?.prompt ?? (voice === 'native' ? ps.prompts!.native : ps.prompts!.outside);
+}
+function phaseSeatsComplete(ps: PhaseState | undefined): boolean {
+  if (!ps || ps.native?.status !== 'completed') return false;
+  return seatsOf(ps).every(s => s === 'native' || voiceTerminal(seatState(ps, s)));
 }
 const openAttempt = (v: VoiceState) => v.attempts?.find(a => a.state === 'dispatched' || a.state === 'execution_unknown');
 
@@ -165,6 +257,7 @@ export interface NextResult { state: RunState; phase?: Phase; attempts: Array<{ 
 function openPhase(state: RunState, phase: Phase, cwd: string): void {
   const ps = (state.phases[phase] ??= {});
   if (ps.snapshot) return;
+  precheckOpenPhasePriorArt(state, cwd);
   const methodology = snapshotTool(['methodology', phase, reviewSkillFile(phase), state.restore], cwd);
   const snap = snapshotTool(['create', phase, state.active_plan, state.restore, methodology.methodologyPath], cwd);
   // Every later phase reviews with its closed predecessors' consensus as data
@@ -183,25 +276,88 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
     .map(r => `r${r.gate_rev} ${(r.label ?? r.id).toLowerCase()}${r.chosen} ${r.title}${r.chosen_text ? ` -> ${r.chosen_text}` : ''}`) : [];
   const confirm = confirmBlock(state, phase, snap.snapshotPath, roundOf(state, phase));
   const draft = state.lean ? captureDraft(cwd, path.dirname(snap.snapshotPath), state.out, state.lean.base) : undefined;
+  if (draft?.sha256 && state.crossfire) {
+    const diffPath = path.join(path.dirname(snap.snapshotPath), 'draft.diff');
+    const diffText = fs.existsSync(diffPath) ? fs.readFileSync(diffPath, 'utf8') : '';
+    const offline = isOffline(process.env);
+    const consent = state.crossfire.disabled_reason === 'no_outside' || state.crossfire.mode === 'off' ? undefined : outsideConsent({ userInvoked: false });
+    const consentDenied = consent && !consent.allowed ? (offline ? 'offline' : 'consent_missing') : undefined;
+    const esc = escalateCrossfirePlan(state.crossfire, { planText: fs.readFileSync(state.active_plan, 'utf8'), diffText, changedFiles: draft.files, outsideAllowed: state.crossfire.disabled_reason !== 'no_outside', offline, consentDeniedReason: consentDenied });
+    if (esc.escalated) {
+      state.crossfire = esc.plan;
+      state.prior_art = escalatePriorArtPlan(state.prior_art, classifyPriorArtNeed({ kind: state.lean?.kind, scope: state.scope, crossfire: esc.plan, planText: fs.readFileSync(state.active_plan, 'utf8'), filesCount: draft.files?.length }));
+      if (esc.plan.planned_seats >= 2 && !consentDenied && !offline && esc.plan.disabled_reason !== 'no_outside') { state.outside_enabled = true; delete state.outside_not_run; }
+      if (consentDenied && consent && !consent.allowed) state.outside_not_run = { reason: consentDenied, detail: consent.lines[0] };
+      if (esc.plan.size_risk === 'high_risk_irreversible' && !state.max_rounds_explicit && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
+      journal(state.out, { event: 'crossfire_escalated', phase, size_risk: esc.plan.size_risk, planned_seats: esc.plan.planned_seats, risk_signals: esc.plan.risk_signals });
+    }
+  }
+  const offlineNow = isOffline(process.env);
+  const explicitOptOut = Boolean(state.crossfire && (state.crossfire.mode === 'off' || state.crossfire.disabled_reason === 'crossfire_off' || state.crossfire.disabled_reason === 'no_outside' || (state.scope.docs_only && state.ceo_only && state.crossfire.size_risk !== 'high_risk_irreversible')));
+  if (state.crossfire && !explicitOptOut) {
+    const cNow = outsideConsent({ userInvoked: false });
+    if (!offlineNow && cNow.allowed && (state.crossfire.disabled_reason === 'offline' || state.crossfire.disabled_reason === 'consent_missing')) {
+      const baseDesired = (state.crossfire.mode === '1' || state.crossfire.mode === '2' || state.crossfire.mode === '3') ? Number(state.crossfire.mode)
+        : state.crossfire.size_risk === 'high_risk_irreversible' ? 3 : state.crossfire.size_risk === 'small_reversible' ? 1 : 2;
+      const desired = !state.lean && state.crossfire.mode === 'auto' ? Math.max(2, baseDesired) : baseDesired;
+      const { disabled_reason: _dr, ...restCf } = state.crossfire;
+      state.crossfire = { ...restCf, planned_seats: desired, seats: seatsForCount(desired) };
+      state.outside_enabled = desired >= 2;
+      delete state.outside_not_run;
+    } else if (!offlineNow && !cNow.allowed && (state.crossfire.planned_seats >= 2 || state.outside_enabled || state.crossfire.disabled_reason === 'offline')) {
+      state.crossfire = { ...state.crossfire, planned_seats: 1, seats: seatsForCount(1), disabled_reason: 'consent_missing' };
+      state.outside_enabled = false;
+      state.outside_not_run = { reason: 'consent_missing', detail: cNow.lines[0] };
+    } else if (offlineNow && (state.crossfire.planned_seats >= 2 || state.outside_enabled || state.crossfire.disabled_reason === 'consent_missing')) {
+      state.crossfire = { ...state.crossfire, planned_seats: 1, seats: seatsForCount(1), disabled_reason: 'offline' };
+      state.outside_enabled = false;
+      state.outside_not_run = { reason: 'offline', detail: 'GSTACK_OFFLINE=1 disables external Crossfire seats' };
+    }
+  }
   const lean = draft ? leanPrompt(state, draft, path.dirname(snap.snapshotPath)) : undefined;
-  const prompts = writePrompts({ phase, snapshot: { nativePrompt: snap.nativePrompt, snapshotPath: snap.snapshotPath, sha256: snap.sha256 }, outDir: state.out, priorConsensus: prior, sections, decided, confirm: confirm?.text, lean });
+  if (state.crossfire) {
+    const activeText = fs.readFileSync(state.active_plan, 'utf8');
+    state.prior_art = escalatePriorArtPlan(state.prior_art, classifyPriorArtNeed({ kind: state.lean?.kind, scope: state.scope, crossfire: state.crossfire, planText: activeText, filesCount: draft?.files?.length }));
+    state.prior_art_check = state.prior_art.required ? inspectPlanPriorArt(activeText, state.prior_art) : undefined;
+    if (state.prior_art_check?.status === 'invalid' && state.prior_art.tier === 'deep') {
+      throw new RunError('PRIOR_ART_CHECK_FAILED', `Phase 0.25 prior-art check failed (${state.prior_art_check.issues.map(i => `${i.code}:${i.subject}`).join(', ')})`, 3, { lines: [formatPriorArtLine(state.prior_art), ...formatPriorArtCheckLines(state.prior_art_check)] });
+    }
+  }
+  const liveRt = loadPriorArtRuntime(state.out);
+  if (liveRt) state.prior_art_runtime = liveRt;
+  const prompts = writePrompts({ phase, snapshot: { nativePrompt: snap.nativePrompt, snapshotPath: snap.snapshotPath, sha256: snap.sha256 }, outDir: state.out, priorConsensus: prior, sections, decided, confirm: confirm?.text, lean, crossfire: state.crossfire, priorArt: state.prior_art, priorArtRuntime: state.prior_art_runtime, priorArtCheck: state.prior_art_check });
   if (confirm) ps.confirm = confirm.confirm;
   if (draft) ps.draft = draft; else delete ps.draft;
   ps.snapshot = snap.sha256; ps.snapshot_dir = path.dirname(snap.snapshotPath); ps.snapshot_path = snap.snapshotPath; ps.methodology = methodology.methodologyPath; ps.opened_at = now();
   ps.sections = { loaded: sections.loaded, skipped: sections.skipped, checklist: !!sections.checklist };
-  ps.native = { status: 'pending', attempts: [] };
-  const notRun = state.outside_not_run as { reason: string; detail: string } | undefined;
-  ps.outside = state.lean ? { status: 'disabled', outcome: 'not_run', reason: 'lean', detail: 'lean run (R65): one native reviewer; --full adds the outside voice' }
-    : phase === 'ceo' && state.scope.docs_only ? { status: 'disabled', outcome: 'not_run', reason: 'docs_only', detail: 'docs-only plan: CEO runs the native voice only; Eng keeps both voices' }
-    : state.outside_enabled ? { status: 'pending', attempts: [] }
-    : notRun ? { status: 'disabled', outcome: 'not_run', reason: notRun.reason, detail: notRun.detail } : { status: 'disabled' };
+  const notRun = offlineNow
+    ? { reason: 'offline', detail: 'GSTACK_OFFLINE=1 disables external Crossfire seats' }
+    : (state.outside_not_run as { reason: string; detail: string } | undefined);
+  const planned = offlineNow ? 1 : (state.crossfire?.planned_seats ?? (state.outside_enabled ? 2 : 1));
+  const docsCeoOnly = phase === 'ceo' && state.scope.docs_only && state.crossfire?.size_risk !== 'high_risk_irreversible';
+  const activeSeats = docsCeoOnly || offlineNow ? 1 : planned;
+  const nativeState: VoiceState = { status: 'pending', attempts: [] };
+  const outsideState: VoiceState = activeSeats >= 2 ? { status: 'pending', attempts: [] }
+    : state.lean && !notRun && state.crossfire?.size_risk === 'small_reversible' && state.crossfire?.mode === 'auto'
+      ? { status: 'disabled', outcome: 'not_run', reason: 'lean', detail: 'lean run (R65): one native reviewer; --full adds the outside voice' }
+    : docsCeoOnly ? { status: 'disabled', outcome: 'not_run', reason: 'docs_only', detail: 'docs-only plan: CEO runs the native voice only; Eng keeps both voices' }
+    : notRun ? { status: 'disabled', outcome: 'not_run', reason: notRun.reason, detail: notRun.detail }
+    : state.crossfire?.disabled_reason ? { status: 'disabled', outcome: 'not_run', reason: state.crossfire.disabled_reason, detail: `crossfire ${state.crossfire.disabled_reason}` }
+    : state.crossfire?.size_risk === 'small_reversible' ? { status: 'disabled', outcome: 'not_run', reason: 'crossfire_small_reversible', detail: 'Adaptive Crossfire: small reversible change runs 1 seat' }
+    : { status: 'disabled' };
+  ps.native = nativeState;
+  ps.outside = outsideState;
+  ps.seats = { native: nativeState, ...(activeSeats >= 2 ? { outside: outsideState } : {}), ...(activeSeats >= 3 ? { 'seat-2': { status: 'pending', attempts: [] } } : {}) };
   ps.prompts = prompts;
-  journal(state.out, { event: 'phase_opened', phase, snapshot: snap.sha256, ...(draft ? { draft } : {}), prompts: Object.fromEntries(Object.entries(prompts).map(([k, p]) => [k, path.relative(state.out, p)])) });
+  const promptRel = Object.fromEntries(Object.entries(prompts).filter(([, p]) => typeof p === 'string').map(([k, p]) => [k, path.relative(state.out, p as string)]));
+  if (prompts.seats?.['seat-2']) promptRel['seat-2'] = path.relative(state.out, prompts.seats['seat-2'].prompt);
+  journal(state.out, { event: 'phase_opened', phase, snapshot: snap.sha256, ...(draft ? { draft } : {}), ...(state.crossfire ? { crossfire: { size_risk: state.crossfire.size_risk, ambition: state.crossfire.ambition, planned_seats: activeSeats } } : {}), prompts: promptRel });
 }
 
 /** The first next's price line: the most the review can reserve at this scope and round cap (a reservation total, not a spend ceiling). */
 export function reviewEstimateLine(state: RunState, perVoiceUsd: number): string {
-  const voices = state.phase_order.map(p => (!state.outside_enabled || (p === 'ceo' && state.scope.docs_only) ? 1 : 2));
+  const seatsCount = state.crossfire?.planned_seats ?? (state.outside_enabled ? 2 : 1);
+  const voices = state.phase_order.map(p => (p === 'ceo' && state.scope.docs_only && state.crossfire?.size_risk !== 'high_risk_irreversible' ? 1 : seatsCount));
   const perRound = voices.reduce((a, b) => a + b, 0);
   const rounds = state.max_rounds ?? null;
   const per = perVoiceUsd > 0 ? perVoiceUsd.toFixed(2) : 'unknown';
@@ -235,21 +391,23 @@ export function nextStep(o: NextOptions): NextResult {
   lines.push(`PHASE: ${phase} snapshot=${ps.snapshot} order=${state.phase_order.join(',')}`);
   const drift = driftLine(state, 'PLAN_CHANGED');
   if (drift) lines.push(drift);
-  if (first) lines.push(...scopeLines(state.scope), ...(state.lean ? [leanLine(state)] : []), `DRIVER: ${driverFile()}`);
+  if (first) lines.push(...scopeLines(state.scope), ...(state.crossfire ? [formatCrossfirePlanLine(state.crossfire)] : []), ...(state.prior_art ? [formatPriorArtLine(state.prior_art)] : []), ...(state.prior_art_runtime ? [formatPriorArtBudgetLine(state.prior_art_runtime)] : []), ...(state.prior_art_check && state.prior_art_check.status !== 'missing' ? formatPriorArtCheckLines(state.prior_art_check) : []), ...(state.lean ? [leanLine(state)] : []), `DRIVER: ${driverFile()}`);
   if (ps.draft) lines.push(draftLine(ps.draft));
   if (ps.outside?.reason === 'consent_missing') lines.push(`OUTSIDE: ${phase} not_run reason=consent_missing`, String(ps.outside.detail));
+  if (ps.outside?.reason === 'offline') lines.push(`OUTSIDE: ${phase} not_run reason=offline`, String(ps.outside.detail));
   if (ps.outside?.reason === 'lean') lines.push(`OUTSIDE: ${phase} not_run reason=lean (native voice only)`);
   if (ps.outside?.reason === 'docs_only') lines.push(`OUTSIDE: ${phase} not_run reason=docs_only (native voice only)`);
   if (ps.sections) lines.push(`Skipped sections: ${ps.sections.skipped.length ? ps.sections.skipped.join(',') : 'none'} (scope: ui=${state.scope.ui ? 'yes' : 'no'},dx=${state.scope.dx ? 'yes' : 'no'},source=${scopeSourceLabel(state.scope)}; checklist=${ps.sections.checklist ? 'loaded' : 'none'})`);
-  const prompts = ps.prompts!;
+  const activeSeats = seatsOf(ps);
   if (o.estimateUsd !== undefined) state.estimate_usd = o.estimateUsd;
   const estimate = attemptEstimate(state, o.estimateUsd, process.env);
-  const usdFor = (voice: Voice) => (state.estimate_usd === undefined ? o.price?.(voice, prompts[voice]) : undefined) ?? estimate.usd;
-  if (estimate.line && (['native', 'outside'] as const).some(voice => usdFor(voice) === estimate.usd)) lines.push(estimate.line);
+  const usdFor = (voice: Voice) => { const p = o.price?.(voice, promptFor(ps, voice)); return p === 0 ? 0 : (state.estimate_usd === undefined ? p : undefined) ?? estimate.usd; };
+  if (estimate.line && activeSeats.some(voice => usdFor(voice) === estimate.usd)) lines.push(estimate.line);
   if (first) lines.push(reviewEstimateLine(state, estimate.usd));
-  const fresh = (['native', 'outside'] as const).filter(voice => { const v = voiceState(state, phase!, voice); const open = openAttempt(v); return !voiceTerminal(v) && (!open || (open.state === 'execution_unknown' && o.redispatch?.includes(open.attempt))); });
+  const fresh = activeSeats.filter(voice => { const v = voiceState(state, phase!, voice); const open = openAttempt(v); return !voiceTerminal(v) && (!open || (open.state === 'execution_unknown' && o.redispatch?.includes(open.attempt))); });
   const resultOf = (voice: Voice, attempt: string) => path.join(state.out, attemptFile(phase!, voice, attempt.slice(state.run.length + 1), 'md'));
-  fresh.forEach((voice, i) => bindPromptResult(prompts[voice], resultOf(voice, `${state.run}-a${state.attempt_counter + i + 1}`)));
+  fresh.forEach((voice, i) => bindPromptResult(promptFor(ps, voice), resultOf(voice, `${state.run}-a${state.attempt_counter + i + 1}`)));
+  if (fresh.length) writeState(state);
   const before = summarize(readLedger(path.join(state.out, FILES.spend), state.spend_cap_usd));
   const asked = fresh.reduce((sum, voice) => sum + usdFor(voice), 0);
   if (state.spend_cap_usd !== null && fresh.length && before.worst_case_usd + asked > state.spend_cap_usd + 1e-9) {
@@ -257,7 +415,7 @@ export function nextStep(o: NextOptions): NextResult {
     writeState(state);
     throw new RunError('SPEND_CAP_EXCEEDED', `spent ${before.spent_usd} + reserved ${before.reserved_usd} + unknown ${before.unknown_usd} + ${fresh.length} attempt(s) reserving ${+asked.toFixed(6)} > cap ${state.spend_cap_usd}; the run stopped incomplete (budget_exhausted)`, 3, { status: 'incomplete', lines: [...lines, ...stop] });
   }
-  for (const voice of ['native', 'outside'] as const) {
+  for (const voice of activeSeats) {
     const v = voiceState(state, phase, voice);
     if (voiceTerminal(v)) continue;
     const open = openAttempt(v);
@@ -275,10 +433,11 @@ export function nextStep(o: NextOptions): NextResult {
     const usd = usdFor(voice);
     try { reserve(path.join(state.out, FILES.spend), attempt, usd, { cap: state.spend_cap_usd, label: `${phase}/${voice}` }); }
     catch (e: any) { if (e.code === 'SPEND_CAP_EXCEEDED') { state.attempt_counter--; writeState(state); throw new RunError('SPEND_CAP_EXCEEDED', e.message, 3); } throw e; }
-    const row: AttemptState = { attempt, state: 'dispatched', prompt: prompts[voice], result: resultFile, estimate_usd: usd, dispatched_at: now() };
+    const row: AttemptState = { attempt, state: 'dispatched', prompt: promptFor(ps, voice), result: resultFile, estimate_usd: usd, dispatched_at: now() };
     journal(state.out, { event: 'dispatched', attempt, phase, voice, snapshot: ps.snapshot, prompt: path.relative(state.out, row.prompt), prompt_sha256: sha256File(row.prompt), prompt_bytes: fs.statSync(row.prompt).size, result: path.relative(state.out, row.result), estimate_usd: usd });
     (v.attempts ??= []).push(row);
     v.attempt = attempt; v.status = 'running';
+    syncSeatProjection(ps);
     result.attempts.push({ attempt, voice, prompt: row.prompt, result: row.result, model_family: familyHint(state, voice), new: true });
   }
   state.status = 'awaiting_result';
@@ -290,7 +449,9 @@ export function nextStep(o: NextOptions): NextResult {
 }
 function familyHint(state: RunState, voice: Voice): string {
   if (voice === 'native') return state.native_model ? `same as ${state.native_model}` : 'the parent’s own model (recorded at submit)';
-  return state.native_model ? `not ${modelFamily(state.native_model)}` : 'differs from the native reviewer';
+  const bound = [state.native_model, ...(voice !== 'outside' ? [state.outside_model] : []), ...Object.entries(state.seat_models ?? {}).filter(([s]) => s !== voice).map(([, m]) => m)].filter((m): m is string => Boolean(m));
+  const fams = [...new Set(bound.map(m => modelFamily(m)).filter(f => f !== 'unknown'))];
+  return fams.length ? `not ${fams.join(',')}` : 'differs from other seats';
 }
 
 // ---------------------------------------------------------------------------
@@ -347,12 +508,12 @@ export function submitResult(o: SubmitOptions): SubmitResult {
   if (!(PHASES as readonly string[]).includes(o.phase)) throw new RunError('PHASE_NOT_AWAITING', `${o.phase} is not a phase`, 3);
   const phase = o.phase as Phase;
   const ps = state.phases[phase];
-  const v = ps?.[o.voice];
+  const v = seatState(ps, o.voice);
   if (ps?.skipped) throw new RunError('PHASE_NOT_AWAITING', `${phase} is skipped (${ps.skipped})`, 3);
   if (!ps?.snapshot) throw new RunError('PHASE_NOT_AWAITING', `${phase} has not been opened; run gstack-autoplan next --out ${state.out} first`, 3);
   if (!v || ps.closed_at || voiceTerminal(v)) throw new RunError('PHASE_NOT_AWAITING', `${phase} ${o.voice} is ${v?.status ?? 'not opened'}`, 3);
   if (o.unavailable !== undefined || o.failed !== undefined) {
-    const lines = closeOutside(state, phase, o.unavailable !== undefined ? 'unavailable' : 'failed', (o.unavailable ?? o.failed)!);
+    const lines = closeSeatUnavailable(state, phase, o.voice, o.unavailable !== undefined ? 'unavailable' : 'failed', (o.unavailable ?? o.failed)!, undefined, o.cwd);
     writeState(state);
     return { state, closed: !!ps.closed_at, findings: 0, lines };
   }
@@ -375,9 +536,28 @@ export function submitResult(o: SubmitOptions): SubmitResult {
   if (state.lean && ps.draft && bind.receipt === 'verified') checkDraftReceipt(text, ps.draft);
   const model = o.model!;
   let conflict: string | undefined;
-  if (o.voice === 'outside') conflict = familyConflict(model, state.native_model);
-  else if (state.outside_model) conflict = familyConflict(state.outside_model, model);
-  else if (modelFamily(model) === 'unknown') conflict = `native model ${JSON.stringify(model)} has no recognized family`;
+  const boundSeats: Array<{ seat: string; model: string }> = [];
+  if (state.native_model && o.voice !== 'native') boundSeats.push({ seat: 'native', model: state.native_model });
+  for (const [s, vs] of Object.entries(ps.seats ?? { native: ps.native, outside: ps.outside })) {
+    if (s !== o.voice && vs?.status === 'completed' && vs.model && !boundSeats.some(b => b.seat === s)) {
+      boundSeats.push({ seat: s, model: vs.model });
+    }
+  }
+  if (o.voice === 'native') {
+    if (state.outside_model && !boundSeats.some(b => b.seat === 'outside')) boundSeats.push({ seat: 'outside', model: state.outside_model });
+    for (const [s, m] of Object.entries(state.seat_models ?? {})) {
+      if (s !== 'native' && m && !boundSeats.some(b => b.seat === s)) boundSeats.push({ seat: s, model: m });
+    }
+  }
+  if (o.voice === 'outside' && state.native_model && boundSeats.length === 1 && boundSeats[0]!.seat === 'native') {
+    conflict = familyConflict(model, state.native_model);
+  } else if (o.voice === 'native' && state.outside_model && boundSeats.length === 1 && boundSeats[0]!.seat === 'outside') {
+    conflict = familyConflict(state.outside_model, model);
+  } else if (boundSeats.length > 0) {
+    conflict = crossfireFamilyConflict(boundSeats, model, o.voice);
+  } else if (modelFamily(model) === 'unknown') {
+    conflict = `${o.voice} model ${JSON.stringify(model)} has no recognized family`;
+  }
   if (conflict) throw new RunError('MODEL_FAMILY_CONFLICT', conflict, 3);
 
   // Bind: a sealed copy of the reviewer's bytes under an attempt-owned name the reviewer never writes, per-voice
@@ -402,39 +582,52 @@ export function submitResult(o: SubmitOptions): SubmitResult {
   Object.assign(v, { status: 'completed', model, provider, output: path.basename(bound), result_sha256: sha, findings: rows.length, attempt: open.attempt, usage: { usd: o.usageUsd ?? 'unknown' }, ...receipt } satisfies Partial<VoiceState>);
   if (bind.receipt === 'attested') (state.deviations ??= []).push(`receipt attested: ${phase} ${o.voice} ${open.attempt} bound from a hand-run record without a reviewer receipt (snapshot ${ps.snapshot.slice(0, 12)}${state.lean && ps.draft ? `, draft ${(ps.draft.sha256 ?? 'none').slice(0, 12)} not bound` : ''}; reason: ${o.attest})`);
   state.artifacts[path.basename(bound)] = { path: path.basename(bound), sha256: sha };
-  if (o.voice === 'native') state.native_model = model; else state.outside_model = model;
+  if (o.voice === 'native') state.native_model = model;
+  else if (o.voice === 'outside') state.outside_model = model;
+  (state.seat_models ??= {})[o.voice] = model;
+  syncSeatProjection(ps);
   const lines = [`BOUND: ${open.attempt} phase=${phase} voice=${o.voice} model=${model} findings=${rows.length} sha256=${sha.slice(0, 12)} receipt=${bind.receipt}${confirm ? ` round=${round} correlated=${confirm.correlated} settled=${confirm.settled}` : ''}`];
   lines.push(...recordPlanReality(state));
-  const closed = ps.native?.status === 'completed' && voiceTerminal(ps.outside);
-  if (closed) lines.push(...closeAndAdvance(state, phase, o.reconcile));
+  const closed = phaseSeatsComplete(ps);
+  if (closed) lines.push(...closeAndAdvance(state, phase, o.reconcile, o.cwd));
   else state.status = 'awaiting_result';
   writeState(state);
   return { state, closed, findings: rows.length, lines };
 }
 
-function closeAndAdvance(state: RunState, phase: Phase, reconcile?: string): string[] {
-  const close = closePhase(state, phase, { overridesFile: reconcile });
+function closeAndAdvance(state: RunState, phase: Phase, reconcile?: string, cwd?: string): string[] {
+  const close = closePhase(state, phase, { overridesFile: reconcile, cwd });
   const gated = !currentPhase(state);
   const finished = gated ? finishRun(state) : [];
   if (!gated) state.status = 'running';
-  return [`PHASE_CLOSED: ${phase} confirmed=${close.consensus.confirmed}${close.consensus.unverified ? ` unverified=${close.consensus.unverified}` : ''} disagree=${close.consensus.disagree} new=${close.consensus.new} native_only=${close.consensus.native_only} coverage=${close.consensus.coverage}`, ...finished];
+  const covLine = close.consensus.crossfire_coverage ? [formatCrossfireCoverageLine(close.consensus.crossfire_coverage)] : [];
+  return [`PHASE_CLOSED: ${phase} confirmed=${close.consensus.confirmed}${close.consensus.unverified ? ` unverified=${close.consensus.unverified}` : ''} disagree=${close.consensus.disagree} new=${close.consensus.new} native_only=${close.consensus.native_only} coverage=${close.consensus.coverage}`, ...covLine, ...finished];
 }
 
-/**
- * Record the outside voice of `phase` unavailable or failed: its open attempt
- * is cancelled and the outcome journaled with that attempt id before the
- * manifest is written (resume replays it); closes the phase when native is bound.
- */
-export function closeOutside(state: RunState, phase: Phase, status: 'unavailable' | 'failed', detail: string): string[] {
-  const v = voiceState(state, phase, 'outside');
+/** Record any non-native seat (outside or seat-2) unavailable or failed; closes the phase once native and all other seats are terminal. */
+export function closeSeatUnavailable(state: RunState, phase: Phase, seat: Voice, status: 'unavailable' | 'failed', detail: string, reason?: string, cwd?: string): string[] {
+  const ps = state.phases[phase]!;
+  const v = voiceState(state, phase, seat);
   const open = openAttempt(v);
-  journal(state.out, { event: 'outside_' + status, phase, attempt: open?.attempt ?? null, detail });
-  if (open) { open.state = 'cancelled'; open.terminal_at = now(); settle(path.join(state.out, FILES.spend), open.attempt, 'unknown'); }
-  Object.assign(v, { status, detail });
-  const lines = [`OUTSIDE: ${phase} ${status} (${detail})`];
-  if (state.phases[phase]?.native?.status === 'completed') lines.push(...closeAndAdvance(state, phase));
+  const resolvedReason = reason ?? (status === 'unavailable' && /roster_capped/i.test(detail) ? 'roster_capped' : undefined);
+  journal(state.out, { event: 'outside_' + status, phase, voice: seat, attempt: open?.attempt ?? null, detail, ...(resolvedReason ? { reason: resolvedReason } : {}) });
+  if (open) {
+    open.state = 'cancelled'; open.terminal_at = now();
+    const spendFile = path.join(state.out, FILES.spend);
+    const preSendRelease = status === 'unavailable' && !open.sent_at && Boolean(resolvedReason && ['roster_capped', 'offline', 'consent_missing', 'runner_unavailable', 'cli_missing', 'model_unselected'].includes(resolvedReason));
+    if (preSendRelease) release(spendFile, open.attempt);
+    else settle(spendFile, open.attempt, 'unknown');
+  }
+  Object.assign(v, { status, detail, ...(resolvedReason ? { reason: resolvedReason } : {}) });
+  syncSeatProjection(ps);
+  const lines = [seat === 'outside' ? `OUTSIDE: ${phase} ${status} (${detail})` : `SEAT: ${phase} ${seat} ${status} (${detail})`];
+  if (phaseSeatsComplete(ps)) lines.push(...closeAndAdvance(state, phase, undefined, cwd));
   else if (state.status !== 'gate_pending') state.status = 'awaiting_result';
   return lines;
+}
+
+export function closeOutside(state: RunState, phase: Phase, status: 'unavailable' | 'failed', detail: string, cwd?: string): string[] {
+  return closeSeatUnavailable(state, phase, 'outside', status, detail, undefined, cwd);
 }
 
 /** Raise an open attempt's reservation to what the call about to run can cost; the cap still binds (SPEND_CAP_EXCEEDED). */
@@ -452,6 +645,7 @@ export function fitReservation(out: string, phase: Phase, voice: Voice, attempt:
     throw e;
   }
   a.estimate_usd = usd;
+  syncSeatProjection(state.phases[phase]!);
   writeState(state);
 }
 
@@ -461,6 +655,7 @@ export function markSent(out: string, phase: Phase, voice: Voice, attempt: strin
   const a = voiceState(state, phase, voice).attempts?.find(x => x.attempt === attempt);
   if (!a) return;
   if (sent) a.sent_at = now(); else delete a.sent_at;
+  syncSeatProjection(state.phases[phase]!);
   writeState(state);
 }
 
@@ -472,15 +667,20 @@ export function retireAttempt(out: string, phase: Phase, voice: Voice, attempt: 
   a.state = 'superseded'; a.terminal_at = now();
   settle(path.join(out, FILES.spend), attempt, usd);
   journal(out, { event: 'superseded', attempt, phase, voice, usage_usd: usd });
+  syncSeatProjection(state.phases[phase]!);
   writeState(state);
 }
 
 /** Mark the outside voice of the current phase unavailable/failed (the runner could not run); closes the phase if native is bound. */
-export function markOutside(out: string, phase: Phase, status: 'unavailable' | 'failed', detail: string): RunState {
+export function markSeatOutcome(out: string, phase: Phase, seat: Voice, status: 'unavailable' | 'failed', detail: string, reason?: string, cwd?: string): RunState {
   const state = readState(out);
-  closeOutside(state, phase, status, detail);
+  closeSeatUnavailable(state, phase, seat, status, detail, reason, cwd);
   writeState(state);
   return state;
+}
+
+export function markOutside(out: string, phase: Phase, status: 'unavailable' | 'failed', detail: string): RunState {
+  return markSeatOutcome(out, phase, 'outside', status, detail);
 }
 
 // ---------------------------------------------------------------------------
@@ -499,47 +699,60 @@ export function resumeRun(out: string): ResumeResult {
   for (const r of rows) {
     if (r.event !== 'outside_unavailable' && r.event !== 'outside_failed') continue;
     const ps = state.phases[r.phase];
-    const v = ps?.outside;
+    const seat = (r.voice as Voice | undefined) ?? 'outside';
+    const v = seatState(ps, seat);
     const a = v?.attempts?.find(x => x.attempt === r.attempt);
-    if (!a || !v || voiceTerminal(v) || ps.closed_at) continue;
+    if (!a || !v || voiceTerminal(v) || ps?.closed_at) continue;
     if (a.state === 'dispatched' || a.state === 'execution_unknown') { a.state = 'cancelled'; a.terminal_at = r.ts; }
-    Object.assign(v, { status: r.event.slice('outside_'.length), detail: r.detail });
+    Object.assign(v, { status: r.event.slice('outside_'.length), detail: r.detail, ...(r.reason ? { reason: r.reason } : {}) });
+    if (ps) syncSeatProjection(ps);
   }
   for (const r of rows) {
     if (r.event !== 'dispatched') continue;
-    const ps = state.phases[r.phase];
-    const v = ps?.[r.voice as Voice];
+    const numMatch = /-a(\d+)$/.exec(String(r.attempt ?? ''));
+    if (numMatch) state.attempt_counter = Math.max(state.attempt_counter, Number(numMatch[1]));
+    const phase = r.phase as Phase;
+    const ps = state.phases[phase];
+    const seat = r.voice as Voice;
+    let v = seatState(ps, seat);
     const a = v?.attempts?.find(x => x.attempt === r.attempt);
     if (terminal.has(r.attempt)) {
-      // A submit that journaled but died before run.json: re-bind from the journal and the file on disk.
       const sub = rows.find(x => x.event === 'submitted' && x.attempt === r.attempt);
-      const result = sub && path.resolve(out, sub.result);
-      if (sub && result && a && a.state !== 'submitted' && fs.existsSync(result) && sha256File(result) === sub.result_sha256) {
+      const result = typeof sub?.result === 'string' ? path.resolve(out, sub.result) : undefined;
+      if (ps && !ps.closed_at && v && sub && result && a && a.state !== 'submitted' && fs.existsSync(result) && sha256File(result) === sub.result_sha256) {
         a.state = 'submitted'; a.terminal_at = sub.ts;
-        Object.assign(v!, { status: 'completed', model: sub.model, provider: sub.runner ?? 'unknown', output: path.basename(result), result_sha256: sub.result_sha256, findings: sub.findings, attempt: sub.attempt,
+        Object.assign(v, { status: 'completed', model: sub.model, provider: sub.runner ?? 'unknown', output: path.basename(result), result_sha256: sub.result_sha256, findings: sub.findings, attempt: sub.attempt,
           ...(sub.receipt ? { receipt: sub.receipt, findings_source: sub.findings_source, reviewed_sha256: sub.reviewed_sha256, ...(sub.attest_reason ? { attest_reason: sub.attest_reason } : {}) } : {}) });
         state.artifacts[path.basename(result)] = { path: path.basename(result), sha256: sub.result_sha256 };
-        if (r.voice === 'native') state.native_model = sub.model; else state.outside_model = sub.model;
+        if (seat === 'native') state.native_model = sub.model; else if (seat === 'outside') state.outside_model = sub.model;
+        (state.seat_models ??= {})[seat] = sub.model;
+        syncSeatProjection(ps);
         rebound.push(r.attempt);
       }
       continue;
     }
-    if (!a) { (v!.attempts ??= []).push({ attempt: r.attempt, state: 'execution_unknown', prompt: path.resolve(out, r.prompt), result: path.resolve(out, r.result), estimate_usd: r.estimate_usd ?? 0, dispatched_at: r.ts }); v!.status = 'running'; }
+    if (ps?.closed_at) continue;
+    if (!v) {
+      if (ps?.snapshot) continue;
+      v = voiceState(state, phase, seat);
+    }
+    if (!a) { (v.attempts ??= []).push({ attempt: r.attempt, state: 'execution_unknown', prompt: path.resolve(out, r.prompt), result: path.resolve(out, r.result), estimate_usd: r.estimate_usd ?? 0, dispatched_at: r.ts }); v.attempt = r.attempt; v.status = 'running'; }
     else if (a.state === 'dispatched') a.state = 'execution_unknown';
     else continue;
+    if (state.phases[phase]) syncSeatProjection(state.phases[phase]!);
     journal(out, { event: 'execution_unknown', attempt: r.attempt, phase: r.phase, voice: r.voice, by: 'resume' });
     unknown.push(r.attempt);
   }
   for (const phase of state.phase_order) {
     const ps = state.phases[phase];
     if (!ps?.snapshot || ps.closed_at) continue;
-    if (ps.native?.status === 'completed' && voiceTerminal(ps.outside)) closePhase(state, phase, {});
+    if (phaseSeatsComplete(ps)) closePhase(state, phase, {});
   }
   const stopped = resumeStop(state);
   const gated = !currentPhase(state) && !['gate_pending', 'amend_pending', 'complete', 'reviewed', 'incomplete', 'refused'].includes(state.status);
   const finished = gated ? finishRun(state) : [];
   if (!gated && (state.status === 'interrupted' || state.status === 'running' || state.status === 'awaiting_result')) {
-    const anyOpen = state.phase_order.some(p => (['native', 'outside'] as const).some(v => openAttempt(voiceState(state, p, v))));
+    const anyOpen = state.phase_order.some(p => seatsOf(state.phases[p]).some(v => openAttempt(voiceState(state, p, v))));
     state.status = anyOpen ? 'awaiting_result' : 'running';
   }
   journal(out, { event: 'resumed', unknown, rebound, status: state.status });
@@ -555,12 +768,15 @@ export function statusLines(state: RunState): string[] {
     const ps = state.phases[p];
     if (!ps) { lines.push(`PHASE: ${p} pending`); continue; }
     if (ps.skipped) { lines.push(`PHASE: ${p} skipped (${ps.skipped})`); continue; }
-    const v = (voice: Voice) => { const s = ps[voice]; return `${voice}=${s?.status ?? 'pending'}${s?.model ? `:${s.model}` : ''}${s?.attempt ? `@${s.attempt}` : ''}`; };
-    lines.push(`PHASE: ${p} ${ps.closed_at ? (ps.deferred ? `closed-deferred(${ps.deferred.reason})` : 'closed') : ps.snapshot ? 'open' : 'pending'} ${v('native')} ${v('outside')}${ps.consensus ? ` confirmed=${(ps.consensus as any).confirmed} disagree=${(ps.consensus as any).disagree} new=${(ps.consensus as any).new}` : ''}`);
+    const v = (voice: Voice) => { const s = seatState(ps, voice); return `${voice}=${s?.status ?? 'pending'}${s?.model ? `:${s.model}` : ''}${s?.attempt ? `@${s.attempt}` : ''}`; };
+    const seatSummary = [...new Set<Voice>(['native', 'outside', ...seatsOf(ps)])].map(v).join(' ');
+    lines.push(`PHASE: ${p} ${ps.closed_at ? (ps.deferred ? `closed-deferred(${ps.deferred.reason})` : 'closed') : ps.snapshot ? 'open' : 'pending'} ${seatSummary}${ps.consensus ? ` confirmed=${(ps.consensus as any).confirmed} disagree=${(ps.consensus as any).disagree} new=${(ps.consensus as any).new}` : ''}`);
   }
+  if (state.crossfire) lines.push(formatCrossfirePlanLine(state.crossfire));
   for (const a of pendingAmendments(state)) lines.push(`AMEND_PENDING: ${a.decision} ${a.item ?? ''}${a.changes ? ` changes=${a.changes}` : ''} -> ${applyGuidance(a)}`);
-  for (const p of state.phase_order) for (const voice of ['native', 'outside'] as const) {
-    const open = state.phases[p]?.[voice] && openAttempt(state.phases[p]![voice]!);
+  for (const p of state.phase_order) for (const voice of seatsOf(state.phases[p])) {
+    const st = seatState(state.phases[p], voice);
+    const open = st && openAttempt(st);
     if (open) lines.push(`PENDING: ${open.attempt} phase=${p} voice=${voice} result=${open.result}`);
   }
   if (fs.existsSync(path.join(state.out, FILES.spend))) lines.push(renderSpend(summarize(readLedger(path.join(state.out, FILES.spend)))));

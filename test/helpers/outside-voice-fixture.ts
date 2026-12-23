@@ -13,8 +13,8 @@ export function installOutsideReviewFixture(rendered: string, host: 'claude' | '
   const head = extractSkillSections(source, ['Step 0: Detect platform and base branch', 'Step 3: Get the diff']);
   const sectionPath = join(source, 'sections', 'edge-case-audit.md');
   const section = existsSync(sectionPath) ? readFileSync(sectionPath, 'utf8')
-    : extractSkillSections(source, ['Step 4.8: Edge-case audit (always-on)']).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
-  if (!section.includes('Edge-case audit (always-on)')) throw new Error(`Missing edge-case audit workflow: ${source}`);
+    : extractSkillSections(source, ['Step 4.8: Outside voice']).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
+  if (!section.includes('## Step 4.8: Outside voice')) throw new Error(`Missing outside voice workflow: ${source}`);
   // Runtime paths are the only fixture substitution. Provider selection,
   // caller controls, prompt, probes, and execution code stay generated verbatim.
   const content = (head + '\n' + section)

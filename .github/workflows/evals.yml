@@ -36,7 +36,11 @@ on:
       # block in the default branch's .gstack/ship-policy.json. The route job
       # validates them before any paid work (crew/scripts/train-gate.ts route).
       cases:
-        description: 'Train bisect: comma-separated case ids from the full gate plan (gstack-ship-queue train bisect sets it)'
+        description: 'Comma-separated case ids: a train bisect names what to run, a release gate rerun (rerun_from) what to run besides the cases a change reaches'
+        type: string
+        default: ''
+      rerun_from:
+        description: 'Release gate: an earlier gated commit whose passes still count (crew/lib/release-gate.ts); with evals_all=false, runs only the full-gate cases that use a file changed since it, plus cases'
         type: string
         default: ''
       prefix_shas:
@@ -64,42 +68,11 @@ concurrency:
 env:
   IMAGE: ghcr.io/${{ github.repository }}/ci
   # PRs and evals_all=false dispatches (eval:bg:pr) run the fast PR profile on the diff; evals_all dispatches run the complete gate census.
-  EVALS_PROFILE: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.evals_all)) && 'pr' || 'full' }}
+  EVALS_PROFILE: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.evals_all && inputs.rerun_from == '')) && 'pr' || 'full' }}
   # Dispatches validate fresh unless they name pr_receipts (read-only reuse, CEO-29/ENG-8); the evals-fresh PR label opts a PR out of reuse (DX-7).
   EVALS_FRESH: ${{ ((github.event_name == 'workflow_dispatch' && inputs.pr_receipts == '') || contains(github.event.pull_request.labels.*.name, 'evals-fresh')) && '1' || '' }}
 
 jobs:
-  # Trunk Dynamic CI, LEARNING ONLY (GST-1847; free-tests.yml has the full
-  # rationale). Trunk records whether it would have run or skipped build-image and eval-slices
-  # on same-repository pull requests; every job still runs. Trunk keys verdicts
-  # by workflow file, so each observed workflow carries its own observer. No job
-  # needs it, no condition reads it and it exports no outputs, so a mode change
-  # in Trunk's dashboard cannot skip anything. It checks out nothing, runs no
-  # pull-request code, holds no GITHUB_TOKEN scopes, never fails the run, and
-  # skips fork pull requests, pushes and dispatches. docs/TESTING_INTERNALS.md.
-  trunk-dynamic-ci:
-    name: Trunk Dynamic CI (learning only, evals)
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    continue-on-error: true
-    permissions: {}
-    env:
-      TRUNK_API_TOKEN: ${{ secrets.TRUNK_API_TOKEN }}
-    steps:
-      - name: Record Trunk's verdicts for build-image and eval-slices (nothing reads them)
-        if: env.TRUNK_API_TOKEN != ''
-        timeout-minutes: 3
-        continue-on-error: true
-        uses: trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef # v0.1.13
-        env:
-          TRUNK_DISABLE_TELEMETRY: 'true'
-        with:
-          token: ${{ env.TRUNK_API_TOKEN }}
-          job-keys: build-image,eval-slices
-          github-token: ''
-          enable-annotation: 'true'
-
   # Build Docker image with pre-baked toolchain (cached — only rebuilds on Dockerfile/lockfile change)
   build-image:
     # Dependabot-triggered pull_request runs get a read-only GITHUB_TOKEN, so
@@ -197,7 +170,7 @@ jobs:
   # `bisect` once crew/scripts/train-gate.ts has validated their inputs. A refused
   # dispatch fails here, before any paid work.
   route:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     if: github.actor != 'dependabot[bot]'
     timeout-minutes: 30
     permissions:
@@ -206,8 +179,7 @@ jobs:
       pull-requests: read
     outputs:
       mode: ${{ steps.route.outputs.mode }}
-      # A release bisect (gstack-release-gate) names its own prefix-record artifact; everything else uses the train block's.
-      record_artifact: ${{ steps.route.outputs.record_artifact || steps.policy.outputs.record_artifact }}
+      record_artifact: ${{ steps.policy.outputs.record_artifact }}
       full_gate_check: ${{ steps.policy.outputs.full_gate_check }}
       screen_head: ${{ steps.screen.outputs.head_sha }}
       screen_base: ${{ steps.screen.outputs.base_sha }}
@@ -259,23 +231,10 @@ jobs:
             echo "::warning::the train block at ${base} names no valid record_artifact and full_gate_check; this run routes as before"
           fi
 
-      # The release gate's bisect (gstack-release-gate) routes only under a
-      # release_gate block at the same base revision; git and jq only.
-      - name: Read the release gate policy (base revision)
-        id: release_policy
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          policy=$(git show "${BASE_SHA:-origin/${DEFAULT_BRANCH}}:.gstack/ship-policy.json" 2>/dev/null || echo null)
-          release=$(jq -r 'if (.release_gate | type) == "object" then "true" else "false" end' <<<"$policy" 2>/dev/null || echo false)
-          echo "release=${release}" >> "$GITHUB_OUTPUT"
-
       - name: Route this run
         id: route
         env:
           TRAIN_POLICY: ${{ steps.policy.outputs.train }}
-          RELEASE_POLICY: ${{ steps.release_policy.outputs.release }}
           NONCE: ${{ inputs.nonce }}
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           EVALS_ALL: ${{ inputs.evals_all }}
@@ -552,7 +511,7 @@ jobs:
   # screening selection and its estimated cost, for free; the train's full
   # gate covers every merge. Without a train block it never runs.
   screen-summary:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     needs: [route]
     if: needs.route.outputs.mode == 'pr-summary' && github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 10
@@ -667,6 +626,8 @@ jobs:
           EVALS_ALL: ${{ (github.event_name == 'workflow_dispatch' && inputs.evals_all) && '1' || '' }}
           EVALS_CACHE_DIR: ${{ steps.reuse.outputs.reuse == 'on' && '/tmp/gstack-eval-input-cache' || '' }}
           # Dispatch diff base (CEO-17): a screen's merge-commit first parent, else the exact merge-base, else the named base branch, else detection.
+          EVALS_RERUN_FROM: ${{ inputs.rerun_from }}
+          EVALS_CASES: ${{ inputs.cases }}
           EVALS_BASE: ${{ needs.route.outputs.screen_base || inputs.base_sha || (inputs.base_ref != '' && format('origin/{0}', inputs.base_ref)) || '' }}
           # Dispatched screens and eval:bg:pr default to narrow; a broad screen (`ready --screen --broad`) and a
           # pull_request run (the merge gate when no train block exists) keep every derived dependent.
@@ -1429,6 +1390,7 @@ jobs:
           path: |
             /tmp/report.txt
             /tmp/paid-report/tested-sha.txt
+            /tmp/paid-report/manifest.json
             /tmp/paid-report/collector-outcomes.json
             /tmp/paid-report/report-summary.md
             /tmp/paid-report/report-receipts

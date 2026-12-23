@@ -11,8 +11,6 @@ name: OpenSSF Scorecard
 # Scorecard does not support forks, so the job runs only in this repository.
 
 on:
-  push:
-    branches: [main]
   schedule:
     - cron: '41 5 * * 2'
   branch_protection_rule:

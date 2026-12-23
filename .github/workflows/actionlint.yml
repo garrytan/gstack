@@ -13,21 +13,45 @@ concurrency:
   group: actionlint-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
-# Lint needs nothing from the token; the job runs a third-party image with
-# the checkout mounted, so keep the grant read-only and out of .git/config.
+# Lint needs nothing from the token; the job runs third-party binaries against
+# the checkout, so keep the grant read-only and out of .git/config.
 permissions:
   contents: read
 
 jobs:
   actionlint:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 5
+    env:
+      ACTIONLINT_VERSION: 1.7.11
+      ACTIONLINT_SHA256: 900919a84f2229bac68ca9cd4103ea297abc35e9689ebb842c6e34a3d1b01b0a
+      SHELLCHECK_VERSION: 0.11.0
+      SHELLCHECK_SHA256: b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      # Pull the prebuilt image instead of rhysd/actionlint@v1.7.11 (a Docker
-      # action that rebuilt from source every run: 16s of a 44s job for 1s of
-      # lint). Pinned by DIGEST: a Docker Hub tag is repointable with no
-      # GitHub-side audit trail, and this image sees the mounted checkout.
-      - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.11@sha256:6f03470d0152251d7f07f7c4dc019dbe7024c72cd952f839544c7798843efa8f -color
+      # Download prebuilt GitHub Release binaries directly instead of pulling
+      # from Docker Hub (which hits anonymous rate limits on shared GitHub
+      # Actions runners) or running rhysd/actionlint@v1.7.11 (a Docker action
+      # that rebuilds from source every run). Both tarballs are pinned by
+      # SHA-256 against their official GitHub Release digests, and shellcheck
+      # 0.11.0 matches the version bundled in rhysd/actionlint:1.7.11 instead
+      # of ubuntu-24.04's older apt shellcheck 0.9.0.
+      - name: Run actionlint
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/actionlint.XXXXXX")"
+          trap 'rm -rf "$dir"' EXIT
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 60 \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            -o "$dir/actionlint.tar.gz"
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 60 \
+            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz" \
+            -o "$dir/shellcheck.tar.gz"
+          printf '%s  %s\n%s  %s\n' \
+            "${ACTIONLINT_SHA256}" "$dir/actionlint.tar.gz" \
+            "${SHELLCHECK_SHA256}" "$dir/shellcheck.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/actionlint.tar.gz" -C "$dir" actionlint
+          tar -xzf "$dir/shellcheck.tar.gz" -C "$dir" --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          "$dir/actionlint" -shellcheck "$dir/shellcheck" -color

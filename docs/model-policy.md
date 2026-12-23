@@ -8,7 +8,7 @@ session or edits the host's native configuration.
 | Tier | Default job | Anthropic | OpenAI |
 | --- | --- | --- | --- |
 | `frontier` | Independent plan review | `claude-fable-5-2` | `gpt-6.3-astra` |
-| `smart` | Implementation recommendation | `claude-opus-5-5` | `gpt-6.2-sol` |
+| `smart` | Implementation recommendation | `claude-opus-5-6` | `gpt-6.2-sol` |
 
 Each entry is the newest model of its family, read from `lib/model-families.ts`,
 so a new generation moves every default at once.
@@ -149,8 +149,8 @@ a subagent or a reviewer. When it is unset, every agent keeps its own model.
 | Value | Meaning |
 | --- | --- |
 | `host` (the default) | keep the running agent's own model and leave the model field out |
-| a family: `opus`, `fable`, `sonnet`, `haiku`, `astra`, `sol`, `luna`, `terra`, `neon`, `particle` | today's model in that family (`opus` is `anthropic/claude-opus-5-5`); it moves when gstack's family table moves (`carbon` is read-only audit only and refused here) |
-| `<provider>/<model>` | that exact model, for example `anthropic/claude-opus-5-5` |
+| a family: `opus`, `fable`, `sonnet`, `haiku`, `astra`, `sol`, `luna`, `terra`, `neon`, `particle` | today's model in that family (`opus` is `anthropic/claude-opus-5-6`); it moves when gstack's family table moves (`carbon` is read-only audit only and refused here) |
+| `<provider>/<model>` | that exact model, for example `anthropic/claude-opus-5-6` |
 
 The first match wins: a request for one job (`resolve --role agent --request sol`,
 never saved), then `agent_model` in this machine's config.yaml, then
@@ -243,7 +243,7 @@ A Capy session with no gstack checkout (a Captain or coordinator that runs
 to read the `agent_model` (and optional `ux_design_model`) lines itself. There a
 family means the newest model of that family the host lists, while the resolver
 maps each family to the id in its table (today they agree: `opus` is
-`anthropic/claude-opus-5-5` and `fable` is `anthropic/claude-fable-5-2`).
+`anthropic/claude-opus-5-6` and `fable` is `anthropic/claude-fable-5-2`).
 Anything it can't use means the session keeps its own model (or falls back to
 `agent_model` for UX/design) and says so.
 
@@ -256,7 +256,7 @@ router or extra gates:
 | Task class | Default route | Host & execution rule |
 | --- | --- | --- |
 | Routine Capy work, bounded bugs, and production reviews | `google/gemini-4-neon` (`xhigh` reasoning) via `agent_model` | Default for Capy engineering threads, bounded bug fixes, and production reviews (`specialist`, `red-team`, `adversarial-native`, `targeted`, `docs`, Step 14.5). Do not automatically select GPT-6.3 Astra and never silently fall back to Astra or Sol. |
-| Mechanical Step 11 cross-family `outside-voice` (`COLLECT_SAME_FAMILY`) and `cyber_policy` retry fallback | `anthropic/claude-opus-5-5` | Used solely when Step 11 requires a non-Google second family (`COLLECT_SAME_FAMILY`) or after a `cyber_policy` refusal (never silent Astra or Sol fallback). |
+| Mechanical Step 11 cross-family `outside-voice` (`COLLECT_SAME_FAMILY`) and `cyber_policy` retry fallback | `anthropic/claude-opus-5-6` | Used solely when Step 11 requires a non-Google second family (`COLLECT_SAME_FAMILY`) or after a `cyber_policy` refusal (never silent Astra or Sol fallback). |
 | Explicit local Codex execution host (`gstack-crew --harness codex`) | Explicitly requested model (e.g. `openai/gpt-6.3-astra` at `high` reasoning effort) in **Codex** | **Codex is the actual execution host, not just a model label** (only when explicitly requested on an installed, authenticated `codex` CLI; unattended Codex workers pin `model_reasoning_effort="high"`). When the Codex host is unavailable, keep the applicable existing route and note the host gap in the run report instead of silently swapping. |
 | Hard problem (complementary parallel split) | Complementary parallel split: **implementer vs. independent breaker** | Assign parallel voices to **different jobs** — one writes the fix while the other independently tries to break it (adversarial reproduction, verification, or review). Never pay for two duplicate implementations of the same change, and never auto-select Astra on Capy. |
 
@@ -345,7 +345,7 @@ detection) and keeps `gemini-4-carbon` strictly in read-only audits, never in
 | --- | --- | --- | --- | --- |
 | Multi-provider (Anthropic + OpenAI + Google) | `claude-fable-5-2`, `gpt-6.3-astra`, `gemini-4-carbon` | `claude-fable-5-2` | `gemini-4-neon` (`xhigh`) | `gpt-6.3-astra` |
 | Claude + Codex (Anthropic + OpenAI) | `claude-fable-5-2`, `gpt-6.3-astra` | `claude-fable-5-2` | none | `gpt-6.3-astra` |
-| Claude-only (Anthropic) | `claude-fable-5-2` | `claude-fable-5-2` (from `claude-opus-5-5`, strict scope cap) | none | `claude-fable-5-2` |
+| Claude-only (Anthropic) | `claude-fable-5-2` | `claude-fable-5-2` (from `claude-opus-5-6`, strict scope cap) | none | `claude-fable-5-2` |
 | Codex-only (OpenAI) | `gpt-6.3-astra` | `gpt-6.3-astra` (from `gpt-6.2-sol`) | none | `gpt-6.3-astra` |
 
 ### CLI and JSON output
@@ -394,7 +394,7 @@ review routes to the non-Google frontier model (`claude-fable-5-2` or `gpt-6.3-a
 Cross-modal evaluations of plans, specs, designs, docs, and writing keep all
 three frontier provider families seated together on the judge panel:
 
-- **Anthropic:** `anthropic/claude-opus-5-5` (or `anthropic/claude-fable-5-2`)
+- **Anthropic:** `anthropic/claude-opus-5-6` (or `anthropic/claude-fable-5-2`)
 - **OpenAI:** `openai/gpt-6.3-astra`
 - **Google (read-only judge):** `google/gemini-4-carbon`
 
@@ -552,7 +552,7 @@ Five overlays for models no longer in the recommended tier table stay in
   Sol (see [hosts.md](hosts.md#codex-the-behavioral-profile-and-model-selection)).
 
 Current catalog models without a dedicated model-pinned overlay — including
-`claude-opus-5-5`, `claude-sonnet-5-5`, and `gpt-6.2-sol` — deliberately resolve
+`claude-opus-5-6`, `claude-sonnet-5-5`, and `gpt-6.2-sol` — deliberately resolve
 to the generic `claude` or `gpt` overlay so newer generations never inherit
 behavioral nudges written for an older release. `gpt-6.3-astra` maps to
 `gpt-6-astra` and `claude-fable-5-2` maps to `fable-5`.

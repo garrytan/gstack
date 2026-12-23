@@ -1,6 +1,6 @@
 {
   "name": "gstack",
-  "version": "1.111.7",
+  "version": "1.113.3",
   "description": "Garry's Stack — Claude Code skills + fast headless browser. One repo, one install, entire AI engineering workflow.",
   "license": "MIT",
   "type": "module",
@@ -57,6 +57,7 @@
     "slop": "npx slop-scan scan . 2>/dev/null || echo 'slop-scan not available (install with: npm i -g slop-scan)'",
     "slop:diff": "bun run scripts/slop-diff.ts",
     "test:quick": "bun run scripts/test-free-shards.ts --quick",
+    "test:regression-fast": "bun run scripts/test-regression-fast.ts",
     "test:pr": "EVALS_JOBS=${EVALS_JOBS:-2} EVALS_SCREEN_POLICY=${EVALS_SCREEN_POLICY:-narrow} bun run scripts/test-paid-shards.ts --tier gate --profile pr",
     "test:release": "EVALS_ALL=1 EVALS_FRESH=1 EVALS_CACHE_PURPOSE=release bun run scripts/test-paid-shards.ts --tier gate --profile full && EVALS_ALL=1 EVALS_FRESH=1 EVALS_CACHE_PURPOSE=release bun run scripts/test-paid-shards.ts --tier periodic --profile full",
     "eval:bg:pr": "bun run scripts/eval-bg.ts pr",
@@ -108,6 +109,7 @@
     "ip-address": "10.7.4",
     "proxy-addr": "2.0.8",
     "qs": "6.16.2",
+    "semver": "^7.8.6",
     "sharp": "0.35.6"
   },
   "patchedDependencies": {

@@ -593,6 +593,8 @@ esac
     writeFileSync(join(fakeBin, "gbrain"), `#!/bin/sh
 case "$*" in
   "sources list --json") printf '%s\\n' '{"sources":[{"id":"fixture-artifacts","local_path":"${gstackHome}","page_count":7}]}' ;;
+  "sync --help") printf 'Usage: gbrain sync [--source <id>]\\n' ;;
+  "sync --source fixture-artifacts") exit 0 ;;
   *) exit 1 ;;
 esac
 `);

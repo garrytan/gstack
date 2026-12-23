@@ -186,6 +186,7 @@ export function resolveServerLaunch(
 
 interface ServerState {
   pid: number;
+  instanceId?: string;
   port: number;
   token: string;
   startedAt: string;
@@ -270,6 +271,7 @@ async function fetchBusyActiveTab(port: number): Promise<number | null> {
 
 // ─── Process Management ─────────────────────────────────────────
 async function killServer(pid: number): Promise<void> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return;
   if (!isProcessAlive(pid)) return;
 
   if (IS_WINDOWS) {
@@ -300,6 +302,10 @@ async function killServer(pid: number): Promise<void> {
   // Force kill if still alive
   if (isProcessAlive(pid)) {
     safeKill(pid, 'SIGKILL');
+    const killDeadline = Date.now() + 1000;
+    while (Date.now() < killDeadline && isProcessAlive(pid)) {
+      await Bun.sleep(50);
+    }
   }
 }
 
@@ -360,6 +366,100 @@ function chromiumProfileDir(): string {
 function cleanChromiumProfileLocks(profileDir: string = chromiumProfileDir()): void {
   for (const lockFile of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
     safeUnlinkQuiet(path.join(profileDir, lockFile));
+  }
+}
+
+/** Check whether any Chromium Singleton lock entry exists in profileDir.
+ * Uses lstatSync so dangling SingletonLock symlinks (POSIX) are detected. */
+export function hasChromiumProfileLocks(profileDir: string = chromiumProfileDir()): boolean {
+  for (const lockFile of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+    try {
+      fs.lstatSync(path.join(profileDir, lockFile));
+      return true;
+    } catch (err: any) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') return true;
+    }
+  }
+  return false;
+}
+
+// Exceeds server.ts's bounded headed shutdown budget (25ms defer + 2s agent
+// stop + 2s session persist + 5s closeRaceMs + 1s Xvfb cleanup ≈ 10.025s).
+export const DISCONNECT_SHUTDOWN_TIMEOUT_MS = 11_000;
+const DISCONNECT_POLL_INTERVAL_MS = 50;
+
+export function isSameDaemonState(
+  current: { pid?: number; instanceId?: string } | null | undefined,
+  target: { pid: number; instanceId?: string },
+): boolean {
+  if (!current || current.pid !== target.pid) return false;
+  if ((target.instanceId || current.instanceId) && current.instanceId !== target.instanceId) {
+    return false;
+  }
+  return true;
+}
+
+export interface DisconnectWaitDeps {
+  isAlive?: (pid: number) => boolean;
+  readCurrentState?: () => { pid?: number; instanceId?: string } | null;
+  stateFileExists?: () => boolean;
+  hasProfileLocks?: () => boolean;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+}
+
+/** Wait (bounded poll) for a disconnecting daemon to finish deferred shutdown:
+ * process gone, state file removed (or replaced by a successor), and headed
+ * profile locks released. Returns true when teardown is complete before the
+ * deadline, false when the caller must fall back to force cleanup (#5422). */
+export async function waitForDisconnectShutdown(
+  target: { pid: number; instanceId?: string; mode?: string },
+  deps: DisconnectWaitDeps = {},
+): Promise<boolean> {
+  const isAlive = deps.isAlive ?? ((pid: number) => Number.isSafeInteger(pid) && pid > 0 && isProcessAlive(pid));
+  const stateFileExists = deps.stateFileExists ?? (() => fs.existsSync(config.stateFile));
+  const readCurrentState = deps.readCurrentState ?? (() => readState());
+  const hasProfileLocks = deps.hasProfileLocks ?? (() => (target.mode === 'headed' ? hasChromiumProfileLocks() : false));
+  const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
+  const now = deps.now ?? Date.now;
+  const timeoutMs = deps.timeoutMs ?? DISCONNECT_SHUTDOWN_TIMEOUT_MS;
+  const pollIntervalMs = Math.max(1, deps.pollIntervalMs ?? DISCONNECT_POLL_INTERVAL_MS);
+
+  const isClean = (): boolean => {
+    if (isAlive(target.pid)) return false;
+    if (stateFileExists()) {
+      const current = readCurrentState();
+      if (!current || isSameDaemonState(current, target)) return false;
+      // A successor daemon replaced the state file; do not wait on its locks.
+      return true;
+    }
+    if (target.mode === 'headed' && hasProfileLocks()) return false;
+    return true;
+  };
+
+  const deadline = now() + timeoutMs;
+  for (;;) {
+    if (isClean()) return true;
+    const remaining = deadline - now();
+    if (remaining <= 0) return false;
+    await sleep(Math.min(pollIntervalMs, remaining));
+  }
+}
+
+async function cleanupRecordedXvfb(state: Pick<ServerState, 'xvfbPid' | 'xvfbStartTime' | 'xvfbDisplay'>): Promise<void> {
+  if (!state.xvfbPid || !state.xvfbStartTime) return;
+  try {
+    const { cleanupXvfb } = await import('./xvfb');
+    cleanupXvfb({
+      pid: state.xvfbPid,
+      startTime: state.xvfbStartTime,
+      display: state.xvfbDisplay || ':99',
+    });
+  } catch {
+    // Best effort — Linux-only module on a non-Linux disconnect may
+    // not load; cleanup is best-effort anyway.
   }
 }
 
@@ -2236,6 +2336,7 @@ Refs:           After 'snapshot', use @e1, @e2... as selectors:
     // jump straight to force-cleanup, which kills the daemon process and
     // lets process.on('exit') in server.ts close the bridge + Xvfb.
     if (existingState.mode === 'headed') {
+      let acked = false;
       try {
         const resp = await fetch(`http://127.0.0.1:${existingState.port}/command`, {
           method: 'POST',
@@ -2247,25 +2348,27 @@ Refs:           After 'snapshot', use @e1, @e2... as selectors:
           signal: AbortSignal.timeout(3000),
         });
         if (resp.ok) {
-          console.log('Disconnected from real browser.');
-          process.exit(0);
+          const ack = await resp.text();
+          acked = !ack.includes('Not in headed mode');
         }
       } catch {
         // Server not responding — fall through to force cleanup
       }
-    }
-    // Force kill + cleanup
-    if (isProcessAlive(existingState.pid)) {
-      safeKill(existingState.pid, 'SIGTERM');
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      if (isProcessAlive(existingState.pid)) {
-        safeKill(existingState.pid, 'SIGKILL');
+      if (acked && await waitForDisconnectShutdown(existingState)) {
+        await reapRecordedChromium(existingState);
+        await cleanupRecordedXvfb(existingState);
+        console.log('Disconnected from real browser.');
+        process.exit(0);
       }
     }
+    // Force kill + cleanup
+    await killServer(existingState.pid);
+    const currentBeforeCleanup = readState();
+    const stateReplacedBySuccessor = currentBeforeCleanup !== null && !isSameDaemonState(currentBeforeCleanup, existingState);
     // #1781: killing the daemon can orphan its Chromium child tree, which keeps
     // holding the SingletonLock and makes the next `connect` fail to launch.
     // Reap the orphan via the lock, then clear the lock files + state.
-    if (existingState.mode === 'headed') {
+    if (existingState.mode === 'headed' && !stateReplacedBySuccessor) {
       await killOrphanChromium();
       cleanChromiumProfileLocks();
     }
@@ -2273,20 +2376,11 @@ Refs:           After 'snapshot', use @e1, @e2... as selectors:
     // Xvfb orphan cleanup: if the recorded PID still matches our Xvfb (by
     // cmdline AND start-time), kill it. PID-only would risk killing a
     // recycled PID belonging to an unrelated process.
-    if (existingState.xvfbPid && existingState.xvfbStartTime) {
-      try {
-        const { cleanupXvfb } = await import('./xvfb');
-        cleanupXvfb({
-          pid: existingState.xvfbPid,
-          startTime: existingState.xvfbStartTime,
-          display: existingState.xvfbDisplay || ':99',
-        });
-      } catch {
-        // Best effort — Linux-only module on a non-Linux disconnect may
-        // not load; cleanup is best-effort anyway.
-      }
+    await cleanupRecordedXvfb(existingState);
+    const currentAfterCleanup = readState();
+    if (!currentAfterCleanup || isSameDaemonState(currentAfterCleanup, existingState)) {
+      safeUnlinkQuiet(config.stateFile);
     }
-    safeUnlinkQuiet(config.stateFile);
     console.log('Disconnected (server was unresponsive — force cleaned).');
     process.exit(0);
   }

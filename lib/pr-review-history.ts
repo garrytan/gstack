@@ -9,8 +9,10 @@
  */
 import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
-import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
+import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, receiptSource, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
+import { findingBlocks, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isReopenedFinding } from './review-finding-state';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
 
 export interface PrReviewHistory {
   /** /ship runs that reviewed (stubs and carries excluded). */
@@ -50,13 +52,13 @@ const supersedesLoop = (next: ReceiptRun['review_loop'], prev: ReceiptRun['revie
 };
 
 /** Every entry the body records, oldest first: the runs block, then the current receipt. */
-function entries(body: string): ReceiptRun[] {
+function entries(body: string, env: NodeJS.ProcessEnv = process.env): ReceiptRun[] {
   const current = extractReceipt(body).receipt;
-  return [...receiptRuns(body), ...(current && typeof current.head === 'string' ? [receiptRun(current)] : [])];
+  return [...receiptRuns(body), ...(current && current.schema_version !== 2 && typeof current.head === 'string' ? [receiptRun(current)] : [])].filter(r => isAuthoritativeForChannel(r, env));
 }
 
-function reviewedEntries(body: string): { all: ReceiptRun[]; reviewed: Map<string, ReceiptRun>; rechecks: number } {
-  const all = entries(body).filter(e => !e.mark || isStopWithLoop(e) || isPriorWithLoop(e));
+function reviewedEntries(body: string, env: NodeJS.ProcessEnv = process.env): { all: ReceiptRun[]; reviewed: Map<string, ReceiptRun>; rechecks: number } {
+  const all = entries(body, env).filter(e => !e.mark || isStopWithLoop(e) || isPriorWithLoop(e));
   const reviewed = new Map<string, ReceiptRun>();
   const activeStub = new Map<string, string>();
   let rechecks = 0;
@@ -72,7 +74,8 @@ function reviewedEntries(body: string): { all: ReceiptRun[]; reviewed: Map<strin
     if (e.carry_kind === 'recheck') { rechecks++; return; }
     if (e.carry_kind || e.carried_from) return;
     if (isPriorWithLoop(e)) {
-      const key = `prior:${rid ?? PRIOR_HISTORY_RUN}`;
+      const chan = isLabOriginatedRecord(e) ? 'lab' : 'stable';
+      const key = `prior:${chan}:${rid ?? PRIOR_HISTORY_RUN}`;
       const existing = reviewed.get(key);
       if (!existing || supersedesLoop(e.review_loop, existing.review_loop)) reviewed.set(key, e);
       return;
@@ -178,10 +181,10 @@ function retirePriorAgainst(
   return { rounds, full, coveredRuns: remainingRuns, retired: retiredR };
 }
 
-export function otherPrPriorRounds(body: string, excludeRun?: string): PrPriorTotals {
+export function otherPrPriorRounds(body: string, excludeRun?: string, env: NodeJS.ProcessEnv = process.env): PrPriorTotals {
   const out: PrPriorTotals = { rounds: 0, full: 0, byHead: new Map(), presentRuns: new Set(), priorMarkRounds: 0, priorMarkFull: 0, priorMarkCoveredRuns: [] };
   if (!body) return out;
-  const { reviewed } = reviewedEntries(body);
+  const { reviewed } = reviewedEntries(body, env);
   const nonPriors: ReceiptRun[] = [];
   const priors: ReceiptRun[] = [];
   for (const e of reviewed.values()) {
@@ -212,7 +215,7 @@ export function otherPrPriorRounds(body: string, excludeRun?: string): PrPriorTo
   return out;
 }
 
-export const priorMarker = (o: { head: string; rounds: number; full?: number; run?: string; coveredRuns?: readonly string[] }): ReceiptRun => {
+export const priorMarker = (o: { head: string; rounds: number; full?: number; run?: string; coveredRuns?: readonly string[]; env?: NodeJS.ProcessEnv }): ReceiptRun => {
   const rounds = Math.max(0, Math.floor(o.rounds));
   const full = Math.min(rounds, Math.max(0, Math.floor(o.full ?? rounds)));
   const scoped = Math.max(0, rounds - full);
@@ -223,13 +226,15 @@ export const priorMarker = (o: { head: string; rounds: number; full?: number; ru
     mark: 'prior',
     review_loop: { passes: 0, blocking_found: 0, deferred: 0, rounds, ...(scoped ? { scoped } : {}) },
     ...(coveredRuns.length ? { covered_runs: coveredRuns } : {}),
+    ...stampToolProvenance(o.env ?? process.env),
   };
 };
 
-export function removePriorEntry(body: string, run: string = PRIOR_HISTORY_RUN): string {
+export function removePriorEntry(body: string, run: string = PRIOR_HISTORY_RUN, env: NodeJS.ProcessEnv = process.env): string {
   if (!RUNS_RE.test(body)) return body;
   const existing = receiptRuns(body);
-  const runs = existing.filter(r => !(r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, run)));
+  const callerLab = isLabSession(env);
+  const runs = existing.filter(r => !(r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, run) && isLabOriginatedRecord(r) === callerLab));
   if (runs.length === existing.length) return body;
   if (!runs.length) return body.replace(RUNS_RE, '');
   const kept = keptRuns(runs);
@@ -240,11 +245,13 @@ export function removePriorEntry(body: string, run: string = PRIOR_HISTORY_RUN):
 export function retirePriorMarkInBody(
   body: string,
   landing: { run?: string; head: string; rounds: number; full?: number },
+  env: NodeJS.ProcessEnv = process.env,
 ): string {
   if (!body || landing.rounds <= 0) return body;
-  const prior = receiptRuns(body).find(r => isPriorWithLoop(r));
+  const callerLab = isLabSession(env);
+  const prior = receiptRuns(body).find(r => isPriorWithLoop(r) && isLabOriginatedRecord(r) === callerLab);
   if (!prior) return body;
-  const { reviewed } = reviewedEntries(body);
+  const { reviewed } = reviewedEntries(body, env);
   const nonPriors = [...reviewed.values()].filter(e => !isPriorWithLoop(e) && !(landing.run && sameRun(e.run, landing.run)));
   const full = Math.min(landing.rounds, Math.max(0, landing.full ?? landing.rounds));
   const scoped = Math.max(0, landing.rounds - full);
@@ -255,7 +262,7 @@ export function retirePriorMarkInBody(
   };
   const eff = retirePriorAgainst(prior, [...nonPriors, synthetic]);
   if (eff.retired === 0) return body;
-  if (eff.rounds <= 0) return removePriorEntry(body, prior.run ?? PRIOR_HISTORY_RUN);
+  if (eff.rounds <= 0) return removePriorEntry(body, prior.run ?? PRIOR_HISTORY_RUN, env);
   const nextCoveredRuns = landing.run ? eff.coveredRuns.filter(c => !sameRun(c, landing.run)) : eff.coveredRuns;
   return placeRunEntry(body, priorMarker({
     head: prior.head,
@@ -263,6 +270,7 @@ export function retirePriorMarkInBody(
     rounds: eff.rounds,
     full: eff.full,
     coveredRuns: nextCoveredRuns,
+    env,
   }));
 }
 
@@ -274,8 +282,8 @@ export function retirePriorMarkInBody(
  * (run, head), so an existing receipt never erases a newer stub at a different head and a run id
  * reused at a different head never hides earlier rounds.
  */
-export function prReviewHistory(body: string): PrReviewHistory {
-  const { all, reviewed, rechecks } = reviewedEntries(body);
+export function prReviewHistory(body: string, env: NodeJS.ProcessEnv = process.env): PrReviewHistory {
+  const { all, reviewed, rechecks } = reviewedEntries(body, env);
   const nonPriors = [...reviewed.values()].filter(e => !isPriorWithLoop(e));
   const activeAll = all.filter(e => !(isPriorWithLoop(e) && retirePriorAgainst(e, nonPriors).rounds <= 0));
   const h: PrReviewHistory = { runs: 0, rounds: 0, full: 0, scoped: 0, fix_checks: 0, rechecks, stubs: 0, heads: new Set(activeAll.map(e => e.head)).size, first_full: null, last_full: null, source: 'pr-body' };
@@ -309,22 +317,25 @@ export function prExternalPriorRounds(
   opts: {
     activeRun?: string;
     passedInRun?: number;
-    localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
+    localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped'; read_only?: boolean }[];
     isAncestor?: (ancestor: string, descendant: string) => boolean;
+    env?: NodeJS.ProcessEnv;
   } = {},
-): { rounds: number; full: number; unmatchedRounds: number; unmatchedFull: number; selfStubDeducted?: boolean } {
-  const raw = prReviewHistory(body);
+): { rounds: number; full: number; unmatchedRounds: number; unmatchedFull: number; matchedReadOnlyRounds?: number; matchedReadOnlyFull?: number; selfStubDeducted?: boolean } {
+  const env = opts.env ?? process.env;
+  const raw = prReviewHistory(body, env);
   if (raw.rounds <= 0 && raw.full <= 0) {
     return { rounds: 0, full: 0, unmatchedRounds: 0, unmatchedFull: 0 };
   }
   const passedInRun = Number.isFinite(opts.passedInRun) ? Math.max(0, Math.floor(opts.passedInRun!)) : 0;
-  const { reviewed } = reviewedEntries(body);
+  const { reviewed } = reviewedEntries(body, env);
   const nonPriors = [...reviewed.values()].filter(e => !isPriorWithLoop(e));
   const localRecords = opts.localRecords ?? [];
   const pool = localRecords.map(rec => ({
     run: typeof rec.run === 'string' && rec.run ? runId(rec.run) : null,
     head: typeof rec.head === 'string' && rec.head ? rec.head.toLowerCase() : '',
     isFull: rec.round_kind !== 'scoped',
+    readOnly: rec.read_only === true,
     used: false,
   }));
   const isAnc = (ancestor: string, descendant: string): boolean => {
@@ -346,13 +357,14 @@ export function prExternalPriorRounds(
     : null;
   const soleStubHead = typeof soleStartedStub?.head === 'string' ? soleStartedStub.head.toLowerCase() : '';
   const soleStubAbandoned = soleStartedStub
-    ? receiptRuns(body).some(r => r.mark === 'abandoned' && sameRun(r.run, soleStartedStub.run))
+    ? receiptRuns(body).some(r => isAuthoritativeForChannel(r, env) && r.mark === 'abandoned' && sameRun(r.run, soleStartedStub.run))
     : false;
   const isSoleSelfStubMatch = Boolean(
     soleStartedStub
     && !soleStubAbandoned
     && soleStubHead
     && pool.length === 1
+    && !pool[0]!.readOnly
     && pool[0]!.isFull
     && (!opts.activeRun || pool[0]!.run === null || pool[0]!.run === runId(opts.activeRun))
     && Boolean(pool[0]!.head)
@@ -400,7 +412,7 @@ export function prExternalPriorRounds(
   };
 
   let remainingStubDeduct = stubDeduct;
-  const nonPriorRem: Array<{ eRun: string | null; eHead: string; remR: number; remF: number }> = [];
+  const work: Array<{ eRun: string | null; eHead: string; remR: number; remF: number }> = [];
   for (const e of nonPriors) {
     let remR = roundsOf(e.review_loop);
     let remF = fullOf(e.review_loop);
@@ -413,36 +425,64 @@ export function prExternalPriorRounds(
       remR -= d;
       remF -= d;
       const activeKey = runId(opts.activeRun);
-      let left = takeMatching(x => x.run === activeKey, d, d);
-      if (left.r > 0 && eHead) left = takeMatching(x => x.run === null && x.head === eHead, left.r, left.f);
-      if (left.r > 0 && eHead) takeMatching(x => x.run === null && isAnc(x.head, eHead), left.r, left.f);
+      let left = eHead ? takeMatching(x => !x.readOnly && x.run === activeKey && x.head === eHead, d, d) : { r: d, f: d, takenR: 0, takenFull: 0 };
+      if (left.r > 0) left = takeMatching(x => !x.readOnly && x.run === activeKey, left.r, left.f);
+      if (left.r > 0 && eHead) left = takeMatching(x => !x.readOnly && x.run === null && x.head === eHead, left.r, left.f);
+      while (left.r > 0 && eHead) {
+        const next = takeMatching(
+          x => !x.readOnly && x.run === null && isAnc(x.head, eHead)
+            && !pool.some(y => !y.used && !y.readOnly && y.run === null && y.head !== x.head && isAnc(x.head, y.head) && isAnc(y.head, eHead)),
+          1, left.f > 0 ? 1 : 0,
+        );
+        if (next.takenR === 0) break;
+        left = { r: left.r - next.takenR, f: Math.max(0, left.f - next.takenFull), takenR: next.takenR, takenFull: next.takenFull };
+      }
     }
+    if (remR > 0) work.push({ eRun, eHead, remR, remF });
+  }
+  const nonPriorRem: Array<{ eRun: string | null; eHead: string; remR: number; remF: number }> = [];
+  for (const item of work) {
+    let { remR, remF } = item;
+    const { eRun, eHead } = item;
     if (remR > 0 && eRun) {
       if (eHead) {
-        const next = takeMatching(x => x.run === eRun && x.head === eHead, remR, remF);
+        const next = takeMatching(x => !x.readOnly && x.run === eRun && x.head === eHead, remR, remF);
         remR = next.r; remF = next.f;
       }
       if (remR > 0) {
-        const next = takeMatching(x => x.run === eRun, remR, remF);
+        const next = takeMatching(x => !x.readOnly && x.run === eRun, remR, remF);
         remR = next.r; remF = next.f;
       }
     }
     if (remR > 0 && eHead) {
-      const next = takeMatching(x => (eRun === null || x.run === null) && x.head === eHead, remR, remF);
+      const next = takeMatching(x => !x.readOnly && (eRun === null || x.run === null) && x.head === eHead, remR, remF);
       remR = next.r; remF = next.f;
     }
     if (remR > 0) nonPriorRem.push({ eRun, eHead, remR, remF });
   }
+  const ancRem = [...nonPriorRem];
+  while (ancRem.length > 0) {
+    const idx = ancRem.findIndex((a, i) => !ancRem.some((b, j) => j !== i && b.eHead && a.eHead && b.eHead !== a.eHead && isAnc(b.eHead, a.eHead)));
+    const item = ancRem.splice(idx >= 0 ? idx : 0, 1)[0]!;
+    if (item.remR > 0 && item.eHead) {
+      const next = takeMatching(x => !x.readOnly && (item.eRun === null || x.run === null) && isAnc(x.head, item.eHead), item.remR, item.remF);
+      item.remR = next.r; item.remF = next.f;
+    }
+  }
+  let matchedReadOnlyRounds = 0;
+  let matchedReadOnlyFull = 0;
   let unmatchedRounds = 0;
   let unmatchedFull = 0;
   for (const item of nonPriorRem) {
-    let { remR, remF } = item;
-    if (remR > 0 && item.eHead) {
-      const next = takeMatching(x => (item.eRun === null || x.run === null) && isAnc(x.head, item.eHead), remR, remF);
-      remR = next.r; remF = next.f;
+    if (item.remF > 0 && item.eRun && item.eHead) {
+      const next = takeMatching(x => x.readOnly && x.isFull && x.run === item.eRun && x.head === item.eHead, item.remF, item.remF);
+      item.remR -= next.takenFull;
+      item.remF -= next.takenFull;
+      matchedReadOnlyRounds += next.takenFull;
+      matchedReadOnlyFull += next.takenFull;
     }
-    unmatchedRounds += remR;
-    unmatchedFull += Math.min(remR, remF);
+    unmatchedRounds += item.remR;
+    unmatchedFull += Math.min(item.remR, item.remF);
   }
   for (const e of reviewed.values()) {
     if (!isPriorWithLoop(e)) continue;
@@ -454,11 +494,11 @@ export function prExternalPriorRounds(
     if (eff.coveredRuns.length > 0) {
       for (const cid of eff.coveredRuns) {
         if (remR <= 0) break;
-        const next = takeMatching(x => x.run === cid, 1, remF > 0 ? 1 : 0);
+        const next = takeMatching(x => !x.readOnly && x.run === cid, 1, remF > 0 ? 1 : 0);
         if (next.takenR > 0) { remR -= next.takenR; remF = Math.max(0, remF - next.takenFull); }
       }
     } else if (pHead) {
-      const next = takeMatching(x => x.head === pHead, remR, remF);
+      const next = takeMatching(x => !x.readOnly && x.head === pHead, remR, remF);
       remR = next.r; remF = next.f;
     }
     unmatchedRounds += remR;
@@ -469,36 +509,41 @@ export function prExternalPriorRounds(
     full,
     unmatchedRounds: Math.min(rounds, unmatchedRounds),
     unmatchedFull: Math.min(full, unmatchedFull),
+    ...(matchedReadOnlyRounds > 0 ? { matchedReadOnlyRounds, matchedReadOnlyFull } : {}),
   };
 }
 
 /**
  * Put one entry in the runs block: a stub replaces the same run's earlier stub, a prior marker
  * replaces the matching prior singleton, and any other entry is appended.
- * The receipt, when there is one, is unchanged; a body without one gets the block in its Agent notes section.
+ * The receipt, when there is one, is unchanged; a body without one gets the block in its Agent notes section. The block goes where
+ * receiptRuns reads it, never beside a receipt quoted in the readable part.
  */
 export function placeRunEntry(body: string, entry: ReceiptRun): string {
+  const entryLab = isLabOriginatedRecord(entry);
   const runs = receiptRuns(body).filter(r =>
-    !(entry.status && r.status && sameRun(r.run, entry.run))
-    && !(entry.mark === 'prior' && r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, entry.run ?? PRIOR_HISTORY_RUN))
+    !(entry.status && r.status && sameRun(r.run, entry.run) && isLabOriginatedRecord(r) === entryLab)
+    && !(entry.mark === 'prior' && r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, entry.run ?? PRIOR_HISTORY_RUN) && isLabOriginatedRecord(r) === entryLab)
   );
   const [placed] = keptRuns([JSON.parse(JSON.stringify(entry)) as ReceiptRun]);
   if (entry.mark && keptRuns(runs).some(r => JSON.stringify(r) === JSON.stringify(placed))) return body;
   const kept = keptRuns([...runs, placed!]);
   const block = '```' + RUNS_FENCE + '\n' + kept.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
-  if (RUNS_RE.test(body)) return body.replace(RUNS_RE, () => block);
-  if (extractReceipt(body).found) {
-    const end = /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(body)!;
-    const at = end.index + end[0].length;
-    return body.slice(0, at) + '\n' + block + body.slice(at);
+  const read = receiptSource(body), { readable, notes: section } = splitAgentNotes(body);
+  const from = !read ? -1 : read === section ? body.indexOf(read, readable.length) : 0;
+  const receipt = from < 0 ? null : /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(read);
+  const at = from < 0 ? null : RUNS_RE.exec(read) ?? (receipt && { 0: '', index: receipt.index + receipt[0].length });
+  if (at) {
+    const start = from + at.index, end = start + at[0].length, atLineStart = body[start - 1] === '\n' || start === 0;
+    return `${body.slice(0, start)}${at[0] ? '' : atLineStart ? '\n' : '\n\n'}${at[0].endsWith('\n') || (!at[0] && atLineStart) ? block : block.trimEnd()}${body.slice(end)}`;
   }
-  const notes = (splitAgentNotes(body).notes ?? '').trim();
+  const notes = (section ?? '').trim();
   return withAgentNotes(body.replace(/^\s+/, ''), (notes ? notes + '\n\n' : '') + block);
 }
 
 /** A started (or voided) stub for a /ship run that has not written its receipt yet. */
-export const runStub = (o: { head: string; run: string; status: 'started' | 'voided'; loop: NonNullable<ShipReceipt['review_loop']> }): ReceiptRun =>
-  ({ head: o.head, run: o.run, status: o.status, review_loop: o.loop });
+export const runStub = (o: { head: string; run: string; status: 'started' | 'voided'; loop: NonNullable<ShipReceipt['review_loop']>; env?: NodeJS.ProcessEnv }): ReceiptRun =>
+  ({ head: o.head, run: o.run, status: o.status, review_loop: o.loop, ...stampToolProvenance(o.env ?? process.env) });
 
 /**
  * A stop record: the review a /ship run stopped on, written by gstack-ship-receipt stop when the plan prints NEXT: stop.
@@ -506,16 +551,19 @@ export const runStub = (o: { head: string; run: string; status: 'started' | 'voi
  * stopped runs without a separate stub still count in prReviewHistory. Markers are never trimmed; legacy stop markers
  * without review_loop and non-stop markers (abandoned, legacy grant) stay readable and count nothing.
  */
-export const stopMarker = (o: { head: string; tree: string; run: string; at?: string; review_loop?: ShipReceipt['review_loop'] }): ReceiptRun => ({
+export const stopMarker = (o: { head: string; tree: string; run: string; at?: string; reason?: string; explicit_human_stop?: true; review_loop?: ShipReceipt['review_loop']; env?: NodeJS.ProcessEnv }): ReceiptRun => ({
   head: o.head,
   run: o.run,
   mark: 'stop',
   tree: o.tree,
   at: o.at ?? new Date().toISOString(),
+  ...(o.reason ? { reason: o.reason } : {}),
+  ...(o.explicit_human_stop ? { explicit_human_stop: true as const } : {}),
   ...(o.review_loop ? { review_loop: o.review_loop } : {}),
+  ...stampToolProvenance(o.env ?? process.env),
 });
 /** gstack-ship-run abandon's entry (GST-3260): who ended a run that stopped working, and why, at the head it was abandoned on. */
-export const abandonMarker = (o: { head: string; run: string; by: string; reason: string }): ReceiptRun => ({ head: o.head, run: o.run, mark: 'abandoned', by: o.by, reason: o.reason });
+export const abandonMarker = (o: { head: string; run: string; by: string; reason: string; env?: NodeJS.ProcessEnv }): ReceiptRun => ({ head: o.head, run: o.run, mark: 'abandoned', by: o.by, reason: o.reason, ...stampToolProvenance(o.env ?? process.env) });
 /** The newest receipt a run id already wrote, in the runs block or current: a run id names one /ship run (gstack-evals#406). */
 export const receiptedRun = (body: string, run: string) => entries(body).filter(e => sameRun(e.run, run) && !e.mark && !e.status).at(-1);
 
@@ -560,7 +608,8 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
     && Number.isFinite(stopRowTime(r)) && (!Number.isFinite(sinceMs) || stopRowTime(r) >= sinceMs);
   const deduped = new Map<string, Record<string, any>>();
   for (const [i, r] of rows.filter(inRun).entries()) {
-    const key = r.commit_full || r.commit ? stopRowKey(r) : `#${i}`;
+    const chan = isLabOriginatedRecord(r) ? 'lab' : 'stable';
+    const key = r.commit_full || r.commit ? `${chan}:${stopRowKey(r)}` : `#${i}`;
     if (deduped.has(key)) deduped.delete(key);
     deduped.set(key, r);
   }
@@ -568,13 +617,6 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
   const passes = loopRows.filter(r => r.skill === 'review');
   const scoped = passes.filter(r => r.scope === 'scoped').length;
   const fixChecks = loopRows.filter(r => r.skill === 'review-fix-check').length;
-  const isRank4 = (s: unknown) => {
-    if (typeof s !== 'string') return false;
-    const k = s.trim().replace(/^\[|\]$/g, '').toLowerCase();
-    return k === 'critical' || k === 'p0';
-  };
-  const rowBlocks = (f: Record<string, any>) =>
-    f.blocking === true || (f.blocking === undefined && f.advisory !== true && isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no');
   const seen = new Map<string, { classified: boolean; blocks: boolean }>();
   const deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
   let scope: string | undefined;
@@ -585,7 +627,10 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
       const id = stopFindingId(f);
       const prior = seen.get(id);
       const classified = typeof f.blocking === 'boolean';
-      const blocks = classified ? f.blocking : prior?.classified ? prior.blocks : !!prior?.blocks || rowBlocks(f);
+      const blocksNow = findingBlocks(f);
+      const blocks = classified
+        ? blocksNow
+        : (prior?.classified && !isEnforcedGateFinding(f) && !isCatastrophicOrOneWayFinding(f) && !isReopenedFinding(f) ? prior.blocks : (!!prior?.blocks || blocksNow));
       seen.set(id, { classified: classified || !!prior?.classified, blocks });
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted') noted.add(id);

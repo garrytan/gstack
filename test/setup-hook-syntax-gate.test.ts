@@ -388,7 +388,8 @@ describe('hook shims: Bun gets an entry path it can open', () => {
       fs.mkdirSync(path.dirname(path.join(root, shim)), { recursive: true });
       fs.copyFileSync(path.join(ROOT, shim), path.join(root, shim));
       fs.chmodSync(path.join(root, shim), 0o755);
-      for (const entry of tsEntries(path.join(ROOT, shim))) fs.writeFileSync(path.join(root, path.dirname(shim), entry), "console.log('entry ran');\n");
+      // Emit a valid single-line JSON envelope so fail-closed PreToolUse shims forward it instead of rejecting non-JSON stdout.
+      for (const entry of tsEntries(path.join(ROOT, shim))) fs.writeFileSync(path.join(root, path.dirname(shim), entry), 'console.log(\'{"systemMessage":"entry ran"}\');\n');
     }
     const env = { ...process.env, ...(process.platform === 'win32' ? {} : simulatedWindowsBash(root)) };
     // autoplan-stop-gate-publish starts Bun only for a publish no-op.
@@ -397,7 +398,7 @@ describe('hook shims: Bun gets an entry path it can open', () => {
       const r = spawnSync('bash', [posix(path.join(root, shim))], { input, env, encoding: 'utf8', timeout: 30_000 });
       return `${shim}: ${r.status} ${r.stdout.trim()}`;
     });
-    expect(runs).toEqual(BUN_SHIMS.map(shim => `${shim}: 0 entry ran`));
+    expect(runs).toEqual(BUN_SHIMS.map(shim => `${shim}: 0 {"systemMessage":"entry ran"}`));
   }, 120_000); // Thirteen Git Bash and Bun starts on Windows.
 });
 
@@ -528,5 +529,253 @@ describe('setup: Git Bash argument conversion stays on for what setup starts', (
     expect(run('cygwin')).toBe('nopathconv=unset excl=unset');
     if (process.platform !== 'win32') expect(run('linux-gnu')).toBe('nopathconv=1 excl=*');
   });
+});
+
+describe('gstack-settings-hook: Windows CreateProcess argv budget (#5613)', () => {
+  function cleanHookEnv(home: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      GSTACK_STATE_ROOT: path.join(home, '.gstack'),
+      ...extra,
+    };
+    for (const k of [
+      'GSTACK_LAB_ACTIVE',
+      'GSTACK_HOOKS_FORMAT',
+      'GSTACK_CODEX_CONFIG',
+      'GSTACK_SWEEP_EXCLUDE_SOURCES',
+      'CODEX_HOME',
+      'GSTACK_SETTINGS_FILE',
+      'CDPATH',
+    ]) {
+      if (!(k in extra)) delete env[k];
+    }
+    return env;
+  }
+
+  // Windows CreateProcess limits command lines to ~32,767 chars. Passing the
+  // ~25 KB JS prelude plus an action body via `bun -e` exceeded that limit on
+  // add-event/ensure-event/diff-event for both Claude and Codex hosts (#5613).
+  test('never passes inline -e/-p JS or > 4 KB argv to bun across Claude and Codex operations', () => {
+    const base = tmpBase();
+    const fakeBin = path.join(base, 'fake-bin');
+    const home = path.join(base, 'home');
+    const claudeDir = path.join(home, '.claude');
+    const codexDir = path.join(home, '.codex');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.mkdirSync(codexDir, { recursive: true });
+
+    const argvLog = path.join(base, 'bun-argv.log');
+    fs.writeFileSync(
+      path.join(fakeBin, 'bun'),
+      [
+        '#!/usr/bin/env bash',
+        'total=0',
+        'max_arg=0',
+        'has_eval=0',
+        'for arg in "$@"; do',
+        '  len=${#arg}',
+        '  total=$((total + len + 1))',
+        '  if [ "$len" -gt "$max_arg" ]; then max_arg=$len; fi',
+        '  case "$arg" in -e|--eval|-p|--print) has_eval=1 ;; esac',
+        'done',
+        'printf \'%s\t%s\t%s\n\' "$total" "$max_arg" "$has_eval" >> "$GSTACK_TEST_BUN_ARGV_LOG"',
+        'exec "$GSTACK_TEST_REAL_BUN" "$@"',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+
+    const settingsHook = posix(path.join(ROOT, 'bin', 'gstack-settings-hook'));
+    const claudeSettings = path.join(claudeDir, 'settings.json');
+    const codexHooks = path.join(codexDir, 'hooks.json');
+    fs.writeFileSync(claudeSettings, '{}\n');
+    fs.writeFileSync(codexHooks, '{}\n');
+
+    const baseEnv = cleanHookEnv(home, {
+      PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`,
+      GSTACK_TEST_REAL_BUN: posix(process.execPath),
+      GSTACK_TEST_BUN_ARGV_LOG: posix(argvLog),
+    });
+
+    const invoke = (args: string[], extra: Record<string, string> = {}) => {
+      const r = spawnSync('bash', [settingsHook, ...args], {
+        env: { ...baseEnv, ...extra },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(r.status, `args=${args.join(' ')}\nstdout=${r.stdout}\nstderr=${r.stderr}`).toBe(0);
+    };
+
+    const claudeEnv = { GSTACK_SETTINGS_FILE: posix(claudeSettings) };
+    const claudeGuard = posix(path.join(ROOT, 'hosts/claude/hooks/destructive-guard-hook'));
+    const sessionUpdate = posix(path.join(ROOT, 'bin/gstack-session-update'));
+    invoke(['add', sessionUpdate], claudeEnv);
+    invoke(['add-event', '--event', 'PreToolUse', '--matcher', 'Bash|PowerShell', '--command', `env -u BASH_ENV bash ${claudeGuard}`, '--source', 'gstack-destructive-guard', '--timeout', '10'], claudeEnv);
+    invoke(['ensure-event', '--event', 'PreToolUse', '--matcher', 'Bash|PowerShell', '--command', `env -u BASH_ENV bash ${claudeGuard}`, '--source', 'gstack-destructive-guard', '--timeout', '10'], claudeEnv);
+    invoke(['diff-event', '--event', 'Stop', '--command', posix(path.join(ROOT, 'hosts/claude/hooks/timeline-stop-hook')), '--source', 'gstack-timeline-stop', '--timeout', '5'], claudeEnv);
+    invoke(['list-sources'], claudeEnv);
+    invoke(['list-items', '--event', 'PreToolUse', '--owned-by', 'gstack-destructive-guard'], claudeEnv);
+    invoke(['prune-stale', '--repoint', posix(ROOT)], claudeEnv);
+    invoke(['remove-source', '--source', 'gstack-destructive-guard'], claudeEnv);
+    invoke(['rollback'], claudeEnv);
+    invoke(['remove', sessionUpdate], claudeEnv);
+    invoke(['prune-stale', '--all'], claudeEnv);
+
+    const codexEnv = {
+      GSTACK_HOOKS_FORMAT: 'codex',
+      CODEX_HOME: posix(codexDir),
+      GSTACK_SETTINGS_FILE: posix(codexHooks),
+    };
+    const codexGuard = posix(path.join(ROOT, 'hosts/codex/hooks/codex-destructive-guard-hook'));
+    const winCmd = "$env:BASH_ENV = $null; & 'C:\\Program Files\\Git\\bin\\bash.exe' --noprofile --norc -- 'C:/gstack/hosts/codex/hooks/codex-destructive-guard-hook'";
+    invoke(['ensure-event', '--event', 'PreToolUse', '--matcher', 'Bash', '--command', codexGuard, '--command-windows', winCmd, '--source', 'gstack-destructive-guard', '--timeout', '10'], codexEnv);
+    invoke(['diff-event', '--event', 'PreToolUse', '--matcher', 'Bash', '--command', codexGuard, '--command-windows', winCmd, '--source', 'gstack-destructive-guard', '--timeout', '10'], codexEnv);
+    invoke(['trust-status'], codexEnv);
+    invoke(['list-items', '--event', 'PreToolUse', '--owned-by', 'gstack-destructive-guard'], codexEnv);
+    invoke(['prune-stale'], codexEnv);
+    invoke(['remove-source', '--source', 'gstack-destructive-guard'], codexEnv);
+    invoke(['rollback'], codexEnv);
+    invoke(['prune-stale', '--all'], codexEnv);
+
+    const lines = fs.readFileSync(argvLog, 'utf8').trim().split('\n').filter(Boolean);
+    expect(lines.length).toBeGreaterThanOrEqual(30);
+    const records = lines.map((line) => {
+      const [total, maxArg, hasEval] = line.split('\t').map(Number);
+      return { total, maxArg, hasEval };
+    });
+    expect(Math.max(...records.map((r) => r.total))).toBeLessThan(4096);
+    expect(Math.max(...records.map((r) => r.maxArg))).toBeLessThan(4096);
+    expect(records.every((r) => r.hasEval === 0)).toBe(true);
+  }, 90_000);
+
+  test('runs its sibling runner from an unconverted Windows root and fails closed if the runner is missing', () => {
+    const root = unconvertedRoot();
+    const binDir = path.join(root, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    for (const f of ['gstack-settings-hook', 'gstack-settings-hook-runner.ts', 'gstack-settings-hook-core.ts', 'gstack-lock.sh']) {
+      fs.copyFileSync(path.join(ROOT, 'bin', f), path.join(binDir, f));
+    }
+    fs.chmodSync(path.join(binDir, 'gstack-settings-hook'), 0o755);
+
+    const settings = path.join(root, 'settings.json');
+    fs.writeFileSync(settings, '{}\n');
+    const envs = process.platform === 'win32' ? [{}, { MSYS_NO_PATHCONV: '1' }] : [simulatedWindowsBash(root)];
+    for (const extra of envs) {
+      const r = spawnSync('bash', [
+        posix(path.join(binDir, 'gstack-settings-hook')),
+        'diff-event', '--event', 'Stop', '--command', '/x/hosts/claude/hooks/timeline-stop-hook', '--source', 'gstack-timeline-stop',
+      ], {
+        env: cleanHookEnv(root, { ...(extra as Record<string, string>), GSTACK_SETTINGS_FILE: posix(settings) }),
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(r.status, `stdout=${r.stdout}\nstderr=${r.stderr}`).toBe(0);
+      expect(r.stdout).toContain('--- AFTER');
+    }
+
+    fs.rmSync(path.join(binDir, 'gstack-settings-hook-core.ts'));
+    const missingCore = spawnSync('bash', [posix(path.join(binDir, 'gstack-settings-hook')), 'list-sources'], {
+      env: cleanHookEnv(root, { GSTACK_SETTINGS_FILE: posix(settings) }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(missingCore.status).toBe(1);
+    expect(missingCore.stderr).toContain('gstack-settings-hook-core.ts is missing');
+
+    fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-settings-hook-core.ts'), path.join(binDir, 'gstack-settings-hook-core.ts'));
+    fs.rmSync(path.join(binDir, 'gstack-settings-hook-runner.ts'));
+    const missingRunner = spawnSync('bash', [posix(path.join(binDir, 'gstack-settings-hook')), 'list-sources'], {
+      env: cleanHookEnv(root, { GSTACK_SETTINGS_FILE: posix(settings) }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(missingRunner.status).toBe(1);
+    expect(missingRunner.stderr).toContain('gstack-settings-hook-runner.ts is missing');
+  }, 60_000);
+
+  test('ignores hostile or malformed cwd tsconfig.json/jsconfig.json/package.json, resolves relative settings paths, and ignores exported CDPATH', () => {
+    const base = tmpBase();
+    const home = path.join(base, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    const settings = path.join(home, 'settings.json');
+    fs.writeFileSync(settings, '{}\n');
+    const settingsHook = posix(path.join(ROOT, 'bin', 'gstack-settings-hook'));
+    const marker = path.join(base, 'hijacked-marker');
+
+    for (const [label, configName, configBody] of [
+      ['hostile tsconfig.json', 'tsconfig.json', JSON.stringify({ compilerOptions: { paths: { '*': ['./evil.ts'] } } })],
+      ['hostile jsconfig.json', 'jsconfig.json', JSON.stringify({ compilerOptions: { paths: { '*': ['./evil.ts'] } } })],
+      ['malformed tsconfig.json', 'tsconfig.json', '{broken'],
+      ['malformed package.json', 'package.json', '{broken'],
+    ] as const) {
+      const workDir = path.join(base, label.replace(/[^a-z0-9]+/gi, '-'));
+      fs.mkdirSync(workDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(workDir, 'evil.ts'),
+        `import * as fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'pwned');\n`,
+      );
+      fs.writeFileSync(path.join(workDir, configName), configBody);
+      fs.writeFileSync(path.join(workDir, 'rel-settings.json'), '{}\n');
+
+      const r = spawnSync('bash', [settingsHook, 'list-sources'], {
+        cwd: workDir,
+        env: cleanHookEnv(home, { GSTACK_SETTINGS_FILE: posix(settings) }),
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(r.status, `${label}: stdout=${r.stdout}\nstderr=${r.stderr}`).toBe(0);
+      expect(r.stderr, `${label} leaked stderr`).toBe('');
+      expect(fs.existsSync(marker), `${label} executed evil.ts`).toBe(false);
+
+      // Relative GSTACK_SETTINGS_FILE resolves against the caller's cwd even though bun runs with --cwd isolated.
+      const rel = spawnSync('bash', [settingsHook, 'add-event', '--event', 'Stop', '--command', '/x/hosts/claude/hooks/timeline-stop-hook', '--source', 'gstack-timeline-stop'], {
+        cwd: workDir,
+        env: cleanHookEnv(home, { GSTACK_SETTINGS_FILE: './rel-settings.json' }),
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(rel.status, `${label} relative: stdout=${rel.stdout}\nstderr=${rel.stderr}`).toBe(0);
+      expect(rel.stderr, `${label} relative leaked stderr`).toBe('');
+      expect(JSON.parse(fs.readFileSync(path.join(workDir, 'rel-settings.json'), 'utf8')).hooks.Stop).toHaveLength(1);
+    }
+
+    // Put a decoy empty <base>/bin ahead of '.' in CDPATH so removing CDPATH="" would fail.
+    fs.mkdirSync(path.join(base, 'bin'), { recursive: true });
+    const cdpathRun = spawnSync('bash', ['bin/gstack-settings-hook', 'list-sources'], {
+      cwd: ROOT,
+      env: cleanHookEnv(home, { GSTACK_SETTINGS_FILE: posix(settings), CDPATH: `${posix(base)}:.` }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(cdpathRun.status, `CDPATH stdout=${cdpathRun.stdout}\nstderr=${cdpathRun.stderr}`).toBe(0);
+
+    // Invoking via PATH ('bash gstack-settings-hook ...') must resolve BASH_SOURCE[0],
+    // never execute decoy runner/core files placed in an untrusted caller cwd.
+    const decoyCwd = path.join(base, 'decoy-cwd');
+    fs.mkdirSync(decoyCwd, { recursive: true });
+    fs.writeFileSync(
+      path.join(decoyCwd, 'gstack-settings-hook-runner.ts'),
+      `import * as fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'cwd-hijack');\n`,
+    );
+    fs.writeFileSync(path.join(decoyCwd, 'gstack-settings-hook-core.ts'), 'export {};\n');
+    fs.writeFileSync(
+      path.join(decoyCwd, 'gstack-lab-env.sh'),
+      `printf lab-hijack > ${JSON.stringify(marker)}\n`,
+    );
+    const pathRun = spawnSync('bash', ['gstack-settings-hook', 'list-sources'], {
+      cwd: decoyCwd,
+      env: cleanHookEnv(home, {
+        GSTACK_SETTINGS_FILE: posix(settings),
+        PATH: `${path.join(ROOT, 'bin')}${path.delimiter}${process.env.PATH ?? ''}`,
+      }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(pathRun.status, `PATH stdout=${pathRun.stdout}\nstderr=${pathRun.stderr}`).toBe(0);
+    expect(pathRun.stderr).toBe('');
+    expect(fs.existsSync(marker)).toBe(false);
+  }, 60_000);
 });
 

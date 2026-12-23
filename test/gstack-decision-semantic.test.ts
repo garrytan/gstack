@@ -164,4 +164,51 @@ exit 1
     );
     expect(semanticRecall("pglite", env())).toBeNull();
   });
+
+  test("tolerates one failing source when another returns hits and deduplicates slugs by highest score", () => {
+    writeShim(
+      `#!/usr/bin/env bash
+if [ "$1" = "sources" ]; then
+  echo '{"sources":[{"id":"gstack-artifacts-alice","local_path":"/u/.gstack-brain-worktree","page_count":2},{"id":"default","local_path":null,"page_count":4}]}'
+  exit 0
+fi
+if [ "$1" = "search" ]; then
+  if printf '%s ' "$@" | grep -q -- "--source gstack-artifacts-alice"; then
+    exit 1
+  fi
+  if printf '%s ' "$@" | grep -q -- "--source default"; then
+    echo "[0.84] decisions/demo/decisions -- Choose Postgres for production"
+    exit 0
+  fi
+fi
+exit 1
+`,
+    );
+    expect(semanticRecall("postgres", env())).toEqual([
+      { score: 0.84, slug: "decisions/demo/decisions", snippet: "Choose Postgres for production" },
+    ]);
+
+    writeShim(
+      `#!/usr/bin/env bash
+if [ "$1" = "sources" ]; then
+  echo '{"sources":[{"id":"gstack-artifacts-alice","local_path":"/u/.gstack-brain-worktree","page_count":2},{"id":"default","local_path":null,"page_count":4}]}'
+  exit 0
+fi
+if [ "$1" = "search" ]; then
+  if printf '%s ' "$@" | grep -q -- "--source gstack-artifacts-alice"; then
+    echo "[0.52] decisions/demo/decisions -- Lower score copy"
+    exit 0
+  fi
+  if printf '%s ' "$@" | grep -q -- "--source default"; then
+    echo "[0.91] decisions/demo/decisions -- Higher score copy"
+    exit 0
+  fi
+fi
+exit 1
+`,
+    );
+    expect(semanticRecall("postgres", env())).toEqual([
+      { score: 0.91, slug: "decisions/demo/decisions", snippet: "Higher score copy" },
+    ]);
+  });
 });

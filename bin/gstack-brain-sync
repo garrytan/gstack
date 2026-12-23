@@ -592,9 +592,26 @@ def is_portable_repo_identity(full_path):
         return False
     return "/" in body
 
+def is_embedded_git_path(home, rel):
+    parts = rel.split("/")
+    if any(part.lower() == ".git" for part in parts):
+        return True
+    cur = home
+    for part in parts:
+        cur = os.path.join(cur, part)
+        # Never follow symlinked components (could escape GSTACK_HOME).
+        if os.path.islink(cur):
+            return False
+        if not os.path.isdir(cur):
+            return False
+        if os.path.lexists(os.path.join(cur, ".git")):
+            return True
+    return False
+
 final = []
 groups = {}
-classified = {"retained": [], "dropped": {"skipped": [], "invalid": [], "unmatched": [], "missing": []}}
+emb_candidates = []
+classified = {"retained": [], "dropped": {"skipped": [], "invalid": [], "unmatched": [], "missing": [], "embedded_git": []}}
 if privacy_corrupt:
     # Fail-safe: with an untrustworthy privacy map, stage NOTHING and drop
     # NOTHING — retain every queued record until the map is fixed. The next
@@ -621,6 +638,23 @@ for p in sorted(queue_paths):
     if not path_matches_any(p, allowlist_globs) and not (is_repo_identity_path(p) and allowlist_has_projects):
         classified["dropped"]["unmatched"].append(p)
         continue
+    # Embedded git repositories (dir, worktree/submodule .git file, or .git
+    # symlink) cannot be staged into the outer artifacts index: git add exits 0
+    # without creating an index entry, which would make verify() refuse the
+    # entire cross-project batch. Drop them so healthy records still drain.
+    if is_embedded_git_path(gstack_home, p):
+        classified["dropped"]["embedded_git"].append(p)
+        if p not in emb_candidates:
+            emb_candidates.append(p)
+        for m in members:
+            if m not in emb_candidates and is_embedded_git_path(gstack_home, m):
+                emb_candidates.append(m)
+        parts = p.split("/")
+        if len(parts) >= 3 and parts[0] == "projects" and parts[1] not in ("", ".", "..") and parts[2] != ".repo-identity":
+            id_rel = f"projects/{parts[1]}/.repo-identity"
+            if id_rel not in emb_candidates and is_embedded_git_path(gstack_home, id_rel):
+                emb_candidates.append(id_rel)
+        continue
     # Staged transcript pages need transcript consent; without it they stay
     # queued (retained) and on disk, and push once the user consents.
     if transcripts_ok != "1" and p.split("/")[0] == "transcripts":
@@ -645,6 +679,7 @@ for p in sorted(queue_paths):
         continue
     siblings = [m for m in members if m != p
                 and path_matches_any(m, allowlist_globs)
+                and not is_embedded_git_path(gstack_home, m)
                 and os.path.exists(os.path.join(gstack_home, m))]
     if any(not mode_allows(privacy_class(m, privacy_map), mode) for m in siblings):
         classified["retained"].append(p)
@@ -658,6 +693,7 @@ for p in sorted(queue_paths):
     if len(parts) >= 3 and parts[0] == "projects" and parts[1] not in ("", ".", "..") and parts[2] != ".repo-identity":
         id_rel = f"projects/{parts[1]}/.repo-identity"
         if (id_rel not in final and id_rel not in skip_lines
+                and not is_embedded_git_path(gstack_home, id_rel)
                 and mode_allows(privacy_class(id_rel, privacy_map), mode)
                 and is_portable_repo_identity(os.path.join(gstack_home, id_rel))):
             final.append(id_rel)
@@ -680,6 +716,9 @@ if groups_file:
         for g in groups.values():
             for m in g["members"]:
                 f.write(":" + m + "\n")
+    with open(groups_file + ".emb", "wb") as f:
+        if emb_candidates:
+            f.write("\0".join(emb_candidates).encode("utf-8") + b"\0")
 
 for p in final:
     print(p)
@@ -1295,14 +1334,30 @@ if dropped:
                    "dropped": classified.get("dropped", {})}, f)
 PYEOF
   [ "$finalized" = 1 ] || return 0
-  # #4445: report malformed records once finalize has dropped them; an early
-  # exit before finalize keeps them queued and must not claim the drop.
-  local malformed
-  malformed=$(python3 -c 'import json, sys; print(len((json.load(open(sys.argv[1])).get("dropped") or {}).get("invalid") or []))' "$class_file" 2>/dev/null || echo 0)
+  # #4445 / #5474: report malformed and embedded-git records once finalize has
+  # dropped them; an early exit before finalize keeps them queued and must not
+  # claim the drop.
+  local drop_info rest malformed=0 embedded_n=0 embedded_paths=""
+  drop_info=$(python3 "$SCRIPT_DIR/gstack-brain-sync-index.py" --format-drops "$class_file" 2>/dev/null || echo "0|0|")
+  drop_info="${drop_info%$'\r'}"
+  case "$drop_info" in
+    *'|'*'|'*)
+      malformed="${drop_info%%|*}"
+      rest="${drop_info#*|}"
+      embedded_n="${rest%%|*}"
+      embedded_paths="${rest#*|}"
+      ;;
+  esac
   case "$malformed" in ''|*[!0-9]*) malformed=0 ;; esac
+  case "$embedded_n" in ''|*[!0-9]*) embedded_n=0 ;; esac
   if [ "$malformed" -gt 0 ]; then
     ST_NOTE="$ST_NOTE; dropped $malformed queued record(s) with a malformed path (absolute, or an empty, '.' or '..' component), listed in $GSTACK_HOME/.brain-sync-drops.json"
     echo "BRAIN_SYNC: dropped $malformed queued record(s) with a malformed path; see $GSTACK_HOME/.brain-sync-drops.json" >&2
+  fi
+  if [ "$embedded_n" -gt 0 ]; then
+    local embedded_desc="${embedded_paths:+ ($embedded_paths)}"
+    ST_NOTE="$ST_NOTE; dropped $embedded_n queued record(s) inside embedded git repo(s)${embedded_desc}, listed in $GSTACK_HOME/.brain-sync-drops.json"
+    echo "BRAIN_SYNC: dropped $embedded_n queued record(s) inside embedded git repo(s)${embedded_desc}; see $GSTACK_HOME/.brain-sync-drops.json" >&2
   fi
 }
 
@@ -1320,9 +1375,9 @@ d = c.get("dropped", {}) or {}
 parts = []
 r = len(c.get("retained", []))
 if r: parts.append(f"{r} privacy-held retained")
-for k in ("skipped", "unmatched", "missing", "invalid"):
+for k, label in (("skipped", "skipped"), ("unmatched", "unmatched"), ("missing", "missing"), ("invalid", "invalid"), ("embedded_git", "embedded-git")):
     n = len(d.get(k, []))
-    if n: parts.append(f"{n} {k} dropped")
+    if n: parts.append(f"{n} {label} dropped")
 print("; ".join(parts))
 PYEOF
 }
@@ -1367,6 +1422,55 @@ stage_paths() {
     fi
   done < "$paths_file.lf"
   rm -f "$paths_file.lf"
+}
+
+# Unstage any index entries stranded by an earlier interrupted drain (or refused
+# egress receipt) whose queued artifacts now live inside an embedded git repo.
+# Only reconciles paths belonging to this drain's excluded embedded-git records
+# (and their coupled/companion paths); genuinely unrelated staged entries stay
+# intact so staged-index validation still refuses them.
+reconcile_staged_embedded_git_drops() {
+  local emb_file="$1" paths_file="$2"
+  [ -s "$emb_file" ] || return 0
+  if git -C "$GSTACK_HOME" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! git -C "$GSTACK_HOME" diff --cached --no-renames -z --name-only > "$paths_file.staged" 2>/dev/null; then
+    write_status "error" "git could not inspect staged entries while reconciling excluded embedded-git paths; queue kept, the next sync retries"
+    return 1
+  fi
+  [ -s "$paths_file.staged" ] || return 0
+  if ! python3 - "$emb_file" "$paths_file.staged" "$paths_file.unstage_emb" <<'PYEOF'
+import sys
+emb = {p for p in open(sys.argv[1], "rb").read().split(b"\0") if p}
+staged = {p for p in open(sys.argv[2], "rb").read().split(b"\0") if p}
+hit = sorted(emb & staged)
+with open(sys.argv[3], "wb") as f:
+    if hit:
+        f.write(b"\0".join(hit) + b"\0")
+PYEOF
+  then
+    write_status "error" "could not reconcile staged entries for excluded embedded-git paths; queue kept, the next sync retries"
+    return 1
+  fi
+  [ -s "$paths_file.unstage_emb" ] || return 0
+  if ! clear_stale_index_lock; then
+    write_status "error" "a git index lock ($GSTACK_HOME/.git/index.lock) younger than 10 minutes shows another git process running in the artifacts repo; queue kept, the next sync retries"
+    echo "BRAIN_SYNC: error: git index lock present; another git process is running in $GSTACK_HOME" >&2
+    return 1
+  fi
+  if git -C "$GSTACK_HOME" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    git --literal-pathspecs -C "$GSTACK_HOME" reset -q HEAD --pathspec-from-file=- --pathspec-file-nul < "$paths_file.unstage_emb" >/dev/null 2>&1 || {
+      write_status "error" "git could not unstage excluded embedded-git artifacts; queue kept, the next sync retries"
+      return 1
+    }
+  else
+    git --literal-pathspecs -C "$GSTACK_HOME" rm -q -f --cached --ignore-unmatch --pathspec-from-file=- --pathspec-file-nul < "$paths_file.unstage_emb" >/dev/null 2>&1 || {
+      write_status "error" "git could not unstage excluded embedded-git artifacts; queue kept, the next sync retries"
+      return 1
+    }
+  fi
+  return 0
 }
 
 # Check outgoing trees too: a retry merge can combine two individually safe
@@ -1595,9 +1699,15 @@ hold_flagged_paths() {
   # A successful add need not stage the requested spelling or current bytes
   # (case-insensitive indexes and assume-unchanged can both report success).
   # Reuse the scanner's name snapshot; refusal preserves the index and queue.
-  local index_error
+  local index_error index_detail
   if [ "$rc" -eq 0 ] && ! index_error=$(python3 "$SCRIPT_DIR/gstack-brain-sync-index.py" "$GSTACK_HOME" "$paths_file" "$scan.names" 2>&1); then
-    write_status "error" "staged artifact validation refused; index and queue preserved; inspect before retrying"
+    index_detail=$(printf '%s\n' "$index_error" | sed -n 's/^BRAIN_SYNC: staged artifact validation refused: //p' | head -1)
+    index_detail="${index_detail%$'\r'}"
+    if [ -n "$index_detail" ]; then
+      write_status "error" "staged artifact validation refused: $index_detail; index and queue preserved; inspect before retrying"
+    else
+      write_status "error" "staged artifact validation refused; index and queue preserved; inspect before retrying"
+    fi
     printf '%s\n' "$index_error" >&2
     return 1
   fi
@@ -1758,6 +1868,7 @@ subcmd_publish_removals() {
 # validate_outgoing_paths), so a commit kept local by one never reaches gbrain.
 # The advance itself never force-removes (see gstack-gbrain-source-wireup).
 BRAIN_ADVANCE_ARMED=0
+BRAIN_WORKTREE_ADVANCED=0
 advance_brain_worktree() {
   [ "$BRAIN_ADVANCE_ARMED" = 1 ] || return 0
   BRAIN_ADVANCE_ARMED=0
@@ -1787,11 +1898,27 @@ advance_brain_worktree() {
   "$SCRIPT_DIR/gstack-gbrain-source-wireup" --advance-only 1>&2 || rc=$?
   if [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$head" ]; then
     rm -f "$stamp" 2>/dev/null || true
+    BRAIN_WORKTREE_ADVANCED=1
     return 0
   fi
   echo "$now" > "$stamp" 2>/dev/null || true
   [ "$rc" -eq 0 ] || echo "BRAIN_SYNC: warning: brain worktree advance failed — gbrain may be indexing stale code (run gstack-gbrain-source-wireup to repair)" >&2
   return 0
+}
+
+sync_advanced_brain_worktree() {
+  [ "$BRAIN_WORKTREE_ADVANCED" = 1 ] || return 0
+  BRAIN_WORKTREE_ADVANCED=0
+  [ "${GSTACK_BRAIN_NO_SYNC:-0}" != "1" ] || return 0
+  command -v bun >/dev/null 2>&1 || return 0
+  if [ "${GSTACK_RESPECT_ENV_DATABASE_URL:-0}" = "1" ]; then
+    GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+      "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only --quiet 1>&2 || true
+  else
+    DATABASE_URL="" GSTACK_STATE_ROOT="$GSTACK_HOME" \
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+      "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only --quiet 1>&2 || true
+  fi
 }
 
 subcmd_once() {
@@ -1808,7 +1935,7 @@ subcmd_once() {
   # The EXIT trap also advances the brain worktree (advance_brain_worktree).
   gstack_brain_lock_acquire "$GSTACK_HOME" try || exit 0
   BRAIN_ADVANCE_ARMED=1
-  trap 'advance_brain_worktree; gstack_brain_lock_release' EXIT
+  trap 'advance_brain_worktree; gstack_brain_lock_release; sync_advanced_brain_worktree' EXIT
   trap 'BRAIN_ADVANCE_ARMED=0; gstack_brain_lock_release' INT TERM
 
   validate_outgoing_paths || exit 0
@@ -1906,7 +2033,7 @@ subcmd_once() {
   groups_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-groups.XXXXXX") || { rm -f "$paths_file" "$class_file" "$snapshot_file"; write_status "error" "mktemp failed"; exit 1; }
   # Single trap covers all: lock release AND tempfile cleanup (the siblings
   # are the staging and hold steps' scratch files).
-  trap 'rm -f "$paths_file" "$paths_file".* "$class_file" "$snapshot_file" "$groups_file" "$groups_file".* 2>/dev/null; advance_brain_worktree; gstack_brain_lock_release' EXIT
+  trap 'rm -f "$paths_file" "$paths_file".* "$class_file" "$snapshot_file" "$groups_file" "$groups_file".* 2>/dev/null; advance_brain_worktree; gstack_brain_lock_release; sync_advanced_brain_worktree' EXIT
   trap 'BRAIN_ADVANCE_ARMED=0; rm -f "$paths_file" "$paths_file".* "$class_file" "$snapshot_file" "$groups_file" "$groups_file".* 2>/dev/null; gstack_brain_lock_release' INT TERM
 
   # Fail-safe (G1): a classifier that dies mid-run (ENOSPC/OOM/SIGKILL, or a
@@ -1922,6 +2049,9 @@ subcmd_once() {
   if ! compute_paths_to_stage "$mode" "$class_file" "$snapshot_file" "$transcripts_ok" "$groups_file" > "$paths_file"; then
     echo "BRAIN_SYNC: warning: queue classification failed — no records consumed; next run re-drains" >&2
     write_status "error" "classification failed; queue preserved (next run retries)"
+    exit 0
+  fi
+  if ! reconcile_staged_embedded_git_drops "$groups_file.emb" "$paths_file"; then
     exit 0
   fi
   if [ -s "$paths_file" ] && ! hold_case_collisions "$paths_file"; then
@@ -2015,6 +2145,7 @@ subcmd_once() {
   if ! receipt_err=$(GSTACK_HOME="$GSTACK_HOME" "$SCRIPT_DIR/gstack-egress-receipt" write \
       --sink brain-sync --host "$push_host" --class curated-memory-git-push \
       --no-payload --consent "artifacts_sync_mode!=off" 2>&1 >/dev/null); then
+    BRAIN_ADVANCE_ARMED=0
     write_status "push_failed" "EGRESS_RECEIPT_FAILED: receipt not writable; push refused (queue preserved)"
     _gstack_egress_refusal "brain-sync push" "$(printf '%s' "$receipt_err" | head -c 300)"
     exit 1
@@ -2227,7 +2358,7 @@ subcmd_pull() {
   # process group before unlocking. Never advance the brain worktree unless this
   # pull moved HEAD to a verified fetched remote commit.
   BRAIN_ADVANCE_ARMED=0
-  trap '_pull_cleanup_children; rm -f "${err_file:-}" "${ls_file:-}" 2>/dev/null || true; advance_brain_worktree; gstack_brain_lock_release' EXIT
+  trap '_pull_cleanup_children; rm -f "${err_file:-}" "${ls_file:-}" 2>/dev/null || true; advance_brain_worktree; gstack_brain_lock_release; sync_advanced_brain_worktree' EXIT
   trap 'BRAIN_ADVANCE_ARMED=0; exit 130' INT
   trap 'BRAIN_ADVANCE_ARMED=0; exit 143' TERM
   err_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-pull-err.XXXXXX" 2>/dev/null || echo "")
@@ -2521,8 +2652,9 @@ subcmd_unskip_file() {
   mv -f "$kept" "$SKIP_FILE"
   echo "removed from skip list: $path"
   if [ -f "$GSTACK_HOME/$path" ]; then
-    "$SCRIPT_DIR/gstack-brain-enqueue" "$path"
-    echo "(queued; the next sync publishes it, together with any coupled group it belongs to)"
+    if "$SCRIPT_DIR/gstack-brain-enqueue" "$path"; then
+      echo "(queued; the next sync publishes it, together with any coupled group it belongs to)"
+    fi
   fi
 }
 
@@ -2670,10 +2802,19 @@ to_enqueue = []
 
 # Walk all files under gstack_home, match against allowlist.
 for root, dirs, files in os.walk(gstack_home):
-    # Skip .git and .brain-* state files.
-    if ".git" in root.split(os.sep):
+    # Skip outer .git, symlinked directories, and embedded git repositories
+    # (dir, worktree/submodule .git file, or .git symlink) whose subtrees
+    # cannot be staged into the outer artifacts index.
+    if root == gstack_home:
+        dirs[:] = [d for d in dirs if d.lower() != ".git" and not os.path.islink(os.path.join(root, d))]
+    elif ".git" in dirs or ".git" in files or os.path.lexists(os.path.join(root, ".git")):
+        dirs[:] = []
         continue
+    else:
+        dirs[:] = [d for d in dirs if d.lower() != ".git" and not os.path.islink(os.path.join(root, d))]
     for name in files:
+        if name.lower() == ".git":
+            continue
         full = os.path.join(root, name)
         # Repo paths are POSIX-relative. os.path.relpath yields backslash
         # separators on Windows, which never match the forward-slash allowlist
@@ -2744,17 +2885,38 @@ save_cursor(cursor_path, new_cursor)
 PYEOF
 }
 
+# -------- lab guard --------
+_bs_lab_active=0
+if [ -r "$SCRIPT_DIR/gstack-lab-env.sh" ]; then
+  . "$SCRIPT_DIR/gstack-lab-env.sh" 2>/dev/null && gstack_lab_active && _bs_lab_active=1
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _bs_lab_active=1 ;; esac
+  if [ "$_bs_lab_active" -eq 0 ]; then
+    if printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+      _bs_lab_active=1
+    else
+      _bs_t="${GSTACK_LAB_ACTIVE:-}"
+      while [ "${_bs_t# }" != "$_bs_t" ]; do _bs_t="${_bs_t# }"; done
+      while [ "${_bs_t% }" != "$_bs_t" ]; do _bs_t="${_bs_t% }"; done
+      case "$(printf '%s' "$_bs_t" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _bs_lab_active=1 ;; esac
+    fi
+  fi
+fi
+_bs_lab_refuse() {
+  echo "LAB_SYNC_REFUSED: refusing gstack-brain-sync $1 while GSTACK_LAB_ACTIVE is set; roll back to stable gstack first" >&2
+  exit 3
+}
 # -------- dispatch --------
 case "${1:-}" in
-  --once|"") subcmd_once ;;
-  --pull) shift; subcmd_pull "${1:-}" ;;
+  --once|"") [ "$_bs_lab_active" -eq 1 ] && exit 0; subcmd_once ;;
+  --pull) [ "$_bs_lab_active" -eq 1 ] && exit 0; shift; subcmd_pull "${1:-}" ;;
   --status) subcmd_status ;;
-  --skip-file) shift; subcmd_skip_file "${1:-}" ;;
-  --unskip-file) shift; subcmd_unskip_file "${1:-}" ;;
-  --drop-queue) shift; subcmd_drop_queue "${1:-}" ;;
-  --discover-new) subcmd_discover_new ;;
+  --skip-file) [ "$_bs_lab_active" -eq 1 ] && _bs_lab_refuse --skip-file; shift; subcmd_skip_file "${1:-}" ;;
+  --unskip-file) [ "$_bs_lab_active" -eq 1 ] && _bs_lab_refuse --unskip-file; shift; subcmd_unskip_file "${1:-}" ;;
+  --drop-queue) [ "$_bs_lab_active" -eq 1 ] && _bs_lab_refuse --drop-queue; shift; subcmd_drop_queue "${1:-}" ;;
+  --discover-new) [ "$_bs_lab_active" -eq 1 ] && exit 0; subcmd_discover_new ;;
   --attention) subcmd_attention ;;
-  --publish-removals) shift; subcmd_publish_removals "${1:-}" ;;
+  --publish-removals) [ "$_bs_lab_active" -eq 1 ] && exit 0; shift; subcmd_publish_removals "${1:-}" ;;
   --help|-h)
     awk 'NR > 1 && /^# Heredoc delivery guard/ { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'
     ;;

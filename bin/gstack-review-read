@@ -20,19 +20,29 @@
 set -euo pipefail
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")" ;;
+case "${OSTYPE:-$(uname -s)}" in
+  msys*|cygwin*|MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")" ;;
 esac
-eval "$("$SCRIPT_DIR/gstack-slug" 2>/dev/null)"
-SLUG=$("$SCRIPT_DIR/gstack-slug" --get REPO_SLUG 2>/dev/null || true)
+_slug_out=$("$SCRIPT_DIR/gstack-slug" --repo 2>/dev/null) || {
+  echo "$0: failed to resolve repository slug via gstack-slug --repo" >&2
+  exit 1
+}
+SLUG=""; BRANCH=""
+eval "$_slug_out"
+if [ -z "$SLUG" ] || [ -z "$BRANCH" ]; then
+  echo "$0: gstack-slug --repo did not set SLUG and BRANCH" >&2
+  exit 1
+fi
 . "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
 REVIEW_BASE="${GSTACK_REVIEW_BASE:-}"
+ALL_CHANNELS=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --base) [ "$#" -ge 2 ] && { REVIEW_BASE="$2"; shift 2; continue; } ;;
     --base=*) REVIEW_BASE="${1#--base=}"; shift; continue ;;
+    --all-channels) ALL_CHANNELS=1; shift; continue ;;
   esac
   shift
 done
@@ -44,8 +54,10 @@ if [ -z "$REVIEW_BASE" ]; then
 fi
 WTREE=$("$SCRIPT_DIR/gstack-wtree" --review 2>/dev/null || echo "unknown")
 if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
-  GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_PATCH_LIB="$SCRIPT_DIR/../lib/ship-receipt-patch.ts" GSTACK_POLICY_LIB="$SCRIPT_DIR/../lib/ship-policy.ts" GSTACK_GATE_LIB="$SCRIPT_DIR/../lib/gate-dispositions.ts" GSTACK_RULED_LIB="$SCRIPT_DIR/../lib/ruled-notes.ts" GSTACK_REVIEW_WTREE="$WTREE" GSTACK_REVIEW_BASE="$REVIEW_BASE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+  GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_FINDING_STATE_LIB="$SCRIPT_DIR/../lib/review-finding-state.ts" GSTACK_LAB_LIB="$SCRIPT_DIR/../lib/lab-provenance.ts" GSTACK_PATCH_LIB="$SCRIPT_DIR/../lib/ship-receipt-patch.ts" GSTACK_POLICY_LIB="$SCRIPT_DIR/../lib/ship-policy.ts" GSTACK_GATE_LIB="$SCRIPT_DIR/../lib/gate-dispositions.ts" GSTACK_RULED_LIB="$SCRIPT_DIR/../lib/ruled-notes.ts" GSTACK_STATE_ROOT="$GSTACK_HOME" GSTACK_REVIEW_WTREE="$WTREE" GSTACK_REVIEW_BASE="$REVIEW_BASE" GSTACK_REVIEW_ALL_CHANNELS="$ALL_CHANNELS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
     const { prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } = await import(process.env.GSTACK_REVIEW_LIB);
+    const { hasGateTag, visibleNonBlockingNotes } = await import(process.env.GSTACK_FINDING_STATE_LIB);
+    const { isAuthoritativeForChannel } = await import(process.env.GSTACK_LAB_LIB);
     const { dispositionedOn, gateKey, readGateDispositions, ruledOn, showDispositioned } = await import(process.env.GSTACK_GATE_LIB);
     const { readRuledNotes } = await import(process.env.GSTACK_RULED_LIB);
     let dispositions = [];
@@ -54,10 +66,16 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
     let rulings = [];
     try { rulings = readRuledNotes(process.cwd()); }
     catch (e) { console.error("gstack-review-read: rulings unreadable, none applied: " + e.message); }
-    const recs = (await Bun.stdin.text()).split("\n").filter(Boolean).map(line => {
-      try { const rec = JSON.parse(line); return rec && typeof rec === "object" && !Array.isArray(rec) ? rec : null; } catch { return null; }
+    const allChannels = process.env.GSTACK_REVIEW_ALL_CHANNELS === "1";
+    const recs = (await Bun.stdin.text()).split("\n").filter(Boolean).flatMap(line => {
+      try {
+        const rec = JSON.parse(line);
+        if (!rec || typeof rec !== "object" || Array.isArray(rec)) return [null];
+        if (!allChannels && !isAuthoritativeForChannel(rec, process.env)) return [];
+        return [rec];
+      } catch { return [null]; }
     });
-    withCollectedFindings(recs.filter(Boolean));
+    withCollectedFindings(recs.filter(Boolean), { stateRoot: process.env.GSTACK_STATE_ROOT, cwd: process.cwd() });
     const now = process.env.GSTACK_REVIEW_WTREE;
     let resolvedBase;
     const getTargetBase = async () => {
@@ -92,13 +110,15 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         };
       } catch (e) { console.error("gstack-review-read: outside-diff check unavailable, deferred outside findings stay UNVERIFIED: " + e.message); }
     }
+    let emitted = 0;
     for (const rec of recs) {
       try {
         if (!rec) throw new Error("malformed");
         delete rec.review_freshness;
         delete rec.gate_dispositions;
         delete rec.ruled_notes;
-        for (const f of Array.isArray(rec.findings) ? rec.findings : []) if (f && typeof f === "object") delete f.disposition;
+        delete rec.nonblocking_notes;
+        for (const f of Array.isArray(rec.findings) ? rec.findings : []) if (f && typeof f === "object" && (typeof f.disposition !== "string" || !/^(?:open|deferred|reopened|unresolved|dismissed|wontfix|new_regression|regression|fixed|auto-fixed|resolved|closed|verified_closed)$/i.test(f.disposition.trim()))) delete f.disposition;
         const closed = dispositionedOn(process.cwd(), rec, dispositions);
         const ruled = ruledOn(process.cwd(), rec, rulings);
         const ruledSet = new Set(ruled.map(n => n.finding)), gatedSet = new Set(closed.map(d => gateKey(d.finding, d.gate_id)));
@@ -107,10 +127,14 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         const gap = freshness?.status === "UNVERIFIED" ? rulingGap(rec, ruledSet, gatedSet, hasEmptyPrDiff) : undefined;
         if (freshness) rec.review_freshness = gap ? { ...freshness, reason: freshness.reason + ": " + gap } : freshness;
         if (ruled.length) rec.ruled_notes = ruled.map(n => n.approval);
+        const nonblockingNotes = visibleNonBlockingNotes(rec, ruledSet);
+        if (nonblockingNotes.length) rec.nonblocking_notes = nonblockingNotes;
         showDispositioned(rec, closed);
         console.log(JSON.stringify(rec));
+        emitted += 1;
       } catch { console.error("gstack-review-read: skipping malformed review row"); }
     }
+    if (emitted === 0) console.log("NO_REVIEWS");
   ' < "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"
 else
   echo "NO_REVIEWS"

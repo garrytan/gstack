@@ -24,7 +24,8 @@ completed at the cap) and one failure capture, then continue the triage.
 1. **Classify.** Read the red line's cause, evidence and Expected/Received
    (`failure_cause`, `failure_detail`; gstack: `bun run eval:pass-rates --run <run> --case <id>`).
    Name it: product change from this branch, detector or actor defect, fixture
-   defect, provider event, or model miss. A detector fix gets a free replay test
+   or evaluator defect, false assumption, missing or truncated evidence,
+   provider event, or model miss. A detector fix gets a free replay test
    before any paid trial. A red that is infrastructure (provider outage, runner
    loss) may skip measurement: `ship-measure skip --case <id> --reason "<why>"`
    labels it `unmeasured` in the PR body. It never counts as a pass.
@@ -50,7 +51,12 @@ completed at the cap) and one failure capture, then continue the triage.
      unchanged tree; never a third batch.
    - 1: BELOW, a fix round.
 5. **Fix at the cause.** Root-cause the failed trials from their captures in
-   `.context/ship-measure/<case>/<round>/tNN/` and change the cause.
+   `.context/ship-measure/<case>/<round>/tNN/` and apply the smallest in-scope
+   fix or simplification (avoiding unrelated work). Preserve the original
+   failure record; if the evaluator or fixture itself is proven broken, repair
+   the measurement without weakening thresholds or shrinking the denominator —
+   never rerun unchanged until green, never ship unverified, and never override
+   an explicit user hold.
 6. **Re-measure.** `ship-measure measure --case <id> --round round-<n> --fix "<cause and change>"`,
    then item 4. Call a case fixed only with a named causal change and every
    failure in the closing measurement explained;

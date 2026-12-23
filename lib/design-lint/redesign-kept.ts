@@ -14,7 +14,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { pickEngine, render, renderWithBrowse, type RenderResult as EngineResult, type RenderSpec, type RenderStep } from '../aside-render';
+import { NO_BROWSER, pickEngine, render, renderWithBrowse, type RenderResult as EngineResult, type RenderSpec, type RenderStep } from '../aside-render';
 import { redactText, redactUrl } from './app-input';
 import {
   checkHydration, extractStaticSnapshot, normalizeHref, normText, originOf,
@@ -535,7 +535,10 @@ async function captureDomSnapshot(
     const spec: RenderSpec = { file, steps, timeoutMs: 90_000 };
     if (waitFor) spec.waitFor = { expression: composedWaitExpression(waitFor, null), timeoutMs: 15_000 };
     const res = await run(spec);
-    if (!res.ok) throw new Error(`render failed for ${redactUrl(target)}: ${redactText(res.error ?? 'unknown error')}`);
+    if (!res.ok) {
+      if (!res.engine && res.error?.startsWith(NO_BROWSER)) throw new MidRunNoBrowserError(res.error);
+      throw new Error(`render failed for ${redactUrl(target)}: ${redactText(res.error ?? 'unknown error')}`);
+    }
     const raw = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : res.evals[2];
     if (!raw) throw new Error(`kept snapshot probe returned no data for ${redactUrl(target)}`);
     const parsed = JSON.parse(raw) as PageSnapshot | { error: string };
@@ -555,6 +558,8 @@ async function captureDomSnapshot(
   }
 }
 
+class MidRunNoBrowserError extends Error {}
+
 /** Run the end-to-end redesign-kept check over one local page or live rendered URL. */
 export async function runKeptCheck(opts: KeptCheckOptions): Promise<KeptOutcome> {
   const cwd = opts.cwd ?? process.cwd();
@@ -570,22 +575,29 @@ export async function runKeptCheck(opts: KeptCheckOptions): Promise<KeptOutcome>
 
   const needsBrowser = !!(opts.render || opts.waitFor || isHttpUrl(afterTarget) || (beforeTarget && isHttpUrl(beforeTarget)));
   if (needsBrowser) {
+    const noBrowserOutcome = (error: string): KeptOutcome => {
+      const skipped = `skipped: ${oneLine(redactText(error))}`;
+      return {
+        status: 'inconclusive', reason: safeField(`no browser available (${error})`),
+        matched: 0, total: 0, missing: 0, broken: 0,
+        beforeSource: beforeTarget ? safeSource(beforeTarget) : undefined, afterSource: safeSource(afterTarget),
+        findings: [], summary: summarize([], skipped), exitCode: 3, renderStatus: skipped,
+      };
+    };
     let run = opts.run;
     if (!run) {
       const choice = (opts.engine ?? pickEngine)();
-      if (!choice.engine) {
-        return {
-          status: 'inconclusive', reason: safeField(`no browser available (${choice.error})`),
-          matched: 0, total: 0, missing: 0, broken: 0,
-          beforeSource: beforeTarget ? safeSource(beforeTarget) : undefined, afterSource: safeSource(afterTarget),
-          findings: [], summary: summarize([], `skipped: ${choice.error}`), exitCode: 3, renderStatus: `skipped: ${choice.error}`,
-        };
-      }
+      if (!choice.engine) return noBrowserOutcome(choice.error);
       run = (spec) => (choice.engine === 'browse' ? renderWithBrowse(spec, choice.bin) : render(spec));
     }
-    const beforeSnap = beforeTarget ? await captureDomSnapshot(beforeTarget, run, opts.waitFor) : null;
-    const afterSnap = await captureDomSnapshot(afterTarget, run, opts.waitFor);
-    return compareKept(beforeSnap, afterSnap, intent, cwd, 'ran');
+    try {
+      const beforeSnap = beforeTarget ? await captureDomSnapshot(beforeTarget, run, opts.waitFor) : null;
+      const afterSnap = await captureDomSnapshot(afterTarget, run, opts.waitFor);
+      return compareKept(beforeSnap, afterSnap, intent, cwd, 'ran');
+    } catch (e) {
+      if (e instanceof MidRunNoBrowserError) return noBrowserOutcome(e.message);
+      throw e;
+    }
   }
 
   const beforeSnap = beforeTarget ? extractStaticSnapshot(beforeTarget, fs.readFileSync(beforeTarget, 'utf8')) : null;

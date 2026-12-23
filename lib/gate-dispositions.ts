@@ -18,10 +18,12 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import { appendRows, locate, readRecord, repoVisibility, type ApprovalRow, type Env, type RecordError, type RepoVisibility, type StoreLocation } from './approval-record';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession } from './lab-provenance';
 import type { ShipReceipt } from './headless-artifacts';
 import type { ResultCodeName } from './result-codes';
 import { fingerprintAliases, isGstackActor, redactInternalIds, shiftedFinding, type RuledNote } from './ruled-notes';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON, REDACTED_WORDS } from './security-findings';
+import { hasGateTag, isEnforcedGateFinding } from './review-finding-state';
 import { openRun, readRunRecord, withGateLock } from './ship-run-record';
 
 export interface GateDisposition { finding: string; gate_id: string; head: string; by: string; reason: string; words: string; at: string; approval: string }
@@ -38,14 +40,17 @@ const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 export const validGateId = (id: unknown): id is string => typeof id === 'string' && /^\S+$/.test(id) && !/^(?:undefined|null)$/i.test(id);
 /** The checksum over a disposition row's canonical fields: it catches an edited or hand-built row, and anyone can compute it. */
 export const gateDispositionDigest = (r: Record<string, unknown>) => 'sha256:' + createHash('sha256')
-  .update(JSON.stringify(['schema_version', 'id', 'date', 'ask', 'words', 'by', 'scope', 'pending', 'outcome', 'source', 'branch', 'recorded_at'].map(k => r[k] ?? null))).digest('hex');
+  .update(JSON.stringify([
+    ...['schema_version', 'id', 'date', 'ask', 'words', 'by', 'scope', 'pending', 'outcome', 'source', 'branch', 'recorded_at'].map(k => r[k] ?? null),
+    ...(isLabOriginatedRecord(r) ? ['lab'] : []),
+  ])).digest('hex');
 /** Whether a row has every field the writer writes, in the writer's shape, for the store's own branch. */
 function writerShaped(r: Record<string, any>, branch: string): boolean {
   const str = (v: unknown) => typeof v === 'string' && v.trim() === v && v !== '';
   return r.schema_version === 1 && typeof r.id === 'string' && APPROVAL_ID.test(r.id) && r.source === GATE_SOURCE && r.outcome === 'approved' &&
     r.pending === 'none' && str(r.by) && ONE_LINE.test(r.by) && !isGstackActor(r.by) && str(r.words) && ONE_LINE.test(r.words) && typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date) &&
     typeof r.recorded_at === 'string' && ISO_TIME.test(r.recorded_at) && r.branch === branch && typeof r.ask === 'string' && typeof r.scope === 'string' &&
-    r.id === 'a-' + createHash('sha256').update([r.source, r.date, r.ask, r.words, r.by].join('\u0000')).digest('hex').slice(0, 12) &&
+    r.id === 'a-' + createHash('sha256').update((isLabOriginatedRecord(r) ? ['lab', r.source, r.date, r.ask, r.words, r.by] : [r.source, r.date, r.ask, r.words, r.by]).join('\u0000')).digest('hex').slice(0, 12) &&
     r.digest === gateDispositionDigest(r);
 }
 /** The key a disposition and a gate finding share: the fingerprint and the hunk identity the gate scan gave it. */
@@ -72,7 +77,7 @@ export function gateDispositions(rows: readonly ApprovalRow[], branch: string): 
 /** The dispositions in the checked-out branch's approval record (and its mirror). */
 export function readGateDispositions(cwd: string, env: Env = process.env, branch?: string): GateDisposition[] {
   const loc = locate({ cwd, env, ...(branch ? { branch } : {}) });
-  return 'code' in loc ? [] : gateDispositions(readRecord(loc).rows, loc.branch);
+  return 'code' in loc ? [] : gateDispositions(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env)), loc.branch);
 }
 
 /**
@@ -95,7 +100,8 @@ export function appliedGateDispositions(cwd: string, o: { branch?: string; pin: 
     if (r.status === 1 || git('cat-file', '-e', `${head}^{commit}`).status !== 0) return false;
     throw new Error(`git merge-base --is-ancestor ${head.slice(0, 12)} ${o.pin.slice(0, 12)} failed (${(r.stderr ?? r.error?.message ?? '').trim().slice(0, 120) || `exit ${r.status}`})`);
   };
-  const byId = new Map([...(o.noted ?? []), ...readRecord(loc).rows].map(r => [r.id, r]));
+  const effEnv = o.env ?? process.env;
+  const byId = new Map([...(o.noted ?? []), ...readRecord(loc).rows].filter(r => isAuthoritativeForChannel(r, effEnv)).map(r => [r.id, r]));
   const rows = [...byId.values()].sort((a, b) => String(a.recorded_at).localeCompare(String(b.recorded_at)));
   const applied = gateDispositions(rows, loc.branch).filter(d => contains(d.head));
   return { applied, rows: applied.map(d => byId.get(d.approval)!), loc };
@@ -106,7 +112,7 @@ export function appliedGateDispositions(cwd: string, o: { branch?: string; pin: 
  * counts too. Each worktree's run record decides (lib/ship-run-record.ts): an open, stopped, legacy or unreadable record counts,
  * a finished or abandoned one does not, and no timer ends a run. `detail` is the record's state, beat_age and abandon command.
  */
-export function openShipRunsOn(cwd: string, branch: string): Array<{ text: string; detail: string }> {
+export function openShipRunsOn(cwd: string, branch: string, env: Env = process.env): Array<{ text: string; detail: string }> {
   const list = spawnSync('git', ['worktree', 'list', '--porcelain'], { cwd, encoding: 'utf8', timeout: 10_000 });
   if (list.status !== 0) return [{ text: `unknown (git worktree list failed: ${(list.stderr ?? '').trim().slice(0, 120)})`, detail: '' }];
   const here = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', timeout: 10_000 }).stdout?.trim() ?? '';
@@ -116,7 +122,7 @@ export function openShipRunsOn(cwd: string, branch: string): Array<{ text: strin
     const dir = /^worktree (.+)$/m.exec(block)?.[1];
     const on = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1];
     if (!dir || /^bare$/m.test(block) || (on !== undefined && on !== branch)) continue;
-    const run = openRun(readRunRecord(dir));
+    const run = openRun(readRunRecord(dir, undefined, env));
     if (!run) continue;
     open.push({ text: real(dir) === real(here) ? `${run.run} is open on this checkout` : `${run.run} is open in the worktree ${dir}`, detail: `${run.run}: ${run.detail}` });
   }
@@ -124,13 +130,18 @@ export function openShipRunsOn(cwd: string, branch: string): Array<{ text: strin
 }
 
 /** Append one disposition row under the lock, refused while any /ship run is open on its branch in any worktree (the check and the append are one step). */
-export function recordGateDisposition(cwd: string, loc: StoreLocation, row: ApprovalRow): ReturnType<typeof appendRows> {
+export function recordGateDisposition(cwd: string, loc: StoreLocation, row: ApprovalRow, env: Env = process.env): ReturnType<typeof appendRows> {
+  if (isLabSession(env) !== isLabOriginatedRecord(row)) {
+    return { code: 'APPROVAL_RECORD_INVALID', message: isLabSession(env)
+      ? 'gate disposition row was built without lab provenance while GSTACK_LAB_ACTIVE is set; rebuild with lab env before recording'
+      : 'refusing to record a lab-originated gate disposition row in a stable session' };
+  }
   const signed = { ...row, digest: gateDispositionDigest(row as unknown as Record<string, unknown>) } as ApprovalRow;
   if (!gateDispositions([signed], loc.branch).length) return { code: 'APPROVAL_RECORD_INVALID', message: 'the row would not count as a gate disposition (gstack-approvals dispositions would not list it: a full --head (40 or 64 hex) and one-line fields are required), so it would close nothing; nothing was written' };
   const held = withGateLock(cwd, () => {
-    const open = openShipRunsOn(cwd, loc.branch);
+    const open = openShipRunsOn(cwd, loc.branch, env);
     if (open.length) return { code: 'APPROVAL_RECORD_INVALID' as const, message: `/gstack-ship run ${open.map(o => o.text).join('; /gstack-ship run ')} (branch ${loc.branch}): a gate disposition is the owner's, never the lane's own runner's; record it from the owner's session once no /gstack-ship run is open on the branch (${open.map(o => o.detail).filter(Boolean).join('; ')})` };
-    return appendRows(loc, [signed]);
+    return appendRows(loc, [signed], env);
   });
   return held;
 }
@@ -198,7 +209,7 @@ export const gateDispositionText = (disposition: GateDisposition) => disposition
  */
 export function dispositionedOn(cwd: string, row: Record<string, any>, dispositions: readonly GateDisposition[]): GateDisposition[] {
   const open = new Set((Array.isArray(row?.findings) ? row.findings : [])
-    .filter((f: any) => !!f && typeof f.gate === 'string' && f.gate && typeof f.fingerprint === 'string' && validGateId(f.gate_id) && (f.action === 'open' || (f.action === 'kept' && f.actor !== 'interactive')))
+    .filter((f: any) => isEnforcedGateFinding(f) && typeof f.fingerprint === 'string' && validGateId(f.gate_id) && (f.action === 'open' || (f.action === 'kept' && f.actor !== 'interactive')))
     .map((f: any) => gateKey(f.fingerprint, f.gate_id)));
   const mine = dispositions.filter(d => open.has(gateKey(d.finding, d.gate_id)));
   const holds = mine.length ? rowRange(cwd, row) : null;
@@ -212,7 +223,7 @@ export function dispositionedOn(cwd: string, row: Record<string, any>, dispositi
  * under the fingerprint the row carries, so receipt write and Step 11.5 read the same rulings.
  */
 export function ruledOn(cwd: string, row: Record<string, any>, notes: readonly RuledNote[]): RuledNote[] {
-  const fingerprints = new Set((Array.isArray(row?.findings) ? row.findings : []).flatMap((f: any) => f && !f.gate && typeof f.fingerprint === 'string' ? [f.fingerprint] : []));
+  const fingerprints = new Set((Array.isArray(row?.findings) ? row.findings : []).flatMap((f: any) => f && !hasGateTag(f) && typeof f.fingerprint === 'string' ? [f.fingerprint] : []));
   const at = typeof row?.commit_full === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(row.commit_full) ? row.commit_full : '';
   const moved = (n: RuledNote) => { const m = at ? /^(.+):[1-9]\d*:([^:\s]+)$/.exec(n.finding) : null;
     const fp = m && [...fingerprints].some(f => f.startsWith(`${m[1]}:`) && f.endsWith(`:${m[2]}`)) ? shiftedFinding(cwd, n.finding, n.head, at) : null;
@@ -241,7 +252,7 @@ export function showDispositioned(row: Record<string, any>, closed: readonly Gat
   if (!closed.length || !Array.isArray(row.findings)) return;
   row.gate_dispositions = closed.map(d => d.approval);
   for (const f of row.findings) {
-    const d = f && typeof f.gate === 'string' && f.gate ? closed.find(c => gateKey(c.finding, c.gate_id) === gateKey(f.fingerprint, f.gate_id)) : undefined;
+    const d = isEnforcedGateFinding(f) ? closed.find(c => gateKey(c.finding, c.gate_id) === gateKey(f.fingerprint, f.gate_id)) : undefined;
     if (d) Object.assign(f, { action: 'kept', reason: `owner disposition ${d.approval}: ${d.reason}`, disposition: d.approval });
   }
 }

@@ -61,7 +61,7 @@ describe('gstack-models inspector', () => {
     const human = models([], env);
     expect(human.code).toBe(0);
     expect(human.stdout).toContain('plan-review via openai: gpt-6.3-astra');
-    expect(human.stdout).toContain('implementation via anthropic: claude-opus-5-5');
+    expect(human.stdout).toContain('implementation via anthropic: claude-opus-5-6');
     expect(human.stdout).toContain('gstack-config set plan_review_tier smart');
     expect(human.stderr).toBe('');
     expect(models(['list'], env).stdout).toBe(human.stdout);
@@ -143,7 +143,7 @@ describe('gstack-models inspector', () => {
     const both = json(['resolve', '--role', 'eval-arms'], env);
     expect(both.code).toBe(0);
     expect(both.doc.selections.map((s: { provider: string; requestedModel: string; source: { kind: string } }) => [s.provider, s.requestedModel, s.source.kind])).toEqual([
-      ['anthropic', 'claude-opus-5-5', 'catalog'],
+      ['anthropic', 'claude-opus-5-6', 'catalog'],
       ['google', 'gemini-4-neon', 'eval-default'],
     ]);
     const badEval = json(['resolve', '--role', 'eval-arms', '--provider', 'xai'], env);

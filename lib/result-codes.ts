@@ -18,6 +18,7 @@ import { PREGATE_POLICY_RESULT_CODES } from './result-codes-pregate';
 import { E2E_RESULT_CODES } from './result-codes-e2e';
 import { CI_AUDIT_RESULT_CODES } from './result-codes-ci-audit';
 import { PORT_RESULT_CODES } from './result-codes-port';
+import { COMPLEXITY_KILLER_RESULT_CODES } from './result-codes-complexity-killer';
 
 export type TroubleshootingDocPath = 'docs/troubleshooting.md' | 'crew/docs/troubleshooting.md';
 
@@ -160,7 +161,7 @@ export const RESULT_CODES = {
   BROWSER_UNAVAILABLE: {
     anchor: 'browser-ensure-failed',
     summary: 'Chromium could not be installed or launched by gstack-browser-ensure',
-    fix: 'read the installer output above (offline, proxy, AppArmor); on Ubuntu 24.04+ try GSTACK_CHROMIUM_NO_SANDBOX=1, then re-run gstack-browser-ensure',
+    fix: 'read the installer output above (missing Linux shared libraries: run `bun x playwright install-deps chromium` or your distro package manager; offline/proxy; or user-namespace sandbox denial where opt-in GSTACK_CHROMIUM_NO_SANDBOX=1 applies), then re-run gstack-browser-ensure',
   },
   INSTALL_PREFLIGHT_FAILED: {
     anchor: 'capy-install-preflight-failed',
@@ -768,6 +769,7 @@ export const RESULT_CODES = {
   ...E2E_RESULT_CODES,
   ...CI_AUDIT_RESULT_CODES,
   ...PORT_RESULT_CODES,
+  ...COMPLEXITY_KILLER_RESULT_CODES,
 } as const satisfies Record<string, ResultCode>;
 
 export type ResultCodeName = keyof typeof RESULT_CODES;

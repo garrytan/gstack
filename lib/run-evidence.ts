@@ -47,7 +47,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { sha256Hex, writeReceipt } from './egress-receipt';
-import { ghSpawnSync } from './gh-poll';
+import { ghSpawnSync, pollDelayMs } from './gh-poll';
 import { runBashSync } from './script-invocation';
 
 /**
@@ -113,6 +113,8 @@ export type BaseMove = { ok: true; base: string } | { ok: false; why: string };
 
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const RUN_EVENTS = ['push', 'workflow_dispatch', 'pull_request'];
+/** True only for GitHub Actions events whose head_sha tests the branch/commit tree directly or via PR merge. */
+export const isAllowedReuseEvent = (event: string | undefined): boolean => typeof event === 'string' && RUN_EVENTS.includes(event);
 const PROFILE_KEYS = ['workflow', 'events', 'jobs', 'artifact', 'max_age_hours', 'os', 'skippable', 'tree_log_step'];
 const WORKFLOW_FILE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
 const NAME = /^[A-Za-z0-9_.\/-]{1,128}$/;
@@ -196,7 +198,7 @@ export const normalPath = (f: string): string => f.replace(/^(\.\/)+/, '');
  * The verdict for run `runRef` under `profile`. `vetoHeads` are further heads
  * whose newer runs of the same workflow can veto (the consumer's own head).
  */
-export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; profileName: string; profile: RunProfile; vetoHeads?: string[]; ignoreRun?: number; now: Date; unchanged?: (p: RunProfile, head?: string) => string | null; docsOnly?: (head: string) => boolean; dispatchable?: boolean; onlyBaseMoved?: (merge: string, head: string) => BaseMove; gateSkipped?: boolean }): RunVerdict {
+export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; profileName: string; profile: RunProfile; vetoHeads?: string[]; ignoreRun?: number; now: Date; unchanged?: (p: RunProfile, head?: string) => string | null; docsOnly?: (head: string) => boolean; dispatchable?: boolean; onlyBaseMoved?: (merge: string, head: string) => BaseMove; gateSkipped?: boolean; allowEventMismatch?: boolean; expandVetoAncestors?: boolean }): RunVerdict {
   const id = parseRunRef(o.runRef, o.repo);
   if (id === null) return fail('run_ref_invalid', `${JSON.stringify(o.runRef)} is not a run id or a run URL on ${o.repo}`);
   const p = o.profile;
@@ -206,7 +208,8 @@ export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; prof
     if ((run.repository?.full_name ?? '').toLowerCase() !== o.repo.toLowerCase()) return fail('other_repository', `${at} belongs to ${run.repository?.full_name ?? 'an unknown repository'}, not ${o.repo}`);
     if ((run.head_repository?.full_name ?? '').toLowerCase() !== o.repo.toLowerCase()) return fail('fork_run', `${at} ran for ${run.head_repository?.full_name ?? 'an unknown repository'}, not ${o.repo}`);
     if (run.path !== `.github/workflows/${p.workflow}`) return fail('workflow_mismatch', `${at} ran ${run.path ?? 'an unknown workflow'}, not .github/workflows/${p.workflow}`);
-    if (!p.events.includes(run.event)) return fail('event_mismatch', `${at} is a ${run.event} run; ${o.profileName} accepts ${p.events.join(', ')}`);
+    const crossEvent = !p.events.includes(run.event);
+    if (crossEvent && (!o.allowEventMismatch || !isAllowedReuseEvent(run.event))) return fail('event_mismatch', `${at} is a ${run.event || '(missing)'} run; ${o.profileName} accepts ${p.events.join(', ')}`);
     if (run.status !== 'completed') return fail('run_in_progress', `${at} is ${run.status}`);
     if (run.conclusion !== 'success') return fail('run_not_success', `${at} concluded ${run.conclusion}`);
     if (!SHA.test(run.head_sha)) return fail('api_error', `${at} has no head commit`);
@@ -221,10 +224,11 @@ export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; prof
     const logs = new Map<number, string>();
     for (const name of p.jobs) {
       const hits = jobs.filter(j => j.name === name);
-      const excluded = hits.length === 0 && run.event === 'workflow_dispatch' && p.skippable?.dispatch === true && p.skippable.jobs.includes(name);
+      const excluded = !crossEvent && hits.length === 0 && run.event === 'workflow_dispatch' && p.skippable?.dispatch === true && p.skippable.jobs.includes(name);
       if (hits.length === 0 && !excluded) return fail('job_missing', `${at} has no job named ${name}`);
       if (hits.length > 1) return fail('job_ambiguous', `${at} has ${hits.length} jobs named ${name}`);
       if (excluded || hits[0]!.conclusion === 'skipped') {
+        if (crossEvent) return fail('job_skipped', `${at}'s ${name} job was skipped; a ${run.event} run reuses ${o.profileName} only when every required job passed`);
         const why = skipRefusal(deps, run, jobs, p, name, o.unchanged, at, logs);
         if (why) return excluded ? fail('job_missing', `${at} has no job named ${name}, and it does not count as skipped: ${why}`) : fail('job_skipped', why);
         skippedJobs.push(name);
@@ -232,20 +236,43 @@ export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; prof
       }
       if (hits[0]!.conclusion !== 'success') return fail('job_not_success', `${at}'s ${name} job concluded ${hits[0]!.conclusion}`);
     }
-    const heads = [...new Set([run.head_sha, ...(o.vetoHeads ?? []).filter(h => SHA.test(h))])];
+    const treeCache = new Map<string, string | null>();
+    const readTree = (sha: string): string | null => {
+      if (!treeCache.has(sha)) treeCache.set(sha, deps.commitTree(sha));
+      return treeCache.get(sha)!;
+    };
+    const baseHeads = [...new Set([run.head_sha, ...(o.vetoHeads ?? []).filter(h => SHA.test(h))])];
+    let heads = baseHeads;
+    if (o.expandVetoAncestors && deps.ancestors) {
+      const runTree = readTree(run.head_sha);
+      if (!runTree) return fail('api_error', `git cannot read the tree of ${run.head_sha}`);
+      const cachedDeps: RunDeps = { ...deps, commitTree: readTree };
+      const visited = new Set<string>();
+      const extra: string[] = [];
+      for (const root of baseHeads) {
+        if (visited.has(root)) continue;
+        visited.add(root);
+        readTree(root);
+        for (const twin of sameTreeAncestors(cachedDeps, root, runTree, true)) {
+          visited.add(twin);
+          extra.push(twin);
+        }
+      }
+      heads = [...new Set([...baseHeads, ...extra])];
+    }
     for (const head of heads) {
       const newer = deps.runsForHead(p.workflow, head).filter(r => !(r.id === id && r.run_attempt === run.run_attempt) && r.id !== o.ignoreRun && started(r) >= (run.created_at ?? '') && !(r.status === 'completed' && QUIET.includes(r.conclusion ?? '')));
       if (newer.length) return fail('newer_run_vetoes', `newer run ${newer[0]!.id} of ${p.workflow} on ${head.slice(0, 12)} is ${newer[0]!.status === 'completed' ? newer[0]!.conclusion : newer[0]!.status}`);
     }
-    if (run.event === 'pull_request' && p.skippable && p.skippable.jobs.every(j => skippedJobs.includes(j)) && o.docsOnly?.(run.head_sha)) {
-      const tree = deps.commitTree(run.head_sha);
+    if (!crossEvent && run.event === 'pull_request' && p.skippable && p.skippable.jobs.every(j => skippedJobs.includes(j)) && o.docsOnly?.(run.head_sha)) {
+      const tree = readTree(run.head_sha);
       if (!tree) return fail('api_error', `git cannot read the tree of ${run.head_sha}`);
       const changed = runChanged(deps, id, run.run_attempt);
       if (changed) return fail('run_changed', changed);
       return { ok: true, evidence: { run_id: id, run_attempt: run.run_attempt, head_sha: run.head_sha, tree, profile: o.profileName, event: run.event, finished_at: finishedAt!, files: [], tests: null, skipped_jobs: skippedJobs, docs_only: true } };
     }
-    if (o.gateSkipped && run.event === 'workflow_dispatch' && p.skippable?.dispatch === true && p.jobs.length > 0 && p.jobs.every(j => skippedJobs.includes(j))) {
-      const tree = deps.commitTree(run.head_sha);
+    if (!crossEvent && o.gateSkipped && run.event === 'workflow_dispatch' && p.skippable?.dispatch === true && p.jobs.length > 0 && p.jobs.every(j => skippedJobs.includes(j))) {
+      const tree = readTree(run.head_sha);
       if (!tree) return fail('api_error', `git cannot read the tree of ${run.head_sha}`);
       const changed = runChanged(deps, id, run.run_attempt);
       if (changed) return fail('run_changed', changed);
@@ -269,16 +296,16 @@ export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; prof
     const recHeads = pr ? [['head_sha', rec.head_sha, run.head_sha] as const] : rec.head_sha === undefined && rec.sha === undefined ? [['head', undefined, run.head_sha] as const] : ([['sha', rec.sha, run.head_sha], ['head_sha', rec.head_sha, run.head_sha]] as const).filter(([, got]) => got !== undefined);
     const wrong = ([['run_id', rec.run_id, id], ['run_attempt', rec.run_attempt, ranIn], ['event', rec.event, run.event], ...recHeads] as const).filter(([, got, want]) => got !== want);
     if (wrong.length) return fail('artifact_mismatch', `${at}'s ${p.artifact} records ${wrong.map(([k, got, want]) => `${k} ${String(got)} (expected ${want})`).join(', ')}`);
-    const headTree = deps.commitTree(run.head_sha);
+    const headTree = readTree(run.head_sha);
     if (!headTree) return fail('api_error', `git cannot read the tree of ${run.head_sha}`);
     const baseMoved = o.dispatchable === false
       ? `push a merge of the base to ${run.head_branch || '<branch>'}, or ask the pull request's author to (${p.workflow} cannot be dispatched for this run profile), then gstack-ci-carry wait`
       : `gh workflow run ${p.workflow} --ref ${run.head_branch || '<branch>'}, then gstack-ci-carry wait`;
     let moved: RunEvidence['base_moved'];
     if (rec.tree !== headTree) {
-      const testedMerge = pr && typeof rec.sha === 'string' && SHA.test(rec.sha) && deps.commitTree(rec.sha) === rec.tree;
+      const testedMerge = pr && typeof rec.sha === 'string' && SHA.test(rec.sha) && readTree(rec.sha) === rec.tree;
       if (!testedMerge) return fail('tree_mismatch', `${at} recorded tree ${String(rec.tree)}, but its head ${run.head_sha.slice(0, 12)} has tree ${headTree}`);
-      const m = o.onlyBaseMoved?.(rec.sha as string, run.head_sha);
+      const m = crossEvent ? undefined : o.onlyBaseMoved?.(rec.sha as string, run.head_sha);
       if (!m?.ok) return { ...fail('tree_mismatch', `${at} tested merge commit ${(rec.sha as string).slice(0, 12)} (tree ${String(rec.tree)}), not its head ${run.head_sha.slice(0, 12)}'s tree ${headTree}: the pull request was behind its base (the base moved after the run, or the branch lacks its tip)${m ? `; it does not count for the head because ${m.why}` : ''}`, baseMoved), ...(m ? { notMoved: m.why } : {}) };
       moved = { merge: rec.sha as string, base: m.base, tested_tree: rec.tree as string };
     }
@@ -443,11 +470,28 @@ export type FromRunVerdict = { ok: true; evidence: RunEvidence; receipt: string 
  * it verifies against (the base branch's profiles for this machine's OS whose workflow holds a local lane), with `head` as a further veto
  * head. The run must have tested exactly this tree (no stamp-only substitution) and list the files it ran.
  */
+/** Same-tree ancestors of `head` (up to `max` commits), failing closed when `strict` is true. */
+export function sameTreeAncestors(deps: RunDeps, head: string, tree: string, strict = false, max = 20): string[] {
+  if (strict && !deps.ancestors) throw new Error(`ancestors lookup unavailable for ${head.slice(0, 12)}`);
+  const list = deps.ancestors?.(head, max) ?? [];
+  const out: string[] = [];
+  for (const sha of list) {
+    if (sha === head) continue;
+    const t = deps.commitTree(sha);
+    if (t === null) {
+      if (strict) throw new Error(`commit tree unreadable for ancestor ${sha.slice(0, 12)}`);
+      continue;
+    }
+    if (t === tree) out.push(sha);
+  }
+  return out;
+}
+
 export function verifyFromRun(src: RunSource, ref: string, names: string[], tree: string, head: string): FromRunVerdict {
   if (!names.length) return { ok: false, reason: 'no_profile', detail: 'the base branch declares no run_profiles entry for this machine\'s OS whose workflow holds a lane this machine runs (gstack\'s ci-reuse/free-tests, for example)' };
   const refusals: Array<{ reason: string; detail: string }> = [];
   for (const name of names) {
-    const v = verifyRun(src.deps, { repo: src.repo, runRef: ref, profileName: name, profile: src.profiles[name]!, vetoHeads: SHA.test(head) ? [head] : [], now: src.now, unchanged: src.unchanged, onlyBaseMoved: src.onlyBaseMoved });
+    const v = verifyRun(src.deps, { repo: src.repo, runRef: ref, profileName: name, profile: src.profiles[name]!, vetoHeads: SHA.test(head) ? [head] : [], now: src.now, unchanged: src.unchanged, onlyBaseMoved: src.onlyBaseMoved, allowEventMismatch: true, expandVetoAncestors: true });
     if (!v.ok) { refusals.push({ reason: v.reason, detail: `${name}: ${v.detail}` }); continue; }
     const e = v.evidence;
     if (e.tree !== tree) return { ok: false, reason: 'tree_mismatch', detail: `run ${e.run_id} tested tree ${e.tree.slice(0, 12)}, not this tree ${tree.slice(0, 12)}` };
@@ -508,14 +552,116 @@ function gh(args: string[], timeoutMs = 60_000, encoding: 'utf8' | 'latin1' = 'u
 /** One `gh api` read on this repository's own data, receipted like every read here. */
 export function ghApiJson<T>(apiPath: string): T { return JSON.parse(gh(['api', apiPath])) as T; }
 
+/** How many newest pages of a workflow's unfiltered run list the late-index fallback walks at most (each RUNS_FALLBACK_PER_PAGE runs). */
+export const RUNS_FALLBACK_PAGES = 5;
+export const RUNS_FALLBACK_PER_PAGE = 100;
+
+/**
+ * The head_sha filter can return total_count 0 while the unfiltered list shows the runs (GitHub Actions late indexing).
+ * When the filtered read yields no matching runs, walk at most RUNS_FALLBACK_PAGES newest unfiltered pages client-side,
+ * verifying exact head_sha (and workflow path / repository when present), deduplicating across offset-page drift, and
+ * stopping early on partial pages (< pageSize). Any API or parse error propagates (fail closed) so partial pages never
+ * bypass newer-run veto checks.
+ */
+export function runsForHeadWithFallback(
+  filtered: () => ApiRun[],
+  recentPage: (page: number) => ApiRun[],
+  sha: string,
+  opts?: { repo?: string; workflow?: string; maxPages?: number; pageSize?: number; onTruncated?: (info: { pages: number; pageSize: number }) => void },
+): ApiRun[] {
+  if (!SHA.test(sha)) return [];
+  const wantPath = opts?.workflow && WORKFLOW_FILE.test(opts.workflow) ? `.github/workflows/${opts.workflow}` : null;
+  const wantRepo = opts?.repo ? opts.repo.toLowerCase() : null;
+  const matches = (r: ApiRun | null | undefined): r is ApiRun =>
+    !!r && typeof r === 'object'
+    && r.head_sha === sha
+    && (!wantPath || r.path === undefined || r.path === wantPath)
+    && (!wantRepo || r.repository === undefined || (r.repository?.full_name ?? '').toLowerCase() === wantRepo);
+  const isQuiet = (r: ApiRun): boolean => r.status === 'completed' && QUIET.includes(r.conclusion ?? '');
+  const collect = (items: ApiRun[], seen: Map<number, number>, out: ApiRun[]): void => {
+    for (const r of items) {
+      if (!matches(r)) continue;
+      if (Number.isSafeInteger(r.id)) {
+        const prevIdx = seen.get(r.id);
+        if (prevIdx !== undefined) {
+          const prev = out[prevIdx]!;
+          const newerAttempt = (r.run_attempt ?? 0) > (prev.run_attempt ?? 0);
+          const sameAttemptEscalated = (r.run_attempt ?? 0) === (prev.run_attempt ?? 0) && isQuiet(prev) && !isQuiet(r);
+          if (newerAttempt || sameAttemptEscalated) out[prevIdx] = r;
+          continue;
+        }
+        seen.set(r.id, out.length);
+      }
+      out.push(r);
+    }
+  };
+  const filteredRuns = filtered();
+  if (!Array.isArray(filteredRuns)) throw new Error('filtered workflow runs is not a list');
+  const direct: ApiRun[] = [];
+  collect(filteredRuns, new Map<number, number>(), direct);
+  if (direct.length) return direct;
+
+  const rawMax = opts?.maxPages ?? RUNS_FALLBACK_PAGES;
+  const maxPages = Number.isInteger(rawMax) ? Math.max(0, Math.min(rawMax, RUNS_FALLBACK_PAGES)) : RUNS_FALLBACK_PAGES;
+  const rawSize = opts?.pageSize ?? RUNS_FALLBACK_PER_PAGE;
+  const pageSize = Number.isInteger(rawSize) && rawSize > 0 ? rawSize : RUNS_FALLBACK_PER_PAGE;
+  const seen = new Map<number, number>();
+  const hits: ApiRun[] = [];
+  let truncated = false;
+  for (let page = 1; page <= maxPages; page++) {
+    const batch = recentPage(page);
+    if (!Array.isArray(batch)) throw new Error(`workflow runs page ${page} is not a list`);
+    collect(batch, seen, hits);
+    if (batch.length < pageSize) break;
+    if (page === maxPages) truncated = true;
+  }
+  if (truncated) opts?.onTruncated?.({ pages: maxPages, pageSize });
+  return hits;
+}
+
 /** The gh- and git-backed dependencies for `repo`, reading trees in `repoRoot` (fetching a missing head from origin once). */
 export function ghRunDeps(repo: string, repoRoot: string): RunDeps {
   const json = <T>(p: string): T => JSON.parse(gh(['api', p]));
   // Every page, one JSON value per line: a veto or a required job past the first 100 entries must still be seen.
-  const all = <T>(p: string, key: string): T[] => gh(['api', '--paginate', p, '--jq', `.${key}[]`]).split('\n').filter(Boolean).map(l => JSON.parse(l) as T);
+  const parseLines = <T>(raw: string): T[] => raw.split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l) as T);
+  const all = <T>(p: string, key: string): T[] => parseLines<T>(gh(['api', '--paginate', p, '--jq', `.${key}[]`]));
+  const onePage = <T>(p: string, key: string): T[] => parseLines<T>(gh(['api', p, '--jq', `.${key}[]`]));
+  // Memoize complete unfiltered fallback walks as one workflow-level monotonic snapshot (capped well below the active poll floor)
+  // so page p is never fresher than page p+1 and a mid-walk error never leaves a torn snapshot cached.
+  const recentWorkflowCache = new Map<string, { at: number; pages: Map<number, ApiRun[]> }>();
+  const cacheTtlMs = () => Math.min(5_000, Math.floor(pollDelayMs(0, () => 0) / 2));
   return {
     run: id => json<ApiRun>(`repos/${repo}/actions/runs/${id}`),
-    runsForHead: (workflow, sha) => all<ApiRun>(`repos/${repo}/actions/workflows/${workflow}/runs?head_sha=${sha}&per_page=100`, 'workflow_runs'),
+    runsForHead: (workflow, sha) => {
+      const wf = encodeURIComponent(workflow);
+      let walkSnap: { at: number; pages: Map<number, ApiRun[]>; fresh: boolean } | undefined;
+      const hits = runsForHeadWithFallback(
+        () => all<ApiRun>(`repos/${repo}/actions/workflows/${wf}/runs?head_sha=${encodeURIComponent(sha)}&per_page=${RUNS_FALLBACK_PER_PAGE}`, 'workflow_runs'),
+        page => {
+          if (!walkSnap) {
+            const nowMs = performance.now();
+            const ttl = cacheTtlMs();
+            const existing = ttl > 0 ? recentWorkflowCache.get(wf) : undefined;
+            if (existing && nowMs >= existing.at && nowMs - existing.at < ttl) {
+              walkSnap = { at: existing.at, pages: existing.pages, fresh: false };
+            } else {
+              walkSnap = { at: nowMs, pages: new Map(), fresh: true };
+            }
+          }
+          const cached = walkSnap.pages.get(page);
+          if (cached) return cached;
+          const runs = onePage<ApiRun>(`repos/${repo}/actions/workflows/${wf}/runs?per_page=${RUNS_FALLBACK_PER_PAGE}&page=${page}`, 'workflow_runs');
+          walkSnap.pages.set(page, runs);
+          return runs;
+        },
+        sha,
+        { repo, workflow },
+      );
+      if (walkSnap?.fresh && walkSnap.pages.size > 0 && cacheTtlMs() > 0) {
+        recentWorkflowCache.set(wf, { at: walkSnap.at, pages: walkSnap.pages });
+      }
+      return hits;
+    },
     // A long rerun attempt's 100-job page can outlast a proxy's ~10 s cutoff (GST-2215): read 50 per page, and after a 5xx read the whole list once more at 25. A failed page throws, so a partial list never counts.
     jobs: (id, attempt) => {
       const read = (n: number) => all<ApiJob>(`repos/${repo}/actions/runs/${id}/attempts/${attempt}/jobs?per_page=${n}`, 'jobs');
@@ -565,8 +711,10 @@ export function ghRunDeps(repo: string, repoRoot: string): RunDeps {
       return r.status === 0 && /^[0-9a-f]{40,64}$/.test(tree) ? tree : null;
     },
     ancestors: (sha, max) => {
-      const r = spawnSync('git', ['rev-list', `--max-count=${max}`, sha], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000 });
-      return r.status === 0 ? (r.stdout ?? '').split('\n').filter(s => SHA.test(s)) : [];
+      if (!SHA.test(sha)) throw new Error(`git rev-list refused non-sha ref ${JSON.stringify(sha)}`);
+      const r = spawnSync('git', ['rev-list', `--max-count=${max}`, sha, '--'], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000 });
+      if (r.status !== 0 || r.error) throw new Error(`git rev-list failed for ${sha.slice(0, 12)}: ${(r.stderr || String(r.error ?? `exit ${r.status}`)).trim().slice(0, 200)}`);
+      return (r.stdout ?? '').split('\n').filter(s => SHA.test(s));
     },
   };
 }

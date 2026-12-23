@@ -78,10 +78,12 @@ expected result/state, not merely a successful load.
 ```bash
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out "$REPORT_DIR/screenshots" '
 const flow = false;
-const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; const oe = console.error; console.error = (...a) => { window.__gstackErrs.push(a.map(String).join(" ")); oe.apply(console, a); }; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + e.message)); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); })()`;
+const HOOK = () => { if (window.__gstackHooked) return; window.__gstackHooked = true; window.__gstackErrs = window.__gstackErrs || []; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + (e.message || String(e.error)))); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); };
 const pg = await openTab("about:blank");
-await pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-await pg.goto("<target-url>");
+await pg.goto("<target-url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
+await pg.evaluate(HOOK).catch(() => {});
+await pg.waitForLoadState("load");
+await pg.evaluate(HOOK);
 console.log((await snapshot(pg, { interactive: true })).tree);
 saveArtifact(flow ? "issue-001-step-1.jpg" : "initial.jpg", await pg.screenshot({ type: "jpeg", quality: 60, fullPage: !flow }));
 if (flow) {
@@ -91,7 +93,7 @@ if (flow) {
   saveArtifact("issue-001-result.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 }
 console.log("URL=" + pg.url());
-console.log("CONSOLE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs)));
+console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
 console.log("TEXT_START"); console.log((await pg.evaluate(() => document.body.innerText)).slice(0, 20000)); console.log("TEXT_END");
 await closeTab(pg); console.log("GSTACK_STEP_OK");
 '
@@ -122,10 +124,9 @@ Select the next candidate from the preceding result. For each page, use the read
 ```bash
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out "$REPORT_DIR/screenshots" '
 const pg = await openTab("<page-url>");
-await pg._sendToTarget("Emulation.setDeviceMetricsOverride", { width: 375, height: 812, deviceScaleFactor: 2, mobile: true });
+await pg.setViewportSize({ width: 375, height: 812 });
 await sleep(300);
 saveArtifact("page-mobile.jpg", await pg.screenshot({ type: "jpeg", quality: 60, fullPage: true }));
-await pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {});
 await closeTab(pg); console.log("GSTACK_STEP_OK");
 '
 ```

@@ -36,7 +36,7 @@ async function fake(name: string, script: Array<Record<string, unknown>>) {
   const port = Number(fs.readFileSync(path.join(dir, 'port'), 'utf8'));
   const state = path.join(dir, 'state');
   fs.mkdirSync(state, { recursive: true });
-  const env = { HOME: state, GSTACK_HOME: state, GSTACK_STATE_ROOT: state, ANTHROPIC_API_KEY: 'sk-fake-anthropic', OPENAI_API_KEY: 'sk-fake-openai', ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, OPENAI_BASE_URL: `http://127.0.0.1:${port}/v1` };
+  const env = { HOME: state, GSTACK_HOME: state, GSTACK_STATE_ROOT: state, GSTACK_OFFLINE: '', ANTHROPIC_API_KEY: 'sk-fake-anthropic', OPENAI_API_KEY: 'sk-fake-openai', ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, OPENAI_BASE_URL: `http://127.0.0.1:${port}/v1` };
   return { dir, env, requests: () => rows(path.join(dir, 'requests.jsonl')), receipts: () => rows(path.join(state, 'security', 'egress.jsonl')) };
 }
 
@@ -85,15 +85,15 @@ describe('the switch is off by default and fixed at init', () => {
   test('config on turns it on with the default model; the env var wins over config', () => {
     fs.writeFileSync(path.join(state, 'config.yaml'), 'autoplan_shadow: on\n');
     const r = shadowSwitch(on, keys);
-    expect(r.shadow).toEqual({ enabled: true, model: 'claude-opus-5-5', source: 'config' });
-    expect(r.line).toStartWith('SHADOW: on model=claude-opus-5-5');
+    expect(r.shadow).toEqual({ enabled: true, model: 'claude-opus-5-6', source: 'config' });
+    expect(r.line).toStartWith('SHADOW: on model=claude-opus-5-6');
     expect(shadowSwitch(on, { ...keys, GSTACK_AUTOPLAN_SHADOW: '0' }).shadow).toMatchObject({ enabled: false, source: 'env' });
     fs.rmSync(path.join(state, 'config.yaml'));
     expect(shadowSwitch(on, { ...keys, GSTACK_AUTOPLAN_SHADOW: '1' }).shadow).toMatchObject({ enabled: true, source: 'env' });
   });
   test('no key, --no-outside, a CEO-only run, an unpriced model or a bad value give off with the reason', () => {
     const env = { ...keys, GSTACK_AUTOPLAN_SHADOW: 'on' };
-    expect(shadowSwitch(on, { ...env, ANTHROPIC_API_KEY: '' }).line).toBe('SHADOW: off (no API key for claude-opus-5-5 (ANTHROPIC_API_KEY))');
+    expect(shadowSwitch(on, { ...env, ANTHROPIC_API_KEY: '' }).line).toBe('SHADOW: off (no API key for claude-opus-5-6 (ANTHROPIC_API_KEY))');
     expect(shadowSwitch({ ...on, outsideEnabled: false }, env).line).toBe('SHADOW: off (--no-outside)');
     expect(shadowSwitch({ ...on, ceoOnly: true }, env).line).toBe('SHADOW: off (a CEO-only run writes no gate)');
     fs.writeFileSync(path.join(state, 'config.yaml'), 'autoplan_shadow_model: claude-unpriced-9\n');

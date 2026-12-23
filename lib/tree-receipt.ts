@@ -158,7 +158,7 @@ export function regenerateReleaseOutputs(o: { repoRoot: string; files: FileVerdi
 }
 
 export interface ReceiptOptions {
-  repoRoot: string; gated: string; current?: string; policy: ShipPolicy; policyLabel: string; versionRel?: string;
+  repoRoot: string; gated: string; current?: string; policy: ShipPolicy; policyLabel: string; versionRel?: string; oldVersion?: string | null; newVersion?: string | null;
   /** The base ref the gated head's own lines are read against (the fork-version bound, GST-963); without it every line keeps the old version's bound. */
   baseRef?: string;
   predecessor?: { pr: string | null; recordedHead: string | null; ref?: string | null; currentHead?: string | null };
@@ -186,17 +186,29 @@ function resolvePredecessor(o: ReceiptOptions): TreeReceipt['predecessor'] {
 }
 
 export function buildReceipt(o: ReceiptOptions): TreeReceipt | { error: string; code: ResultCodeName } {
-  const gatedHead = git(o.repoRoot, ['rev-parse', '--verify', '--quiet', `${o.gated}^{commit}`]);
-  const currentHead = git(o.repoRoot, ['rev-parse', '--verify', '--quiet', `${o.current ?? 'HEAD'}^{commit}`]);
-  if (!gatedHead) return { error: `gated head ${o.gated} is not a committed head here (fetch it, or copy the gate-ahead worktree's object store)`, code: 'EVIDENCE_IDENTITY_UNKNOWN' };
-  if (!currentHead) return { error: `current head ${o.current ?? 'HEAD'} is not a commit`, code: 'EVIDENCE_IDENTITY_UNKNOWN' };
-  const gatedTree = git(o.repoRoot, ['rev-parse', `${gatedHead}^{tree}`])!;
-  const currentTree = git(o.repoRoot, ['rev-parse', `${currentHead}^{tree}`])!;
-  const gv = versionAtRef(o.repoRoot, gatedHead);
-  const cv = versionAtRef(o.repoRoot, currentHead);
-  const versionRel = o.versionRel ?? ('rel' in cv ? cv.rel : 'rel' in gv ? gv.rel : 'VERSION');
-  const oldV = 'version' in gv ? gv.version : null;
-  const newV = 'version' in cv ? cv.version : null;
+  const curRef = o.current ?? 'HEAD';
+  const batch = git(o.repoRoot, ['rev-parse', '--quiet', `${o.gated}^{commit}`, `${o.gated}^{tree}`, `${curRef}^{commit}`, `${curRef}^{tree}`]);
+  const batchLines = batch ? batch.split('\n') : [];
+  let gatedHead: string | null;
+  let gatedTree: string;
+  let currentHead: string | null;
+  let currentTree: string;
+  if (batchLines.length === 4 && batchLines.every(l => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(l))) {
+    [gatedHead, gatedTree, currentHead, currentTree] = batchLines as [string, string, string, string];
+  } else {
+    gatedHead = git(o.repoRoot, ['rev-parse', '--verify', '--quiet', `${o.gated}^{commit}`]);
+    currentHead = git(o.repoRoot, ['rev-parse', '--verify', '--quiet', `${curRef}^{commit}`]);
+    if (!gatedHead) return { error: `gated head ${o.gated} is not a committed head here (fetch it, or copy the gate-ahead worktree's object store)`, code: 'EVIDENCE_IDENTITY_UNKNOWN' };
+    if (!currentHead) return { error: `current head ${curRef} is not a commit`, code: 'EVIDENCE_IDENTITY_UNKNOWN' };
+    gatedTree = git(o.repoRoot, ['rev-parse', `${gatedHead}^{tree}`])!;
+    currentTree = git(o.repoRoot, ['rev-parse', `${currentHead}^{tree}`])!;
+  }
+  const hasVersions = o.oldVersion !== undefined && o.newVersion !== undefined;
+  const gv = hasVersions ? null : versionAtRef(o.repoRoot, gatedHead);
+  const cv = hasVersions ? null : versionAtRef(o.repoRoot, currentHead);
+  const versionRel = o.versionRel ?? (cv && 'rel' in cv ? cv.rel : gv && 'rel' in gv ? gv.rel : 'VERSION');
+  const oldV = hasVersions ? o.oldVersion! : (gv && 'version' in gv ? gv.version : null);
+  const newV = hasVersions ? o.newVersion! : (cv && 'version' in cv ? cv.version : null);
   const d = spawnSync('git', ['diff', '--unified=0', '--no-color', '--no-ext-diff', gatedHead, currentHead], { cwd: o.repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
   if (d.status !== 0) {
     const why = (d.error as NodeJS.ErrnoException | undefined)?.code ?? (d.signal ? `killed by ${d.signal}` : (d.stderr ?? '').trim().split('\n')[0]?.slice(0, 200) || `exit ${d.status}`);

@@ -3,13 +3,12 @@
 `/gstack-ship --token-cap 25M` (or `GSTACK_SHIP_TOKEN_CAP=25M`) bounds what one /gstack-ship run spends, and
 long runs hand their heavy segments to fresh-context children. The helper is
 `bin/gstack-ship-budget`; the skill's procedure is `ship/sections/budget-handoff.md`.
-There is one default cap: an observe-mode run that meters its own counter (the thread's own jam id, `--reading-from own`,
-or one row of a root thread's `tasks` with `--reading-from task`, below) and names no cap gets 50M, the line where
-/runaway-stopper stops a subagent, and prints `BUDGET_DEFAULT_CAP: 50M`; `--token-cap none` turns it off. A run that
-reads a shared counter (`--reading-from this`, `--meter-scope tree`) gets no default. Without a cap, /gstack-ship meters usage when it can and prints it, and
-nothing else changes. When briefing a crew lane, size one total upfront budget covering build,
-review/verification, closeout, and restart rather than tiny fragmented sub-caps that trigger
-mid-flight cost escalations.
+There is **no default token cap** and **no wall-clock stop**. Without an explicit caller- or
+owner-supplied `--token-cap` (or `GSTACK_SHIP_TOKEN_CAP`), `gstack-ship-budget` meters usage,
+credits, calls, and elapsed `CLOCK:` observationally (`admission_cap=none`, exit 0) and never
+stops or delegates a run. Pass `--token-cap <n>` only when an explicit caller or owner limit
+applies; explicit caps are enforced cleanly and require `--approved-by` and `--words` on
+`resume --token-cap` to raise or remove.
 
 ## What the cap guarantees
 
@@ -36,8 +35,8 @@ delegated, so a run spends no call on the meter: each program the driver runs en
 
 which prints `NOTE: <step>[:<label>] used=<n> credits=<c> [readers=<n> readers_tokens=<n> readers_credits=<c>] [calls=<n>]`
 and the `BUDGET:` line. `calls=` is the calls since the previous note, counted from the call log
-(below), so `BUDGET_TIMELINE:` shows where a run's calls went. The cap is the one stop on spend: a note (or a check) whose `used + unknown` is past
-`--token-cap` prints the stop block and exits 3. The other stop is the clock ([The 100-minute stop](#the-100-minute-stop)). No review-log marker
+(below), so `BUDGET_TIMELINE:` shows where a run's calls went. Only an explicit caller-supplied cap stops on spend: a note (or a check) whose `used + unknown` is past
+`--token-cap` prints the stop block and exits 3. Elapsed time is observational only ([Observational elapsed clock](#the-100-minute-stop)) and never stops a run. No review-log marker
 is written, so `gstack-review-log --start` takes no `--reservation`, and `close` audits no
 unreserved dispatch. `close` prints `BUDGET_TIMELINE:`, one entry per note. The admission mode
 below is what `ship/SKILL.md` runs; it is unchanged.
@@ -80,27 +79,23 @@ the last is refused like a token reading ([BUDGET_READING_REJECTED](../crew/docs
 A successor thread's readings open a new epoch for credits as well as tokens
 ([Successor handoff](#successor-handoff)).
 
-### The 100-minute stop
+<a id="the-100-minute-stop"></a>
+### Observational elapsed clock
 
-ship/DRIVER.md stops a run past 100 minutes. Measured conductors ran past it in 10 of 12 runs while it was a
-line of prose (handoffs/ship-conductor-cost-2026-11-16), so it is now code (`lib/ship-clock.ts`). The clock counts
-active minutes, not wall time (GST-4109): any stretch longer than 5 minutes with no gstack call in the call log
-(below) is the lane parked on CI, a reviewer it ended its turn on, or a Captain's ruling, so only its first 5 minutes
-count. Only calls made in the run's own checkout count (a call whose working directory has that checkout as its git
-toplevel; a nested checkout or submodule inside it is another checkout, GST-4132), so another lane on the same machine
-never keeps it running. A run that keeps calling gstack, such as a pass or phase loop that never settles, never parks, so it still
-stops at 100 minutes. With no call log (off Capy) the clock is wall time. In observe mode the first `note`, or
-`gstack-ship-phase run --record`, past 100 active minutes from the ledger's start prints
+Elapsed time is observational telemetry only (`lib/ship-clock.ts`) and **never stops a run**.
+The clock counts active minutes, wall minutes, and parked minutes: any stretch longer than 5 minutes with no gstack
+call in the call log (below) is counted as parked time, so only its first 5 minutes count as active. Only calls made
+in the run's own checkout count (a call whose working directory has that checkout as its git toplevel; a nested
+checkout or submodule inside it is another checkout), so another lane on the same machine never affects the metric.
+With no call log (off Capy) the clock is wall time, and non-finite timestamps emit `source=invalid` with `unknown`
+minutes rather than `NaN`. Each observe-mode `note` prints an observational line and exits 0 (unless an explicit
+`--token-cap` was exceeded):
 
-    STOP: past 100 minutes (<m> active min since <start>, <p> min parked) head=<sha12> rounds=<n> calls=<n> next=<next act> state=<ledger dir>/stop.json
-    RECOVER: hand <stop.json> to the next session; it runs gstack-ship-budget resume --record <rec> (the clock restarts), then reruns the phase that stopped
-    GSTACK_RESULT: skill=ship status=incomplete run=<ledger dir>
+    CLOCK: active_min=<m> wall_min=<w> parked_min=<p> source=<log|wall>
 
-and exits 3. `stop.json` holds the wall, active and parked minutes, the head, the review passes noted so far (`rounds`: Step 9 notes that dispatched
-readers), the next act (the last line under the record's Next steps heading) and the run's calls, so the stop is a
-clean handoff. Until `resume` the ledger stays stopped: every `note` and every `gstack-ship-phase run --record`
-prints the stop again and runs nothing. `resume` prints `CLOCK: restarted at <iso>` and the next 100 minutes count
-from there. Admission mode (`ship/SKILL.md`) has no clock.
+No `stop.json` is written for elapsed time, and `gstack-ship-phase run --record` never stops on elapsed time.
+Legacy ledgers that recorded a time stop under an earlier release can still clear it with `gstack-ship-budget resume`,
+which prints `CLOCK: restarted at <iso> (observational elapsed clock restarted)`. Admission mode (`ship/SKILL.md`) has no clock.
 
 ### The phase runner
 
@@ -115,7 +110,7 @@ sha256 of its text. A command a restart killed runs again. Outside Phase 2 a cha
 #### Recovering Phase 2 before review
 
 The journal tracks work, not clearance. Keep the same run, checkout, ledger and
-invocation record. A time stop still requires the [documented resume](#the-100-minute-stop);
+invocation record. A stopped ledger still requires the [documented resume](#stop-and-resume);
 if already resumed, do not restart the clock or the budget. A stopped run does
 not reconcile commands until admitted.
 
@@ -250,22 +245,24 @@ Under a cap, `gstack-review-log --start` refuses a dispatch without an unspent, 
 reservation ([BUDGET_CHECK_SKIPPED](../crew/docs/troubleshooting.md#budget-check-skipped)):
 
 ```bash
-gstack-ship-budget check --run <id> --step 9 --next dispatch:specialist,red-team --reading <n>
-gstack-review-log --start review --reservation <id>
+gstack-ship-budget check --run <id> --step 9 --next dispatch:red-team --reading <n>
+gstack-review-dispatch pass --base <base> --out "$PASS_DIR" --pass <id>  # release reservation if pass refuses
+REVIEW_START=$(gstack-review-log --start review --reservation <id>)
+gstack-review-dispatch mark --manifest "$PASS_DIR/pass-manifest.json" --log-start pass:review --token "$REVIEW_START"
 ```
 
-Name one role per `DISPATCH:` line (six specialists are `specialist` six times): drift and the
+Name one role per `DISPATCH:` line: drift and the
 measured means are per reader. A reader's prior is the calibrated per-dispatch constant. The run's dispatch factor scales that prior, but never above
 the larger of the prior and the run's clean per-reader mean, and the price never drops below the
 role's own measured mean. When the whole batch does not fit, `check` admits the largest prefix that does and
 prints `ADMIT: k of n (remaining=<roles>)`: dispatch those k, then re-check the remaining roles
 once they settle. A reader that `gstack-review-dispatch pass` slices into k slice readers
 ([review-policy.md](review-policy.md#review-ceiling)) is listed as `<role>*<k>` (k from 1 to 8,
-for example `dispatch:specialist,adversarial-native*3`): each slice is priced and reserved as one
+for example `dispatch:red-team*3`): each slice is priced and reserved as one
 reader, and `ADMIT` never splits a slice set. Only a batch whose first reader does not fit stops, and `close` flags remaining
 roles no later check requested (`DROPPED:`, status=incomplete until the owner accepts).
-Roles are review-depth's: `specialist`, `red-team`, `adversarial-native`, `outside-voice`,
-`fix-check`, plus `docs`, the Step 14.5 documentation audit, which takes no review-log start and
+Roles are review-depth's: `red-team` and `outside-voice` (records from older runs also name
+`specialist`, `adversarial-native` and `fix-check`), plus `docs`, the Step 14.5 documentation audit, which takes no review-log start and
 settles in its program like the others. `--finish <token>` is the pass's completion receipt: it settles that reservation and
 every other dispatch reservation started in the same step, so reviewers admitted one at a time
 do not stay reserved. The program that dispatches a batch measures it: it reads the counter right
@@ -357,16 +354,16 @@ A stop prints
     RECOVER: /gstack-ship --resume <record> --token-cap <used + reserved + unknown + projected tail>
     GSTACK_RESULT: skill=ship status=incomplete run=<dir>
 
-Before raising a cap, audit what spend bought against existing receipts, prior findings
+Before raising an explicit cap, audit what spend bought against existing receipts, prior findings
 (including triaged notes), CI status, and remaining commitments, and diagnose any defect or
-waste first (deferring any fix that needs additional budget until authorized resume). Under a crew, routine in-scope engineering cap adjustments within crew share belong to
-the Captain (and crew share gaps go to the workflow/org orchestrator)—never an owner picker.
-Escalate to the owner only for an explicit owner-set cap or restriction, external spend, or
-another owner-only hold (or when running without a Captain). Changing the cap through `resume --token-cap` always requires
-`--approved-by <who> --words "<their words>"` naming the authorizing Captain or owner
+waste first (deferring any fix that needs additional budget until authorized resume). Never raise
+an owner picker for routine internal engineering cost; escalate to the owner only for an explicit
+owner-set cap or restriction, external spend, or another owner-only hold (under a crew, non-owner
+explicit cap adjustments belong to the Captain). Changing an explicit cap through `resume --token-cap`
+always requires `--approved-by <who> --words "<their words>"` naming the authorizing Captain or owner
 (recorded in the ledger's audit trail; by policy lanes never self-approve and there is no
 bypass—even if a legacy CLI stderr message still mentions only the owner, follow this crew
-routing policy; clock restarts or handoffs without `--token-cap` keep the existing cap and
+routing policy; resumes or handoffs without `--token-cap` keep the existing cap and
 need no new approval):
 
 ```bash
@@ -385,8 +382,8 @@ got: a stricter `--token-cap` (lower, or a cap where the run had none) applies a
 cap or `none` prints `CAP: kept admission_cap=<n> …`, since only `resume --token-cap` with `--approved-by` and `--words` from the authorizing Captain or owner raises or removes
 one (GST-4132). A start never lifts a stop: on a stopped ledger it
 re-attaches, exits 3 and prints a `STOP:` line naming `resume`, which alone continues a stopped run (a cap raise with
-`--approved-by` and `--words` from the authorizing Captain or owner). Every re-attach first checks the run's limits at this start's reading (an observe
-run stops only at its next note): a run past its cap, or past 100 active minutes, records the stop, exits 3 and prints a
+`--approved-by` and `--words` from the authorizing Captain or owner). Every re-attach first checks the run's explicit cap at this start's reading (an observe
+run stops only at its next note): a run past its explicit cap records the stop, exits 3 and prints a
 `RESUME:` line. A /gstack-ship that has ended is superseded untouched. In full:
 
 | The checkout's run record | Ledger open, within its limits | Open, past a limit | Stopped | Closed |
@@ -427,8 +424,7 @@ one, so add the two when you report what the run cost. On Capy, `--reading` is t
 
 ### Successor handoff
 
-When another thread takes over a /gstack-ship run (a successor handoff, routine under the 75%-of-hard-stop
-rule), its `cost.tokens` and `cost.credits` are a different counter: they start near zero, or at an
+When another thread takes over a /gstack-ship run (a successor handoff), its `cost.tokens` and `cost.credits` are a different counter: they start near zero, or at an
 unrelated cumulative value, so the run's last readings mean nothing to them. The successor resumes
 the same run and names the thread its readings come from:
 

@@ -1,0 +1,175 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+/**
+ * gstack-ship-preadmit — detect-only conflict and dependency-drift probe
+ * for merge-queue candidates.
+ *
+ * Strictly read-only on remotes, live branches, and the caller's checkout
+ * (requires Git >= 2.38): never runs `git fetch`, never writes to `.git`,
+ * revalidates local refs only, and never executes PR verification commands.
+ * Repo `.gitattributes` merge rules are intentionally ignored in the bare
+ * sandbox (conservative false-conflicts on `merge=union`, permissive
+ * false-cleans on `-merge`/`binary` non-NUL text files, caught at land time).
+ *
+ *   gstack-ship-preadmit [detect] (--base-sha <hex-sha> | --base-ref <ref>)
+ *     (--candidate <id>=<hex-sha>[@<headRef>][#<owner>] ... | --candidates-json <file>)
+ *     [--repo <dir>] [--manifest-dir <rel-dir>]... [--json]
+ *
+ * Exit codes:
+ *   0  all candidates admissible (clean_current or mechanical_clean)
+ *   1  one or more candidates blocked (valid report emitted on stdout)
+ *   2  usage or invalid CLI input
+ *   3  unexpected runtime error before a report could be produced (stderr only)
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  formatPreadmitReport,
+  isValidGitRefInput,
+  normalizeHexSha,
+  normalizeManifestDirs,
+  parseCandidateSpec,
+  preadmitCandidates,
+  resolveGitCommitRef,
+  resolveGitRepoRoot,
+  type PreadmitCandidate,
+} from '../lib/ship-queue-preadmit';
+
+const USAGE = `usage: gstack-ship-preadmit [detect] (--base-sha <hex-sha> | --base-ref <ref>)
+  (--candidate <id>=<hex-sha>[@<headRef>][#<owner>] ... | --candidates-json <file>)
+  [--repo <dir>] [--manifest-dir <rel-dir>] ... [--json]`;
+
+function failUsage(message: string): never {
+  process.stderr.write(`gstack-ship-preadmit: ${message}\n${USAGE}\n`);
+  process.exit(2);
+}
+
+function parseJsonFile<T>(file: string, label: string): T {
+  try {
+    return JSON.parse(fs.readFileSync(path.resolve(file), 'utf8')) as T;
+  } catch (e) {
+    failUsage(`cannot read ${label} (${file}): ${(e as Error).message}`);
+  }
+}
+
+function loadCandidates(rawSpecs: string[], jsonFiles: string[]): PreadmitCandidate[] {
+  const out: PreadmitCandidate[] = [];
+  for (const spec of rawSpecs) {
+    try { out.push(parseCandidateSpec(spec)); } catch (e) { failUsage((e as Error).message); }
+  }
+  for (const jsonFile of jsonFiles) {
+    if (!jsonFile.trim()) failUsage('--candidates-json requires a non-empty file path');
+    const parsed = parseJsonFile<unknown>(jsonFile, '--candidates-json');
+    if (!Array.isArray(parsed)) failUsage('--candidates-json must hold a JSON array');
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) failUsage('--candidates-json entries must be objects');
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.id !== 'string' || !rec.id.trim() || typeof rec.headSha !== 'string') {
+        failUsage('--candidates-json entry requires string id and string headSha');
+      }
+      if (rec.verifyCommands !== undefined) {
+        failUsage(`--candidates-json[${rec.id}] must not specify verifyCommands (gstack-ship-preadmit is detect-only)`);
+      }
+      if (rec.headRef !== undefined && (typeof rec.headRef !== 'string' || !isValidGitRefInput(rec.headRef))) {
+        failUsage(`--candidates-json[${rec.id}].headRef must be a valid non-empty git ref string`);
+      }
+      if (rec.owner !== undefined && typeof rec.owner !== 'string') {
+        failUsage(`--candidates-json[${rec.id}].owner must be a string`);
+      }
+      if (rec.pr !== undefined && typeof rec.pr !== 'string' && typeof rec.pr !== 'number') {
+        failUsage(`--candidates-json[${rec.id}].pr must be a string or number`);
+      }
+      out.push({
+        id: rec.id.trim(),
+        headSha: rec.headSha,
+        ...(rec.headRef !== undefined ? { headRef: rec.headRef as string } : {}),
+        ...(rec.owner !== undefined ? { owner: rec.owner as string } : {}),
+        ...(rec.pr !== undefined ? { pr: rec.pr as string | number } : {}),
+      });
+    }
+  }
+  if (out.length === 0) failUsage('at least one --candidate or --candidates-json entry is required');
+  return out;
+}
+
+function main(argv: string[]): number {
+  let idx = 0;
+  if (argv[0] === '--help' || argv[0] === '-h') {
+    process.stdout.write(USAGE + '\n');
+    return 0;
+  }
+  if (argv[0] === 'detect') idx = 1;
+  else if (argv[0] && !argv[0].startsWith('-')) failUsage(`unknown subcommand ${argv[0]} (gstack-ship-preadmit is detect-only)`);
+
+  let repoArg: string | undefined;
+  let baseSha: string | undefined;
+  let baseRef: string | undefined;
+  let jsonOut = false;
+  const candidatesJsonFiles: string[] = [];
+  const candidateSpecs: string[] = [];
+  const manifestDirs: string[] = [];
+
+  const needValue = (flagName: string): string => {
+    const val = argv[++idx];
+    if (val === undefined) failUsage(`${flagName} requires a value`);
+    return val;
+  };
+  const setOnce = (flagName: string, current: string | undefined): string => {
+    if (current !== undefined) failUsage(`duplicate flag ${flagName}`);
+    return needValue(flagName);
+  };
+  for (; idx < argv.length; idx += 1) {
+    const arg = argv[idx]!;
+    if (arg === '--help' || arg === '-h') {
+      process.stdout.write(USAGE + '\n');
+      return 0;
+    }
+    if (arg === '--repo') repoArg = setOnce(arg, repoArg);
+    else if (arg === '--base-sha') baseSha = setOnce(arg, baseSha);
+    else if (arg === '--base-ref') baseRef = setOnce(arg, baseRef);
+    else if (arg === '--candidate') candidateSpecs.push(needValue(arg));
+    else if (arg === '--candidates-json') candidatesJsonFiles.push(needValue(arg));
+    else if (arg === '--manifest-dir') manifestDirs.push(needValue(arg));
+    else if (arg === '--json') jsonOut = true;
+    else failUsage(`unknown argument ${arg}`);
+  }
+
+  if (repoArg !== undefined && (!repoArg.trim() || /[\0\r\n]/.test(repoArg))) failUsage(`invalid --repo ${JSON.stringify(repoArg)}`);
+  if (baseSha !== undefined && !normalizeHexSha(baseSha)) failUsage(`--base-sha must be a pinned 40- or 64-hex commit SHA, got ${baseSha}`);
+  if (baseSha === undefined && baseRef === undefined) failUsage('requires --base-sha <hex-sha> or --base-ref <ref>');
+  if (baseRef !== undefined && !isValidGitRefInput(baseRef)) {
+    failUsage(`invalid --base-ref ${JSON.stringify(baseRef)}`);
+  }
+  if (manifestDirs.length > 0) {
+    try { normalizeManifestDirs(manifestDirs); } catch (e) { failUsage((e as Error).message); }
+  }
+
+  const targetDir = repoArg !== undefined ? path.resolve(repoArg) : process.cwd();
+  const repoRoot = resolveGitRepoRoot(targetDir);
+  if (!repoRoot) failUsage(`not inside a git repository (${repoArg ?? process.cwd()})`);
+
+  if (baseSha !== undefined) {
+    const normalizedBase = normalizeHexSha(baseSha)!;
+    if (resolveGitCommitRef(repoRoot, normalizedBase) !== normalizedBase) failUsage(`base commit ${normalizedBase} not found in ${repoRoot}`);
+  } else if (baseRef !== undefined && !resolveGitCommitRef(repoRoot, baseRef)) {
+    failUsage(`baseRef ${JSON.stringify(baseRef)} does not resolve to a commit in ${repoRoot}`);
+  }
+
+  const candidates = loadCandidates(candidateSpecs, candidatesJsonFiles);
+  let report;
+  try {
+    report = preadmitCandidates({
+      repoRoot,
+      baseSha,
+      baseRef,
+      candidates,
+      ...(manifestDirs.length > 0 ? { manifestDirs } : {}),
+    });
+  } catch (e) {
+    process.stderr.write(`gstack-ship-preadmit: runtime error: ${(e as Error).message}\n`);
+    return 3;
+  }
+  process.stdout.write(jsonOut ? JSON.stringify(report, null, 2) + '\n' : formatPreadmitReport(report));
+  return report.all_admissible ? 0 : 1;
+}
+
+process.exitCode = main(process.argv.slice(2));

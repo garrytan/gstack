@@ -15,6 +15,7 @@ import { extractReceipt, orderReceipt, placeReceipt, receiptSummaryLine, validat
 import { replayLines, resultLines, runPhase } from '../lib/ship-phase';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { shipFixture } from './helpers/ship-bin-fixture';
+import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN_DIR = path.join(ROOT, 'bin');
@@ -72,7 +73,7 @@ describe('gstack-ship-phase run', () => {
     const b = box();
     const phaseDir = path.join(b.root, 'run/phases/2');
     const journal = () => JSON.parse(fs.readFileSync(path.join(phaseDir, 'journal.json'), 'utf8'));
-    const startCmd = `${BIN_DIR}/gstack-ship-budget start --record ${b.record} --mode observe --reading 1000 --credits 1`;
+    const startCmd = `${BIN_DIR}/gstack-ship-budget start --record ${b.record} --mode observe --token-cap 5000 --reading 1000 --credits 1`;
     const args = ['--phase', '2', '--record', b.record];
     const failed = [startCmd, `for i in {1..200}; do test -f ${b.root}/release && break; sleep .05; done; echo 'FAIL: old suite'; exit 3`];
     const repaired = [startCmd, `echo repaired >> ${b.root}/count`];
@@ -84,13 +85,12 @@ describe('gstack-ship-phase run', () => {
     const original = journal().entries;
     expect(original[1].state).toBe('running');
     expect(fs.readFileSync(`${original[1].log}.exit`, 'utf8')).toBe('3\n');
-    backdate(b, 105);
-    expect(phase(b, args, repaired).stdout).toContain('STOP: past 100 minutes');
+    // Put the ledger into stopped state via its explicit caller-supplied cap
+    expect(bin(b, 'gstack-ship-budget', ['note', '--record', b.record, '--step', '2', '--reading', '10000', '--credits', '2']).status).toBe(3);
+    expect(phase(b, args, repaired).stdout).toContain('stopped (budget_exhausted)');
     expect(journal().entries).toEqual(original);
     const ledger = ledgerOf(b);
-    const stop = path.join(path.dirname(ledger), 'stop.json');
-    const history = fs.readFileSync(stop, 'utf8');
-    expect(bin(b, 'gstack-ship-budget', ['resume', '--record', b.record, '--reading', '2000']).status).toBe(0);
+    expect(bin(b, 'gstack-ship-budget', ['resume', '--record', b.record, '--token-cap', '50000', '--approved-by', 'owner', '--words', 'continue', '--reading', '10000']).status).toBe(0);
     const resumed = JSON.parse(fs.readFileSync(ledger, 'utf8'));
     const reconcile = phase(b, args, repaired);
     expect(reconcile.status, reconcile.stdout).toBe(3);
@@ -105,7 +105,6 @@ describe('gstack-ship-phase run', () => {
     expect(fs.readFileSync(prior.log, 'utf8')).toContain('FAIL: old suite');
     expect(fs.readFileSync(`${prior.log}.exit`, 'utf8')).toBe('3\n');
     expect(fs.readFileSync(`${b.root}/count`, 'utf8')).toBe('repaired\n');
-    expect(fs.readFileSync(stop, 'utf8')).toBe(history);
     expect(JSON.parse(fs.readFileSync(ledgerOf(b), 'utf8'))).toEqual(resumed);
   }, 60_000);
 
@@ -413,63 +412,43 @@ describe('the Capy phase program', () => {
   });
 });
 
-describe('the 100-minute stop', () => {
-  // Value: protects=the 100-minute stop is a printed STOP with the run's state on disk (head, review passes, next act), the run refuses to start another phase until a resume restarts the clock, and an admit-mode run (ship/SKILL.md) never stops on time; fails_when=a note past 100 minutes continues (10 of 12 measured runs ran past the prose stop), stop.json lacks the head or the next act, a stopped run still starts a phase, or resume leaves the clock where every later note stops again;
-  //   why_new=G2 item 3; seam=the ledger's created_at, backdated instead of waiting 100 minutes; no_claim=what the next session does with the state
-  test('a note past 100 minutes prints STOP: past 100 minutes, writes stop.json, blocks the next phase until resume restarts the clock', () => {
+describe('observational elapsed clock (no 100-minute stop)', () => {
+  test('notes and phases past 100+ active minutes exit 0 with observational CLOCK: lines and write no stop.json', () => {
     const b = box();
     start(b);
     const early = bin(b, 'gstack-ship-budget', ['note', '--record', b.record, '--step', '2', '--reading', '2000', '--credits', '2']);
     expect(early.status, early.stdout + early.stderr).toBe(0);
+    expect(early.stdout).toMatch(/^CLOCK: active_min=\d+ wall_min=\d+ parked_min=\d+ source=(?:log|wall)$/m);
     backdate(b, 101);
     const late = bin(b, 'gstack-ship-budget', ['note', '--record', b.record, '--step', '6', '--reading', '3000', '--credits', '3']);
-    expect(late.status).toBe(3);
-    const lines = late.stdout.trim().split('\n');
-    expect(lines[0]).toMatch(/^NOTE: 6 used=2000 credits=2/);
-    const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: b.repo, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+    expect(late.status, late.stdout + late.stderr).toBe(0);
+    expect(late.stdout).not.toContain('STOP: past 100 minutes');
+    expect(late.stdout).toMatch(/^NOTE: 6 used=2000 credits=2/m);
+    expect(late.stdout).toMatch(/^CLOCK: active_min=10[01] wall_min=10[01] parked_min=0 source=log$/m);
     const dir = path.dirname(ledgerOf(b));
-    expect(lines[1]).toMatch(new RegExp(`^STOP: past 100 minutes \\(10[01] active min since \\S+, 0 min parked\\) head=${head.slice(0, 12)} rounds=0 calls=\\d+ next=Phase 3: audits and review state=${dir}/stop\\.json$`));
-    expect(lines.at(-1)).toBe(`GSTACK_RESULT: skill=ship status=incomplete run=${dir}`);
-    const state = JSON.parse(fs.readFileSync(path.join(dir, 'stop.json'), 'utf8'));
-    expect(state).toMatchObject({ kind: 'gstack-ship-stop', reason: 'past_100_minutes', head, rounds: 0, next: 'Phase 3: audits and review', step: '6', record: b.record });
+    expect(fs.existsSync(path.join(dir, 'stop.json'))).toBe(false);
+    expect(JSON.parse(fs.readFileSync(ledgerOf(b), 'utf8')).stopped).toBeUndefined();
     const marker = path.join(b.root, 'phase-ran');
-    const blocked = phase(b, ['--phase', '3', '--record', b.record], [`touch ${marker}`]);
-    expect(blocked.status).toBe(3);
-    expect(blocked.stdout).toContain('STOP: run ');
-    expect(blocked.stdout).toContain('stopped (past_100_minutes) at Step 6; nothing ran; resume first: gstack-ship-budget resume --record');
-    expect(fs.existsSync(marker)).toBe(false);
+    const ran = phase(b, ['--phase', '3', '--record', b.record], [`touch ${marker}`]);
+    expect(ran.status, ran.stdout).toBe(0);
+    expect(fs.existsSync(marker)).toBe(true);
+  });
+
+  test('a legacy ledger previously stopped with past_100_minutes still resumes cleanly and restarts its observational clock', () => {
+    const b = box();
+    start(b);
+    const ledgerPath = ledgerOf(b);
+    const l = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+    l.stopped = { at: new Date().toISOString(), reason: 'past_100_minutes', step: '6', next: 'Phase 3' };
+    fs.writeFileSync(ledgerPath, JSON.stringify(l, null, 2));
     const resumed = bin(b, 'gstack-ship-budget', ['resume', '--record', b.record, '--reading', '3000', '--credits', '3']);
     expect(resumed.status, resumed.stdout + resumed.stderr).toBe(0);
     expect(resumed.stdout).toContain('RESUMED: from=Step 6 (past_100_minutes)');
-    expect(resumed.stdout).toMatch(/^CLOCK: restarted at \S+ \(the 100-minute limit counts from here\)$/m);
-    const ran = phase(b, ['--phase', '3', '--record', b.record], [`touch ${marker}`]);
-    expect(ran.status, ran.stdout).toBe(0);
+    expect(resumed.stdout).toMatch(/^CLOCK: restarted at \S+ \(observational elapsed clock restarted\)$/m);
     expect(bin(b, 'gstack-ship-budget', ['note', '--record', b.record, '--step', '9', '--reading', '4000', '--credits', '4']).status).toBe(0);
   });
 
-  test('a phase that starts past 100 minutes stops before its first command; an admit-mode run never stops on time', () => {
-    const b = box();
-    start(b);
-    backdate(b, 120);
-    const marker = path.join(b.root, 'phase-ran');
-    const late = phase(b, ['--phase', '5', '--record', b.record], [`touch ${marker}`]);
-    expect(late.status).toBe(3);
-    expect(late.stdout).toMatch(/^STOP: past 100 minutes \(1[12]\d active min since /);
-    expect(late.stdout).toContain('next=Phase 3: audits and review');
-    expect(fs.existsSync(marker)).toBe(false);
-    const admit = box();
-    start(admit, 'admit');
-    backdate(admit, 300);
-    const note = bin(admit, 'gstack-ship-budget', ['note', '--record', admit.record, '--step', '6', '--reading', '2000', '--credits', '2']);
-    expect(note.stdout).not.toContain('past 100 minutes');
-  });
-
-  // Value: protects=the 100-minute clock counts active time: a lane parked on CI or a Captain ruling (no gstack call for over 5 minutes)
-  //   does not trip it, while a run that keeps calling gstack past 100 minutes still stops, and with no call log the clock is wall time;
-  //   fails_when=a run 3 hours old with 50 active minutes stops mid-run (GSKI-1 #12, HARN-1 #7), a runaway pass loop with no idle gap runs
-  //   on, or a host with no call log never stops; why_new=the stop was only driven with created_at backdated; seam=the call log;
-  //   no_claim=work that runs no gstack command, which the call log cannot see
-  test('parked stretches do not count toward 100 minutes; a busy run and a run with no call log still stop', () => {
+  test('elapsed clock accurately separates active vs parked time while exiting 0', () => {
     const parked = box();
     start(parked);
     backdate(parked, 180, false);
@@ -477,46 +456,29 @@ describe('the 100-minute stop', () => {
     calls(parked, 20, 0);
     const ok = bin(parked, 'gstack-ship-budget', ['note', '--record', parked.record, '--step', '16', '--reading', '2000', '--credits', '2']);
     expect(ok.status, ok.stdout + ok.stderr).toBe(0);
-    expect(ok.stdout).not.toContain('past 100 minutes');
+    expect(ok.stdout).toMatch(/^CLOCK: active_min=5[0-6] wall_min=18\d parked_min=12\d source=log$/m);
+
     const busy = box();
     start(busy);
     backdate(busy, 180, false);
     calls(busy, 180, 150);
     calls(busy, 110, 0);
-    const late = bin(busy, 'gstack-ship-budget', ['note', '--record', busy.record, '--step', '16', '--reading', '2000', '--credits', '2']);
-    expect(late.status).toBe(3);
-    expect(late.stdout).toMatch(/^STOP: past 100 minutes \(1[34]\d active min since \S+, 3\d min parked\) /m);
-    const state = JSON.parse(fs.readFileSync(path.join(path.dirname(ledgerOf(busy)), 'stop.json'), 'utf8'));
-    expect(state).toMatchObject({ clock_source: 'log', elapsed_min: 180 });
+    const busyOut = bin(busy, 'gstack-ship-budget', ['note', '--record', busy.record, '--step', '16', '--reading', '2000', '--credits', '2']);
+    expect(busyOut.status, busyOut.stdout + busyOut.stderr).toBe(0);
+    expect(busyOut.stdout).toMatch(/^CLOCK: active_min=1[34]\d wall_min=18\d parked_min=3\d source=log$/m);
+  });
+
+  test('elapsed clock falls back to wall time cleanly when ship-calls.jsonl is absent', () => {
     const wall = box();
     start(wall);
-    backdate(wall, 101, false);
+    backdate(wall, 120, false);
     fs.rmSync(path.join(wall.state, 'ship-calls.jsonl'), { force: true });
     const plain = bin(wall, 'gstack-ship-budget', ['note', '--record', wall.record, '--step', '6', '--reading', '2000', '--credits', '2'], { GSTACK_CAPY: '' });
-    expect(plain.status).toBe(3);
-    expect(plain.stdout).toMatch(/^STOP: past 100 minutes \(10[01] active min since \S+, 0 min parked\) /m);
+    expect(plain.status, plain.stdout + plain.stderr).toBe(0);
+    expect(plain.stdout).toMatch(/^CLOCK: active_min=1[12]\d wall_min=1[12]\d parked_min=0 source=wall$/m);
   });
 
-  // Value: protects=a start on a run past 100 active minutes that no note stopped yet records the stop and re-attaches instead of
-  //   handing out a fresh clock; fails_when=a rerun of start supersedes a run past its time limit (targeted money reader, ship-1-p4);
-  //   why_new=the stop was only driven through note; seam=the ledger's created_at and the call log; no_claim=admit mode
-  test('a start on a run past 100 active minutes records the time stop instead of opening a new run', async () => {
-    const { changeRunRecord } = await import('../lib/ship-run-record');
-    const b = box();
-    start(b);
-    expect(changeRunRecord(b.repo, 'preflight', 'r1').ok).toBe(true);
-    backdate(b, 110);
-    const again = bin(b, 'gstack-ship-budget', ['start', '--record', b.record, '--mode', 'observe', '--reading', '2000', '--credits', '2']);
-    expect(again.status, again.stdout + again.stderr).toBe(3);
-    expect(again.stdout).not.toContain('SUPERSEDED:');
-    expect(again.stdout).toMatch(/^STOP: past 100 minutes /m);
-    expect(JSON.parse(fs.readFileSync(ledgerOf(b), 'utf8')).stopped?.reason).toBe('past_100_minutes');
-  });
-
-  // Value: protects=gstack calls another checkout makes on the same state root never count as this run's active time; fails_when=a
-  //   parked lane stops at 100 minutes because a sibling lane on the same machine kept calling gstack (outside-voice, ship-1-p2);
-  //   why_new=the case above wrote rows with no cwd; seam=the call log's cwd field; no_claim=two runs in one checkout
-  test("another checkout's gstack calls do not keep a parked run's clock running", () => {
+  test("another checkout's gstack calls do not inflate this checkout's active_min", () => {
     const b = box();
     start(b);
     backdate(b, 180, false);
@@ -525,15 +487,11 @@ describe('the 100-minute stop', () => {
     calls(b, 20, 0, b.repo);
     const ok = bin(b, 'gstack-ship-budget', ['note', '--record', b.record, '--step', '16', '--reading', '2000', '--credits', '2']);
     expect(ok.status, ok.stdout + ok.stderr).toBe(0);
-    expect(ok.stdout).not.toContain('past 100 minutes');
+    expect(ok.stdout).toMatch(/^CLOCK: active_min=5[0-6] wall_min=18\d parked_min=12\d source=log$/m);
   });
 
-  // Value: protects=gstack calls in a nested checkout or submodule under the run's checkout never count as the parent run's active time, while a
-  //   plain subdirectory of the checkout still does; fails_when=a lane working in a nested checkout keeps the parent checkout's parked run ticking
-  //   until it stops at 100 minutes, because the clock compared path prefixes (GSTA-892 ruled note at lib/ship-clock.ts:39);
-  //   why_new=the case above used a sibling directory; seam=the call log's cwd field; no_claim=a cwd deleted since its row, which falls back to the prefix
-  test("a nested checkout's gstack calls do not keep the parent checkout's clock running; a subdirectory's do", () => {
-    for (const [where, stops] of [['nested', false], ['src', true]] as const) {
+  test("a nested checkout's gstack calls do not inflate the parent's active_min; a subdirectory's do", () => {
+    for (const [where, highActive] of [['nested', false], ['src', true]] as const) {
       const b = box();
       start(b);
       backdate(b, 180, false);
@@ -544,8 +502,38 @@ describe('the 100-minute stop', () => {
       calls(b, 148, 22, dir);
       calls(b, 20, 0, b.repo);
       const r = bin(b, 'gstack-ship-budget', ['note', '--record', b.record, '--step', '16', '--reading', '2000', '--credits', '2']);
-      expect([where, r.status, r.stdout.includes('past 100 minutes')]).toEqual([where, stops ? 3 : 0, stops]);
+      expect(r.status).toBe(0);
+      const m = r.stdout.match(/^CLOCK: active_min=(\d+) /m);
+      expect(m, r.stdout).toBeTruthy();
+      expect(Number(m![1]) > 100, where).toBe(highActive);
     }
+  });
+
+  test('re-attaching start past 110 active minutes continues without recording a time stop', async () => {
+    const { changeRunRecord } = await import('../lib/ship-run-record');
+    const b = box();
+    start(b);
+    expect(changeRunRecord(b.repo, 'preflight', 'r1').ok).toBe(true);
+    backdate(b, 110);
+    const again = bin(b, 'gstack-ship-budget', ['start', '--record', b.record, '--mode', 'observe', '--reading', '2000', '--credits', '2']);
+    expect(again.status, again.stdout + again.stderr).toBe(0);
+    expect(again.stdout).not.toContain('SUPERSEDED:');
+    expect(again.stdout).not.toContain('STOP:');
+    expect(JSON.parse(fs.readFileSync(ledgerOf(b), 'utf8')).stopped).toBeUndefined();
+  });
+
+  test('non-finite timestamps never produce NaN in runClock, observeClock, or callsSince', async () => {
+    const { callsSince, observeClock, runClock } = await import('../lib/ship-clock');
+    const b = box();
+    const bad = { created_at: 'not-a-date', checkout: b.repo };
+    const rBad = runClock(bad, { GSTACK_STATE_ROOT: b.state });
+    expect(rBad).toEqual({ active: 0, wall: 0, parked: 0, source: 'wall', valid: false });
+    expect(Number.isNaN(rBad.active)).toBe(false);
+    expect(observeClock(bad, { GSTACK_STATE_ROOT: b.state })).toBe('CLOCK: active_min=unknown wall_min=unknown parked_min=unknown source=invalid');
+    const rNanNow = runClock({ created_at: new Date().toISOString(), checkout: b.repo }, { GSTACK_STATE_ROOT: b.state }, Number.NaN);
+    expect(rNanNow).toEqual({ active: 0, wall: 0, parked: 0, source: 'wall', valid: false });
+    expect(callsSince({ GSTACK_STATE_ROOT: b.state }, 'not-a-date')).toBeNull();
+    expect(callsSince({ GSTACK_STATE_ROOT: b.state }, new Date().toISOString(), 'not-a-date')).toBeNull();
   });
 });
 
@@ -611,7 +599,7 @@ describe('calls per phase and calls= in the receipt', () => {
       repo.git('commit', '-qam', 'test: fix expectation');
       const head = repo.git('rev-parse', 'HEAD');
       const body = path.join(repo.root, 'body.md');
-      fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 5, head: reviewed, base: 'main', ...(calls === undefined ? {} : { calls }) } as any));
+      fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 5, head: reviewed, base: 'main', reviews: [LISTED_REVIEW], ...(calls === undefined ? {} : { calls }) } as any));
       const carried = runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body], { GSTACK_STATE_ROOT: path.join(repo.root, 'state'), GSTACK_SESSION_KIND: 'unattended' });
       expect(carried.status, carried.out + carried.err).toBe(0);
       const after = extractReceipt(fs.readFileSync(body, 'utf8'));
