@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from 'bun:test';
+import { afterAll, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -94,12 +94,53 @@ test('two reviews in folders of the same name: a row counts only for the review 
   expect(run([{ pass: 'a/p1', red: unplaced }, { pass: 'b/p1', at: second, tree: T2, red: 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n' }], [{ findings: [logged('p1/red-team#1')] }])).toEqual([]);
 });
 
-test('a row with no reader id names one finding at its line, not every one', () => {
-  const two = `REVIEW_VERDICT: blocking=2\n\n[CRITICAL] export.ts:4 — deletes files\nBlocks: yes\n\n[CRITICAL] export.ts:4 — ${PRIVATE}\nBlocks: yes\n`, row = { severity: 'CRITICAL', action: 'fixed', path: 'export.ts', line: 4 };
-  expect(run([{ pass: 'p1', added: two }], [{ findings: [row] }])).toEqual(['export.ts:4:p1/audit/old#2']);
-  expect(run([{ pass: 'p1', added: two }], [{ findings: [row, row] }])).toEqual([]);
-  expect(run([{ pass: 'p1', added: two }], [{ findings: [row] }, { findings: [row] }])).toEqual(['export.ts:4:p1/audit/old#2']);
-  expect(run([{ pass: 'p1', added: two }], [{ findings: [row, row] }, { findings: [row, row] }])).toEqual([]);
+test('a row with no reader id names a finding only when it is the only one at its line', () => {
+  const both = ['export.ts:4:p1/audit/old#1', 'export.ts:4:p1/audit/old#2'], row = { severity: 'CRITICAL', action: 'fixed', path: 'export.ts', line: 4 };
+  const two = `REVIEW_VERDICT: blocking=2\n\n[CRITICAL] export.ts:4 — deletes files\nBlocks: yes\n\n[CRITICAL] export.ts:4 — ${PRIVATE}\nBlocks: yes\n`;
+  expect(run([{ pass: 'p1', added: critical('export.ts:4') }], [{ findings: [row] }])).toEqual([]);
+  expect(run([{ pass: 'p1', added: two }], [{ findings: [row] }, { findings: [row, row] }])).toEqual(both);
+  const id = (n: number, more: Record<string, unknown> = {}) => logged(`p1/audit/old#${n}`, more), unnamed = logged('', { ledger_id: undefined });
+  expect(run([{ pass: 'p1', added: two }], [{ findings: [id(1)] }, { findings: [unnamed] }])).toEqual([both[1]!]);
+  expect(run([{ pass: 'p1', added: two }], [{ findings: [id(1, low), id(2, low)] }, { findings: [unnamed] }])).toEqual(both);
+  expect(run([{ pass: 'p1', added: two }], [{ findings: [id(1), id(2)] }])).toEqual([]);
+});
+
+test('a reply collected at any moment while the landing check reads the folder is still counted', () => {
+  let ledger = '', saved = '', reads = 0;
+  const read = fs.readFileSync, spy = spyOn(fs, 'readFileSync').mockImplementation(((file: string, ...rest: []) => {
+    const text = read(file, ...rest);
+    if (file === ledger && --reads === 0) collect(ledger, 'red-team', critical('export.ts:4'), path.join(path.dirname(ledger), 'merged.jsonl'), saved);
+    return text;
+  }) as typeof fs.readFileSync);
+  try {
+    for (let after = 1; after <= 8; after++) {
+      expect([...new Set(run([{ pass: 'p1' }], [], dir => {
+        saved = path.join(dir, 'p1', 'out', 'red-team.md');
+        fs.mkdirSync(path.dirname(saved));
+        fs.writeFileSync(saved, critical('export.ts:4'));
+        ledger = path.join(dir, 'p1', 'review-ledger.jsonl');
+        fs.writeFileSync(ledger, `${JSON.stringify({ event: 'rendered', reader: 'red-team', role: 'red-team', sha256: 'x', verdict: 1, tree: `${T1} ${root}` })}\n`);
+        reads = after;
+      }))], `collected after read ${after}`).toEqual(['export.ts:4:p1/red-team#1']);
+    }
+  } finally { spy.mockRestore(); }
+});
+
+test("a review folder that can't be opened holds an unreadable review, and a retry saved under another name answers for its reader", () => {
+  const out = (dir: string) => path.join(dir, 'p1', 'out');
+  expect(run([{ pass: 'p1' }], [], dir => fs.symlinkSync(out(dir), out(dir), 'junction'))).toEqual(['p1/unreadable']);
+  const retried = (answer: string) => run([{ pass: 'p1' }], [], dir => {
+    const ledger = path.join(dir, 'p1', 'review-ledger.jsonl');
+    fs.mkdirSync(out(dir));
+    fs.writeFileSync(ledger, `${JSON.stringify({ event: 'rendered', reader: 'red-team', role: 'red-team', sha256: 'x', verdict: 1, tree: `${T1} ${root}` })}\n`);
+    for (const [name, text] of [['voice', 'REVIEW_VERDICT: blocking=2 at=export.ts:4, worker.ts:1\n\nNO FINDINGS here, but it deletes the originals.\n'], ['again', answer]] as const) {
+      const file = path.join(out(dir), `${name}.md`);
+      fs.writeFileSync(file, text);
+      collect(ledger, 'red-team', text, path.join(dir, 'p1', 'merged.jsonl'), file);
+    }
+  });
+  expect(retried('REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n')).toEqual([]);
+  expect(retried('The change deletes the originals.\n')).toEqual(['p1/red-team/unread']);
 });
 
 test('a clean section hides no labelled finding in another, and an earlier clean answer covers no later reply', () => {
@@ -107,7 +148,8 @@ test('a clean section hides no labelled finding in another, and an earlier clean
     expect(run([{ pass: 'p1', added: `## Privacy\n\n${says}\n\n## Speed\n\nNO FINDINGS\n` }])).toEqual(['p1/audit/old#1']);
   }
   const later = (minutes: number) => run([{ pass: 'p1', red: 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n' }], [], dir => {
-    const file = path.join(dir, 'p1', 'out', 'red-team.md'), at = new Date(Date.now() + minutes * 60_000);
+    const file = path.join(dir, 'p1', 'out', 'red-team.md'), answer = path.join(dir, 'p1', 'red-team.md'), hourAgo = Date.now() - 3_600_000, at = new Date(hourAgo + minutes * 60_000);
+    fs.utimesSync(answer, new Date(hourAgo), new Date(hourAgo));
     fs.mkdirSync(path.dirname(file));
     fs.writeFileSync(file, 'REVIEW_VERDICT: blocking=2 at=export.ts:4, worker.ts:1\n\nIt deletes the originals, and it answers strangers.\n');
     fs.utimesSync(file, at, at);
@@ -159,7 +201,7 @@ test('a second reply saved by the same reader is a finding of its own', () => {
 
 test('two findings logged as notes under one fingerprint stay two, and a later row that marks one down counts over the row it replaces', () => {
   const two = [{ pass: 'p1', red: `REVIEW_VERDICT: blocking=2\n\n[CRITICAL] export.ts:4 — ${PRIVATE}\nBlocks: yes\n\n[CRITICAL] export.ts:4 — deletes the originals\nBlocks: yes\n` }];
-  const row = (first: object, second: object) => ({ findings: [logged('p1/red-team#1', first), logged('p1/red-team#2', second)] });
+  const row = (first: Record<string, unknown>, second: Record<string, unknown>) => ({ findings: [logged('p1/red-team#1', first), logged('p1/red-team#2', second)] });
   expect(run(two, [row(low, low)])).toEqual(['export.ts:4:p1/red-team#1', 'export.ts:4:p1/red-team#2']);
   expect(run(two, [row({}, {})])).toEqual([]);
   expect(run(two, [row({}, {}), row(low, {})])).toEqual(['export.ts:4:data']);

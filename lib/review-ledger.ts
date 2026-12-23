@@ -1213,7 +1213,7 @@ export function recordJudgment(ledger: string, merged: MergedLine[], judged: Jud
 }
 
 /** A recorded output's file text while it still hashes to what collect recorded. */
-function unchangedOutput(o: LedgerEvent): string | undefined {
+export function unchangedOutput(o: LedgerEvent): string | undefined {
   try {
     const text = typeof o.file === 'string' ? fs.readFileSync(o.file, 'utf8') : undefined;
     return text !== undefined && promptHash(text) === o.sha256 ? text : undefined;
