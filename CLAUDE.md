@@ -545,7 +545,7 @@ Key routing rules:
 - Strategy/scope → invoke /plan-ceo-review
 - Architecture → invoke /plan-eng-review
 - Design system/plan review → invoke /design-consultation or /plan-design-review
-- Full review pipeline → invoke /autoplan
+- A plan to approve, or the full plan-review pipeline (`--full`) → invoke /autoplan
 - Bugs/errors → fix them directly: one read-only check of the cause, then fix it
 - QA/testing site behavior → invoke /qa or /qa-only
 - Code review/diff check → invoke /review

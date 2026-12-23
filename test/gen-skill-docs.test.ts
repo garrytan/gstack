@@ -1,4 +1,5 @@
 import { describe, test, expect, afterAll } from 'bun:test';
+import { BOUNDARY } from '../lib/autoplan-prompts';
 import { assertSinglePreamble, extractCodexDefaultPrompt, generateOpenAIYaml } from '../scripts/gen-skill-docs';
 import { validateSkillFrontmatter } from '../scripts/skill-check';
 import { externalHostPathLeaks } from './helpers/skill-parser';
@@ -1567,7 +1568,6 @@ describe('Codex filesystem boundary', () => {
   // Skills that call codex exec/review and should contain boundary text
   const CODEX_CALLING_SKILLS = [
     'codex',         // /codex skill — 3 modes
-    'autoplan',      // /autoplan — CEO/design/eng voices
     'review',        // /review — adversarial step resolver
     'ship',          // /ship — adversarial step resolver
     'plan-eng-review',  // outside voice resolver
@@ -1610,17 +1610,10 @@ describe('Codex filesystem boundary', () => {
   });
 
   test('autoplan boundary text avoids host-specific paths for cross-host compatibility', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md.tmpl'), 'utf-8');
-    // autoplan template uses generic 'skills/gstack' pattern instead of host-specific
-    // paths like ~/.claude/ or .agents/skills (which break Codex/Claude output tests)
-    const intakeContent = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md'), 'utf-8');
-    const boundaryStart = intakeContent.indexOf('Filesystem Boundary');
-    const boundaryEnd = intakeContent.indexOf('## Phase 0:', boundaryStart + 1);
-    const boundarySection = intakeContent.slice(boundaryStart, boundaryEnd);
-    expect(boundarySection).not.toContain('~/.claude/');
-    expect(boundarySection).not.toContain('.agents/skills');
-    expect(boundarySection).toContain('skills/gstack');
-    expect(boundarySection).toMatch(BOUNDARY_MARKER);
+    expect(BOUNDARY).not.toContain('~/.claude/');
+    expect(BOUNDARY).not.toContain('.agents/skills');
+    expect(BOUNDARY).toContain('skills/gstack');
+    expect(BOUNDARY).toMatch(BOUNDARY_MARKER);
   });
 });
 
@@ -1730,7 +1723,6 @@ describe('BENEFITS_FROM resolver', () => {
       ['plan-ceo-review', ceoContent],
       ['plan-eng-review', engContent],
       ['plan-devex-review', readSkillUnion('plan-devex-review')],
-      ['autoplan', readSkillUnion('autoplan')],
     ];
     for (const [skill, content] of renders) {
       const offer = extractMarkdownSection(content, '## Prerequisite Skill Offer');
@@ -1889,7 +1881,6 @@ describe('INVOKE_SKILL resolver', () => {
   test('loader skip lists name the shared-preamble pointer that the loaded skills carry', () => {
     const entry = `- ${SHARED_POINTER_HEADING.replace(/^## /, '')}\n`;
     expect(ceoContent).toContain(entry);
-    expect(fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md'), 'utf-8')).toContain(entry);
     for (const skill of ['office-hours', 'plan-ceo-review', 'plan-design-review', 'plan-devex-review', 'plan-eng-review']) {
       expect(fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8'), skill).toContain(`\n${SHARED_POINTER_HEADING}\n`);
     }

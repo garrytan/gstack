@@ -3,7 +3,7 @@
  * B2): `plan.md` (the `## URGENT, outside this plan` block above the
  * `## Implementation plan` section; warns above 30 KB), `review-record.md`
  * (the `## Review record` section plus the run log: phases, voices, consensus
- * tables, the gate and the guard line the validator requires),
+ * tables, the gate),
  * `findings.jsonl`, `tasks.jsonl`, `decisions.jsonl` (already written by the
  * gate), `timing.json`, and `run.json` with every artifact's path and hash
  * and the counts `gstack-artifact validate` checks against the files, plus
@@ -12,6 +12,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { reviewStatement } from './autoplan-direct';
 import { PHASES } from './autoplan-prompts';
 import type { ConsensusRecord } from './autoplan-reconcile';
 import { RULING_ORIGIN, carriedFindings } from './autoplan-confirm';
@@ -103,11 +104,12 @@ function runLog(state: RunState, findings: number, tasks: number, decisions: { t
   const lines = [
     `### gstack-autoplan run log (run ${state.run}, session_kind ${state.session_kind}, status ${state.status})`,
     '',
-    `Host: ${state.host}. Scope: UI ${state.scope.ui ? 'yes' : 'no'} (${state.scope.ui_matches} matches); DX ${state.scope.dx ? 'yes' : 'no'} (${state.scope.dx_matches} term matches${state.scope.developer_tool ? ', developer tool' : ''}${state.scope.agent_primary ? ', agent primary' : ''}). Phase order: ${state.phase_order.join(' → ')}.`,
+    `Host: ${state.host}. Scope: UI ${state.scope.ui ? 'yes' : 'no'} (${state.scope.ui_matches} matches); DX ${state.scope.dx ? 'yes' : 'no'} (${state.scope.dx_matches} term matches${state.scope.developer_tool ? ', developer tool' : ''}${state.scope.agent_primary ? ', agent primary' : ''}). Phase order: ${state.phase_order.join(' → ') || 'none'}.`,
+    ...(state.direct ? [reviewStatement(state)] : []),
     ...(state.deviations ?? []).map(d => `Deviation: ${d}`),
     '',
   ];
-  for (const phase of PHASES) {
+  for (const phase of state.phases.harm ? [...PHASES, 'harm' as const] : PHASES) {
     const ps = state.phases[phase];
     if (!ps) { lines.push(`#### ${phase}: not reached`, ''); continue; }
     if (ps.skipped) { lines.push(`#### ${phase}: skipped (${ps.skipped})`, ''); continue; }

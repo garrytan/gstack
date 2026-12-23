@@ -222,7 +222,7 @@ describe('API sends: gstack-outside-voice and the unattended runner', () => {
     const plan = path.join(f.dir, 'plan.md');
     fs.writeFileSync(plan, SMALL_PLAN);
     const out = path.join(f.dir, 'run');
-    const r = spawnSync(process.execPath, [path.join(BIN, 'gstack-autoplan'), 'next', '--out', out, '--plan', plan, '--no-ui'],
+    const r = spawnSync(process.execPath, [path.join(BIN, 'gstack-autoplan'), 'next', '--out', out, '--plan', plan, '--full', '--no-ui'],
       { cwd: ROOT, env: { ...f.env, [SESSION_KIND]: 'un' + 'attended', GSTACK_EPHEMERAL: '1' }, encoding: 'utf8', timeout: 120_000 });
     return { r, out, run: () => JSON.parse(fs.readFileSync(path.join(out, 'run.json'), 'utf8')) };
   }

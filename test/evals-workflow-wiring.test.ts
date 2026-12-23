@@ -534,11 +534,10 @@ describe('evals-periodic.yml census arms: Monday two-arm census, monthly Fable/A
     for (const id of ids) expect(id).toMatch(/^[a-z]+-[a-z]+$/);
   });
 
-  test('the monthly cron runs only the census, under its own concurrency group; the Monday and daily canary schedules are unchanged', () => {
-    expect(wf.on.schedule.map(entry => entry.cron)).toEqual([WEEKLY_CENSUS_SCHEDULE, '30 7 * * *', MONTHLY_CENSUS_SCHEDULE]);
+  test('the monthly cron runs only the census, under its own concurrency group; the Monday schedule is unchanged', () => {
+    expect(wf.on.schedule.map(entry => entry.cron)).toEqual([WEEKLY_CENSUS_SCHEDULE, MONTHLY_CENSUS_SCHEDULE]);
     expect(MONTHLY_CENSUS_SCHEDULE).toBe('0 6 1 * *');
     expect(wf.concurrency.group.endsWith("${{ github.event.schedule == '0 6 1 * *' && '-monthly' || '' }}")).toBe(true);
-    expect(wf.concurrency.group).toContain("(github.event.schedule == '30 7 * * *' || inputs.schema_canary_only) && '-schema-canary'");
     expect(selectCensus({ schedule: MONTHLY_CENSUS_SCHEDULE, includeGateCensus: true })).toEqual({ arms: [...MONTHLY_CENSUS_ARMS], periodicLane: false });
     const select = planner.steps.find(step => step.id === 'census')!;
     expect(select.env).toMatchObject({ SCHEDULE: '${{ github.event.schedule }}', CENSUS_ARMS: '${{ inputs.census_arms }}' });

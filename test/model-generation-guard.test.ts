@@ -71,7 +71,6 @@ const ALLOWED: Record<string, { ids: readonly string[] | '*'; why: string }> = {
   'lib/codex-rollout.ts': { ids: ['gpt-6.1-sol'], why: 'records Codex behavior observed on that model' },
   'lib/review-brief.ts': { ids: ['gpt-6.1-sol'], why: 'records a reader behavior observed on that model (GST-850)' },
   'lib/context-bill.ts': { ids: ['claude-opus-4-5'], why: 'records the tokenizer the offline divisors were fitted on' },
-  'crew/scripts/measure-journal-read.ts': { ids: ['claude-opus-4-1'], why: 'a fixed journal envelope whose byte size the measurement depends on' },
   '.github/docker/Dockerfile.ci': { ids: ['claude-fable-5-1'], why: 'records why the earlier Claude CLI pin was chosen' },
 };
 

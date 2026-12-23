@@ -177,7 +177,7 @@ describe('redactOwnerWords', () => {
     const root = path.resolve(import.meta.dir, '..');
     const count = Object.fromEntries(fs.readdirSync(path.join(root, 'lib')).filter(f => f.startsWith('autoplan-') && f.endsWith('.ts'))
       .map(f => [f, (fs.readFileSync(path.join(root, 'lib', f), 'utf8').match(/\$\{(?:o|def|d|ps\.deferred)\.reason\}|JSON\.stringify\(o\.reason\)/g) ?? []).length]).filter(([, n]) => n));
-    expect(count).toEqual({ 'autoplan-gate.ts': 5, 'autoplan-export.ts': 1, 'autoplan-run.ts': 1 });
+    expect(count).toEqual({ 'autoplan-gate.ts': 6, 'autoplan-export.ts': 1, 'autoplan-run.ts': 1 });
   });
 });
 

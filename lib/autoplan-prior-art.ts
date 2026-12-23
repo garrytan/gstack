@@ -11,7 +11,6 @@
  */
 import type { CrossfirePlan } from './autoplan-crossfire';
 import { formatCrossfirePlanLine, hasUnnegatedMatch, stripPlanBoilerplate, stripPriorArtSection } from './autoplan-crossfire';
-import type { AutoplanKind } from './autoplan-lean';
 import type { Scope } from './autoplan-prompts';
 
 export type PriorArtTier = 'skip' | 'standard' | 'deep';
@@ -62,7 +61,7 @@ function extractFileCount(crossfire: CrossfirePlan, explicit?: number): number {
 }
 
 export interface ClassifyPriorArtInput {
-  kind?: AutoplanKind;
+  kind?: 'fix' | 'feature';
   scope: Scope;
   crossfire: CrossfirePlan;
   planText: string;
@@ -531,10 +530,43 @@ export function validateAttributionTable(opts: {
     issues.push({
       code: 'UNDISCLOSED_OVERLAY',
       subject: 'overlay',
-      detail: 'when Phase 0.25 runs as an overlay on an existing design, disclose it explicitly to separate research from a second pass',
+      detail: 'when the design was written before the research, the plan must say so',
     });
   }
   return { ok: issues.length === 0, externalShiftCount, unchangedCount, issues };
+}
+
+const STOP_WORDS: Record<PriorArtStopReason, string> = {
+  decision_invariant: 'more research would not change a decision', source_ceiling: 'sources read', call_ceiling: 'tool calls', search_ceiling: 'searches', wall_clock_ceiling: 'time', pass_ceiling: 'passes',
+};
+export const stopReason = (rt: PriorArtBudgetSummary): string => rt.stop_reason ? STOP_WORDS[rt.stop_reason] : 'limit reached';
+
+const LICENSE_GAP = 'its license was not properly checked';
+const STATE_GAP = 'the plan does not record whether it is open, merged or closed';
+const ISSUE_WORDS: Record<string, string> = {
+  SNIPPET_NOT_VERIFIED_LIVE: 'only a search result was seen, but the plan calls it checked',
+  FAILED_FETCH_CLAIMED_VERIFIED: 'the page did not load, but the plan calls it checked',
+  UNMERGED_PROPOSAL_CITED_AS_SPEC: 'a proposal nobody has accepted is treated as a settled standard',
+  MISSING_LIVE_PR_FIELDS: STATE_GAP, MISSING_CLOSED_AT: STATE_GAP,
+  MISSING_DEFAULT_BRANCH: LICENSE_GAP, NON_DEFAULT_BRANCH_LICENSE: LICENSE_GAP, MISSING_SPDX_ID: LICENSE_GAP,
+  INVALID_ORIGIN: 'the plan does not say where this decision came from',
+  MISSING_UNCHANGED_JUSTIFIED: 'the plan does not say why research left this decision as it was',
+};
+const WHOLE_SECTION_WORDS: Record<string, string> = {
+  HEADLINE_COUNT_MISMATCH: 'the plan says research changed one number of decisions, and its own table shows another',
+  UNDISCLOSED_OVERLAY: 'the research was done after the design was written, and the plan does not say so',
+};
+const UNVERIFIED_WORDS: Record<string, string> = { failed_fetch: 'the page did not load', unmerged_proposal: 'a proposal, not accepted yet', snippet_only: 'only a search result was seen', unverified: 'not checked' };
+
+/** The gaps in a plan's research, in words the owner can act on: with no reviewer to catch them, the approval step says them. */
+export function researchGaps(plan: PriorArtPlan | undefined, check: PriorArtCheckSummary | undefined, runtime: PriorArtBudgetSummary | undefined): string[] {
+  if (!plan?.required) return [];
+  const gaps: string[] = [];
+  if (check?.status === 'missing') gaps.push('The plan has no research section. A change like this should say what already exists and why it builds instead of reusing.');
+  if (runtime?.stop_reason && runtime.stop_reason !== 'decision_invariant') gaps.push(`Research stopped at its limit (${stopReason(runtime)}), not because the answer was clear.`);
+  for (const i of check?.issues ?? []) gaps.push(ISSUE_WORDS[i.code] ? `${i.subject}: ${ISSUE_WORDS[i.code]}.` : `In the research section, ${WHOLE_SECTION_WORDS[i.code] ?? i.detail}.`);
+  for (const u of check?.surfaced_unverified ?? []) gaps.push(`${u.replace(/ \((\w+)\)$/, (_m, s: string) => `: ${UNVERIFIED_WORDS[s] ?? s}`)}.`);
+  return [...new Set(gaps)];
 }
 
 export function priorArtReviewPrompt(
@@ -548,14 +580,14 @@ export function priorArtReviewPrompt(
   if (runtime) {
     const rc = runtime.ceilings ?? PRIOR_ART_CEILINGS[runtime.tier];
     runtimeLines.push(
-      `Recorded Phase 0.25 runtime budget: status=${runtime.terminated ? `terminated(${runtime.stop_reason ?? 'stopped'})` : 'active'} calls=${runtime.calls.total}/${rc.max_tool_calls} (failed=${runtime.calls.failed}) sources=${runtime.cited_sources.total}/${rc.max_cited_sources} elapsed_ms=${runtime.elapsed_ms}.`,
+      `Recorded research budget: status=${runtime.terminated ? `terminated(${runtime.stop_reason ?? 'stopped'})` : 'active'} calls=${runtime.calls.total}/${rc.max_tool_calls} (failed=${runtime.calls.failed}) sources=${runtime.cited_sources.total}/${rc.max_cited_sources} elapsed_ms=${runtime.elapsed_ms}.`,
     );
     const safeForks = runtime.stop_reason && runtime.stop_reason !== 'decision_invariant'
       ? runtime.gate_forks_d.map(f => String(f).replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 200)).filter(Boolean)
       : [];
     if (safeForks.length) {
       runtimeLines.push(
-        `CEILING-INTERRUPTED OPEN FORKS (must be surfaced at Phase 4 as d<n> decisions, never silently dropped): ${safeForks.join('; ')}.`,
+        `CEILING-INTERRUPTED OPEN FORKS (the approval step asks the owner each one as a d<n> decision, never silently dropped): ${safeForks.join('; ')}.`,
       );
     }
   }

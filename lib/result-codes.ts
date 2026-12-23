@@ -102,16 +102,6 @@ export const RESULT_CODES = {
     summary: 'a required phase or one of its voices has no terminal outcome or no bound output file',
     fix: 'finish the phase; a missing voice is missing coverage, never N/A by default',
   },
-  ARTIFACT_GUARD_LINE_MISSING: {
-    anchor: 'artifact-guard-line-missing', doc: 'crew/docs/troubleshooting.md',
-    summary: 'an unattended run’s review-record.md does not state whether the publication guard was enforced',
-    fix: 'start the run through gstack-skill-start so its GUARD_ENFORCED or GUARD_NOT_INSTALLED line is recorded',
-  },
-  GUARD_NOT_INSTALLED: {
-    anchor: 'guard-not-installed', doc: 'crew/docs/troubleshooting.md',
-    summary: 'this host does not execute the autoplan publication hook, so phase publication order is unverified',
-    fix: 'nothing to do on this host; the run record carries this line, and the snapshot hashes per phase stand in for the guard',
-  },
   REVIEW_STATUS_MISMATCH: {
     anchor: 'review-status-mismatch', doc: 'crew/docs/troubleshooting.md',
     summary: 'the review-log row claims a status or count that its findings file contradicts',

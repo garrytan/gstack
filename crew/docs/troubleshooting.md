@@ -555,16 +555,6 @@ hash) in `artifacts`.
 **Fix.** Finish the phase. A missing voice is missing coverage; the validator
 never fills it in as N/A.
 
-<a id="artifact-guard-line-missing"></a>
-### `ARTIFACT_GUARD_LINE_MISSING`
-
-**Meaning.** The run says `session_kind: unattended`, but its
-`review-record.md` does not carry the `GUARD_NOT_INSTALLED` line, so the
-record does not state that publication order was unverified.
-
-**Fix.** Start the run through `gstack-skill-start` (it prints the line) and
-keep the line in the review record.
-
 <a id="artifact-not-autoplan-run"></a>
 ### `ARTIFACT_NOT_AUTOPLAN_RUN`
 
@@ -596,36 +586,6 @@ revision at the same revision, or holds a journal the live one no longer begins 
 checkpoint (`gstack-autoplan resume --out <new dir> --from <checkpoint>`) or
 rerun it with gstack-autoplan; never edit `run.json` or `attempts.jsonl` by
 hand.
-
-<a id="guard-not-installed"></a>
-### `autoplan guard: not enforced by this host; publication order is unverified (GUARD_NOT_INSTALLED)`
-
-**Meaning.** The autoplan publication hook only executes inside Claude Code.
-On every other host (Capy, Codex and the other env-var hosts), or when the
-installed `autoplan/SKILL.md` does not declare the hook, it never runs, so
-phase publication order rests on the snapshot hashes recorded per phase
-rather than on the guard.
-
-**Fix.** Nothing on this host. The line is printed once per run and belongs
-in the review record; `gstack-artifact validate` requires it (or
-`GUARD_ENFORCED`) for an unattended run. On Claude Code a *missing* hook file
-still denies every guarded call (a broken install must not pass as an absent one).
-
-<a id="guard-enforced"></a>
-### `autoplan guard: enforced by Claude Code's /autoplan hook ... (GUARD_ENFORCED)`
-
-**Meaning.** `gstack-skill-start` runs inside Claude Code (`CLAUDECODE` is set
-and no other host is active) and the installed `autoplan/SKILL.md` declares
-the publication hook. Claude Code runs that hook whenever `/autoplan` was
-started as a skill (the slash command or the Skill tool), in an unattended
-session too: a phase-entry Read or reviewer dispatch is denied until the
-previous phase's report is published. A session that only reads SKILL.md
-with the Read tool does not register skill hooks.
-
-**Fix.** Nothing to change. Publish each phase report as visible message text
-(not reasoning) in a message whose only tool call is
-`true autoplan-published <phase>`; the denial codes are in
-[autoplan-guard-troubleshooting.md](../../docs/autoplan-guard-troubleshooting.md).
 
 <a id="review-status-mismatch"></a>
 ### `review-log: status mismatch ... (REVIEW_STATUS_MISMATCH)`
@@ -2434,6 +2394,20 @@ does not override it.
 
 **Fix.** Regenerate the plan file at HEAD for the exact gate command (the
 repo's own producer), commit it, and rerun `gstack-eval-plan price-gate`.
+
+<a id="plan-disclosures-missing"></a>
+### `PLAN_DISCLOSURES_MISSING`
+
+**Meaning.** The approval step always shows the owner four things, so the plan needs a
+non-empty section for each: `### Alternatives`, `### Trade-offs`, `### What can't be undone`
+and `### What's still uncertain`. The error names the one that is missing, or a harm line
+gstack can't read. Nothing was written.
+
+**Fix.** Write the section in the plan, then run the same command again. "Nothing: <why>" is a
+valid answer for the last two. A harm that stays done if the plan is wrong gets its own line
+under "What can't be undone": `- Harm (<kind>): <what happens>`, where the kind is
+`data lost for good`, `private data exposed`, `access widened` or `outside effect`
+([what reads the plan](../../docs/unattended.md#what-reads-the-plan)).
 
 <a id="plan-sections-invalid"></a>
 ### `PLAN_SECTIONS_INVALID`
@@ -5654,7 +5628,7 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 <a id="prior-art-check-failed"></a>
 ### `PRIOR_ART_CHECK_FAILED`
 
-**Meaning.** A Deep-tier `/autoplan` run (`next` or `revise`) detected invalid Phase 0.25 prior-art verification or Q4 attribution rows inside `## Prior art & build-vs-reuse` (for example a search snippet or failed fetch claimed `verified_live`, an unmerged/draft PR cited as a spec, a wrong-branch or missing `default_branch` license check, an invalid Q4 `Origin`, missing `Unchanged (justified)`, or headline/table count mismatch). **Fix.** Update the flagged rows inside `## Prior art & build-vs-reuse` (placed inside `## Implementation plan`), run `gstack-autoplan prior-art check --plan <file>` until `status=ok`, and rerun `gstack-autoplan next` or `revise`.
+**Meaning.** `gstack-autoplan next` or `revise` refused a plan that needs deep research, before writing anything, because of invalid rows inside `## Prior art & build-vs-reuse` (for example a search snippet or failed fetch claimed `verified_live`, an unmerged/draft PR cited as a spec, a wrong-branch or missing `default_branch` license check, an invalid `Origin`, missing `Unchanged (justified)`, or headline/table count mismatch). **Fix.** Update the flagged rows inside `## Prior art & build-vs-reuse` (placed inside `## Implementation plan`), run `gstack-autoplan prior-art check --plan <file>` until `status=ok`, and rerun `gstack-autoplan next` or `revise`.
 
 <a id="autoplan-internal"></a>
 ### `AUTOPLAN_INTERNAL`

@@ -27,7 +27,6 @@ Install gstack, run skills, configure hosts, test browsers and iOS apps, connect
 | [Opt-in experimental lab mode (`gstack-lab`)](lab.md) | how-to | Create push-locked standalone lab clones, run isolated experiments with zero `eval`, roll back without losing work, and package upstream patches manually. |
 | [Weekly "Three things that changed" digest](weekly/README.md) | reference | Plain-English weekly highlights of user-visible gstack changes and format rules for `docs/weekly/`. |
 | [Troubleshooting gstack messages](troubleshooting.md) | reference | Quick answers, doctor checks, setup, browser, Windows, and everyday skill messages (crew, pre-gate, ship-queue, and field-wave codes live in [`crew/docs/troubleshooting.md`](../crew/docs/troubleshooting.md)). |
-| [/autoplan publication guard troubleshooting](autoplan-guard-troubleshooting.md) | how-to | Diagnose and recover from `/autoplan` publication-guard warnings, denials, and fallback paths. |
 | [Proactive skill suggestions](proactive.md) | explanation | How gstack detects workflow stages and suggests matching skills, and how the `proactive` setting controls it. |
 | [Voice input aliases](voice-input.md) | reference | Speech-to-text aliases (`voice-triggers:`) across skills and how Claude Code vs other hosts match them. |
 | [Skill gates](skill-gates.md) | how-to | Enable opt-in Claude Code enforcement hooks for `/plan-ceo-review` and `/autoplan`, and inspect their markers. |

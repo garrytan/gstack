@@ -35,7 +35,7 @@ A cut under `### What it won't do yet` that drops a quoted line, by its words or
 <a id="new-app-slice"></a>
 ## A new app: one working slice before the big build
 
-A brand-new app skips `/autoplan`'s review chain for its one-page day-one list, but it doesn't skip proof that it works. Before fanning out into a multi-thread build, the first build is a vertical slice: the most-used day-one action working end to end, on the build and install route the owner will use, for **at most $250 and at most 3 threads**. The slice clears `gstack-first-use` like any other build. A slice that can't fit that budget is a sign the plan is too big for a first version: cut it down and ask the owner (each cut of something they asked for as a lettered choice) rather than spend more.
+A brand-new app uses a one-page day-one list instead of an `/autoplan` run, but it doesn't skip proof that it works. Before fanning out into a multi-thread build, the first build is a vertical slice: the most-used day-one action working end to end, on the build and install route the owner will use, for **at most $250 and at most 3 threads**. The slice clears `gstack-first-use` like any other build. A slice that can't fit that budget is a sign the plan is too big for a first version: cut it down and ask the owner (each cut of something they asked for as a lettered choice) rather than spend more.
 
 The day-one table needs a heading named `Day one` (any level; `Day-one page` also works) followed by a table with these seven columns, in any order:
 

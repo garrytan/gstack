@@ -47,7 +47,7 @@ function start(name: string, e: Record<string, string>, extra: string[] = []) {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'plan.md'), SMALL_PLAN);
   const out = path.join(dir, 'run');
-  const first = ok(ap(['next', '--out', out, '--plan', path.join(dir, 'plan.md'), '--no-ui', ...extra], e), 'first next');
+  const first = ok(ap(['next', '--out', out, '--plan', path.join(dir, 'plan.md'), '--full', '--no-ui', ...extra], e), 'first next');
   return { out, first };
 }
 const attempt = (out: string, phase: string, voice: string) => readRun(out).phases[phase][voice];
