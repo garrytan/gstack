@@ -1257,7 +1257,7 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
 
 describe('GSKI-1 #5: a ruled finding stays ruled when edits above it move its line', () => {
   const rule = (g: LoggedRun, finding: string) => {
-    ok(g.run('gstack-approvals', ['rule', '--finding', finding, '--head', headOf(g.f), '--reason', 'ships as a note', '--words', 'ship it as a note', '--by', 'Captain Fixture (FX-1)']));
+    ok(g.run('gstack-approvals', ['rule', '--finding', finding, '--head', headOf(g.f), '--reason', 'ships as a note', '--can-be-undone', '--read-in-full', '--words', 'ship it as a note', '--by', 'Captain Fixture (FX-1)']));
     fs.writeFileSync(g.body, 'Fixes a thing.\n\n' + ok(g.run('gstack-approvals', ['rulings'])));
   };
   const reraise = (g: LoggedRun, finding: Record<string, unknown>) => {

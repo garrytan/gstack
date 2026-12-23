@@ -645,7 +645,7 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     const tree1 = f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
 
     // Rule src/a.ts:20:fix-check at commit1, then shift lines above it by +2 at commit2.
-    expect(run('gstack-approvals', ['rule', '--finding', 'src/a.ts:20:fix-check', '--head', commit1, '--reason', 'accepted fix-check note', '--words', 'note', '--by', 'owner', '--owner-ref', OWNER_REF]).status).toBe(0);
+    expect(run('gstack-approvals', ['rule', '--finding', 'src/a.ts:20:fix-check', '--head', commit1, '--reason', 'accepted fix-check note', ...UNDOABLE, '--words', 'note', '--by', 'owner', '--owner-ref', OWNER_REF]).status).toBe(0);
     f.write({ 'src/a.ts': ['// hdr1', '// hdr2', ...padLines(25, 'a1').split('\n')].join('\n') });
     f.git('add', '-A');
     f.git('commit', '-qm', 'shift header lines');
