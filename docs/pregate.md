@@ -2640,6 +2640,10 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   --not --remotes=<remote>` (and the remote tip when the ref exists); a
   destination with no refs means everything reachable. `--range` names the
   commits explicitly. `gstack-ship-release push` checks the remote it pushes to.
+  When a push URL is another repository than the fetch URL, or the remote was
+  never fetched, `sealed` reads the branch heads at each push URL (receipted,
+  sink `sealed-guard`) and checks every commit one of them lacks; a URL it
+  cannot read counts as holding nothing.
 - <a id="sealed-skip"></a>**Skipped commits.** When the base branch resolves, a
   listed commit is not rescanned when the destination already holds it or its
   patch already landed. Held: an ancestor of the destination's own

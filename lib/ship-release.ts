@@ -644,7 +644,7 @@ export async function accept(argv: readonly string[], cwd: string): Promise<Repo
   if (to.name !== 'origin') return r.stop(`accept carries lanes only from CI on a branch pushed to origin, and this one goes to ${to.name}: run the deferred lanes here with gstack-ship-preflight --tests-only --run-uncarried-here --base ${base} and the same --lane arguments`);
   const remote = git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 120_000);
   if (remote.status !== 0) return r.stop(`cannot read origin/${branch} (${firstLine(remote.stderr)}): restore access, then rerun accept`);
-  if (remote.stdout.split(/\s/)[0] !== head) return r.stop(`HEAD ${head.slice(0, 12)} is not origin/${branch}: run gstack-ship-release push first; accept carries only a run at the pushed head (if origin pushes to another address, run the lanes here with gstack-ship-preflight --tests-only --run-uncarried-here)`);
+  if (remote.stdout.split(/\s/)[0] !== head) return r.stop(`HEAD ${head.slice(0, 12)} is not origin/${branch}: run gstack-ship-release push first; accept carries only a run at the pushed head (if origin pushes to another address, run the deferred lanes here with gstack-ship-preflight --tests-only --run-uncarried-here --base ${base} and the same --lane arguments)`);
   const mapped = mappedLanes(cwd, base, list);
   if (!mapped.size) return r.stop(`no --lane command is a key of origin/${base}'s .gstack/pregate.json ship_lanes_from: nothing comes from CI, so finish runs every lane here`);
   const runCheck = buildRunCheck(cwd, null, true, base);
@@ -786,7 +786,7 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   }
   const sealed = bin(cwd, 'gstack-pregate', ['sealed', '--remote', to.name], 120_000);
   r.add(`SEALED: ${sealed.status === 0 ? 'clear' : sealed.status === 1 ? 'refused' : `not checked (exit ${sealed.status})`}`);
-  if (sealed.status === 1) return refuse(`sealed output would be published: ${firstLine(sealed.stderr)}; remove it from the commits, then repeat Step 16`);
+  if (sealed.status === 1) return refuse(`sealed output would be published: ${/^.*BLOCKED.*$/m.exec(sealed.stderr)?.[0] ?? firstLine(sealed.stderr)}; remove it from the commits, then repeat Step 16`);
   if (sealed.status !== 0) return refuse(`the sealed-output guard did not run (exit ${sealed.status}: ${firstLine(sealed.stderr || sealed.stdout)}); repair it, then rerun push`);
   if (has('--early')) {
     const where = gitPath(cwd, 'gstack/pregate-early-push.json');

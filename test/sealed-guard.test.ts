@@ -245,9 +245,40 @@ describe('gstack-pregate sealed (the standalone preflight before any push or PR 
     const checked_at = Date.now();
     fs.writeFileSync(path.join(m.state, 'sealed-visibility.json'), JSON.stringify({ entries: { 'acme-example/evals': { visibility: 'private', checked_at }, 'acme-example/mirror': { visibility: 'public', checked_at } } }));
     sh(m.work, m.env, ['remote', 'set-url', 'origin', url('evals')]);
+    m.env.GIT_ALLOW_PROTOCOL = 'file'; // the push URLs are asked for their branches; the test stays off the network
     expect(preflight(m).out).toMatch(/^SEALED: warned findings=1 .* visibility=private /m);
     for (const name of ['evals', 'mirror']) sh(m.work, m.env, ['remote', 'set-url', '--add', '--push', 'origin', url(name)]);
-    expect(preflight(m).out).toMatch(/^SEALED: refused findings=1 .* visibility=public /m);
+    expect(preflight(m).out).toMatch(/^SEALED: refused findings=2 commits=2 .* visibility=public /m); // neither URL can be read, so main's commit counts as new
+  }, 60_000);
+
+  test('a fork never fetched is asked for its branches: what it already has is not this push', () => {
+    const old = scratch({ '.gstack/pregate.json': policy(SEALED), 'runs/old/transcript.jsonl': '{}\n' });
+    commit(old, { 'docs/x.md': 'x\n' });
+    const oldFork = path.join(old.root, 'fork.git');
+    sh(old.work, old.env, ['clone', '-q', '--bare', old.origin, oldFork]); sh(old.work, old.env, ['remote', 'add', 'fork', oldFork]);
+    expect(preflight(old, ['--remote', 'fork']).out).toMatch(/^SEALED: clear findings=0 commits=1 /m);
+  }, 60_000);
+
+  test('an origin that pushes to another repository: neither its refs nor its private policy count there', () => {
+    const split = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) });
+    commit(split, { 'runs/c1/transcript.jsonl': '{}\n' });
+    sh(split.work, split.env, ['push', '-q', 'origin', 'results']);
+    const elsewhere = path.join(split.root, 'elsewhere.git');
+    sh(split.work, split.env, ['init', '-q', '--bare', elsewhere]); sh(split.work, split.env, ['remote', 'set-url', '--push', 'origin', elsewhere]);
+    sh(split.work, split.env, ['push', '-q', 'origin', 'main']);
+    const refused = preflight(split);
+    expect(refused.out).toMatch(/^SEALED: refused findings=1 .* visibility=unknown /m);
+    expect(refused.err).not.toContain('A private destination: set');
+    sh(split.work, split.env, ['push', '-q', 'origin', 'results']);
+    expect(preflight(split).out).toMatch(/^SEALED: clear findings=0 commits=0/m);
+  }, 60_000);
+
+  test('two spellings of one address are one repository', () => {
+    const spelled = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) });
+    commit(spelled, { 'runs/c1/transcript.jsonl': '{}\n' });
+    sh(spelled.work, spelled.env, ['remote', 'set-url', 'origin', 'https://git.example.invalid/acme/evals.git']);
+    sh(spelled.work, spelled.env, ['remote', 'set-url', '--push', 'origin', 'git@git.example.invalid:acme/evals.git']);
+    expect(preflight(spelled).out).toMatch(/^SEALED: warned findings=1 commits=1 .* visibility=private /m);
   }, 60_000);
 });
 
