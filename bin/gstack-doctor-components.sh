@@ -403,6 +403,7 @@ gstack_result_anchor() {
     REVIEW_HYBRID_FINDINGS_REFUSED) printf '%s' 'review-hybrid-findings-refused' ;;
     APPROVAL_RECORD_INVALID) printf '%s' 'approval-record-invalid' ;;
     APPROVAL_RULING_RUN_OPEN) printf '%s' 'approval-ruling-run-open' ;;
+    FIX_NOT_PROVEN) printf '%s' 'fix-not-proven' ;;
     APPROVAL_RECORD_SECRET) printf '%s' 'approval-record-secret' ;;
     APPROVAL_RECORD_NO_BRANCH) printf '%s' 'approval-record-no-branch' ;;
     APPROVAL_RECORD_UNAVAILABLE) printf '%s' 'approval-record-unavailable' ;;
@@ -916,6 +917,7 @@ gstack_result_doc() {
     REVIEW_HYBRID_FINDINGS_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RECORD_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RULING_RUN_OPEN) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    FIX_NOT_PROVEN) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RECORD_SECRET) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RECORD_NO_BRANCH) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RECORD_UNAVAILABLE) printf '%s' 'crew/docs/troubleshooting.md' ;;

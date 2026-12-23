@@ -28,7 +28,7 @@ import { readPersistedReviewState, validatePersistedConvergenceState } from './r
 import { activeRejectedShipHolds, fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, printedReason, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
-import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
+import { fingerprintAliases, isGstackActor, readRuledNotes, rulingHolds, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
 import { pregateMirrorPath, readPregateFile } from './pregate';
@@ -525,7 +525,7 @@ function isFindingClosed(cwd: string, head: string, finding: string, ruled: read
   if (!gateIds?.has(finding)) {
     const fpMatch = /^(.+):[1-9]\d*:([^:\s]+)$/.exec(finding);
     for (const n of ruled) {
-      if (!isAncestor(cwd, n.head, head)) continue;
+      if (!isAncestor(cwd, n.head, head) || !rulingHolds(cwd, n, head)) continue;
       if (n.finding === finding) return true;
       if (fpMatch && n.finding.startsWith(`${fpMatch[1]}:`) && n.finding.endsWith(`:${fpMatch[2]}`) && shiftedFinding(cwd, n.finding, n.head, head) === finding) {
         return true;

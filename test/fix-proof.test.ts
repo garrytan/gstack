@@ -1,0 +1,108 @@
+/** gstack-approvals fixed (docs/ship-policy.md#fixed-findings): a finding closes by a test that failed with the bug and passes now, and by nothing less. */
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { proveFix } from '../lib/fix-proof';
+import { readRuledNotes, rulingHolds } from '../lib/ruled-notes';
+import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+
+setDefaultTimeout(120_000);
+const repos: FixtureRepo[] = [];
+afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
+
+const LOSS = 'rows.ts:1:data-loss';
+const spec = (name: string, body: string, imports = "import { keep } from '../rows';") => `import { expect, test } from 'bun:test';\n${imports}\ntest('${name}', () => { ${body} });\n`;
+const RUN = ['bun', 'test', 'test/rows.test.ts'];
+
+/** A branch whose first commit loses rows and whose second fixes it, with a test. */
+function lossy(testFile = spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);')) {
+  const repo = makeFixtureRepo({ prefix: 'fixproof-' });
+  repos.push(repo);
+  const put = (file: string, text: string) => { fs.mkdirSync(path.dirname(path.join(repo.work, file)), { recursive: true }); fs.writeFileSync(path.join(repo.work, file), text); };
+  const commit = (message: string) => { repo.git('add', '.'); repo.git('commit', '-qm', message); return repo.git('rev-parse', 'HEAD'); };
+  repo.git('checkout', '-qb', 'feat');
+  put('rows.ts', 'export const keep = (rows: number[]) => rows.slice(1);\n');
+  const before = commit('lose a row');
+  put('rows.ts', 'export const keep = (rows: number[]) => rows.slice();\n');
+  put('test/rows.test.ts', testFile);
+  const head = commit('keep every row');
+  const fixed = (...args: string[]) => runBin(repo, 'gstack-approvals', ['fixed', '--finding', LOSS, ...args]);
+  const prove = (over: Partial<Parameters<typeof proveFix>[1]> = {}) => proveFix(repo.work, { before, test: 'test/rows.test.ts::keeps every row', command: RUN, ...over });
+  const notes = () => readRuledNotes(repo.work, { ...process.env, ...repo.env });
+  return { repo, put, commit, before, head, fixed, prove, notes };
+}
+const why = (r: ReturnType<typeof proveFix>) => (r.ok ? 'proven' : r.why);
+
+describe('a finding closed by its test', () => {
+  // Value: protects=a fixed serious finding closes with nobody's ruling, and the pull request says which test and commits closed it;
+  //   fails_when=a tested fix still needs a ruling, or the checkout is changed by the check; seam=none (real CLI, Git and test runner); no_claim=whether the test is about the finding
+  test('the test fails with the bug and passes now, so the finding is closed and the checkout is untouched', () => {
+    const f = lossy();
+    fs.writeFileSync(path.join(f.repo.work, 'rows.ts'), 'export const keep = () => { throw new Error("not committed"); };\n');
+    fs.mkdirSync(path.join(f.repo.work, 'node_modules'));
+    fs.writeFileSync(path.join(f.repo.work, 'node_modules', 'kept'), '');
+    const r = f.fixed('--before', f.before, '--test', 'test/rows.test.ts::keeps every row', '--', ...RUN);
+    expect([r.status, r.err]).toEqual([0, '']);
+    expect(f.notes()).toMatchObject([{ finding: LOSS, head: f.head, by: 'a test', proof: { file: 'test/rows.test.ts', name: 'keeps every row' } }]);
+    expect(runBin(f.repo, 'gstack-approvals', ['rulings']).out).toContain(`"keeps every row" in test/rows.test.ts fails at ${f.before.slice(0, 12)} and passes here`);
+    expect(f.repo.git('worktree', 'list').split('\n')).toHaveLength(1);
+    expect(fs.readFileSync(path.join(f.repo.work, 'rows.ts'), 'utf8')).toContain('not committed');
+    expect(fs.existsSync(path.join(f.repo.work, 'node_modules', 'kept'))).toBe(true);
+  });
+
+  // Value: protects=an open finding when nothing shows its fix; fails_when=a test that never ran on the old code, passes there, or fails or is
+  //   skipped now counts as proof; seam=none (real Git and test runner); no_claim=every runner's wording
+  test('a test that shows nothing leaves the finding open and says what is missing', () => {
+    const f = lossy();
+    expect(why(f.prove({ test: 'test/rows.test.ts::keeps' }))).toBe('proven');
+    expect(why(f.prove({ test: 'test/rows.test.ts::another test' }))).toContain('never ran');
+    expect(why(f.prove({ test: 'test/rows.test.ts::no such test', command: [...RUN, '-t', 'no such test'] }))).toContain('never ran');
+    expect(why(f.prove({ before: 'HEAD' }))).toContain('not an earlier commit');
+    expect(why(f.prove({ before: 'f'.repeat(40) }))).toContain('is no commit');
+    expect(why(f.prove({ test: 'test/gone.test.ts::x' }))).toContain('not in the current commit');
+    expect(why(f.prove({ command: [] }))).toContain('the command that runs it');
+    expect(why(f.prove({ command: ['no-such-runner'] }))).toContain('did not run');
+    const missing = f.fixed('--before', f.before, '--test', 'test/rows.test.ts::other', '--', ...RUN);
+    expect([missing.status, missing.err.includes('FIX_NOT_PROVEN'), f.notes()]).toEqual([3, true, []]);
+    expect(f.fixed('--before', f.before, '--', ...RUN).status).toBe(2);
+
+    f.put('test/rows.test.ts', spec('holds nothing', 'expect(1).toBe(1);'));
+    f.commit('a test that shows nothing');
+    expect(why(f.prove({ test: 'test/rows.test.ts::holds nothing' }))).toContain('does not show the bug');
+    f.put('count.ts', 'export const count = 2;\n');
+    f.put('test/rows.test.ts', spec('failed rows are kept', 'expect(count).toBe(2);', "import { count } from '../count';"));
+    f.commit('a test of code the old commit does not have');
+    expect(why(f.prove({ test: 'test/rows.test.ts::failed rows are kept' }))).toContain('is no failing test');
+    f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([1, 2]);').replace("test('keeps", "(process.cwd().endsWith('before') ? test : test.skip)('keeps"));
+    f.commit('a test that skips itself');
+    expect(why(f.prove())).toContain('is skipped');
+    f.put('test/rows.test.ts', spec('keeps every row', 'expect(keep([1, 2])).toEqual([2, 1]);'));
+    f.commit('a test that still fails');
+    expect(why(f.prove())).toContain('still open');
+  });
+
+  // Value: protects=a finding that comes back after its test closed it; fails_when=the closing outlives its test, ends with an unrelated edit, or
+  //   survives a later review that raises the finding again; seam=none (real approval record and review log); no_claim=a review logged under another fingerprint
+  test('it lasts while the code holds the test and no review raises the finding again', () => {
+    const f = lossy();
+    expect(f.fixed('--before', f.before, '--test', 'test/rows.test.ts::keeps every row', '--', ...RUN).status).toBe(0);
+    const [note] = f.notes();
+    f.put('rows.ts', 'export const keep = (rows: number[]) => [...rows];\n');
+    f.put('test/rows.test.ts', '// moved\n' + spec('keeps every row', 'expect(keep([1])).toEqual([1]);'));
+    expect(rulingHolds(f.repo.work, note!, f.commit('another way'))).toBe(true);
+    for (const gone of [() => f.put('test/rows.test.ts', spec('something else', '')), () => fs.rmSync(path.join(f.repo.work, 'test/rows.test.ts'))]) {
+      f.repo.git('reset', '-q', '--hard', f.head);
+      gone();
+      expect(rulingHolds(f.repo.work, note!, f.commit('drop the test'))).toBe(false);
+      expect(runBin(f.repo, 'gstack-approvals', ['rulings']).out).toBe('RULED_NOTES: none\n');
+    }
+    f.repo.git('reset', '-q', '--hard', f.head);
+    const log = path.join(f.repo.home, 'projects', runBin(f.repo, 'gstack-slug', ['--get', 'SLUG']).out.trim(), 'feat-reviews.jsonl');
+    const row = (minutes: number, action: string) => fs.appendFileSync(log, JSON.stringify({ skill: 'review', timestamp: new Date(Date.now() + minutes * 60_000).toISOString(), findings: [{ fingerprint: LOSS, severity: 'CRITICAL', blocking: true, action }] }) + '\n');
+    row(-60, 'open');
+    row(60, 'fixed');
+    expect(f.notes()).toHaveLength(1);
+    row(90, 'open');
+    expect(f.notes()).toEqual([]);
+  });
+});

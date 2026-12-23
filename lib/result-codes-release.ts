@@ -428,7 +428,7 @@ export const RELEASE_RESULT_CODES = {
   RECEIPT_BLOCKER_OPEN: {
     anchor: 'receipt-blocker-open', doc: 'crew/docs/troubleshooting.md',
     summary: 'the review loop stopped at this head with a blocking finding still open (a Step 9 or Step 11 finding, the second-model review included, whose newest review-log action is still open and no owner ruling closed), so no receipt is written',
-    fix: 'fix the finding and run /gstack-ship again on the new head, or take the stop to the owner, whose ruled note closes it; never write the receipt by hand or drop the finding from the review-log row',
+    fix: 'fix the finding, then close it with its test (gstack-approvals fixed --finding <the id above> --before <a commit with the bug> --test <file>::<name> -- <command>) or run /gstack-ship again on the new head; or take the stop to the owner, whose ruled note closes it; never write the receipt by hand or drop the finding from the review-log row',
   },
   REVIEW_LOOP_EXCEPTION_INVALID: {
     anchor: 'review-loop-exception-invalid', doc: 'crew/docs/troubleshooting.md',

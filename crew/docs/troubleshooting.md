@@ -72,6 +72,28 @@ counts as open), `rule` accepts `--words` and any non-gstack `--by` without enfo
 a cited owner approval to ship past a genuine blocker
 ([ruled notes](../../docs/ship-policy.md#ruled-notes)).
 
+<a id="fix-not-proven"></a>
+### `gstack-approvals fixed: ... (FIX_NOT_PROVEN)`
+
+**Meaning.** `fixed` closes a finding by its test. It runs the test twice, in
+checkouts of its own: on the commit you named with `--before`, with today's test
+files, where the test has to fail, and on the current commit, where it has to
+pass. The line says which of the two it didn't see. The finding is still open.
+Exit 3. Nothing was written.
+
+**Fix.** Do what the line says:
+
+- *The test passes on the old commit too.* It doesn't show the bug. Name an
+  earlier commit, or write a test that fails on the bug.
+- *The test never ran on the old commit.* For example, it imports a file or
+  function that didn't exist yet. That isn't a failing test. Write the test so
+  that it runs there. If no test can, ask someone other than the author to read
+  the fix, or ask the owner to rule on it with `gstack-approvals rule`.
+- *The test fails or is skipped on the current commit.* The fix isn't done.
+
+What the command counts as proof, and how long it lasts, is in
+[fixed findings](../../docs/ship-policy.md#fixed-findings).
+
 <a id="approval-record-secret"></a>
 ### `gstack-approvals: ... (APPROVAL_RECORD_SECRET)`
 

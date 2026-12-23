@@ -2151,6 +2151,34 @@ pull request opened later gets the marker from `gstack-ship-receipt write` or
 `gstack-ship-queue ready` on that machine, or from `gstack-ship-receipt hold`;
 until one of them runs, other machines can't see the hold.
 
+<a id="fixed-findings"></a>
+**Fixed findings.** A serious finding that is fixed, and has a test for it, needs
+neither another review nor a ruling. Commit the fix and the test, then run:
+
+```bash
+gstack-approvals fixed --finding '<the fingerprint the refusal prints>' \
+  --before <a commit that still has the bug> --test '<test file>::<test name>' \
+  -- <the command that runs that test>
+```
+
+gstack runs the test on the `--before` commit, with today's test files, and it has
+to fail there under its own name. Then it runs it on the current commit, and it has
+to pass. Nobody's word is taken for either. It then records the finding as closed,
+and the pull request lists it as a `Ruled note:` line that names the test and both
+commits. If the test can't run on the old commit, that isn't a failure, and the
+command says what is missing ([FIX_NOT_PROVEN](../crew/docs/troubleshooting.md#fix-not-proven)).
+
+The finding opens again when the code no longer holds that test, or when a later
+review raises it. gstack can't tell whether the test is about the finding: the line
+in the pull request is there so a reader can.
+
+It works for any finding the refusal prints an ID for, also in a record an earlier
+gstack wrote. An old review log row that only says how many serious findings there
+were counts as one finding with an ID such as `codex-review@3c96a65a3450-c336064c`, and one
+answer closes the whole row, so name a test that covers all of it. A count with no ID,
+such as one only the pull request's own run history holds, still needs a finished review.
+A gate finding needs its [gate disposition](#gate-dispositions).
+
 <a id="ruled-notes"></a>
 **Ruled notes (GST-1537).** The other answer to an open finding is a ruling
 that it ships as a disclosed note, with the note listed, recorded one finding per

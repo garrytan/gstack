@@ -681,6 +681,27 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     const undo = ['--not-reviewed', 'revert the commit'];
     const said = 'NOT REVIEWED: can be undone';
 
+    // Value: protects=a fixed and tested serious finding from blocking the receipt, ready and land; fails_when=a passing test closes nothing, or
+    //   closes a finding a later review raised again; seam=none (real CLIs, a dry-run land); no_claim=GitHub
+    test('a serious finding its test proves fixed no longer blocks, and blocks again when a review raises it again', () => {
+      for (const [id, raise] of [[/worker\.ts:1:logic/, critical], [/codex-review@[0-9a-f]{12}-[0-9a-f]{8}/, log('codex-review', { status: 'issues_found', gate: 'fail', findings: 2, findings_fixed: 0, completed: true, converged: false })]] as const) {
+        const f = fixture(), before = f.head;
+        raise(f);
+        fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 2;\n');
+        fs.writeFileSync(path.join(f.work, 'worker.test.ts'), "import { expect, test } from 'bun:test';\nimport { size } from './worker';\ntest('the size is two', () => expect(size).toBe(2));\n");
+        const later = moved(f), p = pipeline(later);
+        partial(later);
+        const refused = rewrite(later, p), finding = id.exec(refused.err)?.[0];
+        expect([refused.status, finding !== undefined], refused.err).toEqual([3, true]);
+        later.ok('approvals', 'fixed', '--finding', finding!, '--before', before, '--test', 'worker.test.ts::the size is two', '--', 'bun', 'test', 'worker.test.ts');
+        written(later, p);
+        expect(p.text()).toContain('"the size is two" in worker.test.ts fails at');
+        p.verify();
+        critical(later);
+        p.refusesToLand('worker.ts:1:logic');
+      }
+    }, 240_000);
+
     test('a code change nobody reviewed lands only when its receipt says so and how to undo it', () => {
       const f = fixture();
       const p = pipeline(f);

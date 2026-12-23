@@ -7,15 +7,17 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { branchKey, locate, readRecord, renderMode, repoVisibility, type ApprovalRow, type Env } from './approval-record';
+import { branchKey, locate, readRecord, renderMode, repoVisibility, type ApprovalRow, type Env, type StoreLocation } from './approval-record';
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON } from './security-findings';
+import { classifyFindingState, findingBlocks } from './review-finding-state';
 import { rowFindingMatchesOpenId } from './review-ledger-id';
 import { openRun, readRunRecord } from './ship-run-record';
 import { spawnSync } from './spawn-sync';
+import { sanitizeSlug } from './bin-context';
 
-export interface RuledNote { finding: string; head: string; by: string; reason: string; at: string; approval: string; relayed?: string; not_security?: true }
+export interface RuledNote { finding: string; head: string; by: string; reason: string; at: string; approval: string; relayed?: string; not_security?: true; proof?: { file: string; name: string } }
 
 const SCOPE = /^ruled_note (\S+) ([0-9a-f]{40})$/;
 const ASK = /^ruled_note (\S+) at ([0-9a-f]{40}): (\S(?:.*\S)?)$/;
@@ -79,6 +81,21 @@ export function fingerprintAliases(fp: string): string[] {
 /** A ruling row's source: `relayed:<owner ref>` for a relayed ruling and `not-security` for a red-team finding the owner ruled not security class. */
 export const ruledNoteSource = (o: { ownerRef?: string; notSecurity?: boolean }) => [o.ownerRef ? `relayed:${o.ownerRef}` : '', o.notSecurity ? 'not-security' : ''].filter(Boolean).join(' ') || undefined;
 
+/** The source of a ruling a test made (lib/fix-proof.ts): the test's file and name. */
+export const proofSource = (file: string, name: string) => `test:${encodeURIComponent(file)}::${encodeURIComponent(name)}`;
+const proofOf = (source: readonly string[]): RuledNote['proof'] => {
+  const m = source.map(t => /^test:([^:]*)::([^:]*)$/.exec(t)).find(Boolean);
+  try { return m ? { file: decodeURIComponent(m[1]!), name: decodeURIComponent(m[2]!) } : undefined; } catch { return undefined; }
+};
+/** Whether a ruling still speaks for `head`. A person's does; a test's does while `head` still holds that test, which CI runs there. */
+export function rulingHolds(cwd: string, n: Pick<RuledNote, 'head' | 'proof'>, head: string): boolean {
+  if (!n.proof || n.head === head) return true;
+  const { file, name } = n.proof;
+  const text = (at: string) => { const r = spawnSync('git', ['cat-file', 'blob', `${at}:${file}`], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 }); return r.status === 0 ? String(r.stdout) : null; };
+  const now = text(head);
+  return now !== null && (now.includes(name) || text(n.head)?.includes(name) === false);
+}
+
 /** The approved ruling rows, one per finding and head (the newest wins). */
 export function ruledNotes(rows: readonly ApprovalRow[]): RuledNote[] {
   const byFinding = new Map<string, RuledNote>();
@@ -90,7 +107,8 @@ export function ruledNotes(rows: readonly ApprovalRow[]): RuledNote[] {
     const source = r.source.split(' ');
     const relayed = source.find(t => t.startsWith('relayed:'))?.slice('relayed:'.length);
     const notSecurity = source.includes('not-security') && isRedTeamOnlyFinding(finding);
-    byFinding.set(key, { finding, head, by: r.by, reason: ask[3]!, at: r.recorded_at, approval: r.id, ...(relayed && OWNER_REF.test(relayed) ? { relayed } : {}), ...(notSecurity ? { not_security: true as const } : {}) });
+    const proof = proofOf(source);
+    byFinding.set(key, { finding, head, by: r.by, reason: ask[3]!, at: r.recorded_at, approval: r.id, ...(proof ? { proof } : {}), ...(relayed && OWNER_REF.test(relayed) ? { relayed } : {}), ...(notSecurity ? { not_security: true as const } : {}) });
   }
   return [...byFinding.values()];
 }
@@ -120,7 +138,20 @@ function hasPossibleApprovalsStore(cwd: string, env: Env, explicitBranch?: strin
 export function readRuledNotes(cwd: string, env: Env = process.env, branch?: string): RuledNote[] {
   if (!hasPossibleApprovalsStore(cwd, env, branch)) return [];
   const loc = locate({ cwd, env, ...(branch ? { branch } : {}) });
-  return 'code' in loc ? [] : ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env)));
+  return 'code' in loc ? [] : rulingsAt(loc, env);
+}
+
+/** A record's rulings. One a test made ends when a later review raises the finding again: that reader saw what the test doesn't. */
+export function rulingsAt(loc: StoreLocation, env: Env = process.env): RuledNote[] {
+  const notes = ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env)));
+  if (!notes.some(n => n.proof)) return notes;
+  let rows: Array<Record<string, any>> = [];
+  try {
+    rows = fs.readFileSync(path.join(resolveStateRoot(env), 'projects', loc.slug, `${sanitizeSlug(loc.branch.replace(/\//g, '-')) || 'unknown'}-reviews.jsonl`), 'utf8').split('\n').flatMap(l => { try { const r = JSON.parse(l); return r && Array.isArray(r.findings) ? [r] : []; } catch { return []; } });
+  } catch { /* no review log here */ }
+  const raised = (n: RuledNote) => rows.some(r => !(Date.parse(r.timestamp) <= Date.parse(n.at)) && r.findings.some((f: any) =>
+    f && typeof f === 'object' && fingerprintAliases(n.finding).some(a => a === f.fingerprint || a === f.id || a === f.ledger_id) && findingBlocks(f) && classifyFindingState(f, { mode: 'disposition' }).isOpen));
+  return notes.filter(n => !n.proof || !raised(n));
 }
 
 /**

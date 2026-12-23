@@ -3,7 +3,7 @@ import { isRetiredReader } from './code-reviewers';
 import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
-import { locate, readRecord } from './approval-record';
+import { locate } from './approval-record';
 import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './lab-provenance';
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
@@ -15,7 +15,7 @@ import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, normalizeRetryPa
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
-import { fingerprintAliases, ruledNotes, shiftedRulings } from './ruled-notes';
+import { fingerprintAliases, rulingHolds, rulingsAt, shiftedRulings } from './ruled-notes';
 import { runScriptSync } from './script-invocation';
 import { readRunRecord } from './ship-run-record';
 
@@ -695,12 +695,12 @@ function unruledOpenCount(root: string, openList: unknown[], base = 'main'): num
     : o && typeof o === 'object' && typeof (o as any).id === 'string'
       ? [{ raw: o as OpenBlocker, id: String((o as any).id), names: [(o as any).id, (o as any).fingerprint].filter((n): n is string => typeof n === 'string') }] : []);
   if (!open.length) return 0;
-  let ruled: ReturnType<typeof ruledNotes> = [];
+  const head = git(root, ['rev-parse', 'HEAD']);
+  let ruled: ReturnType<typeof rulingsAt> = [];
   try {
     const loc = locate({ cwd: root, env: process.env });
-    if ('file' in loc) ruled = ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, process.env)));
+    if ('file' in loc) ruled = rulingsAt(loc).filter(n => rulingHolds(root, n, head || 'HEAD'));
   } catch { /* fail closed: treat rulings as empty */ }
-  const head = git(root, ['rev-parse', 'HEAD']);
   const onHead = (ruledHead: string) => !!ruledHead && spawnSync('git', ['merge-base', '--is-ancestor', ruledHead, head || 'HEAD'], { cwd: root, timeout: 30_000 }).status === 0;
   const baseName = resolveValidatedBase(root, base);
   const rows = baseName ? readReviewRows(root, baseName) : [];

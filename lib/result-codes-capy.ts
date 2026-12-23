@@ -20,6 +20,11 @@ export const CAPY_RESULT_CODES = {
     summary: 'gstack-approvals rule ran on a checkout where a /ship run is open, with no --owner-ref, and a run\'s own runner never rules on its findings',
     fix: 'relay the owner\'s ruling with --owner-ref <thread code>:<message id or timestamp> --by <the owner> --words <their exact words>; nothing was written',
   },
+  FIX_NOT_PROVEN: {
+    anchor: 'fix-not-proven', doc: 'crew/docs/troubleshooting.md',
+    summary: 'gstack-approvals fixed did not see the named test fail on the commit with the bug and pass on the current one, so the finding stays open',
+    fix: 'do what its detail says: name a commit that has the bug and a committed test that runs there and fails; when no test can show it, have a reviewer who is not the author read the fix, or the owner rule on it; nothing was written',
+  },
   APPROVAL_RECORD_SECRET: {
     anchor: 'approval-record-secret', doc: 'crew/docs/troubleshooting.md',
     summary: 'a field of the approval row matched the secret scanner, so the row was refused and nothing was written',

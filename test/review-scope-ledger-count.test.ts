@@ -327,4 +327,34 @@ describe('GST-986 item 5: fix-check passes and their findings count from the led
     expect(s).toMatchObject({ passes: 2, blocking_found: 1, fixed: 1, fix_checks: 1, rounds: 2, ledgers_read: 3 });
     expect(s.unbound).toBeUndefined();
   });
+
+  // gstack#5753 at e02759caa: passes 2 to 5 answered pass 1's two fixed findings by fingerprint, with no ledger_id, and summary
+  //   filed each answer as a new open blocker (blocking_found=4 unrecorded=2), so no receipt could be written.
+  // Value: protects=a reader's answer that a finding is fixed settles that finding, and one that proves nothing settles none;
+  //   fails_when=an answer counts as a new finding, or an answer without its evidence closes an open one; seam=gstack-review-scope summary --run
+  test('a later pass that answers an earlier finding by fingerprint adds no finding', () => {
+    const LOSS = 'bin/sync:1127:data-loss', ROWS = 'lib/merge.ts:119:data-corruption';
+    const found = (fingerprint: string, n: number, action: string) => ({ fingerprint, ledger_id: `p1/outside-voice#${n}`, severity: 'CRITICAL', action, blocking: true, raised_by: 'outside-voice' });
+    const evidence = { revision_sha: 'e'.repeat(40), reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'lib/merge.ts:127', verification_receipt: 'red-team: the old commit gives 4 rows and this tree gives 3; regression tests pass' };
+    const answer = (fingerprint: string, more: object = { evidence }) => ({ fingerprint, severity: 'CRITICAL', status: 'verified_closed', disposition: 'fixed', ...more });
+    const voices = (action: string) => ({ ...review(0, 1, [found(LOSS, 1, action), found(ROWS, 2, action)]), skill: 'adversarial-review', pass: undefined });
+    const count = (...rows: object[]) => {
+      const repo = branchWith(rows), run = path.join(repo.root, 'run');
+      pass(path.join(run, 'p1'), [['outside-voice', `1. ${LOSS.slice(0, -10)} Pushes removed text back.\nSeverity: Critical\nBlocks: yes\n\n2. ${ROWS.slice(0, -16)} Keeps the old row.\nSeverity: Critical\nBlocks: yes\n\nRecommendation: fix 1 because it loses data`]]);
+      return loop(summary(repo, '--run', run));
+    };
+    const fixed = review(10, 1, [found(LOSS, 1, 'fixed'), found(ROWS, 2, 'fixed')]);
+    for (const more of [{ evidence }, {}]) {
+      const s = count(voices('open'), fixed, review(20, 2, [answer(LOSS, more)]), review(30, 3, [answer(ROWS, more)]), review(40, 4, [answer(ROWS, more)]));
+      expect(s).toMatchObject({ blocking_found: 2, fixed: 2 });
+      expect([s.unrecorded, s.open]).toEqual([undefined, undefined]);
+    }
+    expect(count(voices('open'), review(10, 1, []), review(20, 2, [answer(LOSS), answer(ROWS)]))).toMatchObject({ blocking_found: 2, fixed: 2 });
+    const bare = count(voices('open'), review(10, 1, []), review(20, 2, [answer(LOSS), answer(ROWS, {})]));
+    expect(bare).toMatchObject({ blocking_found: 2, fixed: 1, open: [{ id: 'p1/outside-voice#2', fingerprint: ROWS }] });
+    const again = count(voices('open'), fixed, review(20, 2, [answer(LOSS), answer(ROWS)]), review(30, 3, [{ ...found(ROWS, 2, 'open') }]));
+    expect(again).toMatchObject({ blocking_found: 2, open: [{ id: 'p1/outside-voice#2', fingerprint: ROWS }] });
+    const other = count(voices('open'), fixed, review(20, 2, [answer('lib/other.ts:3:data-loss', {})]));
+    expect(other).toMatchObject({ blocking_found: 3, unrecorded: 1 });
+  });
 });
