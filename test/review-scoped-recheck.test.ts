@@ -344,8 +344,11 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const fx = makeRepo('feat/post-clean-narrow-e2e');
     const sinceIso = new Date(Date.now() - 5_000).toISOString();
     const h1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const { run } = seedRecordedReview({ work: fx.dir, env: fx.env, root: fx.workDir, row: null });
     fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true }]);
-    seedRecordedReview({ work: fx.dir, env: fx.env, root: fx.workDir, row: null });
+    const saved = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!.file, rounds = JSON.parse(fs.readFileSync(saved, 'utf8'));
+    Object.assign(rounds.rounds[0], { source: 'dispatch', out: path.join(run, 'p1'), ledger: path.join(run, 'p1', 'review-ledger.jsonl') });
+    fs.writeFileSync(saved, JSON.stringify(rounds));
 
     const h2 = fx.commitFile('src/formatter.ts', bigModule('export const tweak = 1;'), 'fix: narrow polish');
     const planRes = fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']);
@@ -401,7 +404,6 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const reusePlan = fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']);
     expect(reusePlan.status, reusePlan.stderr).toBe(0);
     const reuse = JSON.parse(reusePlan.stdout);
-    console.log("DBG", JSON.stringify([reuse.next, reuse.dispatches, reuse.scope_decision]));
     expect(reuse.dispatches.map((d: any) => d.role)).toEqual(['outside-voice']);
     const flagged = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json', '--pass', '2', '--last', 'full', '--adversarial-ran', '--range-base', h2.head]).stdout);
     expect([flagged.next.step, flagged.dispatches]).toEqual(['done', []]);

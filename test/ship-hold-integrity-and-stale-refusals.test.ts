@@ -524,7 +524,7 @@ describePosix('old persisted c1 machine-local refusals do not hard-lock fresh cl
 
       const planRes = f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0']);
       expect(planRes.code, planRes.err).toBe(0);
-      expect(planRes.out, tc.name).toMatch(/^NEXT: voices \(verified review already covers exact HEAD /m);
+      expect(planRes.out, tc.name).toMatch(/^NEXT: done \(verified review already covers exact HEAD /m);
     }
   }, 60_000);
 });

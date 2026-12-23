@@ -1055,6 +1055,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     expect(pRunless.status, pRunless.out + pRunless.err).toBe(EXIT.ok);
     expect(pRunless.out + pRunless.err).not.toContain('PR_ROUND_CAP');
     expect(readBranchRoundSummary(fRunless.dir, fRunless.env)?.rounds).toBe(3);
-    expect(unresolvedCapStopAt(fRunless.dir, fRunless.env, { head: fRunless.head(), body: fs.readFileSync(prRunless.bodyFile, 'utf8') }).blocked).toBe(false);
+    const listedRunless = priorReceiptBody('b'.repeat(40), 'other-worker-run', 1, 1, reviewRecordIds(readBranchRoundSummary(fRunless.dir, fRunless.env, { base: 'main' })));
+    expect(unresolvedCapStopAt(fRunless.dir, fRunless.env, { head: fRunless.head(), body: listedRunless })).toEqual({ blocked: false });
   }, 120_000);
 });

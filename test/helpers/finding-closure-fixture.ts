@@ -64,7 +64,7 @@ export function branch() {
     root, work, env, git, bin, ok, app, put, log: () => path.join(state, 'projects', fs.readdirSync(path.join(state, 'projects'))[0]!, 'feat-reviews.jsonl'),
     head: () => git('rev-parse', 'HEAD'),
     commit: (file: string, text: string, message = 'change') => { put(file, text); git('commit', '-qam', message); },
-    newRun: () => { Bun.sleepSync(1_100); since = new Date().toISOString(); },
+    newRun: (at?: string) => { if (!at) Bun.sleepSync(1_100); since = at ?? new Date().toISOString(); },
     review: (findings: Finding[], o: { pass?: number; skill?: string; file?: boolean; recorded?: boolean; older?: boolean | string; asRead?: boolean } = {}) => {
       const answered = findings.filter(f => f.status === 'verified_closed').map(f => String(f.fingerprint));
       if (o.older) {

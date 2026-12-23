@@ -1072,6 +1072,11 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(ruledPass.status, ruledPass.out + ruledPass.err).toBe(EXIT.ok);
     expect(ruledPass.out).toContain('NEXT: done (every edit since --range-base is ruled a note');
     expect(fs.existsSync(path.join(p3Out, 'pass-manifest.json'))).toBe(false);
+    // The orphaned review was logged as not completed, so it holds the receipt until a review finishes after it.
+    const unfinished = writeH7(false);
+    expect(unfinished.status, unfinished.out).toBe(EXIT.refused);
+    expect(unfinished.err).toContain('was logged as not completed');
+    logReviewRow(f, 'review', { pass: 3, status: 'clean', findings: [] });
     const wrH7 = writeH7(false);
     expect(wrH7.status, wrH7.out + wrH7.err).toBe(EXIT.ok);
 

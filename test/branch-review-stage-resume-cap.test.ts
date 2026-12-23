@@ -201,7 +201,7 @@ describe('combined decoupled stage-resume and branch round ledger', () => {
 
     // Even after a same-head 3rd pass is refused for a rejected review and records a stop, the admitted unfinalized round-2 manifest can still resume
     rejectReviewAt(dir, env, head2);
-    const refusedP3 = runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(workDir, 'run/p3-same-head'), '--pass', 'p3', '--', '--gate-tagged', '0']);
+    const refusedP3 = runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(workDir, 'run/p3-same-head'), '--pass', 'p3', '--', '--gate-tagged', '0', '--force', 'red-team']);
     expect(refusedP3.status, refusedP3.stdout + refusedP3.stderr).toBe(EXIT.refused);
     expect(refusedP3.stdout + refusedP3.stderr).toContain('PR_ROUND_CAP');
     expect(refusedP3.stdout + refusedP3.stderr).toContain('Captain rejected read_only_review');

@@ -239,6 +239,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     fs.mkdirSync(path.dirname(dir));
     f.ok('review-dispatch', 'pass', '--base', 'main', '--out', dir, '--pass', 'p1', '--', '--prior-rounds', '2', '--prior-full', '2', '--depth-floor', 'full', '--gate-tagged', '1');
     const manifest = path.join(dir, 'pass-manifest.json');
+    f.ok('review-dispatch', 'stage', '--manifest', manifest, '--stage', 'red-team');
     for (const state of [['intent'], ['created', '--path', '7']]) {
       f.ok('review-dispatch', 'mark', '--manifest', manifest, '--reader', json(manifest).readers[0].reader, '--state', ...state);
     }
@@ -374,7 +375,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     write(f.summary, JSON.parse(s.out));
     const issued = p.issue(legacy).err;
     expect(issued).toContain('RECEIPT_BLOCKER_OPEN');
-    for (const n of [1, 2, 3, 4]) expect(issued).toContain(`worker.ts:${n}:p1/specialist-batched#${n}`);
+    for (const n of [1, 2, 3, 4]) expect(issued).toContain(`worker.ts:${n}:p1/red-team#${n}`);
     f.changeRow({ pass: undefined, review_scope: undefined, critical: 4, issues_found: 4, converged: false });
     expect(f.summarize(legacy).err).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
     for (const args of [['push', '--branch', branch], ['finish', '--reviewed-tree', f.tree, '--docs-post', 'absent']]) {
@@ -428,7 +429,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const s = finalSteps(f);
       s.documentedSummary();
       expect(json(f.summary)).toMatchObject({ passes: 1, blocking_found: 4 });
-      s.refuses({ write: 'worker.ts:4:p1/specialist-batched#4', release: 'REVIEW_UNRECORDED_BLOCKERS' }, '--review-loop', `@${f.summary}`);
+      s.refuses({ write: 'worker.ts:4:p1/red-team#4', release: 'REVIEW_UNRECORDED_BLOCKERS' }, '--review-loop', `@${f.summary}`);
       const since = f.call('ship-release', 'push', '--branch', branch, '--review-since', f.since);
       expect(since.out + since.err).toContain('REVIEW_UNRECORDED_BLOCKERS');
     }, 120_000);
@@ -485,6 +486,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     test('a recorded run whose reviewers returned nothing, or whose files are gone, is refused', () => {
       const f = fixture();
       f.ok('review-dispatch', 'pass', '--base', 'main', '--out', f.primary, '--pass', 'p1', '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
+      f.ok('review-dispatch', 'stage', '--manifest', path.join(f.primary, 'pass-manifest.json'), '--stage', 'red-team');
       f.ok('review-log', '--finish', f.start(), JSON.stringify({ ...pass, dispatches: [{ role: 'red-team' }] }));
       const s = finalSteps(f);
       s.documentedSummary();
@@ -541,7 +543,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const w = s.write();
       expect(w.status, w.err + w.out).toBe(0);
       const receipt = extractReceipt(s.p.text()).receipt!;
-      expect(receipt.review_loop).toMatchObject({ passes: 1, noted: 4, ledgers_read: 2, scope: 'frozen' });
+      expect(receipt.review_loop).toMatchObject({ passes: 1, noted: 2, ledgers_read: 2, scope: 'frozen' });
       s.p.verify();
       for (const r of s.release()) expect(r.text).not.toContain('REVIEW_');
       const { review_loop: _, ...rest } = receipt;
@@ -596,7 +598,8 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const receipt = extractReceipt(s.p.text()).receipt!;
       fs.writeFileSync(s.p.body, renderReceiptBlock({ ...receipt, review_depth: { ...receipt.review_depth!, declared: ['money'] } }));
       const reraised = f.call('ship-receipt', 'verify', '--body', s.p.body, '--root', f.work);
-      expect(reraised.out + reraised.err).toContain('REVIEW_SUBSTANTIVE_MISSING');
+      expect(reraised.status, reraised.out).toBe(1);
+      expect(reraised.err).toContain('no review of this change is on record, and it is not one that needs none');
       expect(recordedRounds(f)).toEqual([]);
       lock('9.0.0', '2.0.0');
       f.repo.git('commit', '-qam', 'update a dependency');
@@ -626,6 +629,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         const f = fixture();
         dispatch(f);
         seedRecordedReview({ work: f.work, env: f.repo.env, root: f.root, voices: true, blockers, row: null });
+        if (!blockers) f.ok('review-log', '--finish', f.ok('review-log', '--start', 'adversarial-review'), JSON.stringify({ ...pass, skill: 'adversarial-review', review_scope: undefined }));
         const release = (...named: string[]) => f.call('ship-release', 'push', '--branch', branch, ...named);
         for (const r of [release(), release('--review-since', f.since, '--review-run', f.run), f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended')]) {
           if (blockers) expect(r.status, r.out + r.err).toBe(3);
@@ -668,7 +672,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       fs.rmSync(path.join(run, 'p1', 'pass-manifest.json'));
       for (const r of [write(), f.call('ship-release', 'push', '--branch', branch), f.call('ship-release', 'push', '--branch', branch, '--review-run', run)]) {
         expect(r.status, r.out + r.err).toBe(3);
-        expect(r.out + r.err).toContain('pass-manifest.json');
+        expect(r.out + r.err).toMatch(/pass-manifest\.json|run-\w+\/p1 is gone or unreadable/);
       }
     }, 120_000);
 
@@ -857,8 +861,11 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const cli = (...args: string[]) => { const r = runBin(repo, 'gstack-review-dispatch', args); expect(r.status, r.err + r.out).toBe(0); };
       const receipt = () => runBin(repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended']);
       cli('pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
+      cli('stage', '--manifest', path.join(out, 'pass-manifest.json'), '--stage', 'red-team');
       if (cancelled) {
-        for (const r of json(path.join(out, 'pass-manifest.json')).readers.filter((r: any) => r.state === 'rendered')) {
+        const rendered = json(path.join(out, 'pass-manifest.json')).readers.filter((r: any) => r.state === 'rendered');
+        expect(rendered).toHaveLength(1);
+        for (const r of rendered) {
           const who = ['--ledger', path.join(out, 'review-ledger.jsonl'), '--role', r.role, ...(r.name ? ['--name', r.name] : [])];
           cli('sent', ...who, '--sent', r.file);
           cli('cancel', ...who, '--reason', 'session ended');

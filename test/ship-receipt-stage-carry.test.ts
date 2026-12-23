@@ -174,25 +174,10 @@ function createReviewedFixture(opts: {
   const tree1 = checkoutTree(dir)!;
   const since = new Date(Date.now() - 5_000).toISOString();
 
-  // Log a matching Step 9 review-log entry on T1 so gstack-review-scope summary sees pass 1.
+  // Start pass 1 on T1; its review-log entry is written once its readers have answered.
   const startLog = runBin(dir, env, 'gstack-review-log', ['--start', 'review']);
   expect(startLog.status, startLog.stdout + startLog.stderr).toBe(EXIT.ok);
   const startToken = startLog.stdout.trim();
-  const finishLog = runBin(dir, env, 'gstack-review-log', [
-    '--finish', startToken,
-    JSON.stringify({
-      skill: 'review',
-      via: 'ship',
-      pass: 1,
-      status: 'clean',
-      completed: true,
-      converged: true,
-      review_scope: 'frozen',
-      findings: [],
-    }),
-  ]);
-  expect(finishLog.status, finishLog.stdout + finishLog.stderr).toBe(EXIT.ok);
-
   const runDir = path.join(rootTmp, 'run');
   const outDir = path.join(runDir, 'p1');
   const passRes = runBin(dir, env, 'gstack-review-dispatch', [
@@ -220,6 +205,20 @@ function createReviewedFixture(opts: {
 
   const judged = path.join(outDir, 'judged.jsonl');
   expect(runBin(dir, env, 'gstack-review-dispatch', ['judge', '--ledger', m0.ledger, '--merged', m0.merged, '--judged', judged]).status).toBe(EXIT.ok);
+  const finishLog = runBin(dir, env, 'gstack-review-log', [
+    '--finish', startToken,
+    JSON.stringify({
+      skill: 'review',
+      via: 'ship',
+      pass: 1,
+      status: 'clean',
+      completed: true,
+      converged: true,
+      review_scope: 'frozen',
+      findings: [],
+    }),
+  ]);
+  expect(finishLog.status, finishLog.stdout + finishLog.stderr).toBe(EXIT.ok);
 
   const stagesT1 = path.join(outDir, 'stages-t1.json');
   const ver = runBin(dir, env, 'gstack-review-dispatch', [
