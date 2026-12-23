@@ -2119,7 +2119,7 @@ export function readBranchRoundSummary(
   const reviewLogs = [...(carried?.lineage_logs ?? []).map(l => l.review_log_path), loc.reviewLog];
   const strays = strayFindings(reviewLogs, cwd, env, branchIdHex, makeLazyOutsideDiff(cwd, opts.base, env, targetHead));
   const openStrays = strays.filter(f => !raised.some(c => Date.parse(c.started_at) > f.at && c.tree !== f.tree && supersedesPrior(f, c))).map(f => f.id);
-  const unlogged = unloggedFindings([...effRecords, ...(ledger.voice_slots ?? [])].filter(r => isAuthoritativeForChannel(r, env) && (r.head === currentMergeBase || !isAncestor(cwd, r.head, currentMergeBase ?? ''))), reviewLogs, cwd, resolveStateRoot(env), env);
+  const unlogged = unloggedFindings([...effRecords, ...(ledger.voice_slots ?? [])].filter(r => isAuthoritativeForChannel(r, env) && (r.head === currentMergeBase || !isAncestor(cwd, r.head, currentMergeBase ?? ''))), reviewLogs, cwd, resolveStateRoot(env), env, branchIdHex);
   openStrays.push(...unlogged.map(f => f.id));
   const unanswered = [...new Set([
     ...openStrays,
@@ -4239,8 +4239,8 @@ export function openFindingsOf(summary: BranchRoundSummary | null, cleared: Read
   const open = new Set([...(summary?.unresolved_blockers ?? []), ...(summary?.unanswered_findings ?? [])]);
   if (summary?.unlocated_blocking || open.delete('?::')) return { blockers: [], detail: 'unlocated or unreadable blocking review findings remain open on this branch' };
   const blockers = [...open].filter(id => !cleared.has(id) || summary?.stray_findings.includes(id)).sort();
-  const unlogged = blockers.filter(id => summary?.unlogged_findings?.some(f => f.id === id));
-  const why = unlogged.length ? ` (REVIEW_UNRECORDED_BLOCKERS: the review log does not list ${unlogged.join(', ')} as serious; log each with that id as its fingerprint, or have its owner rule on it)` : '';
+  const unlogged = (summary?.unlogged_findings ?? []).filter(f => blockers.includes(f.id));
+  const why = unlogged.length ? ` (REVIEW_UNRECORDED_BLOCKERS: the review log does not list ${unlogged.map(f => f.id).join(', ')} as serious; log each as serious with the fingerprint ${unlogged.map(f => f.log_as).join(', ')}, or have its owner rule on it)` : '';
   return blockers.length ? { blockers, detail: blockers.join(', ') + why } : undefined;
 }
 

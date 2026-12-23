@@ -21,7 +21,7 @@ const { dir: REPO, tree: HELD } = checkout('mine', 'https://git.example.com/exam
 const [T1, T2] = ['1'.repeat(40), '2'.repeat(40)];
 const PRIVATE = 'sends private rows to everyone';
 const critical = (at: string, what = PRIVATE) => `REVIEW_VERDICT: blocking=1\n\n[CRITICAL] ${at} — ${what}\nBlocks: yes\n`;
-let n = 0, texts = '';
+let n = 0, texts = '', logAs: string[] = [];
 
 /** A run folder with one review per entry: `red-team` is collected, and `added` is a reader from --extras whose reply is only saved. */
 function run(reviews: Array<{ pass: string; at?: string; tree?: string; red?: string; added?: string; audit?: true; top?: string }>, rows: Array<Record<string, unknown>> = [], late?: (dir: string) => void, cwd = REPO) {
@@ -44,8 +44,9 @@ function run(reviews: Array<{ pass: string; at?: string; tree?: string; red?: st
   });
   late?.(dir);
   fs.writeFileSync(log, rows.map(r => `${JSON.stringify({ skill: 'review', via: 'ship', tree: T1, timestamp: '2026-01-02T00:00:00Z', ...r })}\n`).join(''));
-  const open = unloggedFindings(folders, [log], cwd, root, {});
+  const open = unloggedFindings(folders, [log], cwd, root, {}, 'mine');
   texts = open.map(f => f.reported).join('\n');
+  logAs = open.map(f => f.log_as.replace(`run${n}`, 'RUN'));
   return open.map(f => f.id.replace(`run${n}/`, ''));
 }
 const logged = (ledger_id: string, more: Record<string, unknown> = {}) => ({ ledger_id, severity: 'CRITICAL', action: 'fixed', path: 'export.ts', line: 4, category: 'data', fingerprint: 'export.ts:4:data', ...more });
@@ -137,7 +138,23 @@ test('a review that ran only added readers counts when it read this project, and
   }
 });
 
+test('the fingerprint the refusal asks for hands a finding to the log, even one logged as a note, and answers for that finding alone', () => {
+  const note = { findings: [logged('p1/red-team#1', low)] }, as = () => ({ findings: [{ severity: 'CRITICAL', action: 'open', path: 'export.ts', line: 4, fingerprint: logAs.at(-1)!.replace('RUN', `run${n + 1}`) }] });
+  expect(run([{ pass: 'p1', red: critical('export.ts:4') }], [note])).toEqual(['export.ts:4:data']);
+  expect(run([{ pass: 'p1', red: critical('export.ts:4') }], [note, as()])).toEqual([]);
+  const both = [{ pass: 'p1', red: critical('export.ts:4'), added: critical('export.ts:4', 'deletes the originals') }];
+  expect(run(both)).toEqual(['export.ts:4:p1/red-team#1', 'export.ts:4:p1/audit/old#1']);
+  expect(run(both, [as()])).toEqual(['export.ts:4:p1/red-team#1']);
+});
+
+test('a row of another branch that shares the log file answers nothing here', () => {
+  const row = (branch: string) => [{ logged_branch_id: branch, findings: [logged('p1/red-team#1')] }];
+  expect(run([{ pass: 'p1', red: critical('export.ts:4') }], row('mine'))).toEqual([]);
+  expect(run([{ pass: 'p1', red: critical('export.ts:4') }], row('other'))).toEqual(['export.ts:4:p1/red-team#1']);
+});
+
 test('files gstack cannot read leave the review open', () => {
+  expect(run([{ pass: 'p1', red: 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n' }], [], dir => fs.mkdirSync(path.join(dir, 'other', 'pass-manifest.json'), { recursive: true }))).toEqual(['other/unreadable']);
   expect(run([{ pass: 'p1', red: critical('export.ts:4') }], [], dir => fs.writeFileSync(path.join(dir, 'p1', 'merged.jsonl'), 'not json\n'))).toEqual(['p1/unreadable']);
 });
 
@@ -158,6 +175,6 @@ test('a reply that gives its problems only in sentences is no review, now or whe
     collect(ledger, 'outside-voice', clean, merged, again);
     expect([name, verify(ledger).rows.filter(x => x.kind === 'OUTPUT').map(x => `${x.status} ${x.detail}`)]).toEqual([name, [expect.stringMatching(/^VOIDED /), expect.stringMatching(/^MATCH /)]]);
     fs.writeFileSync(ledger, `${[render, { event: 'output', reader: 'outside-voice', sha256: promptHash(text), file, merged, ids: [], review: true }].map(e => JSON.stringify(e)).join('\n')}\n`);
-    expect(unloggedFindings([{ out: dir, ledger, head: '', tree: T1 }], [], root, root, {}).map(f => f.id)).toEqual([`${path.basename(root)}/${name}/outside-voice/unread`]);
+    expect(unloggedFindings([{ out: dir, ledger, head: '', tree: T1 }], [], root, root, {}, 'mine').map(f => f.id)).toEqual([`${path.basename(root)}/${name}/outside-voice/unread`]);
   }
 });

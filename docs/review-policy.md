@@ -362,14 +362,14 @@ beside the review or on its own (`--audit-only`). When the checkout it read is
 gone or names another remote, it counts but none of its text is shown. A
 finding's id is the one its row gave it, or
 `<path>:<line>:<run>/<pass>/<reader>#<n>`. No later review closes it. Log it as
-serious, which hands it to the rules here, or have its owner rule on that id. A
-row for an earlier run's finding, or for one an interrupted review also
-reported, needs that id as its `fingerprint`. An added reader that only mentions
+serious with the fingerprint the refusal prints, which hands it to the rules
+here, or have its owner rule on that id. An added reader that only mentions
 an old critical needs the line `REVIEW_VERDICT: blocking=0`, or the mention
-counts as a finding. Two limits: a review whose folder is gone holds nothing to
-read, and an added reader that names a finding only in sentences, with no count
-line and no severity label, is not caught. An outside voice or red team that
-does so is refused by `collect` and has to answer again.
+counts as a finding. Three limits: a review whose folder is gone holds nothing
+to read; an `--audit-only` review is found only when its folder is beside one of
+the branch's own reviews; and an added reader that names a finding only in
+sentences, with no count line and no severity label, is not caught. An outside
+voice or red team that does so is refused by `collect` and has to answer again.
 
 A finding whose fix commit carries its `Review-Finding:` trailer closes once a later full
 round that finished and converged, bound to its committed tree and with that
