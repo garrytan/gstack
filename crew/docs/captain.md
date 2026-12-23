@@ -130,7 +130,7 @@ Where each rule lives:
 | 9 | Hands: a real browser, the owner's session or local work go through the controller | [The owner's device](#the-owners-device) |
 | 10 | Keep going; come back only for scope, a conflict, access, an invalidated plan premise, or the owner's decision | [Lane discipline](#lane-discipline) |
 | 11 | Clear the repository's cheap guards before paid work | [Lane discipline](#lane-discipline); the `GUARD_CHECKS` parameter |
-| 12 | Decisions for the owner arrive in plain language, every option with its cost | [Approvals, shape B](#approvals-three-shapes); [unattended.md](../../docs/unattended.md#owner-brief) |
+| 12 | Decisions for the owner arrive as one plain-language card each, every option with its pros, cons, cost and risk | [The ask format](#the-ask-format); [unattended.md](../../docs/unattended.md#owner-brief) |
 | 13 | Pregate on small machines: the test tier runs remotely | [pregate.md](../../docs/pregate.md#remote-gate); the `REMOTE_PREGATE` parameter |
 | 14 | Never merge `BASE` into a READY PR; the train merges in a scratch worktree | [Merge trains](#merge-trains); [ship-policy.md](../../docs/ship-policy.md#run-a-merge-train) |
 | 15 | CHANGELOG entry under `## [Unreleased]` before READY; the stamp touches only `STAMP_FILES` | [ship-policy.md](../../docs/ship-policy.md#stamp-at-merge); [The READY contract](#the-ready-contract) |
@@ -181,9 +181,8 @@ commitments so valid work is not discarded or re-paid. It comes back to the cont
 new scope, a conflict with another owner, missing access, explicit non-owner cap
 adjustments (never an owner picker), a mid-build finding that defeats or
 invalidates an already-approved plan's premise while scope stays unchanged, or a genuine
-owner-only decision, and it brings each decision with a plain-language explanation of every
-option: what it is, why it matters, what each answer does, and what it costs. A gate code
-or a tool's result line alone is not an ask.
+owner-only decision, and it brings each decision as a card
+([the ask format](#the-ask-format)). A gate code or a tool's result line alone is not an ask.
 
 **Before you stop on unfinished work,** answer this in your report: *What useful work can
 still be done safely while you wait? If none, who will resume this task, and what event will
@@ -460,7 +459,7 @@ this rule shipped cites this section by name.
 
 **What the lane sends.** The plan and its gate in plain language a person outside the
 project can follow: what changes, why now, what the change does, what it costs, the lane's
-pick, and the choices as lettered ask lines ([the ask format](#the-ask-format)). `gstack-owner-brief render --captain --out <run dir>`
+pick, and each choice as a card ([the ask format](#the-ask-format)). `gstack-owner-brief render --captain --out <run dir>`
 prints that from the plan's `## ELI5`, `## Before → after`, `## Why it matters`,
 `## What caused this work` and `## Big decisions` sections (also saved as `eli5` in
 `gate.json`, so `gstack-gate render` opens with them), with the cost lines
@@ -468,8 +467,9 @@ prints that from the plan's `## ELI5`, `## Before → after`, `## Why it matters
 section exits `CAPTAIN_BRIEF_INCOMPLETE`, so the lane adds the section and renders again
 ([capy/skill/gstack/captain.md](../../capy/skill/gstack/captain.md) § 3 lists them), and a gate
 whose answer would reopen review (`GATE_WILL_REOPEN_REVIEW: yes`) exits `CAPTAIN_BRIEF_WILL_REOPEN`,
-so the lane revises first and passes `--allow-reopen` only for a real product fork. The lane
-sends it whole, as a needs-you report, and builds nothing yet.
+so the lane revises first and passes `--allow-reopen` only for a real product fork. The
+command prints one line per choice; the lane writes each out as a card, sends the whole ask
+as a needs-you report, and builds nothing yet.
 
 **What the controller relays.** One ask to the owner in shape B below, its choices in
 [the ask format](#the-ask-format): "do it" (every recommendation, plan changes included,
@@ -937,20 +937,15 @@ body in this shape on Capy; the controller's merge report shows the key image in
 
 ## The ask format
 
-Every ask to the owner, from a plan gate to a merge question to the digest, is written so a
-five-year-old could follow it: the Captain's name, then one lettered line per decision, with
-letters unique across the list.
+Every ask to the owner, from a plan gate to a merge question to the digest, is an
+[approval card](../../capy/skill/gstack/captain.md#the-approval-card), one per decision:
+plain English, and pros, cons, cost, risk, way back and completeness out of 10 for every
+option. An ask that cannot be put this way is not ready to send.
 
-```text
-<Captain name>
-- A: <code> hit problem <p>, which happens when <h>. We could fix it in these ways: 1) <x>; 2) <y>; 3) <z>. Recommendation: <x> because <why>. A1 to take recommendation.
-- B: …
-```
-
-The recommendation is always option 1. "do it" takes every recommendation in the last
-list; a named option ("A2") takes that option instead. Past Z the letters go on AA, AB
-and so on, like spreadsheet columns, and are read in any case. `<code>` is the issue, PR or thread
-the decision is about. An ask that cannot be put this way is not ready to send.
+Several cards sent together open with the Captain's name and are lettered A, B, C, letters
+unique across the list; past Z they go on AA, AB and so on, like spreadsheet columns, and
+are read in any case. The recommendation is always option 1. "do it" takes every
+recommendation in the last list; a named option ("A2") takes that option instead.
 
 Letters repeat across asks, so each ask's reply line starts with its choice id
 (`ui-craft-7f2a: do it`, `ui-craft-7f2a: A2`); a line carrying another ask's id is refused,
@@ -958,22 +953,6 @@ not applied ([choice pages](../../docs/choice-pages.md#choice-pages)). For a pla
 `gstack-owner-brief render --html <file> --out <run dir>` writes the ask as one page with a
 Copy choices bar; share it through the person's Drive or a published preview, and pass
 their pasted line to `gstack-autoplan answer --reply` as written.
-
-**When the owner has to do something** (create a token, approve a deployment, accept an
-invite, change a setting), the line carries the exact link to the page where it happens, a
-full URL and never a menu path like "Settings → Tokens", then numbered steps in the
-simplest words: what to click, what to type, what to name it, and the one word to reply
-when it is done. A page inside the Capy app is the one exception, because it has no stable
-link: name the exact path and field instead ("Settings → Integrations → Slack, the Channel
-field").
-
-```text
-<Captain name>
-- A: <code> needs you to <action>, because <why>. Open <exact URL>, then:
-  1. Click <button>.
-  2. Type <value> in <field> and name it <name>.
-  3. Reply **done**.
-```
 
 ## The digest
 
@@ -1073,7 +1052,7 @@ two or three model families, read-only and blind to each other, read the crew's 
 rules, CI configuration and scorecard and list what is broken, wasteful or contradictory,
 for under $15 per audit. The controller checks every headline finding against the source
 before acting on it, lands deterministic fixes at once (a wrong path, a stale number, a
-dead link) and batches every policy call into one lettered ask to the owner
+dead link) and batches every policy call into one ask to the owner, one card each
 ([The ask format](#the-ask-format)).
 
 ## The owner's device

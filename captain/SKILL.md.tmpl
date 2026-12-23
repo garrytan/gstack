@@ -254,7 +254,7 @@ The controller keeps one digest file (`captain/templates/DIGEST.md`), rewritten 
 turn, three sections in this order, each row with its thread, one line, and an age:
 
 1. **Needs you**: decisions only the owner can make, in the ask format below (the
-   Captain's name, one lettered line per decision). Empty means the owner has nothing to do.
+   Captain's name, one card per decision). Empty means the owner has nothing to do.
 2. **New**: what landed or changed since the last digest (merges with versions, READYs
    received, trains built, incidents), newest first.
 3. **In progress**: every working lane, what it owns, its state (building, READY, in
@@ -305,17 +305,14 @@ caused the work (issue, run, report, or the owner's words quoted); the big decis
 (options, pick, why, what would flip it); what we need from you in the ask format; and a
 closing **"do it"** reply that takes every recommendation at full scope, follow-ons
 included. `gstack-owner-brief render --captain --captain-name "<Captain name>"` prints this
-shape from a plan; relay it whole. Template: `captain/templates/plan-ask.md`.
+shape from a plan, with one line per choice; each goes out as a card. Template: `captain/templates/plan-ask.md`.
 
-**The ask format** (every ask to the owner, the digest's Needs you included), explained like
-the owner is five: the Captain's name, then one lettered line per decision, letters unique
-across the list: `- A: <code> hit problem p, which happens when h. We could fix it in these
-ways: 1) x; 2) y; 3) z. Recommendation: x because why. A1 to take recommendation.` The
-recommendation is option 1; "do it" takes every recommendation in the last list, and a named
-option ("A2") takes that option instead. When the owner has to do something, the line
-carries the exact link to the page (never a menu path; a Capy app page gets its exact path
-and field), numbered steps in the simplest words, and the one word to reply when done.
-Home: `crew/docs/captain.md`, The ask format.
+**The ask format** (every ask to the owner, the digest's Needs you included): one approval
+card per decision, in plain English a phone can show, with what waiting costs, the pick and
+why, and pros, cons, cost, risk, way back and completeness out of 10 for every option. Write
+it from `capy/skill/gstack/captain.md`, The approval card. The recommendation is option 1;
+"do it" takes every recommendation in the last list, and a named option ("A2") takes that
+option instead. Letters and reply rules: `crew/docs/captain.md`, The ask format.
 
 **Plan before build.** A lane that builds something runs `/autoplan` on its brief as
 its first act after the session-start check and sends the controller the plan ask above; the controller relays it, and the
