@@ -390,6 +390,15 @@ describe('gstack-gbrain-sync code stage honors the repo policy (#2140 sync path)
     expect(code?.detail?.status).toBe('skipped-policy-read-only');
   });
 
+  test('a damaged store refuses the code stage and is left as it is', () => {
+    makeRepo();
+    fs.writeFileSync(policyFile(), '{');
+    const r = runSync();
+    expect(r.status).toBe(1);
+    expect(r.stages.find((s: any) => s.name === 'code')?.detail?.status).toBe('refused-policy-unreadable');
+    expect(fs.readFileSync(policyFile(), 'utf-8')).toBe('{');
+  });
+
   test('a repository marked "no" for code search → clean skip, gbrain never gets its code', () => {
     makeRepo();
     const marked = spawnSync('bun', [path.join(ROOT, 'bin', 'gstack-code-intelligence'), 'consent', repoDir, 'no'], {

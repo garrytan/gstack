@@ -71,7 +71,7 @@ import {
   withErrorContext,
 } from "../lib/gstack-memory-helpers";
 import { buildGbrainEnv, execGbrainText, gbrainConfigDir, spawnGbrain, spawnGbrainAsync } from "../lib/gbrain-exec";
-import { brainTrust, isRemoteHttpBrain, type BrainTrust } from "../lib/brain-trust";
+import { brainTrust, isRemoteHttpBrain, publishTrust, type BrainTrust } from "../lib/brain-trust";
 import { gitAnswer } from "../lib/git-answer";
 import { constrainSourceId, parseSourcesList } from "../lib/gbrain-sources";
 import {
@@ -106,6 +106,7 @@ import { resolveStateRoot, mergedStateRoots, type StateRootEnv } from "../lib/st
 import {
   keptFromBrain,
   noRepository,
+  pagePolicy,
   cutoffExclusion,
   purgeStagedTranscripts,
   readTranscriptConsent,
@@ -2414,6 +2415,11 @@ function runGbrainImportOnce(
         return;
       }
     }
+    const policy = pagePolicy();
+    if (stagedPages(stagingDir, (text) => policy(text) !== null)) {
+      resolve({ status: 1, stdout: "", stderr: "nothing was sent: a repository policy changed during this run, or can't be read. Run it again", timedOut: false });
+      return;
+    }
     const child = spawnGbrainAsync(
       [
         "import",
@@ -2475,7 +2481,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   const t0 = Date.now();
   const ctx = makeWalkContext(args, state, scope);
   const remoteHttpMode = isRemoteHttpMcpMode();
-  const trust = (runBrain = brainTrust());
+  const trust = (runBrain = remoteHttpMode ? publishTrust() : brainTrust());
   const resumeDir = process.env.GSTACK_INGEST_RESUME_DIR;
   const resumable = !args.noWrite && !remoteHttpMode
     && typeof resumeDir === "string"

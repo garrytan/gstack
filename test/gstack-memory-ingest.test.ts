@@ -853,6 +853,21 @@ process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write
       expect(sent()).toContain(PRIVATE);
     });
 
+    it("a deny set while pages are scanned stops the import", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      source(PRIVATE);
+      config("set", offeredKey(run([]).stderr), "personal");
+      const policy = join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy");
+      writeFileSync(join(bin, "gitleaks"), `#!/bin/sh
+[ "$1" = version ] && { echo 8.30.1; exit 0; }
+PATH='${process.env.PATH}' bash '${policy}' set _unattributed deny >/dev/null
+while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; done
+`, { mode: 0o700 });
+      const r = run(["--scan-secrets"]);
+      expect(r.stderr).toContain("nothing was sent: a repository policy changed during this run");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
     it("a brain switched from Postgres to HTTP while pages are scanned gets nothing, even when both are personal", () => {
       setConfig({ engine: "postgres", database_url: URL_PG });
       source(PRIVATE);

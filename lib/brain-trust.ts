@@ -10,12 +10,13 @@
  * id: a hash of its address without the password.
  */
 import { createHash } from "crypto";
-import { existsSync, readFileSync } from "fs";
+import { existsSync, readFileSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { buildGbrainEnv, gbrainConfigDir } from "./gbrain-exec";
 import { classifyGbrainMcpEntry, type GbrainMcpEntry } from "./gbrain-mcp-locality";
-import { readConfigKey } from "./state-root";
+import { gitAnswer } from "./git-answer";
+import { readConfigKey, resolveStateRoot } from "./state-root";
 
 export interface BrainTrust {
   /** Which brain this is: `local`, a hash of its address, or "" when that could not be read. */
@@ -28,19 +29,23 @@ export interface BrainTrust {
 
 const sha = (text: string, chars: number): string => createHash("sha256").update(text).digest("hex").slice(0, chars);
 
+const UNREADABLE: BrainTrust = { id: "", personal: false, why: "the brain is remote and its address could not be read, so it is treated as shared" };
+
+/** The mark on a brain: under its long id first, then the short one `gstack-config endpoint-hash` prints. */
+function markOf(id: string, env: NodeJS.ProcessEnv): { mark: string | null; key: string } {
+  const long = readConfigKey(`brain_trust_policy@${id}`, env), short = id.slice(0, 8);
+  return long === null ? { mark: readConfigKey(`brain_trust_policy@${short}`, env), key: short } : { mark: long, key: id };
+}
+
 function judge(address: string | null, env: NodeJS.ProcessEnv): BrainTrust {
-  if (!address || address.includes("${")) {
-    return { id: "", personal: false, why: "the brain is remote and its address could not be read, so it is treated as shared" };
-  }
-  const id = sha(address, 8), long = sha(address, 16);
-  const longMark = readConfigKey(`brain_trust_policy@${long}`, env);
-  const mark = longMark ?? readConfigKey(`brain_trust_policy@${id}`, env);
-  if (mark === "personal") return { id: long, personal: true, why: "" };
+  if (!address || address.includes("${")) return UNREADABLE;
+  const id = sha(address, 16), { mark, key } = markOf(id, env);
+  if (mark === "personal") return { id, personal: true, why: "" };
   return {
-    id: long,
+    id,
     personal: false,
     why: `the brain is remote and ${mark === "shared" ? "marked shared" : "not marked personal or shared, so it is treated as shared"}. ` +
-      `If only you can read it: gstack-config set brain_trust_policy@${longMark === null ? id : long} personal`,
+      `If only you can read it: gstack-config set brain_trust_policy@${key} personal`,
   };
 }
 
@@ -91,4 +96,35 @@ export function brainTrust(env: NodeJS.ProcessEnv = process.env): BrainTrust {
   const url = used.GBRAIN_DATABASE_URL?.trim() || used.DATABASE_URL?.trim() || (typeof cfg.database_url === "string" ? cfg.database_url.trim() : "");
   if (!url) return { id: "local", personal: true, why: "" };
   return judge(postgresAddress(url), env);
+}
+
+/**
+ * Trust for pages that go to the artifacts Git repository, which a brain on another machine pulls. Every brain that
+ * repository was used with counts, because switching to a new brain does not stop the old one pulling.
+ */
+export function publishTrust(env: NodeJS.ProcessEnv = process.env): BrainTrust {
+  const root = resolveStateRoot(env), file = join(root, ".artifacts-brains.json");
+  try {
+    const claude = join(env.HOME || homedir(), ".claude.json");
+    if (existsSync(claude)) JSON.parse(readFileSync(claude, "utf-8"));
+    if (!isRemoteHttpBrain(env)) return { id: "none", personal: false, why: "no brain on another machine is set up" };
+    const trust = brainTrust(env);
+    if (!trust.id) return trust;
+    const used: Record<string, string[]> = existsSync(file) ? JSON.parse(readFileSync(file, "utf-8")) : {};
+    const repo = sha(gitAnswer(root, ["remote", "get-url", "origin"]), 16);
+    const before = used[repo] ?? [];
+    if (!before.includes(trust.id)) writeFileSync(file, JSON.stringify({ ...used, [repo]: [...before, trust.id] }));
+    if (!trust.personal) return trust;
+    // Pages staged before the repository was set up are recorded under no repository.
+    for (const id of [...before, ...(used[sha("", 16)] ?? [])]) {
+      const { mark, key } = markOf(id, env);
+      if (mark !== "personal") {
+        return { id: trust.id, personal: false, why: "its artifacts repository was also used with a brain not marked personal. " +
+          `If only you can read that one too: gstack-config set brain_trust_policy@${key} personal` };
+      }
+    }
+    return trust;
+  } catch {
+    return UNREADABLE;
+  }
 }

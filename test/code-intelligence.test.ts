@@ -270,10 +270,29 @@ describe("selection store + provider-OFF", () => {
     expect(sendVerdict(plain, env)).toBe("ok");
   });
 
+  test("answers given at the same moment are all kept", async () => {
+    setProvider("gbrain", env);
+    const repos = Array.from({ length: 8 }, (_, i) => cloneOf(`r${i}`, `https://example.invalid/acme/r${i}.git`));
+    const cli = path.join(import.meta.dir, "..", "bin", "gstack-code-intelligence");
+    const codes = await Promise.all(repos.map((repo) => Bun.spawn(["bun", cli, "consent", repo, "no"], { env, stdout: "ignore", stderr: "ignore" }).exited));
+    expect(codes).toEqual(repos.map(() => 0));
+    for (const repo of repos) expect(hasConsent(repo, env), repo).toBe(false);
+    expect(fs.existsSync(path.join(home, "code-intelligence.json.lock"))).toBe(false);
+  });
+
+  test("a damaged trust policy blocks the send and is left as it is", () => {
+    setProvider("gbrain", env);
+    const repo = cloneOf("repo"), policy = path.join(home, "gbrain-repo-policy.json");
+    fs.writeFileSync(policy, "{");
+    expect(sendVerdict(repo, env)).toBe("policy");
+    expect(sendVerdict(repo, env)).toBe("policy");
+    expect(fs.readFileSync(policy, "utf-8")).toBe("{");
+  });
+
   test("answers that cannot be read are never treated as none, and are not overwritten", () => {
     const store = path.join(home, "code-intelligence.json");
     const repo = cloneOf("repo");
-    for (const damaged of ["", "null", '{"consents":[]}', '{"keptOut":{}}']) {
+    for (const damaged of ["", "null", '{"consents":[]}', '{"keptOut":{}}', '{"consents":{"/r":"false"}}', '{"keptOut":[1]}']) {
       fs.writeFileSync(store, damaged);
       expect(() => isKeptOut(repo, env), damaged).toThrow("could not be read");
     }

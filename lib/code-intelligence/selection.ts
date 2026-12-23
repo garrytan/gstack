@@ -10,10 +10,10 @@
  * default: callers degrade to grep / the file-only decision store.
  */
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { gitAnswer } from "../git-answer";
-import { hasRepoPolicyStore, repoPolicyTier } from "../gbrain-repo-policy-client";
+import { hasRepoPolicyStore, repoPolicyTierBatch } from "../gbrain-repo-policy-client";
 import { canonicalizeRemote } from "../gstack-memory-helpers";
 import type { CodeProviderId, OpClass } from "./contract";
 import { resolveStateRoot } from "../state-root";
@@ -44,7 +44,9 @@ function stored(env: NodeJS.ProcessEnv = process.env): Selection {
   try {
     raw = JSON.parse(readFileSync(p, "utf-8"));
     const consents = raw.consents ?? {};
-    if (typeof consents !== "object" || Array.isArray(consents) || !Array.isArray(raw.keptOut ?? [])) throw new Error("not a list of answers");
+    const keptOut = raw.keptOut ?? [];
+    if (typeof consents !== "object" || Array.isArray(consents) || !Object.values(consents).every((v) => typeof v === "boolean")) throw new Error("bad answers");
+    if (!Array.isArray(keptOut) || !keptOut.every((u) => typeof u === "string")) throw new Error("bad origins");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return { ...EMPTY };
     throw new Error(`${p} could not be read, and it may keep repositories out. Repair it, or delete it to start over`);
@@ -74,14 +76,35 @@ function save(p: string, value: unknown): void {
   renameSync(tmp, p);
 }
 
-const write = (selection: Selection, env: NodeJS.ProcessEnv = process.env): void => save(storePath(env), selection);
+/** One writer at a time, so two answers given at the same moment are both kept. */
+function update(env: NodeJS.ProcessEnv, change: (current: Selection) => Selection): Selection {
+  const lock = `${storePath(env)}.lock`;
+  mkdirSync(dirname(lock), { recursive: true });
+  for (const end = Date.now() + 5000; ; ) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      const age = Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+      if (age > 30_000) rmSync(lock, { recursive: true, force: true }); // its writer died: a write takes milliseconds
+      else if (Date.now() > end) throw new Error(`${lock} is held by another gstack command; nothing was recorded. Try again`);
+      else Bun.sleepSync(10);
+    }
+  }
+  try {
+    const next = change(stored(env));
+    save(storePath(env), next);
+    return next;
+  } finally {
+    rmSync(lock, { recursive: true, force: true });
+  }
+}
 
 export function setProvider(provider: CodeProviderId | null, env: NodeJS.ProcessEnv = process.env): Selection {
   // Choosing a provider clears a prior decline; clearing to null records one,
   // so the session-start offer is never repeated after an explicit "none".
-  const next = { ...stored(env), provider, declined: provider === null };
-  write(next, env);
-  return next;
+  return update(env, (current) => ({ ...current, provider, declined: provider === null }));
 }
 
 const real = (p: string): string => {
@@ -121,15 +144,14 @@ export function setConsent(repoPath: string, consented: boolean, env: NodeJS.Pro
   };
   const at = real(repoPath);
   const older = Object.entries(stored(env).consents).filter(([p, yes]) => real(p) === at || (!consented && yes && replaced(p))).map(([p]) => p);
-  // Read after the Git calls, so an answer given meanwhile is kept.
-  const current = stored(env);
-  const keptOut = current.keptOut.filter((u) => u !== url);
-  if (!consented && url) keptOut.push(url);
-  const consents = { ...current.consents };
-  for (const p of older) delete consents[p];
-  consents[resolve(repoPath)] = consented;
-  const next: Selection = { ...current, consents, keptOut };
-  write(next, env);
+  const next = update(env, (current) => {
+    const keptOut = current.keptOut.filter((u) => u !== url);
+    if (!consented && url) keptOut.push(url);
+    const consents = { ...current.consents };
+    for (const p of older) delete consents[p];
+    consents[resolve(repoPath)] = consented;
+    return { ...current, consents, keptOut };
+  });
   if (failed) {
     throw new Error(`recorded "${consented ? "yes" : "no"}" for ${repoPath} only, not for its worktrees or other clones. ${failed instanceof Error ? failed.message : failed}`);
   }
@@ -201,8 +223,8 @@ function repoPolicyVeto(repoPath: string, opClass: OpClass, env: NodeJS.ProcessE
   if (!hasRepoPolicyStore(env)) return false; // fast path: nothing was ever set — skip the git spawn too
   const url = git(repoPath, "remote", "get-url", "origin");
   if (!url) return false; // no remote → policy (keyed by remote) has nothing set for this repo
-  const res = repoPolicyTier(url, env);
-  if (res.error) return true; // fail-closed (unreadable store or spawn failure alike)
+  const res = repoPolicyTierBatch([url], env).get(url); // the single lookup replaces a damaged store with an empty one
+  if (!res || res.error) return true; // fail-closed (unreadable store or spawn failure alike)
   if (res.tier === "deny") return true; // deny beats consent for every op class
   return res.tier === "read-only" && opClass === "write"; // read-only: writes never, reads pass
 }
@@ -232,10 +254,7 @@ export function hasConsent(repoPath: string, env: NodeJS.ProcessEnv = process.en
 
 /** Record the repo path a provider last indexed, so search reads the same graph. */
 export function setRoot(provider: CodeProviderId, repoPath: string, env: NodeJS.ProcessEnv = process.env): Selection {
-  const current = stored(env);
-  const next: Selection = { ...current, roots: { ...current.roots, [provider]: resolve(repoPath) } };
-  write(next, env);
-  return next;
+  return update(env, (current) => ({ ...current, roots: { ...current.roots, [provider]: resolve(repoPath) } }));
 }
 
 export function getRoot(provider: CodeProviderId, env: NodeJS.ProcessEnv = process.env): string | undefined {

@@ -175,16 +175,60 @@ describe.skipIf(process.platform === 'win32')('a session with no repository, sta
     });
   }
 
-  test('the brain is removed or can no longer be read: its waiting page is not published', () => {
-    for (const change of [() => rmSync(join(home, '.claude.json')), () => writeFileSync(join(home, '.claude.json'), '{')]) {
-      stage(PAGES[0][1]);
-      mark('personal');
-      change();
-      writeFileSync(join(gstackHome, '.brain-last-push-attempt'), '0');
-      expect(run('gstack-brain-sync', '--once').status).toBe(0);
-      expect(remoteFiles()).toEqual(['transcripts/run-1-1/acme-app/app.md']);
-      writeFileSync(join(home, '.claude.json'), JSON.stringify({ mcpServers: { gbrain: { type: 'url', url: 'https://brain.example/mcp' } } }));
-    }
+  const OWN = 'transcripts/run-1-1/acme-app/own.md', APP = 'transcripts/run-1-1/acme-app/app.md';
+  const useBrain = (url: string) => writeFileSync(join(home, '.claude.json'), JSON.stringify({ mcpServers: { gbrain: { type: 'url', url } } }));
+  const sync = () => {
+    writeFileSync(join(gstackHome, '.brain-last-push-attempt'), '0');
+    const r = run('gstack-brain-sync', '--once');
+    expect(r.status).toBe(0);
+    return r;
+  };
+
+  test('the brain is removed: its waiting page is not published', () => {
+    stage(PAGES[0][1]);
+    mark('personal');
+    rmSync(join(home, '.claude.json'));
+    sync();
+    expect(remoteFiles()).toEqual([APP]);
+  });
+
+  test('the brain or a policy cannot be read: the page waits on disk, and is published once it can', () => {
+    const policy = join(gstackHome, 'gbrain-repo-policy.json');
+    stage(PAGES[0][1]);
+    mark('personal');
+    writeFileSync(join(home, '.claude.json'), '{');
+    sync();
+    expect(remoteFiles()).toEqual([APP]);
+    expect(stagedOnDisk()).toContain(OWN);
+
+    useBrain('https://brain.example/mcp');
+    writeFileSync(policy, '{');
+    sync();
+    expect(remoteFiles()).toEqual([APP]);
+    expect(stagedOnDisk()).toContain(OWN);
+    expect(readFileSync(policy, 'utf-8')).toBe('{');
+
+    rmSync(policy);
+    sync();
+    expect(remoteFiles().sort()).toEqual([APP, OWN]);
+  });
+
+  test('a new personal brain does not publish to the repository a shared one still pulls', () => {
+    stage(PAGES[0][1]);
+    mark('personal');
+    expect(run('gstack-brain-sync', '--discover-new').status).toBe(0);
+    session('scratch00001', home, iso(Date.now()));
+    const scratch = () => spawnSync('bun', [join(BIN, 'gstack-memory-ingest.ts'), '--bulk', '--include-unattributed', '--sources', 'transcript'], { encoding: 'utf-8', timeout: 60_000, cwd: home, env: env() });
+    expect(scratch().status).toBe(0);
+    mark('shared');
+    useBrain('https://second.example/mcp');
+    mark('personal');
+    sync();
+    expect(remoteFiles()).toEqual([APP]);
+    const again = scratch();
+    expect(again.stderr).toContain('its artifacts repository was also used with a brain not marked personal');
+    sync();
+    expect(remoteFiles()).toEqual([APP]);
   });
 
   test('a deny set after staging stops the waiting page, with or without a repository', () => {

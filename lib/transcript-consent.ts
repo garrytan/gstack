@@ -27,8 +27,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
-import { brainTrust, isRemoteHttpBrain, type BrainTrust } from './brain-trust';
-import { hasRepoPolicyStore, repoPolicyTier } from './gbrain-repo-policy-client';
+import { publishTrust, type BrainTrust } from './brain-trust';
+import { hasRepoPolicyStore, repoPolicyTierBatch } from './gbrain-repo-policy-client';
 import { canonicalizeRemote } from './gstack-memory-helpers';
 import { mergedStateRoots, readKeyFromRoot, resolveStateRoot } from './state-root';
 
@@ -245,29 +245,34 @@ export function keptFromBrain(text: string, trust: BrainTrust): boolean {
   return !trust.personal || (trust.id !== 'local' && pageFrontmatter(text).repo_unknown === 'true' && hasRepoPolicyStore());
 }
 
+/** Why the trust policy of a page's repository keeps it from being written, or null. Each repository is looked up once. */
+export function pagePolicy(): (text: string) => 'policy' | 'unreadable' | null {
+  if (!hasRepoPolicyStore()) return () => null;
+  const known = new Map<string, 'policy' | 'unreadable' | null>();
+  return (text) => {
+    const fm = pageFrontmatter(text);
+    if (fm.type !== 'transcript') return null;
+    const remote = fm.git_remote || '_unattributed';
+    let answer = known.get(remote);
+    if (answer === undefined) {
+      // The batch lookup: the single one replaces a damaged store with an empty one.
+      const found = repoPolicyTierBatch([remote]).get(remote);
+      answer = !found || found.error ? 'unreadable' : found.tier === 'deny' || found.tier === 'read-only' ? 'policy' : null;
+      known.set(remote, answer);
+    }
+    return answer;
+  };
+}
+
 /** What a staged page is checked against before it is published. Each answer is looked up once per pass. */
 export interface PublishRules {
-  /** The brain that reads the published pages. */
   brain(): BrainTrust;
-  /** The repository's trust policy forbids page writes, or could not be read. */
-  forbidden(remote: string): boolean;
+  policy(text: string): 'policy' | 'unreadable' | null;
 }
 
 export function publishRules(): PublishRules {
   let brain: BrainTrust | undefined;
-  const forbidden = new Map<string, boolean>();
-  return {
-    // Published pages are read by a brain on another machine. When none is set up now, nobody can say whose it is.
-    brain: () => (brain ??= isRemoteHttpBrain() ? brainTrust() : { id: '', personal: false, why: '' }),
-    forbidden(remote) {
-      let answer = forbidden.get(remote);
-      if (answer === undefined) {
-        const { tier, error } = repoPolicyTier(remote);
-        forbidden.set(remote, (answer = error !== undefined || tier === 'deny' || tier === 'read-only'));
-      }
-      return answer;
-    },
-  };
+  return { brain: () => (brain ??= publishTrust()), policy: pagePolicy() };
 }
 
 /**
@@ -275,13 +280,14 @@ export function publishRules(): PublishRules {
  * another memory type (artifacts staged in a remote-http run dir) are never
  * excluded here. Without consent every transcript page is excluded. The brain and
  * the repository policy are checked again here, because either can change after staging.
+ * `unreadable` means one of them can't be read now: the page waits, and is not removed.
  */
-export function pageExclusion(c: TranscriptConsent, text: string, rules: PublishRules = publishRules()): TranscriptExclusion | 'not-consented' | 'not-personal' | 'policy' | null {
+export function pageExclusion(c: TranscriptConsent, text: string, rules: PublishRules = publishRules()): TranscriptExclusion | 'not-consented' | 'not-personal' | 'policy' | 'unreadable' | null {
   const fm = pageFrontmatter(text);
   if (fm.type && fm.type !== 'transcript') return null;
   if (!c.affirmative) return 'not-consented';
-  if (noRepository(text) && keptFromBrain(text, rules.brain())) return 'not-personal';
-  if (fm.type && rules.forbidden(fm.git_remote || '_unattributed')) return 'policy';
+  const refused = (noRepository(text) && keptFromBrain(text, rules.brain()) ? (rules.brain().id ? 'not-personal' : 'unreadable') : null) ?? rules.policy(text);
+  if (refused) return refused;
   return sessionExclusion(c, { startedAt: fm.session_started_at || fm.start_time, remote: fm.git_remote });
 }
 
@@ -365,7 +371,8 @@ export function purgeStagedTranscripts(home: string, c: TranscriptConsent): numb
     } catch {
       continue;
     }
-    if (pageExclusion(c, text, rules) === null) continue;
+    const excluded = pageExclusion(c, text, rules);
+    if (excluded === null || excluded === 'unreadable') continue;
     fs.rmSync(file, { force: true });
     removed++;
     const source = pageFrontmatter(text).source_path;
@@ -396,8 +403,9 @@ export interface GuardResult {
  * gstack-brain-sync's own, soft-reset to the upstream, unstage the excluded
  * pages and recommit, so nothing excluded is ever pushed. Otherwise block.
  * Under a scoped consent the excluded pages are also purged from disk (with
- * their fingerprints). Pages removed while consent is absent stay on disk and
- * are queued again, so they wait for consent like never-committed pages.
+ * their fingerprints). Pages removed while consent is absent, or while the brain
+ * or a policy can't be read, stay on disk and are queued again, so they wait like
+ * never-committed pages.
  */
 export function guardUnpublished(home: string, c: TranscriptConsent): GuardResult {
   if (!fs.existsSync(path.join(home, '.git'))) return { status: 'clean', removed: [] };
@@ -408,6 +416,7 @@ export function guardUnpublished(home: string, c: TranscriptConsent): GuardResul
   purgeStagedTranscripts(home, c);
   const inHead = new Set(git(home, ['ls-tree', '-r', '--name-only', 'HEAD', '--', 'transcripts']).out.split('\n').filter(Boolean));
   const excluded: string[] = [];
+  const waiting = new Set<string>();
   const rules = publishRules();
   for (const rel of touched) {
     let text: string | null = null;
@@ -416,7 +425,9 @@ export function guardUnpublished(home: string, c: TranscriptConsent): GuardResul
       const sha = git(home, ['log', '-n1', '--format=%H', '--diff-filter=AM', range, '--', rel]).out.trim();
       if (sha) text = git(home, ['show', `${sha}:${rel}`]).out;
     }
-    if (text !== null && pageExclusion(c, text, rules) !== null) excluded.push(rel);
+    const why = text === null ? null : pageExclusion(c, text, rules);
+    if (why !== null) excluded.push(rel);
+    if (why === 'not-consented' || why === 'unreadable') waiting.add(rel);
   }
   if (excluded.length === 0) return { status: 'clean', removed: [] };
   const authors = new Set(git(home, ['log', '--no-merges', '--format=%an', range]).out.split('\n').filter(Boolean));
@@ -442,10 +453,8 @@ export function guardUnpublished(home: string, c: TranscriptConsent): GuardResul
     const commit = spawnSync('git', ['-C', home, '-c', 'user.email=gstack@localhost', '-c', `user.name=${BRAIN_SYNC_AUTHOR}`, 'commit', '-q', '-m', `sync: rewritten without ${excluded.length} excluded transcript page(s) | ${ts}`], { encoding: 'utf-8', timeout: 30_000 });
     if (commit.status !== 0) return { status: 'blocked', removed: [], message: 'push blocked: could not recommit unpushed sync changes' };
   }
-  if (!c.affirmative) {
-    let seq = 0;
-    for (const rel of drop) if (fs.existsSync(path.join(home, rel))) enqueue(home, rel, ++seq);
-  }
+  let seq = 0;
+  for (const rel of drop) if (waiting.has(rel) && fs.existsSync(path.join(home, rel))) enqueue(home, rel, ++seq);
   return { status: 'rewritten', removed: excluded };
 }
 
