@@ -228,11 +228,11 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
     ] as const) {
       const n = flat(text);
       expect(n, label).not.toContain('Stop without asking approval if the pilot missed a bar');
-      expect(n, label).toContain('Stop the current run without asking full-run approval on a missed pilot bar, `status=budget_exhausted`, `worst_case_overrun > 0`, or `verdict=exceeds`');
+      expect(n, label).toContain('Stop at a missed bar, `status=budget_exhausted`, `worst_case_overrun > 0`, or `verdict=exceeds`');
       expect(n, label).toContain('pilot release --out <outdir> --attempt <attempt-id>');
       expect(n, label).toContain('never abandon the goal blindly and never lower a bar to manufacture a pass');
       expect(n, label).toContain('keep the failed pilot record and artifacts intact');
-      expect(n, label).toContain('never launch another priced pilot in the same run or unattended without owner approval');
+      expect(n, label).toContain('Never launch another priced pilot in the same run or unattended without owner approval');
       expect(n, label).toContain('remaining budget reduced by prior pilot `worst_case` spend');
       expect(n, label).toContain('treat it as an engineering lead');
     }

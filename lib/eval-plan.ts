@@ -4,7 +4,7 @@
  * policy-document fallback) priced from lib/pricing.ts, the `$0` stub-model
  * dry run over the real input file with its checklist, and the priced pilot
  * (n≈3) that reserves through lib/spend-ledger.ts, settles actual cost, and
- * extrapolates to the full run with an error band before the approval ask.
+ * extrapolates to the full run with an error band if the owner wants a projection.
  * Admission is an estimate: the price table excludes billing categories
  * (lib/pricing.ts), so the spend table always shows `unknown` charges and the
  * worst-case overrun (one in-flight call per worker) beside `spent`.
@@ -26,11 +26,11 @@ import { checkGateIntegrity, type GateIntegrityCheck } from './eval-gate-integri
 // ---------------------------------------------------------------------------
 // preregistration
 // ---------------------------------------------------------------------------
-export const PREREG_SECTIONS = ['Bars', 'Decisions', 'Arms', 'Comparison', 'Scoring', 'Pilot', 'Cost', 'Decoys', 'Stop rules', 'Held-out exposure'] as const;
+export const PREREG_SECTIONS = ['Bars', 'Decisions', 'Arms', 'Comparison', 'Scoring', 'Cost', 'Decoys', 'Stop rules', 'Held-out exposure'] as const;
 /** Sections added with the result checks; a preregistration frozen before them (`frozen:` before RESULT_CHECKS_SINCE) is not asked for them. */
 const RESULT_CHECK_SECTIONS: readonly string[] = ['Decisions', 'Scoring'];
 /** Sections added with the eval-loop checks (`frozen:` before LOOP_CHECKS_SINCE is not asked for them). */
-const LOOP_CHECK_SECTIONS: readonly string[] = ['Pilot', 'Cost'];
+const LOOP_CHECK_SECTIONS: readonly string[] = ['Cost'];
 /** `## Comparison`: `stack: loaded` when any arm loads gstack or another skill stack, `stack: none` with a `why:` otherwise. */
 export interface ComparisonCheck { stack: 'loaded' | 'none' | null; why: string | null; errors: string[] }
 /** `## No-gstack arm`, required when `stack: loaded`: one `<model>#no-gstack` Arms line per model, the inputs, prompt, panel and report it shares with the variants, and its masking, install and audit lines. */
@@ -64,20 +64,14 @@ export function preregTemplate(title = 'Eval preregistration'): string {
 ## Models
 <!-- Optional: every other model the run starts, as \`reader: <model>\` and \`simulator: <model>\` lines. R116 refuses gpt-4o, any model lib/pricing.ts marks \`superseded_by\` and an unpriced older generation of a priced family in every role, arms and the judge included, and names the replacement. \`vendor-default: <model> <system>\` keeps a competitor system's built-in model when that system (an arm) is tested as its vendor ships it; the check records it and the results must name it. -->
 
-## Pilot
-<!-- Uncounted, per arm, before its counted run: \`share: <at most 10>%\` of that arm's budget; \`counted: no\`; \`ran:\` how the arm's own outputs show the part under test ran; \`judge:\` the judge's label check on that arm's pilot outputs (with a model judge); \`supply:\` how the units are shown to be suppliable at the planned rate; \`units:\` every unit type the counted run uses, each drawn at least once; \`seed:\` the fixed seed for the draw order, independent of the number of workers. An arm that fails is fixed or left out, and reported as left out. -->
-
 ## Cost
-<!-- \`paid: $<the counted run's paid budget>\`; \`meter: <expected agent and machine spend, or $0>\`; \`ledger: <the private file where the actual cost and the decision it settled are written>\`. A public results page carries the decision, not the cost, unless the cost is the lesson. -->
-
-## Interim look
-<!-- Required when paid is above $500: \`at: 50%\` of the units; \`looks: 1\`; \`bounds: O'Brien-Fleming\` with the values (for one look at half: stop for effect at |z| >= 2.80, final |z| >= 1.98); \`futility: <the result at the look that stops the run>\`. No other look is taken. Delete this section when paid is $500 or less. -->${STAGE0_TEMPLATE}
+<!-- \`paid: $<the counted run's paid budget>\`; \`meter: <expected agent and machine spend, or $0>\`; \`ledger: <the private file where the actual cost and the decision it settled are written>\`. A public results page carries the decision, not the cost, unless the cost is the lesson. -->${STAGE0_TEMPLATE}
 
 ## Decoys
 <!-- Inputs the scorer must reject or score low; how many, how they were made, what a decoy pass proves. -->
 
 ## Stop rules
-<!-- When the run stops early: the spend cap, a bar missed on the pilot, a scorer below its bar, budget_exhausted. -->
+<!-- When the run stops early: the spend cap, a scorer below its bar, budget_exhausted. -->
 
 ## Held-out exposure
 <!-- Every held-out set this plan touches: | set | prior exposure (which runs, which models) | reservation (what this run may read) | -->
@@ -175,7 +169,7 @@ export function checkPrereg(text: string, readRun?: ReadRun): PreregCheck {
   const section = (name: string) => sectionBody(text, name);
   const receipts = { frozen: frozenDate(text), stage0: section('Stage 0'), gateIntegrity: section('Gate integrity'), scoring: section('Scoring'), bars: section('Bars'), readRun };
   const warnings = checkStage0(receipts.stage0, readRun).map(message => ({ section: 'Stage 0', message }));
-  const noLoop: LoopCheck = { paid: null, interim_required: false, errors: [], warnings };
+  const noLoop: LoopCheck = { paid: null, errors: [], warnings };
   if (isQuickLook(text)) {
     const quick = checkQuickLook(text, readRun);
     return { ok: !quick.errors.length, models: checkModelGenerations({ arms: [] }), present, missing, empty, comparison: { stack: null, why: null, errors: [] }, no_gstack: { required: false, ok: true, arms: [], problems: [] }, diagnostics: null, decisions: { outcomes: [], errors: [] }, scoring: { judge: null, labels: null, agreement: null, errors: [] }, frozen: frozenDate(text), grandfathered: exempt, loop: noLoop, loop_grandfathered: loopExempt, quick, gate_integrity: checkGateIntegrity({ ...receipts, paid: null, quick: true }) };
@@ -559,7 +553,7 @@ export function renderPilotReport(r: PilotReport): string {
     ...p.arms.map(a => `PILOT_ARM: arm=${a.arm} n=${a.n} per_item=${usd(a.per_item_usd)} sd=${usd(a.sd_usd)} projected=${usd(a.projected_usd)} band=${band(a.band_usd)}`),
     ...r.seat_metered.map(s => `PILOT_SEAT_METERED: arm=${s.arm} calls=${s.calls} settled=${s.settled} (declared seat-metered: no incremental charge, outside the cap and the projection; usage-limited)`),
     `PILOT_PROJECTION: items=${p.total} known_arms=${p.arms.filter(a => a.per_item_usd !== null).length}/${p.arms.length} per_item=${usd(p.per_item_usd)} sd=${usd(p.sd_usd)} projected=${usd(p.projected_usd)} band=${band(p.band_usd)} cap=$${r.record.cap_usd.toFixed(2)} verdict=${p.verdict}`,
-    p.verdict === 'unknown' ? `APPROVAL: not ready — ${notReady}; then rerun report` : `APPROVAL: run ${p.total} items at projected ${usd(p.projected_usd)} (95% band ${usd(p.band_usd![0])}–${usd(p.band_usd![1])}) under cap $${r.record.cap_usd.toFixed(2)}: ${p.verdict === 'within' ? 'fits; ask the owner before any further priced call' : 'EXCEEDS the cap; stop, raise the cap on purpose or cut arms or items'}`,
+    ...(p.verdict === 'unknown' ? [`Cost unknown: ${notReady}; then rerun report`] : p.verdict === 'exceeds' ? ['Stop: the projection exceeds the cap. Cut arms or items.'] : []),
   ].join('\n') + '\n';
 }
 

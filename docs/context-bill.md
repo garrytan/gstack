@@ -13,10 +13,10 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.4 KB (~2,153 tok) | 86.9 KB (~21,321 tok) | ~2,727 tok | ~2,760 tok (`/office-hours`) | 1.1 MB (~282,420 tok) | ~87,116 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 57 | 26.9 KB (~6,900 tok) | 1.2 MB (~287,753 tok) | ~4,272 tok | ~18,988 tok (`/design-review`) | 1.8 MB (~453,484 tok) | ~30,500 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 67 | 35.3 KB (~9,053 tok) | 1.2 MB (~309,074 tok) | ~3,193 tok | ~18,988 tok (`/design-review`) | 2.8 MB (~735,904 tok) | ~87,116 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 57 | 26.9 KB (~6,896 tok) | 1.1 MB (~287,028 tok) | ~4,272 tok | ~18,988 tok (`/design-review`) | 1.8 MB (~452,759 tok) | ~30,500 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 67 | 35.2 KB (~9,049 tok) | 1.2 MB (~308,349 tok) | ~3,193 tok | ~18,988 tok (`/design-review`) | 2.8 MB (~735,179 tok) | ~87,116 tok (`/gstack-ship` (`ship`)) |
 
-Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 56 opt-in skills omitted), cutting passive session-start frontmatter by ~6,826 tok (75%) vs all 67 shipped top-level skills (pack membership alone: 10 core vs 67 total is ~6,900 tok, 76%).
+Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 56 opt-in skills omitted), cutting passive session-start frontmatter by ~6,822 tok (75%) vs all 67 shipped top-level skills (pack membership alone: 10 core vs 67 total is ~6,896 tok, 76%).
 
 Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 409 B (~103 tok) passive, 15.9 KB (~3,857 tok) body (tracked separately from the 67 top-level skills).
 
@@ -70,12 +70,12 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/plan-tune` | opt-in | 529 B (~133 tok) | 32.8 KB (~7,993 tok); +1.4 KB preamble | 32.8 KB (~7,993 tok) | ~79,930 tok | ~199,825 tok | pending counted run |
 | `/codex` | opt-in | 392 B (~98 tok) | 32.0 KB (~7,805 tok); +1.4 KB preamble | 69.2 KB (~17,576 tok); +3 sections | ~78,050 tok | ~195,125 tok | pending counted run |
 | `/spec` | opt-in | 487 B (~122 tok) | 31.4 KB (~7,658 tok); +1.4 KB preamble | 64.8 KB (~16,444 tok); +1 section | ~76,580 tok | ~191,450 tok | pending counted run |
-| `/eval-plan` | opt-in | 487 B (~122 tok) | 30.2 KB (~7,370 tok); +1.4 KB preamble | 30.2 KB (~7,370 tok) | ~73,700 tok | ~184,250 tok | pending counted run |
 | `/design-html` | opt-in | 449 B (~113 tok) | 30.1 KB (~7,343 tok); +1.4 KB preamble | 54.0 KB (~13,620 tok); +4 sections | ~73,430 tok | ~183,575 tok | pending counted run |
 | `/browse` | opt-in | 411 B (~103 tok) | 29.9 KB (~7,280 tok) | 48.7 KB (~12,221 tok); +1 section | ~72,800 tok | ~182,000 tok | pending counted run |
 | `/canary` | opt-in | 368 B (~92 tok) | 28.6 KB (~6,989 tok); +1.4 KB preamble | 28.6 KB (~6,989 tok) | ~69,890 tok | ~174,725 tok | pending counted run |
 | `/captain` | opt-in | 513 B (~129 tok) | 28.5 KB (~6,953 tok); +1.4 KB preamble | 72.6 KB (~18,541 tok); +14 refs | ~69,530 tok | ~173,825 tok | pending counted run |
 | `/land-and-deploy` | opt-in | 403 B (~101 tok) | 27.8 KB (~6,800 tok); +1.4 KB preamble | 89.1 KB (~22,892 tok); +4 sections | ~68,000 tok | ~170,000 tok | pending counted run |
+| `/eval-plan` | opt-in | 472 B (~118 tok) | 27.2 KB (~6,645 tok); +1.4 KB preamble | 27.2 KB (~6,645 tok) | ~66,450 tok | ~166,125 tok | pending counted run |
 | `/benchmark` | opt-in | 402 B (~101 tok) | 26.0 KB (~6,319 tok) | 29.6 KB (~7,279 tok); +1 section | ~63,190 tok | ~157,975 tok | pending counted run |
 | `/gstack-upgrade` | opt-in | 294 B (~74 tok) | 23.5 KB (~5,724 tok) | 23.5 KB (~5,724 tok) | ~57,240 tok | ~143,100 tok | pending counted run |
 | `/scrape` | opt-in | 429 B (~108 tok) | 23.1 KB (~5,611 tok) | 23.1 KB (~5,611 tok) | ~56,110 tok | ~140,275 tok | pending counted run |

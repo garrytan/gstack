@@ -35,7 +35,7 @@ Conventions:
 - [/digital-twin](digital-twin/SKILL.md): Use when testing or verifying external APIs, webhooks, OAuth, billing, email, multi-service workers without live keys or mocks.
 - [/document-generate](document-generate/SKILL.md): Generate missing documentation from scratch for a feature, module, or entire project.
 - [/document-release](document-release/SKILL.md): Release documentation audit.
-- [/eval-plan](eval-plan/SKILL.md): Preregister a paid eval (bars, arms, decoys, stop rules), dry-run it at zero cost, then run a three-item priced pilot whose spend table gates approval.
+- [/eval-plan](eval-plan/SKILL.md): Run a private experiment within its approved budget, or check an eval before publishing numbers.
 - [/freeze](freeze/SKILL.md): Restrict file edits to a specific directory for the session.
 - [/gstack](SKILL.md): Picks the right gstack skill: planning, review, QA, shipping, docs, security or design.
 - [/gstack-ship](ship/SKILL.md): Ship it: merge the base, run tests, review the diff, bump VERSION and CHANGELOG, push and create a PR.

@@ -55,7 +55,7 @@ describe('prereg --check: the Diagnostics section', () => {
     const r = check(FILLED + diagnostics([['refusals', '2'], ['truncated', '1']]));
     expect(r.code).toBe(3);
     expect(r.ran).toBe(false);
-    expect(r.out).toContain('PREREG: ok present=10/10 stack=none diagnostics=2 file=');
+    expect(r.out).toContain('PREREG: ok present=9/9 stack=none diagnostics=2 file=');
     expect(r.out).toContain(`PREREG_COMMAND: summarizer="sh summarize.sh {fixture}" fixture=fixtures/synthetic records.jsonl cwd=${fs.realpathSync(repo)}`);
     expect(r.err).toContain('(REPO_COMMANDS_NOT_ALLOWED)');
     expect(r.out).not.toContain('PREREG_DIAGNOSTICS:');
@@ -105,7 +105,7 @@ describe('prereg --check: the Diagnostics section', () => {
     const r = check(FILLED + diagnostics([['refusals', 'two']], { summarizer: 'sh summarize.sh fixtures/x.jsonl' }), '--allow-repo-commands');
     expect(r.code).toBe(1);
     expect(r.ran).toBe(false);
-    expect(r.out).toContain('PREREG: incomplete present=10/10 stack=none diagnostics=invalid');
+    expect(r.out).toContain('PREREG: incomplete present=9/9 stack=none diagnostics=invalid');
     expect(r.err).toContain('diagnostics: row "| refusals | two |"');
     expect(r.err).toContain('diagnostics: the summarizer command never names the fixture ({fixture})');
     expect(r.err).toContain('diagnostics: no | diagnostic | expected | rows');
@@ -115,7 +115,7 @@ describe('prereg --check: the Diagnostics section', () => {
   test('without a Diagnostics section the check is unchanged; the template mentions the section without adding a heading', () => {
     const r = check(FILLED);
     expect(r.code).toBe(0);
-    expect(r.out).toBe(`PREREG: ok present=10/10 stack=none file=${path.join(repo, 'evals', 'prereg.md')}\nPREREG_WARN: stage 0: missing: no smoke run reported\nPREREG_WARN: gate-integrity: aa-noise: missing comparison of two identical arms\n`);
+    expect(r.out).toBe(`PREREG: ok present=9/9 stack=none file=${path.join(repo, 'evals', 'prereg.md')}\nPREREG_WARN: stage 0: missing: no smoke run reported\nPREREG_WARN: gate-integrity: aa-noise: missing comparison of two identical arms\n`);
     expect(parsePreregDiagnostics(FILLED)).toBeNull();
     expect(parsePreregDiagnostics(FILLED + '\n## Diagnostics\n<!-- none -->\n')).toBeNull();
     expect(preregTemplate()).toContain('## Diagnostics');

@@ -59,10 +59,8 @@ const MODEL_ROUTERS = /^(openrouter|vertex(ai)?|bedrock|azure|together(ai)?|fire
 
 /**
  * The eval-loop checks (docs/TESTING_INTERNALS.md#eval-loop-checks), dated
- * LOOP_CHECKS_SINCE: an uncounted pilot per arm of at most a tenth of its
- * budget that draws every unit type in a seeded order, a judge read per arm at
- * a stated effort, a cost line, one preregistered look at half the units for a
- * counted run above INTERIM_LOOK_ABOVE_USD, "smaller" scored with tests, and a
+ * LOOP_CHECKS_SINCE: judge agreement per arm at a stated effort, a cost
+ * line, optional early stopping, "smaller" scored with tests, and a
  * check that the task machine holds no answers. A quick look (`kind: quick
  * look`) is a three-line plan capped at QUICK_LOOK_MAX_USD that publishes no
  * number. A preregistration frozen before LOOP_CHECKS_SINCE keeps its rules.
@@ -70,8 +68,6 @@ const MODEL_ROUTERS = /^(openrouter|vertex(ai)?|bedrock|azure|together(ai)?|fire
 export const LOOP_CHECKS_SINCE = '2026-11-21';
 /** The Held-out exposure `grader:` line (H2): a plan frozen before this date keeps the rules it was frozen under. */
 export const GRADER_CHECK_SINCE = '2026-11-23';
-export const PILOT_MAX_SHARE_PCT = 10;
-export const INTERIM_LOOK_ABOVE_USD = 500;
 export const QUICK_LOOK_MAX_USD = 100;
 export const loopGrandfathered = (text: string) => { const d = frozenDate(text); return d !== null && d < LOOP_CHECKS_SINCE; };
 export const isQuickLook = (text: string) => /^\s*kind:\s*quick[- ]look\s*$/im.test(text);
@@ -94,7 +90,7 @@ export const QUICK_LOOK_VERDICTS = ['PROCEED', 'REVISE', 'KILL'] as const;
 /** Reads a file a plan names (a Stage-0 result), relative to the plan; null when it cannot be read. */
 export type ReadRun = (file: string) => string | null;
 export interface Stage0Run { spent_usd: number; activation_pct: number; baseline_pct: number; tasks: number }
-/** The `## Stage 0` section of the preregistration template, after the Interim look. */
+/** The `## Stage 0` section of the preregistration template. */
 export const STAGE0_TEMPLATE = `
 
 ## Stage 0
@@ -151,7 +147,7 @@ export function checkQuickLook(text: string, readRun?: ReadRun): QuickLookCheck 
   const kv = keyValues(text.split('\n'));
   const errors = (['question', 'decision', 'stop'] as const).filter(k => !filled(kv[k])).map(k => `no ${k}: line (a quick look is three lines: question, decision, stop rule)`);
   const cap = dollars(kv.cap);
-  if (cap === null || cap > QUICK_LOOK_MAX_USD) errors.push(`cap: needs a plain dollar amount (such as $100) of at most $${QUICK_LOOK_MAX_USD}; anything bigger is a counted run with a full preregistration`);
+  if (cap === null || cap > QUICK_LOOK_MAX_USD) errors.push(`cap: needs a plain dollar amount (such as $100) of at most $${QUICK_LOOK_MAX_USD}; use the approved private budget directly for a larger experiment`);
   const frozen = frozenDate(text);
   if (!(frozen !== null && frozen < STAGE0_CHECKS_SINCE)) for (const k of ['proceed', 'revise', 'kill'] as const) if (!filled(kv[k])) errors.push(`no ${k}: line (what a ${k.toUpperCase()} verdict does, written before the look starts)`);
   if (kv.verdict?.trim() && !(QUICK_LOOK_VERDICTS as readonly string[]).includes(kv.verdict!.trim().toUpperCase())) errors.push(`verdict: is one of ${QUICK_LOOK_VERDICTS.join(', ')}`);
@@ -167,7 +163,7 @@ export function checkQuickLook(text: string, readRun?: ReadRun): QuickLookCheck 
   return { cap, errors };
 }
 
-export interface LoopCheck { paid: number | null; interim_required: boolean; errors: Array<{ section: string; message: string }>; warnings: Array<{ section: string; message: string }> }
+export interface LoopCheck { paid: number | null; errors: Array<{ section: string; message: string }>; warnings: Array<{ section: string; message: string }> }
 export interface LoopSections { pilot: string[] | null; cost: string[] | null; interim: string[] | null; scoring: string[] | null; bars: string[] | null; arms: string[] | null; heldOut: string[] | null; frozen?: string | null }
 /** The dated eval-loop checks over a counted run's preregistration sections. */
 export function checkLoop(s: LoopSections): LoopCheck {
@@ -175,14 +171,7 @@ export function checkLoop(s: LoopSections): LoopCheck {
   const add = (section: string, message: string) => errors.push({ section, message });
   const scoring = keyValues(s.scoring ?? []);
   const modelJudge = filled(scoring.judge);
-  if (s.pilot?.length) {
-    const kv = keyValues(s.pilot);
-    const share = firstNumber(kv.share);
-    if (share === null || share <= 0 || share > PILOT_MAX_SHARE_PCT) add('Pilot', `share: each arm's pilot spends at most ${PILOT_MAX_SHARE_PCT}% of that arm's budget`);
-    if (!/^no\b/i.test(kv.counted ?? '')) add('Pilot', 'counted: no (pilot items never count toward the result)');
-    for (const [k, what] of [['ran', 'how the pilot shows, on each arm\'s own outputs, that the part under test ran'], ['supply', 'how the pilot shows the units can be supplied at the planned rate'], ['units', 'every unit type the counted run uses, each drawn at least once in the pilot'], ['seed', 'the fixed seed for the draw order, which does not depend on the number of workers']] as const) if (!filled(kv[k])) add('Pilot', `${k}: ${what}`);
-    if (modelJudge && !filled(kv.judge)) add('Pilot', 'judge: how the judge is checked against labels on each arm\'s pilot outputs');
-  }
+  if (s.pilot?.length && !/^no\b/i.test(keyValues(s.pilot).counted ?? '')) add('Pilot', 'counted: no (pilot items never count toward the result)');
   if (modelJudge) {
     if (!/^yes\b/i.test(scoring['per-arm'] ?? '')) add('Scoring', 'per-arm: yes (the judge\'s agreement is read on each arm\'s outputs, not pooled)');
     if (!filled(scoring.effort)) add('Scoring', 'effort: the reasoning effort set in the judge\'s start (left unset, it inherits its parent\'s)');
@@ -194,23 +183,19 @@ export function checkLoop(s: LoopSections): LoopCheck {
     if (!filled(cost.meter)) add('Cost', 'meter: the expected meter spend (agent and machine time), or $0');
     if (!filled(cost.ledger)) add('Cost', 'ledger: the private file where the actual cost and the decision it settled are written');
   }
-  const interim_required = paid !== null && paid > INTERIM_LOOK_ABOVE_USD;
-  if (interim_required) {
-    const kv = keyValues(s.interim ?? []);
-    if (!s.interim?.length) add('Interim look', `missing: a counted run above $${INTERIM_LOOK_ABOVE_USD} preregisters one look at half its units`);
-    else {
-      if (firstNumber(kv.at) !== 50) add('Interim look', 'at: 50% (the one look comes at half the units)');
-      if (firstNumber(kv.looks) !== 1) add('Interim look', 'looks: 1 (no other look is taken)');
-      if (!/o['’]?brien[- ]fleming/i.test(kv.bounds ?? '')) add('Interim look', 'bounds: O\'Brien-Fleming stop bounds, with their values');
-      if (!filled(kv.futility)) add('Interim look', 'futility: the result at the look that stops the run as unable to reach its bar');
-    }
+  if (s.interim?.length) {
+    const kv = keyValues(s.interim);
+    if (firstNumber(kv.at) !== 50) add('Interim look', 'at: 50% (the one look comes at half the units)');
+    if (firstNumber(kv.looks) !== 1) add('Interim look', 'looks: 1 (no other look is taken)');
+    if (!/o['’]?brien[- ]fleming/i.test(kv.bounds ?? '')) add('Interim look', 'bounds: O\'Brien-Fleming stop bounds, with their values');
+    if (!filled(kv.futility)) add('Interim look', 'futility: the result at the look that stops the run as unable to reach its bar');
   }
   if (SMALLER.test([...(s.arms ?? []), ...(s.bars ?? [])].join('\n')) && !(s.bars ?? []).some(l => /regression test/i.test(l))) add('Bars', 'an arm asks for a smaller change or less code, so "regression test added" is a co-primary bar (a shorter diff can come from skipping the test)');
   const answers = (s.heldOut ?? []).map(l => /^\s*(?:[-*]\s+)?answers(?: on the task machine)?:(.*)$/i.exec(l)?.[1]).find(v => v !== undefined);
   if (s.heldOut?.length && !filled(answers?.trim().replace(/^`(.*)`$/, '$1'))) add('Held-out exposure', 'answers: how each task machine was checked, before any session, for answers the agent could read there');
   const grader = (s.heldOut ?? []).map(l => /^\s*(?:[-*]\s+)?grader:(.*)$/i.exec(l)?.[1]?.trim().replace(/^`(.*)`$/, '$1')).find(v => v !== undefined);
   if (s.heldOut?.length && !(s.frozen && s.frozen < GRADER_CHECK_SINCE) && !(grader && (/^none\b/i.test(grader) || filled(grader)))) add('Held-out exposure', 'grader: how a grader that runs git in the agent\'s repo treats that repo as hostile (eval-plan/SKILL.md, "A grader treats the agent\'s repo as hostile"), or none when no grader runs git there');
-  return { paid, interim_required, errors, warnings: [] };
+  return { paid, errors, warnings: [] };
 }
 
 /**

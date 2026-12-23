@@ -194,7 +194,7 @@ describe('gstack-eval-plan prereg --check', () => {
   test('a loaded comparison without the arm: one PREREG line out of 10, PREREG_NO_GSTACK_ARM on stderr, exit 1', () => {
     const r = run(BASE + VARIANTS + LOADED);
     expect(r.code).toBe(1);
-    expect(r.out).toMatch(/^PREREG: incomplete present=10\/10 stack=loaded no_gstack_arm=missing file=/m);
+    expect(r.out).toMatch(/^PREREG: incomplete present=9\/9 stack=loaded no_gstack_arm=missing file=/m);
     expect(r.err).toContain('missing section');
     expect(r.err).toContain('(PREREG_NO_GSTACK_ARM)');
     expect(r.err).not.toContain('(PREREG_INCOMPLETE)');
@@ -218,9 +218,9 @@ describe('gstack-eval-plan prereg --check', () => {
   test('complete: PREREG: ok with stack=loaded no_gstack_arm=ok; an opt-out prints stack=none', () => {
     const ok = run(BASE + VARIANTS + LOADED + NO_GSTACK());
     expect(ok.code, ok.out + ok.err).toBe(0);
-    expect(ok.out).toMatch(/^PREREG: ok present=10\/10 stack=loaded no_gstack_arm=ok file=/m);
+    expect(ok.out).toMatch(/^PREREG: ok present=9\/9 stack=loaded no_gstack_arm=ok file=/m);
     const none = run(BASE + ARMS('claude-opus-5-5') + '\n## Comparison\nstack: none\nwhy: scorer calibration\n');
     expect(none.code, none.out + none.err).toBe(0);
-    expect(none.out).toMatch(/^PREREG: ok present=10\/10 stack=none file=/m);
+    expect(none.out).toMatch(/^PREREG: ok present=9\/9 stack=none file=/m);
   });
 });

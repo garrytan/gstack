@@ -1,0 +1,1 @@
+`/eval-plan` can now run private experiments within an approved budget without a written plan, a formal pilot, a halfway check or another approval. Published comparisons still check the grader and keep test calls out of the score.

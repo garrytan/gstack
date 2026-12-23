@@ -289,6 +289,9 @@ describe('priced pilot', () => {
     expect(report.projection.verdict).toBe('within');
     const text = renderPilotReport(report);
     expect(text).toContain('PILOT:');
+    expect(text).toContain('verdict=within');
+    expect(text).not.toContain('APPROVAL:');
+    expect(text).not.toContain('ask the owner');
     expect(renderSpendTable(report.spend, 10)).toContain('cap');
   });
 
