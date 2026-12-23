@@ -44,9 +44,9 @@ afterAll(() => {
   fs.rmSync(TMP, { recursive: true, force: true });
 });
 
-function runAutoplan(args: string[], extraEnv: Record<string, string> = {}) {
+function runAutoplan(args: string[], extraEnv: Record<string, string> = {}, cwd = ROOT) {
   return spawnSync('bun', [...bunIsolationArgs(), AUTOPLAN_BIN, ...args], {
-    cwd: ROOT,
+    cwd,
     encoding: 'utf8',
     timeout: 60_000,
     env: { ...process.env, GSTACK_OFFLINE: '1', ...extraEnv },
@@ -1368,4 +1368,164 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
     expect(lateCallAfterInv.escalate_open_forks_to_gate).toBe(false);
     expect(forkTracker.toSnapshot(4_000).open_forks).toEqual([]);
   });
+
+  const makeLeanEscalationFixtures = () => {
+    const emptyGitConfig = path.join(TMP, 'rt2-empty-gitconfig');
+    if (!fs.existsSync(emptyGitConfig)) fs.writeFileSync(emptyGitConfig, '');
+    const gitIsoEnv = { ...process.env, GIT_CONFIG_GLOBAL: emptyGitConfig, GIT_CONFIG_NOSYSTEM: '1' };
+    const git = (cwd: string, ...args: string[]) => {
+      const r = spawnSync(
+        'git',
+        ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args],
+        { cwd, encoding: 'utf8', timeout: 30_000, env: gitIsoEnv },
+      );
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout;
+    };
+    const initStandaloneRepo = (name: string): string => {
+      const repoDir = path.join(TMP, name, 'repo');
+      fs.mkdirSync(path.join(repoDir, 'lib'), { recursive: true });
+      git(repoDir, 'init', '-q', '-b', 'main');
+      fs.writeFileSync(path.join(repoDir, 'lib', 'worker.ts'), 'export const retry = () => 1;\n');
+      git(repoDir, 'add', '.');
+      git(repoDir, 'commit', '-q', '-m', 'seed');
+      git(repoDir, 'checkout', '-q', '-b', 'feature');
+      return repoDir;
+    };
+    const writeHighRiskDraft = (repoDir: string): string => {
+      const mig = path.join(repoDir, 'src', 'db', 'migrate.sql');
+      fs.mkdirSync(path.dirname(mig), { recursive: true });
+      fs.writeFileSync(mig, 'DROP TABLE auth_tokens;\n');
+      return mig;
+    };
+    const listAutoplanEngDirs = (dir: string): string[] =>
+      fs.existsSync(dir) ? fs.readdirSync(dir).filter(e => e.startsWith('autoplan-eng-')).sort() : [];
+    const badLeanPlan = [
+      '## Implementation plan',
+      'Introduce a new exporter worker that batches spans with retry backoff in lib/worker.ts and lib/backoff.ts.',
+      '## Prior art & build-vs-reuse',
+      '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| snippet-lead | search_snippet | verified_live | - | - | no | - |',
+      '## Review record',
+    ].join('\n');
+    const goodLeanPlan = [
+      '## Implementation plan',
+      'Introduce a new exporter worker that batches spans with retry backoff in lib/worker.ts and lib/backoff.ts.',
+      '## Prior art & build-vs-reuse',
+      '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| backoff-spec | spec_or_doc | verified_live | https://example.org/backoff-spec | 200 | no | - |',
+      '## Review record',
+    ].join('\n');
+    return { initStandaloneRepo, writeHighRiskDraft, listAutoplanEngDirs, badLeanPlan, goodLeanPlan };
+  };
+
+  test('15a. Fresh lean next --kind feature refuses high-risk draft escalation atomically with no leaked autoplan-eng-* folder, journal entry, or state, and same-command retry works (p2/red-team#2)', () => {
+    const { initStandaloneRepo, writeHighRiskDraft, listAutoplanEngDirs, badLeanPlan, goodLeanPlan } = makeLeanEscalationFixtures();
+    const repoA = initStandaloneRepo('rt2-fresh');
+    writeHighRiskDraft(repoA);
+    const planA = writePlan('rt2-fresh-plan.md', badLeanPlan);
+    const freshOut = path.join(TMP, 'rt2-fresh', 'out');
+    const freshCmd = ['next', '--kind', 'feature', '--out', freshOut, '--plan', planA, '--base', 'main', '--no-ui', '--no-dx', '--no-outside'];
+
+    const freshFail = runAutoplan(freshCmd, {}, repoA);
+    expect(freshFail.status).toBe(3);
+    expect(listAutoplanEngDirs(freshOut)).toEqual([]);
+    expect(fs.existsSync(path.join(freshOut, 'attempts.jsonl'))).toBe(false);
+    expect(fs.existsSync(path.join(freshOut, 'run.json'))).toBe(false);
+    expect(freshFail.stderr).toContain('PRIOR_ART_CHECK_FAILED');
+    expect(freshFail.stderr).not.toContain('PLAN_SECTIONS_INVALID');
+
+    fs.writeFileSync(planA, goodLeanPlan);
+    const freshRetry = runAutoplan(freshCmd, {}, repoA);
+    expect(freshRetry.status, freshRetry.stderr).toBe(0);
+    const freshState = JSON.parse(fs.readFileSync(path.join(freshOut, 'run.json'), 'utf8'));
+    expect(freshState.prior_art.tier).toBe('deep');
+    expect(freshState.crossfire.size_risk).toBe('high_risk_irreversible');
+    expect(freshState.phases.eng?.snapshot).toBeTruthy();
+  }, 30_000);
+
+  test('15b. Existing lean run openPhase refusal leaves no locked autoplan-eng-* folder, no journal entry, and no state mutation, blocks bad revise, and same-command retry works (p2/red-team#2)', () => {
+    const { initStandaloneRepo, writeHighRiskDraft, listAutoplanEngDirs, badLeanPlan, goodLeanPlan } = makeLeanEscalationFixtures();
+    const repoB = initStandaloneRepo('rt2-openphase');
+    const badPlanB = writePlan('rt2-openphase-bad.md', badLeanPlan);
+    const goodPlanB = writePlan('rt2-openphase-good.md', goodLeanPlan);
+    const openOut = path.join(TMP, 'rt2-openphase', 'out');
+    const initState = initRun({
+      plan: badPlanB,
+      out: openOut,
+      cwd: repoB,
+      kind: 'feature',
+      base: 'main',
+      scope: { ui: false, dx: false },
+      outsideEnabled: false,
+    });
+    expect(initState.prior_art?.tier).toBe('standard');
+    expect(initState.crossfire?.size_risk).toBe('small_reversible');
+    expect(initState.phases.eng?.snapshot).toBeUndefined();
+
+    const beforeEntries = fs.readdirSync(openOut).sort();
+    const beforeRunJson = fs.readFileSync(path.join(openOut, 'run.json'), 'utf8');
+    const beforeJournal = fs.readFileSync(path.join(openOut, 'attempts.jsonl'), 'utf8');
+
+    writeHighRiskDraft(repoB);
+    const openNextCmd = ['next', '--out', openOut];
+    const openFail = runAutoplan(openNextCmd, {}, repoB);
+    expect(openFail.status).toBe(3);
+    expect(listAutoplanEngDirs(openOut)).toEqual([]);
+    expect(fs.readdirSync(openOut).sort()).toEqual(beforeEntries);
+    expect(fs.readFileSync(path.join(openOut, 'attempts.jsonl'), 'utf8')).toBe(beforeJournal);
+    expect(fs.readFileSync(path.join(openOut, 'attempts.jsonl'), 'utf8')).not.toContain('crossfire_escalated');
+    expect(fs.readFileSync(path.join(openOut, 'run.json'), 'utf8')).toBe(beforeRunJson);
+    expect(openFail.stderr).toContain('PRIOR_ART_CHECK_FAILED');
+    expect(openFail.stderr).not.toContain('PLAN_SECTIONS_INVALID');
+
+    const badRevise = runAutoplan(['revise', '--out', openOut, '--plan', badPlanB], {}, repoB);
+    expect(badRevise.status).toBe(3);
+    expect(badRevise.stderr).toContain('PRIOR_ART_CHECK_FAILED');
+    expect(fs.readdirSync(openOut).sort()).toEqual(beforeEntries);
+    expect(fs.readFileSync(path.join(openOut, 'attempts.jsonl'), 'utf8')).toBe(beforeJournal);
+    expect(fs.readFileSync(path.join(openOut, 'run.json'), 'utf8')).toBe(beforeRunJson);
+
+    const goodRevise = runAutoplan(['revise', '--out', openOut, '--plan', goodPlanB], {}, repoB);
+    expect(goodRevise.status, goodRevise.stderr).toBe(0);
+    const openRetryAfterRevise = runAutoplan(openNextCmd, {}, repoB);
+    expect(openRetryAfterRevise.status, openRetryAfterRevise.stderr).toBe(0);
+    const openStateAfter = JSON.parse(fs.readFileSync(path.join(openOut, 'run.json'), 'utf8'));
+    expect(openStateAfter.prior_art.tier).toBe('deep');
+    expect(openStateAfter.crossfire.size_risk).toBe('high_risk_irreversible');
+    expect(openStateAfter.phases.eng?.snapshot).toBeTruthy();
+
+    // Reverting the high-risk draft after an openPhase refusal and re-running the exact same next command also works.
+    const repoC = initStandaloneRepo('rt2-openphase-revert');
+    const openOutRevert = path.join(TMP, 'rt2-openphase-revert', 'out');
+    initRun({
+      plan: badPlanB,
+      out: openOutRevert,
+      cwd: repoC,
+      kind: 'feature',
+      base: 'main',
+      scope: { ui: false, dx: false },
+      outsideEnabled: false,
+    });
+    const revertBeforeEntries = fs.readdirSync(openOutRevert).sort();
+    const revertBeforeRunJson = fs.readFileSync(path.join(openOutRevert, 'run.json'), 'utf8');
+    const revertBeforeJournal = fs.readFileSync(path.join(openOutRevert, 'attempts.jsonl'), 'utf8');
+
+    const migC = writeHighRiskDraft(repoC);
+    const revertFail = runAutoplan(['next', '--out', openOutRevert], {}, repoC);
+    expect(revertFail.status).toBe(3);
+    expect(listAutoplanEngDirs(openOutRevert)).toEqual([]);
+    expect(revertFail.stderr).toContain('PRIOR_ART_CHECK_FAILED');
+    expect(fs.readdirSync(openOutRevert).sort()).toEqual(revertBeforeEntries);
+    expect(fs.readFileSync(path.join(openOutRevert, 'attempts.jsonl'), 'utf8')).toBe(revertBeforeJournal);
+    expect(fs.readFileSync(path.join(openOutRevert, 'run.json'), 'utf8')).toBe(revertBeforeRunJson);
+
+    fs.rmSync(migC);
+    const revertRetry = runAutoplan(['next', '--out', openOutRevert], {}, repoC);
+    expect(revertRetry.status, revertRetry.stderr).toBe(0);
+    const revertStateAfter = JSON.parse(fs.readFileSync(path.join(openOutRevert, 'run.json'), 'utf8'));
+    expect(revertStateAfter.phases.eng?.snapshot).toBeTruthy();
+  }, 30_000);
 });
