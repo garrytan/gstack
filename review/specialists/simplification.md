@@ -38,6 +38,7 @@ considered whether all these validation rules are needed at this stage?"
 - Single-implementation interfaces, factories with one product, wrappers that only delegate
 - Files exporting one thing, dead flags and config, hand-rolled stdlib
 - Manual loops that a built-in expresses in one line (≥5 lines saved only)
+- Only when the product relies on an LLM at runtime, which you decide by reading the project: hand-written rules that guess meaning, intent, relevance or tone, where that model could judge instead (`delete`). Code stays for what has one right answer, or is too fast or frequent for a model call. Otherwise, don't mention this.
 
 ## Suppressions — DO NOT flag these (inherited from the main checklist, binding here)
 
