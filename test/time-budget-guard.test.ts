@@ -526,8 +526,12 @@ describe('bin/gstack-review-log --skip-record fast path', () => {
 });
 
 describe('skill-contract TIME_BUDGET handling and tamper resistance', () => {
+  // An installed /review from before the short review lists both readers; the checker still judges its transcripts.
+  const readers = `    - { id: cross-cutting, kind: agent_dispatch, match: authorized defensive-security review, task_name: cross-cutting }
+    - { id: outside-voice, kind: outside_voice, pass: edge-case }
+`;
   const realReviewContract = () => {
-    const fm = readFrontmatter(path.join(ROOT, 'review', 'SKILL.md')) ?? '';
+    const fm = (readFrontmatter(path.join(ROOT, 'review', 'SKILL.md')) ?? '').replace('  items:\n', m => m + readers);
     const parsed = parseContract(fm);
     if (!parsed || !('contract' in parsed)) throw new Error('review/SKILL.md has invalid contract');
     return parsed.contract;

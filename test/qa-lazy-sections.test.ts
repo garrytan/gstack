@@ -55,76 +55,7 @@ beforeAll(async () => {
 afterAll(() => fs.rmSync(owned, { recursive: true, force: true }));
 
 describe('QA-only cross-host lazy rendering', () => {
-  test('Codex review records both reviewers without waiving QA completion', () => {
-    const codex = ALL_HOST_CONFIGS.find(host => host.name === 'codex')!;
-    const reviewDir = path.join(rendered, codex.hostSubdir, 'skills/gstack-review');
-    const text = fs.readFileSync(path.join(reviewDir, 'SKILL.md'), 'utf8')
-      + '\n' + fs.readFileSync(path.join(reviewDir, 'sections/full-workflow.md'), 'utf8');
-    const record = fs.readFileSync(path.join(reviewDir, 'sections/full-workflow.md'), 'utf8');
-    const recordFlat = record.slice(record.indexOf('## Step 5.8: Persist Eng Review result')).replace(/\s+/g, ' ');
-    expect(text).not.toContain('### Dispatch specialists');
-    expect(text).not.toContain('SPECIALIST REVIEW: N findings');
-    expect(recordFlat).toContain("Use Step 4.6's `specialists` object unchanged");
-    expect(recordFlat).toContain('true only when the cross-cutting review and the outside voice finish');
-    expectMentions(recordFlat, [['not', 'completion', 'evidence']], 'record');
-    expectMentions(recordFlat, [['not', 'inconclusive', 'required']], 'record');
-    expect(recordFlat).toContain('`/gstack-ship` named-risk acceptance cannot complete `/review`');
-    expectTokens(recordFlat, ['`issues_found`'], 'record');
-    expect(recordFlat).toContain('State INCOMPLETE if `COMPLETED` is false, even when N=0');
-  });
-
   for (const host of ALL_HOST_CONFIGS) {
-    test(`${host.name} review loads QA methods before the reviewers run and reuses them before probes`, () => {
-      const directory = host.name === 'claude' ? 'review' : `${host.hostSubdir}/skills/gstack-review`;
-      const entryText = fs.readFileSync(path.join(rendered, directory, 'SKILL.md'), 'utf8');
-      const text = fs.readFileSync(path.join(rendered, directory, 'sections/full-workflow.md'), 'utf8');
-      const start = text.indexOf('## Step 4: Prepare QA, then run the two reviewers');
-      const core = text.indexOf('Then run Step 4 (Cross-cutting review) and Step 4.8 (outside voice)', start);
-      const exploration = text.indexOf('### Step 4.7: Exploratory QA', core);
-      expect(start).toBeGreaterThan(-1);
-      expect(core).toBeGreaterThan(start);
-      expect(exploration).toBeGreaterThan(core);
-      const preparation = text.slice(start, core);
-      const loop = preparation.indexOf('sections/exploratory.md');
-      expect(loop).toBeGreaterThan(-1);
-      expect(preparation).toContain('Step 4 is read-only: defer charters, setup and probes to Step 4.7');
-      expect(preparation).not.toContain('sections/system-functional.md');
-      const qaDirectory = host.name === 'claude' ? 'qa' : `${host.hostSubdir}/skills/gstack-qa`;
-      const shared = fs.readFileSync(path.join(rendered, qaDirectory, 'sections/exploratory.md'), 'utf8');
-      const scope = shared.indexOf('Read `sections/scope.md`');
-      const selection = shared.indexOf('in full and select the surfaces');
-      const methods = shared.indexOf('Read `sections/system-functional.md`');
-      expect(scope).toBeGreaterThan(-1);
-      expect(selection).toBeGreaterThan(scope);
-      expect(methods).toBeGreaterThan(selection);
-      expect(shared).toContain('**Browser surfaces only:**');
-      expect(preparation).not.toContain('sections/browser-setup.md');
-      expect(shared).toContain('sections/qa-patterns.md');
-      expect(preparation.replace(/\s+/g, ' ')).toContain('Step 4 is read-only: defer charters, setup and probes to Step 4.7');
-      expect(shared.indexOf('Write a **charter**')).toBeGreaterThan(methods);
-      expectMentions(shared, [['do not', 'invocation', 'completed']], 'shared');
-      const qa = text.slice(exploration, text.indexOf('## Step 5: Fix-First Review', exploration));
-      const charter = qa.indexOf('**1. Set the charter and isolation.**');
-      const readiness = qa.indexOf('**2. Check readiness and list required checks.**');
-      const setup = qa.indexOf("Read QA's `sections/browser-setup.md`");
-      const probes = qa.indexOf('**3. Run smoke and plan checks.**');
-      expect(charter).toBeGreaterThan(-1);
-      expect(readiness).toBeGreaterThan(charter);
-      expect(setup).toBeGreaterThan(readiness);
-      expect(probes).toBeGreaterThan(setup);
-      expectMentions(qa.slice(charter, readiness).replace(/\s+/g, ' '), [['before', 'isolation/permission', 'preflight']], 'section');
-      const flat = qa.replace(/\s+/g, ' ');
-      expectMentions(flat, [['only', 'tools/session/target/ownership', 'otherwise']], 'flat');
-      expectMentions(flat, [['never', 'bootstrap', 'install']], 'flat');
-      expect(flat).toContain('Functional-only skips browser setup');
-      if (usesLazySections(host.name, 'review')) {
-        const index = entryText.slice(entryText.indexOf('## Section index'), entryText.indexOf('## Step 1:'));
-        expect(index.indexOf('Select surfaces and read QA methods')).toBeLessThan(index.indexOf('sections/review-army.md'));
-      } else {
-        expect(entryText).not.toContain('## Section index');
-      }
-    });
-
     for (const skill of QA_SKILLS) {
       test(`${host.name} ${skill} resolves a passive manifest without inlining its body`, () => {
         const ctx = context(host.name, skill);
@@ -229,7 +160,6 @@ describe('QA-only cross-host lazy rendering', () => {
         'never recorded buggy output', 'changed adjacent behavior', 'Preserve the prior report',
         'fixed, still failing and new findings', 'Missing safe replay inputs block affected probes',
         'never count as passes', "Mixed runs apply each surface's mode separately",
-        "bounded smoke and explicit plan checks, not Full exploration",
       ]) expect(modes).toContain(contract);
       expect(functional.indexOf('## Functional modes')).toBeLessThan(functional.indexOf('## Execute and retain evidence'));
       for (const skill of QA_SKILLS) {
@@ -276,47 +206,6 @@ describe('QA-only cross-host lazy rendering', () => {
       expect(browser).not.toContain('## Functional modes');
     });
 
-    test(`${host.name} caller-relative QA resources resolve within the generated installation`, () => {
-      const base = host.name === 'claude' ? rendered : path.join(rendered, host.hostSubdir, 'skills');
-      const prefix = host.name === 'claude' ? '' : 'gstack-';
-      for (const caller of ['review', 'ship']) {
-        const dir = path.join(base, `${prefix}${caller}`);
-        const body = fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8')
-          + fs.readFileSync(path.join(dir, caller === 'ship' ? 'sections/review-army.md' : 'sections/full-workflow.md'), 'utf8');
-        expect(body).toContain(`From the installed /${caller} SKILL.md's directory`);
-        expect(body).toContain(`Read \`../${prefix}qa/sections/exploratory.md\` in full`);
-        const scopeTarget = path.resolve(dir, `../${prefix}qa/sections/scope.md`);
-        expect(fs.realpathSync(scopeTarget)).toBe(path.join(base, `${prefix}qa/sections/scope.md`));
-        const target = path.resolve(dir, `../${prefix}qa/sections/exploratory.md`);
-        expect(fs.realpathSync(target)).toBe(path.join(base, `${prefix}qa/sections/exploratory.md`));
-        expect(fs.readFileSync(target, 'utf8')).toContain('# Shared exploratory QA');
-        expect(fs.readFileSync(target, 'utf8')).toContain(sectionPath(context(host.name, 'qa'), 'qa', 'scope'));
-        expect(fs.readFileSync(scopeTarget, 'utf8')).toContain('Select **browser**, **functional**');
-        if (host.name === 'claude') {
-          expect(body).toContain(`If the caller directory is prefixed \`gstack-${caller}\``);
-          expect(body).toContain('use `../gstack-qa/sections/exploratory.md` instead');
-          if (caller === 'review') {
-            expectMentions(body, [['do not', 'installation', 'unresolved']], 'body');
-            expectMentions(body, [['never', 'installation', 'product']], 'body');
-            expect(body).toContain('Missing/unreadable assets block required QA');
-          }
-          const registry = path.join(owned, 'prefixed-callers', caller);
-          fs.mkdirSync(path.join(registry, `gstack-${caller}`), { recursive: true });
-          fs.cpSync(path.join(base, 'qa'), path.join(registry, 'gstack-qa'), { recursive: true });
-          const prefixedTarget = path.resolve(registry, `gstack-${caller}`, '../gstack-qa/sections/exploratory.md');
-          const prefixedScope = path.resolve(registry, `gstack-${caller}`, '../gstack-qa/sections/scope.md');
-          expect(fs.readFileSync(prefixedScope, 'utf8')).toBe(fs.readFileSync(scopeTarget, 'utf8'));
-          expect(fs.readFileSync(prefixedTarget, 'utf8')).toBe(fs.readFileSync(target, 'utf8'));
-          expect(fs.existsSync(path.resolve(registry, `gstack-${caller}`, '../qa/sections/exploratory.md'))).toBe(false);
-          if (caller === 'ship') expect(body).toContain('use `../gstack-qa/sections/exploratory.md` instead when that file exists');
-          const mixed = path.join(owned, 'mixed-callers', caller);
-          fs.mkdirSync(path.join(mixed, `gstack-${caller}`), { recursive: true });
-          fs.cpSync(path.join(base, 'qa'), path.join(mixed, 'qa'), { recursive: true });
-          expect(fs.existsSync(path.resolve(mixed, `gstack-${caller}`, '../gstack-qa/sections/exploratory.md'))).toBe(false);
-          expect(fs.readFileSync(path.resolve(mixed, `gstack-${caller}`, '../qa/sections/exploratory.md'), 'utf8')).toBe(fs.readFileSync(target, 'utf8'));
-        }
-      }
-    });
   }
 
   test('freshly rendered QA modes retain the fixed parity and prompt-size limits', () => {

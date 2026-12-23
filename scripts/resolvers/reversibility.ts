@@ -7,7 +7,7 @@ import type { TemplateContext } from './types';
  *   - Default lean hot-path preamble stub (sections/preamble.md across all tier 2+ skills,
  *     covering default AskUserQuestion decision prompts and default quick /review)
  *   - Full AskUserQuestion / owner-card format (references/preamble-full.md & full preamble)
- *   - /plan-eng-review, /review, and /gstack-ship skeletons + decision sections
+ *   - /plan-eng-review and /gstack-ship skeletons + decision sections
  */
 const RECOVERABLE_SPEED_PRINCIPLE = 'Move fast where you can recover';
 
@@ -31,9 +31,8 @@ const SHARED_DECISION_GUIDANCE = [
   '- **Plain English, controls intact:** Explain user consequences in plain English (no internal jargon or acronyms on owner cards) and preserve human decisions, existing mandatory controls, and requirements — no new gate and no skipping required approvals.',
 ].join('\n');
 
-const ROLE_NOTES: Record<'plan' | 'review' | 'ship', string> = {
+const ROLE_NOTES: Record<'plan' | 'ship', string> = {
   plan: '- **In engineering review:** Weigh option risk, proof depth, and scope recommendations by user-harm reversibility without inventing new gates or dropping required coverage.',
-  review: '- **In pre-landing review:** Keep verified CRITICAL defects blocking and mandatory controls intact; apply reversibility judgment when prioritizing fixes, framing ASK tradeoffs, and avoiding extra ceremony on bounded, recoverable behavior issues.',
   ship: '- **In shipping:** Keep every required test, review, and approval gate intact; state user-harm reversibility in plain English whenever surfacing release risks, trade-offs, or unresolved choices.',
 };
 
@@ -46,5 +45,5 @@ export function generateRecoverableSpeed(_ctx: TemplateContext, args?: string[])
   if (Object.hasOwn(ROLE_NOTES, mode)) {
     return `${SHARED_DECISION_GUIDANCE}\n${ROLE_NOTES[mode as keyof typeof ROLE_NOTES]}`;
   }
-  throw new Error(`RECOVERABLE_SPEED: unknown mode "${mode}" (expected compact, plan, review, or ship)`);
+  throw new Error(`RECOVERABLE_SPEED: unknown mode "${mode}" (expected compact, plan, or ship)`);
 }

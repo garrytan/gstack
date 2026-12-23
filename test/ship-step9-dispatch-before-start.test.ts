@@ -139,7 +139,7 @@ describe('/gstack-ship Step 9 & Step 11 dispatch-before-start ordering (#5497)',
 
     // Sanity check: reviewer brief cuts remain intact.
     const bodies = sectionTexts(ROOT);
-    expect(Object.keys(bodies).sort()).toEqual(['fixtures', 'framing', 'native', 'outside', 'redTeam', 'specialist']);
+    expect(Object.keys(bodies).sort()).toEqual(['fixtures', 'framing', 'outside', 'redTeam']);
   }, 120_000);
 });
 

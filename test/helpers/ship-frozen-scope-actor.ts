@@ -63,7 +63,7 @@ export async function shipFrozenScopeWorkflow() {
     const generated = await runGeneration({ host: 'claude', outputRoot: rendered, contentLinkRoot: null, log: () => {} });
     if (generated.exitCode !== 0) throw new Error('Ship fixture generation failed');
     const army = read(path.join(rendered, 'ship/sections/review-army.md'));
-    return section(army, '## Step 9.4: Fix-First and persistence', '**Required-probe parent gate:**');
+    return section(army, '## Step 9.4: Fix-First and persistence', '**Required-check gate:**');
   } finally { fs.rmSync(rendered, { recursive: true, force: true }); }
 }
 

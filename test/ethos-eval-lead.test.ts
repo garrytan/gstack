@@ -167,7 +167,7 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
     }
   });
 
-  test('ship measure, build-check, review full-workflow, codex, eval-plan, and policy docs remove conflicting failure-path prose', () => {
+  test('ship measure, build-check, codex, eval-plan, and policy docs remove conflicting failure-path prose', () => {
     for (const [label, text] of [
       ['ship measure tmpl', read('ship/sections/measure.md.tmpl')],
       ['ship measure claude', read('ship/sections/measure.md')],
@@ -192,16 +192,6 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
       expect(n, label).toContain('failing check/error count stops shrinking, or the same root cause recurs after testing its premise');
       expect(n, label).toContain('treat the failure as an engineering lead');
       expect(n, label).toContain('Never override an explicit user hold.');
-    }
-
-    for (const [label, text] of [
-      ['review full-workflow tmpl', read('review/sections/full-workflow.md.tmpl')],
-      ['review full-workflow claude', read('review/sections/full-workflow.md')],
-      ['review full-workflow codex', readCodex('.agents/skills/gstack-review/sections/full-workflow.md')],
-    ] as const) {
-      const n = flat(text);
-      expect(n, label).toContain('Treat recurring defects as an engineering lead');
-      expect(n, label).toContain('explicit user hold');
     }
 
     for (const rel of [

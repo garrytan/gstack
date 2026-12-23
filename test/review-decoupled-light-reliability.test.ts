@@ -24,7 +24,7 @@ import { classifyDiff, planReview, scanNumbers, type PlanInput } from '../lib/re
 import { isLightReliabilityScope, matchRisk } from '../lib/review-risk';
 import { promptHash } from '../lib/review-brief-check';
 import { BriefError, checkoutTree, renderBrief, sectionTexts, sectionTextsAll, sectionTextsWithLight } from '../lib/review-brief';
-import { checklistFile, readManifest } from '../lib/review-pass';
+import { readManifest } from '../lib/review-pass';
 import { evaluateReviewStages, evaluateRunStages } from '../lib/review-stages';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
 
@@ -201,17 +201,10 @@ describe('1. Zero-risk light reliability review (panel and lean modes)', () => {
     expect(fs.existsSync(receiptOut)).toBe(true);
   }, 30_000);
 
-  test('fail-closed guards reject light-reliability on security checklists, red-team, targeted, or targeted classes', () => {
+  test('fail-closed guards reject light-reliability on the red team and on security, gate or docs scopes', () => {
     const sections = sectionTextsWithLight(ROOT);
     const sha = 'a'.repeat(40);
-    expect(() => checklistFile(ROOT, 'security', { lightReliability: true })).toThrow(BriefError);
-    expect(() => checklistFile(ROOT, 'red-team', { lightReliability: true })).toThrow(BriefError);
-    expect(() => checklistFile(ROOT, 'cross-cutting', { lightReliability: true })).toThrow(BriefError);
     expect(() => renderBrief('red-team', { diff_base: sha, checklist: path.join(ROOT, 'review/specialists/cross-cutting.md'), specialists: '1', light_reliability: '1' }, sections)).toThrow(BriefError);
-    expect(() => renderBrief('targeted', { diff_base: sha, checklist: path.join(ROOT, 'review/specialists/targeted.md'), brief: 'x', classes: 'auth', light_reliability: '1' }, sections)).toThrow(BriefError);
-    expect(() => renderBrief('specialist', { name: 'security', diff_base: sha, checklist: path.join(ROOT, 'review/specialists/security.md'), light_reliability: '1' }, sections)).toThrow(BriefError);
-    expect(() => renderBrief('specialist-batched', { diff_base: sha, checklists: path.join(ROOT, 'review/specialists/security.md'), light_reliability: '1' }, sections)).toThrow(BriefError);
-    expect(() => renderBrief('adversarial-native', { diff_base: sha, classes: 'auth', checklist: path.join(ROOT, 'review/specialists/targeted.md'), brief: 'x', light_reliability: '1' }, sections)).toThrow(BriefError);
     expect(isLightReliabilityScope({ reviewClass: 'code', depth: 'light', risk: ['security'] })).toBe(false);
     expect(isLightReliabilityScope({ reviewClass: 'gate', depth: 'light', risk: [] })).toBe(false);
     expect(isLightReliabilityScope({ reviewClass: 'docs', depth: 'light', risk: [] })).toBe(false);
@@ -270,9 +263,9 @@ describe('2. Tightened security risk classification keeps depth=full and 100% se
     expect(hits.has('security')).toBe(true);
   });
 
-  test('sectionTexts() preserves all 6 defensive-security full-depth prompts unchanged', () => {
+  test("sectionTexts() keeps the red team's and the outside voice's defensive-security prompts", () => {
     const full = sectionTexts(ROOT);
-    expect(Object.keys(full)).toEqual(['specialist', 'framing', 'fixtures', 'redTeam', 'native', 'outside']);
+    expect(Object.keys(full)).toEqual(['framing', 'fixtures', 'redTeam', 'outside']);
     expect(full.outside).toContain('defensive-security');
     expect(full.framing).toContain('defensive-security');
   });
@@ -784,8 +777,6 @@ describe('5. Cross-PR integration with factual docs-only prompt and fail-closed 
   test('sectionTextsAll loads both docs-only and light-reliability briefs, and renderBrief refuses combining docs_only with light_reliability', () => {
     const all = sectionTextsAll(ROOT);
     expect(all.outsideDocs.length).toBeGreaterThan(50);
-    expect(all.specialistLight.length).toBeGreaterThan(50);
-    expect(all.nativeLight.length).toBeGreaterThan(50);
     expect(all.outsideLight.length).toBeGreaterThan(50);
 
     const diffBase = 'abcdef1';

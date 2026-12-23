@@ -140,19 +140,6 @@ describe('rendered consumer-path stateful testing guidance', () => {
       expect(section, `${label}: leaked internal tracking code`).not.toMatch(INTERNAL_CODE_LEAK);
     }
   });
-
-  test('review switches to a reference model on the first repeat in Step 5d', () => {
-    for (const file of [
-      path.join(ROOT, 'review/sections/full-workflow.md'),
-      path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md'),
-    ]) {
-      const content = readText(file);
-      const step5d = content.slice(content.indexOf('### Step 5d: Apply user-approved fixes')).replace(/\s+/g, ' ');
-      expect(step5d).toMatch(
-        /first repeat failure class \(the same invariant failing again after a fix\), stop spot fixes and switch to comparing against a small independent reference model/i,
-      );
-    }
-  });
 });
 
 // ─── Part 2: Virtual-time stateful harness & independent reference model ────

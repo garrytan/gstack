@@ -8,7 +8,7 @@ import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { qaProbeNames } from './helpers/qa-probe-names';
 
 const root = join(import.meta.dir, '..');
-const callers = ['qa', 'qa-only', 'review', 'ship'];
+const callers = ['qa', 'qa-only'];
 
 function context(host: string, skillName: string): TemplateContext {
   return { host, skillName, tmplPath: '', paths: HOST_PATHS[host] };
@@ -41,7 +41,7 @@ function assertSharedBrowserAuthority(body: string): void {
   const decision = body.slice(body.indexOf('## Browser access decision'), body.indexOf('## BROWSER SETUP'));
   expect(decision).toMatch(/invoking workflow, not this file/i);
   const reportOnly = decision.slice(decision.indexOf('**Report-only'), decision.indexOf('**Standalone /qa'));
-  expect(reportOnly).toContain('/qa-only, /review and /gstack-ship');
+  expect(reportOnly).toContain('Report-only (/qa-only)');
   expect(reportOnly).toMatch(/do not run the fallback's setup\/install or cookie-import workflow/i);
   expect(reportOnly).toMatch(/never bootstrap or invoke another skill/i);
   expect(reportOnly).toMatch(/block only the affected browser probes/i);
@@ -78,7 +78,7 @@ describe('QA caller authority in pure host renders', () => {
     test(`${host.name}: exploratory scope defines its controller and timing before probes`, () => {
       for (const caller of callers) {
         const body = RESOLVERS.QA_EXPLORATORY(context(host.name, caller));
-        expect(body).toContain('The **caller** (/qa, /qa-only, /review or /gstack-ship)');
+        expect(body).toContain('The **caller** (/qa or /qa-only)');
         const n = qaProbeNames(body);
         const start = `bun ${n.guard} start ${n.deadline} SECONDS [EARLIER_UTC]`;
         expect(body).toContain(start);
@@ -142,13 +142,8 @@ describe('QA caller authority in pure host renders', () => {
       for (const caller of callers) {
         const resource = RESOLVERS.QA_RESOURCE(context(host.name, caller), ['browser-setup']);
         assertProbeLocalBlocker(resource);
-        if (caller === 'review' || caller === 'ship') {
-          expect(resource).toContain(`../${host.name === 'claude' ? 'qa' : 'gstack-qa'}/sections/browser-setup.md`);
-          expect(resource).toContain(`installed /${caller} SKILL.md`);
-        } else {
-          expect(resource).toContain('installed');
-          expect(resource).toContain('sections/browser-setup.md');
-        }
+        expect(resource).toContain('installed');
+        expect(resource).toContain('sections/browser-setup.md');
       }
     });
 
@@ -209,18 +204,7 @@ describe('QA caller authority in pure host renders', () => {
         expect(body).toMatch(/owns decisions, tests, fixes and publication/i);
         expect(body).toMatch(/timeouts and refusal never pass/i);
         expect(body).toMatch(/pass requires all required current-input contracts to pass/i);
-        if (caller !== 'qa-only') {
-          expect(body).toContain('leaves /review incomplete');
-          expect(body).toMatch(/unless the user explicitly accepts that named risk/i);
-          expect(body).toMatch(/noninteractive runs return blocked/i);
-          expect(body).toMatch(/test_stub proposals require ASK approval/i);
-        }
       }
-      const review = RESOLVERS.QA_REVIEW(context(host.name, 'review'));
-      const ship = RESOLVERS.QA_REVIEW(context(host.name, 'ship'));
-      expect(review).toMatch(/a ship waiver cannot complete it/i);
-      expect(ship).toMatch(/explicit named-risk acceptance/i);
-      expect(ship.replace(/\s+/g, ' ')).toMatch(/report clean\/completed only when all required checks pass on current inputs/i);
     });
 
     test(`${host.name}: non-QA fallback retains its existing setup and human sign-in flow`, () => {
@@ -234,60 +218,6 @@ describe('QA caller authority in pure host renders', () => {
       expect(fallback).not.toContain('Browser access decision');
     });
 
-    test(`${host.name}: orchestration declares required probes before execution`, () => {
-      for (const caller of ['review', 'ship']) {
-        const ctx = context(host.name, caller);
-        const body = (caller === 'review' ? RESOLVERS.QA_REVIEW_PREFLIGHT(ctx) : '') + RESOLVERS.QA_REVIEW(ctx);
-        const exploration = body.indexOf('{{QA_RESOURCE:exploratory}}');
-        expect(exploration).toBeGreaterThan(-1);
-        const resource = RESOLVERS.QA_RESOURCE(ctx, ['exploratory']);
-        expect(resource).toContain(`../${host.name === 'claude' ? 'qa' : 'gstack-qa'}/sections/exploratory.md`);
-        const shared = render('qa/sections/exploratory.md.tmpl', context(host.name, 'qa'));
-        expect(shared.indexOf('Read `sections/scope.md`')).toBeLessThan(shared.indexOf('Read `sections/system-functional.md`'));
-        const required = body.indexOf(caller === 'review'
-          ? '2. Check readiness and list required checks' : '2. List required checks');
-        expect(required).toBeGreaterThan(-1);
-        expect(exploration).toBeLessThan(required);
-        expect(body).toContain('5 minutes/12 probes');
-        expect(body.replace(/\s+/g, ' ')).toMatch(/report clean\/completed only when all required checks pass on current inputs/i);
-      }
-      const ship = RESOLVERS.QA_REVIEW(context(host.name, 'ship'));
-      expect(ship).toContain('Step 9.4');
-      expect(ship).toMatch(/explicit named-risk acceptance; otherwise blocked/i);
-    });
-
-    test(`${host.name}: caller QA selects surfaces directly and links checkpoints in one final section`, () => {
-      for (const caller of ['review', 'ship']) {
-        const ctx = context(host.name, caller);
-        const body = (caller === 'review' ? RESOLVERS.QA_REVIEW_PREFLIGHT(ctx) : '') + RESOLVERS.QA_REVIEW(ctx);
-        const exploration = body.indexOf('{{QA_RESOURCE:exploratory}}');
-        const shared = render('qa/sections/exploratory.md.tmpl', context(host.name, 'qa'));
-        const scope = shared.indexOf('Read `sections/scope.md`');
-        const methods = shared.indexOf('**Functional surfaces:**');
-        const probes = body.indexOf(caller === 'review'
-          ? '2. Check readiness and list required checks' : '2. List required checks');
-        expect(scope).toBeGreaterThan(-1);
-        expect(exploration).toBeGreaterThan(-1);
-        expect(methods).toBeGreaterThan(scope);
-        expect(shared.indexOf('## 1. Charter and preflight')).toBeGreaterThan(methods);
-        expect(exploration).toBeLessThan(probes);
-        expect(body).not.toContain('**Functional surfaces:**');
-        expect(RESOLVERS.QA_RESOURCE(ctx, ['exploratory'])).toContain(`../${host.name === 'claude' ? 'qa' : 'gstack-qa'}/sections/exploratory.md`);
-        if (caller === 'review') {
-          const flat = body.replace(/\s+/g, ' ');
-          expect(flat).toContain('`## Exploratory QA and Verification Results`');
-          expect(flat).toContain('`### Browser results`');
-          expect(flat).toMatch(/link every checkpoint/i);
-          expect(flat).toMatch(/no second report/i);
-        } else {
-          expect(body.replace(/\s+/g, ' ')).toContain('`## Exploratory QA');
-          expect(body).toMatch(/link every checkpoint; no second report/i);
-        }
-        expect(body).toContain('templates/functional-report-template.md');
-        expect(body).not.toContain('not a second report');
-      }
-    });
-
     test(`${host.name}: orchestration logs reviewer attempts before parent-owned edits`, () => {
       const body = RESOLVERS.ADVERSARIAL_STEP(context(host.name, 'review'));
       const flat = body.replace(/\s+/g, ' ');
@@ -295,23 +225,15 @@ describe('QA caller authority in pure host renders', () => {
       expect(flat).toMatch(/one record per attempt/i);
       expect(flat).toMatch(/a rerun needs a new one/i);
       expect(body).not.toContain('address the findings. Re-run the same shared structured invocation');
-      expect(flat).toMatch(/never a pass, and the cross-cutting review does not replace it/i);
+      expect(flat).toMatch(/never a pass, and nothing else replaces it/i);
     });
 
     test(`${host.name}: orchestration skips only history matching without user skips`, () => {
-      for (const caller of ['review', 'ship']) {
-        const body = RESOLVERS.CROSS_REVIEW_DEDUP(context(host.name, caller));
-        if (caller === 'ship') {
-          const flat = body.replace(/\s+/g, ' ');
-          expect(body.indexOf('2. **Read decisions.**')).toBeLessThan(body.indexOf('3. **Match evidence.**'));
-          expect(flat).toMatch(/only explicit `skipped` actions qualify, never `fixed`, `auto-fixed` or unanswered questions/i);
-        } else {
-          expect(body).toMatch(/still classify current findings/i);
-          expect(body.indexOf('If no prior reviews exist')).toBeLessThan(body.indexOf('For each JSONL entry'));
-          expect(body).toMatch(/only suppress `skipped` findings — never `fixed` or `auto-fixed`/i);
-        }
-        expect(body).not.toContain('skip this step silently');
-      }
+      const body = RESOLVERS.CROSS_REVIEW_DEDUP(context(host.name, 'ship'));
+      const flat = body.replace(/\s+/g, ' ');
+      expect(body.indexOf('2. **Read decisions.**')).toBeLessThan(body.indexOf('3. **Match evidence.**'));
+      expect(flat).toMatch(/only explicit `skipped` actions qualify, never `fixed`, `auto-fixed` or unanswered questions/i);
+      expect(body).not.toContain('skip this step silently');
     });
 
     test(`${host.name}: orchestration follows the generation allowance at both coverage gates`, () => {
