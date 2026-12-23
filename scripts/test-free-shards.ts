@@ -2310,6 +2310,8 @@ async function main(): Promise<number> {
   }
 
   const exitCode = Math.max(homeChange ? 1 : 0, (await retryFailedFreeFiles(outcomes, totalShards, options)).exitCode);
+  const failingFiles = [...new Set(outcomes.flatMap(outcome => outcome.failingFiles))].sort();
+  if (exitCode !== 0 && failingFiles.length) console.log(`[test:free] FAILED FILES: ${failingFiles.join(' ')}`);
   if (options.filesFrom) {
     // The machine-read result for a remote gate: tests from each shard's own summary; failed counts failing files, plus one per failed shard with none attributed.
     const tests = outcomes.reduce((sum, outcome) => sum + (outcome.summary?.testsRan ?? 0), 0);
