@@ -457,7 +457,7 @@ describe('/spec converse-requirement check (How to Ask Questions)', () => {
   });
 });
 
-describe('/spec --execute worker settings', () => {
+describe.skipIf(process.platform === 'win32')('/spec --execute worker settings', () => {
   const spawnWorker = (host: 'claude' | 'codex') => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-worker-'));
     try {

@@ -22,7 +22,7 @@ export const generateSpecWorker: ResolverFn = (ctx, args) => {
     contract: ' --own-settings-worker',
     claude: ' --setting-sources user',
     note: `
-The worker uses only your own Claude Code settings. If it's refused a tool, such as Edit or Bash, add that tool to permissions.allow in ~/.claude/settings.json, then resume it.`,
+The worker uses only your own Claude Code settings. If it's refused a tool, such as Edit or Bash, add that tool to permissions.allow in .claude/settings.json in your home folder, then resume it.`,
   }[args?.[0] ?? ''];
   if (text === undefined) throw new Error('{{SPEC_WORKER:<part>}} needs contract, claude or note');
   return ctx.host === 'claude' ? '' : text;
