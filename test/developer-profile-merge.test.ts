@@ -34,6 +34,32 @@ describe('mergeDeveloperProfiles (#3763)', () => {
     }
   });
 
+  test('a lost profile is recognized by its declared preferences when no session was logged, and backfilled rows do not hide the loss', () => {
+    const set = { identity: { a: 1 }, declared: { autonomy: 0.8, risk_tolerance: 0.2 }, declared_at: '2026-12-01T00:00:00Z' };
+    const filled = { ...row(1), mode: 'unknown', backfilled: true };
+    const stub = { identity: {}, declared: {} };
+    for (const [base, lost] of [
+      [{ ...set, sessions: [] }, { ...stub, sessions: [] }],
+      [{ ...set, sessions: [filled] }, { ...stub, sessions: [filled] }],
+      [{ ...set, sessions: [filled, row(2)] }, { ...stub, sessions: [filled] }],
+    ]) {
+      const kept = { ...base, derived_at: '2026-12-05T00:00:00Z' };
+      for (const m of [merge(base!, lost!, kept), merge(base!, kept, lost!)]) expect(m).toMatchObject({ ...set, sessions: base!.sessions });
+    }
+    const redeclared = { ...stub, declared: { autonomy: 0.4 }, declared_at: '2026-12-06T00:00:00Z', sessions: [] };
+    expect(merge({ ...set, sessions: [] }, redeclared, { ...set, sessions: [row(3)] }).declared).toEqual({ autonomy: 0.4, risk_tolerance: 0.2 });
+  });
+
+  test('correcting the only earlier session replaces it, once', () => {
+    const base = { sessions: [row(1, { assignment: 'tyop', signals: ['a'] })] };
+    const ours = { sessions: [row(1, { assignment: 'typo', signals: ['a'] }), row(2, { signals: ['a'] })] };
+    const theirs = { sessions: [...base.sessions, row(3, { signals: ['a'] })] };
+    for (const m of [merge(base, ours, theirs), merge(base, theirs, ours)] as any[]) {
+      expect(m.sessions).toEqual([ours.sessions[0], row(2, { signals: ['a'] }), row(3, { signals: ['a'] })]);
+      expect(m.signals_accumulated).toEqual({ a: 3 });
+    }
+  });
+
   test('totals are rebuilt from the merged rows, and resources or topics no row holds are kept', () => {
     const base = { sessions: [row(1, { signals: ['a'] })], signals_accumulated: { a: 1 }, resources_shown: ['old'], topics: [] };
     const side = (day: number, r: string) => ({ ...base, sessions: [...base.sessions, row(day, { signals: ['a', r], resources_shown: [r], topics: [r] })], signals_accumulated: { a: 2, [r]: 1 }, resources_shown: ['old', r], topics: [r] });

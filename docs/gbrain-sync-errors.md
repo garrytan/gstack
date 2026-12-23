@@ -144,9 +144,10 @@ commits are kept locally and the merge was undone.
 [Two-machine conflicts](gbrain-sync.md#two-machine-conflicts)), so upgrade
 gstack first if one of those is listed: the next sync of an upgraded machine
 clears it. What remains is a case it will not decide for you, given in
-parentheses when it concerns the profile (`both machines changed "<field>"`,
-`one side deleted it`), a decision log one machine compacted, or a conflict in
-some other file. The status lists every conflicted file, and repeats the list
+parentheses (`both machines changed "<field>"`,
+`one side deleted it`), a decision log one machine compacted
+(`one machine removed decisions that merging would bring back`), or a conflict
+in some other file. The status lists every conflicted file, and repeats the list
 on later runs until the merge is done.
 
 **Fix.** Merge by hand, then push:
@@ -162,11 +163,12 @@ on later runs until the merge is done.
    - `builder-journey.md`: keep one side, with
      `git checkout --ours -- builder-journey.md` (this machine) or `--theirs`
      (the other).
+   - `projects/<slug>/decisions.jsonl`, when the reason says one machine
+     removed decisions: remove each redacted decision's line, which the merge
+     brought back even though git does not mark the file as conflicted. Then
+     rebuild its snapshot as below, and add both files in step 3.
    - `projects/<slug>/decisions.active.json`: never edit it. Run
      `~/.claude/skills/gstack/bin/gstack-decision-log --rebuild-snapshot <slug>`.
-     If a machine redacted and compacted a decision, first remove that
-     decision's line from `projects/<slug>/decisions.jsonl` if the merge
-     brought it back, and add that file in step 3 too.
    - Any other file: edit it and remove the markers.
 3. Finish and push:
    ```bash

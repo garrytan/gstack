@@ -250,13 +250,15 @@ pull:
 - **`developer-profile.json`** is merged field by field. Every session either
   machine logged is kept, oldest first, and the signal counts, topics and
   shown resources are rebuilt from the merged sessions. A session one machine
-  removed stays removed, unless that machine's whole profile was lost and
-  started over. For your declared preferences, each dimension comes from the
+  removed stays removed, unless that machine has none of the earlier sessions
+  left: that is how a lost profile that started over looks, so they are kept.
+  For your declared preferences, each dimension comes from the
   machine that changed it; if both changed the same one, the later
   `declared_at` wins. The inferred values come whole from the machine that
   derived them last.
 - **`builder-journey.md`** is one generated story, so two versions are never
-  pasted together: the newer one is kept, and `--status` prints the
+  pasted together, even when they changed different paragraphs: the newer one
+  is kept, and `--status` prints the
   `git show` command for the other. `/office-hours` writes it again from
   session 5 on.
 - **`decisions.active.json`** is rebuilt from the merged decision log, as
@@ -267,7 +269,8 @@ Both machines' versions from before the merge stay in git: find them with
 change to the profile, it is merged the same way, and the copy from before
 also stays in a git stash that `--status` names.
 
-This needs no setup and does not depend on your `.gitattributes`. A machine
+This needs no setup and does not depend on your `.gitattributes` (the journey
+rule adds one line to `~/.gstack/.git/info/attributes`, on this machine only). A machine
 that was already stuck on such a conflict recovers on its first sync after
 upgrading, even when it has nothing new to commit. If it retried a push in the
 last 10 minutes and has nothing new to commit, it waits out those 10 minutes.
@@ -290,8 +293,9 @@ snapshots conflict, and brain-sync rebuilds each one from the merged log,
 whether or not your `.gitattributes` predates this. The one exception is a log
 that lost lines on either side since the machines last agreed, as
 `gstack-decision-log --compact` does to redacted decisions: the merged log is
-the union of both sides, so a rebuild would bring the redacted decision back,
-and brain-sync aborts that merge as before. Repositories set up by
+the union of both sides, so it would bring the redacted decision back. When
+the other side changed that log too, brain-sync aborts the merge as before,
+whichever file conflicted. Repositories set up by
 `gstack-artifacts-init` also mark the snapshot `merge=binary`, so a merge you
 run by hand keeps your side without conflict markers; finish it with
 `gstack-decision-log --rebuild-snapshot <project-slug>` and `git add -f` the

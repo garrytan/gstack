@@ -6,14 +6,15 @@
  * Prints the merged profile and exits 0, or names the reason on stderr and
  * exits 1 when it cannot merge without choosing for the person. A base that is
  * missing or does not parse counts as empty, so nothing reads as removed. So
- * does the base when one side holds none of its sessions: that side's file was
- * lost and recreated as a stub, not edited, and the other side's rows stay.
+ * does the base when one side holds none of its logged sessions (or, when it
+ * had none, none of its declared preferences): that side's file was lost and
+ * recreated as a stub, not edited, and what the other side holds stays.
  *
  * - sessions[]: every row either side added, rows a side removed stay removed,
  *   the same row once, oldest first (readers take the last row as the latest).
  * - signals_accumulated, resources_shown, topics: rebuilt from those rows.
  * - declared: per dimension; when both sides changed one, the side with the
- *   newer declared_at.
+ *   newer declared_at. No command removes one, so a missing one is unchanged.
  * - inferred, gap, derived_at: one machine's --derive output, so one side's
  *   whole block (the newer derived_at), with gap recomputed against the merged
  *   declared values.
@@ -110,13 +111,26 @@ function recomputeGap(profile: Obj): void {
   profile.gap = gap;
 }
 
+/**
+ * What a surviving profile still holds, strongest evidence first. A session is
+ * known by its time, so correcting its text is an edit. Backfilled rows come
+ * last: --reconcile writes the same ones into a recreated profile.
+ */
+function traceKinds(p: Obj): Array<Set<string>> {
+  const rows = (backfilled: boolean) => new Set(list(p.sessions)
+    .filter((row) => (isObj(row) && !!row.backfilled) === backfilled)
+    .map((row) => canonical((isObj(row) && (row.ts || row.date)) || row)));
+  return [rows(false), new Set(Object.keys(obj(p.declared))), rows(true)];
+}
+
 export function mergeDeveloperProfiles(base: Obj, ours: Obj, theirs: Obj): Obj {
   for (const side of [ours, theirs]) {
     if ((side.schema_version ?? SCHEMA_VERSION) !== SCHEMA_VERSION) throw new ProfileMergeError(`schema_version ${canonical(side.schema_version)} is newer than this gstack`);
     if (side.sessions !== undefined && !Array.isArray(side.sessions)) throw new ProfileMergeError('"sessions" is not a list');
   }
-  const baseRows = new Set(list(base.sessions).map(canonical));
-  const recreated = (p: Obj): boolean => baseRows.size > 0 && !list(p.sessions).some((row) => baseRows.has(canonical(row)));
+  const traces = traceKinds(base);
+  const kind = traces.findIndex((found) => found.size > 0);
+  const recreated = (p: Obj): boolean => kind >= 0 && ![...traceKinds(p)[kind]!].some((id) => traces[kind]!.has(id));
   if (recreated(ours) || recreated(theirs)) base = {};
 
   const special = new Set([...DERIVED, ...REBUILT, 'declared']);
@@ -124,7 +138,8 @@ export function mergeDeveloperProfiles(base: Obj, ours: Obj, theirs: Obj): Obj {
   const block = (p: Obj): Obj => Object.fromEntries(DERIVED.filter((key) => p[key] !== undefined).map((key) => [key, p[key]!]));
 
   const declaredLast = obj((newer(ours.declared_at, theirs.declared_at) ? ours : theirs).declared);
-  const declared = mergeKeys(obj(base.declared), obj(ours.declared), obj(theirs.declared), (key) => declaredLast[key]);
+  const dims = (p: Obj): Obj => ({ ...obj(base.declared), ...obj(p.declared) });
+  const declared = mergeKeys(dims(base), dims(ours), dims(theirs), (key) => declaredLast[key]);
   const [bd, od, td] = [block(base), block(ours), block(theirs)];
   const derived = same(od, bd) ? td : same(td, bd) || newer(ours.derived_at, theirs.derived_at) ? od : td;
 

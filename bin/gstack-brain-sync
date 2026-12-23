@@ -1075,8 +1075,9 @@ merge_conflicted_profile() {
 }
 
 # builder-journey.md is a narrative /office-hours writes whole, so two of them
-# are never combined: the side whose last commit of it is newer stays, and
-# RESOLVE_NOTE names the commit that holds the other.
+# are never combined (merge_origin_unlocked makes git stop on every pair): the
+# side whose last commit of it is newer stays, and RESOLVE_NOTE names the
+# commit that holds the other.
 pick_conflicted_journey() {
   local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME")
   local file=builder-journey.md ours theirs keep=--theirs other
@@ -1095,10 +1096,10 @@ pick_conflicted_journey() {
 # decisions.active.json is derived from decisions.jsonl (rebuildSnapshot in
 # lib/gstack-decision.ts), so two machines' snapshots are never merged as
 # bytes (#4174): each is rebuilt from its merged log, provided that log merged
-# cleanly and only grew on both sides. The jsonl-append driver takes the
-# union of base, ours and theirs, so a log that lost lines on one side
-# (--compact expunging a redacted decision) would get them back; that merge
-# is left to abort. Any other conflict returns 1 and the caller aborts the
+# cleanly. The jsonl-append driver takes the union of base, ours and theirs, so
+# a decision log both sides changed after one lost lines (--compact expunging a
+# redacted decision) would get them back; that merge is left to abort, whichever
+# file conflicted. Any other conflict returns 1 and the caller aborts the
 # merge, which also undoes a partial resolution. None of this needs a
 # .gitattributes line, so repositories initialized earlier recover too.
 resolve_conflicted_merge() {
@@ -1122,21 +1123,27 @@ resolve_conflicted_merge() {
     esac
   done < <("${lit[@]}" diff -z --name-only --diff-filter=U 2>/dev/null)
   [ $(( profile + journey + ${#slugs[@]} )) -gt 0 ] || return 1
+  base=$("${lit[@]}" merge-base HEAD MERGE_HEAD 2>/dev/null) || return 1
+  while IFS= read -r -d '' p; do
+    case "$p" in projects/*/decisions.jsonl) ;; *) continue ;; esac
+    if "${lit[@]}" diff --quiet "$base" MERGE_HEAD -- "$p" 2>/dev/null \
+      || "${lit[@]}" diff --quiet HEAD MERGE_HEAD -- "$p" 2>/dev/null; then continue; fi
+    for side in HEAD MERGE_HEAD; do
+      if [ -n "$(LC_ALL=C comm -23 <("${lit[@]}" show "$base:$p" 2>/dev/null | LC_ALL=C sort -u) \
+        <("${lit[@]}" show "$side:$p" 2>/dev/null | LC_ALL=C sort -u))" ]; then
+        RESOLVE_ERR="$p: one machine removed decisions that merging would bring back"
+        return 1
+      fi
+    done
+  done < <("${lit[@]}" diff -z --no-renames --name-only "$base" HEAD 2>/dev/null)
   if [ "$profile" = 1 ]; then merge_conflicted_profile || return 1; fi
   if [ "$journey" = 1 ]; then pick_conflicted_journey || return 1; fi
   if [ "${#slugs[@]}" -gt 0 ]; then
     command -v bun >/dev/null 2>&1 || return 1
-    base=$("${lit[@]}" merge-base HEAD MERGE_HEAD 2>/dev/null) || return 1
     for slug in "${slugs[@]}"; do
       p="projects/$slug/decisions.jsonl"
       "${lit[@]}" cat-file -e ":0:$p" 2>/dev/null || return 1
       "${lit[@]}" diff --quiet -- "$p" 2>/dev/null || return 1
-      if "${lit[@]}" cat-file -e "$base:$p" 2>/dev/null; then
-        for side in HEAD MERGE_HEAD; do
-          [ -z "$(LC_ALL=C comm -23 <("${lit[@]}" show "$base:$p" 2>/dev/null | LC_ALL=C sort -u) \
-            <("${lit[@]}" show "$side:$p" 2>/dev/null | LC_ALL=C sort -u))" ] || return 1
-        done
-      fi
       GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
         "$SCRIPT_DIR/gstack-decision-log" --rebuild-snapshot "$slug" >/dev/null 2>&1 || return 1
       "${lit[@]}" add -f -- "projects/$slug/decisions.active.json" >/dev/null 2>&1 || return 1
@@ -1177,7 +1184,7 @@ merge_origin_keeping_local_edits() {
 merge_origin_unlocked() {
   local branch="$1" out rc=0 p stash_before="" stash_sha=""
   local diff_base="" incoming_p="" dir_untracked="" ancestor="" next_ancestor=""
-  local id_backup_dir="" id_idx=0 id_moved=0 conflicted=""
+  local id_backup_dir="" id_idx=0 id_moved=0 conflicted="" attrs="" journey_attr="builder-journey.md merge=binary"
   local -a lit=(git --literal-pathspecs -C "$GSTACK_HOME") blocking=() incoming_collisions=() stashed_identities=()
   # Git's ort 3-way merge ignores --no-overwrite-ignore and clobbers gitignored
   # untracked files; preflight incoming paths (including directory-to-file
@@ -1257,6 +1264,13 @@ merge_origin_unlocked() {
       id_moved=$((id_moved + 1))
       id_idx=$((id_idx + 1))
     done
+  fi
+  # Edits to different paragraphs of builder-journey.md would merge as text
+  # into a story neither machine wrote; as binary, two changed copies conflict.
+  attrs=$("${lit[@]}" rev-parse --git-path info/attributes 2>/dev/null) || attrs=.git/info/attributes
+  case "$attrs" in /*|[A-Za-z]:*) ;; *) attrs="$GSTACK_HOME/$attrs" ;; esac
+  if ! grep -qxF "$journey_attr" "$attrs" 2>/dev/null; then
+    mkdir -p "$(dirname "$attrs")" && printf '\n%s\n' "$journey_attr" >> "$attrs"
   fi
   out=$("${lit[@]}" "${BRAIN_SYNC_IDENT[@]}" merge --no-edit --no-overwrite-ignore "origin/$branch" 2>&1) || rc=$?
   if [ "$rc" -ne 0 ]; then

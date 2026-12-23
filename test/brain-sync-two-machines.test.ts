@@ -88,7 +88,8 @@ class Machine {
 function mergeFails(): Record<string, string> {
   const dir = path.join(root, 'shim');
   fs.mkdirSync(dir, { recursive: true });
-  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8', timeout: 30_000 }).stdout.trim();
+  // git's own binary, not PATH's: a git wrapper earlier on PATH would find this shim and call it back forever.
+  const real = path.join(spawnSync('git', ['--exec-path'], { encoding: 'utf-8', timeout: 30_000 }).stdout.trim(), 'git');
   fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh\ncase " $* " in *" merge --no-edit "*) exit 1;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
   return { PATH: `${dir}${path.delimiter}${process.env.PATH}` };
 }
@@ -228,6 +229,57 @@ describe.skipIf(process.platform === 'win32')('two machines that both changed th
     const s = b.once();
     expect(s.status).toBe('idle');
     expect(s.message).not.toContain('Merge conflict');
+  });
+
+  test('a profile conflict never brings back a decision the other machine redacted and compacted away', () => {
+    const { a, b } = pair();
+    const x = a.decide('decision to expunge');
+    a.ok('gstack-decision-log', ['--supersede', x, JSON.stringify({ decision: 'replacement', rationale: 'r', scope: 'repo', source: 'user' })]);
+    expect(a.sync().status).toBe('ok');
+    b.pull();
+    expect(b.read(LOG)).toContain('decision to expunge');
+    const snapshot = a.read(SNAP);
+    a.ok('gstack-decision-log', ['--redact', x]);
+    a.ok('gstack-decision-log', ['--compact']);
+    expect(a.read(LOG)).not.toContain('decision to expunge');
+    expect(JSON.parse(a.read(SNAP))).toEqual(JSON.parse(snapshot));
+    a.write(SNAP, snapshot);
+    a.session('from A');
+    expect(a.sync().status).toBe('ok');
+    b.decide('decision on B');
+    b.session('from B');
+    const before = b.read(PROFILE);
+    const s = b.sync();
+    expect(s.status).toBe('push_failed');
+    expect(s.message).toContain(`${LOG}: one machine removed`);
+    expect(b.read(PROFILE)).toBe(before);
+    expect(b.git('show', `origin/main:${LOG}`).out).not.toContain('decision to expunge');
+    expect(a.git('ls-remote', 'origin', 'refs/heads/main').out.split('\t')[0]).toBe(a.git('rev-parse', 'HEAD').out.trim());
+  });
+
+  test('journeys rewritten in different paragraphs are never spliced, with or without a profile conflict', () => {
+    const { a, b } = pair();
+    const story = (first: string, last: string) => `# Journey\n\n${first}\n\n${'middle\n\n'.repeat(6)}${last}\n`;
+    a.write(JOURNEY, story('start', 'end'));
+    expect(a.sync().status).toBe('ok');
+    b.pull();
+    for (const [round, withSession] of [[1, false], [2, true]] as const) {
+      const [onA, onB] = [story(`A${round}`, 'end'), story('start', `B${round}`)];
+      a.write(JOURNEY, onA);
+      if (withSession) a.session('from A');
+      expect(a.sync().status).toBe('ok');
+      b.write(JOURNEY, onB);
+      if (withSession) b.session('from B');
+      const s = b.sync();
+      expect(s.status).toBe('ok');
+      b.expectCleanAndPublished();
+      const other = /show ([0-9a-f]+:builder-journey\.md)/.exec(s.message)?.[1];
+      expect([b.read(JOURNEY), b.git('show', other!).out].sort()).toEqual([onA, onB].sort());
+      if (withSession) expect(b.assignments().sort()).toEqual(['from A', 'from B', 'seed']);
+      b.write(JOURNEY, story('start', 'end'));
+      expect(b.sync().status).toBe('ok');
+      a.pull();
+    }
   });
 
   test('a session logged on this machine but not committed yet survives the merge in the working tree', () => {
