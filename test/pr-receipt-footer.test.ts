@@ -782,7 +782,7 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-ship-receipt CLI integ
     const r2 = runBin(repo, 'gstack-ship-receipt', ['result', '--body', bodyFile, '--out', path.join(repo.root, 'run-after-stop')], env);
     expect(r2.status).toBe(EXIT.ok);
     expect(hasReceiptFooter(fs.readFileSync(bodyFile, 'utf8'))).toBe(false);
-    expect(r2.err).toContain('ship run stopped at review limit');
+    expect(r2.err).toContain('ship run was stopped');
   });
 });
 

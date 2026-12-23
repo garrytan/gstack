@@ -54,7 +54,7 @@ import { generateImplementerDispatchRules } from './dispatch-rules';
 import { generatePlanRealityRows } from './plan-reality';
 import { generateSidewaysSweep, generateFlakeFixNumber } from './sideways';
 import { generateCoordinatorContract } from './coordinator-contract';
-import { generateAutoplanDisclosures, generateAutoplanHarmRule, generateAutoplanDriverCodes, generateAutoplanDriverCommands, generateAutoplanDriverFiles, generateAutoplanDriverGate, generateAutoplanDriverPhases, generateAutoplanDriverResultFormat, generateAutoplanUnattendedGate, generateAutoplanUnattendedVoice } from './autoplan-driver';
+import { generateAutoplanDisclosures, generateAutoplanDriverCodes, generateAutoplanDriverCommands, generateAutoplanDriverFiles, generateAutoplanDriverGate, generateAutoplanDriverPhases, generateAutoplanDriverResultFormat, generateAutoplanUnattendedGate, generateAutoplanUnattendedVoice } from './autoplan-driver';
 import { generateShipDriverStops } from './ship-driver';
 import { generateQAScope, generateQAExploratory, generateQAFunctional, generateQAResource, generateQAReview, generateQAReviewPreflight, generateQAMethodReads } from './qa';
 import { generateVoiceTriggerRouting } from './voice-triggers';
@@ -198,7 +198,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   TASKS_SECTION_EMIT: generateTasksSectionEmit,
   COORDINATOR_CONTRACT: generateCoordinatorContract,
   AUTOPLAN_DISCLOSURES: generateAutoplanDisclosures,
-  AUTOPLAN_HARM_RULE: generateAutoplanHarmRule,
   AUTOPLAN_DRIVER_PHASES: generateAutoplanDriverPhases,
   AUTOPLAN_DRIVER_COMMANDS: generateAutoplanDriverCommands,
   AUTOPLAN_DRIVER_RESULT_FORMAT: generateAutoplanDriverResultFormat,

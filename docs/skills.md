@@ -75,7 +75,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/retro`](#retro) | untested | **Eng Manager** | Team-aware weekly retro. Per-person breakdowns, shipping streaks, test health trends, growth opportunities. |
 | [`/browse`](#browse) | untested | **QA Engineer** | Give the agent eyes. Drives your Aside browser first — real sessions, real clicks, real screenshots — through deterministic `aside repl` scripts, and falls back to gstack's own Chromium (~100ms per command) when Aside isn't there. |
 | [`/setup-browser-cookies`](#setup-browser-cookies) | untested | **Session Manager** | Copy selected cookies from Chrome, Chromium, Brave, Edge, Windows-only Opera and Opera GX, or macOS-only Comet and Arc into the fallback browser. Choose your profile and domains; check sign-in separately. Unnecessary on Aside, which already has your sessions. |
-| [`/autoplan`](#autoplan) | untested | **Planner** | One plan, one approval. The agent that writes the plan thinks it through once and brings you one plain-English step: the choices, the alternatives, the trade-offs, what can't be undone and what's still uncertain. No model reviews the plan unless it names a harm that can't be undone, or you ask with `--full`. |
+| [`/autoplan`](#autoplan) | untested | **Planner** | One plan, one approval. The agent that writes the plan thinks it through once and brings you one plain-English step: the choices, the alternatives, the trade-offs, what can't be undone and what's still uncertain. One top model from another family reads the plan once first; `--full` asks for more reviewers. |
 | [`/plan-devex-review`](../plan-devex-review/SKILL.md) | untested | **DX Reviewer** | Plan-stage DX review. TTHW (time-to-hello-world), magical moments, friction points, persona traces, and error messages scored for the agents that read them ([agent-ready errors](agent-ready-errors.md)). Three modes: Expansion, Polish, Triage. |
 | [`/devex-review`](../devex-review/SKILL.md) | untested | **DX Reviewer (live)** | Live developer experience audit. Walks the actual onboarding flow, measures TTHW, catches the docs lies, and triggers CLI errors the way an agent meets them (no terminal, contained, redacted) through `gstack-error-capture`. |
 | [`/plan-tune`](../plan-tune/SKILL.md) | untested | **Question Tuner** | Self-tune AskUserQuestion sensitivity per question. Mark questions as never-ask, always-ask, or only-for-one-way. |
@@ -1348,12 +1348,12 @@ English in, diagram out. Describe the diagram (or paste mermaid source) and you 
 
 This turns a request into one plan you can approve from your phone.
 
-The agent writing the plan thinks it through once, as a CEO, an engineer, and a designer or DX lead when those apply. Then it asks you once. No model reviews the plan, and the approval step says so.
+The agent writing the plan thinks it through once, as a CEO, an engineer, and a designer or DX lead when those apply. Then one top model from another family reads the whole plan, once. The agent fixes what it agrees with and asks you once.
 
 ```
 You:   /autoplan
 
-Claude: [reads the code, thinks it through, writes the plan]
+Claude: [reads the code, thinks it through, writes the plan, has another model read it]
 
         Before → after, and why it matters
         Choices: 1. Search box: a) leave it out (recommended)  b) add it
@@ -1361,18 +1361,22 @@ Claude: [reads the code, thinks it through, writes the plan]
         Trade-offs: one more table to keep in sync
         What can't be undone: nothing, the new table can be dropped
         Still uncertain: how many rows old accounts have
-        Review: no model reviewed this plan.
+        Review: another model read the plan once and raised 2 points.
+          - Old accounts have no index: changed, the plan builds it first
+          - Search should skip archived rows: kept as it was, you asked for all rows
 
 You:    1b, go
 
 Claude: [records your answer, builds]
 ```
 
-Nothing is built before you answer. Asking for something different changes the plan and brings you a new step, still with no reviewer.
+Nothing is built before you answer. Asking for something different changes the plan and brings you a new step. No edit starts a second read.
 
-### The one time a model reads the plan
+### The one read by another model
 
-Some mistakes stay done: data lost for good, private data exposed, access widened, or an outside effect such as money spent or a message sent. When a wrong plan could do one of those, the plan names it in one line and one reader checks that harm and nothing else.
+The reader comes from your model settings and never from the family that wrote the plan. It looks for what would change the plan: something you asked for that is missing, a simpler way, a step that won't work, and harm that stays done, such as lost data, exposed private data, money spent or a message sent. A serious point the agent disagrees with becomes one of your choices, with both views.
+
+If no such model is set up, or the call fails, you still get the plan, and the approval step says no other model read it and why. To skip the read, use `--no-outside`, or turn it off for good with `gstack-config set codex_reviews disabled`.
 
 ### When you want more eyes
 

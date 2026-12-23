@@ -130,7 +130,7 @@ Where each rule lives:
 | 9 | Hands: a real browser, the owner's session or local work go through the controller | [The owner's device](#the-owners-device) |
 | 10 | Keep going; come back only for scope, a conflict, access, an invalidated plan premise, or the owner's decision | [Lane discipline](#lane-discipline) |
 | 11 | Clear the repository's cheap guards before paid work | [Lane discipline](#lane-discipline); the `GUARD_CHECKS` parameter |
-| 12 | Decisions for the owner arrive in plain language, every option with its cost | [Approvals, shape B](#approvals-three-shapes); [unattended.md](../../docs/unattended.md#owner-brief) |
+| 12 | Decisions for the owner arrive as one plain-language card each, every option with its pros, cons, cost and risk | [The ask format](#the-ask-format); [unattended.md](../../docs/unattended.md#owner-brief) |
 | 13 | Pregate on small machines: the test tier runs remotely | [pregate.md](../../docs/pregate.md#remote-gate); the `REMOTE_PREGATE` parameter |
 | 14 | Never merge `BASE` into a READY PR; the train merges in a scratch worktree | [Merge trains](#merge-trains); [ship-policy.md](../../docs/ship-policy.md#run-a-merge-train) |
 | 15 | CHANGELOG entry under `## [Unreleased]` before READY; the stamp touches only `STAMP_FILES` | [ship-policy.md](../../docs/ship-policy.md#stamp-at-merge); [The READY contract](#the-ready-contract) |
@@ -181,9 +181,8 @@ commitments so valid work is not discarded or re-paid. It comes back to the cont
 new scope, a conflict with another owner, missing access, explicit non-owner cap
 adjustments (never an owner picker), a mid-build finding that defeats or
 invalidates an already-approved plan's premise while scope stays unchanged, or a genuine
-owner-only decision, and it brings each decision with a plain-language explanation of every
-option: what it is, why it matters, what each answer does, and what it costs. A gate code
-or a tool's result line alone is not an ask.
+owner-only decision, and it brings each decision as a card
+([the ask format](#the-ask-format)). A gate code or a tool's result line alone is not an ask.
 
 **Before you stop on unfinished work,** answer this in your report: *What useful work can
 still be done safely while you wait? If none, who will resume this task, and what event will
@@ -367,30 +366,42 @@ went stale and conflicting, and started to look like junk.
   waits ended by other wakes never came back, and a wake that came about seven hours late
   let a VM reaper take a run's ledger.
 - **Archive through the check.** Before archiving any crew thread, re-assign every open
-  issue it holds to a live thread or close it, then archive with the one program below. It
-  reads the thread and its open issues, runs `gstack-archive-check thread`, and archives
-  only on exit 0 (`ARCHIVE_CHECK: clean`). The check re-reads every PR the thread holds
-  from GitHub and refuses while any is open, or while an issue in a working state (anything
-  open but Backlog or Needs you) is still on the thread. It fails closed: stale, truncated or
-  unreadable reads, failed gh reads and a PR state other than `OPEN`, `CLOSED` or `MERGED`
+  issue it holds to a live thread or close it, list every step the owner approved for it, then
+  archive with the one program below. It reads the thread and its open issues, runs
+  `gstack-archive-check thread`, and archives only on exit 0 (`ARCHIVE_CHECK: clean`). The check re-reads every PR the thread holds
+  from GitHub and refuses while any is open, while an issue in a working state (anything
+  open but Backlog or Needs you) is still on the thread, or while a listed step has no live
+  owner. Capy keeps no list of approved steps, so the check knows only the ones you list; a
+  thread whose PR merged needs one marked `going_live: true`, and `steps: []` says the owner
+  approved none. Nothing in gstack can stop Capy's own Archive button. It fails
+  closed: stale, truncated or unreadable reads, failed gh reads and a PR state other than `OPEN`, `CLOSED` or `MERGED`
   refuse too ([troubleshooting](troubleshooting.md#archive-reads-stale)).
-  Every run prints a handoff stub (each open PR's branch, head and CI at that head, and the
-  open issues) to paste into a successor brief. When an issue list has more than one page,
-  read every page into `issues`.
+  Every run prints a handoff stub (each open PR's branch, head and CI at that head, the open
+  issues and the open steps) to paste into a successor brief. When an issue list has more than one
+  page, read every page into `issues`.
 
   ```js
   const code = "PROJ-123";
+  const steps = [
+    { step: "Build the export page", closed: "delivered", evidence: "owner/repo#41 merged as 1a2b3c4, its tests pass" },
+    { step: "Tell the three pilot users", thread: await tools.thread.get({ thread_id: "PROJ-130" }), accepted: "its report of Dec 23, 14:00Z", starts: "Dec 24" },
+    { step: "Turn it on for everyone", going_live: true, issue: (await tools.issue.read({ issue: "PROJ-77" })).text, told: "message to PROJ-131, Dec 23 14:05Z", starts: "after the pilot users reply" },
+  ];
   const [thread, issues] = await Promise.all([
     tools.thread.get({ thread_id: code }),
     tools.issue.read({ assignee: code, status: "open" }),
   ]);
   const file = `.gstack/tmp/archive-check-${code}.json`;
-  await tools.capy.write({ path: file, content: JSON.stringify({ read_at: new Date(await now()).toISOString(), thread, issues: issues.text }) });
+  await tools.capy.write({ path: file, content: JSON.stringify({ read_at: new Date(await now()).toISOString(), thread, issues: issues.text, steps }) });
   const check = await tools.capy.bash({ command: `. <GSTACK_LAUNCH_FILE> && gstack-archive-check thread --thread ${code} --reads ${file}`, description: "Checking the thread before archiving" });
   if (check.exit_code !== 0) return check.output;
   await tools.thread.archive({ threads: [code] });
   return check.output;
   ```
+
+  A step also closes as `handed back` (evidence: what the owner was told blocks it) or `dropped`
+  (evidence: their words). For a step on an issue, `starts` is copied word for word from that
+  issue; leave it out when the issue has a due date.
 - **Triggers never live only in notes.** A "successor takes the slot when X" line goes on
   an issue owned by a live thread, never only in NOTES.md.
 - **Sweep for orphans.** Every Captain wake that reads its crew, and the daily issue sweep
@@ -460,7 +471,7 @@ this rule shipped cites this section by name.
 
 **What the lane sends.** The plan and its gate in plain language a person outside the
 project can follow: what changes, why now, what the change does, what it costs, the lane's
-pick, and the choices as lettered ask lines ([the ask format](#the-ask-format)). `gstack-owner-brief render --captain --out <run dir>`
+pick, and each choice as a card ([the ask format](#the-ask-format)). `gstack-owner-brief render --captain --out <run dir>`
 prints that from the plan's `## ELI5`, `## Before → after`, `## Why it matters`,
 `## What caused this work` and `## Big decisions` sections (also saved as `eli5` in
 `gate.json`, so `gstack-gate render` opens with them), with the cost lines
@@ -468,8 +479,9 @@ prints that from the plan's `## ELI5`, `## Before → after`, `## Why it matters
 section exits `CAPTAIN_BRIEF_INCOMPLETE`, so the lane adds the section and renders again
 ([capy/skill/gstack/captain.md](../../capy/skill/gstack/captain.md) § 3 lists them), and a gate
 whose answer would reopen review (`GATE_WILL_REOPEN_REVIEW: yes`) exits `CAPTAIN_BRIEF_WILL_REOPEN`,
-so the lane revises first and passes `--allow-reopen` only for a real product fork. The lane
-sends it whole, as a needs-you report, and builds nothing yet.
+so the lane revises first and passes `--allow-reopen` only for a real product fork. The
+command prints one line per choice; the lane writes each out as a card, sends the whole ask
+as a needs-you report, and builds nothing yet.
 
 **What the controller relays.** One ask to the owner in shape B below, its choices in
 [the ask format](#the-ask-format): "do it" (every recommendation, plan changes included,
@@ -504,14 +516,14 @@ Any other bug fix is exempt too (R65; the brief's reason is `bug fix (R65)`): `g
 `AUTOPLAN: not needed (bug fix; R65)` and writes nothing, and the PR carries the bug's
 proof, a repro on current main or a failing test written first.
 
-**When a model reads the plan.** Only when the plan names a harm that can't be undone if the
-plan is wrong: data lost for good, private data exposed, access widened, or an outside effect
-(money spent, a message sent, a release or number published). The lane writes it as a
-`- Harm (<kind>): <what happens>` line under "What can't be undone", and one reader checks that
-harm and nothing else ([unattended.md](../../docs/unattended.md#what-reads-the-plan)). A file
-type, a size or a general worry is not a harm. `--full` (every phase, two voices each) and the
-single plan-review skills run only when a person asks for them, so a brief names `--full` only
-in the owner's words. The gate says no model reviewed the plan; relay that line as it is.
+**Who reads the plan.** One top model from a family other than the author's reads the whole
+plan once, before the owner sees it
+([unattended.md](../../docs/unattended.md#what-reads-the-plan)). The lane fixes what it agrees
+with, and a serious point it keeps goes to the owner as a choice with both views. When no such
+model can run, the ask goes out anyway and says no other model read the plan. `--full` (every
+phase, two voices each) and the single plan-review skills run only when a person asks for them,
+so a brief names `--full` only in the owner's words. The gate says who read the plan and what
+changed; relay that part as it is.
 
 **When to start with a discussion.** When the
 problem statement, target user, or product direction is still open — an ambiguous request
@@ -937,20 +949,15 @@ body in this shape on Capy; the controller's merge report shows the key image in
 
 ## The ask format
 
-Every ask to the owner, from a plan gate to a merge question to the digest, is written so a
-five-year-old could follow it: the Captain's name, then one lettered line per decision, with
-letters unique across the list.
+Every ask to the owner, from a plan gate to a merge question to the digest, is an
+[approval card](../../capy/skill/gstack/captain.md#the-approval-card), one per decision:
+plain English, and pros, cons, cost, risk, way back and completeness out of 10 for every
+option. An ask that cannot be put this way is not ready to send.
 
-```text
-<Captain name>
-- A: <code> hit problem <p>, which happens when <h>. We could fix it in these ways: 1) <x>; 2) <y>; 3) <z>. Recommendation: <x> because <why>. A1 to take recommendation.
-- B: …
-```
-
-The recommendation is always option 1. "do it" takes every recommendation in the last
-list; a named option ("A2") takes that option instead. Past Z the letters go on AA, AB
-and so on, like spreadsheet columns, and are read in any case. `<code>` is the issue, PR or thread
-the decision is about. An ask that cannot be put this way is not ready to send.
+Several cards sent together open with the Captain's name and are lettered A, B, C, letters
+unique across the list; past Z they go on AA, AB and so on, like spreadsheet columns, and
+are read in any case. The recommendation is always option 1. "do it" takes every
+recommendation in the last list; a named option ("A2") takes that option instead.
 
 Letters repeat across asks, so each ask's reply line starts with its choice id
 (`ui-craft-7f2a: do it`, `ui-craft-7f2a: A2`); a line carrying another ask's id is refused,
@@ -958,22 +965,6 @@ not applied ([choice pages](../../docs/choice-pages.md#choice-pages)). For a pla
 `gstack-owner-brief render --html <file> --out <run dir>` writes the ask as one page with a
 Copy choices bar; share it through the person's Drive or a published preview, and pass
 their pasted line to `gstack-autoplan answer --reply` as written.
-
-**When the owner has to do something** (create a token, approve a deployment, accept an
-invite, change a setting), the line carries the exact link to the page where it happens, a
-full URL and never a menu path like "Settings → Tokens", then numbered steps in the
-simplest words: what to click, what to type, what to name it, and the one word to reply
-when it is done. A page inside the Capy app is the one exception, because it has no stable
-link: name the exact path and field instead ("Settings → Integrations → Slack, the Channel
-field").
-
-```text
-<Captain name>
-- A: <code> needs you to <action>, because <why>. Open <exact URL>, then:
-  1. Click <button>.
-  2. Type <value> in <field> and name it <name>.
-  3. Reply **done**.
-```
 
 ## The digest
 
@@ -1073,7 +1064,7 @@ two or three model families, read-only and blind to each other, read the crew's 
 rules, CI configuration and scorecard and list what is broken, wasteful or contradictory,
 for under $15 per audit. The controller checks every headline finding against the source
 before acting on it, lands deterministic fixes at once (a wrong path, a stale number, a
-dead link) and batches every policy call into one lettered ask to the owner
+dead link) and batches every policy call into one ask to the owner, one card each
 ([The ask format](#the-ask-format)).
 
 ## The owner's device

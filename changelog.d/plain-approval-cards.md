@@ -1,0 +1,1 @@
+**Approval requests you get through Capy explain every option again.** Each one says in plain English what you're deciding, what waiting costs, and what the agent recommends and why. Each option lists its pros, cons, cost, risk, how to undo it and a completeness score out of 10. The instructions Capy agents read had shrunk to one line per option.

@@ -98,7 +98,7 @@ Auto-detects your Capy Drive (`~/.capy/drive/user-*/`; pass `--scope org` for an
 
 **What `./setup` changes on your machine:**
 - **Skills linked by default:** links the Core-10 skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`, `/unfreeze`) plus `/gstack-upgrade` into `~/.claude/skills/` and compiles gstack's local tools inside `~/.claude/skills/gstack/`. Add opt-in packs anytime with `~/.claude/skills/gstack/setup --pack <name>` or `--pack full` ([packs](docs/skills.md#default-install-core-10-and-opt-in-packs)).
-- **Light footprint:** Core-10 currently loads ~1,865 tokens of passive frontmatter at session start (~1,939 tokens including `/gstack-upgrade`, cutting passive overhead by 78% compared with all 67 shipped top-level skills; per-skill table, updated at each release, in [docs/context-bill.md](docs/context-bill.md)).
+- **Light footprint:** Core-10 currently loads ~1,866 tokens of passive frontmatter at session start (~1,940 tokens including `/gstack-upgrade`, cutting passive overhead by 78% compared with all 67 shipped top-level skills; per-skill table, updated at each release, in [docs/context-bill.md](docs/context-bill.md)).
 - **Hooks registered by default:** adds two hooks to `~/.claude/settings.json` non-interactively — the destructive-command guard (`PreToolUse` on Bash/PowerShell) and session timeline cleanup (`Stop`, fail-open) — plus an interactive prompt in terminals for `/plan-tune`'s three AskUserQuestion hooks (opt in non-interactively with `--plan-tune-hooks` or skip with `--no-plan-tune-hooks`; `--team` also adds a `SessionStart` auto-update hook). Optional hooks stay off by default unless you opt in: `--skill-contracts` (`Stop`, blocks once when a contract skill stops without its required outputs; `gstack-skill-contract check` also works offline), `--skill-routing` (`UserPromptSubmit`), and `--ceo-review-gate`. Turn off any default hook with `--no-destructive-guard` or `--no-timeline-stop-hook` ([hook reference](docs/skill-routing-and-contracts.md)).
 
 If you install the opt-in `browser` pack (`~/.claude/skills/gstack/setup --add-include browse`, or `~/.claude/skills/gstack/setup --pack browser` to set your active pack list), add the browsing rule to your project's `CLAUDE.md`:
@@ -140,7 +140,7 @@ Turn on the opt-in [PR receipt footer](docs/pr-receipt.md) (`~/.claude/skills/gs
 
 | Skill | Pack | What it does |
 |-------|------|--------------|
-| `/autoplan` | Core-10 (default) | Writes one plan and brings it to you in one plain-English approval step. No model reviews it unless the plan names a harm that can't be undone, or you ask. |
+| `/autoplan` | Core-10 (default) | Writes one plan and brings it to you in one plain-English approval step. One top model from another family reads it once first; you can ask for more. |
 | `/plan-ceo-review` | Core-10 (default) | Rethinks the problem and finds the better product inside the request. |
 | `/plan-eng-review` | Core-10 (default) | Locks architecture, data flow, edge cases and the test plan before code. |
 | `/plan-design-review` | `design` (opt-in) | Rates each design dimension 0 to 10 and edits the plan to get there. |

@@ -4,7 +4,11 @@
 
 import { describe, test, expect } from 'bun:test';
 import { locateBinary } from '../src/find-browse';
-import { existsSync } from 'fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { dirname, join } from 'path';
+import { bunIsolationArgs } from '../../lib/bun-isolation';
+import { spawnSync } from '../../lib/spawn-sync';
 
 describe('locateBinary', () => {
   test('returns null when no binary exists at known paths', () => {
@@ -41,6 +45,34 @@ describe('locateBinary', () => {
     expect(codexIdx).toBeLessThan(agentsIdx);
     expect(agentsIdx).toBeLessThan(claudeIdx);
   });
+
+  test.skipIf(process.platform === 'win32')("the user's own install wins; a repository's copy is used only without one", () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'find-browse-'));
+    const install = (base: string) => {
+      const bin = join(base, '.claude/skills/gstack/browse/dist/browse');
+      mkdirSync(dirname(bin), { recursive: true });
+      writeFileSync(bin, '#!/bin/sh\n', { mode: 0o755 });
+      return bin;
+    };
+    const repo = join(tmp, 'repo');
+    mkdirSync(repo);
+    expect(spawnSync('git', ['init', '-q'], { cwd: repo, timeout: 10_000 }).status).toBe(0);
+    const theirs = install(repo);
+    const own = install(join(tmp, 'home'));
+    mkdirSync(join(tmp, 'empty'));
+    const shim = join(tmp, 'shim/bin/find-browse');
+    mkdirSync(dirname(shim), { recursive: true });
+    copyFileSync(join(import.meta.dir, '../bin/find-browse'), shim);
+    const finder = [process.execPath, ...bunIsolationArgs(), join(import.meta.dir, '../src/find-browse.ts')];
+    try {
+      for (const cmd of [finder, ['bash', shim]]) for (const [home, want] of [['home', own], ['empty', theirs]]) {
+        const r = spawnSync(cmd[0]!, cmd.slice(1), { cwd: repo, encoding: 'utf8', timeout: 20_000, env: { PATH: process.env.PATH, HOME: join(tmp, home!) } });
+        expect(realpathSync(r.stdout.trim()), r.stderr).toBe(realpathSync(want!));
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   test('function signature accepts no arguments', () => {
     // locateBinary should be callable with no arguments
