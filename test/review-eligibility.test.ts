@@ -951,7 +951,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const later = moved(f);
       const p = writtenBlind(later);
       p.refusesToLand('worker.ts:1:logic');
-      p.refusesToLand('have its owner rule on it');
+      p.refusesToLand('have its owner accept the risk');
       elsewhere(later, () => p.refusesToLand('does not say which reviews ran'));
       elsewhere(later, () => p.refusesToLand('does not say which reviews ran'), row => !row.critical);
       rule(later, 'worker.ts:1:logic');
@@ -1057,7 +1057,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const p = pipeline(later), { git } = f.repo;
       fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
       expect(rewrite(later, p).err).toContain('worker.ts:1:logic');
-      saveReaderAnswers(f.repo, ['worker.ts:1:logic']);
+      saveReaderAnswers(f.repo, ['worker.ts:1:logic', 'limits.ts:1:correctness']);
       written(later, p, '--review-loop', '{"passes":2,"blocking_found":1,"deferred":0}');
       p.verify();
       const carry = () => {
@@ -1346,6 +1346,8 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       dispatch(f);
       expect(f.summarize().status).toBe(0);
       const p = pipeline(f);
+      expect(p.issue().err).toContain('worker.ts:1:logic');
+      saveReaderAnswers(f.repo, ['worker.ts:1:logic']);
       const issued = p.issue();
       expect(issued.status, issued.err).toBe(0);
       p.verify();

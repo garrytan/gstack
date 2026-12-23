@@ -803,6 +803,8 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     if (!counted) reviewLoop = undefined;
     if (problem) {
       process.stderr.write(`gstack-ship-receipt write: ${problem}; nothing written\n`);
+      const records = undo === undefined && problem.startsWith('REVIEW_SUBSTANTIVE_MISSING') ? reviewRecordsProblem(repoRoot, process.env, preWriteBranch, { base, head: at, reviews: reviewRecordIds(preWriteBranch) } as ShipReceipt, []) : undefined;
+      if (records) process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'REVIEW_RECORDS_MISSING', `${records.reason}; nothing written`) + '\n');
       return EXIT.refused;
     }
     const prRaw = flag(rest, '--pr');
