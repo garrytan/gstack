@@ -56,8 +56,12 @@ jobs:
           if os.environ['GITHUB_REF'] != 'refs/heads/' + default:
               raise SystemExit('Only the default branch can propose eval models')
           base = api('commits/' + default)
-          if base['sha'] != os.environ['GITHUB_SHA']:
-              raise SystemExit(default + ' changed since this run started; use a fresh run')
+          trigger = os.environ['GITHUB_SHA']
+          if base['sha'] != trigger:
+              if repo == 'garrytan/gstack':
+                  raise SystemExit(default + ' changed since this run started; use a fresh run')
+              if api('compare/' + trigger + '...' + base['sha'] + '?per_page=1')['status'] != 'ahead':
+                  raise SystemExit('The triggering commit is no longer on ' + default)
           local = roster(api('contents/' + path + '?ref=' + base['sha']))
           if repo == 'garrytan/gstack':
               upstream = json.loads(os.environ['PROPOSAL'])
