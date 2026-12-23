@@ -1,4 +1,4 @@
 {
-  "bytes": 2010,
-  "why": "Remove the round limits, close serious findings with a test, keep holds and unfinished reviews blocking, and let title wording warn"
+  "bytes": 1936,
+  "why": "Shorter start-the-pass steps"
 }
