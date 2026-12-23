@@ -367,30 +367,42 @@ went stale and conflicting, and started to look like junk.
   waits ended by other wakes never came back, and a wake that came about seven hours late
   let a VM reaper take a run's ledger.
 - **Archive through the check.** Before archiving any crew thread, re-assign every open
-  issue it holds to a live thread or close it, then archive with the one program below. It
-  reads the thread and its open issues, runs `gstack-archive-check thread`, and archives
-  only on exit 0 (`ARCHIVE_CHECK: clean`). The check re-reads every PR the thread holds
-  from GitHub and refuses while any is open, or while an issue in a working state (anything
-  open but Backlog or Needs you) is still on the thread. It fails closed: stale, truncated or
-  unreadable reads, failed gh reads and a PR state other than `OPEN`, `CLOSED` or `MERGED`
+  issue it holds to a live thread or close it, list every step the owner approved for it, then
+  archive with the one program below. It reads the thread and its open issues, runs
+  `gstack-archive-check thread`, and archives only on exit 0 (`ARCHIVE_CHECK: clean`). The check re-reads every PR the thread holds
+  from GitHub and refuses while any is open, while an issue in a working state (anything
+  open but Backlog or Needs you) is still on the thread, or while a listed step has no live
+  owner. Capy keeps no list of approved steps, so the check knows only the ones you list; a
+  thread whose PR merged needs one marked `going_live: true`, and `steps: []` says the owner
+  approved none. Nothing in gstack can stop Capy's own Archive button. It fails
+  closed: stale, truncated or unreadable reads, failed gh reads and a PR state other than `OPEN`, `CLOSED` or `MERGED`
   refuse too ([troubleshooting](troubleshooting.md#archive-reads-stale)).
-  Every run prints a handoff stub (each open PR's branch, head and CI at that head, and the
-  open issues) to paste into a successor brief. When an issue list has more than one page,
-  read every page into `issues`.
+  Every run prints a handoff stub (each open PR's branch, head and CI at that head, the open
+  issues and the open steps) to paste into a successor brief. When an issue list has more than one
+  page, read every page into `issues`.
 
   ```js
   const code = "PROJ-123";
+  const steps = [
+    { step: "Build the export page", closed: "delivered", evidence: "owner/repo#41 merged as 1a2b3c4, its tests pass" },
+    { step: "Tell the three pilot users", thread: await tools.thread.get({ thread_id: "PROJ-130" }), accepted: "its report of Dec 23, 14:00Z", starts: "Dec 24" },
+    { step: "Turn it on for everyone", going_live: true, issue: (await tools.issue.read({ issue: "PROJ-77" })).text, told: "message to PROJ-131, Dec 23 14:05Z", starts: "after the pilot users reply" },
+  ];
   const [thread, issues] = await Promise.all([
     tools.thread.get({ thread_id: code }),
     tools.issue.read({ assignee: code, status: "open" }),
   ]);
   const file = `.gstack/tmp/archive-check-${code}.json`;
-  await tools.capy.write({ path: file, content: JSON.stringify({ read_at: new Date(await now()).toISOString(), thread, issues: issues.text }) });
+  await tools.capy.write({ path: file, content: JSON.stringify({ read_at: new Date(await now()).toISOString(), thread, issues: issues.text, steps }) });
   const check = await tools.capy.bash({ command: `. <GSTACK_LAUNCH_FILE> && gstack-archive-check thread --thread ${code} --reads ${file}`, description: "Checking the thread before archiving" });
   if (check.exit_code !== 0) return check.output;
   await tools.thread.archive({ threads: [code] });
   return check.output;
   ```
+
+  A step also closes as `handed back` (evidence: what the owner was told blocks it) or `dropped`
+  (evidence: their words). For a step on an issue, `starts` is copied word for word from that
+  issue; leave it out when the issue has a due date.
 - **Triggers never live only in notes.** A "successor takes the slot when X" line goes on
   an issue owned by a live thread, never only in NOTES.md.
 - **Sweep for orphans.** Every Captain wake that reads its crew, and the daily issue sweep
