@@ -1,0 +1,13 @@
+name: Title probe
+on:
+  pull_request:
+    types: [opened, edited, synchronize]
+permissions: {}
+jobs:
+  probe:
+    name: ${{ (github.event.action != 'edited' || github.event.changes.title.from != '' || github.event.changes.base.ref.from != '') && 'Title probe' || 'Title probe not needed' }}
+    if: ${{ github.event.action != 'edited' || github.event.changes.title.from != '' || github.event.changes.base.ref.from != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo ran
