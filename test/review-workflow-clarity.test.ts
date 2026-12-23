@@ -84,7 +84,7 @@ test('review settles the outside voice before fixing and has one full-pass back 
   expect(generated).toContain('## Step 4.8: Outside voice');
   expect(generated).toContain('Queue its findings for Step 5 Fix-First without editing during Step 4.8.');
   expect(decision).toMatch(/a pass covers Steps 3–5/i);
-  expect(decision).toContain('Then repeat Steps 3–5 with a new REVIEW_START, unless the user holds');
+  expect(decision).toContain('Then repeat Steps 3–5 with a new REVIEW_START, unless there is an explicit user hold or a fix left the same defect open twice');
   expect(decision).not.toMatch(/at most \d+ (fix )?(cycles|passes)|fourth pass/i);
   expect(decision).not.toContain('Route Step');
   expect(decision).not.toContain('Steps 5.0–5d');

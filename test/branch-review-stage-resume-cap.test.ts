@@ -39,8 +39,8 @@ function sh(cwd: string, env: Record<string, string>, cmd: string): string {
   return r.stdout.trim();
 }
 
-function runBin(cwd: string, env: Record<string, string>, name: string, args: string[]) {
-  return withRecordedReview({ root: String(env.GSTACK_STATE_ROOT), env: env }, name, args, {}, cwd, () => spawnSync(path.join(BIN, name), args, {
+function runBin(cwd: string, env: Record<string, string>, name: string, args: string[], reviewed?: false) {
+  return withRecordedReview({ root: String(env.GSTACK_STATE_ROOT), env: env, reviewed }, name, args, {}, cwd, () => spawnSync(path.join(BIN, name), args, {
     cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
   }));
 }
@@ -194,7 +194,7 @@ describe('combined decoupled stage-resume and branch round ledger', () => {
     const wFail = runBin(dir, env, 'gstack-ship-receipt', [
       'write', '--pr', '5373', '--head', head2, '--base', 'main', '--version', '1.0.0',
       '--review-manifest', mfPath, '--out', badReceipt,
-    ]);
+    ], false);
     expect(wFail.status).toBe(EXIT.refused);
     expect(wFail.stderr).toContain('RECEIPT_REVIEW_INCOMPLETE');
     expect(fs.existsSync(badReceipt)).toBe(false);
@@ -202,7 +202,7 @@ describe('combined decoupled stage-resume and branch round ledger', () => {
     // Even after a same-head 3rd pass is refused for a rejected review and records a stop, the admitted unfinalized round-2 manifest can still resume
     rejectReviewAt(dir, env, head2);
     const refusedP3 = runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(workDir, 'run/p3-same-head'), '--pass', 'p3', '--', '--gate-tagged', '0']);
-    expect(refusedP3.status).toBe(EXIT.refused);
+    expect(refusedP3.status, refusedP3.stdout + refusedP3.stderr).toBe(EXIT.refused);
     expect(refusedP3.stdout + refusedP3.stderr).toContain('PR_ROUND_CAP');
     expect(refusedP3.stdout + refusedP3.stderr).toContain('Captain rejected read_only_review');
 

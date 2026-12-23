@@ -240,6 +240,7 @@ describe('persisted write/stop round history separates run-local executions from
     expect(recordExternalPrHistory(wVoices.dir, wVoices.env, { priorRounds: 1, priorFull: 1 }).ok).toBe(true);
     const outW2 = path.join(wVoices.ext, 'p2');
     expect(wVoices.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outW2, '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
+    wVoices.logRow('review', { pass: 2, status: 'clean', completed: true, converged: true, issues_found: 0, critical: 0, findings: [] });
     const wrVoices = wVoices.run('gstack-ship-receipt', ['write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'run-2', '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }), '--body', bodyWVoices]);
     expect(wrVoices.status, String(wrVoices.stderr)).toBe(0);
     expect(prReviewHistory(fs.readFileSync(bodyWVoices, 'utf8'))).toMatchObject({ rounds: 2, full: 2, runs: 2, stubs: 0 });

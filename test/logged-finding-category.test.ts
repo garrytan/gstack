@@ -385,7 +385,8 @@ onPosix('a serious finding is logged under the category its review recorded', ()
       saveReaderAnswers(b, ['src/app.ts:3:copy']);
       expect(receipt(), severity).toEqual([3, false, true]);
       saveReaderAnswers(b, [pass.id]);
-      b.ok('gstack-review-log', '--finish', start(b), '--findings', closedFile(b, pass.id, severity), again);
+      const answer = JSON.stringify({ skill: 'adversarial-review', via: 'ship', status: 'clean', completed: true, converged: true });
+      b.ok('gstack-review-log', '--finish', b.ok('gstack-review-log', '--start', 'adversarial-review').out.trim().split('\n')[0]!, '--findings', closedFile(b, pass.id, severity), answer);
       expect(receipt(), severity).toEqual([0, true, true]);
     }
   }, 240_000);

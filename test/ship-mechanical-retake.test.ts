@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { readMechanicalLines } from '../lib/ship-mechanical';
 import { MECHANICAL_RETAKE_KEY_VERSION } from '../lib/ship-policy';
 import { orderReceipt, validateReceipt } from '../lib/ship-receipt';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
 
 setDefaultTimeout(180_000);
@@ -134,6 +135,7 @@ describe('finish and gstack-review-plan agree after the review bound (GST-1560)'
   test('the behavior STOP names --post-review, and the planner then plans a full pass at any round count, never done', () => {
     const { f, run } = founderstar({ game: GAME(81, { top: 'func rule_other(): pass', bottom: 'func rule_80(): pass', ready: 'return' }) });
     expect(lineOf(run().stdout, 'STOP')).toContain('plan that Step 9 with gstack-review-plan --post-review');
+    seedRecordedReview({ work: f.work, env: { GSTACK_STATE_ROOT: f.state, GSTACK_HOME: f.state }, root: f.root, outsideVoice: true });
     const plan = (...a: string[]) => lineOf(f.run(path.join(BIN, 'gstack-review-plan'), ['--base', 'main', '--adversarial-ran', ...a]).stdout, 'NEXT');
     expect(plan('--pass', '2', '--last', 'full')).toStartWith('NEXT: done');
     expect(plan('--pass', '2', '--last', 'full', '--post-review')).toStartWith('NEXT: full (edits after the review bound (Step 16 stage 2.1)');

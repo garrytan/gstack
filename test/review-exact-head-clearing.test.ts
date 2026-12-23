@@ -209,7 +209,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     f.dispatchPass({ passNum: 2, logMode: 'clean-inline', converged: true, extraInlineFindings: [found('specialist-batched', 'fixed')] });
     const both = ['worker.ts:1:red-team', 'worker.ts:1:specialist-batched'];
     expect(open()).toEqual(both);
-    saveReaderAnswers(f, both);
+    saveReaderAnswers({ work: f.work, state: f.repo.home }, both);
     expect(open()).toEqual([]);
     const written = write();
     expect(written.status, written.err).toBe(EXIT.ok);

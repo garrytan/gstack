@@ -25,6 +25,7 @@ import * as path from 'node:path';
 import { spawnSync } from '../lib/spawn-sync';
 import { nextStep, planReview, SCOPED_RANGE_LINES, type History, type PlanInput } from '../lib/review-depth';
 import { evaluateDispatchGate, foldAuthoritativeReviewLogBlockers, hasAnchoredFullPrior, isVerifiedResolvedRound, readBranchRoundLedger, readBranchRoundSummary, recordDispatchedRound, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { bindReview } from '../lib/review-evidence';
 import { checkReviewSummary } from '../lib/review-eligibility';
 import { readManifest } from '../lib/review-pass';
@@ -344,6 +345,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const sinceIso = new Date(Date.now() - 5_000).toISOString();
     const h1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
     fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true }]);
+    seedRecordedReview({ work: fx.dir, env: fx.env, root: fx.workDir, row: null });
 
     const h2 = fx.commitFile('src/formatter.ts', bigModule('export const tweak = 1;'), 'fix: narrow polish');
     const planRes = fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']);

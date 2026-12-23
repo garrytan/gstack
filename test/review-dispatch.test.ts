@@ -1070,7 +1070,7 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const w = wrong.verify();
     expect([w.status, /^OUTPUT outside-voice NOT_REVIEWED .*wrong_tree/m.test(w.stdout), w.stdout.includes('merged_count_differs')]).toEqual([1, true, false]);
     wrong.send();
-    expect(wrong.take('Recommendation: approve\n').status).toBe(0);
+    expect(wrong.take('REVIEW_VERDICT: blocking=0\n\nRecommendation: approve\n').status).toBe(0);
     const r = wrong.verify();
     expect([r.status, r.stdout.includes('replaced_by_a_review'), r.stdout.includes('VERIFY: clean briefs=1 outputs=2 voided=1')]).toEqual([0, true, true]);
     const elsewhere = pass();

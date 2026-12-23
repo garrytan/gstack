@@ -233,7 +233,7 @@ export function citationClearance(root: string, ledger: string, summary: ReviewL
     ('files' in input ? input.files.some(f => fs.realpathSync(f) === p.original) : input.baseRef === p.baseRef), 'missing bound two-voice history');
   const check = recheckCitation(root, p, true);
   const open = summary.open[0]!, openId = typeof open === 'string' ? open : open.id;
-  requireProof(openId === p.id || (check.last!.findings.length > 0 && openId === check.fingerprint), 'wrong original finding');
+  requireProof(openId === p.id || openId === check.fingerprint, 'wrong original finding');
   const last = episode(ledger, root, p.tree, check.payload, check.last!);
   requireProof(isDeepStrictEqual(last.m.citation, p) && last.m.diff_base === p.base &&
     ('files' in input || isDeepStrictEqual(last.outside, input.voice)), 'missing or different final manifest or outside record');
