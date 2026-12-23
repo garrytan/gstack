@@ -357,6 +357,23 @@ export function gateProblems(sets: ObservationSet[], observations: CaseObservati
   return problems;
 }
 
+export type CaseResult = 'passed' | 'failed' | 'skipped';
+
+/**
+ * Each case's final result, for the release gate (crew/lib/release-gate.ts). `failed` is a red case verdict and nothing else, `skipped` a case the
+ * lane is green without, and a case with no sound verdict (never run, INFRA, INCOMPLETE, a broken shard) is absent, never passed.
+ */
+export function caseResults(state: Pick<ReturnType<typeof rerunState>, 'sets' | 'observations' | 'resolutions'>, skipped: readonly string[]): Record<string, CaseResult> {
+  const results: Record<string, CaseResult> = Object.fromEntries(skipped.map(id => [id, 'skipped']));
+  for (const id of new Set(state.observations.map(o => o.case))) {
+    const red = state.resolutions.get(id);
+    if (!red || red.status === 'flaky') results[id] = 'passed';
+    else if (red.first.eligible && red.next?.eligible !== false) results[id] = 'failed';
+    else delete results[id];
+  }
+  return results;
+}
+
 /** Everything a report dir proves about rule-16 reruns: the ordered history, each failed case's resolution and the flaky set. */
 export function rerunState(reportDir: string, manifest: PaidRunManifest, firstArtifacts: ReportArtifact[]) {
   const { sets, ignored } = observationSets(reportDir, manifest, firstArtifacts);

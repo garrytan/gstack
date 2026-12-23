@@ -372,6 +372,20 @@ describe('release-cut: the release gate\'s verdicts (crew/lib/release-gate.ts re
     git(f.seed, 'push', '-q', '-f', 'origin', NOTES_REF);
   };
 
+  // Value: protects=a failure excused because an older stable had it does not ship over a stable that fixed it; fails_when=a hotfix moves stable after the
+  // gate compared a later commit, and that commit goes out with the bug back in and notes that call it old; why_new=the cut dropped which stable was compared; seam=none
+  test('a failure is existing only against the stable it was compared with', () => {
+    const f = fixture();
+    const head = f.shas['1.0.3']!;
+    note(f, { ...release(head, 'GREEN', 78), existing_red: ['case-a'], stable_check: { sha: f.shas['1.0.1'] } }, head);
+    const { evidence } = readTrainNotes(f.git);
+    expect([f.shas['1.0.1']!, f.shas['1.0.2']!, head].map(stable => gateVerdict(f.gh, f.repo, head, { evidence, stable }).green)).toEqual([true, false, true]);
+    git(f.seed, 'push', '-q', '-f', 'origin', f.shas['1.0.2'] + ':refs/heads/stable');
+    f.refresh();
+    const cut = planRelease({ repo: f.repo, git: f.git, gh: f.gh, ref: head });
+    expect(JSON.stringify(cut)).toContain('its failing cases (case-a) were compared with ' + f.shas['1.0.1']!.slice(0, 12) + ', and stable has moved since');
+  });
+
   // Value: protects=a red release gate keeps out its own commit and nothing else, and the paid runs a gate started do not count against the commit they
   // happen to be listed on; fails_when=one bad test holds every later release, a red commit is released, or a run on Stable's commit marks main's head
   // red for good; why_new=the hold on every cut is gone; seam=none; no_claim=real refs/notes/gstack-trains content (records shaped like ReleaseRecord)
@@ -385,12 +399,19 @@ describe('release-cut: the release gate\'s verdicts (crew/lib/release-gate.ts re
     expect(JSON.stringify(planRelease({ repo: f.repo, git: f.git, gh: f.gh, ref: red }))).toContain('release gate run 41 is red');
 
     f.state.checks[head] = [...GREEN, { id: 9, name: 'slices-report', status: 'completed', conclusion: 'failure' } as CheckRun];
-    const listed = (event: string) => { f.state.api = {
-      [`repos/o/r/actions/runs?head_sha=${head}&per_page=100`]: [{ workflow_runs: [{ id: 5, path: '.github/workflows/evals.yml', event, status: 'completed', conclusion: 'failure' }] }],
+    const listed = (event: string, tested: string | null = null) => { f.state.api = {
+      [`repos/o/r/actions/runs?head_sha=${head}&per_page=100`]: [{ workflow_runs: [{ id: 5, path: '.github/workflows/evals.yml', event, display_title: tested ? 'E2E Evals [eval-bg gate.backstop-' + tested.slice(0, 12) + '-' + tested.slice(0, 12) + '-abc123]' : 'E2E Evals', status: 'completed', conclusion: 'failure' }] }],
       'repos/o/r/actions/runs/5/jobs?filter=all&per_page=100': [{ jobs: [{ id: 9 }] }] }; };
-    listed('workflow_dispatch');
+    listed('workflow_dispatch', red);
     const verdict = gateVerdict(f.gh, f.repo, head);
     expect(verdict, JSON.stringify(verdict)).toMatchObject({ green: true });
+    // The gate's own first attempt on this commit, once its record is green; without a record, or started by hand, a red paid run counts.
+    const passed = { evidence: { bySha: new Map(), byTree: new Map(), release: new Map([[head, '77']]) } };
+    listed('workflow_dispatch', head);
+    expect(gateVerdict(f.gh, f.repo, head, passed)).toMatchObject({ green: true });
+    expect(gateVerdict(f.gh, f.repo, head)).toMatchObject({ green: false });
+    listed('workflow_dispatch');
+    expect(gateVerdict(f.gh, f.repo, head, passed)).toMatchObject({ green: false });
     listed('pull_request');
     expect(gateVerdict(f.gh, f.repo, head)).toMatchObject({ green: false });
   });
@@ -409,12 +430,13 @@ describe('release-cut: the release gate\'s verdicts (crew/lib/release-gate.ts re
     if (gated.ok) { expect(gated.plan.sha).toBe(head); expect(gated.plan.via).toBe('release gate run 77'); }
     expect(gated.ok && gated.plan.notes).not.toContain('Known problems');
     // A case that fails on stable too is let through by the gate, so the notes name it without anyone remembering to; by either route in.
-    note(f, { ...release(head, 'GREEN', 78), existing_red: ['case-a', 'case-b'] }, head);
+    note(f, { ...release(head, 'GREEN', 78), existing_red: ['case-a', 'case-b'], removed_red: ['case-c'] }, head);
     for (const checks of [f.state.checks[head]!, GREEN]) {
       f.state.checks[head] = checks;
       const known = planRelease({ repo: f.repo, git: f.git, gh: f.gh });
-      expect(known.ok && known.plan.notes).toContain('### Known problems\n\nThese checks fail in this release. They also failed on the stable release it was compared with.\n\n- `case-a`\n- `case-b`\n');
+      expect(known.ok && known.plan.notes).toContain('### Known problems\n\nThese checks fail in this release. They also failed on the stable release it was compared with.\n\n- `case-a`\n- `case-b`\n\nThese checks did not pass on an earlier commit and were then removed, so nothing shows the problem is fixed.\n\n- `case-c`\n');
     }
+    note(f, release(head, 'GREEN', 78), head);
     f.state.checks[head] = [...GREEN.filter(c => c.name !== BACKSTOP_CHECK), { name: 'quality', status: 'completed', conclusion: 'failure' }];
     const red = planRelease({ repo: f.repo, git: f.git, gh: f.gh });
     if (red.ok) expect(red.plan.sha).not.toBe(head);

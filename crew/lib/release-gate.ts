@@ -20,6 +20,7 @@ import { DISPATCH_INPUTS, makeNonce } from '../../scripts/eval-bg';
 import { pollDelayMs } from '../../lib/gh-poll';
 import { ghFailureReason, type GhRunner } from '../scripts/recover-receipts';
 import { plannedCases, type Git } from '../scripts/train-gate';
+import type { CaseResult } from '../../scripts/lib/paid-rerun';
 import { E2E_TIERS } from '../../test/helpers/touchfiles-data';
 import { versionAtRef } from '../../lib/restamp';
 import type { ReleaseGatePolicy } from '../../lib/release-gate-policy';
@@ -216,36 +217,43 @@ export function releaseRecords(git: Git, repoKey: string): ReleaseRecordsResult 
   return { ok: true, records };
 }
 
-/** The newest gate with a verdict on an earlier commit of sha's history: its passes still count wherever no change reaches them. */
-export function reusableGate(records: readonly ReleaseRecord[], sha: string, isAncestor: (older: string, newer: string) => boolean): ReleaseRecord | null {
-  return records.find(r => (r.verdict === 'GREEN' || r.verdict === 'RED') && r.sha !== sha && isAncestor(r.sha, sha)) ?? null;
+/** The gate with a verdict on the closest earlier commit of `history` (newest first, the candidate itself left out), whenever it ran: its passes still count wherever no change reaches them. */
+export function reusableGate(records: readonly ReleaseRecord[], history: readonly string[]): ReleaseRecord | null {
+  const judged = new Map(records.filter(r => r.verdict === 'GREEN' || r.verdict === 'RED').map(r => [r.sha, r]));
+  return judged.get(history.find(sha => judged.has(sha)) ?? '') ?? null;
 }
 
-export interface ReportFacts { verdict: 'GREEN' | 'RED' | 'NONE'; red: string[]; other: string[]; cost: number | null }
+export interface ReportFacts { verdict: 'GREEN' | 'RED' | 'NONE'; cost: number | null }
 
-/** report-verdict's report.txt: the verdict, each failed case (a verdict red, or another class), and the known cost. */
+/** report-verdict's report.txt: the verdict and the known cost. Its case lines are for people; the gate reads caseFacts. */
 export function parseReport(text: string): ReportFacts {
-  const verdict = (/VERDICT (GREEN|RED)/.exec(text)?.[1] as 'GREEN' | 'RED' | undefined) ?? 'NONE';
-  const red: string[] = [];
-  const other: string[] = [];
-  for (const m of text.matchAll(/^\s+✗ (\S(?:.*?\S)?) {2,}(\w+) {2,}(\w+)(?: {2,}([A-Z_]+))?/gm)) {
-    (m[3] === 'FAIL' && (!m[4] || m[4] === 'VERDICT') ? red : other).push(m[1]!);
-  }
   const cost = /· cost \$(\d+(?:\.\d+)?)/.exec(text)?.[1];
-  return { verdict, red: [...new Set(red)].sort(), other: [...new Set(other)].sort(), cost: cost ? Number(cost) : null };
+  return { verdict: (/VERDICT (GREEN|RED)/.exec(text)?.[1] as 'GREEN' | 'RED' | undefined) ?? 'NONE', cost: cost ? Number(cost) : null };
 }
 
-/** A finished gate run as one verdict; green needs the run's own success, which follows its rule-16 report. */
-export function classifyRun(run: Pick<Run, 'status' | 'conclusion'>, report: ReportFacts | null): { verdict: ReleaseRecord['verdict']; red: string[]; detail: string } {
+/** What a finished gate run says about each case it planned (scripts/lib/paid-rerun.ts caseResults); a planned case in none of the sets has no result. */
+export interface CaseFacts { planned: string[]; all: boolean; passed: Set<string>; failed: Set<string>; providerFailed: Set<string>; skipped: Set<string> }
+
+/** Null when the run published no readable plan or case results. A run with a problem no case explains passes nothing. */
+export function caseFacts(files: Record<'manifest.json' | 'collector-outcomes.json', string | null>): CaseFacts | null {
+  try {
+    const manifest = JSON.parse(files['manifest.json']!);
+    const { cases, passesCount, providerFailed } = JSON.parse(files['collector-outcomes.json']!) as { cases: Record<string, CaseResult>; passesCount: boolean; providerFailed: string[] };
+    const having = (result: CaseResult) => new Set(Object.keys(cases).filter(id => cases[id] === result));
+    return { planned: [...plannedCases(manifest).keys()], all: manifest.selection.e2e === null, failed: having('failed'), providerFailed: new Set(providerFailed),
+      passed: passesCount === true ? having('passed') : new Set(), skipped: passesCount === true ? having('skipped') : new Set() };
+  } catch { return null; }
+}
+
+/** A finished gate run as one verdict; green needs the run's own success, which follows its rule-16 report, and red a failing case. */
+export function classifyRun(run: Pick<Run, 'status' | 'conclusion'>, report: ReportFacts | null, failed: readonly string[]): { verdict: ReleaseRecord['verdict']; red: string[]; detail: string } {
   if (run.status !== 'completed') return { verdict: 'PENDING', red: [], detail: `run is ${run.status}` };
   if (run.conclusion === 'success') {
-    if (report?.verdict === 'GREEN') return { verdict: 'GREEN', red: [], detail: 'run and report green' };
-    return { verdict: 'INCOMPLETE', red: [], detail: report ? `the run concluded success but its report says ${report.verdict}` : 'the run concluded success but its report artifact is missing' };
+    if (report?.verdict === 'GREEN' && !failed.length) return { verdict: 'GREEN', red: [], detail: 'run and report green' };
+    return { verdict: 'INCOMPLETE', red: [], detail: report ? `the run concluded success but its report says ${failed.length ? `${failed.join(', ')} failed` : report.verdict}` : 'the run concluded success but its report artifact is missing' };
   }
-  if (report?.verdict === 'RED' && report.red.length) {
-    return { verdict: 'RED', red: report.red, detail: `${report.red.length} red case(s)${report.other.length ? `; also not green: ${report.other.join(', ')}` : ''}` };
-  }
-  return { verdict: 'INCOMPLETE', red: [], detail: `run concluded ${run.conclusion ?? 'unknown'}; report ${report ? `${report.verdict}${report.other.length ? ` (${report.other.join(', ')})` : ''}` : 'missing'}` };
+  if (report?.verdict === 'RED' && failed.length) return { verdict: 'RED', red: [...failed].sort(), detail: `${failed.length} red case(s)` };
+  return { verdict: 'INCOMPLETE', red: [], detail: `run concluded ${run.conclusion ?? 'unknown'}; report ${report?.verdict ?? 'missing'}, no case verdict failed` };
 }
 
 function ghJson<T>(env: GateEnv, args: string[]): T | null {
@@ -672,30 +680,24 @@ function reconcilePendingWithoutDispatch(env: GateEnv, workflow: string, rec: Re
   return { status: 'absent' };
 }
 
-/** The cases an earlier gate did not pass, which every later gate runs until one does. */
-const owedBy = (from: ReleaseRecord) => [...from.red_cases, ...(from.existing_red ?? []), ...(from.no_result ?? [])];
+/** The cases a gate on `sha` must pass however little changed: every one the gate at `from` did not pass, and every one that failed on a commit between them. */
+function owedCases(env: GateEnv, records: readonly ReleaseRecord[], from: ReleaseRecord, sha: string): string[] {
+  const between = new Set(firstParents(env, from.sha, sha) ?? []);
+  const failed = (r: ReleaseRecord) => [...r.red_cases, ...(r.existing_red ?? [])];
+  return [...new Set([...failed(from), ...(from.no_result ?? []), ...records.filter(r => between.has(r.sha)).flatMap(failed)])].sort();
+}
 
-/**
- * Fills rec.passes and rec.no_result from a rerun: its own passes at rec.sha, then the earlier gate's wherever the planner found that no
- * changed file reaches the case. Returns why the run cannot be read, or null.
- */
-function reusePasses(rec: ReleaseRecord, from: ReleaseRecord | undefined, failing: readonly string[], files: Record<'manifest.json' | 'trial-outcomes.jsonl', string | null>): string | null {
-  let planned: string[], all: boolean, passed: Set<string>;
-  try {
-    const manifest = JSON.parse(files['manifest.json']!);
-    all = manifest.selection.e2e === null;
-    planned = [...plannedCases(manifest).keys()];
-    passed = new Set(files['trial-outcomes.jsonl']!.split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(o => o.outcome === 'passed').map(o => o.case));
-  } catch { from = undefined; }
-  if (!from) return `run ${rec.run?.id} published no readable plan and outcomes, so it cannot say which passes to reuse`;
-  const due = new Set([...planned!, ...owedBy(from).filter(id => E2E_TIERS[id] === 'gate')]);
-  rec.no_result = [...due].filter(id => !passed!.has(id) && !failing.includes(id));
-  const earlier: ReleasePass[] = all! ? [] : from.passes ?? [{ sha: from.sha, run: from.run!.id, cases: null }];
+/** Fills rec.passes and rec.no_result: the run's own passes at rec.sha, then the earlier gate's wherever the planner found that no changed file reaches the case. A case the lane is green without (skipped, or quarantined) counts, unless it is owed. */
+function countPasses(rec: ReleaseRecord, from: ReleaseRecord | undefined, facts: CaseFacts): void {
+  const owed = new Set(rec.owed ?? []);
+  const due = new Set([...facts.planned, ...owed]);
+  const passed = (id: string) => facts.passed.has(id) || (facts.skipped.has(id) && !owed.has(id));
+  rec.no_result = [...due].filter(id => !passed(id) && !facts.failed.has(id)).sort();
+  const earlier: ReleasePass[] = facts.all || !from ? [] : from.passes ?? [{ sha: from.sha, run: from.run!.id, cases: null }];
   rec.passes = [
-    { sha: rec.sha, run: rec.run!.id, cases: all! ? null : planned!.filter(id => passed!.has(id) && !failing.includes(id)) },
+    { sha: rec.sha, run: rec.run!.id, cases: facts.all && !rec.no_result.length ? null : facts.planned.filter(passed) },
     ...earlier.map(p => ({ ...p, cases: p.cases?.filter(id => !due.has(id)) ?? null, why: `no file they use changed in ${short(p.sha)}..${short(rec.sha)}` })),
   ].filter(p => p.cases === null || p.cases.length > 0);
-  return null;
 }
 
 /** A commit whose planner can rerun chosen cases; an older one would run the whole gate instead. */
@@ -716,10 +718,11 @@ function failingOnStable(env: GateEnv, c: Context, rec: ReleaseRecord, failing: 
   const followed = follow(env, c.gate.gate_workflow, nonce, null, lines, { anchorMs: sent, confirmUntilMs: sent + DISPATCH_CONFIRMATION_WINDOW_MS });
   if (followed.outcome === 'pending') return null;
   if (followed.outcome === 'unconfirmed') return unknown(`the run on ${c.gate.stable_ref} never appeared`);
-  const files = artifactFiles(env, followed.run.id, `report-verdict-a${followed.run.run_attempt ?? 1}`, ['report.txt', 'tested-sha.txt'] as const);
+  const files = artifactFiles(env, followed.run.id, `report-verdict-a${followed.run.run_attempt ?? 1}`, ['report.txt', 'tested-sha.txt', 'manifest.json', 'collector-outcomes.json'] as const);
   if (files['report.txt'] === null || files['tested-sha.txt']?.trim() !== sha) return unknown(`run ${followed.run.id} did not report on ${c.gate.stable_ref} ${short(sha)}`);
-  const report = parseReport(files['report.txt']);
-  return { red: report.red.filter(id => failing.includes(id)), cost: report.cost };
+  const facts = caseFacts(files);
+  if (!facts) return unknown(`run ${followed.run.id} published no readable case results`);
+  return { red: failing.filter(id => facts.failed.has(id) && !facts.providerFailed.has(id)), cost: parseReport(files['report.txt']).cost };
 }
 
 function rerunInputs(sha: string, nonce: string, from: string, cases: readonly string[]): Record<string, string> {
@@ -732,12 +735,13 @@ function recordCompletedRun(env: GateEnv, c: Context, rec: ReleaseRecord, run: R
   rec.dispatched_at ??= run.created_at ?? envNowIso(env);
   rec.incomplete_reason = null;
   const attempt = run.run_attempt ?? 1;
-  const verdictFiles = artifactFiles(env, run.id, `report-verdict-a${attempt}`, ['report.txt', 'tested-sha.txt', 'manifest.json', 'trial-outcomes.jsonl'] as const);
+  const verdictFiles = artifactFiles(env, run.id, `report-verdict-a${attempt}`, ['report.txt', 'tested-sha.txt', 'manifest.json', 'collector-outcomes.json'] as const);
   const reportText = verdictFiles['report.txt'];
   const testedShaRaw = verdictFiles['tested-sha.txt'];
   const report = reportText === null ? null : parseReport(reportText);
   const flakes = artifactFile(env, run.id, `flake-records-a${attempt}`, 'flake-records.jsonl') ?? '';
-  let k = classifyRun(run, report);
+  const facts = caseFacts(verdictFiles);
+  let k = classifyRun(run, report, [...(facts?.failed ?? [])]);
   if (testedShaRaw !== null) {
     const testedSha = testedShaRaw.trim();
     if (!SHA.test(testedSha) || testedSha !== sha) {
@@ -756,12 +760,13 @@ function recordCompletedRun(env: GateEnv, c: Context, rec: ReleaseRecord, run: R
   }
   const failing = k.red;
   rec.existing_red = [];
-  rec.no_result = report?.other.filter(id => !failing.includes(id)) ?? [];
+  rec.no_result = [];
   rec.passes = [{ sha, run: run.id, cases: null }];
-  if (rec.rerun_from && (k.verdict === 'GREEN' || k.verdict === 'RED')) {
-    const why = reusePasses(rec, c.records.find(r => r.sha === rec.rerun_from), failing, verdictFiles)
-      ?? (k.verdict === 'GREEN' && rec.no_result.length ? `no result for ${rec.no_result.join(', ')}` : null);
-    if (why) k = { verdict: 'INCOMPLETE', red: [], detail: why };
+  const from = rec.rerun_from ? c.records.find(r => r.sha === rec.rerun_from) : undefined;
+  if (rec.rerun_from && (!facts || !from)) k = { verdict: 'INCOMPLETE', red: [], detail: `run ${run.id} published no readable plan and case results, so it cannot say which passes to reuse` };
+  else if (facts && (k.verdict === 'GREEN' || k.verdict === 'RED')) {
+    countPasses(rec, from, facts);
+    if (k.verdict === 'GREEN' && rec.no_result.length) k = { verdict: 'INCOMPLETE', red: [], detail: `no result for ${rec.no_result.join(', ')}` };
   }
   let cost = report?.cost ?? null;
   if (k.verdict === 'RED') {
@@ -848,7 +853,7 @@ function followAndFinalize(
 
 function dispatchAndFollow(env: GateEnv, c: Context, rec: ReleaseRecord, lines: string[], out: (a: GateAction, s: string | null) => GateOut): GateOut {
   const from = rec.rerun_from ? c.records.find(r => r.sha === rec.rerun_from) : undefined;
-  const failed = dispatch(env, c.gate.gate_workflow, c.gate.branch, from ? rerunInputs(rec.sha, rec.nonce, from.sha, owedBy(from))
+  const failed = dispatch(env, c.gate.gate_workflow, c.gate.branch, from ? rerunInputs(rec.sha, rec.nonce, from.sha, rec.owed ?? [])
     : { [DISPATCH_INPUTS.evalsAll]: 'true', [DISPATCH_INPUTS.expectedSha]: rec.sha, [DISPATCH_INPUTS.nonce]: rec.nonce });
   if (failed) {
     Object.assign(rec, { verdict: 'PENDING', dispatched_at: null, incomplete_reason: null, detail: `the gate dispatch failed (${failed})` });
@@ -1038,7 +1043,15 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
   if (!o.ignoreCadence && prior?.verdict !== 'PENDING' && age < gate.cadence_hours - CADENCE_GRACE_HOURS) {
     return skip(`the last gate was dispatched ${age.toFixed(1)} h ago on ${short(newest!.sha)}; cadence ${gate.cadence_hours} h`);
   }
-  const from = canRerun(env, sha) ? reusableGate(c.records, sha, c.isAncestor) : null;
+  const history = env.git(['rev-list', '--first-parent', `${sha}^`]);
+  let from = canRerun(env, sha) && history.ok ? reusableGate(c.records, history.out.split('\n')) : null;
+  const owed = from ? owedCases(env, c.records, from, sha) : [];
+  const removed = owed.filter(id => E2E_TIERS[id] !== 'gate');
+  const carried = from && !(c.stable && c.isAncestor(from.sha, c.stable)) ? (from.removed_red ?? []).filter(id => E2E_TIERS[id] !== 'gate') : [];
+  if (removed.length) {
+    lines.push(`RELEASE: ${removed.join(', ')} did not pass on ${short(from!.sha)} and is no longer in the gate, so every case runs`);
+    from = null;
+  }
   const pending = c.stable ? firstParents(env, c.stable, sha)?.length ?? null : null;
   lines.push(`RELEASE: gate sha=${sha} ${from ? `reusing ${short(from.sha)} (${from.verdict} run ${from.run?.id ?? '-'}) where no change reaches a case` : 'full'} pending=${pending ?? 'unknown'} stable=${short(c.stable)}`);
   if (o.dryRun) {
@@ -1100,7 +1113,7 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
   }
   const now = envNowIso(env);
   const rec: ReleaseRecord = {
-    schema: 1, kind: 'release', repo_key: c.repoKey, sha, tree: env.git(['rev-parse', `${sha}^{tree}`]).out, branch: gate.branch, stable: c.stable, rerun_from: from?.run ? from.sha : null,
+    schema: 1, kind: 'release', repo_key: c.repoKey, sha, tree: env.git(['rev-parse', `${sha}^{tree}`]).out, branch: gate.branch, stable: c.stable, rerun_from: from?.run ? from.sha : null, ...(from?.run ? { owed } : {}), ...(removed.length || carried.length ? { removed_red: [...new Set([...carried, ...removed])].sort() } : {}),
     nonce: makeNonce('gate', sha, sha, env.random(), { purpose: 'backstop' }), attempts: (prior?.attempts ?? 0) + 1, run: null, dispatched_at: null, incomplete_reason: null, verdict: 'PENDING',
     red_cases: [], flaky: [], cost_usd: null, detail: 'dispatching', created_at: now, updated_at: now,
   };

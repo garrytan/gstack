@@ -137,6 +137,10 @@ export interface ReleaseRecord {
   /** The earlier gated commit whose passes this gate reused; absent or null for a full gate. */
   rerun_from?: string | null;
   passes?: ReleasePass[];
+  /** Cases this gate had to run and pass whatever changed: they failed or had no result on an earlier commit. */
+  owed?: string[];
+  /** Cases that failed on an earlier commit and are gone from the gate, so nothing shows they are fixed: named in the release notes. */
+  removed_red?: string[];
   /** Failing cases that also fail on Stable: named in the release notes, never a reason to hold. red_cases are new. */
   existing_red?: string[];
   /** Planned cases the run gave no verdict on. */

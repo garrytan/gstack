@@ -1282,8 +1282,10 @@ policy read, so no paid work starts and nothing is written. With the block it ru
 6. on RED, runs the failing cases once on `stable`'s commit. A case that fails
    there too is not new: the record lists it under `existing_red`, the gate prints
    it for the release notes, and it does not hold the release. When every failing
-   case is like that, the record is GREEN. A case that passes on `stable`, or that
-   could not be run there, is new and stays in `red_cases`;
+   case is like that and every other case has a result, the record is GREEN. A
+   case that passes on `stable`, that could not be run there, or that failed there
+   because of the provider (rejected credentials, an API error, a stalled stream)
+   is new and stays in `red_cases`;
 7. publishes `check_name` on the gated commit from a separate job that holds
    `checks: write` and runs no repository code: success for a green gate,
    failure for a red one, and neutral when the gate has no verdict yet (still
@@ -1297,9 +1299,11 @@ policy read, so no paid work starts and nothing is written. With the block it ru
 
 <a id="release-gate-reuse"></a>
 **What a gate reruns, and what it reuses.** When an earlier commit on the same
-history already has a GREEN or RED record, the gate passes that commit to
+history already has a GREEN or RED record, the gate passes the closest such commit to
 `evals.yml` as `rerun_from`. The planner then selects every gate case that uses a
-file changed since that commit, plus the cases that commit did not pass. A fix to
+file changed since that commit, plus the cases that commit did not pass and any
+that failed on a commit in between. If one of those cases is no longer in the gate,
+the full gate runs, and the release notes name the removed case. A fix to
 one test runs that test. A fix to product code runs the cases that use it. A
 version stamp runs nothing. A change to a file every case shares, or to one the
 planner cannot place, runs the full gate, and so does a commit whose planner is
@@ -1308,8 +1312,11 @@ older than this option.
 The record says where each pass came from. `passes` lists every commit and run
 whose passes count, the cases taken from it, and why they still count: `no file
 they use changed in <old>..<new>`. The gate prints the same as `RELEASE: reused
-passes from …`. A rerun that gave no result for a case it owed is INCOMPLETE,
-never GREEN. Reused passes do not expire, so a change outside the repository (a
+passes from …`. A gate that gave no result for a case it planned or owed is INCOMPLETE,
+never GREEN. The results come from the run's `collector-outcomes.json`, not from
+its printed report: a case that never ran, that failed on infrastructure or whose
+panel is incomplete has no result, and a run with a problem that no case explains
+passes nothing. Reused passes do not expire, so a change outside the repository (a
 model, an installed CLI) is not caught until a full gate runs.
 
 **What release-cut reads.** A GREEN release record on a commit counts as

@@ -129,9 +129,10 @@ function parseJson<T>(r: { status: number | null; stdout: string }): T | null {
 export type Verdict = { green: true; via: string } | { green: false; why: string; pending: boolean };
 interface CheckRun { id?: number; name: string; status: string; conclusion: string | null }
 
-/** Main commits a green, merging or merged train record lists in merged[], by sha and by tree, each naming the train; `release` and `red` map a commit the release gate passed or failed to its run, and `existing` a passed one to the cases that also fail on stable (crew/lib/release-gate.ts). */
-export interface TrainEvidence { bySha: Map<string, string>; byTree: Map<string, string>; release?: Map<string, string>; red?: Map<string, string>; existing?: Map<string, string[]> }
-export interface GateOptions { requiredCheck?: string; backstopCheck?: string; evidence?: TrainEvidence; treeOf?: (sha: string) => string | null }
+/** Main commits a green, merging or merged train record lists in merged[], by sha and by tree, each naming the train; `release` and `red` map a commit the release gate passed or failed to its run, and `existing` a passed one to the cases that also fail on the stable commit it was compared with, and to failed ones since removed (crew/lib/release-gate.ts). */
+export interface TrainEvidence { bySha: Map<string, string>; byTree: Map<string, string>; release?: Map<string, string>; red?: Map<string, string>; existing?: Map<string, KnownProblems> }
+export interface KnownProblems { stable: string | null; failing: string[]; removed: string[] }
+export interface GateOptions { requiredCheck?: string; backstopCheck?: string; evidence?: TrainEvidence; stable?: string | null; treeOf?: (sha: string) => string | null }
 
 /**
  * Why a commit is not releasable, or green and through which evidence. Red and running checks also come from CI at the commit as the
@@ -143,17 +144,26 @@ export function gateVerdict(gh: Gh, repo: string, sha: string, o: GateOptions = 
   const backstop = o.backstopCheck ?? BACKSTOP_CHECK;
   const redGate = o.evidence?.red?.get(sha);
   if (redGate) return { green: false, why: `release gate run ${redGate} is red`, pending: false };
+  const known = o.evidence?.existing?.get(sha);
+  if (known?.failing.length && o.stable !== undefined && o.stable !== sha && o.stable !== known.stable) {
+    return { green: false, why: `its failing cases (${known.failing.join(', ')}) were compared with ${known.stable?.slice(0, 12) ?? 'no stable'}, and stable has moved since; the gate of the next commit compares them again`, pending: false };
+  }
   const paged = parseJson<unknown>(gh(['api', '--paginate', '--slurp', `repos/${repo}/commits/${sha}/check-runs?per_page=100`]));
   if (!paged) return { green: false, why: 'cannot read its check runs', pending: false };
   const pages = (Array.isArray(paged) ? paged : [paged]) as Array<{ check_runs?: CheckRun[] }>;
   let runs = pages.flatMap(p => p.check_runs ?? []);
   const setAside = (): AsideRuns => {
     const wf = parseJson<unknown>(gh(['api', '--paginate', '--slurp', `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`]));
-    const wfRuns = (Array.isArray(wf) ? wf : wf ? [wf] : []) as Array<{ workflow_runs?: Array<{ id?: number; path?: string; event?: string }> }>;
+    const wfRuns = (Array.isArray(wf) ? wf : wf ? [wf] : []) as Array<{ workflow_runs?: Array<{ id?: number; path?: string; display_title?: string }> }>;
     const asideWorkflows = new Set([CUT_WORKFLOW, ...NEVER_GATING_WORKFLOWS, ...RETIRED_NEVER_GATING_WORKFLOWS]);
+    // The release gate's own runs sit on whatever commit main was at. Its record decides for this commit, and a run that tested another commit says nothing about it.
+    const gateRun = (w: { path?: string; display_title?: string }) => {
+      const tested = w.path === GATE_WORKFLOW ? /\[eval-bg gate\.backstop-([0-9a-f]{12})-/.exec(w.display_title ?? '')?.[1] : undefined;
+      return tested !== undefined && (tested !== sha.slice(0, 12) || !!o.evidence?.release?.has(sha));
+    };
     const checkRunIds = new Set<number>();
     const workflowRunIds = new Set<number>();
-    for (const w of wfRuns.flatMap(p => p.workflow_runs ?? []).filter(w => (asideWorkflows.has(w.path ?? '') || (w.path === GATE_WORKFLOW && w.event === 'workflow_dispatch')) && typeof w.id === 'number')) {
+    for (const w of wfRuns.flatMap(p => p.workflow_runs ?? []).filter(w => (asideWorkflows.has(w.path ?? '') || gateRun(w)) && typeof w.id === 'number')) {
       workflowRunIds.add(w.id!);
       const jobs = parseJson<unknown>(gh(['api', '--paginate', '--slurp', `repos/${repo}/actions/runs/${w.id}/jobs?filter=all&per_page=100`]));
       for (const p of (Array.isArray(jobs) ? jobs : jobs ? [jobs] : []) as Array<{ jobs?: Array<{ id?: number }> }>) for (const j of p.jobs ?? []) if (typeof j.id === 'number') checkRunIds.add(j.id);
@@ -189,7 +199,7 @@ export type TrainNotes =
   | { ok: false; error: string; freeze: null; evidence: TrainEvidence };
 interface NoteRecord {
   kind?: string; state?: string; nonce?: string; merged?: Array<{ sha?: string; tree?: string }>; cleared_at?: string | null; reason?: string; train?: string;
-  sha?: string; verdict?: string; run?: { id?: number } | null; existing_red?: string[]; main?: { sha?: string } | null;
+  sha?: string; verdict?: string; run?: { id?: number } | null; existing_red?: string[]; removed_red?: string[]; stable_check?: { sha?: string } | null; main?: { sha?: string } | null;
 }
 type NoteRecordsResult = { ok: true; records: NoteRecord[] } | { ok: false; error: string };
 
@@ -243,7 +253,7 @@ export function readTrainNotes(git: Git, notesRef = NOTES_REF): TrainNotes {
     }
     if (r.kind === 'release' && typeof r.sha === 'string' && /^[0-9a-f]{40}$/.test(r.sha)) {
       if (r.verdict === 'GREEN' || r.verdict === 'RED') evidence[r.verdict === 'GREEN' ? 'release' : 'red']!.set(r.sha, String(r.run?.id ?? '?'));
-      if (r.verdict === 'GREEN' && r.existing_red?.length) evidence.existing!.set(r.sha, r.existing_red);
+      if (r.verdict === 'GREEN' && (r.existing_red?.length || r.removed_red?.length)) evidence.existing!.set(r.sha, { stable: r.stable_check?.sha ?? null, failing: r.existing_red ?? [], removed: r.removed_red ?? [] });
     }
     if (r.kind !== 'train' || typeof r.nonce !== 'string' || !r.nonce || !['green', 'merging', 'merged'].includes(r.state ?? '')) continue;
     for (const m of Array.isArray(r.merged) ? r.merged : []) {
@@ -520,7 +530,7 @@ export function planRelease(o: PlanOptions): PlanResult {
   if (!trains.ok) return { ok: false, code: 'REFUSED', message: trains.error };
   if (trains.freeze) return { ok: false, code: 'REFUSED', message: trains.freeze };
   const gate: GateOptions = {
-    requiredCheck: o.requiredCheck, backstopCheck: o.backstopCheck, evidence: trains.evidence,
+    requiredCheck: o.requiredCheck, backstopCheck: o.backstopCheck, evidence: trains.evidence, stable: prevStable,
     treeOf: (sha) => { const t = git(['rev-parse', sha + '^{tree}']); return t.ok ? t.out : null; },
   };
 
@@ -669,7 +679,7 @@ export function planRelease(o: PlanOptions): PlanResult {
   const changelog = git(['show', sha + ':CHANGELOG.md']);
   const date = git(['show', '-s', '--format=%cs', sha]).out;
   const hotfix = Boolean(o.ref || incidentRecord);
-  const written = releaseNotes({ repo, name, version, date, prevVersion, prevTag, entries: changelog.ok ? changelogEntries(changelog.out) : [], hotfix, first: !before, exception, stillFailing: trains.evidence.existing?.get(sha), sources: changeSources(git, before, sha) });
+  const written = releaseNotes({ repo, name, version, date, prevVersion, prevTag, entries: changelog.ok ? changelogEntries(changelog.out) : [], hotfix, first: !before, exception, known: trains.evidence.existing?.get(sha), sources: changeSources(git, before, sha) });
   if (!written.ok) return { ok: false, code: 'NOTES_MISSING', sha, message: written.why };
   if (incidentRecord && !incidentRecord.endsWith(' notes=' + createHash('sha256').update(written.body).digest('hex'))) return { ok: false, code: 'REFUSED', message: 'INCIDENT_PARTIAL: release notes differ from the annotated tag; crew/docs/release-cut.md#incident-partial' };
   const notes = written.body + (incidentRecord ? '\n\n' + incidentRecord + '\n' : '');

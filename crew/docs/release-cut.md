@@ -31,11 +31,13 @@ a second time.
 
 - **Only a serious problem that is new compared with `stable` holds a release.**
   The release gate checks each failing case against `stable` before it calls a
-  commit red ([release_gate](../../docs/ship-policy.md#release-gate)).
+  commit red ([release_gate](../../docs/ship-policy.md#release-gate)). If `stable`
+  moved after that check, the commit waits: the gate of the next commit checks again.
 - **A gap `stable` already has goes in the release notes, with an owner and a
   date.** It holds a release only if the release makes it worse, or if the
   repository's owner has to accept it. The cut lists each paid test the gate found
-  failing on both under **Known problems** in the notes; add the owner and the date
+  failing on both under **Known problems** in the notes, and each one that did not
+  pass and was then removed; add the owner and the date
   there.
 - **The owner is asked at most once per release**, and only about something new
   and serious. Settle the list of gaps before asking.

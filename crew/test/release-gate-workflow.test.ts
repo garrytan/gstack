@@ -145,16 +145,16 @@ describe('the backstop stands down and evals.yml plans a rerun', () => {
     expect(runStep(policy, { train: TRAIN, release_gate: GATE })).toEqual({ train: 'false' });
   });
 
-  // Value: protects=a release gate rerun runs under the full gate's rules, planned from the commit it reuses, and publishes the plan and outcomes that
+  // Value: protects=a release gate rerun runs under the full gate's rules, planned from the commit it reuses, and publishes the plan and case results that
   // say what ran; fails_when=a release is judged on the lighter pull request profile, or the gate cannot tell a skipped case from a passed one;
   // why_new=new dispatch input; seam=none; no_claim=a live run
-  test('evals.yml: rerun_from keeps the full profile, reaches the planner, and the verdict carries the plan and every outcome', () => {
+  test('evals.yml: rerun_from keeps the full profile, reaches the planner, and the verdict carries the plan and every case result', () => {
     const text = fs.readFileSync(path.join(ROOT, '.github/workflows/evals.yml'), 'utf8');
     expect(text).toMatch(/!inputs\.evals_all && inputs\.rerun_from == ''\)+ && 'pr' \|\| 'full'/);
     const steps = Object.values(evals.jobs).flatMap(j => j.steps ?? []);
     expect(steps.find(s => s.name === 'Emit run manifest')!.env).toMatchObject({ EVALS_RERUN_FROM: '${{ inputs.rerun_from }}', EVALS_CASES: '${{ inputs.cases }}' });
     const upload = steps.filter(s => s.uses?.startsWith('actions/upload-artifact')).map(s => (s as { with?: { name?: string; path?: string } }).with!).find(w => w.name?.startsWith('report-verdict'))!;
-    for (const file of ['manifest.json', 'trial-outcomes.jsonl', 'tested-sha.txt']) expect(upload.path).toContain(file);
+    for (const file of ['manifest.json', 'collector-outcomes.json', 'tested-sha.txt']) expect(upload.path).toContain(file);
   });
 
 });

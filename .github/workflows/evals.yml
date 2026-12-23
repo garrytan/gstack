@@ -1391,7 +1391,6 @@ jobs:
             /tmp/report.txt
             /tmp/paid-report/tested-sha.txt
             /tmp/paid-report/manifest.json
-            /tmp/paid-report/trial-outcomes.jsonl
             /tmp/paid-report/collector-outcomes.json
             /tmp/paid-report/report-summary.md
             /tmp/paid-report/report-receipts

@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
 import {
   CLOCK_SKEW_MARGIN_MS, DISPATCH_CONFIRMATION_WINDOW_MS, MAX_RELEASE_ATTEMPTS, MAX_RUN_PAGES, MIN_INDEXING_DELAY_MS, OPEN_GATE_CADENCES, RELEASE_NOTES_BATCH_MAX_OIDS, RUNS_PER_PAGE,
-  classifyRun, findRunByNonce, gateStatus, listUnstampedFragments, loadReleaseGate, loadReleaseGatePolicy, parseReport, releaseRecords, runGate,
+  caseFacts, classifyRun, findRunByNonce, gateStatus, listUnstampedFragments, loadReleaseGate, loadReleaseGatePolicy, parseReport, releaseRecords, runGate,
   type GateEnv, type Run,
 } from '../lib/release-gate';
 import { BACKSTOP_CHECK, FLOOR_HOURS, REQUIRED_CHECK, cutRelease, planRelease, type Gh as CutGh } from '../scripts/release-cut';
@@ -24,6 +24,7 @@ import { RELEASE_GATE_SCHEDULE_HOURS, releaseGateErrors, type ReleaseGatePolicy 
 import { RELEASE_GATE_KEY_VERSION, validatePolicy } from '../../lib/ship-policy';
 import { NOTES_REF, fetchNotes, forgetNotes, noteName, persist, repoIdentity, type ReleaseRecord } from '../lib/ship-queue-train-record';
 import { gitIn, type Git } from '../scripts/train-gate';
+import { runPaidReport } from '../../scripts/lib/paid-report';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
 const GATE: ReleaseGatePolicy = { cadence_hours: 8, gate_workflow: 'evals.yml', branch: 'main', stable_ref: 'stable', check_name: 'main-backstop' };
@@ -132,12 +133,16 @@ function fakeGh(onDispatch: (inputs: Record<string, string>, ref: string) => Out
   return { gh, runs, dispatches, artifacts };
 }
 
+/** What evals.yml publishes about cases: the plan (null: the full gate) and each result; a planned case left out of `results` has none. */
+const cases = (planned: string[] | null, results: Record<string, string>, passesCount = true) => ({
+  'manifest.json': JSON.stringify({ tier: 'gate', selection: { e2e: planned, judges: planned && [] }, entries: [...new Set([...(planned ?? []), ...Object.keys(results)])].filter(c => c.startsWith('design-')).map(c => ({ file: 'test/skill-e2e-design.test.ts#' + c, slice: 1, status: 'planned' })) }),
+  'collector-outcomes.json': JSON.stringify({ version: 2, cases: results, providerFailed: [], passesCount }) });
 const report = (verdict: 'GREEN' | 'RED', failed: string[] = [], cost = '37.40') => ({ 'report-verdict-a1': { 'report.txt': [
   '[test:paid] report: 17/17 slices, 85 planned shards, tier=gate, attempt 1',
   ...(failed.length ? ['FAILED cases:', ...failed.map(l => '  ✗ ' + l)] : []),
   '[test:paid] VERDICT ' + verdict + ' — lane gate/full census, attempt 1',
   '  wall 41m02s · cost $' + cost + ' known + 4 of 139 trial(s) cost unknown',
-].join('\n') } });
+].join('\n'), ...cases(null, Object.fromEntries(failed.filter(l => !l.includes('INFRA')).map(l => [l.split(/ {2,}/)[0]!, 'failed']))) } });
 const green = (flaky: string[] = []): Outcome => ({ conclusion: 'success', artifacts: { ...report('GREEN'), ...(flaky.length ? { 'flake-records-a1': { 'flake-records.jsonl': flaky.map(c => JSON.stringify({ schema: 1, kind: 'gate-flake', case: c })).join('\n') } } : {}) } });
 
 function envFor(f: { work: string }, gh: (args: string[]) => { status: number; stdout: string; stderr: string }, shiftHours = 0): GateEnv {
@@ -1169,11 +1174,10 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
     return { ...f, stable, candidate: f.commit('candidate') };
   }
   /** What evals.yml publishes for a rerun that planned `cases` and gave each of `passed` a pass. */
-  const rerun = (inputs: Record<string, string>, cases: string[], failed: string[] = [], passed = cases.filter(c => !failed.includes(c))): Outcome => {
+  const rerun = (inputs: Record<string, string>, planned: string[], failed: string[] = [], passed = planned.filter(c => !failed.includes(c))): Outcome => {
     const base = report(failed.length ? 'RED' : 'GREEN', failed.map(c => c + '  rule  FAIL  VERDICT'), '0.40')['report-verdict-a1'];
     return { conclusion: failed.length ? 'failure' : 'success', artifacts: { 'report-verdict-a1': { ...base, 'tested-sha.txt': inputs.expected_sha!,
-      'manifest.json': JSON.stringify({ tier: 'gate', selection: { e2e: cases, judges: [] }, entries: cases.map(c => ({ file: 'test/skill-e2e-design.test.ts#' + c, slice: 1, status: 'planned' })) }),
-      'trial-outcomes.jsonl': [...passed.map(c => ({ case: c, outcome: 'passed' })), ...failed.map(c => ({ case: c, outcome: 'failed' }))].map(o => JSON.stringify(o)).join('\n') } } };
+      ...cases(planned, Object.fromEntries([...passed.map(c => [c, 'passed']), ...failed.map(c => [c, 'failed'])])) } } };
   };
   const full = (inputs: Record<string, string>, failed: string[]): Outcome => ({ conclusion: failed.length ? 'failure' : 'success',
     artifacts: { 'report-verdict-a1': { ...report(failed.length ? 'RED' : 'GREEN', failed.map(c => c + '  rule  FAIL  VERDICT'))['report-verdict-a1'], 'tested-sha.txt': inputs.expected_sha! } } });
@@ -1260,25 +1264,147 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
     expect(run(f, fake.gh).action).toBe('held');
     expect(fake.dispatches.map(d => [d.inputs.expected_sha, d.inputs.evals_all])).toEqual([[f.c[4], 'true'], [next, 'true']]);
   });
+
+  /** The paid report's own files for the 2026-10-03 gate run (test/fixtures/paid-report-census), after `edit`: two cases that pass, each in its own shard. */
+  const NOOP = 'plan-mode-no-op', RETRO = 'retro-base-branch';
+  function reported(inputs: Record<string, string>, edit: (dir: string, slice: any, manifest: any) => void): Outcome {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-report-'));
+    roots.push(dir);
+    fs.cpSync(path.join(ROOT, 'test/fixtures/paid-report-census/gate'), dir, { recursive: true });
+    const [sliceFile, manifestFile] = [path.join(dir, 'paid-slice-1-a1/slice-1.json'), path.join(dir, 'manifest.json')];
+    const [slice, manifest] = [sliceFile, manifestFile].map(f => JSON.parse(fs.readFileSync(f, 'utf8')));
+    edit(dir, slice, manifest);
+    fs.writeFileSync(sliceFile, JSON.stringify(slice));
+    fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+    const { log, error } = console;
+    const out: string[] = [];
+    console.log = (...a: unknown[]) => { out.push(a.join(' ')); };
+    console.error = () => {};
+    let code: number;
+    try { code = runPaidReport(dir, { env: {} }); } finally { console.log = log; console.error = error; }
+    const read = (f: string) => fs.readFileSync(path.join(dir, f), 'utf8');
+    return { conclusion: code ? 'failure' : 'success', artifacts: { 'report-verdict-a1': { 'report.txt': out.join('\n'), 'tested-sha.txt': inputs.expected_sha!, 'manifest.json': read('manifest.json'), 'collector-outcomes.json': read('collector-outcomes.json'), 'trial-outcomes.jsonl': read('trial-outcomes.jsonl') } } };
+  }
+  /** One case's shard failed; `message` is what its test said. */
+  const fails = (dir: string, slice: any, id: string, message: string) => {
+    const slug = id === NOOP ? 'skill-e2e-plan-mode-no-op' : 'skill-e2e-retro';
+    const xml = path.join(dir, 'paid-slice-1-a1/shards', slug, 'junit.xml');
+    fs.writeFileSync(xml, fs.readFileSync(xml, 'utf8').replace(/(<testcase name="[^"]*"[^>]*?) \/>/, '$1><failure type="AssertionError" message="' + message + '" /></testcase>'));
+    if (message === OVERLOAD) fs.writeFileSync(path.join(path.dirname(xml), 'session-ledger.jsonl'), JSON.stringify({ key: 'k', runner: 'agent-sdk', started_at: 't', elapsed_ms: 1, end: 'api_error', evidence: message, billed: false }) + '\n');
+    Object.assign(slice.outcomes.find((o: any) => o.files[0].includes(slug)), { status: 'failed', exitCode: 1 });
+  };
+  const BUG = 'expected 1, received 2', OUTAGE = 'API Error: 401 authentication_failed', OVERLOAD = 'API Error: 529 overloaded';
+
+  // Value: protects=an outage is never proof that a failure is old, on either side; fails_when=a real failure on the candidate is excused because the run on
+  // Stable was refused by the provider, or one outage across both runs releases a commit nothing tested; why_new=the gate read the printed report, whose
+  // "infra" it took for a verdict; seam=fake gh, with the paid report's own output; no_claim=every provider error the report recognizes
+  test('a provider outage on Stable, or on both runs, does not make a failure existing', () => {
+    for (const [onCandidate, onStable, verdict] of [[BUG, OUTAGE, 'RED'], [BUG, OVERLOAD, 'RED'], [OVERLOAD, OVERLOAD, 'RED'], [OUTAGE, OUTAGE, 'INCOMPLETE']] as const) {
+      const f = rerunFixture();
+      const fake = fakeGh((inputs) => reported(inputs, (dir, slice) => fails(dir, slice, RETRO, inputs.expected_sha === f.stable ? onStable : onCandidate)));
+      expect(run(f, fake.gh).action).not.toBe('gated');
+      expect(records(f)[0]).toMatchObject({ verdict, existing_red: [], red_cases: verdict === 'RED' ? [RETRO] : [] });
+    }
+  });
+
+  // Value: protects=a case whose runner died has no result, so nothing is released on it and the next gate runs it; fails_when=a full gate with one existing
+  // failure and one lost shard is green, or the fix of the failure reuses a pass the lost case never had; why_new=a lost shard is one unparsed line in the
+  // printed report; seam=fake gh, with the paid report's own output
+  test('a case that never ran beside a failing one is not a pass: an existing failure does not release it, and a fix runs it', () => {
+    const lost = (dir: string, slice: any) => { fails(dir, slice, RETRO, BUG); slice.outcomes = slice.outcomes.filter((o: any) => !o.files[0].includes('no-op')); };
+    const existing = rerunFixture();
+    const same = fakeGh((inputs) => reported(inputs, (dir, slice) => (inputs.expected_sha === existing.stable ? fails(dir, slice, RETRO, BUG) : lost(dir, slice))));
+    expect(run(existing, same.gh).action).toBe('failed');
+    expect(records(existing)[0]).toMatchObject({ verdict: 'INCOMPLETE', existing_red: [RETRO], no_result: [NOOP] });
+
+    const f = rerunFixture();
+    const fake = fakeGh((inputs) => (inputs.expected_sha === f.candidate ? reported(inputs, lost) : rerun(inputs, inputs.cases!.split(','))));
+    expect(run(f, fake.gh).action).toBe('held');
+    expect(records(f)[0]).toMatchObject({ verdict: 'RED', red_cases: [RETRO], no_result: [NOOP] });
+    f.commit('fix');
+    run(f, fake.gh);
+    expect(fake.dispatches[2]!.inputs.cases).toBe([NOOP, RETRO].join(','));
+  });
+
+  // Value: protects=a behavior case passes only when its whole panel does; fails_when=one passing trial beside a contract violation and a missing trial
+  // counts as a pass once another case fails on Stable too; why_new=passes were read per trial; seam=fake gh, with the paid report's own output
+  test('one passing trial of an incomplete panel is not a pass', () => {
+    const PANEL = 'ship-frozen-scope-convergence';
+    const key = (t: number) => 'test/skill-e2e-ship-frozen-scope.test.ts#' + PANEL + '~t' + t;
+    const f = rerunFixture();
+    const fake = fakeGh((inputs) => inputs.evals_all === 'true' ? full(inputs, []) : reported(inputs, (dir, slice, manifest) => {
+      fails(dir, slice, RETRO, BUG);
+      manifest.selection = slice.selection = { e2e: [NOOP, RETRO, PANEL], judges: [] };
+      if (inputs.expected_sha === f.stable) return;
+      const plan = { kind: 'behavior', panel: { n: 3, k: 2 }, quarantined: false };
+      for (const trial of [1, 2, 3]) manifest.entries.push({ file: key(trial), slice: 1, status: 'planned', estimatedMs: 1000, trial: { ...plan, trial } });
+      for (const [trial, more] of [[1, { outcome: 'passed' }], [2, { outcome: 'failed', failure_class: 'contract' }]] as const) {
+        slice.outcomes.push({ files: [key(trial)], status: trial === 1 ? 'passed' : 'failed', exitCode: trial - 1, elapsedMs: 1000, executedTests: 1, skippedTests: 0, budget: { timeoutMs: 1800000, source: 'default', policyId: null },
+          trial: { case: PANEL, ...plan, trial, duration_ms: 1000, cost_usd: 0, ...more } });
+      }
+    }));
+    expect(run(f, fake.gh).action).toBe('gated');
+    const next = f.commit('breaks the contract');
+    const out = run(f, fake.gh);
+    expect(out.action, out.lines.join('\n')).toBe('failed');
+    expect(records(f).find(r => r.sha === next)).toMatchObject({ verdict: 'INCOMPLETE', existing_red: [RETRO], no_result: [PANEL] });
+  });
+
+  // Value: protects=a failing case that is deleted is not forgotten: everything runs, and the notes keep naming it until it is released; fails_when=removing a
+  // red test turns its commit green on reused passes; why_new=a case no longer registered was dropped from the debt; seam=fake gh
+  test('a failing case removed from the gate gets a full gate and stays named, on later commits too', () => {
+    const f = rerunFixture();
+    const fake = fakeGh((inputs) => (inputs.expected_sha === f.candidate ? full(inputs, ['retired-case']) : inputs.expected_sha === f.stable ? { conclusion: 'failure', artifacts: {} }
+      : inputs.evals_all === 'true' ? full(inputs, []) : rerun(inputs, [DOM])));
+    expect(run(f, fake.gh).action).toBe('held');
+    const gone = f.commit('remove the test');
+    const out = run(f, fake.gh);
+    expect(out.lines.join('\n')).toContain('retired-case did not pass on ' + f.candidate.slice(0, 12) + ' and is no longer in the gate, so every case runs');
+    expect(fake.dispatches[2]!.inputs).toMatchObject({ expected_sha: gone, evals_all: 'true' });
+    expect(records(f).find(r => r.sha === gone)).toMatchObject({ verdict: 'GREEN', removed_red: ['retired-case'] });
+    const next = f.commit('next');
+    run(f, fake.gh);
+    expect(records(f).find(r => r.sha === next)).toMatchObject({ verdict: 'GREEN', rerun_from: gone, removed_red: ['retired-case'] });
+  });
+
+  // Value: protects=a gate builds on the closest earlier commit, not on the gate that ran last; fails_when=someone gates an older commit by hand after a red
+  // one and the next commit forgets the failure; why_new=the newest record by time was taken; seam=fake gh
+  test('gating an older commit later does not hide a failure on the newer one', () => {
+    const f = rerunFixture();
+    const red = f.commit('breaks it');
+    const fake = fakeGh((inputs) => (inputs.expected_sha === red && inputs.evals_all === 'true' ? full(inputs, [DOM]) : inputs.evals_all === 'true' ? full(inputs, []) : rerun(inputs, inputs.cases ? inputs.cases.split(',') : [SHIM])));
+    expect(run(f, fake.gh).action).toBe('held');
+    const older = runGate({ ...envFor(f, fake.gh), now: () => Date.now() + 60_000 }, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true, sha: f.candidate });
+    expect(older.action, older.lines.join('\n')).toBe('gated');
+    f.commit('unrelated');
+    run(f, fake.gh);
+    expect(fake.dispatches.at(-1)!.inputs).toMatchObject({ rerun_from: red, cases: DOM });
+  });
 });
 
 describe('release gate: verdict and policy units', () => {
-  test('parseReport and classifyRun: verdict reds are red, other classes keep a red incomplete, success is green, and a contradiction is incomplete', () => {
-    const r = parseReport(report('RED', ['case-a  rule  FAIL  VERDICT', 'judge one  judge  FAIL', 'case-z  rule  FAIL  INFRA'])['report-verdict-a1']['report.txt']);
-    expect(r).toEqual({ verdict: 'RED', red: ['case-a', 'judge one'], other: ['case-z'], cost: 37.4 });
-    expect(classifyRun({ status: 'completed', conclusion: 'failure' }, r)).toMatchObject({ verdict: 'RED', red: ['case-a', 'judge one'] });
-    expect(classifyRun({ status: 'completed', conclusion: 'failure' }, { ...r, red: [] }).verdict).toBe('INCOMPLETE');
-    expect(classifyRun({ status: 'completed', conclusion: 'cancelled' }, null).verdict).toBe('INCOMPLETE');
-    expect(classifyRun({ status: 'completed', conclusion: 'success' }, { ...r, verdict: 'GREEN' }).verdict).toBe('GREEN');
-    expect(classifyRun({ status: 'completed', conclusion: 'success' }, r).verdict).toBe('INCOMPLETE');
-    expect(classifyRun({ status: 'in_progress', conclusion: null }, null).verdict).toBe('PENDING');
+  test('parseReport, caseFacts and classifyRun: failed cases are red, a red with none is incomplete, success is green, and a contradiction is incomplete', () => {
+    const files = report('RED', ['case-a  rule  FAIL  VERDICT', 'judge one  judge  FAIL', 'case-z  rule  FAIL  INFRA'])['report-verdict-a1'];
+    const r = parseReport(files['report.txt']);
+    expect(r).toEqual({ verdict: 'RED', cost: 37.4 });
+    const failed = [...caseFacts(files)!.failed];
+    expect(failed).toEqual(['case-a', 'judge one']);
+    expect(caseFacts({ ...files, 'collector-outcomes.json': '{}' })).toBeNull();
+    expect(caseFacts({ ...files, ...cases([], { x: 'passed', y: 'failed', z: 'skipped' }, false) })).toMatchObject({ passed: new Set(), failed: new Set(['y']), skipped: new Set() });
+    expect(classifyRun({ status: 'completed', conclusion: 'failure' }, r, failed)).toMatchObject({ verdict: 'RED', red: ['case-a', 'judge one'] });
+    expect(classifyRun({ status: 'completed', conclusion: 'failure' }, r, []).verdict).toBe('INCOMPLETE');
+    expect(classifyRun({ status: 'completed', conclusion: 'cancelled' }, null, []).verdict).toBe('INCOMPLETE');
+    expect(classifyRun({ status: 'completed', conclusion: 'success' }, { ...r, verdict: 'GREEN' }, []).verdict).toBe('GREEN');
+    expect(classifyRun({ status: 'completed', conclusion: 'success' }, { ...r, verdict: 'GREEN' }, failed).verdict).toBe('INCOMPLETE');
+    expect(classifyRun({ status: 'completed', conclusion: 'success' }, r, []).verdict).toBe('INCOMPLETE');
+    expect(classifyRun({ status: 'in_progress', conclusion: null }, null, []).verdict).toBe('PENDING');
   });
 
   // Value: protects=green needs the run's success and a report that says GREEN; a missing or verdict-less report on a successful run is INCOMPLETE;
   // fails_when=a lost or truncated report-verdict artifact records GREEN (GST-1263); why_new=reader note on #3917; seam=none; no_claim=report-verdict's writer
   test('classifyRun: a successful run without a GREEN report is incomplete', () => {
-    expect(classifyRun({ status: 'completed', conclusion: 'success' }, null)).toMatchObject({ verdict: 'INCOMPLETE', detail: 'the run concluded success but its report artifact is missing' });
-    expect(classifyRun({ status: 'completed', conclusion: 'success' }, { verdict: 'NONE', red: [], other: [], cost: null }).verdict).toBe('INCOMPLETE');
+    expect(classifyRun({ status: 'completed', conclusion: 'success' }, null, [])).toMatchObject({ verdict: 'INCOMPLETE', detail: 'the run concluded success but its report artifact is missing' });
+    expect(classifyRun({ status: 'completed', conclusion: 'success' }, { verdict: 'NONE', cost: null }, []).verdict).toBe('INCOMPLETE');
   });
 
   // Value: protects=the release_gate key is read only with min_gstack_version at its introducing version, validates every field (cadence at least the
