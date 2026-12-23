@@ -536,6 +536,8 @@ describe('office-hours review CLI', () => {
     expect(invoke('prepare', '--design', design, '--out-dir', dir, ...files).exitCode).toBe(0);
     const yaml = (separator: string) => `${reviewed}\n\`\`\`yaml\nkind: A\n${separator}kind: B\n\`\`\`\n`;
     expect([sameDesign(yaml(''), yaml('---\n')), sameDesign(yaml(''), yaml('\n')), sameDesign(reviewed, `${reviewed}\n---\n\n`)]).toEqual([false, false, true]);
+    const unclosed = `${reviewed}\n\`\`\`sh\nls\n`;
+    expect([sameDesign(unclosed, `${unclosed}\`\`\`\n`), sameDesign(unclosed, unclosed)]).toEqual([false, true]);
   }));
   test('recording an unchanged review and approving it is not a design change', () => fixture((dir, invoke) => {
     const data = files(dir);

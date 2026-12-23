@@ -380,13 +380,15 @@ export function extractOfficeHoursReviewBlock(text: string, kind: 'concerns' | '
 }
 /** Whether two versions are the same design: the finalizer's own concerns block, the approval status, and blank lines and rules outside code are not changes. */
 export function sameDesign(a: string, b: string): boolean {
-  const [one, two] = [a, b].map(text => {
+  if (a === b) return true;
+  const comparable = (text: string) => {
     const design = text.replace(extractOfficeHoursReviewBlock(text, 'concerns') ?? '', '').replace(/^(\W*Status:\W*)(?:DRAFT|APPROVED)\s*$/m, '$1');
     const spacing = new Set(markdownLines(design).filter(({ line }) => /^\s*(?:(?:[-*_][ \t]*){3,})?$/.test(line)).map(({ start }) => start));
     let offset = 0;
     return design.split('\n').filter(line => { const start = offset; offset += line.length + 1; return !spacing.has(start); }).map(line => line.trimEnd()).join('\n');
-  });
-  return one === two;
+  };
+  // A version with an unclosed code block can't be compared this way, and differing text is then a change.
+  try { return comparable(a) === comparable(b); } catch { return false; }
 }
 export function replaceOfficeHoursReviewBlock(text: string, kind: 'concerns' | 'report', block: string): string {
   const owned = blockRange(text, kind);
