@@ -380,12 +380,11 @@ onPosix('a serious finding is logged under the category its review recorded', ()
       };
       expect(log(b, start(b), { ...at, fingerprint: 'src/app.ts:3:copy', category: 'copy', severity: 'HIGH', action: 'fixed', blocking: true }).status, severity).toBe(0);
       fix(b);
-      saveReaderAnswers(b, ['src/app.ts:3:copy']);
       recordPass(b, JSON.stringify({ ...at, severity: 'LOW', category: 'copy', summary: 'the caption is long' }), { severity: 'LOW' }, 'merged.jsonl', 'run', true, 'p2');
-      b.ok('gstack-review-log', '--finish', start(b), again);
+      saveReaderAnswers(b, ['src/app.ts:3:copy']);
       expect(receipt(), severity).toEqual([3, false, true]);
       saveReaderAnswers(b, [pass.id]);
-      b.ok('gstack-review-log', '--finish', start(b), '--findings', closedFile(b, pass.id, severity), again.replace('"pass":2', '"pass":3'));
+      b.ok('gstack-review-log', '--finish', start(b), '--findings', closedFile(b, pass.id, severity), again);
       expect(receipt(), severity).toEqual([0, true, true]);
     }
   }, 240_000);

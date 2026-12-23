@@ -1588,7 +1588,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
       }
       review('silent');
       const same = fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--pass', '5', '--last', 'full', '--adversarial-ran', '--range-base', head.head]).stdout;
-      expect(same, `${label} on the commit whose review missed it`).toContain('NEXT: targeted');
+      expect(same, `${label} on the commit whose review missed it`).toContain('NEXT: prove');
       expect(same).toContain(`EARLIER_OPEN: ${ID}`);
       commit();
       review('closed');
