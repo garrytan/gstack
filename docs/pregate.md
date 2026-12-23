@@ -1612,7 +1612,9 @@ sealed guard before it pushes. After the final push,
 for the run at the pushed HEAD, stops on a red or still-running run, carries
 each mapped lane from the green run at that exact tree, reuses or runs the rest,
 checks every lane FRESH and reruns the pregate there, whose tests stage carries
-the same run. `gstack-ship-receipt write` records the carried runs as
+the same run. For a branch pushed to a remote other than origin, `accept` stops
+and names the command that runs the lanes here. `gstack-ship-receipt write`
+records the carried runs as
 `ci_carried: [{ lane, run, attempt, tree }]`, and the `SHIP_RECEIPT:` line names
 them (`ci_carried=<lane>:<run>/<attempt>`). A run whose `tree.json` lists
 `rerun_files` adds `rerun` and `attempts` to its entries and
@@ -2664,7 +2666,7 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   base as <sha>)`), the `SEALED:` line counts them as `skipped=<n>` (its
   `commits=` counts the commits scanned), and `--no-skip` scans every listed
   commit. The pre-push hook and `gstack-pregate sealed` skip the same way,
-  except that `sealed` scans every listed commit when the push goes to another
+  except that both scan every listed commit when the push goes to another
   repository than the base branch's.
 - **Rules.** `sealed.path` and `sealed.transcript` check every path a commit
   adds, renames or copies, whatever its content (binary, empty, deleted again
@@ -2687,7 +2689,7 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
 - **Exceptions.** `allow_paths` exempts publishable files that sit next to
   sealed data (a `MANIFEST.json` of hashes and counts) from `sealed.path` and
   `sealed.transcript`, applied after the deny globs and before waivers. They
-  are read from the destination base branch only: an exception a push adds
+  are read from the base branch only ([which one](#sealed-policy)): an exception a push adds
   takes effect once it lands on the base branch, so a branch can never widen
   its own. They never fold case. An entry whose file name contains `**`, or
   is only wildcards before its extension (`**`, `sealed/*`, `**/*.json`,
@@ -2751,10 +2753,13 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   and `identifier_keys` came with the release whose CHANGELOG adds
   `sealed.label_join`. Raise `min_gstack_version` in
   `.gstack/ship-policy.json` to that release before landing the key.
-- **Policy.** The union of the destination base branch's `sealed` and the
+- <a id="sealed-policy"></a>**Policy.** The union of the base branch's `sealed` and the
   pushed commit's: a push can tighten it, never relax it (`allow_paths` come
-  from the base branch alone, and a pushed deny glob cannot override one). The
-  `SEALED:` line names both as `policy=<remote>/<base> + commit <sha12>`.
+  from the base branch alone, and a pushed deny glob cannot override one). For a
+  push to a fork the base branch is origin's, or the fork's own when origin's is
+  not fetched. The `SEALED:` line names both as
+  `policy=<remote>/<base> + commit <sha12>`, where `<remote>` is the one the
+  base branch was read from.
   `gstack-pregate sealed` only checks and never pushes, so confirm a push with
   `git ls-remote <remote> <ref>`. A malformed or
   unreadable policy refuses. Waivers come only from the base branch's
