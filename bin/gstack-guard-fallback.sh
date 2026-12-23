@@ -11,6 +11,41 @@
 #      sessions with nobody to answer.
 #   3. Neither: the hook blocks and says how to fix it.
 # An interactive session skips step 2 and asks, as it did before.
+#
+# The host drops a hook after 10 seconds and then runs the command, so nothing
+# here waits without a limit: the hook sets SECONDS to 0 when it starts, and
+# every step ends by GSTACK_GUARD_DEADLINE.
+GSTACK_GUARD_DEADLINE=8
+
+# gstack_guard_timed LIMIT COMMAND [ARG...] — run COMMAND on this function's
+# stdin for at most LIMIT seconds and until the deadline. Sets
+# _gstack_guard_out to its stdout and returns 0 only when it exited 0 in time.
+# One that did not is stopped. Its stderr is dropped: left open, it would keep
+# the host waiting for a command that hangs.
+gstack_guard_timed() {
+  local _gt_limit="$1" _gt_left=$((GSTACK_GUARD_DEADLINE - SECONDS)) _gt_pid="" _gt_nl=$'\n'
+  shift
+  _gstack_guard_out=""
+  [ "$_gt_limit" -le "$_gt_left" ] || _gt_limit="$_gt_left"
+  [ "$_gt_limit" -ge 1 ] || return 1
+  exec 4<&0
+  exec 3< <(exec 2>/dev/null; "$@" <&4 & printf '%s\n' "$!"; wait "$!" && printf '\n#done')
+  exec 4<&-
+  IFS= read -r -t "$_gt_limit" _gt_pid <&3 &&
+    IFS= read -r -d '' -t "$_gt_limit" _gstack_guard_out <&3
+  exec 3<&-
+  case "$_gstack_guard_out" in
+    *"$_gt_nl#done") _gstack_guard_out="${_gstack_guard_out%"$_gt_nl#done"}"; _gstack_guard_out="${_gstack_guard_out%"$_gt_nl"}"; return 0 ;;
+  esac
+  _gstack_guard_out=""
+  case "$_gt_pid" in ''|*[!0-9]*) ;; *) kill "$_gt_pid" 2>/dev/null ;; esac
+  return 1
+}
+
+# gstack_guard_bun_starts FILE — FILE runs and prints a version.
+gstack_guard_bun_starts() {
+  gstack_guard_timed 2 "$1" --version </dev/null && [ -n "$_gstack_guard_out" ]
+}
 
 # gstack_guard_find_bun CHECKOUT — sets _gstack_guard_bun to a Bun that starts
 # and is not below gstack's floor (gstack_bun_status): the one ./setup saved in
@@ -22,13 +57,14 @@ gstack_guard_find_bun() {
   _gstack_guard_bun=""
   # shellcheck source=bin/gstack-bun-version.sh
   . "$1/bin/gstack-bun-version.sh" 2>/dev/null || return 1
-  local _gf_saved="" _gf_bun _gf_ver
+  local _gf_saved="" _gf_bun
   [ -r "$1/.gstack-bun-path" ] && IFS= read -r _gf_saved < "$1/.gstack-bun-path"
   for _gf_bun in "${_gf_saved%$'\r'}" "${BUN_INSTALL:+$BUN_INSTALL/bin/bun}" "${HOME:+$HOME/.bun/bin/bun}" "${HOME:+$HOME/.local/bin/bun}"; do
     case "$_gf_bun" in /*|[A-Za-z]:[\\/]*) ;; *) continue ;; esac
     [ -f "$_gf_bun" ] && [ -x "$_gf_bun" ] || continue
-    _gf_ver="$("$_gf_bun" --version </dev/null 2>/dev/null)" || continue
-    case "$(gstack_bun_status "${_gf_ver%$'\r'}")" in
+    [ "$SECONDS" -lt 4 ] || return 1
+    gstack_guard_bun_starts "$_gf_bun" || continue
+    case "$(gstack_bun_status "${_gstack_guard_out%$'\r'}")" in
       ok|untested) _gstack_guard_bun="$_gf_bun"; return 0 ;;
     esac
   done
@@ -46,28 +82,23 @@ gstack_guard_find_bun() {
 # object or does not end in time, and any output this does not recognize.
 gstack_guard_shell_check() {
   local _gc_check="$1/careful/bin/check-careful.sh" _gc_kind="$2" _gc_host="$3"
-  local _gc_in="" _gc_out="" _gc_rc=0 _gc_tool _gc_reason _gc_rest _gc_nl=$'\n'
+  local _gc_in="" _gc_out _gc_rc=0 _gc_tool _gc_reason _gc_rest
   local _gc_pre='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"'
   local _gc_mid='","permissionDecisionReason":"' _gc_end='"}}'
   [ -f "$_gc_check" ] && [ -r "$_gc_check" ] || return 1
-  # Without grep or awk the script's pattern checks match nothing, which reads
+  # Without one of these the script's pattern checks match nothing, which reads
   # as "safe", so a missing tool means the command was not checked.
-  for _gc_tool in cat dirname tr grep awk; do
+  for _gc_tool in cat dirname tr grep awk sort; do
     command -v "$_gc_tool" >/dev/null 2>&1 || return 1
   done
-  # The host drops a hook after 10 seconds and runs the command, so both waits
-  # end before that (the hook set SECONDS to 0 when it started).
+  [ "$_gc_host" != codex ] || export GSTACK_HOOK_HOST=codex
   IFS= read -r -d '' -t 2 _gc_in || _gc_rc=$?
   [ "$_gc_rc" -eq 1 ] || return 1
   case "${_gc_in#"${_gc_in%%[![:space:]]*}"}" in "{"*) ;; *) return 1 ;; esac
-  [ "$SECONDS" -lt 8 ] || return 1
-  # The last line proves the script ran to its end and exited 0. A script that
-  # hangs must not keep the hook's stderr open, or the host waits for it.
-  IFS= read -r -d '' -t "$((8 - SECONDS))" _gc_out < <(exec 2>/dev/null; printf '%s' "$_gc_in" | "${BASH:-bash}" "$_gc_check" && printf '#checked')
-  case "$_gc_out" in *"$_gc_nl#checked") _gc_out="${_gc_out%"$_gc_nl#checked"}" ;; *) return 1 ;; esac
-  _gc_out="${_gc_out%$'\r'}"
+  gstack_guard_timed 6 "${BASH:-bash}" "$_gc_check" < <(printf '%s' "$_gc_in") || return 1
+  _gc_out="${_gstack_guard_out%$'\r'}"
   case "$_gc_out" in
-    *"$_gc_nl"*) return 1 ;;
+    *$'\n'*) return 1 ;;
     '{}') [ "$_gc_host" = codex ] || printf '{}\n'; return 0 ;;
     "${_gc_pre}deny${_gc_mid}"*"$_gc_end") _gc_reason="${_gc_out#"${_gc_pre}deny${_gc_mid}"}" ;;
     "${_gc_pre}ask${_gc_mid}"*"$_gc_end") _gc_reason="${_gc_out#"${_gc_pre}ask${_gc_mid}"}" ;;

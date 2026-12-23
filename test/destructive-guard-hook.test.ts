@@ -3,7 +3,7 @@
  * PreToolUse hook. Its decisions are check-careful.sh's own; an ask names the hook and its off switch, a deny does
  * not; the destructive_guard switch (env, then config, then SWITCH_DEFAULT) turns it off.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -21,7 +21,13 @@ import {
 } from '../hosts/claude/hooks/destructive-guard-hook.ts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const SHIM = path.join(ROOT, 'hosts', 'claude', 'hooks', 'destructive-guard-hook');
+// The shims run from a copy: ./setup may have saved a working Bun in this checkout's .gstack-bun-path, which the
+// cases with no Bun on PATH would then find.
+const SHIMS = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-dguard-shims-'));
+for (const rel of ['hosts/claude/hooks', 'hosts/codex/hooks']) fs.cpSync(path.join(ROOT, rel), path.join(SHIMS, rel), { recursive: true });
+for (const rel of ['lib', 'bin', 'careful']) fs.symlinkSync(path.join(ROOT, rel), path.join(SHIMS, rel));
+afterAll(() => fs.rmSync(SHIMS, { recursive: true, force: true }));
+const SHIM = path.join(SHIMS, 'hosts', 'claude', 'hooks', 'destructive-guard-hook');
 const CHECK = path.join(ROOT, 'careful', 'bin', 'check-careful.sh');
 
 let state = '';
@@ -101,7 +107,7 @@ describe('destructive-guard hook', () => {
 });
 
 describe('destructive-guard hook fail-to-ask interactively and fail-closed unattended on errors and malformed input', () => {
-  const CODEX_SHIM = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook');
+  const CODEX_SHIM = path.join(SHIMS, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook');
   const expectUnattendedDeny = (stdout: string, expectedKind: string, expectedDetail?: string) => {
     const parsed = JSON.parse(stdout);
     expect(parsed.systemMessage).toBeUndefined();
@@ -235,7 +241,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
       const hasBunInSys = fs.existsSync('/usr/bin/bun') || fs.existsSync('/bin/bun');
       const noBunPath = hasBunInSys ? emptyBin : sysPath;
       if (hasBunInSys) {
-        for (const tool of ['bash', 'sh', 'dirname', 'grep', 'printf', 'tr', 'ps']) {
+        for (const tool of ['bash', 'sh', 'cat', 'dirname', 'grep', 'awk', 'sort', 'find', 'printf', 'tr', 'ps', 'python3', 'node']) {
           for (const dir of ['/usr/bin', '/bin']) {
             const p = path.join(dir, tool);
             if (fs.existsSync(p)) { fs.symlinkSync(p, path.join(emptyBin, tool)); break; }

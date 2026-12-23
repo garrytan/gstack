@@ -14,7 +14,9 @@ const HOSTS = [
   { host: 'claude', rel: 'hosts/claude/hooks/destructive-guard-hook' },
   { host: 'codex', rel: 'hosts/codex/hooks/codex-destructive-guard-hook' },
 ] as const;
-const TOOLS = ['bash', 'sh', 'cat', 'dirname', 'tr', 'grep', 'awk', 'find', 'sed', 'head', 'tail', 'git', 'ps', 'uname', 'readlink', 'basename', 'sleep'];
+/** What check-careful.sh runs besides its JSON reader and git. */
+const NEEDED = ['cat', 'dirname', 'tr', 'grep', 'awk', 'sort'];
+const TOOLS = [...NEEDED, 'bash', 'sh', 'find', 'sed', 'head', 'tail', 'git', 'ps', 'uname', 'readlink', 'basename', 'sleep'];
 const FIX = 'To fix it, whoever runs this session can put Bun on PATH or run ./setup again, or turn this check off with gstack-config set destructive_guard off.';
 const blocked = (kind: string) => ({
   hookSpecificOutput: {
@@ -26,10 +28,12 @@ const blocked = (kind: string) => ({
 
 let tmp = '';
 let noBun = '';
+let plain = '';
 beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-nobun-'));
   fs.mkdirSync(path.join(tmp, 'home'));
   noBun = toolDir('path', [...TOOLS, 'python3', 'node']);
+  plain = checkout('plain');
 });
 afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -43,9 +47,9 @@ function toolDir(name: string, tools: string[]): string {
   return dir;
 }
 
-/** A checkout whose hooks are real copies, so its .gstack-bun-path and check script are this test's own. */
-function checkout(check?: string): string {
-  const dir = path.join(tmp, 'checkout');
+/** A checkout whose hooks are real copies: ./setup may have saved a working Bun in this one's .gstack-bun-path. */
+function checkout(name: string, check?: string): string {
+  const dir = path.join(tmp, name);
   for (const rel of ['hosts/claude/hooks', 'hosts/codex/hooks']) fs.cpSync(path.join(ROOT, rel), path.join(dir, rel), { recursive: true });
   for (const rel of ['lib', 'bin']) fs.symlinkSync(path.join(ROOT, rel), path.join(dir, rel));
   if (check === undefined) fs.symlinkSync(path.join(ROOT, 'careful'), path.join(dir, 'careful'));
@@ -68,7 +72,7 @@ const workingBun = (file: string, name: string) =>
 const payload = (command: string) => JSON.stringify({ session_id: 'x', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
 const HEADLESS = { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli', GSTACK_HEADLESS: '1' };
 
-function hook(rel: string, input: string, env: Record<string, string> = HEADLESS, root = ROOT) {
+function hook(rel: string, input: string, env: Record<string, string> = HEADLESS, root = plain) {
   const r = spawnSync(Bun.which('bash')!, [path.join(root, rel)], {
     input,
     env: { PATH: noBun, HOME: path.join(tmp, 'home'), ...env },
@@ -119,7 +123,7 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
     test(`${host}: with no Bun and no python3 or node, or without a tool the check needs, every command is blocked and the message says how to fix it`, () => {
       const parser = Bun.which('python3') ? 'python3' : 'node';
       const cases: Array<[string, string[]]> = [['parser', TOOLS]];
-      for (const tool of ['cat', 'dirname', 'tr', 'grep', 'awk']) cases.push([tool, [...TOOLS.filter(t => t !== tool), parser]]);
+      for (const tool of NEEDED) cases.push([tool, [...TOOLS.filter(t => t !== tool), parser]]);
       for (const [missing, tools] of cases) {
         const PATH = toolDir(`without-${missing}`, tools);
         for (const command of ['echo test', 'rm -rf /']) {
@@ -137,14 +141,14 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
 
     test(`${host}: a check script that fails, stops early or prints something else never lets the command run`, () => {
       const ask = (reason: string) => `printf '%s\\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"${reason}"}}'`;
-      const root = checkout('');
+      const root = checkout('stub', '');
       const script = path.join(root, 'careful', 'bin', 'check-careful.sh');
       const decide = (body: string) => {
         fs.writeFileSync(script, `cat >/dev/null\n${body}\n`);
         return parsed(hook(rel, payload('echo test'), HEADLESS, root));
       };
       for (const body of [
-        'exit 0', 'exit 1', 'echo "{}"; exit 1', 'echo "{}"; kill -9 $$', 'printf "{}"', 'echo "{}"; echo "{}"', 'echo hello', `echo '{"decision":"allow"}'`,
+        'exit 0', 'exit 1', 'echo "{}"; exit 1', 'echo "{}"; kill -9 $$', 'echo "{}"; echo "{}"', 'echo hello', `echo '{"decision":"allow"}'`,
         `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"x"}}'`,
         ask(''), ask('   '), ask('a" , "b'), ask('[careful] Hook helpers unavailable (broken install?)'), ask('careful Could not parse the tool payload to check.'),
       ]) {
@@ -158,19 +162,56 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
         expect(o.permissionDecision).toBe('deny');
         expect(o.permissionDecisionReason).toBe(`${why} Blocked in this headless session because the destructive-command guard is unavailable.`);
       }
+      expect(decide(`[ "\${GSTACK_HOOK_HOST:-claude}" = ${host} ] && echo "{}"`)).toEqual(pass);
       fs.rmSync(script);
       expect(parsed(hook(rel, payload('echo test'), HEADLESS, root))).toEqual(blocked('headless'));
     });
 
     test(`${host}: a check script that hangs is blocked before the host's 10-second limit, when the command would run`, () => {
-      const root = checkout('sleep 15\necho "{}"\n');
+      const root = checkout('stub', `echo $$ > '${tmp}/pid'\nsleep 15\necho "{}"\n`);
       const start = Date.now();
       expect(parsed(hook(rel, payload('echo test'), HEADLESS, root))).toEqual(blocked('headless'));
       expect(Date.now() - start).toBeLessThan(9_500);
+      const pid = Number(fs.readFileSync(path.join(tmp, 'pid'), 'utf8'));
+      const running = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      for (let i = 0; i < 50 && running(); i++) Bun.sleepSync(100);
+      expect(running()).toBe(false);
     }, 20_000);
 
+    test(`${host}: a Bun off PATH that hangs, on --version or in the hook, never outlasts that limit`, () => {
+      const root = checkout('hang');
+      const saved = path.join(root, '.gstack-bun-path');
+      const timed = (body: string) => {
+        fs.writeFileSync(saved, `${fakeBun(path.join(tmp, 'hung', 'bun'), body)}\n`);
+        const start = Date.now();
+        const out = parsed(hook(rel, payload('rm -rf /'), HEADLESS, root));
+        expect(Date.now() - start).toBeLessThan(9_500);
+        return out.hookSpecificOutput;
+      };
+      const checked = timed('sleep 15');
+      expect(checked.permissionDecision).toBe('deny');
+      expect(checked.permissionDecisionReason).toStartWith('[careful][HIGH] ');
+      expect(timed('[ "$1" = --version ] && echo 1.4.4 && exit 0\nsleep 15')).toEqual(blocked('headless').hookSpecificOutput);
+    }, 30_000);
+
+    test(`${host}: a Bun off PATH is the check's JSON reader too when there is no python3 or node`, () => {
+      const root = checkout('bun-only');
+      fs.writeFileSync(path.join(root, '.gstack-bun-path'), `${process.execPath}\n`);
+      const PATH = toolDir('bun-only-path', TOOLS);
+      for (const command of ['echo test', 'npm test && echo ok']) expect(parsed(hook(rel, payload(command), { ...HEADLESS, PATH }, root))).toEqual(pass);
+      expect(parsed(hook(rel, payload('rm -rf /'), { ...HEADLESS, PATH }, root)).hookSpecificOutput.permissionDecisionReason).toStartWith('[careful][HIGH] ');
+    });
+
+    test(`${host}: redirects into more than 64 disk-like folders block, as they do with Bun`, () => {
+      const command = `echo x ${Array.from({ length: 70 }, (_, i) => `> d${i}/sdb`).join(' ')}`;
+      const without = parsed(hook(rel, payload(command)));
+      expect(without.hookSpecificOutput.permissionDecision).toBe('deny');
+      expect(without.hookSpecificOutput.permissionDecisionReason).toContain('more than 64 folders');
+      expect(without).toEqual(parsed(hook(rel, payload(command), { ...HEADLESS, PATH: `${path.dirname(process.execPath)}:${noBun}` })));
+    });
+
     test(`${host}: a Bun off PATH is found: the one setup saved, then $BUN_INSTALL/bin, ~/.bun/bin and ~/.local/bin`, () => {
-      const root = checkout();
+      const root = checkout('found');
       const home = path.join(tmp, 'home');
       const saved = path.join(root, '.gstack-bun-path');
       const run = (env: Record<string, string> = {}) => {
@@ -200,7 +241,7 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
     });
 
     test(`${host}: a relative saved path never picks a program from the project the session is in`, () => {
-      const root = checkout();
+      const root = checkout('found');
       fs.writeFileSync(path.join(root, '.gstack-bun-path'), 'bin/bun\n');
       const project = path.join(tmp, 'project');
       fakeBun(path.join(project, 'bin', 'bun'), `echo project >> '${tmp}/used'\necho 1.4.4`);

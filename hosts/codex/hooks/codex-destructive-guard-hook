@@ -104,20 +104,22 @@ if [ ! -f "$HERE_POSIX/codex-destructive-guard-hook.ts" ] || [ ! -r "$HERE_POSIX
 fi
 HERE="$HERE_POSIX"
 case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then HERE="$(cygpath -m "$HERE")"; fi ;; esac
-_gstack_guard_run() {
-  _rc=0
-  _out="$(GSTACK_HOOK_HOST=codex GSTACK_GUARD_WRAPPER=1 "$1" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts")" || _rc=$?
-}
 _rc=127
-if command -v bun >/dev/null 2>&1; then _gstack_guard_run bun; fi
-if [ "$_rc" -ne 0 ] && ! bun --version </dev/null >/dev/null 2>&1; then
-  # shellcheck source=../../../bin/gstack-guard-fallback.sh
-  if . "$HERE_POSIX/../../../bin/gstack-guard-fallback.sh" 2>/dev/null; then
-    if gstack_guard_find_bun "$HERE_POSIX/../../.."; then
-      _gstack_guard_run "$_gstack_guard_bun"
-    else
-      _gstack_guard_no_bun=1
-    fi
+if command -v bun >/dev/null 2>&1; then
+  _rc=0
+  _out="$(GSTACK_HOOK_HOST=codex GSTACK_GUARD_WRAPPER=1 bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts")" || _rc=$?
+fi
+# shellcheck source=../../../bin/gstack-guard-fallback.sh
+if [ "$_rc" -ne 0 ] && . "$HERE_POSIX/../../../bin/gstack-guard-fallback.sh" 2>/dev/null && ! gstack_guard_bun_starts bun; then
+  if gstack_guard_find_bun "$HERE_POSIX/../../.."; then
+    # The check script the hook starts looks for a JSON reader on PATH.
+    PATH="$PATH:${_gstack_guard_bun%/*}"
+    export PATH GSTACK_GUARD_WRAPPER=1 GSTACK_HOOK_HOST=codex
+    _rc=0
+    gstack_guard_timed "$GSTACK_GUARD_DEADLINE" "$_gstack_guard_bun" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts" || _rc=$?
+    _out="$_gstack_guard_out"
+  else
+    _gstack_guard_no_bun=1
   fi
 fi
 if [ "$_rc" -ne 0 ]; then
