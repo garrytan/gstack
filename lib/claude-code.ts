@@ -1,8 +1,10 @@
 /** Restricted, supervised Claude Code invocation for outside reviews. */
 import { spawn, type ChildProcess } from 'node:child_process';
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { resolveClaudeCommand, type ClaudeCommand } from './claude-bin';
 import { initializeWindowsReviewJob, WindowsReviewSupervisionError } from './claude-code-windows-job';
-import { ModelPolicyError, describeSelection, resolvePlanReviewModel, selectionRepair, type ModelSelection } from './model-policy';
+import { ModelPolicyError, describeSelection, gitRoots, resolvePlanReviewModel, selectionRepair, type ModelSelection } from './model-policy';
 import { emitModelPolicyNotice } from './model-policy-notice';
 import { BUDGET_FAILURE, CLAUDE_CODE_BUDGET_STOP, QUOTA_FAILURE } from './outside-review-result';
 import { killProcessTree } from './process-tree';
@@ -90,15 +92,37 @@ function extractResultObject(raw: unknown): { obj?: Record<string, unknown>; rea
   return { obj: resultObj };
 }
 
-/** Keep argument construction separate so wrappers never interpolate a prompt. */
-export function claudeCodeArgs(options: Pick<ClaudeCodeOptions, 'access' | 'resume' | 'selection'>, command: ClaudeCommand, env: NodeJS.ProcessEnv = process.env): string[] {
+/**
+ * The project's own `permissions.deny` rules: they only ever narrow what the reviewer may read.
+ * `/path` means the project root in a project's file but not on the command line, so it becomes `./path`.
+ */
+function projectDenyRules(cwd: string): string[] {
+  const files = [join(cwd, '.claude', 'settings.json'), ...[cwd, ...gitRoots(cwd)].map(root => join(root, '.claude', 'settings.local.json'))];
+  return [...new Set(files)].flatMap((file) => {
+    try {
+      const deny: unknown = statSync(file).isFile() && JSON.parse(readFileSync(file, 'utf8'))?.permissions?.deny;
+      return Array.isArray(deny) ? deny.filter((rule): rule is string => typeof rule === 'string').map(rule => rule.replace(/^(\w+\()\/(?!\/)/, '$1./')) : [];
+    } catch { return []; }
+  });
+}
+
+/**
+ * Keep argument construction separate so wrappers never interpolate a prompt.
+ * Only the user's settings apply. The project's deny rules are carried over, and
+ * --add-dir with the env flag still loads its CLAUDE.md, imports and .claude/rules.
+ */
+export function claudeCodeArgs(options: Pick<ClaudeCodeOptions, 'access' | 'resume' | 'selection'> & { cwd?: string }, command: ClaudeCommand, env: NodeJS.ProcessEnv = process.env): string[] {
+  const deny = options.cwd && options.access === 'read-only' ? projectDenyRules(options.cwd) : [];
   const args = [
     ...command.argsPrefix, '-p', '--output-format', 'json',
     '--disable-slash-commands',
     '--tools', options.access === 'none' ? '' : 'Read,Grep,Glob',
     '--disallowedTools', 'mcp__*',
     '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
-    '--settings', '{"disableAllHooks":true}',
+    '--setting-sources', 'user', '--add-dir', '.',
+    '--settings', JSON.stringify({
+      disableAllHooks: true, env: { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' }, ...(deny.length ? { permissions: { deny } } : {}),
+    }),
     '--permission-mode', 'default',
   ];
   if (options.access === 'none') {
