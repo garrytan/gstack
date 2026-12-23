@@ -226,6 +226,8 @@ function collectLedgerEvidence(ledgerFile: string, inPassDir: boolean): Map<stri
   return byReader;
 }
 
+const isRead = (ev: ReaderEvidence) => ev.brief?.status === 'MATCH' && ev.output?.status === 'MATCH' && !ev.fetchViolation && !ev.sameFamily && !ev.blocked;
+
 function latestPassGroup(files: readonly string[]): string[] {
   const withRenders = files.filter(f => readLedger(f).some(e => e.event === 'rendered'));
   if (!withRenders.length) return [];
@@ -244,18 +246,18 @@ function latestPassGroup(files: readonly string[]): string[] {
   const trees = new Set(latest.map(e => e.tree)), start = Math.min(...latest.map(e => Date.parse(String(e.at))));
   const sameCode = (f: string) => renders(f).some(e => trees.has(e.tree));
   const startedLater = (f: string) => renders(f).some(e => !(Date.parse(String(e.at)) < start));
-  const outside = (f: string) => voices(f) || renders(f).some(e => String(e.reader).startsWith('outside-voice'));
-  const ownVoice = withRenders.some(f => passNum(f) === maxPass && sameCode(f) && outside(f));
+  const outsideVoices = (f: string) => [...collectLedgerEvidence(f, true)].filter(([reader]) => reader.startsWith('outside-voice')).map(([, episodes]) => episodes.at(-1)!);
+  const ownVoice = withRenders.some(f => passNum(f) === maxPass && sameCode(f) && outsideVoices(f).length);
   const earlierTrees = new Set(withRenders.filter(f => !voices(f) && passNum(f) !== maxPass).flatMap(renders).map(e => e.tree));
-  const answered = (f: string) => readLedger(f).every((e, i, all) => e.event !== 'rendered' || all.some((o, at) => at > i && o.event === 'output' && o.reader === e.reader));
-  const lastStart = (f: string) => Math.max(...renders(f).map(e => Date.parse(String(e.at))));
-  const replaced = (f: string) => withRenders.some(o => o !== f && outside(o) && answered(o) && lastStart(o) > lastStart(f));
+  const unread = (f: string) => outsideVoices(f).filter(v => !isRead(v) || v.judgeBad || v.judgeMissing);
+  const startedAt = (v: ReaderEvidence) => Date.parse(String(v.render.at));
+  const replaced = (f: string) => withRenders.some(o => !unread(o).length && outsideVoices(o).some(v => unread(f).every(u => startedAt(v) > startedAt(u))));
   // An outside voice belongs to the latest review by the code it read, whatever number it was saved under. Under a number no other
-  // reader has, it also belongs when it started later. One saved under the latest number that nobody collected stays until a later one is.
+  // reader has, it also belongs when it started later. One saved under the latest number whose answer wasn't read stays until a later one's was.
   return withRenders.filter(f => {
     const n = passNum(f);
     if (n === null) return true;
-    if (n === maxPass) return !voices(f) || sameCode(f) || startedLater(f) || !renders(f).every(e => earlierTrees.has(e.tree)) || (!answered(f) && !replaced(f));
+    if (n === maxPass) return !voices(f) || sameCode(f) || startedLater(f) || !renders(f).every(e => earlierTrees.has(e.tree)) || !replaced(f);
     if (readers.has(n)) return voices(f) && !ownVoice && sameCode(f);
     return sameCode(f) || startedLater(f);
   });
@@ -393,7 +395,7 @@ function evaluateFromSources(opts: {
 
     const briefStatus = ev.brief?.status ?? 'NOT_SENT';
     const outStatus = ev.output?.status;
-    if (briefStatus === 'MATCH' && outStatus === 'MATCH' && !ev.fetchViolation && !ev.sameFamily && !ev.blocked) {
+    if (isRead(ev)) {
       stages.push({
         reader, stage, role, lane, mandatory: true, status: 'bound', tree: renderTree,
         ...(briefProfile ? { brief_profile: briefProfile } : {}),
