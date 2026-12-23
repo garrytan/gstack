@@ -24,6 +24,8 @@ interface Reported { id: string; locus: string | null; reported: string }
 const asObject = (raw: string): Row => { try { const f = JSON.parse(raw); return f && typeof f === 'object' && !Array.isArray(f) ? f : {}; } catch { return {}; } };
 /** `CRITICAL findings: none open`, which reports nothing. */
 const NONE_FOUND = /(?:CRITICAL|P0)\W+(?:(?:findings?|issues?|problems?)\W+)?(?:none|0)(?:\s+(?:open|left|found|remain(?:ing)?))?\W*$/i;
+/** The reviews whose open findings the landing checks read from the log. */
+export const LOGGED_REVIEWS = ['review', 'codex-review', 'adversarial-review', 'edge-case-audit'];
 const bare = (at: string) => at.replace(/^\.\//, '');
 const isFile = (file: string) => { try { return fs.statSync(file).isFile(); } catch { return false; } };
 
@@ -35,7 +37,7 @@ function loggedFindings(logs: readonly string[], cwd: string, stateRoot: string,
     return log.split('\n').flatMap(line => {
       const raw = asObject(line);
       const branch = raw.review_binding?.branch_id ?? raw.logged_branch_id;
-      if (!raw.skill || !isAuthoritativeForChannel(raw, env) || (file === logs.at(-1) && typeof branch === 'string' && branch.toLowerCase() !== branchId)) return [];
+      if (!LOGGED_REVIEWS.includes(raw.skill) || !isAuthoritativeForChannel(raw, env) || (file === logs.at(-1) && typeof branch === 'string' && branch.toLowerCase() !== branchId)) return [];
       const { row } = resolveRowFindingsIfDerived(raw, { stateRoot, cwd });
       const trees = [row.tree, row.review_binding?.start_wtree].map(t => String(t ?? '').toLowerCase());
       return (Array.isArray(row.findings) ? row.findings : []).filter(f => f && typeof f === 'object').map(f => ({ f, head: String(row.commit_full ?? '').toLowerCase(), trees, at: Math.max(...[row.timestamp, row.review_binding?.started_at].map(t => Date.parse(t) || 0)) }));
@@ -63,14 +65,15 @@ function uncollectedReplies(dir: string, tree: string, ledger: string): Array<{ 
 }
 
 /**
- * What a reply says blocks. With a count, every finding it lists or only counts. With none, each one it labels critical, whatever else it says. A
+ * What a reply says blocks. With a count, every finding it lists or only counts; an added reader's zero also covers a critical it only mentions.
+ * With none, each one it labels critical, whatever else it says. A
  * count line nobody can read is an open finding too, until the reader has answered again.
  */
 function blockersIn({ reader, text, answered }: { reader: string; text: string; answered: boolean }): Reported[] {
   const { findings, verdict } = parseReply(reader, text, true, true), count = verdict?.state === 'valid' ? verdict.declared! : undefined;
   const found = findings.map((f, i) => ({ f, id: `${reader}#${i + 1}`, says: stated(f.raw)?.blocks, locus: lineLocus(f.raw), reported: f.raw }))
-    .filter(({ f, says }) => says === 'yes' || findingBlocks(asObject(f.raw)) || (count !== 0 && !f.summary && says !== 'no' && (rank(f.label) ?? 0) >= 4 && (count || !NONE_FOUND.test(f.raw))));
-  const lost = verdict?.state === 'malformed' && !answered && !(saysNoFindings(text) && text.split(/REVIEW_VERDICT/i).slice(1).every(t => /^\W+blocking\W*0+(?!\d)/i.test(t)));
+    .filter(({ f, says }) => says === 'yes' || findingBlocks(asObject(f.raw)) || ((count !== 0 || !reader.startsWith('audit/')) && !f.summary && says !== 'no' && (rank(f.label) ?? 0) >= 4 && (count || !NONE_FOUND.test(f.raw))));
+  const lost = verdict?.state === 'malformed' && !answered && !saysNoFindings(text);
   return lost ? [...found, { id: `${reader}/unread`, locus: null, reported: text }] : found;
 }
 
@@ -90,8 +93,9 @@ const projectOf = (dir: string): string => {
  * its checkout is gone or names another remote, it may be another project's, so its findings stay open but none of its text is passed on.
  */
 const auditFolders = (dirs: readonly string[], cwd: string): ReviewFolder[] => [...new Set(dirs.map(d => path.dirname(d)))].filter(run => fs.existsSync(run)).flatMap(run => fs.readdirSync(run).map(n => path.join(run, n))).flatMap((out): ReviewFolder[] => {
+  const file = path.join(out, 'pass-manifest.json');
   let text = '';
-  try { text = fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8'); } catch (e) { if (!['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return [{ out, tree: '', head: '', unread: (e as Error).message }]; }
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return fs.existsSync(file) ? [{ out, tree: '', head: '', unread: (e as Error).message }] : []; }
   const m: Row = asObject(text), first = m.next === 'audit' ? m.readers?.[0] : undefined;
   const [tree = '', ...top] = String(first?.tree ?? '').split(' ');
   if (!tree || spawnSync('git', ['cat-file', '-e', `${tree}^{tree}`], { cwd, timeout: 15_000 }).status !== 0) return [];
@@ -101,7 +105,7 @@ const auditFolders = (dirs: readonly string[], cwd: string): ReviewFolder[] => [
 /**
  * The serious findings that no log row lists as serious, each under an id its owner can rule on. A review whose folder is gone holds none.
  * Reader ids repeat: every run's first is `p1/red-team#1`. So a row's id means the newest review of that name begun before the row was logged.
- * A row with no reader id names one finding at its place, in a review of the same code.
+ * A row with no reader id names one finding at its place, in a review of the same code begun before the row was logged.
  */
 export function unloggedFindings(folders: readonly ReviewFolder[], logs: readonly string[], cwd: string, stateRoot: string, env: Record<string, string | undefined>, branchId: string): UnloggedFinding[] {
   const dirOf = (p: ReviewFolder) => { const dir = p.out || (p.ledger ? path.dirname(p.ledger) : ''); return dir ? [path.resolve(dir)] : []; };
@@ -126,13 +130,13 @@ export function unloggedFindings(folders: readonly ReviewFolder[], logs: readonl
   };
   return reviews.flatMap(v => v.found.flatMap(b => {
     const at = bare(b.locus ?? ''), id = idAt(v, b);
-    let mine = rows.filter(r => names(r, v, b.id));
+    let mine = rows.filter(r => (ids.has(r.f.fingerprint) ? r.f.fingerprint === id : names(r, v, b.id)));
     if (!mine.length && at) {
-      const there = rows.filter(r => !used.has(r) && !idOf(r).includes('#') && !ids.has(r.f.fingerprint) && isOf(v, r) && (`${bare(String(r.f.path ?? r.f.file ?? ''))}:${r.f.line}` === at || bare(String(r.f.fingerprint ?? '')).startsWith(`${at}:`)));
+      const there = rows.filter(r => !used.has(r) && !idOf(r).includes('#') && !ids.has(r.f.fingerprint) && r.at >= v.began && isOf(v, r) && (`${bare(String(r.f.path ?? r.f.file ?? ''))}:${r.f.line}` === at || bare(String(r.f.fingerprint ?? '')).startsWith(`${at}:`)));
       mine = [there.find(serious) ?? there.at(-1)].filter(r => !!r);
       mine.forEach(r => used.add(r));
     }
-    if (mine.some(serious) || rows.some(r => r.f.fingerprint === id && serious(r))) return [];
+    if (mine.some(serious)) return [];
     return [{ id: (mine.length && findingId(mine.at(-1)!.f)) || id, log_as: id, reported: v.unknown ? `gstack cannot tell whether this review read this project; its replies are in ${v.dir}` : b.reported }];
   }));
 }

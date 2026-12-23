@@ -43,7 +43,7 @@ import { readRunRecord, withGateLock } from './ship-run-record';
 import { evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
-import { unloggedFindings, type UnloggedFinding } from './unlogged-findings';
+import { LOGGED_REVIEWS, unloggedFindings, type UnloggedFinding } from './unlogged-findings';
 import { isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding as isGateFindingRow, isNonBlockingBelowFloor, isOpenFinding, isRank4Severity, isReopenedFinding } from './review-finding-state';
 import { isVerifiedOutsideDeferred } from './review-outside-defer';
 import {
@@ -4121,7 +4121,7 @@ function strayFindings(logs: readonly string[], cwd: string, env: Env, branchId:
     return log.split('\n').flatMap(line => {
       let row: Record<string, any>;
       try { row = JSON.parse(line); } catch { return []; }
-      if (!row || row.via === 'ship' || !['review', 'codex-review', 'adversarial-review', 'edge-case-audit'].includes(row.skill) || !isAuthoritativeForChannel(row, env)) return [];
+      if (!row || row.via === 'ship' || !LOGGED_REVIEWS.includes(row.skill) || !isAuthoritativeForChannel(row, env)) return [];
       const branch = row.review_binding?.branch_id ?? row.logged_branch_id;
       if (file === logs.at(-1) && typeof branch === 'string' && branch.toLowerCase() !== branchId) return [];
       const rowTree = typeof row.tree === 'string' && SHA40.test(row.tree) ? row.tree.toLowerCase() : '';
