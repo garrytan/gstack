@@ -2484,9 +2484,8 @@ function cmdStub(rest: string[]): number {
   const head = (flag(rest, '--head') ?? git(['rev-parse', 'HEAD']))?.toLowerCase();
   if (!head || !/^[0-9a-f]{40,64}$/.test(head)) { process.stderr.write('gstack-ship-receipt stub: cannot resolve HEAD\n'); return EXIT.usage; }
   const status = isVoid ? 'voided' : 'started';
-  const earlier = receiptRuns(read.body).find(r => r.status && sameRun(r.run, run) && isLabOriginatedRecord(r) === isLabSession(process.env) && seriousFound(r.review_loop) > 0);
   const base = flag(rest, '--base') ?? read.base ?? extractReceipt(read.body).receipt?.base;
-  const open = repoRoot ? withOpenFindings(loop, { base, head }, seriousFound(earlier?.review_loop)) : loop;
+  const open = repoRoot ? withOpenFindings(loop, { base, head }) : loop;
   const nextStubBody = placeRunEntry(read.body, runStub({ head, run, status, loop: open }));
   const err = postBody(rest, read.pr, status === 'voided' ? removeReceiptFooter(nextStubBody) : nextStubBody);
   if (err) { process.stderr.write(`gstack-ship-receipt stub: ${err}; the run is not recorded\n`); return EXIT.fail; }

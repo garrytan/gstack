@@ -347,7 +347,8 @@ function keepRuns(current: string, next: Section[], m: ReturnType<typeof mergeSp
   if (!posted) {
     const live = current.slice(notesAt(current)).match(READER_RUNS_RE)?.join("") ?? "";
     let first = true;
-    return { ...m, body: m.body.slice(0, at) + m.body.slice(at).replace(READER_RUNS_RE, () => first ? (first = false, live) : "") };
+    const notes = m.body.slice(at).replace(READER_RUNS_RE, () => first ? (first = false, live) : "");
+    return { ...m, body: m.body.slice(0, at) + (first && live ? `${notes.trimEnd()}\n\n${live}` : notes) };
   }
   const notes = m.body.slice(at).replace(READER_RUNS_RE, "");
   const end = runs ? /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(notes) : null;

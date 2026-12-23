@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { mergeBodySections } from '../lib/gstack-post';
 import { withHoldMarkers } from '../lib/owner-hold';
 import { branchRoundsPath, readBranchRoundSummary, recordBranchStop, reviewRecordIds, seriousUnjudged } from '../lib/branch-review-rounds';
 import { checkReviewSummary, evaluateReviewRun, releaseReviewProblem, saveFinishReviewContext } from '../lib/review-eligibility';
@@ -867,6 +868,8 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(rewrite(f, p, '--run', 'second', ...undo).status).toBe(0);
       const mine = extractReceipt(p.text()).receipt!;
       expect(receiptRuns(placeReceipt(body + fence(found), { ...mine, run: 'second' })) as object[]).toEqual([found]);
+      expect(receiptRuns(placeRunEntry(body + fence(found), runStub({ head: f.head, run: 'second', status: 'voided', loop: { passes: 0, blocking_found: 0, deferred: 0 } }))).at(-1)).toMatchObject({ status: 'voided', ...one });
+      expect(receiptRuns(mergeBodySections(body + fence(found), `${body}Extra notes\n`).body) as object[]).toEqual([found]);
       for (const raise of [
         (at: Fixture) => unfinished(at, '[CRITICAL] worker.ts:1 — Deletes the rows'),
         (at: Fixture) => at.ok('review-log', JSON.stringify({ skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0, commit: at.head.slice(0, 7), commit_full: at.head, timestamp: new Date().toISOString() })),

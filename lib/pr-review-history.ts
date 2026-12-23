@@ -8,6 +8,7 @@
  */
 import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
+import { seriousFound } from './not-reviewed';
 import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, runsBlock, RUNS_RE, sameRun, receiptSource, type ReceiptRun } from './ship-receipt';
 import { findingBlocks, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isReopenedFinding } from './review-finding-state';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
@@ -510,15 +511,18 @@ export function prExternalPriorRounds(
 }
 
 /**
- * Put one entry in the runs block: a stub replaces the same run's earlier stub, a prior marker
+ * Put one entry in the runs block: a stub replaces the same run's earlier stub and keeps its serious count, a prior marker
  * replaces the matching prior singleton, and any other entry is appended.
  * The receipt, when there is one, is unchanged; a body without one gets the block in its Agent notes section. The block goes where
  * receiptRuns reads it, never beside a receipt quoted in the readable part.
  */
 export function placeRunEntry(body: string, entry: ReceiptRun): string {
   const entryLab = isLabOriginatedRecord(entry);
+  const isEarlier = (r: ReceiptRun): boolean => !!entry.status && !!r.status && sameRun(r.run, entry.run) && isLabOriginatedRecord(r) === entryLab;
+  const found = Math.max(0, ...receiptRuns(body).filter(isEarlier).map(r => seriousFound(r.review_loop)));
+  if (found && entry.review_loop) entry = { ...entry, review_loop: { ...entry.review_loop, blocking_found: Math.max(entry.review_loop.blocking_found, found) } };
   const runs = receiptRuns(body).filter(r =>
-    !(entry.status && r.status && sameRun(r.run, entry.run) && isLabOriginatedRecord(r) === entryLab)
+    !isEarlier(r)
     && !(entry.mark === 'prior' && r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, entry.run ?? PRIOR_HISTORY_RUN) && isLabOriginatedRecord(r) === entryLab)
   );
   const [placed] = keptRuns([JSON.parse(JSON.stringify(entry)) as ReceiptRun]);
