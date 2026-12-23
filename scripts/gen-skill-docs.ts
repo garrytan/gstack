@@ -722,16 +722,16 @@ function rewriteGeminiReviewLocalRefs(content: string): string {
 function rewriteGeminiRuntimeRoot(content: string): string {
   return content
     .replaceAll(
-      '[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack\n[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=~/.gemini/skills/gstack',
-      '_d=.gemini/skills/gstack;_r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done\n[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||{ [ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&GSTACK_ROOT=$_r/$_d||GSTACK_ROOT=~/$_d; }',
+      '[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=~/.gemini/skills/gstack\n[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack',
+      '_d=.gemini/skills/gstack;_r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done\n[ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=~/$_d\n[ -d "$GSTACK_ROOT/bin" ]||{ [ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&GSTACK_ROOT=$_r/$_d||:; }',
     )
     .replaceAll(
-      '_r=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack;[ -d "$_r/bin" ]||_r=~/.gemini/skills/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host gemini from your gstack checkout; ./setup --status shows it.">&2;exit 1;}',
-      '_d=.gemini/skills/gstack;_r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done;[ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&_r=$_r/$_d||_r=~/$_d;[ -d "$_r/bin" ]||{ echo "gstack: no install found ($_r): ./setup --host gemini">&2;exit 1;}',
+      '_r=~/.gemini/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host gemini from your gstack checkout; ./setup --status shows it.">&2;exit 1;}',
+      '_d=.gemini/skills/gstack;_r=~/$_d;[ -d "$_r/bin" ]||{ _r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done;[ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&_r=$_r/$_d;}||{ echo "gstack: no install found: ./setup --host gemini">&2;exit 1;}',
     )
     .replaceAll(
-      '_r=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack;[ -d "$_r/bin" ]||_r=~/.gemini/skills/gstack;',
-      '_d=.gemini/skills/gstack;_r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done;[ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&_r=$_r/$_d||_r=~/$_d;',
+      '_r=~/.gemini/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.gemini/skills/gstack;',
+      '_d=.gemini/skills/gstack;_r=~/$_d;[ -d "$_r/bin" ]||{ _r=$PWD;while [ "${_r#*/}" != "$_r" ]&&[ ! -e "$_r/.git" ];do _r=${_r%/*};done;[ "$_r" ]&&[ -O "$_r/.git" ]&&[ -O "$_r/$_d" ]&&[ -d "$_r/$_d/bin" ]&&_r=$_r/$_d||_r=~/$_d;};',
     );
 }
 
