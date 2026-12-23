@@ -155,7 +155,11 @@ test("a review folder that can't be opened holds an unreadable review, and a ret
     }
   });
   expect(retried('REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n')).toEqual([]);
-  expect(retried('The change deletes the originals.\n')).toEqual(['p1/red-team/unread']);
+  const list = fs.readdirSync;
+  for (const way of [1, -1]) {
+    const spy = spyOn(fs, 'readdirSync').mockImplementation(((dir: string) => (list(dir) as string[]).sort((a, b) => (a < b ? -way : way))) as unknown as typeof fs.readdirSync);
+    try { expect(retried('The change deletes the originals.\n')).toEqual(['p1/red-team/unread']); } finally { spy.mockRestore(); }
+  }
 });
 
 test('a clean section hides no labelled finding in another, and an earlier clean answer covers no later reply', () => {
