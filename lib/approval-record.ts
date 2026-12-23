@@ -537,7 +537,7 @@ export function importAutoplan(runDir: string, branch: string, by?: string, env:
   const plan = reviewedPlan(runDir, run);
   const planTitle = firstTitle(plan.text) ?? 'the plan';
   const planSha = plan.sha;
-  const planName = !run.direct ? `the reviewed plan (sha256 ${planSha})` : `the plan (sha256 ${planSha}; ${run.phases?.harm?.native?.status === 'completed' ? 'one model read it for a named harm only' : 'no model reviewed it'})`;
+  const planName = !run.direct ? `the reviewed plan (sha256 ${planSha})` : `the plan (sha256 ${planSha}; ${run.phases?.plan?.outside?.status === 'completed' ? `${run.phases.plan.outside.model} read it once before approval` : run.phases?.harm?.native?.status === 'completed' ? 'one model read it for a named harm only' : 'no other model read it'})`;
   const runId = autoplanRunId(runDir, run, rows);
   const own = (run.run ?? run.id) || !rows.some(r => r.run === runId) ? rows : rows.filter(r => r.run === runId);
   const answered = own.filter(r => r.status && r.status !== 'pending' && r.answered_at && !r.carried_from);

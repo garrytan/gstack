@@ -114,8 +114,8 @@ his exact reply.
 
 **Plan first, with a plain-language yes.** New functionality starts with
 `/autoplan`: the lane thinks the plan through once and writes down the alternatives,
-the trade-offs, what can't be undone and what's still uncertain. No model reviews it
-unless it names a harm that can't be undone. It goes to Garry as
+the trade-offs, what can't be undone and what's still uncertain. One top model from
+another family reads it once, and the lane fixes what it agrees with. It goes to Garry as
 a short plain-English summary with "rec" as the default answer and a "do it" option that takes
 every recommendation at full scope. One "do it" has approved eight plans in a
 morning, and the lanes built them in parallel. Plans still catch expensive
