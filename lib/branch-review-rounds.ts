@@ -3390,11 +3390,16 @@ function unheldReviews(summary: BranchRoundSummary | null, receipt: ShipReceipt)
  * An unfinished review the pull request records with serious findings, unless this machine's log holds every review it lists, whose findings
  * openFindingsOf judges. Nothing else answers it here: a count or a commit that matches doesn't show it is the same finding.
  */
-function openElsewhere(summary: BranchRoundSummary | null, env: Env, bodies: readonly string[]): string | undefined {
+function openElsewhere(summary: BranchRoundSummary | null, env: Env, bodies: readonly string[]): { reason: string; fix: string } | undefined {
   const here = new Set(reviewRecordIds(summary));
   const open = bodies.flatMap(receiptRuns).find(r => isAuthoritativeForChannel(r, env) && (r.mark === 'stop' || r.status) && (r.review_loop?.blocking_found ?? 0) > 0
     && !(Array.isArray(r.reviews) && r.reviews.length && r.reviews.every(id => here.has(id))));
-  return open && `the pull request records an unfinished review at ${open.head.slice(0, 12)} with ${open.review_loop!.blocking_found} serious ${open.review_loop!.blocking_found === 1 ? 'finding' : 'findings'} open, and this machine cannot show that it holds ${open.review_loop!.blocking_found === 1 ? 'it' : 'them'}`;
+  if (!open) return;
+  const n = open.review_loop!.blocking_found, finish = 'finish a review of the change on this machine and write the receipt without --not-reviewed';
+  return {
+    reason: `the pull request records an unfinished review at ${open.head.slice(0, 12)} with ${n} serious ${n === 1 ? 'finding' : 'findings'} open, and this machine cannot show that it holds ${n === 1 ? 'it' : 'them'}`,
+    fix: Array.isArray(open.reviews) ? `answer those findings on the machine where that review ran, or ${finish}` : finish,
+  };
 }
 
 /**
@@ -3405,8 +3410,7 @@ function openElsewhere(summary: BranchRoundSummary | null, env: Env, bodies: rea
 export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRoundSummary | null, receipt: ShipReceipt, bodies: readonly string[]): { reason: string; fix: string } | undefined {
   const again = 'run /gstack-ship again on the machine where the reviews ran, or review the change again on this one';
   if (isNotReviewed(receipt)) {
-    const open = openElsewhere(summary, env, bodies);
-    return open ? { reason: open, fix: 'answer those findings on the machine where that review ran, or finish a review of the change on this one and write the receipt without --not-reviewed' } : undefined;
+    return openElsewhere(summary, env, bodies);
   }
   if (!receipt.reviews) return { reason: `this receipt was written by an earlier gstack and does not say which reviews ran, ${unknownFinding}`, fix: again };
   const unheld = unheldReviews(summary, receipt);
