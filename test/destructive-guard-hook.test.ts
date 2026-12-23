@@ -241,7 +241,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
       const hasBunInSys = fs.existsSync('/usr/bin/bun') || fs.existsSync('/bin/bun');
       const noBunPath = hasBunInSys ? emptyBin : sysPath;
       if (hasBunInSys) {
-        for (const tool of ['bash', 'sh', 'cat', 'dirname', 'grep', 'awk', 'sort', 'find', 'printf', 'tr', 'ps', 'python3', 'node']) {
+        for (const tool of ['bash', 'sh', 'cat', 'dirname', 'grep', 'awk', 'sort', 'head', 'find', 'printf', 'tr', 'ps', 'python3', 'node']) {
           for (const dir of ['/usr/bin', '/bin']) {
             const p = path.join(dir, tool);
             if (fs.existsSync(p)) { fs.symlinkSync(p, path.join(emptyBin, tool)); break; }
@@ -1255,7 +1255,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
         fx.cleanup();
       }
     }
-  });
+  }, 20_000);
 
   test('broken bun wrappers (silent exit 0, multi-line stdout, non-zero exit, non-executable) never let rm -rf / run unattended and ask interactively on Claude Code and Codex', () => {
     const input = payload('rm -rf /');

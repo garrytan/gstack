@@ -284,6 +284,27 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
       expect(run()).toBe('home');
     });
 
+    test(`${host}: a file missing from a partial install never ends the hook without a decision`, () => {
+      const root = path.join(tmp, 'partial');
+      fs.cpSync(path.join(ROOT, rel), path.join(root, rel), { recursive: true });
+      fs.cpSync(`${path.join(ROOT, rel)}.ts`, `${path.join(root, rel)}.ts`);
+      for (const dir of ['lib', 'careful']) fs.symlinkSync(path.join(ROOT, dir), path.join(root, dir));
+      const bin = path.join(root, 'bin');
+      const decide = (command: string, env: Record<string, string>) => parsed(hook(rel, payload(command), { ...HEADLESS, ...env }, root));
+      for (const env of [{ POSIXLY_CORRECT: '1' }, { SHELLOPTS: 'posix' }, {}] as Array<Record<string, string>>) {
+        fs.rmSync(bin, { recursive: true, force: true });
+        fs.cpSync(path.join(ROOT, 'bin'), bin, { recursive: true });
+        expect(decide('echo test', env)).toEqual(pass);
+        expect(decide('rm -rf /', env).hookSpecificOutput.permissionDecisionReason).toStartWith('[careful][HIGH] ');
+        fs.rmSync(path.join(bin, 'gstack-bun-version.sh'));
+        expect(decide('rm -rf /', env).hookSpecificOutput.permissionDecision).toBe('deny');
+        fs.writeFileSync(path.join(bin, 'gstack-guard-fallback.sh'), 'gstack_guard_bun_starts() {\n');
+        expect(decide('echo test', env)).toEqual(blocked('headless'));
+        fs.rmSync(path.join(bin, 'gstack-guard-fallback.sh'));
+        expect(decide('echo test', env)).toEqual(blocked('headless'));
+      }
+    });
+
     test(`${host}: a relative saved path never picks a program from the project the session is in`, () => {
       const root = checkout('found');
       fs.writeFileSync(path.join(root, '.gstack-bun-path'), 'bin/bun\n');
