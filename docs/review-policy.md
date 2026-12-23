@@ -1210,8 +1210,8 @@ step prints those words. `/gstack-ship` tells the author to use it when undoing 
 judgment: nothing checks it, so an author who isn't sure gets both reviewers. A review of the branch that started, stopped, was cut off or
 finished clean doesn't refuse it. A serious finding that any of them raised does, until it is [closed](#what-closes-a-finding).
 Some records don't say whether a finding was answered: an unfinished review the pull request lists, a receipt an earlier gstack wrote,
-a fix check, and a review that counts more serious findings than it lists as open. When one of those found something serious, finish a review of the change on any machine and
-write the receipt without `--not-reviewed`.
+a fix check, a late deferral, and a review that counts more serious findings than it lists. When one of those found something serious,
+finish a review of the change on any machine and write the receipt without `--not-reviewed`.
 Holds, rejected approvals and required checks apply as they do to any change.
 
 <a id="bounded-post-review-edits"></a>

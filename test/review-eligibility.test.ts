@@ -852,7 +852,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       fresh();
       expect(rewrite(f, p, '--run', 'second', ...undo).status).toBe(0);
       const mine = extractReceipt(p.text()).receipt!;
-      expect(receiptRuns(placeReceipt(body + fence(found), { ...mine, run: 'second' }))).toEqual([found]);
+      expect(receiptRuns(placeReceipt(body + fence(found), { ...mine, run: 'second' })) as object[]).toEqual([found]);
       for (const raise of [
         (at: Fixture) => unfinished(at, '[CRITICAL] worker.ts:1 — Deletes the rows'),
         (at: Fixture) => at.ok('review-log', JSON.stringify({ skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0, commit: at.head.slice(0, 7), commit_full: at.head, timestamp: new Date().toISOString() })),
@@ -880,18 +880,40 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       log('review-fix-check', { ...pass, pass: 2, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'worker.ts:1:fix-check', severity: 'CRITICAL', blocking: true, action: 'open' }] })(f);
       log('review', clean)(f);
       const refused = rewrite(f, p, ...undo);
-      expect([refused.status, refused.err.includes('a fix check on record')], refused.err).toEqual([3, true]);
+      expect([refused.status, refused.err.includes('does not say whether it was answered')], refused.err).toEqual([3, true]);
       fs.writeFileSync(p.body, before);
-      p.refusesToLand('a fix check on record');
+      p.refusesToLand('does not say whether it was answered');
       f.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second');
       expect(receiptRuns(p.text()).at(-1)).toMatchObject({ review_loop: { blocking_found: 1 } });
 
       const counted = fixture(), there = pipeline(counted);
       log('review', { ...pass, via: undefined, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'fixed' }] })(counted);
       const unlisted = unreviewed(counted, there, ...undo);
-      expect([unlisted.status, unlisted.err.includes('counts a serious finding it does not list')], unlisted.err).toEqual([3, true]);
+      expect([unlisted.status, unlisted.err.includes('does not say whether it was answered')], unlisted.err).toEqual([3, true]);
       lastRow(counted, { logged_branch_id: '0'.repeat(64), review_binding: undefined });
       expect(unreviewed(counted, there, ...undo).status).toBe(0);
+    }, 240_000);
+
+    test('a serious finding in a record that is no finished review, or that only counts it, blocks a change that can be undone', () => {
+      const f = fixture(), rows = fs.readFileSync(f.log, 'utf8'), file = path.join(f.repo.home, 'open.jsonl');
+      const serious = { fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open' };
+      write(file, serious);
+      const later = moved(f), p = pipeline(later);
+      const elsewhereFound = { ...serious, fingerprint: 'changelog.d/README.md:1:logic', locus: 'outside', scope: 'defer', action: 'deferred' };
+      for (const [status, skill, row] of [
+        [0, 'review', cutOff],
+        [3, 'review', { ...cutOff, critical: undefined, blocking_count: 1 }],
+        [3, 'review', { ...cutOff, critical: undefined, critical_gaps: 1 }],
+        [3, 'review-fix-check', { ...cutOff, critical: undefined, blocking_count: 1 }],
+        [0, 'review-late-defer', { via: 'ship', review_scope: 'frozen', status: 'issues_found', issues_found: 0, critical: 0, findings: [elsewhereFound] }],
+        [3, 'review-late-defer', { via: 'ship', status: 'issues_found', critical: 1, findings: [{ ...serious, action: 'deferred' }] }],
+        [3, 'adversarial-review', { via: 'ship', completed: false, status: 'issues_open', status_source: 'derived', findings_file: file, unresolved: 1, issues_found: 1, critical_gaps: 1, findings_total: 1, findings_open: 1, findings_resolved: 0 }],
+        [3, 'adversarial-review', { via: 'ship', completed: false, status: 'incomplete', findings: [serious] }],
+      ] as const) {
+        fs.writeFileSync(f.log, rows + JSON.stringify({ skill, timestamp: new Date().toISOString(), commit_full: f.head, commit: f.head.slice(0, 7), tree: f.tree, ...row }) + '\n');
+        const r = unreviewed(later, p, ...undo);
+        expect(r.status, `${skill} ${JSON.stringify(row)}: ${r.err}`).toBe(status);
+      }
     }, 240_000);
 
     test('a change that cannot be undone still needs its review finished', () => {

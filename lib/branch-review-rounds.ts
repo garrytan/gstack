@@ -15,7 +15,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, type Env } from './approval-record';
 import { readRepoIdentity, readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isClaimedRound, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, resolveRowFindingsIfDerived, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart, receiptRunsIntact } from './branch-review-starts';
+import { isReadableShipRow, canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isClaimedRound, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, resolveRowFindingsIfDerived, rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers, updateLedgerFileJson, VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart, receiptRunsIntact } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, retainStableOpenBlockers, stampToolProvenance, type ToolChannel } from './lab-provenance';
@@ -3373,16 +3373,23 @@ function reviewRecords(summary: BranchRoundSummary | null): ReviewRecord[] {
 export const reviewRecordIds = (summary: BranchRoundSummary | null): string[] => [...new Set(reviewRecords(summary).map(r => r.id))];
 
 /**
- * Whether a review on record found something serious that openFindingsOf cannot judge, answered since or not: a /gstack-ship fix check, which
- * is no round of the branch's review, or a review that counts more serious findings than it lists open.
+ * Whether a review on record found something serious that openFindingsOf does not judge: a fix check's, answered since or not; one in a row
+ * it takes no findings from, such as a late deferral or an outside voice's row without its source; or one a row counts and does not list.
  */
-export const seriousUnjudged = (cwd: string, env: Env, summary: BranchRoundSummary | null): boolean => reviewRecords(summary).some(({ row, own }) => {
-  const branch = row.review_binding?.branch_id ?? row.logged_branch_id;
-  if (!isAuthoritativeForChannel(row, env) || (own && typeof branch === 'string' && branch.toLowerCase() !== createHash('sha256').update(summary!.branch).digest('hex'))) return false;
-  const read = resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd }), found = Array.isArray(read.row.findings) ? read.row.findings : [];
-  if (row.skill !== 'review-fix-check') return typeof row.findings !== 'number' && Number(row.critical) > rowOpenBlockers(read.row).length;
-  return read.failed || Number(row.critical) > 0 || Number(row.critical_gaps) > 0 || (found.length ? found.some(f => f && typeof f === 'object' && findingBlocks(f)) : Number(row.issues_found) > 0);
-});
+export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSummary | null): boolean {
+  const branchId = createHash('sha256').update(summary?.branch ?? '').digest('hex'), outside = makeLazyOutsideDiff(cwd, undefined, env, summary?.revision.head);
+  return reviewRecords(summary).some(({ row, own }) => {
+    const branch = row.review_binding?.branch_id ?? row.logged_branch_id;
+    if (!isAuthoritativeForChannel(row, env) || (own && typeof branch === 'string' && branch.toLowerCase() !== branchId)) return false;
+    const read = resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd }), found: unknown[] = Array.isArray(read.row.findings) ? read.row.findings : [];
+    const listed = found.filter(f => f && typeof f === 'object' && findingBlocks(f)).length, open = Math.max(...[row.critical, row.critical_gaps, row.blocking_count].map(n => Number(n) || 0));
+    if (row.skill === 'review-fix-check') return read.failed || listed > 0 || open > 0 || (!found.length && Number(row.issues_found) > 0);
+    const judged = LOGGED_REVIEWS.includes(row.skill) && (row.via !== 'ship' || isReadableShipRow(row));
+    if (!judged && (read.failed || rowHasOpenBlockingFinding(read.row, outside))) return true;
+    if (judged && row.via !== 'ship' && typeof row.findings === 'number') return false;
+    return open > rowOpenBlockers(read.row).length || Number(row.blocking_found) > listed || Number(row.unrecorded) > 0 || (!listed && /^fail(?:ed)?$/i.test(String(row.gate ?? '').trim()));
+  });
+}
 
 /** A logged review that read the change to the end, at code gstack knows, and that this session may rely on, whatever it found. */
 const isFinishedReview = ({ row }: ReviewRecord, env: Env): boolean =>
@@ -3407,7 +3414,7 @@ function seriousUnfinished(cwd: string, env: Env, summary: BranchRoundSummary | 
   if (!run && !bodies.every(receiptRunsIntact)) return { reason: 'part of the run history in the pull request cannot be read, so a finding it holds cannot be ruled out', fix: "repair the gstack-receipt-runs block in the pull request's Agent notes section: one block, one JSON entry per line" };
   if (!run && !seriousUnjudged(cwd, env, summary)) return;
   return {
-    reason: run ? `the pull request records an unfinished review at ${run.head.slice(0, 12)} that found something serious` : 'a fix check on record for this branch found something serious, or a review counts a serious finding it does not list as open',
+    reason: run ? `the pull request records an unfinished review at ${run.head.slice(0, 12)} that found something serious` : 'a review on record for this branch found something serious and does not say whether it was answered',
     fix: 'finish a review of the change on this machine and write the receipt without --not-reviewed',
   };
 }
