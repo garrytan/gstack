@@ -1,1 +1,0 @@
-`gstack-eval-plan results` reports missing or failed smoke runs and identical-arm comparisons as warnings, including in JSON. A required grader selftest still blocks publication if the grader accepts a broken answer.
