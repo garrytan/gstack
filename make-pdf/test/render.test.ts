@@ -416,6 +416,50 @@ describe("render (end-to-end)", () => {
     expect(result.html).toContain("<hr>");
     expect(result.html).toContain("After.");
   });
+
+  test("leading `---` horizontal rule keeps Chapter 1 instead of dropping it as frontmatter", () => {
+    const withBlank = render({
+      markdown: `---\n\n# Chapter One\n\nFirst body.\n\n---\n\n# Chapter Two\n\nSecond body.\n`,
+    });
+    expect(withBlank.html).toContain("Chapter One");
+    expect(withBlank.html).toContain("First body.");
+    expect(withBlank.html).toContain("Chapter Two");
+    expect(withBlank.meta.title).toBe("Chapter One");
+
+    const directHeading = render({
+      markdown: `---\n# Chapter One\n\nFirst body.\n---\n# Chapter Two\n`,
+    });
+    expect(directHeading.html).toContain("Chapter One");
+    expect(directHeading.html).toContain("First body.");
+    expect(directHeading.meta.title).toBe("Chapter One");
+
+    const directProse = render({
+      markdown: `---\nOpening line.\n---\n\n# Chapter Two\n`,
+    });
+    expect(directProse.html).toContain("Opening line.");
+    expect(directProse.html).toContain("Chapter Two");
+
+    const colonThenProse = render({
+      markdown: `---\nNote: opening remark\n\nBody paragraph.\n---\n\n# Chapter Two\n`,
+    });
+    expect(colonThenProse.html).toContain("Body paragraph.");
+    expect(colonThenProse.html).toContain("Chapter Two");
+  });
+
+  test("real YAML frontmatter (comments, nested keys, lists, and CRLF) is still stripped", () => {
+    const nested = render({
+      markdown: `---\n# metadata\nauthor:\n  name: Ada\ntags:\n- design\n- pdf\ntitle: Real Doc\n---\n\n# Real Heading\n\nBody.\n`,
+    });
+    expect(nested.html).not.toContain("name: Ada");
+    expect(nested.html).not.toContain("title: Real Doc");
+    expect(nested.meta.title).toBe("Real Heading");
+
+    const crlf = render({
+      markdown: `---\r\ntitle: CRLF Doc\r\nmy-tag: v1\r\n---\r\n\r\n# CRLF Heading\r\n\r\nBody.\r\n`,
+    });
+    expect(crlf.html).not.toContain("my-tag: v1");
+    expect(crlf.meta.title).toBe("CRLF Heading");
+  });
 });
 
 // ─── attribute injection ──────────────────────────────────────────────
