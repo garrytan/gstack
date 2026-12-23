@@ -700,7 +700,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       number: i + 1, state: 'CLOSED',
       body: '```gstack-receipt-runs\n' + JSON.stringify({ run: 'old', head: f.c1.head, mark: 'stop', reason: pr.reason, ...(pr.typed ? { explicit_human_stop: true } : {}) }) + (pr.broken ? '\n' : '\n```\n'),
     }))]));
-    fs.writeFileSync(path.join(bin, 'gh'), prs ? `#!/bin/sh\n${meanwhile}\ncase "$GH_HOST $*" in *'--limit 20 '*) echo '[]' ;; 'github.com '*'--repo example/old-stops '*) cat '${list}' ;; *) echo '[]' ;; esac\n` : '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'gh'), prs ? `#!/bin/sh\n${meanwhile}\ncase "$GH_HOST $*" in "${env.OLD_STOP_AT ?? 'github.com pr list --repo example/old-stops '}"*) cat '${list}' ;; *) echo '[]' ;; esac\n` : '#!/bin/sh\nexit 1\n', { mode: 0o755 });
     f.git(['config', 'remote.origin.url', env.OLD_STOP_ORIGIN ?? 'https://github.com/example/old-stops.git']);
     const run = f.runBin(path.join(BIN, 'gstack-review-continuity'), ['lift-stop', ...args], { env: { ...f.env, GSTACK_OFFLINE: '', GSTACK_PROJECT_SLUG: f.slug, GH_REPO: 'someone/else', GH_HOST: 'ghe.example.com', PATH: `${bin}:${f.env.PATH ?? process.env.PATH ?? ''}`, ...env } });
     f.git(['config', '--unset', 'remote.origin.url']);
@@ -773,10 +773,19 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' })).toMatchObject({ blocked: true, blockers: ['worker.ts:1:logic'] });
   }, 60_000);
 
+  test('lifting a stop saved without its reason waits for a finding only /codex logged', () => {
+    const { f, saved } = stopWithFinding('stop-with-codex-finding');
+    f.commit('src/app.ts', 'export const v = 2;\n', 'fix');
+    expect(f.runBin(REVIEW_LOG, [JSON.stringify({ skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0, completed: true, converged: false })]).code).toBe(0);
+    expect(liftStop(f, good).err).toContain('open findings first (codex-review@');
+    expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(saved);
+  }, 60_000);
+
   test.each<[string, string, StoppedPr[] | null, NodeJS.ProcessEnv?, string[]?]>([
     ['gh fails', "cannot read this branch's pull requests", null],
     ['a pull request has a damaged record', 'damaged gstack-receipt-runs block', [{ reason: why, typed: true, broken: true }]],
     ['a closed pull request of origin gives the reason, whatever repository gh acts on', `still holds this stop in its description (${why})`, [{ reason: why, typed: true }]],
+    ['a pull request of the repository gh acts on gives the reason', `still holds this stop in its description (${why})`, [{ reason: why, typed: true }], { OLD_STOP_AT: 'ghe.example.com pr list --head ' }],
     ['the branch has more pull requests than one answer holds', 'too many to read them all', Array.from({ length: 1000 }, () => ({ reason: 'PR_ROUND_CAP' }))],
     ['origin is not on a GitHub host it knows', 'origin is not a GitHub repository', [], { OLD_STOP_ORIGIN: 'https://code.example.com/a/b.git' }],
     ['a lab session asks', 'a lab session cannot lift a stop', [], { GSTACK_LAB_ACTIVE: 'trial' }],
@@ -789,6 +798,28 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     f.commit('src/app.ts', 'export const v = 2;\n', 'fix');
     expect(liftStop(f, args, prs, env).err).toContain(message);
     expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(saved);
+  }, 60_000);
+
+  test('lifting a stop saved without its reason never touches the stop of another repository with the same short name', () => {
+    const { f, saved } = stopWithFinding('stop-of-another-repository');
+    const { GSTACK_PROJECT_SLUG: _slug, ...env } = f.env;
+    const [mine, other] = [['mine', 'case/forms-ui'], ['other', 'case-forms/ui']].map(([dir, origin]) => {
+      const at = path.join(f.root, dir!);
+      f.git(['clone', '-q', f.repo, at]);
+      f.git(['config', 'remote.origin.url', `https://github.com/${origin}.git`], at);
+      return at;
+    }) as [string, string];
+    expect(spawnSync(SLUG_BIN, ['--get', 'REPO_SLUG'], { cwd: mine, encoding: 'utf8', timeout: 30_000, env }).stdout.trim()).toBe('case-forms-ui');
+    const theirs = path.join(path.dirname(path.dirname(path.dirname(f.ledgerPath))), 'case-forms-ui', 'review-rounds', path.basename(f.ledgerPath));
+    fs.mkdirSync(path.dirname(theirs), { recursive: true });
+    fs.writeFileSync(theirs, saved);
+    f.git(['commit', '-q', '--allow-empty', '-m', 'theirs'], other);
+    const bin = path.join(f.root, 'gh-none');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'gh'), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
+    const run = spawnSync(path.join(BIN, 'gstack-review-continuity'), ['lift-stop', ...good], { cwd: other, encoding: 'utf8', timeout: 30_000, env: { ...env, GSTACK_OFFLINE: '', PATH: `${bin}:${env.PATH ?? process.env.PATH ?? ''}` } });
+    expect(run.stderr).toContain('has no stop saved without a reason');
+    expect(fs.readFileSync(theirs, 'utf8')).toBe(saved);
   }, 60_000);
 
   test('reading every pull request of a branch refuses another checked-out branch', () => {

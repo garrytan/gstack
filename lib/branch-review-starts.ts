@@ -1356,8 +1356,10 @@ export function discoverOpenPrHistory(
     passedInRun?: number;
     localRecords?: readonly { run?: string; head: string; tree?: string; round_kind?: 'full' | 'scoped'; read_only?: boolean }[];
     localStops?: readonly LocalStopMatchLike[];
-    /** Read every pull request origin has for this branch, and return a hostedError instead of null when that failed. */
+    /** Read every pull request of this branch, and return a hostedError instead of null when that failed. */
     allOf?: string;
+    /** Ask origin, whatever repository gh acts on. */
+    fromOrigin?: boolean;
   } = {},
 ): DiscoveredHostedPrHistory | null {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
@@ -1381,8 +1383,8 @@ export function discoverOpenPrHistory(
     };
   }
 
-  const pinned = opts.allOf ? ['--repo', String(host.repoPath)] : [];
-  const ghEnv = opts.allOf ? { ...gitEnv, GH_HOST: host.sshHost ?? host.hostname } : gitEnv;
+  const pinned = opts.fromOrigin ? ['--repo', String(host.repoPath)] : [];
+  const ghEnv = opts.fromOrigin ? { ...gitEnv, GH_HOST: host.sshHost ?? host.hostname } : gitEnv;
   const pr = ghSpawnSync(
     ['pr', 'list', ...pinned, '--head', branch, '--state', 'all', '--limit', opts.allOf ? '1000' : '20', '--json', 'number,state,body,isCrossRepository'],
     { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: ghEnv },
