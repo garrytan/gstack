@@ -721,6 +721,11 @@ onPosix('the reviewer is asked about each open finding by id', () => {
         expect(listed(b)).toEqual([CORRECTNESS]);
         readPass(b, 2, null);
         b.review([], { pass: 2 });
+        if (how === 'a minor note without its id') {
+          const unnamed = b.ship({ ledgers: run, refused: true });
+          expect([unnamed.written, unnamed.err.includes(`unrecorded=1 (${id})`)], unnamed.err).toEqual([false, true]);
+          b.review([{ ...b.closed(ordinary), ledger_id: id }], { pass: 2, asRead: true, skill: 'adversarial-review' });
+        }
       }
       const shipped = b.ship({ ledgers: run, refused: true, body: ruledNotes(b) });
       expect(shipped.written, shipped.err).toBe(true);

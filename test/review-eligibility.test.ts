@@ -889,6 +889,11 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     const critical = (f: Fixture, more: object = {}, row: object = {}) => f.ok('review-log', '--finish', f.start(), JSON.stringify({ ...pass, ...row, converged: false, status: 'issues_found', issues_found: 1, critical: 1,
       findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open', ...more }] }));
     const clean = { ...pass, status: 'clean', issues_found: 0, critical: 0 };
+    /** One complete clean full review of the checked-out commit: the reviewer's own run, then its log row. */
+    const reviewed = (f: Fixture, row: { pass?: number } & Record<string, unknown> = {}) => {
+      seedRecordedReview({ work: f.work, env: f.repo.env, root: f.root, pass: row.pass ?? 1, row: null });
+      return f.ok('review-log', '--finish', f.start(), JSON.stringify({ ...clean, ...row }));
+    };
     const log = (skill: string, row: object) => (f: Fixture) => f.ok('review-log', '--finish', f.ok('review-log', '--start', skill), JSON.stringify({ ...row, skill }));
     /** Changes the log's last line the way only gstack can write it. */
     const lastRow = (f: Fixture, patch: object) => fs.writeFileSync(f.log, lines(f.log).map((r, i, all) => JSON.stringify(i === all.length - 1 ? { ...r, ...patch } : r) + '\n').join(''));
@@ -933,7 +938,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         const receipt = written(f, p);
         f.repo.reviewed = false;
         delete receipt.reviews;
-        fs.writeFileSync(p.body, renderReceiptBlock({ ...receipt, review_loop: { passes, blocking_found: 0, deferred: 0 } }));
+        fs.writeFileSync(p.body, renderReceiptBlock({ ...receipt, review_loop: { passes, blocking_found: 0, deferred: 0, scope: 'frozen', ledgers_read: 1 } }));
       });
       return p;
     };
@@ -971,7 +976,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         const replaced = rewrite(f, p);
         expect(replaced.status, replaced.out).toBe(3);
         expect(replaced.err).toContain('REVIEW_RECORDS_MISSING');
-      }, (_, i) => i > 1);
+      }, (_, i) => i > 2);
     }, 240_000);
 
     test('when the machine that reviewed a change is gone, one complete clean review of the commit on another lets it land', () => {
@@ -1002,7 +1007,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         });
         elsewhere(f, () => {
           back();
-          log('review', clean)(f);
+          reviewed(f);
           p.refusesToLand(receipt === listed ? 'its receipt lists are missing' : 'does not say which reviews ran');
           const r = rewrite(f, p);
           expect(r.status, r.err).toBe(0);
@@ -1018,7 +1023,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       }
       elsewhere(f, () => {
         fs.writeFileSync(p.body, listed);
-        log('review', clean)(f);
+        reviewed(f);
         f.ok('approvals', 'add', '--branch', branch, '--scope', 'ship_hold', '--outcome', 'rejected', '--by', 'Repo Owner', '--ask', 'Ship it?', '--words', 'hold this until Monday');
         refused(f, p, 'ship_hold');
       });
@@ -1037,17 +1042,22 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const refused = rewrite(back, p);
       expect(refused.status, refused.out).toBe(3);
       expect(refused.err).toContain('other.ts:1:auth');
-      log('review', { ...clean, pass: 3 })(back);
+      reviewed(back, { pass: 3 });
+      expect(rewrite(back, p).err).toContain('other.ts:1:auth');
+      rule(back, 'other.ts:1:auth');
       written(back, p);
       p.verify();
     }, 240_000);
 
-    test('a finding fixed and reviewed clean stays closed when the branch is squashed, and across the next base merge', () => {
+    test('a finding a reviewer answered by its id stays closed when the branch is squashed, and across the next base merge', () => {
       const f = fixture();
       critical(f);
       const later = moved(f);
-      log('review', { ...clean, pass: 2 })(later);
+      reviewed(later, { pass: 2 });
       const p = pipeline(later), { git } = f.repo;
+      fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+      expect(rewrite(later, p).err).toContain('worker.ts:1:logic');
+      saveReaderAnswers(f.repo, ['worker.ts:1:logic']);
       written(later, p, '--review-loop', '{"passes":2,"blocking_found":1,"deferred":0}');
       p.verify();
       const carry = () => {
@@ -1082,7 +1092,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const listed = p.text(), later = moved(f), q = pipeline(later);
       elsewhere(later, () => {
         fs.writeFileSync(q.body, listed);
-        log('review', clean)(later);
+        reviewed(later);
         const r = rewrite(later, q);
         expect(r.status, r.err).toBe(0);
         q.verify();
@@ -1136,7 +1146,8 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     test('a code change nobody reviewed lands only when its receipt says so and how to undo it', () => {
       const f = fixture();
       const p = pipeline(f);
-      const reviewed = written(f, p);
+      reviewed(f, { pass: 2 });
+      const earlier = written(f, p);
       elsewhere(f, () => {
         const silent = unreviewed(f, p);
         expect(silent.status, silent.out).toBe(3);
@@ -1160,7 +1171,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
           expect(text).toContain(said);
           expect(text).not.toMatch(/passes=|blocking_found=/);
         }
-        fs.writeFileSync(p.body, renderReceiptBlock({ ...reviewed, reviews: [] }));
+        fs.writeFileSync(p.body, renderReceiptBlock({ ...earlier, reviews: [] }));
         p.refusesToLand('no review of this change is on record');
       });
     }, 240_000);
@@ -1168,17 +1179,18 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     test('a record that is not a finished review this session can rely on does not count as a review of the change', () => {
       const f = fixture();
       const p = pipeline(f);
-      const [row] = lines(f.log);
+      const row = { ...lines(f.log)[0], status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] };
       for (const other of [{ completed: false, converged: false, status: 'incomplete' }, { completed: true, status: 'unavailable' }, { status: 'aborted' }, { completed: undefined, status: 'cancelled' }, { status: 'clean', review_binding: { state: 'uncaptured' } }, { status: 'clean', review_binding: { ...row.review_binding, state: 'changed' } }, { skill: 'edge-case-audit' }, { skill: 'review-fix-check' }, { tool_channel: 'lab', lab_name: 'trial', tool_sha: 'a'.repeat(40) }]) {
         fs.writeFileSync(f.log, JSON.stringify({ ...row, ...other }) + '\n');
         const r = unreviewed(f, p);
         expect([r.status, r.err.includes('every review on record for this change is unfinished')], r.err).toEqual([3, true]);
       }
-      const id = reviewRecordIds(readBranchRoundSummary(f.work, { ...process.env, ...f.repo.env }, { base: 'main' }));
-      write(f.log, row);
+      fs.rmSync(f.log);
+      reviewed(f);
       const receipt = written(f, p);
       p.verify();
-      fs.writeFileSync(f.log, JSON.stringify({ ...row, tool_channel: 'lab', lab_name: 'trial', tool_sha: 'a'.repeat(40) }) + '\n');
+      fs.writeFileSync(f.log, JSON.stringify({ ...lines(f.log)[0], tool_channel: 'lab', lab_name: 'trial', tool_sha: 'a'.repeat(40) }) + '\n');
+      const id = reviewRecordIds(readBranchRoundSummary(f.work, { ...process.env, ...f.repo.env }, { base: 'main' }));
       fs.writeFileSync(p.body, renderReceiptBlock({ ...receipt, reviews: id }));
       p.refusesToLand('every review on record for this change is unfinished');
     }, 240_000);
@@ -1196,7 +1208,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       dispatch(f);
       const log = fs.readFileSync(f.log);
       fs.rmSync(f.log);
-      refused('one started at');
+      refused('never finished, so what it found is unknown');
       fs.writeFileSync(f.log, log);
       elsewhere(f, () => {
         const receipt = (more: object) => fs.writeFileSync(p.body, renderReceiptBlock({ schema_version: 1, pr: 42, head: f.head, base: 'main', ...more }));
@@ -1267,7 +1279,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     for (const [what, skill, via, start] of [
       ['/review', 'review', undefined, 'good'], ['/review with no start token', 'review', undefined, 'none'], ['/review while someone commits', 'review', 'review', 'changed'],
       ['/codex', 'codex-review', undefined, 'good'], ['/codex with no start token', 'codex-review', undefined, 'none'], ['/gstack-ship while someone commits', 'review', 'ship', 'changed'],
-    ] as const) test(`an open critical logged by ${what} is refused until it is fixed and reviewed again, or ruled on`, () => {
+    ] as const) test(`an open critical logged by ${what} is refused until it is fixed and a reviewer answers it, or ruled on`, () => {
       const f = fixture();
       dispatch(f);
       expect(f.summarize().status).toBe(0);
@@ -1297,6 +1309,10 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const again = rewrite(at, q);
       expect(again.status, again.out).toBe(3);
       expect(again.err).toContain(id);
+      if (at !== f) {
+        reviewed(at, { pass: 3 });
+        expect(rewrite(at, q).err).toContain(id);
+      }
       const kept = fs.readFileSync(f.log);
       rule(at, id);
       written(at, q);
@@ -1312,14 +1328,16 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const r = pipeline(fixed);
       fs.writeFileSync(r.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
       expect(rewrite(fixed, r).err).toContain(id);
-      log('review', { ...clean, pass: 3, completed: undefined })(fixed);
+      log('review', { ...clean, pass: 4, completed: undefined })(fixed);
       expect(rewrite(fixed, r).err).toContain('was logged as not completed');
-      log('review', { ...clean, pass: 3 })(fixed);
+      reviewed(fixed, { pass: 4 });
+      expect(rewrite(fixed, r).err).toContain(id);
+      saveReaderAnswers(f.repo, [id]);
       written(fixed, r);
       r.verify();
     }, 300_000);
 
-    test('a fixed critical lands once a fix and a later clean review close it, or when the receipt records that they did', () => {
+    test('a fixed critical lands once a reviewer answers it by its id, never on a later clean review or on what the receipt claims', () => {
       const f = fixture();
       const rows = lines(f.log);
       Object.assign(rows[0], { critical: 1, findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open' }] });
@@ -1349,11 +1367,14 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       q.refusesToLand('worker.ts:1:logic');
       fs.writeFileSync(f.log, before);
       expect(recordBranchStop(f.work, { ...process.env, ...f.repo.env }, { run: 'stopped', head: later.head, tree: later.tree, passes: 1, unresolvedBlockers: ['worker.ts:1:logic'] }).ok).toBe(true);
-      log('review', { ...clean, pass: 3 })(later);
+      reviewed(later, { pass: 3 });
       claim(later.head, later.head);
       const claimed = extractReceipt(q.text()).receipt!;
       fs.writeFileSync(q.body, renderReceiptBlock({ ...claimed, cleared_by_trailer: undefined }));
       q.refusesToLand('worker.ts:1:logic');
+      claim(later.head, later.head);
+      q.refusesToLand('worker.ts:1:logic');
+      saveReaderAnswers(f.repo, ['worker.ts:1:logic']);
       claim(later.head, later.head);
       q.verify();
       const kept = fs.readFileSync(f.log);

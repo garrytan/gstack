@@ -174,10 +174,6 @@ function createReviewedFixture(opts: {
   const tree1 = checkoutTree(dir)!;
   const since = new Date(Date.now() - 5_000).toISOString();
 
-  // Start pass 1 on T1; its review-log entry is written once its readers have answered.
-  const startLog = runBin(dir, env, 'gstack-review-log', ['--start', 'review']);
-  expect(startLog.status, startLog.stdout + startLog.stderr).toBe(EXIT.ok);
-  const startToken = startLog.stdout.trim();
   const runDir = path.join(rootTmp, 'run');
   const outDir = path.join(runDir, 'p1');
   const passRes = runBin(dir, env, 'gstack-review-dispatch', [
@@ -186,6 +182,11 @@ function createReviewedFixture(opts: {
   expect(passRes.status, passRes.stdout + passRes.stderr).toBe(EXIT.ok);
 
   const mfPath = path.join(outDir, 'pass-manifest.json');
+  // Start pass 1 on T1; its review-log entry is written once its readers have answered.
+  const startLog = runBin(dir, env, 'gstack-review-log', ['--start', 'review']);
+  expect(startLog.status, startLog.stdout + startLog.stderr).toBe(EXIT.ok);
+  const startToken = startLog.stdout.trim();
+  expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--log-start', 'pass:review', '--token', startToken]).status).toBe(EXIT.ok);
   const m0 = readManifest(mfPath);
   expect(m0.readers.length).toBe(2);
 
