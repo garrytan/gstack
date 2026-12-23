@@ -1,3 +1,4 @@
 - **A clumsy pull request title, description or changelog line now gets a warning instead of a failed check.** gstack used to fail the "Plain title" and "quality" checks, and refuse to post or push, over wording that anyone can edit later. It still names each word and says what to write instead, on the pull request and in the terminal, and then carries on.
 - A secret in the diff, a ShellCheck error, or a checker that could not run still fails the check, and a bad sentence beside a secret shows both.
+- `gstack-ship-release push` now refuses a branch name that holds a secret, before anything leaves your machine, and never prints it. `gstack-post fold` refuses a pull request body that holds one, because another tool posts what it prints.
 - `gstack-plain-title check` warns by default. Pass `--mode refuse` to make it exit 1 again, and `--annotate` to show its findings on a GitHub Actions run.

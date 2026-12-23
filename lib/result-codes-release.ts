@@ -745,7 +745,7 @@ export const RELEASE_RESULT_CODES = {
   // GST-3053: gstack-ship-release push's last line, `PUSH: failed reason=<code>` (docs/unattended.md#push-line).
   PUSH_REFUSED: {
     anchor: 'push-refused', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-ship-release push stopped before git push ran (an unattended session, a usage error, the wrong branch, the unanswered pre-push offer, open gate findings on a ready PR, sealed output, the secrets scan, the pre-push guards or a branch name that is not plain words), so nothing was pushed',
+    summary: 'gstack-ship-release push stopped before git push ran (an unattended session, a usage error, the wrong branch, the unanswered pre-push offer, open gate findings on a ready PR, sealed output, the secrets scan, the pre-push guards, a secret in the branch name or an invalid .gstack/plain-titles.json), so nothing was pushed',
     fix: 'follow the STOP: line above it, then rerun gstack-ship-release push',
   },
   PUSH_REJECTED: {
