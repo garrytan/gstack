@@ -239,21 +239,29 @@ export function computePaidCaseSelection(options: {
 }): { selection: PaidCaseSelection; reason: string; coverage?: PrProfileSelection } {
   const env = options.env ?? process.env;
   const rootDir = options.rootDir ?? ROOT;
-  const baseRef = env.EVALS_BASE || detectBaseBranch(rootDir) || 'main';
+  // A release gate rerun (crew/lib/release-gate.ts): every gate case that uses a file changed since this commit, plus EVALS_CASES.
+  const rerun = options.profile === 'full' && !!env.EVALS_RERUN_FROM;
+  const baseRef = (rerun && env.EVALS_RERUN_FROM) || env.EVALS_BASE || detectBaseBranch(rootDir) || 'main';
   const files = options.changedFiles ?? (env.EVALS_ALL ? [] : getChangedFiles(baseRef, rootDir));
-  const all = !!env.EVALS_ALL || files.length === 0;
-  const effectiveFiles = files.filter(file => options.profile !== 'pr' || file !== 'package.json' ||
+  const all = !!env.EVALS_ALL || (files.length === 0 && !rerun);
+  const effectiveFiles = files.filter(file => (options.profile !== 'pr' && !rerun) || file !== 'package.json' ||
     !(options.packageVersionOnly ?? packageVersionOnlySinceBase(rootDir, baseRef)));
-  const sourceAliases = options.profile === 'pr' ? existingPromptSourceAliases(effectiveFiles, rootDir) : {};
+  const sourceAliases = options.profile === 'pr' || rerun ? existingPromptSourceAliases(effectiveFiles, rootDir) : {};
   const selectionFiles = [...new Set([...effectiveFiles, ...Object.values(sourceAliases)])];
   const select = (table: Record<string, string[]>) => all ? null
     : selectTests(selectionFiles, table, GLOBAL_TOUCHFILES, { baseRef, cwd: rootDir }).selected;
   const selection = { e2e: select(E2E_TOUCHFILES), judges: select(LLM_JUDGE_TOUCHFILES) };
-  if (options.profile === 'full') return { selection, reason: all ? 'run-all' : 'diff' };
+  if (options.profile === 'full' && !rerun) return { selection, reason: all ? 'run-all' : 'diff' };
   // The changed files are paths in the checkout under review, which can be newer than the tree this selector runs from.
   const readSource = (file: string) => { try { return fs.readFileSync(path.join(rootDir, file), 'utf8'); } catch { return ''; } };
-  const coverage = selectPrProfile({ selectedE2E: selection.e2e, selectedJudges: selection.judges, changedFiles: effectiveFiles, sourceAliases,
-    derived: derivedDependencies(PR_PROFILE_MAPS, rootDir), readSource, screenPolicy: env.EVALS_SCREEN_POLICY === 'narrow' ? 'narrow' : 'broad' });
+  const gate = Object.keys(E2E_TIERS).filter(id => E2E_TIERS[id] === 'gate');
+  const coverage = selectPrProfile({ ...(rerun ? { profile: gate } : {}), selectedE2E: selection.e2e, selectedJudges: selection.judges, changedFiles: effectiveFiles, sourceAliases,
+    derived: derivedDependencies(PR_PROFILE_MAPS, rootDir), readSource, screenPolicy: !rerun && env.EVALS_SCREEN_POLICY === 'narrow' ? 'narrow' : 'broad' });
+  if (rerun) {
+    if (coverage.mode === 'full-fallback') return { selection: { e2e: null, judges: null }, reason: coverage.reasons[0]! };
+    const e2e = [...new Set([...coverage.e2e, ...(env.EVALS_CASES ?? '').split(',').filter(id => gate.includes(id))])].sort();
+    return { selection: { e2e, judges: coverage.judges }, reason: `${coverage.e2e.length} gate case(s) use a file changed since ${baseRef}` };
+  }
   if (coverage.needsFullValidation) {
     throw new Error(`PR profile requires full validation: ${coverage.missingCoverage.join(', ')}. Use --profile full and the relevant periodic cases.`);
   }

@@ -221,6 +221,26 @@ function agentDecision(id: string, title: string, phase: string, why: string): G
 
 
 
+function priorArtForkItems(state: RunState, nextD: () => string): GateItem[] {
+  const rt = state.prior_art_runtime;
+  if (!rt?.stop_reason || rt.stop_reason === 'decision_invariant') return [];
+  const forks = (rt.gate_forks_d ?? []).map(f => String(f).replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 200)).filter(Boolean);
+  if (!forks.length) return [];
+  const forkHash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
+  return forks.map(fork => {
+    const options: GateOption[] = [
+      { key: 'a', text: 'keep the current plan direction and defer this ceiling-interrupted fork', changes_plan: false },
+      { key: 'b', text: `resolve prior-art fork before building: ${fork}`, changes_plan: true },
+    ];
+    return {
+      id: nextD(), title: `Phase 0.25 ceiling-interrupted fork: ${fork}`, kind: 'approval', recommended: 'a', changes: 'direction',
+      phase: state.phase_order[0] ?? 'eng', item_class: 'proposal', cost: 'b revises the plan before building',
+      why: `research hit ${rt.stop_reason ?? 'a budget ceiling'} with an open architectural fork; surfaced at Phase 4 instead of silently dropped`,
+      options, origin: ['prior-art', 'fork', forkHash(fork), optionHash(options)].join('|'),
+    };
+  });
+}
+
 export function buildGate(state: RunState, gateRev: number): GateList {
   const items: GateItem[] = [];
   let d = 0, uc = 0;
@@ -347,7 +367,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         options: [{ key: 'a', text: `apply the fix to the plan: ${fixes.length ? fixes.join('; ') : `resolve "${f.title}"`}`, changes_plan: true }, { key: 'b', text: 'carry it into the build as a blocking task (no plan change)', changes_plan: false }] }, ids.join('+'), FINDING_ORIGIN);
     }
   }
-  items.push(...capItems(state, { d: () => `d${++d}`, uc: () => `uc${++uc}` }), ...crossfireCoverageItems(state, () => `uc${++uc}`));
+  items.push(...capItems(state, { d: () => `d${++d}`, uc: () => `uc${++uc}` }), ...crossfireCoverageItems(state, () => `uc${++uc}`), ...priorArtForkItems(state, () => `d${++d}`));
   if (!quoted && kept.length) add(confirmDirectionItem(kept), options => ['owner', 'confirm-direction', optionHash(options), keptIds.join('+')].join('|'));
   const settles = (key: string) => narrowed.filter(f => key === `quote:${narrowedQuoteOf(owner, f)!.n}`);
   const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);

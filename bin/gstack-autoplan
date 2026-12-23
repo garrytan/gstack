@@ -48,7 +48,9 @@ import { capyRelayLine } from '../lib/captain-brief';
 import { exportPublic } from '../lib/autoplan-public';
 import { migrateRun } from '../lib/autoplan-migrate';
 import { reviseRun, ruleUnreviewed } from '../lib/autoplan-revise';
-import { crossfireFamilyConflict, extractOriginalGoal, formatCrossfirePlanLine, isOffline, normalizeSeatId, parseAmbitionLevel, parseCrossfireMode, planCrossfire } from '../lib/autoplan-crossfire';
+import { crossfireFamilyConflict, extractOriginalGoal, isOffline, normalizeSeatId, parseAmbitionLevel, parseCrossfireMode, planCrossfire } from '../lib/autoplan-crossfire';
+import { classifyPriorArtNeed, formatClassifyPayload } from '../lib/autoplan-prior-art';
+import { preparePriorArtCommand, runPriorArtCommand } from '../lib/autoplan-prior-art-cli';
 import { readScopeMarker } from '../lib/autoplan-scope';
 import { outsideConsent } from '../lib/outside-consent';
 import { captureDraft, FIX_LINES, KINDS, leanMode, type AutoplanKind } from '../lib/autoplan-lean';
@@ -201,10 +203,7 @@ function unknownFlag(cmd: string, args: string[]): string | undefined {
   return undefined;
 }
 
-function flag(args: string[], name: string): string | undefined {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-}
+const flag = (args: string[], name: string): string | undefined => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 function usage(message: string): number {
   process.stderr.write(`gstack-autoplan: ${message}\n${HELP}\n`);
   return EXIT.usage;
@@ -371,8 +370,7 @@ function doClassify(rest: string[], json: boolean): number {
     plan = { ...plan, planned_seats: 2, seats: ['native', 'outside'] };
     delete plan.disabled_reason;
   }
-  const line = formatCrossfirePlanLine(plan);
-  emit(json, [line], { crossfire: plan, line });
+  const cls = formatClassifyPayload(plan, classifyPriorArtNeed({ kind, scope: scopeDetected, crossfire: plan, planText, filesCount: changedFiles?.length })); emit(json, cls.lines, cls.payload);
   return EXIT.ok;
 }
 
@@ -404,7 +402,7 @@ function doNext(out: string, rest: string[], price?: NextOptions['price']): Repo
   moment = fresh ? 'init' : r.attempts.some(a => a.new) || r.lines.some(l => l.startsWith('PHASE_DEFERRED: ')) ? 'transition' : undefined;
   const status = r.state.status;
   return { head: [...initLines, ...r.lines], tail: [...(status === 'running' ? [`NEXT: gstack-autoplan next --out ${out}`] : []), resultLineFor(status, out)], gate: status === 'gate_pending',
-    payload: { run: r.state.run, status, phase: r.phase ?? null, attempts: r.attempts, gate_rev: r.state.gate_rev ?? null, ...(r.state.crossfire ? { crossfire: r.state.crossfire } : {}), out } };
+    payload: { run: r.state.run, status, phase: r.phase ?? null, attempts: r.attempts, gate_rev: r.state.gate_rev ?? null, ...(r.state.crossfire ? { crossfire: r.state.crossfire } : {}), ...(r.state.prior_art ? { prior_art: r.state.prior_art } : {}), out } };
 }
 
 /** The gate pointer, its cost so far and the price of `rec` (lib/autoplan-gate-cost.ts), plus the owner-facing render to relay under Capy (lib/captain-brief.ts) unless the gate would reopen review first. */
@@ -661,6 +659,7 @@ async function main(argv: string[]): Promise<number> {
   const json = rest.includes('--json');
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
   if (cmd === 'contract') { process.stdout.write(COORDINATOR_CONTRACT + '\n'); return EXIT.ok; }
+  if (cmd === 'prior-art') try { const p = preparePriorArtCommand(rawRest); const pj = Boolean(p.json), sk = defaultSessionKind(); return p.mutates && p.outDir ? await publish(p.outDir, pj, mutating(p.outDir, pj, () => runPriorArtCommand(rawRest, pj, sk), 15_000)) : runPriorArtCommand(rawRest, pj, sk); } catch (e: any) { if (e instanceof RunError) { process.stderr.write(resultLine('gstack-autoplan prior-art', e.code, e.detail) + '\n'); return e.exit; } throw e; }
   const badFlag = unknownFlag(cmd, rest);
   if (badFlag) {
     if (/^--(crossfire|ambition)/.test(badFlag)) { process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, 'CROSSFIRE_FLAG_INVALID', `unknown flag ${badFlag} for ${cmd}`) + '\n'); return EXIT.usage; }

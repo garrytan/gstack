@@ -88,8 +88,11 @@ gstack-approvals render                                    # the ## Approvals se
 
 ## 3. Plan approvals: the shape
 
-Under a Captain, a thread that builds something plans before any product code. A `/autoplan` run on its
-brief, sized to the work, is its first act, the gate goes up in the shape below, and the build starts only
+Under a Captain, a thread building a substantive feature, architectural change, or external integration plans
+before any product code — automatically triggering `/autoplan` with Phase 0.25 prior-art grounding **regardless
+of UI or DX scope** (`gstack-autoplan classify --plan <plan.md>` prints `PRIOR_ART:` tier and ceilings; bug fixes
+`--kind fix`, trivial reversible changes, and small mechanical `<= 5`-file no-risk refactors skip cleanly). A `/autoplan`
+run on its brief, sized to the work, is its first act, the gate goes up in the shape below, and the build starts only
 when the answer is in the run and it reports `APPROVED`. The short form every Capy thread follows, with the
 exempt work (read-only threads, flaky-pass repairs, slot stamps, CHANGELOG resolves, cap re-pins under a
 grant), is the "Plan, approve, ship" section of SKILL.md in this folder; the rule in full is `crew/docs/captain.md`,

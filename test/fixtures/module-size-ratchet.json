@@ -347,7 +347,9 @@
     { "file": "lib/complexity-killer/collect.ts", "movedFrom": "(new: thin read-only adapter composing ci-audit, prose-bill, retro-friction, and offline-hardened git)" },
     { "file": "lib/complexity-killer/analyze.ts", "movedFrom": "(new: fail-closed harm classification, allowlist safety locks, unit-separated ranking, and reversal recipes)" },
     { "file": "lib/complexity-killer/render.ts", "movedFrom": "(new: always-on fail-closed redaction, four-part North Star renderer, and CLI entrypoint)" },
-    { "file": "lib/branch-review-abort.ts", "movedFrom": "lib/branch-review-rounds.ts (fail-closed zero-reader and separate-closed-round abort-start verification helpers)" }
+    { "file": "lib/branch-review-abort.ts", "movedFrom": "lib/branch-review-rounds.ts (fail-closed zero-reader and separate-closed-round abort-start verification helpers)" },
+    { "file": "lib/autoplan-prior-art.ts", "movedFrom": "(new: deterministic prior-art-first classification, dual-ceiling research budget tracker, live-status verification checks, and attribution validators for /autoplan)" },
+    { "file": "lib/autoplan-prior-art-cli.ts", "movedFrom": "(new: operational CLI subcommand handler, persisted dual-ceiling budget enforcer, and Markdown prior-art section inspector for bin/gstack-autoplan)" }
   ],
   "residualFiles": [
     { "file": "scripts/test-free-shards.ts", "maxLines": 2361, "reason": "free lane policy after the shard engine took spawn, sandbox, logs, seeds and flags" },

@@ -5,7 +5,7 @@ Before dispatch, Read `methodologyPath` from `bun "<SNAPSHOT_TOOL>" methodology 
 **Override rules:**
 - Mode selection: DX POLISH
 - Persona: infer from README/docs, pick the most common developer type (P6)
-- Competitive benchmark: research through Aside per the loaded skill's "Web research runs in Aside" section (WebSearch when Aside is not ready); reference benchmarks when neither is available (P1)
+- Competitive benchmark: inherit Phase 0's architecture/build-vs-reuse prior art (do not duplicate it); scope DX competitive research strictly to developer onboarding and TTHW benchmarks via Aside (WebSearch fallback, or reference benchmarks when unavailable) (P1)
 - Magical moment: pick the lowest-effort delivery vehicle that achieves the competitive tier (P5)
 - Getting started friction: always optimize toward fewer steps (P5)
 - Error message quality: require the agent-ready error contract (P1, completeness)
