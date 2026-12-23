@@ -2480,14 +2480,9 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
       || (opts.kind === 'pass' && !opts.voicesOnly)
       || (opts.kind === 'render' && opts.role === 'targeted'))
     && (!capRefusedHere || (cleanUnchangedTree && evaluateRuledEditsAt(cwd, env, summary, rev.head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped }).ok));
-  const codeChangedSince = (r: BranchReviewRound) => {
-    const own = ownChangeSince(cwd, resolveBaseBranch(cwd, opts.base), r.head, rev.head);
-    const changed = git(cwd, ['diff', '--name-only', '--no-renames', '-z', r.head, own ?? rev.head]);
-    return changed === null || changed.split('\0').some(p => p !== '' && classifyPath(p, cwd) === 'code');
-  };
   const staleRound = isVoicesCall && matchedFinalized && !cleanUnchangedTree ? matched
     : isVoicesCall && !matched
-      ? summary.records.find(r => isLabOriginatedRecord(r) === inLab && !r.voices_only && !!r.completed_at && r.tree !== rev.tree && matchesAdmittedOut(mfDir, r.out) && codeChangedSince(r))
+      ? summary.records.find(r => isLabOriginatedRecord(r) === inLab && !r.voices_only && !!r.completed_at && r.tree !== rev.tree && matchesAdmittedOut(mfDir, r.out) && codeChangedSince(cwd, opts.base, r.head, rev.head))
       : undefined;
   if ((matched && !matchedFinalized) || sharedVoicesContinue || (meta.voices_only && matchedVoice && sameStep9 && !voiceDone) || targetedManifestAllowed || (!blockerCapRefusalAtHead && !staleRound && !(isVoicesCall && otherSharedStarted))) return { allowed: true, mode: 'resume', summary, lines: [] };
   const why = staleRound
@@ -2498,6 +2493,13 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
         ? `manifest ${manifestPath} already finalized round ${matched!.pass_id ?? matched!.id} and branch ${summary.branch} has open blocking findings at this commit`
         : `manifest ${manifestPath} is not an active admitted round and branch ${summary.branch} has open blocking findings at this commit`;
   return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
+}
+
+/** Whether the branch's own code changed between two commits; docs, tests and merges from the base don't count. */
+function codeChangedSince(cwd: string, base: string | undefined, from: string, to: string): boolean {
+  const own = ownChangeSince(cwd, resolveBaseBranch(cwd, base), from, to);
+  const changed = git(cwd, ['diff', '--name-only', '--no-renames', '-z', from, own ?? to]);
+  return changed === null || changed.split('\0').some(p => p !== '' && classifyPath(p, cwd) === 'code');
 }
 
 export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: DispatchGateOptions): DispatchGateResult | null {
@@ -3315,7 +3317,6 @@ const isFinishedReview = ({ row }: ReviewRecord, env: Env): boolean =>
   && row.completed === true && /^(?:clean|passed|issues_found|issues_open)?$/i.test(String(row.status ?? '').trim()) && !isUnboundRow(row);
 
 const claimedReviews = (receipt: { review_loop?: ShipReceipt['review_loop'] }): number => Math.max(receipt.review_loop?.passes ?? 0, receipt.review_loop?.rounds ?? 0);
-const passes = (n: number) => `${n} review pass${n === 1 ? '' : 'es'}`;
 const unknownFinding = 'so a finding they left open cannot be ruled out';
 
 /** The reviews a receipt lists that this machine has no record of. */
@@ -3352,11 +3353,10 @@ export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRound
     return began ? { reason: `the receipt says ${NOT_REVIEWED}, but a review of it is on record: ${began}`, fix: 'finish that review where it started, then run gstack-ship-receipt write without --not-reviewed' } : undefined;
   }
   if (!receipt.reviews) return { reason: `this receipt was written by an earlier gstack and does not say which reviews ran, ${unknownFinding}`, fix: again };
-  const unheld = unheldReviews(summary, receipt), claimed = claimedReviews(receipt);
+  const unheld = unheldReviews(summary, receipt);
   if (unheld) return { reason: unheld, fix: again };
   const listed = new Set(receipt.reviews);
   if (reviewRecords(summary).some(r => listed.has(r.id) && isFinishedReview(r, env))) return;
-  if (claimed && !listed.size) return { reason: `this receipt says ${passes(claimed)} ran and lists no record of one, ${unknownFinding}`, fix: again };
   const base = `origin/${receipt.base.replace(/^origin\//, '')}`;
   if (receipt.review_depth?.depth === 'platform' || isAncestor(cwd, receipt.head, git(cwd, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) ?? '')) return;
   let exempt = false;
@@ -3372,14 +3372,14 @@ export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRound
  * Why `write` cannot replace a receipt the pull request already carries: that one shows reviews this machine does not hold. One complete
  * clean review of the exact commit here answers it, so a change is not stuck when the machine that reviewed it is gone.
  */
-export function earlierReceiptReviewsMissing(summary: BranchRoundSummary | null, body: string, head: string, env: Env): string | undefined {
+export function earlierReceiptReviewsMissing(cwd: string, base: string, summary: BranchRoundSummary | null, body: string, head: string, env: Env): string | undefined {
   const earlier = extractReceipt(body).receipt, at = head.toLowerCase();
   if (!earlier || isNotReviewed(earlier)) return;
   if (summary?.evidence.valid && summary.evidence.head.toLowerCase() === at
     && summary.records.some(r => r.head.toLowerCase() === at && r.status === 'clean' && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env))) return;
   if (earlier.reviews) return unheldReviews(summary, earlier);
-  const claimed = claimedReviews(earlier), here = reviewRecordIds(summary).length;
-  return claimed <= here ? undefined : `the pull request's receipt counts ${passes(claimed)} and this machine has ${here} on record, so a finding the others left open cannot be ruled out`;
+  const readHere = summary?.records.some(r => (r.head.toLowerCase() === at || !codeChangedSince(cwd, base, r.head, at)) && completedReview(r) && (r.wtree ?? r.tree) === r.tree && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env));
+  return readHere || claimedReviews(earlier) <= reviewRecordIds(summary).length ? undefined : 'the pull request\'s receipt shows a review and this machine has no finished one of that code on record, so a finding it left open cannot be ruled out';
 }
 
 /**

@@ -43,7 +43,7 @@ function answer(out: string, rev: number, reply: string, words: string, extra: s
 function toTheCap(o: { first?: string[]; round2?: { native?: unknown[]; outside?: unknown[] }; gate2?: string; words2?: string } = {}) {
   const dir = path.join(r.host.base, `cap${++n}`);
   const out = path.join(dir, 'run');
-  expect(r.ap(['next', '--out', out, '--plan', writePlan(dir), ...(o.first ?? ['--no-ui'])]).status).toBe(0);
+  expect(r.ap(['next', '--out', out, '--plan', writePlan(dir), '--max-rounds', '2', ...(o.first ?? ['--no-ui'])]).status).toBe(0);
   phaseVia(r, out, 'ceo', FLAG);
   expect(phaseVia(r, out, 'eng', NONE).outside.stdout).toMatch(/^GATE: gate_rev=1 /m);
   const a1 = answer(out, 1, 'rec', DO_IT);

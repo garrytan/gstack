@@ -500,6 +500,13 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     expect(report!.incomplete).toEqual([]);
     expect(report!.review_complete).toBe(true);
     expect(report!.bound.every(s => s.tree === tree2)).toBe(true);
+
+    const beside = [[p2Out, 'notes'], [p1Out, 'p1-voices']].map(([from, name]) => {
+      const to = path.join(path.dirname(p1Out), name!);
+      fs.cpSync(from!, to, { recursive: true });
+      return path.join(to, path.basename(m1.ledger));
+    });
+    expect(evaluateRunStages({ ledgers: beside, workdir: dir, currentTree: tree2, workdirClean: true })!.review_complete, 'an unnumbered folder never hides an outside voice').toBe(false);
   }, 30_000);
 
   test('planCyberRetry replacement supersedes the refused outside-voice reader across stage-status, verify, and receipt write', () => {

@@ -5,7 +5,8 @@
  * stop object that export, validate and resume understand; `budget` journals
  * the owner's raise. `close --deferred` keeps a dispatched voice's
  * reservation, routes an open Critical to the gate and carries open findings
- * into tasks.jsonl; the round cap defers a rerun phase and turns a later
+ * into tasks.jsonl; rounds have no limit unless --max-rounds sets one, and that
+ * cap defers a rerun phase and turns a later
  * revise into an owner gate item; confirm rounds carry the plan delta and
  * revision-qualified, settled finding ids. Every spawn has a timeout.
  */
@@ -43,15 +44,15 @@ describe('spend: the default host estimate binds and budget_exhausted is a resum
     const first = r.ap(['next', '--out', out, '--plan', plan, '--no-ui', '--spend-cap', '12']);
     expect(first.status, first.stderr).toBe(0);
     expect(first.stdout).toMatch(/^ESTIMATE: 5\.00 per voice reserved for each host-subagent attempt/m);
-    expect(first.stdout).toMatch(/^ROUNDS: ceo=1\/2 eng=1\/2 max_rounds=2 host_spend=unknown$/m);
+    expect(first.stdout).toMatch(/^ROUNDS: ceo=1\/none eng=1\/none max_rounds=none host_spend=unknown$/m);
     expect(spend(out).reserved.map((x: any) => x.estimate_usd)).toEqual([5, 5]);
-    expect(readRunJson(out).max_rounds).toBe(2);
+    expect(readRunJson(out).max_rounds).toBeNull();
     phaseVia(r, out, 'ceo', NONE);
     expect(unknownUsd(out)).toBe(10);
     const stopped = r.ap(['next', '--out', out]);
     expect(stopped.status).toBe(3);
     expect(stopped.stderr).toMatch(/\(SPEND_CAP_EXCEEDED\)$/m);
-    expect(stopped.stdout).toMatch(/^STOP: reason=budget_exhausted phase=eng cap=12\.00 spent=0\.00 reserved=0\.00 unknown=2\(10\.00\) next_estimate=10\.00 rounds=ceo:1\/2,eng:1\/2$/m);
+    expect(stopped.stdout).toMatch(/^STOP: reason=budget_exhausted phase=eng cap=12\.00 spent=0\.00 reserved=0\.00 unknown=2\(10\.00\) next_estimate=10\.00 rounds=ceo:1\/none,eng:1\/none$/m);
     expect(stopped.stdout).toContain(`RECOVER: gstack-autoplan close --out ${out} --phase eng --deferred`);
     expect(stopped.stdout).toContain(`RECOVER: gstack-autoplan budget --out ${out} --spend-cap <usd>`);
     expect(stopped.stdout).toContain(`GSTACK_RESULT: skill=autoplan status=incomplete run=${out}`);
@@ -85,7 +86,7 @@ describe('spend: the default host estimate binds and budget_exhausted is a resum
 
 describe('close --deferred', () => {
   test('a dispatched voice keeps its reservation, an open Critical becomes an owner item, open findings become tasks', () => {
-    const s = start(['--spend-cap', '100']);
+    const s = start(['--spend-cap', '100', '--max-rounds', '2']);
     r.review(path.join(s.out, 'ceo-native-prompt.md'), { FIXTURE_FINDINGS: JSON.stringify([{ severity: 'Critical', title: 'Retries can double-charge', fix: 'idempotency key' }, { severity: 'Medium', title: 'Jitter source unstated' }]) });
     const run0 = readRunJson(s.out);
     const bound = r.ap(['submit', '--out', s.out, '--phase', 'ceo', '--voice', 'native', '--result', run0.phases.ceo.native.attempts[0].result, '--model', 'anthropic/claude-opus-5-5', '--attempt', run0.phases.ceo.native.attempt]);
@@ -130,6 +131,24 @@ describe('close --deferred', () => {
     expect(reply.stdout).toMatch(/^REOPENED: ceo,eng/m);
     expect(reply.stdout).toMatch(/^ROUND_GRANTED: eng cap=3 \(reruns after ceo; uc\d+b by human\)$/m);
     expect(readRunJson(s.out).round_grants).toEqual({ ceo: 1, eng: 1 });
+  });
+});
+
+describe('no round limit by default', () => {
+  test('rounds two to four run while a changed plan has a High finding open; an unchanged plan starts none', () => {
+    const s = start();
+    const HIGH = { native: [{ severity: 'High', title: 'Retries can double-charge', fix: 'idempotency key' }], outside: [] };
+    for (let round = 1; round <= 4; round++) {
+      if (round > 1) expect(r.ap(['revise', '--out', s.out, '--plan', v2File(s.dir, SMALL_PLAN.replace('cap 30 s', `cap ${30 + round} s`))]).stdout).toMatch(/^REVISED: plan=\S+ reopened=ceo,eng$/m);
+      phaseVia(r, s.out, 'ceo', HIGH);
+      expect(phaseVia(r, s.out, 'eng', NONE).outside.stdout).toContain('status=gate_pending');
+    }
+    expect(r.ap(['status', '--out', s.out]).stdout).toMatch(/^ROUNDS: ceo=4\/none eng=4\/none max_rounds=none /m);
+    const attempts = readRunJson(s.out).attempt_counter;
+    const same = r.ap(['revise', '--out', s.out, '--plan', v2File(s.dir, SMALL_PLAN.replace('cap 30 s', 'cap 34 s'))]);
+    expect(same.stdout).toMatch(/^REVISED: plan=\S+ reopened=none$/m);
+    expect(r.ap(['next', '--out', s.out]).stdout).not.toContain('ATTEMPT:');
+    expect(readRunJson(s.out)).toMatchObject({ status: 'gate_pending', attempt_counter: attempts });
   });
 });
 

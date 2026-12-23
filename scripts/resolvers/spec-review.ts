@@ -40,21 +40,19 @@ Create a fresh review directory next to the design:
 \`\`\`bash
 mktemp -d "<design-path>.review.XXXXXX"
 \`\`\`
-Keep these evidence files with the design. Maximum 3 iterations total. Before EACH dispatch, generate the complete prompt using
+Keep these evidence files with the design. Reviews have no round limit. Before EACH dispatch, generate the complete prompt using
 all preceding valid round files in order (omit them for round 1):
 
 \`\`\`bash
-~/.claude/skills/gstack/bin/gstack-office-hours-review prepare --design "<design-path>" --out-dir "<review-directory>" "<round-1.json if present>" "<round-2.json if present>"
+~/.claude/skills/gstack/bin/gstack-office-hours-review prepare --design "<design-path>" --out-dir "<review-directory>" "<round-1.json if present>" "<each later round.json, in order>"
 \`\`\`
 
-Omit absent arguments rather than passing placeholders. Users get 3 rounds; only
-when a caller sets a lower review round limit, add \`--max-rounds <N>\` with that
-same value to every prepare, check, and finalize command. The helper chooses the next
+Omit absent arguments rather than passing placeholders. The helper chooses the next
 round and writes \`round-N.prompt.md\`. It includes the full finding schema, all five
 review dimensions (Completeness, Consistency, Clarity, Scope, Feasibility), the
 office-hours coaching contract, and the COMPLETE preceding JSON verdict. It also
 saves the design as reviewed (\`round-N.design.md\`). Round 1 is a full review;
-rounds 2 and 3 are delta re-reviews of the exact design diff since the last round,
+later rounds are delta re-reviews of the exact design diff since the last round,
 so prepare every round in the same review directory and do not edit the design
 between prepare and its review.
 
@@ -77,42 +75,36 @@ receipt (a lone \`OFFICE_HOURS_VERDICT\` line; with a quote, backtick, \`$\` or 
 malformed) and list every completed round in order:
 
 \`\`\`bash
-~/.claude/skills/gstack/bin/gstack-office-hours-review check --receipt "<receipt line>" "<round-1.json>" "<round-2.json if present>" "<round-3.json if present>"
+~/.claude/skills/gstack/bin/gstack-office-hours-review check --receipt "<receipt line>" "<round-1.json>" "<each later round.json, in order>"
 \`\`\`
 
 A missing, malformed, or mismatched receipt fails the check: that attempt is a failed review.
 
-**Convergence guard and stopping rules:** Each finding is blocking or minor. Only
+**When the review ends:** Each finding is blocking or minor. Only
 blocking findings require another round. Read its stop reason:
 - PASS: no blocking findings remain. Any minor findings are recorded, not fixed,
   and never justify another round; proceed to Step 3.
-- CONVERGENCE: the reviewer explicitly marked a blocking prior obligation
-  persisting with a concrete prior/current finding pair and document evidence.
-  Stop even if new findings appear. Shared topic labels or new refinements alone
-  are insufficient.
-- MAX_ITERATIONS: round 3 completed (or the caller's lower round limit); stop.
 - CONTINUE: fix only the blocking findings in the design, then return to Step 1
   to prepare and dispatch the next review. Do not edit for minor findings
   mid-loop: they stay recorded for the user, and new text only gives the next
   diff more to review. Its reviewer checks every prior finding and raises new
-  blocking findings only for problems your changes introduced or exposed.
+  blocking findings only for problems your changes introduced or exposed. If a
+  blocking finding needs a decision only the user can make, ask, then continue.
+  If the design will not change, stop: \`prepare\` refuses a design that has not
+  changed since its last review, and the finalizer records it as UNCHANGED. If the
+  user ends the reviews after an edit, finalize with \`--unreviewed "<their reason>"\`.
 
-On a stop, do not fix again or re-dispatch. Run the finalizer before approval:
+On a stop, do not re-dispatch. Run the finalizer before approval:
 
 \`\`\`bash
-~/.claude/skills/gstack/bin/gstack-office-hours-review finalize --design "<design-path>" "<round-1.json>" "<round-2.json if present>" "<round-3.json if present>"
+~/.claude/skills/gstack/bin/gstack-office-hours-review finalize --design "<design-path>" "<round-1.json>" "<each later round.json, in order>"
 \`\`\`
 
 It installs the complete \`## Reviewer Concerns\` section directly from the JSON.
 Recording concerns does not mark them fixed. Do not edit that generated section.
-At the cap (MAX_ITERATIONS or CONVERGENCE) it lists the unresolved blocking findings
-as numbered gaps. Never launch a fourth reviewer or re-review unchanged input. Either
-apply the listed fixes first and add \`--fixes <fixes.json>\`
-(\`[{"id":"<finding id>","applied_text":"<verbatim new excerpt>"}]\`): it records
-\`issues verified: k of N\` deterministically (new text present, snapshot lacks it),
-never a review verdict; or finalize without it and carry its
-\`N fixes unconfirmed — decision: spec not re-verified\` into the approval step, which
-stays blocked until the owner accepts it explicitly.
+On UNCHANGED it lists the unresolved blocking findings as numbered gaps. Carry its
+\`Decision: spec not re-verified\` into the approval step, which stays blocked until
+the owner accepts those findings explicitly.
 Then proceed to Step 3 and the existing user approval.
 
 If the subagent fails, times out, or is unavailable — stop the loop and present the
@@ -194,19 +186,16 @@ ${ceo ? `**Step 2: Process the result**
 
 - **Unavailable:** If launch or review fails, times out, or cannot review both complete inputs, stop the loop. Say "Spec review unavailable — presenting unreviewed doc." Preserve the failure and all prior findings. Continue to Step 3 to record the unavailable outcome; a successful reviewer result is not required.
 - **PASS:** Stop the loop.
-- **Issues:** Stop after the third review, or when consecutive reviews repeat the same unresolved issues (the same requirements and problems). Otherwise use 0D for new or reopened choices, amend the working plan and CEO summary under the storage policy, Keep both consistent, and re-dispatch with both updated inputs and the same instructions.
+- **Issues:** Use 0D for new or reopened choices, amend the working plan and CEO summary under the storage policy, keep both consistent, and re-dispatch with both updated inputs and the same instructions, for as many rounds as it takes. If nothing changed since the last review, stop.
 
-Make at most three reviewer launches. A missing score alone does not require another review. At the cap, list the unresolved issues as numbered gaps and never re-review unchanged input: verify each listed fix against the amended plan text and report \`issues verified: k of N\` (applied edits, not a verdict), or report \`N fixes unconfirmed\` and add a \`spec not re-verified\` decision to 0H. DONE_WITH_CONCERNS names the missing points next to the score.` : `**Step 2: Fix and re-dispatch**
+A missing score alone does not require another review. Never re-review unchanged input: when you stop with issues open, list them as numbered gaps and add a \`spec not re-verified\` decision to 0H. DONE_WITH_CONCERNS names the missing points next to the score.` : `**Step 2: Fix and re-dispatch**
 
 If the reviewer returns issues:
 1. Fix each issue in the document on disk (use Edit tool)
-2. Re-dispatch the reviewer subagent with the updated document
-3. Maximum 3 iterations total
+2. Re-dispatch the reviewer subagent with the updated document, for as many rounds as it takes
 
-**Convergence guard:** If the reviewer returns the same issues on consecutive iterations
-(the fix didn't resolve them or the reviewer disagrees with the fix), stop the loop
-and persist those issues as "Reviewer Concerns" in the document rather than looping
-further.
+Never re-review an unchanged document: if you will not change it for an issue, stop the
+loop and record that issue under "Reviewer Concerns" in the document.
 
 If the subagent fails, times out, or is unavailable — skip the review loop entirely.
 Tell the user: "Spec review unavailable — presenting unreviewed doc." The document is
@@ -223,17 +212,15 @@ required when writing is permitted, even if the reviewer failed. Append the
 actual outcome below; failed mkdir or append stops the review. When writing is
 forbidden, show the actual fields as not persisted and continue without writing.
 If the reviewer fails, report that limit and continue after recording the outcome;
-if a required save fails, stop before claiming completion.` : `After the loop completes (PASS, max iterations, or convergence guard):
+if a required save fails, stop before claiming completion.` : `After the loop completes (PASS, or an issue left open):
 
 1. Tell the user the result — summary by default:
    "Your doc survived N rounds of review. M issues caught and fixed.
    Quality score: X/10."
    If they ask "what did the reviewer find?", show the full reviewer output.
 
-2. If issues remain after max iterations or convergence, add a "## Reviewer Concerns"
-   section to the document listing each unresolved issue as a numbered gap. Never
-   re-review unchanged input: record \`issues verified: k of N\` after checking each
-   listed fix in the text (not a verdict), or \`N fixes unconfirmed\` with a
+2. If issues remain, add a "## Reviewer Concerns"
+   section to the document listing each unresolved issue as a numbered gap, with a
    \`spec not re-verified\` decision. DONE_WITH_CONCERNS names the missing points next
    to the score. Downstream skills will see this.
 
