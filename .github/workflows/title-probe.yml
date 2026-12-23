@@ -5,8 +5,8 @@ on:
 permissions: {}
 jobs:
   probe:
-    name: ${{ (github.event.action != 'edited' || github.event.changes.title.from != '' || github.event.changes.base.ref.from != '') && 'Title probe' || 'Title probe not needed' }}
-    if: ${{ github.event.action != 'edited' || github.event.changes.title.from != '' || github.event.changes.base.ref.from != '' }}
+    name: ${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base && 'Title probe not needed' || 'Title probe' }}
+    if: ${{ github.event.action != 'edited' || github.event.changes.title || github.event.changes.base }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

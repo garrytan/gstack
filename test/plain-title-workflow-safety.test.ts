@@ -42,14 +42,16 @@ describe('plain-title.yml pull_request_target safety', () => {
   // Value: protects=every new commit gets the required check while a description-only edit starts no machine, and a skipped job never carries
   // the required name, which branch protection and ciAtHead would count as passing over a failure; fails_when=if: and name: disagree, or the
   // condition drops an event; why_new=92 needless runs in a day (#294378); seam=the job's if: and name: under GitHub's comparison rules;
-  // no_claim=that GitHub evaluates name: for a skipped job (seen on a live pull request; an unevaluated name isn't "Plain title" either)
+  // no_claim=GitHub's display (a live pull request showed
+  // a skipped job under its unevaluated name: text, which isn't "Plain title" either)
   test('runs on a new commit and on a title or base edit; any other edit skips under another name', () => {
     const job = (Bun.YAML.parse(content) as any).jobs['plain-title'];
     const evaluate = (expression: string, event: unknown) => {
-      const read = (at: string) => at.split('.').slice(2).reduce((v: any, k) => v?.[k], event) ?? '';
+      const read = (at: string) => at.split('.').slice(2).reduce((v: any, k) => v?.[k], event);
       const body = expression.replace(/^\$\{\{ | \}\}$/g, '')
-        .replace(/(github\.event\.[\w.]+) (==|!=) '([^']*)'/g, (_, at: string, op: string, want: string) => String((read(at) === want) === (op === '==')));
-      expect(body).toMatch(/^(?:true|false|'Plain title'|'Plain title not needed'|\|\||&&|[()\s])+$/);
+        .replace(/github\.event\.action (==|!=) '(\w+)'/g, (_, op: string, want: string) => String((read('github.event.action') === want) === (op === '==')))
+        .replace(/github\.event\.[\w.]+/g, at => String(!!read(at)));
+      expect(body).toMatch(/^(?:true|false|!|'Plain title'|'Plain title not needed'|\|\||&&|\s)+$/);
       return new Function(`return ${body}`)() as unknown;
     };
     const runs = [

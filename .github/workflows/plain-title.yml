@@ -19,8 +19,9 @@ name: Plain title
 # base branch. An edit to the description alone starts no machine. GitHub cannot
 # filter that at the trigger, so the job skips, and a skipped run would count as
 # passing over a broken one if it carried the required name. The job's name is
-# therefore an expression: a skipped run posts "Plain title not needed" and the
-# commit keeps its last real "Plain title".
+# therefore an expression that is "Plain title" only when the job runs. GitHub
+# lists a skipped job under the expression's own text, and the commit keeps its
+# last real "Plain title".
 #
 # WHY this is SAFE:
 #   - The job checks out the BASE repo (no ref:) and never runs PR code.
@@ -41,9 +42,9 @@ permissions:
 
 jobs:
   plain-title:
-    # Same condition as if:, so only a job that runs is called "Plain title".
-    name: ${{ (github.event.action != 'edited' || github.event.changes.title.from != '' || github.event.changes.base.ref.from != '') && 'Plain title' || 'Plain title not needed' }}
-    if: ${{ github.event.action != 'edited' || github.event.changes.title.from != '' || github.event.changes.base.ref.from != '' }}
+    # The opposite of if:, so only a job that runs is called "Plain title".
+    name: ${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base && 'Plain title not needed' || 'Plain title' }}
+    if: ${{ github.event.action != 'edited' || github.event.changes.title || github.event.changes.base }}
     runs-on: ${{ (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # No concurrency group: two edits in one second would leave a cancelled

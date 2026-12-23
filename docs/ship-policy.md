@@ -3880,9 +3880,9 @@ gstack's own merge process, so titles say "merge several PRs together" instead.
    and private-data scan of the same bytes is separate and still refuses.
 3. **The "Plain title" CI check** (`.github/workflows/plain-title.yml`). It
    runs on every new PR, on each push, and when the title or base branch
-   changes. Editing the description alone starts no machine: GitHub lists that
-   run as skipped, under the name "Plain title not needed", and the commit keeps
-   its last real result.
+   changes. Editing the description alone starts no machine: GitHub lists a
+   skipped job named by the workflow's name expression, never "Plain title", and
+   the commit keeps its last real result.
    Every finding is a warning on the run, and the check passes. It fails only
    when the PR cannot be read, the policy is invalid or the checker crashes.
    It runs on `pull_request_target` with a read-only token and the base
