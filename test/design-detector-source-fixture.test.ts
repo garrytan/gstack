@@ -140,7 +140,7 @@ Then write <repo>/detector-output.md: one FINDING-NNN row per rule in the DETECT
     },
   };
   const start = source.indexOf('function detectorSkillText(');
-  const end = source.indexOf("describeIfSelected('Design HTML slop gate E2E'", start);
+  const end = source.indexOf("describeIfSelected('Design motion showcase E2E'", start);
   expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
   try {
     new Function(...Object.keys(args), new Bun.Transpiler({ loader: 'ts' }).transformSync(source.slice(start, end)))(...Object.values(args));

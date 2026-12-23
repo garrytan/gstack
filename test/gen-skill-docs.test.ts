@@ -2056,13 +2056,6 @@ describe('DESIGN_HARD_RULES resolver', () => {
     expect(content).not.toContain('Font recommendations by purpose');
   });
 
-  test('design-html blacklist lines carry catalog ids', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'design-html', 'SKILL.md'), 'utf-8');
-    expect(content).toMatch(/AI slop blacklist/i);
-    expect(content).toContain('Purple/blue gradients as default <!-- ai-color-palette -->');
-    expect(content).toContain('lib/design-catalog.ts');
-  });
-
   test('design-review renders the catalog once: Methodology category 9 carries it, Hard Rules points at it', () => {
     const content = fs.readFileSync(path.join(ROOT, 'design-review', 'SKILL.md'), 'utf-8');
     expect(content.split('### Design Hard Rules').length - 1).toBe(1);
@@ -2245,22 +2238,9 @@ describe('DESIGN_DETECTOR resolver', () => {
 
   test('the E2E fixture slice markers exist in the rendered design skills (a template rename fails here, not in paid CI)', () => {
     const dr = designReview();
-    const dh = fs.readFileSync(path.join(ROOT, 'design-html', 'SKILL.md'), 'utf-8');
     for (const [a, b] of [['**Design detector (optional, deterministic):**', '**Create output directories:**'], ['**Phase 0: mechanical scan**', '## Phases 1-6'], ['### DOM dump (DOM mode only', '### Auth Detection']]) {
       expect(sliceBetween(dr, a, b).length, `${a} .. ${b}`).toBeGreaterThan(100);
     }
-    for (const [a, b] of [['**Design detector (optional, deterministic):**', '## Step 0: Input Detection'], ['### Slop Gate\n', '### Verification Screenshots']]) {
-      expect(sliceBetween(dh, a, b).length, `${a} .. ${b}`).toBeGreaterThan(100);
-    }
-  });
-
-  test('design-html carries the probe and the slop gate', () => {
-    const c = designHtml();
-    expect(c).toContain('gstack-design-detect.ts probe --host claude');
-    expect(c).toContain('### Slop Gate\n');
-    expect(c).toContain('Stop when none is left, a fix changes nothing (the rescan prints the same findings), or the user decides.');
-    expect(c).toContain('With one still open, never report DONE.');
-    expect(c).toContain('impeccable-disable <rule>: <reason>');
   });
 
   test('every rendered invocation uses bun --no-env-file and ends a scan with the exit echo; no bash block runs npx impeccable', () => {
@@ -2311,14 +2291,12 @@ describe('DESIGN_MD_CHECK resolver and open DESIGN.md adoption', () => {
     expect(c).not.toContain('## Product Context\n- **What this is:**');
   });
 
-  test('design-review calibrates against tokens and never re-offers conversion; design-html writes the spec form', () => {
+  test('design-review calibrates against tokens and never re-offers conversion', () => {
     const dr = fs.readFileSync(path.join(ROOT, 'design-review', 'SKILL.md'), 'utf-8');
     expect(dr).toContain('gstack-design-md.ts check DESIGN.md');
     expect(dr).toContain('gstack-design-md.ts tokens DESIGN.md');
     expect(dr).toMatch(/never offer a conversion/i);
     expect(dr).not.toContain('mark legacy-keep');
-    const dh = fs.readFileSync(path.join(ROOT, 'design-html', 'SKILL.md'), 'utf-8');
-    expect(dh).toContain('# gstack: design-md-format=spec');
     const pdr = readSkillUnion('plan-design-review');
     expect(pdr).toContain('{colors.primary}');
   });

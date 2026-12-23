@@ -347,7 +347,7 @@ describe('design-lint: the copy tier', () => {
     const words = heuristic.replace(/^.*?for /, '').replace(/\.$/, '').split(/,\s*/);
     expect(words.length).toBeGreaterThan(5);
     for (const word of words) expect(BUZZWORDS).toContain(word);
-    const section = fs.readFileSync(path.join(ROOT, 'design-html', 'sections', 'craft.md.tmpl'), 'utf-8');
+    const section = fs.readFileSync(path.join(ROOT, 'scripts', 'resolvers', 'design-craft-rules.md'), 'utf-8');
     const buzz = section.match(/No buzzwords: ([^\n]+)\.\n/)?.[1].replace(/"/g, '').split(/,\s*/) ?? [];
     expect(buzz.length).toBeGreaterThan(10);
     for (const word of buzz) expect(BUZZWORDS).toContain(word);

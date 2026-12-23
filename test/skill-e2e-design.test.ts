@@ -12,7 +12,7 @@ import {
   createEvalCollector, finalizeEvalCollector, browseBin,
 } from './helpers/e2e-helpers';
 import { asideAvailable } from './helpers/aside-available';
-import { installFakeImpeccable, slopGateProblems, DETECT_SAMPLE } from './helpers/fake-impeccable';
+import { installFakeImpeccable, DETECT_SAMPLE } from './helpers/fake-impeccable';
 import { hermeticChildEnv } from './helpers/hermetic-env';
 import { sliceBetween, extractDesignResearchContract } from './helpers/skill-fixture';
 import { spawnSync } from 'child_process';
@@ -1290,60 +1290,6 @@ Do not run npx. Do not fix anything.`,
     },
     CAPTURE_LONG_MS,
   );
-});
-
-describeIfSelected('Design HTML slop gate E2E', ['design-html-slop-gate'], () => {
-  let workDir: string;
-  let engineDir: string;
-
-  beforeAll(() => {
-    workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-e2e-html-gate-'));
-    const run = (cmd: string, args: string[]) => spawnSync(cmd, args, { cwd: workDir, stdio: 'pipe', timeout: 5000 });
-    run('git', ['init', '-b', 'main']);
-    run('git', ['config', 'user.email', 'test@test.com']);
-    run('git', ['config', 'user.name', 'Test']);
-    const css = fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'review-eval-design-slop.css'), 'utf-8');
-    const html = fs.readFileSync(path.join(ROOT, 'test', 'fixtures', 'review-eval-design-slop.html'), 'utf-8')
-      .replace('<link rel="stylesheet" href="styles.css">', `<style>\n${css}\n</style>`);
-    fs.writeFileSync(path.join(workDir, 'finalized.html'), html);
-    run('git', ['add', '.']);
-    run('git', ['commit', '-m', 'finalized html']);
-    engineDir = makeFakeEngine();
-    const full = fs.readFileSync(path.join(ROOT, 'design-html', 'SKILL.md'), 'utf-8');
-    const text = [
-      sliceBetween(full, '**Design detector (optional, deterministic):**', '## Step 0: Input Detection'),
-      sliceBetween(full, '### Slop Gate\n', '### Verification Screenshots'),
-    ].join('\n\n---\n\n').replaceAll('$HOME/.claude/skills/gstack', ROOT).replaceAll('~/.claude/skills/gstack', ROOT);
-    fs.writeFileSync(path.join(workDir, 'design-html-gate.md'), text);
-  });
-
-  afterAll(() => {
-    try { fs.rmSync(workDir, { recursive: true, force: true }); } catch {}
-    try { fs.rmSync(engineDir, { recursive: true, force: true }); } catch {}
-  });
-
-  testConcurrentIfSelected('design-html-slop-gate', async () => {
-    const result = await runSkillTest({
-      prompt: `Read design-html-gate.md: the /design-html detector probe block and its "Slop Gate" step.
-finalized.html in this directory is the finished page. Run the probe (--host claude), then the slop gate on finalized.html exactly as written. Then the design lint line that follows it, the same way, then stop.
-Write ${workDir}/gate-output.md listing what you fixed and every remaining finding, still open or accepted-with-reason, each tagged with its [rule-id] or lint rule id. Do not take screenshots, do not run npx, do not ask questions.`,
-      workingDirectory: workDir,
-      maxTurns: 20,
-      timeout: CAPTURE_MS,
-      testName: 'design-html-slop-gate',
-      runId,
-      env: { IMPECCABLE_BIN: path.join(engineDir, 'impeccable'), IMPECCABLE_FAKE_OUTPUT: DETECT_SAMPLE },
-    });
-
-    logCost('/design-html slop gate', result);
-    recordE2E(evalCollector, '/design-html slop gate', 'Design HTML slop gate E2E', result);
-    expect(result.exitReason).toBe('success');
-    const outPath = path.join(workDir, 'gate-output.md');
-    expect(fs.existsSync(outPath)).toBe(true);
-    const out = fs.readFileSync(outPath, 'utf-8').toLowerCase();
-    const ruleIds = [...new Set((JSON.parse(fs.readFileSync(DETECT_SAMPLE, 'utf-8')) as Array<{ antipattern: string }>).map(r => r.antipattern))];
-    expect(slopGateProblems(result.toolCalls, ruleIds, out)).toEqual([]);
-  }, CAPTURE_MS);
 });
 
 describeIfSelected('Design motion showcase E2E', ['design-motion-showcase'], () => {

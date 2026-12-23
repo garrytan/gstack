@@ -1,13 +1,12 @@
 /**
  * Craft resolvers shared by /design-review's craft audit and /plan-design-review.
  *
- * {{DESIGN_CRAFT_RULE:<lead>}} renders one paragraph of design-html's craft
- * section verbatim, found by its bold lead (`**Ship floor.**`), with the
- * bullets under it, so the audit holds a page to the rules /design-html builds
- * it to and the two cannot drift. A renamed lead fails generation.
+ * {{DESIGN_CRAFT_RULE:<lead>}} renders one paragraph of design-craft-rules.md
+ * verbatim, found by its bold lead (`**Ship floor.**`), with the bullets under
+ * it. A renamed lead fails generation.
  *
  * {{DESIGN_MOTION_TABLE}} is gstack's one motion table, rendered into
- * /design-motion, /design-review and /design-html; {{DESIGN_MOTION_TABLE:tokens}}
+ * /design-motion and /design-review; {{DESIGN_MOTION_TABLE:tokens}}
  * is its easing and duration rows for DESIGN.md's Motion section
  * (/design-consultation). Both share MOTION_CURVE and MOTION_DURATION, so every
  * consumer carries the same numbers (test/design-motion-table.test.ts).
@@ -20,13 +19,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { ResolverFn } from './types';
 
-const CRAFT_SECTION = path.resolve(import.meta.dir, '../../design-html/sections/craft.md.tmpl');
+const CRAFT_SECTION = path.resolve(import.meta.dir, 'design-craft-rules.md');
 
 export const DESIGN_CRAFT_RULE: ResolverFn = (_ctx, args) => {
   const lead = args?.join(':');
   if (!lead) throw new Error('{{DESIGN_CRAFT_RULE:<lead>}} requires the bold lead of a craft paragraph');
   const matches = fs.readFileSync(CRAFT_SECTION, 'utf-8').split(/\n{2,}/).filter(p => p.startsWith(`**${lead}.**`) || p.startsWith(`**${lead},`));
-  if (matches.length !== 1) throw new Error(`{{DESIGN_CRAFT_RULE:${lead}}}: ${matches.length} paragraphs starting "**${lead}.**" or "**${lead}," in design-html/sections/craft.md.tmpl; need exactly one`);
+  if (matches.length !== 1) throw new Error(`{{DESIGN_CRAFT_RULE:${lead}}}: ${matches.length} paragraphs starting "**${lead}.**" or "**${lead}," in scripts/resolvers/design-craft-rules.md; need exactly one`);
   return matches[0].trimEnd();
 };
 

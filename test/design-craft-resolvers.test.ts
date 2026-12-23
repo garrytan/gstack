@@ -25,7 +25,6 @@ describe('craft resolvers', () => {
     expect(motion).toContain('`min-height: 100dvh`, not `100vh`.');
     expect(motion).not.toContain('\n\n');
     expect(DESIGN_CRAFT_RULE(ctx, ['Claims come from the user'])).toStartWith('**Claims come from the user, never from you.**');
-    expect(read('design-html', 'sections', 'craft.md')).toContain(motion);
     expect(() => DESIGN_CRAFT_RULE(ctx, ['No such lead'])).toThrow('No such lead');
     expect(() => DESIGN_CRAFT_RULE(ctx, ['Claims'])).toThrow('0 paragraphs');
     expect(() => DESIGN_CRAFT_RULE(ctx, ['Mot'])).toThrow('need exactly one');
@@ -54,42 +53,20 @@ describe('craft resolvers', () => {
   });
 });
 
-describe('design-shotgun to design-html handoff', () => {
+describe('design-shotgun archetypes and craft rule sources', () => {
   const ARCHETYPES = ['classic-hero', 'long-form-story', 'minimal-conversion', 'comparison'];
 
-  test('design-shotgun records the chosen archetype and outline in approved.json, and design-html takes them as given', () => {
+  test('design-shotgun records the chosen archetype and outline in approved.json', () => {
     const shotgun = read('design-shotgun', 'SKILL.md');
-    const craft = read('design-html', 'sections', 'craft.md');
-    const html = read('design-html', 'SKILL.md');
-    for (const id of ARCHETYPES) {
-      expect(shotgun).toContain(`\`${id}\``);
-      expect(craft).toContain(`\`${id}\``);
-    }
+    for (const id of ARCHETYPES) expect(shotgun).toContain(`\`${id}\``);
     const save = shotgun.slice(shotgun.indexOf('## Step 6: Save & Next Steps'));
     expect(save).toMatch(/add the chosen variant's `archetype` id and `sections`[^.]*to it with the Edit tool/);
-    expect(html.slice(html.indexOf('### Case A'), html.indexOf('### Case B'))).toContain('any `archetype`\nand `sections`');
-    expect(craft).toMatch(/When approved\.json carries an `archetype`[^.]*: take it and its `sections` outline as given[^.]*do not re-pick or re-ask/);
-  });
-
-  test('a change to the design lint selects the design-html-slop-gate E2E that runs it', () => {
-    for (const file of ['lib/design-lint/rules/copy.ts', 'lib/design-catalog.ts', 'bin/gstack-design-lint']) {
-      expect(selectTests([file], E2E_TOUCHFILES).selected).toContain('design-html-slop-gate');
-    }
   });
 
   // Value: protects=a change to the shared craft resolver reruns the paid cases whose prompts it renders; fails_when=scripts/resolvers/design-craft.ts drops from those touchfile lists; why_new=the row above covers the lint and its bin only; seam=none; no_claim=that the selected cases pass
   test('a change to the craft resolvers selects the design-review and plan-design-review cases that render them', () => {
     const e2e = selectTests(['scripts/resolvers/design-craft.ts'], E2E_TOUCHFILES).selected;
     for (const name of ['design-review-fix', 'design-review-detector-shim', 'design-review-detector-shim-dom', 'design-review-plugin-handoff', 'plan-design-review-plan-mode']) expect(e2e).toContain(name);
-  });
-
-  // Value: protects=design-html runs the lint and keeps waivers in the page, with no finalized.json exception record left behind; fails_when=the prose names the deleted checker, --accepted or craft_exceptions again; why_new=option (a) replaced craft_exceptions with in-page waivers; seam=none; no_claim=that an agent writes good waiver reasons (paid case)
-  test('design-html runs the lint and records waivers in the page, not in finalized.json', () => {
-    const html = read('design-html', 'SKILL.md');
-    const craft = read('design-html', 'sections', 'craft.md');
-    expect(html).toContain('gstack-design-lint <path-to-finalized.html> --render`, fixing and rerunning by the same three reasons to stop');
-    expect(craft).toContain('<!-- gstack-lint-disable <rule-id>: <reason about this page, 24+ chars> -->');
-    for (const text of [html, craft]) for (const gone of ['gstack-design-craft', 'craft_exceptions', '--accepted', 'CRAFT_']) expect(text).not.toContain(gone);
   });
 
   // Value: protects=the content-realism tells have one checker, the lint's copy tier, and NOTICE.md credits the adapted rules to the file that ships them; fails_when=a merge restores the removed checker, its bin or its suite beside the copy tier, or NOTICE.md still credits the removed files; why_new=the fold deleted the second checker and no other test notices its return; seam=none; no_claim=what each tell detects (test/design-lint.test.ts)

@@ -226,7 +226,7 @@
       "name": "design-html",
       "dir": "design-html",
       "pack": "design",
-      "description": "Design finalization: generates production-quality Pretext-native HTML/CSS. Use for: build the design, code the mockup, make design real. (gstack)",
+      "description": "Build a finished HTML page from a mockup, a plan or a description. Use for: build the design, code the mockup, make design real. (gstack)",
       "path": "design-html/SKILL.md",
       "template_path": "design-html/SKILL.md.tmpl"
     },

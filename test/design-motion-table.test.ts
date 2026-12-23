@@ -1,10 +1,10 @@
 /**
  * The shared motion table (scripts/resolvers/design-craft.ts, GST-4409 PR 2):
  * one source of motion rules and numbers rendered into /design-motion,
- * /design-review, /design-html and DESIGN.md's Motion template (/design-consultation).
+ * /design-review and DESIGN.md's Motion template (/design-consultation).
  *
  * Value: protects=every consumer carries the same curve and duration numbers from one resolver; fails_when=a consumer hand-forks or drops the table, a stale motion list (50-700ms for every UI transition, micro(50-100ms), a second curve) comes back, or a table row names a tell the catalog no longer has; why_new=F9 of the GST-4409 review: four partial motion lists disagreed and nothing checked them against each other; seam=none; no_claim=that an agent applies the table (paid quick look)
- * Value: protects=/design-review's craft audit keeps design-html's page motion rules; fails_when=the audit's Motion line drops the clip-path wipe, the in-section stagger, the off-screen pause or 100dvh; why_new=the table carries UI motion only, and PR 2's review found the audit had lost these page rules; seam=none; no_claim=that a reviewer applies them
+ * Value: protects=/design-review's craft audit keeps the page motion rules; fails_when=the audit's Motion line drops the clip-path wipe, the in-section stagger, the off-screen pause or 100dvh; why_new=the table carries UI motion only, and PR 2's review found the audit had lost these page rules; seam=none; no_claim=that a reviewer applies them
  * Value: protects=/design-review and /plan-design-review render all seven PR 1 motion tells; fails_when=a filter drops them from category 9 or the Hard Rules again; why_new=PR 1 deferred them behind DESIGN_REVIEW_DEFERRED_TELLS and no test pins their return; seam=none; no_claim=reviewer recall (eval)
  */
 import { describe, expect, test } from 'bun:test';
@@ -23,7 +23,6 @@ const TOKENS = DESIGN_MOTION_TABLE(ctx, ['tokens']);
 const TABLE_CONSUMERS = {
   'design-motion/sections/product-motion.md': 'design-motion/sections/product-motion.md.tmpl',
   'design-review/sections/motion-review.md': 'design-review/sections/motion-review.md.tmpl',
-  'design-html/sections/craft.md': 'design-html/sections/craft.md.tmpl',
 };
 const TOKEN_CONSUMER = 'design-consultation/sections/proposal-and-preview.md';
 const MOTION_TELLS = ['ease-in-ui', 'scale-zero-entrance', 'popover-center-origin', 'keyframes-rapid-trigger', 'ungated-hover-motion', 'motion-on-high-frequency', 'slow-ui-duration'];
@@ -73,9 +72,9 @@ describe('the shared motion table', () => {
   });
 });
 
-describe('page motion rules stay in both craft passes', () => {
-  test('design-html builds to them and the design-review craft audit checks them', () => {
-    for (const file of ['design-html/sections/craft.md', 'design-review/sections/craft-audit.md']) {
+describe('page motion rules stay in the craft pass', () => {
+  test('the design-review craft audit checks them', () => {
+    for (const file of ['scripts/resolvers/design-craft-rules.md', 'design-review/sections/craft-audit.md']) {
       const motion = read(file).split('\n').filter(l => l.startsWith('**Motion.**') || l.startsWith('- ')).join('\n');
       for (const rule of ['IntersectionObserver', 'clip-path', '0.7–1.1s', '30–80ms', 'pause off-screen', '100dvh']) expect(motion, `${file}: ${rule}`).toContain(rule);
     }

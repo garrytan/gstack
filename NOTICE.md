@@ -40,12 +40,10 @@ Derived, modified (rules rewritten in gstack's voice and reconciled with its
 design rules; Elaya's fixed fonts, colors, spacing values, icon sets and
 signature components are not carried over):
 
-- `design-html/sections/craft.md.tmpl`: the Persuade intake, page archetypes,
-  page structure, conversion and copy rules, indexing and build order from
-  landing-page-design Part A; the content-realism, ship-floor, scale-snapping,
-  line-break and motion rules from landing-page-design Part B, the website
-  context of design-to-motion and the redesign-skill audit; and the generated
-  `design-html/SKILL.md` / `sections/craft.md`.
+- `scripts/resolvers/design-craft-rules.md`: the conversion rules from
+  landing-page-design Part A; the content-realism, ship-floor and motion rules
+  from landing-page-design Part B, the website context of design-to-motion and
+  the redesign-skill audit.
 - `lib/design-lint/rules/copy.ts`: the content-realism and ship-floor tells,
   the design lint's copy tier.
 - `design-shotgun/SKILL.md.tmpl`: page archetypes as a variant axis.
