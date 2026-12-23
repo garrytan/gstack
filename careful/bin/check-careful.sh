@@ -1164,8 +1164,10 @@ _careful_default_branch() {
 }
 
 # A forced push (not --force-with-lease alone) that lands on main, master or
-# the default branch, named or as the current branch. Without a git that runs
-# here, the default and current branch are unknown, not somewhere else.
+# the default branch, named or as the current branch. The default branch is read
+# from what this checkout knows, so a push that is not denied may still hit it.
+# bin/gstack-guard-fallback.sh, whose sessions blocked every command before,
+# sets GSTACK_GUARD_RECOVERY=1 to count that as not checked.
 _careful_push_default() {
   local j=0 r hit="" def cur="" bare=0
   [ "$nr" -gt 0 ] || bare=1
@@ -1190,7 +1192,7 @@ _careful_push_default() {
       if [ -n "$cur" ] && { [ "$cur" = main ] || [ "$cur" = master ] || [ "$cur" = "$def" ]; }; then hit="$cur"; fi
     fi
   fi
-  if [ -n "$hit" ]; then _PUSH_DENY="$hit"; elif ! git --version >/dev/null 2>&1; then _PUSH_UNREAD=1; fi
+  if [ -n "$hit" ]; then _PUSH_DENY="$hit"; elif [ "${GSTACK_GUARD_RECOVERY:-0}" = 1 ]; then _PUSH_UNREAD=1; fi
   return 0
 }
 
@@ -1613,7 +1615,7 @@ if [ "$_REDIR_OVER" -eq 1 ]; then
   exit 0
 fi
 if [ "$_PUSH_UNREAD" -eq 1 ]; then
-  gstack_hook_decision ask "[careful] The destructive-command check failed on this command (git does not run here, so whether this force-push hits the default branch is unknown), so it could not be checked. Approve only if you know what it does."
+  gstack_hook_decision ask "[careful] The destructive-command check failed on this command (Bun is not on PATH, and this force-push may hit the default branch), so it could not be checked. Use --force-with-lease on a feature branch. Approve only if you know what it does."
   exit 0
 fi
 

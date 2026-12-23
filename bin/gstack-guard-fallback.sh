@@ -63,8 +63,11 @@ gstack_guard_bun_starts() {
 # that does not start may be on PATH. Its folder is written out in full and left
 # off when it holds a colon, since PATH would read an empty or cut-off entry as
 # a folder of that project.
+# From here on a plain force-push counts as not checked (GSTACK_GUARD_RECOVERY
+# in careful/bin/check-careful.sh).
 gstack_guard_find_bun() {
   _gstack_guard_bun=""
+  export GSTACK_GUARD_RECOVERY=1
   # shellcheck source=bin/gstack-bun-version.sh
   . "$1/bin/gstack-bun-version.sh" 2>/dev/null || return 1
   local _gf_saved="" _gf_bun _gf_dir
