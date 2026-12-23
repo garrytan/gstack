@@ -132,11 +132,6 @@ sections here; omit each when empty. References only: never a closing keyword.>
 proof, fixes and blocked/inconclusive/not-run coverage. Never present stale or
 unavailable results as passing.>
 
-## Design Review
-<If design review ran: "Design Review: static (no preview declared). Design-lite: N findings — M auto-fixed, K skipped. AI Slop: clean/N issues." The receipt's `design` field says the same; no rendered /design-review runs inside /gstack-ship yet.>
-<Detector: "clean" | "N findings (rule-id, rule-id)" | "not installed" | "not cached" | "off" — the state the probe printed; rule ids and counts only, finding text and snippets never reach the PR body.>
-<If no frontend files changed: "No frontend files changed — design review skipped.">
-
 ## Eval Results
 <If evals ran: suite names, pass/fail counts, cost dashboard summary. If skipped: "No prompt-related files changed — evals skipped.">
 
@@ -238,15 +233,12 @@ per-lane counts (`{"<lane>":{"pass":N,"fail":N,"skip":N}}`) to
 ```bash
 rm .gstack/tmp/review-loop.json 2>/dev/null || true
 NS=$(~/.claude/skills/gstack/bin/gstack-no-stop list | sed -n 's/^NO_STOP_FILE: //p'); [ -s "$NS" ] || NS=
-~/.claude/skills/gstack/bin/gstack-review-scope summary --since "$REVIEW_SINCE" --no-ledger --out .gstack/tmp/review-loop.json &&
-~/.claude/skills/gstack/bin/gstack-ship-receipt write --pr <pr-number> --run <SESSION_ID> --base <base> --gate @.gstack/tmp/ship-gate.json --pregate .gstack/tmp/pregate.json --issues @.gstack/tmp/issues.json --review-loop @.gstack/tmp/review-loop.json --docs @.gstack/tmp/docs-audit.json $([ -s .gstack/tmp/targeted.json ] && echo --review-targeted @.gstack/tmp/targeted.json) $([ -s .gstack/tmp/outside-voice.json ] && echo --outside-voice @.gstack/tmp/outside-voice.json) ${NS:+--no-stop "@$NS"} --body "$PR_BODY_FILE"
+~/.claude/skills/gstack/bin/gstack-review-scope summary --since "$REVIEW_SINCE" --run .gstack/tmp/<SESSION_ID> --out .gstack/tmp/review-loop.json &&
+~/.claude/skills/gstack/bin/gstack-ship-receipt write --pr <pr-number> --run <SESSION_ID> --base <base> --gate @.gstack/tmp/ship-gate.json --pregate .gstack/tmp/pregate.json --issues @.gstack/tmp/issues.json --review-loop @.gstack/tmp/review-loop.json --docs @.gstack/tmp/docs-audit.json $([ -s .gstack/tmp/outside-voice.json ] && echo --outside-voice @.gstack/tmp/outside-voice.json) ${NS:+--no-stop "@$NS"} --body "$PR_BODY_FILE"
 ```
 
 `--outside-voice` binds the record a clean `verify --outside-voice-out` saved (crew/docs/troubleshooting.md#outside-voice-record-withheld).
 
-If write refuses `review_targeted` for a docs claim added after the read, rerun Step 9's plan with `--range-base <its head>
---targeted-ran <its targeted_patch_id>`; on `NEXT: targeted`, run that one reader (`pass`, its voices stage,
-`verify --targeted-out .gstack/tmp/targeted.json`) and write again.
 If write refuses `RECEIPT_DOCS_AUDIT_READ` (Step 14.5 edited a doc the review read), run its one scoped reader without asking:
 it is not a review round and needs no ruling. Give one reader the packet it names, save the clean record it prints the
 shape of outside the worktree, and write again with `--docs-audit-read <record>`; a finding goes to the lane's Captain.
@@ -267,8 +259,8 @@ files under `review_exclude_paths` changed it, which `--docs-post` binds (`REVIE
 The summary reads this branch's review log for the invocation's passes (its
 `REVIEW_LOOP:` line is the one the Pre-Landing Review section carries). Here every
 finding reaches a row through Step 9.4 or Step 11's own row; a blocker still `open` there
-makes write refuse (`RECEIPT_BLOCKER_OPEN`). A run whose readers were collected by
-`gstack-review-dispatch` (ship/DRIVER.md) passes `--run <run dir>` instead. The `&&`
+makes write refuse (`RECEIPT_BLOCKER_OPEN`). `--run` names the directory Step 9's passes wrote
+(ship/DRIVER.md: its run dir); only a plan with no `DISPATCH:` line passes `--no-ledger`. The `&&`
 matters: a summary that refuses (no pass matched `REVIEW_SINCE`) must not let `write`
 record a stale or empty loop file.
 

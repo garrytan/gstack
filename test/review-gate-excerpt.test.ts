@@ -110,7 +110,9 @@ describe('gate-tagged data files go to readers as their tagged lines', () => {
       for (const mark of ms) expect({ file, mark, found: excerpt.includes(mark) }).toEqual({ file, mark, found: true });
     }
     expect(excerpt).not.toContain('turn 500 of trial 0');
-    const rendered = readers.filter((x: any) => x.file && x.role !== 'outside-voice');
+    const staged = runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', path.join(repo.root, 'pass', 'pass-manifest.json'), '--stage', 'red-team']);
+    expect(staged.status, staged.err).toBe(EXIT.ok);
+    const rendered = JSON.parse(fs.readFileSync(path.join(repo.root, 'pass', 'pass-manifest.json'), 'utf8')).readers.filter((x: any) => x.file && x.role === 'red-team');
     expect(rendered.length).toBeGreaterThan(0);
     for (const x of rendered) expect(fs.readFileSync(x.file, 'utf8')).toContain('a changed line the gate scan tagged in a data file');
   }, 300_000);

@@ -14,13 +14,14 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { runScriptSync } from '../../lib/script-invocation';
+import { withRecordedReview } from './recorded-review-fixture';
 import { gitFixtureTemplate, rebindGitDir, type GitFixtureTemplate } from './git-fixture-template';
 import { gitArgvIn } from './scratch-repo';
 
 export const ROOT = path.resolve(import.meta.dir, '..', '..');
 export const BIN = (name: string) => path.join(ROOT, 'bin', name);
 
-export interface FixtureRepo { root: string; work: string; origin: string; home: string; git: (...args: string[]) => string; env: Record<string, string> }
+export interface FixtureRepo { root: string; work: string; origin: string; home: string; git: (...args: string[]) => string; env: Record<string, string>; /** See withRecordedReview. */ reviewed?: boolean }
 
 export const BASE_REGISTRY = {
   $schema: 'https://github.com/garrytan/gstack/docs/pregate.md#generated-v1',
@@ -182,7 +183,7 @@ export function commit(repo: FixtureRepo, files: Record<string, string | null>, 
 }
 
 export function runBin(repo: FixtureRepo, name: string, args: string[], extraEnv: Record<string, string> = {}, cwd = repo.work) {
-  const r = runScriptSync(BIN(name), args, { cwd, encoding: 'utf8', timeout: 180_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...repo.env, ...extraEnv } });
+  const r = withRecordedReview(repo, name, args, extraEnv, cwd, () => runScriptSync(BIN(name), args, { cwd, encoding: 'utf8', timeout: 180_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...repo.env, ...extraEnv } }));
   return { status: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
 }
 

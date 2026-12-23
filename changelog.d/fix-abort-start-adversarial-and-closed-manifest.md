@@ -1,1 +1,0 @@
-- Allow `gstack-review-log --abort-start` and stale-start detection to recover zero-reader `adversarial-review` start tokens and dead superseded-tree start tokens whose ancestor pass manifest belongs to a separate already-closed review round, while preserving fail-closed refusals for reader-bearing, findings-bearing, active, bound, or unsupported-skill tokens.

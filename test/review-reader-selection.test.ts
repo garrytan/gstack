@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isRetiredRole } from '../lib/code-reviewers';
 import { EXIT } from '../lib/headless-artifacts';
 import { BRIEF_ROLES, type BriefRole } from '../lib/review-brief';
 import { ROLE_EFFORT, type Role } from '../lib/review-depth';
@@ -67,7 +68,7 @@ describe('every reader path builds its diff from the base policy\'s selection', 
     expect(x.state).toBe('active');
     expect(x.excerpt.length).toBe(2);
     const out = path.join(repo.root, 'rt');
-    const r = render(repo, mb, out, 'red-team', ['--findings-file', empty(repo), '--specialists', '1']);
+    const r = render(repo, mb, out, 'red-team', ['--findings-file', empty(repo)]);
     expect(r.err).not.toContain('REVIEW_DIFF_TOO_LARGE');
     expect(r.status).toBe(EXIT.ok);
     const brief = fs.readFileSync(path.join(out, 'red-team.prompt.md'), 'utf8');
@@ -82,14 +83,14 @@ describe('every reader path builds its diff from the base policy\'s selection', 
   test('the Red Team re-rendered after a failed dispatch reads the same selection', () => {
     const { repo, mb, x } = fixture();
     const out = path.join(repo.root, 'rt');
-    expect(render(repo, mb, out, 'red-team', ['--findings-file', empty(repo), '--specialists', '1']).status).toBe(EXIT.ok);
+    expect(render(repo, mb, out, 'red-team', ['--findings-file', empty(repo)]).status).toBe(EXIT.ok);
     const first = fs.readFileSync(path.join(out, 'red-team.prompt.md'), 'utf8');
     const wrong = path.join(repo.root, 'sent.txt');
     fs.writeFileSync(wrong, 'a prompt the parent wrote by hand\n');
     expect(runBin(repo, 'gstack-review-dispatch', ['sent', '--ledger', path.join(out, 'review-ledger.jsonl'), '--role', 'red-team', '--sent', wrong]).status).not.toBe(EXIT.ok);
     const findings = path.join(repo.root, 'merged.jsonl');
     fs.writeFileSync(findings, JSON.stringify({ id: 's1', reader: 'specialist-batched', severity: 'medium', text: 'a finding' }) + '\n');
-    const again = render(repo, mb, out, 'red-team', ['--findings-file', findings, '--specialists', '1']);
+    const again = render(repo, mb, out, 'red-team', ['--findings-file', findings]);
     expect(again.err).not.toContain('REVIEW_DIFF_TOO_LARGE');
     expect(again.status).toBe(EXIT.ok);
     const second = fs.readFileSync(path.join(out, 'red-team.prompt.md'), 'utf8');
@@ -114,29 +115,23 @@ describe('every reader path builds its diff from the base policy\'s selection', 
   }, 240_000);
 
   // Value: protects=a reader kind added later cannot render (standalone or through the manifest) without the policy's
-  //   selection; fails_when=any BRIEF_ROLES role renders a brief without the exclusion, the disclosure digest or the excerpt, a
+  //   selection; fails_when=any dispatched BRIEF_ROLES role renders a brief without the exclusion, the disclosure digest or the excerpt, a
   //   role has no entry here, or a plan dispatch that reaches buildManifest without the policy keeps reading the whole diff;
   //   why_new=GST-1476; seam=gstack-review-dispatch render for every role and buildManifest for every Role; no_claim=brief wording
   test('every reader kind gets the same selection, standalone and in the manifest', () => {
     const { repo, mb, x } = fixture();
     const findings = empty(repo);
-    const fix = (n: string) => { const f = path.join(repo.root, n); fs.writeFileSync(f, n + '\n'); return f; };
     const p0 = path.join(repo.root, 'p0');
     expect(runBin(repo, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p0, '--pass', 'p0']).status).toBe(EXIT.ok);
     const disclosure = JSON.parse(fs.readFileSync(path.join(p0, 'pass-manifest.json'), 'utf8')).disclosure as string;
-    const ROLE_ARGS: Record<BriefRole, string[] | { none: string }> = {
-      specialist: ['--name', 'security'],
-      'specialist-batched': ['--checklists', 'testing,security'],
-      'red-team': ['--findings-file', findings, '--specialists', '1'],
-      'adversarial-native': [],
+    const ROLE_ARGS: Partial<Record<BriefRole, string[]>> = {
+      'red-team': ['--findings-file', findings],
       'outside-voice': [],
-      targeted: ['--classes', 'secret', '--disclosure', disclosure],
-      'fix-check': { none: 'reads decision 3.5\'s fix list and touched hunks, never a git diff' },
     };
-    for (const role of BRIEF_ROLES) {
+    for (const role of BRIEF_ROLES.filter(r => !isRetiredRole(r))) {
       const a = ROLE_ARGS[role];
       expect({ role, listed: a !== undefined }).toEqual({ role, listed: true });
-      if (!Array.isArray(a)) continue;
+      if (!a) continue;
       const out = path.join(repo.root, 'r-' + role);
       const r = render(repo, mb, out, role, a);
       expect({ role, err: r.status === EXIT.ok ? '' : r.err, status: r.status }).toEqual({ role, err: '', status: EXIT.ok });
@@ -151,11 +146,11 @@ describe('every reader path builds its diff from the base policy\'s selection', 
         expect(Buffer.byteLength(supplied)).toBeLessThan(REVIEW_DIFF_MAX_BYTES);
       } else expect({ role, excerpt: !!excerptSha(brief) }).toEqual({ role, excerpt: true });
     }
-    const roles = Object.keys(ROLE_EFFORT) as Role[];
+    const roles = (Object.keys(ROLE_EFFORT) as Role[]).filter(r => !isRetiredRole(r));
     const m = buildManifest({ pass: 'p9', out: path.join(repo.root, 'p9'), ledger: path.join(repo.root, 'p9', 'l.jsonl'), base: 'main', diffBase: mb, root: repo.work, checklistRoot: path.resolve(import.meta.dir, '..'),
-      dispatches: roles.map(role => ({ role, name: role === 'specialist' ? 'security' : role, effort: ROLE_EFFORT[role], exclude: [] })),
-      next: 'full', planLines: [], reviewExclude: { ...x }, disclosure, fixCheck: { fix_list: fix('fl'), hunks: fix('h'), tests: fix('t') } });
-    for (const r of m.readers.filter(r => r.role !== 'fix-check')) {
+      dispatches: roles.map(role => ({ role, name: role, effort: ROLE_EFFORT[role], exclude: [] })),
+      next: 'full', planLines: [], reviewExclude: { ...x }, disclosure });
+    for (const r of m.readers) {
       expect({ reader: r.reader, exclude: r.exclude?.includes(QUOTED), excerpt: r.excerpt }).toEqual({ reader: r.reader, exclude: true, excerpt: x.excerpt });
       expect({ reader: r.reader, keep: (r.keep ?? []).some(k => x.excerpt.includes(k)) }).toEqual({ reader: r.reader, keep: false });
     }
@@ -215,7 +210,7 @@ describe('the review-size ceiling on a standalone render', () => {
   test('a reader that is not the outside voice is still refused over the ceiling', () => {
     const { repo, mb } = large();
     const out = path.join(repo.root, 'rt');
-    const r = render(repo, mb, out, 'red-team', ['--findings-file', empty(repo), '--specialists', '1']);
+    const r = render(repo, mb, out, 'red-team', ['--findings-file', empty(repo)]);
     expect(r.status).toBe(EXIT.refused);
     expect(r.err).toContain('REVIEW_DIFF_TOO_LARGE');
     expect(fs.existsSync(path.join(out, 'red-team.prompt.md'))).toBe(false);

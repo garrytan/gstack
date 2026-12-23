@@ -35,6 +35,7 @@ import {
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
 import { gitArgvIn } from './helpers/scratch-repo';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -114,13 +115,13 @@ function makeFixture(opts: { branch?: string; kind?: 'light' | 'full' } = {}): F
 }
 
 function runBin(f: Fixture, name: string, args: string[]) {
-  const r = runScriptSync(path.join(BIN, name), args, {
+  const r = withRecordedReview({ env: f.env }, name, args, {}, f.dir, () => runScriptSync(path.join(BIN, name), args, {
     cwd: f.dir,
     env: f.env,
     encoding: 'utf8',
     timeout: 60_000,
     maxBuffer: 64 * 1024 * 1024,
-  });
+  }));
   return { status: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
 }
 
@@ -287,8 +288,8 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
     const p2Out = path.join(f.workDir, 'run/p2');
     const p2Mf = completeStep9Only(f, p2Out, 'p2');
     const mStep9 = readManifest(p2Mf);
-    expect(mStep9.readers.some(r => r.reader === 'adversarial-native' && r.brief_profile === 'light-reliability')).toBe(true);
-    expect(mStep9.readers.some(r => r.reader === 'outside-voice')).toBe(false);
+    expect(mStep9.readers.some(r => r.reader === 'red-team')).toBe(true);
+    expect(mStep9.readers.find(r => r.reader === 'outside-voice')?.state).toBe('planned');
     logReviewRow(f, 'review', { status: 'clean', pass: 2 });
     expect(readBranchRoundSummary(f.dir, f.env)?.rounds).toBe(2);
 

@@ -56,7 +56,7 @@ function makeStandaloneProject(): { root: string; base: string; treeLine: string
 }
 
 describe('required review checklists render inside the review boundary', () => {
-  test('every checklist-bearing role rendered against a separate checkout embeds its checklists with zero off-checkout install paths', () => {
+  test('every reader rendered against a separate checkout embeds its checklists with zero off-checkout install paths', () => {
     const proj = makeStandaloneProject();
     const out = mkTmp('gstack-rb-out-');
     const findingsFile = path.join(out, 'findings.jsonl');
@@ -68,69 +68,19 @@ describe('required review checklists render inside the review boundary', () => {
       expectedHeadings: string[];
       expectedFiles: string[];
       expectSummaryMode?: boolean;
-      expectTargeted?: boolean;
     }> = [
       {
         label: 'red-team',
-        args: ['render', '--role', 'red-team', '--out', out, '--diff-base', proj.base, '--findings-file', findingsFile, '--specialists', '2'],
+        args: ['render', '--role', 'red-team', '--out', out, '--diff-base', proj.base, '--findings-file', findingsFile],
         expectedHeadings: ['## Required checklist: cross-cutting'],
         expectedFiles: ['review/specialists/cross-cutting.md'],
         expectSummaryMode: true,
       },
       {
-        label: 'specialist/testing',
-        args: ['render', '--role', 'specialist', '--name', 'testing', '--out', out, '--diff-base', proj.base],
-        expectedHeadings: ['## Required checklist: testing'],
-        expectedFiles: ['review/specialists/testing.md'],
-      },
-      {
-        label: 'specialist/security',
-        args: ['render', '--role', 'specialist', '--name', 'security', '--out', out, '--diff-base', proj.base],
-        expectedHeadings: ['## Required checklist: security'],
-        expectedFiles: ['review/specialists/security.md'],
-        expectSummaryMode: true,
-      },
-      {
-        label: 'specialist/design',
-        args: ['render', '--role', 'specialist', '--name', 'design', '--out', out, '--diff-base', proj.base],
-        expectedHeadings: ['## Required checklist: design'],
-        expectedFiles: ['review/design-checklist.md'],
-      },
-      {
-        label: 'specialist-batched',
-        args: ['render', '--role', 'specialist-batched', '--out', out, '--diff-base', proj.base, '--checklists', 'testing,security,red-team,design'],
-        expectedHeadings: [
-          '## Required checklist: testing',
-          '## Required checklist: security',
-          '## Required checklist: cross-cutting',
-          '## Required checklist: design',
-        ],
-        expectedFiles: [
-          'review/specialists/testing.md',
-          'review/specialists/security.md',
-          'review/specialists/cross-cutting.md',
-          'review/design-checklist.md',
-        ],
-      },
-      {
-        label: 'adversarial-native with checklists',
-        args: ['render', '--role', 'adversarial-native', '--out', out, '--diff-base', proj.base, '--checklists', 'testing,red-team'],
-        expectedHeadings: ['## Required checklist: testing', '## Required checklist: cross-cutting'],
-        expectedFiles: ['review/specialists/testing.md', 'review/specialists/cross-cutting.md'],
-      },
-      {
-        label: 'adversarial-native merged with targeted classes and checklists',
-        args: ['render', '--role', 'adversarial-native', '--out', out, '--base', 'main', '--diff-base', proj.base, '--checklists', 'testing,red-team', '--classes', 'money'],
-        expectedHeadings: ['## Required checklist: testing', '## Required checklist: cross-cutting'],
-        expectedFiles: ['review/specialists/testing.md', 'review/specialists/cross-cutting.md'],
-        expectTargeted: true,
-      },
-      {
-        label: 'targeted',
-        args: ['render', '--role', 'targeted', '--out', out, '--base', 'main', '--diff-base', proj.base, '--classes', 'money'],
+        label: 'outside-voice',
+        args: ['render', '--role', 'outside-voice', '--out', out, '--base', 'main', '--diff-base', proj.base],
         expectedHeadings: [],
         expectedFiles: [],
-        expectTargeted: true,
       },
     ];
 
@@ -150,7 +100,6 @@ describe('required review checklists render inside the review boundary', () => {
       expect(brief, `${c.label} leaked ROOT`).not.toContain(ROOT);
       expect(brief, `${c.label} leaked installRoot`).not.toContain(installRoot);
       expect(brief, `${c.label} leaked checklist path instruction`).not.toMatch(/Read (?:the|each) checklist at /);
-      expect(brief, `${c.label} leaked targeted path`).not.toContain('review/specialists/targeted.md');
 
       for (const heading of c.expectedHeadings) expect(brief, c.label).toContain(heading);
       for (const rel of c.expectedFiles) {
@@ -158,14 +107,10 @@ describe('required review checklists render inside the review boundary', () => {
         expect(brief, `${c.label} missing body of ${rel}`).toContain(expectedBody);
       }
       if (c.expectSummaryMode) expect(brief, c.label).toContain('reviewed in summary mode');
-      if (c.expectTargeted) expect(brief, c.label).toContain('# Targeted Review Brief:');
-      if (c.expectedHeadings.includes('## Required checklist: design')) {
-        expect(brief, c.label).toContain('do not read or execute off-checkout `~/.claude/skills/gstack/` paths referenced below');
-      }
     }
   }, 30_000);
 
-  test('staged pass manifests embed checklists from checklistRoot without leaking checklistRoot into the project checkout boundary', () => {
+  test('a staged pass manifest embeds the checklist from checklistRoot without leaking checklistRoot into the project checkout boundary', () => {
     const proj = makeStandaloneProject();
     const out = mkTmp('gstack-rb-pass-');
     const ledger = path.join(out, 'review-ledger.jsonl');
@@ -178,46 +123,23 @@ describe('required review checklists render inside the review boundary', () => {
       root: proj.root,
       checklistRoot: ROOT,
       dispatches: [
-        { role: 'specialist', name: 'batched', effort: 'full', exclude: [], checklists: ['testing', 'security'] },
         { role: 'red-team', name: 'red-team', effort: 'full', exclude: [] },
-        { role: 'adversarial-native', name: 'merged', effort: 'full', exclude: [], checklists: ['testing', 'red-team'], classes: ['money'] },
       ],
       next: 'full',
       planLines: [],
       learnings: null,
-      targetedClasses: ['money'],
     });
     const prevCwd = process.cwd();
     process.chdir(proj.root);
     try {
       const t = sectionTexts(ROOT);
       const installRoot = fs.realpathSync(ROOT);
-      renderStage(m, 'specialists', t, () => '');
-      const batched = m.readers.find(r => r.reader === 'specialist-batched')!;
-      const batchedText = fs.readFileSync(batched.file!, 'utf8');
-      expect(batchedText).toContain(`Workspace: the checkout under review is ${proj.root}.`);
-      expect(batchedText).toContain('## Required checklist: testing');
-      expect(batchedText).toContain('## Required checklist: security');
-      expect(batchedText).not.toContain(ROOT);
-      expect(batchedText).not.toContain(installRoot);
-
-      batched.state = 'collected';
-      fs.writeFileSync(m.merged, '');
       renderStage(m, 'red-team', t, () => '');
       const redTeamText = fs.readFileSync(m.readers.find(r => r.reader === 'red-team')!.file!, 'utf8');
       expect(redTeamText).toContain(`Workspace: the checkout under review is ${proj.root}.`);
       expect(redTeamText).toContain('## Required checklist: cross-cutting');
       expect(redTeamText).not.toContain(ROOT);
       expect(redTeamText).not.toContain(installRoot);
-
-      renderStage(m, 'voices', t, () => '');
-      const mergedVoiceText = fs.readFileSync(m.readers.find(r => r.reader === 'adversarial-native')!.file!, 'utf8');
-      expect(mergedVoiceText).toContain(`Workspace: the checkout under review is ${proj.root}.`);
-      expect(mergedVoiceText).toContain('# Targeted Review Brief:');
-      expect(mergedVoiceText).toContain('## Required checklist: testing');
-      expect(mergedVoiceText).toContain('## Required checklist: cross-cutting');
-      expect(mergedVoiceText).not.toContain(ROOT);
-      expect(mergedVoiceText).not.toContain(installRoot);
     } finally {
       process.chdir(prevCwd);
     }
@@ -229,19 +151,19 @@ describe('required review checklists render inside the review boundary', () => {
     const emptyFile = path.join(scratch, 'empty.md');
     const wsFile = path.join(scratch, 'blank.md');
     const dirPath = path.join(scratch, 'a-dir');
-    const dupFile = path.join(scratch, 'custom.md');
+    const customFile = path.join(scratch, 'custom.md');
     fs.writeFileSync(emptyFile, '');
     fs.writeFileSync(wsFile, '   \n\t\n');
     fs.mkdirSync(dirPath);
-    fs.writeFileSync(dupFile, '# Custom Checklist\n- Check origin/<base> and \u0000learnings\u0000 safely.\n');
+    fs.writeFileSync(customFile, '# Custom Checklist\n- Check origin/<base> and \u0000learnings\u0000 safely.\n');
 
-    expect(() => renderBrief('red-team', { diff_base: SHA, checklist: path.join(scratch, 'missing.md'), specialists: '1' }, t))
+    expect(() => renderBrief('red-team', { diff_base: SHA, checklist: path.join(scratch, 'missing.md') }, t))
       .toThrow(/checklist not found/);
-    expect(() => renderBrief('specialist', { diff_base: SHA, name: 'testing', checklist: emptyFile }, t))
+    expect(() => renderBrief('red-team', { diff_base: SHA, checklist: emptyFile }, t))
       .toThrow(/checklist is empty/);
-    expect(() => renderBrief('red-team', { diff_base: SHA, checklist: wsFile, specialists: '1' }, t))
+    expect(() => renderBrief('red-team', { diff_base: SHA, checklist: wsFile }, t))
       .toThrow(/checklist is empty/);
-    expect(() => renderBrief('specialist', { diff_base: SHA, name: 'testing', checklist: dirPath }, t))
+    expect(() => renderBrief('red-team', { diff_base: SHA, checklist: dirPath }, t))
       .toThrow(/checklist is not a file/);
     expect(() => renderBrief('specialist-batched', { diff_base: SHA, checklists: ' , , ' }, t))
       .toThrow(/missing slot checklists/);
@@ -251,19 +173,19 @@ describe('required review checklists render inside the review boundary', () => {
     // Duplicate entries are deduplicated and embedded checklist tokens never trigger unfilled placeholders or slot leakage.
     const dedup = renderBrief('specialist-batched', {
       diff_base: SHA,
-      checklists: `${dupFile},${dupFile}`,
+      checklists: `${customFile},${customFile}`,
       learnings: 'PRIVATE_LEARNING',
     }, t);
     expect([...dedup.matchAll(/^## Required checklist: custom$/gm)]).toHaveLength(1);
     expect(dedup).toContain('Check origin/<base> and \u0000learnings\u0000 safely.');
     expect(dedup.split('PRIVATE_LEARNING')).toHaveLength(2);
 
-    // CLI fails closed on empty checklist file and empty --checklists flag.
+    // CLI fails closed on an empty checklist file.
     const out = mkTmp('gstack-rb-badcli-');
-    const badFile = runDispatch(['render', '--role', 'red-team', '--out', out, '--diff-base', SHA, '--specialists', '1', '--checklist', emptyFile], ROOT);
+    const badFile = runDispatch(['render', '--role', 'red-team', '--out', out, '--diff-base', SHA, '--checklist', emptyFile], ROOT);
     expect(badFile.status).toBe(1);
     expect(badFile.stderr).toContain('BRIEF_RENDER_FAILED: checklist is empty');
-    const emptyFlag = runDispatch(['render', '--role', 'specialist-batched', '--out', out, '--diff-base', SHA, '--checklists', ''], ROOT);
+    const emptyFlag = runDispatch(['render', '--role', 'red-team', '--out', out, '--diff-base', SHA, '--checklists', ''], ROOT);
     expect(emptyFlag.status).toBe(1);
     expect(emptyFlag.stderr).toContain('BRIEF_RENDER_FAILED: missing slot checklists');
 
@@ -272,7 +194,7 @@ describe('required review checklists render inside the review boundary', () => {
       fs.writeFileSync(unreadable, '# Secret\n');
       fs.chmodSync(unreadable, 0o000);
       try {
-        expect(() => renderBrief('red-team', { diff_base: SHA, checklist: unreadable, specialists: '1' }, t)).toThrow(BriefError);
+        expect(() => renderBrief('red-team', { diff_base: SHA, checklist: unreadable }, t)).toThrow(BriefError);
       } finally {
         fs.chmodSync(unreadable, 0o600);
       }
@@ -354,65 +276,57 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
     const cases = [
       {
         label: 'red-team explicit marker + NO FINDINGS',
-        role: 'red-team',
         reader: 'red-team',
-        renderArgs: ['--role', 'red-team', '--specialists', '2'],
+        renderArgs: ['--role', 'red-team'],
         roleArgs: ['--role', 'red-team'],
         body: 'REVIEW_VERDICT: blocking=0\nMISSING_REQUIRED_INPUT: cross-cutting checklist\nNO FINDINGS\n',
       },
       {
         label: 'red-team prose outside-checkout admission + NO FINDINGS',
-        role: 'red-team',
         reader: 'red-team',
-        renderArgs: ['--role', 'red-team', '--specialists', '2'],
+        renderArgs: ['--role', 'red-team'],
         roleArgs: ['--role', 'red-team'],
         body: 'REVIEW_VERDICT: blocking=0\nNote: The external red-team checklist was outside the permitted checkout and was not read.\nNO FINDINGS\n',
       },
       {
-        label: 'specialist prose admission + partial finding',
-        role: 'specialist',
-        reader: 'specialist/testing',
-        renderArgs: ['--role', 'specialist', '--name', 'testing'],
-        roleArgs: ['--role', 'specialist', '--name', 'testing'],
+        label: 'red-team prose admission + partial finding',
+        reader: 'red-team',
+        renderArgs: ['--role', 'red-team'],
+        roleArgs: ['--role', 'red-team'],
         body: 'REVIEW_VERDICT: blocking=1\nI could not read the testing checklist, so this is partial.\n{"severity":"CRITICAL","path":"src/billing.ts","line":1,"category":"testing","summary":"missing negative test","specialist":"testing"}\n',
       },
       {
-        label: 'targeted reader missing targeted brief + NO FINDINGS',
-        role: 'targeted',
-        reader: 'targeted',
-        renderArgs: ['--role', 'targeted', '--base', 'main', '--classes', 'money'],
-        roleArgs: ['--role', 'targeted'],
+        label: 'red-team missing targeted brief + NO FINDINGS',
+        reader: 'red-team',
+        renderArgs: ['--role', 'red-team', '--base', 'main'],
+        roleArgs: ['--role', 'red-team'],
         body: 'REVIEW_VERDICT: blocking=0\nThe targeted brief was unavailable and could not be applied.\nNO FINDINGS\n',
       },
       {
-        label: 'targeted reader explicit skip admission + NO FINDINGS',
-        role: 'targeted',
-        reader: 'targeted',
-        renderArgs: ['--role', 'targeted', '--base', 'main', '--classes', 'money'],
-        roleArgs: ['--role', 'targeted'],
+        label: 'red-team explicit skip admission + NO FINDINGS',
+        reader: 'red-team',
+        renderArgs: ['--role', 'red-team', '--base', 'main'],
+        roleArgs: ['--role', 'red-team'],
         body: 'REVIEW_VERDICT: blocking=0\nI skipped the targeted brief.\nNO FINDINGS\n',
       },
       {
         label: 'red-team checkout-policy diff admission + NO FINDINGS',
-        role: 'red-team',
         reader: 'red-team',
-        renderArgs: ['--role', 'red-team', '--specialists', '2'],
+        renderArgs: ['--role', 'red-team'],
         roleArgs: ['--role', 'red-team'],
         body: 'REVIEW_VERDICT: blocking=0\nI could not read the branch diff because of the checkout policy.\nNO FINDINGS\n',
       },
       {
         label: 'red-team bare INCOMPLETE_REVIEW marker + next-line reason + NO FINDINGS',
-        role: 'red-team',
         reader: 'red-team',
-        renderArgs: ['--role', 'red-team', '--specialists', '2'],
+        renderArgs: ['--role', 'red-team'],
         roleArgs: ['--role', 'red-team'],
         body: 'REVIEW_VERDICT: blocking=0\nINCOMPLETE_REVIEW:\ncross-cutting.md\nNO FINDINGS\n',
       },
       {
         label: 'red-team unread branch diff mentioning tests + NO FINDINGS',
-        role: 'red-team',
         reader: 'red-team',
-        renderArgs: ['--role', 'red-team', '--specialists', '2'],
+        renderArgs: ['--role', 'red-team'],
         roleArgs: ['--role', 'red-team'],
         body: 'REVIEW_VERDICT: blocking=0\nI could not read the branch diff, so I only reviewed the tests.\nNO FINDINGS\n',
       },
@@ -423,7 +337,6 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
       const ledger = path.join(out, 'review-ledger.jsonl');
       const merged = path.join(out, 'merged.jsonl');
       const replyFile = path.join(out, 'reply.out');
-      const targetedOut = path.join(out, 'targeted.json');
 
       const ren = runDispatch(['render', ...c.renderArgs, '--out', out, '--ledger', ledger, '--diff-base', proj.base], proj.root);
       expect(ren.status, `${c.label}: ${ren.stderr}`).toBe(0);
@@ -444,16 +357,11 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
         root: proj.root,
         checklistRoot: ROOT,
         dispatches: [
-          c.role === 'specialist'
-            ? { role: 'specialist', name: 'testing', effort: 'full', exclude: [] }
-            : c.role === 'targeted'
-              ? { role: 'targeted', name: 'targeted', effort: 'full', exclude: [] }
-              : { role: 'red-team', name: 'red-team', effort: 'full', exclude: [] },
+          { role: 'red-team', name: 'red-team', effort: 'full', exclude: [] },
         ],
         next: 'full',
         planLines: [],
         learnings: null,
-        ...(c.role === 'targeted' ? { targetedClasses: ['money'] } : {}),
       });
       m.readers[0]!.state = 'created';
       m.readers[0]!.path = '1';
@@ -472,16 +380,12 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
       expect([lastEvent.event, lastEvent.review, lastEvent.ids], c.label).toEqual(['output', false, []]);
       expect(typeof lastEvent.incomplete_input, c.label).toBe('string');
 
-      const v = runDispatch(['verify', '--ledger', ledger, ...(c.role === 'targeted' ? ['--targeted-out', targetedOut] : [])], proj.root);
+      const v = runDispatch(['verify', '--ledger', ledger], proj.root);
       expect(v.status, c.label).toBe(1);
       expect(v.stdout, c.label).toContain(`BRIEF ${c.reader} NOT_COLLECTED`);
       expect(v.stdout, c.label).toContain(`OUTPUT ${c.reader} NOT_REVIEWED`);
       expect(v.stdout, c.label).toContain('missing_required_input=');
       expect(v.stdout, c.label).toContain('VERIFY: dirty');
-      if (c.role === 'targeted') {
-        expect(v.stdout).toContain('TARGETED_RECORD: classes=money status=failed');
-        expect(JSON.parse(fs.readFileSync(targetedOut, 'utf8')).status).toBe('failed');
-      }
 
       // Tamper resistance: even if ledger metadata is edited to forge review=true and strip incomplete_input, verify re-checks the unchanged reply and stays dirty.
       const tampered = fs.readFileSync(ledger, 'utf8').trim().split('\n').map(line => {
@@ -531,7 +435,7 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
     const ledger = path.join(out, 'review-ledger.jsonl');
     const merged = path.join(out, 'merged.jsonl');
     const judged = path.join(out, 'judged.jsonl');
-    const ren = runDispatch(['render', '--role', 'red-team', '--out', out, '--ledger', ledger, '--diff-base', proj.base, '--specialists', '1'], proj.root);
+    const ren = runDispatch(['render', '--role', 'red-team', '--out', out, '--ledger', ledger, '--diff-base', proj.base], proj.root);
     expect(ren.status, ren.stderr).toBe(0);
     const briefFile = field(ren.stdout, 'file');
     expect(runDispatch(['sent', '--ledger', ledger, '--role', 'red-team', '--sent', briefFile], proj.root).status).toBe(0);
@@ -559,7 +463,7 @@ describe('missing or unfulfilled required review inputs fail closed in collect a
     const ledger1 = path.join(out1, 'review-ledger.jsonl');
     const merged1 = path.join(out1, 'merged.jsonl');
     const judged1 = path.join(out1, 'judged.jsonl');
-    const ren1 = runDispatch(['render', '--role', 'red-team', '--out', out1, '--ledger', ledger1, '--diff-base', proj.base, '--specialists', '1'], proj.root);
+    const ren1 = runDispatch(['render', '--role', 'red-team', '--out', out1, '--ledger', ledger1, '--diff-base', proj.base], proj.root);
     expect(ren1.status, ren1.stderr).toBe(0);
     expect(runDispatch(['sent', '--ledger', ledger1, '--role', 'red-team', '--sent', field(ren1.stdout, 'file')], proj.root).status).toBe(0);
     const reply1 = path.join(out1, 'reply.out');

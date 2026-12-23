@@ -7,8 +7,8 @@ import { spawnSync } from 'node:child_process';
 const ROOT = path.resolve(import.meta.dir, '..');
 
 test.each([
-  ['consensus', 'review-army-consensus', 'SQL injection'],
-  ['N+1', 'review-army-perf-n-plus-one', 'SPECIALIST REVIEW: 1 findings (1 critical, 0 informational) from 1 specialist\nN+1 queries in posts_controller.rb'],
+  ['consensus', 'review-army-consensus', '[CRITICAL] SQL injection in auth_controller.rb:3 (cross-cutting, outside-voice)'],
+  ['N+1', 'review-army-perf-n-plus-one', '[INFORMATIONAL] N+1 queries in posts_controller.rb (cross-cutting)'],
 ])('%s drains its timed-out capture before Bun retries or removes the fixture', (_label, caseId, report) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-army-finalization-'));
   try {
@@ -19,7 +19,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { extractSkillSections, REVIEW_ARMY_E2E_SECTIONS } from ${JSON.stringify(path.join(ROOT, 'test/helpers/skill-fixture.ts'))};
+import { extractSkillSections, sliceBetween } from ${JSON.stringify(path.join(ROOT, 'test/helpers/skill-fixture.ts'))};
 const root = ${JSON.stringify(ROOT)};
 const source = new Bun.Transpiler({ loader: 'ts' }).transformSync(
   fs.readFileSync(path.join(root, 'test/skill-e2e-review-army.test.ts'), 'utf8'),
@@ -38,19 +38,18 @@ const run = async opts => {
   expect(fs.existsSync(opts.workingDirectory)).toBe(true);
   if (attempt === 2) fs.writeFileSync(path.join(opts.workingDirectory, 'review-output.md'), ${JSON.stringify(report)});
   return { exitReason: attempt === 1 ? 'timeout' : 'success', browseErrors: [],
-    toolCalls: [{ tool: 'Agent', input: { description: 'Performance specialist review', run_in_background: false }, output: 'NO FINDINGS' },
-      { tool: 'Agent', input: { description: 'Red Team review', run_in_background: false }, output: 'NO FINDINGS' }] };
+    toolCalls: [{ tool: 'Agent', input: { description: 'Cross-cutting review', run_in_background: false }, output: 'NO FINDINGS' }] };
 };
 new Function('describe', 'test', 'expect', 'beforeAll', 'afterAll',
   'JUDGE_MS', 'CAPTURE_MS', 'SESSION_DRAIN_GRACE_MS', 'runSkillTest',
   'ROOT', 'runId', 'describeIfSelected', 'testConcurrentIfSelected',
   'logCost', 'recordE2E', 'createEvalCollector', 'finalizeEvalCollector',
-  'extractSkillSections', 'REVIEW_ARMY_E2E_SECTIONS', 'spawnSync', 'fs', 'path', 'os', source)(
+  'extractSkillSections', 'sliceBetween', 'spawnSync', 'fs', 'path', 'os', source)(
   describe, test, expect, beforeAll, afterAll, 120_000, captureMs, drainMs, run,
   root, 'free-consensus', (name, ids, body) => { if (ids.includes(${JSON.stringify(caseId)})) describe(name, body); },
   (id, body, outer) => { registrations.push({ id, outer }); test.concurrent(id, body, outer); },
   () => {}, (_collector, _name, _suite, result) => records.push(result.exitReason),
-  () => null, () => {}, extractSkillSections, REVIEW_ARMY_E2E_SECTIONS, spawnSync, fs, path, os,
+  () => null, () => {}, extractSkillSections, sliceBetween, spawnSync, fs, path, os,
 );
 afterAll(() => console.log('CONSENSUS_LIFECYCLE=' + JSON.stringify({ attempts, records, registrations, captureOptions, runIds })));
 `);
@@ -89,7 +88,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { extractSkillSections, REVIEW_ARMY_E2E_SECTIONS } from ${JSON.stringify(path.join(ROOT, 'test/helpers/skill-fixture.ts'))};
+import { extractSkillSections, sliceBetween } from ${JSON.stringify(path.join(ROOT, 'test/helpers/skill-fixture.ts'))};
 import { runRecordedOfficeHoursAttempt, OFFICE_HOURS_BUN_GRACE_MS } from ${JSON.stringify(path.join(ROOT, 'test/helpers/office-hours-attempt.ts'))};
 const root = ${JSON.stringify(ROOT)};
 const source = new Bun.Transpiler({ loader: 'ts' }).transformSync(
@@ -125,14 +124,14 @@ new Function('describe', 'test', 'expect', 'beforeAll', 'afterAll',
   'runRecordedOfficeHoursAttempt', 'OFFICE_HOURS_BUN_GRACE_MS', 'resolveEvalModel',
   'ROOT', 'runId', 'describeIfSelected', 'testConcurrentIfSelected',
   'logCost', 'recordE2E', 'createEvalCollector', 'finalizeEvalCollector',
-  'extractSkillSections', 'REVIEW_ARMY_E2E_SECTIONS', 'spawnSync', 'fs', 'path', 'os', source)(
+  'extractSkillSections', 'sliceBetween', 'spawnSync', 'fs', 'path', 'os', source)(
   describe, test, expect, beforeAll, afterAll, 120_000, captureMs, drainMs, run,
   runRecordedOfficeHoursAttempt, OFFICE_HOURS_BUN_GRACE_MS, () => { throw new Error('EVALS_MODEL override must be preserved'); },
   root, 'free-redteam', (name, ids, body) => { if (ids.includes('review-army-red-team')) describe(name, body); },
   (id, body, outer) => { registrations.push({ id, outer }); test.concurrent(id, body, outer); },
   (_name, result) => events.push('validate-' + result.fixtureAttempt),
   (_collector, _name, _suite, result) => collector.addTest({ passed: result.exitReason === 'success', exit_reason: result.exitReason, model: result.model }),
-  () => collector, () => {}, extractSkillSections, REVIEW_ARMY_E2E_SECTIONS, spawnSync, fs, path, os,
+  () => collector, () => {}, extractSkillSections, sliceBetween, spawnSync, fs, path, os,
 );
 // Observe late bodies after the real fixture hook; this does not extend a test's registration.
 afterAll(async () => {
@@ -167,10 +166,10 @@ afterAll(async () => {
   }, 45_000);
 }
 
-// review-army-simplification headroom (#3153): the session's premise matches its staged
-// diff and the fixture stages only the Review Army section and its one checklist.
-test.each(['structure-finding', 'no-structure-finding', 'disavowed-frame'])
-  ('review-army-simplification registered session contract: %s', scenario => {
+// The clean-diff session (#3153): its premise matches the committed diff, it stages only the
+// cross-cutting checklist, and it carries /review's own dispatch prompt.
+test.each(['no-findings', 'self-check-flagged', 'no-sentinel'])
+  ('review-army-simplification-precision registered session contract: %s', scenario => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simplification-contract-'));
     const facts = path.join(dir, 'facts.json');
     const script = path.join(dir, 'callback.test.ts');
@@ -184,8 +183,8 @@ const actual=await import(path.join(root,'test/helpers/session-runner.ts'));
 let capturedRun={};
 mock.module(path.join(root,'test/helpers/e2e-helpers.ts'),()=>({
   ROOT:root,runId:'simplification-contract',
-  describeIfSelected:(name,ids,body)=>{if(ids.includes('review-army-simplification'))describe(name,body);},
-  testConcurrentIfSelected:(id,body,timeout)=>{if(id==='review-army-simplification')test(id,body,timeout);},
+  describeIfSelected:(name,ids,body)=>{if(ids.includes('review-army-simplification-precision'))describe(name,body);},
+  testConcurrentIfSelected:(id,body,timeout)=>{if(id==='review-army-simplification-precision')test(id,body,timeout);},
   logCost(){},createEvalCollector:()=>null,finalizeEvalCollector:async()=>{},
   recordE2E:(_collector,_name,_suite,result)=>fs.writeFileSync(facts,JSON.stringify({...capturedRun,exitReason:result.exitReason})),
 }));
@@ -196,9 +195,9 @@ mock.module(path.join(root,'test/helpers/session-runner.ts'),()=>({...actual,run
   capturedRun={prompt:options.prompt,timeout:options.timeout,maxTurns:options.maxTurns,staged,
     diffLines:[...shortstat.matchAll(/(\\d+) (?:insertion|deletion)/g)].reduce((sum,m)=>sum+Number(m[1]),0)};
   fs.writeFileSync(path.join(cwd,'review-output.md'),{
-    'structure-finding':'{"category":"native","path":"date_utils.js","line":7} DateFormatter re-implements Intl.DateTimeFormat.',
-    'no-structure-finding':'Simplification: nothing to report.',
-    'disavowed-frame':'{"category":"native"} Lean already. Ship.',
+    'no-findings':'NO FINDINGS',
+    'self-check-flagged':'{"severity":"INFORMATIONAL","path":"parse_port.js","line":20,"category":"delete","summary":"The self-check can go."}\\nNO FINDINGS',
+    'no-sentinel':'Lean already. Ship.',
   }[scenario]);
   return {exitReason:'success',browseErrors:[],toolCalls:[],transcript:[],output:'Saved.'};
 }}));
@@ -209,18 +208,17 @@ await import(path.join(root,'test/skill-e2e-review-army.test.ts'));
         cwd: dir, encoding: 'utf8', timeout: 20_000,
         env: {PATH: process.env.PATH ?? '', HOME: dir, TMPDIR: dir, NO_COLOR: '1'},
       });
-      expect(child.status, child.stdout + child.stderr).toBe(scenario === 'structure-finding' ? 0 : 1);
+      expect(child.status, child.stdout + child.stderr).toBe(scenario === 'no-findings' ? 0 : 1);
       expect(fs.existsSync(facts), child.stdout + child.stderr).toBe(true);
       const observed = JSON.parse(fs.readFileSync(facts, 'utf8'));
-      expect(observed.timeout).toBe(180_000);
-      expect(observed.maxTurns).toBe(20);
-      expect(observed.diffLines).toBe(68);
-      expect(observed.prompt).toContain(`DIFF_LINES: ${observed.diffLines}`);
-      expect(observed.prompt).not.toMatch(/over 100 lines/i);
-      expect(observed.prompt).toContain('/review --simplification');
-      expect(observed.staged).toEqual(['review-army.md', 'review-specialists/simplification.md']);
-      expect(observed.prompt).toContain('at most 30 lines');
-      expect(observed.prompt).toContain('brief acknowledgement');
+      expect(observed.timeout).toBe(150_000);
+      expect(observed.maxTurns).toBe(12);
+      expect(observed.diffLines).toBe(fs.readFileSync(path.join(ROOT, 'test/fixtures/review-army-lean-complete.js'), 'utf8').split('\n').length - 1);
+      expect(observed.staged).toEqual(['review-specialists/cross-cutting.md']);
+      expect(observed.prompt).toContain('You are the cross-cutting reviewer /review dispatched');
+      expect(observed.prompt).toContain('Read the checklist at review-specialists/cross-cutting.md');
+      expect(observed.prompt).toContain('git merge-base main HEAD');
+      expect(observed.prompt).toContain('the exact NO FINDINGS sentinel');
     } finally {
       fs.rmSync(dir, {recursive: true, force: true});
     }

@@ -37,6 +37,7 @@ import { extractReceipt, placeReceipt, type ReceiptRun } from '../lib/ship-recei
 import { checkReceiptProse } from '../lib/ship-receipt-prose';
 import { openingLines } from '../lib/squash-message';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const CONFIG_BIN = path.join(ROOT, 'bin', 'gstack-config');
@@ -293,7 +294,7 @@ describe('Shape 3: carry rewrite and voided/abandoned/stopped/blocked removal', 
     expect(sameRes.claims).toEqual(['reviewed', 'second-model reviewed', 'tests run']);
   });
 
-  test('blocked, paused, failed-targeted, recheck-carried, voided, and abandoned receipts suppress and remove footers', () => {
+  test('blocked, paused, recheck-carried, voided, and abandoned receipts suppress and remove footers', () => {
     const validBody = placeReceiptFooter(
       placeReceipt(OPENING, FULL_MULTI_MODEL),
       `[Shipped with gstack](${PR_RECEIPT_EXPLAINER_URL}) (\`1be3d56\`: reviewed, second-model reviewed, tests run) ${PR_RECEIPT_FOOTER_MARKER}`,
@@ -308,13 +309,6 @@ describe('Shape 3: carry rewrite and voided/abandoned/stopped/blocked removal', 
       {
         label: 'docs blocked',
         receipt: { ...FULL_MULTI_MODEL, docs: { status: 'blocked', scope: 'docs/' } } as ShipReceipt,
-      },
-      {
-        label: 'review_targeted failed',
-        receipt: {
-          ...FULL_MULTI_MODEL,
-          review_targeted: { classes: ['auth'], rules: 'r', brief_sha: 'a'.repeat(40), product_patch_id: 'p', status: 'failed', findings: 1, raised_by: 'r1' },
-        },
       },
       {
         label: 'approval blocked',
@@ -357,6 +351,8 @@ describe('Shape 3: carry rewrite and voided/abandoned/stopped/blocked removal', 
       expect(sync.footer, c.label).toBeNull();
       expect(hasReceiptFooter(sync.body), c.label).toBe(false);
     }
+    const failedTargeted = { ...FULL_MULTI_MODEL, review_targeted: { classes: ['auth'], rules: 'r', brief_sha: 'a'.repeat(40), product_patch_id: 'p', status: 'failed', findings: 1, raised_by: 'r1' } };
+    expect(isReceiptBlocked(failedTargeted as unknown as ShipReceipt), 'an older receipt whose removed targeted reader failed').toBeNull();
   });
 
   test('an earlier voided run with a different run id does not block a fresh replacement receipt, and a stop on an older commit does not block a new commit', () => {
@@ -550,6 +546,7 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-ship-receipt CLI integ
       schema_version: 1,
       head: head2,
       base: 'main',
+      reviews: [LISTED_REVIEW],
       base_red: { cases: ['c1'], files: ['a.ts'], base: head1, lane: 'free', expires_at: '2026-12-02T00:00:00Z' },
     };
     fs.writeFileSync(bodyPaused, placeReceiptFooter(placeReceipt(OPENING, pausedReceipt), staleLine));
@@ -579,6 +576,7 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-ship-receipt CLI integ
       pr: 7,
       head,
       base: 'main',
+      reviews: [LISTED_REVIEW],
       review_loop: { passes: 1, blocking_found: 0, deferred: 0 },
     });
     const shimDir = path.join(repo.root, 'gh-full');
@@ -744,6 +742,7 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-ship-receipt CLI integ
       head,
       base: 'main',
       run: 'run-orig',
+      reviews: [LISTED_REVIEW],
       review_loop: { passes: 1, blocking_found: 0, deferred: 0 },
     }));
     const r1 = runBin(repo, 'gstack-ship-receipt', ['result', '--body', bodyFile, '--out', path.join(repo.root, 'run-before-stop')], env);

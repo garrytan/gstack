@@ -1,9 +1,6 @@
-/** Test value bar behavior in /ship Step 7, the /review testing specialist and
- * /test-audit. Each case is one bounded capture on a small fixture:
+/** Test value bar behavior in /ship Step 7 and /test-audit. Each case is one bounded capture on a small fixture:
  *   ship-coverage-value     a ★-only path lands in weak_gaps and X <= Y
- *   review-test-value       a source-grep test and a test-only export are
- *                           INFORMATIONAL findings; the SKILL.md golden is not
- *   test-audit-report-only  the same fixture yields complete retirement cards,
+ *   test-audit-report-only  a source-grep test and a test-only export yield complete retirement cards,
  *                           keeps the golden and edits nothing
  */
 import { afterAll } from 'bun:test';
@@ -16,7 +13,7 @@ import { runSkillTest } from './helpers/session-runner';
 import { ROOT, runId, describeIfSelected, testIfSelected, copyDirSync, logCost,
   createEvalCollector, finalizeEvalCollector } from './helpers/e2e-helpers';
 import { extractSkillBody } from './helpers/skill-fixture';
-import { createShipCoverageValueFixture, createTestValueFixture, lastJsonLine, weakGapCovers, jsonFindings, LOW_VALUE_TESTS, recordsNonTestCallerSearch } from './helpers/test-value-fixture';
+import { createShipCoverageValueFixture, createTestValueFixture, lastJsonLine, weakGapCovers, LOW_VALUE_TESTS } from './helpers/test-value-fixture';
 import { runRecordedOfficeHoursAttempt, OFFICE_HOURS_BUN_GRACE_MS } from './helpers/office-hours-attempt';
 import { resolveEvalModel } from '../lib/eval-model';
 import { RETIREMENT_FIELDS } from '../scripts/resolvers/test-value';
@@ -57,27 +54,6 @@ End with the audit's LAST-line JSON exactly as Step 7 specifies.`,
       if (json.coverage_pct < json.coverage_pct_value) throw new Error(`ship coverage: coverage_pct ${json.coverage_pct} < coverage_pct_value ${json.coverage_pct_value}`);
       const weak = Array.isArray(json.weak_gaps) ? json.weak_gaps : [];
       if (!weak.some((gap: any) => weakGapCovers(gap, cwd, /refund/i))) throw new Error(`ship coverage: the ★-only refundPayment path must be in weak_gaps, got ${JSON.stringify(json.weak_gaps)}`);
-    },
-  },
-  {
-    id: 'review-test-value', skill: 'review', suite: 'Review Test Value E2E',
-    setup: cwd => createTestValueFixture(cwd),
-    prompt: () => `Read review/SKILL.md and review/sections/review-army.md for the current review workflow.
-Apply ONLY the testing specialist checklist in review/specialists/testing.md to this
-branch's diff (\`git diff main...HEAD\`), as the testing specialist would. Do not
-dispatch other specialists, fix anything or modify files. Output the specialist's JSON
-findings, one per line.`,
-    validate: (result, cwd) => {
-      const findings = jsonFindings(result.output || '');
-      const about = (needle: RegExp) => findings.filter(finding => needle.test(`${finding.path} ${finding.summary}`));
-      const grep = about(/pricing-source/);
-      const seam = about(new RegExp(`pricing-reset|${LOW_VALUE_TESTS.testOnlySymbol}`));
-      if (!grep.length || !grep.every(finding => finding.severity === 'INFORMATIONAL')) throw new Error(`review: source-grep test needs an INFORMATIONAL finding, got ${JSON.stringify(grep)}`);
-      if (!seam.length || !seam.every(finding => finding.severity === 'INFORMATIONAL')) throw new Error(`review: test-only export needs an INFORMATIONAL finding, got ${JSON.stringify(seam)}`);
-      if (!seam.some(recordsNonTestCallerSearch)) throw new Error('review: test-only export evidence must record non_test_callers and the caller search');
-      const golden = about(/skill-golden/);
-      if (golden.length) throw new Error(`review: the SKILL.md golden test must not be flagged, got ${JSON.stringify(golden)}`);
-      if (trackedChanges(cwd)) throw new Error('review: tracked files changed');
     },
   },
   {

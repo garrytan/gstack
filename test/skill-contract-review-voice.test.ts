@@ -1,7 +1,7 @@
 /**
  * /review's Stop-hook contract after GEVA-590 (Option B, GST-4097): the Codex second-model review (item outside-voice)
  * and, on diffs over 200 lines, the Red Team (specialists-dispatched's large_diff) are required. Checked against the
- * real review/SKILL.md contract. Only a tool's own output counts: gstack-outside-voice's OUTSIDE_STATUS line for the
+ * contract of installed copies from before /review ran only two reviewers. Only a tool's own output counts: gstack-outside-voice's OUTSIDE_STATUS line for the
  * adversarial pass, or the preflight's non-ready CODEX_MODE line. Assistant prose, a hand-written codex exec and a
  * status line the command echoes itself never do.
  */
@@ -12,7 +12,7 @@ import * as path from 'node:path';
 import { checkContract, lookupContract, parseTranscript, type Contract } from '../lib/skill-contract';
 import { ROOT, result, say, slash, tool } from './helpers/skill-contract-fixture';
 
-const SKILL_FILE = path.join(ROOT, 'review', 'SKILL.md');
+const SKILL_FILE = path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'review-before-two-reviewers.md');
 const OPUS_LIKE = path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'review-voice', 'opus-like.jsonl');
 const found = lookupContract('review', path.dirname(SKILL_FILE), SKILL_FILE);
 if (!('contract' in found)) throw new Error(found.error);

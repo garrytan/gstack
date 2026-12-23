@@ -30,8 +30,7 @@ with Step 9's plan flags, then its staged manifest (Step 14.5: one reader, `docs
 <skill>` once per row the step logs (`mark --log-start`); (3) `BEFORE`; (4) `sent` (`BRIEF_MISMATCH` voids it), then one
 subagent per reader on its rendered file;
 (5) a poll until every reader settles (status `done` or `failed`, or a final summary; a fresh `idle`
-has not run); (6) `note` with the reading pair; a later batch (the Red Team,
-on the specialists' collected lines) repeats (3)-(6); (7) the collect: return only each reader's
+has not run); (6) `note` with the reading pair; an ADMIT remainder repeats (3)-(6); (7) the collect: return only each reader's
 final output and status, via `collect`; it never walks the dispatch steps call by call.
 
 ## 1. Load: Step 0
@@ -60,7 +59,7 @@ both run as written. `Coverage:` and Step 8's line come from `--audit`.
 
 ## 4. Judgment: Steps 8.1, 8.2, 9.3, 9.4 and Step 11
 
-On `plan=none` Steps 8.1, 8.2 and 9.2.1 are skipped (L). The core checklist, Steps
+On `plan=none` Steps 8.1, 8.2 and 9.2.1 are skipped (L). The gate scan, Steps
 9.3, 9.4 and the repeat decision as written (`JUDGMENT: ok` before any fix), fixes and persistence in
 one program. Prints `Pre-Landing Review:`, `Gate edits:`. `NEXT: stop` stops; `full`
 (round 2+): one program runs the failing test, fix, `--tests-only` and Phase 3, each gated (`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated,
@@ -71,8 +70,7 @@ one program. Prints `Pre-Landing Review:`, `Gate edits:`. `NEXT: stop` stops; `f
 ## 5. Voices, bind and version: Steps 11, 11.5, 12
 
 Judge the voices; missing outside coverage is `unavailable`, never clean; queued fixes rerun Phases
-3-4 (unless stopped). On `REVIEW_BLOCKED:`: `stop --ledger <f>` + `result` (no receipt). Then `gstack-review-dispatch verify` (`VERIFY: clean`) and `gstack-review-read`: Step 9 and 11 native rows (or `CURRENT` freshness
-after a planned skip) agree on one tree; save it (or `--stop`'s) + base `<b>`.
+3-4 (unless stopped). On `REVIEW_BLOCKED:`: `stop --ledger <f>` + `result` (no receipt). Then `gstack-review-dispatch verify` (`VERIFY: clean`) and `gstack-review-read`: the Step 9 row (Red Team) covers the final tree (`CURRENT`); save it (or `--stop`'s) + base `<b>`.
 `gstack-ship-release version --base <base> [--bump micro|patch] --why '<line>'`; MINOR, MAJOR, `BUMP_ANSWER_REQUIRED`:
 approvals; `VERSION: skipped|kept`: no write.
 
@@ -92,7 +90,7 @@ STALE or MISSING reruns once), `PREGATE:`; print them, the last `Gate edits:` an
 ## 8. Publish: Steps 18, 19, 19-C, 20, 21, 22
 
 - Step 18: the open-PR lookup; a plain `v<NEW_VERSION> ` title (`gstack-plain-title check` warns only). `UNATTENDED_SHIP:` updates an open PR at HEAD only (no push/`pr-create`), else Step 18-H.
-- Step 19 body: plain lead, `sections/pr-body.md`, led under `CAPY_PR: on` (Step 19-C) by What changed/Why/Blast radius; Agent notes last (receipt, `gstack-approvals render --plan`, `REVIEW_LOOP:`). `gstack-prose-lint <top> --sections 'Why,Summary,Blast radius'` (warns only); `gstack-issue-links`; `gstack-review-scope summary --since "$REVIEW_SINCE" --run <dir> && gstack-ship-receipt write --pr <n> --run <run dir name> --base <base> --gate @<f> --pregate <f> --issues @<f> --review-loop @<f> --docs @<f> --budget-record <rec> [--review-exclude <d>] [--outside-voice @<f>] [--review-targeted @<f>] --body <body>`; `gstack-post pr-body` and `pr-title` (open PR at pushed HEAD only; no `pr-create`). `SHIP_RECEIPT:` opens your report.
+- Step 19 body: plain lead, `sections/pr-body.md`, led under `CAPY_PR: on` (Step 19-C) by What changed/Why/Blast radius; Agent notes last (receipt, `gstack-approvals render --plan`, `REVIEW_LOOP:`). `gstack-prose-lint <top> --sections 'Why,Summary,Blast radius'` (warns only); `gstack-issue-links`; `gstack-review-scope summary --since "$REVIEW_SINCE" --run <dir> && gstack-ship-receipt write --pr <n> --run <run dir name> --base <base> --gate @<f> --pregate <f> --issues @<f> --review-loop @<f> --docs @<f> --budget-record <rec> [--review-exclude <d>] [--outside-voice @<f>] --body <body>`; `gstack-post pr-body` and `pr-title` (open PR at pushed HEAD only; no `pr-create`). `SHIP_RECEIPT:` opens your report.
 - Steps 20-21 are skipped (L; no /retro row).
 - Step 22: `gstack-ship-budget close --reading R --credits C` (report `BUDGET_FINAL:`, `BUDGET_TIMELINE:`, any `METER:` line), then `gstack-ship-receipt result --pr <n>`: `GSTACK_RESULT: skill=ship status=complete head=<sha> run=<dir>`. Merge queue: `gstack-ship-queue ready --pr <n> [--screen|--no-screen]` at pushed head; paste output.
 
@@ -110,7 +108,7 @@ STALE or MISSING reruns once), `PREGATE:`; print them, the last `Gate edits:` an
 - plan items NOT DONE or UNVERIFIABLE: `sections/plan-completion.md#gate-logic`
 - `NEXT: stop`: `sections/review-army.md#decide-whether-to-repeat-step-9`
 - a `REVIEW_SCOPE_*` refusal, the review-log row: `sections/review-army.md#step-94-fix-first-and-persistence`
-- `REVIEW_BLOCKED:`, native incomplete, queued fixes: `sections/adversarial.md#finish-the-adversarial-phase`
+- `REVIEW_BLOCKED:`, outside voice incomplete, queued fixes: `sections/adversarial.md#finish-the-adversarial-phase`
 - Step 11.5 mismatch: `sections/release-prep.md#step-115-bind-the-reviews`
 - a `version` STOP: `sections/release-prep.md#step-12-version-bump-auto-decide`
 - `Documentation: blocked` or a `DOCS_CAP:` over: `sections/documentation.md#blocked-recovery`

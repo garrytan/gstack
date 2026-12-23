@@ -649,11 +649,10 @@ describe('codex timeout wrapper: /review + /ship diff passes', () => {
       ? generateAdversarialStep({ host: 'claude', paths: HOST_PATHS.claude, skillName: 'ship', tmplPath: 'ship/SKILL.md.tmpl' })
       : fs.readFileSync(path.join(ROOT, relPath), 'utf8');
 
-    test(`${relPath}: both diff-review Codex calls run under the wrapper`, () => {
+    test(`${relPath}: the diff-review Codex call runs under the wrapper`, () => {
       const wrapped =
         read().match(/run-with-timeout\s+(?:--user-invoked\s+)?(?:--effort\s+\w+\s+(?:--request-effort\s+'[^']*'\s+)?)?\d+\s+codex\s+(exec|review)\b/g) ?? [];
-      // Adversarial pass + structured review pass.
-      expect(wrapped.length).toBeGreaterThanOrEqual(2);
+      expect(wrapped).toHaveLength(1);
     });
 
     test(`${relPath}: does not claim \`timeout\` is unavailable on macOS`, () => {
@@ -676,19 +675,19 @@ describe('codex timeout wrapper: /review + /ship diff passes', () => {
     });
   }
 
-  // Standalone /review runs both passes through gstack-outside-voice, whose own --timeout-ms stops Codex first.
+  // Standalone /review runs its outside voice through gstack-outside-voice, whose own --timeout-ms stops Codex first.
   for (const relPath of ['scripts/resolvers/outside-voice-steps.ts', 'review/sections/edge-case-audit.md']) {
-    test(`${relPath} (/review): both Codex passes run through gstack-outside-voice under the outer Bash gate`, () => {
+    test(`${relPath} (/review): the Codex pass runs through gstack-outside-voice under the outer Bash gate`, () => {
       const text = relPath === 'review/sections/edge-case-audit.md' ? fs.readFileSync(path.join(ROOT, relPath), 'utf8')
         : generateAdversarialStep({ host: 'claude', paths: HOST_PATHS.claude, skillName: 'review', tmplPath: 'review/SKILL.md.tmpl' });
       const budgets = [...text.matchAll(/gstack-outside-voice" run --runner codex-cli --pass (?:edge-case|adversarial|structured) .*--timeout-ms (\d+)/g)].map(m => Number(m[1]));
-      expect(budgets.length).toBe(2);
+      expect(budgets.length).toBe(1);
       for (const ms of budgets) expect(ms).toBeLessThan(BASH_GATE_MS);
       const fences = [...text.matchAll(/```bash\n([\s\S]*?)```/g)].map(m => m[1]!).filter(f => f.includes('gstack-outside-voice" run'));
-      expect(fences.length).toBe(2);
+      expect(fences.length).toBe(1);
       for (const fence of fences) expect(fence.indexOf('harness mismatch')).toBeGreaterThan(-1);
       for (const fence of fences) expect(fence.indexOf('harness mismatch')).toBeLessThan(fence.indexOf('gstack-outside-voice" run'));
-      expect(text.match(new RegExp(`Use Bash \`timeout: ${BASH_GATE_MS}\``, 'g'))?.length).toBe(2);
+      expect(text.match(new RegExp(`Use Bash \`timeout: ${BASH_GATE_MS}\``, 'g'))?.length).toBe(1);
       expect(text).not.toMatch(/doesn't exist on macOS/);
     });
   }

@@ -15,7 +15,8 @@ import { readFrontmatter } from '../lib/skill-route';
 import { ROOT, result, say, tmpDir, tool, user } from './helpers/skill-contract-fixture';
 
 const BIN = path.join(ROOT, 'bin', 'gstack-skill-contract');
-const REVIEW_SKILL = path.join(ROOT, 'review', 'SKILL.md');
+// The contract of installed copies from before /review ran only two reviewers: the checker still reads it, and it is the one with an inline audit.
+const REVIEW_SKILL = path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'review-before-two-reviewers.md');
 const B = '~/.claude/skills/gstack/bin';
 const LOG = `${B}/gstack-review-log`;
 const RV = '928f572f-4ec4-4461-974b-ba82b155a0c9';
