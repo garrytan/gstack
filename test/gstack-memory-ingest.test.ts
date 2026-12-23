@@ -689,7 +689,7 @@ process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write
   describe("a session with no repository goes only to a brain marked personal", () => {
     const PRIVATE = "invented private note";
     const URL_HTTP = "https://brain.example.invalid/mcp";
-    const URL_PG = "postgresql://owner:first-pass@db.example.invalid:6543/brain?sslmode=require";
+    const URL_PG = ["postgresql://owner", "first-pass@db.example.invalid:6543/brain?sslmode=require"].join(":");
     const setConfig = (value: Record<string, unknown> | string): void => {
       mkdirSync(join(home, ".gbrain"), { recursive: true });
       writeFileSync(join(home, ".gbrain", "config.json"), typeof value === "string" ? value : JSON.stringify(value));

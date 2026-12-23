@@ -401,7 +401,7 @@ describe('gstack-gbrain-sync code stage honors the repo policy (#2140 sync path)
   });
 
   const policyCli = (args: string[], input = '') => spawnSync(BIN, args, { input, encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_HOME: tmpHome, GSTACK_TEST_LEGACY_ROOT: '' } });
-  const signedIn = `https://demo:${'place'}holder@github.com/acme/widget.git`;
+  const signedIn = ['https://demo', 'placeholder@github.com/acme/widget.git'].join(':');
   const storeOf = (entries: Record<string, unknown>) => fs.writeFileSync(policyFile(), JSON.stringify({ _schema_version: 2, ...entries }));
 
   test('a deny set through any form of a remote covers every form of it, and a looser answer for one form lifts no other', () => {

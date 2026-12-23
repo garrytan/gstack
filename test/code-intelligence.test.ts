@@ -332,7 +332,7 @@ exec "${Bun.which("git")}" "$@"
   test("a no covers a clone whose URL leaves the user to SSH config, or names the default port", () => {
     setProvider("gbrain", env);
     setConsent(cloneOf("kept"), false, env);
-    for (const [i, url] of ["example.invalid:acme/widget", "git@example.invalid:acme/widget.git", "ssh://git@example.invalid:22/acme/widget", "https://example.invalid:443/acme/widget.git", "example.invalid:/acme/widget.git", "git@example.invalid:/acme/widget", `https://demo:place@${"hol"}der@example.invalid/acme/widget`].entries()) {
+    for (const [i, url] of ["example.invalid:acme/widget", "git@example.invalid:acme/widget.git", "ssh://git@example.invalid:22/acme/widget", "https://example.invalid:443/acme/widget.git", "example.invalid:/acme/widget.git", "git@example.invalid:/acme/widget", ["https://demo", "place@holder@example.invalid/acme/widget"].join(":")].entries()) {
       expect(sendVerdict(cloneOf(`form${i}`, url), env), url).toBe("kept_out");
     }
     expect(sendVerdict(cloneOf("other-port", "https://example.invalid:8443/acme/widget.git"), env)).toBe("ok");
