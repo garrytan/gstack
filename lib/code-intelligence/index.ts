@@ -19,6 +19,7 @@ export {
   firstUse,
   isKeptOut,
   innerNoes,
+  originLimit,
   Unsettled,
   setRoot,
   getRoot,

@@ -428,13 +428,33 @@ exec "${Bun.which("git")}" "$@"
   });
 
   test("a yes Git can only half answer is recorded for the folder alone", () => {
+    setProvider("gbrain", env);
     const repo = cloneOf("repo"), other = cloneOf("other", "https://example.invalid/acme/gadget.git");
     setConsent(repo, false, env);
     setConsent(path.join(other, "sub"), false, env);
     fs.mkdirSync(path.join(other, "sub"));
     fs.writeFileSync(path.join(other, ".git", "config"), "[broken");
     expect(() => setConsent(repo, true, env)).toThrow("only, not for its worktrees or other clones");
-    expect(sendVerdict(repo, env)).not.toBe("ok");
+    fs.writeFileSync(path.join(other, ".git", "config"), "");
+    expect(sendVerdict(repo, env)).toBe("ok");
+    expect(sendVerdict(cloneOf("twin"), env)).toBe("kept_out");
+  });
+
+  test("a folder is not sent with a repository in it that a policy limits", () => {
+    setProvider("gbrain", env);
+    const plain = path.join(home, "plain");
+    fs.mkdirSync(plain);
+    cloneOf("plain/open");
+    cloneOf("plain/child", "https://example.invalid/acme/secret.git");
+    const policy = path.join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy");
+    const set = (tier: string) => expect(spawnSync("bash", [policy, "set", "https://example.invalid/acme/secret.git", tier], { env: env as Record<string, string>, encoding: "utf-8", timeout: 30_000 }).status).toBe(0);
+    for (const tier of ["deny", "read-only"]) {
+      set(tier);
+      expect(sendVerdict(plain, env)).toBe("policy");
+      expect(sendVerdict(plain, env, "read")).toBe("ok");
+    }
+    set("read-write");
+    expect(sendVerdict(plain, env)).toBe("ok");
   });
 
   test("an older no whose folder is gone holds every unanswered repository back until the user settles it", () => {

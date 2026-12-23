@@ -34,6 +34,7 @@ import {
   getRoot,
   innerNoes,
   isKeptOut,
+  originLimit,
   providerById,
   readSelection,
   resolveSelectedProvider,
@@ -218,7 +219,7 @@ async function cmdIndex(pathArg: string | undefined): Promise<void> {
   const verdict = sendVerdict(repoPath);
   const consented = verdict === "ok";
   if (!provider!.local) {
-    if (verdict === "policy") fail(`${provider!.label} indexing is blocked by the repo trust policy (deny or read-only — code indexing writes pages). Change with: gstack-gbrain-repo-policy set <origin-url> read-write`);
+    if (verdict === "policy") fail(`${provider!.label} indexing is blocked by the repo trust policy for ${originLimit(repoPath)?.url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1") ?? repoPath} (deny or read-only — code indexing writes pages). Change with: gstack-gbrain-repo-policy set <origin-url> read-write`);
     if (verdict === "unreadable") fail(unreadable(provider!.label, repoPath));
     if (!consented) fail(keptOut(provider!.label, repoPath));
     noteFirstUse(provider!.label, repoPath);

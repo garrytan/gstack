@@ -323,19 +323,21 @@ export function firstUse(repoPath: string, env: NodeJS.ProcessEnv = process.env)
  * so this site and the gbrain-sync gate can never drift.
  */
 function repoPolicyVeto(repoPath: string, opClass: OpClass, env: NodeJS.ProcessEnv = process.env): boolean {
-  const limit = originLimit(repoPath, env)?.limit;
+  const limit = originLimit(repoPath, env, opClass === "write")?.limit;
   return limit === "error" || limit === "deny" || (limit === "read-only" && opClass === "write");
 }
 
 /**
- * The origin URL a trust policy limits most, checked under every URL of the origin. Undefined when none is limited.
- * Throws when Git could not say what the origin is.
+ * The origin URL a trust policy limits most, checked under every URL of the origin and, when the folder's content is
+ * sent, of the repositories that go along inside it. Undefined when none is limited. Throws when Git could not say what
+ * an origin is.
  */
-export function originLimit(repoPath: string, env: NodeJS.ProcessEnv = process.env): { url: string; limit: "error" | "deny" | "read-only" } | undefined {
-  return hasRepoPolicyStore(env) ? urlsLimit(originUrls(repoPath), env) : undefined; // nothing was ever set: skip the git spawn too
+export function originLimit(repoPath: string, env: NodeJS.ProcessEnv = process.env, content = true): { url: string; limit: "error" | "deny" | "read-only" } | undefined {
+  if (!hasRepoPolicyStore(env)) return undefined; // nothing was ever set: skip the git spawn too
+  return urlsLimit([repoPath, ...(content ? reposInside(real(repoPath)) : [])].flatMap(originUrls), env);
 }
 
-/** The one of these URLs, all of one repository, that a trust policy limits most. */
+/** The one of these URLs that a trust policy limits most. */
 export function urlsLimit(urls: string[], env: NodeJS.ProcessEnv = process.env): { url: string; limit: "error" | "deny" | "read-only" } | undefined {
   // The batch lookup: the single one replaces a damaged store with an empty one.
   const found = [...repoPolicyTierBatch([...new Set([...urls, ...urls.map(originName)])], env)].map(([url, { tier, error }]) => ({ url, limit: error ? "error" : tier }));
