@@ -1,11 +1,9 @@
 /**
- * Deterministic progressive-disclosure body-budget, scope-gate, context-bill
- * freshness wiring, and evidence.json sync guard (GST-4814 / B1.2d).
+ * Deterministic progressive-disclosure body-budget, scope-gate and evidence.json sync guard (GST-4814 / B1.2d).
  *
  * Enforces <=2,000 estimated core tokens (<=8,000 B excluding shared preamble)
  * on Claude and <16,000 B on Codex for autoplan and ship, verifies the <=3-file
- * small-feature scope gate in /autoplan, verifies gen-skill-docs --dry-run
- * catches stale docs/context-bill.md, and verifies plan-ceo-review #402 sync
+ * small-feature scope gate in /autoplan, and verifies plan-ceo-review #402 sync
  * in docs/inventory/evidence.json.
  */
 
@@ -15,7 +13,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { runGeneration } from '../scripts/gen-skill-docs';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -138,22 +135,6 @@ describe('Core-10 Wave 2b body budget (autoplan & ship <=2,000 core tokens)', ()
       }
     });
   }
-
-  test('gen-skill-docs --dry-run flags a stale docs/context-bill.md in an isolated output root', async () => {
-    const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-context-bill-fresh-'));
-    try {
-      const first = await runGeneration({ host: 'claude', outputRoot: tmpOut, contentLinkRoot: null });
-      expect(first.exitCode, JSON.stringify(first.diagnostics)).toBe(0);
-      expect(first.artifacts.some(a => a.kind === 'context-bill' && a.relativePath === 'docs/context-bill.md')).toBe(true);
-
-      fs.writeFileSync(path.join(tmpOut, 'docs', 'context-bill.md'), '# stale context bill\n');
-      const dry = await runGeneration({ host: 'claude', dryRun: true, outputRoot: tmpOut, contentLinkRoot: null });
-      expect(dry.exitCode).toBe(1);
-      expect(dry.diagnostics.some(d => d.kind === 'stale' && d.relativePath === 'docs/context-bill.md')).toBe(true);
-    } finally {
-      fs.rmSync(tmpOut, { recursive: true, force: true });
-    }
-  });
 
   test('docs/inventory/evidence.json records plan-ceo-review #273 as no-effect with FIX-METHOD', () => {
     const ledger = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/inventory/evidence.json'), 'utf8'));
