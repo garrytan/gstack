@@ -29,8 +29,14 @@ export function idsToRule(open: readonly UnprovenFinding[], given: readonly stri
   return { record, unmatched };
 }
 
+/** The ids to print: a security finding's id says where the hole is, and what this command prints can end up in a public pull request. */
+function shown(ids: readonly string[]): string {
+  const plain = ids.filter(id => !isSecurityFinding(id)), hidden = ids.length - plain.length;
+  return [...plain, ...(hidden ? [`${hidden} security finding${hidden === 1 ? '' : 's'} not named here`] : [])].join(', ');
+}
+
 /** What a ruling leaves to do, said when it is recorded: an id that settled nothing, and the findings still open. */
 export function afterRuling(cwd: string, env: Env, unmatched: readonly string[]): string {
   const left = openFindings(cwd, env).map(f => f.finding);
-  return `${unmatched.length ? `RULING_NOT_MATCHED: ${unmatched.join(', ')} names no open finding here, so this ruling closes nothing yet\n` : ''}${left.length ? `STILL_OPEN: ${left.join(', ')}\n` : ''}`;
+  return `${unmatched.length ? `RULING_NOT_MATCHED: no open finding here has the id you gave (${shown(unmatched)}), so this ruling closes nothing yet\n` : ''}${left.length ? `STILL_OPEN: ${shown(left)}\n` : ''}`;
 }

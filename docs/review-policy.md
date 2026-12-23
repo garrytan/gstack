@@ -508,9 +508,10 @@ gstack-approvals rule --finding '<id>' --finding '<other id>' --head <commit> ..
 ```
 
 The command prints `STILL_OPEN:` with the findings the ruling leaves open, and
-`RULING_NOT_MATCHED:` when an id names no open finding here. A refusal for a hold
-or a stop also names every open finding, so one question to the owner can cover
-them all.
+`RULING_NOT_MATCHED:` when an id names no open finding here. Both count a security
+finding without naming it, because its id says where the problem is. A refusal for
+a hold or a stop also names every open finding, so one question to the owner can
+cover them all.
 
 A HIGH note that is open only because it names no category is answered by a later
 row for the same id that names an ordinary one. A critical, or a finding that was

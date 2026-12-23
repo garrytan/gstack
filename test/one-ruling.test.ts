@@ -52,7 +52,7 @@ onPosix('one ruling', () => {
   test('covers two ids that may be two problems only when it names both, and leaves another finding in the file open', () => {
     const b = branch();
     b.review([{ ...raised(CORRECTNESS, 'CRITICAL'), ledger_id: 'p1/red-team#1' }, { ...raised(SAME_LINE, 'CRITICAL'), ledger_id: 'p1/outside-voice#1' }, raised(OTHER, 'CRITICAL')]);
-    expect(rule(b, 'src/app.ts:4:correctness')).toBe(`RULING_NOT_MATCHED: src/app.ts:4:correctness names no open finding here, so this ruling closes nothing yet\nSTILL_OPEN: ${[CORRECTNESS, SAME_LINE, OTHER].join(', ')}\n`);
+    expect(rule(b, 'src/app.ts:4:correctness')).toBe(`RULING_NOT_MATCHED: no open finding here has the id you gave (src/app.ts:4:correctness), so this ruling closes nothing yet\nSTILL_OPEN: ${[CORRECTNESS, SAME_LINE, OTHER].join(', ')}\n`);
     expect(rule(b, 'p1/red-team#1', SAME_LINE)).toBe(`STILL_OPEN: ${OTHER}\n`);
     expect(openIds(b)).toEqual([OTHER]);
     expect(b.ship({ refused: true, body: `\n${b.bin('gstack-approvals', 'rulings').out}` }).written).toBe(false);
