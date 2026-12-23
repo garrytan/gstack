@@ -924,7 +924,7 @@ const REMOTE_MEMO = new Map<string, string>();
 /** Folders Git could not answer for, or that are gone: they may belong to a repository the user keeps out. */
 const REMOTE_UNKNOWN = new Set<string>();
 /**
- * Folders Git did not answer for in time. A slow answer is not "no repository": filed that way, the session would stay
+ * Folders Git did not answer for. No answer is not "no repository": filed that way, the session would stay
  * in the wrong source, or get past its repository's `deny`. So it waits, and the next run asks again.
  */
 const REMOTE_NO_ANSWER = new Set<string>();
@@ -981,7 +981,7 @@ function waitsForGit(cwd: string | undefined | null): boolean {
 function reportSessionsWaiting(): void {
   if (sessionsWaiting === 0) return;
   const [first, ...more] = REMOTE_NO_ANSWER;
-  reportPage(`left ${sessionsWaiting} transcript(s) for the next run: Git did not answer in time for ${first}${more.length ? ` and ${more.length} more folder(s)` : ""}`);
+  reportPage(`left ${sessionsWaiting} transcript(s) for the next run: Git did not answer for ${first}${more.length ? ` and ${more.length} more folder(s)` : ""}`);
 }
 
 function repoSlug(remote: string): string {

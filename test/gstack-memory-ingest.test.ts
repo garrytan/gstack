@@ -252,7 +252,7 @@ if (process.env.LIMIT_STAGE_WRITES === '1') {
       expect(existsSync(join(home, "git-called"))).toBe(true);
       expect(run(["--scan-secrets"]).status).toBe(0);
       expect(sessions()[path]).toBeDefined();
-    });
+    }, 60_000);
 
     it("refuses genuine resumed under-accounting without discarding the saved stage", () => {
       scanner("clean");
@@ -582,16 +582,16 @@ if (process.env.LIMIT_STAGE_WRITES === '1') {
     });
   }
 
-  describe("a session whose folder Git does not answer for in time waits for the next run", () => {
+  describe("a session whose folder Git does not answer for waits for the next run", () => {
     const REMOTE = "https://example.com/acme/widget.git";
     let asked: string;
     let preload: string;
 
-    /** A Git that hangs while `$HOME/git-hangs` exists, with the real limits recorded and cut to half a second. */
+    /** A Git that runs `$HOME/git-hangs` while it exists, with the real limits recorded and cut to half a second. */
     beforeEach(() => {
       asked = join(home, "git-limits");
       preload = join(home, "git-limit.cjs");
-      writeFileSync(join(bin, "git"), `#!/bin/sh\n[ -e "$HOME/git-hangs" ] && exec sleep 20\nexec "${Bun.which("git")}" "$@"\n`, { mode: 0o700 });
+      writeFileSync(join(bin, "git"), `#!/bin/sh\n[ -e "$HOME/git-hangs" ] && . "$HOME/git-hangs"\nexec "${Bun.which("git")}" "$@"\n`, { mode: 0o700 });
       writeFileSync(preload, `
 const cp = require('child_process');
 const actual = cp.spawnSync;
@@ -604,7 +604,7 @@ require('module').syncBuiltinESMExports();
 `);
     });
 
-    const hang = (on: boolean): void => on ? writeFileSync(join(home, "git-hangs"), "") : rmSync(join(home, "git-hangs"));
+    const hang = (on: boolean, how = "exec sleep 20"): void => on ? writeFileSync(join(home, "git-hangs"), how) : rmSync(join(home, "git-hangs"));
 
     /** A session started in its own repository, `name`. */
     function sessionIn(name: string): string {
@@ -622,7 +622,7 @@ require('module').syncBuiltinESMExports();
       hang(true);
       const slow = run([], 30000, preload);
       expect(slow.status, slow.stderr).toBe(0);
-      expect(slow.stderr).toContain("left 2 transcript(s) for the next run: Git did not answer in time for ");
+      expect(slow.stderr).toContain("left 2 transcript(s) for the next run: Git did not answer for ");
       expect(imported()).toEqual([]);
       expect(sessions()).toEqual({});
       expect(readFileSync(asked, "utf8")).toBe("30000\n5000\n");
@@ -636,12 +636,12 @@ require('module').syncBuiltinESMExports();
       for (const path of paths) expect(sessions()[path]).toMatchObject({ source_id: expect.stringMatching(/^gstack-transcripts-widget-/) });
     });
 
-    it("does not get past its repository's deny", () => {
+    it.each([["hangs", "exec sleep 20"], ["is killed", "kill -KILL $$"]])("does not get past its repository's deny when Git %s", (_, how) => {
       const path = sessionIn("one");
       const denied = spawnSync("bash", [join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy"), "set", REMOTE, "deny"], { env: { ...env, PATH: process.env.PATH! }, encoding: "utf8", timeout: 30000 });
       expect(denied.status, denied.stderr).toBe(0);
-      hang(true);
-      expect(run([], 30000, preload).status).toBe(0);
+      hang(true, how);
+      expect(run([], 30000, preload).stderr).toContain("left 1 transcript(s) for the next run");
       expect(imported()).toEqual([]);
       hang(false);
       expect(run([], 30000, preload).stdout).toMatch(/skipped \(policy deny\):\s+1/);

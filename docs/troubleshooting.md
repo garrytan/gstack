@@ -3171,11 +3171,12 @@ and re-imports the ones missing from your brain. That check needs a local gbrain
 **Fix.** Fix permissions or free disk space under your gstack state root, then `/sync-gbrain`.
 
 <a id="memory-ingest-git-no-answer"></a>
-### `[memory-ingest] left N transcript(s) for the next run: Git did not answer in time for <folder>`
+### `[memory-ingest] left N transcript(s) for the next run: Git did not answer for <folder>`
 
-**Meaning.** gstack asks Git which repository a session belongs to. Git took more
-than 30 seconds, so gstack can't tell which source the session goes to, or whether
-you set its repository to `deny`. Nothing about those sessions was sent or recorded.
+**Meaning.** gstack asks Git which repository a session belongs to. Git took too
+long (30 seconds for the first such folder in a run, 5 for each one after it) or was
+killed, so gstack can't tell which source the session goes to, or whether you set
+its repository to `deny`. Nothing about those sessions was sent or recorded.
 
 **Fix.** Nothing to do if it happens once: the next `/sync-gbrain` asks again. If it
 names the same folder every time, run `git -C <folder> remote -v` there to see what
