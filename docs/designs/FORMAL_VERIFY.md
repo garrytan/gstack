@@ -116,7 +116,7 @@ Every `run` and `vacuity-check` JSON output includes `receipt_sha256`, an unkeye
 
 ## Module Architecture
 
-- `bin/gstack-formal-verify` — Isolated Bun CLI entrypoint (`#!/usr/bin/env -S bun --no-env-file --config=/dev/null`)
+- `bin/gstack-formal-verify` — Isolated Bun CLI entrypoint (`#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null`)
 - `lib/formal-verify.ts` — Verification and vacuity-check orchestration, backend invocation, text formatters
 - `lib/formal-verify-types.ts` — Shared types, verdict enums, exit codes, install hints
 - `lib/formal-verify-paths.ts` — Workspace/output path confinement, atomic `0600` JSON writes, SHA-256/HMAC integrity, shell-free `--cmd` and `--bounds` parsers

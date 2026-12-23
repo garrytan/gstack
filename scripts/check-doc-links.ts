@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * check-doc-links — the docs lane's link check (lib/doc-links.ts; docs/pregate.md#docs-only).
  *   bun scripts/check-doc-links.ts [--base <ref>] <file.md>...

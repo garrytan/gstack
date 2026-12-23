@@ -45,7 +45,7 @@ resolve_real() {
     out=$(realpath "$target" 2>/dev/null || true)
   fi
   if [ -z "$out" ] && command -v python3 >/dev/null 2>&1; then
-    out=$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$target" 2>/dev/null || true)
+    out=$(python3 -I -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$target" 2>/dev/null || true)
   fi
   printf '%s' "$out"
 }

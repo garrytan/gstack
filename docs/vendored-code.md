@@ -141,7 +141,7 @@ projects, 71 pinned commits), a cold run took 19 seconds and a 15 MB cache.
   run: |
     git fetch --no-tags origin main
     git clone --depth 1 --branch "$GSTACK_TAG" https://github.com/garrytan/gstack.git "$RUNNER_TEMP/gstack"
-    bun --no-env-file --config=/dev/null "$RUNNER_TEMP/gstack/bin/gstack-vendored-verify" --base main
+    bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null "$RUNNER_TEMP/gstack/bin/gstack-vendored-verify" --base main
 ```
 
 The check

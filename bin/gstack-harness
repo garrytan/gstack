@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-harness — register gstack's skills with the agent harness it is
  * installed into (OpenClaw, Hermes, dots, any other; QM once its pack cap allows), the harness's own

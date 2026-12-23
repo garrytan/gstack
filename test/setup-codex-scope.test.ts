@@ -41,7 +41,7 @@ describe.skipIf(process.platform === 'win32')('setup Codex destination follows r
       expect(realpathSync(join(local, 'gstack-review/SKILL.md'))).toBe(join(f.source, '.agents/skills/gstack-review/SKILL.md'));
       expect(realpathSync(join(local, 'gstack/bin'))).toBe(join(f.source, 'bin'));
       const ctx = { host: 'codex', paths: HOST_PATHS.codex, skillName: 'autoplan', tmplPath: '' } as TemplateContext;
-      const command = [runtimeRootPrelude(ctx), `bun --no-env-file --config=/dev/null -e 'console.log(require("fs").realpathSync(process.argv[1]))' "${toShellPath(ctx.paths.binDir)}/gstack-autoplan-snapshot.ts"`].join('\n');
+      const command = [runtimeRootPrelude(ctx), `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e 'console.log(require("fs").realpathSync(process.argv[1]))' "${toShellPath(ctx.paths.binDir)}/gstack-autoplan-snapshot.ts"`].join('\n');
       const resolved = runBashScript(command, { cwd: f.other, env: f.env, timeout: 10_000 });
       expect(resolved.status, resolved.stderr).toBe(0);
       expect(resolved.stdout.trim()).toBe(join(f.previous, 'bin/gstack-autoplan-snapshot.ts'));

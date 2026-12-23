@@ -84,8 +84,8 @@ probe() {
     else PROBE_OUT=$(cd "$ROOT" && node -e "$PROBE" </dev/null 2>&1); PROBE_RC=$?; fi
   elif command -v bun >/dev/null 2>&1; then
     ENGINE=bun
-    if [ -n "$tcmd" ]; then PROBE_OUT=$(cd "$ROOT" && $tcmd bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$PROBE" </dev/null 2>&1); PROBE_RC=$?
-    else PROBE_OUT=$(cd "$ROOT" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$PROBE" </dev/null 2>&1); PROBE_RC=$?; fi
+    if [ -n "$tcmd" ]; then PROBE_OUT=$(cd "$ROOT" && $tcmd bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$PROBE" </dev/null 2>&1); PROBE_RC=$?
+    else PROBE_OUT=$(cd "$ROOT" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$PROBE" </dev/null 2>&1); PROBE_RC=$?; fi
   else
     fail "neither node nor bun is on PATH to launch Chromium" "install Node.js (https://nodejs.org) or Bun, then re-run $0"
   fi
@@ -156,7 +156,7 @@ elf_missing_interp() {
   if command -v node >/dev/null 2>&1; then
     node -e "$js" "$bin" >/dev/null 2>&1
   elif command -v bun >/dev/null 2>&1; then
-    bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$js" "$bin" >/dev/null 2>&1
+    bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$js" "$bin" >/dev/null 2>&1
   else
     return 1
   fi

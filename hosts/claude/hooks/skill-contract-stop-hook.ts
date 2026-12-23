@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * skill-contract-stop-hook — Stop hook that blocks once when a contract skill
  * ends without its required outputs (GST-1088, lane A). Off unless

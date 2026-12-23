@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * Explicit regression-calibration runner for bin/gstack-ship-release dry-run
  * non-dispatch verification.
@@ -10,7 +10,7 @@
  * while leaving test/breaker-and-dry-run.test.ts unmodified).
  *
  * Usage:
- *   bun --no-env-file --config=/dev/null test/helpers/run-dry-run-variant-calibration.ts
+ *   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null test/helpers/run-dry-run-variant-calibration.ts
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';

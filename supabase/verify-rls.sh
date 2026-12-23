@@ -136,7 +136,7 @@ check_all() {
 mint_jwt() {
   [ -n "${SUPABASE_JWT_SECRET:-}" ] || return 1
   command -v python3 >/dev/null 2>&1 || { echo "verify-rls: python3 is needed to mint a JWT" >&2; return 1; }
-  python3 - <<'PY'
+  python3 -I - <<'PY'
 import base64, hashlib, hmac, json, os, time, uuid
 def b64(b): return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 now = int(time.time())

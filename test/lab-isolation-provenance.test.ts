@@ -1495,7 +1495,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     fs.writeFileSync(bodyFile, 'Plain PR body\n', 'utf8');
     const histRes = spawnSync(
       'bun',
-      ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-receipt'), 'history', '--body', bodyFile, '--json'],
+      ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-receipt'), 'history', '--body', bodyFile, '--json'],
       { cwd: repo, env: { ...process.env, GSTACK_STATE_ROOT: stateRoot, HOME: stateRoot, GSTACK_LAB_ACTIVE: '' }, encoding: 'utf8', timeout: 30_000 },
     );
     expect(histRes.status, histRes.stderr).toBe(0);
@@ -2167,7 +2167,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     );
     const rcptRefuse = spawnSync(
       'bun',
-      ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-receipt'), 'stub', '--pr', '999', '--run', 'r-lab-1', '--passes', '1'],
+      ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-receipt'), 'stub', '--pr', '999', '--run', 'r-lab-1', '--passes', '1'],
       { cwd: repo, env: { ...labEnv, PATH: fakeBin + path.delimiter + (process.env.PATH ?? '') }, encoding: 'utf8', timeout: 30_000 },
     );
     expect(rcptRefuse.status).not.toBe(0);
@@ -2473,7 +2473,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     labRecData.beat_at = '2020-01-01T00:00:00Z';
     fs.writeFileSync(labRecFile, JSON.stringify(labRecData) + '\n', 'utf8');
     const stableEnv = { ...process.env, GSTACK_STATE_ROOT: sr, HOME: sr, GSTACK_LAB_ACTIVE: '' };
-    const statusOut = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-run'), 'status'], {
+    const statusOut = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-run'), 'status'], {
       cwd: repo, env: stableEnv, encoding: 'utf8', timeout: 15_000,
     });
     expect(statusOut.status, statusOut.stderr).toBe(0);
@@ -2481,7 +2481,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     expect(statusOut.stdout).toContain('--channel lab');
     const abandonOut = spawnSync(
       'bun',
-      ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-run'), 'abandon', '--channel', 'lab', '--run', 'lab-run-p8', '--by', 'tester', '--reason', 'stale lab run'],
+      ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-run'), 'abandon', '--channel', 'lab', '--run', 'lab-run-p8', '--by', 'tester', '--reason', 'stale lab run'],
       { cwd: repo, env: stableEnv, encoding: 'utf8', timeout: 15_000 },
     );
     expect(abandonOut.status, abandonOut.stderr).toBe(0);
@@ -2542,7 +2542,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     const stableRecObj = JSON.parse(fs.readFileSync(stableRunFile, 'utf8'));
     stableRecObj.beat_at = '2020-01-01T00:00:00Z';
     fs.writeFileSync(stableRunFile, JSON.stringify(stableRecObj) + '\n', 'utf8');
-    const labStatus = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-run'), 'status'], {
+    const labStatus = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-run'), 'status'], {
       cwd: repo, env: labEnv, encoding: 'utf8', timeout: 15_000,
     });
     expect(labStatus.status, labStatus.stderr).toBe(0);
@@ -2550,7 +2550,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     expect(labStatus.stdout).not.toContain('abandon --channel stable');
     const labAbandon = spawnSync(
       'bun',
-      ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-run'), 'abandon', '--channel', 'stable', '--run', 'stable-run-p9', '--by', 'tester', '--reason', 'bad cross-channel'],
+      ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-run'), 'abandon', '--channel', 'stable', '--run', 'stable-run-p9', '--by', 'tester', '--reason', 'bad cross-channel'],
       { cwd: repo, env: labEnv, encoding: 'utf8', timeout: 15_000 },
     );
     expect(labAbandon.status).toBe(3);
@@ -2780,7 +2780,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     const treeHash = 'abcdef0123456789abcdef0123456789abcdef01';
     expect(mirrorPregateFile(treeHash, '{"ok":true}\n', labEnv)).toBe(false);
     expect(fs.existsSync(pregateMirrorPath(treeHash, labEnv))).toBe(false);
-    const carryLab = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-receipt'), 'carry', '--pr', '99', '--allow-repo-commands'], {
+    const carryLab = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-receipt'), 'carry', '--pr', '99', '--allow-repo-commands'], {
       cwd: repo, env: labEnv, encoding: 'utf8', timeout: 15_000,
     });
     expect(carryLab.status).toBe(3);
@@ -2864,12 +2864,12 @@ describe('Pass 3 cross-channel isolation regressions', () => {
       if (!('code' in sRow)) appendRows(seedLoc, [sRow], seedStableEnv);
     }
     const labDriveEnv = { ...process.env, HOME: driveHome, GSTACK_CAPY: '1', GSTACK_STATE_ROOT: labSr, GSTACK_APPROVALS_MIRROR: '1', GSTACK_LAB_ACTIVE: 'exp-p10' };
-    const apprList = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-approvals'), 'list', '--json'], { cwd: repo, env: labDriveEnv, encoding: 'utf8', timeout: 15_000 });
+    const apprList = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-approvals'), 'list', '--json'], { cwd: repo, env: labDriveEnv, encoding: 'utf8', timeout: 15_000 });
     expect(apprList.status, apprList.stderr).toBe(0);
     expect(apprList.stderr).not.toContain('ReferenceError');
     expect(apprList.stderr).not.toContain('undefined');
     expect(JSON.parse(apprList.stdout).rows.length).toBeGreaterThan(0);
-    const apprRender = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-approvals'), 'render', '--redacted'], { cwd: repo, env: labDriveEnv, encoding: 'utf8', timeout: 15_000 });
+    const apprRender = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-approvals'), 'render', '--redacted'], { cwd: repo, env: labDriveEnv, encoding: 'utf8', timeout: 15_000 });
     expect(apprRender.status, apprRender.stderr).toBe(0);
     expect(apprRender.stderr).not.toContain('ReferenceError');
 
@@ -2971,7 +2971,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     expect(git(syncRemote, ['rev-parse', 'HEAD'])).toBe(beforeRemoteHead);
 
     // 7. bin/gstack-ship-queue refuses remote-mutating ops under lab; PlanRecord carries tool_channel and stable landPlan rejects lab PlanRecord
-    const sqLab = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-queue'), 'ready', '--pr', '5545'], {
+    const sqLab = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-queue'), 'ready', '--pr', '5545'], {
       cwd: repo, env: labEnv, encoding: 'utf8', timeout: 15_000,
     });
     expect(sqLab.status).toBe(3);
@@ -3035,7 +3035,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
       ['train', 'status'],
       ['land', '--pr', '42', '--dry-run', '--repair'],
     ]) {
-      const r = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-queue'), ...args], {
+      const r = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-queue'), ...args], {
         cwd: repo, env: labEnv, encoding: 'utf8', timeout: 15_000,
       });
       expect(r.status, args.join(' ')).toBe(3);
@@ -3075,16 +3075,16 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     expect(receiptRuns(labStopBody).some(r => isAuthoritativeForChannel(r, labEnv) && isReceiptStopPermanentWithLedger(r))).toBe(true);
 
     // 4. gstack-evidence stamps lab provenance and stable check/passed ignore lab rows
-    const evRun = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-evidence'), 'run', '--label', 'p11unit', '--', 'echo', '1 pass'], {
+    const evRun = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-evidence'), 'run', '--label', 'p11unit', '--', 'echo', '1 pass'], {
       cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000,
     });
     expect(evRun.status).toBe(0);
-    const evCheckStable = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-evidence'), 'check', '--label', 'p11unit'], {
+    const evCheckStable = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-evidence'), 'check', '--label', 'p11unit'], {
       cwd: repo, env: stableEnv, encoding: 'utf8', timeout: 15_000,
     });
     expect(evCheckStable.status).toBe(1);
     expect(evCheckStable.stdout).toContain('MISSING');
-    const evCheckLab = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-evidence'), 'check', '--label', 'p11unit'], {
+    const evCheckLab = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-evidence'), 'check', '--label', 'p11unit'], {
       cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000,
     });
     expect(evCheckLab.status).toBe(0);
@@ -3327,7 +3327,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
 
       const receiptBin = path.resolve(__dirname, '..', 'bin', 'gstack-ship-receipt');
       seedListedReview(repo, labEnv);
-      const carryRes = spawnSync('bun', ['--no-env-file', '--config=/dev/null', receiptBin, 'carry', '--body', bodyFile, '--base', 'main', '--head', h2, '--allow-repo-commands'], {
+      const carryRes = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', receiptBin, 'carry', '--body', bodyFile, '--base', 'main', '--head', h2, '--allow-repo-commands'], {
         cwd: repo, env: labEnv, encoding: 'utf8', timeout: 30_000,
       });
       expect(carryRes.status).toBe(0);

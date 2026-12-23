@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 // gstack-design-lint — the free, deterministic design lint behind /design-html
 // and /design-review. Static tier over .html .css .jsx .tsx .vue .svelte .astro
 // (Tailwind class strings included); --render measures the page in gstack's own

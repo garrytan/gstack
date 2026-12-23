@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-pr-shots — a before/after image of a change, for a PR body (/ship's
  * Capy section, capy/skill/gstack/captain.md).

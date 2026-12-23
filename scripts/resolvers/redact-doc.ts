@@ -44,7 +44,7 @@ export function generateRedactInvocationBlock(ctx: TemplateContext, args?: strin
   // Keep its stop decision in executable shell, even when the caller runs
   // without errexit. MEDIUM must pause for its existing user decision.
   const scanAndGate = outsideGate ? `if ${scan}; then REDACT_CODE=0; else REDACT_CODE=$?; fi
-case "$REDACT_CODE" in 0|2) printf '%s' "$REDACT_JSON" | bun --no-env-file --config=/dev/null -e 'process.exit(Array.isArray(JSON.parse(await Bun.stdin.text()).findings) ? 0 : 1)' 2>/dev/null || REDACT_CODE=1 ;; esac # no complete report counts as a failed scan
+case "$REDACT_CODE" in 0|2) printf '%s' "$REDACT_JSON" | bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e 'process.exit(Array.isArray(JSON.parse(await Bun.stdin.text()).findings) ? 0 : 1)' 2>/dev/null || REDACT_CODE=1 ;; esac # no complete report counts as a failed scan
 case "$REDACT_CODE" in
   0) ;; # Only a successful scan may reach an outside or downstream sink. --secrets-only: the user's own personal, internal or legal text may go to their reviewer.
   2)

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 // gstack-version-bump — deterministic version-state classifier + writer for /ship.
 //
 // Extracted from ship Step 12 prose (v2 plan T9, hybrid CLI extraction). The

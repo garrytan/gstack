@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-vendored-verify — check that every file a vendored manifest pins is byte-for-byte its upstream's file at a
  * commit the upstream really holds (docs/vendored-code.md, GST-3298).

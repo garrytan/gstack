@@ -494,7 +494,7 @@ describe('GSTA-167 part 4b: untested state-matrix cells map below the floor per 
   });
 
   test('gstack-state-matrix findings prints the mapped output and the count on stderr; check still reads the raw file', () => {
-    const r = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.join(ROOT, 'bin', 'gstack-state-matrix'), 'findings', FIXTURE], { encoding: 'utf8', timeout: 60_000 });
+    const r = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(ROOT, 'bin', 'gstack-state-matrix'), 'findings', FIXTURE], { encoding: 'utf8', timeout: 60_000 });
     expect(r.status).toBe(0);
     expect(r.stderr).toContain('STATE_MATRIX_FINDINGS: mapped=4');
     expect(r.stdout).toBe(mapStateMatrixOutput(fs.readFileSync(FIXTURE, 'utf8')).text);

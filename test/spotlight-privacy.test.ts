@@ -302,7 +302,7 @@ describe('Spotlight hygiene static contracts', () => {
 
   test('bin/gstack-spotlight-privacy carries isolated bun shebang', () => {
     const firstLine = fs.readFileSync(BIN_PATH, 'utf8').split('\n')[0];
-    expect(firstLine).toBe('#!/usr/bin/env -S bun --no-env-file --config=/dev/null');
+    expect(firstLine).toBe('#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null');
   });
 });
 
@@ -318,7 +318,7 @@ describe('lib/spotlight-privacy helpers', () => {
       `sudo ${resolveBunInvocation()} --revert /tmp/bk.plist`,
     );
     expect(buildRevertCommand('/tmp/bk.plist', DEFAULT_SPOTLIGHT_PLIST, '/Users/my user/.bun/bin/bun')).toBe(
-      `sudo '/Users/my user/.bun/bin/bun' --no-env-file --config=/dev/null ${CLI_BIN_PATH} --revert /tmp/bk.plist`,
+      `sudo '/Users/my user/.bun/bin/bun' --no-env-file --config=/dev/null --tsconfig-override=/dev/null ${CLI_BIN_PATH} --revert /tmp/bk.plist`,
     );
     expect(formatPlistBuddyValue('/Users/alice/.cache')).toBe('/Users/alice/.cache');
     expect(formatPlistBuddyValue('/Users/alice/Library/Application Support/Cursor/Cache')).toBe(
@@ -671,7 +671,7 @@ describe('bin/gstack-spotlight-privacy CLI', () => {
     const dry = runCli(['--dry-run'], mock);
     expect(dry.status, dry.stderr).toBe(0);
     expect(dry.stdout).toContain(process.execPath);
-    expect(dry.stdout).toContain('--no-env-file --config=/dev/null');
+    expect(dry.stdout).toContain('--no-env-file --config=/dev/null --tsconfig-override=/dev/null');
     expect(dry.stdout).toContain(`${resolveBunInvocation()} --apply`);
 
     const applied = runCli(['--apply'], mock);

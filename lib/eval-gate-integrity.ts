@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { bunIsolationArgs, emptyBunConfig } from './bun-isolation';
+import { bunProjectArgs, emptyBunConfig } from './bun-isolation';
 import type { ReadRun } from './eval-plan-checks';
 import { spawnSync } from './spawn-sync';
 import { parseLockManifestObject, verifyGraderLock, type LockedGraderFile } from './eval-grader-lock';
@@ -84,7 +84,7 @@ function installIsolatedBunShim(attemptRoot: string, parentPath: string | undefi
   if (!realBun) return null;
   const binDir = path.join(attemptRoot, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
-  const isoArgs = bunIsolationArgs();
+  const isoArgs = bunProjectArgs();
   if (process.platform === 'win32') {
     const shim = path.join(binDir, 'bun.cmd');
     const cfg = emptyBunConfig('win32');

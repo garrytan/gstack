@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * Generate the QM edition (hosts/qm.ts) into qm/sandbox/skills/<id>/,
  * qm/sandbox/tools/<id>/ and qm/edition.json.

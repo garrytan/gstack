@@ -98,7 +98,7 @@ Call the util once per bump level into a private per-run directory:
 ```bash
 LANDING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gstack-landing.XXXXXX") || exit 1
 for LEVEL in micro patch minor major; do
-  bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-next-version \
+  bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-next-version \
     --base "$BASE_BRANCH" \
     --bump "$LEVEL" \
     ${BASE_VERSION:+--current-version} ${BASE_VERSION:+"$BASE_VERSION"} \

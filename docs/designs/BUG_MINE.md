@@ -82,7 +82,7 @@ Execution lifecycle:
 - **Zero third-party dependencies:** Uses only Node/Bun built-in modules and `lib/spawn-sync.ts`.
 - **Zero shell injection:** Every subprocess uses array-based `spawnSync` (`shell: false`). `--test-cmd` is tokenized directly into `argv` and rejects shell metacharacters (`;`, `|`, `&`, `<`, `>`, `` ` ``, `$(`, newlines); callers with complex arguments can pass `-- <executable> [args...]`. Git refs reject leading `-` flags and pathspecs always follow `--`.
 - **Zero working-tree mutation:** All reversion and test execution happen inside an isolated scratch `git worktree` under `os.tmpdir()` cleaned up inside `finally`.
-- **Dotenv / config isolation:** `bin/gstack-bug-mine` uses `#!/usr/bin/env -S bun --no-env-file --config=/dev/null` so an audited repository's `.env` or `bunfig.toml` cannot hijack the CLI.
+- **Dotenv / config isolation:** `bin/gstack-bug-mine` uses `#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null` so an audited repository's `.env` or `bunfig.toml` cannot hijack the CLI.
 
 ### Isolation boundaries & known caveats
 

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-coauthor-trailers — the contributor-credit trailers a ported branch owes
  * (docs/review-policy.md#porting-a-contributors-work).

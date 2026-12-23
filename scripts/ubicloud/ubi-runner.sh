@@ -170,6 +170,13 @@ unset _ubi_n
 INHERITED_ENV=" ${INHERITED_NAMES[*]-} "
 # Keep heredoc bodies on temp files, not the pipe window (test/heredoc-pipe-deadlock.test.ts).
 BASH_COMPAT=50
+# A checkout's own git settings must not start a program on this machine:
+# GIT_CONFIG_COUNT outranks every config file.
+for _ubi_n in core.fsmonitor=false core.hooksPath=/dev/null safe.bareRepository=explicit; do
+  export "GIT_CONFIG_KEY_${GIT_CONFIG_COUNT:=0}=${_ubi_n%%=*}" "GIT_CONFIG_VALUE_$GIT_CONFIG_COUNT=${_ubi_n#*=}"
+  export GIT_CONFIG_COUNT=$(( GIT_CONFIG_COUNT + 1 ))
+done
+unset _ubi_n
 
 API="${UBICLOUD_API_URL:-https://api.ubicloud.com}"
 STATE_ROOT="${UBI_RUNNER_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/ubi-runner}"
@@ -273,7 +280,7 @@ leftover() {
 api() {
   local out=$1 code rc=0
   shift
-  code=$(python3 -c 'import json,sys; print(json.dumps({"argv": sys.argv[1:]}))' "$@" \
+  code=$(python3 -I -c 'import json,sys; print(json.dumps({"argv": sys.argv[1:]}))' "$@" \
     | curl -sS -o "$out" -w '%{http_code}' --max-time "$API_TIMEOUT" -X POST \
         -H @<(printf 'Authorization: Bearer %s\n' "$UBICLOUD_API_KEY") \
         -H 'Accept: text/plain' -H 'Content-Type: application/json' \
@@ -368,7 +375,7 @@ watched() {
   # input reaches the remote command as it did before the watchdog.
   exec 3<&0
   # shellcheck disable=SC2046
-  ( exec python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+  ( exec python3 -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
       ssh $(ssh_opts) "ubi@$IP" "umask 022; $cmd" ) <&3 > >(tee -a "$out") 2> >(tee -a "$out" >&2) &
   pid=$!
   exec 3<&-
@@ -522,7 +529,7 @@ detached() {
   while :; do
     touch "$out"
     # shellcheck disable=SC2046
-    ( exec python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+    ( exec python3 -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
         ssh $(ssh_opts) "ubi@$IP" "umask 022; $(stream_cmd "$phase" "$oo" "$oe")" ) \
       </dev/null > >(tee -a "$lout" | tee -a "$out") 2> >(tee -a "$lerr" | tee -a "$out" >&2) &
     STREAM_PID=$!
@@ -750,7 +757,7 @@ elif op == "publish":
 
 # ckpt_publish TIER STATUS VM STARTED FINISHED EXIT LOG STARTGEN: print the new
 # record's generation; fails (nothing published) for a stale writer.
-ckpt_publish() { python3 -c "$CKPT_PY" publish "$CHECKPOINT_DIR/$RUN_KEY" "$@" "$RUN_KEY" "$TREE" "$$"; }
+ckpt_publish() { python3 -I -c "$CKPT_PY" publish "$CHECKPOINT_DIR/$RUN_KEY" "$@" "$RUN_KEY" "$TREE" "$$"; }
 
 TIER_ACT=() TIER_TO_RUN=0 TIER_PASSED=0 TIER_REUSED="" TIER_FAILED="" TIER_PRIOR="" TIER_SAVED=0 TIER_BLOCKED="" TIER_BLOCKED_RC=1
 
@@ -758,7 +765,7 @@ TIER_ACT=() TIER_TO_RUN=0 TIER_PASSED=0 TIER_REUSED="" TIER_FAILED="" TIER_PRIOR
 # UBI_VERIFY_RESUME line per tier before anything runs.
 tier_plan() {
   local plan t act f age dur code why
-  plan=$(python3 -c "$CKPT_PY" decide "$CHECKPOINT_DIR/$RUN_KEY" "$(date +%s)" "$CHECKPOINT_MAX_AGE" "$RESUME" "$RERUN_FAILED" "${TIER_NAMES[@]}") \
+  plan=$(python3 -I -c "$CKPT_PY" decide "$CHECKPOINT_DIR/$RUN_KEY" "$(date +%s)" "$CHECKPOINT_MAX_AGE" "$RESUME" "$RERUN_FAILED" "${TIER_NAMES[@]}") \
     || die "verify: could not read the tier checkpoints in $CHECKPOINT_DIR/$RUN_KEY"
   while IFS=$'\t' read -r t act f age dur code why; do
     case $act in
@@ -1169,7 +1176,7 @@ else:
 # set. A counted run stops on a failed write; any other run warns and goes on.
 bundle_save() {
   [ -n "$RECOVERY_DIR" ] || return 0
-  printf %s "$RECOVERY_SECRET" | python3 -c "$RB_PY" seal "$(state_dir "$1")" "$RECOVERY_DIR/$OWNER/$1.bundle" "$1" "$OWNER" && return 0
+  printf %s "$RECOVERY_SECRET" | python3 -I -c "$RB_PY" seal "$(state_dir "$1")" "$RECOVERY_DIR/$OWNER/$1.bundle" "$1" "$OWNER" && return 0
   [ "$COUNTED" != 1 ] || die "UBI_RECOVERY_UNAVAILABLE: could not write the recovery bundle for $1 under $RECOVERY_DIR (needs openssl and a writable directory); a counted run needs it"
   log "WARNING: could not write the recovery bundle for $1 under $RECOVERY_DIR (UBI_RECOVERY_UNAVAILABLE); continuing without one"
 }
@@ -1215,7 +1222,7 @@ cmd_recover() {
     fi
     tmp=$(mktemp -d "$STATE_ROOT/.recover.XXXXXX")
     local NAME="" LOCATION="" SIZE="" IP="" CREATED="" CREATE_AT=0 CREATE_PID="" line
-    if printf %s "$RECOVERY_SECRET" | python3 -c "$RB_PY" open "$b" "$tmp" "$name" "$from"; then
+    if printf %s "$RECOVERY_SECRET" | python3 -I -c "$RB_PY" open "$b" "$tmp" "$name" "$from"; then
       while IFS= read -r line; do
         [[ "$line" =~ ^(NAME|LOCATION|SIZE|IP|CREATED|CREATE_AT|CREATE_PID)=([A-Za-z0-9._:/-]*)$ ]] || continue
         printf -v "${BASH_REMATCH[1]}" %s "${BASH_REMATCH[2]}"
@@ -1400,7 +1407,7 @@ quota_ceiling() {
 # so it ends with this process however the process exits. quota_unlock drops it.
 quota_lock() {
   mkdir -p "$(dirname "$QUOTA_LOCK")" 2>/dev/null && exec 9>>"$QUOTA_LOCK" || return 1
-  python3 -c 'import fcntl, sys, time
+  python3 -I -c 'import fcntl, sys, time
 end = time.time() + float(sys.argv[1])
 while True:
     try:
@@ -1836,21 +1843,21 @@ cmd_pack() {
     # Fetch the object ids one for-each-ref read, not upload-pack's own ref list: a ref that git running beside pack is
     # deleting is advertised with a null id that no fetch can want, while for-each-ref skips it as broken.
     git -C "$src" for-each-ref --format='+%(objectname):%(refname)' refs/ \
-      | git -C "$tmp/.git" -c gc.auto=0 fetch -q --no-tags --update-shallow --stdin \
+      | git --git-dir="$tmp/.git" -c gc.auto=0 fetch -q --no-tags --update-shallow --stdin \
           --upload-pack='git -c uploadpack.allowAnySHA1InWant=true upload-pack' "$src" \
       || die "pack: could not snapshot the refs of $src"
     if [ -z "$branch" ]; then
       branch="detached-${head:0:12}"
-      git -C "$tmp/.git" fetch -q --no-tags --update-shallow "$src" "+HEAD:refs/heads/$branch"
+      git --git-dir="$tmp/.git" fetch -q --no-tags --update-shallow "$src" "+HEAD:refs/heads/$branch"
     fi
-    git -C "$tmp/.git" symbolic-ref HEAD "refs/heads/$branch"
-    git -C "$tmp/.git" config core.bare false
+    git --git-dir="$tmp/.git" symbolic-ref HEAD "refs/heads/$branch"
+    git --git-dir="$tmp/.git" config core.bare false
     gitdir=$(cd "$src" && cd "$(git rev-parse --git-common-dir)" && pwd)
     while IFS= read -r -d '' entry; do
       # A key with no value (`[remote "x"] mirror`) is boolean true.
       case $entry in *$'\n'*) ;; *) entry="$entry"$'\n'true ;; esac
-      git -C "$tmp/.git" config --add "${entry%%$'\n'*}" "${entry#*$'\n'}"
-    done < <(git -C "$gitdir" config --local --null --get-regexp '^(remote|branch)\.' 2>/dev/null || true)
+      git --git-dir="$tmp/.git" config --add "${entry%%$'\n'*}" "${entry#*$'\n'}"
+    done < <(git --git-dir="$gitdir" config --local --null --get-regexp '^(remote|branch)\.' 2>/dev/null || true)
     # The checkout's index rides along so the VM's status matches, except a
     # split index, whose shared half lives only in the original git dir. The
     # index's blobs that HEAD's tree lacks (staged, intent-to-add, the stages
@@ -1865,7 +1872,7 @@ cmd_pack() {
       GIT_INDEX_FILE="$tmp/.git/index" git -C "$src" ls-files -s | awk '$1 != "160000" {print $2}' | sort -u \
         | comm -23 - <(git -C "$src" ls-tree -r HEAD | awk '{print $3}' | sort -u) \
         | git -C "$src" pack-objects -q --stdout \
-        | git -C "$tmp/.git" unpack-objects -q \
+        | git --git-dir="$tmp/.git" unpack-objects -q \
         || die "pack: could not snapshot the staged blobs of $src"
     fi
     (
@@ -2105,7 +2112,7 @@ cmd_run() {
     local opened rbt
     rbt=$(mktemp -d)
     opened=0
-    printf %s "$RECOVERY_SECRET" | python3 -c "$RB_PY" open "$RECOVERY_DIR/$OWNER/$attach.bundle" "$rbt" "$attach" "$OWNER" 2>/dev/null && opened=1
+    printf %s "$RECOVERY_SECRET" | python3 -I -c "$RB_PY" open "$RECOVERY_DIR/$OWNER/$attach.bundle" "$rbt" "$attach" "$OWNER" 2>/dev/null && opened=1
     rm -rf "$rbt"
     [ "$opened" = 1 ] \
       || die "UBI_RECOVERY_REQUIRED: a counted run would reattach to $attach, which has no recovery bundle under $RECOVERY_DIR/$OWNER that opens under this secret; destroy it ($0 down $attach) and rerun"
@@ -2234,7 +2241,7 @@ cmd_verify() {
   cfg="$src/.gstack/ubicloud.json"
   [ -f "$cfg" ] || die "verify: no $cfg; commit one ({\"setup\": \"scripts/ubicloud/bootstrap.sh\", \"command\": \"bash scripts/ubicloud/verify.sh\"}) so every lane runs the same verify instead of its own wrapper"
   err=$(mktemp)
-  parsed=$(python3 -c '
+  parsed=$(python3 -I -c '
 import json, os, re, shlex, sys
 cfg, src = sys.argv[1], sys.argv[2]
 try:
