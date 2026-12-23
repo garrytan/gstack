@@ -21,6 +21,8 @@
  *   --repo-public-emails PATH    Newline-delimited repo-public emails to suppress
  *   --auto-redact IDS            Comma-separated finding ids to auto-redact;
  *                                prints the redacted body to stdout + diff to stderr.
+ *   --secrets-only               Exit 2 only for a possible key or password. Other
+ *                                MEDIUM findings are still listed, but exit 0.
  *   --max-bytes N                Override the fail-closed size cap (default 1 MiB).
  *                                Input over 16 MiB is always refused; --max-bytes
  *                                can't raise that ceiling, so split larger input.
@@ -39,6 +41,7 @@ import {
   type RepoVisibility,
   type ScanOptions,
   type Finding,
+  mayHoldCredential,
 } from "../lib/redact-engine";
 import { mkdirpSync } from "../lib/fs-utils";
 
@@ -710,7 +713,10 @@ function printUsage(code: number): never {
       "\n" +
       "Flags: --json --repo-visibility V --from-file PATH --allowlist PATH\n" +
       "       --self-email EMAIL --repo-public-emails PATH --auto-redact IDS\n" +
-      "       --max-bytes N\n" +
+      "       --max-bytes N --secrets-only\n" +
+      "\n" +
+      "--secrets-only is for text going to the user's own model: exit 2 then means a\n" +
+      "possible key or password. Emails, names and legal wording are listed, exit 0.\n" +
       "\n" +
       `--max-bytes N raises the 1 MiB scan cap. Input over ${MAX_STDIN_MIB} MiB is always refused,\n` +
       "whatever --max-bytes says; split it and scan the parts.\n" +
@@ -771,7 +777,8 @@ function main() {
   }
 
   const result = scan(input, opts);
-  const code = exitCodeFor(result);
+  const exit = exitCodeFor(result);
+  const code = exit === 2 && flag("--secrets-only") && !mayHoldCredential(result, input) ? 0 : exit;
 
   if (flag("--json")) {
     process.stdout.write(JSON.stringify(result, null, 2) + "\n");

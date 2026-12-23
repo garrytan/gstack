@@ -180,6 +180,17 @@ describe('/spec redaction at every sink (scan-at-sink, carved: gate-and-file sec
     expect(scanIdx).toBeGreaterThan(-1);
     expect(archIdx).toBeGreaterThan(scanIdx);
   });
+  test('text for pasting into a public issue and a shared archive get the full scan, not the reviewer one', () => {
+    const paste = SEC_GEN.slice(SEC_GEN.indexOf('If `gh` is not available'), SEC_GEN.indexOf('**Filing into another repository'));
+    expect(paste.indexOf('gstack-redact --from-file')).toBeGreaterThan(-1);
+    expect(paste.indexOf('gstack-redact --from-file')).toBeLessThan(paste.indexOf('issues/new'));
+    expect(paste).not.toContain('--secrets-only');
+    expect(paste.replace(/\s+/g, ' ')).toContain('Any other exit, or a report that is not complete JSON with a `findings` list: stop and show nothing for pasting.');
+    expect(SEC_GEN.indexOf('with or without `gh`')).toBeLessThan(SEC_GEN.indexOf('If `gh` is available and authenticated'));
+    const archive = SEC_GEN.slice(SEC_GEN.indexOf('Re-scan before archiving'), SEC_GEN.indexOf('ARCHIVE_PATH.tmp'));
+    expect(/`[^`]*gstack-redact --from-file[^`]*`/.exec(archive)![0]).not.toContain('--secrets-only');
+    expect(archive).toContain('`--sync-archive`, which shares the archive');
+  });
   test('D2: sanitized body lands in the archive', () => {
     expect(SEC_GEN).toMatch(/sanitized body[\s\S]{0,200}\$REDACT_FILE/i);
   });
@@ -224,6 +235,13 @@ describe('/spec Phase 4.5a semantic content review (carved: gate-and-file sectio
   test('emits a structurally-testable SEMANTIC_REVIEW marker', () => {
     expect(SEC_TMPL).toMatch(/SEMANTIC_REVIEW: clean/);
     expect(SEC_TMPL).toMatch(/SEMANTIC_REVIEW: flagged/);
+  });
+  test('flagged wording is asked about before the issue is filed, not before the outside reviewer', () => {
+    const ask = SEC_GEN.indexOf('If Phase 4.5a printed `SEMANTIC_REVIEW: flagged`, ask before filing');
+    expect(ask).toBeGreaterThan(SEC_GEN.indexOf('**Scoring outcomes:**'));
+    expect(SEC_GEN.indexOf('gstack-post issue-create --title-file "$TITLE_FILE"')).toBeGreaterThan(ask);
+    expect(SEC_GEN.slice(ask, ask + 400)).toContain('option B is disabled');
+    expect(SEC_GEN.slice(0, ask)).not.toContain('acknowledge and proceed, C) cancel');
   });
   test('lists all five semantic categories', () => {
     expect(SEC_TMPL).toMatch(/Unannounced internal strategy/i);

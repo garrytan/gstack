@@ -5042,12 +5042,12 @@ rule is in [docs/TESTING_INTERNALS.md](../../docs/TESTING_INTERNALS.md#result-ch
 ### `EVAL_STAGE0_UNPROVEN`
 
 **Meaning.** `gstack-eval-plan prereg --check` (or `results --check`) read a
-counted run paid $500 or more whose `## Stage 0` section is missing or fails:
+plan whose `## Stage 0` smoke check is missing or fails:
 the smoke check cost $25 or more, the part under test was used without being
 told to on fewer than 50% of its tasks, the arm without the change already
 passed 75% or more, or the `run:` file is missing, unreadable or disagrees
-with the section. A plan frozen before the check's start date gets the same
-lines as `PREREG_WARN:` warnings instead.
+with the section. This is a warning on every plan. Include the `RESULTS_WARN:`
+line or JSON `warnings` entry in the published record.
 
 **Fix.** Run a smoke check under $25 before freezing the plan, write its
 result as JSON (`{"spent_usd", "activation_pct", "baseline_pct", "tasks"}`)
@@ -5088,8 +5088,8 @@ missing fixture path, and rerun `gstack-eval-plan selftest`.
 **Meaning.** `gstack-eval-plan aa-noise` failed because identical A/A arms
 showed a statistically significant difference (`p < alpha`, false win) or
 measured noise floor met or exceeded the pre-declared MDD (`underpowered`); or
-`prereg --check` read a $500+ plan frozen on or after 2026-12-09 whose
-`aa-noise:` receipt is missing or did not pass.
+`prereg --check` or `results --check` found a missing or failed `aa-noise:`
+receipt. Both plan checks warn rather than refuse, regardless of date or cost.
 
 **Fix.** Fix harness bias or non-stationarity when A/A produces a false win, or
 increase sample size / lower variance until `noise_floor < mdd` before
