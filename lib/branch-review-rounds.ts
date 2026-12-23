@@ -2880,16 +2880,23 @@ export function liftStopWithoutReason(cwd: string, env: Env, opts: { by: string;
   if (isLabSession(env)) return { ok: false, error: 'a lab session cannot lift a stop; nothing changed' };
   if (!isValidActor(by) || !reason || hasSecret(by, env) || hasSecret(reason, env)) return { ok: false, error: 'name the owner who agreed and why; gstack or an agent cannot lift a stop' };
   const loc = branchRoundsPath(cwd, env);
-  const saved = readBranchRoundLedger(loc.file, loc.branch, loc.slug).stops.filter(st => isAuthoritativeForChannel(st, env));
-  const prs = discoverOpenPrHistory(cwd, resolveBaseBranch(cwd), env, { localStops: saved });
-  if (prs?.hostedError) return { ok: false, error: `cannot read this branch's pull requests, which may still give the reason (${prs.hostedError}); nothing changed` };
+  const before = readBranchRoundLedger(loc.file, loc.branch, loc.slug), saved = before.stops.filter(st => isAuthoritativeForChannel(st, env));
+  if (!before.external_prior_stop_locked && !before.external_prior_hard_stop_locked) return { ok: false, error: `branch ${loc.branch} has no stop saved without a reason; nothing changed` };
+  const summary = readBranchRoundSummary(cwd, env);
+  if (!summary) return { ok: false, error: 'unable to resolve the checked-out commit; nothing changed' };
+  const unlocated = summary.unlocated_blocking || saved.some(st => st.head === summary.revision.head && st.unresolved_blockers.includes('?::'));
+  const open = [...summary.unresolved_blockers, ...(unlocated ? ['one without a file and line'] : [])];
+  if (open.length) return { ok: false, error: `close this branch's open findings first (${open.join(', ')}); nothing changed` };
+  const prs = discoverOpenPrHistory(cwd, resolveBaseBranch(cwd), env, { localStops: saved, all: true });
+  const unread = prs?.hostedError ?? (prs && !prs.runsIntact ? 'one has a damaged gstack-receipt-runs block' : undefined);
+  if (unread) return { ok: false, error: `cannot read this branch's pull requests, which may still give the reason (${unread}); nothing changed` };
   if (prs?.hasStopLock || prs?.hasHardStopLock) {
     const why = receiptRuns(prs.prBody ?? '').filter(r => isAuthoritativeForChannel(r, env) && isReceiptStopPermanentWithLedger(r, saved)).at(-1)?.reason;
     return { ok: false, error: `a pull request of branch ${loc.branch} still holds this stop in its description (${why ?? 'no reason there either'}); nothing changed` };
   }
   const held = withGateLock(cwd, () => withBranchLedgerLock(cwd, env, loc.branch, () => {
     const l = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
-    if (!l.external_prior_stop_locked && !l.external_prior_hard_stop_locked) return { ok: false as const, error: `branch ${loc.branch} has no stop saved without a reason; nothing changed` };
+    if (JSON.stringify(l) !== JSON.stringify(before)) return { ok: false as const, error: 'this branch\'s review record changed meanwhile; run the command again' };
     const repeats = (st: BranchRoundStop) => isAuthoritativeForChannel(st, env) && st.explicit_human_stop !== true && REPEATS_SAVED_STOP.test(printedReason(st.reason ?? ''));
     l.lifted_stops = [...(l.lifted_stops ?? []), { by, reason, at: new Date().toISOString(), ...(l.external_prior_hard_stop_locked !== undefined ? { hard: l.external_prior_hard_stop_locked } : {}), refusals: l.stops.filter(repeats) }];
     l.stops = l.stops.flatMap(st => !repeats(st) ? [st] : st.unresolved_blockers.length ? [{ ...st, source: 'stop' as const, reason: REASONLESS_STOP }] : []);

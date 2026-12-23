@@ -1356,19 +1356,22 @@ export function discoverOpenPrHistory(
     passedInRun?: number;
     localRecords?: readonly { run?: string; head: string; tree?: string; round_kind?: 'full' | 'scoped'; read_only?: boolean }[];
     localStops?: readonly LocalStopMatchLike[];
+    /** Read every pull request of the branch, and return a hostedError instead of null when they could not be read. */
+    all?: true;
   } = {},
 ): DiscoveredHostedPrHistory | null {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
+  const unread = (why: string): DiscoveredHostedPrHistory | null => opts.all
+    ? { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: null, hasStopLock: false, hostedError: why } : null;
   const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const url = String(origin.stdout ?? '').trim();
-  if (origin.status !== 0 || !url || !parseRemoteUrl(url).hosted) return null;
-  if (detectGitHost(cwd).host !== 'github') return null;
+  if (origin.status !== 0 || !url || !parseRemoteUrl(url).hosted || detectGitHost(cwd).host !== 'github') return unread('origin is not a GitHub repository gstack can read');
   const br = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const branch = String(br.stdout ?? '').trim();
   const rawBase = base.trim();
   const hadOrigin = rawBase.startsWith('origin/');
   const bareBase = hadOrigin ? rawBase.slice('origin/'.length) : rawBase;
-  if (br.status !== 0 || !branch || branch === 'HEAD' || branch === bareBase) return null;
+  if (br.status !== 0 || !branch || branch === 'HEAD' || branch === bareBase) return unread('check out the stopped branch first');
   if (isOfflineEnv(env)) {
     return {
       priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0,
@@ -1377,7 +1380,7 @@ export function discoverOpenPrHistory(
   }
 
   const pr = ghSpawnSync(
-    ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '20', '--json', 'number,state,body,isCrossRepository'],
+    ['pr', 'list', '--head', branch, '--state', 'all', '--limit', opts.all ? '1000' : '20', '--json', 'number,state,body,isCrossRepository'],
     { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv },
   );
   if (pr.status !== 0) {
@@ -1388,7 +1391,7 @@ export function discoverOpenPrHistory(
     };
   }
   const rawOut = String(pr.stdout ?? '').trim();
-  if (!rawOut) return null;
+  if (!rawOut) return unread('gh printed nothing');
 
   interface PrEntry { number: number; state: string; body?: string }
   const entries: PrEntry[] = [];
