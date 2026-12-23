@@ -132,7 +132,7 @@ export interface CensusReds { run: string; lane: string; verdicts: number; /** V
 export interface RedLedger {
   censuses: CensusReds[];
   pooled: { verdicts: number; reds: number; rate: number; lo: number; hi: number };
-  perCase: Array<{ case: string; verdicts: number; reds: number; rate: number }>;
+  perCase: Array<{ case: string; lane: string; verdicts: number; reds: number; rate: number }>;
   allGreen: { p: number; lo: number; hi: number; verdicts: number } | null;
   otherSeries: number;
 }
@@ -154,15 +154,22 @@ const scorerOf = (v: CaseVerdict): Scorer => {
 /** Same seats, and no two recorded readers or judges that differ (a crash before its record names neither). */
 const sameScorer = (a: Scorer, b: Scorer) => a.seats === b.seats && (!a.model || !b.model || a.model === b.model) && (!a.judge || !b.judge || a.judge === b.judge);
 
-/** The verdicts each case's latest reader and judge produced. */
+export function censusLane(r: Rec): string {
+  const lane = r.lane ?? r.tier;
+  return lane.endsWith(' census') && r.series_models?.startsWith('claude claude-fable-') ? `${lane} on fable` : lane;
+}
+
+export const caseLane = (v: { case: string; lane: string }) => v.lane === 'gate' ? v.case : `${v.case} [${v.lane}]`;
+
+/** The verdicts each case's latest reader and judge produced in that lane. */
 export function currentScorerVerdicts(verdicts: readonly CaseVerdict[]): CaseVerdict[] {
   const latest = new Map<string, Scorer>();
   for (const v of [...verdicts].sort((a, b) => (a.run < b.run ? 1 : a.run > b.run ? -1 : 0))) {
-    const scorer = scorerOf(v), known = latest.get(v.case);
-    if (!known) latest.set(v.case, scorer);
-    else if (sameScorer(known, scorer)) latest.set(v.case, { seats: known.seats, model: known.model ?? scorer.model, judge: known.judge ?? scorer.judge });
+    const key = caseLane(v), scorer = scorerOf(v), known = latest.get(key);
+    if (!known) latest.set(key, scorer);
+    else if (sameScorer(known, scorer)) latest.set(key, { seats: known.seats, model: known.model ?? scorer.model, judge: known.judge ?? scorer.judge });
   }
-  return verdicts.filter(v => sameScorer(latest.get(v.case)!, scorerOf(v)));
+  return verdicts.filter(v => sameScorer(latest.get(caseLane(v))!, scorerOf(v)));
 }
 
 /** One panelVerdict per case per census lane (earliest attempt), exactly as the report computes it. */
@@ -171,7 +178,7 @@ export function verdictsOf(records: readonly Rec[]): CaseVerdict[] {
   for (const r of records) {
     if (r.policy_version < 1 || r.execution === 'reused') continue;
     // A JUnit case is one verdict per shard file, as the report counts it; trial shards form one panel.
-    const key = `${r.run_id ?? 'local'}\0${r.lane ?? r.tier}\0${r.case}\0${r.source === 'shard' ? '' : r.file}`;
+    const key = `${r.run_id ?? 'local'}\0${censusLane(r)}\0${r.case}\0${r.source === 'shard' ? '' : r.file}`;
     groups.set(key, [...(groups.get(key) ?? []), r]);
   }
   return [...groups.entries()].map(([key, rs]) => {
@@ -182,6 +189,18 @@ export function verdictsOf(records: readonly Rec[]): CaseVerdict[] {
       trials: trials.map(t => ({ trial: t.trial, outcome: t.outcome, attempt, ...(t.failure_class ? { failure_class: t.failure_class } : {}) })) });
     return { run, lane, case: id, status: v.status, failsLane: v.failsLane, trials };
   });
+}
+
+export function laneRates(verdicts: readonly CaseVerdict[], red: (v: CaseVerdict) => boolean, prior: number) {
+  const byCase = new Map<string, RedLedger['perCase'][number]>();
+  for (const v of verdicts) {
+    const key = caseLane(v);
+    const e = byCase.get(key) ?? { case: v.case, lane: v.lane, verdicts: 0, reds: 0, rate: 0 };
+    e.verdicts++; if (red(v)) e.reds++;
+    e.rate = (e.reds + RED_RATE_SHRINK * prior) / (e.verdicts + RED_RATE_SHRINK);
+    byCase.set(key, e);
+  }
+  return byCase;
 }
 
 export function redLedger(records: readonly Rec[]): RedLedger {
@@ -205,19 +224,13 @@ export function redLedger(records: readonly Rec[]): RedLedger {
   const reds = verdicts.filter(v => v.failsLane).length;
   const rate = verdicts.length ? reds / verdicts.length : 0;
   const pooled = { verdicts: verdicts.length, reds, rate, ...wilson(reds, verdicts.length) };
-  const byCase = new Map<string, { verdicts: number; reds: number }>();
-  for (const v of verdicts) {
-    const e = byCase.get(v.case) ?? { verdicts: 0, reds: 0 };
-    e.verdicts++; if (v.failsLane) e.reds++;
-    byCase.set(v.case, e);
-  }
-  const perCase = [...byCase.entries()].map(([id, e]) => ({ case: id, ...e, rate: (e.reds + RED_RATE_SHRINK * rate) / (e.verdicts + RED_RATE_SHRINK) }))
-    .sort((a, b) => b.rate - a.rate || (a.case < b.case ? -1 : 1));
+  const byCase = laneRates(verdicts, v => v.failsLane, rate);
+  const perCase = [...byCase.values()].sort((a, b) => b.rate - a.rate || caseLane(a).localeCompare(caseLane(b)));
   const ordered = [...censuses.values()];
   const latestRun = ordered.map(c => c.run).sort().at(-1);
   const census = verdicts.filter(v => v.run === latestRun);
   const green = (prior: number) => census.reduce((p, v) => {
-    const e = byCase.get(v.case)!;
+    const e = byCase.get(caseLane(v))!;
     return p * (1 - (e.reds + RED_RATE_SHRINK * prior) / (e.verdicts + RED_RATE_SHRINK));
   }, 1);
   const allGreen = census.length ? { p: green(rate), lo: green(pooled.hi), hi: green(pooled.lo), verdicts: census.length } : null;
@@ -241,7 +254,7 @@ export function formatRedLedger(ledger: RedLedger, opts: { top?: number } = {}):
   lines.push(`pooled: ${p.reds} red of ${p.verdicts} verdicts = ${pct(p.rate)} per verdict [95% ${pct(p.lo)}–${pct(p.hi)}]`);
   if (ledger.otherSeries) lines.push(`  left out of every rate below and above: ${ledger.otherSeries} verdict(s) under a reader or judge their case no longer uses`);
   const top = ledger.perCase.filter(c => c.reds > 0).slice(0, opts.top ?? 15);
-  if (top.length) lines.push(`per-case red rates (shrunk toward the pooled rate, K=${RED_RATE_SHRINK}):`, ...top.map(c => `  ${pct(c.rate).padStart(6)}  ${c.reds}/${c.verdicts}  ${c.case}`));
+  if (top.length) lines.push(`per-case red rates (shrunk toward the pooled rate, K=${RED_RATE_SHRINK}):`, ...top.map(c => `  ${pct(c.rate).padStart(6)}  ${c.reds}/${c.verdicts}  ${caseLane(c)}`));
   const g = ledger.allGreen;
   lines.push(g ? `all-green probability (approximation, assumes independent verdicts): ${pct(g.p)} for the latest census's ${g.verdicts} verdicts [${pct(g.lo)}–${pct(g.hi)} with the pooled rate's 95% interval as prior]; `
     + 'formula Π(1 - p_i) over its cases; rerun: bun run eval:pass-rates --reds' : 'all-green probability: no post-policy verdicts');
@@ -301,7 +314,7 @@ export function triageRun(opts: { repo: string; run: WeeklyRun; records: readonl
   };
   const artifacts = opts.fetcher.listArtifacts(opts.repo, opts.run.id);
   for (const red of reds) {
-    const every = history.filter(v => v.case === red.case);
+    const every = history.filter(v => v.case === red.case && v.lane === red.lane);
     const runs = every.filter(v => sameScorer(scorerOf(red), scorerOf(v)));
     lines.push(`✗ ${red.case}  ${red.lane}  ${red.status}  (history: ${runs.filter(v => !v.failsLane).length}/${runs.length} verdicts green${every.length > runs.length ? `; ${every.length - runs.length} under another reader or judge not counted` : ''})`);
     for (const t of red.trials.filter(t => t.outcome === 'failed')) {
