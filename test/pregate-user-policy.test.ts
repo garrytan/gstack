@@ -137,6 +137,51 @@ describe('gstack-pregate with a user-owned policy', () => {
     expect(all.out).toMatch(/^tests {6}lanes {5}pass /m);
   }, 60_000);
 
+  // Value: protects=an update that moves a project to a new bucket says so when the old bucket still holds its pregate.json, and stays
+  //   quiet once it is adopted or dismissed, or when the bucket belongs to another project (#5756); fails_when=the run falls back to the
+  //   defaults without naming the file; why_new=the warning is new; seam=none (the real gstack-slug decides the bucket and its former ones);
+  //   no_claim=a nested-group project's old shared bucket, which may be another project's and is not named
+  test('a policy left in a former bucket is named with the command that brings it over, and the verdict does not change', () => {
+    const { repo } = setup();
+    repo.git('remote', 'set-url', 'origin', 'git@github.com:acme/widget.git');
+    const old = path.join(repo.home, 'projects', 'acme-widget', 'pregate.json');
+    const run = (extra: string[] = []) => runBin(repo, 'gstack-pregate', ['--base', 'main', '--allow-repo-commands', '--stage', 'preflight', '--only', 'secrets', ...extra]);
+    const slug = (...args: string[]) => runBin(repo, 'gstack-slug', args);
+    fs.mkdirSync(path.dirname(old), { recursive: true });
+    fs.writeFileSync(path.join(path.dirname(old), 'notes.md'), 'kept\n');
+    const quiet = run();
+    expect(quiet.out).toContain('(no .gstack/pregate.json)');
+    expect(quiet.out).not.toContain('warning:');
+
+    writePolicy(old, { warn: ['literals'] });
+    const warned = run();
+    const line = warned.out.split('\n').find(l => l.startsWith('pregate: warning:'));
+    expect(line).toMatch(/^pregate: warning: .*projects.acme-widget.pregate\.json is not read: this project now files under projects\/acme-widget-[0-9a-f]{8}; .*gstack-slug --adopt-legacy --from acme-widget \(/);
+    expect(warned.out.split('\n')[0]).toContain('pregate: policy origin/main@');
+    expect(warned.status).toBe(quiet.status);
+    const json = run(['--json']);
+    expect(json.err).toContain(line!);
+    expect(() => JSON.parse(json.out)).not.toThrow();
+
+    // Another project claims the old bucket: its policy is not offered here.
+    const owner = path.join(path.dirname(old), '.repo-identity');
+    fs.writeFileSync(owner, 'remote:github.com/other/widget\n');
+    expect(run().out).not.toContain('warning:');
+    fs.rmSync(owner);
+    expect(run().out).toContain(line!);
+
+    expect(slug('--adopt-legacy', '--from', 'acme-widget').status).toBe(0);
+    const adopted = run();
+    expect(adopted.out).toMatch(/^pregate: policy user .*projects.acme-widget-[0-9a-f]{8}.pregate\.json;/);
+    expect(adopted.out).not.toContain('warning:');
+
+    fs.rmSync(path.join(repo.home, 'projects', slug('--get', 'SLUG').out.trim(), 'pregate.json'));
+    expect(slug('--adopt-legacy', '--dismiss', 'acme-widget').status).toBe(0);
+    const dismissed = run();
+    expect(dismissed.out).toContain('(no .gstack/pregate.json)');
+    expect(dismissed.out).not.toContain('warning:');
+  }, 60_000);
+
   // Value: protects=a fix that says where to declare policy names the user file when it is the active policy, since an edit to the
   //   repo's .gstack/pregate.json is never read on a base that carries none; fails_when=the fix hardcodes .gstack/pregate.json;
   //   why_new=the user source is new; seam=none; no_claim=every fix string (strays, runner, remote_gate share ctx.configFile)

@@ -383,12 +383,15 @@ async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: 
   for (const line of kept) (json ? process.stderr : process.stdout).write(`${line}\n`);
   const blocking = file.checks.some(c => c.status === 'fail' || c.status === 'incomplete' || c.status === 'not_installed');
   const status = file.checks.some(c => c.status === 'incomplete' || c.status === 'not_installed') && !file.checks.some(c => c.status === 'fail') ? 'incomplete' : 'complete';
+  const former = ctx.formerUserPolicy;
+  const formerLine = former ? `pregate: warning: ${former.path} is not read: this project now files under projects/${path.basename(path.dirname(ctx.absentUserPolicy!))}; to use it again: gstack-slug --adopt-legacy --from ${former.slug} (to drop it: gstack-slug --adopt-legacy --dismiss ${former.slug})\n` : '';
   if (json) {
+    process.stderr.write(formerLine);
     process.stdout.write(JSON.stringify({ ...file, out: written, explain: rest.includes('--explain') ? ctx.explain : undefined, ok: !blocking, status }) + '\n');
     process.stderr.write(formatResult('pregate', status, written) + '\n');
     return blocking ? EXIT.fail : EXIT.ok;
   }
-  process.stdout.write(`pregate: policy ${ctx.configLabel}; registry ${ctx.registryLabel}; base ${ctx.baseRef}@${ctx.baseSha.slice(0, 12)}; ${ctx.touched.length} touched file(s); platform ${ctx.platform}\n`);
+  process.stdout.write(`pregate: policy ${ctx.configLabel}; registry ${ctx.registryLabel}; base ${ctx.baseRef}@${ctx.baseSha.slice(0, 12)}; ${ctx.touched.length} touched file(s); platform ${ctx.platform}\n${formerLine}`);
   process.stdout.write(renderTable(file));
   if (rest.includes('--explain')) { process.stdout.write('--- explain ---\n'); for (const line of ctx.explain) process.stdout.write(`${line}\n`); }
   for (const c of file.checks) {
