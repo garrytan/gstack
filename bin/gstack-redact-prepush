@@ -38,7 +38,8 @@
  *     suppressed; every push that carries entries lists what they suppressed.
  *   - The messages of the commits being pushed are scanned too
  *     (lib/commit-message-scan.ts): a credential, HIGH or MEDIUM, blocks;
- *     other private data warns. The allowlist does not apply: reword instead.
+ *     other private data, and a named value without a digit, warns. The
+ *     allowlist does not apply: reword instead.
  *   - GSTACK_REDACT_PREPUSH=skip → log + exit 0 (escape valve).
  *   - A repo with a `sealed` key in .gstack/pregate.json (base branch ∪ pushed
  *     commit): lib/sealed-guard.ts checks every commit the push publishes for

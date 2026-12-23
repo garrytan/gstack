@@ -16,10 +16,20 @@ export const isCredential = (f: Finding): boolean => f.tier === 'HIGH' || f.cate
 const PERSON_TRAILER = /^[A-Za-z][A-Za-z-]*-by: /;
 /** Trailers tools write whose name ends in "session" or whose path does, so env.kv reads the rest as that name's secret. */
 const TOOL_TRAILER = /^(?:Claude-Session: https:\/\/claude\.ai\/code\/session_\w+|Review-Finding: [\w./@-]+:\d+:[a-z-]+(?: reader=[\w-]+)?)\s*$/;
-/** What passes for a word or a name such as `GoogleAuthProvider`; random letters are longer or have capitals scattered in them. */
-const WORD = '[A-Za-z][a-z]{0,13}(?:[A-Z][a-z]{2,13}){0,2}(?:ations?|ings?)?';
-/** A whole subject such as `auth: centralize logic`: a topic and a sentence, not a secret named auth. A second name and value, a password, a body line or a lone value is never one. */
-const TOPIC_SUBJECT = new RegExp(`^(?:auth|cookie|key|session|token): ${WORD}(?:[-_/.,;]${WORD})?[.,;]? +[A-Za-z](?:[^=:]|://)*$`);
+/**
+ * Whether a finding stops the push. A named value without a digit only warns: `auth: centralize logic` and a letters-only password
+ * look the same. What follows it on the line is scanned again, since the engine reads `auth: rotated secret=<value>` as one finding.
+ */
+function refuses(f: Finding, line: string): boolean {
+  for (let at: Finding | undefined = f, rest = line; at;) {
+    if (at.id !== 'env.kv') return isCredential(at);
+    const value = /^[^\s'"]*/.exec(rest.slice(at.col - 1))![0];
+    if (!value || /\d/.test(value)) return true;
+    rest = rest.slice(at.col - 1 + value.length);
+    at = scan(rest).findings.filter(isCredential).sort((a, b) => a.col - b.col)[0];
+  }
+  return false;
+}
 
 /** Git without replace refs or grafts: a push sends the real history whatever those say. */
 function git(cwd: string, args: string[], input?: string): Buffer | null {
@@ -85,8 +95,7 @@ export function scanPushedMessages(cwd: string, push: { localSha: string; urls: 
     for (const f of result.findings) {
       const line = text[f.line - 1] ?? '';
       if (f.tier === 'LOW' || (f.id === 'pii.email' && PERSON_TRAILER.test(line)) || (f.id === 'env.kv' && TOOL_TRAILER.test(line))) continue;
-      const topic = f.id === 'env.kv' && f.line === 1 && TOPIC_SUBJECT.test(line);
-      (isCredential(f) && !topic ? found.secrets : found.other).push({ id: f.id, commit, line: f.line });
+      (refuses(f, line) ? found.secrets : found.other).push({ id: f.id, commit, line: f.line });
       if (found.secrets.at(-1)?.commit === commit) oldestIsRoot = root;
     }
   }

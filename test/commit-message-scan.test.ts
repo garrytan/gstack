@@ -90,20 +90,22 @@ describe('which commits are read', () => {
 });
 
 describe('what refuses', () => {
-  // Value: protects=a real credential refuses while a subject such as "auth: centralize logic" only warns; fails_when=ordinary conventional-commit subjects stop a push, or a named secret with a real value passes;
-  //   why_new=env.kv reads "auth: <word>" as a secret named auth; seam=the real scanner; no_claim=a token of 14 lowercase letters or fewer inside a sentence that starts with token:
-  test('a subject that opens with auth: or token: only warns; a named secret refuses, letters-only passwords included', () => {
+  // Value: protects=a value with a digit and every provider key refuse, while subjects such as "auth: centralize logic" only warn; fails_when=ordinary subjects stop a push, or a letters-only word hides a real secret later on its line;
+  //   why_new=env.kv reads "auth: <word>" as a secret named auth and stops there; seam=the real scanner; no_claim=a named secret made only of letters, which warns
+  test('a letters-only value warns; one with a digit refuses, even later on the same line', () => {
     const f = fixture();
-    for (const subject of ['auth: authentication middleware', 'auth: centralize logic', 'auth: deauthorization on logout', 'session: reauthentication prompt', 'auth: rate-limiting on login', 'token: revocation endpoint', 'session: GoogleAuthProvider, again']) {
-      f.commit(subject);
-      expect(named(f.check()), subject).toEqual([]);
-    }
-    expect(f.check().other.length).toBeGreaterThan(0);
-    f.git(['push', '-q', 'origin', 'main']);
     const letters = 'qzwkvhtr' + 'mplxgbnd';
-    for (const [message, line] of [[`Rotate\n\nadmin_password: ${'hV7q' + 'Zp2Lw9Xt'}`, 3], [`ADMIN_PASSWORD=${letters}`, 1], [`password: ${letters} for staging`, 1], [`token: ${letters}`, 1], [`token: ${letters} for staging`, 1], [`key: ${'hVqZpLw' + 'XtRbNc'} for staging`, 1], [`Rotate\n\nauth: ${letters} for staging`, 3], ['token: ' + 'hV7q' + 'Zp2Lw9Xt for staging', 1], ...['update config/secret=', 'centralize config/secret=', 'centralize password: ', 'centralize secret='].map(rest => [`auth: ${rest}${'hV7q' + 'Zp2Lw9Xt'}`, 1] as const)] as const) {
+    for (const message of ['auth: authentication middleware', 'auth: centralize logic: part two', 'auth: reauthentication', 'auth: sign-in/sign-out flow', 'session: GoogleAuthProvider, again', 'Rotate\n\ntoken: revocation endpoint', `ADMIN_PASSWORD=${letters}`]) {
+      const quiet = f.commit(message);
+      expect(named(f.check()), message).toEqual([]);
+      expect(f.check().other.map(x => `${x.commit} ${x.id}`), message).toContain(`${quiet} env.kv`);
+    }
+    f.git(['push', '-q', 'origin', 'main']);
+    const value = 'hV7q' + 'Zp2Lw9Xt';
+    for (const [message, line, id] of [[`Rotate\n\nadmin_password: ${value}`, 3, 'env.kv'], [`token: ${value} for staging`, 1, 'env.kv'], [`auth: rotate ${AWS}`, 1, 'aws.access_key'],
+      ...['update config/secret=', 'centralize config/secret=', 'centralize password: ', 'centralize secret=', 'centralize password: documentation secret='].map(rest => [`auth: ${rest}${value}`, 1, 'env.kv'] as const)] as const) {
       const bad = f.commit(message);
-      expect([...new Set(named(f.check()))]).toEqual([`${bad} ${line} env.kv`]);
+      expect([...new Set(named(f.check()))], message.replace(value, '<value>')).toEqual([`${bad} ${line} ${id}`]);
       f.git(['push', '-q', 'origin', 'main']);
     }
   });
