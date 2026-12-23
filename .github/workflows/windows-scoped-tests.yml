@@ -58,7 +58,7 @@ permissions:
 
 jobs:
   windows-scope:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       files: ${{ steps.select.outputs.files }}
@@ -195,7 +195,7 @@ jobs:
   windows-scoped-tests:
     needs: [windows-scope, windows-scoped-shard]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Pass when nothing is in scope, else require the Windows job

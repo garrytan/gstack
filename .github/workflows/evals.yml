@@ -166,7 +166,7 @@ jobs:
   # `bisect` once crew/scripts/train-gate.ts has validated their inputs. A refused
   # dispatch fails here, before any paid work.
   route:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     if: github.actor != 'dependabot[bot]'
     timeout-minutes: 30
     permissions:
@@ -521,7 +521,7 @@ jobs:
   # screening selection and its estimated cost, for free; the train's full
   # gate covers every merge. Without a train block it never runs.
   screen-summary:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     needs: [route]
     if: needs.route.outputs.mode == 'pr-summary' && github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 10

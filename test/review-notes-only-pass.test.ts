@@ -4,7 +4,7 @@
  * still open (skipped, gate open, no action) keeps the claimed status. A row whose tree moved during
  * the pass names that cause and the cheapest repair.
  */
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, test, expect, beforeAll, beforeEach, afterAll, afterEach } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -15,12 +15,24 @@ import { reviewFreshness } from '../lib/review-evidence';
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-review-log');
 
+// Each logger call hashes the whole working tree it runs in, so the calls run in a one-file repository instead of this checkout.
+let repo: string;
+beforeAll(() => {
+  repo = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-notes-only-repo-'));
+  fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 1;\n');
+  for (const args of [['init', '-q', '-b', 'main'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'base']]) {
+    const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8', timeout: 30_000 });
+    if (r.status !== 0) throw new Error(r.stderr);
+  }
+});
+afterAll(() => { fs.rmSync(repo, { recursive: true, force: true }); });
+
 let home: string;
 beforeEach(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-notes-only-')); });
 afterEach(() => { fs.rmSync(home, { recursive: true, force: true }); });
 
 function run(args: string[]) {
-  const r = spawnSync(BIN, args, { cwd: ROOT, encoding: 'utf8', timeout: 60_000, env: { ...process.env, GSTACK_HOME: home, GSTACK_SESSION_KIND: 'unattended' } });
+  const r = spawnSync(BIN, args, { cwd: repo, encoding: 'utf8', timeout: 60_000, env: { ...process.env, GSTACK_HOME: home, GSTACK_SESSION_KIND: 'unattended' } });
   return { code: r.status, err: r.stderr, out: r.stdout };
 }
 function lastRow(): any {
@@ -159,15 +171,15 @@ describe('a notes-only /ship review pass (GST-430)', () => {
       gate: 'RH-15', gate_id: 'g-int-file', action: 'kept', reason: 'interactive attempt on derived file',
     }) + '\n');
     const intEnv = { ...process.env, GSTACK_HOME: home, GSTACK_SESSION_KIND: '', OPENCLAW_SESSION: '', GSTACK_HEADLESS: '', CLAUDE_CODE_ENTRYPOINT: 'cli', CODEX_CI: '', CI: '', GITHUB_ACTIONS: '' };
-    const token = spawnSync(BIN, ['--start', 'review'], { cwd: ROOT, env: intEnv, encoding: 'utf8', timeout: 60_000 }).stdout.trim();
+    const token = spawnSync(BIN, ['--start', 'review'], { cwd: repo, env: intEnv, encoding: 'utf8', timeout: 60_000 }).stdout.trim();
     const logged = spawnSync(BIN, [
       JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: '2026-10-31T00:00:00Z', completed: true, converged: true }),
       '--findings', file, '--finish', token,
-    ], { cwd: ROOT, env: intEnv, encoding: 'utf8', timeout: 60_000 });
+    ], { cwd: repo, env: intEnv, encoding: 'utf8', timeout: 60_000 });
     expect(logged.status, logged.stderr).toBe(0);
     const row = lastRow();
     expect([row.status, row.findings_open, row.findings_resolved]).toEqual(['issues_open', 1, 0]);
-    const readOut = spawnSync(path.join(ROOT, 'bin', 'gstack-review-read'), [], { cwd: ROOT, env: intEnv, encoding: 'utf8', timeout: 60_000 });
+    const readOut = spawnSync(path.join(ROOT, 'bin', 'gstack-review-read'), [], { cwd: repo, env: intEnv, encoding: 'utf8', timeout: 60_000 });
     expect(readOut.status, readOut.stderr).toBe(0);
     const readRow = JSON.parse(readOut.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').at(-1)!);
     expect(readRow.findings_unread).toBeUndefined();

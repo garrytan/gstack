@@ -36,7 +36,7 @@ jobs:
     name: Plain title
     # No job-level if: every event, a base change included, reruns the title
     # check, because a skipped run would count as passing over a broken one.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # A newer event for the same PR cancels the older run.
     concurrency:
