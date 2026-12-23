@@ -478,7 +478,7 @@ CALLER_PID=$(gstack_harness_pid "$PPID")
   # The fast-forward targets the exact revision whose requirement was read.
   # Setup runs `bun` from this PATH, so that is the binary checked; a
   # version it cannot read holds too (bun-version-unreadable, #3195).
-  INCOMING="" HELD=""
+  INCOMING="" HELD="" UNRELEASED=""
   if [ "$PULL_EXIT" -eq 0 ]; then
     if [ "$CHANNEL" = stable ]; then
       INCOMING=$(git -C "$GSTACK_DIR" rev-parse --verify 'refs/remotes/origin/stable^{commit}' 2>"${PULL_ERR_FILE:-/dev/null}") || PULL_EXIT=1
@@ -497,7 +497,10 @@ CALLER_PID=$(gstack_harness_pid "$PPID")
             bash -c 'git -C "$1" ls-remote --tags origin "$3" 2>"${2:-/dev/null}"' _ "$GSTACK_DIR" "$PULL_ERR_FILE" "$GSTACK_RELEASE_TAGS")
           PULL_EXIT=$?
           if [ "$PULL_EXIT" -eq 0 ] && ! gstack_release_tagged "$INCOMING" "$RELEASE_TAGS"; then
-            HELD="stable-not-released: $(gstack_unreleased_note "$(head -1 "$GSTACK_DIR/VERSION" 2>/dev/null)" "$INCOMING" "$(git -C "$GSTACK_DIR" config --get remote.origin.url 2>/dev/null)")"
+            UNRELEASED="stable-not-released: $(gstack_unreleased_note "$(head -1 "$GSTACK_DIR/VERSION" 2>/dev/null)" "$INCOMING" "$(git -C "$GSTACK_DIR" config --get remote.origin.url 2>/dev/null)")"
+            UNRELEASED=$(ff_flatten "$UNRELEASED" 300)
+            # Nothing to move to, but a setup owed for this revision still runs.
+            INCOMING=$OLD_HEAD
           fi
         fi
       fi
@@ -552,7 +555,7 @@ CALLER_PID=$(gstack_harness_pid "$PPID")
   date +%s > "$THROTTLE_FILE" 2>/dev/null
 
   P_STAGES="$(pending_get stages)"; P_FROM="$(pending_get from)"; P_REASON="$(pending_get reason)"
-  P_FAILURES="$(pending_get failures)"; P_NEXT="$(pending_get next)"; P_PULL=""
+  P_FAILURES="$(pending_get failures)"; P_NEXT="$(pending_get next)"; P_PULL="$UNRELEASED"
   case "$P_FAILURES" in ''|*[!0-9]*) P_FAILURES=0 ;; esac
   case "$P_NEXT" in ''|*[!0-9]*) P_NEXT=0 ;; esac
 
@@ -647,8 +650,9 @@ CALLER_PID=$(gstack_harness_pid "$PPID")
     fi
   else
     pending_save
-    [ -n "$P_STAGES" ] || log_entry "UP_TO_DATE head=$OLD_HEAD"
+    [ -n "$P_STAGES$P_PULL" ] || log_entry "UP_TO_DATE head=$OLD_HEAD"
   fi
+  [ -z "$UNRELEASED" ] || log_entry "HELD $UNRELEASED"
 # The detached subshell must own its stdio: it inherits the session hook's
 # pipes, and once the hook exits and the caller closes them, any child that
 # writes (git pull's autostash notice, setup output) dies of SIGPIPE —

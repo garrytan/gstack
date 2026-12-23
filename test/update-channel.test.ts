@@ -441,6 +441,24 @@ describe.skipIf(process.platform === 'win32')('an install moves to stable only w
     }, 60_000);
   }
 
+  // Value: protects=an install whose last setup failed still gets it finished while the updater holds an unreleased commit; fails_when=the hold exits before the
+  //   pending-stage retry, so an install that updates from a copy without release tags keeps half-installed skills for good; why_new=a hold that can outlast every
+  //   other; seam=the fixture's setup stub; no_claim=-
+  test('a setup owed for the current revision is still finished while an untagged commit is held', async () => {
+    const w = world({ tag: null });
+    const pending = path.join(w.state, 'session-update-pending');
+    fs.writeFileSync(pending, 'stages=setup\nfrom=0.9.0\nfailures=1\nnext=0\nreason=./setup exited 1\npull=\n');
+    runHook(w);
+    const log = await updaterLog(w, /HELD|PULL_FAILED/);
+    expect(log).toContain('RETRY_PENDING stages=setup attempt=2');
+    expect(log).toContain('HELD stable-not-released: ' + NOTE(w));
+    expect(w.head()).toBe(w.shas.A);
+    expect(fs.readFileSync(path.join(w.base, 'setup-calls'), 'utf8').trim().split('\n')).toHaveLength(1);
+    const saved = fs.readFileSync(pending, 'utf8');
+    expect(saved).toStartWith('stages=\n');
+    expect(saved).toContain('pull=stable-not-released: ' + NOTE(w));
+  });
+
   test('the main channel never asks for a tag', async () => {
     const w = world({ tag: null });
     fs.writeFileSync(w.channel, 'main');

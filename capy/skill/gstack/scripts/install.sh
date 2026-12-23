@@ -131,7 +131,7 @@ prune_shallow_tags() {
   done < <(git -C "$1" for-each-ref --format='%(refname) %(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)' 'refs/tags/*' 2>/dev/null)
 }
 channel_stable() {
-  local ver
+  local ver tags
   stable_below_min=""
   [ "${GSTACK_UPDATE_CHANNEL:-}" = stable ] || return 1
   if ! bounded git -C "$1" fetch --no-tags --quiet ${3:+"$3"} origin stable 2>/dev/null; then
@@ -144,7 +144,11 @@ channel_stable() {
     stable_below_min=1
     return 1
   fi
-  if ! gstack_release_tagged "$stable_sha" "$(bounded git -C "$1" ls-remote --tags origin "$GSTACK_RELEASE_TAGS" 2>/dev/null)"; then
+  if ! tags=$(bounded git -C "$1" ls-remote --tags origin "$GSTACK_RELEASE_TAGS" 2>/dev/null); then
+    echo "gstack-capy-skill: channel stable, but reading origin's release tags failed; following main"
+    return 1
+  fi
+  if ! gstack_release_tagged "$stable_sha" "$tags"; then
     echo "gstack-capy-skill: the newest commit on the stable branch ($(printf '%s' "$stable_sha" | cut -c1-9)) has no release tag, so it is not a release; following main"
     return 1
   fi
@@ -288,6 +292,12 @@ else
     fi
     echo "gstack-capy-skill: upgraded $installed -> $(head -1 "$root/VERSION")"
     export GSTACK_CAPY_UPGRADED_FROM="$installed"
+  fi
+  # A checkout from before the release check takes whatever it is handed: hand it itself.
+  if [ -n "$unreleased" ] && ! grep -q gstack_release_tagged "$root/bin/gstack-capy-session" 2>/dev/null \
+     && ! git -C "$root" merge-base --is-ancestor "$target_sha" HEAD 2>/dev/null; then
+    echo "gstack-capy-skill: gstack stays on ${installed:-unknown} because the newest commit on the stable branch ($(printf '%s' "$target_sha" | cut -c1-9)) has no release tag, so it is not a release"
+    target_sha=$(git -C "$root" rev-parse HEAD) remote_version="$installed"
   fi
 fi
 

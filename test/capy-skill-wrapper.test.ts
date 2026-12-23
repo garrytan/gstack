@@ -67,9 +67,11 @@ const UPGRADE_DEPS = [
  * unless tagged is false. configStable: B and later
  * carry a bin/gstack-config stub whose update_channel is stable (a machine whose
  * own config, or team mode, would follow the release). nextAgeHours: C's commit
- * date that many hours ago (a checkout at B is that stale).
+ * date that many hours ago (a checkout at B is that stale). session: B predates
+ * the release check, with this bin/gstack-capy-session ('unchecked': today's
+ * without the check).
  */
-function fixture(opts: { minWrapper?: number; cloneAt?: 'A' | 'B'; next?: boolean; stable?: 'A' | 'B' | 'C'; tagged?: boolean; configStable?: boolean; nextAgeHours?: number } = {}) {
+function fixture(opts: { minWrapper?: number; cloneAt?: 'A' | 'B'; next?: boolean; stable?: 'A' | 'B' | 'C'; tagged?: boolean; configStable?: boolean; nextAgeHours?: number; session?: string } = {}) {
   const host = capyHost({ systemBun: '1.4.2' });
   hosts.push(host);
   const git = (args: string[], cwd: string, extra: Record<string, string> = {}) => {
@@ -98,6 +100,10 @@ function fixture(opts: { minWrapper?: number; cloneAt?: 'A' | 'B'; next?: boolea
     if (fs.existsSync(path.join(REPO, rel))) write(path.join(seed, rel), fs.readFileSync(path.join(REPO, rel), 'utf8'), 0o755);
   }
   write(path.join(seed, 'bin/gstack-capy-install'), STUB_INSTALLER, 0o755);
+  if (opts.session) for (const rel of ['bin/gstack-capy-session', 'bin/gstack-upgrade']) {
+    const file = path.join(seed, rel);
+    write(file, rel === 'bin/gstack-capy-session' && opts.session !== 'unchecked' ? opts.session : fs.readFileSync(file, 'utf8').replaceAll('gstack_release_tagged', ':'), 0o755);
+  }
   if (opts.configStable) write(path.join(seed, 'bin/gstack-config'), '#!/usr/bin/env bash\n[ "$1 $2" = "get update_channel" ] && echo stable\nexit 0\n', 0o755);
   git(['add', '-A'], seed);
   git(['commit', '-qm', 'B'], seed);
@@ -570,10 +576,38 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
     expect(clone.stdout).toContain(`the newest commit on the stable branch (${fresh.b.slice(0, 9)}) has no release tag, so it is not a release; following main`);
     expect(fresh.git(['rev-parse', 'HEAD'])).toBe(fresh.c);
 
+    const shim = path.join(fresh.host.base, 'shim');
+    const realGit = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', env: fresh.host.env, timeout: 10_000 }).stdout.trim();
+    write(path.join(shim, 'git'), `#!/usr/bin/env bash\ncase " $* " in *" ls-remote --tags "*) exit 128 ;; esac\nexec "${realGit}" "$@"\n`, 0o755);
+    fs.rmSync(fresh.root, { recursive: true, force: true });
+    const unread = fresh.run(['--for', 'autoplan'], { PATH: `${shim}:${fresh.host.env.PATH}` });
+    expect(unread.status, unread.stdout + unread.stderr).toBe(0);
+    expect(unread.stdout).toContain("channel stable, but reading origin's release tags failed; following main");
+    expect(unread.stdout).not.toContain('not a release');
+
     spawnSync('git', ['--git-dir', f.bare, 'tag', '-a', '-m', 'v1.0.2', 'v1.0.2', f.c], { env: f.host.env, timeout: 30_000 });
     const released = f.run(['--for', 'autoplan']);
     expect(released.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
+  }, 60_000);
+
+  // Value: protects=a Capy checkout from before the release check, whose own session and gstack-upgrade would take an untagged commit: the wrapper hands it none;
+  //   fails_when=the wrapper passes the untagged commit on; why_new=only the wrapper can protect a checkout that predates the check; seam=B's session and helper
+  //   with the check removed; no_claim=Drive copies older than wrapper 7
+  test('a checkout from before the release check is not handed an untagged stable commit, and takes it once tagged', () => {
+    for (const session of ['unchecked', LEGACY_SESSION_PRE_V6]) {
+      const f = fixture({ cloneAt: 'B', stable: 'C', tagged: false, session });
+      const r = f.run(['--for', 'autoplan']);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toContain(`gstack-capy-skill: gstack stays on 1.0.1 because the newest commit on the stable branch (${f.c.slice(0, 9)}) has no release tag, so it is not a release`);
+      expect(r.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+      expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
+
+      spawnSync('git', ['--git-dir', f.bare, 'tag', '-a', '-m', 'v1.0.2', 'v1.0.2', f.c], { env: f.host.env, timeout: 30_000 });
+      const released = f.run(['--for', 'autoplan']);
+      expect(released.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
+      expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
+    }
   }, 60_000);
 
   // Value: protects=when origin/stable sits below origin/main's supported minimum, default stable falls back to main for
@@ -1074,7 +1108,7 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
       const seed = path.join(f.host.base, 'seed');
       write(path.join(seed, 'VERSION'), '1.0.3\n');
       spawnSync('git', ['commit', '-qam', 'D'], { cwd: seed, env: f.host.env, timeout: 30_000 });
-      spawnSync('git', ['push', '-q', f.bare, 'main', `${f.c}:refs/heads/stable`], { cwd: seed, env: f.host.env, timeout: 30_000 });
+      spawnSync('git', ['push', '-q', f.bare, 'main', `${f.c}:refs/heads/stable`, `${f.c}:refs/tags/v1.0.2`], { cwd: seed, env: f.host.env, timeout: 30_000 });
 
       const nextCutChk = f.run(['--check', '--for', 'autoplan']);
       expect(nextCutChk.status, nextCutChk.stdout + nextCutChk.stderr).toBe(0);
