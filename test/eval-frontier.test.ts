@@ -60,7 +60,7 @@ const sync = Bun.YAML.parse(readFileSync(new URL('../.github/workflows/sync-eval
 test('the reusable job has no provider secrets, checkout, PR trigger or merge authority step', () => {
   expect(Object.keys(sync.on)).toEqual(['workflow_call']);
   expect(sync.permissions).toEqual({ contents: 'write', 'pull-requests': 'write' });
-  expect(sync.jobs.sync.if).toBe("github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')");
+  expect(sync.jobs.sync.if).toBe("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'");
   expect(JSON.stringify(sync)).not.toMatch(/checkout@|secrets\.|\/merge\b|force-with-lease/);
 });
 
@@ -73,8 +73,12 @@ current = json.loads(os.environ['CURRENT'])
 def run(mode):
     calls = []
     here = mode == 'upstream'
-    os.environ['GITHUB_REPOSITORY'] = 'garrytan/gstack' if here else 'garrytan/gbrain-evals'
-    os.environ['ROSTER_PATH'] = 'lib/eval-frontier.json' if here else 'eval/runner/frontier-models.json'
+    gbrain = mode in ('master', 'nondefault')
+    default = 'master' if gbrain else 'main'
+    repo = 'garrytan/gbrain' if gbrain else 'garrytan/gstack' if here else 'garrytan/gbrain-evals'
+    os.environ['GITHUB_REPOSITORY'] = repo
+    os.environ['GITHUB_REF'] = 'refs/heads/' + ('main' if mode == 'nondefault' else default)
+    os.environ['ROSTER_PATH'] = 'src/core/eval/frontier-models.json' if gbrain else 'lib/eval-frontier.json' if here else 'eval/runner/frontier-models.json'
     if here:
         proposal = json.loads(json.dumps(current))
         proposal['models']['anthropic/opus'] = 'claude-opus-6'
@@ -82,19 +86,23 @@ def run(mode):
     def request(args, input=None):
         route = args[2]
         if args[1] == 'pr':
+            assert args[args.index('--base')+1] == default
             return b'[{"isCrossRepository":false,"headRefName":"bot/eval-frontier-older"}]' if mode == 'open' else b'[]'
+        if route == 'repos/' + repo: return json.dumps(dict(default_branch=default))
+        assert mode != 'nondefault', route
         if input:
             data = json.loads(input)
             calls.append((route,data))
         if '/contents/' in route:
             item = json.loads(json.dumps(current))
-            if 'gbrain-evals' in route:
+            if not here and route.startswith('repos/' + repo + '/'):
                 item['models']['particle/low-cost'] = 'particle-1'
             elif not here and mode != 'same':
+                assert route == 'repos/garrytan/gstack/contents/lib/eval-frontier.json?ref=main'
                 item['models']['anthropic/opus'] = {'invalid':'bad\\ncommand', 'wrong':'gemini-5-neon',
                     'downgrade':'claude-opus-5-5'}.get(mode, 'claude-opus-6')
             return json.dumps(dict(type='file', size=500, content=base64.b64encode(json.dumps(item).encode()).decode()))
-        if route.endswith('commits/main'): return b'{"sha":"base","commit":{"tree":{"sha":"tree"}}}'
+        if route.endswith('commits/' + default): return b'{"sha":"base","commit":{"tree":{"sha":"tree"}}}'
         if 'matching-refs' in route and mode == 'taken': return b'[{"ref":"another","object":{"sha":"other"}}]'
         if 'matching-refs' in route or 'state=closed' in route: return b'[]'
         if route.endswith('pulls'): return b'{"html_url":"created"}'
@@ -103,18 +111,18 @@ def run(mode):
     try:
         exec(code, {})
     except SystemExit as stopped:
-        assert bool(stopped.code) == (mode in ('invalid', 'wrong', 'downgrade', 'taken')), mode
-    if mode == 'update' or here:
+        assert bool(stopped.code) == (mode in ('invalid', 'wrong', 'downgrade', 'taken', 'nondefault')), mode
+    if mode in ('update', 'master') or here:
         assert [r.split('/')[-1] for r,_ in calls] == ['trees','commits','refs','pulls']
         files = calls[0][1]['tree']
         assert len(files) == 1 and files[0]['path'] == os.environ['ROSTER_PATH']
         models = json.loads(files[0]['content'])['models']
         assert models['anthropic/opus'] == 'claude-opus-6'
         if not here: assert models['particle/low-cost'] == 'particle-1'
-        assert calls[3][1]['base'] == 'main'
+        assert calls[3][1]['base'] == default
     elif mode == 'taken': assert len(calls) == 1 and calls[0][0].endswith('/trees')
     else: assert not calls, mode
-for mode in ('same','open','invalid','wrong','downgrade','taken','update','upstream'): run(mode)
+for mode in ('master','nondefault','same','open','invalid','wrong','downgrade','taken','update','upstream'): run(mode)
 `;
   const result = spawnSync('python3', ['-I', '-c', harness], { timeout: 10_000, encoding: 'utf8', input: script,
     env: { PATH: process.env.PATH, GITHUB_SHA: 'base', CURRENT: JSON.stringify(roster), GITHUB_STEP_SUMMARY: '/dev/null' } });

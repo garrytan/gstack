@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   sync:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -41,8 +41,8 @@ jobs:
           if allowed.get(repo) != path:
               raise SystemExit('Unexpected repository or roster path')
 
-          def api(route, **data):
-              args = ['gh', 'api', 'repos/' + repo + '/' + route]
+          def api(route='', **data):
+              args = ['gh', 'api', 'repos/' + repo + ('/' + route if route else '')]
               if data:
                   args += ['--method', 'POST', '--input', '-']
               return json.loads(subprocess.check_output(args, input=json.dumps(data).encode() if data else None))
@@ -52,9 +52,12 @@ jobs:
                   raise SystemExit('Expected a small JSON file')
               return json.loads(base64.b64decode(file['content']))
 
-          base = api('commits/main')
+          default = api()['default_branch']
+          if os.environ['GITHUB_REF'] != 'refs/heads/' + default:
+              raise SystemExit('Only the default branch can propose eval models')
+          base = api('commits/' + default)
           if base['sha'] != os.environ['GITHUB_SHA']:
-              raise SystemExit('main changed since this run started; use a fresh run')
+              raise SystemExit(default + ' changed since this run started; use a fresh run')
           local = roster(api('contents/' + path + '?ref=' + base['sha']))
           if repo == 'garrytan/gstack':
               upstream = json.loads(os.environ['PROPOSAL'])
@@ -93,7 +96,7 @@ jobs:
           branch = 'bot/eval-frontier-' + hashlib.sha256(content.encode()).hexdigest()[:16]
           owner = repo.split('/')[0]
           existing = json.loads(subprocess.check_output(['gh', 'pr', 'list', '--repo', repo, '--state', 'open',
-              '--base', 'main', '--limit', '1000', '--json', 'headRefName,isCrossRepository']))
+              '--base', default, '--limit', '1000', '--json', 'headRefName,isCrossRepository']))
           if any(not p['isCrossRepository'] and p['headRefName'].startswith('bot/eval-frontier-') for p in existing):
               print('An eval model update is already open.')
               exit(0)
@@ -114,5 +117,5 @@ jobs:
           else:
               sha = api('git/commits', message=title, tree=tree, parents=[base['sha']])['sha']
               api('git/refs', ref='refs/heads/' + branch, sha=sha)
-          print(api('pulls', base='main', head=branch, title=title, body=body)['html_url'])
+          print(api('pulls', base=default, head=branch, title=title, body=body)['html_url'])
           PY
