@@ -1,6 +1,6 @@
 /**
  * Zero-loss replay for the security-first order: money, gate, auth and secret findings
- * surface from the red team in Pass 1, before the outside voice, Round 2 and PR_ROUND_CAP,
+ * surface from the red team in Pass 1, before the outside voice, Round 2 and REVIEW_STOPPED,
  * and an older targeted manifest or ledger still reads.
  */
 import { afterAll, describe, expect, test } from 'bun:test';

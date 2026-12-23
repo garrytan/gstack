@@ -162,7 +162,7 @@ Put the lines that apply into every brief you write:
 - **/gstack-ship runs in the PR's own thread.** The thread follows `ship/DRIVER.md` itself and starts only the reviewers as
   subagents; it never starts a subagent to run /gstack-ship. Raising an explicit brief `--token-cap` needs authorization.
 - **Name the PR on every reader.** Include `#<n>` in every review subagent title so observational scans can attribute
-  review work cleanly (convergence policy governs review rounds; never impose an arbitrary round cap).
+  review work cleanly (never impose a round cap).
 - **Keep standing threads clean.** An automation gets a fresh thread per run that archives itself, or a slower
   schedule, instead of waking a standing thread unnecessarily.
 - **Diagnose before retrying.** Never rerun an unchanged failing run until green; preserve the original failure

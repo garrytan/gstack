@@ -177,7 +177,7 @@ const docsOnly = (pr: string) => (work: string) => { fs.rmSync(path.join(work, `
 const stops = (body: string) => receiptRuns(body).filter(r => r.mark === 'stop');
 
 describe('a hold typed on one machine stops every machine', () => {
-  const HOLDS = ['stop_stale_revision: owner rejected this ship', 'stop_evidence_incomplete: customer data exposed', 'stop_risk_escalation: customer data exposed', 'stop_risk_escalation: waiting for the owner', 'stop_stale_revision: launch paused by the board', 'stop_risk_escalation: security incident, freeze this', 'stop_evidence_incomplete: privacy review pending', 'PR_ROUND_CAP: owner hold', 'PR_ROUND_CAP owner said STOP, do not ship', 'PR_ROUND_CAP: security incident, customer data exposed', 'PR_ROUND_CAP: owner rejected this ship', 'owner hold'];
+  const HOLDS = ['stop_stale_revision: owner rejected this ship', 'stop_evidence_incomplete: customer data exposed', 'stop_risk_escalation: customer data exposed', 'stop_risk_escalation: waiting for the owner', 'stop_stale_revision: launch paused by the board', 'stop_risk_escalation: security incident, freeze this', 'stop_evidence_incomplete: privacy review pending', 'REVIEW_STOPPED: owner hold', 'REVIEW_STOPPED owner said STOP, do not ship', 'REVIEW_STOPPED: security incident, customer data exposed', 'REVIEW_STOPPED: owner rejected this ship', 'owner hold'];
 
   test('the marker locks, names the time and a matching id, and never holds the text', () => {
     for (const reason of HOLDS) {
@@ -191,7 +191,7 @@ describe('a hold typed on one machine stops every machine', () => {
       expect(isTypedStop({ source: 'stop', reason })).toBe(true);
       expect(holdsNotIn(body, [hold])).toEqual([]);
     }
-    expect(isTypedStop({ source: 'stop', reason: 'PR_ROUND_CAP' })).toBe(false);
+    expect(isTypedStop({ source: 'stop', reason: 'REVIEW_STOPPED' })).toBe(false);
   });
 
   test('the marker goes where every machine reads it, beside no example, and names no private run', () => {
@@ -222,7 +222,7 @@ describe('a hold typed on one machine stops every machine', () => {
     fx.repo.git('checkout', '-q', 'pr-60');
     const author = authorMachine(fx, pin);
     expect(land(fx, pr, pin, ['--dry-run']).status).toBe(EXIT.ok);
-    const held = typeHold(fx, author, 'PR_ROUND_CAP: customer data exposed');
+    const held = typeHold(fx, author, 'REVIEW_STOPPED: customer data exposed');
     expect(held.err).toContain('HOLD_SHARED: PR #60 shows owner hold hold-');
     expect(held.status).toBe(EXIT.ok);
     const body = fx.read().prs[pr].body as string;

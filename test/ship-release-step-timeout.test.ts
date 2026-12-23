@@ -123,8 +123,8 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     const f = fx({ '.gstack/pregate.json': policyText({ step_timeout_s: 2 }) });
     ready(f);
     const finished = path.join(f.root, 'hook-finished');
-    fs.writeFileSync(path.join(f.work, '.git/hooks/pre-push'), `#!/bin/sh\nsleep 8\ntouch '${finished}'\n`, { mode: 0o755 });
-    const stopped = (source: string | RegExp, seconds: number) => new RegExp(`git push ran past its ${seconds} s budget \\(${typeof source === 'string' ? esc(source) : source.source}\\) and was stopped, with any pre-push hook it started; the remote does not have this commit yet: rerun push with --step-timeout <s> above ${seconds}`);
+    fs.writeFileSync(path.join(f.work, '.git/hooks/pre-push'), `#!/bin/sh\necho 'waiting for the database' >&2\nsleep 8\ntouch '${finished}'\n`, { mode: 0o755 });
+    const stopped = (source: string | RegExp, seconds: number) => new RegExp(`git push ran past its ${seconds} s budget \\(${typeof source === 'string' ? esc(source) : source.source}\\) and was stopped, with any pre-push hook it started; origin does not show this commit yet; it last printed: waiting for the database: rerun push with --step-timeout <s> above ${seconds}`);
     const viaFlag = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '4']);
     expect(viaFlag.status, viaFlag.stdout).toBe(3);
     expect(lineOf(viaFlag.stdout, 'STOP')).toMatch(stopped('--step-timeout', 4));
@@ -174,6 +174,16 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     f.git('branch', '--unset-upstream', 'feat'); f.git('update-ref', '-d', 'refs/remotes/origin/feat');
     const rerun = f.run(RELEASE, ['push', '--branch', 'feat']);
     expect(lineOf(rerun.stdout, 'PUSH')).toMatch(/^PUSH: already_pushed /);
+    expect(upstream()).toBe('origin/feat');
+    // A link whose fetch failed is named and leaves the branch config set, so the next rerun must still notice the missing tracking ref.
+    f.git('update-ref', '-d', 'refs/remotes/origin/feat');
+    const lock = path.join(f.work, '.git/refs/remotes/origin/feat.lock');
+    fs.mkdirSync(path.dirname(lock), { recursive: true }); fs.writeFileSync(lock, '');
+    const blocked = f.run(RELEASE, ['push', '--branch', 'feat']);
+    expect(lineOf(blocked.stdout, 'PUSH')).toMatch(/^PUSH: already_pushed /);
+    expect(lineOf(blocked.stdout, 'UPSTREAM')).toContain('origin/feat was not updated here');
+    fs.rmSync(lock);
+    expect(f.run(RELEASE, ['push', '--branch', 'feat']).stdout).not.toContain('UPSTREAM:');
     expect(upstream()).toBe('origin/feat');
   });
 

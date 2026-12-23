@@ -2684,8 +2684,7 @@ cannot repair it.
 until every reviewer in it has returned and its row is logged. If the mid-pass change was
 your own fix to that pass's findings, log the pass with `"converged":false` and the fix
 as `"action":"fixed"`. `gstack-review-plan` then picks the repeat, never a fix-check since GST-3562: a fix
-after round 1 gets a full round 2 on the range, and past two rounds the branch dispatch
-gate stops with `PR_ROUND_CAP` for Captain/owner disposition. Step 11.5 binds that pass's record. Rerun Step 11's native pass on the same frozen tree.
+gets a full pass on the range. Step 11.5 binds that pass's record. Rerun Step 11's native pass on the same frozen tree.
 
 **Expected result.** `gstack-review-read` shows both records at one tree with
 `review_freshness` `CURRENT`, and Step 11.5 continues to Step 12.
@@ -4677,7 +4676,7 @@ matching section in the crew guide.
 
 <a id="policy-containment"></a>[`policy-containment`](../crew/docs/troubleshooting.md#policy-containment) · <a id="policy-exists"></a>[`policy-exists`](../crew/docs/troubleshooting.md#policy-exists) · <a id="policy-floor-above-stable"></a>[`policy-floor-above-stable`](../crew/docs/troubleshooting.md#policy-floor-above-stable) · <a id="policy-gstack-too-old"></a>[`policy-gstack-too-old`](../crew/docs/troubleshooting.md#policy-gstack-too-old) · <a id="policy-invalid"></a>[`policy-invalid`](../crew/docs/troubleshooting.md#policy-invalid) · <a id="policy-source-unavailable"></a>[`policy-source-unavailable`](../crew/docs/troubleshooting.md#policy-source-unavailable)
 
-<a id="pr-round-cap"></a>[`pr-round-cap`](../crew/docs/troubleshooting.md#pr-round-cap) · <a id="pr-shots-identical"></a>[`pr-shots-identical`](../crew/docs/troubleshooting.md#pr-shots-identical) · <a id="pr-shots-input-not-found"></a>[`pr-shots-input-not-found`](../crew/docs/troubleshooting.md#pr-shots-input-not-found) · <a id="pr-shots-input-refused"></a>[`pr-shots-input-refused`](../crew/docs/troubleshooting.md#pr-shots-input-refused) · <a id="pr-shots-render-failed"></a>[`pr-shots-render-failed`](../crew/docs/troubleshooting.md#pr-shots-render-failed) · <a id="pregate-config-invalid"></a>[`pregate-config-invalid`](../crew/docs/troubleshooting.md#pregate-config-invalid)
+<a id="review-stopped"></a>[`review-stopped`](../crew/docs/troubleshooting.md#review-stopped) · <a id="pr-shots-identical"></a>[`pr-shots-identical`](../crew/docs/troubleshooting.md#pr-shots-identical) · <a id="pr-shots-input-not-found"></a>[`pr-shots-input-not-found`](../crew/docs/troubleshooting.md#pr-shots-input-not-found) · <a id="pr-shots-input-refused"></a>[`pr-shots-input-refused`](../crew/docs/troubleshooting.md#pr-shots-input-refused) · <a id="pr-shots-render-failed"></a>[`pr-shots-render-failed`](../crew/docs/troubleshooting.md#pr-shots-render-failed) · <a id="pregate-config-invalid"></a>[`pregate-config-invalid`](../crew/docs/troubleshooting.md#pregate-config-invalid)
 
 <a id="pregate-environment"></a>[`pregate-environment`](../crew/docs/troubleshooting.md#pregate-environment) · <a id="pregate-gstack-too-old"></a>[`pregate-gstack-too-old`](../crew/docs/troubleshooting.md#pregate-gstack-too-old) · <a id="pregate-guard-failed"></a>[`pregate-guard-failed`](../crew/docs/troubleshooting.md#pregate-guard-failed) · <a id="pregate-head-policy-loosens"></a>[`pregate-head-policy-loosens`](../crew/docs/troubleshooting.md#pregate-head-policy-loosens) · <a id="pregate-incomplete"></a>[`pregate-incomplete`](../crew/docs/troubleshooting.md#pregate-incomplete) · <a id="pregate-lane-failed"></a>[`pregate-lane-failed`](../crew/docs/troubleshooting.md#pregate-lane-failed)
 

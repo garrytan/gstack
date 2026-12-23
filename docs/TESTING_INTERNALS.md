@@ -372,7 +372,10 @@ collector records; the report rejects reused outcomes outside the fast PR profil
 `EVALS_FRESH=1`, periodic, marathon and release validation bypass both lookup and publishing.
 
 **Free test timing and isolation.** `test:quick` is an explicitly partial measured
-subset for edit feedback. `test` remains complete local acceptance with its
+subset for edit feedback. `test:before-push` runs that subset, then the free test
+files the branch changed and the ones that name a changed file, shortest first,
+until its 10 minutes are used; it lists what it left to CI, and nothing reads its
+result. `test` remains complete local acceptance with its
 bounded worker pool. The CI planner inventories every free file and packs them
 using `scripts/free-test-durations.json`; each machine runs its assigned shard
 serially. Plans and receipts bind the source revision, complete inventory and
@@ -1836,7 +1839,7 @@ Windows checks run by path. `windows-scoped-tests.yml` (Windows Scoped Tests)
 runs on every PR, and when the diff touches path, file-name or process code (the
 filter is described at the top of the workflow), one `windows-latest` job runs
 the PR's changed test files that are in the curated subset below, serially
-(`GSTACK_FREE_JOBS=1`, `--wall-timeout 900`, 35-minute job). Its
+(`GSTACK_FREE_JOBS=1`, `--wall-timeout 1500`, 55-minute job). Its
 `windows-scoped-tests` check passes when nothing is in scope, and a red run
 blocks its PR. `windows-setup-e2e.yml` skips its Windows jobs when the only
 install change is `package.json`'s version line. Both filters are pinned by

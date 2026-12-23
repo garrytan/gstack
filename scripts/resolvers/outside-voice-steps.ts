@@ -238,11 +238,9 @@ REVIEW_START. Keep scoped approvals. Apply these decisions in order before leavi
    Under \`review_scope frozen\`, scope the queue first as Step 9.4 item 0 does; when
    nothing is \`scope: fix\`, run item 3.5 (defer and render) and take decision 3.
    Otherwise, delegate continuation to \`gstack-review-plan\` and \`gstack-review-dispatch\`:
-   productive convergence never stops on round count; on \`NEXT: stop\` (churn, regression,
-   budget ceiling, or explicit \`fixed2\` opt-out), STOP for Captain/human disposition instead of
-   scheduling another Step 9 pass. When continuation is authorized, insert Steps 9, 10 and 11
+   on \`NEXT: stop\`, STOP for Captain/human disposition; otherwise insert Steps 9, 10 and 11
    before the pending Step 11.5; Step 11 repeats only what its plan dispatches. Returning here or handing off never
-   resets prior review history, cumulative cost/budget, or Step 9's convergence/cap gate.
+   resets prior review history or cumulative cost/budget.
 3. **No queued fixes, or nothing dispatched:** Finish the memory updates below,
    then continue to Step 11.5. Never jump directly to release preparation.` : 'Return all findings to Step 5; the parent owns fixes and the rerun.'}
 

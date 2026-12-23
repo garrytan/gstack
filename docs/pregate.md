@@ -668,8 +668,8 @@ bound the whole `gstack-pregate` run they start, every check and lane together:
 on the stamped tree, or its preflight stage), `accept` (the rerun on the final
 tree) and `push` (the pre-push guards). `push` then gives the same budget again,
 on its own, to the `git push` itself, which runs the repository's own pre-push
-hook; at that limit git and the hook's process tree are both stopped. The
-budget is, in order:
+hook; at that limit git and the hook are both stopped, though a process the hook
+left in the background can keep running. The budget is, in order:
 
 1. `--step-timeout <s>` on that command (whole seconds, 1 to 86400);
 2. `step_timeout_s` in the base branch's `.gstack/pregate.json`;
