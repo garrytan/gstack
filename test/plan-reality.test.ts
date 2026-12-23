@@ -226,8 +226,6 @@ describe('rendered templates carry the contract', () => {
     const deep = generatePlanRealityRows(ctx('plan-eng-review'), ['deep']);
     for (const r of REALITY_ROWS) expect(deep).toContain(`| \`${r.id}\` | ${r.tier} | ${r.scope} |`);
     expect(deep).toBe(deep.replace(/\n{3,}/g, '\n\n'));
-    expect(generatePlanRealityRows(ctx('autoplan'), ['autoplan', 'eng'])).toContain('check --phase eng');
-    expect(generatePlanRealityRows(ctx('autoplan'), ['pregate'])).toContain('`incomplete`');
     expect(generatePlanRealityRows(ctx('plan-eng-review'), ['summary'])).toContain('PLAN_REALITY');
     expect(renderIncidentTable(REALITY_ROWS).split('\n').length).toBe(REALITY_ROWS.length + 2);
     expect(renderRows(requiredRows([]), { deep: false }).split('\n').length).toBe(TIER1_ROW_IDS.length);
@@ -248,15 +246,6 @@ describe('rendered templates carry the contract', () => {
     expect(read('plan-ceo-review/sections/review-sections.md')).toContain('| Reality rows         | ___/___ rows (PLAN_REALITY), ___ unverified |');
     expect(read('plan-ceo-review/sections/review-sections.md')).toContain('### Reality rows\n');
     expect(read('plan-ceo-review/sections/checklist.md')).toContain('| Reality rows (`REALITY:` lines, `PLAN_REALITY` check) | Reality rows | always |');
-  });
-  test('autoplan: CEO and Eng phase files run the check; the Pre-Gate names incomplete for unattended misses', () => {
-    expect(read('autoplan/sections/ceo-phase.md')).toContain('gstack-plan-reality check --phase ceo');
-    expect(read('autoplan/sections/eng-phase.md')).toContain('gstack-plan-reality check --phase eng');
-    const skeleton = read('autoplan/sections/gate-and-completion.md');
-    const pregate = skeleton.slice(skeleton.indexOf('## Pre-Gate Verification'), skeleton.indexOf('## Phase 4: Final Approval Gate'));
-    expect(pregate).toContain('`REALITY:` lines');
-    expect(pregate).toContain('verdict=complete');
-    expect(pregate).toContain('`incomplete`');
   });
   test('the two result codes have troubleshooting anchors', () => {
     const doc = read('crew/docs/troubleshooting.md');

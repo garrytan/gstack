@@ -2,7 +2,6 @@
   "note": "The parts present when the R56 ledger was seeded (GST-914, PR #3837). Only these rows may say grandfathered: true; a part added later carries reason, plan, owner and measure_by (ETHOS.md: 9. Earn Its Place). Never add a key here.",
   "keys": [
     "autoplan",
-    "autoplan-phases",
     "benchmark",
     "benchmark-models",
     "browse",

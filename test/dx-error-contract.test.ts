@@ -50,7 +50,7 @@ describe('agent-ready error contract reaches every DX reviewer', () => {
   test('rendered skills carry the contract where each consumer reads it', () => {
     expect(read('plan-devex-review/sections/review-sections.md').includes(DX_ERROR_COMPACT)).toBe(true);
     expect(read('plan-devex-review/dx-hall-of-fame.md').includes(DX_ERROR_CONTRACT)).toBe(true);
-    expect(read('autoplan/sections/dx-phase.md')).toContain('2. Errors, agent-ready (what, fix, recovery, code, context, trace, redaction, channel)');
+    expect(read('autoplan/SKILL.md')).toContain('does each error say what broke and how to fix it?');
     const devex = read('devex-review/SKILL.md');
     expect(devex).toContain(DX_ERROR_ITEMS.join(', '));
     expect(devex).toContain('plan-devex-review/dx-hall-of-fame.md');
@@ -71,12 +71,11 @@ describe('agent-ready error contract reaches every DX reviewer', () => {
       expect(text.includes('"dimension_scores":{"getting_started":N'), path).toBe(true);
       expect(text.includes('rubric changed, not comparable'), path).toBe(true);
     }
-    expect(read('autoplan/sections/gate-and-completion.md').includes(`"unresolved":N,"dx_rubric":"${DX_ERROR_RUBRIC}","via":"autoplan"`)).toBe(true);
   });
 
   test('no DX consumer keeps the old error formula', () => {
     const consumers = [
-      'scripts/resolvers/dx.ts', 'bin/gstack-autoplan-snapshot.ts', 'lib/autoplan-prompts.ts', 'autoplan/sections/dx-phase.md',
+      'scripts/resolvers/dx.ts', 'bin/gstack-autoplan-snapshot.ts', 'lib/autoplan-prompts.ts',
       'plan-devex-review/SKILL.md', 'plan-devex-review/sections/review-sections.md',
       'plan-devex-review/sections/checklist.md', 'plan-devex-review/dx-hall-of-fame.md', 'devex-review/SKILL.md',
     ];

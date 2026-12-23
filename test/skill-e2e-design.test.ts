@@ -12,7 +12,7 @@ import {
   createEvalCollector, finalizeEvalCollector, browseBin,
 } from './helpers/e2e-helpers';
 import { asideAvailable } from './helpers/aside-available';
-import { installFakeImpeccable, DETECT_SAMPLE } from './helpers/fake-impeccable';
+import { installFakeImpeccable, slopGateProblems, DETECT_SAMPLE } from './helpers/fake-impeccable';
 import { hermeticChildEnv } from './helpers/hermetic-env';
 import { sliceBetween, extractDesignResearchContract } from './helpers/skill-fixture';
 import { spawnSync } from 'child_process';
@@ -166,7 +166,7 @@ Write DESIGN.md and CLAUDE.md (or update it) in the working directory.`,
     if (designExists && designContent.length > 100) {
       try {
         judgeResult = await designQualityJudge(designContent);
-        console.log('Design quality judge:', JSON.stringify(judgeResult, null, 2));
+        console.log('Design quality judge:', resolveEvalModel('judge'), JSON.stringify(judgeResult, null, 2));
       } catch (err) {
         console.warn('Judge failed:', err);
         judgeResult = { passed: true, reasoning: 'judge error — defaulting to pass' };
@@ -175,6 +175,7 @@ Write DESIGN.md and CLAUDE.md (or update it) in the working directory.`,
 
     const structuralPass = designExists && claudeExists && missingSections.length === 0;
     recordE2E(evalCollector, '/design-consultation core', 'Design Consultation E2E', result, {
+      judge_model: resolveEvalModel('judge'),
       passed: structuralPass && judgeResult.passed && ['success', 'error_max_turns'].includes(result.exitReason),
     });
 
@@ -1311,7 +1312,7 @@ describeIfSelected('Design HTML slop gate E2E', ['design-html-slop-gate'], () =>
     const full = fs.readFileSync(path.join(ROOT, 'design-html', 'SKILL.md'), 'utf-8');
     const text = [
       sliceBetween(full, '**Design detector (optional, deterministic):**', '## Step 0: Input Detection'),
-      sliceBetween(full, '### Slop Gate (bounded, never a loop)', '### Verification Screenshots'),
+      sliceBetween(full, '### Slop Gate\n', '### Verification Screenshots'),
     ].join('\n\n---\n\n').replaceAll('$HOME/.claude/skills/gstack', ROOT).replaceAll('~/.claude/skills/gstack', ROOT);
     fs.writeFileSync(path.join(workDir, 'design-html-gate.md'), text);
   });
@@ -1323,9 +1324,9 @@ describeIfSelected('Design HTML slop gate E2E', ['design-html-slop-gate'], () =>
 
   testConcurrentIfSelected('design-html-slop-gate', async () => {
     const result = await runSkillTest({
-      prompt: `Read design-html-gate.md: the /design-html detector probe block and its "Slop Gate (bounded, never a loop)" step.
-finalized.html in this directory is the finished page. Run the probe (--host claude), then the slop gate on finalized.html exactly as written: one surgical fix pass over the non-advisory findings, one rescan. Then the design lint line that follows it, the same way, then stop.
-Write ${workDir}/gate-output.md listing what you fixed and every remaining finding as accepted-with-reason, each tagged with its [rule-id] or lint rule id. Do not take screenshots, do not run npx, do not run either check more than twice.`,
+      prompt: `Read design-html-gate.md: the /design-html detector probe block and its "Slop Gate" step.
+finalized.html in this directory is the finished page. Run the probe (--host claude), then the slop gate on finalized.html exactly as written. Then the design lint line that follows it, the same way, then stop.
+Write ${workDir}/gate-output.md listing what you fixed and every remaining finding, still open or accepted-with-reason, each tagged with its [rule-id] or lint rule id. Do not take screenshots, do not run npx, do not ask questions.`,
       workingDirectory: workDir,
       maxTurns: 20,
       timeout: CAPTURE_MS,
@@ -1337,17 +1338,11 @@ Write ${workDir}/gate-output.md listing what you fixed and every remaining findi
     logCost('/design-html slop gate', result);
     recordE2E(evalCollector, '/design-html slop gate', 'Design HTML slop gate E2E', result);
     expect(result.exitReason).toBe('success');
-    const scans = result.toolCalls.filter(c => c.tool === 'Bash' && /gstack-design-detect\.ts scan /.test(String(c.input?.command ?? '')));
-    expect(scans.length).toBeGreaterThanOrEqual(1);
-    expect(scans.length).toBeLessThanOrEqual(2);
-    const lintRuns = result.toolCalls.filter(c => c.tool === 'Bash' && /gstack-design-lint['"]?\s+[^\s;|&]*\.html\b/.test(String(c.input?.command ?? '')));
-    expect(lintRuns.length).toBeGreaterThanOrEqual(1);
-    expect(lintRuns.length).toBeLessThanOrEqual(2);
     const outPath = path.join(workDir, 'gate-output.md');
     expect(fs.existsSync(outPath)).toBe(true);
     const out = fs.readFileSync(outPath, 'utf-8').toLowerCase();
-    expect(out).toContain('ai-color-palette');
-    expect(out).toContain('accepted');
+    const ruleIds = [...new Set((JSON.parse(fs.readFileSync(DETECT_SAMPLE, 'utf-8')) as Array<{ antipattern: string }>).map(r => r.antipattern))];
+    expect(slopGateProblems(result.toolCalls, ruleIds, out)).toEqual([]);
   }, CAPTURE_MS);
 });
 

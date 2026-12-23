@@ -384,7 +384,7 @@ function findUniqueRemoteBucket(stateRoot: string, primaryId: string): string {
   return count === 1 ? found : "";
 }
 
-function readRepoIdentity(stateRoot: string, slug: string): string {
+export function readRepoIdentity(stateRoot: string, slug: string): string {
   const bucket = join(stateRoot, "projects", slug);
   try {
     if (!lstatSync(bucket).isDirectory()) return "";

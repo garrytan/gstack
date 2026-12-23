@@ -1,0 +1,125 @@
+name: Propose eval model updates
+
+on:
+  workflow_call:
+    inputs:
+      path:
+        required: true
+        type: string
+      proposal:
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-eval-frontier
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Propose only the roster file, never edit a branch in place
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROSTER_PATH: ${{ inputs.path }}
+          PROPOSAL: ${{ inputs.proposal }}
+        run: |
+          python3 -I - <<'PY'
+          import base64, datetime, hashlib, json, os, re, subprocess
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          path = os.environ['ROSTER_PATH']
+          allowed = {'garrytan/gstack': 'lib/eval-frontier.json',
+                     'garrytan/gbrain': 'src/core/eval/frontier-models.json',
+                     'garrytan/gbrain-evals': 'eval/runner/frontier-models.json'}
+          if allowed.get(repo) != path:
+              raise SystemExit('Unexpected repository or roster path')
+
+          def api(route='', **data):
+              args = ['gh', 'api', 'repos/' + repo + ('/' + route if route else '')]
+              if data:
+                  args += ['--method', 'POST', '--input', '-']
+              return json.loads(subprocess.check_output(args, input=json.dumps(data).encode() if data else None))
+
+          def roster(file):
+              if file['type'] != 'file' or file['size'] > 16384:
+                  raise SystemExit('Expected a small JSON file')
+              return json.loads(base64.b64decode(file['content']))
+
+          default = api()['default_branch']
+          if os.environ['GITHUB_REF'] != 'refs/heads/' + default:
+              raise SystemExit('Only the default branch can propose eval models')
+          base = api('commits/' + default)
+          trigger = os.environ['GITHUB_SHA']
+          if base['sha'] != trigger:
+              if repo == 'garrytan/gstack':
+                  raise SystemExit(default + ' changed since this run started; use a fresh run')
+              if api('compare/' + trigger + '...' + base['sha'] + '?per_page=1')['status'] != 'ahead':
+                  raise SystemExit('The triggering commit is no longer on ' + default)
+          local = roster(api('contents/' + path + '?ref=' + base['sha']))
+          if repo == 'garrytan/gstack':
+              upstream = json.loads(os.environ['PROPOSAL'])
+          else:
+              upstream = roster(json.loads(subprocess.check_output([
+                  'gh', 'api', 'repos/garrytan/gstack/contents/lib/eval-frontier.json?ref=main'])))
+          families = {'anthropic/' + name: 'claude-' + name + r'-(\d{1,2})(?:-(\d{1,2}))?'
+                      for name in ('opus', 'sonnet', 'haiku', 'fable')}
+          families.update({'openai/frontier': r'gpt-(\d{1,2})(?:\.(\d{1,2}))?-astra',
+                           'google/frontier': r'gemini-(\d{1,2})(?:\.(\d{1,2}))?-neon',
+                           'google/judge': r'gemini-(\d{1,2})(?:\.(\d{1,2}))?-carbon'})
+
+          def version(key, model):
+              match = re.fullmatch(families[key], model)
+              if not match:
+                  raise SystemExit('Unexpected model family for ' + key)
+              return tuple(map(int, match.groups('0')))
+
+          models = upstream['models']
+          if set(models) != set(families):
+              raise SystemExit('Unrecognized upstream roster')
+          for key, model in models.items():
+              new = version(key, model)
+              if key in local['models'] and new < version(key, local['models'][key]):
+                  raise SystemExit('Refusing a downgrade for ' + key)
+          changes = [f"- {key}: `{local['models'].get(key, 'unset')}` → `{model}`"
+                     for key, model in models.items() if local['models'].get(key) != model]
+          if not changes:
+              print('Eval models already match.')
+              exit(0)
+          if datetime.date.fromisoformat(upstream['checked']) < datetime.date.fromisoformat(local['checked']):
+              raise SystemExit('Refusing older upstream roster')
+          local['models'].update(models)
+          local['checked'] = upstream['checked']
+          content = json.dumps(local, indent=2) + '\n'
+          branch = 'bot/eval-frontier-' + hashlib.sha256(content.encode()).hexdigest()[:16]
+          owner = repo.split('/')[0]
+          existing = json.loads(subprocess.check_output(['gh', 'pr', 'list', '--repo', repo, '--state', 'open',
+              '--base', default, '--limit', '1000', '--json', 'headRefName,isCrossRepository']))
+          if any(not p['isCrossRepository'] and p['headRefName'].startswith('bot/eval-frontier-') for p in existing):
+              print('An eval model update is already open.')
+              exit(0)
+          title = 'Update eval models for ' + upstream['checked']
+          body = '\n'.join(changes) + '\n\nCheck provider availability and prices. Start a new series with fresh baselines on the same models. Do not reuse earlier judge scores or merge without CI.'
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              print(title, body, sep='\n\n', file=out)
+          if api('pulls?state=closed&head=' + owner + ':' + branch):
+              print('This proposal was already closed.')
+              exit(0)
+          tree = api('git/trees', base_tree=base['commit']['tree']['sha'],
+                     tree=[dict(path=path, mode='100644', type='blob', content=content)])['sha']
+          refs = api('git/matching-refs/heads/' + branch)
+          if refs:
+              commit = api('git/commits/' + refs[0]['object']['sha'])
+              if refs[0]['ref'] != 'refs/heads/' + branch or commit['tree']['sha'] != tree:
+                  raise SystemExit('Existing branch differs; leaving it untouched')
+          else:
+              sha = api('git/commits', message=title, tree=tree, parents=[base['sha']])['sha']
+              api('git/refs', ref='refs/heads/' + branch, sha=sha)
+          print(api('pulls', base=default, head=branch, title=title, body=body)['html_url'])
+          PY

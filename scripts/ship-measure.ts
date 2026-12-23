@@ -54,6 +54,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { spawnSync } from '../lib/spawn-sync';
+import { CODEX_EVAL_MODEL, resolveEvalModel } from '../lib/eval-model';
 import { EVAL_POLICY } from '../test/helpers/periodic-exclude-data';
 import { E2E_KINDS, E2E_TIERS, LLM_JUDGE_TOUCHFILES } from '../test/helpers/touchfiles-data';
 import { getClaudeCliVersion, getProjectEvalDir, isFinalizedEvalResultFile } from '../test/helpers/eval-store';
@@ -280,7 +281,9 @@ export function frozenTree(cwd: string): string {
 export function measurementIdentity(kind: MeasureKind, trials: number, runner: string, cwd = process.cwd(), env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   return {
     tree: frozenTree(cwd), kind, trials: String(trials), runner, policy: String(EVAL_POLICY.version), harness: String(harnessManifest.version),
-    claude_cli: getClaudeCliVersion(), model: env.EVALS_MODEL ?? 'default', image: env.GSTACK_CI_IMAGE ?? 'local', bun: Bun.version,
+    claude_cli: getClaudeCliVersion(), image: env.GSTACK_CI_IMAGE ?? 'local', bun: Bun.version,
+    model: env.EVALS_MODEL ?? resolveEvalModel('capture', null, env), codex_model: env.GSTACK_CODEX_MODEL ?? CODEX_EVAL_MODEL,
+    judge_model: resolveEvalModel('judge', null, env), host: env.EVALS_HOST ?? 'claude',
   };
 }
 
@@ -521,7 +524,7 @@ export function readTrialRecords(evalDir: string): Array<Record<string, any>> {
  * `--list` must name the case's own test file. A selection bug otherwise
  * shows up only after money is spent (two such bugs were found in #3033).
  */
-export function caseSelectionPreflight(caseId: string, rootDir = ROOT): { ok: boolean; detail: string } {
+export function caseSelectionPreflight(caseId: string, rootDir = ROOT, env = process.env): { ok: boolean; detail: string } {
   const isJudge = !Object.hasOwn(E2E_TIERS, caseId);
   if (isJudge) {
     if (!Object.hasOwn(LLM_JUDGE_TOUCHFILES, caseId)) return { ok: false, detail: `${caseId} is neither an E2E case nor a standalone judge` };
@@ -529,7 +532,7 @@ export function caseSelectionPreflight(caseId: string, rootDir = ROOT): { ok: bo
     return fs.existsSync(path.join(rootDir, file)) ? { ok: true, detail: `judge ${caseId} runs from ${file}` } : { ok: false, detail: `judge file ${file} is missing` };
   }
   const r = spawnSync(process.execPath, ['run', path.join(rootDir, 'scripts/test-paid-shards.ts'), '--tier', E2E_TIERS[caseId]!, '--case', caseId, '--trials', '1', '--list'],
-    { cwd: rootDir, encoding: 'utf8', timeout: 60_000 });
+    { cwd: rootDir, env, encoding: 'utf8', timeout: 60_000 });
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   if (r.status !== 0) return { ok: false, detail: `--list exited ${r.status}: ${out.trim().split('\n').slice(-1)[0] ?? ''}` };
   const file = new RegExp(`--case ${caseId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: \\d+ trial\\(s\\) of (\\S+)`).exec(out)?.[1];
@@ -607,11 +610,11 @@ function parseTrialOutput(output: string): Partial<TrialResult> {
  * `contract_violation` are read, and so are eval-store records it writes to
  * GSTACK_EVAL_DIR.
  */
-export function commandRunner(template: string, cwd = process.cwd()): TrialRunner {
+export function commandRunner(template: string, cwd = process.cwd(), base = process.env): TrialRunner {
   const words = template.trim().split(/\s+/).filter(Boolean);
   if (!words.length) throw new Error('--command is empty');
   return async ({ caseId, trial, dir }) => {
-    const env = { ...process.env, GSTACK_EVAL_DIR: path.join(dir, 'eval'), GSTACK_SHIP_MEASURE_DIR: dir, GSTACK_SHIP_MEASURE_LABEL: 'diagnostic', GSTACK_SHIP_MEASURE_TRIAL: String(trial) };
+    const env = { ...base, GSTACK_EVAL_DIR: path.join(dir, 'eval'), GSTACK_SHIP_MEASURE_DIR: dir, GSTACK_SHIP_MEASURE_LABEL: 'diagnostic', GSTACK_SHIP_MEASURE_TRIAL: String(trial) };
     const { code, output } = await runTrialProcess(words.map(w => w.replaceAll('{case}', caseId)), cwd, env, dir);
     const parsed = parseTrialOutput(output);
     const records = readTrialRecords(path.join(dir, 'eval'));
@@ -642,7 +645,7 @@ export function judgeFile(id: string, rootDir = ROOT): string {
  * whose exit code is that trial's verdict); a standalone judge runs its file
  * with the judge selected alone and passes only on its own passing record.
  */
-export function gstackRunner(rootDir = ROOT): TrialRunner {
+export function gstackRunner(rootDir = ROOT, base = process.env): TrialRunner {
   return async ({ caseId, round, trial, dir }) => {
     const evalDir = path.join(dir, 'eval');
     const isJudge = !Object.hasOwn(E2E_TIERS, caseId);
@@ -651,7 +654,7 @@ export function gstackRunner(rootDir = ROOT): TrialRunner {
       ? [process.execPath, 'test', path.join(rootDir, judgeFile(caseId, rootDir))]
       : [process.execPath, 'run', path.join(rootDir, 'scripts/test-paid-shards.ts'), '--tier', E2E_TIERS[caseId]!, '--case', caseId, '--trials', '1'];
     const env = {
-      ...diagnosticBaseEnv(process.env, evalDir, `${caseSlug(caseId)}-${round}-t${trial}-${process.pid}`),
+      ...diagnosticBaseEnv(base, evalDir, `${caseSlug(caseId)}-${round}-t${trial}-${process.pid}`),
       ...(isJudge ? { EVALS: '1', EVALS_TIER: 'gate', EVALS_ALL: '1', ...paidSelectionEnv('full', { e2e: [], judges: [caseId] }, 'ship-measure judge') } : {}),
     };
     const { code, output } = await runTrialProcess(argv, rootDir, env, dir);

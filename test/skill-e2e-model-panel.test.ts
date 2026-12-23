@@ -1,10 +1,11 @@
 /**
  * Model panel (periodic, paid): particle-1, its open-weight base DeepSeek V4.1
- * Flash, Sonnet 5.5 and Opus 5.5 each run the same five gstack-shaped tasks
+ * Flash, the newest Sonnet and the newest Opus each run the same five gstack-shaped tasks
  * PANEL_TRIALS times in Claude Code, once with the build-discipline skill and
  * once as `<model>#no-gstack` (the same task, tools, limits and route with no
- * skill folder and no routing line), as preregistered in
- * test/fixtures/model-panel/PREREG.md. Each cell is scored by a hidden
+ * skill folder and no routing line), as planned in
+ * test/fixtures/model-panel/BASELINE-2026-12.md, a quick look that starts a new
+ * series (PREREG.md is the frozen record of the 5.5 plan). Each cell is scored by a hidden
  * deterministic check; gateway arms reach their models through OpenRouter
  * with no Anthropic credential in the child env. A research instrument that
  * gates nothing: assertions cover the harness, never which model wins.
@@ -16,11 +17,10 @@
  * STOP: reason=budget_exhausted and keeps every row already written, and a
  * cell that died without usage stays charged at its reservation (unknown).
  * Rows append to <out>/rows.jsonl, each tagged with its campaign (run id and
- * PREREG.md sha256); <out>/summary.json holds the campaign's per-arm summary
- * and the preregistered suggestion line, and <out>/results.md its table, one
- * row per arm identity, which must pass `gstack-eval-plan results --check`
- * before any number is published. <out> is GSTACK_MODEL_PANEL_OUT, defaulting
- * beside the eval store; a staged run resumes one campaign by setting
+ * plan sha256); <out>/summary.json holds the campaign's per-arm summary, and
+ * <out>/results.md its table, one row per arm identity. A quick look publishes
+ * no number, so there is no suggestion line. <out> is GSTACK_MODEL_PANEL_OUT, defaulting to
+ * a directory named after the series beside the eval store; a staged run resumes one campaign by setting
  * GSTACK_MODEL_PANEL_CAMPAIGN to the first stage's run id.
  */
 import { describe, test, expect, afterAll } from 'bun:test';
@@ -32,16 +32,16 @@ import { describeE2ETier } from './helpers/e2e-gate';
 import { getProjectEvalDir } from './helpers/eval-store';
 import { reserve, settle, readLedger, setCap, summarize as spendSummary, renderSpend, SpendCapExceeded } from '../lib/spend-ledger';
 import {
-  PANEL_ARMS, PANEL_TASKS, PANEL_TRIALS, PANEL_MAX_TURNS, PANEL_TIMEOUT_MS, PANEL_CONCURRENCY, PANEL_ALLOWED_TOOLS, PANEL_SPEND_CAP_USD,
-  setupCell, runCheck, armEnv, usageFromTranscript, cellCostUsd, cellKeys, classifyCell, summarize, suggestionLine, renderResults, panelPreregSha,
+  PANEL_SERIES, PANEL_ARMS, PANEL_TASKS, PANEL_TRIALS, PANEL_MAX_TURNS, PANEL_TIMEOUT_MS, PANEL_CONCURRENCY, PANEL_ALLOWED_TOOLS, PANEL_SPEND_CAP_USD,
+  setupCell, runCheck, armEnv, usageFromTranscript, cellCostUsd, cellKeys, classifyCell, summarize, campaignSuggestion, renderResults, panelPlanSha,
   type PanelArm, type PanelCampaign, type PanelRow, type PanelTask,
 } from './helpers/model-panel-harness';
 import { SKILL_NAME } from './helpers/arm-benchmark-harness';
 
-const OUT = process.env.GSTACK_MODEL_PANEL_OUT || path.join(path.dirname(getProjectEvalDir()), 'model-panel');
+const OUT = process.env.GSTACK_MODEL_PANEL_OUT || path.join(path.dirname(getProjectEvalDir()), PANEL_SERIES);
 const ROWS = path.join(OUT, 'rows.jsonl');
 const SPEND = path.join(OUT, 'spend.json');
-const CAMPAIGN: PanelCampaign = { runId: process.env.GSTACK_MODEL_PANEL_CAMPAIGN || runId, preregSha: panelPreregSha() };
+const CAMPAIGN: PanelCampaign = { runId: process.env.GSTACK_MODEL_PANEL_CAMPAIGN || runId, preregSha: panelPlanSha() };
 let stopped: string | null = null;
 
 function consulted(result: Awaited<ReturnType<typeof runSkillTest>>): boolean {
@@ -130,7 +130,7 @@ afterAll(() => {
   const rows = fs.readFileSync(ROWS, 'utf-8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as PanelRow);
   const summaries = summarize(rows, CAMPAIGN);
   const measuredOn = new Date().toISOString().slice(0, 10);
-  const suggestion = suggestionLine(summaries, measuredOn);
+  const suggestion = campaignSuggestion(summaries, measuredOn);
   const spend = spendSummary(readLedger(SPEND));
   fs.writeFileSync(path.join(OUT, 'summary.json'), JSON.stringify({ campaign: CAMPAIGN, rows: summaries.reduce((n, s) => n + s.cells, 0), summaries, suggestion, spend }, null, 2) + '\n');
   fs.writeFileSync(path.join(OUT, 'results.md'), renderResults(summaries, { ...CAMPAIGN, measuredOn }));

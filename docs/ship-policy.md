@@ -112,15 +112,15 @@ gstack's policy (`.gstack/ship-policy.json`, tracked beside `generated.json`
 and `pregate.json` under the otherwise ignored `.gstack/`) runs the repo on
 stamp-at-merge: the version is allocated once, when the PR is next in the queue,
 every bump is PATCH, and `/review` reads the maintainer set from the file. It
-names the one release tool `gstack-version-bump --regen-digest` used to
-hard-code:
+names the release tool, which writes the agents digest and
+`docs/context-bill.md`:
 
 ```json
 {
   "bump": "patch",
   "queue_mode": "stamp-at-merge",
-  "release_tool": "bun scripts/gen-agents-digest.ts",
-  "release_outputs": ["agents-digest/gstack-AGENTS.md"],
+  "release_tool": "bun scripts/gen-agents-digest.ts && bun bin/gstack-context-bill --write docs/context-bill.md",
+  "release_outputs": ["agents-digest/gstack-AGENTS.md", "docs/context-bill.md"],
   "stamp_paths": ["lib/ship-policy.ts"],
   "stamp_patterns": ["_KEY_VERSION = '{version}'"],
   "changelog": "CHANGELOG.md",
@@ -1454,7 +1454,7 @@ same. It is advisory and nothing refuses on it. Other diffs record no
 unchanged.
 
 **`docs`.** Step 14.5's outcome, from `gstack-ship-receipt write --docs
-<json|@file>`: `{ status: updated | current | blocked, scope, exception? }` (broad Step 14.5 sweeps are capped at 1 completed pass and at most 2 failed/stopped attempts per PR/branch across invocations via persistent repo+branch state keyed stably across detached-HEAD commits, auto-recorded by `gstack-docs-candidate result` / `attempt` (only for validated spawned broad audits whose candidate snapshot is fresh and ownership-clean; stale, ownership-invalid, or preflight-blocked empty audits count against the 2-attempt failure cap instead of burning the 1-pass broad cap) and enforced fail-closed by `snapshot` / `broad-cap` with `DOCS_BROAD_AUDIT_CAP_REACHED`; follow-up fixes use bounded direct verification via `snapshot --verify-of` on exact files rejecting directory roots and preserving prior freshness coverage, capped at 2 verify passes per branch, with `verify-prompt` and `result --verify`),
+<json|@file>`: `{ status: updated | current | blocked, scope, exception? }`,
 where `scope` names the docs roots the audit covered and `exception` is
 `{ accepted_by, date, via, reason }`, the owner's acceptance of a risk the
 audit could not clear. A `blocked` status with no exception is
@@ -1470,7 +1470,12 @@ cannot raise its own (`--policy <file>` only while bootstrapping a policy; an
 unreadable base policy is `POLICY_SOURCE_UNAVAILABLE`); one
 `DOCS_CAP: <path> <bytes>/<max> ok|over` line per cap
 (`absent/<max> over` for a path the tree lacks), exit 1 on any `over`, whose
-repair is trimming the file, never raising the cap in the same PR.
+repair is trimming the file, never raising the cap in the same PR. How many audits ran never stops one:
+`gstack-docs-candidate prior --base <base>` says whether to reuse the branch's
+last finished audit (nothing it covered changed), recheck only what changed, or
+run a full one. `result --candidate` records an audit as finished only when its
+snapshot is fresh, its edits are its own and the child echoed its spawned
+marker; a failed or stopped one simply runs again.
 
 **`review_depth` and `gstack_version`.** `write` records the gstack release
 that wrote the receipt (its `VERSION` file, never the newer policy-key version
@@ -1903,7 +1908,7 @@ recorded by accident, but it does not read the review ledger: a write given the
 `expected=` digest passes without a review, and only the review run shows that
 the reviewers read that selection.
 Write, carry and the queue make one exception (GST-1408, GST-1415, GST-1434, GST-1446): when the digests differ but the recorded selection and HEAD's give the PR's files the same selection, meaning the same applied patterns, the same excluded files and the same kept files with their reasons, write records HEAD's digest, carry carries the receipt and records HEAD's digest, and the queue (`ready`, train build, land) binds it. So a pattern the base gains, adds, removes or reverts that changes nothing about the PR's files does not void the review. No recorded selection (`none`) counts as the empty one. A receipt's record counts only when its digest is built from its list hash. Write gets only a digest, so it rebuilds the recorded selection: the digest binds when the `review_exclude_paths` the base held at some commit that changed the policy file, combined with HEAD's list hash, gives that digest. It prints `REVIEW_EXCLUDE_POLICY_MOVED:`. A digest no such policy gives, an omitted `--review-exclude`, a selection that differs over the PR's files and an unreadable base policy still refuse.
-Write makes one exception for Step 14.5's docs audit, which runs after the review (GST-1429): with `--docs-post <audit-id>-post.json` it accepts the reviewed digest when that digest is HEAD's selection with every file under a pattern that changed since the snapshot's HEAD reset to it, each such file is uncommitted in the snapshot with the content HEAD holds, each is excluded or kept only because code names it, and every other file is excluded or kept alike on both sides. With `--docs-pre <Prepare snapshot>` only the files whose content changed between the audit's two snapshots reset, to their Prepare content, so uncommitted docs the reviewers read stay as they are; content compares as git stores it or as it checks out (autocrlf, filters). It prints `REVIEW_EXCLUDE_DOCS_AUDIT:` and records HEAD's digest. Any other change to the selection, an audit file the exclusion keeps for another reason, an edit after the snapshot and a missing or unreadable snapshot still refuse. When one `/gstack-ship` run audits twice (a re-audit after a base merge and restamp), every snapshot names the run (`--run <invocation record>`), each post snapshot names its Prepare snapshot (`--pre`, recording the files the audit edited), and the re-audit's post snapshot carries the earlier one (`--carry <earlier -post.json>`; GST-1616). Write then also resets each file an earlier audit of the run edited, to its content before that audit, when HEAD (or the re-audit's Prepare snapshot) holds what the audit left; a file no audit edited still refuses, and a carried audit of another run is refused by the snapshot and by write. When an earlier audit stopped as blocked before its post snapshot, the re-audit's post snapshot carries it with `--carry-stopped <its Prepare snapshot>`: at the same HEAD its edits are what changed between the two Prepare snapshots, and across clean first-parent base merges whose branch diff (changed paths and patch-id against the merge base) is unchanged it records empty prior edits (`edited: {}`) so attempt-2 recovery binds cleanly (#5358); non-ancestor or rebased heads, extra branch commits, conflicted or manually edited merges, side-branch merges, dirty Prepare working trees, or base changes affecting the branch diff still fail closed. After a base merge, write does not count a file under a pattern that only the merged base changed (the PR's own three-dot diff leaves it alone), a re-audit that edited nothing still binds through the audits it carries, and the rebuilt selection binds the reviewed digest even when the merge moved the base policy (for example, added a pattern); a docs file the PR itself changes after the last audit still refuses (GST-3260).
+Write makes one exception for Step 14.5's docs audit, which runs after the review (GST-1429): with `--docs-post <audit-id>-post.json` it accepts the reviewed digest when that digest is HEAD's selection with every file under a pattern that changed since the snapshot's HEAD reset to it, each such file is uncommitted in the snapshot with the content HEAD holds, each is excluded or kept only because code names it, and every other file is excluded or kept alike on both sides. With `--docs-pre <Prepare snapshot>` only the files whose content changed between the audit's two snapshots reset, to their Prepare content, so uncommitted docs the reviewers read stay as they are; content compares as git stores it or as it checks out (autocrlf, filters). It prints `REVIEW_EXCLUDE_DOCS_AUDIT:` and records HEAD's digest. Any other change to the selection, an audit file the exclusion keeps for another reason, an edit after the snapshot and a missing or unreadable snapshot still refuse. When one `/gstack-ship` run audits twice (a re-audit after a base merge and restamp), every snapshot names the run (`--run <invocation record>`), each post snapshot names its Prepare snapshot (`--pre`, recording the files the audit edited), and the re-audit's post snapshot carries the earlier one (`--carry <earlier -post.json>`; GST-1616). Write then also resets each file an earlier audit of the run edited, to its content before that audit, when HEAD (or the re-audit's Prepare snapshot) holds what the audit left; a file no audit edited still refuses, and a carried audit of another run is refused by the snapshot and by write. When an earlier audit stopped as blocked before its post snapshot, the re-audit's post snapshot carries it with `--carry-stopped <its Prepare snapshot>`: at the same HEAD its edits are what changed between the two Prepare snapshots, and across clean first-parent base merges whose branch diff (changed paths and patch-id against the merge base) is unchanged it records empty prior edits (`edited: {}`) so the re-audit binds cleanly (#5358); non-ancestor or rebased heads, extra branch commits, conflicted or manually edited merges, side-branch merges, dirty Prepare working trees, or base changes affecting the branch diff still fail closed. After a base merge, write does not count a file under a pattern that only the merged base changed (the PR's own three-dot diff leaves it alone), a re-audit that edited nothing still binds through the audits it carries, and the rebuilt selection binds the reviewed digest even when the merge moved the base policy (for example, added a pattern); a docs file the PR itself changes after the last audit still refuses (GST-3260).
 
 An audit file the review kept for its own content (a gate path, gate tags, agent prose or a secret line) is a doc the reviewers read, so the exception binds it only after one scoped reader reads the audit's change: write refuses with `RECEIPT_DOCS_AUDIT_READ`, writes the packet, and binds a clean `--docs-audit-read <record.json>` into the receipt as `docs_audit_read`. That read is not a review round (GST-3532, [review-policy.md](review-policy.md#docs-audit-edits-to-reviewed-docs)).
 
@@ -2038,7 +2043,9 @@ A repository that holds sealed data adds what no reader may reach at all:
   voice's embedded diff included, and are never kept back the way
   `review_exclude_paths` keeps code. Every brief says not to open them.
 - `brief_note`: one line of at most 400 characters that every brief carries,
-  for example a custody note. A credential-shaped note is `POLICY_INVALID`.
+  for example a custody note, or what is never a finding in this repository.
+  A note that must win over the brief says so ("This overrides the rest of this
+  brief"). A credential-shaped note is `POLICY_INVALID`.
 
 **Read from the base.** `gstack-review-plan` reads the policy on the base commit
 it resolved and adds any `forbid_fetch` entry the head's policy adds, so a

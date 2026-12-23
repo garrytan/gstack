@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync, statSync, chmodSync, readdirSync, symlinkSync, utimesSync, copyFileSync, realpathSync } from "fs";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync, statSync, chmodSync, readdirSync, symlinkSync, utimesSync, copyFileSync, realpathSync, renameSync } from "fs";
 import { tmpdir } from "os";
 import { basename, dirname, join } from "path";
 import { spawnSync } from "child_process";
@@ -50,6 +50,7 @@ if (process.env.LIMIT_STAGE_WRITES === '1') {
 }
 if (args[0] === '--help') console.log('  import <dir>');
 else if (args[0] === 'doctor') console.log(JSON.stringify({ engine: 'pglite' }));
+else if (args[0] === 'sources' && args[1] === 'list') console.log(JSON.stringify({ sources: [{ id: 'gstack-transcripts-unattributed', federated: false }] }));
 else if (args[0] === 'import') {
   appendFileSync(join(process.env.HOME, 'imports'), 'import\\n');
   const files = [];
@@ -241,6 +242,17 @@ if (process.env.LIMIT_STAGE_WRITES === '1') {
         if (bad) expect(retry.stdout).toMatch(/skipped \(secret-scan\):\s+1/);
       });
     }
+
+    it("resumes the saved page after a first Git call that took over two seconds", () => {
+      scanner("clean");
+      const git = Bun.which("git")!;
+      writeFileSync(join(bin, "git"), `#!/bin/sh\nif [ ! -e "$HOME/git-called" ]; then : > "$HOME/git-called"; sleep 2.5; fi\nexec "${git}" "$@"\n`, { mode: 0o700 });
+      const path = source();
+      interruptedStage();
+      expect(existsSync(join(home, "git-called"))).toBe(true);
+      expect(run(["--scan-secrets"]).status).toBe(0);
+      expect(sessions()[path]).toBeDefined();
+    });
 
     it("refuses genuine resumed under-accounting without discarding the saved stage", () => {
       scanner("clean");
@@ -676,13 +688,369 @@ process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write
     const shared = attributed(source("attributed ordinary text"));
     const result = run([]);
     expect(result.status).toBe(0);
-    expect(result.stderr).toContain("kept 1 unattributed transcript(s) on this machine: the brain is remote");
+    expect(result.stderr).toContain("kept 1 unattributed transcript(s) on this machine: your agent uses a brain on another machine");
     expect(sessions()[local]).toBeUndefined();
     expect(sessions()[shared]).toMatchObject({ status: "staged" });
     const outgoing = join(env.GSTACK_HOME, "transcripts");
     const staged = readdirSync(outgoing, { recursive: true }).map(String).filter((f) => f.endsWith(".md"));
     expect(staged).toHaveLength(1);
     expect(staged[0]).not.toContain("_unattributed");
+  });
+
+  describe("a session with no repository goes only to a brain marked personal", () => {
+    const PRIVATE = "invented private note";
+    const URL_HTTP = "https://brain.example.invalid/mcp";
+    const URL_PG = ["postgresql://owner", "first-pass@db.example.invalid:6543/brain?sslmode=require"].join(":");
+    const setConfig = (value: Record<string, unknown> | string): void => {
+      mkdirSync(join(home, ".gbrain"), { recursive: true });
+      writeFileSync(join(home, ".gbrain", "config.json"), typeof value === "string" ? value : JSON.stringify(value));
+    };
+    const setMcp = (url: string): void => writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { gbrain: { type: "http", url } } }));
+    const config = (...args: string[]): string => {
+      const r = spawnSync("bash", [join(import.meta.dir, "..", "bin", "gstack-config"), ...args], { env: { ...env, PATH: process.env.PATH! }, cwd: home, encoding: "utf8", timeout: 30000 });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout.trim();
+    };
+    const offeredKey = (stderr: string): string => {
+      const m = stderr.match(/gstack-config set (brain_trust_policy@[0-9a-f]+) personal/);
+      expect(m, stderr).not.toBeNull();
+      return m![1];
+    };
+    const staged = (): string[] => {
+      const root = join(env.GSTACK_HOME, "transcripts");
+      return existsSync(root) ? readdirSync(root, { recursive: true }).map(String).filter((f) => f.endsWith(".md")).map((f) => readFileSync(join(root, f), "utf8")) : [];
+    };
+    const sent = (): string => [...imported().map((f) => f.body), ...staged()].join("\n");
+
+    it("a remote Postgres brain: kept local until marked, sent once marked personal, kept again once marked shared", () => {
+      scanner("clean");
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const path = source(PRIVATE);
+      const first = run([]);
+      expect(first.status, first.stderr).toBe(0);
+      expect(sent()).not.toContain(PRIVATE);
+      expect(sessions()[path]).toBeUndefined();
+      expect(first.stderr).not.toContain("first-pass");
+      const key = offeredKey(first.stderr);
+
+      config("set", key, "shared");
+      const shared = run([]);
+      expect(shared.stderr).toContain("the brain is remote and marked shared.");
+      expect(offeredKey(shared.stderr)).toBe(key);
+      expect(sent()).not.toContain(PRIVATE);
+
+      config("set", key, "personal");
+      const personal = run([]);
+      expect(personal.status, personal.stderr).toBe(0);
+      expect(personal.stderr).not.toContain("unattributed transcript(s) on this machine");
+      expect(sent()).toContain(PRIVATE);
+      expect(sessions()[path]).toBeDefined();
+    });
+
+    it("a brain reached over HTTP never gets them, even marked personal, because they would go through the artifacts repository", () => {
+      setMcp(URL_HTTP);
+      config("set", `brain_trust_policy@${config("endpoint-hash")}`, "personal");
+      const path = source(PRIVATE);
+      expect(run([]).stderr).toContain("gets pages through your artifacts repository");
+      expect(sent()).not.toContain(PRIVATE);
+      expect(sessions()[path]).toBeUndefined();
+    });
+
+    it("the mark setup gives every local engine does not mark a Postgres brain", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      config("set", "brain_trust_policy@local", "personal");
+      config("set", "brain_trust_policy", "personal");
+      source(PRIVATE);
+      expect(run([]).stderr).toContain("not marked personal or shared");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
+    it("one brain's mark covers no other user, host, database or project, and survives a password change", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      source(PRIVATE);
+      const key = offeredKey(run([]).stderr);
+      config("set", key, "personal");
+      for (const other of [
+        URL_PG.replace("owner:", "teammate:"), URL_PG.replace("db.example", "team.example"),
+        URL_PG.replace("/brain", "/team"), `${URL_PG}&options=project%3Dteam`, `${URL_PG}&host=team.example.invalid`,
+      ]) {
+        setConfig({ engine: "postgres", database_url: other });
+        expect(offeredKey(run([]).stderr)).not.toBe(key);
+      }
+      expect(sent()).not.toContain(PRIVATE);
+      setConfig({ engine: "postgres", database_url: URL_PG.replace("first-pass", "second-pass") });
+      expect(run([]).status).toBe(0);
+      expect(sent()).toContain(PRIVATE);
+    });
+
+    it("the brain gbrain would really write to is the one judged", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      source(PRIVATE);
+      config("set", offeredKey(run([]).stderr), "personal");
+      env.GBRAIN_DATABASE_URL = "postgresql://team@team.example.invalid/brain";
+      expect(run([]).stderr).toContain("not marked personal or shared");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
+    for (const [label, value] of [
+      ["a config that does not parse", "{"],
+      ["an address that does not parse", { engine: "postgres", database_url: "postgresql://a,b:x/brain" }],
+      ["an address with no host", { engine: "postgres", database_url: "postgresql:///brain" }],
+      ["a remote MCP with no address", { remote_mcp: { issuer_url: "https://x.invalid" } }],
+    ] as const) {
+      it(`${label} counts as shared`, () => {
+        setConfig(value);
+        source(PRIVATE);
+        expect(run([]).stderr).toContain("its address could not be read, so it is treated as shared");
+        expect(sent()).not.toContain(PRIVATE);
+      });
+    }
+
+    it("a leftover Postgres address in a PGLite config is judged, because gbrain is given it", () => {
+      setConfig({ engine: "pglite", database_url: URL_PG });
+      source(PRIVATE);
+      expect(run([]).stderr).toContain("not marked personal or shared");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
+    it("a brain on this machine still gets them unmarked", () => {
+      setConfig({ engine: "pglite", database_path: join(home, ".gbrain", "brain.pglite") });
+      source(PRIVATE);
+      expect(run([]).status).toBe(0);
+      expect(sent()).toContain(PRIVATE);
+    });
+
+    it("pages staged for a personal brain are not resumed into a shared one", () => {
+      scanner("clean");
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      source(PRIVATE);
+      const key = offeredKey(run([]).stderr);
+      config("set", key, "personal");
+      const dir = interruptedStage();
+      rmSync(join(home, "imported.json"), { force: true });
+      config("set", key, "shared");
+      const r = run([]);
+      expect(r.stderr).toContain("marked shared");
+      expect(sent()).not.toContain(PRIVATE);
+      expect(existsSync(dir)).toBe(false);
+    });
+
+    it("a session an older gstack put in gbrain's default source stays local, not sent there again", () => {
+      setConfig({ engine: "pglite", database_path: join(home, ".gbrain", "brain.pglite") });
+      const path = source("an ordinary note");
+      expect(run([]).status).toBe(0);
+      const file = join(env.GSTACK_HOME, ".transcript-ingest-state.json");
+      const state = JSON.parse(readFileSync(file, "utf8"));
+      state.sessions[path].source_id = "default";
+      writeFileSync(file, JSON.stringify(state));
+      rmSync(join(home, "imported.json"), { force: true });
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const other = JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: PRIVATE }] } });
+      writeFileSync(path, `${readFileSync(path, "utf8").trimEnd()}\n${other}\n`);
+      config("set", offeredKey(run([]).stderr), "personal");
+      expect(run([]).stderr).toContain("an earlier version of each is in a gbrain source other people may search");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
+    it("a page that kept a repository's path but has no repository is not resumed into a shared brain", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const dir = resume(`---\ntype: transcript\ngit_remote: _unattributed\n---\n\n${PRIVATE}\n`);
+      mkdirSync(join(dir, "transcripts", "codex", "acme-app"), { recursive: true });
+      renameSync(join(dir, "nested", "extra.md"), join(dir, "transcripts", "codex", "acme-app", "extra.md"));
+      source("another conversation");
+      run([]);
+      expect(sent()).not.toContain(PRIVATE);
+      expect(existsSync(dir)).toBe(false);
+    });
+
+    it("a session whose repository can't be told stays local while repository policies are set", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const path = source(PRIVATE);
+      const gone = readFileSync(path, "utf8").replaceAll(JSON.stringify(home), JSON.stringify(join(home, "deleted-worktree")));
+      writeFileSync(path, gone);
+      config("set", offeredKey(run([]).stderr), "personal");
+      const policy = join(env.GSTACK_HOME, "gbrain-repo-policy.json");
+      const denied = spawnSync("bash", [join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy"), "set", "https://example.invalid/acme/widget.git", "deny"], { env: { ...env, PATH: process.env.PATH! }, encoding: "utf8", timeout: 30000 });
+      expect(denied.status, denied.stderr).toBe(0);
+      expect(run([]).stderr).toContain("so a repository policy you set could apply to them");
+      expect(sent()).not.toContain(PRIVATE);
+      expect(sessions()[path]).toBeUndefined();
+      rmSync(policy);
+      expect(run([]).status).toBe(0);
+      expect(sent()).toContain(PRIVATE);
+    });
+
+    it("a repository whose name ends in .md still imports", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const work = join(home, "notes");
+      mkdirSync(work);
+      for (const args of [["init", "-q", work], ["-C", work, "remote", "add", "origin", "https://example.invalid/acme/notes.md.git"]]) expect(spawnSync("git", args, { env, timeout: 30000 }).status).toBe(0);
+      const path = source("a page about notes");
+      writeFileSync(path, readFileSync(path, "utf8").replaceAll(JSON.stringify(home), JSON.stringify(work)));
+      const r = run([]);
+      expect(r.status, r.stderr).toBe(0);
+      expect(sent()).toContain("a page about notes");
+    });
+
+    it("a deny set while pages are scanned stops the import", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      source(PRIVATE);
+      config("set", offeredKey(run([]).stderr), "personal");
+      const policy = join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy");
+      writeFileSync(join(bin, "gitleaks"), `#!/bin/sh
+[ "$1" = version ] && { echo 8.30.1; exit 0; }
+PATH='${process.env.PATH}' bash '${policy}' set _unattributed deny >/dev/null
+while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; done
+`, { mode: 0o700 });
+      const r = run(["--scan-secrets"]);
+      expect(r.stderr).toContain("nothing was sent: a repository policy changed during this run");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
+    for (const [route, stops] of [["imported", "nothing was sent: a repository policy changed during this run"], ["staged for a brain over HTTP", "kept 1 transcript(s) on this machine: a repository policy changed"]] as const) {
+      it(`a deny set on another origin URL while pages are scanned stops a page ${route}`, () => {
+        if (route === "imported") setConfig({ engine: "postgres", database_url: URL_PG });
+        else setMcp(URL_HTTP);
+        const path = attributed(source(PRIVATE));
+        expect(spawnSync("git", ["-C", join(home, "remote-repo"), "remote", "set-url", "--add", "origin", "https://example.com/second.git"], { env, timeout: 10000 }).status).toBe(0);
+        const policy = join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy");
+        const set = (url: string, tier: string) => `PATH='${process.env.PATH}' bash '${policy}' set https://example.com/${url}.git ${tier} >/dev/null`;
+        expect(spawnSync("sh", ["-c", set("remote", "read-write")], { env, timeout: 30000 }).status).toBe(0);
+        writeFileSync(join(bin, "gitleaks"), `#!/bin/sh
+[ "$1" = version ] && { echo 8.30.1; exit 0; }
+${set("second", "deny")}
+while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; done
+`, { mode: 0o700 });
+        expect(run(["--scan-secrets"]).stderr).toContain(stops);
+        expect(sent()).not.toContain(PRIVATE);
+        expect(sessions()[path]).toBeUndefined();
+      });
+    }
+
+    it("a saved page whose session is gone is neither sent nor lost when a first policy appears before the import", () => {
+      setConfig({ engine: "pglite", database_path: join(home, "brain") });
+      const stage = resume("---\ntype: transcript\ngit_remote: _unattributed\n---\n\nanother conversation\n", source("another conversation"));
+      writeFileSync(join(stage, "nested", "extra.md"), `---\ntype: transcript\ngit_remote: example.com/remote\n---\n\n${PRIVATE}\n`);
+      const named = `${stage}-src-gstack-transcripts-fixture`;
+      renameSync(stage, named);
+      env.GSTACK_INGEST_RESUME_DIR = named;
+      const policy = join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy");
+      renameSync(join(bin, "gbrain"), join(bin, "gbrain-real"));
+      writeFileSync(join(bin, "gbrain"), `#!/bin/sh
+[ "$1" = sources ] && PATH='${process.env.PATH}' bash '${policy}' set https://example.com/second.git deny >/dev/null
+exec "$(dirname "$0")/gbrain-real" "$@"
+`, { mode: 0o700 });
+      expect(run([]).stderr).toContain("nothing was sent: a repository policy changed during this run, or can't be read");
+      expect(sent()).not.toContain(PRIVATE);
+      expect(readFileSync(join(named, "nested", "extra.md"), "utf8")).toContain(PRIVATE);
+    });
+
+    it("saved pages are set aside, not deleted, when the brain is a shared one now, even while a session file is there", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const emptied = source(PRIVATE);
+      writeFileSync(emptied, "");
+      const stage = resume(`---\ntype: transcript\ngit_remote: _unattributed\nsource_path: ${JSON.stringify(emptied)}\n---\n\n${PRIVATE}\n`);
+      const r = run([]);
+      expect(sent()).not.toContain(PRIVATE);
+      expect(existsSync(stage)).toBe(false);
+      const kept = r.stderr.match(/interrupted import in (\S+);/)![1]!;
+      expect(readFileSync(join(kept, "nested", "extra.md"), "utf8")).toContain(PRIVATE);
+    });
+
+    it("a saved page whose session is gone is not sent when a first policy appears while pages are scanned", () => {
+      setConfig({ engine: "pglite", database_path: join(home, "brain") });
+      const stage = resume(`---\ntype: transcript\ngit_remote: example.com/remote\n---\n\n${PRIVATE}\n`);
+      attributed(source("another conversation in a clone with one origin URL"));
+      const policy = join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy");
+      writeFileSync(join(bin, "gitleaks"), `#!/bin/sh
+[ "$1" = version ] && { echo 8.30.1; exit 0; }
+PATH='${process.env.PATH}' bash '${policy}' set https://example.com/second.git deny >/dev/null
+while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; done
+`, { mode: 0o700 });
+      expect(run(["--scan-secrets"]).stderr).toContain("nothing was sent: a repository policy changed during this run, or can't be read");
+      expect(sent()).not.toContain(PRIVATE);
+      expect(existsSync(join(stage, "nested", "extra.md"))).toBe(true);
+    });
+
+    it("a brain over HTTP whose registration goes away while the run starts gets nothing", () => {
+      const claude = join(home, ".claude.json");
+      setMcp(URL_HTTP);
+      renameSync(claude, join(home, "first.json"));
+      expect(spawnSync("mkfifo", [claude], { env: { PATH: process.env.PATH! }, timeout: 10000 }).status).toBe(0);
+      const answers = Bun.spawn(["sh", "-c", `cat "$0" > "$1"; sleep 0.5; while :; do printf '{}' > "$1"; sleep 0.1; done`, join(home, "first.json"), claude], { env: { PATH: process.env.PATH! } });
+      try {
+        const path = source(PRIVATE);
+        expect(run([]).stderr).toContain("gets pages through your artifacts repository");
+        expect(sent()).not.toContain(PRIVATE);
+        expect(sessions()[path]).toBeUndefined();
+      } finally {
+        answers.kill();
+      }
+    });
+
+    it("a first policy set just before the import stops a page whose repository is not known", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const path = source(PRIVATE);
+      config("set", offeredKey(run([]).stderr), "personal");
+      writeFileSync(path, readFileSync(path, "utf8").replaceAll(JSON.stringify(home), JSON.stringify(join(home, "gone"))));
+      const policy = join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy");
+      renameSync(join(bin, "gbrain"), join(bin, "gbrain-real"));
+      writeFileSync(join(bin, "gbrain"), `#!/bin/sh
+[ "$1" = sources ] && PATH='${process.env.PATH}' bash '${policy}' set https://example.invalid/acme/widget.git deny >/dev/null
+exec "$(dirname "$0")/gbrain-real" "$@"
+`, { mode: 0o700 });
+      const r = run([]);
+      expect(r.stderr).toContain("nothing was sent: a repository policy changed during this run");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
+    it("a brain switched from Postgres to HTTP while pages are scanned gets nothing", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      source(PRIVATE);
+      config("set", offeredKey(run([]).stderr), "personal");
+      setMcp(URL_HTTP);
+      const claude = join(home, ".claude.json");
+      renameSync(claude, join(home, "later.json"));
+      writeFileSync(join(bin, "gitleaks"), `#!/bin/sh
+[ "$1" = version ] && { echo 8.30.1; exit 0; }
+cp "$HOME/later.json" "$HOME/.claude.json"
+while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; done
+`, { mode: 0o700 });
+      const r = run(["--scan-secrets"]);
+      expect(r.stderr).toContain("nothing was sent: the brain changed during this run");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
+    it("a brain switched from this machine to a shared one during the last policy check gets nothing", () => {
+      setConfig({ engine: "pglite", database_path: join(home, "brain") });
+      source(PRIVATE);
+      expect(spawnSync("bash", [join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy"), "set", "https://example.invalid/acme/widget.git", "deny"], { env: { ...env, PATH: process.env.PATH! }, timeout: 30000 }).status).toBe(0);
+      const shared = JSON.stringify({ engine: "postgres", database_url: "postgresql://team@team.example.invalid/brain" });
+      writeFileSync(join(bin, "jq"), `#!/bin/sh
+ls "$GSTACK_HOME"/.staging-ingest-* >/dev/null 2>&1 && printf '%s' '${shared}' > "$HOME/.gbrain/config.json"
+exec '${Bun.which("jq")}' "$@"
+`, { mode: 0o700 });
+      const r = run([]);
+      expect(r.stderr).toContain("nothing was sent: the brain changed during this run");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
+    it("a brain switched to a shared one while pages are scanned gets nothing", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const path = source(PRIVATE);
+      config("set", offeredKey(run([]).stderr), "personal");
+      const shared = JSON.stringify({ engine: "postgres", database_url: "postgresql://team@team.example.invalid/brain" });
+      writeFileSync(join(bin, "gitleaks"), `#!/bin/sh
+[ "$1" = version ] && { echo 8.30.1; exit 0; }
+printf '%s' '${shared}' > "$HOME/.gbrain/config.json"
+while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; done
+`, { mode: 0o700 });
+      const r = run(["--scan-secrets"]);
+      expect(r.status, r.stderr).not.toBe(0);
+      expect(r.stderr).toContain("nothing was sent: the brain changed during this run");
+      expect(sent()).not.toContain(PRIVATE);
+      expect(sessions()[path]).toBeUndefined();
+    });
   });
 
   describe("a loopback gbrain serve --http over the local engine is a local brain (#3539)", () => {
@@ -2314,6 +2682,24 @@ describe("#2392: transcript ingest honors per-remote trust policy", () => {
     expect(r.stdout).not.toMatch(/skipped \(policy/);
     expect(stateSessions(gstackHome).length).toBe(1);
 
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("a deny on any of several origin URLs skips the transcript", () => {
+    const home = makeTestHome();
+    const gstackHome = join(home, ".gstack");
+    mkdirSync(gstackHome, { recursive: true });
+    const { binDir, logFile } = installFakeGbrain(home);
+    const repo = makeRepoWithRemote(home, "several", "https://github.com/acme/first.git");
+    for (const name of ["denied", "last"]) expect(spawnSync("git", ["-C", repo, "remote", "set-url", "--add", "origin", `https://github.com/acme/${name}.git`], { timeout: 10_000 }).status).toBe(0);
+    writeSessionForRepo(home, "work-several", "several1", repo);
+    setPolicy(gstackHome, "https://github.com/acme/denied.git", "deny");
+    const r = runScript(["--bulk"], { HOME: home, GSTACK_HOME: gstackHome, PATH: `${binDir}:${process.env.PATH || ""}` });
+    expect(r.stdout).toMatch(/skipped \(policy deny\):\s+1/);
+    expect(existsSync(logFile) ? readFileSync(logFile, "utf-8") : "").not.toContain("import ");
+    writeFileSync(join(gstackHome, "gbrain-repo-policy.json"), JSON.stringify({ "github.com/acme/denied": "deny", "github.com/acme/last": "damaged" }));
+    expect(runScript(["--bulk"], { HOME: home, GSTACK_HOME: gstackHome, PATH: `${binDir}:${process.env.PATH || ""}` }).stderr).toContain("the policy store could not be read");
+    expect(existsSync(logFile) ? readFileSync(logFile, "utf-8") : "").not.toContain("import ");
     rmSync(home, { recursive: true, force: true });
   });
 

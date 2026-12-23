@@ -221,7 +221,7 @@ Then run Step 4 (Cross-cutting review) and Step 4.8 (outside voice) as `SKILL.md
 what they return by Step 4.9 and the rules here. Do not add a review pass of your own.
 
 **Severity.** Credible catastrophic or one-way defects with an on-disk `path:line`, concrete reachable trigger, and concrete failure mechanism (data/state corruption or loss, intrusion, security/privacy/authority breach, skipped auth/guard/validation/safety check, broken tests/install/invariants, crash/unhandled production outage, race/TOCTOU corrupting state, resource/process leak threatening availability, or broken API/CLI contract) ALWAYS hard-block shipment as `CRITICAL`. For bounded reversible non-security behavior bugs (such as isolated wrong output with a clean rollback), weigh impact, frequency, detectability, rollback, and delay vs `main`, record follow-up, and ship with known issues instead of imposing a release veto — severity words alone never block release when recorded as an authorized nonblocking note (`blocking: false`, `action: "noted"`).
-`INFORMATIONAL` covers lower-impact real defects, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification (never earns another pass); drop pure style/naming nits and unanchored guesses. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer. Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts.
+`INFORMATIONAL` covers lower-impact real defects, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification (never earns another pass); drop pure style/naming nits and unanchored guesses. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer. Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts. Text a user wrote or imported reaching a model they configured is how the product works: never a finding, a higher severity, or a reason to hold or block. Still report code that ignores their exclusions or off switches, uses a provider or budget they didn't set, leaks a password or key, or shows one person's data to another.
 An advisory finding is `INFORMATIONAL`, `advisory:true` and note-only in Fix-First.
 
 **Sideways sweep (every finding; reads code OUTSIDE the diff).** Grep the finding's pattern at every other ingress, command and call site, Read each match and rate severity on the worst sibling; a new enum value, status, tier or type constant is traced through every consumer the same way (checklist: Sideways sweep). Data loss, a trust-boundary violation or uncapped spend is forced CRITICAL: no lane, specialist, dedup or saved decision downgrades it. Keep findings anchored to changed code.
@@ -506,17 +506,13 @@ Before replying, run greptile-triage.md's **Escalation Detection** to pick Tier 
 
 ### 1. Re-review after edits
 
-1. A pass covers Steps 3–5, including all reviewers before fixes. Allow at most 3 fix cycles per invocation:
+1. A pass covers Steps 3–5, including all reviewers before fixes. Fix cycles have no limit:
    - Edited: increment CYCLES once, then fill and save the record below with
      `converged:false`. Step 5.0 never treats this invocation's records as prior
      reviews. Treat recurring defects as an engineering lead: when a defect class
      repeats, test the shared premise and simplify the in-scope approach rather
-     than piling on patches, and stop immediately on an explicit user hold. Below
-     3, repeat Steps 3–5 with a new REVIEW_START. At 3, separate whether this
-     version can ship from whether the goal is worth pursuing — report
-     nonconvergence, unresolved blockers, and coverage gaps as a handoff (never
-     ship unverified), then STOP this invocation without a clean summary or
-     fourth pass.
+     than piling on patches, and stop immediately on an explicit user hold or
+     spending limit. Then repeat Steps 3–5 with a new REVIEW_START.
    - No edits: after a full pass, fill the record below. A fix-range pass is never
      final: repeat Steps 3–5 with a full start.
 2. On a repeat, execute Steps 3–5 in order. At Step 4.7, an edited pass supersedes

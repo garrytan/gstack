@@ -91,10 +91,6 @@ Claude Code hooks (docs/skill-routing-and-contracts.md):
                     After /plan-ceo-review loads, block its final stop (and a
                     review subagent's) until the output file ranks the top
                     risks (docs/skill-gates.md). Saved as ceo_review_gate.
-  --autoplan-gate / --no-autoplan-gate
-                    After /autoplan loads, block its final stop until every
-                    applicable phase published and the Final Approval Gate is
-                    written (docs/skill-gates.md). Saved as autoplan_gate.
 
 Model selection:
   --model <id>      Codex model profile override. Otherwise reads Codex config.
@@ -340,7 +336,6 @@ SKILL_ROUTING_MODE=""       # "" = resolve from env/config; "on"/"off" = explici
 SKILL_CONTRACTS_MODE=""     # "" = resolve from env/config; "on"/"off" = explicit (GST-1088)
 DESTRUCTIVE_GUARD_MODE=""   # "" = resolve from env/config; "on"/"off" = explicit (GST-3110)
 CEO_REVIEW_GATE_MODE=""     # "" = resolve from env/config; "on"/"off" = explicit (GST-1461)
-AUTOPLAN_GATE_MODE=""       # "" = resolve from env/config; "on"/"off" = explicit (GST-1666)
 MODEL_OVERRIDE=""
 MODEL_OVERRIDE_SET=0
 CLAUDE_MODEL_ARG=""
@@ -370,7 +365,7 @@ _setup_unknown_option() {
   for flag in --host --model --claude-model --loadout --pack --include --add-include --init-notes --claude-install-root --lab-mode --global --local --prefix --no-prefix --team --no-team \
     --plan-tune-hooks --no-plan-tune-hooks --timeline-stop-hook --no-timeline-stop-hook \
     --skill-routing --no-skill-routing --skill-contracts --no-skill-contracts --destructive-guard --no-destructive-guard \
-    --ceo-review-gate --no-ceo-review-gate --autoplan-gate --no-autoplan-gate \
+    --ceo-review-gate --no-ceo-review-gate \
     --refresh-registered --status --no-browser --no-harness-auto --yes --quiet --help; do
     d="$(awk -v a="${bad%%=*}" -v b="$flag" 'BEGIN {
       n = length(a); m = length(b)
@@ -431,9 +426,6 @@ while [ $# -gt 0 ]; do
     --ceo-review-gate)     CEO_REVIEW_GATE_MODE="on"; shift ;;
     --no-ceo-review-gate)  CEO_REVIEW_GATE_MODE="off"; shift ;;
     --ceo-review-gate=*)   CEO_REVIEW_GATE_MODE="${1#--ceo-review-gate=}"; shift ;;
-    --autoplan-gate)       AUTOPLAN_GATE_MODE="on"; shift ;;
-    --no-autoplan-gate)    AUTOPLAN_GATE_MODE="off"; shift ;;
-    --autoplan-gate=*)     AUTOPLAN_GATE_MODE="${1#--autoplan-gate=}"; shift ;;
     --init-notes) [ "$#" -lt 2 ] || [ -z "$2" ] && echo "Missing value for --init-notes (expected a project directory)" >&2 && exit 1; INIT_NOTES_DIR="$2"; INIT_NOTES_SET=1; shift 2 ;;
     --init-notes=*) INIT_NOTES_DIR="${1#--init-notes=}"; [ -z "$INIT_NOTES_DIR" ] && echo "Missing value for --init-notes (expected a project directory)" >&2 && exit 1; INIT_NOTES_SET=1; shift ;;
     --claude-install-root) [ "$#" -lt 2 ] || [ -z "$2" ] && echo "Missing value for --claude-install-root (expected an absolute Claude skills directory)" >&2 && exit 1; CLAUDE_INSTALL_ROOT_ARG="$2"; shift 2 ;;
@@ -484,7 +476,7 @@ esac
 if [ "$INIT_NOTES_SET" -eq 1 ]; then
   if [ ! -d "$INIT_NOTES_DIR" ]; then echo "gstack-notes-init: project directory does not exist: $INIT_NOTES_DIR — nothing was installed or changed." >&2; exit 1; fi
   if [ "$((HOST_FLAG_SET + LOCAL_INSTALL + GLOBAL_INSTALL + SKILL_PREFIX_FLAG + TEAM_MODE + NO_TEAM_MODE + MODEL_OVERRIDE_SET + CLAUDE_MODEL_SET + LOADOUT_SET + PACK_SET + INCLUDE_SET + ADD_INCLUDE_SET + REFRESH_REGISTERED + YES_INSTALL_BUN + NO_BROWSER_SET + HARNESS_AUTO_FLAG_SET))" -eq 0 ] \
-     && [ -z "$PLAN_TUNE_HOOKS_MODE$TIMELINE_STOP_HOOK_MODE$SKILL_ROUTING_MODE$SKILL_CONTRACTS_MODE$DESTRUCTIVE_GUARD_MODE$CEO_REVIEW_GATE_MODE$AUTOPLAN_GATE_MODE" ]; then
+     && [ -z "$PLAN_TUNE_HOOKS_MODE$TIMELINE_STOP_HOOK_MODE$SKILL_ROUTING_MODE$SKILL_CONTRACTS_MODE$DESTRUCTIVE_GUARD_MODE$CEO_REVIEW_GATE_MODE" ]; then
     _INIT_DIR="$(cd "$(dirname "$0")" && pwd)"
     _init_args=(--project "$INIT_NOTES_DIR"); [ "$QUIET" -eq 1 ] && _init_args+=(--quiet)
     exec bash "$_INIT_DIR/bin/gstack-notes-init" "${_init_args[@]}"
@@ -1116,7 +1108,7 @@ case "$(gstack_bun_status "$_BUN_FOUND")" in
     _setup_bun_auto_install too-old "$_BUN_FOUND" "$(command -v bun)"
     _BUN_FOUND="$(bun --version 2>/dev/null | head -1)"
     ;;
-  untested) echo "warning: gstack is tested on Bun $GSTACK_BUN_TESTED (CI pin); found $_BUN_FOUND. Upgrade with: bun upgrade (docs/troubleshooting.md#bun-too-old)" >&2 ;;
+  untested) echo "warning: gstack is tested on Bun $GSTACK_BUN_TESTED or newer; found $_BUN_FOUND. Upgrade with: bun upgrade (docs/troubleshooting.md#bun-too-old)" >&2 ;;
   malformed) echo "warning: could not read the Bun version (bun --version printed '$(printf '%s' "$_BUN_FOUND" | head -c 60)'); continuing. gstack is tested on Bun $GSTACK_BUN_TESTED (docs/troubleshooting.md#bun-too-old)" >&2 ;;
 esac
 
@@ -1810,7 +1802,7 @@ fi
 # Also the files the skills read on demand as "$GSTACK_ROOT/<path>" (#1077
 # residue): the preamble's jargon list, question registry and AskUserQuestion
 # docs, the review checklists and specialists, /plan-devex-review's Hall of
-# Fame, the test-value bar, design-html's vendored pretext.js and VERSION.
+# Fame, /autoplan's DRIVER.md, the test-value bar, design-html's vendored pretext.js and VERSION.
 # And crew/lib, which bin and lib import (the crew/ move, GST-1833), plus the
 # scripts/ modules they import: a root whose bin and lib are copies (Windows)
 # needs them beside it to start (/review and /gstack-ship's review planner imports
@@ -1843,7 +1835,7 @@ _link_runtime_dists() {
     docs/askuserquestion-split.md docs/askuserquestion-cjk.md docs/test-value-bar.md \
     packs/skill-packs.json packs/opt-in-manifest.json \
     review/checklist.md review/design-checklist.md review/greptile-triage.md review/TODOS-format.md \
-    plan-devex-review/dx-hall-of-fame.md; do
+    plan-devex-review/dx-hall-of-fame.md autoplan/DRIVER.md; do
     [ -f "$1/$f" ] || continue
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$2/$f" ] || [ ! -e "$2/$f" ]; then
       case "$f" in */*) mkdir -p "$2/${f%/*}" ;; esac
@@ -6837,6 +6829,16 @@ _skill_hook_gate skill_routing "$SKILL_ROUTING_MODE" GSTACK_SKILL_ROUTING UserPr
 _skill_hook_gate skill_contracts "$SKILL_CONTRACTS_MODE" GSTACK_SKILL_CONTRACTS Stop \
   "$SKILL_CONTRACT_HOOK" gstack-skill-contract 10 \
   "a contract skill that ends without its required outputs is blocked once"
+# Where Bun is, for a session whose PATH does not have it
+# (gstack_guard_find_bun in bin/gstack-guard-fallback.sh).
+_BUN_SAVED="$(command -v bun 2>/dev/null || true)"
+case "$_BUN_SAVED" in
+  /*)
+    if [ "$LAB_MODE" -eq 0 ] && { [ ! -f "$SOURCE_GSTACK_DIR/.gstack-bun-path" ] || [ "$(cat "$SOURCE_GSTACK_DIR/.gstack-bun-path" 2>/dev/null || true)" != "$_BUN_SAVED" ]; }; then
+      { printf '%s\n' "$_BUN_SAVED" > "$SOURCE_GSTACK_DIR/.gstack-bun-path.$$" && mv -f "$SOURCE_GSTACK_DIR/.gstack-bun-path.$$" "$SOURCE_GSTACK_DIR/.gstack-bun-path"; } 2>/dev/null \
+        || { rm -f "$SOURCE_GSTACK_DIR/.gstack-bun-path.$$" 2>/dev/null || true; log "  note: could not save the path of Bun in $SOURCE_GSTACK_DIR/.gstack-bun-path; hooks look for Bun on PATH and in its usual folders"; }
+    fi ;;
+esac
 # /careful's destructive-command check in every session (GST-3110): the same
 # check-careful.sh, its ask and deny unchanged, without the model loading /careful.
 DESTRUCTIVE_GUARD_HOOK="$(_hook_command_path hosts/claude/hooks/destructive-guard-hook || true)"
@@ -6883,15 +6885,16 @@ if [ -n "$_HOOKS_DEFAULT_OFF_REMOVED" ] && [ "$QUIET" -eq 0 ] && [ ! -e "$_SKILL
   log "  Docs: docs/skill-routing-and-contracts.md"
   mkdir -p "$GSTACK_STATE_ROOT" 2>/dev/null && : > "$_SKILL_CONTRACTS_OFF_MARKER" 2>/dev/null || true
 fi
-# Both skill gates register HOOK_TIMEOUT_S from lib/skill-gates.ts, the longest
+# The skill gate registers HOOK_TIMEOUT_S from lib/skill-gates.ts, the longest
 # gate deadline plus a margin (GST-1615): Claude Code kills a hook at its
 # timeout and lets the stop through unchecked. Empty if bun cannot run, which
 # omits the timeout and leaves Claude Code's default.
 SKILL_GATE_HOOK_TIMEOUT="$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/bin/gstack-skill-gates")" hook-timeout 2>/dev/null || true)"
-# /investigate and its gate are retired (GST-1717): an earlier setup's
-# registration is removed whatever investigate_gate says, and the KNOWN_HOOKS
+# The /investigate gate (GST-1717) and the /autoplan gate are retired: an
+# earlier setup's registration is removed whatever the old switch says, and the KNOWN_HOOKS
 # rows stay so the old entries are still recognized as ours.
 [ -x "$SETTINGS_HOOK" ] && { "$SETTINGS_HOOK" remove-source --source gstack-investigate-gate >/dev/null || echo "  warning: could not remove the retired /investigate gate hooks (exit $?); rerun: $SETTINGS_HOOK remove-source --source gstack-investigate-gate" >&2; } || true
+[ -x "$SETTINGS_HOOK" ] && { "$SETTINGS_HOOK" remove-source --source gstack-autoplan-gate >/dev/null || echo "  warning: could not remove the retired /autoplan gate hooks (exit $?); rerun: $SETTINGS_HOOK remove-source --source gstack-autoplan-gate" >&2; } || true
 # The /plan-ceo-review gate (GST-1461) holds the final stop of a session or a
 # review subagent: Stop plus SubagentStop, one shim each.
 CEO_REVIEW_GATE_STOP="$(_hook_command_path hosts/claude/hooks/ceo-review-gate-stop || true)"
@@ -6900,15 +6903,6 @@ _skill_hook_gate ceo_review_gate "$CEO_REVIEW_GATE_MODE" GSTACK_CEO_REVIEW_GATE 
   "$CEO_REVIEW_GATE_STOP" gstack-ceo-review-gate "$SKILL_GATE_HOOK_TIMEOUT" \
   "after /plan-ceo-review loads, its final stop waits for ranked top risks in the output file" "" \
   SubagentStop "$CEO_REVIEW_GATE_SUBAGENT_STOP" ""
-# The /autoplan gate (GST-1666) holds the final stop of the session that
-# loaded /autoplan (Stop), and refuses a phase's publish no-op until that phase
-# is due and its report is sent (PreToolUse on Bash, GST-1814): one shim each.
-AUTOPLAN_GATE_STOP="$(_hook_command_path hosts/claude/hooks/autoplan-stop-gate-stop || true)"
-AUTOPLAN_GATE_PUBLISH="$(_hook_command_path hosts/claude/hooks/autoplan-stop-gate-publish || true)"
-_skill_hook_gate autoplan_gate "$AUTOPLAN_GATE_MODE" GSTACK_AUTOPLAN_GATE Stop \
-  "$AUTOPLAN_GATE_STOP" gstack-autoplan-gate "$SKILL_GATE_HOOK_TIMEOUT" \
-  "after /autoplan loads, each phase publishes in order after its report, and its final stop waits until every applicable phase published and the gate is written" "" \
-  PreToolUse "$AUTOPLAN_GATE_PUBLISH" Bash
 
 # Also tear down plan-tune + timeline hooks on --no-team (matches the existing pattern).
 # Tag-only remove-source misses untagged entries (Claude Code strips

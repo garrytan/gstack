@@ -42,6 +42,7 @@ import type { FindingRow } from '../lib/headless-artifacts';
 import { callModel } from '../lib/outside-voice-api';
 import { createRunner, modelFamily, selectRunner } from '../lib/outside-voice-runner';
 import { AUTOPLAN, ROOT, SMALL_PLAN, autoplan as rawAutoplan, env, readRun, recCarrying, resultOf, runPhase } from './helpers/autoplan-run-fixture';
+import { OLDER_LEAN_RUN, initOlderLeanRun, olderLeanBin } from './helpers/older-lean-run';
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-crossfire-'));
 const ISO_GSTACK_HOME = path.join(TMP, 'gstack-home');
@@ -58,8 +59,11 @@ const isoEnv = (extra: Record<string, string> = {}) => {
   if (!('GSTACK_OFFLINE' in extra)) delete e.GSTACK_OFFLINE;
   return e;
 };
+/** `--kind feature` here is a run an older version started (test/helpers/older-lean-run.ts); the shipped command continues it. */
 const autoplan = (args: string[], opts: Parameters<typeof rawAutoplan>[1] = {}) =>
-  rawAutoplan(args, { ...opts, env: opts.env ?? isoEnv() });
+  olderLeanBin(args) === OLDER_LEAN_RUN
+    ? spawnSync('bun', [OLDER_LEAN_RUN, ...args], { cwd: opts.cwd ?? ROOT, env: opts.env ?? isoEnv(), encoding: 'utf8', timeout: 120_000 })
+    : rawAutoplan(args, { ...opts, env: opts.env ?? isoEnv() });
 const ARTIFACT = path.join(ROOT, 'bin', 'gstack-artifact');
 const OWNER_BRIEF = path.join(ROOT, 'bin', 'gstack-owner-brief');
 const OUTSIDE_VOICE = path.join(ROOT, 'bin', 'gstack-outside-voice');
@@ -113,7 +117,7 @@ function promptInputSha(promptPath: string): string {
 
 function promptDraftSha(promptPath: string): string | undefined {
   const txt = fs.readFileSync(promptPath, 'utf8');
-  return /DRAFT:\s*([0-9a-f]{64}|none)/i.exec(txt)?.[1];
+  return /the line after INPUT is exactly: DRAFT:\s*([0-9a-f]{64}|none)/i.exec(txt)?.[1];
 }
 
 // ---------------------------------------------------------------------------
@@ -278,7 +282,7 @@ Call stripe.charges.create in src/billing.ts when upgrading a workspace plan.
     const st = readRun(out);
     expect(st.crossfire.size_risk).toBe('high_risk_irreversible');
     expect(st.crossfire.planned_seats).toBe(3);
-    expect(st.max_rounds).toBeGreaterThanOrEqual(2);
+    expect(st.max_rounds).toBeNull();
     expect(st.phases.eng.seats['seat-2'].status).toBe('running');
 
     const seats: Array<{ seat: 'native' | 'outside' | 'seat-2'; model: string }> = [
@@ -454,7 +458,7 @@ describe('Scenario 4: zero silent fake panel on missing/unavailable/offline/same
     expect(stOff.phases.eng.outside.status).toBe('disabled');
 
     const outUserOff = path.join(d, 'run-user-off');
-    const rUserOff = autoplan(['next', '--out', outUserOff, '--plan', planFile, '--no-ui', '--crossfire', 'off']);
+    const rUserOff = autoplan(['next', '--out', outUserOff, '--plan', planFile, '--full', '--no-ui', '--crossfire', 'off']);
     expect(rUserOff.status, rUserOff.stderr).toBe(0);
     expect(readRun(outUserOff).crossfire.disabled_reason).toBe('crossfire_off');
     expect(readRun(outUserOff).crossfire.planned_seats).toBe(1);
@@ -530,7 +534,7 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
 
       const r = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
         const cp = spawn('bun', [
-          AUTOPLAN, 'run', '--out', out, '--plan', planFile, '--no-ui', '--kind', 'feature', '--crossfire', 'auto',
+          OLDER_LEAN_RUN, 'run', '--out', out, '--plan', planFile, '--no-ui', '--kind', 'feature', '--crossfire', 'auto',
           '--native-runner', 'api', '--runner', 'api',
           '--native-model', 'anthropic/claude-opus-5-5',
           '--outside-model', 'openai/gpt-5.4',
@@ -735,11 +739,11 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(fs.existsSync(outBad)).toBe(false);
 
     const outDry = path.join(d, 'dry-run');
-    const rCls = autoplan(['classify', '--plan', planFile, '--ambition=ambitious', '--json']);
+    const rCls = autoplan(['classify', '--plan', planFile, '--full', '--ambition=ambitious', '--json']);
     expect(rCls.status, rCls.stderr).toBe(0);
     expect(JSON.parse(rCls.stdout).crossfire.ambition).toBe('ambitious');
 
-    const rDry = autoplan(['next', '--out', outDry, '--plan', planFile, '--classify-only']);
+    const rDry = autoplan(['next', '--out', outDry, '--plan', planFile, '--full', '--classify-only']);
     expect(rDry.status, rDry.stderr).toBe(0);
     expect(rDry.stdout).toContain('CROSSFIRE_PLAN:');
     expect(fs.existsSync(outDry)).toBe(false);
@@ -847,7 +851,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const after = readRun(out);
     expect(after.crossfire.size_risk).toBe('high_risk_irreversible');
     expect(after.crossfire.planned_seats).toBe(3);
-    expect(after.max_rounds).toBeGreaterThanOrEqual(2);
+    expect(after.max_rounds).toBeNull();
     expect(after.status).toBe('running');
   }, 30_000);
 
@@ -1096,7 +1100,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
       const out = path.join(d, 'run');
       const r = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
         const cp = spawn('bun', [
-          AUTOPLAN, 'run', '--out', out, '--plan', planFile, '--no-ui', '--kind', 'feature', '--crossfire', '2',
+          OLDER_LEAN_RUN, 'run', '--out', out, '--plan', planFile, '--no-ui', '--kind', 'feature', '--crossfire', '2',
           '--native-runner', 'api', '--runner', 'api',
           '--native-model', 'anthropic/claude-opus-5-5',
           '--outside-model', 'openai/gpt-5.4',
@@ -1519,7 +1523,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
       const outCap = path.join(dCap, 'run');
       const rCap = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
         const cp = spawn('bun', [
-          AUTOPLAN, 'run', '--out', outCap, '--plan', pCap, '--no-ui', '--kind', 'feature', '--crossfire', 'auto',
+          OLDER_LEAN_RUN, 'run', '--out', outCap, '--plan', pCap, '--no-ui', '--kind', 'feature', '--crossfire', 'auto',
           '--native-runner', 'api', '--runner', 'api',
           '--native-model', 'anthropic/claude-opus-5-5',
           '--outside-model', 'openai/gpt-5.4',
@@ -1741,7 +1745,6 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const gc = gateCost(dCost, fakeGate, leanHighRun);
     expect(gc.reopens).toEqual(['eng']);
     expect(gc.voices).toBe(3);
-    expect(gc.lean).toBeUndefined();
     expect(gc.will_reopen_why).not.toContain('without re-review');
 
     // 5. CLI rejects boolean --flag=value and bare trailing --crossfire / --ambition
@@ -1861,7 +1864,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
 
     // 15. classify accepts --full, --kind, --ceo-only
     expect(autoplan(['classify', '--plan', pFlag, '--full'], { env: isoEnv() }).status).toBe(0);
-    expect(autoplan(['classify', '--plan', pFlag, '--kind', 'feature'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['classify', '--plan', pFlag, '--kind', 'feature', '--full'], { env: isoEnv() }).status).toBe(0);
     expect(autoplan(['classify', '--plan', pFlag, '--ceo-only'], { env: isoEnv() }).status).toBe(0);
 
     // 16. Compatible non-identical Critical remedies stay non-disagree (finding item with changes_plan=true), and --ceo-only --docs-only keeps 1 seat with docs_only
@@ -1970,7 +1973,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     process.env.GSTACK_HOME = ISO_GSTACK_HOME;
     process.env.GSTACK_STATE_ROOT = ISO_GSTACK_HOME;
     try {
-      initRun({ out: outRel, plan: pRel, cwd: dRel, kind: 'feature', scope: { ui: false }, crossfire: '3', crossfireExplicit: true, outsideEnabled: true, spendCap: 20.0 });
+      initOlderLeanRun({ out: outRel, plan: pRel, cwd: dRel, scope: { ui: false }, crossfire: '3', crossfireExplicit: true, outsideEnabled: true, spendCap: 20.0 });
       nextStep({ out: outRel, cwd: dRel });
       const spBefore = JSON.parse(fs.readFileSync(path.join(outRel, 'spend.json'), 'utf8'));
       expect(spBefore.reserved.length).toBe(3);
@@ -2070,7 +2073,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const pCrash = path.join(dCrash, 'plan.md');
     fs.writeFileSync(pCrash, SMALL_PLAN);
     const outCrash = path.join(dCrash, 'run');
-    initRun({ out: outCrash, plan: pCrash, cwd: dCrash, kind: 'feature', scope: { ui: false }, crossfire: '1', outsideEnabled: false });
+    initOlderLeanRun({ out: outCrash, plan: pCrash, cwd: dCrash, scope: { ui: false }, crossfire: '1', outsideEnabled: false });
     const runPre = readRun(outCrash);
     const orphanId = runPre.run + '-a1';
     fs.appendFileSync(path.join(outCrash, 'attempts.jsonl'), JSON.stringify({ event: 'dispatched', attempt: orphanId, phase: 'eng', voice: 'native', prompt: 'eng-native-prompt.md', result: 'eng-native.a1.md', estimate_usd: 0.5, ts: new Date().toISOString() }) + '\n');
@@ -2083,7 +2086,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const pNP = path.join(dNoPhantom, 'plan.md');
     fs.writeFileSync(pNP, SMALL_PLAN);
     const outNP = path.join(dNoPhantom, 'run');
-    initRun({ out: outNP, plan: pNP, cwd: dNoPhantom, kind: 'feature', scope: { ui: false }, crossfire: '1', outsideEnabled: false });
+    initOlderLeanRun({ out: outNP, plan: pNP, cwd: dNoPhantom, scope: { ui: false }, crossfire: '1', outsideEnabled: false });
     nextStep({ out: outNP, cwd: dNoPhantom });
     const npRun = readRun(outNP);
     fs.appendFileSync(path.join(outNP, 'attempts.jsonl'), JSON.stringify({ event: 'dispatched', attempt: npRun.run + '-a9', phase: 'eng', voice: 'seat-2', prompt: 'eng-seat-2-prompt.md', result: 'eng-seat-2.a9.md', estimate_usd: 0.5, ts: new Date().toISOString() }) + '\n' + JSON.stringify({ event: 'submitted', attempt: npRun.run + '-a9', phase: 'eng', voice: 'seat-2', result: 'eng-seat-2.a9.md', ts: new Date().toISOString() }) + '\n');
@@ -2224,7 +2227,6 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
   test('Stage 3 voice regressions: contradictory polarity, no-carry coverage hold, challenge1 non-challenge preservation & uc approval, open-phase escalation reopen, test-diff filtering, failed settle, coverage gateCost, and multi-seat lean prompt', async () => {
     const { contradictory } = await import('../lib/autoplan-reconcile');
     const { gateCost } = await import('../lib/autoplan-gate-cost');
-    const { writePrompts } = await import('../lib/autoplan-prompts');
     const { crossfireCoverageItems, resolveChallenge1Context } = await import('../lib/autoplan-gate-crossfire');
 
     // 1. contradictory() separates preservation verbs (keep/leave/retain) from removal/negation verbs (remove/drop/revert/skip/not)
@@ -2294,7 +2296,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const pHold = path.join(dHold, 'plan.md');
     fs.writeFileSync(pHold, '# Drop table\n\n## Implementation plan\nRun DROP TABLE legacy_sessions in db/drop.sql.\n\n## Review record\n');
     const outHold = path.join(dHold, 'run');
-    expect(autoplan(['next', '--out', outHold, '--plan', pHold, '--no-ui', '--kind', 'feature', '--crossfire', 'off'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['next', '--out', outHold, '--plan', pHold, '--no-ui', '--kind', 'feature', '--crossfire', 'off', '--max-rounds', '2'], { env: isoEnv() }).status).toBe(0);
     const pNH = path.join(outHold, 'eng-native-prompt.md');
     const rNH = resultOf(outHold, 'eng', 'native');
     fs.writeFileSync(rNH, makeReviewMd(promptInputSha(pNH), [], promptDraftSha(pNH)));
@@ -2343,31 +2345,15 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(autoplan(['next', '--out', outOpenEsc], { env: isoEnv() }).status).toBe(0);
     expect(Object.keys(readRun(outOpenEsc).phases.ceo.seats)).toEqual(['native', 'outside', 'seat-2']);
 
-    // 8. Multi-seat lean prompt replaces real leanPrompt() single-reviewer contradiction
-    const { leanPrompt } = await import('../lib/autoplan-lean');
-    const dPr = mk('s3-lean-prompt');
-    const snapP = path.join(dPr, 'snap.md');
-    fs.writeFileSync(snapP, '# Snap\n');
+    // 8. A high-risk plan with no phase opened yet owes no coverage item
     const cf3 = planCrossfire({ planText: 'DROP TABLE users;', mode: 'auto', outsideEnabled: true });
-    const realLean = leanPrompt({ scope: { ui: false, dx: false, docs_only: false }, lean: { source: 'kind', lenses: ['ceo', 'eng'], base: 'main' } } as any, { base: 'main', none: 'no diff' }, dPr);
-    const wr = writePrompts({
-      phase: 'eng',
-      snapshot: { nativePrompt: 'native', snapshotPath: snapP, sha256: 'a'.repeat(64) },
-      outDir: dPr,
-      priorConsensus: [],
-      sections: { loaded: [], skipped: [], checklist: '', line: '' },
-      lean: realLean,
-      crossfire: cf3,
-    });
-    expect(fs.readFileSync(wr.outside, 'utf8')).not.toContain('you are the one reviewer of this plan');
-    expect(fs.readFileSync(wr.outside, 'utf8')).toContain('one of 3 independent Crossfire reviewers of this plan');
     expect(crossfireCoverageItems({ phase_order: ['eng'], phases: {}, crossfire: cf3 } as any, () => 'uc1')).toEqual([]);
 
     // 9. doClassify handles bare plans (no ## Implementation plan / ## Review record) and --plan-heading
     const dBare = mk('s3-bare-classify');
     const barePlan = path.join(dBare, 'bare.md');
     fs.writeFileSync(barePlan, '# Fix typo\n\nChange Submt to Submit in src/Button.tsx.\n');
-    const rBare = autoplan(['classify', '--plan', barePlan, '--json'], { env: isoEnv() });
+    const rBare = autoplan(['classify', '--plan', barePlan, '--full', '--json'], { env: isoEnv() });
     expect(rBare.status, rBare.stderr).toBe(0);
     expect(JSON.parse(rBare.stdout).crossfire.size_risk).toBe('small_reversible');
     const multiPlan = path.join(dBare, 'multi.md');
@@ -2375,12 +2361,12 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const rHead = autoplan(['classify', '--plan', multiPlan, '--plan-heading', 'Docs Section', '--ceo-only', '--json'], { env: isoEnv() });
     expect(rHead.status, rHead.stderr).toBe(0);
     expect(JSON.parse(rHead.stdout).crossfire.size_risk).toBe('small_reversible');
-    const rBadBase = autoplan(['classify', '--plan', barePlan, '--base', 'nonexistent-ref-xyz'], { cwd: dBare, env: isoEnv() });
+    const rBadBase = autoplan(['classify', '--plan', barePlan, '--full', '--base', 'nonexistent-ref-xyz'], { cwd: dBare, env: isoEnv() });
     expect(rBadBase.status).toBe(1);
     expect(rBadBase.stderr).toContain('AUTOPLAN_INTERNAL');
     const singleHead = path.join(dBare, 'single.md');
     fs.writeFileSync(singleHead, '# Plan\n\n## Implementation plan\nEdit src/a.ts.\n');
-    const rSingle = autoplan(['classify', '--plan', singleHead, '--json'], { cwd: dBare, env: isoEnv() });
+    const rSingle = autoplan(['classify', '--plan', singleHead, '--full', '--json'], { cwd: dBare, env: isoEnv() });
     expect(rSingle.status, rSingle.stderr).toBe(0);
     expect(JSON.parse(rSingle.stdout).crossfire.size_risk).toBe('small_reversible');
     const dCleanGit = mk('s3-clean-base');
@@ -2390,7 +2376,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     fs.writeFileSync(path.join(dCleanGit, 'README.md'), '# Clean repo\n');
     spawnSync('git', ['add', '.'], { cwd: dCleanGit, timeout: 10_000 });
     spawnSync('git', ['commit', '-m', 'init'], { cwd: dCleanGit, timeout: 10_000 });
-    const rCleanBase = autoplan(['classify', '--plan', path.join(dCleanGit, 'README.md'), '--base', 'HEAD', '--json'], { cwd: dCleanGit, env: isoEnv() });
+    const rCleanBase = autoplan(['classify', '--plan', path.join(dCleanGit, 'README.md'), '--base', 'HEAD', '--full', '--json'], { cwd: dCleanGit, env: isoEnv() });
     expect(rCleanBase.status, rCleanBase.stderr).toBe(0);
     expect(JSON.parse(rCleanBase.stdout).crossfire.size_risk).toBe('small_reversible');
 
@@ -2799,7 +2785,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(groupsT[0]!.rows.map(r => r.id).sort()).toEqual(['tn1', 'to1', 'ts1']);
     expect(resolveFindingGroup(groupsT[0]!.rows, groupsT[0]!.cluster, groupsT[0]!.clusters).primary.id).toBe('ts1');
 
-    // 4. gateCost() with max_rounds: null and coverage 'b' does not print /null or include uncapped phase in will_reopen
+    // 4. gateCost() with max_rounds: null and coverage 'b' reopens the phase and prints no /null
     const dUncap = mk('rt-uncapped-cov');
     fs.writeFileSync(path.join(dUncap, 'decisions.jsonl'), JSON.stringify({ id: 'd1', gate_rev: 1, label: 'uc1', chosen: 'b', status: 'overridden' }) + '\n');
     const gcUncap = gateCost(dUncap, {
@@ -2811,7 +2797,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
       phase_order: ['eng'], max_rounds: null, spend_cap_usd: null, outside_enabled: true,
       crossfire: { size_risk: 'high_risk_irreversible', planned_seats: 1 } as any,
     } as any, { defaultPerVoiceUsd: 1 });
-    expect(gcUncap.will_reopen).toEqual([]);
+    expect(gcUncap.will_reopen).toEqual(['eng']);
     expect(gcUncap.will_reopen_why).not.toContain('/null');
     expect(gcUncap.voices).toBeGreaterThanOrEqual(3);
 
@@ -3123,7 +3109,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     });
     const runAsync = (args: string[], cwd: string, envVars: Record<string, string>) =>
       new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
-        const cp = spawn('bun', [AUTOPLAN, ...args], { cwd, env: envVars });
+        const cp = spawn('bun', [olderLeanBin(args), ...args], { cwd, env: envVars });
         let stdout = '', stderr = '';
         cp.stdout.on('data', c => { stdout += c; });
         cp.stderr.on('data', c => { stderr += c; });

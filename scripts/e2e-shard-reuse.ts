@@ -59,7 +59,7 @@ export interface E2EShardReuseRequest {
 export interface E2EShardReuseHit { key: string; source: EvalPassingProof['source'] }
 
 const HARNESS_FILES = ['scripts/test-paid-shards.ts', 'scripts/e2e-shard-reuse.ts', 'crew/scripts/eval-input-cache.ts',
-  'lib/eval-model.ts', 'bun.lock', '.github/docker/Dockerfile.ci', '.github/workflows/evals.yml',
+  'lib/eval-model.ts', 'lib/eval-frontier.ts', 'lib/eval-frontier.json', 'bun.lock', '.github/docker/Dockerfile.ci', '.github/workflows/evals.yml',
   '.github/actions/fix-bun-temp/action.yml', '.github/actions/restore-deps/action.yml',
   '.github/actions/seed-claude-config/action.yml', '.github/actions/register-gstack-skills/action.yml'];
 const ENV_PREFIXES = ['EVALS_', 'GSTACK_', 'CLAUDE_', 'ANTHROPIC_', 'OPENAI_', 'GEMINI_', 'BUN_', 'NODE_', 'PLAYWRIGHT_'];

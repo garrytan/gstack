@@ -110,7 +110,7 @@ export class GbrainProvider implements CodeProvider {
       bytes: body == null ? 0 : Buffer.byteLength(body),
       sha256: body == null ? null : sha256Hex(body),
       consent: opts.consented === true
-        ? "code-intelligence provider=gbrain + per-repo consented=true"
+        ? "code-intelligence provider=gbrain chosen, repository not kept out, consented=true"
         : "code-intelligence provider=gbrain + consent=unchecked (content-bearing ops assert consent before sending)",
     });
   }

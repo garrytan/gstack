@@ -149,4 +149,4 @@ at every planned viewport, every state screenshotted, no preview failure for
 its scenario, evidence no older than `verify-start`, the same tree as then,
 and nothing open. The tree identity hashes HEAD, every tracked change, the
 `touched` files and the fixture directory. Exit 0 clean or waived, 1 open,
-4 incomplete, unrendered or stale, 3 usage (including `--rounds` above 3).
+4 incomplete, unrendered or stale, 3 usage.

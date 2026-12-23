@@ -111,8 +111,9 @@ that case.
 
 You are INSIDE /setup-gbrain: the user asked for gbrain by name, so the
 provider question is already answered. NEVER ask it here, and never let this
-step delay or derail the actual setup. Record the choice best-effort, then
-continue immediately with Step 2:
+step delay or derail the actual setup. Record the choice best-effort, show the
+user the line it prints (the choice covers every repository, and how to keep
+one out), then continue immediately with Step 2:
 
 ```bash
 [ -f ~/.claude/skills/gstack/bin/gstack-code-intelligence ] \
@@ -136,17 +137,19 @@ options). Even then:
   machine-wide question was already answered; apply it silently and continue.
 - `"offer": true` → present the returned options ONCE via AskUserQuestion:
   **GBrain** (recommended — semantic memory + code, sends repo content to
-  YOUR gbrain DB, per-repo consent), **Sourcebot** (self-hosted whole-repo
-  search, local when on localhost), **Graphify** (local tree-sitter graph,
-  nothing leaves the machine, user installs it), or **No indexing**. Record
+  YOUR gbrain DB), **Sourcebot** (self-hosted whole-repo search, local when on
+  localhost), **Graphify** (local tree-sitter graph, nothing leaves the
+  machine, user installs it), or **No indexing**. Say in the question that
+  the choice covers every repository on this machine and that
+  `gstack-code-intelligence consent <repo> no` keeps one out. Record
   the choice: `gstack-code-intelligence select <provider|none>` — `none`
   persists the decline so NO skill ever asks again, on any repo
   (re-enable: `gstack-code-intelligence select <provider>`). Local-compute
   and remote-send providers are separate consents — never bundle them.
-- Per-repo send consent (GBrain/Sourcebot) is recorded with
-  `gstack-code-intelligence consent <repo> yes|no` and is ALWAYS vetoed by a
-  `deny` tier in gstack-gbrain-repo-policy — the trust store is the single
-  authority for whether code leaves a repo.
+- Never ask again per repository: the first use in each prints one line naming
+  the provider and the command that keeps the repository out. A repository
+  marked `no`, or on the `deny` tier in gstack-gbrain-repo-policy, sends
+  nothing.
 
 If the user picked GBrain (or asked for this skill directly), continue below.
 If they picked Sourcebot/Graphify, run `gstack-code-intelligence index <repo>`

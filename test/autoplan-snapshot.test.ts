@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { checkImplementation, createSnapshot, prepareMethodology, extractImplementationPlan, isImmutableReadOnlyMode } from '../bin/gstack-autoplan-snapshot';
-import { generateAutoplanSnapshotTool } from '../scripts/resolvers/composition';
+import { runtimeRootPrelude } from '../scripts/resolvers/runtime-root';
+import { toShellPath } from '../scripts/resolvers/types';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { ALL_HOST_CONFIGS } from '../hosts';
 import { E2E_TOUCHFILES } from './helpers/touchfiles';
@@ -580,7 +581,7 @@ describe('installed snapshot helper in fresh shells', () => {
     copyFileSync(TOOL, join(runtime, 'bin/gstack-autoplan-snapshot.ts'));
     writeFileSync(join(runtime, 'lib/claude-bin.ts'), '// runtime identity');
     const ctx = { host: host.name, paths: HOST_PATHS[host.name], skillName: 'autoplan', tmplPath: '' } as TemplateContext;
-    const command = generateAutoplanSnapshotTool(ctx).replace(/^```bash\n/, '').replace(/\n```$/, '');
+    const command = [runtimeRootPrelude(ctx), `bun --no-env-file --config=/dev/null -e 'console.log(require("fs").realpathSync(process.argv[1]))' "${toShellPath(ctx.paths.binDir)}/gstack-autoplan-snapshot.ts"`].join('\n');
     const env = { ...process.env, HOME: home, GSTACK_ROOT: runtime, GSTACK_BIN: '', CODEX_HOME: '' };
     const result = spawnSync('bash', ['-c', command], { cwd: f.dir, env, encoding: 'utf8', timeout: 10_000 });
     expect(result.status, result.stderr).toBe(0);
@@ -595,7 +596,7 @@ describe('installed snapshot helper in fresh shells', () => {
   });
 
   test('all affected live workflow selectors include the executable continuity contract', () => {
-    for (const name of ['autoplan-dual-voice', ...Object.keys(E2E_TOUCHFILES).filter(id => id.startsWith('carve-section-loading-'))]) {
+    for (const name of Object.keys(E2E_TOUCHFILES).filter(id => id.startsWith('carve-section-loading-'))) {
       expect(E2E_TOUCHFILES[name]).toContain('bin/gstack-autoplan-snapshot.ts');
     }
   });

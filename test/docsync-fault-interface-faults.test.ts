@@ -26,7 +26,7 @@ for (const [split, pattern, count] of CALLBACK_SPLITS) test(`registered fault ca
     const output = result.stdout.toString() + result.stderr.toString();
     expect(result.exitCode, output).toBe(0);
     expect(output).toContain(`${count} pass`);
-    expect(output).toContain(`${36 - count} filtered out`);
+    expect(output).toContain(`${35 - count} filtered out`);
     expect(output).toContain('0 fail');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }, callbackBudgetMs(count) + 10_000);

@@ -389,7 +389,7 @@ describe('single-owner review policy helper ratchet', () => {
   });
 
   test('the modules that stopped reviews by round count stay deleted', () => {
-    for (const file of ['lib/review-convergence.ts', 'lib/review-convergence-shadow.ts']) expect(fs.existsSync(path.join(ROOT, file)), file).toBe(false);
+    for (const file of ['lib/review-convergence.ts', 'lib/review-convergence-shadow.ts', 'lib/spec-review-cap.ts']) expect(fs.existsSync(path.join(ROOT, file)), file).toBe(false);
   });
 
   test('consolidated single-owner module stays compact within size headroom', () => {

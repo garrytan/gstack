@@ -667,7 +667,7 @@ export function stopFrom(rows: readonly Record<string, any>[], since: string, o:
   return { ok: true, head, tree: row.tree };
 }
 
-export type Route = { route: 'first' | 'final'; reason: string };
+export type Route = { route: 'first' | 'repeat'; reason: string };
 
 /**
  * What review a head of the PR gets when carry can't keep its receipt (the PR's own lines changed; a head that only
@@ -678,7 +678,7 @@ export type Route = { route: 'first' | 'final'; reason: string };
  */
 export function reviewRoute(h: Pick<PrReviewHistory, 'full'>): Route {
   if (!h.full) return { route: 'first', reason: 'no full review round on this PR yet' };
-  return { route: 'final', reason: `the PR had ${h.full} full review round${h.full === 1 ? '' : 's'}; this head gets a fresh full review` };
+  return { route: 'repeat', reason: `the PR had ${h.full} full review round${h.full === 1 ? '' : 's'}; this head gets a fresh full review` };
 }
 
 const s12 = (s: string | null) => (s ? s.slice(0, 12) : 'none');

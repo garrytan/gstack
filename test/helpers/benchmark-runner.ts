@@ -32,6 +32,8 @@ export interface BenchmarkEntry {
   /** Judge score 0-10 across dimensions. Populated separately by the judge step. */
   qualityScore?: number;
   qualityDetails?: Record<string, number>;
+  /** The model that gave qualityScore; scores from different judges are never compared. */
+  qualityJudge?: string;
 }
 
 export interface BenchmarkReport {
@@ -107,7 +109,13 @@ export function formatTable(report: BenchmarkReport): string {
     const quality = e.qualityScore !== undefined ? `${e.qualityScore.toFixed(1)}/10` : '-';
     rows.push(`${pad(r.modelUsed, 20)} ${pad(msToStr(r.durationMs), 9)} ${pad(fmtTokens(r.tokens), 24)} ${pad(fmtCost(e.costUsd), 10)} ${pad(quality, 9)} ${pad(String(r.toolCalls), 12)}`);
   }
+  rows.push(...judgedBy(report));
   return rows.join('\n');
+}
+
+function judgedBy(report: BenchmarkReport): string[] {
+  const judges = [...new Set(report.entries.flatMap(e => e.qualityJudge ?? []))];
+  return judges.length ? ['', `Quality judged by ${judges.join(', ')}.`] : [];
 }
 
 export function formatJson(report: BenchmarkReport): string {
@@ -138,6 +146,7 @@ export function formatMarkdown(report: BenchmarkReport): string {
     const quality = e.qualityScore !== undefined ? `${e.qualityScore.toFixed(1)}/10` : '-';
     lines.push(`| ${r.modelUsed} | ${msToStr(r.durationMs)} | ${fmtTokens(r.tokens)} | ${fmtCost(e.costUsd)} | ${quality} | ${r.toolCalls} | |`);
   }
+  lines.push(...judgedBy(report));
   return lines.join('\n');
 }
 

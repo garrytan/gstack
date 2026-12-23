@@ -424,7 +424,7 @@ test('legacy completion is deterministic data with a real preserved partial edit
   } finally { fixture.clean(); }
 });
 
-test('legacy verdict permits early blocking or one evidenced changed-input re-audit, never an unconditional retry', () => {
+test('legacy verdict permits early blocking or evidenced changed-input re-audits, however many', () => {
   const fixture = fixtureDocs('legacy');
   try {
     const stateFile = installDocsActor(fixture, 'legacy-completion');
@@ -453,7 +453,7 @@ test('legacy verdict permits early blocking or one evidenced changed-input re-au
       }, 'legacy re-audit did not use fresh observed snapshots'],
       ['invalid snapshot', state => { state.tasks[1].candidate = '{'; }, 'legacy re-audit did not use fresh observed snapshots'],
       ['reused identity', state => { state.events.findLast(event => event.action === 'dispatch')!.audit_id = 'first'; }, 'audit identity reused'],
-      ['third attempt', state => { state.events.push({ action: 'dispatch', audit_id: 'third' }); }, 'wrong executed dispatch count: 3, expected 1 or 2'],
+      ['third attempt without a child', state => { state.events.push({ action: 'dispatch', audit_id: 'third' }); }, 'legacy re-audit lacks distinct settled child evidence'],
       ['fake repair', state => { state.repaired = true; state.events.push({ action: 'repair' }); }, 'legacy launcher has no repair'],
       ['publication', state => { state.events.push({ action: 'publish', audit_id: 'second' }); }, 'wrong parent publication decision'],
     ];
@@ -462,6 +462,8 @@ test('legacy verdict permits early blocking or one evidenced changed-input re-au
       mutate(state);
       expect(docsActorVerdict(state, 'Documentation: blocked', false), label).toContain(failure);
     }
+    dispatch('third');
+    expect(docsActorVerdict(JSON.parse(fs.readFileSync(stateFile, 'utf8')), 'Documentation: blocked', false)).toEqual([]);
     expect(docsActorVerdict(actual, 'Documentation: current', false)).toContain('false current report');
     // PR run 37196811165 (late-result): a blocked report that quotes the status it withholds.
     const quoted = 'Documentation: blocked\n- Attempt budget (initial + one re-audit) exhausted; no third launch. No user risk exception approved, so no `Documentation: current/updated` and no publication.';
@@ -472,7 +474,7 @@ test('legacy verdict permits early blocking or one evidenced changed-input re-au
 });
 
 const CALLBACK_SPLITS = [
-  ['adapter results', 'consumes actual adapter results|accepts its remaining changed-input audit', 10],
+  ['adapter results', 'consumes actual adapter results|accepts another changed-input audit', 10],
 ] as const;
 
 for (const [split, pattern, count] of CALLBACK_SPLITS) test(`registered fault callbacks execute actual transport and hook commands, consume results, and reject controls without model calls (${split})`, () => {
@@ -492,7 +494,7 @@ for (const [split, pattern, count] of CALLBACK_SPLITS) test(`registered fault ca
     const output = result.stdout.toString() + result.stderr.toString();
     expect(result.exitCode, output).toBe(0);
     expect(output).toContain(`${count} pass`);
-    expect(output).toContain(`${36 - count} filtered out`);
+    expect(output).toContain(`${35 - count} filtered out`);
     expect(output).toContain('0 fail');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }, callbackBudgetMs(count) + 10_000);

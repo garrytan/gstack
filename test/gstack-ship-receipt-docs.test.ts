@@ -94,27 +94,44 @@ describe('E18: a repository without a version source or CHANGELOG', () => {
     expect('version' in JSON.parse(only.out)).toBe(false);
   });
 
-  test('"none" means absent: a package.json version is used, and a malformed VERSION, a policy stamp file or an unreadable base keep the no-version path', () => {
-    const version = (repo: FixtureRepo, args: string[] = []) => JSON.parse(runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'x', '--json', ...args]).out).version;
-    const manifest = bareRepo();
-    fs.writeFileSync(path.join(manifest.work, 'package.json'), JSON.stringify({ name: 'x', version: '4.5.6' }) + '\n');
-    manifest.git('add', '-A');
-    manifest.git('commit', '-qm', 'manifest only');
-    expect(version(manifest)).toBe('4.5.6');
-    const malformed = bareRepo();
-    fs.writeFileSync(path.join(malformed.work, 'VERSION'), 'not-a-version\n');
-    malformed.git('add', '-A');
-    malformed.git('commit', '-qm', 'malformed VERSION');
-    expect(version(malformed)).toBeUndefined();
-    const stamped = fixture({ policy: { ...BASE_POLICY, stamp_files: ['RELEASE'] } });
-    fs.writeFileSync(path.join(stamped.work, 'RELEASE'), 'build 7\n');
-    for (const f of ['VERSION', 'package.json', 'package-lock.json', 'CHANGELOG.md']) fs.rmSync(path.join(stamped.work, f));
-    stamped.git('add', '-A');
-    stamped.git('commit', '-qm', 'only a policy stamp file');
-    expect(version(stamped)).toBeUndefined();
-    const unreachable = bareRepo();
-    unreachable.git('update-ref', '-d', 'refs/remotes/origin/main');
-    expect(version(unreachable)).toBeUndefined();
+  // One repository per case: together they passed the 30 s limit on the Windows nightly.
+  describe('"none" means absent', () => {
+    const version = (repo: FixtureRepo): unknown => {
+      const w = runBin(repo, 'gstack-ship-receipt', ['write', '--base', 'main', '--session-kind', 'x', '--json']);
+      expect(w.status, w.err).toBe(EXIT.ok);
+      return JSON.parse(w.out).version;
+    };
+
+    test('a package.json version is used', () => {
+      const repo = bareRepo();
+      fs.writeFileSync(path.join(repo.work, 'package.json'), JSON.stringify({ name: 'x', version: '4.5.6' }) + '\n');
+      repo.git('add', '-A');
+      repo.git('commit', '-qm', 'manifest only');
+      expect(version(repo)).toBe('4.5.6');
+    });
+
+    test('a malformed VERSION keeps the no-version path', () => {
+      const repo = bareRepo();
+      fs.writeFileSync(path.join(repo.work, 'VERSION'), 'not-a-version\n');
+      repo.git('add', '-A');
+      repo.git('commit', '-qm', 'malformed VERSION');
+      expect(version(repo)).toBeUndefined();
+    });
+
+    test('a policy stamp file keeps the no-version path', () => {
+      const repo = fixture({ policy: { ...BASE_POLICY, stamp_files: ['RELEASE'] } });
+      fs.writeFileSync(path.join(repo.work, 'RELEASE'), 'build 7\n');
+      for (const f of ['VERSION', 'package.json', 'package-lock.json', 'CHANGELOG.md']) fs.rmSync(path.join(repo.work, f));
+      repo.git('add', '-A');
+      repo.git('commit', '-qm', 'only a policy stamp file');
+      expect(version(repo)).toBeUndefined();
+    });
+
+    test('an unreadable base keeps the no-version path', () => {
+      const repo = bareRepo();
+      repo.git('update-ref', '-d', 'refs/remotes/origin/main');
+      expect(version(repo)).toBeUndefined();
+    });
   });
 });
 

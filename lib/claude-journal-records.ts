@@ -37,7 +37,7 @@ export type ClaudeParentPublicEvent = (NativePublicToolEvent | {
 }) & { order: number; messageId?: string; requestId?: string };
 
 /**
- * Why an owned journal supplied no owned lines (docs/autoplan-guard-troubleshooting.md).
+ * Why an owned journal supplied no owned lines.
  * Positive identity conflicts are hard; only `unrecognized_shape:*` may degrade to an advisory.
  */
 export type OwnedTranscriptReason = 'competing_root' | 'foreign_cwd' | 'sidechain' | 'agent' | 'cycle' | 'too_large' |

@@ -314,7 +314,7 @@
       "name": "eval-plan",
       "dir": "eval-plan",
       "pack": "ops",
-      "description": "Preregister a paid eval (bars, arms, decoys, stop rules), dry-run it at zero cost, then run a three-item priced pilot whose spend table gates approval. (gstack)",
+      "description": "Run a private experiment within its approved budget, or check an eval before publishing numbers. Use for: plan an eval, preregister an eval. (gstack)",
       "path": "eval-plan/SKILL.md",
       "template_path": "eval-plan/SKILL.md.tmpl"
     },

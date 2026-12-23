@@ -585,7 +585,7 @@ describe('exact Branch: metadata ranking and approved-first discovery', () => {
     const renderedSkills = [
       'plan-ceo-review/sections/review-sections.md',
       'plan-eng-review/SKILL.md',
-      'autoplan/sections/intake-and-preflight.md',
+      'autoplan/SKILL.md',
     ];
     for (const rel of renderedSkills) {
       const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');

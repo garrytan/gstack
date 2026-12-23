@@ -22,6 +22,7 @@ import { spawnSync } from '../lib/spawn-sync';
 import { EXIT } from '../lib/headless-artifacts';
 import { classifyDiff, planReview, scanNumbers, type PlanInput } from '../lib/review-depth';
 import { isLightReliabilityScope, matchRisk } from '../lib/review-risk';
+import { promptHash } from '../lib/review-brief-check';
 import { BriefError, checkoutTree, renderBrief, sectionTexts, sectionTextsAll, sectionTextsWithLight } from '../lib/review-brief';
 import { checklistFile, readManifest } from '../lib/review-pass';
 import { evaluateReviewStages, evaluateRunStages } from '../lib/review-stages';
@@ -500,6 +501,50 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     expect(report!.incomplete).toEqual([]);
     expect(report!.review_complete).toBe(true);
     expect(report!.bound.every(s => s.tree === tree2)).toBe(true);
+
+    const beside = [[p2Out, 'notes'], [p1Out, 'p1-voices']].map(([from, name]) => {
+      const to = path.join(path.dirname(p1Out), name!);
+      fs.cpSync(from!, to, { recursive: true });
+      return path.join(to, path.basename(m1.ledger));
+    });
+    expect(evaluateRunStages({ ledgers: beside, workdir: dir, currentTree: tree2, workdirClean: true })!.review_complete, 'an unnumbered folder never hides an outside voice').toBe(false);
+
+    const events = fs.readFileSync(m2.ledger, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
+    const save = (name: string, rows: Record<string, unknown>[]) => {
+      const to = path.join(dir, '.state/numbers', name, path.basename(m1.ledger));
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.writeFileSync(to, rows.map(e => JSON.stringify(e)).join('\n') + '\n');
+      return to;
+    };
+    const voice = events.filter(e => String(e.reader).startsWith('outside-voice'));
+    const judged = events.filter(e => e.event === 'judge');
+    const olderAnswer = path.join(p2Out, 'older-voice.txt');
+    fs.writeFileSync(olderAnswer, fs.readFileSync(String(voice.find(e => e.event === 'output')!.file), 'utf8').replaceAll(tree2, tree1));
+    const earlier: Record<string, unknown>[] = [...voice.map(e => ({
+      ...e, reader: 'outside-voice#1/2', tree: tree1, at: '2026-12-01T00:00:00.000Z',
+      ...(e.event === 'output' ? { file: olderAnswer, sha256: promptHash(fs.readFileSync(olderAnswer, 'utf8')), reported_tree: tree1 } : {}),
+    })), ...judged];
+    const p2Red = events.filter(e => !voice.includes(e));
+    const numbered = [save('p1', fs.readFileSync(m1.ledger, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>)), save('p2-voices', earlier), save('p2', p2Red), save('p3-voices', voice)];
+    expect(evaluateRunStages({ ledgers: numbered, workdir: dir, currentTree: tree2, workdirClean: true })!.stale, 'an earlier voice under the latest number').toEqual([]);
+    expect(evaluateRunStages({ ledgers: numbered.slice(0, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.stale, 'it belongs to the review that read its code').toEqual([]);
+    save('p2-voices', earlier.filter(e => e.event !== 'judge'));
+    expect(evaluateRunStages({ ledgers: numbered.slice(0, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.review_complete, 'nobody judged what the earlier voice found').toBe(false);
+    save('p2-voices', earlier.filter(e => e.event !== 'output'));
+    expect(evaluateRunStages({ ledgers: numbered.slice(0, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.review_complete, 'nobody collected the earlier voice').toBe(false);
+    expect(evaluateRunStages({ ledgers: numbered.slice(0, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.stale.map(e => e.reader)).toEqual(['outside-voice#1/2']);
+    expect(evaluateRunStages({ ledgers: numbered, workdir: dir, currentTree: tree2, workdirClean: true })!.incomplete, 'the latest review has another voice').toEqual([]);
+    for (const [reader, complete] of [['outside-voice', true], ['adversarial-native', false]] as const) {
+      const later = save('p1-voices', earlier.map(e => ({ ...e, reader, at: '2026-12-02T00:00:00.000Z' })));
+      expect(evaluateRunStages({ ledgers: [...numbered.slice(0, 3), later], workdir: dir, currentTree: tree2, workdirClean: true })!.review_complete, `a later ${reader} read the earlier code`).toBe(complete);
+    }
+    const p1Events = fs.readFileSync(numbered[0]!, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
+    save('p1', [...earlier.map(e => ({ ...e, at: '2026-11-30T00:00:00.000Z' })), ...p1Events]);
+    expect(evaluateRunStages({ ledgers: numbered.slice(0, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.review_complete, 'only the red team ran later').toBe(false);
+    save('p1', p1Events);
+    save('p2-voices', earlier);
+    expect(evaluateRunStages({ ledgers: [numbered[0]!, save('p1-voices', earlier.filter(e => e.event !== 'output').map(e => ({ ...e, tree: tree2 }))), save('p2', events)], workdir: dir, currentTree: tree2, workdirClean: true })!.incomplete, 'the latest review has its own voice').toEqual([]);
+    expect(evaluateRunStages({ ledgers: numbered.slice(1, 3), workdir: dir, currentTree: tree2, workdirClean: true })!.stale, 'the only voice read other code').not.toEqual([]);
   }, 30_000);
 
   test('planCyberRetry replacement supersedes the refused outside-voice reader across stage-status, verify, and receipt write', () => {

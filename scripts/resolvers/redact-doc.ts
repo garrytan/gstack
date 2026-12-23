@@ -39,17 +39,18 @@ export function generateRedactInvocationBlock(ctx: TemplateContext, args?: strin
   const sink = SINKS[sinkLabel] ?? UNKNOWN_SINK;
   const bin = `${ctx.paths.binDir}/gstack-redact`;
   const outsideGate = sinkLabel === 'pre-codex';
-  const scan = `REDACT_JSON=$(${outsideGate ? `"${toShellPath(bin)}"` : bin} --from-file "$REDACT_FILE" --repo-visibility "$REDACT_VIS" --self-email "$(git config user.email 2>/dev/null)" --json)`;
+  const scan = `REDACT_JSON=$(${outsideGate ? `"${toShellPath(bin)}"` : bin} --from-file "$REDACT_FILE" --repo-visibility "$REDACT_VIS" --self-email "$(git config user.email 2>/dev/null)"${outsideGate ? ' --secrets-only' : ''} --json)`;
   // This sink can dispatch a model and then publish/archive the same spec.
   // Keep its stop decision in executable shell, even when the caller runs
   // without errexit. MEDIUM must pause for its existing user decision.
   const scanAndGate = outsideGate ? `if ${scan}; then REDACT_CODE=0; else REDACT_CODE=$?; fi
+case "$REDACT_CODE" in 0|2) printf '%s' "$REDACT_JSON" | bun --no-env-file --config=/dev/null -e 'process.exit(Array.isArray(JSON.parse(await Bun.stdin.text()).findings) ? 0 : 1)' 2>/dev/null || REDACT_CODE=1 ;; esac # no complete report counts as a failed scan
 case "$REDACT_CODE" in
-  0) ;; # Only a successful scan may reach an outside or downstream sink.
+  0) ;; # Only a successful scan may reach an outside or downstream sink. --secrets-only: the user's own personal, internal or legal text may go to their reviewer.
   2)
     printf '%s\\n' "$REDACT_JSON"
     printf 'REDACT_FILE: %s\\n' "$REDACT_FILE"
-    echo 'Redaction requires the MEDIUM disposition below; outside dispatch and downstream persistence are paused.' >&2
+    echo 'A possible key or password needs the MEDIUM disposition below; outside dispatch and downstream persistence are paused.' >&2
     exit 2 ;;
   3)
     printf '%s\\n' "$REDACT_JSON"
@@ -95,7 +96,7 @@ REDACT_FILE=${FREE_TEXT_DIR.slice(0, -1)}/<redact-file-name>"
 ${scanAndGate}
 \`\`\`
 
-${outsideGate ? 'The shell has already stopped on HIGH, MEDIUM, or scanner failure. On MEDIUM, keep the printed REDACT_FILE pending the decision below: edit/auto-redact and rescan, cancel and remove the file, or resume only after an explicitly permitted acknowledgement. No downstream command runs in that paused shell. Clean scans retain the same scanned file for the approved sink.\n\n' : ''}Branch on \`$REDACT_CODE\`:
+${outsideGate ? 'The shell has already stopped on HIGH, a possible key or password at MEDIUM, or scanner failure; emails, phone numbers, internal names and legal wording never stop it. On MEDIUM, keep the printed REDACT_FILE pending the decision below: edit/auto-redact and rescan, cancel and remove the file, or resume only after an explicitly permitted acknowledgement. No downstream command runs in that paused shell. Clean scans retain the same scanned file for the approved sink.\n\n' : ''}Branch on \`$REDACT_CODE\`:
 
 1. **Exit 3 (HIGH)** — print findings; do NOT ${sink.blockVerb}; tell the user to
    rotate + redact at source, then re-run. No skip flag for HIGH. Do not persist

@@ -2,7 +2,7 @@
  * GST-3532 (GBRA-615, gbrain#10059): Step 14.5's docs audit corrected one line in a doc the review keeps for reviewers to read
  * (docs/guides/secret-store.md, a gate path) after the PR's last review round. Receipt write refused on review_exclude, because
  * the docs-audit exception binds only docs the exclusion hides or keeps because code names them, and the only fix it offered was
- * another review round, which the round cap forbids. Write now asks for one scoped reader of that audit change instead (not a
+ * another full review round. Write now asks for one scoped reader of that audit change instead (not a
  * review round under R51): it writes the packet, and a clean record bound to the packet binds into the receipt. A finding, a stale
  * record, or an edit too large for one reader still refuses.
  */
@@ -50,7 +50,7 @@ function auditedAfterReview(lines = ['A token is read from the store and retried
 const packetOf = (err: string) => /reads (\S+\.md)/.exec(err)?.[1];
 const shaOf = (err: string) => /"packet_sha256":"([0-9a-f]{64})"/.exec(err)?.[1];
 
-describe('a docs-audit edit to a doc the reviewers read takes one scoped reader after the round cap (GST-3532)', () => {
+describe('a docs-audit edit to a doc the reviewers read takes one scoped reader (GST-3532)', () => {
   // Value: protects=a /ship run whose docs audit corrected a reviewed gate-path doc after the last round still gets its receipt
   //   (gbrain#10059 was waived to land); fails_when=write offers only another review round, or binds without anyone reading the
   //   audit's change; seam=gstack-ship-receipt write --docs-post --docs-audit-read; no_claim=gh

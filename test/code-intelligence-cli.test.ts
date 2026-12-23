@@ -105,6 +105,8 @@ describe('gstack-code-intelligence: select', () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('selected GBrain.');
     expect(result.stdout).toContain('off this machine');
+    expect(result.stdout).toContain('covers every repository');
+    expect(result.stdout).toContain('consent <repo-path> no');
     expect(readStore().provider).toBe('gbrain');
   });
 });

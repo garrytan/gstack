@@ -789,7 +789,7 @@ ${isDesignConsultation ? 'Keep the historical skill identifier. Historical sourc
 // ─── Design detector (impeccable engine the user installed; gstack never installs it) ───
 // {{DESIGN_DETECTOR}}        probe block + how to read every sentinel (design-review, design-html)
 // {{DESIGN_DETECTOR:phase0}} design-review's "Phase 0: mechanical scan" (mode rule, source scan, DOM deferral)
-// {{DESIGN_DETECTOR:gate}}   design-html's bounded slop gate (one fix pass, never a loop)
+// {{DESIGN_DETECTOR:gate}}   design-html's slop gate (fix and rescan until nothing is left or a fix changes nothing)
 // Sentinel strings come from lib/design-detect-contract.ts so prose and bin cannot drift.
 export function generateDesignDetector(ctx: TemplateContext, args?: string[]): string {
   const bin = `bun --no-env-file --config=/dev/null run ${toShellPath(ctx.paths.binDir)}/gstack-design-detect.ts`;
@@ -839,15 +839,15 @@ ${bin} install --host ${ctx.host}
 On **B**, continue without scans. On **C**, run \`~/.claude/skills/gstack/bin/gstack-config set design_detector_install_prompted true\`. On **D**, run \`~/.claude/skills/gstack/bin/gstack-config set design_detector off\`. Never pass \`--sha256\` or \`--base\` yourself: they exist for maintainers and mirrors. If the user also wants the \`/impeccable\` skill and its hook, they run \`npx impeccable install\` themselves; gstack never does.`;
   }
   if (mode === 'gate') {
-    return `### Slop Gate (bounded, never a loop)
+    return `### Slop Gate
 
-If the Setup probe printed \`${SENTINEL.READY}\`, scan the finalized page once before the screenshots:
+If the Setup probe printed \`${SENTINEL.READY}\`, scan the finalized page before the screenshots:
 
 \`\`\`bash
 _DJ=$(mktemp "\${TMPDIR:-/tmp}/gstack-detect.XXXXXX"); ${bin} scan --format gstack --host ${ctx.host} <finalized.html> > "$_DJ"${DETECT_EXIT_ECHO}; echo "${SENTINEL.DETECT_JSON}=$_DJ"
 \`\`\`
 
-Exit 2 → one surgical fix pass over the non-advisory rules in the \`${SENTINEL.DETECT_TOP}\` block, then scan once more. Whatever remains, present the page with those findings listed as accepted-with-reason: a pattern the approved mockup contains, a value DESIGN.md's tokens bless or a pattern its Decisions Log or Do's and Don'ts records as intentional, or an inline \`<!-- impeccable-disable <rule>: <reason> -->\` the user agreed to. One pass, not a loop. Any other first line from the probe: skip, no ceremony.`;
+Exit 2 → fix the non-advisory rules in the \`${SENTINEL.DETECT_TOP}\` block surgically and scan again. Stop when none is left, a fix changes nothing (the rescan prints the same findings), or the user decides. Present the page with every remaining finding listed, still open or accepted-with-reason: a pattern the approved mockup contains, a value DESIGN.md's tokens bless or a pattern its Decisions Log or Do's and Don'ts records as intentional, or an inline \`<!-- impeccable-disable <rule>: <reason> -->\` the user agreed to. With one still open, never report DONE. Any other first line from the probe: skip, no ceremony.`;
   }
   // The consent brief is ~2 KB of prose. design-review is not carved (eager budget
   // only), so it carries the brief inline; every other skill keeps its skeleton

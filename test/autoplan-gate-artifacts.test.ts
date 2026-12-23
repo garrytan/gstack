@@ -128,7 +128,7 @@ describe('B6: PLAN_REALITY flag beside the approval item', () => {
     const plan = path.join(dir, 'plan.md');
     fs.writeFileSync(plan, SMALL_PLAN.replace('Tests cover the cap', 'Ship once the minimum effect shows in the retry metrics. Tests cover the cap'));
     const out = path.join(dir, 'run');
-    expect(autoplan(['next', '--out', out, '--plan', plan, '--no-ui']).status).toBe(0);
+    expect(autoplan(['next', '--out', out, '--plan', plan, '--full', '--no-ui']).status).toBe(0);
     for (const phase of ['ceo', 'eng']) { const r = runPhase(out, phase); expect(r.outside.status, r.outside.stderr).toBe(0); }
     const gate = JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8')) as GateList;
     const p1 = gate.items.find(i => i.id === 'p1')!;

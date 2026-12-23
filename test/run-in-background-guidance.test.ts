@@ -13,7 +13,7 @@ import { expectMentions, expectTokens } from './helpers/prompt-structure';
 //
 // Claude Code v2.1.198 made subagents run in the BACKGROUND by default.
 // Guidance written before that ("do NOT use run_in_background") stopped
-// producing a foreground run — the review army and autoplan dual-voice
+// producing a foreground run — the review army
 // steps silently launched specialists in the background and merged before
 // they completed. Use `run_in_background: false` when offered. Some interactive
 // hosts remove that field and force async dispatch; final-result consumption,
@@ -311,9 +311,7 @@ describe('outside-voice dispatch contract', () => {
 });
 
 // review's specialist-dispatch guidance lives in its carved Review Army section
-// (Step 4.5 moved out of the skeleton), so the pin follows it there. Same for
-// autoplan: the dual-voice dispatch (Phase 1 override rules) lives in its
-// carved CEO-phase section.
+// (Step 4.5 moved out of the skeleton), so the pin follows it there.
 //
 // Third recurrence (#497 → #2440 → /ship Step 18): the four ship dispatch
 // sections (Steps 7/8/10/18) never carried the flag and were never pinned, so
@@ -322,16 +320,12 @@ describe('outside-voice dispatch contract', () => {
 // add new dispatch sites to this list in the same commit that creates them.
 const GENERATED_WITH_GUIDANCE = [
   'review/sections/review-army.md',
-  'autoplan/sections/ceo-phase.md',
   'ship/sections/review-army.md',
   'ship/sections/documentation.md',
   'ship/sections/test-coverage.md',
   'ship/sections/plan-completion.md',
   'ship/sections/greptile.md',
   // Sweep carriers (v1.79): every remaining synchronous Agent-dispatch site.
-  'autoplan/sections/design-phase.md',
-  'autoplan/sections/eng-phase.md',
-  'autoplan/sections/dx-phase.md',
   'design-consultation/sections/proposal-and-preview.md',
   'design-review/sections/outside-voices.md',
   'document-release/sections/release-body.md',
@@ -377,7 +371,7 @@ function allGeneratedSkillFiles(): string[] {
 }
 
 describe('run_in_background guidance (#2440)', () => {
-  test('CEO and autoplan wait for actual reviews when the foreground field is unavailable', () => {
+  test('CEO waits for actual reviews when the foreground field is unavailable', () => {
     const ceo = fs.readFileSync(path.join(ROOT, 'plan-ceo-review/sections/review-sections.md'), 'utf8');
     const dispatch = ceo.split('**Step 1: Dispatch reviewer subagent**')[1]?.split('**Step 2:')[0] ?? '';
     expect(dispatch).toContain("Read Agent's tool definition");
@@ -385,26 +379,6 @@ describe('run_in_background guidance (#2440)', () => {
     expectMentions(dispatch, [['wait', 'returns', 'pending']], 'dispatch');
     expectMentions(dispatch, [['no', 'notification', 'completion']], 'dispatch');
     expectMentions(dispatch, [['do not', 'reviewer', 'waiting']], 'dispatch');
-    const phase = fs.readFileSync(path.join(ROOT, 'autoplan/sections/ceo-phase.md'), 'utf8').replace(/\s+/g, ' ');
-    expect(phase).toContain('Step 0 (including its completed Spec Review Loop) → Claude CEO voice → Codex CEO voice → consensus → Review Sections → saved summary → phase announcement');
-    for (const name of ['ceo', 'design', 'eng', 'dx']) {
-      const next = fs.readFileSync(path.join(ROOT, `autoplan/sections/${name}-phase.md`), 'utf8').replace(/\s+/g, ' ');
-      const manifest = next.indexOf(`Read \`snapshot.json\` beside \`<${name.toUpperCase()}_INPUT>\``);
-      const native = next.indexOf('Send its `nativeDispatchPrompt` verbatim as the Agent prompt: ONLY/FINAL tool call this response');
-      const barrier = next.indexOf('**Native completion barrier:**', native);
-      const outside = next.indexOf('voice** (via Bash)', barrier);
-      expect(manifest, name).toBeGreaterThan(0);
-      expect(native, name).toBeGreaterThan(manifest);
-      expect(barrier, name).toBeGreaterThan(native);
-      expect(outside, name).toBeGreaterThan(barrier);
-      const wait = next.slice(barrier, outside);
-      expect(wait, name).toContain('isAsync: true');
-      expect(wait, name).toContain('end response immediately: "Waiting for <agent ID>."');
-      expectMentions(wait, [['no', 'calls/review', 'notification']], 'wait');
-      expect(wait, name).toContain('Other hosts await that ID');
-      expect(wait, name).toContain('Completed-native INPUT must match snapshot phase/hash');
-      expectMentions(wait, [['no', 'substitute', 'failure']], 'wait');
-    }
   });
 
   test('recognizes prose and actual JSON false without accepting missing, true, or inverted guidance', () => {

@@ -784,8 +784,8 @@ run (same case-owned bytes, `HARNESS_VERSION`, model and CLI); a branch never
 starts or becomes a case's current series, and weeks for quarantine expiry
 count `main` runs only. It prints
 per-case per-trial pass rates with 95% Wilson intervals. A series is one case
-under one input identity ([Harness version](#harness-version)), per model,
-Claude CLI version and policy version
+under one input identity ([Harness version](#harness-version)), per reader
+(the model under test), judge, Claude CLI version and policy version
 ([Pass-rate policy versions](#pass-rate-policy-versions)); a change starts a
 new series and older ones stay visible. Labels: INCONCLUSIVE below 10 trials, BROKEN when the latest run is
 0/n after a prior interval at or above 95%, FLAKY when failures leave the
@@ -797,7 +797,7 @@ report) fails with ACTION REQUIRED, on post-policy trials of the current series
 only, when a non-quarantined blocking case meets the entry rule (proposing an
 entry), when a `rule` case does (rule case behaving like behavior: fix or
 reclassify), when a blocking case's current identity is significantly below its
-previous one (one-sided Fisher exact, α = 0.05, at least 6 trials each side,
+previous one under the same reader and judge (one-sided Fisher exact, α = 0.05, at least 6 trials each side,
 Holm-controlled across the cases tested), on the quarantine rules above, and
 with a `[headroom]` alarm when a case's slowest session ran above
 `HEADROOM_FAIL` (85%) of the budget it armed. History that cannot be fetched
@@ -1021,8 +1021,10 @@ stays.
 
 Under `EVAL_POLICY` v2 a case's series identity is the bytes the case owns (its
 paid test file, its fixtures and its skills' prompt files, including the
-generated SKILL.md) plus `HARNESS_VERSION`, keyed with model, Claude CLI version
-and policy version (`scripts/eval-trial-series.ts`). Each trial also records the
+generated SKILL.md) plus `HARNESS_VERSION` and the models in its reader and
+judge seats (`caseSeats`), keyed with model, judge, Claude CLI version and
+policy version (`scripts/eval-trial-series.ts`). A refreshed seat therefore
+starts a new series even for trials that recorded no model. Each trial also records the
 full consumed-input fingerprint as provenance. `scripts/harness-version.json`
 holds the version and the harness patterns, and `scripts/harness-pins/<path>.json`
 pins each shared-harness file (`GLOBAL_TOUCHFILES` plus the session runners, the
@@ -1635,7 +1637,7 @@ from this file-level ledger.
 The aggregate job of `free-tests.yml` downloads every `flake-ledger-*` artifact
 of the run and appends `bun run scripts/test-health-report.ts flake-summary <dir>`
 to its job summary. The Windows lane uploads `flake-ledger-windows-<shard>`,
-and the quick tier on the install-default Bun (`quick-bun-default`) uploads
+and the quick tier (`quick-bun-default`) uploads
 `flake-ledger-quick`.
 
 Free-suite flake rules:
@@ -1803,7 +1805,7 @@ those cleanups before raising it.
 Every `--ci-run` result, at any k, records per-file test and `expect()` counts
 in `outcome.counts` (`tests`, `pass`, `fail`, `skip`, `todo`, `expects` per
 file, plus shard totals). They come from bun's JUnit reporter, which the runner
-writes into the shard sandbox; on the pinned Bun 1.4.2 it attributes both counts
+writes into the shard sandbox; on the pinned Bun 1.4.4 it attributes both counts
 per file inside a multi-file child and leaves the console stream unchanged.
 `complete: false` (with a `problem`) means the report was missing or did not add
 up to bun's own test count. Counts are evidence for comparing k values; they
@@ -2090,7 +2092,12 @@ pairs per task under a spend ledger and cap. A paired judge reads both diffs as
 decides only after it passes calibration; the per-diff `armJudge` stays beside
 it as the diagnostic. Candidate folders and git identity name a project, never
 the arm. The model panel (`test/skill-e2e-model-panel.test.ts`) runs a
-`<model>#no-gstack` arm beside each model (GST-468, GST-469).
+`<model>#no-gstack` arm beside each model (GST-468, GST-469). Since December 2026
+both run only on the newest models (`lib/eval-frontier.json`), as new series planned
+in the `BASELINE-2026-12.md` beside each `PREREG.md`. Those plans are quick looks:
+they publish no number. The `PREREG.md` files are the frozen record of the earlier
+models. A newer model or judge needs a new plan file and series, and numbers from two
+series never share a table or trend.
 
 ## Result checks
 
@@ -2126,16 +2133,18 @@ to meet a newer rule.
 
 ## Eval-loop checks
 
-The owner's eval-loop rules (2026-11-19) are refusals in `prereg --check` for
-every preregistration frozen on or after 2026-11-21, on top of the result
-checks. Logic in `checkLoop` and `checkQuickLook` (`lib/eval-plan-checks.ts`):
+Private experiments need no plan, pilot, halfway look or further approval within
+budget. Use the intended settings, identical cases, blind grading and a few test calls.
+
+To avoid publishing misleading results, `prereg --check` checks the declared
+comparison (`lib/eval-plan-checks.ts`). Pilots and early stopping are optional:
 
 | Check | Refusal |
 |---|---|
-| `## Pilot`, uncounted, per arm: `share:` at most 10% of that arm's budget, `counted: no`, `ran:` (the part under test ran, on that arm's own outputs), `judge:` (the judge passes its label check on that arm's pilot outputs, with a model judge), `supply:` (the units can be supplied at the planned rate), `units:` (every unit type, each drawn at least once) and `seed:` (a fixed draw order that doesn't depend on the number of workers) | `PREREG_INCOMPLETE` |
+| To keep trial answers out of the score, an optional `## Pilot` declares `counted: no` | `PREREG_INCOMPLETE` |
 | `## Scoring` with a model judge: `per-arm: yes` and `effort:`, the reasoning effort set in the judge's start | `PREREG_INCOMPLETE` |
 | `## Cost`: `paid:` (a plain dollar amount such as `$1,200`; `2k`, ranges, units and arithmetic are refused), `meter:` and `ledger:`, the private file that gets the actual cost and the decision it settled | `PREREG_INCOMPLETE` |
-| `## Interim look` when `paid:` is above $500: `at: 50%`, `looks: 1`, `bounds:` O'Brien-Fleming, `futility:` | `PREREG_INCOMPLETE` |
+| To avoid false wins from peeking, an optional `## Interim look` declares: `at: 50%`, `looks: 1`, `bounds:` O'Brien-Fleming, `futility:` | `PREREG_INCOMPLETE` |
 | An arm or bar asking for a smaller change or less code has a `regression test` bar beside it | `PREREG_INCOMPLETE` |
 | `## Held-out exposure` has an `answers:` line: how each task machine was checked for answers the agent could read there | `PREREG_INCOMPLETE` |
 | `## Held-out exposure` has a `grader:` line: how a grader that runs git in the agent's repo treats that repo as hostile, or `none` when no grader runs git there (a plan frozen before 2026-11-23 keeps its rules) | `PREREG_INCOMPLETE` |
@@ -2143,7 +2152,7 @@ checks. Logic in `checkLoop` and `checkQuickLook` (`lib/eval-plan-checks.ts`):
 | A quick look (`kind: quick look`; `question:`, `decision:`, `stop:`, `cap:` of $100 or less) publishes no number | `results --check`: `EVAL_QUICK_LOOK_NO_NUMBER` |
 | A quick look names its exits before it starts: `proceed:`, `revise:` and `kill:`, what each verdict does; a `verdict:` line, once written, is `PROCEED`, `REVISE` or `KILL` | `PREREG_INCOMPLETE` |
 | A quick look that iterates on a skill (`loop: yes`) has `tasks-from:`, a Stage-0 result file whose `baseline_pct` is below 75, run inside the quick look's own cap | `PREREG_INCOMPLETE` |
-| `## Stage 0` when `paid:` is $500 or more: `spent:` below $25, `activation:` at least 50% (tasks that used the part under test without being told to), `baseline:` below 75% (the arm without the change), `tasks:`, and `run:`, a JSON file beside the plan (`spent_usd`, `activation_pct`, `baseline_pct`, `tasks`) that `prereg --check` reads and matches against the section | `EVAL_STAGE0_UNPROVEN` |
+| `## Stage 0` smoke run: `spent:` below $25, `activation:` at least 50%, `baseline:` below 75%, `tasks:`, and `run:`, a JSON file beside the plan (`spent_usd`, `activation_pct`, `baseline_pct`, `tasks`) that agrees with the section | Warning: `EVAL_STAGE0_UNPROVEN` |
 | `labels-by: panel <provider/model>, ...` (a code judge only, with the same anchors as a single labeller): every label and anchor row carries `"votes": {"<model>": "<label>"}` from every panel model; each provider family carries 1.0 vote, split evenly among its models (for example, two Google models split 1.0 at 0.5 each), with common provider aliases normalized (such as `mistral/` and `mistralai/`, and `particle-1` mapped to `deepseek`), opaque router-prefixed ids without a recognizable lab (such as `openrouter/auto`) refused, and duplicate routed aliases of the same model (such as `openrouter/gemini-4-neon` beside `google/gemini-4-neon`) refused so they cannot distort weights; only the judge's own family is left out (not the arms under test, unlike a single third-family labeller), and at least three distinct provider families (at least 3.0 total family weight) must remain — seat a fourth independent provider family (such as `xai/grok-4.7`, `deepseek/deepseek-v4-pro`, or `meta/muse-spark-1.3`) at weight 1.0 whenever excluding the judge's family leaves fewer than three families; a row's label is the one with a strict majority of the family weight, else "can't tell"; can't-tell rows leave the kappa pairs, at most 15% of rows (and, with `per-arm: yes`, of each arm's rows) may be can't tell (`JUDGE_PANEL:` prints the dropped fraction), and the usable rows still meet the label count; plans frozen before 2026-12-01 keep the earlier 2-family minimum and 20% cap; panel models face the model-generation check as readers | `EVAL_JUDGE_UNCHECKED`; the results say "judge checked against a model panel (<models>), one vote per provider family, not against people" (`EVAL_REPORT_THIRD_MODEL_UNNAMED`) |
 
 Why: of $28,836 spent on our last 30 evals, 23.7% settled nothing, and most of
@@ -2154,14 +2163,17 @@ A pilot that drew one unit type planned a 77% yield and got 9%, and a restart at
 new concurrency redrew its items. A "smaller change" instruction cut code to 0.44x
 and wrote fewer tests (28 of 100 sessions against 79). A reader subagent that
 inherited its parent's highest effort cost about four times the default. Three
-unplanned looks raise a 5% false-positive rate to about 11%, so a counted run big
-enough to matter takes one planned look. One look at half the units under
+unplanned looks raise a 5% false-positive rate to about 11%, so never add a look mid-run. One look at half the units under
 O'Brien-Fleming bounds stops for effect at |z| 2.80 or more and passes at the end
 at |z| 1.98 or more.
 
 Stage 0 exists because a counted run cannot move when agents never reach for
 the skill under test or the arm without it already passes nearly every task,
-and a sub-$25 smoke check shows both before a $500+ counted run pays for them.
+and a sub-$25 smoke check can reveal both. Include missing or failed smoke and
+identical-arm checks in the record: `results --check` prints `RESULTS_WARN:`
+on stderr or returns `warnings` with `--json`. Neither blocks a result.
+To prevent publishing scores from a broken grader, a passing `selftest:` is still
+required for counted runs from $500 unless frozen before 2026-12-09.
 A quick look's three exits are written first so its result ends in an action
 instead of a second look. A panel gives each provider family one vote and
 requires at least three families after excluding the judge (seating a fourth
@@ -2177,10 +2189,9 @@ nothing. That count reads each plan's `ledger:` file.
 A `frozen: YYYY-MM-DD` line before 2026-11-21 keeps the rules it was frozen
 under: the PREREG line shows `loop_checks=exempt`. A `frozen:` date before
 2026-12-01 keeps the prior 2-family panel minimum and 20% can't-tell cap. A
-`frozen:` date before 2026-12-08 prints the Stage-0 lines as `PREREG_WARN:` and the PREREG line shows
-`stage0=warn`; quick-look exits are not required. A plan without a `frozen:`
-line gets the full checks. Frozen plans also keep the
-models they named; new plans pair `claude-opus-5-6` with `gemini-4-neon`.
+`frozen:` date before 2026-12-08 exempts quick-look exits. A plan without a `frozen:`
+line gets the full checks. Plans frozen before 2026-12-23 also
+keep the models they named; new plans pair `claude-opus-5-6` with `gemini-4-neon`.
 
 ## Frontier models under test
 
@@ -2206,16 +2217,21 @@ current moment." So no plan uses gpt-4o (any variant, snapshot or provider
 form), or any model `lib/pricing.ts` marks `superseded_by`, as an arm, a judge,
 a reader or a simulator. A row is marked when a newer major generation of its
 family has its own row (`claude-opus-4-7` → `claude-opus-5-6`, `gpt-5.4` →
-`gpt-6.2-sol`, `gemini-2.5-flash` → `gemini-3.8-flash`); a point release in
-the same generation is not, so this check still admits `gpt-6-astra` and
-`claude-fable-5-1` where a frozen plan names them. gstack's own defaults and
-new plans use the newest model of each family (`lib/model-families.ts`;
-Garry, 2026-11-24: "gstack should always be using latest astra, sol, fable or
-opus"). Readers and simulators go in an optional `## Models` section as
+`gpt-6.3-astra`, `gemini-2.5-flash` → `gemini-3.8-flash`), or a newer point
+release of its tier does (Opus 5.5, Sonnet 5.5, `claude-fable-5-1`, `gpt-6-astra`, GPT-6.2
+Astra, Gemini 4 Argon, Gemini 3.6 Flash), or the family's frontier model replaced
+its tier in evals (every Sol → `gpt-6.3-astra`). Frontier replacements come
+from `lib/eval-frontier.json`, which only evals read; the models gstack picks for
+ordinary work stay in `lib/model-families.ts`. Readers and simulators go in an optional `## Models` section as
 `reader: <model>` and `simulator: <model>` lines.
 
-The one exception: a competitor system tested as its vendor ships it keeps its
-built-in model. Name it on a `vendor-default: <model> <system>` line in `## Models`
+**A new run has no historical-model exception** (Garry, 2026-12-23), a vendor's
+official judge or built-in model and gpt-4o included. A plan with a `frozen:` date
+before 2026-12-23 keeps the older point releases it names, and saved results and
+studies already running keep the models they ran on.
+
+In a plan frozen before 2026-12-23, a competitor system tested as its vendor ships
+it also keeps its built-in model. The plan names it on a `vendor-default: <model> <system>` line in `## Models`
 (for example `vendor-default: gpt-4o-mini Mem0 1.2 as shipped`). It covers that
 system's arm only: the arm whose loadout names the system (`gpt-4o-mini#mem0`),
 never a plain or `#no-gstack` arm on the same model, a judge, a reader or a
@@ -2242,15 +2258,19 @@ replacement=<model>` for each refused use, adds `models=refused` to its `PREREG:
 line and exits 1 with `EVAL_MODEL_OLD_GENERATION`. `dry-run` prints `CHECK:
 model-generation refused …` and fails, and `pilot start` refuses an
 older-generation arm even when its dry run passed on other arms. Pass the plan to
-`dry-run --prereg <file>` so its `vendor-default:` lines and `frozen:` date apply
-there as they do in `prereg --check`; the dry run records them in `dry-run.json`,
-and `pilot start` reads them from that record.
+`dry-run --prereg <file>` so its `frozen:` date, and the `vendor-default:` lines
+that date keeps, apply there as they do in `prereg --check`; the dry run records
+them in `dry-run.json`, and `pilot start` reads them from that record. `price-gate`
+refuses a call row on such a model and writes no receipt; `price-gate --prereg
+<file>` keeps the models named in a plan frozen before 2026-12-23.
 
 A model with no price row is read by its family and major version
 (`claude-opus-4-5`, `claude-3-5-sonnet`, `gpt-4.1`, `o1`, `gemini-2.0-flash`). When
 its family has rows in `lib/pricing.ts` and its generation is older than the
 family's current rows, or than every row when all of them are superseded, it is
-refused the same way, with the replacement its family's marked rows name. An id
+refused the same way, with the replacement its family's marked rows name. So is a
+point release no newer than a marked row of its tier (Opus 5), and an OpenRouter
+or Bedrock spelling of a marked model. An id
 the check can't read, or a family with no price row, isn't refused.
 
 **Judge labels (R78 amendment).** Garry approved on 2026-11-21: a plan frozen on

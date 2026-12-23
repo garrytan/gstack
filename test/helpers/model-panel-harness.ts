@@ -13,20 +13,27 @@
  * supersedes that preregistration for runs after the commit that added it:
  * each model also runs as `<model>#no-gstack` (no skill folder, no routing
  * line), and the arm identity keys every cell. The published GSTA-173 line
- * stays tied to its run (2026-10-30-0105).
+ * stays tied to its run (2026-10-30-0105). Both are records of the 5.5 models.
+ * New runs follow PANEL_PLAN: the same tasks, checks and limits on the newest
+ * Opus and Sonnet, as a new series that never pools with those runs.
  */
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { evalFrontier } from '../../lib/eval-frontier';
 import { ROOT, copyDirSync } from './e2e-helpers';
 import { buildBehavioralSkill, run, SKILL_NAME, FIXTURES as ARM_FIXTURES } from './arm-benchmark-harness';
 import { GATEWAY_MODELS, foreignModels, gatewayOverrides } from './providers/gateway';
 import { estimateCostUsd, pricingRow } from './pricing';
 
 export const PANEL_FIXTURES = path.join(ROOT, 'test', 'fixtures', 'model-panel');
-export const PANEL_PREREG = path.join(PANEL_FIXTURES, 'PREREG.md');
+/** The plan new runs follow. A newer model means a new plan file and a new series, never an edit to a finished one. */
+export const PANEL_SERIES = 'model-panel-2026-12';
+export const PANEL_PLAN = path.join(PANEL_FIXTURES, 'BASELINE-2026-12.md');
+/** PANEL_PLAN is a quick look, so the panel writes no publishable line. */
+export const PANEL_PUBLISHES: boolean = false;
 export const PANEL_TRIALS = 3;
 export const PANEL_MAX_TURNS = 40;
 export const PANEL_TIMEOUT_MS = 8 * 60_000;
@@ -52,9 +59,14 @@ export interface PanelArm {
   reserveUsd: number;
 }
 
+/** `claude-opus-5-6` as `Opus 5.6`. */
+const claudeLabel = (model: string) => model.replace(/^claude-([a-z])([a-z]*)-(\d+)-(\d+)$/, (_, a, rest, major, minor) => `${a.toUpperCase()}${rest} ${major}.${minor}`);
+const OPUS = evalFrontier('anthropic/opus');
+const SONNET = evalFrontier('anthropic/sonnet');
+
 const PANEL_MODELS: Array<Omit<PanelArm, 'identity' | 'loadout'>> = [
-  { id: 'opus', label: 'Opus 5.5', model: 'claude-opus-5-5', route: 'anthropic', reserveUsd: 2.0 },
-  { id: 'sonnet', label: 'Sonnet 5.5', model: 'claude-sonnet-5-5', route: 'anthropic', reserveUsd: 1.0 },
+  { id: 'opus', label: claudeLabel(OPUS), model: OPUS, route: 'anthropic', reserveUsd: 2.0 },
+  { id: 'sonnet', label: claudeLabel(SONNET), model: SONNET, route: 'anthropic', reserveUsd: 1.0 },
   { id: 'particle', label: 'particle-1', model: GATEWAY_MODELS.particle, route: 'openrouter', reserveUsd: 0.15 },
   { id: 'deepseek', label: 'DeepSeek V4.1 Flash', model: GATEWAY_MODELS.deepseek, route: 'openrouter', reserveUsd: 0.15 },
 ];
@@ -158,11 +170,11 @@ export function cellKeys(task: PanelTask, arm: PanelArm, trial: number, runId: s
   return { attempt: task.id + ':' + arm.identity + ':' + trial + ':' + runId, testName: task.id + '-' + arm.identity + '-t' + trial };
 }
 
-/** One panel campaign: the run id that resumes it and the sha256 of the PREREG.md it was run under. */
+/** One panel campaign: the run id that resumes it and the sha256 of the plan (PANEL_PLAN, or PREREG.md for earlier runs) it was run under. */
 export interface PanelCampaign { runId: string; preregSha: string }
 
-export function panelPreregSha(): string {
-  return createHash('sha256').update(fs.readFileSync(PANEL_PREREG)).digest('hex');
+export function panelPlanSha(): string {
+  return createHash('sha256').update(fs.readFileSync(PANEL_PLAN)).digest('hex');
 }
 
 /** Overlay the task's reference answer (selftest only). */
@@ -329,19 +341,24 @@ export function suggestionLine(all: ArmSummary[], measuredOn: string): { line: s
   const p = by('particle'), s = by('sonnet'), o = by('opus'), d = by('deepseek');
   const thin = summaries.filter((x) => x.completed < PANEL_MIN_COMPLETED);
   if (thin.length) return { line: null, reason: 'INCOMPLETE: ' + thin.map((x) => x.label + ' ' + x.completed + '/' + x.cells).join(', ') + ' completed cells (need ' + PANEL_MIN_COMPLETED + ')' };
-  const vsSonnet = p.high < s.low ? 'below Sonnet 5.5 on this panel' : p.low > s.high ? 'above Sonnet 5.5 on this panel' : 'no measured difference from Sonnet 5.5 on this panel';
+  const vsSonnet = p.high < s.low ? `below ${s.label} on this panel` : p.low > s.high ? `above ${s.label} on this panel` : `no measured difference from ${s.label} on this panel`;
   const cheapest = summaries.every((x) => x.id === 'particle' || p.costPerTaskUsd < x.costPerTaskUsd);
-  const counts = 'particle-1 passed ' + p.passes + '/' + p.completed + ' tasks on gstack\'s model panel (Sonnet 5.5 ' + s.passes + '/' + s.completed + ', Opus 5.5 ' + o.passes + '/' + o.completed + ', DeepSeek V4.1 Flash ' + d.passes + '/' + d.completed + ')';
-  const cost = ' at ' + money(p.costPerTaskUsd) + ' per task vs ' + money(s.costPerTaskUsd) + ' for Sonnet 5.5' + (cheapest ? ', the cheapest of the four models measured' : '');
+  const counts = 'particle-1 passed ' + p.passes + '/' + p.completed + ' tasks on gstack\'s model panel (' + s.label + ' ' + s.passes + '/' + s.completed + ', ' + o.label + ' ' + o.passes + '/' + o.completed + ', DeepSeek V4.1 Flash ' + d.passes + '/' + d.completed + ')';
+  const cost = ' at ' + money(p.costPerTaskUsd) + ' per task vs ' + money(s.costPerTaskUsd) + ' for ' + s.label + (cheapest ? ', the cheapest of the four models measured' : '');
   const where = ' (' + vsSonnet + '; measured ' + measuredOn + ' in Claude Code via OpenRouter).';
   if (p.passRate < PANEL_USEFULNESS_FLOOR) return { line: null, reason: 'below the usefulness floor: ' + counts + cost + where };
   return { line: counts + cost + where + ' Worth trying for low-stakes steps; keep blocking reviewers on your main model.', reason: 'ok' };
 }
 
+/** The line a campaign may publish: none while its plan is a quick look. */
+export function campaignSuggestion(summaries: ArmSummary[], measuredOn: string): { line: string | null; reason: string } {
+  return PANEL_PUBLISHES ? suggestionLine(summaries, measuredOn) : { line: null, reason: 'quick look: publishes no number' };
+}
+
 /**
  * results.md for one campaign: one table, one row per arm identity (no-gstack
- * arms beside their skill arms), first cell the identity, so it passes
- * `gstack-eval-plan results --check` against PREREG.md. An arm with no cells
+ * arms beside their skill arms), first cell the identity, the shape
+ * `gstack-eval-plan results --check` reads. An arm with no cells
  * renders dashes, which the check refuses; an arm under PANEL_MIN_COMPLETED
  * scored cells says INCOMPLETE beside its count.
  */
@@ -349,7 +366,8 @@ export function renderResults(summaries: ArmSummary[], meta: PanelCampaign & { m
   const lines = [
     '# Model panel results',
     '',
-    'Campaign ' + meta.runId + ', measured ' + meta.measuredOn + ', preregistration test/fixtures/model-panel/PREREG.md sha256 ' + meta.preregSha + '.',
+    'Campaign ' + meta.runId + ', measured ' + meta.measuredOn + ', plan ' + path.relative(ROOT, PANEL_PLAN).split(path.sep).join('/') + ' sha256 ' + meta.preregSha + '.',
+    'Quick look: publishes no number. Never share a table or trend with a run under another plan or on other models.',
     'Research instrument; gates nothing. The panel is near ceiling, so a no-gstack row that matches its skill row says nothing about skill value.',
     '',
     '| arm | loadout | passed | 95% interval | infra | cost per task | skill consulted |',

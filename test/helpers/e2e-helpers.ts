@@ -10,7 +10,7 @@ import { describe, test, afterAll, expect } from 'bun:test';
 import type { SkillTestResult } from './session-runner';
 import { EvalCollector, judgePassed } from './eval-store';
 import type { EvalTestEntry } from './eval-store';
-import { judgeRecommendation, type RecommendationScore } from './llm-judge';
+import { RECOMMENDATION_JUDGE_MODEL, judgeRecommendation, type RecommendationScore } from './llm-judge';
 import { selectTests, detectBaseBranch, getChangedFiles, E2E_TOUCHFILES, E2E_TIERS, GLOBAL_TOUCHFILES } from './touchfiles';
 import { WorktreeManager } from '../../lib/worktree';
 import type { HarvestResult } from '../../lib/worktree';
@@ -316,12 +316,13 @@ export async function assertRecommendationQuality(opts: {
   passed: boolean;
   signal?: AbortSignal;
   /** Let a bounded attempt defer its one terminal record until all assertions settle. */
-  record?: (extra: Pick<EvalTestEntry, 'judge_scores' | 'judge_reasoning'>) => void;
+  record?: (extra: Pick<EvalTestEntry, 'judge_scores' | 'judge_reasoning' | 'judge_model'>) => void;
 }): Promise<RecommendationScore> {
   opts.signal?.throwIfAborted();
   const recScore = await judgeRecommendation(opts.captured, opts.signal);
   opts.signal?.throwIfAborted();
   const metadata = {
+    judge_model: RECOMMENDATION_JUDGE_MODEL,
     judge_scores: {
       rec_present: recScore.present ? 1 : 0,
       rec_commits: recScore.commits ? 1 : 0,

@@ -15,8 +15,8 @@
 <rect x="225" y="118" width="168" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
 <text x="241" y="150" font-size="13" font-weight="700" letter-spacing="1.5" fill="#59636e">2  PLAN</text>
 <text x="241" y="188" font-size="21" font-weight="700" fill="#0969da" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/autoplan</text>
-<text x="241" y="226" font-size="15.5" fill="#1f2328">Reviewed plan;</text>
-<text x="241" y="247" font-size="15.5" fill="#1f2328">taste calls to you</text>
+<text x="241" y="226" font-size="15.5" fill="#1f2328">One clear plan;</text>
+<text x="241" y="247" font-size="15.5" fill="#1f2328">you approve it once</text>
 <line x1="396" y1="193" x2="416" y2="193" stroke="#8b949e" stroke-width="2.5" marker-end="url(#a)"/>
 <rect x="419" y="118" width="168" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
 <text x="435" y="150" font-size="13" font-weight="700" letter-spacing="1.5" fill="#59636e">3  BUILD</text>

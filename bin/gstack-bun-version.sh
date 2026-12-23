@@ -12,10 +12,11 @@
 # so gstack's compiled tools would read a project's .env. Verified by a
 # compiled probe (a binary built with all four no-autoload flags, run beside a
 # .env): Bun 1.3.2 loads it, 1.3.3 and 1.4.0 do not.
-# GSTACK_BUN_TESTED is the supported minimum: the CI pin and engines.bun.
-# GSTACK_BUN_DEFAULT is what the Capy installer downloads when no project pin
-# decides (GSTACK_BUN_INSTALL_VERSION overrides it); it is a verified archive
-# at or above the minimum, and one CI job runs the quick tier on it.
+# GSTACK_BUN_TESTED is the supported minimum (engines.bun); one CI job runs the
+# launch and hook tests on it.
+# GSTACK_BUN_DEFAULT is the CI pin and what the Capy installer downloads when no
+# project pin decides (GSTACK_BUN_INSTALL_VERSION overrides it); it is a verified
+# archive at or above the minimum.
 GSTACK_BUN_FLOOR="1.3.3"
 GSTACK_BUN_TESTED="1.4.2"
 GSTACK_BUN_DEFAULT="1.4.4"

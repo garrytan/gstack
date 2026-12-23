@@ -196,7 +196,7 @@ The phase defaults follow the cycle: dissolve at cycle − 1.0 s, empty beat fro
 - **rest**: the last frame before the dissolve equals `still.png`: every story came back to the design. A story that leaves an inline `translate(0)` on an element fails this; clear the inline style at rest.
 - **overflow**: outside the mask, nothing moves. App frame: every frame equals the empty first frame. Cards: every story frame equals the still. `--mask-grow <px>` covers shadows.
 
-Read `cap/contact-sheet.png` for ghosting, pops, content moving ahead of its card, and stories too timid to see. Fix, recapture and recheck, at most three rounds; then report what still fails, unexported. `FFMPEG_MISSING`: relay its install line and stop.
+Read `cap/contact-sheet.png` for ghosting, pops, content moving ahead of its card, and stories too timid to see. Fix, recapture and recheck until it is clean; when a fix changes nothing, report what still fails, unexported. `FFMPEG_MISSING`: relay its install line and stop.
 
 ## Step 7: Export and report
 
