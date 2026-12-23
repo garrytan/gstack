@@ -34,7 +34,6 @@ export const RE_READ_TURNS = [10, 25] as const;
 export const PENDING_DELTA_TEXT = "pending counted run";
 export const DEFAULT_MEASURED_REL_PATH = "docs/context-bill-measured.json";
 export const DEFAULT_PACKS_REL_PATH = "packs/skill-packs.json";
-export const DEFAULT_DOC_REL_PATH = "docs/context-bill.md";
 
 const FORBIDDEN_UNCOUNTED_RE = /\b(?:quick[-\s]?look|dev-?20|uncounted|smoke\s+check)\b/i;
 
@@ -715,8 +714,7 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
       "entry-file invoked body (`SKILL.md` plus forced `sections/preamble.md` and eager references), **Full run** (entry payload plus all remaining `sections/**/*.md` and transitively referenced in-skill `.md` files read during execution, deduplicated), " +
       "entry-file cumulative cached re-read tokens over 10-turn and 25-turn sessions, and counted public head-to-head results against plain Claude Opus.",
     "",
-    "Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-context-bill --write docs/context-bill.md` and verified in CI by " +
-      "`bun --no-env-file --config=/dev/null bin/gstack-context-bill --check docs/context-bill.md`.",
+    "Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-context-bill --write docs/context-bill.md` at each release, so it describes the last released version.",
     "",
   ];
   const tokenLine = exact
