@@ -2308,13 +2308,7 @@ those, each with its scope and its reason:
 - JSON key paths (GBRA-108): in a `.json`, `.json5`, `.jsonc` or `.jsonl`
   file, a field named exactly `"key"` whose value is a short lowercase path of
   words (`"key": "sources/vector-index"` in a
-  check's golden output) no longer reports as `env.kv`. Neither does a dotted
-  setting name of letters-only words, at least one in snake_case
-  (`{ "key": "readers.brief_note", "value": 7 }`, #5765), when its whole object
-  is in the scanned text, each other field there is `null`, true, false or a
-  number of at most three digits, and no `"value"` with text stands near it. A
-  text value beside the name still reports, because the name is all this
-  pattern sees of it. A secret, a long mixed
+  check's golden output) no longer reports as `env.kv`. A secret, a long mixed
   run of letters and digits, an uppercase letter in the path or another field
   name still reports. An environment-variable name as a value
   (`API_KEY=OPENAI_API_KEY`) still reports too: a dotenv file stores it

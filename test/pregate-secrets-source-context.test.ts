@@ -193,14 +193,13 @@ describe('pregate secrets: source context and diff integrity', () => {
     expect({ status: r.status, rows: r.lines.filter((l) => l.includes('env.kv')).sort() }).toEqual({ status: 'fail', rows: [expect.stringContaining('(src/index.rs, added line 7)'), expect.stringContaining('(src/index.rs, added line 9)')] });
   });
 
-  // Value: protects=a branch that copies a same-named field, calls Rust without text or names a dotted JSON setting passes the secrets check, and a key on those lines fails it; fails_when=ordinary code blocks a push again, or the exemption hides a key beside it; why_new=no end-to-end case held `owner_key: record.owner_key,`; seam=fixture repo; no_claim=other shapes, covered in redact-env-kv-code-reads.test.ts
-  test('a same-named field read, a Rust call and a dotted JSON setting pass; a key on the same line fails', () => {
+  // Value: protects=a branch that copies a same-named field or calls Rust without text passes the secrets check, and a key on those lines fails it; fails_when=ordinary code blocks a push again, or the exemption hides a key beside it; why_new=no end-to-end case held `owner_key: record.owner_key,`; seam=fixture repo; no_claim=other shapes, covered in redact-env-kv-code-reads.test.ts
+  test('a same-named field read and a Rust call pass; a key on the same line fails', () => {
     const secret = ['Qx9vL2mZ', 'p8Rt4Kw7', 'Yn3Bh2Jd'].join('');
     const rs = 'fn row(record: Record, item: &Item) -> Row {\n    Row {\n        owner_key: record.owner_key,\n        item_key: (*item).into(),\n    }\n}\n';
-    const json = '{\n  "key": "readers.brief_note",\n  "on": true\n}\n';
-    expect(repo({ 'src/row.rs': rs, 'policy.json': json }).secrets()).toMatchObject({ status: 'pass', lines: [] });
-    const r = repo({ 'src/row.rs': rs.replace('record.owner_key,', 'record.owner_key, token: "' + secret + '",'), 'policy.json': json.replace('readers.brief_note', secret) }).secrets();
-    expect({ status: r.status, rows: r.lines.filter((l) => l.includes('env.kv')).sort() }).toEqual({ status: 'fail', rows: [expect.stringContaining('(policy.json, added line 2)'), expect.stringContaining('(src/row.rs, added line 3)')] });
+    expect(repo({ 'src/row.rs': rs }).secrets()).toMatchObject({ status: 'pass', lines: [] });
+    const r = repo({ 'src/row.rs': rs.replace('record.owner_key,', 'record.owner_key, token: "' + secret + '",') }).secrets();
+    expect({ status: r.status, rows: r.lines.filter((l) => l.includes('env.kv')).sort() }).toEqual({ status: 'fail', rows: [expect.stringContaining('(src/row.rs, added line 3)')] });
   });
 
   test('parseAddedLineNumbers numbers each added line from its hunk header', () => {

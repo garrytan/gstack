@@ -1,8 +1,8 @@
 /**
  * env.kv read ordinary code as a secret: `owner_key: record.owner_key,` failed
  * the pregate secrets check. A field that reads the same-named field of another
- * object, a Rust call on names alone, a SQL placeholder and a dotted
- * setting name in JSON (#5765) now pass; every hold case puts a value in the same position and still reports.
+ * object, a Rust call on names alone and a SQL placeholder now pass; every
+ * hold case puts a value in the same position and still reports.
  */
 // Value: protects=ordinary field reads, Rust calls and SQL placeholders pass env.kv while every made-up secret main catches still reports; fails_when=`owner_key: record.owner_key,` reports again, or one of the exemptions lets a literal, a comment, a fallback or an unfinished line through; why_new=no test held the two sides of a same-named field read together; seam=none; no_claim=scanner-level only, the pregate case lives in pregate-secrets-source-context.test.ts
 import { describe, expect, test } from "bun:test";
@@ -48,14 +48,6 @@ describe("env.kv: ordinary code is not a secret", () => {
     expectKv([
       ["  execution_token=$2::uuid,claim_expires_at=now()+($3::double precision*interval '1 millisecond'),", "src/sql/journal.ts"],
       ["  execution_token=$2::uuid,claim_expires_at=now(),", "db/queries/claims.sql"],
-    ], false);
-  });
-
-  test("a dotted setting name under \"key\" in JSON passes (#5765)", () => {
-    expectKv([
-      ['{\n  "key": "readers.brief_note"\n}\n', "policy/readers.json"],
-      ['  "window_days": {\n    "key": "persistence.terminal_failures.window_days",\n    "value": 7\n  },\n', "test/goldens/doctor.json"],
-      ['  "spike": {\n    "enabled": true,\n    "key": "persistence.terminal_failures.spike_factor",\n    "value": 2.5,\n    "min": null\n  },\n', "test/goldens/doctor.json"],
     ], false);
   });
 });
@@ -142,40 +134,19 @@ describe("env.kv: a value in the same position still reports", () => {
       ["  execution_token=$2::uuid,aes_key=decode(83920174650192837465)", "db/claims.sql"],
       ["  password=$2b$10$" + S.slice(0, 22) + ",", "q.sql"],
       ["execution_token=$2::uuid,claim_expires_at=now(),", ".env"],
+      [`password = "$2::timestamptz,\n${S}"`, "src/a.ts"],
     ], true);
   });
 
-  test("a dotted value under \"key\" with a digit or a capital, one word, and other names and files", () => {
-    expectKv([
-      ['  "key": "settings.x7k2m9q4",', "config/app.json"],
-      ['  "key": "a1b2.c3d4.e5f6.g7h8",', "config/app.json"],
-      [`  "key": "settings.${S}",`, "config/app.json"],
-      ['  "key": "purplemonkeydishwasher",', "config/app.json"],
-      ['  "key": "correct.horse.battery",', "config/app.json"],
-      ['  "api_key": "readers.brief_note",', "config/app.json"],
-      [`  "key": "readers.brief_note", "api_key": "${S}",`, "config/app.json"],
-      ['  "key": "readers.brief_note",', "src/config.ts"],
-    ], true);
-  });
-
-  test("a dotted name under \"key\" whose value is on another line, or is not in view", () => {
+  test("a dotted JSON setting name, whose own value stands beside it", () => {
     const pair = (name: string, value: string) => `{\n  "key": "${name}",\n  "value": ${value}\n}\n`;
     expectKv([
       [pair("mail.smtp_password", `"${S}"`), "config/settings.json"],
-      [pair("mail.smtp_pw", `"${SHORT}"`), "config/settings.json"],
       [pair("db.connection_string", `"Server=db;User ID=app;Password=${S};"`), "config/settings.json"],
-      [pair("ops.access_code", "839201746501"), "config/settings.json"],
-      [pair("ops.access_code", "4821"), "config/settings.json"],
-      [pair("ops.access_code", `["${S}"]`), "config/settings.json"],
-      [pair("ops.access_code", `{ "raw": "${S}" }`), "config/settings.json"],
-      [pair("ops.access_code", `7 // ${SHORT}`), "config/settings.jsonc"],
-      [`{\n  "value": "${S}",\n  "key": "db.connection_string"\n}\n`, "config/settings.json"],
-      [`{\n  "value": { "raw": "${S}" },\n  "key": "db.connection_string"\n}\n`, "config/settings.json"],
-      [`{\n  "note": "a { b",\n  "code": "${S}",\n  "key": "db.connection_string"\n}\n`, "config/settings.json"],
-      [`{\n  "field": {\n    "key": "db.connection_string"\n  },\n  "value": "${S}"\n}\n`, "config/settings.json"],
-      [`{\n  "value": "${S}",\n  "field": {\n    "key": "db.connection_string"\n  }\n}\n`, "config/settings.json"],
-      ['  "key": "db.connection_string",\n', "config/settings.json"],
-      ['{\n  "key": "db.connection_string",\n', "config/settings.json"],
+      [`{\n  "arguments": {\n    "key": "mail.smtp_password"\n  },\n  "result": "${S}"\n}\n`, "calls.json"],
+      [`{\n  "field": {\n    "key": "mail.smtp_password"\n  },\n  "default": "${S}"\n}\n`, "calls.json"],
+      [`[\n  {\n    "key": "readers.brief_note", "value": 7 }, { "password": "${S}" }\n]\n`, "calls.json"],
+      [`{\n  "key": "readers.brief_note" } // ${S}\n`, "calls.jsonc"],
     ], true);
   });
 

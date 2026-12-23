@@ -1494,11 +1494,7 @@ function declaredName(head: string): string | undefined {
  * `"key": "config/embedding_model"` in a check's golden output) names a
  * setting, not a credential. Every `/`, `_`, `.` or `-` separated word is
  * letters only or at most four characters (`v2`, `e2e`), the value holds a
- * `/` and is at most 120 characters, and it is not secret-shaped. #5765: a
- * dotted setting name (`{ "key": "readers.brief_note", "value": 7 }`) passes
- * too, when every word is letters only, one is snake_case
- * (`correct.horse.battery` reports) and isLoneSetting finds no other field in
- * its object that could hold the setting's own secret. Any other
+ * `/` and is at most 120 characters, and it is not secret-shaped. Any other
  * name, quoting, an uppercase letter, a long mixed run of letters and digits
  * (`sources/x7k2m9q4`), a key prefix (`"key": "sk-…"`), another file type or
  * a scan without a path is checked as before.
@@ -1506,31 +1502,11 @@ function declaredName(head: string): string | undefined {
 const JSON_KEY_FIELD = /"key"[ \t]*:[ \t]*"$/;
 const JSON_SOURCE = /\.json[5cl]?$/i;
 const LOWERCASE_KEY_PATH = /^[a-z][a-z0-9]*(?:[/_.-][a-z0-9]+)*$/;
-const DOTTED_SETTING_NAME = /^(?=.*_)[a-z]+(?:_[a-z]+)*(?:\.[a-z]+(?:_[a-z]+)*)+$/;
-const SMALL_JSON_FIELD = '"[a-z_]{1,40}"\\s*:\\s*(?:null|true|false|-?\\d{1,3}(?:\\.\\d{1,2})?)';
-const ONLY_SMALL_FIELDS_BEFORE = new RegExp(`\\{\\s*(?:${SMALL_JSON_FIELD}\\s*,\\s*)*$`);
-const ONLY_SMALL_FIELDS_AFTER = new RegExp(`^\\s*(?:,\\s*${SMALL_JSON_FIELD}\\s*)*\\}`);
-/**
- * True when the whole object around a JSON field is in the scanned text and
- * each of its other fields is null, true, false or a number of at most three
- * digits, and no `"value"` with text stands near the object. In
- * `"key": "db.connection_string"` with a text value on the next line, the name
- * is all env.kv sees, so it keeps the finding.
- */
-function isLoneSetting(input: string, fieldStart: number, fieldEnd: number): boolean {
-  const open = input.lastIndexOf("{", fieldStart);
-  return open >= 0 && fieldStart - open <= 1000 &&
-    ONLY_SMALL_FIELDS_BEFORE.test(input.slice(open, fieldStart)) &&
-    ONLY_SMALL_FIELDS_AFTER.test(input.slice(fieldEnd, fieldEnd + 1000)) &&
-    !/"value"\s*:\s*["[{]/.test(input.slice(Math.max(0, open - 1000), fieldEnd + 1000));
-}
 function isJsonKeyPath(span: string, match: RegExpExecArray, sourcePath: string | undefined): boolean {
-  if (!sourcePath || !JSON_SOURCE.test(sourcePath) || span.length > 120 || !LOWERCASE_KEY_PATH.test(span)) return false;
+  if (!sourcePath || !JSON_SOURCE.test(sourcePath) || span.length > 120 || !span.includes("/") || !LOWERCASE_KEY_PATH.test(span)) return false;
   if (!span.split(/[/_.-]/).every((word) => /^[a-z]+$/.test(word) || word.length <= 4)) return false;
   const { start, end } = spanBounds(match);
-  const field = JSON_KEY_FIELD.exec(match.input.slice(match.index, start));
-  if (!field || match.input[end] !== '"' || isSecretShapedValue(span)) return false;
-  return span.includes("/") || (DOTTED_SETTING_NAME.test(span) && isLoneSetting(match.input, match.index + field.index, end + 1));
+  return JSON_KEY_FIELD.test(match.input.slice(match.index, start)) && match.input[end] === '"' && !isSecretShapedValue(span);
 }
 
 /**
@@ -1560,6 +1536,7 @@ const SQL_PLACEHOLDER = /^\$\d{1,3}::[a-z]{3,11}(?:,[a-z_]+=now\(\)(?:\+\(\$\d{1
 function isCodeRead(match: RegExpExecArray, sourcePath: string | undefined): boolean {
   if (!sourcePath || (match.index > 0 && match.input[match.index - 1] !== "\n")) return false;
   const { start } = spanBounds(match);
+  if (/["'`]/.test(match.input[start - 1]!)) return false;
   const code = match.input.slice(start).split("\n", 1)[0]!.trimEnd();
   if (SQL_PLACEHOLDER_SOURCE.test(sourcePath) && SQL_PLACEHOLDER.test(code)) return true;
   const head = match.input.slice(match.index, start).trimEnd();
