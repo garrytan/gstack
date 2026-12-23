@@ -322,7 +322,7 @@ test('push publishes to branch.<name>.pushRemote and leaves origin alone', () =>
     expect(push().stdout).toContain('PUSH: pushed remote=third ref=feature head=');
     const atHead = () => { for (const url of [origin, third]) expect(git('ls-remote', '--heads', url, 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD')); };
     atHead();
-    spawnSync('git', ['-C', third, 'update-ref', 'refs/heads/feature', git('rev-parse', 'HEAD~1')]);
+    spawnSync('git', ['-C', origin, 'update-ref', 'refs/heads/feature', git('rev-parse', 'HEAD~1')]);
     expect(push().stdout).toContain('PUSH: pushed remote=third ref=feature head=');
     atHead();
     expect(push().stdout).toContain('PUSH: already_pushed remote=third ref=feature head=');
