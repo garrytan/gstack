@@ -51,6 +51,8 @@ lib/cso/images/gstack-cso-preparation
 .gbrain-source
 # Hosts installed from this checkout (bin/gstack-host-renders.sh, #1694)
 .gstack-installed-hosts
+# Where ./setup found Bun (bin/gstack-guard-fallback.sh)
+.gstack-bun-path*
 .context/
 extension/.auth.json
 # xterm assets are vendored from npm at build time; not source-of-truth.
