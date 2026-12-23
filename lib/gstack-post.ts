@@ -80,7 +80,7 @@ export const USAGE = `usage: gstack-post <op> [<target>] [options]
   gstack-post pr-body       <pr>    --body-file F [--replace]
   gstack-post pr-create --base <branch> [--head <branch>] [--draft] --title-file F --body-file F
   gstack-post issue-create  --title-file F --body-file F
-  gstack-post fold          --body-file F   (prints the folded body; posts nothing)
+  gstack-post fold          --body-file F   (prints the folded body, or refuses one with a secret; posts nothing)
 
   <pr>/<issue> is a number or a URL of this repository on the same host.
   Options: --host github|gitlab (default: detected from the origin remote)
@@ -807,6 +807,13 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
     const req = parseArgs(argv);
     if (req.op === "fold") {
       const policy = plainPolicy(env), folded = foldSections(readText(env, req.bodyFile!, "body"), policy === "invalid" ? [] : policy?.unfolded_headings);
+      const secrets = scanParts([["body", folded]], "unknown", undefined, []);
+      const held = secrets.found.filter(m => m.finding.severity === "HIGH" || (m.finding.severity === "MEDIUM" && m.finding.category === "secret"));
+      if (secrets.oversize || held.length) {
+        for (const m of held) env.err(`RULE: ${m.finding.id} LINE: ${m.finding.line} PART: folded body\n`);
+        env.err("gstack-post fold: refused, the body holds a secret or is too large to scan, and fold's output is posted by a tool that does not scan it. Nothing was printed. Remove the value and replace the credential; for a false match, post with gstack-post pr-body, which can ask about it.\n");
+        return EXIT.refused;
+      }
       env.out(folded.endsWith("\n") ? folded : folded + "\n");
       if (policy === "invalid") return EXIT.policyInvalid;
       warnBody({ ...env, out: env.err }, folded, policy);

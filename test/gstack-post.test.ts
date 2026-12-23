@@ -1321,6 +1321,13 @@ describe("gstack-post warns about a PR body that breaks the plain shape", () => 
       const bad = fakeEnv({ root, files: { "/b": LONG } });
       expect(run(["fold", "--body-file", "/b"], bad)).toBe(EXIT.posted);
       expect(bad.stderr()).toContain("PLAIN_BODY: warned=2");
+      for (const [value, rule] of [["AKIA" + "1234567890ABCDEF", "aws.access_key"], ["AIza" + "Sy1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7", "google.api_key"]] as const) {
+        const leak = fakeEnv({ root, files: { "/b": `${LONG}\nKey ${value}\n` } });
+        expect(run(["fold", "--body-file", "/b"], leak)).toBe(EXIT.refused);
+        expect(leak.stdout()).toBe("");
+        expect(leak.stderr()).toContain(`RULE: ${rule} `);
+        expect(leak.stderr().includes(value)).toBe(false);
+      }
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 });
