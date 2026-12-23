@@ -238,7 +238,7 @@ describe.skipIf(process.platform === 'win32')('someone an earlier upgrade alread
       expect(w.start({ GSTACK_SESSION_KIND: 'spawned' })).toBe('');
       const told = w.start();
       expect(told).toContain('An earlier gstack upgrade removed these skills you had: /browse, /design-review.');
-      expect(told).toContain(`cd ${w.src} && ./setup --refresh-registered --pack full`);
+      expect(told).toContain(`cd ${w.src.replace(w.f.home, '~')} && ./setup --refresh-registered --pack full`);
       expect(told).not.toMatch(/\/retro|\/spec|\/review/);
       expect(w.start()).toBe('');
       w.setup('--refresh-registered');
