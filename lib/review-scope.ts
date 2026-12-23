@@ -661,11 +661,14 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const unboundBareId = bareResolution?.kind === 'unbound' ? rawLedgerId : undefined;
       if (bareResolution?.kind === 'unbound') unbound.push(bareResolution.reason);
       const curFp = concreteFindingIdentity(f);
+      // A later review answers a finding by its fingerprint, whichever readers raised it and whatever ledger_id each has.
+      const answered = !rawLedgerId && curFp && f.status === 'verified_closed' ? [...seen].filter(([, s]) => !s.gate && s.fingerprint === curFp) : [];
+      const answeredFix = answered.find(([k]) => fixed.has(k));
       const rowPass = positivePass(row.pass);
       // A late defer re-logs a finding an earlier row holds; without a ledger_id it is that finding when the locus and reviewer agree (GBEV-3).
       const same = !rawLedgerId && row.skill === LATE_DEFER_SKILL
         ? [...seen].find(([, s]) => !s.bareLedgerId && s.locus !== null && s.locus === rowLocus(f) && s.raiser === raiserOf(f.raised_by))?.[0]
-        : undefined;
+        : (answeredFix ?? answered[0])?.[0];
       const hasConcreteId = Boolean(resolvedLedgerId || curFp || same || unboundBareId);
       const baseAnon = findingIdentity(f);
       const cs = classifyFindingState(f, { mode: 'disposition', outsideDiff: options?.outsideDiff });
@@ -709,7 +712,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const reopenedPreviouslyClosed = Boolean(hasConcreteId && prior?.disposed && prior.action !== 'open' && entryBlocks && isOpenNow && !hydratedInitialOpen);
       const reopenedNow = (entryBlocks && !verifiedGateClosed && csReopened) || reopenedPreviouslyClosed;
       const openForSummary = isOpenNow && !hydratedInitialOpen && (reopenedNow || cs.hasGate || hasAnyStateToken);
-      const closedWithoutAction = Boolean(hydratedFile && !hasActionToken && hasAnyStateToken && cs.isClosed);
+      const closedWithoutAction = Boolean((hydratedFile || (statusTok === 'verified_closed' && !prior)) && !hasActionToken && hasAnyStateToken && cs.isClosed);
       const disposedNow = verifiedGateClosed || ((hasActionToken || closedWithoutAction) && !((actTok === 'fixed' || actTok === 'auto-fixed') && isOpenNow) && !(cs.hasGate && isOpenNow));
       const undisposedAnonAfterClosed = Boolean(!hasConcreteId && prior?.disposed && !disposedNow && entryBlocks);
       const unrecordedOpen = !disposedNow && (openForSummary || reopenedNow || undisposedAnonAfterClosed);
@@ -734,6 +737,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ...(fallbackLabel ? { fallbackLabel } : {}),
         ...(legacy ? { legacy } : {}),
       });
+      if (answeredFix) for (const [k, s] of answered) { if (k !== id) Object.assign(s, { disposed: true, action: 'fixed' }); fixed.add(k); }
       if (openForSummary || unrecordedOpen) { deferred.delete(id); noted.delete(id); fixed.delete(id); }
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted' && !openForSummary) noted.add(id);

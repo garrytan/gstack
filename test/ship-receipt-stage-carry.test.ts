@@ -443,6 +443,30 @@ describe('post-review stage-tree carry: positive controls', () => {
     const head3 = sh(fx.dir, fx.env, 'git rev-parse HEAD');
     writeAndVerifyPass(fx, head3, 'pos-c-context', 'base_merge');
   }, 45_000);
+
+  test('Positive D: a base merge that changes only a generated file passes once the pregate rebuilt it, and a code change with it never does', () => {
+    const table = (own: number, other: number) => `# Sizes\n\n| part | tokens |\n|---|---|\n| total | ${own + other} tokens, ${(own + other) / 100} s |\n`;
+    const gen = "const fs=require('fs');const n=f=>Number(fs.readFileSync(f,'utf8'));const T=n('src/own.txt')+n('src/other.txt');fs.writeFileSync('docs/sizes.md',`# Sizes\\n\\n| part | tokens |\\n|---|---|\\n| total | ${T} tokens, ${T/100} s |\\n`);\n";
+    const fx = createReviewedFixture({
+      baseFiles: { '.gstack/generated.json': JSON.stringify({ entries: [{ id: 'sizes', command: 'node gen.js', outputs: ['docs/sizes.md'] }] }) + '\n', '.gitignore': '.gstack/tmp/\n', 'gen.js': gen, 'src/own.txt': '1200\n', 'src/other.txt': '500\n', 'docs/sizes.md': table(1200, 500) },
+      branchFiles: { 'src/own.txt': '1300\n', 'docs/sizes.md': table(1300, 500) },
+    });
+    advanceOriginMain(fx, { 'src/other.txt': '600\n', 'docs/sizes.md': table(1200, 600) }, 'main: another file grew');
+    sh(fx.dir, fx.env, 'git merge --no-edit origin/main || true; node gen.js && git add -A && git commit -qm "Merge main and rebuild the table"');
+    const head2 = sh(fx.dir, fx.env, 'git rev-parse HEAD');
+    expect(fs.readFileSync(path.join(fx.dir, 'docs/sizes.md'), 'utf8')).toBe(table(1300, 600));
+    assertAllRefuseStale(fx, head2, 'generated-unproven');
+
+    const pregate = () => runBin(fx.dir, fx.env, 'gstack-pregate', ['--base', 'main', '--only', 'regen', '--allow-repo-commands']);
+    const ran = pregate();
+    const record = JSON.parse(fs.readFileSync(path.join(fx.dir, '.gstack/tmp/pregate.json'), 'utf8'));
+    expect(record.checks.find((c: { id: string }) => c.id === 'regen'), ran.stdout + ran.stderr).toMatchObject({ status: 'pass', proven: ['docs/sizes.md'] });
+    writeAndVerifyPass(fx, head2, 'pos-d', 'base_merge');
+
+    sh(fx.dir, fx.env, `echo 'export const added = 1;' >> src/server.ts && git commit -qam "change code after the review"`);
+    pregate();
+    assertAllRefuseStale(fx, sh(fx.dir, fx.env, 'git rev-parse HEAD'), 'generated-plus-code');
+  }, 90_000);
 });
 
 describe('post-review stage-tree carry: strict fail-closed negative controls', () => {

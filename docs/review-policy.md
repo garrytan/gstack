@@ -54,7 +54,9 @@ unattended/spawned/headless sessions, and derived (`--findings`) rows stay
 
 Everything else is below the floor: an advisory, an informational item, a test
 finding (category `testing`: a gap, a weak or flaky test), a wording or naming
-note, a style or simplification suggestion. Below-floor findings are reported,
+note, a style or simplification suggestion. So is any finding placed in the pull
+request's own title or description, whatever its severity or category, unless it
+says that text holds a secret or something private. Below-floor findings are reported,
 never fixed after pass 1 of a ship, and never earn another review pass.
 
 Three words cover every finding, and the loop budgets by them: a **blocker** is
@@ -352,7 +354,8 @@ and the grants that bought them are gone (GST-3562 part 4), and so is the
 A later review of the same code never closes a finding by leaving it out or by
 listing it as a note: the code has to change first, or the owner has to rule on
 it. A full review of changed code that reads clean still closes an earlier
-finding, even when it doesn't mention it.
+finding, even when it doesn't mention it. An answer by fingerprint alone
+(`status: "verified_closed"`) counts for every id the finding was fixed under.
 
 A finding whose fix commit carries its `Review-Finding:` trailer closes once a later full
 round that finished and converged, bound to its committed tree and with that

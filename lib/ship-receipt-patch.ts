@@ -10,8 +10,8 @@ import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { isRegistryUnavailable, loadRegistryFromBase } from './regen';
 import { gitPath } from './git-path';
-import { readPregateFile } from './pregate/index';
-import { isAuthoritativeForChannel } from './lab-provenance';
+import { pregateMirrorPath, readPregateFile } from './pregate/index';
+import { isAuthoritativeForChannel, isLabSession } from './lab-provenance';
 import { isUnavailable, loadPolicyFromBase, matchesAny, type ShipPolicy } from './ship-policy';
 import { stampOnlyLine, type BranchSide } from './stamp-only';
 import { CARRY_METADATA_GLOBS, CARRY_TEST_GLOBS, classifyCarryPath, landedStackParent } from './ship-receipt';
@@ -83,6 +83,13 @@ export function verifiedOutputs(repoRoot: string, base: string, pregateFile: str
   if (isRegistryUnavailable(load) || load.errors.length || regen.inputs?.registry !== load.source.label) return [];
   const owned = load.registry.entries.filter(e => e.command).flatMap(e => e.outputs);
   return regen.proven.filter(p => !/[*?[\]\\]/.test(p) && matchesAny(owned, p));
+}
+
+/** verifiedOutputs from whichever pregate record on this machine is for `tree`: the checkout's own, else the one mirrored by tree. */
+export function verifiedOutputsAt(repoRoot: string, base: string, tree: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const records = [...(isLabSession(env) ? ['pregate.lab.json'] : []), 'pregate.json'].map(f => path.join(repoRoot, '.gstack', 'tmp', f));
+  return [...records, pregateMirrorPath(tree, env)].filter(f => fs.existsSync(f) && readPregateFile(f).file?.tree.toLowerCase() === tree)
+    .map(f => verifiedOutputs(repoRoot, base, f, env)).find(outputs => outputs.length) ?? [];
 }
 
 const HARNESS_MANIFEST = 'scripts/harness-version.json';

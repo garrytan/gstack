@@ -20,6 +20,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkRequiredInput, checkReviewedTree, isReviewedTreeLine, promptHash, type TreeCheck } from './review-brief-check';
 import { isStateMatrixRecord } from './state-matrix';
+import { isPrWordingFinding } from './review-finding-state';
 import { parseVerdict, withoutVerdictLines } from './review-verdict';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 import { GATE_OUTCOMES } from './gate-outcomes';
@@ -1250,6 +1251,7 @@ function lineLocus(raw: string): string | null {
   } catch { /* a prose finding */ }
   return linePathLoci(raw)[0] ?? null;
 }
+const isPrWordingLine = (raw: string): boolean => { try { return isPrWordingFinding(JSON.parse(raw)); } catch { return false; } };
 export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   const fail = (why: string): never => { throw new Error(`${ledger}: ${why}`); };
   const read = (file: unknown, what: string): string => {
@@ -1304,7 +1306,7 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
         continue;
       }
       ranks.set(id, rank(line.label) ?? 0);
-      if (statesNoBlocks(line.raw)) unblocking.set(id, rank(line.label) ?? 0);
+      if (statesNoBlocks(line.raw) || isPrWordingLine(line.raw)) unblocking.set(id, rank(line.label) ?? 0);
       raws.set(id, line.raw);
       if (line.summary_candidate === true) candidates.add(id);
       readers.set(id, reader);
