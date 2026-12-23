@@ -250,9 +250,11 @@ pull:
 - **`developer-profile.json`** is merged field by field. Every session either
   machine logged is kept, oldest first, and the signal counts, topics and
   shown resources are rebuilt from the merged sessions. A session one machine
-  removed stays removed. For your declared preferences, each dimension comes from the machine that
-  changed it; if both changed the same one, the later `declared_at` wins. The
-  inferred values come whole from the machine that derived them last.
+  removed stays removed, unless that machine's whole profile was lost and
+  started over. For your declared preferences, each dimension comes from the
+  machine that changed it; if both changed the same one, the later
+  `declared_at` wins. The inferred values come whole from the machine that
+  derived them last.
 - **`builder-journey.md`** is one generated story, so two versions are never
   pasted together: the newer one is kept, and `--status` prints the
   `git show` command for the other. `/office-hours` writes it again from

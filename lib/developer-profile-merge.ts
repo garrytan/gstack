@@ -5,7 +5,9 @@
  *
  * Prints the merged profile and exits 0, or names the reason on stderr and
  * exits 1 when it cannot merge without choosing for the person. A base that is
- * missing or does not parse counts as empty, so nothing reads as removed.
+ * missing or does not parse counts as empty, so nothing reads as removed. So
+ * does the base when one side holds none of its sessions: that side's file was
+ * lost and recreated as a stub, not edited, and the other side's rows stay.
  *
  * - sessions[]: every row either side added, rows a side removed stay removed,
  *   the same row once, oldest first (readers take the last row as the latest).
@@ -113,6 +115,10 @@ export function mergeDeveloperProfiles(base: Obj, ours: Obj, theirs: Obj): Obj {
     if ((side.schema_version ?? SCHEMA_VERSION) !== SCHEMA_VERSION) throw new ProfileMergeError(`schema_version ${canonical(side.schema_version)} is newer than this gstack`);
     if (side.sessions !== undefined && !Array.isArray(side.sessions)) throw new ProfileMergeError('"sessions" is not a list');
   }
+  const baseRows = new Set(list(base.sessions).map(canonical));
+  const recreated = (p: Obj): boolean => baseRows.size > 0 && !list(p.sessions).some((row) => baseRows.has(canonical(row)));
+  if (recreated(ours) || recreated(theirs)) base = {};
+
   const special = new Set([...DERIVED, ...REBUILT, 'declared']);
   const rest = (p: Obj): Obj => Object.fromEntries(Object.entries(p).filter(([key]) => !special.has(key)));
   const block = (p: Obj): Obj => Object.fromEntries(DERIVED.filter((key) => p[key] !== undefined).map((key) => [key, p[key]!]));

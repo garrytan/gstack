@@ -23,6 +23,17 @@ describe('mergeDeveloperProfiles (#3763)', () => {
     expect(days(merge({}, { sessions: [row(2), row(3)] }, { sessions: [row(1), row(3)] }))).toEqual([1, 2, 3]);
   });
 
+  test('a profile lost and recreated on one machine never removes the other machine\'s sessions or preferences', () => {
+    const base = { declared: { autonomy: 0.9 }, sessions: [row(1), row(2)] };
+    const kept = { declared: { autonomy: 0.9 }, sessions: [row(1), row(2), row(3)] };
+    for (const stub of [{ declared: {}, sessions: [] }, { declared: {}, sessions: [row(4)] }]) {
+      for (const m of [merge(base, stub, kept), merge(base, kept, stub)]) {
+        expect(days(m)).toEqual([1, 2, 3, ...days(stub)]);
+        expect(m.declared).toEqual({ autonomy: 0.9 });
+      }
+    }
+  });
+
   test('totals are rebuilt from the merged rows, and resources or topics no row holds are kept', () => {
     const base = { sessions: [row(1, { signals: ['a'] })], signals_accumulated: { a: 1 }, resources_shown: ['old'], topics: [] };
     const side = (day: number, r: string) => ({ ...base, sessions: [...base.sessions, row(day, { signals: ['a', r], resources_shown: [r], topics: [r] })], signals_accumulated: { a: 2, [r]: 1 }, resources_shown: ['old', r], topics: [r] });
