@@ -1,0 +1,4 @@
+{
+  "replay": "author-says-how-to-undo",
+  "justification": "Free no-loss replay; no paid model run was made. Every text the briefs are built from (sectionTexts) hashes the same before and after, so each reviewer's prompt is byte-identical. Step 9 only gains the author's choice, made before the plan: a change that can be undone starts no reviewer and gets a --not-reviewed receipt, and any other change, or one the author isn't sure about, starts the same two reviewers as before. test/review-eligibility.test.ts checks that the receipt is refused once a review began."
+}

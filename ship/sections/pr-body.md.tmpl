@@ -113,6 +113,7 @@ ZERO-RUN lane never reaches this body unresolved.>
 bound to the verified Step 5 receipt path and digest (never re-resolved from a mutable pointer).>
 
 ## Pre-Landing Review
+<Step 9's worst harm, in one line, or "none". When it started no reviewer, add `NOT REVIEWED: can be undone` and how to undo it, never "passed" or "clean".>
 <findings from Step 9 code review in plain words, or "No issues found."; link long review output instead of pasting it.>
 <In the Agent notes section, never here: Step 9.4's `REVIEW_LOOP:` line, each `Ruled note: …` line `gstack-approvals rulings` prints, verbatim: a finding the owner ruled a disclosed note,
 with its ruler and reason; each `Gate disposition: …` line `gstack-approvals dispositions` prints, verbatim; finish's `MECHANICAL: x` as `Mechanical retake: x` and its `UID_SIDECAR: x (beside y)` as `Godot UID sidecar: x (beside y)`. `gstack-ship-receipt write --body` refuses a body missing one.>
@@ -236,6 +237,8 @@ NS=$(~/.claude/skills/gstack/bin/gstack-no-stop list | sed -n 's/^NO_STOP_FILE: 
 ~/.claude/skills/gstack/bin/gstack-review-scope summary --since "$REVIEW_SINCE" --run .gstack/tmp/<SESSION_ID> --out .gstack/tmp/review-loop.json &&
 ~/.claude/skills/gstack/bin/gstack-ship-receipt write --pr <pr-number> --run <SESSION_ID> --base <base> --gate @.gstack/tmp/ship-gate.json --pregate .gstack/tmp/pregate.json --issues @.gstack/tmp/issues.json --review-loop @.gstack/tmp/review-loop.json --docs @.gstack/tmp/docs-audit.json $([ -s .gstack/tmp/outside-voice.json ] && echo --outside-voice @.gstack/tmp/outside-voice.json) ${NS:+--no-stop "@$NS"} --body "$PR_BODY_FILE"
 ```
+
+When Step 9 started no reviewer, skip the review-loop summary, and in `write` replace `--review-loop` and `--outside-voice` with `--not-reviewed '<how to undo it>'`.
 
 `--outside-voice` binds the record a clean `verify --outside-voice-out` saved (crew/docs/troubleshooting.md#outside-voice-record-withheld).
 

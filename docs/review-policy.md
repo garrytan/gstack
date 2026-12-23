@@ -1239,7 +1239,8 @@ service reviewed, which `review_depth.platform_review` names.
 
 A change nobody reviewed because undoing it puts everything back says so: `gstack-ship-receipt write --not-reviewed "<how to undo it>"`.
 That receipt has `schema_version: 2`, `review: "NOT REVIEWED: can be undone"` and `undo`, and no review field, and every shipping
-step prints those words. It is refused once a review of the branch began: a logged review, a dispatched run, a stop, or an earlier
+step prints those words. `/gstack-ship` tells the author to use it when undoing the change puts everything back. That is the author's
+judgment: nothing checks it, so an author who isn't sure gets both reviewers. It is refused once a review of the branch began: a logged review, a dispatched run, a stop, or an earlier
 receipt that lists or counts one. Holds, rejected approvals and required checks apply as they do to any change.
 
 <a id="bounded-post-review-edits"></a>
