@@ -17,6 +17,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
+import { isBuiltin } from 'module';
 import * as os from 'os';
 import * as path from 'path';
 import { HOST_CONFIG_MAP } from '../hosts';
@@ -201,6 +202,33 @@ describe.skipIf(process.platform === 'win32')('runtime roots carry every $GSTACK
     expect(r.stderr).not.toContain('Cannot find module');
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('--post-review');
+  });
+
+  // Value: protects=every package gstack's programs import is inside a copied
+  //   runtime root; fails_when=setup stops copying one, or a program imports a
+  //   package setup does not copy; why_new=the walk above follows relative
+  //   imports only (lib/diagram-render builds from its own package.json, in the
+  //   checkout); seam=none; no_claim=native Windows.
+  test('a copied (Windows) runtime root carries the packages its programs import', () => {
+    const { root, stderr, status } = buildRoot('codex', true);
+    expect(stderr).toBe('');
+    expect(status).toBe(0);
+    const programs = [...walk(path.join(root, 'bin')), ...walk(path.join(root, 'lib')), ...walk(path.join(root, 'hosts'))]
+      .filter(file => isBunSource(file) && !file.includes('/lib/diagram-render/'));
+    const packages = new Set<string>(['@anthropic-ai/sdk']);
+    for (const file of programs) {
+      for (const { path: spec } of transpiler.scanImports(fs.readFileSync(file, 'utf8').replace(/^#!.*/, ''))) {
+        if (!/^(\.|\/|node:|bun(:|$))/.test(spec) && !isBuiltin(spec)) packages.add(spec);
+      }
+    }
+    expect(packages).toContain('@babel/parser');
+    for (const name of packages) {
+      const r = spawnSync(process.execPath, [...bunIsolationArgs(), '--no-install', '-e', `await import(${JSON.stringify(name)})`],
+        { cwd: path.join(root, 'lib'), encoding: 'utf8', timeout: 30_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: path.join(tmp, 'home-windows') } });
+      expect(`${name}: ${r.stderr}`).toBe(`${name}: `);
+      expect(r.status).toBe(0);
+    }
+    expect(walk(path.join(root, 'node_modules')).filter(file => path.basename(file) === 'SKILL.md')).toEqual([]);
   });
 
   // Value: protects=the question helper's --check and --signal-keys start from a
