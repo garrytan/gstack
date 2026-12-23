@@ -16,8 +16,8 @@ export const isCredential = (f: Finding): boolean => f.tier === 'HIGH' || f.cate
 const PERSON_TRAILER = /^[A-Za-z][A-Za-z-]*-by: /;
 /** Trailers tools write whose name ends in "session" or whose path does, so env.kv reads the rest as that name's secret. */
 const TOOL_TRAILER = /^(?:Claude-Session: https:\/\/claude\.ai\/code\/session_\w+|Review-Finding: [\w./@-]+:\d+:[a-z-]+(?: reader=[\w-]+)?)\s*$/;
-/** A subject such as `auth: centralize logic`: a topic and a sentence, not a secret named auth. Never a password, a body line or a lone value. */
-const TOPIC_SUBJECT = /^(?:auth|cookie|key|session|token): [A-Za-z]+(?:[-_/.,;:][A-Za-z]+)*[.,;:]? +[A-Za-z]/;
+/** A whole subject such as `auth: centralize logic`: a topic and a sentence, not a secret named auth. A second name and value, a password, a body line or a lone value is never one. */
+const TOPIC_SUBJECT = /^(?:auth|cookie|key|session|token): [A-Za-z]+(?:[-_/.,;][A-Za-z]+)*[.,;]? +[A-Za-z](?:[^=:]|:\/\/)*$/;
 
 /** Git without replace refs or grafts: a push sends the real history whatever those say. */
 function git(cwd: string, args: string[], input?: string): Buffer | null {

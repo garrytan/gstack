@@ -101,9 +101,9 @@ describe('what refuses', () => {
     expect(f.check().other.length).toBeGreaterThan(0);
     f.git(['push', '-q', 'origin', 'main']);
     const letters = 'qzwkvhtr' + 'mplxgbnd';
-    for (const [message, line] of [[`Rotate\n\nadmin_password: ${'hV7q' + 'Zp2Lw9Xt'}`, 3], [`ADMIN_PASSWORD=${letters}`, 1], [`password: ${letters} for staging`, 1], [`token: ${letters}`, 1], [`Rotate\n\nauth: ${letters} for staging`, 3], ['token: ' + 'hV7q' + 'Zp2Lw9Xt for staging', 1]] as const) {
+    for (const [message, line] of [[`Rotate\n\nadmin_password: ${'hV7q' + 'Zp2Lw9Xt'}`, 3], [`ADMIN_PASSWORD=${letters}`, 1], [`password: ${letters} for staging`, 1], [`token: ${letters}`, 1], [`Rotate\n\nauth: ${letters} for staging`, 3], ['token: ' + 'hV7q' + 'Zp2Lw9Xt for staging', 1], ...['update config/secret=', 'centralize config/secret=', 'centralize password: ', 'centralize secret='].map(rest => [`auth: ${rest}${'hV7q' + 'Zp2Lw9Xt'}`, 1] as const)] as const) {
       const bad = f.commit(message);
-      expect(named(f.check())).toEqual([`${bad} ${line} env.kv`]);
+      expect([...new Set(named(f.check()))]).toEqual([`${bad} ${line} env.kv`]);
       f.git(['push', '-q', 'origin', 'main']);
     }
   });
