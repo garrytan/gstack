@@ -1411,9 +1411,9 @@ describe('SPEC_REVIEW_LOOP resolver', () => {
     const output = render('office-hours');
     const step2 = output.slice(output.indexOf('**Step 2:'), output.indexOf('**Step 3:'));
     expectMentions(step2, [['before','dispatching','findings']], 'step2');
-    ordered(step2, ['gstack-office-hours-review check --receipt "<receipt line>"', 'mismatched receipt fails the check', '- PASS:', '- CONVERGENCE:', '- MAX_ITERATIONS: round 3', '- CONTINUE:', 'gstack-office-hours-review finalize --design']);
+    ordered(step2, ['gstack-office-hours-review check --receipt "<receipt line>"', 'mismatched receipt fails the check', '- PASS:', '- CONTINUE:', 'refuses a design that has not', 'gstack-office-hours-review finalize --design']);
     expectMentions(step2, [['fix only the blocking findings'], ['do not edit for minor findings']], 'step2');
-    expectMentions(step2, [['do not','re-dispatch','again']], 'step2');
+    expectMentions(step2, [['do not','re-dispatch']], 'step2');
     expectMentions(step2, [['do not','generated','section']], 'step2');
     expect(step2.slice(step2.indexOf('finalize --design'))).toMatch(/existing user approval/i);
   });
@@ -1434,7 +1434,7 @@ describe('SPEC_REVIEW_LOOP resolver', () => {
     expect(output).toMatch(/not an approval gate/i);
   });
 
-  test('CEO keeps its loop limits, scoring, failure handling, and reporting', () => {
+  test('CEO repeats its loop until nothing changes, and keeps scoring, failure handling, and reporting', () => {
     const ceo = render('plan-ceo-review');
     const report = ceo.split('**Step 3:')[1]!.replace(/\s+/g, ' ');
     expect(report).toMatch(/use JSON `null`/i);
@@ -1446,8 +1446,8 @@ describe('SPEC_REVIEW_LOOP resolver', () => {
     expectMentions(dispatch, [['wait','tool']], 'dispatch');
     expectMentions(dispatch, [['do not','waiting','advance']], 'dispatch');
     const fixes = ceo.slice(ceo.indexOf('**Step 2:'), ceo.indexOf('**Step 3:')).replace(/\s+/g, ' ');
-    ordered(fixes, ['use 0D', 'amend the working plan', 're-dispatch']);
-    expectMentions(fixes, [['stop','review','after']], 'fixes');
+    ordered(fixes, ['Use 0D', 'amend the working plan', 're-dispatch', 'as many rounds as it takes', 'If nothing changed since the last review, stop.']);
+    expectMentions(fixes, [['never','re-review','unchanged']], 'fixes');
     expect(fixes).toMatch(/stop the loop/i);
     expectMentions(fixes, [['not','successful','reviewer']], 'fixes');
     expectMentions(fixes, [['does not','missing','require']], 'fixes');

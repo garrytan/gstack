@@ -35,7 +35,7 @@ import { sha256File } from './headless-artifacts';
 import { outsideConsent, readStoredCodexReviews } from './outside-consent';
 import { familyConflict, modelFamily } from './outside-voice-runner';
 import { SpendCapExceeded, release, renderSpend, reserve, settle, summarize, readLedger } from './spend-ledger';
-import { DEFAULT_MAX_ROUNDS, attemptEstimate, overCap, resumeStop, roundCap, roundOf, roundsLine, stopForBudget, stopLines } from './autoplan-budget';
+import { attemptEstimate, overCap, resumeStop, roundCap, roundOf, roundsLine, stopForBudget, stopLines } from './autoplan-budget';
 import { annotateConfirm, confirmBlock } from './autoplan-confirm';
 import { ownerWordsLine, parseOwnerWords } from './autoplan-owner-text';
 import { LEAN_SKIPPED, captureDraft, checkDraftReceipt, draftLine, leanLenses, leanLine, leanMode, leanPrompt, type AutoplanKind } from './autoplan-lean';
@@ -194,7 +194,6 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
     crossfire = { ...crossfire, planned_seats: 2, seats: seatsForCount(2) };
     delete crossfire.disabled_reason;
   }
-  const highRisk = crossfire.size_risk === 'high_risk_irreversible';
   const priorArt = classifyPriorArtNeed({ kind: o.kind, scope, crossfire, planText: sourceText, filesCount: initChangedFiles?.length });
   const priorArtCheck = priorArt.required ? inspectPlanPriorArt(sourceText, priorArt) : undefined;
   const outsideOn = crossfire.planned_seats >= 2 && (o.outsideEnabled ?? true) && !offline && !consentMissing;
@@ -206,7 +205,7 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
     plan_source: init.sourcePlan, active_plan: init.activePlan, restore: init.restorePath, scope, phase_order: order,
     outside_enabled: outsideOn, attempt_counter: 0, spend_cap_usd: o.spendCap ?? null,
     ...(consentMissing ? { outside_not_run: { reason: offline ? 'offline' : 'consent_missing', detail: consentMissing } } : {}),
-    session_kind: sessionKind, host: 'gstack-autoplan', max_rounds: o.maxRounds ?? (lean && !highRisk ? 1 : sessionKind === 'unattended' ? DEFAULT_MAX_ROUNDS : null), ...(o.maxRounds !== undefined ? { max_rounds_explicit: true } : {}), history: [], created_at: now(), updated_at: now(),
+    session_kind: sessionKind, host: 'gstack-autoplan', max_rounds: o.maxRounds ?? null, ...(o.maxRounds !== undefined ? { max_rounds_explicit: true } : {}), history: [], created_at: now(), updated_at: now(),
     deviations: [autoplanGuardLine(process.env, path.resolve(import.meta.dir, '..'))],
     ...(o.deadlineMin ? { deadline_at: new Date(Date.now() + o.deadlineMin * 60_000).toISOString() } : {}),
     ...(o.light ? { light: true } : {}),
@@ -288,7 +287,6 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
       state.prior_art = escalatePriorArtPlan(state.prior_art, classifyPriorArtNeed({ kind: state.lean?.kind, scope: state.scope, crossfire: esc.plan, planText: fs.readFileSync(state.active_plan, 'utf8'), filesCount: draft.files?.length }));
       if (esc.plan.planned_seats >= 2 && !consentDenied && !offline && esc.plan.disabled_reason !== 'no_outside') { state.outside_enabled = true; delete state.outside_not_run; }
       if (consentDenied && consent && !consent.allowed) state.outside_not_run = { reason: consentDenied, detail: consent.lines[0] };
-      if (esc.plan.size_risk === 'high_risk_irreversible' && !state.max_rounds_explicit && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
       journal(state.out, { event: 'crossfire_escalated', phase, size_risk: esc.plan.size_risk, planned_seats: esc.plan.planned_seats, risk_signals: esc.plan.risk_signals });
     }
   }

@@ -78,8 +78,6 @@ function hydrateOrRefuse(
 ) {
   const hydrated = hydrateExternalPrHistory(root, base, process.env, opts);
   if (hydrated.persistError) {
-    if (cmd === 'pass' && hydrated.summary) {
-    }
     process.stdout.write(`STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED (discovered PR review history could not be persisted: ${hydrated.persistError})\n`);
     process.stderr.write(`gstack-review-dispatch ${cmd}: PR_HISTORY_PERSIST_FAILED (${hydrated.persistError})\n`);
     return null;
@@ -649,15 +647,12 @@ function pass(): number {
       ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull, summary: hydratedResume.summary ?? undefined, hosted: hydratedResume.hosted, prBody: hydratedResume.hosted?.prBody } : {}),
     });
     if (resumeGate && !resumeGate.allowed) {
-      let resumeRefused: BranchRoundSummary | null = null;
       if (!shouldSkipCapRefusalRecord(resumeGate)) {
-        resumeRefused = recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, transientRefusal: resumeGate.transientRefusal === true, softStopOnly: resumeGate.softStopOnly === true, base: m.base, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
+        recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, transientRefusal: resumeGate.transientRefusal === true, softStopOnly: resumeGate.softStopOnly === true, base: m.base, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
       }
       process.stdout.write(resumeGate.lines.join('\n') + '\n');
       process.stderr.write(`gstack-review-dispatch pass: ${resumeGate.reason ?? 'REVIEW_STOPPED'}\n`);
       return EXIT.refused;
-    }
-    if (resumeGate) {
     }
     process.stdout.write([...m.plan_lines.filter(l => !isRetiredRole(/^DISPATCH: (\S+)/.exec(l)?.[1])), `MANIFEST: file=${file} pass=${m.pass} readers=${m.readers.length} resumed`, ...m.readers.filter(r => !isRetiredRole(r.role)).map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
@@ -715,9 +710,8 @@ function pass(): number {
       && (p.branch_review.unresolved_blockers?.length ?? 0) === 0
       && !p.branch_review.dirty,
     );
-    let capRefused: BranchRoundSummary | null = null;
     if (!planValidEvidence && p.branch_review.live_refusal !== true) {
-      capRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_review.reason ?? 'REVIEW_STOPPED', transientRefusal: p.branch_review.transient_refusal === true, softStopOnly: p.branch_review.soft_stop_only === true, base, ...planHistory });
+      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_review.reason ?? 'REVIEW_STOPPED', transientRefusal: p.branch_review.transient_refusal === true, softStopOnly: p.branch_review.soft_stop_only === true, base, ...planHistory });
     }
     process.stdout.write(planLines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch pass: ${p.branch_review.reason ?? 'REVIEW_STOPPED'}\n`);
@@ -736,9 +730,8 @@ function pass(): number {
     hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
   });
   if (preGate && !preGate.allowed) {
-    let preRefused: BranchRoundSummary | null = null;
     if (!shouldSkipCapRefusalRecord(preGate)) {
-      preRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, transientRefusal: preGate.transientRefusal === true, softStopOnly: preGate.softStopOnly === true, base, ...planHistory });
+      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, transientRefusal: preGate.transientRefusal === true, softStopOnly: preGate.softStopOnly === true, base, ...planHistory });
     }
     process.stdout.write(preGate.lines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch pass: ${preGate.reason ?? 'REVIEW_STOPPED'}\n`);
@@ -748,7 +741,7 @@ function pass(): number {
   if (step === 'scoped' && !rangeBase) throw new BriefError('a scoped plan names no readable fix range base');
   const mergeBase = mergeBaseWith(base);
   const explicitBase = p.next.readOnly ? undefined : flag('--diff-base');
-  if (p.next.readOnly) planLines.push(`READ_ONLY: the final review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}; no fix round follows it`);
+  if (p.next.readOnly) planLines.push(`READ_ONLY: this review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}`);
   const requested = explicitBase ?? rangeBase;
   const baseMerged = !!requested && !!mergeBase && requested !== mergeBase && spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status === 1;
   if (baseMerged) planLines.push(`RANGE_BASE_MOVED: ${requested!.slice(0, 12)} predates a merge of ${base} (merge base now ${mergeBase!.slice(0, 12)}), so every reader reads the whole PR diff from the merge base and nothing that merge brought is reviewed as the PR's change`);
@@ -796,8 +789,6 @@ function pass(): number {
     if (m.diff_base !== p.citation.base || m.readers.length !== 1 || !m.readers[0]?.docs_only) throw new BriefError('citation correction lost mandatory full coverage');
     m.citation = p.citation;
   }
-  let admittedMode = preGate?.mode ?? 'normal';
-  let admittedSummary: BranchRoundSummary | null = preGate?.summary ?? hydratedPass.summary;
   if (needsRoundRecord) {
     const admitted = recordDispatchedRound(root, process.env, {
       out, passId: id, ledger: passLedger, merged: passMerged, base, mergeBase: mergeBase ?? undefined, baseSha,
@@ -809,8 +800,6 @@ function pass(): number {
       process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'REVIEW_STOPPED'}\n`);
       return EXIT.refused;
     }
-    admittedMode = admitted.gate.mode;
-    admittedSummary = admitted.gate.summary;
     for (const l of admitted.gate.lines) {
       if (!planLines.includes(l)) planLines.push(l);
       if (!m.plan_lines.includes(l)) m.plan_lines.push(l);

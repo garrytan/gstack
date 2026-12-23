@@ -265,7 +265,7 @@ describe('persisted write/stop round history separates run-local executions from
     expect(histFresh.status, String(histFresh.stderr)).toBe(0);
     expect(String(histFresh.stdout)).toMatch(/^PR_REVIEW_HISTORY: pr=#610 rounds=2 full=2 scoped=0 fix_checks=0 rechecks=0 runs=2 stubs=0 /m);
     expect(String(histFresh.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
-    expect(String(histFresh.stdout)).toMatch(/^PR_REVIEW_ROUTE: final /m);
+    expect(String(histFresh.stdout)).toMatch(/^PR_REVIEW_ROUTE: repeat /m);
 
 
     // Subsequent Run 3 stop on fresh checkout with 0 new chargeable executions preserves exact 2 (never double-counts prior marker).
@@ -435,7 +435,7 @@ describe('persisted write/stop round history separates run-local executions from
     const hist1r = p1r.run('gstack-ship-receipt', ['history', '--body', bodyP1r]);
     expect(hist1r.status).toBe(0);
     expect(String(hist1r.stdout)).toContain('rounds=1 full=1');
-    expect(String(hist1r.stdout)).toContain('PR_REVIEW_ROUTE: final');
+    expect(String(hist1r.stdout)).toContain('PR_REVIEW_ROUTE: repeat');
 
     // 4. Two genuinely independent same-head executions (unattributed voices_only A + attributed full B on exact same HEAD H1):
     // B must NOT conflate A's voices_only round or erase A by head matching -> cumulative stays 2.
@@ -484,7 +484,7 @@ describe('persisted write/stop round history separates run-local executions from
     const histOwnW = ownW.run('gstack-ship-receipt', ['history', '--body', bodyOwnW]);
     expect(histOwnW.status).toBe(0);
     expect(String(histOwnW.stdout)).toContain('rounds=2 full=2');
-    expect(String(histOwnW.stdout)).toContain('PR_REVIEW_ROUTE: final');
+    expect(String(histOwnW.stdout)).toContain('PR_REVIEW_ROUTE: repeat');
 
     // 6. Writer's own pre---since record on stop (same run-B): stop keeps mark:prior uncovered and total at 2 (never self-retired to 1).
     const ownS = makeRepo('perm-own-excess-stop');
@@ -563,9 +563,9 @@ describe('persisted write/stop round history separates run-local executions from
     fs.writeFileSync(h1, receiptBody('1'.repeat(40), 'run-1', 1, 1));
     fs.writeFileSync(h2, receiptBody('2'.repeat(40), 'run-2', 2, 2));
     expect(String(open.run('gstack-ship-receipt', ['history', '--body', h0]).stdout)).toContain('PR_REVIEW_ROUTE: first');
-    expect(String(open.run('gstack-ship-receipt', ['history', '--body', h1]).stdout)).toContain('PR_REVIEW_ROUTE: final');
+    expect(String(open.run('gstack-ship-receipt', ['history', '--body', h1]).stdout)).toContain('PR_REVIEW_ROUTE: repeat');
     const hist2 = open.run('gstack-ship-receipt', ['history', '--body', h2]);
-    expect(String(hist2.stdout)).toContain('PR_REVIEW_ROUTE: final');
+    expect(String(hist2.stdout)).toContain('PR_REVIEW_ROUTE: repeat');
     expect(String(hist2.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
   }, 180_000);
 

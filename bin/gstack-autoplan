@@ -79,9 +79,9 @@ DRIVER: ${driverFile()}
           --kind feature (first next; the default for an unattended Capy run, GSTACK_CAPY=1): the lean run (R65): the eng phase alone with one
           native reviewer whose brief merges the CEO and Eng lenses (Design/DX when scope detects them), reads the draft code (git diff of
           --base, default origin/HEAD, hashed into the snapshot; DRAFT: none when there is no code yet) and always asks about outside terms;
-          no outside voice, one round, one gate revision (accepted changes apply without re-review), no carry check
+          no outside voice, one gate revision (accepted changes apply without re-review), no carry check
           --full (first next): every phase and both voices, as before R65; off Capy, or in an interactive session, the default stays full
-          --max-rounds (first next): review rounds per phase (default 2 unattended, 1 lean); at the cap a phase closes accepted-with-findings
+          --max-rounds (first next): review rounds per phase, for this run only (no default: rounds have no limit); at the cap a phase closes accepted-with-findings
           --docs-only (first next; also detected when every Implementation-plan path is docs-class): CEO (native voice only) + Eng
           --first-version (first next, or the scope marker): the plan is a first version even without a ### Day one section, so the gate asks for the owner's quoted words, a line per quote and a letter per cut
           --ceo-only (first next, command line only): the CEO phase alone, no gate; ends status=reviewed with <out>/ceo-review.md, never approved
