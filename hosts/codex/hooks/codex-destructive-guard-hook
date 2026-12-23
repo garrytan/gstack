@@ -12,7 +12,10 @@
 # emits Codex's ask-equivalent deny interactively or a hard fail-closed deny
 # in unattended, headless, or spawned sessions.
 set +e
-unset BASH_ENV
+# In POSIX mode a sourced file that is missing or cut off ends bash with no
+# decision, and the host then runs the command.
+set +o posix
+unset BASH_ENV POSIXLY_CORRECT
 SECONDS=0
 _gstack_guard_no_bun=0
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
@@ -109,10 +112,7 @@ if command -v bun >/dev/null 2>&1; then
   _rc=0
   _out="$(GSTACK_HOOK_HOST=codex GSTACK_GUARD_WRAPPER=1 bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts")" || _rc=$?
 fi
-# In POSIX mode a file that cannot be sourced ends bash with no decision, and
-# the host then runs the command.
 _fallback="$HERE_POSIX/../../../bin/gstack-guard-fallback.sh"
-[ "$_rc" -eq 0 ] || { set +o posix; unset POSIXLY_CORRECT; }
 # shellcheck source=../../../bin/gstack-guard-fallback.sh
 if [ "$_rc" -ne 0 ] && [ -f "$_fallback" ] && . "$_fallback" 2>/dev/null && ! gstack_guard_bun_starts bun; then
   if gstack_guard_find_bun "$HERE_POSIX/../../.."; then

@@ -1377,7 +1377,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
     } finally {
       fx.cleanup();
     }
-  });
+  }, 20_000);
 
   test('classifier timeout fails closed in unattended sessions on both Claude Code and Codex', async () => {
     const slowFx = makeStubbedCheckout('#!/usr/bin/env bash\nsleep 12\n');

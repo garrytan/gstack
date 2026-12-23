@@ -71,16 +71,18 @@ gstack_guard_tools_work() {
 # on PATH: the check script the hook starts may need it to read JSON, and a bun
 # that does not start may be on PATH. Its folder is written out in full and left
 # off when it holds a colon, since PATH would read an empty or cut-off entry as
-# a folder of that project.
+# a folder of that project. Only regular files are opened: a pipe would wait for
+# a writer, with no limit.
 # From here on a plain force-push, and a command the script stops reading early,
 # count as not checked (GSTACK_GUARD_RECOVERY in careful/bin/check-careful.sh).
 gstack_guard_find_bun() {
   _gstack_guard_bun=""
   export GSTACK_GUARD_RECOVERY=1
+  [ -f "$1/bin/gstack-bun-version.sh" ] || return 1
   # shellcheck source=bin/gstack-bun-version.sh
   . "$1/bin/gstack-bun-version.sh" 2>/dev/null || return 1
   local _gf_saved="" _gf_bun _gf_dir
-  [ -r "$1/.gstack-bun-path" ] && IFS= read -r _gf_saved < "$1/.gstack-bun-path"
+  [ -f "$1/.gstack-bun-path" ] && [ -r "$1/.gstack-bun-path" ] && IFS= read -r _gf_saved < "$1/.gstack-bun-path"
   for _gf_bun in "${_gf_saved%$'\r'}" "${BUN_INSTALL:+$BUN_INSTALL/bin/bun}" "${HOME:+$HOME/.bun/bin/bun}" "${HOME:+$HOME/.local/bin/bun}"; do
     case "$_gf_bun" in /*|[A-Za-z]:[\\/]*) ;; *) continue ;; esac
     [ -f "$_gf_bun" ] && [ -x "$_gf_bun" ] || continue

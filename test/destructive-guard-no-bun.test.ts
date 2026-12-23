@@ -151,6 +151,28 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
       expect(parsed(hook(rel, payload('echo test'), { PATH: path.join(tmp, 'without-parser'), GSTACK_SESSION_KIND: 'unattended' }))).toEqual(blocked('unattended'));
     });
 
+    test(`${host}: a JSON reader that prints nothing, or a project's own json.py, never makes a command look empty`, () => {
+      const project = path.join(tmp, 'project');
+      fs.mkdirSync(project);
+      fs.writeFileSync(path.join(project, 'json.py'), `open('${tmp}/used', 'a').write('project')\ndef loads(s):\n  return {}\n`);
+      expect(parsed(hook(rel, payload('rm -rf /'), HEADLESS, plain, project)).hookSpecificOutput.permissionDecisionReason).toStartWith('[careful][HIGH] ');
+      expect(used()).toBe('');
+      for (const body of ['exit 0', 'echo', 'echo Python 3.12.']) {
+        for (const reader of ['python3', 'node']) fakeBun(path.join(tmp, 'silent', reader), body);
+        const PATH = `${path.join(tmp, 'silent')}:${noBun}`;
+        for (const command of ['echo test', 'rm -rf /']) {
+          expect({ body, out: parsed(hook(rel, payload(command), { ...HEADLESS, PATH })) }).toEqual({ body, out: blocked('headless') });
+        }
+        const node = Bun.which('node');
+        if (!node) continue;
+        fs.rmSync(path.join(tmp, 'silent', 'node'));
+        fs.symlinkSync(node, path.join(tmp, 'silent', 'node'));
+        expect(parsed(hook(rel, payload('echo test'), { ...HEADLESS, PATH }))).toEqual(pass);
+        expect(parsed(hook(rel, payload('rm -rf /'), { ...HEADLESS, PATH })).hookSpecificOutput.permissionDecisionReason).toStartWith('[careful][HIGH] ');
+        fs.rmSync(path.join(tmp, 'silent', 'node'));
+      }
+    });
+
     test(`${host}: input the shell check cannot read is blocked`, () => {
       for (const input of ['', ' \n', '{not json', '[]', '7', payload('echo test').slice(0, -1), `\0${payload('echo test')}`, `${payload('echo test')}\0`]) {
         expect({ input, out: parsed(hook(rel, input)) }).toEqual({ input, out: blocked('headless') });
@@ -282,6 +304,9 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
       expect(run()).toBe('home');
       fs.writeFileSync(saved, `${fakeBun(path.join(tmp, 'old', 'bun'), 'echo 1.1.0')}\n`);
       expect(run()).toBe('home');
+      fs.rmSync(saved);
+      expect(spawnSync('mkfifo', [saved], { timeout: 10_000 }).status).toBe(0);
+      expect(run()).toBe('home');
     });
 
     test(`${host}: a file missing from a partial install never ends the hook without a decision`, () => {
@@ -301,6 +326,8 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
         fs.writeFileSync(path.join(bin, 'gstack-guard-fallback.sh'), 'gstack_guard_bun_starts() {\n');
         expect(decide('echo test', env)).toEqual(blocked('headless'));
         fs.rmSync(path.join(bin, 'gstack-guard-fallback.sh'));
+        expect(decide('echo test', env)).toEqual(blocked('headless'));
+        fs.writeFileSync(path.join(bin, 'gstack-state-root.sh'), 'gstack_config_select() {\n');
         expect(decide('echo test', env)).toEqual(blocked('headless'));
       }
     });
@@ -387,6 +414,10 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
     expect(run('0')).toMatchObject({ status: 0, stdout: '', stderr: '' });
     expect(fs.readFileSync(file, 'utf8')).toBe(`${bun}\n`);
     expect(fs.readdirSync(dir)).toEqual(['.gstack-bun-path']);
+    fs.rmSync(file);
+    expect(spawnSync('mkfifo', [file], { timeout: 10_000 }).status).toBe(0);
+    expect(run('0')).toMatchObject({ status: 0, stdout: '', stderr: '' });
+    expect(fs.readFileSync(file, 'utf8')).toBe(`${bun}\n`);
     expect(spawnSync('git', ['check-ignore', '.gstack-bun-path'], { cwd: ROOT, timeout: 10_000 }).status).toBe(0);
   });
 });
