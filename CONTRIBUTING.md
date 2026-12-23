@@ -7,8 +7,8 @@ Thanks for wanting to make gstack better. Whether you're filing a bug report wit
 **Responsiveness is open; the code supply chain is closed.**
 
 - **Issues, minimal repros, and production bug reports are the highest-leverage contributions.** We triage incoming reports quickly and fix real bugs fast.
-- **External pull requests are welcomed as high-signal bug reports, minimal repros, reference implementations, and design proposals — not guaranteed direct merges.** External branches do not run the same internal evaluation suites, long-running stability tests, or security invariants. When an external PR identifies a valid fix, we re-implement it cleanly inside our verified internal pipeline, credit you by handle (`Co-authored-by:` trailer and release notes), and close your reference PR cleanly with a link to the verified fix and release.
-- **Narrow exceptions:** direct merges happen only for explicitly trusted maintainers or small, mechanically verified typo and human-facing documentation fixes after full internal review and CI.
+- **External pull requests — including documentation and typo PRs — are welcomed as high-signal bug reports, minimal repros, reference implementations, and design proposals, not direct merges.** External branches are read as untrusted text reference only and do not run our internal evaluation suites, long-running stability tests, or security invariants. When an external PR identifies a valid fix or improvement, we rebuild it independently on `origin/main` inside our verified internal pipeline, credit you by handle in the PR and release notes, and close your reference PR cleanly with a link to the verified fix.
+- **Exceptions:** any exception to merge an external branch directly requires explicit review and approval from an authorized human maintainer; green fork CI, docs-only scope, or prior accepted contributions are never automatic direct-merge shortcuts.
 
 See [Sending a report or a PR](#sending-a-report-or-a-pr) for response goals, what makes a report likely to ship, and how attribution works.
 
@@ -82,10 +82,11 @@ If you want to prototype and test a fix locally against your own project first:
 6. **Test by actually using gstack** — verify the bug reproduces before your change and works after it
 7. **Open an issue or a reference PR from your fork** with your repro steps and live evidence
 
-We treat external PRs as high-signal bug reports, repros, reference implementations, and
-design proposals. Accepted fixes are re-implemented cleanly inside our verified internal
-pipeline, credited to you (`Co-authored-by:` and release notes), and linked from your
-reference PR when we close it (see [Sending a report or a PR](#sending-a-report-or-a-pr)).
+We treat all external PRs — including documentation and typo fixes — as untrusted text
+references: bug reports, repros, reference implementations, and design proposals. Accepted
+changes are rebuilt independently on `origin/main` inside our verified internal pipeline,
+credited to you by handle in the PR and release notes, and linked from your reference PR
+when we close it (see [Sending a report or a PR](#sending-a-report-or-a-pr)).
 
 **What CI does on a fork PR.** GitHub never gives a fork PR this repository's
 secrets, so CI runs only checks that need none: `free-tests` (the Linux free suite,
@@ -94,12 +95,12 @@ Workflow Lint, Version Gate, Quality gate, the make-pdf gate, and any path-trigg
 free checks your change touches. E2E Evals still builds the CI image from your
 `Dockerfile.ci` without publishing it, and skips its paid eval jobs, which need
 provider API keys. A first-time contributor's workflow runs wait for maintainer
-approval. Because external fork branches do not run our internal eval suites,
-long-running stability tests, or security invariants, fork PRs are not merged directly for code or skill
-changes; accepted fixes are re-implemented and verified internally with full attribution,
-and your reference PR is closed cleanly with a link to the shipped fix (narrow exceptions
-apply only to explicitly trusted maintainers or small, mechanically verified typo and
-documentation fixes).
+approval. Because external fork branches are treated as untrusted text reference and do not run our
+internal eval suites, long-running stability tests, or security invariants, fork PRs are not
+merged directly (including documentation-only and typo PRs); accepted changes are rebuilt
+independently on `origin/main` and verified internally with full attribution, and your
+reference PR is closed cleanly with a link to the verified fix. Any exception requires
+explicit review and approval from an authorized human maintainer.
 
 ### Session awareness
 
@@ -187,7 +188,7 @@ never touches a symlinked or non-gstack directory.
 
 Codex evals and the GPT benchmark adapter default to `gpt-6.3-astra`:
 explicit model > `GSTACK_CODEX_MODEL` > default. The Claude model under test
-(capture) defaults to `claude-opus-5-5` and the judge to `claude-fable-5-2`,
+(capture) defaults to `claude-opus-5-6` and the judge to `claude-fable-5-2`,
 resolved through `lib/eval-model.ts`. Both are the newest model of their family
 (`lib/model-families.ts`), and the judge stays apart from the model under test:
 
@@ -206,6 +207,7 @@ the new defaults.
 | I want to… | Command | Cost / time | Needs |
 |---|---|---|---|
 | Check an ordinary edit quickly | `bun run test:quick` | Free, about a minute | Bun 1.4.2 |
+| Run fast targeted behavioral regression checks | `bun run test:regression-fast` (add `--list`, a filter like `4995`, or `--root <dir>`) | Free, ~17 s (6 contract files, 24 tests; targeted feedback only — not equivalent to `bun run test` or CI) | Bun 1.4.2 |
 | Run one free test file while repairing | `bun test <file>` | Free, seconds | Never bare `bun test` for the suite |
 | Run full free acceptance before publishing | `bun run test` | Free, a few minutes | Bun 1.4.2 |
 | Run the full free suite from a small machine | `bun run test:ubicloud` | Free suite on a billed 16-vCPU VM, about 5 minutes | `UBICLOUD_API_KEY`, `UBI_OWNER` |
@@ -233,6 +235,8 @@ the new defaults.
 | Measure main's flakiest gate cases (the weekly sweep) | `gh workflow run eval-sweep.yml --ref main [-f k=5] [-f cap_usd=150] [-f dry_run=true]`, or locally `bun run scripts/ship-measure.ts sweep --dry-run` ([sweep](docs/TESTING_INTERNALS.md#ship-measure-sweep)) | API spend up to $150 per 7 days (`ship_measure_sweep_budget_usd`); `--dry-run` is free | `gh` with repo read access; CI dispatch needs workflow rights |
 | Replay what the paid gate costs and what each selection or train policy would have cost ([replay](docs/TESTING_INTERNALS.md#replay-gate-cost)) | `bun run crew/scripts/gate-cost-replay.ts --runs <full-gate run ids> --since <date> --until <date>` (screening figures print as screen-provisional, heuristic until T2 lands) | Free; `gh` reads, cached in `.context/gate-cost-cache` | `gh` with repo read access |
 | See the audit success metrics and weekly health | `bun run test:health [--since-days 7] [--json] [--enforce]` | Free; 5–20 minutes of `gh` reads | `gh` with repo read access |
+
+**Targeted behavioral regression checks (`bun run test:regression-fast`):** The six focused behavioral contract suites in `test/behavioral-regression/` (`#4223->#4284`, `#4522->#4526`, `#4830->#4849`, `#4877->#4882`, `#4995->#5005`, `#5099->#5109`) run as part of the default free suite (`bun run test` and hosted CI), and `bun run test:regression-fast` provides an opt-in standalone local runner for just those six files strictly offline with external API keys stripped (~17 s for 24 contract tests vs ~233 s for the 432 broader tests across the 9 existing subsystem files on a 4-core Linux host). Pass `--list` to list the contract files, positional filters (for example, `bun run test:regression-fast 4830 4995`) to run a subset, or `--root <dir>` (or `GSTACK_REGRESSION_ROOT=<dir>`) to evaluate the exact contracts against another checkout. Running `bun run test:regression-fast` provides fast local feedback only and does **not** provide equivalent coverage to `bun run test:quick`, `bun run test`, or hosted CI, all of which remain unchanged and required.
 
 Old command names are listed under [Retired commands](#retired-commands).
 
@@ -450,7 +454,7 @@ eval files, and misses the strict classifier. No API keys needed.
 - **Catalog budget** (`test/catalog-budget.test.ts`) — Caps the aggregate discovery surface: the sum of every skill's frontmatter `name` + `description` (what every host loads at discovery, every session) must stay under 2,356 token-equivalents, with a 260-byte per-skill cap and a 160-character cap on each description (collapsed whitespace), because Claude Code truncates longer descriptions in its skill listing. Counting goes through the shared census in `test/helpers/skill-census.ts` (physical files vs authored skills vs registry entries — three deliberately different counts). Adding a skill? The failure message carries the re-measure + ratchet protocol.
 - **Context-budget ratchet** (`test/context-budget-ratchet.test.ts`) — CI ceilings on the two token ledgers the catalog budget doesn't cover: the always-on full-frontmatter aggregate and each skill's per-invocation eager tokens (SKILL.md + forced-read references), graded against `test/fixtures/context-budget.json` via `lib/context-bill.ts`. New skills fail until they have a ceiling; ceilings for removed skills must be pruned. Legitimate growth or a landed reduction: re-run `bun test/helpers/capture-context-budget.ts` and commit the refreshed fixture in the same commit, so the change is a visible decision in the diff.
 - **Skill-to-bin drift ratchet** (`test/skill-bin-drift.test.ts`) — `scripts/skill-bin-drift.ts` statically reads every gstack bin call in skill templates, carved sections, references and the Claude-host renders (it never executes a bin) and fails with `DRIFT_UNKNOWN_BIN` or `DRIFT_UNKNOWN_FLAG` at file:line when a skill names a bin missing from `bin/` or a flag that bin's parser does not accept. Known misses live in `test/fixtures/skill-bin-drift-allowlist.json`, which only shrinks: a new finding fails, and so does an entry that no longer reproduces. Check one skill with `bun run scripts/skill-bin-drift.ts --skill <name>`; bins with permissive parsers or no usage text are reported, never failed.
-- **Dependency security regressions** (`test/dependency-security.test.ts`) — Run `bun test test/dependency-security.test.ts` to check the resolved `sharp`, `adm-zip`, `qs`, `@hono/node-server` and `hono` version floors, load Sharp, verify ordinary ZIP extraction, and reject extraction through destination-file and destination-directory symlinks. The symlink cases skip Windows. These checks complement the OSV scan; they do not change its existing exceptions.
+- **Dependency security regressions** (`test/dependency-security.test.ts`) — Run `bun test test/dependency-security.test.ts` to check the resolved `sharp`, `adm-zip`, `qs`, `@hono/node-server`, `hono` and `semver` version floors, load Sharp, verify ordinary ZIP extraction, and reject extraction through destination-file and destination-directory symlinks. The symlink cases skip Windows. These checks complement the OSV scan; they do not change its existing exceptions.
 
 ### Tier 2: E2E via `claude -p`
 
@@ -638,12 +642,12 @@ A GitHub Action (`.github/workflows/skill-docs.yml`) generates all hosts on push
 
 Supply-chain gates run alongside it:
 
-- **Quality gate** (`.github/workflows/quality-gate.yml`, every PR and push) — scans the diff's added lines for credentials using gstack's own redact engine (`.github/scripts/gate-secret-scan.mjs`). HIGH findings fail the job; MEDIUM findings surface as an advisory count. Fails closed if the scan can't produce a report. Also runs ShellCheck on the setup/build boundaries, and gates the `## [Unreleased]` block of `CHANGELOG.md` with `bin/gstack-prose-lint CHANGELOG.md --unreleased --gate` (autopilot vocabulary, "not just X, but Y" and the other tells it names; a stamped or absent block passes; fixes in [docs/troubleshooting.md](docs/troubleshooting.md#prose-lint-found)).
+- **Quality gate** (`.github/workflows/quality-gate.yml`, every PR and push) — scans the diff's added lines for credentials using gstack's own redact engine (`.github/scripts/gate-secret-scan.mjs`). HIGH findings fail the job; MEDIUM findings surface as an advisory count. Fails closed if the scan can't produce a report. Also runs ShellCheck on the setup/build boundaries, where an error fails the job. A last step, `bin/gstack-prose-lint CHANGELOG.md --unreleased --annotate`, only warns about wording in the `## [Unreleased]` block of `CHANGELOG.md` (autopilot vocabulary, "not just X, but Y" and the other tells it names; fixes in [docs/troubleshooting.md](docs/troubleshooting.md#prose-lint-found)).
 - **Dependency review** (`.github/workflows/dependency-review.yml`) — reviews dependency changes on PRs that touch `package.json` or `bun.lock` files and fails on high or critical advisories. It and the weekly OSV scan are the dependency gates.
 - **OSV scanner** (`.github/workflows/osv-scanner.yml`) — weekly vulnerability scan against the OSV database. Config lives in `.osv-scanner.toml` and is loaded via an explicit `--config` flag (OSV does not auto-discover that filename); every ignore entry needs a reason and an `ignoreUntil` expiry, enforced by `test/osv-config-wiring.test.ts`. A failed main scan upserts the tracking issue "OSV scanner: vulnerable dependency needs triage" and a clean scan closes it; `test/osv-ignore-expiry.test.ts` fails 14 days before any `ignoreUntil`, so an expiring suppression surfaces in a PR.
 - **Weekly test health** (`.github/workflows/test-health.yml`, Mondays and on dispatch) — runs `bun run test:health --since-days 7 --enforce`. It fails when a free test file flakes in more than 5% of at least 20 main runs or more than 5 free files are missing from the duration seed, upserts one tracking issue on failure and closes it only when every previously failing check has evidence and passes. Metrics it cannot read print "unavailable: <reason>; next: <step>" and never fail the run.
 - **Dependabot** (`.github/dependabot.yml`) — grouped dependency update PRs.
-- **OpenSSF Scorecard** (`.github/workflows/scorecard.yml`) — weekly and on main pushes; results in the Security tab and api.scorecard.dev.
+- **OpenSSF Scorecard** (`.github/workflows/scorecard.yml`) — weekly, on branch protection rule changes, and on manual dispatch; results in the Security tab and api.scorecard.dev.
 
 - **Platform qualification** (`.github/workflows/platform-qualification.yml`, dispatch and quarterly) — runs the opt-in tests no other lane has prerequisites for: the ML prompt-injection classifier (`SECURITY_BENCH=1`), memory ingest against real gitleaks (`GSTACK_TEST_GITLEAKS`), and the DebugBridge Swift build (`GSTACK_TEST_SWIFT=1`, macOS). `test/platform-qualification-workflow.test.ts` pins each gate to its job.
 
@@ -686,7 +690,8 @@ cards, og-images, PDFs) calls `bin/gstack-render.ts` from its template
 (`--screenshot`, `--pdf`, `--eval JS --out FILE`) or imports `render` from
 `lib/aside-render.ts` in TypeScript (`renderWithAside` / `renderWithBrowse` are
 the engine-specific halves; `render` picks between them and retries once on the
-browse engine if Aside's CLI cannot start or loses its CDP bridge mid-run). The
+browse engine if Aside's CLI cannot start or its private CDP bridge is missing
+or blocked ("Browser protocol methods are private") mid-run). The
 wrapper prints through Aside when it is open and through the `browse` daemon
 when it is not (`newtab --json`, `goto` the loopback URL, `js` readiness
 polling, `pdf --from-file`, `viewport` + `screenshot`, `js --out`, `closetab`)
@@ -781,7 +786,7 @@ Each host config (`hosts/*.ts`) controls:
 | Paths | `~/.claude/skills/gstack` vs `$GSTACK_ROOT` |
 | Tool names | "use the Bash tool" vs same (Factory rewrites to "run this command") |
 | Hook skills | `hooks:` frontmatter vs inline safety advisory prose |
-| Suppressed sections | GBrain blocks vs GBrain blocks and Review Army; Codex retains outside-review sections routed to Claude Code |
+| Suppressed sections | GBrain blocks on both; Codex routes outside-review sections to Claude Code |
 | Model overlay | `claude` vs `gpt` (per-host `defaultModel`; `--model` or, at setup time, the Codex `config.toml` model overrides) |
 | Metadata file | none vs `agents/openai.yaml` beside each skill (`generation.generateMetadata`); its `default_prompt` is the template's `codex_default_prompt:` frontmatter key, else `Use <name> for this task.` The key is generator input only and appears in no host's SKILL.md render |
 
@@ -827,6 +832,7 @@ Write or change skill prose with `/write-skill` (edit ladder, levels, `gstack-sk
 4. Budget it: run `bun test/helpers/capture-context-budget.ts` and commit the refreshed `test/fixtures/context-budget.json` — the context-budget ratchet fails any skill without a ceiling; the catalog budget (`test/catalog-budget.test.ts`) fails until its cap is ratcheted by the protocol in its failure message, and the number is quoted in CLAUDE.md, this file and `docs/CONTRIBUTOR_REFERENCE.md`
 5. Commit `{skill}/SKILL.md` (and the generated `{skill}/sections/preamble.md` when the template's `preamble-tier` is 2 or higher), external host output is generated at setup time and gitignored
 6. Give it a row in the evidence ledger, `docs/inventory/evidence.json` ([ETHOS.md: 9. Earn Its Place](ETHOS.md#9-earn-its-place)): evidence that it helps on frontier models (`sources`, `models`, `prompt: preset`, `scope`, `masked: true`, and `caveats` for any limits on the result), or `status: untested` with its `reason`, a concrete `plan` (a `test/fixtures/skill-evals/<skill>/tasks.json` or an /eval-plan preregistration), an `owner` and a `measure_by` date. `test/inventory.test.ts` fails on a skill without a valid row; `bin/gstack-inventory --check` names the problem (including drift in `docs/inventory.md` or `docs/skills.md`), and `bin/gstack-inventory` refreshes the dated snapshot in `docs/inventory.md` and the `Evidence` column in `docs/skills.md`
+7. Check its permissions and authority contract: declare minimal `allowed-tools:` (read-only skills exclude `Write` and `Edit`), set `sensitive: true` on mutating release/safety skills (or `sensitive: false` when explicitly non-mutating), and if the skill queries GitHub or another external API, verify fail-closed behavior under GitHub App / non-user tokens where viewer permission fields can be null (`test/skill-packs.test.ts` enforces the skill permission manifest)
 
 ## Conductor workspaces
 
@@ -947,33 +953,32 @@ and production bug reports are the highest-leverage way to contribute to gstack.
 triage reports quickly and ship verified fixes internally.
 
 gstack is maintained day to day by AI agents working for Garry Tan. They triage issues
-and PRs, re-implement accepted fixes cleanly on current main inside our verified
-internal pipeline (full tests, eval suites, long-running stability tests, security
-invariants, and release gates), and credit the contributor by handle (`Co-authored-by:` trailer, PR link,
-and release notes). That's why nearly every commit on main reads as Garry's, and why
-a taken external PR usually shows "Closed" rather than "Merged".
+and PRs, rebuild accepted changes cleanly on `origin/main` inside our verified internal
+pipeline (full tests, eval suites, long-running stability tests, security invariants, and
+release gates), and credit the contributor by handle in the PR body and release notes.
+That's why commits on `main` are authored internally and why a taken external PR shows
+"Closed" rather than "Merged".
 
-**What happens to your PR.** External PRs are welcomed as high-signal bug reports,
-repros, reference implementations, and design proposals — not guaranteed direct merges.
-Outside code is treated as untrusted. We read your diff as text and never check it out,
-run it, or build it directly. Then one of three things happens:
+**What happens to your PR.** External PRs — including documentation-only and typo PRs —
+are welcomed as high-signal bug reports, repros, reference implementations, and design
+proposals, not direct merges. Every outside diff is treated as untrusted text reference.
+We read your diff as text only and never fetch, check out, copy, run, or build it
+directly, regardless of fork CI status, docs-only scope, or prior accepted contributions.
+Then:
 
-- **Small, mechanically verified typo or human-facing documentation fixes** (for
-  example the README), or PRs from explicitly trusted maintainers, may be merged
-  directly after full internal review, link/command verification against main, and CI.
-- **A small fix** that is plainly correct, about 40 lines or fewer not counting its
-  tests, is taken even when the gain is small. We re-implement it cleanly on current
-  main with you credited (`Co-authored-by:` and release notes). We land at most one of
-  these a day.
-- **Everything else**, including anything that runs and any Markdown agents load
-  (`SKILL.md` files and their templates, `AGENTS.md`, `CLAUDE.md`, prompts), is
-  re-implemented cleanly inside our verified internal pipeline with credit when it
-  passes the criteria below, or closed with a short, clear explanation when it doesn't.
+- **A small fix** (including documentation or typo fixes) that is plainly correct, about
+  40 lines or fewer not counting its tests, is taken even when the gain is small. We
+  rebuild it cleanly on `origin/main` with you credited by handle in the PR and release
+  notes. We land at most one of these a day.
+- **Everything else**, including code, tests, and any Markdown agents load (`SKILL.md`
+  files and their templates, `AGENTS.md`, `CLAUDE.md`, prompts), is rebuilt cleanly on
+  `origin/main` inside our verified internal pipeline with credit when it passes the
+  criteria below, or closed with a short, clear explanation when it doesn't.
+- **Direct-merge exceptions** require explicit review and approval from an authorized
+  human maintainer and are never handled automatically.
 
-When your change is re-implemented internally, we comment on your PR with a link to
-the verified fix and release and close your reference PR cleanly. In the month to
-15 November 2026, 4 of the 124 outside PRs opened here were merged as they were, and
-54 outside contributors were credited as co-authors on commits to main.
+When your change is rebuilt internally, we comment on your PR with a link to the verified
+fix and close your reference PR cleanly.
 
 **What makes a report or a PR likely to be taken.**
 
@@ -992,8 +997,8 @@ taken.
 your PRs here were closed without being taken and fewer than 1 in 4 of your decided PRs
 were taken, and none was taken in the last 90 days, you can have at most 3 PRs open at
 once, and extra ones are closed with a note. It never applies to anyone who had a PR
-taken (merged or rebuilt) in the last 90 days, so it lifts as soon as one of yours is
-taken.
+taken (rebuilt or approved by a human maintainer) in the last 90 days, so it lifts as soon
+as one of yours is taken.
 
 ## How a contributor's PR lands
 
@@ -1001,49 +1006,40 @@ These are the maintainer's steps; [Sending a report or a PR](#sending-a-report-o
 is the same policy from the contributor's side. The maintainer crew follows the same
 rule ([crew/docs/captain.md](crew/docs/captain.md#contributions-from-outside-the-crew)).
 
-1. **Treat the diff as untrusted input.** Read it as text only, for scope, network
-   egress, credentials, new dependencies, CI permission changes and weakened or
-   deleted tests. Never check it out, run it or build it. A fork's green checks
-   prove nothing about this checkout.
+1. **Treat the diff as untrusted text only.** Read it as text only, for scope, network
+   egress, credentials, new dependencies, CI permission changes, and weakened or
+   deleted tests. Never fetch, check out, copy, import, cherry-pick, run, or build an
+   external branch. A fork's green checks, a docs-only scope, or a familiar author never
+   bypass this rule.
 2. **Reply within 48 hours, decide within 7 days.** Every outside issue and PR gets a
    first reply from the bot identity within 48 hours that says what happens next, and a
    verdict within a week: taken, a duplicate (link it), needs one named fact, or not
    planned. Take it only when it passes the test in
    [Sending a report or a PR](#sending-a-report-or-a-pr); close the rest with a short,
    kind reason. A case the test doesn't settle goes to the maintainer.
-3. **Direct-merge only narrow, verified exceptions.** Direct external merges happen
-   only for explicitly trusted maintainers or small, mechanically verified typo and
-   human-facing documentation fixes after checking every link, command, and install
-   step against main and passing full internal review and CI. Anything that runs,
-   and any Markdown agents load (`SKILL.md` files and templates, `AGENTS.md`,
-   `CLAUDE.md`, `CREW.md`, prompts), is always rebuilt internally.
-4. **Rewrite everything else from current main.** The lane writes the change on its own
-   branch with its own tests, the repo's gates and a CHANGELOG fragment. No contributor
-   commit enters the tree. A plainly correct fix of about 40 lines or fewer (counting
-   the fix, not its tests) is taken even when the gain is small, at most one such PR a
-   day. Every accepted fix driven by an external PR gets a `Co-authored-by:`
-   trailer for its contributor. Fetch their PR head as a ref without checking it out
-   (`git fetch origin +pull/<n>/head:refs/contrib/<n>`; the `+` lets a re-fetch
-   follow a force-push), then run
-   `crew/bin/gstack-coauthor-trailers origin/main..refs/contrib/<n>` to list the
-   authors of their commits; its default range holds only your own commits and finds
-   no co-author. A fork's commits can name anyone, so keep only the contributor(s)
-   behind the PR and drop unrelated commit authors with `--exclude <email>` when you
-   rerun it with `--message <msgfile>`. Never guess an email. Use the identity on
-   their commits.
-5. **Credit them in the fix.** The PR body names the original PR and its author in
-   the first paragraph and says what differs from their diff. The CHANGELOG fragment
-   thanks them by handle.
-6. **Close the original with a specific thank-you.** After the fix lands, comment on
-   their PR with what landed (the PR number and version), what changed from their
-   diff and why, and thank them by name for the specific thing they found. Then close
-   it. An agent posts that comment under its bot identity, never the maintainer's own
-   account.
-7. **Apply the open-PR limit only to chronic authors.** An author is capped at 3 open
+3. **Rebuild every accepted external change cleanly from `origin/main`.** Every accepted
+   external contribution — including documentation-only and typo PRs, code, tests, and
+   any Markdown agents load (`SKILL.md` files and templates, `AGENTS.md`, `CLAUDE.md`,
+   `CREW.md`, prompts) — is rebuilt independently on a fresh internal branch from
+   `origin/main` with its own verification, tests, checks, and a changelog fragment. No
+   external branch or contributor commit enters the tree. A plainly correct fix of about
+   40 lines or fewer (counting the fix, not its tests) is taken even when the gain is
+   small, at most one such PR a day. Any exception to merge an external PR directly
+   requires explicit review and approval from an authorized human maintainer.
+4. **Credit them in the fix.** The PR body names the original issue or reference PR and
+   its author by `@handle` and notes any difference from their report. The changelog
+   fragment thanks them by `@handle`. Never guess a contributor's email address.
+5. **Close the original with a specific thank-you.** After the fix lands, comment on
+   their PR with what landed (the PR number and status — distinguishing merged on `main`
+   from released on `stable`), what changed from their report and why, and thank them by
+   name for the specific thing they found. Then close it. An agent posts that comment
+   under its bot identity, never the maintainer's own account.
+6. **Apply the open-PR limit only to chronic authors.** An author is capped at 3 open
    PRs only when, in the last 30 days, 3 or more of their PRs closed untaken and fewer
    than 1 in 4 of their decided PRs were taken, and none of their PRs was taken in the
-   last 90 days. Taken means merged, or rebuilt by the crew. Close the extra PRs with a
-   note that names the limit and says it lifts once one of their PRs is taken.
+   last 90 days. Taken means rebuilt internally or approved by a human maintainer. Close
+   the extra PRs with a note that names the limit and says it lifts once one of their PRs
+   is taken.
 
 If we won't fix what the PR reports, say why on the PR and close or park it under
 [Issue triage](#issue-triage).
@@ -1103,7 +1099,7 @@ executable and parse without syntax errors.
 Write the pull request title as what changed for someone using gstack, in everyday words, for example
 "Stop gstack from hitting GitHub's rate limit while it waits on PRs". Skip `type(scope):` prefixes, and if
 you reference an issue, put it at the end in parentheses. The "Plain title" check on every pull request
-names any word it refuses; editing the title reruns it. The full rule is in
+warns about any word it names and still passes; editing the title reruns it. The full rule is in
 [docs/ship-policy.md](docs/ship-policy.md#plain-titles).
 
 When you're happy with your skill edits:

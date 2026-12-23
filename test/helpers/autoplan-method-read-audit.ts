@@ -5,6 +5,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import type { NativePublicToolEvent, PlanCountTranscript } from './plan-count-transcript';
 import { autoplanPhaseCompletions } from './autoplan-phase-observer';
 import { boundAutoplanPhaseConsumption, autoplanReadRange } from '../../autoplan/bin/phase-publication-hook.ts';
+import { isImmutableReadOnlyMode } from '../../bin/gstack-autoplan-snapshot';
 
 export interface MethodologyReadBinding {
   phase: string;
@@ -44,7 +45,7 @@ export function loadAutoplanMethodologyBinding(prompt: string, ownedRoots: strin
         !roots.some(root => path.startsWith(root + sep))) throw new Error('Artifact outside owned fixture roots or aliased');
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.size > 32 * 1024 * 1024 ||
-        (process.platform !== 'win32' && (stat.mode & 0o777) !== 0o444)) throw new Error('Artifact is not immutable bounded regular data');
+        (process.platform !== 'win32' && !isImmutableReadOnlyMode(stat.mode))) throw new Error('Artifact is not immutable bounded regular data');
     return readFileSync(path);
   };
   if (typeof nativePath !== 'string' || basename(nativePath) !== 'native-prompt.md' ||

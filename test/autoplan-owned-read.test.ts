@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { initializePlan, prepareMethodology, createSnapshot, preparePhaseClose } from '../bin/gstack-autoplan-snapshot';
 import { runPublicationHook } from '../autoplan/bin/phase-publication-hook.ts';
-import { OWNED_READ_APPROVAL } from '../autoplan/bin/owned-read';
+import { OWNED_READ_APPROVAL, ownedAutoplanRead } from '../autoplan/bin/owned-read';
 import { guardFixture, section } from './helpers/autoplan-guard-fixture';
 
 const ROOT = fs.realpathSync(path.join(import.meta.dir, '..'));
@@ -134,5 +134,73 @@ describe('/autoplan owned reads after the skill turn', () => {
     const cwd = scratch('autoplan-owned-deny-');
     const output: any = await runPublicationHook(read(cwd, path.join(ROOT, 'autoplan/sections/design-phase.md')), ROOT);
     expect(output.hookSpecificOutput.permissionDecision).toBe('deny');
+  });
+
+  test('umask 0077 read-only artifacts (0400/0440/0404) are approved while unsafe modes and symlinks stay unapproved', async () => {
+    if (process.platform === 'win32') return;
+    const prevUmask = process.umask(0o077);
+    let f: ReturnType<typeof guardFixture>;
+    let c: ReturnType<typeof ceoClose>;
+    try {
+      f = guardFixture('ceo', { restoreInProject: true });
+      c = ceoClose();
+    } finally {
+      process.umask(prevUmask);
+    }
+    try {
+      const dir = path.dirname(f.snapshot.snapshotPath);
+      const guardedFiles = [
+        f.method,
+        path.join(path.dirname(f.method), 'methodology.json'),
+        f.snapshot.snapshotPath,
+        path.join(dir, 'snapshot.json'),
+        path.join(dir, 'source-implementation.md'),
+        path.join(dir, 'native-prompt.md'),
+        f.packet.closePacketPath,
+      ];
+      for (const [i, file] of guardedFiles.entries()) {
+        expect(fs.lstatSync(file).mode % 0o10000, file).toBe(0o400);
+        f.use(`umask-artifact-${i}`, 'Read', { file_path: file }); f.journal();
+        expect(await f.hook(f.input(`umask-artifact-${i}`, 'Read', { file_path: file })), file).toEqual(OWNED_READ_APPROVAL);
+        f.readResult(`umask-artifact-${i}`, file);
+      }
+    } finally {
+      f.cleanup();
+    }
+
+    const snapDir = path.dirname(c.snapshot.snapshotPath);
+    for (const file of [
+      c.method,
+      path.join(path.dirname(c.method), 'methodology.json'),
+      c.snapshot.snapshotPath,
+      path.join(snapDir, 'snapshot.json'),
+      path.join(snapDir, 'source-implementation.md'),
+      path.join(snapDir, 'native-prompt.md'),
+      c.packet,
+    ]) {
+      expect(fs.lstatSync(file).mode % 0o10000, file).toBe(0o400);
+      expect(ownedAutoplanRead(file, c.session, ROOT), file).toBe(true);
+    }
+    for (const okMode of [0o400, 0o440, 0o404, 0o444]) {
+      fs.chmodSync(c.packet, okMode);
+      expect(await runPublicationHook(read(c.session, c.packet), ROOT), okMode.toString(8)).toEqual(OWNED_READ_APPROVAL);
+    }
+    for (const badMode of [0o600, 0o644, 0o464, 0o446, 0o500, 0o555, 0o4444, 0o2444, 0o000, 0o044]) {
+      fs.chmodSync(c.packet, badMode);
+      try {
+        const observed = fs.lstatSync(c.packet).mode % 0o10000;
+        if (badMode === 0o2444 && observed !== badMode) continue;
+        expect(observed).toBe(badMode);
+        expect(ownedAutoplanRead(c.packet, c.session, ROOT), badMode.toString(8)).toBe(false);
+        expect(await runPublicationHook(read(c.session, c.packet), ROOT), badMode.toString(8)).toEqual({});
+      } finally {
+        fs.chmodSync(c.packet, 0o400);
+      }
+    }
+    const aliasDir = path.join(path.dirname(path.dirname(c.packet)), 'autoplan-ceo-symlink-0400');
+    fs.mkdirSync(aliasDir);
+    fs.symlinkSync(c.packet, path.join(aliasDir, 'close-packet.md'));
+    expect(ownedAutoplanRead(path.join(aliasDir, 'close-packet.md'), c.session, ROOT)).toBe(false);
+    expect(await runPublicationHook(read(c.session, path.join(aliasDir, 'close-packet.md')), ROOT)).toEqual({});
   });
 });

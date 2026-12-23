@@ -40,7 +40,7 @@ import { join, dirname, basename, resolve, delimiter } from "path";
 import { spawnSync } from "child_process";
 import { homedir } from "os";
 import { resolveStateRoot } from "../lib/state-root";
-import { gbrainConfigDir } from "../lib/gbrain-exec";
+import { gbrainConfigDir, spawnGbrain } from "../lib/gbrain-exec";
 
 import { parseSkillManifest, type GbrainManifest, type GbrainManifestQuery, withErrorContext } from "../lib/gstack-memory-helpers";
 
@@ -239,9 +239,9 @@ function dispatchVector(q: GbrainManifestQuery, args: CliArgs): QueryResult {
   }
 
   const limit = q.limit ?? args.limit;
-  const result = spawnSync("gbrain", ["query", query, "--limit", String(limit)], {
-    encoding: "utf-8",
+  const result = spawnGbrain(["query", query, "--limit", String(limit)], {
     timeout: MCP_TIMEOUT_MS,
+    announce: false,
   });
 
   if (result.status !== 0) {
@@ -320,7 +320,7 @@ function dispatchList(q: GbrainManifestQuery, args: CliArgs): QueryResult {
     cliArgs.push("--sort", sort);
   }
   cliArgs.push("--limit", String(contentContains === undefined ? limit : Math.min(Math.max(limit * 10, 50), 200)));
-  const result = spawnSync("gbrain", cliArgs, { encoding: "utf-8", timeout: MCP_TIMEOUT_MS });
+  const result = spawnGbrain(cliArgs, { timeout: MCP_TIMEOUT_MS, announce: false });
   if (result.status !== 0) {
     const stderrLine = (result.stderr || "").trim().split("\n").pop()?.trim();
     return fail(result.error?.message || `gbrain list exited ${result.status}${stderrLine ? `: ${stderrLine}` : ""}`);

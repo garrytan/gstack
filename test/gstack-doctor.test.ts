@@ -201,8 +201,9 @@ describe('gstack-doctor', () => {
   test('triage rows: Claude Code absent, largest journal, last five schema-1 guard codes', () => {
     const f = makeFixture();
     fs.rmSync(path.join(f.stub, 'claude'));
-    expect(doctor(f).row('claude code').state).toBe('not configured');
-    expect(doctor(f).row('session journal').detail).toBe('no session journals for this project');
+    const before = doctor(f);
+    expect(before.row('claude code').state).toBe('not configured');
+    expect(before.row('session journal').detail).toBe('no session journals for this project');
 
     const cwd = process.platform === 'win32'
       ? spawnSync('bash', ['-c', 'pwd -W'], { cwd: f.work, encoding: 'utf8', timeout: 10_000 }).stdout.trim()
@@ -210,9 +211,6 @@ describe('gstack-doctor', () => {
     const project = path.join(f.home, '.claude/projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
     write(path.join(project, 'a.jsonl'), 'x'.repeat(1000));
     write(path.join(project, 'b.jsonl'), 'x'.repeat(3 * 1024 * 1024));
-    const journal = doctor(f).row('session journal');
-    expect(journal.state).toBe('ok');
-    expect(journal.detail).toBe('largest of 2: 3.0 MiB');
 
     const line = (schema: unknown, code: string | null, decision = 'deny') =>
       JSON.stringify({ schema, ts: '2026-10-07T00:00:00Z', decision, ...(code ? { reason_code: code } : {}), path: 'journal', cc_version: '2.1.292', disposition: 'hard' });
@@ -220,7 +218,11 @@ describe('gstack-doctor', () => {
       line(1, 'code_one'), line(2, 'future_schema'), line(1, 'code_two'), line(1, null, 'allow'), 'not json',
       line(1, 'code_three'), line(1, 'code_four'), line('1', 'string_schema'), line(1, 'code_five'), line(1, 'code_six'),
     ].join('\n') + '\n');
-    const guard = doctor(f).row('guard log');
+    const after = doctor(f);
+    const journal = after.row('session journal');
+    expect(journal.state).toBe('ok');
+    expect(journal.detail).toBe('largest of 2: 3.0 MiB');
+    const guard = after.row('guard log');
     expect(guard.state).toBe('ok');
     expect(guard.detail).toBe('7 decisions (6 denied); last codes: code_two, code_three, code_four, code_five, code_six');
   });

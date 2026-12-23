@@ -84,18 +84,31 @@ export function detectDocsOnly(implementationPlan: string, root: string): DocsOn
   return { docsOnly: paths.length > 0 && code.length === 0, paths, code };
 }
 
-export interface ScopeFlags { ui?: boolean; developerTool?: boolean; agentPrimary?: boolean; dx?: boolean; docsOnly?: boolean; firstVersion?: boolean }
+export interface ScopeFlags { ui?: boolean; developerTool?: boolean; agentPrimary?: boolean; dx?: boolean; docsOnly?: boolean; firstVersion?: boolean; ambition?: 'narrow' | 'standard' | 'ambitious'; crossfire?: 'auto' | '1' | '2' | '3' | 'off' }
 export const SCOPE_FLAG_TOKENS = ['--ui', '--no-ui', '--no-dx', '--developer-tool', '--agent-primary', '--docs-only', '--first-version'] as const;
 export const MARKER_RE = /^<!--\s*gstack-autoplan-scope:(.*?)-->\s*$/;
+const AMBITION_TOKEN_RE = /^--ambition=(narrow|standard|ambitious)$/;
+const CROSSFIRE_TOKEN_RE = /^--crossfire=(auto|1|2|3|off)$/;
 
 export function scopeTokens(f: ScopeFlags): string[] {
   return [...(f.ui === true ? ['--ui'] : f.ui === false ? ['--no-ui'] : []), ...(f.dx === false ? ['--no-dx'] : []),
-    ...(f.developerTool ? ['--developer-tool'] : []), ...(f.agentPrimary ? ['--agent-primary'] : []), ...(f.docsOnly ? ['--docs-only'] : []), ...(f.firstVersion ? ['--first-version'] : [])];
+    ...(f.developerTool ? ['--developer-tool'] : []), ...(f.agentPrimary ? ['--agent-primary'] : []), ...(f.docsOnly ? ['--docs-only'] : []), ...(f.firstVersion ? ['--first-version'] : []),
+    ...(f.ambition ? [`--ambition=${f.ambition}`] : []), ...(f.crossfire ? [`--crossfire=${f.crossfire}`] : [])];
 }
 
 export function parseScopeTokens(tokens: readonly string[], where: string): ScopeFlags {
-  const unknown = tokens.filter(t => !(SCOPE_FLAG_TOKENS as readonly string[]).includes(t));
-  if (unknown.length) throw new Error(`${where}: unknown scope flag ${unknown.join(', ')} (known: ${SCOPE_FLAG_TOKENS.join(' ')})`);
+  let ambition: ScopeFlags['ambition'];
+  let crossfire: ScopeFlags['crossfire'];
+  const unknown: string[] = [];
+  for (const t of tokens) {
+    if ((SCOPE_FLAG_TOKENS as readonly string[]).includes(t)) continue;
+    const am = AMBITION_TOKEN_RE.exec(t);
+    if (am) { ambition = am[1] as ScopeFlags['ambition']; continue; }
+    const cf = CROSSFIRE_TOKEN_RE.exec(t);
+    if (cf) { crossfire = cf[1] as ScopeFlags['crossfire']; continue; }
+    unknown.push(t);
+  }
+  if (unknown.length) throw new Error(`${where}: unknown scope flag ${unknown.join(', ')} (known: ${SCOPE_FLAG_TOKENS.join(' ')} --ambition=<narrow|standard|ambitious> --crossfire=<auto|1|2|3|off>)`);
   if (tokens.includes('--ui') && tokens.includes('--no-ui')) throw new Error(`${where}: --ui and --no-ui conflict`);
   return {
     ...(tokens.includes('--ui') ? { ui: true } : tokens.includes('--no-ui') ? { ui: false } : {}),
@@ -104,6 +117,8 @@ export function parseScopeTokens(tokens: readonly string[], where: string): Scop
     ...(tokens.includes('--agent-primary') ? { agentPrimary: true } : {}),
     ...(tokens.includes('--docs-only') ? { docsOnly: true } : {}),
     ...(tokens.includes('--first-version') ? { firstVersion: true } : {}),
+    ...(ambition ? { ambition } : {}),
+    ...(crossfire ? { crossfire } : {}),
   };
 }
 

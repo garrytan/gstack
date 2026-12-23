@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { checkImplementation, createSnapshot, prepareMethodology, extractImplementationPlan } from '../bin/gstack-autoplan-snapshot';
+import { checkImplementation, createSnapshot, prepareMethodology, extractImplementationPlan, isImmutableReadOnlyMode } from '../bin/gstack-autoplan-snapshot';
 import { generateAutoplanSnapshotTool } from '../scripts/resolvers/composition';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { ALL_HOST_CONFIGS } from '../hosts';
@@ -281,6 +281,108 @@ describe('methodology preparation is a required snapshot input', () => {
       expect(loaded).toBe(result.nativePrompt);
       expect(Buffer.byteLength(loaded)).toBe(result.nativePromptBytes);
       expect(lines.slice(0, result.nativePromptLines - 1).join('\n')).not.toBe(result.nativePrompt);
+    }
+  });
+
+  test('umask 0077 and restrictive read-only modes (0400/0440/0404/0444) pass methodology, snapshot, and close flows', () => {
+    if (process.platform === 'win32') return;
+    const f = fixture();
+    const runUmask077 = (...args: string[]) => spawnSync(
+      'bash',
+      ['-c', 'umask 0077; exec "$@"', '_', process.execPath, '--no-env-file', '--config=/dev/null', TOOL, ...args],
+      { encoding: 'utf8', timeout: 15_000 },
+    );
+    for (const phase of ['ceo', 'design', 'dx', 'eng']) {
+      const skill = join(ROOT, `plan-${phase === 'dx' ? 'devex' : phase}-review`, 'SKILL.md');
+      const prepared = runUmask077('methodology', phase, skill, f.restore);
+      expect(prepared.status, prepared.stderr).toBe(0);
+      const manifest = JSON.parse(prepared.stdout);
+      const manifestPath = join(manifest.methodologyPath, '..', 'methodology.json');
+      expect(lstatSync(manifest.methodologyPath).mode & 0o7777).toBe(0o400);
+      expect(lstatSync(manifestPath).mode & 0o7777).toBe(0o400);
+
+      const created = runUmask077('create', phase, f.active, f.restore, manifest.methodologyPath);
+      expect(created.status, created.stderr).toBe(0);
+      const snapshot = JSON.parse(created.stdout);
+      expect(lstatSync(snapshot.snapshotPath).mode & 0o7777).toBe(0o400);
+      expect(lstatSync(snapshot.sourceSnapshotPath).mode & 0o7777).toBe(0o400);
+      expect(lstatSync(snapshot.nativePromptPath).mode & 0o7777).toBe(0o400);
+      expect(lstatSync(join(snapshot.snapshotPath, '..', 'snapshot.json')).mode & 0o7777).toBe(0o400);
+    }
+
+    const ceoSkill = join(ROOT, 'plan-ceo-review', 'SKILL.md');
+    const ceoPrepared = runUmask077('methodology', 'ceo', ceoSkill, f.restore);
+    expect(ceoPrepared.status, ceoPrepared.stderr).toBe(0);
+    const ceoMethod = JSON.parse(ceoPrepared.stdout).methodologyPath as string;
+    const ceoCreated = runUmask077('create', 'ceo', f.active, f.restore, ceoMethod);
+    expect(ceoCreated.status, ceoCreated.stderr).toBe(0);
+    const ceoCheckpoint = JSON.parse(ceoCreated.stdout);
+    writeFileSync(f.active, f.plan + '<!-- autoplan-accepted:ceo -->\nNone: retain current behavior.\n<!-- /autoplan-accepted:ceo -->\n');
+    const closed = runUmask077('prepare-close', 'ceo', f.active, ceoCheckpoint.snapshotPath, f.restore, ceoMethod);
+    expect(closed.status, closed.stderr).toBe(0);
+    expect(lstatSync(JSON.parse(closed.stdout).closePacketPath).mode & 0o7777).toBe(0o400);
+
+    for (const mode of [0o400, 0o440, 0o404, 0o444]) {
+      const m = methodology('ceo', f.restore);
+      const mp = join(m, '..', 'methodology.json');
+      chmodSync(m, mode);
+      chmodSync(mp, mode);
+      expect(createSnapshot('ceo', f.active, f.restore, m).methodology.methodologyPath, mode.toString(8)).toBe(m);
+    }
+  });
+
+  test('writable, executable, special-bit, unreadable, and symlink methodology files stay rejected', () => {
+    if (process.platform === 'win32') return;
+    const f = fixture();
+    const badModes = [0o600, 0o644, 0o464, 0o446, 0o500, 0o555, 0o4444, 0o2444, 0o000, 0o044];
+    for (const which of ['methodology.md', 'methodology.json'] as const) {
+      for (const mode of badModes) {
+        const m = methodology('ceo', f.restore);
+        const target = which === 'methodology.md' ? m : join(m, '..', 'methodology.json');
+        chmodSync(target, mode);
+        try {
+          const observed = lstatSync(target).mode & 0o7777;
+          if (mode === 0o2444 && observed !== mode) continue;
+          expect(observed).toBe(mode);
+          expect(() => createSnapshot('ceo', f.active, f.restore, m), `${which} 0${mode.toString(8)}`)
+            .toThrow('Expected immutable regular methodology files');
+        } finally {
+          chmodSync(target, 0o400);
+        }
+      }
+    }
+
+    const mLink = methodology('ceo', f.restore);
+    const mdCopy = join(f.dir, 'method-copy.md');
+    copyFileSync(mLink, mdCopy);
+    chmodSync(mdCopy, 0o400);
+    unlinkSync(mLink);
+    symlinkSync(mdCopy, mLink);
+    expect(() => createSnapshot('ceo', f.active, f.restore, mLink)).toThrow();
+
+    const mJsonLink = methodology('ceo', f.restore);
+    const manifestPath = join(mJsonLink, '..', 'methodology.json');
+    const jsonCopy = join(f.dir, 'manifest-copy.json');
+    copyFileSync(manifestPath, jsonCopy);
+    chmodSync(jsonCopy, 0o400);
+    unlinkSync(manifestPath);
+    symlinkSync(jsonCopy, manifestPath);
+    expect(() => createSnapshot('ceo', f.active, f.restore, mJsonLink)).toThrow('Expected immutable regular methodology files');
+  });
+
+  test('isImmutableReadOnlyMode accepts only owner-readable read-only modes without write, exec, or special bits', () => {
+    for (const base of [0, 0o100000]) {
+      for (const allowed of [0o400, 0o440, 0o404, 0o444]) {
+        expect(isImmutableReadOnlyMode(base | allowed), `0${(base | allowed).toString(8)}`).toBe(true);
+      }
+      for (const rejected of [
+        0o000, 0o004, 0o040, 0o044,
+        0o600, 0o644, 0o464, 0o446, 0o420, 0o402,
+        0o500, 0o555, 0o410, 0o401,
+        0o1444, 0o2444, 0o4444, 0o4400, 0o2400, 0o1400,
+      ]) {
+        expect(isImmutableReadOnlyMode(base | rejected), `0${(base | rejected).toString(8)}`).toBe(false);
+      }
     }
   });
 });

@@ -32,10 +32,11 @@ import * as path from 'node:path';
 import { extractHeading } from './autoplan-prompts';
 import { GSTACK_VERSION } from './autoplan-migrate';
 import { withRunLock } from './autoplan-run';
-import { FILES, RunError, journal, now, readJournal, readState, voiceRows, type RunState } from './autoplan-state';
+import { FILES, RunError, allPhaseRows, journal, now, readJournal, readState, voiceRows, type RunState } from './autoplan-state';
 import { decisionId, recHash, ruleKept, type GateItem, type GateList } from './gate-list';
 import type { FindingRow } from './headless-artifacts';
 import { readJsonl } from './headless-artifacts';
+import { newestModel } from './model-families';
 import { apiKeyFor, callModel, type ApiCallResult } from './outside-voice-api';
 import { modelFamily } from './outside-voice-runner';
 import { estimateCostUsd, hasPricing } from './pricing';
@@ -46,7 +47,7 @@ import { readConfigKey } from './state-root';
 export const SHADOW_PROMPT_VERSION = 2;
 /** sha256 of autoplan/shadow-decider.md at SHADOW_PROMPT_VERSION; a prompt edit bumps both (test/autoplan-shadow.test.ts). */
 export const SHADOW_PROMPT_SHA256 = 'dbe6503025b6bae56284d98b06e1bb2c42f52cd51232ce617e6f10b07655fd14';
-export const DEFAULT_SHADOW_MODEL = 'claude-opus-5-5';
+export const DEFAULT_SHADOW_MODEL = newestModel('opus');
 /** One deadline for the call and its one retry. */
 export const SHADOW_DEADLINE_MS = 90_000;
 export const SHADOW_MAX_TOKENS = 4_000;
@@ -77,7 +78,7 @@ export interface ShadowSwitch { enabled: boolean; model?: string; reason?: strin
 
 /**
  * GSTACK_AUTOPLAN_SHADOW (1|on|0|off), else gstack-config autoplan_shadow (default off). On also needs a priced model
- * (autoplan_shadow_model, default claude-opus-5-5), its family's API key, and a run that is neither --no-outside nor
+ * (autoplan_shadow_model, default claude-opus-5-6), its family's API key, and a run that is neither --no-outside nor
  * CEO-only. Stored in run.json at init and never re-read. The line is printed only when shadow was asked for.
  */
 export function shadowSwitch(o: { outsideEnabled: boolean; ceoOnly: boolean }, env: NodeJS.ProcessEnv = process.env): { shadow: ShadowSwitch; line?: string } {
@@ -92,7 +93,7 @@ export function shadowSwitch(o: { outsideEnabled: boolean; ceoOnly: boolean }, e
   if (!o.outsideEnabled) return off('--no-outside');
   const model = (readConfigKey('autoplan_shadow_model', env) ?? '').trim() || DEFAULT_SHADOW_MODEL;
   const family = modelFamily(model);
-  const keyName = family === 'openai' ? 'OPENAI_API_KEY' : family === 'anthropic' ? 'ANTHROPIC_API_KEY' : `no API transport for family ${family}`;
+  const keyName = family === 'openai' ? 'OPENAI_API_KEY' : family === 'anthropic' ? 'ANTHROPIC_API_KEY' : family === 'google' ? 'GEMINI_API_KEY or GOOGLE_API_KEY' : `no API transport for family ${family}`;
   if (!apiKeyFor(family, env)) return off(`no API key for ${model} (${keyName})`);
   if (!hasPricing(model)) return off(`${model} has no price in lib/pricing.ts, so --spend-cap cannot bound it`);
   return { shadow: { enabled: true, model, source }, line: `SHADOW: on model=${model} (${label}); one hidden model call per gate page, counted against --spend-cap` };
@@ -185,7 +186,7 @@ export interface Page { prompt: string; items: PageItem[]; plan_sha256: string; 
 function findingIndex(state: RunState): Map<string, FindingRow> {
   const rows: FindingRow[] = [];
   for (const phase of state.phase_order) {
-    rows.push(...voiceRows(state, phase, 'native'), ...voiceRows(state, phase, 'outside'));
+    rows.push(...allPhaseRows(state, phase));
     const carried = state.phases[phase]?.deferred?.carried_file;
     if (carried && fs.existsSync(path.join(state.out, carried))) rows.push(...readJsonl(path.join(state.out, carried)).rows as unknown as FindingRow[]);
   }
@@ -276,7 +277,8 @@ interface Reply { result: ApiCallResult; usd: number | 'unknown'; attempt: strin
 function failureOf(e: any): { code: string; usd: number | 'unknown' } {
   const msg = String(e?.message ?? e);
   if (/^no API key/.test(msg)) return { code: 'no_key', usd: 0 };
-  if (/^(anthropic|openai) \d{3}:/.test(msg)) return { code: 'http', usd: 0 };
+  if (/GSTACK_OFFLINE/i.test(msg)) return { code: 'offline', usd: 0 };
+  if (/^(anthropic|openai|google) \d{3}:/.test(msg)) return { code: 'http', usd: 0 };
   return { code: /timeout|abort/i.test(msg) || e?.name === 'AbortError' || e?.name === 'TimeoutError' ? 'timeout' : 'network', usd: 'unknown' };
 }
 
@@ -327,7 +329,7 @@ export async function runShadow(out: string, claim: ShadowClaim, o: RunShadowOpt
       replies.push(reply);
       return reply;
     };
-    const truncated = (r: Reply) => r.result.stop_reason === 'max_tokens' || r.result.stop_reason === 'length';
+    const truncated = (r: Reply) => r.result.truncated === true || r.result.stop_reason === 'max_tokens' || r.result.stop_reason === 'length' || r.result.stop_reason === 'MAX_TOKENS';
     const first = await ask(SHADOW_MAX_TOKENS);
     let parsed: ParsedPage[];
     if (truncated(first)) {

@@ -156,10 +156,10 @@ export interface GitConfigOrigin {
   fp: string;
 }
 
-function resolveIncludeTarget(commonDir: string, rawPath: string): string {
+function resolveIncludeTarget(commonDir: string, rawPath: string, env: NodeJS.ProcessEnv = process.env): string {
   if (!rawPath) return "";
   if (rawPath.startsWith("~/")) {
-    const home = process.env.HOME || process.env.USERPROFILE || "";
+    const home = env.HOME || env.USERPROFILE || "";
     return home ? join(home, rawPath.slice(2)) : "";
   }
   if (rawPath.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rawPath)) return rawPath;
@@ -182,7 +182,7 @@ function hasNestedIncludeDirective(buf: Buffer): boolean {
   return false;
 }
 
-function hashComplexGitConfig(commonDir: string, cfgBytes: Buffer, includePaths: string[]): string {
+function hashComplexGitConfig(commonDir: string, cfgBytes: Buffer, includePaths: string[], env: NodeJS.ProcessEnv = process.env): string {
   const h = createHash("sha256");
   h.update(cfgBytes);
   h.update("\n---worktree---\n");
@@ -198,7 +198,7 @@ function hashComplexGitConfig(commonDir: string, cfgBytes: Buffer, includePaths:
   }
   for (const rawInc of includePaths.slice(0, 4)) {
     h.update(`\n---inc:${rawInc}---\n`);
-    const target = resolveIncludeTarget(commonDir, rawInc);
+    const target = resolveIncludeTarget(commonDir, rawInc, env);
     if (!target) continue;
     try {
       if (existsSync(target)) {
@@ -221,7 +221,7 @@ function hashComplexGitConfig(commonDir: string, cfgBytes: Buffer, includePaths:
  * referenced include files so warm hits stay zero-git-spawn and invalidate on edit.
  * Twin of bin/gstack-remote-identity.sh's gstack_git_config_origin.
  */
-export function readGitConfigOrigin(commonDir: string): GitConfigOrigin {
+export function readGitConfigOrigin(commonDir: string, env: NodeJS.ProcessEnv = process.env): GitConfigOrigin {
   if (!commonDir) return { status: "none", url: "", fp: "none" };
   try {
     const hasWorktree = existsSync(join(commonDir, "config.worktree"));
@@ -276,7 +276,7 @@ export function readGitConfigOrigin(commonDir: string): GitConfigOrigin {
       }
     }
     if (sawComplex) {
-      return { status: "complex", url: "", fp: sawDynamic ? "" : hashComplexGitConfig(commonDir, cfgBytes, includePaths) };
+      return { status: "complex", url: "", fp: sawDynamic ? "" : hashComplexGitConfig(commonDir, cfgBytes, includePaths, env) };
     }
     if (firstUrl) {
       return { status: "ok", url: firstUrl, fp: createHash("sha256").update(firstUrl).digest("hex").slice(0, 16) };

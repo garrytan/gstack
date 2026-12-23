@@ -144,7 +144,7 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
     
   ],
 
-  // Review Army (specialist dispatch)
+  // Review Army (the cross-cutting reviewer and its merge)
   'review-army-migration-safety': [ 'review/**', 'test/fixtures/review-army-migration.sql', 'scripts/resolvers/review-army.ts', 'bin/gstack-diff-scope', 'test/skill-e2e-review-army.test.ts', 'test/helpers/state-matrix-fixture.ts', 'test/fixtures/state-matrix-6792/**', 'test/helpers/office-hours-attempt.ts'],
   'review-army-perf-n-plus-one':  [ 'review/**', 'scripts/resolvers/review-army.ts', 'bin/gstack-diff-scope', 'test/skill-e2e-review-army.test.ts', 'test/helpers/state-matrix-fixture.ts', 'test/fixtures/state-matrix-6792/**',   'test/fixtures/review-n-plus-one-dispatch.json', 'test/fixtures/review-army-n-plus-one.rb', 'test/helpers/office-hours-attempt.ts'],
   'review-army-delivery-audit':   [ 'review/**', 'scripts/resolvers/review-dashboard.ts', 'scripts/resolvers/plan-gates.ts', 'scripts/resolvers/spec-review.ts', 'scripts/resolvers/outside-voice-steps.ts', 'scripts/resolvers/review-scope.ts', 'scripts/resolvers/outside-voice.ts', 'scripts/resolvers/review-army.ts', 'test/skill-e2e-review-army.test.ts', 'test/helpers/state-matrix-fixture.ts', 'test/fixtures/state-matrix-6792/**', 'test/helpers/office-hours-attempt.ts'],
@@ -153,8 +153,7 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
   'review-army-red-team':         [ 'review/**', 'scripts/resolvers/review-army.ts', 'test/skill-e2e-review-army.test.ts', 'test/helpers/state-matrix-fixture.ts', 'test/fixtures/state-matrix-6792/**',
     'test/helpers/office-hours-attempt.ts'  
   ],
-  'review-army-simplification':   [ 'review/**', 'scripts/resolvers/review-army.ts', 'test/fixtures/review-army-overbuild.js', 'test/fixtures/review-army-lean-complete.js', 'test/skill-e2e-review-army.test.ts', 'test/helpers/state-matrix-fixture.ts', 'test/fixtures/state-matrix-6792/**', 'test/helpers/office-hours-attempt.ts'],
-  'review-army-simplification-precision': [ 'review/**', 'scripts/resolvers/review-army.ts', 'test/fixtures/review-army-overbuild.js', 'test/fixtures/review-army-lean-complete.js', 'test/skill-e2e-review-army.test.ts', 'test/helpers/state-matrix-fixture.ts', 'test/fixtures/state-matrix-6792/**', 'test/helpers/office-hours-attempt.ts'],
+  'review-army-simplification-precision': [ 'review/**', 'scripts/resolvers/review-army.ts', 'test/fixtures/review-army-lean-complete.js', 'test/skill-e2e-review-army.test.ts', 'test/helpers/state-matrix-fixture.ts', 'test/fixtures/state-matrix-6792/**', 'test/helpers/office-hours-attempt.ts'],
   'review-army-state-matrix':     [ 'review/**', 'scripts/resolvers/review-army.ts', 'lib/state-matrix.ts', 'bin/gstack-state-matrix', 'test/fixtures/state-matrix-6792/**', 'test/helpers/state-matrix-fixture.ts', 'test/skill-e2e-review-army.test.ts', 'test/helpers/office-hours-attempt.ts'],
   'review-army-consensus':        [ 'review/**', 'scripts/resolvers/review-army.ts', 'test/skill-e2e-review-army.test.ts', 'test/helpers/state-matrix-fixture.ts', 'test/fixtures/state-matrix-6792/**', 
      'test/helpers/office-hours-attempt.ts'],
@@ -463,7 +462,7 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
     
     'test/fixtures/plan-floor-routing-361c.json',
 
-    'test/fixtures/ceo-report-permission-fb10.json',  'test/fixtures/plan-floor-permission-fb10.json', 'test/helpers/plan-count-file-permission.ts',  'test/fixtures/plan-edit-cropped-permission-1579.json',  'test/fixtures/plan-count-permission-target-ad-v2.json',  'test/fixtures/design-crop-gutter-ap.json',  'test/fixtures/plan-count-crop-ak.json',  'test/fixtures/plan-count-long-edit-0bcd.json',  'test/fixtures/plan-count-cropped-wrap-6714.json','bin/gstack-skill-start', 'bin/gstack-skill-end', 'plan-devex-review/**', 'scripts/resolvers/preamble.ts', 'scripts/resolvers/preamble-hoist.ts', 'scripts/resolvers/preamble/generate-ask-user-format.ts', 'scripts/resolvers/preamble/generate-completion-status.ts', 'scripts/resolvers/review-dashboard.ts', 'scripts/resolvers/plan-gates.ts', 'scripts/resolvers/spec-review.ts', 'scripts/resolvers/outside-voice-steps.ts', 'scripts/resolvers/review-scope.ts', 'scripts/resolvers/outside-voice.ts', 'test/helpers/claude-pty-runner.ts', 'test/helpers/pty/**',  'test/fixtures/design-ui-boxed-question.json', 'test/helpers/hermetic-skill-runtime.ts',  'test/helpers/pty-trust-dialog.ts',  'test/fixtures/forcing-finding-seeds.ts', 'test/skill-e2e-plan-devex-finding-floor.test.ts',  'test/fixtures/eng-d2-truncated-border-0bcd.json',   'test/fixtures/eng-d1-clipped-elision-1579.json', 'test/fixtures/eng-d2-planning-prelude-4d.json', 'test/fixtures/ceo-approach-z-call.json', 'test/fixtures/ceo-approach-z-screen.txt', 'test/helpers/plan-floor-target.ts',  'test/helpers/plan-count-fixture.ts',  'test/helpers/plan-count-artifacts.ts', 
+    'test/fixtures/ceo-report-permission-fb10.json',  'test/fixtures/plan-floor-permission-fb10.json', 'test/helpers/plan-count-file-permission.ts',  'test/fixtures/plan-edit-cropped-permission-1579.json',  'test/fixtures/plan-count-permission-target-ad-v2.json',  'test/fixtures/design-crop-gutter-ap.json',  'test/fixtures/plan-count-crop-ak.json',  'test/fixtures/plan-count-long-edit-0bcd.json',  'test/fixtures/plan-count-cropped-wrap-6714.json','bin/gstack-skill-start', 'bin/gstack-skill-end', 'plan-devex-review/**', 'scripts/resolvers/preamble.ts', 'scripts/resolvers/preamble-hoist.ts', 'scripts/resolvers/preamble/generate-ask-user-format.ts', 'scripts/resolvers/preamble/generate-completion-status.ts', 'scripts/resolvers/review-dashboard.ts', 'scripts/resolvers/plan-gates.ts', 'scripts/resolvers/spec-review.ts', 'scripts/resolvers/outside-voice-steps.ts', 'scripts/resolvers/review-scope.ts', 'scripts/resolvers/outside-voice.ts', 'test/helpers/claude-pty-runner.ts', 'test/helpers/pty/**',  'test/fixtures/design-ui-boxed-question.json', 'test/helpers/hermetic-skill-runtime.ts',  'test/helpers/pty-trust-dialog.ts',  'test/fixtures/forcing-finding-seeds.ts', 'test/fixtures/devex-floor-target-picker.ts', 'test/skill-e2e-plan-devex-finding-floor.test.ts',  'test/fixtures/eng-d2-truncated-border-0bcd.json',   'test/fixtures/eng-d1-clipped-elision-1579.json', 'test/fixtures/eng-d2-planning-prelude-4d.json', 'test/fixtures/ceo-approach-z-call.json', 'test/fixtures/ceo-approach-z-screen.txt', 'test/helpers/plan-floor-target.ts',  'test/helpers/plan-count-fixture.ts',  'test/helpers/plan-count-artifacts.ts', 
      'test/fixtures/pty-companion-cli.ts', 'lib/fs-atomic.ts',    'test/helpers/plan-skill-questions.ts', 'test/fixtures/eng-auq-validation-error.json', 'test/fixtures/bash-directory-permission.json', 'test/fixtures/design-tasks-bash-permission.json',  'test/fixtures/read-permission.json',  'test/fixtures/ceo-split-e5-numbered-description-491.json',  'test/helpers/plan-skill-question-events.ts',  'test/helpers/plan-skill-question-hook-scope.ts', 'test/helpers/skill-census.ts',  'test/helpers/auto-decision-state.ts', 'test/helpers/autoplan-artifact-digest.ts', 'test/helpers/autoplan-artifact-permission.ts', 'test/helpers/autoplan-artifact-recorder.ts', 'test/helpers/dx-selected-navigation.ts', 'test/helpers/e2e-gate.ts', 'test/helpers/eng-cache-writer-decision.ts', 'test/helpers/native-auto-decide.ts', 'test/helpers/owned-claude-transcript.ts', 'test/helpers/plan-count-pending-exit.ts', 'test/helpers/plan-count-pending-question.ts', 'test/helpers/plan-count-transcript.ts', 'test/helpers/plan-scope-selection.ts', 'test/helpers/plan-seed-submission.ts', 'bin/gstack-context-recovery'],
 
   // Multi-finding batching regression — periodic tier complement to the
@@ -732,21 +731,8 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
      "test/fixtures/coverage-shell-display-aq.json", "test/fixtures/coverage-audit-sed-context.json",
     'test/helpers/coverage-audit.ts', 'test/helpers/office-hours-attempt.ts',  'scripts/resolvers/testing.ts'
   ],
-  'review-coverage-audit': [
-    'test/fixtures/coverage-audit-ci-diagrams.json',
-    
-    "test/fixtures/coverage-audit-aw.json",
-
-    
-    "test/fixtures/coverage-checkbox-tail-av.json",
-     "test/fixtures/coverage-audit-shell-legend-at.json",'review/**', 'test/fixtures/coverage-audit-fixture.ts', 'test/skill-e2e-coverage-audit.test.ts', 'test/helpers/coverage-audit-evidence.ts',  'test/fixtures/coverage-audit-ae.json',  'test/fixtures/coverage-audit-af.json',
-     "test/fixtures/coverage-shell-display-aq.json", "test/fixtures/coverage-audit-sed-context.json",
-     "test/fixtures/coverage-diagram-legend-as.json",
-    'test/helpers/coverage-audit.ts', 'test/helpers/office-hours-attempt.ts' 
-  ],
   // Test value bar behavior (weak paths, low-value findings, report-only sweep)
   'ship-coverage-value': ['ship/**', 'scripts/resolvers/testing.ts', 'test/fixtures/coverage-audit-fixture.ts', 'test/skill-e2e-test-value.test.ts', 'test/helpers/test-value-fixture.ts', 'scripts/resolvers/test-value.ts', 'test/helpers/office-hours-attempt.ts', 'lib/eval-model.ts', 'lib/model-families.ts'],
-  'review-test-value': ['review/**', 'test/fixtures/coverage-audit-fixture.ts', 'test/skill-e2e-test-value.test.ts', 'test/helpers/test-value-fixture.ts', 'scripts/resolvers/test-value.ts', 'test/helpers/office-hours-attempt.ts', 'lib/eval-model.ts', 'lib/model-families.ts'],
   'test-audit-report-only': ['test-audit/**', 'bin/gstack-test-plan-find', 'test/fixtures/coverage-audit-fixture.ts', 'test/skill-e2e-test-value.test.ts', 'test/helpers/test-value-fixture.ts', 'scripts/resolvers/test-value.ts', 'test/helpers/office-hours-attempt.ts', 'lib/eval-model.ts', 'lib/model-families.ts'],
   'plan-eng-coverage-audit': [
     'scripts/resolvers/learnings.ts',
@@ -1231,20 +1217,18 @@ export const E2E_TIERS: Record<string, 'gate' | 'periodic' | 'marathon'> = {
   'review-base-branch': 'gate',
   'review-gate-integrity': 'gate',    // Gate findings reach the human; never auto-fixed
   'review-design-lite': 'periodic',   // 4/7 threshold is subjective
-  'review-coverage-audit': 'gate',
   'review-dashboard-via': 'gate',
 
-  // Review Army — gate for core functionality, periodic for multi-specialist
-  'review-army-migration-safety': 'gate',   // Specialist activation guardrail
-  'review-army-perf-n-plus-one': 'gate',    // Specialist activation guardrail
+  // Review Army — gate for core functionality, periodic for quality benchmarks
+  'review-army-migration-safety': 'gate',   // Data-loss guardrail
+  'review-army-perf-n-plus-one': 'gate',    // Reviewer dispatch guardrail
   'review-army-delivery-audit': 'gate',     // Delivery integrity guardrail
   'review-army-quality-score': 'gate',      // Score computation
   'review-army-json-findings': 'gate',      // JSON schema compliance
-  'review-army-red-team': 'periodic',       // Multi-agent coordination
-  'review-army-consensus': 'periodic',      // Multi-specialist agreement
-  'review-army-simplification': 'periodic', // Advisory lens quality benchmark
+  'review-army-red-team': 'periodic',       // Red team on a large diff
+  'review-army-consensus': 'periodic',      // Two reviewers, one merged finding
   'review-army-simplification-precision': 'periodic', // False-flag noise benchmark
-  'review-army-state-matrix': 'periodic',   // State-machine round-trip matrix (field list 2, W3)
+  'review-army-state-matrix': 'periodic',   // Destructive fall-through in a state machine (field list 2, W3)
 
   // Office Hours
   // Brain-writeback E2E — periodic per cost (claude -p) + non-deterministic
@@ -1275,7 +1259,6 @@ export const E2E_TIERS: Record<string, 'gate' | 'periodic' | 'marathon'> = {
   'plan-eng-review-artifact': 'periodic',  // Checkpoint: resumes at Test review from a real Scope Challenge ledger
   'plan-eng-coverage-audit': 'gate',
   'ship-coverage-value': 'gate',
-  'review-test-value': 'gate',
   'test-audit-report-only': 'gate',
   'plan-review-report': 'gate',
 
@@ -1672,7 +1655,6 @@ export const E2E_KINDS: Record<string, 'rule' | 'behavior' | 'judge'> = {
   'review-base-branch': 'rule',
   'review-gate-integrity': 'rule',
   'review-design-lite': 'behavior',
-  'review-coverage-audit': 'rule',
   'review-dashboard-via': 'rule',
   'review-army-migration-safety': 'rule',
   'review-army-perf-n-plus-one': 'rule',
@@ -1681,7 +1663,6 @@ export const E2E_KINDS: Record<string, 'rule' | 'behavior' | 'judge'> = {
   'review-army-json-findings': 'rule',
   'review-army-red-team': 'behavior',
   'review-army-consensus': 'behavior',
-  'review-army-simplification': 'behavior',
   'review-army-simplification-precision': 'behavior',
   'review-army-state-matrix': 'behavior',
   'office-hours-brain-writeback': 'behavior',
@@ -1701,7 +1682,6 @@ export const E2E_KINDS: Record<string, 'rule' | 'behavior' | 'judge'> = {
   'plan-design-review-plan-mode': 'rule',
   'plan-design-review-plan-mode-smoke': 'rule',
   'ship-coverage-value': 'rule',
-  'review-test-value': 'rule',
   'test-audit-report-only': 'rule',
   'plan-devex-review-plan-mode': 'rule',
   'plan-mode-no-op': 'rule',
@@ -1899,13 +1879,11 @@ export const BEHAVIOR_WHY: Record<string, string> = {
   'review-army-red-team':
     "Whether the red-team lens surfaces on a small diff is a live model choice, not a contract.",
   'review-army-consensus':
-    "Multi-specialist agreement on the planted SQL finding is a quality benchmark that tolerates an occasional miss.",
-  'review-army-simplification':
-    "Flagging the planted unnecessary structure is an advisory-lens quality judgment.",
+    "Both reviewers agreeing on the planted SQL finding is a quality benchmark that tolerates an occasional miss.",
   'review-army-simplification-precision':
     "Staying silent on a lean diff is a false-flag noise benchmark; an occasional advisory is acceptable noise.",
   'review-army-state-matrix':
-    "How the live specialist words each finding and which line it cites varies run to run; a complete kind x owner action matrix with every untested cell reported, checked by gstack-state-matrix against the fixture's ground truth, stays the contract.",
+    "How the live reviewer words each finding varies run to run; reporting both destructive fall-throughs as CRITICAL stays the contract.",
   'office-hours-forcing-energy':
     "The Q3 posture is scored by a live judge on generated prose; a single flat phrasing is tolerable.",
   'office-hours-builder-wildness':

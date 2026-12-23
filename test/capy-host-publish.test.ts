@@ -12,6 +12,7 @@ import * as path from 'node:path';
 import { placeReceipt } from '../lib/ship-receipt';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 setDefaultTimeout(90_000);
 const BIN = path.dirname(RELEASE);
@@ -304,7 +305,7 @@ describe('on Capy, gstack-ship-receipt carry calls no gh write (GST-3183)', () =
     repo.git('merge', '-q', '--no-edit', 'origin/main');
     const head = repo.git('rev-parse', 'HEAD');
     const shim = path.join(repo.root, 'gh');
-    const gh = recordingGh(shim, { body: placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 8, head: reviewed, base: 'main' } as any), head }, { nameWithOwner: 'acme/tools', url: 'https://ghe.acme.test/acme/tools' });
+    const gh = recordingGh(shim, { body: placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 8, head: reviewed, base: 'main', reviews: [LISTED_REVIEW] } as any), head }, { nameWithOwner: 'acme/tools', url: 'https://ghe.acme.test/acme/tools' });
     const out = runBin(repo, 'gstack-ship-receipt', ['carry', '--pr', '8', '--out', path.join(repo.root, 'run')],
       { GSTACK_STATE_ROOT: path.join(repo.root, 'state'), GSTACK_SESSION_KIND: 'unattended', GSTACK_CAPY: '1', PATH: `${shim}:${process.env.PATH}` });
     expect(out.status, out.err).toBe(0);

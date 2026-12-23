@@ -19,6 +19,7 @@ import * as path from 'node:path';
 import { pollDelayMs } from '../../lib/gh-poll';
 import type { PregateFile } from '../../lib/headless-artifacts';
 import { PREGATE_OUT_REL, clearObligation, readPregateFile, writePregateFile } from '../../lib/pregate/index';
+import { isAuthoritativeForChannel, isLabSession } from '../../lib/lab-provenance';
 import type { QueueContext } from '../../lib/ship-queue';
 import type { QueueFailure } from './ship-queue-gate';
 import { git } from './ship-queue-gate';
@@ -37,6 +38,7 @@ function runsAt(ctx: QueueContext, workflow: string, branch: string, head: strin
 }
 
 export async function dispatchCi(ctx: QueueContext, o: DispatchCiOptions): Promise<DispatchCiResult> {
+  if (isLabSession(process.env)) return { lines: [], failure: { code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing CI workflow dispatch from an experimental lab session; roll back to stable gstack first' } };
   const info = prInfo(ctx, o.pr);
   if ('error' in info) return { lines: [], failure: { code: 'QUEUE_NOT_READY', message: info.error } };
   if (!info.headRefName) return { lines: [], failure: { code: 'QUEUE_NOT_READY', message: `cannot read PR #${o.pr}'s branch through gh (no headRefName)` } };
@@ -76,7 +78,7 @@ export async function dispatchCi(ctx: QueueContext, o: DispatchCiOptions): Promi
   const pregateFile = path.resolve(ctx.repoRoot, o.pregate ?? PREGATE_OUT_REL);
   if (!fs.existsSync(pregateFile)) return { lines };
   const read = readPregateFile(pregateFile);
-  if (!read.file) return { lines };
+  if (!read.file || !isAuthoritativeForChannel(read.file, process.env)) return { lines };
   let file: PregateFile = read.file;
   let changed = false;
   for (const lane of (file.requires_remote ?? []).filter(l => !l.receipt && concluded.has(l.workflow))) {

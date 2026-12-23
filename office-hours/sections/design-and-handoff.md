@@ -285,7 +285,7 @@ Memo session: skip the spec review below and go straight to showing the memo.
 
 ## Spec Review Loop
 
-Run an adversarial review before presenting the final document to the user.
+Run an independent review before presenting the final document to the user.
 Follow the calling workflow's approval steps.
 The reviewer's saved JSON is the complete verdict. A prose summary is not a second
 finding inventory: the report helper preserves every problem/remedy and counts the
@@ -710,14 +710,7 @@ SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) || true
 ~/.claude/skills/gstack/bin/gstack-developer-profile --log-session '{"date":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","mode":"resources","project_slug":"'"${SLUG:-unknown}"'","signal_count":0,"signals":[],"design_doc":"","assignment":"","resources_shown":["URL1","URL2","URL3"],"topics":[]}' 2>/dev/null || true
 ```
 
-2. Log the selection to analytics:
-```bash
-GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-mkdir -p "$GSTACK_STATE_ROOT"/analytics
-echo '{"skill":"office-hours","event":"resources_shown","count":NUM_RESOURCES,"categories":"CAT1,CAT2","ts":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' >> "$GSTACK_STATE_ROOT"/analytics/skill-usage.jsonl 2>/dev/null || true
-```
-
-3. Use AskUserQuestion to offer opening the resources:
+2. Use AskUserQuestion to offer opening the resources:
 
 Present the selected resources and ask: "Want me to open any of these in your browser?"
 

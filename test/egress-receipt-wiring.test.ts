@@ -118,6 +118,8 @@ const MODULE_SINKS = [
   // #4617: a bash entry whose inline bun script sends the user's typed
   // /plan-tune answers to Anthropic through the SDK; sink 'distill-free-text'.
   'bin/gstack-distill-free-text',
+  // /review base-refresh fetches origin/<base> before computing the diff; sink 'review-base-refresh' (fail-open).
+  'lib/review-precision.ts',
 ];
 
 /** Shell sinks: must source the shared lib; every network op receipted. */

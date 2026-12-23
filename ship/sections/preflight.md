@@ -49,8 +49,8 @@ its absolute path, with these headings so a paused run can resume:
 - **Documentation:** candidate/id, attempts used, accepted hashes or named blocked exception.
 - **Next steps:** one ordered work list, with the current step marked.
 
-**Budget** (docs/ship-budget.md): `--token-cap <n|none>` (or GSTACK_SHIP_TOKEN_CAP); `--resume <record>`
-or `--continue <handoff>` re-attach. Step 1 runs `gstack-ship-budget start --record <record>`. With a cap,
+**Budget** (docs/ship-budget.md): no default cap; pass `--token-cap <n>` (or GSTACK_SHIP_TOKEN_CAP) only for an explicit caller/owner cap; `--resume <record>`
+or `--continue <handoff>` re-attach. Step 1 runs `gstack-ship-budget start --record <record>`. With an explicit cap,
 read `~/.claude/skills/gstack/ship/sections/budget-handoff.md`, `check` at each step boundary and dispatch
 batch, obey `verdict=`, `close` before Step 22.
 
@@ -65,14 +65,21 @@ compare two with `git diff <old-tree> <new-tree>`.
 **Review policy** (docs/review-policy.md): only a finding that would fail a test,
 break production, or lose data or secrets blocks a pass; the rest is a PR-body
 note. Step 9's plan sets both reviews' depth (`--depth-floor standard|full` only
-raises it). Pass 1 reads the diff, later passes the range; the cap is two review rounds per branch/PR across runs and scopes
-(`PR_ROUND_CAP` refuses a 3rd pass; historical `read-only`/`READ_ONLY:` labels grant no 3rd pass). `NO FINDINGS` is complete. `ship: review_scope` (Step 3)
+raises it). Pass 1 reads the diff, later passes the range; repeats are convergence-gated across runs and scopes
+(unbounded while root causes fall; `PR_ROUND_CAP` stops on churn/`fixed2`; `READ_ONLY:` adds no pass). `NO FINDINGS` is complete. `ship: review_scope` (Step 3)
 is the knob.
 
+**Move fast where you can recover (ETHOS.md §11):** At existing decision points, ask: *can you undo the harm to the user, not just revert the code?*
+- **Reversible speed:** Ship faster for bounded, detectable, genuinely reversible behavior bugs when the time saved warrants it instead of adding speculative ceremony.
+- **Irreversible protection:** Prevent catastrophic data loss, privacy, or security harm before shipping — a fast patch cannot unpublish a document or recover erased history.
+- **Epistemic discipline:** Unknown reversibility is not evidence (unproven != reversible); verify rollback, backups, and external side effects before treating harm as reversible.
+- **Plain English, controls intact:** Explain user consequences in plain English (no internal jargon or acronyms on owner cards) and preserve human decisions, existing mandatory controls, and requirements — no new gate and no skipping required approvals.
+- **In shipping:** Keep every required test, review, and approval gate intact; state user-harm reversibility in plain English whenever surfacing release risks, trade-offs, or unresolved choices.
+
 **Auto-escalation** (docs/model-policy.md#auto-escalation): run `~/.claude/skills/gstack/bin/gstack-models classify --git-diff --base origin/<base>`
-with `--builder-provider <provider>` and mid-flight signals (`--ci-failures`, `--review-bounces`, `--first-use-failures`, `--tokens`, `--hours`, `--hops <next_hops>`, `--eval-subject`).
-When `escalate: true`: use `review_model_id` for the review plan's cross-family voice when `review_cross_family: true` without adding extra rounds (otherwise keep the review plan's outside voice and report unavailable only when that voice is unavailable); on Tier 2 stuck signals escalate in place to bounded `build_model_id` (plus `review_model_id` when `review_cross_family: true`) with the failure log (`gemini-4-carbon` audit-only),
-bounded by `gstack-ship-budget` / `cap_usd` (25-100 USD/leg, audit under 5 USD) and `max_hops: 2`, tagged `tag`. Opt in: `auto_escalate on`.
+with `--builder-provider <provider>` and mid-flight failure signals (`--ci-failures`, `--review-bounces`, `--first-use-failures`, `--eval-subject`, plus optional explicit `--cap-usd <n>`).
+When `escalate: true`: use `review_model_id` for the review plan's cross-family voice when `review_cross_family: true` without adding extra rounds (otherwise keep the review plan's outside voice and report unavailable only when that voice is unavailable); on Tier 2 stuck signals escalate in place to `build_model_id` (plus `review_model_id` when `review_cross_family: true`) with the failure log (`gemini-4-carbon` audit-only),
+honoring any explicit caller-supplied `--cap-usd` or `--token-cap` (no default dollar, token, runtime, or hop ceilings), tagged `tag`. Opt in: `auto_escalate on`.
 
 ### Ship control flow
 
@@ -189,7 +196,7 @@ success for a newer failure. Ship metrics are not review records.
 | Eng Review | `review` or `plan-eng-review` | (DIFF) or (PLAN) |
 | CEO Review | `plan-ceo-review` | — |
 | Design Review | `plan-design-review` or `design-review-lite` | (FULL) or (LITE) |
-| Adversarial | `adversarial-review`, `edge-case-audit`, or legacy `codex-review` | — |
+| Outside voice (code) | `adversarial-review`, `edge-case-audit`, or legacy `codex-review` | — |
 | Outside Voice | `codex-plan-review` from CEO or Eng review | — |
 
 Keep each record's host, source, outside_provider, outside_status and phase.
@@ -231,7 +238,7 @@ This verdict never skips Step 9 or its finding, approval and convergence gates. 
 Other rows add context, not a substitute for Eng Review:
 - Recommend CEO Review for product/scope decisions, not routine fixes.
 - Recommend Design Review for UI/UX work, not backend, infrastructure or prompt-only work.
-- Step 9's review plan decides the adversarial passes (Step 11).
+- A code review is the Red Team (Step 9.1) and the outside voice (Step 11).
 - Outside Voice is the default-on plan review after CEO/Eng review. `codex_reviews`
   disables that extra step. Provider failure uses native fallback and records
   missing outside coverage; this dashboard row never gates shipping.

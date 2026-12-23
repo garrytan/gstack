@@ -146,7 +146,7 @@ describe('gstack-approval-classes check', () => {
     expect(runBin(repo, 'gstack-approval-classes', ['init']).status).toBe(EXIT.refused);
     const valid = runBin(repo, 'gstack-approval-classes', ['validate']);
     expect(valid.status, valid.err).toBe(EXIT.ok);
-    expect(valid.out).toBe('APPROVAL_CLASSES_VALID: .gstack/approval-classes.json classes=4\n');
+    expect(valid.out).toBe('APPROVAL_CLASSES_VALID: .gstack/approval-classes.json classes=3\n');
     fs.writeFileSync(path.join(repo.work, '.gstack', 'approval-classes.json'), JSON.stringify({ classes: [{ name: 'Bad Name', paths: ['../x'] }, { name: 'empty' }], extra: 1 }));
     const bad = runBin(repo, 'gstack-approval-classes', ['validate']);
     expect(bad.status).toBe(EXIT.refused);

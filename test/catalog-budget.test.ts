@@ -149,8 +149,12 @@ import { skillCensus } from './helpers/skill-census';
  *           (every skill remains <=160 chars and <=260 bytes); measured 9,420
  *           bytes = 2,355 token-equivalents across 65 authored skills + root router.
  * New ceiling: 2,356 token-equivalents (9,424 bytes), leaving 4 bytes.
+ * merge-queue (2026-12-15, base a38060858): 84 bytes in the optional
+ * release pack, zero in core. Full catalog: 9,504 bytes, 2,376 equivalents.
+ * complexity-killer (2026-12-16, base 20ec57dae): 133 bytes in the optional
+ * ops pack, zero in core. Full catalog: 9,637 bytes, 2,410 equivalents.
  */
-const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_356;
+const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_410;
 
 // Largest today: design-consultation at 177 bytes (name + description). A
 // description that needs more than 260 bytes is a body paragraph, not a catalog entry.
@@ -217,6 +221,8 @@ function catalogEntries(): CatalogEntry[] {
 describe('catalog discovery-surface budget', () => {
   test(`aggregate frontmatter stays within ${CATALOG_BUDGET_TOKEN_EQUIVALENTS} token-equivalents`, () => {
     const entries = catalogEntries();
+    const prior = entries.filter(e => e.skill !== 'complexity-killer');
+    expect(prior.reduce((sum, e) => sum + e.bytes, 0)).toBeLessThanOrEqual(9_504);
     const totalBytes = entries.reduce((sum, e) => sum + e.bytes, 0);
     const estimatedTokens = Math.ceil(totalBytes / 4);
     const delta = estimatedTokens - CATALOG_BUDGET_TOKEN_EQUIVALENTS;

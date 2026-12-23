@@ -9,6 +9,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Exec, RunSummary } from '../../scripts/eval-bg';
 import type { QueueContext } from '../../lib/ship-queue';
+import { unresolvedCapStopAt } from '../../lib/branch-review-rounds';
+import type { QueueFailure } from './ship-queue-gate';
+import { listWaves, rebuildFromNotes, repoIdentity } from './ship-queue-train-record';
 
 export interface PrInfo { headRefOid: string; isCrossRepository: boolean; state: string; headRefName: string; body: string; baseRefName?: string }
 export interface RunInfo { databaseId: number; status: string; conclusion: string | null; url: string; headSha: string; event: string; displayTitle: string }
@@ -119,4 +122,78 @@ export function checkRun(ctx: QueueContext, sha: string, name: string): CheckInf
 export function remoteBranchSha(git: (args: string[]) => { ok: boolean; out: string }, remote: string, branch: string): string | null {
   const r = git(['ls-remote', remote, `refs/heads/${branch}`]);
   return r.ok ? (r.out.split(/\s/)[0] || null) : null;
+}
+
+/** Pre-merge wave constituent shipping-hold check shared across train, direct land, stamp land, and ready. */
+export function checkWaveConstituentHoldsForContext(
+  ctx: QueueContext,
+  branch: string,
+  remote = ctx.remote ?? 'origin',
+  keys?: readonly string[],
+  opts?: { requirePinnedHead?: boolean },
+): QueueFailure | null {
+  if (!branch.startsWith('wave/')) return null;
+  const repoKeys = keys ?? repoIdentity(ctx.repoRoot).keys;
+  const refreshed = rebuildFromNotes(ctx.repoRoot, remote);
+  if (!refreshed.fetched) {
+    return {
+      code: 'QUEUE_PROOF_MISSING',
+      message: `wave branch ${branch}: cannot refresh refs/notes/gstack-trains from ${remote} (${refreshed.detail})`,
+      fix: 'fix the notes fetch, then rerun',
+    };
+  }
+  const w = listWaves(repoKeys).find(x => x.branch === branch) ?? null;
+  if (!w) return { code: 'QUEUE_WAVE_UNKNOWN', message: `wave branch ${branch} has no wave record in local state or refs/notes/gstack-trains` };
+  if (w.state === 'superseded') {
+    return { code: 'QUEUE_WAVE_MOVED', message: `wave ${w.nonce} was rebuilt as ${w.superseded_by ?? 'a newer wave'}; land the new wave PR` };
+  }
+  if (w.state === 'released') {
+    return { code: 'QUEUE_WAVE_MOVED', message: `wave ${w.nonce} was released; its PRs ride as single slots` };
+  }
+  if (w.state !== 'built' && w.state !== 'pushed') {
+    return { code: 'QUEUE_WAVE_MOVED', message: `wave ${w.nonce} is in state ${w.state}; only built or pushed waves can land` };
+  }
+  if (!Array.isArray(w.constituents) || w.constituents.length === 0) {
+    return { code: 'QUEUE_WAVE_UNKNOWN', message: `wave ${w.nonce} has no constituents; cannot verify shipping holds` };
+  }
+  for (const c of w.constituents) {
+    const info = prInfo(ctx, c.pr);
+    if ('error' in info) return { code: 'QUEUE_PROOF_MISSING', message: `wave ${w.nonce}: #${c.pr}: ${info.error}` };
+    if (info.isCrossRepository) {
+      return { code: 'QUEUE_TRAIN_UNTRUSTED', message: `wave ${w.nonce}: #${c.pr}'s head repository is not the base repository; fork work stays on the trusted-branch path` };
+    }
+    if (info.state !== 'OPEN') {
+      return {
+        code: 'QUEUE_WAVE_MOVED',
+        message: `wave ${w.nonce}: #${c.pr} is ${info.state.toLowerCase()}; a wave carries open PRs only`,
+        fix: `drop #${c.pr} or rebuild wave ${w.nonce}`,
+      };
+    }
+    if (info.baseRefName && info.baseRefName !== ctx.base) {
+      return {
+        code: 'QUEUE_WAVE_MOVED',
+        message: `wave ${w.nonce}: #${c.pr} targets ${info.baseRefName}, not ${ctx.base}`,
+        fix: `drop #${c.pr} or retarget it to ${ctx.base}`,
+      };
+    }
+    if (opts?.requirePinnedHead && info.headRefOid !== c.head) {
+      return {
+        code: 'QUEUE_WAVE_MOVED',
+        message: `wave ${w.nonce}: #${c.pr} moved from frozen pin ${c.head.slice(0, 12)} to ${info.headRefOid.slice(0, 12)}`,
+        fix: `drop #${c.pr} or rebuild wave ${w.nonce} at its current head`,
+      };
+    }
+    const headsToCheck = info.headRefOid && info.headRefOid !== c.head ? [c.head, info.headRefOid] : [c.head];
+    for (const h of headsToCheck) {
+      const stop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: h, body: info.body ?? '', base: ctx.base });
+      if (stop.blocked) {
+        return {
+          code: 'QUEUE_NOT_READY',
+          message: `wave ${w.nonce}: #${c.pr}: ${stop.reason}`,
+          fix: stop.fix ?? 'resolve the active owner shipping hold or stop lock before merging',
+        };
+      }
+    }
+  }
+  return null;
 }

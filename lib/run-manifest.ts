@@ -6,6 +6,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { stampToolProvenance, type ProvenanceEnv, type ToolChannel } from './lab-provenance';
 
 export const PROMPT_SHA_RE = /^[0-9a-f]{64}$/;
 export const GIT_SHA_RE = /^[0-9a-f]{40}$/;
@@ -118,6 +119,9 @@ export interface TelemetryManifestRecord extends RunManifest {
   v: 1;
   ts: string;
   skill: string;
+  tool_channel?: ToolChannel;
+  lab_name?: string;
+  tool_sha?: string;
 }
 
 function cmpCodePoint(a: string, b: string): number {
@@ -579,7 +583,7 @@ export function runManifestFromCli(cli: RunManifestCliFlags): Readonly<RunManife
  * Malformed optional values are omitted safely; returns null if no manifest
  * field is valid so callers never emit an empty or corrupted line.
  */
-export function buildTelemetryRunManifestRecord(raw: TelemetryManifestInput): TelemetryManifestRecord | null {
+export function buildTelemetryRunManifestRecord(raw: TelemetryManifestInput, env: ProvenanceEnv = process.env): TelemetryManifestRecord | null {
   const fields: RunManifestInput = {};
   let hasManifestValue = false;
 
@@ -624,7 +628,7 @@ export function buildTelemetryRunManifestRecord(raw: TelemetryManifestInput): Te
   const manifest = buildRunManifest(fields);
   const ts = typeof raw.ts === 'string' ? raw.ts.replace(/[\x00-\x1f\x7f]/g, '') : '';
   const skill = typeof raw.skill === 'string' ? raw.skill.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 200) : '';
-  return { v: 1, ts, skill, ...manifest };
+  return { v: 1, ts, skill, ...manifest, ...stampToolProvenance(env) };
 }
 
 /**
@@ -632,9 +636,9 @@ export function buildTelemetryRunManifestRecord(raw: TelemetryManifestInput): Te
  * strict 0600 permissions enforced on the open descriptor before writing.
  * Refuses symlinks and never throws; returns true only when a record is appended.
  */
-export function appendTelemetryRunManifest(filePath: string, raw: TelemetryManifestInput): boolean {
+export function appendTelemetryRunManifest(filePath: string, raw: TelemetryManifestInput, env: ProvenanceEnv = process.env): boolean {
   try {
-    const record = buildTelemetryRunManifestRecord(raw);
+    const record = buildTelemetryRunManifestRecord(raw, env);
     if (!record) return false;
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW ?? 0);

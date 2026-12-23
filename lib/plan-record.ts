@@ -25,6 +25,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { agentNotesOrBody } from './agent-notes';
 import { locate, type ApprovalRow, type Env } from './approval-record';
+import { isAuthoritativeForChannel, isLabSession, stampToolProvenance, type ToolChannel } from './lab-provenance';
 import type { ResultCodeName } from './result-codes';
 import { isUnavailable, loadPolicyFromBase, type ShipPolicy } from './ship-policy';
 import { readConfigKeyWithRoot, resolveStateRoot } from './state-root';
@@ -38,7 +39,7 @@ export type PlanDecl =
   | { kind: 'required'; line: string }
   | { kind: 'approved'; line: string; token: string; unquotedSpaced?: true; fallbackToken?: string; syntaxError?: string }
   | { kind: 'exempt'; line: string; reason: string };
-export interface PlanRecord { line: string; state: 'approved' | 'exempt'; ref?: string; row_id?: string; row_sha256?: string; reason?: string; resolver: number; from?: 'finish' }
+export interface PlanRecord { line: string; state: 'approved' | 'exempt'; ref?: string; row_id?: string; row_sha256?: string; reason?: string; resolver: number; from?: 'finish'; tool_channel?: ToolChannel; lab_name?: string; tool_sha?: string }
 export interface PlanFailure { code: ResultCodeName; message: string; fix: string }
 export type PlanResolution = { ok: true; record: PlanRecord; summary: string } | { ok: false; failure: PlanFailure };
 
@@ -180,7 +181,7 @@ export function readStore(cwd: string, env: Env): { rows: ApprovalRow[]; dirs: s
       let text = '';
       try { text = fs.readFileSync(path.join(dir, name), 'utf8'); } catch { continue; }
       for (const l of text.split('\n')) {
-        try { const r = JSON.parse(l); if (isRow(r)) byId.set(r.id, r); } catch { /* a torn line is skipped */ }
+        try { const r = JSON.parse(l); if (isRow(r) && isAuthoritativeForChannel(r, env)) byId.set(r.id, r); } catch { /* a torn line is skipped */ }
       }
     }
   }
@@ -360,11 +361,11 @@ export function readyPlan(o: { cwd: string; env: Env; body: string; policyValue?
     const note = offNote(mode);
     const line = note ? { line: note } : {};
     if (!decl) return line;
-    try { const res = mark(resolvePlan(decl, { cwd: o.cwd, env: o.env, changed: o.changed, fragmentsDir: o.fragmentsDir })); return res.ok ? { ...line, record: res.record } : line; } catch { return line; }
+    try { const res = mark(resolvePlan(decl, { cwd: o.cwd, env: o.env, changed: o.changed, fragmentsDir: o.fragmentsDir })); return res.ok ? { ...line, record: { ...res.record, ...stampToolProvenance(o.env) } } : line; } catch { return line; }
   }
   const res = mark(resolvePlan(decl, { cwd: o.cwd, env: o.env, changed: o.changed, fragmentsDir: o.fragmentsDir }));
   const line = planLine(res, mode);
-  if (res.ok) return { line, record: res.record };
+  if (res.ok) return { line, record: { ...res.record, ...stampToolProvenance(o.env) } };
   return mode.mode === 'require' ? { line, failure: res.failure } : { line };
 }
 
@@ -374,6 +375,7 @@ export function landPlan(o: { env: Env; policyValue?: PlanMode; record?: PlanRec
   if (mode.mode === 'off') { const note = offNote(mode); return note ? { line: note } : {}; }
   const current = parsePlanLine(o.body)?.line ?? null;
   const why = !o.record ? 'the READY note carries no plan record'
+    : !isAuthoritativeForChannel(o.record, o.env) ? 'the READY note carries a lab-originated plan record, which cannot authorize a stable land'
     : (current ?? 'Plan: exempt: changelog-only') !== o.record.line && !(current === null && (o.record.reason === 'changelog-only' || o.record.from === 'finish')) ? `the READY note recorded "${o.record.line}" but the PR body now says "${current ?? 'no Plan: line'}"` : null;
   if (!why) return { line: `PLAN: ${o.record!.state} ${o.record!.ref ?? o.record!.reason}${o.record!.row_id ? ` row=${o.record!.row_id}` : ''} (from the READY note)` };
   const failure: PlanFailure = { code: 'QUEUE_PLAN_MISMATCH', message: why, fix: 'the lane puts the brief\'s Plan line in the PR body (gstack-approvals render --plan) and reruns gstack-ship-queue ready --pr <n> at the pin, which records any line that resolves whatever its own mode' };
@@ -392,23 +394,32 @@ export function finishPlan(cwd: string, base: string, line: string | undefined, 
 }
 
 /** After finish's stages pass: the Plan line finish resolved, bound to the branch and the head finish left (its release commit included). */
-export function recordFinishPlan(cwd: string, record: PlanRecord | undefined): void {
+export function recordFinishPlan(cwd: string, record: PlanRecord | undefined, env = process.env): void {
   const run = (args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 30_000 }).stdout?.trim();
-  const file = run(['rev-parse', '--git-path', FINISH_PLAN_FILE]);
+  const file = run(['rev-parse', '--git-path', isLabSession(env) ? FINISH_PLAN_LAB_FILE : FINISH_PLAN_FILE]);
   const branch = run(['branch', '--show-current']);
   const head = run(['rev-parse', '--verify', '-q', 'HEAD']);
   if (!file) return;
   try {
-    if (record && branch && head) fs.writeFileSync(path.resolve(cwd, file), JSON.stringify({ schema_version: 2, branch, head, line: record.line }) + '\n');
+    if (record && branch && head) fs.writeFileSync(path.resolve(cwd, file), JSON.stringify({ schema_version: 2, branch, head, line: record.line, ...stampToolProvenance(env) }) + '\n');
     else fs.rmSync(path.resolve(cwd, file), { force: true });
   } catch { /* ready then reads the body only */ }
 }
 
 const FINISH_PLAN_FILE = 'gstack-finish-plan.json';
+const FINISH_PLAN_LAB_FILE = 'gstack-finish-plan.lab.json';
 
 /** The Plan line /ship finish resolved for `branch` at `head` on this checkout, which ready uses when the PR body has none. */
-export function finishPlanLine(cwd: string, branch: string | undefined, head: string): string | undefined {
+export function finishPlanLine(cwd: string, branch: string | undefined, head: string, env = process.env): string | undefined {
   if (!branch) return undefined;
-  const file = spawnSync('git', ['rev-parse', '--git-path', FINISH_PLAN_FILE], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout?.trim();
-  try { const r = JSON.parse(fs.readFileSync(path.resolve(cwd, file!), 'utf8')); return r?.schema_version === 2 && r.branch === branch && r.head === head && typeof r.line === 'string' ? r.line : undefined; } catch { return undefined; }
+  const candidates = isLabSession(env) ? [FINISH_PLAN_LAB_FILE, FINISH_PLAN_FILE] : [FINISH_PLAN_FILE];
+  for (const name of candidates) {
+    const file = spawnSync('git', ['rev-parse', '--git-path', name], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout?.trim();
+    if (!file) continue;
+    try {
+      const r = JSON.parse(fs.readFileSync(path.resolve(cwd, file), 'utf8'));
+      if (isAuthoritativeForChannel(r, env) && r?.schema_version === 2 && r.branch === branch && r.head === head && typeof r.line === 'string') return r.line;
+    } catch { /* try next candidate */ }
+  }
+  return undefined;
 }

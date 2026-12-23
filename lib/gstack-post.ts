@@ -18,21 +18,22 @@
  * three visible lines, every `## ` section collapsed), then checked; `fold`
  * prints the folded body and posts nothing.
  * `pr-title` and `pr-create` first check the title against the repository's
- * plain-title policy (lib/plain-title.ts); a refused title posts nothing.
+ * plain-title policy (lib/plain-title.ts). Wording findings in a title or body
+ * are printed as warnings and never stop a post: only the scan below does.
  * The scan runs on the merged bytes, which are the bytes sent.
  *
  * Exit codes: 0 posted; 1 HIGH finding, a raw security finding fingerprint (GST-3076) or oversize input refused;
  * 2 MEDIUM findings need confirmation, printed as `RULE:` lines plus a
  * `TOKEN:` that binds the bytes, destination, operation and findings;
- * 3 `gh`/`glab` failed; 4 the title breaks the plain-title policy, printed as
- * `PLAIN_TITLE:` lines, or the body breaks the shape, printed as `PLAIN_BODY:`
- * lines (title and body are checked in one pass); 64 usage or invalid input. Nothing is posted on any
+ * 3 `gh`/`glab` failed; 4 the plain-title policy file is invalid, so nothing
+ * was checked; 64 usage or invalid input. Nothing is posted on any
  * non-zero exit. bin/gstack-post is the CLI; tests drive `runPost` with a fake
  * runner so the logic is covered on every platform.
  */
 import { createHash } from "crypto";
 import { scan, type Finding, type RepoVisibility } from "./redact-engine";
 import { CI_RUN_WORD_BEFORE } from "./redact-patterns";
+import { isLabSession } from "./lab-provenance";
 import { agentNotesLines, splitAgentNotes } from "./agent-notes";
 import { checkTitle, loadPlainTitlePolicy, PLAIN_TITLE_POLICY_PATH, type PlainTitlePolicy } from "./plain-title";
 import { bodyFindingLine, checkBodyShape, foldSections, headingLines, keepFor, unfoldSections } from "./pr-body-shape";
@@ -68,7 +69,7 @@ export interface PostEnv {
 /** Where the gh write would have gone, so the host's PR tool can send the hand-off to the same place. */
 export interface HostDest { repo: string; host: string; to?: string; base?: string; head?: string; draft: boolean }
 
-export const EXIT = { posted: 0, refused: 1, confirm: 2, cliFailed: 3, plainTitle: 4, usage: 64 } as const;
+export const EXIT = { posted: 0, refused: 1, confirm: 2, cliFailed: 3, policyInvalid: 4, usage: 64 } as const;
 
 export const USAGE = `usage: gstack-post <op> [<target>] [options]
 
@@ -79,7 +80,7 @@ export const USAGE = `usage: gstack-post <op> [<target>] [options]
   gstack-post pr-body       <pr>    --body-file F [--replace]
   gstack-post pr-create --base <branch> [--head <branch>] [--draft] --title-file F --body-file F
   gstack-post issue-create  --title-file F --body-file F
-  gstack-post fold          --body-file F   (prints the folded body; posts nothing)
+  gstack-post fold          --body-file F   (prints the folded body, or refuses one with a secret; posts nothing)
 
   <pr>/<issue> is a number or a URL of this repository on the same host.
   Options: --host github|gitlab (default: detected from the origin remote)
@@ -95,12 +96,12 @@ export const USAGE = `usage: gstack-post <op> [<target>] [options]
   shell command. The helper scans the exact bytes it sends.
   pr-title and pr-create check the title against ${PLAIN_TITLE_POLICY_PATH}
   (gstack-plain-title) first; a repository without that file is not checked.
+  A title that is not plain words (PLAIN_TITLE: lines) or a body that breaks
+  the shape (PLAIN_BODY: lines) is a warning: the text is still posted.
 
   Exit: 0 posted · 1 HIGH finding or security fingerprint refused · 2 MEDIUM findings need
   confirmation (RULE:/TOKEN: lines on stdout) · 3 gh/glab failed ·
-  4 the title is not plain words (PLAIN_TITLE: lines; rewrite the title file)
-  or the body breaks the shape (PLAIN_BODY: lines; rewrite the body file), or
-  the plain-title policy is invalid; nothing posted · 64 usage
+  4 the plain-title policy is invalid; nothing posted · 64 usage
   Every PR body is folded before it is sent: the lines above the first ## stay
   visible (at most 3, docs/writing-prs.md), each ## section becomes a fold except
   one listed in unfolded_headings (or, without a policy, marked
@@ -762,9 +763,8 @@ function send(env: PostEnv, kind: HostKind, req: Request, n: string | undefined,
 }
 
 /**
- * The plain-title check (R76, lib/plain-title.ts) against the checkout's `.gstack/plain-titles.json`: true when the
- * title passes or the repository has no policy. A finding prints one `PLAIN_TITLE:` line each, in gstack-plain-title's
- * format, then `PLAIN_TITLE: refused=<n>`; an invalid policy refuses too, so nothing is posted until it is fixed.
+ * The plain-title policy (R76, lib/plain-title.ts) from the checkout's `.gstack/plain-titles.json`, or null without one.
+ * An invalid policy refuses, so nothing is posted unchecked until it is fixed; a comment only warns.
  */
 function plainPolicy(env: PostEnv, comment = false): PlainTitlePolicy | null | "invalid" {
   const top = env.run("git", ["rev-parse", "--show-toplevel"]);
@@ -778,32 +778,24 @@ function plainPolicy(env: PostEnv, comment = false): PlainTitlePolicy | null | "
   }
 }
 
-function plainTitle(env: PostEnv, title: string, policy: PlainTitlePolicy | null | "invalid"): boolean {
-  if (policy === "invalid") return false;
+/** Warns about a title that is not in plain words: one `PLAIN_TITLE:` line per finding, in gstack-plain-title's format, then `PLAIN_TITLE: warned=<n>`. */
+function warnTitle(env: PostEnv, title: string, policy: PlainTitlePolicy | null): void {
   const findings = checkTitle(title, policy);
-  if (!findings.length) return true;
+  if (!findings.length) return;
   const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f"]/g, " ").slice(0, 80);
-  for (const f of findings) env.out(`PLAIN_TITLE: ${f.code} ${f.kind} "${clean(f.match)}" — ${f.hint}\n`);
-  env.out(`PLAIN_TITLE: refused=${findings.length}\n`);
-  env.err("gstack-post: the title is not in plain words; nothing was posted. Rewrite the title file so its front says what changed for a gstack user (one trailing issue code like (GST-1713) is fine), then rerun.\n");
-  return false;
+  for (const f of findings) env.out(`PLAIN_TITLE: ${f.code} ${f.kind} "${clean(f.match)}" — ${f.hint} (warning only)\n`);
+  env.out(`PLAIN_TITLE: warned=${findings.length}\n`);
 }
 
 /**
- * The body shape check (lib/pr-body-shape.ts) on the folded bytes: one `PLAIN_BODY:` line per finding, then
- * `PLAIN_BODY: refused=<n>` or `warned=<n>`. Findings refuse only with a policy file and for a PR created on or after
- * its body_since (an existing PR's date is read only when a finding needs it); anything else, comments included, warns.
+ * Warns about the shape (lib/pr-body-shape.ts) of the folded bytes: one `PLAIN_BODY:` line per finding, then
+ * `PLAIN_BODY: warned=<n>`. A comment is checked for listed words only.
  */
-function plainBody(env: PostEnv, body: string, policy: PlainTitlePolicy | null | "invalid", createdAt: () => string | undefined, comment = false): boolean {
-  if (policy === "invalid") return false;
+function warnBody(env: PostEnv, body: string, policy: PlainTitlePolicy | null, comment = false): void {
   const findings = comment ? (policy ? checkBodyShape(`<details>\n\n${body}\n\n</details>`, policy.terms).filter(f => f.kind === "term") : []) : checkBodyShape(body, policy?.terms ?? [], keepFor(policy));
-  if (!findings.length) return true;
-  const when = comment || !policy ? undefined : createdAt();
-  const refuse = !!policy && !comment && (when === undefined || Date.parse(when) >= Date.parse(policy.body_since ?? policy.since));
-  for (const f of findings) env.out(bodyFindingLine(f, !refuse) + "\n");
-  env.out(`PLAIN_BODY: ${refuse ? "refused" : "warned"}=${findings.length}\n`);
-  if (refuse) env.err("gstack-post: the body does not have the plain shape; nothing was posted. Rewrite the body file the way each PLAIN_BODY: line says (docs/writing-prs.md), then rerun.\n");
-  return !refuse;
+  if (!findings.length) return;
+  for (const f of findings) env.out(bodyFindingLine(f, true) + "\n");
+  env.out(`PLAIN_BODY: warned=${findings.length}\n`);
 }
 
 export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config"): number {
@@ -815,15 +807,34 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
     const req = parseArgs(argv);
     if (req.op === "fold") {
       const policy = plainPolicy(env), folded = foldSections(readText(env, req.bodyFile!, "body"), policy === "invalid" ? [] : policy?.unfolded_headings);
+      const secrets = scanParts([["body", folded]], "unknown", undefined, []);
+      const held = secrets.found.filter(m => m.finding.severity === "HIGH" || (m.finding.severity === "MEDIUM" && m.finding.category === "secret"));
+      if (secrets.oversize || held.length) {
+        for (const m of held) env.err(`RULE: ${m.finding.id} LINE: ${m.finding.line} PART: folded body\n`);
+        env.err("gstack-post fold: refused, the body holds a secret or is too large to scan, and fold's output is posted by a tool that does not scan it. Nothing was printed. Remove the value and replace the credential; for a false match, post with gstack-post pr-body, which can ask about it.\n");
+        return EXIT.refused;
+      }
       env.out(folded.endsWith("\n") ? folded : folded + "\n");
-      return plainBody({ ...env, out: env.err }, folded, policy, () => undefined) ? EXIT.posted : EXIT.plainTitle;
+      if (policy === "invalid") return EXIT.policyInvalid;
+      warnBody({ ...env, out: env.err }, folded, policy);
+      return EXIT.posted;
+    }
+    const hostEnv = env.hostEnv ?? process.env;
+    if (isLabSession(hostEnv)) {
+      env.err(`gstack-post ${req.op}: LAB_PR_MUTATION_REFUSED: refusing remote GitHub/GitLab mutation from an experimental lab session; roll back to stable gstack before posting to shared PRs or issues\n`);
+      return EXIT.cliFailed;
+    }
+    if (req.op === "pr-create" && hostEnv.GSTACK_SESSION_KIND === "unattended") {
+      env.err("gstack-post pr-create: refused in unattended session (UNATTENDED_SHIP: no push, no new PR); hand off via Step 18-H so the parent opens the PR. Nothing was posted.\n");
+      return EXIT.refused;
     }
     const remote = resolveRemote(env, req.host);
     if (req.op === "reply" && remote.kind !== "github") throw new UsageError("reply is supported on GitHub only");
     const n = req.target === undefined ? undefined : targetNumber(req.target, req.op, remote);
     const title = req.titleFile ? readText(env, req.titleFile, "title") : undefined;
     const policy = req.op === "issue-create" ? null : plainPolicy(env, COMMENT_OPS.has(req.op));
-    const titleOk = title === undefined || !(req.op === "pr-title" || req.op === "pr-create") || plainTitle(env, title, policy);
+    if (policy === "invalid") return EXIT.policyInvalid;
+    if (title !== undefined && (req.op === "pr-title" || req.op === "pr-create")) warnTitle(env, title, policy);
     let body = req.bodyFile ? readText(env, req.bodyFile, "body") : undefined;
     if (req.op === "pr-body" && !req.replace) {
       const current = currentBody(env, remote.kind, n!);
@@ -836,10 +847,8 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
       const list = (names: string[]) => (names.length ? names.join(", ") : "none");
       env.err(`gstack-post: pr-body merged by section: replaced ${list(m.replaced)}; kept ${list(m.kept)}; added ${list(m.added)}${m.dropped.length ? `; dropped ${m.dropped.join(", ")}` : ""}\n`);
     }
-    if (body !== undefined && (req.op === "pr-body" || req.op === "pr-create")) body = foldSections(body, policy === "invalid" ? [] : policy?.unfolded_headings);
-    const createdAt = () => { const r = env.run("gh", ["pr", "view", n!, "--json", "createdAt", "--jq", ".createdAt"]); return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : undefined; };
-    const bodyOk = body === undefined || req.op === "issue-create" || plainBody(env, body, policy, req.op === "pr-create" ? () => undefined : createdAt, COMMENT_OPS.has(req.op));
-    if (!titleOk || !bodyOk) return EXIT.plainTitle;
+    if (body !== undefined && (req.op === "pr-body" || req.op === "pr-create")) body = foldSections(body, policy?.unfolded_headings);
+    if (body !== undefined && req.op !== "issue-create") warnBody(env, body, policy, COMMENT_OPS.has(req.op));
     if (body !== undefined && req.attribute) body = attributionCallout(req.attribute) + body;
     const parts: Array<[Part, string]> = [];
     if (title !== undefined) parts.push(["title", title]);

@@ -73,10 +73,14 @@ function fixture(files: Record<string, string | null>, baseFiles: Record<string,
   commit(repo, files);
   return repo;
 }
-const runPassBin = (repo: FixtureRepo, extra: string[] = []) => {
+const planPass = (repo: FixtureRepo) => {
   const out = path.join(repo.root, 'pass');
-  const r = runBin(repo, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', ...extra]);
-  const file = path.join(out, 'pass-manifest.json');
+  const r = runBin(repo, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1']);
+  return { r, out, file: path.join(out, 'pass-manifest.json') };
+};
+const runPassBin = (repo: FixtureRepo) => {
+  const { r, out, file } = planPass(repo);
+  if (fs.existsSync(file)) expect(runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', file, '--stage', 'red-team'])).toMatchObject({ status: EXIT.ok, err: '' });
   return { r, out, file, m: fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) as Manifest : null };
 };
 const mergeBase = (repo: FixtureRepo) => repo.git('merge-base', 'origin/main', 'HEAD');
@@ -122,7 +126,7 @@ describe('a reader over the ceiling is reviewed in slices', () => {
     const { r, m } = runPassBin(repo);
     expect({ status: r.status, err: r.err }).toEqual({ status: EXIT.ok, err: '' });
     const sliced = m!.readers.filter(x => x.slice);
-    expect(sliced.map(x => x.reader)).toEqual(['specialist-batched#1/3', 'specialist-batched#2/3', 'specialist-batched#3/3', 'adversarial-native#1/3', 'adversarial-native#2/3', 'adversarial-native#3/3']);
+    expect(sliced.map(x => x.reader)).toEqual(['red-team#1/3', 'red-team#2/3', 'red-team#3/3']);
     const mb = mergeBase(repo);
     const all = fullNames(repo, mb);
     expect(all.length).toBe(18);
@@ -138,7 +142,7 @@ describe('a reader over the ceiling is reviewed in slices', () => {
     expect([...seen.keys()].sort()).toEqual(all);
     collectAll(repo, m!);
     const v = verifyOut(repo, m!);
-    expect(v.out).toMatch(/^SLICE specialist-batched MATCH slices=3 files=18 kept=[0-9a-f]{12}$/m);
+    expect(v.out).toMatch(/^SLICE red-team MATCH slices=3 files=18 kept=[0-9a-f]{12}$/m);
     expect(v.out).toContain('VERIFY: clean briefs=3 outputs=3');
   }, 300_000);
 
@@ -149,29 +153,29 @@ describe('a reader over the ceiling is reviewed in slices', () => {
     const repo = three();
     const { m } = runPassBin(repo);
     const ledger = fs.readFileSync(m!.ledger, 'utf8');
-    collectAll(repo, m!, ['specialist-batched#2/3']);
+    collectAll(repo, m!, ['red-team#2/3']);
     let v = verifyOut(repo, m!);
-    expect(v.out).toMatch(/^SLICE specialist-batched NOT_COLLECTED slices=3 open=specialist-batched#2\/3$/m);
+    expect(v.out).toMatch(/^SLICE red-team NOT_COLLECTED slices=3 open=red-team#2\/3$/m);
     expect(v.out).toContain('VERIFY: dirty');
     const reset = () => { fs.writeFileSync(m!.ledger, ledger); fs.rmSync(m!.merged, { force: true }); fs.rmSync(path.join(m!.out, 'judged.jsonl'), { force: true }); };
     reset();
     collectAll(repo, m!);
     expect(verifyOut(repo, m!).out).toContain('VERIFY: clean');
     const done = fs.readFileSync(m!.ledger, 'utf8');
-    editRenders(m!, 'specialist-batched#2/3', null);
+    editRenders(m!, 'red-team#2/3', null);
     v = verifyOut(repo, m!);
-    expect(v.out).toMatch(/^SLICE specialist-batched MISSING slices=3 missing=2\/3$/m);
+    expect(v.out).toMatch(/^SLICE red-team MISSING slices=3 missing=2\/3$/m);
     expect(v.out).toContain('VERIFY: dirty');
     fs.writeFileSync(m!.ledger, done);
-    const alpha = m!.readers.find(x => x.reader === 'specialist-batched#1/3')!.slice!.exclude.slice(3);
-    editRenders(m!, 'specialist-batched#2/3', e => ({ ...e, slice: { ...e.slice, exclude: `${e.slice.exclude} ${alpha}` } }));
+    const alpha = m!.readers.find(x => x.reader === 'red-team#1/3')!.slice!.exclude.slice(3);
+    editRenders(m!, 'red-team#2/3', e => ({ ...e, slice: { ...e.slice, exclude: `${e.slice.exclude} ${alpha}` } }));
     v = verifyOut(repo, m!);
-    expect(v.out).toMatch(/^SLICE specialist-batched CHANGED slices=3 .*overlaps=1 /m);
+    expect(v.out).toMatch(/^SLICE red-team CHANGED slices=3 .*overlaps=1 /m);
     expect(v.out).toContain('VERIFY: dirty');
     fs.writeFileSync(m!.ledger, done);
-    editRenders(m!, 'specialist-batched#3/3', e => ({ ...e, slice: { ...e.slice, exclude: "-- ':(top,literal)gamma/m0.ts'" } }));
+    editRenders(m!, 'red-team#3/3', e => ({ ...e, slice: { ...e.slice, exclude: "-- ':(top,literal)gamma/m0.ts'" } }));
     v = verifyOut(repo, m!);
-    expect(v.out).toMatch(/^SLICE specialist-batched CHANGED slices=3 .*dropped=5 paths=/m);
+    expect(v.out).toMatch(/^SLICE red-team CHANGED slices=3 .*dropped=5 paths=/m);
     expect(v.out).toContain('VERIFY: dirty');
   }, 300_000);
 
@@ -213,7 +217,7 @@ describe('a reader over the ceiling is reviewed in slices', () => {
     expect(read.sort()).toEqual(Object.keys(gone).sort());
     collectAll(repo, m!);
     const v = verifyOut(repo, m!);
-    expect(v.out).toMatch(/^SLICE specialist-batched MATCH slices=\d files=92 /m);
+    expect(v.out).toMatch(/^SLICE red-team MATCH slices=\d files=92 /m);
     expect(v.out).toContain('VERIFY: clean');
   }, 300_000);
 
@@ -261,7 +265,7 @@ describe('a reader over the ceiling is reviewed in slices', () => {
     expect(sliced.some(x => x.keep?.length)).toBe(true);
     collectAll(repo, m!);
     const v = verifyOut(repo, m!);
-    expect(v.out).toMatch(new RegExp(`^SLICE specialist-batched MATCH slices=\\d files=${selection.length} `, 'm'));
+    expect(v.out).toMatch(new RegExp(`^SLICE red-team MATCH slices=\\d files=${selection.length} `, 'm'));
     expect(v.out).toContain('VERIFY: clean');
   }, 300_000);
 
@@ -283,9 +287,9 @@ describe('a reader over the ceiling is reviewed in slices', () => {
 
 describe('a sliced reader is still one reviewer (R51)', () => {
   // Value: protects=slicing never multiplies review-log rows, start tokens or rounds; fails_when=Step 11 takes one
-  //   adversarial-review start per native slice, or a slice's reply is collected under the wrong reader; why_new=GST-4019;
+  //   review start per Red Team slice, or a slice's reply is collected under the wrong reader; why_new=GST-4019;
   //   seam=lib/capy-review-pass.js on a fake host with real bins, then verify
-  test.skipIf(!POSIX)('Step 11 takes one start per voice however many slices its native reader has, and the pass verifies clean', async () => {
+  test.skipIf(!POSIX)('a pass takes one start per row however many slices the Red Team has, and the pass verifies clean', async () => {
     const { dir, env } = harnessRepo();
     const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 120_000 }); if (r.status !== 0) throw new Error(r.stderr); };
     for (const d of ['alpha', 'beta', 'gamma']) for (let k = 0; k < 6; k++) { fs.mkdirSync(path.join(dir, d), { recursive: true }); fs.writeFileSync(path.join(dir, d, `m${k}.ts`), src(`${d}${k}`, 290)); }
@@ -298,15 +302,15 @@ describe('a sliced reader is still one reviewer (R51)', () => {
     const voices = await runPass(h, { ...base, stage: 'voices', models });
     expect(voices).toContain('NEXT: judge the voices');
     const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as Manifest;
-    const native = m.readers.filter(r => r.role === 'adversarial-native');
-    expect(native.map(r => r.reader)).toEqual(['adversarial-native#1/3', 'adversarial-native#2/3', 'adversarial-native#3/3']);
+    const redTeam = m.readers.filter(r => r.role === 'red-team');
+    expect(redTeam.map(r => r.reader)).toEqual(['red-team#1/3', 'red-team#2/3', 'red-team#3/3']);
     expect(m.readers.filter(r => r.role === 'outside-voice').map(r => r.reader)).toEqual(['outside-voice']);
-    expect(Object.keys(m.log_starts ?? {}).sort()).toEqual(['pass:review', 'voices:adversarial-review', 'voices:adversarial-review#2']);
+    expect(Object.keys(m.log_starts ?? {}).sort()).toEqual(['pass:review', 'voices:adversarial-review']);
     expect(m.readers.every(r => r.state === 'collected')).toBe(true);
     fs.writeFileSync(path.join(out, 'judged.jsonl'), '');
     expect(bin(dir, env, ['judge', '--ledger', m.ledger, '--merged', m.merged, '--judged', path.join(out, 'judged.jsonl')]).status).toBe(0);
     const v = bin(dir, env, ['verify', '--ledger', m.ledger]);
-    expect(v.stdout).toMatch(/^SLICE adversarial-native MATCH slices=3 /m);
+    expect(v.stdout).toMatch(/^SLICE red-team MATCH slices=3 /m);
     expect(v.stdout).toContain('VERIFY: clean');
   }, 300_000);
 });
@@ -318,51 +322,59 @@ describe.skipIf(!POSIX)('slice guards', () => {
   //   no slice brief and the stage renders anyway; why_new=GST-4019 review (slicesMoved had no test); seam=pass, then stage
   test.skipIf(!POSIX)('stage refuses slice readers whose files changed after pass planned them', () => {
     const repo = three();
-    const { m, file } = runPassBin(repo);
-    expect(m!.readers.filter(x => x.role === 'adversarial-native' && x.state === 'planned').length).toBe(3);
+    const { file } = planPass(repo);
+    const planned = JSON.parse(fs.readFileSync(file, 'utf8')) as Manifest;
+    expect(planned.readers.filter(x => x.role === 'red-team' && x.state === 'planned').length).toBe(3);
     commit(repo, { 'alpha/new.ts': src('new', 10) });
-    const s = runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', file, '--stage', 'voices']);
+    const s = runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', file, '--stage', 'red-team']);
     expect(s.status).not.toBe(EXIT.ok);
     expect(s.err).toContain('planned its slices');
     const after = JSON.parse(fs.readFileSync(file, 'utf8')) as Manifest;
-    expect(after.readers.filter(x => x.role === 'adversarial-native' && x.state === 'rendered')).toEqual([]);
+    expect(after.readers.filter(x => x.role === 'red-team' && x.state === 'rendered')).toEqual([]);
   }, 300_000);
 
-  // Value: protects=the targeted-reader record a receipt reads is done only when every slice was collected and its slice set is
-  //   clean, and counts every slice's findings; fails_when=a sliced targeted reader records done with a slice uncollected, with
+  // Value: protects=the Red Team is done only when every slice was collected and its slice set is
+  //   clean, and counts every slice's findings; fails_when=a sliced Red Team is done with a slice uncollected, with
   //   a dirty SLICE row (GSTA-876 follow-up on #4853), or findings miss a slice;
-  //   why_new=GST-4019 review (targetedRecord's sliced path had no test); seam=pass, stage voices, collect, verify --targeted-out
-  test.skipIf(!POSIX)('a sliced targeted reader records done only when every slice is collected, with findings summed', () => {
+  //   why_new=GST-4019 review; seam=pass, stage red-team, collect, judge, verify
+  test.skipIf(!POSIX)('a sliced Red Team is done only when every slice is collected, with findings summed', () => {
     const repo = fixture(Object.fromEntries(['billing', 'beta', 'gamma'].flatMap(d => Array.from({ length: 6 }, (_, k) => [`${d}/m${k}.ts`, `export const charge_limit_usd = ${k};\n` + src(`${d}${k}`, 290)]))));
-    const { m, file } = runPassBin(repo);
-    expect(runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', file, '--stage', 'voices']).status).toBe(EXIT.ok);
+    const { file } = planPass(repo);
+    expect(runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', file, '--stage', 'red-team']).status).toBe(EXIT.ok);
     const staged = JSON.parse(fs.readFileSync(file, 'utf8')) as Manifest;
-    const targeted = staged.readers.filter(x => x.role === 'targeted');
-    expect(targeted.length).toBeGreaterThan(1);
-    expect(targeted.every(x => x.slice && x.state === 'rendered')).toBe(true);
-    const last = targeted.at(-1)!.reader;
+    const redTeam = staged.readers.filter(x => x.role === 'red-team');
+    expect(redTeam.length).toBeGreaterThan(1);
+    expect(redTeam.every(x => x.slice && x.state === 'rendered')).toBe(true);
+    const last = redTeam.at(-1)!.reader;
     const tree = `REVIEWED_TREE: ${repo.git('rev-parse', 'HEAD^{tree}')} ${fs.realpathSync(repo.work)}`;
     const finding = JSON.stringify({ severity: 'INFORMATIONAL', confidence: 6, path: 'billing/m0.ts', line: 1, category: 'money', summary: 'a note' });
-    const send = (x: (typeof targeted)[number], reply: string) => {
+    const send = (x: (typeof redTeam)[number], reply: string) => {
       const role = ['--role', x.role!, ...(x.name ? ['--name', x.name] : []), '--slice', `${x.slice!.index}/${x.slice!.total}`];
       expect(runBin(repo, 'gstack-review-dispatch', ['sent', '--ledger', staged.ledger, ...role, '--sent', x.file!]).status).toBe(0);
       const f = path.join(staged.out, `${x.reader.replace(/[^a-z0-9]/gi, '_')}.reply.txt`);
       fs.writeFileSync(f, `${tree}\nREVIEW_VERDICT: blocking=0\n${reply}\n`);
       expect(runBin(repo, 'gstack-review-dispatch', ['collect', '--ledger', staged.ledger, ...role, '--output', f, '--merged', staged.merged]).status).toBe(0);
     };
-    for (const x of targeted.slice(1, -1)) send(x, 'NO FINDINGS');
-    send(targeted[0]!, finding);
-    const record = () => runBin(repo, 'gstack-review-dispatch', ['verify', '--ledger', staged.ledger]).out.match(/^TARGETED_RECORD: .*$/m)?.[0];
-    expect(record()).toContain('status=failed');
-    send(targeted.find(x => x.reader === last)!, finding);
-    expect(record()).toMatch(/status=done findings=2 /);
+    for (const x of redTeam.slice(1, -1)) send(x, 'NO FINDINGS');
+    send(redTeam[0]!, finding);
+    const verified = () => runBin(repo, 'gstack-review-dispatch', ['verify', '--ledger', staged.ledger]).out;
+    expect(verified()).toMatch(/^SLICE red-team NOT_COLLECTED /m);
+    expect(verified()).toContain('VERIFY: dirty');
+    send(redTeam.find(x => x.reader === last)!, finding);
+    const rows = fs.readFileSync(staged.merged, 'utf8').trim().split('\n').map(l => JSON.parse(l) as { id: string; reader: string; label: string });
+    expect(rows.map(r => r.reader)).toEqual([redTeam[0]!.reader, last]);
+    const judged = path.join(staged.out, 'judged.jsonl');
+    fs.writeFileSync(judged, rows.map(r => JSON.stringify({ id: r.id, severity: r.label })).join('\n') + '\n');
+    expect(runBin(repo, 'gstack-review-dispatch', ['judge', '--ledger', staged.ledger, '--merged', staged.merged, '--judged', judged]).status).toBe(0);
+    expect(verified()).toMatch(/^SLICE red-team MATCH /m);
+    expect(verified()).toContain('VERIFY: clean');
     const events = fs.readFileSync(staged.ledger, 'utf8').trimEnd().split('\n').map(l => JSON.parse(l) as Record<string, any>);
     const tampered = events.filter(e => e.event === 'rendered' && e.reader === last).at(-1)!;
     tampered.slice.files_sha256 = '0'.repeat(64);
     fs.writeFileSync(staged.ledger, events.map(e => JSON.stringify(e)).join('\n') + '\n');
     const dirty = runBin(repo, 'gstack-review-dispatch', ['verify', '--ledger', staged.ledger]).out;
-    expect(dirty).toMatch(/^SLICE targeted CHANGED /m);
-    expect(dirty.match(/^TARGETED_RECORD: .*$/m)?.[0]).toMatch(/status=failed findings=2 /);
+    expect(dirty).toMatch(/^SLICE red-team CHANGED /m);
+    expect(dirty).toContain('VERIFY: dirty');
   }, 300_000);
 
   // Value: protects=a malformed --slice is a usage error before any ledger write; fails_when=3/2, 1/9, 0/1 or x is accepted;
@@ -371,7 +383,7 @@ describe.skipIf(!POSIX)('slice guards', () => {
     const repo = fixture({ 'a.ts': 'export const a = 1;\n' });
     const ledger = path.join(repo.root, 'ledger.jsonl');
     for (const cmd of [['collect', '--output', ledger, '--merged', ledger], ['sent', '--sent', ledger]]) {
-      const r = runBin(repo, 'gstack-review-dispatch', [cmd[0]!, '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--slice', s, ...cmd.slice(1)]);
+      const r = runBin(repo, 'gstack-review-dispatch', [cmd[0]!, '--ledger', ledger, '--role', 'red-team', '--slice', s, ...cmd.slice(1)]);
       expect(r.status).toBe(EXIT.usage);
       expect(r.err).toContain('--slice takes');
     }
@@ -380,7 +392,7 @@ describe.skipIf(!POSIX)('slice guards', () => {
 });
 
 
-describe.skipIf(!POSIX)('slice readers in the fetch quarantine and the native test summary', () => {
+describe.skipIf(!POSIX)('slice readers in the fetch quarantine', () => {
   const reply = (repo: FixtureRepo, m: Manifest, x: Manifest['readers'][number], body: string) => {
     const role = ['--role', x.role!, ...(x.name ? ['--name', x.name] : []), '--slice', `${x.slice!.index}/${x.slice!.total}`];
     expect(runBin(repo, 'gstack-review-dispatch', ['sent', '--ledger', m.ledger, ...role, '--sent', x.file!]).status).toBe(0);
@@ -395,12 +407,12 @@ describe.skipIf(!POSIX)('slice readers in the fetch quarantine and the native te
   test('a quarantined slice reader loses its findings and its quarantine names the slice', () => {
     const repo = fixture(Object.fromEntries(['alpha', 'beta', 'gamma'].flatMap(d => Array.from({ length: 6 }, (_, k) => [`${d}/m${k}.ts`, src(`${d}${k}`, 290)]))));
     const { m } = runPassBin(repo);
-    const first = m!.readers.find(x => x.reader === 'specialist-batched#1/3')!;
+    const first = m!.readers.find(x => x.reader === 'red-team#1/3')!;
     reply(repo, m!, first, JSON.stringify({ severity: 'INFORMATIONAL', confidence: 6, path: 'alpha/m0.ts', line: 1, category: 'testing', summary: 'a note' }));
     const ids = () => fs.readFileSync(m!.merged, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as { id: string; reader: string });
     const mine = ids().filter(f => f.reader === first.reader).map(f => f.id);
     expect(mine.length).toBe(1);
-    const { lines } = quarantineStage(m!, 'specialists', 1);
+    const { lines } = quarantineStage(m!, 'red-team', 1);
     expect(lines.find(l => l.startsWith(`QUARANTINED: reader=${first.reader} `))).toContain('findings_removed=1');
     expect(ids().map(f => f.id)).not.toContain(mine[0]);
     const events = readLedger(m!.ledger);
@@ -408,25 +420,26 @@ describe.skipIf(!POSIX)('slice readers in the fetch quarantine and the native te
     expect(events.filter(e => e.event === 'quarantined').map(e => e.reader)).toContain(first.reader);
   }, 300_000);
 
-  // Value: protects=a native slice's fixture summary command lists only that slice's test, fixture and spec files, and never
+
+  // Value: protects=a Red Team slice's fixture summary command lists only that slice's test, fixture and spec files, and never
   //   a file the base policy excludes; fails_when=the summary command reads the whole slice or an excluded output;
-  //   why_new=GST-4019 final review (lib/review-brief.ts:158); seam=pass and stage voices, the native briefs run by git
-  test('a native slice summarizes only its own test and fixture files and no excluded output', () => {
+  //   why_new=GST-4019 final review (lib/review-brief.ts:158); seam=pass and stage red-team, the briefs run by git
+  test('a Red Team slice summarizes only its own test and fixture files and no excluded output', () => {
     const files: Record<string, string> = {
       ...Object.fromEntries(['alpha', 'beta', 'gamma'].flatMap(d => Array.from({ length: 6 }, (_, k) => [`${d}/m${k}.ts`, src(`${d}${k}`, 290)]))),
       'alpha/m0.test.ts': src('t0', 2), 'beta/fixtures/f.json': src('f', 2), 'gamma/x.spec.ts': src('s', 2), 'testkit/big.ts': src('kit', 1_200),
       'results/a/test-out.json': src('out', 2),
     };
     const repo = fixture(files, { '.gstack/ship-policy.json': JSON.stringify({ review_exclude_paths: ['results/**'], min_gstack_version: REVIEW_EXCLUDE_KEY_VERSION }) + '\n' });
-    const { r, file } = runPassBin(repo);
+    const { r, file } = planPass(repo);
     expect({ status: r.status, err: r.err }).toEqual({ status: EXIT.ok, err: '' });
-    expect(runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', file, '--stage', 'voices']).status).toBe(EXIT.ok);
+    expect(runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', file, '--stage', 'red-team']).status).toBe(EXIT.ok);
     const m = JSON.parse(fs.readFileSync(file, 'utf8')) as Manifest;
     const mb = mergeBase(repo);
-    const native = m.readers.filter(x => x.role === 'adversarial-native' && x.slice && x.state === 'rendered');
-    expect(native.length).toBeGreaterThan(1);
+    const slices = m.readers.filter(x => x.role === 'red-team' && x.slice && x.state === 'rendered');
+    expect(slices.length).toBeGreaterThan(1);
     const summarized: string[] = [];
-    for (const x of native) {
+    for (const x of slices) {
       const brief = fs.readFileSync(x.file!, 'utf8');
       const stat = [...brief.matchAll(/`(git diff --stat [^`]*)`/g)].map(c => c[1]!);
       expect(stat.length).toBe(1);
@@ -435,6 +448,7 @@ describe.skipIf(!POSIX)('slice readers in the fetch quarantine and the native te
       for (const n of names) { expect(own.has(n)).toBe(true); expect(n).toMatch(/test|fixture|\.spec\./); expect(n.startsWith('results/')).toBe(false); }
       summarized.push(...names);
     }
-    expect(summarized.sort()).toEqual(['alpha/m0.test.ts', 'beta/fixtures/f.json', 'gamma/x.spec.ts', 'testkit/big.ts']);
+    // testkit/big.ts only starts with the letters "test", so its reader reads it in full.
+    expect(summarized.sort()).toEqual(['alpha/m0.test.ts', 'beta/fixtures/f.json', 'gamma/x.spec.ts']);
   }, 300_000);
 });

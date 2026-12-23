@@ -82,7 +82,10 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
       const r = f.run(RELEASE, [...cmd, '--step-timeout', bad]);
       expect([r.status, r.stderr], cmd[0]).toEqual([2, expect.stringContaining('--step-timeout needs whole seconds from 1 to 86400')]);
     }
-    expect(f.run(RELEASE, ['--help']).stdout).toContain('--step-timeout <s>');
+    const help = f.run(RELEASE, ['--help']).stdout;
+    expect(help).toContain('--step-timeout <s>');
+    expect(help).toContain('push gives the same budget again to git push');
+    expect(stepBudget(f.work, 'main', undefined)).toEqual({ seconds: 3600, source: 'the default; set --step-timeout or step_timeout_s' });
     const version = f.run(RELEASE, ['version', '--base', 'main', '--step-timeout', '60']);
     expect([version.status, version.stderr]).toEqual([2, expect.stringContaining('--step-timeout applies to finish, accept and push')]);
   });
@@ -114,13 +117,14 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
   });
 
   // Value: protects=git push, which runs the repo's own pre-push hook, gets the step budget instead of a fixed 600 s, and a
-  //   stop at it names the budget and its source; fails_when=the push keeps a fixed limit, ignores step_timeout_s, or the stop
-  //   reads like an auth or network failure; why_new=a pre-push hook running its suite past 10 minutes killed every push; seam=git() in pushOnce
+  //   stop at it names the budget and its source and stops the hook too; fails_when=the push keeps a fixed limit, ignores
+  //   step_timeout_s, leaves the hook running, or the stop reads like an auth or network failure; why_new=a pre-push hook running its suite past 10 minutes killed every push; seam=gitAsync() in pushOnce
   test('push: git push, with the pre-push hook inside it, gets --step-timeout or step_timeout_s and names it at the limit', () => {
     const f = fx({ '.gstack/pregate.json': policyText({ step_timeout_s: 2 }) });
     ready(f);
-    fs.writeFileSync(path.join(f.work, '.git/hooks/pre-push'), '#!/bin/sh\nsleep 8\n', { mode: 0o755 });
-    const stopped = (source: string | RegExp, seconds: number) => new RegExp(`git push ran past its ${seconds} s budget \\(${typeof source === 'string' ? esc(source) : source.source}\\) and was stopped; a pre-push hook it started may still be running: wait for any such hook to exit, then rerun push with --step-timeout <s> above ${seconds}`);
+    const finished = path.join(f.root, 'hook-finished');
+    fs.writeFileSync(path.join(f.work, '.git/hooks/pre-push'), `#!/bin/sh\nsleep 8\ntouch '${finished}'\n`, { mode: 0o755 });
+    const stopped = (source: string | RegExp, seconds: number) => new RegExp(`git push ran past its ${seconds} s budget \\(${typeof source === 'string' ? esc(source) : source.source}\\) and was stopped, with any pre-push hook it started: rerun push with --step-timeout <s> above ${seconds}`);
     const viaFlag = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '4']);
     expect(viaFlag.status, viaFlag.stdout).toBe(3);
     expect(lineOf(viaFlag.stdout, 'STOP')).toMatch(stopped('--step-timeout', 4));
@@ -132,6 +136,9 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     expect(lineOf(viaRepo.stdout, 'STOP')).toMatch(stopped(FROM_REPO, 2));
     expect(viaRepo.stdout.trimEnd().split('\n').pop()).toBe('PUSH: failed reason=PUSH_GIT_FAILED');
     expect(pushedHead(f)).toBe('');
+    // Past the 8 s the stopped hooks would have needed: neither one lived on to its last line.
+    Bun.sleepSync(9000);
+    expect(fs.existsSync(finished)).toBe(false);
     const raised = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '60']);
     expect(raised.status, raised.stdout).toBe(0);
     expect(lineOf(raised.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
@@ -205,7 +212,7 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     const w: FakeWorld = { runs: [run] as FakeWorld['runs'], jobs: { 7: [{ name: 'suite', conclusion: 'success', completed_at: at(5) }] }, trees: { 7: { run_id: 7, run_attempt: 1, event: 'workflow_dispatch', sha: head, tree, files: TESTS, tests: 1, os: 'Linux' } } };
     fs.writeFileSync(path.join(f.root, 'world.json'), JSON.stringify(w));
     f.gh(fakeGhScript(path.join(f.root, 'world.json')));
-    const early = f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'], { GSTACK_SESSION_KIND: 'unattended' });
+    const early = (f.markPrompted(), f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main']));
     expect(early.status, early.stdout).toBe(0);
     slow(f);
     const r = f.run(RELEASE, ['accept', '--base', 'main', '--lane', `free=${FREE}`, '--wait', '0', '--step-timeout', '2']);

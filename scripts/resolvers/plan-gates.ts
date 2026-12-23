@@ -538,7 +538,7 @@ The plan completion results augment the existing Scope Drift Detection. If a pla
 - **HIGH-impact plan-file discrepancies** trigger AskUserQuestion showing the investigation findings:
   - Options: A) Stop this review for implementation, B) Continue this review with P1 TODOs, C) Record the items as intentionally dropped
   - A ends this invocation before code review or implementation. List the missing work; after implementation, start a fresh /review.
-  - B queues the approved TODO changes for Step 5, not this read-only audit. B/C continue to Step 2. None of these choices authorizes shipping or waives required verification.
+  - B queues the approved TODO changes for Step 5, not this read-only audit. B/C continue to Step 2.5. None of these choices authorizes shipping or waives required verification.
   - Spawned or non-interactive: report REQUIREMENTS MISSING, continue; record nothing.
 
 Otherwise the audit is **INFORMATIONAL**.

@@ -1,7 +1,5 @@
-/** Current /review testing-specialist and /plan-eng-review test-review audits.
+/** Current /plan-eng-review test-review audit.
  * Both use source-extracted instructions and the same billing coverage fixture.
- * The diagram is an explicit user request for the targeted /review specialist;
- * /review no longer has the historical Step 4.75 coverage-diagram section.
  */
 import { afterAll } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -21,11 +19,6 @@ import { resolveEvalModel } from '../lib/eval-model';
 
 const evalCollector = createEvalCollector('e2e');
 const CASES = [
-  { id: 'review-coverage-audit', skill: 'review', suite: 'Review Coverage Audit E2E',
-    instructions: (dir: string) => `Read ${dir}/review/SKILL.md and ${dir}/review/sections/review-army.md for the current review workflow.
-Apply ONLY the testing specialist checklist in ${dir}/review/specialists/testing.md to the supplied source and tests.
-This is a targeted --testing request, even though this fixture has no branch diff.
-Run that checklist directly; do not dispatch other specialists or perform fixes.` },
   { id: 'plan-eng-coverage-audit', skill: 'plan-eng-review', suite: 'Plan Eng Review Coverage Audit E2E',
     instructions: (dir: string) => `Read ${dir}/plan-eng-review/SKILL.md and ${dir}/plan-eng-review/sections/review-sections.md.
 Run ONLY section "3. Test review": codepath tracing and the ASCII coverage diagram.

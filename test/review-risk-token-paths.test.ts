@@ -13,7 +13,7 @@ import { collectCommit, collectLive } from '../lib/review-collect';
 import { reviewExclude } from '../lib/review-exclude';
 import { REVIEW_EXCLUDE_KEY_VERSION } from '../lib/ship-policy';
 import { createHash } from 'node:crypto';
-import { depthOfCommitInput, isGatePath, planReview, ROLE_EFFORT, scanNumbers } from '../lib/review-depth';
+import { depthOfCommitInput, isGatePath, nextStep, planReviewAt, ROLE_EFFORT, scanNumbers, type PlanInput } from '../lib/review-depth';
 import { matchRisk, secretPath } from '../lib/review-risk';
 import { targetedClasses } from '../lib/review-targeted';
 import { asMainBeforeGst3562 } from './helpers/gst3562-replay';
@@ -435,7 +435,8 @@ const MAIN_1350_PLANS = 'bafc2b5329237dbb994ab85d5ee0a696e7bd479615f81206c9b4ce7
  * become a full pass on the range, (d) 22 unread below-floor fixes get their review, (e) 132 cap stops become one read-only full
  * review of the final head, (h) 1056 fix-check histories are retired inputs (GST-3562 part 4).
  */
-const GST3562_1350_CASES = { '0:a': 44, '0:d': 22, '0:e': 132, '0:h': 1056, '1:a': 44, '1:d': 22, '1:e': 132, '1:h': 1056 };
+const GST3562_1350_CASES = { '0:a': 44, '0:b': 216, '0:d': 22, '0:e': 132, '0:h': 1056, '1:a': 44, '1:b': 192, '1:d': 22, '1:e': 132, '1:h': 1056 };
+const planTable = (i: PlanInput) => planReviewAt(i, (h, d) => nextStep(h, d));
 describe('GST-1350 no-loss check', () => {
   // Value: protects=the no-loss rule for review-depth changes: narrowing the token name drops readers only on benign token files;
   //   fails_when=a stand-in stops matching main's plans, a token file with a secret or a secrets, credentials or key file loses a
@@ -470,7 +471,7 @@ describe('GST-1350 no-loss check', () => {
         for (const fullPasses of [0, 1, 2]) for (const last of ['none', 'full', 'fix-check'] as const) for (let bits = 0; bits < 16; bits++) for (const adversarialRan of [false, true]) {
           const history = { fullPasses, last, fixedBlocking: !!(bits & 1), fixedBelow: !!(bits & 2), blockingOpen: !!(bits & 4), touchedGate: !!(bits & 8) };
           const input = { paths, added, removed: {}, scope: {}, gateTagged: 0, diffLines: 40, consumed: [], numbers: none, history, adversarialRan, targeted: { classes: t } };
-          const harn = asMainBeforeHarn92(input, planReview(input));
+          const harn = asMainBeforeHarn92(input, planTable(input));
           if (harn.added) harn92[`${pick}:${name}`] = (harn92[`${pick}:${name}`] ?? 0) + 1;
           const replay = asMainBeforeGst3562(input, harn.plan);
           if (replay.kind) gst3562[`${pick}:${replay.kind}`] = (gst3562[`${pick}:${replay.kind}`] ?? 0) + 1;
@@ -480,7 +481,7 @@ describe('GST-1350 no-loss check', () => {
           if (pick && last === 'full' && bits === 8) {
             expect(['full', 'stop', 'voices']).toContain(p.next.step);
             const mainInput = { ...input, history: { ...history, touchedGate: false } };
-            p = asMainBeforeHarn92(mainInput, planReview(mainInput)).plan;
+            p = asMainBeforeHarn92(mainInput, planTable(mainInput)).plan;
             expect(p.next).toEqual({ step: 'done', reason: 'the step applied no edits' });
           }
           rows.push({ name, fullPasses, last, bits, adversarialRan, targeted: t, class: p.class, depth: p.depth, step: p.next.step, dispatches: p.dispatches.map(d => ({ role: d.role, name: d.name, effort: d.effort, checklists: d.checklists ?? [] })) });

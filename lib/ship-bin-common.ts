@@ -409,14 +409,23 @@ export interface BinAsyncOptions {
 export function binAsync(cwd: string, name: string, args: string[], timeout = 3_600_000, opts: BinAsyncOptions = {}): Promise<Run> {
   const inv = scriptInvocation(path.join(BIN_DIR, name), args);
   if (!inv.ok) return Promise.resolve({ status: null, stdout: '', stderr: inv.error });
+  return runAsync(cwd, inv.cmd, inv.argv, process.env, timeout, opts);
+}
+
+/** git() for a call that runs repository hooks: at the limit the hook's process tree is stopped with git. */
+export function gitAsync(cwd: string, args: string[], timeout: number): Promise<Run> {
+  return runAsync(cwd, 'git', args, { ...process.env, GIT_TERMINAL_PROMPT: '0' }, timeout, { maxBytes: 64 * 1024 * 1024 });
+}
+
+function runAsync(cwd: string, cmd: string, argv: string[], env: NodeJS.ProcessEnv, timeout: number, opts: BinAsyncOptions): Promise<Run> {
   if (SHIP_SHUTTING_DOWN) return new Promise(() => {});
   const maxBytes = opts.maxBytes ?? 200_000;
   const graceMs = opts.graceMs ?? 2500;
   const detached = !!opts.parentGuard && process.platform !== 'win32';
   return new Promise(resolve => {
-    const child = spawn(inv.cmd, inv.argv, {
+    const child = spawn(cmd, argv, {
       cwd,
-      env: opts.parentGuard ? { ...process.env, GSTACK_PARENT_GUARD: String(process.pid) } : process.env,
+      env: opts.parentGuard ? { ...env, GSTACK_PARENT_GUARD: String(process.pid) } : env,
       stdio: [opts.parentGuard ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       detached,
       windowsHide: true,

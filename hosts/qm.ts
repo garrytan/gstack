@@ -189,7 +189,7 @@ QM_EDITION.skills.push(
       'Then read the files the plan touches. Work through Scope Challenge, then Sections 1-4 in order; for each finding give severity, a recommendation and the alternative. Ask about decisions that change scope in one message and stop until the user answers. Finish with the revised plan: what to build, in order, the files it touches, the tests that prove it, and what is NOT in scope.',
     ].join('\n'),
     parts: [
-      { file: 'plan-eng-review/SKILL.md.tmpl', heading: 'My engineering preferences (use these to guide your recommendations):', level: 2 },
+      { file: 'plan-eng-review/SKILL.md.tmpl', heading: 'My engineering preferences (use these to guide your recommendations):', level: 2, dropBlocks: ['{{RECOVERABLE_SPEED:compact}}'] },
       {
         file: 'plan-eng-review/sections/review-sections.md.tmpl', heading: 'A. Assess the target', level: 2,
         dropBlocks: ['Search check', 'TODOS cross-reference', 'CC+gstack'],

@@ -22,9 +22,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
+import { isAuthoritativeForChannel } from '../lib/lab-provenance';
 import { resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { evaluateReviewRun } from '../lib/review-eligibility';
+import { computeExactHeadClearedPasses, resolveEffectiveRunDir } from '../lib/review-exact-head-clearing';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import {
   deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
@@ -35,7 +37,8 @@ import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { evaluateRunStages, formatStageStatusLines } from '../lib/review-stages';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
-import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { makeLazyOutsideDiff } from '../lib/branch-review-starts';
+import { readBranchRoundSummary, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
 
@@ -197,7 +200,7 @@ function cmdSummary(rest: string[], json: boolean): number {
   const rows: Record<string, unknown>[] = [];
   for (const line of (read.stdout ?? '').split('---CONFIG---')[0]!.split('\n')) {
     if (!line.trim() || line === 'NO_REVIEWS') continue;
-    try { rows.push(JSON.parse(line)); } catch { /* malformed row: gstack-review-read already warned */ }
+    try { const r = JSON.parse(line); if (isAuthoritativeForChannel(r, process.env)) rows.push(r); } catch { /* malformed row: gstack-review-read already warned */ }
   }
   const files: string[] = [];
   for (let i = 0; i < rest.length; i++) {
@@ -224,9 +227,54 @@ function cmdSummary(rest: string[], json: boolean): number {
   if (log.status !== 0) return refuse('summary', 'REVIEW_SCOPE_INPUT', `git log for Review-Finding trailers failed: ${(log.stderr ?? '').trim().split('\n')[0] ?? ''}`);
   const trailers = log.stdout.split('\x1e').flatMap(rec => { const [sha, values] = rec.trim().split('\0'); return sha && values ? parseFixTrailers(sha, values.split('\x1f').map(v => v.trim()).filter(Boolean)) : []; });
   const ledgerPasses = files.map(f => ledgerPass(f, keyOf(f)));
-  const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers);
   const scopeRoot = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim();
   const scopeHead = scopeRoot ? git(['rev-parse', 'HEAD'], scopeRoot).out.trim() : '';
+  const resolvedBase = resolveBaseBranch(process.cwd(), flag(rest, '--base'));
+  const reviewedTree = flag(rest, '--reviewed-tree');
+  if (reviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(reviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
+  const runStages = files.length ? evaluateRunStages({
+    ledgers: files,
+    workdir: process.cwd(),
+    ...(reviewedTree
+      ? { currentTree: `${reviewedTree} ${fs.realpathSync(process.cwd())}`, workdirClean: true }
+      : { base: flag(rest, '--base'), carryCheck: checkStageTreeCarry }),
+  }) : null;
+  let exactHeadClearing = { clearedFileIndices: new Set<number>(), clearedFindingFiles: new Set<string>(), clearedPassNumbers: new Set<number>(), runDirReal: resolveEffectiveRunDir(run, files) };
+  if (files.length && scopeRoot && scopeHead && runStages) {
+    try {
+      exactHeadClearing = computeExactHeadClearedPasses({
+        workdir: scopeRoot, head: scopeHead, base: resolvedBase, since, run, files, rows, ledgers, ledgerPasses, runStages, reviewedTree,
+      });
+    } catch { /* fail closed to no clearing and keep standard summary refusals */ }
+  }
+  const outsideDiff = scopeRoot && scopeHead ? makeLazyOutsideDiff(scopeRoot, resolvedBase, process.env, scopeHead) : undefined;
+  const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers, {
+    clearedFileIndices: exactHeadClearing.clearedFileIndices,
+    clearedFindingFiles: exactHeadClearing.clearedFindingFiles,
+    clearedPassNumbers: exactHeadClearing.clearedPassNumbers,
+    runDirReal: exactHeadClearing.runDirReal ?? resolveEffectiveRunDir(run, files),
+    outsideDiff,
+  });
+  const branchSummary = scopeRoot && scopeHead
+    ? (() => { try { return readBranchRoundSummary(scopeRoot, process.env, { base: resolvedBase, head: scopeHead }); } catch { return null; } })()
+    : null;
+  if (branchSummary?.unlocated_blocking) {
+    summary.blocked = true;
+    const unread = new Set(summary.findings_unread ?? []);
+    unread.add('branch review summary reports unlocated or unreadable blocking review findings');
+    summary.findings_unread = [...unread];
+  }
+  if (branchSummary?.unresolved_blockers.length) {
+    const existing = new Set((summary.open ?? []).flatMap((b: any) => (typeof b === 'string' ? [b] : [b?.id, b?.fingerprint].filter(Boolean))));
+    const mergedOpen = [...(summary.open ?? [])];
+    for (const id of branchSummary.unresolved_blockers) {
+      if (!existing.has(id)) mergedOpen.push(id);
+    }
+    if (mergedOpen.length) {
+      summary.open = mergedOpen;
+      summary.blocking_found = Math.max(summary.blocking_found, mergedOpen.length);
+    }
+  }
   const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead, base: flag(rest, '--base') }) : { blocked: false as const };
   if (capStop.blocked) {
     process.stderr.write(`REVIEW_CAP_STOP: ${capStop.reason}\n`);
@@ -238,15 +286,6 @@ function cmdSummary(rest: string[], json: boolean): number {
       summary.blocking_found = Math.max(summary.blocking_found, mergedOpen.length);
     }
   }
-  const reviewedTree = flag(rest, '--reviewed-tree');
-  if (reviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(reviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
-  const runStages = files.length ? evaluateRunStages({
-    ledgers: files,
-    workdir: process.cwd(),
-    ...(reviewedTree
-      ? { currentTree: `${reviewedTree} ${fs.realpathSync(process.cwd())}`, workdirClean: true }
-      : { base: flag(rest, '--base'), carryCheck: checkStageTreeCarry }),
-  }) : null;
   if (runStages) {
     summary.review_complete = runStages.review_complete;
     summary.review_tree = runStages.tree;
@@ -292,7 +331,6 @@ function cmdSummary(rest: string[], json: boolean): number {
       } catch (e) { return refuse('summary', 'REVIEW_SCOPE_LEDGER', (e as Error).message); }
     }
   }
-  const resolvedBase = resolveBaseBranch(process.cwd(), flag(rest, '--base'));
   let carriedFromTree = runStages?.review_complete && runStages.carried?.pass_from_tree ? runStages.carried.pass_from_tree.split(' ')[0] : undefined;
   if (!carriedFromTree && runStages?.review_complete && runStages.tree && !reviewedTree) {
     const reviewRows = logged.filter(r => r.skill === 'review' && Number.isSafeInteger(r.pass) && r.pass > 0);

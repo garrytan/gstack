@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "entryFile": "server.ts",
+  "revisionFlag": "--revision",
+  "omitColumnsFlag": "--omit-columns",
+  "defaultFilterFlag": "--default-filter",
+  "filterControl": {
+    "kind": "select",
+    "selectorTemplate": "#status-filter",
+    "defaultValue": "overdue"
+  },
+  "exportTriggerSelector": "#download-invoices-btn"
+}

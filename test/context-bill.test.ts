@@ -1397,7 +1397,7 @@ describe("--exact (opt-in measurement; offline here via an injected fetch)", () 
     });
     fs.rmSync(tmp, { recursive: true, force: true });
     expect(code).toBe(0);
-    expect(JSON.parse(stdout.text()).tokenSource).toBe("count_tokens (claude-opus-5-5)");
+    expect(JSON.parse(stdout.text()).tokenSource).toBe("count_tokens (claude-opus-5-6)");
   });
 
   it("refuses a walked file swapped for a FIFO instead of hanging", () => {

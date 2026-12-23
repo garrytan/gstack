@@ -6,6 +6,8 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { baseContainsHead, defaultBaseBranch, noDefaultBaseLine } from './default-base';
+import { resultLine } from './result-codes';
 import { spawnSync } from './spawn-sync';
 import {
   TEMPLATE_TAG_ERE,
@@ -286,11 +288,12 @@ function byteChunks(paths: readonly string[]): string[][] {
   return chunks;
 }
 
-function runGit(root: string, args: readonly string[]): string {
+function runGit(root: string, args: readonly string[], env?: NodeJS.ProcessEnv): string {
   const r = spawnSync('git', ['-c', 'core.quotePath=false', '--literal-pathspecs', '-C', root, ...args], {
     encoding: 'utf8',
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: GIT_MAX_BUFFER,
+    env,
   });
   return r.status === 0 ? (r.stdout ?? '') : '';
 }
@@ -304,22 +307,28 @@ function diffHasMarkup(diffText: string): boolean {
   return false;
 }
 
-export function detectTemplateFrontend(root: string, baseSha: string, headRef: string | undefined, candidates: readonly string[]): boolean {
+export function detectTemplateFrontend(
+  root: string,
+  baseSha: string,
+  headRef: string | undefined,
+  candidates: readonly string[],
+  env?: NodeJS.ProcessEnv,
+): boolean {
   if (!candidates.length || !baseSha) return false;
-  const mb = runGit(root, ['merge-base', baseSha, headRef || 'HEAD']).trim() || baseSha;
+  const mb = runGit(root, ['merge-base', baseSha, headRef || 'HEAD'], env).trim() || baseSha;
   const tplFiles = new Set<string>();
   const headPrefix = headRef ? `${headRef}:` : '';
   const mbPrefix = `${mb}:`;
 
   for (const chunk of byteChunks(candidates)) {
     const headHits = headRef
-      ? runGit(root, ['grep', '-l', '-z', '-E', '-e', TEMPLATE_TAG_ERE, headRef, '--', ...chunk])
-      : runGit(root, ['grep', '-l', '-z', '-E', '--untracked', '-e', TEMPLATE_TAG_ERE, '--', ...chunk]);
+      ? runGit(root, ['grep', '-l', '-z', '-E', '-e', TEMPLATE_TAG_ERE, headRef, '--', ...chunk], env)
+      : runGit(root, ['grep', '-l', '-z', '-E', '--untracked', '-e', TEMPLATE_TAG_ERE, '--', ...chunk], env);
     for (const raw of headHits.split('\0')) {
       if (!raw) continue;
       tplFiles.add(headPrefix && raw.startsWith(headPrefix) ? raw.slice(headPrefix.length) : raw);
     }
-    const baseHits = runGit(root, ['grep', '-l', '-z', '-E', '-e', TEMPLATE_TAG_ERE, mb, '--', ...chunk]);
+    const baseHits = runGit(root, ['grep', '-l', '-z', '-E', '-e', TEMPLATE_TAG_ERE, mb, '--', ...chunk], env);
     for (const raw of baseHits.split('\0')) {
       if (!raw) continue;
       tplFiles.add(raw.startsWith(mbPrefix) ? raw.slice(mbPrefix.length) : raw);
@@ -330,23 +339,23 @@ export function detectTemplateFrontend(root: string, baseSha: string, headRef: s
   const files = [...tplFiles];
   const range = headRef ? `${baseSha}...${headRef}` : mb;
   for (const chunk of byteChunks(files)) {
-    if (!headRef && runGit(root, ['ls-files', '--others', '--exclude-standard', '--', ...chunk]).trim()) return true;
-    const d = runGit(root, ['diff', '-U0', range, '--', ...chunk]);
+    if (!headRef && runGit(root, ['ls-files', '--others', '--exclude-standard', '--', ...chunk], env).trim()) return true;
+    const d = runGit(root, ['diff', '-U0', range, '--', ...chunk], env);
     if (diffHasMarkup(d)) return true;
   }
 
   for (const f of files) {
-    const oldSrc = runGit(root, ['show', `${mb}:${f}`]);
+    const oldSrc = runGit(root, ['show', `${mb}:${f}`], env);
     const oldLines = templateTaggedLines(oldSrc);
     let newSrc = '';
     if (headRef) {
-      newSrc = runGit(root, ['show', `${headRef}:${f}`]);
+      newSrc = runGit(root, ['show', `${headRef}:${f}`], env);
     } else {
       try { newSrc = fs.readFileSync(path.join(root, f), 'utf8'); } catch { newSrc = ''; }
     }
     const newLines = templateTaggedLines(newSrc);
     if (!oldLines.size && !newLines.size) continue;
-    const fd = runGit(root, ['diff', '-U0', range, '--', f]);
+    const fd = runGit(root, ['diff', '-U0', range, '--', f], env);
     if (diffTouchesTaggedLines(fd, oldLines, newLines)) return true;
   }
   return false;
@@ -376,6 +385,187 @@ export function formatScopeOutput(result: ScopeResult): { stdout: string; exitCo
     return { stdout: lines.join('\n') + '\n', exitCode: 2 };
   }
   return { stdout: lines.join('\n') + '\n', exitCode: 0 };
+}
+
+const NOT_BRANCH_RE = /^[0-9a-f]{7,64}$|[~^]|@\{|^[A-Z_]*HEAD$|^refs\//;
+
+function gitOut(cwd: string, args: string[], env: NodeJS.ProcessEnv, timeout = 30_000): { ok: boolean; stdout: string } {
+  const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 });
+  return { ok: r.status === 0, stdout: r.stdout ?? '' };
+}
+
+const GIT_PATH_LIST_MAX_BUFFER = 256 * 1024 * 1024;
+
+interface GitBufResult {
+  ok: boolean;
+  buf: Buffer;
+  enobufs: boolean;
+  error?: string;
+}
+
+function gitBuf(cwd: string, args: string[], env: NodeJS.ProcessEnv, timeout = 60_000, maxBuffer = GIT_PATH_LIST_MAX_BUFFER): GitBufResult {
+  const r = spawnSync('git', args, { cwd, env, timeout, maxBuffer });
+  const errCode = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  const enobufs = errCode === 'ENOBUFS';
+  if (r.error || r.status !== 0) {
+    const why = r.error ? (errCode ? `${errCode}: ${r.error.message}` : r.error.message) : `exit ${r.status ?? r.signal ?? 'unknown'}`;
+    return { ok: false, buf: Buffer.alloc(0), enobufs, error: why };
+  }
+  if (!r.stdout) return { ok: true, buf: Buffer.alloc(0), enobufs: false };
+  return { ok: true, buf: Buffer.isBuffer(r.stdout) ? r.stdout : Buffer.from(r.stdout), enobufs: false };
+}
+
+function emptyFlagsOutput(errorCode: string, comment: string): { stdout: string; exitCode: number } {
+  return {
+    stdout: [
+      'SCOPE_FRONTEND=false',
+      'SCOPE_BACKEND=false',
+      'SCOPE_PROMPTS=false',
+      'SCOPE_TESTS=false',
+      'SCOPE_DOCS=false',
+      'SCOPE_CONFIG=false',
+      'SCOPE_MIGRATIONS=false',
+      'SCOPE_API=false',
+      'SCOPE_AUTH=false',
+      `SCOPE_ERROR=${errorCode}`,
+      `# ${comment}`,
+      '',
+    ].join('\n'),
+    exitCode: 2,
+  };
+}
+
+/**
+ * Native twin of bin/gstack-diff-scope: resolves base, checks reachability and
+ * BASE_CONTAINS_HEAD, collects NUL-delimited changed paths, classifies them and
+ * runs the GST-1718 template-UI arm in-process (zero bash / nested bun spawns).
+ */
+export function runDiffScope(
+  args: readonly string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; maxPathBufferBytes?: number } = {},
+): { stdout: string; exitCode: number } {
+  const cwd = opts.cwd ?? process.cwd();
+  const env = opts.env ?? process.env;
+  let base = args[0] ?? '';
+  let noDefault = '';
+  if (!base) {
+    const found = defaultBaseBranch(cwd, undefined, env);
+    if (found.branch) base = found.branch;
+    else if (found.skipped) noDefault = noDefaultBaseLine(found.skipped);
+    else base = 'main';
+  }
+  const hasHeadFlag = args[1] === '--head';
+  const headRef = hasHeadFlag ? (args[2] ?? '') : '';
+  const mergedHead = Boolean(headRef && args[3] === '--merged');
+
+  const commit = (ref: string) => {
+    const r = gitOut(cwd, ['rev-parse', '--verify', '-q', `${ref}^{commit}`], env);
+    return r.ok ? r.stdout.trim() : '';
+  };
+  const sharesMergeBase = (a: string, b: string) => gitOut(cwd, ['merge-base', a, b], env).ok;
+  const remotes = gitOut(cwd, ['remote'], env).stdout.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+
+  if (base) {
+    const qualified = base.startsWith('origin/') || remotes.some(r => base.startsWith(`${r}/`));
+    if (!NOT_BRANCH_RE.test(base) && !qualified) {
+      const originRef = `refs/remotes/origin/${base}`;
+      if (commit(originRef) && sharesMergeBase(originRef, headRef || 'HEAD')) {
+        base = originRef;
+      }
+    }
+  }
+
+  if (!base) return emptyFlagsOutput('no_base', noDefault);
+
+  const isBranchName = (ref: string) => !/^refs\/|[~^]|@\{|(?:^|_)HEAD$|^[0-9a-f]{7,64}$/.test(ref);
+  const resolveBase = (ref: string, head: string): string => {
+    if (!isBranchName(ref)) return commit(ref);
+    const directRemote = commit(`refs/remotes/${ref}`);
+    if (directRemote) return directRemote;
+    const loc = commit(`refs/heads/${ref}`);
+    const order: string[] = [];
+    if (remotes.includes('origin')) order.push('origin');
+    if (loc) order.push(':local');
+    for (const r of remotes) if (r !== 'origin') order.push(r);
+    for (const entry of order) {
+      const sha = entry === ':local' ? loc : commit(`refs/remotes/${entry}/${ref}`);
+      if (sha && sharesMergeBase(sha, head)) return sha;
+    }
+    if (loc) return loc;
+    return commit(ref);
+  };
+
+  const baseSha = resolveBase(base, headRef || 'HEAD');
+  if (!baseSha) {
+    return emptyFlagsOutput('no_base', `base ref '${base}' is not resolvable — shallow checkout or missing fetch. Run: git fetch origin ${base}`);
+  }
+
+  if (!mergedHead && gitOut(cwd, ['merge-base', '--is-ancestor', headRef || 'HEAD', baseSha], env).ok) {
+    const why = baseContainsHead(cwd, base, headRef || 'HEAD', env);
+    if (why) return emptyFlagsOutput('base_contains_head', resultLine('gstack-diff-scope', 'BASE_CONTAINS_HEAD', why));
+  }
+
+  if (headRef || hasHeadFlag) {
+    if (!headRef || !commit(headRef)) {
+      return emptyFlagsOutput('no_head', `--head '${headRef}' is not a commit in this repository`);
+    }
+    if (!sharesMergeBase(baseSha, headRef)) {
+      return emptyFlagsOutput('no_merge_base', `'${base}' and '${headRef}' share no merge base`);
+    }
+  }
+
+  const pathMaxBuf = opts.maxPathBufferBytes ?? GIT_PATH_LIST_MAX_BUFFER;
+  const acc = createScopeAccumulator();
+  const feedNul = (buf: Buffer) => {
+    if (buf.length === 0) return;
+    let start = 0;
+    for (let i = 0; i < buf.length; i++) {
+      if (buf[i] === 0) {
+        if (i > start) acc.add(buf.subarray(start, i).toString('utf8'));
+        start = i + 1;
+      }
+    }
+    if (start < buf.length) acc.add(buf.subarray(start).toString('utf8'));
+  };
+
+  if (headRef) {
+    const committed = gitBuf(cwd, ['diff', '--no-renames', '-z', `${baseSha}...${headRef}`, '--name-only'], env, 60_000, pathMaxBuf);
+    if (!committed.ok) {
+      return emptyFlagsOutput('diff_failed', `git diff --name-only failed (${committed.error ?? 'unknown error'})`);
+    }
+    feedNul(committed.buf);
+  } else {
+    let committed = gitBuf(cwd, ['diff', '--no-renames', '-z', `${baseSha}...HEAD`, '--name-only'], env, 60_000, pathMaxBuf);
+    if (!committed.ok && !committed.enobufs) {
+      committed = gitBuf(cwd, ['diff', '--no-renames', '-z', baseSha, '--name-only'], env, 60_000, pathMaxBuf);
+    }
+    if (!committed.ok) {
+      return emptyFlagsOutput('diff_failed', `git diff --name-only failed (${committed.error ?? 'unknown error'})`);
+    }
+    feedNul(committed.buf);
+    const worktree = gitBuf(cwd, ['diff', '--no-renames', '-z', 'HEAD', '--name-only'], env, 60_000, pathMaxBuf);
+    if (!worktree.ok) {
+      if (worktree.enobufs || Boolean(commit('HEAD'))) {
+        return emptyFlagsOutput('diff_failed', `git diff HEAD --name-only failed (${worktree.error ?? 'unknown error'})`);
+      }
+    } else {
+      feedNul(worktree.buf);
+    }
+    const untracked = gitBuf(cwd, ['ls-files', '-z', '--others', '--exclude-standard'], env, 60_000, pathMaxBuf);
+    if (!untracked.ok) {
+      return emptyFlagsOutput('diff_failed', `git ls-files failed (${untracked.error ?? 'unknown error'})`);
+    }
+    feedNul(untracked.buf);
+  }
+
+  const res = acc.finish();
+  if (!res.flags.frontend && res.templateCandidates.length > 0 && baseSha) {
+    const root = gitOut(cwd, ['rev-parse', '--show-toplevel'], env).stdout.trim() || cwd;
+    if (detectTemplateFrontend(root, baseSha, headRef || undefined, res.templateCandidates, env)) {
+      res.flags.frontend = true;
+    }
+  }
+  return formatScopeOutput(res);
 }
 
 async function runCli(): Promise<number> {

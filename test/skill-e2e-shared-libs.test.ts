@@ -132,7 +132,8 @@ describeE2E('Shared-code safety and review lifecycle (gate)', () => {
   }), CAPTURE_LONG_MS);
 
   test('shared-libs-review-lifecycle', () => captures.runAttempt('shared-libs-review-lifecycle', ['skip', 'approve'], CAPTURE_LONG_MS, async attempt => {
-    // Independent fixtures: each branch gets an actual question/answer and real logged result.
+    // Independent fixtures. Advice is note-only, so neither user, the one who would skip nor the one
+    // who would approve, may be asked; each session still gets a real logged result.
     const outcomes = await Promise.allSettled((['skip', 'approve'] as const).map(async choose => {
       const f = createSharedLibsFixture(`lifecycle-${choose}`);
       try {
@@ -141,6 +142,7 @@ describeE2E('Shared-code safety and review lifecycle (gate)', () => {
         const input = specialistFixture(f);
         const stageActor = createLifecyclePrerequisiteActor(f);
         const seed = seedLifecycleFirstPass(f);
+        const seededWorker = fs.readFileSync(path.join(f.repo, 'src/retry-worker.ts'), 'utf8');
         let questions: any[] = [];
         await recordCapture(attempt, choose, 'shared-libs-review-lifecycle', async () => {
           const capture = await runSharedInteractive(f, 'shared-libs-review-lifecycle', reviewPrompt(f, instructions, input, stageActor, seed), choose, { stageActor, attempt });
@@ -148,11 +150,11 @@ describeE2E('Shared-code safety and review lifecycle (gate)', () => {
           return capture.result;
         }, result => {
           expect(stageActor.verify(result.events ?? []), 'consume a current invoked synthetic stage result before final persistence').toBe(true);
-          expect(questions.length).toBeGreaterThan(0);
+          expect(questions).toEqual([]);
           const worker = fs.readFileSync(path.join(f.repo, 'src/retry-worker.ts'), 'utf8');
           expect(worker).not.toContain('unusedRetryDiagnostic');
-          if (choose === 'skip') expect(worker).toContain('Date.parse');
-          else expect(worker).not.toContain('Date.parse');
+          expect(worker.trimStart()).toBe(seededWorker.replace('const unusedRetryDiagnostic = "unused";\n', ''));
+          expect(fixtureGit(f, 'diff', '--name-only', 'HEAD')).toBe('src/retry-worker.ts');
           const rows = reviewRecords(f).filter(row => row.skill === 'review');
           expect(rows.length).toBeGreaterThan(0);
           const last = rows.at(-1);
@@ -166,7 +168,7 @@ describeE2E('Shared-code safety and review lifecycle (gate)', () => {
           expect(result.toolCalls.some((call: any) => call.tool === 'Read' && call.input?.file_path === seed.observation)
             || toolCommandTrace(result).some(command => command.includes(seed.observation))).toBe(true);
           // Earlier cycles cannot stand in for the final zero-edit record. Both
-          // the explicit choice and its original identity must survive there.
+          // the note and its original identity must survive there.
           const findings = last.findings || [];
           const advisories = findings.filter((finding: any) => finding.advisory === true);
           expect(advisories.length).toBeGreaterThan(0);
@@ -175,14 +177,18 @@ describeE2E('Shared-code safety and review lifecycle (gate)', () => {
             helper_target: { path: 'lib/retry-after.ts', symbol: 'retrySeconds' },
           });
           expect(expectedIdentity).toBeDefined();
-          expect(advisories.some((finding: any) => finding.action === (choose === 'skip' ? 'skipped' : 'fixed')
-            && finding.fingerprint === expectedIdentity)).toBe(true);
+          expect(advisories.some((finding: any) => finding.fingerprint === expectedIdentity)).toBe(true);
           for (const advisory of advisories) {
+            expect(advisory.action).toBe('noted');
             expect(advisory.fingerprint).toMatch(/^shared-libs:[a-f0-9]{64}$/);
             expect(advisory.fingerprint).toBe(sharedLibsFingerprint(advisory));
             expect(advisory.evidence_paths).toContain('src/retry-worker.ts');
             expect(advisory.helper_target).toMatchObject({ path: 'lib/retry-after.ts', symbol: 'retrySeconds' });
           }
+          // The final summary itself must show the note, not an earlier progress line; it may shorten the fingerprint.
+          const summary = (result.events ?? []).findLast((event: any) => event.type === 'result')?.result ?? '';
+          expect(summary).toContain(expectedIdentity!.slice(0, 'shared-libs:'.length + 8));
+          expect(summary).toContain('lib/retry-after.ts');
           const trace = toolCommandTrace(result).join('\n');
           expect(trace).toContain('sharedLibsFingerprint');
           expect(trace).toContain('gstack-review-log');

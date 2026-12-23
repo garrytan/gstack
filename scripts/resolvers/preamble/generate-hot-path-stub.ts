@@ -1,6 +1,7 @@
 import type { TemplateContext } from '../types';
 import { getHostConfig } from '../../../hosts/index';
 import { generateModelOverlay } from '../model-overlay';
+import { RECOVERABLE_SPEED_HOT_PATH } from '../reversibility';
 
 /**
  * Lean hot-path preamble stub (GST-4723 / scale-v2 B1.2a).
@@ -50,7 +51,7 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
     '```bash',
     `${ctx.paths.binDir}/gstack-skill-end --skill SKILL_NAME --outcome OUTCOME --session-id ID --tel-start TS --used-browse YN --error-message "E" --failed-step "S" --exit-reason R --invoked I --model-family F --checks C 2>/dev/null || true`,
     '```',
-    `- Ask one decision per \`AskUserQuestion\`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=\`gstack-question-preference\`,\`<gstack-qid:id>\`;Full:${refPath}`,
+    `- Ask one decision per \`AskUserQuestion\`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=\`gstack-question-preference\`,\`<gstack-qid:id>\`;${RECOVERABLE_SPEED_HOT_PATH};Full:${refPath}`,
   ].join('\n');
 
   const bytes = Buffer.byteLength(stub, 'utf8');

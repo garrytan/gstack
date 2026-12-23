@@ -16,7 +16,7 @@
 # before that record existed still has, is stable when team_mode is true and
 # main otherwise, so an existing install keeps the branch it followed.
 # GSTACK_UPDATE_CHANNEL overrides the config (tests, a one-off command, Capy
-# sessions: bin/gstack-capy-session pins main). Any other value counts as auto.
+# sessions: bin/gstack-capy-session defaults to stable). Any other value counts as auto.
 #
 # Functions (never fail; a broken config means main, the behaviour before
 # channels existed):
@@ -68,9 +68,7 @@ gstack_update_channel_missing() {
 }
 
 # A state root (or the legacy ~/.gstack) that holds a setup marker or a config
-# is an existing install: it keeps auto, so nothing changes under it. A Capy
-# machine (CAPY_MACHINE_CONFIG or ~/.capy/system, as bin/gstack-capy-install
-# detects it) records main, even for a ./setup run outside a Capy session. A contributor checkout keeps
+# is an existing install: it keeps auto, so nothing changes under it. A contributor checkout keeps
 # auto too: gstack.contributor (bin/dev-setup) or GSTACK_CONTRIBUTOR=1, CI, a
 # checkout that is not its own git repository, a detached HEAD, a branch other
 # than origin's default, no upstream, or commits the upstream does not have.
@@ -80,7 +78,6 @@ gstack_update_channel_initial() {
     [ -e "$_uc_m" ] && return 0
   done
   case "${GSTACK_UPDATE_CHANNEL:-}" in stable|main) printf '%s set by GSTACK_UPDATE_CHANNEL at install\n' "$GSTACK_UPDATE_CHANNEL"; return 0 ;; esac
-  if [ -n "${CAPY_MACHINE_CONFIG:-}" ] || [ -d "$HOME/.capy/system" ]; then printf 'main Capy machine: crews follow every merge\n'; return 0; fi
   if [ "${GSTACK_CONTRIBUTOR:-}" = 1 ] || [ "$(git -C "$_uc_dir" config --bool --get gstack.contributor 2>/dev/null)" = true ]; then
     printf 'auto contributor checkout: gstack.contributor is set\n'; return 0
   fi

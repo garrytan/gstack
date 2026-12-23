@@ -334,8 +334,7 @@ overshoot is bounded by the misprojection of work admitted before the stop.
 **Fix.** The run ended status=incomplete with a resumable record. Before resuming or asking
 for a raise, audit what spend bought against existing receipts, prior findings (including
 triaged notes), CI status, and remaining commitments, and diagnose any underlying defect
-or waste first (deferring any fix that needs additional budget until authorized resume). Under a crew, routine in-scope engineering cap adjustments within crew share
-belong to the Captain (and crew share gaps go to the workflow/org orchestrator), never an
+or waste first (deferring any fix that needs additional budget until authorized resume). Under a crew, explicit non-owner cap adjustments belong to the Captain, never an
 owner picker; escalate to the owner only for an explicit owner-set cap or restriction,
 external spend, or another owner-only hold (or when running without a Captain). Run the
 printed `RECOVER:` line through the supported resume command with
@@ -639,6 +638,23 @@ not written.
 
 **Fix.** Fix the findings file, not the claim, and log again. Omit the claimed
 fields and let the row be derived from the file.
+
+<a id="review-hybrid-findings-refused"></a>
+### `REVIEW_HYBRID_FINDINGS_REFUSED`
+
+**Meaning.** `gstack-review-log` was invoked with `--findings <file>` while the JSON payload also carried non-empty inline `findings`. Combining both creates a hybrid derived row that downstream convergence and receipt verification reject, so the write is refused immediately without consuming the start token. **Fix.** Omit inline `findings` when passing `--findings <file>` (or remove `--findings` to log inline findings) and retry with the same `--finish <token>`.
+
+<a id="review-finish-token-missing"></a>
+### `REVIEW_FINISH_TOKEN_MISSING`
+
+**Meaning.** `gstack-review-log` received a completed `/ship` review row
+(`skill: "review"`, `via: "ship"`, `completed: true`) without a `--finish <token>`
+argument. Without the matching start token from `gstack-review-log --start review`,
+the logger cannot bind the reviewed working tree, which would leave an uncaptured
+row that breaks convergence verification and Step 11.5. Nothing was written.
+
+**Fix.** Pass `--finish <token>` using the UUID printed by `gstack-review-log --start review`
+(or stored in `pass-manifest.json` under `log_starts`) and rerun `gstack-review-log`.
 
 <a id="gate-rev-stale"></a>
 ### `GATE_REV_STALE`
@@ -2828,10 +2844,11 @@ origin cannot be reached, from its local stable ref and release tags.
 ### `PUSH_REFUSED`
 
 **Meaning.** `gstack-ship-release push` stopped before `git push` ran and
-ended with `PUSH: failed reason=PUSH_REFUSED`: a usage error, HEAD on another
+ended with `PUSH: failed reason=PUSH_REFUSED`: an unattended session (`GSTACK_SESSION_KIND=unattended`), a usage error, HEAD on another
 branch than Step 1 saved, the unanswered one-time pre-push offer, open gate
 findings on a ready PR, sealed output, the early secrets scan, the pre-push
-guards, or a never-pushed branch name that is not plain words. Nothing was
+guards, a secret in the branch name, or an invalid
+`.gstack/plain-titles.json`. Nothing was
 pushed. [The push line](../../docs/unattended.md#push-line).
 
 **Fix.** Follow the `STOP:` line printed just above it, then rerun
@@ -2866,8 +2883,8 @@ Nothing was pushed.
 
 **Fix.** Repair the cause git printed in the `STOP:` line, repeat Step 16
 (even when the content is unchanged), then rerun push. Never bypass a failed
-guard. When the step budget ran out, wait for the pre-push hook to exit (only
-git was stopped), then rerun push with a larger `--step-timeout`.
+guard. When the step budget ran out, git and its pre-push hook were stopped;
+rerun push with a larger `--step-timeout`.
 
 <a id="queue-not-ready"></a>
 ### `QUEUE_NOT_READY`
@@ -4657,14 +4674,24 @@ when reading the branch round ledger throws. Once a PR is open,
 in `lib/pr-review-history.ts`), falling back to the branch ledger if history
 fails (or `first (history unavailable: …)` when neither has recorded rounds),
 where `read-only` is a historical PR-body route label only, not permission for
-a third automated review pass (still refused at dispatch with `PR_ROUND_CAP`).
+a third automated review pass (still refused at dispatch with `PR_ROUND_CAP`
+without exact-HEAD owner authorization).
 
 **Fix.** Do not restart `/gstack-ship` with a fresh `--run` ID or edit files
 to bypass the cap: editing after review invalidates exact-revision clean credit
 without resetting round counts. Escalate to the lane's Captain or owner to
-decide whether to park or ship with explicit disposition. There are no round grants (GST-3562 part 4), so this
-never triggers an owner ask for another review round
-([review-policy.md](../../docs/review-policy.md#rounds-per-pull-request)). An open non-gate blocking finding still needs a ruled note via
+decide whether to park, authorize one non-mutating read-only final verification
+review of the exact clean committed `HEAD`, or ship with explicit disposition.
+There are no round grants (GST-3562 part 4), so this never triggers an owner ask
+for another fix round
+([review-policy.md](../../docs/review-policy.md#rounds-per-pull-request)). When
+a clean committed `HEAD` qualifies for read-only verification and lacks only
+owner authorization, `HUMAN_DISPOSITION_REQUIRED` prints the exact command:
+`gstack-approvals add --ask "Authorize one read-only final verification review at <HEAD>" --scope "read_only_review <HEAD>" --words "<owner exact words>" --by "<owner>" --outcome approved`.
+That approval admits one non-mutating full review bound to that exact `HEAD`
+and clean working tree without resetting fix-round counts (no fix round follows
+it; dirty trees, wrong-HEAD approvals, `--by gstack`, same-head unruled
+blockers, and hard permanent stop locks still fail closed). An open non-gate blocking finding still needs a ruled note via
 `gstack-approvals rule` to ship (a gate finding carrying a `gate_id` is never
 closed by `rule` and requires `gstack-approvals gate` with the owner's words,
 [gate dispositions](../../docs/ship-policy.md#gate-dispositions)): the Captain
@@ -4933,7 +4960,7 @@ of `arms:`, `inputs:`, `prompt:`, `panel:`, `report:`, `masking:`, `install:`
 or `audit:` (or says `none` for one of the last three), lists an arm that
 is not a `<model>#no-gstack` Arms line, or leaves a model in the comparison
 without its own no-gstack arm. Arms match on whole identities, so
-`claude-opus-5#no-gstack` does not cover `claude-opus-5-5`.
+`claude-opus-5#no-gstack` does not cover `claude-opus-5-6`.
 
 **Fix.** Add one `<model>#no-gstack` line per model under `## Arms`, list them
 on the `arms:` line, and fill the other keys: the same inputs, a plain
@@ -5147,7 +5174,7 @@ each arm and run it. The rule is in
 twice, so two arms would share one set of pilot attempts.
 
 **Fix.** Give each arm its own identity: `<model>` or `<model>#<loadout>`, for
-example `claude-opus-5-5` and `claude-opus-5-5#no-gstack`. Nothing was
+example `claude-opus-5-6` and `claude-opus-5-6#no-gstack`. Nothing was
 reserved.
 
 <a id="eval-price-missing"></a>
@@ -5631,10 +5658,37 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 
 **Meaning.** A rerun of `run` found a run record whose VM the Ubicloud API could not check (an answer other than 200 or 404), so it refused to start a second VM that would leave the first one billing. Nothing was created. **Fix.** Rerun once the API answers.
 
+<a id="review-records-missing"></a>
+### `REVIEW_RECORDS_MISSING`
+
+**Meaning.** Each machine keeps its own review log, and an empty log does not mean nothing was found. A receipt lists the reviews behind it. `gstack-ship-receipt write` refuses when a review the pull request's receipt lists isn't in this machine's log, or when no finished review is on record for a change that needs one. `gstack-ship-receipt verify`, `gstack-ship-queue ready`, `verify --pin` and `land` refuse such a receipt with the same explanation, and one from a version that didn't list its reviews. A docs-only change that needs no reviewer, or one the hosting service reviewed, needs none on record.
+
+**Fix.** Run `/gstack-ship` again on the machine where the reviews ran, or review the change again on this one. One complete, clean review of the exact commit here replaces the pull request's receipt, so the change isn't stuck when the first machine is gone; a review by one reader, of part of the change, or unfinished doesn't. For a change nobody reviewed because undoing it puts everything back, run `gstack-ship-receipt write` with `--not-reviewed "<how to undo it>"`: the receipt, `ready`, `verify` and `land` then say `NOT REVIEWED: can be undone`. That is refused once a review of the branch has started.
+
 <a id="receipt-review-incomplete"></a>
 ### `RECEIPT_REVIEW_INCOMPLETE`
 
 **Meaning.** One or more mandatory review stages (such as security, red-team, targeted, or voices) are incomplete on the current tree. Bound functional or correctness stages stay valid for that exact tree, but the overall review remains explicitly `INCOMPLETE` and `gstack-ship-receipt write` refuses to emit a substitute receipt. **Fix.** Inspect unresolved stages with `gstack-review-dispatch stage-status --ledger <ledger> --manifest <manifest>`, resume only each unresolved stage on the exact unchanged tree with `gstack-review-dispatch resume --manifest <manifest> --reader <reader>`, collect and judge its output, verify clean, then rerun `gstack-ship-receipt write`.
+
+<a id="crossfire-flag-invalid"></a>
+### `CROSSFIRE_FLAG_INVALID`
+
+**Meaning.** An invalid or unknown flag or value was passed to `gstack-autoplan` (`--ambition`, `--crossfire`, `--seat`, or an unrecognized option). **Fix.** Pass `--ambition narrow|standard|ambitious`, `--crossfire auto|1|2|3|off`, `--seat seat-0|seat-1|seat-2` (or `native|outside`), and run `gstack-autoplan --help` to inspect supported flags.
+
+<a id="crossfire-coverage-degraded"></a>
+### `CROSSFIRE_COVERAGE_DEGRADED`
+
+**Meaning.** Fewer distinct model families completed the Adaptive Crossfire panel than planned (for example an unavailable or failed seat, offline mode, disabled outside reviews, or a 2-family roster on a 3-seat high-risk change). Consensus never marks findings `confirmed` with fewer than two distinct families, and high-risk changes surface an explicit approval-gate acknowledgment item. **Fix.** Inspect `CROSSFIRE_COVERAGE:`, configure another distinct model family or rerun the missing seat, or explicitly acknowledge the reduced coverage at the approval gate.
+
+<a id="prior-art-check-failed"></a>
+### `PRIOR_ART_CHECK_FAILED`
+
+**Meaning.** A Deep-tier `/autoplan` run (`next` or `revise`) detected invalid Phase 0.25 prior-art verification or Q4 attribution rows inside `## Prior art & build-vs-reuse` (for example a search snippet or failed fetch claimed `verified_live`, an unmerged/draft PR cited as a spec, a wrong-branch or missing `default_branch` license check, an invalid Q4 `Origin`, missing `Unchanged (justified)`, or headline/table count mismatch). **Fix.** Update the flagged rows inside `## Prior art & build-vs-reuse` (placed inside `## Implementation plan`), run `gstack-autoplan prior-art check --plan <file>` until `status=ok`, and rerun `gstack-autoplan next` or `revise`.
+
+<a id="autoplan-internal"></a>
+### `AUTOPLAN_INTERNAL`
+
+**Meaning.** `gstack-autoplan` encountered an unexpected internal error during command execution. **Fix.** Inspect the printed error detail and `attempts.jsonl`, resume from the last checkpoint (`gstack-autoplan resume --from <checkpoint>`) if needed, and report the minimal repro.
 
 <a id="stage-resume-stale-tree"></a>
 ### `STAGE_RESUME_STALE_TREE`

@@ -79,6 +79,8 @@ on:
       - 'bin/gstack-host-renders.sh'
       - 'bin/gstack-migrate-claude-code'
       - 'bin/gstack-settings-hook'
+      - 'bin/gstack-settings-hook-runner.ts'
+      - 'bin/gstack-settings-hook-core.ts'
       - 'bin/gstack-relink'
       - 'bin/gstack-harness'
       - 'scripts/preflight-codex-overlap.ts'
@@ -104,41 +106,11 @@ env:
   BUN_CONFIG_HTTP_IDLE_TIMEOUT: '30'
 
 jobs:
-  # Trunk Dynamic CI, LEARNING ONLY (GST-1847; free-tests.yml has the full
-  # rationale). Trunk records whether it would have run or skipped windows-setup and held-install-journey
-  # on same-repository pull requests; every job still runs. Trunk keys verdicts
-  # by workflow file, so each observed workflow carries its own observer. No job
-  # needs it, no condition reads it and it exports no outputs, so a mode change
-  # in Trunk's dashboard cannot skip anything. It checks out nothing, runs no
-  # pull-request code, holds no GITHUB_TOKEN scopes, never fails the run, and
-  # skips fork pull requests, pushes and dispatches. docs/TESTING_INTERNALS.md.
-  trunk-dynamic-ci:
-    name: Trunk Dynamic CI (learning only, windows-setup-e2e)
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    continue-on-error: true
-    permissions: {}
-    env:
-      TRUNK_API_TOKEN: ${{ secrets.TRUNK_API_TOKEN }}
-    steps:
-      - name: Record Trunk's verdicts for the Windows setup and held-install jobs (nothing reads them)
-        if: env.TRUNK_API_TOKEN != ''
-        timeout-minutes: 3
-        continue-on-error: true
-        uses: trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef # v0.1.13
-        env:
-          TRUNK_DISABLE_TELEMETRY: 'true'
-        with:
-          token: ${{ env.TRUNK_API_TOKEN }}
-          job-keys: windows-setup,windows-setup-recovery,held-install-journey,held-install-trial,held-install-later-release
-          github-token: ''
-          enable-annotation: 'true'
-
   windows-scope:
+    name: windows-setup-scope
     # The paths filter above starts this workflow; this job decides whether
     # the Windows jobs run. A workflow_dispatch run always runs them.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       install: ${{ steps.scope.outputs.install }}
@@ -203,6 +175,8 @@ jobs:
           bin/gstack-host-renders.sh
           bin/gstack-migrate-claude-code
           bin/gstack-settings-hook
+          bin/gstack-settings-hook-runner.ts
+          bin/gstack-settings-hook-core.ts
           bin/gstack-relink
           bin/gstack-harness
           scripts/preflight-codex-overlap.ts

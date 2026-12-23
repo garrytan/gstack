@@ -1,14 +1,21 @@
 import * as fs from 'node:fs';
+import { isRetiredReader } from './code-reviewers';
 import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
 import { locate, readRecord } from './approval-record';
+import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './lab-provenance';
+import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
+import { findingBlocks, hydrateRowFindings } from './review-finding-state';
+import { resolveStateRoot } from './state-root';
 import { promptHash } from './review-brief-check';
-import { rank, readLedger, verify } from './review-ledger';
+import { dedupeVerifiedCleanPassRows, resolveEffectiveRunDir } from './review-exact-head-clearing';
+import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, normalizeRetryParent, rank, readLedger, verify, type ClassifiedLedger, type ClassifiedOutput, type LedgerEvent } from './review-ledger';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
-import { fingerprintAliases, ruledNotes } from './ruled-notes';
+import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
+import { fingerprintAliases, ruledNotes, shiftedRulings } from './ruled-notes';
 import { runScriptSync } from './script-invocation';
 import { readRunRecord } from './ship-run-record';
 
@@ -37,13 +44,8 @@ function resolveRowFindings(row: Row, derivedFindings?: readonly Row[]): { rows:
   if (inline.length > 0 || row.status_source !== 'derived' || typeof row.findings_file !== 'string') {
     return { rows: inline, derived: row.status_source === 'derived' };
   }
-  try {
-    const read = readJsonl(row.findings_file);
-    if (read.errors.length) return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is malformed` };
-    return { rows: read.rows, derived: true };
-  } catch {
-    return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is unreadable` };
-  }
+  const h = hydrateRowFindings(row, { stateRoot: resolveStateRoot(process.env), cwd: process.cwd(), verifySha256: true });
+  return h.ok ? { rows: h.findings, derived: true } : { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: ${h.detail}` };
 }
 
 function scalarProblem(row: Row, derivedFindings?: readonly Row[]): string | undefined {
@@ -130,6 +132,140 @@ function parseTreeSha(value: unknown): string {
   return TREE_SHA.test(sha) ? sha : '';
 }
 
+type PassLedgerEntry = { passNum: number; dirName: string; rowTree: unknown; events: LedgerEvent[]; classified: ClassifiedLedger };
+
+function eventTreeMatches(eventTree: string, rowTree: unknown, carriedPair: ReadonlySet<string> | null): boolean {
+  return typeof rowTree === 'string' && TREE_SHA.test(rowTree) && !!eventTree && (
+    eventTree === rowTree || (!!carriedPair && carriedPair.has(rowTree) && carriedPair.has(eventTree))
+  );
+}
+
+function parseSlice(reader: string): { base: string; index: number; total: number } | null {
+  const m = /^(.*)#([1-9]\d*)\/([1-9]\d*)$/.exec(reader);
+  if (!m) return null;
+  const index = Number(m[2]), total = Number(m[3]);
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(total) || total < 2 || index > total) return null;
+  return { base: m[1]!, index, total };
+}
+
+function stripSliceSuffix(reader: string): string {
+  const k = reader.indexOf('#');
+  return k >= 0 ? reader.slice(0, k) : reader;
+}
+
+function sliceSuffixOf(reader: string): string {
+  const k = reader.indexOf('#');
+  return k >= 0 ? reader.slice(k) : '';
+}
+
+function splitRetryMatchesTarget(
+  self: PassLedgerEntry,
+  other: PassLedgerEntry,
+  epIdx: number,
+  targetReader: string,
+  targetEpAt: number,
+  requireRetry: boolean,
+  targetAt: number,
+  allowEqualAt: boolean,
+): boolean {
+  const cand = other.classified.episodes[epIdx]!;
+  const eventMs = (entry: PassLedgerEntry, atIdx: number) =>
+    typeof entry.events[atIdx]?.at === 'string' ? Date.parse(entry.events[atIdx]!.at as string) : NaN;
+  const candMs = eventMs(other, cand.at);
+  if (!Number.isFinite(candMs) || !(allowEqualAt ? candMs >= targetAt : candMs > targetAt)) return false;
+  if (cand.reader === targetReader) return !requireRetry;
+  if (!mayBeUnavailable(targetReader) || !mayBeUnavailable(cand.reader)) return false;
+  const suffix = sliceSuffixOf(targetReader);
+  if (sliceSuffixOf(cand.reader) !== suffix) return false;
+  if (!cand.retryOf) return true;
+  const seen = new Set<string>([`${other.dirName}:${cand.at}`]);
+  let curEntry = other;
+  let cur = cand;
+  let curMs = candMs;
+  while (cur.retryOf) {
+    const parentReader = normalizeRetryParent(cur.retryOf, suffix);
+    if (!parentReader) return false;
+    if (parentReader === targetReader) return true;
+    let parentEntry: PassLedgerEntry | undefined;
+    let parentEp: typeof cand | undefined;
+    let parentMs = NaN;
+    for (const src of curEntry === other ? [other, self] : [self]) {
+      const eps = src.classified.episodes;
+      for (let k = eps.length - 1; k >= 0; k--) {
+        const ep = eps[k]!;
+        if (ep.reader !== parentReader) continue;
+        if (src === curEntry && ep.at >= cur.at) continue;
+        if (src === self && ep.at <= targetEpAt) continue;
+        const ms = eventMs(src, ep.at);
+        const afterTarget = src === self ? (Number.isFinite(ms) && ms >= targetAt) : (Number.isFinite(ms) && (allowEqualAt ? ms >= targetAt : ms > targetAt));
+        const beforeCur = src === curEntry ? true : (Number.isFinite(ms) && ms <= curMs);
+        if (!afterTarget || !beforeCur) continue;
+        parentEntry = src; parentEp = ep; parentMs = ms;
+        break;
+      }
+      if (parentEp) break;
+    }
+    if (!parentEntry || !parentEp) return false;
+    const key = `${parentEntry.dirName}:${parentEp.at}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    curEntry = parentEntry;
+    cur = parentEp;
+    curMs = parentMs;
+  }
+  return false;
+}
+
+function supersededAcrossLedgers(
+  entries: readonly PassLedgerEntry[],
+  selfIdx: number,
+  co: ClassifiedOutput,
+  carriedPair: ReadonlySet<string> | null,
+): boolean {
+  if (co.kind !== 'unavailable' && co.kind !== 'refusal' && co.kind !== 'quarantined' && co.kind !== 'not_reviewed') return false;
+  const self = entries[selfIdx]!;
+  const targetReader = co.reader;
+  const targetBase = stripSliceSuffix(targetReader);
+  const targetIsOutside = mayBeUnavailable(targetReader);
+  const targetAt = typeof co.renderAtIso === 'string' ? Date.parse(co.renderAtIso) : NaN;
+  const allowSamePass = co.kind === 'unavailable' || (co.kind === 'refusal' && co.cyberPolicy && targetIsOutside);
+  const requireRetry = co.cyberPolicy || co.kind === 'refusal';
+  const laterPassSlices = new Map<string, Set<number>>();
+  for (let i = 0; i < entries.length; i++) {
+    if (i === selfIdx) continue;
+    const other = entries[i]!;
+    const isLaterPass = other.passNum > self.passNum;
+    const isSamePassSibling = allowSamePass && other.passNum === self.passNum && other.dirName !== self.dirName && Number.isFinite(targetAt);
+    if (!isLaterPass && !isSamePassSibling) continue;
+    const allowEqualAt = self.dirName === `p${self.passNum}` && other.dirName === `p${self.passNum}-voices`;
+    for (let epIdx = 0; epIdx < other.classified.episodes.length; epIdx++) {
+      const ep = other.classified.episodes[epIdx]!;
+      const laterRetriedSlice = isLaterPass && targetIsOutside && !ep.quarantined && ep.mismatched === 0 && !ep.blockedValid && !ep.cancelValid
+        && (ep.refusalRetried || (ep.unavailable && ep.retriedClean));
+      if (!ep.clean && !laterRetriedSlice) continue;
+      if (!eventTreeMatches(parseTreeSha(other.events[ep.at]?.tree), other.rowTree, carriedPair)) continue;
+      if (isLaterPass) {
+        const matchesTarget = targetIsOutside ? mayBeUnavailable(ep.reader) : stripSliceSuffix(ep.reader) === targetBase;
+        if (!matchesTarget) continue;
+        if (!ep.reader.includes('#')) {
+          if (ep.clean) return true;
+          continue;
+        }
+        const slice = parseSlice(ep.reader);
+        if (!slice) continue;
+        const sliceKey = `${other.passNum}\0${slice.base}\0${slice.total}`;
+        let indices = laterPassSlices.get(sliceKey);
+        if (!indices) { indices = new Set(); laterPassSlices.set(sliceKey, indices); }
+        indices.add(slice.index);
+        if (indices.size === slice.total) return true;
+        continue;
+      }
+      if (splitRetryMatchesTarget(self, other, epIdx, targetReader, co.episodeAt, requireRetry, targetAt, allowEqualAt)) return true;
+    }
+  }
+  return false;
+}
+
 function bindingProblem(row: Row, tree: string | readonly string[], allowOpen = false) {
   const b = row.review_binding;
   if (row.completed !== true) return missing;
@@ -154,7 +290,7 @@ function hasJudgedBlockers(judgedFile: string): boolean {
   }
   return read.rows.some(j => {
     const r = rank(j.severity);
-    if (r === null || r >= 4 || j.blocking === true) return true;
+    if (r === null || r >= 4 || findingBlocks(j)) return true;
     if (j.duplicate_of !== undefined && j.duplicate_of !== null) {
       if (typeof j.duplicate_of !== 'string') return true;
       const target = byId.get(j.duplicate_of);
@@ -286,28 +422,25 @@ function proveLegacy(input: RunInput, row: Row) {
 }
 
 function hardProblem(loop: Row): string | undefined {
+  if (Array.isArray(loop.findings_unread) && loop.findings_unread.length > 0) return `${ambiguous}: ${loop.findings_unread[0]}`;
   if (loop.unrecorded !== undefined && loop.unrecorded !== 0) return `${omitted}: unrecorded=${loop.unrecorded}`;
   if (loop.stale_stages?.length) return mismatch;
   if (loop.blocked || loop.review_complete === false || loop.incomplete_stages?.length) return incomplete;
   if (loop.refusal) return String(loop.refusal);
 }
 
-function dedupePassRows(rows: Row[]): Row[] {
-  const byKey = new Map<string, Row>();
-  rows.filter(r => r.skill === 'review').forEach((r, i) => {
-    const head = r.commit_full ?? r.commit;
-    const key = head ? JSON.stringify([r.pass ?? null, head, r.review_binding?.started_at ?? r.timestamp ?? '']) : `#${i}`;
-    if (byKey.has(key)) byKey.delete(key);
-    byKey.set(key, r);
-  });
-  return [...byKey.values()];
+function dedupePassRows(rows: Row[], runDirReal?: string): Row[] {
+  return dedupeVerifiedCleanPassRows(rows, { runDirReal, keyByChannel: true });
 }
 
 export function evaluateReviewRun(input: RunInput) {
-  const { summary, rows } = input;
+  const { summary } = input;
+  const rows = input.rows.filter(r => isAuthoritativeForChannel(r));
   const loopRows = rows.filter(r => r.skill === 'review' || r.skill === 'review-fix-check' || r.skill === 'adversarial-review');
-  const passes = dedupePassRows(rows);
-  const problem = loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
+  const runDirReal = resolveEffectiveRunDir(input.run, input.files);
+  const passes = dedupePassRows(rows, runDirReal);
+  const unreadRow = rows.find(r => typeof r.findings_unread === 'string' && r.findings_unread.trim().length > 0);
+  const problem = (unreadRow ? `${ambiguous}: ${unreadRow.findings_unread}` : undefined) ?? loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
   if (problem) return { refusal: problem };
   if (!passes.length) {
     if (input.citationVerified && !input.unlogged.length && !(summary.unbound?.length)) return { mode: 'strict' as const };
@@ -344,21 +477,77 @@ export function evaluateReviewRun(input: RunInput) {
     if (gap) return { refusal: gap };
     const carriedPair = allowedTrees.length === 2 ? new Set(allowedTrees) : null;
     const voidedDirs = new Set((summary.voided ?? []).map(v => /^pass ([^:]+):/.exec(v)?.[1]).filter((s): s is string => !!s));
+    const seenFiles = new Map<string, string>();
+    const entries: PassLedgerEntry[] = [];
     for (const file of input.files) {
-      const dirName = path.basename(path.dirname(path.resolve(file)));
+      const resolved = path.resolve(file);
+      const dirName = path.basename(path.dirname(resolved));
       if (voidedDirs.has(dirName)) continue;
-      const n = /^p(\d+)(?:-voices)?$/.exec(dirName)?.[1];
-      if (!n) continue;
-      const matching = passes.filter(r => r.pass === Number(n));
+      const canonicalMatch = /^p([1-9]\d*)(?:-voices)?$/.exec(dirName);
+      if (!canonicalMatch) {
+        if (/^p\d+(?:-voices)?$/.test(dirName)) return { refusal: ambiguous };
+        continue;
+      }
+      const n = canonicalMatch[1]!;
+      const canonical = canonicalPath(resolved);
+      const prevDir = seenFiles.get(canonical);
+      if (prevDir !== undefined) {
+        if (prevDir !== dirName) return { refusal: ambiguous };
+        continue;
+      }
+      seenFiles.set(canonical, dirName);
+      const passNum = Number(n);
+      const matching = passes.filter(r => r.pass === passNum);
       if (matching.length !== 1) return { refusal: ambiguous };
-      const rowTree = matching[0]!.review_binding?.start_wtree;
-      for (const e of readLedger(file)) {
+      const events = readLedger(file);
+      entries.push({ passNum, dirName, rowTree: matching[0]!.review_binding?.start_wtree, events, classified: classifyLedgerEvents(events) });
+    }
+    for (let i = 0; i < entries.length; i++) {
+      const { rowTree, events, classified } = entries[i]!;
+      for (let idx = 0; idx < events.length; idx++) {
+        const e = events[idx]!;
         if (e.event !== 'rendered' && e.event !== 'output') continue;
+        if (isRetiredReader(String(e.reader)) && classified.outputs.get(idx)?.kind !== 'reviewed') continue;
+        if (e.event === 'output') {
+          const isUnavailable = e.unavailable !== undefined && e.unavailable !== null && e.unavailable !== false;
+          const isRefusal = e.blocked_kind === 'returned_refusal';
+          const co = classified.outputs.get(idx);
+          if (co?.kind !== 'reviewed') {
+            const hasTreeFields = e.tree !== undefined || e.reported_tree !== undefined || e.tree_ok !== undefined;
+            if (isUnavailable && hasTreeFields) return { refusal: mismatch };
+            if (isRefusal && hasTreeFields && (!eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair) || e.reported_tree !== e.tree || e.tree_ok === false)) {
+              return { refusal: mismatch };
+            }
+            if (!co || co.kind === 'invalid') {
+              if (!isUnavailable && !isRefusal && (!eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair) || e.reported_tree !== e.tree || e.tree_ok === false)) {
+                return { refusal: mismatch };
+              }
+              return { refusal: incomplete };
+            }
+            if (co.kind === 'voided_replaced' || co.kind === 'superseded_quarantined') {
+              if (e.tree !== undefined && !eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair)) return { refusal: mismatch };
+              if (co.kind === 'superseded_quarantined' && e.review === true && (!eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair) || e.reported_tree !== e.tree || e.tree_ok === false)) {
+                return { refusal: mismatch };
+              }
+              continue;
+            }
+            if (co.kind === 'superseded_unavailable' || co.kind === 'superseded_refusal') continue;
+            if (co.kind === 'not_reviewed' && (!eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair) || e.reported_tree !== e.tree || e.tree_ok === false)) {
+              return { refusal: mismatch };
+            }
+            if (co.kind === 'quarantined') {
+              if (e.tree !== undefined && !eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair)) return { refusal: mismatch };
+              if (e.review === true && (!eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair) || e.reported_tree !== e.tree || e.tree_ok === false)) {
+                return { refusal: mismatch };
+              }
+            }
+            if (supersededAcrossLedgers(entries, i, co, carriedPair)) continue;
+            return { refusal: incomplete };
+          }
+        }
         const eventTree = parseTreeSha(e.tree);
-        const treeOk = typeof rowTree === 'string' && TREE_SHA.test(rowTree) && !!eventTree && (
-          eventTree === rowTree || (!!carriedPair && carriedPair.has(rowTree) && carriedPair.has(eventTree))
-        );
-        if (!treeOk || (e.event === 'output' && e.reported_tree !== e.tree)) return { refusal: mismatch };
+        const treeOk = eventTreeMatches(eventTree, rowTree, carriedPair);
+        if (!treeOk || (e.event === 'output' && (e.reported_tree !== e.tree || e.tree_ok === false))) return { refusal: mismatch };
       }
     }
   }
@@ -419,29 +608,130 @@ export function receiptReviewProblem(receipt: Row, root?: string, base?: string,
   }
 }
 
-function unruledOpenCount(root: string, openList: unknown[]): number {
-  const open = openList.flatMap((o: unknown) => typeof o === 'string' ? [{ names: [o] }]
+const TARGETED_DESC = '(?:[a-z0-9_-]+(?:,[a-z0-9_-]+)*|docs-claim\\([a-z0-9_-]+(?:,[a-z0-9_-]+)*\\))';
+const TARGETED_ONLY_CAP_HINT = new RegExp(`^branch \\S+ (?:ruled edits since [0-9a-f]+ touch targeted class\\(es\\) \\(${TARGETED_DESC}\\), requiring a passing non-round targeted review|carries targeted class\\(es\\) \\(${TARGETED_DESC}\\) requiring a passing review_targeted record) on [0-9a-f]+ before shipping$`);
+
+function readReviewRows(root: string, base?: string): Row[] {
+  const read = runScriptSync(path.join(import.meta.dir, '../bin/gstack-review-read'), base ? ['--base', base] : [], {
+    cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
+  });
+  if (read.status !== 0) return [];
+  return (read.stdout ?? '').split(/\r?\n---CONFIG---/)[0]!.split('\n').flatMap(line => {
+    if (!line.trim() || line === 'NO_REVIEWS') return [];
+    try { const parsed = JSON.parse(line); return parsed && typeof parsed === 'object' && isAuthoritativeForChannel(parsed, process.env) ? [parsed as Row] : []; } catch { return []; }
+  });
+}
+
+function normalizeBaseName(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('-') || /[\s\x00-\x1f\x7f~^:?*\[\\]/.test(trimmed)) return undefined;
+  const stripped = trimmed.startsWith('origin/') ? trimmed.slice('origin/'.length) : trimmed;
+  if (!stripped || stripped === 'HEAD' || stripped.startsWith('-') || stripped.startsWith('/') || stripped.endsWith('/') ||
+      stripped.startsWith('refs/') || stripped.includes('..') || stripped.includes('//') ||
+      stripped.includes('@{') || stripped.endsWith('.') || stripped.endsWith('.lock') ||
+      stripped.split('/').some(seg => !seg || seg.startsWith('.') || seg.endsWith('.lock'))) {
+    return undefined;
+  }
+  return stripped;
+}
+
+function isValidBaseName(root: string, name: string): boolean {
+  return spawnSync('git', ['check-ref-format', `refs/heads/${name}`], { cwd: root, timeout: 10_000 }).status === 0;
+}
+
+function resolveValidatedBase(root: string | undefined, raw: unknown): string | undefined {
+  const name = normalizeBaseName(raw);
+  if (!name) return undefined;
+  return root && !isValidBaseName(root, name) ? undefined : name;
+}
+
+function resolveDefaultBase(root: string): string {
+  const raw = defaultBaseBranch(root).branch;
+  return resolveValidatedBase(root, raw) ?? 'main';
+}
+
+function parseBaseArgs(args: readonly string[], root?: string): { base?: string; invalid?: string; rest: string[] } {
+  const rest: string[] = [];
+  let base: string | undefined;
+  let invalid: string | undefined;
+  let hardInvalid: string | undefined;
+  const recordBase = (raw: string) => {
+    const v = resolveValidatedBase(root, raw);
+    if (v) {
+      base = v;
+      invalid = undefined;
+    } else {
+      base = undefined;
+      invalid = raw;
+      if (raw.trim().length > 0) hardInvalid = raw;
+    }
+  };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--base') {
+      if (i + 1 >= args.length) {
+        base = undefined;
+        invalid = '';
+      } else {
+        recordBase(args[++i]!);
+      }
+    } else if (a.startsWith('--base=')) {
+      recordBase(a.slice('--base='.length));
+    } else {
+      rest.push(a);
+    }
+  }
+  return { base: hardInvalid !== undefined ? undefined : base, invalid: hardInvalid ?? invalid, rest };
+}
+
+function unruledOpenCount(root: string, openList: unknown[], base = 'main'): number {
+  const open = openList.flatMap((o: unknown) => typeof o === 'string' ? [{ raw: o as OpenBlocker, id: o, names: [o] }]
     : o && typeof o === 'object' && typeof (o as any).id === 'string'
-      ? [{ names: [(o as any).id, (o as any).fingerprint].filter((n): n is string => typeof n === 'string') }] : []);
+      ? [{ raw: o as OpenBlocker, id: String((o as any).id), names: [(o as any).id, (o as any).fingerprint].filter((n): n is string => typeof n === 'string') }] : []);
   if (!open.length) return 0;
   let ruled: ReturnType<typeof ruledNotes> = [];
   try {
     const loc = locate({ cwd: root, env: process.env });
-    if ('file' in loc) ruled = ruledNotes(readRecord(loc).rows);
+    if ('file' in loc) ruled = ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, process.env)));
   } catch { /* fail closed: treat rulings as empty */ }
-  const live = ruled.filter(n => n.head && spawnSync('git', ['merge-base', '--is-ancestor', n.head, 'HEAD'], { cwd: root, timeout: 30_000 }).status === 0);
-  return open.filter(o => !live.some(n => fingerprintAliases(n.finding).some(alias => o.names.includes(alias)))).length;
+  const head = git(root, ['rev-parse', 'HEAD']);
+  const onHead = (ruledHead: string) => !!ruledHead && spawnSync('git', ['merge-base', '--is-ancestor', ruledHead, head || 'HEAD'], { cwd: root, timeout: 30_000 }).status === 0;
+  const baseName = resolveValidatedBase(root, base);
+  const rows = baseName ? readReviewRows(root, baseName) : [];
+  const shifted = rows.length && ruled.length ? shiftedRulings(root, openList, rows, ruled, onHead) : [];
+  const live = [...ruled, ...shifted].filter(n => onHead(n.head));
+  const remaining = open.filter(o => !live.some(n => fingerprintAliases(n.finding).some(alias => o.names.includes(alias))));
+  if (!remaining.length || !rows.length || !baseName || !/^[0-9a-f]{40}$/i.test(head)) return remaining.length;
+  const baseRef = git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${baseName}^{commit}`]) ? `origin/${baseName}` : baseName;
+  const blockers = remaining.map(o => o.raw).filter((b): b is OpenBlocker => typeof b === 'string' || (typeof b.id === 'string' && typeof b.fingerprint === 'string'));
+  const byTrailer = clearByTrailer(root, { head, baseRef, rows, open: blockers });
+  const trailerIds = new Set(byTrailer.map(t => t.id));
+  const byReview = clearByReview(root, { head, baseRef, rows, open: blockers.filter(b => !trailerIds.has(typeof b === 'string' ? b : b.id)) });
+  const clearedIds = new Set([...trailerIds, ...byReview.map(t => t.id)]);
+  return remaining.filter(o => !clearedIds.has(o.id)).length;
 }
 
 export function checkReviewSummary(root: string, args: string[], expected?: Row): string | undefined {
-  const result = runScriptSync(path.join(import.meta.dir, '../bin/gstack-review-scope'), ['summary', '--json', ...args], {
+  const parsed = parseBaseArgs(args, root);
+  if (parsed.invalid !== undefined) return `${ambiguous}: invalid --base ${JSON.stringify(parsed.invalid)}`;
+  const scopeArgs = parsed.base ? [...parsed.rest, '--base', parsed.base] : [...parsed.rest];
+  const result = runScriptSync(path.join(import.meta.dir, '../bin/gstack-review-scope'), ['summary', '--json', ...scopeArgs], {
     cwd: root, encoding: 'utf8', timeout: 90_000, maxBuffer: 64 * 1024 * 1024,
   });
   if (result.status !== 0) return result.stderr?.trim() || missing;
   const actual = JSON.parse(result.stdout);
   if (expected && JSON.stringify(actual) !== JSON.stringify(expected)) return `${ambiguous}: summary does not match the original run`;
+  if (!expected) {
+    const capStopLine = (result.stderr ?? '').split('\n').find(l => l.startsWith('REVIEW_CAP_STOP:'));
+    const capStopReason = capStopLine ? capStopLine.slice('REVIEW_CAP_STOP:'.length).trim() : '';
+    if (capStopLine !== undefined && !TARGETED_ONLY_CAP_HINT.test(capStopReason)) {
+      return `${omitted}: ${capStopReason || 'unresolved cap stop'}`;
+    }
+  }
   if (!expected && actual.open?.length) {
-    const open = unruledOpenCount(root, actual.open);
+    const resolvedBase = parsed.base ?? resolveDefaultBase(root);
+    const open = unruledOpenCount(root, actual.open, resolvedBase);
     if (open) return `${omitted}: ${open} open blockers`;
   }
 }
@@ -477,7 +767,7 @@ function hasShipRowsSince(root: string, since: string): boolean {
     if (!line.trim() || line === 'NO_REVIEWS') continue;
     try {
       const r = JSON.parse(line);
-      if (r?.via === 'ship' && rowTime(r) >= sinceMs) return true;
+      if (r?.via === 'ship' && isAuthoritativeForChannel(r) && rowTime(r) >= sinceMs) return true;
     } catch { /* ignore malformed row */ }
   }
   return false;
@@ -486,23 +776,32 @@ function hasShipRowsSince(root: string, since: string): boolean {
 interface FinishReviewContext {
   run?: string;
   since: string;
+  base?: string;
   reviewed_tree?: string;
   head: string;
   head_tree: string;
 }
 
-function finishContextFile(root: string): string | null {
-  const rel = git(root, ['rev-parse', '--git-path', 'gstack/review-finish.json']);
+function finishContextFile(root: string, env = process.env): string | null {
+  const rel = git(root, ['rev-parse', '--git-path', isLabSession(env) ? 'gstack/review-finish.lab.json' : 'gstack/review-finish.json']);
   return rel ? path.resolve(root, rel) : null;
 }
 
-function readFinishReviewContext(root: string): FinishReviewContext | undefined {
-  const file = finishContextFile(root);
-  if (!file || !fs.existsSync(file)) return;
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (typeof raw?.since === 'string' && typeof raw?.head === 'string' && typeof raw?.head_tree === 'string') return raw;
-  } catch { /* ignore unreadable context */ }
+function readFinishReviewContext(root: string, env = process.env, head?: string, headTree?: string): FinishReviewContext | undefined {
+  const names = isLabSession(env) ? ['gstack/review-finish.lab.json', 'gstack/review-finish.json'] : ['gstack/review-finish.json'];
+  let fallback: FinishReviewContext | undefined;
+  for (const name of names) {
+    const rel = git(root, ['rev-parse', '--git-path', name]);
+    const file = rel ? path.resolve(root, rel) : null;
+    if (!file || !fs.existsSync(file)) continue;
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!isAuthoritativeForChannel(raw, env) || typeof raw?.since !== 'string' || typeof raw?.head !== 'string' || typeof raw?.head_tree !== 'string') continue;
+      if (head && headTree && raw.head === head && raw.head_tree === headTree) return raw;
+      fallback ??= raw;
+    } catch { /* ignore unreadable context */ }
+  }
+  return fallback;
 }
 
 export function saveFinishReviewContext(root: string, argv: readonly string[]): void {
@@ -518,38 +817,42 @@ export function saveFinishReviewContext(root: string, argv: readonly string[]): 
   const head = git(root, ['rev-parse', 'HEAD']);
   const headTree = git(root, ['rev-parse', '--verify', 'HEAD^{tree}']);
   if (!file || !since || !head || !headTree) return;
+  const parsedBase = parseBaseArgs(argv, root);
+  const baseArg = parsedBase.invalid === undefined ? parsedBase.base : undefined;
   const reviewedTree = flag('--reviewed-tree');
   const ctx: FinishReviewContext = {
     ...(run ? { run: path.basename(path.resolve(run)) } : active ? { run: active.run } : {}),
     since,
+    ...(baseArg ? { base: baseArg } : {}),
     ...(reviewedTree && /^[0-9a-f]{40,64}$/.test(reviewedTree) ? { reviewed_tree: reviewedTree } : {}),
     head,
     head_tree: headTree,
   };
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, JSON.stringify(ctx) + '\n', { mode: 0o600 });
+    fs.writeFileSync(file, JSON.stringify({ ...ctx, ...stampToolProvenance(process.env) }) + '\n', { mode: 0o600 });
   } catch { /* non-fatal if git dir is read-only */ }
 }
 
 export function releaseReviewProblem(root: string, argv: readonly string[], allowReviewedTree = false): string | undefined {
   const flag = (key: string) => argv.includes(key) ? argv[argv.lastIndexOf(key) + 1] : undefined;
   if (!allowReviewedTree && argv.includes('--reviewed-tree')) return `${ambiguous}: --reviewed-tree is only valid on finish`;
+  const parsedBase = parseBaseArgs(argv, root);
+  if (parsedBase.invalid !== undefined) return `${ambiguous}: invalid --base ${JSON.stringify(parsedBase.invalid)}`;
   const explicit = argv.includes('--review-run') || argv.includes('--review-since') || argv.includes('--legacy-unique-proof');
   const record = readRunRecord(root);
   const active = record.kind === 'record' && record.record.state === 'open' ? record.record : undefined;
   const phase = process.env.GSTACK_SHIP_PHASE_LOG;
   const phaseRun = phase ? path.resolve(path.dirname(phase), '../..') : undefined;
   const run = flag('--review-run') ?? (phaseRun && hasLedgersInDir(phaseRun) ? phaseRun : undefined);
-  const saved = readFinishReviewContext(root);
-  const runName = run ? path.basename(path.resolve(run)) : undefined;
-  const savedMatchesRun = !!saved && (!runName || !saved.run || saved.run === runName);
   const head = git(root, ['rev-parse', 'HEAD']);
   const headTree = git(root, ['rev-parse', '--verify', 'HEAD^{tree}']);
+  const saved = readFinishReviewContext(root, process.env, head, headTree);
+  const runName = run ? path.basename(path.resolve(run)) : undefined;
+  const savedMatchesRun = !!saved && (!runName || !saved.run || saved.run === runName);
   const savedMatchesHead = savedMatchesRun && !!head && saved.head === head && saved.head_tree === headTree && isWorkdirClean(root);
   const since = flag('--review-since') ?? active?.started_at ?? (savedMatchesRun ? saved.since : undefined);
   const reviewedTree = allowReviewedTree ? flag('--reviewed-tree') : (savedMatchesHead ? saved.reviewed_tree : undefined);
-  const base = flag('--base') ?? 'main';
   const opts = [
     ...(argv.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : []),
     ...(reviewedTree ? ['--reviewed-tree', reviewedTree] : []),
@@ -558,5 +861,7 @@ export function releaseReviewProblem(root: string, argv: readonly string[], allo
     if (!active || !hasShipRowsSince(root, active.started_at)) return;
   }
   if (!since || (active && runName && runName !== active.run)) return ambiguous;
+  const savedBase = savedMatchesHead ? resolveValidatedBase(root, saved?.base) : undefined;
+  const base = parsedBase.base ?? savedBase ?? resolveDefaultBase(root);
   return checkReviewSummary(root, ['--base', base, '--since', since, ...(run ? ['--run', run] : ['--no-ledger']), ...opts]);
 }

@@ -42,9 +42,9 @@
 
 **Do NOT ask the user to describe changes.** Infer from the diff and commit history.
 
-7. **Lint the entry:** `~/.claude/skills/gstack/bin/gstack-prose-lint CHANGELOG.md --base origin/<base> --gate` reads only the lines this branch added; rewrite each `PROSE:` line it names and rerun until the trailer is `PROSE_LINT: ok`.
-   A fragment file (policy `changelog_fragments`) also runs `~/.claude/skills/gstack/bin/gstack-plain-title check --changelog <fragment>`
-   until its last line is `ok`, `exempt` or `none`: no tracker code in the entry and a plain bold lead.
+7. **Lint the entry (warnings only):** `~/.claude/skills/gstack/bin/gstack-prose-lint CHANGELOG.md --base origin/<base>` reads only the lines this branch added. Rewrite the `PROSE:` lines it names once, then continue.
+   A fragment file (policy `changelog_fragments`) also runs `~/.claude/skills/gstack/bin/gstack-plain-title check --changelog <fragment>`:
+   no tracker code in the entry and a plain bold lead. What is left after one rewrite is a warning, never a stop.
 
 **NO_VERSION (Step 12):** skip this step; write no CHANGELOG entry or version header.
 

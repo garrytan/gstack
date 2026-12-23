@@ -6,6 +6,7 @@ import * as vm from 'node:vm';
 import sharp from 'sharp';
 import { spawnSync } from '../lib/spawn-sync';
 import { bunIsolationArgs } from '../lib/bun-isolation';
+import { NO_BROWSER, NO_BROWSER_HELP } from '../lib/aside-render';
 import {
   BLIND_SPOT_THRESHOLD_PCT,
   MEASURE_SENTINEL,
@@ -632,8 +633,14 @@ describe('site measurement URL safety, engine selection, and mocked browser runs
       media: { img: 1, svg: 0, video: 0, canvas: 0, iframe: 0 },
     });
     const script = buildAsideMeasureScript('https://example.com/', { settleMs: 10 });
-    expect(script).toContain('Emulation.setDeviceMetricsOverride');
-    expect(script).toContain('Input.dispatchMouseEvent');
+    expect(script).toContain('pg.setViewportSize({ width: 1440, height: 900 })');
+    expect(script).toContain('pg.setViewportSize({ width: 390, height: 844 })');
+    expect(script).toContain('pg.mouse.move(2, 2)');
+    expect(script).toContain('pg.mouse.move(t.rect.x + t.rect.w / 2, t.rect.y + t.rect.h / 2)');
+    expect(script).not.toContain('_sendToTarget');
+    expect(script).not.toContain('Emulation.setDeviceMetricsOverride');
+    expect(script).not.toContain('Emulation.clearDeviceMetricsOverride');
+    expect(script).not.toContain('Input.dispatchMouseEvent');
     expect(script).toContain(MEASURE_SENTINEL);
 
     const restSnap: HoverStyleSnapshot = {
@@ -847,6 +854,208 @@ describe('site measurement URL safety, engine selection, and mocked browser runs
     expect(fbRes.ok).toBe(true);
     expect(fbRes.engine).toBe('browse');
     expect(fbRes.warnings[0]).toContain('fell back to gstack browse');
+
+    // 7b. Private CDP error ("Browser protocol methods are private.") triggers browse fallback on both exit 0 and exit 1
+    for (const [label, asideResult] of [
+      ['exit0', { code: 0, stdout: 'Error: Browser protocol methods are private.\n[error | 5200ms]\n', stderr: '' }],
+      ['exit1', { code: 1, stdout: '', stderr: 'Error: Browser protocol methods are private.\n[error | 5200ms]\n' }],
+      ['bare', { code: 0, stdout: 'Browser protocol methods are private.\n', stderr: '' }],
+      ['split-error-first', { code: 0, stdout: '[error | 5200ms]\n', stderr: 'Error: Browser protocol methods are private.\n' }],
+    ] as const) {
+      const privFb = await measureSite('https://example.com', path.join(tmpRoot, 'aside-priv-fb-' + label), { settleMs: 0, mobile: false, hover: false }, {
+        probeAside: () => ({ ok: true, version: '1.26.1107.24' }),
+        resolveBrowseBin: () => '/fake/browse',
+        runAside: async () => asideResult,
+        runBrowse: async (_bin, args) => {
+          if (args[0] === 'newtab') return { code: 0, stdout: '{"tabId":12}\n', stderr: '' };
+          if (args[0] === 'js' && args[1] === 'location.href') return { code: 0, stdout: 'https://example.com/\n', stderr: '' };
+          if (args[0] === 'js' && args[1].includes('scrollHeight')) return { code: 0, stdout: '900\n', stderr: '' };
+          if (args[0] === 'screenshot') { fs.writeFileSync(args[1], viewportPng); return { code: 0, stdout: 'ok', stderr: '' }; }
+          if (args[0] === 'eval' && args.includes('--out')) {
+            fs.writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify({ title: 'Fallback OK', url: 'https://example.com/' }), 'utf8');
+            return { code: 0, stdout: 'written', stderr: '' };
+          }
+          return { code: 0, stdout: 'ok', stderr: '' };
+        },
+      });
+      expect(privFb.ok).toBe(true);
+      expect(privFb.engine).toBe('browse');
+      expect(privFb.warnings[0]).toContain('Browser protocol methods are private');
+    }
+
+    // 7c. parseAsideMeasureOutput propagates private-CDP and openTab errors when MEASURE_SENTINEL is missing, while ignoring MEASURE_* control lines
+    const parsedPriv = parseAsideMeasureOutput(
+      'warming up aside repl\nMEASURE_ARTIFACT desktop-1 1 AA==\n[error | 5200ms]\n',
+      'Error: Browser protocol methods are private.\n',
+    );
+    expect(parsedPriv.ok).toBe(false);
+    expect(parsedPriv.error).toBe('Error: Browser protocol methods are private.');
+    const parsedOpenTab = parseAsideMeasureOutput('starting repl\nopenTab is not defined\n');
+    expect(parsedOpenTab.ok).toBe(false);
+    expect(parsedOpenTab.error).toBe('openTab is not defined');
+    const parsedSpoof = parseAsideMeasureOutput(
+      'MEASURE_CONSENT Browser protocol methods are private.\n[error boom]\n',
+    );
+    expect(parsedSpoof.ok).toBe(false);
+    expect(parsedSpoof.error).toBe('[error boom]');
+
+    // 7d. Explicit --engine aside surfaces browse retry guidance on private-CDP failure without silently falling back
+    let asideOnlyBrowseCalled = false;
+    const asideExplicitPriv = await measureSite('https://example.com', path.join(tmpRoot, 'aside-explicit-priv'), { settleMs: 0, engine: 'aside', mobile: false, hover: false }, {
+      probeAside: () => ({ ok: true, version: '1.26.1107.24' }),
+      resolveBrowseBin: () => '/fake/browse',
+      runAside: async () => ({ code: 0, stdout: 'Error: Browser protocol methods are private.\n[error | 5200ms]\n', stderr: '' }),
+      runBrowse: async () => { asideOnlyBrowseCalled = true; return { code: 0, stdout: '', stderr: '' }; },
+    });
+    expect(asideExplicitPriv.ok).toBe(false);
+    expect(asideExplicitPriv.engine).toBe('aside');
+    expect(asideOnlyBrowseCalled).toBe(false);
+    expect(asideExplicitPriv.error).toContain('Browser protocol methods are private');
+    expect(asideExplicitPriv.error).toContain('--engine browse --browse-bin "$B"');
+
+    // 7e. buildAsideMeasureScript executes end-to-end against Playwright-only pg stubs (no _sendToTarget), and degrades cleanly when pg.mouse is absent
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    const runGeneratedScript = async (withMouse: boolean) => {
+      const generated = buildAsideMeasureScript('https://example.com/', { settleMs: 0 });
+      const events: string[] = [];
+      const logs: string[] = [];
+      const origLog = console.log;
+      console.log = (...args: unknown[]) => { logs.push(args.map(String).join(' ')); };
+      try {
+        const pg: Record<string, unknown> = {
+          setViewportSize: async (s: { width: number; height: number }) => { events.push(`vp:${s.width}x${s.height}`); },
+          goto: async () => { events.push('goto'); },
+          url: () => 'https://example.com/',
+          evaluate: async (fn: Function) => {
+            const src = fn.toString();
+            if (src.includes('data-gstack-measure-hover="') && src.includes('getComputedStyle')) {
+              return JSON.stringify({ color: 'rgb(255,255,255)', backgroundColor: 'rgb(0,0,0)', borderColor: '', boxShadow: 'none', transform: 'none', opacity: '1', outlineColor: '', textDecoration: 'none' });
+            }
+            if (src.includes('removeAttribute')) return '';
+            if (src.includes('data-gstack-measure-hover')) {
+              return JSON.stringify([{ index: 1, tag: 'button', label: 'Go', transition: 'all 0.1s', rect: { x: 20, y: 20, w: 80, h: 30 } }]);
+            }
+            if (src.includes('(fallback)')) return 900;
+            if (src.includes('window.scrollTo') || src.includes('document.fonts.ready') || src.includes('consent')) return '';
+            return JSON.stringify({ title: 'Stub Page', url: 'https://example.com/' });
+          },
+          screenshot: async () => viewportPng,
+        };
+        if (withMouse) {
+          pg.mouse = { move: async (x: number, y: number) => { events.push(`move:${x},${y}`); } };
+        }
+        await new AsyncFunction('openTab', 'closeTab', generated)(
+          async () => pg,
+          async () => { events.push('close'); },
+        );
+      } finally {
+        console.log = origLog;
+      }
+      return { events, stdout: logs.join('\n') };
+    };
+    const stubFull = await runGeneratedScript(true);
+    expect(stubFull.events).toContain('vp:1440x900');
+    expect(stubFull.events).toContain('vp:390x844');
+    expect(stubFull.events).toContain('move:2,2');
+    expect(stubFull.events).toContain('move:60,35');
+    expect(stubFull.events.at(-1)).toBe('close');
+    const parsedStubFull = parseAsideMeasureOutput(stubFull.stdout);
+    expect(parsedStubFull.ok).toBe(true);
+    expect(parsedStubFull.hoverMeta).toHaveLength(1);
+
+    const stubNoMouse = await runGeneratedScript(false);
+    expect(stubNoMouse.events.at(-1)).toBe('close');
+    const parsedStubNoMouse = parseAsideMeasureOutput(stubNoMouse.stdout);
+    expect(parsedStubNoMouse.ok).toBe(true);
+    expect(parsedStubNoMouse.hoverWarnings.length).toBeGreaterThan(0);
+
+    // 7f. Older Aside lacking pg.setViewportSize triggers browse fallback under --engine auto and retry hint under --engine aside
+    const oldAsideErr = '[error] TypeError: pg.setViewportSize is not a function\n';
+    const oldAsideAuto = await measureSite('https://example.com', path.join(tmpRoot, 'old-aside-auto'), { settleMs: 0, mobile: false, hover: false }, {
+      probeAside: () => ({ ok: true, version: '1.25.0' }),
+      resolveBrowseBin: () => '/fake/browse',
+      runAside: async () => ({ code: 0, stdout: oldAsideErr, stderr: '' }),
+      runBrowse: async (_bin, args) => {
+        if (args[0] === 'newtab') return { code: 0, stdout: '{"tabId":14}\n', stderr: '' };
+        if (args[0] === 'js' && args[1] === 'location.href') return { code: 0, stdout: 'https://example.com/\n', stderr: '' };
+        if (args[0] === 'js' && args[1].includes('scrollHeight')) return { code: 0, stdout: '900\n', stderr: '' };
+        if (args[0] === 'screenshot') { fs.writeFileSync(args[1], viewportPng); return { code: 0, stdout: 'ok', stderr: '' }; }
+        if (args[0] === 'eval' && args.includes('--out')) {
+          fs.writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify({ title: 'Fallback OK', url: 'https://example.com/' }), 'utf8');
+          return { code: 0, stdout: 'written', stderr: '' };
+        }
+        return { code: 0, stdout: 'ok', stderr: '' };
+      },
+    });
+    expect(oldAsideAuto.ok).toBe(true);
+    expect(oldAsideAuto.engine).toBe('browse');
+    const oldAsideExplicit = await measureSite('https://example.com', path.join(tmpRoot, 'old-aside-explicit'), { settleMs: 0, engine: 'aside', mobile: false, hover: false }, {
+      probeAside: () => ({ ok: true, version: '1.25.0' }),
+      resolveBrowseBin: () => '/fake/browse',
+      runAside: async () => ({ code: 0, stdout: oldAsideErr, stderr: '' }),
+    });
+    expect(oldAsideExplicit.ok).toBe(false);
+    expect(oldAsideExplicit.error).toContain('--engine browse --browse-bin "$B"');
+
+    // 7g. TimeoutError / Timeout Nms exceeded variants never trigger browse fallback or private-CDP retry hint;
+    // URL paths containing timeouterror do NOT mask real private-CDP fallback; auto + unavailable + no browse returns NO_BROWSER.
+    let timeoutBrowseCalled = false;
+    const timeoutCases = [
+      ['exit0-url-sendToTarget', { code: 0, stdout: '[error] TimeoutError: page.goto: Timeout 30000ms exceeded. Call log: navigating to "https://example.com/docs/_sendToTarget"\n', stderr: '' }, 'TimeoutError'],
+      ['exit1-timeout-error', { code: 1, stdout: '', stderr: 'TimeoutError: page.goto: Timeout 30000ms exceeded.\n' }, 'TimeoutError'],
+      ['exit1-timeout-ms-only', { code: 1, stdout: '', stderr: 'page.goto: Timeout 30000ms exceeded.\n' }, 'Timeout 30000ms exceeded'],
+      ['single-line-timeout-plus-private', { code: 0, stdout: 'TimeoutError: page.goto: Timeout 30000ms exceeded. Browser protocol methods are private.\n', stderr: '' }, 'TimeoutError'],
+      ['multiline-timeout-then-private', { code: 0, stdout: 'TimeoutError: page.goto: Timeout 30000ms exceeded.\nCall log: Browser protocol methods are private.\n', stderr: '' }, 'TimeoutError'],
+      ['multiline-private-then-timeout', { code: 1, stdout: 'Error: Browser protocol methods are private.\npage.goto: Timeout 30000ms exceeded.\n', stderr: '' }, 'Timeout 30000ms exceeded'],
+    ] as const;
+    for (const [label, asideResult, expectedErr] of timeoutCases) {
+      for (const engine of ['auto', 'aside'] as const) {
+        const tRes = await measureSite('https://example.com/docs/_sendToTarget', path.join(tmpRoot, `timeout-${label}-${engine}`), { settleMs: 0, engine, mobile: false, hover: false }, {
+          probeAside: () => ({ ok: true, version: '1.26.1107.24' }),
+          resolveBrowseBin: () => '/fake/browse',
+          runAside: async () => asideResult,
+          runBrowse: async () => { timeoutBrowseCalled = true; return { code: 0, stdout: '', stderr: '' }; },
+        });
+        expect(tRes.ok, `${label}:${engine}`).toBe(false);
+        expect(tRes.engine, `${label}:${engine}`).toBe('aside');
+        expect(tRes.error, `${label}:${engine}`).toContain(expectedErr);
+        expect(tRes.error, `${label}:${engine}`).not.toContain('--engine browse --browse-bin "$B"');
+      }
+    }
+    expect(timeoutBrowseCalled).toBe(false);
+
+    // URL path containing "timeouterror" alongside a real private-CDP error DOES fall back to browse.
+    const urlTimeoutPathFb = await measureSite('https://example.com/timeouterror', path.join(tmpRoot, 'url-timeouterror-fb'), { settleMs: 0, engine: 'auto', mobile: false, hover: false }, {
+      probeAside: () => ({ ok: true, version: '1.26.1107.24' }),
+      resolveBrowseBin: () => '/fake/browse',
+      runAside: async () => ({ code: 1, stdout: '', stderr: 'Error: Browser protocol methods are private. (at https://example.com/timeouterror)\n' }),
+      runBrowse: async (_bin, args) => {
+        if (args[0] === 'js' && args[1] === 'location.href') return { code: 0, stdout: 'https://example.com/timeouterror\n', stderr: '' };
+        if (args[0] === 'js' && args[1].includes('scrollHeight')) return { code: 0, stdout: '900\n', stderr: '' };
+        if (args[0] === 'screenshot') { fs.writeFileSync(args[1], viewportPng); return { code: 0, stdout: 'ok', stderr: '' }; }
+        if (args[0] === 'eval' && args.includes('--out')) {
+          fs.writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify({ title: 'Fallback OK', url: 'https://example.com/timeouterror' }), 'utf8');
+          return { code: 0, stdout: 'written', stderr: '' };
+        }
+        return { code: 0, stdout: 'ok', stderr: '' };
+      },
+    });
+    expect(urlTimeoutPathFb.ok).toBe(true);
+    expect(urlTimeoutPathFb.engine).toBe('browse');
+    expect(urlTimeoutPathFb.warnings[0]).toContain('Browser protocol methods are private');
+
+    // pref === 'auto' + Aside unavailable + no browse binary returns NO_BROWSER with remediation guidance.
+    const autoNoBrowse = await measureSite('https://example.com', path.join(tmpRoot, 'auto-no-browse'), { settleMs: 0, engine: 'auto', mobile: false, hover: false }, {
+      probeAside: () => ({ ok: true, version: '1.26.1107.24' }),
+      resolveBrowseBin: () => null,
+      runAside: async () => ({ code: 0, stdout: 'Error: Browser protocol methods are private.\n', stderr: '' }),
+    });
+    expect(autoNoBrowse.ok).toBe(false);
+    expect(autoNoBrowse.engine).toBeUndefined();
+    expect(autoNoBrowse.error?.startsWith(`${NO_BROWSER}: `)).toBe(true);
+    expect(autoNoBrowse.error).toContain(NO_BROWSER_HELP);
+    expect(autoNoBrowse.error).toContain('ASIDE_NOT_RUNNING:');
+    expect(autoNoBrowse.error).toContain('Browser protocol methods are private.');
 
     // 8. image refuses overwriting its own input grid.png
     const selfDir = path.join(tmpRoot, 'self-grid');

@@ -101,6 +101,6 @@ export function budgetHarness(): Harness {
       return m[1]!;
     },
     ledger: file => JSON.parse(fs.readFileSync(file, 'utf8')),
-    cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
+    cleanup: () => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }),
   };
 }

@@ -224,7 +224,7 @@ export function safeText(s: string): string {
 }
 
 /** Escape a value for a GitHub workflow command, so a test title cannot end the command or start another. */
-export const workflowEscape = (s: string) => s.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+export { workflowEscape } from './workflow-command';
 
 /** Failure text leaves this process only through the redaction engine; when it cannot scan, nothing leaves. */
 export function safeExcerpt(lines: string[]): string[] {

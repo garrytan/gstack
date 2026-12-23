@@ -32,6 +32,8 @@ const ROOT_HELPER = path.join(ROOT, 'bin', 'gstack-claude-root.sh');
 const rootHelperSrc = fs.readFileSync(ROOT_HELPER, 'utf-8');
 const memorableSrc = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-memorable'), 'utf-8');
 const hookBinSrc = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-settings-hook'), 'utf-8');
+const hookCoreSrc = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-settings-hook-core.ts'), 'utf-8');
+const hookRunnerSrc = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-settings-hook-runner.ts'), 'utf-8');
 const uninstallSrc = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-uninstall'), 'utf-8');
 
 describe('setup: canonical-only hook paths', () => {
@@ -57,9 +59,10 @@ describe('setup: canonical-only hook paths', () => {
       fs.writeFileSync(path.join(bin, 'gstack-session-update'), '#!/bin/sh\n', { mode: 0o755 });
     }
 
-    function resolve(home: string, configDir?: string): string {
+    function resolve(home: string, configDir?: string, installRoot?: string): string {
       const env: Record<string, string> = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home };
       if (configDir !== undefined) env.CLAUDE_CONFIG_DIR = configDir;
+      if (installRoot !== undefined) env.GSTACK_CLAUDE_INSTALL_ROOT = installRoot;
       const r = spawnSync('bash', ['-c', 'set -u; . "$1" && gstack_canonical_claude_root', '_', ROOT_HELPER.replace(/\\/g, '/')],
         { env, encoding: 'utf-8', timeout: 10_000 });
       expect(r.status).toBe(0);
@@ -107,6 +110,14 @@ describe('setup: canonical-only hook paths', () => {
       });
     });
 
+    test('a config dir with a partial gstack dir (missing executable gstack-session-update) falls back to the $HOME install', () => {
+      withHome((home) => {
+        const partial = path.join(home, 'partial-config');
+        fs.mkdirSync(path.join(partial, 'skills', 'gstack'), { recursive: true });
+        expect(resolve(home, partial)).toBe(path.join(home, '.claude', 'skills', 'gstack'));
+      });
+    });
+
     test('with no $HOME install the config-dir spelling stands, even when it is empty', () => {
       const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-canon-'));
       try {
@@ -116,6 +127,16 @@ describe('setup: canonical-only hook paths', () => {
       } finally {
         fs.rmSync(home, { recursive: true, force: true });
       }
+    });
+
+    test('opt-in GSTACK_CLAUDE_INSTALL_ROOT overrides the canonical Claude install root without altering default behavior', () => {
+      withHome((home) => {
+        const labSkills = path.join(home, 'labs', 'exp-1', 'claude-skills');
+        expect(resolve(home, undefined, labSkills)).toBe(path.join(labSkills, 'gstack'));
+        expect(resolve(home, undefined, labSkills + '/')).toBe(path.join(labSkills, 'gstack'));
+        // Unset keeps the #3180 $HOME default intact.
+        expect(resolve(home)).toBe(path.join(home, '.claude', 'skills', 'gstack'));
+      });
     });
   });
 
@@ -157,7 +178,7 @@ describe('setup: canonical-only hook paths', () => {
     expect(rels.length).toBeGreaterThanOrEqual(5);
     for (const rel of rels) {
       const basename = rel.split('/').pop()!;
-      expect(hookBinSrc).toContain(`"${basename}":`);
+      expect(hookCoreSrc).toContain(`"${basename}":`);
     }
   });
 });
@@ -207,23 +228,24 @@ describe('setup: heal-first ordering + visibility', () => {
   });
 });
 
-describe('gstack-settings-hook: shared prelude (dedupe key == prune predicate)', () => {
-  test('every bun script call site uses the shared JS prelude concatenation', () => {
+describe('gstack-settings-hook: shared runner module (dedupe key == prune predicate, Windows argv-safe)', () => {
+  test('every bun call site invokes the shared runner script file with isolation flags and zero inline eval', () => {
     const codeLines = hookBinSrc.split('\n').filter((l) => !l.trim().startsWith('#'));
-    const bunCalls = codeLines.filter((l) => l.includes('bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '));
-    const preludeCalls = codeLines.filter((l) => l.includes(`bun --no-env-file --config="\${GSTACK_BUN_CONFIG:-/dev/null}" -e "$_HOOK_JS_PRELUDE"'`));
-    expect(bunCalls.length).toBeGreaterThanOrEqual(6);
-    expect(preludeCalls.length).toBe(bunCalls.length);
-  });
-
-  test('the prelude contains no single quotes (single-quoted shell assignment)', () => {
-    const start = hookBinSrc.indexOf("_HOOK_JS_PRELUDE='");
-    expect(start).toBeGreaterThan(-1);
-    const end = hookBinSrc.indexOf("\n'", start);
-    const prelude = hookBinSrc.slice(start + "_HOOK_JS_PRELUDE='".length, end);
-    expect(prelude).not.toContain("'");
-    // And no shell-expansion hazards inside the double-quoted call-site expansion.
-    expect(prelude).not.toContain('`');
+    const evalCalls = codeLines.filter((l) => /\bbun\b.*\s(?:-e|--eval|-p|--print)\b/.test(l));
+    const allBunCalls = codeLines.filter(
+      (l) => /\bbun\b/.test(l) && !/command -v bun\b/.test(l) && !/^\s*echo\b/.test(l),
+    );
+    const runnerCalls = codeLines.filter((l) =>
+      l.includes(
+        'bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts"',
+      ),
+    );
+    expect(evalCalls).toEqual([]);
+    expect(hookBinSrc).not.toContain('--tsconfig-override');
+    expect(runnerCalls.length).toBeGreaterThanOrEqual(10);
+    expect(runnerCalls.length).toBe(allBunCalls.length);
+    expect(hookRunnerSrc).toContain("from './gstack-settings-hook-core.ts'");
+    expect(hookRunnerSrc).not.toContain('KNOWN_HOOKS =');
   });
 
   test('KNOWN_HOOKS table carries all six identities with source+event+relpath', () => {
@@ -235,9 +257,9 @@ describe('gstack-settings-hook: shared prelude (dedupe key == prune predicate)',
       ['gstack-session-update', 'gstack-session-update', 'SessionStart'],
       ['memorable-user-prompt-hook', 'gstack-memorable', 'UserPromptSubmit'],
     ]) {
-      const rowStart = hookBinSrc.indexOf(`"${name}":`);
+      const rowStart = hookCoreSrc.indexOf(`"${name}":`);
       expect(rowStart).toBeGreaterThan(-1);
-      const row = hookBinSrc.slice(rowStart, hookBinSrc.indexOf('}', rowStart));
+      const row = hookCoreSrc.slice(rowStart, hookCoreSrc.indexOf('}', rowStart));
       expect(row).toContain(`source: "${source}"`);
       expect(row).toContain(`event: "${event}"`);
       expect(row).toContain('relpath: "');
@@ -278,9 +300,9 @@ describe('matcher-literal drift tripwire (review-army)', () => {
     // matcher drifts from the table row, identity re-pointing/pruning silently
     // stops recognizing the hook and the phantom-duplicate class returns.
     const rowMatcher = (name: string) => {
-      const rowStart = hookBinSrc.indexOf(`"${name}":`);
+      const rowStart = hookCoreSrc.indexOf(`"${name}":`);
       expect(rowStart).toBeGreaterThan(-1);
-      const row = hookBinSrc.slice(rowStart, hookBinSrc.indexOf('}', rowStart));
+      const row = hookCoreSrc.slice(rowStart, hookCoreSrc.indexOf('}', rowStart));
       return row.match(/matcher: "([^"]*)"/)![1];
     };
     const pairs: Array<[string, string]> = [

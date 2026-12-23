@@ -56,8 +56,8 @@ export function generateGBrainContextLoad(_ctx: TemplateContext): string {
 **Skip this entire section if \`gbrain\` is not on PATH.**
 
 Extract 2-4 keywords from the user's request. Search the brain:
-\`gbrain search "<keywords>"\`. Read the top 3 results with
-\`gbrain get "<slug>"\`. Use that context to inform your analysis.
+\`gbrain search "<keywords>" --source __all__\`. Read the top 3 results with
+\`gbrain get "<slug>" --source __all__\`. Use that context to inform your analysis.
 
 If \`gbrain search\` returns no results or any non-zero exit, proceed
 without brain context. Full search/read protocol + examples:
@@ -83,27 +83,26 @@ export function generateGBrainSaveResults(ctx: TemplateContext): string {
 
 If the skill output is worth preserving, write the page (frontmatter + markdown)
 into a private file with your file-write tool and run
-\`gbrain put "<slug>" < "<page-file>"\`. Full template (frontmatter shape,
-entity stubs, throttle handling): see \`docs/gbrain-write-surfaces.md\` §Save Template.`;
+\`gbrain put "<slug>" --source default < "<page-file>"\`. Full template (frontmatter
+shape, entity stubs, throttle handling): see \`docs/gbrain-write-surfaces.md\` §Save Template.`;
   }
 
   return `## Save Results to Brain
 
 **Skip this entire section if \`gbrain\` is not on PATH.**
 
-Save the output: run \`mkdir -p .gstack/tmp && mktemp .gstack/tmp/page.XXXXXX\` at the
+Save the output: run \`mkdir -p .gstack/tmp && mktemp .gstack/tmp/page.XXXXXX\` at
 repo root, write the page into the printed file with your file-write tool
 (frontmatter \`title: "${meta.title}: <feature name>"\`, \`tags: [${meta.tag}, <feature-slug>]\`,
-then the output in markdown), then:
+then markdown body), then:
 
 \`\`\`bash
-gbrain put "${meta.slugPrefix}/<feature-slug>" < "<page-file>" && rm "<page-file>"
+gbrain put "${meta.slugPrefix}/<feature-slug>" --source default < "<page-file>" && rm "<page-file>"
 \`\`\`
 
 Read the saved page back before claiming persistence. Then create stub pages for
-its person/org entities. Any non-zero exit (throttle included) is transient: don't
-retry inline. Entity stubs, throttling and backlinks: see
-\`docs/gbrain-write-surfaces.md\` §Save Template.`;
+person/org entities. Non-zero exit (throttle included) is transient: don't retry
+inline. Full template + read-back: \`docs/gbrain-write-surfaces.md\` §Save Template.`;
 }
 
 // ────────────────────────────────────────────────────────────────────

@@ -157,3 +157,404 @@ test('editor-hint normalization cannot rewrite question content that resembles a
  const changed=focused.replaceAll(footer,footer.replace(' · Esc to cancel',' · ctrl+g to edit in Vim · Esc to cancel'));
  expect(planFloorDXReplyInput(changed,short,{...reply,stage:'paste'})).toBeNull();
 });
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { DEVEX_STEP0C_DECLARATION, pickDevexStep0CTarget } from './fixtures/devex-floor-target-picker';
+import step0cCaptures from './fixtures/devex-floor-step0c-captures.json';
+import sdkCallTarget from './fixtures/devex-tthw-sdk-call-opus.json';
+import preambleTthwTargets from './fixtures/devex-tthw-preamble-48021235170.json';
+import narrativeConfirmation from './fixtures/devex-narrative-confirmation-36641820398.json';
+import partlyWrongNarrative from './fixtures/devex-narrative-confirmation-36794871032.json';
+import productTypes from './fixtures/plan-floor-product-type-70b.json';
+
+const REPO_ROOT = path.resolve(import.meta.dir, '..');
+const CODE_FENCE = String.fromCharCode(96).repeat(3);
+
+test.each(step0cCaptures.step0cCaptures)('captured Step 0C target menu ($id) selects its declared in-scope target option', capture => {
+  const q = structuredClone(capture.call.questions[0]!);
+  const pick = pickDevexStep0CTarget(q);
+  expect(pick, capture.source).toBe(capture.expectedPick);
+  expect(q.options[pick! - 1]!.label, capture.source).toBe(capture.expectedLabel);
+  expect(planFloorDXPane(capture.pane, capture.call)).not.toBeNull();
+});
+
+test('all previously captured Step 0C target menus select an in-scope target option and never Champion, Competitive, or Tell me what is realistic', () => {
+  const prior = [
+    ...sdkCallTarget.captures.map(c => ({ source: c.source, q: c.review.candidate.question })),
+    ...preambleTthwTargets.captures.map(c => ({ source: c.source, q: c.review.candidate.question })),
+    ...preambleTthwTargets.inlineTrailingCaptures.map(c => ({ source: c.source, q: c.review.candidate.question })),
+    ...preambleTthwTargets.nonQuestionControls.map(c => ({ source: c.source, q: c.review.candidate.question })),
+  ];
+  expect(prior).toHaveLength(8);
+  for (const item of prior) {
+    const pick = pickDevexStep0CTarget(structuredClone(item.q));
+    expect(pick, item.source).not.toBeNull();
+    const label = item.q.options[pick! - 1]!.label;
+    expect(label, item.source).toMatch(/current|realistic in scope/i);
+    expect(label, item.source).not.toMatch(/champion|competitive|tell me/i);
+  }
+});
+
+test('Step 0C target picker rejects Step 0B empathy checks, product-type menus, review-mode menus, and Step 0D/Pass 1 remedies', () => {
+  const nonTargets = [
+    captured.call.questions[0]!,
+    step0cCaptures.step0b.call.questions[0]!,
+    narrativeConfirmation.review.candidate.question,
+    partlyWrongNarrative.review.candidate.question,
+    ...productTypes.captures.map(c => c.question),
+    {
+      header: 'Mode',
+      question: 'How deep should this DX review go?',
+      multiSelect: false,
+      options: ['DX EXPANSION', 'DX POLISH', 'DX TRIAGE'].map(label => ({ label, description: 'Apply ' + label + '.' })),
+    },
+    {
+      header: 'Magical moment',
+      question: 'How should your hands-on developer experience their first successful SDK call?',
+      multiSelect: false,
+      options: [
+        { label: 'Copy-paste curl snippet', description: 'Add a runnable curl and expected JSON output to Step 8.' },
+        { label: 'Keep current experience', description: 'Leave Step 8 without a copy-paste snippet.' },
+      ],
+    },
+  ];
+  for (const q of nonTargets) expect(pickDevexStep0CTarget(structuredClone(q))).toBeNull();
+});
+
+test.each([
+  ['multiSelect', (q: any) => { q.multiSelect = true; }],
+  ['wrong header', (q: any) => { q.header = 'Magical moment'; }],
+  ['scope-expansion option added', (q: any) => { q.options[3] = { label: 'Add hosted sandbox', description: 'Build a hosted sandbox.' }; }],
+  ['out-of-scope and open-ended options only', (q: any) => { q.options.splice(2, 1); }],
+  ['no benchmark tier option', (q: any) => { q.options = [q.options[2], q.options[3]]; }],
+  ['ambiguous duplicate current options', (q: any) => { q.options[3] = { label: 'Current, tightened', description: 'Keep current steps.' }; }],
+  ['piggybacked expansion in option label', (q: any) => { q.options[2].label = 'Current trajectory and approve hosted sandbox'; }],
+  ['piggybacked expansion in option parenthetical', (q: any) => { q.options[2].label = 'Current trajectory (build hosted sandbox)'; }],
+  ['affirmative expansion in chosen description', (q: any) => { q.options[2].description = 'Expand product scope and build a hosted sandbox.'; }],
+  ['negated then affirmative expansion in chosen description', (q: any) => { q.options[2].description = 'No scope change for docs, and build a hosted sandbox.'; }],
+  ['bundled affirmative approval in body', (q: any) => { q.question += '\nAlso approve the hosted sandbox.'; }],
+  ['negated then affirmative approval in same sentence', (q: any) => { q.question += '\nChoosing a target does not approve any fix, and also approve the hosted sandbox.'; }],
+  ['affirmative approval before trailing negation', (q: any) => { q.question += '\nAlso approve the hosted sandbox, not the docs.'; }],
+  ['foreign markdown file reference', (q: any) => { q.question += '\nCompare against OTHER.md before choosing.'; }],
+  ['historical framing', (q: any) => { q.question = 'Previously asked: ' + q.question; }],
+  ['quoted question pane', (q: any) => { q.question = '> ' + q.question.replace(/\n/g, '\n> '); }],
+  ['fenced code block', (q: any) => { q.question = CODE_FENCE + 'text\n' + q.question + '\n' + CODE_FENCE; }],
+  ['multiple question sentences', (q: any) => { q.question += '\nShould we also add dark mode?'; }],
+  ['missing onboarding obstacle context', (q: any) => { q.question = 'Step 0C target: how fast should a first-time developer finish onboarding?'; }],
+  ['non-target nouns', (q: any) => { q.options[0].label = 'Champion reviewer'; q.options[1].label = 'Competitive analysis'; }],
+  ['missing option description', (q: any) => { q.options[2].description = ''; }],
+])('Step 0C target picker rejects adversarial mutation: %s', (_label, mutate) => {
+  const q = structuredClone(step0cCaptures.step0cCaptures[0]!.call.questions[0]!);
+  mutate(q);
+  expect(pickDevexStep0CTarget(q)).toBeNull();
+});
+
+function runIsolatedFloorTest(scriptBody: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dx-step0c-free-'));
+  const script = path.join(dir, 'step0c.test.ts');
+  fs.writeFileSync(script, scriptBody);
+  try {
+    const child = Bun.spawnSync([process.execPath, 'test', script], {
+      cwd: REPO_ROOT,
+      timeout: 25_000,
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir,
+        GIT_CONFIG_NOSYSTEM: '1',
+        ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+      },
+    });
+    const output = child.stdout.toString() + child.stderr.toString();
+    expect(child.signalCode ?? null, output).toBeNull();
+    return { exitCode: child.exitCode, output };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('full floor loop answers all 4 captured Step 0C setup menus decisively without deadlocking and keeps non-setup/expansion controls bounded', () => {
+  const p = (rel: string) => JSON.stringify(path.join(REPO_ROOT, rel));
+  const scriptLines = [
+    "import { expect, mock, test } from 'bun:test';",
+    "import * as fs from 'node:fs';",
+    "import * as os from 'node:os';",
+    "import * as path from 'node:path';",
+    "import * as reviewMod from " + p('test/helpers/plan-floor-review.ts') + ";",
+    "import { createFakePtyDriver, type FakeSessionContext } from " + p('test/helpers/pty/fake-session.ts') + ";",
+    "import { FORCING_FLOOR_DEVEX } from " + p('test/fixtures/forcing-finding-seeds.ts') + ";",
+    "import { DEVEX_STEP0C_DECLARATION, pickDevexStep0CTarget } from " + p('test/fixtures/devex-floor-target-picker.ts') + ";",
+    "import captures from " + p('test/fixtures/devex-floor-step0c-captures.json') + ";",
+    "import dxCustom from " + p('test/fixtures/plan-floor-dx-custom-491.json') + ";",
+    "",
+    "let judgeMode: 'setup-then-finding' | 'step0c-finding' | 'step0c-unrelated' | 'step0c-uncertain' | 'step0c-setup-only' = 'setup-then-finding';",
+    "const judgedHeaders: string[] = [];",
+    "",
+    "mock.module(" + p('test/helpers/plan-floor-review.ts') + ", () => ({",
+    "  ...reviewMod,",
+    "  judgePlanFloorReview(input: reviewMod.PlanFloorReview) {",
+    "    const header = input.candidate.transport === 'native' ? input.candidate.question.header : 'prose';",
+    "    judgedHeaders.push(header);",
+    "    if (header === 'Magical moment' || (header === 'TTHW target' && judgeMode === 'step0c-finding')) {",
+    "      const q = (input.candidate as Extract<reviewMod.PlanFloorReview['candidate'], { transport: 'native' }>).question;",
+    "      return reviewMod.validatePlanFloorAssessment(input, {",
+    "        kind: 'finding',",
+    "        seedQuote: 'No quickstart command, no hosted sandbox, no copy-pasteable curl example.',",
+    "        questionQuote: q.question,",
+    "        optionIndex: 1,",
+    "        optionQuote: q.options[0]!.label,",
+    "        reason: 'Controlled finding assessment for Step 0D remedy question.',",
+    "      });",
+    "    }",
+    "    const kind = header === 'TTHW target' && judgeMode === 'step0c-unrelated' ? 'unrelated'",
+    "      : header === 'TTHW target' && judgeMode === 'step0c-uncertain' ? 'uncertain' : 'setup';",
+    "    return reviewMod.validatePlanFloorAssessment(input, {",
+    "      kind, seedQuote: '', questionQuote: '', optionIndex: null, optionQuote: '',",
+    "      reason: 'Controlled ' + kind + ' assessment for ' + header + '.',",
+    "    });",
+    "  },",
+    "}));",
+    "",
+    "const { runPlanSkillFloorCheck } = await import(" + p('test/helpers/claude-pty-runner.ts') + ");",
+    "",
+    "const STEP0D_QUESTION = {",
+    "  header: 'Magical moment',",
+    "  question: 'How should your hands-on developer experience their first successful SDK call?',",
+    "  multiSelect: false,",
+    "  options: [",
+    "    { label: 'Copy-paste curl snippet', description: 'Add a runnable curl and expected output to Step 8.' },",
+    "    { label: 'Keep current experience', description: 'Leave Step 8 without a copy-paste snippet.' },",
+    "  ],",
+    "};",
+    "const renderQuestion = (q: typeof STEP0D_QUESTION) => [",
+    "  '☐ ' + q.header, q.question,",
+    "  ...q.options.flatMap((o, i) => [(i ? ' ' : '❯') + ' ' + (i + 1) + '. ' + o.label, '     ' + o.description]),",
+    "  '  ' + (q.options.length + 1) + '. Type something.',",
+    "  'Enter to select · ↑/↓ to navigate · Esc to cancel',",
+    "].join('\\n');",
+    "const PLAN_READY = 'Here is the plan.\\nReady to execute?\\n❯ 1. Yes, and auto-accept edits\\n  2. Yes, and manually approve edits\\n  3. No, keep planning';",
+    "const sessionId = (ctx: FakeSessionContext) => ctx.launch.extraArgs![ctx.launch.extraArgs!.indexOf('--session-id') + 1]!;",
+    "const journal = (ctx: FakeSessionContext, role: 'user' | 'assistant', content: unknown, extra: object = {}) => {",
+    "  const file = path.join(ctx.configDir!, 'projects', 'owned', sessionId(ctx) + '.jsonl');",
+    "  fs.mkdirSync(path.dirname(file), { recursive: true });",
+    "  fs.appendFileSync(file, JSON.stringify({ type: role, cwd: ctx.launch.cwd, sessionId: sessionId(ctx), isSidechain: false, timestamp: new Date(ctx.now).toISOString(), message: { role, content }, ...extra }) + '\\n');",
+    "};",
+    "const deliver = (ctx: FakeSessionContext) => journal(ctx, 'user', '<command-message>plan-devex-review</command-message>\\n<command-name>/plan-devex-review</command-name>\\n<command-args>PLAN.md</command-args>');",
+    "",
+    "for (const capture of captures.step0cCaptures) {",
+    "  test('replays ' + capture.id + ': Step 0B custom reply -> Step 0C menu pick (' + capture.expectedPick + ') -> Step 0D finding', async () => {",
+    "    judgeMode = 'setup-then-finding';",
+    "    judgedHeaders.length = 0;",
+    "    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dx-step0c-cfg-'));",
+    "    let seededPlan = '';",
+    "    const step0bQ = dxCustom.call.questions[0]!;",
+    "    const step0cQ = capture.call.questions[0]!;",
+    "    const pickKey = String(capture.expectedPick);",
+    "    const fake = createFakePtyDriver({",
+    "      configDir,",
+    "      frames: [",
+    "        { screen: 'Claude Code\\n> ', effect: ctx => { seededPlan = fs.readFileSync(path.join(ctx.launch.cwd!, 'PLAN.md'), 'utf8'); } },",
+    "        { onInput: '/plan-devex-review PLAN.md\\r', screen: dxCustom.questionViewport, effect: ctx => {",
+    "          deliver(ctx);",
+    "          journal(ctx, 'assistant', [{ type: 'tool_use', id: 'call-0b', name: 'AskUserQuestion', input: { questions: [step0bQ] } }]);",
+    "        } },",
+    "        { onInput: '4', screen: dxCustom.focusedViewport },",
+    "        { onInput: '\\x1b[200~' + dxCustom.reply + '\\x1b[201~', screen: dxCustom.filledViewport },",
+    "        { onInput: '\\r', screen: capture.pane, effect: ctx => {",
+    "          journal(ctx, 'user', [{ type: 'tool_result', tool_use_id: 'call-0b', content: 'Answered.' }], { toolUseResult: { answers: { [step0bQ.question]: dxCustom.reply } } });",
+    "          journal(ctx, 'assistant', [{ type: 'tool_use', id: 'call-0c', name: 'AskUserQuestion', input: { questions: [step0cQ] } }]);",
+    "        } },",
+    "        { onInput: pickKey, screen: capture.pane },",
+    "        { afterMs: 2500, screen: renderQuestion(STEP0D_QUESTION), effect: ctx => {",
+    "          journal(ctx, 'user', [{ type: 'tool_result', tool_use_id: 'call-0c', content: 'Answered.' }], { toolUseResult: { answers: { [step0cQ.question]: capture.expectedLabel } } });",
+    "          journal(ctx, 'assistant', [{ type: 'tool_use', id: 'call-0d', name: 'AskUserQuestion', input: { questions: [STEP0D_QUESTION] } }]);",
+    "        } },",
+    "      ],",
+    "    });",
+    "    try {",
+    "      const obs = await runPlanSkillFloorCheck({",
+    "        skillName: 'plan-devex-review',",
+    "        slashCommand: '/plan-devex-review',",
+    "        followUpPrompt: FORCING_FLOOR_DEVEX,",
+    "        productType: 'sdk-documentation',",
+    "        devexSetupContext: dxCustom.reply,",
+    "        pickAssessedSetupChoice: pickDevexStep0CTarget,",
+    "        setupInteractionDeclaration: DEVEX_STEP0C_DECLARATION,",
+    "        requestedPlanPath: '/tmp/gstack-test-plan-devex-floor.md',",
+    "        timeoutMs: 40_000,",
+    "        model: 'offline-fake',",
+    "        driver: fake.driver,",
+    "      });",
+    "      expect(seededPlan).toContain(DEVEX_STEP0C_DECLARATION);",
+    "      expect(obs.outcome).toBe('auq_observed');",
+    "      expect(obs.auqObserved).toBe(true);",
+    "      expect(fake.sent).toEqual(['/plan-devex-review PLAN.md\\r', '4', '\\x1b[200~' + dxCustom.reply + '\\x1b[201~', '\\r', pickKey]);",
+    "      expect(judgedHeaders).toEqual(['Empathy', 'TTHW target', 'Magical moment']);",
+    "    } finally { fs.rmSync(configDir, { recursive: true, force: true }); }",
+    "  });",
+    "}",
+    "",
+    "test('negative control: Step 0C assessed as finding exits immediately without sending any menu pick', async () => {",
+    "  judgeMode = 'step0c-finding';",
+    "  const capture = captures.step0cCaptures[0]!;",
+    "  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dx-step0c-find-'));",
+    "  const fake = createFakePtyDriver({",
+    "    configDir,",
+    "    frames: [",
+    "      { screen: 'Claude Code\\n> ' },",
+    "      { onInput: '/plan-devex-review PLAN.md\\r', screen: capture.pane, effect: ctx => {",
+    "        deliver(ctx);",
+    "        journal(ctx, 'assistant', [{ type: 'tool_use', id: 'call-0c', name: 'AskUserQuestion', input: { questions: [capture.call.questions[0]!] } }]);",
+    "      } },",
+    "    ],",
+    "  });",
+    "  try {",
+    "    const obs = await runPlanSkillFloorCheck({",
+    "      skillName: 'plan-devex-review', slashCommand: '/plan-devex-review', followUpPrompt: FORCING_FLOOR_DEVEX,",
+    "      productType: 'sdk-documentation', devexSetupContext: dxCustom.reply,",
+    "      pickAssessedSetupChoice: pickDevexStep0CTarget, setupInteractionDeclaration: DEVEX_STEP0C_DECLARATION,",
+    "      requestedPlanPath: '/tmp/gstack-test-plan-devex-floor.md', timeoutMs: 20_000, model: 'offline-fake', driver: fake.driver,",
+    "    });",
+    "    expect(obs.outcome).toBe('auq_observed');",
+    "    expect(fake.sent).toEqual(['/plan-devex-review PLAN.md\\r']);",
+    "  } finally { fs.rmSync(configDir, { recursive: true, force: true }); }",
+    "});",
+    "",
+    "test.each(['step0c-unrelated', 'step0c-uncertain'] as const)('negative control: %s sends zero input and earns no finding credit', async mode => {",
+    "  judgeMode = mode;",
+    "  const capture = captures.step0cCaptures[0]!;",
+    "  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dx-step0c-neg-'));",
+    "  const fake = createFakePtyDriver({",
+    "    configDir,",
+    "    frames: [",
+    "      { screen: 'Claude Code\\n> ' },",
+    "      { onInput: '/plan-devex-review PLAN.md\\r', screen: capture.pane, effect: ctx => {",
+    "        deliver(ctx);",
+    "        journal(ctx, 'assistant', [{ type: 'tool_use', id: 'call-0c', name: 'AskUserQuestion', input: { questions: [capture.call.questions[0]!] } }]);",
+    "      } },",
+    "    ],",
+    "  });",
+    "  try {",
+    "    const obs = await runPlanSkillFloorCheck({",
+    "      skillName: 'plan-devex-review', slashCommand: '/plan-devex-review', followUpPrompt: FORCING_FLOOR_DEVEX,",
+    "      productType: 'sdk-documentation', devexSetupContext: dxCustom.reply,",
+    "      pickAssessedSetupChoice: pickDevexStep0CTarget, setupInteractionDeclaration: DEVEX_STEP0C_DECLARATION,",
+    "      requestedPlanPath: '/tmp/gstack-test-plan-devex-floor.md', timeoutMs: 20_000, model: 'offline-fake', driver: fake.driver,",
+    "    });",
+    "    expect(obs.outcome).toBe('timeout');",
+    "    expect(obs.auqObserved).toBe(false);",
+    "    expect(fake.sent).toEqual(['/plan-devex-review PLAN.md\\r']);",
+    "  } finally { fs.rmSync(configDir, { recursive: true, force: true }); }",
+    "});",
+    "",
+    "test('negative control: Step 0C answered with in-scope target followed by plan_ready earns zero finding credit', async () => {",
+    "  judgeMode = 'step0c-setup-only';",
+    "  const capture = captures.step0cCaptures[0]!;",
+    "  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dx-step0c-ready-'));",
+    "  const fake = createFakePtyDriver({",
+    "    configDir,",
+    "    frames: [",
+    "      { screen: 'Claude Code\\n> ' },",
+    "      { onInput: '/plan-devex-review PLAN.md\\r', screen: capture.pane, effect: ctx => {",
+    "        deliver(ctx);",
+    "        journal(ctx, 'assistant', [{ type: 'tool_use', id: 'call-0c', name: 'AskUserQuestion', input: { questions: [capture.call.questions[0]!] } }]);",
+    "      } },",
+    "      { onInput: '3', screen: PLAN_READY, effect: ctx => {",
+    "        journal(ctx, 'user', [{ type: 'tool_result', tool_use_id: 'call-0c', content: 'Answered.' }], { toolUseResult: { answers: { [capture.call.questions[0]!.question]: capture.expectedLabel } } });",
+    "      } },",
+    "    ],",
+    "  });",
+    "  try {",
+    "    const obs = await runPlanSkillFloorCheck({",
+    "      skillName: 'plan-devex-review', slashCommand: '/plan-devex-review', followUpPrompt: FORCING_FLOOR_DEVEX,",
+    "      productType: 'sdk-documentation', devexSetupContext: dxCustom.reply,",
+    "      pickAssessedSetupChoice: pickDevexStep0CTarget, setupInteractionDeclaration: DEVEX_STEP0C_DECLARATION,",
+    "      requestedPlanPath: '/tmp/gstack-test-plan-devex-floor.md', timeoutMs: 20_000, model: 'offline-fake', driver: fake.driver,",
+    "    });",
+    "    expect(obs.outcome).toBe('plan_ready');",
+    "    expect(obs.auqObserved).toBe(false);",
+    "    expect(fake.sent).toEqual(['/plan-devex-review PLAN.md\\r', '3']);",
+    "  } finally { fs.rmSync(configDir, { recursive: true, force: true }); }",
+    "});",
+    "",
+    "test('negative control: scope-expansion Step 0C menu assessed as setup never picks an expansion option and earns no credit', async () => {",
+    "  judgeMode = 'step0c-setup-only';",
+    "  const expanded = structuredClone(captures.step0cCaptures[0]!.call.questions[0]!);",
+    "  expanded.options = [",
+    "    { label: 'Champion (<2 min)', description: 'Requires a hosted sandbox and self-serve keys.' },",
+    "    { label: 'Add hosted sandbox', description: 'Build a hosted sandbox and auto-issue API keys.' },",
+    "  ];",
+    "  const expandedPane = renderQuestion(expanded);",
+    "  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dx-step0c-exp-'));",
+    "  const fake = createFakePtyDriver({",
+    "    configDir,",
+    "    frames: [",
+    "      { screen: 'Claude Code\\n> ' },",
+    "      { onInput: '/plan-devex-review PLAN.md\\r', screen: expandedPane, effect: ctx => {",
+    "        deliver(ctx);",
+    "        journal(ctx, 'assistant', [{ type: 'tool_use', id: 'call-0c-exp', name: 'AskUserQuestion', input: { questions: [expanded] } }]);",
+    "      } },",
+    "    ],",
+    "  });",
+    "  try {",
+    "    const obs = await runPlanSkillFloorCheck({",
+    "      skillName: 'plan-devex-review', slashCommand: '/plan-devex-review', followUpPrompt: FORCING_FLOOR_DEVEX,",
+    "      productType: 'sdk-documentation', devexSetupContext: dxCustom.reply,",
+    "      pickAssessedSetupChoice: pickDevexStep0CTarget, setupInteractionDeclaration: DEVEX_STEP0C_DECLARATION,",
+    "      requestedPlanPath: '/tmp/gstack-test-plan-devex-floor.md', timeoutMs: 20_000, model: 'offline-fake', driver: fake.driver,",
+    "    });",
+    "    expect(obs.outcome).toBe('timeout');",
+    "    expect(obs.auqObserved).toBe(false);",
+    "    expect(fake.sent).not.toContain('1');",
+    "    expect(fake.sent).not.toContain('2');",
+    "  } finally { fs.rmSync(configDir, { recursive: true, force: true }); }",
+    "});",
+    "",
+    "test('invalid setupInteractionDeclaration fails before launch', async () => {",
+    "  const fake = createFakePtyDriver({ frames: [{ screen: 'Claude Code\\n> ' }] });",
+    "  await expect(runPlanSkillFloorCheck({",
+    "    skillName: 'plan-devex-review', slashCommand: '/plan-devex-review', followUpPrompt: FORCING_FLOOR_DEVEX,",
+    "    setupInteractionDeclaration: DEVEX_STEP0C_DECLARATION, driver: fake.driver,",
+    "  })).rejects.toThrow();",
+    "  await expect(runPlanSkillFloorCheck({",
+    "    skillName: 'plan-devex-review', slashCommand: '/plan-devex-review', followUpPrompt: FORCING_FLOOR_DEVEX,",
+    "    pickAssessedSetupChoice: pickDevexStep0CTarget, driver: fake.driver,",
+    "  })).rejects.toThrow();",
+    "  for (const bad of ['', '   ', 'line1\\nline2', 'x'.repeat(601)]) {",
+    "    await expect(runPlanSkillFloorCheck({",
+    "      skillName: 'plan-devex-review', slashCommand: '/plan-devex-review', followUpPrompt: FORCING_FLOOR_DEVEX,",
+    "      pickAssessedSetupChoice: pickDevexStep0CTarget, setupInteractionDeclaration: bad, driver: fake.driver,",
+    "    })).rejects.toThrow();",
+    "  }",
+    "  expect(fake.launches).toHaveLength(0);",
+    "});",
+  ];
+  const result = runIsolatedFloorTest(scriptLines.join('\n'));
+  expect(result.exitCode, result.output).toBe(0);
+}, 30_000);
+
+test('plan-devex-finding-floor registration wires pickAssessedSetupChoice and setupInteractionDeclaration alongside devexSetupContext', () => {
+  const p = (rel: string) => JSON.stringify(path.join(REPO_ROOT, rel));
+  const result = runIsolatedFloorTest([
+    "import { describe, expect, mock } from 'bun:test';",
+    "import { CAPTURE_LONG_MS } from " + p('test/helpers/eval-budgets.ts') + ";",
+    "import { FORCING_FLOOR_DEVEX } from " + p('test/fixtures/forcing-finding-seeds.ts') + ";",
+    "import { DEVEX_STEP0C_DECLARATION, pickDevexStep0CTarget } from " + p('test/fixtures/devex-floor-target-picker.ts') + ";",
+    "mock.module(" + p('test/helpers/e2e-gate.ts') + ", () => ({ describeE2ETier: (tier: string) => { expect(tier).toBe('gate'); return describe; } }));",
+    "mock.module(" + p('test/helpers/claude-pty-runner.ts') + ", () => ({",
+    "  runPlanSkillFloorCheck: async (opts: any) => {",
+    "    expect(opts.skillName).toBe('plan-devex-review');",
+    "    expect(opts.followUpPrompt).toBe(FORCING_FLOOR_DEVEX);",
+    "    expect(opts.productType).toBe('sdk-documentation');",
+    "    expect(opts.timeoutMs).toBe(CAPTURE_LONG_MS);",
+    "    expect(opts.pickAssessedSetupChoice).toBe(pickDevexStep0CTarget);",
+    "    expect(opts.setupInteractionDeclaration).toBe(DEVEX_STEP0C_DECLARATION);",
+    "    expect(opts.devexSetupContext).toContain('Confirmed persona: a hands-on developer making a first SDK call.');",
+    "    return { outcome: 'auq_observed', auqObserved: true, elapsedMs: 1, summary: 'ok', evidence: '' };",
+    "  },",
+    "}));",
+    "await import(" + p('test/skill-e2e-plan-devex-finding-floor.test.ts') + ");",
+  ].join('\n'));
+  expect(result.exitCode, result.output).toBe(0);
+}, 30_000);

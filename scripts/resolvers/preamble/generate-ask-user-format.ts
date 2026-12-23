@@ -1,4 +1,5 @@
 import type { TemplateContext } from '../types';
+import { RECOVERABLE_SPEED_CARD_GUIDANCE, RECOVERABLE_SPEED_CARD_SELF_CHECK } from '../reversibility';
 
 export function generateAskUserFormat(ctx: TemplateContext): string {
   // Q3 (#2719, PR #2729): office-hours asks open-ended diagnostic questions, which have no option set.
@@ -71,6 +72,8 @@ ${ctx.skillName === 'plan-eng-review'
 
 ELI10 is always present, in plain English, not function names; Recommendation is ALWAYS present. Keep the \`(recommended)\` label; AUTO_DECIDE depends on it.
 
+${RECOVERABLE_SPEED_CARD_GUIDANCE}
+
 Completeness: use \`Completeness: N/10\` only when options differ in coverage. 10 = complete, 7 = happy path, 3 = shortcut. If options differ in kind, write: \`Note: options differ in kind, not coverage — no completeness score.\`
 
 Accepted shortcuts leave a trail: when the user selects an option that is BOTH Completeness ≤ 7 AND a durable-scope call (architecture or scope-cut, never a turn-level choice), log it via \`gstack-decision-log\` with the ceiling and the upgrade trigger in the rationale, and, while implementing that option (same edit, no follow-up question), mark each cut corner in code with \`gstack-shortcut(dec-<id>): <ceiling>, upgrade when <trigger>\` in the language's comment syntax. Never agent-initiated: the marker exists only downstream of the user's explicit choice. /retro harvests these into a debt ledger, joined on the decision id.
@@ -114,6 +117,7 @@ ${planReview ? `Before emitting a decision brief, verify:
 - [ ] Keep routine mechanics and code/tests/docs for the chosen behavior together; score completeness within that one decision.
 - [ ] Format: D<N>, ELI10 + stakes, concrete Recommendation with one (recommended), Completeness or kind-note, ≥2 ✅/≥1 ❌ ≥40 chars (or hard-stop escape), human/CC effort, Net.
 - [ ] No invented scope/data/compliance restrictions without concrete named harm (public exposure, unauthorized external send, secret leak, destructive action, spend, account risk); any narrowing option states result/coverage cost and is never (recommended) without named harm.
+- [ ] ${RECOVERABLE_SPEED_CARD_SELF_CHECK}
 - [ ] Tool resolution: call tool unless Conductor or failure fallback (triad + reply selectors, then STOP; spawned auto-chooses). UTF-8 directly (no \\u-escape); 5+ options split/batch ≤4 without dropping; stop on Hold.` : `Before calling AskUserQuestion, verify:
 - [ ] D<N> header present
 - [ ] ELI10 paragraph present (stakes line too)
@@ -123,6 +127,7 @@ ${planReview ? `Before emitting a decision brief, verify:
 - [ ] (recommended) label on one option (even for neutral-posture)
 - [ ] Dual-scale effort labels on effort-bearing options (human/CC)
 - [ ] \`Net:\` closes question text
+- [ ] ${RECOVERABLE_SPEED_CARD_SELF_CHECK}
 - [ ] You are calling the tool, not writing prose — unless \`CONDUCTOR_SESSION: true\` (then prose is the DEFAULT, not the tool) OR the documented failure fallback applies (then: the prose fallback's mandatory triad + a "reply with a letter" instruction, then STOP); in \`SESSION_KIND: spawned\` or \`unattended\` (the echoed STATUS line only) you should never reach this checklist — auto-choose the recommended option, no tool call, no prose
 - [ ] Non-ASCII characters (CJK / accents) written directly, NOT \\u-escaped
 - [ ] If you had 5+ options, you split (or batched into ≤4-groups) — did NOT drop any

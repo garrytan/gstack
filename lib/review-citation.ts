@@ -9,6 +9,7 @@ import { collectCommit } from './review-collect';
 import { readSelection, REVIEW_DIFF_MAX_BYTES } from './review-exclude';
 import { ledgerBlockers, outsideVoiceRecord, readJsonl, verify, type LedgerEvent, type MergedLine } from './review-ledger';
 import { parseFixTrailers, VOICES_SKILL, type ReviewLoopSummary } from './review-scope';
+import { isAuthoritativeForChannel } from './lab-provenance';
 import { reviewPaths } from './ship-budget';
 import { DOC_SECRET_LINE, matchRisk } from './review-risk';
 import { matchesAny } from './ship-policy';
@@ -124,7 +125,7 @@ function episode(ledger: string, root: string, tree: string, payload: string, ro
 
 function rowsFor(root: string, from: string, tree: string, head: string, final: boolean) {
   const rows = readJsonl<Record<string, any>>(reviewPaths(root, process.env).reviewLog)
-    .filter(r => r.via === 'ship' && ['review', 'review-fix-check', 'codex-review', VOICES_SKILL, 'edge-case-audit'].includes(r.skill));
+    .filter(r => isAuthoritativeForChannel(r, process.env) && r.via === 'ship' && ['review', 'review-fix-check', 'codex-review', VOICES_SKILL, 'edge-case-audit'].includes(r.skill));
   requireProof(rows.length === (final ? 2 : 1), 'missing or additional review history');
   const branch = payloadHash(git(root, 'symbolic-ref', '--short', 'HEAD').trim());
   for (const [i, r] of rows.entries()) {

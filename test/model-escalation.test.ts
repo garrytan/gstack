@@ -13,6 +13,7 @@ import {
   ESCALATION_CAP_MAX_USD,
   ESCALATION_CAP_MIN_USD,
   MAX_ESCALATION_HOPS,
+  parseEscalationJson,
   selectEscalationModels,
   type EscalationDecision,
   type EscalationTag,
@@ -80,11 +81,11 @@ describe('Google families and escalation catalog', () => {
   test('lib/model-families.ts registers neon and carbon alongside Anthropic and OpenAI', () => {
     expect(newestModel('neon')).toBe('gemini-4-neon');
     expect(newestModel('carbon')).toBe('gemini-4-carbon');
-    expect(newestModel('opus')).toBe('claude-opus-5-5');
+    expect(newestModel('opus')).toBe('claude-opus-5-6');
     expect(newestModel('fable')).toBe('claude-fable-5-2');
     expect(newestModel('astra')).toBe('gpt-6.3-astra');
     expect(newestModel('sol')).toBe('gpt-6.2-sol');
-    expect(FRONTIER_MODELS).toEqual(['claude-opus-5-5', 'gemini-4-neon']);
+    expect(FRONTIER_MODELS).toEqual(['claude-opus-5-6', 'gemini-4-neon']);
     expect(MODEL_FAMILIES.find(f => f.family === 'neon')).toEqual({ family: 'neon', provider: 'google', model: 'gemini-4-neon' });
     expect(MODEL_FAMILIES.find(f => f.family === 'carbon')).toEqual({ family: 'carbon', provider: 'google', model: 'gemini-4-carbon', readOnlyAuditOnly: true });
     expect(MODEL_FAMILIES.find(f => f.family === 'particle')).toEqual({ family: 'particle', provider: 'particle', model: 'particle-1' });
@@ -125,9 +126,10 @@ describe('Tier 1 preflight triggers', () => {
     expect(res.tier).toBe('tier1_preflight');
     expect(res.trigger).toBe(expectedTrigger);
     expect(res.tag).toBe(expectedTag);
-    expect(res.cap_usd).toBeGreaterThanOrEqual(ESCALATION_CAP_MIN_USD);
-    expect(res.cap_usd).toBeLessThanOrEqual(ESCALATION_CAP_MAX_USD);
+    expect(res.cap_usd).toBeNull();
+    expect(res.audit_budget_usd).toBeNull();
     expect(res.max_hops).toBe(MAX_ESCALATION_HOPS);
+    expect(res.max_hops).toBeNull();
   });
 
   test('>10-file cross-system refactor triggers escalated:hard, while <=10 files does not', () => {
@@ -144,8 +146,7 @@ describe('Tier 1 preflight triggers', () => {
     expect(escalated.tier).toBe('tier1_preflight');
     expect(escalated.trigger).toBe('cross_system_refactor');
     expect(escalated.tag).toBe('escalated:hard');
-    expect(escalated.cap_usd).toBeGreaterThanOrEqual(ESCALATION_CAP_MIN_USD);
-    expect(escalated.cap_usd).toBeLessThanOrEqual(ESCALATION_CAP_MAX_USD);
+    expect(escalated.cap_usd).toBeNull();
   });
 
   test('explicit tags (hard, p0, mission-critical) and prod/red-main flags escalate', () => {
@@ -186,17 +187,12 @@ describe('Tier 2 mid-flight triggers', () => {
     expect(out).toMatchObject({ escalate: true, tier: 'tier2_midflight', trigger: 'first_use_failures', tag: 'escalated:broken' });
   });
 
-  test('token stall >=150M and runtime stall >2h escalate without green repro and stay quiet with green repro', () => {
+  test('token count and elapsed hours alone do not trigger heuristic escalation (no 150M/2h stall ceilings)', () => {
     const { env } = enabledFixture();
-    expect(classifyEscalation({ ownTokens: 149_999_999, greenRepro: false }, { env }).escalate).toBe(false);
-    expect(classifyEscalation({ ownTokens: 150_000_000, greenRepro: true }, { env }).escalate).toBe(false);
-    const tok = classifyEscalation({ ownTokens: 150_000_000, greenRepro: false }, { env });
-    expect(tok).toMatchObject({ escalate: true, tier: 'tier2_midflight', trigger: 'token_stall', tag: 'escalated:broken' });
-
-    expect(classifyEscalation({ workingHours: 2, greenRepro: false }, { env }).escalate).toBe(false);
-    expect(classifyEscalation({ workingHours: 2.5, greenRepro: true }, { env }).escalate).toBe(false);
-    const hrs = classifyEscalation({ workingHours: 2.1, greenRepro: false }, { env });
-    expect(hrs).toMatchObject({ escalate: true, tier: 'tier2_midflight', trigger: 'runtime_stall', tag: 'escalated:broken' });
+    expect(classifyEscalation({ ownTokens: 150_000_000, greenRepro: false }, { env })).toMatchObject({ escalate: false, reason: 'no_escalation_trigger' });
+    expect(classifyEscalation({ ownTokens: 500_000_000, greenRepro: false }, { env })).toMatchObject({ escalate: false, reason: 'no_escalation_trigger' });
+    expect(classifyEscalation({ workingHours: 2.1, greenRepro: false }, { env })).toMatchObject({ escalate: false, reason: 'no_escalation_trigger' });
+    expect(classifyEscalation({ workingHours: 10, greenRepro: false }, { env })).toMatchObject({ escalate: false, reason: 'no_escalation_trigger' });
   });
 });
 
@@ -213,7 +209,8 @@ describe('provider-aware fallback and Carbon-never-in-build invariant', () => {
       parallel_slice_model: 'gemini-4-neon',
       parallel_slice_reasoning: 'xhigh',
       review_model: 'gpt-6.3-astra',
-      audit_budget_usd: 5,
+      audit_budget_usd: null,
+      cap_usd: null,
     });
 
     const claudeCodex = classifyEscalation({ paths: ['src/auth/session.ts'], providers: ['anthropic', 'openai'] }, { env });
@@ -234,7 +231,7 @@ describe('provider-aware fallback and Carbon-never-in-build invariant', () => {
       build_model: 'claude-fable-5-2',
       parallel_slice_model: null,
       review_model: 'claude-fable-5-2',
-      cap_usd: 25,
+      cap_usd: null,
     });
 
     const codexOnly = classifyEscalation({ tags: ['hard'], providers: ['openai'] }, { env });
@@ -294,34 +291,34 @@ describe('provider-aware fallback and Carbon-never-in-build invariant', () => {
 });
 
 describe('guardrails: max_hops, cap_usd, auto_escalate, and eval-subject immunity', () => {
-  test('max_hops <= 2 refuses escalation when hops >= 2', () => {
+  test('no default 2-hop ceiling: escalation continues cleanly across hops >= 2 with max_hops null', () => {
     const { env } = enabledFixture();
-    expect(classifyEscalation({ tags: ['p0'], hops: 0 }, { env }).escalate).toBe(true);
-    expect(classifyEscalation({ tags: ['p0'], hops: 1 }, { env }).escalate).toBe(true);
-    for (const hops of [2, 3, 5]) {
-      const out = classifyEscalation({ tags: ['p0'], paths: ['src/auth/jwt.ts'], ciFailures: 4, hops }, { env });
+    for (const hops of [0, 1, 2, 3, 5]) {
+      const out = classifyEscalation({ tags: ['p0'], paths: ['src/auth/jwt.ts'], ciFailures: 4, hops, providers: ['anthropic', 'openai', 'google'] }, { env });
       expect(out).toMatchObject({
-        tier: 'none',
-        trigger: null,
-        escalate: false,
-        audit_models: [],
-        build_model: null,
-        review_model: null,
-        cap_usd: 0,
-        max_hops: 2,
-        tag: null,
-        reason: 'max_hops_reached',
+        tier: 'tier2_midflight',
+        escalate: true,
+        cap_usd: null,
+        audit_budget_usd: null,
+        max_hops: null,
+        hops,
+        next_hops: hops + 1,
+        tag: 'escalated:mission-critical',
       });
     }
   });
 
-  test('cap_usd stays within [$25, $100] per escalated leg and CLI rejects out-of-range caps', () => {
+  test('cap_usd defaults to null and honors any explicit non-negative caller-supplied --cap-usd without $25-$100 clamping', () => {
     const { env } = enabledFixture();
-    expect(classifyCli(['--tag', 'hard', '--cap-usd', '25'], env).out.cap_usd).toBe(25);
+    expect(ESCALATION_CAP_MIN_USD).toBe(0);
+    expect(ESCALATION_CAP_MAX_USD).toBe(Number.POSITIVE_INFINITY);
+    expect(classifyCli(['--tag', 'hard'], env).out.cap_usd).toBeNull();
+    expect(classifyCli(['--tag', 'hard', '--cap-usd', '0'], env).out.cap_usd).toBe(0);
+    expect(classifyCli(['--tag', 'hard', '--cap-usd', '10'], env).out.cap_usd).toBe(10);
     expect(classifyCli(['--tag', 'hard', '--cap-usd', '60'], env).out.cap_usd).toBe(60);
-    expect(classifyCli(['--tag', 'hard', '--cap-usd', '100'], env).out.cap_usd).toBe(100);
-    expect(runModelsCli(['classify', '--tag', 'hard', '--cap-usd', '24'], env).code).toBe(2);
-    expect(runModelsCli(['classify', '--tag', 'hard', '--cap-usd', '101'], env).code).toBe(2);
+    expect(classifyCli(['--tag', 'hard', '--cap-usd', '250'], env).out.cap_usd).toBe(250);
+    expect(runModelsCli(['classify', '--tag', 'hard', '--cap-usd', '-5'], env).code).toBe(2);
+    expect(runModelsCli(['classify', '--tag', 'hard', '--cap-usd', 'abc'], env).code).toBe(2);
   });
 
   test('auto_escalate defaults to off and honors config on/off and GSTACK_AUTO_ESCALATE=on/off', () => {
@@ -418,8 +415,9 @@ describe('zero false escalation on routine low-risk and docs diffs', () => {
       audit_models: [],
       build_model: null,
       review_model: null,
-      cap_usd: 0,
-      max_hops: 2,
+      cap_usd: null,
+      audit_budget_usd: null,
+      max_hops: null,
       tag: null,
       reason: 'no_escalation_trigger',
     });
@@ -506,8 +504,35 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       build_model: 'claude-fable-5-2',
       parallel_slice_model: 'gemini-4-neon',
       review_model: 'gpt-6.3-astra',
-      max_hops: 2,
+      audit_budget_usd: null,
+      cap_usd_range: null,
+      max_hops: null,
     });
+    const human = modelsMain(['resolve', '--role', 'escalation', '--providers', 'anthropic,openai,google'], env);
+    expect(human.code).toBe(0);
+    expect(human.stdout).toContain('no default dollar ceiling');
+    expect(human.stdout).toContain('no default cap or hop ceiling');
+    expect(human.stdout).not.toContain('$null');
+    expect(human.stdout).not.toContain('Infinity');
+    expect(human.stdout).not.toContain('max_hops=null');
+  });
+
+  test('parseEscalationJson accepts cap_usd: null as uncapped and classifyEscalation rejects negative/non-finite capUsd', () => {
+    const { root, env } = enabledFixture();
+    expect(parseEscalationJson('{"tags":["hard"],"cap_usd":null}').capUsd).toBeUndefined();
+    expect(parseEscalationJson('{"tags":["hard"],"capUsd":null,"cap_usd":50}').capUsd).toBeUndefined();
+    const inputPath = path.join(root, 'null-cap.json');
+    fs.writeFileSync(inputPath, JSON.stringify({ tags: ['hard'], cap_usd: null }));
+    const cliNull = classifyCli(['--input', inputPath, '--providers', 'anthropic,openai,google'], env);
+    expect(cliNull.code).toBe(0);
+    expect(cliNull.out).toMatchObject({ escalate: true, cap_usd: null });
+    for (const bad of [-5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(() => classifyEscalation({ tags: ['hard'], capUsd: bad }, { env })).toThrow(RangeError);
+      expect(() => classifyEscalation({ tags: ['hard'], capUsd: bad }, { env: fixture().env })).toThrow(RangeError);
+    }
+    const huge = classifyEscalation({ tags: ['hard'], capUsd: 1e307, providers: ['anthropic', 'openai', 'google'] }, { env });
+    expect(Number.isFinite(huge.cap_usd)).toBe(true);
+    expect(JSON.parse(JSON.stringify(huge)).cap_usd).toBe(1e307);
   });
 
   test.skipIf(process.platform === 'win32')('gstack-config auto_escalate and Google agent_model families round-trip and reject invalid writes', () => {
@@ -900,8 +925,8 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       rung: 'light',
     });
 
-    expect(classifyModel('anthropic/claude-opus-5-5')).toMatchObject({
-      model: 'claude-opus-5-5',
+    expect(classifyModel('anthropic/claude-opus-5-6')).toMatchObject({
+      model: 'claude-opus-5-6',
       provider: 'anthropic',
       family: 'opus',
       provider_family: 'anthropic',

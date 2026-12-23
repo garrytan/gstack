@@ -42,7 +42,7 @@ const copilot = defineHost({
   ],
   toolRewrites: preambleToolGlossary(COPILOT_TOOL_GLOSSARY),
 
-  suppressedResolvers: ['REVIEW_ARMY', ...GBRAIN_RESOLVERS],
+  suppressedResolvers: [...GBRAIN_RESOLVERS],
 });
 
 export default copilot;

@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { EXIT, type ShipReceipt } from '../lib/headless-artifacts';
 import { extractReceipt, placeReceipt, receiptSummaryLine, syncPlainShipReceiptLine } from '../lib/ship-receipt';
 import { cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
+import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
@@ -198,7 +199,7 @@ describe('carry end-to-end: plain-text SHIP_RECEIPT sync and gh api REST PATCH f
 
       const prBody = placeReceipt(
         `## Summary\n\nSHIP_RECEIPT: pr=8 head=${reviewed.slice(0, 12)} version=1.0.0 base=main\n`,
-        { schema_version: 1, pr: 8, head: reviewed, base: 'main', version: '1.0.0' } as ShipReceipt,
+        { schema_version: 1, pr: 8, head: reviewed, base: 'main', reviews: [LISTED_REVIEW], version: '1.0.0' } as ShipReceipt,
       );
       fs.writeFileSync(prJson, JSON.stringify({ body: prBody, headRefOid: head, url: 'https://github.com/upstream-org/widgets/pull/8' }));
       fs.writeFileSync(

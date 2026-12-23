@@ -23,7 +23,7 @@ import { carryLines } from './autoplan-carry';
 import { aggregateFindings, exportRun } from './autoplan-export';
 import { decisionRows, ruleKept, type GateItem } from './gate-list';
 import { MARKER_RE } from './autoplan-scope';
-import { RunError, journal, voiceRows, writeDecisions, type RunState } from './autoplan-state';
+import { RunError, allPhaseRows, journal, writeDecisions, type RunState } from './autoplan-state';
 import type { DecisionRow, FindingRow } from './headless-artifacts';
 import { sha256File } from './headless-artifacts';
 
@@ -86,7 +86,7 @@ function renderReport(state: RunState, items: GateItem[], rows: DecisionRow[], f
   const title = /^#\s+(.+)$/m.exec(plan)?.[1]?.trim() ?? path.basename(state.plan_input ?? state.plan_source);
   const outside = state.phases.ceo?.outside;
   const outsideLine = outside?.status === 'completed' ? `completed (${outside.model})` : `${outside?.status ?? 'disabled'}${outside?.reason ? ` (${outside.reason})` : outside?.detail ? ` (${outside.detail})` : ''}`;
-  const challenges = [...voiceRows(state, 'ceo', 'native'), ...voiceRows(state, 'ceo', 'outside')].filter(f => (f as Challenge).user_challenge);
+  const challenges = allPhaseRows(state, 'ceo').filter(f => (f as Challenge).user_challenge);
   const where = (f: FindingRow) => (f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : 'plan');
   return [
     `# CEO-only review: ${title}`, '',

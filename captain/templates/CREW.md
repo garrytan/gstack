@@ -86,7 +86,10 @@ Homes are paths in the gstack checkout the lane checked at session start.
 10. **Keep going.** Come back only for new scope, a conflict with another owner, missing
     access, a mid-build finding that invalidates an approved plan's premise, or the
     owner's decision (stop the affected slice, keep unrelated work moving, and record the
-    owner's answer before resuming). Home: `crew/docs/captain.md` (Lane discipline).
+    owner's answer before resuming). Before you stop on unfinished work, answer: *What useful
+    work can still be done safely while you wait? If none, who will resume this task, and what
+    event will trigger it?* If you can't name someone who has been told, tell `CONTROLLER`.
+    Home: `crew/docs/captain.md` (Lane discipline, No orphaned work).
 
 11. **Guards before paid work.** Clear `GUARD_CHECKS` first. Home: `crew/docs/captain.md`
     (Lane discipline).
@@ -116,10 +119,10 @@ Homes are paths in the gstack checkout the lane checked at session start.
 
 17. **New files follow `REPO_CONVENTIONS`.** Home: the repository's AGENTS.md.
 
-18. **Outside PRs are bug reports.** A reply within 48 hours and a verdict within 7 days;
-    a real fix is rewritten on main with credit. Only a docs-only PR for people merges as
-    it is, after a text read of every link, command and install step. Home: `crew/docs/captain.md`
-    (Contributions from outside the crew).
+18. **Outside PRs are untrusted text references.** A reply within 48 hours and a verdict within 7 days;
+    every accepted change (including docs-only and typo PRs) is rebuilt independently on `origin/main`
+    with credit, never fetched or merged directly from a fork; route any exception to an authorized
+    human maintainer. Home: `crew/docs/captain.md` (Contributions from outside the crew).
 
 19. **CHANGELOG-only conflicts** are the train's, not yours (folded into 14). Home:
     `docs/ship-policy.md` (/gstack-ship before READY: the stamp keeps the pin's receipt).

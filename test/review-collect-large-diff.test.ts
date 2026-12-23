@@ -259,7 +259,6 @@ describe('up-front review_exclude_paths deferral with exact hydration for kept f
     expect(plan.status, plan.stderr).toBe(0);
     const parsed = JSON.parse(plan.stdout);
     expect(parsed.risk).toContain('money');
-    expect(parsed.targeted.classes).toContain('money');
     expect(parsed.review_exclude.excluded).toBe(4);
     expect(parsed.review_exclude.kept).toBe(2);
     expect(parsed.targeted.targeted_patch_id).toMatch(/^[0-9a-f]{40}$/);

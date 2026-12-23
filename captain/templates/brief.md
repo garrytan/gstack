@@ -24,9 +24,13 @@ Context: after the install check, read the gstack skill's lane-card.md (the chec
    and follow autoplan/DRIVER.md "On Capy" (launch file sourced, GSTACK_AUTOPLAN_CHECKPOINT_DIR
    set, run dir under ~/.capy/work). Write the plan with its ## ELI5, ## Before → after,
    ## Why it matters, ## What caused this work, ## Big decisions and ## Implementation plan
-   sections, then run gstack-autoplan next --out <run dir> --plan <plan.md> <scope flags>
-   sized to this brief (a feature: --kind feature, the lean run with one reviewer over
-   the plan and the draft code; a bug fix needs no plan run: Plan: exempt: bug fix (R65)).
+   sections (placing ## Prior art & build-vs-reuse inside ## Implementation plan when
+   gstack-autoplan classify --plan <plan.md> prints PRIOR_ART: required=yes — UI/DX-independent
+   for substantive features), then run
+   gstack-autoplan next --out <run dir> --plan <plan.md> <scope flags> sized to this brief
+   (a feature: --kind feature, the lean run with one reviewer over the plan and the draft code;
+   bug fixes --kind fix and small mechanical <=5-file no-risk refactors skip cleanly:
+   Plan: exempt: bug fix (R65)).
    At the gate send me the output of
    gstack-owner-brief render --captain --out <run dir> whole, as a needs-you report.
    Build nothing yet.

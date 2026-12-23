@@ -2,7 +2,7 @@
  * Deterministic CLI regression suite for post-review stage-tree carry in
  * gstack-review-scope summary and gstack-ship-receipt write / verify.
  *
- * Proves that cleanly bound 4-stage reviews at T1 carry forward across:
+ * Proves that cleanly bound 2-stage reviews at T1 carry forward across:
  *   - Positive A: Step 14.5 plain-docs-only edits (both docs/*.md and plain *.md outside docs/)
  *   - Positive B: Step 14.5 plain-docs-only edits + pure origin/main base merge
  *   - Positive C: Pure origin/main base merge alone (0 doc edits, byte-identical PR diff)
@@ -22,6 +22,7 @@ import { checkoutTree } from '../lib/review-brief';
 import { readManifest } from '../lib/review-pass';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { docsChangeSince } from '../lib/ship-receipt-depth';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -38,7 +39,7 @@ function sh(cwd: string, env: Record<string, string>, cmd: string): string {
 }
 
 function runBin(cwd: string, env: Record<string, string>, name: string, args: string[]) {
-  return spawnSync(path.join(BIN, name), args, { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+  return withRecordedReview({ env: env }, name, args, {}, cwd, () => spawnSync(path.join(BIN, name), args, { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }));
 }
 
 interface Fixture {
@@ -60,7 +61,7 @@ interface Fixture {
 
 function cleanReplyFor(role: string, tree: string): string {
   const header = `REVIEWED_TREE: ${tree}\nREVIEW_VERDICT: blocking=0`;
-  if (role === 'adversarial-native' || role === 'outside-voice') {
+  if (role === 'outside-voice') {
     return `${header}\n\nNo issues found after reading the branch diff.\n\nRecommendation: approve`;
   }
   return `${header}\n\nNO FINDINGS`;
@@ -201,24 +202,17 @@ function createReviewedFixture(opts: {
 
   const mfPath = path.join(outDir, 'pass-manifest.json');
   const m0 = readManifest(mfPath);
-  expect(m0.readers.length).toBe(4);
+  expect(m0.readers.length).toBe(2);
 
-  // Stage 1: specialists
-  const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
-  completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree1);
-  expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'intent']).status).toBe(EXIT.ok);
-  expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'created', '--path', '2']).status).toBe(EXIT.ok);
-  expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'collected']).status).toBe(EXIT.ok);
-
-  // Stage 2: red-team
+  // Stage 1: red-team
   expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'red-team']).status).toBe(EXIT.ok);
   const rt = readManifest(mfPath).readers.find(r => r.reader === 'red-team')!;
   completeReader(dir, env, m0.ledger, m0.merged, rt.file!, rt.role!, rt.name, tree1);
 
-  // Stage 3 + 4: voices
+  // Stage 2: voices
   expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
   const voices = readManifest(mfPath).readers.filter(r => r.stage === 'voices');
-  expect(voices.length).toBe(2);
+  expect(voices.length).toBe(1);
   for (const v of voices) {
     if (opts.incompleteLastStage && v.reader === 'outside-voice') continue;
     completeReader(dir, env, m0.ledger, m0.merged, v.file!, v.role!, v.name, tree1);
@@ -283,7 +277,7 @@ function writeAndVerifyPass(fx: Fixture, head: string, label: string, expectedMo
   expect(sumJson.review_complete).toBe(true);
   expect(sumJson.stale_stages).toBeUndefined();
   expect(sumJson.incomplete_stages).toBeUndefined();
-  expect(sumJson.bound_stages.length).toBe(4);
+  expect(sumJson.bound_stages.length).toBe(2);
   expect(sum.stderr).toContain(`mode=${expectedMode}`);
   expect(sum.stderr).toContain('REVIEW_ELIGIBILITY: mode=strict');
 
@@ -324,7 +318,7 @@ function assertAllRefuseStale(fx: Fixture, head: string, label: string): void {
   expect(sum.status, sum.stdout + sum.stderr).toBe(EXIT.refused);
   const sumJson = JSON.parse(sum.stdout);
   expect(sumJson.review_complete).toBe(false);
-  expect(Array.isArray(sumJson.stale_stages) && sumJson.stale_stages.length).toBe(4);
+  expect(Array.isArray(sumJson.stale_stages) && sumJson.stale_stages.length).toBe(2);
 
   const refusedOut = path.join(fx.runDir, `refused-${label}.md`);
 
@@ -375,7 +369,7 @@ function assertAllRefuseStale(fx: Fixture, head: string, label: string): void {
 }
 
 describe('post-review stage-tree carry: positive controls', () => {
-  test('Positive A: 4 stages clean at T1 -> Step 14.5 plain-docs edit (docs/ and non-docs/ .md) -> T2 passes write + verify, while resume still refuses', () => {
+  test('Positive A: 2 stages clean at T1 -> Step 14.5 plain-docs edit (docs/ and non-docs/ .md) -> T2 passes write + verify, while resume still refuses', () => {
     const fx = createReviewedFixture();
     fs.appendFileSync(path.join(fx.dir, 'docs/guide.md'), 'Run the local development command to preview changes.\n');
     fs.appendFileSync(path.join(fx.dir, 'cad/notes.md'), 'Updated enclosure overview diagram caption.\n');
@@ -393,7 +387,7 @@ describe('post-review stage-tree carry: positive controls', () => {
     expect(resumeRes.stderr).toContain('STAGE_RESUME_STALE_TREE');
   }, 45_000);
 
-  test('Positive B: 4 stages clean at T1 -> Step 14.5 plain-docs edit + pure origin/main base merge -> T3 passes write + verify', () => {
+  test('Positive B: 2 stages clean at T1 -> Step 14.5 plain-docs edit + pure origin/main base merge -> T3 passes write + verify', () => {
     const fx = createReviewedFixture();
     fs.appendFileSync(path.join(fx.dir, 'docs/guide.md'), 'Documented the local dev workflow.\n');
     sh(fx.dir, fx.env, 'git add -A && git commit -qm "docs: update guide"');
@@ -628,7 +622,7 @@ describe('post-review stage-tree carry: strict fail-closed negative controls', (
     expect(wBlocker.stderr).toContain('RECEIPT_BLOCKER_OPEN');
     expect(fs.existsSync(blockerOut)).toBe(false);
 
-    // Incomplete stage (3/4 bound, outside-voice missing) + plain-docs edit still refuses RECEIPT_REVIEW_INCOMPLETE.
+    // Incomplete stage (1/2 bound, outside-voice missing) + plain-docs edit still refuses RECEIPT_REVIEW_INCOMPLETE.
     const inc = createReviewedFixture({ incompleteLastStage: true });
     fs.appendFileSync(path.join(inc.dir, 'docs/guide.md'), 'Plain docs edit on incomplete review.\n');
     sh(inc.dir, inc.env, 'git add -A && git commit -qm "docs: plain edit"');

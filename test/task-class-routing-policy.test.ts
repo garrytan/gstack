@@ -92,22 +92,18 @@ describe('task-class model routing defaults — 5 control cases', () => {
 
     for (const rel of [
       'docs/model-policy.md',
-      'capy/skill/gstack/factory.md',
       'capy/skill/gstack/captain.md',
       'capy/skill/gstack/lane-card.md',
-      'capy/skill/gstack/SKILL.md',
       'crew/docs/captain.md',
     ]) {
       const text = readDoc(rel);
       expect(text, rel).toContain('google/gemini-4-neon');
       expect(text, rel).toContain('xhigh');
-      expect(text, rel).toContain('anthropic/claude-opus-5-5');
+      expect(text, rel).toContain('anthropic/claude-opus-5-6');
       expect(text, rel).toContain('COLLECT_SAME_FAMILY');
       expect(text, rel).toContain('cyber_policy');
-      expect(text, rel).toContain('specialist');
       expect(text, rel).toContain('red-team');
-      expect(text, rel).toContain('adversarial-native');
-      expect(text, rel).toContain('targeted');
+      expect(text, rel).toContain('outside-voice');
       expect(text, rel).toContain('Step 14.5');
       const flat = readFlat(rel);
       expect(flat, rel).not.toMatch(/bounded bugs? with a clear(?: reproducing)? test (?:use|route to) `?openai\/gpt-6\.3-astra/i);
@@ -115,12 +111,19 @@ describe('task-class model routing defaults — 5 control cases', () => {
     }
     for (const rel of [
       'docs/model-policy.md',
-      'capy/skill/gstack/factory.md',
       'capy/skill/gstack/captain.md',
       'capy/skill/gstack/lane-card.md',
       'crew/docs/captain.md',
     ]) {
       expect(readDoc(rel), rel).toMatch(/routine Capy/i);
+    }
+    // factory.md and SKILL.md delegate model routing to docs/model-policy.md via gstack-models resolve
+    // rather than duplicating model IDs inline.
+    for (const rel of ['capy/skill/gstack/factory.md', 'capy/skill/gstack/SKILL.md']) {
+      const delegated = readDoc(rel);
+      expect(delegated, rel).toContain('gstack-models resolve --role agent');
+      expect(delegated, rel).toContain('docs/model-policy.md');
+      expect(delegated, rel).not.toMatch(/google\/gemini-4-neon|anthropic\/claude-opus-5-6|anthropic\/claude-fable-5-2|gemini-4-carbon|GPT-6\.3 Astra/);
     }
   });
 
@@ -248,14 +251,18 @@ describe('task-class model routing defaults — 5 control cases', () => {
       parallel_slice_reasoning: 'xhigh',
       review_model_id: 'openai/gpt-6.3-astra',
       review_cross_family: true,
-      max_hops: 2,
+      cap_usd: null,
+      audit_budget_usd: null,
+      max_hops: null,
     });
-    expect(esc.cap_usd).toBeGreaterThanOrEqual(25);
-    expect(esc.cap_usd).toBeLessThanOrEqual(100);
+    const escCapped = classifyEscalation(
+      { tags: ['hard'], capUsd: 75, providers: ['anthropic', 'openai', 'google'] },
+      { env },
+    );
+    expect(escCapped.cap_usd).toBe(75);
 
     for (const rel of [
       'docs/model-policy.md',
-      'capy/skill/gstack/factory.md',
       'capy/skill/gstack/captain.md',
       'capy/skill/gstack/lane-card.md',
       'crew/docs/captain.md',
@@ -306,7 +313,7 @@ describe('task-class model routing defaults — 5 control cases', () => {
     expect(policyDoc).toContain('## Cross-modal evaluation judges');
     expect(policyDoc).toContain('google/gemini-4-carbon');
     expect(policyDoc).toContain('openai/gpt-6.3-astra');
-    expect(policyDoc).toContain('anthropic/claude-opus-5-5');
+    expect(policyDoc).toContain('anthropic/claude-opus-5-6');
   });
 
   test('updated public routing docs stay 100% generic (no internal rule numbers or ticket/crew codes)', () => {

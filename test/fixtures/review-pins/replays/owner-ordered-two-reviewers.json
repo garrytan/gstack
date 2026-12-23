@@ -1,0 +1,4 @@
+{
+  "replay": "owner-ordered-two-reviewers",
+  "justification": "No no-loss replay was run for this repin. The repository owner ordered code review down to the red team and the outside voice, so dropping the other readers and their prompts is the intended loss, not a regression to measure. The red team's prompt was rewritten to read the whole change and to ask about harm that can't be undone (private data, permissions, deletion, confirmations, spend, outside effects); the outside voice, framing, fixture and retired-reader bodies stay byte-identical. test/code-review-readers.test.ts checks which readers are dispatched and that an open finding, a hold or a missing kept review still blocks."
+}

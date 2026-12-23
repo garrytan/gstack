@@ -2,13 +2,16 @@
 <!-- Regenerate: bun run gen:skill-docs -->
 ## Budget and context handoff (read when a cap is set or `verdict=delegate` prints)
 
-The cap is an **admission cap**: `gstack-ship-budget check` admits the next step or
+There is **no default token cap** and **no wall-clock stop**: without an explicit caller- or
+owner-supplied `--token-cap` (or `GSTACK_SHIP_TOKEN_CAP`), `gstack-ship-budget` meters
+usage and elapsed `CLOCK:` observationally and never stops (exit 0). When an explicit cap is
+set, it is an **admission cap**: `gstack-ship-budget check` admits the next step or
 dispatch only when used + open reservations + unknown + its projection + the tail
 and stop reserve fit. Work already admitted can still overrun its projection.
 Field-by-field reference: docs/ship-budget.md. Exit 0 continue or delegate, 3 stop,
 2 usage; any non-zero exit means the next step does not start. A `ship/DRIVER.md` run starts
 `--mode observe` instead: no check, reservation or handoff; each program ends with `note`, and only a
-note past the cap stops.
+note past an explicit caller-supplied cap stops.
 
 **Meter.** Read one per command:
 - Capy: read `(await tools.thread.get({ thread_id: "<your own jam id>" })).cost` (the thread that runs
@@ -25,8 +28,10 @@ Before each dispatch batch, reserve the batch as one sum, one role per `DISPATCH
 (`READING` is the current counter reading; `RESERVATION_ID` is the check's `RESERVATION_ID:` line, copied whole):
 
 ```bash
-~/.claude/skills/gstack/bin/gstack-ship-budget check --run <id> --step 9 --next dispatch:specialist,red-team --reading "$READING"
-~/.claude/skills/gstack/bin/gstack-review-log --start review --reservation "$RESERVATION_ID"
+~/.claude/skills/gstack/bin/gstack-ship-budget check --run <id> --step 9 --next dispatch:red-team --reading "$READING"
+~/.claude/skills/gstack/bin/gstack-review-dispatch pass --base <base> --out "$PASS_DIR" --pass <id>  # release reservation if pass refuses
+REVIEW_START=$(~/.claude/skills/gstack/bin/gstack-review-log --start review --reservation "$RESERVATION_ID")
+~/.claude/skills/gstack/bin/gstack-review-dispatch mark --manifest "$PASS_DIR/pass-manifest.json" --log-start pass:review --token "$REVIEW_START"
 ```
 
 On `ADMIT: k of n (remaining=<roles>)`, dispatch only those k and re-check the remaining roles
@@ -34,11 +39,13 @@ after they settle; `close` flags roles never re-checked. `--finish` settles the 
 
 **One program per review pass.** On Capy one execute program runs a whole pass, in order (elsewhere
 the same order): `gstack-review-plan` (its `DISPATCH:` lines), `check --step <n> --next dispatch:<roles>`,
+`gstack-review-dispatch pass` (or `pass --voices` in Step 11; release the reservation via `gstack-ship-budget release` if `pass` refuses),
 `gstack-review-log --start <skill> --reservation <id>` once per
-row the step logs, the reading `BEFORE`, the readers exactly as the step dispatches them (their
+row the step logs, `gstack-review-dispatch mark --manifest <dir>/pass-manifest.json --log-start <key> --token <token>`
+(distinct key per token, e.g. `pass:review`, `voices:adversarial-review`, `voices:adversarial-review#2`), the reading `BEFORE`, the readers exactly as the step dispatches them (their
 prompts unchanged), the wait until the last settles (`done`, `failed` or a final summary; a fresh `idle`
 has not run), the reading `AFTER`, `gstack-ship-budget settle`;
-a later batch of the same pass (the Red Team or an ADMIT remainder) takes no start and repeats the
+a later batch of the same pass (an ADMIT remainder) takes no start and repeats the
 rest (`--finish` settles it); last the collect, returning only the readers' final outputs. Step 11's
 voices and Step 14.5's audit (`dispatch:docs`, no start) are one program each.
 Settle each batch in the program that dispatched it: read the counter right before the readers
@@ -49,10 +56,8 @@ program (no `--dispatched-at`), `--finish` or a step change settles without meas
 
 **verdict=stop.** Print the STOP, RECOVER and GSTACK_RESULT lines as your last output and
 end status=incomplete. Audit existing receipts, prior findings (triaged notes included), CI,
-and remaining work first to verify what spend bought and diagnose any defect (deferring metered fixes until resume). Under a crew, route
-routine in-scope cap adjustments within crew share to the Captain (share gaps to the workflow
-orchestrator), never an owner picker; escalate to the owner only for explicit owner-set
-caps/restrictions, external spend, or other owner-only holds (or with no Captain). Follow the printed RECOVER command for the stop reason; cap-raising resumes (`--token-cap <n>`)
+and remaining work first to verify what spend bought and diagnose any defect (deferring metered fixes until resume). Never raise an owner picker for routine internal engineering cost; escalate to the owner only for explicit owner-set
+caps/restrictions, external spend, or other owner-only holds (under a crew, route non-owner cap adjustments to the Captain). Follow the printed RECOVER command for the stop reason; cap-raising resumes (`--token-cap <n>`)
 run `gstack-ship-budget resume --record <record> --token-cap <n> --approved-by <who> --words "<their words>" --reading <n>`
 citing the authorizing Captain or owner. After a machine change, `resume --run <id>` restores the
 ledger and record from the Drive checkpoint; a corrupt ledger takes `--rebuild-from-record`.

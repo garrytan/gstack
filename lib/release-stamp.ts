@@ -7,16 +7,17 @@
  * that land --pin and the Version Gate both apply.
  */
 import { spawnSync } from './spawn-sync';
+import { isLabSession } from './lab-provenance';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseChangelog } from './changelog-check';
-import { effectiveBump, readFragments } from './changelog-fragments';
+import { effectiveBump, extractChangelogEntries, readFragments, releaseNoteLead, validateReleaseNoteBullets } from './changelog-fragments';
 import { restamp, versionAtRef, type RestampResult } from './restamp';
 import { withAgentNotes } from './agent-notes';
 import { handOff, hostPublishes } from './host-publish';
 import { foldSections } from './pr-body-shape';
-import { matchesAny, type ShipPolicy } from './ship-policy';
+import { isUnavailable, loadPolicyFromBase, matchesAny, type ShipPolicy } from './ship-policy';
 import { buildReceipt } from './tree-receipt';
 import { regeneratedAtBase } from '../crew/lib/version-gate-train';
 import { bumpVersion, cmpVersion, fmtVersion, parseVersion, versionWidth } from './version-source';
@@ -29,16 +30,48 @@ export const RELEASE_BRANCH = /^release\/(\d+(?:\.\d+){2,3})$/;
  * whose squash commit added the fragment (`(#n)` at the end of its subject) when git finds one. A heading such as
  * `### For contributors` groups entries and is never a change of its own (#4785).
  */
+function fragmentEntries(body: string): string[] {
+  const lines = body.replace(/\r\n/g, '\n').replace(/^---\n[\s\S]*?\n---\n?/, '').split('\n');
+  return extractChangelogEntries(lines).map(entry => entry.text);
+}
+
+function fragmentNoteLines(root: string, ref: string, file: string): { ok: true; lines: string[] } | { ok: false; reason: string } {
+  const shown = git(root, ['show', `${ref}:${file}`]);
+  if (!shown.ok) return { ok: false, reason: `cannot read ${file} at ${ref.slice(0, 12)}: ${shown.err.split('\n')[0] || 'git show failed'}` };
+  const added = git(root, ['log', '-1', '--no-patch', '--first-parent', '--diff-merges=first-parent', '--diff-filter=A', '--format=%s', ref, '--', file]);
+  if (!added.ok) return { ok: false, reason: `cannot inspect history for ${file} at ${ref.slice(0, 12)}: ${added.err.split('\n')[0] || 'git log failed'}` };
+  const pr = /\(#(\d+)\)\s*$/.exec(added.out)?.[1];
+  const lines = fragmentEntries(shown.out).map(entry => {
+    const lead = releaseNoteLead(entry);
+    return lead ? `- ${lead}${pr ? ` (#${pr})` : ''}` : `-${pr ? ` (#${pr})` : ''}`;
+  });
+  return { ok: true, lines };
+}
+
 export function releaseNoteLines(root: string, ref: string, fragments: readonly string[]): string[] {
   return fragments.flatMap(file => {
-    const pr = /\(#(\d+)\)\s*$/.exec(git(root, ['log', '-1', '--diff-filter=A', '--format=%s', ref, '--', file]).out)?.[1];
-    const text = git(root, ['show', `${ref}:${file}`]).out.replace(/^---\n[\s\S]*?\n---\n/, '').replace(/^#{1,6}(?:[ \t].*)?$/gm, '').trim();
-    return text.split(/\n(?=- )/).map(entry => {
-      const first = entry.replace(/^- +/, '').replace(/\s+/g, ' ').trim();
-      const lead = (/^\*\*(.+?)\*\*/.exec(first)?.[1] ?? first.split(/(?<=[.!?])\s/)[0] ?? '').replace(/\*\*/g, '').trim();
-      return lead ? `- ${lead}${pr ? ` (#${pr})` : ''}` : '';
-    }).filter(Boolean);
+    const r = fragmentNoteLines(root, ref, file);
+    return r.ok ? r.lines : [];
   });
+}
+
+function validateFoldedReleaseNotes(root: string, ref: string, fragments: readonly string[]): { ok: true; notes: string[] } | { ok: false; message: string } {
+  const notes: string[] = [];
+  const emptyFiles: string[] = [];
+  for (const file of fragments) {
+    const r = fragmentNoteLines(root, ref, file);
+    if (!r.ok) return { ok: false, message: r.reason };
+    if (!r.lines.length) emptyFiles.push(file);
+    notes.push(...r.lines);
+  }
+  const badNotes = validateReleaseNoteBullets(notes);
+  if (badNotes.length) {
+    return { ok: false, message: `generated release notes contain malformed bullet(s): ${badNotes.map(b => `${b.reason} (${JSON.stringify(b.bullet)})`).join('; ')}` };
+  }
+  if (emptyFiles.length) {
+    return { ok: false, message: `folded changelog fragment(s) produced no release-note entries: ${emptyFiles.join(', ')}` };
+  }
+  return { ok: true, notes };
 }
 
 export type ReleaseVerdict = { ok: true; version: string; fragments: string[] } | { ok: false; reason: string };
@@ -55,11 +88,11 @@ function git(cwd: string, args: string[]): { ok: boolean; out: string; err: stri
  * stamp_paths only version rewrites). A changed release output passes only when release_tool regenerates the same bytes
  * at the new version (GST-1176's rule, the Version Gate's regeneratedAtBase).
  */
-export function classifyRelease(o: { repoRoot: string; policy: ShipPolicy; mergeBase: string; head: string }): ReleaseVerdict {
+export function classifyRelease(o: { repoRoot: string; policy: ShipPolicy; mergeBase: string; head: string; wasVersion?: { rel: string; version: string }; nowVersion?: { rel: string; version: string } }): ReleaseVerdict {
   const no = (reason: string): ReleaseVerdict => ({ ok: false, reason });
   const dir = o.policy.changelog_fragments?.dir.replace(/\/+$/, '');
   if (!dir) return no('the base policy has no changelog_fragments, so there is no release stamp to check');
-  const [was, now] = [versionAtRef(o.repoRoot, o.mergeBase), versionAtRef(o.repoRoot, o.head)];
+  const [was, now] = [o.wasVersion ?? versionAtRef(o.repoRoot, o.mergeBase), o.nowVersion ?? versionAtRef(o.repoRoot, o.head)];
   if ('error' in was || 'error' in now) return no('error' in was ? was.error : (now as { error: string }).error);
   const status = git(o.repoRoot, ['diff', '--name-status', '--no-renames', o.mergeBase, o.head, '--', dir + '/']);
   if (!status.ok) return no(`cannot list the fragments ${o.head.slice(0, 12)} changes: ${status.err.split('\n')[0]}`);
@@ -76,7 +109,7 @@ export function classifyRelease(o: { repoRoot: string; policy: ShipPolicy; merge
   const w = versionWidth(was.version);
   const expected = fmtVersion(bumpVersion(base, effectiveBump(o.policy.bump === 'patch' ? 'patch' : 'micro', atBase.fragments), w), w);
   if (now.version !== expected || cmpVersion(parseVersion(now.version)!, base) <= 0) return no(`the head carries ${now.version}; the release of ${was.version} with these fragments is ${expected}`);
-  const receipt = buildReceipt({ repoRoot: o.repoRoot, gated: o.mergeBase, current: o.head, policy: o.policy, policyLabel: 'base' });
+  const receipt = buildReceipt({ repoRoot: o.repoRoot, gated: o.mergeBase, current: o.head, policy: o.policy, policyLabel: 'base', versionRel: now.rel, oldVersion: was.version, newVersion: now.version });
   if ('error' in receipt) return no(receipt.error);
   const residual = receipt.files.filter(f => f.verdict === 'changed');
   const outside = residual.filter(f => !matchesAny(o.policy.release_outputs, f.path));
@@ -131,6 +164,9 @@ export function openRelease(o: OpenOptions): OpenResult {
   const gh = o.gh ?? defaultGh;
   const lines: string[] = [];
   const fail = (code: NonNullable<RestampResult['code']>, message: string): OpenResult => ({ ok: false, code, message, lines });
+  if (!o.dryRun && isLabSession(o.env ?? process.env)) {
+    return fail('RELEASE_STAMP_INVALID', 'LAB_PR_MUTATION_REFUSED: refusing release branch push and PR creation from an experimental lab session; roll back to stable gstack first');
+  }
   const fetch = git(o.repoRoot, ['fetch', '-q', 'origin', o.base]);
   if (!fetch.ok) return fail('RELEASE_STAMP_INVALID', `git fetch origin ${o.base} failed: ${fetch.err.split('\n')[0]}`);
   const baseSha = git(o.repoRoot, ['rev-parse', `origin/${o.base}`]).out;
@@ -147,14 +183,41 @@ export function openRelease(o: OpenOptions): OpenResult {
     const version = stamp.newVersion!;
     const branch = `release/${version}`;
     lines.push(`RELEASE: ${stamp.oldVersion} -> ${version} at origin/${o.base} ${baseSha.slice(0, 12)}`);
-    if (o.dryRun) return { ok: true, version, branch, lines: [...lines, stamp.diff ?? ''] };
+    const loaded = loadPolicyFromBase(dir, o.base);
+    if (isUnavailable(loaded)) {
+      return fail('RELEASE_STAMP_INVALID', `cannot resolve base policy: ${loaded.detail}`);
+    }
+    const fragDir = loaded.policy.changelog_fragments?.dir.replace(/\/+$/, '');
+    if (!fragDir) {
+      return fail('RELEASE_STAMP_INVALID', 'cannot resolve changelog_fragments directory from base policy');
+    }
+    const atBase = readFragments(dir, baseSha, fragDir, null, loaded.policy.changelog);
+    if (atBase.errors.length) {
+      return fail('RELEASE_STAMP_INVALID', `${atBase.errors[0]!.path}: ${atBase.errors[0]!.message}`);
+    }
+    const baseFragmentPaths = atBase.fragments.map(f => f.path);
+    if (o.dryRun) {
+      const checked = validateFoldedReleaseNotes(dir, baseSha, baseFragmentPaths);
+      if (!checked.ok) return fail('RELEASE_STAMP_INVALID', checked.message);
+      return { ok: true, version, branch, lines: [...lines, stamp.diff ?? ''] };
+    }
     const folded = /folded (.+?)(;|$)/.exec(stamp.stages.find(s => s.name === 'changelog')?.detail ?? '')?.[1] ?? 'see the CHANGELOG diff';
     for (const step of [['add', '-A', '--', ...(stamp.files ?? [])], ['commit', '-q', '-m', `Release v${version}`]]) {
       const r = git(dir, step);
       if (!r.ok) return fail('RELEASE_STAMP_INVALID', `git ${step[0]} failed in the release worktree: ${r.err.split('\n')[0]}`);
     }
     const head = git(dir, ['rev-parse', 'HEAD']).out;
-    const notes = releaseNoteLines(dir, baseSha, git(dir, ['diff', '--name-only', '--diff-filter=D', baseSha, head]).out.split('\n').filter(f => f.endsWith('.md')));
+    const diffDel = git(dir, ['diff', '--name-only', '--no-renames', '--diff-filter=D', baseSha, head, '--', fragDir + '/']);
+    if (!diffDel.ok) return fail('RELEASE_STAMP_INVALID', `cannot list folded changelog fragments: ${diffDel.err.split('\n')[0]}`);
+    const deletedFragments = diffDel.out.split('\n').filter(f => f.endsWith('.md') && f !== `${fragDir}/README.md`);
+    const deletedSet = new Set(deletedFragments);
+    const missing = baseFragmentPaths.filter(p => !deletedSet.has(p));
+    if (missing.length) {
+      return fail('RELEASE_STAMP_INVALID', `release commit did not fold base fragment(s): ${missing.join(', ')}`);
+    }
+    const checked = validateFoldedReleaseNotes(dir, baseSha, deletedFragments);
+    if (!checked.ok) return fail('RELEASE_STAMP_INVALID', checked.message);
+    const notes = checked.notes;
     const push = git(dir, ['push', '-q', '--force', 'origin', `HEAD:refs/heads/${branch}`]);
     if (!push.ok) return fail('RELEASE_STAMP_INVALID', `git push origin ${branch} failed: ${push.err.split('\n')[0]}`);
     lines.push(`PUSHED: ${branch} ${head}`);

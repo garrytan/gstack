@@ -28,6 +28,7 @@ function fixture(opts: {
   summaries?: string[];
   config?: string;
   createdStdout?: string;
+  vars?: Record<string, string>;
 } = {}) {
   const root = fs.mkdtempSync(path.join(tmp, "repo-"));
   const state = fs.mkdtempSync(path.join(tmp, "state-"));
@@ -41,7 +42,7 @@ function fixture(opts: {
   let clock = NOW;
   const ok = (stdout: string) => ({ status: 0, stdout, stderr: "" });
   const env: EarlyEnv = {
-    vars: { GSTACK_HOME: state },
+    vars: { GSTACK_HOME: state, ...opts.vars },
     binDir: "/opt/gstack/bin",
     bun: "bun",
     now: () => clock,
@@ -251,5 +252,20 @@ describe("waiting for the review (CEO-8 completion signal)", () => {
     const r = f.run("wait", "12", "--since", since);
     expect(r.out).toContain("GREPTILE_REVIEW: timeout");
     expect(r.out).not.toContain("GREPTILE_REVIEW: complete");
+  });
+});
+
+describe("unattended session refusal", () => {
+  test("detect reports off and open refuses with exit 1 and zero gh or gstack-post calls", () => {
+    const f = fixture({ files: { "greptile.json": "{}" }, vars: { GSTACK_SESSION_KIND: "unattended" } });
+    const d = f.run("detect");
+    expect(d.code).toBe(0);
+    expect(value(d.out, "GREPTILE_EARLY")).toBe("off");
+    expect(d.out).toContain("UNATTENDED_SHIP: no push, no new PR");
+    const o = f.run("open", "--base", "main", "--title-file", "/t");
+    expect(o.code).toBe(1);
+    expect(o.out).toContain("UNATTENDED_SHIP: no push, no new PR");
+    expect(f.calls).toEqual([]);
+    expect(f.posts()).toEqual([]);
   });
 });

@@ -82,7 +82,7 @@ Check demo first, then worst-case, empty, one and many, at the real container wi
 320 px, the widest layout, 200% zoom (half the CSS viewport at device scale 2), dark mode
 and RTL when the app supports them (a dark theme, an RTL locale or `dir` handling).
 Dark without an app toggle: `$B cdp Emulation.setEmulatedMedia '{"features":[{"name":"prefers-color-scheme","value":"dark"}]}'`
-(Aside: the same method through `pg._sendToTarget`). RTL without a locale switch: set
+(Aside: `await pg.emulateMedia({ colorScheme: "dark" })`; raw CDP is private). RTL without a locale switch: set
 `document.documentElement.dir = 'rtl'` in the page. Screenshot each and read every screenshot.
 
 Lint each URL-reachable state. In the same command, set `_WC_SEL` to the component's

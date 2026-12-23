@@ -248,7 +248,7 @@ Never overwrite another run's reports. Batch only independent Reads.
 ${ship ? `**1. Load methods before any QA or explicit-verification probe.**
 
 ${generateQAReviewPreflight(ctx)}` : `**1. Set the charter and isolation.**
-Reuse Step 4's surfaces and completed Reads. Finish any missing scope/method Reads before charters, setup or probes; do not repeat completed Reads.
+Reuse the surfaces and Reads completed before Step 4. Finish any missing scope/method Reads before charters, setup or probes; do not repeat completed Reads.
 Write the Charter and complete the shared isolation/permission preflight before setup.`}
 
 **2. ${ship ? 'List required checks.' : 'Check readiness and list required checks.'}**
@@ -266,7 +266,7 @@ Use finite command timeouts, capped at the caller's remaining time if it has a d
 Await clock/guard results before acting. When the caller's deadline expires, mark unfinished checks not-run.
 
 **4. Check freshness before reporting.**
-Before every completion report or log, even with zero fixes or skipped specialists:
+Before every completion report or log, even with zero fixes:
 a. Read agent/user updates and await results without batching them with reporting/logging.
 b. Compare each probe's recorded source, tests, contracts, commands and fixtures (or input fingerprint)
    with current inputs, even without updates. Never rerun valid current passes.
@@ -277,8 +277,8 @@ d. Compare again after revalidation or edits/updates. Failed or unavailable Read
    Report clean/completed only when all required checks pass on current inputs; optional untested ideas do not block it.
 
 Return verified defects to Fix-First: \`path\`, \`line\`, \`category\`,
-\`fingerprint: path:line:category\`, replay, \`test_stub\`. Use checklist severity;
-unmatched functional failures are \`functional-contract\`, \`CRITICAL\`.
+\`fingerprint: path:line:category\`, replay, \`test_stub\`.
+Functional failures are \`functional-contract\`, \`CRITICAL\`.
 Setup/permission blockers are not defects. Test creation needs user approval.
 ${ship ? 'Step 9.4 asks: permission/repair or explicit named-risk acceptance; otherwise blocked.' : `Ask only for permission or user-performed setup, never secrets; report-only /review never runs setup, installs or cookie import.
 After a grant, recheck readiness and run affected checks; otherwise they stay blocked. Unresolved coverage makes Step 5.8 incomplete; a ship waiver cannot complete it.`}
@@ -293,6 +293,6 @@ For browser evidence, Read QA's \`templates/qa-report-template.md\` as Phase 6 d
 include it here under \`### Browser results\`, other headings demoted two levels.
 Keep browser/functional scores and outcomes separate; save browser baseline/evidence normally.
 No second report. Update affected outcomes/checkpoint links through repairs/revalidation.
-Continue to Step 4.8 even if blocked. Step 5.8 appends this section once after final
+A blocked probe never skips the outside voice. Step 5.8 appends this section once after final
 findings and decides completion.`}`;
 }

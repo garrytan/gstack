@@ -27,16 +27,10 @@ Then read the files the plan touches. Work through Scope Challenge, then Section
 
 Complete these checks before proposing scope changes. Do not write findings into the plan yet.
 
-- **What already solves each sub-problem?** Inspect helpers, libraries, callers and reusable outputs: behavior and dependency/deployment boundaries. Cite authored sources; label proposed callers with their motivating plan requirement and assumptions.
-- **What minimum changes achieve the goal?** Flag work deferrable without blocking it; challenge scope creep.
-- **Complexity check:** Count the selected work, not files read only as evidence:
-  for a plan, its proposed changed files and new classes/services; for a diff,
-  changed files and classes/services introduced by that diff; for a file/directory,
-  files in that selected scope and any explicitly proposed new classes/services.
-  Count each once, label estimates, and seek fewer moving parts. At 8+ files or 2+ new classes or services, propose a smaller arrangement and ask before changing scope.
-
-- **Distribution check:** For new artifacts, verify build/publish CI/CD, target
-   OS/architectures and download/install channels. Put deferrals in "NOT in scope".
+- **What already solves each sub-problem?** Inspect helpers, libraries, callers, and boundaries; cite sources and caller requirements.
+- **What minimum changes achieve the goal?** Think like a founding engineer. What delivers the full user outcome with the least machinery? Challenge assumptions, reuse or remove dependencies, defer unrelated work (keep ambition, real requirements, safety, tests, approvals). Prefer one source of truth instead of sync, model valid states instead of flag combinations, remove unnecessary dependency before retry logic, and record events instead of reconstructing history.
+- **Complexity check:** Count selected work, not evidence files: changed/proposed files and new classes/services once (label estimates; fewest moving parts). At 8+ files or 2+ new classes or services, propose a smaller arrangement and ask before changing scope.
+- **Distribution check:** Verify build/publish, OS/arch, and install channels for new artifacts; deferrals go in "NOT in scope".
 
 ## Review Sections (after scope is agreed)
 
@@ -51,6 +45,7 @@ Evaluate:
 * Key flows needing ASCII diagrams in plans/code.
 * One realistic production failure per new path/integration; does the plan handle it?
 * **Distribution architecture:** New artifacts' build, publish and update paths; included or deferred CI/CD.
+* **Selective handoff trace (advisory — no new stage, no mandatory report):** Alongside normal local code inspection, before drawing a handoff trace, name all three from source: (1) the changed handoff, (2) two actors or paths relying on the same outcome, and (3) one concrete consequence of disagreement (lost/duplicated work, wrong permission, incorrect durable result, or external effect). If you cannot name all three from source, skip the diagram silently; ordinary inspection stays. Read-only observations and local display caches alone do not qualify. When all three hold, trace one object from source (exact `file:line`), interrupt at each handoff, check what survives and what resumes, and reuse that single trace in Sections 2 and 3.
 
 <!-- "Design it twice" and the red flags derive from pstack's architect skill (Lauren Tan, MIT), rewritten for gstack. See NOTICE.md. -->
 ### Two shapes before one (design-twice)
@@ -105,6 +100,7 @@ Evaluate:
 * Explicitly flag error handling gaps and missing edge cases.
 * Technical debt, fragility and needless complexity per engineering preferences.
 * Accuracy of touched files' ASCII diagrams.
+* **Executable safeguard/recovery deletion bar (advisory):** Keep normal local inspection; reuse Section 1's handoff trace if triggered. Require executable evidence (before/after handoff trace, disappearing failure path, safeguard-preserving shortest failing trace, and passing behavior check) before deleting safeguards or recovery paths.
 
 ### 3. Test review
 
@@ -114,16 +110,7 @@ Rejected extractions still need coverage for real duplicated-code defects.
 
 For every new codepath, branch and error path in the plan, name the test that proves it (unit, integration or end-to-end) and the regression it would catch. Missing tests become plan items.
 
-**Stateful systems (advisory — no new gate):** When the plan changes stateful
-code (locks, leases, queues, retries, caches, workflows, or persisted state),
-require the plan to define externally observable invariants and a small
-independent code-level reference model before patching, plan deterministic
-virtual-time interleavings covering (a) conflict + expiry, (b) cancellation +
-retries, (c) starvation under continuous traffic, and (d) restart recovery as
-applicable, minimize failing traces into permanent regression tests that fail on
-broken behavior and pass on the fix, and switch from spot fixes to comparing
-against the reference model on the first repeat failure class (the same
-invariant failing again after a fix).
+**Stateful systems (advisory — no new gate):** Alongside normal local inspection, before drawing a handoff trace, name all three from source: (1) the changed handoff, (2) two actors or paths relying on the same outcome, and (3) one concrete consequence of disagreement (lost/duplicated work, wrong permission, incorrect durable result, or external effect). If you cannot name all three from source, skip the diagram silently; ordinary inspection stays. Read-only observations and local display caches alone do not qualify. When all three hold, reuse Section 1's single trace (one object from source, interrupted at each handoff to check what survives and what resumes) and require executable evidence before deleting safeguards or recovery paths. When handoff interleavings compose, require the plan to define externally observable invariants and a small independent code-level reference model before patching, plan deterministic virtual-time interleavings covering (a) conflict + expiry, (b) cancellation + retries, (c) starvation under continuous traffic, and (d) restart recovery as applicable, minimize failing traces into permanent regression tests that fail on broken behavior and pass on the fix, and switch from spot fixes to comparing against the reference model on the first repeat failure class (the same invariant failing again after a fix).
 
 ### 4. Performance review
 Evaluate:

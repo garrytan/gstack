@@ -83,13 +83,15 @@ What exists inside `aside repl` (Aside CLI 1.26, verified by running it):
 `annotatedScreenshot(pg)` → `{ base64Image }`, the page surface
 `goto/url/title/evaluate/fill/click/locator/getByRole/getByLabel/getByText/
 screenshot/pdf/waitForSelector/waitForURL/waitForLoadState/reload/goBack/content`,
-raw CDP via `pg._sendToTarget(method, params)`, locators with
+`pg.console.logs()` (console calls on the current document), `setViewportSize`,
+`emulateMedia`, `mouse.move`, locators with
 `click/fill/check/selectOption/press/hover/textContent/innerText/isVisible/
 count/screenshot/waitFor`, `saveArtifact` (added by `gstack-aside-repl`), and the globals `fs` (promises, session dir only),
 `path`, `Buffer`, `pwd`, `fetch` (user's cookies), `sleep`. Nothing else: no
-`process`, `require`, `import`, no viewport setter (use CDP
-`Emulation.setDeviceMetricsOverride`), no console event hook (install one
-through CDP before `goto`, as the cookbook does), and no `file://` navigation.
+`process`, `require`, `import`, no raw CDP (`pg._sendToTarget` throws "Browser protocol methods are private" on Aside 1.26.1107.24+ / 2.x), no
+touch emulation, no console event hook (read `pg.console.logs()` and add error
+listeners right after `goto` commits, as the cookbook does), and no `file://`
+navigation.
 
 ### What each skill does in Aside
 
@@ -97,7 +99,7 @@ through CDP before `goto`, as the cookbook does), and no `file://` navigation.
 |-------|----------|
 | `/browse` | The base skill and the home of the cookbook. Open a page, read it, click through a flow, take screenshots, check console errors. |
 | `/qa`, `/qa-only` | Read the git diff, open the affected routes in their own tabs, run the QA methodology, capture before/after evidence. `/qa` fixes; `/qa-only` reports. |
-| `/design-review` | The 80-item visual audit plus responsive captures (CDP device metrics), then the fix loop with before/after screenshots. |
+| `/design-review` | The 80-item visual audit plus responsive captures (`setViewportSize`), then the fix loop with before/after screenshots. |
 | `/canary` | One `aside repl` script per page per cycle: console errors, `performance` entries, screenshots against the pre-deploy baseline. |
 | `/benchmark` | Navigation and resource timings read from the page's own `performance` entries on a real load. |
 | `/scrape` | Prototype the extraction with `aside repl`, hand back the table, list, or prices as structured data. Read-only. |
@@ -128,7 +130,7 @@ is Aside, through two thin wrappers:
   ```
 
   `ENGINE=aside|browse` first (the engine that actually rendered: if Aside's
-  CLI cannot start, or its private CDP bridge is missing, the render retries
+  CLI cannot start, or its private CDP bridge is missing or blocked ("Browser protocol methods are private"), the render retries
   once on gstack's own browser and this line says `browse`; a page failure or
   a timed-out script is never retried), then one `OK <path>` line
   per artifact, then `EVAL <i>: …` for inline evals and `PAGE_ERRORS=[…]` when
@@ -152,15 +154,16 @@ never listed. One `aside repl` script does the whole job
 (open, wait, run the steps in order, close the tab) because nothing persists
 between CLI calls. Artifacts come back over stdout as base64 `ARTIFACT` lines,
 because the per-run session directory (the only writable place) is deleted
-when the script ends. PDFs
-go through raw CDP `Page.printToPDF` so header/footer templates, tagged PDF,
-and the document outline keep working; sized screenshots use CDP
-`Emulation.setDeviceMetricsOverride`. The CLI exit code is 0 even when the
+when the script ends. On Aside versions that expose raw CDP, PDFs
+go through `Page.printToPDF` so header/footer templates, tagged PDF,
+and the document outline keep working, and sized screenshots use
+`Emulation.setDeviceMetricsOverride` (on Aside 1.26.1107.24+ / 2.x, where raw
+CDP is private, those calls trigger the automatic fallback below). The CLI exit code is 0 even when the
 script throws, so the wrappers trust only the `GSTACK_RENDER_OK` sentinel on
 stdout.
 
 When `probeAside()` says `NEEDS_ASIDE` or `ASIDE_NOT_RUNNING`, the same
-wrappers render through the fallback engine: the same loopback server, then one daemon call per action — `newtab --json`, `goto <loopback URL>`, `js` polling for readiness, `pdf --from-file`, `viewport` + `screenshot [--selector]`, `js --out`, and `closetab` in a finally. Same CLI flags, same `OK <path>` lines; `ENGINE=aside|browse` names the engine that actually rendered (when Aside was chosen but its CLI could not start, or its private CDP bridge is gone mid-run, `render()` retries the same spec once on this path; a page failure, or a timeout of a script that was already running, is never retried). Not mirrored on the fallback: sized screenshots come out at 1x (Aside defaults to 2x), JPEG `--quality` and `pageRanges`/`scale` are Aside-only, `--landscape` is emulated by swapping the paper dimensions, and `--wait-pagedjs` maps to the daemon's `toc` wait.
+wrappers render through the fallback engine: the same loopback server, then one daemon call per action — `newtab --json`, `goto <loopback URL>`, `js` polling for readiness, `pdf --from-file`, `viewport` + `screenshot [--selector]`, `js --out`, and `closetab` in a finally. Same CLI flags, same `OK <path>` lines; `ENGINE=aside|browse` names the engine that actually rendered (when Aside was chosen but its CLI could not start, or its private CDP bridge is gone or blocked ("Browser protocol methods are private") mid-run, `render()` retries the same spec once on this path; a page failure, or a timeout of a script that was already running, is never retried). Not mirrored on the fallback: sized screenshots come out at 1x (Aside defaults to 2x), JPEG `--quality` and `pageRanges`/`scale` are Aside-only, `--landscape` is emulated by swapping the paper dimensions, and `--wait-pagedjs` maps to the daemon's `toc` wait.
 
 Never point the renderer at a website: it serves a local directory and nothing
 else. Site work is the driver contract above.

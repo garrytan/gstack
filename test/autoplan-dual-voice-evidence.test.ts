@@ -38,6 +38,18 @@ test('actual6bd source Read, unused probe branch and0Hspec Agent earn zero phase
 test('actual snapshot producer and complete parent request/ACK pairs establish both voices',()=>{
  const f=fixture();expect(f.read()).toMatchObject({claudeVoiceFired:true,codexVoiceFired:true,codexUnavailable:false,reviewDispatched:true,nativeToolUseId:'native',outsideToolUseId:'outside'});
 });
+test('umask 0077 (0400) snapshots pass dual-voice evidence while unsafe modes remain rejected',()=>{
+ if(process.platform==='win32')return;
+ const prevUmask=process.umask(0o077);
+ let f:ReturnType<typeof fixture>;
+ try{f=fixture();}finally{process.umask(prevUmask);}
+ expect(f.read()).toMatchObject({claudeVoiceFired:true,codexVoiceFired:true,reviewDispatched:true});
+ for(const badMode of [0o600,0o644,0o446,0o500,0o4444,0o044]){
+  chmodSync(f.snapshot.snapshotPath,badMode);
+  try{expect(f.read().claudeVoiceFired,badMode.toString(8)).toBe(false);}
+  finally{chmodSync(f.snapshot.snapshotPath,0o400);}
+ }
+});
 test.each(['not_installed','not_authed','broken_install','sandbox_unavailable','model_unusable'])('actual final probe result supports unavailable fallback: %s',mode=>{
  const f=fixture();f.events.splice(4);f.events[1]=ack('probe','CODEX_MODE: '+mode);
  expect(f.read()).toMatchObject({claudeVoiceFired:true,codexVoiceFired:false,codexUnavailable:true});

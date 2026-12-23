@@ -6,7 +6,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ghRunDeps, parseRunReceipt, parseRunRef, runInventory, runProfileErrors, runReceiptFields, uncoveredFiles, verifyFromRun, verifyRun, type ApiJob, type ApiRun, type RunDeps, type RunProfile, type TreeRecord } from '../lib/run-evidence';
+import { ghRunDeps, parseRunReceipt, parseRunRef, runInventory, runProfileErrors, runReceiptFields, RUNS_FALLBACK_PAGES, RUNS_FALLBACK_PER_PAGE, runsForHeadWithFallback, uncoveredFiles, verifyFromRun, verifyRun, type ApiJob, type ApiRun, type RunDeps, type RunProfile, type TreeRecord } from '../lib/run-evidence';
 
 const REPO = 'garrytan/gbrain';
 const HEAD = 'a'.repeat(40);
@@ -601,5 +601,220 @@ describe('a workflow_dispatch run whose gate skipped every job of a platform pro
     for (const [want, v] of cases) expect([want, outcome(v)]).toEqual([want, want]);
     const mixed = verify(skippedAll({ jobs: [{ id: 7, name: 'changes', conclusion: 'success' }, { name: 'full-suite', conclusion: 'success' }, { name: MAC, conclusion: 'skipped' }], artifact: { ...(world().artifact as TreeRecord), os: 'macOS' } }), { profile: { ...ALL, jobs: ['full-suite', MAC] } });
     expect(mixed.ok && [mixed.evidence.tests, mixed.evidence.gate_skipped]).toEqual([12, undefined]);
+  });
+});
+
+// Value: protects=record-ci, ci-carry and verifyRun veto checks when GitHub Actions head_sha filtering indexes late and returns 0 runs;
+//   fails_when=non-empty filtered reads also fetch unfiltered pages, wrong-SHA/wrong-workflow/wrong-repo runs leak through, partial pages keep paginating past the end, cross-page hits or red re-run vetoes are dropped, pagination exceeds RUNS_FALLBACK_PAGES, or API errors fail open
+describe('runsForHeadWithFallback (late-indexed head_sha fallback)', () => {
+  const OTHER = 'c'.repeat(40);
+  const at = (id: number, sha: string, over: Partial<ApiRun> = {}): ApiRun => ({
+    id, run_attempt: 1, status: 'completed', conclusion: 'success', event: 'workflow_dispatch', head_sha: sha,
+    path: '.github/workflows/test.yml', repository: { full_name: REPO }, ...over,
+  });
+
+  test('a non-empty filtered read returns matching runs directly with zero unfiltered fallback page reads', () => {
+    const filtered = [at(2, HEAD), at(3, OTHER), at(4, HEAD, { path: '.github/workflows/other.yml' }), at(5, HEAD, { repository: { full_name: 'fork/repo' } })];
+    let pages = 0;
+    const got = runsForHeadWithFallback(() => filtered, () => { pages++; return []; }, HEAD, { repo: REPO, workflow: 'test.yml' });
+    expect(got.map(r => r.id)).toEqual([2]);
+    expect(pages).toBe(0);
+  });
+
+  test('an empty filtered read walks unfiltered pages, collects cross-page hits, deduplicates offset-page drift and stops early on partial pages', () => {
+    const pages: ApiRun[][] = [
+      [at(10, HEAD, { event: 'pull_request', conclusion: 'skipped' }), at(9, OTHER)],
+      [at(10, HEAD, { event: 'pull_request', conclusion: 'skipped' }), at(8, HEAD, { event: 'workflow_dispatch', conclusion: 'success' })],
+      [at(7, OTHER)],
+      [at(6, HEAD)],
+    ];
+    let read = 0;
+    const got = runsForHeadWithFallback(() => [], p => { read = p; return pages[p - 1] ?? []; }, HEAD, { repo: REPO, workflow: 'test.yml', pageSize: 2 });
+    expect(got.map(r => r.id)).toEqual([10, 8]);
+    expect(read).toBe(3);
+  });
+
+  test('pagination is strictly bounded to RUNS_FALLBACK_PAGES, reports truncation at the cap, and stops immediately on an empty page', () => {
+    const seenPages: number[] = [];
+    const truncatedEvents: Array<{ pages: number; pageSize: number }> = [];
+    const fullPage = (p: number) => Array.from({ length: 2 }, (_, i) => at(p * 10 + i, OTHER));
+    expect(runsForHeadWithFallback(() => [], p => { seenPages.push(p); return fullPage(p); }, HEAD, { maxPages: 99, pageSize: 2, onTruncated: info => truncatedEvents.push(info) })).toEqual([]);
+    expect(seenPages).toEqual(Array.from({ length: RUNS_FALLBACK_PAGES }, (_, i) => i + 1));
+    expect(truncatedEvents).toEqual([{ pages: RUNS_FALLBACK_PAGES, pageSize: 2 }]);
+
+    let emptyReads = 0;
+    const partialTruncated: Array<{ pages: number; pageSize: number }> = [];
+    expect(runsForHeadWithFallback(() => [], () => { emptyReads++; return []; }, HEAD, { pageSize: RUNS_FALLBACK_PER_PAGE, onTruncated: info => partialTruncated.push(info) })).toEqual([]);
+    expect(emptyReads).toBe(1);
+    expect(partialTruncated).toEqual([]);
+  });
+
+  test('deduplication preserves a newer failed or in-progress rerun over an earlier green snapshot across offset drift', () => {
+    const greenA1 = at(10, HEAD, { run_attempt: 1, status: 'completed', conclusion: 'success' });
+    const redA2 = at(10, HEAD, { run_attempt: 2, status: 'completed', conclusion: 'failure' });
+    const liveA2 = at(11, HEAD, { run_attempt: 2, status: 'in_progress', conclusion: null });
+    const greenA1b = at(11, HEAD, { run_attempt: 1, status: 'completed', conclusion: 'success' });
+    const pages = [
+      [greenA1, greenA1b],
+      [redA2, liveA2],
+    ];
+    const got = runsForHeadWithFallback(() => [], p => pages[p - 1] ?? [], HEAD, { pageSize: 2 });
+    expect(got).toHaveLength(2);
+    expect(got.find(r => r.id === 10)).toMatchObject({ run_attempt: 2, conclusion: 'failure' });
+    expect(got.find(r => r.id === 11)).toMatchObject({ run_attempt: 2, status: 'in_progress' });
+    // An older green snapshot on a later page never overwrites a newer red snapshot already collected
+    const reverse = runsForHeadWithFallback(() => [], p => [pages[1], pages[0]][p - 1] ?? [], HEAD, { pageSize: 2 });
+    expect(reverse.find(r => r.id === 10)).toMatchObject({ run_attempt: 2, conclusion: 'failure' });
+  });
+
+  test('negative controls: invalid sha makes zero reads; wrong sha, workflow, or repo never match; API errors fail closed', () => {
+    let called = 0;
+    for (const bad of ['', 'abc123', 'A'.repeat(40), HEAD + '&event=push']) {
+      expect(runsForHeadWithFallback(() => { called++; return [at(1, bad)]; }, () => { called++; return [at(1, bad)]; }, bad)).toEqual([]);
+    }
+    expect(called).toBe(0);
+
+    const wrongRuns = [
+      at(20, OTHER),
+      at(21, HEAD, { path: '.github/workflows/wrong.yml' }),
+      at(22, HEAD, { path: '' }),
+      at(23, HEAD, { repository: { full_name: 'other/repo' } }),
+      at(24, HEAD, { repository: null }),
+    ];
+    expect(runsForHeadWithFallback(() => [at(19, OTHER)], () => wrongRuns, HEAD, { repo: REPO, workflow: 'test.yml', pageSize: 10 })).toEqual([]);
+
+    let fallbackCalled = 0;
+    expect(() => runsForHeadWithFallback(() => { throw new Error('HTTP 502'); }, () => { fallbackCalled++; return []; }, HEAD)).toThrow('HTTP 502');
+    expect(fallbackCalled).toBe(0);
+
+    expect(() => runsForHeadWithFallback(
+      () => [],
+      p => { if (p === 1) return [at(30, HEAD), at(29, OTHER)]; throw new Error('HTTP 503'); },
+      HEAD,
+      { pageSize: 2 },
+    )).toThrow('HTTP 503');
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('ghRunDeps.runsForHead fallback over PATH stub (#5011)', () => {
+  const dirs: string[] = [];
+  afterAll(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
+  const OTHER = 'c'.repeat(40);
+
+  function stubGh(o: { filtered?: ApiRun[]; pages: Array<ApiRun[] | 'fail' | 'bad-json'> }) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-ev-fallback-'));
+    dirs.push(dir);
+    const dataFile = path.join(dir, 'data.json');
+    const callsFile = path.join(dir, 'calls.log');
+    fs.writeFileSync(dataFile, JSON.stringify({ filtered: o.filtered ?? [], pages: o.pages }));
+    fs.writeFileSync(path.join(dir, 'gh'), [
+      '#!/usr/bin/env node',
+      "const fs = require('fs');",
+      'const data = JSON.parse(fs.readFileSync(' + JSON.stringify(dataFile) + ", 'utf8'));",
+      'fs.appendFileSync(' + JSON.stringify(callsFile) + ", process.argv.slice(2).join(' ') + '\\n');",
+      "const a = process.argv.slice(2);",
+      "const p = a.find(x => x.startsWith('repos/')) || '';",
+      "const emit = list => { for (const r of list) process.stdout.write(JSON.stringify(r) + '\\n'); process.exit(0); };",
+      "if (a[0] === 'api' && p.includes('head_sha=')) { if (!a.includes('--jq')) { console.error('missing --jq'); process.exit(2); } emit(data.filtered); }",
+      "const pm = /[?&]page=(\\d+)/.exec(p);",
+      "if (a[0] === 'api' && pm) {",
+      "  if (!a.includes('--jq') || a[a.indexOf('--jq') + 1] !== '.workflow_runs[]') { console.error('unexpected jq args: ' + a.join(' ')); process.exit(2); }",
+      "  const entry = data.pages[Number(pm[1]) - 1];",
+      "  if (entry === 'fail') { console.error('gh: Bad Gateway (HTTP 502)'); process.exit(1); }",
+      "  if (entry === 'bad-json') { process.stdout.write('{not-json\\n'); process.exit(0); }",
+      "  emit(entry || []);",
+      "}",
+      "console.error('unexpected gh call: ' + a.join(' ')); process.exit(1);",
+    ].join('\n'), { mode: 0o755 });
+    return { dir, calls: () => fs.readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean) };
+  }
+
+  function withStub<T>(dir: string, fn: () => T): T {
+    const saved = { PATH: process.env.PATH, GSTACK_STATE_ROOT: process.env.GSTACK_STATE_ROOT };
+    process.env.PATH = dir + ':' + saved.PATH;
+    process.env.GSTACK_STATE_ROOT = path.join(dir, 'state');
+    try { return fn(); } finally {
+      process.env.PATH = saved.PATH;
+      if (saved.GSTACK_STATE_ROOT === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = saved.GSTACK_STATE_ROOT;
+    }
+  }
+
+  test('parses multi-run NDJSON pages from --jq .workflow_runs[], stops early on partial page, and filters wrong SHA/workflow/repo', () => {
+    const base = world();
+    const otherSha: ApiRun = { ...base.run, id: 101, head_sha: OTHER };
+    const wrongWf: ApiRun = { ...base.run, id: 102, path: '.github/workflows/other.yml' };
+    const wrongRepo: ApiRun = { ...base.run, id: 103, repository: { full_name: 'other/repo' } };
+    const stub = stubGh({ filtered: [], pages: [[otherSha, base.run, wrongWf, wrongRepo], [base.run]] });
+    const hits = withStub(stub.dir, () => ghRunDeps(REPO, stub.dir).runsForHead('test.yml', HEAD));
+    expect(hits.map(r => r.id)).toEqual([100]);
+    expect(stub.calls()).toEqual([
+      'api --paginate repos/' + REPO + '/actions/workflows/test.yml/runs?head_sha=' + HEAD + '&per_page=100 --jq .workflow_runs[]',
+      'api repos/' + REPO + '/actions/workflows/test.yml/runs?per_page=100&page=1 --jq .workflow_runs[]',
+    ]);
+  });
+
+  test('cross-page red re-run on page 2 still vetoes verifyRun when head_sha filter returns 0', () => {
+    const base = world();
+    const filler = Array.from({ length: 99 }, (_, i): ApiRun => ({ ...base.run, id: 200 + i, head_sha: OTHER }));
+    const redRerun: ApiRun = { ...base.run, id: 90, created_at: '2026-10-29T09:00:00Z', run_started_at: '2026-10-29T11:00:00Z', conclusion: 'failure' };
+    const stub = stubGh({ filtered: [], pages: [[base.run, ...filler], [redRerun]] });
+    const v = withStub(stub.dir, () => verifyRun({ ...deps(base), runsForHead: ghRunDeps(REPO, stub.dir).runsForHead }, { repo: REPO, runRef: '100', profileName: 'test', profile: PROFILE, now: NOW }));
+    expect(v).toMatchObject({ ok: false, reason: 'newer_run_vetoes' });
+    expect(stub.calls()).toHaveLength(3);
+  });
+
+  test('a failing or corrupt fallback page fails closed with api_error inside verifyRun', () => {
+    const base = world();
+    const failStub = stubGh({ filtered: [], pages: ['fail'] });
+    const vFail = withStub(failStub.dir, () => verifyRun({ ...deps(base), runsForHead: ghRunDeps(REPO, failStub.dir).runsForHead }, { repo: REPO, runRef: '100', profileName: 'test', profile: PROFILE, now: NOW }));
+    expect(vFail).toMatchObject({ ok: false, reason: 'api_error' });
+
+    const corruptStub = stubGh({ filtered: [], pages: ['bad-json'] });
+    const vCorrupt = withStub(corruptStub.dir, () => verifyRun({ ...deps(base), runsForHead: ghRunDeps(REPO, corruptStub.dir).runsForHead }, { repo: REPO, runRef: '100', profileName: 'test', profile: PROFILE, now: NOW }));
+    expect(vCorrupt).toMatchObject({ ok: false, reason: 'api_error' });
+  });
+
+  test('memoizes workflow-level fallback pages across heads, isolates workflows, and does not cache failed pages', () => {
+    const base = world();
+    const runHeadB: ApiRun = { ...base.run, id: 109, head_sha: OTHER };
+    const otherWfRun: ApiRun = { ...base.run, id: 110, path: '.github/workflows/other.yml' };
+    const stub = stubGh({ filtered: [], pages: [[base.run, runHeadB, otherWfRun]] });
+    withStub(stub.dir, () => {
+      const d = ghRunDeps(REPO, stub.dir);
+      expect(d.runsForHead('test.yml', HEAD).map(r => r.id)).toEqual([100]);
+      expect(d.runsForHead('test.yml', OTHER).map(r => r.id)).toEqual([109]);
+      expect(stub.calls().filter(c => c.includes('test.yml') && c.includes('&page=1'))).toHaveLength(1);
+      expect(d.runsForHead('other.yml', HEAD).map(r => r.id)).toEqual([110]);
+      expect(stub.calls().filter(c => c.includes('other.yml') && c.includes('&page=1'))).toHaveLength(1);
+    });
+
+    const failStub = stubGh({ filtered: [], pages: ['fail'] });
+    withStub(failStub.dir, () => {
+      const d = ghRunDeps(REPO, failStub.dir);
+      expect(() => d.runsForHead('test.yml', HEAD)).toThrow(/HTTP 502/);
+      expect(() => d.runsForHead('test.yml', OTHER)).toThrow(/HTTP 502/);
+      expect(failStub.calls().filter(c => c.includes('&page=1'))).toHaveLength(2);
+    });
+
+    const fullPage1 = Array.from({ length: 100 }, (_, i): ApiRun => ({ ...base.run, id: 300 + i, head_sha: OTHER }));
+    const tornStub = stubGh({ filtered: [], pages: [fullPage1, 'fail'] });
+    withStub(tornStub.dir, () => {
+      const d = ghRunDeps(REPO, tornStub.dir);
+      expect(() => d.runsForHead('test.yml', HEAD)).toThrow(/HTTP 502/);
+      expect(() => d.runsForHead('test.yml', OTHER)).toThrow(/HTTP 502/);
+      expect(tornStub.calls().filter(c => c.includes('&page=1'))).toHaveLength(2);
+    });
+  });
+
+  test('verifyRun with ghRunDeps.ancestors and API-backed commitTree succeeds when run.head_sha is absent from a shallow local checkout (ci-tree-reuse wiring)', () => {
+    const shallowDir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-ev-shallow-'));
+    dirs.push(shallowDir);
+    const base = world();
+    const gh = ghRunDeps(REPO, shallowDir);
+    const v = verifyRun(
+      { ...deps(base), ancestors: gh.ancestors },
+      { repo: REPO, runRef: '100', profileName: 'test', profile: PROFILE, now: NOW },
+    );
+    expect(v.ok ? v.evidence.tree : v.detail).toBe(TREE);
   });
 });
