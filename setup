@@ -1108,7 +1108,7 @@ case "$(gstack_bun_status "$_BUN_FOUND")" in
     _setup_bun_auto_install too-old "$_BUN_FOUND" "$(command -v bun)"
     _BUN_FOUND="$(bun --version 2>/dev/null | head -1)"
     ;;
-  untested) echo "warning: gstack is tested on Bun $GSTACK_BUN_TESTED (CI pin); found $_BUN_FOUND. Upgrade with: bun upgrade (docs/troubleshooting.md#bun-too-old)" >&2 ;;
+  untested) echo "warning: gstack is tested on Bun $GSTACK_BUN_TESTED or newer; found $_BUN_FOUND. Upgrade with: bun upgrade (docs/troubleshooting.md#bun-too-old)" >&2 ;;
   malformed) echo "warning: could not read the Bun version (bun --version printed '$(printf '%s' "$_BUN_FOUND" | head -c 60)'); continuing. gstack is tested on Bun $GSTACK_BUN_TESTED (docs/troubleshooting.md#bun-too-old)" >&2 ;;
 esac
 

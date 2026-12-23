@@ -6,7 +6,7 @@ stages:
   - check
 
 variables:
-  BUN_VERSION: "1.4.2"
+  BUN_VERSION: "1.4.4"
 
 .setup-bun: &setup-bun
   - apt-get update -qq && apt-get install -qq -y curl jq git unzip
@@ -16,7 +16,7 @@ variables:
   - |
     curl --retry 5 --retry-delay 5 --retry-connrefused -fsSL \
       "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip" -o /tmp/bun.zip
-    echo "36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913  /tmp/bun.zip" | sha256sum -c -
+    echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  /tmp/bun.zip" | sha256sum -c -
     unzip -q /tmp/bun.zip -d /tmp/bun
     install -D -m 0755 /tmp/bun/bun-linux-x64/bun "$HOME/.bun/bin/bun"
     ln -sf bun "$HOME/.bun/bin/bunx"

@@ -242,7 +242,7 @@ Old command names are listed under [Retired commands](#retired-commands).
 
 ### Setup
 
-Development and tests require Bun 1.4.2 or newer; CI pins and tests 1.4.2.
+Development and tests require Bun 1.4.2 or newer; CI pins 1.4.4, the version the installer picks.
 Earlier Linux versions can close unrelated live file descriptors during
 subprocess garbage collection, causing intermittent browser and HTTP fixture
 failures ([upstream diagnosis](https://github.com/oven-sh/bun/issues/34785#issuecomment-5020318035)).

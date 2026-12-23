@@ -1637,7 +1637,7 @@ from this file-level ledger.
 The aggregate job of `free-tests.yml` downloads every `flake-ledger-*` artifact
 of the run and appends `bun run scripts/test-health-report.ts flake-summary <dir>`
 to its job summary. The Windows lane uploads `flake-ledger-windows-<shard>`,
-and the quick tier on the install-default Bun (`quick-bun-default`) uploads
+and the quick tier (`quick-bun-default`) uploads
 `flake-ledger-quick`.
 
 Free-suite flake rules:
@@ -1805,7 +1805,7 @@ those cleanups before raising it.
 Every `--ci-run` result, at any k, records per-file test and `expect()` counts
 in `outcome.counts` (`tests`, `pass`, `fail`, `skip`, `todo`, `expects` per
 file, plus shard totals). They come from bun's JUnit reporter, which the runner
-writes into the shard sandbox; on the pinned Bun 1.4.2 it attributes both counts
+writes into the shard sandbox; on the pinned Bun 1.4.4 it attributes both counts
 per file inside a multi-file child and leaves the console stream unchanged.
 `complete: false` (with a `problem`) means the report was missing or did not add
 up to bun's own test count. Counts are evidence for comparing k values; they

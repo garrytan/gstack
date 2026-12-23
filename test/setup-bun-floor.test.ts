@@ -108,7 +108,7 @@ describe.skipIf(process.platform === 'win32')('Bun floor (E1)', () => {
 
   test('between the floor and the tested version: one warning, then setup continues', () => {
     const r = runSetupWithBun('1.3.14');
-    expect(r.stderr).toContain('warning: gstack is tested on Bun 1.4.2 (CI pin); found 1.3.14. Upgrade with: bun upgrade');
+    expect(r.stderr).toContain('warning: gstack is tested on Bun 1.4.2 or newer; found 1.3.14. Upgrade with: bun upgrade');
     expect(r.stderr).not.toContain('gstack needs Bun');
     expect(r.bunCalls).toContain('run scripts/models.ts claude-overlay claude-opus-4-8');
   });
