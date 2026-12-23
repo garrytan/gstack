@@ -1,9 +1,10 @@
 /**
- * gbrain installed after gstack: the next skill start (or the end of the skill
- * that installed it) notices, and the planning skills get their gbrain steps
- * without another ./setup. Removing gbrain takes the steps out again. While
- * nothing changed, no process is started. Every case is a user's own steps
- * through the real ./setup, gstack-skill-start, detection and render.
+ * bin/gstack-gbrain-notice.sh: gbrain installed after gstack. The next skill
+ * start (or the end of the skill that installed it) notices, and the planning
+ * skills get their gbrain steps without another ./setup. Removing gbrain takes
+ * the steps out again. While nothing changed, no process is started. Every case
+ * is a user's own steps through the real ./setup, gstack-skill-start, detection
+ * and render.
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -88,6 +89,7 @@ describe.skipIf(process.platform === 'win32')('gbrain installed after gstack', (
     expect(skill(f)).not.toContain(HELP);
     const at = checked(f);
     expect(start(f)).not.toContain('GBRAIN_HELP');
+    // gstack-timing-ok: gives a wrongly started background refresh time to show; a slow machine can only pass
     Bun.sleepSync(500);
     expect(checked(f)).toBe(at);
 
@@ -152,6 +154,7 @@ describe.skipIf(process.platform === 'win32')('gbrain installed after gstack', (
     addGbrain(f);
     start(f, { GSTACK_LAB_ACTIVE: 'demo' });
     bin(f, 'gstack-skill-end', ['--skill', 'plan-eng-review', '--outcome', 'success'], { GSTACK_SESSION_KIND: 'unattended' });
+    // gstack-timing-ok: gives a wrongly started background refresh time to show; a slow machine can only pass
     Bun.sleepSync(500);
     expect(existsSync(state(f, '.gbrain-refresh'))).toBe(false);
   }, 240_000);
