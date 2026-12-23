@@ -614,10 +614,15 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
 
     test('a receipt that only counts reviews is replaced once this machine has one full review of the commit, whatever the count', () => {
       const f = fixture();
-      const p = writtenBlind(f, 5);
+      const p = writtenBlind(f, 9);
       const refused = rewrite(f, p);
       expect(refused.status, refused.out).toBe(3);
       expect(refused.err).toContain('this machine has no finished one of that code on record');
+      const worker = path.join(f.work, 'worker.ts'), committed = fs.readFileSync(worker, 'utf8');
+      fs.writeFileSync(worker, 'export const size = 7;\n');
+      log('review', clean)(f);
+      fs.writeFileSync(worker, committed);
+      expect(rewrite(f, p).err).toContain('this machine has no finished one of that code on record');
       dispatch(f);
       const counted = p.text();
       expect(rewrite(f, p).status).toBe(0);
