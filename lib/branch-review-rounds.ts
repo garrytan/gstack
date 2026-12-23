@@ -32,7 +32,7 @@ import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
 import { pregateMirrorPath, readPregateFile } from './pregate';
-import { extractReceipt, receiptRuns, receiptRunsIntact, sameRun } from './ship-receipt';
+import { RUNS_RE, extractReceipt, receiptRuns, receiptSource, sameRun } from './ship-receipt';
 import type { ShipReceipt } from './headless-artifacts';
 import { clearByReview, clearByTrailer } from './review-trailer-clearing';
 import { baseMovedSince, hasDocsClaimSince, needsNoReader, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
@@ -3014,6 +3014,9 @@ export function retireCancelledZeroReaderRound(
     return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;
   } catch (e: unknown) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
 }
+
+/** Whether every line of the runs block reads back, so a damaged one cannot hide the stop it held. */
+const receiptRunsIntact = (body: string): boolean => (RUNS_RE.exec(receiptSource(body))?.[1] ?? '').split('\n').filter(l => l.trim()).length === receiptRuns(body).length;
 
 export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; branch?: string; summaryBase?: string | null } = {}): { summary: BranchRoundSummary | null; priorRounds: number; priorFull: number; persistError?: string; hosted?: HostedPrSnapshot } {
   const prR = Math.max(opts.priorRounds ?? 0, opts.priorFull ?? 0), prF = opts.priorFull ?? 0;

@@ -270,8 +270,6 @@ export function receiptRuns(body: string): ReceiptRun[] {
   const m = RUNS_RE.exec(receiptSource(body));
   return m ? m[1]!.split('\n').flatMap(l => { try { const o = JSON.parse(l); return o && typeof o.head === 'string' ? [o as ReceiptRun] : []; } catch { return []; } }) : [];
 }
-/** Whether every line of the runs block reads back, so a damaged one cannot hide the stop it held. */
-export const receiptRunsIntact = (body: string): boolean => (RUNS_RE.exec(receiptSource(body))?.[1] ?? '').split('\n').filter(l => l.trim()).length === receiptRuns(body).length;
 /** Whether any hop of the receipt's carry was a scoped re-check: gstack before GST-2673 let one carry a receipt across a product change, so the code it covered never got a full review, and no later carry or land takes that receipt (GST-2706). */
 export const recheckCarried = (r: ShipReceipt): boolean => !!r.carry?.reason.split(' + ').some(hop => hop.includes('scoped re-check by '));
 export function receiptRun(r: ShipReceipt): ReceiptRun {

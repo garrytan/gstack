@@ -11,6 +11,8 @@ export const writeJsonl = (file: string, rows: unknown[]) => fs.writeFileSync(fi
 
 export interface PassSpec {
   passNum: number;
+  /** Dispatched as a new run's first pass: a repeat within one run is refused when the code has not changed. */
+  newRun?: boolean;
   layout?: 'combined' | 'split';
   blockersByRole?: Record<string, number>;
   infoByRole?: Record<string, number>;
@@ -93,7 +95,7 @@ export function makeMultiPassRepo(branch = 'feat-exact-head-clearing', repos?: F
       const judged = path.join(dir, 'judged.jsonl');
       const planArgs = voices
         ? ['--pass', '1', '--last', 'full', '--prior-rounds', '0', '--prior-full', '0', '--depth-floor', 'full', '--gate-tagged', '1']
-        : spec.passNum === 1
+        : spec.passNum === 1 || spec.newRun
           ? ['--prior-rounds', '0', '--prior-full', '0', '--depth-floor', 'full', '--gate-tagged', '1']
           : ['--pass', String(spec.passNum - 1), '--last', 'full', '--fixed-blocking', '--prior-rounds', '0', '--prior-full', '0', '--depth-floor', 'full', '--gate-tagged', '1'];
       cli('pass', '--base', 'main', '--out', dir, '--pass', passName, ...(voices ? ['--voices'] : []), '--', ...planArgs);
