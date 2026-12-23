@@ -59,7 +59,13 @@ export function locateBinary(): string | null {
   const home = homedir();
   const markers = ['.codex', '.agents', '.claude'];
 
-  // Workspace-local takes priority (for development)
+  // The user's own install wins; a repository's copy runs only without one.
+  for (const m of markers) {
+    const global = join(home, m, 'skills', 'gstack', 'browse', 'dist', 'browse');
+    const found = findExecutable(global);
+    if (found) return found;
+  }
+
   if (root) {
     for (const m of markers) {
       const local = join(root, m, 'skills', 'gstack', 'browse', 'dist', 'browse');
@@ -76,13 +82,6 @@ export function locateBinary(): string | null {
     const sourceCheckout = join(root, 'browse', 'dist', 'browse');
     const sourceFound = findExecutable(sourceCheckout);
     if (sourceFound) return sourceFound;
-  }
-
-  // Global fallback
-  for (const m of markers) {
-    const global = join(home, m, 'skills', 'gstack', 'browse', 'dist', 'browse');
-    const found = findExecutable(global);
-    if (found) return found;
   }
 
   return null;
