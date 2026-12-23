@@ -34,9 +34,9 @@ concurrency:
 
 jobs:
   quality:
-    # A ~1-minute job: GitHub's free hosted runner (public repo), not a
-    # billed 8-vCPU Ubicloud machine.
-    runs-on: ubuntu-24.04
+    # A ~1-minute job: the smallest Ubicloud machine, so it never waits for
+    # GitHub's shared ones; a fork's pull request stays on GitHub's.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       # Shallow checkout: fetch-depth:0 cost 74s of a 92s job for checks that
