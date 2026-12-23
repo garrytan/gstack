@@ -639,6 +639,8 @@ export function planRelease(o: PlanOptions): PlanResult {
   // release PR landed (docs/ship-policy.md#release-stamp). Anywhere else, a version was stamped twice.
   if (tagExists === 'other' && git(['merge-base', '--is-ancestor', existing.out, sha]).ok) return { ok: false, code: 'NO_RELEASE_PR', sha, message: 'tag ' + tag + ' already names ' + existing.out.slice(0, 12) + ', an earlier commit, not ' + sha.slice(0, 12) + ': VERSION has not moved since that release, so no release PR landed; the Captain runs gstack-release-stamp open and lands it, then the cut runs' };
   if (tagExists === 'other') return { ok: false, code: 'REFUSED', message: 'tag ' + tag + ' already names ' + existing.out.slice(0, 12) + ', not ' + sha.slice(0, 12) + '; a version is stamped once per merge, so this needs a look' };
+  // A cut pushes its tag and stable together, so a tag with stable elsewhere means stable was moved back from it.
+  if (tagExists === 'same' && prevStable !== sha) return { ok: false, code: 'REFUSED', sha, message: tag + ' was withdrawn: its tag is on ' + sha.slice(0, 12) + ' and stable is not, so it is never released again; land the fix under a new version (crew/docs/release-cut.md#rolling-stable-back)' };
   if (prevStable === sha && tagExists === 'same' && gh(['release', 'view', tag, '--repo', repo, '--json', 'tagName']).status === 0) {
     if (unstampedGreen) return refuseUnstamped(unstampedGreen.sha, unstampedGreen.files);
     return { ok: false, code: 'NOTHING_NEW', message: 'origin/main ' + sha.slice(0, 12) + ' is already released as ' + tag + '; nothing newer is green' };
@@ -666,14 +668,10 @@ export function planRelease(o: PlanOptions): PlanResult {
     const older = git(['rev-list', '--first-parent', '-1', '--before=' + before, sha]);
     if (older.ok && older.out) prevVersion = git(['show', older.out + ':VERSION']).out.trim() || null;
   }
-  // Finishing an exception cut keeps the reason and evidence its tag recorded; a
-  // tag that recorded one but never moved stable needs that same kind verified again.
-  const recorded = tagExists === 'same' ? exceptionFromTag(git, tag) : null;
-  let exception: Exception | null = recorded && prevStable === sha ? recorded : null;
-  if (recorded && !exception && asked !== recorded.kind) return { ok: false, code: refusalFor(recorded.kind), message: 'tag ' + tag + ' records a ' + recorded.kind + ' cut that has not moved stable; run it again with --' + recorded.kind + ' and --ref ' + sha.slice(0, 12) + ' so the reason is verified' };
+  // Finishing an exception cut keeps the reason and evidence its tag recorded.
+  let exception: Exception | null = tagExists === 'same' ? exceptionFromTag(git, tag) : null;
   if (!exception && asked) {
     const reason = sanitizeReason((asked === 'security' ? o.security : o.regression)!);
-    if (recorded && recorded.reason !== reason) return { ok: false, code: refusalFor(asked), message: 'tag ' + tag + ' records the ' + asked + ' reason "' + recorded.reason + '"; run it again with that same reason so the tag and the notes agree' };
     const verified = asked === 'security' ? verifySecurity({ reason, git, gh, repo, from: before, to: sha }) : verifyRegression({ reason, git, gh, repo, from: before, to: sha, stable: prevStable });
     if (!verified.ok) return { ok: false, code: refusalFor(asked), message: verified.why };
     exception = { kind: asked, reason, evidence: verified.evidence };
@@ -695,7 +693,9 @@ export function planRelease(o: PlanOptions): PlanResult {
 
 export interface CutResult { ok: boolean; lines: string[] }
 
-/** Tag, push stable and create the release for a plan; each step is skipped when already done. */
+const pushArgs = (p: Plan) => ['--force-with-lease=refs/tags/' + p.tag + ':', '--force-with-lease=refs/heads/stable:' + (p.prevStable ?? ''), 'origin', 'refs/tags/' + p.tag, p.sha + ':refs/heads/stable'];
+
+/** Push the tag and stable together, then create the release for a plan; each step is skipped when already done. */
 export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDir?: string; waiver?: string | null }): CutResult {
   const { git, gh } = o;
   const name = resolveRepoName(o.repo, git) ?? p.name ?? 'gstack';
@@ -703,25 +703,23 @@ export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDi
   const existing = git(['rev-parse', '--verify', '-q', 'refs/tags/' + p.tag + '^{commit}']);
   if (p.incidentRecord && (!p.stableAt || !existing.ok)) return { ok: false, lines: ['INCIDENT_PARTIAL: unexpected tag state; crew/docs/release-cut.md#incident-partial'] };
   if (existing.ok && existing.out !== p.sha) return { ok: false, lines: ['TAG: ' + p.tag + ' already names ' + existing.out.slice(0, 12) + ', not ' + p.sha.slice(0, 12)] };
+  if (existing.ok && !p.stableAt && git(['rev-parse', '--verify', '-q', 'refs/remotes/origin/stable^{commit}']).out !== p.sha) return { ok: false, lines: ['TAG: ' + p.tag + ' already exists and stable is not on it, so it is not released'] };
+  if (!p.stableAt && p.prevStable && !git(['merge-base', '--is-ancestor', p.prevStable, p.sha]).ok) return { ok: false, lines: ['STABLE: refused: ' + p.sha.slice(0, 12) + ' does not descend from stable ' + p.prevStable.slice(0, 12)] };
   if (!existing.ok) {
     const message = name + ' ' + p.tag + ' (' + releaseKind(p.hotfix, p.exception) + ' release)' + (p.exception ? '\n\n' + KIND_LABEL[p.exception.kind] + ': ' + p.exception.reason + '\nVerified: ' + p.exception.evidence : '') + (o.waiver ? '\n\nBenchmark-waiver: ' + o.waiver : '');
     const t = git(['tag', '-a', p.tag, p.sha, '-m', message]);
-    if (!t.ok) return { ok: false, lines: [...lines, 'TAG: failed: ' + t.out] };
-    const push = git(['push', 'origin', 'refs/tags/' + p.tag]);
-    if (!push.ok) return { ok: false, lines: [...lines, 'TAG: push failed: ' + push.out] };
+    if (!t.ok) return { ok: false, lines: ['TAG: failed: ' + t.out] };
+    // Both or neither, so a tag without stable always means a withdrawn release. The leases pin what the plan read: no such tag on origin, and stable where the floor and the ancestry check saw it.
+    const push = git(p.stableAt ? ['push', 'origin', 'refs/tags/' + p.tag] : ['push', '--atomic', ...pushArgs(p)]);
+    if (!push.ok) {
+      git(['tag', '-d', p.tag]);
+      return { ok: false, lines: [(p.stableAt ? 'TAG: push failed: ' : 'STABLE: push failed (stable moved or the tag appeared since this plan read them, or the push was rejected); the tag and stable move together or not at all: ') + push.out] };
+    }
     lines.push('TAG: ' + p.tag + ' -> ' + p.sha.slice(0, 12) + ' pushed');
   } else {
     lines.push('TAG: ' + p.tag + ' already names ' + p.sha.slice(0, 12));
   }
-  if (!p.stableAt) {
-    if (p.prevStable && !git(['merge-base', '--is-ancestor', p.prevStable, p.sha]).ok) return { ok: false, lines: [...lines, 'STABLE: refused: ' + p.sha.slice(0, 12) + ' does not descend from stable ' + p.prevStable.slice(0, 12)] };
-    // The lease pins origin's stable to the commit the floor and the ancestry check read; a move in between fails the push.
-    const push = git(['push', '--force-with-lease=refs/heads/stable:' + (p.prevStable ?? ''), 'origin', p.sha + ':refs/heads/stable']);
-    if (!push.ok) return { ok: false, lines: [...lines, 'STABLE: push failed (stable moved since this plan read it, or the push was rejected): ' + push.out] };
-    lines.push('STABLE: ' + (p.prevStable ? p.prevStable.slice(0, 12) : 'none') + ' -> ' + p.sha.slice(0, 12));
-  } else {
-    lines.push('STABLE: already at ' + p.sha.slice(0, 12));
-  }
+  lines.push(p.stableAt ? 'STABLE: already at ' + p.sha.slice(0, 12) : 'STABLE: ' + (p.prevStable ? p.prevStable.slice(0, 12) : 'none') + ' -> ' + p.sha.slice(0, 12));
   const view = gh(['release', 'view', p.tag, '--repo', o.repo, '--json', 'tagName']);
   if (p.incidentRecord && !canFinishIncident(p, git, gh, o.repo, view)) {
     return { ok: false, lines: ['INCIDENT_PARTIAL: cannot confirm publication-only state; crew/docs/release-cut.md#incident-partial'] };
@@ -764,8 +762,8 @@ export function describePlan(p: Plan, dryRun: boolean, repo?: string): string[] 
   for (const s of p.skipped) lines.push('SKIPPED: ' + s);
   if (dryRun) {
     lines.push('DRY_RUN: nothing pushed, nothing created. The cut would run:',
-      '  git tag -a ' + p.tag + ' ' + p.sha + ' && git push origin refs/tags/' + p.tag,
-      '  git push --force-with-lease=refs/heads/stable:' + (p.prevStable ?? '') + ' origin ' + p.sha + ':refs/heads/stable',
+      '  git tag -a ' + p.tag + ' ' + p.sha,
+      '  git push --atomic ' + pushArgs(p).join(' '),
       '  gh release create ' + p.tag + ' --verify-tag --title "' + name + ' ' + p.tag + '" --notes-file <notes>');
   }
   return lines;
