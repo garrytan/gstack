@@ -264,6 +264,46 @@ Follow ONLY the review-specific methodology, sections and required outputs.
 Output: "Here's what I'm working with: [plan summary]. UI scope: [yes/no]. DX scope: [yes/no].
 Review skills load at each phase entry; starting the full pipeline with auto-decisions."
 
+## Phase 0.25: Prior-Art & Reuse Grounding (pre-CEO, UI-independent)
+
+Run before Phase 1 (CEO) whenever the work is a substantive new feature, architectural choice, or external integration — **regardless of UI or DX scope** (backend, security, protocol, infra, and data features trigger equally; check `gstack-autoplan classify --plan <file>` for the deterministic `PRIOR_ART:` line).
+
+**Trigger & skip rules (zero unnecessary ceremony):**
+- **Skip (`tier=skip`, 0 searches):** bug fixes (`--kind fix`), docs-only plans, trivial reversible changes, mechanical `<= 5`-file no-risk edits (renames, formatting, copy edits, version bumps), and routine edits with no novelty cues. Record `Phase 0.25 skipped (<reason>).` and advance directly.
+- **Standard (`tier=standard`, `ceremony=compact`):** substantive new features with positive novelty cues or `> 5` touched files. Produce a compact 5-bullet Q1–Q5 block in `## Prior art & build-vs-reuse`; include the Q2 candidate table only when `>= 1` external candidate is seriously considered. Reviewer checks are advisory.
+- **Deep (`tier=deep`, `ceremony=full`):** high-risk/irreversible plans (auth/security, storage/migrations, billing/money, destructive/external side effects, or multi-subsystem/public-API redesigns). Produce the full Q1–Q5 block and Q2 table.
+
+**Reuse ladder & source policy:**
+1. Search locally first: this repository → internal/shared libraries → official specs/RFCs/docs → primary open-source repos, issues, PRs, and changelogs.
+2. Social/X search is an **optional secondary lead only** — never required, never blocks at `$0` spend, and never cited as a primary source on its own.
+
+**Live-status verification guardrails (fail closed):**
+- **PRs & issues:** verify live state through GitHub API / `gh` (`state`, `merged`, `draft`, `closed_at` — never infer status from search summaries or confuse `created_at` with `closed_at`). Closed, unmerged, or draft PRs/issues may NOT be cited as specs; label them `unmerged_proposal` and anchor on a stable published spec or merged code.
+- **Repo licenses:** verify `license.spdx_id` from live repo metadata on its actual `default_branch` (never hard-code `main` or `master` raw URLs). Skip license fetches for candidates already marked `SKIP` on operational or architectural grounds.
+- **Snippets & failed fetches:** an unfetched search snippet is a lead only (`snippet_only`), never `verified_live`. Failed or timed-out fetches (404/504/timeout) count toward the tool-call ceiling and stay visible as `failed_fetch` / `unverified` — never silently drop them or relabel them `verified_live`.
+
+**Canonical placement & machine-checked table format:**
+- Place `### Prior art & build-vs-reuse` (preferred H3, or `## Prior art & build-vs-reuse` at the end of the plan) **inside `## Implementation plan`** (before `## Review record`), so blind snapshots, `reviewHash`, `revise`, and `export` all include it while scope/risk classifiers strip only the prior-art block without hiding later `###` implementation steps.
+- Live verification table columns (checked by `gstack-autoplan prior-art check` and Deep `next`): `| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |` where `Kind` is `pr_or_issue` / `repo_license` / `search_snippet` / `spec_or_doc`, `Claim Status` is `verified_live` / `failed_fetch` / `unmerged_proposal` / `snippet_only` / `unverified`, `URL` is an `https://` URL, `HTTP` is a status code/line (`200`, `HTTP/1.1 200 OK`, `404`, `504`), `Cited As Spec` is `yes` / `no`, and `API Fields` uses `key=value` pairs (`state=open merged=false draft=true closed_at=... default_branch=... checked_branch=... license.spdx_id=...`).
+- Optional metadata lines in the section: `External decision shifts: <N>` and, when running on an existing design, `Overlay on existing design: yes` (or `Disclosed overlay: no` to mark undisclosed).
+
+**Five required questions (Q1–Q5) written to `## Prior art & build-vs-reuse`:**
+- **Q1 (Landscape & local reuse):** What already exists locally and in primary external standards/OSS?
+- **Q2 (Build vs reuse dispositions):** For each serious candidate (always on Deep; on Standard when `>= 1` external candidate is considered), record `reuse` / `adapt` / `build` / `skip`, verified default-branch `license.spdx_id` (omit fetch for operational `skip`), maintenance burden, and security/operational fit.
+- **Q3 (Contrary evidence):** Strongest evidence against the **post-research chosen direction** (including failure modes of any adopted/adapted external candidate or standard — not only an unrevised baseline).
+- **Q4 (Honest decision attribution):** Table of what changed because of prior art with an `Origin` column restricted to `brief/baseline`, `internal peer/code audit`, `engineering judgment`, or `external primary source`. Mark confirming-only rows `Unchanged (justified): <why>`. Any headline count of external decision shifts MUST exactly equal the table's changed rows with `Origin = external primary source`. If Phase 0.25 ran as an overlay on an already-written design, disclose that explicitly.
+- **Q5 (Stop rule & dual ceilings):**
+  - **Standard:** `<= 6` cited sources, `<= 10` total tool calls (counting failed/retried fetches), `<= 3` searches, `<= 5` min wall-clock, `<= 3` passes.
+  - **Deep:** `<= 12` cited sources, `<= 20` total tool calls (counting failed/retried fetches), `<= 5` searches, `<= 10` min wall-clock, `<= 5` passes.
+  - **Ceilings are caps, never targets; `$0` dollar spend does not waive latency or context ceilings.**
+  - After every pass, record verbatim: `Invariance check: would another pass flip a disposition, license constraint or architectural fork? <yes/no>, because <1 line>.` Stop immediately at the first `no`.
+  - If a ceiling terminates research while an architectural fork remains open, do not exceed the cap — route the unresolved fork to Phase 4 as a `d<n>` decision.
+  - Report: passes run; total tool calls split by search / verification / substantive / failed; cited sources split by decision-changing vs confirming-only; per-pass invariance answers; and any ceiling-interrupted `d<n>` fork.
+
+**Mechanical vs advisory enforcement:**
+- **Mechanically enforced by `bin/gstack-autoplan`:** `classify` / `next` tier & ceiling selection (`PRIOR_ART:`), persisted budget tracking & hard ceiling refusal (`gstack-autoplan prior-art init|record|pass` exiting `3` on tool-call/search/source/wall-clock/pass caps including failed retries and forwarding unresolved forks into prompts), and `## Prior art & build-vs-reuse` table validation (`gstack-autoplan prior-art check` exiting `3`, plus automatic refusal on Deep `next` for snippet-as-verified, unmerged/draft PR cited as spec, wrong-branch/missing `default_branch` license, failed fetch claimed `verified_live`, invalid `Origin`, missing `Unchanged (justified)`, headline/table mismatch, or undisclosed overlay).
+- **Advisory (skill prose + reviewer prompts):** search query quality, local-first search ordering, skipping license fetches on operational `SKIP`s, Q3 targeting post-research direction, compact Q1–Q5 completeness on Standard tier, and interactive Claude Code sessions that do not invoke `gstack-autoplan prior-art`.
+
 ## Phase 0.5: Outside reviewer preflight
 
 ```bash

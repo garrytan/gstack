@@ -419,8 +419,13 @@ the PRs waiting to merge.
 
 ## Plan before build
 
-A lane that builds something plans first. Its first act after the session-start install
-check, before any product code, is a `/autoplan` run on its brief, sized to the work. A
+A lane that builds a substantive feature, architectural change, or external integration
+plans first — triggering `/autoplan` automatically with Phase 0.25 prior-art grounding
+**regardless of UI or DX scope** (`gstack-autoplan classify --plan <plan.md>` emits the
+deterministic `PRIOR_ART:` tier and ceilings; bug fixes `--kind fix`, trivial reversible
+changes, and small mechanical `<= 5`-file no-risk refactors skip with zero ceremony). Its
+first act after the session-start install check, before any product code, is a `/autoplan`
+run on its brief, sized to the work. A
 brand-new app is the exception: it skips `/autoplan`'s review chain for one approved page
 naming the first five things the owner will do on day one, proves a working slice of it for
 at most $250 and 3 threads before fanning out into a bigger multi-thread build
