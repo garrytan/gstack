@@ -1370,6 +1370,45 @@ describe('release-cut: the 72-hour floor', () => {
     expect(git(f.origin, 'rev-parse', 'refs/heads/stable')).toBe(fix);
   }, 30_000);
 
+  // Value: protects=a run already under way when the release it planned is withdrawn; fails_when=its push goes through because another run made the identical tag, so git skips the tag's lease, or its
+  // retry publishes a release stable has left; why_new=both reproduced in review; seam=gh is faked, the clock is fixed so both tags match; no_claim=a rollback in the instant between the last read and the publish
+  test('a release withdrawn while another run of it is under way is neither pushed nor published by that run', () => {
+    const f = fixture();
+    const at = cutFirst(f);
+    const bad = f.release('1.0.4', 'Breaks the updater.');
+    f.refresh();
+    const second = path.join(f.base, 'second');
+    git(f.base, 'clone', '-q', f.origin, second);
+    const plan = (git: Git) => { const p = planRelease({ repo: f.repo, git, gh: f.gh, now: () => at + 100 * H }); if (!p.ok) throw new Error(p.message); return p.plan; };
+    const withdraw = () => git(f.seed, 'push', '-q', '--force', 'origin', f.shas['1.0.3'] + ':refs/heads/stable');
+    const first = plan(f.git);
+    f.state.createFails = 'v1.0.4';
+    const paused: Git = (args) => {
+      if (args[0] === 'push') {
+        expect(cutRelease(first, { repo: f.repo, git: gitIn(second), gh: f.gh, notesDir: f.base }).lines.at(-1)).toStartWith('RELEASE: create failed');
+        withdraw();
+      }
+      return f.git(args);
+    };
+    const date = process.env.GIT_COMMITTER_DATE;
+    process.env.GIT_COMMITTER_DATE = '2026-12-01T00:00:00Z';
+    try {
+      expect(cutRelease(first, { repo: f.repo, git: paused, gh: f.gh, notesDir: f.base }).lines.at(-1)).toStartWith('STABLE: push failed');
+    } finally {
+      if (date === undefined) delete process.env.GIT_COMMITTER_DATE; else process.env.GIT_COMMITTER_DATE = date;
+    }
+    expect(git(f.origin, 'rev-parse', 'refs/heads/stable')).toBe(f.shas['1.0.3']);
+
+    delete f.state.createFails;
+    git(f.seed, 'push', '-q', 'origin', bad + ':refs/heads/stable');
+    f.refresh();
+    const finishing = plan(f.git);
+    expect(finishing.stableAt).toBe(true);
+    withdraw();
+    expect(cutRelease(finishing, { repo: f.repo, git: f.git, gh: f.gh, notesDir: f.base }).lines.at(-1)).toBe('RELEASE: v1.0.4 not published: stable is no longer on it');
+    expect(f.state.released.has('v1.0.4')).toBe(false);
+  }, 30_000);
+
   test('cutRelease refuses to push a stable that the candidate does not descend from', () => {
     const f = fixture();
     git(f.seed, 'push', '-q', 'origin', f.shas['1.0.2'] + ':refs/heads/stable');

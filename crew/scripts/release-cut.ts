@@ -68,7 +68,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from '../../lib/spawn-sync';
 import { FLOOR_HOURS, IMPORTANT_FLOOR_HOURS, SCHEDULED_GRACE_HOURS, decideDaily, importantChanges, type DailyDecision, type ImportantChange, type Trigger } from './release-cadence';
 import { KIND_LABEL, NOTES_CAP, changeSources, changelogEntries, compareVersions, releaseKind, releaseName, releaseNotes, resolveRepoName } from './release-notes';
@@ -706,10 +706,10 @@ export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDi
   if (existing.ok && !p.stableAt && git(['rev-parse', '--verify', '-q', 'refs/remotes/origin/stable^{commit}']).out !== p.sha) return { ok: false, lines: ['TAG: ' + p.tag + ' already exists and stable is not on it, so it is not released'] };
   if (!p.stableAt && p.prevStable && !git(['merge-base', '--is-ancestor', p.prevStable, p.sha]).ok) return { ok: false, lines: ['STABLE: refused: ' + p.sha.slice(0, 12) + ' does not descend from stable ' + p.prevStable.slice(0, 12)] };
   if (!existing.ok) {
-    const message = name + ' ' + p.tag + ' (' + releaseKind(p.hotfix, p.exception) + ' release)' + (p.exception ? '\n\n' + KIND_LABEL[p.exception.kind] + ': ' + p.exception.reason + '\nVerified: ' + p.exception.evidence : '') + (o.waiver ? '\n\nBenchmark-waiver: ' + o.waiver : '');
+    const message = name + ' ' + p.tag + ' (' + releaseKind(p.hotfix, p.exception) + ' release)' + (p.exception ? '\n\n' + KIND_LABEL[p.exception.kind] + ': ' + p.exception.reason + '\nVerified: ' + p.exception.evidence : '') + (o.waiver ? '\n\nBenchmark-waiver: ' + o.waiver : '') + '\n\nCut: ' + randomUUID();
     const t = git(['tag', '-a', p.tag, p.sha, '-m', message]);
     if (!t.ok) return { ok: false, lines: ['TAG: failed: ' + t.out] };
-    // Both or neither, so a tag without stable always means a withdrawn release. The leases pin what the plan read: no such tag on origin, and stable where the floor and the ancestry check saw it.
+    // Both or neither, so a tag without stable always means a withdrawn release. The leases pin what the plan read: no such tag on origin, and stable where the floor and the ancestry check saw it. Git skips a lease on a tag origin already holds byte for byte, so the Cut line makes every tag unique.
     const push = git(p.stableAt ? ['push', 'origin', 'refs/tags/' + p.tag] : ['push', '--atomic', ...pushArgs(p)]);
     if (!push.ok) {
       git(['tag', '-d', p.tag]);
@@ -727,6 +727,9 @@ export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDi
   if (view.status === 0) {
     lines.push('RELEASE: ' + p.tag + ' already published');
   } else {
+    // stable may have been rolled back since the plan read it, and a published release can't be taken back.
+    const now = git(['ls-remote', 'origin', 'refs/heads/stable']);
+    if (!now.ok || now.out.split('\t')[0] !== p.sha) return { ok: false, lines: [...lines, 'RELEASE: ' + p.tag + ' not published: ' + (now.ok ? 'stable is no longer on it' : 'cannot read stable again: ' + now.out)] };
     const dir = o.notesDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-release-'));
     const file = path.join(dir, p.tag + '.md');
     fs.writeFileSync(file, p.notes);
