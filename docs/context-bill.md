@@ -12,9 +12,9 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **Core (`core`)** | 10 | 8.4 KB (~2,153 tok) | 86.9 KB (~21,321 tok) | ~2,727 tok | ~2,760 tok (`/office-hours`) | 1.1 MB (~282,874 tok) | ~87,570 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 57 | 26.9 KB (~6,900 tok) | 1.2 MB (~287,693 tok) | ~4,272 tok | ~18,988 tok (`/design-review`) | 1.8 MB (~453,424 tok) | ~30,500 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 67 | 35.3 KB (~9,053 tok) | 1.2 MB (~309,014 tok) | ~3,193 tok | ~18,988 tok (`/design-review`) | 2.8 MB (~736,298 tok) | ~87,570 tok (`/gstack-ship` (`ship`)) |
+| **Core (`core`)** | 10 | 8.4 KB (~2,153 tok) | 87.4 KB (~21,437 tok) | ~2,727 tok | ~2,760 tok (`/office-hours`) | 1.1 MB (~282,990 tok) | ~87,570 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 57 | 26.9 KB (~6,900 tok) | 1.2 MB (~287,740 tok) | ~4,272 tok | ~18,988 tok (`/design-review`) | 1.8 MB (~453,471 tok) | ~30,500 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 67 | 35.3 KB (~9,053 tok) | 1.2 MB (~309,177 tok) | ~3,193 tok | ~18,988 tok (`/design-review`) | 2.8 MB (~736,461 tok) | ~87,570 tok (`/gstack-ship` (`ship`)) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 56 opt-in skills omitted), cutting passive session-start frontmatter by ~6,826 tok (75%) vs all 67 shipped top-level skills (pack membership alone: 10 core vs 67 total is ~6,900 tok, 76%).
 
@@ -120,10 +120,10 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/ios-fix` | opt-in | 384 B (~96 tok) | 6.6 KB (~1,638 tok); +1.4 KB preamble | 6.6 KB (~1,638 tok) | ~16,380 tok | ~40,950 tok | pending counted run |
 | `/complexity-killer` | opt-in | 425 B (~107 tok) | 6.6 KB (~1,610 tok) | 6.6 KB (~1,610 tok) | ~16,100 tok | ~40,250 tok | pending counted run |
 | `/merge-queue` | opt-in | 237 B (~59 tok) | 5.8 KB (~1,433 tok); +1.4 KB preamble | 5.8 KB (~1,433 tok) | ~14,330 tok | ~35,825 tok | pending counted run |
+| `/careful` | core | 781 B (~196 tok) | 5.1 KB (~1,248 tok) | 5.1 KB (~1,248 tok) | ~12,480 tok | ~31,200 tok | pending counted run |
 | `/context-save` | opt-in | 327 B (~82 tok) | 4.9 KB (~1,196 tok) | 4.9 KB (~1,196 tok) | ~11,960 tok | ~29,900 tok | pending counted run |
-| `/careful` | core | 781 B (~196 tok) | 4.7 KB (~1,132 tok) | 4.7 KB (~1,132 tok) | ~11,320 tok | ~28,300 tok | pending counted run |
 | `/freeze` | core | 991 B (~248 tok) | 3.9 KB (~945 tok) | 3.9 KB (~945 tok) | ~9,450 tok | ~23,625 tok | pending counted run |
-| `/guard` | opt-in | 1.4 KB (~361 tok) | 3.4 KB (~819 tok) | 3.4 KB (~819 tok) | ~8,190 tok | ~20,475 tok | pending counted run |
+| `/guard` | opt-in | 1.4 KB (~361 tok) | 3.6 KB (~866 tok) | 3.6 KB (~866 tok) | ~8,660 tok | ~21,650 tok | pending counted run |
 | `/unfreeze` | core | 312 B (~78 tok) | 1.1 KB (~272 tok) | 1.1 KB (~272 tok) | ~2,720 tok | ~6,800 tok | pending counted run |
 
 ## Measured eval notes

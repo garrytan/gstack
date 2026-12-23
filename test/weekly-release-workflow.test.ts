@@ -100,3 +100,25 @@ describe('weekly-release.yml', () => {
     }
   });
 });
+
+describe('a job that can publish or move stable', () => {
+  const RELEASE_WORKFLOWS = ['release-gate.yml', 'weekly-release.yml'];
+  const dir = path.join(ROOT, '.github/workflows');
+  const jobs = fs.readdirSync(dir).filter(f => /\.ya?ml$/.test(f)).flatMap(file => {
+    const parsed = Bun.YAML.parse(fs.readFileSync(path.join(dir, file), 'utf8')) as { permissions?: unknown; jobs: Record<string, { permissions?: unknown; steps?: Step[] }> };
+    return Object.entries(parsed.jobs).map(([job, body]) => {
+      const permissions = body.permissions ?? parsed.permissions;
+      const writes = permissions === undefined || permissions === 'write-all' || (permissions as Record<string, string> | null)?.contents === 'write';
+      return { id: `${file} ${job}`, covered: writes || RELEASE_WORKFLOWS.includes(file), steps: body.steps ?? [] };
+    });
+  }).filter(job => job.covered);
+
+  // Value: protects=what a release runs; fails_when=a job that can push a branch or publish a release takes Bun or any file from the Actions cache, which every
+  // push to main can write from any runner; why_new=setup-bun caches by default and only compares the version the saved file prints; seam=none; no_claim=Bun's own download
+  test('downloads Bun fresh and restores nothing from the shared Actions cache', () => {
+    const setups = jobs.flatMap(job => job.steps.filter(s => s.uses?.startsWith('oven-sh/setup-bun@')).map(s => ({ id: job.id, fresh: s.with?.['no-cache'] === true })));
+    expect(setups.map(s => s.id)).toEqual(expect.arrayContaining(['release-gate.yml release-gate', 'weekly-release.yml cut', 'weekly-release.yml dry-run']));
+    expect(setups.filter(s => !s.fresh)).toEqual([]);
+    expect(jobs.filter(job => job.steps.some(s => s.uses?.includes('cache') || s.with?.cache !== undefined)).map(job => job.id)).toEqual([]);
+  });
+});
