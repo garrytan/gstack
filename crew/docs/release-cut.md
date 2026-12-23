@@ -547,16 +547,34 @@ code.
    gh workflow disable weekly-release.yml
    ```
 
-2. Move `stable` back to the last good release, leased on the bad commit so a
-   concurrent move fails instead of being overwritten:
+2. Move `stable` back to the last good release. This is a force-push. The
+   `stable-no-rewrite` ruleset on `stable` refuses that for everyone, admins
+   included. It also refuses a deletion, and a push to a commit without the
+   checks it requires (`free-tests` and `main-backstop`, from GitHub Actions). So
+   a rollback takes a repository admin: the block switches the ruleset off,
+   pushes once, and switches it back on even when the push fails. The push is
+   leased on the bad commit so a concurrent move fails instead of being
+   overwritten:
 
    ```bash
-   git fetch origin '+refs/heads/stable:refs/remotes/origin/stable' --tags
-   BAD=$(git rev-parse origin/stable)
-   GOOD=$(git rev-parse 'v<good version>^{commit}')
-   git merge-base --is-ancestor "$GOOD" "$BAD" && \
+   (
+     set -e
+     git fetch origin '+refs/heads/stable:refs/remotes/origin/stable' --tags
+     BAD=$(git rev-parse origin/stable)
+     GOOD=$(git rev-parse 'v<good version>^{commit}')
+     git merge-base --is-ancestor "$GOOD" "$BAD"
+     RULE=$(gh api repos/garrytan/gstack/rulesets --jq '.[] | select(.name == "stable-no-rewrite").id')
+     rule() { gh api -X PUT "repos/garrytan/gstack/rulesets/$RULE" -f enforcement="$1" --jq '.name + ": " + .enforcement'; }
+     trap 'rule active' EXIT
+     rule disabled
      git push --force-with-lease=refs/heads/stable:"$BAD" origin "$GOOD:refs/heads/stable"
+   )
+   gh api repos/garrytan/gstack/rules/branches/stable --jq '[.[].type] | sort | join(" ")'
    ```
+
+   The last line must print `deletion non_fast_forward required_status_checks`.
+   If it doesn't, the ruleset is still off: set it back to Active under
+   Settings → Rules → Rulesets.
 
    Team installs that have not updated yet now stay on `v<good version>` at
    their next hourly check. The bad tag and its release stay (a tag never
