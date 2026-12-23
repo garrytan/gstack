@@ -407,7 +407,9 @@ describe('push (Step 17)', () => {
     f.write({ '.gstack/plain-titles.json': JSON.stringify({ codes: ['\\bGST-\\d+\\b'], terms: ['pregate'], allow: [], since: '2026-11-08', exempt_branch_prefixes: ['release/'] }) });
     f.commit('policy');
     f.git('branch', '-m', 'gst-1825-pregate-fix');
-    const r = f.run(RELEASE, ['push', '--branch', 'gst-1825-pregate-fix']);
+    const below = path.join(f.work, 'below');
+    fs.mkdirSync(below);
+    const r = f.run(RELEASE, ['push', '--branch', 'gst-1825-pregate-fix'], {}, below);
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(lineOf(r.stdout, 'BRANCH')).toContain('BRANCH: warning "gst-1825", "pregate" not plain words');
     expect(lineOf(r.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=gst-1825-pregate-fix head=[0-9a-f]{40}$/);
