@@ -184,9 +184,15 @@ describe.skipIf(process.platform === 'win32')('/freeze belongs to one session', 
     const bin = path.join(dir, 'no-bun');
     fs.mkdirSync(bin);
     for (const tool of ['bash', 'dirname', 'cat']) fs.symlinkSync(Bun.which(tool)!, path.join(bin, tool));
-    expect(HOSTS[1].edit(B, path.join(folderB, 'x'), { PATH: bin })).toMatch(/^deny: \[freeze\] Codex freeze hook failed to run/);
+    expect(HOSTS[1].edit(B, path.join(folderB, 'x'), { PATH: bin })).toMatch(/^deny: \[freeze\] Codex freeze hook failed to run.*delete the file of that session in freeze-sessions/);
     write(['clear'], codexShell(A));
     expect(HOSTS[1].edit(B, path.join(folderB, 'x'), { PATH: bin })).toBe('allow');
+  });
+
+  test('a patch too large to read names the folder of the session boundary /unfreeze here cannot remove', () => {
+    write(['set', folderA], codexShell(A));
+    expect(HOSTS[1].edit(B, `${path.join(folderB, 'x')}\n+${'x'.repeat(2 * 1024 * 1024)}`)).toContain(`delete the file of that session in ${sessions()}.`);
+    expect(write(['clear'], codexShell(B))).toContain(`1 other session(s) keep their own boundary, in ${sessions()}.`);
   });
 
   for (const { name, edit } of HOSTS) {

@@ -26,7 +26,7 @@ if [ -f "$HERE_POSIX/../../../bin/gstack-state-root.sh" ] && . "$HERE_POSIX/../.
     if [ ! -d "$_sessions" ] || [ ! -r "$_sessions" ] || [ ! -x "$_sessions" ]; then _set=1; fi
   fi
   if [ "$_set" = 1 ]; then
-    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"[freeze] Codex freeze hook failed to run while a freeze boundary is active (fail closed). Re-run ./setup --host codex or /unfreeze."}}\n'
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"[freeze] Codex freeze hook failed to run while a freeze boundary is active (fail closed). Re-run ./setup --host codex or /unfreeze. If another session set the boundary, /unfreeze here leaves it: delete the file of that session in freeze-sessions under the gstack state folder (normally ~/.gstack)."}}\n'
   fi
 fi
 exit 0

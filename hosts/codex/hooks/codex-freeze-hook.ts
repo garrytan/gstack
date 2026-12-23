@@ -472,6 +472,9 @@ export function isFreezeActive(stateRoot = resolveStateRoot()): boolean {
   return present(path.join(stateRoot, 'freeze-dir.txt')) || sessionBoundariesSet(path.join(stateRoot, 'freeze-sessions'));
 }
 
+/** For a refusal before the payload named a session: the boundary may belong to one that is gone. */
+const otherSessionHint = (stateRoot = resolveStateRoot()) => ` If another session set it, /unfreeze here leaves it: delete the file of that session in ${path.join(stateRoot, 'freeze-sessions')}.`;
+
 /** Say where a boundary this session did not set comes from, since /unfreeze here does not remove it. */
 function fromLauncher(output: CodexFreezeOutput, { file, owner }: FreezeFile): CodexFreezeOutput {
   if (owner !== 'launcher') return output;
@@ -594,7 +597,7 @@ async function main(): Promise<void> {
   if (!isFreezeActive()) return;
   const raw = await readBoundedStdin(MAX_STDIN_BYTES, DEFAULT_TOTAL_TIMEOUT_MS);
   if (!raw.ok) {
-    await writeStdoutFlushed(JSON.stringify(deny(`[freeze] Blocked: ${raw.reason} (fail closed). Run /unfreeze to remove the boundary.`)) + '\n');
+    await writeStdoutFlushed(JSON.stringify(deny(`[freeze] Blocked: ${raw.reason} (fail closed). Run /unfreeze to remove the boundary.${otherSessionHint()}`)) + '\n');
     return;
   }
   const remaining = Math.max(0, DEFAULT_TOTAL_TIMEOUT_MS - (Date.now() - started));
@@ -608,7 +611,7 @@ if (import.meta.main) {
   } catch (err) {
     if (isFreezeActive()) {
       const msg = err instanceof Error ? err.message : 'unexpected error';
-      await writeStdoutFlushed(JSON.stringify(deny(`[freeze] Codex freeze hook hit an unexpected error (${msg}; fail closed). Run /unfreeze to remove the boundary.`)) + '\n');
+      await writeStdoutFlushed(JSON.stringify(deny(`[freeze] Codex freeze hook hit an unexpected error (${msg}; fail closed). Run /unfreeze to remove the boundary.${otherSessionHint()}`)) + '\n');
     }
   } finally {
     process.exit(0);

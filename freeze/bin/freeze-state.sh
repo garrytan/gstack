@@ -119,7 +119,7 @@ case "$action" in
     for state in "$sessions"/*.txt; do if exists "$state"; then others=$((others + 1)); fi; done
     if [ "$others" -gt 0 ]; then
       if [ -n "$session" ]; then
-        echo "FREEZE_NOTE: $others other session(s) keep their own boundary."
+        echo "FREEZE_NOTE: $others other session(s) keep their own boundary, in $sessions."
       else
         echo "FREEZE_NOTE: no single session id was available, so $others boundary file(s) that belong to one session each were left in $sessions."
       fi
