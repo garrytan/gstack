@@ -702,9 +702,8 @@ const MARKER_ONLY_PATTERN_IDS = new Set(["pem.private_key", "gcp.service_account
 
 /**
  * Replace EVERY finding's span with `<REDACTED-{id}>`, regardless of tier or
- * autoRedactable. For machine egress surfaces (telemetry error_message,
- * #1947) where structure preservation doesn't matter and fail-closed beats
- * fidelity. Returns null — caller must drop the whole payload — when:
+ * autoRedactable. For machine egress surfaces where structure preservation
+ * doesn't matter and fail-closed beats fidelity. Returns null — caller must drop the whole payload — when:
  *   - any finding's span cannot be located, or
  *   - any finding matched a marker-only pattern (PEM / GCP service-account
  *     JSON): their regexes capture the header, not the key material, so a
