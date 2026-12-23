@@ -13,7 +13,7 @@ import { codexPreflight } from '../scripts/resolvers/constants';
 import { generateModelOverlay, readOverlay } from '../scripts/resolvers/model-overlay';
 import { extractRemoteHost, parsePreflightHost, resolveBaseBranchMergeBase } from '../lib/review-precision';
 import { GEMINI_REVIEW_LOCAL_REFS } from '../scripts/gen-skill-docs';
-import { generateReviewInlineOutsidePreflight, outsideVoicePreflight } from '../scripts/resolvers/outside-voice';
+import { outsideVoicePreflight } from '../scripts/resolvers/outside-voice';
 import { HOT_PATH_GEMINI_OVERLAY_MAX_BYTES, HOT_PATH_PREAMBLE_MAX_BYTES, shouldAppendHotPathOverlay } from '../scripts/resolvers/preamble/generate-hot-path-stub';
 import { PRELUDE_BYTE_BUDGET } from '../scripts/resolvers/runtime-root';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
@@ -329,27 +329,17 @@ describe('generated /review docs, checklist, and Gemini overlay carry pre-clean 
   const codexAudit = fs.readFileSync(path.join(codexOut, '.agents', 'skills', 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8');
   const checklist = fs.readFileSync(path.join(ROOT, 'review', 'checklist.md'), 'utf8');
 
-  test('Claude and Codex review/SKILL.md carry 4-class pre-clean guard, single-shell preflight, and inline gstack-review-log finish example', () => {
+  test('Claude and Codex review/SKILL.md start the record before the diff and carry the gstack-review-log finish example', () => {
     for (const [label, doc] of [['claude', claudeSkill], ['codex', codexSkill]] as const) {
-      expect(doc, label).toContain('Before `status: clean` (0 findings):');
-      expect(doc, label).toContain('Ellipsis');
-      expect(doc, label).toContain('Symbol');
-      expect(doc, label).toContain('process.env');
-      expect(doc, label).toContain('default kwargs');
-      expect(doc, label).toContain('call order before throws/returns');
-      expect(doc, label).toContain('widened guards');
-      expect(doc, label).toContain('concrete bugs only');
-      expect(doc, label).toContain('1 shell call before reading diff/code');
-      expect(doc, label).toContain('skip `STOP` reads;use Step 1 `ACTIVE_CHECKLIST`,Step 3(diff),Step 4(review,focus hints)');
+      expect(doc, label).toContain('One shell call before reading the diff');
       expect(doc, label).toContain('gstack-review-precision gate --repo . [--read-only] --format text');
-      expect(doc, label).toContain(`gstack-review-log '{"skill":"review","status":"<clean|issues_found>","critical":<N>,"findings":[...],"completed":<B>,"converged":<B>}' --finish <tok>`);
-      expect(doc, label).toContain('--findings');
+      expect(doc, label).toContain(`gstack-review-log '{"skill":"review","status":"<clean|issues_found>","critical":<N>,"findings":[...],"specialists":<Step 4.6>,"completed":<B>,"converged":<B>}' --finish <tok>`);
       expect(doc, label).toContain('`clean` iff 0 defects+`completed:true`');
+      expect(doc, label).toContain("`completed` needs both reviewers' results");
       expect(doc, label).not.toContain('"status":"clean","critical":0,"completed":true,"converged":true');
-      // Unconditional contributor-mode detection precedes the default inline branch
-      expect(doc.indexOf('gstack-contributor-mode detect'), label).toBeLessThan(doc.indexOf('**Default inline**'));
+      expect(doc.indexOf('gstack-contributor-mode detect'), label).toBeLessThan(doc.indexOf('Two reviewers, always both'));
       // Read-only vs Interactive split and complete confidence rubric stay explicit
-      expect(doc, label).toContain('Read-only: report/stop. Interactive: Step 4.7/Step 4.8');
+      expect(doc, label).toContain('Read-only: report/stop. Interactive: Step 4.7 QA first');
       expect(doc, label).toContain('5-6 med');
       expect(doc, label).toContain('path:line - bug');
     }
@@ -422,11 +412,10 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
       const secondaryFlows = fs.readFileSync(path.join(reviewDir, 'references', 'secondary-flows.md'), 'utf8');
       const checklistRef = fs.readFileSync(path.join(reviewDir, 'references', 'checklist.md'), 'utf8');
 
-      for (const file of ['blocker-gate.md', 'secondary-flows.md', 'specialist-dispatch.md', ...GEMINI_REVIEW_LOCAL_REFS]) {
+      for (const file of ['blocker-gate.md', 'secondary-flows.md', ...GEMINI_REVIEW_LOCAL_REFS]) {
         expect(fs.existsSync(path.join(reviewDir, 'references', file)), `${label}: missing references/${file}`).toBe(true);
       }
 
-      expect(skillMd, label).toContain('Read `references/checklist.md`');
       expect(skillMd, label).toContain('`references/greptile-triage.md`');
       expect(skillMd, label).not.toContain('~/.gemini/skills/gstack/review/checklist.md');
       expect(skillMd, label).not.toContain('/opt/gstack/review/checklist.md');
@@ -437,7 +426,7 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
       expect(checklistRef, label).toContain('`references/gate-integrity.md`');
       expect(checklistRef, label).not.toContain('~/.claude/skills/gstack');
 
-      for (const file of GEMINI_REVIEW_LOCAL_REFS) {
+      for (const file of GEMINI_REVIEW_LOCAL_REFS.filter(f => f !== 'checklist.md' && f !== 'design-checklist.md')) {
         expect(secondaryFlows, `${label}: ${file}`).toContain(`\`references/${file}\``);
         expect(secondaryFlows, `${label}: ${file}`).not.toContain(`\`review/${file}\``);
       }
@@ -445,9 +434,9 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
       expect(secondaryFlows, label).not.toContain('`review/sections/');
     }
 
-    // Other hosts keep their original checklist path intact
+    // Other hosts keep their original paths intact
     const claudeSkill = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf8');
-    expect(claudeSkill).toContain('Read `~/.claude/skills/gstack/review/checklist.md`');
+    expect(claudeSkill).toContain('`~/.claude/skills/gstack/review/greptile-triage.md`');
   });
 
   test('default --host gemini without --model emits model-overlays/gemini.md on the hot path within budget', () => {
@@ -474,18 +463,9 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
     expect(parsePreflightHost('codex')).toBe('codex');
     expect(parsePreflightHost('bogus')).toBeNull();
 
-    const geminiPreflight = generateReviewInlineOutsidePreflight({
-      skillName: 'review',
-      tmplPath: 'review/SKILL.md.tmpl',
-      host: 'gemini',
-      paths: HOST_PATHS.gemini,
-    });
-    expect(geminiPreflight).toContain('gstack-review-precision preflight --host gemini');
-    expect(geminiPreflight).not.toContain('--host claude');
-
-    const geminiSkill = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review', 'SKILL.md'), 'utf8');
-    expect(geminiSkill).toContain('gstack-review-precision preflight --host gemini');
-    expect(geminiSkill).not.toContain('gstack-review-precision preflight --host claude');
+    const geminiVoice = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8');
+    expect(geminiVoice).toContain('gstack-review-precision" preflight --host gemini');
+    expect(geminiVoice).not.toContain('preflight --host claude');
 
     const state = makeCleanState();
     const run = (args: string[], extra: Record<string, string>) =>
@@ -520,12 +500,12 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
     expect(invalidRes.status).toBe(2);
   });
 
-  test.skipIf(IS_WIN32)('inline /review instructs separate --start/--finish + completed/converged for edge-case-audit and binds verified', () => {
-    const claudeSkill = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf8');
-    const geminiSkill = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review', 'SKILL.md'), 'utf8');
-    for (const [label, doc] of [['claude', claudeSkill], ['gemini', geminiSkill]] as const) {
-      expect(doc, label).toContain('`gstack-review-log --start review` & `--start edge-case-audit`');
-      expect(doc, label).toContain('`edge-case-audit`: same+`"source":"in-host"`+own `--finish`');
+  test.skipIf(IS_WIN32)('/review gives the outside voice its own --start/--finish, and each record binds verified', () => {
+    for (const dir of [path.join(ROOT, 'review'), path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review')]) {
+      expect(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'), dir).toContain('gstack-review-log --start review');
+      const voice = fs.readFileSync(path.join(dir, 'sections', 'edge-case-audit.md'), 'utf8');
+      expect(voice, dir).toContain('gstack-review-log --start edge-case-audit');
+      expect(voice, dir).toContain('--finish PASS_START');
     }
 
     const repo = fs.mkdtempSync(path.join(TEMP, 's4-repo-'));
@@ -610,44 +590,17 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
 
       const expectedPrefix = label === 'install-root' ? '/opt/gstack/bin/gstack-review-precision' : '~/.gemini/skills/gstack/bin/gstack-review-precision';
       expect(skillMd, label).toContain(`${expectedPrefix} base-refresh <base>`);
-      expect(skillMd, label).toContain('gstack-review-precision select --base <base> --markers');
-      expect(skillMd, label).toContain('next shell call `gstack-gate-diff <DIFF_BASE>` using Step 1.2\'s printed `DIFF_BASE`');
+      expect(skillMd, label).toContain('`gstack-gate-diff <DIFF_BASE>` using Step 1.2\'s printed `DIFF_BASE`');
       expect(skillMd, label).toContain('gstack-review-precision gate --repo . [--read-only] --format text --base <base>');
-      expect(edgeCase, label).toContain('gstack-review-precision" select --base <base> --markers');
       expect(edgeCase, label).toContain('if [ -x "$GSTACK_BIN/gstack-codex-probe" ]; then "$GSTACK_BIN/gstack-codex-probe" preflight --native-review; else "$GSTACK_BIN/gstack-review-precision" preflight --host gemini; fi');
-      expect(edgeCase, label).toContain('DIFF_LINES >= 200');
-      expect(edgeCase, label).toContain('DIFF_LINES < 200');
       expect(edgeCase, label).not.toContain('DIFF_TOTAL');
-      expect(edgeCase, label).toContain('git diff <DIFF_BASE> -- .');
-      expect(edgeCase, label).toContain('git diff --stat <DIFF_BASE> --');
       expect(edgeCase, label).not.toContain('"$DIFF_BASE"');
       expect(edgeCase, label).toContain('git merge-base origin/<base> HEAD or git merge-base <base> HEAD first to get <DIFF_BASE>, then git diff <DIFF_BASE>');
-      expect(edgeCase, label).toContain('git diff --name-status <DIFF_BASE>');
       expect(edgeCase, label).not.toContain('gstack-review-precision base-refresh');
       expect(edgeCase, label).not.toContain('_OUTSIDE_TMP=');
     }
   });
 
-  test('inline mode gates Step 4.5/4.8 STOP, avoids triple finding repetition, forbids duplicate unavailable rows, and routes through Step 2 checklist across all hosts', () => {
-    const claudeSkill = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf8');
-    const claudeAudit = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'edge-case-audit.md'), 'utf8');
-    const geminiSkill = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review', 'SKILL.md'), 'utf8');
-    const geminiAudit = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8');
-
-    for (const [label, doc] of [['claude', claudeSkill], ['gemini', geminiSkill]] as const) {
-      expect(doc, label).toContain('skip `STOP` reads;use Step 1 `ACTIVE_CHECKLIST`,Step 3(diff),Step 4(review,focus hints)');
-      expect(doc, label).toContain('`EDGE-CASE AUDIT (inline):`(net-new)');
-      expect(doc, label).toContain('inline:skip unless ready/unverified/fail');
-      expect(doc, label).toContain('> **STOP.** Before 4.8 non-inline, Read');
-      expect(doc, label).toContain('keep 4.7 smoke');
-    }
-    for (const [label, audit] of [['claude', claudeAudit], ['gemini', geminiAudit]] as const) {
-      expect(audit, label).toContain('present ONLY net-new findings not already reported under `Pre-Landing Review:`');
-      expect(audit, label).toContain('do NOT append a second unstarted `status: "unavailable"` row');
-      expect(audit, label).toContain('In single-source inline mode (no outside pass completed), skip `EDGE-CASE AUDIT SYNTHESIS` completely');
-      expect(audit, label).toContain('### Cross-model synthesis');
-    }
-  });
 });
 
 describe('substitution-free CLI helpers: base-refresh, --base, outside-voice --show without --out, and review-log defaults', () => {

@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { buildRunManifest, collectPaidTestFiles, shardCaseId, shardTrial, type PaidRunManifest, type SliceResult } from '../scripts/test-paid-shards';
 import { STRICT_RETRY_CASE_BUDGETS } from './helpers/eval-budgets';
 import { manualReviewFixture } from './helpers/manual-judge-review-fixture';
+import { trustedRunner } from './helpers/trusted-runner';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 type Step = { uses?: string; run?: string; if?: string; with?: Record<string, unknown> };
@@ -80,7 +81,7 @@ describe('paid CI coordination stays off the eval image', () => {
         for (const id of ['readiness', 'recover-receipts', 'route']) {
           const job = jobs[id] as Job & { 'runs-on'?: string };
           expect(job.container, id).toBeUndefined();
-          expect(job['runs-on'], id).toBe('ubuntu-24.04');
+          expect(job['runs-on'], id).toBe(id === 'route' ? trustedRunner() : 'ubuntu-24.04');
           expect(job.needs ?? [], id).not.toContain('build-image');
           expect(JSON.stringify(job.steps), id).not.toMatch(/secrets\.|restore-deps|bun install|bun run build/);
         }
@@ -193,7 +194,7 @@ describe('paid CI coordination stays off the eval image', () => {
     expect(jobs['plan-slices'].permissions).toEqual({ contents: 'read' });
   });
 
-  test('lightweight coordinator, image, canary, report and comment jobs use ubuntu-24.04 across paid workflows', () => {
+  test('lightweight coordinator, image, canary, report and comment jobs use ubuntu-24.04 across paid workflows, except the two that run on every pull request', () => {
     const expected: Record<string, string[]> = {
       'evals.yml': ['build-image', 'route', 'readiness', 'readiness-comment', 'recover-receipts', 'screen-summary', 'plan-slices', 'rerun-plan', 'slices-report', 'train-check', 'slices-comment'],
       'evals-periodic.yml': ['build-image', 'plan-slices', 'schema-canary', 'report', 'redispatch'],
@@ -204,7 +205,7 @@ describe('paid CI coordination stays off the eval image', () => {
         jobs: Record<string, { 'runs-on'?: string }>;
       }).jobs;
       for (const id of jobNames) {
-        expect(jobs[id]?.['runs-on'], `${file}:${id}`).toBe('ubuntu-24.04');
+        expect(jobs[id]?.['runs-on'], `${file}:${id}`).toBe(file === 'evals.yml' && ['route', 'screen-summary'].includes(id) ? trustedRunner() : 'ubuntu-24.04');
       }
     }
   });

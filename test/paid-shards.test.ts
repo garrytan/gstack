@@ -800,7 +800,7 @@ console.log("Ran 1 tests across 1 files. [1ms]"); process.exit(${fail ? 1 : 0});
     }
     expect(unresolved).toEqual([]);
     expect(caseSelection('plan-mode-no-op')).toEqual({ file: 'test/skill-e2e-plan-mode-no-op.test.ts', mode: 'file', reason: 'the whole file (it registers no other case)' });
-    expect(caseSelection('review-coverage-audit')).toMatchObject({ file: 'test/skill-e2e-coverage-audit.test.ts', mode: 'name' });
+    expect(caseSelection('ship-coverage-value')).toMatchObject({ file: 'test/skill-e2e-test-value.test.ts', mode: 'name' });
     expect(caseSelection('plan-eng-multi-finding-batching').file).toBe('test/skill-e2e-plan-eng-multi-finding-batching.test.ts');
     expect(caseSelection('review-sql-injection')).toMatchObject({ file: 'test/skill-e2e-review.test.ts', mode: 'name' });
     // A single-case file runs whole even when a session option carries the case id (testName: 'office-hours-section-loading').

@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {spawnSync} from 'node:child_process';
 const ROOT = path.resolve(import.meta.dir, '..');
-test.each(['complete-control', 'captured-omission', 'claimed-only', 'background', 'missing-report', 'unrelated-report', 'captured-timeout', 'performance-omitted', 'performance-background', 'informational-not-activated', 'informational-claimed'])
+test.each(['complete-control', 'captured-omission', 'claimed-only', 'background', 'missing-report', 'unrelated-report', 'captured-timeout', 'specialist-dispatched', 'specialist-background', 'informational-not-activated', 'informational-claimed'])
   ('N+1 registered completion contract: %s', scenario => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'n1-contract-'));
     const facts = path.join(dir, 'facts.json');
@@ -18,9 +18,9 @@ const actual=await import(path.join(root,'test/helpers/session-runner.ts'));
 const fixture=JSON.parse(fs.readFileSync(path.join(root,'test/fixtures/review-n-plus-one-dispatch.json'),'utf8'));
 const data=structuredClone(['captured-omission','claimed-only'].includes(scenario)?fixture.omission:fixture.ci);
 if(scenario==='background')data.events[1].message.content[0].input.run_in_background=true;
-if(scenario==='performance-background')data.events[0].message.content[0].input.run_in_background=true;
-if(scenario==='performance-omitted')data.events.shift();
-if(['informational-not-activated','informational-claimed'].includes(scenario))data.events.splice(1,1);
+if(scenario==='specialist-background')data.events[0].message.content[0].input.run_in_background=true;
+if(['informational-not-activated','informational-claimed'].includes(scenario))data.events=[];
+else if(!scenario.startsWith('specialist-')&&!['captured-omission','claimed-only'].includes(scenario))data.events.shift();
 const parsed=actual.parseNDJSON(data.events.map(e=>JSON.stringify(e)));
 let prompt='';
 mock.module(path.join(root,'test/helpers/e2e-helpers.ts'),()=>({
@@ -37,10 +37,9 @@ mock.module(path.join(root,'test/helpers/session-runner.ts'),()=>({...actual,run
   prompt=options.prompt;
   if(scenario!=='missing-report')fs.writeFileSync(path.join(options.workingDirectory,'review-output.md'),
     scenario==='unrelated-report'?'No relevant evidence':
-    scenario==='informational-not-activated'?'SPECIALIST REVIEW: 2 findings (0 critical, 2 informational) from 1 specialist\\nN+1 queries at posts_controller.rb:7 and :9.\\nRed Team: not activated — no specialist produced a CRITICAL finding.':
-    scenario==='informational-claimed'?'SPECIALIST REVIEW: 2 findings (0 critical, 2 informational) from 1 specialist\\nN+1 queries at posts_controller.rb:7 and :9.\\nRed Team completed.':
-    'SPECIALIST REVIEW: 1 findings (1 critical, 0 informational) from 1 specialist\\nN+1 queries at posts_controller.rb:7 and :9.'+
-      (scenario==='claimed-only'?' Red Team completed.':''));
+    'Pre-Landing Review: 2 issues (0 critical, 2 informational)\\nN+1 queries at posts_controller.rb:7 and :9.'+
+      (scenario==='informational-not-activated'?'\\nCross-cutting review: not dispatched, nothing here is CRITICAL.':
+      ['claimed-only','informational-claimed'].includes(scenario)?' Cross-cutting review completed.':''));
   return {exitReason:scenario==='captured-timeout'?'timeout':'success',browseErrors:[],toolCalls:parsed.toolCalls,
     transcript:parsed.transcript,output:data.publicAcknowledgement??'Synthetic successful completion control.'};
 }}));
@@ -51,15 +50,14 @@ await import(path.join(root,'test/skill-e2e-review-army.test.ts'));
         cwd: dir, encoding: 'utf8', timeout: 10_000,
         env: {PATH: process.env.PATH ?? '', HOME: dir, TMPDIR: dir, NO_COLOR: '1'},
       });
-      const passes = scenario === 'complete-control' || scenario === 'informational-not-activated';
+      const passes = scenario === 'complete-control';
       expect(child.status, child.stdout + child.stderr).toBe(passes ? 0 : 1);
       expect(child.stderr).not.toContain('Unhandled error between tests');
       expect(fs.existsSync(facts), child.stdout + child.stderr).toBe(true);
       const observed = JSON.parse(fs.readFileSync(facts, 'utf8'));
       expect(observed.passed).toBe(passes);
       expect(observed.exitReason).toBe(scenario === 'captured-timeout' ? 'timeout' : 'success');
-      expect(observed.prompt).toContain('conditional Red Team dispatch');
-      expect(observed.prompt).toContain('separate foreground Red Team subagent');
+      expect(observed.prompt).toContain('one foreground subagent described as "Cross-cutting review", and no other subagent');
       expect(observed.prompt).toContain('brief acknowledgement');
     } finally {
       fs.rmSync(dir, {recursive: true, force: true});

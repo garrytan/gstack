@@ -1,19 +1,18 @@
 /**
- * Deterministic zero-loss replay and regression tests for Pass-1 promotion
- * of the targeted security reader (stage: 'specialists') so money/gate/auth/secret
- * findings surface in parallel with specialist-batched before Round 2 and before
- * PR_ROUND_CAP, while keeping NEXT: targeted and standalone --voices passes in
- * stage: 'voices' and preserving .gstack/tmp/targeted.json across Pass 2 skips.
+ * Zero-loss replay for the security-first order: money, gate, auth and secret findings
+ * surface from the red team in Pass 1, before the outside voice, Round 2 and PR_ROUND_CAP,
+ * and an older targeted manifest or ledger still reads.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from '../lib/spawn-sync';
 import { branchRoundsPath } from '../lib/branch-review-rounds';
-import { buildManifest, type Manifest } from '../lib/review-pass';
+import type { Manifest } from '../lib/review-pass';
 import { parseHunks, scopeFindings } from '../lib/review-scope';
 import { evaluateReviewStages, laneOfReader } from '../lib/review-stages';
-import { BIN, ROOT, SHA, bin, host, manifest, repo, runPass, spec, tmp } from './helpers/review-pass-harness';
+import { ROOT, bin, host, manifest, repo, runPass, spec } from './helpers/review-pass-harness';
+import { olderTargetedRender } from './helpers/older-targeted-read';
 
 const POSIX = process.platform !== 'win32';
 const cleanups: string[] = [];
@@ -27,7 +26,7 @@ function sh(dir: string, env: NodeJS.ProcessEnv, cmd: string): string {
   return r.stdout;
 }
 
-describe('Pass-1 targeted security ordering (zero-loss replay)', () => {
+describe('Pass-1 security ordering (zero-loss replay)', () => {
   // Value: protects=buildManifest places targeted in specialists for normal full/scoped/fix-check passes, skips targeted on full --voices (avoiding Pass 1 duplication), and retains targeted in stage voices on NEXT: targeted and gate-class NEXT: voices; fails_when=targeted stays in voices on Pass 1, duplicates on full --voices, or drops from NEXT: voices / NEXT: targeted; seam=lib/review-pass.ts buildManifest + lib/review-scope.ts classifyFindings
   test('buildManifest maps targeted to specialists on full passes, skips on full --voices, keeps voices on NEXT: targeted and NEXT: voices, and Pass 1 targeted scope matches specialists', () => {
     const dispatches = [
@@ -84,313 +83,153 @@ describe('Pass-1 targeted security ordering (zero-loss replay)', () => {
     expect(scopeFindings(critSample, { policy: 'frozen', pass: 1, diffHunks, rangeHunks: null })[0].scope).toBe('fix');
   });
 
-  // Value: protects=every targeted class (secret, money, auth, gate) dispatches targeted in Pass 1 in parallel with specialist-batched, renders byte-identical to render CLI on mergeBase, catches blocking targeted findings in Pass 1 before Round 2, avoids duplicate targeted dispatch in Step 11, and keeps clean diffs free of spurious targeted readers; fails_when=targeted waits for Step 11, drifts from render CLI bytes, duplicates in voices, or triggers on non-targeted code; seam=gstack-review-dispatch pass + lib/capy-review-pass.js + verify
-  test.skipIf(!POSIX)('deterministic zero-loss replay across secret, money, auth, gate and clean control', async () => {
-    const cases: Array<{ name: string; setup: string; planFlags: string[]; expectedClasses: string[] }> = [
-      {
-        name: 'secret',
-        setup: `echo 'export const apiKeyName = "X";' > src/secrets.ts && git add -A && git commit -qm secret`,
-        planFlags: ['--depth-floor', 'full', '--gate-tagged', '0'],
-        expectedClasses: ['secret'],
-      },
-      {
-        name: 'money',
-        setup: "printf 'export const spendCapUsd = 25;\n' > src/billing.ts && git add -A && git commit -qm money",
-        planFlags: ['--depth-floor', 'full', '--gate-tagged', '0'],
-        expectedClasses: ['money'],
-      },
-      {
-        name: 'auth',
-        setup: "mkdir -p src/auth && printf 'export function checkSession(token: string) { return token.length > 0; }\n' > src/auth/session.ts && git add -A && git commit -qm auth",
-        planFlags: ['--depth-floor', 'full', '--gate-tagged', '0'],
-        expectedClasses: ['auth'],
-      },
-      {
-        name: 'gate',
-        setup: "printf 'export const ok = true;\n' > src/gate-check.ts && git add -A && git commit -qm gate",
-        planFlags: ['--depth-floor', 'full', '--gate-tagged', '1'],
-        expectedClasses: ['gate'],
-      },
+  // Value: protects=every sensitive class (secret, money, auth, gate) gets the red team in Pass 1, its brief matches the render CLI on
+  //   the merge base, its blocking finding is merged before the outside voice starts, and Step 11 starts only the outside voice;
+  //   fails_when=the red team waits for Step 11, drifts from the render CLI, runs twice, or a removed reader is dispatched;
+  //   seam=gstack-review-dispatch pass + lib/capy-review-pass.js + verify
+  test.skipIf(!POSIX)('deterministic zero-loss replay across secret, money, auth, gate and a plain control', async () => {
+    const full = (tagged: string) => ['--depth-floor', 'full', '--gate-tagged', tagged];
+    const cases: Array<{ name: string; setup: string; planFlags: string[]; risk?: string }> = [
+      { name: 'secret', setup: `echo 'export const apiKeyName = "X";' > src/secrets.ts`, planFlags: full('0'), risk: 'secret' },
+      { name: 'money', setup: "printf 'export const spendCapUsd = 25;\n' > src/billing.ts", planFlags: full('0'), risk: 'money' },
+      { name: 'auth', setup: "mkdir -p src/auth && printf 'export function checkSession(token: string) { return token.length > 0; }\n' > src/auth/session.ts", planFlags: full('0'), risk: 'auth' },
+      { name: 'gate', setup: "printf 'export const ok = true;\n' > src/gate-check.ts", planFlags: full('1') },
+      { name: 'plain', setup: "printf 'export function add(x: number, y: number) { return x + y; }\n' > src/math.ts", planFlags: full('0') },
     ];
 
     for (const c of cases) {
       const { dir, env } = repo();
       cleanups.push(dir);
-      sh(dir, env, c.setup);
+      sh(dir, env, `${c.setup} && git add -A && git commit -qm ${c.name}`);
       const mergeBase = sh(dir, env, 'git merge-base main HEAD').trim();
+      const plan = JSON.parse(sh(dir, env, `gstack-review-plan --base main ${c.planFlags.join(' ')} --json`));
+      if (c.risk) expect(plan.risk, c.name).toContain(c.risk);
+      if (c.name === 'gate') expect(plan.class).toBe('gate');
       const out = path.join(dir, '.state/run/p1');
-
       const h = host(dir, env, {
-        output: title => {
-          if (title.endsWith(' targeted')) {
-            return [
-              'REVIEW_VERDICT: blocking=1',
-              `[CRITICAL] [T-1] src/a.ts:1 — fail-open ${c.name} guard`,
-              'Blocks: yes',
-            ].join('\n');
-          }
-          if (title.endsWith(' outside-voice')) {
-            return 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\nRecommendation: ship after Pass 1 targeted fix';
-          }
-          return 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS';
-        },
+        output: title => title.endsWith(' red-team')
+          ? ['REVIEW_VERDICT: blocking=1', `[CRITICAL] [R-1] src/a.ts:1 — fail-open ${c.name} guard`, 'Blocks: yes'].join('\n')
+          : 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\nRecommendation: ship after the red team fix',
       });
 
-      const p1Out = await runPass(h, {
-        base: 'main',
-        out,
-        pass: `p1-${c.name}`,
-        planFlags: c.planFlags,
-      });
-      expect(p1Out, c.name).toContain('NEXT: judge (Phase 4)');
-
+      expect(await runPass(h, { base: 'main', out, pass: `p1-${c.name}`, planFlags: c.planFlags }), c.name).toContain('NEXT: judge (Phase 4)');
       const mfPath = path.join(out, 'pass-manifest.json');
       const m = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as Manifest;
-      const targetedReader = m.readers.find(r => r.role === 'targeted')!;
-      expect(targetedReader, c.name).toBeDefined();
-      expect(targetedReader.stage).toBe('specialists');
-      expect(targetedReader.classes).toEqual(c.expectedClasses);
-      expect(targetedReader.diff_base).toBe(mergeBase);
-      expect(targetedReader.state).toBe('collected');
+      expect(m.readers.map(r => [r.role, r.stage, r.state]), c.name).toEqual([['red-team', 'red-team', 'collected'], ['outside-voice', 'voices', 'planned']]);
+      expect(h.creates.map(x => x.title.split(' ').at(-1)), c.name).toEqual(['red-team']);
 
-      // Parallel Pass 1 wave: specialist-batched and targeted both dispatch before red-team.
-      const pass1Titles = h.creates.map(x => x.title);
-      const specIdx = pass1Titles.findIndex(t => t.includes('specialist-batched'));
-      const targIdx = pass1Titles.findIndex(t => t.endsWith(' targeted'));
-      const rtIdx = pass1Titles.findIndex(t => t.endsWith(' red-team'));
-      expect(specIdx, c.name).toBeGreaterThanOrEqual(0);
-      expect(targIdx, c.name).toBeGreaterThanOrEqual(0);
-      expect(rtIdx, c.name).toBeGreaterThan(specIdx);
-      expect(rtIdx, c.name).toBeGreaterThan(targIdx);
-
-      // Zero prompt loss: Pass-1 targeted brief is byte-identical to render CLI on mergeBase.
+      const redTeam = m.readers[0]!;
       const cliOut = path.join(dir, `.state/cli-${c.name}`);
-      const cli = bin(dir, env, [
-        'render', '--role', 'targeted', '--classes', c.expectedClasses.join(','),
-        '--base', 'main', '--diff-base', mergeBase, '--out', cliOut,
-        '--stack', m.stack, '--test-fw', m.test_fw,
-        ...(targetedReader.exclude ? ['--exclude', targetedReader.exclude] : []),
-      ]);
+      const cli = bin(dir, env, ['render', '--role', 'red-team', '--base', 'main', '--diff-base', mergeBase, '--out', cliOut, '--stack', m.stack, '--test-fw', m.test_fw, ...(redTeam.exclude ? ['--exclude', redTeam.exclude] : [])]);
       expect(cli.status, cli.stdout + cli.stderr).toBe(0);
-      expect(cli.stdout).toContain('sha256=' + targetedReader.sha256);
-      expect(fs.readFileSync(targetedReader.file!, 'utf8')).toBe(
-        fs.readFileSync(path.join(cliOut, 'targeted.prompt.md'), 'utf8'),
-      );
+      expect(cli.stdout).toContain('sha256=' + redTeam.sha256);
+      expect(fs.readFileSync(redTeam.file!, 'utf8')).toBe(fs.readFileSync(path.join(cliOut, 'red-team.prompt.md'), 'utf8'));
 
-      // Blocking targeted finding reached Pass 1 merged.jsonl BEFORE Round 2.
       const mergedLines = fs.readFileSync(m.merged, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
-      expect(mergedLines.some((l: { reader?: string; raw?: string }) => l.reader === 'targeted' && String(l.raw).includes(`fail-open ${c.name} guard`))).toBe(true);
+      expect(mergedLines.some((l: { reader?: string; raw?: string }) => l.reader === 'red-team' && String(l.raw).includes(`fail-open ${c.name} guard`))).toBe(true);
 
-      // Step 11 (voices) on the same manifest dispatches ONLY adversarial-native + outside-voice (no duplicate targeted).
-      const beforeVoicesCount = h.creates.length;
-      const voicesOut = await runPass(h, {
-        base: 'main',
-        out,
-        pass: `p1-${c.name}`,
-        stage: 'voices',
-        models: { 'outside-voice': { model_id: 'openai/gpt-6.2-sol', reasoning_mode: 'medium' } },
-        planFlags: c.planFlags,
-      });
+      const voicesOut = await runPass(h, { base: 'main', out, pass: `p1-${c.name}`, stage: 'voices', planFlags: c.planFlags, models: { 'outside-voice': { model_id: 'openai/gpt-6.3-astra', reasoning_mode: 'high' } } });
       expect(voicesOut, c.name).toContain('NEXT: judge the voices');
-      const voiceTitles = h.creates.slice(beforeVoicesCount).map(x => x.title);
-      expect(voiceTitles.some(t => t.endsWith(' targeted'))).toBe(false);
-      expect(voiceTitles.some(t => t.endsWith(' adversarial-native'))).toBe(true);
-      expect(voiceTitles.some(t => t.endsWith(' outside-voice'))).toBe(true);
+      expect(h.creates.map(x => x.title.split(' ').at(-1)), c.name).toEqual(['red-team', 'outside-voice']);
 
-      // Judge + verify on the single pass ledger binds targeted, outside-voice, and all review stages cleanly.
       const judged = path.join(out, 'judged.jsonl');
-      const decisions = mergedLines.map((l: { id: string }) => ({ id: l.id, severity: 'CRITICAL', reason: 'verified targeted blocker' }));
-      fs.writeFileSync(judged, decisions.map(d => JSON.stringify(d) + '\n').join(''));
+      fs.writeFileSync(judged, mergedLines.map((l: { id: string }) => JSON.stringify({ id: l.id, severity: 'CRITICAL', reason: 'verified blocker' }) + '\n').join(''));
       expect(bin(dir, env, ['judge', '--ledger', m.ledger, '--merged', m.merged, '--judged', judged]).status).toBe(0);
-
       const stagesOut = path.join(out, 'stages.json');
-      const targetedOut = path.join(out, 'targeted.json');
-      const outsideOut = path.join(out, 'outside.json');
-      const ver = bin(dir, env, [
-        'verify', '--ledger', m.ledger, '--manifest', mfPath,
-        '--stages-out', stagesOut, '--targeted-out', targetedOut, '--outside-voice-out', outsideOut,
-      ]);
+      const ver = bin(dir, env, ['verify', '--ledger', m.ledger, '--manifest', mfPath, '--stages-out', stagesOut, '--outside-voice-out', path.join(out, 'outside.json')]);
       expect(ver.status, ver.stdout + ver.stderr).toBe(0);
-      expect(ver.stdout).toContain(`TARGETED_RECORD: classes=${c.expectedClasses.join(',')} status=done findings=1`);
+      expect(ver.stdout).not.toContain('TARGETED_RECORD');
       expect(ver.stdout).toContain('REVIEW_STAGES: complete=yes');
       expect(ver.stdout).toContain('VERIFY: clean');
-      const stagesJson = JSON.parse(fs.readFileSync(stagesOut, 'utf8'));
-      const targetedStage = stagesJson.stages.find((s: { reader: string }) => s.reader === 'targeted');
-      expect(targetedStage).toMatchObject({ reader: 'targeted', stage: 'specialists', lane: 'security', mandatory: true, status: 'bound' });
+      const stages = JSON.parse(fs.readFileSync(stagesOut, 'utf8')).stages as Array<{ reader: string }>;
+      expect(stages.find(s => s.reader === 'red-team')).toMatchObject({ stage: 'red-team', mandatory: true, status: 'bound' });
     }
-
-    // Negative control: clean non-targeted code diff dispatches zero targeted readers.
-    const clean = repo();
-    cleanups.push(clean.dir);
-    sh(clean.dir, clean.env, "printf 'export function add(x: number, y: number) { return x + y; }\n' > src/math.ts && git add -A && git commit -qm clean");
-    const cleanOut = path.join(clean.dir, '.state/run/p1');
-    const cleanPass = bin(clean.dir, clean.env, ['pass', '--base', 'main', '--out', cleanOut, '--pass', 'p1-clean', '--', '--depth-floor', 'full', '--gate-tagged', '0']);
-    expect(cleanPass.status, cleanPass.stdout + cleanPass.stderr).toBe(0);
-    const cleanMf = JSON.parse(fs.readFileSync(path.join(cleanOut, 'pass-manifest.json'), 'utf8')) as Manifest;
-    expect(cleanMf.readers.some(r => r.role === 'targeted')).toBe(false);
   }, 300_000);
 
-  // Value: protects=Pass 2 skips targeted when --targeted-ran matches an unchanged targeted patch and re-runs targeted in specialists when a fix modifies targeted paths; fails_when=Pass 2 duplicates targeted on an unchanged patch or skips targeted after a targeted edit; seam=gstack-review-plan + gstack-review-dispatch pass
-  test.skipIf(!POSIX)('Pass 2 skips targeted when --targeted-ran matches and re-runs targeted in specialists after a targeted-path edit', () => {
+  // Value: protects=a clean Pass 1 on a money change plans no more readers, and a fix to the money path gets the red team on the fix
+  //   range; fails_when=an unchanged patch is read again, or an edited money path is not; seam=gstack-review-plan + gstack-review-dispatch pass
+  test.skipIf(!POSIX)('Pass 2 reads nothing when the money change is unchanged and sends the red team after a money-path edit', () => {
     const { dir, env } = repo();
     cleanups.push(dir);
     sh(dir, env, "printf 'export const spendCapUsd = 25;\n' > src/billing.ts && git add -A && git commit -qm money-v1");
     const h1 = sh(dir, env, 'git rev-parse HEAD').trim();
-    const mergeBase = sh(dir, env, 'git merge-base main HEAD').trim();
-    const plan1 = spawnSync(path.join(BIN, 'gstack-review-plan'), ['--base', 'main', '--gate-tagged', '0', '--json'], { cwd: dir, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
-    expect(plan1.status, plan1.stderr).toBe(0);
-    const patch1 = JSON.parse(plan1.stdout).targeted.targeted_patch_id as string;
+    const same = JSON.parse(sh(dir, env, `gstack-review-plan --base main --gate-tagged 0 --pass 1 --last full --adversarial-ran --range-base ${h1} --json`));
+    expect([same.next.step, same.dispatches]).toEqual(['done', []]);
 
-    // With matching --targeted-ran on unchanged targeted patch, plan skips targeted.
-    const planSame = spawnSync(path.join(BIN, 'gstack-review-plan'), ['--base', 'main', '--gate-tagged', '0', '--targeted-ran', patch1, '--json'], { cwd: dir, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
-    expect(planSame.status, planSame.stderr).toBe(0);
-    const parsedSame = JSON.parse(planSame.stdout);
-    expect(parsedSame.dispatches.some((d: { role: string }) => d.role === 'targeted')).toBe(false);
-    expect(parsedSame.skipped.some((s: string) => s.includes('targeted'))).toBe(true);
-
-    // After a fix edits the targeted path, Pass 2 re-runs targeted in stage: 'specialists' on mergeBase.
     sh(dir, env, "printf 'export const spendCapUsd = 50;\n' > src/billing.ts && git add -A && git commit -qm money-fix");
     const p2Out = path.join(dir, '.state/run/p2');
-    const p2 = bin(dir, env, [
-      'pass', '--base', 'main', '--out', p2Out, '--pass', 'p2-money',
-      '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1, '--targeted-ran', patch1, '--gate-tagged', '0',
-    ]);
+    const p2 = bin(dir, env, ['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2-money', '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--range-base', h1, '--gate-tagged', '0']);
     expect(p2.status, p2.stdout + p2.stderr).toBe(0);
     const m2 = JSON.parse(fs.readFileSync(path.join(p2Out, 'pass-manifest.json'), 'utf8')) as Manifest;
-    const t2 = m2.readers.find(r => r.role === 'targeted');
-    expect(t2).toMatchObject({ reader: 'targeted', stage: 'specialists', classes: ['money'], diff_base: mergeBase, state: 'rendered' });
+    expect(m2.readers.map(r => [r.role, r.stage])).toEqual([['red-team', 'red-team']]);
+    expect(m2.plan_lines).toContain(`FIX_RANGE: runtime_lines=2 base=${h1}`);
   }, 180_000);
 
-  // Value: protects=evaluateReviewStages keeps targeted in mandatory security lane, fails closed when targeted is uncollected, defaults stageOfRole to specialists, and preserves voices for NEXT: targeted manifests; fails_when=missing targeted reports complete=yes or lane drops out of security; seam=lib/review-stages.ts
-  test.skipIf(!POSIX)('review-stages keeps targeted mandatory in security lane and fails closed when uncollected', () => {
+  // Value: protects=the review is incomplete until the red team is collected on a secret change, and an older ledger's uncollected
+  //   targeted reader stays readable in the security lane without being waited for; fails_when=a missing red team reports
+  //   complete=yes, or an unanswered targeted reader keeps the review open; seam=lib/review-stages.ts
+  test.skipIf(!POSIX)('review-stages fails closed on an uncollected red team and does not wait for an older targeted reader', () => {
     expect(laneOfReader('targeted')).toBe('security');
-
     const { dir, env } = repo();
     cleanups.push(dir);
     sh(dir, env, `echo 'export const apiKeyName = "X";' > src/secrets.ts && git add -A && git commit -qm secret`);
+    const mergeBase = sh(dir, env, 'git merge-base main HEAD').trim();
     const out = path.join(dir, '.state/run/p1');
     expect(bin(dir, env, ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--depth-floor', 'full', '--gate-tagged', '0']).status).toBe(0);
-    const mfPath = path.join(out, 'pass-manifest.json');
-    const m = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as Manifest;
-
-    // Before targeted is collected, evaluateReviewStages must fail closed with targeted incomplete in security/specialists.
-    const report = evaluateReviewStages({ ledger: m.ledger, manifest: m, workdir: dir });
+    const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as Manifest;
+    const report = evaluateReviewStages({ ledger: m.ledger, manifest: m, workdir: dir })!;
     expect(report.review_complete).toBe(false);
-    const targ = report.stages.find(s => s.reader === 'targeted');
-    expect(targ).toMatchObject({ reader: 'targeted', stage: 'specialists', lane: 'security', mandatory: true, status: 'incomplete' });
+    expect(report.stages.find(s => s.reader === 'red-team')).toMatchObject({ stage: 'red-team', mandatory: true, status: 'incomplete' });
 
-    // Without a manifest and with a synthetic ledger lacking render.stage, stageOfRole fallback reports specialists.
-    const synthDir = tmp('rp-stages-fallback-');
-    cleanups.push(synthDir);
-    const synthLedger = path.join(synthDir, 'review-ledger.jsonl');
-    const tree = `${sh(dir, env, 'git rev-parse HEAD^{tree}').trim()} ${fs.realpathSync(dir)}`;
-    fs.writeFileSync(synthLedger, JSON.stringify({ event: 'rendered', reader: 'targeted', role: 'targeted', file: '/tmp/t.md', sha256: 'a'.repeat(64), bytes: 10, pass: 'p1', tree }) + '\n');
-    const fallbackReport = evaluateReviewStages({ ledger: synthLedger, manifest: null, workdir: dir });
-    expect(fallbackReport.stages.find(s => s.reader === 'targeted')).toMatchObject({
-      reader: 'targeted',
-      stage: 'specialists',
-      lane: 'security',
-      mandatory: true,
-      status: 'incomplete',
-    });
+    olderTargetedRender(dir, out, 'secret', mergeBase, { pass: 'p1', stage: 'specialists' });
+    const older: Manifest = { ...m, readers: [...m.readers, { ...m.readers[0]!, reader: 'targeted', role: 'targeted', stage: 'specialists', state: 'rendered' }] };
+    const mixed = evaluateReviewStages({ ledger: m.ledger, manifest: older, workdir: dir })!;
+    expect(mixed.review_complete).toBe(false);
+    expect(mixed.incomplete.map(s => s.reader).sort()).toEqual(['outside-voice', 'red-team']);
 
-    // Separate Step 11 pass --voices on a fresh --out must NOT duplicate targeted and must NOT clobber p1's targeted.json when --targeted-out is omitted on the voices-only ledger.
     const vOut = path.join(dir, '.state/run/p1-voices');
     const pv = bin(dir, env, ['pass', '--base', 'main', '--out', vOut, '--pass', 'p1-voices', '--voices', '--', '--depth-floor', 'full', '--gate-tagged', '0']);
     expect(pv.status, pv.stdout + pv.stderr).toBe(0);
     const mv = JSON.parse(fs.readFileSync(path.join(vOut, 'pass-manifest.json'), 'utf8')) as Manifest;
-    expect(mv.readers.some(r => r.role === 'targeted')).toBe(false);
-    expect(mv.readers.map(r => r.reader).sort()).toEqual(['adversarial-native', 'outside-voice']);
+    expect(mv.readers.map(r => r.reader)).toEqual(['outside-voice']);
 
-    // Replay fixture record exists and satisfies the no-loss replay contract.
-    const replayPath = path.join(ROOT, 'test/fixtures/review-pins/replays/review-pass1-targeted-ordering.json');
-    expect(fs.existsSync(replayPath)).toBe(true);
-    const replay = JSON.parse(fs.readFileSync(replayPath, 'utf8')) as { replay: string; justification: string };
+    const replay = JSON.parse(fs.readFileSync(path.join(ROOT, 'test/fixtures/review-pins/replays/review-pass1-targeted-ordering.json'), 'utf8')) as { replay: string; justification: string };
     expect(replay.replay).toBe('review-pass1-targeted-ordering');
     expect(replay.justification).toMatch(/no-loss|re-score/);
   }, 180_000);
 
-  // Value: protects=ship/sections/review-army.md, adversarial.md, handoff.md, and docs/review-policy.md key .gstack/tmp/targeted.json retention strictly on SKIP: targeted (never on unexported PASS shell vars), retain a runnable Step 9 targeted command, and separate NEXT: targeted (pass without --voices) from NEXT: voices (pass --voices); fails_when=stale targeted.json survives TARGETED: classes=none, PASS shell vars reappear, or NEXT: targeted is routed through pass --voices; seam=ship/sections/{review-army,adversarial,handoff}.md + docs/review-policy.md
-  test.skipIf(!POSIX)('ship sections and review-policy align on plan-keyed targeted.json cleanup and separate NEXT: targeted from pass --voices', () => {
-    const reviewArmy = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf8');
-    const reviewArmyFlat = reviewArmy.replace(/\s+/g, ' ');
-    const adversarial = fs.readFileSync(path.join(ROOT, 'ship/sections/adversarial.md'), 'utf8').replace(/\s+/g, ' ');
-    const handoff = fs.readFileSync(path.join(ROOT, 'ship/sections/handoff.md'), 'utf8').replace(/\s+/g, ' ');
-    const reviewPolicy = fs.readFileSync(path.join(ROOT, 'docs/review-policy.md'), 'utf8').replace(/\s+/g, ' ');
-
-    expect(reviewArmyFlat).toContain('DISPATCH: targeted');
-    expect(reviewArmyFlat).toContain('gstack-review-dispatch pass --base <base> --out <dir> --pass <id>');
-    expect(reviewArmyFlat).toContain('render --role targeted --classes <TARGETED classes>');
-    expect(reviewArmyFlat).toContain('verify --targeted-out .gstack/tmp/targeted.json');
-    expect(reviewArmyFlat).toContain('--targeted-ran <targeted_patch_id>');
-    expect(reviewArmyFlat).toContain('SKIP: targeted (already read this product patch)');
-    expect(reviewArmyFlat).toContain('TARGETED: classes=none');
-    expect(reviewArmyFlat).toContain('`TARGETED:` (`targeted_patch_id`)');
-    expect(reviewArmyFlat).toContain('a specialist, `targeted`, `red-team`');
-    expect(reviewArmyFlat).not.toContain('PASS:-1');
-
-    expect(adversarial).toContain('`specialists` stage');
-    expect(adversarial).toContain('`gstack-review-dispatch pass` without `--voices`');
-    expect(adversarial).toContain('pass --voices');
-    expect(adversarial).toContain('verify --targeted-out .gstack/tmp/targeted.json');
-    expect(handoff).toContain('Pass 1 or Step 11 saved `.gstack/tmp/targeted.json`');
-    expect(reviewPolicy).toContain('`specialists` stage');
-
-    // Step 9 entry snippet unconditionally removes stale .gstack/tmp/targeted.json (no PASS shell var dependency).
-    const entryCmd = /Every entry also runs\n`([^`]+)`/.exec(reviewArmy)?.[1];
-    expect(entryCmd).toBeTruthy();
-    expect(entryCmd).toContain('rm .gstack/tmp/targeted.json 2>/dev/null || true');
-    expect(entryCmd).not.toContain('PASS');
-    const { dir, env } = repo();
-    cleanups.push(dir);
-    const tFile = path.join(dir, '.gstack/tmp/targeted.json');
-    fs.mkdirSync(path.dirname(tFile), { recursive: true });
-    fs.writeFileSync(tFile, '{"status":"done"}\n');
-    sh(dir, env, entryCmd!);
-    expect(fs.existsSync(tFile)).toBe(false);
+  // Value: protects=/ship's sections dispatch the red team in Step 9 and the outside voice through pass --voices in Step 11, and never
+  //   tell the agent to run the targeted reader; fails_when=either dispatch line goes, or a targeted dispatch comes back;
+  //   seam=ship/sections/{review-army,adversarial}.md; no_claim=the agent following them (prose)
+  test('ship sections dispatch the red team in Step 9 and only the outside voice through pass --voices', () => {
+    const flat = (f: string) => fs.readFileSync(path.join(ROOT, 'ship/sections', f), 'utf8').replace(/\s+/g, ' ');
+    const reviewArmy = flat('review-army.md'), adversarial = flat('adversarial.md');
+    expect(reviewArmy).toContain('Red Team (on `DISPATCH: red-team`)');
+    expect(adversarial).toContain('run the outside voice only on its `DISPATCH: outside-voice` line');
+    expect(adversarial).toContain('run `pass --voices`');
+    for (const text of [reviewArmy, adversarial]) for (const gone of ['DISPATCH: targeted', '--role targeted', '--targeted-ran', '--targeted-out']) expect(text).not.toContain(gone);
   });
 
-  // Value: protects=bin/gstack-review-dispatch pass refuses --voices when the plan returns NEXT: targeted so an un-runnable { next: 'targeted', voices_only: true } manifest is never written (which fails isGenuineTargetedManifest at round cap and leaks adversarial-review start tokens); fails_when=pass --voices accepts NEXT: targeted and writes pass-manifest.json; seam=bin/gstack-review-dispatch pass
-  test.skipIf(!POSIX)('gstack-review-dispatch pass refuses --voices on NEXT: targeted and writes no manifest', () => {
+  // Value: protects=an older NEXT: targeted manifest resumed with --voices is refused, at and below the round cap, without recording
+  //   a cap stop, so the corrected resume still runs; fails_when=pass --voices accepts it or writes a stop; seam=bin/gstack-review-dispatch pass
+  test.skipIf(!POSIX)('gstack-review-dispatch pass refuses --voices on an older NEXT: targeted manifest and records no stop', () => {
     const { dir, env } = repo();
     cleanups.push(dir);
     sh(dir, env, "printf 'export const spendCapUsd = 100;\n' > src/billing.ts && git add -A && git commit -qm money");
     const h1 = sh(dir, env, 'git rev-parse HEAD').trim();
-    const plan1 = spawnSync(path.join(BIN, 'gstack-review-plan'), ['--base', 'main', '--gate-tagged', '0', '--json'], { cwd: dir, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
-    expect(plan1.status, plan1.stderr).toBe(0);
-    const ran = JSON.parse(plan1.stdout).targeted.targeted_patch_id as string;
-    sh(dir, env, "mkdir -p changelog.d && echo '- Each PR eval run now costs about $4.20.' > changelog.d/cost.md && git add -A && git commit -qm claim");
-    const outRefused = path.join(dir, '.state/run/targ-voices-refused');
-    const refused = bin(dir, env, [
-      'pass', '--base', 'main', '--out', outRefused, '--pass', 'p2-tv', '--voices',
-      '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', h1, '--targeted-ran', ran,
-    ]);
-    expect(refused.status).toBe(2);
-    expect(refused.stderr).toContain('NEXT: targeted cannot run with --voices');
-    expect(fs.existsSync(path.join(outRefused, 'pass-manifest.json'))).toBe(false);
+    const mergeBase = sh(dir, env, 'git merge-base main HEAD').trim();
+    const out = path.join(dir, '.state/run/targ-ok'), mfPath = path.join(out, 'pass-manifest.json');
+    fs.mkdirSync(out, { recursive: true });
+    const brief = olderTargetedRender(dir, out, 'money', mergeBase, { pass: 'p2-t', stage: 'voices' });
+    const older = manifest([{ role: 'targeted', name: 'targeted', effort: 'full', exclude: [] }], { pass: 'p2-t', out, ledger: brief.ledger, root: dir, diffBase: mergeBase, mergeBase, next: 'targeted', targetedClasses: ['money'] });
+    Object.assign(older.readers[0]!, { state: 'rendered', file: brief.file, sha256: brief.sha256, bytes: brief.bytes });
+    fs.writeFileSync(mfPath, JSON.stringify(older));
 
-    // Without --voices, the same NEXT: targeted plan builds a valid non-voices_only targeted manifest in stage: 'voices'.
-    const outOk = path.join(dir, '.state/run/targ-ok');
-    const ok = bin(dir, env, [
-      'pass', '--base', 'main', '--out', outOk, '--pass', 'p2-t',
-      '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', h1, '--targeted-ran', ran,
-    ]);
-    expect(ok.status, ok.stdout + ok.stderr).toBe(0);
-    const mf = JSON.parse(fs.readFileSync(path.join(outOk, 'pass-manifest.json'), 'utf8')) as Manifest;
-    expect(mf.next).toBe('targeted');
-    expect(Boolean(mf.voices_only)).toBe(false);
-    expect(mf.readers.map(r => [r.role, r.stage])).toEqual([['targeted', 'voices']]);
+    const resume = (e: NodeJS.ProcessEnv, ...voices: string[]) => bin(dir, e, ['pass', '--base', 'main', '--out', out, '--pass', 'p2-t', ...voices]);
+    const below = resume(env, '--voices');
+    expect(below.status).toBe(2);
+    expect(below.stderr).toContain('NEXT: targeted cannot run with --voices');
 
-    // Resuming the existing NEXT: targeted manifest with --voices must also fail with EXIT.usage (below cap).
-    const resumedBelowCap = bin(dir, env, [
-      'pass', '--base', 'main', '--out', outOk, '--pass', 'p2-t', '--voices',
-    ]);
-    expect(resumedBelowCap.status).toBe(2);
-    expect(resumedBelowCap.stderr).toContain('NEXT: targeted cannot run with --voices');
-
-    // Resuming the existing NEXT: targeted manifest with --voices at/above cap (fixed2, 2 prior full rounds)
-    // must fail with EXIT.usage BEFORE evaluateDispatchGate so no cap-refusal stop is written and a subsequent
-    // corrected resume without --voices still succeeds.
     const capEnv: NodeJS.ProcessEnv = { ...env, GSTACK_CONVERGENCE_MODE: 'fixed2' };
     const { file: rrFile, branch: rrBranch, slug: rrSlug } = branchRoundsPath(dir, capEnv);
     fs.mkdirSync(path.dirname(rrFile), { recursive: true });
@@ -404,21 +243,13 @@ describe('Pass-1 targeted security ordering (zero-loss replay)', () => {
       head: h1, tree: h1Tree, wtree: h1Tree, base: 'main',
       started_at: new Date().toISOString(), status: 'done', blocking_open: [], evidence_paths: [],
     });
-    fs.writeFileSync(rrFile, JSON.stringify({
-      v: 1, branch: rrBranch, slug: rrSlug, updated_at: new Date().toISOString(),
-      rounds: [seedRound(1), seedRound(2)], stops: [],
-    }, null, 2) + '\n');
-    const resumedAtCap = bin(dir, capEnv, [
-      'pass', '--base', 'main', '--out', outOk, '--pass', 'p2-t', '--voices',
-    ]);
-    expect(resumedAtCap.status).toBe(2);
-    expect(resumedAtCap.stderr).toContain('NEXT: targeted cannot run with --voices');
-    const afterRr = JSON.parse(fs.readFileSync(rrFile, 'utf8')) as { stops?: unknown[] };
-    expect(afterRr.stops ?? []).toHaveLength(0);
-    const resumedOk = bin(dir, capEnv, [
-      'pass', '--base', 'main', '--out', outOk, '--pass', 'p2-t',
-    ]);
-    expect(resumedOk.status, resumedOk.stdout + resumedOk.stderr).toBe(0);
-    expect(resumedOk.stdout).toContain('resumed');
+    fs.writeFileSync(rrFile, JSON.stringify({ v: 1, branch: rrBranch, slug: rrSlug, updated_at: new Date().toISOString(), rounds: [seedRound(1), seedRound(2)], stops: [] }, null, 2) + '\n');
+    const atCap = resume(capEnv, '--voices');
+    expect(atCap.status).toBe(2);
+    expect(atCap.stderr).toContain('NEXT: targeted cannot run with --voices');
+    expect((JSON.parse(fs.readFileSync(rrFile, 'utf8')) as { stops?: unknown[] }).stops ?? []).toHaveLength(0);
+    const ok = resume(capEnv);
+    expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    expect(ok.stdout).toContain('resumed');
   }, 120_000);
 });

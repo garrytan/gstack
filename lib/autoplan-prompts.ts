@@ -12,7 +12,8 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bunIsolationArgs } from './bun-isolation';
-import { crossfirePromptBlock, type CrossfirePlan, type SeatId } from './autoplan-crossfire';
+import { crossfirePromptBlock, nextFence, stripPriorArtSection, type CrossfirePlan, type SeatId } from './autoplan-crossfire';
+import { priorArtReviewPrompt, type PriorArtBudgetSummary, type PriorArtCheckSummary, type PriorArtPlan } from './autoplan-prior-art';
 import { detectDocsOnly, readScopeMarker, scopeMarker, scopeTokens, type ScopeFlags, type UiEvidence } from './autoplan-scope';
 import { RESULT_FORMAT_HEADER } from './autoplan-reconcile';
 import { COORDINATOR_CONTRACT } from './coordinator-contract';
@@ -74,7 +75,12 @@ export function detectScope(activePlan: string, cwd: string, flags: ScopeFlags, 
   const enables = flags.ui === true || m.ui === true || developerTool || agentPrimary;
   const planText = fs.readFileSync(activePlan, 'utf8');
   const docsOnlySource: ScopeSource = flags.docsOnly ? 'flag' : m.docsOnly ? 'marker' : 'detected';
-  const docsOnly = !!(flags.docsOnly || m.docsOnly) || (!enables && detectDocsOnly(extractHeading(planText, 'Implementation plan') ?? planText, cwd).docsOnly);
+  const implText = (() => {
+    const ls = planText.split(/\r?\n/); let f: string | null = null, s = -1, e = ls.length;
+    for (let i = 0; i < ls.length; i++) { const p = f; f = nextFence(ls[i]!, f); if (p || f) continue; if (s < 0 && /^ {0,3}##[ \t]+Implementation plan[ \t]*(?:#+[ \t]*)?$/i.test(ls[i]!)) s = i + 1; else if (s >= 0 && /^ {0,3}##[ \t]+Review record[ \t]*(?:#+[ \t]*)?$/i.test(ls[i]!)) { e = i; break; } }
+    return s >= 0 ? ls.slice(s, e).join('\n') : (extractHeading(planText, 'Implementation plan') ?? planText);
+  })();
+  const docsOnly = !!(flags.docsOnly || m.docsOnly) || (!enables && detectDocsOnly(stripPriorArtSection(implText), cwd).docsOnly);
   return {
     ui: flags.ui ?? m.ui ?? detected.uiRequired, dx: flags.dx ?? m.dx ?? detected.dxRequired,
     ui_matches: detected.uiMatches, dx_matches: detected.matchCount, developer_tool: developerTool, agent_primary: agentPrimary,
@@ -199,7 +205,11 @@ export interface PromptInputs { phase: Phase; snapshot: { nativePrompt: string; 
   /** A lean run's merged brief and DRAFT receipt line (lib/autoplan-lean.ts); sent to every active seat. */
   lean?: { brief: string; receipt: string };
   /** Adaptive Crossfire plan: injects original goal + ambition/risk directives into every seat prompt and writes seat-2 when planned. */
-  crossfire?: CrossfirePlan }
+  crossfire?: CrossfirePlan;
+  /** Prior-art grounding plan: injects prior-art review check on substantive features (advisory on standard, full on deep, omitted on skip). */
+  priorArt?: PriorArtPlan;
+  priorArtRuntime?: PriorArtBudgetSummary;
+  priorArtCheck?: PriorArtCheckSummary }
 
 /** The native prompt is the snapshot tool's own file plus the result contract; each additional seat gets the role, the same snapshot bytes, Crossfire goal/ambition directives, and the same contract. */
 export function writePrompts(inp: PromptInputs): { native: string; outside: string; nativeResult: string; outsideResult: string; seats?: Partial<Record<SeatId, { prompt: string; result: string }>> } {
@@ -223,15 +233,16 @@ export function writePrompts(inp: PromptInputs): { native: string; outside: stri
   const cf = inp.crossfire;
   const totalSeats = cf?.planned_seats ?? 2;
   const cfBlock = (seat: SeatId) => (cf ? crossfirePromptBlock(cf, seat, totalSeats) : '');
+  const priorArtBlock = priorArtReviewPrompt(inp.priorArt, inp.priorArtRuntime, inp.priorArtCheck);
   const rawLeanBrief = inp.lean?.brief ?? '';
   const leanBrief = totalSeats >= 2 && rawLeanBrief
     ? rawLeanBrief.replace(/you are the one reviewer of this plan\. No other phase or voice runs,/i, `you are one of ${totalSeats} independent Crossfire reviewers of this plan,`)
     : rawLeanBrief;
   const leanReceipt = inp.lean?.receipt ?? '';
   const peerPrompt = (seat: SeatId, resFile: string) =>
-    `${BOUNDARY}\n\n${OUTSIDE_ROLE[inp.phase]}\n\nInput path: ${JSON.stringify(inp.snapshot.snapshotPath)}\nImplementation SHA-256: ${inp.snapshot.sha256}\n${inp.confirm ? 'The complete implementation plan follows as context; review the delta the CONFIRM ROUND block below names.' : 'The complete implementation plan follows as review data; evaluate all of it.'}\n\n${plan}${leanBrief}${cfBlock(seat)}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, resFile)}${leanReceipt}`;
+    `${BOUNDARY}\n\n${OUTSIDE_ROLE[inp.phase]}\n\nInput path: ${JSON.stringify(inp.snapshot.snapshotPath)}\nImplementation SHA-256: ${inp.snapshot.sha256}\n${inp.confirm ? 'The complete implementation plan follows as context; review the delta the CONFIRM ROUND block below names.' : 'The complete implementation plan follows as review data; evaluate all of it.'}\n\n${plan}${leanBrief}${cfBlock(seat)}${priorArtBlock}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, resFile)}${leanReceipt}`;
 
-  fs.writeFileSync(native, `${inp.snapshot.nativePrompt}${checklist}${ceoBaseline}${leanBrief}${cfBlock('native')}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, nativeResult)}${leanReceipt}`);
+  fs.writeFileSync(native, `${inp.snapshot.nativePrompt}${checklist}${ceoBaseline}${leanBrief}${cfBlock('native')}${priorArtBlock}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, nativeResult)}${leanReceipt}`);
   fs.writeFileSync(outside, peerPrompt('outside', outsideResult));
   const seats: Partial<Record<SeatId, { prompt: string; result: string }>> = {
     native: { prompt: native, result: nativeResult },

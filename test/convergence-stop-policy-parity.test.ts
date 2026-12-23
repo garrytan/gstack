@@ -2343,7 +2343,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     fxCmd.appendReviewRow(mkVerifiedRow({ pass: 1, head: cm1.head, tree: cm1.tree, ts: new Date().toISOString(), status: "issues_found", findings: [{ root_cause_id: "cm.ts:1:bug", severity: "high", blocking: true, action: "open", path: "cm.ts", line: 1, summary: "bug", evidence: { reproducer_type: "test_case", reference: "test/cm.ts", revision_sha: cm1.head } }] }));
     const cmBody = path.join(fxCmd.root, "cm-pr.md");
     fs.writeFileSync(cmBody, "## Summary\n\nT27 cmdStop.\n");
-    const mStop = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", cmBody, "--run", "m-stop-1", "--since", new Date(Date.now() - 60_000).toISOString(), "--reason", "stop_risk_escalation: hazard"], { cwd: fxCmd.repoDir, env: { ...fxCmd.env, GSTACK_REPO_VISIBILITY: "public" }, encoding: "utf8", timeout: 30_000 });
+    const mStop = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", cmBody, "--run", "m-stop-1", "--since", new Date(Date.now() - 60_000).toISOString(), "--reason", "stop_risk_escalation: risk_escalation_detected"], { cwd: fxCmd.repoDir, env: { ...fxCmd.env, GSTACK_REPO_VISIBILITY: "public" }, encoding: "utf8", timeout: 30_000 });
     expect(mStop.status, String(mStop.stderr)).toBe(0);
     expect(receiptRuns(fs.readFileSync(cmBody, "utf8")).at(-1)?.explicit_human_stop).toBeUndefined();
 
@@ -2461,7 +2461,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     fs.mkdirSync(jcDir, { recursive: true });
     const jcLedger = path.join(jcDir, "review-ledger.jsonl");
     const jcMerged = path.join(jcDir, "merged.jsonl");
-    fs.writeFileSync(path.join(jcDir, "pass-manifest.json"), JSON.stringify({ readers: [{ role: "specialist", stage: "specialists", state: "collected" }] }));
+    fs.writeFileSync(path.join(jcDir, "pass-manifest.json"), JSON.stringify({ readers: [{ role: "red-team", stage: "red-team", state: "collected" }] }));
     fs.writeFileSync(jcLedger, JSON.stringify({ event: "judge", ok: true, at: new Date(nowMs - 5 * 60_000).toISOString() }) + "\n");
     fs.writeFileSync(jcMerged, "");
     fs.writeFileSync(fxOrph.ledgerPath(), JSON.stringify({
@@ -2487,7 +2487,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     fs.mkdirSync(failDir, { recursive: true });
     fs.mkdirSync(retryDir, { recursive: true });
     const failStartIso = new Date(nowMs - 20 * 60_000).toISOString();
-    fs.writeFileSync(path.join(failDir, "pass-manifest.json"), JSON.stringify({ readers: [{ role: "specialist", stage: "specialists", state: "failed", state_at: new Date(nowMs - 15 * 60_000).toISOString() }] }));
+    fs.writeFileSync(path.join(failDir, "pass-manifest.json"), JSON.stringify({ readers: [{ role: "red-team", stage: "red-team", state: "failed", state_at: new Date(nowMs - 15 * 60_000).toISOString() }] }));
     fs.mkdirSync(path.dirname(fxRetry.ledgerPath()), { recursive: true });
     fs.writeFileSync(fxRetry.ledgerPath(), JSON.stringify({
       v: 1, branch: fxRetry.branch, slug: fxRetry.slug, updated_at: failStartIso,
@@ -2874,8 +2874,8 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       version: 1, pass: "p3", out: vrOut, ledger: path.join(vrOut, "review-ledger.jsonl"), merged: path.join(vrOut, "merged.jsonl"),
       base: "main", read_only: true,
       readers: [
-        { reader: "specialist-batched", stage: "specialists", state: "collected", role: "specialist-batched" },
-        { reader: "adversarial-native", stage: "voices", state: "planned", role: "adversarial-native" },
+        { reader: "red-team", stage: "red-team", state: "collected", role: "red-team" },
+        { reader: "outside-voice", stage: "voices", state: "planned", role: "outside-voice" },
       ],
     }));
     fxVoiceRo.appendReviewRow(mkVerifiedRow({ pass: 3, head: vr2.head, tree: vr2.tree, ts: new Date(Date.now() + 2_000).toISOString(), status: "clean", findings: [] }));

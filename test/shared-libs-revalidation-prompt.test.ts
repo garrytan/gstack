@@ -110,9 +110,11 @@ describe('bounded shared-code revalidation prompt', () => {
     expect(prompt).toContain(resumed.checkCommand);
     expect(prompt.slice(prompt.indexOf('Revalidation fixture execution contract:')))
       .toBe(original.slice(original.indexOf('Revalidation fixture execution contract:')));
-    // The review completion rule names both prerequisite stages by step number.
-    const production = fs.readFileSync(path.join(SHARED_LIBS_ROOT, 'review/SKILL.md.tmpl'), 'utf8');
-    expect(production.split('\n').some(line => /Step 4\.8\b/.test(line) && /Step 4\.7\b/.test(line))).toBe(true);
+    // The review completion rule names every prerequisite stage.
+    const production = fs.readFileSync(path.join(SHARED_LIBS_ROOT, 'review/sections/full-workflow.md.tmpl'), 'utf8');
+    const completed = production.slice(production.indexOf('- `COMPLETED`:'), production.indexOf('- `CONVERGED`:'));
+    expect(completed).toContain('the cross-cutting review and the outside voice finish');
+    expect(completed).toContain('every required Step 4.7 probe passes');
   });
 
   test('adds execution guidance after the complete shared prompt without supplying an answer or token', () => {

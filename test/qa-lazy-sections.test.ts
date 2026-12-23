@@ -55,7 +55,7 @@ beforeAll(async () => {
 afterAll(() => fs.rmSync(owned, { recursive: true, force: true }));
 
 describe('QA-only cross-host lazy rendering', () => {
-  test('Codex review defines omitted-Army records without waiving native or QA completion', () => {
+  test('Codex review records both reviewers without waiving QA completion', () => {
     const codex = ALL_HOST_CONFIGS.find(host => host.name === 'codex')!;
     const reviewDir = path.join(rendered, codex.hostSubdir, 'skills/gstack-review');
     const text = fs.readFileSync(path.join(reviewDir, 'SKILL.md'), 'utf8')
@@ -63,11 +63,9 @@ describe('QA-only cross-host lazy rendering', () => {
     const record = fs.readFileSync(path.join(reviewDir, 'sections/full-workflow.md'), 'utf8');
     const recordFlat = record.slice(record.indexOf('## Step 5.8: Persist Eng Review result')).replace(/\s+/g, ' ');
     expect(text).not.toContain('### Dispatch specialists');
-    expect(text).not.toContain('### Step 4.6: Collect and merge findings');
     expect(text).not.toContain('SPECIALIST REVIEW: N findings');
-    expectTokens(recordFlat, ['`specialists: {}`'], 'record');
-    expectMentions(recordFlat, [['without', 'specialist', 'claiming']], 'record');
-    expect(recordFlat).toContain('`10.0` when small-diff specialists were skipped or this host omits Review Army');
+    expect(recordFlat).toContain("Use Step 4.6's `specialists` object unchanged");
+    expect(recordFlat).toContain('true only when the cross-cutting review and the outside voice finish');
     expectMentions(recordFlat, [['not', 'completion', 'evidence']], 'record');
     expectMentions(recordFlat, [['not', 'inconclusive', 'required']], 'record');
     expect(recordFlat).toContain('`/gstack-ship` named-risk acceptance cannot complete `/review`');
@@ -76,12 +74,12 @@ describe('QA-only cross-host lazy rendering', () => {
   });
 
   for (const host of ALL_HOST_CONFIGS) {
-    test(`${host.name} review loads QA methods before static review and reuses them before probes`, () => {
+    test(`${host.name} review loads QA methods before the reviewers run and reuses them before probes`, () => {
       const directory = host.name === 'claude' ? 'review' : `${host.hostSubdir}/skills/gstack-review`;
       const entryText = fs.readFileSync(path.join(rendered, directory, 'SKILL.md'), 'utf8');
       const text = fs.readFileSync(path.join(rendered, directory, 'sections/full-workflow.md'), 'utf8');
-      const start = text.indexOf('## Step 4: Critical pass (core review)');
-      const core = text.indexOf('Apply both checklist passes in order', start);
+      const start = text.indexOf('## Step 4: Prepare QA, then run the two reviewers');
+      const core = text.indexOf('Then run Step 4 (Cross-cutting review) and Step 4.8 (outside voice)', start);
       const exploration = text.indexOf('### Step 4.7: Exploratory QA', core);
       expect(start).toBeGreaterThan(-1);
       expect(core).toBeGreaterThan(start);

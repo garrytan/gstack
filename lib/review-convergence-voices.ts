@@ -10,7 +10,7 @@
  * while remaining open blockers so can_ship stays false until resolved and
  * participating fully in R2 -> R3 and all subsequent rounds.
  */
-import { isHardPermanentStopLock, isPermanentStopLock, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
+import { fromRecordedRefusal, isHardPermanentStopLock, isPermanentStopLock, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
 
 export type CanonicalVoiceClass = "step9" | "adversarial-native" | "outside-voice" | "targeted" | "fix-check";
 
@@ -289,7 +289,7 @@ export function isStopPermanentWithLedger(
   localStops?: readonly LocalStopMatchLike[],
   localRecords?: readonly { head?: string; tree?: string; run?: string }[],
 ): boolean {
-  if (!isPermanentStopLock(stop)) return false;
+  if (!isPermanentStopLock(fromRecordedRefusal(stop, localStops))) return false;
   return !isLegacyReasonlessCapStopReconciled(stop, localStops, localRecords);
 }
 
@@ -300,3 +300,6 @@ export function isReceiptStopPermanentWithLedger(
 ): boolean {
   return r.mark === "stop" && isStopPermanentWithLedger({ ...r, source: "stop" }, localStops, localRecords);
 }
+
+export const isHardReceiptStop = (r: LocalStopMatchLike & { mark?: string }, localStops?: readonly LocalStopMatchLike[]): boolean =>
+  r.mark === "stop" && isHardPermanentStopLock(fromRecordedRefusal({ ...r, source: "stop" }, localStops));

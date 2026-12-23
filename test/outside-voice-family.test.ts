@@ -13,6 +13,7 @@ import { runScriptSync } from '../lib/script-invocation';
 import { appendEvent, outsideVoiceRecord, readLedger, verify } from '../lib/review-ledger';
 import { familyOf, outsideProvenance, outsideVoiceProblem, parseOutsideStatus, sameFamily, UNPROVEN_FAMILY, UNPROVEN_NATIVE, unverifiedRead } from '../lib/outside-voice-record';
 import { validateReceipt } from '../lib/ship-receipt';
+import { seedListedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const DISPATCH = path.join(ROOT, 'bin', 'gstack-review-dispatch');
@@ -29,8 +30,8 @@ function pass() {
   const out = tmp('outside-family-');
   const ledger = path.join(out, 'review-ledger.jsonl'), merged = path.join(out, 'merged.jsonl');
   const w = (n: string, t: string) => { const f = path.join(out, n); fs.writeFileSync(f, t); return f; };
-  const file = /file=(\S+)/.exec(dispatch(['render', '--role', 'specialist', '--name', 'testing', '--out', out, '--diff-base', 'a'.repeat(40)]).stdout)?.[1] ?? '';
-  expect(dispatch(['sent', '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--sent', file]).status).toBe(0);
+  const file = /file=(\S+)/.exec(dispatch(['render', '--role', 'red-team', '--out', out, '--diff-base', 'a'.repeat(40)]).stdout)?.[1] ?? '';
+  expect(dispatch(['sent', '--ledger', ledger, '--role', 'red-team', '--sent', file]).status).toBe(0);
   const outside = (extra: string[], reply = REPLY) => dispatch(['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', w(`o${Math.random()}.txt`, reply), '--merged', merged, ...extra]);
   return { out, ledger, merged, w, outside };
 }
@@ -132,7 +133,7 @@ describe('gstack-review-dispatch collect and verify: the outside voice\'s family
     appendEvent(p.ledger, { event: 'output', reader: 'outside-voice', sha256: 'x', file: null, merged: p.merged, ids: [], review: true, outside: { provider: 'host-subagent', model: 'claude-opus-4', family: 'anthropic', native_model: 'claude-opus-5-5', native_family: 'anthropic' } });
     const v = verify(p.ledger);
     expect([v.clean, v.rows.find(r => r.kind === 'OUTSIDE')]).toEqual([false, { kind: 'OUTSIDE', reader: 'outside-voice', status: 'SAME_FAMILY', detail: expect.stringContaining('family=anthropic native_family=anthropic') }]);
-    const spec = dispatch(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', p.w('s.txt', 'NO FINDINGS\n'), '--merged', p.merged, '--outside-model', 'openai/gpt-6.2-sol']);
+    const spec = dispatch(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', p.w('s.txt', 'NO FINDINGS\n'), '--merged', p.merged, '--outside-model', 'openai/gpt-6.2-sol']);
     expect([spec.status, spec.stderr]).toEqual([2, expect.stringContaining('is not the outside voice')]);
   }, 60_000);
 });
@@ -154,6 +155,7 @@ describe('gstack-ship-receipt write: outside_voice (GST-4140)', () => {
     git('-c', 'user.email=fixture@example.test', '-c', 'user.name=Fixture', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture');
     git('update-ref', 'refs/remotes/origin/main', 'HEAD');
     git('switch', '-q', '-c', 'feat');
+    seedListedReview(repo, env);
     return t;
   };
   const write = (voice: string) => runScriptSync(RECEIPT, ['write', '--base', 'main', '--json', '--outside-voice', voice], { cwd: repo, env, encoding: 'utf8', timeout: 60_000 });
@@ -238,8 +240,8 @@ describe('/gstack-ship Step 11: the Codex block\'s closing OUTSIDE_STATUS line (
   // Value: protects=a Codex CLI read in /gstack-ship counts as second-model coverage once collect has the lane's model; fails_when=the
   //   rendered Codex block's OUTSIDE_STATUS line names no model, so collect records a cross-family Codex read as unavailable, or a
   //   non-OpenAI Codex model is labelled openai; seam=the rendered ship section, collect and verify end to end
-  test('both Codex passes print model= and family=, and collect records a Codex read as a completed cross-family review', () => {
-    expect([id.length, echo('completed').length, echo('unverified').length]).toEqual([2, 2, 2]);
+  test('the Codex pass prints model= and family=, and collect records a Codex read as a completed cross-family review', () => {
+    expect([id.length, echo('completed').length, echo('unverified').length]).toEqual([1, 1, 1]);
     expect(rendered.join('\n')).toContain('Collect the outside voice with `--native-model <your model id>`');
     expect(statusLine('gpt-6.2-astra', 'completed')).toBe('OUTSIDE_STATUS: completed provider=codex host=claude model=gpt-6.2-astra family=openai');
     expect(parseOutsideStatus(statusLine('gpt-6.2-astra', 'unverified'))).toEqual({ status: 'unverified', provider: 'codex', model: 'gpt-6.2-astra' });

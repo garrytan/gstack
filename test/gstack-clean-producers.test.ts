@@ -40,7 +40,6 @@ const KEPT: Record<string, string> = {
   'ship-gate.json': '/ship handoff gate record',
   'issues.json': '/ship issue links',
   'docs-audit.json': '/ship documentation audit record',
-  'targeted.json': '/ship Step 11 targeted reader record (gstack-review-dispatch verify --targeted-out)',
   'outside-voice.json': '/ship second-model review record for the receipt (gstack-review-dispatch verify --outside-voice-out)',
   'tree-receipt.json': 'gstack-tree-receipt output',
   'base-red.json': '/ship base-red record',

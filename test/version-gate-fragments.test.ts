@@ -76,6 +76,13 @@ describe('version gate: changelog fragments', () => {
     expect(none.code).toBe(1);
     expect(none.out).toContain('add a CHANGELOG fragment: changelog.d/<slug>.md');
     expect(run(r, head, { PR_AUTHOR: 'dependabot[bot]' }).code).toBe(0);
+    write(r, 'crew/test/h.test.ts', 'fixed\n');
+    expect(run(r, commit(r, 'a test beside product code')).out).toContain('add a CHANGELOG fragment: changelog.d/<slug>.md');
+    r.git('checkout', '-q', '-B', 'tests', 'origin/main');
+    write(r, 'crew/test/h.test.ts', 'fixed\n'); write(r, 'test/helpers/h.ts', 'fixed\n');
+    const tests = run(r, commit(r, 'only tests'));
+    expect(tests.code, tests.out).toBe(0);
+    expect(tests.out).toContain('it changes only tests, so it needs no entry');
   });
 
   test('an unchanged branch on an advanced base passes; an invalid fragment fails', () => {

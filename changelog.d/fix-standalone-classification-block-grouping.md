@@ -1,1 +1,0 @@
-- Group standalone unbulleted `**Classification:**` attribute blocks through an isolated block-level pre-pass in `gstack-review-dispatch collect`, keeping `parseLabelled` and bulleted parsing clean while preserving fail-closed boundaries, wrapped continuation text, and legacy ledger replay.

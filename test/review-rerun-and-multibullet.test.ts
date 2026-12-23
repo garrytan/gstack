@@ -175,6 +175,8 @@ const FOUR_MULTIBULLET_LOW_NOTES = [
   '- Blocks: no',
 ].join('\n');
 
+const cleanRedTeamReply = (tree: string) => `REVIEWED_TREE: ${tree}\nREVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n`;
+
 describe('Bug A: review-stages fetch-quarantine #N rerun reader lookup', () => {
   test('matches quarantined attempt 1 + clean unsuffixed attempt 2 for adversarial-native#2 and outside-voice#2', () => {
     const { dir, ledger, merged, manifestFile } = mkPassDir('p1-voices');
@@ -307,126 +309,126 @@ describe('Bug A: review-stages fetch-quarantine #N rerun reader lookup', () => {
 
   test('negative control 1: voided/quarantined attempt 1 with unrendered attempt 2 fails closed as STAGE_INCOMPLETE', () => {
     // 1a. Attempt 1 quarantined via sweep, attempt 2 never rendered
-    const c1 = mkPassDir('p1-voices');
-    const r1: PassReader = { reader: 'adversarial-native', stage: 'voices', title: 'ship p1 adversarial-native', state: 'collected', role: 'adversarial-native' };
+    const c1 = mkPassDir('p1');
+    const r1: PassReader = { reader: 'red-team', stage: 'red-team', title: 'ship p1 red-team', state: 'collected', role: 'red-team' };
     const m1 = makeManifest(c1.dir, c1.ledger, c1.merged, [r1]);
-    const b1 = writeBriefAndRender(c1.ledger, path.join(c1.dir, 'briefs/nat1.md'), 'adversarial-native', 'adversarial-native', TREE_A, 'p1-voices', 'voices');
-    expect(recordSent(c1.ledger, 'adversarial-native', b1.body).ok).toBe(true);
-    const o1 = path.join(c1.dir, 'out/nat1.txt');
-    fs.writeFileSync(o1, cleanNativeReply(TREE_A));
-    expect(collect(c1.ledger, 'adversarial-native', fs.readFileSync(o1, 'utf8'), c1.merged, o1).review).toBe(true);
+    const b1 = writeBriefAndRender(c1.ledger, path.join(c1.dir, 'briefs/rt1.md'), 'red-team', 'red-team', TREE_A, 'p1', 'red-team');
+    expect(recordSent(c1.ledger, 'red-team', b1.body).ok).toBe(true);
+    const o1 = path.join(c1.dir, 'out/rt1.txt');
+    fs.writeFileSync(o1, cleanRedTeamReply(TREE_A));
+    expect(collect(c1.ledger, 'red-team', fs.readFileSync(o1, 'utf8'), c1.merged, o1).review).toBe(true);
     r1.output = o1;
-    appendEvent(c1.ledger, { event: 'fetch-sweep', pass: 'p1-voices', stage: 'voices', attempt: 1, verdict: 'violation', found: [], readers: ['adversarial-native'] });
-    quarantineStage(m1, 'voices', 1);
+    appendEvent(c1.ledger, { event: 'fetch-sweep', pass: 'p1', stage: 'red-team', attempt: 1, verdict: 'violation', found: [], readers: ['red-team'] });
+    quarantineStage(m1, 'red-team', 1);
 
     const rep1 = evaluateReviewStages({ ledger: c1.ledger, manifest: m1, currentTree: TREE_A, workdirClean: true });
     expect(rep1.review_complete).toBe(false);
     expect(rep1.bound).toEqual([]);
     expect(rep1.incomplete).toHaveLength(1);
-    expect(rep1.incomplete[0]).toMatchObject({ reader: 'adversarial-native#2', status: 'incomplete', reason: 'not_rendered' });
+    expect(rep1.incomplete[0]).toMatchObject({ reader: 'red-team#2', status: 'incomplete', reason: 'not_rendered' });
     expect(validateStagesForReceipt({ stages: rep1, expectedTree: TREE_A, workdirClean: true })).toMatchObject({ ok: false, code: 'RECEIPT_REVIEW_INCOMPLETE' });
 
     // 1b. Attempt 1 resumed once BEFORE quarantine (2 episodes exist for attempt 1), attempt 2 NEVER rendered
-    const c2 = mkPassDir('p1-voices');
-    const r2: PassReader = { reader: 'adversarial-native', stage: 'voices', title: 'ship p1 adversarial-native', state: 'collected', role: 'adversarial-native' };
+    const c2 = mkPassDir('p1');
+    const r2: PassReader = { reader: 'red-team', stage: 'red-team', title: 'ship p1 red-team', state: 'collected', role: 'red-team' };
     const m2 = makeManifest(c2.dir, c2.ledger, c2.merged, [r2]);
-    writeBriefAndRender(c2.ledger, path.join(c2.dir, 'briefs/nat1a.md'), 'adversarial-native', 'adversarial-native', TREE_A, 'p1-voices', 'voices');
-    expect(recordCancelled(c2.ledger, 'adversarial-native', 'stage-resume attempt=1').ok).toBe(true);
-    const b2 = writeBriefAndRender(c2.ledger, path.join(c2.dir, 'briefs/nat1b.md'), 'adversarial-native', 'adversarial-native', TREE_A, 'p1-voices', 'voices');
-    expect(recordSent(c2.ledger, 'adversarial-native', b2.body).ok).toBe(true);
-    const o2 = path.join(c2.dir, 'out/nat1b.txt');
-    fs.writeFileSync(o2, cleanNativeReply(TREE_A));
-    expect(collect(c2.ledger, 'adversarial-native', fs.readFileSync(o2, 'utf8'), c2.merged, o2).review).toBe(true);
+    writeBriefAndRender(c2.ledger, path.join(c2.dir, 'briefs/rt1a.md'), 'red-team', 'red-team', TREE_A, 'p1', 'red-team');
+    expect(recordCancelled(c2.ledger, 'red-team', 'stage-resume attempt=1').ok).toBe(true);
+    const b2 = writeBriefAndRender(c2.ledger, path.join(c2.dir, 'briefs/rt1b.md'), 'red-team', 'red-team', TREE_A, 'p1', 'red-team');
+    expect(recordSent(c2.ledger, 'red-team', b2.body).ok).toBe(true);
+    const o2 = path.join(c2.dir, 'out/rt1b.txt');
+    fs.writeFileSync(o2, cleanRedTeamReply(TREE_A));
+    expect(collect(c2.ledger, 'red-team', fs.readFileSync(o2, 'utf8'), c2.merged, o2).review).toBe(true);
     r2.output = o2;
-    appendEvent(c2.ledger, { event: 'fetch-sweep', pass: 'p1-voices', stage: 'voices', attempt: 1, verdict: 'violation', found: [], readers: ['adversarial-native'] });
-    quarantineStage(m2, 'voices', 1);
+    appendEvent(c2.ledger, { event: 'fetch-sweep', pass: 'p1', stage: 'red-team', attempt: 1, verdict: 'violation', found: [], readers: ['red-team'] });
+    quarantineStage(m2, 'red-team', 1);
 
     const rep2 = evaluateReviewStages({ ledger: c2.ledger, manifest: m2, currentTree: TREE_A, workdirClean: true });
     expect(rep2.review_complete).toBe(false);
     expect(rep2.bound).toEqual([]);
-    expect(rep2.incomplete[0]).toMatchObject({ reader: 'adversarial-native#2', reason: 'not_rendered' });
+    expect(rep2.incomplete[0]).toMatchObject({ reader: 'red-team#2', reason: 'not_rendered' });
 
     // 1c. Attempt 1 had a clean MATCH without quarantine, and manifest lists #2 that never ran
-    const c3 = mkPassDir('p1-voices');
+    const c3 = mkPassDir('p1');
     const m3 = makeManifest(c3.dir, c3.ledger, c3.merged, [
-      { reader: 'adversarial-native', stage: 'voices', title: 'ship p1 adversarial-native', state: 'collected', role: 'adversarial-native', superseded_by: 'adversarial-native#2' },
-      { reader: 'adversarial-native#2', stage: 'voices', title: 'ship p1 adversarial-native#2', state: 'planned', role: 'adversarial-native', attempt: 2 },
+      { reader: 'red-team', stage: 'red-team', title: 'ship p1 red-team', state: 'collected', role: 'red-team', superseded_by: 'red-team#2' },
+      { reader: 'red-team#2', stage: 'red-team', title: 'ship p1 red-team#2', state: 'planned', role: 'red-team', attempt: 2 },
     ]);
-    const b3 = writeBriefAndRender(c3.ledger, path.join(c3.dir, 'briefs/nat1.md'), 'adversarial-native', 'adversarial-native', TREE_A, 'p1-voices', 'voices');
-    expect(recordSent(c3.ledger, 'adversarial-native', b3.body).ok).toBe(true);
-    const o3 = path.join(c3.dir, 'out/nat1.txt');
-    fs.writeFileSync(o3, cleanNativeReply(TREE_A));
-    expect(collect(c3.ledger, 'adversarial-native', fs.readFileSync(o3, 'utf8'), c3.merged, o3).review).toBe(true);
+    const b3 = writeBriefAndRender(c3.ledger, path.join(c3.dir, 'briefs/rt1.md'), 'red-team', 'red-team', TREE_A, 'p1', 'red-team');
+    expect(recordSent(c3.ledger, 'red-team', b3.body).ok).toBe(true);
+    const o3 = path.join(c3.dir, 'out/rt1.txt');
+    fs.writeFileSync(o3, cleanRedTeamReply(TREE_A));
+    expect(collect(c3.ledger, 'red-team', fs.readFileSync(o3, 'utf8'), c3.merged, o3).review).toBe(true);
     judgeAll(c3.ledger, c3.merged, c3.dir);
 
     const rep3 = evaluateReviewStages({ ledger: c3.ledger, manifest: m3, currentTree: TREE_A, workdirClean: true });
     expect(rep3.review_complete).toBe(false);
-    expect(rep3.incomplete[0]).toMatchObject({ reader: 'adversarial-native#2', reason: 'not_rendered' });
+    expect(rep3.incomplete[0]).toMatchObject({ reader: 'red-team#2', reason: 'not_rendered' });
   });
 
   test('negative control 2: attempt 2 not sent, missing collected, voided/cancelled, quarantined again, wrong tree, or sha mismatch fails closed', () => {
     const setupAttempt1Quarantined = () => {
-      const c = mkPassDir('p1-voices');
-      const r1: PassReader = { reader: 'adversarial-native', stage: 'voices', title: 'ship p1 adversarial-native', state: 'collected', role: 'adversarial-native' };
+      const c = mkPassDir('p1');
+      const r1: PassReader = { reader: 'red-team', stage: 'red-team', title: 'ship p1 red-team', state: 'collected', role: 'red-team' };
       const m = makeManifest(c.dir, c.ledger, c.merged, [r1]);
-      const b1 = writeBriefAndRender(c.ledger, path.join(c.dir, 'briefs/nat1.md'), 'adversarial-native', 'adversarial-native', TREE_A, 'p1-voices', 'voices');
-      expect(recordSent(c.ledger, 'adversarial-native', b1.body).ok).toBe(true);
-      const o1 = path.join(c.dir, 'out/nat1.txt');
-      fs.writeFileSync(o1, cleanNativeReply(TREE_A));
-      expect(collect(c.ledger, 'adversarial-native', fs.readFileSync(o1, 'utf8'), c.merged, o1).review).toBe(true);
+      const b1 = writeBriefAndRender(c.ledger, path.join(c.dir, 'briefs/rt1.md'), 'red-team', 'red-team', TREE_A, 'p1', 'red-team');
+      expect(recordSent(c.ledger, 'red-team', b1.body).ok).toBe(true);
+      const o1 = path.join(c.dir, 'out/rt1.txt');
+      fs.writeFileSync(o1, cleanRedTeamReply(TREE_A));
+      expect(collect(c.ledger, 'red-team', fs.readFileSync(o1, 'utf8'), c.merged, o1).review).toBe(true);
       r1.output = o1;
-      appendEvent(c.ledger, { event: 'fetch-sweep', pass: 'p1-voices', stage: 'voices', attempt: 1, verdict: 'violation', found: [], readers: ['adversarial-native'] });
-      quarantineStage(m, 'voices', 1);
-      return { ...c, m, r2: m.readers.find(r => r.reader === 'adversarial-native#2')! };
+      appendEvent(c.ledger, { event: 'fetch-sweep', pass: 'p1', stage: 'red-team', attempt: 1, verdict: 'violation', found: [], readers: ['red-team'] });
+      quarantineStage(m, 'red-team', 1);
+      return { ...c, m, r2: m.readers.find(r => r.reader === 'red-team#2')! };
     };
 
     // 2a. Attempt 2 rendered, not sent
     {
       const { dir, ledger, m, r2 } = setupAttempt1Quarantined();
-      const b2 = writeBriefAndRender(ledger, path.join(dir, 'briefs/nat2.md'), 'adversarial-native', 'adversarial-native', TREE_A, 'p1-voices', 'voices');
+      const b2 = writeBriefAndRender(ledger, path.join(dir, 'briefs/rt2.md'), 'red-team', 'red-team', TREE_A, 'p1', 'red-team');
       r2.sha256 = b2.sha;
-      appendEvent(ledger, { event: 'fetch-sweep', pass: 'p1-voices', stage: 'voices', attempt: 2, verdict: 'clean', found: [], readers: ['adversarial-native#2'] });
+      appendEvent(ledger, { event: 'fetch-sweep', pass: 'p1', stage: 'red-team', attempt: 2, verdict: 'clean', found: [], readers: ['red-team#2'] });
       const rep = evaluateReviewStages({ ledger, manifest: m, currentTree: TREE_A, workdirClean: true });
       expect(rep.review_complete).toBe(false);
-      expect(rep.incomplete[0]).toMatchObject({ reader: 'adversarial-native#2', reason: 'not_sent' });
+      expect(rep.incomplete[0]).toMatchObject({ reader: 'red-team#2', reason: 'not_sent' });
     }
 
     // 2b. Attempt 2 sent, missing collected output
     {
       const { dir, ledger, m, r2 } = setupAttempt1Quarantined();
-      const b2 = writeBriefAndRender(ledger, path.join(dir, 'briefs/nat2.md'), 'adversarial-native', 'adversarial-native', TREE_A, 'p1-voices', 'voices');
+      const b2 = writeBriefAndRender(ledger, path.join(dir, 'briefs/rt2.md'), 'red-team', 'red-team', TREE_A, 'p1', 'red-team');
       r2.sha256 = b2.sha;
-      expect(recordSent(ledger, 'adversarial-native', b2.body).ok).toBe(true);
-      appendEvent(ledger, { event: 'fetch-sweep', pass: 'p1-voices', stage: 'voices', attempt: 2, verdict: 'clean', found: [], readers: ['adversarial-native#2'] });
+      expect(recordSent(ledger, 'red-team', b2.body).ok).toBe(true);
+      appendEvent(ledger, { event: 'fetch-sweep', pass: 'p1', stage: 'red-team', attempt: 2, verdict: 'clean', found: [], readers: ['red-team#2'] });
       const rep = evaluateReviewStages({ ledger, manifest: m, currentTree: TREE_A, workdirClean: true });
       expect(rep.review_complete).toBe(false);
-      expect(rep.incomplete[0]).toMatchObject({ reader: 'adversarial-native#2', reason: 'not_collected' });
+      expect(rep.incomplete[0]).toMatchObject({ reader: 'red-team#2', reason: 'not_collected' });
     }
 
     // 2c. Attempt 2 cancelled
     {
       const { dir, ledger, m, r2 } = setupAttempt1Quarantined();
-      const b2 = writeBriefAndRender(ledger, path.join(dir, 'briefs/nat2.md'), 'adversarial-native', 'adversarial-native', TREE_A, 'p1-voices', 'voices');
+      const b2 = writeBriefAndRender(ledger, path.join(dir, 'briefs/rt2.md'), 'red-team', 'red-team', TREE_A, 'p1', 'red-team');
       r2.sha256 = b2.sha;
-      expect(recordCancelled(ledger, 'adversarial-native', 'aborted rerun').ok).toBe(true);
-      appendEvent(ledger, { event: 'fetch-sweep', pass: 'p1-voices', stage: 'voices', attempt: 2, verdict: 'clean', found: [], readers: ['adversarial-native#2'] });
+      expect(recordCancelled(ledger, 'red-team', 'aborted rerun').ok).toBe(true);
+      appendEvent(ledger, { event: 'fetch-sweep', pass: 'p1', stage: 'red-team', attempt: 2, verdict: 'clean', found: [], readers: ['red-team#2'] });
       const rep = evaluateReviewStages({ ledger, manifest: m, currentTree: TREE_A, workdirClean: true });
       expect(rep.review_complete).toBe(false);
-      expect(rep.incomplete[0]).toMatchObject({ reader: 'adversarial-native#2', reason: 'cancelled' });
+      expect(rep.incomplete[0]).toMatchObject({ reader: 'red-team#2', reason: 'cancelled' });
     }
 
     // 2d. Attempt 2 itself quarantined (FETCH_RERUN_SPENT)
     {
       const { dir, ledger, merged, m, r2 } = setupAttempt1Quarantined();
-      const b2 = writeBriefAndRender(ledger, path.join(dir, 'briefs/nat2.md'), 'adversarial-native', 'adversarial-native', TREE_A, 'p1-voices', 'voices');
+      const b2 = writeBriefAndRender(ledger, path.join(dir, 'briefs/rt2.md'), 'red-team', 'red-team', TREE_A, 'p1', 'red-team');
       r2.sha256 = b2.sha;
-      expect(recordSent(ledger, 'adversarial-native', b2.body).ok).toBe(true);
-      const o2 = path.join(dir, 'out/nat2.txt');
-      fs.writeFileSync(o2, cleanNativeReply(TREE_A));
-      expect(collect(ledger, 'adversarial-native', fs.readFileSync(o2, 'utf8'), merged, o2).review).toBe(true);
+      expect(recordSent(ledger, 'red-team', b2.body).ok).toBe(true);
+      const o2 = path.join(dir, 'out/rt2.txt');
+      fs.writeFileSync(o2, cleanRedTeamReply(TREE_A));
+      expect(collect(ledger, 'red-team', fs.readFileSync(o2, 'utf8'), merged, o2).review).toBe(true);
       r2.output = o2;
-      appendEvent(ledger, { event: 'fetch-sweep', pass: 'p1-voices', stage: 'voices', attempt: 2, verdict: 'violation', found: [], readers: ['adversarial-native#2'] });
-      quarantineStage(m, 'voices', 2);
+      appendEvent(ledger, { event: 'fetch-sweep', pass: 'p1', stage: 'red-team', attempt: 2, verdict: 'violation', found: [], readers: ['red-team#2'] });
+      quarantineStage(m, 'red-team', 2);
       const rep = evaluateReviewStages({ ledger, manifest: m, currentTree: TREE_A, workdirClean: true });
       expect(rep.review_complete).toBe(false);
       expect(rep.bound).toEqual([]);
@@ -436,48 +438,48 @@ describe('Bug A: review-stages fetch-quarantine #N rerun reader lookup', () => {
     // 2e. Attempt 2 rendered on stale tree TREE_B
     {
       const { dir, ledger, merged, m, r2 } = setupAttempt1Quarantined();
-      const b2 = writeBriefAndRender(ledger, path.join(dir, 'briefs/nat2.md'), 'adversarial-native', 'adversarial-native', TREE_B, 'p1-voices', 'voices');
+      const b2 = writeBriefAndRender(ledger, path.join(dir, 'briefs/rt2.md'), 'red-team', 'red-team', TREE_B, 'p1', 'red-team');
       r2.sha256 = b2.sha;
-      expect(recordSent(ledger, 'adversarial-native', b2.body).ok).toBe(true);
-      const o2 = path.join(dir, 'out/nat2.txt');
-      fs.writeFileSync(o2, cleanNativeReply(TREE_B));
-      expect(collect(ledger, 'adversarial-native', fs.readFileSync(o2, 'utf8'), merged, o2).review).toBe(true);
-      appendEvent(ledger, { event: 'fetch-sweep', pass: 'p1-voices', stage: 'voices', attempt: 2, verdict: 'clean', found: [], readers: ['adversarial-native#2'] });
+      expect(recordSent(ledger, 'red-team', b2.body).ok).toBe(true);
+      const o2 = path.join(dir, 'out/rt2.txt');
+      fs.writeFileSync(o2, cleanRedTeamReply(TREE_B));
+      expect(collect(ledger, 'red-team', fs.readFileSync(o2, 'utf8'), merged, o2).review).toBe(true);
+      appendEvent(ledger, { event: 'fetch-sweep', pass: 'p1', stage: 'red-team', attempt: 2, verdict: 'clean', found: [], readers: ['red-team#2'] });
       judgeAll(ledger, merged, dir);
       const rep = evaluateReviewStages({ ledger, manifest: m, currentTree: TREE_A, workdirClean: true });
       expect(rep.review_complete).toBe(false);
-      expect(rep.stale[0]).toMatchObject({ reader: 'adversarial-native#2', reason: 'tree_changed' });
+      expect(rep.stale[0]).toMatchObject({ reader: 'red-team#2', reason: 'tree_changed' });
     }
 
     // 2f. Attempt 2 completed cleanly, but fetch-sweep attempt 1 violation was never resolved by a clean sweep
     {
       const { dir, ledger, merged, m, r2 } = setupAttempt1Quarantined();
-      const b2 = writeBriefAndRender(ledger, path.join(dir, 'briefs/nat2.md'), 'adversarial-native', 'adversarial-native', TREE_A, 'p1-voices', 'voices');
+      const b2 = writeBriefAndRender(ledger, path.join(dir, 'briefs/rt2.md'), 'red-team', 'red-team', TREE_A, 'p1', 'red-team');
       r2.sha256 = b2.sha;
-      expect(recordSent(ledger, 'adversarial-native', b2.body).ok).toBe(true);
-      const o2 = path.join(dir, 'out/nat2.txt');
-      fs.writeFileSync(o2, cleanNativeReply(TREE_A));
-      expect(collect(ledger, 'adversarial-native', fs.readFileSync(o2, 'utf8'), merged, o2).review).toBe(true);
+      expect(recordSent(ledger, 'red-team', b2.body).ok).toBe(true);
+      const o2 = path.join(dir, 'out/rt2.txt');
+      fs.writeFileSync(o2, cleanRedTeamReply(TREE_A));
+      expect(collect(ledger, 'red-team', fs.readFileSync(o2, 'utf8'), merged, o2).review).toBe(true);
       judgeAll(ledger, merged, dir);
       const rep = evaluateReviewStages({ ledger, manifest: m, currentTree: TREE_A, workdirClean: true });
       expect(rep.review_complete).toBe(false);
-      expect(rep.incomplete[0]).toMatchObject({ reader: 'adversarial-native#2', reason: 'fetch_violation' });
+      expect(rep.incomplete[0]).toMatchObject({ reader: 'red-team#2', reason: 'fetch_violation' });
     }
 
     // 2g. Manifest records a different sha256 for attempt 2 than the ledger's render
     {
       const { dir, ledger, merged, m, r2 } = setupAttempt1Quarantined();
-      const b2 = writeBriefAndRender(ledger, path.join(dir, 'briefs/nat2.md'), 'adversarial-native', 'adversarial-native', TREE_A, 'p1-voices', 'voices');
+      const b2 = writeBriefAndRender(ledger, path.join(dir, 'briefs/rt2.md'), 'red-team', 'red-team', TREE_A, 'p1', 'red-team');
       r2.sha256 = 'f'.repeat(64);
-      expect(recordSent(ledger, 'adversarial-native', b2.body).ok).toBe(true);
-      const o2 = path.join(dir, 'out/nat2.txt');
-      fs.writeFileSync(o2, cleanNativeReply(TREE_A));
-      expect(collect(ledger, 'adversarial-native', fs.readFileSync(o2, 'utf8'), merged, o2).review).toBe(true);
-      appendEvent(ledger, { event: 'fetch-sweep', pass: 'p1-voices', stage: 'voices', attempt: 2, verdict: 'clean', found: [], readers: ['adversarial-native#2'] });
+      expect(recordSent(ledger, 'red-team', b2.body).ok).toBe(true);
+      const o2 = path.join(dir, 'out/rt2.txt');
+      fs.writeFileSync(o2, cleanRedTeamReply(TREE_A));
+      expect(collect(ledger, 'red-team', fs.readFileSync(o2, 'utf8'), merged, o2).review).toBe(true);
+      appendEvent(ledger, { event: 'fetch-sweep', pass: 'p1', stage: 'red-team', attempt: 2, verdict: 'clean', found: [], readers: ['red-team#2'] });
       judgeAll(ledger, merged, dir);
       const rep = evaluateReviewStages({ ledger, manifest: m, currentTree: TREE_A, workdirClean: true });
       expect(rep.review_complete).toBe(false);
-      expect(rep.incomplete[0]).toMatchObject({ reader: 'adversarial-native#2', reason: 'not_rendered' });
+      expect(rep.incomplete[0]).toMatchObject({ reader: 'red-team#2', reason: 'not_rendered' });
     }
   });
 });

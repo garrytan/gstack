@@ -612,9 +612,11 @@ function cleanReviewOf(
 }
 
 /** The rows that hold blocker `b` open, each with its finding. */
-const raisedBy = (rows: readonly Row[], b: OpenBlocker) => {
+const raisedBy = (rows: readonly Row[], b: OpenBlocker, outsideCheckerFor: ReturnType<typeof makeOutsideDiffFactory>) => {
   const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
-  return rows.filter(r => isAuthoritativeForChannel(r)).flatMap(r => findingsOf(r).filter(f => (f.action === 'open' || f.disposition === 'open' || f.status === 'open') && rowFindingMatchesOpenId(r, f, id, fp)).map(f => ({ r, f })));
+  const isOpen = (r: Row, f: Row) => f.action === 'open' || f.disposition === 'open' || f.status === 'open'
+    || (findingBlocks(f) && classifyFindingState(f, { mode: 'disposition', outsideDiff: outsideCheckerFor(SHA.test(String(r.commit_full)) ? r.commit_full : undefined) }).isOpen);
+  return rows.filter(r => isAuthoritativeForChannel(r)).flatMap(r => findingsOf(r).filter(f => rowFindingMatchesOpenId(r, f, id, fp) && isOpen(r, f)).map(f => ({ r, f })));
 };
 
 /**
@@ -639,7 +641,7 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
   const liveGateDispositions = o.open.length ? loadLiveGateDispositions(repoRoot, head, o.rows) : [];
   return o.open.flatMap(b => {
     const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
-    const raised = raisedBy(o.rows, b);
+    const raised = raisedBy(o.rows, b, outsideCheckerFor);
     if (!raised.length || raised.some(x => hasGateTag(x.f) || isSecurityClassFinding(x.f)) || isSecurityFinding(fp) || isSecurityFinding(id) || isSecurityLedgerId(id)) return [];
     const at = raised.map(x => String(x.r.commit_full));
     if (!at.every(c => SHA.test(c))) return [];
@@ -704,7 +706,7 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
     const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
     const m = /^(.+):([1-9]\d*):([^:\s]+)$/.exec(fp);
     const targetFile = m ? cleanRepoPath(m[1]) : undefined;
-    const matched = raisedBy(o.rows, b);
+    const matched = raisedBy(o.rows, b, outsideCheckerFor);
     const raised = matched.filter(x => x.f.fingerprint === fp);
     if (!m || !targetFile || !raised.length) return [];
     const isSec = isSecurityFinding(fp) || isSecurityLedgerId(id) || matched.some(x => isSecurityClassFinding(x.f));

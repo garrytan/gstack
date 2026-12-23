@@ -10,30 +10,34 @@
  *
  * Counts review rounds only (never token or dollar spend).
  */
+import { isRetiredRole } from './code-reviewers';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isClaimedRound, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, resolveRowFindingsIfDerived, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, retainStableOpenBlockers, stampToolProvenance, type ToolChannel } from './lab-provenance';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
+import { isNotReviewed, NOT_REVIEWED } from './not-reviewed';
 import { remoteSlug } from './remote-identity';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, resolveAuthoritativeRowFindings } from './review-finding-state';
 import { checkActiveConvergenceGuard, checkExplicitConvergenceCeilings, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
 import { isPersistedRollbackActive, validatePersistedConvergenceState } from './review-convergence-log';
-import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
+import { activeRejectedShipHolds, fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
-import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
+import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
 import { pregateMirrorPath, readPregateFile } from './pregate';
 import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
-import { baseMovedSince, hasDocsClaimSince, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
+import type { ShipReceipt } from './headless-artifacts';
+import { clearByReview, clearByTrailer } from './review-trailer-clearing';
+import { baseMovedSince, hasDocsClaimSince, needsNoReader, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
 import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
 import { evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
@@ -57,12 +61,14 @@ const HEX_COMMIT = /^[0-9a-f]{7,64}$/i;
 export interface ExactRevision { head: string; tree: string; wtree: string; dirty: boolean; branch: string; slug: string; }
 
 export interface BranchReviewRound {
-  id: string; round_kind: 'full' | 'scoped'; source: 'dispatch' | 'review-log' | 'stop' | 'receipt';
+  id: string; round_kind: 'full' | 'scoped'; source: 'dispatch' | 'review-log' | 'stop';
   run?: string; pass_id?: string; log_skill?: string; out?: string; ledger?: string; merged?: string; voices_only?: true;
   read_only?: true; read_only_approval?: string; fix_range?: true;
   convergence_mode?: true; convergence_round?: number; convergence_r4_approval?: string;
   head: string; tree: string; wtree?: string; base?: string; merge_base?: string; base_sha?: string; started_at: string; completed_at?: string;
   status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; non_blocking_open?: string[]; unlocated_blocking?: true; ruled_certifiable?: true; evidence_paths: string[];
+  /** Its row says the review did not finish, or that the code it read is unknown or moved: it can raise a finding and never close one. */
+  unfinished?: true;
   superseded_attempts?: Array<{ pass_id?: string; out?: string; ledger?: string; started_at?: string; at: string; reason: string }>;
   tool_channel?: ToolChannel; lab_name?: string; tool_sha?: string;
 }
@@ -108,6 +114,10 @@ export interface BranchRoundSummary {
   external_prior_rounds?: number; external_prior_full?: number; has_external_rounds?: boolean; external_prior_stop_locked?: true; external_prior_hard_stop_locked?: boolean;
   records: BranchReviewRound[]; stops: BranchRoundStop[];
   preserved_evidence: string[]; unresolved_blockers: string[];
+  /** Blocking findings no later full review of changed code read clean (`?::` when one has no location); a review of the same code cannot close one. */
+  unanswered_findings: string[];
+  /** Those of them /gstack-ship did not log. No receipt closes one: only a full review of changed code or a ruling does. */
+  stray_findings: string[];
   gate_blocker_ids?: string[];
   unlocated_blocking: boolean;
   unconsumed_starts: UnconsumedReviewStart[];
@@ -475,7 +485,7 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
   if (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped') return { state: 'completed' };
   const manifestFile = r.out ? path.join(r.out, 'pass-manifest.json') : undefined;
   let manifest: {
-    readers?: Array<{ stage?: string; state?: string; path?: string; output?: string; quarantined?: unknown }>;
+    readers?: Array<{ role?: string; stage?: string; state?: string; path?: string; output?: string; quarantined?: unknown }>;
     log_starts?: Record<string, unknown>;
     sweeps?: Record<string, { attempt?: number; start?: unknown; end?: { verdict?: string }; history?: unknown[] }>;
   } | null = null;
@@ -483,7 +493,7 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch { manifest = null; }
   }
   if (!manifest?.readers) return { state: 'in_progress' };
-  const active = manifest.readers.filter(x => !x.quarantined && x.stage !== 'voices');
+  const active = manifest.readers.filter(x => !x.quarantined && x.stage !== 'voices' && (x.state === 'collected' || !isRetiredRole(x.role)));
   if (active.some(x => x.state === 'failed')) return { state: 'incomplete_retryable' };
   if (manifest.sweeps && Object.values(manifest.sweeps).some(s => (s.attempt ?? 0) > 1 && s.end?.verdict === 'violation')) {
     return { state: 'incomplete_retryable' };
@@ -521,6 +531,9 @@ function isFindingClosed(cwd: string, head: string, finding: string, ruled: read
   }
   return gated.some(d => (d.finding === finding || gateKey(d.finding, d.gate_id) === finding) && isAncestor(cwd, d.head, head));
 }
+
+/** A review logged with no start token, or one the code changed under: gstack cannot tell what it read. */
+const isUnboundRow = (row: Record<string, any>): boolean => /^(?:uncaptured|changed)$/i.test(String(row.review_binding?.state ?? '').trim());
 
 function resolveCommit(cwd: string, commit: string, fallbackTree: string): { head: string; tree: string } {
   const head = SHA40.test(commit)
@@ -562,6 +575,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       ? row.review_binding.start_wtree.toLowerCase() : undefined;
     const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
     const isChangedStart = !!startWtree && (bindingState === 'changed' || startWtree !== tree);
+    const unfinished = row.completed !== true || isUnboundRow(row);
     const rawBid = typeof row.review_binding?.branch_id === 'string' ? row.review_binding.branch_id : typeof (row as Record<string, unknown>).logged_branch_id === 'string' ? String((row as Record<string, unknown>).logged_branch_id) : undefined;
     const rowBranchId = rawBid ? rawBid.toLowerCase() : undefined;
     const branchBindingOk = !rowBranchId || rowBranchId === expectedBranchId;
@@ -680,6 +694,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       else ownIssuesIdx.delete(match);
       const target = baseRecords[match]!;
       target.status = status;
+      if (unfinished) target.unfinished = true;
+      else delete target.unfinished;
       target.blocking_open = mergedOpen;
       if (nonBlockingOpen) target.non_blocking_open = nonBlockingOpen;
       else delete target.non_blocking_open;
@@ -758,6 +774,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           ? 'issues_found'
           : baseStatus;
         target.blocking_open = unionOpen;
+        if (unfinished) target.unfinished = true;
+        else delete target.unfinished;
         if (unionUnlocated) target.unlocated_blocking = true;
         if (rowRuledCertifiable && !unionUnlocated) target.ruled_certifiable = true;
         else delete target.ruled_certifiable;
@@ -788,6 +806,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           started_at: typeof row.review_binding?.started_at === 'string' ? row.review_binding.started_at : rowAt,
           completed_at: rowAt,
           status,
+          ...(unfinished ? { unfinished: true as const } : {}),
           blocking_open: mergedOpen,
           ...(nonBlockingOpen ? { non_blocking_open: nonBlockingOpen } : {}),
           ...(hasUnlocatedBlocking ? { unlocated_blocking: true as const } : {}),
@@ -1853,14 +1872,16 @@ export function readBranchRoundSummary(
     : (optTree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${targetHead}^{tree}`]) ?? '').toLowerCase());
   const blockerCandidates = new Set<string>();
   let hasLineageUnlocated = false;
-  const supersedesPrior = (prior: BranchReviewRound, later: BranchReviewRound): boolean => {
-    if (later.unlocated_blocking || !isFullSupersedingRound(later)) return false;
-    const isStrictClean = later.status === 'clean' && !later.blocking_open.some(b => b && b !== '?::');
-    const isFullSubstantive = later.status === 'clean' || later.status === 'issues_found';
-    if (!isStrictClean && !isFullSubstantive) return false;
+  let branchTrees: Set<string> | undefined;
+  const supersedesPrior = (prior: Pick<BranchReviewRound, 'head'>, later: BranchReviewRound): boolean => {
+    if (later.unlocated_blocking || later.unfinished || !isFullSupersedingRound(later)) return false;
+    if (later.status !== 'clean' && later.status !== 'issues_found') return false;
     if (later.head === targetHead && (!targetTree || later.tree === targetTree)) return true;
-    if (!later.head || !isAncestor(cwd, later.head, targetHead)) return false;
-    return !prior.head || isAncestor(cwd, prior.head, later.head);
+    if (targetTree && later.tree === targetTree) return true;
+    if (!later.head || (prior.head && !isAncestor(cwd, prior.head, later.head))) return false;
+    // A squash or rebase keeps the reviewed tree under a new commit, so that review still read this history.
+    return isAncestor(cwd, later.head, targetHead)
+      || (branchTrees ??= new Set((git(cwd, ['log', '--format=%T', '-n', '1000', targetHead]) ?? '').split('\n'))).has(later.tree);
   };
   for (let i = 0; i < authCompleted.length; i++) {
     const r = authCompleted[i]!;
@@ -1979,7 +2000,7 @@ export function readBranchRoundSummary(
   const authRecords = records.filter(r => isAuthoritativeForChannel(r, env));
   const runIds = new Set(authRecords.map(r => r.run).filter((x): x is string => typeof x === 'string' && x.length > 0));
   const bodyStopLock = bodyRuns.some(r => isReceiptStopPermanentWithLedger(r, authLedgerStops, authRecords));
-  const bodyHardStopLock = bodyRuns.some(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }));
+  const bodyHardStopLock = bodyRuns.some(r => isHardReceiptStop(r, authLedgerStops));
 
   const isLocalSubstantiveCleanAtHead = (subList: readonly BranchReviewRound[]) => {
     const latest = subList.at(-1);
@@ -2091,6 +2112,14 @@ export function readBranchRoundSummary(
   const effBlockers = (openCarriedBlockers.length > 0 || sameTreeExtraBlockers.length > 0)
     ? [...new Set([...openCarriedBlockers, ...sameTreeExtraBlockers, ...unresolved_blockers])].sort()
     : unresolved_blockers;
+  const raised = effRecords.filter(r => isAuthoritativeForChannel(r, env) && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'));
+  const strays = strayFindings([...(carried?.lineage_logs ?? []).map(l => l.review_log_path), loc.reviewLog], cwd, env, branchIdHex, makeLazyOutsideDiff(cwd, opts.base, env, targetHead));
+  const openStrays = strays.filter(f => !raised.some(c => Date.parse(c.started_at) > f.at && c.tree !== f.tree && supersedesPrior(f, c))).map(f => f.id);
+  const unanswered = [...new Set([
+    ...openStrays,
+    ...raised.flatMap((r, i) => raised.slice(i + 1).some(c => c.tree !== r.tree && supersedesPrior(r, c)) ? [] : [...r.blocking_open, ...(r.unlocated_blocking ? ['?::'] : [])]),
+    ...ledger.stops.filter(s => isAuthoritativeForChannel(s, env) && s.tree === targetTree).flatMap(s => s.unresolved_blockers.filter(b => b !== '?::')),
+  ])].filter(b => b === '?::' || isOpenBlocker(b)).sort();
   const sameTreeRecUnhealthy = (r: BranchReviewRound, unmodifiedCarried = false) => Boolean(
     r.tree === targetTree && (
       r.status === 'stopped'
@@ -2133,6 +2162,7 @@ export function readBranchRoundSummary(
     && localUniqueFixRecords.length === 0
     ? { valid: true, reason: taskContinuity!.reason, head: evidenceRev.head, tree: evidenceRev.tree, wtree: evidenceRev.wtree, dirty: evidenceRev.dirty, reviewed_head: taskContinuity!.predecessor_head, reviewed_tree: taskContinuity!.predecessor_tree, round_count: effRounds, matching_round: effRounds, preserved_paths: effPreserved, invalidated_by_tree_change: false }
     : baseEvidence;
+  const stops = carried?.stops?.length ? [...carried.stops.filter(cs => !ledger.stops.some(ls => ls.at === cs.at && ls.head === cs.head && ls.tree === cs.tree && ls.source === cs.source && ls.reason === cs.reason)), ...ledger.stops] : ledger.stops;
   return {
     branch: rev.branch, slug: rev.slug, file: loc.file, review_log: loc.reviewLog, revision: rev,
     cap: BRANCH_ROUND_CAP, rounds: effRounds, full: effFull, scoped: effScoped, runs: runIds.size || (effRecords.some(r => isAuthoritativeForChannel(r, env)) ? 1 : 0),
@@ -2151,8 +2181,10 @@ export function readBranchRoundSummary(
     })()),
     ...(ledger.external_prior_stop_locked || bodyStopLock || opts.externalStopLocked || carried?.permanent_stop_locked ? { external_prior_stop_locked: true as const } : {}),
     ...(ledger.external_prior_hard_stop_locked === true || bodyHardStopLock || opts.externalHardStopLocked || carried?.hard_stop_locked ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
-    records: effRecords, stops: carried?.stops?.length ? [...carried.stops.filter(cs => !ledger.stops.some(ls => ls.at === cs.at && ls.head === cs.head && ls.tree === cs.tree && ls.source === cs.source && ls.reason === cs.reason)), ...ledger.stops] : ledger.stops, preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
+    records: effRecords, stops: stops.map(s => fromRecordedRefusal(s, stops)), preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
     ...(gateBlockerIds.size > 0 ? { gate_blocker_ids: [...gateBlockerIds].sort() } : {}),
+    unanswered_findings: unanswered,
+    stray_findings: unanswered.filter(b => openStrays.includes(b)),
     unlocated_blocking: Boolean(hasUnlocatedOpen || carriedUnlocatedActive || hasSameTreeUnchangedFail),
     unconsumed_starts: carried?.unconsumed_starts?.length ? [...unconsumed_starts, ...carried.unconsumed_starts.filter(u => !unconsumed_starts.some(lu => lu.token === u.token))] : unconsumed_starts,
     rejected_ship_holds, evidence: effEvidence,
@@ -2437,79 +2469,23 @@ function checkRuledEditsCapClear(
 ): { cleared: true } | { cleared: false; reason?: string } {
   const disp = evaluateRuledEditsAt(cwd, env, summary, head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped });
   if (!disp.ok) return { cleared: false };
+  // No receipt needs a targeted record any more, but one that claims a targeted read still has to be about this code.
+  const claimed = opts.body ? extractReceipt(opts.body).receipt : undefined;
+  const rt = claimed && isAuthoritativeForChannel(claimed, env) && claimed.head.toLowerCase() === head ? claimed.review_targeted : undefined;
+  if (!claimed || !rt) return { cleared: true };
   const baseRef = resolveBaseRefForPatch(cwd, disp.base);
-  if (!baseRef) {
-    return { cleared: false, reason: `branch ${summary.branch} base ref (${disp.base}) could not be resolved to verify ruled-edit targeted coverage at ${head.slice(0, 12)}; fail closed` };
-  }
-  const prClasses = targetedClassesAtHead(cwd, baseRef, head, disp.excluded, env);
-  const deltaClasses = targetedClassesSince(cwd, disp.reviewed.head, head, disp.base, disp.excluded, disp.carried, env);
-  const deltaDocsClaim = hasDocsClaimSince(cwd, disp.reviewed.head, head, disp.base, disp.carried, disp.excluded);
-  if (prClasses === null || deltaClasses === null) {
-    return { cleared: false, reason: `branch ${summary.branch} hit the ${summary.cap}-round cap at ${head.slice(0, 12)}/${tree.slice(0, 12)} and targeted classes for ruled edits since ${disp.reviewed.head.slice(0, 12)} could not be computed; fail closed` };
-  }
-  const rawReceiptFromBody = opts.body ? extractReceipt(opts.body).receipt : undefined;
-  const receiptFromBody = rawReceiptFromBody && isAuthoritativeForChannel(rawReceiptFromBody, env) ? rawReceiptFromBody : undefined;
-  const rt = opts.reviewTargeted ?? (receiptFromBody && receiptFromBody.head.toLowerCase() === head ? receiptFromBody.review_targeted : undefined);
-  const neededDeltaClasses = deltaClasses.filter(c => prClasses.includes(c));
-  const needsFreshTargeted = neededDeltaClasses.length > 0 || (deltaDocsClaim && prClasses.length > 0);
-  if (prClasses.length === 0) {
-    if (rt && rt.status !== 'done') {
-      return { cleared: false, reason: `branch ${summary.branch} ruled edits at ${head.slice(0, 12)} carry a non-passing review_targeted status (${rt.status}); fail closed` };
-    }
-    return { cleared: true };
-  }
-  const neededDesc = needsFreshTargeted ? (neededDeltaClasses.length ? neededDeltaClasses.join(',') : `docs-claim(${prClasses.join(',')})`) : prClasses.join(',');
-  if (!rt || rt.status !== 'done') {
-    return {
-      cleared: false,
-      reason: needsFreshTargeted
-        ? `branch ${summary.branch} ruled edits since ${disp.reviewed.head.slice(0, 12)} touch targeted class(es) (${neededDesc}), requiring a passing non-round targeted review on ${head.slice(0, 12)} before shipping`
-        : `branch ${summary.branch} carries targeted class(es) (${neededDesc}) requiring a passing review_targeted record on ${head.slice(0, 12)} before shipping`,
-    };
-  }
-  const missingClasses = prClasses.filter(c => !rt.classes.includes(c));
-  if (missingClasses.length > 0) {
-    return { cleared: false, reason: `branch ${summary.branch} targeted review on ${head.slice(0, 12)} does not cover required ruled-edit class(es) (${missingClasses.join(',')})` };
-  }
-  if (typeof rt.rules !== 'string' || !rt.rules.trim() || typeof rt.brief_sha !== 'string' || !rt.brief_sha.trim()) {
-    return { cleared: false, reason: `branch ${summary.branch} targeted review on ${head.slice(0, 12)} lacks bound rules or brief_sha` };
-  }
-  const effectiveRead = opts.targetedReadHead ?? rt.read;
-  if (effectiveRead && effectiveRead.toLowerCase() !== head) {
-    if (needsFreshTargeted) {
-      return { cleared: false, reason: `branch ${summary.branch} targeted review was read at ${effectiveRead.slice(0, 12)} (carried), not on ruled-edit head ${head.slice(0, 12)} where targeted class(es) (${neededDesc}) changed` };
-    }
-    const err = verifyCarriedTargetedAncestor(cwd, env, effectiveRead, head, disp.base, prClasses, disp.excluded, opts.scoped);
-    if (err) return { cleared: false, reason: `branch ${summary.branch} carried targeted review cannot cover ${head.slice(0, 12)}: ${err}` };
-  }
-  if (typeof rt.product_patch_id !== 'string' || !rt.product_patch_id.trim()) {
-    return { cleared: false, reason: `branch ${summary.branch} targeted review on ${head.slice(0, 12)} lacks a bound product_patch_id` };
-  }
-  if (opts.productPatchId && rt.product_patch_id !== opts.productPatchId) {
-    return { cleared: false, reason: `branch ${summary.branch} targeted review product_patch_id (${rt.product_patch_id.slice(0, 12)}) does not match ${head.slice(0, 12)} (${opts.productPatchId.slice(0, 12)})` };
-  }
-  if (!opts.reviewTargeted) {
-    if (!receiptFromBody || receiptFromBody.head.toLowerCase() !== head) {
-      return { cleared: false, reason: `branch ${summary.branch} has no receipt bound to ${head.slice(0, 12)} proving the required targeted review (${neededDesc})` };
-    }
-    if (receiptFromBody.carry && typeof receiptFromBody.carry.from === 'string' && receiptFromBody.carry.from.toLowerCase() !== head) {
-      if (needsFreshTargeted) {
-        return { cleared: false, reason: `branch ${summary.branch} receipt at ${head.slice(0, 12)} was carried from ${receiptFromBody.carry.from.slice(0, 12)}, not written after a fresh targeted review on ${head.slice(0, 12)} (${neededDesc})` };
-      }
-      const err = verifyCarriedTargetedAncestor(cwd, env, receiptFromBody.carry.from, head, disp.base, prClasses, disp.excluded, opts.scoped);
-      if (err) return { cleared: false, reason: `branch ${summary.branch} carried receipt at ${head.slice(0, 12)} cannot cover targeted classes: ${err}` };
-    }
-    const patchErr = verifyReceiptBodyProductPatch(cwd, env, summary.branch, disp.base, baseRef, head, tree, receiptFromBody, rt);
-    if (patchErr) return { cleared: false, reason: patchErr };
-  }
-  return { cleared: true };
+  if (!baseRef) return { cleared: false, reason: `branch ${summary.branch} base ref (${disp.base}) could not be resolved to check the receipt's targeted record at ${head.slice(0, 12)}; fail closed` };
+  const reads = [rt.read, claimed.carry?.from].filter((r): r is string => typeof r === 'string' && r.toLowerCase() !== head);
+  const reason = reads.map(r => verifyCarriedTargetedAncestor(cwd, env, r, head, disp.base, rt.classes, disp.excluded, opts.scoped)).find(Boolean)
+    ?? verifyReceiptBodyProductPatch(cwd, env, summary.branch, disp.base, baseRef, head, tree, claimed, rt);
+  return reason ? { cleared: false, reason } : { cleared: true };
 }
 
 function isExternalStopLocked(summary: BranchRoundSummary, ledger: BranchRoundLedger, opts: DispatchGateOptions, hardOnly = false, env: Env = process.env): boolean {
   const bodies = [opts.prBody, opts.hosted?.prBody].filter((b): b is string => typeof b === 'string' && b.length > 0);
   const allBodyRuns = bodies.flatMap(b => receiptRuns(b)).filter(r => isAuthoritativeForChannel(r, env));
   const isHardRun = (r: ReturnType<typeof receiptRuns>[number]) =>
-    r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop });
+    isHardReceiptStop(r, summary.stops.filter(s => isAuthoritativeForChannel(s, env)));
   if (hardOnly) {
     if (summary.external_prior_hard_stop_locked === true || ledger.external_prior_hard_stop_locked === true || opts.hosted?.hasHardStopLock === true) return true;
     if (allBodyRuns.some(isHardRun)) return true;
@@ -4104,7 +4080,7 @@ export function recordDispatchedRound(
 
 export function recordBranchStop(
   cwd: string, env: Env,
-  opts: { run: string; head: string; tree: string; passes: number; unresolvedBlockers: string[]; evidencePaths?: string[]; reason?: string; reversibleOptOut?: boolean; transientRefusal?: boolean; explicitHumanStop?: boolean; branch?: string },
+  opts: { run: string; head: string; tree: string; passes: number; unresolvedBlockers: string[]; evidencePaths?: string[]; reason?: string; reversibleOptOut?: boolean; transientRefusal?: boolean; explicitHumanStop?: boolean; branch?: string; at?: string },
 ): { ok: true; summary: BranchRoundSummary } | { ok: false; error: string } {
   try {
     const held = withGateLock(cwd, () => withBranchLedgerLock(cwd, env, opts.branch, () => {
@@ -4116,10 +4092,10 @@ export function recordBranchStop(
       const totalRounds = Math.max(summary.rounds, opts.passes);
       const prov = stampToolProvenance(env);
       const stopIdPrefix = isLabSession(env) ? 'lab:stop' : 'stop';
-      for (let n = summary.rounds + 1; n <= totalRounds; n++) {
-        ledger.rounds.push({ id: `${stopIdPrefix}:${opts.run}:${head.slice(0, 12)}:${n}`, round_kind: 'full', source: 'stop', run: opts.run, head, tree, started_at: now, completed_at: now, status: opts.unresolvedBlockers.length ? 'stopped' : 'clean', blocking_open: [...opts.unresolvedBlockers], evidence_paths: paths, ...prov });
+      if (opts.unresolvedBlockers.length) for (let n = summary.rounds + 1; n <= totalRounds; n++) {
+        ledger.rounds.push({ id: `${stopIdPrefix}:${opts.run}:${head.slice(0, 12)}:${n}`, round_kind: 'full', source: 'stop', run: opts.run, head, tree, started_at: now, completed_at: now, status: 'stopped', blocking_open: [...opts.unresolvedBlockers], evidence_paths: paths, ...prov });
       }
-      ledger.stops.push({ at: now, run: opts.run, head, tree, rounds: totalRounds, cap: BRANCH_ROUND_CAP, reason: opts.reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...new Set(opts.unresolvedBlockers)], evidence_paths: paths, source: 'stop', ...(opts.reversibleOptOut ? { reversible_opt_out: true as const } : {}), ...(opts.transientRefusal ? { transient_refusal: true as const } : {}), ...(opts.explicitHumanStop ? { explicit_human_stop: true as const } : {}), ...prov });
+      ledger.stops.push({ at: opts.at ?? now, run: opts.run, head, tree, rounds: totalRounds, cap: BRANCH_ROUND_CAP, reason: opts.reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...new Set(opts.unresolvedBlockers)], evidence_paths: paths, source: 'stop', ...(opts.reversibleOptOut ? { reversible_opt_out: true as const } : {}), ...(opts.transientRefusal ? { transient_refusal: true as const } : {}), ...(opts.explicitHumanStop ? { explicit_human_stop: true as const } : {}), ...prov });
       writeBranchRoundLedger(summary.file, ledger, env);
       return { ok: true as const, summary: readBranchRoundSummary(cwd, env, { branch: opts.branch }) ?? summary };
     }));
@@ -4127,39 +4103,164 @@ export function recordBranchStop(
   } catch (e: unknown) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
 }
 
-export function recordBranchReceiptRounds(
-  cwd: string, env: Env,
-  opts: { run?: string; head: string; tree: string; passes: number; base?: string; branch?: string },
-): { ok: true } | { ok: false; error: string } {
-  if (!Number.isInteger(opts.passes) || opts.passes <= 0) return { ok: true };
-  try {
-    const held = withGateLock(cwd, () => withBranchLedgerLock(cwd, env, opts.branch, () => {
-      const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch });
-      if (!summary) return { ok: false as const, error: 'unable to resolve exact branch revision' };
-      const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
-      const head = opts.head.toLowerCase(), tree = opts.tree.toLowerCase(), now = new Date().toISOString();
-      const already = summary.records.filter(r => isAuthoritativeForChannel(r, env)).length;
-      if (already >= opts.passes) return { ok: true as const };
-      const prov = stampToolProvenance(env);
-      const rcptIdPrefix = isLabSession(env) ? 'lab:receipt' : 'receipt';
-      for (let i = already + 1; i <= opts.passes; i++) {
-        ledger.rounds.push({ id: `${rcptIdPrefix}:${opts.run ?? 'anon'}:${head.slice(0, 12)}:${i}`, round_kind: 'full', source: 'receipt', ...(opts.run ? { run: opts.run } : {}), head, tree, base: opts.base, started_at: now, completed_at: now, status: 'clean', blocking_open: [], evidence_paths: [summary.file], ...prov });
+/**
+ * Blocking findings left open by reviews /gstack-ship did not log, such as /review and /codex. They are no round of the branch's
+ * review, and an open one still stops landing until it closes the way any other does.
+ */
+function strayFindings(logs: readonly string[], cwd: string, env: Env, branchId: string, outsideDiff: ReturnType<typeof makeLazyOutsideDiff>): Array<{ id: string; head: string; tree: string; at: number }> {
+  return [...new Set(logs)].flatMap(file => {
+    let log = '';
+    try { log = fs.readFileSync(file, 'utf8'); } catch { return []; }
+    return log.split('\n').flatMap(line => {
+      let row: Record<string, any>;
+      try { row = JSON.parse(line); } catch { return []; }
+      if (!row || row.via === 'ship' || !['review', 'codex-review', 'adversarial-review', 'edge-case-audit'].includes(row.skill) || !isAuthoritativeForChannel(row, env)) return [];
+      const branch = row.review_binding?.branch_id ?? row.logged_branch_id;
+      if (file === logs.at(-1) && typeof branch === 'string' && branch.toLowerCase() !== branchId) return [];
+      const rowTree = typeof row.tree === 'string' && SHA40.test(row.tree) ? row.tree.toLowerCase() : '';
+      const { head, tree } = resolveCommit(cwd, String(row.commit_full ?? row.commit ?? ''), rowTree);
+      let ids: string[];
+      if (typeof row.findings === 'number') {
+        // /codex logs a count and a gate, no list: the row itself is the finding, named so its owner can rule on that run alone.
+        const failed = /^fail(?:ed)?$/i.test(String(row.gate ?? '').trim()) || Number(row.critical) > 0;
+        ids = failed && row.findings > (Number(row.findings_fixed) || 0) ? [`${row.skill}@${head.slice(0, 12)}-${createHash('sha256').update(line.trim()).digest('hex').slice(0, 8)}`] : [];
+      } else {
+        const { row: read, failed } = resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd });
+        ids = [...rowOpenBlockers(read, outsideDiff), ...(failed || rowHasAnonymousOpenBlocker(read, outsideDiff) ? ['?::'] : [])];
       }
-      writeBranchRoundLedger(summary.file, ledger, env);
-      return { ok: true as const };
-    }));
-    return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;
-  } catch (e: unknown) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
+      return ids.map(id => ({ id, head, tree, at: Date.parse(row.review_binding?.started_at ?? row.timestamp) || 0 }));
+    });
+  });
+}
+
+type ReviewRecord = { id: string; row: Record<string, any> };
+
+/** Every review in the branch's log, carried branches included. The id is a digest of the logged line, so a copied log gives the same ids. */
+function reviewRecords(summary: BranchRoundSummary | null): ReviewRecord[] {
+  const files = summary ? [...(summary.carried_lineage_logs ?? []).map(l => l.review_log_path), summary.review_log] : [];
+  return [...new Set(files)].flatMap(file => {
+    let log = '';
+    try { log = fs.readFileSync(file, 'utf8'); } catch { return []; }
+    return log.split('\n').flatMap(line => {
+      try {
+        const row = JSON.parse(line);
+        return REVIEW_RECORD_SKILLS.has(row.skill) ? [{ id: createHash('sha256').update(line.trim()).digest('hex').slice(0, 16), row }] : [];
+      } catch { return []; }
+    });
+  });
+}
+export const reviewRecordIds = (summary: BranchRoundSummary | null): string[] => [...new Set(reviewRecords(summary).map(r => r.id))];
+
+/** A logged review that read the change to the end, at code gstack knows, and that this session may rely on, whatever it found. */
+const isFinishedReview = ({ row }: ReviewRecord, env: Env): boolean =>
+  ['review', 'codex-review', 'adversarial-review'].includes(row.skill) && isAuthoritativeForChannel(row, env)
+  && row.completed === true && /^(?:clean|passed|issues_found|issues_open)?$/i.test(String(row.status ?? '').trim()) && !isUnboundRow(row);
+
+const claimedReviews = (receipt: { review_loop?: ShipReceipt['review_loop'] }): number => Math.max(receipt.review_loop?.passes ?? 0, receipt.review_loop?.rounds ?? 0);
+const passes = (n: number) => `${n} review pass${n === 1 ? '' : 'es'}`;
+const unknownFinding = 'so a finding they left open cannot be ruled out';
+
+/** The reviews a receipt lists that this machine has no record of. */
+function unheldReviews(summary: BranchRoundSummary | null, receipt: ShipReceipt): string | undefined {
+  const here = new Set(reviewRecordIds(summary)), listed = receipt.reviews ?? [], missing = listed.filter(id => !here.has(id));
+  return missing.length ? `the review records for this pull request are not all on this machine (${missing.length} of the ${listed.length} its receipt lists are missing), ${unknownFinding}` : undefined;
+}
+
+/** What shows that a review of this change began, finished or not: a logged review, a dispatched run, a stop, or a receipt in `bodies` that lists or counts one. */
+function reviewStarted(summary: BranchRoundSummary | null, env: Env, bodies: readonly string[]): string | undefined {
+  const logged = reviewRecordIds(summary).length;
+  if (logged) return `this branch's review log holds ${logged}`;
+  if (summary) {
+    const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
+    const run = [...summary.records, ...(ledger.voice_slots ?? [])].find(r => isAuthoritativeForChannel(r, env));
+    if (run) return `one started at ${run.head.slice(0, 12)}${'out' in run && run.out ? ` (${run.out})` : ''}`;
+    if (summary.stops.length || summary.unconsumed_starts.length) return 'one started and did not finish';
+  }
+  for (const body of bodies) {
+    const receipt = extractReceipt(body).receipt;
+    const shown = [...receiptRuns(body), ...(receipt ? [receipt] : [])].find(r => claimedReviews(r) || r.review_loop?.fix_checks || ('reviews' in r && (r.reviews as string[] | undefined)?.length));
+    if (shown) return `the pull request records one at ${String(shown.head).slice(0, 12)}`;
+  }
+}
+
+/**
+ * Why a receipt does not account for the reviews of its change: it lists none, lists some this machine has no record of, or says none
+ * ran where one was needed or began. An empty review log is never read as a review that found nothing.
+ */
+export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRoundSummary | null, receipt: ShipReceipt, bodies: readonly string[]): { reason: string; fix: string } | undefined {
+  const again = 'run /gstack-ship again on the machine where the reviews ran, or review the change again on this one';
+  if (isNotReviewed(receipt)) {
+    const began = reviewStarted(summary, env, bodies);
+    return began ? { reason: `the receipt says ${NOT_REVIEWED}, but a review of it is on record: ${began}`, fix: 'finish that review where it started, then run gstack-ship-receipt write without --not-reviewed' } : undefined;
+  }
+  if (!receipt.reviews) return { reason: `this receipt was written by an earlier gstack and does not say which reviews ran, ${unknownFinding}`, fix: again };
+  const unheld = unheldReviews(summary, receipt), claimed = claimedReviews(receipt);
+  if (unheld) return { reason: unheld, fix: again };
+  const listed = new Set(receipt.reviews);
+  if (reviewRecords(summary).some(r => listed.has(r.id) && isFinishedReview(r, env))) return;
+  if (claimed && !listed.size) return { reason: `this receipt says ${passes(claimed)} ran and lists no record of one, ${unknownFinding}`, fix: again };
+  const base = `origin/${receipt.base.replace(/^origin\//, '')}`;
+  if (receipt.review_depth?.depth === 'platform' || isAncestor(cwd, receipt.head, git(cwd, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) ?? '')) return;
+  let exempt = false;
+  try { exempt = needsNoReader(cwd, receipt.base, receipt.head, receipt); } catch { /* an unreadable diff counts as needing a review */ }
+  if (exempt) return;
+  return listed.size ? { reason: 'every review on record for this change is unfinished, or is one this session cannot rely on', fix: 'run /gstack-ship and let a review finish, then run it to write the receipt' } : {
+    reason: 'no review of this change is on record, and it is not one that needs none, such as a docs-only change',
+    fix: 'run /gstack-ship on the machine where its reviews ran; or, when undoing the change would put everything back, run gstack-ship-receipt write with --not-reviewed "<how to undo it>"',
+  };
+}
+
+/**
+ * Why `write` cannot replace a receipt the pull request already carries: that one shows reviews this machine does not hold. One complete
+ * clean review of the exact commit here answers it, so a change is not stuck when the machine that reviewed it is gone.
+ */
+export function earlierReceiptReviewsMissing(summary: BranchRoundSummary | null, body: string, head: string, env: Env): string | undefined {
+  const earlier = extractReceipt(body).receipt, at = head.toLowerCase();
+  if (!earlier || isNotReviewed(earlier)) return;
+  if (summary?.evidence.valid && summary.evidence.head.toLowerCase() === at
+    && summary.records.some(r => r.head.toLowerCase() === at && r.status === 'clean' && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env))) return;
+  if (earlier.reviews) return unheldReviews(summary, earlier);
+  const claimed = claimedReviews(earlier), here = reviewRecordIds(summary).length;
+  return claimed <= here ? undefined : `the pull request's receipt counts ${passes(claimed)} and this machine has ${here} on record, so a finding the others left open cannot be ruled out`;
+}
+
+/**
+ * The blocking findings still open on the branch, less those `cleared` holds: what gstack-ship-receipt write refuses on, and so what
+ * keeps a receipt written by an earlier version from passing verify, ready or land.
+ */
+export function openFindingsOf(summary: BranchRoundSummary | null, cleared: ReadonlySet<string>): { blockers: string[]; detail: string } | undefined {
+  const open = new Set([...(summary?.unresolved_blockers ?? []), ...(summary?.unanswered_findings ?? [])]);
+  if (summary?.unlocated_blocking || open.delete('?::')) return { blockers: [], detail: 'unlocated or unreadable blocking review findings remain open on this branch' };
+  const blockers = [...open].filter(id => !cleared.has(id) || summary?.stray_findings.includes(id)).sort();
+  return blockers.length ? { blockers, detail: blockers.join(', ') } : undefined;
+}
+
+/**
+ * The findings `write` recorded as closed by a fix commit and a later review. The receipt is only a claim, so each one has to close
+ * again here, by `write`'s own rules and this machine's log. A finding logged since under the same id or place keeps it open.
+ */
+function clearedInReceipt(cwd: string, env: Env, summary: BranchRoundSummary | null, receipt: ShipReceipt | undefined): Set<string> {
+  const cleared = new Set<string>(), claims = [...(receipt?.cleared_by_trailer ?? []), ...(receipt?.cleared_by_review ?? [])];
+  if (!claims.length) return cleared;
+  const rows = reviewRecords(summary).filter(r => isAuthoritativeForChannel(r.row, env)).map(r => resolveRowFindingsIfDerived(r.row, { stateRoot: resolveStateRoot(env), cwd }).row);
+  const at = { head: receipt!.carry?.from ?? receipt!.head, baseRef: `origin/${receipt!.base.replace(/^origin\//, '')}`, rows };
+  for (const { id } of claims) {
+    const places = [...new Set(rows.flatMap(r => (Array.isArray(r.findings) ? r.findings : []).filter(f => f && (f.ledger_id === id || f.fingerprint === id) && typeof f.fingerprint === 'string').map(f => f.fingerprint as string)))];
+    const closed = places.filter(fingerprint => { const open = [{ id, fingerprint }]; return clearByTrailer(cwd, { ...at, open }).length || clearByReview(cwd, { ...at, open }).length; });
+    for (const place of closed) cleared.add(place);
+    if (places.length && closed.length === places.length) cleared.add(id);
+  }
+  return cleared;
 }
 
 export type CapStopCheck =
   | { blocked: false }
-  | { blocked: true; reason: string; blockers: string[]; head: string; tree: string; evidence_paths: string[] };
+  | { blocked: true; reason: string; /** What answers it, when that is not a hold or a stop. */ fix?: string; blockers: string[]; head: string; tree: string; evidence_paths: string[] };
 
 export function unresolvedCapStopAt(
   cwd: string,
   env: Env,
-  opts: { branch?: string; requireBranch?: boolean; requireResolvedBranch?: boolean; head: string; tree?: string; body?: string; base?: string; reviewTargeted?: ReviewTargeted; targetedReadHead?: string; productPatchId?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[] },
+  opts: { branch?: string; requireBranch?: boolean; requireResolvedBranch?: boolean; head: string; tree?: string; body?: string; base?: string; reviewTargeted?: ReviewTargeted; targetedReadHead?: string; productPatchId?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[]; /** The findings `write` is closing, before the body carries its receipt. */ cleared?: ReadonlySet<string> },
 ): CapStopCheck {
   const head = opts.head.toLowerCase();
   const tree = (opts.tree ?? git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '').toLowerCase();
@@ -4327,7 +4428,7 @@ export function unresolvedCapStopAt(
     const runs = receiptRuns(opts.body).filter(r => isAuthoritativeForChannel(r, env));
     const rawCurrent = extractReceipt(opts.body).receipt;
     const current = rawCurrent && isAuthoritativeForChannel(rawCurrent, env) ? rawCurrent : undefined;
-    const permBodyStop = runs.filter(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop })).at(-1);
+    const permBodyStop = runs.filter(r => isHardReceiptStop(r, summary?.stops.filter(s => isAuthoritativeForChannel(s, env)))).at(-1);
     if (permBodyStop) {
       return {
         blocked: true,
@@ -4348,6 +4449,17 @@ export function unresolvedCapStopAt(
         };
       }
     }
+    const open = openFindingsOf(summary, opts.cleared ?? clearedInReceipt(cwd, env, summary, current));
+    if (open) {
+      return {
+        blocked: true,
+        reason: open.blockers.length ? `the review log still has blocking findings open on this branch: ${open.detail}` : open.detail,
+        fix: 'fix each open finding and run /gstack-ship again, or have its owner rule on it (docs/review-policy.md#what-closes-a-finding)',
+        blockers: open.blockers, head, tree, evidence_paths: summary?.preserved_evidence ?? [],
+      };
+    }
+    const unknown = rawCurrent && !opts.cleared ? reviewRecordsProblem(cwd, env, summary, rawCurrent, [opts.body]) : undefined;
+    if (unknown) return { blocked: true, ...unknown, blockers: [], head, tree, evidence_paths: summary?.preserved_evidence ?? [] };
   }
   return { blocked: false };
 }
@@ -4362,6 +4474,7 @@ export function branchPreflightLines(summary: BranchRoundSummary, env: Env = pro
   });
 }
 
+const REVIEW_RECORD_SKILLS = new Set(['review', 'review-fix-check', 'review-late-defer', 'adversarial-review', 'edge-case-audit', 'codex-review']);
 const REVIEW_LOG_BLOCK_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'design-review-lite', 'ship']);
 const PRE_DISPATCH_LEDGER_EVENTS = new Set(['program', 'rendered', 'cancelled', 'blocked']);
 
@@ -4379,7 +4492,7 @@ function parseBranchRoundLedgerStrict(text: string): { ok: true; rounds: unknown
   if (parsed.voice_slots !== undefined && !Array.isArray(parsed.voice_slots)) {
     return { ok: false, reason: 'malformed voice_slots in branch round ledger' };
   }
-  return { ok: true, rounds: parsed.rounds, voiceSlots: parsed.voice_slots as unknown[] | undefined };
+  return { ok: true, rounds: parsed.rounds.filter(r => !isClaimedRound(r)), voiceSlots: parsed.voice_slots as unknown[] | undefined };
 }
 
 function classifyRecordHeadMatch(h: unknown, t: unknown, rev: ExactRevision): 'match' | 'other' | 'corrupt' {

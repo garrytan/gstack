@@ -12,6 +12,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { gitFixtureTemplate, rebindGitDir, type GitFixtureTemplate } from './git-fixture-template';
+import { withRecordedReview } from './recorded-review-fixture';
 import { gitArgvIn } from './scratch-repo';
 import { mergeChangelogs } from '../../lib/changelog-check';
 import { runScriptSync } from '../../lib/script-invocation';
@@ -19,7 +20,7 @@ import { runScriptSync } from '../../lib/script-invocation';
 export const ROOT = path.resolve(import.meta.dir, '..', '..');
 export const BIN = (name: string) => path.join(ROOT, 'bin', name);
 
-export interface FixtureRepo { root: string; work: string; origin: string; home: string; git: (...args: string[]) => string; env: Record<string, string> }
+export interface FixtureRepo { root: string; work: string; origin: string; home: string; git: (...args: string[]) => string; env: Record<string, string>; /** `gstack-ship-receipt write` runs on a recorded clean review unless this is false. */ reviewed?: boolean }
 
 export const BASE_POLICY = {
   $schema: 'https://github.com/garrytan/gstack/docs/ship-policy.md#schema-v1',
@@ -115,7 +116,7 @@ export function makePr(repo: FixtureRepo, branch: string, opts: { expects?: stri
 }
 
 export function runBin(repo: FixtureRepo, name: string, args: string[], extraEnv: Record<string, string> = {}, cwd = repo.work) {
-  const r = runScriptSync(BIN(name), args, { cwd, encoding: 'utf8', timeout: 120_000, env: { ...process.env, ...repo.env, ...extraEnv } });
+  const r = withRecordedReview(repo, name, args, extraEnv, cwd, () => runScriptSync(BIN(name), args, { cwd, encoding: 'utf8', timeout: 120_000, env: { ...process.env, ...repo.env, ...extraEnv } }));
   return { status: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
 }
 

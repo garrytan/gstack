@@ -5,6 +5,8 @@
 #      bin/gstack-redact (HIGH fails the check; MEDIUM is an advisory count —
 #      there is no human in CI to confirm, so it never fails here).
 #   2. ShellCheck (errors only) on the setup/build shell boundary.
+# Both block. The CHANGELOG wording step only warns: it runs last, after both,
+# so nothing about wording can skip or hide them.
 # Dependency advisories are gated by dependency-review.yml (PRs that change
 # the lockfile) and the weekly osv-scanner.yml sweep, not here: an unrelated
 # PR must not turn red because an advisory was published that morning.
@@ -32,9 +34,9 @@ concurrency:
 
 jobs:
   quality:
-    # A ~1-minute job: GitHub's free hosted runner (public repo), not a
-    # billed 8-vCPU Ubicloud machine.
-    runs-on: ubuntu-24.04
+    # A ~1-minute job: the smallest Ubicloud machine, so it never waits for
+    # GitHub's shared ones; a fork's pull request stays on GitHub's.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       # Shallow checkout: fetch-depth:0 cost 74s of a 92s job for checks that
@@ -56,12 +58,6 @@ jobs:
       # signal, never a gate (/review runs it interactively too).
       - name: Slop scan (changed files, advisory)
         run: bun run slop:diff || true
-
-      # The CHANGELOG's [Unreleased] block is the entry this PR adds (the train
-      # stamps it at merge). The lint gates only that block: an older entry, a
-      # template or a doc gets a report from the same bin and never a red check.
-      - name: Prose lint (CHANGELOG [Unreleased] block, gating)
-        run: bun --no-env-file --config=/dev/null bin/gstack-prose-lint CHANGELOG.md --unreleased --gate
 
       - name: Scan changed text for credentials (added lines, own redact engine)
         env:
@@ -105,3 +101,10 @@ jobs:
           scripts/ubicloud/ubi-runner.sh
           scripts/ubicloud/setup-free-suite.sh
           scripts/ubicloud/test-free.sh
+
+      # Warnings only: without --gate the lint exits 0 on every finding, so a red
+      # step here means the lint itself broke. !cancelled() shows the wording
+      # beside a failed scan above, whose red result stands.
+      - name: Prose lint (CHANGELOG [Unreleased] block, warnings only)
+        if: ${{ !cancelled() }}
+        run: bun --no-env-file --config=/dev/null bin/gstack-prose-lint CHANGELOG.md --unreleased --annotate

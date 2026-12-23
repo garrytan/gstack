@@ -41,7 +41,7 @@ describe('ship budget skill structure', () => {
     const handoff = read('ship/sections/budget-handoff.md.tmpl');
     expect(handoff).toContain('`gstack-review-log --start <skill> --reservation <id>` once per\nrow the step logs');
     expect(handoff).not.toContain('once per role on the printed reservation');
-    expect(handoff).toMatch(/later batch of the same pass \(the Red Team or an ADMIT remainder\) takes no start/);
+    expect(handoff).toMatch(/later batch of the same pass \(an ADMIT remainder\) takes no start/);
   });
 
   // Value: protects=every concrete check command in the ship sections passes the counter, since on the Capy meter a check without --reading exits 2 and the dispatch it gates never starts (#3633 pass 2); fails_when=a section spells `gstack-ship-budget check --run` without `--reading`;

@@ -13,7 +13,7 @@ import {
 } from '../scripts/test-paid-shards';
 import { PR_PROFILE_CASE_IDS, PR_PROFILE_FILES } from '../scripts/test-pr-profile';
 import { fileCaseRegistration } from '../scripts/lib/paid-cases';
-import { E2E_TOUCHFILES } from './helpers/touchfiles-data';
+import { E2E_TIERS, E2E_TOUCHFILES } from './helpers/touchfiles-data';
 import { resolveModuleSelection } from './helpers/e2e-helpers';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -162,6 +162,28 @@ describe('PR profile paid-runner integration', () => {
       fs.writeFileSync(file, JSON.stringify({ version: '1.0.1', scripts: { test: 'bun another-runner' } }));
       expect(computePaidCaseSelection(options).coverage?.mode).toBe('full-fallback');
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+  // Value: protects=a release gate rerun picks the full gate's cases by what changed since the commit whose passes it reuses; fails_when=a one-test fix
+  // buys all of them again (December 22), a product fix skips a case that uses it, a shared file is trusted to reach nothing, or an unreadable range
+  // plans nothing; why_new=EVALS_RERUN_FROM; seam=changedFiles; no_claim=whether each case declares every file it reads
+  test('a release gate rerun runs the gate cases a change reaches, plus the named ones, and the full gate when it cannot tell', () => {
+    const gate = Object.keys(E2E_TIERS).filter(id => E2E_TIERS[id] === 'gate');
+    const pick = (changedFiles: string[], cases = '') => computePaidCaseSelection({ profile: 'full', env: { EVALS_RERUN_FROM: 'a'.repeat(40), EVALS_CASES: cases }, changedFiles, packageVersionOnly: true }).selection.e2e;
+    expect(pick([])).toEqual([]);
+    expect(pick(['VERSION', 'CHANGELOG.md', 'package.json'])).toEqual([]);
+    expect(pick([], 'design-review-detector-shim-dom,no-such-case')).toEqual(['design-review-detector-shim-dom']);
+    const testOnly = pick(['test/skill-e2e-ship-hook-refresh.test.ts'], 'design-review-detector-shim-dom');
+    expect(testOnly).toEqual(['design-review-detector-shim-dom', 'ship-managed-hook-refresh']);
+    const product = pick(['plan-ceo-review/SKILL.md.tmpl'])!;
+    const uses = gate.filter(id => E2E_TOUCHFILES[id]!.some(f => f.startsWith('plan-ceo-review/')));
+    expect(uses.length).toBeGreaterThan(PR_PROFILE_CASE_IDS.filter(id => uses.includes(id)).length);
+    expect(uses.filter(id => !product.includes(id))).toEqual([]);
+    expect(product.length).toBeLessThan(gate.length);
+    expect(pick(['test/helpers/session-runner.ts'])).toHaveLength(gate.length);
+    expect(pick(['bun.lock'])).toBeNull();
+    expect(pick(['conductor.json'])).toBeNull();
+    expect(() => computePaidCaseSelection({ profile: 'full', env: { EVALS_RERUN_FROM: 'a'.repeat(40) } })).toThrow();
   });
 
   test('tampered profiles, broadened IDs and unplanned direct-describe files cannot import', () => {

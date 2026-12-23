@@ -88,8 +88,11 @@ gstack-approvals render                                    # the ## Approvals se
 
 ## 3. Plan approvals: the shape
 
-Under a Captain, a thread that builds something plans before any product code. A `/autoplan` run on its
-brief, sized to the work, is its first act, the gate goes up in the shape below, and the build starts only
+Under a Captain, a thread building a substantive feature, architectural change, or external integration plans
+before any product code — automatically triggering `/autoplan` with Phase 0.25 prior-art grounding **regardless
+of UI or DX scope** (`gstack-autoplan classify --plan <plan.md>` prints `PRIOR_ART:` tier and ceilings; bug fixes
+`--kind fix`, trivial reversible changes, and small mechanical `<= 5`-file no-risk refactors skip cleanly). A `/autoplan`
+run on its brief, sized to the work, is its first act, the gate goes up in the shape below, and the build starts only
 when the answer is in the run and it reports `APPROVED`. The short form every Capy thread follows, with the
 exempt work (read-only threads, flaky-pass repairs, slot stamps, CHANGELOG resolves, cap re-pins under a
 grant), is the "Plan, approve, ship" section of SKILL.md in this folder; the rule in full is `crew/docs/captain.md`,
@@ -232,7 +235,7 @@ the owner's score and words with `gstack-first-use score`, never in a PR or the 
 ## 6. Task-class routing and auto-escalation for hard or stuck lanes
 
 Route ordinary work by task class without adding a second router or extra gates (`docs/model-policy.md#task-class-routing-defaults`):
-- **Routine Capy work, bounded bugs, and production reviews:** keep `google/gemini-4-neon` (`xhigh`) as the default for Capy engineering threads, bounded bug fixes, and production reviews (`specialist`, `red-team`, `adversarial-native`, `targeted`, `docs`, Step 14.5). Do not automatically select GPT-6.3 Astra and never silently fall back to Astra or Sol.
+- **Routine Capy work, bounded bugs, and production reviews:** keep `google/gemini-4-neon` (`xhigh`) as the default for Capy engineering threads, bounded bug fixes, and production reviews (`red-team`, `docs`, Step 14.5). Do not automatically select GPT-6.3 Astra and never silently fall back to Astra or Sol.
 - **Mechanical cross-family `outside-voice` & `cyber_policy` retry fallback:** use `anthropic/claude-opus-5-6` solely when Step 11 requires a cross-family second voice (`COLLECT_SAME_FAMILY`) or after a `cyber_policy` refusal (never silent Astra or Sol fallback).
 - **Hard problems (complementary parallel split):** when running parallel voices on a hard problem, assign them **different jobs** — one writes the fix while the other independently tries to break it (adversarial reproduction, verification, or review). Never pay for two duplicate implementations of the same change, and never flip models mid-run (bounded escalation handoffs below excepted).
 - **Preserved controls:** hard-task preflight and escalation below, file ownership, UX/UI specialist routing (`claude-fable-5-2`), family-independent `/gstack-ship` cross-family review, eval-subject immunity, frozen work, and existing spend caps stay intact.
