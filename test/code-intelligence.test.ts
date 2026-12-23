@@ -351,6 +351,13 @@ exec "${Bun.which("git")}" "$@"
     fs.mkdirSync(path.join(repo, "private", "src"), { recursive: true });
     fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain", consents: { [repo]: true, [path.join(repo, "private")]: false } }));
     expect(sendVerdict(path.join(repo, "private", "src"), env)).toBe("kept_out");
+    expect(sendVerdict(repo, env)).toBe("unreadable");
+    const cli = (...args: string[]) => spawnSync("bun", [path.join(import.meta.dir, "..", "bin", "gstack-code-intelligence"), ...args], { env: env as Record<string, string>, encoding: "utf-8", timeout: 30_000 });
+    expect(cli("index", repo).stderr).toContain(`you marked ${path.join(repo, "private")} "no", and gstack can't leave one folder out of a repository`);
+    fs.mkdirSync(path.join(repo, "src"));
+    expect(sendVerdict(path.join(repo, "src"), env)).toBe("ok");
+    expect(cli("consent", repo, "yes").stdout).toContain(`It replaces your "no" for ${path.join(repo, "private")}`);
+    for (const dir of [repo, path.join(repo, "private")]) expect(sendVerdict(dir, env)).toBe("ok");
     fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain", consents: { [home]: false, [repo]: true } }));
     expect(sendVerdict(path.join(repo, "private", "src"), env)).toBe("ok");
   });

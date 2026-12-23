@@ -452,6 +452,25 @@ describe('gstack-gbrain-sync code stage honors the repo policy (#2140 sync path)
     expect(runSync().stages.find((s: any) => s.name === 'code')?.detail?.status).toBe('refused-policy-unreadable');
   });
 
+  test('an entry that is no tier never reads as no policy, in either root', () => {
+    const legacy = path.join(tmpHome, 'legacy');
+    fs.mkdirSync(legacy);
+    const batch = (env: Record<string, string> = {}) => spawnSync(BIN, ['get', '--batch'], { input: 'https://github.com/acme/widget\n', encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_HOME: tmpHome, ...env } }).stdout.trim();
+    for (const value of [null, false, 'dany', 3, {}]) {
+      storeOf({ 'github.com/acme/widget': value } as any);
+      expect(batch(), JSON.stringify(value)).toBe('invalid');
+      storeOf({ 'github.com/acme/widget': 'read-write' });
+      fs.writeFileSync(path.join(legacy, 'gbrain-repo-policy.json'), JSON.stringify({ 'github.com/acme/widget': value }));
+      expect(batch({ GSTACK_TEST_LEGACY_ROOT: legacy }), JSON.stringify(value)).toBe('invalid');
+      storeOf({ 'github.com/acme/widget': 'deny' });
+      expect(batch({ GSTACK_TEST_LEGACY_ROOT: legacy }), JSON.stringify(value)).toBe('deny');
+    }
+    makeRepo();
+    storeOf({ 'github.com/acme/widget': null } as any);
+    expect(spawnSync('git', ['-C', repoDir, 'remote', 'set-url', 'origin', 'https://github.com/acme/widget.git'], { timeout: 30_000 }).status).toBe(0);
+    expect(runSync().stages.find((s: any) => s.name === 'code')?.detail?.status).toBe('refused-policy-unreadable');
+  });
+
   test('batch refuses when it cannot tell whether a store exists', () => {
     const batch = (env: Record<string, string>) => spawnSync(BIN, ['get', '--batch'], { input: 'https://github.com/acme/widget\n', encoding: 'utf-8', timeout: 30_000, env: { ...process.env, ...env } }).status;
     const legacy = path.join(tmpHome, 'legacy'), other = path.join(tmpHome, 'other');

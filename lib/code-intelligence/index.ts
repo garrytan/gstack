@@ -18,6 +18,8 @@ export {
   sendVerdict,
   firstUse,
   isKeptOut,
+  innerNo,
+  innerNoes,
   lostNo,
   setRoot,
   getRoot,

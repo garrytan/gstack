@@ -50,7 +50,7 @@ if (process.env.LIMIT_STAGE_WRITES === '1') {
 }
 if (args[0] === '--help') console.log('  import <dir>');
 else if (args[0] === 'doctor') console.log(JSON.stringify({ engine: 'pglite' }));
-else if (args[0] === 'sources' && args[1] === 'list') console.log(JSON.stringify({ sources: [] }));
+else if (args[0] === 'sources' && args[1] === 'list') console.log(JSON.stringify({ sources: [{ id: 'gstack-transcripts-unattributed', federated: false }] }));
 else if (args[0] === 'import') {
   appendFileSync(join(process.env.HOME, 'imports'), 'import\\n');
   const files = [];
@@ -926,6 +926,21 @@ while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; do
         expect(sessions()[path]).toBeUndefined();
       });
     }
+
+    it("a saved page whose session is gone is not sent when a first policy appears while pages are scanned", () => {
+      setConfig({ engine: "pglite", database_path: join(home, "brain") });
+      const stage = resume(`---\ntype: transcript\ngit_remote: example.com/saved\n---\n\n${PRIVATE}\n`);
+      attributed(source("another conversation"));
+      const policy = join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy");
+      writeFileSync(join(bin, "gitleaks"), `#!/bin/sh
+[ "$1" = version ] && { echo 8.30.1; exit 0; }
+PATH='${process.env.PATH}' bash '${policy}' set https://example.com/second.git deny >/dev/null
+while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; done
+`, { mode: 0o700 });
+      expect(run(["--scan-secrets"]).stderr).toContain("nothing was sent: a repository policy changed during this run, or can't be read");
+      expect(sent()).not.toContain(PRIVATE);
+      expect(stage).toBe(env.GSTACK_INGEST_RESUME_DIR);
+    });
 
     it("a brain over HTTP whose registration goes away while the run starts gets nothing", () => {
       const claude = join(home, ".claude.json");

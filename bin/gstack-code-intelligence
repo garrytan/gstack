@@ -32,6 +32,8 @@ import {
   detectAvailable,
   firstUse,
   getRoot,
+  innerNo,
+  innerNoes,
   lostNo,
   providerById,
   readSelection,
@@ -152,8 +154,12 @@ function cmdConsent(rest: string[]): void {
   else if (value === "no" || value === "false") consented = false;
   else fail(CONSENT_USAGE);
   const repoPath = resolve(positional.length === 2 ? positional[0] : process.cwd());
+  let inner: string[] = [];
+  try {
+    if (consented) inner = innerNoes(repoPath);
+  } catch {} // setConsent says what Git could not answer
   setConsent(repoPath, consented);
-  out(consented ? `indexing consent recorded for ${repoPath}` : `indexing consent DENIED for ${repoPath} (recorded; its worktrees and other clones stay out too)`);
+  out(consented ? `indexing consent recorded for ${repoPath}${inner.length > 0 ? `. It replaces your "no" for ${inner.join(", ")}` : ""}` : `indexing consent DENIED for ${repoPath} (recorded; its worktrees and other clones stay out too)`);
 }
 
 /**
@@ -190,11 +196,11 @@ const keptOut = (label: string, repoPath: string): string =>
   `you marked this repository "no", so ${label} gets nothing from it. To let it in: gstack-code-intelligence consent ${quoted(repoPath)} yes`;
 
 const unreadable = (label: string, repoPath: string): string => {
-  let lost: string | undefined;
+  let why: string | undefined;
   try {
-    lost = lostNo(repoPath);
+    why = innerNo(repoPath) ?? lostNo(repoPath);
   } catch {}
-  if (lost) return `${label} gets nothing from ${repoPath}: ${lost}`;
+  if (why) return `${label} gets nothing from ${repoPath}: ${why}`;
   return `Git could not say which repositories ${repoPath} or the ones you marked "no" belong to, so ${label} gets nothing. Check that \`git status\` works in each of them`;
 };
 

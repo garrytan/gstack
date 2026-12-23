@@ -123,13 +123,31 @@ describe("memory ingest: per-repository transcript sources (A4)", () => {
       before.sources[own].federated = true;
       writeFileSync(brain.brainFile, JSON.stringify(before));
       env.FAKE_LIST_FAILS = "1";
-      expect(run(["--bulk", "--include-unattributed"]).stderr).toContain("could not list its sources");
+      expect(run(["--bulk", "--include-unattributed"]).stderr).toContain(`gbrain did not list source ${own}`);
       expect(Object.keys(fakeBrain().pages[own])).toHaveLength(1);
       delete env.FAKE_LIST_FAILS;
-      env.FAKE_LIST = "{}";
-      expect(run(["--bulk", "--include-unattributed"]).stderr).toContain("could not list its sources");
+      for (const answer of ["{}", '{"sources":[]}']) {
+        env.FAKE_LIST = answer;
+        expect(run(["--bulk", "--include-unattributed"]).stderr).toContain(`gbrain did not list source ${own}`);
+      }
+      expect(Object.keys(fakeBrain().pages[own])).toHaveLength(1);
+    }, 60_000);
+
+    it("stay local when their source turns out to be shared once it is bound", () => {
+      env.FAKE_MANAGED = "1";
+      session("private", home);
+      usePostgres();
+      seed(true);
       env.FAKE_LIST = '{"sources":[]}';
-      expect(run(["--bulk", "--include-unattributed"]).stderr).toContain(`could not list source ${own}, though it has a checkout for it`);
+      expect(run(["--bulk", "--include-unattributed"]).stderr).toContain(`gbrain did not list source ${own}`);
+      delete env.FAKE_LIST;
+      seed(false);
+      env.FAKE_FEDERATE = own;
+      expect(run(["--bulk", "--include-unattributed"]).stderr).toContain(`gbrain sources unfederate ${own}`);
+      expect(Object.keys(fakeBrain().pages[own] ?? {})).toEqual([]);
+      delete env.FAKE_FEDERATE;
+      seed(false);
+      expect(run(["--bulk", "--include-unattributed"]).status).toBe(0);
       expect(Object.keys(fakeBrain().pages[own])).toHaveLength(1);
     }, 60_000);
   });

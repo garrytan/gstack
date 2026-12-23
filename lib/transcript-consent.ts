@@ -248,9 +248,9 @@ export function keptFromBrain(text: string, trust: BrainTrust): boolean {
 
 /**
  * Why the trust policy of a page's repository keeps it from being written, or null. Each repository is looked up once,
- * under every URL `originsOf` knows for it: a page names only one.
+ * under every URL `originsOf` knows for it: a page names only one. One it doesn't know can't be checked.
  */
-export function pagePolicy(originsOf: (remote: string) => string[]): (text: string) => 'policy' | 'unreadable' | null {
+export function pagePolicy(originsOf: (remote: string) => string[] | undefined): (text: string) => 'policy' | 'unreadable' | null {
   if (!hasRepoPolicyStore()) return () => null;
   const known = new Map<string, 'policy' | 'unreadable' | null>();
   return (text) => {
@@ -259,8 +259,9 @@ export function pagePolicy(originsOf: (remote: string) => string[]): (text: stri
     const remote = fm.git_remote || '_unattributed';
     let answer = known.get(remote);
     if (answer === undefined) {
-      const limited = urlsLimit([remote, ...originsOf(remote)]);
-      answer = !limited ? null : limited.limit === 'error' ? 'unreadable' : 'policy';
+      const others = remote === '_unattributed' ? [] : originsOf(remote);
+      const limited = others && urlsLimit([remote, ...others]);
+      answer = !others || limited?.limit === 'error' ? 'unreadable' : limited ? 'policy' : null;
       known.set(remote, answer);
     }
     return answer;

@@ -924,7 +924,7 @@ const REMOTE_MEMO = new Map<string, string>();
 const REMOTE_UNKNOWN = new Set<string>();
 /** A page names one remote; a policy can hold any URL of its origin. */
 const ORIGIN_URLS = new Map<string, string[]>();
-const originsOf = (remote: string): string[] => ORIGIN_URLS.get(remote) ?? [];
+const originsOf = (remote: string): string[] | undefined => ORIGIN_URLS.get(remote);
 /** Remotes with an origin URL whose policy can't be read. */
 const POLICY_UNREADABLE = new Set<string>();
 
@@ -950,7 +950,7 @@ function resolveGitRemoteUncached(cwd: string): string {
     const urls = originUrls(cwd);
     const limited = urlsLimit(urls);
     const remote = canonicalizeRemote(limited?.url ?? urls[0] ?? "");
-    if (remote) ORIGIN_URLS.set(remote, [...new Set([...originsOf(remote), ...urls])]);
+    if (remote) ORIGIN_URLS.set(remote, [...new Set([...(originsOf(remote) ?? []), ...urls])]);
     if (limited?.limit === "error") POLICY_UNREADABLE.add(remote);
     return remote;
   } catch {
@@ -2893,8 +2893,6 @@ export function transcriptCheckoutPath(id: string, root = TRANSCRIPT_CHECKOUTS_D
 /** What gstack knows about gbrain's sources, read once per run. */
 interface SourceCatalog {
   rows: Map<string, { local_path?: string | null; page_count?: number; federated?: boolean }>;
-  /** False when gbrain could not list its sources, or answered in an unknown form: a missing row then says nothing. */
-  listed: boolean;
   managed: boolean;
   hostId: string | null;
   bindings: Map<string, { owner_host_id?: string | null; local_path?: string | null; relative_path?: string; state?: string }>;
@@ -2915,7 +2913,7 @@ function readSourceCatalog(): SourceCatalog {
   const status = json(["sources", "writer", "status", "--json"]);
   const managed = status?.mode === "managed" || (status?.mode === undefined && status?.enabled === true);
   const bindings = new Map<string, any>((Array.isArray(status?.bindings) ? status.bindings : []).map((b: any) => [b.source_id, b]));
-  return { rows, listed: Array.isArray(list) || Array.isArray(list?.sources), managed, hostId: status?.local_host_id ?? status?.host_id ?? null, bindings };
+  return { rows, managed, hostId: status?.local_host_id ?? status?.host_id ?? null, bindings };
 }
 
 function samePath(a: string, b: string): boolean {
@@ -2960,18 +2958,42 @@ function prepareTranscriptCheckout(dir: string): string | null {
   }
 }
 
-/**
- * Make a transcript source usable before an import into it: register it, and
- * on a managed brain bind it to its own checkout (migrating a path-less source
- * gstack registered earlier). Returns the bound checkout (null when the brain
- * needs none), or why the partition must stay on this machine.
- */
+/** Why sessions with no repository must stay out of a gbrain source, or null. Only a source gbrain says no other search includes may get them. */
+function sharedSource(id: string, row: { federated?: boolean } | undefined): string | null {
+  if (!row) return `gbrain did not list source ${id}, so gstack can't tell whether other people's searches include it. Check with: gbrain sources list`;
+  return row.federated === false ? null : `gbrain source ${id} is included in searches of other sources, so other people may see it. Exclude it with: gbrain sources unfederate ${id}`;
+}
+
+/** Bind a transcript source; for sessions with no repository, only one gbrain says is private. */
 function admitTranscriptSource(
   state: IngestState,
   id: string,
   repo: string,
   catalog: { value: SourceCatalog | null },
   isolatedOnly: boolean,
+): { checkout: string | null } | { why: string } {
+  if (!isolatedOnly) return bindTranscriptSource(state, id, repo, catalog);
+  const before = (catalog.value ??= readSourceCatalog()).rows.get(id);
+  const shared = before && sharedSource(id, before);
+  if (shared) return { why: shared };
+  const bound = bindTranscriptSource(state, id, repo, catalog);
+  if ("why" in bound) return bound;
+  // Asked again once it is bound: registering an existing source keeps its setting, and it can change during the run.
+  const why = sharedSource(id, readSourceCatalog().rows.get(id));
+  return why ? { why } : bound;
+}
+
+/**
+ * Make a transcript source usable before an import into it: register it, and
+ * on a managed brain bind it to its own checkout (migrating a path-less source
+ * gstack registered earlier). Returns the bound checkout (null when the brain
+ * needs none), or why the partition must stay on this machine.
+ */
+function bindTranscriptSource(
+  state: IngestState,
+  id: string,
+  repo: string,
+  catalog: { value: SourceCatalog | null },
 ): { checkout: string | null } | { why: string } {
   const c = (catalog.value ??= readSourceCatalog());
   const row = c.rows.get(id);
@@ -2982,13 +3004,6 @@ function admitTranscriptSource(
   const gbrainError = (r: { status: number | null; stdout?: string; stderr?: string }) =>
     (r.stderr || r.stdout || `exit ${r.status}`).trim().split("\n").find((l) => /error|refus|fail/i.test(l))?.slice(0, 240) ??
     (r.stderr || r.stdout || `exit ${r.status}`).trim().split("\n")[0].slice(0, 240);
-
-  if (isolatedOnly && !row && (!c.listed || c.bindings.has(id))) {
-    return { why: `gbrain could not list ${c.listed ? `source ${id}, though it has a checkout for it` : "its sources"}, so gstack can't tell whether other people's searches include ${id}. Check with: gbrain sources list` };
-  }
-  if (isolatedOnly && row && row.federated !== false) {
-    return { why: `gbrain source ${id} is included in searches of other sources, so other people may see it. Exclude it with: gbrain sources unfederate ${id}` };
-  }
 
   if (!c.managed) {
     if (!row) {

@@ -11,7 +11,7 @@
  */
 
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
-import { dirname, join, resolve } from "path";
+import { dirname, join, relative, resolve, sep } from "path";
 import { gitAnswer } from "../git-answer";
 import { hasRepoPolicyStore, repoPolicyTierBatch } from "../gbrain-repo-policy-client";
 import { canonicalizeRemote } from "../gstack-memory-helpers";
@@ -142,13 +142,15 @@ const names = (repoPath: string): string[] => [...origins(repoPath), commonDir(r
 
 /**
  * Record the user's yes or no for one repository. The newest answer wins. A "no" is also kept under the repository's
- * names, which covers its worktrees and other clones and beats any older "yes" for them; a "yes" clears those names.
+ * names, which covers its worktrees and other clones and beats any older "yes" for them; a "yes" clears those names,
+ * and any "no" for a folder inside it.
  * When Git cannot say which repository this is, the answer is recorded for the folder alone and this throws.
  */
 export function setConsent(repoPath: string, consented: boolean, env: NodeJS.ProcessEnv = process.env): Selection {
-  let mine: string[] = [], failed: unknown;
+  let mine: string[] = [], inner: string[] = [], failed: unknown;
   try {
     mine = names(repoPath);
+    if (consented) inner = innerNoes(repoPath, env);
   } catch (err) {
     failed = err;
   }
@@ -156,7 +158,7 @@ export function setConsent(repoPath: string, consented: boolean, env: NodeJS.Pro
   const next = update(env, (current) => {
     const keptOut = current.keptOut.filter((n) => !mine.includes(n));
     if (!consented) keptOut.push(...mine);
-    const consents = Object.fromEntries(Object.entries(current.consents).filter(([p]) => real(p) !== at));
+    const consents = Object.fromEntries(Object.entries(current.consents).filter(([p]) => real(p) !== at && !inner.includes(p)));
     consents[resolve(repoPath)] = consented;
     const named = current.named.filter((p) => real(p) !== at);
     const known = named.length < current.named.length || (!failed && (mine.length > 0 || existsSync(at)));
@@ -181,6 +183,27 @@ export function lostNo(repoPath: string, env: NodeJS.ProcessEnv = process.env): 
     `If it wasn't: ${yes(resolve(repoPath))}. To drop the old "no": ${yes(lost)}`;
 }
 
+/** Folders of this repository, in any of its checkouts, that are inside `repoPath` and marked "no". A provider takes `repoPath` whole, so they would go too. */
+export function innerNoes(repoPath: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const { consents } = stored(env);
+  const at = real(repoPath);
+  return Object.keys(consents).filter((p) => {
+    if (consents[p]) return false;
+    const top = topLevel(p);
+    if (top === real(p) || !join(topLevel(repoPath), relative(top, real(p))).startsWith(at + sep)) return false;
+    const mine = names(repoPath);
+    return names(p).some((n) => mine.includes(n));
+  });
+}
+
+/** What to tell the user when an older gstack stored a yes for this folder and a "no" for one inside it: which came last can't be told. */
+export function innerNo(repoPath: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const [inner] = innerNoes(repoPath, env);
+  const say = (answer: string): string => `gstack-code-intelligence consent '${resolve(repoPath).replaceAll("'", "'\\''")}' ${answer}`;
+  return inner && `you marked ${inner} "no", and gstack can't leave one folder out of a repository. ` +
+    `To send all of it, that folder too: ${say("yes")}. To keep all of it out: ${say("no")}`;
+}
+
 /**
  * Whether the user marked this repository "no". A "no" also covers the folders inside it, its worktrees and its
  * other clones, until a newer "yes" for one of them. Throws when Git could not say which repository this is, or when
@@ -199,7 +222,11 @@ export function isKeptOut(repoPath: string, env: NodeJS.ProcessEnv = process.env
   for (let dir = at, inside = true; ; dir = dirname(dir)) {
     const answer = answers.get(dir);
     if (answer === false) return true;
-    if (answer && inside) return false;
+    if (answer && inside) {
+      const inner = innerNo(repoPath, env);
+      if (inner) throw new Error(inner);
+      return false;
+    }
     if (dir === top) inside = false;
     if (dirname(dir) === dir) break;
   }

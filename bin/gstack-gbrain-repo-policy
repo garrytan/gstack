@@ -247,19 +247,26 @@ SAME_REPO='def plain: gsub(":"; "/") | gsub("/+"; "/") | sub("(?<host>(^|@)[^/@]
   def same_repo: ($name | plain) as $n | .key | plain | . == $n or endswith("@" + $n);'
 
 # tier_in FILE URL DEFAULT — the tier FILE holds for URL, tightened by a deny or read-only that it holds for the
-# same repository under another form of the URL. Never looser than the entry for URL itself.
+# same repository under another form of the URL. Never looser than the entry for URL itself. A value that is no tier
+# prints `invalid`, which every caller reads as a store it can't trust: DEFAULT means the entry is absent.
 tier_in() {
   jq -r --arg key "$(normalize "$2")" --arg name "$(repo_name "$2")" --arg default "$3" "$SAME_REPO"'
-    (.[$key] // $default) as $own | [$own, (to_entries[] | select(same_repo) | .value)]
-    | if index("deny") then "deny" elif index("read-only") then "read-only" else $own end' "$1"
+    (if has($key) then .[$key] else $default end) as $own | [$own, (to_entries[] | select(same_repo) | .value)]
+    | if index("deny") then "deny"
+      elif any(.[]; . != "read-only" and . != "read-write" and . != "allow" and . != $default) then "invalid"
+      elif index("read-only") then "read-only" else $own end' "$1"
 }
 
 # merge_legacy_tier URL TIER — TIER, or the other root's deny/read-only tier
-# when that is more restrictive. Never more permissive than TIER.
+# when that is more restrictive. Never more permissive than TIER. `invalid` when the other root's answer can't be read.
 merge_legacy_tier() {
   local url="$1" tier="$2" other
   if [ -z "$LEGACY_POLICY_FILE" ]; then printf '%s\n' "$tier"; return 0; fi
-  other=$(tier_in "$LEGACY_POLICY_FILE" "$url" none 2>/dev/null) || other="none"
+  other=$(tier_in "$LEGACY_POLICY_FILE" "$url" none 2>/dev/null) || other="invalid"
+  case "$tier/$other" in
+    deny/*|*/deny) printf 'deny\n'; return 0 ;;
+    invalid/*|*/invalid) printf 'invalid\n'; return 0 ;;
+  esac
   case "$other" in
     deny|read-only)
       if [ "$(_tier_rank "$other")" -lt "$(_tier_rank "$tier")" ]; then tier="$other"; fi ;;
