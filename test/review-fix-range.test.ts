@@ -220,31 +220,6 @@ describe('ship Step 9 instructions', () => {
   });
 });
 
-describe('review Step 3 and Step 5.8 instructions', () => {
-  const skill = fs.readFileSync(path.join(ROOT, 'review/sections/full-workflow.md'), 'utf8');
-  const step3 = skill.slice(skill.indexOf('## Step 3: Get the diff'), skill.indexOf('## Step 3.4:'));
-  const step58 = skill.slice(skill.indexOf('## Step 5.8: Persist Eng Review result'), skill.indexOf('### Report the final review'));
-  const flat3 = step3.replace(/\s+/g, ' '), flat58 = step58.replace(/\s+/g, ' ');
-
-  test('the first pass starts full and only the pass after an edited pass narrows its DIFF_BASE, never Step 4.8 or other base uses', () => {
-    const block = step3.slice(step3.indexOf('```bash'), step3.indexOf('```', step3.indexOf('```bash') + 7));
-    expect(block).toContain('gstack-review-log --start review\ngit diff "$DIFF_BASE"');
-    expect(block).not.toContain('--fix-range');
-    expect(flat3).toContain('After an edited pass, start the next with `--start review --fix-range`: it prints REVIEW_START, then `FIX_BASE=<sha>`. Wherever this pass sets DIFF_BASE outside Step 4.8, use FIX_BASE instead; Step 4.8 and every other `<base>` use stay full. On refusal, start a full pass.');
-    expect(skill.match(/--fix-range/g)).toHaveLength(1);
-  });
-
-  test('an edited pass is logged before the repeat, kept out of Step 5.0, and a fix-range pass is never the final review', () => {
-    const edited = flat58.indexOf("Edited: increment CYCLES once, then fill and save the record below with `converged:false`. Step 5.0 never treats this invocation's records as prior reviews.");
-    const repeat = flat58.indexOf('Then repeat Steps 3–5 with a new REVIEW_START.');
-    const none = flat58.indexOf('No edits: after a full pass, fill the record below. A fix-range pass is never final: repeat Steps 3–5 with a full start.');
-    expect(edited).toBeGreaterThan(-1);
-    expect(repeat).toBeGreaterThan(edited);
-    expect(none).toBeGreaterThan(repeat);
-    expect(flat58).toContain("finish only this pass's own token");
-  });
-});
-
 describe('review Step 3/5.8 order against the real logger', () => {
   // /review's order on every pass: core start, Step 4.8 attempt start and finish, fixes in the working tree, core finish; never a commit.
   const reviewRow = (fields: Record<string, unknown>) => JSON.stringify({ skill: 'review', status: 'clean', issues_found: 0, critical: 0, informational: 0, ...fields });

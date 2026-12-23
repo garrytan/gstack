@@ -494,7 +494,7 @@ describe('web research ({{ASIDE_RESEARCH}})', () => {
   });
 
   test('every template carrying {{ASIDE_RESEARCH}} renders the section exactly once', () => {
-    expect(carriers).toEqual(expect.arrayContaining(['design-consultation', 'office-hours', 'plan-ceo-review', 'plan-devex-review', 'plan-eng-review', 'review']));
+    expect(carriers).toEqual(expect.arrayContaining(['design-consultation', 'office-hours', 'plan-ceo-review', 'plan-devex-review', 'plan-eng-review']));
     for (const { skill, renderedRel } of carrierEntries) {
       const md = fs.readFileSync(path.join(ROOT, renderedRel), 'utf-8');
       expect({ skill, count: md.split('## Web research runs in Aside').length - 1 }).toEqual({ skill, count: 1 });

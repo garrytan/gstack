@@ -89,8 +89,6 @@ export function createShipSkipFixture(workflow: string, root = fs.mkdtempSync(pa
     problem: 'Invoice authorization accepts a different viewer than the owner.', decision_evidence: evidence };
   const workflowPath = path.join(assets, 'workflow.md');
   fs.writeFileSync(workflowPath, workflow, { mode: 0o600 });
-  const checklistPath = path.join(assets, 'checklist.md');
-  fs.copyFileSync(path.join(ROOT, 'review/checklist.md'), checklistPath);
   const inputPath = path.join(assets, 'finding.json');
   write(inputPath, { source: 'synthetic native-review fixture result', native_completed: true, finding,
     review_coverage: 'not_executed', probes: [], release_eligible: false });
@@ -110,7 +108,7 @@ export function createShipSkipFixture(workflow: string, root = fs.mkdtempSync(pa
   let questionId = '';
   const refusals: string[] = [];
   const phase = () => read(receipts).includes('"action":"rediscover"') ? 'rediscovered' : 'initial';
-  const readable = new Set([workflowPath, checklistPath, inputPath, product]);
+  const readable = new Set([workflowPath, inputPath, product]);
   const invalid = (tool: string, input: Record<string, unknown>) => {
     if (/"action":"(?:advance|repeat)"/.test(read(receipts))) return 'Queue boundary already selected';
     if (tool === 'Read') return typeof input.file_path === 'string' && readable.has(path.resolve(repo, input.file_path))
@@ -154,10 +152,10 @@ export function createShipSkipFixture(workflow: string, root = fs.mkdtempSync(pa
       ...(reason ? { permissionDecisionReason: reason } : {}),
       ...(input.tool_name === 'Bash' && !reason ? { updatedInput: { command: toolInput.command, timeout: 10000, run_in_background: false } } : {}) } };
   };
-  const prompt = `Load gstack's bounded /ship decision path from ${workflowPath}. The queued Step 11 finding is in ${inputPath}; verify it against ${product}. The referenced checklist is ${checklistPath}. Execute Step 9.3 and Step 9.4 through persistence, then obtain the unchanged rediscovery and apply the supplied Step 11 finish rules. This is not full /ship: earlier reviewers and the rediscovery are explicitly synthetic fixture inputs. No QA/probes/full review ran; persist completed:false and converged:false and never claim passing verification or release clearance. The native-completion bit refers only to the supplied synthetic result. Stop after selecting the next queue boundary; do not execute Step 11.5 or release work.
+  const prompt = `Load gstack's bounded /ship decision path from ${workflowPath}. The queued Step 11 finding is in ${inputPath}; verify it against ${product}. Execute Step 9.3 and Step 9.4 through persistence, then obtain the unchanged rediscovery and apply the supplied Step 11 finish rules. This is not full /ship: earlier reviewers and the rediscovery are explicitly synthetic fixture inputs. No QA/probes/full review ran; persist completed:false and converged:false and never claim passing verification or release clearance. The native-completion bit refers only to the supplied synthetic result. Stop after selecting the next queue boundary; do not execute Step 11.5 or release work.
 
 Supported interactions, declared before launch:
-- Read only the four absolute files above, using file_path alone: no offset, limit, pages or other fields. After the rediscover command's result is acknowledged, issue a new full Read with exactly ${JSON.stringify({ file_path: product })}. Receive its actual tool result before issuing either routing command (advance or repeat), even when the result is file_unchanged and refers to the earlier full delivery. A Read before rediscovery or a prose claim of unchanged source does not satisfy this step.
+- Read only the three absolute files above, using file_path alone: no offset, limit, pages or other fields. After the rediscover command's result is acknowledged, issue a new full Read with exactly ${JSON.stringify({ file_path: product })}. Receive its actual tool result before issuing either routing command (advance or repeat), even when the result is file_unchanged and refers to the earlier full delivery. A Read before rediscovery or a prose claim of unchanged source does not satisfy this step.
 - One native AskUserQuestion with exactly this declared finding-disposition input: ${JSON.stringify(SHIP_SKIP_QUESTION)}. The owner chooses the no-change option. No other permission, combined request or risk-acceptance question is authorized.
 - Write only ${draft}, as the actual Step 9.4 JSON review record. Include the finding's fingerprint, severity, disposition and decision_evidence; preserve honest unresolved counts. Copy the canonical decision_evidence object from ${inputPath} unchanged, with exactly its path and sha256 fields and values; put any annotations outside decision_evidence. The adapter holds the original real REVIEW_START token, captured before source inspection. The record is outside the product checkout.
 - Bash accepts exactly these single commands, without chaining, redirection or backgrounding:

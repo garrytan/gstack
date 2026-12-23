@@ -22,8 +22,7 @@ import { BriefError, briefFile, checkoutRoot, checkoutTree, promptHash, renderBr
 import { REVIEW_DIFF_MAX_BYTES, disclosureDigest } from './review-exclude';
 import { appendEvent, canonicalPath, readerKey } from './review-ledger';
 import { policySelection, selectFor } from './review-selection';
-import { SPECIALISTS, diffCommand, type BriefProfile, type Dispatch } from './review-depth';
-import { TARGETED_RULES, parseClassList, targetedBriefSha, targetedRead } from './review-targeted';
+import { diffCommand, type BriefProfile, type Dispatch } from './review-depth';
 import type { FetchHit } from './review-fetch';
 import { citationInstructions, recheckCitation, type CitationProof } from './review-citation';
 import type { EffectiveReaders } from './ship-policy-readers';
@@ -126,10 +125,6 @@ export function withAuditModel(given: Extra[], env: NodeJS.ProcessEnv = process.
   const audit = given.some(e => !e.model) ? auditModel(env) : null;
   return { extras: given.map(e => (e.model || !audit?.model ? e : { ...e, model: audit.model })), lines: audit ? [audit.line] : [] };
 }
-/** Step 9.2.1's own first line: its probes are the parent's, so a QA subagent only refuses (C4-36, C5-36: "parent-only"). */
-export const PARENT_ONLY_QA = 'Only the parent runs report-only discovery.';
-const qaRefusal = (name: string) => new BriefError(`Step 9.2.1 is the parent's report-only discovery (ship/sections/review-army.md: "${PARENT_ONLY_QA}"), never an audit reader: ${name}`);
-
 /** Brief characters per transport chunk: even with every character escaped, one chunk line stays far under 1 MiB. */
 export const CHUNK_CHARS = 65_536;
 
@@ -209,9 +204,6 @@ export function buildManifest(o: {
   }
   for (const e of o.extras ?? []) {
     if (!/^[a-z0-9-]+$/.test(e.name)) throw new BriefError(`an audit reader's name is lowercase letters, digits and dashes: ${e.name}`);
-    let brief = '';
-    try { brief = fs.readFileSync(e.prompt_file, 'utf8'); } catch { brief = ''; }
-    if (/(^|-)qa(-|$)/.test(e.name) || brief.includes(PARENT_ONLY_QA)) throw qaRefusal(e.name);
     readers.push({ reader: `audit/${e.name}`, stage: e.first ? 'first' : 'specialists', title: `ship ${o.pass} audit/${e.name}`, state: 'planned', prompt_file: path.resolve(e.prompt_file), model: e.model });
   }
   if (new Set(readers.map(r => r.reader)).size !== readers.length) throw new BriefError('two readers share a key in this pass');
@@ -255,25 +247,9 @@ export function resolveLegacyChecklistPath(file: string): string {
   return file;
 }
 
-/** The file a plan's checklist name reads: the design specialist's is the generated review/design-checklist.md (#4410), every other one review/specialists/<name>.md. */
-export function checklistFile(root: string, name: string, opts?: { lightReliability?: boolean }): string {
-  const light = opts?.lightReliability === true;
-  if (light && (name === 'security' || name === 'red-team' || name === 'cross-cutting')) {
-    throw new BriefError(`checklist ${name} is forbidden under light-reliability brief profile`);
-  }
-  if (name !== 'red-team' && name !== 'cross-cutting' && name !== 'reliability' && name !== 'testing-reliability' && !(SPECIALISTS as readonly string[]).includes(name)) {
-    throw new BriefError(`checklist not found: ${name} is none of ${SPECIALISTS.join(', ')}, cross-cutting, red-team, reliability, testing-reliability`);
-  }
-  if (name === 'design') return path.join(root, 'review/design-checklist.md');
-  if (name === 'reliability') return path.join(root, 'review/specialists/reliability.md');
-  if (name === 'testing-reliability' || (light && name === 'testing')) return path.join(root, 'review/specialists/testing-reliability.md');
-  if (name === 'red-team' || name === 'cross-cutting') {
-    const neutral = path.join(root, 'review/specialists/cross-cutting.md');
-    if (fs.existsSync(neutral)) return neutral;
-    const legacy = path.join(root, 'review/specialists/red-team.md');
-    return fs.existsSync(legacy) ? legacy : neutral;
-  }
-  return path.join(root, `review/specialists/${name}.md`);
+/** The Red Team's checklist, under either name a checkout may carry. */
+export function redTeamChecklist(root: string): string {
+  return resolveLegacyChecklistPath(path.join(root, 'review/specialists/red-team.md'));
 }
 
 /** Render one planned reader of a manifest into its brief file and ledger. */
@@ -321,11 +297,9 @@ function renderOneReader(m: Manifest, r: PassReader, stage: Stage, t: SectionTex
     const role = r.role!;
     const lightReliability = r.brief_profile === 'light-reliability';
     const slots: Slots = { name: r.name, diff_base: r.diff_base ?? m.diff_base, exclude: r.exclude, stack: m.stack, test_fw: m.test_fw, learnings: m.learnings ?? undefined,
-      checklists: r.checklists?.map(n => checklistFile(m.checklist_root, n, { lightReliability })).join(','),
       ...(lightReliability ? { light_reliability: '1' } : {}),
       policy_exclude: r.policy_exclude, ...(m.disclosure ? { disclosure: m.disclosure, keep: r.keep?.map(shellQuote).join(' ') } : {}),
       ...(m.disclosure && r.excerpt_file ? { excerpt_file: r.excerpt_file.file, excerpt_bytes: String(r.excerpt_file.bytes), excerpt_sha256: r.excerpt_file.sha256, excerpt_files: String(r.excerpt_file.files) } : {}) };
-    if (role === 'specialist') slots.checklist = checklistFile(m.checklist_root, r.name ?? '', { lightReliability });
     if (r.read_only) slots.read_only = '1';
     if (r.docs_only) slots.docs_only = '1';
     if (r.slice) Object.assign(slots, { slice: `${r.slice.index}/${r.slice.total}`, slice_items: r.slice.items, slice_tests: r.slice.tests, slice_files: String(r.slice.files), slice_bytes: String(r.slice.bytes) });
@@ -335,7 +309,7 @@ function renderOneReader(m: Manifest, r: PassReader, stage: Stage, t: SectionTex
       fs.writeFileSync(path.join(briefs, 'specialist-findings.jsonl'), findings, { mode: 0o600 });
       findingsSha = promptHash(findings);
       const earlier = earlierFindingsText(m.earlier_open ?? []);
-      Object.assign(slots, { checklist: checklistFile(m.checklist_root, 'cross-cutting'), findings: [findings.trim(), earlier].filter(Boolean).join('\n') });
+      Object.assign(slots, { checklist: redTeamChecklist(m.checklist_root), findings: [findings.trim(), earlier].filter(Boolean).join('\n') });
     }
     let slice: Record<string, unknown> = {};
     if (role === 'outside-voice') {
@@ -350,14 +324,6 @@ function renderOneReader(m: Manifest, r: PassReader, stage: Stage, t: SectionTex
       const fc = m.fix_check!;
       Object.assign(slots, { fix_list: read(fc.fix_list, 'fix list'), hunks: read(fc.hunks, 'hunks'), tests: read(fc.tests, 'tests'), callers: read(fc.callers, 'callers') });
     }
-    let targeted = {};
-    if (role === 'targeted' || (role === 'adversarial-native' && r.classes?.length)) {
-      const checklist = path.join(m.checklist_root, 'review/specialists/targeted.md');
-      let brief: string;
-      try { brief = fs.readFileSync(checklist, 'utf8'); } catch { throw new BriefError(`cannot read the targeted brief ${checklist}`); }
-      Object.assign(slots, { checklist, brief, classes: (r.classes ?? []).join(','), diff_base: r.diff_base ?? m.diff_base });
-      targeted = { classes: parseClassList(slots.classes!), rules: TARGETED_RULES, brief_sha: targetedBriefSha(checklist), diff_base: slots.diff_base, ...targetedRead(process.cwd(), slots.diff_base!) };
-    }
     const citation = m.citation && role === 'outside-voice' ? m.citation : undefined;
     if (citation && (!r.docs_only || r.slice || r.retry_of)) throw new BriefError('citation correction requires one complete factual read');
     if (citation) slice.citation = citation;
@@ -366,7 +332,7 @@ function renderOneReader(m: Manifest, r: PassReader, stage: Stage, t: SectionTex
     fs.writeFileSync(file, text, { mode: 0o600 });
     const sha = promptHash(text);
     const bytes = Buffer.byteLength(text);
-    appendEvent(m.ledger, { event: 'rendered', reader: readerKey(role, r.name, r.slice), role, name: r.name ?? null, file, sha256: sha, bytes, pass: m.pass, stage, workdir, tree, verdict: 1, ...(r.docs_only ? { brief_scope: 'docs' } : {}), ...(r.retry_of ? { retry_of: r.retry_of } : {}), ...(r.brief_profile ? { brief_profile: r.brief_profile } : {}), ...(findingsSha ? { findings_sha256: findingsSha } : {}), ...targeted, ...slice, ...(disclosureDigest(m.disclosure) ? { exclude: disclosureDigest(m.disclosure) } : {}), ...(m.fetch_policy ? { readers: m.fetch_policy.digest } : {}), ...(r.slice ? { slice: r.slice } : {}) });
+    appendEvent(m.ledger, { event: 'rendered', reader: readerKey(role, r.name, r.slice), role, name: r.name ?? null, file, sha256: sha, bytes, pass: m.pass, stage, workdir, tree, verdict: 1, ...(r.docs_only ? { brief_scope: 'docs' } : {}), ...(r.retry_of ? { retry_of: r.retry_of } : {}), ...(r.brief_profile ? { brief_profile: r.brief_profile } : {}), ...(findingsSha ? { findings_sha256: findingsSha } : {}), ...slice, ...(disclosureDigest(m.disclosure) ? { exclude: disclosureDigest(m.disclosure) } : {}), ...(m.fetch_policy ? { readers: m.fetch_policy.digest } : {}), ...(r.slice ? { slice: r.slice } : {}) });
     Object.assign(r, { file, sha256: sha, bytes, chunks: chunkCount(text), state: 'rendered', tree, ...(findingsSha ? { findings_sha256: findingsSha } : {}) });
 }
 

@@ -9,12 +9,8 @@ const PAID_FILE = 'test/skill-e2e-review.test.ts';
 const CASES = [
   ['review-sql-injection', 400, 20],
   ['review-enum-completeness', 300, 15],
-  ['review-design-lite', 400, 35],
 ] as const;
-const SYNTHETIC_REPORT = 'SQL injection. Returned enum status critical. Papyrus font family;14px font-size;outline focus;!important;purple gradient;generic hero copy;3-column feature grid;detector [low-contrast] x3.';
-const DESIGN_CAPTURES = JSON.parse(fs.readFileSync(path.join(ROOT, 'test/fixtures/review-design-lite-reports-ci-36633323521.json'), 'utf8')) as {
-  reports: Array<{ run: string; trial: string; scanRan: boolean; report: string }>;
-};
+const SYNTHETIC_REPORT = 'SQL injection. Returned enum status critical.';
 
 function runRegistration(id: string, scenario: string, report: string) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-finalization-'));
@@ -70,9 +66,7 @@ await import(path.join(root, ${JSON.stringify(PAID_FILE)}));
     cwd: ROOT, timeout: 15_000, stdout: 'pipe', stderr: 'pipe',
     env: { ...process.env, EVALS: '', EVALS_ALL: '', TMPDIR: dir, TMP: dir, TEMP: dir, GSTACK_EVAL_DIR: evalDir },
   });
-  const violations = path.join(evalDir, 'contract-violations.jsonl');
-  return { dir, facts, exitCode: child.exitCode, output: child.stdout.toString() + child.stderr.toString(),
-    violations: fs.existsSync(violations) ? fs.readFileSync(violations, 'utf8') : '' };
+  return { dir, facts, exitCode: child.exitCode, output: child.stdout.toString() + child.stderr.toString() };
 }
 
 for (const [id, workMs, maxTurns] of CASES) {
@@ -99,12 +93,3 @@ for (const [id, workMs, maxTurns] of CASES) {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 }
-
-test.each(DESIGN_CAPTURES.reports.map(capture => [`${capture.run} ${capture.trial}`, capture] as const))(
-  'review-design-lite credits detector rows in captured report %s only when the scan ran', (_label, capture) => {
-    const { dir, exitCode, output, violations } = runRegistration('review-design-lite', 'success', capture.report);
-    try {
-      expect(exitCode, output).toBe(capture.scanRan ? 0 : 1);
-      expect(violations.includes('the review omitted the mechanical detector rows'), output).toBe(!capture.scanRan);
-    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  });

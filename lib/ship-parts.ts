@@ -29,7 +29,7 @@ export const WHOLE = [RA, ADV, DOCS];
 export const PARTS: PartSpec[] = [
   { id: 'review-9', file: RA, from: null, phase: 3 },
   { id: 'review-9.1', file: RA, from: '## Step 9.1: Red Team (on `DISPATCH: red-team`)', phase: 3 },
-  { id: 'review-9.2.1', file: RA, from: '### Step 9.2.1: Exploratory QA (before Fix-First)', phase: 3 },
+  { id: 'review-9.2.1', file: RA, from: "### Step 9.2.1: Run the plan's checks (before any fix)", phase: 3 },
   { id: 'plan-8.1-8.2', file: 'ship/sections/plan-completion.md', from: '## Step 8.1: Plan Verification', until: '## Prior Learnings', phase: 4 },
   { id: 'review-9.2', file: RA, from: '### Step 9.2: Collect and merge findings', phase: 4 },
   { id: 'review-9.3', file: RA, from: '### Step 9.3: Cross-review finding dedup', phase: 4 },

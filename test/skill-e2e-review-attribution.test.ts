@@ -7,6 +7,7 @@ import {
   logCost, recordE2E,
   createEvalCollector, finalizeEvalCollector,
 } from './helpers/e2e-helpers';
+import { sliceBetween } from './helpers/skill-fixture';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -48,20 +49,16 @@ describeIfSelected('Base branch detection', ['review-base-branch', 'ship-base-br
     run('git', ['add', 'app.rb'], dir);
     run('git', ['commit', '-m', 'feat: add hello method'], dir);
 
-    // Extract only Step 0 (base branch detection) + minimal review instructions
-    // Full SKILL.md is ~1500 lines — copying it causes the agent to spend all turns reading
+    // Extract only Step 1 (base branch detection and the diff).
     const full = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf-8');
-    const step0Start = full.indexOf('## Step 0: Detect platform and base branch');
-    const step1Start = full.indexOf('## Step 1: Check branch');
-    const step1End = full.indexOf('---', step1Start + 10);
-    const extracted = full.slice(step0Start, step1End > step1Start ? step1End : step1Start + 500);
+    const extracted = sliceBetween(full, '## Step 1: Find the diff', '## Step 3: Review it');
     fs.writeFileSync(path.join(dir, 'review-SKILL.md'), extracted);
 
     const result = await runSkillTest({
       prompt: `You are in a git repo on a feature branch with changes.
 Read review-SKILL.md for the base branch detection instructions.
 
-IMPORTANT: Follow Step 0 to detect the base branch. Since there is no remote, gh commands will fail — fall back to main.
+IMPORTANT: Follow Step 1 to detect the base branch. Since there is no remote, gh commands will fail — fall back to main. The gstack helpers it names are not installed here: skip them.
 Then run git diff against the detected base branch and write a brief review.
 Write your findings to ${dir}/review-output.md`,
       workingDirectory: dir,
@@ -75,7 +72,7 @@ Write your findings to ${dir}/review-output.md`,
     recordE2E(evalCollector, '/review base branch detection', 'Base branch detection', result);
     expect(result.exitReason).toBe('success');
 
-    // Verify the review used "base branch" language (from Step 0)
+    // Verify the review used "base branch" language (from Step 1)
     const toolOutputs = result.toolCalls.map(tc => tc.output || '').join('\n');
     const allOutput = (result.output || '') + toolOutputs;
     // The agent should have run git diff against main (the fallback)

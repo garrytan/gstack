@@ -125,7 +125,7 @@ describe('every resolver files a nested-group repo under the same slug', () => {
   test.skipIf(process.platform === 'win32')('generated plan-file discovery (_PLAN_SLUG) searches the gstack-slug bucket', () => {
     const repo = nestedRepo();
     try {
-      const md = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'plan-completion.md'), 'utf-8');
+      const md = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'plan-completion.md'), 'utf-8');
       const block = md.slice(md.indexOf('### Plan File Discovery')).match(/```bash\n([\s\S]*?)```/)![1];
       const state = path.join(tmp, '.gstack');
       const planDir = path.join(state, 'projects', WANT);

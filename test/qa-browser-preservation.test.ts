@@ -192,7 +192,7 @@ async function runRecipe(marker: string, options: { flow?: boolean; hostname?: s
 
 describe('compact QA browser recipes retain native operations', () => {
   test('bounded exploration rechecks the clock around checkpoints without replacing probe evidence', () => {
-    for (const skillName of ['qa', 'qa-only', 'review', 'ship']) {
+    for (const skillName of ['qa', 'qa-only']) {
       const loop = generateQAExploratory({ ...ctx, skillName });
       const n = qaProbeNames(loop);
       for (const contract of [
@@ -207,7 +207,6 @@ describe('compact QA browser recipes retain native operations', () => {
       expect(loop).toMatch(new RegExp(`never reset ${n.deadline}\\W+bypass ${n.guard}`, 'i'));
       for (const field of ['observationCommand', 'observed', 'hypothesis', 'nextCommand']) expect(loop).toContain(`${field}:`);
       expectMentions(loop, [['no', 'functional', 'regression']], 'loop');
-      if (skillName !== 'qa-only') expect(loop).toContain('Explicit plan checks and revalidation remain required beyond this smoke budget');
     }
   });
 

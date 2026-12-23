@@ -36,7 +36,7 @@ import { withFileLock } from '../lib/spend-ledger';
 import { citationOut, citationSend, recheckCitation, type CitationProof } from '../lib/review-citation';
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
 import { SLICE_CAP, listSha, planNote, planSlices, selectionNames, sliceMembers, sliceOf, sliceSelection, verifySlices } from '../lib/review-slices';
-import { assertPassLedgerDir, buildManifest, checklistFile, chunkCount, chunkOf, manifestPath, markReader, planCyberRetry, readManifest, renderReader, renderStage, resolveLegacyChecklistPath, withAuditModel, writeManifest, STAGES, type Extra, type Manifest, type PassReader, type ReaderState, type Stage } from '../lib/review-pass';
+import { assertPassLedgerDir, buildManifest, chunkCount, chunkOf, manifestPath, markReader, planCyberRetry, readManifest, redTeamChecklist, renderReader, renderStage, resolveLegacyChecklistPath, withAuditModel, writeManifest, STAGES, type Extra, type Manifest, type PassReader, type ReaderState, type Stage } from '../lib/review-pass';
 import { evaluateReviewStages, formatStageStatusLines, validateStageResume } from '../lib/review-stages';
 import { classifyOutsideReview, detectReturnedRefusal } from '../lib/outside-review-result';
 import { classifyDiff, diffCommand, type Dispatch } from '../lib/review-depth';
@@ -44,7 +44,6 @@ import { mayExclude, policySelection, selectFor } from '../lib/review-selection'
 import { collectLive, reviewPlanTimeoutMs } from '../lib/review-collect';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
-import { TARGETED_RULES, parseClassList, targetedBriefSha, targetedRead } from '../lib/review-targeted';
 import { defaultBaseBranch, noDefaultBaseLine } from '../lib/default-base';
 import { auditVerdict, eventsDigest, loadReaders, readersLine, scanEvents, type ToolEvent } from '../lib/review-fetch';
 import { effectiveReaders, READERS_POLICY_DEFAULT, type EffectiveReaders } from '../lib/ship-policy-readers';
@@ -99,11 +98,9 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       roles: ${BRIEF_ROLES.join(', ')}
       slots: --diff-base <sha> (every role but fix-check)  --exclude '<DIFF_CMD tail>'  --stack <s>  --test-fw <s>
              --keep '<DIFF_KEEP tail after <diff-base>>'  --disclosure '<the line every brief carries>' (both only under review_exclude_paths)
-             --learnings-file <f>  --checklist <path> (default <root>/review/specialists/<name>.md; review/design-checklist.md for design; cross-cutting.md for red-team)
-             --checklists <a,b> (specialist-batched: the plan's checklists= names, or paths)  --findings-file <f> --specialists <n> (red-team)
+             --learnings-file <f>  --checklist <path> (default <root>/review/specialists/cross-cutting.md, for red-team)
+             --findings-file <f> --specialists <n> (red-team)
              --fix-list <f> --hunks <f> --tests <f> [--callers <f>] (fix-check)
-             --classes <money,gate,auth,secret> (targeted: the plan's TARGETED classes; the brief is review/specialists/targeted.md;
-             --diff-base must be the merge base with --base, default origin/HEAD's branch, on every pass)
       writes <out>/<role>[-<name>].prompt.md, the brief followed by the fetch rule (with the base policy's readers key, read
       at --base's commit plus what HEAD adds) and the workspace paragraph naming the toplevel of the
       checkout it runs in (the one its diff and merge base come from), records it in the ledger (default <out>/review-ledger.jsonl) and prints
@@ -241,7 +238,7 @@ function render(): number {
   };
   const renderDiffBaseResolvable = !!renderDiffBase && git(['rev-parse', '--verify', '--quiet', `${renderDiffBase}^{commit}`]) !== null;
   let renderPrior: { priorRounds?: number; priorFull?: number; summary?: BranchRoundSummary; hosted?: HostedPrSnapshot; prBody?: string } = {};
-  if (role !== 'targeted' && role !== 'audit' && ((role === 'fix-check' && !!explicitBase) || renderDiffBaseResolvable)) {
+  if ((role === 'fix-check' && !!explicitBase) || renderDiffBaseResolvable) {
     const resolved = getRenderBase();
     const hydrateBase = resolved.summaryBase ?? (resolved.untrustedFallback ? '' : resolved.branch);
     const hydrated = hydrateOrRefuse('render', renderRoot, hydrateBase, { summaryBase: resolved.summaryBase });
@@ -256,7 +253,7 @@ function render(): number {
   const ledgerManifest = ledgerFlag ? path.join(path.dirname(path.resolve(ledgerFlag)), 'pass-manifest.json') : undefined;
   const outManifest = path.join(path.resolve(out), 'pass-manifest.json');
   const renderManifestPath = fs.existsSync(outManifest) ? outManifest : (ledgerManifest && fs.existsSync(ledgerManifest) ? ledgerManifest : undefined);
-  if (!resolvedBaseCache && !explicitBase && (role === 'targeted' || (role === 'adversarial-native' && !!flag('--classes')) || (role === 'outside-voice' && !!renderDiffBase))) {
+  if (!resolvedBaseCache && !explicitBase && role === 'outside-voice' && !!renderDiffBase) {
     getRenderBase();
   }
   let gateBase = resolvedBaseCache ? (resolvedBaseCache.summaryBase ?? undefined) : explicitBase;
@@ -279,21 +276,8 @@ function render(): number {
   const name = flag('--name');
   const diffBase = flag('--diff-base');
   const rawChecklist = flag('--checklist');
-  const checklist = rawChecklist ? resolveLegacyChecklistPath(rawChecklist) : (role === 'red-team' ? checklistFile(ROOT, 'cross-cutting') : role === 'targeted' ? path.join(ROOT, 'review/specialists/targeted.md') : role === 'specialist' && name ? checklistFile(ROOT, name) : undefined);
-  if (checklist && (role === 'specialist' || role === 'red-team' || role === 'targeted') && !fs.existsSync(checklist)) throw new BriefError(`checklist not found: ${checklist}`);
-  const merged = role === 'adversarial-native' && !!flag('--classes');
-  const brief = role === 'targeted' || merged ? readFile(merged ? path.join(ROOT, 'review/specialists/targeted.md') : checklist, 'targeted brief') : undefined;
-  if (role === 'targeted' || merged) {
-    const base = getRenderBase().branch;
-    const mb = mergeBaseWith(base);
-    const full = diffBase ? spawnSync('git', ['rev-parse', '--verify', '--quiet', `${diffBase}^{commit}`], { encoding: 'utf8', timeout: 30_000 }).stdout?.trim() : undefined;
-    if (!full || full !== mb) throw new BriefError(`the targeted reader reads the whole diff on every pass: --diff-base must be the merge base with ${base} (${mb ?? 'unresolved'}), got ${diffBase ?? 'none'}`);
-    if (!flag('--disclosure') && ceilingContext(process.cwd(), base).state === 'active') throw new BriefError(merged ? `${base}'s review_exclude_paths is active, so merged adversarial-native --classes renders in the pass manifest's voices stage (gstack-review-dispatch pass --voices ...), which carries the exclusion and its disclosure line` : `${base}'s review_exclude_paths is active, so the targeted reader renders in the pass manifest's specialists stage (gstack-review-dispatch pass ..., or stage --manifest <f> --stage voices on NEXT: targeted / NEXT: voices), which carries the exclusion and its disclosure line`);
-  }
-  const rawChecklists = flag('--checklists');
-  const checklists = rawChecklists !== undefined ? rawChecklists.split(',').map(s => s.trim()).filter(Boolean).map(c => (c.includes('/') || c.includes('\\') ? resolveLegacyChecklistPath(c) : checklistFile(ROOT, c))) : undefined;
-  if (rawChecklists !== undefined && !checklists?.length) throw new BriefError('missing slot checklists');
-  for (const c of checklists ?? []) if (!fs.existsSync(c)) throw new BriefError(`checklist not found: ${c}`);
+  const checklist = rawChecklist ? resolveLegacyChecklistPath(rawChecklist) : role === 'red-team' ? redTeamChecklist(ROOT) : undefined;
+  if (checklist && !fs.existsSync(checklist)) throw new BriefError(`checklist not found: ${checklist}`);
   let diff: string | undefined;
   const readers = readersAt(checkoutRoot(), renderBaseFlag);
   const resolvable = renderDiffBaseResolvable;
@@ -322,10 +306,9 @@ function render(): number {
     : false;
   const slots: Slots = {
     name, diff_base: diffBase, exclude: sel.exclude, stack: flag('--stack'), test_fw: flag('--test-fw'),
-    learnings: readFile(flag('--learnings-file'), 'learnings'), checklist, checklists: checklists?.join(','),
+    learnings: readFile(flag('--learnings-file'), 'learnings'), checklist,
     findings: readFile(flag('--findings-file'), 'findings'), specialists: flag('--specialists'), ...diffFile,
     ...(outsideDocsOnly ? { docs_only: '1' } : {}),
-    classes: flag('--classes'), brief, ...(merged ? { checklist: path.join(ROOT, 'review/specialists/targeted.md') } : {}),
     policy_exclude: policyItems.map(quote).join(' ') || undefined, ...(sel.disclosure ? { disclosure: sel.disclosure, keep: sel.keep?.map(quote).join(' ') || undefined } : {}),
     ...(sel.disclosure && 'excerpt_file' in sel && sel.excerpt_file ? { excerpt_file: sel.excerpt_file.file, excerpt_bytes: String(sel.excerpt_file.bytes), excerpt_sha256: sel.excerpt_file.sha256, excerpt_files: String(sel.excerpt_file.files) } : {}),
     fix_list: readFile(flag('--fix-list'), 'fix list'), hunks: readFile(flag('--hunks'), 'hunks'), tests: readFile(flag('--tests'), 'tests'), callers: readFile(flag('--callers'), 'callers'),
@@ -339,8 +322,7 @@ function render(): number {
   fs.writeFileSync(file, text, { mode: 0o600 });
   const ledger = flag('--ledger') ?? path.join(out, 'review-ledger.jsonl');
   const sha = promptHash(text);
-  const targeted = brief === undefined ? {} : { classes: parseClassList(flag('--classes')!), rules: TARGETED_RULES, brief_sha: targetedBriefSha(merged ? path.join(ROOT, 'review/specialists/targeted.md') : checklist), diff_base: diffBase ?? null, ...(diffBase ? targetedRead(process.cwd(), diffBase) : { patch_id: 'none', head: null }) };
-  appendEvent(ledger, { event: 'rendered', reader: readerKey(role, name), role, name: name ?? null, file, sha256: sha, bytes: Buffer.byteLength(text), workdir, tree, verdict: 1, ...(outsideDocsOnly ? { brief_scope: 'docs' } : {}), ...(own.includes('--light-reliability') ? { brief_profile: 'light-reliability' } : {}), ...targeted, ...(diffFile.diff_file ? { payload: { file: diffFile.diff_file, sha256: diffFile.diff_sha256 } } : {}), ...(disclosureDigest(sel.disclosure) ? { exclude: disclosureDigest(sel.disclosure) } : {}), readers: readers.digest });
+  appendEvent(ledger, { event: 'rendered', reader: readerKey(role, name), role, name: name ?? null, file, sha256: sha, bytes: Buffer.byteLength(text), workdir, tree, verdict: 1, ...(outsideDocsOnly ? { brief_scope: 'docs' } : {}), ...(own.includes('--light-reliability') ? { brief_profile: 'light-reliability' } : {}), ...(diffFile.diff_file ? { payload: { file: diffFile.diff_file, sha256: diffFile.diff_sha256 } } : {}), ...(disclosureDigest(sel.disclosure) ? { exclude: disclosureDigest(sel.disclosure) } : {}), readers: readers.digest });
   process.stdout.write(`BRIEF: reader=${readerKey(role, name)} sha256=${sha} bytes=${Buffer.byteLength(text)} file=${file}\n`);
   return EXIT.ok;
 }

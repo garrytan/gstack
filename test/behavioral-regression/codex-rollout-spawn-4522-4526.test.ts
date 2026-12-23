@@ -29,18 +29,17 @@ const { parseTranscript, parseContract, checkContract } = await importFromRoot<{
   ) => { items: Array<{ id: string; status: string }> };
 }>(ROOT, 'lib/skill-contract.ts');
 
-function loadReviewContract(): { contract: ParsedContractShape; dispatchItem: ContractItemShape } {
-  const reviewSkill = fs.readFileSync(path.join(ROOT, 'review', 'SKILL.md'), 'utf8');
-  const parsed = parseContract(reviewSkill);
-  if (!parsed || !('contract' in parsed)) throw new Error('Failed to parse review/SKILL.md contract');
-  const dispatchItem = parsed.contract.items.find(item => item.kind === 'agent_dispatch');
-  if (!dispatchItem || !dispatchItem.match) {
-    throw new Error('review/SKILL.md contract missing agent_dispatch item');
-  }
-  return { contract: parsed.contract, dispatchItem };
-}
-
-const { contract: REVIEW_CONTRACT, dispatchItem: DISPATCH_ITEM } = loadReviewContract();
+const parsed = parseContract(`---
+name: review
+contract:
+  version: 1
+  items:
+    - { id: cross-cutting, kind: agent_dispatch, match: authorized defensive-security review, task_name: cross-cutting }
+---
+`);
+if (!parsed || !('contract' in parsed)) throw new Error('Failed to parse the agent_dispatch contract');
+const REVIEW_CONTRACT = parsed.contract;
+const DISPATCH_ITEM = REVIEW_CONTRACT.items[0]!;
 const DEFAULT_TASK_NAME = DISPATCH_ITEM.task_name ?? 'adversarial';
 const DEFAULT_TASK_PATH = `/root/${DEFAULT_TASK_NAME}`;
 

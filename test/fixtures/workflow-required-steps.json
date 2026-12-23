@@ -69,36 +69,11 @@
     },
     "review": {
       "SKILL.md": [
-        "## Step 0: Detect platform and base branch",
-        "## Step 1: Check branch",
-        "## Step 1.5: Scope Drift Detection",
-        "## Step 2.5: Check for review bot comments",
-        "## Step 3: Get the diff",
-        "## Step 4: Cross-cutting review",
-        "## Step 4.8: Outside voice",
-        "## Step 4.9: Judge the findings",
-        "## Step 5: Fix-First Review",
-        "## Step 5.8: Persist Eng Review result"
-      ],
-      "sections/plan-completion.md": [
-        "## Step 1.5: Scope Drift Detection"
-      ],
-      "sections/full-workflow.md": [
-        "## Step 3: Get the diff",
-        "## Step 3.4: Workspace-aware queue status (advisory)",
-        "## Step 3.5: Diff scans",
-        "## Step 3.6: Gather review context",
-        "## Step 4: Prepare QA, then run the two reviewers",
-        "### Step 4.7: Exploratory QA (before Fix-First)",
-        "## Step 5: Fix-First Review",
-        "### Step 5.0: Cross-review finding dedup",
-        "### Step 5a: Classify each finding",
-        "### Step 5b: Auto-fix all AUTO-FIX items",
-        "### Step 5c: Batch-ask about ASK items",
-        "### Step 5d: Apply user-approved fixes",
-        "## Step 5.8: Persist Eng Review result",
-        "### 1. Re-review after edits",
-        "### 2. Fill the record"
+        "## Step 1: Find the diff",
+        "## Step 3: Review it",
+        "## Step 4: Two more readers, for harm that can't be undone or when asked",
+        "## Step 5: Fix",
+        "## Step 5.8: Record and report"
       ],
       "sections/edge-case-audit.md": [
         "## Step 4.8: Outside voice"
@@ -161,7 +136,7 @@
         "## Step 9: Pre-Landing Review",
         "## Step 9.1: Red Team (on `DISPATCH: red-team`)",
         "### Step 9.2: Collect and merge findings",
-        "### Step 9.2.1: Exploratory QA (before Fix-First)",
+        "### Step 9.2.1: Run the plan's checks (before any fix)",
         "### Step 9.3: Cross-review finding dedup",
         "## Step 9.4: Fix-First and persistence"
       ],

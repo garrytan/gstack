@@ -416,8 +416,8 @@ describe('read-only diff reads never write inside the repository', () => {
   //   files in TMPDIR and leave .git/ and the working tree exactly as they found them; fails_when=a streamed diff
   //   writes its temp directory under .git/ (the #5038 .git/gstack-diff regression the exploratory ship evals caught)
   //   or changes any .git/ file's bytes, or leaves a gstack-diff-* directory behind; seam=gitDiffLines, gitDiffInParts, gitDiffPatchId, collectLive,
-  //   bin/gstack-review-plan and bin/gstack-gate-diff on a fixture repo with a private TMPDIR and the private object
-  //   store the exploratory ship fixture gives (test/helpers/qa-callers-fixture.ts), so git's own blob writes stay out
+  //   bin/gstack-review-plan and bin/gstack-gate-diff on a fixture repo with a private TMPDIR and a private object
+  //   store, so git's own blob writes stay out
   test('.git/ and the working tree are byte-for-byte untouched and TMPDIR holds no leftovers', () => {
     const r = makeRepo({ 'src/app.ts': 'export const x = 1;\n', 'docs/old.md': 'old\n' });
     r.commit({ 'src/app.ts': 'export const x = 2;\n', 'docs/old.md': null, 'src/new.ts': 'export const y = 1;\n' });
