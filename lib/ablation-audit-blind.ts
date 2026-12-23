@@ -351,7 +351,7 @@ export function stripBlindingIdentifiers(raw: string, cfg: StripIdentifiersConfi
   redactions += diffStripped.removed;
 
   text = replaceAll(text, /^commit [0-9a-f]{7,64}(?: \(.*\))?$/gim, 'commit [REDACTED_SHA]');
-  text = replaceAll(text, /^From [0-9a-f]{40}(?:[0-9a-f]{24})?.*$/gim, 'From [REDACTED_SHA]');
+  text = replaceAll(text, /^From [0-9a-f]{40}.*$/gim, 'From [REDACTED_SHA]');
   text = replaceAll(text, /^Merge:\s+[0-9a-f]{7,64}(?:\s+[0-9a-f]{7,64})+$/gim, 'Merge: [REDACTED_SHA]');
   text = replaceAll(text, /^index [0-9a-f]{7,64}\.\.[0-9a-f]{7,64}(\s+\d+)?$/gim, 'index [REDACTED_SHA]..[REDACTED_SHA]$1');
   text = replaceAll(text, /^(From|Author|Commit|Reply-To|Signed-off-by|Co-authored-by|Reviewed-by|Acked-by|Tested-by):\s+.*$/gim, '$1: [REDACTED_AUTHOR]');
