@@ -207,7 +207,7 @@ the new defaults.
 | I want to… | Command | Cost / time | Needs |
 |---|---|---|---|
 | Check an ordinary edit quickly | `bun run test:quick` | Free, 5 to 8 minutes on 4 CPUs | Bun 1.4.2 |
-| Check a branch before you push it | `bun run test:before-push` (after a red run, add the test files that failed; `--minutes <n>` allows more time) | Free, about 10 minutes on 4 CPUs | Bun 1.4.2, dependencies installed, skill docs generated |
+| Check a branch before you push it | `bun run test:before-push` (after a red run, add the test files that failed; `--minutes <n>` allows more time) | Free, 10 to 12 minutes on 4 CPUs | Bun 1.4.2, dependencies installed, skill docs generated |
 | Run fast targeted behavioral regression checks | `bun run test:regression-fast` (add `--list`, a filter like `4995`, or `--root <dir>`) | Free, ~17 s (6 contract files, 24 tests; targeted feedback only — not equivalent to `bun run test` or CI) | Bun 1.4.2 |
 | Run one free test file while repairing | `bun test <file>` | Free, seconds | Never bare `bun test` for the suite |
 | Run full free acceptance before publishing | `bun run test` | Free, a few minutes | Bun 1.4.2 |
