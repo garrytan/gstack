@@ -25,7 +25,7 @@ import type { RunShardsOptions } from '../test-paid-shards';
 import { attributeCommands, formatMapGap, mapGaps, readShardCommands } from '../exercised-map';
 import { checkoutExercisedConsumers } from '../pr-dependencies';
 import { PR_FULL_GATE_FILES, PR_PROFILE_MAPS } from '../test-pr-profile';
-import { FLAKE_RECORDS_FILE, caseResults, failedTwice, flakeRecords, flakyShards, formatFlakyLine, gateProblems, rerunSpend, rerunState } from './paid-rerun';
+import { FLAKE_RECORDS_FILE, caseResults, failedTwice, flakeRecords, flakyShards, formatFlakyLine, gateProblems, plannedCases, rerunSpend, rerunState } from './paid-rerun';
 
 // ─── Local diagnosis: one case through the CI panel runner (A9) ────────────
 
@@ -733,6 +733,9 @@ export function runPaidReport(reportDir: string, options: { writeDurations?: boo
   const onGreen = verdict.problems.length ? [] : [...ruleCases.filter(c => c.outcome === 'passed').map(c => c.id), ...panels.filter(p => p.status === 'PASS').map(p => p.case)];
   // What is left once every failed case is set aside: nothing, or a runner loss that already leaves its own cases without a result. Anything else makes every pass of this run suspect.
   const cases = { ...Object.fromEntries(onGreen.map(id => [id, 'passed'])), ...caseResults(rerun, [...ruleCases.filter(c => c.outcome === 'skipped').map(c => c.id), ...panels.filter(p => p.status === 'SKIPPED' || (p.status === 'FAIL' && !p.failsLane)).map(p => p.case)]) };
+  // The release gate refuses a rerun whose planned cases cannot be listed; every other lane ignores the list.
+  let plannedIds: string[] | null = null;
+  try { plannedIds = [...plannedCases(manifest).keys()]; } catch { /* a planned test file is not in this checkout */ }
   const explained = new Set(rerun.resolutions.keys());
   const explainedShards = flakyShards(rerun.observations.filter(o => o.attempt === primary && o.phase === 'first'), explained);
   const unexplained = [...reportProblems, ...gateProblems(rerun.sets, rerun.observations, explained),
@@ -824,7 +827,7 @@ export function runPaidReport(reportDir: string, options: { writeDurations?: boo
   if (!manualProblems.length) fs.writeFileSync(summaryPath, JSON.stringify({ version: 2, files, totals: {
     ...evidence, total: evidence.passed + evidence.failed + evidence.manual_accepted,
     flaky: files.reduce((sum, file) => sum + file.flaky, 0),
-  }, verdict: headline, headline: headlineLines, cases, failedTwice: failedTwice(rerun.resolutions.values()), passesCount: unexplained.length === 0 || infraOnly(unexplained),
+  }, verdict: headline, headline: headlineLines, planned: plannedIds, cases, failedTwice: failedTwice(rerun.resolutions.values()), passesCount: unexplained.length === 0 || infraOnly(unexplained),
   census: { skipped: census.skipped, deselected: Object.fromEntries(census.deselected), unattributed: census.unattributed },
   panels: panels.map(p => ({ case: p.case, kind: p.kind, status: p.status, passed: p.passed, n: p.panel.n, k: p.panel.k,
     marks: p.marks, split: p.split, quarantined: p.quarantined, failsLane: p.failsLane, redClass: p.redClass, reason: p.reason,

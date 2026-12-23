@@ -19,7 +19,7 @@ import * as path from 'node:path';
 import { DISPATCH_INPUTS, makeNonce } from '../../scripts/eval-bg';
 import { pollDelayMs } from '../../lib/gh-poll';
 import { ghFailureReason, type GhRunner } from '../scripts/recover-receipts';
-import { plannedCases, type Git } from '../scripts/train-gate';
+import { type Git } from '../scripts/train-gate';
 import type { CaseResult } from '../../scripts/lib/paid-rerun';
 import { E2E_TIERS } from '../../test/helpers/touchfiles-data';
 import { versionAtRef } from '../../lib/restamp';
@@ -231,16 +231,16 @@ export function parseReport(text: string): ReportFacts {
   return { verdict: (/VERDICT (GREEN|RED)/.exec(text)?.[1] as 'GREEN' | 'RED' | undefined) ?? 'NONE', cost: cost ? Number(cost) : null };
 }
 
-/** What a finished gate run says about each case it planned (scripts/lib/paid-rerun.ts caseResults); a planned case in none of the sets has no result. */
+/** What a finished gate run says about each case it planned (scripts/lib/paid-rerun.ts caseResults), by the tested commit's own list of cases; a planned case in none of the sets has no result. */
 export interface CaseFacts { planned: string[]; all: boolean; passed: Set<string>; failed: Set<string>; failedTwice: Set<string>; skipped: Set<string> }
 
 /** Null when the run published no readable plan or case results. A run with a problem no case explains passes nothing. */
 export function caseFacts(files: Record<'manifest.json' | 'collector-outcomes.json', string | null>): CaseFacts | null {
   try {
     const manifest = JSON.parse(files['manifest.json']!);
-    const { cases, passesCount, failedTwice } = JSON.parse(files['collector-outcomes.json']!) as { cases: Record<string, CaseResult>; passesCount: boolean; failedTwice: string[] };
+    const { planned, cases, passesCount, failedTwice } = JSON.parse(files['collector-outcomes.json']!) as { planned: string[]; cases: Record<string, CaseResult>; passesCount: boolean; failedTwice: string[] };
     const having = (result: CaseResult) => new Set(Object.keys(cases).filter(id => cases[id] === result));
-    return { planned: [...plannedCases(manifest).keys()], all: manifest.selection.e2e === null, failed: having('failed'), failedTwice: new Set(failedTwice),
+    return { planned: planned.slice(), all: manifest.selection.e2e === null, failed: having('failed'), failedTwice: new Set(failedTwice),
       passed: passesCount === true ? having('passed') : new Set(), skipped: passesCount === true ? having('skipped') : new Set() };
   } catch { return null; }
 }
@@ -692,6 +692,7 @@ function countPasses(rec: ReleaseRecord, from: ReleaseRecord | undefined, facts:
   const owed = new Set(rec.owed ?? []);
   const due = new Set([...facts.planned, ...owed]);
   const passed = (id: string) => facts.passed.has(id) || (facts.skipped.has(id) && !owed.has(id));
+  rec.removed_red = rec.removed_red?.filter(id => !due.has(id));
   rec.no_result = [...due].filter(id => !passed(id) && !facts.failed.has(id)).sort();
   const earlier: ReleasePass[] = facts.all || !from ? [] : from.passes ?? [{ sha: from.sha, run: from.run!.id, cases: null }];
   rec.passes = [

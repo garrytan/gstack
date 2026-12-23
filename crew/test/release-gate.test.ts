@@ -137,7 +137,7 @@ function fakeGh(onDispatch: (inputs: Record<string, string>, ref: string) => Out
 /** What evals.yml publishes about cases: the plan (null: the full gate) and each result; a planned case left out of `results` has none. */
 const cases = (planned: string[] | null, results: Record<string, string>, passesCount = true) => ({
   'manifest.json': JSON.stringify({ tier: 'gate', selection: { e2e: planned, judges: planned && [] }, entries: [...new Set([...(planned ?? []), ...Object.keys(results)])].filter(c => c.startsWith('design-')).map(c => ({ file: 'test/skill-e2e-design.test.ts#' + c, slice: 1, status: 'planned' })) }),
-  'collector-outcomes.json': JSON.stringify({ version: 2, cases: results, failedTwice: Object.keys(results).filter(c => results[c] === 'failed'), passesCount }) });
+  'collector-outcomes.json': JSON.stringify({ version: 2, planned: planned ?? Object.keys(results), cases: results, failedTwice: Object.keys(results).filter(c => results[c] === 'failed'), passesCount }) });
 const report = (verdict: 'GREEN' | 'RED', failed: string[] = [], cost = '37.40') => ({ 'report-verdict-a1': { 'report.txt': [
   '[test:paid] report: 17/17 slices, 85 planned shards, tier=gate, attempt 1',
   ...(failed.length ? ['FAILED cases:', ...failed.map(l => '  ✗ ' + l)] : []),
@@ -1348,6 +1348,20 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
     f.commit('fix');
     run(f, fake.gh);
     expect(fake.dispatches[2]!.inputs.cases).toBe([NOOP, RETRO].join(','));
+  });
+
+  // Value: protects=a gate is complete by the tested commit's own list of cases; fails_when=main adds a case and an older commit's full pass is called
+  // incomplete, or main removes one and the older commit's lost result goes unnoticed; why_new=the list came from main's registry; seam=fake gh
+  test('the tested commit says which cases it planned, not the checkout that reads the result', () => {
+    for (const [planned, verdict, missing] of [[[DOM], 'GREEN', []], [[DOM, 'removed-on-main'], 'INCOMPLETE', ['removed-on-main']]] as const) {
+      const f = rerunFixture();
+      const fake = fakeGh((inputs) => { const o = full(inputs, []); const files = o.artifacts!['report-verdict-a1']!;
+        files['manifest.json'] = JSON.stringify({ tier: 'gate', selection: { e2e: null, judges: null }, entries: [{ file: 'test/skill-e2e-design.test.ts', slice: 1, status: 'planned' }] });
+        files['collector-outcomes.json'] = cases([...planned], { [DOM]: 'passed' })['collector-outcomes.json'];
+        return o; });
+      run(f, fake.gh);
+      expect(records(f)[0]).toMatchObject({ verdict, no_result: [...missing] });
+    }
   });
 
   // Value: protects=a behavior case passes only when its whole panel does; fails_when=one passing trial beside a contract violation and a missing trial

@@ -28,9 +28,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { normalizeRelativePath } from './shard-engine';
-import { E2E_TOUCHFILES, LLM_JUDGE_TOUCHFILES } from '../../test/helpers/touchfiles';
+import { E2E_TIERS, E2E_TOUCHFILES, LLM_JUDGE_TOUCHFILES } from '../../test/helpers/touchfiles';
 import { isFinalizedEvalResultFile, sanitizeTrialError, type EvalCaseKind } from '../../test/helpers/eval-store';
-import { shardTrial } from './paid-cases';
+import { fileCaseRegistration, shardCaseId, shardFile, shardTrial } from './paid-cases';
 import { type PaidRunManifest, type SliceResult, codexSlicesOf, isCodexShard, loadPaidTestDurations, packBySliceBudget, parseRunManifest, trialPanelKey, verifySliceResults } from './paid-plan';
 import { type ReportArtifact, junitCensus, loadSliceArtifacts, panelReports, sliceArtifactName } from './paid-report';
 import { expectedPrCaseCount, shardSlug } from './paid-select';
@@ -362,6 +362,23 @@ export function gateProblems(sets: ObservationSet[], observations: CaseObservati
     }
   }
   return problems;
+}
+
+/** Every case a plan manifest plans, with its kind: the census a complete gate must execute. */
+export function plannedCases(manifest: PaidRunManifest, rootDir = ROOT): Map<string, string> {
+  const cases = new Map<string, string>();
+  const e2e = manifest.selection?.e2e ?? null;
+  for (const entry of manifest.entries.filter(item => item.status === 'planned')) {
+    const file = shardFile(entry.file);
+    if (entry.trial) { cases.set(shardCaseId(entry.file)!, entry.trial.kind); continue; }
+    if (file === 'test/skill-llm-eval.test.ts') { for (const id of manifest.selection?.judges ?? Object.keys(LLM_JUDGE_TOUCHFILES)) cases.set(id, 'judge'); continue; }
+    const only = shardCaseId(entry.file);
+    const source = fs.readFileSync(path.join(rootDir, file), 'utf8');
+    for (const id of fileCaseRegistration(file, source).registered) {
+      if (E2E_TIERS[id] === manifest.tier && (only === null || id === only) && (e2e === null || e2e.includes(id)) && !(entry.excludeCases ?? []).includes(id)) cases.set(id, 'rule');
+    }
+  }
+  return cases;
 }
 
 export type CaseResult = 'passed' | 'failed' | 'skipped';

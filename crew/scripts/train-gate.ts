@@ -37,12 +37,12 @@ import { UNRECORDED_SHARD_MS, nonceScope, plannedSerialMs } from '../../scripts/
 import { caseTrialPlan, fileCaseRegistration, shardCaseId, shardFile } from '../../scripts/lib/paid-cases';
 import { buildRunManifest, loadPaidTestDurations, parseRunManifest, recordedShardMs, type PaidRunManifest } from '../../scripts/lib/paid-plan';
 import { caseCost, loadSliceArtifacts, MODEL_FREE_CASES } from '../../scripts/lib/paid-report';
-import type { FlakeRecord } from '../../scripts/lib/paid-rerun';
+import { type FlakeRecord, plannedCases } from '../../scripts/lib/paid-rerun';
 import { paidSelectionEnv } from '../../scripts/lib/paid-select';
 import { ROOT } from '../../scripts/lib/paid-types';
 
 const SHA = /^[0-9a-f]{40}$/;
-export const JUDGE_FILE = 'test/skill-llm-eval.test.ts';
+const JUDGE_FILE = 'test/skill-llm-eval.test.ts';
 /** T1 caps a train at 6 PRs, so a bisect has at most 7 prefixes (T0..T6). */
 export const MAX_PREFIXES = 7;
 export const MAX_BISECT_CASES = 40;
@@ -126,23 +126,6 @@ export function routeDispatch(i: RouteInput, deps: { isAncestor(commit: string, 
     return trainOnly('train') ?? { mode: 'train', cases: [], prefixes: [] };
   }
   return { mode: 'dispatch', cases: [], prefixes: [] };
-}
-
-/** Every case a plan manifest plans, with its kind: the census a complete gate must execute. */
-export function plannedCases(manifest: PaidRunManifest, rootDir = ROOT): Map<string, string> {
-  const cases = new Map<string, string>();
-  const e2e = manifest.selection?.e2e ?? null;
-  for (const entry of manifest.entries.filter(item => item.status === 'planned')) {
-    const file = shardFile(entry.file);
-    if (entry.trial) { cases.set(shardCaseId(entry.file)!, entry.trial.kind); continue; }
-    if (file === JUDGE_FILE) { for (const id of manifest.selection?.judges ?? Object.keys(LLM_JUDGE_TOUCHFILES)) cases.set(id, 'judge'); continue; }
-    const only = shardCaseId(entry.file);
-    const source = fs.readFileSync(path.join(rootDir, file), 'utf8');
-    for (const id of fileCaseRegistration(file, source).registered) {
-      if (E2E_TIERS[id] === manifest.tier && (only === null || id === only) && (e2e === null || e2e.includes(id)) && !(entry.excludeCases ?? []).includes(id)) cases.set(id, 'rule');
-    }
-  }
-  return cases;
 }
 
 /** The full gate's planned cases on this checkout (what a bisect may name). */
