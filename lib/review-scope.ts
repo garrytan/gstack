@@ -533,6 +533,7 @@ function applyFixTrailer(
   const seenDirect = [...seen].filter(([k, s]) => k === t.finding || s.ledgerId === t.finding || s.fingerprint === t.finding);
   if (seenDirect.length === 1) { seenDirect[0]![1].disposed = true; fixed.add(seenDirect[0]![0]); return; }
   if (seenDirect.length > 1) {
+    if (seenDirect.every(([k]) => fixed.has(k))) return;
     unbound.push(`trailer ${t.commit.slice(0, 12)} Review-Finding: ${t.finding} reader=${t.reader}: matches multiple findings (${seenDirect.map(([k, s]) => s.ledgerId ?? s.fingerprint ?? k).join(', ')})`);
     return;
   }

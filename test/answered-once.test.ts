@@ -120,4 +120,12 @@ describe('a later review\'s answer to a finding, by its fingerprint alone', () =
     expect(summarizeReviewLoop([review(0, 1, [{ ...answer, action: 'open' }])], SINCE)).toMatchObject({ blocking_found: 1, open: [FP] });
     expect(summarizeReviewLoop([review(0, 1, [{ ...answer, gate: 'RH1' }])], SINCE)).toMatchObject({ blocking_found: 1, open: [FP] });
   });
+
+  test('leaves the fix commit\'s note clear when a reader\'s answer was saved as a second fixed finding, and unclear while either is open', () => {
+    const note = [{ commit: 'c'.repeat(40), finding: FP, reader: 'reader' }];
+    const run = (first: string, second: string) => summarizeReviewLoop([review(0, 1, [raised('p1/reader#1', { action: first })]), review(20, 2, [raised('p2/reader#1', { action: second })])], SINCE, [], [], note);
+    expect(run('fixed', 'fixed')).toMatchObject({ blocking_found: 2, fixed: 2 });
+    expect(run('fixed', 'fixed').unbound).toBeUndefined();
+    for (const [a, b] of [['fixed', 'open'], ['open', 'fixed'], ['noted', 'fixed']] as const) expect(run(a, b).unbound).toEqual([expect.stringContaining('matches multiple findings (p1/reader#1, p2/reader#1)')]);
+  });
 });
