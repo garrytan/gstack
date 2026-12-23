@@ -211,7 +211,7 @@ export function isReceiptBlocked(receipt: ShipReceipt, runs: readonly ReceiptRun
   if (isPlainObject(receipt.approval) && receipt.approval.status === 'blocked') return 'approval check is blocked';
   for (const entry of runs) {
     if (entry.mark === 'stop' && (runMatchesReceipt(entry, receipt) || sameShaPrefix(entry.head, receipt.head))) {
-      return 'ship run stopped at review limit';
+      return 'ship run was stopped';
     }
     if (!runMatchesReceipt(entry, receipt)) continue;
     if (entry.status === 'voided') return 'ship run was voided';
