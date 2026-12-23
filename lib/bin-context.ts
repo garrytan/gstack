@@ -113,9 +113,10 @@ export function outermostProjectRoot(startDir: string): string {
  * repo's remote (outermost wins). git spawns only at `.git`-bearing ancestors
  * — typically one. Exported for the parity tests.
  */
-function gitRawOriginUrl(dir: string): string {
+function gitRawOriginUrl(dir: string, env: NodeJS.ProcessEnv = process.env): string {
   const r = spawnSync("git", ["-C", dir, "config", "--get-all", "remote.origin.url"], {
     encoding: "utf-8",
+    env,
     timeout: 10_000,
   });
   if (r.status !== 0) return "";
@@ -126,14 +127,14 @@ function gitRawOriginUrl(dir: string): string {
   return "";
 }
 
-export function outermostRemoteRepo(startDir: string): { root: string; url: string } {
+export function outermostRemoteRepo(startDir: string, env: NodeJS.ProcessEnv = process.env): { root: string; url: string } {
   let dir = startDir;
   let root = "";
   let url = "";
   let depth = 0;
   while (dir && dir !== "/" && depth < 64) {
     if (existsSync(join(dir, ".git"))) {
-      const u = gitRawOriginUrl(dir);
+      const u = gitRawOriginUrl(dir, env);
       if (u) {
         root = dir;
         url = u;
@@ -202,16 +203,19 @@ export function slugCacheFile(stateRoot: string, cwd: string): string {
  * files without spawning git; "" outside git. A linked worktree's `.git` file
  * names its gitdir, whose `commondir` file points at the shared dir.
  */
-export function gitCommonDir(cwd: string): string {
+function gitDirs(cwd: string): { localDir: string; commonDir: string } {
   let dir = cwd;
   for (let depth = 0; dir && depth < 64; depth++) {
     const dotGit = join(dir, ".git");
     try {
       const st = statSync(dotGit);
-      if (st.isDirectory()) return realpathSync(dotGit);
+      if (st.isDirectory()) {
+        const phys = realpathSync(dotGit);
+        return { localDir: phys, commonDir: phys };
+      }
       if (st.isFile()) {
         const m = readFileSync(dotGit, "utf-8").match(/^gitdir: *(.+)$/m);
-        if (!m) return "";
+        if (!m) return { localDir: "", commonDir: "" };
         const gitdir = isAbsolute(m[1].trim()) ? m[1].trim() : resolve(dir, m[1].trim());
         let common = gitdir;
         try {
@@ -220,7 +224,7 @@ export function gitCommonDir(cwd: string): string {
         } catch {
           // no commondir file: a submodule or plain gitdir is its own common dir
         }
-        return realpathSync(common);
+        return { localDir: realpathSync(gitdir), commonDir: realpathSync(common) };
       }
     } catch {
       // no .git here (or unreadable) — keep walking
@@ -229,7 +233,11 @@ export function gitCommonDir(cwd: string): string {
     if (parent === dir) break;
     dir = parent;
   }
-  return "";
+  return { localDir: "", commonDir: "" };
+}
+
+export function gitCommonDir(cwd: string): string {
+  return gitDirs(cwd).commonDir;
 }
 
 /**
@@ -508,11 +516,11 @@ function formatV3Entry(slug: string, id: string, cfg = "", legacy = "", rem = ""
  * A complex ancestor that wraps a different inner repository returns an empty
  * fp (never warm-cached): its digest cannot see the inner repository's origin change.
  */
-function fastOutermostOrigin(cwd: string, markerRoot: string): { root: string; url: string; complex: boolean; fp: string } {
+function fastOutermostOrigin(cwd: string, markerRoot: string, env: NodeJS.ProcessEnv = process.env): { root: string; url: string; complex: boolean; fp: string } {
   if (markerRoot) {
     const common = existsSync(join(markerRoot, ".git")) ? gitCommonDir(markerRoot) : "";
     if (!common) return { root: "", url: "", complex: false, fp: "none" };
-    const res = readGitConfigOrigin(common);
+    const res = readGitConfigOrigin(common, env);
     if (res.status === "complex") return { root: markerRoot, url: "", complex: true, fp: res.fp };
     return res.status === "ok"
       ? { root: markerRoot, url: res.url, complex: false, fp: res.fp }
@@ -528,7 +536,7 @@ function fastOutermostOrigin(cwd: string, markerRoot: string): { root: string; u
     if (existsSync(join(dir, ".git"))) {
       const common = gitCommonDir(dir);
       if (common) {
-        const res = readGitConfigOrigin(common);
+        const res = readGitConfigOrigin(common, env);
         if (res.status === "complex") {
           root = dir;
           url = "";
@@ -550,8 +558,8 @@ function fastOutermostOrigin(cwd: string, markerRoot: string): { root: string; u
   return { root, url, complex, fp };
 }
 
-function effectiveOriginConfigFp(cwd: string, markerRoot: string): string {
-  return fastOutermostOrigin(cwd, markerRoot).fp;
+function effectiveOriginConfigFp(cwd: string, markerRoot: string, env: NodeJS.ProcessEnv = process.env): string {
+  return fastOutermostOrigin(cwd, markerRoot, env).fp;
 }
 
 /**
@@ -559,12 +567,12 @@ function effectiveOriginConfigFp(cwd: string, markerRoot: string): string {
  * Supports both simple origin-URL hashes and deterministic `c<15hex>` digests for
  * `[include]` / `config.worktree` repositories so sparse/included checkouts still hit warm.
  */
-function v3ConfigAgreesWithCheckout(v3: ParsedV3Entry, cwd: string, markerRoot: string): boolean {
+function v3ConfigAgreesWithCheckout(v3: ParsedV3Entry, cwd: string, markerRoot: string, env: NodeJS.ProcessEnv = process.env): boolean {
   if (v3.id.startsWith("git:") || v3.id.startsWith("dir:")) {
     const anchor = markerRoot || outermostProjectRoot(cwd) || cwd;
     if (localIdentityFor(anchor).localId !== v3.id) return false;
   }
-  const fo = fastOutermostOrigin(cwd, markerRoot);
+  const fo = fastOutermostOrigin(cwd, markerRoot, env);
   if (v3.cfg) return fo.fp !== "" && fo.fp === v3.cfg;
   if (fo.complex) return false;
   if (v3.id.startsWith("remote:")) {
@@ -712,6 +720,7 @@ function livePathDiffersFromOwn(
   ownCfgFp: string,
   allowGitSpawn: boolean,
   prevDirId = "",
+  env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   let st;
   try {
@@ -736,7 +745,7 @@ function livePathDiffersFromOwn(
     : `dir:${normalizeIdentityPath(safeRealpath(anchor))}`;
   if (identityMatches(liveLocalId, primaryId, localId, prevDirId)) return false;
 
-  const fo = fastOutermostOrigin(probeDir, "");
+  const fo = fastOutermostOrigin(probeDir, "", env);
   if (!fo.complex && fo.url) {
     const cand = remoteSlug(fo.url);
     if (cand && cand !== "." && cand !== ".." && !cand.includes("/")) {
@@ -745,7 +754,7 @@ function livePathDiffersFromOwn(
     }
   }
   if (allowGitSpawn && (fo.complex || fo.url || anchorCommon)) {
-    const remote = outermostRemoteRepo(probeDir);
+    const remote = outermostRemoteRepo(probeDir, env);
     if (remote.url) {
       const cand = remoteSlug(remote.url);
       if (cand && cand !== "." && cand !== ".." && !cand.includes("/")) {
@@ -767,6 +776,7 @@ function inspectCompetingCacheEntries(
   ownCfgFp = "",
   allowGitSpawn = true,
   prevDirId = "",
+  env: NodeJS.ProcessEnv = process.env,
 ): { competing: boolean; sameIdentityLiveV2: boolean } {
   let sameIdentityLiveV2 = false;
   const cacheDir = join(stateRoot, "slug-cache");
@@ -822,7 +832,7 @@ function inspectCompetingCacheEntries(
         const livePaths = resolveLivePathsForV2Key(name);
         if (livePaths.length === 0) continue; // stale entry from removed worktree/clone
         for (const lp of livePaths) {
-          if (livePathDiffersFromOwn(lp, primaryId, localId, ownCfgFp, allowGitSpawn, prevDirId)) {
+          if (livePathDiffersFromOwn(lp, primaryId, localId, ownCfgFp, allowGitSpawn, prevDirId, env)) {
             return { competing: true, sameIdentityLiveV2: false };
           }
         }
@@ -847,8 +857,9 @@ function hasCompetingCacheEntry(
   ownCfgFp = "",
   allowGitSpawn = true,
   prevDirId = "",
+  env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return inspectCompetingCacheEntries(stateRoot, candidate, primaryId, localId, ownV2, markerRoot, ownCfgFp, allowGitSpawn, prevDirId).competing;
+  return inspectCompetingCacheEntries(stateRoot, candidate, primaryId, localId, ownV2, markerRoot, ownCfgFp, allowGitSpawn, prevDirId, env).competing;
 }
 
 function inspectLegacyCheckpoints(
@@ -1013,6 +1024,7 @@ function claimOrDisambiguateBucket(
   ownCfgFp = "",
   allowLocalFallback = true,
   prevDirId = "",
+  env: NodeJS.ProcessEnv = process.env,
 ): { slug: string; claimedId: string; readonly: boolean; contestedLegacy: string; adoptableLegacy: string; seededAdoptLegacy: string } {
   const effLocal = allowLocalFallback ? localId : "";
   const effPrev = allowLocalFallback ? prevDirId : "";
@@ -1079,14 +1091,14 @@ function claimOrDisambiguateBucket(
     }
     const hasFiles = bucketHasUserFiles(bucket);
     if (!hasFiles) {
-      if (isBase && hasCompetingCacheEntry(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true, prevDirId)) {
+      if (isBase && hasCompetingCacheEntry(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true, prevDirId, env)) {
         return { status: "foreign" };
       }
       return atomicClaimRepoIdentity(stateRoot, slug, primaryId, localId, allowLocalFallback, prevDirId);
     }
     // Non-empty legacy bucket without .repo-identity: claim ONLY with independent ownership evidence.
     const cp = inspectLegacyCheckpoints(bucket, canonRemote, ownRoots);
-    const cacheInfo = inspectCompetingCacheEntries(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true, prevDirId);
+    const cacheInfo = inspectCompetingCacheEntries(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true, prevDirId, env);
     if (cacheInfo.competing) return { status: "ambiguous", adoptable: false, seededAdopt: false };
     if (cp.foreign > 0) {
       const seededAdopt = isBase && seededFromV2;
@@ -1129,8 +1141,8 @@ function claimOrDisambiguateBucket(
  */
 export const PROJECT_MARKER_FILE = ".gstack-project";
 
-function homeForms(): string[] {
-  const home = process.env.HOME || process.env.USERPROFILE || "";
+function homeForms(env: NodeJS.ProcessEnv = process.env): string[] {
+  const home = env.HOME || env.USERPROFILE || "";
   if (!home) return [];
   let phys = home;
   try {
@@ -1183,8 +1195,8 @@ export function markerIgnoredReason(dir: string, underHome: boolean, homes: stri
 }
 
 /** The innermost counted marker's folder (physical) on the cwd chain, plus every marker ignored on the way. */
-export function findProjectMarker(cwd: string): { root: string; ignored: string[] } {
-  const homes = homeForms();
+export function findProjectMarker(cwd: string, env: NodeJS.ProcessEnv = process.env): { root: string; ignored: string[] } {
+  const homes = homeForms(env);
   const underHome = homes.some((h) => isUnder(cwd, h));
   const ignored: string[] = [];
   let dir = cwd;
@@ -1226,12 +1238,12 @@ function markerCacheFile(stateRoot: string, root: string): string {
  * outside the marked folder follows its main checkout: on a miss the walk
  * repeats from there, as bin/gstack-slug does.
  */
-export function projectMarkerRoot(cwd: string): string {
-  let root = findProjectMarker(cwd).root;
+export function projectMarkerRoot(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
+  let root = findProjectMarker(cwd, env).root;
   if (!root) {
     const common = gitCommonDir(cwd);
     const main = common && basename(common) === ".git" ? dirname(common) : "";
-    root = main && main !== cwd && !isUnder(cwd, main) ? findProjectMarker(main).root : "";
+    root = main && main !== cwd && !isUnder(cwd, main) ? findProjectMarker(main, env).root : "";
   }
   if (root && isFile(join(root, ".git"))) {
     const common = gitCommonDir(root);
@@ -1259,7 +1271,7 @@ function writeCacheEntry(file: string, content: string): void {
 }
 
 /** The marked folder's slug: its own canonical remote, else its basename; ownership-verified and v3-cached. */
-function markerSlug(stateRoot: string, cwd: string, root: string): string {
+function markerSlug(stateRoot: string, cwd: string, root: string, env: NodeJS.ProcessEnv = process.env): string {
   const v2File = markerCacheFile(stateRoot, root);
   const v3File = markerCacheV3File(stateRoot, root);
   const v3 = parseV3Entry(v3File);
@@ -1267,7 +1279,7 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
     v3 &&
     readRepoIdentity(stateRoot, v3.slug) === v3.id &&
     v2AgreesWithV3(stateRoot, v2File, v3) &&
-    v3ConfigAgreesWithCheckout(v3, cwd, root)
+    v3ConfigAgreesWithCheckout(v3, cwd, root, env)
   ) {
     return v3.slug;
   }
@@ -1276,13 +1288,13 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
   let url = "";
   let derivedRemote = "";
   if (existsSync(join(root, ".git"))) {
-    url = gitRawOriginUrl(root);
+    url = gitRawOriginUrl(root, env);
     const cand = url ? remoteSlug(url) : "";
     if (cand && cand !== "." && cand !== ".." && !cand.includes("/")) derivedRemote = cand;
   }
   const primaryId = derivedRemote ? remoteIdentity(url, root) || localId : localId;
   const canonRemote = derivedRemote ? canonicalRemote(url).canonical : "";
-  const cfgFp = effectiveOriginConfigFp(cwd, root);
+  const cfgFp = effectiveOriginConfigFp(cwd, root, env);
 
   const v3Replaced = Boolean(
     v3 &&
@@ -1320,6 +1332,7 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
     cfgFp,
     !v3Replaced,
     prevDirId,
+    env,
   );
   const prevOwner = v3 ? (v3Replaced ? v3.id : v3.prev) : "";
   const adoptLegacy = claim.seededAdoptLegacy || (v3 && !v3Replaced ? v3.adopt : "");
@@ -1351,8 +1364,9 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
  * timeline stop hook, autoplan gate ledger) rely on gstack-slug having written
  * the cache. Scope "repository" skips the project marker's entry.
  */
-export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { scope?: "memory" | "repository" } = {}): string | undefined {
-  const marker = opts.scope === "repository" ? "" : projectMarkerRoot(cwd);
+export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { scope?: "memory" | "repository"; env?: NodeJS.ProcessEnv } = {}): string | undefined {
+  const env = opts.env ?? process.env;
+  const marker = opts.scope === "repository" ? "" : projectMarkerRoot(cwd, env);
   const pairs = marker ? [{ v3: markerCacheV3File(stateRoot, marker), v2: markerCacheFile(stateRoot, marker) }] : slugCachePairs(stateRoot, cwd);
 
   // 1. Prefer v3 cache when present, matching .repo-identity, consistent with v2, and matching checkout config.
@@ -1365,7 +1379,7 @@ export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { s
         owner &&
         owner === parsed.id &&
         v2AgreesWithV3(stateRoot, v3Pair.v2, parsed) &&
-        v3ConfigAgreesWithCheckout(parsed, cwd, marker)
+        v3ConfigAgreesWithCheckout(parsed, cwd, marker, env)
       ) {
         return parsed.slug;
       }
@@ -1389,7 +1403,7 @@ export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { s
 
   const projectRoot = marker || outermostProjectRoot(cwd);
   const { localId, prevDirId, anchorCommon, mainRoot } = localIdentityFor(projectRoot || cwd);
-  const fastOrigin = fastOutermostOrigin(cwd, marker);
+  const fastOrigin = fastOutermostOrigin(cwd, marker, env);
   if (fastOrigin.complex) return undefined;
   const fastCfgFp = fastOrigin.url ? createHash("sha256").update(fastOrigin.url).digest("hex").slice(0, 16) : "none";
   const fastRemoteCand = fastOrigin.url ? remoteSlug(fastOrigin.url) : "";
@@ -1402,7 +1416,7 @@ export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { s
   }
   const common = anchorCommon || gitCommonDir(cwd);
   const ownV2 = collectOwnV2Keys(cwd, common, projectRoot, mainRoot);
-  if (hasCompetingCacheEntry(stateRoot, slug, fastPrimaryId, localId, ownV2, marker, fastCfgFp, false, prevDirId)) {
+  if (hasCompetingCacheEntry(stateRoot, slug, fastPrimaryId, localId, ownV2, marker, fastCfgFp, false, prevDirId, env)) {
     return undefined;
   }
   const fastCanonRemote = fastRemoteValid ? canonicalRemote(fastOrigin.url).canonical : "";
@@ -1423,9 +1437,10 @@ export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { s
 export function slugFromEnvironment(
   gstackHome?: string,
   cwd: string = process.cwd(),
-  opts: { scope?: "memory" | "repository" } = {},
+  opts: { scope?: "memory" | "repository"; env?: NodeJS.ProcessEnv } = {},
 ): string {
-  const home = gstackHome || resolveStateRoot();
+  const env = opts.env ?? process.env;
+  const home = gstackHome || resolveStateRoot(env);
   const pairs = slugCachePairs(home, cwd);
   const readOrder = slugCacheReadOrder(home, cwd);
   const writeV2Targets = [...new Set([readOrder[0], slugCacheFile(home, cwd)])];
@@ -1433,13 +1448,13 @@ export function slugFromEnvironment(
 
   // 0. explicit env override — per-invocation escape hatch, never persisted
   //    (caching it would rebind THIS cwd's slug for every later env-less run).
-  const envSlug = sanitizeSlug((process.env.GSTACK_PROJECT_SLUG || "").trim());
+  const envSlug = sanitizeSlug((env.GSTACK_PROJECT_SLUG || "").trim());
   if (envSlug && envSlug !== "." && envSlug !== "..") return envSlug;
 
   // 0m. project marker (#2649) — its own cache entry; the repo's entry below is never touched.
-  const markerRoot = opts.scope === "repository" ? "" : projectMarkerRoot(cwd);
+  const markerRoot = opts.scope === "repository" ? "" : projectMarkerRoot(cwd, env);
   if (markerRoot) {
-    const slug = markerSlug(home, cwd, markerRoot);
+    const slug = markerSlug(home, cwd, markerRoot, env);
     if (slug) return slug;
   }
 
@@ -1449,7 +1464,7 @@ export function slugFromEnvironment(
   // Lazy, memoized remote discovery (mirrors gstack-slug's _resolve_remote):
   // skipped entirely on warm v3 cache hits.
   let remote: { root: string; url: string } | null = null;
-  const resolveRemote = () => (remote ??= outermostRemoteRepo(cwd));
+  const resolveRemote = () => (remote ??= outermostRemoteRepo(cwd, env));
 
   const pwdBase = sanitizeSlug(basename(cwd));
   const rootBase = projectRoot ? sanitizeSlug(basename(projectRoot)) : "";
@@ -1457,7 +1472,7 @@ export function slugFromEnvironment(
     const oldBugShape = candidate === pwdBase && projectRoot !== "" && projectRoot !== cwd;
     if (oldBugShape) return true;
     if (projectRoot !== "" && candidate === rootBase && existsSync(join(projectRoot, ".git"))) {
-      const rootUrl = gitRawOriginUrl(projectRoot);
+      const rootUrl = gitRawOriginUrl(projectRoot, env);
       if (!rootUrl) {
         const r = resolveRemote();
         if (r.url !== "" && r.root !== projectRoot) return true;
@@ -1475,9 +1490,9 @@ export function slugFromEnvironment(
     !isBugShape(v3Parsed.slug) &&
     readRepoIdentity(home, v3Parsed.slug) === v3Parsed.id &&
     v2AgreesWithV3(home, v3Hit.v2, v3Parsed) &&
-    v3ConfigAgreesWithCheckout(v3Parsed, cwd, "")
+    v3ConfigAgreesWithCheckout(v3Parsed, cwd, "", env)
   ) {
-    const cfgFp = v3Parsed.cfg || effectiveOriginConfigFp(cwd, "");
+    const cfgFp = v3Parsed.cfg || effectiveOriginConfigFp(cwd, "", env);
     const v3Body = formatV3Entry(v3Parsed.slug, v3Parsed.id, cfgFp, v3Parsed.legacy, v3Parsed.rem, v3Parsed.prev, v3Parsed.adopt);
     for (const target of writeV3Targets) writeCacheEntry(target, v3Body);
     for (const target of writeV2Targets) {
@@ -1504,7 +1519,7 @@ export function slugFromEnvironment(
   const physRemoteRoot = remoteRoot ? safeRealpath(remoteRoot) : "";
   const primaryId = validRemote ? remoteIdentity(remoteUrl, physRemoteRoot) || localId : localId;
   const canonRemote = validRemote ? canonicalRemote(remoteUrl).canonical : "";
-  const cfgFp = effectiveOriginConfigFp(cwd, "");
+  const cfgFp = effectiveOriginConfigFp(cwd, "", env);
   const v3Replaced = Boolean(
     v3Parsed &&
       (((v3Parsed.id.startsWith("remote:") || v3Parsed.id.startsWith("git:")) && !identityMatches(v3Parsed.id, primaryId, localId, prevDirId)) ||
@@ -1579,6 +1594,7 @@ export function slugFromEnvironment(
     cfgFp,
     !v3Replaced,
     prevDirId,
+    env,
   );
 
   // A checkout whose remote changed files under a new bucket (it may be another
@@ -1653,6 +1669,71 @@ export function resolveSlug(slugBinPath: string): string {
   if (m) return m[1].trim();
   if (NEEDS_NATIVE_SLUG_ON_WINDOWS) return slugFromEnvironment();
   return "unknown";
+}
+
+/**
+ * Sanitized git branch matching bin/gstack-slug --get BRANCH: reads .git/HEAD
+ * directly on unambiguous local branches and detached SHAs (zero git spawns),
+ * falling back to `git rev-parse --abbrev-ref HEAD`, then `/` -> `-` and
+ * sanitizeSlug (or "unknown").
+ */
+export function repoBranch(cwd: string = process.cwd(), env: NodeJS.ProcessEnv = process.env): string {
+  let raw = "";
+  let resolved = false;
+  if (!env.GIT_DIR && !env.GIT_WORK_TREE) {
+    const { localDir, commonDir } = gitDirs(cwd);
+    if (localDir) {
+      let headLine = "";
+      try {
+        headLine = readFileSync(join(localDir, "HEAD"), "utf-8").split(/\r?\n/, 1)[0] ?? "";
+      } catch {
+        headLine = "";
+      }
+      if (headLine && headLine !== "ref: refs/heads/.invalid") {
+        if (headLine.startsWith("ref: refs/heads/")) {
+          const bname = headLine.slice("ref: refs/heads/".length);
+          if (
+            commonDir &&
+            isFile(join(commonDir, "refs", "heads", bname)) &&
+            !existsSync(join(commonDir, "refs", "tags", bname)) &&
+            !existsSync(join(commonDir, "refs", "remotes", bname)) &&
+            !existsSync(join(commonDir, "refs", bname))
+          ) {
+            let packedAmbiguous = false;
+            const packedPath = join(commonDir, "packed-refs");
+            if (isFile(packedPath)) {
+              try {
+                const packed = readFileSync(packedPath, "utf-8");
+                packedAmbiguous =
+                  packed.includes(` refs/tags/${bname}`) ||
+                  packed.includes(` refs/remotes/${bname}`) ||
+                  packed.includes(` refs/${bname}`);
+              } catch {
+                packedAmbiguous = true;
+              }
+            }
+            if (!packedAmbiguous) {
+              raw = bname;
+              resolved = true;
+            }
+          }
+        } else if (/^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(headLine)) {
+          raw = "HEAD";
+          resolved = true;
+        }
+      }
+    }
+  }
+  if (!resolved) {
+    const r = spawnSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+      cwd,
+      env,
+      encoding: "utf-8",
+      timeout: 10_000,
+    });
+    raw = r.status === 0 ? (r.stdout || "").trim() : "";
+  }
+  return sanitizeSlug(raw.replace(/\//g, "-")) || "unknown";
 }
 
 /** Current git branch, or undefined on detached HEAD / outside a repo. */

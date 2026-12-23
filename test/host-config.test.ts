@@ -628,9 +628,8 @@ describe('host config correctness', () => {
     expect(factory.frontmatter.conditionalFields![0].add).toEqual({ 'disable-model-invocation': true });
   });
 
-  test('codex restores outside-review resolvers while retaining the Review Army restriction', () => {
-    expect(codex.suppressedResolvers).toContain('REVIEW_ARMY');
-    for (const resolver of ['CODEX_SECOND_OPINION', 'ADVERSARIAL_STEP', 'CODEX_PLAN_REVIEW', 'CODEX_DOC_REVIEW', 'DESIGN_OUTSIDE_VOICES']) {
+  test('codex renders both code reviewers', () => {
+    for (const resolver of ['REVIEW_ARMY', 'CODEX_SECOND_OPINION', 'ADVERSARIAL_STEP', 'CODEX_PLAN_REVIEW', 'CODEX_DOC_REVIEW', 'DESIGN_OUTSIDE_VOICES']) {
       expect(codex.suppressedResolvers).not.toContain(resolver);
     }
   });
@@ -946,8 +945,10 @@ describe('Gemini CLI host render', () => {
       expect(md).not.toContain('.codex/skills');
       expect(md).not.toContain('antigravity-cli/skills');
     }
-    expect(read('gstack-review')).toContain('GSTACK_ROOT=~/.gemini/skills/gstack');
-    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'full-workflow.md'), 'utf8')).toContain('_r=~/.gemini/skills/gstack');
+    expect(read('gstack-review')).toContain('_d=.gemini/skills/gstack');
+    expect(read('gstack-review')).toContain('GSTACK_ROOT=~/$_d');
+    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'full-workflow.md'), 'utf8')).toContain('_d=.gemini/skills/gstack');
+    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'full-workflow.md'), 'utf8')).toContain('_r=~/$_d');
     expect(read('gstack-upgrade')).toContain('$HOME/.gemini/skills/gstack/.source-path');
     expect(read('gstack-upgrade')).toContain('./setup --host gemini --refresh-registered');
   });

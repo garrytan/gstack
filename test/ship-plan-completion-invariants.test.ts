@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { ACCEPTANCE_EDITED, generatePlanCompletionAuditReview, generatePlanCompletionAuditShip, generatePlanCompletionGateShip, generatePlanVerificationExec } from '../scripts/resolvers/plan-gates';
 import { HOST_PATHS } from '../scripts/resolvers/types';
+import { CAPY_LAUNCH_MARKERS } from '../scripts/lib/shard-engine';
 import { between, expectAbsent, expectMentions, expectOrdered, expectTokens } from './helpers/prompt-structure';
 
 const SHIP_DIR = path.join(__dirname, '..', 'ship');
@@ -227,7 +228,9 @@ test('push idempotency requires the live remote SHA and fails closed on transpor
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-push-state-'));
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-push-root-'));
   fs.writeFileSync(path.join(state, '.redact-prepush-prompted'), '');
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GSTACK_STATE_ROOT: state, GSTACK_HOME: state,
+  const ambient: NodeJS.ProcessEnv = { ...process.env };
+  for (const name of CAPY_LAUNCH_MARKERS) delete ambient[name];
+  const env = { ...ambient, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GSTACK_STATE_ROOT: state, GSTACK_HOME: state,
     GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
     GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' };
   const git = (...args: string[]) => {

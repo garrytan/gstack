@@ -107,8 +107,8 @@
       "status": "passed",
       "exitCode": 0,
       "elapsedMs": 50,
-      "executedTests": 3,
-      "skippedTests": 3,
+      "executedTests": 2,
+      "skippedTests": 2,
       "budget": {
         "timeoutMs": 1800000,
         "source": "default",

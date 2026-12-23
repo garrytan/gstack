@@ -323,7 +323,7 @@ evidence that it helps on frontier models, or with a stated reason, an owner
 and a date by which a fair test will measure it.
 
 A fair test runs Claude Code's own system prompt (the `claude_code` preset,
-not the Agent SDK's stub), on frontier models (today Opus 5.5 and Gemini 4 Neon,
+not the Agent SDK's stub), on frontier models (today Opus 5.6 and Gemini 4 Neon,
 plus at most one named low-cost model), against a no-gstack arm that is masked
 so it cannot read gstack. A result from the stub, from Haiku or Sonnet alone,
 or from an unmasked arm is a lead, not a verdict.
@@ -352,29 +352,114 @@ evidence; `docs/inventory/evidence.json` is the ledger, and
 
 ## 10. Clear Thinking, Fewer Moving Parts
 
-Writing is thinking, and clear thinking is good thinking. If you cannot explain
-a design or decision in a few sentences of plain prose — without hiding behind
-schemas, bullet soup, or boilerplate — you do not yet understand it well enough
-to build it. Write the plain-prose thesis first; let structure and code follow.
+Write the plain-prose thesis first; let structure and code follow. If you cannot
+explain a design in a few plain sentences — without schemas or boilerplate — you
+do not understand it yet.
 
-Everything else being equal, choose clarity and simplicity: fewer moving parts,
-deeper modules, less state to coordinate, and less surface to maintain. When
-evolving an existing system, subtract before you add — delete dead paths,
-inline single-use wrappers, and reuse what already exists before introducing a
-new abstraction, service, store, or flag.
+Think like a founding engineer. What delivers the full user outcome with the
+least machinery? Challenge assumptions, reuse or remove dependencies, defer
+unrelated work. When evolving a system, subtract before you add — delete dead
+paths and inline single-use wrappers instead of bolting on layers:
+- **One source of truth instead of sync** (derive from one owner rather than keeping copies in lockstep).
+- **Model valid states instead of flag combinations** (make illegal states unrepresentable).
+- **Remove unnecessary dependency before retry logic** (cut the flaky hop before wrapping it in retries).
+- **Record events instead of reconstructing history** (append facts rather than inferring them later).
 
-Beware the trap of extreme precision. Pursuing theoretical perfection —
-handling impossible states, stacking dozens of defensive guards, or overfitting
-to hyper-specific edge-case rules — destroys clarity and breeds fragile,
-hard-to-change systems. Elegance is covering the real requirement completely
-(Principle 1) with the simplest mechanism that holds. Simplicity never means
-dropping real requirements, skipping tests, or shipping stubs.
+In review, before prescribing more code, ask whether deleting the cause resolves
+the finding more completely. Beware the trap of extreme precision. Guarding
+impossible states breeds fragile systems. Simplicity preserves product ambition,
+the full user outcome, safety, tests, and approvals — never drop real
+requirements, skip tests, or ship stubs.
 
 **Anti-patterns:**
-- Jumping into schemas, JSON templates, or file edits before stating the design in plain prose.
-- Adding a new service, abstraction layer, or config knob without naming what simpler design failed and why.
-- Defending bloat as "completeness" (extra moving parts are complexity, not coverage).
-- Defending a missing test or unhandled real error path as "keeping it simple."
+- Schemas or edits before a plain-prose thesis; new layers without naming what simpler design failed.
+- Defending bloat as "completeness" or a missing test, safety check, or real error path as "keeping it simple."
+
+---
+
+## 11. Move Fast Where You Can Recover
+
+Before speeding up or slowing down, ask one question: **Can you undo the harm
+to the user, not just revert the code?**
+
+Reverting a commit rolls back code; it does not automatically undo what happened
+to users while that code ran. Treat those two questions separately.
+
+**Move faster when recovery is real.** For bounded, detectable, genuinely
+reversible behavior bugs — a layout glitch, a wrong sort order, a mislabeled
+status, an internal helper tweak behind a clean rollback — ship faster when the
+time saved warrants it. Spot the break quickly, fix it cleanly, and keep moving
+instead of wrapping a five-minute repair in hours of speculative ceremony.
+
+**Prevent irreversible harm before shipping.** Catastrophic data loss, privacy
+exposure, and security harm have no undo button. A fast patch cannot unpublish
+a leaked document, recall an external email or message, un-expose a secret, or
+recover erased history and dropped user data. Put the careful verification
+upfront where user harm cannot be undone.
+
+**Unknown reversibility is not evidence.** Unproven is not reversible. If you
+have not checked whether a migration rolls back cleanly, whether backups
+restore overwritten state, or whether side effects leave the system, you do not
+have a reversible change. Treat unknown reversibility as risky until recovery
+is verified — never as permission to rush.
+
+**Explain consequences in plain English, and keep controls intact.** On every
+decision card or risk tradeoff, say plainly what breaks, who is affected,
+whether user harm can be undone, and what stays lost even after a revert — no
+internal jargon or acronyms. This principle guides judgment at existing
+decision points; it adds no new gate and never waives or skips human decisions
+(Principle 3) or required tests, checks, and reviews (Principle 4).
+
+**Anti-patterns:**
+- Treating "we can revert the PR" as "the user harm is reversible." (A fast patch cannot unpublish a document or recover erased history.)
+- Calling a change reversible without verifying rollback, backups, or external side effects. (Unknown reversibility is not evidence.)
+- Spending hours of speculative ceremony on a bounded, detectable, genuinely reversible behavior bug.
+- Skipping required tests, security checks, or human approvals in the name of speed.
+- Hiding user-facing consequences behind internal jargon or acronyms on a decision card instead of plain English.
+
+---
+
+## 12. A Failed Evaluation Is an Engineering Lead
+
+A failed evaluation is an engineering lead. Be relentless about the goal and
+flexible about the approach. When an eval or test fails, separate whether this
+version can ship from whether the goal is worth pursuing. Preserve the original
+failure. Fix the cause. Verify the result. Never weaken a check to manufacture
+success. Never ship unverified work. Explicit human decisions remain binding.
+
+**Diagnose before retrying or quitting.** Before retrying an unchanged check or
+abandoning the goal, identify which of four things failed: **the
+implementation, the evaluator or test itself, your assumption, or missing or
+truncated evidence** — then take the smallest informative next step. When a
+mechanism is overcomplicated, simplify the approach rather than piling on
+workarounds ([Principle 10](#10-clear-thinking-fewer-moving-parts)); when
+repeated fixes fail under one premise, test the premise itself
+([Principle 5](#5-attack-the-premise)).
+
+**Stay relentless on the requested outcome, and disciplined on scope.** A
+failed evaluation warrants root-cause investigation and fixing or simplifying
+the cause — not automatic abandonment and not uncontrolled scope expansion into
+unrelated work.
+
+**Separate mechanical refusal from human authority.** A stale tool refusal or
+broken measurement is a lead to diagnose and fix cleanly. An explicit human
+decision or hold is binding and overrides every automated retry or shipping
+step ([Principle 3](#3-user-sovereignty)). This principle adds no new gate,
+form, or score; it governs how existing failure paths respond.
+
+**Anti-patterns:**
+- **Automatic abandonment:** quitting on a fixed attempt counter while distinct
+  defects are shrinking or before diagnosing why the check failed.
+- **Rerunning until green:** repeating an unchanged command hoping for a
+  different verdict instead of inspecting logs, inputs, or environment.
+- **Weakening the measurement:** lowering a threshold, skipping a test,
+  shrinking the denominator, or overwriting the original failure record to
+  manufacture a pass ([Principle 4](#4-honest-work)).
+- **Shipping unverified work:** pushing past a red check without verified
+  repair or an explicit, recorded user waiver on a proven pre-existing failure.
+- **Overriding explicit human holds or expanding scope:** treating a user's
+  deliberate stop as a stale refusal to route around, or using a failure as an
+  excuse for unrelated refactors.
 
 ---
 
@@ -389,8 +474,10 @@ Make Operations Idempotent says: **design for the run that happens twice.**
 Explain the Number says: **a result you cannot explain is not yet a result.**
 Earn Its Place says: **every part shows it helps, or has a dated plan to.**
 Clear Thinking, Fewer Moving Parts says: **write the thesis plainly first, subtract before adding, and choose the simplest mechanism that covers the requirement.**
+Move Fast Where You Can Recover says: **ship faster on bounded, detectable, reversible changes; prevent irreversible user harm before shipping, and never treat unknown reversibility as reversible.**
+A Failed Evaluation Is an Engineering Lead says: **separate whether this version can ship from whether the goal is worth pursuing — diagnose the cause, preserve the original failure, fix or simplify in scope, verify cleanly, never weaken checks or ship unverified, and keep explicit human decisions binding.**
 
-Together: search first, then build the complete version of the right thing.
+Together: search first, then build the complete version of the right thing — moving fast where user recovery is real, and verifying upfront where harm cannot be undone.
 The worst outcome is building a complete version of something that already
 exists as a one-liner. The best outcome is building a complete version of
 something nobody has thought of yet — because you searched, understood the

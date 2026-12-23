@@ -20,12 +20,10 @@ export type EscalationProviderMode =
   | 'openai_google'
   | 'google_only';
 
-export const MAX_ESCALATION_HOPS = 2 as const;
-export const ESCALATION_CAP_MIN_USD = 25 as const;
-export const ESCALATION_CAP_MAX_USD = 100 as const;
-export const ESCALATION_AUDIT_BUDGET_USD = 5 as const;
-export const TOKEN_STALL_THRESHOLD = 150_000_000 as const;
-export const RUNTIME_STALL_HOURS_THRESHOLD = 2 as const;
+export const MAX_ESCALATION_HOPS: number | null = null;
+export const ESCALATION_CAP_MIN_USD = 0;
+export const ESCALATION_CAP_MAX_USD = Number.POSITIVE_INFINITY;
+export const ESCALATION_AUDIT_BUDGET_USD: number | null = null;
 export const CONSECUTIVE_FAILURE_THRESHOLD = 2 as const;
 export const CROSS_SYSTEM_FILE_THRESHOLD = 10 as const;
 
@@ -89,9 +87,9 @@ export interface EscalationDecision {
   review_model: string | null;
   review_model_id: string | null;
   review_cross_family: boolean;
-  cap_usd: number;
-  audit_budget_usd: number;
-  max_hops: typeof MAX_ESCALATION_HOPS;
+  cap_usd: number | null;
+  audit_budget_usd: number | null;
+  max_hops: number | null;
   hops: number;
   next_hops: number;
   tag: EscalationTag;
@@ -322,7 +320,6 @@ export function selectEscalationModels(
     mode = 'claude_only';
     auditEntries = [fable];
     buildEntry = fable;
-    strictScopeCap = true;
   } else if (hasOpenAI) {
     mode = 'codex_only';
     auditEntries = [astra];
@@ -410,14 +407,6 @@ function collectTriggers(input: EscalationInput, isParticleBuilder: boolean): Tr
   if ((input.firstUseFailures ?? 0) >= CONSECUTIVE_FAILURE_THRESHOLD) {
     add('tier2_midflight', 'broken', 'first_use_failures');
   }
-  if (!input.greenRepro) {
-    if ((input.ownTokens ?? 0) >= TOKEN_STALL_THRESHOLD) {
-      add('tier2_midflight', 'broken', 'token_stall');
-    }
-    if ((input.workingHours ?? 0) > RUNTIME_STALL_HOURS_THRESHOLD) {
-      add('tier2_midflight', 'broken', 'runtime_stall');
-    }
-  }
 
   if (input.redMain || input.prod || input.p0) {
     add('tier1_preflight', 'mission-critical', 'risk_surface:prod_p0_red_main');
@@ -470,18 +459,6 @@ function collectTriggers(input: EscalationInput, isParticleBuilder: boolean): Tr
   }
 
   return matches;
-}
-
-function defaultCapUsd(tag: Exclude<EscalationTag, null>, strictScopeCap: boolean): number {
-  if (strictScopeCap) return tag === 'escalated:hard' ? 25 : 50;
-  if (tag === 'escalated:mission-critical') return 100;
-  if (tag === 'escalated:broken') return 75;
-  return 50;
-}
-
-function clampCapUsd(capUsd: number): number {
-  const floored = Math.floor(capUsd * 100) / 100;
-  return Math.min(ESCALATION_CAP_MAX_USD, Math.max(ESCALATION_CAP_MIN_USD, floored));
 }
 
 function inferProviderFromModel(rawModel: string | undefined): BuilderProvider | undefined {
@@ -547,8 +524,8 @@ function noEscalation(reason: string, hops: number, plan: EscalationRolePlan): E
     review_model: null,
     review_model_id: null,
     review_cross_family: false,
-    cap_usd: 0,
-    audit_budget_usd: 0,
+    cap_usd: null,
+    audit_budget_usd: null,
     max_hops: MAX_ESCALATION_HOPS,
     hops,
     next_hops: hops,
@@ -563,6 +540,9 @@ export function classifyEscalation(
   input: EscalationInput,
   opts: { env?: StateRootEnv; platform?: NodeJS.Platform; config?: ModelPolicyConfig } = {},
 ): EscalationDecision {
+  if (input.capUsd !== undefined && (!Number.isFinite(input.capUsd) || input.capUsd < 0)) {
+    throw new RangeError('cap_usd must be a non-negative finite number');
+  }
   const env = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
   const hops = Math.max(0, Math.floor(input.hops ?? 0));
@@ -582,10 +562,6 @@ export function classifyEscalation(
 
   if (!explicitProviders && detectedProviders.length === 0) {
     return noEscalation('custom_provider_endpoint', hops, rolePlan);
-  }
-
-  if (hops >= MAX_ESCALATION_HOPS) {
-    return noEscalation('max_hops_reached', hops, rolePlan);
   }
 
   const hasInputs = Boolean(
@@ -623,8 +599,8 @@ export function classifyEscalation(
   const primary = matches.find(m => m.tier === tier) ?? matches[0];
   const triggers = matches.map(m => m.name);
   const capUsd = input.capUsd !== undefined
-    ? clampCapUsd(input.capUsd)
-    : defaultCapUsd(tag, rolePlan.strict_scope_cap);
+    ? (Number.isFinite(input.capUsd * 100) ? Math.floor(input.capUsd * 100) / 100 : input.capUsd)
+    : null;
 
   return {
     tier,
@@ -645,7 +621,7 @@ export function classifyEscalation(
     audit_budget_usd: ESCALATION_AUDIT_BUDGET_USD,
     max_hops: MAX_ESCALATION_HOPS,
     hops,
-    next_hops: Math.min(MAX_ESCALATION_HOPS, hops + 1),
+    next_hops: hops + 1,
     tag,
     reason: `${tier}:${primary.name}`,
     provider_mode: rolePlan.provider_mode,
@@ -749,10 +725,8 @@ export function parseEscalationJson(raw: string): EscalationInput {
   const hoursRaw = asNumber(obj.workingHours ?? obj.working_hours ?? obj.elapsedHours ?? obj.elapsed_hours, 'working_hours');
   const workingHours = hoursRaw ?? (minutes !== undefined ? minutes / 60 : undefined);
 
-  const capUsd = asNumber(obj.capUsd ?? obj.cap_usd, 'cap_usd');
-  if (capUsd !== undefined && (capUsd < ESCALATION_CAP_MIN_USD || capUsd > ESCALATION_CAP_MAX_USD)) {
-    throw new Error(`cap_usd must be between ${ESCALATION_CAP_MIN_USD} and ${ESCALATION_CAP_MAX_USD}`);
-  }
+  const rawCapUsd = 'capUsd' in obj ? obj.capUsd : obj.cap_usd;
+  const capUsd = rawCapUsd === null ? undefined : asNumber(rawCapUsd, 'cap_usd');
   let model: string | undefined;
   if (obj.model !== undefined) {
     if (typeof obj.model !== 'string' || !obj.model.trim()) throw new Error('model must be a non-empty string');

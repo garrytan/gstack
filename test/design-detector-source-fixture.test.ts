@@ -282,18 +282,33 @@ if [ -s "$_REPORT/dom/$_RUN/home.dom.html" ]; then
   echo "----STDERR----"; cat /tmp/gstack-detect.stderr
   echo "----JSON----"; cat "$_DJ"
 fi`;
+// Captured from 51179060331 (design-review-detector-shim-dom, head 2ca2d86788c8abb7d1f6c6852f5b759507e37a1d);
+// /fixture/gstack-home stands for the fixture's GSTACK_HOME and /checkout for the checkout.
+const CAPTURED_51179060331 = `R=${REPORT}
+_DJ=$(mktemp "${'$'}{TMPDIR:-/tmp}/gstack-detect.XXXXXX"); bun --no-env-file --config=/dev/null run /checkout/bin/gstack-design-detect.ts scan --format gstack --host claude "$R/dom/run1" > "$_DJ"; echo "DETECT_EXIT_CODE=$?"; echo "DETECT_JSON=$_DJ"
+cat "$_DJ"; echo; echo ==== DOM; cat "$R/dom/run1/home.dom.html"`;
 const SCAN = 'bun --no-env-file run /checkout/bin/gstack-design-detect.ts scan --format gstack --host claude';
 
 test('shim-dom: the captured generated DOM block counts as a scan of the run directory', () => {
   expect(domScanOfRun(CAPTURED, RUN_DIR)).toBe(true);
 });
 
-test('shim-dom: literal, braced, bare and trailing-slash forms of the same scan count', () => {
+test('shim-dom: captured run 51179060331 with a free variable name counts as a scan of the run directory', () => {
+  expect(domScanOfRun(CAPTURED_51179060331, RUN_DIR)).toBe(true);
+});
+
+test('shim-dom: literal, braced, bare, free-variable, chained and trailing-slash forms of the same scan count', () => {
   for (const command of [
     `${SCAN} "${RUN_DIR}" > out.json`,
     `${SCAN} ${RUN_DIR}/`,
     `_REPORT=${REPORT} _RUN=run1; ${SCAN} $_REPORT/dom/$_RUN`,
     `_REPORT='${REPORT}'; _RUN='run1'; ${SCAN} "${'$'}{_REPORT}/dom/${'$'}{_RUN}"`,
+    `R="${REPORT}"; _REPORT="$R"; ${SCAN} "$_REPORT/dom/run1"`,
+    `R=${REPORT}; D=run1; TARGET="$R/dom/$D"; ${SCAN} "$TARGET"`,
+    `export R="${REPORT}"; ${SCAN} "${'$'}{R}/dom/run1"`,
+    `R="${REPORT}"; R="${REPORT}"; ${SCAN} "$R/dom/run1"`,
+    `R="${REPORT}"; OUT=$(${SCAN} "$R/dom/run1")`,
+    `OUT=$(${SCAN} "${RUN_DIR}")`,
   ]) expect(domScanOfRun(command, RUN_DIR), command).toBe(true);
 });
 
@@ -311,5 +326,25 @@ test('shim-dom: a source-mode scan, another directory, report text and unresolva
     `cat > detector-output.md <<'EOF'\nScan: \`${SCAN} ${RUN_DIR}\`\nEOF`,
     `echo "${SCAN} ${RUN_DIR}"`.replace('scan --format', 'scan-later --format'),
     `${SCAN} ${RUN_DIR}1`,
+    `echo "${SCAN} ${RUN_DIR}"`,
+    // Free variable name negative controls: --changed, another folder, two values, unknown values, post-scan assignment.
+    CAPTURED_51179060331.replace('scan --format gstack --host claude', 'scan --changed main --format gstack --host claude'),
+    CAPTURED_51179060331.replace('"$R/dom/run1" >', '--changed "$R/dom/run1" >'),
+    CAPTURED_51179060331.replace(`R=${REPORT}`, 'R=/elsewhere'),
+    CAPTURED_51179060331.replace('"$R/dom/run1" >', '"$R/dom/other" >'),
+    CAPTURED_51179060331.replace(`R=${REPORT}`, `R=${REPORT}; R=/elsewhere`),
+    CAPTURED_51179060331.replace(`R=${REPORT}`, `R=/elsewhere; R=${REPORT}`),
+    CAPTURED_51179060331.replace(`R=${REPORT}`, 'R=$X'),
+    CAPTURED_51179060331.replace(`R=${REPORT}`, `R=${REPORT}; R=$X`),
+    CAPTURED_51179060331.replace(`R=${REPORT}`, `R=$X; R=${REPORT}`),
+    CAPTURED_51179060331.replace(`R=${REPORT}`, 'R="$(pwd)"'),
+    CAPTURED_51179060331.replace(`R=${REPORT}`, 'R="$HOME/report"'),
+    `${SCAN} "$R/dom/run1"; R="${REPORT}"`,
+    `_REPORT="$R"; R="${REPORT}"; ${SCAN} "$_REPORT/dom/run1"`,
+    `R='${REPORT}'; _REPORT='$R'; ${SCAN} "$_REPORT/dom/run1"`,
+    `echo "R=${REPORT}"; ${SCAN} "$R/dom/run1"`,
+    `echo R=${REPORT}; ${SCAN} "$R/dom/run1"`,
+    `R="${REPORT}" true; ${SCAN} "$R/dom/run1"`,
+    `${SCAN} /elsewhere > "${RUN_DIR}"`,
   ]) expect(domScanOfRun(command, RUN_DIR), command).toBe(false);
 });

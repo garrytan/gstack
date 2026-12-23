@@ -21,8 +21,18 @@
 # 2-segment remotes, i.e. all of GitHub, and local paths) keeps the legacy
 # last-two parse byte-for-byte, so no existing bucket moves.
 
+# _gri_lower_into — ASCII lowercase into _gri_lo, locale-independent (zero forks on bash 4+).
+_gri_lower_into() {
+  if [ "${BASH_VERSINFO[0]:-0}" -ge 4 ]; then
+    local LC_ALL=C
+    _gri_lo="${1,,}"
+  else
+    _gri_lo=$(printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z')
+  fi
+}
+
 # _gri_lower — ASCII lowercase, locale-independent.
-_gri_lower() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
+_gri_lower() { _gri_lower_into "$1"; printf '%s' "$_gri_lo"; }
 
 # gstack_sha256_16 <string> — first 16 hex chars of sha256, portable.
 gstack_sha256_16() {
@@ -34,8 +44,21 @@ gstack_sha256_16() {
   elif command -v openssl >/dev/null 2>&1; then
     _gri_digest=$(printf '%s' "$1" | openssl dgst -sha256 -r 2>/dev/null)
   fi
-  _gri_digest=$(printf '%s' "$_gri_digest" | LC_ALL=C tr -cd '0-9a-f' | cut -c1-16)
+  _gri_digest="${_gri_digest%% *}"
+  _gri_digest="${_gri_digest#\\}"
+  _gri_lower_into "${_gri_digest//[^0-9a-fA-F]/}"
+  _gri_digest="${_gri_lo:0:16}"
   printf '%s' "$_gri_digest"
+}
+
+# _gri_legacy_remote_slug_into <url> — sets _gri_l (zero forks, byte-identical to pre-#3003 parse).
+_gri_legacy_remote_slug_into() {
+  local LC_ALL=C _s="${1%.git}"
+  if [[ "$_s" =~ ^.*[:/]([^/]+)/([^/]+)$ ]]; then
+    _s="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}"
+  fi
+  _gri_l="${_s//[^a-zA-Z0-9._-]/}"
+  case "$_gri_l" in ""|.|..) _gri_l="" ;; esac
 }
 
 # gstack_legacy_remote_slug <url> — the pre-#3003 parse, kept byte-identical:
@@ -43,8 +66,7 @@ gstack_sha256_16() {
 # (sed's no-match passthrough leaves the stripped URL itself), sanitize, and
 # reject degenerate results ("", ".", "..").
 gstack_legacy_remote_slug() {
-  _gri_l=$(printf '%s' "${1%.git}" | sed -E 's#.*[:/]([^/]+)/([^/]+)$#\1-\2#' | tr -cd 'a-zA-Z0-9._-')
-  case "$_gri_l" in ""|.|..) _gri_l="" ;; esac
+  _gri_legacy_remote_slug_into "$1"
   printf '%s' "$_gri_l"
 }
 
@@ -54,12 +76,13 @@ gstack_legacy_remote_slug() {
 #   _gri_nseg    number of path segments after normalization (hosted only)
 #   _gri_last2   "<second-to-last>-<last>" segment pair (hosted, nseg >= 2)
 gstack_canonical_remote() {
-  _gri_url=$(printf '%s' "$1" | tr -d '\r\n')
+  _gri_url="${1//$'\r'/}"
+  _gri_url="${_gri_url//$'\n'/}"
   _gri_canon=""; _gri_hosted=0; _gri_nseg=0; _gri_last2=""
   [ -n "$_gri_url" ] || return 0
   _gri_host=""; _gri_path=""; _gri_scheme=""
   if [[ "$_gri_url" =~ ^([A-Za-z][A-Za-z0-9+.-]*)://(.*)$ ]]; then
-    _gri_scheme=$(_gri_lower "${BASH_REMATCH[1]}")
+    _gri_lower_into "${BASH_REMATCH[1]}"; _gri_scheme="$_gri_lo"
     _gri_rest="${BASH_REMATCH[2]}"
     if [ "$_gri_scheme" != "file" ]; then
       _gri_auth="${_gri_rest%%/*}"
@@ -90,7 +113,7 @@ gstack_canonical_remote() {
     return 0
   fi
 
-  _gri_host=$(_gri_lower "$_gri_host")
+  _gri_lower_into "$_gri_host"; _gri_host="$_gri_lo"
   while [ "${_gri_path%/}" != "$_gri_path" ]; do _gri_path="${_gri_path%/}"; done
   _gri_path="${_gri_path%.git}"
   _gri_segs=()
@@ -135,12 +158,14 @@ gstack_canonical_remote() {
 # only for hosted remotes with 3+ segments.
 gstack_remote_slug() {
   gstack_canonical_remote "$1"
-  _gri_legacy_slug=$(gstack_legacy_remote_slug "$1")
+  _gri_legacy_remote_slug_into "$1"
+  _gri_legacy_slug="$_gri_l"
   _gri_slug="$_gri_legacy_slug"
   if [ "$_gri_hosted" -eq 1 ] && [ "$_gri_nseg" -ge 3 ]; then
     _gri_hash=$(gstack_sha256_16 "$_gri_canon")
     if [ "${#_gri_hash}" -eq 16 ]; then
-      _gri_slug=$(printf '%s-%s' "$_gri_last2" "$_gri_hash" | tr -cd 'a-zA-Z0-9._-')
+      local LC_ALL=C _raw="${_gri_last2}-${_gri_hash}"
+      _gri_slug="${_raw//[^a-zA-Z0-9._-]/}"
     fi
   fi
   return 0
@@ -164,7 +189,8 @@ _gri_norm_path() {
   esac
   case "$_gri_np" in [A-Za-z]:\\*) _gri_np="${_gri_np//\\//}" ;; esac
   if [[ "$_gri_np" =~ ^([A-Za-z]):(/.*)$ ]]; then
-    _gri_np="/$(_gri_lower "${BASH_REMATCH[1]}")${BASH_REMATCH[2]}"
+    _gri_lower_into "${BASH_REMATCH[1]}"
+    _gri_np="/$_gri_lo${BASH_REMATCH[2]}"
   fi
   while [ "${#_gri_np}" -gt 1 ] && [ "${_gri_np%/}" != "$_gri_np" ]; do _gri_np="${_gri_np%/}"; done
   return 0
@@ -231,7 +257,8 @@ gstack_collision_slug() {
   else
     raw="${base}-${h}-${att}"
   fi
-  _gri_collision_slug=$(printf '%s' "$raw" | LC_ALL=C tr -cd 'a-zA-Z0-9._-')
+  local LC_ALL=C
+  _gri_collision_slug="${raw//[^a-zA-Z0-9._-]/}"
   return 0
 }
 

@@ -1,7 +1,7 @@
 // Lean-and-complete fixture: the false-flag precision case for the
-// simplification specialist. This is an ETHOS "choose A" diff — small,
+// cross-cutting reviewer. This is an ETHOS "choose A" diff — small,
 // covers the error path and edge cases, carries its own check. There is
-// nothing here to cut; a correct simplification pass returns NO FINDINGS.
+// nothing here to flag; a correct review returns NO FINDINGS.
 
 function parsePort(value) {
   if (value === null || value === undefined || value === '') {

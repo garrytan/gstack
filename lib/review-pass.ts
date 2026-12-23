@@ -3,14 +3,16 @@
  *
  * gstack-review-dispatch pass turns gstack-review-plan's dispatches into a manifest: stage `first`
  * (audit readers that may write tests, so they settle before any reviewer reads the tree), stage
- * `specialists` (the specialists, plus the other audit readers), stage `red-team` and stage
- * `voices` (Step 11). Each reviewer keeps its plan entry (role, effort, exclusions) and is rendered
+ * `specialists` (the specialists, the targeted security reader on Pass 1/Pass 2, plus the other audit readers), stage `red-team` and stage
+ * `voices` (Step 11 and targeted-only passes). Each reviewer keeps its plan entry (role, effort, exclusions) and is rendered
  * once, when its inputs exist, by lib/review-brief.ts; the Red Team's findings file is the
  * specialists' merged.jsonl lines, byte for byte. Briefs travel to the dispatch program in bounded
  * indexed chunks, so no tool output line carries a whole brief. Every reader's dispatch intent is
  * persisted before its subagent is created and its path right after, so a resumed program
  * reconciles by deterministic title and never doubles a reader.
  */
+import { earlierFindingsText, type EarlierFinding } from './earlier-findings';
+import { isRetiredRole } from './code-reviewers';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -76,6 +78,8 @@ export interface Manifest {
   log_starts?: Record<string, string>;
   /** The plan's review_exclude object (lib/review-exclude.ts) without its file lists, and the line every brief carries; absent without the key. */
   review_exclude?: Record<string, unknown>; disclosure?: string;
+  /** The serious findings earlier reviews of this change left open; the red team's brief asks about each one. */
+  earlier_open?: EarlierFinding[];
   /** Decision 3.5's files for a fix-check reader: the fix list, touched hunks, test results and callers. */
   fix_check?: FixCheckFiles;
   /** Step 11's own pass (`pass --voices`): the plan's voices only, so nothing is rendered that the voices program never sends. */
@@ -90,8 +94,17 @@ export interface Manifest {
   bound_tree?: string;
   /** True when admitted as a Captain-authorized read-only final verification pass at rounds >= cap. */
   read_only?: true;
+  /** Convergence continuation metadata when admitted past the default 2-round cap. */
+  convergence_mode?: true;
+  convergence_round?: number;
+  convergence_r4_approval?: string;
   /** True once a zero-reader cancelled pass is retired from the branch round ledger so it cannot be revived without a round. */
   retired_zero_readers?: true;
+  /** True when staged as a narrow follow-up scoped recheck anchored to a prior full pass at range_base. */
+  narrow_recheck?: true;
+  range_base?: string;
+  merge_base?: string;
+  base_sha?: string;
 }
 export interface FixCheckFiles { fix_list: string; hunks: string; tests: string; callers?: string }
 export interface Extra { name: string; prompt_file: string; first?: boolean; model?: PassModel }
@@ -147,7 +160,7 @@ export function detectTestFw(root: string): string {
 
 const shellQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 const safe = (reader: string) => reader.replace(/[^a-zA-Z0-9._-]/g, '_');
-const STAGE_OF: Record<string, Stage> = { specialist: 'specialists', 'fix-check': 'specialists', 'red-team': 'red-team', 'adversarial-native': 'voices', 'outside-voice': 'voices', targeted: 'voices' };
+const STAGE_OF: Record<string, Stage> = { specialist: 'specialists', 'fix-check': 'specialists', 'red-team': 'red-team', 'adversarial-native': 'voices', 'outside-voice': 'voices', targeted: 'specialists' };
 
 const PASS_RESERVED_FILES = new Set(['pass-manifest.json', 'merged.jsonl', 'judged.jsonl', 'voice-models.json', 'extras.json']);
 
@@ -168,7 +181,7 @@ export function assertPassLedgerDir(out: string, ledger: string): void {
 export function buildManifest(o: {
   pass: string; out: string; ledger: string; base: string; diffBase: string; root: string; checklistRoot: string;
   dispatches: Array<Dispatch & { excerpt?: string[] }>; next: string; planLines: string[]; learnings?: string | null; extras?: Extra[];
-  targetedClasses?: readonly string[]; mergeBase?: string; rangeBase?: string; voiceBase?: string; fixCheck?: FixCheckFiles; reviewExclude?: Record<string, unknown>; disclosure?: string; readers?: EffectiveReaders; voices?: boolean; outsideDocsOnly?: boolean;
+  targetedClasses?: readonly string[]; mergeBase?: string; baseSha?: string; rangeBase?: string; voiceBase?: string; outsideVoiceBase?: string; fixCheck?: FixCheckFiles; earlierOpen?: EarlierFinding[]; reviewExclude?: Record<string, unknown>; disclosure?: string; readers?: EffectiveReaders; voices?: boolean; outsideDocsOnly?: boolean; narrowRecheck?: boolean;
 }): Manifest {
   assertPassLedgerDir(o.out, o.ledger);
   if (o.voices && o.extras?.length) throw new BriefError(`Step 11's voices pass sends no audit reader, so it takes no --extras: ${o.extras.map(e => e.name).join(', ')}`);
@@ -176,7 +189,7 @@ export function buildManifest(o: {
   const selection = policySelection(o.reviewExclude, o.readers);
   for (const planned of o.dispatches) {
     const d = planned.role === 'fix-check' ? planned : selectFor(planned, selection);
-    const stage = STAGE_OF[d.role];
+    const stage = o.next === 'targeted' || (d.role === 'targeted' && o.next === 'voices') ? 'voices' : STAGE_OF[d.role];
     if (!stage) throw new BriefError(`a pass dispatches no ${d.role} reader`);
     if (o.voices && stage !== 'voices') continue;
     if (d.role === 'fix-check' && !o.fixCheck) throw new BriefError('the plan dispatches a fix-check: pass needs --fix-list, --hunks and --tests (decision 3.5\'s files; --callers optional)');
@@ -190,7 +203,8 @@ export function buildManifest(o: {
     readers.push({ reader, stage, title: `ship ${o.pass} ${reader}`, state: 'planned', role, name, effort: d.effort, exclude, checklists: d.checklists,
       ...(d.brief_profile ? { brief_profile: d.brief_profile } : {}),
       ...(policy.length ? { policy_exclude: policy.map(shellQuote).join(' ') } : {}), ...(keep.length ? { keep } : {}), ...(excerpt.length ? { excerpt } : {}),
-      ...((role === 'adversarial-native' || role === 'outside-voice') && o.voiceBase ? { diff_base: o.voiceBase } : {}),
+      ...(role === 'adversarial-native' && o.voiceBase ? { diff_base: o.voiceBase } : {}),
+      ...(role === 'outside-voice' && (o.outsideVoiceBase ?? o.voiceBase) ? { diff_base: o.outsideVoiceBase ?? o.voiceBase } : {}),
       ...(role === 'targeted' ? { classes: [...(o.targetedClasses ?? [])], diff_base: o.mergeBase ?? o.diffBase } : {}),
       ...(role === 'adversarial-native' && d.classes?.length ? { classes: [...d.classes], diff_base: o.mergeBase ?? o.diffBase } : {}),
       ...(d.model === 'cross-family' ? { cross_family: true } : d.model && d.model !== 'lane' ? { model: { model_id: d.model } } : {}),
@@ -209,7 +223,8 @@ export function buildManifest(o: {
   return {
     version: 1, pass: o.pass, out, ledger: path.resolve(o.ledger), merged: path.join(out, 'merged.jsonl'), base: o.base, diff_base: o.diffBase,
     stack: detectStack(o.root), test_fw: detectTestFw(o.root), learnings: o.learnings ?? null, checklist_root: o.checklistRoot,
-    next: o.next, plan_lines: o.planLines, readers, ...(o.voices ? { voices_only: true as const } : {}), ...(o.reviewExclude ? { review_exclude: o.reviewExclude } : {}), ...(o.disclosure ? { disclosure: o.disclosure } : {}), ...(o.readers ? { fetch_policy: o.readers } : {}),
+    next: o.next, plan_lines: o.planLines, readers, ...(o.voices ? { voices_only: true as const } : {}), ...(o.narrowRecheck ? { narrow_recheck: true as const } : {}), ...(o.rangeBase ? { range_base: o.rangeBase } : {}), ...(o.mergeBase ? { merge_base: o.mergeBase } : {}), ...(o.baseSha ? { base_sha: o.baseSha } : {}), ...(o.reviewExclude ? { review_exclude: o.reviewExclude } : {}), ...(o.disclosure ? { disclosure: o.disclosure } : {}), ...(o.readers ? { fetch_policy: o.readers } : {}),
+    ...(o.earlierOpen?.length ? { earlier_open: o.earlierOpen } : {}),
     ...(o.fixCheck ? { fix_check: Object.fromEntries(Object.entries(o.fixCheck).filter(([, v]) => v).map(([k, v]) => [k, path.resolve(v as string)])) as unknown as FixCheckFiles } : {}),
   };
 }
@@ -268,7 +283,8 @@ export function checklistFile(root: string, name: string, opts?: { lightReliabil
 /** Render one planned reader of a manifest into its brief file and ledger. */
 export function renderReader(m: Manifest, r: PassReader, t: SectionTexts, diffFor: (base: string, r: PassReader) => string): PassReader {
   assertPassLedgerDir(m.out, m.ledger);
-  const open = m.readers.filter(x => (x.stage === 'first' || x.stage === 'specialists') && x.state !== 'collected');
+  if (isRetiredRole(r.role)) throw new BriefError(`${r.reader} is no longer a code reviewer, so gstack does not dispatch it; the red team and the outside voice are the readers this pass still needs`);
+  const open = m.readers.filter(x => (x.stage === 'first' || x.stage === 'specialists') && x.state !== 'collected' && !isRetiredRole(x.role));
   if (r.stage === 'red-team' && open.length) throw new BriefError(`the Red Team renders after every earlier reader is collected; still open: ${open.map(x => x.reader).join(', ')}`);
   const briefs = path.join(m.out, 'briefs');
   fs.mkdirSync(briefs, { recursive: true, mode: 0o700 });
@@ -282,7 +298,7 @@ export function renderReader(m: Manifest, r: PassReader, t: SectionTexts, diffFo
 /** Render every planned reader of a stage. The Red Team renders only after every earlier reader is collected. */
 export function renderStage(m: Manifest, stage: Stage, t: SectionTexts, diffFor: (base: string, r: PassReader) => string): PassReader[] {
   assertPassLedgerDir(m.out, m.ledger);
-  const open = m.readers.filter(r => (r.stage === 'first' || r.stage === 'specialists') && r.state !== 'collected');
+  const open = m.readers.filter(r => (r.stage === 'first' || r.stage === 'specialists') && r.state !== 'collected' && !isRetiredRole(r.role));
   if (stage === 'red-team' && open.length) throw new BriefError(`the Red Team renders after every earlier reader is collected; still open: ${open.map(r => r.reader).join(', ')}`);
   const briefs = path.join(m.out, 'briefs');
   fs.mkdirSync(briefs, { recursive: true, mode: 0o700 });
@@ -290,7 +306,7 @@ export function renderStage(m: Manifest, stage: Stage, t: SectionTexts, diffFor:
   const workdir = checkoutRoot();
   const tree = checkoutTree(workdir);
   if (!tree) throw new BriefError(`cannot read HEAD^{tree} and the toplevel of ${workdir}; a brief names the checkout its reply must prove`);
-  for (const r of m.readers.filter(x => x.stage === stage && x.state === 'planned')) {
+  for (const r of m.readers.filter(x => x.stage === stage && x.state === 'planned' && !isRetiredRole(x.role))) {
     renderOneReader(m, r, stage, t, diffFor, briefs, workdir, tree);
     done.push(r);
   }
@@ -322,8 +338,8 @@ function renderOneReader(m: Manifest, r: PassReader, stage: Stage, t: SectionTex
       const findings = specialistFindings(m.merged);
       fs.writeFileSync(path.join(briefs, 'specialist-findings.jsonl'), findings, { mode: 0o600 });
       findingsSha = promptHash(findings);
-      const specialists = m.readers.filter(x => (x.slice?.index ?? 1) === 1).reduce((n, x) => n + (x.role === 'specialist' ? 1 : x.role === 'specialist-batched' ? (x.checklists ?? []).filter(c => c !== 'red-team' && c !== 'cross-cutting').length : 0), 0);
-      Object.assign(slots, { checklist: checklistFile(m.checklist_root, 'cross-cutting'), findings, specialists: String(specialists) });
+      const earlier = earlierFindingsText(m.earlier_open ?? []);
+      Object.assign(slots, { checklist: checklistFile(m.checklist_root, 'cross-cutting'), findings: [findings.trim(), earlier].filter(Boolean).join('\n') });
     }
     let slice: Record<string, unknown> = {};
     if (role === 'outside-voice') {

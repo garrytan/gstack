@@ -1114,15 +1114,13 @@ describe('ship step numbering', () => {
   });
 
   test('review/SKILL.md step numbers unchanged (regression guard for resolver conditionals)', () => {
-    // Carved skill: Step 4.5 lives in sections/review-army.md and Step 4.8 in
-    // sections/adversarial.md — read the skeleton+sections union.
     const skill = readSkillUnion('review');
-    // /review uses its own fractional numbering: 1.5, 2.5, 4.5, 4.8, 5.8
+    // /review uses its own fractional numbering: 1.5, 2.5, 4.8, 4.9, 5.8
     // If the ship-side renumber accidentally touched the review-side of resolver conditionals,
     // these would vanish. This test catches that.
     expect(skill).toContain('## Step 1.5: Scope Drift Detection');
-    expect(skill).toContain('## Step 4.5: Review Army');
-    expect(skill).toContain('## Step 4.8: Edge-case audit');
+    expect(skill).toContain('## Step 4.8: Outside voice');
+    expect(skill).toContain('## Step 4.9: Judge the findings');
   });
 });
 
@@ -1276,39 +1274,26 @@ describe('Codex skill', () => {
     }
   });
 
-  test('adversarial review in /review always runs both passes', () => {
-    // Carved skill: the Step 4.8 adversarial body lives in sections/adversarial.md.
+  test('/review runs the outside voice after the cross-cutting review, and no other reader', () => {
     const content = readSkillUnion('review');
-    expect(content).toContain('Edge-case audit (always-on)');
-    // Always-on: both Claude and Codex edge-case audit
-    expect(content).toContain('Claude edge-case audit (inline by default; subagent on --army)');
-    expect(content).toContain('Codex defensive audit pass (runs whenever');
-    // Claude adversarial subagent dispatch
-    expect(content).toContain('Agent tool');
-    expect(content).toContain('FIXABLE');
-    expect(content).toContain('INVESTIGATE');
-    // Probe-based availability via the shared codexPreflight() (install + auth)
-    expect(content).toContain('CODEX_MODE');
+    expect(content).toContain('## Step 4.8: Outside voice');
+    expect(content).toContain('Codex outside voice (when `CODEX_MODE` is `ready` or `unverified`)');
+    expect(content).toContain('Run no checklist, specialist, edge-case audit or second native reader');
     expect(content).toContain('command -v codex'); // install check kept literal
-    // codex_reviews=disabled gates Codex passes only; Claude adversarial still runs
-    expectMentions(content, [['only', 'disabled', 'passes']], 'content');
-    // Review log
-    expect(content).toContain('edge-case-audit');
+    expect(content).toContain('Skip the outside voice. The cross-cutting review still runs.');
     expect(content).toContain('gstack-outside-voice" run --runner codex-cli --pass edge-case --gate review --effort high ');
-    expect(content).toContain('EDGE-CASE AUDIT SYNTHESIS');
-    // Large diff structured review still gated
-    expectMentions(content, [['only', 'structured', 'review']], 'content');
-    expect(content).toContain('200');
+    for (const gone of ['Claude edge-case audit', '--pass structured', 'Specialist Dispatch']) expect(content).not.toContain(gone);
   });
 
-  test('adversarial review in /ship runs the passes the review plan dispatches', () => {
+  test('/ship Step 11 runs only the outside voice, when the review plan dispatches it', () => {
     const content = readShipUnion();
     expect(content).toContain("Step 9's last full-pass plan governs this step");
-    expect(content).toContain('## Step 11: Adversarial review\n');
+    expect(content).toContain("A `NEXT: done` plan after a clean pass doesn't cancel it.");
+    expect(content).toContain('## Step 11: Outside voice\n');
     expect(content).toContain('adversarial-review');
     expect(content).toContain('run-with-timeout --effort high ');
-    expect(content).toContain('Investigate and fix');
-    expect(content).toContain('Claude adversarial subagent (on `DISPATCH: adversarial-native`)');
+    expect(content).toContain('Never start another reviewer here');
+    for (const gone of ['Claude adversarial subagent', 'DISPATCH: adversarial-native', 'DISPATCH: targeted', 'DISPATCH: specialist']) expect(content).not.toContain(gone);
   });
 
   test('scope drift detection in /review and /ship', () => {
@@ -1324,14 +1309,13 @@ describe('Codex skill', () => {
     }
   });
 
-  test('codex-host ship/review preserve adversarial review with a Claude outside voice', () => {
+  test('codex-host ship/review keep a Claude outside voice', () => {
     for (const skill of ['ship', 'review']) {
       const content = readCodexSkillUnion(skill);
       expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
       expect(content).toContain('gstack-claude-code');
       expect(content).toContain('codex_reviews');
       expect(content).toContain(skill === 'review' ? 'edge-case-audit' : 'adversarial-review');
-      expect(content).toContain('Investigate and fix');
     }
   });
 
@@ -1402,10 +1386,10 @@ describe('Codex skill', () => {
       const content = rel === 'ship/SKILL.md' ? readShipUnion()
         : rel === 'review/SKILL.md' ? readSkillUnion('review')
         : readSkillUnion('codex');
-      if (rel === 'review/SKILL.md') expect(content).toMatch(/gstack-outside-voice" run --runner codex-cli --pass structured .*--append-diff <base> /);
+      if (rel === 'review/SKILL.md') expect(content).toMatch(/gstack-outside-voice" run --runner codex-cli --pass edge-case .*--prompt /);
       else {
         expect(content).toMatch(/codex\s+exec\s+-\s/);
-        expect(content).toContain('git merge-base <base> HEAD');
+        expect(content).toMatch(/git merge-base (origin\/)?<base> HEAD/);
       }
       const offending: string[] = [];
       for (const line of content.split('\n')) {
@@ -1450,9 +1434,9 @@ describe('Codex skill', () => {
     expect(content).toContain('Persist Eng Review result');
   });
 
-  test('Review Readiness Dashboard includes Adversarial Review row', () => {
+  test('Review Readiness Dashboard includes the outside voice row', () => {
     const content = readShipUnion();
-    expect(content).toContain('Adversarial');
+    expect(content).toContain('| Outside voice (code) |');
     expect(content).toContain('codex-review');
   });
 });

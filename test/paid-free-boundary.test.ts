@@ -141,6 +141,19 @@ describe('paid/free dependency boundary', () => {
     expect([both.coverage?.mode, both.selection]).toEqual(['pr', ethos.selection]);
   });
 
+  // Value: protects=editing the root BROWSER.md reference doc never restores the full paid gate, while an adjacent mapped doc keeps its selection; fails_when=a BROWSER.md edit falls back to full-fallback as a real unknown dependency;
+  //   why_new=knownNonBehaviorFile exempted five root docs and USING_GBRAIN_WITH_GSTACK.md but omitted BROWSER.md; seam=FREE_ONLY_PR_FILES in scripts/test-pr-profile.ts; no_claim=the train gate's full census
+  test('BROWSER.md selects no paid case; ETHOS.md beside it keeps its selection', () => {
+    const doc = 'BROWSER.md';
+    expect(fs.existsSync(path.join(ROOT, doc))).toBe(true);
+    const alone = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: [doc] });
+    expect([alone.coverage?.mode, alone.coverage?.unknownFiles, alone.selection]).toEqual(['pr', [], { e2e: [], judges: [] }]);
+    const ethos = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['ETHOS.md'] });
+    expect(ethos.selection.e2e!.length).toBeGreaterThan(0);
+    const both = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: [doc, 'ETHOS.md'] });
+    expect([both.coverage?.mode, both.coverage?.unknownFiles, both.selection]).toEqual(['pr', [], ethos.selection]);
+  });
+
   test('only audited free-only dependencies avoid unknown-dependency fallback', () => {
     for (const file of [...FREE_ONLY_PR_FILES, 'scripts\\test-free-shards.ts']) {
       const result = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: [file] });

@@ -36,13 +36,21 @@ in an unattended run, never a warning; interactive runs follow the repair rule a
 
 **STOP here and present the one-page brief to the user.**
 
+### Adaptive Crossfire Policy & What Actually Changed
+
+- **Size/risk → distinct-family seats:** `small_reversible` = 1 cheap seat; `standard` = 2 parallel; `large_narrow` = 2 parallel + anti-scope-creep lock; `high_risk_irreversible` (data loss, privacy/PII, auth/security, billing, external side effects) = 3 parallel upfront even on tiny diffs.
+- **Ambition (independent of size):** `--ambition narrow|standard|ambitious` (`ambitious` probes 10x outcome + simplest path; `narrow` stays crisp).
+- **Evidence & honesty:** Blind review anchored to original user goal; verified file/diff evidence beats unverified majority; keep strongest dissent; never fake missing/offline/same-family seats (explicit `CROSSFIRE_COVERAGE:` warning).
+
+Include the **What Actually Changed** block (plan line delta from original plan, key review deltas with verified-evidence provenance, strongest dissent, honest panel coverage banner when any seat was missing/capped/disabled, and advisory telemetry) right before final approval.
+
 Write `$_AP/gate.json` (shape: `gstack-gate --help`): one item per User Challenge
 (`uc<n>`, approval; `why` = you said / both recommend / why / blind spots / cost if
 wrong), per taste decision (`d<n>`, auto; `why` = principle and the alternative's
 impact) and `p1` (approval: a) approve as-is b) take the recommended changes c) interrogate
 d) revise e) reject), recommending `b` if a recommended option changes the plan, else `a`.
 Every `uc<n>`/`d<n>` option sets `changes_plan` (`true` if it changes the plan,
-else `false`). Any narrowing/restrictive option must state its result/coverage cost and never be default recommended without concrete named harm beside that pick (so bulk `rec`/`do it` never adopts silent cuts or invented holds). Run `~/.claude/skills/gstack/bin/gstack-gate render $_AP/gate.json`
+else `false`). Any narrowing/restrictive option must state its result/coverage cost and never be default recommended without concrete named harm beside that pick (so bulk `rec`/`do it` never adopts silent cuts or invented holds). Likewise, any optional adjacent extra surfaced as `d<n>` must set `recommended` to the keep-scope/skip option (`changes_plan: false`) and keep the add-extra option (`changes_plan: true`) opt-in only (the same rule governs any optional defensive hardening surfaced as `d<n>`), so bulk `rec`/`do it` never auto-adds unrequested extras or speculative hardening or triggers an Option B rerun. Run `~/.claude/skills/gstack/bin/gstack-gate render $_AP/gate.json`
 and append its `decisions` output to `$_AP/decisions.jsonl`. Write the full review
 to `$_AP/review-record.md` and its Plan Summary alone to `$_AP/summary.md`:
 
@@ -68,7 +76,7 @@ from `~/.claude/skills/gstack/bin/gstack-autoplan-timing summary --run <RUN_ID> 
 Concerns raised independently in 2+ phases, or "None."
 
 ### Deferred to TODOS.md
-[Items auto-deferred with reasons]
+[Explicitly approved deferrals only, or "None." — never auto-write unsolicited TODOs]
 
 ### Implementation Tasks (aggregated across phases)
 [Substitute $AGGREGATED_TASKS. If empty: "_No per-phase task lists found in $TASKS_DIR for branch $BRANCH._"]

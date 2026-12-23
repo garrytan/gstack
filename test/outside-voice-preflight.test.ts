@@ -16,26 +16,16 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-outside-preflight-'));
 afterAll(() => fs.rmSync(TEMP, { recursive: true, force: true }));
 
-test('adversarial outside failures retain the required native pass without duplicate dispatch', () => {
+test('a failed outside voice is missing coverage: the Red Team still runs and no other reviewer takes its place', () => {
   for (const host of ALL_HOST_CONFIGS) {
     for (const skillName of ['ship', 'review']) {
       const ctx: TemplateContext = { host: host.name, skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, paths: HOST_PATHS[host.name] };
-      const preflight = outsideVoicePreflight(ctx, { disabledBehavior: 'codex-only' });
-      expect(preflight).toMatch(/(?:do not dispatch a duplicate|without duplicating it)/);
-      expect(preflight).not.toMatch(/fall(?:ing)? back to (?:a|the) .*subagent/i);
+      const nativeName = skillName === 'ship' ? 'Red Team' : 'cross-cutting review';
       const output = generateAdversarialStep(ctx);
-      expect(output).toContain(skillName === 'ship' ? 'adversarial subagent (on `DISPATCH: adversarial-native`)' : 'edge-case audit (inline by default; subagent on --army)');
-      expectMentions(output, [skillName === 'ship' ? ['native', 'follows', 'DISPATCH'] : ['do not', 'dispatch', 'retain']], 'output');
-      expect(output.match(skillName === 'ship' ? /A dispatched native pass runs once either way; outside output cannot complete it\./g : /Retain the required native pass without duplicating it; it cannot complete outside coverage\./g)).toHaveLength(2);
+      expect(output).toContain(`Say so; it is never a pass, and the ${nativeName} does not replace it.`);
+      expect(output).not.toMatch(/fall(?:ing)? back to (?:a|the) .*subagent/i);
+      expect(output).not.toMatch(/Retain the required native pass|native-review instructions|DISPATCH: adversarial-native|Edge-case audit subagent/);
       expect(output).not.toContain("Use the caller's fallback");
-      expectMentions(output, [skillName === 'ship' ? ['only', 'non-blocking', 'adversarial'] : ['only', 'non-blocking', 'audit']], 'output');
-      expect(output).toContain('GATE: MISSING COVERAGE');
-      // C2: the gate names what missing coverage does instead of an unnamed "existing user decision flow".
-      if (output.includes('Only a completed response with severity tags')) {
-        expect(output).toContain('→ GATE: MISSING COVERAGE; no fix question.');
-        expect(outsideVoiceInvocation(ctx)).toContain('missing coverage is never clean/PASS');
-        expect(output).not.toContain('preserve the existing user decision flow');
-      }
       expect(outsideVoiceInvocation(ctx)).toContain("Use the caller's fallback; missing coverage is never clean/PASS.");
       const disabled = outsideVoicePreflight(ctx, { disabledBehavior: 'skip-all' });
       expect(disabled).toMatch(/(?:do NOT fall back|Disabled ends this entire extra review step)/);
@@ -279,32 +269,4 @@ describe('outside reviewer runtime discovery in fresh shells', () => {
     expect(JSON.parse(fs.readFileSync(f.capture, 'utf8')).prompt).toBe(fs.readFileSync(prompt, 'utf8'));
     expect(fs.existsSync(path.join(f.repo, 'NEVER'))).toBe(false);
   });
-});
-
-// Value: protects=the adversarial DIFF_SIZE sums insertions+deletions across files and ignores binary rows;
-//   fails_when=the numstat/awk sum reads the wrong field or a binary "-" row breaks it; why_new=no test ran the
-//   size block; seam=none; no_claim=the size thresholds that consume DIFF_SIZE
-test('adversarial DIFF_SIZE counts changed lines from numstat', () => {
-  const ctx: TemplateContext = { host: 'claude', skillName: 'ship', tmplPath: 'ship/SKILL.md.tmpl', paths: HOST_PATHS.claude };
-  const fence = generateAdversarialStep(ctx).match(/```bash\n(DIFF_BASE=[\s\S]*?)\n```/);
-  expect(fence).not.toBeNull();
-  const repo = fs.mkdtempSync(path.join(TEMP, 'diff-size-'));
-  const git = (...args: string[]) => {
-    const r = spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo, encoding: 'utf8', timeout: 30_000 });
-    expect(r.status).toBe(0);
-  };
-  git('init', '-q', '-b', 'main');
-  fs.writeFileSync(path.join(repo, 'a.txt'), 'one\ntwo\n');
-  git('add', '-A');
-  git('commit', '-qm', 'base');
-  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-  git('checkout', '-q', '-b', 'feature');
-  fs.writeFileSync(path.join(repo, 'a.txt'), 'one\nTWO\n');            // 1 insertion + 1 deletion
-  fs.writeFileSync(path.join(repo, 'b.txt'), 'x\ny\nz\n');              // 3 insertions
-  fs.writeFileSync(path.join(repo, 'c.bin'), Buffer.from([0, 1, 2, 0])); // binary: "-\t-" in numstat
-  git('add', '-A');
-  git('commit', '-qm', 'change');
-  const r = spawnSync('bash', ['-c', fence![1].replaceAll('<base>', 'main')], { cwd: repo, encoding: 'utf8', timeout: 30_000 });
-  expect(r.stderr).toBe('');
-  expect(r.stdout.trim()).toBe('DIFF_SIZE: 5');
 });

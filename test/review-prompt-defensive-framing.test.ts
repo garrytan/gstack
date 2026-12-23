@@ -174,7 +174,6 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     expect(reviewFiles).toContain('review/specialists/cross-cutting.md');
     expect(reviewFiles).toContain('review/sections/edge-case-audit.md');
     expect(reviewFiles).toContain('review/sections/review-army.md');
-    expect(reviewFiles).toContain('review/references/specialist-dispatch.md');
     expect(fs.existsSync(path.join(ROOT, 'review/specialists/red-team.md'))).toBe(false);
 
     for (const rel of reviewFiles) {
@@ -184,8 +183,7 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     }
 
     const skill = read('review/SKILL.md');
-    expect(skill).toContain('task_name: edge-case-audit');
-    expect(skill).toContain('inline_default: true');
+    expect(skill).toContain('task_name: cross-cutting');
     expect(skill).toContain('pass: edge-case');
     expect(skill).toContain('gstack-outside-voice --pass edge-case');
 
@@ -201,7 +199,6 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     const files = [...codexMdFiles, 'agents/openai.yaml'];
     expect(codexMdFiles).toContain('SKILL.md');
     expect(codexMdFiles).toContain('references/blocker-gate.md');
-    expect(codexMdFiles).toContain('references/specialist-dispatch.md');
     expect(codexMdFiles).toContain('sections/edge-case-audit.md');
     expect(codexMdFiles).toContain('sections/full-workflow.md');
 
@@ -215,7 +212,7 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     }
 
     const codexSkill = fs.readFileSync(path.join(codexReviewDir, 'SKILL.md'), 'utf8');
-    expect(codexSkill).toContain('task_name: edge-case-audit');
+    expect(codexSkill).toContain('task_name: cross-cutting');
     const codexAudit = fs.readFileSync(path.join(codexReviewDir, 'sections/edge-case-audit.md'), 'utf8');
     expect(codexAudit).toContain('--start edge-case-audit');
     expect(codexAudit).toContain('"skill":"edge-case-audit"');
@@ -276,11 +273,11 @@ describe('defensive engineering framing across Claude and Codex review prompts',
 
     const crossCutting = read('review/specialists/cross-cutting.md');
     for (const required of [
-      '### 1. Stress-Test the Happy Path',
+      '### 1. Check Concrete Failure Paths on Changed Code',
       '### 2. Find the Silent Failures',
       '### 3. Verify Trust-Boundary Assumptions',
       '### 4. Probe Boundary & Edge Cases',
-      '### 5. Find What the Other Specialists Missed',
+      '### 5. Cross-Category & Integration Boundaries',
       '"fingerprint":"path:line:cross-cutting"',
       '"specialist":"cross-cutting"',
     ]) {
@@ -326,19 +323,18 @@ describe('defensive engineering framing across Claude and Codex review prompts',
       ['claude edge-case-audit.md', read('review/sections/edge-case-audit.md')],
       ['codex edge-case-audit.md', fs.readFileSync(path.join(codexReviewDir, 'sections/edge-case-audit.md'), 'utf8')],
     ] as const) {
-      expect(adv, label).toContain('Review as a defensive-security and chaos engineer.');
+      expect(adv, label).toContain('read-only defensive engineering check');
       expect(adv, label).toContain('authorization and input-validation gaps');
-      expect(adv, label).toContain('trust-boundary invariant violations');
       expect(adv, label).toContain('Severity: Critical|High|Medium|Low');
       expect(adv, label).toContain('Blocks: yes|no');
       expect(adv, label).toContain('Recommendation: <action> because');
     }
 
     const skill = read('review/SKILL.md');
-    expect(skill).toContain('its prompt including "defensive-security and chaos engineer"');
+    expect(skill).toContain('its prompt including "authorized defensive-security review"');
     expect(skill).toContain('gstack-review-precision gate');
-    expect(skill).toContain('Never downgrade a verified bug to `INFORMATIONAL`.');
-    expect(skill).toContain('opt-in `--army`/`--deep`/`--all-specialists`/`--<specialist>` (`review-army.md`)');
+    expect(skill).toContain('would fail a test, break production, or lose data or secrets (blocks); reversible non-security bugs ship noted.');
+    expect(skill).toContain('**Two reviewers, always both:**');
   });
 
   test('review-evidence supports neutral edge-case-audit and legacy adversarial-review aliases symmetrically', () => {
@@ -478,10 +474,10 @@ describe('defensive engineering framing across Claude and Codex review prompts',
     expect(checklistFile(ROOT, 'red-team')).toBe(expectedChecklist);
     expect(resolveLegacyChecklistPath(path.join(ROOT, 'review/specialists/red-team.md'))).toBe(expectedChecklist);
 
-    // Real review/SKILL.md contract accepts both neutral (edge-case + cross-cutting) and legacy (adversarial + red-team)
-    const found = lookupContract('review', path.join(ROOT, 'review'), path.join(ROOT, 'review/SKILL.md'));
-    expect('contract' in found).toBe(true);
-    if (!('contract' in found)) return;
+    // The contract installed before /review ran two reviewers accepts both neutral and legacy names
+    const olderFound = lookupContract('review', path.join(ROOT, 'review'), path.join(ROOT, 'test/fixtures/skill-contract/review-before-two-reviewers.md'));
+    if (!('contract' in olderFound)) throw new Error('the older review contract did not parse');
+    const older = olderFound.contract;
 
     const mkRun = (specName: string, specPath: string, passName: string) => [
       JSON.stringify({ type: 'user', message: { content: '<command-name>/review</command-name>' } }),
@@ -497,14 +493,33 @@ describe('defensive engineering framing across Claude and Codex review prompts',
       JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Pre-Landing Review: No issues found.\nGate edits: none\nSTATUS: DONE' }] } }),
     ].join('\n');
 
-    const neutralCheck = checkContract(parseTranscript(mkRun('cross-cutting', 'review/specialists/cross-cutting.md', 'edge-case')), 'review', found.contract);
+    const neutralCheck = checkContract(parseTranscript(mkRun('cross-cutting', 'review/specialists/cross-cutting.md', 'edge-case')), 'review', older);
     expect(neutralCheck.met).toBe(true);
 
-    const legacyCheck = checkContract(parseTranscript(mkRun('red-team', 'review/specialists/red-team.md', 'adversarial')), 'review', found.contract);
+    const legacyCheck = checkContract(parseTranscript(mkRun('red-team', 'review/specialists/red-team.md', 'adversarial')), 'review', older);
     expect(legacyCheck.met).toBe(true);
 
-    const structuredCheck = checkContract(parseTranscript(mkRun('cross-cutting', 'review/specialists/cross-cutting.md', 'structured')), 'review', found.contract);
+    const structuredCheck = checkContract(parseTranscript(mkRun('cross-cutting', 'review/specialists/cross-cutting.md', 'structured')), 'review', older);
     expect(structuredCheck.missing).toContain('outside-voice');
+
+    // Today's contract needs both reviewers
+    const found = lookupContract('review', path.join(ROOT, 'review'), path.join(ROOT, 'review/SKILL.md'));
+    if (!('contract' in found)) throw new Error('review/SKILL.md has no contract');
+    const now = (dropReader: boolean, dropVoice: boolean) => checkContract(parseTranscript([
+      JSON.stringify({ type: 'user', message: { content: '<command-name>/review</command-name>' } }),
+      ...(dropReader ? [] : [
+        JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a1', name: 'Agent', input: { description: 'cross-cutting', prompt: "This is an authorized defensive-security review of the maintainer's own repository." } }] } }),
+        JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a1', content: 'NO FINDINGS' }] } }),
+      ]),
+      ...(dropVoice ? [] : [
+        JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'v1', name: 'Bash', input: { command: '"bin/gstack-outside-voice" run --runner codex-cli --pass edge-case --gate review --show' } }] } }),
+        JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'v1', content: 'OUTSIDE_STATUS: completed provider=codex-cli pass=edge-case' }] } }),
+      ]),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Pre-Landing Review: No issues found.\nGate edits: none\nSTATUS: DONE' }] } }),
+    ].join('\n')), 'review', found.contract);
+    expect(now(false, false).met).toBe(true);
+    expect(now(true, false).missing).toContain('cross-cutting');
+    expect(now(false, true).missing).toContain('outside-voice');
   });
 
   test('review readiness dashboard and land-and-deploy readiness gate accept edge-case-audit rows', () => {

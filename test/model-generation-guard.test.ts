@@ -2,13 +2,20 @@ import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { newestModel } from '../lib/model-families';
+import { FRONTIER_MODELS, newestModel } from '../lib/model-families';
 import { MODEL_CATALOG } from '../lib/model-catalog';
 import { CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL } from '../lib/eval-model';
 import { CYBER_RETRIES } from '../lib/review-pass';
+import { SYNTHESIZED_CATALOG_TARGET_MODEL } from '../lib/codex-model-catalog';
+import { hasPricing, pricingRow } from '../lib/pricing';
+import { DEFAULT_CODEX_FALLBACK_MODEL } from '../crew/lib/crew-local-spend';
+import { ALL_HOST_CONFIGS } from '../hosts';
 import { CODEX_FRONTIER_MODEL } from '../scripts/resolvers/constants';
 import { resolveCodexRuntimeModel } from '../scripts/resolve-codex-generation-model';
-import { resolveModel } from '../scripts/models';
+import { ALL_MODEL_NAMES, resolveModel } from '../scripts/models';
+import { loadLoadouts, rungFor } from '../scripts/modules';
+import { generateModelOverlay } from '../scripts/resolvers/model-overlay';
+import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 
 /**
  * Garry, 2026-11-24: "gstack should always be using latest astra, sol, fable or opus".
@@ -42,12 +49,18 @@ const ALLOWED: Record<string, { ids: readonly string[] | '*'; why: string }> = {
   'bin/gstack-config': { ids: ['claude-opus-4-8'], why: 'overlay example for the model a user runs' },
   'docs/hosts.md': { ids: ['gpt-5.6-sol'], why: 'documents the Sol overlay a user on that model receives' },
   'docs/model-policy.md': { ids: ['gpt-5.6-sol', 'gpt-6-astra'], why: 'documents why legacy setup-time behavioral overlays remain alongside the recommended catalog' },
-  'docs/loadouts.md': { ids: ['gpt-6-astra', 'claude-opus-5-50'], why: 'the Astra overlay name and an id the model map must not match' },
+  'docs/loadouts.md': { ids: ['gpt-6-astra', 'claude-opus-5-60'], why: 'the Astra overlay name and an id the model map must not match' },
   'modules/loadouts.json': { ids: ['claude-fable-5', 'gpt-6.2-astra', 'gpt-6-astra', 'claude-opus-5', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol'], why: 'rung globs that recognize the model a user runs, older ones included' },
-  'lib/inventory.ts': { ids: ['gpt-6.1-sol'], why: 'ledger rows measured on 6.1 Sol keep it (R116: frozen plans keep their models)' },
-  'docs/inventory/evidence.json': { ids: ['gpt-6.1-sol'], why: 'public measured ledger rows record the frozen model each run used (R116: gstack-evals #273 ran on gpt-6.1-sol)' },
+  'lib/inventory.ts': { ids: ['gpt-6.1-sol', 'claude-opus-5-5'], why: 'ledger rows measured on 6.1 Sol and Opus 5.5 keep them (R116: frozen plans keep their models)' },
+  'docs/inventory/evidence.json': { ids: ['gpt-6.1-sol', 'claude-opus-5-5'], why: 'public measured ledger rows record the frozen model each run used (R116)' },
+  'docs/context-bill-measured.json': { ids: ['claude-opus-5-5'], why: 'historical measured context-bill snapshot recorded on Opus 5.5' },
+  'docs/context-bill.md': { ids: ['claude-opus-5-5'], why: 'historical measured eval notes citing Opus 5.5 baselines' },
+  'docs/OVERLAY_BENCHMARK_CONTRACT.md': { ids: ['claude-opus-5-5'], why: 'explicit pinned Opus 5.5 overlay benchmark control contract' },
+  'docs/hero/README.md': { ids: ['claude-opus-5-5'], why: 'describes the recorded hero-loop.gif capture run on Opus 5.5' },
+  'docs/hero/storyboard.html': { ids: ['claude-opus-5-5'], why: 'source storyboard for the recorded hero-loop.gif capture run on Opus 5.5' },
+  'lib/ship-budget-calibration.json': { ids: ['claude-opus-5-5'], why: 'historical calibration observation measured on Opus 5.5 (2026-10-29)' },
   'docs/TESTING_INTERNALS.md': { ids: ['gpt-6.1-sol', 'claude-opus-4-7', 'gpt-6-astra', 'claude-fable-5-1', 'claude-opus-4-5'], why: 'R116 check: frozen plans and examples of refused older ids' },
-  'docs/eval-models.md': { ids: ['claude-opus-5', 'claude-opus-4-8', 'claude-fable-5-1', 'gpt-6.2-astra', 'gpt-6.1-sol'], why: 'example families list, newest first, so it names older ids on purpose' },
+  'docs/eval-models.md': { ids: ['claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-fable-5-1', 'gpt-6.2-astra', 'gpt-6.1-sol'], why: 'example families list, newest first, so it names older ids on purpose' },
   'crew/docs/troubleshooting.md': { ids: ['claude-opus-5'], why: 'example of an arm identity that does not cover the newest id' },
   'eval-plan/SKILL.md.tmpl': { ids: ['claude-opus-4-5'], why: 'example of an older id the R116 check refuses' },
   'eval-plan/SKILL.md': { ids: ['claude-opus-4-5'], why: 'generated from eval-plan/SKILL.md.tmpl' },
@@ -128,7 +141,7 @@ describe('model generations', () => {
   test('every default that names one of the four families reads lib/model-families.ts', () => {
     const tier = (provider: string, t: string) => MODEL_CATALOG.find(e => e.provider === provider && e.tier === t)?.model;
     expect([tier('anthropic', 'frontier'), tier('openai', 'frontier'), tier('anthropic', 'smart'), tier('openai', 'smart')]).toEqual([NEWEST.fable, NEWEST.astra, NEWEST.opus, NEWEST.sol]);
-    expect([CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL, CODEX_FRONTIER_MODEL]).toEqual([NEWEST.opus, NEWEST.fable, NEWEST.astra]);
+    expect([CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL, CODEX_FRONTIER_MODEL, SYNTHESIZED_CATALOG_TARGET_MODEL, DEFAULT_CODEX_FALLBACK_MODEL]).toEqual([NEWEST.opus, NEWEST.fable, NEWEST.astra, NEWEST.astra, NEWEST.astra]);
     expect(CYBER_RETRIES.find(r => r.name === 'opus-read-only')?.model.model_id).toBe(`anthropic/${NEWEST.opus}`);
     expect(CYBER_RETRIES.some(r => /astra/i.test(r.name) || /astra/i.test(r.model.model_id))).toBe(false);
     const empty = fs.mkdtempSync(path.join(fs.realpathSync(require('node:os').tmpdir()), 'gstack-gen-'));
@@ -138,4 +151,59 @@ describe('model generations', () => {
       fs.rmSync(empty, { recursive: true, force: true });
     }
   });
+});
+
+describe('per-host default-model smoke guard', () => {
+  const overlayFor = (host: string, model: string): string => {
+    const resolved = resolveModel(model);
+    expect(resolved, `resolveModel(${model}) for host ${host}`).not.toBeNull();
+    const paths = HOST_PATHS[host as keyof typeof HOST_PATHS] ?? HOST_PATHS.codex;
+    const ctx: TemplateContext = {
+      skillName: 'review',
+      tmplPath: 'review/SKILL.md.tmpl',
+      host: (host in HOST_PATHS ? host : 'codex') as TemplateContext['host'],
+      paths,
+      preambleTier: 3,
+      model: resolved!,
+    };
+    return generateModelOverlay(ctx);
+  };
+
+  test('every registered host defaultModel validates, resolves, and renders an overlay cleanly', () => {
+    expect(ALL_HOST_CONFIGS.length).toBeGreaterThan(0);
+    for (const host of ALL_HOST_CONFIGS) {
+      const dm = host.defaultModel ?? 'claude';
+      expect((ALL_MODEL_NAMES as readonly string[]).includes(dm), `host ${host.name} defaultModel=${dm}`).toBe(true);
+      const overlay = overlayFor(host.name, dm);
+      expect(overlay, `host ${host.name} overlay`).not.toContain('{{INHERIT:');
+    }
+  });
+
+  test('every catalog and frontier default model has pricing, cache-write coverage where required, overlay, and loadout rung', () => {
+    const loadouts = loadLoadouts();
+    const targets = [
+      ...MODEL_CATALOG.map(c => {
+        const provider: string = c.provider;
+        return { model: c.model, host: provider === 'openai' ? 'codex' : provider === 'google' ? 'gemini' : 'claude', isOpenAiFrontier: provider === 'openai' && c.tier === 'frontier' };
+      }),
+      ...FRONTIER_MODELS.map(m => ({ model: m, host: m.startsWith('gemini') ? 'gemini' : m.startsWith('gpt') ? 'codex' : 'claude', isOpenAiFrontier: false })),
+    ];
+
+    for (const t of targets) {
+      expect(hasPricing(t.model), `hasPricing(${t.model})`).toBe(true);
+      const row = pricingRow(t.model);
+      expect(row, `pricingRow(${t.model})`).not.toBeNull();
+      expect(Number.isFinite(row!.input_per_mtok) && row!.input_per_mtok > 0, `input rate for ${t.model}`).toBe(true);
+      expect(Number.isFinite(row!.output_per_mtok) && row!.output_per_mtok > 0, `output rate for ${t.model}`).toBe(true);
+      expect(typeof row!.cached_input_per_mtok === 'number' && Number.isFinite(row!.cached_input_per_mtok) && row!.cached_input_per_mtok >= 0, `cached rate for ${t.model}`).toBe(true);
+      if (t.isOpenAiFrontier) {
+        expect(typeof row!.cache_write_per_mtok === 'number' && Number.isFinite(row!.cache_write_per_mtok) && row!.cache_write_per_mtok > 0,
+          `OpenAI frontier default ${t.model} must declare explicit cache_write_per_mtok pricing`).toBe(true);
+      }
+      expect(rungFor(loadouts, t.model), `loadout rung for ${t.model}`).not.toBeNull();
+      const overlay = overlayFor(t.host, t.model);
+      expect(overlay, `overlay for ${t.model}`).not.toContain('{{INHERIT:');
+    }
+  });
+
 });

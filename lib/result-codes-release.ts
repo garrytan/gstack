@@ -423,7 +423,7 @@ export const RELEASE_RESULT_CODES = {
   PROSE_LINT_FOUND: {
     anchor: 'prose-lint-found',
     summary: 'the prose /ship is about to publish (a CHANGELOG entry or a PR body) carries an AI tell a regular expression can decide',
-    fix: 'rewrite each PROSE: line in the draft the way its hint says, then rerun gstack-prose-lint on the same file',
+    fix: 'rewrite each PROSE: line in the draft the way its hint says, then rerun gstack-prose-lint on the same file; --gate is opt-in, and without it findings are warnings',
   },
   RECEIPT_BLOCKER_OPEN: {
     anchor: 'receipt-blocker-open', doc: 'crew/docs/troubleshooting.md',
@@ -745,7 +745,7 @@ export const RELEASE_RESULT_CODES = {
   // GST-3053: gstack-ship-release push's last line, `PUSH: failed reason=<code>` (docs/unattended.md#push-line).
   PUSH_REFUSED: {
     anchor: 'push-refused', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-ship-release push stopped before git push ran (a usage error, the wrong branch, the unanswered pre-push offer, open gate findings on a ready PR, sealed output, the secrets scan, the pre-push guards or a branch name that is not plain words), so nothing was pushed',
+    summary: 'gstack-ship-release push stopped before git push ran (an unattended session, a usage error, the wrong branch, the unanswered pre-push offer, open gate findings on a ready PR, sealed output, the secrets scan, the pre-push guards, a secret in the branch name or an invalid .gstack/plain-titles.json), so nothing was pushed',
     fix: 'follow the STOP: line above it, then rerun gstack-ship-release push',
   },
   PUSH_REJECTED: {
@@ -763,6 +763,11 @@ export const RELEASE_RESULT_CODES = {
     summary: 'a child process reported an error (ENOBUFS when its output passed maxBuffer) even though its exit status may be 0, so its output may be cut off and was not used',
     fix: 'rerun once; if the output really is that large (a huge diff or file list), narrow the range or paths, and report a repeat to the gstack maintainers with the command named here',
   },
+  REVIEW_RECORDS_MISSING: {
+    anchor: 'review-records-missing', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the reviews behind this change are not all on record here, or none is and nothing says why, so no receipt is written',
+    fix: 'run /gstack-ship again on the machine where the reviews ran, or review this commit here; only when no review ran and undoing the change would put everything back, run gstack-ship-receipt write with --not-reviewed "<how to undo it>"',
+  },
   RECEIPT_REVIEW_INCOMPLETE: {
     anchor: 'receipt-review-incomplete', doc: 'crew/docs/troubleshooting.md',
     summary: 'one or more mandatory review stages are incomplete on this tree, so bound functional stages cannot substitute for full review and no ship receipt was written',
@@ -772,5 +777,15 @@ export const RELEASE_RESULT_CODES = {
     anchor: 'stage-resume-stale-tree', doc: 'crew/docs/troubleshooting.md',
     summary: 'HEAD^{tree} changed or the working tree has uncommitted tracked edits since prior review stages were bound, so prior functional credit is invalidated (zero stale credit)',
     fix: 'commit or revert tracked working-tree edits and start a fresh review pass on the current committed tree before writing a receipt',
+  },
+  REVIEW_FINISH_TOKEN_MISSING: {
+    anchor: 'review-finish-token-missing', doc: 'crew/docs/troubleshooting.md',
+    summary: 'a completed /ship review row was logged without --finish <token>, so its reviewed tree cannot be verified',
+    fix: 'pass --finish <REVIEW_START token> from gstack-review-log --start review (or pass-manifest.json log_starts) and rerun gstack-review-log',
+  },
+  REVIEW_HYBRID_FINDINGS_REFUSED: {
+    anchor: 'review-hybrid-findings-refused', doc: 'crew/docs/troubleshooting.md',
+    summary: 'gstack-review-log received both --findings <file> and inline findings in the JSON payload; combining both creates a hybrid derived row that downstream gates reject',
+    fix: 'omit inline findings when passing --findings <file> (or drop --findings to log inline findings) and rerun with the preserved start token',
   },
 } as const satisfies Record<string, ResultCode>;

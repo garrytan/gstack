@@ -15,13 +15,14 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { pickEngine, render, renderWithBrowse, type EngineChoice, type RenderResult as EngineResult, type RenderSpec, type RenderStep } from '../aside-render';
+import { NO_BROWSER, pickEngine, render, renderWithBrowse, type EngineChoice, type RenderResult as EngineResult, type RenderSpec, type RenderStep } from '../aside-render';
+import { redactText } from './app-input';
 import { contrastRatio } from './color';
 import { CONTRAST_SLACK, lineIndex } from './css';
 import { escapeRe, parseHtml, plainText } from './html';
 import { decodePng, medianRgb, type SampleRect } from './render-png';
 import { installScript, probeScript, type PixelItem, type ProbeAt, type ProbeFinding, type RingProbe, type SetupReport } from './render-probe';
-import { Reporter, type Finding } from './report';
+import { oneLine, Reporter, type Finding } from './report';
 import { ruleMeta } from './rules/ids';
 
 export interface RenderOptions {
@@ -39,7 +40,7 @@ export interface RenderResult {
   status: string;
 }
 
-const WIDTHS = [320, 375, 414, 768, 1024, 1280, 1920];
+const WIDTHS = [320, 375, 414, 768, 1024, 1280, 1440, 1920];
 const LAPTOP = { width: 1440, height: 900 };
 /** The viewport of the contrast walk and of the pixel pass that confirms it. */
 const CONTRAST_VIEW = { width: 1280, height: 800 };
@@ -48,17 +49,20 @@ const RENDER_TIMEOUT_MS = 120_000;
 
 export type Runner = (spec: RenderSpec) => Promise<EngineResult>;
 
+class MidRunNoBrowserError extends Error {}
+
 export async function lintRender(targets: string[], opts: RenderOptions = {}): Promise<RenderResult> {
   if (!targets.length) return { findings: [], status: 'skipped: no HTML page to render' };
   let run = opts.run;
   if (!run) {
     const choice = (opts.engine ?? pickEngine)();
-    if (!choice.engine) return { findings: [], status: `skipped: ${choice.error}` };
+    if (!choice.engine) return { findings: [], status: `skipped: ${oneLine(redactText(choice.error))}` };
     run = (spec) => (choice.engine === 'browse' ? renderWithBrowse(spec, choice.bin) : render(spec));
   }
   const r = new Reporter(opts.scope ?? 'page', opts.cwd ?? process.cwd());
   for (const target of targets) {
     try { await lintPage(target, r, run); } catch (e) {
+      if (e instanceof MidRunNoBrowserError) return { findings: r.findings, status: `skipped: ${oneLine(redactText(e.message))}` };
       r.report('render', isUrl(target) ? target : path.resolve(target), 1, `the page could not be measured: ${(e as Error).message}`, { source: 'render' });
     }
   }
@@ -161,7 +165,11 @@ async function lintPage(target: string, r: Reporter, run: Runner): Promise<void>
   const opening = openingSteps();
   const steps: RenderStep[] = [...opening, ...plan.map((m) => evalStep(m.call, m.width, m.height))];
   const res = await run({ file, steps, timeoutMs: RENDER_TIMEOUT_MS });
-  if (!res.ok) { report({ rule: 'render', grade: 'fail', evidence: `the page did not render: ${res.error ?? 'unknown error'}` }, null); return; }
+  if (!res.ok) {
+    if (!res.engine && res.error?.startsWith(NO_BROWSER)) throw new MidRunNoBrowserError(res.error);
+    report({ rule: 'render', grade: 'fail', evidence: `the page did not render: ${res.error ?? 'unknown error'}` }, null);
+    return;
+  }
 
   const setup = parsed<SetupReport>(res.evals[opening.length - 1]);
   if ('error' in setup || !Array.isArray(setup.value?.lost)) report({ rule: 'render', grade: 'fail', evidence: `the page could not be prepared for measurement: ${'error' in setup ? setup.error : 'the setup answer has no list of lost assets'}` }, null);

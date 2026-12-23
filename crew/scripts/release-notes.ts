@@ -19,19 +19,19 @@
  * with no change, refuses the notes instead of publishing a stub or an older version's entry. Notes past NOTES_CAP
  * keep the changes that fit and send the rest to the full changelog.
  */
-import { parseFragment } from '../../lib/changelog-fragments';
+import { extractChangelogEntries, parseFragment, releaseNoteLead, validateReleaseNoteBullet } from '../../lib/changelog-fragments';
 import type { Exception, Git } from './release-cut';
 
 export const NOTES_CAP = 60_000;
 
 export interface Change { text: string; heading: string }
 export interface ChangelogEntry { version: string; date: string; changes: Change[] }
-/** A folded fragment: the pull request whose commit added its file (null when that commit names none), the files that commit touched, and its changes. */
-export interface FragmentSource { pr: number | null; files: string[]; changes: Change[] }
+/** A folded fragment: the pull request whose commit added its file (null when that commit names none), the files that commit touched, its changes, and any read/parse error. */
+export interface FragmentSource { pr: number | null; files: string[]; changes: Change[]; file?: string; error?: string }
 /** The commit that added a version's heading: its pull request (null for a release commit), its files, and the fragments it folded in path order. */
 export interface VersionSource { pr: number | null; files: string[]; fragments: FragmentSource[] }
-export interface NotesSources { versions: Record<string, VersionSource> }
-export interface NotesInput { repo: string; name?: string; version: string; date: string; prevVersion: string | null; prevTag: string | null; entries: ChangelogEntry[]; hotfix: boolean; first?: boolean; exception?: Exception | null; sources?: NotesSources }
+export interface NotesSources { versions: Record<string, VersionSource>; error?: string }
+export interface NotesInput { repo: string; name?: string; version: string; date: string; prevVersion: string | null; prevTag: string | null; entries: ChangelogEntry[]; hotfix: boolean; first?: boolean; exception?: Exception | null; known?: { failing: string[]; removed: string[] }; sources?: NotesSources }
 
 const REPO_NAME_RE = /^[A-Za-z0-9._-]+$/;
 const REPO_SEGMENT_RE = /^[A-Za-z0-9._:-]+$/;
@@ -100,23 +100,7 @@ export function compareVersions(a: string, b: string): number {
 
 /** The changes in a run of CHANGELOG lines: top-level bullets with their continuation lines, and plain paragraphs. */
 export function changesIn(lines: string[]): Change[] {
-  const changes: Change[] = [];
-  let heading = '', open: Change | null = null, blank = false, fence = false;
-  for (const raw of lines) {
-    const l = raw.trimEnd();
-    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; continue; }
-    if (fence) continue;
-    if (/^#{2,}\s/.test(l)) { heading = l.replace(/^#+\s*/, '').trim(); open = null; continue; }
-    if (!l.trim()) { blank = true; continue; }
-    const wasBlank = blank;
-    blank = false;
-    if (/^[-*] /.test(l)) { open = { text: l.slice(2).trim(), heading }; changes.push(open); continue; }
-    if (/^\s*\|/.test(l) || /^\s*<\/?(details|summary)/i.test(l)) { open = null; continue; }
-    if (open && (/^\s/.test(l) || !wasBlank)) { open.text += ' ' + l.trim(); continue; }
-    open = { text: l.trim(), heading };
-    changes.push(open);
-  }
-  return changes;
+  return extractChangelogEntries(lines);
 }
 
 /** Every "## [X.Y.Z.W] - date" section of a CHANGELOG with its changes. */
@@ -134,26 +118,10 @@ export function changelogEntries(text: string): ChangelogEntry[] {
   return out;
 }
 
-function firstSentence(text: string): string {
-  let code = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
-    if (c === '`') code = !code;
-    if (code || !'.!?'.includes(c)) continue;
-    const rest = text.slice(i + 1);
-    if (/^["')*]*$/.test(rest) || /^["')*]*\s+["'(\[*`]*[A-Z0-9/@`]/.test(rest)) return text.slice(0, i + 1) + (/^["')*]+/.exec(rest)?.[0] ?? '');
-  }
-  return text;
-}
-
 /** One line for a change: its bold lead when that is a sentence, else its first sentence, markdown bold and internal codes removed. */
 export function changeLine(text: string): string {
-  const bold = /^\*\*(.+?)\*\*/.exec(text);
-  const lead = bold && /[.!?]["')`]*$/.test(bold[1]!.trim()) ? bold[1]! : firstSentence(text);
-  return lead.replace(/\*\*/g, '')
-    .replace(/\s*\((?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\d+(?:(?:,\s*|\s+and\s+)(?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\d+)*\)/g, '')
-    .replace(/\b([Oo])utside voice/g, (_, o: string) => (o === 'O' ? 'S' : 's') + 'econd-model review')
-    .replace(/\s+/g, ' ').replace(/\s+([.,;:!?])/g, '$1').trim().replace(/[,;]+$/, '');
+  return releaseNoteLead(text)
+    .replace(/\b([Oo])utside voice/g, (_, o: string) => (o === 'O' ? 'S' : 's') + 'econd-model review');
 }
 
 function prOf(subject: string): number | null {
@@ -173,7 +141,7 @@ export function changeSources(git: Git, from: string | null, to: string): NotesS
   if (!from) return out;
   const range = ['--first-parent', '--diff-merges=first-parent', '--no-renames', from + '..' + to];
   const log = git(['log', '--format=%x00%H%x09%s', '--name-status', ...range]);
-  if (!log.ok) return out;
+  if (!log.ok) return { versions: {}, error: 'git log --name-status failed' };
   const commits = new Map<string, { pr: number | null; stamp: boolean; files: string[]; folded: string[] }>();
   for (const block of log.out.split('\0').filter(b => b.trim())) {
     const [head, ...rest] = block.split('\n');
@@ -182,22 +150,36 @@ export function changeSources(git: Git, from: string | null, to: string): NotesS
     const folded = status.filter(([kind, file]) => kind === 'D' && /^changelog\.d\/[^/]+\.md$/.test(file!) && file !== 'changelog.d/README.md').map(([, file]) => file!).sort();
     commits.set(sha!, { pr: prOf(subject), stamp: STAMP_SUBJECT.test(subject), files: status.map(s => s.at(-1)!), folded });
   }
-  const fragment = (fold: string, file: string): FragmentSource | null => {
+  const fragment = (fold: string, file: string): FragmentSource => {
     const added = git(['log', '-1', '--no-patch', '--first-parent', '--diff-merges=first-parent', '--diff-filter=A', '--format=%H%x09%s', fold + '^', '--', file]);
-    const [sha, subject = ''] = added.ok ? added.out.split('\t') : [];
+    if (!added.ok) {
+      return { pr: null, files: [], changes: [], file, error: 'git log --diff-filter=A for ' + file + ' failed' };
+    }
+    const [sha, subject = ''] = added.out.split('\t');
+    const pr = sha ? prOf(subject) : null;
+    const filesRes = sha ? git(['show', '--diff-merges=first-parent', '--no-renames', '--format=', '--name-only', sha]) : null;
+    if (filesRes && !filesRes.ok) {
+      return { pr, files: [], changes: [], file, error: 'git show --name-only ' + sha + ' failed' };
+    }
+    const files = filesRes ? filesRes.out.split('\n').filter(Boolean) : [];
     const shown = git(['show', fold + '^:' + file]);
-    const parsed = shown.ok ? parseFragment(file, shown.out) : null;
-    if (!parsed || !('body' in parsed)) return null;
-    const files = sha ? git(['show', '--diff-merges=first-parent', '--no-renames', '--format=', '--name-only', sha]) : null;
-    return { pr: sha ? prOf(subject) : null, files: files?.ok ? files.out.split('\n').filter(Boolean) : [], changes: changesIn(parsed.body.split('\n')) };
+    if (!shown.ok) {
+      return { pr, files, changes: [], file, error: 'git show ' + fold + '^:' + file + ' failed' };
+    }
+    const parsed = parseFragment(file, shown.out);
+    if (!('body' in parsed)) {
+      return { pr, files, changes: [], file, error: parsed.message };
+    }
+    return { pr, files, changes: changesIn(parsed.body.split('\n')), file };
   };
   const headings = git(['log', '--format=%x00%H', '-p', '--unified=0', ...range, '--', 'CHANGELOG.md']);
-  if (headings.ok) for (const block of headings.out.split('\0').filter(b => b.trim())) {
+  if (!headings.ok) return { versions: {}, error: 'git log -p CHANGELOG.md failed' };
+  for (const block of headings.out.split('\0').filter(b => b.trim())) {
     const sha = block.slice(0, 40);
     const c = commits.get(sha);
     if (!c) continue;
     for (const m of block.matchAll(/^\+## \[(\d+(?:\.\d+)+)\]/gm)) {
-      out.versions[m[1]!] = { pr: c.stamp ? null : c.pr, files: c.files, fragments: c.folded.map(file => fragment(sha, file)).filter((f): f is FragmentSource => f !== null) };
+      out.versions[m[1]!] = { pr: c.stamp ? null : c.pr, files: c.files, fragments: c.folded.map(file => fragment(sha, file)) };
     }
   }
   return out;
@@ -222,23 +204,42 @@ export function releaseNotes(n: NotesInput): Notes {
     .sort((a, b) => compareVersions(b.version, a.version));
   if (!span.length) return { ok: false, why: 'CHANGELOG.md at the release has no entry for v' + n.version + (n.prevVersion ? ' or any version since v' + n.prevVersion : '') };
   if (compareVersions(span[0]!.version, n.version) !== 0) return { ok: false, why: 'CHANGELOG.md at the release has no entry for v' + n.version + ', only for the older v' + span[0]!.version + '; write the entry before cutting the release' };
+  if (n.sources?.error) return { ok: false, why: 'cannot read changelog sources: ' + n.sources.error };
   const grouped: Record<Group, string[]> = { new: [], fix: [], maintainers: [] };
   const empty: string[] = [];
+  const malformed: string[] = [];
   for (const e of span) {
     const version = n.sources?.versions[e.version];
     const folded = version?.fragments ?? [];
+    let fragmentFailed = false;
+    for (const f of folded) {
+      if (f.error) {
+        malformed.push('v' + e.version + ': ' + (f.file ? f.file + ': ' : '') + f.error);
+        fragmentFailed = true;
+      } else if (!f.changes.length) {
+        malformed.push('v' + e.version + ': ' + (f.file ? f.file + ': ' : '') + 'folded changelog fragment produced no release note entries');
+        fragmentFailed = true;
+      }
+    }
+    if (fragmentFailed) continue;
     const own = e.changes.slice(folded.reduce((count, f) => count + f.changes.length, 0));
     const items: Array<{ change: Change; from?: { pr: number | null; files: string[] } }> = [...folded.flatMap(f => f.changes.map(change => ({ change, from: f }))), ...own.map(change => ({ change, from: version }))];
     let lines = 0;
     for (const { change, from } of items) {
       const line = changeLine(change.text);
-      if (!line) continue;
       const pr = from?.pr ? ' ([#' + from.pr + '](https://github.com/' + n.repo + '/pull/' + from.pr + '))' : '';
-      grouped[groupOf(line, change.heading, from?.files ?? [])].push('- ' + line + pr);
+      const bullet = line ? '- ' + line + pr : '-' + pr;
+      const problem = validateReleaseNoteBullet(bullet);
+      if (problem) {
+        malformed.push('v' + e.version + ': ' + problem + ' (' + JSON.stringify(bullet) + ')');
+        continue;
+      }
+      grouped[groupOf(line, change.heading, from?.files ?? [])].push(bullet);
       lines++;
     }
-    if (!lines) empty.push('v' + e.version);
+    if (!lines && !malformed.length) empty.push('v' + e.version);
   }
+  if (malformed.length) return { ok: false, why: 'malformed release note bullet(s): ' + malformed.join('; ') };
   if (empty.length) return { ok: false, why: 'no change to list in the CHANGELOG entry of ' + empty.join(', ') + '; write the entry before cutting the release' };
   const kind = releaseKind(n.hotfix, n.exception);
   const changelogUrl = 'https://github.com/' + n.repo + '/blob/v' + n.version + '/CHANGELOG.md';
@@ -250,6 +251,9 @@ export function releaseNotes(n: NotesInput): Notes {
     ...(n.exception ? ['**' + KIND_LABEL[n.exception.kind] + ' release:** `' + n.exception.reason + '` (verified: ' + n.exception.evidence + '). Every version since the previous release ships with it.', ''] : []),
     ...(n.first || !n.prevVersion ? ['First tagged release: the ' + span.length + ' version' + plural + (n.prevVersion ? ' since v' + n.prevVersion : '') + '; the [full changelog](' + changelogUrl + ') has every earlier one.', ''] : []),
     ...GROUPS.filter(([g]) => grouped[g].length).flatMap(([g, title]) => ['### ' + title, '', ...grouped[g], '']),
+    ...(n.known ? ['### Known problems', ''] : []),
+    ...(n.known?.failing.length ? ['These checks fail in this release. They also failed on the stable release it was compared with.', '', ...n.known.failing.map(id => '- `' + id + '`'), ''] : []),
+    ...(n.known?.removed.length ? ['These checks did not pass on an earlier commit and were then removed, so nothing shows the problem is fixed.', '', ...n.known.removed.map(id => '- `' + id + '`'), ''] : []),
     ...(omitted ? [omitted + (omitted === 1 ? ' more change is' : ' more changes are') + ' in the [full changelog](' + changelogUrl + ').', ''] : []),
     (n.prevTag ? '[Compare ' + n.prevTag + '...v' + n.version + '](https://github.com/' + n.repo + '/compare/' + n.prevTag + '...v' + n.version + ') · ' : '') + '[Full changelog](' + changelogUrl + ')',
     '',

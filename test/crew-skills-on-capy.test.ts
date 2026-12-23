@@ -15,7 +15,7 @@ import { CREW_SKILLS, RETIRED_SKILLS, onCapyMachine, unregisteredSkills } from '
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const REGISTRY = path.join(ROOT, 'bin', 'gstack-install-registry.sh');
-const BINS = ['gstack-config', 'gstack-relink', 'gstack-patch-names', 'gstack-skill-name.sh', 'gstack-state-root.sh', 'gstack-install-registry.sh'];
+const BINS = ['gstack-config', 'gstack-lock.sh', 'gstack-path-spelling.sh', 'gstack-relink', 'gstack-patch-names', 'gstack-skill-name.sh', 'gstack-state-root.sh', 'gstack-install-registry.sh'];
 
 let tmp: string;
 let home: string;

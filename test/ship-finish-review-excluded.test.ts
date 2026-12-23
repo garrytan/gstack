@@ -21,7 +21,7 @@ afterEach(() => { while (ships.length) ships.pop()!.cleanup(); });
 const GOLDEN = 'test/fixtures/goldens/cli/tools-json.json';
 const TOOLS = (...names: string[]) => JSON.stringify({ count: names.length, tools: names.map(name => ({ name, description: `the ${name} tool` })) }, null, 2) + '\n';
 const POLICY = (extra: Record<string, unknown> = {}) => JSON.stringify({ review_exclude_paths: ['test/fixtures/goldens/**'], min_gstack_version: REVIEW_POLICY_KEY_VERSION, ...extra }) + '\n';
-const behaviorStop = (p: string) => `STOP: behavior, tests or build inputs changed since review (${p}): insert 5–11.5 → 12–14 → 16 before Step 17; plan that Step 9 with gstack-review-plan --post-review, which at the round cap plans one read-only full review of the final head (stage 2.1)`;
+const behaviorStop = (p: string) => `STOP: behavior, tests or build inputs changed since review (${p}): insert 5–11.5 → 12–14 → 16 before Step 17; plan that Step 9 with gstack-review-plan --post-review (stage 2.1)`;
 
 /**
  * gbrain#10787: the branch adds a tool and its golden row and is reviewed; the base then adds another tool; the branch

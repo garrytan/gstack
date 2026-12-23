@@ -12,6 +12,7 @@
  *   - Single-stage resume refuses on a stale or dirty tree (STAGE_RESUME_STALE_TREE) and never
  *     substitutes a lighter or docs-only brief for a mandatory security stage.
  */
+import { isRetiredRole } from './code-reviewers';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkoutTree } from './review-brief';
@@ -53,7 +54,7 @@ export function laneOfReader(reader: string, role?: string, hasTargetedClasses =
 
 function stageOfRole(role: string): string {
   if (role === 'red-team') return 'red-team';
-  if (role === 'adversarial-native' || role === 'outside-voice' || role === 'targeted') return 'voices';
+  if (role === 'adversarial-native' || role === 'outside-voice') return 'voices';
   return 'specialists';
 }
 
@@ -316,7 +317,7 @@ function evaluateFromSources(opts: {
     ...plannedByReader.keys(),
     ...[...episodesByReader.keys()].filter(r => !supersededCovered.has(r) && !rerunCoveredBases.has(r)),
   ]);
-  const stages: StageState[] = [];
+  const stages: StageState[] = [], answered = new Set<string>();
   const carryCache = new Map<string, StageTreeCarryResult>();
   let carriedMeta: ReviewStagesReport['carried'] | undefined;
   let passCarriedFromTree: string | undefined;
@@ -343,6 +344,7 @@ function evaluateFromSources(opts: {
     const renderTree = typeof ev?.render.tree === 'string' ? ev.render.tree : null;
     const renderedSha = typeof ev?.render.sha256 === 'string' ? ev.render.sha256 : undefined;
 
+    if (ev?.output?.status === 'MATCH') answered.add(reader);
     if (!ev) {
       const base: StageState = { reader, stage, role, lane, mandatory: true, status: 'incomplete', tree: null, reason: 'not_rendered', ...(briefProfile ? { brief_profile: briefProfile } : {}) };
       stages.push({ ...base, ...guidanceFor(base, opts.currentTree) });
@@ -402,6 +404,20 @@ function evaluateFromSources(opts: {
     stages.push({ ...base, ...guidanceFor(base, opts.currentTree) });
   }
 
+  // A review that started before code review became the red team and the outside voice finishes without the readers it no longer needs.
+  const dropped = stages.filter(s => isRetiredRole(s.role) && s.status !== 'bound' && !answered.has(s.reader));
+  if (dropped.length) {
+    const kept = stages.filter(s => !dropped.includes(s));
+    const plans = opts.manifests.map(m => (m.plan_lines ?? []).join('\n'));
+    const laterPass = plans.some(p => /^REVIEW_PLAN: .*\bpass=(?:[2-9]|\d{2,})\b/m.test(p));
+    const lightDocs = kept.length > 0 && plans.some(p => /^REVIEW_CLASS: docs\b/m.test(p)) && !plans.some(p => /^REVIEW_DEPTH: full\b/m.test(p));
+    const needed = [...(lightDocs || (opts.manifests.length > 0 && opts.manifests.every(m => m.voices_only)) ? [] : ['red-team']), ...(lightDocs || laterPass ? [] : ['outside-voice'])];
+    for (const role of needed) if (!kept.some(s => s.role === role)) {
+      const base: StageState = { reader: role, stage: stageOfRole(role), role, lane: laneOfReader(role), mandatory: true, status: 'incomplete', tree: null, reason: 'not_planned' };
+      kept.push({ ...base, owner: 'lane', action: `this review started before ${role} became required; start a new review pass (gstack-review-dispatch pass, planned as pass 1), which runs it` });
+    }
+    stages.splice(0, stages.length, ...kept);
+  }
   const bound = stages.filter(s => s.status === 'bound');
   const incomplete = stages.filter(s => s.status === 'incomplete');
   const stale = stages.filter(s => s.status === 'stale');

@@ -218,9 +218,11 @@ stratified seeded/unseeded duration packing) to saturate all 4 vCPUs while
 staying inside the 20-job public concurrency cap at zero per-PR runner spend.
 When burst PR concurrency saturated that 20-job GitHub cap, only the heavy Linux
 `free-suite` shards returned to `ubicloud-standard-8` at 10 shards and k = 4
-for trusted same-repository pull requests and `main` pushes; lightweight jobs
+for trusted same-repository pull requests and `main` pushes. The lightweight jobs
 (`reuse`, `docs-scope`, `docs-lane`, `free-plan`, `typecheck`, `quick-bun-default`,
-`free-tests`) stay on `ubuntu-24.04`, and `free-plan` resolves the runner
+`free-tests`) and the other Ubuntu checks on a pull request followed onto small
+Ubicloud runners under the same condition (`test/pr-check-runners.test.ts`), so
+they no longer wait for GitHub's shared machines. `free-plan` resolves the runner
 before `actions/checkout` (backed by a matching guard in `free-suite`'s
 `runs-on` expression) to force unmodified untrusted or fork pull requests
 (where `head.repo.full_name != github.repository`, empty/deleted fork, or
@@ -1202,9 +1204,14 @@ A weekly, report-only trial of mutation testing. It checks whether gstack's test
 
 1. It picks the five `lib/**/*.ts` files (not tests) with the most landings on main in the last 30 days (`git log --first-parent`), from the job's full-history checkout. A file that no test imports is listed as `no tests`, and a file Stryker finds nothing to mutate in (a data-only file) as `no mutants`; in both cases the next file takes its place.
 2. For each file it selects the test files that import it directly. If none do, it falls back to the transitive importers from `lib/pregate/import-graph.ts`. At most 20 run, and the report shows "20 of N" when it caps them.
-3. **Positive control.** The selected tests must first pass on the unedited file; if they don't, the file is reported as `failed`. Then the script prepends `throw new Error('mutation-report positive control')` to the file and runs the same tests, which must fail with that message. If they don't, the tests reach the file only through a spawned process, and every mutant would be a false survivor. The file is then reported as `control survived` and not mutated.
-4. It runs StrykerJS with the community Bun runner, using per-test coverage and `ignoreStatic`, within a 55-minute budget per file that also covers the two test runs before it (at most 10 minutes each). Stryker runs under `timeout`, which kills its whole process group at the budget, and the script then restores the tree with `git checkout -- .`. A file that runs out of budget is reported as `unfinished`. The report is rewritten after every file, so a job that hits its own limit still leaves the finished files.
-5. It writes a table (killed, survived, no coverage, timeout, mutation score) and up to 15 survivors per file, each with its line, mutator and replacement. The table goes to the step summary, and the Markdown, JSON and per-file Stryker reports go to the `mutation-report` artifact.
+3. **Positive control.** The selected tests must first pass on the unedited file; if they don't, the file is reported as `failed` (`failureKind: "baseline_failed"`, or `unfinished` / `"baseline_timeout"` on timeout). Then the script prepends `throw new Error('mutation-report positive control')` to the file and runs the same tests, which must fail with that message. That throw proves the tests load the module in-process (not that a specific write executed). If they don't fail with that message, the tests reach the file only through a spawned process, every mutant would be a false survivor, and the file is reported as `control survived` and not mutated.
+4. It runs StrykerJS with the community Bun runner, using per-test coverage and `ignoreStatic`, within a 55-minute budget per file that also covers the two test runs before it (at most 10 minutes each). Stryker runs under `timeout`, which kills its whole process group at the budget, and the script restores tracked files with `git checkout -- .` and removes `.stryker-tmp` in a `finally` guard and on `SIGINT`/`SIGTERM`. Non-scoring runs keep distinct failure kinds in `mutation-report.json` (`failureKind`) and the Markdown table instead of collapsing to a trailing `Node.js vX.Y.Z` line:
+   - `instrumentation_failure`: Stryker failed to parse or instrument the file before running tests.
+   - `initial_timeout`: Stryker's initial dry run timed out before any mutant ran (for example hitting `bun.timeout`).
+   - `initial_assertion_failure`: Stryker's initial dry run failed a test assertion before any mutant ran, naming the failing test and location (for example a test that reads uninstrumented source literals from disk fails under in-place instrumentation).
+   - `runtime_timeout`: the run hit the per-file budget (`unfinished`).
+   - Surviving mutants (`outcome: "scored"`, `counts.Survived`, `survivors`) stay strictly separate from instrumentation failures, initial-test failures, runtime timeouts, and `control survived`.
+5. It writes a status banner, a table (killed, survived, no coverage, timeout, mutation score), and up to 15 survivors per file, each with its line, mutator and replacement. When zero files reach `scored`, both the Markdown banner and the additive `measurement` object in `mutation-report.json` explicitly report **no usable measurement** (distinct from a measured `0.0%` mutation score where at least one file scored with zero detected mutants). Stryker's conventional mutation score counts per-mutant `Timeout` as detected (`(Killed + Timeout) / (Killed + Timeout + Survived + NoCoverage)`), but a timeout is never evidence that a named assertion detected a missing save. The table goes to the step summary, and the Markdown, JSON and per-file Stryker reports go to the `mutation-report` artifact.
 
 Stryker (`@stryker-mutator/core`) and `@hughescr/stryker-bun-runner` are both Apache-2.0. They are installed at the exact versions in `STRYKER_PACKAGES` into the runner's temp directory with `--ignore-scripts`, so `package.json` and `bun.lock` don't change. Their own dependencies aren't locked.
 
@@ -1799,78 +1806,16 @@ per file inside a multi-file child and leaves the console stream unchanged.
 up to bun's own test count. Counts are evidence for comparing k values; they
 never decide a verdict.
 
-### Trunk Dynamic CI (learning only)
+### Trunk Dynamic CI (retired)
 
-Since GST-1400, free-tests.yml has a `trunk-dynamic-ci` job ("Trunk Dynamic CI
-(learning only)") that runs Trunk's `trunk-io/dynamic-ci` action on every
-pull request from a branch in this repository. For each run, Trunk records
-whether it would have run or skipped `free-suite` and
-`macos-named-regressions`, and why. It is one verdict per job, so the ten
-free-suite shards share one verdict. The verdicts show up in the job summary,
-on the pull request's Dynamic CI tab and at app.trunk.io/dynamic-ci.
-
-Trunk keys verdicts by workflow file, so it answers only for jobs in the
-workflow that ran the action. So since GST-1847, the other costly pull-request
-workflows carry the same observer job, each named "Trunk Dynamic CI (learning
-only, <workflow>)":
-
-| Workflow | Observed jobs |
-|---|---|
-| `free-tests.yml` | `free-suite`, `macos-named-regressions` |
-| `windows-smoke.yml` | `windows-smoke` |
-| `windows-scoped-tests.yml` | `windows-scoped-shard` |
-| `windows-setup-e2e.yml` | `windows-setup`, `windows-setup-recovery`, `held-install-journey`, `held-install-trial`, `held-install-later-release` |
-| `quality-gate.yml` | `quality` |
-| `evals.yml` | `build-image`, `eval-slices` |
-
-Everything below holds for every observer.
-
-It never skips anything. No job needs the observer, no condition reads its
-verdicts, and it exports no outputs. Switching Trunk to enforcement in its
-dashboard would still skip nothing, because nothing in its workflow reads
-the verdicts. Every test runs, and every required check keeps its name and
-its result. Merge evidence never reads Trunk: the `free-tests` aggregate,
-the CI reuse profile, `gstack-ci-carry`, the pregate, the train gate
-(evals.yml), the main backstop, the release gate and windows-smoke are
-unchanged.
-
-A Trunk problem never turns the run or any required check red. The action
-never fails its own step. The step also continues on error and has a 3-minute
-timeout, and the job continues on error, so the run's conclusion and the
-`free-tests` aggregate keep their own results. One case still shows red: if
-GitHub can't fetch the pinned action at "Set up job" (the action's repository
-or commit disappears), the observer's own check reports failure, and
-`gstack-ship-queue ready` counts every check at the head. Rerun it once;
-if it fails again, delete the job. Fork pull requests, pushes and dispatches
-skip the job. A missing token skips only its step, so the job still fetches
-the action. Its only secret is `TRUNK_API_TOKEN` (in free-tests.yml only it
-sees a secret, while evals.yml's other jobs hold their own), so
-it checks out nothing and runs none of the pull request's code. It holds no GITHUB_TOKEN scopes (`permissions: {}`). At the
-pinned commit (`src/config.ts`, `src/changed-files.ts`), the action makes one
-network call: a request for verdicts to
-`api.trunk.io/v2/dynamic-ci/generate-plan`, at most 3 attempts with a
-30-second budget each. Telemetry is off. With no checkout and an empty
-`github-token`, the action sends no file list, and Trunk reads the diff itself
-through its GitHub App.
-`test/free-tests-workflow-wiring.test.ts`,
-`test/ci-reuse-workflow-wiring.test.ts` and
-`test/trunk-dynamic-ci-observers.test.ts` lock that shape in place.
-
-**Review date: one week after it merges (2026-11-12 if it merges on
-2026-11-05).** Compare Trunk's would-skip verdicts with what the jobs it
-would have skipped actually found, and look hardest at any would-skip on a run
-where that job failed. Leave out runs where the workflow itself skipped the
-observed job, because Trunk still records a verdict there but there is no
-result to compare it with: `reuse` skipping the Free Tests suite,
-`windows-scope` skipping the scoped-test and setup Windows jobs on a pull
-request that touches no Windows path (`windows-smoke` always runs), and `eval-slices` on pull-request pushes, which run evals.yml
-in its screening-summary mode and plan no slices.
-In free-tests.yml, Trunk's `required-check` vote treats both observed jobs as
-not required, because branch protection names the `free-tests` aggregate and
-not the jobs under it. But `free-tests` needs both jobs and every shard
-receipt, so discount that vote when you judge their would-skip rate. Any skip
-added there later also has to pass the aggregate's receipt check. Turning on
-skipping is a separate decision for Garry, made after that review.
+The six learning-only `trunk-dynamic-ci` observer jobs previously wired across
+`free-tests.yml`, `windows-smoke.yml`, `windows-scoped-tests.yml`,
+`windows-setup-e2e.yml`, `quality-gate.yml`, and `evals.yml` (GST-1400 /
+GST-1847) were retired after they proved zero consumer reads, zero skip wiring,
+and wasted runner checks on every pull request. `test/trunk-dynamic-ci-observers.test.ts`,
+`test/free-tests-workflow-wiring.test.ts`, `test/ci-reuse-workflow-wiring.test.ts`,
+and `test/evals-train-workflow.test.ts` assert that no workflow re-introduces
+`trunk-dynamic-ci` or `trunk-io/dynamic-ci`.
 
 No workflow uploads JUnit test spans to Trunk: the unused Trunk flaky-test
 uploader workflow and its per-shard JUnit artifact uploads were removed, and
@@ -1998,8 +1943,8 @@ the task's project: `hike-booking-*`, `notes-api-*`, `receipts-*`);
 `test/skill-e2e-deploy.test.ts`
 runs the /benchmark case in `skill-e2e-benchmark-*`, a root that carries a listed
 word; `test/skill-e2e-test-value.test.ts` creates `skill-e2e-<id>-*` roots as the
-candidate's working directory, and two of its ids (`review-test-value`,
-`test-audit-report-only`) carry the word `test`; and `test/skill-e2e-health.test.ts`
+candidate's working directory, and one of its ids
+(`test-audit-report-only`) carries the word `test`; and `test/skill-e2e-health.test.ts`
 creates `gstack-health-eval-*`. That list comes from a scan of the `mkdtemp`
 prefixes in the e2e tests, not from a proof that no other root carries a listed
 word. The audit matched whole
@@ -2232,7 +2177,7 @@ under: the PREREG line shows `loop_checks=exempt`. A `frozen:` date before
 `frozen:` date before 2026-12-08 prints the Stage-0 lines as `PREREG_WARN:` and the PREREG line shows
 `stage0=warn`; quick-look exits are not required. A plan without a `frozen:`
 line gets the full checks. Frozen plans also keep the
-models they named; new plans pair `claude-opus-5-5` with `gemini-4-neon`.
+models they named; new plans pair `claude-opus-5-6` with `gemini-4-neon`.
 
 ## Frontier models under test
 
@@ -2241,7 +2186,7 @@ Sonnet, whereas GBrain and GStack are really designed to be used with frontier
 models like Opus and 6.1 Sol... just transfer from Haiku to Sonnet, who gives a
 shit about that, man?"
 
-**Models under test are frontier models.** Today that's `claude-opus-5-5` and
+**Models under test are frontier models.** Today that's `claude-opus-5-6` and
 `gemini-4-neon` (a plan frozen on `gpt-6.2-sol` or `gpt-6.1-sol` keeps it), plus at most one low-cost primary the preregistration names. Haiku
 and Sonnet are not models under test. They aren't stand-ins for a frontier model,
 and an eval has no tier-transfer arms (Haiku against Sonnet, say) unless its
@@ -2257,7 +2202,7 @@ models and mainly focused on opus 5.5 or whatever model is like that at the
 current moment." So no plan uses gpt-4o (any variant, snapshot or provider
 form), or any model `lib/pricing.ts` marks `superseded_by`, as an arm, a judge,
 a reader or a simulator. A row is marked when a newer major generation of its
-family has its own row (`claude-opus-4-7` → `claude-opus-5-5`, `gpt-5.4` →
+family has its own row (`claude-opus-4-7` → `claude-opus-5-6`, `gpt-5.4` →
 `gpt-6.2-sol`, `gemini-2.5-flash` → `gemini-3.8-flash`); a point release in
 the same generation is not, so this check still admits `gpt-6-astra` and
 `claude-fable-5-1` where a frozen plan names them. gstack's own defaults and
@@ -2284,7 +2229,7 @@ roles a plan chooses, so this check doesn't read them.
 is Haiku or Sonnet. When every arm is one, the dry run fails unless
 `--tier-question "<what the preregistration asks about that tier>"` is passed.
 When only some arms are, it warns. Either way it prints the whole plan's price
-on `claude-opus-5-5` and `gemini-4-neon`. The dry run doesn't enforce that number:
+on `claude-opus-5-6` and `gemini-4-neon`. The dry run doesn't enforce that number:
 compare it with the brief cap before any arm is swapped. `pilot start` refuses a
 pilot whose every arm is Haiku or Sonnet unless its dry run recorded a tier
 question.

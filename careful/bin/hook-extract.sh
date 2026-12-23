@@ -243,23 +243,3 @@ if ! { [ -f "$_ghsr_twin" ] && . "$_ghsr_twin" 2>/dev/null; } || ! command -v gs
   unset -f gstack_hook_state_root
 fi
 
-# gstack_hook_log_fire SKILL PATTERN
-#   Append a hook_fire analytics record (pattern name only, never command
-#   content) under the resolved state root, the same root every other
-#   analytics writer and reader (gstack-skill-start, gstack-retro-metrics,
-#   gstack-analytics) uses, so the usage log stays one file and tests never
-#   pollute the operator's real analytics file. Best-effort: failures (or a
-#   missing twin) never affect the hook decision.
-gstack_hook_log_fire() {
-  command -v gstack_state_root >/dev/null 2>&1 || return 0
-  _ghlf_dir="$(gstack_state_root; printf x)"; _ghlf_dir="${_ghlf_dir%x}/analytics"
-  mkdir -p "$_ghlf_dir" 2>/dev/null || true
-  # Fields are JSON-encoded (a repo basename can carry quotes/backslashes) —
-  # same rule this file states for decisions: never raw-interpolate into JSON.
-  _ghlf_repo=$(basename "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null || echo "unknown")
-  printf '{"event":"hook_fire","skill":%s,"pattern":%s,"ts":"%s","repo":%s}\n' \
-    "$(gstack_hook_json_string "$1")" \
-    "$(gstack_hook_json_string "$2")" \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    "$(gstack_hook_json_string "$_ghlf_repo")" >> "$_ghlf_dir/skill-usage.jsonl" 2>/dev/null || true
-}

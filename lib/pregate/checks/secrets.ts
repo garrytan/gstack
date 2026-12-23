@@ -18,6 +18,7 @@ import { base64Forms, credentialEnvValues, normalizeWithMap } from '../../redact
 import { runScriptSync } from '../../script-invocation';
 import { allowlistDigest, applyAllowlist, describeAllowlisted, describeMissed, describePinCounts, describeStale, describeUntested, displayPath, type AllowlistFinding } from '../allowlist';
 import { hashPinnable, pinnedPaths } from '../pins';
+import { describeSyntheticCanaryAllowlisted, filterSyntheticTestCanaries } from '../synthetic-canary';
 import { baseInputs, sha256 } from '../context';
 import { environmentResult, launchCause } from '../environment';
 import { checkScratch } from '../run-scratch';
@@ -265,7 +266,7 @@ export function scanParts(text: string, maxBytes = SCAN_MAX_BYTES, overlapLines 
   return parts;
 }
 
-type Finding = { id?: string; description?: string; severity?: string; category?: string; line?: number; col?: number; file: string; fileLine?: boolean };
+type Finding = { id?: string; description?: string; severity?: string; category?: string; line?: number; col?: number; file: string; fileLine?: boolean; binary?: boolean };
 type Scanned = Finding & AllowlistFinding;
 
 /**
@@ -304,7 +305,7 @@ export function scanReadings(parts: ReturnType<typeof addedLines>, tmp: string, 
       high ||= r.status === 3;
       medium ||= r.status === 2;
       const lines = text.split('\n');
-      try { for (const f of (JSON.parse(r.stdout).findings ?? []).map((f: Omit<Finding, 'file'>) => ({ ...f, lineText: f.line ? lines[f.line - 1] : undefined, ...(f.line !== undefined ? { line: f.line + first } : {}) })).filter((f: Omit<Finding, 'file'>) => (!part.binary || f.category === 'secret') && (!part.keep || f.id?.startsWith('engine.') || (f.line !== undefined && part.keep.includes(f.line)))).map((f: Omit<Finding, 'file'>) => ({ ...f, id: f.id ?? 'finding', category: f.category ?? '?', severity: f.severity ?? '?', file: part.file, fileLine: !!part.keep }))) findings.push(f); } catch {
+      try { for (const f of (JSON.parse(r.stdout).findings ?? []).map((f: Omit<Finding, 'file'>) => ({ ...f, lineText: f.line ? lines[f.line - 1] : undefined, ...(f.line !== undefined ? { line: f.line + first } : {}) })).filter((f: Omit<Finding, 'file'>) => (!part.binary || f.category === 'secret') && (!part.keep || f.id?.startsWith('engine.') || (f.line !== undefined && part.keep.includes(f.line)))).map((f: Omit<Finding, 'file'>) => ({ ...f, id: f.id ?? 'finding', category: f.category ?? '?', severity: f.severity ?? '?', file: part.file, fileLine: !!part.keep, ...(part.binary ? { binary: true } : {}) }))) findings.push(f); } catch {
         if (r.status !== 3) return { failed: { evidence: `gstack-redact exited ${r.status} with no JSON report on ${part.file ? displayPath(part.file) : 'added lines'}`, detail: `gstack-redact printed no JSON report; an incomplete scan never passes` } };
         parsedAll = false;
       }
@@ -335,11 +336,14 @@ function run(ctx: PregateContext): CheckResult {
     const pins = hashPinnable(ctx.repoRoot, pinned, !ctx.headBootstrap);
     if (pinned.length) inputs.pins = sha256(JSON.stringify(pinned.map(p => [p, pins.digests.get(p) ?? `inert: ${pins.inert.get(p)}`])));
     const applied = parsedAll && ctx.config.allowlist.length ? applyAllowlist(unique, ctx.config.allowlist, pins) : { kept: unique, allowlisted: [], untested: [], missed: [], stale: [] };
-    const kept = applied.kept;
+    const synthetic = parsedAll ? filterSyntheticTestCanaries(applied.kept, ctx.repoRoot) : { kept: applied.kept, allowlisted: [] };
+    const kept = synthetic.kept;
     if (parsedAll) { high = kept.some(f => f.severity === 'HIGH'); medium = kept.some(f => f.severity === 'MEDIUM'); }
     const render = (f: Scanned) => `${f.severity} ${f.id} [${f.category}]: ${f.description ?? ''}${f.line ? ` (${f.file ? `${displayPath(f.file)}, ` : ''}${f.fileLine ? 'line' : 'added line'} ${f.line})` : ''}`;
-    const allowLines = [...describePinCounts(applied.allowlisted), ...applied.allowlisted.map(describeAllowlisted), ...describeStale(applied.stale), ...applied.untested.map(describeUntested), ...applied.missed.map(describeMissed)];
-    const allowNote = applied.allowlisted.length ? `; ${applied.allowlisted.length} allowlisted (${[...new Set(applied.allowlisted.map(a => a.finding.id))].join(', ')})` : '';
+    const allowLines = [...describePinCounts(applied.allowlisted), ...applied.allowlisted.map(describeAllowlisted), ...synthetic.allowlisted.map(describeSyntheticCanaryAllowlisted), ...describeStale(applied.stale), ...applied.untested.map(describeUntested), ...applied.missed.map(describeMissed)];
+    const totalAllowlisted = applied.allowlisted.length + synthetic.allowlisted.length;
+    const allowlistedIds = [...new Set([...applied.allowlisted.map(a => a.finding.id), ...synthetic.allowlisted.map(f => f.id)])];
+    const allowNote = totalAllowlisted ? `; ${totalAllowlisted} allowlisted (${allowlistedIds.join(', ')})` : '';
     // HIGH and any MEDIUM credential fail; a MEDIUM hygiene/internal/pii/legal
     // hit in code (a `.local` property reads as a hostname) is listed as warn:
     // there is no user to answer gstack-redact's per-finding question here.

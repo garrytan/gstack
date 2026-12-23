@@ -13,6 +13,16 @@ import * as zlib from "node:zlib";
 
 import { guardDocxImages } from "../src/docx-images";
 import { generate } from "../src/orchestrator";
+import {
+  bufferZipSource,
+  decodeZipEntryPayload,
+  fdZipSource,
+  findZipCentralDirectory,
+  parseZipCentralEntries,
+  readZipCentralDirectory,
+  readZipLocalPayload,
+  type ZipCentralEntry,
+} from "../../lib/zip-reader";
 import { listZipEntries, readZipEntry } from "./helpers/zip";
 
 const FIXTURES = path.join(import.meta.dir, "fixtures", "docx-images");
@@ -450,5 +460,201 @@ await generate({ input: ${JSON.stringify(path.join(workDir, "doc.md"))}, output:
     const badCrc = buildZip([{ name: "bad.txt", data: Buffer.from("payload"), method: 8, corruptCrc: true }]);
     expect(() => readZipEntry(badCrc, "bad.txt")).toThrow(/CRC mismatch/);
     expect(() => listZipEntries(Buffer.from("not-a-zip"))).toThrow(/corrupt zip/);
+  });
+
+  test("lib/zip-reader enforces source bounds, inflate caps, directory limits, and corrupt-header rejections", () => {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "zip-reader-contract-"));
+    try {
+      const sampleFile = path.join(workDir, "sample.bin");
+      fs.writeFileSync(sampleFile, "0123456789");
+      const bs = bufferZipSource(Buffer.from("0123456789"));
+      const fd = fs.openSync(sampleFile, "r");
+      try {
+        const fsDefault = fdZipSource(fd);
+        expect(fsDefault.size).toBe(10);
+        expect(fsDefault.read(2, 4).toString("utf8")).toBe("2345");
+        expect(fsDefault.read(10, 0).length).toBe(0);
+
+        const fsCapped = fdZipSource(fd, 5);
+        expect(fsCapped.read(0, 5).toString("utf8")).toBe("01234");
+        for (const src of [bs, fsDefault, fsCapped]) {
+          expect(() => src.read(-1, 4)).toThrow(/unexpected end of file/);
+          expect(() => src.read(0, -1)).toThrow(/unexpected end of file/);
+          expect(() => src.read(Number.NaN, 4)).toThrow(/unexpected end of file/);
+          expect(() => src.read(0, Number.NaN)).toThrow(/unexpected end of file/);
+          expect(() => src.read(1.5, 2)).toThrow(/unexpected end of file/);
+          expect(() => src.read(src.size + 1, 0)).toThrow(/unexpected end of file/);
+          expect(() => src.read(src.size - 1, 2)).toThrow(/unexpected end of file/);
+        }
+        expect(() => fdZipSource(fd, -1)).toThrow(RangeError);
+        expect(() => fdZipSource(fd, Number.NaN)).toThrow(RangeError);
+      } finally {
+        fs.closeSync(fd);
+      }
+
+      const raw = Buffer.from("hello-zip-reader-payload");
+      const deflated = zlib.deflateRawSync(raw);
+      const baseEntry: ZipCentralEntry = {
+        name: "entry.txt",
+        rawNameBytes: Buffer.from("entry.txt"),
+        versionMadeBy: 20,
+        flags: 0x0800,
+        method: 8,
+        crc32: zlib.crc32(raw) >>> 0,
+        compressedSize: deflated.length,
+        uncompressedSize: raw.length,
+        externalAttr: 0,
+        localHeaderOffset: 0,
+      };
+      expect(decodeZipEntryPayload(deflated, baseEntry).toString("utf8")).toBe(raw.toString("utf8"));
+      expect(() => decodeZipEntryPayload(deflated, baseEntry, { maxOutputBytes: 4 })).toThrow(
+        "zip entry exceeds size limit (4 bytes): entry.txt",
+      );
+      expect(() =>
+        decodeZipEntryPayload(deflated, baseEntry, { maxOutputBytes: 4, limitErrorMessage: "custom cap hit" }),
+      ).toThrow("custom cap hit");
+      expect(() => decodeZipEntryPayload(deflated, baseEntry, { maxOutputBytes: 0 })).toThrow(
+        "zip entry exceeds size limit (0 bytes): entry.txt",
+      );
+      expect(() => decodeZipEntryPayload(deflated, baseEntry, { maxOutputBytes: Number.NaN })).toThrow(RangeError);
+      expect(() => decodeZipEntryPayload(deflated, baseEntry, { maxOutputBytes: -1 })).toThrow(RangeError);
+      expect(() => decodeZipEntryPayload(deflated, baseEntry, { maxOutputBytes: Number.POSITIVE_INFINITY })).toThrow(
+        RangeError,
+      );
+
+      // ZIP64 uncompressedSize > 4 GiB clamps maxOutputLength instead of throwing ERR_OUT_OF_RANGE.
+      expect(() =>
+        decodeZipEntryPayload(deflated, { ...baseEntry, uncompressedSize: 5_000_000_000 }),
+      ).toThrow(/uncompressed size mismatch/);
+
+      // Lying zero-size deflated entry throws size mismatch (not size limit).
+      const oneByteDeflated = zlib.deflateRawSync(Buffer.from("x"));
+      const lyingZeroEntry: ZipCentralEntry = {
+        ...baseEntry,
+        name: "lying.txt",
+        rawNameBytes: Buffer.from("lying.txt"),
+        compressedSize: oneByteDeflated.length,
+        uncompressedSize: 0,
+        crc32: zlib.crc32(Buffer.alloc(0)) >>> 0,
+      };
+      expect(() => decodeZipEntryPayload(oneByteDeflated, lyingZeroEntry)).toThrow(/uncompressed size mismatch/);
+
+      // Stored mismatch and unsupported compression method.
+      expect(() =>
+        decodeZipEntryPayload(raw, { ...baseEntry, method: 0, compressedSize: raw.length - 1, uncompressedSize: raw.length }),
+      ).toThrow(/stored entry size mismatch/);
+      expect(() => decodeZipEntryPayload(raw, { ...baseEntry, method: 99 })).toThrow(/unsupported zip compression method 99/);
+
+      // Empty archive and archive with EOCD comment.
+      const comment = Buffer.from("archive-comment");
+      const emptyEocd = Buffer.alloc(22 + comment.length);
+      emptyEocd.writeUInt32LE(0x06054b50, 0);
+      emptyEocd.writeUInt16LE(comment.length, 20);
+      comment.copy(emptyEocd, 22);
+      expect(listZipEntries(emptyEocd)).toEqual([]);
+
+      // Multi-disk rejection and maxEntries/maxCdBytes directory limits.
+      const multiDisk = Buffer.alloc(22);
+      multiDisk.writeUInt32LE(0x06054b50, 0);
+      multiDisk.writeUInt16LE(1, 4);
+      expect(() => findZipCentralDirectory(bufferZipSource(multiDisk))).toThrow(/unsupported multi-disk zip/);
+
+      const buildSingle = (opts: {
+        name?: string;
+        data?: Buffer;
+        method?: number;
+        localMethod?: number;
+        flags?: number;
+        localFlags?: number;
+        declaredUncompressed?: number;
+        extraBeforeZip64?: boolean;
+        duplicate?: boolean;
+      }): Buffer => {
+        const name = opts.name ?? "file.txt";
+        const data = opts.data ?? Buffer.from("abc");
+        const method = opts.method ?? 8;
+        const payload = method === 8 ? zlib.deflateRawSync(data) : data;
+        const nameBuf = Buffer.from(name, "utf8");
+        const crc = zlib.crc32(data) >>> 0;
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(20, 4);
+        local.writeUInt16LE(opts.localFlags ?? opts.flags ?? 0x0800, 6);
+        local.writeUInt16LE(opts.localMethod ?? method, 8);
+        local.writeUInt32LE(crc, 14);
+        local.writeUInt32LE(payload.length, 18);
+        local.writeUInt32LE(opts.declaredUncompressed ?? data.length, 22);
+        local.writeUInt16LE(nameBuf.length, 26);
+
+        let extra = Buffer.alloc(0);
+        if (opts.extraBeforeZip64) {
+          const dummy = Buffer.alloc(6);
+          dummy.writeUInt16LE(0x5455, 0);
+          dummy.writeUInt16LE(2, 2);
+          const z64 = Buffer.alloc(28);
+          z64.writeUInt16LE(0x0001, 0);
+          z64.writeUInt16LE(24, 2);
+          z64.writeBigUInt64LE(BigInt(opts.declaredUncompressed ?? data.length), 4);
+          z64.writeBigUInt64LE(BigInt(payload.length), 12);
+          z64.writeBigUInt64LE(0n, 20);
+          extra = Buffer.concat([dummy, z64]);
+        }
+
+        const makeCentral = (): Buffer => {
+          const c = Buffer.alloc(46);
+          c.writeUInt32LE(0x02014b50, 0);
+          c.writeUInt16LE(20, 4);
+          c.writeUInt16LE(20, 6);
+          c.writeUInt16LE(opts.flags ?? 0x0800, 8);
+          c.writeUInt16LE(method, 10);
+          c.writeUInt32LE(crc, 16);
+          c.writeUInt32LE(opts.extraBeforeZip64 ? 0xffffffff : payload.length, 20);
+          c.writeUInt32LE(opts.extraBeforeZip64 ? 0xffffffff : (opts.declaredUncompressed ?? data.length), 24);
+          c.writeUInt16LE(nameBuf.length, 28);
+          c.writeUInt16LE(extra.length, 30);
+          c.writeUInt32LE(opts.extraBeforeZip64 ? 0xffffffff : 0, 42);
+          return Buffer.concat([c, nameBuf, extra]);
+        };
+
+        const cd = opts.duplicate ? Buffer.concat([makeCentral(), makeCentral()]) : makeCentral();
+        const cdOffset = local.length + nameBuf.length + payload.length;
+        const count = opts.duplicate ? 2 : 1;
+        const eocd = Buffer.alloc(22);
+        eocd.writeUInt32LE(0x06054b50, 0);
+        eocd.writeUInt16LE(count, 8);
+        eocd.writeUInt16LE(count, 10);
+        eocd.writeUInt32LE(cd.length, 12);
+        eocd.writeUInt32LE(cdOffset, 16);
+        return Buffer.concat([local, nameBuf, payload, cd, eocd]);
+      };
+
+      // Multi-extra-field ZIP64 entry resolves past an earlier non-ZIP64 extra tag.
+      const multiExtra = buildSingle({ name: "z64.txt", data: Buffer.from("zip64-multi-extra"), extraBeforeZip64: true });
+      expect(readZipEntry(multiExtra, "z64.txt").toString("utf8")).toBe("zip64-multi-extra");
+
+      // Lying zero-size deflated entry through readZipEntry throws uncompressed size mismatch.
+      const lyingZip = buildSingle({ name: "lying.txt", data: Buffer.from("x"), method: 8, declaredUncompressed: 0 });
+      expect(() => readZipEntry(lyingZip, "lying.txt")).toThrow(/uncompressed size mismatch/);
+
+      // readZipEntry limits, duplicates, encryption, unsupported method, and local header validation.
+      const normalZip = buildSingle({ name: "ok.txt", data: Buffer.from("12345") });
+      expect(() => readZipEntry(normalZip, "ok.txt", 3)).toThrow("zip entry exceeds size limit (5 > 3)");
+      expect(() => readZipEntry(normalZip, "ok.txt", Number.NaN)).toThrow(RangeError);
+      expect(() => findZipCentralDirectory(bufferZipSource(normalZip), { maxEntries: 0 })).toThrow(/maximum entry count/);
+      expect(() => findZipCentralDirectory(bufferZipSource(normalZip), { maxCdBytes: 10 })).toThrow(/central directory exceeds limit/);
+      expect(() => readZipEntry(buildSingle({ name: "dup.txt", duplicate: true }), "dup.txt")).toThrow(/duplicate zip entry/);
+      expect(() => readZipEntry(buildSingle({ name: "enc.txt", flags: 0x0801 }), "enc.txt")).toThrow(/encrypted zip entry/);
+      expect(() => readZipEntry(buildSingle({ name: "lenc.txt", localFlags: 0x0801 }), "lenc.txt")).toThrow(/encrypted zip entry/);
+      expect(() => readZipEntry(buildSingle({ name: "m99.txt", method: 99 }), "m99.txt")).toThrow(/unsupported zip compression method/);
+      expect(() => readZipEntry(buildSingle({ name: "mm.txt", method: 8, localMethod: 0 }), "mm.txt")).toThrow(/method mismatch/);
+
+      const { cdOffset, entries } = readZipCentralDirectory(bufferZipSource(normalZip));
+      expect(() => readZipLocalPayload(bufferZipSource(normalZip), { ...entries[0]!, localHeaderOffset: -1 }, cdOffset)).toThrow(
+        /invalid local header/,
+      );
+      expect(() => parseZipCentralEntries(Buffer.from([0x50, 0x4b]), 0)).toThrow(/central directory size mismatch/);
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
   });
 });

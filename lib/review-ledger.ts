@@ -14,6 +14,7 @@
  * The parent's judged set may add or promote a finding and may fold a duplicate into one at least
  * as severe; it never drops or downgrades one. verify replays every check from the ledger alone.
  */
+import { isRetiredReader } from './code-reviewers';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -363,7 +364,384 @@ const bulletKeyOf = (t: string): string | null => {
   return rank(key) === null ? key : null;
 };
 
-function parseLabelled(reader: string, output: string, fixableRaises: boolean, groupFieldBullets = true): Array<{ label: string; raw: string; shaped: boolean; fielded: boolean; anchored: boolean }> {
+type GroupMode = 'none' | 'bullets' | 'attrs';
+const STANDALONE_ATTR = /^(?:\*\*([A-Za-z][A-Za-z ]{0,24})(?::\*\*|\*\*:)|([A-Za-z][A-Za-z ]{0,24}):)(?:\s+(.*))?$/;
+const STANDALONE_CLASS_KEYS = new Set(['classification', 'category', 'class']);
+const STANDALONE_CLASS_VALUE = /^(?:\*\*|`)?(?:FIXABLE|INVESTIGATE|SUGGESTION|NIT|NOTE)(?:\*\*|`)?(?:\s*\([^()\r\n]{1,40}\))?\.?$/i;
+const STANDALONE_FIELD_BUCKET = new Map<string, string>([
+  ['location', 'location'], ['file', 'location'],
+  ['description', 'description'], ['problem', 'description'],
+  ['impact', 'impact'],
+  ['evidence', 'evidence'],
+  ['fix', 'fix'], ['recommendation', 'fix'],
+]);
+const TRAILING_FIELD_BUCKETS = new Set(['fix', 'evidence', 'impact']);
+const PATH_LOCUS_ALL = new RegExp(PATH_LOCUS.source, 'g');
+const MD_LINK_LOCUS = /\[[^\]\r\n]{1,200}\]\(([^)\s\r\n]{1,300})\)/g;
+const NON_REPO_TARGET = /^(?:\/|[a-z][a-z0-9+.-]*:)|(?:^|\/)\.\.(?:\/|$)/i;
+
+const linePathLoci = (t: string): string[] => {
+  const norm = t.replace(MD_LINK_LOCUS, (full, target: string) => {
+    const tLocus = PATH_LOCUS.exec(target)?.[0]?.replace(/^\.\//, '');
+    if (!tLocus) return full;
+    const lLoci = [...full.slice(1, full.indexOf('](')).matchAll(PATH_LOCUS_ALL)].map(m => m[0].replace(/^\.\//, ''));
+    if (!lLoci.every(l => l === tLocus || tLocus.endsWith(`/${l}`))) return full;
+    if (!NON_REPO_TARGET.test(target)) return ` ${tLocus} `;
+    return lLoci.length > 0 ? ` ${lLoci.reduce((a, b) => (b.length > a.length ? b : a))} ` : full;
+  });
+  return [...new Set([...norm.matchAll(PATH_LOCUS_ALL)].map(m => m[0].replace(/^\.\//, '')))];
+};
+
+type StandaloneAttr =
+  | { kind: 'class'; t: string }
+  | { kind: 'field'; bucket: string; locus: string | null; wrappable: boolean; t: string };
+
+const classifyStandaloneAttr = (raw: string, inFence: number): StandaloneAttr | null => {
+  if (inFence) return null;
+  const t = raw.trim();
+  if (!t || raw !== raw.trimStart() || LIST_ITEM.test(t) || HEADING.test(t) || /^Recommendation:/i.test(t)) return null;
+  const m = STANDALONE_ATTR.exec(t);
+  if (!m) return null;
+  const key = (m[1] ?? m[2]!).trim().toLowerCase().replace(/\s+/g, ' ');
+  const value = (m[3] ?? '').trim();
+  if (!value || rank(key) !== null) return null;
+  if (STANDALONE_CLASS_KEYS.has(key)) {
+    if (!STANDALONE_CLASS_VALUE.test(value) || BLOCKS_YES.test(t) || LOCUS.test(t) || PATH_LOCUS.test(t)
+      || !!t.match(SEVERITY_FIELD) || !!t.match(BLOCKS_FIELD)
+      || ![...t.matchAll(ALL_LABELS)].every(lm => rank(lm[1]) === 0)) return null;
+    return { kind: 'class', t };
+  }
+  const bucket = STANDALONE_FIELD_BUCKET.get(key);
+  if (!bucket || LEAD_LABEL.test(t) || BLOCKS_YES.test(t) || !!t.match(SEVERITY_FIELD) || !!t.match(BLOCKS_FIELD)) return null;
+  const loci = linePathLoci(t);
+  if (loci.length > 1) return null;
+  return { kind: 'field', bucket, locus: loci[0] ?? null, wrappable: bucket !== 'location', t };
+};
+
+const isLabelledBlocksMeta = (t: string): boolean => {
+  const m = META.exec(t);
+  return !!m && m[1]!.toLowerCase() === 'blocks' && !BLOCKS_YES.test(t) && !t.match(SEVERITY_FIELD) && ANY_LABEL.test(t);
+};
+
+const classifyStandaloneMeta = (raw: string, inFence: number): { fields: Set<'severity' | 'blocks'>; locus: string | null; t: string } | null => {
+  if (inFence) return null;
+  const t = raw.trim();
+  if (!t || raw !== raw.trimStart() || LIST_ITEM.test(t)) return null;
+  const m = META.exec(t);
+  if (!m) return null;
+  const loci = linePathLoci(t);
+  if (loci.length > 1) return null;
+  const primary = m[1]!.toLowerCase() as 'severity' | 'blocks';
+  if (isLabelledBlocksMeta(t)) return null;
+  const fields = new Set<'severity' | 'blocks'>([primary]);
+  if (primary === 'severity' && (BLOCKS_YES.test(t) || !!t.match(BLOCKS_FIELD))) fields.add('blocks');
+  if (primary === 'blocks' && !!t.match(SEVERITY_FIELD)) fields.add('severity');
+  return { fields, locus: loci[0] ?? null, t };
+};
+
+const isWrappedAttrContinuation = (prevTrimmed: string, raw: string, inFence: number): boolean => {
+  if (inFence) return false;
+  const t = raw.trim();
+  if (!t || raw !== raw.trimStart()) return false;
+  if (/[.!?…:]["'”’)\]*_`]*$/.test(prevTrimmed)) return false;
+  if (!(/^[a-z]/.test(t) || /^`[^`]/.test(t))) return false;
+  if (t.includes(':')) return false;
+  return !ANY_LABEL.test(t) && !BLOCKS_YES.test(t) && !META.test(t) && !LOCUS.test(t) && linePathLoci(t).length === 0;
+};
+
+const shouldDeferStandaloneBlock = (
+  rawLines: readonly string[],
+  inFence: Uint8Array,
+  j: number,
+  hasBoldPostClassField: boolean,
+  keys: ReadonlySet<string>,
+  metaFields: ReadonlySet<'severity' | 'blocks'>,
+  locus: string | null,
+): boolean => {
+  if (j >= rawLines.length) return false;
+  const nextRaw = rawLines[j]!;
+  const nextT = nextRaw.trim();
+  if (!inFence[j] && nextRaw === nextRaw.trimStart() && !LIST_ITEM.test(nextT) && isLabelledBlocksMeta(nextT)) return true;
+  if (hasBoldPostClassField) return false;
+  for (let k = j; k < rawLines.length; k++) {
+    if (inFence[k]) return false;
+    const kr = rawLines[k]!;
+    const kt = kr.trim();
+    if (!kt) return false;
+    if (HEADING.test(kt) || NUMBERED_HEAD.test(kt) || LABEL_HEADING.test(kt)
+      || /^NO FINDINGS\.?$/.test(kt) || /^Recommendation:/i.test(kt) || kt.startsWith('{')) return false;
+    const kIndented = kr !== kr.trimStart();
+    const kList = !kIndented && LIST_ITEM.test(kt);
+    const kLoci = linePathLoci(kt);
+    if (kLoci.length > 1 || (locus !== null && kLoci.some(l => l !== locus))) return false;
+    const km = kList && LOCUS.test(kt) ? null : META.exec(kt);
+    if (km) {
+      const kf = km[1]!.toLowerCase() as 'severity' | 'blocks';
+      return !metaFields.has(kf);
+    }
+    if (ANY_LABEL.test(kt) || BLOCKS_YES.test(kt) || !!kt.match(BLOCKS_FIELD) || !!kt.match(SEVERITY_FIELD)) return false;
+    const ka = classifyStandaloneAttr(kr, 0);
+    if (ka?.kind === 'field' && keys.has(ka.bucket)) return false;
+    const kDetail = kList && /^[-*+]\s+\S/.test(kt) && !LOCUS.test(kt) && metaFields.size === 0;
+    if (kDetail) continue;
+    if (kList || (!kIndented && kt.startsWith('**')) || (metaFields.size > 0 && LOCUS.test(kt))) return false;
+  }
+  return false;
+};
+
+const isJsonFindingOrStateMatrix = (t: string): boolean => {
+  if (!t.startsWith('{')) return false;
+  try {
+    const o = JSON.parse(t) as Record<string, unknown>;
+    return typeof o.severity === 'string' || isStateMatrixRecord(o);
+  } catch { return false; }
+};
+
+/**
+ * Pure block-level pre-pass for standalone unbulleted Classification attribute blocks.
+ * Runs in `attrs` mode only; folds a contiguous standalone block into one self-contained line
+ * (`closed: true`) iff all 5 invariants hold: clean start/end boundaries, uniform wrapped prose
+ * preserved verbatim in `.raw`, single-finding key/locus ownership, exact single Classification
+ * header with <=1 distinct repo-relative locus, and fail-closed pass-through on any ambiguity.
+ */
+function groupStandaloneClassificationBlocks(rawLines: readonly string[]): Array<{ line: string; closed: boolean; lastLine: string }> {
+  const inFence = new Uint8Array(rawLines.length);
+  let openFence: { idx: number; ch: string; len: number } | null = null;
+  for (let i = 0; i < rawLines.length; i++) {
+    const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(rawLines[i]!);
+    if (!m) continue;
+    const ch = m[1]![0]!;
+    const len = m[1]!.length;
+    if (!openFence) {
+      if (!(ch === '`' && m[2]!.includes('`'))) openFence = { idx: i, ch, len };
+    } else if (ch === openFence.ch && len >= openFence.len && m[2]!.trim() === '') {
+      for (let k = openFence.idx; k <= i; k++) inFence[k] = 1;
+      openFence = null;
+    }
+  }
+
+  const out: Array<{ line: string; closed: boolean; lastLine: string }> = [];
+  let cleanStart = true;
+  let prevWasLeadList = false;
+  let prevBlocksUnbolded = false;
+  let inOrphanPreAttr = false;
+  let openHeading = false;
+  let openItem: 'none' | 'item' | 'nested' | 'post-gap' = 'none';
+  let trailingOwner: { keys: Set<string>; locus: string | null } | null = null;
+  let prevFindingLocus: string | null = null;
+
+  for (let i = 0; i < rawLines.length;) {
+    const raw = rawLines[i]!;
+    const t = raw.trim();
+    const fenced = inFence[i]!;
+
+    if (trailingOwner !== null) {
+      const ta = classifyStandaloneAttr(raw, fenced);
+      if (ta?.kind === 'field' && TRAILING_FIELD_BUCKETS.has(ta.bucket)
+        && !ANY_LABEL.test(ta.t)
+        && !trailingOwner.keys.has(ta.bucket)
+        && (ta.locus === null || trailingOwner.locus === null || trailingOwner.locus === ta.locus)) {
+        out.push({ line: raw, closed: false, lastLine: '' });
+        trailingOwner.keys.add(ta.bucket);
+        if (ta.locus !== null && trailingOwner.locus === null) trailingOwner.locus = ta.locus;
+        cleanStart = true;
+        prevWasLeadList = false;
+        i++;
+        continue;
+      }
+      trailingOwner = null;
+    }
+
+    const blockedByOpen = openHeading
+      || (openItem === 'post-gap' && !t.startsWith('**'))
+      || (prevWasLeadList && !t.startsWith('**'))
+      || (prevBlocksUnbolded && !t.startsWith('**') && !PATH_LOCUS.test(t) && !ANY_LABEL.test(t));
+    const startAttr = cleanStart && !blockedByOpen ? classifyStandaloneAttr(raw, fenced) : null;
+    if (startAttr !== null && (startAttr.kind === 'class' || !ANY_LABEL.test(startAttr.t))) {
+      const blockLines: string[] = [];
+      const keys = new Set<string>();
+      const metaFields = new Set<'severity' | 'blocks'>();
+      let locus: string | null = null;
+      let hasClass = false;
+      let blockHasLabel = false;
+      let hasBoldPostClassField = false;
+      let inMeta = false;
+      let wrapOk = false;
+      let prevTrimmed = '';
+      let j = i;
+
+      while (j < rawLines.length) {
+        const curRaw = rawLines[j]!;
+        const curFenced = inFence[j]!;
+        const a = classifyStandaloneAttr(curRaw, curFenced);
+        if (a?.kind === 'class') {
+          if (hasClass || inMeta) break;
+          hasClass = true;
+          if (ANY_LABEL.test(a.t)) blockHasLabel = true;
+          wrapOk = false;
+          prevTrimmed = a.t;
+          blockLines.push(a.t);
+          j++;
+          continue;
+        }
+        if (a?.kind === 'field') {
+          if (inMeta || (!hasClass && ANY_LABEL.test(a.t)) || keys.has(a.bucket) || (a.locus !== null && locus !== null && locus !== a.locus)) break;
+          keys.add(a.bucket);
+          if (a.locus !== null && locus === null) locus = a.locus;
+          if (hasClass && a.t.startsWith('**')) hasBoldPostClassField = true;
+          if (ANY_LABEL.test(a.t)) blockHasLabel = true;
+          wrapOk = a.wrappable;
+          prevTrimmed = a.t;
+          blockLines.push(a.t);
+          j++;
+          continue;
+        }
+        if (wrapOk && isWrappedAttrContinuation(prevTrimmed, curRaw, curFenced)) {
+          const wt = curRaw.trim();
+          prevTrimmed = wt;
+          blockLines.push(wt);
+          j++;
+          continue;
+        }
+        if (hasClass) {
+          const meta = classifyStandaloneMeta(curRaw, curFenced);
+          const bareBlocksBeforeLabel = !blockHasLabel && metaFields.size === 0 && !!meta
+            && !meta.fields.has('severity') && !BLOCKS_YES.test(meta.t) && !ANY_LABEL.test(meta.t);
+          if (meta && !bareBlocksBeforeLabel && ![...meta.fields].some(f => metaFields.has(f))
+            && (meta.locus === null || locus === null || locus === meta.locus)) {
+            inMeta = true;
+            wrapOk = false;
+            for (const f of meta.fields) metaFields.add(f);
+            if (meta.locus !== null && locus === null) locus = meta.locus;
+            prevTrimmed = meta.t;
+            blockLines.push(meta.t);
+            j++;
+            continue;
+          }
+        }
+        break;
+      }
+
+      if (hasClass && blockLines.length >= 2 && (blockHasLabel || metaFields.size > 0) && !shouldDeferStandaloneBlock(rawLines, inFence, j, hasBoldPostClassField, keys, metaFields, locus)) {
+        out.push({ line: blockLines.join(' | '), closed: true, lastLine: blockLines[blockLines.length - 1]! });
+        cleanStart = true;
+        prevWasLeadList = false;
+        prevBlocksUnbolded = false;
+        inOrphanPreAttr = false;
+        openHeading = false;
+        openItem = 'none';
+        trailingOwner = inMeta ? { keys: new Set(keys), locus } : null;
+        prevFindingLocus = null;
+        i = j;
+        continue;
+      }
+
+      for (let k = i; k < j; k++) out.push({ line: rawLines[k]!, closed: false, lastLine: '' });
+      cleanStart = false;
+      prevWasLeadList = false;
+      prevBlocksUnbolded = false;
+      inOrphanPreAttr = !hasClass;
+      openHeading = false;
+      openItem = 'none';
+      trailingOwner = null;
+      prevFindingLocus = null;
+      i = j;
+      continue;
+    }
+
+    out.push({ line: raw, closed: false, lastLine: '' });
+    const indented = raw !== raw.trimStart();
+    if (fenced) {
+      cleanStart = false;
+      prevWasLeadList = false;
+      prevBlocksUnbolded = false;
+      inOrphanPreAttr = false;
+      openHeading = false;
+      openItem = 'none';
+      prevFindingLocus = null;
+    } else if (!t) {
+      cleanStart = true;
+      prevWasLeadList = false;
+      prevBlocksUnbolded = false;
+      inOrphanPreAttr = false;
+      openItem = openItem === 'nested' ? 'post-gap' : 'none';
+      prevFindingLocus = null;
+    } else if (cleanStart && isReviewedTreeLine(t)) {
+      cleanStart = true;
+      prevWasLeadList = false;
+      prevBlocksUnbolded = false;
+      inOrphanPreAttr = false;
+      prevFindingLocus = null;
+    } else if (!indented && (/^#{1,6}\s/.test(t) || NUMBERED_HEAD.test(t))) {
+      openHeading = NUMBERED_HEAD.test(t) && (ANY_LABEL.test(t) || BLOCKS_YES.test(t));
+      openItem = 'none';
+      cleanStart = !openHeading;
+      prevWasLeadList = false;
+      prevBlocksUnbolded = false;
+      inOrphanPreAttr = false;
+      prevFindingLocus = null;
+    } else if (/^NO FINDINGS\.?$/.test(t) || /^Recommendation:/i.test(t) || isJsonFindingOrStateMatrix(t)) {
+      cleanStart = true;
+      prevWasLeadList = false;
+      prevBlocksUnbolded = false;
+      inOrphanPreAttr = false;
+      openHeading = false;
+      openItem = 'none';
+      prevFindingLocus = null;
+    } else if (META.test(t) && !(!indented && LIST_ITEM.test(t) && LOCUS.test(t))) {
+      openHeading = false;
+      openItem = 'none';
+      const standaloneMeta = !inOrphanPreAttr ? classifyStandaloneMeta(raw, fenced) : null;
+      if (standaloneMeta !== null) {
+        cleanStart = true;
+        prevWasLeadList = false;
+        prevBlocksUnbolded = standaloneMeta.fields.size < 2 || /^\**\s*Blocks\b/i.test(standaloneMeta.t);
+        trailingOwner = { keys: new Set(), locus: prevFindingLocus ?? linePathLoci(t)[0] ?? null };
+      } else {
+        cleanStart = false;
+        prevWasLeadList = false;
+        prevBlocksUnbolded = false;
+      }
+    } else if (indented && openItem !== 'none' && LIST_ITEM.test(t) && !ANY_LABEL.test(t) && !BLOCKS_YES.test(t)) {
+      if (openItem === 'item') openItem = 'nested';
+      cleanStart = false;
+      prevWasLeadList = false;
+      prevBlocksUnbolded = false;
+    } else if (!indented && LIST_ITEM.test(t) && LEAD_LABEL.test(t) && (cleanStart || prevWasLeadList)) {
+      openHeading = false;
+      const isUnfieldedNumbered = /^\d+[.)]\s/.test(t) && !t.match(SEVERITY_FIELD) && !t.match(BLOCKS_FIELD);
+      openItem = isUnfieldedNumbered ? 'item' : 'none';
+      cleanStart = true;
+      prevWasLeadList = true;
+      prevBlocksUnbolded = false;
+      inOrphanPreAttr = false;
+      prevFindingLocus = linePathLoci(t)[0] ?? null;
+    } else {
+      const hasLineLabel = ANY_LABEL.test(t) || BLOCKS_YES.test(t);
+      if (openHeading && (LABEL_HEADING.test(t) || (!indented && SOUND_HEADING.test(t)) || t.startsWith('{')
+        || (hasLineLabel && ((!indented && (LIST_ITEM.test(t) || HEADING.test(t))) || LOCUS.test(t) || LEAD_LABEL.test(t))))) {
+        openHeading = false;
+      }
+      if (!indented && /^\d+[.)]\s/.test(t) && hasLineLabel && !t.match(SEVERITY_FIELD) && !t.match(BLOCKS_FIELD)) {
+        openItem = 'item';
+      } else if (openItem === 'post-gap' || (openItem !== 'none' && !indented)) {
+        openItem = 'none';
+      }
+      const loci = linePathLoci(t);
+      if (!indented && (LIST_ITEM.test(t) || t.startsWith('**'))) prevFindingLocus = loci[0] ?? null;
+      else if (prevFindingLocus === null && loci.length === 1) prevFindingLocus = loci[0]!;
+      cleanStart = false;
+      prevWasLeadList = false;
+      prevBlocksUnbolded = false;
+    }
+    i++;
+  }
+
+  return out;
+}
+
+function parseLabelled(reader: string, output: string, fixableRaises: boolean, groupMode: GroupMode = 'attrs'): Array<{ label: string; raw: string; shaped: boolean; fielded: boolean; anchored: boolean }> {
+  const groupFieldBullets = groupMode !== 'none';
   type Finding = { label: string; raw: string; fields: Set<string>; list: boolean; lead?: string; fixable?: boolean; heading?: boolean; item?: boolean; nested?: boolean; closed?: boolean; section?: boolean; context?: string; bulletKeys?: Set<string> };
   const out: Finding[] = [];
   let section: string | null = null;
@@ -383,8 +761,8 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
   const fieldOf = (t: string) => { const ls = [...t.matchAll(severityFieldRe)].flatMap(m => (m[1] ?? m[2]!).match(FIELD_LABELS)!); return ls.length === 1 && (fixableRaises || role !== 'adversarial-native' || rank(ls[0]!)) ? ls[0] : undefined; };
   const critical = (t: string) => BLOCKS_YES.test(t) || (fixableRaises && role === 'adversarial-native' && /(?<![A-Za-z0-9])FIXABLE(?![A-Za-z0-9])/.test(t));
   const leadOf = (t: string) => { const l = LEAD_LABEL.exec(t)?.[1]; return l === undefined || !fixableRaises ? l : named(l); };
-  const labelOf = (t: string, continued: boolean) => {
-    if (role === 'adversarial-native' && quietSummary(t)) return 'FIXABLE';
+  const labelOf = (t: string, continued: boolean, closed = false) => {
+    if (!closed && role === 'adversarial-native' && quietSummary(t)) return 'FIXABLE';
     const led = /^(?:(?:[-*+]|\d+[.)])\s+)?\*\*([^*]+?)(?::\*\*|\*\*:)\s+(.+)$/.exec(t);
     const summary = continued ? undefined : closingSummary(led && !ANY_LABEL.test(led[1]!) ? led[2]! : t);
     if (summary) return strongestOf([...summary.labels.map(named), summary.prose ? 'INFORMATIONAL' : undefined]);
@@ -393,18 +771,21 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     return critical(t) ? 'CRITICAL' : strongestOf([leadOf(t), field])!;
   };
   const push = (label: string, raw: string, fields: string[] = [], lead?: string): Finding => { const f = { label, raw, fields: new Set(fields), list: LIST_ITEM.test(raw), lead }; out.push(f); return f; };
-  for (const line of output.replace(/\r\n/g, '\n').split('\n')) {
+  const rawLines = output.replace(/\r\n/g, '\n').split('\n');
+  const inputLines = groupMode === 'attrs' ? groupStandaloneClassificationBlocks(rawLines) : rawLines.map(line => ({ line, closed: false, lastLine: '' }));
+  for (const { line, closed, lastLine } of inputLines) {
     const t = line.trim();
     if (!t) { gap = true; prev = ''; prevBulletKeys = null; continue; }
     if (!treeSeen && isReviewedTreeLine(t)) { treeSeen = true; continue; }
     const afterGap = gap;
-    const continued = !!prev && !HEADING.test(prev) && (EXCEPTION.test(prev) || !/[.!?…}]["'”’)\]*_`]*$/.test(prev));
+    const continued = !closed && !!prev && !HEADING.test(prev) && (EXCEPTION.test(prev) || !/[.!?…}]["'”’)\]*_`]*$/.test(prev));
     const before = prev;
-    prev = t;
+    prev = closed ? lastLine : t;
     gap = false;
+    if (closed) { current = null; head = ''; prevBulletKeys = null; sound = false; }
     if (/^NO FINDINGS\.?$/.test(t) || /^Recommendation:/i.test(t)) { current = null; prevBulletKeys = null; continue; }
     const indented = line !== line.trimStart();
-    const label = labelOf(t, continued);
+    const label = labelOf(t, continued, closed);
     const blocks = BLOCKS_YES.test(t);
     const listItem = !indented && LIST_ITEM.test(t);
     const locus = LOCUS.test(t);
@@ -497,15 +878,18 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
         current.bulletKeys = new Set([bKey, ...(!afterGap && prevBulletKeys ? prevBulletKeys : [])]);
       }
       prevBulletKeys = null;
-      if (!indented) head = t;
+      if (closed) { current = null; head = ''; }
+      else if (!indented) head = t;
       continue;
     }
     if (blocks && !t.startsWith('{')) {
       prevBulletKeys = null;
       if (current) { current.label = 'CRITICAL'; current.raw += ` | ${t}`; continue; }
       current = push('CRITICAL', head && head !== t ? `${head} | ${t}` : t);
+      if (closed) { current = null; head = ''; }
       continue;
     }
+    if (closed) { current = null; head = ''; continue; }
     if (!current && bKey !== null && !afterGap) {
       (prevBulletKeys ??= []).push(bKey);
     } else if (!current && bKey !== null) {
@@ -516,7 +900,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     if (!fresh && !current && (!LIST_ITEM.test(head) || locus)) head = t;
   }
   const unblocked = (f: Finding) => fixableRaises || role !== 'adversarial-native' || !(f.fixable || f.label.toUpperCase() === 'FIXABLE' || /(?<![A-Za-z0-9])FIXABLE(?![A-Za-z0-9])/.test(f.raw)) || statesNoBlocks(f.raw);
-  const relaxed = fixableRaises && role === 'adversarial-native' ? parseLabelled(reader, output, false, groupFieldBullets) : undefined;
+  const relaxed = fixableRaises && role === 'adversarial-native' ? parseLabelled(reader, output, false, groupMode) : undefined;
   const statesSeverity = (raw: string) => { const ls = [...raw.matchAll(severityFieldRe)].flatMap(m => (m[1] ?? m[2]!).match(FIELD_LABELS)!); return ls.length === 1 && !!rank(ls[0]); };
   const shaped = (f: Finding, tag = true, loci = true) => f.section || f.heading || [...f.raw.split(' | '), f.context ?? ''].some(t => t.startsWith('{') || LEAD_LABEL.test(t) || META.test(t) || !!t.match(STATED_SEVERITY) || BLOCKS_YES.test(t)
     || (loci && (LOCUS.test(t) || PATH_LOCUS.test(t))) || (tag && role === 'adversarial-native' && /(?<![A-Za-z0-9])(?:FIXABLE|INVESTIGATE)(?![A-Za-z0-9])/i.test(t)));
@@ -548,11 +932,11 @@ const blockingRow = (f: { label: string; raw: string }) => (rank(f.label) ?? 0) 
  * status a finding already has (`noted CRITICAL duplicates`, `a deferred CRITICAL`, #4553): a scope list or passed check the lead
  * may lower with a reason, though `- Two P0 findings remain unfixed.` has the same shape, so it still blocks until judged.
  */
-function parseReplyWithMode(reader: string, output: string, fixableRaises = true, asked = false, groupFieldBullets = true): { findings: ReplyFinding[]; verdict?: VerdictCheck } {
+function parseReplyWithMode(reader: string, output: string, fixableRaises = true, asked = false, groupMode: GroupMode = 'attrs'): { findings: ReplyFinding[]; verdict?: VerdictCheck } {
   const verdict = asked ? parseVerdict(output) : undefined;
   const text = asked ? withoutVerdictLines(output) : output;
   const clean = text.split('\n').some(l => /^NO FINDINGS\.?$/.test(l.trim()));
-  const rows = parseLabelled(reader, text, fixableRaises, groupFieldBullets).filter(r => r.shaped || !clean).map(r => clean ? { ...r, anchored: r.fielded } : r);
+  const rows = parseLabelled(reader, text, fixableRaises, groupMode).filter(r => r.shaped || !clean).map(r => clean ? { ...r, anchored: r.fielded } : r);
   if (verdict?.state !== 'valid') {
     const findings = rows.map(({ label, raw }) => ({ label, raw }));
     return { findings, ...(verdict ? { verdict: { state: verdict.state, parsed: findings.filter(blockingRow).length, ...(verdict.state === 'malformed' ? { why: verdict.why } : {}) } } : {}) };
@@ -562,7 +946,7 @@ function parseReplyWithMode(reader: string, output: string, fixableRaises = true
   const kindOnly = (f: { raw: string; shaped: boolean }) => n === 0 && !f.shaped && /^[-*+]\s/.test(f.raw) && !f.raw.includes(' | ') && !ANY_LABEL.test(f.raw.replace(FINDING_KIND, ' '));
   const findings: ReplyFinding[] = rows.map(f => ({ label: f.label, raw: f.raw, ...((n < parsed && blockingRow(f) && !f.anchored && !BLOCKS_YES.test(f.raw)) || kindOnly(f) ? { summary: true as const } : {}) }));
   if (n > parsed) {
-    const loci = new Set(rows.filter(blockingRow).map(f => lineLocus(f.raw)));
+    const loci = new Set(rows.filter(blockingRow).map(f => (groupMode === 'attrs' ? lineLocus(f.raw) : legacyLineLocus(f.raw))));
     const unmatched = verdict.at.map(a => a.replace(/^\.\//, '')).filter(a => !loci.has(a)).slice(0, n - parsed);
     const rest = n - parsed - unmatched.length;
     const note = `REVIEW_VERDICT declared blocking=${n}, but collect parsed ${parsed} blocking finding${parsed === 1 ? '' : 's'} in this reply`;
@@ -573,7 +957,7 @@ function parseReplyWithMode(reader: string, output: string, fixableRaises = true
 }
 
 export function parseReply(reader: string, output: string, fixableRaises = true, asked = false): { findings: ReplyFinding[]; verdict?: VerdictCheck } {
-  return parseReplyWithMode(reader, output, fixableRaises, asked, true);
+  return parseReplyWithMode(reader, output, fixableRaises, asked, 'attrs');
 }
 
 const advanceParts = (mParts: readonly string[], startPos: number, parts: readonly string[]): number => {
@@ -595,7 +979,7 @@ interface LegacySplitReconciliation {
  * exact byte-for-byte pre-grouping field-bullet split, and align its split rows with the current grouped parse.
  * Fails closed (returns null) on any mismatch, tampering, or non-split discrepancy; never waives genuine blockers.
  */
-function matchLegacyFieldBulletSplit(
+function matchPriorParseMode(
   reader: string,
   text: string,
   raises: boolean,
@@ -603,8 +987,9 @@ function matchLegacyFieldBulletSplit(
   ids: readonly string[],
   lines: readonly MergedLine[],
   current: readonly ReplyFinding[],
+  priorMode: Exclude<GroupMode, 'attrs'>,
 ): LegacySplitReconciliation | null {
-  const legacy = parseReplyWithMode(reader, text, raises, asked, false).findings;
+  const legacy = parseReplyWithMode(reader, text, raises, asked, priorMode).findings;
   if (legacy.length !== ids.length) return null;
   for (let k = 0; k < ids.length; k++) {
     const m = lines.find(l => l.id === ids[k]);
@@ -620,19 +1005,25 @@ function matchLegacyFieldBulletSplit(
     const l = legacy[li]!;
     const c = current[ci]!;
     if (l.raw === c.raw) {
+      if (l.summary && !c.summary && blockingRow(c)) return null;
       if (l.label !== c.label) {
+        if (!blockingRow(l) && blockingRow(c)) return null;
+        if (blockingRow(l) && !blockingRow(c)) return null;
         mergedAny = true;
-        if (blockingRow(l) && !blockingRow(c)) {
-          ghosts.set(ids[li]!, { label: c.label, raw: c.raw, legacyRank: rank(l.label) ?? 0 });
-        }
       }
+      li++; ci++;
+      continue;
+    }
+    if (l.synthetic && c.synthetic && l.label === c.label && blockingRow(l) && blockingRow(c)) {
+      mergedAny = true;
       li++; ci++;
       continue;
     }
     const mParts = c.raw.split(' | ');
     const hParts = l.raw.split(' | ');
-    if (mParts.length <= hParts.length || hParts.some((hp, idx) => mParts[idx] !== hp)) return null;
-    let pos = hParts.length;
+    const pos0 = advanceParts(mParts, 0, hParts);
+    if (mParts.length <= hParts.length || pos0 < 0) return null;
+    let pos = pos0;
     let end = li + 1;
     while (end < legacy.length) {
       const nextParts = legacy[end]!.raw.split(' | ');
@@ -642,10 +1033,18 @@ function matchLegacyFieldBulletSplit(
       end++;
     }
     mergedAny = true;
-    if (!blockingRow(c)) {
+    if (blockingRow(c)) {
+      const legacyBlockers = legacy.slice(li, end).filter(blockingRow);
+      if (!legacyBlockers.length || (!c.summary && legacyBlockers.every(r => r.summary))) return null;
+      const cLocus = lineLocus(c.raw);
+      const legacyLoci = legacyBlockers.map(r => lineLocus(r.raw)).filter((x): x is string => x !== null);
+      if (cLocus && legacyLoci.length > 0 && !legacyLoci.includes(cLocus)) return null;
+    } else {
       for (let k = li; k < end; k++) {
         const row = legacy[k]!;
         if (blockingRow(row)) {
+          const hasCritWord = [...row.raw.matchAll(FIELD_LABELS)].some(m => rank(m[0]) === 4);
+          if (k > li || BLOCKS_YES.test(row.raw) || hasCritWord) return null;
           ghosts.set(ids[k]!, { label: c.label, raw: c.raw, legacyRank: rank(row.label) ?? 0 });
         }
       }
@@ -655,6 +1054,19 @@ function matchLegacyFieldBulletSplit(
   }
   if (!mergedAny || li !== legacy.length || ci !== current.length) return null;
   return { ghosts };
+}
+
+function matchLegacyFieldBulletSplit(
+  reader: string,
+  text: string,
+  raises: boolean,
+  asked: boolean,
+  ids: readonly string[],
+  lines: readonly MergedLine[],
+  current: readonly ReplyFinding[],
+): LegacySplitReconciliation | null {
+  return matchPriorParseMode(reader, text, raises, asked, ids, lines, current, 'bullets')
+    ?? matchPriorParseMode(reader, text, raises, asked, ids, lines, current, 'none');
 }
 
 /**
@@ -717,7 +1129,7 @@ export function collect(ledger: string, reader: string, output: string, mergedFi
 }
 /** The outside voice may fail without blocking (ship/sections/adversarial.md): its failure is recorded as unavailable coverage, never as a review. */
 export const mayBeUnavailable = (reader: string) => roleOf(reader) === 'outside-voice';
-const unavailableOutput = (o: LedgerEvent) => typeof o.unavailable === 'string' && mayBeUnavailable(String(o.reader));
+const unavailableOutput = (o: LedgerEvent) => typeof o.unavailable === 'string' && o.unavailable.trim().length > 0 && mayBeUnavailable(String(o.reader));
 const provenance = (o: LedgerEvent) => (o.outside && typeof o.outside === 'object' ? o.outside as OutsideProvenance : undefined);
 /** A collected read by the lane's own family (GST-4140): never outside coverage, so verify fails it. */
 const sameFamilyOutput = (o: LedgerEvent) => { const p = provenance(o); return !unavailableOutput(o) && !!p?.native_family && p.native_family !== 'unknown' && p.family !== 'unknown' && p.family === p.native_family; };
@@ -824,12 +1236,19 @@ export function collectedMergedPath(events: readonly LedgerEvent[]): string | nu
  * A ledger, merged file or judged set it cannot read, or a judged set changed since judge, throws: the count is never a guess.
  */
 export interface LedgerBlocker { id: string; locus: string | null; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string }
+function legacyLineLocus(raw: string): string | null {
+  try {
+    const o = JSON.parse(raw);
+    if (o && typeof o.path === 'string' && Number.isInteger(o.line)) return `${o.path.replace(/^\.\//, '')}:${o.line}`;
+  } catch { /* a prose finding */ }
+  return PATH_LOCUS.exec(raw)?.[0]?.replace(/^\.\//, '') ?? null;
+}
 function lineLocus(raw: string): string | null {
   try {
     const o = JSON.parse(raw);
     if (o && typeof o.path === 'string' && Number.isInteger(o.line)) return `${o.path.replace(/^\.\//, '')}:${o.line}`;
   } catch { /* a prose finding */ }
-  return /(?:[\w.-]+\/)+[\w.-]+:\d+|[\w.-]+\.\w+:\d+/.exec(raw)?.[0]?.replace(/^\.\//, '') ?? null;
+  return linePathLoci(raw)[0] ?? null;
 }
 export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   const fail = (why: string): never => { throw new Error(`${ledger}: ${why}`); };
@@ -841,6 +1260,7 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   const events = jsonLines(read(ledger, 'ledger'), 'the ledger') as LedgerEvent[];
   const ranks = new Map<string, number>();
   const unblocking = new Map<string, number>();
+  const ghostIds = new Set<string>();
   const raws = new Map<string, string>();
   const readers = new Map<string, string>();
   const loci = new Map<string, string | null>();
@@ -859,7 +1279,7 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
     if (text !== undefined) {
       const asked = render?.verdict === 1;
       const raises = o.fixable_raises !== false;
-      const current = parseReplyWithMode(reader, text, raises, asked, true).findings;
+      const current = parseReplyWithMode(reader, text, raises, asked, 'attrs').findings;
       const exactCurrent = current.length === oIds.length && oIds.every((id, k) => {
         const m = lines.find(l => l.id === id);
         const c = current[k]!;
@@ -874,9 +1294,11 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
       const line = lines.find(l => l.id === id) ?? fail(`collected id ${id} is missing from ${String(o.merged)}`);
       const ghost = ghosts?.get(id);
       if (ghost) {
+        ghostIds.add(id);
         ranks.set(id, rank(ghost.label) ?? 0);
         unblocking.set(id, ghost.legacyRank);
         raws.set(id, ghost.raw);
+        if (line.summary_candidate === true) candidates.add(id);
         readers.set(id, reader);
         loci.set(id, lineLocus(ghost.raw));
         continue;
@@ -893,10 +1315,31 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   if (verdict?.ok === true) {
     const text = read(verdict.judged, 'judged set');
     if (promptHash(text) !== verdict.judged_sha256) fail(`judged set ${String(verdict.judged)} changed since judge`);
+    const promotedByFold = new Set<string>();
     for (const j of jsonLines(text, String(verdict.judged)) as JudgedLine[]) {
-      if (j.duplicate_of) { ranks.delete(j.id); continue; }
-      const dismissed = !!j.reason?.trim() && (candidates.has(j.id) || summaryCandidate(raws.get(j.id) ?? '') || statedLowering(readers.get(j.id) ?? '', raws.get(j.id) ?? '', rank(j.severity) ?? 0));
-      ranks.set(j.id, dismissed ? rank(j.severity) ?? 0 : Math.max(ranks.get(j.id) ?? 0, rank(j.severity) ?? 0));
+      if (j.duplicate_of) {
+        const srcRank = ranks.get(j.id) ?? 0;
+        if (srcRank >= 4 && !(srcRank <= (unblocking.get(j.id) ?? -1))) {
+          unblocking.delete(j.duplicate_of);
+          promotedByFold.add(j.duplicate_of);
+          ranks.set(j.duplicate_of, Math.max(ranks.get(j.duplicate_of) ?? 0, srcRank));
+          const foldedLocus = loci.get(j.id) ?? lineLocus(j.reason ?? '');
+          if (!loci.get(j.duplicate_of) && foldedLocus) loci.set(j.duplicate_of, foldedLocus);
+        }
+        ranks.delete(j.id);
+        continue;
+      }
+      const jr = rank(j.severity) ?? 0;
+      const dismissed = !promotedByFold.has(j.id) && !!j.reason?.trim()
+        && (candidates.has(j.id) || summaryCandidate(raws.get(j.id) ?? '') || statedLowering(readers.get(j.id) ?? '', raws.get(j.id) ?? '', jr));
+      if (ghostIds.has(j.id) && jr >= 4 && (candidates.has(j.id) || !!j.reason?.trim())) {
+        unblocking.delete(j.id);
+        if (!loci.get(j.id)) {
+          const rLocus = lineLocus(j.reason ?? '');
+          if (rLocus) loci.set(j.id, rLocus);
+        }
+      }
+      ranks.set(j.id, dismissed ? jr : Math.max(ranks.get(j.id) ?? 0, jr));
       if (!loci.has(j.id)) loci.set(j.id, lineLocus(j.reason ?? ''));
     }
   }
@@ -930,8 +1373,62 @@ const collectedIds = (events: LedgerEvent[]) => {
 
 export interface VerifyRow { kind: 'BRIEF' | 'OUTPUT' | 'JUDGE' | 'FETCH' | 'VERDICT' | 'SLICE' | 'OUTSIDE'; reader: string; status: string; detail: string }
 
-type Episode = { at: number; next: number; reader: string; label: string };
+export type ClassifiedOutputKind =
+  | 'reviewed'
+  | 'voided_replaced'
+  | 'superseded_unavailable'
+  | 'superseded_refusal'
+  | 'superseded_quarantined'
+  | 'unavailable'
+  | 'refusal'
+  | 'quarantined'
+  | 'not_reviewed'
+  | 'invalid';
+
+export interface ClassifiedEpisode {
+  at: number;
+  next: number;
+  reader: string;
+  label: string;
+  clean: boolean;
+  quarantined: boolean;
+  retriedClean: boolean;
+  refusalRetried: boolean;
+  collected: boolean;
+  unavailable: boolean;
+  mismatched: number;
+  voided: number;
+  blockedValid: boolean;
+  lateAfterBlocked: boolean;
+  cancelValid: boolean;
+  lateAfterCancel: boolean;
+  firstBlocked?: LedgerEvent;
+  firstCancel?: LedgerEvent;
+  sent: Array<{ e: LedgerEvent; i: number }>;
+  outputs: Array<{ e: LedgerEvent; i: number }>;
+  retryOf?: string;
+}
+
+export interface ClassifiedOutput {
+  index: number;
+  reader: string;
+  episodeAt: number;
+  kind: ClassifiedOutputKind;
+  replacedSameEpisode: boolean;
+  cyberPolicy: boolean;
+  quarantined: boolean;
+  renderAtIso?: string;
+  refusal?: { code: 'cyber_policy_refused' | 'review_refused'; reason: string };
+}
+
+export interface ClassifiedLedger {
+  episodes: ClassifiedEpisode[];
+  outputs: Map<number, ClassifiedOutput>;
+}
+
 const sliceSuffix = (reader: string) => { const k = reader.indexOf('#'); return k >= 0 ? reader.slice(k) : ''; };
+const hasUnavailableFlag = (o: LedgerEvent) => o.unavailable !== undefined && o.unavailable !== null && o.unavailable !== false;
+const hasEmptyIds = (o: LedgerEvent) => o.ids === undefined || (Array.isArray(o.ids) && o.ids.length === 0);
 export function renderTreeSha(e: LedgerEvent | undefined): string | undefined {
   if (typeof e?.tree !== 'string') return undefined;
   const m = /^([0-9a-f]{40,64})(?:\s|$)/i.exec(e.tree.trim());
@@ -970,35 +1467,26 @@ export function hasMatchedEpisodeAtTree(events: readonly LedgerEvent[], rows: re
   return matchedEpisodeTrees(events, rows).some(t => /^([0-9a-f]{40,64})(?:\s|$)/i.exec(t)?.[1]?.toLowerCase() === want);
 }
 
-/** Completed clean episodes and episodes superseded by a later clean retry reader (explicit retry_of chain, or a later clean outside-voice on the same slice). */
-function analyzeCleanEpisodes(events: LedgerEvent[], episodes: Episode[]): { cleanAt: Set<number>; retriedClean: Set<number> } {
-  const cleanAt = new Set<number>();
-  const retryOf = new Map<string, string>();
-  for (const q of episodes) {
-    const qr = events[q.at]!;
-    if (typeof qr.retry_of === 'string' && qr.retry_of.trim()) retryOf.set(q.reader, qr.retry_of.trim());
-    const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > q.at && i < q.next && e.reader === q.reader);
-    if (inside.some(({ e }) => e.event === 'quarantined')) continue;
-    const lastMatch = [...inside.filter(({ e }) => e.event === 'sent')].reverse().find(({ e }) => e.sha256 === qr.sha256);
-    if (lastMatch && inside.some(({ e, i }) => e.event === 'output' && i > lastMatch.i && reviewed(e, qr))) cleanAt.add(q.at);
+function isEventReviewed(o: LedgerEvent, render?: LedgerEvent): boolean {
+  if (o.event !== 'output' || typeof o.reader !== 'string') return false;
+  if (o.review !== true || o.tree_ok === false || hasUnavailableFlag(o) || sameFamilyOutput(o)) return false;
+  if (o.incomplete_input !== undefined || o.blocked_kind !== undefined) return false;
+  if (o.ids !== undefined && !Array.isArray(o.ids)) return false;
+  if (render && 'tree' in render) {
+    const rt = renderTreeSha(render), ot = renderTreeSha(o);
+    if (!rt || !ot || ot !== rt || o.reported_tree !== o.tree) return false;
+    if (typeof render.tree === 'string' && typeof o.tree === 'string' && o.tree.trim() !== render.tree.trim()) return false;
+  } else if (o.tree !== undefined || o.reported_tree !== undefined) {
+    if (!renderTreeSha(o) || o.reported_tree !== o.tree) return false;
   }
-  const chainsTo = (candidate: string, target: string): boolean => {
-    const seen = new Set<string>();
-    for (let cur: string | undefined = candidate; cur && !seen.has(cur); cur = retryOf.get(cur)) {
-      seen.add(cur);
-      if (retryOf.get(cur) === target) return true;
-    }
-    return false;
-  };
-  const retriedClean = new Set<number>();
-  for (const p of episodes) {
-    const role = roleOf(p.reader), suffix = sliceSuffix(p.reader);
-    const hasRetry = episodes.some(q => q.at > p.at && q.reader !== p.reader && cleanAt.has(q.at)
-      && compatibleTrees(events[p.at], events[q.at])
-      && (chainsTo(q.reader, p.reader) || (role === 'outside-voice' && roleOf(q.reader) === 'outside-voice' && sliceSuffix(q.reader) === suffix)));
-    if (hasRetry) retriedClean.add(p.at);
-  }
-  return { cleanAt, retriedClean };
+  return true;
+}
+
+function eventRefusal(o: LedgerEvent): { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null {
+  if (o.incomplete_input !== undefined || o.blocked_kind !== 'returned_refusal') return null;
+  const code = o.refusal_code === 'cyber_policy_refused' ? 'cyber_policy_refused' : 'review_refused';
+  const reason = typeof o.refusal_reason === 'string' && o.refusal_reason.trim() ? o.refusal_reason.trim() : code;
+  return { code, reason };
 }
 
 function outputRefusal(reader: string, o: LedgerEvent, text: string | undefined, explicitIncomplete: boolean, render?: LedgerEvent): { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null {
@@ -1014,6 +1502,214 @@ function outputRefusal(reader: string, o: LedgerEvent, text: string | undefined,
   return null;
 }
 
+export function normalizeRetryParent(parentReader: string, targetSuffix: string): string | null {
+  const stripped = parentReader.replace(/#[2-9]\d*$/, '');
+  if (!mayBeUnavailable(stripped)) return null;
+  const suffix = sliceSuffix(stripped);
+  if (targetSuffix) {
+    if (suffix) return suffix === targetSuffix ? stripped : null;
+    return `${stripped}${targetSuffix}`;
+  }
+  return suffix === '' ? stripped : null;
+}
+
+function chainsToEpisode(
+  episodes: readonly ClassifiedEpisode[],
+  events: readonly LedgerEvent[],
+  candidate: ClassifiedEpisode,
+  target: ClassifiedEpisode,
+): boolean {
+  const suffix = sliceSuffix(target.reader);
+  const seen = new Set<number>([candidate.at]);
+  let cur: ClassifiedEpisode | undefined = candidate;
+  while (cur?.retryOf) {
+    const parentReader = normalizeRetryParent(cur.retryOf, suffix);
+    if (!parentReader) return false;
+    if (parentReader === target.reader) return true;
+    let parentEp: ClassifiedEpisode | undefined;
+    for (let k = episodes.length - 1; k >= 0; k--) {
+      const ep = episodes[k]!;
+      if (ep.at < cur.at && ep.reader === parentReader) { parentEp = ep; break; }
+    }
+    if (!parentEp || parentEp.at <= target.at || seen.has(parentEp.at)) return false;
+    if (!compatibleTrees(events[target.at], events[parentEp.at])) return false;
+    seen.add(parentEp.at);
+    cur = parentEp;
+  }
+  return false;
+}
+
+function episodeOutputsClean(
+  inside: ReadonlyArray<{ e: LedgerEvent; i: number }>,
+  r: LedgerEvent,
+  hasRenderSha: boolean,
+  hooks: ClassifyHooks,
+): boolean {
+  return inside.filter(({ e }) => e.event === 'output').every(({ e, i: oi }) => {
+    const before = inside.filter(({ i }) => i < oi);
+    if (before.some(({ e: be }) => be.event === 'blocked' || be.event === 'cancelled' || be.event === 'quarantined')) return false;
+    const last = before.filter(({ e: be }) => be.event === 'sent').at(-1);
+    if (!hasRenderSha || !last || last.e.sha256 !== r.sha256) return false;
+    if (sameFamilyOutput(e)) return false;
+    if (hooks.isReviewed(e, r)) return true;
+    const after = inside.filter(({ i }) => i > oi);
+    const nextReviewPos = after.findIndex(({ e: ae }) => ae.event === 'output' && hooks.isReviewed(ae, r));
+    if (nextReviewPos < 0) return false;
+    if (hasUnavailableFlag(e)) {
+      return unavailableOutput(e) && e.review === false && hasEmptyIds(e) && e.blocked_kind === undefined && !/cyber_policy/i.test(String(e.unavailable));
+    }
+    return e.review === false && hasEmptyIds(e) && after.slice(0, nextReviewPos).some(({ e: ae }) => ae.event === 'sent' && ae.sha256 === r.sha256);
+  });
+}
+
+interface ClassifyHooks {
+  isReviewed: (o: LedgerEvent, render?: LedgerEvent) => boolean;
+  refusalOf: (reader: string, o: LedgerEvent, render?: LedgerEvent) => { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null;
+}
+
+const PURE_CLASSIFY_HOOKS: ClassifyHooks = {
+  isReviewed: isEventReviewed,
+  refusalOf: (_reader, o) => eventRefusal(o),
+};
+
+function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: ClassifyHooks): ClassifiedLedger {
+  const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
+  const episodes: ClassifiedEpisode[] = renders.map((at, n) => {
+    const r = events[at]!;
+    const reader = String(r.reader);
+    const next = renders.slice(n + 1).find(j => events[j]!.reader === reader) ?? events.length;
+    const nth = renders.slice(0, n + 1).filter(j => events[j]!.reader === reader).length;
+    const label = nth > 1 ? `${reader}@${nth}` : reader;
+    const hasRenderSha = typeof r.sha256 === 'string' && r.sha256.length > 0;
+    const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > at && i < next && e.reader === reader);
+    const sent = inside.filter(({ e }) => e.event === 'sent');
+    let mismatched = 0, epVoided = 0;
+    for (const s of sent.filter(({ e }) => !hasRenderSha || e.sha256 !== r.sha256)) {
+      const after = inside.find(({ e, i }) => i > s.i && (e.event === 'output' || (e.event === 'sent' && hasRenderSha && e.sha256 === r.sha256)));
+      if (after?.e.event === 'sent') epVoided++; else mismatched++;
+    }
+    const lastMatch = hasRenderSha ? [...sent].reverse().find(({ e }) => e.sha256 === r.sha256) : undefined;
+    const outputs = lastMatch ? inside.filter(({ e, i }) => e.event === 'output' && i > lastMatch.i) : [];
+    const collected = outputs.some(({ e }) => hooks.isReviewed(e, r));
+    const unavailable = !collected && outputs.some(({ e }) => unavailableOutput(e));
+    const firstBlocked = inside.find(({ e }) => e.event === 'blocked' && e.kind === 'pre_dispatch_incompatible' && typeof e.reason === 'string' && e.reason.trim().length > 0 && hasRenderSha && e.brief_sha === r.sha256);
+    const blockedValid = firstBlocked !== undefined && !inside.some(({ e, i }) => i < firstBlocked.i && (e.event === 'sent' || e.event === 'output' || e.event === 'quarantined' || e.event === 'cancelled'));
+    const lateAfterBlocked = blockedValid && inside.some(({ e, i }) => i > firstBlocked!.i && (e.event === 'sent' || e.event === 'output'));
+    const firstCancel = inside.find(({ e }) => e.event === 'cancelled' && typeof e.reason === 'string' && e.reason.trim().length > 0 && hasRenderSha && e.rendered === r.sha256);
+    const cancelValid = !blockedValid && firstCancel !== undefined && !inside.some(({ e, i }) => i < firstCancel.i && (e.event === 'output' || e.event === 'quarantined' || e.event === 'blocked'));
+    const lateAfterCancel = cancelValid && inside.some(({ e, i }) => i > firstCancel!.i && (e.event === 'sent' || e.event === 'output'));
+    const quarantined = inside.some(({ e }) => e.event === 'quarantined');
+    const clean = hasRenderSha && !quarantined && mismatched === 0 && !blockedValid && !cancelValid && collected && episodeOutputsClean(inside, r, hasRenderSha, hooks);
+    const retryOf = typeof r.retry_of === 'string' && r.retry_of.trim() ? r.retry_of.trim() : undefined;
+    return {
+      at, next, reader, label, clean, quarantined, retriedClean: false, refusalRetried: false,
+      collected, unavailable, mismatched, voided: epVoided,
+      blockedValid, lateAfterBlocked, cancelValid, lateAfterCancel,
+      ...(firstBlocked ? { firstBlocked: firstBlocked.e } : {}),
+      ...(firstCancel ? { firstCancel: firstCancel.e } : {}),
+      sent, outputs, ...(retryOf ? { retryOf } : {}),
+    };
+  });
+
+  for (const p of episodes) {
+    if (!mayBeUnavailable(p.reader)) continue;
+    const suffix = sliceSuffix(p.reader);
+    p.retriedClean = episodes.some(q =>
+      q.at > p.at && q.reader !== p.reader && q.clean
+      && mayBeUnavailable(q.reader) && sliceSuffix(q.reader) === suffix
+      && compatibleTrees(events[p.at], events[q.at])
+      && (q.retryOf ? chainsToEpisode(episodes, events, q, p) : true),
+    );
+    if (!p.collected && !p.unavailable && p.retriedClean) {
+      p.refusalRetried = p.outputs.some(({ e }) =>
+        !sameFamilyOutput(e) && e.review === false && hasEmptyIds(e) && !hasUnavailableFlag(e)
+        && hooks.refusalOf(p.reader, e, events[p.at])?.code === 'cyber_policy_refused',
+      );
+    }
+  }
+
+  const outputs = new Map<number, ClassifiedOutput>();
+  for (let i = 0; i < events.length; i++) {
+    const o = events[i]!;
+    if (o.event !== 'output') continue;
+    const reader = typeof o.reader === 'string' ? o.reader : '';
+    const p = reader ? episodes.find(q => q.reader === reader && q.at < i && i < q.next) : undefined;
+    const render = p ? events[p.at]! : undefined;
+    const renderAtIso = typeof render?.at === 'string' ? render.at : undefined;
+    const base = { index: i, reader, episodeAt: p?.at ?? -1, replacedSameEpisode: false, cyberPolicy: false, quarantined: false, ...(renderAtIso ? { renderAtIso } : {}) };
+    if (!p || !render) { outputs.set(i, { ...base, kind: 'invalid' }); continue; }
+
+    const hasRenderSha = typeof render.sha256 === 'string' && render.sha256.length > 0;
+    const epBefore = events.slice(p.at + 1, i).filter(e => e.reader === reader);
+    const lastSent = epBefore.filter(e => e.event === 'sent').at(-1);
+    const disqualifiedBefore = epBefore.some(e => e.event === 'blocked' || e.event === 'cancelled' || e.event === 'quarantined');
+    const sendOk = !disqualifiedBefore && hasRenderSha && !!lastSent && lastSent.sha256 === render.sha256 && p.mismatched === 0;
+    const quarantinedAfter = events.slice(i + 1, p.next).some(e => e.event === 'quarantined' && e.reader === reader);
+    const hasUnavail = hasUnavailableFlag(o);
+    const validUnavail = unavailableOutput(o) && o.review === false && hasEmptyIds(o) && o.blocked_kind === undefined;
+
+    if (quarantinedAfter) {
+      const malformed = sameFamilyOutput(o) || (o.ids !== undefined && !Array.isArray(o.ids)) || (hasUnavail && !validUnavail);
+      if (!sendOk || malformed) { outputs.set(i, { ...base, kind: 'invalid', quarantined: true }); continue; }
+      const laterCleanSame = episodes.some(q =>
+        q.at >= p.next && q.reader === p.reader && compatibleTrees(render, events[q.at])
+        && (q.clean || q.refusalRetried || (q.unavailable && q.retriedClean)),
+      );
+      outputs.set(i, { ...base, kind: laterCleanSame ? 'superseded_quarantined' : 'quarantined', quarantined: true });
+      continue;
+    }
+
+    if (!sendOk) { outputs.set(i, { ...base, kind: 'invalid' }); continue; }
+    if (hooks.isReviewed(o, render)) { outputs.set(i, { ...base, kind: 'reviewed' }); continue; }
+
+    const later = events.slice(i + 1, p.next);
+    const reviewIdx = later.findIndex(e => e.event === 'output' && e.reader === reader && hooks.isReviewed(e, render));
+    const replacedSameEpisode = reviewIdx > 0 && later.slice(0, reviewIdx).some(e => e.event === 'sent' && e.reader === reader && e.sha256 === render.sha256);
+    const refusal = hooks.refusalOf(reader, o, render);
+    const validRefusal = !!refusal && !sameFamilyOutput(o) && o.review === false && hasEmptyIds(o) && !hasUnavail;
+
+    if (hasUnavail) {
+      if (!validUnavail || refusal) { outputs.set(i, { ...base, kind: 'invalid' }); continue; }
+      const cyberPolicy = /cyber_policy/i.test(String(o.unavailable));
+      const sameEpClean = !cyberPolicy && p.clean && later.some(e => e.event === 'output' && e.reader === reader && hooks.isReviewed(e, render));
+      const laterSameClean = !cyberPolicy && episodes.some(q => q.at > p.at && q.reader === p.reader && q.clean && compatibleTrees(render, events[q.at]));
+      const superseded = p.retriedClean || sameEpClean || laterSameClean;
+      outputs.set(i, { ...base, kind: superseded ? 'superseded_unavailable' : 'unavailable', replacedSameEpisode, cyberPolicy });
+      continue;
+    }
+
+    if (replacedSameEpisode && p.clean && o.review === false && hasEmptyIds(o)) {
+      outputs.set(i, { ...base, kind: 'voided_replaced', replacedSameEpisode: true, ...(refusal ? { refusal, cyberPolicy: refusal.code === 'cyber_policy_refused' } : {}) });
+      continue;
+    }
+
+    if (validRefusal && refusal) {
+      const cyberPolicy = refusal.code === 'cyber_policy_refused';
+      const superseded = cyberPolicy && mayBeUnavailable(reader) && p.retriedClean;
+      outputs.set(i, { ...base, kind: superseded ? 'superseded_refusal' : 'refusal', replacedSameEpisode, cyberPolicy, refusal });
+      continue;
+    }
+
+    const validNotReviewed = o.review === false && hasEmptyIds(o) && !hasUnavail && !validRefusal && !sameFamilyOutput(o)
+      && o.blocked_kind === undefined && o.tree_ok !== false
+      && ('tree' in render
+        ? (!!renderTreeSha(render) && renderTreeSha(o) === renderTreeSha(render) && o.reported_tree === o.tree)
+        : (o.tree === undefined && o.reported_tree === undefined) || (!!renderTreeSha(o) && o.reported_tree === o.tree));
+    if (validNotReviewed) {
+      outputs.set(i, { ...base, kind: 'not_reviewed', replacedSameEpisode });
+      continue;
+    }
+
+    outputs.set(i, { ...base, kind: 'invalid', replacedSameEpisode, ...(refusal ? { refusal, cyberPolicy: refusal.code === 'cyber_policy_refused' } : {}) });
+  }
+  return { episodes, outputs };
+}
+
+/** Pure event-array episode and supersession classifier (zero disk reads) sharing verify()'s exact state machine. */
+export function classifyLedgerEvents(events: readonly LedgerEvent[]): ClassifiedLedger {
+  return classifyLedgerEventsWithHooks(events, PURE_CLASSIFY_HOOKS);
+}
+
 /** Replay every check from a finished run's ledger: briefs dispatched as rendered, outputs merged as returned, judgment without loss. */
 export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; briefs: number; voided: number; unavailable: number; cancelled: number; blocked: ReviewBlockedRecord[]; verdicts: { asked: number; agree: number } } {
   const events = readLedger(ledger);
@@ -1021,71 +1717,49 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
   const verdicts: VerifyRow[] = [];
   const blocked: ReviewBlockedRecord[] = [];
   const short = (s: unknown) => (typeof s === 'string' ? s.slice(0, 12) : '-');
-  // Each render opens one dispatch of its reader (a pass); its sends and outputs run until that reader's next render.
   const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
-  const episodes: Episode[] = renders.map((at, n) => {
-    const reader = String(events[at]!.reader);
-    const next = renders.slice(n + 1).find(j => events[j]!.reader === reader) ?? events.length;
-    const nth = renders.slice(0, n + 1).filter(j => events[j]!.reader === reader).length;
-    return { at, next, reader, label: nth > 1 ? `${reader}@${nth}` : reader };
+  const classified = classifyLedgerEventsWithHooks(events, {
+    isReviewed: (o, render) => !sameFamilyOutput(o) && reviewed(o, render),
+    refusalOf: (reader, o, render) => {
+      const txt = unchangedOutput(o);
+      const ic = txt !== undefined ? checkRequiredInput(txt) : { ok: true };
+      return outputRefusal(reader, o, txt, !ic.ok && !!ic.explicit, render);
+    },
   });
-  const { cleanAt, retriedClean } = analyzeCleanEpisodes(events, episodes);
+  const { episodes } = classified;
   let voided = 0, cancelled = 0;
   const differs: string[] = [];
   for (const p of episodes) {
     const r = events[p.at]!;
-    const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > p.at && i < p.next && e.reader === p.reader);
-    const sent = inside.filter(({ e }) => e.event === 'sent');
     // A later render into the same path overwrote this one's file by design; only the newest render of a path can check it.
     const overwritten = renders.some(j => j > p.at && events[j]!.file === r.file);
     let fileNow = '';
     try { fileNow = !overwritten && typeof r.file === 'string' && fs.existsSync(r.file) ? promptHash(fs.readFileSync(r.file, 'utf8')) : ''; } catch { /* unreadable */ }
-    // A mismatched send is void when the reader was re-sent byte-exact before anything was collected from it.
-    let mismatched = 0, epVoided = 0;
-    for (const s of sent.filter(({ e }) => e.sha256 !== r.sha256)) {
-      const after = inside.find(({ e, i }) => i > s.i && (e.event === 'output' || (e.event === 'sent' && e.sha256 === r.sha256)));
-      if (after?.e.event === 'sent') epVoided++; else mismatched++;
-    }
-    voided += epVoided;
-    const lastMatch = [...sent].reverse().find(({ e }) => e.sha256 === r.sha256);
-    const outputs = lastMatch ? inside.filter(({ e, i }) => e.event === 'output' && i > lastMatch.i) : [];
-    const collected = outputs.some(({ e }) => reviewed(e, r));
-    const unavailable = !collected && outputs.some(({ e }) => unavailableOutput(e));
-    const refusalRetried = !collected && !unavailable && retriedClean.has(p.at) && outputs.some(({ e }) => {
-      const txt = unchangedOutput(e);
-      const ic = txt !== undefined ? checkRequiredInput(txt) : { ok: true };
-      return !!outputRefusal(p.reader, e, txt, !ic.ok && !!ic.explicit, r);
-    });
-    const firstBlocked = inside.find(({ e }) => e.event === 'blocked' && e.kind === 'pre_dispatch_incompatible' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.brief_sha === r.sha256);
-    const blockedValid = firstBlocked !== undefined && !inside.some(({ e, i }) => i < firstBlocked.i && (e.event === 'sent' || e.event === 'output' || e.event === 'quarantined' || e.event === 'cancelled'));
-    const lateAfterBlocked = blockedValid && inside.some(({ e, i }) => i > firstBlocked!.i && (e.event === 'sent' || e.event === 'output'));
-    const firstCancel = inside.find(({ e }) => e.event === 'cancelled' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.rendered === r.sha256);
-    const cancelValid = !blockedValid && firstCancel !== undefined && !inside.some(({ e, i }) => i < firstCancel.i && (e.event === 'output' || e.event === 'quarantined' || e.event === 'blocked'));
-    const lateAfterCancel = cancelValid && inside.some(({ e, i }) => i > firstCancel!.i && (e.event === 'sent' || e.event === 'output'));
-    const blockedSupersededClean = blockedValid && !lateAfterBlocked
-      && episodes.some(q => q.at > p.at && q.reader === p.reader && cleanAt.has(q.at) && compatibleTrees(r, events[q.at]));
-    const status = mismatched ? 'MISMATCH'
-      : blockedValid ? (blockedSupersededClean ? 'SUPERSEDED' : 'BLOCKED')
-      : cancelValid ? (lateAfterCancel ? 'CANCELLED' : (p.next < events.length ? 'SUPERSEDED' : 'CANCELLED'))
-      : collected ? 'MATCH'
-      : refusalRetried ? 'SUPERSEDED'
-      : unavailable ? 'UNAVAILABLE'
-      : !sent.length ? 'NOT_SENT'
+    voided += p.voided;
+    const blockedSupersededClean = p.blockedValid && !p.lateAfterBlocked
+      && episodes.some(q => q.at > p.at && q.reader === p.reader && q.clean && compatibleTrees(r, events[q.at]));
+    const status = p.mismatched ? 'MISMATCH'
+      : p.blockedValid ? (blockedSupersededClean ? 'SUPERSEDED' : 'BLOCKED')
+      : p.cancelValid ? (p.lateAfterCancel ? 'CANCELLED' : (p.next < events.length ? 'SUPERSEDED' : 'CANCELLED'))
+      : p.collected ? 'MATCH'
+      : p.refusalRetried ? 'SUPERSEDED'
+      : p.unavailable ? 'UNAVAILABLE'
+      : !p.sent.length ? 'NOT_SENT'
       : 'NOT_COLLECTED';
     const payload = r.payload as { file?: unknown; sha256?: unknown } | undefined;
     let payloadNow: string | null = null;
     if (!overwritten && payload && typeof payload.file === 'string') { try { payloadNow = createHash('sha256').update(fs.readFileSync(payload.file)).digest('hex'); } catch { payloadNow = ''; } }
     const tampered = (fileNow && fileNow !== r.sha256 ? ' file_changed_since_render' : '') + (payloadNow !== null && payloadNow !== payload!.sha256 ? ' payload_changed_since_render' : '');
     // A fetch violation quarantined this dispatch; it counts only once a later render of the same reader replaced it.
-    const quarantine = inside.some(({ e }) => e.event === 'quarantined') ? (p.next < events.length ? 'SUPERSEDED' : 'QUARANTINED') : null;
+    const quarantine = p.quarantined ? (p.next < events.length ? 'SUPERSEDED' : 'QUARANTINED') : null;
     const finalStatus = quarantine ?? (tampered ? 'MISMATCH' : status);
-    const cancelDetail = cancelValid && !quarantine && !tampered && !mismatched
-      ? `${finalStatus === 'SUPERSEDED' ? ' cancelled' : ''} reason=${JSON.stringify(String(firstCancel!.e.reason).trim())}${lateAfterCancel ? ' late_after_cancel' : ''}`
+    const cancelDetail = p.cancelValid && !quarantine && !tampered && !p.mismatched
+      ? `${finalStatus === 'SUPERSEDED' ? ' cancelled' : ''} reason=${JSON.stringify(String(p.firstCancel!.reason).trim())}${p.lateAfterCancel ? ' late_after_cancel' : ''}`
       : '';
     if (cancelDetail) cancelled++;
     let blockedDetail = '';
-    if (blockedValid && !quarantine && !tampered && !mismatched) {
-      const b = firstBlocked!.e;
+    if (p.blockedValid && !quarantine && !tampered && !p.mismatched) {
+      const b = p.firstBlocked!;
       const rec: ReviewBlockedRecord = {
         kind: 'pre_dispatch_incompatible',
         reader: p.reader,
@@ -1097,15 +1771,16 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
         next_action: typeof b.next_action === 'string' && b.next_action.trim() ? b.next_action.trim() : DEFAULT_BLOCKED_NEXT_ACTION.pre_dispatch_incompatible,
         ...(renderTreeSha(r) ? { tree: renderTreeSha(r) } : {}),
       };
-      if (finalStatus !== 'SUPERSEDED') blocked.push(rec);
-      blockedDetail = `${finalStatus === 'SUPERSEDED' ? ' blocked' : ''} kind=${rec.kind} review_complete=false next_action=${rec.next_action} reason=${JSON.stringify(rec.reason)}${lateAfterBlocked ? ' late_after_blocked' : ''}`;
+      if (finalStatus !== 'SUPERSEDED' && !isRetiredReader(p.reader)) blocked.push(rec);
+      blockedDetail = `${finalStatus === 'SUPERSEDED' ? ' blocked' : ''} kind=${rec.kind} review_complete=false next_action=${rec.next_action} reason=${JSON.stringify(rec.reason)}${p.lateAfterBlocked ? ' late_after_blocked' : ''}`;
     }
-    rows.push({ kind: 'BRIEF', reader: p.label, status: finalStatus, detail: `rendered=${short(r.sha256)} sent=${sent.map(({ e }) => short(e.sha256)).join(',') || '-'}${epVoided ? ` voided=${epVoided}` : ''}${!cancelValid && !blockedValid && outputs.length && !collected && !unavailable ? ' not_reviewed' : ''}${cancelDetail}${blockedDetail}${tampered}${quarantine ? ' quarantined' : ''}` });
+    rows.push({ kind: 'BRIEF', reader: p.label, status: finalStatus, detail: `rendered=${short(r.sha256)} sent=${p.sent.map(({ e }) => short(e.sha256)).join(',') || '-'}${p.voided ? ` voided=${p.voided}` : ''}${!p.cancelValid && !p.blockedValid && p.outputs.length && !p.collected && !p.unavailable ? ' not_reviewed' : ''}${cancelDetail}${blockedDetail}${tampered}${quarantine ? ' quarantined' : ''}` });
   }
   for (const [i, o] of events.entries()) {
     if (o.event !== 'output') continue;
     const reader = String(o.reader);
     const p = episodes.find(q => q.reader === reader && q.at < i && i < q.next);
+    const co = classified.outputs.get(i);
     if (p && events.slice(i + 1, p.next).some(e => e.event === 'quarantined' && e.reader === reader)) {
       rows.push({ kind: 'OUTPUT', reader: p.label, status: p.next < events.length ? 'SUPERSEDED' : 'QUARANTINED', detail: `sha=${short(o.sha256)} findings=${idsOf(o).length} quarantined` });
       continue;
@@ -1159,17 +1834,13 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
       }
     }
     if (status === 'MATCH' && !reviewed(o, render)) {
-      // A non-review the same dispatch later replaced with a review (the brief re-sent verbatim, then answered) is void, counted like a voided send.
-      const later = p ? events.slice(i + 1, p.next) : [];
-      const review = later.findIndex(e => e.event === 'output' && e.reader === reader && reviewed(e, render));
-      const replaced = review > 0 && later.slice(0, review).some(e => e.event === 'sent' && e.reader === reader && e.sha256 === events[p!.at]!.sha256);
       const inputCheck = text !== undefined ? checkRequiredInput(text) : { ok: true };
       const explicitIncomplete = !inputCheck.ok && !!inputCheck.explicit;
       const refusal = outputRefusal(reader, o, text, explicitIncomplete, render);
       const treeMissingOrOk = treeHolds(render, text) || (text !== undefined && checkReviewedTree(text, typeof render?.tree === 'string' ? render.tree : null).reported === 'none');
       if (unavailableOutput(o)) { status = 'UNAVAILABLE'; notes.push(`reason=${JSON.stringify(o.unavailable)}`); }
-      else if (replaced) { status = 'VOIDED'; voided++; notes.push('replaced_by_a_review'); }
-      else if (refusal && p && retriedClean.has(p.at)) { status = 'VOIDED'; voided++; notes.push('replaced_by_retry'); }
+      else if (co?.replacedSameEpisode) { status = 'VOIDED'; voided++; notes.push('replaced_by_a_review'); }
+      else if (refusal?.code === 'cyber_policy_refused' && p && p.retriedClean) { status = 'VOIDED'; voided++; notes.push('replaced_by_retry'); }
       else if (explicitIncomplete) { status = 'NOT_REVIEWED'; notes.push(`missing_required_input=${JSON.stringify(inputCheck.reason)}`); }
       else if (refusal && treeMissingOrOk && o.tree_ok !== false) {
         const nextAction = typeof o.next_action === 'string' && o.next_action.trim() ? o.next_action.trim() : DEFAULT_BLOCKED_NEXT_ACTION.returned_refusal;
@@ -1185,7 +1856,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
           ...(renderTreeSha(render) ? { tree: renderTreeSha(render) } : {}),
           code: refusal.code,
         };
-        blocked.push(rec);
+        if (!isRetiredReader(reader)) blocked.push(rec);
         status = 'NOT_REVIEWED';
         notes.push('no_finding_no_clean_marker', `kind=${rec.kind}`, 'review_complete=false', `next_action=${rec.next_action}`, `reason=${JSON.stringify(rec.reason)}`);
       }
@@ -1234,7 +1905,8 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     const p = provenance(o)!;
     rows.push({ kind: 'OUTSIDE', reader: String(o.reader), status: 'SAME_FAMILY', detail: `model=${p.model} family=${p.family} native_family=${p.native_family} (a same-family read is never outside coverage)` });
   }
-  const clean = episodes.length > 0 && blocked.length === 0 && rows.every(r => ['MATCH', 'OK', 'VOIDED', 'UNAVAILABLE', 'SUPERSEDED', 'CLEAN', 'PARTIAL', 'RESOLVED'].includes(r.status));
+  const unwaited = (r: VerifyRow) => ((r.kind === 'BRIEF' && ['NOT_SENT', 'NOT_COLLECTED', 'CANCELLED', 'BLOCKED', 'QUARANTINED'].includes(r.status)) || (r.kind === 'OUTPUT' && ['NOT_REVIEWED', 'REFUSED', 'QUARANTINED'].includes(r.status))) && isRetiredReader(r.reader);
+  const clean = episodes.some(p => p.collected || !isRetiredReader(p.reader)) && blocked.length === 0 && rows.every(r => unwaited(r) || ['MATCH', 'OK', 'VOIDED', 'UNAVAILABLE', 'SUPERSEDED', 'CLEAN', 'PARTIAL', 'RESOLVED'].includes(r.status));
   rows.push(...verdicts);
   return { rows, clean, briefs: episodes.length, voided, unavailable: rows.filter(r => r.kind === 'BRIEF' && r.status === 'UNAVAILABLE').length, cancelled, blocked,
     verdicts: { asked: verdicts.length, agree: verdicts.filter(r => r.status === 'AGREES').length } };

@@ -5,6 +5,8 @@
 #      bin/gstack-redact (HIGH fails the check; MEDIUM is an advisory count —
 #      there is no human in CI to confirm, so it never fails here).
 #   2. ShellCheck (errors only) on the setup/build shell boundary.
+# Both block. The CHANGELOG wording step only warns: it runs last, after both,
+# so nothing about wording can skip or hide them.
 # Dependency advisories are gated by dependency-review.yml (PRs that change
 # the lockfile) and the weekly osv-scanner.yml sweep, not here: an unrelated
 # PR must not turn red because an advisory was published that morning.
@@ -31,41 +33,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Trunk Dynamic CI, LEARNING ONLY (GST-1847; free-tests.yml has the full
-  # rationale). Trunk records whether it would have run or skipped quality
-  # on same-repository pull requests; every job still runs. Trunk keys verdicts
-  # by workflow file, so each observed workflow carries its own observer. No job
-  # needs it, no condition reads it and it exports no outputs, so a mode change
-  # in Trunk's dashboard cannot skip anything. It checks out nothing, runs no
-  # pull-request code, holds no GITHUB_TOKEN scopes, never fails the run, and
-  # skips fork pull requests, pushes and dispatches. docs/TESTING_INTERNALS.md.
-  trunk-dynamic-ci:
-    name: Trunk Dynamic CI (learning only, quality-gate)
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    continue-on-error: true
-    permissions: {}
-    env:
-      TRUNK_API_TOKEN: ${{ secrets.TRUNK_API_TOKEN }}
-    steps:
-      - name: Record Trunk's verdicts for quality (nothing reads them)
-        if: env.TRUNK_API_TOKEN != ''
-        timeout-minutes: 3
-        continue-on-error: true
-        uses: trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef # v0.1.13
-        env:
-          TRUNK_DISABLE_TELEMETRY: 'true'
-        with:
-          token: ${{ env.TRUNK_API_TOKEN }}
-          job-keys: quality
-          github-token: ''
-          enable-annotation: 'true'
-
   quality:
-    # A ~1-minute job: GitHub's free hosted runner (public repo), not a
-    # billed 8-vCPU Ubicloud machine.
-    runs-on: ubuntu-24.04
+    # A ~1-minute job: the smallest Ubicloud machine, so it never waits for
+    # GitHub's shared ones; a fork's pull request stays on GitHub's.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       # Shallow checkout: fetch-depth:0 cost 74s of a 92s job for checks that
@@ -87,12 +58,6 @@ jobs:
       # signal, never a gate (/review runs it interactively too).
       - name: Slop scan (changed files, advisory)
         run: bun run slop:diff || true
-
-      # The CHANGELOG's [Unreleased] block is the entry this PR adds (the train
-      # stamps it at merge). The lint gates only that block: an older entry, a
-      # template or a doc gets a report from the same bin and never a red check.
-      - name: Prose lint (CHANGELOG [Unreleased] block, gating)
-        run: bun --no-env-file --config=/dev/null bin/gstack-prose-lint CHANGELOG.md --unreleased --gate
 
       - name: Scan changed text for credentials (added lines, own redact engine)
         env:
@@ -136,3 +101,10 @@ jobs:
           scripts/ubicloud/ubi-runner.sh
           scripts/ubicloud/setup-free-suite.sh
           scripts/ubicloud/test-free.sh
+
+      # Warnings only: without --gate the lint exits 0 on every finding, so a red
+      # step here means the lint itself broke. !cancelled() shows the wording
+      # beside a failed scan above, whose red result stands.
+      - name: Prose lint (CHANGELOG [Unreleased] block, warnings only)
+        if: ${{ !cancelled() }}
+        run: bun --no-env-file --config=/dev/null bin/gstack-prose-lint CHANGELOG.md --unreleased --annotate

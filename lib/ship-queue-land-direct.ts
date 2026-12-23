@@ -29,12 +29,15 @@ import { git, queueHooksOff, type QueueFailure } from '../crew/lib/ship-queue-ga
 import { acquireLandLock, DIRECT_LOCK_TTL_MS, lockLabel, ownsLock, readLock, type HeldLandLock, type LandLock } from '../crew/lib/ship-queue-land-lock';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import { isLabSession } from './lab-provenance';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
 import { activeFreeze, loadReady, persist, rebuildFromNotes, repoIdentity, type FreezeRecord } from '../crew/lib/ship-queue-train-record';
 import { builtCacheRoot, builtExcludeLines, warmBuiltCacheForPin } from './review-built';
 import { resolveStateRoot } from './state-root';
 import { bindShippedReceipt } from './ship-receipt-depth';
+import { unresolvedCapStopAt } from './branch-review-rounds';
 import { gateAcceptance } from './gate-dispositions';
 import { landMessage, mergeArgs, messageLines, sectionText } from './squash-message';
 
@@ -51,6 +54,19 @@ export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | '
   const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', pr, [pin]);
   const lines = [receipt.line, ...(receipt.depthLine ? [receipt.depthLine] : []), ...(receipt.targetedLine ? [receipt.targetedLine] : [])];
   if (!receipt.ok) return { lines, failure: { code: receipt.code, message: receipt.message, fix: `run /gstack-ship at the pin, then gstack-ship-queue ready --pr ${pr}` } };
+  const pinStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: pin, body: info.body ?? '', base: ctx.base });
+  if (pinStop.blocked) {
+    return {
+      lines,
+      failure: {
+        code: 'QUEUE_NOT_READY',
+        message: pinStop.reason,
+        fix: pinStop.fix ?? 'resolve the active owner shipping hold or stop lock before merging',
+      },
+    };
+  }
+  const waveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, ctx.remote ?? 'origin');
+  if (waveHold) return { lines, failure: waveHold };
   const noted = loadReady(repoIdentity(ctx.repoRoot).keys, pr, pin)?.gate_dispositions;
   const gates = gateAcceptance({ cwd: ctx.repoRoot, branch: info.headRefName, pin, body: info.body ?? '', receipt: receipt.receipt, accepted, noted });
   return { lines: [...lines, ...gates.lines], ...(gates.failure ? { failure: gates.failure } : {}) };
@@ -307,6 +323,9 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   const run = 'none';
   const now = o.now ?? (() => new Date());
   const fail = (lines: string[], failure: QueueFailure): StepOutput => ({ ok: false, lines, failure, run });
+  if (!o.dryRun && isLabSession(process.env)) {
+    return fail([], { code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing gstack-ship-queue land from an experimental lab session; roll back to stable gstack before merging' });
+  }
   const tamperHold = warmTamperRefusal(root);
   if (tamperHold) return fail([], tamperHold);
   queueHooksOff();
@@ -354,6 +373,10 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   if (moved) return fail(lines, moved);
   const keys = repoIdentity(root).keys;
   rebuildFromNotes(root, ctx.remote ?? 'origin');
+  const directStop = unresolvedCapStopAt(root, process.env, { branch: info.headRefName, requireBranch: true, head: o.pin, body: info.body ?? '', base: ctx.base });
+  if (directStop.blocked) return fail(lines, { code: 'QUEUE_NOT_READY', message: directStop.reason, fix: directStop.fix ?? 'resolve the active owner shipping hold or stop lock before merging' });
+  const directWaveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, remote, keys);
+  if (directWaveHold) return fail(lines, directWaveHold);
   if (release) lines.push(`RELEASE: v${release.version} folds ${release.fragments.length} fragment(s) and changes nothing but the stamp, so it needs no /ship receipt or READY note`);
   else {
     let accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
@@ -372,7 +395,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   }
   const freeze = activeFreeze(keys);
   const standsDown = freeze?.train === 'backstop' && policy.release_gate !== null;
-  if (standsDown) lines.push(`FREEZE: warn only: train backstop froze main (${freeze.reason}); the base policy declares release_gate, so the backstop stands down and a red release gate holds release-cut instead of land (docs/ship-policy.md#direct-freeze)`);
+  if (standsDown) lines.push(`FREEZE: warn only: train backstop froze main (${freeze.reason}); the base policy declares release_gate, so the backstop stands down and a red release gate keeps its commit out of stable instead of stopping land (docs/ship-policy.md#direct-freeze)`);
   if (freeze && !standsDown && !o.repair) return fail(lines, { code: 'QUEUE_TRAIN_FROZEN', message: `main is frozen by train ${freeze.train} (${freeze.reason})`, fix: 'only the one repair PR lands: gstack-ship-queue land --pr <repair-pr> --pin <sha> --repair; the freeze clears when the main backstop is green on a main that contains it (docs/ship-policy.md#direct-freeze)' });
   const refused = !o.repair ? null : release ? { code: 'QUEUE_TRAIN_FROZEN' as const, message: `${info.headRefName} is a release PR, which never repairs main`, fix: 'land the revert or fix-forward with --repair; release once the backstop clears the freeze' } : repairRefusal(ctx, freeze, o.pr, o.pin);
   if (refused) return fail(lines, refused);
@@ -397,7 +420,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   if (!ci.green) return fail(lines, { code: 'QUEUE_LAND_CHECKS', message: `checks are ${ci.line}`, fix: `wait for pending checks (gstack-pr-wait ${o.pr} --until green), or fix the red one at a new head; then rerun land` });
   const passed = new Set([...ci.checks.filter(c => c.conclusion === 'success').map(c => c.name), ...ci.contexts.filter(c => c.state === 'success').map(c => c.name)]);
   const missing = (policy.changelog_fragments?.required_checks ?? []).filter(n => !passed.has(n));
-  if (missing.length) return fail(lines, { code: 'QUEUE_LAND_CHECKS', message: `required check(s) ${missing.join(', ')} did not pass at the pin ${o.pin.slice(0, 12)}`, fix: `dispatch them on the branch (gh workflow run <workflow> --ref ${info.headRefName}) and rerun land once they pass; a check that runs on pull_request_target (such as Plain title) cannot be dispatched, so edit the PR title or body to rerun it` });
+  if (missing.length) return fail(lines, { code: 'QUEUE_LAND_CHECKS', message: `required check(s) ${missing.join(', ')} did not pass at the pin ${o.pin.slice(0, 12)}`, fix: `dispatch them on the branch (gh workflow run <workflow> --ref ${info.headRefName}) and rerun land once they pass; a check that runs on pull_request_target (such as Plain title) cannot be dispatched, so edit the PR title to rerun it` });
   if (info.mergeable !== 'MERGEABLE' || info.mergeStateStatus !== 'CLEAN') return fail(lines, { code: 'QUEUE_LAND_NOT_CLEAN', message: `GitHub reports #${o.pr} mergeable=${info.mergeable ?? 'unknown'} mergeStateStatus=${info.mergeStateStatus ?? 'unknown'}`, fix: info.mergeable === 'CONFLICTING' ? `the lane merges origin/${ctx.base} into the branch, resolves, runs /gstack-ship and ready at the new head` : 'UNKNOWN means GitHub is still computing: rerun land in a minute; BLOCKED or BEHIND names the branch rule to meet first' });
   let held: HeldLandLock | undefined;
   if (!o.dryRun) {
@@ -446,6 +469,15 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     if ('error' in msg) return fail(lines, { code: 'QUEUE_NOT_READY', message: msg.error, fix: 'rewrite the PR title or the opening lines of its body, or pass land --body-file <file> with the plain lines to use; then rerun land' });
     lines.push(...messageLines(msg));
     if (o.dryRun) return { ok: true, run, lines: [...lines, `DRY-RUN: nothing merged (would run gh pr merge ${o.pr} --${msg.method} --match-head-commit ${o.pin} with the SUBJECT and BODY above)`] };
+    const liveInfo = view(ctx, o.pr);
+    if ('code' in liveInfo) return fail(lines, liveInfo);
+    if (liveInfo.state !== 'OPEN') return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} is ${liveInfo.state}` });
+    if (liveInfo.headRefOid !== o.pin) return fail(lines, { code: 'QUEUE_LAND_PIN_MOVED', message: `#${o.pr}'s head moved to ${liveInfo.headRefOid.slice(0, 12)}, not the pin ${o.pin.slice(0, 12)}` });
+    if (liveInfo.baseRefName && liveInfo.baseRefName !== ctx.base) return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} targets ${liveInfo.baseRefName}, not ${ctx.base}` });
+    const preMergeStop = unresolvedCapStopAt(root, process.env, { branch: liveInfo.headRefName, requireBranch: true, head: o.pin, body: liveInfo.body ?? '', base: ctx.base });
+    if (preMergeStop.blocked) return fail(lines, { code: 'QUEUE_NOT_READY', message: preMergeStop.reason, fix: preMergeStop.fix ?? 'resolve the active owner shipping hold or stop lock before merging' });
+    const preMergeWaveHold = checkWaveConstituentHoldsForContext(ctx, liveInfo.headRefName, remote, keys);
+    if (preMergeWaveHold) return fail(lines, preMergeWaveHold);
     if (o.repair) {
       if (!rebuildFromNotes(root, remote).fetched) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot fetch refs/notes/gstack-trains under the land lock, so the freeze's repair slot cannot be read; nothing merged`, fix: 'fix the fetch, then rerun land' });
       const frozen = activeFreeze(keys);
@@ -459,7 +491,6 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
       }
       lines.push(`REPAIR: #${o.pr}@${o.pin.slice(0, 12)} admitted under the land lock; the freeze stays active until the main backstop is green on a main that contains this merge`);
     }
-
     const lost = held!.set('merging');
     if (lost) return fail(lines, lost);
     const m = ctx.gh(mergeArgs(o.pr, o.pin, msg));

@@ -56,6 +56,7 @@ import {
 } from '../lib/branch-review-rounds';
 import { gitArgvIn } from './helpers/scratch-repo';
 import { host, runPass } from './helpers/review-pass-harness';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -219,13 +220,13 @@ function makeFixture(opts: { branch: string; kind?: 'code' | 'light' | 'money' }
 }
 
 function runBin(f: Fixture, name: string, args: string[], envOverride?: Record<string, string>) {
-  const r = runScriptSync(path.join(BIN, name), args, {
+  const r = withRecordedReview({ env: (envOverride ?? f.env) }, name, args, {}, f.dir, () => runScriptSync(path.join(BIN, name), args, {
     cwd: f.dir,
     env: envOverride ?? f.env,
     encoding: 'utf8',
     timeout: 60_000,
     maxBuffer: 32 * 1024 * 1024,
-  });
+  }));
   return { status: r.status, out: String(r.stdout ?? ''), err: String(r.stderr ?? '') };
 }
 
@@ -401,10 +402,10 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']).status).toBe(EXIT.refused);
     fs.writeFileSync(appPath, savedApp);
 
-    // Positive: stage --stage voices and resume --reader adversarial-native succeed on clean ruled-dispositioned H2
+    // Positive: stage --stage voices and resume --reader outside-voice succeed on clean ruled-dispositioned H2
     const stVoices = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']);
     expect(stVoices.status, stVoices.out + stVoices.err).toBe(EXIT.ok);
-    const resVoice = runBin(f, 'gstack-review-dispatch', ['resume', '--manifest', p2Mf, '--reader', 'adversarial-native']);
+    const resVoice = runBin(f, 'gstack-review-dispatch', ['resume', '--manifest', p2Mf, '--reader', 'outside-voice']);
     expect(resVoice.status, resVoice.out + resVoice.err).toBe(EXIT.ok);
     completeReadersInStage(f, p2Mf, new Set(['voices']), t2);
     const { stagesOut } = judgeAndVerify(f, p2Mf);
@@ -702,6 +703,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     const fCan = makeFixture({ branch: 'feat/cancel-zero-readers', kind: 'light' });
     const p1Out = path.join(fCan.workDir, 'r1-abort');
     expect(runBin(fCan, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    expect(runBin(fCan, 'gstack-review-dispatch', ['stage', '--manifest', path.join(p1Out, 'pass-manifest.json'), '--stage', 'red-team']).status).toBe(EXIT.ok);
     const mf1 = readManifest(path.join(p1Out, 'pass-manifest.json'));
     // Uncancelled pass with 0 sent STILL counts as 1 round (negative control)
     expect(readBranchRoundSummary(fCan.dir, fCan.env)!.rounds).toBe(1);
@@ -772,6 +774,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     // Round 2 dispatches >=1 reader (sent + marked created) then cancels
     const r2Out = path.join(fDisp.workDir, 'r2');
     expect(runBin(fDisp, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', r2Out, '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    expect(runBin(fDisp, 'gstack-review-dispatch', ['stage', '--manifest', path.join(r2Out, 'pass-manifest.json'), '--stage', 'red-team']).status).toBe(EXIT.ok);
     const mf2 = readManifest(path.join(r2Out, 'pass-manifest.json'));
     const firstRendered = mf2.readers.find(x => x.state === 'rendered')!;
     expect(runBin(fDisp, 'gstack-review-dispatch', ['sent', '--ledger', mf2.ledger, ...readerRoleArgs(firstRendered), '--sent', firstRendered.file!]).status).toBe(EXIT.ok);
@@ -879,13 +882,13 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     fs.writeFileSync(forgedMf, JSON.stringify(cloned));
     expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', forgedMf, '--stage', 'voices']).status).toBe(EXIT.refused);
 
-    // Complete all stages of the admitted read-only verification pass (including targeted)
+    // Complete all stages of the admitted read-only verification pass 
     completeReadersInStage(f, roMfPath, new Set(['first', 'specialists']), t3);
     expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', roMfPath, '--stage', 'red-team']).status).toBe(EXIT.ok);
     completeReadersInStage(f, roMfPath, new Set(['red-team']), t3);
     expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', roMfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
     completeReadersInStage(f, roMfPath, new Set(['voices']), t3);
-    const { stagesOut, targetedOut } = judgeAndVerify(f, roMfPath);
+    const { stagesOut } = judgeAndVerify(f, roMfPath);
     logReviewRow(f, 'review', { pass: 3, status: 'clean', findings: [] });
     logReviewRow(f, 'adversarial-review', { pass: 3, status: 'clean', findings: [] });
 
@@ -901,7 +904,6 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     const wr = runBin(f, 'gstack-ship-receipt', [
       'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'ro-verify-run',
       '--review-stages', '@' + stagesOut, '--review-ledger', path.join(roOut, 'review-ledger.jsonl'), '--review-manifest', roMfPath,
-      '--review-targeted', '@' + targetedOut,
       '--review-loop', JSON.stringify({ passes: 2, blocking_found: 2, deferred: 0, fixed: 2, noted: 0, rounds: 2 }),
       '--body', bodyFile,
     ]);

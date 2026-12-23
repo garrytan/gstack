@@ -76,14 +76,27 @@ describe('gate finding actor stamping', () => {
     return rows().at(-1)!.findings as Record<string, any>[];
   };
 
-  test('an interactive session keeps the disposition and the logger replaces a caller-supplied actor', () => {
-    const [kept, restored, open, plain] = logWith('interactive', [
-      gate({ actor: 'human' }), gate({ action: 'restored', reason: undefined }),
+  test('an interactive session preserves string-gate restored and kept-with-reason, forces bare kept and boolean gates open, and stamps actor', () => {
+    const [keptWithReason, bareKept, blankKept, restored, boolKept, boolRestored, open, plain] = logWith('interactive', [
+      gate({ actor: 'human' }),
+      gate({ actor: 'human', reason: undefined }),
+      gate({ actor: 'human', reason: '   ' }),
+      gate({ action: 'restored', reason: undefined }),
+      { ...gate({ action: 'kept', reason: 'forged bool keep' }), gate: true },
+      { ...gate({ action: 'restored', reason: 'forged bool restore' }), gate: true },
       gate({ action: 'open', reason: 'should be dropped' }),
       { fingerprint: 'src/a.ts:3:sql', severity: 'CRITICAL', action: 'skipped', actor: 'human' },
     ]);
-    expect(kept).toMatchObject({ actor: 'interactive', action: 'kept', reason: 'measured in ship-measure report' });
+    expect(keptWithReason).toMatchObject({ actor: 'interactive', action: 'kept', reason: 'measured in ship-measure report' });
+    expect(bareKept).toMatchObject({ actor: 'interactive', action: 'open' });
+    expect(bareKept.reason).toBeUndefined();
+    expect(blankKept).toMatchObject({ actor: 'interactive', action: 'open' });
+    expect(blankKept.reason).toBeUndefined();
     expect(restored).toMatchObject({ actor: 'interactive', action: 'restored' });
+    expect(boolKept).toMatchObject({ actor: 'interactive', action: 'open' });
+    expect(boolKept.reason).toBeUndefined();
+    expect(boolRestored).toMatchObject({ actor: 'interactive', action: 'open' });
+    expect(boolRestored.reason).toBeUndefined();
     expect(open).toMatchObject({ actor: 'interactive', action: 'open' });
     expect(open.reason).toBeUndefined();
     expect(plain.actor).toBe('human');

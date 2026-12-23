@@ -244,10 +244,22 @@ describe('bin/gstack-plain-title', () => {
     const lines = r.stdout.trim().split('\n');
     return { status: r.status, stdout: r.stdout, stderr: r.stderr, last: lines[lines.length - 1] };
   };
+  /** The opt-in refusing mode; without it every finding is a warning. */
+  const strict = (dir: string, args: string[]) => run(dir, [...args, '--mode', 'refuse']);
   const file = (name: string, text: string) => { const f = path.join(dirs.policy, name); fs.writeFileSync(f, text); return f; };
 
-  test('a refused title exits 1 with one line per finding and never echoes the title', () => {
-    const r = run(dirs.policy, ['check', '--title', 'fix(ship): the pregate secret-words-here']);
+  // Value: protects=wording never stops a caller that did not ask for --mode refuse, and --annotate shows each finding on GitHub as one line that PR text cannot break out of;
+  //   fails_when=the default refuses again, or a newline in a match starts a second workflow command; why_new=wording can be edited later, so it warns; seam=the CLI; no_claim=how GitHub draws a warning
+  test('findings warn and exit 0 by default, and --annotate prints one escaped ::warning line each', () => {
+    const r = run(dirs.policy, ['check', '--title', 'fix(a\n::error::x): pregate', '--annotate']);
+    expect([r.status, r.last]).toEqual([0, 'PLAIN_TITLE: warned=2']);
+    expect(r.stdout.split('\n').filter(l => l.startsWith('::')).map(l => l.split('::')[1])).toEqual(Array(2).fill('warning title=Wording (not blocking)'));
+    expect(run(dirs.policy, ['check', '--title', 'Plain words', '--annotate']).stdout).toBe('PLAIN_TITLE: ok\n');
+    expect(run(dirs.policy, ['check', '--title', 'x', '--annotate', '--json']).status).toBe(2);
+  });
+
+  test('--mode refuse exits 1 on a bad title with one line per finding and never echoes the title', () => {
+    const r = strict(dirs.policy, ['check', '--title', 'fix(ship): the pregate secret-words-here']);
     expect(r.status).toBe(1);
     expect(r.stdout).toContain('PLAIN_TITLE: PLAIN_TITLE_REFUSED scope-prefix "fix(ship):" — ');
     expect(r.stdout).toContain('PLAIN_TITLE: PLAIN_TITLE_REFUSED term "pregate" — ');
@@ -263,15 +275,15 @@ describe('bin/gstack-plain-title', () => {
     fs.writeFileSync(path.join(dir, PLAIN_TITLE_POLICY_PATH), JSON.stringify({ codes: [], terms: [], since: '2026-11-08', unfolded_headings: ['Wall of shame review report'] }));
     const body = (heading: string, marker = '') => { const f = path.join(dir, 'b.md'); fs.writeFileSync(f, `The PR page keeps the review report open.\n\n## ${heading}\n${marker}\nReviewed commit: \`abc\`\n\n## Tests\n\n- one\n`); return f; };
     try {
-      expect(run(dir, ['check', '--body-file', body('Wall of shame review report')])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: ok' });
-      const r = run(dir, ['check', '--body-file', body('Some other report', '<!-- gstack-post: keep-unfolded -->\n')]);
+      expect(strict(dir, ['check', '--body-file', body('Wall of shame review report')])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: ok' });
+      const r = strict(dir, ['check', '--body-file', body('Some other report', '<!-- gstack-post: keep-unfolded -->\n')]);
       expect(r.status).toBe(1);
       expect(r.stdout).toContain('PLAIN_BODY: PLAIN_BODY_REFUSED unfolded "## Some other report"');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
   test('a plain title and branch exit 0 with ok', () => {
-    const r = run(dirs.policy, ['check', '--title-file', file('t.txt', "Stop gstack from hitting GitHub's rate limit (GST-1713)\n"), '--branch', 'capy/github-rate-limit-gst-1713']);
+    const r = strict(dirs.policy, ['check', '--title-file', file('t.txt', "Stop gstack from hitting GitHub's rate limit (GST-1713)\n"), '--branch', 'capy/github-rate-limit-gst-1713']);
     expect([r.status, r.last]).toEqual([0, 'PLAIN_TITLE: ok']);
   });
 
@@ -282,7 +294,7 @@ describe('bin/gstack-plain-title', () => {
     const inline = 'The body check keeps its place when the text quotes `<!-- foo -->` or `<!--` in code.\nWhy: a quoted opener hid the closing section.\n\n## What changed\n\n- Code spans such as `<!-- foo` are skipped.\n\n';
     const fenced = 'The body check keeps its place when an example quotes a comment opener.\nWhy: a fenced opener hid the closing section.\n\n## Example\n\n```html\n<!-- an unclosed opener\n```\n\n';
     for (const body of [inline, fenced]) {
-      const r = run(dirs.policy, ['check', '--body-file', file('opener.md', body + notes)]);
+      const r = strict(dirs.policy, ['check', '--body-file', file('opener.md', body + notes)]);
       expect([r.status, r.stdout.trim()]).toEqual([0, 'PLAIN_TITLE: ok']);
     }
   });
@@ -290,10 +302,10 @@ describe('bin/gstack-plain-title', () => {
   test('warn mode and commit subjects only warn', () => {
     const warn = run(dirs.policy, ['check', '--branch', 'capy/gst-1814-autoplan-gate-order', '--body-file', file('b.md', '## Heading\n'), '--mode', 'warn']);
     expect([warn.status, warn.last]).toEqual([0, 'PLAIN_TITLE: warned=2']);
-    const commits = run(dirs.policy, ['check', '--title', 'Plain title', '--commits-file', file('c.txt', 'fix(ship): pregate\nPlain subject\n\n')]);
+    const commits = strict(dirs.policy, ['check', '--title', 'Plain title', '--commits-file', file('c.txt', 'fix(ship): pregate\nPlain subject\n\n')]);
     expect([commits.status, commits.last]).toEqual([0, 'PLAIN_TITLE: warned=2']);
     expect(commits.stdout).toContain('(warning only)');
-    const both = run(dirs.policy, ['check', '--title', 'pregate', '--commits-file', file('c2.txt', 'GST-1 done\n')]);
+    const both = strict(dirs.policy, ['check', '--title', 'pregate', '--commits-file', file('c2.txt', 'GST-1 done\n')]);
     expect([both.status, both.last]).toEqual([1, 'PLAIN_TITLE: refused=1 warned=1']);
   });
 
@@ -302,14 +314,14 @@ describe('bin/gstack-plain-title', () => {
   // is refused for its ## sections, or older and generated PRs start failing CI; why_new=R76 as amended 2026-11-15 (GST-2737)
   test('a body file is checked once folded; an older PR or an exempt branch only warns', () => {
     const draft = file('draft.md', 'What changed.\n\nWhy it helps.\n\nNothing to do.\n\n## What changed\n\n- one\n\n## Tests\n\n- two\n');
-    expect(run(dirs.policy, ['check', '--body-file', draft])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: ok' });
+    expect(strict(dirs.policy, ['check', '--body-file', draft])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: ok' });
     const long = file('long.md', 'One.\n\nTwo.\n\nThree.\n\nFour.\n\n## Tests\n\n- the pregate passed\n');
-    const r = run(dirs.policy, ['check', '--body-file', long, '--created-at', '2026-11-20T00:00:00Z']);
+    const r = strict(dirs.policy, ['check', '--body-file', long, '--created-at', '2026-11-20T00:00:00Z']);
     expect([r.status, r.last]).toEqual([1, 'PLAIN_TITLE: refused=2']);
     expect(r.stdout).toContain('PLAIN_BODY: PLAIN_BODY_REFUSED visible-lines "4 lines');
     expect(r.stdout).toContain('PLAIN_BODY: PLAIN_BODY_REFUSED term "pregate"');
-    expect(run(dirs.policy, ['check', '--body-file', long, '--created-at', '2026-11-10T00:00:00Z'])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: warned=2' });
-    expect(run(dirs.policy, ['check', '--body-file', long, '--head-branch', 'release/1.2.3.0'])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: warned=2' });
+    expect(strict(dirs.policy, ['check', '--body-file', long, '--created-at', '2026-11-10T00:00:00Z'])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: warned=2' });
+    expect(strict(dirs.policy, ['check', '--body-file', long, '--head-branch', 'release/1.2.3.0'])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: warned=2' });
   });
 
   // Value: protects=the opening's own findings follow the same body_since and exempt-branch downgrade as the shape findings;
@@ -317,38 +329,38 @@ describe('bin/gstack-plain-title', () => {
   // why_new=the opening moved from the warn step to the refusing body step (GST-2737 review)
   test('an older PR or an exempt branch only warns about its opening too', () => {
     const body = file('lane.md', 'This lane makes the merge faster for users.\n');
-    expect(run(dirs.policy, ['check', '--body-file', body, '--created-at', '2026-11-20T00:00:00Z'])).toMatchObject({ status: 1, last: 'PLAIN_TITLE: refused=2' });
-    expect(run(dirs.policy, ['check', '--body-file', body, '--created-at', '2026-11-10T00:00:00Z'])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: warned=2' });
-    expect(run(dirs.policy, ['check', '--body-file', body, '--head-branch', 'release/1.2.3.4', '--created-at', '2026-11-20T00:00:00Z'])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: warned=2' });
-    expect(run(dirs.policy, ['check', '--body-file', body, '--head-branch', 'dependabot/bun/production-dependencies-ea1c777f8f', '--created-at', '2026-11-20T00:00:00Z'])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: warned=2' });
-    expect(run(dirs.policy, ['check', '--body-file', body, '--head-branch', '', '--created-at', '2026-11-20T00:00:00Z'])).toMatchObject({ status: 1, last: 'PLAIN_TITLE: refused=2' });
+    expect(strict(dirs.policy, ['check', '--body-file', body, '--created-at', '2026-11-20T00:00:00Z'])).toMatchObject({ status: 1, last: 'PLAIN_TITLE: refused=2' });
+    expect(strict(dirs.policy, ['check', '--body-file', body, '--created-at', '2026-11-10T00:00:00Z'])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: warned=2' });
+    expect(strict(dirs.policy, ['check', '--body-file', body, '--head-branch', 'release/1.2.3.4', '--created-at', '2026-11-20T00:00:00Z'])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: warned=2' });
+    expect(strict(dirs.policy, ['check', '--body-file', body, '--head-branch', 'dependabot/bun/production-dependencies-ea1c777f8f', '--created-at', '2026-11-20T00:00:00Z'])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: warned=2' });
+    expect(strict(dirs.policy, ['check', '--body-file', body, '--head-branch', '', '--created-at', '2026-11-20T00:00:00Z'])).toMatchObject({ status: 1, last: 'PLAIN_TITLE: refused=2' });
   });
 
   test('a changelog entry is checked', () => {
-    const r = run(dirs.policy, ['check', '--changelog', file('frag.md', '**Plain lead (GST-1774).**\n')]);
+    const r = strict(dirs.policy, ['check', '--changelog', file('frag.md', '**Plain lead (GST-1774).**\n')]);
     expect([r.status, r.last]).toEqual([1, 'PLAIN_TITLE: refused=1']);
   });
 
   test('a PR created before since is exempt; no policy is none', () => {
-    expect(run(dirs.policy, ['check', '--title', 'pregate', '--created-at', '2026-11-01T10:00:00Z'])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: exempt (created before 2026-11-08)' });
-    expect(run(dirs.policy, ['check', '--title', 'pregate', '--created-at', '2026-11-08T10:00:00Z']).status).toBe(1);
-    expect(run(dirs.none, ['check', '--title', 'pregate GST-1'])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: none (no policy)' });
+    expect(strict(dirs.policy, ['check', '--title', 'pregate', '--created-at', '2026-11-01T10:00:00Z'])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: exempt (created before 2026-11-08)' });
+    expect(strict(dirs.policy, ['check', '--title', 'pregate', '--created-at', '2026-11-08T10:00:00Z']).status).toBe(1);
+    expect(strict(dirs.none, ['check', '--title', 'pregate GST-1'])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: none (no policy)' });
   });
 
   test('an invalid policy exits 3; usage errors exit 2', () => {
-    const bad = run(dirs.invalid, ['check', '--title', 'x']);
+    const bad = strict(dirs.invalid, ['check', '--title', 'x']);
     expect(bad.status).toBe(3);
     expect(bad.stderr).toContain('(PLAIN_POLICY_INVALID)');
     expect(run(dirs.invalid, ['validate']).status).toBe(3);
-    expect(run(dirs.policy, ['check']).status).toBe(2);
-    expect(run(dirs.policy, ['check', '--nope']).status).toBe(2);
+    expect(strict(dirs.policy, ['check']).status).toBe(2);
+    expect(strict(dirs.policy, ['check', '--nope']).status).toBe(2);
     expect(run(dirs.policy, ['check', '--title', 'x', '--mode', 'loud']).status).toBe(2);
-    expect(run(dirs.policy, ['check', '--title', 'x', '--title-file', 'y']).status).toBe(2);
+    expect(strict(dirs.policy, ['check', '--title', 'x', '--title-file', 'y']).status).toBe(2);
     expect(run(dirs.policy, ['frobnicate']).status).toBe(2);
   });
 
   test('--json, validate, init and --help', () => {
-    const j = run(dirs.policy, ['check', '--title', 'pregate', '--json']);
+    const j = strict(dirs.policy, ['check', '--title', 'pregate', '--json']);
     expect(j.status).toBe(1);
     expect(JSON.parse(j.stdout)).toMatchObject({ status: 'refused=1', refused: 1, warned: 0, findings: [{ code: 'PLAIN_TITLE_REFUSED', kind: 'term', match: 'pregate', severity: 'refused' }] });
     expect(run(dirs.policy, ['validate'])).toMatchObject({ status: 0, last: expect.stringMatching(/^PLAIN_TITLE: valid \.gstack\/plain-titles\.json/) });

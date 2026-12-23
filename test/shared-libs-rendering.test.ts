@@ -38,9 +38,10 @@ describe('shared-code skill distribution', () => {
   });
 
   for (const host of ALL_HOST_CONFIGS) {
-    test(`${host.name}: all three workflows receive the same evaluation criteria`, () => {
+    test(`${host.name}: the audit and the plan review receive the same evaluation criteria`, () => {
       const texts = ['deslop-shared-libs', 'plan-eng-review', 'review'].map(skill => rendered(host, skill));
-      for (const text of texts) {
+      expect(texts[2]).not.toContain('### Shared-code evaluation rubric');
+      for (const text of texts.slice(0, 2)) {
         expect(text.match(/### Shared-code evaluation rubric/g)?.length).toBe(1);
         expect(text).toContain('at least two verified, first-party authored source');
         expect(text).toContain('Count moved code on both sides');
@@ -88,29 +89,15 @@ describe('shared-code skill distribution', () => {
           expect(parent).toContain('Valid INFORMATIONAL advisories remain advisory in every category, including simplification');
           expect(parent).toContain('contradictory CRITICAL/advisory metadata cannot establish a skipped defect or advisory decision');
         }
-        if (host.name !== 'codex' && !host.suppressedResolvers?.includes('REVIEW_ARMY')) {
-          const stages = ['#### 1. Parse outputs', '#### 2. Validate severity', '#### 3. Identify and merge',
-            '#### 4. Lead judgment', '#### 5. Apply specialist confidence gates', '#### 6. Score and present specialists'];
-          const positions = stages.map(stage => parent.indexOf(stage));
-          expect(positions.every(position => position >= 0)).toBe(true);
-          expect(positions).toEqual([...positions].sort((a, b) => a - b));
-          const merge = parent.slice(positions[1], positions[2]).replace(/\s+/g, ' ');
-          expect(merge).toContain('remove `advisory` and retain its `CRITICAL` severity');
-          expect(merge).toContain('Never downgrade severity');
-          expect(parent).toContain('Only specialist findings enter this header and `quality_score`; core findings do not');
-        } else {
-          expect(parent).not.toContain('#### 1. Parse outputs');
-          expect(parent).not.toContain('SPECIALIST REVIEW: N findings');
-        }
+        expect(parent).toContain('**Severity.** A finding that is both CRITICAL and `"advisory":true` is a defect: drop `advisory`, keep CRITICAL.');
       }
     });
   }
 
-  test('Codex keeps the core check when Review Army is suppressed', () => {
+  test('Codex /review keeps the checker for skips an earlier review recorded', () => {
     const codex = ALL_HOST_CONFIGS.find(host => host.name === 'codex')!;
     const review = rendered(codex, 'review');
     expect(review).not.toContain('### Dispatch specialists');
-    expect(review).toContain('### Shared-code evaluation rubric');
     expect(review).toContain('sharedLibsFingerprint');
     expect(review).toContain('advisory');
     expect(review).toContain('ASK');

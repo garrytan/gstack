@@ -8,6 +8,7 @@
  * own environment variables (OPENAI_BASE_URL, ANTHROPIC_BASE_URL) so a test
  * can point them at a local server.
  */
+import { isOfflineEnv } from './default-base';
 import { sha256Hex, writeReceipt } from './egress-receipt';
 import { expandModelAlias, modelFamily, type ModelFamily } from './outside-voice-runner';
 
@@ -16,19 +17,28 @@ export interface ApiReceipt { sink: string; consent: string; payloadClass?: stri
 export interface ApiCallRequest { model: string; prompt: string; timeoutMs: number; env?: Record<string, string | undefined>; signal?: AbortSignal; maxTokens?: number; receipt?: ApiReceipt }
 export interface ApiUsage { input_tokens?: number; output_tokens?: number }
 /** `truncated`: the provider stopped at the output token limit (Anthropic `max_tokens`, OpenAI `length`), so the text is cut off; `stop_reason`: the provider's stop or finish reason when it sent one. */
-export interface ApiCallResult { text: string; model: string; usage: ApiUsage; provider: 'openai' | 'anthropic'; status: number; truncated: boolean; stop_reason?: string }
+export interface ApiCallResult { text: string; model: string; usage: ApiUsage; provider: 'openai' | 'anthropic' | 'google'; status: number; truncated: boolean; stop_reason?: string }
 
 /** Anthropic requires max_tokens; a full review needs more than 8192. `run` sends this to OpenAI too, where reasoning tokens count toward it. */
 export const DEFAULT_MAX_TOKENS = 16_384;
 /** The api runner's default time limit: five minutes, or about 40 ms per output token the call may write. */
 export const apiTimeoutMs = (maxTokens?: number): number => Math.max(300_000, (maxTokens ?? DEFAULT_MAX_TOKENS) * 40);
 
-export const API_FAMILIES: readonly ModelFamily[] = ['openai', 'anthropic'];
+export const API_FAMILIES: readonly ModelFamily[] = ['openai', 'anthropic', 'google'];
+const GOOGLE_MODEL_ID_RE = /^[A-Za-z0-9._-]+$/;
 
-export function apiKeyFor(family: ModelFamily, env: Record<string, string | undefined> = process.env): { key: string; provider: 'openai' | 'anthropic' } | undefined {
+export function apiKeyFor(family: ModelFamily, env: Record<string, string | undefined> = process.env): { key: string; provider: 'openai' | 'anthropic' | 'google' } | undefined {
   if (family === 'openai' && env.OPENAI_API_KEY) return { key: env.OPENAI_API_KEY, provider: 'openai' };
   if (family === 'anthropic' && env.ANTHROPIC_API_KEY) return { key: env.ANTHROPIC_API_KEY, provider: 'anthropic' };
+  if (family === 'google') {
+    const key = env.GEMINI_API_KEY || env.GOOGLE_API_KEY;
+    if (key) return { key, provider: 'google' };
+  }
   return undefined;
+}
+
+function redactSecret(msg: string, secret: string): string {
+  return secret ? msg.split(secret).join('[REDACTED]') : msg;
 }
 
 function receipted(url: string, body: string, provider: string, req: ApiCallRequest): void {
@@ -61,11 +71,29 @@ async function post(url: string, headers: Record<string, string>, body: string, 
 /** One call; throws with the provider's error text on a non-2xx status. */
 export async function callModel(req: ApiCallRequest): Promise<ApiCallResult> {
   const env = req.env ?? process.env;
+  if (isOfflineEnv(env)) throw new Error('GSTACK_OFFLINE=1 disables network API calls');
   const expanded = expandModelAlias(req.model);
   const family = modelFamily(expanded);
   const auth = apiKeyFor(family, env);
-  if (!auth) throw new Error(`no API key for model family ${family} (set ${family === 'anthropic' ? 'ANTHROPIC_API_KEY' : family === 'openai' ? 'OPENAI_API_KEY' : 'OPENAI_API_KEY or ANTHROPIC_API_KEY and name a model from that family'})`);
+  if (!auth) throw new Error(`no API key for model family ${family} (set ${family === 'anthropic' ? 'ANTHROPIC_API_KEY' : family === 'openai' ? 'OPENAI_API_KEY' : family === 'google' ? 'GEMINI_API_KEY or GOOGLE_API_KEY' : 'OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY and name a model from that family'})`);
   const model = expanded.includes('/') ? expanded.slice(expanded.indexOf('/') + 1) : expanded;
+  if (auth.provider === 'google') {
+    if (!GOOGLE_MODEL_ID_RE.test(model)) throw new Error(`google model id ${JSON.stringify(model)} contains invalid characters`);
+    const base = (env.GEMINI_BASE_URL ?? 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
+    const body = JSON.stringify({ contents: [{ role: 'user', parts: [{ text: req.prompt }] }], generationConfig: { maxOutputTokens: req.maxTokens ?? DEFAULT_MAX_TOKENS } });
+    const { status, json } = await post(`${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`, { 'x-goog-api-key': auth.key }, body, req, 'google');
+    if (status < 200 || status >= 300) throw new Error(redactSecret(`google ${status}: ${json?.error?.message ?? json?.raw ?? JSON.stringify(json)}`, auth.key));
+    const parts = json?.candidates?.[0]?.content?.parts;
+    const text = Array.isArray(parts) ? parts.filter((p: any) => p?.thought !== true && typeof p?.text === 'string').map((p: any) => p.text).join('\n') : '';
+    const finish = typeof json?.candidates?.[0]?.finishReason === 'string' ? json.candidates[0].finishReason : undefined;
+    const u = json?.usageMetadata;
+    const candTok = typeof u?.candidatesTokenCount === 'number' ? u.candidatesTokenCount : undefined;
+    const thoughtTok = typeof u?.thoughtsTokenCount === 'number' ? u.thoughtsTokenCount : 0;
+    const outTok = candTok !== undefined ? candTok + thoughtTok : (thoughtTok > 0 ? thoughtTok : undefined);
+    const rawVer = typeof json?.modelVersion === 'string' ? json.modelVersion.trim().replace(/^models\//i, '') : '';
+    const resolvedModel = rawVer && modelFamily(rawVer) !== 'unknown' ? rawVer : model;
+    return { text, model: resolvedModel, usage: { input_tokens: typeof u?.promptTokenCount === 'number' ? u.promptTokenCount : undefined, output_tokens: outTok }, provider: 'google', status, truncated: finish === 'MAX_TOKENS', ...(finish ? { stop_reason: finish } : {}) };
+  }
   if (auth.provider === 'anthropic') {
     const base = (env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com').replace(/\/$/, '');
     const body = JSON.stringify({ model, max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS, messages: [{ role: 'user', content: req.prompt }] });

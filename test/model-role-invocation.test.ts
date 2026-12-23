@@ -207,7 +207,7 @@ describe('plan-review role membership in shared generators', () => {
     const probeLoop = '_CODEX_PO=$("$_CODEX_PROBE" probe-model $_CODEX_KIND); _CODEX_MP=$?';
     expect(generateCodexDocReview(ctxFor('document-release', 'claude', HOST_PATHS.claude))).toContain(probeLoop);
     const adversarial = generateAdversarialStep(ctxFor('review', 'claude', HOST_PATHS.claude));
-    expect(adversarial).toContain('for _CODEX_KIND in exec review; do');
+    expect(adversarial).toContain('for _CODEX_KIND in exec; do');
     expect(adversarial).toContain(probeLoop);
   });
 });

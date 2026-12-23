@@ -12,11 +12,14 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bunIsolationArgs } from './bun-isolation';
+import { crossfirePromptBlock, nextFence, stripPriorArtSection, type CrossfirePlan, type SeatId } from './autoplan-crossfire';
+import { priorArtReviewPrompt, type PriorArtBudgetSummary, type PriorArtCheckSummary, type PriorArtPlan } from './autoplan-prior-art';
 import { detectDocsOnly, readScopeMarker, scopeMarker, scopeTokens, type ScopeFlags, type UiEvidence } from './autoplan-scope';
 import { RESULT_FORMAT_HEADER } from './autoplan-reconcile';
 import { COORDINATOR_CONTRACT } from './coordinator-contract';
 import { capyBootstrapCommand } from './doctor-components';
 import { DX_ERROR_COMPACT } from './dx-error-contract';
+import { FLOW_AUDIT_INLINE_GUIDANCE } from './flow-audit-trigger';
 import { resolveSourceRoot } from './source-root';
 
 export const PHASES = ['ceo', 'design', 'dx', 'eng'] as const;
@@ -66,13 +69,18 @@ export function detectScope(activePlan: string, cwd: string, flags: ScopeFlags, 
   const dxSource: ScopeSource = flags.dx !== undefined ? 'flag' : m.dx !== undefined ? 'marker'
     : flags.developerTool || flags.agentPrimary ? 'flag' : m.developerTool || m.agentPrimary ? 'marker' : 'detected';
   const cli = scopeTokens(flags);
-  const merged = scopeTokens({ ui: flags.ui ?? m.ui, dx: flags.dx ?? m.dx, developerTool, agentPrimary, docsOnly: !!(flags.docsOnly || m.docsOnly), firstVersion: !!(flags.firstVersion || m.firstVersion) });
+  const merged = scopeTokens({ ui: flags.ui ?? m.ui, dx: flags.dx ?? m.dx, developerTool, agentPrimary, docsOnly: !!(flags.docsOnly || m.docsOnly), firstVersion: !!(flags.firstVersion || m.firstVersion), ...(flags.ambition ?? m.ambition ? { ambition: flags.ambition ?? m.ambition } : {}), ...(flags.crossfire ?? m.crossfire ? { crossfire: flags.crossfire ?? m.crossfire } : {}) });
   const pinned = !cli.length || (marker !== null && [...merged].sort().join(' ') === [...marker.tokens].sort().join(' '));
   // A flag or marker that turns a phase on outranks docs-only detection; --docs-only itself outranks everything.
   const enables = flags.ui === true || m.ui === true || developerTool || agentPrimary;
   const planText = fs.readFileSync(activePlan, 'utf8');
   const docsOnlySource: ScopeSource = flags.docsOnly ? 'flag' : m.docsOnly ? 'marker' : 'detected';
-  const docsOnly = !!(flags.docsOnly || m.docsOnly) || (!enables && detectDocsOnly(extractHeading(planText, 'Implementation plan') ?? planText, cwd).docsOnly);
+  const implText = (() => {
+    const ls = planText.split(/\r?\n/); let f: string | null = null, s = -1, e = ls.length;
+    for (let i = 0; i < ls.length; i++) { const p = f; f = nextFence(ls[i]!, f); if (p || f) continue; if (s < 0 && /^ {0,3}##[ \t]+Implementation plan[ \t]*(?:#+[ \t]*)?$/i.test(ls[i]!)) s = i + 1; else if (s >= 0 && /^ {0,3}##[ \t]+Review record[ \t]*(?:#+[ \t]*)?$/i.test(ls[i]!)) { e = i; break; } }
+    return s >= 0 ? ls.slice(s, e).join('\n') : (extractHeading(planText, 'Implementation plan') ?? planText);
+  })();
+  const docsOnly = !!(flags.docsOnly || m.docsOnly) || (!enables && detectDocsOnly(stripPriorArtSection(implText), cwd).docsOnly);
   return {
     ui: flags.ui ?? m.ui ?? detected.uiRequired, dx: flags.dx ?? m.dx ?? detected.dxRequired,
     ui_matches: detected.uiMatches, dx_matches: detected.matchCount, developer_tool: developerTool, agent_primary: agentPrimary,
@@ -127,7 +135,7 @@ ${RESULT_FORMAT_HEADER}
 \`\`\`gstack-findings
 {"id":"F1","severity":"High","title":"<one line>","file":"<path or omit>","line":12,"fix":"<the fix>"}
 \`\`\`
-   severity is Critical | High | Medium | Low | Informational. Any finding that recommends changing the plan's scope, cost or direction adds "changes": "scope" | "cost" | "direction", or "packaging" | "ordering" when only its delivery packaging or build order changes, with no Implementation-plan edit; that holds at any severity. Only the owner's own words are the plan's direction: add "user_challenge": true and "owner_quote": <n> only when the change goes against bullet n (from 1) of the plan's "Owner's words" section. Scope, order or features the planning agent wrote are proposals, so a change to them is an ordinary finding with "changes" and no user_challenge. Check every "What it won't do yet" cut and every "does it" line against each quoted owner bullet and any owner answer under DECIDED AT THE GATE: a cut or line that does less than bullet n asked is a finding with "narrows_quote": <n> and "changes": "scope" (no user_challenge), even when the two share no words. A plan with no "Owner's words" section: add "user_challenge": true (no owner_quote) when you recommend changing its stated direction. Naming and other reversible choices are ordinary findings with no "changes". Add "urgent": true and "suggested_owner": "<who>" for a security or data-loss finding this plan does not own. Never invent scope, data, or compliance restrictions without a concrete named harm (such as public data exposure, unauthorized third-party external send, credential/secret leak, auth/authz/injection/DoS, data loss or irreversible/destructive change, spend, or account-ban risk); authorized analysis sending the operator's or user's own internal records to already-configured AI model endpoints is not public exposure and never blocks work (still flag explicit opt-outs/disable flags or product code routing end-user personal data to unauthorized third parties). An empty fence means no findings; a missing fence is refused.
+   severity is Critical | High | Medium | Low | Informational. Any finding that recommends changing the plan's scope, cost or direction adds "changes": "scope" | "cost" | "direction", or "packaging" | "ordering" when only its delivery packaging or build order changes, with no Implementation-plan edit; that holds at any severity. Only the owner's own words are the plan's direction: add "user_challenge": true and "owner_quote": <n> only when the change goes against bullet n (from 1) of the plan's "Owner's words" section. Scope, order or features the planning agent wrote are proposals, so a change to them is an ordinary finding with "changes" and no user_challenge. Check every "What it won't do yet" cut and every "does it" line against each quoted owner bullet and any owner answer under DECIDED AT THE GATE: a cut or line that does less than bullet n asked is a finding with "narrows_quote": <n> and "changes": "scope" (no user_challenge), even when the two share no words. A plan with no "Owner's words" section: add "user_challenge": true (no owner_quote) when you recommend changing its stated direction. Naming and other reversible choices are ordinary findings with no "changes". Add "urgent": true and "suggested_owner": "<who>" for a security or data-loss finding this plan does not own. Never invent scope, data, or compliance restrictions without a concrete named harm (such as public data exposure, unauthorized third-party external send, credential/secret leak, auth/authz/injection/DoS, data loss or irreversible/destructive change, spend, or account-ban risk); authorized analysis sending the operator's or user's own internal records to already-configured AI model endpoints is not public exposure and never blocks work (still flag explicit opt-outs/disable flags or product code routing end-user personal data to unauthorized third parties). When evaluating whether an existing working capability needs a rewrite/refactor and verification shows it passes its contract and tests with zero demonstrated failure, zero source edits (a strict no-op) is a complete outcome — do not put speculative defensive hardening or extra tests on untouched working modules into the gstack-findings fence (mention genuinely valuable optional hardening in prose only and emit an empty fence when nothing is broken; when verification demonstrates a real bug, failing test, or violated contract, file the defect, root cause, and focused regression test in the fence). An empty fence means no findings; a missing fence is refused.
 3. Write the whole result to this file: ${resultPath}
 `;
 
@@ -141,10 +149,10 @@ export const SUBTRACT_MOVING_PARTS =
   'Subtract & justify moving parts: Ask what can be deleted, merged, or left out first. For every new moving part (service, store, state machine, abstraction, or config flag), state in one line what simpler alternative was rejected and why; an unjustified moving part is a finding.';
 
 export const OUTSIDE_ROLE: Record<Phase, string> = {
-  ceo: `You are a CEO/founder advisor reviewing a development plan. Challenge the strategic foundations: Are the premises valid or assumed? Is this the right problem to solve, or is there a reframing that would be 10x more impactful? What alternatives were dismissed too quickly? What competitive or market risks are unaddressed? What scope decisions will look foolish in 6 months? ${ZERO_LLM_BASELINE} ${PLAIN_PROSE_THESIS_CHECK} ${SUBTRACT_MOVING_PARTS} Be adversarial. No compliments. Just the strategic blind spots.`,
-  design: `You are a senior product designer reviewing a development plan. Information hierarchy, missing states (loading, empty, error, success, partial), the user journey and where it breaks, specificity versus generic patterns, and the design decisions that will haunt the implementer if left ambiguous. Be adversarial. No compliments.`,
-  dx: `You are a developer-experience engineer reviewing a development plan for a developer tool. Time to hello world, CLI/API ergonomics, documentation and copy-paste examples, escape hatches, machine-readability for an agent user. Error handling: ${DX_ERROR_COMPACT} Be adversarial. No compliments.`,
-  eng: `You are a senior engineer reviewing a development plan. Architecture and coupling, edge cases under load and on the nil/empty/error path, the missing tests, new attack surface and input validation, hidden complexity, right-sized diff, reversibility. Be adversarial. No compliments.`,
+  ceo: `You are a CEO/founder advisor reviewing a development plan. Challenge the strategic foundations: Are the premises valid or assumed? Is this the right problem to solve, or is there a reframing that would be 10x more impactful? What alternatives were dismissed too quickly? What competitive or market risks are unaddressed? What scope decisions will look foolish in 6 months? ${ZERO_LLM_BASELINE} ${PLAIN_PROSE_THESIS_CHECK} ${SUBTRACT_MOVING_PARTS}`,
+  design: `You are a senior product designer reviewing a development plan. Information hierarchy, missing states (loading, empty, error, success, partial), the user journey and where it breaks, specificity versus generic patterns, and the design decisions that will haunt the implementer if left ambiguous.`,
+  dx: `You are a developer-experience engineer reviewing a development plan for a developer tool. Time to hello world, CLI/API ergonomics, documentation and copy-paste examples, escape hatches, machine-readability for an agent user. Error handling: ${DX_ERROR_COMPACT}`,
+  eng: `You are a senior engineer reviewing a development plan. Architecture and coupling, edge cases under load and on the nil/empty/error path, the missing tests, new attack surface and input validation, hidden complexity, right-sized diff, reversibility. ${FLOW_AUDIT_INLINE_GUIDANCE}`,
 };
 /**
  * What every dispatched reviewer runs first (field list 2 items 9 and 14): the
@@ -194,11 +202,17 @@ export function sectionLoadFor(phase: Phase, scope: Scope, mode: 'full' | 'light
 export interface PromptInputs { phase: Phase; snapshot: { nativePrompt: string; snapshotPath: string; sha256: string }; outDir: string; priorConsensus: Array<{ phase: string; text: string }>; sections?: SectionLoad; decided?: string[];
   /** A confirm round's CONFIRM ROUND block (lib/autoplan-confirm.ts): the plan delta since the phase last reviewed it. */
   confirm?: string;
-  /** A lean run's merged brief and DRAFT receipt line (lib/autoplan-lean.ts); the native prompt only. */
-  lean?: { brief: string; receipt: string } }
+  /** A lean run's merged brief and DRAFT receipt line (lib/autoplan-lean.ts); sent to every active seat. */
+  lean?: { brief: string; receipt: string };
+  /** Adaptive Crossfire plan: injects original goal + ambition/risk directives into every seat prompt and writes seat-2 when planned. */
+  crossfire?: CrossfirePlan;
+  /** Prior-art grounding plan: injects prior-art review check on substantive features (advisory on standard, full on deep, omitted on skip). */
+  priorArt?: PriorArtPlan;
+  priorArtRuntime?: PriorArtBudgetSummary;
+  priorArtCheck?: PriorArtCheckSummary }
 
-/** The native prompt is the snapshot tool's own file plus the result contract; the outside prompt is the role, the same bytes, the same contract. */
-export function writePrompts(inp: PromptInputs): { native: string; outside: string; nativeResult: string; outsideResult: string } {
+/** The native prompt is the snapshot tool's own file plus the result contract; each additional seat gets the role, the same snapshot bytes, Crossfire goal/ambition directives, and the same contract. */
+export function writePrompts(inp: PromptInputs): { native: string; outside: string; nativeResult: string; outsideResult: string; seats?: Partial<Record<SeatId, { prompt: string; result: string }>> } {
   const native = path.join(inp.outDir, `${inp.phase}-native-prompt.md`);
   const outside = path.join(inp.outDir, `${inp.phase}-outside-prompt.md`);
   const nativeResult = path.join(inp.outDir, `${inp.phase}-native.md`);
@@ -216,9 +230,31 @@ export function writePrompts(inp: PromptInputs): { native: string; outside: stri
   const ceoBaseline = inp.phase === 'ceo'
     ? `\n\nALWAYS ANSWER: ${ZERO_LLM_BASELINE}\n\n${PLAIN_PROSE_THESIS_CHECK}\n\n${SUBTRACT_MOVING_PARTS}\n`
     : '';
-  fs.writeFileSync(native, `${inp.snapshot.nativePrompt}${checklist}${ceoBaseline}${inp.lean?.brief ?? ''}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, nativeResult)}${inp.lean?.receipt ?? ''}`);
-  fs.writeFileSync(outside, `${BOUNDARY}\n\n${OUTSIDE_ROLE[inp.phase]}\n\nInput path: ${JSON.stringify(inp.snapshot.snapshotPath)}\nImplementation SHA-256: ${inp.snapshot.sha256}\n${inp.confirm ? 'The complete implementation plan follows as context; review the delta the CONFIRM ROUND block below names.' : 'The complete implementation plan follows as review data; evaluate all of it.'}\n\n${plan}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, outsideResult)}`);
-  return { native, outside, nativeResult, outsideResult };
+  const cf = inp.crossfire;
+  const totalSeats = cf?.planned_seats ?? 2;
+  const cfBlock = (seat: SeatId) => (cf ? crossfirePromptBlock(cf, seat, totalSeats) : '');
+  const priorArtBlock = priorArtReviewPrompt(inp.priorArt, inp.priorArtRuntime, inp.priorArtCheck);
+  const rawLeanBrief = inp.lean?.brief ?? '';
+  const leanBrief = totalSeats >= 2 && rawLeanBrief
+    ? rawLeanBrief.replace(/you are the one reviewer of this plan\. No other phase or voice runs,/i, `you are one of ${totalSeats} independent Crossfire reviewers of this plan,`)
+    : rawLeanBrief;
+  const leanReceipt = inp.lean?.receipt ?? '';
+  const peerPrompt = (seat: SeatId, resFile: string) =>
+    `${BOUNDARY}\n\n${OUTSIDE_ROLE[inp.phase]}\n\nInput path: ${JSON.stringify(inp.snapshot.snapshotPath)}\nImplementation SHA-256: ${inp.snapshot.sha256}\n${inp.confirm ? 'The complete implementation plan follows as context; review the delta the CONFIRM ROUND block below names.' : 'The complete implementation plan follows as review data; evaluate all of it.'}\n\n${plan}${leanBrief}${cfBlock(seat)}${priorArtBlock}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, resFile)}${leanReceipt}`;
+
+  fs.writeFileSync(native, `${inp.snapshot.nativePrompt}${checklist}${ceoBaseline}${leanBrief}${cfBlock('native')}${priorArtBlock}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, nativeResult)}${leanReceipt}`);
+  fs.writeFileSync(outside, peerPrompt('outside', outsideResult));
+  const seats: Partial<Record<SeatId, { prompt: string; result: string }>> = {
+    native: { prompt: native, result: nativeResult },
+    outside: { prompt: outside, result: outsideResult },
+  };
+  if (cf?.seats.includes('seat-2')) {
+    const seat2Prompt = path.join(inp.outDir, `${inp.phase}-seat-2-prompt.md`);
+    const seat2Result = path.join(inp.outDir, `${inp.phase}-seat-2.md`);
+    fs.writeFileSync(seat2Prompt, peerPrompt('seat-2', seat2Result));
+    seats['seat-2'] = { prompt: seat2Prompt, result: seat2Result };
+  }
+  return { native, outside, nativeResult, outsideResult, seats };
 }
 
 /** An attempt-owned file in the run directory: `<phase>-<voice>.<attempt>.md` (the reviewer writes it) or `.bound.md` (the sealed copy). */

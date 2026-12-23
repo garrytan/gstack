@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { KEEP_ARG_MAX_BYTES, readSelection, reviewExclude, tooLargeLine, unreadableLine } from '../lib/review-exclude';
 import { collectCommit, collectLive } from '../lib/review-collect';
+import { targetedClasses } from '../lib/review-targeted';
 import { extractReceipt } from '../lib/ship-receipt';
 import { bindShippedReceipt, excludeMismatch, receiptReviewAtHead } from '../lib/ship-receipt-depth';
 import { REVIEW_EXCLUDE_KEY_VERSION, isUnavailable } from '../lib/ship-policy';
@@ -124,7 +125,7 @@ describe('what review_exclude_paths excludes and keeps', () => {
     for (const f of ['data/manifest.json', 'data/package.json', 'docs/bench/run1/package.json']) expect(read.has(f)).toBe(true);
   }, 120_000);
 
-  // Value: protects=the Red Team, the security specialist, the adversarial pass and the outside voice read the same selection
+  // Value: protects=the Red Team and the outside voice read the same selection
   //   as the plan, including through the fixture-handling command; fails_when=any brief's git diff command (or the embedded
   //   outside-voice diff) shows an excluded file, or a kept file is unreachable from a brief; why_new=task 8 (the fixture
   //   command had no exclude slot); seam=gstack-review-dispatch pass/stage/render and git; no_claim=what a model does with the brief
@@ -132,19 +133,19 @@ describe('what review_exclude_paths excludes and keeps', () => {
     const repo = census();
     const out = path.join(repo.root, 'pass');
     expect(runBin(repo, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
-    expect(runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', path.join(out, 'pass-manifest.json'), '--stage', 'voices']).status).toBe(EXIT.ok);
+    for (const stage of ['red-team', 'voices']) expect(runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', path.join(out, 'pass-manifest.json'), '--stage', stage]).status).toBe(EXIT.ok);
     const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8'));
-    const reader = m.readers.find((r: any) => r.role === 'adversarial-native');
+    const reader = m.readers.find((r: any) => r.role === 'red-team');
     const mb = mergeBase(repo);
     const slots = ['--base', 'main', '--diff-base', mb, '--exclude', reader.exclude, '--keep', ['--', ...reader.keep.map((k: string) => `'${k}'`)].join(' '), '--disclosure', m.disclosure];
-    for (const role of [['specialist', '--name', 'security'], ['red-team', '--specialists', '1'], ['outside-voice']]) {
-      const r = runBin(repo, 'gstack-review-dispatch', ['render', '--role', ...role, '--out', path.join(out, 'briefs'), ...slots]);
+    for (const role of ['red-team', 'outside-voice']) {
+      const r = runBin(repo, 'gstack-review-dispatch', ['render', '--role', role, '--out', path.join(out, 'briefs'), ...slots]);
       expect(r.status).toBe(EXIT.ok);
     }
     const briefs = fs.readdirSync(path.join(out, 'briefs')).filter(f => f.endsWith('.md')).map(f => fs.readFileSync(path.join(out, 'briefs', f), 'utf8'));
-    expect(briefs.length).toBe(5);
+    expect(briefs.length).toBe(2);
     const cmds = [...new Set(briefs.flatMap(b => [...b.matchAll(/`[^`\n]*?(git diff [^`\n]*)`/g)].map(x => x[1]!)))];
-    expect(cmds.some(c => c.includes("'*fixture*'"))).toBe(true);
+    expect(cmds.some(c => c.includes("'fixtures/*'"))).toBe(true);
     const read = new Set(cmds.flatMap(c => pathsRead(repo, c, mb)));
     for (const f of EXCLUDED) expect(read.has(f)).toBe(false);
     for (const f of KEPT) expect(read.has(f)).toBe(true);
@@ -158,25 +159,25 @@ describe('what review_exclude_paths excludes and keeps', () => {
     for (const b of briefs) expect(b).toContain(`(selection ${m.review_exclude.digest})`);
   }, 180_000);
 
-  // Value: protects=Step 11's standalone targeted render cannot record a brief with no selection beside the pass's briefs;
-  //   fails_when=render --role targeted without --disclosure writes a rendered event with no exclude digest, so verify sees
-  //   mixed digests and never prints VERIFY: clean; why_new=/ship review of the GST-508 wave (Red Team); seam=gstack-review-dispatch render
-  test('a standalone targeted render under an active exclusion refuses and leaves the ledger as the pass wrote it', () => {
+  // Value: protects=a standalone Red Team render cannot record a brief with no selection beside the pass's briefs; fails_when=render
+  //   without --disclosure writes a rendered event with no exclude digest, so verify sees mixed digests and never prints VERIFY: clean;
+  //   why_new=/ship review of the GST-508 wave (Red Team); seam=gstack-review-dispatch render
+  test('a standalone Red Team render under an active exclusion records the selection the pass recorded', () => {
     const repo = census();
     const out = path.join(repo.root, 'pass');
     expect(runBin(repo, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
-    const ledger = path.join(out, 'review-ledger.jsonl');
-    const before = fs.readFileSync(ledger, 'utf8');
-    const r = runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'targeted', '--classes', 'money', '--base', 'main', '--diff-base', mergeBase(repo), '--out', out]);
-    expect(r.status).not.toBe(EXIT.ok);
-    expect(r.err).toContain("review_exclude_paths is active, so the targeted reader renders in the pass manifest's voices stage");
-    expect(fs.readFileSync(ledger, 'utf8')).toBe(before);
+    expect(runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', path.join(out, 'pass-manifest.json'), '--stage', 'red-team']).status).toBe(EXIT.ok);
+    const digest = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')).review_exclude.digest;
+    expect(runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'red-team', '--base', 'main', '--diff-base', mergeBase(repo), '--out', out]).status).toBe(EXIT.ok);
+    const rendered = fs.readFileSync(path.join(out, 'review-ledger.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.event === 'rendered');
+    expect(rendered.map(e => e.exclude)).toEqual([digest, digest]);
+    expect(runBin(repo, 'gstack-review-dispatch', ['verify', '--ledger', path.join(out, 'review-ledger.jsonl')]).out).not.toContain('mixed digests=');
   }, 120_000);
 
-  // Value: protects=excluded receipts cannot dispatch the outside voice or the targeted money reader on lines no reader sees,
-  //   and a credential line inside a matched file keeps it; fails_when=scanNumbers or targetedClasses read excluded lines, or
+  // Value: protects=excluded receipts cannot dispatch the outside voice or raise a risk class on lines no reader sees,
+  //   and a credential line inside a matched file keeps it; fails_when=scanNumbers or the risk scan read excluded lines, or
   //   a secret-bearing data file is excluded; why_new=task 9; seam=bin/gstack-review-plan; no_claim=pregate's credential scan
-  test('excluded lines feed neither the numeric scan nor the targeted classes; a credential line keeps its file', () => {
+  test('excluded lines feed neither the numeric scan nor the risk classes; a credential line keeps its file', () => {
     const files = { 'receipts/r.json': '{"cost_usd": 12.5, "price_usd": 3, "pass_rate": "97%", "latency_ms": 180}\n', 'docs/bench.md': '# bench\n', 'receipts/s.json': `{"cmd": "curl -H $OPENAI_API_KEY", "auth": "${VALUE}"}\n` };
     const control = makeFixtureRepo({ prefix: 'gstack-exclude-' }); repos.push(control);
     commit(control, files);
@@ -186,10 +187,11 @@ describe('what review_exclude_paths excludes and keeps', () => {
     const w = JSON.parse(plan(with_, ['--json']).out);
     expect(c.numbers.publishes).toBe(true);
     // HARN-1 (harness-evals#231): a JSON data file is judged by its path, so cost_usd names no money even unexcluded; its secret line still counts
-    expect(c.targeted.classes).toEqual(['secret']);
+    const classes = (repo: FixtureRepo, excluded?: ReadonlySet<string>) => targetedClasses({ ...collectCommit(repo.work, mergeBase(repo), repo.git('rev-parse', 'HEAD')), scope: {}, gateTagged: 0, ...(excluded ? { excluded } : {}) }).classes;
+    expect(classes(control)).toEqual(['secret']);
     expect(w.review_exclude.kept_files).toEqual([{ path: 'receipts/s.json', reason: 'secret-line' }]);
     expect(w.numbers.publishes).toBe(false);
-    expect(w.targeted.classes).toEqual(['secret']);
+    expect(classes(with_, new Set(['receipts/r.json']))).toEqual(['secret']);
   }, 120_000);
 });
 

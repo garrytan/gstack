@@ -8,24 +8,27 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { promptHash } from '../lib/review-brief';
 import { CHUNK_CHARS, chunkCount, chunkOf, markReader, renderStage, specialistFindings, type Manifest } from '../lib/review-pass';
+import type { Dispatch } from '../lib/review-depth';
 import { FIXTURE_MARKER } from '../lib/fixture-marker';
-import { SPECIALISTS } from '../lib/review-depth';
-import { ROOT, BIN, texts, SHA, spec, tmp, manifest, collectAll, writeManifestFile, repo, treeLine, host, PROGRAM, AsyncFunction, runPass, bin } from './helpers/review-pass-harness';
+import { ROOT, BIN, texts, SHA, tmp, manifest, collectAll, writeManifestFile, repo, treeLine, host, PROGRAM, AsyncFunction, runPass, bin } from './helpers/review-pass-harness';
+
+const RED_TEAM: Dispatch = { role: 'red-team', name: 'red-team', effort: 'full', exclude: [] };
+const AUDIT = () => { const f = path.join(tmp('rp-audit-'), 'plan.md'); fs.writeFileSync(f, 'Plan completion brief\n'); return [{ name: 'plan', prompt_file: f }]; };
 
 describe('pass manifest', () => {
   test('buildManifest and pass refuse a --ledger outside --out before writing any event; a ledger inside --out works', () => {
     const out = tmp('rp-ledger-out-');
     const other = tmp('rp-ledger-other-');
     const outside = path.join(other, 'review-ledger.jsonl');
-    expect(() => manifest([spec('testing')], { out, ledger: outside })).toThrow(/outside --out/);
-    expect(() => manifest([spec('testing')], { out, ledger: path.join(out, 'sub', 'review-ledger.jsonl') })).toThrow(/outside --out/);
+    expect(() => manifest([RED_TEAM], { out, ledger: outside })).toThrow(/outside --out/);
+    expect(() => manifest([RED_TEAM], { out, ledger: path.join(out, 'sub', 'review-ledger.jsonl') })).toThrow(/outside --out/);
     for (const reserved of ['merged.jsonl', 'pass-manifest.json', 'judged.jsonl']) {
-      expect(() => manifest([spec('testing')], { out, ledger: path.join(out, reserved) })).toThrow(/collides with pass-owned file/);
+      expect(() => manifest([RED_TEAM], { out, ledger: path.join(out, reserved) })).toThrow(/collides with pass-owned file/);
     }
     expect(fs.existsSync(outside)).toBe(false);
     expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(false);
     const inside = path.join(out, 'custom-ledger.jsonl');
-    const ok = manifest([spec('testing')], { out, ledger: inside });
+    const ok = manifest([RED_TEAM], { out, ledger: inside });
     expect(ok.ledger).toBe(path.resolve(inside));
     expect(ok.merged).toBe(path.join(path.resolve(out), 'merged.jsonl'));
 
@@ -34,6 +37,7 @@ describe('pass manifest', () => {
     const p1Voices = path.join(dir, '.state/run/p1-voices');
     const p1Ledger = path.join(p1, 'review-ledger.jsonl');
     expect(bin(dir, env, ['pass', '--base', 'main', '--out', p1, '--pass', 'p1', '--', '--depth-floor', 'full']).status).toBe(0);
+    expect(bin(dir, env, ['stage', '--manifest', path.join(p1, 'pass-manifest.json'), '--stage', 'red-team']).status).toBe(0);
     const ledgerBefore = fs.readFileSync(p1Ledger, 'utf8');
     const cross = bin(dir, env, ['pass', '--base', 'main', '--out', p1Voices, '--pass', 'p1v', '--voices', '--ledger', p1Ledger, '--', '--depth-floor', 'full']);
     expect(cross.status).toBe(1);
@@ -44,6 +48,7 @@ describe('pass manifest', () => {
     const sameLedger = path.join(sameDir, 'alt-ledger.jsonl');
     const same = bin(dir, env, ['pass', '--base', 'main', '--out', sameDir, '--pass', 'p2', '--ledger', sameLedger, '--', '--depth-floor', 'full']);
     expect(same.status, same.stdout + same.stderr).toBe(0);
+    expect(bin(dir, env, ['stage', '--manifest', path.join(sameDir, 'pass-manifest.json'), '--stage', 'red-team']).status).toBe(0);
     expect(fs.existsSync(sameLedger)).toBe(true);
     const mismatchResume = bin(dir, env, ['pass', '--base', 'main', '--out', sameDir, '--pass', 'p2', '--ledger', path.join(sameDir, 'other.jsonl'), '--', '--depth-floor', 'full']);
     expect(mismatchResume.status).toBe(1);
@@ -67,39 +72,32 @@ describe('pass manifest', () => {
     expect(fs.readFileSync(p1Ledger, 'utf8')).toBe(ledgerBefore);
   }, 180_000);
 
-  test('stages follow the plan: specialists, Red Team, voices; batched light depth keeps its checklists and exclusions; a fix-check needs its files', () => {
-    const m = manifest([spec('testing'), { role: 'red-team', name: 'red-team', effort: 'full', exclude: [] }, { role: 'adversarial-native', name: 'adversarial', effort: 'full', exclude: [] }, { role: 'outside-voice', name: 'outside-voice', effort: 'host', exclude: [] }]);
+  test('stages follow the plan: audits, Red Team, voices; a reader keeps its exclusions', () => {
+    const m = manifest([RED_TEAM, { role: 'outside-voice', name: 'outside-voice', effort: 'host', exclude: [] }], { extras: AUDIT() });
     expect(m.readers.map(r => [r.reader, r.stage, r.title])).toEqual([
-      ['specialist/testing', 'specialists', 'ship p1 specialist/testing'], ['red-team', 'red-team', 'ship p1 red-team'],
-      ['adversarial-native', 'voices', 'ship p1 adversarial-native'], ['outside-voice', 'voices', 'ship p1 outside-voice']]);
+      ['red-team', 'red-team', 'ship p1 red-team'], ['outside-voice', 'voices', 'ship p1 outside-voice'], ['audit/plan', 'specialists', 'ship p1 audit/plan']]);
     expect(m.stack).toBe('node');
     expect(m.test_fw).toBe('unknown');
-    const light = manifest([{ role: 'specialist', name: 'batched', effort: 'full', exclude: [':(exclude)docs/a.md'], checklists: ['testing', 'red-team'] }]);
-    expect(light.readers[0]).toMatchObject({ reader: 'specialist-batched', role: 'specialist-batched', exclude: "-- . ':(exclude)docs/a.md'", checklists: ['testing', 'red-team'] });
-    expect(() => manifest([{ role: 'fix-check', name: 'fix-check', effort: 'full', exclude: [] }])).toThrow(/the plan dispatches a fix-check: pass needs --fix-list, --hunks and --tests/);
-    // The batched reviewer receives every required checklist inline in its brief, never an off-checkout path.
-    renderStage(light, 'specialists', texts, () => '');
-    const lightBrief = fs.readFileSync(light.readers[0]!.file!, 'utf8');
-    expect(lightBrief).toContain('Read each included checklist below (testing, cross-cutting) (tag each finding');
-    expect(lightBrief).toContain('## Required checklist: testing');
-    expect(lightBrief).toContain('## Required checklist: cross-cutting');
-    expect(lightBrief).not.toContain(path.join(ROOT, 'review/specialists/testing.md'));
+    const excluded = manifest([{ ...RED_TEAM, exclude: [':(exclude)docs/a.md'] }]);
+    expect(excluded.readers[0]).toMatchObject({ reader: 'red-team', role: 'red-team', exclude: "-- . ':(exclude)docs/a.md'" });
   });
 
   test('a manifest render is byte for byte the render CLI\'s brief for the same slots', () => {
-    const m = manifest([spec('security', [':(exclude)test/x.ts'])]);
-    renderStage(m, 'specialists', texts, () => '');
+    const m = manifest([{ ...RED_TEAM, exclude: [':(exclude)test/x.ts'] }]);
+    renderStage(m, 'red-team', texts, () => '');
     const out = tmp('rp-cli-');
-    const r = spawnSync(path.join(BIN, 'gstack-review-dispatch'), ['render', '--role', 'specialist', '--name', 'security', '--out', out, '--diff-base', SHA, '--stack', 'node', '--test-fw', 'unknown', '--exclude', "-- . ':(exclude)test/x.ts'"], { encoding: 'utf8', timeout: 30_000 });
+    const findings = path.join(out, 'findings.jsonl');
+    fs.writeFileSync(findings, '');
+    const r = spawnSync(path.join(BIN, 'gstack-review-dispatch'), ['render', '--role', 'red-team', '--findings-file', findings, '--out', out, '--diff-base', SHA, '--stack', 'node', '--test-fw', 'unknown', '--exclude', "-- . ':(exclude)test/x.ts'"], { encoding: 'utf8', timeout: 30_000 });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('sha256=' + m.readers[0]!.sha256);
-    expect(fs.readFileSync(m.readers[0]!.file!, 'utf8')).toBe(fs.readFileSync(path.join(out, 'specialist-security.prompt.md'), 'utf8'));
+    expect(fs.readFileSync(m.readers[0]!.file!, 'utf8')).toBe(fs.readFileSync(path.join(out, 'red-team.prompt.md'), 'utf8'));
   });
 
-  test('the Red Team renders only after every earlier reader is collected, from the specialists\' merged lines byte for byte', () => {
-    const m = manifest([spec('testing'), spec('security'), { role: 'red-team', name: 'red-team', effort: 'full', exclude: [] }]);
+  test('the Red Team renders only after every earlier reader is collected, from the earlier readers\' merged lines byte for byte', () => {
+    const m = manifest([RED_TEAM], { extras: AUDIT() });
     renderStage(m, 'specialists', texts, () => '');
-    expect(() => renderStage(m, 'red-team', texts, () => '')).toThrow(/still open: specialist\/testing, specialist\/security/);
+    expect(() => renderStage(m, 'red-team', texts, () => '')).toThrow(/still open: audit\/plan/);
     const lines = [{ id: 'specialist/testing#1', reader: 'specialist/testing', label: 'High', raw: 'High: a — ü', output_sha256: 'x' }, { id: 'red-team#1', reader: 'red-team', label: 'Low', raw: 'Low: b', output_sha256: 'y' }];
     fs.writeFileSync(m.merged, lines.map(l => JSON.stringify(l) + '\n').join(''));
     collectAll(m, 'specialists');
@@ -109,32 +107,25 @@ describe('pass manifest', () => {
     expect(findings).toBe(specialistFindings(m.merged));
     const rt = m.readers.find(r => r.reader === 'red-team')!;
     expect(rt.findings_sha256).toBe(promptHash(findings));
-    const brief = fs.readFileSync(rt.file!, 'utf8');
-    expect(brief).toContain('reviewed by 2 specialists');
-    const batched = manifest([{ role: 'specialist', name: 'batched', effort: 'medium', exclude: [], checklists: ['testing', 'security', 'state-machines'] }, { role: 'red-team', name: 'red-team', effort: 'full', exclude: [] }]);
-    renderStage(batched, 'specialists', texts, () => '');
-    collectAll(batched, 'specialists');
-    renderStage(batched, 'red-team', texts, () => '');
-    expect(fs.readFileSync(batched.readers[1]!.file!, 'utf8')).toContain('reviewed by 3 specialists');
-    expect(brief).toContain(findings.trim());
+    expect(fs.readFileSync(rt.file!, 'utf8')).toContain(findings.trim());
   });
 
   test('reader states move forward only: intent before create, a path with created or queued', () => {
-    const m = manifest([spec('testing')]);
-    renderStage(m, 'specialists', texts, () => '');
-    expect(() => markReader(m, 'specialist/testing', 'created', { path: '1' })).toThrow(/cannot become created/);
-    markReader(m, 'specialist/testing', 'intent');
-    expect(() => markReader(m, 'specialist/testing', 'created')).toThrow(/only with its subagent path/);
-    markReader(m, 'specialist/testing', 'queued', { path: '4' });
-    markReader(m, 'specialist/testing', 'created');
-    expect(() => markReader(m, 'specialist/testing', 'intent')).toThrow(/cannot become intent/);
+    const m = manifest([RED_TEAM]);
+    renderStage(m, 'red-team', texts, () => '');
+    expect(() => markReader(m, 'red-team', 'created', { path: '1' })).toThrow(/cannot become created/);
+    markReader(m, 'red-team', 'intent');
+    expect(() => markReader(m, 'red-team', 'created')).toThrow(/only with its subagent path/);
+    markReader(m, 'red-team', 'queued', { path: '4' });
+    markReader(m, 'red-team', 'created');
+    expect(() => markReader(m, 'red-team', 'intent')).toThrow(/cannot become intent/);
     expect(m.readers[0]).toMatchObject({ state: 'created', path: '4' });
   });
 
   // Value: protects=an unreadable extra prompt stops as a BriefError naming the reader; fails_when=a directory prompt_file throws a raw
   //   EISDIR from the QA guard's read (GST-450 adversarial #4); seam=none
   test('a directory extra prompt stops as an unreadable prompt file, not a raw read error', () => {
-    const d = manifest([spec('testing')], { extras: [{ name: 'plan', prompt_file: tmp('rp-qa-') }] });
+    const d = manifest([], { extras: [{ name: 'plan', prompt_file: tmp('rp-qa-') }] });
     expect(() => renderStage(d, 'specialists', texts, () => '')).toThrow(/cannot read audit\/plan's prompt file/);
   });
 
@@ -164,58 +155,51 @@ describe('pass manifest', () => {
   });
 });
 
-describe('the targeted reader in a pass (GST-257 on main)', () => {
-  // Value: protects=a pass whose plan dispatches the targeted reader stages it with Step 11's voices on the merge base, its brief byte for byte the render CLI's, and its ledger row carrying the classes, rules, brief and patch the receipt's review_targeted record reads; fails_when=the manifest refuses or drops the targeted role, renders it on another base, or writes a rendered row verify --targeted-out cannot use;
-  //   why_new=#3671 added the targeted reader after PR 2's manifest; seam=none; no_claim=the reader's findings
-  test('a secret-path diff stages the targeted reader with the voices, identical to the render CLI, with its targeted ledger fields', () => {
+describe('a secret-path diff in a pass (GST-257 on main)', () => {
+  // Value: protects=a diff on a secret path always gets the Red Team, on the merge base, its brief byte for byte the render CLI's with the same ledger fields;
+  //   fails_when=the manifest drops the reader, renders it on another base, or writes a rendered row verify cannot use; seam=none; no_claim=the reader's findings
+  test('a secret-path diff stages the Red Team, identical to the render CLI, with its ledger fields', () => {
     const { dir, env } = repo();
     const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout; };
     sh("echo 'export const apiKeyName = \"X\";' > src/secrets.ts && git add -A && git commit -qm secret");
     const out = path.join(dir, '.state/run/p1');
     const p = bin(dir, env, ['pass', '--base', 'main', '--out', out, '--pass', 't1p1', '--', '--depth-floor', 'full']);
     expect(p.status, p.stdout + p.stderr).toBe(0);
-    expect(p.stdout).toMatch(/^DISPATCH: targeted /m);
+    expect(p.stdout).toMatch(/^DISPATCH: red-team /m);
     const mf = path.join(out, 'pass-manifest.json');
-    let m = JSON.parse(fs.readFileSync(mf, 'utf8')) as Manifest;
-    const t = m.readers.find(r => r.role === 'targeted')!;
-    expect(t).toMatchObject({ reader: 'targeted', stage: 'voices', classes: ['secret'] });
     const mergeBase = sh('git merge-base main HEAD').trim();
-    expect(t.diff_base).toBe(mergeBase);
-    for (const st of ['specialists', 'red-team']) {
-      if (st === 'red-team') expect(bin(dir, env, ['stage', '--manifest', mf, '--stage', st]).status).toBe(0);
-      m = JSON.parse(fs.readFileSync(mf, 'utf8')) as Manifest;
-      for (const r of m.readers.filter(x => x.stage === st)) for (const [s, extra] of [['intent', []], ['created', ['--path', '1']], ['collected', []]] as const) expect(bin(dir, env, ['mark', '--manifest', mf, '--reader', r.reader, '--state', s, ...extra]).status).toBe(0);
-    }
-    const v = bin(dir, env, ['stage', '--manifest', mf, '--stage', 'voices']);
-    expect(v.status, v.stdout + v.stderr).toBe(0);
-    m = JSON.parse(fs.readFileSync(mf, 'utf8')) as Manifest;
-    const staged = m.readers.find(r => r.role === 'targeted')!;
-    const cli = bin(dir, env, ['render', '--role', 'targeted', '--classes', 'secret', '--base', 'main', '--diff-base', mergeBase, '--out', path.join(dir, '.state/cli'), '--stack', m.stack, '--test-fw', m.test_fw, ...(staged.exclude ? ['--exclude', staged.exclude] : [])]);
+    expect(bin(dir, env, ['stage', '--manifest', mf, '--stage', 'red-team']).status).toBe(0);
+    const m = JSON.parse(fs.readFileSync(mf, 'utf8')) as Manifest;
+    const staged = m.readers.find(r => r.role === 'red-team')!;
+    expect(staged).toMatchObject({ reader: 'red-team', stage: 'red-team', state: 'rendered' });
+    expect(staged.diff_base ?? m.diff_base).toBe(mergeBase);
+    const findings = path.join(dir, '.state/findings.jsonl');
+    fs.writeFileSync(findings, '');
+    const cli = bin(dir, env, ['render', '--role', 'red-team', '--findings-file', findings, '--base', 'main', '--diff-base', mergeBase, '--out', path.join(dir, '.state/cli'), '--stack', m.stack, '--test-fw', m.test_fw]);
     expect(cli.status, cli.stdout + cli.stderr).toBe(0);
     expect(cli.stdout).toContain('sha256=' + staged.sha256);
-    const row = fs.readFileSync(m.ledger, 'utf8').trim().split('\n').map(l => JSON.parse(l)).find(e => e.event === 'rendered' && e.reader === 'targeted');
-    const cliRow = fs.readFileSync(path.join(dir, '.state/cli/review-ledger.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).at(-1);
-    for (const k of ['classes', 'rules', 'brief_sha', 'diff_base', 'patch_id', 'sha256']) expect(row[k]).toEqual(cliRow[k]);
+    const row = (l: string) => fs.readFileSync(l, 'utf8').trim().split('\n').map(x => JSON.parse(x)).filter(e => e.event === 'rendered' && e.reader === 'red-team').at(-1);
+    for (const k of ['role', 'tree', 'workdir', 'verdict', 'sha256']) expect({ [k]: row(m.ledger)[k] }).toEqual({ [k]: row(path.join(dir, '.state/cli/review-ledger.jsonl'))[k] });
   }, 180_000);
 });
 
-describe('the targeted-only read in the Capy pass program (GST-1598, GST-1607)', () => {
-  // Value: protects=a NEXT: targeted manifest driven through the checked-in pass program runs its one targeted reader (voices stage)
-  //   and ends on NEXT: judge; fails_when=the program runs only first, specialists and red-team for a targeted manifest, so it creates
-  //   no reader (lib/capy-review-pass.js activated voices only for fix-check); seam=lib/capy-review-pass.js stage selection;
-  //   no_claim=what the reader finds
-  test('a targeted-only manifest creates the one targeted reader', async () => {
+describe('a claim added after a money change was read (GST-1598, GST-1607)', () => {
+  // Value: protects=a claim committed after the review read the money change never ships on a plan that names no reader; fails_when=the
+  //   pass program ends on NEXT: judge with no reader created; seam=lib/capy-review-pass.js and gstack-review-plan; no_claim=what the reader finds
+  test('a claim-only follow-up stops the pass until its fix is declared, then the Red Team reads it', async () => {
     const { dir, env } = repo();
     const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout; };
     sh("printf 'export const spendCapUsd = 25;\\n' > src/billing.ts && git add -A && git commit -qm money");
     const read = sh('git rev-parse HEAD').trim();
-    const plan = spawnSync(path.join(BIN, 'gstack-review-plan'), ['--base', 'main', '--gate-tagged', '0', '--json'], { cwd: dir, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
-    const ran = JSON.parse(plan.stdout).targeted.targeted_patch_id as string;
     sh("mkdir -p changelog.d && echo '- Each PR eval run now costs about $4.20.' > changelog.d/cost.md && git add -A && git commit -qm claim");
     const h = host(dir, env);
-    const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'td1p1', planFlags: ['--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', read, '--targeted-ran', ran] });
-    expect(res).toContain('NEXT: targeted');
-    expect(h.creates.map(c => c.title)).toEqual(['ship td1p1 targeted']);
+    const planFlags = ['--gate-tagged', '0', '--pass', '1', '--last', 'full', '--range-base', read];
+    const stopped = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'td1p1', planFlags });
+    expect(stopped).toContain('STOP:');
+    expect(stopped).toContain('review_required_no_readers');
+    expect(h.creates).toHaveLength(0);
+    const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p2'), pass: 'td1p2', planFlags: [...planFlags, '--fixed-blocking'] });
+    expect(h.creates.map(c => c.title)).toEqual(['ship td1p2 red-team']);
     expect(res).toContain('NEXT: judge');
   }, 180_000);
 });
@@ -261,10 +245,12 @@ describe('the pass resolves --base the way preflight does', () => {
     expect(r.status, r.stdout + r.stderr).toBe(0);
     const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8'));
     expect(m.diff_base).toBe(originMain);
-    const spec = m.readers.find((x: { role?: string }) => x.role === 'specialist-batched');
-    const cli = bin(dir, env, ['render', '--role', 'specialist-batched', '--out', path.join(dir, '.state/cli'), '--diff-base', originMain, '--checklists', spec.checklists.join(','), '--stack', m.stack, '--test-fw', m.test_fw]);
+    expect(bin(dir, env, ['stage', '--manifest', path.join(out, 'pass-manifest.json'), '--stage', 'red-team']).status).toBe(0);
+    const findings = path.join(dir, '.state/findings.jsonl');
+    fs.writeFileSync(findings, '');
+    const cli = bin(dir, env, ['render', '--role', 'red-team', '--findings-file', findings, '--out', path.join(dir, '.state/cli'), '--diff-base', originMain, '--stack', m.stack, '--test-fw', m.test_fw]);
     expect(cli.status, cli.stderr).toBe(0);
-    expect(fs.readFileSync(spec.file, 'utf8')).toBe(fs.readFileSync(path.join(dir, '.state/cli/specialist-batched.prompt.md'), 'utf8'));
+    expect(fs.readFileSync(path.join(out, 'briefs/red-team.prompt.md'), 'utf8')).toBe(fs.readFileSync(path.join(dir, '.state/cli/red-team.prompt.md'), 'utf8'));
   }, 120_000);
 });
 
@@ -296,7 +282,7 @@ describe('the Capy skill loader', () => {
 
 
 describe('round 2 after a small blocker fix is a full pass in the manifest (GST-619, GST-3562 part 3)', () => {
-  // Value: protects=the pass command plans the full round 2 gstack-review-plan writes after a small blocking fix, invoked as GEVA-2 ran it: every reader is in the manifest (the full-effort Red Team, the native adversarial, the pending outside voice), no fix-check is named outside it, a resumed pass resumes them, and --diff-base reaches every reader; fails_when=pass plans a scoped step again, names a fix-check outside the manifest whose reply never reaches verify or judge, or a reader ignores --diff-base;
+  // Value: protects=the pass command plans the full round 2 gstack-review-plan writes after a small blocking fix, invoked as GEVA-2 ran it: every reader is in the manifest (the full-effort Red Team, the pending outside voice), no fix-check is named outside it, a resumed pass resumes them, and --diff-base reaches every reader; fails_when=pass plans a scoped step again, names a fix-check outside the manifest whose reply never reaches verify or judge, or a reader ignores --diff-base;
   //   why_new=GST-3562 part 3 (Captain GStack Minder, 2026-11-24: the scoped pass's fix-check ran outside the pass record); GEVA-82 on 1.91.379.0 hit BRIEF_RENDER_FAILED on the scoped pass it replaces; seam=none; no_claim=what the readers find
   function round2(flags: string[], diffBase?: 'merge' | 'range') {
     const { dir, env } = repo();
@@ -330,7 +316,7 @@ describe('round 2 after a small blocker fix is a full pass in the manifest (GST-
     const s = round2([]);
     expect(s.m.next).toBe('full');
     expect(s.m.diff_base).toBe(s.mergeBase);
-    expect(s.m.readers.map(r => [r.reader, r.diff_base ?? null])).toEqual([['specialist-batched', null], ['red-team', null], ['adversarial-native', null], ['outside-voice', null], ['audit/plan', null]]);
+    expect(s.m.readers.map(r => [r.reader, r.diff_base ?? null])).toEqual([['red-team', null], ['outside-voice', null], ['audit/plan', null]]);
     expect(s.m.readers.find(r => r.reader === 'red-team')).toMatchObject({ effort: 'full' });
     expect(s.m.readers.find(r => r.reader === 'red-team')!.exclude).toBeUndefined();
     const again = bin(s.dir, s.env, s.args);
@@ -339,10 +325,10 @@ describe('round 2 after a small blocker fix is a full pass in the manifest (GST-
     expect(again.stdout).toContain(`readers=${s.m.readers.length} resumed`);
   }, 120_000);
 
-  test('after Step 11 ran (--adversarial-ran), the driver\'s --diff-base RANGE_BASE stages every reader on the fix range, the native adversarial included', () => {
+  test('after Step 11 ran (--adversarial-ran), the driver\'s --diff-base RANGE_BASE stages the Red Team alone on the fix range', () => {
     const s = round2(['--adversarial-ran'], 'range');
     expect(s.m.diff_base).toBe(s.rangeBase);
-    expect(s.m.readers.map(r => [r.reader, r.diff_base ?? null])).toEqual([['specialist-batched', null], ['red-team', null], ['adversarial-native', null], ['outside-voice', null], ['audit/plan', null]]);
+    expect(s.m.readers.map(r => [r.reader, r.diff_base ?? null])).toEqual([['red-team', null], ['audit/plan', null]]);
   }, 120_000);
 
   // Value: protects=an explicit --diff-base reaches every reader, the Red Team included; fails_when=a round 2 asked to read the whole branch still stages its Red Team on the fix range; why_new=GST-738 (outside voice); seam=none; no_claim=none
@@ -387,34 +373,34 @@ describe('the fetch sweep quarantines a stage that fetched (GST-1322 PR B)', () 
   afterAll(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
   // Value: protects=a stage whose reader cloned a network repository is quarantined (reply out of merged.jsonl and the Red Team brief), reruns once as <reader>#2, and verifies clean only after the rerun sweeps clean; fails_when=the sweep runs outside the stage window, the quarantined findings reach the Red Team, or verify certifies the first attempt;
   //   why_new=gbrain-evals #362 (an unprompted 4.2 GB clone by a reader); seam=lib/capy-review-pass.js stage boundaries; no_claim=which reader of the stage fetched (Capy exposes no reader id)
-  test('a clone during the specialists stage quarantines it, blocks the rerun while the clone exists, then reruns each slot once and verifies clean', async () => {
+  test('a clone during the Red Team stage quarantines it, blocks the rerun while the clone exists, then reruns each slot once and verifies clean', async () => {
     const { dir, env } = repo();
     made.push(dir);
     const out = path.join(dir, '.state/run/p1');
     const beam = path.join(dir, '.state/BEAM');
-    const h = host(dir, env, { output: t => { if (t === 'ship f1p1 specialist-batched') { clone(beam); return 'High: src/a.ts:3 SEALED-QUOTE leaked from the clone'; } return 'NO FINDINGS'; } });
+    const h = host(dir, env, { output: t => { if (t === 'ship f1p1 red-team') { clone(beam); return 'High: src/a.ts:3 SEALED-QUOTE leaked from the clone'; } return 'NO FINDINGS'; } });
     const blocked = await runPass(h, { base: 'main', out, pass: 'f1p1', planFlags: ['--depth-floor', 'full'] });
-    expect(blocked).toContain('FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path=' + "'" + fs.realpathSync(beam) + "'");
+    expect(blocked).toContain('FETCH_VIOLATION: stage=red-team attempt=1 kind=repo path=' + "'" + fs.realpathSync(beam) + "'");
     expect(blocked).toContain('KEEP: ' + "'" + fs.realpathSync(beam) + "'");
-    expect(blocked).toMatch(/^RERUN: stage=specialists readers=\S*specialist-batched#2/m);
-    expect(blocked).toContain('FETCH_RERUN_BLOCKED: stage=specialists attempt=2 path=' + "'" + fs.realpathSync(beam) + "'");
-    expect(h.creates.map(c => c.title)).not.toContain('ship f1p1 specialist-batched#2');
+    expect(blocked).toMatch(/^RERUN: stage=red-team readers=\S*red-team#2/m);
+    expect(blocked).toContain('FETCH_RERUN_BLOCKED: stage=red-team attempt=2 path=' + "'" + fs.realpathSync(beam) + "'");
+    expect(h.creates.map(c => c.title)).not.toContain('ship f1p1 red-team#2');
     fs.rmSync(beam, { recursive: true, force: true });
     const res = await runPass(h, { base: 'main', out, pass: 'f1p1', planFlags: ['--depth-floor', 'full'] });
     expect(res).toContain('NEXT: judge (Phase 4)');
     const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as Manifest;
-    const first = m.readers.find(r => r.reader === 'specialist-batched')!;
-    expect(first.superseded_by).toBe('specialist-batched#2');
+    const first = m.readers.find(r => r.reader === 'red-team')!;
+    expect(first.superseded_by).toBe('red-team#2');
     expect(fs.statSync(first.quarantined!.file).mode & 0o777).toBe(0o600);
-    expect(h.creates.map(c => c.title)).toContain('ship f1p1 specialist-batched#2');
+    expect(h.creates.map(c => c.title)).toContain('ship f1p1 red-team#2');
     expect(fs.existsSync(m.merged) ? fs.readFileSync(m.merged, 'utf8') : '').not.toContain('SEALED-QUOTE');
-    expect(h.creates.find(c => c.title === 'ship f1p1 red-team')!.prompt).not.toContain('SEALED-QUOTE');
+    expect(h.creates.find(c => c.title === 'ship f1p1 red-team#2')!.prompt).not.toContain('SEALED-QUOTE');
     expect(res).not.toContain('SEALED-QUOTE');
-    expect(m.sweeps?.specialists).toMatchObject({ attempt: 2, end: { verdict: 'clean' } });
+    expect(m.sweeps?.['red-team']).toMatchObject({ attempt: 2, end: { verdict: 'clean' } });
     expect(bin(dir, env, ['judge', '--ledger', m.ledger, '--merged', m.merged, '--judged', path.join(out, 'judged.jsonl')]).status).toBe(0);
     const v = bin(dir, env, ['verify', '--ledger', m.ledger]);
-    expect(v.stdout).toMatch(/^FETCH f1p1\/specialists#1 RESOLVED found=1/m);
-    expect(v.stdout).toMatch(/^BRIEF specialist-batched SUPERSEDED .* quarantined$/m);
+    expect(v.stdout).toMatch(/^FETCH f1p1\/red-team#1 RESOLVED found=1/m);
+    expect(v.stdout).toMatch(/^BRIEF red-team SUPERSEDED .* quarantined$/m);
     expect(v.stdout, v.stdout).toContain('VERIFY: clean');
   }, 240_000);
 
@@ -426,21 +412,21 @@ describe('the fetch sweep quarantines a stage that fetched (GST-1322 PR B)', () 
     made.push(dir);
     const out = path.join(dir, '.state/run/p1');
     const beam = path.join(dir, '.state/BEAM');
-    const h = host(dir, env, { output: t => { if (t === 'ship f3p1 specialist-batched') clone(beam); if (t === 'ship f3p1 specialist-batched#2' && fs.existsSync(beam)) return 'High: src/a.ts:3 SEALED-QUOTE read from the kept clone'; return 'NO FINDINGS'; } });
+    const h = host(dir, env, { output: t => { if (t === 'ship f3p1 red-team') clone(beam); if (t === 'ship f3p1 red-team#2' && fs.existsSync(beam)) return 'High: src/a.ts:3 SEALED-QUOTE read from the kept clone'; return 'NO FINDINGS'; } });
     let res = await runPass(h, { base: 'main', out, pass: 'f3p1', planFlags: ['--depth-floor', 'full'] });
     for (let i = 0; i < 4 && res.includes('NEXT: poll'); i++) res = await runPass(h, { base: 'main', out, pass: 'f3p1', planFlags: ['--depth-floor', 'full'] });
     const kept = fs.realpathSync(beam);
-    expect(res).toContain("FETCH_RERUN_BLOCKED: stage=specialists attempt=2 path='" + kept + "'");
-    expect(res).toMatch(/STOP: gstack-review-dispatch sweep --stage specialists --phase start exited 3/);
+    expect(res).toContain("FETCH_RERUN_BLOCKED: stage=red-team attempt=2 path='" + kept + "'");
+    expect(res).toMatch(/STOP: gstack-review-dispatch sweep --stage red-team --phase start exited 3/);
     expect(res).not.toContain('NEXT: judge');
     expect(res).not.toContain('SEALED-QUOTE');
-    expect(h.creates.map(c => c.title)).not.toContain('ship f3p1 specialist-batched#2');
+    expect(h.creates.map(c => c.title)).not.toContain('ship f3p1 red-team#2');
     expect(fs.existsSync(beam)).toBe(true);
     const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as Manifest;
     expect(fs.existsSync(m.merged) ? fs.readFileSync(m.merged, 'utf8') : '').not.toContain('SEALED-QUOTE');
     const v = bin(dir, env, ['verify', '--ledger', m.ledger]);
     expect(v.status).toBe(1);
-    expect(v.stdout).toMatch(/^FETCH_VIOLATION: f3p1\/specialists#1 found=1/m);
+    expect(v.stdout).toMatch(/^FETCH_VIOLATION: f3p1\/red-team#1 found=1/m);
     expect(v.stdout).toContain('VERIFY: dirty');
   }, 240_000);
 
@@ -450,24 +436,24 @@ describe('the fetch sweep quarantines a stage that fetched (GST-1322 PR B)', () 
     const { dir, env } = repo();
     made.push(dir);
     const out = path.join(dir, '.state/run/p1');
-    const h = host(dir, env, { output: t => { if (t === 'ship f2p1 specialist-batched') clone(path.join(dir, '.state/BEAM')); if (t === 'ship f2p1 specialist-batched#2') clone(path.join(dir, '.state')); return 'NO FINDINGS'; } });
+    const h = host(dir, env, { output: t => { if (t === 'ship f2p1 red-team') clone(path.join(dir, '.state/BEAM')); if (t === 'ship f2p1 red-team#2') clone(path.join(dir, '.state')); return 'NO FINDINGS'; } });
     let res = await runPass(h, { base: 'main', out, pass: 'f2p1', planFlags: ['--depth-floor', 'full'] });
-    expect(res).toContain('FETCH_RERUN_BLOCKED: stage=specialists attempt=2');
+    expect(res).toContain('FETCH_RERUN_BLOCKED: stage=red-team attempt=2');
     fs.rmSync(path.join(dir, '.state/BEAM'), { recursive: true, force: true });
     res = await runPass(h, { base: 'main', out, pass: 'f2p1', planFlags: ['--depth-floor', 'full'] });
     for (let i = 0; i < 4 && res.includes('NEXT: poll'); i++) res = await runPass(h, { base: 'main', out, pass: 'f2p1', planFlags: ['--depth-floor', 'full'] });
-    expect(res).toContain('FETCH_RERUN_SPENT: stage=specialists');
-    expect(res).toMatch(/STOP: gstack-review-dispatch sweep --stage specialists --phase end exited 3/);
+    expect(res).toContain('FETCH_RERUN_SPENT: stage=red-team');
+    expect(res).toMatch(/STOP: gstack-review-dispatch sweep --stage red-team --phase end exited 3/);
     expect(res).not.toContain('NEXT: judge');
     const state = fs.realpathSync(path.join(dir, '.state'));
     expect(res).toContain("KEEP: '" + state + "' (no transcript attributes it to a reader");
     expect(res).not.toContain("rm -rf -- '" + state + "'");
     expect(h.creates.filter(c => c.title.endsWith('#3'))).toHaveLength(0);
-    expect(h.creates.some(c => c.title === 'ship f2p1 red-team')).toBe(false);
+    expect(h.creates.some(c => c.title.endsWith('outside-voice'))).toBe(false);
     const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as Manifest;
     const v = bin(dir, env, ['verify', '--ledger', m.ledger]);
     expect(v.status).toBe(1);
-    expect(v.stdout).toMatch(/^FETCH_VIOLATION: f2p1\/specialists#2 found=1/m);
+    expect(v.stdout).toMatch(/^FETCH_VIOLATION: f2p1\/red-team#2 found=1/m);
     expect(v.stdout).toContain('VERIFY: dirty');
   }, 240_000);
 
@@ -478,8 +464,9 @@ describe('the fetch sweep quarantines a stage that fetched (GST-1322 PR B)', () 
     const { dir, env } = repo();
     made.push(dir);
     const out = path.join(dir, '.state/run/p1');
-    const input = { base: 'main', out, pass: 'f4p1', planFlags: ['--depth-floor', 'full'] };
-    const h = host(dir, env, { output: t => { if (t === 'ship f4p1 specialist-batched') clone(path.join(dir, '.state/BEAM')); if (t === 'ship f4p1 specialist-batched#2') clone(path.join(dir, '.state/BEAM2')); if (t === 'ship f4p1 red-team') return 'High: src/a.ts:3 SEALED-QUOTE read beside the kept clone'; return 'NO FINDINGS'; } });
+    const extras = AUDIT();
+    const input = { base: 'main', out, pass: 'f4p1', planFlags: ['--depth-floor', 'full'], extras };
+    const h = host(dir, env, { output: t => { if (t === 'ship f4p1 audit/plan') clone(path.join(dir, '.state/BEAM')); if (t === 'ship f4p1 audit/plan#2') clone(path.join(dir, '.state/BEAM2')); if (t === 'ship f4p1 red-team') return 'High: src/a.ts:3 SEALED-QUOTE read beside the kept clone'; return 'NO FINDINGS'; } });
     let res = await runPass(h, input);
     expect(res).toContain('FETCH_RERUN_BLOCKED: stage=specialists attempt=2');
     fs.rmSync(path.join(dir, '.state/BEAM'), { recursive: true, force: true });
@@ -494,19 +481,19 @@ describe('the fetch sweep quarantines a stage that fetched (GST-1322 PR B)', () 
   }, 240_000);
 
   // Value: protects=while a path an earlier attempt found still exists, no reader of any stage, Step 11's voices included, starts beside it;
-  //   fails_when=the voices run on the same manifest dispatches its readers beside the kept clone while the specialists rerun is blocked; why_new=ship-c-p1 outside-voice#2 (High; the Captain's grant on #4011);
+  //   fails_when=the voices run on the same manifest dispatches its readers beside the kept clone while the Red Team rerun is blocked; why_new=ship-c-p1 outside-voice#2 (High; the Captain's grant on #4011);
   //   seam=gstack-review-dispatch sweep --phase start; no_claim=that the kept path is safe to keep
   test('Step 11 voices dispatch nothing while another stage\'s rerun is blocked by a kept clone', async () => {
     const { dir, env } = repo();
     made.push(dir);
     const out = path.join(dir, '.state/run/p1');
     const base = { base: 'main', out, pass: 'f5p1', planFlags: ['--depth-floor', 'full'] };
-    const h = host(dir, env, { output: t => { if (t === 'ship f5p1 specialist-batched') clone(path.join(dir, '.state/BEAM')); return 'NO FINDINGS'; } });
-    expect(await runPass(h, base)).toContain('FETCH_RERUN_BLOCKED: stage=specialists attempt=2');
+    const h = host(dir, env, { output: t => { if (t === 'ship f5p1 red-team') clone(path.join(dir, '.state/BEAM')); return 'NO FINDINGS'; } });
+    expect(await runPass(h, base)).toContain('FETCH_RERUN_BLOCKED: stage=red-team attempt=2');
     const before = h.creates.length;
-    const models = { 'outside-voice': { model_id: 'openai/gpt-6.1-sol' }, 'adversarial-native': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } };
+    const models = { 'outside-voice': { model_id: 'openai/gpt-6.1-sol' } };
     const res = await runPass(h, { ...base, stage: 'voices', models });
-    expect(res).toContain("FETCH_RERUN_BLOCKED: stage=specialists attempt=2 path='" + fs.realpathSync(path.join(dir, '.state/BEAM')) + "'");
+    expect(res).toContain("FETCH_RERUN_BLOCKED: stage=red-team attempt=2 path='" + fs.realpathSync(path.join(dir, '.state/BEAM')) + "'");
     expect(res).toMatch(/STOP: gstack-review-dispatch sweep --stage voices --phase start exited 3/);
     expect(h.creates.length).toBe(before);
   }, 240_000);
@@ -522,10 +509,10 @@ describe('the fetch sweep quarantines a stage that fetched (GST-1322 PR B)', () 
     const at = (p: string, url: string) => { fs.mkdirSync(p, { recursive: true }); expect(spawnSync('bash', ['-c', 'git init -q && git remote add origin "$1"', '_', url], { cwd: p, encoding: 'utf8', timeout: 30_000 }).status).toBe(0); };
     at(path.join(dir, '.state/OLD'), `https://ci-bot:${OLD}@github.com/me/old.git#main`);
     expect(fs.readFileSync(path.join(dir, '.state/OLD/.git/config'), 'utf8')).toContain(`url = "https://ci-bot:${OLD}@github.com/me/old.git#main"`);
-    const h = host(dir, env, { output: t => { if (t === 'ship f6p1 specialist-batched') { at(path.join(dir, '.state/BEAM'), `https://bot:${FAKE}@github.com/sealed-org/BEAM.git#x`); at(path.join(dir, '.state/PLAIN'), 'https://github.com/sealed-org/PLAIN.git#x'); } return 'NO FINDINGS'; } });
+    const h = host(dir, env, { output: t => { if (t === 'ship f6p1 red-team') { at(path.join(dir, '.state/BEAM'), `https://bot:${FAKE}@github.com/sealed-org/BEAM.git#x`); at(path.join(dir, '.state/PLAIN'), 'https://github.com/sealed-org/PLAIN.git#x'); } return 'NO FINDINGS'; } });
     const res = await runPass(h, { base: 'main', out, pass: 'f6p1', planFlags: ['--depth-floor', 'full'] });
-    expect(res).toMatch(/^FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='[^']*\/BEAM' remote=https:\/\/github\.com\/sealed-org\/BEAM\.git#x bytes=/m);
-    expect(res).toMatch(/^FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path='[^']*\/PLAIN' remote=https:\/\/github\.com\/sealed-org\/PLAIN\.git#x bytes=/m);
+    expect(res).toMatch(/^FETCH_VIOLATION: stage=red-team attempt=1 kind=repo path='[^']*\/BEAM' remote=https:\/\/github\.com\/sealed-org\/BEAM\.git#x bytes=/m);
+    expect(res).toMatch(/^FETCH_VIOLATION: stage=red-team attempt=1 kind=repo path='[^']*\/PLAIN' remote=https:\/\/github\.com\/sealed-org\/PLAIN\.git#x bytes=/m);
     const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as Manifest;
     const inventories = fs.readdirSync(path.join(out, 'sweep')).map(f => fs.readFileSync(path.join(out, 'sweep', f), 'utf8'));
     expect(inventories.join('')).toContain('https://github.com/me/old.git#main');
@@ -549,14 +536,14 @@ describe('the fetch sweep quarantines a stage that fetched (GST-1322 PR B)', () 
       clone(shipBin);
       expect(spawnSync('git', ['config', `url.${path.join(dir, '.state/ship-bin-left/origin.git')}.insteadOf`, 'https://github.com/sealed-org/BEAM.git'], { cwd: shipBin, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
     };
-    const h = host(dir, env, { output: t => { if (t === 'ship f7p1 specialist-batched') { clone(beam); leftovers(); } return 'NO FINDINGS'; } });
+    const h = host(dir, env, { output: t => { if (t === 'ship f7p1 red-team') { clone(beam); leftovers(); } return 'NO FINDINGS'; } });
     const input = { base: 'main', out, pass: 'f7p1', planFlags: ['--depth-floor', 'full'] };
     const blocked = await runPass(h, input);
     const real = (p: string) => `'${fs.realpathSync(p)}'`;
-    expect(blocked).toContain(`FETCH_VIOLATION: stage=specialists attempt=1 kind=repo path=${real(beam)}`);
-    expect(blocked).toContain(`FETCH_IGNORED: stage=specialists attempt=1 path=${real(fixture)} reason=fixture-marker`);
-    expect(blocked).toContain(`FETCH_IGNORED: stage=specialists attempt=1 path=${real(shipBin)} reason=local-remote remote=https://github.com/sealed-org/BEAM.git`);
-    expect(blocked).toContain(`FETCH_RERUN_BLOCKED: stage=specialists attempt=2 path=${real(beam)}`);
+    expect(blocked).toContain(`FETCH_VIOLATION: stage=red-team attempt=1 kind=repo path=${real(beam)}`);
+    expect(blocked).toContain(`FETCH_IGNORED: stage=red-team attempt=1 path=${real(fixture)} reason=fixture-marker`);
+    expect(blocked).toContain(`FETCH_IGNORED: stage=red-team attempt=1 path=${real(shipBin)} reason=local-remote remote=https://github.com/sealed-org/BEAM.git`);
+    expect(blocked).toContain(`FETCH_RERUN_BLOCKED: stage=red-team attempt=2 path=${real(beam)}`);
     expect(blocked).not.toMatch(/^FETCH_(VIOLATION|RERUN_BLOCKED): .*(gst-left|ship-bin-left)/m);
     fs.rmSync(beam, { recursive: true, force: true });
     const res = await runPass(h, input);
@@ -566,35 +553,24 @@ describe('the fetch sweep quarantines a stage that fetched (GST-1322 PR B)', () 
   }, 240_000);
 });
 
-describe('every checklist a plan names is a file its reader can open (#4410)', () => {
-  const design = path.join(ROOT, 'review/design-checklist.md');
-  const render = (args: string[]) => spawnSync(path.join(BIN, 'gstack-review-dispatch'), ['render', ...args, '--out', tmp('rp-design-'), '--diff-base', SHA, '--stack', 'node', '--test-fw', 'unknown'], { encoding: 'utf8', timeout: 30_000 });
+describe('the Red Team\'s checklist is a file its reader can open (#4410)', () => {
+  const list = path.join(ROOT, 'review/specialists/cross-cutting.md');
 
-  test('the batched reader embeds every specialist checklist from an existing file, design from review/design-checklist.md', () => {
-    const m = manifest([{ role: 'specialist', name: 'batched', effort: 'medium', exclude: [], checklists: [...SPECIALISTS, 'red-team'] }]);
-    renderStage(m, 'specialists', texts, () => '');
+  test('the Red Team embeds its checklist from an existing file and never names the file', () => {
+    const m = manifest([RED_TEAM]);
+    renderStage(m, 'red-team', texts, () => '');
     const brief = fs.readFileSync(m.readers[0]!.file!, 'utf8');
-    const headings = [...brief.matchAll(/^## Required checklist: (.+)$/gm)].map(hit => hit[1]!);
-    expect(headings).toHaveLength(SPECIALISTS.length + 1);
-    expect(headings).toContain('design');
-    expect(brief).toContain(fs.readFileSync(design, 'utf8').trim());
-    expect(brief).not.toContain(design);
+    expect([...brief.matchAll(/^## Required checklist: (.+)$/gm)].map(hit => hit[1]!)).toEqual(['cross-cutting']);
+    expect(brief).toContain(fs.readFileSync(list, 'utf8').trim());
+    expect(brief).not.toContain(list);
   });
 
-  test('a lone design specialist and the render CLI embed the same design checklist', () => {
-    const m = manifest([spec('design')]);
-    renderStage(m, 'specialists', texts, () => '');
-    const designBody = fs.readFileSync(design, 'utf8').trim();
-    const manifestBrief = fs.readFileSync(m.readers[0]!.file!, 'utf8');
-    expect(manifestBrief).toContain('## Required checklist: design');
-    expect(manifestBrief).toContain(designBody);
-    expect(manifestBrief).not.toContain(design);
-    const batched = render(['--role', 'specialist-batched', '--checklists', 'design,red-team']);
-    expect(batched.status, batched.stderr).toBe(0);
-    const lone = render(['--role', 'specialist', '--name', 'design']);
-    expect(lone.status, lone.stderr).toBe(0);
-    const loneBrief = fs.readFileSync(/file=(\S+)/.exec(lone.stdout)![1]!, 'utf8');
-    expect(loneBrief).toContain(designBody);
-    expect(loneBrief).not.toContain(design);
+  test('the manifest and the render CLI embed the same checklist', () => {
+    const m = manifest([RED_TEAM]);
+    renderStage(m, 'red-team', texts, () => '');
+    const cli = spawnSync(path.join(BIN, 'gstack-review-dispatch'), ['render', '--role', 'red-team', '--out', tmp('rp-list-'), '--diff-base', SHA, '--stack', 'node', '--test-fw', 'unknown'], { encoding: 'utf8', timeout: 30_000 });
+    expect(cli.status, cli.stderr).toBe(0);
+    const at = (s: string) => s.slice(s.indexOf('## Required checklist:'));
+    expect(at(fs.readFileSync(/file=(\S+)/.exec(cli.stdout)![1]!, 'utf8'))).toBe(at(fs.readFileSync(m.readers[0]!.file!, 'utf8')));
   });
 });

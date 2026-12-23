@@ -60,7 +60,7 @@ export const GATE_OUTCOMES = {
   cyber_policy_refused: {
     state: 'unavailable', anchor: 'outside-review-cyber-policy',
     summary: 'OpenAI declined the review under its cyber-security policy (cyber_policy)',
-    fix: "do not send the same brief to another OpenAI model or silently fall back to GPT Astra: rerun it on Claude Opus 5.5 with the read-only correctness brief, or on Gemini 4 Carbon unchanged when Google is not taken. Capy's /ship does this once by itself; when every eligible attempt is refused, the second-family read is missing and the PR body says so (https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#outside-review-cyber-policy)",
+    fix: "do not send the same brief to another OpenAI model or silently fall back to GPT Astra: rerun it on Claude Opus 5.6 with the read-only correctness brief, or on Gemini 4 Carbon unchanged when Google is not taken. Capy's /ship does this once by itself; when every eligible attempt is refused, the second-family read is missing and the PR body says so (https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#outside-review-cyber-policy)",
     next_action: 'escalate_to_owner_for_refused_review',
   },
   pre_dispatch_incompatible: {

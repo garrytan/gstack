@@ -16,6 +16,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { QM_EDITION, QM_IMAGE_COMMANDS, QM_POSIX_COMMANDS, type QmPart, type QmSkill, type QmTool } from '../hosts/qm';
+import { generateFlowAudit } from './resolvers/flow-audit';
+import type { TemplateContext } from './resolvers/types';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const HEADING = /^(#{1,6}) +(.+?) *$/;
@@ -99,7 +101,10 @@ function cutPart(part: QmPart, where: string): string {
 }
 
 function applyResolvers(text: string, where: string): string {
-  return text.replace(/\{\{([A-Z_]+)(:[^}]*)?\}\}/g, (match, name: string) => {
+  return text.replace(/\{\{([A-Z_]+)(?::([^}]*))?\}\}/g, (match, name: string, arg?: string) => {
+    if (name === 'FLOW_AUDIT') {
+      return generateFlowAudit({ host: 'claude', skillName: where, paths: { binDir: '' } } as TemplateContext, arg !== undefined ? [arg] : undefined);
+    }
     if (!QM_EDITION.dropResolvers.includes(name)) {
       throw new Error(`${where}: unmapped placeholder ${match}; add it to QM_EDITION.dropResolvers or drop its block`);
     }

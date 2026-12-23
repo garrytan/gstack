@@ -1,0 +1,305 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { atomicWriteSync } from '../lib/fs-atomic';
+import { VOICE_PREVIEW_RESULT_CODES, VoicePreviewError, type VoicePreviewResultCode } from '../lib/result-codes-voice-preview';
+import { spawnSync } from '../lib/spawn-sync';
+import { runVoicePreviewDoctor } from '../lib/voice-preview/doctor';
+import { clarifyVoicePreview, followupVoicePreview, runVoicePreview, type VoicePreviewResult } from '../lib/voice-preview/orchestrator';
+import { readPreviewState, redactPreviewSecrets, redactPreviewText, resolvePreviewStateDir, teardownGate } from '../lib/voice-preview/preview-gate';
+
+const USAGE = [
+  'Usage: gstack-voice-preview <run|clarify|followup|doctor> [options]',
+  '',
+  'Subcommands:',
+  '  run       Admit a signed voice envelope, parse intent (with self-correction), build/verify in isolation, and cut over preview',
+  '  clarify   Admit a single bound clarification reply (voice or tap/text) and resume into build',
+  '  followup  Admit a follow-up voice correction, rebuild retaining prior filters, and atomically revoke prior revision',
+  '  doctor    Verify Bun, Node, ffmpeg, browse, Chromium, state root, and OS isolation readiness ($0.00 API spend)',
+  '',
+  'Options:',
+  '  --envelope <file>        Path to signed VoiceEnvelope JSON file',
+  '  --fixture <dir>          Path to fixture app directory containing voice-preview.manifest.json',
+  '  --transcript <text>      Recorded transcript text (with --stt-adapter recorded)',
+  '  --transcript-file <file> Path to UTF-8 transcript file (avoids argv exposure)',
+  '  --audio <file>           Audio file path (verified against envelope audio_sha256)',
+  '  --hmac-key-file <file>   Path to HMAC key file (or set GSTACK_VOICE_HMAC_KEY env var)',
+  '  --state-dir <dir>        Override state directory (default: <state-root>/voice-preview)',
+  '  --stt-adapter <kind>     recorded (default) | local_onnx',
+  '  --access-mode <mode>     private_only | org | people (public is always rejected)',
+  '  --filter <value>         Override active filter value for mobile verification',
+  '  --ttl-ms <ms>            Revision TTL in milliseconds',
+  '  --serve                  Keep isolated preview & gateway alive until SIGINT/SIGTERM (default tears down after verify)',
+  '  --redeem-out <file>      With --serve, write the one-time redeem URL to a 0600 file (never printed to stdout)',
+  '  --local-only             Use local-only preview port publisher (required when no external publisher is wired)',
+  '  --json                   Emit structured JSON envelope on stdout',
+  '  -h, --help               Show help',
+  '',
+  'Exit codes: 0 ok, 1 failed/rejected, 2 usage, 3 refused/public-forbidden/unavailable',
+].join('\n');
+
+const SUBCOMMANDS = new Set(['run', 'clarify', 'followup', 'doctor']);
+const BOOL_FLAGS = new Set(['--json', '--local-only', '--serve', '--help', '-h']);
+const VALUE_FLAGS = new Set([
+  '--envelope', '--fixture', '--transcript', '--transcript-file', '--audio', '--hmac-key-file',
+  '--state-dir', '--stt-adapter', '--access-mode', '--filter', '--ttl-ms', '--redeem-out',
+]);
+const MAX_TEXT_FILE_BYTES = 1024 * 1024;
+
+class CliUsageError extends Error {
+  constructor(message: string) { super(message); this.name = 'CliUsageError'; }
+}
+
+interface ParsedCli { subcommand: string; flags: Map<string, string>; bools: Set<string>; }
+
+function parseArgs(argv: string[]): ParsedCli {
+  const flags = new Map<string, string>();
+  const bools = new Set<string>();
+  const pos: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const raw = argv[i]!;
+    if (BOOL_FLAGS.has(raw)) { bools.add(raw); continue; }
+    const eqIdx = raw.indexOf('=');
+    if (raw.startsWith('--') && eqIdx > 2) {
+      const name = raw.slice(0, eqIdx);
+      const val = raw.slice(eqIdx + 1);
+      if (!VALUE_FLAGS.has(name)) throw new CliUsageError(`unknown option: ${name}`);
+      if (!val) throw new CliUsageError(`missing value for ${name}`);
+      flags.set(name, val);
+      continue;
+    }
+    if (VALUE_FLAGS.has(raw)) {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith('-')) throw new CliUsageError(`missing value for ${raw}`);
+      flags.set(raw, next);
+      i += 1;
+      continue;
+    }
+    if (raw.startsWith('-')) throw new CliUsageError(`unknown option: ${raw.split('=')[0]}`);
+    pos.push(raw);
+  }
+  if (pos.length > 1) throw new CliUsageError(`unexpected argument: ${pos[1]}`);
+  return { subcommand: pos[0] ?? '', flags, bools };
+}
+
+function readBoundedRegularFile(filePath: string, label: string): string {
+  const resolved = path.resolve(filePath);
+  const st = fs.lstatSync(resolved);
+  if (st.isSymbolicLink() || !st.isFile()) throw new CliUsageError(`${label} must be a regular non-symlink file`);
+  if (st.size > MAX_TEXT_FILE_BYTES) throw new CliUsageError(`${label} exceeds ${MAX_TEXT_FILE_BYTES} bytes`);
+  return fs.readFileSync(resolved, 'utf8');
+}
+
+function readHmacKey(flags: Map<string, string>): string {
+  const file = flags.get('--hmac-key-file');
+  if (file) {
+    const val = readBoundedRegularFile(file, '--hmac-key-file').trim();
+    if (!val) throw new CliUsageError('--hmac-key-file is empty');
+    return val;
+  }
+  const envVal = process.env.GSTACK_VOICE_HMAC_KEY?.trim() ?? '';
+  delete process.env.GSTACK_VOICE_HMAC_KEY;
+  if (envVal) return envVal;
+  throw new CliUsageError('missing HMAC key: pass --hmac-key-file <file> or set GSTACK_VOICE_HMAC_KEY');
+}
+
+function detectForbiddenCheckoutRoot(): string | undefined {
+  try {
+    const res = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 3_000 });
+    const root = (res.stdout ?? '').trim();
+    if (res.status === 0 && root && fs.existsSync(root)) return root;
+  } catch { /* ignore */ }
+  return undefined;
+}
+
+function exitCodeForResult(result: VoicePreviewResult): number {
+  if (result.ok) return 0;
+  if (result.code && result.code in VOICE_PREVIEW_RESULT_CODES) {
+    return VOICE_PREVIEW_RESULT_CODES[result.code as VoicePreviewResultCode].exit_code;
+  }
+  return 1;
+}
+
+function sanitizeResult(result: VoicePreviewResult, serveMode: boolean, extraSecrets: readonly string[]): Record<string, unknown> {
+  const { artifact, session, intent, ...rest } = result;
+  const safeArtifact = artifact
+    ? {
+        revision: artifact.revision,
+        previousRevision: artifact.previousRevision,
+        generation: artifact.generation,
+        accessMode: artifact.accessMode,
+        isolationMode: artifact.isolationMode,
+        canaryOk: artifact.canary?.ok ?? null,
+        debugBundlePath: artifact.debugBundlePath,
+        evidenceTier: artifact.evidenceTier,
+        tier2RealPhoneRequired: artifact.tier2RealPhoneRequired,
+        revocationNotice: artifact.revocationNotice,
+      }
+    : undefined;
+  const cloned = {
+    ...rest,
+    mode: serveMode ? 'serve' : 'verify_only',
+    session: session ? structuredClone(session) : undefined,
+    intent: intent ? structuredClone(intent) : undefined,
+    artifact: safeArtifact,
+  };
+  return redactPreviewSecrets(cloned, extraSecrets) as Record<string, unknown>;
+}
+
+async function main(): Promise<void> {
+  let parsed: ParsedCli;
+  try {
+    parsed = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    process.stderr.write(`${redactPreviewText(err instanceof Error ? err.message : String(err))}\n${USAGE}\n`);
+    process.exit(2);
+  }
+
+  const { subcommand, flags, bools } = parsed;
+  const json = bools.has('--json');
+  const wantsHelp = bools.has('--help') || bools.has('-h');
+  if (wantsHelp) {
+    if (subcommand && !SUBCOMMANDS.has(subcommand)) {
+      process.stderr.write(`unknown subcommand: ${subcommand}\n${USAGE}\n`);
+      process.exit(2);
+    }
+    process.stdout.write(`${USAGE}\n`);
+    process.exit(0);
+  }
+  if (!subcommand) {
+    process.stderr.write(`${USAGE}\n`);
+    process.exit(2);
+  }
+  if (!SUBCOMMANDS.has(subcommand)) {
+    process.stderr.write(`unknown subcommand: ${subcommand}\n${USAGE}\n`);
+    process.exit(2);
+  }
+
+  if (subcommand === 'doctor') {
+    const report = runVoicePreviewDoctor({ stateDir: flags.get('--state-dir') });
+    if (json) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    else for (const c of report.checks) process.stdout.write(`[${c.ok ? 'OK' : c.required ? 'FAIL' : 'WARN'}] ${c.name}: ${c.detail}\n`);
+    process.exit(report.ok ? 0 : 1);
+  }
+
+  const envelopeFile = flags.get('--envelope');
+  const fixtureDir = flags.get('--fixture');
+  if (!envelopeFile || !fixtureDir) {
+    process.stderr.write(`--envelope and --fixture are required for ${subcommand}\n`);
+    process.exit(2);
+  }
+
+  let hmacKey = '';
+  try {
+    hmacKey = readHmacKey(flags);
+    const envelope = JSON.parse(readBoundedRegularFile(envelopeFile, '--envelope'));
+    const audioPath = flags.get('--audio') ? path.resolve(flags.get('--audio')!) : undefined;
+    const sttAdapter = flags.get('--stt-adapter') ?? 'recorded';
+    if (sttAdapter !== 'recorded' && sttAdapter !== 'local_onnx') {
+      throw new CliUsageError(`invalid --stt-adapter: ${sttAdapter}`);
+    }
+    const transcriptText = flags.has('--transcript-file')
+      ? readBoundedRegularFile(flags.get('--transcript-file')!, '--transcript-file').trim()
+      : flags.get('--transcript');
+    const ttlRaw = flags.get('--ttl-ms');
+    const ttlMs = ttlRaw !== undefined ? Number(ttlRaw) : undefined;
+    if (ttlRaw !== undefined && (!Number.isFinite(ttlMs) || ttlMs! <= 0)) {
+      throw new CliUsageError(`invalid --ttl-ms: ${ttlRaw}`);
+    }
+    const serveMode = bools.has('--serve');
+    const redeemOut = flags.get('--redeem-out');
+    if (redeemOut && !serveMode) throw new CliUsageError('--redeem-out requires --serve');
+    if (redeemOut) {
+      const parentDir = path.dirname(path.resolve(redeemOut));
+      let parentSt: fs.Stats;
+      try {
+        parentSt = fs.lstatSync(parentDir);
+      } catch {
+        throw new CliUsageError(`--redeem-out parent directory does not exist: ${parentDir}`);
+      }
+      if (parentSt.isSymbolicLink() || !parentSt.isDirectory()) {
+        throw new CliUsageError(`--redeem-out parent must be a real non-symlink directory: ${parentDir}`);
+      }
+    }
+
+    const fn = subcommand === 'run' ? runVoicePreview : subcommand === 'clarify' ? clarifyVoicePreview : followupVoicePreview;
+    const stateDir = flags.get('--state-dir');
+    const result = await fn({
+      envelope,
+      hmacKey,
+      fixtureSourceDir: path.resolve(fixtureDir),
+      stateDir,
+      audioPath,
+      sttAdapter,
+      recordedFixture: transcriptText !== undefined ? { transcript: transcriptText } : undefined,
+      accessMode: flags.get('--access-mode') ?? 'people',
+      filterValue: flags.get('--filter'),
+      ttlMs,
+      localOnly: bools.has('--local-only'),
+      keepAlive: serveMode,
+      forbiddenCheckoutRoot: detectForbiddenCheckoutRoot(),
+    });
+
+    const resolvedState = resolvePreviewStateDir(stateDir);
+    const tokenVal = result.artifact?.redeemUrl ? (new URL(result.artifact.redeemUrl).searchParams.get('token') ?? '') : '';
+    const extraSecrets = [hmacKey, ...(tokenVal ? [tokenVal] : [])];
+    try {
+      if (serveMode && result.ok && result.artifact && redeemOut) {
+        atomicWriteSync(path.resolve(redeemOut), `${result.artifact.redeemUrl}\n`, { mode: 0o600 });
+      }
+      const out = sanitizeResult(result, serveMode, extraSecrets);
+      if (json) {
+        process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+      } else {
+        const detail = result.ok ? '' : ` code=${result.code ?? 'ERROR'} reason=${result.reason ?? ''}`;
+        process.stdout.write(redactPreviewText(`status=${result.status} ok=${result.ok} builds=${result.buildsLaunched}${detail}\n`, extraSecrets));
+      }
+    } catch (postServeErr) {
+      if (serveMode && result.ok && result.artifact) {
+        try {
+          if (readPreviewState(resolvedState).activeRev === result.artifact.revision) {
+            await teardownGate({ stateDir: resolvedState, localOnly: bools.has('--local-only') });
+          }
+        } catch { /* ignore */ }
+        try { await result.artifact.cleanup(); } catch { /* ignore */ }
+      }
+      throw postServeErr;
+    }
+    if (serveMode && result.ok && result.artifact) {
+      const ownedRev = result.artifact.revision;
+      let stopping = false;
+      const shutdown = async () => {
+        if (stopping) return;
+        stopping = true;
+        try {
+          if (readPreviewState(resolvedState).activeRev === ownedRev) {
+            await teardownGate({ stateDir: resolvedState, localOnly: bools.has('--local-only') });
+          }
+        } catch { /* ignore */ }
+        await result.artifact!.cleanup();
+        process.exit(0);
+      };
+      process.on('SIGINT', () => { void shutdown(); });
+      process.on('SIGTERM', () => { void shutdown(); });
+      return;
+    }
+    process.exit(exitCodeForResult(result));
+  } catch (err) {
+    const secrets = hmacKey ? [hmacKey] : [];
+    const msg = redactPreviewText(err instanceof Error ? err.message : String(err), secrets);
+    if (err instanceof CliUsageError) {
+      process.stderr.write(`${msg}\n`);
+      process.exit(2);
+    }
+    if (err instanceof VoicePreviewError) {
+      if (json) process.stdout.write(`${JSON.stringify(redactPreviewSecrets(err.toEnvelope(), secrets))}\n`);
+      else process.stderr.write(`${msg}\n`);
+      process.exit(err.exitCode);
+    }
+    if (json) process.stdout.write(`${JSON.stringify({ schema_version: 1, ok: false, error: msg })}\n`);
+    else process.stderr.write(`${msg}\n`);
+    process.exit(1);
+  }
+}
+
+main();

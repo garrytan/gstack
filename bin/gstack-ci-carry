@@ -85,6 +85,9 @@ const interval = Number(flag('--interval') ?? '60');
 if (!(timeout >= 0 && timeout <= 21_600) || !(interval >= 1 && interval <= 600)) usage('--timeout is 0-21600 seconds and --interval 1-600');
 const profile = check.profiles[profiles[0]!];
 if (!profile) usage(`${profiles[0]} is not a run_profiles name on origin/${base}`);
-const w = await waitForRun(check.deps, { workflow: profile!.workflow, events: profile!.events, head, also: treeTwins(check.deps, head, tree), timeoutMs: timeout * 1000, intervalMs: interval * 1000, sleep: ms => Bun.sleep(ms), clock: Date.now });
+let also: string[];
+try { also = treeTwins(check.deps, head, tree, true); }
+catch (e) { out(`CI_WAIT: none (ancestors_error: ${String((e as Error)?.message ?? e).slice(0, 200)})`); process.exit(3); }
+const w = await waitForRun(check.deps, { workflow: profile!.workflow, events: profile!.events, head, also, timeoutMs: timeout * 1000, intervalMs: interval * 1000, sleep: ms => Bun.sleep(ms), clock: Date.now });
 out(`CI_WAIT: ${w.state} ${profiles[0]} ${'run' in w ? `run=${w.run.id}/${w.run.run_attempt}${w.state === 'red' ? ` failing=${w.failing.join(',') || '-'}` : ''}` : w.reason}`);
 process.exit(w.state === 'green' ? find() : w.state === 'red' ? 1 : 3);

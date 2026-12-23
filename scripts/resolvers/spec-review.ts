@@ -27,7 +27,7 @@ Never skip sections or the terminal report. Do not invent a question merely beca
 function generateOfficeHoursSpecReviewLoop(host: string): string {
   return `## Spec Review Loop
 
-Run an adversarial review before presenting the final document to the user.
+Run an independent review before presenting the final document to the user.
 Follow the calling workflow's approval steps.
 The reviewer's saved JSON is the complete verdict. A prose summary is not a second
 finding inventory: the report helper preserves every problem/remedy and counts the
@@ -153,7 +153,7 @@ export function generateSpecReviewLoop(_ctx: TemplateContext): string {
   const ceo = _ctx.skillName === 'plan-ceo-review';
   return `${ceo ? '####' : '##'} Spec Review Loop
 
-Run an adversarial review before presenting the final document to the user.
+Run an independent review before presenting the final document to the user.
 ${ceo ? 'Use 0D for any new or reopened amendment discovered by the reviewer. The later 0H approval approves only the completed working plan and CEO summary, not unresolved amendments.' : "Follow the calling workflow's approval steps."}
 
 **Step 1: Dispatch reviewer subagent**
@@ -226,7 +226,7 @@ If the reviewer fails, report that limit and continue after recording the outcom
 if a required save fails, stop before claiming completion.` : `After the loop completes (PASS, max iterations, or convergence guard):
 
 1. Tell the user the result — summary by default:
-   "Your doc survived N rounds of adversarial review. M issues caught and fixed.
+   "Your doc survived N rounds of review. M issues caught and fixed.
    Quality score: X/10."
    If they ask "what did the reviewer find?", show the full reviewer output.
 

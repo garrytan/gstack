@@ -55,7 +55,7 @@ DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome
 ```bash
 ~/.claude/skills/gstack/bin/gstack-skill-end --skill SKILL_NAME --outcome OUTCOME --session-id ID --tel-start TS --used-browse YN --error-message "E" --failed-step "S" --exit-reason R --invoked I --model-family F --checks C 2>/dev/null || true
 ```
-- Ask one decision per `AskUserQuestion`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`;Full:~/.claude/skills/gstack/references/preamble-full.md
+- Ask one decision per `AskUserQuestion`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`;Recoverable:undo harm?,unknown!=reversible,keep controls;Full:~/.claude/skills/gstack/references/preamble-full.md
 
 ## Route first
 
@@ -126,6 +126,7 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 - User asks to run the checks, make the tests pass, "check my work" while building → invoke `/build-check`
 - User asks to ship, push, create a PR, "let's land this", "send it" → invoke `/gstack-ship` (deploying is `/land-and-deploy`, below)
 - User asks for a read-only ship queue, version queue, or landing status dashboard → invoke `/landing-report`
+- Explicit `/merge-queue` only (opt-in)
 - User asks to plan or run capped migration slices for a large rewrite → invoke `/port`
 - User asks to merge + deploy + verify as one flow → tell them to type `/land-and-deploy`; never merge or deploy by hand
 - User asks to rebase or revive an old PR, "modernize this PR", whether a stale PR is still worth landing → tell them to type `/modernize`
@@ -156,6 +157,7 @@ Generic “second opinion”, “outside review”, or “cross-model review” 
 - User asks to tune question sensitivity, "stop asking me that" → invoke `/plan-tune`
 - User asks to mock external APIs, test webhooks, or build local service fakes → invoke `/digital-twin`
 - User asks why CI is slow, or to audit GitHub Actions speed, runner spend, cache, or concurrency → invoke `/ci-audit`
+- User asks what checks, workflows, hooks, rules, or instructions can be safely simplified or removed (ranked by cost, unique harm prevented, and rollback) → invoke `/complexity-killer`
 - User asks to set up, install, or connect gbrain → invoke `/setup-gbrain`
 - User asks to sync, refresh, or reindex the repo into gbrain → invoke `/sync-gbrain`
 - User asks for code quality dashboard, "health check" → invoke `/health`

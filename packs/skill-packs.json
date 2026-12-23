@@ -61,6 +61,7 @@
         "gstack-upgrade",
         "land-and-deploy",
         "landing-report",
+        "merge-queue",
         "modernize",
         "setup-deploy"
       ]
@@ -72,6 +73,7 @@
         "benchmark-models",
         "captain",
         "ci-audit",
+        "complexity-killer",
         "context-restore",
         "context-save",
         "eval-plan",

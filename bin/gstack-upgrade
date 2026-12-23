@@ -58,6 +58,13 @@ case "${1:-}" in
   -h|--help) sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "gstack-upgrade: unknown argument '$1'" >&2; exit 2 ;;
 esac
+if [ "$CHECK" -eq 0 ] && [ -r "$ROOT/bin/gstack-lab-env.sh" ]; then
+  . "$ROOT/bin/gstack-lab-env.sh"
+  if gstack_lab_active; then
+    echo "UPGRADE_REFUSED: refusing to fast-forward or reinstall gstack while GSTACK_LAB_ACTIVE is set; roll back to stable (unset GSTACK_LAB_ACTIVE) first" >&2
+    exit 3
+  fi
+fi
 
 # upg_tel <upgrade_error> [from_version] — one upgrade_completed telemetry event
 # (docs/privacy.md), sent only when the user's telemetry setting allows it and
@@ -95,7 +102,10 @@ R="user ran gstack-upgrade"
 INSTALLED=$(head -1 "$ROOT/VERSION")
 BRANCH=$(git -C "$ROOT" symbolic-ref -q --short HEAD) \
   || refuse "HEAD is detached at $(git -C "$ROOT" rev-parse --short HEAD) (a pinned revision)" "git -C $ROOT checkout <default branch>, then re-run"
-DEFAULT=$(_receipted_git open gstack-upgrade "${HOST:-unknown}" gstack-self-update-pull "$R" bounded git -C "$ROOT" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p' | head -1)
+LS_OUT=$(_receipted_git open gstack-upgrade "${HOST:-unknown}" gstack-self-update-pull "$R" bounded git -C "$ROOT" ls-remote --symref origin HEAD refs/heads/stable 2>/dev/null)
+DEFAULT=$(printf '%s\n' "$LS_OUT" | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p' | head -1)
+DEFAULT_SHA=$(printf '%s\n' "$LS_OUT" | awk '$2 == "HEAD" { print $1; exit }')
+STABLE_SHA=$(printf '%s\n' "$LS_OUT" | awk '$2 == "refs/heads/stable" { print $1; exit }')
 [ -n "$DEFAULT" ] || fetch_failed "git ls-remote origin HEAD failed"
 [ "$BRANCH" = "$DEFAULT" ] || refuse "on branch $BRANCH, not the remote default branch $DEFAULT (a pin)" "git -C $ROOT checkout $DEFAULT, then re-run"
 # Channel (bin/gstack-update-channel.sh, docs/releases.md): a team install
@@ -106,19 +116,27 @@ DEFAULT=$(_receipted_git open gstack-upgrade "${HOST:-unknown}" gstack-self-upda
 . "$ROOT/bin/gstack-update-channel.sh" 2>/dev/null || gstack_update_channel() { echo main; }
 CHANNEL=$(gstack_update_channel "$ROOT" 2>/dev/null) || CHANNEL=main
 FOLLOW=$DEFAULT
+EXPECTED_SHA="$DEFAULT_SHA"
 if [ "$CHANNEL" = stable ]; then
-  if _receipted_git open gstack-upgrade "${HOST:-unknown}" gstack-self-update-pull "$R" bounded git -C "$ROOT" fetch --quiet origin stable 2>/dev/null; then
-    FOLLOW=stable
-    echo "gstack-upgrade: channel stable (the weekly release; gstack-config set update_channel main follows every merge)" >&2
-  elif _LSR=$(_receipted_git open gstack-upgrade "${HOST:-unknown}" gstack-self-update-pull "$R" bounded git -C "$ROOT" ls-remote origin refs/heads/stable 2>/dev/null) && [ -z "$_LSR" ]; then
-    echo "gstack-upgrade: channel stable has no release on origin yet; following $DEFAULT until the first weekly release is cut" >&2
+  if [ -n "$STABLE_SHA" ]; then
+    if _receipted_git open gstack-upgrade "${HOST:-unknown}" gstack-self-update-pull "$R" bounded git -C "$ROOT" fetch --quiet origin stable 2>/dev/null; then
+      FOLLOW=stable
+      EXPECTED_SHA="$STABLE_SHA"
+      echo "gstack-upgrade: channel stable (the weekly release; gstack-config set update_channel main follows every merge)" >&2
+    else
+      fetch_failed "git fetch origin stable failed"
+    fi
   else
-    fetch_failed "git fetch origin stable failed"
+    echo "gstack-upgrade: channel stable has no release on origin yet; following $DEFAULT until the first weekly release is cut" >&2
   fi
 fi
 [ "$FOLLOW" = stable ] || _receipted_git open gstack-upgrade "${HOST:-unknown}" gstack-self-update-pull "$R" bounded git -C "$ROOT" fetch --quiet origin "$DEFAULT" 2>/dev/null || fetch_failed "git fetch origin $DEFAULT failed"
-INCOMING=$(git -C "$ROOT" rev-parse FETCH_HEAD)
-REMOTE_VER=$(git -C "$ROOT" show FETCH_HEAD:VERSION 2>/dev/null | head -1)
+if [ -n "$EXPECTED_SHA" ] && git -C "$ROOT" cat-file -e "$EXPECTED_SHA^{commit}" 2>/dev/null; then
+  INCOMING="$EXPECTED_SHA"
+else
+  INCOMING=$(git -C "$ROOT" rev-parse FETCH_HEAD)
+fi
+REMOTE_VER=$(git -C "$ROOT" show "$INCOMING:VERSION" 2>/dev/null | head -1)
 PENDING="$(git -C "$ROOT" rev-parse --absolute-git-dir)/gstack-upgrade.pending"
 CAPY=0
 [ -f "$(git -C "$ROOT" rev-parse --absolute-git-dir)/gstack-capy-install.state" ] && [ -x "$ROOT/bin/gstack-capy-install" ] && CAPY=1
@@ -208,8 +226,8 @@ ver_le() {
     _vl_i=$((_vl_i + 1))
   done
 }
-if [ "$INCOMING" = "$(git -C "$ROOT" rev-parse HEAD)" ] || git -C "$ROOT" merge-base --is-ancestor FETCH_HEAD HEAD 2>/dev/null \
-  || { [ "$FOLLOW" = stable ] && ! git -C "$ROOT" merge-base --is-ancestor HEAD FETCH_HEAD 2>/dev/null && [ -n "$REMOTE_VER" ] && ver_le "$REMOTE_VER" "$INSTALLED"; }; then
+if [ "$INCOMING" = "$(git -C "$ROOT" rev-parse HEAD)" ] || git -C "$ROOT" merge-base --is-ancestor "$INCOMING" HEAD 2>/dev/null \
+  || { [ "$FOLLOW" = stable ] && ! git -C "$ROOT" merge-base --is-ancestor HEAD "$INCOMING" 2>/dev/null && [ -n "$REMOTE_VER" ] && ver_le "$REMOTE_VER" "$INSTALLED"; }; then
   if [ -f "$PENDING" ]; then
     echo "gstack-upgrade: current $INSTALLED; reinstall pending from $(head -1 "$PENDING")"
     [ "$CHECK" -eq 1 ] && exit 1
@@ -220,7 +238,7 @@ if [ "$INCOMING" = "$(git -C "$ROOT" rev-parse HEAD)" ] || git -C "$ROOT" merge-
   certify
 fi
 if [ "$CHECK" -eq 1 ]; then
-  echo "gstack-upgrade: behind $INSTALLED -> ${REMOTE_VER:-unknown} ($(git -C "$ROOT" rev-list --count HEAD..FETCH_HEAD 2>/dev/null || echo '?') commits)"
+  echo "gstack-upgrade: behind $INSTALLED -> ${REMOTE_VER:-unknown} ($(git -C "$ROOT" rev-list --count "HEAD..$INCOMING" 2>/dev/null || echo '?') commits)"
   exit 1
 fi
 
@@ -262,10 +280,10 @@ DIRTY=$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null | cut
 ROUTER_RENDERED=0
 [ "$DIRTY" = SKILL.md ] && router_is_rendered && ROUTER_RENDERED=1 DIRTY=""
 [ -z "$DIRTY" ] || refuse "tracked files changed: $DIRTY" "commit or move those changes (git -C $ROOT status --short), then re-run"
-if ! git -C "$ROOT" merge-base --is-ancestor HEAD FETCH_HEAD 2>/dev/null; then
+if ! git -C "$ROOT" merge-base --is-ancestor HEAD "$INCOMING" 2>/dev/null; then
   _receipted_git open gstack-upgrade "${HOST:-unknown}" gstack-self-update-pull "$R" git -C "$ROOT" fetch --quiet --unshallow origin "$FOLLOW" 2>/dev/null || true
-  git -C "$ROOT" merge-base --is-ancestor HEAD FETCH_HEAD 2>/dev/null \
-    || refuse "diverged: $(git -C "$ROOT" rev-list --count FETCH_HEAD..HEAD 2>/dev/null || echo '?') local commits are not on origin/$FOLLOW" "git -C $ROOT log --oneline FETCH_HEAD..HEAD shows them; move them to another branch, then re-run"
+  git -C "$ROOT" merge-base --is-ancestor HEAD "$INCOMING" 2>/dev/null \
+    || refuse "diverged: $(git -C "$ROOT" rev-list --count "$INCOMING..HEAD" 2>/dev/null || echo '?') local commits are not on origin/$FOLLOW" "git -C $ROOT log --oneline $INCOMING..HEAD shows them; move them to another branch, then re-run"
 fi
 # Workflow leases (bin/gstack-lease): sessions sharing this installation that
 # are alive and not this process's own chain. Moving the checkout under them
@@ -317,7 +335,7 @@ if [ "$ROUTER_RENDERED" -eq 1 ]; then
   router_is_rendered || refuse "tracked files changed: SKILL.md" "commit or move those changes (git -C $ROOT status --short), then re-run"
   git -C "$ROOT" checkout -q -- SKILL.md
 fi
-git -C "$ROOT" merge --ff-only -q FETCH_HEAD 2>/dev/null || {
+git -C "$ROOT" merge --ff-only -q "$INCOMING" 2>/dev/null || {
   [ "$ROUTER_RENDERED" -eq 0 ] || ! git -C "$ROOT" diff --quiet -- SKILL.md || render_router "$ROOT/SKILL.md"
   refuse "git merge --ff-only FETCH_HEAD failed" "git -C $ROOT status, then re-run"
 }

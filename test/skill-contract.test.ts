@@ -1026,7 +1026,7 @@ describe('gstack-skill-contract CLI', () => {
 
 describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown gating', () => {
   const realReviewContract = (): Contract => {
-    const fm = readFrontmatter(path.join(ROOT, 'review', 'SKILL.md')) ?? '';
+    const fm = readFrontmatter(path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'review-before-two-reviewers.md')) ?? '';
     const parsed = parseContract(fm);
     if (!parsed || !('contract' in parsed)) throw new Error('review/SKILL.md has invalid contract');
     return parsed.contract;
@@ -2259,7 +2259,7 @@ describe('small low-risk single-pass inline mode and SCOPE_STATE_MACHINE=unknown
         say('Fix verified and learning recorded.'),
       ];
       fs.writeFileSync(tx, lines.join('\n') + '\n');
-      const res = spawnSync(process.execPath, [BIN, 'check', '--transcript', tx, '--skill', 'review', '--skill-file', path.join(ROOT, 'review', 'SKILL.md'), '--json'], {
+      const res = spawnSync(process.execPath, [BIN, 'check', '--transcript', tx, '--skill', 'review', '--skill-file', path.join(ROOT, 'test', 'fixtures', 'skill-contract', 'review-before-two-reviewers.md'), '--json'], {
         encoding: 'utf8',
         timeout: 30_000,
       });

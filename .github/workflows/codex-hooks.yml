@@ -10,11 +10,16 @@ name: Codex hooks
 on:
   pull_request:
     branches: [main]
+    # Keep lib/skill-route.ts aligned with pregate's cross-platform lane selection
+    # for test/codex-hooks-real-codex.test.ts, alongside all delegated hook entrypoints.
     paths:
       - bin/gstack-settings-hook
+      - bin/gstack-settings-hook-runner.ts
+      - bin/gstack-settings-hook-core.ts
       - hosts/codex/hooks/**
       - hosts/claude/hooks/skill-route-hook.ts
       - hosts/claude/hooks/destructive-guard-hook.ts
+      - hosts/claude/hooks/skill-contract-stop-hook.ts
       - lib/skill-route.ts
       - test/codex-hooks-real-codex.test.ts
       - .github/workflows/codex-hooks.yml
@@ -30,7 +35,7 @@ permissions:
 jobs:
   real-codex:
     name: Real Codex reads gstack's hooks.json
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

@@ -651,6 +651,41 @@ describe('gstack-checks offline and no-remote local-fallback CLI', () => {
     expect(detPy.out).toContain('TRUST untrusted');
     expect(goPy.checks(['run'], { GSTACK_OFFLINE: '1' }).status).toBe(3);
 
+    // 2b. Adding a Glimmer .gts test under a nested vitest package in a trusted Go repo invalidates trust and requires consent before running vitest.
+    const goGts = makeLocalRepo({
+      'go.mod': 'module example.com/gogts\n\ngo 1.21\n',
+      'f.go': 'package gogts\n\nfunc Val() int { return 1 }\n',
+    });
+    expect(goGts.checks(['trust'], { GSTACK_OFFLINE: '1' }).status).toBe(0);
+    write(goGts.work, 'packages/ui/package.json', JSON.stringify({ name: 'ui', devDependencies: { vitest: '^3.2.0' } }) + '\n');
+    write(goGts.work, 'packages/ui/tests/card-test.gts', "import { test } from 'vitest';\ntest('ok', () => {});\n");
+    const detGts = goGts.checks(['detect'], { GSTACK_OFFLINE: '1' });
+    expect(detGts.status, detGts.err).toBe(0);
+    expect(detGts.out).toContain('vitest run (packages/ui)');
+    expect(detGts.out).toContain('TRUST untrusted');
+    expect(goGts.checks(['run'], { GSTACK_OFFLINE: '1' }).status).toBe(3);
+
+    // 2c. A nested unmanaged Ember package under a Go repo does not advertise a phantom node --test runner.
+    const goEmber = makeLocalRepo({
+      'go.mod': 'module example.com/goember\n\ngo 1.21\n',
+      'f.go': 'package goember\n\nfunc Val() int { return 1 }\n',
+      'web/package.json': JSON.stringify({ name: 'web', devDependencies: { 'ember-cli': '^5.12.0' } }) + '\n',
+      'web/tests/unit/foo-test.js': "import { module } from 'qunit';\n",
+    });
+    write(goEmber.work, 'web/tests/unit/foo-test.js', "import { module } from 'qunit';\nmodule('foo');\n");
+    const detEmber = goEmber.checks(['detect'], { GSTACK_OFFLINE: '1' });
+    expect(detEmber.status, detEmber.err).toBe(0);
+    expect(detEmber.out).not.toContain('node --test');
+
+    // 2d. Adding a node:test-importing file inside a nested unmanaged Ember package in a trusted Go repo invalidates trust (matches planRuns precedence).
+    expect(goEmber.checks(['trust'], { GSTACK_OFFLINE: '1' }).status).toBe(0);
+    write(goEmber.work, 'web/tests/unit/run-test.mjs', "import test from 'node:test';\ntest('ok', () => {});\n");
+    const detNodeInEmber = goEmber.checks(['detect'], { GSTACK_OFFLINE: '1' });
+    expect(detNodeInEmber.status, detNodeInEmber.err).toBe(0);
+    expect(detNodeInEmber.out).toContain('node --test {files}');
+    expect(detNodeInEmber.out).toContain('TRUST untrusted');
+    expect(goEmber.checks(['run'], { GSTACK_OFFLINE: '1' }).status).toBe(3);
+
     // 3. Unrelated README edit on local main with no test script and committed failing tests stays UNMAPPED (never READY_LOCAL).
     const readmeMain = makeLocalRepo({
       'package.json': JSON.stringify({ name: 'notest', scripts: { typecheck: 'node -e "process.exit(0)"' } }) + '\n',

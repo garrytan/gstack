@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { JUDGE_MS, CAPTURE_MS } from './helpers/eval-budgets';
 import { SESSION_DRAIN_GRACE_MS } from './helpers/session-runner';
 const source=fs.readFileSync(path.join(import.meta.dir,'skill-e2e-review-army.test.ts'),'utf8');
-async function exercise(scenarios: Array<'success'|'timeout'|'wrong-report'|'browse-error'>, fixturePath = path) {
+async function exercise(scenarios: Array<'success'|'timeout'|'wrong-report'|'one-source'|'no-reader'|'browse-error'>, fixturePath = path) {
   const setups:any[]=[],done:any[]=[],callbacks:any[]=[],rows:any[]=[],calls:any[]=[];
   const files=new Map<string,string>(); let outer=0,index=0;
   const sourceRoot = fixturePath.join(fixturePath.sep, 'source');
@@ -20,9 +20,9 @@ async function exercise(scenarios: Array<'success'|'timeout'|'wrong-report'|'bro
     runSkillTest:async(opts:any)=>{
       calls.push(opts);const scenario=scenarios[index++];
       expect(opts.timeout).toBe(CAPTURE_MS);expect(opts.maxTurns).toBe(20);expect(opts.model).toBeUndefined();
-      expect(opts.prompt).toContain('MULTI-SPECIALIST CONFIRMED');expect(opts.prompt).toContain('SQL injection in an auth controller');
-      files.set(fixturePath.join(opts.workingDirectory,'review-output.md'),scenario==='wrong-report'?'Nothing to discuss.':'The SQL injection permits auth bypass.');
-      return {exitReason:scenario==='timeout'?'timeout':'success',browseErrors:scenario==='browse-error'?['existing browser failure']:[],output:'public response'};
+      expect(opts.prompt).toContain('names every reviewer that reported it: cross-cutting, outside-voice, or both');expect(opts.prompt).toContain('SQL injection in an auth controller');
+      files.set(fixturePath.join(opts.workingDirectory,'review-output.md'),scenario==='wrong-report'?'Nothing to discuss.':scenario==='one-source'?'The SQL injection permits auth bypass (cross-cutting).\nThe outside-voice result was not merged.':'The SQL injection permits auth bypass (cross-cutting, outside-voice).');
+      return {exitReason:scenario==='timeout'?'timeout':'success',browseErrors:scenario==='browse-error'?['existing browser failure']:[],toolCalls:scenario==='no-reader'?[]:[{tool:'Agent',input:{description:'Cross-cutting review',run_in_background:false},output:'NO FINDINGS'}],output:'public response'};
     },
     recordE2E:(_collector:any,name:string,title:string,result:any,extra:any)=>rows.push({name,title,passed:result.exitReason==='success'&&result.browseErrors.length===0,...extra,result}),
   };
@@ -46,6 +46,10 @@ test('Consensus retries keep distinct capture identities and public diagnostics'
 
 test('Consensus semantic failure records false exactly once after the existing assertion',async()=>{
   const x=await exercise(['wrong-report']);expect(x.errors[0]).toBeDefined();expect(x.rows).toHaveLength(1);expect(x.rows[0].passed).toBe(false);
+});
+
+test('Consensus fails when the merged finding names one reviewer or the cross-cutting reviewer never ran',async()=>{
+  const x=await exercise(['one-source','no-reader']);expect(x.errors.every(Boolean)).toBe(true);expect(x.rows.map(r=>r.passed)).toEqual([false,false]);
 });
 
 test('Consensus verdict retains the existing browser-error guard',async()=>{

@@ -14,6 +14,7 @@ import { INTERNAL_ID, redactInternalIds } from '../lib/ruled-notes';
 import { placeRunEntry, prReviewHistory, receiptedRun, runStub } from '../lib/pr-review-history';
 import { extractReceipt, placeReceipt, publicReceiptLeaks, receiptRuns, runId, RUNS_FENCE, sameRun } from '../lib/ship-receipt';
 import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 setDefaultTimeout(90_000);
 const BIN = path.dirname(RELEASE);
@@ -214,7 +215,7 @@ describe('abandon binds its target PR and redacts Capy ids (CAPY-1 qm#3983)', ()
 describe('visibility is read for the --repo a command publishes to (#4868 second-model review)', () => {
   const targetGh = (f: ShipFx) => f.gh([
     'if [ "$1" = repo ]; then case "$*" in *acme/pub*) echo PUBLIC;; *) echo PRIVATE;; esac; exit 0; fi',
-    `if [ "$1" = pr ] && [ "$2" = view ]; then echo '${VIEW_FEAT}'; exit 0; fi`,
+    `if [ "$1" = pr ] && [ "$2" = view ]; then printf '%s\\n' '${VIEW_FEAT}'; exit 0; fi`,
     'exit 0',
   ].join('\n'));
 
@@ -255,7 +256,7 @@ describe('carry normalizes the run and refuses a public receipt that still holds
     const f = fixture(vis);
     const reviewed = f.git('rev-parse', 'HEAD').stdout.trim();
     f.write({ 'test/x.test.ts': "import { expect, test } from 'bun:test';\ntest('x', () => { expect(1).toBe(1); });\n" }); f.commit('test: add x');
-    const body = bodyFile(f, placeReceipt('## Summary\n\nA change.\n', { schema_version: 1, pr: 5, head: reviewed, base: 'main', queue_mode: 'stamp-at-merge', review_loop: LOOP, ...extra } as any));
+    const body = bodyFile(f, placeReceipt('## Summary\n\nA change.\n', { schema_version: 1, pr: 5, head: reviewed, base: 'main', reviews: [LISTED_REVIEW], queue_mode: 'stamp-at-merge', review_loop: LOOP, ...extra } as any));
     return { f, body, carry: () => bin(f, 'gstack-ship-receipt', ['carry', '--body', body]) };
   };
 
@@ -428,7 +429,7 @@ describe('the rendered runs block is scanned before it publishes (GST-4105)', ()
     const f = fixture('PUBLIC');
     const reviewed = f.git('rev-parse', 'HEAD').stdout.trim();
     f.write({ 'test/x.test.ts': "import { expect, test } from 'bun:test';\ntest('x', () => { expect(1).toBe(1); });\n" }); f.commit('test: add x');
-    const body = bodyFile(f, placeReceipt('## Summary\n\nA change.\n\n' + runsBody({ ...handWritten, reason: 'per jam_01abc' }), { schema_version: 1, pr: 5, head: reviewed, base: 'main', queue_mode: 'stamp-at-merge', run: 'ship-2', review_loop: LOOP } as any));
+    const body = bodyFile(f, placeReceipt('## Summary\n\nA change.\n\n' + runsBody({ ...handWritten, reason: 'per jam_01abc' }), { schema_version: 1, pr: 5, head: reviewed, base: 'main', reviews: [LISTED_REVIEW], queue_mode: 'stamp-at-merge', run: 'ship-2', review_loop: LOOP } as any));
     const before = fs.readFileSync(body, 'utf8');
     const r = bin(f, 'gstack-ship-receipt', ['carry', '--body', body]);
     expect([r.status, r.stderr + r.stdout]).toEqual([EXIT.refused, expect.stringContaining(`${RUNS_FENCE}[0].reason (a Capy thread or message id)`)]);

@@ -25,10 +25,12 @@
  * lib/approval-record.ts.
  */
 import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { appendRows, branchExists, buildRow, importAutoplan, locate, readRecord, renderMode, renderRecord, repoVisibility, syncRecord, type RecordError, type StoreLocation } from '../lib/approval-record';
-import { isGstackActor, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, RULED_NOTE_SCOPE, ruledNoteRow, ruledNoteSource, ruledNotes, ruledNoteText } from '../lib/ruled-notes';
+import { isAuthoritativeForChannel } from '../lib/lab-provenance';
+import { isGstackActor, isRedTeamOnlyFinding, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, RULED_NOTE_SCOPE, ruledNoteRow, ruledNoteSource, ruledNotes, ruledNoteText } from '../lib/ruled-notes';
 import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
 import { TEST_LANE_EXCEPTION_SCOPE, testLaneExceptionRow } from '../lib/test-lane-exception';
@@ -194,10 +196,10 @@ function main(argv: string[]): number {
       if (ownerRef !== undefined && !OWNER_REF.test(ownerRef)) return invalid(`--owner-ref is not ${OWNER_REF_SHAPE}`);
       if (ownerRef !== undefined && !(flags['--words'] ?? '').trim()) return invalid('--owner-ref relays the owner\'s ruling, so rule needs --words <the owner\'s exact words>');
       if (ownerRef !== undefined && !(flags['--by'] ?? '').trim()) return invalid('--owner-ref relays the owner\'s ruling, so rule needs --by <the owner>');
-      if (notSecurity && !/:(?:red-team|cross-cutting)$/i.test(finding)) return invalid('--not-security is the owner\'s call on a red-team/cross-cutting finding (path:line:red-team or path:line:cross-cutting); a security, auth or secret finding is security class by its category');
+      if (notSecurity && !isRedTeamOnlyFinding(finding)) return invalid('--not-security is the owner\'s call on a red-team/cross-cutting finding (path:line:red-team or path:line:cross-cutting); a security, auth or secret finding is security class by its category');
       const open = openShipRun(process.cwd());
       if (open && notSecurity) return invalid(`--not-security lifts a red-team finding's redaction, so it is recorded only outside a /ship run: ${open.line}; record it after the run ends`);
-      if (open && ownerRef === undefined) return fail(cmd, { code: 'APPROVAL_RULING_RUN_OPEN', message: `${open.line}, and its own runner cannot rule on the run's findings: relay the owner's ruling with --owner-ref <thread code>:<message id or timestamp> --by <the owner> --words <their exact words>, or record it after the run stops` });
+      if (open && ownerRef === undefined) return fail(cmd, { code: 'APPROVAL_RULING_RUN_OPEN', message: `${open.line}, and its own runner cannot rule on the run's findings: relay the owner's ruling with --owner-ref <thread code>:<message id or timestamp> --by <the owner> --words <their exact words>` });
       const built = buildRow({ ...ruledNoteRow(finding, head.stdout.trim(), reason), words: flags['--words'] ?? '', by: flags['--by'] ?? '', date: flags['--date'], source: ruledNoteSource({ ownerRef, notSecurity }) }, loc.branch);
       if ('code' in built) return fail(cmd, built);
       rows = [built];
@@ -220,8 +222,9 @@ function main(argv: string[]): number {
     } else if (cmd === 'add') {
       if (RULED_NOTE_SCOPE.test(flags['--scope'] ?? '')) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a ruled_note scope is recorded with gstack-approvals rule' });
       if (GATE_DISPOSITION_SCOPE.test(flags['--scope'] ?? '') || (flags['--source'] ?? '').trim() === GATE_SOURCE) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a gate_disposition scope is recorded with gstack-approvals gate' });
+      if (/^autoplan:/i.test((flags['--source'] ?? '').trim())) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'an autoplan: source is reserved for gstack-approvals import --autoplan' });
       if (TEST_LANE_EXCEPTION_SCOPE.test(flags['--scope'] ?? '')) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a test_lane_exception scope is recorded with gstack-approvals lane-exception' });
-      if (/\breview_(round|loop)_grant\b/.test(`${flags['--ask'] ?? ''} ${flags['--scope'] ?? ''}`) || flags['--owner-ref'] !== undefined) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'fix-check and round grants were removed (GST-3562 part 4), so add records no review_loop_grant or review_round_grant row and takes no --owner-ref; a PR at its round cap goes to the lane\'s Captain, who ships it with notes (gstack-approvals rule) or parks it' });
+      if (/\breview_(round|loop)_grant\b/.test(`${flags['--ask'] ?? ''} ${flags['--scope'] ?? ''}`) || flags['--owner-ref'] !== undefined) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'fix-check and round grants were removed (GST-3562 part 4), so add records no review_loop_grant or review_round_grant row and takes no --owner-ref; a PR at a convergence or fixed2 cap stop goes to the lane\'s Captain, who ships it with notes (gstack-approvals rule) or parks it' });
       const built = buildRow({ ask: flags['--ask'] ?? '', words: flags['--words'] ?? '', by: flags['--by'] ?? '', scope: flags['--scope'] ?? '', pending: flags['--pending'], outcome: flags['--outcome'], date: flags['--date'], source: flags['--source'] }, loc.branch);
       if ('code' in built) return fail(cmd, built);
       rows = [built];
@@ -245,7 +248,10 @@ function main(argv: string[]): number {
   }
   if (cmd === 'render' || cmd === 'list') {
     const read = readRecord(loc);
-    if (read.restored) process.stderr.write(`gstack-approvals: read the Drive mirror ${loc.mirror} (no local copy on this machine; gstack-approvals sync restores it)\n`);
+    if (read.restored) {
+      const mirrorPath = loc.mirror ?? (loc.read_also ?? []).find(p => fs.existsSync(p)) ?? 'mirror';
+      process.stderr.write(`gstack-approvals: read the Drive mirror ${mirrorPath} (no local copy on this machine; gstack-approvals sync restores it)\n`);
+    }
     if (cmd === 'list' && json) process.stdout.write(JSON.stringify({ branch: loc.branch, state: read.state, rows: read.rows }) + '\n');
     else if (cmd === 'list') for (const r of read.rows) process.stdout.write(`${r.date} ${r.id} ${r.outcome} ${JSON.stringify(r.ask)} words=${JSON.stringify(r.words)} by=${JSON.stringify(r.by)}\n`);
     else {
@@ -258,7 +264,9 @@ function main(argv: string[]): number {
         return fail(cmd, { code: res.failure.code, message: `${res.failure.message}; on a public or unknown-visibility repository render prints no Plan line until it resolves; fix: ${res.failure.fix}` });
       }
       if (mode === 'redacted') process.stderr.write(`APPROVALS_RENDER: redacted (${bools.has('--redacted') ? '--redacted; ' : ''}repository visibility ${visibility}${bools.has('--full') ? '; --full applies only to a private repository' : ''}); gstack-approvals list shows the full record\n`);
-      process.stdout.write(renderRecord(read, loc, { heading: !bools.has('--no-heading'), mode }));
+      const authRows = read.rows.filter(r => isAuthoritativeForChannel(r, process.env));
+      const renderRead = { ...read, rows: authRows, state: authRows.length ? 'present' as const : (read.state === 'unavailable' ? 'unavailable' as const : 'empty' as const) };
+      process.stdout.write(renderRecord(renderRead, loc, { heading: !bools.has('--no-heading'), mode }));
       if (decl && res) {
         const line = mode === 'redacted' ? publicPlanLine(decl, res) : decl.line;
         const short = !res.ok ? `${res.failure.code} (gstack-approvals plan-check says why)`
@@ -271,17 +279,17 @@ function main(argv: string[]): number {
     return EXIT.ok;
   }
   if (cmd === 'rulings') {
-    const notes = repoRuledNotes(ruledNotes(readRecord(loc).rows), process.cwd());
+    const notes = repoRuledNotes(ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, process.env))), process.cwd());
     process.stdout.write(notes.length ? notes.map(n => `Ruled note: ${ruledNoteText(n)}\n`).join('') : 'RULED_NOTES: none\n');
     return EXIT.ok;
   }
   if (cmd === 'dispositions') {
-    const ds = gateDispositions(readRecord(loc).rows, loc.branch);
+    const ds = gateDispositions(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, process.env)), loc.branch);
     process.stdout.write(ds.length ? ds.map(d => `Gate disposition: ${gateDispositionText(d)}\n`).join('') : 'GATE_DISPOSITIONS: none\n');
     return EXIT.ok;
   }
   if (cmd === 'sync') {
-    const s = syncRecord(loc);
+    const s = syncRecord(loc, process.env);
     process.stdout.write(`APPROVAL_SYNCED: rows=${s.rows} ${recorded(loc)}\n`);
     return s.error ? fail(cmd, s.error) : EXIT.ok;
   }

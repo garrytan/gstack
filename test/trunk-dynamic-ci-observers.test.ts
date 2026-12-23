@@ -1,62 +1,27 @@
 /**
- * Trunk Dynamic CI observers (GST-1400, GST-1847; docs/TESTING_INTERNALS.md).
+ * Permanent zero-observer regression guard for Trunk Dynamic CI (CUT-B1b).
  *
- * Trunk keys its verdicts by workflow file, so every observed workflow carries
- * its own learning-only `trunk-dynamic-ci` job. Each one must stay an observer:
- * same-repository pull requests only, one pinned action, no checkout, no
- * GITHUB_TOKEN scopes, fail-open at step and job level, no outputs, and no job
- * that needs it or reads it. Then a mode change in Trunk's dashboard can never
- * skip, gate or fail a check, and the token never reaches fork pull requests or
- * pull-request code.
+ * The 6 learning-only `trunk-dynamic-ci` observer jobs across free-tests.yml,
+ * windows-smoke.yml, windows-scoped-tests.yml, windows-setup-e2e.yml,
+ * quality-gate.yml, and evals.yml had zero consumers, no outputs, and burned
+ * ~10,000 PR dispatches/14d. Prevent reintroducing them or TRUNK_API_TOKEN in
+ * any workflow under .github/workflows/.
  */
 import { describe, test, expect } from 'bun:test';
-import * as fs from 'fs';
-import * as path from 'path';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const OBSERVED: Record<string, string> = {
-  'free-tests.yml': 'free-suite,macos-named-regressions',
-  'windows-smoke.yml': 'windows-smoke',
-  'windows-scoped-tests.yml': 'windows-scoped-shard',
-  'windows-setup-e2e.yml': 'windows-setup,windows-setup-recovery,held-install-journey,held-install-trial,held-install-later-release',
-  'quality-gate.yml': 'quality',
-  'evals.yml': 'build-image,eval-slices',
-};
-const SECRET_REF = /secrets\s*(?:\.|\[)\s*['"]?[A-Za-z0-9_-]*|toJSON\(\s*secrets\b/gi;
+const WORKFLOWS_DIR = path.join(ROOT, '.github', 'workflows');
 
-describe('Trunk Dynamic CI observers', () => {
-  // Value: protects=the learning-only contract for every observed workflow; fails_when=an observer runs on forks or non-PR events, checks out or runs code, gains token scopes, loses fail-open, exports outputs, names a job its workflow lacks, or any job needs or reads it, or the action is unpinned; seam=.github/workflows/*.yml; no_claim=what Trunk recommends
-  for (const [file, keys] of Object.entries(OBSERVED)) {
-    test(`${file}: observes ${keys} and nothing reads it`, () => {
-      const wf = Bun.YAML.parse(fs.readFileSync(path.join(ROOT, '.github/workflows', file), 'utf8')) as any;
-      expect(Object.keys(wf.on)).toContain('pull_request');
-      const trunk = wf.jobs['trunk-dynamic-ci'];
-      expect(trunk.if).toBe("github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository");
-      expect(trunk['runs-on']).toBe('ubuntu-24.04');
-      expect(trunk.permissions).toEqual({});
-      expect(trunk['continue-on-error']).toBe(true);
-      expect(trunk['timeout-minutes']).toBe(5);
-      expect(trunk.outputs).toBeUndefined();
-      expect(trunk.needs).toBeUndefined();
-      expect(trunk.env).toEqual({ TRUNK_API_TOKEN: '${{ secrets.TRUNK_API_TOKEN }}' });
-      expect(trunk.steps).toHaveLength(1);
-      const [step] = trunk.steps;
-      expect(step.uses).toBe('trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef');
-      expect(step.run).toBeUndefined();
-      expect(step.if).toBe("env.TRUNK_API_TOKEN != ''");
-      expect(step['continue-on-error']).toBe(true);
-      expect(step['timeout-minutes']).toBe(3);
-      expect(step.env).toEqual({ TRUNK_DISABLE_TELEMETRY: 'true' });
-      expect(step.with).toEqual({ token: '${{ env.TRUNK_API_TOKEN }}', 'job-keys': keys, 'github-token': '', 'enable-annotation': 'true' });
-      for (const key of keys.split(',')) expect([key, wf.jobs[key] !== undefined]).toEqual([key, true]);
-      for (const [name, job] of Object.entries(wf.jobs as Record<string, any>).filter(([n]) => n !== 'trunk-dynamic-ci')) {
-        expect([name, [job.needs ?? []].flat().includes('trunk-dynamic-ci')]).toEqual([name, false]);
-        const text = JSON.stringify(job);
-        const mentions = /trunk|dynamic-ci|TRUNK_API_TOKEN/i.test(text);
-        expect([name, mentions]).toEqual([name, false]);
-      }
-      const trunkRefs = (JSON.stringify(wf.jobs).match(SECRET_REF) ?? []).filter(ref => ref === 'secrets.TRUNK_API_TOKEN');
-      expect(trunkRefs).toEqual(['secrets.TRUNK_API_TOKEN']);
-    });
-  }
+describe('Trunk Dynamic CI observers retired', () => {
+  // Value: protects=permanent zero-observer regression guard: prevents reintroducing dead trunk-dynamic-ci jobs, trunk-io/dynamic-ci action, or TRUNK_API_TOKEN; fails_when=any workflow under .github/workflows references trunk-dynamic-ci, trunk-io/dynamic-ci, or TRUNK_API_TOKEN; seam=.github/workflows/*.yml; no_claim=Trunk dashboard settings
+  test('no workflow under .github/workflows carries a trunk-dynamic-ci observer or TRUNK_API_TOKEN', () => {
+    const files = fs.readdirSync(WORKFLOWS_DIR).filter(f => /\.ya?ml$/i.test(f)).sort();
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const content = fs.readFileSync(path.join(WORKFLOWS_DIR, file), 'utf8');
+      expect([file, /trunk-dynamic-ci|trunk-io\/dynamic-ci|TRUNK_API_TOKEN/i.test(content)]).toEqual([file, false]);
+    }
+  });
 });

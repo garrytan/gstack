@@ -37,17 +37,17 @@ describe('/ship review fix loop (#2391)', () => {
   test('rendered section instructs the bounded in-invocation loop', () => {
     const content = fs.readFileSync(path.join(ROOT, 'ship/sections/preflight.md'), 'utf-8').replace(/\s+/g, ' ');
     const review = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf-8').replace(/\s+/g, ' ');
-    expect(review).toContain('**Fixes applied below the cap:** Insert Step 5');
+    expect(review).toContain('**Fixes applied with continuation authorized:** Insert Step 5');
     expectMentions(content, [['without', 'invocation', 'restarting']], 'content');
-    expectMentions(review, [['do not', 'third', 'fixing']], 'review');
+    expectMentions(review, [['do not', 'another', 'fixing']], 'review');
     // The loop re-runs tests AND the review, and only a converged pass continues.
     expectMentions(review, [['before', 'affected', 'pending']], 'review');
-    expect(review).toContain('Every repeat starts before the checklist read and captures a fresh REVIEW_START');
+    expect(review).toContain('Every repeat captures a fresh REVIEW_START');
     expect(review).toContain('**No edits in this pass:** Resolve the required-probe gate below. Only after it clears may you continue to Step 10');
   });
 
   test('the non-convergence stop is a blocker report, not a rerun request', () => {
     const content = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf-8');
-    expect(content).toContain('**Two-round cap reached (`CYCLES >= 2` or cumulative rounds `>= 2` with fixes applied or open blocking findings):** STOP and report recurring findings');
+    expect(content).toContain('**Convergence or cap stop reached (`NEXT: stop` / `PR_ROUND_CAP` on churn, ceiling, or `fixed2` `CYCLES >= 2`):** STOP and report recurring or unresolved findings');
   });
 });

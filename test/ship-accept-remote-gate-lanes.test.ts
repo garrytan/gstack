@@ -39,7 +39,7 @@ function pushed(head: Record<string, string> = { 'src/b.ts': 'export const b = 2
   const f = shipFixture(BASE, head);
   fixtures.push(f);
   world(f);
-  expect(f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'], { GSTACK_SESSION_KIND: 'unattended' }).status).toBe(0);
+  expect((f.markPrompted(), f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'])).status).toBe(0);
   return f;
 }
 function world(f: ShipFx, files: string[] = TESTS): void {
@@ -89,7 +89,7 @@ describe('accept: a cleared remote gate for the identical tree satisfies a lane 
     gate(f);
     f.write({ 'src/b.ts': 'export const b = 3;\n' }); f.commit('a change after the remote gate');
     world(f);
-    expect(f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'], { GSTACK_SESSION_KIND: 'unattended' }).status).toBe(0);
+    expect((f.markPrompted(), f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'])).status).toBe(0);
     const out = accept(f);
     expect(out.status).not.toBe(0);
     expect(lineOf(out.stdout, 'CI_CARRY'), out.stdout).toMatch(/^CI_CARRY: none label=unit \(inventory_failed: .*runs_may_attest: refused/);
@@ -190,7 +190,7 @@ describe('a failed-jobs-only rerun leaves a tree.json with no files (GST-1688)',
     const f = shipFixture(BASE, { 'src/b.ts': 'export const b = 2;\n' });
     fixtures.push(f);
     world(f, []);
-    expect(f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'], { GSTACK_SESSION_KIND: 'unattended' }).status).toBe(0);
+    expect((f.markPrompted(), f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'])).status).toBe(0);
     const out = accept(f);
     expect(out.status).not.toBe(0);
     expect(lineOf(out.stdout, 'CI_CARRY'), out.stdout).toMatch(/^CI_CARRY: none label=unit \(no_tests: run 7's tree\.json lists no test files.*dispatch a fresh full run of free\.yml/);

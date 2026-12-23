@@ -11,6 +11,7 @@ import { CAPTURE_LONG_MS, PTY_MS } from './helpers/eval-budgets';
 import { describeE2ETier } from './helpers/e2e-gate';
 import { runPlanSkillFloorCheck } from './helpers/claude-pty-runner';
 import { FORCING_FLOOR_DEVEX } from './fixtures/forcing-finding-seeds';
+import { DEVEX_STEP0C_DECLARATION, pickDevexStep0CTarget } from './fixtures/devex-floor-target-picker';
 
 const describeE2E = describeE2ETier('gate');
 
@@ -30,6 +31,8 @@ describeE2E('/plan-devex-review AskUserQuestion floor (gate)', () => {
           'No measured turnaround, outputs, or runtime behavior were supplied. Keep predictions and unknowns labeled.',
           "This supplies persona and empathy context only; proposed fixes and scope changes remain undecided. Follow the skill's normal interactive decision workflow for target, magical moment, and remedy choices.",
         ].join(' ').replace(/\s+/g, ' '),
+        pickAssessedSetupChoice: pickDevexStep0CTarget,
+        setupInteractionDeclaration: DEVEX_STEP0C_DECLARATION,
         requestedPlanPath: '/tmp/gstack-test-plan-devex-floor.md',
         // LIVE-REPO CWD: PTY session needs the repo cwd — gstack skill
         // registry + hermetic pre-trusted dir (hermetic-env trustedDirs).

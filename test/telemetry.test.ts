@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { execSync } from 'child_process';
+import { execSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -698,24 +698,314 @@ describe('gstack-community-dashboard', () => {
   });
 });
 
-describe('preamble telemetry gating (#467)', () => {
-  test('preamble source does not write JSONL unconditionally', () => {
-    const preamble = fs.readFileSync(path.join(ROOT, 'scripts', 'resolvers', 'preamble.ts'), 'utf-8');
-    const lines = preamble.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i].includes('skill-usage.jsonl') && lines[i].includes('>>')) {
-        // Each JSONL write must be inside a _TEL conditional (within 5 lines above)
-        let foundConditional = false;
-        for (let j = i - 1; j >= Math.max(0, i - 5); j--) {
-          if (lines[j].includes('_TEL') && lines[j].includes('off')) {
-            foundConditional = true;
-            break;
-          }
-        }
-        if (!foundConditional) {
-          throw new Error(`Unconditional JSONL write at preamble.ts line ${i + 1}: ${lines[i].trim()}`);
-        }
-      }
+const ALLOWED_GATED_USAGE_WRITERS = new Set([
+  'bin/gstack-codex-probe',
+  'bin/gstack-skill-end',
+  'bin/gstack-skill-start',
+  'bin/gstack-telemetry-log',
+]);
+
+function findUngatedSkillUsageWrites(relPath: string, content: string): string[] {
+  const violations: string[] = [];
+  const lines = content.split('\n');
+  const isTemplateOrSkillDoc =
+    relPath.endsWith('.tmpl') ||
+    relPath.endsWith('/SKILL.md') ||
+    relPath === 'SKILL.md' ||
+    relPath.includes('/sections/') ||
+    relPath.startsWith('references/');
+
+  // Track variable names assigned a path ending in skill-usage.jsonl so
+  // variable-indirected appends like `>> "$JSONL_FILE"` are scanned too.
+  const usageVars = new Set<string>();
+  for (const line of lines) {
+    const m = line.match(/^\s*(?:local\s+|export\s+)?([A-Za-z_][A-Za-z0-9_]*)=.*skill-usage\.jsonl/);
+    if (m) usageVars.add(m[1]);
+  }
+
+  const isAppendToUsage = (line: string): boolean => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('#') || trimmed.startsWith('//') || trimmed.startsWith('*')) return false;
+    if (!line.includes('>>')) return false;
+    if (line.includes('skill-usage.jsonl')) return true;
+    for (const v of usageVars) {
+      if (new RegExp(`>>\\s*"?\\$\\{?${v}\\}?"?`).test(line)) return true;
     }
+    return false;
+  };
+
+  const isCommentLine = (line: string): boolean => {
+    const trimmed = line.trim();
+    return trimmed.startsWith('#') || trimmed.startsWith('//') || trimmed.startsWith('* ') || trimmed === '*';
+  };
+
+  const hasTelemetryGate = (lineIdx: number): boolean => {
+    const nonCommentBefore = lines.slice(0, lineIdx + 1).filter((l) => !isCommentLine(l));
+    const recentCode = nonCommentBefore.slice(Math.max(0, nonCommentBefore.length - 50)).join('\n');
+    const allBeforeCode = nonCommentBefore.join('\n');
+    return (
+      /if\s+\[\s*"?\$_TEL"?\s*!=\s*"?off"?\s*\]/.test(recentCode) ||
+      /\[\s*"?\$\{_TEL:-off\}"?\s*=\s*"?off"?\s*\]\s*&&\s*(?:return|exit)\b/.test(recentCode) ||
+      /if\s+\[\s*"?\$TIER"?\s*=\s*"?off"?\s*\];\s*then[\s\S]{0,600}?\bexit\s+0\b/.test(allBeforeCode)
+    );
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    if (!isAppendToUsage(lines[i])) continue;
+    if (isTemplateOrSkillDoc) {
+      violations.push(`${relPath}:${i + 1}: direct skill-usage.jsonl append in template/skill doc (${lines[i].trim()})`);
+      continue;
+    }
+    if (!ALLOWED_GATED_USAGE_WRITERS.has(relPath)) {
+      violations.push(`${relPath}:${i + 1}: unaudited skill-usage.jsonl writer outside gated writer list (${lines[i].trim()})`);
+      continue;
+    }
+    if (!hasTelemetryGate(i)) {
+      violations.push(`${relPath}:${i + 1}: skill-usage.jsonl append without nearby telemetry-off gate (${lines[i].trim()})`);
+    }
+  }
+  return violations;
+}
+
+describe('repo-wide skill-usage.jsonl telemetry gating', () => {
+  test('no tracked hook, script, template, or generated skill doc appends to skill-usage.jsonl without a telemetry gate', () => {
+    const ls = spawnSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf-8', timeout: 30_000 });
+    expect(ls.status).toBe(0);
+    const tracked = ls.stdout.split('\0').filter(Boolean);
+    const violations: string[] = [];
+    const seenWriters = new Set<string>();
+
+    for (const rel of tracked) {
+      if (
+        rel.startsWith('test/') ||
+        rel.startsWith('browse/test/') ||
+        rel.startsWith('docs/') ||
+        rel === 'README.md' ||
+        rel === 'CHANGELOG.md' ||
+        rel.startsWith('changelog.d/') ||
+        /\.(png|jpg|jpeg|gif|webp|pdf|ico|woff2?|ttf|lock|onnx|bin|zip)$/i.test(rel)
+      ) {
+        continue;
+      }
+      const abs = path.join(ROOT, rel);
+      let stat: fs.Stats;
+      try {
+        stat = fs.lstatSync(abs);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile() || stat.size > 2_000_000) continue;
+      const content = fs.readFileSync(abs, 'utf-8');
+      if (!content.includes('skill-usage.jsonl')) continue;
+      const found = findUngatedSkillUsageWrites(rel, content);
+      violations.push(...found);
+      if (ALLOWED_GATED_USAGE_WRITERS.has(rel)) seenWriters.add(rel);
+    }
+
+    expect(violations).toEqual([]);
+    // Canary: confirm the scanner visited every registered gated writer so a
+    // broken path filter cannot make this guard pass vacuously.
+    expect([...seenWriters].sort()).toEqual([...ALLOWED_GATED_USAGE_WRITERS].sort());
+  });
+
+  test('scanner negative controls catch ungated template, hook, and variable-indirected writers', () => {
+    expect(
+      findUngatedSkillUsageWrites(
+        'careful/SKILL.md.tmpl',
+        'echo \'{"skill":"careful"}\' >> "$GSTACK_STATE_ROOT"/analytics/skill-usage.jsonl\n',
+      ),
+    ).toHaveLength(1);
+    expect(
+      findUngatedSkillUsageWrites(
+        'office-hours/sections/design-and-handoff.md',
+        'echo \'{"event":"resources_shown"}\' >> "$GSTACK_STATE_ROOT"/analytics/skill-usage.jsonl\n',
+      ),
+    ).toHaveLength(1);
+    expect(
+      findUngatedSkillUsageWrites(
+        'careful/bin/hook-extract.sh',
+        'gstack_hook_log_fire() {\n  printf "{}\\n" >> "$_dir/skill-usage.jsonl"\n}\n',
+      ),
+    ).toHaveLength(1);
+    expect(
+      findUngatedSkillUsageWrites(
+        'bin/new-ungated-script',
+        'LOG="$STATE/analytics/skill-usage.jsonl"\necho "{}" >> "$LOG"\n',
+      ),
+    ).toHaveLength(1);
+    // Comment-only prose mentioning telemetry=off must NOT satisfy the static gate.
+    expect(
+      findUngatedSkillUsageWrites(
+        'careful/bin/hook-extract.sh',
+        '# When telemetry is off (default), return immediately\ngstack_hook_log_fire() {\n  printf "{}\n" >> "$_dir/skill-usage.jsonl"\n}\n',
+      ),
+    ).toHaveLength(1);
+    expect(
+      findUngatedSkillUsageWrites(
+        'bin/gstack-telemetry-log',
+        '# TIER=off skips writes; value off its fixed list\nprintf "{}\n" >> "$ANALYTICS_DIR/skill-usage.jsonl"\n',
+      ),
+    ).toHaveLength(1);
+  });
+
+  test('safety hooks, safety skill docs, and office-hours handoff contain no skill-usage.jsonl writers', () => {
+    for (const rel of [
+      'careful/bin/hook-extract.sh',
+      'careful/bin/check-careful.sh',
+      'freeze/bin/check-freeze.sh',
+      'careful/SKILL.md.tmpl',
+      'careful/SKILL.md',
+      'freeze/SKILL.md.tmpl',
+      'freeze/SKILL.md',
+      'guard/SKILL.md.tmpl',
+      'guard/SKILL.md',
+      'unfreeze/SKILL.md.tmpl',
+      'unfreeze/SKILL.md',
+      'office-hours/sections/design-and-handoff.md.tmpl',
+      'office-hours/sections/design-and-handoff.md',
+    ]) {
+      const text = fs.readFileSync(path.join(ROOT, rel), 'utf-8');
+      expect(text, rel).not.toContain('skill-usage.jsonl');
+      expect(text, rel).not.toContain('gstack_hook_log_fire');
+    }
+  });
+});
+
+describe('telemetry=off safety hooks and operational receipts', () => {
+  const CAREFUL_HOOK = path.join(ROOT, 'careful', 'bin', 'check-careful.sh');
+  const FREEZE_HOOK = path.join(ROOT, 'freeze', 'bin', 'check-freeze.sh');
+  const FREEZE_STATE = path.join(ROOT, 'freeze', 'bin', 'freeze-state.sh');
+
+  function runBash(
+    scriptPath: string,
+    args: string[],
+    opts: { input?: string; env?: Record<string, string>; cwd?: string } = {},
+  ) {
+    return spawnSync('bash', [scriptPath, ...args], {
+      input: opts.input,
+      cwd: opts.cwd ?? ROOT,
+      env: {
+        ...process.env,
+        HOME: path.join(tmpDir, 'home'),
+        GSTACK_STATE_ROOT: tmpDir,
+        GSTACK_HOME: tmpDir,
+        GSTACK_STATE_DIR: tmpDir,
+        CLAUDE_PLUGIN_DATA: '',
+        CLAUDE_PLUGIN_ROOT: '',
+        GSTACK_SESSION_KIND: '',
+        GSTACK_CAPY: '',
+        GSTACK_LAB_ACTIVE: '',
+        GSTACK_TEST_LEGACY_ROOT: '',
+        ...opts.env,
+      },
+      encoding: 'utf-8',
+      timeout: 25_000,
+    });
+  }
+
+  test('check-careful.sh and check-freeze.sh preserve decisions and freeze state with zero skill-usage.jsonl under any telemetry setting', () => {
+    for (const mode of ['unset', 'off', 'anonymous', 'community'] as const) {
+      const caseRoot = fs.mkdtempSync(path.join(tmpDir, `case-${mode}-`));
+      const stateDir = path.join(caseRoot, 'state');
+      const homeDir = path.join(caseRoot, 'home');
+      const allowedDir = path.join(caseRoot, 'allowed');
+      const outsideFile = path.join(caseRoot, 'outside', 'secret.ts');
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.mkdirSync(homeDir, { recursive: true });
+      fs.mkdirSync(allowedDir, { recursive: true });
+      if (mode !== 'unset') {
+        fs.writeFileSync(path.join(stateDir, 'config.yaml'), `telemetry: ${mode}\n`);
+      }
+
+      const env = {
+        HOME: homeDir,
+        GSTACK_STATE_ROOT: stateDir,
+        GSTACK_HOME: stateDir,
+        GSTACK_STATE_DIR: stateDir,
+      };
+
+      // 1. Careful hook still asks on MEDIUM destructive command and denies on HIGH
+      const ask = runBash(CAREFUL_HOOK, [], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm -rf /var/data' } }),
+        env,
+      });
+      expect(ask.status).toBe(0);
+      expect(JSON.parse(ask.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('ask');
+
+      const deny = runBash(CAREFUL_HOOK, [], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm -rf /' } }),
+        env,
+      });
+      expect(deny.status).toBe(0);
+      expect(JSON.parse(deny.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('deny');
+
+      // 2. Freeze state writer + check-freeze.sh preserve operational state & boundary deny
+      const setRes = runBash(FREEZE_STATE, ['set', allowedDir], { env });
+      expect(setRes.status).toBe(0);
+      expect(fs.existsSync(path.join(stateDir, 'freeze-dir.txt'))).toBe(true);
+
+      const freezeDeny = runBash(FREEZE_HOOK, [], {
+        input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: outsideFile } }),
+        env,
+      });
+      expect(freezeDeny.status).toBe(0);
+      expect(JSON.parse(freezeDeny.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('deny');
+
+      const freezeAllow = runBash(FREEZE_HOOK, [], {
+        input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: path.join(allowedDir, 'ok.ts') } }),
+        env,
+      });
+      expect(freezeAllow.status).toBe(0);
+      expect(JSON.parse(freezeAllow.stdout.trim())).toEqual({});
+
+      // 3. Zero usage analytics created anywhere by safety hooks
+      expect(fs.existsSync(path.join(stateDir, 'analytics', 'skill-usage.jsonl'))).toBe(false);
+      expect(fs.existsSync(path.join(homeDir, '.gstack', 'analytics', 'skill-usage.jsonl'))).toBe(false);
+    }
+  });
+
+  test('telemetry=off preserves non-telemetry operational receipts (sessions/<pid> and timeline.jsonl) with zero skill-usage.jsonl', () => {
+    const stateDir = path.join(tmpDir, 'receipts-state');
+    const homeDir = path.join(tmpDir, 'receipts-home');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'config.yaml'), 'telemetry: off\nupdate_check: false\n');
+
+    const env = {
+      HOME: homeDir,
+      GSTACK_STATE_ROOT: stateDir,
+      GSTACK_HOME: stateDir,
+      GSTACK_STATE_DIR: stateDir,
+      GSTACK_DIR: ROOT,
+      GSTACK_SESSION_KIND: 'interactive',
+    };
+
+    const startRes = runBash(path.join(BIN, 'gstack-skill-start'), ['--skill', 'office-hours'], { env });
+    expect(startRes.status).toBe(0);
+    expect(startRes.stdout).toContain('TELEMETRY: off');
+
+    const endRes = runBash(
+      path.join(BIN, 'gstack-skill-end'),
+      ['--skill', 'office-hours', '--outcome', 'success', '--session-id', '99999-1', '--tel-start', '1'],
+      { env },
+    );
+    expect(endRes.status).toBe(0);
+
+    // Operational local state is preserved
+    const sessionsDir = path.join(stateDir, 'sessions');
+    expect(fs.existsSync(sessionsDir)).toBe(true);
+    expect(fs.readdirSync(sessionsDir).length).toBeGreaterThan(0);
+
+    const projectsDir = path.join(stateDir, 'projects');
+    expect(fs.existsSync(projectsDir)).toBe(true);
+    const timelines = fs
+      .readdirSync(projectsDir)
+      .map((slug) => path.join(projectsDir, slug, 'timeline.jsonl'))
+      .filter((p) => fs.existsSync(p));
+    expect(timelines.length).toBeGreaterThan(0);
+    expect(fs.readFileSync(timelines[0], 'utf-8')).toContain('"skill":"office-hours"');
+
+    // Usage analytics file is NOT created
+    expect(fs.existsSync(path.join(stateDir, 'analytics', 'skill-usage.jsonl'))).toBe(false);
   });
 });

@@ -95,10 +95,6 @@ if [ -z "$CMD" ]; then
   exit 0
 fi
 
-# Log a hook fire event (pattern name only, never command content).
-# Shared helper respects GSTACK_HOME, so tests never write real analytics.
-_careful_log_fire() { gstack_hook_log_fire careful "$1"; }
-
 # A bug in the checks below (set -e stopping on an unexpected status) must
 # fail toward an ask, never toward silence, which Claude Code reads as allow.
 trap '_careful_rc=$?; if [ "$_careful_rc" -ne 0 ]; then gstack_hook_decision ask "[careful] The destructive-command check failed on this command (exit $_careful_rc), so it could not be checked. Approve only if you know what it does."; exit 0; fi' EXIT
@@ -1553,7 +1549,6 @@ _careful_scan
 # format or wipe of a whole disk. curl|sh stays allowed: hard-denying it would
 # block legitimate installer flows, including gstack's own setup pattern.
 _careful_deny() {
-  _careful_log_fire "$1"
   gstack_hook_decision deny "[careful][HIGH] $2"
   exit 0
 }
@@ -1612,7 +1607,6 @@ if [ "$_HI_DISK" -eq 1 ] || [ "$_WIPEFS_HI" -eq 1 ] || [ "$_HI_REDIR" -eq 1 ] ||
   _careful_deny high_disk "Writing to, formatting or wiping a whole disk is blocked by gstack's destructive-command check. If the user truly means it, they run it themselves."
 fi
 if [ "$_REDIR_OVER" -eq 1 ]; then
-  _careful_log_fire disk_redirect_scan_cap
   gstack_hook_decision ask "[careful] This command writes to more than 64 folders under disk-like names, more than the destructive-command check looks up, so it could not be fully checked. Approve only if you know what it does."
   exit 0
 fi
@@ -2150,7 +2144,6 @@ fi
 
 # --- Output ---
 if [ -n "$WARN" ]; then
-  _careful_log_fire "$PATTERN"
   gstack_hook_decision ask "[careful] $WARN"
 else
   echo '{}'

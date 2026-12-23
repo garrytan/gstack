@@ -34,8 +34,8 @@ Its `STOP:` names the route:
 1. **Behavior, tests or build inputs changed:** Prompts/templates count as behavior.
    Insert `5–11.5 → 12–14 → 16` before the pending Step 17. It excludes Step 14.5 (a rebuild
    can change generated docs; compare before stage 3) and Step 15 (`finish` STOPs on an uncommitted
-   non-release file: commit it per Step 15, rerun). Its Step 9 plans with `gstack-review-plan --post-review`
-   (at the cap: a stop for the owner). A STOP naming a scoped-review packet
+   non-release file: commit it per Step 15, rerun). Its Step 9 plans with `gstack-review-plan --post-review`.
+   A STOP naming a scoped-review packet
    instead takes one reader (no round) and `--context-reviewed` rerun; a blocker is this item.
 2. **Only authored docs or release metadata changed:** Keep Step 8's original child
    report and counts. Recheck affected plan items by their recorded verification and
@@ -130,6 +130,8 @@ states its reason and nothing more. Then continue to Step 17.
 ---
 
 ## Step 17: Push
+
+Unattended (`UNATTENDED_SHIP:` echoed): do not push (`gstack-ship-release push` refuses); skip Step 17 and go to Step 18.
 
 **Credential pre-push guard — run before the push:**
 

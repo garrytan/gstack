@@ -30,9 +30,9 @@ Write the text into each printed file with your file-write tool (Claude Code's W
 4. **NO_VERSION:** replaces items 1-3: keep an existing title (the platform title
    piped straight into the file), or write `<plain change>[ (<issue code>)]`; no version prefix.
 5. **Plain title:** run `~/.claude/skills/gstack/bin/gstack-plain-title check --title-file "$TITLE_FILE"`. On
-   `refused=<n>`, rewrite the file's front in everyday words (each `PLAIN_TITLE:` line names the word) and
-   rerun until `ok`, `exempt` or `none`; an existing PR's title is rewritten the same way. Then
-   `gstack-plain-title check --branch "$(git branch --show-current)" --mode warn` and print its last line;
+   `warned=<n>`, rewrite the file's front in everyday words once (each `PLAIN_TITLE:` line names the word), an
+   existing PR's title the same way, then continue: wording never stops the ship. Then
+   `gstack-plain-title check --branch "$(git branch --show-current)"` and print its last line;
    a pushed branch is never renamed.
 
 Save the title file name for Step 19.
@@ -141,11 +141,6 @@ sections here; omit each when empty. References only: never a closing keyword.>
 proof, fixes and blocked/inconclusive/not-run coverage. Never present stale or
 unavailable results as passing.>
 
-## Design Review
-<If design review ran: "Design Review: static (no preview declared). Design-lite: N findings — M auto-fixed, K skipped. AI Slop: clean/N issues." The receipt's `design` field says the same; no rendered /design-review runs inside /gstack-ship yet.>
-<Detector: "clean" | "N findings (rule-id, rule-id)" | "not installed" | "not cached" | "off" — the state the probe printed; rule ids and counts only, finding text and snippets never reach the PR body.>
-<If no frontend files changed: "No frontend files changed — design review skipped.">
-
 ## Eval Results
 <If evals ran: suite names, pass/fail counts, cost dashboard summary. If skipped: "No prompt-related files changed — evals skipped.">
 
@@ -232,7 +227,8 @@ Write the text into each printed file with your file-write tool (Claude Code's W
 
 In a new shell, restore Step 14.5's saved section file path as `DOCS_SECTION_FILE`
 and substitute the printed names. The block deletes both drafts; to change the body,
-write fresh ones.
+write fresh ones. `PROSE:`, `PLAIN_TITLE:` and `PLAIN_BODY:` lines are wording warnings: when they
+name something worth fixing, write fresh drafts once, then publish.
 
 ```bash
 : "${DOCS_SECTION_FILE:?Restore the saved Step 14.5 section file path before composing}"
@@ -240,8 +236,8 @@ PR_BODY_FILE=$(mktemp "${TMPDIR:-/tmp}/gstack-pr-body.XXXXXX") || { echo "ERROR:
 BODY_TOP_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<body-top-file-name>"
 BODY_REST_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<body-rest-file-name>"
 [ -s "$BODY_TOP_FILE" ] && [ -s "$BODY_REST_FILE" ] || { echo "Not composed: $BODY_TOP_FILE or $BODY_REST_FILE is empty, so the body was never written. Write both, then rerun." >&2; exit 1; }
-~/.claude/skills/gstack/bin/gstack-prose-lint "$BODY_TOP_FILE" --sections 'Why,What changed,Blast radius' --gate >&2 || { echo "Not composed: fix what gstack-prose-lint printed above (a PROSE: line is a sentence to rewrite in the draft; a usage line means the draft lost a heading), then rerun." >&2; exit 1; }
-~/.claude/skills/gstack/bin/gstack-plain-title check --body-file "$BODY_TOP_FILE" >&2 || { echo "Not composed: rewrite what the PLAIN_TITLE: and PLAIN_BODY: lines above name (at most three plain lines before the first ## heading, no listed word above the Agent notes section), then rerun." >&2; exit 1; }
+~/.claude/skills/gstack/bin/gstack-prose-lint "$BODY_TOP_FILE" --sections 'Why,What changed,Blast radius' >&2 || { echo "Not composed: gstack-prose-lint did not run (its error is above); repair it, then rerun." >&2; exit 1; }
+~/.claude/skills/gstack/bin/gstack-plain-title check --body-file "$BODY_TOP_FILE" >&2 || { echo "Not composed: gstack-plain-title did not run (its error is above); repair it, then rerun." >&2; exit 1; }
 { awk 1 "$BODY_TOP_FILE" && cat -- "$DOCS_SECTION_FILE" && echo && awk 1 "$BODY_REST_FILE"; } > "$PR_BODY_FILE" || exit 1
 rm "$BODY_TOP_FILE" "$BODY_REST_FILE"
 echo "PR_BODY_FILE: $PR_BODY_FILE"
@@ -254,15 +250,12 @@ per-lane counts (`{"<lane>":{"pass":N,"fail":N,"skip":N}}`) to
 ```bash
 rm .gstack/tmp/review-loop.json 2>/dev/null || true
 NS=$(~/.claude/skills/gstack/bin/gstack-no-stop list | sed -n 's/^NO_STOP_FILE: //p'); [ -s "$NS" ] || NS=
-~/.claude/skills/gstack/bin/gstack-review-scope summary --since "$REVIEW_SINCE" --no-ledger --out .gstack/tmp/review-loop.json &&
-~/.claude/skills/gstack/bin/gstack-ship-receipt write --pr <pr-number> --run <SESSION_ID> --base <base> --gate @.gstack/tmp/ship-gate.json --pregate .gstack/tmp/pregate.json --issues @.gstack/tmp/issues.json --review-loop @.gstack/tmp/review-loop.json --docs @.gstack/tmp/docs-audit.json $([ -s .gstack/tmp/targeted.json ] && echo --review-targeted @.gstack/tmp/targeted.json) $([ -s .gstack/tmp/outside-voice.json ] && echo --outside-voice @.gstack/tmp/outside-voice.json) ${NS:+--no-stop "@$NS"} --body "$PR_BODY_FILE"
+~/.claude/skills/gstack/bin/gstack-review-scope summary --since "$REVIEW_SINCE" --run .gstack/tmp/<SESSION_ID> --out .gstack/tmp/review-loop.json &&
+~/.claude/skills/gstack/bin/gstack-ship-receipt write --pr <pr-number> --run <SESSION_ID> --base <base> --gate @.gstack/tmp/ship-gate.json --pregate .gstack/tmp/pregate.json --issues @.gstack/tmp/issues.json --review-loop @.gstack/tmp/review-loop.json --docs @.gstack/tmp/docs-audit.json $([ -s .gstack/tmp/outside-voice.json ] && echo --outside-voice @.gstack/tmp/outside-voice.json) ${NS:+--no-stop "@$NS"} --body "$PR_BODY_FILE"
 ```
 
 `--outside-voice` binds the record a clean `verify --outside-voice-out` saved (crew/docs/troubleshooting.md#outside-voice-record-withheld).
 
-If write refuses `review_targeted` for a docs claim added after the read, rerun Step 9's plan with `--range-base <its head>
---targeted-ran <its targeted_patch_id>`; on `NEXT: targeted`, run that one reader (`pass`, its voices stage,
-`verify --targeted-out .gstack/tmp/targeted.json`) and write again.
 If write refuses `RECEIPT_DOCS_AUDIT_READ` (Step 14.5 edited a doc the review read), run its one scoped reader without asking:
 it is not a review round and needs no ruling. Give one reader the packet it names, save the clean record it prints the
 shape of outside the worktree, and write again with `--docs-audit-read <record>`; a finding goes to the lane's Captain.
@@ -283,8 +276,8 @@ files under `review_exclude_paths` changed it, which `--docs-post` binds (`REVIE
 The summary reads this branch's review log for the invocation's passes (its
 `REVIEW_LOOP:` line is the one the Pre-Landing Review section carries). Here every
 finding reaches a row through Step 9.4 or Step 11's own row; a blocker still `open` there
-makes write refuse (`RECEIPT_BLOCKER_OPEN`). A run whose readers were collected by
-`gstack-review-dispatch` (ship/DRIVER.md) passes `--run <run dir>` instead. The `&&`
+makes write refuse (`RECEIPT_BLOCKER_OPEN`). `--run` names the directory Step 9's passes wrote
+(ship/DRIVER.md: its run dir); only a plan with no `DISPATCH:` line passes `--no-ledger`. The `&&`
 matters: a summary that refuses (no pass matched `REVIEW_SINCE`) must not let `write`
 record a stale or empty loop file.
 
@@ -341,9 +334,8 @@ Branch on the exit code of either block:
   wrote. One an earlier /gstack-ship run wrote is stale: put the live body (it keeps the run history)
   minus those sections in `$PR_BODY_FILE`. Read the live body again: if it changed, stop and report;
   else rerun the body command with `--replace`. When unsure, keep it and name it in Step 22's report. Then remove `$PR_BODY_FILE` and the title file.
-- **4** nothing was posted, title and body checked in one pass. For each `PLAIN_TITLE:` line, rewrite the
-  title file's front the way it says (Step 18 item 5); for each `PLAIN_BODY:` line, rewrite `$PR_BODY_FILE`
-  the way it says (docs/troubleshooting.md#plain-body-refused). Then rerun the same block.
+- **4** `.gstack/plain-titles.json` is invalid and nothing was posted: fix the key the line names, then rerun the
+  same block (docs/troubleshooting.md#plain-policy-invalid).
 - **1** HIGH finding: BLOCKED — do not publish. Rotate and redact at the source, then
   compose fresh files.
 - **2** MEDIUM findings, printed as `RULE:` lines with a `TOKEN:`. AskUserQuestion per

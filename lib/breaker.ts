@@ -16,6 +16,7 @@
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { resolveConvergencePolicy } from './review-convergence-bridge';
 import { resolveStateRoot, type StateRootEnv } from './state-root';
 
 export const EXIT_OK = 0;
@@ -34,7 +35,7 @@ export type BreakerTripKind = (typeof BREAKER_TRIP_KINDS)[number];
 export type BreakerEnv = StateRootEnv;
 
 export interface BreakerCaps {
-  maxCiRetries: number; maxFixRounds: number; maxMutations: number;
+  maxCiRetries: number; maxFixRounds: number | null; maxMutations: number;
   maxSpendUsd: number | null; deadlineEpoch: number | null;
 }
 export interface BreakerCounts { ciRetries: number; fixRounds: number; mutations: number; spendUsd: number }
@@ -53,7 +54,7 @@ export interface GuardSideEffectResult {
   exitCode: number; line: string; logPath?: string; logError?: string;
 }
 export interface InitBreakerOptions {
-  runId: string; maxCiRetries?: number; maxFixRounds?: number; maxMutations?: number;
+  runId: string; maxCiRetries?: number; maxFixRounds?: number | null; maxMutations?: number;
   maxSpendUsd?: number | null; deadlineEpoch?: number | null; env?: BreakerEnv; nowMs?: number;
 }
 export interface RecordBreakerOptions {
@@ -79,8 +80,18 @@ export interface BreakerStatusResult {
 }
 
 export const DEFAULT_BREAKER_CAPS: Readonly<BreakerCaps> = {
-  maxCiRetries: 3, maxFixRounds: 2, maxMutations: 20, maxSpendUsd: null, deadlineEpoch: null,
+  maxCiRetries: 3, maxFixRounds: null, maxMutations: 20, maxSpendUsd: null, deadlineEpoch: null,
 };
+
+export function defaultMaxFixRounds(env: BreakerEnv = process.env): number | null {
+  return resolveConvergencePolicy(env).defaultMaxFixRounds;
+}
+
+function effectiveMaxFixRounds(capsMaxFixRounds: number | null, env: BreakerEnv): number | null {
+  const policyCap = resolveConvergencePolicy(env).defaultMaxFixRounds;
+  if (capsMaxFixRounds !== null && policyCap !== null) return Math.min(capsMaxFixRounds, policyCap);
+  return capsMaxFixRounds ?? policyCap;
+}
 
 const MAX_HISTORY = 100;
 const LOCK_BUDGET_MS = 2_500;
@@ -320,12 +331,12 @@ export function guardSideEffect(action: string, target: string, opts: GuardSideE
   return result;
 }
 
-function defaultState(runId: string, nowIso: string, caps: Partial<BreakerCaps> = {}): BreakerState {
+function defaultState(runId: string, nowIso: string, caps: Partial<BreakerCaps> = {}, _env: BreakerEnv = process.env): BreakerState {
   return {
     version: 1, runId, createdAt: nowIso, updatedAt: nowIso,
     caps: {
       maxCiRetries: caps.maxCiRetries ?? DEFAULT_BREAKER_CAPS.maxCiRetries,
-      maxFixRounds: caps.maxFixRounds ?? DEFAULT_BREAKER_CAPS.maxFixRounds,
+      maxFixRounds: caps.maxFixRounds !== undefined ? caps.maxFixRounds : null,
       maxMutations: caps.maxMutations ?? DEFAULT_BREAKER_CAPS.maxMutations,
       maxSpendUsd: caps.maxSpendUsd ?? DEFAULT_BREAKER_CAPS.maxSpendUsd,
       deadlineEpoch: caps.deadlineEpoch ?? DEFAULT_BREAKER_CAPS.deadlineEpoch,
@@ -345,7 +356,7 @@ function isValidState(raw: unknown, expectedRunId: string): raw is BreakerState 
   if (!s.caps || typeof s.caps !== 'object' || !s.counts || typeof s.counts !== 'object' || !Array.isArray(s.history)) return false;
   const caps = s.caps as Record<string, unknown>;
   const counts = s.counts as Record<string, unknown>;
-  if (!isNonNegInt(caps.maxCiRetries) || !isNonNegInt(caps.maxFixRounds) || !isNonNegInt(caps.maxMutations)) return false;
+  if (!isNonNegInt(caps.maxCiRetries) || (caps.maxFixRounds !== null && !isNonNegInt(caps.maxFixRounds)) || !isNonNegInt(caps.maxMutations)) return false;
   if (caps.maxSpendUsd !== null && !isNonNegFinite(caps.maxSpendUsd)) return false;
   if (caps.deadlineEpoch !== null && (!isNonNegInt(caps.deadlineEpoch) || caps.deadlineEpoch <= 0)) return false;
   if (!isNonNegInt(counts.ciRetries) || !isNonNegInt(counts.fixRounds) || !isNonNegInt(counts.mutations) || !isNonNegFinite(counts.spendUsd)) return false;
@@ -394,8 +405,9 @@ function evaluateLimits(state: BreakerState, env: BreakerEnv, nowMs: number, cus
   if (state.counts.ciRetries > state.caps.maxCiRetries) {
     return { kind: 'ci-retry', count: state.counts.ciRetries, max: state.caps.maxCiRetries, reason: sanitizeReason(customReason || 'CI retry cap exceeded'), trippedAt };
   }
-  if (state.counts.fixRounds > state.caps.maxFixRounds) {
-    return { kind: 'fix-round', count: state.counts.fixRounds, max: state.caps.maxFixRounds, reason: sanitizeReason(customReason || 'fix round cap exceeded'), trippedAt };
+  const maxFixRounds = effectiveMaxFixRounds(state.caps.maxFixRounds, env);
+  if (maxFixRounds !== null && state.counts.fixRounds > maxFixRounds) {
+    return { kind: 'fix-round', count: state.counts.fixRounds, max: maxFixRounds, reason: sanitizeReason(customReason || 'fix round cap exceeded'), trippedAt };
   }
   if (state.counts.mutations > state.caps.maxMutations) {
     return { kind: 'mutation', count: state.counts.mutations, max: state.caps.maxMutations, reason: sanitizeReason(customReason || 'mutation cap exceeded'), trippedAt };
@@ -419,7 +431,7 @@ export function formatOkLine(state: BreakerState, env: BreakerEnv, initialized =
   const parts = [
     'BREAKER: ok', `run=${state.runId}`, ...(initialized ? ['initialized=true'] : []),
     `ci_retry=${state.counts.ciRetries}/${state.caps.maxCiRetries}`,
-    `fix_round=${state.counts.fixRounds}/${state.caps.maxFixRounds}`,
+    `fix_round=${state.counts.fixRounds}/${effectiveMaxFixRounds(state.caps.maxFixRounds, env) ?? 'unbounded'}`,
     `mutation=${state.counts.mutations}/${state.caps.maxMutations}`,
   ];
   if (state.caps.maxSpendUsd !== null) parts.push(`spend=${formatUsd(state.counts.spendUsd)}/${state.caps.maxSpendUsd}`);
@@ -456,7 +468,9 @@ export function initBreaker(opts: InitBreakerOptions): BreakerEvalResult {
     }
   }
   const nextCi = opts.maxCiRetries !== undefined ? assertNonNegInt(opts.maxCiRetries, 'maxCiRetries') : undefined;
-  const nextFix = opts.maxFixRounds !== undefined ? assertNonNegInt(opts.maxFixRounds, 'maxFixRounds') : undefined;
+  const nextFix = opts.maxFixRounds !== undefined
+    ? (opts.maxFixRounds === null ? null : assertNonNegInt(opts.maxFixRounds, 'maxFixRounds'))
+    : undefined;
   const nextMut = opts.maxMutations !== undefined ? assertNonNegInt(opts.maxMutations, 'maxMutations') : undefined;
   const nextSpend = opts.maxSpendUsd !== undefined
     ? (opts.maxSpendUsd === null ? null : assertNonNegFinite(opts.maxSpendUsd, 'maxSpendUsd'))
@@ -471,7 +485,7 @@ export function initBreaker(opts: InitBreakerOptions): BreakerEvalResult {
       if (state.tripped) return trippedResult(state.tripped, state, filePath);
       state.caps = {
         maxCiRetries: nextCi ?? state.caps.maxCiRetries,
-        maxFixRounds: nextFix ?? state.caps.maxFixRounds,
+        maxFixRounds: nextFix !== undefined ? nextFix : state.caps.maxFixRounds,
         maxMutations: nextMut ?? state.caps.maxMutations,
         maxSpendUsd: nextSpend !== undefined ? nextSpend : state.caps.maxSpendUsd,
         deadlineEpoch: explicitDeadline !== undefined ? explicitDeadline : state.caps.deadlineEpoch,
@@ -488,11 +502,11 @@ export function initBreaker(opts: InitBreakerOptions): BreakerEvalResult {
     }
     const state = defaultState(runId, nowIso, {
       maxCiRetries: nextCi ?? DEFAULT_BREAKER_CAPS.maxCiRetries,
-      maxFixRounds: nextFix ?? DEFAULT_BREAKER_CAPS.maxFixRounds,
+      maxFixRounds: nextFix !== undefined ? nextFix : null,
       maxMutations: nextMut ?? DEFAULT_BREAKER_CAPS.maxMutations,
       maxSpendUsd: nextSpend !== undefined ? nextSpend : null,
       deadlineEpoch: explicitDeadline !== undefined ? explicitDeadline : null,
-    });
+    }, env);
     const trip = evaluateLimits(state, env, nowMs);
     if (trip) {
       state.tripped = trip;
@@ -520,7 +534,7 @@ export function recordBreaker(opts: RecordBreakerOptions): BreakerEvalResult {
   return withFileLock(filePath, () => {
     const existing = readState(filePath, runId);
     if (existing.kind === 'corrupt') return corruptResult(filePath, existing.reason);
-    const state = existing.kind === 'ok' ? existing.state : defaultState(runId, nowIso);
+    const state = existing.kind === 'ok' ? existing.state : defaultState(runId, nowIso, {}, env);
     if (state.tripped) return trippedResult(state.tripped, state, filePath);
 
     const preTrip = evaluateLimits(state, env, nowMs, opts.reason);
@@ -563,7 +577,7 @@ export function tripBreaker(opts: TripBreakerOptions): BreakerEvalResult {
   return withFileLock(filePath, () => {
     const existing = readState(filePath, runId);
     if (existing.kind === 'corrupt') return corruptResult(filePath, existing.reason);
-    const state = existing.kind === 'ok' ? existing.state : defaultState(runId, nowIso);
+    const state = existing.kind === 'ok' ? existing.state : defaultState(runId, nowIso, {}, env);
     if (!state.tripped) {
       const reason = sanitizeReason(opts.reason || 'manually tripped');
       state.tripped = { kind, count: 1, max: 0, reason, trippedAt: nowIso };
@@ -587,7 +601,7 @@ export function checkBreaker(opts: CheckBreakerOptions): BreakerEvalResult {
   const evalLocked = (): BreakerEvalResult => {
     const existing = readState(filePath, runId);
     if (existing.kind === 'corrupt') return corruptResult(filePath, existing.reason);
-    const state = existing.kind === 'ok' ? existing.state : defaultState(runId, nowIso);
+    const state = existing.kind === 'ok' ? existing.state : defaultState(runId, nowIso, {}, env);
     const trip = evaluateLimits(state, env, nowMs);
     if (trip) {
       if (!state.tripped) {
@@ -607,7 +621,7 @@ export function checkBreaker(opts: CheckBreakerOptions): BreakerEvalResult {
   if (fs.existsSync(filePath)) return withFileLock(filePath, evalLocked);
   const probe = readState(filePath, runId);
   if (probe.kind === 'corrupt') return corruptResult(filePath, probe.reason);
-  const temp = defaultState(runId, nowIso);
+  const temp = defaultState(runId, nowIso, {}, env);
   if (evaluateLimits(temp, env, nowMs)) return withFileLock(filePath, evalLocked);
   return evalLocked();
 }
@@ -632,13 +646,13 @@ export function statusBreaker(opts: StatusBreakerOptions): BreakerStatusResult {
     };
   }
   const exists = existing.kind === 'ok';
-  const state = exists ? existing.state : defaultState(runId, new Date(nowMs).toISOString());
+  const state = exists ? existing.state : defaultState(runId, new Date(nowMs).toISOString(), {}, env);
   const deadline = effectiveDeadline(state.caps.deadlineEpoch, env, true);
   const safeEnv = safeEnvDeadline(env) === null && env.GSTACK_DEADLINE_EPOCH?.trim() ? { ...env, GSTACK_DEADLINE_EPOCH: undefined } : env;
   const trip = state.tripped ?? evaluateLimits(state, safeEnv, nowMs);
   return {
     ok: true, exitCode: EXIT_OK, runId, exists, corrupt: false, statePath: filePath, tripped: trip !== null, trip,
-    caps: state.caps, counts: state.counts, effectiveDeadlineEpoch: deadline,
+    caps: { ...state.caps, maxFixRounds: effectiveMaxFixRounds(state.caps.maxFixRounds, safeEnv) }, counts: state.counts, effectiveDeadlineEpoch: deadline,
     deadlineExpired: deadline !== null && nowEpoch >= deadline, dryRun,
     createdAt: exists ? state.createdAt : null, updatedAt: exists ? state.updatedAt : null, historyCount: state.history.length,
   };
@@ -662,10 +676,10 @@ export function resetBreaker(opts: ResetBreakerOptions): BreakerEvalResult {
       ? existing.state.caps.deadlineEpoch
       : null;
     const caps: BreakerCaps = existing.kind === 'ok'
-      ? { ...existing.state.caps, deadlineEpoch: savedDeadline }
-      : { ...DEFAULT_BREAKER_CAPS };
+      ? { ...existing.state.caps, maxFixRounds: existing.state.caps.maxFixRounds, deadlineEpoch: savedDeadline }
+      : { ...DEFAULT_BREAKER_CAPS, maxFixRounds: null };
     if (existing.kind === 'corrupt') fs.rmSync(filePath, { force: true });
-    const fresh = defaultState(runId, nowIso, caps);
+    const fresh = defaultState(runId, nowIso, caps, env);
     writeAtomicJson(filePath, fresh);
     return { ok: true, tripped: false, dryRunBlocked: false, exitCode: EXIT_OK, line: `BREAKER: reset run=${runId}`, state: fresh, statePath: filePath };
   });

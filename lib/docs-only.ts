@@ -56,6 +56,7 @@ export const DOCS_READER_EXEMPT: Readonly<Record<string, string>> = {
   'test/free-fixtures.test.ts': 'reads test/fixtures only',
   'test/helpers/docsync-repo.ts': 'lists a fixture repository',
   'test/regression-issue4981-bsd-mv-publish.test.ts': 'scans shipped shell scripts only; skips .md files',
+  'test/telemetry.test.ts': 'scans non-doc hooks, scripts, templates, and generated skill docs only; skips docs/ and README.md',
 };
 
 export class DocsOnlyError extends Error {

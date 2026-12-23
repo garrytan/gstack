@@ -36,10 +36,11 @@ describe('Ground Rules preamble section', () => {
     expect(block).toContain('Open every file you hand over and remove placeholders first');
   });
 
-  test('the Capy factory page points at the shared ask-once rule instead of restating it', () => {
-    const item11 = read('capy/skill/gstack/factory.md').split('\n').find(l => l.startsWith('11. '))!;
-    expect(item11).toContain("(every skill's Ground Rules)");
-    expect(item11).not.toContain('check what you can yourself');
+  test('the Capy factory page does not restate the shared ask-once rule', () => {
+    const factory = read('capy/skill/gstack/factory.md');
+    expect(factory).not.toContain('check what you can yourself');
+    expect(factory).not.toContain('Ask once, plainly');
+    expect(factory).toContain('[SKILL.md: Plan, approve, ship]');
   });
 
   test('renders its lean ground rules inline in tier 1 and in tier 2+ sections/preamble.md, and full prose in references/preamble-full.md', () => {

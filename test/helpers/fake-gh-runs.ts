@@ -52,5 +52,7 @@ if (import.meta.main) {
     const dir = a[a.indexOf('--dir') + 1]!;
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'tree.json'), JSON.stringify(tree));
+  } else if (a[0] === 'pr' && a[1] === 'view' && a.includes('--json') && !a.includes('-q') && !a.includes('--jq') && String(a[a.indexOf('--json') + 1] ?? '').includes('body')) {
+    process.stdout.write('{}\n');
   }
 }

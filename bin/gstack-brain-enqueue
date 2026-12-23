@@ -16,7 +16,8 @@
 #   - <file-path> matches a line in ~/.gstack/.brain-skip.txt
 #
 # Refuses (exit 1, nothing queued) a <file-path> with an empty, "." or ".."
-# component, such as projects//timeline.jsonl from an empty project slug.
+# component, such as projects//timeline.jsonl from an empty project slug, or a
+# path inside an embedded git repository under GSTACK_HOME.
 #
 # Env:
 #   GSTACK_HOME — override ~/.gstack state directory (aligns with writers).
@@ -43,6 +44,10 @@ case "/$FILE/" in
     echo "gstack-brain-enqueue: refusing malformed path '$FILE' (empty, '.' or '..' component; an empty project slug?); nothing queued" >&2
     exit 1
     ;;
+  */[.][Gg][Ii][Tt]/*)
+    echo "gstack-brain-enqueue: refusing path inside embedded git repository '$FILE'; nothing queued" >&2
+    exit 1
+    ;;
 esac
 
 # Plan B1: an unattended session never spools for cross-machine sync, whatever
@@ -57,6 +62,9 @@ case "$_be_self" in
   */*) _BE_BIN_REL="${_be_self%/*}"; [ -n "$_BE_BIN_REL" ] || _BE_BIN_REL="/" ;;
   *)   _BE_BIN_REL="." ;;
 esac
+if [ -r "$_BE_BIN_REL/gstack-lab-env.sh" ]; then
+  . "$_BE_BIN_REL/gstack-lab-env.sh" 2>/dev/null && gstack_lab_active && exit 0
+fi
 . "$_BE_BIN_REL/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $_BE_BIN_REL/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
@@ -77,6 +85,25 @@ if [ -f "$SKIP_FILE" ]; then
     exit 0
   fi
 fi
+
+# Refuse paths inside an embedded git repository under GSTACK_HOME (including
+# .git worktree/submodule files and .git symlinks). Walk top-down and stop at
+# any symlinked component so we never follow symlinks outside GSTACK_HOME.
+_be_rem="$FILE"
+_be_cur="$GSTACK_HOME"
+while [ -n "$_be_rem" ]; do
+  case "$_be_rem" in
+    */*) _be_seg="${_be_rem%%/*}"; _be_rem="${_be_rem#*/}" ;;
+    *)   _be_seg="$_be_rem"; _be_rem="" ;;
+  esac
+  _be_cur="$_be_cur/$_be_seg"
+  [ -L "$_be_cur" ] && break
+  [ -d "$_be_cur" ] || break
+  if [ -e "$_be_cur/.git" ] || [ -L "$_be_cur/.git" ]; then
+    echo "gstack-brain-enqueue: refusing path inside embedded git repository '$FILE'; nothing queued" >&2
+    exit 1
+  fi
+done
 
 # JSON-escape the file path (backslash + quotes only; paths shouldn't have other specials).
 ESC_FILE=$(printf '%s' "$FILE" | sed 's/\\/\\\\/g; s/"/\\"/g')

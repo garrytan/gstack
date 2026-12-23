@@ -17,6 +17,7 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { renderWhatChanged } from './autoplan-crossfire';
 import { gateCost, gateCostSentence, priorChoices } from './autoplan-gate-cost';
 import { choiceLabel, type ChoiceSpec } from './choice-page';
 import { parseReply, recHash, type GateEli5, type GateItem } from './gate-list';
@@ -126,7 +127,8 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
   }
 
   const summary = eli5?.summary.trim() ? [`### ${ELI5_SECTION.title}`, '', eli5.summary.trim(), ''] : [];
-  const body = [...summary, ...sections.flatMap(s => [`### ${s.title}`, '', s.found?.body.trim() ? (eli5 ? s.found.body.trim() : capped(s.found.body.trim(), plan.file ?? 'plan.md')) : '_Not written for this plan yet._', ''])];
+  const whatChangedBlock = list.what_changed ? [renderWhatChanged(list.what_changed), ''] : [];
+  const body = [...summary, ...sections.flatMap(s => [`### ${s.title}`, '', s.found?.body.trim() ? (eli5 ? s.found.body.trim() : capped(s.found.body.trim(), plan.file ?? 'plan.md')) : '_Not written for this plan yet._', '']), ...whatChangedBlock];
   const need: string[] = ['### What we need from you', ''];
   const letter = choiceLabel;
   const lettered = letteredItems(list, prior);
@@ -152,7 +154,7 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
     `\`gstack-autoplan answer --out ${o.outDir} --gate-rev ${list.gate_rev} --reply rec --rec-hash ${hash} --by agent:<id> --owner-reply "<their exact words>"\`, then \`gstack-approvals import --autoplan ${o.outDir} --by <name>\`.`;
   // The price sits above the trailer: the relaying agent sends everything above that line, so the person approving sees it.
   const run = inputs.run;
-  const price = run ? gateCost(o.outDir, list, { phase_order: run.phase_order ?? [], outside_enabled: run.outside_enabled !== false, spend_cap_usd: run.spend_cap_usd ?? null, scope_flags: run.scope_flags, lean: run.lean, max_rounds: run.max_rounds, round_grants: run.round_grants, history: run.history }) : undefined;
+  const price = run ? gateCost(o.outDir, list, { phase_order: run.phase_order ?? [], outside_enabled: run.outside_enabled !== false, spend_cap_usd: run.spend_cap_usd ?? null, scope_flags: run.scope_flags, lean: run.lean, max_rounds: run.max_rounds, round_grants: run.round_grants, history: run.history, crossfire: run.crossfire }) : undefined;
   const cost = price ? ['### Cost', '', gateCostSentence(price), ''] : [];
   const dayOne = renderOwnerPage(plan.text, list.owner_words?.quotes, { firstVersion: list.first_version });
   const text = [...urgent, ...header, '', ...dayOne, ...body, ...need, ...cost, '---', '', trailer, ''].join('\n');

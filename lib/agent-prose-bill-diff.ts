@@ -23,10 +23,13 @@ import {
 } from "./agent-prose-bill-checks";
 import {
   batchReadGitBlobs,
+  findGitignoredDirs,
   findGitignoredFiles,
+  isGitignoredDir,
   resolveGitignoreIgnoreCase,
   runGit,
   type GitByteBudget,
+  type GitignoredDirSet,
 } from "./agent-prose-bill-git";
 import { collectReferencedAuxPaths, detectProseOnlyInvariants } from "./agent-prose-invariants";
 import {
@@ -39,7 +42,7 @@ import {
   selectBackingPaths,
 } from "./agent-prose-invariants-backing";
 
-export { findGitignoredFiles };
+export { findGitignoredDirs, findGitignoredFiles, isGitignoredDir, type GitignoredDirSet };
 
 export interface ProseFileEntry {
   path: string;

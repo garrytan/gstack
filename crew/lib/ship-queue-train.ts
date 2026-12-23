@@ -15,21 +15,23 @@
  * scripts/eval-bg.ts's nonce.
  */
 import { randomBytes } from 'node:crypto';
-import { DISPATCH_INPUTS, awaitNonceRun, dispatchWorkflow, listDispatchRuns, makeNonce, runForNonce, type WorkflowDispatch } from '../../scripts/eval-bg';
+import { DISPATCH_INPUTS, awaitNonceRun, dispatchWorkflow, makeNonce, type WorkflowDispatch } from '../../scripts/eval-bg';
 import { carryReleasedParent, changelogDamage, mergeChangelogs, parseChangelog, type ChangelogSection } from '../../lib/changelog-check';
 import type { ResultStatus } from '../../lib/headless-artifacts';
 import { pollDelayMs } from '../../lib/gh-poll';
 import { baseOverlapLine } from '../../lib/pr-wait';
 import { versionAtRef, versionFiles } from '../../lib/restamp';
 import type { LoadedPolicy, ShipPolicy, TrainPolicy } from '../../lib/ship-policy';
+import { unresolvedCapStopAt } from '../../lib/branch-review-rounds';
 import { loadBasePolicy, type QueueContext } from '../../lib/ship-queue';
+import { isLabSession } from '../../lib/lab-provenance';
 import { mergeManifest } from '../../lib/ship-queue-land';
 import { git, sha256, withIndex, type QueueFailure } from './ship-queue-gate';
 import { recordVerdict, screenVerdict, verdictLines } from './ship-queue-screen';
 import { stackTestLine, stackTests } from './ship-queue-stack-tests';
 import { stampChain } from './ship-queue-train-stamp';
 import { WAVE_TRIGGER, checkWavePin } from './ship-queue-wave';
-import { advanceGeneric, baseRedAdmission, bindTrainReceipt, gatedChain, genericNext } from './ship-queue-train-gate';
+import { DISPATCH_RUN_LIMIT, advanceGeneric, baseRedAdmission, bindTrainReceipt, gatedChain, genericNext, isCurrentAttempt, listWorkflowDispatchRuns, matchAttemptRun, trainLease, type VerifiedDispatchRun } from './ship-queue-train-gate';
 import { asRun, execFor, newestBranchRun, prInfo, remoteBranchSha, repoSlug, runView, checkRun } from './ship-queue-train-github';
 import {
   TERMINAL_STATES, activeFreeze, attemptsOf, listTrains, loadBisect, loadReady, loadTrain, nowIso, persist, rebuildFromNotes, repoIdentity, trainFile,
@@ -49,6 +51,7 @@ const Q = 'gstack-ship-queue';
 
 /** The policy gate: the base revision's ship policy must declare a `train` block. */
 export function trainEnv(ctx: QueueContext): TrainEnv | QueueFailure {
+  if (isLabSession(process.env)) return { code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing merge-queue train operation from an experimental lab session; roll back to stable gstack first' };
   const policy = loadBasePolicy(ctx);
   if ('message' in policy) return policy;
   if (!policy.policy.train) return { code: 'QUEUE_TRAIN_OFF', message: `${policy.source.label} declares no train block; the per-PR queue applies` };
@@ -362,6 +365,8 @@ function admitSlots(env: TrainEnv, pins: Array<{ pr: string; sha: string }>, dry
     if ('error' in info) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: info.error }, [], 'none', 'none');
     const without = pinList(pins.filter(x => x.pr !== p.pr).map(x => ({ pr: x.pr, head: x.sha })));
     if (info.isCrossRepository) return outRefused({ code: 'QUEUE_TRAIN_UNTRUSTED', message: `PR #${p.pr}'s head repository is not the base repository; fork work stays on the trusted-branch path` }, [], without ? `${Q} train build --prs ${without}` : 'none', 'none');
+    const slotStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: info.headRefOid, body: info.body ?? '', base: ctx.base });
+    if (slotStop.blocked) return outRefused({ code: 'QUEUE_NOT_READY', message: slotStop.reason, fix: slotStop.fix }, [], without ? `${Q} train build --prs ${without}` : 'none', 'none');
     const fetched = git(ctx.repoRoot, ['rev-parse', `refs/gstack/train/pr-${p.pr}`]).out;
     if (!info.headRefOid.startsWith(p.sha) || fetched !== info.headRefOid) {
       return outRefused({ code: 'QUEUE_TRAIN_MOVED', message: `PR #${p.pr} moved: pinned ${p.sha.slice(0, 12)}, head is now ${info.headRefOid.slice(0, 12)}` }, [], `ask #${p.pr}'s lane for READY on ${info.headRefOid.slice(0, 12)}, then ${Q} train build --prs <pins>`, 'none');
@@ -533,10 +538,29 @@ async function advance(env: TrainEnv, t: TrainRecord, o: BuildOptions, lines: st
   const free = await freePhase(env, slug, t, o);
   if (free) return { ...free, lines: [...lines, ...free.lines] };
   if (t.state === 'dispatch-unknown') return outPending({ code: 'QUEUE_TRAIN_DISPATCH_UNKNOWN', message: `the gate dispatch for ${t.nonce} is unconfirmed` }, [...lines, ...describe(t)], `${Q} train status --train ${t.nonce}`, run);
+  if (t.state === 'dispatch-absent') {
+    const all = attemptsOf(t);
+    const latest = all.filter(a => a.purpose !== 'bisect').at(-1);
+    if (latest && latest.workflow !== 'command' && latest.state === 'absent') {
+      const runs = listWorkflowDispatchRuns(env.ctx, slug, latest.workflow, DISPATCH_RUN_LIMIT);
+      if (!runs) return outPending({ code: 'QUEUE_TRAIN_DISPATCH_UNKNOWN', message: `cannot list ${latest.workflow} runs to check whether absent dispatch ${latest.id} (nonce ${latest.nonce}) appeared late` }, [...lines, ...describe(t)], `${Q} train status --train ${t.nonce}`, run);
+      const claimed = new Set(all.filter(x => x.id !== latest.id && x.run).map(x => x.run!.id));
+      const hit = matchAttemptRun(runs, t, latest, slug, claimed);
+      if (hit) {
+        latest.state = 'dispatched';
+        latest.run = asRun(hit);
+        t.state = 'gate-pending';
+        effect(t, `reconciled ${latest.id} (nonce ${latest.nonce}): run ${hit.databaseId}`);
+        save(env, t, latest);
+      }
+    }
+  }
   if (t.state === 'free-green' || t.state === 'dispatch-absent') {
-    const prior = attemptsOf(t).filter(a => a.purpose === 'gate');
-    const nonce = prior.at(-1)?.state === 'absent' ? prior.at(-1)!.nonce : t.nonce;
-    const a = await dispatchAttempt(env, slug, t, 'gate', gateDispatch(env, t, nonce));
+    const prior = attemptsOf(t).filter(a => a.purpose !== 'bisect');
+    const last = prior.at(-1);
+    const nonce = last?.state === 'absent' ? last.nonce : t.nonce;
+    const purpose = last?.state === 'absent' ? last.purpose : 'gate';
+    const a = await dispatchAttempt(env, slug, t, purpose, gateDispatch(env, t, nonce));
     t.state = a.state === 'dispatched' ? 'gate-pending' : 'dispatch-unknown';
     save(env, t);
     if (a.state !== 'dispatched') return outPending({ code: 'QUEUE_TRAIN_DISPATCH_UNKNOWN', message: `no ${a.workflow} run named ${a.nonce} appeared after the dispatch` }, [...lines, ...describe(t)], `${Q} train status --train ${t.nonce}`, run);
@@ -601,6 +625,49 @@ export async function buildTrain(ctx: QueueContext, o: BuildOptions): Promise<Tr
   return advance(env, t, o, lines);
 }
 
+function statusNeedsReconcile(t: TrainRecord, all: readonly AttemptRecord[], a: AttemptRecord): boolean {
+  if (a.workflow === 'command') return false;
+  if (a.state === 'dispatching' || a.state === 'unknown') return true;
+  return a.state === 'absent' && !TERMINAL_STATES.includes(t.state) && !t.verdict
+    && isCurrentAttempt(t, all, a) && (!!t.gated || a.purpose !== 'bisect' || t.state === 'red');
+}
+
+function reconcileStatusTrain(env: TrainEnv, slug: string, t: TrainRecord, lines: string[]): void {
+  const preAll = attemptsOf(t);
+  if (!preAll.some(a => statusNeedsReconcile(t, preAll, a))) return;
+  const lease = t.gated ? trainLease(t) : null;
+  if (lease && 'code' in lease) {
+    Object.assign(t, loadTrain(t.nonce) ?? {});
+    lines.push(`STATUS: skipped reconciliation for ${t.nonce} (${lease.message})`);
+    return;
+  }
+  try {
+    if (lease) Object.assign(t, loadTrain(t.nonce) ?? {});
+    const all = attemptsOf(t);
+    const claimed = new Set(all.filter(x => x.run).map(x => x.run!.id));
+    const runCache = new Map<string, VerifiedDispatchRun[] | null>();
+    for (const a of all) {
+      if (!statusNeedsReconcile(t, all, a)) continue;
+      const wasAbsent = a.state === 'absent';
+      if (!runCache.has(a.workflow)) runCache.set(a.workflow, listWorkflowDispatchRuns(env.ctx, slug, a.workflow, DISPATCH_RUN_LIMIT));
+      const runs = runCache.get(a.workflow) ?? null;
+      if (!runs) continue;
+      const hit = matchAttemptRun(runs, t, a, slug, claimed);
+      if (!hit && wasAbsent) continue;
+      a.state = hit ? 'dispatched' : 'absent';
+      a.run = hit ? asRun(hit) : null;
+      if (hit) claimed.add(hit.databaseId);
+      if (t.state === 'dispatch-unknown' && (a.purpose !== 'bisect' || !all.some(x => x.purpose !== 'bisect' && (x.state === 'dispatching' || x.state === 'unknown')))) {
+        t.state = hit ? (a.purpose === 'bisect' ? 'red' : 'gate-pending') : 'dispatch-absent';
+      } else if (t.state === 'dispatch-absent' && hit && a.purpose !== 'bisect') {
+        t.state = 'gate-pending';
+      }
+      effect(t, `status reconciled ${a.id} (nonce ${a.nonce}): ${hit ? `run ${hit.databaseId}` : 'absent'}`);
+      save(env, t, a);
+    }
+  } finally { lease?.release(); }
+}
+
 /**
  * `train status`: never spends. Rebuilds local records from the notes ref,
  * reconciles each unconfirmed dispatch by its nonce (found, or absent when a
@@ -614,21 +681,10 @@ export function trainStatus(ctx: QueueContext, o: { train?: string }): TrainOut 
   const trains = o.train ? [loadTrain(o.train)].filter((t): t is TrainRecord => !!t) : listTrains(env.repo.keys).filter(t => !TERMINAL_STATES.includes(t.state));
   if (o.train && !trains.length) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `no train record ${o.train} here or in refs/notes/gstack-trains` }, lines, `${Q} train status`, 'none');
   const slug = trains.length ? repoSlug(ctx) : null;
-  const exec = execFor(ctx);
   for (const t of trains) {
+    if (slug) reconcileStatusTrain(env, slug, t, lines);
     lines.push(...describe(t));
     for (const a of attemptsOf(t)) {
-      if (slug && a.workflow !== 'command' && (a.state === 'dispatching' || a.state === 'unknown')) {
-        const runs = listDispatchRuns(a.workflow, exec, slug, 100);
-        const hit = runs ? runForNonce(runs, a.nonce) : null;
-        if (runs) {
-          a.state = hit ? 'dispatched' : 'absent';
-          a.run = hit ? asRun(hit) : null;
-          if (t.state === 'dispatch-unknown') t.state = hit ? (a.purpose === 'bisect' ? 'red' : 'gate-pending') : 'dispatch-absent';
-          effect(t, `status reconciled ${a.id} (nonce ${a.nonce}): ${hit ? `run ${hit.databaseId}` : 'absent'}`);
-          save(env, t, a);
-        }
-      }
       const view = slug && a.run && !a.outcome ? runView(ctx, slug, a.run.id) : null;
       lines.push(`ATTEMPT: ${a.id} ${a.purpose} state=${a.state} nonce=${a.nonce} run=${a.run?.id ?? '-'}${view ? ` ${view.status}/${view.conclusion ?? '-'}` : ''} outcome=${a.outcome ?? '-'}`);
     }

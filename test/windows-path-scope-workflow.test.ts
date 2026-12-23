@@ -24,6 +24,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseWorkflow } from '../lib/pregate/workflows';
 import { collectFreeTestFiles, curateWindowsSafe, parseCliOptions, TREE_MUTATING } from '../scripts/test-free-shards';
+import { trustedRunner } from './helpers/trusted-runner';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -130,18 +131,18 @@ function prRepo(files: string[], lines: Record<string, string> = {}) {
 }
 
 describe('windows-smoke stays on every pull request', () => {
-  test('no paths filter, one test job beside the Trunk observer, which always runs and skips its steps only when docs-scope said docs-only (R81)', () => {
+  test('no paths filter, one windows-smoke job (docs-scope folded in-job), which always runs and skips smoke steps only when docs-scope said docs-only (R81)', () => {
     expect(smoke.on.pull_request).toEqual({ branches: ['main'] });
     expect(smoke.on.push).toEqual({ branches: ['main'] });
-    expect(Object.keys(smoke.jobs)).toEqual(['trunk-dynamic-ci', 'docs-scope', 'windows-smoke']);
-    expect(smoke.jobs['windows-smoke'].if).toBe('${{ !cancelled() }}');
-    expect(smoke.jobs['windows-smoke'].needs).toBe('docs-scope');
+    expect(Object.keys(smoke.jobs)).toEqual(['windows-smoke']);
+    expect(smoke.jobs['windows-smoke'].needs).toBeUndefined();
+    expect(smoke.jobs['windows-smoke'].steps.some((st: any) => st.uses === './.github/actions/docs-scope')).toBe(true);
   });
 
   test('no Windows job that can skip is a required check, and the scoped aggregate always reports', () => {
     const required = JSON.parse(read('.gstack/ship-policy.json')).changelog_fragments.required_checks as string[];
     expect(required).toContain('windows-smoke');
-    for (const name of ['windows-scope', 'windows-setup', 'held-install-journey', 'windows-scoped-shard', 'Windows Setup E2E']) expect(required).not.toContain(name);
+    for (const name of ['windows-scope', 'windows-setup-scope', 'windows-setup', 'held-install-journey', 'windows-scoped-shard', 'Windows Setup E2E']) expect(required).not.toContain(name);
     expect(scoped.jobs['windows-scoped-tests'].if).toBe('always()');
   });
 });
@@ -157,9 +158,10 @@ describe('Windows Setup E2E runs by install path', () => {
     expect(new Set(paths).size).toBe(paths.length);
     for (const p of paths.filter(p => !p.includes('*'))) expect([p, fs.existsSync(path.join(ROOT, p))]).toEqual([p, true]);
     const scope = setupE2e.jobs['windows-scope'];
-    expect(scope['runs-on']).toBe('ubuntu-24.04');
+    expect(scope.name).toBe('windows-setup-scope');
+    expect(scope['runs-on']).toBe(trustedRunner());
     expect(scope.steps[0].with).toEqual({ 'fetch-depth': 2, 'persist-credentials': false });
-    const windowsJobs = Object.keys(setupE2e.jobs).filter(name => name !== 'windows-scope' && name !== 'trunk-dynamic-ci');
+    const windowsJobs = Object.keys(setupE2e.jobs).filter(name => name !== 'windows-scope');
     expect(windowsJobs).toEqual(['windows-setup', 'windows-setup-recovery', 'held-install-journey', 'held-install-trial', 'held-install-later-release']);
     for (const name of windowsJobs) {
       expect([name, setupE2e.jobs[name]['runs-on'], setupE2e.jobs[name].needs, setupE2e.jobs[name].if])
@@ -203,11 +205,11 @@ describe('the path-scoped Windows shard on pull requests', () => {
     expect(scoped.on.pull_request).toEqual({ branches: ['main'] });
     expect(scoped.on.workflow_dispatch.inputs.files).toMatchObject({ type: 'string', required: true });
     expect(scoped.permissions).toEqual({ contents: 'read' });
-    expect(scopedText.match(/secrets\s*(?:\.|\[)\s*['"]?[A-Za-z0-9_-]*|toJSON\(\s*secrets\b/gi)).toEqual(['secrets.TRUNK_API_TOKEN']);
+    expect(scopedText.match(/secrets\s*(?:\.|\[)\s*['"]?[A-Za-z0-9_-]*|toJSON\(\s*secrets\b/gi)).toBeNull();
     expect(scopedText).not.toContain('pull_request_target');
     expect(scoped.concurrency.group).toBe('windows-scoped-tests-${{ github.event.pull_request.number || github.run_id }}');
     const scope = scoped.jobs['windows-scope'];
-    expect(scope['runs-on']).toBe('ubuntu-24.04');
+    expect(scope['runs-on']).toBe(trustedRunner());
     expect(scope.steps[0].with).toEqual({ 'fetch-depth': 2, 'persist-credentials': false });
     const shard = scoped.jobs['windows-scoped-shard'];
     expect(shard['runs-on']).toBe('windows-latest');

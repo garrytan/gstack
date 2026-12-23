@@ -5,12 +5,13 @@ Before dispatch, Read `methodologyPath` from `bun "<SNAPSHOT_TOOL>" methodology 
 **Override rules:**
 - Mode selection: DX POLISH
 - Persona: infer from README/docs, pick the most common developer type (P6)
-- Competitive benchmark: research through Aside per the loaded skill's "Web research runs in Aside" section (WebSearch when Aside is not ready); reference benchmarks when neither is available (P1)
+- Competitive benchmark: inherit Phase 0's architecture/build-vs-reuse prior art (do not duplicate it); scope DX competitive research strictly to developer onboarding and TTHW benchmarks via Aside (WebSearch fallback, or reference benchmarks when unavailable) (P1)
 - Magical moment: pick the lowest-effort delivery vehicle that achieves the competitive tier (P5)
 - Getting started friction: always optimize toward fewer steps (P5)
 - Error message quality: require the agent-ready error contract (P1, completeness)
 - API/CLI naming: consistency wins over cleverness (P5)
 - DX taste decisions (opinionated defaults vs flexibility): mark TASTE DECISION
+- TODOS.md: never auto-write unsolicited TODOS.md entries for unrequested adjacent ideas; record only deferrals explicitly approved by the user (or note "None").
 - Dual voices: always run BOTH Claude subagent AND Codex if available (P6).
 
   **Bind phase input:** Run; use `snapshotPath` as `<DX_INPUT>` for both voices:
@@ -53,7 +54,7 @@ IMPORTANT: Do NOT read or execute any SKILL.md files or paths containing skills/
   3. API/CLI design: are names guessable? Are defaults sensible? Is it consistent?
   4. Docs: can a dev find what they need in under 2 minutes? Are examples copy-paste-complete?
   5. Upgrade path: can devs upgrade without fear? Migration guides? Deprecation warnings?
-  Be adversarial. Think like a developer who is evaluating this against 3 competitors.
+  Think like a developer who is evaluating this against 3 competitors.
 
 Write the **complete prompt and context**, including actual plan/spec/source, to a private file. Substitute its shell-quoted path for `<prepared-prompt-file>`; never interpolate user text into shell source. Request Critical/High/Medium/Low per finding, a Recommendation: <action> because <reason> line above `VERDICT`, and `VERDICT: CLEAN` or `VERDICT: FINDINGS` as the last line.
 

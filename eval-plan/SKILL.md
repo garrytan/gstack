@@ -25,7 +25,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `e9d45b034bd7` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/eval-plan/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/eval-plan/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/eval-plan/sections/preamble.md`
 
@@ -205,13 +205,13 @@ falling back to the repo's own policy document (`--policy-doc <path>`), or from
 and the per-item cost at the stated token estimate; `price=MISSING` (`EVAL_PRICE_MISSING`)
 means the model has no row in `lib/pricing.ts`: add the row from the provider's pricing
 page or drop the arm. Copy the priced arms into the Arms section. An arm identity
-`<model>#<loadout>` (for example `claude-opus-5-5#no-gstack`) is priced by its model and
+`<model>#<loadout>` (for example `claude-opus-5-6#no-gstack`) is priced by its model and
 gets its own pilot attempts; naming one identity twice is `EVAL_ARM_DUPLICATE`.
 
-Models under test are frontier models (`claude-opus-5-5`, `gemini-4-neon`, at most one named
+Models under test are frontier models (`claude-opus-5-6`, `gemini-4-neon`, at most one named
 low-cost primary; historical frozen plans on `gpt-6.2-sol` or prior Sol pins keep their models); a Haiku or Sonnet arm only with a stated tier question
 (docs/TESTING_INTERNALS.md#frontier-models-under-test). Judges: `gpt-6.3-astra`
-for Claude and Gemini arms, `claude-opus-5-5` for Gemini-only or GPT arms (when `gemini-4-neon` is an arm, use another third family such as `xai/grok-4.7` or a blind 3+-family panel for `labels-by:`). No arm, judge, reader or
+for Claude and Gemini arms, `claude-opus-5-6` for Gemini-only or GPT arms (when `gemini-4-neon` is an arm, use another third family such as `xai/grok-4.7` or a blind 3+-family panel for `labels-by:`). No arm, judge, reader or
 simulator may be gpt-4o, a model `lib/pricing.ts` marks `superseded_by`, or an unpriced
 older generation of a priced family such as `claude-opus-4-5`: `prereg
 --check` prints `MODEL_GENERATION: refused <model> role=<role> replacement=<model>` and
@@ -341,8 +341,19 @@ error on such an arm ends the run (no retry, no new attempt; release unstarted a
 `pilot report` prints the spend table (`spent`, `reserved`, `unknown charges`, worst-case
 with one in-flight call/worker, worst-case overrun), `PILOT_ARM:` per money arm, and
 `PILOT_PROJECTION:` (summed cost/item, deviation, `--total` projection, 95% band). Reprint
-at every later gate. Stop without asking approval if the pilot missed a bar,
-`status=budget_exhausted`, or `verdict=exceeds`.
+at every later gate. Stop the current run without asking full-run approval on a missed pilot bar,
+`status=budget_exhausted`, `worst_case_overrun > 0`, or `verdict=exceeds`
+(release unstarted attempts with `pilot release --out <outdir> --attempt
+<attempt-id>` and report the spend table). On a missed pilot bar, treat it as an
+engineering lead — never abandon the goal blindly and never lower a bar to
+manufacture a pass: keep the failed pilot record and artifacts intact, diagnose
+whether the implementation, grader, fixture, or assumption failed, and hand back
+to the owner with the spend table and diagnosis to either shelve
+(`docs/shelved-attempt.md`) or approve a fresh eval from Step 1 after repairing
+the cause (never launch another priced pilot in the same run or unattended
+without owner approval; any approved fresh eval starts with a new
+preregistration, fresh `--out`, `selftest`/`dry-run`, and remaining budget
+reduced by prior pilot `worst_case` spend).
 
 ## Step 4: The approval ask
 

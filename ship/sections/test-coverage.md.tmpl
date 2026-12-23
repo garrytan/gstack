@@ -104,9 +104,8 @@ After your analysis, output a single JSON object on the LAST LINE of your respon
 
 {{GATE_SCAN_BLOCK}}
 
-   Read every read-level hunk with the checklist's Gate Integrity question. Carry the
-   `GATE_SUMMARY:` line and any hunk that fails it into Step 9's Gate Integrity
-   category; the disposition question is asked there, never here. A relaxation the
+   Read every read-level hunk with its one question. Carry the
+   `GATE_SUMMARY:` line and any hunk that fails it into Step 9's gate scan; the disposition question is asked there, never here. A relaxation the
    child made in a test it did not author is a Step 9 finding even when its tests pass.
 
 **Audit failure:** On failure, invalid JSON or no completion after ~10 minutes,

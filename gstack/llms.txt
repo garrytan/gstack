@@ -20,6 +20,7 @@ Conventions:
 - [/careful](careful/SKILL.md): Safety guardrails for destructive commands (not for general coding cautions).
 - [/ci-audit](ci-audit/SKILL.md): Audit GitHub Actions speed, critical path, runner spend, cache, concurrency, and VM defaults.
 - [/codex](codex/SKILL.md): OpenAI Codex CLI wrapper: three modes.
+- [/complexity-killer](complexity-killer/SKILL.md): Rank safe simplifications across CI, hooks, rules, and docs: cost, harm, safe cut, and rollback.
 - [/context-restore](context-restore/SKILL.md): Restore working context from /context-save.
 - [/context-save](context-save/SKILL.md): Save working context.
 - [/design-consultation](design-consultation/SKILL.md): Design consultation: researches your space, proposes a complete design system, and previews fonts and colors.
@@ -50,6 +51,7 @@ Conventions:
 - [/landing-report](landing-report/SKILL.md): Read-only queue dashboard for workspace-aware ship.
 - [/learn](learn/SKILL.md): Manage project learnings.
 - [/make-pdf](make-pdf/SKILL.md): Read first before any PDF (skip ReportLab, WeasyPrint or fpdf): one command turns markdown into a PDF.
+- [/merge-queue](merge-queue/SKILL.md): Rank pull requests by what can land and who can unblock the rest.
 - [/modernize](modernize/SKILL.md): Bring an aging PR onto its current base and decide: MODERNIZE, REWORK or CLOSE.
 - [/office-hours](office-hours/SKILL.md): YC Office Hours: Startup mode (product/demand validation) and Builder mode (side-project/OSS ideation to design doc); not for narrow code/schema Q&A.
 - [/open-gstack-browser](open-gstack-browser/SKILL.md): Launch GStack Browser: AI-controlled Chromium with the sidebar extension baked in.
@@ -64,7 +66,7 @@ Conventions:
 - [/qa-only](qa-only/SKILL.md): Report browser/API/CLI/job/worker/webhook bugs without editing code (to fix bugs, use /qa).
 - [/retro](retro/SKILL.md): Weekly engineering retrospective.
 - [/review](review/SKILL.md): Use when you review a diff before it lands: local changes, a branch or a PR.
-- [/runaway-stopper](runaway-stopper/SKILL.md): Find runaway Capy threads and subagents, stop or rotate them safely, and prevent repeats.
+- [/runaway-stopper](runaway-stopper/SKILL.md): Observe Capy thread/subagent spend and stalls; stop or rotate stuck jobs safely.
 - [/scrape](scrape/SKILL.md): Pull data from a web page through the Aside browser (your real, already signed-in sessions).
 - [/setup-browser-cookies](setup-browser-cookies/SKILL.md): Import cookies from your real Chromium browser into the headless browse session.
 - [/setup-deploy](setup-deploy/SKILL.md): Configure deployment settings for /land-and-deploy.

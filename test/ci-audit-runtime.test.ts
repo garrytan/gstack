@@ -353,15 +353,15 @@ function buildSanitizedBeforeFixture(): { repoDir: string; csvPath: string; prio
     { id: 2, key: 'active-deps', size_in_bytes: Math.round(3.6 * gb), created_at: '2026-11-01T00:00:00Z', last_accessed_at: '2026-11-07T12:00:00Z' },
   ];
 
-  // Sanitized Ubicloud + GitHub billing CSV with exact 1.60x Premium surcharge ($0.00512 vs $0.00320 standard list)
+  // Sanitized Ubicloud billing CSV with exact 1.60x Premium surcharge ($0.00800 vs $0.00500 standard list as of Nov 2026)
   const csvPath = path.join(repoDir, 'invoice-nov2026.csv');
   fs.writeFileSync(
     csvPath,
     [
       'date,provider,repo,runner_label,minutes,billed_usd,row_type',
-      '2026-11-02,ubicloud,acme/sample-ci,ubicloud-premium-8,50000,256.00,usage',
-      '2026-11-04,ubicloud,acme/sample-bench,ubicloud-standard-4,10000,16.00,usage',
-      '2026-11-05,ubicloud,,ubicloud-standard-8,5000,16.00,unallocated',
+      '2026-11-02,ubicloud,acme/sample-ci,ubicloud-premium-8,50000,400.00,usage',
+      '2026-11-04,ubicloud,acme/sample-bench,ubicloud-standard-4,10000,25.00,usage',
+      '2026-11-05,ubicloud,,ubicloud-standard-8,5000,25.00,unallocated',
       '2026-11-06,ubicloud,,Promo Credit,0,-10.00,credit',
     ].join('\n') + '\n',
   );
@@ -460,11 +460,11 @@ describe('sanitized Oct-Nov 2026 retrospective replay (all CI-00..CI-09 checks, 
     expect(report.runtime).toBeDefined();
     const rt = report.runtime!;
 
-    // Reconciled ledger: Account Total ($278.00) = Matched ($272.00) + Unallocated ($16.00) + Adjustments (-$10.00)
+    // Reconciled ledger: Account Total ($440.00) = Matched ($425.00) + Unallocated ($25.00) + Adjustments (-$10.00)
     expect(rt.ledger).toBeDefined();
-    expect(rt.ledger!.account_total_usd).toBe(278);
-    expect(rt.ledger!.matched_repos_usd).toBe(272);
-    expect(rt.ledger!.unallocated_pool_usd).toBe(16);
+    expect(rt.ledger!.account_total_usd).toBe(440);
+    expect(rt.ledger!.matched_repos_usd).toBe(425);
+    expect(rt.ledger!.unallocated_pool_usd).toBe(25);
     expect(rt.ledger!.adjustments_usd).toBe(-10);
     expect(rt.ledger!.reconciliation_delta_usd).toBe(0);
 
@@ -482,11 +482,11 @@ describe('sanitized Oct-Nov 2026 retrospective replay (all CI-00..CI-09 checks, 
     expect(ids.has('CI-09b')).toBe(true);
     expect(ids.has('CI-09c')).toBe(true);
 
-    // CI-01 caught exact 1.60x surcharge ($256 billed vs $160 standard list = +$96)
+    // CI-01 caught exact 1.60x surcharge ($400 billed vs $250 standard list = +$150)
     const ci01 = report.findings.find((f) => f.id === 'CI-01' && f.file === 'billing-csv')!;
     expect(ci01.severity).toBe('critical');
     expect(ci01.evidence).toContain('1.60x');
-    expect(ci01.savings_usd).toBe(96);
+    expect(ci01.savings_usd).toBe(150);
 
     // CI-02 flagged ci.yml, NOT distinct workflow lint.yml
     expect(report.findings.some((f) => f.id === 'CI-02' && f.file === '.github/workflows/ci.yml')).toBe(true);
@@ -517,7 +517,7 @@ describe('sanitized Oct-Nov 2026 retrospective replay (all CI-00..CI-09 checks, 
     const observedMaxUsd = Math.max(rt.estimated_usd, rt.billed_usd ?? 0);
     expect(rt.deduplicated_savings_usd).toBeLessThanOrEqual(observedMaxUsd);
     expect(rt.deduplicated_savings_minutes).toBeLessThanOrEqual(rt.total_minutes);
-    expect(rt.deduplicated_savings_usd).toBeGreaterThan(96);
+    expect(rt.deduplicated_savings_usd).toBeGreaterThan(150);
 
     // Snapshot persisted cleanly with updated rolling history
     const saved = JSON.parse(fs.readFileSync(snapOut, 'utf8'));
@@ -1596,10 +1596,10 @@ describe('Final read-only review blocker regressions (#1-#10)', () => {
       repos: ['acme/a', 'acme/b'], repoRoot: dir, configPath: cfgPath,
       since: '2026-11-01', until: '2026-11-07', todayIsoDate: '2026-11-08', noCache: true, transport,
     });
-    // #7: ubicloud-standard-8 ($0.0032/min) priced identically regardless of 'self-hosted' label order:
-    // acme/a total = 20 + 60 + 16 = 96 min @ $0.0032 = $0.31 (not fallback $0.006 = $0.58)
+    // #7: ubicloud-standard-8 ($0.005/min as of Nov 2026) priced identically regardless of 'self-hosted' label order:
+    // acme/a total = 20 + 60 + 16 = 96 min @ $0.005 = $0.48 (not fallback $0.006 = $0.58)
     const repoA = res.report.runtime!.per_repo.find((p) => p.repo === 'acme/a')!;
-    expect(repoA.estimated_usd).toBeCloseTo(0.31, 2);
+    expect(repoA.estimated_usd).toBeCloseTo(0.48, 2);
 
     // #8: CI-06 clipped earlier run to post-10:54 supersession (~6.0 min, NOT 80.0 min)
     const ci06 = res.report.findings.find((f) => f.id === 'CI-06' && f.fingerprint.includes('runtime-overlap'))!;
@@ -2634,6 +2634,264 @@ describe('run mode keeps checks[] and findings[] consistent for runtime speed fi
     const repSingle = JSON.parse(outSingle) as AuditReport;
     expect(repSingle.findings.filter((f) => f.id === 'CI-10')).toEqual([]);
     expect(repSingle.waived_findings.filter((f) => f.id === 'CI-10').map((f) => f.fingerprint)).toEqual([unscopedWaiverFp]);
+  });
+});
+
+describe('historical rate lookup and hardened date/SKU normalization in billing CSV', () => {
+  test('billing CSV evaluates each row against its effective-date schedule (pre-May 2026, May-Aug 2026, Sep 2026+, and pre-2026 GitHub)', () => {
+    const aprCsv = [
+      'date,provider,repo,runner_label,minutes,billed_usd',
+      '2026-04-15,ubicloud,acme/app,ubicloud-standard-8,10000,32.00',
+    ].join('\n') + '\n';
+    const parsedApr = parseBillingCsvTexts([{ label: 'apr2026.csv', text: aprCsv }]);
+    expect(parsedApr.skuSummaries[0]!.expectedListRate).toBe(0.0032);
+    expect(parsedApr.skuSummaries[0]!.multiplier).toBeCloseTo(1.0, 4);
+    expect(parsedApr.skuSummaries[0]!.extraUsd).toBe(0);
+
+    const dec2025Csv = [
+      'date,product,sku,quantity,unit_type,net_amount,organization,repository',
+      '2025-12-15,Actions,linux_8_core,100,Minutes,3.20,acme,app',
+    ].join('\n') + '\n';
+    const parsedDec = parseBillingCsvTexts([{ label: 'dec2025.csv', text: dec2025Csv }]);
+    expect(parsedDec.skuSummaries[0]!.sku).toBe('ubuntu-latest-8-cores');
+    expect(parsedDec.skuSummaries[0]!.expectedListRate).toBe(0.032);
+    expect(parsedDec.skuSummaries[0]!.multiplier).toBeCloseTo(1.0, 4);
+    expect(parsedDec.skuSummaries[0]!.extraUsd).toBe(0);
+
+    const boundaryCsv = [
+      'date,provider,repo,runner_label,minutes,billed_usd',
+      '2026-08-31,ubicloud,acme/app,ubicloud-standard-8,1000,4.00',
+      '2026-09-02,ubicloud,acme/app,ubicloud-standard-8,1000,5.00',
+    ].join('\n') + '\n';
+    const parsedBoundary = parseBillingCsvTexts([{ label: 'boundary.csv', text: boundaryCsv }]);
+    expect(parsedBoundary.skuSummaries[0]!.expectedListRate).toBe(0.0045);
+    expect(parsedBoundary.skuSummaries[0]!.multiplier).toBeCloseTo(1.0, 4);
+    expect(parsedBoundary.skuSummaries[0]!.extraUsd).toBe(0);
+
+    const ghSkuCsv = [
+      'date,product,sku,quantity,unit_type,net_amount,organization,repository',
+      '2026-11-10,Actions,actions_linux_slim,100,Minutes,0.20,acme,private-app',
+      '2026-11-10,Actions,actions_linux_arm,100,Minutes,0.50,acme,private-app',
+      '2026-11-10,Actions,actions_windows_arm,100,Minutes,1.00,acme,private-app',
+      '2026-11-10,Actions,macos_l,100,Minutes,7.70,acme,private-app',
+      '2026-11-10,Actions,macos_xl,100,Minutes,10.20,acme,private-app',
+    ].join('\n') + '\n';
+    const parsedGhSkus = parseBillingCsvTexts([{ label: 'gh-skus.csv', text: ghSkuCsv }]);
+    const bySku = new Map(parsedGhSkus.skuSummaries.map((s) => [s.sku, s]));
+    expect(bySku.get('ubuntu-slim')?.expectedListRate).toBe(0.002);
+    expect(bySku.get('ubuntu-24.04-arm')?.expectedListRate).toBe(0.005);
+    expect(bySku.get('windows-11-arm')?.expectedListRate).toBe(0.01);
+    expect(bySku.get('macos-latest-large')?.expectedListRate).toBe(0.077);
+    expect(bySku.get('macos-latest-xlarge')?.expectedListRate).toBe(0.102);
+    for (const s of parsedGhSkus.skuSummaries) {
+      expect(s.multiplier).toBeCloseTo(1.0, 4);
+      expect(s.extraUsd).toBe(0);
+    }
+  });
+
+  test('billing CSV accepts UTC/naive/2-digit-offset and non-ISO dates without UTC+ host-timezone backward shifts', () => {
+    const timestampsCsv = [
+      'date,provider,repo,runner_label,minutes,billed_usd',
+      '2026-09-01 00:00:00 UTC,ubicloud,acme/a,ubicloud-standard-8,100,0.50',
+      '2026-09-01 12:34:56+00,ubicloud,acme/a,ubicloud-standard-8,100,0.50',
+      '2026-09-01T12:34:56,ubicloud,acme/a,ubicloud-standard-8,100,0.50',
+      '2026-09-01 12:34:56,ubicloud,acme/a,ubicloud-standard-8,100,0.50',
+      '2026-08-31 23:30:00-08,ubicloud,acme/a,ubicloud-standard-8,100,0.50',
+      'Sep 1 2026,ubicloud,acme/a,ubicloud-standard-8,100,0.50',
+      '09/01/2026,ubicloud,acme/a,ubicloud-standard-8,100,0.50',
+      '2026/09/01,ubicloud,acme/a,ubicloud-standard-8,100,0.50',
+      '"Tue, 01 Sep 2026 00:00:00 GMT",ubicloud,acme/a,ubicloud-standard-8,100,0.50',
+    ].join('\n') + '\n';
+
+    const parsed = parseBillingCsvTexts([{ label: 'ts.csv', text: timestampsCsv }]);
+    expect(parsed.rows.map((r) => r.date)).toEqual(new Array(9).fill('2026-09-01'));
+    expect(parsed.skuSummaries[0]!.expectedListRate).toBe(0.005);
+    expect(parsed.skuSummaries[0]!.multiplier).toBeCloseTo(1.0, 4);
+    expect(parsed.skuSummaries[0]!.extraUsd).toBe(0);
+
+    // Verify in UTC+9 and UTC-8 subprocesses that non-ISO dates ("Sep 1 2026", "09/01/2026") never shift with host TZ
+    const tzCsv = [
+      'date,provider,repo,runner_label,minutes,billed_usd',
+      'Sep 1 2026,ubicloud,acme/a,ubicloud-standard-8,100,0.50',
+      '09/01/2026,ubicloud,acme/a,ubicloud-standard-8,100,0.50',
+      '2026-09-01 00:00:00 UTC,ubicloud,acme/a,ubicloud-standard-8,100,0.50',
+    ].join('\n') + '\n';
+    for (const tz of ['Asia/Tokyo', 'America/Los_Angeles']) {
+      const tzProbe = spawnSync(
+        'bun',
+        [
+          ...bunIsolationArgs(),
+          '-e',
+          `import { parseBillingCsvTexts } from './lib/ci-audit/billing-csv'; const res = parseBillingCsvTexts([{ label: 'tz.csv', text: ${JSON.stringify(tzCsv)} }]); console.log(JSON.stringify(res.rows.map((r) => r.date)));`,
+        ],
+        { cwd: ROOT, env: { ...process.env, TZ: tz }, encoding: 'utf8', timeout: 15_000 },
+      );
+      expect(tzProbe.status).toBe(0);
+      expect(JSON.parse(tzProbe.stdout.trim())).toEqual(['2026-09-01', '2026-09-01', '2026-09-01']);
+    }
+
+    // Impossible dates and out-of-range years fail closed with CI_AUDIT_CSV_INVALID
+    for (const badDate of ['2026-04-31', '02/30/2026', 'Sep 31 2026', '0999-12-31', '9999-12-31T23:00:00-02:00']) {
+      expect(() =>
+        parseBillingCsvTexts([{ label: 'bad-date.csv', text: `date,provider,repo,runner_label,minutes,billed_usd\n${badDate},ubicloud,acme/app,ubicloud-standard-8,100,0.50\n` }]),
+      ).toThrow(/CI_AUDIT_CSV_INVALID|invalid date/i);
+    }
+  });
+
+  test('billing CSV scopes SKU normalization strictly to provider, honors customRates, and preserves premium overrides', () => {
+    // Provider=custom bare SKUs must never be rewritten to GitHub SKUs or bypass customRates
+    const customCsv = [
+      'date,provider,repo,runner_label,minutes,billed_usd',
+      '2026-11-10,custom,acme/a,linux-8-cores,100,2.50',
+      '2026-11-10,custom,acme/a,linux-arm,100,2.00',
+      '2026-11-10,custom,acme/a,windows-arm,100,2.00',
+      '2026-11-10,custom,acme/a,linux-slim,100,1.00',
+      '2026-11-10,custom,acme/a,myvendor_actions_linux_8_cores,100,3.00',
+    ].join('\n') + '\n';
+
+    const parsedCustom = parseBillingCsvTexts(
+      [{ label: 'custom.csv', text: customCsv }],
+      {
+        customRates: {
+          'linux-8-cores': 0.01,
+          'linux-arm': 0.01,
+          'windows-arm': 0.01,
+          'linux-slim': 0.005,
+          myvendor_actions_linux_8_cores: 0.015,
+        },
+      },
+    );
+    const byCustomSku = new Map(parsedCustom.skuSummaries.map((s) => [s.sku, s]));
+    expect(byCustomSku.get('linux-8-cores')?.expectedSource).toBe('config');
+    expect(byCustomSku.get('linux-8-cores')?.expectedListRate).toBe(0.01);
+    expect(byCustomSku.get('linux-8-cores')?.multiplier).toBeCloseTo(2.5, 4);
+    expect(byCustomSku.get('linux-8-cores')?.extraUsd).toBe(1.5);
+    expect(byCustomSku.get('linux-arm')?.expectedListRate).toBe(0.01);
+    expect(byCustomSku.get('windows-arm')?.expectedListRate).toBe(0.01);
+    expect(byCustomSku.get('linux-slim')?.expectedListRate).toBe(0.005);
+    expect(byCustomSku.get('myvendor_actions_linux_8_cores')?.expectedListRate).toBe(0.015);
+    expect(byCustomSku.has('ubuntu-latest-8-cores')).toBe(false);
+
+    // GitHub provider rows still normalize bare and actions_-prefixed SKUs (with anchored actions_ regex)
+    const ghCsv = [
+      'date,provider,repo,runner_label,minutes,billed_usd',
+      '2026-08-31T23:30:00-08:00,ubicloud,acme/app,ubicloud-standard-16-ubuntu-24.04,1000,10.00',
+      '2026-06-15,ubicloud,acme/app,ubicloud-premium-8,1000,6.40',
+      '2026-11-10,github,acme/app,linux_slim,100,0.20',
+      '2026-11-10,github,acme/app,linux_2_core_advanced,100,0.60',
+      '2026-11-10,github,acme/app,linux_2_core,100,0.60',
+      '2026-11-10,github,acme/app,linux_arm,100,0.50',
+      '2026-11-10,github,acme/app,windows_arm,100,1.00',
+      '2026-11-10,github,acme/app,linux_8_core_arm64,100,1.40',
+      '2026-11-10,github,acme/app,windows_4_core_arm,100,1.40',
+      '2026-11-10,github,acme/app,myvendor_actions_linux_8_cores,100,1.00',
+      '2026-11-10,ubicloud,acme/app,constructor,10,1.00',
+    ].join('\n') + '\n';
+
+    const parsed = parseBillingCsvTexts([{ label: 'surcharges.csv', text: ghCsv }]);
+    const ubi16 = parsed.skuSummaries.find((s) => s.sku === 'ubicloud-standard-16')!;
+    expect(ubi16.expectedListRate).toBe(0.01);
+    expect(ubi16.multiplier).toBeCloseTo(1.0, 4);
+    expect(ubi16.extraUsd).toBe(0);
+
+    const prem = parsed.skuSummaries.find((s) => s.sku === 'ubicloud-premium-8')!;
+    expect(prem.expectedListRate).toBe(0.004);
+    expect(prem.multiplier).toBeCloseTo(1.6, 4);
+    expect(prem.extraUsd).toBe(2.4);
+
+    // Explicit customRates['ubicloud-premium-8'] is honored instead of clobbered by standard tier
+    const overridden = parseBillingCsvTexts(
+      [{ label: 'prem-override.csv', text: 'date,provider,repo,runner_label,minutes,billed_usd\n2026-11-10,ubicloud,acme/app,ubicloud-premium-8,1000,8.00\n' }],
+      { customRates: { 'ubicloud-premium-8': 0.008 } },
+    );
+    expect(overridden.skuSummaries[0]!.expectedSource).toBe('config');
+    expect(overridden.skuSummaries[0]!.expectedListRate).toBe(0.008);
+    expect(overridden.skuSummaries[0]!.multiplier).toBeCloseTo(1.0, 4);
+    expect(overridden.skuSummaries[0]!.extraUsd).toBe(0);
+
+    expect(parsed.skuSummaries.find((s) => s.sku === 'ubuntu-slim')?.expectedListRate).toBe(0.002);
+    expect(parsed.skuSummaries.find((s) => s.sku === 'ubuntu-latest')?.expectedListRate).toBe(0.006);
+    expect(parsed.skuSummaries.find((s) => s.sku === 'ubuntu-24.04-arm')?.expectedListRate).toBe(0.005);
+    expect(parsed.skuSummaries.find((s) => s.sku === 'windows-11-arm')?.expectedListRate).toBe(0.01);
+    expect(parsed.skuSummaries.find((s) => s.sku === 'ubuntu-latest-8-cores-arm')?.expectedListRate).toBe(0.014);
+    expect(parsed.skuSummaries.find((s) => s.sku === 'windows-latest-4-cores-arm')?.expectedListRate).toBe(0.014);
+    expect(parsed.skuSummaries.find((s) => s.sku === 'myvendor_actions_linux_8_cores')?.expectedSource).toBe('unknown');
+    const ctor = parsed.skuSummaries.find((s) => s.sku === 'constructor')!;
+    expect(ctor.expectedListRate).toBeNull();
+    expect(ctor.expectedSource).toBe('unknown');
+
+    // Standard-counterpart customRates baseline applies to ubicloud-premium-* when no exact premium override exists
+    const stdCounterpart = parseBillingCsvTexts(
+      [{ label: 'std-counterpart.csv', text: 'date,provider,repo,runner_label,minutes,billed_usd\n2026-11-10,ubicloud,acme/app,ubicloud-premium-8,1000,9.00\n' }],
+      { customRates: { 'ubicloud-standard-8': 0.0045 } },
+    );
+    expect(stdCounterpart.skuSummaries[0]!.expectedSource).toBe('config');
+    expect(stdCounterpart.skuSummaries[0]!.expectedListRate).toBe(0.0045);
+    expect(stdCounterpart.skuSummaries[0]!.multiplier).toBeCloseTo(2.0, 4);
+    expect(stdCounterpart.skuSummaries[0]!.extraUsd).toBe(4.5);
+
+    // Non-ISO UTC/tz rollover, non-alphanumeric Ubicloud SKU delimiters, exact Ubicloud SKU on provider=other, and vCPU bounds
+    const edgeCsv = [
+      'date,provider,repo,runner_label,minutes,billed_usd',
+      'Sep 1 2026 UTC,ubicloud,acme/app,"Actions Runner (ubicloud-standard-8)",100,0.50',
+      '08/31/2026 23:30:00-08:00,other,acme/app,ubicloud-standard-8,100,0.50',
+      '2026-11-10,ubicloud,acme/app,ubicloud-standard-0,10,0.10',
+      '2026-11-10,ubicloud,acme/app,ubicloud-standard-99999,10,0.10',
+      '2026-11-10,github,acme/app,linux_0_core,10,0.10',
+      '2026-11-10,github,acme/app,linux_99999_core,10,0.10',
+    ].join('\n') + '\n';
+    const parsedEdge = parseBillingCsvTexts([{ label: 'edge.csv', text: edgeCsv }]);
+    expect(parsedEdge.rows[0]!.date).toBe('2026-09-01');
+    expect(parsedEdge.rows[1]!.date).toBe('2026-09-01');
+    const ubiEdge = parsedEdge.skuSummaries.find((s) => s.sku === 'ubicloud-standard-8')!;
+    expect(ubiEdge.minutes).toBe(200);
+    expect(ubiEdge.expectedListRate).toBe(0.005);
+    expect(ubiEdge.multiplier).toBeCloseTo(1.0, 4);
+    for (const badSku of ['ubicloud-standard-0', 'ubicloud-standard-99999', 'linux_0_core', 'linux_99999_core']) {
+      const s = parsedEdge.skuSummaries.find((x) => x.sku === badSku)!;
+      expect(s.expectedListRate).toBeNull();
+      expect(s.expectedSource).toBe('unknown');
+    }
+
+    // Provider-scoped Ubicloud normalization: custom honors customRates, detached tokens stay unknown, GitHub rows untouched
+    const scopedRes = parseBillingCsvTexts(
+      [{
+        label: 'scoped-ubicloud.csv',
+        text: [
+          'date,provider,repo,runner_label,minutes,billed_usd',
+          '2026-11-10,custom,acme/a,ubicloud-standard-8-dedicated,100,2.00',
+          '2026-11-10,other,acme/a,migrated-from-ubicloud standard-8,100,2.00',
+          '2026-11-10,github,acme/a,"Actions Runner (ubicloud-standard-8)",100,0.50',
+        ].join('\n') + '\n',
+      }],
+      { customRates: { 'ubicloud-standard-8-dedicated': 0.02 } },
+    );
+    const customDedicated = scopedRes.skuSummaries.find((s) => s.sku === 'ubicloud-standard-8-dedicated');
+    expect(customDedicated?.expectedSource).toBe('config');
+    expect(customDedicated?.expectedListRate).toBe(0.02);
+    expect(customDedicated?.multiplier).toBeCloseTo(1.0, 4);
+    expect(customDedicated?.extraUsd).toBe(0);
+    const detached = scopedRes.skuSummaries.find((s) => s.sku === 'migrated-from-ubicloud standard-8');
+    expect(detached?.expectedSource).toBe('unknown');
+    expect(detached?.expectedListRate).toBeNull();
+    expect(scopedRes.rows[2]!.sku).toBe('actions runner (ubicloud-standard-8)');
+    const ghWrappedUbi = scopedRes.skuSummaries.find((s) => s.sku === 'actions runner (ubicloud-standard-8)');
+    expect(ghWrappedUbi?.expectedSource).toBe('unknown');
+
+    // Out-of-bounds ubicloud-premium-0 never inherits customRates['ubicloud-standard-0']
+    const premZeroBilling = parseBillingCsvTexts(
+      [{ label: 'prem-zero.csv', text: 'date,provider,repo,runner_label,minutes,billed_usd\n2026-11-10,ubicloud,acme/a,ubicloud-premium-0,10,0.10\n' }],
+      { customRates: { 'ubicloud-standard-0': 0.01 } },
+    );
+    expect(premZeroBilling.skuSummaries[0]!.expectedSource).toBe('unknown');
+    expect(premZeroBilling.skuSummaries[0]!.expectedListRate).toBeNull();
+
+    // Unknown month name and invalid offsets fail closed
+    for (const bad of ['Foo 1 2026', '2026-09-01T00:00:00+24:00', '2026-09-01T00:00:00-00:60']) {
+      expect(() =>
+        parseBillingCsvTexts([{ label: 'bad.csv', text: `date,provider,repo,runner_label,minutes,billed_usd\n${bad},ubicloud,acme/app,ubicloud-standard-8,100,0.50\n` }]),
+      ).toThrow(/CI_AUDIT_CSV_INVALID|invalid date/i);
+    }
   });
 });
 

@@ -62,6 +62,7 @@ export const PRICE_KEY_EXEMPT = /(^|\/)(?:docs?|wiki|results|reports|receipts)\/
 export const PRICE_USD_KEY = /(?:^|[^a-z])(?:price|prices|pricing|rate|rates)_[a-z0-9_]*usd\b|cost_?per|per_?token|per_?1[km]\b/i;
 /** A _usd or Usd name is money unless every one on the line is a reported cost the line only reads: no cap word, comparison or number set. */
 export const usdMoney = (line: string) => {
+  if (!hasMoneyUsd(line)) return false;
   const names = MONEY_USD_ALL.flatMap(r => [...line.matchAll(r)].map(m => m[0]));
   if (!names.length) return false;
   return names.some(n => tokens(n).some(x => !REPORTED_COST_WORDS.includes(x))) || tokens(line).some(x => MONEY_USD_WORDS.includes(x)) || USD_COMPARE.some(r => r.test(line));
@@ -298,6 +299,27 @@ export const RISK_RULES = createHash('sha256').update(JSON.stringify({
 
 export const tokens = (p: string) => p.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 
+function compileAny(list: readonly RegExp[]): (s: string) => boolean {
+  const byFlags = new Map<string, string[]>();
+  for (const r of list) {
+    let bucket = byFlags.get(r.flags);
+    if (!bucket) byFlags.set(r.flags, (bucket = []));
+    bucket.push(`(?:${r.source})`);
+  }
+  const combined = [...byFlags.entries()].map(([flags, parts]) => new RegExp(parts.join('|'), flags));
+  if (combined.length === 1) { const re = combined[0]!; return s => re.test(s); }
+  return s => combined.some(re => re.test(s));
+}
+const hasSecretLine = compileAny(SECRET_LINE);
+const hasTokenSecretLine = compileAny(TOKEN_SECRET_LINE);
+const hasPaidMoneyLine = compileAny(PAID_MONEY_LINE);
+const hasMoneyUsd = compileAny(MONEY_USD);
+const hasSecurityLine = compileAny(SECURITY_LINE);
+const hasDataLine = compileAny(DATA_LINE);
+const hasSwiftSecurityLine = compileAny(SWIFT_SECURITY_LINE);
+const hasSwiftDataLine = compileAny(SWIFT_DATA_LINE);
+const MONEY_LINE_HINT = new RegExp([...new Set([...MONEY_LINE_TOKENS, ...MONEY_PAIRS.map(([w]) => w), ...SPEND_PAIRS.map(([w]) => w), 'cap', 'caps'])].join('|'), 'i');
+
 export interface RiskInput {
   /** Code-class paths only: the caller drops docs, tests and data its own classifier set aside. */
   codePaths: readonly string[];
@@ -339,23 +361,29 @@ export function matchRisk(i: RiskInput): Map<RiskClass, string> {
     const changed = [...(i.added?.[p] ?? []), ...(i.removed?.[p] ?? [])];
     const manifest = hashManifest(changed);
     for (const line of changed) {
-      if (!why.has('secret') && SECRET_LINE.some(r => r.test(line))) hit('secret', 'secret line: ' + p);
+      if (!why.has('secret') && hasSecretLine(line)) hit('secret', 'secret line: ' + p);
       if (manifest) continue;
-      if (!why.has('secret') && !why.has('security') && TOKEN_SECRET_LINE.some(r => r.test(line))) hit('security', 'credential/auth-header line: ' + p);
-      if (!why.has('money') && pathOnly && (PAID_MONEY_LINE.some(r => r.test(line)) || (!PRICE_KEY_EXEMPT.test(p) && MONEY_USD.some(r => r.test(line)) && PRICE_USD_KEY.test(line)))) hit('money', 'spend cap, paid call or price key: ' + p);
+      if (!why.has('secret') && !why.has('security') && hasTokenSecretLine(line)) hit('security', 'credential/auth-header line: ' + p);
+      if (!why.has('money') && pathOnly && (hasPaidMoneyLine(line) || (!PRICE_KEY_EXEMPT.test(p) && hasMoneyUsd(line) && PRICE_USD_KEY.test(line)))) hit('money', 'spend cap, paid call or price key: ' + p);
       if (pathOnly) continue;
-      const lt = tokens(line);
       if (!why.has('money')) {
         if (skillPrompt) {
-          if (PAID_MONEY_LINE.some(r => r.test(line)) || (money && usdMoney(line))) hit('money', 'spend cap or paid call in skill prompt: ' + p);
-        } else if (!prose && (PAID_MONEY_LINE.some(r => r.test(line)) || (money && (usdMoney(line) || namesMoney(lt, MONEY_LINE_TOKENS) || pairs(lt, SPEND_PAIRS) || isLedgerCapMoney(p, lt))))) {
-          hit('money', 'money line: ' + p);
+          if (hasPaidMoneyLine(line) || (money && usdMoney(line))) hit('money', 'spend cap or paid call in skill prompt: ' + p);
+        } else if (!prose) {
+          if (hasPaidMoneyLine(line) || (money && usdMoney(line))) {
+            hit('money', 'money line: ' + p);
+          } else if (money && MONEY_LINE_HINT.test(line)) {
+            const lt = tokens(line);
+            if (namesMoney(lt, MONEY_LINE_TOKENS) || pairs(lt, SPEND_PAIRS) || isLedgerCapMoney(p, lt)) {
+              hit('money', 'money line: ' + p);
+            }
+          }
         }
       }
-      if (!why.has('security') && SECURITY_LINE.some(r => r.test(line))) hit('security', 'security line: ' + p);
-      if (!why.has('data') && DATA_LINE.some(r => r.test(line))) hit('data', 'data line: ' + p);
-      if (swift && !why.has('security') && SWIFT_SECURITY_LINE.some(r => r.test(line))) hit('security', 'Swift permission request: ' + p);
-      if (swift && !why.has('data') && SWIFT_DATA_LINE.some(r => r.test(line))) hit('data', 'Swift user-data line: ' + p);
+      if (!why.has('security') && hasSecurityLine(line)) hit('security', 'security line: ' + p);
+      if (!why.has('data') && hasDataLine(line)) hit('data', 'data line: ' + p);
+      if (swift && !why.has('security') && hasSwiftSecurityLine(line)) hit('security', 'Swift permission request: ' + p);
+      if (swift && !why.has('data') && hasSwiftDataLine(line)) hit('data', 'Swift user-data line: ' + p);
     }
     if (manifest) continue;
     if (!why.has('secret') && !why.has('security') && changed.length) {

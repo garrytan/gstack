@@ -2,22 +2,19 @@
 <!-- Regenerate: bun run gen:skill-docs -->
 ## Step 11.5: Bind the reviews
 
-1. **Select the two reviews.** Run `~/.claude/skills/gstack/bin/gstack-review-read`.
-   Select this invocation's final Step 9 record (`skill:"review"`, `via:"ship"`) and Step 11 native record (`skill:"adversarial-review"`;
-   none after `ADVERSARIAL: skipped`). Match each to its saved
-   handle, original token and source; reject outside-provider or older records.
-2. **Compare their content.** All three snapshots must match: the native record's
-   `wtree` (`review_binding.state` `verified`; `end_wtree` if `ruled_notes` read
-   `CURRENT`), the Step 9 record's `review_binding.start_wtree` and
-   `review_binding.end_wtree`; after a planned skip, the last two with
-   `review_freshness` `CURRENT`. A mismatch or missing record/field blocks release:
+1. **Select the review.** Run `~/.claude/skills/gstack/bin/gstack-review-read`.
+   Select this invocation's final Step 9 record (`skill:"review"`, `via:"ship"`), the Red Team's. Match it to its saved
+   handle, original token and source; reject older records. Step 11's outside voice needs a record too, or its
+   printed reason for not running; it may describe an earlier tree, because only the Red Team reads a fix.
+2. **Compare its content.** The Step 9 record's `review_binding.start_wtree` and
+   `review_binding.end_wtree` must match, with `review_freshness` `CURRENT`. A mismatch or missing record/field blocks release:
    report **Review records missing or mismatched** and insert `9 → 10 → 11 → 11.5`
    before Step 12. Bind new records at 11.5. Never attach new tokens to old work.
 3. **Preserve any QA exception.** A named probe-risk exception may leave Step 9.4's
    root `wtree` absent; item 2 still compares its start/end snapshots. Matching content
    does not mean failed or unrun probes passed. Keep Step 9.4's incomplete flags
    and the user's exception.
-4. **Save the evidence.** Save both records and matching **reviewed tree** for
+4. **Save the evidence.** Save the record and its **reviewed tree** for
    Step 16, with its merge base.
 
 ## Step 12: Version bump (auto-decide)
