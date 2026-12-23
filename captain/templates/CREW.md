@@ -86,7 +86,10 @@ Homes are paths in the gstack checkout the lane checked at session start.
 10. **Keep going.** Come back only for new scope, a conflict with another owner, missing
     access, a mid-build finding that invalidates an approved plan's premise, or the
     owner's decision (stop the affected slice, keep unrelated work moving, and record the
-    owner's answer before resuming). Home: `crew/docs/captain.md` (Lane discipline).
+    owner's answer before resuming). Before you stop on unfinished work, answer: *What useful
+    work can still be done safely while you wait? If none, who will resume this task, and what
+    event will trigger it?* If you can't name someone who has been told, tell `CONTROLLER`.
+    Home: `crew/docs/captain.md` (Lane discipline, No orphaned work).
 
 11. **Guards before paid work.** Clear `GUARD_CHECKS` first. Home: `crew/docs/captain.md`
     (Lane discipline).

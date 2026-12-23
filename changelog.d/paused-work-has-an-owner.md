@@ -1,0 +1,2 @@
+### Changed
+- **A Captain no longer lets a thread stop on unfinished work until someone who has been told owns the next step.** Every step you approve, going live included, needs a live owner and a date or event that starts it, and a thread about to stop says what it can still do safely, or who picks the task up and when. This is new guidance in `/captain`, the crew rules and the report template; no agent run has tested it yet.

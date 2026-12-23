@@ -44,9 +44,9 @@ afterAll(() => {
   fs.rmSync(TMP, { recursive: true, force: true });
 });
 
-function runAutoplan(args: string[], extraEnv: Record<string, string> = {}) {
+function runAutoplan(args: string[], extraEnv: Record<string, string> = {}, cwd = ROOT) {
   return spawnSync('bun', [...bunIsolationArgs(), AUTOPLAN_BIN, ...args], {
-    cwd: ROOT,
+    cwd,
     encoding: 'utf8',
     timeout: 60_000,
     env: { ...process.env, GSTACK_OFFLINE: '1', ...extraEnv },
@@ -1372,4 +1372,129 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
     expect(lateCallAfterInv.escalate_open_forks_to_gate).toBe(false);
     expect(forkTracker.toSnapshot(4_000).open_forks).toEqual([]);
   });
+
+  const makeDraftEscalationFixtures = () => {
+    const emptyGitConfig = path.join(TMP, 'rt2-empty-gitconfig');
+    if (!fs.existsSync(emptyGitConfig)) fs.writeFileSync(emptyGitConfig, '');
+    const gitIsoEnv = { ...process.env, GIT_CONFIG_GLOBAL: emptyGitConfig, GIT_CONFIG_NOSYSTEM: '1' };
+    const git = (cwd: string, ...args: string[]) => {
+      const r = spawnSync(
+        'git',
+        ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args],
+        { cwd, encoding: 'utf8', timeout: 30_000, env: gitIsoEnv },
+      );
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout;
+    };
+    const initStandaloneRepo = (name: string): string => {
+      const repoDir = path.join(TMP, name, 'repo');
+      fs.mkdirSync(path.join(repoDir, 'lib'), { recursive: true });
+      git(repoDir, 'init', '-q', '-b', 'main');
+      fs.writeFileSync(path.join(repoDir, 'lib', 'worker.ts'), 'export const retry = () => 1;\n');
+      git(repoDir, 'add', '.');
+      git(repoDir, 'commit', '-q', '-m', 'seed');
+      git(repoDir, 'checkout', '-q', '-b', 'feature');
+      return repoDir;
+    };
+    const writeHighRiskDraft = (repoDir: string): string => {
+      const mig = path.join(repoDir, 'src', 'db', 'migrate.sql');
+      fs.mkdirSync(path.dirname(mig), { recursive: true });
+      fs.writeFileSync(mig, 'DROP TABLE auth_tokens;\n');
+      return mig;
+    };
+    const disclosures = ['## Alternatives', 'Poll.', '## Trade-offs', 'One more worker.', "## What can't be undone", 'Nothing: a revert removes the worker.', "## What's still uncertain", 'The best batch size.'];
+    const listSnapshotDirs = (dir: string): string[] =>
+      fs.existsSync(dir) ? fs.readdirSync(dir).filter(e => /^autoplan-(ceo|eng)-/.test(e)).sort() : [];
+    const badPlan = [
+      '## Implementation plan',
+      'Introduce a new exporter worker that batches spans with retry backoff in lib/worker.ts and lib/backoff.ts.',
+      '## Prior art & build-vs-reuse',
+      '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| snippet-lead | search_snippet | verified_live | - | - | no | - |',
+      ...disclosures,
+      '## Review record',
+    ].join('\n');
+    const goodPlan = [
+      '## Implementation plan',
+      'Introduce a new exporter worker that batches spans with retry backoff in lib/worker.ts and lib/backoff.ts.',
+      '## Prior art & build-vs-reuse',
+      '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| backoff-spec | spec_or_doc | verified_live | https://example.org/backoff-spec | 200 | no | - |',
+      ...disclosures,
+      '## Review record',
+    ].join('\n');
+    return { initStandaloneRepo, writeHighRiskDraft, listSnapshotDirs, badPlan, goodPlan };
+  };
+
+  test('15a. A fresh default run refuses a false claim when the draft makes the plan high risk, leaves no folder, journal entry or state, and the same command works once fixed', () => {
+    const { initStandaloneRepo, writeHighRiskDraft, listSnapshotDirs, badPlan, goodPlan } = makeDraftEscalationFixtures();
+    const repoA = initStandaloneRepo('rt2-fresh');
+    writeHighRiskDraft(repoA);
+    const planA = writePlan('rt2-fresh-plan.md', badPlan);
+    const freshOut = path.join(TMP, 'rt2-fresh', 'out');
+    const freshCmd = ['next', '--kind', 'feature', '--out', freshOut, '--plan', planA, '--base', 'main', '--no-ui', '--no-dx', '--no-outside'];
+
+    const freshFail = runAutoplan(freshCmd, {}, repoA);
+    expect(freshFail.status).toBe(3);
+    expect(listSnapshotDirs(freshOut)).toEqual([]);
+    expect(fs.existsSync(path.join(freshOut, 'attempts.jsonl'))).toBe(false);
+    expect(fs.existsSync(path.join(freshOut, 'run.json'))).toBe(false);
+    expect(freshFail.stderr).toContain('PRIOR_ART_CHECK_FAILED');
+    expect(freshFail.stderr).not.toContain('PLAN_SECTIONS_INVALID');
+
+    fs.writeFileSync(planA, goodPlan);
+    const freshRetry = runAutoplan(freshCmd, {}, repoA);
+    expect(freshRetry.status, freshRetry.stderr).toBe(0);
+    const freshState = JSON.parse(fs.readFileSync(path.join(freshOut, 'run.json'), 'utf8'));
+    expect(freshState.prior_art.tier).toBe('deep');
+    expect(freshState.prior_art.reason).toBe('high_risk_irreversible');
+    expect([freshState.status, freshState.phase_order, freshState.crossfire]).toEqual(['gate_pending', [], undefined]);
+  }, 30_000);
+
+  test('15b. An existing run refuses a high-risk edit with a false claim, on revise and when a reviewer phase opens, changes nothing, and the same command works once fixed', () => {
+    const { initStandaloneRepo, listSnapshotDirs, badPlan, goodPlan } = makeDraftEscalationFixtures();
+    const risky = (text: string) => text.replace('## Prior art', 'Drop the auth_tokens table in src/db/migrations/042_auth.sql.\n## Prior art');
+    const repoB = initStandaloneRepo('rt2-openphase');
+    const planB = writePlan('rt2-openphase-plan.md', badPlan);
+    const openOut = path.join(TMP, 'rt2-openphase', 'out');
+    const initState = initRun({ plan: planB, out: openOut, cwd: repoB, full: true, scope: { ui: false, dx: false }, outsideEnabled: false });
+    expect(initState.prior_art?.tier).toBe('standard');
+    expect(initState.phases.eng?.snapshot).toBeUndefined();
+    const contents = (out = openOut) => [fs.readdirSync(out).sort(), ...['run.json', 'attempts.jsonl'].map(f => fs.readFileSync(path.join(out, f), 'utf8'))];
+    const before = contents();
+
+    fs.writeFileSync(planB, risky(badPlan));
+    const badRevise = runAutoplan(['revise', '--out', openOut, '--plan', planB], {}, repoB);
+    expect(badRevise.status).toBe(3);
+    expect(badRevise.stderr).toContain('PRIOR_ART_CHECK_FAILED');
+    expect(contents()).toEqual(before);
+
+    fs.writeFileSync(planB, risky(goodPlan));
+    const goodRevise = runAutoplan(['revise', '--out', openOut, '--plan', planB], {}, repoB);
+    expect(goodRevise.status, goodRevise.stderr).toBe(0);
+    const opened = runAutoplan(['next', '--out', openOut], {}, repoB);
+    expect(opened.status, opened.stderr).toBe(0);
+    const after = JSON.parse(fs.readFileSync(path.join(openOut, 'run.json'), 'utf8'));
+    expect(after.prior_art.tier).toBe('deep');
+    expect(after.crossfire.size_risk).toBe('high_risk_irreversible');
+    expect(after.phases.ceo?.snapshot).toBeTruthy();
+
+    // The check at phase open is the last one before a reviewer reads the plan, so it holds on its own.
+    const lateOut = path.join(TMP, 'rt2-openphase', 'late');
+    initRun({ plan: planB, out: lateOut, cwd: repoB, full: true, scope: { ui: false, dx: false }, outsideEnabled: false });
+    const active = path.join(lateOut, 'plan-active.md');
+    const sound = fs.readFileSync(active, 'utf8');
+    const lateBefore = contents(lateOut);
+    fs.writeFileSync(active, sound.replace('| 200 | no |', '| 404 | no |'));
+    const openFail = runAutoplan(['next', '--out', lateOut], {}, repoB);
+    expect(openFail.status).toBe(3);
+    expect(openFail.stderr).toContain('PRIOR_ART_CHECK_FAILED');
+    expect(listSnapshotDirs(lateOut)).toEqual([]);
+    expect(contents(lateOut)).toEqual(lateBefore);
+    fs.writeFileSync(active, sound);
+    const openRetry = runAutoplan(['next', '--out', lateOut], {}, repoB);
+    expect(openRetry.status, openRetry.stderr).toBe(0);
+  }, 30_000);
 });
