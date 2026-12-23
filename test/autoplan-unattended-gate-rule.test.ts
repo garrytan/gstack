@@ -38,16 +38,17 @@ describe('unattended /autoplan states one gate rule', () => {
     expect(rule).toContain('--by agent:<id> --owner-reply-file <file of their words>');
   });
 
-  test('the unattended profile and DRIVER.md carry the rule verbatim, and SKILL.md\'s gate step defers to it', () => {
-    for (const rel of ['autoplan/sections/unattended.md', 'autoplan/DRIVER.md']) expect({ rel, has: flat(read(rel)).includes(rule) }).toEqual({ rel, has: true });
-    const skill = flat(read('autoplan/sections/gate-and-completion.md'));
-    expect(skill).toContain('else = A. Under `SESSION_KIND: unattended` Read `sections/unattended.md` and settle the gate by its gate rule instead.');
+  test('DRIVER.md carries the rule verbatim, and SKILL.md sends an unattended session there', () => {
+    expect(flat(read('autoplan/DRIVER.md'))).toContain(rule);
+    const skill = flat(read('autoplan/SKILL.md'));
+    expect(skill).toMatch(/\*\*`SESSION_KIND: unattended`:\*\* Read `[^`]*autoplan\/DRIVER\.md` and follow "The default run"/);
+    expect(skill).toContain('Do not build, and do not answer for them.');
     expect(skill).not.toContain(GEVA_549_SKILL_SENTENCE);
-    expect(flat(read('autoplan/sections/unattended.md'))).not.toContain(GEVA_549_PROFILE_SENTENCE);
+    expect(flat(read('autoplan/DRIVER.md'))).not.toContain(GEVA_549_PROFILE_SENTENCE);
   });
 
   test('no generated text an unattended /autoplan session reads says never approve without the condition', () => {
-    for (const rel of ['autoplan/SKILL.md', 'autoplan/sections/gate-and-completion.md', 'autoplan/sections/unattended.md', 'autoplan/DRIVER.md']) {
+    for (const rel of ['autoplan/SKILL.md', 'autoplan/DRIVER.md']) {
       expect({ rel, unconditional: unconditionalNeverApprove(read(rel)) }).toEqual({ rel, unconditional: [] });
     }
   });

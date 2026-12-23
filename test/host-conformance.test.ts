@@ -276,13 +276,13 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
     const f = makeFixture();
     const src = makeSource(f, join(f.dir, 'gstack'));
     expect(runSetup(f, join(src, 'setup'), ['--host', 'claude']).status).toBe(0);
-    const sections = join(f.home, '.claude/skills/autoplan/sections');
+    const sections = join(f.home, '.claude/skills/qa/sections');
     expect(lstatSync(sections).isSymbolicLink(), sections).toBe(true);
-    expect(readFileSync(join(f.home, '.claude/skills/autoplan/SKILL.md'), 'utf8')).toContain('Read `sections/unattended.md` and settle the gate');
-    rmSync(join(src, 'autoplan/sections/unattended.md'));
+    expect(readFileSync(join(f.home, '.claude/skills/qa/SKILL.md'), 'utf8')).toContain('sections/test-bootstrap.md');
+    rmSync(join(src, 'qa/sections/test-bootstrap.md'));
     const status = runSetup(f, join(src, 'setup'), ['--status']);
     expect(status.status, status.stdout + status.stderr).toBe(1);
-    expect(status.stdout).toMatch(/claude global: [^\n]*section links: [1-9]\d* of \d+ broken \(first: autoplan\/SKILL\.md names sections\/unattended\.md\)/);
+    expect(status.stdout).toMatch(/claude global: [^\n]*section links: [1-9]\d* of \d+ broken \(first: qa\/SKILL\.md names sections\/test-bootstrap\.md\)/);
   }, 60_000);
 
   test('--status resolves relative sibling section pointers in a --prefix Claude install (#4164)', () => {

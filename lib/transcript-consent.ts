@@ -27,6 +27,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
+import type { BrainTrust } from './brain-trust';
+import { urlsLimit } from './code-intelligence/selection';
+import { hasRepoPolicyStore } from './gbrain-repo-policy-client';
 import { canonicalizeRemote } from './gstack-memory-helpers';
 import { mergedStateRoots, readKeyFromRoot, resolveStateRoot } from './state-root';
 
@@ -227,6 +230,43 @@ export function pageFrontmatter(text: string): Record<string, string> {
   return out;
 }
 
+/** A transcript page of a session with no repository. */
+export function noRepository(text: string): boolean {
+  const fm = pageFrontmatter(text);
+  return fm.type === 'transcript' && (!fm.git_remote || fm.git_remote === '_unattributed');
+}
+
+/**
+ * Whether a page must stay away from this brain. A session with no repository goes only to the user's own brain. When
+ * gstack could not tell whether it has one, and the user set repository policies, it stays on this machine: one of
+ * them could be a `deny` for it.
+ */
+export function keptFromBrain(text: string, trust: BrainTrust): boolean {
+  if (!noRepository(text)) return false;
+  return !trust.personal || (trust.id !== 'local' && pageFrontmatter(text).repo_unknown === 'true' && hasRepoPolicyStore());
+}
+
+/**
+ * Why the trust policy of a page's repository keeps it from being written, or null. Each repository is looked up once,
+ * under every URL `originsOf` knows for it: a page names only one.
+ */
+export function pagePolicy(originsOf: (remote: string) => string[]): (text: string) => 'policy' | 'unreadable' | null {
+  if (!hasRepoPolicyStore()) return () => null;
+  const known = new Map<string, 'policy' | 'unreadable' | null>();
+  return (text) => {
+    const fm = pageFrontmatter(text);
+    if (fm.type !== 'transcript') return null;
+    const remote = fm.git_remote || '_unattributed';
+    let answer = known.get(remote);
+    if (answer === undefined) {
+      const limited = urlsLimit([remote, ...originsOf(remote)]);
+      answer = !limited ? null : limited.limit === 'error' ? 'unreadable' : 'policy';
+      known.set(remote, answer);
+    }
+    return answer;
+  };
+}
+
 /**
  * Why a staged page under transcripts/ must not sync, or null. Pages typed as
  * another memory type (artifacts staged in a remote-http run dir) are never
@@ -253,7 +293,8 @@ function upstreamRef(home: string): string | null {
   return git(home, ['rev-parse', '--verify', '--quiet', ref]).ok ? ref : null;
 }
 
-function walkMarkdown(dir: string, out: string[] = []): string[] {
+/** The regular `.md` files under a directory; links are not followed. */
+export function walkMarkdown(dir: string, out: string[] = []): string[] {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });

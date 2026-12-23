@@ -3,7 +3,7 @@
  *
  * Confirms, before any paid eval runs:
  *   1. `@anthropic-ai/claude-agent-sdk` loads and `query()` is the expected shape.
- *   2. `claude-opus-4-7` is a live API model ID (not a Claude Code alias).
+ *   2. The capture model is a live API model ID (not a Claude Code alias).
  *   3. The SDK event stream contains the types we assume (system init, assistant,
  *      result) with the fields we destructure.
  *   4. `scripts/resolvers/model-overlay.ts` resolves `{{INHERIT:claude}}` against
@@ -12,7 +12,7 @@
  *
  * Run: bun run scripts/preflight-agent-sdk.ts [--live]
  *
- * Checks 1-2 and 4-5 are free. Check 3 (the live SDK query, ~15 tokens of API
+ * Checks 1 and 4-5 are free. Checks 2-3 (the live SDK query, ~15 tokens of API
  * spend) runs only with --live. Exit 0 on success, 1 on any failed check,
  * 2 on a bad argument.
  */
@@ -21,12 +21,13 @@ import '../lib/conductor-env-shim';
 import { query, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { readOverlay } from './resolvers/model-overlay';
 import { resolveClaudeBinary } from '../lib/claude-bin';
+import { CLAUDE_CAPTURE_EVAL_MODEL } from '../lib/eval-model';
 import { sdkSystemPrompt } from '../test/helpers/sdk-system-prompt';
 
 const USAGE = `Usage: bun run scripts/preflight-agent-sdk.ts [--live]
 
 Free checks: overlay resolution and local claude binary pinning.
---live  also runs one end-to-end SDK query against claude-opus-4-7
+--live  also runs one end-to-end SDK query against ${CLAUDE_CAPTURE_EVAL_MODEL}
         (~15 tokens of API spend; needs ANTHROPIC_API_KEY).`;
 
 function parsePreflightArgs(argv: string[]): { help: boolean; live: boolean } {
@@ -94,7 +95,7 @@ async function main() {
       const q = query({
         prompt: 'say pong',
         options: {
-          model: 'claude-opus-4-7',
+          model: CLAUDE_CAPTURE_EVAL_MODEL,
           ...sdkSystemPrompt({ type: 'sdk-default', reason: 'connectivity probe with no tools: checks the event stream shape, not skill behavior' }),
           tools: [],
           permissionMode: 'bypassPermissions',

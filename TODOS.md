@@ -521,9 +521,6 @@ Deferred from the approved severe fix wave (docs/designs/SEVERE_FIX_WAVE_2026_10
 - **Design CLI health subcommand** — the DESIGN SETUP probe uses `--version`; a
   richer `design health` could check the API key and model access too.
   **Effort:** S. **Priority:** P3.
-- **Autoplan publication hook under cmd.exe** — `scripts/resolvers/composition.ts`
-  still registers `bash -c '<script>'`; the multi-line script with JSON printf
-  needs its own cmd.exe argv verification. **Effort:** S. **Priority:** P3.
 - **#2971 pieces outside the approved salvage** — ship/land validation-command
   tuples and the requested-review/waiver gate in /land-and-deploy, the click
   `<option>` 500 ms probe, 0600 modes on ingest state and staging files,
@@ -1643,19 +1640,6 @@ wording from the remaining capture prompts with a paid run each.
 and `test/fixtures/ceo-existing-payment/` lost their only paid consumer when the CEO finding-count eval
 was retired; the fixture tests in `test/ceo-finding-fixture.test.ts` still exercise them. Delete the
 seeder, its fixture and those tests together.
-
-### P3: No paid eval runs the full /autoplan chain
-
-**What:** `skill-e2e-autoplan-chain` was retired (it never reached a product
-verdict: launch failures, then 85-minute budget overruns). Phase order is still
-enforced by `autoplan/bin/phase-publication-hook.ts` and pinned by the free
-`test/autoplan-publication-guard.test.ts`, and `skill-e2e-autoplan-dual-voice`
-covers CEO Phase 1 dispatch. Nothing proves a live model completes
-CEO → Design → DX → Eng or reads the required phase sections
-(`CARVE_GUARDS.autoplan` is `behavioral: 'none'`).
-
-**Re-entry:** a chain eval that fits the ordinary PTY tiers, for example one that
-runs the no-UI, no-DX path (CEO then Eng) and asserts the section reads.
 
 ### P3: CI-unrunnable paid evals
 

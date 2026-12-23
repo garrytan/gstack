@@ -5,8 +5,7 @@
  * a user's own same-name skill stays. /investigate is retired (GST-1717), and
  * so is /cso (GST-3920).
  * /plan-eng-review was retired in GST-1698 and came back in GST-2726: every host
- * registers it again, and external hosts still carry its methodology beside
- * gstack-autoplan/SKILL.md as plan-eng-review.md for /autoplan's eng phase.
+ * registers it again.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'child_process';
@@ -348,7 +347,7 @@ describe('setup prunes external-host entries for a retired skill whose source st
   });
 });
 
-test('every host renders /plan-eng-review; external hosts also keep the same methodology beside gstack-autoplan', async () => {
+test('every host renders /plan-eng-review as its own skill', async () => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'retired-gen-'));
   try {
     const result = await runGeneration({ host: 'all', outputRoot: out });
@@ -360,17 +359,11 @@ test('every host renders /plan-eng-review; external hosts also keep the same met
     expect(hosts.size).toBeGreaterThan(5);
     for (const host of hosts) {
       const standalone = external.find(a => a.host === host && a.relativePath.endsWith('/skills/gstack-plan-eng-review/SKILL.md'));
-      const sibling = external.find(a => a.host === host && a.relativePath.endsWith('/skills/gstack-autoplan/plan-eng-review.md'));
       expect(standalone, host).toBeDefined();
-      expect(sibling, host).toBeDefined();
       const body = fs.readFileSync(path.join(out, standalone!.relativePath), 'utf8');
-      const siblingBody = fs.readFileSync(path.join(out, sibling!.relativePath), 'utf8');
       expect(body).toMatch(/^---\nname: (gstack-)?plan-eng-review\n/);
       expect(body).toContain('sections/review-sections.md');
       expect(fs.existsSync(path.join(path.dirname(path.join(out, standalone!.relativePath)), 'sections', 'review-sections.md')), host).toBe(true);
-      expect(siblingBody).toMatch(/^---\nname: (gstack-)?plan-eng-review\n/);
-      expect(siblingBody).toContain('### Step 0: Scope Challenge');
-      expect(siblingBody).toContain('### 1. Architecture review');
     }
     const router = fs.readFileSync(path.join(out, 'SKILL.md'), 'utf8');
     expect(router).toContain('→ invoke `/plan-eng-review`');

@@ -427,7 +427,7 @@ export function activeRejectedShipHolds(
   for (const { row, parsed } of indexed) {
     const src = typeof row.source === "string" ? row.source.trim() : "";
     const scope = typeof row.scope === "string" ? row.scope.trim() : "";
-    if (/^autoplan:.+@gate_rev=\d+$/i.test(src) && /^the reviewed plan \(sha256 [0-9a-f]+\)/i.test(scope)) continue;
+    if (/^autoplan:.+@gate_rev=\d+$/i.test(src) && /^the (?:reviewed )?plan \(sha256 [0-9a-f]+[);]/i.test(scope)) continue;
     if (!isShippingHoldScope(scope)) continue;
     const key = scope.toLowerCase().replace(/[\s_-]+/g, "_");
     if (row.outcome === "rejected") {

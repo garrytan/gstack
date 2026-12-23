@@ -35,6 +35,16 @@ describe('preflightAnthropicApi', () => {
     expect(result).toBe('ok');
     expect(calls.length).toBe(1);
     expect(calls[0].args.join(' ')).toContain('claude -p');
+    expect(calls[0].args.at(-1)).toBe('claude-opus-5-6');
+  });
+
+  test('a retired capture or judge cannot start a paid run, even with a cached preflight', () => {
+    const calls: SpawnCall[] = [];
+    for (const env of [{ EVALS_MODEL: 'claude-opus-5-5' }, { GSTACK_EVAL_MODEL_JUDGE: 'claude-sonnet-5-5' },
+      { EVALS_HOST: 'codex', GSTACK_CODEX_MODEL: 'gpt-4o' }]) {
+      expect(() => preflightAnthropicApi({ ...env, EVALS_PREFLIGHT_OK: '1' }, fakeSpawn('', calls))).toThrow('Superseded eval model');
+    }
+    expect(calls).toHaveLength(0);
   });
 
   test('unreachable API throws (fail-fast before any shard spawns)', () => {

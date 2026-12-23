@@ -11,6 +11,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { CLAUDE_JUDGE_EVAL_MODEL, CODEX_EVAL_MODEL } from '../lib/eval-model';
 import { EVAL_POLICY } from '../test/helpers/periodic-exclude-data';
 import { TRIAL_OUTCOME_SCHEMA, type TrialOutcomeRecord } from '../test/helpers/eval-store';
 import { MEASURE_DEFAULTS, type TrialRequest, type TrialResult } from '../scripts/ship-measure';
@@ -46,6 +47,21 @@ function history(): TrialOutcomeRecord[] {
 }
 
 describe('picking cases from gate history', () => {
+  test('a Codex-only failure stays measurable without pooling Claude or a previous Codex reader', () => {
+    const id = 'browse-basic';
+    const lane = 'gate/full census on codex';
+    const records = [
+      record(id, 1, false, { lane, model: 'old', cost_usd: 20 }),
+      record(id, 2, false, { lane: 'gate/full census', model: 'claude' }),
+      record(id, 2, true, { lane, model: 'astra', cost_usd: 2 }),
+    ];
+    for (const order of [records, records.toReversed()]) {
+      const plan = planSweep(order, 2, { quarantine: {} });
+      expect(plan.picked).toMatchObject([{ case: id, lane, scoredTrials: 1, passRate: 0, redRate: 0.6, costPerTrialUsd: 2 }]);
+      expect(plan.allGreen).toBeCloseTo(0.24, 10);
+      expect(plan.censusCases).toHaveLength(2);
+    }
+  });
   test('ranks live, non-quarantined gate cases with a red by their cost to the all-green probability, and picks K', () => {
     const withQuarantined = [...history(), ...[1, 2, 3].map(run => record(Q, run, true))];
     expect(planSweep(withQuarantined, 3, { quarantine: {} }).picked.map(c => c.case)).toEqual([Q, A, B]);
@@ -61,6 +77,16 @@ describe('picking cases from gate history', () => {
     const product = plan.censusCases.reduce((p, id) => p * (1 - plan.rates[id]!), 1);
     expect(plan.allGreen).toBeCloseTo(product, 10);
     expect(planSweep(history(), 1).picked.map(c => c.case)).toEqual([A]);
+  });
+
+  test('reds and trials under an earlier reader or judge never rank a case or enter a rate', () => {
+    const swapped = (extra: Partial<TrialOutcomeRecord>) => planSweep([1, 2, 3, 4].map(run => record(A, run, run <= 2, run === 1 ? { ...extra } : {})), 1);
+    expect(swapped({}).candidates[0]).toMatchObject({ reds: 2, verdicts: 4, scoredTrials: 4 });
+    for (const extra of [{ model: 'old-reader' }, { series_models: 'claude old' }]) {
+      const plan = swapped(extra);
+      expect(plan.candidates[0]).toMatchObject({ reds: 1, verdicts: 3, scoredTrials: 3 });
+      expect(plan.pooledRate).toBeCloseTo(1 / 3, 10);
+    }
   });
 
   test('a measured case replaces its history rate; a behavior rate converts to the 3-trial panel red risk', () => {
@@ -192,6 +218,34 @@ describe('ship-measure sweep CLI ($0)', () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain(`DIAGNOSTIC ${A} baseline: observed 9/10 trials (baseline); MEETS`);
     expect(r.stdout).toMatch(new RegExp(`\\| 1 \\| ${A} \\| rule \\| [^|]+ \\| 9/10 \\| MEETS \\|`));
+  });
+
+  test('concurrent arms send the real case id to the right host and retain separate captures and predictions', () => {
+    const cwd = tmp('sweep-arms-');
+    const lane = 'gate/full census';
+    const records = [
+      record('browse-basic', 2, true, { lane, series_models: 'claude claude-opus-5-6' }),
+      record('browse-basic', 2, true, { lane, series_models: `claude ${CLAUDE_JUDGE_EVAL_MODEL}` }),
+      record('browse-basic', 2, true, { lane: `${lane} on codex`, series_models: `codex ${CODEX_EVAL_MODEL}` }),
+      record(B, 2, false, { lane }),
+    ];
+    fs.writeFileSync(path.join(cwd, 'trial-outcomes.jsonl'), records.map(r => JSON.stringify(r)).join('\n') + '\n');
+    const out = path.join(cwd, 'out');
+    const script = path.join(cwd, 'arm.ts');
+    fs.writeFileSync(script, `console.log("cost_usd: 0");
+      if (process.argv[2] !== "browse-basic" || !["codex","claude"].includes(process.env.EVALS_HOST)) process.exit(1);
+      if (process.env.EVALS_HOST === "codex" && process.env.GSTACK_CODEX_MODEL !== "${CODEX_EVAL_MODEL}") process.exit(1);`);
+    const bun = /\s/.test(process.execPath) ? 'bun' : process.execPath;
+    const r = cli(cwd, '--history-dir', cwd, '--k', '3', '--cap-usd', '40', '--command', `${bun} ${script} {case}`, '--jobs', '5', '--out', out);
+    expect(r.status).toBe(0);
+    const report: SweepReport = JSON.parse(fs.readFileSync(path.join(out, fs.readdirSync(out)[0]!, 'sweep-report.json'), 'utf8'));
+    expect(report.censusVerdicts).toBe(4);
+    expect(report.rows.map(row => row.measuredPasses)).toEqual([10, 10, 10]);
+    expect(report.allGreenAfter).toBeCloseTo((1 - 3 / 14) ** 3 * (1 - 3 / 5), 10);
+    const identities = report.rows.map(row => JSON.parse(fs.readFileSync(path.join(out, row.captures!, 'measurement.json'), 'utf8')).identity);
+    expect(identities.filter(id => id.host === 'claude')).toHaveLength(2);
+    expect(identities.filter(id => id.host === 'claude' && id.model === CLAUDE_JUDGE_EVAL_MODEL)).toHaveLength(1);
+    expect(identities.filter(id => id.host === 'codex' && id.codex_model === CODEX_EVAL_MODEL)).toHaveLength(1);
   });
 
   test('the CLI never writes eval dirs under the parent HOME (#3162)', () => {

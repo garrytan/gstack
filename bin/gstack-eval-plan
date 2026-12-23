@@ -21,7 +21,7 @@
  * exact text. The pilot reserves through lib/spend-ledger.ts (estimated admission,
  * lock-shared refusal), settles actual cost, and `report` prints the spend table
  * (spent, reserved, unknown charges, worst-case overrun) and the extrapolation
- * with its error band before the approval ask. `price-gate` prices a paid gate
+ * with its error band if a projection is wanted. `price-gate` prices a paid gate
  * from the repo's call-plan DATA file (`--plan-file`, else `price_file` in the
  * base branch's .gstack/pregate.json read from the HEAD commit) after checking
  * its binding (exact gate command, head, input hashes); it executes nothing and
@@ -35,9 +35,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { frozenDate, renderModelGenerations, modelGenerationProblems } from '../lib/eval-plan-checks';
+import { checkModelGenerations, frozenDate, renderModelGenerations, modelGenerationProblems } from '../lib/eval-plan-checks';
 import { armIdentities, armModel, checkPrereg, DEFAULT_TOKENS, dryRun, pilotReport, preregTemplate, quickLookTemplate, priceGate, releasePilot, renderArms, renderDryRun, renderGatePrice, renderPilotReport, renderPreregDiagnostics, resolveArms, resolvePlanSource, runPreregDiagnostics, sectionBody, settlePilot, startPilot } from '../lib/eval-plan';
 import { checkResults } from '../lib/eval-plan-report';
+import { HISTORICAL_MODELS_SINCE } from '../lib/pricing';
 import { checkJudgeLabels, hashAnchors, renderJudgeLabels, type ReadRun } from '../lib/eval-plan-checks';
 import {
   evaluateAANoiseFile, materializeGraderLock, monteCarloNullCalibration,
@@ -82,7 +83,8 @@ const HELP = `gstack-eval-plan — preregistration, priced arms, $0 dry run, pri
                                      an optional Diagnostics section's summarizer runs on its synthetic fixture only with
                                      --allow-repo-commands (else it is listed and exit 3) and every count must match;
                                      no arm, judge, reader or simulator is gpt-4o, a superseded_by row or an older generation of a priced family (R116, MODEL_GENERATION
-                                     lines; a frozen: date before 2026-11-21 keeps its models); vendor-default lines print MODEL_EXCEPTION
+                                     lines; a frozen: date before 2026-11-21 keeps its models; one before 2026-12-23 keeps older point releases and
+                                     vendor-default lines, printed as MODEL_EXCEPTION)
   prereg --init <file> [--title <t>] [--quick] write the template (--quick: a quick look)
   arms [--arms m,m] [--policy-doc f] [--input-tokens N] [--output-tokens N] [--json]
                                      arms from \`gstack-models resolve --role eval-arms\`, else the repo policy doc, each priced per item
@@ -92,13 +94,13 @@ const HELP = `gstack-eval-plan — preregistration, priced arms, $0 dry run, pri
                                      frontier: refuses a plan whose every arm is Haiku or Sonnet unless --tier-question
                                      names what it asks about that tier, and re-costs the plan on frontier prices (R54);
                                      model-generation: refuses an arm that is gpt-4o or an older generation (R116); --prereg applies
-                                     the plan's vendor-default lines and, when its Arms name every arm, its frozen: date; pilot start
+                                     the plan's frozen: date when its Arms name every arm, and the vendor-default lines that date keeps; pilot start
                                      reads them from dry-run.json
   pilot start --out dir --cap usd --arms m,m#no-gstack --dry-run dry-run.json [--n 3] [--seat-metered arm,...]
                                      --seat-metered: arms on a subscription with no incremental charge; they reserve $0,
                                      settle unknown, and sit outside the cap and the projection until one settles a charge
   pilot settle --out dir --attempt id --usd <n|unknown>      pilot release --out dir --attempt id
-  pilot report --out dir --total items [--workers W] [--json]  spend table + per-arm extrapolation with a 95% band, then the approval ask
+  pilot report --out dir --total items [--workers W] [--json]  spend table + per-arm extrapolation with a 95% band
   results --check <prereg> <results.md> [--labels labels.jsonl] [--anchors anchors.jsonl] [--json]
                                      one table in the results file has a filled row for every Arms identity, each no-gstack arm
                                      beside its variants; a model judge's labels pass; a zero in any results table comes from a
@@ -110,7 +112,7 @@ const HELP = `gstack-eval-plan — preregistration, priced arms, $0 dry run, pri
                                      labels-by: model (R126, code judges only), its {"id","expected","label"} anchor answers meet anchor-pass:
                                      and hash to the plan's anchors-digest:
   anchors --hash <anchors.jsonl>     ANCHORS: n=<n> sha256=<hex> for frozen {"id","expected"} rows: the plan's anchors-digest: value
-  price-gate --gate-file <file> | --gate "<exact gate command>" [--plan-file f] [--base b] [--cap-usd N] [--smoke-cap-usd N] [--allow-unpriced "<reason>"] [--out dir] [--json]
+  price-gate --gate-file <file> | --gate "<exact gate command>" [--plan-file f] [--base b] [--cap-usd N] [--smoke-cap-usd N] [--allow-unpriced "<reason>"] [--prereg f] [--out dir] [--json]
                                      price a paid gate from its GSTACK_EVAL_CALLS v1 call-plan file (--plan-file, else the base
                                      policy's price_file at HEAD); checks the gate/head/input binding, executes nothing, writes a
                                      receipt (default .gstack/tmp/price-gate/); docs/eval-calls.md
@@ -189,7 +191,7 @@ function doPrereg(rest: string[]): number {
   if (rest.includes('--json')) process.stdout.write(JSON.stringify({ file, ...r, diagnostics_run: run }) + '\n');
   else {
     const gi = r.gate_integrity;
-    process.stdout.write(`PREREG: ${r.ok ? 'ok' : 'incomplete'} present=${r.present.length}/${r.present.length + r.missing.length + r.empty.length}${r.missing.length ? ` missing=${r.missing.join(',')}` : ''}${r.empty.length ? ` empty=${r.empty.join(',')}` : ''}${r.comparison.stack ? ` stack=${r.comparison.stack}` : ''}${r.no_gstack.required ? ` no_gstack_arm=${r.no_gstack.ok ? 'ok' : r.no_gstack.problems[0] === 'missing section' ? 'missing' : 'incomplete'}` : ''}${d ? ` diagnostics=${d.errors.length ? 'invalid' : d.expected.length}` : ''}${r.quick ? ` kind=quick-look cap=${r.quick.cap ?? 'missing'}` : ''}${r.loop.interim_required ? ' interim_look=required' : ''}${gi.required ? ` gate_integrity=${!gi.ok ? 'failed' : gi.warnings.length ? 'warn' : 'ok'}` : ''}${r.models.ok ? '' : ' models=refused'}${r.grandfathered ? ` frozen=${r.frozen} result_checks=exempt` : ''}${r.loop_grandfathered ? `${r.grandfathered ? '' : ` frozen=${r.frozen}`} loop_checks=exempt` : ''} file=${file}\n`);
+    process.stdout.write(`PREREG: ${r.ok ? 'ok' : 'incomplete'} present=${r.present.length}/${r.present.length + r.missing.length + r.empty.length}${r.missing.length ? ` missing=${r.missing.join(',')}` : ''}${r.empty.length ? ` empty=${r.empty.join(',')}` : ''}${r.comparison.stack ? ` stack=${r.comparison.stack}` : ''}${r.no_gstack.required ? ` no_gstack_arm=${r.no_gstack.ok ? 'ok' : r.no_gstack.problems[0] === 'missing section' ? 'missing' : 'incomplete'}` : ''}${d ? ` diagnostics=${d.errors.length ? 'invalid' : d.expected.length}` : ''}${r.quick ? ` kind=quick-look cap=${r.quick.cap ?? 'missing'}` : ''}${gi.required ? ` gate_integrity=${!gi.ok ? 'failed' : gi.warnings.length ? 'warn' : 'ok'}` : ''}${r.models.ok ? '' : ' models=refused'}${r.grandfathered ? ` frozen=${r.frozen} result_checks=exempt` : ''}${r.loop_grandfathered ? `${r.grandfathered ? '' : ` frozen=${r.frozen}`} loop_checks=exempt` : ''} file=${file}\n`);
     if (runnable && !allowed) process.stdout.write(`PREREG_COMMAND: summarizer=${JSON.stringify(d.summarizer)} fixture=${d.fixture} cwd=${repoRoot}\n`);
     if (run) process.stdout.write(renderPreregDiagnostics(run));
     process.stdout.write(renderModelGenerations(r.models));
@@ -279,7 +281,7 @@ function doDryRun(rest: string[]): number {
   if (rest.includes('--json')) process.stdout.write(JSON.stringify(r) + '\n'); else process.stdout.write(renderDryRun(r) + renderModelGenerations({ ...r.checks.generation, refused: [] }) + (r.checks.generation.exempt ? `MODEL_GENERATION: exempt (frozen ${r.prereg!.frozen} in ${r.prereg!.file}, before R116)\n` : ''));
   if (out) process.stdout.write(`DRY_RUN_RECORD: ${path.join(out, 'dry-run.json')}\n`);
   if (!r.pass) {
-    const why = [r.rows === 0 ? 'no rows' : '', r.bad_rows.length ? `${r.bad_rows.length} bad rows` : '', !r.checks.price_table.ok ? `price missing: ${r.checks.price_table.missing.join(',') || 'no arms'}` : '', !r.checks.eval_arms.ok ? `disallowed eval arm: ${r.checks.eval_arms.disallowed.join(',')} (read-only audit/calibration-only)` : '', !r.checks.output_budget.ok ? 'output budget below the reasoning floor' : '', !r.checks.retry_prompt.ok ? 'retry prompt missing' : '', r.checks.reservation_fits_cap && !r.checks.reservation_fits_cap.ok ? `one call exceeds --cap $${r.checks.reservation_fits_cap.cap}` : '', r.checks.model_rules && !r.checks.model_rules.ok ? 'model rules refused an arm (EVAL_MODEL lines above)' : '', !r.checks.frontier.ok ? 'every arm is Haiku or Sonnet (R54; CHECK: frontier above)' : '', !r.checks.generation.ok ? `${modelGenerationProblems(r.checks.generation).join('; ')} (CHECK: model-generation above${!r.prereg ? '; pass --prereg <file> when the plan has a vendor-default line or a frozen: date before 2026-11-21' : unnamed.length && frozenDate(preregText!) ? `; a frozen: date keeps only arms the plan's ## Arms names, and ${preregFile} does not name ${unnamed.join(',')}` : ''})` : ''].filter(Boolean).join('; ');
+    const why = [r.rows === 0 ? 'no rows' : '', r.bad_rows.length ? `${r.bad_rows.length} bad rows` : '', !r.checks.price_table.ok ? `price missing: ${r.checks.price_table.missing.join(',') || 'no arms'}` : '', !r.checks.eval_arms.ok ? `disallowed eval arm: ${r.checks.eval_arms.disallowed.join(',')} (read-only audit/calibration-only)` : '', !r.checks.output_budget.ok ? 'output budget below the reasoning floor' : '', !r.checks.retry_prompt.ok ? 'retry prompt missing' : '', r.checks.reservation_fits_cap && !r.checks.reservation_fits_cap.ok ? `one call exceeds --cap $${r.checks.reservation_fits_cap.cap}` : '', r.checks.model_rules && !r.checks.model_rules.ok ? 'model rules refused an arm (EVAL_MODEL lines above)' : '', !r.checks.frontier.ok ? 'every arm is Haiku or Sonnet (R54; CHECK: frontier above)' : '', !r.checks.generation.ok ? `${modelGenerationProblems(r.checks.generation).join('; ')} (CHECK: model-generation above${!r.prereg ? '; pass --prereg <file> when the plan has a frozen: date before 2026-12-23, with its vendor-default lines if any' : unnamed.length && frozenDate(preregText!) ? `; a frozen: date keeps only arms the plan's ## Arms names, and ${preregFile} does not name ${unnamed.join(',')}` : ''})` : ''].filter(Boolean).join('; ');
     process.stderr.write(resultLine('gstack-eval-plan dry-run', !r.checks.price_table.ok ? 'EVAL_PRICE_MISSING' : !r.checks.eval_arms.ok ? 'EVAL_MODEL_DENIED' : 'EVAL_DRY_RUN_FAILED', why) + '\n');
     return EXIT.fail;
   }
@@ -326,7 +328,16 @@ function doPilot(rest: string[]): number {
   return usage(`unknown pilot command ${sub ?? ''}`);
 }
 
-const PRICE_GATE_FLAGS = new Set(['--gate', '--gate-file', '--plan-file', '--base', '--cap-usd', '--smoke-cap-usd', '--allow-unpriced', '--out', '--models-from']);
+const PRICE_GATE_FLAGS = new Set(['--gate', '--gate-file', '--plan-file', '--base', '--cap-usd', '--smoke-cap-usd', '--allow-unpriced', '--prereg', '--out', '--models-from']);
+
+/** Call rows on a historical model (R116). A plan frozen before HISTORICAL_MODELS_SINCE keeps the models its text names, a vendor's official judge included. */
+function staleCalls(rows: Array<{ model: string; purpose: string }>, prereg: string | null) {
+  const frozen = prereg === null ? null : frozenDate(prereg);
+  const named = new Set((prereg ?? '').toLowerCase().split(/[\s,|`#()"']+/).map(t => t.replace(/[.:;]+$/, '')));
+  const keeps = (model: string) => frozen !== null && frozen < HISTORICAL_MODELS_SINCE && [model, model.slice(model.lastIndexOf('/') + 1)].some(m => named.has(m.toLowerCase()));
+  const of = (purpose: RegExp | null) => rows.filter(r => !keeps(r.model) && (purpose ? purpose.test(r.purpose) : !/^(?:judge|calibrate)/.test(r.purpose))).map(r => r.model);
+  return checkModelGenerations({ arms: of(null), judge: of(/^judge/).join(','), labellers: of(/^calibrate/) }).refused;
+}
 
 function doPriceGate(rest: string[]): number {
   for (let i = 0; i < rest.length; i++) {
@@ -346,8 +357,16 @@ function doPriceGate(rest: string[]): number {
   if (planFile && !fs.existsSync(planFile)) return usage(`--plan-file ${planFile} does not exist`);
   const plan = resolvePlanSource(repoRoot, { planFile, base: resolveBaseBranch(repoRoot, flag(rest, '--base')) });
   if ('code' in plan) { process.stderr.write(resultLine('gstack-eval-plan price-gate', plan.code, plan.message) + '\n'); return plan.refused ? EXIT.refused : EXIT.fail; }
+  const preregFile = flag(rest, '--prereg');
+  if (preregFile && !fs.existsSync(preregFile)) return usage(`--prereg ${preregFile} does not exist`);
   const r = priceGate({ repoRoot, gate, plan, capUsd: num(rest, '--cap-usd'), smokeCapUsd: num(rest, '--smoke-cap-usd'), allowUnpriced: flag(rest, '--allow-unpriced') });
   if (r.receipt?.rows.length && !lintModels(rest, r.receipt.rows.map(row => ({ model: row.model, scope: row.scope, where: `purpose=${row.purpose}` })), 'price-gate').ok) return EXIT.fail;
+  const stale = staleCalls(r.receipt?.rows ?? [], preregFile ? fs.readFileSync(preregFile, 'utf8') : null);
+  if (stale.length) {
+    process.stdout.write(renderModelGenerations({ ok: false, exempt: false, refused: stale, exceptions: [], errors: [] }));
+    process.stderr.write(resultLine('gstack-eval-plan price-gate', 'EVAL_MODEL_OLD_GENERATION', `${stale.map(s => `${s.model} as ${s.role} is an older generation; use ${s.replacement} (R116)`).join('; ')}; a run already preregistered before ${HISTORICAL_MODELS_SINCE} passes --prereg <file> naming the model`) + '\n');
+    return EXIT.fail;
+  }
   if (r.receipt) {
     const out = path.resolve(flag(rest, '--out') ?? path.join(repoRoot, '.gstack', 'tmp', 'price-gate'));
     const file = path.join(out, `price-gate-${r.receipt.gate_sha256.slice(0, 12)}-${r.receipt.head_sha.slice(0, 12)}.json`);

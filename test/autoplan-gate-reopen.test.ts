@@ -44,7 +44,7 @@ describe('GATE_WILL_REOPEN_REVIEW: whether relaying this gate now means a second
     expect(willReopenLine(no({}, list('a')), '/o')).toBe('GATE_WILL_REOPEN_REVIEW: no (rec reopens nothing)');
     expect(willReopenLine(no({ history: reopened }), '/o')).toBe('GATE_WILL_REOPEN_REVIEW: no (every phase rec reopens is at its round cap)');
     expect(willReopenLine(no({ max_rounds: 1 }), '/o')).toBe('GATE_WILL_REOPEN_REVIEW: no (every phase rec reopens is at its round cap)');
-    expect(willReopenLine(no({ lean: { kind: 'feature' }, max_rounds: 1, phase_order: ['eng'] }), '/o')).toBe('GATE_WILL_REOPEN_REVIEW: no (lean run: accepted changes apply without re-review)');
+    expect(willReopenLine(no({ lean: { kind: 'feature' }, max_rounds: 1, phase_order: ['eng'] }), '/o')).toBe('GATE_WILL_REOPEN_REVIEW: no (accepted changes apply without re-review)');
     expect(willReopenLine(no({ max_rounds: null as unknown as number, history: reopened }), '/o')).toStartWith('GATE_WILL_REOPEN_REVIEW: yes (rec reopens ceo,eng): ');
     // a phase revise might add (Design, DX) never ran, so it has no round to finish first
     const unpinned = no({ scope_flags: {} as typeof base.scope_flags, history: reopened });

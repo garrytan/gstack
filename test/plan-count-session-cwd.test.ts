@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {readPlanCountTranscript, type NativePublicToolEvent} from './helpers/plan-count-transcript';
-import {auditAutoplanMethodReads} from './helpers/autoplan-method-read-audit';
 import {autoplanPhaseCompletions} from './helpers/autoplan-phase-observer';
 import {readOwnedClaudePublicTranscript} from '../lib/claude-public-transcript';
 
@@ -37,7 +36,12 @@ function read(records:any[],options:{partial?:boolean,name?:string}={}){
  return {events,transcript};
 }
 const methodology={phase:'design',path:file.filePath,content:file.content,lines:2,bytes:Buffer.byteLength(file.content),sha256:createHash('sha256').update(file.content).digest('hex')};
-const designAudit=(events:NativePublicToolEvent[])=>auditAutoplanMethodReads(events,()=>methodology).find(a=>a.phase==='design');
+/** The dispatch follows a successful owned Read of exactly the methodology's bytes. */
+const designAudit=(events:NativePublicToolEvent[])=>{
+ const dispatch=events.findIndex(e=>e.kind==='use'&&e.name==='Agent'),use=events.find(e=>e.kind==='use'&&e.name==='Read');
+ const result=events.slice(0,Math.max(dispatch,0)).find(e=>e.kind==='result'&&e.toolUseId===use?.toolUseId);
+ return {passed:!!result&&result.kind==='result'&&!result.isError&&(result.file as typeof file|undefined)?.filePath===methodology.path&&(result.file as typeof file|undefined)?.content===methodology.content&&result.timestamp!<=events[dispatch]!.timestamp!};
+};
 
 test('same native ancestry survives cwd changes and retains exact methodology delivery',()=>{
  const {events,transcript}=read(rows());

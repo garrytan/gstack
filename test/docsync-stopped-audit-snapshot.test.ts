@@ -72,8 +72,8 @@ test('the fixture Prepare snapshot names the run, so a re-audit can carry a stop
   expect(Object.keys(record.earlier[0].edited)).toEqual([DOC_PATH]);
 
   const unnamed = (id: string) => prepare(id).slice(0, -2);
-  expect(snapshot([...unnamed('ship-docs-b1'), '--broad-cap', at('unnamed-cap.json')]).status).toBe(0);
-  expect(snapshot([...unnamed('ship-docs-b2'), '--broad-cap', at('unnamed-cap.json')]).status).toBe(0);
+  expect(snapshot(unnamed('ship-docs-b1')).status).toBe(0);
+  expect(snapshot(unnamed('ship-docs-b2')).status).toBe(0);
   const extra = ['--pre', at('candidate-ship-docs-b2.json'), '--carry-stopped', at('candidate-ship-docs-b1.json')];
   expect(snapshot(post(unnamed('ship-docs-b2'), 'ship-docs-b2', extra)).stderr).toContain('--carry-stopped needs --pre and --run');
   expect(snapshot(post(unnamed('ship-docs-b2'), 'ship-docs-b2', ['--run', fixture.invocation, ...extra])).stderr)

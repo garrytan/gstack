@@ -57,7 +57,7 @@ function openHigh(state: RunState, phase: string): number {
   return liveHigh.filter(r => !paired.has(r.id)).length;
 }
 
-/** At the round cap with High or Critical findings still open, more rounds buy nothing: the owner decides. */
+/** At a --max-rounds someone typed, with High or Critical findings still open: the owner decides. */
 export function escalateLine(state: RunState): string | undefined {
   const held = state.phase_order.filter(p => state.phases[p]?.closed_at && atCap(state, p)).map(p => [p, openHigh(state, p)] as const).filter(([, n]) => n > 0);
   return held.length ? `ESCALATE: evidence sufficient, decision needed (${held.map(([p, n]) => `${p}: ${n} High open`).join('; ')})` : undefined;

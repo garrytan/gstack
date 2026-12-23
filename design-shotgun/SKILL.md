@@ -375,7 +375,7 @@ Options:
 - C) Add more variants (I'll suggest additional directions)
 - D) Fewer variants (tell me which to drop)
 
-If B: incorporate feedback, re-present concepts, re-confirm. Max 2 rounds.
+If B: incorporate feedback, re-present concepts, re-confirm.
 If C: add concepts, re-present, re-confirm.
 If D: drop specified concepts, re-present, re-confirm.
 

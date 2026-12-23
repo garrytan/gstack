@@ -13,6 +13,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { evalFrontier } from '../../lib/eval-frontier';
 import type { AgentSdkResult } from '../helpers/agent-sdk-runner';
 import { reportedThinkingTokens, type ComparisonSpec } from '../helpers/overlay-measurement';
 import { setupLiteralWorkspace, correctLiteralTargets, assertFinalJson } from '../helpers/overlay-workspace';
@@ -28,7 +29,7 @@ export interface OverlayFixture {
   id: string;
   /** Path to the overlay file, relative to repo root. */
   overlayPath: string;
-  /** API model ID, not the overlay family name. */
+  /** API model ID the case runs on, not the overlay family name or a name in `id`. */
   model: string;
   /** Integer >= 3. Trials per arm. */
   trials: number;
@@ -202,7 +203,7 @@ export const OVERLAY_FIXTURES: OverlayFixture[] = [
   {
     id: 'claude-dedicated-tools-vs-bash',
     overlayPath: 'model-overlays/claude.md',
-    model: 'claude-opus-5-5',
+    model: evalFrontier('anthropic/opus'),
     trials: 10,
     concurrency: 3,
     direction: 'lower_is_better',
@@ -237,11 +238,13 @@ export const OVERLAY_FIXTURES: OverlayFixture[] = [
 
   // -------------------------------------------------------------------------
   // opus-4-7.md / "Effort-match the step"
+  // Historical overlay subject: the Opus 4.7 overlay, run on the newest Opus,
+  // which gets the generic claude overlay in product.
   // -------------------------------------------------------------------------
   {
     id: 'opus-4-7-effort-match-trivial',
     overlayPath: 'model-overlays/opus-4-7.md',
-    model: 'claude-opus-5-5',
+    model: evalFrontier('anthropic/opus'),
     trials: 10,
     concurrency: 3,
     direction: 'lower_is_better',
@@ -265,11 +268,12 @@ export const OVERLAY_FIXTURES: OverlayFixture[] = [
 
   // -------------------------------------------------------------------------
   // opus-4-7.md / "Literal interpretation awareness"
+  // Historical overlay subject, like the effort-match case above.
   // -------------------------------------------------------------------------
   {
     id: 'opus-4-7-literal-interpretation',
     overlayPath: 'model-overlays/opus-4-7.md',
-    model: 'claude-opus-5-5',
+    model: evalFrontier('anthropic/opus'),
     trials: 10,
     concurrency: 3,
     direction: 'higher_is_better',
@@ -290,16 +294,16 @@ export const OVERLAY_FIXTURES: OverlayFixture[] = [
   },
 
   // =========================================================================
-  // Sonnet 5.5 variant of the Opus 5.5 dedicated-tools fixture.
+  // Sonnet variant of the Opus dedicated-tools fixture.
   //
-  // Same overlay, prompt, metric and trial count; different pinned model.
+  // Same overlay, prompt, metric and trial count; different model family.
   // Model effects remain separate instead of pooling their observations.
   // =========================================================================
 
   {
     id: 'claude-dedicated-tools-vs-bash-sonnet',
     overlayPath: 'model-overlays/claude.md',
-    model: 'claude-sonnet-5-5',
+    model: evalFrontier('anthropic/sonnet'),
     trials: 10,
     concurrency: 3,
     direction: 'lower_is_better',
@@ -325,12 +329,13 @@ export const OVERLAY_FIXTURES: OverlayFixture[] = [
     pass: lowerIsBetter20Pct,
   },
 
-  // Opus 5.5 measures the generic claude overlay (resolveModel maps
-  // claude-opus-5-5 to `claude`); it adds no Opus 5.5 nudges.
+  // Current overlay subject with a historical id: the id names the generation
+  // this case was added for. It runs on the newest Opus, so it now repeats the
+  // base dedicated-tools case.
   {
     id: 'claude-dedicated-tools-vs-bash-opus-5-5',
     overlayPath: 'model-overlays/claude.md',
-    model: 'claude-opus-5-5',
+    model: evalFrontier('anthropic/opus'),
     trials: 10,
     concurrency: 3,
     direction: 'lower_is_better',

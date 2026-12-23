@@ -24,7 +24,12 @@ function runnerDependencies(root: string, entries: string[]): string[] {
     if (relative.startsWith('../') || path.isAbsolute(relative)) throw new Error('Dependency outside checkout');
     if (seen.has(relative)) return;
     seen.add(relative);
-    const source = fs.readFileSync(file, 'utf8').replace(/^#![^\n]*(?:\n|$)/, '\n');
+    const contents = fs.readFileSync(file, 'utf8');
+    if (relative.endsWith('.json')) {
+      JSON.parse(contents);
+      return;
+    }
+    const source = contents.replace(/^#![^\n]*(?:\n|$)/, '\n');
     let audited = source;
     if (relative === 'test/helpers/test-selection.ts') {
       if (createHash('sha256').update(source).digest('hex') !== 'd618192ed8d354df55ebe8df0c52d3437ef51b4517ef04513efced4ae097c6a6') {
@@ -69,6 +74,7 @@ describe('paid/free dependency boundary', () => {
     for (const dependencies of [runner, all]) {
       expect(dependencies).toContain('scripts/lib/shard-engine.ts');
       expect(dependencies).toContain('test/helpers/test-selection.ts');
+      expect(dependencies).toContain('lib/eval-frontier.json');
       expect(dependencies).not.toContain('scripts/eval-flake-rank.ts');
       for (const freeOnly of FREE_ONLY_PR_FILES) expect(dependencies).not.toContain(freeOnly);
     }

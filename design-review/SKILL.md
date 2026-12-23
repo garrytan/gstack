@@ -976,16 +976,13 @@ Every 5 fixes (or after any revert), compute the design-fix risk level:
 ```
 DESIGN-FIX RISK:
   Start at 0%
-  Each revert:                        +15%
-  Each CSS-only file change:          +0%   (safe — styling only)
-  Each JSX/TSX/component file change: +5%   per file
-  After fix 10:                       +1%   per additional fix
-  Touching unrelated files:           +20%
+  Each revert:              +15%
+  Touching unrelated files: +20%
 ```
 
 **If risk > 20%:** STOP immediately. Show the user what you've done so far. Ask whether to continue.
 
-**Hard cap: 30 fixes.** After 30 fixes, stop regardless of remaining findings.
+Otherwise go on until no fixable finding is left or a fix changes nothing. With a high-impact finding still open, list it and never report DONE.
 
 ---
 

@@ -1,8 +1,7 @@
 /**
  * The eval-loop checks behind /eval-plan (docs/TESTING_INTERNALS.md#eval-loop-checks):
- * an uncounted pilot per arm on at most a tenth of its budget that draws every unit
- * type in a seeded order, a judge read per arm at a stated effort, a cost line, one
- * preregistered look at half the units above $500 paid, "smaller" scored with tests,
+ * optional uncounted pilot, a judge read per arm at a stated effort, a cost line,
+ * optional early stopping, "smaller" scored with tests,
  * an answers check on the task machine, and a quick look that publishes no number.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -40,19 +39,32 @@ afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, 
 const messages = (text: string) => checkPrereg(text).loop.errors.map(e => `${e.section}: ${e.message.split(' ')[0]}`);
 
 describe('## Pilot (R111, G12)', () => {
+  test('publication without a pilot or interim look still checks the grader and the budget', () => {
+    const ready = plan({
+      frozen: '2026-12-09', scoring: 'judge: none\npaired: yes\ninterval: 95%\nmdd: 3',
+      cost: { ...COST, paid: '$1,200' }, heldOut: 'answers: git refs checked\ngrader: none, scorer runs no git',
+    }).replace(/## Pilot[\s\S]*?(?=## Cost)/, '');
+    const result = checkResults(ready, 'Rule-scored results\n');
+    expect(result.issues.map(i => i.code)).toEqual(['EVAL_SELFTEST_FAILED']);
+    const withGrader = ready + '\n## Stage 0\nselftest: grader.json\n';
+    expect(checkPrereg(withGrader)).toMatchObject({ ok: true, loop: { paid: 1200, errors: [] } });
+    expect(checkPrereg(withGrader.replace('$1,200', '$1k')).ok).toBe(false);
+  });
+
   test('a complete pilot passes', () => {
     expect(checkPrereg(plan())).toMatchObject({ ok: true, missing: [], empty: [] });
   });
 
-  test('a share above a tenth, a counted pilot, or a missing ran, supply, units, seed or judge line fails', () => {
-    expect(messages(plan({ pilot: { ...PILOT, share: '15%' } }))).toEqual(['Pilot: share:']);
+  test('only counting pilot rows in the result is refused, not the pilot size or missing logistics', () => {
+    expect(messages(plan({ pilot: { ...PILOT, share: '15%' } }))).toEqual([]);
     expect(messages(plan({ pilot: { ...PILOT, counted: 'yes' } }))).toEqual(['Pilot: counted:']);
-    for (const k of ['ran', 'supply', 'units', 'seed', 'judge']) expect(messages(plan({ pilot: without(PILOT, k) }))).toEqual([`Pilot: ${k}:`]);
+    for (const k of ['ran', 'supply', 'units', 'seed', 'judge']) expect(messages(plan({ pilot: without(PILOT, k) }))).toEqual([]);
     expect(checkPrereg(plan({ pilot: without(PILOT, 'judge'), scoring: 'judge: none\npaired: yes\ninterval: 95%\nmdd: 3' })).ok).toBe(true);
   });
 
-  test('a missing Pilot or Cost section is missing', () => {
-    expect(checkPrereg(plan().replace(/## Pilot[\s\S]*?(?=## Cost)/, '')).missing).toEqual(['Pilot']);
+  test('Pilot is optional; Cost is required', () => {
+    expect(checkPrereg(plan().replace(/## Pilot[\s\S]*?(?=## Cost)/, '')).missing).toEqual([]);
+    expect(checkPrereg(plan().replace(/## Cost[\s\S]*?(?=## Decoys)/, '')).missing).toEqual(['Cost']);
   });
 });
 
@@ -84,13 +96,13 @@ describe('## Cost and ## Interim look (R113)', () => {
     for (const k of ['paid', 'meter', 'ledger']) expect(messages(plan({ cost: without(COST, k) }))).toEqual([`Cost: ${k}:`]);
   });
 
-  test('above $500 paid, one look at half the units with O\'Brien-Fleming and futility bounds is required; at $500 it is not', () => {
+  test('no halfway look is mandatory; a declared one must name valid stopping bounds', () => {
     expect(checkPrereg(plan({ cost: { ...COST, paid: '$500' } })).ok).toBe(true);
     const big = { ...COST, paid: '$1,200' };
-    expect(messages(plan({ cost: big }))).toEqual(['Interim look: missing:']);
+    expect(messages(plan({ cost: big }))).toEqual([]);
     for (const paid of ['$2k', '$1e3', '6 arms x $100', '$150USD', '$500-$900']) expect(messages(plan({ cost: { ...COST, paid } }))).toEqual(['Cost: paid:']);
     expect(checkPrereg(plan({ cost: { ...COST, paid: '1200.50' } })).loop.paid).toBe(1200.5);
-    expect(checkPrereg(plan({ cost: big, interim: INTERIM }))).toMatchObject({ ok: true, loop: { paid: 1200, interim_required: true } });
+    expect(checkPrereg(plan({ cost: big, interim: INTERIM }))).toMatchObject({ ok: true, loop: { paid: 1200 } });
     expect(messages(plan({ cost: big, interim: { ...INTERIM, at: '30%' } }))).toEqual(['Interim look: at:']);
     expect(messages(plan({ cost: big, interim: { ...INTERIM, looks: '3' } }))).toEqual(['Interim look: looks:']);
     expect(messages(plan({ cost: big, interim: { ...INTERIM, bounds: 'Pocock' } }))).toEqual(['Interim look: bounds:']);
@@ -126,7 +138,7 @@ describe('grandfathering by freeze date', () => {
   test(`a plan frozen before ${LOOP_CHECKS_SINCE} keeps its rules; one frozen on it does not`, () => {
     const old = plan({ frozen: '2026-11-20', pilot: {}, cost: {}, heldOut: '' }).replace(/## Pilot\n\n/, '').replace(/## Cost\n\n/, ''); // pregate-literal: PANEL_MAX_CANT_TELL_PCT=20 day of month in freeze date, not the panel cap
     expect(checkPrereg(old)).toMatchObject({ ok: true, loop_grandfathered: true, grandfathered: false });
-    expect(checkPrereg(old.replace('frozen: 2026-11-20', `frozen: ${LOOP_CHECKS_SINCE}`))).toMatchObject({ ok: false, loop_grandfathered: false, missing: ['Pilot', 'Cost'] }); // pregate-literal: PANEL_MAX_CANT_TELL_PCT=20 day of month in freeze date, not the panel cap
+    expect(checkPrereg(old.replace('frozen: 2026-11-20', `frozen: ${LOOP_CHECKS_SINCE}`))).toMatchObject({ ok: false, loop_grandfathered: false, missing: ['Cost'] }); // pregate-literal: PANEL_MAX_CANT_TELL_PCT=20 day of month in freeze date, not the panel cap
   });
 });
 
@@ -199,7 +211,7 @@ describe('Stage 0 smoke evidence', () => {
   const reader = (run: object | null) => (file: string) => (file === 'stage0.json' && run ? JSON.stringify(run) : null);
 
   test('a complete Stage 0 passes, and its run file must agree with it', () => {
-    expect(checkPrereg(big())).toMatchObject({ ok: true, loop: { interim_required: true, errors: [], warnings: [] } });
+    expect(checkPrereg(big())).toMatchObject({ ok: true, loop: { errors: [], warnings: [] } });
     expect(checkPrereg(big(), reader(RUN)).ok).toBe(true);
     expect(checkPrereg(big(), reader({ ...RUN, activation_pct: 60 })).loop.warnings).toEqual([{ section: 'Stage 0', message: 'run: stage0.json says activation_pct 60, the section says 70' }]);
     expect(checkPrereg(big(), reader(null)).loop.warnings).toEqual([{ section: 'Stage 0', message: 'run: stage0.json is not a readable file' }]);
@@ -226,9 +238,9 @@ describe('Stage 0 smoke evidence', () => {
   });
 
   test('exact boundaries: Stage 0 is advisory below, at and above $500, with spent strictly below $25', () => {
-    expect(checkPrereg(plan({ frozen: STAGE0_CHECKS_SINCE, scoring: SCORING100, heldOut: HOSTILE, cost: { ...COST, paid: '$499' } }))).toMatchObject({ ok: true, loop: { interim_required: false, warnings: [{ section: 'Stage 0', message: 'missing: no smoke run reported' }], errors: [] } });
+    expect(checkPrereg(plan({ frozen: STAGE0_CHECKS_SINCE, scoring: SCORING100, heldOut: HOSTILE, cost: { ...COST, paid: '$499' } }))).toMatchObject({ ok: true, loop: { warnings: [{ section: 'Stage 0', message: 'missing: no smoke run reported' }], errors: [] } });
     expect(smokeWarnings(big({ paid: '$500', interim: null, stage0: null }))).toEqual(['Stage 0: missing:']);
-    expect(checkPrereg(big({ paid: '$500', interim: null, stage0: { ...STAGE0, spent: '$24.99' } }), reader({ ...RUN, spent_usd: 24.99 }))).toMatchObject({ ok: true, loop: { interim_required: false, errors: [] } });
+    expect(checkPrereg(big({ paid: '$500', interim: null, stage0: { ...STAGE0, spent: '$24.99' } }), reader({ ...RUN, spent_usd: 24.99 }))).toMatchObject({ ok: true, loop: { errors: [] } });
     expect(smokeWarnings(big({ paid: '$500', interim: null, stage0: { ...STAGE0, spent: '$25' } }))).toEqual(['Stage 0: spent:']);
     expect(smokeWarnings(big({ paid: '$501', stage0: null }))).toEqual(['Stage 0: missing:']);
   });
@@ -238,7 +250,7 @@ describe('Stage 0 smoke evidence', () => {
     expect(r.ok).toBe(true);
     expect(r.loop.warnings.map(w => w.message.split(':')[0])).toEqual(['missing']);
     const at500 = checkPrereg(big({ frozen: '2026-12-01', paid: '$500', interim: null, stage0: null }));
-    expect(at500).toMatchObject({ ok: true, loop: { interim_required: false } });
+    expect(at500).toMatchObject({ ok: true, loop: { paid: 500 } });
     expect(at500.loop.warnings.map(w => w.message.split(':')[0])).toEqual(['missing']);
   });
 
@@ -251,7 +263,7 @@ describe('Stage 0 smoke evidence', () => {
     const run = () => spawnSync(BIN, ['prereg', '--check', 'plans/p.md'], { cwd: d, encoding: 'utf8', timeout: 60_000 });
     const ok = run();
     expect(ok.status, ok.stderr).toBe(0);
-    expect(ok.stdout).toContain(' interim_look=required ');
+    expect(ok.stdout).not.toContain('interim_look=required');
     fs.writeFileSync(path.join(d, 'plans', 'p.md'), big({ paid: '$500', interim: null }));
     const ok500 = run();
     expect(ok500.status, ok500.stderr).toBe(0);

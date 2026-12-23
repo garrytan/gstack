@@ -125,17 +125,13 @@ afterAll(() => {
 });
 
 describe('Plan judgment guidance: speculative TODO cuts & precedent-first research', () => {
-  test('Cut 1 & Cut 2A hold across plan-eng-review template, Claude, Codex, and self-contained autoplan copy', () => {
+  test('Cut 1 & Cut 2A hold across plan-eng-review template, Claude, and Codex', () => {
     const surfaces = [
       { label: 'plan-eng-review/sections/review-sections.md.tmpl', text: read('plan-eng-review/sections/review-sections.md.tmpl') },
       { label: 'plan-eng-review/sections/review-sections.md', text: read('plan-eng-review/sections/review-sections.md') },
       {
         label: 'codex plan-eng-review/sections/review-sections.md',
         text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'), 'utf8').replace(/\r\n/g, '\n'),
-      },
-      {
-        label: 'codex autoplan/plan-eng-review.md',
-        text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/plan-eng-review.md'), 'utf8').replace(/\r\n/g, '\n'),
       },
     ];
 
@@ -146,11 +142,10 @@ describe('Plan judgment guidance: speculative TODO cuts & precedent-first resear
     }
   });
 
-  test('Cut 1 reconciles cleanly with autoplan eng-phase surfacing rule without contradiction', () => {
-    const engPhase = flat(read('autoplan/sections/eng-phase.md'));
+  test('Cut 1 agrees with /autoplan: extras are listed as choices, never built or written to TODOS.md', () => {
+    const autoplanSkill = flat(read('autoplan/SKILL.md'));
     const engReview = flat(read('plan-eng-review/sections/review-sections.md'));
-    // autoplan eng-phase still surfaces valuable extras without building/blocking/unsolicited TODOs
-    expect(engPhase).toMatch(/Surface valuable adjacent extras or optional defensive hardening as opt-in proposals without building them, blocking, or writing unsolicited TODOs/i);
+    expect(autoplanSkill).toContain('Optional extras and TODOS.md additions go in the plan as choices, recommended off.');
     // plan-eng-review aligns: no AskUserQuestion, no unsolicited TODOS.md, listed briefly under NOT in scope without blocking
     expect(engReview).not.toMatch(/silently defer.*without listing/i);
     expect(engReview).toMatch(/list considered extras briefly under `?"NOT in scope"`?,? without blocking/i);

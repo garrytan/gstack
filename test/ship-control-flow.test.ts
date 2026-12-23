@@ -30,12 +30,12 @@ describe('ship source controller', () => {
     expectMentions(freshness, [['never', 'qualifies', 'decision']], 'freshness');
   });
 
-  test('changed documentation inputs permit only the remaining bounded re-audit', () => {
+  test('changed documentation inputs are rechecked as often as needed', () => {
     const docs = compact(read('ship/sections/documentation.md.tmpl'));
     expect(docs.indexOf('## Blocked recovery')).toBeGreaterThan(-1);
-    expect(docs).toMatch(/never a third attempt/i);
+    expect(docs).toContain('What to audit goes by what changed, never by how many audits ran.');
     const freshness = gate.slice(gate.indexOf('### 3.'), gate.indexOf('### 4.'));
-    expect(freshness).toContain('**An attempt remains, with changed inputs or an available repair:**');
+    expect(freshness).toContain('**Changed inputs or an available repair:**');
     expect(freshness).toMatch(/\*\*Otherwise:\*\* stop unless the user accepts/i);
     expect(freshness).not.toContain('**No attempt remains or no repair is available:**');
   });
@@ -62,7 +62,7 @@ describe('ship source controller', () => {
     const text = compact(controller);
     expect(compact(entry)).toContain('**Next steps:**');
     expect(text).toContain('5 → 6 → 7 → 8 → 9 → 10 → 11 → 11.5');
-    expect(text).toMatch(/initial-plus-one limit never resets/i);
+    expect(text).toMatch(/it reuses an unchanged audit/i);
   });
 
   test('the roadmap and recovery groups define ownership and zero-edit eligibility', () => {
@@ -322,11 +322,11 @@ describe('ship source controller', () => {
     expectMentions(plan, [['never', 'yourself', 'counts']], 'plan');
   });
 
-  test('docs freshness has bounded re-audit and exact-content exception routes', () => {
+  test('docs freshness has re-audit and exact-content exception routes', () => {
     const docs = gate.slice(gate.indexOf('### 3.'), gate.indexOf('### 4.'));
-    expect(docs).toContain('**An attempt remains, with changed inputs or an available repair:** insert `14.5 → 15 → 16` before Step 17');
+    expect(docs).toContain('**Changed inputs or an available repair:** insert `14.5 → 15 → 16` before Step 17, as often as needed.');
     expectMentions(docs, [['stop', 'documentation', 'unwaivable']], 'docs');
-    expect(docs).toMatch(/never run a third audit/i);
+    expect(docs).not.toMatch(/third audit/i);
     expect(docs).toContain('`Documentation: blocked`');
     expect(docs).toMatch(/never silently refresh hashes/i);
   });
@@ -345,7 +345,7 @@ describe('ship source controller', () => {
     const tests = gate.slice(gate.indexOf('### 4.'), gate.indexOf('### 5.'));
     expect(tests).toMatch(/\*\*New, changed or unwaived test failure:\*\* stop publication\. Run Steps 5–15/i);
     expectMentions(tests, [['no', 'including', 'no-tests']], 'tests');
-    expectMentions(tests, [['does not', 'authorize', 'attempt']], 'tests');
+    expectMentions(tests, [['rechecks', 'only', 'changed']], 'tests');
     expectMentions(gate, [['before', 'complete', 'restart']], 'gate');
   });
 

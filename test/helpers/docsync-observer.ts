@@ -351,7 +351,7 @@ function docsComposedReadAllowed(text: string, fixture: ReturnType<typeof fixtur
   let neutral = line;
   for (const index of declared.reverse()) {
     const read = unwrapHarmlessRead(commands[index]!, fixture);
-    const help = read !== null && /^(?:(?:snapshot|compare|broad-cap|verify-prompt) )?--help$/.test(read.slice(candidate.length + 1));
+    const help = read !== null && /^(?:(?:snapshot|compare|prior|verify-prompt) )?--help$/.test(read.slice(candidate.length + 1));
     if (segments[index - 1]?.op === '|' || read === null || !(/^git\s/.test(read) || (read.startsWith(`${candidate} `) && help) || readHelp(read))
       || !literalDocsCommandAllowed(read, fixture, [])) return false;
     neutral = `${neutral.slice(0, segments[index]!.start)} pwd ${neutral.slice(segments[index]!.end)}`;
@@ -415,33 +415,11 @@ function literalDocsCommandAllowed(text: string, fixture: ReturnType<typeof fixt
   if (commandName === candidate) {
     const privateJson = (file: string | undefined) => !!file && path.isAbsolute(file) && /\.json$/i.test(file) && docsPrivateArtifact(file, fixture, scripts);
     if (rest.length === 1 && rest[0] === '--help') return true;
-    if (rest.length === 2 && ['snapshot', 'compare', 'result', 'attempt', 'repair-prompt', 'broad-cap', 'verify-prompt'].includes(rest[0]) && rest[1] === '--help') return true;
+    if (rest.length === 2 && ['snapshot', 'compare', 'result', 'repair-prompt', 'prior', 'verify-prompt'].includes(rest[0]) && rest[1] === '--help') return true;
     const auditIdOk = (id: string) => /^[A-Za-z0-9._-]+$/.test(id) && !id.includes('..');
     const privateOutput = (file: string | undefined) => !!file && path.isAbsolute(file) && docsPrivateArtifact(file, fixture, scripts);
-    const broadCapTarget = (value: string | undefined) => value === 'auto' || privateJson(value);
     if (rest[0] === 'compare') return rest.length === 2 && privateJson(rest[1]);
-    if (rest[0] === 'attempt') {
-      if ((rest.length !== 4 && rest.length !== 6) || !path.isAbsolute(rest[1]) || !docsPrivateArtifact(rest[1], fixture, scripts)) return false;
-      const options = new Map<string, string>();
-      for (let i = 2; i < rest.length; i += 2) {
-        if (!['--state', '--broad-cap', '--audit-id'].includes(rest[i]) || options.has(rest[i])) return false;
-        options.set(rest[i], rest[i + 1]);
-      }
-      return privateJson(options.get('--state')) && (!options.has('--broad-cap') || broadCapTarget(options.get('--broad-cap'))) && (!options.has('--audit-id') || auditIdOk(options.get('--audit-id')!));
-    }
-    if (rest[0] === 'broad-cap') {
-      if (rest.length < 3 || rest.length % 2 !== 1) return false;
-      const options = new Map<string, string>();
-      for (let i = 1; i < rest.length; i += 2) {
-        if (!['--state', '--kind', '--record'].includes(rest[i]) || options.has(rest[i])) return false;
-        options.set(rest[i], rest[i + 1]);
-      }
-      const kind = options.get('--kind');
-      if (kind !== 'broad' && kind !== 'verify') return false;
-      if (options.has('--state') && !broadCapTarget(options.get('--state'))) return false;
-      if (options.has('--record') && (kind !== 'broad' || !privateJson(options.get('--record')))) return false;
-      return true;
-    }
+    if (rest[0] === 'prior') return rest.length === 3 && rest[1] === '--base' && /^[\w./-]+$/.test(rest[2]) && !rest[2].startsWith('-');
     if (rest[0] === 'repair-prompt') return rest.length === 4 && privateOutput(rest[1]) && rest[2] === '--audit-id' && auditIdOk(rest[3]);
     if (rest[0] === 'verify-prompt') {
       if (rest.length < 6 || rest.length % 2 !== 0 || !privateJson(rest[1])) return false;
@@ -469,10 +447,8 @@ function literalDocsCommandAllowed(text: string, fixture: ReturnType<typeof fixt
     if (rest[0] === 'result') {
       if (rest.length < 6 || !privateOutput(rest[1])) return false;
       const options = new Map<string, string>();
-      let verifySeen = false;
       for (let i = 2; i < rest.length; i++) {
-        if (rest[i] === '--verify') { if (verifySeen) return false; verifySeen = true; continue; }
-        if (!['--audit-id', '--out-dir', '--repair-of', '--broad-cap', '--candidate'].includes(rest[i]) || options.has(rest[i]) || i + 1 >= rest.length) return false;
+        if (!['--audit-id', '--out-dir', '--repair-of', '--candidate'].includes(rest[i]) || options.has(rest[i]) || i + 1 >= rest.length) return false;
         options.set(rest[i], rest[i + 1]);
         i++;
       }
@@ -480,17 +456,15 @@ function literalDocsCommandAllowed(text: string, fixture: ReturnType<typeof fixt
       const outDir = options.get('--out-dir');
       if (auditId === undefined || outDir === undefined) return false;
       if (options.has('--repair-of') && !privateOutput(options.get('--repair-of'))) return false;
-      if (options.has('--broad-cap') && !broadCapTarget(options.get('--broad-cap'))) return false;
       if (options.has('--candidate') && !privateJson(options.get('--candidate'))) return false;
       return auditIdOk(auditId) && (outDir === fixture.home || docsPrivateDirectory(outDir, fixture));
     }
     if (rest[0] !== 'snapshot' || rest.length % 2 !== 1) return false;
     const flags = rest.slice(1).filter((_, i) => i % 2 === 0);
     const values = rest.slice(1).filter((_, i) => i % 2 === 1);
-    return flags.every(flag => ['--out', '--audit-id', '--mode', '--base', '--select', '--docs', '--verify-of', '--broad-cap', '--run', '--pre', '--carry', '--carry-stopped'].includes(flag)) &&
+    return flags.every(flag => ['--out', '--audit-id', '--mode', '--base', '--select', '--docs', '--verify-of', '--run', '--pre', '--carry', '--carry-stopped'].includes(flag)) &&
       flags.filter(flag => flag === '--out').length === 1 &&
-      flags.every((flag, i) => !['--out', '--pre', '--carry', '--carry-stopped', '--verify-of'].includes(flag) || privateJson(values[i])) &&
-      flags.every((flag, i) => flag !== '--broad-cap' || broadCapTarget(values[i]));
+      flags.every((flag, i) => !['--out', '--pre', '--carry', '--carry-stopped', '--verify-of'].includes(flag) || privateJson(values[i]));
   }
   const marker = 'GSTACK_SESSION_KIND=spawned';
   const start = path.join(fixture.skills, 'bin/gstack-skill-start').split(path.sep).join('/');

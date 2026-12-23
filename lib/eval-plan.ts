@@ -4,7 +4,7 @@
  * policy-document fallback) priced from lib/pricing.ts, the `$0` stub-model
  * dry run over the real input file with its checklist, and the priced pilot
  * (n≈3) that reserves through lib/spend-ledger.ts, settles actual cost, and
- * extrapolates to the full run with an error band before the approval ask.
+ * extrapolates to the full run with an error band if the owner wants a projection.
  * Admission is an estimate: the price table excludes billing categories
  * (lib/pricing.ts), so the spend table always shows `unknown` charges and the
  * worst-case overrun (one in-flight call per worker) beside `spent`.
@@ -13,24 +13,24 @@ import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { FRONTIER_MODELS } from './model-families';
+import { evalFrontier } from './eval-frontier';
 import { modelsMain } from './model-policy-cli';
 import { isConfigUnavailable, loadConfigFromBase } from './pregate/config';
 import { EXCLUDED_BILLING_CATEGORIES, estimateCostUsd, hasPricing, isDisallowedEvalArm, PRICING, pricingRow } from './pricing';
 import type { ResultCodeName } from './result-codes';
 import type { ModelRulesCheck } from './eval-models';
 import { readLedger, release, reserve, settle, SpendCapExceeded, summarize, type SpendLedger, type SpendSummary } from './spend-ledger';
-import { checkDecisions, checkLoop, checkModelGenerations, checkQuickLook, checkScoring, checkStage0, frozenDate, grandfathered, isQuickLook, labellerModels, loopGrandfathered, QUICK_LOOK_EXITS, STAGE0_TEMPLATE, type ReadRun, type DecisionsCheck, type LoopCheck, type ModelGenerationCheck, type PlanModels, type QuickLookCheck, type ScoringCheck } from './eval-plan-checks';
+import { checkDecisions, checkLoop, checkModelGenerations, checkQuickLook, checkScoring, checkStage0, frozenDate, grandfathered, isQuickLook, labellerModels, loopGrandfathered, MODEL_LABELLER_DEFAULT, QUICK_LOOK_EXITS, STAGE0_TEMPLATE, type ReadRun, type DecisionsCheck, type LoopCheck, type ModelGenerationCheck, type PlanModels, type QuickLookCheck, type ScoringCheck } from './eval-plan-checks';
 import { checkGateIntegrity, type GateIntegrityCheck } from './eval-gate-integrity';
 
 // ---------------------------------------------------------------------------
 // preregistration
 // ---------------------------------------------------------------------------
-export const PREREG_SECTIONS = ['Bars', 'Decisions', 'Arms', 'Comparison', 'Scoring', 'Pilot', 'Cost', 'Decoys', 'Stop rules', 'Held-out exposure'] as const;
+export const PREREG_SECTIONS = ['Bars', 'Decisions', 'Arms', 'Comparison', 'Scoring', 'Cost', 'Decoys', 'Stop rules', 'Held-out exposure'] as const;
 /** Sections added with the result checks; a preregistration frozen before them (`frozen:` before RESULT_CHECKS_SINCE) is not asked for them. */
 const RESULT_CHECK_SECTIONS: readonly string[] = ['Decisions', 'Scoring'];
 /** Sections added with the eval-loop checks (`frozen:` before LOOP_CHECKS_SINCE is not asked for them). */
-const LOOP_CHECK_SECTIONS: readonly string[] = ['Pilot', 'Cost'];
+const LOOP_CHECK_SECTIONS: readonly string[] = ['Cost'];
 /** `## Comparison`: `stack: loaded` when any arm loads gstack or another skill stack, `stack: none` with a `why:` otherwise. */
 export interface ComparisonCheck { stack: 'loaded' | 'none' | null; why: string | null; errors: string[] }
 /** `## No-gstack arm`, required when `stack: loaded`: one `<model>#no-gstack` Arms line per model, the inputs, prompt, panel and report it shares with the variants, and its masking, install and audit lines. */
@@ -50,7 +50,7 @@ export function preregTemplate(title = 'Eval preregistration'): string {
 <!-- One \`if <result>: <what we do>\` line per way the run can come out (a pass, a miss, no difference), at least two, written before anything is spent. If every result leads to the same action, the eval changes nothing: do not run it. -->
 
 ## Arms
-<!-- One line per arm: the arm identity first (\`<model>\` or \`<model>#<loadout>\`, the model in lib/pricing.ts, e.g. \`claude-opus-5-6#no-gstack\`), settings, and the per-item cost from \`gstack-eval-plan arms\`. Models under test are frontier models (today \`claude-opus-5-6\`, \`gemini-4-neon\`) plus at most one named low-cost primary; a Haiku or Sonnet arm only with a stated tier question. No gpt-4o and no model lib/pricing.ts marks \`superseded_by\` (R116). -->
+<!-- One line per arm: the arm identity first (\`<model>\` or \`<model>#<loadout>\`, the model in lib/pricing.ts, e.g. \`${evalFrontier('anthropic/opus')}#no-gstack\`), settings, and the per-item cost from \`gstack-eval-plan arms\`. Models under test are frontier models (today \`${evalFrontier('anthropic/opus')}\`, \`${evalFrontier('google/frontier')}\`) plus at most one named low-cost primary; a Haiku or Sonnet arm only with a stated tier question. No gpt-4o and no model lib/pricing.ts marks \`superseded_by\` (R116). -->
 
 ## Comparison
 <!-- \`stack: loaded\` when any arm loads gstack or another skill stack (review variants, preamble loadouts, skill diets, a model panel under a stack); otherwise \`stack: none\` and a \`why:\` line. -->
@@ -59,25 +59,19 @@ export function preregTemplate(title = 'Eval preregistration'): string {
 <!-- Required with \`stack: loaded\`: \`arms:\` one \`<model>#no-gstack\` Arms line per model; \`inputs:\` the same rows and fixture; \`prompt:\` the task only (no SKILL.md, preamble, hooks or installed skills); \`panel:\` the same E2E kind, trials and judge; \`report:\` its row beside the variants; \`masking:\` how the run agent is kept from gstack (an empty directory bind-mounted over ~/.capy/drive/user-garry-tan and ~/.capy/drive/org-gstack-gbrain before it starts, or a container that sees no Capy drive); \`install:\` no gstack at ~/.local/share/gstack or ~/.claude/skills; \`audit:\` the per-arm drive-read audit (an arm that read a gstack skill file is contaminated and gets zero credit). -->
 
 ## Scoring
-<!-- \`judge: none\` when a rule scores every metric; otherwise \`judge: <model>\` from another model family than every arm, \`labels: <n>\` hand-labelled outputs it is checked against (at least 100, or 40 for a plan frozen before 2026-11-22; never held-out rows) and \`agreement: <kappa bar>\` (at least 0.6), \`per-arm: yes\` (agreement read on each arm's outputs, not pooled) and \`effort: <the reasoning effort set in the judge's start>\`; GPT-6.3 Astra judges Claude and Gemini arms (Claude Opus 5.6 also judges Gemini-only or GPT arms). \`labels-by:\` is people when absent (or \`construction\`, \`rule\`); only a judge that grades code may name a third-family model there (R126: \`labels-by: google/gemini-4-neon\` when Google is neither an arm nor the judge, else another third family such as \`xai/grok-4.7\`, \`deepseek/deepseek-v4-pro\`, or \`meta/muse-spark-1.3\`, \`label-kind: code\`, \`blind: yes\`, \`anchors: <n frozen known-answer anchors>\`, \`anchor-pass: <k right before its labels count>\`, \`anchors-digest: <gstack-eval-plan anchors --hash of the frozen anchors>\`), and the results then say "judge checked against <model>, a third model, not against people"; or a blind panel spanning three or more provider families besides the judge's, each family one vote (\`labels-by: panel google/gemini-4-neon, google/gemini-4-carbon, anthropic/claude-opus-5-6, xai/grok-4.7\` — seat a fourth independent provider family such as \`xai/grok-4.7\`, \`deepseek/deepseek-v4-pro\`, or \`meta/muse-spark-1.3\` at weight 1.0 whenever excluding the judge's family leaves fewer than three families; label rows carry \`"votes"\`, at most 15% can't tell), whose results say "judge checked against a model panel (<models>), one vote per provider family, not against people". With two or more arms: \`paired: yes\`, \`interval: 95%\` and \`mdd: <the smallest difference this run can detect>\`. -->
+<!-- \`judge: none\` when a rule scores every metric; otherwise \`judge: <model>\` from another model family than every arm, \`labels: <n>\` hand-labelled outputs it is checked against (at least 100, or 40 for a plan frozen before 2026-11-22; never held-out rows) and \`agreement: <kappa bar>\` (at least 0.6), \`per-arm: yes\` (agreement read on each arm's outputs, not pooled) and \`effort: <the reasoning effort set in the judge's start>\`; \`${evalFrontier('openai/frontier')}\` judges Claude and Gemini arms (\`${evalFrontier('anthropic/opus')}\` also judges Gemini-only or GPT arms). \`labels-by:\` is people when absent (or \`construction\`, \`rule\`); only a judge that grades code may name a third-family model there (R126: \`labels-by: ${MODEL_LABELLER_DEFAULT}\` when Google is neither an arm nor the judge, else another third family such as \`xai/grok-4.7\`, \`deepseek/deepseek-v4-pro\`, or \`meta/muse-spark-1.3\`, \`label-kind: code\`, \`blind: yes\`, \`anchors: <n frozen known-answer anchors>\`, \`anchor-pass: <k right before its labels count>\`, \`anchors-digest: <gstack-eval-plan anchors --hash of the frozen anchors>\`), and the results then say "judge checked against <model>, a third model, not against people"; or a blind panel spanning three or more provider families besides the judge's, each family one vote (\`labels-by: panel google/${evalFrontier('google/frontier')}, google/${evalFrontier('google/judge')}, anthropic/${evalFrontier('anthropic/opus')}, xai/grok-4.7\` — seat a fourth independent provider family such as \`xai/grok-4.7\`, \`deepseek/deepseek-v4-pro\`, or \`meta/muse-spark-1.3\` at weight 1.0 whenever excluding the judge's family leaves fewer than three families; label rows carry \`"votes"\`, at most 15% can't tell), whose results say "judge checked against a model panel (<models>), one vote per provider family, not against people". With two or more arms: \`paired: yes\`, \`interval: 95%\` and \`mdd: <the smallest difference this run can detect>\`. -->
 
 ## Models
-<!-- Optional: every other model the run starts, as \`reader: <model>\` and \`simulator: <model>\` lines. R116 refuses gpt-4o, any model lib/pricing.ts marks \`superseded_by\` and an unpriced older generation of a priced family in every role, arms and the judge included, and names the replacement. \`vendor-default: <model> <system>\` keeps a competitor system's built-in model when that system (an arm) is tested as its vendor ships it; the check records it and the results must name it. -->
-
-## Pilot
-<!-- Uncounted, per arm, before its counted run: \`share: <at most 10>%\` of that arm's budget; \`counted: no\`; \`ran:\` how the arm's own outputs show the part under test ran; \`judge:\` the judge's label check on that arm's pilot outputs (with a model judge); \`supply:\` how the units are shown to be suppliable at the planned rate; \`units:\` every unit type the counted run uses, each drawn at least once; \`seed:\` the fixed seed for the draw order, independent of the number of workers. An arm that fails is fixed or left out, and reported as left out. -->
+<!-- Optional: every other model the run starts, as \`reader: <model>\` and \`simulator: <model>\` lines. R116 refuses gpt-4o, any model lib/pricing.ts marks \`superseded_by\` and an unpriced older generation of a priced family in every role, arms and the judge included, and names the replacement, with no exception for a vendor's built-in model or official judge. -->
 
 ## Cost
-<!-- \`paid: $<the counted run's paid budget>\`; \`meter: <expected agent and machine spend, or $0>\`; \`ledger: <the private file where the actual cost and the decision it settled are written>\`. A public results page carries the decision, not the cost, unless the cost is the lesson. -->
-
-## Interim look
-<!-- Required when paid is above $500: \`at: 50%\` of the units; \`looks: 1\`; \`bounds: O'Brien-Fleming\` with the values (for one look at half: stop for effect at |z| >= 2.80, final |z| >= 1.98); \`futility: <the result at the look that stops the run>\`. No other look is taken. Delete this section when paid is $500 or less. -->${STAGE0_TEMPLATE}
+<!-- \`paid: $<the counted run's paid budget>\`; \`meter: <expected agent and machine spend, or $0>\`; \`ledger: <the private file where the actual cost and the decision it settled are written>\`. A public results page carries the decision, not the cost, unless the cost is the lesson. -->${STAGE0_TEMPLATE}
 
 ## Decoys
 <!-- Inputs the scorer must reject or score low; how many, how they were made, what a decoy pass proves. -->
 
 ## Stop rules
-<!-- When the run stops early: the spend cap, a bar missed on the pilot, a scorer below its bar, budget_exhausted. -->
+<!-- When the run stops early: the spend cap, a scorer below its bar, budget_exhausted. -->
 
 ## Held-out exposure
 <!-- Every held-out set this plan touches: | set | prior exposure (which runs, which models) | reservation (what this run may read) | -->
@@ -175,7 +169,7 @@ export function checkPrereg(text: string, readRun?: ReadRun): PreregCheck {
   const section = (name: string) => sectionBody(text, name);
   const receipts = { frozen: frozenDate(text), stage0: section('Stage 0'), gateIntegrity: section('Gate integrity'), scoring: section('Scoring'), bars: section('Bars'), readRun };
   const warnings = checkStage0(receipts.stage0, readRun).map(message => ({ section: 'Stage 0', message }));
-  const noLoop: LoopCheck = { paid: null, interim_required: false, errors: [], warnings };
+  const noLoop: LoopCheck = { paid: null, errors: [], warnings };
   if (isQuickLook(text)) {
     const quick = checkQuickLook(text, readRun);
     return { ok: !quick.errors.length, models: checkModelGenerations({ arms: [] }), present, missing, empty, comparison: { stack: null, why: null, errors: [] }, no_gstack: { required: false, ok: true, arms: [], problems: [] }, diagnostics: null, decisions: { outcomes: [], errors: [] }, scoring: { judge: null, labels: null, agreement: null, errors: [] }, frozen: frozenDate(text), grandfathered: exempt, loop: noLoop, loop_grandfathered: loopExempt, quick, gate_integrity: checkGateIntegrity({ ...receipts, paid: null, quick: true }) };
@@ -347,7 +341,7 @@ export interface DryRunResult {
     model_rules?: { ok: boolean; source: string; refused: string[] };
     /** R54: Haiku and Sonnet are not models under test; arms on them alone are refused unless the plan asks about that tier. */
     frontier: { ok: boolean; small_tier: string[]; tier_question: string | null; recost_usd: Record<string, number> };
-    /** R116: no arm is gpt-4o or a model lib/pricing.ts marks superseded_by, unless the --prereg plan's vendor-default line or frozen date keeps it. */
+    /** R116: no arm is gpt-4o or a model lib/pricing.ts marks superseded_by, unless the --prereg plan's frozen date keeps it. */
     generation: ModelGenerationCheck;
   };
   prereg?: PlanModels;
@@ -396,7 +390,7 @@ export function dryRun(o: DryRunOptions): DryRunResult {
   }
   if (o.modelRules) checks.model_rules = { ok: o.modelRules.ok, source: o.modelRules.source, refused: o.modelRules.errors.map(e => e.message) };
   const smallTier = o.arms.filter(a => isSmallTierModel(armModel(a)));
-  const recost = Object.fromEntries(FRONTIER_MODELS.map(m => [m, rows * o.arms.length * estimateCostUsd({ input: avgIn, output: budget }, m)]));
+  const recost = Object.fromEntries([evalFrontier('anthropic/opus'), evalFrontier('google/frontier')].map(m => [m, rows * o.arms.length * estimateCostUsd({ input: avgIn, output: budget }, m)]));
   checks.frontier = { ok: smallTier.length < o.arms.length || !!o.tierQuestion?.trim(), small_tier: smallTier, tier_question: o.tierQuestion?.trim() || null, recost_usd: recost };
   checks.generation = checkModelGenerations({ arms: o.arms, models: o.prereg?.models, frozen: o.prereg?.frozen });
   return {
@@ -559,7 +553,7 @@ export function renderPilotReport(r: PilotReport): string {
     ...p.arms.map(a => `PILOT_ARM: arm=${a.arm} n=${a.n} per_item=${usd(a.per_item_usd)} sd=${usd(a.sd_usd)} projected=${usd(a.projected_usd)} band=${band(a.band_usd)}`),
     ...r.seat_metered.map(s => `PILOT_SEAT_METERED: arm=${s.arm} calls=${s.calls} settled=${s.settled} (declared seat-metered: no incremental charge, outside the cap and the projection; usage-limited)`),
     `PILOT_PROJECTION: items=${p.total} known_arms=${p.arms.filter(a => a.per_item_usd !== null).length}/${p.arms.length} per_item=${usd(p.per_item_usd)} sd=${usd(p.sd_usd)} projected=${usd(p.projected_usd)} band=${band(p.band_usd)} cap=$${r.record.cap_usd.toFixed(2)} verdict=${p.verdict}`,
-    p.verdict === 'unknown' ? `APPROVAL: not ready — ${notReady}; then rerun report` : `APPROVAL: run ${p.total} items at projected ${usd(p.projected_usd)} (95% band ${usd(p.band_usd![0])}–${usd(p.band_usd![1])}) under cap $${r.record.cap_usd.toFixed(2)}: ${p.verdict === 'within' ? 'fits; ask the owner before any further priced call' : 'EXCEEDS the cap; stop, raise the cap on purpose or cut arms or items'}`,
+    ...(p.verdict === 'unknown' ? [`Cost unknown: ${notReady}; then rerun report`] : p.verdict === 'exceeds' ? ['Stop: the projection exceeds the cap. Cut arms or items.'] : []),
   ].join('\n') + '\n';
 }
 

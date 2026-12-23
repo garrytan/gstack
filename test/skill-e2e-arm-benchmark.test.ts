@@ -4,22 +4,24 @@
  * Role: a standalone RESEARCH INSTRUMENT, not a release gate. gstack skills
  * cost ~13K tokens per invocation and nothing else measures whether they earn
  * it. Each named build-shaped task runs ARM_TRIALS with/without pairs through
- * real `claude -p` sessions on the pinned ARM_MODEL against the same seeded
+ * real `claude -p` sessions on ARM_MODEL (the newest Opus) against the same seeded
  * fixture repo — one arm with the behavioral-layer skill installed
  * (project-scope .claude/skills + a CLAUDE.md routing line, the proven
  * opus-47 pattern; `claude -p` does NOT auto-load SKILL.md), one arm with no
- * gstack at all (`claude-opus-5-5#no-gstack` in the preregistration) — and the
+ * gstack at all (`<model>#no-gstack` in the plan) — and the
  * `git diff` each arm leaves behind is scored. Metric order is
  * diff-quality-first: checks, then the 0-3 over-engineering score, then LOC.
  * Results inform strategy, they do not gate releases — no assertion here
- * compares arm scores. Preregistration: test/fixtures/arm-benchmark/PREREG.md.
+ * compares arm scores. Plan: test/fixtures/arm-benchmark/BASELINE-2026-12.md, a
+ * quick look that starts a new series; PREREG.md beside it is the frozen record
+ * of the Opus 5.5 / Fable 5.1 runs.
  *
  * Scoring (GST-469): the paired judge (test/helpers/arm-pair-judge.ts) sees
  * both diffs of a pair as A and B, in both orders, and a win counts only when
- * both orders agree. It decides only once its calibration (`arm-pair` in
- * scripts/judge-calibration.ts) meets the PREREG bar; until then the
+ * both orders agree. It decides only once the judge in use has its own
+ * calibration run that meets the PREREG bar; until then the
  * per-diff armJudge decides and the paired result is the diagnostic.
- * results.md names the decider and passes `gstack-eval-plan results --check`.
+ * results.md names the series, judge and decider, and publishes no number.
  *
  * Spend: every cell and judge call reserves in <out>/spend.json under
  * ARM_SPEND_CAP_USD before it starts and settles to measured cost after (a
@@ -59,11 +61,12 @@ import {
 } from './helpers/e2e-helpers';
 import { describeE2ETier } from './helpers/e2e-gate';
 import { getProjectEvalDir } from './helpers/eval-store';
-import { armJudge, type ArmJudgeScore } from './helpers/llm-judge';
+import { ARM_JUDGE_MODEL, armJudge, type ArmJudgeScore } from './helpers/llm-judge';
+import { requireBenchmarkJudge } from './helpers/benchmark-judge-call';
 import { armPairJudge, meteredJudgeCall, pairJudgeDecides, type PairVerdict } from './helpers/arm-pair-judge';
 import { readLedger, setCap, summarize as spendSummary, renderSpend } from '../lib/spend-ledger';
 import {
-  ARM_JUDGE_DIFF_CAP, ARM_MODEL, ARM_TRIALS, ARM_SPEND_CAP_USD, ARM_CELL_RESERVE_USD,
+  ARM_JUDGE_DIFF_CAP, ARM_MODEL, ARM_SERIES, ARM_TRIALS, ARM_SPEND_CAP_USD, ARM_CELL_RESERVE_USD,
   TASK_TEST_TIMEOUT_MS, SKILL_NAME, TASKS,
   setupArm, captureStagedDiff, runChecks, armRunOptions, armCellInfra, billedModels, metered, renderArmResults, ArmBudgetStop,
   type Arm, type ArmTask, type DiffHarvest,
@@ -106,7 +109,7 @@ interface PairResult {
   error: string | null;
 }
 
-const evalCollector = createEvalCollector('e2e-arm-benchmark');
+const evalCollector = createEvalCollector(`e2e-${ARM_SERIES}`);
 const allPairs: PairResult[] = [];
 
 function skillConsulted(result: SkillTestResult): boolean {
@@ -177,6 +180,7 @@ async function runArmCell(task: ArmTask, arm: Arm, trial: number): Promise<CellR
       judge_reasoning: judge
         ? `construct: ${judge.construct} | ${judge.reasoning}${judgeDiffTruncated ? ` | diff truncated to ${ARM_JUDGE_DIFF_CAP}B` : ''}`
         : judgeError ? `judge_error: ${judgeError}` : undefined,
+      judge_model: judge?.judge_model,
       error: infra ?? harvestError ?? undefined,
     });
 
@@ -266,6 +270,7 @@ function describeArmTask(task: ArmTask, fn: () => void) {
 for (const task of TASKS) {
   describeArmTask(task, () => {
     test(task.key, async () => {
+      requireBenchmarkJudge(ARM_JUDGE_MODEL);
       fs.mkdirSync(OUT, { recursive: true });
       if (readLedger(SPEND).cap_usd === null) setCap(SPEND, ARM_SPEND_CAP_USD);
       const pairs: PairResult[] = [];
@@ -301,6 +306,7 @@ afterAll(async () => {
     const decider = pairJudgeDecides();
     const results = renderArmResults({
       runId,
+      judge: ARM_JUDGE_MODEL,
       decider: decider.decides ? `paired (${decider.reason})` : `per-diff (${decider.reason})`,
       cells: allPairs.flatMap((p) => p.cells).map((c) => ({
         task: c.task, trial: c.trial, arm: c.arm, infra: c.infra, checks: c.checks,

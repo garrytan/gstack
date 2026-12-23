@@ -44,9 +44,8 @@ test('an unverified item answered not done enters the existing decision before c
 test('docs reentry distinguishes the initial audit from same-invocation accepted evidence', () => {
   const docs = compact(read('ship/sections/documentation.md.tmpl'));
   const entry = docs.slice(0, docs.indexOf('## Prepare the candidate'));
-  expectMentions(entry, [['never', 'authorizes', 'reentry']], 'entry');
-  expect(docs).toMatch(/never a third attempt/i);
-  expectMentions(docs, [['never', 'invocations', 'across']], 'docs');
+  expectMentions(entry, [['reentry', 'prior', 'decides']], 'entry');
+  expectMentions(docs, [['risk decision', 'never', 'carries']], 'docs');
   expectMentions(docs, [['cannot', 'redaction/security', 'unauthorized']], 'docs');
 });
 

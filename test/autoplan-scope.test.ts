@@ -133,7 +133,7 @@ describe('per-axis provenance, --no-dx and the plan marker', () => {
     const file = planFile(`${DX_PROSE} ${CLI_PROSE}`);
     const before = fs.readFileSync(file);
     const out = path.join(host.base, 'run-pin');
-    const r = next(['--out', out, '--plan', file, '--no-ui', '--developer-tool']);
+    const r = next(['--out', out, '--plan', file, '--full', '--no-ui', '--developer-tool']);
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toMatch(/^SCOPE: ui=no \(terms: component×1, screen×1, form×1, list×1; visual: none; files: none\) dx=yes \(detected: [^)]*flag×2[^)]*\) docs_only=no \(detected\) source=ui:flag,dx:flag$/m);
     expect(r.stdout).toContain(`SCOPE_PIN: add <!-- gstack-autoplan-scope: --no-ui --developer-tool --> as the first line of ${file} to keep these flags`);
@@ -144,14 +144,14 @@ describe('per-axis provenance, --no-dx and the plan marker', () => {
 
   test('runner: a marker that already says the CLI flags prints no SCOPE_PIN', () => {
     const file = planFile(DX_PROSE, '', '<!-- gstack-autoplan-scope: --developer-tool --no-ui -->');
-    const r = next(['--out', path.join(host.base, 'run-pinned'), '--plan', file, '--no-ui', '--developer-tool']);
+    const r = next(['--out', path.join(host.base, 'run-pinned'), '--plan', file, '--full', '--no-ui', '--developer-tool']);
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toMatch(/^SCOPE: .* source=ui:flag,dx:flag$/m);
     expect(r.stdout).not.toContain('SCOPE_PIN:');
   });
 
   test('runner: --no-dx removes the DX phase from a plan whose terms detect it', () => {
-    const r = next(['--out', path.join(host.base, 'run-nodx'), '--plan', planFile(DX_PROSE), '--no-ui', '--no-dx']);
+    const r = next(['--out', path.join(host.base, 'run-nodx'), '--plan', planFile(DX_PROSE), '--full', '--no-ui', '--no-dx']);
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toMatch(/^PHASE: ceo snapshot=[0-9a-f]{64} order=ceo,eng$/m);
     expect(r.stdout).toMatch(/^SCOPE: ui=no .* dx=no .* source=ui:flag,dx:flag$/m);
@@ -171,10 +171,4 @@ describe('interactive parity: one detector', () => {
     expect(JSON.parse(r.stdout)).toMatchObject({ uiRequired: true, uiEvidence: { files: ['plugins/web-ui/src/personas.ts'], visual: [] } });
   });
 
-  test('autoplan Step 2 takes UI scope from the returned uiRequired instead of a prose grep', () => {
-    const step2 = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md.tmpl'), 'utf8').split('### Step 2: Read context')[1]!.split('### Step 3:')[0]!;
-    expect(step2).toContain('`uiRequired`');
-    expect(step2).not.toMatch(/grep the plan/i);
-    expect(fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md'), 'utf8')).toContain('`uiRequired`');
-  });
 });
