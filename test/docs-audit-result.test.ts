@@ -202,7 +202,7 @@ describe('gstack-docs-candidate result', () => {
 });
 
 // Value: protects=a final line whose only fault is its shape (GBEV-3 on gbrain-evals #356: attempt 1 left out documentation_section,
-//   attempt 2 used a misnamed key set to "x") gets one format-only repair that does not use up an audit attempt, while a content
+//   attempt 2 used a misnamed key set to "x") gets one format-only repair before another audit, while a content
 //   failure still counts and a repair can never change what the audit already reported; fails_when=a schema slip burns the one
 //   re-audit, a repair rewrites status or file lists, or repairs loop; seam=gstack-docs-candidate result/repair-prompt;
 //   no_claim=who answers the repair prompt (the parent's host)
@@ -217,12 +217,12 @@ describe('format-only repair of the final line', () => {
   test.each([
     ['documentation_section left out', missingSection, '"documentation_section" is missing'],
     ['a misnamed key set to "x"', misnamedKey, 'unknown key "docs_section"'],
-  ])('%s is repaired without using an attempt', (_name, broken, problem) => {
+  ])('%s is repaired without another audit', (_name, broken, problem) => {
     const first = result(prose + broken + '\n', ID);
     expect(first.status).toBe(1);
     expect(first.stdout).toContain('(DOCS_RESULT_INVALID)');
     expect(first.stdout).toContain(problem);
-    expect(first.stdout).toMatch(/^FORMAT_REPAIR: format-only; not an attempt/m);
+    expect(first.stdout).toMatch(/^FORMAT_REPAIR: format-only\. Re-ask/m);
     expect(first.stdout).not.toMatch(/^RETRY_NOTE: /m);
     expect(first.written).toEqual([]);
 
@@ -319,9 +319,9 @@ describe('format-only repair of the final line', () => {
 });
 
 // Value: protects=a "current, no edits" audit whose only slips are format (documentation_section left out of the object, prose
-//   after it) never spends an audit attempt and never halts /ship (FOUN-267 on founderstar #837, HARN-83 on harness-evals #393,
+//   after it) never needs a new audit and never halts /ship (FOUN-267 on founderstar #837, HARN-83 on harness-evals #393,
 //   both 2026-11-10: each child put the section in prose after the JSON, so the last line was prose and the result counted as a
-//   content failure with no format repair); fails_when=trailing prose turns a repairable result into a spent attempt, prose after
+//   content failure with no format repair); fails_when=trailing prose turns a repairable result into a new audit, prose after
 //   a valid result is rejected, or a result whose substance is missing or contradictory gets through; seam=gstack-docs-candidate
 //   result/repair-prompt; no_claim=whether the repair reply restates the section faithfully (the host answers it)
 describe('captured "current, no edits" results with format slips', () => {
@@ -337,12 +337,12 @@ describe('captured "current, no edits" results with format slips', () => {
   const readable = '**Status:** current. No documentation edits were needed.\n\n**Scope:** base 1a2b3c4d to head 5e6f7a8b, 16 committed files.\n\n**Documentation health:**\n- README.md: current.\n- docs/plans/v0.2-dynamics.md: stale, left as a historical plan.';
   const trailing = `\nThe JSON above is the full result. Its \`documentation_section\`, given here in readable form, is:\n\n${readable}`;
 
-  test('(a) documentation_section left out, nothing after: a format repair that uses no attempt, then the section is saved', () => {
+  test('(a) documentation_section left out, nothing after: a format repair, then the section is saved', () => {
     const first = result(preamble + missingSection + '\n', ID);
     expect(first.status).toBe(1);
     expect(first.stdout).toContain('(DOCS_RESULT_INVALID)');
     expect(first.stdout).toContain('"documentation_section" is missing');
-    expect(first.stdout).toMatch(/^FORMAT_REPAIR: format-only; not an attempt/m);
+    expect(first.stdout).toMatch(/^FORMAT_REPAIR: format-only\. Re-ask/m);
     expect(first.stdout).not.toMatch(/^RETRY_NOTE: /m);
     expect(first.written).toEqual([]);
     const prompt = repairPrompt(first.file, ID);
@@ -354,12 +354,12 @@ describe('captured "current, no edits" results with format slips', () => {
     expect(fs.readFileSync(path.join(fixed.out, `${ID}-documentation.md`), 'utf8')).toBe(readable);
   });
 
-  test('(b) the same with the section written as prose after the JSON: a whole-line re-ask that uses no attempt, and the prose reaches it', () => {
+  test('(b) the same with the section written as prose after the JSON: a whole-line re-ask, and the prose reaches it', () => {
     const first = result(preamble + missingSection + '\n' + trailing + '\n', ID);
     expect(first.status).toBe(1);
     expect(first.stdout).toContain('(DOCS_RESULT_INVALID)');
     expect(first.stdout).toContain('text follows the JSON result line');
-    expect(first.stdout).toMatch(/^FORMAT_REPAIR: format-only; not an attempt/m);
+    expect(first.stdout).toMatch(/^FORMAT_REPAIR: format-only\. Re-ask/m);
     expect(first.stdout).not.toMatch(/^RETRY_NOTE: /m);
     const prompt = repairPrompt(first.file, ID);
     expect([prompt.status, prompt.stderr]).toEqual([0, '']);
@@ -422,12 +422,12 @@ describe('text after the result line: one free re-ask for the whole line, judged
     ['a blocked result followed by a fenced current example', [JSON.stringify(blocked), 'For reference only, this is the current-result format, not my verdict:', '```json', JSON.stringify(C), '```', 'My actual result remains blocked.'].join('\n')],
     ['a current result followed by a BLOCKED correction', JSON.stringify(C) + '\n' + correction],
     ['a current result without a section followed by a BLOCKED correction', JSON.stringify(noSection) + '\n' + correction],
-  ])('%s is never accepted; it gets one whole-line re-ask that uses no attempt', (_name, output) => {
+  ])('%s is never accepted; it gets one whole-line re-ask', (_name, output) => {
     const first = result(output + '\n', ID);
     expect(first.status).toBe(1);
     expect(first.stdout).not.toContain('DOCS_RESULT: ok');
     expect(first.stdout).toContain('text follows the JSON result line');
-    expect(first.stdout).toMatch(/^FORMAT_REPAIR: format-only; not an attempt/m);
+    expect(first.stdout).toMatch(/^FORMAT_REPAIR: format-only\. Re-ask/m);
     expect(first.stdout).not.toMatch(/^RETRY_NOTE: /m);
     expect(first.written).toEqual([]);
     const prompt = repairPrompt(first.file, ID);
@@ -440,7 +440,7 @@ describe('text after the result line: one free re-ask for the whole line, judged
     expect(JSON.parse(fs.readFileSync(path.join(answer.out, `${ID}-result.json`), 'utf8')).blockers).toEqual([blocker]);
   });
 
-  test('a re-ask answer that itself has text after its line counts as an attempt', () => {
+  test('a re-ask answer that itself has text after its line needs a new audit', () => {
     const first = result(JSON.stringify(C) + '\n' + correction + '\n', ID);
     const answer = result(JSON.stringify(C) + '\nDone.\n', ID, { file: first.file, out: first.out });
     expect(answer.status).toBe(1);
@@ -467,7 +467,7 @@ describe('the whole-line re-ask is one-way: a blocked verdict carries over', () 
     ['blocked without the original blocker', { ...blocked, blockers: ['Some other problem with the README.'] }, 'the format repair dropped the blocker'],
   ])('a blocked line followed by a current example: a re-ask reply that is %s is refused and counts', (_name, reply, problem) => {
     const first = result(output, ID);
-    expect(first.stdout).toMatch(/^FORMAT_REPAIR: format-only; not an attempt/m);
+    expect(first.stdout).toMatch(/^FORMAT_REPAIR: format-only\. Re-ask/m);
     const answer = result(JSON.stringify(reply) + '\n', ID, { file: first.file, out: first.out });
     expect(answer.status).toBe(1);
     expect(answer.stdout).toContain(problem);
@@ -521,7 +521,7 @@ describe('an earlier blocked line for the same audit carries into the last line'
     expect(first.status).toBe(1);
     expect(first.stdout).not.toContain('DOCS_RESULT: ok');
     expect(first.stdout).toContain('the last JSON line drops the blocked result an earlier line gave for this audit');
-    expect(first.stdout).toMatch(/^FORMAT_REPAIR: format-only; not an attempt/m);
+    expect(first.stdout).toMatch(/^FORMAT_REPAIR: format-only\. Re-ask/m);
     expect(first.written).toEqual([]);
     expect(repairPrompt(first.file, ID).stdout).toContain('must keep "status": "blocked" and every blocker');
     const current = result(JSON.stringify(C) + '\n', ID, { file: first.file, out: first.out });
@@ -548,10 +548,10 @@ describe('an earlier blocked line for the same audit carries into the last line'
 });
 
 // Value: protects=a Prepare snapshot whose --out folder does not exist yet (--run is only a name) fails fast with DOCS_RUN_FOLDER_MISSING before
-//   any audit runs, writes nothing, and says it spends no attempt, so both Step 14.5 attempts stay for real audits (GSKI-1 #13);
+//   any audit runs, and writes nothing (GSKI-1 #13);
 //   fails_when=snapshot dies with a raw ENOENT after reading the repository, which the lane counted as a failed launch;
-//   seam=bin/gstack-docs-candidate snapshot and ship/sections/documentation.md's attempt budget
-describe('GSKI-1 #13: a missing run folder refuses the snapshot before any attempt', () => {
+//   seam=bin/gstack-docs-candidate snapshot and ship/sections/documentation.md
+describe('GSKI-1 #13: a missing run folder refuses the snapshot before any audit', () => {
   test('snapshot into a run folder that does not exist yet refuses, writes nothing, and the same snapshot succeeds once it exists', () => {
     const root = scratch();
     const repo = path.join(root, 'repo');
@@ -570,7 +570,7 @@ describe('GSKI-1 #13: a missing run folder refuses the snapshot before any attem
       expect(r.status).toBe(1);
       expect(r.stderr).toContain('(DOCS_RUN_FOLDER_MISSING)');
       expect(r.stderr).toContain(runDir);
-      expect(r.stderr).toContain('spends no attempt');
+      expect(r.stderr).toContain('launched no audit');
       expect(r.stdout).toBe('');
       expect(fs.existsSync(runDir)).toBe(false);
     }
@@ -588,6 +588,6 @@ describe('GSKI-1 #13: a missing run folder refuses the snapshot before any attem
     expect(fs.readdirSync(runDir)).toEqual(['docs-1.json']);
     const section = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'documentation.md'), 'utf8');
     expect(section).toContain('`DOCS_RUN_FOLDER_MISSING`');
-    expect(section).toMatch(/refuses[^.]*launched nothing[^.]*spends no attempt/);
+    expect(section).toMatch(/refuses[^.]*launched nothing: create the folder/);
   });
 });

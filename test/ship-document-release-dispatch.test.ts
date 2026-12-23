@@ -39,12 +39,12 @@ describe('pre-publication documentation lifecycle', () => {
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
     const recovery = body.slice(body.indexOf('### 3. Resolve documentation freshness'), body.indexOf('### 4. Verify the frozen candidate')).replace(/\s+/g, ' ');
     expect(recovery).toContain('Validate the outcome before Step 15');
-    expect(recovery).toContain('Never run a third audit');
-    expect(body.replace(/\s+/g, ' ')).toContain('its initial-plus-ONE limit never resets');
+    expect(recovery).toContain('as often as needed');
+    expect(body.replace(/\s+/g, ' ')).toContain('it reuses an unchanged audit');
     expect(gate.replace(/\s+/g, ' ')).toContain('Docs, TODO edits, new/generated tests and fixes make evidence STALE');
     const docs = read('ship/sections/documentation.md.tmpl');
-    expectMentions(docs.replace(/\s+/g, ' '), [['never', 'attempt', 'changes']], 'docs.replace(/\s+/g,  )');
-    expect(docs.replace(/\s+/g, ' ')).toContain('Otherwise STOP before commit/publication and do not launch another child');
+    expect(docs).toContain('by what changed, never by how many audits ran');
+    expect(docs.replace(/\s+/g, ' ')).toContain('STOP before commit/publication and do not launch another child');
   });
 
   test('dispatch is carved before commit and final verification on every host', () => {
@@ -97,30 +97,27 @@ describe('pre-publication documentation lifecycle', () => {
   test('failure is visible, bounded and settled before another writer', () => {
     const body = read('ship/sections/documentation.md.tmpl').replace(/\s+/g, ' ');
     for (const text of ['Terminal completion or confirmed termination is sufficient', 'the request alone is insufficient',
-      'an initial audit plus ONE repair/re-audit', 'specific named documentation risk', 'Preserve partial',
+      'specific named documentation risk', 'Preserve partial',
       'Compare actual changes against the candidate',
       'enforcing prompt/audit-scope permissions and protected-file exclusions',
       'HEAD and index must be unchanged, existing dirty/untracked user content preserved',
       'changed paths exactly `files_updated`. Reject any read-only write',
       'Only verified permitted child edits may differ. Other edits or base changes make the audit stale',
-      'Later changes require the remaining re-audit or a risk decision',
+      'Later changes require a recheck or a risk decision',
       'never silently refreshed hashes']) expect(body).toContain(text);
     expect(body).not.toMatch(/block \/(gstack-)?ship on subagent failure/);
   });
 
-  test('stale detection does not spend the remaining audit, but repair and inline takeover do', () => {
+  test('a failed, stopped or stale audit runs again, and only an unchanged repeat failure stops', () => {
     const body = read('ship/sections/documentation.md.tmpl').replace(/\s+/g, ' ');
-    for (const text of ['Increment before each launch or inline takeover',
-      'including failed launches',
-      'A stale snapshot is neither a new attempt nor a current audit',
-      'inline work follows the same validation gates',
-      'never a third attempt, even after Step 16 changes',
+    for (const text of ['One that failed, stopped or went stale can simply run again, as often as needed',
+      'Inline takeover follows the same validation gates',
       'Confirm the child stopped before any repair, retry, inline takeover or other writer',
       'request stop and inspect its status; the request alone is insufficient',
-      'If an attempt remains and either the audited inputs changed or a concrete launch/input/permission correction or reviewed patch repair is available',
-      'using current inputs and a fresh id/snapshot, run the remaining attempt, then validate it through Parent processing',
-      'Otherwise STOP before commit/publication',
-      'do not launch another child']) expect(body).toContain(text);
+      'with current inputs and a fresh id/snapshot, and validate through Parent processing',
+      'When it fails the same way again with nothing changed in between',
+      'STOP before commit/publication and do not launch another child']) expect(body).toContain(text);
+    expect(body).not.toMatch(/attempt budget|third (?:attempt|audit)|remaining (?:attempt|re-audit)/i);
   });
 
   test('PR creation and reruns keep current and blocked audits visible', () => {
@@ -649,7 +646,7 @@ describe('two-attempt documentation audits', () => {
       expect(() => docsAttemptContracts([JSON.stringify(broken), second]), JSON.stringify(broken)).toThrow('rejected attempt report');
   });
 
-  test('a third dispatch exceeds the attempt budget and a lone dispatch stays the accepted one', () => {
+  test('every dispatch is found, however many ran, and a lone dispatch stays the accepted one', () => {
     const { toolCalls: calls } = replay('/tmp/ds-replay');
     const dispatches = docsDispatchIndices(calls);
     const third = [...calls, calls[dispatches[1]]];

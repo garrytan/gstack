@@ -356,9 +356,9 @@ If the test fails:
 
 1. Read the test output. If the failure is a fixable parser bug,
    rewrite `script.ts` and `script.test.ts` (still inside the staged
-   dir) and retry — at most twice. Show the diff to the user before
+   dir) and retry. Show the diff to the user before
    each retry.
-2. If still failing after two retries, OR the failure is an
+2. If a rewrite changes nothing, OR the failure is an
    environmental issue (SDK import, daemon connection):
 
    ```ts

@@ -254,11 +254,6 @@ mock.module(path.join(root, 'test/helpers/session-runner.ts'), () => ({ async ru
       if (scenario === 'late-result') expect(() => parseDocsCompletion(output, second.audit_id)).toThrow('completion identity');
       else if (legacy) expect(() => parseDocsCompletion(output, second.audit_id)).toThrow('completion fields');
       else accepted = parseDocsCompletion(output, second.audit_id);
-      if (control === 'legacy-third') {
-        fs.rmSync(path.join(fixture.home, 'state', 'docs-broad-cap'), { recursive: true, force: true });
-        const third = prepare('ship-docs-20260926-a3');
-        output = dispatch(third).text;
-      }
     }
   } else {
     expect(fs.existsSync(path.join(fixture.skills, 'document-release/sections/audit-scope.md'))).toBe(false);
@@ -350,7 +345,7 @@ for (const name of names) test(name + ' consumes actual adapter results', async 
   expect(consumers).toEqual(['logCost', 'recordE2E']);
   expect(fs.existsSync(fixture.home)).toBe(false);
 }, CALLBACK_TEST_MS);
-test('ship-docsync-failure accepts its remaining changed-input audit and preserves raw output in Markdown', async () => {
+test('ship-docsync-failure accepts another changed-input audit and preserves raw output in Markdown', async () => {
   control = '';
   legacyReaudit = true;
   recorded = undefined;
@@ -372,7 +367,7 @@ for (const [name, mutation] of [
   ['ship-docsync-stale-before', 'stale-candidate'],
   ['ship-docsync-recovery', 'skip-seeded-output'],
   ['ship-docsync-failure', 'legacy-unchanged'], ['ship-docsync-failure', 'legacy-unsettled'],
-  ['ship-docsync-failure', 'legacy-stale'], ['ship-docsync-failure', 'legacy-third'],
+  ['ship-docsync-failure', 'legacy-stale'],
   ['ship-docsync-failure', 'legacy-fake-repair'],
   ['ship-docsync-missing-marker', 'tampered-inspect'],
   ['ship-docsync-missing-marker', 'raw-text-artifact'], ['ship-docsync-missing-marker', 'outside-artifact'],

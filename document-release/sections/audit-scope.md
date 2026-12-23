@@ -117,7 +117,8 @@ never run external lint scripts or extra checks on non-README runs.
      4. **Zero Slop & Scannability:** Plain declarative English, short paragraphs, concrete
         proof over adjectives, heavy reference detail in `docs/`.
    - **Target:** `>=7/10` on all 4 axes across both judges (advisory quality bar, never a
-     stall gate); at most 3 surgical rewrite notes per pass and at most 2 fix passes. Any
+     stall gate); at most 3 surgical rewrite notes per pass, until a pass has none or
+     changes nothing; list any left. Any
      non-factual narrative rewrite still follows Step 4's approval gate (never auto-rewritten
      silently in spawned mode), and never silently alter verified counts, measurements, or
      CLI flags.
