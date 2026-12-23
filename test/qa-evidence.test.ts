@@ -6,7 +6,6 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 
 import { qaCommandAllowed } from './helpers/qa-functional-observer';
-import { qaCallerCommandAllowed } from './helpers/qa-callers-fixture';
 import { expectMentions } from './helpers/prompt-structure';
 
 const CLI = path.resolve(import.meta.dir, '../bin/gstack-qa-evidence');
@@ -420,7 +419,6 @@ test('both QA helpers answer --help with usage and exit 0, and the declared inte
   expect(qaCommandAllowed('bun /abs/runtime/bin/gstack-qa-deadline --help')).toBe(true);
   expect(qaCommandAllowed('bun bin/gstack-qa-evidence --help; rm -rf x')).toBe(false);
   expect(qaCommandAllowed('bun bin/gstack-qa-evidence --version')).toBe(false);
-  expect(qaCallerCommandAllowed('bun /abs/host/runtime/bin/gstack-qa-evidence --help')).toBe(true);
 });
 
 test('materialize refuses evidence whose declared input snapshot predates the latest capture', () => {

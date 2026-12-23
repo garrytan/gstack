@@ -21,7 +21,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { lightReliabilitySectionTexts, sectionTexts } from '../lib/review-brief';
 import { BLOCKING_FLOOR } from '../lib/review-scope';
 import { generateConfidenceCalibration } from '../scripts/resolvers/confidence';
 import { generateReviewArmy } from '../scripts/resolvers/review-army';
@@ -55,10 +54,16 @@ function assertProtectedHardBlockLanguage(text: string, label: string): void {
 }
 
 function assertCompactReviewSkillHardBlockFloor(text: string, label: string): void {
-  expect(text.replace(/\s+/g, ' '), `${label} must preserve verbatim BLOCKING_FLOOR`).toContain(BLOCKING_FLOOR);
-  expect(text, `${label} must mark blocking floor as blocking`).toContain(`${BLOCKING_FLOOR} (blocks)`);
-  expect(text, `${label} must keep safety/upgrade-gate skips CRITICAL`).toContain('Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`');
-  expect(text, `${label} must keep broken CLI/API contract CRITICAL`).toContain('Broken CLI/API contract = `CRITICAL`');
+  const flat = text.replace(/\s+/g, ' ');
+  expect(flat, `${label} must keep boundary 3`).toContain('MUST remain a `CRITICAL` hard blocker and NEVER be downgraded to `INFORMATIONAL`, waived, or self-certified');
+  for (const harm of ['would fail a test', 'break production', 'lose data or secrets', 'auth/privacy/authority bypasses', 'silently skip/weaken a safety, upgrade, validation, or policy gate', 'break a CLI/API contract']) {
+    expect(flat, `${label} must hard-block: ${harm}`).toContain(harm);
+  }
+  expect(flat, `${label} must leave the stop to gstack's code`).toContain("gstack's code, not you, decides whether one left open stops a ship");
+}
+
+function assertShipReviewStepKeepsBlockers(text: string, label: string): void {
+  expect(text, `${label} must keep serious findings blocking`).toContain('catastrophic/one-way, reopened, unclassified, in-diff deferred `CRITICAL`, and gate findings stay blocking');
 }
 
 function assertReversibleNonVetoLanguage(text: string, label: string): void {
@@ -112,60 +117,16 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
     }
   });
 
-  test('review/references/blocker-gate.md eliminates its internal line 7 vs line 13 self-contradiction while protecting real blockers', () => {
-    const claudeRef = fs.readFileSync(path.join(ROOT, 'review/references/blocker-gate.md'), 'utf8');
-    const codexRef = fs.readFileSync(path.join(freshOutDir, '.agents/skills/gstack-review/references/blocker-gate.md'), 'utf8');
-
-    for (const [label, doc] of [
-      ['claude review/references/blocker-gate.md', claudeRef],
-      ['codex .agents/skills/gstack-review/references/blocker-gate.md', codexRef],
-    ] as const) {
-      assertNoContradictoryPhrases(doc, label);
-      assertProtectedHardBlockLanguage(doc, label);
-      assertReversibleNonVetoLanguage(doc, label);
-      expect(doc, label).toContain('Data loss, trust-boundary violation, or uncapped spend.');
-      expect(doc, label).toContain('Silent safety or upgrade-gate skips:');
-      expect(doc, label).toContain('Broken CLI flag, argument, or exit-code contracts:');
-      expect(doc, label).toContain('severity words alone never veto release');
-      expect(doc, label).toMatch(/note-only/i);
-    }
-  });
-
-  test('review/SKILL.md and review/sections/full-workflow.md eliminate severity-only downgrade prohibitions across Claude and Codex renders', () => {
+  test('review/SKILL.md keeps permanent harm blocking across Claude and Codex renders', () => {
     const pairs: ReadonlyArray<[string, string]> = [
       ['claude review/SKILL.md', fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8')],
       ['codex gstack-review/SKILL.md', fs.readFileSync(path.join(freshOutDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8')],
-      ['claude review/sections/full-workflow.md', fs.readFileSync(path.join(ROOT, 'review/sections/full-workflow.md'), 'utf8')],
-      ['codex gstack-review/sections/full-workflow.md', fs.readFileSync(path.join(freshOutDir, '.agents/skills/gstack-review/sections/full-workflow.md'), 'utf8')],
     ];
 
     for (const [label, doc] of pairs) {
       assertNoContradictoryPhrases(doc, label);
-      if (label.endsWith('SKILL.md')) {
-        assertCompactReviewSkillHardBlockFloor(doc, label);
-      } else {
-        assertProtectedHardBlockLanguage(doc, label);
-      }
-      assertReversibleNonVetoLanguage(doc, label);
+      assertCompactReviewSkillHardBlockFloor(doc, label);
     }
-  });
-
-  test('the specialist brief kept for older reviews aligns CRITICAL vs INFORMATIONAL without mutating the full-depth briefs', () => {
-    const light = lightReliabilitySectionTexts(ROOT);
-    const fullBriefs = sectionTexts(ROOT);
-
-    for (const [label, text] of [
-      ['lightReliabilitySectionTexts().specialistLight', light.specialistLight],
-    ] as const) {
-      assertNoContradictoryPhrases(text, label);
-      assertProtectedHardBlockLanguage(text, label);
-      assertReversibleNonVetoLanguage(text, label);
-      expect(text, label).toMatch(/note-only/i);
-    }
-
-    // All 6 full-depth pinned briefs remain intact and non-empty
-    expect(fullBriefs.specialist).toContain('CRITICAL means a test that would fail, a production break, or a security or data-loss defect; everything else is INFORMATIONAL.');
-    expect(fullBriefs.redTeam.length).toBeGreaterThan(100);
   });
 
   test('fresh and resumed Codex/Claude renders read back identical aligned copies across all affected files', () => {
@@ -180,14 +141,10 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
     const renderedTargets = [
       path.join(ROOT, 'ship/sections/review-army.md'),
       path.join(ROOT, 'plan-eng-review/sections/review-sections.md'),
-      path.join(ROOT, 'review/references/blocker-gate.md'),
       path.join(ROOT, 'review/SKILL.md'),
-      path.join(ROOT, 'review/sections/full-workflow.md'),
       path.join(freshOutDir, '.agents/skills/gstack-ship/sections/review-army.md'),
       path.join(freshOutDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'),
-      path.join(freshOutDir, '.agents/skills/gstack-review/references/blocker-gate.md'),
       path.join(freshOutDir, '.agents/skills/gstack-review/SKILL.md'),
-      path.join(freshOutDir, '.agents/skills/gstack-review/sections/full-workflow.md'),
     ];
 
     for (const filePath of renderedTargets) {
@@ -196,10 +153,12 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
       assertNoContradictoryPhrases(doc, filePath);
       if (filePath.endsWith('SKILL.md')) {
         assertCompactReviewSkillHardBlockFloor(doc, filePath);
+      } else if (filePath.endsWith(path.join('ship', 'sections', 'review-army.md'))) {
+        assertShipReviewStepKeepsBlockers(doc, filePath);
       } else {
         assertProtectedHardBlockLanguage(doc, filePath);
+        assertReversibleNonVetoLanguage(doc, filePath);
       }
-      assertReversibleNonVetoLanguage(doc, filePath);
     }
   });
 
@@ -219,13 +178,9 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
 
       const installedPaths = [
         path.join(f.home, '.claude/skills/review/SKILL.md'),
-        path.join(f.home, '.claude/skills/review/references/blocker-gate.md'),
-        path.join(f.home, '.claude/skills/review/sections/full-workflow.md'),
         path.join(f.home, '.claude/skills/gstack-ship/sections/review-army.md'),
         path.join(f.home, '.claude/skills/plan-eng-review/sections/review-sections.md'),
         path.join(f.home, '.codex/skills/gstack-review/SKILL.md'),
-        path.join(f.home, '.codex/skills/gstack-review/references/blocker-gate.md'),
-        path.join(f.home, '.codex/skills/gstack-review/sections/full-workflow.md'),
         path.join(f.home, '.codex/skills/gstack-ship/sections/review-army.md'),
         path.join(f.home, '.codex/skills/gstack-plan-eng-review/sections/review-sections.md'),
       ];
@@ -239,10 +194,12 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
         assertNoContradictoryPhrases(doc, `fresh ${filePath}`);
         if (filePath.endsWith('SKILL.md')) {
           assertCompactReviewSkillHardBlockFloor(doc, `fresh ${filePath}`);
+        } else if (filePath.endsWith(path.join('ship', 'sections', 'review-army.md'))) {
+          assertShipReviewStepKeepsBlockers(doc, `fresh ${filePath}`);
         } else {
           assertProtectedHardBlockLanguage(doc, `fresh ${filePath}`);
+          assertReversibleNonVetoLanguage(doc, `fresh ${filePath}`);
         }
-        assertReversibleNonVetoLanguage(doc, `fresh ${filePath}`);
         freshSnapshot.set(filePath, doc);
       }
 
@@ -259,10 +216,12 @@ describe('review blocking prompt-source and installed-rendering alignment', () =
         assertNoContradictoryPhrases(doc, `resumed ${filePath}`);
         if (filePath.endsWith('SKILL.md')) {
           assertCompactReviewSkillHardBlockFloor(doc, `resumed ${filePath}`);
+        } else if (filePath.endsWith(path.join('ship', 'sections', 'review-army.md'))) {
+          assertShipReviewStepKeepsBlockers(doc, `resumed ${filePath}`);
         } else {
           assertProtectedHardBlockLanguage(doc, `resumed ${filePath}`);
+          assertReversibleNonVetoLanguage(doc, `resumed ${filePath}`);
         }
-        assertReversibleNonVetoLanguage(doc, `resumed ${filePath}`);
       }
     },
     60_000,

@@ -141,7 +141,7 @@ describe('test-free-shards: isolated CI and explicit quick feedback', () => {
     expect(QUICK_CORE.every(file => collectFreeTestFiles(ROOT).includes(file))).toBe(true);
     expect(selectQuickFreeFiles([
       'test/qa-functional-observer.test.ts', 'test/qa-checkpoint-evidence.test.ts',
-      'test/test-free-shards-capture.test.ts', 'test/qa-exploratory-callers.test.ts',
+      'test/test-free-shards-capture.test.ts', 'test/qa-caller-authority.test.ts',
     ], {})).toEqual([
       'test/qa-functional-observer.test.ts', 'test/qa-checkpoint-evidence.test.ts',
       'test/test-free-shards-capture.test.ts',
@@ -412,7 +412,6 @@ describe('test-free-shards: Windows curation', () => {
       'test/docsync-authority.test.ts',
       'test/qa-browser-preservation.test.ts',
       'test/review-enum-lifecycle.test.ts',
-      'test/shared-libs-source-reads.test.ts',
     ];
     const fullSuite = collectFreeTestFiles(ROOT);
     for (const file of [...posixOnly, ...portable]) expect(fullSuite).toContain(file);

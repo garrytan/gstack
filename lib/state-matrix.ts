@@ -2,13 +2,13 @@
  * state-matrix — the round-trip matrix for proposal, hold and approval state
  * machines (field list 2, W3; #6792: accepting a deactivate or a same-claim
  * replace proposal deleted the take because only the remove path was
- * tested). Two deterministic halves around the /review state-machines
- * specialist (review/specialists/state-machines.md):
+ * tested). Two deterministic halves around a
+ * written matrix:
  *
  * - `detectStateMachine` decides dispatch: added code lines (tests and docs
  *   excluded) that name a pending record (proposal, hold, approval, pending)
  *   and an owner action (accept, approve, drop, reject, ...).
- * - `checkStateMatrix` reads the specialist's output: one `matrix` record
+ * - `checkStateMatrix` reads the matrix: one `matrix` record
  *   per machine (kinds × owner actions → resulting row → test) plus findings.
  *   Every kind × action pair needs a cell with a resulting row; a test
  *   reference must exist in the checkout; an untested cell needs a CRITICAL

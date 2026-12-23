@@ -2,7 +2,6 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { ALL_HOST_CONFIGS } from '../hosts';
 import { generateAdversarialStep } from '../scripts/resolvers/outside-voice-steps';
-import { generateQAReview } from '../scripts/resolvers/qa';
 import { generateReviewArmy, generateReviewerPrompts } from '../scripts/resolvers/review-army';
 import { HOST_PATHS } from '../scripts/resolvers/types';
 import { between, compact, expectAbsent, expectMentions, expectOrdered, expectTokens } from './helpers/prompt-structure';
@@ -24,17 +23,10 @@ const docsTemplate = readTemplate('ship/sections/documentation.md.tmpl');
 const docs = compact(docsTemplate);
 const prTemplate = readTemplate('ship/sections/pr-body.md.tmpl');
 
-test('ship QA starts its smoke guard before probes on every host', () => {
-  for (const host of ALL_HOST_CONFIGS) {
-    const body = generateQAReview({ host: host.name, skillName: 'ship', tmplPath: '', paths: HOST_PATHS[host.name] });
-    expectOrdered(body, [/smoke guard/i, '**3. Run smoke and plan checks.**'], `${host.name} ship QA`);
-  }
-});
-
-test('ship reports QA in the PR template headings, not a second combined report', () => {
+test('ship reports plan checks under their own PR heading, and leaves exploring to /qa', () => {
   const ship = compact(readShip());
-  expectTokens(ship, ['`## Exploratory QA`', '`## Verification Results`', '`templates/functional-report-template.md`'], 'ship QA reporting');
-  expectAbsent(ship, ['## Exploratory QA and Verification Results'], 'ship QA reporting');
+  expectTokens(ship, ['`## Verification Results`', 'exploring the product is `/qa`\'s job'], 'ship QA reporting');
+  expectAbsent(ship, ['## Exploratory QA'], 'ship QA reporting');
 });
 
 test('the invocation record keeps state tokens and scoped start markers', () => {
@@ -61,10 +53,10 @@ test('the parent owns one ordered review phase that persists each pass once', ()
   expectTokens(compact(between(reviewTemplate, '4. **', '5. Output summary:')), ['CYCLES', 'REVIEW_START', '`converged:false`'], 'review finalize step');
 });
 
-test('named QA risks need explicit acceptance through AskUserQuestion', () => {
-  const gate = compact(between(reviewTemplate, '**Required-probe parent gate:**'));
-  expectTokens(gate, ['AskUserQuestion'], 'required-probe gate');
-  expectMentions(gate, [['accept', 'risk'], ['not', 'passing']], 'required-probe gate');
+test('named plan-check risks need explicit acceptance through AskUserQuestion', () => {
+  const gate = compact(between(reviewTemplate, '**Required-check gate:**'));
+  expectTokens(gate, ['AskUserQuestion'], 'required-check gate');
+  expectMentions(gate, [['accept', 'risk'], ['not', 'passing']], 'required-check gate');
 });
 
 test('coverage generation stops when a pass adds nothing and has an audit-only child prompt', () => {
@@ -198,8 +190,8 @@ test('ship resolves branch and installed-asset references without competing inst
   expectOrdered(entryTemplate, ['`<branch-name>`', 'refs/heads/<branch-name>'], 'ship entry');
   expectTokens(entryTemplate, ['~/.claude/skills/gstack/review/TODOS-format.md'], 'ship entry');
   expectTokens(entry, ['## Step 16: Verification Gate'], 'ship entry');
-  const row = readTemplate('ship/SKILL.md').split('\n').find(line => line.startsWith('| exploratory QA before Fix-First'));
-  expect(row, 'ship section index lost its exploratory QA row').toBeDefined();
+  const row = readTemplate('ship/SKILL.md').split('\n').find(line => line.startsWith('| pre-landing review (Step 9)'));
+  expect(row, 'ship section index lost its pre-landing review row').toBeDefined();
   expectTokens(row!, ['`sections/review-army.md`'], 'ship section index');
 });
 
@@ -231,7 +223,7 @@ test('Step 9.4 checks for a stop before any edit, names its scratch files under 
   for (const host of ALL_HOST_CONFIGS) {
     const army = generateReviewArmy({ host: host.name, skillName: 'ship', tmplPath: '', paths: HOST_PATHS[host.name] });
     if (!army) continue;
-    expect(generateReviewerPrompts({ host: host.name, skillName: 'ship', tmplPath: '', paths: HOST_PATHS[host.name] }).match(/DIFF_BASE=<diff-base>/g)?.length, `${host.name} ship reviewer prompts range`).toBe(3);
+    expect(generateReviewerPrompts({ host: host.name, skillName: 'ship', tmplPath: '', paths: HOST_PATHS[host.name] }).match(/DIFF_BASE=<diff-base>/g)?.length, `${host.name} ship reviewer prompts range`).toBe(1);
     expectAbsent(army, ['${RANGE_BASE'], `${host.name} ship review army fallback`);
     const review = generateReviewArmy({ host: host.name, skillName: 'review', tmplPath: '', paths: HOST_PATHS[host.name] });
     expectAbsent(review, ['RANGE_BASE'], `${host.name} /review army`);

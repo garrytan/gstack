@@ -94,9 +94,9 @@ Homes are paths in the gstack checkout the lane checked at session start.
 11. **Guards before paid work.** Clear `GUARD_CHECKS` first. Home: `crew/docs/captain.md`
     (Lane discipline).
 
-12. **Decisions for the owner** arrive in plain language, every option with what it is,
-    why it matters, what each answer does and the cost. Home: `crew/docs/captain.md`
-    (Approvals, shape B), `docs/unattended.md` (Owner brief).
+12. **Decisions for the owner** arrive as one approval card each: plain language, and pros,
+    cons, cost, risk, way back and completeness out of 10 for every option. Home:
+    `capy/skill/gstack/captain.md` (The approval card), `docs/unattended.md` (Owner brief).
 
 13. **Pregate on small machines.** Run `REMOTE_PREGATE` to clear the requires-remote
     obligation. Home: `docs/pregate.md` (Small machines and the remote gate).

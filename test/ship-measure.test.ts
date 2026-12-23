@@ -368,6 +368,6 @@ describe('the measure CLI proves --case selection before any paid trial', () => 
     expect(caseSelectionPreflight('ship-measure-seeded-flake')).toEqual({ ok: true, detail: '--case ship-measure-seeded-flake selects test/skill-e2e-ship-measure-loop.test.ts' });
     expect(caseSelectionPreflight('no-such-case').ok).toBe(false);
     // A name-mode case (one of several in its file) lists its trial shard as <file>#<id>~t1.
-    expect(caseSelectionPreflight('ship-exploratory-late-input')).toEqual({ ok: true, detail: '--case ship-exploratory-late-input selects test/skill-e2e-qa-callers.test.ts' });
+    expect(caseSelectionPreflight('ship-docsync-late-result')).toEqual({ ok: true, detail: '--case ship-docsync-late-result selects test/skill-e2e-ship-docsync.test.ts' });
   });
 });

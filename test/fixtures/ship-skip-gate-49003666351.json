@@ -28,10 +28,6 @@
         "target": "product"
       },
       {
-        "tool": "Read",
-        "target": "checklist"
-      },
-      {
         "tool": "Bash",
         "action": "read"
       },
@@ -139,10 +135,6 @@
       {
         "tool": "Read",
         "target": "product"
-      },
-      {
-        "tool": "Read",
-        "target": "checklist"
       },
       {
         "tool": "Bash",

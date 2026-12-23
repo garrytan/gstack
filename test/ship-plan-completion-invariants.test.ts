@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { ACCEPTANCE_EDITED, generatePlanCompletionAuditReview, generatePlanCompletionAuditShip, generatePlanCompletionGateShip, generatePlanVerificationExec } from '../scripts/resolvers/plan-gates';
+import { ACCEPTANCE_EDITED, generatePlanCompletionAuditShip, generatePlanCompletionGateShip, generatePlanVerificationExec } from '../scripts/resolvers/plan-gates';
 import { HOST_PATHS } from '../scripts/resolvers/types';
 import { CAPY_LAUNCH_MARKERS } from '../scripts/lib/shard-engine';
 import { between, expectAbsent, expectMentions, expectOrdered, expectTokens } from './helpers/prompt-structure';
@@ -25,29 +25,20 @@ describe('authored ship-only plan verification handoff', () => {
     expect(gate).toContain('Any NOT DONE items');
     expect(gate).toMatch(/per-item confirmation/i);
   });
-  test('review-mode extraction retains its existing categories and has no ship-only routing', () => {
-    const audit = generatePlanCompletionAuditReview({ ...ctx, skillName: 'review' });
-    expect(audit).toContain('**Test requirements:**');
-    expect(audit).not.toMatch(/execution-only verification/i);
-    expect(audit).not.toContain('Step 8.1/9');
-    expect(audit).toContain('EXTERNAL-STATE');
-  });
   test('preparation hands every explicit check to the report-only execution owner before Fix-First', () => {
     const text = generatePlanVerificationExec(ctx).replace(/\s+/g, ' ');
-    expect(text).toContain('Collect now; execute in Step 9');
-    expectMentions(text, [['do not', 'invoke', 'entire']], 'text');
+    expect(text).toContain('Collect now; run them in Step 9.2.1');
     for (const heading of ['Verification', 'Test plan', 'Testing', 'How to test', 'Manual testing']) {
       expect(text).toContain(`\`${heading}\``);
     }
     expect(text).toContain('Step 8.2');
-    expect(text).toContain('Handoff to Step 9.2.1');
-    expect(text).toMatch(/before Fix-First/);
+    expect(text).toContain('Step 9.2.1 runs this complete list before any fix');
     expect(text).toMatch(/never silently waive/i);
     expect(text).toMatch(/noninteractive runs return blocked/i);
     expect(text).toContain('VERIFY_RESULT=pass only if all selected items pass, skipped only if none exist, otherwise fail');
     expect(text).toContain('`## Verification Results`');
-    expect(text.indexOf('Collect now')).toBeLessThan(text.indexOf('Handoff to Step 9.2.1'));
-    expect(text.indexOf('Handoff to Step 9.2.1')).toBeLessThan(text.indexOf('After execution'));
+    expect(text.indexOf('Collect now')).toBeLessThan(text.indexOf('Step 9.2.1 runs'));
+    expect(text.indexOf('Step 9.2.1 runs')).toBeLessThan(text.indexOf('After execution'));
   });
   test('the authored parent validates all seven fields and settles failed children before fallback', () => {
     const audit = fs.readFileSync(path.join(SHIP_DIR, 'sections/plan-completion.md.tmpl'), 'utf8');
@@ -271,7 +262,6 @@ describe('F1: plan binding, docs/designs candidates, exact not-run line', () => 
   const NOT_RUN = 'Plan completion audit: not run (no plan is bound to this branch and no docs/designs/ file matches). Fix: add "Plan: <path>" to the PR body, or run /autoplan.';
   const sections = {
     ship: path.join(ROOT, 'ship', 'sections', 'plan-completion.md'),
-    review: path.join(ROOT, 'review', 'sections', 'plan-completion.md'),
   };
 
   function discovery(file: string): string {
@@ -307,11 +297,11 @@ describe('F1: plan binding, docs/designs candidates, exact not-run line', () => 
     return { tmp, repo, env };
   }
 
-  function run(which: 'ship' | 'review', f: ReturnType<typeof fixture>) {
+  function run(which: 'ship', f: ReturnType<typeof fixture>) {
     return spawnSync('bash', ['-c', discovery(sections[which])], { cwd: f.repo, env: f.env, encoding: 'utf8', timeout: 30_000 });
   }
 
-  for (const which of ['ship', 'review'] as const) {
+  for (const which of ['ship'] as const) {
     test(`${which}: a docs/designs file changed on this branch is a candidate; an unrelated recent plan is not`, () => {
       const f = fixture({ design: true });
       try {
