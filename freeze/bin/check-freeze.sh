@@ -72,11 +72,12 @@ FREEZE_FILE="$STATE_DIR/freeze-dir.txt"
 # may exist and this payload's session_id cannot be read for sure, the edit is
 # blocked, because the boundary may be this session's.
 #
-# A session started from another one is bound by that one's boundary too: its id
-# is inherited in the environment. Started from Codex, the shared boundary binds
-# even beside its own, because freeze-state.sh cannot tell the two tools apart
-# there and writes the shared one. Each of those is checked by running this
-# script again with one argument: `shared`, or the other session's id.
+# Started from Codex, a session is also bound by the shared boundary even beside
+# its own, because freeze-state.sh cannot tell the two tools apart there and
+# writes the shared one, and by the boundary of the Codex session that started
+# it, whose id is inherited in the environment. (Claude Code names this session
+# in its own variable, so one that started another is not seen.) Each is checked
+# by running this script again with one argument: `shared`, or the other id.
 _FREEZE_ONLY="${1:-}"
 _FREEZE_SESSIONS="$STATE_DIR/freeze-sessions"
 _FREEZE_SESSIONS_SET=0
@@ -96,7 +97,6 @@ if [ "$_FREEZE_SESSIONS_SET" = 1 ]; then
     _FREEZE_DECIDED=1
     exit 0
   fi
-  _FREEZE_SELF="$GSTACK_HOOK_SESSION"
   [ -z "$_FREEZE_ONLY" ] || GSTACK_HOOK_SESSION="$_FREEZE_ONLY"
   _FREEZE_MINE="$_FREEZE_SESSIONS/$GSTACK_HOOK_SESSION.txt"
   if [ -e "$_FREEZE_MINE" ] || [ -L "$_FREEZE_MINE" ] || [ ! -d "$_FREEZE_SESSIONS" ] || [ ! -x "$_FREEZE_SESSIONS" ]; then
@@ -113,11 +113,10 @@ fi
 if [ "$_FREEZE_SESSIONS_SET" = 1 ] && [ -z "$_FREEZE_ONLY" ]; then
   _FREEZE_ALSO=""
   if [ "$_FREEZE_OWN" = 1 ] && [ -n "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}" ]; then _FREEZE_ALSO=shared; fi
-  for _f in "${CLAUDE_CODE_SESSION_ID:-}" "${CODEX_SESSION_ID:-}"; do
-    if [ "$_f" != "$_FREEZE_SELF" ] && gstack_hook_session_id_ok "$_f" && { [ -e "$_FREEZE_SESSIONS/$_f.txt" ] || [ -L "$_FREEZE_SESSIONS/$_f.txt" ]; }; then
-      _FREEZE_ALSO="$_FREEZE_ALSO $_f"
-    fi
-  done
+  _f="${CODEX_SESSION_ID:-}"
+  if gstack_hook_session_id_ok "$_f" && { [ -e "$_FREEZE_SESSIONS/$_f.txt" ] || [ -L "$_FREEZE_SESSIONS/$_f.txt" ]; }; then
+    _FREEZE_ALSO="$_FREEZE_ALSO $_f"
+  fi
   for _f in $_FREEZE_ALSO; do
     _FREEZE_OTHER=$(bash "$_HOOK_DIR/check-freeze.sh" "$_f" <<< "$INPUT")
     [ -n "$_FREEZE_OTHER" ] || exit 1

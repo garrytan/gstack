@@ -80,9 +80,10 @@ denied.
 
 **Whose boundary it is.** The helper keeps the boundary under this session's id
 (`freeze-sessions/<session id>.txt` in the state root), so another session's
-`/freeze` or `/unfreeze` doesn't touch it. Subagents and sessions started from
-this one are bound by it too, and resuming the session keeps it. A new, cleared or forked session starts without one: run
-`/freeze` again there. Claude Code (2.1.132 and later) and Codex give the
+`/freeze` or `/unfreeze` doesn't touch it. Subagents and Codex sessions
+started from this one are bound by it too, and resuming the session keeps it. A
+new, cleared or forked session, or a Claude Code session started from this one,
+starts without one: run `/freeze` again there. Claude Code (2.1.132 and later) and Codex give the
 helper a session id. Without one, or when one of them runs inside the other, the
 boundary goes in `freeze-dir.txt` and restricts every session that has none of
 its own. If a hook can't tell which session an edit belongs to while any session

@@ -193,7 +193,8 @@ describe.skipIf(process.platform === 'win32')('/freeze belongs to one session', 
     test(`${name}: a session started from a frozen one keeps that boundary, even with its own set, and says where it came from`, () => {
       const inner = path.join(folderA, 'inner');
       fs.mkdirSync(inner);
-      for (const [launcher, inherited] of [[claudeShell, 'CLAUDE_CODE_SESSION_ID'], [codexShell, 'CODEX_SESSION_ID']] as const) {
+      const launchers = [[codexShell, 'CODEX_SESSION_ID'], ...(name === 'Codex' ? [[claudeShell, 'CLAUDE_CODE_SESSION_ID'] as const] : [])] as const;
+      for (const [launcher, inherited] of launchers) {
         const from = { [inherited]: A };
         write(['set', folderA], launcher(A));
         expect(edit(B, path.join(folderA, 'x'), from)).toBe('allow');
