@@ -67,7 +67,7 @@ describe('Core-10 Wave 2b body budget (autoplan & ship <=2,000 core tokens)', ()
         '## 2. Think it through once',
         'only with the concrete harm beside it',
         "### What can't be undone",
-        '## 4. One approval step',
+        '## 4. One read by another model', '## 5. One approval step',
         'autoplan/DRIVER.md',
       ],
       mustContainSections: ['DRIVER.md'],
