@@ -1,0 +1,1 @@
+- **A refusal from `/freeze`, `/careful` or `/guard` is now always readable, so the edit or command it refuses never runs.** The hooks write the refusal themselves and no longer start python3, node or Bun for it.

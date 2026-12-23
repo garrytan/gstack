@@ -2,7 +2,7 @@
 # gstack-telemetry-sync — sync local JSONL events to Supabase
 #
 # Fire-and-forget, backgrounded, rate-limited to once per 5 minutes.
-# Strips local-only fields before sending. Respects privacy tiers.
+# Strips local-only fields and free text before sending. Respects privacy tiers.
 # Posts to the telemetry-ingest edge function (not PostgREST directly).
 #
 # Env overrides (for testing):
@@ -143,12 +143,14 @@ while [ "$READ" -lt "$MAX_LINES" ] && IFS= read -r LINE; do
   # jq del() is structural — a value containing an escaped quote (repo names,
   # branch names) can't smuggle the field past a regex or corrupt the strip.
   # The sed path stays only as a jq-less fallback.
+  # error_message and failed_step are free text that an older gstack may have
+  # left in rows not uploaded yet; nothing writes them now.
   if command -v jq >/dev/null 2>&1; then
     JQ_RC=0
     if [ "$TIER" = "anonymous" ]; then
-      CLEAN="$(printf '%s' "$LINE" | jq -c 'del(._repo_slug, ._branch, .repo, .installation_id)' 2>/dev/null)" || JQ_RC=$?
+      CLEAN="$(printf '%s' "$LINE" | jq -c 'del(._repo_slug, ._branch, .repo, .error_message, .failed_step, .installation_id)' 2>/dev/null)" || JQ_RC=$?
     else
-      CLEAN="$(printf '%s' "$LINE" | jq -c 'del(._repo_slug, ._branch, .repo)' 2>/dev/null)" || JQ_RC=$?
+      CLEAN="$(printf '%s' "$LINE" | jq -c 'del(._repo_slug, ._branch, .repo, .error_message, .failed_step)' 2>/dev/null)" || JQ_RC=$?
     fi
     # Exit 4 (jq <=1.6) or 5 (jq 1.7+) is a JSON parse error — drop the
     # malformed line and advance past it. Any other failure (e.g. SIGKILL/OOM
@@ -165,10 +167,16 @@ while [ "$READ" -lt "$MAX_LINES" ] && IFS= read -r LINE; do
       break
     fi
   else
-    CLEAN="$(echo "$LINE" | sed \
+    CLEAN="$(printf '%s\n' "$LINE" | LC_ALL=C sed \
       -e 's/,"_repo_slug":"[^"]*"//g' \
       -e 's/,"_branch":"[^"]*"//g' \
-      -e 's/,"repo":"[^"]*"//g')"
+      -e 's/,"repo":"[^"]*"//g' \
+      -e 's/,"error_message":"[^"\\]*\(\\.[^"\\]*\)*"//g' \
+      -e 's/,"error_message":null//g' \
+      -e 's/,"failed_step":"[^"\\]*\(\\.[^"\\]*\)*"//g' \
+      -e 's/,"failed_step":null//g')"
+    # Free text sed could not remove: drop the row and advance past it.
+    case "$CLEAN" in ''|*'"error_message"'*|*'"failed_step"'*) continue ;; esac
     if [ "$TIER" = "anonymous" ]; then
       CLEAN="$(echo "$CLEAN" | sed 's/,"installation_id":"[^"]*"//g; s/,"installation_id":null//g')"
     fi

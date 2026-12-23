@@ -381,7 +381,8 @@ function claudeManagedDir(platform: NodeJS.Platform): string {
   return '/etc/claude-code';
 }
 
-function gitRoots(cwd: string): string[] {
+/** The checkout that holds `cwd`, then the main checkout when that one is a worktree: Claude Code reads settings.local.json from both. */
+export function gitRoots(cwd: string): string[] {
   for (let dir = cwd; ; dir = path.dirname(dir)) {
     const dotGit = path.join(dir, '.git');
     let stat: fs.Stats | null = null;
