@@ -1099,11 +1099,23 @@ export const cleanMarkers = (reader: string) => CLEAN_MARKERS[roleOf(reader)] ??
 export const hasCleanMarker = (reader: string, output: string) => output.replace(/\r\n/g, '\n').split('\n').some(l => cleanMarkers(reader).some(([, re]) => re.test(l.trim())));
 
 /**
+ * Whether a reply leaves out the count its brief asked for, lists nothing that blocks and isn't just NO FINDINGS: what it found may be only in
+ * its sentences, so it is no review.
+ */
+export const lacksVerdict = (reader: string, output: string, findings: readonly ReplyFinding[], render?: LedgerEvent): boolean =>
+  (findings.length > 0 || hasCleanMarker(reader, output)) && !isRetiredReader(reader) && render?.verdict === 1 && parseVerdict(output).state !== 'valid' && !findings.some(blockingRow) && !saysNoFindings(output);
+/** A whole reply that is NO FINDINGS, besides the checkout and verdict lines a brief asks for. Beside any other text it may speak for one part only. */
+export const saysNoFindings = (output: string) => {
+  const said = output.split('\n').map(l => l.trim()).filter(l => l && !isReviewedTreeLine(l) && !/^[`*]*(?:Recommendation: (?:ship|merge|approve|land)|cd '[^']*' && echo "REVIEWED_TREE: [^"]*"|VERDICT: CLEAN|REVIEW_VERDICT\W+blocking\W*0+(?:\W+at=none)?)\W*$/i.test(l));
+  return said.length > 0 && said.every(l => NO_FINDINGS[1].test(l));
+};
+
+/**
  * collect: hash the raw output, append its findings to merged.jsonl and record both; a reply with no finding and no clean marker records
  * review: false. With unavailable (the outside voice only) the output is its failure text, recorded as missing coverage. With a
  * failed tree check (GST-482: the reply reviewed another checkout, or names none) nothing is merged and the output is no review.
  */
-export function collect(ledger: string, reader: string, output: string, mergedFile: string, outputFile?: string, unavailable?: string, tree?: TreeCheck, raises = true, outside?: OutsideProvenance): { sha: string; lines: MergedLine[]; review: boolean; verdict?: VerdictCheck; incompleteInput?: string; returnedRefusal?: { code: 'cyber_policy_refused' | 'review_refused'; reason: string } } {
+export function collect(ledger: string, reader: string, output: string, mergedFile: string, outputFile?: string, unavailable?: string, tree?: TreeCheck, raises = true, outside?: OutsideProvenance): { sha: string; lines: MergedLine[]; review: boolean; unread: boolean; verdict?: VerdictCheck; incompleteInput?: string; returnedRefusal?: { code: 'cyber_policy_refused' | 'review_refused'; reason: string } } {
   const sha = promptHash(output);
   const events = readLedger(ledger);
   const prior = events.filter(e => e.event === 'output' && e.reader === reader).length;
@@ -1113,19 +1125,23 @@ export function collect(ledger: string, reader: string, output: string, mergedFi
   const parsedReply = unavailable || wrongTree || explicitIncomplete ? { findings: [] } : parseReply(reader, output, raises, lastRendered(events, reader)?.verdict === 1);
   const policyRefusal = !unavailable && !wrongTree && !explicitIncomplete && parsedReply.findings.length === 0 ? detectReturnedRefusal(output) : null;
   const incomplete = !unavailable && !wrongTree && !inputCheck.ok && !policyRefusal;
-  const reply = incomplete ? { findings: [] } : parsedReply;
+  const unread = !unavailable && !wrongTree && !incomplete && !policyRefusal && lacksVerdict(reader, output, parsedReply.findings, lastRendered(events, reader));
+  const reply = incomplete || unread ? { ...parsedReply, findings: [] } : parsedReply;
   let parsedNo = 0, addedNo = 0;
   const lines = reply.findings.map(f => {
     const s = stated(f.raw);
     const id = `${reader}#${prior ? `${prior + 1}.` : ''}${f.synthetic ? `v${++addedNo}` : ++parsedNo}`;
     return { id, reader, label: f.label, ...(s ? { stated: s } : {}), ...(f.summary || summaryCandidate(f.raw) ? { summary_candidate: true as const } : {}), raw: f.raw, output_sha256: sha };
   });
-  const review = !unavailable && !wrongTree && !incomplete && !policyRefusal && (lines.length > 0 || hasCleanMarker(reader, output));
+  const review = !unavailable && !wrongTree && !incomplete && !policyRefusal && !unread && (lines.length > 0 || hasCleanMarker(reader, output));
   const returnedRefusal = !unavailable && !wrongTree && !incomplete && !review ? policyRefusal ?? undefined : undefined;
   fs.appendFileSync(mergedFile, lines.map(l => JSON.stringify(l) + '\n').join(''), { mode: 0o600 });
-  appendEvent(ledger, { event: 'output', reader, sha256: sha, file: outputFile ? path.resolve(outputFile) : null, merged: path.resolve(mergedFile), ids: lines.map(l => l.id), review, ...(unavailable ? { unavailable } : {}), ...(incomplete ? { incomplete_input: inputCheck.reason ?? 'missing required review input' } : {}), ...(returnedRefusal ? { blocked_kind: 'returned_refusal', refusal_code: returnedRefusal.code, refusal_reason: returnedRefusal.reason, review_complete: false, next_action: DEFAULT_BLOCKED_NEXT_ACTION.returned_refusal } : {}), ...(raises ? {} : { fixable_raises: false }),
+  /** The reader answers again, maybe into the same file, so what it said first is kept beside it. */
+  const file = outputFile && unread ? path.resolve(outputFile).replace(/(\.\w+)?$/, `~${sha.slice(0, 8)}$1`) : outputFile && path.resolve(outputFile);
+  if (file && unread) fs.writeFileSync(file, output, { mode: 0o600 });
+  appendEvent(ledger, { event: 'output', reader, sha256: sha, file: file ?? null, merged: path.resolve(mergedFile), ids: lines.map(l => l.id), review, ...(unavailable ? { unavailable } : {}), ...(incomplete ? { incomplete_input: inputCheck.reason ?? 'missing required review input' } : {}), ...(returnedRefusal ? { blocked_kind: 'returned_refusal', refusal_code: returnedRefusal.code, refusal_reason: returnedRefusal.reason, review_complete: false, next_action: DEFAULT_BLOCKED_NEXT_ACTION.returned_refusal } : {}), ...(raises ? {} : { fixable_raises: false }),
     ...(tree && !unavailable ? { tree: tree.expected, reported_tree: tree.reported, tree_ok: tree.ok } : {}), ...('verdict' in reply && reply.verdict ? { verdict: reply.verdict } : {}), ...(outside ? { outside } : {}) });
-  return { sha, lines, review, ...('verdict' in reply && reply.verdict ? { verdict: reply.verdict } : {}), ...(incomplete ? { incompleteInput: inputCheck.reason ?? 'missing required review input' } : {}), ...(returnedRefusal ? { returnedRefusal } : {}) };
+  return { sha, lines, review, unread, ...('verdict' in reply && reply.verdict ? { verdict: reply.verdict } : {}), ...(incomplete ? { incompleteInput: inputCheck.reason ?? 'missing required review input' } : {}), ...(returnedRefusal ? { returnedRefusal } : {}) };
 }
 /** The outside voice may fail without blocking (ship/sections/adversarial.md): its failure is recorded as unavailable coverage, never as a review. */
 export const mayBeUnavailable = (reader: string) => roleOf(reader) === 'outside-voice';
@@ -1200,7 +1216,7 @@ export function recordJudgment(ledger: string, merged: MergedLine[], judged: Jud
 }
 
 /** A recorded output's file text while it still hashes to what collect recorded. */
-function unchangedOutput(o: LedgerEvent): string | undefined {
+export function unchangedOutput(o: LedgerEvent): string | undefined {
   try {
     const text = typeof o.file === 'string' ? fs.readFileSync(o.file, 'utf8') : undefined;
     return text !== undefined && promptHash(text) === o.sha256 ? text : undefined;
@@ -1243,7 +1259,7 @@ function legacyLineLocus(raw: string): string | null {
   } catch { /* a prose finding */ }
   return PATH_LOCUS.exec(raw)?.[0]?.replace(/^\.\//, '') ?? null;
 }
-function lineLocus(raw: string): string | null {
+export function lineLocus(raw: string): string | null {
   try {
     const o = JSON.parse(raw);
     if (o && typeof o.path === 'string' && Number.isInteger(o.line)) return `${o.path.replace(/^\.\//, '')}:${o.line}`;
@@ -1356,9 +1372,19 @@ function reviewed(o: LedgerEvent, render?: LedgerEvent): boolean {
   const text = unchangedOutput(o);
   if (!treeHolds(render, text)) return false;
   if (text !== undefined && !checkRequiredInput(text).ok) return false;
+  if (text !== undefined && lacksVerdict(String(o.reader), text, parseReply(String(o.reader), text, true, true).findings, render)) return false;
   if (Array.isArray(o.ids) && o.ids.length) return true;
   if (text !== undefined) return hasCleanMarker(String(o.reader), text) && !detectReturnedRefusal(text);
   return o.review === true && o.blocked_kind !== 'returned_refusal';
+}
+
+/** Each reader's last reply that an older `collect` took as a review though what it found may be only in its sentences. */
+export function unreadReplies(events: LedgerEvent[]): Array<{ reader: string; text: string }> {
+  const last = new Map(events.filter(e => e.event === 'output').map(e => [String(e.reader), e]));
+  return [...last].flatMap(([reader, o]) => {
+    const text = o.review === true ? unchangedOutput(o) : undefined, render = lastRendered(events.slice(0, events.indexOf(o)), reader);
+    return text !== undefined && lacksVerdict(reader, text, parseReply(reader, text, true, true).findings, render) ? [{ reader, text }] : [];
+  });
 }
 
 /** Every id collect recorded, in order. */
@@ -1800,8 +1826,8 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     let text: string | undefined;
     try { text = typeof o.file === 'string' ? fs.readFileSync(o.file, 'utf8') : undefined; } catch { /* missing or unreadable */ }
     const render = p ? events[p.at]! : undefined;
-    if (text !== undefined && promptHash(text) !== o.sha256) { status = 'MISMATCH'; notes.push('output_file_changed'); }
     const ids = Array.isArray(o.ids) ? (o.ids as string[]) : [];
+    if (text !== undefined && promptHash(text) !== o.sha256) { status = 'MISMATCH'; notes.push('output_file_changed'); }
     let lines: MergedLine[] = [];
     try { lines = typeof o.merged === 'string' ? readJsonl<MergedLine>(o.merged).filter(l => ids.includes(l.id)) : []; } catch { notes.push('merged_unreadable'); status = 'MISMATCH'; }
     if (lines.length !== ids.length) { status = 'MISMATCH'; notes.push(`merged_lines=${lines.length}/${ids.length}`); }
@@ -1828,8 +1854,9 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
         if (!legacySplit) {
           if (off.length) { status = 'MISMATCH'; notes.push(`merged_line_differs=${JSON.stringify(off)}`); differs.push(...off); }
           const inputCheck = checkRequiredInput(text);
-          // A reply collect refused for its tree or missing required input records no ids whatever it holds; the refusal is re-derived from the reply.
-          if (parsed.length !== ids.length && !(o.tree_ok === false && !ids.length && !treeHolds(render, text)) && !(!inputCheck.ok && !ids.length)) { status = 'MISMATCH'; notes.push(`merged_count_differs=${parsed.length}/${ids.length}`); }
+          // A reply collect refused for its tree, missing required input or missing count records no ids whatever it holds; the refusal is re-derived from the reply.
+          if (parsed.length !== ids.length && !(o.tree_ok === false && !ids.length && !treeHolds(render, text)) && !(!inputCheck.ok && !ids.length)
+            && !(o.review === false && !ids.length && lacksVerdict(reader, text, parsed, render))) { status = 'MISMATCH'; notes.push(`merged_count_differs=${parsed.length}/${ids.length}`); }
         }
       }
     }

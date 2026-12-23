@@ -41,6 +41,7 @@ import { readRunRecord, withGateLock } from './ship-run-record';
 import { evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
+import { LOGGED_REVIEWS, unloggedFindings, type UnloggedFinding } from './unlogged-findings';
 import { classifyPath } from './review-depth';
 import { isCountOnlyStopReason } from './review-stop-policy';
 import { isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding as isGateFindingRow, isNonBlockingBelowFloor, isOpenFinding, isRank4Severity, isReopenedFinding } from './review-finding-state';
@@ -113,8 +114,10 @@ export interface BranchRoundSummary {
   preserved_evidence: string[]; unresolved_blockers: string[];
   /** Blocking findings no later full review of changed code read clean (`?::` when one has no location); a review of the same code cannot close one. */
   unanswered_findings: string[];
-  /** Those of them /gstack-ship did not log. No receipt closes one: only a full review of changed code or a ruling does. */
+  /** Those of them /gstack-ship did not log as serious. No receipt closes one: only a full review of changed code or a ruling does. */
   stray_findings: string[];
+  /** Those a review's saved files hold and its log row leaves out or marks down. No later review closes one: logging it as serious or a ruling does. */
+  unlogged_findings?: UnloggedFinding[];
   gate_blocker_ids?: string[];
   unlocated_blocking: boolean;
   unconsumed_starts: UnconsumedReviewStart[];
@@ -1920,8 +1923,11 @@ export function readBranchRoundSummary(
     ? [...new Set([...openCarriedBlockers, ...sameTreeExtraBlockers, ...unresolved_blockers])].sort()
     : unresolved_blockers;
   const raised = effRecords.filter(r => isAuthoritativeForChannel(r, env) && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'));
-  const strays = strayFindings([...(carried?.lineage_logs ?? []).map(l => l.review_log_path), loc.reviewLog], cwd, env, branchIdHex, makeLazyOutsideDiff(cwd, opts.base, env, targetHead));
+  const reviewLogs = [...(carried?.lineage_logs ?? []).map(l => l.review_log_path), loc.reviewLog];
+  const strays = strayFindings(reviewLogs, cwd, env, branchIdHex, makeLazyOutsideDiff(cwd, opts.base, env, targetHead));
   const openStrays = strays.filter(f => !raised.some(c => Date.parse(c.started_at) > f.at && c.tree !== f.tree && supersedesPrior(f, c))).map(f => f.id);
+  const unlogged = unloggedFindings([...effRecords, ...(ledger.voice_slots ?? [])].filter(r => isAuthoritativeForChannel(r, env) && (r.head === currentMergeBase || !isAncestor(cwd, r.head, currentMergeBase ?? ''))), reviewLogs, cwd, resolveStateRoot(env), env, branchIdHex);
+  openStrays.push(...unlogged.map(f => f.id));
   const unanswered = [...new Set([
     ...openStrays,
     ...raised.flatMap((r, i) => raised.slice(i + 1).some(c => c.tree !== r.tree && supersedesPrior(r, c)) ? [] : [...r.blocking_open, ...(r.unlocated_blocking ? ['?::'] : [])]),
@@ -1980,6 +1986,7 @@ export function readBranchRoundSummary(
     ...(gateBlockerIds.size > 0 ? { gate_blocker_ids: [...gateBlockerIds].sort() } : {}),
     unanswered_findings: unanswered,
     stray_findings: unanswered.filter(b => openStrays.includes(b)),
+    ...(unlogged.length ? { unlogged_findings: unlogged } : {}),
     unlocated_blocking: Boolean(hasUnlocatedOpen || carriedUnlocatedActive || hasSameTreeUnchangedFail),
     unconsumed_starts: carried?.unconsumed_starts?.length ? [...unconsumed_starts, ...carried.unconsumed_starts.filter(u => !unconsumed_starts.some(lu => lu.token === u.token))] : unconsumed_starts,
     rejected_ship_holds, evidence: effEvidence,
@@ -3274,7 +3281,7 @@ function strayFindings(logs: readonly string[], cwd: string, env: Env, branchId:
     return log.split('\n').flatMap(line => {
       let row: Record<string, any>;
       try { row = JSON.parse(line); } catch { return []; }
-      if (!row || row.via === 'ship' || !['review', 'codex-review', 'adversarial-review', 'edge-case-audit'].includes(row.skill) || !isAuthoritativeForChannel(row, env)) return [];
+      if (!row || row.via === 'ship' || !LOGGED_REVIEWS.includes(row.skill) || !isAuthoritativeForChannel(row, env)) return [];
       const branch = row.review_binding?.branch_id ?? row.logged_branch_id;
       if (file === logs.at(-1) && typeof branch === 'string' && branch.toLowerCase() !== branchId) return [];
       const rowTree = typeof row.tree === 'string' && SHA40.test(row.tree) ? row.tree.toLowerCase() : '';
@@ -3390,7 +3397,9 @@ export function openFindingsOf(summary: BranchRoundSummary | null, cleared: Read
   const open = new Set([...(summary?.unresolved_blockers ?? []), ...(summary?.unanswered_findings ?? [])]);
   if (summary?.unlocated_blocking || open.delete('?::')) return { blockers: [], detail: 'unlocated or unreadable blocking review findings remain open on this branch' };
   const blockers = [...open].filter(id => !cleared.has(id) || summary?.stray_findings.includes(id)).sort();
-  return blockers.length ? { blockers, detail: blockers.join(', ') } : undefined;
+  const unlogged = (summary?.unlogged_findings ?? []).filter(f => blockers.includes(f.id));
+  const why = unlogged.length ? ` (REVIEW_UNRECORDED_BLOCKERS: the review log does not list ${unlogged.map(f => f.id).join(', ')} as serious; log each as serious with the fingerprint ${unlogged.map(f => f.log_as).join(', ')}, or have its owner rule on it)` : '';
+  return blockers.length ? { blockers, detail: blockers.join(', ') + why } : undefined;
 }
 
 /**
