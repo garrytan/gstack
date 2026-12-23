@@ -20,7 +20,7 @@ const TUESDAY = Date.parse('2026-12-15T14:01:00Z');
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) fs.rmSync(r, { recursive: true, force: true }); });
 
-type Run = { daily?: boolean; scheduled?: boolean; ref?: string; security?: string; securityApproval?: string };
+type Run = { daily?: boolean; scheduled?: boolean; ref?: string; security?: string; securityApproval?: string; regression?: string };
 const SCHEDULE: Run = { daily: true, scheduled: true };
 const DAILY_BY_HAND: Run = { daily: true };
 
@@ -276,7 +276,7 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
   test('however often GitHub wrongly says a withdrawn release does not exist, its version never comes back', () => {
     const { w, bad } = withdrawn();
     w.clock.now += 25 * H;
-    for (const o of [{ ref: bad }, SCHEDULE, { ref: bad, security }, { ref: bad, security, securityApproval: 'Garry approved v1.0.1' }]) everyRead(w, 'v1.0.1', o, /^REFUSED: v1\.0\.1 is already tagged and stable is not on it/, 0);
+    for (const o of [{ ref: bad }, SCHEDULE, { ref: bad, security }, { ref: bad, security, securityApproval: 'v1.0.1 approved by Garry' }]) everyRead(w, 'v1.0.1', o, /^REFUSED: v1\.0\.1 is already tagged and stable is not on it/, 0);
     expect(w.stable()).toBe(w.base);
   }, 60_000);
 
@@ -286,7 +286,7 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     w.clock.now += 2 * M;
     for (const [o, seen] of [[{ ref: fix, security }, 1], [SCHEDULE, 2]] as const) everyRead(w, 'v1.0.1', o, /^(REFUSED_FLOOR: stable was rolled back from v1\.0\.1|FLOOR_UNKNOWN: .*v1\.0\.1)/, seen);
     expect(w.stable()).toBe(w.base);
-    expect(w.run({ ref: fix, security, securityApproval: 'Garry approved v1.0.2' }).cut).toBe('v1.0.2');
+    expect(w.run({ ref: fix, security, securityApproval: 'v1.0.2 approved by Garry' }).cut).toBe('v1.0.2');
   }, 60_000);
 
   test('however often GitHub wrongly says the last release does not exist, an ordinary change still waits its 72 hours', () => {
@@ -415,33 +415,33 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     expect(bare.cut, bare.why).toBeNull();
     expect(bare.why).toStartWith('REFUSED_FLOOR: stable moved to v1.0.0 at 2026-12-15T14:01:00Z, 23.5 h ago; a run started by hand waits 24 h after a stable release, and a security cut inside that needs --security-approval');
     expect(bare.why).toContain('2026-12-16T14:01:00Z without that approval');
-    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1', 'Garry approved v1.0.1; hold v1.0.2', 'Garry approved v1.0.1..v1.0.2', 'Garry approved v1.0.1..', 'Garry approved ..v1.0.1', 'Garry approved v1.0.1...', 'Garry approved v1.0.1…', 'Garry approved v1.0.1.. HEAD', 'Garry approved "v1.0.1"', 'Garry approved (v1.0.1)', 'Garry approved v1.0.1).', 'Garry approved v1.0.1, then v1.0.1..', 'Garry approved v1.0.1, not 1.0.2', 'Garry approved version 1.2; hold v1.0.1', 'Garry approved v1.0.1 (CVSS 9.8)', 'Garry approved v1.0.1-rc.1', 'Garry approved v1.0.1~rc1', 'Garry approved v1.0.1+', 'Garry approved v1.0.1.*', 'Garry approved v1.0.1?', 'Garry approved [v1.0.1]']) {
+    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1', 'Garry approved v1.0.1; hold v1.0.2', 'Garry approved v1.0.1..v1.0.2', 'Garry approved v1.0.1..', 'Garry approved ..v1.0.1', 'Garry approved v1.0.1...', 'Garry approved v1.0.1…', 'Garry approved v1.0.1.. HEAD', 'Garry approved "v1.0.1"', 'Garry approved (v1.0.1)', 'Garry approved v1.0.1).', 'Garry approved v1.0.1, then v1.0.1..', 'Garry approved v1.0.1, not 1.0.2', 'Garry approved version 1.2; hold v1.0.1', 'Garry approved v1.0.1 (CVSS 9.8)', 'Garry approved v1.0.1-rc.1', 'Garry approved v1.0.1~rc1', 'Garry approved v1.0.1+', 'Garry approved v1.0.1.*', 'Garry approved v1.0.1?', 'Garry approved [v1.0.1]', '> v1.0.1 approved by Garry', '>v1.0.1 approved by Garry', 'Garry approved > v1.0.1', 'Garry approved v1.0.1', 'v1.0.0 approved by Garry', 'v1.0.10 approved by Garry', 'v1.0.1.2 approved by Garry', 'v1.0.1-rc.1 approved by Garry', 'v1.0.1.. approved by Garry', 'v1.0.1, approved by Garry', 'v1.0.1 approved by Garry; hold v1.0.2', 'v1.0.1 approved by Garry, not 1.0.2', 'v1.0.1 - v1.0.2 approved by Garry', 'v1.0.1 approved by Garry (CVSS 9.8)', '1.0.1 approved by Garry']) {
       const wrong = w.run({ ref: fix, security, securityApproval: other });
-      expect(wrong.why).toStartWith('REFUSED_SECURITY: the approval must name v1.0.1, the release it is for, and no other version');
+      expect(wrong.why).toStartWith('REFUSED_SECURITY: the approval must start with v1.0.1, the release it is for, and name no other version; write it as "v1.0.1 approved by Garry on <date>: <his words>"');
     }
-    expect(w.run({ ref: fix, security, securityApproval: 'Garry approved'.padEnd(293) + ' v1.0.10' }).why).toStartWith('REFUSED_SECURITY: the approval is over 300 characters');
-    expect(w.run({ ref: fix, securityApproval: 'Garry approved v1.0.1' }).why).toStartWith('REFUSED_SECURITY: --security-approval needs --security');
-    expect(w.run({ ref: fix, security: 'urgent', securityApproval: 'Garry approved v1.0.1' }).why).toStartWith('REFUSED_SECURITY: the reason names no');
+    expect(w.run({ ref: fix, security, securityApproval: 'v1.0.1 approved by Garry'.padEnd(293) + ' v1.0.10' }).why).toStartWith('REFUSED_SECURITY: the approval is over 300 characters');
+    expect(w.run({ ref: fix, securityApproval: 'v1.0.1 approved by Garry' }).why).toStartWith('REFUSED_SECURITY: --security-approval needs --security');
+    expect(w.run({ ref: fix, security: 'urgent', securityApproval: 'v1.0.1 approved by Garry' }).why).toStartWith('REFUSED_SECURITY: the reason names no');
     expect(w.stable()).toBe(w.base);
-    const approved = w.run({ ref: fix, security, securityApproval: 'Garry approved v1.0.1 on 2026-12-16:\n"ship it"' });
+    const approved = w.run({ ref: fix, security, securityApproval: 'v1.0.1 approved by Garry on 2026-12-16:\n"ship it"' });
     expect(approved.cut, approved.why).toBe('v1.0.1');
     if (approved.planned.ok) expect(approved.planned.plan.floor.line).toStartWith('FLOOR: bypassed by the approved security exception (stable moved to v1.0.0');
-    expect(w.must('tag', '-l', '--format=%(contents)', 'v1.0.1')).toEndWith('Approved: Garry approved v1.0.1 on 2026-12-16: "ship it"');
+    expect(w.must('tag', '-l', '--format=%(contents)', 'v1.0.1')).toEndWith('Approved: v1.0.1 approved by Garry on 2026-12-16: "ship it"');
 
     const next = w.land('security');
     w.clock.now += HAND;
     expect(w.run({ ref: next, security }).cut).toBe('v1.0.2');
 
-    // A failed push leaves no tag, so the retry carries its own approval. One closing mark after the version is fine.
+    // A failed push leaves no tag, so the retry carries its own approval.
     const retried = w.land('security');
-    expect(w.run({ ref: retried, security, securityApproval: 'Garry approved v1.0.3' }, { git: w.noStable }).why).toContain('STABLE: push failed');
+    expect(w.run({ ref: retried, security, securityApproval: 'v1.0.3 approved by Garry' }, { git: w.noStable }).why).toContain('STABLE: push failed');
     expect(w.run({ ref: retried, security }).why).toStartWith('REFUSED_FLOOR: ');
-    expect(w.run({ ref: retried, security, securityApproval: 'Garry approved v1.0.3, urgent' }).cut).toBe('v1.0.3');
+    expect(w.run({ ref: retried, security, securityApproval: 'v1.0.3 approved by Garry, urgent' }).cut).toBe('v1.0.3');
 
     // An ordinary tag is already public without an approval, so nothing goes out on it, and an ordinary cut that already moved stable cannot gain one.
     const tagged = w.land('security');
     w.must('tag', '-a', 'v1.0.4', '-m', 'gstack v1.0.4', tagged);
-    const approved4 = { ref: tagged, security, securityApproval: 'Garry approved v1.0.4' };
+    const approved4 = { ref: tagged, security, securityApproval: 'v1.0.4 approved by Garry' };
     expect(w.run(approved4).why).toStartWith('REFUSED: v1.0.4 is already tagged');
     w.must('tag', '-d', 'v1.0.4');
     w.clock.now += 73 * H;
@@ -450,6 +450,43 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     w.broken.create = false;
     expect(w.run(approved4).why).toStartWith('REFUSED_SECURITY: tag v1.0.4 is already public and records no approval');
     expect(w.stable()).toBe(tagged);
+  }, 60_000);
+
+  // Value: protects=an approval and a regression reason being read as one exact version, never as words around it; fails_when=text that means another version releases this one inside the day, or the
+  // documented wording stops working; why_new="Garry approved > v1.0.1" released v1.0.1, and "v1.0.0-rc.1" or a reason cut off inside "v1.0.0.1" was checked as v1.0.0; seam=gh and the clock;
+  // no_claim=who wrote the text, or that the behavior really worked in that version
+  test('an approval of any version but v1.0.1 releases nothing inside the day; the documented wording does', () => {
+    const w = world();
+    const fix = w.land('security');
+    const security = 'GHSA-2345-cfgh-jmpq: tar path traversal';
+    w.clock.now = TUESDAY + H;
+    const odd = w.run({ ref: fix, security, securityApproval: 'Garry approved > v1.0.1' });
+    expect(odd.cut).toBeNull();
+    expect(w.stable()).toBe(w.base);
+    expect(odd.why).toContain('write it as "v1.0.1 approved by Garry on <date>: <his words>"');
+    expect(w.run({ ref: fix, security, securityApproval: 'v1.0.1 approved by Garry on 2026-12-15: ship it' }).cut).toBe('v1.0.1');
+  }, 60_000);
+
+  test('a regression reason naming a version that was never stable releases nothing inside the day; the documented wording does', () => {
+    const w = world();
+    w.land('security');
+    w.clock.now += 73 * H;
+    expect(w.run({}).cut).toBe('v1.0.1');
+    w.commit('restore the update check (#91)', { 'note.txt': 'x' });
+    const fix = w.land();
+    w.clock.now += H;
+    const gh: Gh = (args) => (args.join(' ').includes('issues/91') ? { status: 0, stdout: JSON.stringify({ labels: [{ name: 'regression' }] }), stderr: '' } : args[1] === 'view' && args.includes('isDraft') ? { status: 0, stdout: '{"isDraft":false}', stderr: '' } : w.gh(args));
+    const before = w.stable();
+    for (const [regression, why] of [
+      ['#91: worked in v1.0.0-rc.1', 'v1.0.0-rc.1 is not the exact version of a stable release; write it as "#123: worked in v1.2.3: what broke"'],
+      ['#91: it broke, '.padEnd(283, 'x') + ' worked in v1.0.0.1', 'the reason is over 300 characters'],
+    ] as const) {
+      const odd = w.run({ ref: fix, regression }, { gh });
+      expect(odd.cut).toBeNull();
+      expect(w.stable()).toBe(before);
+      expect(odd.why).toStartWith('REFUSED_REGRESSION: ' + why);
+    }
+    expect(w.run({ ref: fix, regression: '#91: worked in v1.0.0: the update check stopped running' }, { gh }).cut).toBe('v1.0.2');
   }, 60_000);
 
   // Value: protects=Thursday's regular cut after a Monday one, which finishes minutes after its run started, and the week-old cut, the two reasons the scheduled slack stays on those

@@ -49,11 +49,11 @@ on:
         type: string
         default: ''
       security_approval:
-        description: "Only for a security cut within 24 hours of the last stable release: Garry's approval of this release, naming its v<VERSION>, in words fit for the public tag message; recorded, not verified (crew/docs/release-cut.md#security-releases)"
+        description: "Only for a security cut within 24 hours of the last stable release: Garry's approval of this release, starting with its exact v<VERSION> and naming no other version, as in \"v1.2.3 approved by Garry on <date>: <his words>\"; public in the tag message; recorded, not verified (crew/docs/release-cut.md#security-releases)"
         type: string
         default: ''
       regression:
-        description: 'Regression cut (needs ref): the reason, naming the regression-labelled #<n> it fixes and the earlier stable release v<X> it worked in; passes the 72-hour and one-a-day limits once verified and lands in the release notes'
+        description: 'Regression cut (needs ref): the reason, naming the regression-labelled #<n> it fixes and the one earlier stable release it worked in, as in "#123: worked in v1.2.3: what broke"; passes the 72-hour and one-a-day limits once verified and lands in the release notes'
         type: string
         default: ''
       benchmark_waiver:

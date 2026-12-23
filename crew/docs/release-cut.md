@@ -378,14 +378,14 @@ gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f security="GHS
 that release**, each time, in `security_approval`:
 
 ```bash
-gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f security="GHSA-xxxx-xxxx-xxxx: tar path traversal" -f security_approval="Garry approved v<X> on <date>: <his words>" -f dry_run=false
+gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f security="GHSA-xxxx-xxxx-xxxx: tar path traversal" -f security_approval="v<X> approved by Garry on <date>: <his words>" -f dry_run=false
 ```
 
-The approval must name the `v<VERSION>` being released and no other version, so
-one approval never covers a second release. Write the version exactly, with at
-most one punctuation mark after it: `v1.2.3,` works, and `v1.2.3..`, `(v1.2.3)`
-and a range do not. Any other number with a dot in it, a CVSS score included,
-counts as another version. Without it the cut is `REFUSED_FLOOR` with the time it
+The approval must start with the exact `v<VERSION>` being released, followed by
+a space, and name no other version, so one approval never covers a second
+release. `Garry approved v1.2.3`, `> v1.2.3` and `v1.2.3-rc.1` are refused. Any
+other number with a dot in it, a CVSS score included, counts as another version.
+Without it the cut is `REFUSED_FLOOR` with the time it
 could go without one. The text goes into the public tag message as `Approved:`
 and into the run's log. **The tool records the approval and cannot check it:**
 anyone who can start the workflow can type it, so it is a statement by the
@@ -445,7 +445,10 @@ release PR first so `ref` carries no unstamped fragments):
 gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f regression="#3601: worked in v1.91.300.0: the update check stopped running" -f dry_run=false
 ```
 
-The reason must name exactly one release `v<X>` and at least one `#<n>`.
+The reason must say `worked in v<X>`, with the exact version and no other
+version in it, and name at least one `#<n>`. A suffix such as `-rc.1` counts as
+part of the version, any other number with a dot in it counts as another
+version, and a reason over 300 characters is refused.
 All of these must hold, or the cut is `REFUSED_REGRESSION` with what it
 checked:
 
@@ -664,7 +667,7 @@ reset --hard 'v<good version>'`. Its next update check fast-forwards it to
 | `REFUSED_FLOOR: stable moved to v<X> at <time>, <h> h ago; ...` (or `stable was rolled back from v<X>, ...`) | inside the 72-hour floor or the one-a-day gap; nothing changed. Exit 1 by hand, 0 on the schedule or a dry run |
 | `NEXT_ALLOWED: <time> for a hand-run cut; <time> for a scheduled run` | follows every `REFUSED_FLOOR` (and `FLOOR_UNKNOWN`, where it says why there is no time) |
 | `FLOOR_UNKNOWN: ...` | stable's last move cannot be dated (no annotated `v<VERSION>` tag, an unreadable release, or an unpublished release under a `ref` cut) or a release stable was rolled back from cannot be read, or GitHub says it does not exist; exit 1 on every trigger |
-| `REFUSED_SECURITY: ...` | `security` without `ref`, `security_approval` without `security` or not naming the release's `v<VERSION>` and only that, an approval for a version that is already on `stable` without one, or a reason the tool cannot tie to the released commits; exit 1 on every trigger (the workflow stops `security` without `ref` before the script runs) |
+| `REFUSED_SECURITY: ...` | `security` without `ref`, `security_approval` without `security` or not starting with the release's exact `v<VERSION>`, or naming another, an approval for a version that is already on `stable` without one, or a reason the tool cannot tie to the released commits; exit 1 on every trigger (the workflow stops `security` without `ref` before the script runs) |
 | `REFUSED_REGRESSION: ...` | `regression` without `ref` or beside `security`, or a reason without one earlier stable `v<X>` and a regression-labelled `#<n>` in the span; exit 1 on every trigger (the workflow stops `regression` without `ref` before the script runs) |
 | `FLOOR: clear|refused|unknown|none|not applied|bypassed by the (approved) security|regression exception (...)` | the floor verdict, in every plan |
 | ``SECURITY: `<reason>` (verified: <evidence>)``, ``APPROVED: `<approval>` (recorded as given; ...)`` or ``REGRESSION: `<reason>` (verified: <evidence>)``, `RIDING_ALONG: <n> other versions ship with the fix` | an exception cut's plan |

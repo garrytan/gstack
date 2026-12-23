@@ -1203,7 +1203,7 @@ describe('release-cut: the 72-hour floor', () => {
     expect(unknown.ok).toBe(false);
     if (!unknown.ok) {
       expect(unknown.code).toBe('FLOOR_UNKNOWN');
-      expect(unknown.message).toBe('no annotated v1.0.2 tag points at stable ' + f.shas['1.0.2']!.slice(0, 12) + ', so its last move cannot be dated; only a --security cut with --security-approval "<Garry\'s approval, naming the release v<X> it is for>" can move it until then');
+      expect(unknown.message).toBe('no annotated v1.0.2 tag points at stable ' + f.shas['1.0.2']!.slice(0, 12) + ', so its last move cannot be dated; only a --security cut with --security-approval "v<X> approved by Garry on <date>: <his words>" can move it until then');
       expect(unknown.next).toBe('none until an annotated v<VERSION> tag dates the release stable points at');
     }
     // Value: protects=FLOOR_UNKNOWN's promise that a verified and approved --security cut still moves an undatable stable, and an unapproved one does not; fails_when=the unknown branch returns before
@@ -1211,7 +1211,7 @@ describe('release-cut: the 72-hour floor', () => {
     // no_claim=verifySecurity (floorStatus takes the verified exception)
     const undated = { git: f.git, gh: f.gh, repo: f.repo, prevStable: f.shas['1.0.2']!, sha: f.shas['1.0.3']!, scheduled: false, now: pastFloor() };
     expect(floorStatus({ ...undated, exception: { kind: 'security', reason: 'r', evidence: 'e' } }).verdict).toBe('unknown');
-    expect(floorStatus({ ...undated, exception: { kind: 'security', reason: 'r', evidence: 'e', approval: 'Garry approved v1.0.3' } }))
+    expect(floorStatus({ ...undated, exception: { kind: 'security', reason: 'r', evidence: 'e', approval: 'v1.0.3 approved by Garry' } }))
       .toEqual({ verdict: 'security', line: 'FLOOR: bypassed by the approved security exception (no annotated v1.0.2 tag points at stable ' + f.shas['1.0.2']!.slice(0, 12) + ', so its last move cannot be dated)' });
 
     git(f.seed, 'push', '-q', '--delete', 'origin', 'refs/tags/v1.0.2');
@@ -1304,7 +1304,7 @@ describe('release-cut: the 72-hour floor', () => {
     if (finish.ok) { expect(finish.plan.sha).toBe(hot); expect(finish.plan.floor.verdict).toBe('finishing'); }
     const past = planRelease({ repo: f.repo, ref: newer, git: f.git, gh: f.gh, now: () => at + 200 * H });
     expect(past.ok).toBe(false);
-    if (!past.ok) { expect(past.code).toBe('FLOOR_UNKNOWN'); expect(past.message).toBe('stable moved to v1.0.4 but its release is not published, so the tag cannot date the move; finish that cut first (a run without --ref finishes it); only a --security cut with --security-approval "<Garry\'s approval, naming the release v<X> it is for>" can move it until then'); }
+    if (!past.ok) { expect(past.code).toBe('FLOOR_UNKNOWN'); expect(past.message).toBe('stable moved to v1.0.4 but its release is not published, so the tag cannot date the move; finish that cut first (a run without --ref finishes it); only a --security cut with --security-approval "v<X> approved by Garry on <date>: <his words>" can move it until then'); }
 
     const future = floorStatus({ git: f.git, gh: (args) => args[0] === 'release' ? { status: 0, stdout: JSON.stringify({ publishedAt: '2099-01-01T00:00:00Z' }), stderr: '' } : f.gh(args), repo: f.repo, prevStable: hot, sha: newer, exception: null, scheduled: false, now: at });
     expect(future.verdict).toBe('refused');
@@ -1442,7 +1442,7 @@ describe('release-cut: the security exception', () => {
     const fix = f.release('1.0.4', 'Escapes the summary.', { message: 'v1.0.4 (#77)' });
     f.refresh();
     f.state.api = { 'repos/o/r/issues/77': { labels: [{ name: 'security' }] } };
-    const sec = planRelease({ repo: f.repo, ref: fix, git: f.git, gh: f.gh, now: () => at + H, security: '#77: summary injection', securityApproval: 'Garry approved v1.0.4: go' });
+    const sec = planRelease({ repo: f.repo, ref: fix, git: f.git, gh: f.gh, now: () => at + H, security: '#77: summary injection', securityApproval: 'v1.0.4 approved by Garry: go' });
     expect(sec.ok, JSON.stringify(sec)).toBe(true);
     if (!sec.ok) return;
     f.state.createFails = 'v1.0.4';
@@ -1510,14 +1510,19 @@ describe('release-cut: the regression exception', () => {
     const reason = '#91: the update check stopped running; it worked in v1.0.3.';
     const refused = (r: ReturnType<typeof reg>) => { expect(r.ok).toBe(false); return r.ok ? '' : (expect(r.code).toBe('REFUSED_REGRESSION'), r.message); };
 
+    const example = '; write it as "#123: worked in v1.2.3: what broke"';
     expect(refused(reg(undefined, reason))).toBe('--regression needs --ref <the fix commit>: a regression cut releases up to the fix, never whatever is newest');
     expect(refused(reg(fix, reason, { security: 'CVE-2026-1: x' }))).toBe('--security and --regression together: a cut carries one exception, so its notes make one claim');
-    expect(refused(reg(fix, '#91: the update check broke'))).toBe('the reason must name exactly one earlier stable release v<X> the behavior worked in and the regression-labelled #<n> it fixes (named 0 releases and 1 #<n>)');
-    expect(refused(reg(fix, '#91: worked in v1.0.3 and v1.0.2'))).toContain('(named 2 releases and 1 #<n>)');
+    expect(refused(reg(fix, '#91: the update check broke'))).toBe('the reason must name exactly one earlier stable release v<X> the behavior worked in and the regression-labelled #<n> it fixes (named 0 releases and 1 #<n>)' + example);
+    expect(refused(reg(fix, '#91: worked in v1.0.3 and v1.0.2'))).toContain('(named 2 releases and 1 #<n>)' + example);
     expect(refused(reg(fix, 'worked in v1.0.3'))).toContain('(named 1 release and 0 #<n>)');
     expect(refused(reg(fix, '#91: worked in v1.0.4'))).toBe('v1.0.4 is not an earlier stable release: it must sit strictly behind the current stable ' + f.shas['1.0.4']!.slice(0, 12) + ', since a fix for something the current stable still does right needs no exception');
     expect(refused(reg(fix, '#91: worked in v9.9.9'))).toBe('v9.9.9 is not an annotated release tag here, so it cannot be the earlier stable release the behavior worked in');
     expect(refused(reg(fix, '#91: worked in v1.0.1'))).toBe('v1.0.1 is not an annotated release tag here, so it cannot be the earlier stable release the behavior worked in');
+    // The version is the whole word after "worked in", so a suffix is never dropped, and nothing is cut off a long reason. v1.0.3 itself passes below.
+    for (const near of ['v1.0.3-rc.1', 'v1.0.3+1', 'v1.0.3..', 'v1.0.3~1', '1.0.3']) expect(refused(reg(fix, '#91: worked in ' + near + ' until now'))).toMatch(/ is not the exact version of a stable release; write it as /);
+    for (const loose of ['> v1.0.3', 'anything but v1.0.3', 'v1.0.3, not 1.0.2']) expect(refused(reg(fix, '#91: worked in ' + loose))).toEndWith(example);
+    expect(refused(reg(fix, '#91: it broke, '.padEnd(283, 'x') + ' worked in v1.0.3.1'))).toBe('the reason is over 300 characters, so the tag could not record all of it; shorten it');
     // An annotated tag a half-done cut left behind, with no published release, never ran as stable.
     expect(refused(reg(fix, '#91: worked in v1.0.2'))).toBe('v1.0.2 has no published release, so team installs never ran it as stable');
     f.state.api = { 'repos/o/r/issues/91': { labels: [{ name: 'security' }] }, 'repos/o/r/issues/92': { labels: [{ name: 'regression' }] } };

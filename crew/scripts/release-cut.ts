@@ -323,7 +323,7 @@ export interface Floor { verdict: 'first' | 'finishing' | 'clear' | 'security' |
 export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: string | null; sha: string; exception: Exception | null; scheduled: boolean; now: number; floorHours?: number }): Floor {
   const floor = o.floorHours ?? FLOOR_HOURS;
   if (o.prevStable === o.sha) return { verdict: 'finishing', line: 'FLOOR: not applied (finishing the cut that already moved stable)' };
-  const approve = '--security-approval "<Garry\'s approval, naming the release v<X> it is for>"';
+  const approve = '--security-approval "v<X> approved by Garry on <date>: <his words>"';
   const unknown = (why: string, next: string): Floor => o.exception?.approval
     ? { verdict: 'security', line: 'FLOOR: bypassed by the approved security exception (' + why + ')' }
     : { verdict: 'unknown', line: 'FLOOR: unknown', message: why + '; only a --security cut with ' + approve + ' can move it until then', next };
@@ -359,7 +359,7 @@ export function sanitizeReason(reason: string): string {
   return reason.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/`/g, "'").replace(/\s+/g, ' ').trim().slice(0, 300).trim();
 }
 
-/** Each word that holds a dotted number, less at most one closing punctuation mark, so a range such as v1.0.1.. stays whole. A score such as 9.8 counts, because 1.2 can be a version. */
+/** Each word that holds a dotted number, less at most one closing punctuation mark, so a suffix or range such as v1.0.1-rc.1 or v1.0.1.. stays whole. A score such as 9.8 counts, because 1.2 can be a version. */
 const versionsNamed = (text: string) => [...new Set(text.split(' ').filter(w => /\d\.\d/.test(w)).map(w => w.replace(/["').,;:!]$/, '')))];
 
 /**
@@ -405,8 +405,8 @@ function spanCommits(git: Git, from: string | null, to: string): Array<{ sha: st
 
 /**
  * Ties a regression reason to the commits in (from, to]. A regression is a fix
- * for behavior that worked in an earlier stable release. The reason names
- * exactly one release v<X> and at least one #<n>; it is verified when v<X> is
+ * for behavior that worked in an earlier stable release. The reason says
+ * "worked in v<X>", names no other version and at least one #<n>; it is verified when v<X> is
  * an annotated release tag strictly behind the current stable with a published
  * GitHub Release (so team installs ran it and have since moved past it; a tag a
  * half-done cut left behind does not count), and issue or PR #<n> carries the
@@ -415,11 +415,13 @@ function spanCommits(git: Git, from: string | null, to: string): Array<{ sha: st
  * v<X> stays attested, in public, by the label and the reason.
  */
 export function verifyRegression(o: { reason: string; git: Git; gh: Gh; repo: string; from: string | null; to: string; stable: string | null }): { ok: true; evidence: string } | { ok: false; why: string } {
-  const releases = [...new Set([...o.reason.matchAll(/(?<![\w.])v(\d+(?:\.\d+)+)(?!\w|\.\d)/g)].map(m => 'v' + m[1]!))];
+  const releases = versionsNamed(o.reason);
   const issues = issueNumbers(o.reason);
-  if (releases.length !== 1 || issues.length === 0) return { ok: false, why: 'the reason must name exactly one earlier stable release v<X> the behavior worked in and the regression-labelled #<n> it fixes (named ' + releases.length + ' release' + (releases.length === 1 ? '' : 's') + ' and ' + issues.length + ' #<n>)' };
+  const example = '; write it as "#123: worked in v1.2.3: what broke"';
+  if (releases.length !== 1 || issues.length === 0 || !o.reason.includes('worked in ' + releases[0])) return { ok: false, why: 'the reason must name exactly one earlier stable release v<X> the behavior worked in and the regression-labelled #<n> it fixes (named ' + releases.length + ' release' + (releases.length === 1 ? '' : 's') + ' and ' + issues.length + ' #<n>)' + example };
   if (!o.stable) return { ok: false, why: 'there is no stable release yet, so nothing earlier can have worked' };
   const tag = releases[0]!;
+  if (!/^v\d+(\.\d+)+$/.test(tag)) return { ok: false, why: tag + ' is not the exact version of a stable release' + example };
   const type = o.git(['for-each-ref', '--format=%(objecttype)', 'refs/tags/' + tag]);
   const worked = o.git(['rev-parse', '--verify', '-q', 'refs/tags/' + tag + '^{commit}']);
   if (!type.ok || type.out !== 'tag' || !worked.ok) return { ok: false, why: tag + ' is not an annotated release tag here, so it cannot be the earlier stable release the behavior worked in' };
@@ -708,12 +710,14 @@ export function planRelease(o: PlanOptions): PlanResult {
   // Finishing an exception cut keeps the reason and evidence its tag recorded.
   let exception: Exception | null = tagExists === 'same' ? exceptionFromTag(git, tag) : null;
   if (!exception && asked) {
-    const reason = sanitizeReason((asked === 'security' ? o.security : o.regression)!);
+    const given = (asked === 'security' ? o.security : o.regression)!;
+    if (given.length > 300) return { ok: false, code: refusedAs, message: 'the reason is over 300 characters, so the tag could not record all of it; shorten it' };
+    const reason = sanitizeReason(given);
     const verified = asked === 'security' ? verifySecurity({ reason, git, gh, repo, from: before, to: sha }) : verifyRegression({ reason, git, gh, repo, from: before, to: sha, stable: prevStable });
     if (!verified.ok) return { ok: false, code: refusedAs, message: verified.why };
     if ((o.securityApproval ?? '').length > 300) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval is over 300 characters, so the tag could not record all of it; shorten it' };
     const approval = o.securityApproval === undefined ? undefined : sanitizeReason(o.securityApproval);
-    if (approval !== undefined && versionsNamed(approval).join() !== tag) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval must name ' + tag + ', the release it is for, and no other version: one approval covers one release (leave out any other number with a dot, such as a CVSS score)' };
+    if (approval !== undefined && (approval.split(' ')[0] !== tag || versionsNamed(approval).join() !== tag)) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval must start with ' + tag + ', the release it is for, and name no other version; write it as "' + tag + ' approved by Garry on <date>: <his words>" (leave out any other number with a dot, such as a CVSS score)' };
     if (approval !== undefined && tagExists === 'same') return { ok: false, code: 'REFUSED_SECURITY', message: 'tag ' + tag + ' is already public and records no approval, and a tag never changes; run it again without one to finish it' };
     exception = { kind: asked, reason, evidence: verified.evidence, ...(approval ? { approval } : {}) };
   }
