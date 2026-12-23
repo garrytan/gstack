@@ -29,3 +29,55 @@ export function carriesDetectorRows(review: string, checklist: string): boolean 
   const text = review.toLowerCase();
   return detectorOnlyRuleIds(checklist).some(id => new RegExp(`(?<![\\w-])${id}(?![\\w-])`).test(text));
 }
+
+/**
+ * What the /design-html slop gate and lint loops owe a run, read from its tool calls: every fix is checked again, a loop
+ * ends when nothing is left or a fix changes nothing, and what is left is listed. How many checks ran is never a problem.
+ */
+export interface GateCall { tool: string; input?: Record<string, unknown>; output?: unknown }
+
+const PAGE = /finalized\.html/;
+const BASH_WRITE = /\b(?:sed|perl)\b[^\n]*\s-[a-z]*i|>\s*["']?\S*finalized\.html|\bwrite_text\b|\bwriteFile(?:Sync)?\b|\bBun\.write\b|open\([^)]*['"]w/;
+const SCAN = /gstack-design-detect\.ts scan /;
+const LINT = /gstack-design-lint['"]?\s+[^\s;|&]*\.html\b/;
+
+function steps(calls: readonly GateCall[], check: RegExp, found: (output: string) => string[]): Array<'edit' | string[]> {
+  return calls.flatMap((c): Array<'edit' | string[]> => {
+    if (c.tool !== 'Bash') return ['Edit', 'MultiEdit', 'Write'].includes(c.tool) && PAGE.test(String(c.input?.file_path ?? '')) ? ['edit'] : [];
+    const command = String(c.input?.command ?? '');
+    const edit = PAGE.test(command) && BASH_WRITE.test(command);
+    return [...(edit ? ['edit' as const] : []), ...(check.test(command) ? [found(String(c.output ?? '')).sort()] : [])];
+  });
+}
+
+function loopProblems(name: string, seq: ReadonlyArray<'edit' | string[]>, report: string): string[] {
+  const problems: string[] = [];
+  let last: string[] | undefined, edited = false, over = false;
+  for (const step of seq) {
+    if (step === 'edit') {
+      if (over) problems.push(`${name}: went on fixing after a fix changed nothing`);
+      edited = last !== undefined;
+      over = false;
+      continue;
+    }
+    over = edited && last!.length > 0 && step.join('\n') === last!.join('\n');
+    last = step;
+    edited = false;
+  }
+  if (!last) return [`${name}: never ran`];
+  if (edited) problems.push(`${name}: the last fix was not checked again`);
+  const unlisted = [...new Set(last.map(line => line.split(' ')[0]!))].filter(id => !report.toLowerCase().includes(id));
+  if (unlisted.length) problems.push(`${name}: still open and not listed: ${unlisted.join(', ')}`);
+  return problems;
+}
+
+/** `ruleIds` are the detector's rules in this fixture; the lint names its own. Edits after the first lint belong to the lint loop. */
+export function slopGateProblems(calls: readonly GateCall[], ruleIds: readonly string[], report: string): string[] {
+  const isLint = (c: GateCall) => c.tool === 'Bash' && LINT.test(String(c.input?.command ?? ''));
+  const at = calls.findIndex(isLint);
+  const scans = at < 0 ? calls : calls.slice(0, at);
+  return [
+    ...loopProblems('scan', steps(scans, SCAN, out => ruleIds.filter(id => out.includes(id))), report),
+    ...loopProblems('lint', steps(at < 0 ? [] : calls.slice(at), LINT, out => [...out.matchAll(/^LINT: (?:blocks|ask) (.*?) \| fix:/gm)].map(m => m[1]!)), report),
+  ];
+}
