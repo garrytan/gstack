@@ -211,6 +211,33 @@ export function noWorse(root: string, env: Env, o: { main: string; head: string;
   });
 }
 
+export type RulingRun = { result: 'pass' | 'fail' | 'cannot-run'; why: string };
+/** Run the test a ruling names at `head`, as its file was when the ruling was made, so an edited test cannot stand in for the fix. */
+export function rulingTest(root: string, env: Env, o: { test: string; ruled: string; head: string; finding: string }): RulingRun {
+  const file = path.posix.normalize(o.test.replace(/\\/g, '/').replace(/^\.\//, '')), here = o.head.slice(0, 12);
+  const another = `gstack-review-log --fixed '${o.finding}' --test <test file>`, cannot = (why: string): RulingRun => ({ result: 'cannot-run', why });
+  const blob = (at: string) => git(root, ['rev-parse', '--verify', '--quiet', `${at}:${file}`]).out.trim();
+  if (!blob(o.head)) return cannot(blob(o.ruled) ? `${file} is gone from ${here}; put it back, or record another test: ${another}` : `${file} is not a file in this repository; record a test file gstack can run: ${another}`);
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gsp-'))), dir = path.join(scratch, 'after');
+  try {
+    const failed = checkOut(root, dir, o.head, git(root, ['rev-parse', `${o.head}^{tree}`]).out.trim());
+    if (failed) return cannot(`gstack cannot check ${here} out (${failed}); fix that, then run gstack-ship-queue ready again`);
+    const edited = !!blob(o.ruled) && blob(o.ruled) !== blob(o.head);
+    if (edited && !git(dir, ['--literal-pathspecs', 'checkout', '--quiet', o.ruled, '--', file]).ok) return cannot(`gstack cannot read ${file} as it was at ${o.ruled.slice(0, 12)}; fetch that commit, then run gstack-ship-queue ready again`);
+    linkDependencies(root, dir);
+    const ran = runTest(dir, file, scratch, env), as = edited ? ` (${file} as it was at ${o.ruled.slice(0, 12)}, because it changed since)` : '';
+    if (!ran) return cannot(`${CANNOT_RUN}; record one of those: ${another}`);
+    if (ran.failed.length) return { result: 'fail', why: `${list(ran.failed)} fail${ran.failed.length === 1 ? 's' : ''}${as}; put the fix back, or record a test of the new code: ${another}` };
+    if (ran.unloaded) return cannot(/ENOENT|not found|Cannot find|ERR_MODULE_NOT_FOUND|ModuleNotFoundError|No module named/.test(ran.output) ? `something it needs is missing on this machine${as}; install this repository's dependencies, then run gstack-ship-queue ready again:\n${tail(ran)}` : `it reported no result${as}; run it yourself to see why:\n${tail(ran)}`);
+    if (!ran.passed.length) return cannot(`it ran no case${as}; record a test that runs one: ${another}`);
+    return { result: 'pass', why: '' };
+  } finally {
+    git(root, ['worktree', 'remove', '--force', dir]);
+    fs.rmSync(scratch, { recursive: true, force: true });
+    git(root, ['worktree', 'prune']);
+  }
+}
+
 export interface ClosedByTest { finding: string; said: string; test: string; cases: string[]; failed_at: string; passed_at: string }
 /** A closed finding beside the test that closed it, as public text may carry it: a security finding keeps its location and wording in the review log. */
 export function closedByTest(finding: string, summary: string, p: FindingProof): ClosedByTest {

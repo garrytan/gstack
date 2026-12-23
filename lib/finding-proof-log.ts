@@ -9,8 +9,9 @@ import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { readBranchRoundSummary, unprovenFindingsAt } from './branch-review-rounds';
 import { branchRoundsPath } from './branch-rounds-path';
-import { closedByTest, FINDING_PROOF, proveFinding, type ClosedByTest, type ProofClaim, type ProofResult } from './finding-proof';
+import { closedByTest, FINDING_PROOF, proveFinding, rulingTest, type ClosedByTest, type ProofClaim, type ProofResult } from './finding-proof';
 import { stampToolProvenance } from './lab-provenance';
+import { readRuledNotes, recordRuledTestRun, ruledTestRun, rulingHolds, type RuledNote } from './ruled-notes';
 import type { FindingClosureInput, UnprovenFinding } from './review-finding-closure';
 import { sharedFindingRows } from './shared-finding-rows';
 import { bodyShowing } from './shared-findings';
@@ -70,12 +71,29 @@ export function recordFindingProof(cwd: string, env: Env, o: { finding: string; 
   return { ok: true, line: `FINDING_PROVED: ${f.finding} test=${proof.test.file} ${said} at ${before.commit.slice(0, 12)} and passes at ${after.commit.slice(0, 12)}: ${proof.test.cases.map(c => JSON.stringify(c)).join(', ')}` };
 }
 
-/** Run again each recorded test whose result was for an earlier commit; returns a line for each. */
+/** Run the test an earlier ruling on `f` names, once for each version of the code; a run that could not start is tried again. */
+function rerunRuledTest(at: OpenAt, cwd: string, env: Env, f: UnprovenFinding, notes: readonly RuledNote[], done: Set<string>): string[] {
+  const ids = [f.finding, ...(f.also ?? [])];
+  const n = notes.filter(x => ids.includes(x.finding) && x.covers?.test && x.head !== at.head && !rulingHolds(cwd, x, at.head) && spawnSync('git', ['merge-base', '--is-ancestor', x.head, at.head], { cwd, timeout: 30_000 }).status === 0).at(-1);
+  if (!n) return [];
+  const test = n.covers!.test!, key = `${n.head} ${test}`, before = ruledTestRun(cwd, n, at.head);
+  if (done.has(key) || before?.result === 'fail') return [];
+  done.add(key);
+  const ran = rulingTest(at.root, env, { test, ruled: n.head, head: at.head, finding: f.finding }), here = at.head.slice(0, 12);
+  recordRuledTestRun(cwd, env, { schema: 1, at: new Date().toISOString(), test, ruled_head: n.head, commit: at.head, tree: String(spawnSync('git', ['rev-parse', `${at.head}^{tree}`], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout ?? '').trim(), ...ran });
+  return [ran.result === 'pass' ? `RULING_TEST_RERUN: ${f.finding} test=${test} passes at ${here}, so the ruling at ${n.head.slice(0, 12)} still counts`
+    : `RULING_LAPSED: ${f.finding} test=${test} ${ran.result === 'fail' ? 'fails' : 'cannot run'} at ${here}: ${ran.why}`];
+}
+
+/** Run again each recorded test, and each test a ruling names, whose result was for an earlier commit; returns a line for each. */
 export function rerunFindingProofs(cwd: string, env: Env, base?: string): string[] {
-  const at = anyRecorded(cwd, env) ? openAt(cwd, env, base) : undefined;
-  return (at?.open ?? []).filter(f => f.test && f.raised).map(f => {
-    const done = record(at!, env, f, f.test!.file, f.test!.claim);
-    return done.ok ? `FINDING_PROOF_RERUN: ${f.finding} test=${f.test!.file} still holds at ${at!.head.slice(0, 12)}`
-      : `FINDING_PROOF_FAILED: ${f.finding} test=${f.test!.file} at ${at!.head.slice(0, 12)}: ${done.why}`;
+  const ruledByTest = (branch?: string) => readRuledNotes(cwd, env, branch).filter(n => n.covers?.test);
+  const at = anyRecorded(cwd, env) || ruledByTest().length ? openAt(cwd, env, base) : undefined, ran = new Set<string>();
+  const notes = at?.open.length ? [...(at.summary.carried_lineage_logs ?? []).map(l => l.branch).filter(b => b !== at.summary.branch), at.summary.branch].flatMap(ruledByTest) : [];
+  return (at?.open ?? []).filter(f => !f.gate).flatMap(f => {
+    if (!f.test || !f.raised) return rerunRuledTest(at!, cwd, env, f, notes, ran);
+    const done = record(at!, env, f, f.test.file, f.test.claim);
+    return done.ok ? `FINDING_PROOF_RERUN: ${f.finding} test=${f.test.file} still holds at ${at!.head.slice(0, 12)}`
+      : [`FINDING_PROOF_FAILED: ${f.finding} test=${f.test.file} at ${at!.head.slice(0, 12)}: ${done.why}`, ...rerunRuledTest(at!, cwd, env, f, notes, ran)];
   });
 }

@@ -34,7 +34,7 @@ import { isAuthoritativeForChannel, isLabSession } from '../lib/lab-provenance';
 import { isShippingHoldScope } from '../lib/review-stop-policy';
 import { BIN_DIR, runScriptSync } from '../lib/script-invocation';
 import { LOST_REVIEW_SCOPE, lostReviewRulerProblem } from '../lib/lost-review';
-import { acceptedBy, isGstackActor, isRedTeamOnlyFinding, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, RULED_NOTE_SCOPE, ruledNoteRow, ruledNoteSource, ruledNotes, ruledNoteText, stillRules } from '../lib/ruled-notes';
+import { acceptedBy, isGstackActor, isRedTeamOnlyFinding, openShipRun, OWNER_REF, namedTest, OWNER_REF_SHAPE, readRuledNotes, repoRuledNotes, RULED_NOTE_SCOPE, ruledNoteRow, ruledNoteSource, ruledNotes, ruledNoteText, rulingHolds, UNDOABLE } from '../lib/ruled-notes';
 import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
 import { TEST_LANE_EXCEPTION_SCOPE, testLaneExceptionRow } from '../lib/test-lane-exception';
@@ -226,6 +226,7 @@ function main(argv: string[]): number {
       if (!isLeftOver && stray) return invalid(`${stray} goes with --left-over`);
       if (isLeftOver && (undoable || notSecurity)) return invalid('--left-over is its own reason: record it without --can-be-undone or --not-security');
       if (!isLeftOver && /^\s*left over\b/i.test(reason)) return invalid('a problem is left over only with --left-over, which runs the comparison itself (docs/review-policy.md#left-over-no-worse)');
+      if (!undoable && reason.startsWith(UNDOABLE.trim())) return invalid('that a harm can be undone is recorded with --can-be-undone --read-in-full');
       const refusedBy = undoable || isLeftOver || findings.every(f => f.startsWith('edit:')) ? undefined : acceptedBy(process.cwd(), flags['--by'] ?? '', flags['--words'] ?? '');
       if (refusedBy) return invalid(refusedBy);
       if (notSecurity && !findings.every(isRedTeamOnlyFinding)) return invalid('--not-security is the owner\'s call on a red-team/cross-cutting finding (path:line:red-team or path:line:cross-cutting); a security, auth or secret finding is security class by its category');
@@ -241,13 +242,14 @@ function main(argv: string[]): number {
       const named = findings.filter(f => !f.startsWith('edit:'));
       const here = String(spawnSync('git', ['branch', '--show-current'], { encoding: 'utf8', timeout: 10_000 }).stdout ?? '').trim() === loc.branch;
       if (named.length && here) ruling = idsToRule(openFindings(process.cwd(), process.env), named);
-      const said = left?.ok ? left.reason : undoable ? `can be undone, read in full: ${reason}` : reason;
+      const said = left?.ok ? left.reason : undoable ? UNDOABLE + reason : reason, test = left || undoable ? undefined : namedTest(reason);
       rows = [];
-      for (const [id, { hideReason }] of [...findings.filter(f => !ruling || f.startsWith('edit:')).map(f => [f, { hideReason: false }] as const), ...(ruling?.record ?? [])]) {
+      for (const [id, { hideReason, files }] of [...findings.filter(f => !ruling || f.startsWith('edit:')).map(f => [f, { hideReason: false, files: [] as string[] }] as const), ...(ruling?.record ?? [])]) {
         if (hideReason && isLeftOver) continue;
         const built = buildRow({ ...ruledNoteRow(id, head.stdout.trim(), hideReason ? 'the same finding under another id' : said), words: flags['--words'] ?? '', by: flags['--by'] ?? '', date: flags['--date'], source: ruledNoteSource({ ownerRef, notSecurity }) }, loc.branch);
         if ('code' in built) return fail(cmd, built);
-        rows.push(built);
+        const [own] = ruledNotes([built]), covered = [...new Set([...files, ...(own?.covers?.files ?? [])])].sort();
+        rows.push(id.startsWith('edit:') ? built : { ...built, covers: { files: covered, ...(test ? { test } : {}) } });
       }
     } else if (cmd === 'gate') {
       const invalid = (message: string) => fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message });
@@ -329,7 +331,8 @@ function main(argv: string[]): number {
     return EXIT.ok;
   }
   if (cmd === 'rulings') {
-    const notes = repoRuledNotes(ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, process.env))).filter(n => stillRules(n, String(spawnSync('git', ['rev-parse', '--verify', '--quiet', `${loc.branch}^{commit}`], { encoding: 'utf8', timeout: 10_000 }).stdout ?? '').trim())), process.cwd());
+    const at = String(spawnSync('git', ['rev-parse', '--verify', '--quiet', `${loc.branch}^{commit}`], { encoding: 'utf8', timeout: 10_000 }).stdout ?? '').trim();
+    const notes = repoRuledNotes(readRuledNotes(process.cwd(), process.env, loc.branch).filter(n => rulingHolds(process.cwd(), n, at)), process.cwd());
     process.stdout.write(notes.length ? notes.map(n => `Ruled note: ${ruledNoteText(n)}\n`).join('') : 'RULED_NOTES: none\n');
     return EXIT.ok;
   }

@@ -52,6 +52,8 @@ export interface ApprovalRow {
   scope: string; pending: string; outcome: Outcome; source: string; branch: string; recorded_at: string;
   /** Set by import when the gate was answered in an agent's own words (--words-by); lib/plan-record.ts refuses such a row as a plan approval. */
   words_by?: string;
+  /** Set by gstack-approvals rule only: the finding's files and the test the ruling names (lib/ruled-notes.ts). */
+  covers?: { files: string[]; test?: string };
   /** Set by gstack-approvals gate only: lib/gate-dispositions.ts's checksum over the row's canonical fields (catches an edit; not authentication). */
   digest?: string;
   tool_channel?: ToolChannel;

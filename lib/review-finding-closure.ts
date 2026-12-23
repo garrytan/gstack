@@ -397,7 +397,8 @@ export function loggedAs(cwd: string, f: Row, rows: readonly Row[], head: string
 }
 
 /** `answered`: the ids of findings a reviewer's answer closed or a recorded test closed, as raised and as their untouched line reads now. */
-export interface FindingClosure { open: UnprovenFinding[]; answered: Set<string> }
+/** `tested`: the ids of `answered` that a recorded test closed. */
+export interface FindingClosure { open: UnprovenFinding[]; answered: Set<string>; tested: Set<string> }
 
 export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput): FindingClosure {
   const claimed = (o.claimed ?? []).map(f => ({ ...f, status: undefined, disposition: undefined, action: 'fixed' }));
@@ -439,27 +440,28 @@ export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput):
     const raised = raisedOn(x);
     return x.proofs.filter(p => (p.claim ?? 'fixed') === claim && p.test?.cases?.length >= x.several && provesFinding(p, raised) && namesItsTree({ commit_full: p.after.commit, tree: p.after.tree })).at(-1);
   };
-  const heldTree = (p: Row | undefined): boolean => !!p && (carries(text(p.after.tree).toLowerCase()) || shipsNoCode());
+  /** A test counts for the exact code it passed on; any later code runs it again. */
+  const heldTree = (p: Row | undefined): boolean => !!p && text(p.after.tree).toLowerCase() === o.tree;
   /** A saved answer closes a finding only when it confirms a change to the code it was raised on and says why no test can show it; one gstack saved before it asked still counts. */
   const closes = (x: OpenFinding, c: OpenFinding['closures'][number]): boolean => givesReason(c.row, c.said) && (c.said.untestable === undefined || x.claimed || text(c.row.tree).toLowerCase() !== raisedOn(x).tree);
   let docsOnly: boolean | undefined;
   const shipsNoCode = () => (docsOnly ??= needsNoReader(cwd, o.base, o.head, undefined, undefined, undefined, env));
-  const settled = new Set<string>();
+  const settled = new Set<string>(), byTest = new Set<string>();
   const left = open.filter(x => {
     if (x.committed && isAncestor(x.commit, o.baseRef)) return false;
-    const settle = () => { for (const id of [x.finding, at(x, o.head), ...(x.loggedAs ? [x.loggedAs] : [])]) settled.add(id); return false; };
+    const settle = (test = false) => { for (const id of [x.finding, at(x, o.head), ...(x.loggedAs ? [x.loggedAs] : [])]) { settled.add(id); if (test) byTest.add(id); } return false; };
     const tested = (claim: ProofClaim): boolean => { const p = proofFor(x, claim); if (!heldTree(p)) return false; o.onTested?.(x.finding, x.summary, p as FindingProof); return true; };
-    if (tested('fixed') || tested('not-a-bug')) return settle();
+    if (tested('fixed') || tested('not-a-bug')) return settle(true);
     const answered = x.gate ? [] : x.closures.filter(c => closes(x, c) && (!x.byAuthor || c.row.skill === READER_ANSWER) && answers(x, c) && namesItsTree(c.row));
     if (answered.some(c => stillHolds(x, c.row)) || (answered.length && shipsNoCode())) return settle();
     return ![x.finding, at(x, o.head), ...(x.loggedAs ? [x.loggedAs] : [])].some(id => o.isRuled(id, x.gate));
   });
-  for (const x of left) settled.delete(x.finding);
+  for (const x of left) { settled.delete(x.finding); byTest.delete(x.finding); }
   return { open: left.map(x => {
     const stale = proofFor(x, 'fixed') ?? proofFor(x, 'not-a-bug'), also = [...new Set([at(x, o.head), ...(x.loggedAs ? [x.loggedAs] : [])])].filter(id => id !== x.finding);
     return {
       finding: x.finding, severity: x.severity, summary: x.summary, commit: x.commit, ...(also.length ? { also } : {}), ...(x.reader_id ? { reader_id: x.reader_id } : {}), ...(x.several > 1 ? { several: x.several } : {}), ...(x.gate ? { gate: true as const } : { raised: { ...raisedOn(x), paths: x.paths } }),
       ...(stale && !heldTree(stale) ? { test: { file: String(stale.test.file), claim: (stale.claim ?? 'fixed') as ProofClaim } } : {}),
     };
-  }), answered: settled };
+  }), answered: settled, tested: byTest };
 }
