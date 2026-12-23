@@ -62,6 +62,7 @@ import { generateTranscriptDiscovery, generateTranscriptSources } from './transc
 import { generateContractDoneMeans } from './contract-done-means';
 import { generateRecoverableSpeed } from './reversibility';
 import { generateFlowAudit } from './flow-audit';
+import { USER_TEXT_RULE } from '../../lib/user-text-rule';
 
 export const RESOLVERS: Record<string, ResolverFn> = {
   CEO_MODE_HANDOFF_HOOK: generateCeoModeHandoffHook,
@@ -72,6 +73,7 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   NATIVE_LABEL: (ctx) => outsideVoiceFor(ctx).nativeLabel,
   OUTSIDE_PROVIDER: (ctx) => outsideVoiceFor(ctx).id,
   HOST_ID: (ctx) => ctx.host,
+  USER_TEXT_RULE: () => USER_TEXT_RULE,
   NEWEST_MODEL: (_ctx, args) => {
     const entry = MODEL_FAMILIES.find(f => f.family === args?.[0]);
     if (!entry) throw new Error(`{{NEWEST_MODEL:<family>}} needs one of ${MODEL_FAMILIES.map(f => f.family).join(', ')}`);

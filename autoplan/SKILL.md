@@ -126,7 +126,7 @@ Write it to `<ACTIVE_PLAN>`: the file plan mode gave you, else `docs/designs/<na
 ## Review record
 ```
 
-**The one exception.** For each thing that would stay done if this plan turned out to be wrong, write its own line under "What can't be undone": `- Harm (<kind>): <what happens>`, where the kind is `data lost for good`, `private data exposed`, `access widened`, `outside effect` (money spent, a message sent, a release or a number published). Judge what happens if the plan is wrong, not whether the code can be reverted. Each new harm line starts one reader, on that harm only. A bug a later fix repairs is not a harm; neither is a file type, a size or a label. With no harm, write `Nothing: <why>`.
+**The one exception.** For each thing that would stay done if this plan turned out to be wrong, write its own line under "What can't be undone": `- Harm (<kind>): <what happens>`, where the kind is `data lost for good`, `private data exposed`, `access widened`, `outside effect` (money spent, a message sent, a release or a number published). Judge what happens if the plan is wrong, not whether the code can be reverted. Each new harm line starts one reader, on that harm only. Not harms: a fixable bug, file type, size, label, or a user's text reaching their model. With no harm, write `Nothing: <why>`.
 
 ## 4. One approval step
 
