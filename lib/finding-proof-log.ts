@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { readBranchRoundSummary, unprovenFindingsAt } from './branch-review-rounds';
 import { branchRoundsPath } from './branch-rounds-path';
-import { closedByTest, FINDING_PROOF, proveFinding, rulingTest, type ClosedByTest, type ProofClaim, type ProofResult } from './finding-proof';
+import { closedByTest, holdsProof, proveFinding, rulingTest, type ClosedByTest, type ProofClaim, type ProofResult } from './finding-proof';
 import { stampToolProvenance } from './lab-provenance';
 import { readRuledNotes, recordRuledTestRun, ruledTestRun, rulingHolds, type RuledNote } from './ruled-notes';
 import type { FindingClosureInput, UnprovenFinding } from './review-finding-closure';
@@ -37,7 +37,7 @@ export function openFindings(cwd: string, env: Env): readonly UnprovenFinding[] 
 /** Whether any review log of this project holds a recorded test; reading the branch's open findings takes seconds, and most branches have no test to look at. A renamed branch keeps its old log here too. */
 function anyRecorded(cwd: string, env: Env): boolean {
   const dir = path.dirname(branchRoundsPath(cwd, env).reviewLog);
-  return fs.existsSync(dir) && fs.readdirSync(dir).some(f => f.endsWith('-reviews.jsonl') && fs.readFileSync(path.join(dir, f)).includes(`"${FINDING_PROOF}"`));
+  return fs.existsSync(dir) && fs.readdirSync(dir).some(f => f.endsWith('-reviews.jsonl') && holdsProof(path.join(dir, f)));
 }
 
 /** Each finding a recorded test closed at HEAD, beside that test, for the receipt; undefined when there is none. */

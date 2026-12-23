@@ -33,7 +33,7 @@ export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalOpenFindingStop } from './review-convergence-voices';
 import { claimsOpenCritical, findingClosureAt, findingKey, loggedAs, loggedFindingsOf, namedBefore, openBlockerList, readBranchShipRows, unloggedPassFindings, type FindingClosure, type FindingClosureInput, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
 import { keptPassFiles } from './kept-pass-files';
-import { FINDING_PROOF } from './finding-proof';
+import { holdsProof } from './finding-proof';
 import { fingerprintAliases, isGstackActor, lapsedRuling, readRuledNotes, rulingHolds, shiftedFinding, type RuledNote } from './ruled-notes';
 import { bodyWithoutLiftedHolds, holdId, liftedHolds, liftHint, REJECTION_RUN, rejectionHoldId, withoutLiftedHold, type LiftedHolds } from './owner-hold-lift';
 import { isTypedStop } from './review-stop-policy';
@@ -2219,7 +2219,7 @@ export function readBranchRoundSummary(
   summary.unlogged_passes = findUnloggedPasses(cwd, env, summary, ledger.voice_slots ?? []);
   const unlogged = unloggedPassFindings(summary.unlogged_passes, env);
   if (unlogged.unreadable.length) summary.unreadable_passes = unlogged.unreadable;
-  const proved = effBlockers.length > 0 && [loc.reviewLog, ...(carried?.lineage_logs ?? []).map(l => l.review_log_path)].some(f => fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes(`"${FINDING_PROOF}"`));
+  const proved = effBlockers.length > 0 && [loc.reviewLog, ...(carried?.lineage_logs ?? []).map(l => l.review_log_path)].some(holdsProof);
   if (unlogged.rows.length || unanswered.length || proved) {
     const { open, answered, tested } = closureAt(cwd, env, summary, { head: targetHead, base: opts.base });
     if (unlogged.rows.length) summary.open_by_id = open.map(f => f.finding);

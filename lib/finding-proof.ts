@@ -17,6 +17,10 @@ import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON, REDACTED_WORDS } 
 import { spawnSync } from './spawn-sync';
 
 export const FINDING_PROOF = 'finding-proof';
+/** Whether a review log holds a recorded test. One that can't be read holds none: whoever reads its reviews refuses it. */
+export function holdsProof(log: string): boolean {
+  try { return fs.readFileSync(log, 'utf8').includes(`"${FINDING_PROOF}"`); } catch { return false; }
+}
 export type ProofClaim = 'fixed' | 'not-a-bug';
 export interface ProofSide { commit: string; tree: string; failed: string[]; passed: string[]; output: string; output_sha256: string }
 export interface FindingProof {
