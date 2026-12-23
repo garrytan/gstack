@@ -64,7 +64,7 @@ test('the reusable job has no provider secrets, checkout, PR trigger or merge au
   expect(JSON.stringify(sync)).not.toMatch(/checkout@|secrets\.|\/merge\b|force-with-lease/);
 });
 
-test.skipIf(process.platform === 'win32')('the real publication script only proposes roster changes, preserves extra seats and never overwrites an existing branch', () => {
+function checkPublication(...modes: string[]) {
   const script = sync.jobs.sync.steps[0]!.run.split('\n').slice(1).join('\n').split('\nPY')[0];
   const harness = `
 import json, os, subprocess, base64, sys
@@ -72,11 +72,12 @@ code = sys.stdin.read()
 current = json.loads(os.environ['CURRENT'])
 def run(mode):
     calls = []
-    here = mode == 'upstream'
-    gbrain = mode in ('master', 'nondefault')
+    here = mode in ('upstream', 'stale')
+    gbrain = mode in ('master', 'nondefault', 'queued', 'diverged')
     default = 'master' if gbrain else 'main'
     repo = 'garrytan/gbrain' if gbrain else 'garrytan/gstack' if here else 'garrytan/gbrain-evals'
     os.environ['GITHUB_REPOSITORY'] = repo
+    os.environ['GITHUB_SHA'] = 'trigger' if mode in ('queued', 'diverged', 'stale') else 'base'
     os.environ['GITHUB_REF'] = 'refs/heads/' + ('main' if mode == 'nondefault' else default)
     os.environ['ROSTER_PATH'] = 'src/core/eval/frontier-models.json' if gbrain else 'lib/eval-frontier.json' if here else 'eval/runner/frontier-models.json'
     if here:
@@ -90,12 +91,17 @@ def run(mode):
             return b'[{"isCrossRepository":false,"headRefName":"bot/eval-frontier-older"}]' if mode == 'open' else b'[]'
         if route == 'repos/' + repo: return json.dumps(dict(default_branch=default))
         assert mode != 'nondefault', route
+        if route == 'repos/' + repo + '/compare/trigger...base?per_page=1':
+            assert mode in ('queued', 'diverged')
+            return json.dumps(dict(status='ahead' if mode == 'queued' else 'diverged'))
         if input:
             data = json.loads(input)
             calls.append((route,data))
         if '/contents/' in route:
+            assert mode not in ('diverged', 'stale')
             item = json.loads(json.dumps(current))
             if not here and route.startswith('repos/' + repo + '/'):
+                assert route.endswith('?ref=base')
                 item['models']['particle/low-cost'] = 'particle-1'
             elif not here and mode != 'same':
                 assert route == 'repos/garrytan/gstack/contents/lib/eval-frontier.json?ref=main'
@@ -111,9 +117,13 @@ def run(mode):
     try:
         exec(code, {})
     except SystemExit as stopped:
-        assert bool(stopped.code) == (mode in ('invalid', 'wrong', 'downgrade', 'taken', 'nondefault')), mode
-    if mode in ('update', 'master') or here:
+        assert bool(stopped.code) == (mode in ('invalid', 'wrong', 'downgrade', 'taken', 'nondefault', 'diverged', 'stale')), mode
+    else:
+        assert mode not in ('diverged', 'stale')
+    if mode in ('update', 'master', 'queued', 'upstream'):
         assert [r.split('/')[-1] for r,_ in calls] == ['trees','commits','refs','pulls']
+        assert calls[0][1]['base_tree'] == 'tree'
+        assert calls[1][1]['parents'] == ['base']
         files = calls[0][1]['tree']
         assert len(files) == 1 and files[0]['path'] == os.environ['ROSTER_PATH']
         models = json.loads(files[0]['content'])['models']
@@ -122,10 +132,26 @@ def run(mode):
         assert calls[3][1]['base'] == default
     elif mode == 'taken': assert len(calls) == 1 and calls[0][0].endswith('/trees')
     else: assert not calls, mode
-for mode in ('master','nondefault','same','open','invalid','wrong','downgrade','taken','update','upstream'): run(mode)
+for mode in sys.argv[1:]: run(mode)
 `;
-  const result = spawnSync('python3', ['-I', '-c', harness], { timeout: 10_000, encoding: 'utf8', input: script,
-    env: { PATH: process.env.PATH, GITHUB_SHA: 'base', CURRENT: JSON.stringify(roster), GITHUB_STEP_SUMMARY: '/dev/null' } });
+  const result = spawnSync('python3', ['-I', '-c', harness, ...modes], { timeout: 10_000, encoding: 'utf8', input: script,
+    env: { PATH: process.env.PATH, CURRENT: JSON.stringify(roster), GITHUB_STEP_SUMMARY: '/dev/null' } });
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toContain('created');
+  return result.stdout;
+}
+
+test.skipIf(process.platform === 'win32')('the real publication script only proposes roster changes, preserves extra seats and never overwrites an existing branch', () => {
+  expect(checkPublication('master', 'nondefault', 'same', 'open', 'invalid', 'wrong', 'downgrade', 'taken', 'update', 'upstream')).toContain('created');
+});
+
+test.skipIf(process.platform === 'win32')('queued downstream updates read and propose from one newer default-branch commit', () => {
+  expect(checkPublication('queued')).toContain('created');
+});
+
+test.skipIf(process.platform === 'win32')('a downstream trigger outside the default branch is refused before publication', () => {
+  expect(checkPublication('diverged')).not.toContain('created');
+});
+
+test.skipIf(process.platform === 'win32')('gstack never publishes a precomputed proposal after main moves', () => {
+  expect(checkPublication('stale')).not.toContain('created');
 });
