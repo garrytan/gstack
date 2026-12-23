@@ -2879,7 +2879,8 @@ first. Never force-push.
 `git push` failed for a reason other than a rejection: authentication, a
 pre-push hook, the network, or the step budget running out
 ([`--step-timeout` or `step_timeout_s`](../../docs/pregate.md#step-timeout)).
-Nothing was pushed.
+Nothing was pushed, unless the step budget ran out: the remote can still finish
+an update it had already received, and a rerun then prints `already_pushed`.
 
 **Fix.** Repair the cause git printed in the `STOP:` line, repeat Step 16
 (even when the content is unchanged), then rerun push. Never bypass a failed

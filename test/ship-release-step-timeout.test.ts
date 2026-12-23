@@ -124,7 +124,7 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     ready(f);
     const finished = path.join(f.root, 'hook-finished');
     fs.writeFileSync(path.join(f.work, '.git/hooks/pre-push'), `#!/bin/sh\nsleep 8\ntouch '${finished}'\n`, { mode: 0o755 });
-    const stopped = (source: string | RegExp, seconds: number) => new RegExp(`git push ran past its ${seconds} s budget \\(${typeof source === 'string' ? esc(source) : source.source}\\) and was stopped, with any pre-push hook it started: rerun push with --step-timeout <s> above ${seconds}`);
+    const stopped = (source: string | RegExp, seconds: number) => new RegExp(`git push ran past its ${seconds} s budget \\(${typeof source === 'string' ? esc(source) : source.source}\\) and was stopped, with any pre-push hook it started; the remote does not have this commit yet: rerun push with --step-timeout <s> above ${seconds}`);
     const viaFlag = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '4']);
     expect(viaFlag.status, viaFlag.stdout).toBe(3);
     expect(lineOf(viaFlag.stdout, 'STOP')).toMatch(stopped('--step-timeout', 4));
@@ -158,7 +158,7 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
   });
 
   // Value: protects=a push the remote took before the limit is reported as pushed; fails_when=the stop claims a failure while the
-  //   remote holds the commit; why_new=review finding; seam=the ls-remote check after a timed-out push in pushOnce
+  //   remote holds the commit, or the branch gets no upstream; why_new=review finding; seam=the ls-remote check after a timed-out push in pushOnce
   test('push: a push the remote took before the limit counts as pushed', () => {
     const f = fx({ '.gstack/pregate.json': policyText() });
     ready(f);
@@ -168,6 +168,7 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     const r = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '6']);
     expect(r.status, r.stdout).toBe(0);
     expect(lineOf(r.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
+    expect(f.git('rev-parse', '--abbrev-ref', 'feat@{upstream}').stdout.trim()).toBe('origin/feat');
   });
 
   /** Steps 12-14.5 of a fixture ship: the reviewed tree, a micro bump and the docs snapshot finish reads. */

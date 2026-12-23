@@ -791,8 +791,11 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   const step = stepBudget(cwd, resolveBaseBranch(cwd, flag('--base')), flag('--step-timeout'));
   const p = await gitAsync(cwd, ['push', '-u', 'origin', branch], step.seconds * 1000);
   // The remote can take the update before the limit stops git, so the remote says whether it landed.
-  const landed = p.timedOut && git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 120_000).stdout.split(/\s/)[0] === local;
-  if (p.timedOut && !landed) return refuse(`git push ran past its ${step.seconds} s budget (${step.source}) and was stopped, with any pre-push hook it started: rerun push with --step-timeout <s> above ${step.seconds} (a repo sets its default with step_timeout_s; docs/pregate.md#step-timeout)`, 'PUSH_GIT_FAILED');
+  const now = p.timedOut ? git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 120_000) : null;
+  const landed = now?.stdout.split(/\s/)[0] === local;
+  // git was stopped before -u recorded the upstream, which gh pr create needs.
+  if (landed) { git(cwd, ['fetch', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]); git(cwd, ['branch', `--set-upstream-to=origin/${branch}`, branch]); }
+  if (p.timedOut && !landed) return refuse(`git push ran past its ${step.seconds} s budget (${step.source}) and was stopped, with any pre-push hook it started; ${now?.status === 0 ? 'the remote does not have this commit yet' : 'the remote could not be read, so the commit may be on it'}: rerun push with --step-timeout <s> above ${step.seconds} (a repo sets its default with step_timeout_s; docs/pregate.md#step-timeout)`, 'PUSH_GIT_FAILED');
   if (p.status !== 0 && !landed) {
     if (/^remote: error: GH007:|\[remote rejected\][^\n]*\(push declined due to email privacy restrictions\)/m.test(p.stderr)) return refuse(`GitHub refused the push (GH007): a commit carries the private email address your account blocks from command-line pushes. Set git config user.email to your GitHub noreply address (github.com/settings/emails), rewrite every commit that carries the private one (git rebase origin/${flag('--base') ?? '<base>'} --exec 'git commit --amend --reset-author --no-edit'), repeat Step 16, then push; a fetch and merge will not fix it`, 'PUSH_REJECTED');
     if (/^ ! \[rejected\][^\n]*\((?:non-fast-forward|fetch first)\)$/m.test(p.stderr)) return refuse('non-fast-forward: fetch and merge the remote under Step 3\'s conflict rules, run Steps 5-16, then push again; never force-push', 'PUSH_REJECTED');
