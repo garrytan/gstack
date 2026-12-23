@@ -584,6 +584,9 @@ const rowBranchIdOf = (r: Record<string, any>): string => (
     : (typeof r?.logged_branch_id === 'string' ? r.logged_branch_id.trim().toLowerCase() : '')
 );
 
+/** Whether a `via: ship` row is one readShipReviewRows can take open findings from. */
+export const isReadableShipRow = (r: Record<string, any>): boolean => !!rowCommitKey(r) && (['review', 'codex-review'].includes(r.skill) || hasExecutedShipVoiceProvenance(r));
+
 export function readShipReviewRows(
   reviewLogPath: string,
   opts: { dispatchedCommits?: ReadonlySet<string>; dispatchedTrees?: ReadonlySet<string>; stateRoot?: string; cwd?: string; base?: string; env?: Env; branchId?: string; targetHead?: string } = {},

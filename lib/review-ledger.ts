@@ -1104,8 +1104,8 @@ export const hasCleanMarker = (reader: string, output: string) => output.replace
  */
 const lacksVerdict = (reader: string, output: string, findings: readonly ReplyFinding[], render?: LedgerEvent): boolean =>
   !isRetiredReader(reader) && render?.verdict === 1 && parseVerdict(output).state !== 'valid' && !findings.some(blockingRow) && !saysNoFindings(output);
-/** A NO FINDINGS line, unless a count in the same reply isn't zero: then the line speaks for one part of the reply. */
-export const saysNoFindings = (output: string) => output.split('\n').some(l => NO_FINDINGS[1].test(l.trim())) && output.split(/REVIEW_VERDICT/i).slice(1).every(t => /^\W+blocking\W*0+(?!\d)/i.test(t));
+/** A NO FINDINGS line, unless a count in the same reply isn't zero or its last word is FINDINGS: then the line speaks for one part of the reply. */
+export const saysNoFindings = (output: string) => output.split('\n').some(l => NO_FINDINGS[1].test(l.trim())) && !/^\W*VERDICT\W+FINDINGS\b/im.test(output) && output.split(/REVIEW_VERDICT/i).slice(1).every(t => /^\W+blocking\W*0+(?!\d)/i.test(t));
 
 /**
  * collect: hash the raw output, append its findings to merged.jsonl and record both; a reply with no finding and no clean marker records

@@ -26,10 +26,10 @@ let n = 0, texts = '', logAs: string[] = [];
 /** A run folder with one review per entry: `red-team` is collected, and `added` is a reader from --extras whose reply is only saved. */
 function run(reviews: Array<{ pass: string; at?: string; tree?: string; red?: string; added?: string; audit?: true; top?: string }>, rows: Array<Record<string, unknown>> = [], late?: (dir: string) => void, cwd = REPO) {
   const dir = path.join(root, `run${++n}`), log = path.join(dir, 'reviews.jsonl');
-  const folders = reviews.flatMap(({ pass, at = '2026-01-01T00:00:00Z', tree = T1, red, added, audit, top = root }) => {
+  const folders = reviews.flatMap(({ pass, at = '2026-01-01T00:00:00Z', tree = T1, red, added, audit, top = REPO }) => {
     const out = path.join(dir, pass), ledger = path.join(out, 'review-ledger.jsonl'), reply = (name: string, text: string) => {
       const file = path.join(out, `${name}.md`);
-      fs.writeFileSync(file, `REVIEWED_TREE: ${tree} ${root}\n${text}`);
+      fs.writeFileSync(file, `REVIEWED_TREE: ${tree} ${top}\n${text}`);
       return file;
     };
     fs.mkdirSync(out, { recursive: true });
@@ -43,7 +43,7 @@ function run(reviews: Array<{ pass: string; at?: string; tree?: string; red?: st
     return audit ? [] : [{ out, ledger, head: '', tree, started_at: at }];
   });
   late?.(dir);
-  fs.writeFileSync(log, rows.map(r => `${JSON.stringify({ skill: 'review', via: 'ship', tree: T1, timestamp: '2026-01-02T00:00:00Z', ...r })}\n`).join(''));
+  fs.writeFileSync(log, rows.map(r => `${JSON.stringify({ skill: 'review', via: 'ship', tree: T1, commit: 'abcdef1', timestamp: '2026-01-02T00:00:00Z', ...r })}\n`).join(''));
   const open = unloggedFindings(folders, [log], cwd, root, {}, 'mine');
   texts = open.map(f => f.reported).join('\n');
   logAs = open.map(f => f.log_as.replace(`run${n}`, 'RUN'));
@@ -103,7 +103,35 @@ test('a row with no reader id names one finding at its line, not every one', () 
 test('a red team reply that was saved and never collected counts the way collect would count it', () => {
   const saved = (text: string) => run([{ pass: 'p1' }], [], dir => { fs.mkdirSync(path.join(dir, 'p1', 'out')); fs.writeFileSync(path.join(dir, 'p1', 'out', 'red-team.md'), text); });
   expect(saved('REVIEW_VERDICT: blocking=0\n\n[CRITICAL] worker.ts:1 — deletes every row\n')).toEqual(['worker.ts:1:p1/red-team#1']);
+  expect(saved('REVIEW_VERDICT: blocking=0\n\nThe worker at worker.ts:1 has a CRITICAL defect: it deletes every row.\n')).toEqual(['worker.ts:1:p1/red-team#1']);
   expect(saved('REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n')).toEqual([]);
+});
+
+test('a saved reply from another checkout counts without its text or place, and one is compared with the code its own reader was sent', () => {
+  const saved = (top: string, tree: string) => run([{ pass: 'p1' }], [], dir => {
+    const out = path.join(dir, 'p1', 'out', 'red-team.md');
+    fs.mkdirSync(path.dirname(out));
+    fs.writeFileSync(out, `REVIEWED_TREE: ${tree} ${top}\n${critical('export.ts:4')}`);
+    fs.writeFileSync(path.join(dir, 'p1', 'pass-manifest.json'), JSON.stringify({ readers: [{ reader: 'red-team', output: out, tree: `${T2} ${REPO}` }] }));
+  });
+  expect(saved(REPO, T2)).toEqual(['export.ts:4:p1/red-team#1']);
+  expect(texts).toContain(PRIVATE);
+  expect(saved(path.join(root, 'gone'), T2)).toEqual(['p1/red-team#1']);
+  expect(texts).not.toContain(PRIVATE);
+  expect(saved(REPO, T1)).toEqual([]);
+});
+
+test('two runs whose folders end in the same names keep their findings apart', () => {
+  const at = ['one', 'two'].map(name => path.join(root, name, 'run', 'p1')), log = path.join(root, 'same-names.jsonl');
+  const folders = at.map(out => ({ out, head: '', tree: T1 }));
+  for (const out of at) {
+    fs.mkdirSync(path.join(out, 'out'), { recursive: true });
+    fs.writeFileSync(path.join(out, 'out', 'red-team.md'), critical('export.ts:4', out));
+  }
+  const open = () => unloggedFindings(folders, [log], REPO, root, {}, 'mine').map(f => f.id);
+  expect(open()).toEqual(['export.ts:4:one/run/p1/red-team#1', 'export.ts:4:two/run/p1/red-team#1']);
+  fs.writeFileSync(log, `${JSON.stringify({ skill: 'review', via: 'ship', tree: T1, commit: 'abcdef1', timestamp: '2026-01-02T00:00:00Z', findings: [{ severity: 'CRITICAL', action: 'open', fingerprint: open()[0] }] })}\n`);
+  expect(open()).toEqual(['export.ts:4:two/run/p1/red-team#1']);
 });
 
 test('a row logged lower with an empty id still leaves the finding open', () => {
@@ -122,6 +150,9 @@ test('an added reader needs no count or line for a finding it calls critical, an
     expect([said, run([{ pass: 'p1', added: `## Privacy\n\n${said} ${PRIVATE}\n\n## Speed\n\nNO FINDINGS\n` }])]).toEqual([said, ['export.ts:4:p1/audit/old#1']]);
   for (const count of ['blocking=2 at=export.ts:1, export.ts:2', 'blocking: 2', 'blocking=0\nREVIEW_VERDICT: blocking=2'])
     expect([count, run([{ pass: 'p1', added: `REVIEW_VERDICT: ${count}\n\n1. ${PRIVATE}\n\n## Speed\n\nNO FINDINGS\n` }])]).toEqual([count, ['p1/audit/old/unread']]);
+  for (const count of ['**REVIEW_VERDICT**: blocking=2', '```\nREVIEW_VERDICT: blocking=2\n```', 'REVIEW_VERDICT: blocking=1 at=export.ts:4\n\nThe CRITICAL issue at export.ts:4 loses data.\nThe earlier CRITICAL problem at export.ts:8 was fixed.'])
+    expect([count, run([{ pass: 'p1', added: `${count}\n\n1. ${PRIVATE}\n` }])]).toEqual([count, ['p1/audit/old/unread']]);
+  expect(run([{ pass: 'p1', added: `[CRITICAL] export.ts:4 — ${PRIVATE}; tests for P0: 0\n` }])).toEqual(['export.ts:4:p1/audit/old#1']);
   expect(run([{ pass: 'p1', added: 'REVIEW_VERDICT: blocking: 0\n\nNO FINDINGS\n' }])).toEqual([]);
 });
 
@@ -162,6 +193,8 @@ test('only a review row of this branch, logged after the review began, answers a
   expect(run(added, [{ findings: at }])).toEqual([]);
   expect(run(added, [{ findings: at, timestamp: '2025-12-31T00:00:00Z' }])).toEqual(['export.ts:4:p1/audit/old#1']);
   expect(run(added, [{ findings: at, skill: 'plan-eng-review' }])).toEqual(['export.ts:4:p1/audit/old#1']);
+  expect(run(added, [{ findings: at, commit: undefined }])).toEqual(['export.ts:4:p1/audit/old#1']);
+  expect(run(added, [{ findings: at, skill: 'adversarial-review' }])).toEqual(['export.ts:4:p1/audit/old#1']);
   const row = (branch: string) => [{ logged_branch_id: branch, findings: [logged('p1/red-team#1')] }];
   expect(run([{ pass: 'p1', red: critical('export.ts:4') }], row('mine'))).toEqual([]);
   expect(run([{ pass: 'p1', red: critical('export.ts:4') }], row('other'))).toEqual(['export.ts:4:p1/red-team#1']);
@@ -173,7 +206,7 @@ test('files gstack cannot read leave the review open', () => {
 });
 
 test('a reply that gives its problems only in sentences is no review, now or when an older gstack took it as one', () => {
-  for (const [name, aside] of [['alone', ''], ['confident', 'High confidence.\n\n'], ['minor', 'Low: the name in worker.ts:1 is unclear.\n\n'], ['part', 'REVIEW_VERDICT: blocking=2 at=export.ts:1, export.ts:2\n\n## Speed\n\nNO FINDINGS\n\n']] as const) {
+  for (const [name, aside] of [['alone', ''], ['confident', 'High confidence.\n\n'], ['minor', 'Low: the name in worker.ts:1 is unclear.\n\n'], ['part', 'REVIEW_VERDICT: blocking=2 at=export.ts:1, export.ts:2\n\n## Speed\n\nNO FINDINGS\n\n'], ['verdict', '## Speed\n\nNO FINDINGS\n\nVERDICT: FINDINGS\n\n']] as const) {
     const dir = path.join(root, name), ledger = path.join(dir, 'review-ledger.jsonl'), merged = path.join(dir, 'merged.jsonl'), file = path.join(dir, 'voice.md');
     const render = { event: 'rendered', reader: 'outside-voice', role: 'outside-voice', sha256: 'x', verdict: 1, tree: `${T1} ${root}` };
     const text = `REVIEWED_TREE: ${T1} ${root}\nThere are two blocking problems: it ${PRIVATE} and deletes the originals.\n\n${aside}Recommendation: fix it first\n`;
