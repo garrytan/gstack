@@ -89,9 +89,27 @@ function readRegistry(): string[] {
   }
 }
 
-function writeRegistry(list: string[]): void {
-  fs.mkdirSync(path.dirname(registryPath()), { recursive: true });
-  atomicWriteSync(registryPath(), JSON.stringify([...new Set(list)].sort(), null, 2) + '\n');
+/**
+ * Every project shares the registry, and a lost entry sets a real profile aside,
+ * so one process changes it at a time. The lock is held for a read and a write;
+ * one older than 5 seconds was left by a process that died.
+ */
+function updateRegistry(change: (list: string[]) => string[]): void {
+  const lock = `${registryPath()}.lock`;
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  for (;;) {
+    try { fs.mkdirSync(lock); break; } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+    const held = fs.statSync(lock, { throwIfNoEntry: false });
+    if (held && Math.abs(Date.now() - held.mtimeMs) > 5_000) fs.rmSync(lock, { recursive: true, force: true });
+    else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+  try {
+    atomicWriteSync(registryPath(), JSON.stringify([...new Set(change(readRegistry()))].sort(), null, 2) + '\n');
+  } finally {
+    fs.rmSync(lock, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -113,7 +131,7 @@ export function claimProfile(profileDir: string, log: (msg: string) => void = co
     fs.renameSync(profileDir, aside);
     log(`[browse] This folder already had a browser profile that isn't on gstack's list of profiles it made on this machine, so it isn't used. It's now at ${aside}. If it's yours, for example because you moved this project, get your logins back: close this browser, delete ${profileDir}, and rename ${aside} to ${profileDir}.`);
   }
-  writeRegistry([...known, here]);
+  updateRegistry(list => [...list, here]);
   return false;
 }
 
@@ -226,7 +244,7 @@ export function runProfilesCommand(args: string[], out: (line: string) => void =
       freed += bytes;
       out(`removed ${dir} (${formatBytes(bytes)}, idle ${Math.floor(idleDays)}d)`);
     }
-    writeRegistry(readRegistry().filter(p => !gone.has(p)));
+    updateRegistry(list => list.filter(p => !gone.has(p)));
     out(`Pruned profiles idle for ${days}+ days; freed ${formatBytes(freed)}. Profiles in use are never removed. The old shared profile (${legacy}) is left alone.`);
     return 0;
   }

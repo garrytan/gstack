@@ -354,6 +354,21 @@ describe.skipIf(process.platform === 'win32')('Chromium profile isolation (#2817
     expect(fs.lstatSync(projectProfile).isDirectory()).toBe(true);
   }, 60_000);
 
+  test('projects that start at the same time all stay on the list, and a lock left by a dead process is cleared', async () => {
+    fs.writeFileSync(registry, '[]');
+    fs.mkdirSync(`${registry}.lock`);
+    fs.utimesSync(`${registry}.lock`, new Date(0), new Date(0));
+    const source = path.resolve(import.meta.dir, '../src/chromium-profiles.ts');
+    const script = `import { claimProfile } from ${JSON.stringify(source)};
+      for (let i = 0; i < 25; i++) claimProfile(${JSON.stringify(scratch)} + '/many/' + process.argv[1] + '-' + i);`;
+    const starts = Array.from({ length: 6 }, (_, n) => Bun.spawn([process.execPath, '-e', script, String(n)], { env, stdout: 'ignore', stderr: 'pipe' }));
+    children.push(...starts);
+    expect(await Promise.all(starts.map(p => p.exited))).toEqual([0, 0, 0, 0, 0, 0]);
+
+    expect(JSON.parse(fs.readFileSync(registry, 'utf-8'))).toHaveLength(150);
+    expect(fs.existsSync(`${registry}.lock`)).toBe(false);
+  }, 60_000);
+
   test('an extensions profile gstack has no record of is set aside, and the user is told', async () => {
     const extensions = path.join(path.dirname(projectProfile), 'extensions', 'chromium-profile');
     fs.mkdirSync(extensions, { recursive: true });
