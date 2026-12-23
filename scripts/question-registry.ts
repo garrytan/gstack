@@ -563,7 +563,7 @@ export const QUESTIONS = {
   },
 
   // -----------------------------------------------------------------------
-  // /autoplan — sequential auto-review
+  // /autoplan — the approval step
   // -----------------------------------------------------------------------
   'autoplan-taste-decision': {
     id: 'autoplan-taste-decision',
@@ -579,7 +579,7 @@ export const QUESTIONS = {
     category: 'approval',
     door_type: 'one-way',
     options: ['accept', 'reject', 'revise'],
-    description: "Both models agree your direction should change — accept, reject, or revise the plan?",
+    description: "A reviewer you asked for says your direction should change — accept, reject, or revise the plan?",
   },
 } as const satisfies Record<string, QuestionDef>;
 

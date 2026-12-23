@@ -94,7 +94,7 @@ describe('paid CI coordination stays off the eval image', () => {
       expect(checkout.with?.['persist-credentials']).toBe(false);
       if (name === 'evals.yml') expect(checkout.with?.['fetch-depth']).toBe(0);
       const setup = planner.steps.find(step => step.uses?.startsWith('oven-sh/setup-bun@'))!;
-      expect(setup.with?.['bun-version']).toBe('1.4.2');
+      expect(setup.with?.['bun-version']).toBe('1.4.4');
       expect(JSON.stringify(planner)).not.toMatch(/secrets\.|restore-deps|bun install|bun run build/);
       expect(planner.steps.find(step => step.run?.includes('--emit-plan'))?.run).toContain('bun --no-install run');
     });
@@ -197,7 +197,7 @@ describe('paid CI coordination stays off the eval image', () => {
   test('lightweight coordinator, image, canary, report and comment jobs use ubuntu-24.04 across paid workflows, except the two that run on every pull request', () => {
     const expected: Record<string, string[]> = {
       'evals.yml': ['build-image', 'route', 'readiness', 'readiness-comment', 'recover-receipts', 'screen-summary', 'plan-slices', 'rerun-plan', 'slices-report', 'train-check', 'slices-comment'],
-      'evals-periodic.yml': ['build-image', 'plan-slices', 'schema-canary', 'report', 'redispatch'],
+      'evals-periodic.yml': ['build-image', 'plan-slices', 'report', 'redispatch'],
       'evals-marathon.yml': ['build-image', 'plan-slices', 'report'],
     };
     for (const [file, jobNames] of Object.entries(expected)) {

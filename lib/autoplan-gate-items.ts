@@ -25,7 +25,7 @@ import { isAuthoritativeForChannel, validateApprovalSchemaVersion } from './lab-
 import { readVersionedSlugCache, sanitizeSlug } from './bin-context';
 import { cutDrops, cutQuote, droppedAsk, isFirstVersion, parseCuts, parseDayOne, parseOwnerWords, quoteGaps, quoteWhen, wordKey, type CheckedQuote, type DayOneTable, type DroppedAsk, type OwnerQuote, type OwnerWordsSection } from './autoplan-owner-text';
 import { SETTLEABLE_CHANGES } from './autoplan-reconcile';
-import { readDecisions, readJournal, type RunState } from './autoplan-state';
+import { appliesWithoutRereview, readDecisions, readJournal, type RunState } from './autoplan-state';
 import { agentWords } from './gate-list';
 import { resolveStateRoot } from './state-root';
 import type { GateItem } from './gate-list';
@@ -36,7 +36,7 @@ export type ChallengeRow = FindingRow & { user_challenge?: boolean; changes?: st
 export type NewItem = Omit<GateItem, 'id'> & { idKind: 'd' | 'uc'; key: string; basis?: string };
 export interface GateOwnerWords { status: OwnerWordsSection['status']; quotes: Array<CheckedQuote & { verified: boolean }>; reason?: string; fix?: string }
 /** `verified`: quotes whose words are in a recorded owner reply; `ruled`: ruled-out lines whose ruling is (GST-3646). */
-export interface OwnerContext { words: OwnerWordsSection; verified: Set<number>; ruled: Set<number>; dayOne: DayOneTable; cuts: string[]; app: boolean; lean: boolean; firstVersion: boolean }
+export interface OwnerContext { words: OwnerWordsSection; verified: Set<number>; ruled: Set<number>; dayOne: DayOneTable; cuts: string[]; app: boolean; noRereview: boolean; firstVersion: boolean }
 
 /**
  * The owner's words in this repository's approvals record for the branch checked out at `cwd` (lib/approval-record.ts
@@ -145,7 +145,7 @@ export function ownerContext(state: RunState, recorded: Array<string | OwnerRepl
     return key.trim().split(/\s+/).length >= 3 && !wordKey(q.text).includes(key) && cited.length === 1 && wordKey(cited[0]!.text).includes(key);
   };
   const ruled = new Set(words.quotes.filter(ruledBy).map(q => q.n));
-  return { words, verified, ruled, dayOne: parseDayOne(text), cuts: parseCuts(text), app: !!state.scope?.ui, lean: Boolean(state.lean && state.crossfire?.size_risk !== 'high_risk_irreversible'),
+  return { words, verified, ruled, dayOne: parseDayOne(text), cuts: parseCuts(text), app: !!state.scope?.ui, noRereview: appliesWithoutRereview(state),
     firstVersion: isFirstVersion(text, !!state.scope?.first_version) };
 }
 
@@ -168,7 +168,7 @@ export const directionIsOwners = (ctx: OwnerContext, rows: Array<ChallengeRow | 
 
 /** What choosing the reviewer's change costs, as revise actually discharges it (lib/autoplan-revise.ts). */
 export function proposalCost(ctx: OwnerContext, phase: string, changes: string): string {
-  if (ctx.lean) return 'a applies without re-review (lean run: one gate revision)';
+  if (ctx.noRereview) return 'a edits the plan; no model reads the edit';
   if (SETTLEABLE_CHANGES.includes(changes)) return 'a is settled with revise --settle: no plan edit, no re-review';
   return `a reopens ${phase}${phase === 'eng' ? '' : ' and eng'} once the plan is revised`;
 }
@@ -227,7 +227,7 @@ export function confirmDirectionItem(challenges: string[]): NewItem {
  */
 export function dayOneItems(ctx: OwnerContext, narrowed: ChallengeRow[] = []): NewItem[] {
   const items: NewItem[] = [];
-  const reopen = ctx.lean ? 'applies without re-review (lean run)' : 'reopens ceo and eng once the plan is revised';
+  const reopen = ctx.noRereview ? 'edits the plan; no model reads the edit' : 'reopens ceo and eng once the plan is revised';
   if (ctx.firstVersion && ctx.words.status === 'none') {
     items.push({ idKind: 'uc', key: 'owner-words', basis: 'owner-words', kind: 'approval', recommended: 'a', item_class: 'owner_words', changes: 'scope', cost: `a ${reopen}`,
       title: 'This is a first version, but the plan quotes none of your messages that ask for it',

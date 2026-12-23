@@ -55,6 +55,14 @@ export const MERGED_CONFIG_KEYS: Record<string, readonly string[]> = {
 };
 
 /** Same parse as `gstack-config get`: last `^key:` line wins, value trimmed, empty = unset. */
+export function parseConfigKey(yaml: string, key: string): string | null {
+  let value: string | null = null;
+  for (const line of yaml.split('\n')) {
+    if (line.startsWith(`${key}:`)) value = line.slice(key.length + 1).trim();
+  }
+  return value ? value : null;
+}
+
 export function readKeyFromRoot(root: string, key: string): string | null {
   let yaml: string;
   try {
@@ -62,11 +70,7 @@ export function readKeyFromRoot(root: string, key: string): string | null {
   } catch {
     return null;
   }
-  let value: string | null = null;
-  for (const line of yaml.split('\n')) {
-    if (line.startsWith(`${key}:`)) value = line.slice(key.length + 1).trim();
-  }
-  return value ? value : null;
+  return parseConfigKey(yaml, key);
 }
 
 export interface ConfigKeyReading {

@@ -126,9 +126,10 @@ describe('the build receipt decides the outcome in code (T17, T18, T8, T12)', ()
     expect(() => parseInventory(JSON.stringify({ version: 1, within: 'main', states: [{ name: 'confirm', mode: 'screenshot', steps: 'click' }] }))).toThrow('at least one url state');
   });
 
-  test('round 3 ends editing: open after round 3 is reported open, and a fourth round is refused', () => {
+  test('rounds are recorded, never limited: open after round 3 is open, and round 12 is accepted', () => {
     expect(run({ rounds: 3, lint: lintJson('open', allMeasured(), [finding('copy-flush-under-list')]) }).line).toContain('DESIGN_BUILD: open code=OPEN');
-    expect(() => run({ rounds: 4 })).toThrow('--rounds 4 is outside 0 to 3');
+    expect(run({ rounds: 12 }).line).toContain('rounds=12');
+    expect(() => run({ rounds: -1 })).toThrow('--rounds -1 is not a whole number of 0 or more');
   });
 });
 
@@ -317,8 +318,8 @@ describe('the bin: one line, exit codes, and a dirty tree left as it was (T17, T
     expect(rc.stdout).toMatch(new RegExp(`^DESIGN_BUILD: clean code=OK linted=1/1 .* receipt=${path.join(work, 'state', 'projects')}/[^/]+/designs/design-build-[0-9a-f]{12}-[0-9a-f]{12}/receipt\\.json\n$`));
     const file = /receipt=(\S+)/.exec(rc.stdout)![1]!;
     expect(sh(['check', '--inventory', inv, '--receipt', file]).stdout).toBe(rc.stdout);
-    const fourth = sh(['receipt', '--inventory', inv, '--run-dir', runDir, '--rounds', '4']);
-    expect([fourth.status, fourth.stderr.trim()]).toEqual([3, 'gstack-design-build: ROUNDS: --rounds 4 is outside 0 to 3 | fix: the loop stops editing after round 3; report the open list instead of a fourth round']);
+    const bad = sh(['receipt', '--inventory', inv, '--run-dir', runDir, '--rounds', '1.5']);
+    expect([bad.status, bad.stderr.trim()]).toEqual([3, 'gstack-design-build: ROUNDS: --rounds 1.5 is not a whole number of 0 or more | fix: pass how many rounds you edited in']);
     expect({ status: git(repo, 'status', '--porcelain'), css: fs.readFileSync(path.join(repo, 'src', 'app.css'), 'utf8'), stash: git(repo, 'stash', 'list'), log: git(repo, 'log', '--oneline') }).toEqual(before);
     fs.appendFileSync(path.join(repo, 'src', 'access.ts'), '// edited after the receipt\n');
     const stale = sh(['check', '--inventory', inv, '--receipt', file]);

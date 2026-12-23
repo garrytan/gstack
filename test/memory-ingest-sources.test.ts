@@ -5,7 +5,7 @@
  * federated source, and stay on the machine when the brain is remote.
  */
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { spawnSync } from "child_process";
@@ -57,6 +57,103 @@ describe("memory ingest: per-repository transcript sources (A4)", () => {
   const sessions = () => JSON.parse(readFileSync(join(gstackHome, ".transcript-ingest-state.json"), "utf8")).sessions;
   const calls = (): string[][] => existsSync(brain.callLog) ? readFileSync(brain.callLog, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
   const fakeBrain = () => JSON.parse(readFileSync(brain.brainFile, "utf8"));
+
+  describe("sessions with no repository on a remote brain marked personal", () => {
+    const own = "gstack-transcripts-unattributed";
+    const usePostgres = () => {
+      mkdirSync(join(home, ".gbrain"), { recursive: true });
+      writeFileSync(join(home, ".gbrain", "config.json"), JSON.stringify({ engine: "postgres", database_url: "postgresql://owner@db.example.invalid/brain" }));
+      const mark = run(["--bulk", "--include-unattributed"]).stderr.match(/set (brain_trust_policy@[0-9a-f]+) personal/)![1]!;
+      expect(spawnSync("bash", [join(SCRIPT, "..", "gstack-config"), "set", mark, "personal"], { env: { ...env, PATH: process.env.PATH! }, timeout: 30_000 }).status).toBe(0);
+    };
+    const seed = (federated: boolean, extra = {}) => writeFileSync(brain.brainFile, JSON.stringify({ sources: { default: { federated: true }, [own]: { federated, ...extra } }, pages: {} }));
+
+    it("stay local while other searches include their own source", () => {
+      session("private", home);
+      usePostgres();
+      seed(true);
+      expect(run(["--bulk", "--include-unattributed"]).stderr).toContain(`gbrain sources unfederate ${own}`);
+      expect(Object.keys(fakeBrain().pages[own] ?? {})).toEqual([]);
+      seed(false);
+      expect(run(["--bulk", "--include-unattributed"]).status).toBe(0);
+      expect(Object.keys(fakeBrain().pages[own])).toHaveLength(1);
+    }, 60_000);
+
+    it("stay local whatever else is in the batch", () => {
+      const paths = ["aaa", "mmm", "zzz"].map((name) => { mkdirSync(join(home, name)); return session(`${name}0000001`, join(home, name)); });
+      expect(run(["--bulk", "--include-unattributed"]).status).toBe(0);
+      for (const name of ["aaa", "zzz"]) for (const args of [["init", "-q", join(home, name)], ["-C", join(home, name), "remote", "add", "origin", `https://github.com/acme/${name}.git`]]) spawnSync("git", args, { env, timeout: 10_000 });
+      for (const path of paths) writeFileSync(path, readFileSync(path, "utf8") + JSON.stringify({ type: "user", message: { role: "user", content: "more" }, timestamp: new Date().toISOString() }) + "\n");
+      usePostgres();
+      seed(true);
+      expect(run(["--bulk", "--include-unattributed"]).stderr).toContain(`gbrain sources unfederate ${own}`);
+      expect(Object.keys(fakeBrain().pages[own] ?? {})).toEqual([]);
+    }, 60_000);
+
+    it("stay local when a saved import resumes without naming them", () => {
+      session("private", home);
+      usePostgres();
+      seed(false);
+      env.FAKE_COPY_STAGE = join(gstackHome, `.staging-ingest-saved-src-${own}`);
+      expect(run(["--bulk", "--include-unattributed"]).status).toBe(0);
+      const saved = join(home, "saved");
+      cpSync(env.FAKE_COPY_STAGE, saved, { recursive: true });
+      env.GSTACK_INGEST_RESUME_DIR = env.FAKE_COPY_STAGE;
+      delete env.FAKE_COPY_STAGE;
+      session("tool000000001", repo("tool"));
+      const resume = () => {
+        cpSync(saved, env.GSTACK_INGEST_RESUME_DIR!, { recursive: true });
+        return run(["--bulk"]).stderr;
+      };
+      seed(true);
+      expect(resume()).toContain(`gbrain sources unfederate ${own}`);
+      expect(Object.keys(fakeBrain().pages[own] ?? {})).toEqual([]);
+      seed(false);
+      resume();
+      expect(Object.keys(fakeBrain().pages[own])).toHaveLength(1);
+    }, 60_000);
+
+    it("stay local when gbrain cannot list its sources, even with a usable checkout", () => {
+      env.FAKE_MANAGED = "1";
+      session("private", home);
+      expect(run(["--bulk", "--include-unattributed"]).status).toBe(0);
+      session("private2", home);
+      usePostgres();
+      const before = fakeBrain();
+      before.sources[own].federated = true;
+      writeFileSync(brain.brainFile, JSON.stringify(before));
+      env.FAKE_LIST_FAILS = "1";
+      expect(run(["--bulk", "--include-unattributed"]).stderr).toContain(`gbrain did not list source ${own}`);
+      expect(Object.keys(fakeBrain().pages[own])).toHaveLength(1);
+      delete env.FAKE_LIST_FAILS;
+      for (const answer of ["{}", '{"sources":[]}']) {
+        env.FAKE_LIST = answer;
+        expect(run(["--bulk", "--include-unattributed"]).stderr).toContain(`gbrain did not list source ${own}`);
+      }
+      expect(Object.keys(fakeBrain().pages[own])).toHaveLength(1);
+    }, 60_000);
+
+    it("stay local when their source turns out to be shared once it is bound", () => {
+      env.FAKE_MANAGED = "1";
+      session("private", home);
+      usePostgres();
+      seed(true);
+      env.FAKE_LIST = '{"sources":[]}';
+      expect(run(["--bulk", "--include-unattributed"]).stderr).toContain(`gbrain did not list source ${own}`);
+      delete env.FAKE_LIST;
+      for (const nth of ["1", "2", "3"]) {
+        seed(false);
+        rmSync(brain.callLog, { force: true });
+        env.FAKE_SHARED_FROM = nth;
+        expect(run(["--bulk", "--include-unattributed"]).stderr, `shared before list ${nth}`).toContain(`gbrain sources unfederate ${own}`);
+        expect(Object.keys(fakeBrain().pages[own] ?? {})).toEqual([]);
+      }
+      delete env.FAKE_SHARED_FROM;
+      seed(false);
+      expect(run(["--bulk", "--include-unattributed"]).status).toBe(0);
+      expect(Object.keys(fakeBrain().pages[own])).toHaveLength(1);
+    }, 60_000);
+  });
 
   it("a bulk run across three repositories registers three non-federated sources and imports each one sequentially", () => {
     const paths = ["alpha", "beta", "gamma"].map((n) => session(`${n}00000000001`, repo(n)));

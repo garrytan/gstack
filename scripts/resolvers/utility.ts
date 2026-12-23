@@ -1,7 +1,7 @@
 import type { TemplateContext } from './types';
 import { asideReplBin } from './aside';
 import { CODEX_MODEL_CONFIG_FLAG, CODEX_REVIEW_MODEL_CONFIG_FLAG, CODEX_WEB_SEARCH_FLAG } from './constants';
-import { CLAUDE_CAPTURE_EVAL_MODEL } from '../../lib/eval-model';
+import { newestModel } from '../../lib/model-families';
 
 /**
  * {{CODEX_WEB_SEARCH_FLAG}} — the non-deprecated codex web-search flag
@@ -26,7 +26,7 @@ export function generateCodexReviewModelConfigFlag(_ctx: TemplateContext): strin
 }
 
 export function generateClaudeModelFlag(_ctx: TemplateContext): string {
-  return `--model "\${GSTACK_CLAUDE_MODEL:-${CLAUDE_CAPTURE_EVAL_MODEL}}"`;
+  return `--model "\${GSTACK_CLAUDE_MODEL:-${newestModel('opus')}}"`;
 }
 
 export function generateSlugEval(ctx: TemplateContext): string {

@@ -4,12 +4,20 @@
 # references it through the Codex runtime root (${CODEX_HOME}/skills/gstack,
 # whose hosts/codex/hooks links here), so pwd -P finds the checkout.
 #
-# FAIL-CLOSED WHEN UNAVAILABLE: exits 0, and if bun or the hook script is
-# missing, crashes, or prints invalid output while destructive_guard is on,
+# NO BUN ON PATH: bin/gstack-guard-fallback.sh looks for another Bun, then runs
+# check-careful.sh from the shell when nobody is there to answer.
+#
+# FAIL-CLOSED WHEN UNAVAILABLE: exits 0, and if neither can run, or the hook
+# script is missing, crashes, or prints invalid output while destructive_guard is on,
 # emits Codex's ask-equivalent deny interactively or a hard fail-closed deny
 # in unattended, headless, or spawned sessions.
 set +e
-unset BASH_ENV
+# In POSIX mode a sourced file that is missing or cut off ends bash with no
+# decision, and the host then runs the command.
+set +o posix
+unset BASH_ENV POSIXLY_CORRECT
+SECONDS=0
+_gstack_guard_no_bun=0
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 _gstack_switch_is_off() {
   local _v="$1"
@@ -68,7 +76,10 @@ _gstack_codex_guard_fail_closed() {
   [ -n "$_kind" ] || _kind="$(_gstack_env_session_kind)"
   case "$_kind" in
     headless|unattended|spawned)
-      _msg="[careful] Destructive-command check failed to start; could not verify this command. Blocked in this $_kind session because the destructive-command guard is unavailable."
+      if [ "$_gstack_guard_no_bun" -eq 1 ] && gstack_guard_shell_check "$HERE_POSIX/../../.." "$_kind" codex; then
+        exit 0
+      fi
+      _msg="[careful] Destructive-command check failed to start; could not verify this command. Blocked in this $_kind session because the destructive-command guard is unavailable. To fix it, whoever runs this session can put Bun on PATH or run ./setup again, or turn this check off with gstack-config set destructive_guard off."
       printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$_msg"
       ;;
     *)
@@ -96,8 +107,23 @@ if [ ! -f "$HERE_POSIX/codex-destructive-guard-hook.ts" ] || [ ! -r "$HERE_POSIX
 fi
 HERE="$HERE_POSIX"
 case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then HERE="$(cygpath -m "$HERE")"; fi ;; esac
-_rc=0
-_out="$(GSTACK_HOOK_HOST=codex GSTACK_GUARD_WRAPPER=1 bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts")" || _rc=$?
+_rc=127
+if command -v bun >/dev/null 2>&1; then
+  _rc=0
+  _out="$(GSTACK_HOOK_HOST=codex GSTACK_GUARD_WRAPPER=1 bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts")" || _rc=$?
+fi
+_fallback="$HERE_POSIX/../../../bin/gstack-guard-fallback.sh"
+# shellcheck source=../../../bin/gstack-guard-fallback.sh
+if [ "$_rc" -ne 0 ] && [ -f "$_fallback" ] && . "$_fallback" 2>/dev/null && ! gstack_guard_bun_starts bun; then
+  if gstack_guard_find_bun "$HERE_POSIX/../../.."; then
+    export GSTACK_GUARD_WRAPPER=1 GSTACK_HOOK_HOST=codex
+    _rc=0
+    gstack_guard_timed "$GSTACK_GUARD_DEADLINE" "$_gstack_guard_bun" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts" || _rc=$?
+    _out="$_gstack_guard_out"
+  else
+    _gstack_guard_no_bun=1
+  fi
+fi
 if [ "$_rc" -ne 0 ]; then
   _gstack_codex_guard_fail_closed
 fi

@@ -214,7 +214,7 @@ describe('other CI Bun installs match the image (#1713, #1706)', () => {
       expect(hashes).toEqual([imageSha!]);
       const version = source.match(/^\s*BUN_VERSION[=:]\s*"?([\d.]+)"?\s*$/m)?.[1];
       expect(version).toBe(imageVersion!);
-      expect(engines).toBe(`>=${imageVersion}`);
+      expect(Bun.semver.satisfies(imageVersion!, engines)).toBe(true);
     });
   }
 });

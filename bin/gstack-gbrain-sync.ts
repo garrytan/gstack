@@ -60,9 +60,10 @@ import { redactFindingSpans } from "../lib/redact-engine";
 import { bunIsolationArgs } from "../lib/bun-isolation";
 import { dbUnreachableReason, localEngineStatus, localEngineStatusDetail, type LocalEngineStatus } from "../lib/gbrain-local-status";
 import { buildGbrainEnv, spawnGbrain, spawnGbrainAsync, execGbrainJson, NEEDS_SHELL_ON_WINDOWS, bashScriptInvocation } from "../lib/gbrain-exec";
-import { repoPolicyTier as sharedRepoPolicyTier } from "../lib/gbrain-repo-policy-client";
+import { repoPolicyTierBatch } from "../lib/gbrain-repo-policy-client";
 import { checkOwnedStagingDir } from "../lib/staging-guard";
 import { resolveStateRoot } from "../lib/state-root";
+import { isKeptOut, originLimit } from "../lib/code-intelligence/selection";
 import type { TranscriptConsent } from "./gstack-memory-ingest";
 import {
   describeTranscriptPolicy,
@@ -115,6 +116,8 @@ interface CodeStageDetail {
     | "refused-reclone"
     | "refused-egress-receipt"
     | "skipped-policy-read-only"
+    | "skipped-kept-out"
+    | "refused-kept-out-unreadable"
     | "refused-policy-deny"
     | "refused-policy-unreadable";
 }
@@ -1367,7 +1370,9 @@ function warnProbeTimeout(stage: "code" | "memory" | "embed" | "dream"): void {
  * but says so, instead of the misleading "store could not be read".
  */
 export function repoPolicyTier(url: string | null): "read-write" | "read-only" | "deny" | "unset" | "error" {
-  const res = sharedRepoPolicyTier(url, process.env);
+  // The batch lookup: the single one replaces a damaged store with an empty one, which would lift every deny.
+  const res = url ? repoPolicyTierBatch([url], process.env).get(url) : undefined;
+  if (!res) return "unset";
   if (res.error === "spawn-failed") {
     process.stderr.write(
       "[gstack-gbrain-sync] the repo-policy helper could not be spawned (bash missing from PATH?) — " +
@@ -1596,8 +1601,17 @@ async function runCodeImport(args: CliArgs, previous?: SyncState): Promise<Stage
 
   // Per-repo trust tier — checked BEFORE the dry-run branch so previews report
   // the refusal honestly instead of claiming they would sync.
-  const policyUrl = originUrl();
-  const tier = repoPolicyTier(policyUrl);
+  let policyUrl = originUrl();
+  let tier: ReturnType<typeof repoPolicyTier>;
+  try {
+    const limited = originLimit(root); // any URL of the origin can carry the policy
+    policyUrl = limited?.url ?? policyUrl;
+    const own = repoPolicyTier(policyUrl);
+    tier = limited?.limit ?? own; // one URL alone can look fine when another can't be read
+  } catch {
+    tier = "error";
+  }
+  const shownUrl = policyUrl?.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1"); // no login: this is printed and saved
   if (tier === "read-only") {
     // Honoring an explicit user setting (search allowed, page writes never) is
     // a clean skip, not a stage failure — code ingest writes pages.
@@ -1606,13 +1620,13 @@ async function runCodeImport(args: CliArgs, previous?: SyncState): Promise<Stage
       ran: false,
       ok: true,
       duration_ms: Date.now() - t0,
-      summary: `skipped — repo policy is read-only for ${policyUrl} (code ingest writes pages). Change with: gstack-gbrain-repo-policy set ${policyUrl} read-write`,
+      summary: `skipped — repo policy is read-only for ${shownUrl} (code ingest writes pages). Change with: gstack-gbrain-repo-policy set ${shownUrl} read-write`,
       detail: { source_id: sourceId, source_path: root, status: "skipped-policy-read-only" },
     };
   }
   if (tier === "deny" || tier === "error") {
     const why = tier === "deny"
-      ? `repo policy is deny for ${policyUrl} — no gbrain ingest for this repo. Change with: gstack-gbrain-repo-policy set ${policyUrl} read-write`
+      ? `repo policy is deny for ${shownUrl} — no gbrain ingest for this repo. Change with: gstack-gbrain-repo-policy set ${shownUrl} read-write`
       : "repo policy store exists but could not be read (gstack-gbrain-repo-policy get failed) — refusing ingest rather than bypassing a set policy";
     return {
       name: "code",
@@ -1621,6 +1635,30 @@ async function runCodeImport(args: CliArgs, previous?: SyncState): Promise<Stage
       duration_ms: Date.now() - t0,
       summary: `refused: ${why}`,
       detail: { source_id: sourceId, source_path: root, status: tier === "deny" ? "refused-policy-deny" : "refused-policy-unreadable" },
+    };
+  }
+
+  let keptOut: boolean;
+  try {
+    keptOut = isKeptOut(root);
+  } catch (err) {
+    return {
+      name: "code",
+      ran: true,
+      ok: false,
+      duration_ms: Date.now() - t0,
+      summary: `refused: could not check whether you marked this repository "no" (${err instanceof Error ? err.message : err})`,
+      detail: { source_id: sourceId, source_path: root, status: "refused-kept-out-unreadable" },
+    };
+  }
+  if (keptOut) {
+    return {
+      name: "code",
+      ran: false,
+      ok: true,
+      duration_ms: Date.now() - t0,
+      summary: `skipped — you marked this repository "no". Change with: gstack-code-intelligence consent '${root}' yes`,
+      detail: { source_id: sourceId, source_path: root, status: "skipped-kept-out" },
     };
   }
 

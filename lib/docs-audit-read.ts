@@ -2,7 +2,7 @@
  * The scoped read of a Step 14.5 docs-audit edit to a doc the reviewers read (GST-3532, gbrain#10059). Write's docs-audit
  * exception (lib/ship-receipt-depth.ts writeExcludeBinds) binds docs the exclusion hides or keeps because code names them; a doc
  * the review keeps for its own content (a gate path, gate tags, agent prose or a secret line) was read by the reviewers, so its
- * edit after the review needs a reader too. Instead of another review round, which the round cap forbids, one scoped reader reads
+ * edit after the review needs a reader too. Instead of another review round, one scoped reader reads
  * a packet of that audit change, the way carry's scoped review reads spliced hunks; it is not a review round under R51. Its clean
  * record, bound to the head and the packet, binds into the receipt as `docs_audit_read`. A finding, another head or packet, or an
  * edit over BOUNDED_LINES lines still refuses.

@@ -437,7 +437,8 @@ held.
 Garry, 2026-11-21: "Is Gstack this week significantly better than last week?" Every Friday at 22:00 UTC,
 gstack-evals starts measuring the release candidate against `stable` and against no gstack. The run finishes around
 05:30 UTC Saturday, so its record is out before that day's 14:00 UTC daily check and Monday's regular cut. The candidate is the newest
-commit this tool reads as green and gated. The run uses 130 real Python bug fixes with Claude Opus 5.5 in Claude Code.
+commit this tool reads as green and gated. The [weekly runner](https://github.com/garrytan/gstack-evals/tree/main/lanes/weekly-stable)
+owns the task set and model pins. Read the models from that week's record, not from this checkout's defaults.
 gstack-evals then publishes the result as `weekly.json` on a release of garrytan/gstack-evals tagged
 `weekly-<yyyy>-w<nn>`, or `-r<k>` for a re-measure or correction. A published record is never edited. The runbook is
 `lanes/weekly-stable` in that repository.

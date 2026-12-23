@@ -28,7 +28,6 @@ const BASELINE = [
   'test/autoplan-owned-state.test.ts',
   'test/autoplan-pending-artifact.test.ts',
   'test/autoplan-pending-question.test.ts',
-  'test/autoplan-phase-observer.test.ts',
   'test/autoplan-public-narration.test.ts',
   'test/bootstrap-retention-shard.test.ts', // landed in v1.91.7.0 before this ratchet: harness owner for its functional-QA/docsync paid evals
   'test/bootstrap-retention.test.ts', // landed in v1.91.7.0 before this ratchet: harness owner for its functional-QA/docsync paid evals
@@ -235,7 +234,6 @@ const BASELINE = [
   'test/skill-fixture.test.ts', // slices test/skill-routing-e2e.test.ts source (recorded 2026-10 when the ratchet learned paid-source slicing)
   'test/skill-parser.test.ts',
   'test/spawnsync-timeout-tripwire.test.ts',
-  'test/tasks-section-jq.test.ts',
   'test/test-free-shards-capture.test.ts',
   'test/timeline.test.ts',
   'test/ubicloud-runner-reattach.test.ts', // GSTA-151: split from test/ubicloud-runner.test.ts for shard time; runs scripts/ubicloud/ubi-runner.sh through test/helpers/ubi-runner-fake-vm.ts

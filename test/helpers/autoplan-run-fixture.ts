@@ -29,7 +29,6 @@ export function env(extra: Record<string, string> = {}): Record<string, string> 
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) out[k] = v;
   out.GSTACK_EPHEMERAL = '1';
-  // The run record's guard line follows the host (lib/autoplan-guard-status.ts); keep it the CI host's.
   delete out.CLAUDECODE; delete out.GSTACK_ACTIVE_HOST; delete out.GSTACK_OFFLINE;
   // The runner's default kind; spelled through the bin's own flag table so the
   // free-suite environment scan (test/gstack-session-kind.test.ts) stays clean.
@@ -106,7 +105,7 @@ export function startSmallRun(dir: string, extraArgs: string[] = []): string {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(plan, SMALL_PLAN);
   const out = path.join(dir, 'run');
-  const first = autoplan(['next', '--out', out, '--plan', plan, '--no-ui', ...extraArgs]);
+  const first = autoplan(['next', '--out', out, '--plan', plan, '--full', '--no-ui', ...extraArgs]);
   if (first.status !== 0) throw new Error(`first next failed: ${first.stderr}\n${first.stdout}`);
   return out;
 }

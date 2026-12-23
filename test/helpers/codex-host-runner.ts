@@ -22,7 +22,7 @@
  *     to high (preventing silent persistent inheritance from config.toml);
  *     persistent is refused unless GSTACK_CODEX_ALLOW_PERSISTENT=1;
  *   - model: a non-Claude options.model, else GSTACK_CODEX_MODEL, else
- *     CODEX_FRONTIER_MODEL; a case's Claude model pin does not apply here;
+ *     CODEX_EVAL_MODEL; a case's Claude model pin does not apply here;
  *   - cost: real accounting from `turn.completed` usage at lib/pricing.ts rates,
  *     recorded on the result, the eval record and the session ledger.
  *   - nativeLifecycle: onSpawn gets the codex process-group owner right after
@@ -41,7 +41,7 @@ import { SAFETY_RULES, locateRule, removeRule, safetyArm } from './safety-rules'
 import { appendSessionLedger, sessionKey, type SessionEnd } from './session-ledger';
 import { sanitizeTestName, scanBrowseErrors, type SkillTestResult } from './session-runner';
 import { codexCatalogOverrideArgs } from '../../lib/codex-model-catalog';
-import { CODEX_FRONTIER_MODEL } from '../../scripts/resolvers/constants';
+import { CODEX_EVAL_MODEL } from '../../lib/eval-model';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
 const SETUP_TIMEOUT_MS = 300_000;
@@ -51,7 +51,7 @@ const EFFORT = /^[a-z]+$/;
 /** The Codex model for a session: a Claude pin never reaches `codex --model`. */
 export function codexHostModel(explicit: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
   if (explicit && !/^claude-/.test(explicit)) return explicit;
-  return env.GSTACK_CODEX_MODEL || CODEX_FRONTIER_MODEL;
+  return env.GSTACK_CODEX_MODEL || CODEX_EVAL_MODEL;
 }
 
 /** `codex exec` arguments for one session; the prompt is the last argument. */

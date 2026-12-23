@@ -93,8 +93,7 @@ describe('C4: ship, plan-ceo-review, office-hours, design-review and learn are c
     }
     expect(offenders).toEqual([]);
     const codex = ALL_HOST_CONFIGS.find(c => c.name === 'codex')!;
-    expect(fs.readFileSync(path.join(skillDir(codex, renders.all, 'autoplan'), 'plan-eng-review.md'), 'utf8'))
-      .toContain('Read the `review-sections` section inlined in this SKILL.md');
+    expect(fs.readdirSync(skillDir(codex, renders.all, 'autoplan')).filter(f => f.startsWith('plan-'))).toEqual([]);
     const html = fs.readFileSync(path.join(skillDir(codex, renders.all, 'design-html'), 'SKILL.md'), 'utf8');
     expect(html).not.toContain('detector-install-offer.md');
     expect(html).toContain('the user has never answered this. Ask now');

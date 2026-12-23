@@ -251,7 +251,7 @@ export const isMachineWrittenStopReason = (reason: string | undefined): boolean 
 
 const REFUSAL_DETAIL_RE = /(\bhosted PR history (?:check failed|unavailable)|\bapproval store unreadable or malformed)(?:: | \()[^\n]*$/i;
 /** The reason inside the line a refusal is printed as; the ledger records the refusal under either form. */
-const printedReason = (reason: string): string =>
+export const printedReason = (reason: string): string =>
   reason.trim().replace(/^(?:PR_ROUND_CAP|REVIEW_STOPPED|AMBIGUOUS_REVIEW_START): branch=\S+ rounds=\S+(?: unconsumed_starts=\d+)?(?: head=\S+ tree=\S+ wtree=\S+ dirty=\S+)? \((.*)\)$/i, "$1").trim();
 
 /**
@@ -427,7 +427,7 @@ export function activeRejectedShipHolds(
   for (const { row, parsed } of indexed) {
     const src = typeof row.source === "string" ? row.source.trim() : "";
     const scope = typeof row.scope === "string" ? row.scope.trim() : "";
-    if (/^autoplan:.+@gate_rev=\d+$/i.test(src) && /^the reviewed plan \(sha256 [0-9a-f]+\)/i.test(scope)) continue;
+    if (/^autoplan:.+@gate_rev=\d+$/i.test(src) && /^the (?:reviewed )?plan \(sha256 [0-9a-f]+[);]/i.test(scope)) continue;
     if (!isShippingHoldScope(scope)) continue;
     const key = scope.toLowerCase().replace(/[\s_-]+/g, "_");
     if (row.outcome === "rejected") {

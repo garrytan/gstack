@@ -14,18 +14,18 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, type Env } from './approval-record';
-import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
+import { readRepoIdentity, readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
 import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isClaimedRound, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, resolveRowFindingsIfDerived, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, retainStableOpenBlockers, stampToolProvenance, type ToolChannel } from './lab-provenance';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { isNotReviewed, NOT_REVIEWED } from './not-reviewed';
-import { remoteSlug } from './remote-identity';
+import { remoteIdentity, remoteSlug } from './remote-identity';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, resolveAuthoritativeRowFindings } from './review-finding-state';
 import { checkSpendCeilings, isTransientOrReversibleStop, unreadCostNote } from './review-convergence-bridge';
 import { readPersistedReviewState, validatePersistedConvergenceState } from './review-convergence-log';
-import { activeRejectedShipHolds, fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type RejectedShipHold } from './review-convergence-types';
+import { activeRejectedShipHolds, fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, printedReason, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
@@ -38,9 +38,10 @@ import { clearByReview, clearByTrailer } from './review-trailer-clearing';
 import { baseMovedSince, hasDocsClaimSince, needsNoReader, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
 import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
-import { evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
+import { evaluateTaskContinuity, formatTaskContinuityLine, hasSecret, inspectBoundContinuityOutsideRepo, isValidActor, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
+import { LOGGED_REVIEWS, unloggedFindings, type UnloggedFinding } from './unlogged-findings';
 import { classifyPath } from './review-depth';
 import { isCountOnlyStopReason } from './review-stop-policy';
 import { isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding as isGateFindingRow, isNonBlockingBelowFloor, isOpenFinding, isRank4Severity, isReopenedFinding } from './review-finding-state';
@@ -87,7 +88,11 @@ export interface BranchRoundLedger {
   external_prior_rounds?: number; external_prior_full?: number;
   external_prior_stop_locked?: true;
   external_prior_hard_stop_locked?: boolean;
+  lifted_stops?: LiftedStop[];
 }
+
+/** A stop saved without its reason that its owner lifted, with what it was and the refusals that only repeated it. */
+export interface LiftedStop { by: string; reason: string; at: string; hard?: boolean; refusals: BranchRoundStop[] }
 
 export interface HostedPrSnapshot {
   prNumber: number | null;
@@ -109,12 +114,16 @@ export interface BranchRoundSummary {
   branch: string; slug: string; file: string; review_log: string; revision: ExactRevision;
   rounds: number; full: number; scoped: number; runs: number;
   external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true; external_prior_hard_stop_locked?: boolean;
+  /** The only record of the stop is this branch's saved lock, which holds no reason. */
+  stop_without_reason?: true;
   records: BranchReviewRound[]; stops: BranchRoundStop[];
   preserved_evidence: string[]; unresolved_blockers: string[];
   /** Blocking findings no later full review of changed code read clean (`?::` when one has no location); a review of the same code cannot close one. */
   unanswered_findings: string[];
-  /** Those of them /gstack-ship did not log. No receipt closes one: only a full review of changed code or a ruling does. */
+  /** Those of them /gstack-ship did not log as serious. No receipt closes one: only a full review of changed code or a ruling does. */
   stray_findings: string[];
+  /** Those a review's saved files hold and its log row leaves out or marks down. No later review closes one: logging it as serious or a ruling does. */
+  unlogged_findings?: UnloggedFinding[];
   gate_blocker_ids?: string[];
   unlocated_blocking: boolean;
   unconsumed_starts: UnconsumedReviewStart[];
@@ -1501,7 +1510,7 @@ export function checkOutsideRepoHoldsAndStops(
         if (l.external_prior_hard_stop_locked === true) {
           return {
             blocked: true,
-            reason: `permanent external PR stop lock on ${checkBranch} (prior PR hard stop; stop_retroactive_unlock_forbidden)`,
+            reason: `permanent external PR stop lock on ${checkBranch} (prior PR hard stop; stop_retroactive_unlock_forbidden); ${checkBranch === effBranch ? STOP_WITHOUT_REASON : 'no reason was saved with this stop, and gstack cannot lift one carried over from another branch'}`,
             blockers: [],
           };
         }
@@ -1920,8 +1929,11 @@ export function readBranchRoundSummary(
     ? [...new Set([...openCarriedBlockers, ...sameTreeExtraBlockers, ...unresolved_blockers])].sort()
     : unresolved_blockers;
   const raised = effRecords.filter(r => isAuthoritativeForChannel(r, env) && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'));
-  const strays = strayFindings([...(carried?.lineage_logs ?? []).map(l => l.review_log_path), loc.reviewLog], cwd, env, branchIdHex, makeLazyOutsideDiff(cwd, opts.base, env, targetHead));
+  const reviewLogs = [...(carried?.lineage_logs ?? []).map(l => l.review_log_path), loc.reviewLog];
+  const strays = strayFindings(reviewLogs, cwd, env, branchIdHex, makeLazyOutsideDiff(cwd, opts.base, env, targetHead));
   const openStrays = strays.filter(f => !raised.some(c => Date.parse(c.started_at) > f.at && c.tree !== f.tree && supersedesPrior(f, c))).map(f => f.id);
+  const unlogged = unloggedFindings([...effRecords, ...(ledger.voice_slots ?? [])].filter(r => isAuthoritativeForChannel(r, env) && (r.head === currentMergeBase || !isAncestor(cwd, r.head, currentMergeBase ?? ''))), reviewLogs, cwd, resolveStateRoot(env), env, branchIdHex);
+  openStrays.push(...unlogged.map(f => f.id));
   const unanswered = [...new Set([
     ...openStrays,
     ...raised.flatMap((r, i) => raised.slice(i + 1).some(c => c.tree !== r.tree && supersedesPrior(r, c)) ? [] : [...r.blocking_open, ...(r.unlocated_blocking ? ['?::'] : [])]),
@@ -1976,10 +1988,12 @@ export function readBranchRoundSummary(
     external_prior_rounds: effExtR, external_prior_full: effExtF,
     ...(ledger.external_prior_stop_locked || bodyStopLock || opts.externalStopLocked || carried?.permanent_stop_locked ? { external_prior_stop_locked: true as const } : {}),
     ...(ledger.external_prior_hard_stop_locked === true || bodyHardStopLock || opts.externalHardStopLocked || carried?.hard_stop_locked ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
+    ...((ledger.external_prior_stop_locked || ledger.external_prior_hard_stop_locked) && !(bodyStopLock || bodyHardStopLock || opts.externalStopLocked || opts.externalHardStopLocked || carried?.permanent_stop_locked || carried?.hard_stop_locked) ? { stop_without_reason: true as const } : {}),
     records: effRecords, stops: stops.map(s => fromRecordedRefusal(s, stops)), preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
     ...(gateBlockerIds.size > 0 ? { gate_blocker_ids: [...gateBlockerIds].sort() } : {}),
     unanswered_findings: unanswered,
     stray_findings: unanswered.filter(b => openStrays.includes(b)),
+    ...(unlogged.length ? { unlogged_findings: unlogged } : {}),
     unlocated_blocking: Boolean(hasUnlocatedOpen || carriedUnlocatedActive || hasSameTreeUnchangedFail),
     unconsumed_starts: carried?.unconsumed_starts?.length ? [...unconsumed_starts, ...carried.unconsumed_starts.filter(u => !unconsumed_starts.some(lu => lu.token === u.token))] : unconsumed_starts,
     rejected_ship_holds, evidence: effEvidence,
@@ -2273,6 +2287,11 @@ function checkRuledEditsCapClear(
   return reason ? { cleared: false, reason } : { cleared: true };
 }
 
+const STOP_WITHOUT_REASON = "no reason was saved with this stop; `gstack-review-continuity lift-stop --by <owner> --reason <why>` lifts it if the owner agrees and no pull request of this branch still gives one";
+
+const stopWithoutReasonLines = (summary: BranchRoundSummary, opts: DispatchGateOptions): string[] =>
+  summary.stop_without_reason && !opts.hosted?.hasStopLock && !opts.hosted?.hasHardStopLock ? [`STOP_WITHOUT_REASON: ${STOP_WITHOUT_REASON}`] : [];
+
 function isExternalStopLocked(summary: BranchRoundSummary, ledger: BranchRoundLedger, opts: DispatchGateOptions, hardOnly = false, env: Env = process.env): boolean {
   const bodies = [opts.prBody, opts.hosted?.prBody].filter((b): b is string => typeof b === 'string' && b.length > 0);
   const allBodyRuns = bodies.flatMap(b => receiptRuns(b)).filter(r => isAuthoritativeForChannel(r, env));
@@ -2365,7 +2384,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     const why = externalStopLocked
       ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
       : 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
-    const lines = formatCapEscalation(summary, why, env);
+    const lines = [...formatCapEscalation(summary, why, env), ...stopWithoutReasonLines(summary, opts)];
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(softStopOnly ? { softStopOnly: true } : {}) };
   }
   if (opts.hosted?.hostedError) {
@@ -2480,14 +2499,9 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
       || (opts.kind === 'pass' && !opts.voicesOnly)
       || (opts.kind === 'render' && opts.role === 'targeted'))
     && (!capRefusedHere || (cleanUnchangedTree && evaluateRuledEditsAt(cwd, env, summary, rev.head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped }).ok));
-  const codeChangedSince = (r: BranchReviewRound) => {
-    const own = ownChangeSince(cwd, resolveBaseBranch(cwd, opts.base), r.head, rev.head);
-    const changed = git(cwd, ['diff', '--name-only', '--no-renames', '-z', r.head, own ?? rev.head]);
-    return changed === null || changed.split('\0').some(p => p !== '' && classifyPath(p, cwd) === 'code');
-  };
   const staleRound = isVoicesCall && matchedFinalized && !cleanUnchangedTree ? matched
     : isVoicesCall && !matched
-      ? summary.records.find(r => isLabOriginatedRecord(r) === inLab && !r.voices_only && !!r.completed_at && r.tree !== rev.tree && matchesAdmittedOut(mfDir, r.out) && codeChangedSince(r))
+      ? summary.records.find(r => isLabOriginatedRecord(r) === inLab && !r.voices_only && !!r.completed_at && r.tree !== rev.tree && matchesAdmittedOut(mfDir, r.out) && codeChangedSince(cwd, opts.base, r.head, rev.head))
       : undefined;
   if ((matched && !matchedFinalized) || sharedVoicesContinue || (meta.voices_only && matchedVoice && sameStep9 && !voiceDone) || targetedManifestAllowed || (!blockerCapRefusalAtHead && !staleRound && !(isVoicesCall && otherSharedStarted))) return { allowed: true, mode: 'resume', summary, lines: [] };
   const why = staleRound
@@ -2498,6 +2512,13 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
         ? `manifest ${manifestPath} already finalized round ${matched!.pass_id ?? matched!.id} and branch ${summary.branch} has open blocking findings at this commit`
         : `manifest ${manifestPath} is not an active admitted round and branch ${summary.branch} has open blocking findings at this commit`;
   return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
+}
+
+/** Whether the branch's own code changed between two commits; docs, tests and merges from the base don't count. */
+function codeChangedSince(cwd: string, base: string | undefined, from: string, to: string): boolean {
+  const own = ownChangeSince(cwd, resolveBaseBranch(cwd, base), from, to);
+  const changed = git(cwd, ['diff', '--name-only', '--no-renames', '-z', from, own ?? to]);
+  return changed === null || changed.split('\0').some(p => p !== '' && classifyPath(p, cwd) === 'code');
 }
 
 export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: DispatchGateOptions): DispatchGateResult | null {
@@ -2579,7 +2600,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const why = hardExternalStop
       ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
       : `prior permanent stop lock (${hardLocalStop!.reason}) prohibits further review rounds (stop_retroactive_unlock_forbidden)`;
-    const lines = formatCapEscalation(summary, why, env);
+    const lines = [...formatCapEscalation(summary, why, env), ...stopWithoutReasonLines(summary, opts)];
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
   }
   if (doneCheck) {
@@ -2631,7 +2652,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       const why = voicesExtStop
         ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
         : 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
-      const lines = formatCapEscalation(summary, why, env);
+      const lines = [...formatCapEscalation(summary, why, env), ...stopWithoutReasonLines(summary, opts)];
       return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(softStopOnly ? { softStopOnly: true } : {}) };
     }
     if (opts.hosted?.hostedError) {
@@ -2714,7 +2735,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const why = externalStopLocked
       ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
       : 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
-    const lines = formatCapEscalation(summary, why, env);
+    const lines = [...formatCapEscalation(summary, why, env), ...stopWithoutReasonLines(summary, opts)];
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(softStopOnly ? { softStopOnly: true } : {}) };
   }
   if (opts.hosted?.hostedError) {
@@ -2856,6 +2877,48 @@ export function recordExternalPrHistory(cwd: string, env: Env = process.env, opt
     }));
     return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;
   } catch (e: unknown) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
+}
+/** All of a refusal gstack recorded only because of a stop saved on this branch without its reason. */
+const REPEATS_SAVED_STOP = /^prior PR stop lock prohibits further review rounds \((?:prior_r171_stop_locked; )?stop_retroactive_unlock_forbidden\)$/;
+
+/** Lift the stop this branch saved without a reason, on the owner's word. A stop that has a reason, a hold and an open finding stay. */
+export function liftStopWithoutReason(cwd: string, callerEnv: Env, opts: { by: string; reason: string }): { ok: true; branch: string } | { ok: false; error: string } {
+  const by = opts.by.trim(), reason = opts.reason.trim();
+  if (isLabSession(callerEnv)) return { ok: false, error: 'a lab session cannot lift a stop; nothing changed' };
+  if (!isValidActor(by) || !reason || hasSecret(by, callerEnv) || hasSecret(reason, callerEnv)) return { ok: false, error: 'name the owner who agreed and why; gstack or an agent cannot lift a stop' };
+  const env = { ...callerEnv, GSTACK_PROJECT_SLUG: claimSlugForWrite(cwd, callerEnv) };
+  const loc = branchRoundsPath(cwd, env);
+  const recordOf = readRepoIdentity(resolveStateRoot(env), loc.slug), origin = git(cwd, ['config', '--get', 'remote.origin.url']);
+  if (origin && recordOf.startsWith('remote:') && recordOf !== remoteIdentity(origin, cwd)) return { ok: false, error: `this checkout keeps its review record with another repository's (${recordOf.slice('remote:'.length)}), so its pull requests can't say why that branch was stopped; nothing changed` };
+  const before = readBranchRoundLedger(loc.file, loc.branch, loc.slug), saved = before.stops.filter(st => isAuthoritativeForChannel(st, env));
+  if (!before.external_prior_stop_locked && !before.external_prior_hard_stop_locked) return { ok: false, error: `branch ${loc.branch} has no stop saved without a reason; nothing changed` };
+  const summary = readBranchRoundSummary(cwd, env, { branch: loc.branch });
+  if (!summary) return { ok: false, error: 'unable to resolve the checked-out commit; nothing changed' };
+  const unlocated = summary.unlocated_blocking || saved.some(st => st.head === summary.revision.head && st.unresolved_blockers.includes('?::'));
+  const open = [...new Set([...summary.unresolved_blockers, ...summary.unanswered_findings]), ...(unlocated ? ['one without a file and line'] : [])];
+  if (open.length) return { ok: false, error: `close this branch's open findings first (${open.join(', ')}); nothing changed` };
+  // Origin's pull requests, then those of the repository gh acts on, where a review looks: in a clone of a fork they differ.
+  for (const fromOrigin of [true, false]) {
+    const prs = discoverOpenPrHistory(cwd, resolveBaseBranch(cwd), env, { localStops: saved, allOf: loc.branch, fromOrigin });
+    const unread = prs?.hostedError ?? (prs && !prs.runsIntact ? 'one has a damaged gstack-receipt-runs block' : undefined);
+    if (unread) return { ok: false, error: `cannot read this branch's pull requests, which may still give the reason (${unread}); nothing changed` };
+    if (prs?.hasStopLock || prs?.hasHardStopLock) {
+      const why = receiptRuns(prs.prBody ?? '').filter(r => isAuthoritativeForChannel(r, env) && isReceiptStopPermanentWithLedger(r, saved)).at(-1)?.reason;
+      return { ok: false, error: `a pull request of branch ${loc.branch} still holds this stop in its description (${why ?? 'no reason there either'}); nothing changed` };
+    }
+  }
+  const held = withGateLock(cwd, () => withBranchLedgerLock(cwd, env, loc.branch, () => {
+    const l = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
+    if (JSON.stringify(l) !== JSON.stringify(before)) return { ok: false as const, error: 'this branch\'s review record changed meanwhile; run the command again' };
+    const repeats = (st: BranchRoundStop) => isAuthoritativeForChannel(st, env) && st.explicit_human_stop !== true && REPEATS_SAVED_STOP.test(printedReason(st.reason ?? ''));
+    l.lifted_stops = [...(l.lifted_stops ?? []), { by, reason, at: new Date().toISOString(), ...(l.external_prior_hard_stop_locked !== undefined ? { hard: l.external_prior_hard_stop_locked } : {}), refusals: l.stops.filter(repeats) }];
+    l.stops = l.stops.flatMap(st => !repeats(st) ? [st] : st.unresolved_blockers.length ? [{ ...st, source: 'stop' as const, reason: REASONLESS_STOP }] : []);
+    delete l.external_prior_stop_locked;
+    delete l.external_prior_hard_stop_locked;
+    writeBranchRoundLedger(loc.file, l, env);
+    return { ok: true as const, branch: loc.branch };
+  }));
+  return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;
 }
 function setReconciledExternalPrior(
   cwd: string,
@@ -3272,7 +3335,7 @@ function strayFindings(logs: readonly string[], cwd: string, env: Env, branchId:
     return log.split('\n').flatMap(line => {
       let row: Record<string, any>;
       try { row = JSON.parse(line); } catch { return []; }
-      if (!row || row.via === 'ship' || !['review', 'codex-review', 'adversarial-review', 'edge-case-audit'].includes(row.skill) || !isAuthoritativeForChannel(row, env)) return [];
+      if (!row || row.via === 'ship' || !LOGGED_REVIEWS.includes(row.skill) || !isAuthoritativeForChannel(row, env)) return [];
       const branch = row.review_binding?.branch_id ?? row.logged_branch_id;
       if (file === logs.at(-1) && typeof branch === 'string' && branch.toLowerCase() !== branchId) return [];
       const rowTree = typeof row.tree === 'string' && SHA40.test(row.tree) ? row.tree.toLowerCase() : '';
@@ -3315,7 +3378,6 @@ const isFinishedReview = ({ row }: ReviewRecord, env: Env): boolean =>
   && row.completed === true && /^(?:clean|passed|issues_found|issues_open)?$/i.test(String(row.status ?? '').trim()) && !isUnboundRow(row);
 
 const claimedReviews = (receipt: { review_loop?: ShipReceipt['review_loop'] }): number => Math.max(receipt.review_loop?.passes ?? 0, receipt.review_loop?.rounds ?? 0);
-const passes = (n: number) => `${n} review pass${n === 1 ? '' : 'es'}`;
 const unknownFinding = 'so a finding they left open cannot be ruled out';
 
 /** The reviews a receipt lists that this machine has no record of. */
@@ -3352,11 +3414,10 @@ export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRound
     return began ? { reason: `the receipt says ${NOT_REVIEWED}, but a review of it is on record: ${began}`, fix: 'finish that review where it started, then run gstack-ship-receipt write without --not-reviewed' } : undefined;
   }
   if (!receipt.reviews) return { reason: `this receipt was written by an earlier gstack and does not say which reviews ran, ${unknownFinding}`, fix: again };
-  const unheld = unheldReviews(summary, receipt), claimed = claimedReviews(receipt);
+  const unheld = unheldReviews(summary, receipt);
   if (unheld) return { reason: unheld, fix: again };
   const listed = new Set(receipt.reviews);
   if (reviewRecords(summary).some(r => listed.has(r.id) && isFinishedReview(r, env))) return;
-  if (claimed && !listed.size) return { reason: `this receipt says ${passes(claimed)} ran and lists no record of one, ${unknownFinding}`, fix: again };
   const base = `origin/${receipt.base.replace(/^origin\//, '')}`;
   if (receipt.review_depth?.depth === 'platform' || isAncestor(cwd, receipt.head, git(cwd, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) ?? '')) return;
   let exempt = false;
@@ -3372,14 +3433,14 @@ export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRound
  * Why `write` cannot replace a receipt the pull request already carries: that one shows reviews this machine does not hold. One complete
  * clean review of the exact commit here answers it, so a change is not stuck when the machine that reviewed it is gone.
  */
-export function earlierReceiptReviewsMissing(summary: BranchRoundSummary | null, body: string, head: string, env: Env): string | undefined {
+export function earlierReceiptReviewsMissing(cwd: string, base: string, summary: BranchRoundSummary | null, body: string, head: string, env: Env): string | undefined {
   const earlier = extractReceipt(body).receipt, at = head.toLowerCase();
   if (!earlier || isNotReviewed(earlier)) return;
   if (summary?.evidence.valid && summary.evidence.head.toLowerCase() === at
     && summary.records.some(r => r.head.toLowerCase() === at && r.status === 'clean' && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env))) return;
   if (earlier.reviews) return unheldReviews(summary, earlier);
-  const claimed = claimedReviews(earlier), here = reviewRecordIds(summary).length;
-  return claimed <= here ? undefined : `the pull request's receipt counts ${passes(claimed)} and this machine has ${here} on record, so a finding the others left open cannot be ruled out`;
+  const readHere = summary?.records.some(r => (r.head.toLowerCase() === at || !codeChangedSince(cwd, base, r.head, at)) && completedReview(r) && (r.wtree ?? r.tree) === r.tree && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env));
+  return readHere || claimedReviews(earlier) <= reviewRecordIds(summary).length ? undefined : 'the pull request\'s receipt shows a review and this machine has no finished one of that code on record, so a finding it left open cannot be ruled out';
 }
 
 /**
@@ -3390,7 +3451,9 @@ export function openFindingsOf(summary: BranchRoundSummary | null, cleared: Read
   const open = new Set([...(summary?.unresolved_blockers ?? []), ...(summary?.unanswered_findings ?? [])]);
   if (summary?.unlocated_blocking || open.delete('?::')) return { blockers: [], detail: 'unlocated or unreadable blocking review findings remain open on this branch' };
   const blockers = [...open].filter(id => !cleared.has(id) || summary?.stray_findings.includes(id)).sort();
-  return blockers.length ? { blockers, detail: blockers.join(', ') } : undefined;
+  const unlogged = (summary?.unlogged_findings ?? []).filter(f => blockers.includes(f.id));
+  const why = unlogged.length ? ` (REVIEW_UNRECORDED_BLOCKERS: the review log does not list ${unlogged.map(f => f.id).join(', ')} as serious; log each as serious with the fingerprint ${unlogged.map(f => f.log_as).join(', ')}, or have its owner rule on it)` : '';
+  return blockers.length ? { blockers, detail: blockers.join(', ') + why } : undefined;
 }
 
 /**
@@ -3487,7 +3550,7 @@ export function unresolvedCapStopAt(
     if (summary.external_prior_hard_stop_locked === true) {
       return {
         blocked: true,
-        reason: `permanent external PR stop lock on ${summary.branch} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (prior PR hard stop; stop_retroactive_unlock_forbidden)`,
+        reason: `permanent external PR stop lock on ${summary.branch} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (prior PR hard stop; stop_retroactive_unlock_forbidden)${summary.stop_without_reason ? `; ${STOP_WITHOUT_REASON}` : ''}`,
         blockers: [], head, tree, evidence_paths: summary.preserved_evidence,
       };
     }

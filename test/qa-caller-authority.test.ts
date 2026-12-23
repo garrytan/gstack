@@ -314,15 +314,15 @@ describe('QA caller authority in pure host renders', () => {
       }
     });
 
-    test(`${host.name}: orchestration consumes the existing generation allowance at both coverage gates`, () => {
+    test(`${host.name}: orchestration follows the generation allowance at both coverage gates`, () => {
       const body = RESOLVERS.TEST_COVERAGE_GATE_SHIP(context(host.name, 'ship'));
-      expect(body).toContain("Step 7's remaining generation allowance");
+      expect(body).toContain("Generation follows Step 7's allowance");
       expect(body.match(/If A and allowance remains:/g)).toHaveLength(2);
-      expect(body).toMatch(/at the cap, offer only B\/C or stop/i);
-      expect(body).toMatch(/at the cap, offer only B or stop/i);
-      expect(body).toMatch(/at the cap, omit A's generation pass and recommend stopping/i);
+      expect(body).toMatch(/once a pass added none, offer only B\/C or stop/i);
+      expect(body).toMatch(/once a pass added none, offer only B or stop/i);
+      expect(body).toMatch(/once a pass added or extended no test, omit A's generation pass and recommend stopping/i);
       expect(body).toContain('Minimum = 60%, Target = 80%');
-      expect(body).not.toContain('Maximum 2 passes total');
+      expect(body).not.toMatch(/2 × |both passes|slots remaining/);
     });
   }
 

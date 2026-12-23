@@ -1,22 +1,19 @@
 ---
 name: autoplan
 preamble-tier: 3
-version: 1.0.0
+version: 2.0.0
 description: |
-  Auto-review pipeline for feature plans/RFCs before coding: CEO, design, eng,
-  DX (for PR code diffs, use /review). Runs lean (one reviewer) and surfaces
-  taste decisions (close approaches, optional extras, outside-review
-  disagreements) at one approval gate. Use when asked to "auto review", "autoplan",
-  "review plan", "review this plan automatically", or "make the decisions for me". (gstack)
-codex_default_prompt: "Use $autoplan to run the CEO, design, DX and eng reviews over this plan in one pass, decide the routine questions itself, and stop at a single approval gate."
+  One plan, one approval, before coding a feature: CEO, design, eng and DX thinking in one pass, no model reviewers.
+  Use when asked to "autoplan", "review plan", "auto review", or "make the decisions for me"
+  (for PR code diffs, use /review). (gstack)
+codex_default_prompt: "Use $autoplan to think this feature through once as CEO, engineer, designer and DX lead, write one plan with its alternatives, trade-offs, what can't be undone and what's still uncertain, and stop at a single approval step."
 voice-triggers:
   - "auto plan"
   - "automatic review"
-benefits-from: [office-hours]
 triggers:
   - autoplan
   - review plan
-  - automatic review pipeline
+  - auto-review pipeline
 allowed-tools:
   - Bash
   - Read
@@ -26,55 +23,101 @@ allowed-tools:
   - Grep
   - WebSearch
   - AskUserQuestion
-{{AUTOPLAN_PUBLICATION_HOOK}}
 ---
 
 {{PREAMBLE}}
 
-# /autoplan — Auto-Review Pipeline
+# /autoplan: one plan, one approval
 
-Be expansive when deciding what to build. Be precise when executing the decision. Fix everything necessary to deliver the agreed outcome, including defects introduced along the way. Leave unrelated improvements alone.
+Turn a request, design doc or draft plan into one plan the owner can approve. No model reviews the plan, and nothing you write may suggest one did. Nothing is built before the owner answers.
 
-## Scope gate (small-feature check)
+## Which run this is
 
-Interactive only (`SESSION_KIND: interactive`; skip `unattended`, `spawned`, `headless`, `--ceo-only`, `--full`). If `<= 3` files and low-risk (no auth/security, storage/migrations/gates, billing, new LLM calls, or multi-subsystem), **STOP** and ask once with count:
-- A) Fast-path to focused `/plan-eng-review` or direct fix (recommended) — on A, run `true autoplan-small-feature` and end with `GSTACK_RESULT: skill=autoplan status=complete run=-`
-- B) Run the full `/autoplan` pipeline
+- **A bug fix:** run `~/.claude/skills/gstack/bin/gstack-autoplan next --kind fix`, say a bug fix needs no plan, and fix it, starting with a failing test.
+- **A person asked for reviewers** (`--full`, `--ceo-only`, `--crossfire 1|2|3`, "have other models review it"): Read `~/.claude/skills/gstack/autoplan/DRIVER.md` and follow "When a person asks for reviewers". For one kind, use `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review` or `/plan-devex-review`.
+- **`SESSION_KIND: unattended`:** Read `~/.claude/skills/gstack/autoplan/DRIVER.md` and follow "The default run".
+- **Anything else:** the four steps below. Ask nothing on the way; put each choice in the plan with your pick. Stop early only for a fact the owner alone has.
 
-{{SECTION_INDEX:autoplan}}
+## 1. Read
 
-## The 6 Decision Principles & Classification
+Read the request, any plan file, CLAUDE.md or AGENTS.md, TODOS.md, git history and the code the plan touches. Check every claim about the code against the code. For a new feature, integration or risky change, Read "Research first" in that `DRIVER.md`. If a design doc exists, start from it:
 
-1. **Completeness** (cover real cases & tests, not speculative precision) · 2. **Scoped fixes** (deliver agreed outcome + real bug/root fixes & tests; verified-working rewrite review = zero edits, no speculative hardening, no unsolicited extras/TODOs) · 3. **Fewer moving parts** (subtract first; simpler mechanism at equal coverage) · 4. **DRY** (reuse) · 5. **Explicit over clever** · 6. **Bias toward action**. Tiebreakers: **CEO** P1+P2+P3, **Eng** P5+P3, **Design** P5+P1.
+```bash
+SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null || true)
+[ -n "$SLUG" ] || SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
+BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null || true)
+[ -n "$BRANCH" ] || BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null | tr '/' '-' || echo 'no-branch')
+{{DESIGN_DOC_DISCOVERY}}
+```
 
-- **Mechanical:** one clear answer; auto-decide silently.
-- **Taste:** close approaches, optional extras (surface without auto-adding or writing TODOs), or Crossfire ({{OUTSIDE_LABEL}}) disagreements; surface as `d<n>` at Phase 4.
-- **User Challenge:** both voices challenge direction/premise; never auto-decide User Challenges — Phase 4 `uc<n>` approval, never mid-run.
-- **Concrete harm only:** never invent restrictions without concrete named harm (public exposure, public commits/posts, unauthorized send, secret leaks, authz/injection/DoS, data loss/destructive actions, spend, account risk). Authorized internal record analysis on configured AI endpoints is not public exposure; narrowing options state results/coverage cost.
+## 2. Think it through once
 
-## Sequential Execution — MANDATORY
+One pass, by you: no subagent, no outside model, no second round. Write each answer into the plan.
 
-Phases MUST run in strict order: CEO → Design (if UI scope) → DX (if developer-facing scope) → Eng. Eng runs LAST, always. Keep ONE phase active: native `Read` of phase + methodology, preliminary gates + snapshot, native + enabled outside results, reload `phase-close` and send completion before advancing. Pending is not unavailable. Never skip native passes/required sections or read raw agent transcripts. Compaction recovery and `autoplan-accepted:<phase>` live in `sections/intake-and-preflight.md`.
+- **CEO:** Is this the right problem? What already solves part of it? Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it. Then plan the smallest version that does everything they asked for. For any LLM step, what would plain code get?
+- **Engineer:** What can fail, and what happens then? What existing code does this reuse? Which tests prove it? For every new moving part, what simpler thing did you reject, and why?
+- **Designer** (only if people will see it): What do they see first, and when it is empty, loading, broken or finished?
+- **DX lead** (only if developers will use it): How long until it first works, and does each error say what broke and how to fix it?
 
-## Phase 0, 0.25 (Prior Art) & 0.5: Intake & Preflight
-Substantive features run Phase 0.25 prior-art grounding before CEO/Design/DX/Eng (UI-independent).
-{{SECTION:intake-and-preflight}}
+Rules for the answers:
 
-## Phase 1: CEO Review
-{{SECTION:ceo-phase}}
+- Do everything the request asks for, tests included. Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test.
+- Optional extras and TODOS.md additions go in the plan as choices, recommended off.
+- If the code already does what was asked and its tests pass, "change nothing" is a complete plan. If a check shows a real bug, plan the root fix and its test.
+- Recommend a restriction, or doing less than was asked, only with the concrete harm beside it (data loss, exposed secrets or private data, wider access, spend, an outside effect). Vague caution is not a harm. If the owner said what they want, a change of direction is their choice: ask it, never take it.
 
-## Phase 2: Design Review (conditional)
-**Skip condition:** No UI scope in Phase 0 — do NOT read its section; send `Phase 2 skipped — no UI scope detected.` and record in ACTIVE_PLAN.
-{{SECTION:design-phase}}
+## 3. Write the plan
 
-## Phase 2.5: DX Review (conditional)
-**Skip condition:** No DX scope in Phase 0 — do NOT read its section; send `Phase 2.5 skipped — no developer-facing scope detected.` and record in ACTIVE_PLAN.
-{{SECTION:dx-phase}}
+Write it to `<ACTIVE_PLAN>`: the file plan mode gave you, else `docs/designs/<name>.md` or wherever this repo keeps plans. Plain words: the owner reads this on a phone.
 
-## Phase 3: Eng Review (always LAST)
-{{SECTION:eng-phase}}
+```markdown
+# <what this does>
 
-## Phase 4: Final Approval Gate & Completion
-STOP after Eng closes; read `sections/gate-and-completion.md` (unattended: Read `sections/unattended.md` and settle the gate).
-{{SECTION:gate-and-completion}}
-Then write `$_AP/gate.json`, present `gstack-owner-brief render --out "$_AP" --write`, parse via `gstack-gate parse` (`rec`/`all` = recommendations; `as-is` = original plan), and log approvals.
+## ELI5
+<5 to 10 plain sentences>
+## Before → after
+## Why it matters
+## What caused this work
+## Big decisions
+<numbered: each choice, your pick, why>
+
+## Implementation plan
+<open with 3 to 5 plain sentences: the problem, the one idea, the parts added, what can be deleted. then files, steps, failures, tests>
+
+{{AUTOPLAN_DISCLOSURES}}
+
+## Review record
+```
+
+{{AUTOPLAN_HARM_RULE}}
+
+## 4. One approval step
+
+```bash
+RUN="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/autoplan/$(date +%Y%m%d-%H%M%S)"
+_EX=$(git rev-parse --git-path info/exclude 2>/dev/null) && mkdir -p "${_EX%/*}" && { grep -qxF /.gstack/tmp/ "$_EX" 2>/dev/null || echo /.gstack/tmp/ >> "$_EX"; }
+GSTACK_SESSION_KIND=interactive ~/.claude/skills/gstack/bin/gstack-autoplan next --out "$RUN" --plan "<ACTIVE_PLAN>"
+echo "RUN=$RUN"
+```
+
+It prints `REVIEW: none`, or one `ATTEMPT:` when the plan names a harm: give its `prompt=` to one subagent, on another model family when this host has one, and submit what it writes:
+
+```bash
+~/.claude/skills/gstack/bin/gstack-autoplan submit --out "<RUN>" --phase harm --voice native --result "<RESULT_FILE>" --model "<READER_MODEL>"
+```
+
+If no reader can run, run `gstack-autoplan close --out "<RUN>" --phase harm --deferred "<why>" --by agent:<you>`: the owner then decides. Run `gstack-autoplan next --out "<RUN>"`, then render the ask:
+
+```bash
+~/.claude/skills/gstack/bin/gstack-owner-brief render --captain --out "<RUN>"
+```
+
+Send everything above its `---` line, word for word: the choices, the four sections, and whether anyone read the plan. **STOP** and wait for the reply. Do not build, and do not answer for them. In plan mode, ExitPlanMode is the approval step: the plan file holds the same sections, so add the brief's Review line and any research gaps to it first, then record the answer below.
+
+- **They approve or pick options:** `~/.claude/skills/gstack/bin/gstack-autoplan answer --out "<RUN>" --gate-rev <n> --reply "<picks>" --by human`, picks as the brief spells them (`rec`, `as-is`, or tokens like `d1a`). An `APPLY:` line is a change they accepted: edit the plan file, then run the printed `revise`.
+- **They want something different:** edit the plan file, run `gstack-autoplan revise --out "<RUN>" --plan "<ACTIVE_PLAN>"`, and show the new brief. No model reads the edit unless it adds a harm nobody read.
+- **They ask a question:** answer, then ask again. **They say no:** stop.
+
+Once approved, run `~/.claude/skills/gstack/bin/gstack-autoplan export --out "<RUN>"`, name the plan file, and build it. `/gstack-ship` lands the code.
+
+End with `GSTACK_RESULT: skill=autoplan status=<status> run=<RUN>`, the last line the command printed.

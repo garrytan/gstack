@@ -20,7 +20,7 @@ const RUN_A1 = '/records/ship2/../ship2-record.md';
 const RUN_A2 = '/records/ship2-record.md';
 
 /** Reviewed; audit a1 takes its Prepare snapshot, edits docs/key-files.md (so code now names lib/reader.js there) and stops; audit a2 takes its Prepare snapshot, edits nothing, and saves its post snapshot carrying `carry`; all of it is committed. */
-function stoppedThenReaudited(opts: { a1Run?: string; moveHead?: boolean; refusals?: boolean } = {}) {
+function stoppedThenReaudited(opts: { a1Run?: string; moveHead?: boolean; refusals?: boolean; second?: boolean } = {}) {
   const repo = makeFixtureRepo({ prefix: 'gst3502-', baseFiles: { '.gstack/ship-policy.json': policyText(['docs/**']), 'docs/key-files.md': '# key files\n', 'lib/index.js': "exports.k = 'docs/key-files.md';\n" } });
   repos.push(repo);
   commit(repo, BRANCH);
@@ -31,12 +31,17 @@ function stoppedThenReaudited(opts: { a1Run?: string; moveHead?: boolean; refusa
   expect(snapshot(a1, 'ship2-docs-1', opts.a1Run ?? RUN_A1).status).toBe(0);
   write(repo.work, 'docs/key-files.md', '# key files\n- lib/reader.js: the parity guard\n');
   if (opts.moveHead) { write(repo.work, 'lib/extra.js', 'exports.x = 1;\n'); repo.git('add', 'lib/extra.js'); repo.git('commit', '-q', '-m', 'a commit between the audits'); }
+  const second = path.join(repo.root, 'docs-audit-1b.json');
+  if (opts.second) {
+    expect(snapshot(second, 'ship2-docs-1b', RUN_A1).status).toBe(0);
+    write(repo.work, 'docs/key-files.md', '# key files\n- lib/reader.js: the parity guard\n- lib/index.js: the entry\n');
+  }
   const a2 = path.join(repo.root, 'docs-audit-2.json');
   expect(snapshot(a2, 'ship2-docs-2', RUN_A2).status).toBe(0);
   const post = path.join(repo.root, 'ship2-docs-2-post.json');
-  const carried = snapshot(post, 'ship2-docs-2', RUN_A2, ['--pre', a2, '--carry-stopped', a1]);
+  const carried = snapshot(post, 'ship2-docs-2', RUN_A2, ['--pre', a2, '--carry-stopped', a1, ...(opts.second ? ['--carry-stopped', second] : [])]);
   const plain = path.join(repo.root, 'ship2-docs-2-post-plain.json');
-  expect(snapshot(plain, 'ship2-docs-2', RUN_A2, ['--pre', a2]).status).toBe(0);
+  expect(snapshot(plain, 'ship2-docs-2', RUN_A2, ['--pre', a2, ...(opts.second ? ['--carry-stopped', second] : [])]).status).toBe(0);
   const a1Post = path.join(repo.root, 'ship2-docs-1-post.json');
   const refused = !opts.refusals ? undefined : {
     postAsStopped: (expect(snapshot(a1Post, 'ship2-docs-1', RUN_A1, ['--pre', a1]).status).toBe(0), snapshot(path.join(repo.root, 'refused-1.json'), 'ship2-docs-2', RUN_A2, ['--pre', a2, '--carry-stopped', a1Post])),
@@ -66,6 +71,19 @@ describe('a re-audit carries the docs audit that stopped before its post snapsho
     const w = s.writeWith(s.post);
     expect({ status: w.status, err: w.status === EXIT.ok ? '' : w.err }).toEqual({ status: EXIT.ok, err: '' });
     expect(w.err + w.out).toContain('REVIEW_EXCLUDE_DOCS_AUDIT:');
+  }, 240_000);
+
+  // Value: protects=audits may stop any number of times, so the edits of every one that stopped are carried, not only the last one's;
+  //   fails_when=a second --carry-stopped is refused or replaces the first; seam=gstack-docs-candidate snapshot, then gstack-ship-receipt write; no_claim=gh
+  test('two audits that edited and stopped are both carried, oldest first', () => {
+    const s = stoppedThenReaudited({ second: true });
+    expect({ status: s.carried.status, err: s.carried.err }).toMatchObject({ status: 0 });
+    const earlier = JSON.parse(fs.readFileSync(s.post, 'utf8')).earlier as Array<{ audit_id: string; edited: Record<string, { before: string; after: string }> }>;
+    expect(earlier.map(a => a.audit_id)).toEqual(['ship2-docs-1', 'ship2-docs-1b']);
+    expect(earlier[0]!.edited['docs/key-files.md']!.after).toBe(earlier[1]!.edited['docs/key-files.md']!.before);
+    expect(s.writeWith(s.plain).status).toBe(EXIT.fail);
+    const w = s.writeWith(s.post);
+    expect({ status: w.status, err: w.status === EXIT.ok ? '' : w.err }).toEqual({ status: EXIT.ok, err: '' });
   }, 240_000);
 
   // Value: protects=only this run's stopped audit at the same HEAD is carried; fails_when=another run's or an older HEAD's

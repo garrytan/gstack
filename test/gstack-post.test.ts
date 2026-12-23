@@ -133,6 +133,13 @@ describe("gstack-post owns the redaction scan", () => {
     expect([...f.posts(), ...g.posts()]).toEqual([]);
   });
 
+  test("a new issue holding an email, a phone number or confidential wording is not filed until the user confirms", () => {
+    const f = fakeEnv({ files: { "/t": "Export job", "/b": "Ping jane.roe@acme-corp.io, phone +14155552671\nCONFIDENTIAL: ships in Q4.\n" }, visibility: "public" });
+    expect(run(["issue-create", "--title-file", "/t", "--body-file", "/b"], f)).toBe(EXIT.confirm);
+    for (const rule of ["pii.email", "pii.phone.e164", "legal.nda_marker"]) expect(f.stdout()).toContain(`RULE: ${rule} LINE:`);
+    expect(f.posts()).toEqual([]);
+  });
+
   test("MEDIUM posts nothing until the caller confirms with the token for those bytes", () => {
     const files = { "/b": "Ping jane.roe@acme-corp.io about it.\n" };
     const first = fakeEnv({ files, visibility: "public" });

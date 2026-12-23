@@ -2,15 +2,15 @@
 /**
  * gstack-autoplan — the unattended /autoplan runner as an explicit, durable state machine (plan B2).
  *
- *   gstack-autoplan next    --kind fix                 a bug fix: no plan review (R65), status=skipped, nothing written (run --kind fix too)
+ *   gstack-autoplan next    --kind fix                 a bug fix: no plan, status=skipped, nothing written (run --kind fix too)
  *   gstack-autoplan next    --out <dir> [--plan <file>] [--kind feature|--full] [--base <ref>] [--plan-heading <text>] [--ui|--no-ui] [--developer-tool] [--agent-primary] [--docs-only] [--first-version] [--ceo-only]
  *                           [--no-outside] [--light] [--spend-cap <usd>] [--estimate-usd <n>] [--deadline <min>] [--redispatch <attempt>] [--json]
  *   gstack-autoplan submit  --out <dir> --phase <p> --voice native|outside --result <file> | --record <file> [--attest <reason>]
  *                           --model <id> [--attempt <id>] [--runner <r>] [--usage-usd <n>] [--reconcile <jsonl>] [--json]
  *   gstack-autoplan submit  --out <dir> --phase <p> --voice outside --unavailable <reason> | --failed <reason> [--json]
  *   gstack-autoplan revise  --out <dir> --plan <file> [--incorporates <id,...>] [--withdraw <id>] [--settle <id>] [--json]   review a revised plan in this run
- *   gstack-autoplan run     --out <dir> --plan <file> --native-model <id> --outside-model <id> [--runner codex-cli|api] [--native-runner api]
- *                           [--deadline <min>] [--spend-cap <usd>] [--estimate-usd <n>] [--max-tokens <n>] [--json]      next in a loop; needs runners for both voices
+ *   gstack-autoplan run     --out <dir> --plan <file> [--native-model <id>] [--full --outside-model <id>] [--runner codex-cli|api] [--native-runner api]
+ *                           [--deadline <min>] [--spend-cap <usd>] [--estimate-usd <n>] [--max-tokens <n>] [--json]      next in a loop, for hosts without subagents
  *   gstack-autoplan answer  --out <dir> --gate-rev <rev> --reply "<grammar>" --by <human|agent:<id>> [--owner-reply <text>|-] [--words-by owner|agent:<id>] [--rec-hash <h>] [--json]
  *   gstack-autoplan recommend --out <dir> --gate-rev <n> --item <id> --option <k> --basis "<why>" [--by <who>]
  *   gstack-autoplan resume  --out <dir> [--from <checkpoint>] [--json]   take ownership; intent without a terminal record becomes EXECUTION_UNKNOWN
@@ -49,13 +49,14 @@ import { exportPublic } from '../lib/autoplan-public';
 import { migrateRun } from '../lib/autoplan-migrate';
 import { reviseRun, ruleUnreviewed } from '../lib/autoplan-revise';
 import { crossfireFamilyConflict, extractOriginalGoal, isOffline, normalizeSeatId, parseAmbitionLevel, parseCrossfireMode, planCrossfire } from '../lib/autoplan-crossfire';
-import { classifyPriorArtNeed, formatClassifyPayload } from '../lib/autoplan-prior-art';
-import { preparePriorArtCommand, runPriorArtCommand } from '../lib/autoplan-prior-art-cli';
+import { formatClassifyPayload, formatPriorArtLine } from '../lib/autoplan-prior-art';
+import { preparePriorArtCommand, researchNeed, runPriorArtCommand } from '../lib/autoplan-prior-art-cli';
 import { readScopeMarker } from '../lib/autoplan-scope';
 import { outsideConsent } from '../lib/outside-consent';
-import { captureDraft, FIX_LINES, KINDS, leanMode, type AutoplanKind } from '../lib/autoplan-lean';
+import { captureDraft, FIX_LINES, KINDS } from '../lib/autoplan-draft';
+import { asksForReviewers, previewLine } from '../lib/autoplan-direct';
 import { pendingAmendments, seatState, seatsOf, type RunState, type Voice } from '../lib/autoplan-state';
-import { FILES, RunError, currentPhase, defaultSessionKind, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
+import { FILES, RunError, currentPhase, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
 import { scaffold, wrapBare } from '../lib/autoplan-plan-text';
 import { detectScope, driverFile, extractHeading, type Phase } from '../lib/autoplan-prompts';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
@@ -71,17 +72,18 @@ import { exportShadow, renderShadowExport } from '../lib/autoplan-shadow-reader'
 const HELP = `gstack-autoplan — unattended /autoplan: next/submit loop, answer, resume (docs/unattended.md)
 DRIVER: ${driverFile()}
 
-  next    --kind fix   a bug fix needs no plan review (R65): prints AUTOPLAN: not needed and status=skipped, writes nothing (no --out or --plan);
+  next    --kind fix   a bug fix needs no plan: prints AUTOPLAN: not needed and status=skipped, writes nothing (no --out or --plan);
           the PR still needs the bug's proof (a repro on current main or a failing test written first)
   next    --out <dir> [--plan <file>] [--kind feature|--full] [--base <ref>] [--plan-heading <text>] [--scaffold] [--ui|--no-ui] [--developer-tool] [--agent-primary] [--no-dx] [--docs-only] [--first-version] [--ceo-only]
           [--ambition narrow|standard|ambitious] [--crossfire auto|1|2|3|off] [--classify-only|--dry-run]
           [--no-outside] [--light] [--spend-cap <usd>] [--max-rounds <n>] [--estimate-usd <n>] [--deadline <min>] [--redispatch <attempt>] [--json]
-          --kind feature (first next; the default for an unattended Capy run, GSTACK_CAPY=1): the lean run (R65): the eng phase alone with one
-          native reviewer whose brief merges the CEO and Eng lenses (Design/DX when scope detects them), reads the draft code (git diff of
-          --base, default origin/HEAD, hashed into the snapshot; DRAFT: none when there is no code yet) and always asks about outside terms;
-          no outside voice, one round, one gate revision (accepted changes apply without re-review), no carry check
-          --full (first next): every phase and both voices, as before R65; off Capy, or in an interactive session, the default stays full
-          --max-rounds (first next): review rounds per phase (default 2 unattended, 1 lean); at the cap a phase closes accepted-with-findings
+          the default (--kind feature is the same) starts no plan reviewer: the agent that wrote the plan did the thinking, and next goes straight to
+          the owner's one approval step. The plan must say what that step always shows: Alternatives, Trade-offs, What can't be undone and
+          What's still uncertain (PLAN_DISCLOSURES_MISSING). One reader starts only when "What can't be undone" names a harm on its own line,
+          "- Harm (data lost for good | private data exposed | access widened | outside effect): <what>"; it reads that harm and nothing
+          else, with the draft code (git diff of --base, default origin/HEAD). An edit after that starts no second read
+          --full (first next): a person asked for model reviewers: every phase and both voices. --crossfire 1|2|3 asks for that many
+          --max-rounds (first next): review rounds per phase of a --full run (no default: rounds have no limit); at the cap a phase closes accepted-with-findings
           --docs-only (first next; also detected when every Implementation-plan path is docs-class): CEO (native voice only) + Eng
           --first-version (first next, or the scope marker): the plan is a first version even without a ### Day one section, so the gate asks for the owner's quoted words, a line per quote and a letter per cut
           --ceo-only (first next, command line only): the CEO phase alone, no gate; ends status=reviewed with <out>/ceo-review.md, never approved
@@ -90,7 +92,7 @@ DRIVER: ${driverFile()}
           --light puts each phase's checklist in its native prompt (the unattended default); other sections are only recorded, never sent; without it an interactive kind sends no checklist
           --no-carry-forward (first next): every later gate revision goes to the owner, even one that asks nothing new
           --carry-check-cap <usd> (first next): the most one delta check may reserve before a carry (default ${DEFAULT_CARRY_CHECK_CAP_USD.toFixed(2)})
-          the first next prints REVIEW_ESTIMATE: the most the review can reserve at this scope and round cap
+          the first next prints REVIEW_ESTIMATE: the most the review can reserve at this scope (per round, unless --max-rounds)
           prepare the current phase; one ATTEMPT: line per voice; ends awaiting_result
   submit  --out <dir> --phase <p> --voice native|outside | --seat seat-0|seat-1|seat-2 --result <file> | --record <file> [--attest <reason>]
           --model <id> [--attempt <id>] [--runner <r>] [--usage-usd <n>] [--reconcile <jsonl>] [--json]
@@ -106,10 +108,11 @@ DRIVER: ${driverFile()}
           comes into scope, the edit applies without re-review (APPLIED:); --withdraw (alone or with --plan) drops one;
           --settle records a packaging/ordering change that needs no plan edit and reopens nothing (ids: decision id or d4)
   classify --plan <file> [--base <ref>] [--ambition narrow|standard|ambitious] [--crossfire auto|1|2|3|off] [--json]
-          preview the Adaptive Crossfire classification (size/risk, ambition, seats, signals) without creating a run directory
-  run     --out <dir> --plan <file> --native-model <id> --outside-model <id> [--seat2-model <id>] [--runner codex-cli|api] [--native-runner api] ...
-          next in a loop, only when a runner executes both voices here (hosts without subagents: --native-runner api --runner api);
-          the full run unless --kind feature (the lean run) or --kind fix (no review, nothing written);
+          preview what a first next with the same flags would start, without creating a run directory: none or one harm reader, or with
+          --full or --crossfire 1|2|3 the Adaptive Crossfire classification (size/risk, ambition, seats, signals)
+  run     --out <dir> --plan <file> [--native-model <id>] [--full --outside-model <id> [--seat2-model <id>]] [--runner codex-cli|api] [--native-runner api] ...
+          next in a loop, for hosts without subagents (--native-runner api --runner api). The default run needs no model unless the plan
+          names a harm (then --native-model is its reader); --full and --crossfire 1|2|3 need both models; --kind fix writes nothing
           --deadline cancels the children it started; --max-tokens caps each api call's output (default 16384; OpenAI counts reasoning tokens in it), and a
           response cut off at that limit is reported truncated; submit's result checks judge every completed response
   answer  --out <dir> --gate-rev <rev> --reply "<rec | rec except d3a | d3b uc1a | as-is>" --by <human|agent:<id>> [--json]
@@ -320,6 +323,8 @@ function parseCrossfireArgs(rest: string[]): { ambition?: ReturnType<typeof pars
 function doClassify(rest: string[], json: boolean): number {
   const planFile = flag(rest, '--plan');
   if (!planFile) return usage('classify needs --plan <file>');
+  const kind = KINDS.find(k => k === flag(rest, '--kind'));
+  if (rest.includes('--kind') && !kind) return usage(`classify: --kind takes fix or feature (got ${JSON.stringify(flag(rest, '--kind') ?? '')})`);
   const cfArgs = parseCrossfireArgs(rest);
   if (cfArgs.error) throw new RunError('CROSSFIRE_FLAG_INVALID', cfArgs.error, EXIT.usage);
   const abs = path.resolve(planFile);
@@ -339,23 +344,15 @@ function doClassify(rest: string[], json: boolean): number {
   const consent = outsideEnabled && mode !== 'off' && mode !== '1' ? outsideConsent({ userInvoked: false }) : undefined;
   const consentDeniedReason = consent && !consent.allowed ? (offline ? 'offline' : 'consent_missing') : undefined;
   const ceoOnly = rest.includes('--ceo-only');
-  const kind = flag(rest, '--kind') as AutoplanKind | undefined;
-  const full = rest.includes('--full');
-  const leanInfo = leanMode({ kind, full, ceoOnly, base: flag(rest, '--base'), sessionKind: defaultSessionKind(), env: process.env });
-  const leanClassify = Boolean(leanInfo);
+  const direct = !asksForReviewers({ full: rest.includes('--full'), ceoOnly, crossfire: cfArgs.crossfire ?? marker?.crossfire });
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-classify-'));
   let diffText: string | undefined, changedFiles: string[] | undefined, scopeDetected: ReturnType<typeof detectScope>;
   try {
-    const explicitBase = flag(rest, '--base'), base = explicitBase ?? leanInfo?.base;
-    if (base || leanClassify) {
-      try {
-        const draft = captureDraft(process.cwd(), tmpDir, tmpDir, base);
-        if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
-        else if (explicitBase && draft.none && !/^no code changes against /i.test(draft.none)) throw new RunError('AUTOPLAN_INTERNAL', draft.none, EXIT.fail);
-      } catch (err: unknown) {
-        if (err instanceof RunError) throw err;
-        if (explicitBase) throw new RunError('AUTOPLAN_INTERNAL', err instanceof Error ? err.message : String(err), EXIT.fail);
-      }
+    const base = flag(rest, '--base');
+    if (base) {
+      const draft = captureDraft(process.cwd(), tmpDir, tmpDir, base);
+      if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
+      else if (draft.none && !/^no code changes against /i.test(draft.none)) throw new RunError('AUTOPLAN_INTERNAL', draft.none, EXIT.fail);
     }
     const sc = scaffold(planText);
     if (sc.problem && !sc.text) throw new RunError('PLAN_SECTIONS_INVALID', sc.problem, EXIT.refused);
@@ -364,13 +361,15 @@ function doClassify(rest: string[], json: boolean): number {
     try { scopeDetected = detectScope(tmpPlan, process.cwd(), { ...(rest.includes('--docs-only') ? { docsOnly: true } : {}) }, abs); }
     catch (err: unknown) { throw new RunError('PLAN_SECTIONS_INVALID', err instanceof Error ? err.message : String(err), EXIT.refused); }
   } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
+  const research = { planText, scope: scopeDetected, kind, diffText, changedFiles, ambition: cfArgs.ambition };
+  if (direct) { const line = previewLine(planText, abs), priorArt = researchNeed(research), priorArtLine = formatPriorArtLine(priorArt); emit(json, [line, priorArtLine], { direct: true, line, prior_art: priorArt, prior_art_line: priorArtLine }); return EXIT.ok; }
   const cfExplicit = cfArgs.crossfireExplicit || marker?.crossfire !== undefined;
   let plan = planCrossfire({ planText, goalText: extractOriginalGoal(planText), diffText, changedFiles, mode, ambitionFlag: cfArgs.ambition, ambitionMarker: marker?.ambition, outsideEnabled, offline, consentDeniedReason, docsOnly: Boolean(scopeDetected.docs_only && ceoOnly) });
-  if (!leanClassify && !cfExplicit && plan.mode === 'auto' && !plan.disabled_reason && plan.planned_seats < 2 && outsideEnabled && !offline && !consentDeniedReason) {
+  if (!cfExplicit && plan.mode === 'auto' && !plan.disabled_reason && plan.planned_seats < 2 && outsideEnabled && !offline && !consentDeniedReason) {
     plan = { ...plan, planned_seats: 2, seats: ['native', 'outside'] };
     delete plan.disabled_reason;
   }
-  const cls = formatClassifyPayload(plan, classifyPriorArtNeed({ kind, scope: scopeDetected, crossfire: plan, planText, filesCount: changedFiles?.length })); emit(json, cls.lines, cls.payload);
+  const cls = formatClassifyPayload(plan, researchNeed({ ...research, crossfire: plan })); emit(json, cls.lines, cls.payload);
   return EXIT.ok;
 }
 
@@ -392,7 +391,7 @@ function doNext(out: string, rest: string[], price?: NextOptions['price']): Repo
     if (carryCheckCapUsd !== undefined && !(carryCheckCapUsd >= 0)) throw new RunError('ARTIFACT_SCHEMA', '--carry-check-cap needs a number >= 0', 1);
     const shadow = shadowSwitch({ outsideEnabled: !rest.includes('--no-outside'), ceoOnly }, process.env);
     if (shadow.line) initLines.push(shadow.line);
-    initRun({ plan, out, cwd, kind: flag(rest, '--kind') as AutoplanKind | undefined, full: rest.includes('--full'), base: flag(rest, '--base'), planHeading: flag(rest, '--plan-heading'), outsideEnabled: !rest.includes('--no-outside'), spendCap: num(rest, '--spend-cap') ?? null, maxRounds,
+    initRun({ plan, out, cwd, full: rest.includes('--full'), base: flag(rest, '--base'), planHeading: flag(rest, '--plan-heading'), outsideEnabled: !rest.includes('--no-outside'), spendCap: num(rest, '--spend-cap') ?? null, maxRounds,
       carryForward: !rest.includes('--no-carry-forward'), carryCheckCapUsd, ceoOnly, shadow: shadow.shadow,
       ambition: cfArgs.ambition, crossfire: cfArgs.crossfire, crossfireExplicit: cfArgs.crossfireExplicit,
       deadlineMin: num(rest, '--deadline'), light: rest.includes('--light'), scaffold: rest.includes('--scaffold'), scope: { ui, developerTool: rest.includes('--developer-tool'), agentPrimary: rest.includes('--agent-primary'), dx: rest.includes('--no-dx') ? false : undefined, ...(rest.includes('--docs-only') ? { docsOnly: true } : {}), ...(rest.includes('--first-version') ? { firstVersion: true } : {}), ...(cfArgs.ambition ? { ambition: cfArgs.ambition } : {}), ...(cfArgs.crossfire ? { crossfire: cfArgs.crossfire } : {}) } }, initLines);
@@ -500,15 +499,16 @@ function doRule(out: string, rest: string[], json: boolean): number {
   return EXIT.ok;
 }
 
-async function doRun(out: string, args: string[], json: boolean): Promise<number> {
-  // run pays for both voices, so it starts the full run unless --kind feature asks for the lean one (R65).
-  const rest = args.includes('--kind') ? args : [...args, '--full'];
-  const nativeModel = flag(rest, '--native-model'); const outsideModel = flag(rest, '--outside-model'); const seat2Model = flag(rest, '--seat2-model');
+async function doRun(out: string, rest: string[], json: boolean): Promise<number> {
+  const planFile = flag(rest, '--plan'); const marker = planFile && fs.existsSync(planFile) ? readScopeMarker(fs.readFileSync(planFile, 'utf8'), path.resolve(planFile))?.flags : undefined;
+  const existing = fs.existsSync(path.join(out, FILES.run)) ? readState(out) : undefined;
+  const asked = existing ? !existing.direct : asksForReviewers({ full: rest.includes('--full'), ceoOnly: rest.includes('--ceo-only'), crossfire: parseCrossfireArgs(rest).crossfire ?? marker?.crossfire });
+  const nativeModel = flag(rest, '--native-model') ?? ''; const outsideModel = flag(rest, '--outside-model') ?? ''; const seat2Model = flag(rest, '--seat2-model');
   const outsideRunner = (flag(rest, '--runner') ?? 'codex-cli') as RunnerId; const nativeRunner = (flag(rest, '--native-runner') ?? 'api') as RunnerId;
-  if (!nativeModel || !outsideModel) return usage('run needs --native-model and --outside-model (a runner must execute both voices)');
+  if (asked && (!nativeModel || !outsideModel)) return usage('run needs --native-model and --outside-model when reviewers are asked for (a runner must execute both voices)');
   if (nativeRunner !== 'api') return usage('--native-runner must be api: the only runner that can execute the native voice here');
   if (!['codex-cli', 'api'].includes(outsideRunner)) return usage('--runner must be codex-cli or api for run (host-subagent cannot execute here; use next/submit)');
-  const conflict = familyConflict(outsideModel, nativeModel) ?? (seat2Model ? crossfireFamilyConflict([{ seat: 'native', model: nativeModel }, { seat: 'outside', model: outsideModel }], seat2Model, 'seat-2') : undefined);
+  const conflict = !asked ? undefined : familyConflict(outsideModel, nativeModel) ?? (seat2Model ? crossfireFamilyConflict([{ seat: 'native', model: nativeModel }, { seat: 'outside', model: outsideModel }], seat2Model, 'seat-2') : undefined);
   if (conflict) throw new RunError('MODEL_FAMILY_CONFLICT', conflict, 3);
   const maxTokens = num(rest, '--max-tokens');
   if (maxTokens !== undefined && (!Number.isInteger(maxTokens) || maxTokens <= 0)) return usage('--max-tokens needs a positive integer');
@@ -545,6 +545,7 @@ async function doRun(out: string, args: string[], json: boolean): Promise<number
       process.stdout.write(resultLineFor(at.status, out) + '\n'); return EXIT.ok;
     }
     emit(true, [], step.payload);
+    if (!nativeModel) { process.stderr.write('gstack-autoplan run: the plan names a harm, so one reader must read it: pass --native-model <id>, or dispatch the ATTEMPT yourself and submit it\n'); process.stdout.write(resultLineFor(state.status, out) + '\n'); return EXIT.fail; }
     const phase = state.phase_order.find(p => state.phases[p]?.snapshot && !state.phases[p]?.closed_at)!;
     const phaseSeats = seatsOf(state.phases[phase]);
     const lost = phaseSeats.flatMap(voice => (seatState(state.phases[phase], voice)?.attempts ?? []).filter(a => a.state === 'dispatched' && a.sent_at).map(a => [voice, a.attempt] as const));
@@ -659,7 +660,7 @@ async function main(argv: string[]): Promise<number> {
   const json = rest.includes('--json');
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
   if (cmd === 'contract') { process.stdout.write(COORDINATOR_CONTRACT + '\n'); return EXIT.ok; }
-  if (cmd === 'prior-art') try { const p = preparePriorArtCommand(rawRest); const pj = Boolean(p.json), sk = defaultSessionKind(); return p.mutates && p.outDir ? await publish(p.outDir, pj, mutating(p.outDir, pj, () => runPriorArtCommand(rawRest, pj, sk), 15_000)) : runPriorArtCommand(rawRest, pj, sk); } catch (e: any) { if (e instanceof RunError) { process.stderr.write(resultLine('gstack-autoplan prior-art', e.code, e.detail) + '\n'); return e.exit; } throw e; }
+  if (cmd === 'prior-art') try { const p = preparePriorArtCommand(rawRest); const pj = Boolean(p.json); return p.mutates && p.outDir ? await publish(p.outDir, pj, mutating(p.outDir, pj, () => runPriorArtCommand(rawRest, pj), 15_000)) : runPriorArtCommand(rawRest, pj); } catch (e: any) { if (e instanceof RunError) { process.stderr.write(resultLine('gstack-autoplan prior-art', e.code, e.detail) + '\n'); return e.exit; } throw e; }
   const badFlag = unknownFlag(cmd, rest);
   if (badFlag) {
     if (/^--(crossfire|ambition)/.test(badFlag)) { process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, 'CROSSFIRE_FLAG_INVALID', `unknown flag ${badFlag} for ${cmd}`) + '\n'); return EXIT.usage; }

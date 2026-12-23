@@ -1,7 +1,7 @@
 /**
  * GSTA-131 token efficiency in the unattended /autoplan runner, on the
- * simulated Capy host: new unattended runs default to two review rounds (a
- * resumed run keeps what it persisted); `revise --incorporates` applies an
+ * simulated Capy host: review rounds have no limit unless --max-rounds sets one
+ * (a resumed run keeps it); `revise --incorporates` applies an
  * edit without re-review when every incorporated decision resolves below High
  * and nothing new comes into scope, and reopens on anything else; the gate at
  * the round cap prints ESCALATE while High findings stay open; a docs-only
@@ -79,18 +79,19 @@ describe('a quiet revise after a capped one', () => {
 });
 
 describe('round budget', () => {
-  test('a new unattended run defaults to two rounds per phase', () => {
+  test('a new unattended run has no round limit', () => {
     const s = start();
-    expect(s.first.stdout).toMatch(/^ROUNDS: ceo=1\/2 eng=1\/2 max_rounds=2 host_spend=unknown$/m);
-    expect(readRunJson(s.out).max_rounds).toBe(2);
+    expect(s.first.stdout).toMatch(/^ROUNDS: ceo=1\/none eng=1\/none max_rounds=none host_spend=unknown$/m);
+    expect(readRunJson(s.out).max_rounds).toBeNull();
   });
 
-  test('a resumed run keeps the max_rounds it persisted', () => {
-    const s = start();
-    fs.writeFileSync(path.join(s.out, 'run.json'), JSON.stringify({ ...readRunJson(s.out), max_rounds: 1 }, null, 2) + '\n');
+  test('a resumed run keeps a typed --max-rounds and ignores a saved limit nobody typed', () => {
+    const s = start(['--max-rounds', '1']);
     expect(r.ap(['resume', '--out', s.out]).status).toBe(0);
-    expect(readRunJson(s.out).max_rounds).toBe(1);
     expect(r.ap(['status', '--out', s.out]).stdout).toMatch(/^ROUNDS: ceo=1\/1 eng=1\/1 max_rounds=1 /m);
+    fs.writeFileSync(path.join(s.out, 'run.json'), JSON.stringify({ ...readRunJson(s.out), max_rounds_explicit: undefined }, null, 2) + '\n');
+    expect(r.ap(['resume', '--out', s.out]).status).toBe(0);
+    expect(r.ap(['status', '--out', s.out]).stdout).toMatch(/^ROUNDS: ceo=1\/none eng=1\/none max_rounds=none /m);
   });
 });
 
@@ -167,7 +168,7 @@ describe('ESCALATE at the round cap', () => {
     expect(eng.outside.stdout.split('\n').filter(l => l.startsWith('ESCALATE:'))).toEqual(['ESCALATE: evidence sufficient, decision needed (ceo: 1 High open)']);
   }, 30_000);
   test('control: below the cap, or at it with nothing High open, no ESCALATE', () => {
-    const s = start();
+    const s = start(['--max-rounds', '2']);
     phaseVia(r, s.out, 'ceo', HIGH);
     expect(phaseVia(r, s.out, 'eng', NONE).outside.stdout).not.toContain('ESCALATE:');
     const m = start(['--max-rounds', '1']);

@@ -26,11 +26,11 @@ const HIGH = { severity: 'High', title: 'Retry loop has no maximum attempt count
 
 /** Round 1 with these CEO findings, then a pre-owner revise at gate_pending, then Round 2 with round2's CEO findings. */
 type Voices = { native?: unknown[]; outside?: unknown[] };
-function preOwner(round1: Voices, round2: Voices | ((ceo1: { native: any[]; outside: any[] }) => Voices) = NONE, o: { answer1?: (out: string) => string } = {}) {
+function preOwner(round1: Voices, round2: Voices | ((ceo1: { native: any[]; outside: any[] }) => Voices) = NONE, o: { answer1?: (out: string) => string; args?: string[] } = {}) {
   const dir = path.join(r.host.base, 'carry-' + (++n));
   const plan = writePlan(dir, PLAN);
   const out = path.join(dir, 'run');
-  expect(r.ap(['next', '--out', out, '--plan', plan, '--no-ui', '--no-dx']).status).toBe(0);
+  expect(r.ap(['next', '--out', out, '--plan', plan, '--no-ui', '--no-dx', ...(o.args ?? [])]).status).toBe(0);
   phaseVia(r, out, 'ceo', round1);
   const eng1 = phaseVia(r, out, 'eng', NONE);
   expect(readRunJson(out).status).toBe('gate_pending');
@@ -165,7 +165,7 @@ describe('what the owner already answered stays answered (#4904), and a held gat
   test('recommend on a held gate (GATE_WILL_REOPEN_REVIEW: yes) prints no RELAY line; at the cap it does', () => {
     const dir = path.join(r.host.base, 'recommend');
     const out = path.join(dir, 'run');
-    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, PLAN), '--no-ui', '--no-dx']).status).toBe(0);
+    expect(r.ap(['next', '--out', out, '--plan', writePlan(dir, PLAN), '--no-ui', '--no-dx', '--max-rounds', '2']).status).toBe(0);
     phaseVia(r, out, 'ceo', { native: [HIGH, { ...HIGH, title: 'Jitter bounds are untested', line: 4 }], outside: [] });
     const eng = phaseVia(r, out, 'eng', NONE);
     expect(eng.outside.stdout + eng.next.stdout).toMatch(/^GATE_WILL_REOPEN_REVIEW: yes/m);
@@ -176,7 +176,7 @@ describe('what the owner already answered stays answered (#4904), and a held gat
     expect(held.stdout).toMatch(/^GATE_WILL_REOPEN_REVIEW: yes/m);
     expect(held.stdout).not.toContain('RELAY:');
 
-    const { out: capped } = preOwner({ native: [HIGH], outside: [] });
+    const { out: capped } = preOwner({ native: [HIGH], outside: [] }, NONE, { args: ['--max-rounds', '2'] });
     const carried = gateOf(capped).items.find((i: any) => i.item_class === 'finding');
     const relay = r.ap(['recommend', '--out', capped, '--gate-rev', '2', '--item', carried.id, '--option', 'b', '--basis', 'carry it; the build owns it']);
     expect(relay.status, relay.stderr).toBe(0);

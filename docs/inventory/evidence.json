@@ -658,15 +658,6 @@
       "aliases": [
         "ship: docs audit (Step 14.5)"
       ]
-    },
-    "autoplan-phases": {
-      "status": "untested",
-      "grandfathered": true,
-      "plan": "folded into GEVA-2 registry row R56-3 (autoplan); proposed, not yet preregistered",
-      "seed": "GEVA-2, 2026-11-02: autoplan: CEO, design, DX and eng phases, outside voice: untested (never measured)",
-      "aliases": [
-        "autoplan: CEO, design, DX and eng phases, outside voice"
-      ]
     }
   },
   "unmapped": [

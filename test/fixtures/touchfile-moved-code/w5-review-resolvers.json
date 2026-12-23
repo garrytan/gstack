@@ -4,7 +4,6 @@
   "sources": {
     "scripts/resolvers/review.ts": {
       "e2e": [
-        "autoplan-dual-voice",
         "carve-section-loading-browse",
         "carve-section-loading-codex",
         "carve-section-loading-design-consultation",
@@ -58,7 +57,6 @@
     },
     "scripts/resolvers/design.ts": {
       "e2e": [
-        "autoplan-dual-voice",
         "design-consultation-core",
         "design-consultation-research",
         "design-html-slop-gate",

@@ -43,7 +43,6 @@ const MOVED: Array<[string, string]> = [
   ['scripts/gate-diff-calibrate.ts', 'crew/scripts/gate-diff-calibrate.ts'],
   ['scripts/gate-reuse.ts', 'crew/scripts/gate-reuse.ts'],
   ['scripts/judge-calibration-configs.ts', 'crew/scripts/judge-calibration-configs.ts'],
-  ['scripts/measure-journal-read.ts', 'crew/scripts/measure-journal-read.ts'],
   ['scripts/recover-receipts.ts', 'crew/scripts/recover-receipts.ts'],
   ['scripts/release-cadence.ts', 'crew/scripts/release-cadence.ts'],
   ['scripts/release-cut.ts', 'crew/scripts/release-cut.ts'],

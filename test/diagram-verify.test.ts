@@ -1249,6 +1249,7 @@ describe.skipIf(!CHROMIUM_AVAILABLE || !POSIX)('window.__verifyDiagram oracle in
       { target: 'no-xmlns.svg', svg: noXmlns },
       { target: 'clean.svg', svg: prefixedClean },
     ]);
+    expect(batchRes.renderError).toBeUndefined();
     expect(batchRes.summary.status).toBe('error');
     expect(batchRes.summary.targets).toHaveLength(2);
     expect(batchRes.summary.targets[0]?.report.reason).toBe('invalid_svg');

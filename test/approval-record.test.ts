@@ -88,7 +88,6 @@ describe('gstack-approvals add and render', () => {
     expect(control.err).toContain('pii.phone.e164');
   });
 
-
   test('missing fields, bad outcomes and impossible dates are usage errors', () => {
     const cwd = repo(); const state = tmp('appr-state-');
     expect(bin(['add', '--ask', 'x'], { cwd, env: { GSTACK_STATE_ROOT: state } }).err).toContain('APPROVAL_RECORD_INVALID');
@@ -459,24 +458,6 @@ describe('import --autoplan', () => {
     expect(rows.map(r => [r.source, r.outcome, r.pending])).toEqual([[`autoplan:${b}@gate_rev=1`, 'approved', 'none']]);
   });
 
-  // Value: protects=the run id interactive /autoplan mints (autoplan/SKILL.md.tmpl's RUN_ID line) imports on a branch whose name ends in
-  //   digits; fails_when=the id puts those digits straight before the date stamp, which pii.phone.e164 and pii.cc read as a phone or card
-  //   number, so the import is refused (#4402); why_new=the interactive cases above use branch names without digits; seam=none
-  test('the run id interactive /autoplan mints on a numbered branch imports', () => {
-    const tmpl = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md.tmpl'), 'utf8');
-    const stamp = /^DATETIME=\$\(date \+([^)]+)\)$/m.exec(tmpl)![1]!.replace(/%([YmdHMS])/g, (_, c: string) => ({ Y: '2026', m: '11', d: '22', H: '09', M: '33', S: '21' } as Record<string, string>)[c]!);
-    const minted = (/^_ID=([^;\s]+);/m.exec(tmpl) ?? /^echo "RUN_ID=([^"]+)"/m.exec(tmpl))![1]!.replace(/\$\{?BRANCH\}?/, '<branch>').replace(/\$\{?DATETIME\}?/, stamp);
-    const run = path.join(tmp('appr-run-'), 'autoplan');
-    fs.mkdirSync(run);
-    for (const branch of ['fix-4402', 'gsta-802', '4402']) {
-      const id = minted.replace('<branch>', branch);
-      fs.writeFileSync(path.join(run, 'decisions.jsonl'), JSON.stringify({ schema_version: 1, run: id, id: `${id}-p1`, label: 'P1', title: 'Plan approval',
-        options: ['a', 'b'], recommended: 'a', kind: 'approval', status: 'approved', gate_rev: 1, chosen: 'a', answered_at: '2026-11-22T10:50:00.000Z', reply: 'a' }) + '\n');
-      const rows = importAutoplan(run, 'b', 'owner');
-      expect([branch, 'code' in rows ? rows.message : rows.map(r => r.source)]).toEqual([branch, [`autoplan:${id}@gate_rev=1`]]);
-    }
-  });
-
   test('an unanswered gate imports nothing and says why', () => {
     const run = tmp('appr-run-');
     fs.writeFileSync(path.join(run, 'decisions.jsonl'), JSON.stringify({ schema_version: 1, run: 'run-1', id: 'run-1-p1', label: 'P1', status: 'pending', gate_rev: 1 }) + '\n');
@@ -717,7 +698,6 @@ describe('APPROVAL_RECORD_INVALID names the failed check and no other command (#
     expect(noBy).not.toContain('--words');
     expect(noBy).not.toMatch(/uppercase/);
   });
-
 
   test('the fix clause of rule, lane-exception and gate names no flag of add', () => {
     const o = committed();

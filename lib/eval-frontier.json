@@ -1,0 +1,12 @@
+{
+  "checked": "2026-12-23",
+  "models": {
+    "anthropic/opus": "claude-opus-5-6",
+    "anthropic/sonnet": "claude-sonnet-5-6",
+    "anthropic/haiku": "claude-haiku-5-5",
+    "anthropic/fable": "claude-fable-5-2",
+    "openai/frontier": "gpt-6.3-astra",
+    "google/frontier": "gemini-4-neon",
+    "google/judge": "gemini-4-carbon"
+  }
+}

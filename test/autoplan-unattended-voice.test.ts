@@ -41,10 +41,6 @@ describe('autoplan/DRIVER.md, step 1 of the loop', () => {
   });
 });
 
-test('the unattended profile points at that step and states the two rules', () => {
-  expect(flat(read('autoplan/sections/unattended.md'))).toContain('the outside voice (none when lean) runs per DRIVER.md (enabled `codex_reviews` is consent; foreground only)');
-});
-
 test('the resolver renders the same block the generated files carry', () => {
   expect(flat(read('autoplan/DRIVER.md'))).toContain(flat(generateAutoplanUnattendedVoice(ctx)));
 });

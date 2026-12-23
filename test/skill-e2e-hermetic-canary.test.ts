@@ -31,6 +31,7 @@
  */
 
 import { expect, afterAll } from 'bun:test';
+import { evalFrontier } from '../lib/eval-frontier';
 import { JUDGE_MS, CAPTURE_MS } from './helpers/eval-budgets';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -45,7 +46,7 @@ const evalCollector = createEvalCollector('e2e-hermetic');
 
 // Cheap + deterministic: the canaries assert environment facts, not model
 // quality, so the smallest model is the right tool.
-const CANARY_MODEL = 'claude-haiku-5-5';
+const CANARY_MODEL = evalFrontier('anthropic/haiku');
 
 /** Extract concatenated tool_result text from the stream-json transcript. */
 function toolResultText(transcript: any[]): string {

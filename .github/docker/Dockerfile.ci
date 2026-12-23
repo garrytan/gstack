@@ -199,11 +199,11 @@ RUN curl --retry 5 --retry-delay 5 --retry-connrefused -fsSL "https://nodejs.org
 # Hashes come from the release's SHASUMS256.txt. The image builds linux/amd64
 # only (the Node.js tarball above is linux-x64); an architecture without a
 # verified archive fails here. test/ci-image-cli-pin.test.ts pins this shape.
-ARG BUN_VERSION=1.4.2
+ARG BUN_VERSION=1.4.4
 ARG TARGETARCH
 ENV BUN_INSTALL="/usr/local"
 RUN case "${TARGETARCH:-amd64}" in \
-      amd64) bun_target=linux-x64; bun_sha256=36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913 ;; \
+      amd64) bun_target=linux-x64; bun_sha256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c ;; \
       *) echo "Dockerfile.ci: no verified Bun ${BUN_VERSION} archive for ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
     && curl --retry 5 --retry-delay 5 --retry-connrefused -fsSL \
@@ -241,10 +241,9 @@ RUN npm i -g @anthropic-ai/claude-code@2.1.326
 # --with-api-key` from the OPENAI_API_KEY secret in same-repo runs only
 # (codex 0.160.0 did not read OPENAI_API_KEY from the environment; the login
 # step stays for every pin).
-# 0.172.0 carries model metadata for gpt-6.2-sol and gpt-6.2-astra, which
-# 0.160.0 lacked, and meets the 0.170.0 floor gstack's Codex hooks need.
+# Direct Codex evals need native gpt-6.3-astra metadata (available since 0.177.3).
 ENV GSTACK_CI_CODEX_BIN_DIR=/opt/codex/bin
-RUN npm i -g --prefix=/opt/codex @openai/codex@0.172.0 \
+RUN npm i -g --prefix=/opt/codex @openai/codex@0.180.0 \
     && test -x /opt/codex/bin/codex \
     && ! command -v codex
 

@@ -3,6 +3,8 @@ import { resolveEvalModel } from '../lib/eval-model';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CAPTURE_MS, CAPTURE_LONG_MS } from './helpers/eval-budgets';
+import { assertRecommendationQuality } from './helpers/e2e-helpers';
+import { RECOMMENDATION_JUDGE_MODEL } from './helpers/llm-judge';
 import { OFFICE_HOURS_BUN_GRACE_MS, runRecordedOfficeHoursAttempt } from './helpers/office-hours-attempt';
 
 const source = fs.readFileSync(path.join(import.meta.dir, 'skill-e2e-office-hours.test.ts'), 'utf8');
@@ -113,4 +115,16 @@ test('posture consecutive failed and passing callbacks retain separate final ver
     expect(x.records.map(r => r.passed)).toEqual([false, true]); expect(x.records.map(r => r.attempt)).toEqual([0, 1]);
     expect(x.records[0].judge_scores).toEqual({ axis_a: 4, axis_b: 3 }); expect(x.records[1].judge_scores).toEqual({ axis_a: 4, axis_b: 4 });
   }
+});
+
+test('recorded judge scores name the judge seat that produced them', async () => {
+  for (const owner of owners) {
+    const { records } = await exercise(owner, [{}]);
+    expect(records[0]).toMatchObject({ model: resolveEvalModel('capture'), judge_model: resolveEvalModel('judge') });
+  }
+  const recorded: any[] = [];
+  // No because-clause: judgeRecommendation scores 1 deterministically, so no judge call is made.
+  await expect(assertRecommendationQuality({ captured: 'Recommendation: A', evalCollector: null, evalId: 'x', evalTitle: 'x', result: {} as any, passed: true,
+    record: extra => recorded.push(extra) })).rejects.toThrow();
+  expect(recorded).toEqual([expect.objectContaining({ judge_model: RECOMMENDATION_JUDGE_MODEL, judge_scores: expect.objectContaining({ rec_substance: 1 }) })]);
 });

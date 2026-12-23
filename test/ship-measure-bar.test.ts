@@ -18,7 +18,7 @@ import {
   barThresholds, classificationProblem, decide, identityMismatch, machineClass, providerEvidence,
   type BarKind, type BarTrial, type Classification, type FailureClass, type TrialSet,
 } from '../scripts/lib/measure-bar';
-import { MEASURE_DEFAULTS, classifyTrials, decideRound, extendCase, measureCase, type TrialRequest, type TrialResult } from '../scripts/ship-measure';
+import { MEASURE_DEFAULTS, classifyTrials, decideRound, extendCase, measureCase, measurementIdentity, type TrialRequest, type TrialResult } from '../scripts/ship-measure';
 
 const temps: string[] = [];
 const tmp = (prefix: string) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); temps.push(dir); return dir; };
@@ -183,6 +183,15 @@ describe('provider evidence is mechanical; void batches', () => {
 });
 
 describe('pooling identity', () => {
+  test('changing the judge or reader starts a new measurement even on the same tree', () => {
+    const dir = tmp('model-measure-');
+    const identity = (env: NodeJS.ProcessEnv) => measurementIdentity('judge', 10, 'test', dir, env);
+    const baseline = identity({});
+    expect(identityMismatch(baseline, identity({ GSTACK_EVAL_MODEL_JUDGE: 'test-judge' }))).toContain('judge_model changed');
+    expect(identityMismatch(baseline, identity({ GSTACK_EVAL_MODEL_CAPTURE: 'test-reader' }))).toContain('model changed');
+    expect(identityMismatch(baseline, identity({ GSTACK_CODEX_MODEL: 'test-codex' }))).toContain('codex_model changed');
+  });
+
   test('a changed field is named, including the CI image digest', () => {
     const a = { tree: 't1', image: 'ghcr.io/x/ci@sha256:aaa', model: 'm' };
     expect(identityMismatch(a, { ...a })).toBeNull();
