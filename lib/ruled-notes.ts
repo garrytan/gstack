@@ -237,6 +237,28 @@ export function shiftedFinding(cwd: string, finding: string, from: string, to: s
   return t === 'changed' ? null : t;
 }
 
+/** What became of a file between two commits: its changed hunks, 'deleted', or 'absent' at both. Two full commit ids never read differently, so one command asks git once. */
+type FileMove = ReadonlyArray<{ start: number; removed: number; added: number }> | 'deleted' | 'absent';
+const FILE_MOVES = new Map<string, FileMove>();
+
+/** Null, and nothing kept, when `from` is not an ancestor of `to`, the file is binary or git fails. */
+function fileMove(cwd: string, file: string, from: string, to: string): FileMove | null {
+  const key = [cwd, from, to, file].join('\0'), had = FILE_MOVES.get(key);
+  if (had) return had;
+  const keep = (m: FileMove): FileMove => { if ([from, to].every(c => /^[0-9a-f]{40,64}$/.test(c))) FILE_MOVES.set(key, m); return m; };
+  const git = (args: string[]) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }); return r.status === 0 ? String(r.stdout ?? '') : null; };
+  if (git(['merge-base', '--is-ancestor', from, to]) === null) return null;
+  if (git(['--literal-pathspecs', 'cat-file', '-e', `${to}:${file}`]) === null) {
+    const listed = (rev: string) => git(['--literal-pathspecs', 'ls-tree', '-r', '--full-tree', '--name-only', rev, '--', file]);
+    if (listed(to) !== '') return null;
+    if (git(['--literal-pathspecs', 'cat-file', '-e', `${from}:${file}`]) !== null) return keep('deleted');
+    return listed(from) === '' ? keep('absent') : null;
+  }
+  const diff = git(['--literal-pathspecs', '-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', from, to, '--', file]);
+  if (diff === null || /^Binary files /m.test(diff)) return null;
+  return keep([...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/gm)].map(h => ({ start: Number(h[1]), removed: h[2] === undefined ? 1 : Number(h[2]), added: h[3] === undefined ? 1 : Number(h[3]) })));
+}
+
 /**
  * Where a `path:line:category` finding at `from` sits at `to`: its moved fingerprint; 'changed' only when git shows a commit in between
  * rewrote that line or deleted (or renamed away) its file; null when nothing can be shown (not an ancestor, a security-class finding, a
@@ -246,18 +268,11 @@ export function traceFinding(cwd: string, finding: string, from: string, to: str
   const m = /^(.+):([1-9]\d*):([^:\s]+)$/.exec(finding);
   if (!m || isSecurityFinding(finding)) return null;
   const [, file, at, category] = m as unknown as [string, string, string, string];
-  const git = (args: string[]) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }); return r.status === 0 ? String(r.stdout ?? '') : null; };
-  if (git(['merge-base', '--is-ancestor', from, to]) === null) return null;
-  if (git(['--literal-pathspecs', 'cat-file', '-e', `${to}:${file}`]) === null) {
-    const gone = git(['--literal-pathspecs', 'ls-tree', '-r', '--full-tree', '--name-only', to, '--', file]) === '';
-    return gone && git(['--literal-pathspecs', 'cat-file', '-e', `${from}:${file}`]) !== null ? 'changed' : null;
-  }
-  const diff = git(['--literal-pathspecs', '-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', from, to, '--', file]);
-  if (diff === null || /^Binary files /m.test(diff)) return null;
-  const line = Number(at);
+  const moved = fileMove(cwd, file, from, to), line = Number(at);
+  if (!moved || moved === 'absent') return null;
+  if (moved === 'deleted') return 'changed';
   let delta = 0;
-  for (const h of diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/gm)) {
-    const start = Number(h[1]), removed = h[2] === undefined ? 1 : Number(h[2]), added = h[3] === undefined ? 1 : Number(h[3]);
+  for (const { start, removed, added } of moved) {
     if (removed > 0 && line >= start && line < start + removed) return 'changed';
     if (removed > 0 ? start + removed <= line : start < line) delta += added - removed;
   }

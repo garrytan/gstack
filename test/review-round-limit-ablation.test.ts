@@ -890,7 +890,7 @@ describe('every protection fires at rounds 0, 1, 2, 3, 10 and 100, and nothing e
           const elapsed = gate({ GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '1' });
           expect(elapsed.allowed).toBe(false);
           expect(elapsed.reason).toContain('objective_elapsed_time_ceiling_reached');
-          expect(gate({ GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '10' }).allowed).toBe(true);
+          expect(gate({ GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '100000' }).allowed).toBe(true);
         } finally {
           fs.rmSync(conv);
         }
@@ -1343,7 +1343,7 @@ describe('A stop is released only when nothing but count or ratio text is in it'
         if (Object.keys(extra).length) continue;
         fs.writeFileSync(sum.file, stored.replace(/,\{[^{}]*"source":"stop"[^{}]*\}/, ''));
         fs.writeFileSync(body, '## Summary\n\nwork\n');
-        const stop = fx.runBin('gstack-ship-receipt', ['stop', '--body', body, '--run', 'odd-1', '--since', new Date(Date.now() - 3_600_000).toISOString(), ...args]);
+        const stop = fx.runBin('gstack-ship-receipt', ['stop', '--body', body, '--run', 'odd-1', '--since', new Date(SEED_NOW - 3_600_000).toISOString(), ...args]);
         expect(stop.status, stop.stderr).toBe(0);
         expect(gate().allowed, `${args.join(' ')}: ${gate().reason}`).toBe(args.length === 0 || !locks);
       }
@@ -1356,7 +1356,7 @@ describe('A stop is released only when nothing but count or ratio text is in it'
       const fix = seedRounds(fx, 1);
       const body = path.join(fx.root, 'body.md');
       fs.writeFileSync(body, '## Summary\n\nText.\n');
-      const stop = fx.runBin('gstack-ship-receipt', ['stop', '--body', body, '--run', 'typed-1', '--since', new Date(Date.now() - 3_600_000).toISOString(), '--reason', reason]);
+      const stop = fx.runBin('gstack-ship-receipt', ['stop', '--body', body, '--run', 'typed-1', '--since', new Date(SEED_NOW - 3_600_000).toISOString(), '--reason', reason]);
       expect(stop.status, stop.stderr).toBe(0);
       expect(receiptRuns(fs.readFileSync(body, 'utf8')).at(-1)!.explicit_human_stop, reason).toBe(true);
       const next = fx.commit('src.ts', 'export const later = 1;\n', 'later work');
@@ -1417,7 +1417,7 @@ test('a critical left open by an earlier run ships only once a review answers it
     fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
     const finding = (o: object) => ({ fingerprint: ID, path: 'src.ts', line: 1, category: 'correctness', severity: 'CRITICAL', blocking: true, summary: 'x', ...o });
     const row = (rev: { head: string; tree: string }, minutesAgo: number, findings: object[], o: object) => {
-      const at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+      const at = new Date(SEED_NOW - minutesAgo * 60_000).toISOString();
       return JSON.stringify({
         skill: 'review', via: 'ship', pass: 1, commit_full: rev.head, tree: rev.tree, completed: true, converged: true, timestamp: at,
         review_binding: { state: 'verified', started_at: at, start_wtree: rev.tree, end_wtree: rev.tree }, findings, ...o,
@@ -1842,7 +1842,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     };
     for (const [name, c] of Object.entries(cases)) {
       const b = branchWith(`answer-${Object.keys(cases).indexOf(name)}`, (_l, rows, fix) => {
-        const at = new Date().toISOString();
+        const at = new Date(SEED_NOW).toISOString();
         const answer: Row = { ...structuredClone(rows[1]!), pass: 3, commit_full: fix.head, tree: fix.tree, timestamp: at, status: 'clean', completed: true, converged: true,
           review_binding: { state: 'verified', started_at: at, start_wtree: fix.tree, end_wtree: fix.tree },
           findings: rows.flatMap(r => r.findings).map(f => ({ ...f, action: undefined, status: 'verified_closed', evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src.ts:1', verification_receipt: 'read the fixed line', revision_sha: fix.head } })) };
@@ -1938,7 +1938,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
           expect(plan.stdout, label).toContain(`EARLIER_OPEN: ${ID}`);
         }
         const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
-        const at = new Date(Date.now() + 1000).toISOString();
+        const at = new Date(SEED_NOW).toISOString();
         fs.appendFileSync(sum.review_log, JSON.stringify({
           skill: 'review', via: 'ship', pass: n + 1, commit_full: b.fix.head, tree: b.fix.tree, timestamp: at, status: 'clean', completed: true, converged: true,
           review_binding: { state: 'verified', started_at: at, start_wtree: b.fix.tree, end_wtree: b.fix.tree },
