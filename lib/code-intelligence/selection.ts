@@ -26,13 +26,15 @@ export interface Selection {
   keptOut: string[];
   /** Paths marked "no" whose repository names, if any, are in `keptOut`. An older gstack stored only the path, which says nothing once the folder is gone. */
   named: string[];
+  /** Folder the user said yes to → the names of repositories marked "no" that he let go along with it. A newer "no" takes its names out. */
+  accepted: Record<string, string[]>;
   /** Provider id → the absolute repo path it last indexed (so search finds it). */
   roots: Record<string, string>;
   /** User explicitly chose no indexing — never offer again. */
   declined: boolean;
 }
 
-const EMPTY: Selection = { provider: null, consents: {}, keptOut: [], named: [], roots: {}, declined: false };
+const EMPTY: Selection = { provider: null, consents: {}, keptOut: [], named: [], accepted: {}, roots: {}, declined: false };
 
 function storePath(env: NodeJS.ProcessEnv = process.env): string {
   const home = resolveStateRoot(env);
@@ -46,9 +48,10 @@ function stored(env: NodeJS.ProcessEnv = process.env): Selection {
   try {
     raw = JSON.parse(readFileSync(p, "utf-8"));
     if (typeof raw !== "object" || Array.isArray(raw)) throw new Error("not an object");
-    const { consents = {}, keptOut = [], named = [] } = raw;
+    const { consents = {}, keptOut = [], named = [], accepted = {} } = raw;
     if (typeof consents !== "object" || consents === null || Array.isArray(consents) || !Object.values(consents).every((v) => typeof v === "boolean")) throw new Error("bad answers");
-    for (const list of [keptOut, named]) if (!Array.isArray(list) || !list.every((u) => typeof u === "string")) throw new Error("bad origins");
+    if (typeof accepted !== "object" || accepted === null || Array.isArray(accepted)) throw new Error("bad answers");
+    for (const list of [keptOut, named, ...Object.values(accepted)]) if (!Array.isArray(list) || !list.every((u) => typeof u === "string")) throw new Error("bad origins");
   } catch (err) {
     // A link whose target is away is not "no answers".
     if ((err as NodeJS.ErrnoException).code === "ENOENT" && !lstatSync(p, { throwIfNoEntry: false })) return { ...EMPTY };
@@ -59,6 +62,7 @@ function stored(env: NodeJS.ProcessEnv = process.env): Selection {
     consents: raw.consents ?? {},
     keptOut: raw.keptOut ?? [],
     named: raw.named ?? [],
+    accepted: raw.accepted ?? {},
     roots: raw.roots && typeof raw.roots === "object" ? raw.roots : {},
     declined: raw.declined === true,
   };
@@ -148,13 +152,14 @@ const names = (repoPath: string): string[] => [...origins(repoPath), commonDir(r
  */
 export function setConsent(repoPath: string, consented: boolean, env: NodeJS.ProcessEnv = process.env): Selection {
   const at = real(repoPath);
-  let mine: string[] = [], replaced: string[] = [], others: string[] = [], failed: unknown;
+  let mine: string[] = [], replaced: string[] = [], others: string[] = [], along: string[] = [], failed: unknown;
   try {
     mine = names(repoPath);
     if (consented) replaced = noesOf(stored(env)).filter((p) => placesOf(p, repoPath).some((q) => q === at || isInside(q, at)));
+    if (consented) along = innerNoes(repoPath, env).flatMap(names).filter((n) => !mine.includes(n));
     others = replaced.map(names).filter((theirs) => !theirs.some((n) => mine.includes(n))).flat();
   } catch (err) {
-    [mine, replaced, others, failed] = [[], [], [], err];
+    [mine, replaced, others, along, failed] = [[], [], [], [], err];
   }
   const next = update(env, (current) => {
     const keptOut = current.keptOut.filter((n) => !mine.includes(n));
@@ -164,7 +169,12 @@ export function setConsent(repoPath: string, consented: boolean, env: NodeJS.Pro
     const named = current.named.filter((p) => real(p) !== at);
     const known = named.length < current.named.length || (!failed && (mine.length > 0 || existsSync(at)));
     if (!consented && known) named.push(resolve(repoPath));
-    return { ...current, consents, keptOut, named };
+    const accepted = { ...current.accepted };
+    if (consented) accepted[at] = [...new Set([...(accepted[at] ?? []), ...along])];
+    else delete accepted[at];
+    if (!consented) for (const [folder, list] of Object.entries(accepted)) accepted[folder] = list.filter((n) => !mine.includes(n));
+    for (const [folder, list] of Object.entries(accepted)) if (list.length === 0) delete accepted[folder];
+    return { ...current, consents, keptOut, named, accepted };
   });
   if (failed) {
     throw new Error(`recorded "${consented ? "yes" : "no"}" for ${repoPath} only, not for its worktrees or other clones, and an earlier "no" for those still holds here. Run this again once Git can read them. ${failed instanceof Error ? failed.message : failed}`);
@@ -223,19 +233,17 @@ function reposInside(at: string): string[] {
 
 /**
  * The folders the user kept out that go along when `repoPath` is sent, because a provider takes a folder whole: the
- * ones marked "no", and other copies of a repository with a "no" in it, unless a newer yes covers them. Answers are
- * stored in the order they were given.
+ * ones marked "no", and copies of a repository with a "no" in it, unless a newer yes covers them.
  */
 export function innerNoes(repoPath: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  const sel = stored(env), at = real(repoPath);
-  const inner = noesOf(sel).filter((p) => placesOf(p, repoPath).some((q) => isInside(q, at)));
-  const answers = Object.entries(sel.consents).map(([p, yes]) => ({ yes, at: real(p), names: yes ? [] : names(p) }));
-  const lastYes = (folder: string): number => answers.findLastIndex((a) => a.yes && (a.at === folder || isInside(folder, a.at)));
-  const settled = lastYes(at), kept = settled < 0 ? sel.keptOut : [];
-  if (kept.length === 0 && !answers.slice(settled + 1).some((a) => a.names.length > 0)) return inner;
+  const sel = stored(env), at = real(repoPath), noes = noesOf(sel);
+  const inner = noes.filter((p) => placesOf(p, repoPath).some((q) => isInside(q, at)));
+  const held = new Set([...sel.keptOut, ...noes.flatMap(names)]);
+  if (held.size === 0) return inner;
+  const yeses = Object.keys(sel.consents).filter((p) => sel.consents[p]).map(real);
   const copies = reposInside(at).filter((r) => {
-    const mine = names(r), since = lastYes(r) + 1;
-    return mine.some((n) => kept.includes(n) || answers.slice(since).some((a) => a.names.includes(n)));
+    const settled = Object.entries(sel.accepted).flatMap(([folder, list]) => (folder === r || isInside(r, folder) ? list : []));
+    return names(r).some((n) => held.has(n) && !settled.includes(n) && (sel.keptOut.includes(n) || !yeses.includes(r)));
   });
   return [...new Set([...inner, ...copies])];
 }

@@ -106,7 +106,6 @@ import { resolveStateRoot, mergedStateRoots, type StateRootEnv } from "../lib/st
 import {
   keptFromBrain,
   noRepository,
-  pageFrontmatter,
   pagePolicy,
   walkMarkdown,
   cutoffExclusion,
@@ -2232,14 +2231,13 @@ function cleanupStagingDir(dir: string): void {
   }
 }
 
-/** Take a saved stage out of the resume path. It is deleted only when every session in it can be staged again; otherwise it may be the last copy. */
+/** Take a saved stage out of the resume path. It is moved, never deleted: it can be the last copy of a session. */
 function setAsideStage(dir: string): void {
-  const replaceable = walkMarkdown(dir).every((path) => existsSync(pageFrontmatter(readFileSync(path, "utf-8")).source_path || ""));
-  if (replaceable || !checkOwnedStagingDir(dir, GSTACK_HOME).ok) return cleanupStagingDir(dir);
+  if (!checkOwnedStagingDir(dir, GSTACK_HOME).ok) return;
   const kept = join(GSTACK_HOME, `kept-${basename(dir).replace(/^\.+/, "")}`);
   try {
     renameSync(dir, kept);
-    reportPage(`kept saved transcript page(s) whose session files are gone in ${kept}; nothing sends them`);
+    reportPage(`kept the pages of an interrupted import in ${kept}; nothing sends them, and you can delete them if you don't need them`);
   } catch (err) {
     console.error(`[memory-ingest] could not move ${dir} aside, so it stays there: ${(err as Error).message}`);
   }

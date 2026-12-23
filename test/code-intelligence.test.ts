@@ -418,6 +418,46 @@ exec "${Bun.which("git")}" "$@"
     expect(sendVerdict(plain, env)).toBe("ok");
   });
 
+  test("a folder said yes to earlier is not sent with a copy of a repository marked no since", () => {
+    setProvider("gbrain", env);
+    const secretUrl = "https://example.invalid/acme/secret.git";
+    const [outer, other, late] = ["outer", "other", "late"].map((name) => path.join(home, name)) as [string, string, string];
+    for (const dir of [outer, other, late]) fs.mkdirSync(dir);
+    cloneOf("outer/copy", secretUrl);
+    const elsewhere = cloneOf("elsewhere", secretUrl);
+    const inOther = cloneOf("other/copy", secretUrl);
+    for (const dir of [outer, late]) setConsent(dir, true, env);
+    expect(sendVerdict(outer, env)).toBe("ok");
+    setConsent(elsewhere, false, env);
+    fs.rmSync(elsewhere, { recursive: true });
+    expect(sendVerdict(outer, env)).toBe("unreadable");
+    setConsent(inOther, false, env);
+    setConsent(other, true, env);
+    expect(sendVerdict(other, env)).toBe("ok");
+    expect(sendVerdict(outer, env)).toBe("unreadable");
+    expect(sendVerdict(late, env)).toBe("ok");
+    cloneOf("late/copy", secretUrl);
+    expect(sendVerdict(late, env)).toBe("unreadable");
+    setConsent(outer, true, env);
+    setConsent(outer, true, env);
+    expect(sendVerdict(outer, env)).toBe("ok");
+    setConsent(outer, false, env);
+    expect(sendVerdict(outer, env)).toBe("kept_out");
+  });
+
+  test("a repository in a folder whose name begins with a space is seen", () => {
+    setProvider("gbrain", env);
+    const secretUrl = "https://example.invalid/acme/secret.git";
+    const repo = cloneOf("repo"), marked = cloneOf("marked", secretUrl);
+    fs.mkdirSync(path.join(repo, " child"));
+    fs.writeFileSync(path.join(repo, " child", "code.ts"), "code");
+    execFileSync("git", ["-C", repo, "add", " child/code.ts"], { timeout: 30_000 });
+    execFileSync("git", ["-C", repo, "init", "-q", " child"], { timeout: 30_000 });
+    execFileSync("git", ["-C", path.join(repo, " child"), "remote", "add", "origin", secretUrl], { timeout: 30_000 });
+    setConsent(marked, false, env);
+    expect(sendVerdict(repo, env)).toBe("unreadable");
+  });
+
   test("a yes for one clone locks no other clone of the same repository", () => {
     const [a, b] = [cloneOf("a"), cloneOf("b")];
     for (const dir of ["private", "public"]) fs.mkdirSync(path.join(a, dir));

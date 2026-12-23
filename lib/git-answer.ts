@@ -28,7 +28,7 @@ export function gitAnswer(folder: string, args: string[], timeout = 5000): strin
   const cwd = resolve(folder);
   if (!existsSync(cwd)) return "";
   const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout, maxBuffer: 256 * 1024 * 1024, env: envFor() });
-  if (r.status === 0) return r.stdout.trim();
+  if (r.status === 0) return r.stdout.replace(/\r?\n$/, ""); // a path can begin or end with a space
   const said = r.stderr || "";
   if (/No such remote|must be run in a work tree/i.test(said)) return "";
   if (/not a git repository/i.test(said) && !insideGitFolder(cwd)) return "";

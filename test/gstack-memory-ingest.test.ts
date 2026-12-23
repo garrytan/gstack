@@ -945,13 +945,15 @@ exec "$(dirname "$0")/gbrain-real" "$@"
       expect(readFileSync(join(named, "nested", "extra.md"), "utf8")).toContain(PRIVATE);
     });
 
-    it("a saved page whose session is gone is set aside, not deleted, when the brain is a shared one now", () => {
+    it("saved pages are set aside, not deleted, when the brain is a shared one now, even while a session file is there", () => {
       setConfig({ engine: "postgres", database_url: URL_PG });
-      const stage = resume(`---\ntype: transcript\ngit_remote: _unattributed\n---\n\n${PRIVATE}\n`);
+      const emptied = source(PRIVATE);
+      writeFileSync(emptied, "");
+      const stage = resume(`---\ntype: transcript\ngit_remote: _unattributed\nsource_path: ${JSON.stringify(emptied)}\n---\n\n${PRIVATE}\n`);
       const r = run([]);
       expect(sent()).not.toContain(PRIVATE);
       expect(existsSync(stage)).toBe(false);
-      const kept = r.stderr.match(/are gone in (\S+);/)![1]!;
+      const kept = r.stderr.match(/interrupted import in (\S+);/)![1]!;
       expect(readFileSync(join(kept, "nested", "extra.md"), "utf8")).toContain(PRIVATE);
     });
 
