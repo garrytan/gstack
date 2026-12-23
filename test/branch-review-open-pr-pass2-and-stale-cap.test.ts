@@ -1005,7 +1005,8 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     const t2p = fPrStop.git('rev-parse', 'HEAD^{tree}');
     recordCapRefusal(fPrStop.dir, fPrStop.env, { reason: 'PR_ROUND_CAP' });
     const prBodyDisjoint = priorReceiptBody('e'.repeat(40), 'other-pr-worker', 1, 1);
-    expect(unresolvedCapStopAt(fPrStop.dir, fPrStop.env, { head: h2p, tree: t2p, body: prBodyDisjoint }).blocked).toBe(false);
+    const disjoint = unresolvedCapStopAt(fPrStop.dir, fPrStop.env, { head: h2p, tree: t2p, body: prBodyDisjoint });
+    expect(disjoint.blocked, disjoint.blocked ? disjoint.reason : '').toBe(false);
     const prBodyStopped = `${prBodyDisjoint}\n\`\`\`gstack-receipt-runs\n`
       + JSON.stringify({ head: 'e'.repeat(40), run: 'other-pr-worker', mark: 'stop', reason: 'PR_ROUND_CAP: convergence stopped (stop_captain_rescope: material_scope_drift)' })
       + '\n```\n';

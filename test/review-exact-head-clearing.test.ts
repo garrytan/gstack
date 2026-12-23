@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { cleanup, FAST_ROLES, makeMultiPassRepo, readJson, writeJson, type FixtureRepo } from './helpers/review-exact-head-fixture';
+import { saveReaderAnswers } from './helpers/reviewer-answer';
 
 setDefaultTimeout(120_000);
 
@@ -206,6 +207,9 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
 
     f.commitChange('worker.ts', 'export function run(n: number) {\n  return Math.max(0, n);\n}\n', 'fix pass 1 blocker');
     f.dispatchPass({ passNum: 2, logMode: 'clean-inline', converged: true, extraInlineFindings: [found('specialist-batched', 'fixed')] });
+    const both = ['worker.ts:1:red-team', 'worker.ts:1:specialist-batched'];
+    expect(open()).toEqual(both);
+    saveReaderAnswers(f, both);
     expect(open()).toEqual([]);
     const written = write();
     expect(written.status, written.err).toBe(EXIT.ok);

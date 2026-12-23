@@ -1062,7 +1062,7 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const flagged = voice(findings);
     flagged.forge({ ids: [], review: false, tree_ok: false });
     flagged.send();
-    expect(flagged.take('Recommendation: approve\n').status).toBe(0);
+    expect(flagged.take('REVIEW_VERDICT: blocking=0\n\nRecommendation: approve\n').status).toBe(0);
     const f = flagged.verify();
     expect([f.status, f.stdout.includes('merged_count_differs=1/0'), f.stdout.includes('VERIFY: dirty')]).toEqual([1, true, true]);
     const wrong = voice(`REVIEWED_TREE: ${'b'.repeat(40)} /elsewhere\n` + findings);

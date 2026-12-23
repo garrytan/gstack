@@ -1028,7 +1028,7 @@ describe('pre-PR branch review rounds: counts are telemetry, recorded stops hold
     const pj2 = JSON.parse(String(planFresh2.stdout));
     expect(pj2.next.step).toBe('full');
     expect(pj2.next.reason).not.toContain('PR_ROUND_CAP');
-    expect(pj2.dispatches.map((d: { role: string }) => d.role)).toContain('specialist');
+    expect(pj2.dispatches.map((d: { role: string }) => d.role)).toContain('red-team');
     expect(pj2.branch_round_cap.blocked).toBe(false);
     expect(pj2.branch_round_cap.cap).toBeNull();
     expect(pj2.branch_round_cap.rounds).toBe(2);

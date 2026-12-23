@@ -1069,7 +1069,8 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     ]);
     expect(targPass.status, targPass.out + targPass.err).toBe(EXIT.ok);
     const p3Mf = path.join(f.workDir, 'p3', 'pass-manifest.json');
-    expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p3Mf, '--stage', 'voices']).status).toBe(EXIT.ok);
+    const p3Stage = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p3Mf, '--stage', 'voices']);
+    expect(p3Stage.status, p3Stage.out + p3Stage.err + targPass.out).toBe(EXIT.ok);
     completeReadersInStage(f, p3Mf, new Set(['voices']), t7Line);
     judgeAndVerify(f, p3Mf);
     const wrH7 = writeH7();

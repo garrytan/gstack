@@ -97,7 +97,7 @@ describe('Capy pass program (fake host, real bins)', () => {
 
   // Bounded cyber_policy retry chain: a cyber_policy refusal of the outside voice is retried once on Claude Opus 5.6 with the read-only brief, then on Gemini 4 Carbon with the original brief (never silently falling back to GPT Astra); when every eligible attempt fails the second-family read is missing, disclosed, and Step 11 goes on.
   const CYBER = fs.readFileSync(path.join(ROOT, 'test/fixtures/cyber-policy/capy-latest-error.txt'), 'utf8').trim();
-  const voiceReply = (t: string) => (t.includes('outside-voice') ? 'Recommendation: ship as-is because no finding survived' : cleanReply(t));
+  const voiceReply = (t: string) => (t.includes('outside-voice') ? 'REVIEW_VERDICT: blocking=0\n\nRecommendation: ship as-is because no finding survived' : cleanReply(t));
   async function refusedVoices(pass: string, error: (title: string) => string | undefined, lane: Record<string, unknown> = {}) {
     const { dir, env } = repo();
     const out = path.join(dir, '.state/run/p1');
@@ -316,7 +316,7 @@ describe('Capy pass program (fake host, real bins)', () => {
       output: t => (t.endsWith('outside-voice')
         ? CYBER + '\n'
         : t.includes('outside-voice/')
-          ? 'Recommendation: ship because no finding survived the read\nVERDICT: CLEAN\n'
+          ? 'REVIEW_VERDICT: blocking=0\n\nRecommendation: ship because no finding survived the read\nVERDICT: CLEAN\n'
           : cleanReply(t)),
       epoch: Date.now(),
     });

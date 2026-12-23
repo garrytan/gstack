@@ -169,7 +169,6 @@ describe('gstack-ship-release finish after a reader was replaced in the voices f
     };
 
     const p1 = folder('p1');
-    p1.reply('specialist-batched');
     p1.cli('stage', '--manifest', p1.manifest, '--stage', 'red-team');
     p1.reply('red-team');
     p1.judge();

@@ -82,7 +82,7 @@ test('review settles the outside voice before fixing and has one full-pass back 
   const generated = readFileSync(join(root, 'review/sections/edge-case-audit.md'), 'utf8');
   const decision = skill.slice(skill.indexOf('## Step 5.8: Persist Eng Review result')).replace(/\s+/g, ' ');
   expect(generated).toContain('## Step 4.8: Outside voice');
-  expect(generated).toContain('Queue its findings for Step 5.');
+  expect(generated).toContain('Queue its findings for Step 5 Fix-First without editing during Step 4.8.');
   expect(decision).toMatch(/a pass covers Steps 3–5/i);
   expect(decision).toContain('Then repeat Steps 3–5 with a new REVIEW_START, unless the user holds');
   expect(decision).not.toMatch(/at most \d+ (fix )?(cycles|passes)|fourth pass/i);

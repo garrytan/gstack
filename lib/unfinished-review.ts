@@ -177,7 +177,7 @@ export function unfinishedReviewProblem(open: readonly UnfinishedReview[]): { re
   const more = open.length > 1 ? `; ${open.length - 1} more did not finish either` : '';
   if (u.why === 'cancelled_without_reason') return { reason: `${named} was cancelled with no reason on record${more}`, fix: `record why: ${cancelWith(u)}` };
   if (u.why === 'logged_incomplete') return { reason: `${named} was logged as not completed, so what it would have found is unknown${more}`, fix: `run that review again and let it finish, then log it with ${LOG}` };
-  const gone = u.out !== undefined && !manifestOf(u.out), key = VOICE_SKILLS.has(u.skill) ? 'voices' : 'pass:review';
+  const gone = !manifestOf(u.out), key = VOICE_SKILLS.has(u.skill) ? 'voices' : 'pass:review';
   const finish = u.unread ? 'collect and judge what its reviewers still owe with gstack-review-dispatch' : u.tokens.length ? `log its result with ${LOG} --finish ${u.tokens[0]}`
     : `log its result: ${LOG} --start ${u.skill}, then gstack-review-dispatch mark --manifest ${u.out}/pass-manifest.json --log-start ${key} --token <token>, then ${LOG} --finish <token>`;
   return { reason: `${named} never finished, so what it found is unknown${u.serious ? ` (${u.serious})` : ''}${more}`,

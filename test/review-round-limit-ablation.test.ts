@@ -175,9 +175,13 @@ function makeTempRepo(branch = 'feat/uncapped-review') {
 }
 
 /** n completed full rounds on real commits, each closing the finding of the round before and opening one new one, then an unreviewed fix commit. */
+/** Canned answers carry no reason, so they count only when saved before 2026-12-23T03:00Z: every seeded review is dated here, never now. */
+const SEED_NOW = Date.parse('2026-12-22T20:00:00.000Z');
+const after = (at: string) => new Date(Date.parse(at) + 1_000).toISOString();
+
 function seedRounds(fx: ReturnType<typeof makeTempRepo>, n: number, lastSeverity: 'medium' | 'critical' = 'medium') {
   const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
-  const start = Date.now();
+  const start = SEED_NOW;
   const at = (i: number) => new Date(start - (n - i + 1) * 60_000).toISOString();
   const finding = (i: number, status: 'open' | 'verified_closed', head: string) => ({
     fingerprint: `src.ts:1:rc-${i}`, root_cause_id: `src.ts:1:rc-${i}`, severity: i === n ? lastSeverity : 'medium', blocking: true, action: status === 'open' ? 'open' : 'closed', status, path: 'src.ts', line: 1, summary: `rc-${i}`,
@@ -190,7 +194,7 @@ function seedRounds(fx: ReturnType<typeof makeTempRepo>, n: number, lastSeverity
     rounds.push({ id: `r${i}`, pass_id: `p${i}`, round_kind: 'full', source: 'dispatch', head: c.head, tree: c.tree, wtree: c.tree, started_at: at(i), completed_at: at(i), status: 'issues_found', blocking_open: [`src.ts:1:rc-${i}`], evidence_paths: [] });
     rows.push({
       skill: 'review', via: 'ship', pass: i, commit_full: c.head, tree: c.tree, status: 'issues_found', completed: true, timestamp: at(i),
-      review_binding: { state: 'verified', start_wtree: c.tree, end_wtree: c.tree },
+      review_binding: { state: 'verified', started_at: after(at(i)), start_wtree: c.tree, end_wtree: c.tree },
       findings: [...(i > 1 ? [finding(i - 1, 'verified_closed', c.head)] : []), finding(i, 'open', c.head)], 
     });
   }
@@ -591,8 +595,8 @@ describe('Refusal replay: 7 closed and 9 new in round 3, with a recorded closure
       ],
     }, null, 2));
     fs.writeFileSync(sum0.review_log, [
-      { skill: 'review', via: 'ship', pass: 1, commit_full: c1.head, tree: c1.tree, status: 'clean', completed: true, timestamp: t1, review_binding: { state: 'verified', start_wtree: c1.tree, end_wtree: c1.tree }, findings: [] },
-      { skill: 'review', via: 'ship', pass: 2, commit_full: c2.head, tree: c2.tree, status: 'clean', completed: true, timestamp: t2, review_binding: { state: 'verified', start_wtree: c2.tree, end_wtree: c2.tree }, findings: [] },
+      { skill: 'review', via: 'ship', pass: 1, commit_full: c1.head, tree: c1.tree, status: 'clean', completed: true, timestamp: t1, review_binding: { state: 'verified', started_at: after(t1), start_wtree: c1.tree, end_wtree: c1.tree }, findings: [] },
+      { skill: 'review', via: 'ship', pass: 2, commit_full: c2.head, tree: c2.tree, status: 'clean', completed: true, timestamp: t2, review_binding: { state: 'verified', started_at: after(t2), start_wtree: c2.tree, end_wtree: c2.tree }, findings: [] },
     ].map((r) => JSON.stringify(r)).join('\n') + '\n');
 
     // Also write a stale persisted convergence state with fixed2 / pilot_enabled:false / max_rounds:2 / rollback_state.active:true
@@ -1490,7 +1494,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
       const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
       fs.mkdirSync(path.dirname(sum.file), { recursive: true });
       fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
-      const rounds: Row[] = [], rows: Row[] = [], start = Date.now() - 3_600_000;
+      const rounds: Row[] = [], rows: Row[] = [], start = SEED_NOW - 3_600_000;
       let head = { head: '', tree: '' };
       const gate = () => branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main' })!;
       const round = (state: 'open' | 'confirmed') => {
@@ -1501,7 +1505,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
         rounds.push({ id: `r${n}`, pass_id: `p${n}`, round_kind: 'full', source: 'dispatch', ...head, wtree: head.tree, started_at: at, completed_at: at, status: state === 'open' ? 'issues_found' : 'clean', blocking_open: state === 'open' ? ['src.ts:1:data-loss'] : [], evidence_paths: [] });
         rows.push({
           skill: 'review', via: 'ship', pass: n, commit_full: head.head, tree: head.tree, timestamp: at, status: state === 'open' ? 'issues_found' : 'clean', completed: true, converged: true,
-          review_binding: { state: 'verified', start_wtree: head.tree, end_wtree: head.tree },
+          review_binding: { state: 'verified', started_at: after(at), start_wtree: head.tree, end_wtree: head.tree },
           findings: [{
             fingerprint: 'src.ts:1:data-loss', path: 'src.ts', line: 1, category: 'data-loss', severity: 'CRITICAL', blocking: true, summary: 'drops the saved row',
             ...(state === 'open' ? { action: 'open' } : { action, status: 'verified_closed' }),
@@ -1550,7 +1554,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
       const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
       fs.mkdirSync(path.dirname(sum.file), { recursive: true });
       fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
-      const rounds: Row[] = [], rows: Row[] = [], start = Date.now() - 3_600_000;
+      const rounds: Row[] = [], rows: Row[] = [], start = SEED_NOW - 3_600_000;
       let head = fx.commit('src.ts', 'export const step = 0;\n', 'work');
       const gate = () => branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main' })!;
       const ship = () => branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { ...head, base: 'main' });
@@ -1563,7 +1567,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
         rows.push({
           skill: 'review', via: 'ship', pass: n, commit_full: head.head, tree: head.tree, timestamp: at, status: open ? 'issues_found' : 'clean', completed: true, converged: true,
           ...(prev ? { range_base: prev, review_scope: 'frozen' } : {}),
-          review_binding: { state: 'verified', start_wtree: head.tree, end_wtree: head.tree },
+          review_binding: { state: 'verified', started_at: after(at), start_wtree: head.tree, end_wtree: head.tree },
           findings: state === 'silent' ? [] : [{
             fingerprint: ID, path: 'src.ts', line: 1, category: 'data-loss', severity, blocking: true, summary: 'drops the saved row', ...(open ? { action: 'open' } : { action: 'closed', status: 'verified_closed' }),
             evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src.ts:1', verification_receipt: 'read the current file', revision_sha: head.head },
@@ -1674,8 +1678,8 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
       const plan = () => { const r = b.fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']); return `${r.stdout}${r.stderr}`; };
       const answer = (id: string) => {
         const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
-        fs.appendFileSync(sum.review_log, `${JSON.stringify({ skill: 'review', via: 'ship', pass: 3, commit_full: b.fix.head, tree: b.fix.tree, status: 'clean', completed: true, converged: true, timestamp: new Date().toISOString(),
-          review_binding: { state: 'verified', start_wtree: b.fix.tree, end_wtree: b.fix.tree },
+        fs.appendFileSync(sum.review_log, `${JSON.stringify({ skill: 'review', via: 'ship', pass: 3, commit_full: b.fix.head, tree: b.fix.tree, status: 'clean', completed: true, converged: true, timestamp: new Date(SEED_NOW).toISOString(),
+          review_binding: { state: 'verified', started_at: new Date(SEED_NOW).toISOString(), start_wtree: b.fix.tree, end_wtree: b.fix.tree },
           findings: [{ fingerprint: id, severity: 'CRITICAL', status: 'verified_closed', evidence: { revision_sha: b.fix.head, reproducer_ref: 'src.ts:1', verification_receipt: 'read the current file' } }] })}\n`);
       };
       return { ...b, open, plan, answer };
@@ -1817,8 +1821,8 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     for (const [evidence, released] of [[undefined, false], [{ revision_sha: 'HEAD' }, false], [{ reproducer_ref: 'src.ts:1', revision_sha: 'f'.repeat(40) }, false], [{ reproducer_ref: 'src.ts:1', revision_sha: 'HEAD' }, true]] as const) {
       const b = branchWith(`critical-proof-${TMP_ROOTS.length}`, (l, rows, fix) => {
         const last = l.rounds[1]!;
-        l.stops.push({ at: new Date(Date.now() - 1_000).toISOString(), head: last.head, tree: last.tree, rounds: 2, cap: 2, source: 'stop', reason: 'convergence stopped (stop_critical_defect: unresolved_critical_defect)', unresolved_blockers: ['src.ts:1:rc-2'], evidence_paths: [] });
-        const at = new Date().toISOString(), wt = { start_wtree: fix.tree, end_wtree: fix.tree };
+        l.stops.push({ at: new Date(SEED_NOW - 1_000).toISOString(), head: last.head, tree: last.tree, rounds: 2, cap: 2, source: 'stop', reason: 'convergence stopped (stop_critical_defect: unresolved_critical_defect)', unresolved_blockers: ['src.ts:1:rc-2'], evidence_paths: [] });
+        const at = new Date(SEED_NOW).toISOString(), wt = { started_at: after(at), start_wtree: fix.tree, end_wtree: fix.tree };
         l.rounds.push({ ...last, id: 'r3', pass_id: 'p3', head: fix.head, tree: fix.tree, wtree: fix.tree, started_at: at, completed_at: at, status: 'clean', blocking_open: [] });
         rows.push({ ...rows[1]!, pass: 3, commit_full: fix.head, tree: fix.tree, timestamp: at, status: 'clean', converged: true, review_binding: { ...rows[1]!.review_binding, ...wt },
           findings: [{ fingerprint: 'src.ts:1:rc-2', severity: 'critical', path: 'src.ts', line: 1, status: 'verified_closed', ...(evidence ? { evidence: { ...evidence, ...(evidence.revision_sha === 'HEAD' ? { revision_sha: fix.head } : {}) } } : {}) }] });

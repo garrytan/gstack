@@ -275,7 +275,7 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     const brief = f.review(2, { plan: ['--fixed-blocking'] }).brief('red-team');
     expect(brief).toMatch(/^- `worker\.ts:1:data` \(raised at [0-9a-f]{12}\): \S+/m);
     expect(brief.slice(brief.indexOf('Earlier reviews of'))).toContain('Sends the invoice twice');
-    expect(brief).toMatch(/^- `adversarial-review@[0-9a-f]{12}-[0-9a-f]{8}` \(raised at [0-9a-f]{12}\): Sends the invoice twice/m);
+    expect(brief).toMatch(/^- `\?::money` \(raised at [0-9a-f]{12}\): Sends the invoice twice/m);
   }, 180_000);
 
   test('gate code asks for the outside voice once, then is done', () => {
@@ -473,7 +473,9 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       log(f, { ...OPEN, issues_found: 2, informational: 1, findings: [{ ...FOUND, action: 'fixed' }, { ...FOUND, severity: 'INFORMATIONAL', blocking: false, action: 'open', category: 'naming', fingerprint: 'worker.ts:1:naming' }] });
       log(f, { ...OPEN, findings: [{ ...FOUND, action: 'fixed' }] });
       const { err } = f.ship();
-      expect(new Set(err.match(/review@[0-9a-f]{12}-[0-9a-f]{8}(?:\/1)?/g)).size).toBe(6);
+      // The first row's unlisted critical is replaced by the next review of that commit, which lists one; the two rows that only say `fixed` keep theirs.
+      expect(new Set(err.match(/review@[0-9a-f]{12}-[0-9a-f]{8}(?:\/1)?/g)).size).toBe(5);
+      expect(err).toContain('worker.ts:1:data');
     }, 120_000);
     test('another /review cannot close it, because only a /gstack-ship review has a dispatch record', () => {
       const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
@@ -557,15 +559,18 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       expect(await runPass(h, { base: 'main', out, pass: 'p1', stage: 'voices' })).toContain('NEXT: judge the voices');
       expect(h.creates.map(c => c.title)).toEqual(['ship p1 red-team', 'ship p1 outside-voice']);
     }, 180_000);
-    test('the red team answers an earlier finding in one read that is not a review round', () => {
+    test('an earlier finding its fix answers asks for a test, not another read', () => {
       const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
       f.review(1, { says: { 'outside-voice': [{ line: 1, text: 'Loses every row' }] } });
+      f.put('worker.test.ts', SIZE_TEST(2));
       f.commit('worker.ts', 'export const size = 2;\n');
       f.review(2, { plan: ['--fixed-blocking'] });
-      const next = f.plan('--pass', '2', '--last', 'full', '--adversarial-ran');
-      expect([next.next.step, f.roles(next)]).toEqual(['targeted', ['red-team']]);
-      expect(f.review(3, { closes: { 'red-team': 'worker.ts:1:data' }, unlogged: true }).planned).toEqual(['red-team']);
-    }, 180_000);
+      const next = () => { const p = f.plan('--pass', '2', '--last', 'full', '--adversarial-ran'); return [p.next.step, f.roles(p)]; };
+      expect(next()).toEqual(['prove', []]);
+      f.ok('review-log', '--fixed', 'worker.ts:1:data', '--test', 'worker.test.ts');
+      expect(next()).toEqual(['done', []]);
+      expect(f.ship()).toEqual({ step: 'landed', err: '' });
+    }, 240_000);
     test('a voices pass on its own still finishes with the outside voice alone', () => {
       const f = fixture({ 'bin/gstack-thing': big(20) }), out = path.join(f.run, 'p1-voices'), manifest = path.join(out, 'pass-manifest.json'), ledger = path.join(out, 'review-ledger.jsonl');
       f.ok('review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--voices', '--', '--gate-tagged', '1', '--pass', '1', '--last', 'full');

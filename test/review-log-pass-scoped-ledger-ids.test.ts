@@ -204,7 +204,7 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
 
     const rulingsOut = run('gstack-approvals', ['rulings']).stdout.trim();
     fs.writeFileSync(body, `Fixes a state transition.\n\n${rulingsOut}\n`);
-    seedRecordedReview({ work: f.work, env: { GSTACK_STATE_ROOT: f.state }, root: f.root, run: runDir, pass: 3, voices: true, at: since, row: null });
+    seedRecordedReview({ work: f.work, env: { GSTACK_STATE_ROOT: f.state }, root: f.root, run: runDir, pass: 3, voices: true, at: since, row: null, outsideVoice: true });
     const written = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r1', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
     expect(written.status, written.stderr).toBe(EXIT.ok);
     expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt?.review_loop).toMatchObject({ passes: 3, blocking_found: 2, fixed: 1 });
@@ -551,7 +551,8 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     const refused = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r1', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
     expect(refused.status).toBe(EXIT.refused);
     expect(refused.stderr).toContain('RULED_SHIFT: p2/specialist-batched#1 is src/b.ts:20:skipped-transition');
-    fs.writeFileSync(logFileOf(f, run), legacyRows.map(r => JSON.stringify({ ...r, pass: Number(r.pass) }) + '\n').join(''));
+    const logged = fs.readFileSync(logFileOf(f, run), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    fs.writeFileSync(logFileOf(f, run), logged.map(r => JSON.stringify({ ...r, pass: Number(r.pass) }) + '\n').join(''));
     expect(run('gstack-review-scope', ['summary', '--since', since, '--run', runDir, '--out', loopFile]).status).toBe(EXIT.ok);
     const written = run('gstack-ship-receipt', ['write', '--pr', '12', '--run', 'r1', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile, '--body', body]);
     expect(written.status, written.stderr).toBe(EXIT.ok);
