@@ -1029,10 +1029,10 @@ arms, decoys, stop rules, cap) and `--check` refuses to continue while a field i
 blank (`PREREG_INCOMPLETE`), including the `## Decisions` and `## Scoring`
 sections the [result checks](TESTING_INTERNALS.md#result-checks) require and,
 for plans frozen on or after 2026-11-21, the `## Pilot`, `## Cost`, (above
-$500 paid) `## Interim look` and ($500 or more paid) `## Stage 0`
-(`EVAL_STAGE0_UNPROVEN`, a smoke check under $25, enforced for plans frozen on
-or after 2026-12-08) sections the
+$500 paid) `## Interim look` sections the
 [eval-loop checks](TESTING_INTERNALS.md#eval-loop-checks) require.
+Missing or failed smoke and A/A checks are warnings. A required grader
+selftest must still show that the grader rejects a broken answer.
 `prereg --init --quick` writes a quick look instead: at most $100, three lines,
 and no published number (`EVAL_QUICK_LOOK_NO_NUMBER`).
 `judge --check <prereg> --labels <labels.jsonl>` scores a model judge against hand

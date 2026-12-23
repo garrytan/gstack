@@ -35,7 +35,7 @@ import { sha256File } from './headless-artifacts';
 import { outsideConsent, readStoredCodexReviews } from './outside-consent';
 import { familyConflict, modelFamily } from './outside-voice-runner';
 import { SpendCapExceeded, release, renderSpend, reserve, settle, summarize, readLedger } from './spend-ledger';
-import { DEFAULT_MAX_ROUNDS, attemptEstimate, overCap, resumeStop, roundCap, roundOf, roundsLine, stopForBudget, stopLines } from './autoplan-budget';
+import { attemptEstimate, overCap, resumeStop, roundCap, roundOf, roundsLine, stopForBudget, stopLines } from './autoplan-budget';
 import { annotateConfirm, confirmBlock } from './autoplan-confirm';
 import { ownerWordsLine, parseOwnerWords } from './autoplan-owner-text';
 import { captureDraft, checkDraftReceipt, draftLine } from './autoplan-draft';
@@ -178,7 +178,7 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
     plan_source: init.sourcePlan, active_plan: init.activePlan, restore: init.restorePath, scope, phase_order: order,
     outside_enabled: outsideOn, attempt_counter: 0, spend_cap_usd: o.spendCap ?? null,
     ...(consentMissing ? { outside_not_run: { reason: offline ? 'offline' : 'consent_missing', detail: consentMissing } } : {}),
-    session_kind: sessionKind, host: 'gstack-autoplan', max_rounds: direct ? null : o.maxRounds ?? (sessionKind === 'unattended' ? DEFAULT_MAX_ROUNDS : null), ...(o.maxRounds !== undefined ? { max_rounds_explicit: true } : {}), history: [], created_at: now(), updated_at: now(),
+    session_kind: sessionKind, host: 'gstack-autoplan', max_rounds: direct ? null : o.maxRounds ?? null, ...(o.maxRounds !== undefined ? { max_rounds_explicit: true } : {}), history: [], created_at: now(), updated_at: now(),
     ...(o.deadlineMin ? { deadline_at: new Date(Date.now() + o.deadlineMin * 60_000).toISOString() } : {}),
     ...(o.light ? { light: true } : {}),
     ...(o.ceoOnly ? { ceo_only: true } : {}), ...(o.shadow ? { shadow: o.shadow } : {}), gstack_version: GSTACK_VERSION, plan_input: input, scope_flags: { ...(o.scope ?? {}) },

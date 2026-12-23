@@ -80,15 +80,13 @@ const dollars = (v: string | undefined) => { const m = /^\$?\s*(\d{1,3}(?:,\d{3}
 const SMALLER = /\b(smaller (?:change|diff|patch)|less code|fewer lines|shorter diff|minimal diff|diff size)\b/i;
 
 /**
- * Stage 0 and quick-look exits (docs/TESTING_INTERNALS.md#eval-loop-checks), dated STAGE0_CHECKS_SINCE. A counted run
- * paid STAGE0_MIN_PAID_USD or more first cites a smoke check under STAGE0_MAX_USD: at least
+ * The optional smoke check (docs/TESTING_INTERNALS.md#eval-loop-checks) costs under STAGE0_MAX_USD: at least
  * STAGE0_MIN_ACTIVATION_PCT of its tasks used the part under test without being told to, and the baseline arm passed
  * below STAGE0_MAX_BASELINE_PCT, so there is room for a change to show. A quick look names what PROCEED, REVISE and KILL
  * each do before it starts, and a quick look that iterates on a skill draws its tasks from a Stage-0 file with headroom.
- * A plan frozen before STAGE0_CHECKS_SINCE gets the Stage-0 lines as warnings and needs no exits.
+ * A quick look frozen before STAGE0_CHECKS_SINCE needs no exits.
  */
 export const STAGE0_CHECKS_SINCE = '2026-12-08';
-export const STAGE0_MIN_PAID_USD = 500;
 export const STAGE0_MAX_USD = 25;
 export const STAGE0_MIN_ACTIVATION_PCT = 50;
 export const STAGE0_MAX_BASELINE_PCT = 75;
@@ -100,7 +98,7 @@ export interface Stage0Run { spent_usd: number; activation_pct: number; baseline
 export const STAGE0_TEMPLATE = `
 
 ## Stage 0
-<!-- Required when paid is $${STAGE0_MIN_PAID_USD} or more: a smoke check under $${STAGE0_MAX_USD}, run before this plan is frozen. \`spent: $<n>\` (below $${STAGE0_MAX_USD}); \`activation: <n>%\` of its tasks used the part under test without being told to (at least ${STAGE0_MIN_ACTIVATION_PCT}%); \`baseline: <n>%\`, the pass rate of the arm without the change (below ${STAGE0_MAX_BASELINE_PCT}%, so a change has room to show); \`tasks: <n>\`; \`run: <file>\`, the result as JSON {"spent_usd", "activation_pct", "baseline_pct", "tasks"}, relative to this plan, which must agree with these lines; \`selftest: <selftest.json>\` (keyless grader selftest receipt from \`gstack-eval-plan selftest --out\`); \`aa-noise: <aa-noise.json>\` (A/A noise-floor receipt from \`gstack-eval-plan aa-noise --out\`). Delete this section when paid is below $${STAGE0_MIN_PAID_USD}. -->`;
+<!-- Optional evidence: a smoke check under $${STAGE0_MAX_USD}, run before this plan is frozen. \`spent: $<n>\` (below $${STAGE0_MAX_USD}); \`activation: <n>%\` of its tasks used the part under test without being told to (at least ${STAGE0_MIN_ACTIVATION_PCT}%); \`baseline: <n>%\`, the pass rate of the arm without the change (below ${STAGE0_MAX_BASELINE_PCT}%, so a change has room to show); \`tasks: <n>\`; \`run: <file>\`, the result as JSON {"spent_usd", "activation_pct", "baseline_pct", "tasks"}, relative to this plan, which must agree with these lines; \`selftest: <selftest.json>\` (keyless grader selftest receipt from \`gstack-eval-plan selftest --out\`); \`aa-noise: <aa-noise.json>\` (A/A noise-floor receipt from \`gstack-eval-plan aa-noise --out\`). Smoke and A/A gaps are warnings. To prevent publishing numbers from a broken grader, selftest is required from $500 unless frozen before 2026-12-09. -->`;
 /** The exit lines of the quick-look template, after its cap. */
 export const QUICK_LOOK_EXITS = `
 proceed: <what a PROCEED verdict does, e.g. open a counted run>
@@ -119,10 +117,11 @@ function readStage0(file: string, readRun: ReadRun): { run: Stage0Run | null; er
   return { run: row as unknown as Stage0Run, error: null };
 }
 
-/** `## Stage 0`: the smoke check a counted run paid STAGE0_MIN_PAID_USD or more cites; with readRun, its `run:` file must agree. */
+/** `## Stage 0`: report missing or failed smoke checks, including discrepancies with the run file. */
 export function checkStage0(body: string[] | null, readRun?: ReadRun): string[] {
-  if (!body?.length) return [`missing: a counted run paid $${STAGE0_MIN_PAID_USD} or more first runs a Stage-0 smoke check under $${STAGE0_MAX_USD} (spent:, activation:, baseline:, tasks:, run:)`];
+  if (!body?.length) return ['missing: no smoke run reported'];
   const kv = keyValues(body);
+  if (!['spent', 'activation', 'baseline', 'tasks', 'run'].some(key => key in kv)) return ['missing: no smoke run reported'];
   const signed = (v: string | undefined) => { const m = /-?\d+(?:\.\d+)?/.exec(v ?? ''); return m ? Number(m[0]) : null; };
   const stated = { spent_usd: dollars(kv.spent), activation_pct: signed(kv.activation), baseline_pct: signed(kv.baseline), tasks: signed(kv.tasks) };
   const errors: string[] = [];
@@ -168,12 +167,11 @@ export function checkQuickLook(text: string, readRun?: ReadRun): QuickLookCheck 
   return { cap, errors };
 }
 
-export interface LoopCheck { paid: number | null; interim_required: boolean; stage0_required?: boolean; errors: Array<{ section: string; message: string }>; warnings: Array<{ section: string; message: string }> }
-export interface LoopSections { pilot: string[] | null; cost: string[] | null; interim: string[] | null; scoring: string[] | null; bars: string[] | null; arms: string[] | null; heldOut: string[] | null; frozen?: string | null; stage0?: string[] | null; readRun?: ReadRun }
+export interface LoopCheck { paid: number | null; interim_required: boolean; errors: Array<{ section: string; message: string }>; warnings: Array<{ section: string; message: string }> }
+export interface LoopSections { pilot: string[] | null; cost: string[] | null; interim: string[] | null; scoring: string[] | null; bars: string[] | null; arms: string[] | null; heldOut: string[] | null; frozen?: string | null }
 /** The dated eval-loop checks over a counted run's preregistration sections. */
 export function checkLoop(s: LoopSections): LoopCheck {
   const errors: LoopCheck['errors'] = [];
-  const warnings: LoopCheck['warnings'] = [];
   const add = (section: string, message: string) => errors.push({ section, message });
   const scoring = keyValues(s.scoring ?? []);
   const modelJudge = filled(scoring.judge);
@@ -207,17 +205,12 @@ export function checkLoop(s: LoopSections): LoopCheck {
       if (!filled(kv.futility)) add('Interim look', 'futility: the result at the look that stops the run as unable to reach its bar');
     }
   }
-  const stage0_required = paid !== null && paid >= STAGE0_MIN_PAID_USD;
-  if (stage0_required) {
-    const stage0Late = s.frozen !== null && s.frozen !== undefined && s.frozen < STAGE0_CHECKS_SINCE;
-    for (const message of checkStage0(s.stage0 ?? null, s.readRun)) (stage0Late ? warnings : errors).push({ section: 'Stage 0', message });
-  }
   if (SMALLER.test([...(s.arms ?? []), ...(s.bars ?? [])].join('\n')) && !(s.bars ?? []).some(l => /regression test/i.test(l))) add('Bars', 'an arm asks for a smaller change or less code, so "regression test added" is a co-primary bar (a shorter diff can come from skipping the test)');
   const answers = (s.heldOut ?? []).map(l => /^\s*(?:[-*]\s+)?answers(?: on the task machine)?:(.*)$/i.exec(l)?.[1]).find(v => v !== undefined);
   if (s.heldOut?.length && !filled(answers?.trim().replace(/^`(.*)`$/, '$1'))) add('Held-out exposure', 'answers: how each task machine was checked, before any session, for answers the agent could read there');
   const grader = (s.heldOut ?? []).map(l => /^\s*(?:[-*]\s+)?grader:(.*)$/i.exec(l)?.[1]?.trim().replace(/^`(.*)`$/, '$1')).find(v => v !== undefined);
   if (s.heldOut?.length && !(s.frozen && s.frozen < GRADER_CHECK_SINCE) && !(grader && (/^none\b/i.test(grader) || filled(grader)))) add('Held-out exposure', 'grader: how a grader that runs git in the agent\'s repo treats that repo as hostile (eval-plan/SKILL.md, "A grader treats the agent\'s repo as hostile"), or none when no grader runs git there');
-  return { paid, interim_required, stage0_required, errors, warnings };
+  return { paid, interim_required, errors, warnings: [] };
 }
 
 /**

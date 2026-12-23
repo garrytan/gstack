@@ -10,7 +10,7 @@ a later `NEXT: scoped` or `NEXT: voices` plan. A `NEXT: done` plan after a clean
 - **Say it ran.** Once the outside voice has run, every later plan passes `--adversarial-ran`.
 - **After `NEXT: voices`,** rerun Step 9's repeat decision with `--adversarial-ran` (a queued blocking finding as `--blocking-open`) and follow its `NEXT:`. After `NEXT: voices` whose reason says `before the loop is done`, Finish the adversarial phase applies its decisions as after `NEXT: done`: queued fixes take decision 2.
 
-Before repeating review for a citation-only correction in a human guide after one verified factual voice and zero Step 9 passes, follow `docs/review-policy.md#citation-correction`. Pass the original `--citation-ledger` as proof. Only `CITATION_REVIEW:` authorizes the final factual read instead of the ordinary repeat. Keep both ledgers; require explicit resolution on the corrected tree. Missing proof or new claims: stop. Never invent a Step 9 row or dispatch a third round.
+Before repeating review for a citation-only correction in a human guide after one verified factual voice and zero Step 9 passes, follow `docs/review-policy.md#citation-correction`. Pass the original `--citation-ledger` as proof. Only `CITATION_REVIEW:` authorizes the final factual read instead of the ordinary repeat. Keep both ledgers; require explicit resolution on the corrected tree. Missing proof or new claims: stop. Never invent a Step 9 row.
 
 ## Step 11: Outside voice
 

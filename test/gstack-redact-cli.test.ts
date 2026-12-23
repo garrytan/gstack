@@ -43,6 +43,22 @@ describe("gstack-redact exit codes", () => {
   });
 });
 
+describe("gstack-redact --secrets-only", () => {
+  const POSSIBLE_KEY = ["AIza", "SyD3x9Kq7LmN2pR5tV8wY1bC4eF6gH0jZaQ"].join("");
+  test.each([
+    ["an email alone exits 0 and is still listed", "mail bob@corp.io", 0],
+    ["a possible key beside an email exits 2", `mail bob@corp.io ${POSSIBLE_KEY}`, 2],
+    ["a certain key exits 3", `mail bob@corp.io ${FAKE_AWS_KEY}`, 3],
+  ])("%s", (_name, text, code) => {
+    const r = run(["--secrets-only", "--repo-visibility", "public"], text);
+    expect(r.code).toBe(code);
+    expect(r.stdout).toContain("pii.email");
+  });
+  test("a file too large to scan is refused", () => {
+    expect(run(["--secrets-only", "--max-bytes", "4"], "mail bob@corp.io").code).toBe(3);
+  });
+});
+
 describe("gstack-redact --json", () => {
   test("emits valid JSON with findings + counts", () => {
     const { stdout, code } = run(["--json"], `key ${FAKE_AWS_KEY}`);

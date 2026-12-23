@@ -41,7 +41,7 @@ by a daily pass; nothing is retried into green.
   the flaky pass, handles routine explicit-cap adjustments (never raising an owner picker
   for routine engineering cost), audits
   existing valid evidence before raising any stop or ask, and decides everything that needs
-  no access, credentials, explicit owner-set cap/external spend or cited approval. At the review cap, a ruling to ship past a genuine
+  no access, credentials, explicit owner-set cap/external spend or cited approval. A ruling to ship past a genuine
   blocking finding (or anything touching owner-only boundaries) is a **cited approval** that
   the controller relays from the owner (`gstack-approvals rule` with `--words`, `--by` and
   `--owner-ref` for ordinary findings, or `gstack-approvals gate` for a gate finding carrying

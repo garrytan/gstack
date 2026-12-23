@@ -353,6 +353,7 @@ describe('a named harm that cannot be undone starts one reader', () => {
     expect(item.title).toContain('Nobody read this plan for the harm it names: data lost for good: a wrong cutoff');
     expect(renders(out).gate).toContain('the one reader for it did not finish');
     expect(renders(out).brief).toContain('Taking every recommendation reopens up to harm');
+    expect(renders(out).captain).toContain('Nobody read this plan for the harm it names');
     expect(run(['answer', '--out', out, '--gate-rev', '1', '--reply', 'rec', '--by', 'human'], ROOT).stdout).toContain('REOPENED: harm');
     expect(attempts(run(['next', '--out', out], ROOT).stdout)).toHaveLength(1);
     expect(fs.readFileSync(path.join(out, 'harm-native-prompt.md'), 'utf8')).toContain('a wrong cutoff deletes queued jobs');

@@ -132,8 +132,7 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<review-directory>': { grammar: QUOTED, what: 'review directory printed by mktemp', quoted: true },
   '<round-1.json>': { grammar: QUOTED, what: 'round file path', quoted: true },
   '<round-1.json if present>': { grammar: QUOTED, what: 'round file path', quoted: true },
-  '<round-2.json if present>': { grammar: QUOTED, what: 'round file path', quoted: true },
-  '<round-3.json if present>': { grammar: QUOTED, what: 'round file path', quoted: true },
+  '<each later round.json, in order>': { grammar: QUOTED, what: 'round file path', quoted: true },
   '<source-dir>': { grammar: QUOTED, what: 'app source directory', quoted: true },
   '<user-provided-path>': { grammar: QUOTED, what: 'directory the user named', quoted: true },
   '<staged>': { grammar: QUOTED, what: 'staged HTML path', quoted: true },
@@ -190,7 +189,7 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   // A3 group 2 (Codex prompts and misc): mktemp basenames, mode switches,
   // the benchmark prompt path and the sync-gbrain orchestrator flags.
   '<focus-file-name>': { grammar: ID, what: 'basename of the mktemp Codex review focus file printed by the free-text block' },
-  '<receipt line>': { grammar: /^OFFICE_HOURS_VERDICT round=[1-3] sha256=[0-9a-f]{64} path=\/[^'"`$\\\n]+$/, what: 'office-hours reviewer verdict receipt (one line)', quoted: true },
+  '<receipt line>': { grammar: /^OFFICE_HOURS_VERDICT round=[1-9][0-9]* sha256=[0-9a-f]{64} path=\/[^'"`$\\\n]+$/, what: 'office-hours reviewer verdict receipt (one line)', quoted: true },
   '<body-top-file-name>': { grammar: ID, what: 'basename of the mktemp PR body draft (through ## Documentation) printed by the free-text block' },
   '<body-rest-file-name>': { grammar: ID, what: 'basename of the mktemp PR body draft (after the documentation section) printed by the free-text block' },
   '<rejected-file-name>': { grammar: ID, what: 'basename of the mktemp rejected-test list printed by the free-text block' },

@@ -83,7 +83,7 @@ DRIVER: ${driverFile()}
           "- Harm (data lost for good | private data exposed | access widened | outside effect): <what>"; it reads that harm and nothing
           else, with the draft code (git diff of --base, default origin/HEAD). An edit after that starts no second read
           --full (first next): a person asked for model reviewers: every phase and both voices. --crossfire 1|2|3 asks for that many
-          --max-rounds (first next): review rounds per phase of a --full run (default 2 unattended); at the cap a phase closes accepted-with-findings
+          --max-rounds (first next): review rounds per phase of a --full run (no default: rounds have no limit); at the cap a phase closes accepted-with-findings
           --docs-only (first next; also detected when every Implementation-plan path is docs-class): CEO (native voice only) + Eng
           --first-version (first next, or the scope marker): the plan is a first version even without a ### Day one section, so the gate asks for the owner's quoted words, a line per quote and a letter per cut
           --ceo-only (first next, command line only): the CEO phase alone, no gate; ends status=reviewed with <out>/ceo-review.md, never approved
@@ -92,7 +92,7 @@ DRIVER: ${driverFile()}
           --light puts each phase's checklist in its native prompt (the unattended default); other sections are only recorded, never sent; without it an interactive kind sends no checklist
           --no-carry-forward (first next): every later gate revision goes to the owner, even one that asks nothing new
           --carry-check-cap <usd> (first next): the most one delta check may reserve before a carry (default ${DEFAULT_CARRY_CHECK_CAP_USD.toFixed(2)})
-          the first next prints REVIEW_ESTIMATE: the most the review can reserve at this scope and round cap
+          the first next prints REVIEW_ESTIMATE: the most the review can reserve at this scope (per round, unless --max-rounds)
           prepare the current phase; one ATTEMPT: line per voice; ends awaiting_result
   submit  --out <dir> --phase <p> --voice native|outside | --seat seat-0|seat-1|seat-2 --result <file> | --record <file> [--attest <reason>]
           --model <id> [--attempt <id>] [--runner <r>] [--usage-usd <n>] [--reconcile <jsonl>] [--json]

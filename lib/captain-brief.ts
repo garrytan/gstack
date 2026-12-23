@@ -156,7 +156,7 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
     `\`gstack-autoplan answer --out ${o.outDir} --gate-rev ${list.gate_rev} --reply rec --rec-hash ${hash} --by agent:<id> --owner-reply "<their exact words>"\`, then \`gstack-approvals import --autoplan ${o.outDir} --by <name>\`.`;
   // The price sits above the trailer: the relaying agent sends everything above that line, so the person approving sees it.
   const run = inputs.run;
-  const price = run ? gateCost(o.outDir, list, { phase_order: run.phase_order ?? [], outside_enabled: run.outside_enabled !== false, spend_cap_usd: run.spend_cap_usd ?? null, scope_flags: run.scope_flags, lean: run.lean, direct: run.direct, max_rounds: run.max_rounds, round_grants: run.round_grants, history: run.history, crossfire: run.crossfire }) : undefined;
+  const price = run ? gateCost(o.outDir, list, { phase_order: run.phase_order ?? [], outside_enabled: run.outside_enabled !== false, spend_cap_usd: run.spend_cap_usd ?? null, scope_flags: run.scope_flags, lean: run.lean, direct: run.direct, max_rounds: run.max_rounds_explicit ? run.max_rounds : null, round_grants: run.round_grants, history: run.history, crossfire: run.crossfire }) : undefined;
   const cost = price ? ['### Cost', '', gateCostSentence(price), ''] : [];
   const dayOne = renderOwnerPage(plan.text, list.owner_words?.quotes, { firstVersion: list.first_version });
   const text = [...urgent, ...header, '', ...dayOne, ...body, ...need, ...cost, '---', '', trailer, ''].join('\n');

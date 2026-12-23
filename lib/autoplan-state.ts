@@ -75,7 +75,7 @@ export interface RunState extends RunManifest {
   plan_input?: string; plan_heading?: string; scope_flags?: Record<string, boolean | string | undefined>; scaffolded?: boolean;
   plan_revision?: number; amendments?: Amendment[];
   plan_reality?: { plan_sha256: string; checker: string; verdict: string; line: string };
-  /** Review rounds per phase (null: uncapped); round_grants are the owner's per-phase raises at the gate. */
+  /** Review rounds per phase (null: no limit, the default; a number only from a typed --max-rounds); round_grants are the owner's per-phase raises at the gate. */
   max_rounds?: number | null; max_rounds_explicit?: boolean; round_grants?: Record<string, number>;
   stop?: RunStop; stops?: RunStop[]; capped_deltas?: CappedDelta[];
   /** Written by export from attempts.jsonl; est_input_tokens is dispatched prompt bytes / 4, a relative estimate only. Absent on older runs. */
@@ -137,6 +137,8 @@ export function readState(out: string): RunState {
   const file = path.join(out, FILES.run);
   if (!fs.existsSync(file)) throw new RunError('RUN_NOT_INITIALIZED', out, 3);
   const state = JSON.parse(fs.readFileSync(file, 'utf8')) as RunState;
+  // An older gstack saved a default limit here; only one someone typed counts.
+  if (!state.max_rounds_explicit) state.max_rounds = null;
   // The directory may have been moved or copied: paths inside it are re-rooted on every read.
   const previous = state.out;
   state.out = path.resolve(out);

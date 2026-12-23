@@ -16,7 +16,7 @@ import { checkJudgeLabels, modelGenerationProblems, thirdModelLine, type JudgeLa
 import type { ResultCodeName } from './result-codes';
 
 export interface ResultsIssue { code: ResultCodeName; message: string }
-export interface ResultsCheck { ok: boolean; required: string[]; no_gstack: string[]; found: string[]; missing: string[]; problems: string[]; issues: ResultsIssue[]; judge: JudgeLabelCheck | null }
+export interface ResultsCheck { ok: boolean; required: string[]; no_gstack: string[]; found: string[]; missing: string[]; problems: string[]; issues: ResultsIssue[]; warnings: ResultsIssue[]; judge: JudgeLabelCheck | null }
 export interface ResultTable { ids: Set<string>; header: string[]; rows: string[][] }
 
 const PLACEHOLDER = /^(?:|-+|—|–|n\/a|tbd|todo|\?)$/i;
@@ -60,7 +60,10 @@ export function checkResults(preregText: string, resultsText: string, labelsText
   if (prereg.quick) issues.push({ code: 'EVAL_QUICK_LOOK_NO_NUMBER', message: 'the plan is a quick look (kind: quick look), which publishes no number; write a counted-run preregistration to publish one' });
   for (const s of prereg.missing) issues.push({ code: 'PREREG_INCOMPLETE', message: `## ${s}: missing` });
   for (const s of prereg.empty) issues.push({ code: 'PREREG_INCOMPLETE', message: `## ${s}: empty` });
-  for (const e of prereg.loop.errors) issues.push({ code: e.section === 'Stage 0' ? 'EVAL_STAGE0_UNPROVEN' : 'PREREG_INCOMPLETE', message: `## ${e.section}: ${e.message}` });
+  const warnings: ResultsIssue[] = prereg.gate_integrity.warnings.map(({ code, message }) => ({ code, message }));
+  const smoke = prereg.loop.warnings.map(w => w.message).join('; ');
+  if (smoke) warnings.push({ code: 'EVAL_STAGE0_UNPROVEN', message: `Smoke run: ${smoke}` });
+  for (const e of prereg.loop.errors) issues.push({ code: 'PREREG_INCOMPLETE', message: `## ${e.section}: ${e.message}` });
   for (const e of prereg.gate_integrity.errors) issues.push({ code: e.code, message: `## Stage 0: ${e.message}` });
   for (const p of modelGenerationProblems(prereg.models)) issues.push({ code: 'EVAL_MODEL_OLD_GENERATION', message: p });
   for (const e of prereg.models.exceptions) if (!resultsText.toLowerCase().includes(e.model.toLowerCase())) issues.push({ code: 'EVAL_MODEL_OLD_GENERATION', message: `the results never name ${e.model}, the vendor default kept for ${e.system}; the results row names it` });
@@ -87,5 +90,5 @@ export function checkResults(preregText: string, resultsText: string, labelsText
       if (failures.length && !t.header.some(h => /answer[- ]only/i.test(h))) issues.push({ code: 'EVAL_REPORT_NO_ANSWER_ONLY', message: `column "${failures[0]}" counts failures with no answer-only column beside it in the same table` });
     }
   }
-  return { ok: issues.length === 0, required, no_gstack: prereg.no_gstack.arms, found, missing, problems: issues.map(i => i.message), issues, judge };
+  return { ok: issues.length === 0, required, no_gstack: prereg.no_gstack.arms, found, missing, problems: issues.map(i => i.message), issues, warnings, judge };
 }

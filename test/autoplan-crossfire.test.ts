@@ -117,7 +117,7 @@ function promptInputSha(promptPath: string): string {
 
 function promptDraftSha(promptPath: string): string | undefined {
   const txt = fs.readFileSync(promptPath, 'utf8');
-  return /DRAFT:\s*([0-9a-f]{64}|none)/i.exec(txt)?.[1];
+  return /the line after INPUT is exactly: DRAFT:\s*([0-9a-f]{64}|none)/i.exec(txt)?.[1];
 }
 
 // ---------------------------------------------------------------------------
@@ -282,7 +282,7 @@ Call stripe.charges.create in src/billing.ts when upgrading a workspace plan.
     const st = readRun(out);
     expect(st.crossfire.size_risk).toBe('high_risk_irreversible');
     expect(st.crossfire.planned_seats).toBe(3);
-    expect(st.max_rounds).toBeGreaterThanOrEqual(2);
+    expect(st.max_rounds).toBeNull();
     expect(st.phases.eng.seats['seat-2'].status).toBe('running');
 
     const seats: Array<{ seat: 'native' | 'outside' | 'seat-2'; model: string }> = [
@@ -851,7 +851,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const after = readRun(out);
     expect(after.crossfire.size_risk).toBe('high_risk_irreversible');
     expect(after.crossfire.planned_seats).toBe(3);
-    expect(after.max_rounds).toBeGreaterThanOrEqual(2);
+    expect(after.max_rounds).toBeNull();
     expect(after.status).toBe('running');
   }, 30_000);
 
@@ -2296,7 +2296,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const pHold = path.join(dHold, 'plan.md');
     fs.writeFileSync(pHold, '# Drop table\n\n## Implementation plan\nRun DROP TABLE legacy_sessions in db/drop.sql.\n\n## Review record\n');
     const outHold = path.join(dHold, 'run');
-    expect(autoplan(['next', '--out', outHold, '--plan', pHold, '--no-ui', '--kind', 'feature', '--crossfire', 'off'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['next', '--out', outHold, '--plan', pHold, '--no-ui', '--kind', 'feature', '--crossfire', 'off', '--max-rounds', '2'], { env: isoEnv() }).status).toBe(0);
     const pNH = path.join(outHold, 'eng-native-prompt.md');
     const rNH = resultOf(outHold, 'eng', 'native');
     fs.writeFileSync(rNH, makeReviewMd(promptInputSha(pNH), [], promptDraftSha(pNH)));
@@ -2785,7 +2785,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(groupsT[0]!.rows.map(r => r.id).sort()).toEqual(['tn1', 'to1', 'ts1']);
     expect(resolveFindingGroup(groupsT[0]!.rows, groupsT[0]!.cluster, groupsT[0]!.clusters).primary.id).toBe('ts1');
 
-    // 4. gateCost() with max_rounds: null and coverage 'b' does not print /null or include uncapped phase in will_reopen
+    // 4. gateCost() with max_rounds: null and coverage 'b' reopens the phase and prints no /null
     const dUncap = mk('rt-uncapped-cov');
     fs.writeFileSync(path.join(dUncap, 'decisions.jsonl'), JSON.stringify({ id: 'd1', gate_rev: 1, label: 'uc1', chosen: 'b', status: 'overridden' }) + '\n');
     const gcUncap = gateCost(dUncap, {
@@ -2797,7 +2797,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
       phase_order: ['eng'], max_rounds: null, spend_cap_usd: null, outside_enabled: true,
       crossfire: { size_risk: 'high_risk_irreversible', planned_seats: 1 } as any,
     } as any, { defaultPerVoiceUsd: 1 });
-    expect(gcUncap.will_reopen).toEqual([]);
+    expect(gcUncap.will_reopen).toEqual(['eng']);
     expect(gcUncap.will_reopen_why).not.toContain('/null');
     expect(gcUncap.voices).toBeGreaterThanOrEqual(3);
 

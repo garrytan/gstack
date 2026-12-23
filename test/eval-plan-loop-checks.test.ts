@@ -146,6 +146,7 @@ describe('quick look (R112)', () => {
   test('results --check refuses a quick look: it publishes no number', () => {
     const r = checkResults(quick(), '| arm | pass rate |\n|---|---|\n| claude-opus-5-5 | 7/10 |\n');
     expect(r.issues.map(i => i.code)).toEqual(['EVAL_QUICK_LOOK_NO_NUMBER']);
+    expect(r.warnings.map(i => i.code)).toEqual(['EVAL_AA_FAILED', 'EVAL_STAGE0_UNPROVEN']);
   });
 });
 
@@ -183,7 +184,12 @@ describe('quick-look exits and loops', () => {
   });
 });
 
-describe('## Stage 0 at $500 or more paid', () => {
+describe('Stage 0 smoke evidence', () => {
+  const smokeWarnings = (text: string) => {
+    const result = checkPrereg(text);
+    expect(result.ok).toBe(true);
+    return result.loop.warnings.map(w => `${w.section}: ${w.message.split(' ')[0]}`);
+  };
   const SCORING100 = 'judge: gpt-6.2-astra\nlabels: 100\nagreement: 0.6\nper-arm: yes\neffort: high\npaired: yes\ninterval: 95%\nmdd: 3 of 20 items';
   const HOSTILE = 'answers: other git refs checked on each task machine\ngrader: none, the scorer runs no git';
   const STAGE0: Record<string, string> = { spent: '$18', activation: '70%', baseline: '40%', tasks: '12', run: 'stage0.json' };
@@ -193,38 +199,38 @@ describe('## Stage 0 at $500 or more paid', () => {
   const reader = (run: object | null) => (file: string) => (file === 'stage0.json' && run ? JSON.stringify(run) : null);
 
   test('a complete Stage 0 passes, and its run file must agree with it', () => {
-    expect(checkPrereg(big())).toMatchObject({ ok: true, loop: { interim_required: true, stage0_required: true, errors: [], warnings: [] } });
+    expect(checkPrereg(big())).toMatchObject({ ok: true, loop: { interim_required: true, errors: [], warnings: [] } });
     expect(checkPrereg(big(), reader(RUN)).ok).toBe(true);
-    expect(checkPrereg(big(), reader({ ...RUN, activation_pct: 60 })).loop.errors).toEqual([{ section: 'Stage 0', message: 'run: stage0.json says activation_pct 60, the section says 70' }]);
-    expect(checkPrereg(big(), reader(null)).loop.errors).toEqual([{ section: 'Stage 0', message: 'run: stage0.json is not a readable file' }]);
+    expect(checkPrereg(big(), reader({ ...RUN, activation_pct: 60 })).loop.warnings).toEqual([{ section: 'Stage 0', message: 'run: stage0.json says activation_pct 60, the section says 70' }]);
+    expect(checkPrereg(big(), reader(null)).loop.warnings).toEqual([{ section: 'Stage 0', message: 'run: stage0.json is not a readable file' }]);
   });
 
-  test('missing, $25 or more, under 50% activation, a baseline at 75% or more, or no tasks or run line are refused', () => {
-    expect(messages(big({ stage0: null }))).toEqual(['Stage 0: missing:']);
-    expect(messages(big({ stage0: { ...STAGE0, spent: '$25' } }))).toEqual(['Stage 0: spent:']);
-    expect(messages(big({ stage0: { ...STAGE0, spent: '$30' } }))).toEqual(['Stage 0: spent:']);
-    expect(messages(big({ stage0: { ...STAGE0, activation: '49%' } }))).toEqual(['Stage 0: activation:']);
-    expect(messages(big({ stage0: { ...STAGE0, baseline: '75%' } }))).toEqual(['Stage 0: baseline:']);
-    expect(messages(big({ stage0: without(STAGE0, 'tasks') }))).toEqual(['Stage 0: tasks:']);
-    expect(messages(big({ stage0: { ...STAGE0, run: 'tbd' } }))).toEqual(['Stage 0: run:']);
-    expect(messages(big({ stage0: { ...STAGE0, activation: '-80%' } }))).toEqual(['Stage 0: activation:']);
-    expect(messages(big({ stage0: { ...STAGE0, baseline: '-5%' } }))).toEqual(['Stage 0: baseline:']);
-    expect(messages(big({ stage0: { ...STAGE0, tasks: '2.5' } }))).toEqual(['Stage 0: tasks:']);
-    expect(checkPrereg(big(), reader({ ...RUN, baseline_pct: -5 })).loop.errors[0]!.message).toContain('a percentage outside 0 to 100');
-    expect(messages(big({ stage0: { ...STAGE0, baseline: '40' } }))).toEqual(['Stage 0: baseline:']);
-    expect(checkPrereg(big({ stage0: { ...STAGE0, baseline: '74.999%' } }), reader({ ...RUN, baseline_pct: 75 })).loop.errors.map(e => e.message)).toEqual(['run: stage0.json itself misses a bar (spent below $25, activation at least 50%, baseline below 75%)']);
-    expect(checkPrereg(big({ stage0: { ...STAGE0, spent: '$24.99' } }), reader({ ...RUN, spent_usd: 25 })).loop.errors.map(e => e.message)).toEqual(['run: stage0.json itself misses a bar (spent below $25, activation at least 50%, baseline below 75%)']);
+  test('missing, $25 or more, under 50% activation, a baseline at 75% or more, or no tasks or run line are reported as warnings', () => {
+    expect(smokeWarnings(big({ stage0: null }))).toEqual(['Stage 0: missing:']);
+    expect(smokeWarnings(big({ stage0: { ...STAGE0, spent: '$25' } }))).toEqual(['Stage 0: spent:']);
+    expect(smokeWarnings(big({ stage0: { ...STAGE0, spent: '$30' } }))).toEqual(['Stage 0: spent:']);
+    expect(smokeWarnings(big({ stage0: { ...STAGE0, activation: '49%' } }))).toEqual(['Stage 0: activation:']);
+    expect(smokeWarnings(big({ stage0: { ...STAGE0, baseline: '75%' } }))).toEqual(['Stage 0: baseline:']);
+    expect(smokeWarnings(big({ stage0: without(STAGE0, 'tasks') }))).toEqual(['Stage 0: tasks:']);
+    expect(smokeWarnings(big({ stage0: { ...STAGE0, run: 'tbd' } }))).toEqual(['Stage 0: run:']);
+    expect(smokeWarnings(big({ stage0: { ...STAGE0, activation: '-80%' } }))).toEqual(['Stage 0: activation:']);
+    expect(smokeWarnings(big({ stage0: { ...STAGE0, baseline: '-5%' } }))).toEqual(['Stage 0: baseline:']);
+    expect(smokeWarnings(big({ stage0: { ...STAGE0, tasks: '2.5' } }))).toEqual(['Stage 0: tasks:']);
+    expect(checkPrereg(big(), reader({ ...RUN, baseline_pct: -5 })).loop.warnings[0]!.message).toContain('a percentage outside 0 to 100');
+    expect(smokeWarnings(big({ stage0: { ...STAGE0, baseline: '40' } }))).toEqual(['Stage 0: baseline:']);
+    expect(checkPrereg(big({ stage0: { ...STAGE0, baseline: '74.999%' } }), reader({ ...RUN, baseline_pct: 75 })).loop.warnings.map(e => e.message)).toEqual(['run: stage0.json itself misses a bar (spent below $25, activation at least 50%, baseline below 75%)']);
+    expect(checkPrereg(big({ stage0: { ...STAGE0, spent: '$24.99' } }), reader({ ...RUN, spent_usd: 25 })).loop.warnings.map(e => e.message)).toEqual(['run: stage0.json itself misses a bar (spent below $25, activation at least 50%, baseline below 75%)']);
     expect(checkPrereg(big({ stage0: { ...STAGE0, activation: '66.7%' } }), reader({ ...RUN, activation_pct: 66.6667 })).ok).toBe(true);
     expect(checkPrereg(big().replace('\n## Stage 0', '\n## Stage 1\nnotes\n\n## Stage 0'), reader(RUN)).ok).toBe(true);
     expect(checkPrereg(big({ stage0: { ...STAGE0, spent: '$24.99', activation: '50%', baseline: '74%' } }), reader({ ...RUN, spent_usd: 24.99, activation_pct: 50, baseline_pct: 74 })).ok).toBe(true);
   });
 
-  test('exact boundaries: Stage 0 is required at $500 and above (not $499), with spent strictly below $25', () => {
-    expect(checkPrereg(plan({ frozen: STAGE0_CHECKS_SINCE, scoring: SCORING100, heldOut: HOSTILE, cost: { ...COST, paid: '$499' } }))).toMatchObject({ ok: true, loop: { interim_required: false, stage0_required: false, errors: [] } });
-    expect(messages(big({ paid: '$500', interim: null, stage0: null }))).toEqual(['Stage 0: missing:']);
-    expect(checkPrereg(big({ paid: '$500', interim: null, stage0: { ...STAGE0, spent: '$24.99' } }), reader({ ...RUN, spent_usd: 24.99 }))).toMatchObject({ ok: true, loop: { interim_required: false, stage0_required: true, errors: [] } });
-    expect(messages(big({ paid: '$500', interim: null, stage0: { ...STAGE0, spent: '$25' } }))).toEqual(['Stage 0: spent:']);
-    expect(messages(big({ paid: '$501', stage0: null }))).toEqual(['Stage 0: missing:']);
+  test('exact boundaries: Stage 0 is advisory below, at and above $500, with spent strictly below $25', () => {
+    expect(checkPrereg(plan({ frozen: STAGE0_CHECKS_SINCE, scoring: SCORING100, heldOut: HOSTILE, cost: { ...COST, paid: '$499' } }))).toMatchObject({ ok: true, loop: { interim_required: false, warnings: [{ section: 'Stage 0', message: 'missing: no smoke run reported' }], errors: [] } });
+    expect(smokeWarnings(big({ paid: '$500', interim: null, stage0: null }))).toEqual(['Stage 0: missing:']);
+    expect(checkPrereg(big({ paid: '$500', interim: null, stage0: { ...STAGE0, spent: '$24.99' } }), reader({ ...RUN, spent_usd: 24.99 }))).toMatchObject({ ok: true, loop: { interim_required: false, errors: [] } });
+    expect(smokeWarnings(big({ paid: '$500', interim: null, stage0: { ...STAGE0, spent: '$25' } }))).toEqual(['Stage 0: spent:']);
+    expect(smokeWarnings(big({ paid: '$501', stage0: null }))).toEqual(['Stage 0: missing:']);
   });
 
   test(`a plan frozen before ${STAGE0_CHECKS_SINCE} gets warnings, not refusals`, () => {
@@ -232,12 +238,12 @@ describe('## Stage 0 at $500 or more paid', () => {
     expect(r.ok).toBe(true);
     expect(r.loop.warnings.map(w => w.message.split(':')[0])).toEqual(['missing']);
     const at500 = checkPrereg(big({ frozen: '2026-12-01', paid: '$500', interim: null, stage0: null }));
-    expect(at500).toMatchObject({ ok: true, loop: { interim_required: false, stage0_required: true } });
+    expect(at500).toMatchObject({ ok: true, loop: { interim_required: false } });
     expect(at500.loop.warnings.map(w => w.message.split(':')[0])).toEqual(['missing']);
   });
 
   test('the template carries the section, and prereg --check reads the run file beside the plan', () => {
-    expect(preregTemplate()).toContain('\n## Stage 0\n<!-- Required when paid is $500 or more');
+    expect(preregTemplate()).toContain('\n## Stage 0\n<!-- Optional evidence: a smoke check');
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-stage0-')); dirs.push(d);
     fs.mkdirSync(path.join(d, 'plans'));
     fs.writeFileSync(path.join(d, 'plans', 'p.md'), big());
@@ -245,29 +251,29 @@ describe('## Stage 0 at $500 or more paid', () => {
     const run = () => spawnSync(BIN, ['prereg', '--check', 'plans/p.md'], { cwd: d, encoding: 'utf8', timeout: 60_000 });
     const ok = run();
     expect(ok.status, ok.stderr).toBe(0);
-    expect(ok.stdout).toContain(' interim_look=required stage0=required ');
+    expect(ok.stdout).toContain(' interim_look=required ');
     fs.writeFileSync(path.join(d, 'plans', 'p.md'), big({ paid: '$500', interim: null }));
     const ok500 = run();
     expect(ok500.status, ok500.stderr).toBe(0);
-    expect(ok500.stdout).toContain(' stage0=required ');
+    expect(ok500.stdout).not.toContain('PREREG_WARN: stage 0:');
     expect(ok500.stdout).not.toContain('interim_look=required');
     fs.writeFileSync(path.join(d, 'plans', 'p.md'), big());
     fs.writeFileSync(path.join(d, 'plans', 'stage0.json'), JSON.stringify({ ...RUN, baseline_pct: 90 }));
     const bad = run();
-    expect(bad.status).toBe(1);
-    expect(bad.stderr).toContain('stage 0: run: stage0.json says baseline_pct 90, the section says 40');
-    expect(bad.stderr).toContain('(EVAL_STAGE0_UNPROVEN)');
+    expect(bad.status).toBe(0);
+    expect(bad.stdout).toContain('PREREG_WARN: stage 0: run: stage0.json says baseline_pct 90, the section says 40');
+    expect(bad.stderr).not.toContain('(EVAL_STAGE0_UNPROVEN)');
     expect(bad.stderr).not.toContain('PREREG_INCOMPLETE');
     fs.writeFileSync(path.join(d, 'plans', 'p.md'), big({ frozen: '2026-12-01', stage0: null }));
     const warn = run();
     expect(warn.status, warn.stderr).toBe(0);
-    expect(warn.stdout).toContain(' stage0=warn ');
-    expect(warn.stdout).toContain(`PREREG_WARN: stage 0: missing: a counted run paid $500 or more`);
+    expect(warn.stdout).not.toContain('stage0=required');
+    expect(warn.stdout).toContain(`PREREG_WARN: stage 0: missing: no smoke run reported`);
   });
 
   test('results --check verifies the Stage-0 run file too', () => {
-    expect(checkResults(big(), '', null, null, reader(null)).issues.map(i => i.code)).toContain('EVAL_STAGE0_UNPROVEN');
-    expect(checkResults(big(), '', null, null, reader(RUN)).issues.map(i => i.code)).not.toContain('EVAL_STAGE0_UNPROVEN');
+    expect(checkResults(big(), '', null, null, reader(null)).warnings.map(i => i.code)).toContain('EVAL_STAGE0_UNPROVEN');
+    expect(checkResults(big(), '', null, null, reader(RUN)).warnings.map(i => i.code)).not.toContain('EVAL_STAGE0_UNPROVEN');
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-stage0-')); dirs.push(d);
     fs.mkdirSync(path.join(d, 'plans'));
     fs.writeFileSync(path.join(d, 'plans', 'p.md'), big());
@@ -275,7 +281,7 @@ describe('## Stage 0 at $500 or more paid', () => {
     fs.writeFileSync(path.join(d, 'plans', 'stage0.json'), JSON.stringify({ ...RUN, tasks: 3 }));
     const r = spawnSync(BIN, ['results', '--check', 'plans/p.md', 'plans/results.md'], { cwd: d, encoding: 'utf8', timeout: 60_000 });
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain('(EVAL_STAGE0_UNPROVEN)');
+    expect(r.stderr).toContain('RESULTS_WARN: (EVAL_STAGE0_UNPROVEN) Smoke run: run: stage0.json says tasks 3');
   });
 
   test('prereg --check reads run files only inside the plan\'s repository or folder', () => {
@@ -285,8 +291,8 @@ describe('## Stage 0 at $500 or more paid', () => {
     for (const run of ['../stage0.json', path.join(d, 'stage0.json')]) {
       fs.writeFileSync(path.join(d, 'plans', 'p.md'), big({ stage0: { ...STAGE0, run } }));
       const r = spawnSync(BIN, ['prereg', '--check', 'plans/p.md'], { cwd: d, encoding: 'utf8', timeout: 60_000 });
-      expect(r.status).toBe(1);
-      expect(r.stderr).toContain(`run: ${run} is not a readable file`);
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain(`PREREG_WARN: stage 0: run: ${run} is not a readable file`);
     }
   });
 });

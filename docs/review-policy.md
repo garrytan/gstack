@@ -245,7 +245,7 @@ caught on another crew's PRs.
    `AMBIGUOUS_REVIEW_START`), and prints `first` pre-PR only on a ledger read
    error (`PR_REVIEW_ROUTE: first (branch round ledger unreadable: …)`). Once a
    PR is open, `gstack-ship-receipt history` prints `first` (0 full rounds) or
-   `final` from `reviewRoute()` in `lib/pr-review-history.ts` (falling back to the
+   `repeat` from `reviewRoute()` in `lib/pr-review-history.ts` (falling back to the
    branch ledger if history fails, or `first (history unavailable: …)` when neither
    has recorded rounds). Carry may still print `RECHECK: advisory …
    packet=<file>`: one reader may read that packet for advice, but its verdict
@@ -396,8 +396,7 @@ no-loss replay against main's table is
 `test/fixtures/review-pins/replays/GST-3562-part-3.json`.
 
 The same floor and the same `NO FINDINGS` rule apply to `/review` on its own;
-its re-review loop keeps its three-cycle fix cap (`CYCLES`), and a pass that
-applies no edits is its exit too.
+a pass that applies no edits is its exit too, after any number of fix cycles.
 
 <a id="citation-correction"></a>
 ### Citation correction after a factual read
@@ -1181,7 +1180,8 @@ service reviewed, which `review_depth.platform_review` names.
 
 A change nobody reviewed because undoing it puts everything back says so: `gstack-ship-receipt write --not-reviewed "<how to undo it>"`.
 That receipt has `schema_version: 2`, `review: "NOT REVIEWED: can be undone"` and `undo`, and no review field, and every shipping
-step prints those words. It is refused once a review of the branch began: a logged review, a dispatched run, a stop, or an earlier
+step prints those words. `/gstack-ship` tells the author to use it when undoing the change puts everything back. That is the author's
+judgment: nothing checks it, so an author who isn't sure gets both reviewers. It is refused once a review of the branch began: a logged review, a dispatched run, a stop, or an earlier
 receipt that lists or counts one. Holds, rejected approvals and required checks apply as they do to any change.
 
 <a id="bounded-post-review-edits"></a>

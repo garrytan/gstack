@@ -43,7 +43,7 @@ export const DISPATCHES: Dispatch[] = [
   { skill: 'ship', what: 'prior cost of one dispatch on the Capy meter', count: '7,430,000 tokens', file: 'lib/ship-budget-calibration.json', quote: '"per_dispatch": 7430000' },
   { skill: 'autoplan', what: 'with --full: voices per phase (native and outside)', count: '2', file: 'autoplan/DRIVER.md.tmpl', quote: 'per voice. Dispatch the native prompt to a subagent on your model and the outside prompt to' },
   { skill: 'autoplan', what: 'default run', count: '0, or 1 reader when the plan names a harm that cannot be undone', file: 'autoplan/DRIVER.md.tmpl', quote: 'Only a named harm prints one' },
-  { skill: 'autoplan', what: 'with --full: review rounds per phase', count: 'up to 2', file: 'lib/autoplan-budget.ts', quote: 'export const DEFAULT_MAX_ROUNDS = 2;' },
+  { skill: 'autoplan', what: 'with --full: review rounds per phase', count: 'no limit unless someone types --max-rounds', file: 'lib/autoplan-budget.ts', quote: 'never limited by default' },
   { skill: 'autoplan', what: 'reserved per voice on Capy or under a spend cap', count: '$5', file: 'lib/autoplan-budget.ts', quote: 'export const DEFAULT_HOST_ESTIMATE_USD = 5;' },
 ];
 

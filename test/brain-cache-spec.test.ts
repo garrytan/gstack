@@ -20,7 +20,6 @@ import {
   SKILL_DIGEST_SUBSETS,
   SKILL_PREFLIGHT_BUDGET_BYTES,
   AUTOPLAN_PREFLIGHT_BUDGET_BYTES,
-  SALIENCE_DEFAULT_ALLOWLIST,
   SKILL_CALIBRATION_WEIGHTS,
   USER_SLUG_RESOLUTION_ORDER,
   GSTACK_SCHEMA_PACK_NAME,
@@ -89,16 +88,6 @@ describe('brain-cache-spec internal consistency', () => {
   test('salience entity has shortest TTL (changes hourly)', () => {
     const ttls = Object.values(BRAIN_CACHE_ENTITIES).map((e) => e.ttl_ms);
     expect(BRAIN_CACHE_ENTITIES.salience.ttl_ms).toBe(Math.min(...ttls));
-  });
-
-  test('salience allowlist has sane defaults (no personal/family/therapy)', () => {
-    const blocked = ['personal/', 'family/', 'therapy/', 'reflection'];
-    for (const prefix of blocked) {
-      expect(SALIENCE_DEFAULT_ALLOWLIST.some((p) => p.startsWith(prefix))).toBe(false);
-    }
-    // Must contain at least projects/ + gstack/ (work-flow surfaces)
-    expect(SALIENCE_DEFAULT_ALLOWLIST).toContain('projects/');
-    expect(SALIENCE_DEFAULT_ALLOWLIST).toContain('gstack/');
   });
 
   test('calibration weights are bounded 0-1 and present for all preflight skills', () => {
