@@ -7,10 +7,10 @@ import { resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review
 import { abandonMarker, historyLine, otherPrPriorRounds, placeRunEntry, priorMarker, prReviewHistory, retirePriorMarkInBody, reviewRoute, runStub, stopFrom, stopMarker, stopReviewLoop } from '../lib/pr-review-history';
 import { mergeBodySections } from '../lib/gstack-post';
 import { foldSections, unfoldSections } from '../lib/pr-body-shape';
-import { withAgentNotes } from '../lib/agent-notes';
+import { splitAgentNotes, withAgentNotes } from '../lib/agent-notes';
 import { isUnsettledRun } from '../lib/not-reviewed';
 import { isReceiptBlocked } from '../lib/pr-receipt-footer';
-import { orderReceipt, placeReceipt, receiptRun, receiptRuns } from '../lib/ship-receipt';
+import { extractReceipt, orderReceipt, placeReceipt, receiptRun, receiptRuns, renderReceiptBlock } from '../lib/ship-receipt';
 import type { ShipReceipt } from '../lib/headless-artifacts';
 
 const sha = (c: string) => c.repeat(40);
@@ -143,6 +143,14 @@ describe('prReviewHistory', () => {
       expect(posted).toContain('Extra notes');
       expect(post(posted)).toBe(posted);
     }
+    const top = placeReceipt(`${renderReceiptBlock(receipt(sha('a'), {}, { run: 'r1' }))}\n## Summary\nprose\n`, receipt(sha('c'), found, { run: 'r2' }));
+    const started = placeRunEntry(top, { head: sha('b'), run: 'r3', status: 'started', review_loop: loop(found) });
+    expect(splitAgentNotes(started).notes).toBeNull();
+    const moved = post(started);
+    expect(receiptRuns(moved).map(r => r.run)).toEqual(['r1', 'r3']);
+    expect(extractReceipt(moved).receipt?.run).toBe('r2');
+    expect(moved.match(/```gstack-ship-receipt/g)).toHaveLength(1);
+    expect(post(moved)).toContain('"run":"r3"');
     const damaged = withAgentNotes('## Summary\nnew prose\n', '```gstack-ship-receipt\nnot json\n```');
     expect(receiptRuns(mergeBodySections(old, damaged).body).map(r => r.run)).toEqual(['r1']);
   });
@@ -156,6 +164,9 @@ describe('prReviewHistory', () => {
     expect(isUnsettledRun({ ...run, mark: 'stop', reviews: 2 })).toBe(true);
     for (const reviews of [undefined, null, 0, [], ['r']]) expect(isUnsettledRun({ ...run, reviews: reviews as unknown as number })).toBe(true);
     expect(isUnsettledRun({ status: 'started', review_loop: loop({ passes: 1, rounds: 1, blocking_found: 0 }) })).toBe(false);
+    const wrote = (reviews: unknown) => receiptRun(receipt(sha('a'), { blocking_found: 1 }, { reviews: reviews as string[] }));
+    expect(isUnsettledRun(wrote(['r-1']))).toBe(false);
+    for (const reviews of ['a-review-id', [1], [''], {}, []]) expect(isUnsettledRun(wrote(reviews))).toBe(true);
   });
 
   test('a stub lands in a body with no receipt yet, inside the Agent notes section', () => {

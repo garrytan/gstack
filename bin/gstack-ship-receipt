@@ -1837,7 +1837,7 @@ function cmdDocsCaps(rest: string[], json: boolean): number {
 }
 
 /** The PR body from --body or gh, or why it cannot be read. */
-function readBody(rest: string[]): { ok: true; body: string; pr?: string; base?: string } | { ok: false; why: string; fix: string } {
+function readBody(rest: string[]): { ok: true; body: string; pr?: string; base?: string; branch?: string } | { ok: false; why: string; fix: string } {
   const bodyFile = flag(rest, '--body');
   if (bodyFile) {
     try { return { ok: true, body: fs.readFileSync(bodyFile, 'utf8') }; } catch (e) { return { ok: false, why: `${bodyFile} is unreadable (${(e as Error).message.split('\n')[0]})`, fix: 'pass a readable --body file' }; }
@@ -1845,9 +1845,9 @@ function readBody(rest: string[]): { ok: true; body: string; pr?: string; base?:
   const pr = flag(rest, '--pr');
   if (!pr || !/^[1-9]\d*$/.test(pr)) return { ok: false, why: '--pr <n> or --body <file> is required', fix: 'pass the open PR number' };
   const repo = flag(rest, '--repo');
-  const r = gh(['pr', 'view', pr, ...(repo ? ['--repo', repo] : []), '--json', 'body,baseRefName']);
+  const r = gh(['pr', 'view', pr, ...(repo ? ['--repo', repo] : []), '--json', 'body,baseRefName,headRefName']);
   if (!r.ok) return { ok: false, why: `gh pr view ${pr} failed: ${r.err.split('\n')[0]}`, fix: 'check gh auth status and the PR number, then rerun' };
-  try { const v = JSON.parse(r.out); return { ok: true, body: v.body ?? '', pr, ...(typeof v.baseRefName === 'string' && v.baseRefName ? { base: v.baseRefName } : {}) }; } catch { return { ok: false, why: 'gh returned no JSON body', fix: 'rerun; check gh auth status' }; }
+  try { const v = JSON.parse(r.out); return { ok: true, body: v.body ?? '', pr, ...(typeof v.baseRefName === 'string' && v.baseRefName ? { base: v.baseRefName } : {}), ...(typeof v.headRefName === 'string' && v.headRefName ? { branch: v.headRefName } : {}) }; } catch { return { ok: false, why: 'gh returned no JSON body', fix: 'rerun; check gh auth status' }; }
 }
 
 /** --run as receipts store it: the run dir's name, never its path (lib/ship-receipt.ts runId, GST-1955). */
@@ -2449,16 +2449,17 @@ function cmdStop(rest: string[]): number {
 }
 
 /**
- * An unfinished review's counts for the pull request: never fewer than the serious findings open here at `head` against `base`, so
- * another machine sees them. Records nobody can read count as one.
+ * An unfinished review's counts for the pull request: never fewer than the serious findings open here at `head` against `base`, on the
+ * checked-out branch or the pull request's own, so another machine sees them. Records nobody can read count as one.
  */
-function withOpenFindings(loop: ReviewLoopReceipt, at: { base?: string; head: string }, open = 0): ReviewLoopReceipt {
-  let here = 1;
-  try {
-    const summary = readBranchRoundSummary(process.cwd(), process.env, at), found = openFindingsOf(summary, new Set());
-    here = Math.max(found ? found.blockers.length || 1 : 0, seriousUnjudged(process.cwd(), process.env, summary, at) ? 1 : 0);
-  } catch { /* counted as one */ }
-  return { ...loop, blocking_found: Math.max(seriousFound(loop), open, here) };
+function withOpenFindings(loop: ReviewLoopReceipt, at: { base?: string; head: string }, open = 0, branch?: string): ReviewLoopReceipt {
+  const here = [undefined, ...(branch ? [branch] : [])].map(b => {
+    try {
+      const summary = readBranchRoundSummary(process.cwd(), process.env, { ...at, ...(b ? { branch: b } : {}) }), found = openFindingsOf(summary, new Set());
+      return Math.max(found ? found.blockers.length || 1 : 0, seriousUnjudged(process.cwd(), process.env, summary, at) ? 1 : 0);
+    } catch { return 1; }
+  });
+  return { ...loop, blocking_found: Math.max(seriousFound(loop), open, ...here) };
 }
 
 /** Step 9: this run's rounds so far, recorded before its receipt exists (a started stub), or voided. */
@@ -2485,7 +2486,7 @@ function cmdStub(rest: string[]): number {
   if (!head || !/^[0-9a-f]{40,64}$/.test(head)) { process.stderr.write('gstack-ship-receipt stub: cannot resolve HEAD\n'); return EXIT.usage; }
   const status = isVoid ? 'voided' : 'started';
   const base = flag(rest, '--base') ?? read.base ?? extractReceipt(read.body).receipt?.base;
-  const open = repoRoot ? withOpenFindings(loop, { base, head }) : loop;
+  const open = repoRoot ? withOpenFindings(loop, { base, head }, 0, read.branch) : loop;
   const nextStubBody = placeRunEntry(read.body, runStub({ head, run, status, loop: open }));
   const err = postBody(rest, read.pr, status === 'voided' ? removeReceiptFooter(nextStubBody) : nextStubBody);
   if (err) { process.stderr.write(`gstack-ship-receipt stub: ${err}; the run is not recorded\n`); return EXIT.fail; }

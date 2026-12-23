@@ -287,7 +287,7 @@ export function receiptRun(r: ShipReceipt): ReceiptRun {
   const { head, version, gstack_version, run, review_loop, tool_channel, lab_name, tool_sha } = r;
   const hop = r.carry ? r.carry.reason.split(' + ').pop()! : undefined;
   const carry_kind = hop === undefined ? undefined : hop.includes('scoped re-check by ') ? 'recheck' : 'carry';
-  return JSON.parse(JSON.stringify({ head, version, gstack_version, run, review_loop, reviews: r.reviews?.length, depth: r.review_depth?.depth, carried_from: r.carry?.from, carry_kind, tool_channel, lab_name, tool_sha }));
+  return JSON.parse(JSON.stringify({ head, version, gstack_version, run, review_loop, reviews: Array.isArray(r.reviews) && r.reviews.every(id => typeof id === 'string' && id.trim()) ? r.reviews.length : undefined, depth: r.review_depth?.depth, carried_from: r.carry?.from, carry_kind, tool_channel, lab_name, tool_sha }));
 }
 
 /** Every receipt and runs block with the blank lines after it. */

@@ -336,7 +336,7 @@ const READER_RUNS_RE = new RegExp(RUNS_RE.source, "g");
  * runs block placeReceipt would write on the live body (earlier runs, started stubs and the replaced receipt) then goes
  * back, once, right after the posted receipt; with no live history there is none, and gstack-ship-receipt history
  * counts the posted receipt alone. Notes with no receipt (a body between a Step 9 stub and the receipt write) end with
- * the live body's runs block, inside the section the history reader reads, and a receipt they replace joins it.
+ * the live body's runs block, inside the section the history reader reads. A receipt they replace joins it, and one that opened the body moves in with it.
  */
 function keepRuns(current: string, next: Section[], m: ReturnType<typeof mergeSplit>): ReturnType<typeof mergeSplit> {
   if (!next.some(n => n.key === NOTES_KEY)) return m;
@@ -347,11 +347,13 @@ function keepRuns(current: string, next: Section[], m: ReturnType<typeof mergeSp
   const at = notesAt(m.body);
   if (!posted) {
     const own = m.body.slice(0, at) + m.body.slice(at).replace(READER_RUNS_RE, "");
-    const prior = extractReceipt(own).receipt ? undefined : extractReceipt(current).receipt;
+    const kept = extractReceipt(own).receipt, prior = kept ? undefined : extractReceipt(current).receipt;
     const line = prior && !isNotReviewed(prior) ? JSON.stringify(receiptRun(prior)) : "";
     const blocks: string[] = current.slice(notesAt(current)).match(READER_RUNS_RE) ?? [];
     if (line) blocks[0] = blocks[0]?.replace(/\r?\n```[ \t]*(?:\r?\n)?$/, () => `\n${line}\n\`\`\`\n`) ?? `\`\`\`${RUNS_FENCE}\n${line}\n\`\`\`\n`;
-    return { ...m, body: blocks.length ? withAgentNotes(own, `${(splitAgentNotes(own).notes ?? "").trim()}\n\n${blocks.join("")}`) : own };
+    if (!blocks.length) return { ...m, body: own };
+    const base = kept ? placeReceipt(own, kept) : own;
+    return { ...m, body: withAgentNotes(base, `${(splitAgentNotes(base).notes ?? "").trim()}\n\n${blocks.join("")}`) };
   }
   const notes = m.body.slice(at).replace(READER_RUNS_RE, "");
   const end = runs ? /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(notes) : null;

@@ -120,6 +120,8 @@ export interface BranchRoundSummary {
   preserved_evidence: string[]; unresolved_blockers: string[];
   /** Blocking findings no later full review of changed code read clean (`?::` when one has no location); a review of the same code cannot close one. */
   unanswered_findings: string[];
+  /** What a stop at other code of this branch left open and no later review settled. The log row that raised it may be gone. */
+  stopped_on?: string[];
   /** Those of them /gstack-ship did not log as serious. No receipt closes one: only a full review of changed code or a ruling does. */
   stray_findings: string[];
   /** Those a review's saved files hold and its log row leaves out or marks down. No later review closes one: logging it as serious or a ruling does. */
@@ -1937,9 +1939,10 @@ export function readBranchRoundSummary(
   const unanswered = [...new Set([
     ...openStrays,
     ...raised.flatMap((r, i) => raised.slice(i + 1).some(c => c.tree !== r.tree && supersedesPrior(r, c)) ? [] : [...r.blocking_open, ...(r.unlocated_blocking ? ['?::'] : [])]),
-    ...ledger.stops.filter(s => isAuthoritativeForChannel(s, env)).flatMap(s => s.tree === targetTree ? s.unresolved_blockers.filter(b => b !== '?::')
-      : raised.some(c => Date.parse(c.started_at) > Date.parse(s.at) && c.tree !== s.tree && supersedesPrior(s, c)) ? [] : s.unresolved_blockers),
+    ...ledger.stops.filter(s => isAuthoritativeForChannel(s, env) && s.tree === targetTree).flatMap(s => s.unresolved_blockers.filter(b => b !== '?::')),
   ])].filter(b => b === '?::' || isOpenBlocker(b)).sort();
+  const stoppedOn = ledger.stops.filter(s => isAuthoritativeForChannel(s, env) && s.tree !== targetTree && !raised.some(c => Date.parse(c.started_at) > Date.parse(s.at) && c.tree !== s.tree && supersedesPrior(s, c)))
+    .flatMap(s => s.unresolved_blockers.filter(b => b === '?::' || isOpenBlocker(b)));
   const sameTreeRecUnhealthy = (r: BranchReviewRound, unmodifiedCarried = false) => Boolean(
     r.tree === targetTree && (
       r.status === 'stopped'
@@ -1992,7 +1995,7 @@ export function readBranchRoundSummary(
     ...((ledger.external_prior_stop_locked || ledger.external_prior_hard_stop_locked) && !(bodyStopLock || bodyHardStopLock || opts.externalStopLocked || opts.externalHardStopLocked || carried?.permanent_stop_locked || carried?.hard_stop_locked) ? { stop_without_reason: true as const } : {}),
     records: effRecords, stops: stops.map(s => fromRecordedRefusal(s, stops)), preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
     ...(gateBlockerIds.size > 0 ? { gate_blocker_ids: [...gateBlockerIds].sort() } : {}),
-    unanswered_findings: unanswered,
+    unanswered_findings: unanswered, stopped_on: stoppedOn,
     stray_findings: unanswered.filter(b => openStrays.includes(b)),
     ...(unlogged.length ? { unlogged_findings: unlogged } : {}),
     unlocated_blocking: Boolean(hasUnlocatedOpen || carriedUnlocatedActive || hasSameTreeUnchangedFail),
@@ -3380,10 +3383,12 @@ export const reviewRecordIds = (summary: BranchRoundSummary | null): string[] =>
 
 /**
  * Whether a review on record found something serious that openFindingsOf does not judge: a fix check's, answered since or not; one in a row
- * it takes no findings from, such as a late deferral or an outside voice's row without its source; or one a row counts and does not list.
+ * it takes no findings from, such as a late deferral or an outside voice's row without its source; one a row counts and does not list; or one
+ * only a stop at earlier code still names.
  * A row that counts findings and says nothing of how serious they are counts as having one.
  */
 export function seriousUnjudged(cwd: string, env: Env, summary: BranchRoundSummary | null, at: { base?: string; head: string }): boolean {
+  if (summary?.stopped_on?.length) return true;
   const branchId = createHash('sha256').update(summary?.branch ?? '').digest('hex'), outside = at.base ? makeLazyOutsideDiff(cwd, at.base, env, at.head) : undefined;
   return reviewRecords(summary).some(({ row, own }) => {
     const branch = row.review_binding?.branch_id ?? row.logged_branch_id;

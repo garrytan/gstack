@@ -910,13 +910,30 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       fs.writeFileSync(f.log, rows);
       const later = moved(f), p = pipeline(later);
       const refused = unreviewed(later, p, ...undo);
-      expect([refused.status, refused.err.includes('worker.ts:1:logic')], refused.err).toEqual([3, true]);
+      expect([refused.status, refused.err.includes('does not say whether it was answered')], refused.err).toEqual([3, true]);
       fs.writeFileSync(p.body, body);
       later.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second');
       expect(receiptRuns(p.text()).at(-1)).toMatchObject({ review_loop: { blocking_found: 1 } });
       log('review', clean)(later);
       fs.writeFileSync(p.body, body);
       expect(unreviewed(later, p, ...undo).status).toBe(0);
+    }, 240_000);
+
+    // Value: protects=a serious finding on the pull request's branch when its interrupted run is voided from another checkout; fails_when=the
+    //   entry counts only the checked-out branch's reviews; seam=none (real CLI, a gh that keeps the posted body); no_claim=GitHub
+    test('voiding a run from another branch still counts what the pull request\'s own branch has open', () => {
+      const f = fixture(), shim = path.join(f.run, 'shim'), posted = path.join(f.run, 'posted.md');
+      critical(f);
+      fs.mkdirSync(shim);
+      const view = path.join(f.run, 'view.json');
+      write(view, { body, baseRefName: 'main', headRefName: branch });
+      fs.writeFileSync(path.join(shim, 'gh'), `#!/bin/sh\ncase "$1 $2" in\n"pr view") cat '${view}';;\n"pr edit") for a; do last=$a; done; cp "$last" '${posted}';;\n*) exit 1;;\nesac\n`, { mode: 0o755 });
+      Object.assign(f.repo.env, { PATH: `${shim}:${process.env.PATH}` });
+      for (const to of [['-b', 'elsewhere', 'main'], ['--detach', f.head]]) {
+        f.repo.git('checkout', '-q', ...to);
+        f.ok('ship-receipt', 'stub', '--pr', '42', '--head', f.head, '--run', 'second', '--void');
+        expect(receiptRuns(fs.readFileSync(posted, 'utf8')).at(-1)).toMatchObject({ status: 'voided', review_loop: { blocking_found: 1 } });
+      }
     }, 240_000);
 
     test('a fix check that found something serious blocks a change that can be undone until a review finishes', () => {
