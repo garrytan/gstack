@@ -12,6 +12,7 @@ import { branchRoundsPath } from './branch-rounds-path';
 import { closedByTest, FINDING_PROOF, proveFinding, type ClosedByTest, type ProofClaim, type ProofResult } from './finding-proof';
 import { stampToolProvenance } from './lab-provenance';
 import type { FindingClosureInput, UnprovenFinding } from './review-finding-closure';
+import { sharedFindingRows } from './shared-finding-rows';
 import { bodyShowing } from './shared-findings';
 import { spawnSync } from './spawn-sync';
 
@@ -24,8 +25,13 @@ function openAt(cwd: string, env: Env, base?: string, onTested?: FindingClosureI
   const summary = root && head ? readBranchRoundSummary(root, env, { head, ...(base ? { base } : {}), ...(prBody ? { prBody } : {}) }) : null;
   return summary ? { root, head, summary, open: unprovenFindingsAt(root, env, summary, { head, onTested, ...(base ? { base } : {}) }) } : undefined;
 }
-/** The blocking findings this checkout's branch still has open at HEAD. */
-export const openFindings = (cwd: string, env: Env): readonly UnprovenFinding[] => openAt(cwd, env)?.open ?? [];
+/** The blocking findings this checkout's branch still has open at HEAD, each with the id its pull request shows it by. */
+export function openFindings(cwd: string, env: Env): readonly UnprovenFinding[] {
+  const at = openAt(cwd, env);
+  if (!at?.open.length) return [];
+  const markers = sharedFindingRows([...(at.summary.carried_lineage_logs ?? []).map(l => l.review_log_path), at.summary.review_log]);
+  return at.open.map(f => { const ids = markers.filter(m => m.finding === f.finding && m.commit === f.commit).map(m => m.id); return ids.length ? { ...f, also: [...(f.also ?? []), ...ids] } : f; });
+}
 
 /** Whether any review log of this project holds a recorded test; reading the branch's open findings takes seconds, and most branches have no test to look at. A renamed branch keeps its old log here too. */
 function anyRecorded(cwd: string, env: Env): boolean {

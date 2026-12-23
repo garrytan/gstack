@@ -4686,7 +4686,9 @@ export function unresolvedCapStopAt(cwd: string, env: Env, opts: Omit<Parameters
   const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, head, ...(tree ? { tree } : {}), prBody: opts.body, base: opts.base });
   const body = opts.body && bodyWithoutLiftedHolds(opts.body, summary?.lifted_holds ?? new Map());
   const stop = capStopAt(cwd, env, { ...opts, tree, body, summary });
-  return stop.blocked && summary?.hold_hint ? { ...stop, reason: `${stop.reason}; ${summary.hold_hint}` } : stop;
+  if (!stop.blocked) return stop;
+  const unnamed = summary ? unprovenFindingsAt(cwd, env, summary, { head, tree, base: opts.base }).map(f => f.finding).filter(id => !stop.reason.includes(id)) : [];
+  return { ...stop, reason: `${stop.reason}${summary?.hold_hint ? `; ${summary.hold_hint}` : ''}${unnamed.length ? `; also open here: ${unnamed.join(', ')}` : ''}` };
 }
 
 export function branchPreflightLines(summary: BranchRoundSummary, env: Env = process.env): string[] {

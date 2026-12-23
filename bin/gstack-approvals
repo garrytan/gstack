@@ -8,7 +8,7 @@
  *   gstack-approvals import --autoplan <run dir> [--by <whose words>] [--branch <name> | --stack <b1,b2,...>] [--json]
  *   gstack-approvals render [--no-heading] [--full | --redacted] [--branch <name>] [--plan <the brief's Plan line>]
  *   gstack-approvals plan-check --plan <the brief's Plan line>
- *   gstack-approvals rule --finding <fingerprint> --head <stop head> --reason <why> --words <exact words> --by <who ruled> [--owner-ref <thread>:<message>] [--not-security] [--can-be-undone --read-in-full] [--json]
+ *   gstack-approvals rule --finding <fingerprint> [--finding <another>] --head <stop head> --reason <why> --words <exact words> --by <who ruled> [--owner-ref <thread>:<message>] [--not-security] [--can-be-undone --read-in-full] [--json]
  *   gstack-approvals rule --left-over --finding <fingerprint> --head HEAD --reason <what is left> --words <exact words> --by <who read the run> --owner <who has the fix> --due <YYYY-MM-DD> --test <file> --release-note <sentence> --no-new-exposure --no-private-leak
  *   gstack-approvals rulings [--branch <name>]
  *   gstack-approvals gate --finding <fingerprint> --gate-id <gate_id> --head <stop head> --reason <the gate change> --words <exact words> --by <who recorded> [--json]
@@ -47,12 +47,12 @@ const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gs
           a review_loop_grant or review_round_grant row is refused: fix-check and round grants were removed (GST-3562 part 4)
   import  --autoplan <run dir> [--by <whose words, e.g. Garry>] [--stack <b1,b2,...>]
           --stack writes the same rows to every branch of a stack; each branch is checked first, and one unknown branch writes none
-  rule    --finding <fingerprint> --head <the stop head the owner ruled at> --reason <why it ships as a note, one line>
+  rule    --finding <fingerprint> [--finding <another>] --head <the stop head the owner ruled at> --reason <why it ships as a note, one line>
           --words <the owner's exact words> --by <who ruled> [--owner-ref <thread code>:<message id or timestamp>] [--not-security]
           [--can-be-undone --read-in-full]
           the owner's ruling that a review finding ships as a disclosed note (docs/ship-policy.md#ruled-notes); the
           receipt write counts that finding closed at a head that holds the ruled head, and the receipt and PR body
-          list it; inside this checkout's open /ship run it needs --owner-ref, the message the lane relays the owner's
+          list it, under every id the finding is open by, and the command says what is still open; inside this checkout's open /ship run it needs --owner-ref, the message the lane relays the owner's
           words from, and the row, receipt and Ruled note line then say relayed from it (APPROVAL_RULING_RUN_OPEN without;
           on a repository gh does not report private, the line and receipt say relayed from a private message, and the
           ref stays in the row);
@@ -108,19 +108,20 @@ ${exitTableHelp()}`;
 const VALUE_FLAGS = new Set(['--ask', '--words', '--by', '--scope', '--pending', '--outcome', '--date', '--source', '--branch', '--autoplan', '--stack', '--finding', '--reason', '--head', '--files', '--plan', '--gate-id', '--pr', '--kind', '--stop-run', '--findings', '--owner-ref', '--owner', '--due', '--test', '--release-note']);
 const LEFT_OVER_FLAGS = ['--owner', '--due', '--test', '--release-note', '--no-new-exposure', '--no-private-leak'];
 
-function parse(args: string[]): { flags: Record<string, string>; bools: Set<string>; error?: string } {
-  const flags: Record<string, string> = {};
+function parse(args: string[]): { flags: Record<string, string>; bools: Set<string>; findings: string[]; error?: string } {
+  const flags: Record<string, string> = {}, findings: string[] = [];
   const bools = new Set<string>();
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (VALUE_FLAGS.has(a)) {
       const v = args[i + 1];
-      if (v === undefined) return { flags, bools, error: `${a} needs a value` };
+      if (v === undefined) return { flags, bools, findings, error: `${a} needs a value` };
+      if (a === '--finding') findings.push(v.trim());
       flags[a] = v; i++;
     } else if (a === '--json' || a === '--no-heading' || a === '--full' || a === '--redacted' || a === '--not-security' || a === '--can-be-undone' || a === '--read-in-full' || a === '--left-over' || a === '--no-new-exposure' || a === '--no-private-leak') bools.add(a);
-    else return { flags, bools, error: `unknown argument ${a}` };
+    else return { flags, bools, findings, error: `unknown argument ${a}` };
   }
-  return { flags, bools };
+  return { flags, bools, findings };
 }
 
 function fail(cmd: string, e: RecordError): number {
@@ -176,7 +177,7 @@ const planText = (line: string) => (/^\s*Plan:/i.test(line) ? line.trim().replac
 function main(argv: string[]): number {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === '-h') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
-  const { flags, bools, error } = parse(rest);
+  const { flags, bools, findings, error } = parse(rest);
   if (error) { process.stderr.write(`gstack-approvals: ${error}\n${HELP}\n`); return EXIT.usage; }
   if (flags['--stack'] !== undefined) return importStack(cmd, flags, bools.has('--json'));
   if (cmd === 'plan-check') {
@@ -188,11 +189,12 @@ function main(argv: string[]): number {
   }
   const loc = locate({ cwd: process.cwd(), env: process.env, branch: flags['--branch'] });
   if ('code' in loc) return fail(cmd, loc);
+  if (findings.length > 1 && (cmd !== 'rule' || bools.has('--left-over'))) { process.stderr.write(`gstack-approvals: ${cmd}${cmd === 'rule' ? ' --left-over' : ''} takes one --finding\n`); return EXIT.usage; }
   const json = bools.has('--json');
   const recorded = (where: StoreLocation) => `${where.file}${where.mirror ? ` mirror=${where.mirror}` : ''}`;
 
   if (cmd === 'add' || cmd === 'import' || cmd === 'rule' || cmd === 'lane-exception' || cmd === 'gate') {
-    let rows;
+    let rows, ruling: import('../lib/ruling-ids').RulingIds | undefined;
     if (cmd === 'lane-exception') {
       const invalid = (message: string) => fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message });
       const files = [...new Set((flags['--files'] ?? '').split(',').map(f => f.trim().replace(/^(\.\/)+/, '')).filter(Boolean))].sort();
@@ -209,7 +211,7 @@ function main(argv: string[]): number {
     } else if (cmd === 'rule') {
       const invalid = (message: string) => fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message });
       const finding = (flags['--finding'] ?? '').trim(), reason = (flags['--reason'] ?? '').trim();
-      if (!finding || /\s/.test(finding) || !reason) return invalid('rule needs --finding <the finding\'s fingerprint, no spaces> and --reason <why it ships as a note>');
+      if (!findings.length || findings.some(f => !f || /\s/.test(f)) || !reason) return invalid('rule needs --finding <the finding\'s fingerprint, no spaces> and --reason <why it ships as a note>');
       if (/[\x00-\x1f\x7f]/.test(reason)) return invalid('--reason is one line: no newline or control character');
       const head = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${flags['--head'] ?? ''}^{commit}`], { encoding: 'utf8', timeout: 10_000 });
       if (!flags['--head'] || head.status !== 0) return invalid('rule needs --head <the stop head the owner ruled at, a commit in this repository>');
@@ -224,9 +226,9 @@ function main(argv: string[]): number {
       if (!isLeftOver && stray) return invalid(`${stray} goes with --left-over`);
       if (isLeftOver && (undoable || notSecurity)) return invalid('--left-over is its own reason: record it without --can-be-undone or --not-security');
       if (!isLeftOver && /^\s*left over\b/i.test(reason)) return invalid('a problem is left over only with --left-over, which runs the comparison itself (docs/review-policy.md#left-over-no-worse)');
-      const refusedBy = undoable || isLeftOver || finding.startsWith('edit:') ? undefined : acceptedBy(process.cwd(), flags['--by'] ?? '', flags['--words'] ?? '');
+      const refusedBy = undoable || isLeftOver || findings.every(f => f.startsWith('edit:')) ? undefined : acceptedBy(process.cwd(), flags['--by'] ?? '', flags['--words'] ?? '');
       if (refusedBy) return invalid(refusedBy);
-      if (notSecurity && !isRedTeamOnlyFinding(finding)) return invalid('--not-security is the owner\'s call on a red-team/cross-cutting finding (path:line:red-team or path:line:cross-cutting); a security, auth or secret finding is security class by its category');
+      if (notSecurity && !findings.every(isRedTeamOnlyFinding)) return invalid('--not-security is the owner\'s call on a red-team/cross-cutting finding (path:line:red-team or path:line:cross-cutting); a security, auth or secret finding is security class by its category');
       const open = openShipRun(process.cwd());
       if (open && notSecurity) return invalid(`--not-security lifts a red-team finding's redaction, so it is recorded only outside a /ship run: ${open.line}; record it after the run ends`);
       if (open && ownerRef === undefined) return fail(cmd, { code: 'APPROVAL_RULING_RUN_OPEN', message: `${open.line}, and its own runner cannot rule on the run's findings: relay the owner's ruling with --owner-ref <thread code>:<message id or timestamp> --by <the owner> --words <their exact words>` });
@@ -235,9 +237,17 @@ function main(argv: string[]): number {
         noNewExposure: bools.has('--no-new-exposure'), noPrivateLeak: bools.has('--no-private-leak'), reason,
       }) : undefined;
       if (left && !left.ok) return invalid(left.why);
-      const built = buildRow({ ...ruledNoteRow(finding, head.stdout.trim(), left?.ok ? left.reason : undoable ? `can be undone, read in full: ${reason}` : reason), words: flags['--words'] ?? '', by: flags['--by'] ?? '', date: flags['--date'], source: ruledNoteSource({ ownerRef, notSecurity }) }, loc.branch);
-      if ('code' in built) return fail(cmd, built);
-      rows = [built];
+      const { idsToRule } = require('../lib/ruling-ids') as typeof import('../lib/ruling-ids'), { openFindings } = require('../lib/finding-proof-log') as typeof import('../lib/finding-proof-log');
+      const named = findings.filter(f => !f.startsWith('edit:'));
+      if (named.length) ruling = idsToRule(openFindings(process.cwd(), process.env), named);
+      const said = left?.ok ? left.reason : undoable ? `can be undone, read in full: ${reason}` : reason;
+      rows = [];
+      for (const [id, { hideReason }] of [...findings.filter(f => f.startsWith('edit:')).map(f => [f, { hideReason: false }] as const), ...(ruling?.record ?? [])]) {
+        if (hideReason && isLeftOver) continue;
+        const built = buildRow({ ...ruledNoteRow(id, head.stdout.trim(), hideReason ? 'the same finding under another id' : said), words: flags['--words'] ?? '', by: flags['--by'] ?? '', date: flags['--date'], source: ruledNoteSource({ ownerRef, notSecurity }) }, loc.branch);
+        if ('code' in built) return fail(cmd, built);
+        rows.push(built);
+      }
     } else if (cmd === 'gate') {
       const invalid = (message: string) => fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message });
       const finding = (flags['--finding'] ?? '').trim(), gateId = (flags['--gate-id'] ?? '').trim(), reason = (flags['--reason'] ?? '').trim(), words = (flags['--words'] ?? '').trim(), by = (flags['--by'] ?? '').trim();
@@ -277,6 +287,7 @@ function main(argv: string[]): number {
     else if (cmd !== 'import') process.stdout.write(`APPROVAL_RECORDED: ${res.ids[0]}${res.skipped ? ' (already present)' : ''} ${recorded(loc)}\n`);
     else process.stdout.write(`APPROVAL_IMPORTED: n=${res.added.length} skipped=${res.skipped} ${recorded(loc)}\n`);
     if (cmd === 'add') showRejectedHold(loc.branch, rows[0]!);
+    if (ruling) process.stderr.write((require('../lib/ruling-ids') as typeof import('../lib/ruling-ids')).afterRuling(process.cwd(), process.env, ruling.unmatched));
     if (res.mirrorError) return fail(cmd, res.mirrorError);
     return EXIT.ok;
   }

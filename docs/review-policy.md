@@ -493,6 +493,25 @@ It counts for that commit, through that day. `gstack-review-plan`,
 with the owner and date, on any machine that can read the PR body. After another commit,
 or once the day passes, they refuse again and name the owner.
 
+<a id="one-ruling"></a>
+**One ruling.** One `gstack-approvals rule` settles a finding for the plan, the receipt, `ready`,
+`verify` and `land`. gstack records it under every id the finding is open by: the
+other line number when lines above it moved between two reviews, and the
+`finding-…` marker the pull request shows other machines. It takes the id a
+refusal prints, or the reviewer's own, such as `p1/red-team#1`.
+
+Two findings on one line with different categories can be two problems, so gstack
+never joins them. Name each in one command:
+
+```bash
+gstack-approvals rule --finding '<id>' --finding '<other id>' --head <commit> ...
+```
+
+The command prints `STILL_OPEN:` with the findings the ruling leaves open, and
+`RULING_NOT_MATCHED:` when an id names no open finding here. A refusal for a hold
+or a stop also names every open finding, so one question to the owner can cover
+them all.
+
 A HIGH note that is open only because it names no category is answered by a later
 row for the same id that names an ordinary one. A critical, or a finding that was
 ever logged as blocking, is not.
