@@ -81,7 +81,7 @@ describe('a later review\'s answer to a finding, by its fingerprint alone', () =
   const open = (id: string) => ({ id, fingerprint: FP });
 
   test('is not a second finding: one that was fixed stays fixed and is counted once', () => {
-    const s = summarizeReviewLoop([review(0, 1, [raised('p1/reader#1', { action: 'fixed' })]), review(20, 2, [answer]), review(40, 3, [answer])], SINCE);
+    const s = summarizeReviewLoop([review(0, 1, [raised('p1/reader#1', { action: 'fixed' })]), review(20, 2, [answer]), review(40, 3, [{ ...answer, action: 'closed' }])], SINCE);
     expect(s).toMatchObject({ passes: 3, blocking_found: 1, fixed: 1 });
     expect(s.unrecorded).toBeUndefined();
     expect(s.open).toBeUndefined();

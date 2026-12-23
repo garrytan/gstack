@@ -97,7 +97,8 @@ function hasDocSecretAddition(workdir: string, fromCommit: string, toCommit: str
  *   - exact tree match (with matching checkout root whenever expectedTree binds one), OR
  *   - clean working tree + resolvable base + reviewed commit on HEAD's first-parent history ahead
  *     of base + only behavior=0 pure base merge (byte-identical PR diff via ownChangeSince /
- *     baseMovedSince), generated files the pregate for `head` rebuilt byte for byte, release stamps (including valid post-review changelog_fragments entries when
+ *     baseMovedSince), generated files the pregate for `head` rebuilt byte for byte when the base merge
+ *     is the only other change, release stamps (including valid post-review changelog_fragments entries when
  *     product_patch_id matches), and/or Step 14.5 plain-docs-only edits (docsChangeSince verdict
  *     === 'plain', excluding DOC_SECRET_LINE credential-printing doc edits, executable/symlink/shebang
  *     paths at either endpoint, bookkeeping tables, unavailable/invalid base policy, and non-stamp
@@ -131,14 +132,15 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
 
   const moved = baseMovedSince(opts.workdir, fromCommit, headSha, opts.base, opts.scoped ?? []);
   if (!moved) return { ok: false, reason: 'base_diff_unreadable' };
-  const regenerated = verifiedOutputsAt(opts.workdir, opts.base, headTree, opts.env as NodeJS.ProcessEnv | undefined);
-  moved.uncovered = moved.uncovered.filter(p => !regenerated.includes(p));
-  moved.carried = [...new Set([...moved.carried, ...regenerated])];
-  if (moved.uncovered.length > 0) return { ok: false, reason: `spliced_hunks_unreviewed:${moved.uncovered.join(',')}` };
-
   const mbFrom = gitOut(opts.workdir, ['merge-base', baseSha, fromCommit]);
   const mbHead = gitOut(opts.workdir, ['merge-base', baseSha, headSha]);
   const hasBaseMove = Boolean(mbFrom && mbHead && mbFrom !== mbHead);
+
+  const outputs = hasBaseMove ? verifiedOutputsAt(opts.workdir, opts.base, headTree, opts.env as NodeJS.ProcessEnv | undefined) : [];
+  const withOutputs = [...new Set([...moved.carried, ...outputs])];
+  const rest = outputs.length ? docsChangeSince(opts.workdir, fromCommit, headSha, opts.base, withOutputs) : null;
+  if (rest && !rest.paths.length && !rest.stamps.length) Object.assign(moved, { carried: withOutputs, uncovered: [] });
+  if (moved.uncovered.length > 0) return { ok: false, reason: `spliced_hunks_unreviewed:${moved.uncovered.join(',')}` };
 
   const checkPlainDocsGuards = (ownCommit: string, paths: readonly string[], stamps: readonly string[]): { ok: true } | { ok: false; reason: string; allowRuledFallback: boolean } => {
     const checkedPaths = [...new Set([...paths, ...stamps])];

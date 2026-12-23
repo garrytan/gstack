@@ -654,7 +654,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       if (!f || typeof f !== 'object') continue;
       const rawLedgerId = typeof f.ledger_id === 'string' && f.ledger_id ? f.ledger_id : undefined;
       // An answer to an earlier finding, by its fingerprint alone, raises nothing and closes nothing: the rows that raised and fixed that finding do.
-      if (!rawLedgerId && f.status === 'verified_closed' && f.action === undefined && concreteFindingIdentity(f) && classifyFindingState(f, { mode: 'disposition' }).isClosed) continue;
+      if (!rawLedgerId && f.status === 'verified_closed' && !DISPOSITIONS.includes(f.action) && concreteFindingIdentity(f) && classifyFindingState(f, { mode: 'disposition' }).isClosed) continue;
       // A ledger_id that is exactly a key this run's ledgers hold is that entry, whatever its directory is named, unless a pass also holds it as a bare id.
       const qualifiedLedgerId = rawLedgerId && ((ledgerKeys.has(rawLedgerId) && !entriesByBareId.has(rawLedgerId)) || parsePassQualifiedLedgerId(rawLedgerId)) ? rawLedgerId : undefined;
       const bareBinding = rawLedgerId && !qualifiedLedgerId ? resolveBareLedgerId(rawLedgerId, row, f, entriesByBareId, hasLedgers) : undefined;
