@@ -326,6 +326,7 @@ test('only a review row of this branch, logged after the review began, answers a
 test('files gstack cannot read leave the review open', () => {
   expect(run([{ pass: 'p1', red: 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n' }], [], dir => fs.mkdirSync(path.join(dir, 'other', 'pass-manifest.json'), { recursive: true }))).toEqual(['other/unreadable']);
   expect(run([{ pass: 'p1', red: critical('export.ts:4') }], [], dir => fs.writeFileSync(path.join(dir, 'p1', 'merged.jsonl'), 'not json\n'))).toEqual(['p1/unreadable']);
+  expect(run([{ pass: 'p1', added: critical('export.ts:4') }], [], dir => fs.writeFileSync(path.join(dir, 'p1', 'pass-manifest.json'), '{'))).toEqual(['p1/unreadable']);
 });
 
 test('a reply that gives its problems only in sentences is no review, now or when an older gstack took it as one', () => {
@@ -334,16 +335,18 @@ test('a reply that gives its problems only in sentences is no review, now or whe
     const render = { event: 'rendered', reader: 'outside-voice', role: 'outside-voice', sha256: 'x', verdict: 1, tree: `${T1} ${root}` };
     const text = `REVIEWED_TREE: ${T1} ${root}\nThere are two blocking problems: it ${PRIVATE} and deletes the originals.\n\n${aside}Recommendation: fix it first\n`;
     fs.mkdirSync(dir);
+    const sent = { event: 'sent', reader: 'outside-voice', sha256: 'x', rendered: 'x', match: true }, clean = `REVIEWED_TREE: ${T1} ${root}\nREVIEW_VERDICT: blocking=0\n\nNO FINDINGS\nRecommendation: ship because it holds\n`;
+    for (const again of [path.join(dir, 'again.md'), file]) {
+      fs.writeFileSync(file, text);
+      fs.writeFileSync(ledger, `${JSON.stringify(render)}\n${JSON.stringify(sent)}\n`);
+      const r = collect(ledger, 'outside-voice', text, merged, file);
+      expect([name, r.review, r.unread, r.lines]).toEqual([name, false, true, []]);
+      fs.writeFileSync(again, clean);
+      fs.appendFileSync(ledger, `${JSON.stringify(sent)}\n`);
+      collect(ledger, 'outside-voice', clean, merged, again);
+      expect([name, verify(ledger).rows.filter(x => x.kind === 'OUTPUT').map(x => `${x.status} ${x.detail}`)]).toEqual([name, [expect.stringMatching(/^VOIDED /), expect.stringMatching(/^MATCH /)]]);
+    }
     fs.writeFileSync(file, text);
-    const sent = { event: 'sent', reader: 'outside-voice', sha256: 'x', rendered: 'x', match: true };
-    fs.writeFileSync(ledger, `${JSON.stringify(render)}\n${JSON.stringify(sent)}\n`);
-    const r = collect(ledger, 'outside-voice', text, merged, file);
-    expect([name, r.review, r.unread, r.lines]).toEqual([name, false, true, []]);
-    const again = path.join(dir, 'again.md'), clean = `REVIEWED_TREE: ${T1} ${root}\nREVIEW_VERDICT: blocking=0\n\nNO FINDINGS\nRecommendation: ship because it holds\n`;
-    fs.writeFileSync(again, clean);
-    fs.appendFileSync(ledger, `${JSON.stringify(sent)}\n`);
-    collect(ledger, 'outside-voice', clean, merged, again);
-    expect([name, verify(ledger).rows.filter(x => x.kind === 'OUTPUT').map(x => `${x.status} ${x.detail}`)]).toEqual([name, [expect.stringMatching(/^VOIDED /), expect.stringMatching(/^MATCH /)]]);
     fs.writeFileSync(ledger, `${[render, { event: 'output', reader: 'outside-voice', sha256: promptHash(text), file, merged, ids: [], review: true }].map(e => JSON.stringify(e)).join('\n')}\n`);
     expect(unloggedFindings([{ out: dir, ledger, head: '', tree: T1 }], [], root, root, {}, 'mine').map(f => f.id)).toEqual([`${path.basename(root)}/${name}/outside-voice/unread`]);
   }

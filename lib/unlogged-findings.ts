@@ -53,7 +53,7 @@ interface SavedReply { reader: string; text: string; /** Its reader answered aga
 /** The replies saved in a review's folder that `collect` never took findings from, leaving out one that says it read other code. A file nothing names as a reply has to say what it read, and an added reader's reply that is gone or changed since it was recorded is one nobody can read. */
 function uncollectedReplies(dir: string, tree: string, ledger: string): SavedReply[] {
   const all = readLedger(ledger).filter(e => e.event === 'output'), outputs = all.filter(e => e.review !== false), taken = new Set(outputs.map(e => e.sha256));
-  const manifest = path.join(dir, 'pass-manifest.json'), readers: Row[] = isFile(manifest) ? asObject(fs.readFileSync(manifest, 'utf8')).readers ?? [] : [];
+  const manifest = path.join(dir, 'pass-manifest.json'), readers: Row[] = isFile(manifest) ? JSON.parse(fs.readFileSync(manifest, 'utf8')).readers ?? [] : [];
   const named = new Map(readers.flatMap(r => (typeof r.output === 'string' ? [[path.resolve(r.output), { reader: String(r.reader), tree: String(r.tree ?? '').split(' ')[0] || tree }] as const] : [])));
   const found = ['', 'out', 'outputs'].flatMap(sub => ifThere(() => fs.readdirSync(path.join(dir, sub)), []).filter(n => /\.(?:md|txt)$/.test(n)).map(n => path.resolve(dir, sub, n)));
   const savedAt = (file: string) => ifThere(() => fs.statSync(file).mtimeMs, 0);
