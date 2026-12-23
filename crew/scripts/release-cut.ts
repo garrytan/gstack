@@ -129,8 +129,8 @@ function parseJson<T>(r: { status: number | null; stdout: string }): T | null {
 export type Verdict = { green: true; via: string } | { green: false; why: string; pending: boolean };
 interface CheckRun { id?: number; name: string; status: string; conclusion: string | null }
 
-/** Main commits a green, merging or merged train record lists in merged[], by sha and by tree, each naming the train; `release` and `red` map a commit the release gate passed or failed to its run, and `existing` a passed one to the cases that also fail on the stable commit it was compared with, and to failed ones since removed (crew/lib/release-gate.ts). */
-export interface TrainEvidence { bySha: Map<string, string>; byTree: Map<string, string>; release?: Map<string, string>; red?: Map<string, string>; existing?: Map<string, KnownProblems> }
+/** Main commits a green, merging or merged train record lists in merged[], by sha and by tree, each naming the train; `release` and `red` map a commit the release gate passed or failed to its run, `attempts` a passed one to the attempt of that run it read, and `existing` a passed one to the cases that also fail on the stable commit it was compared with, and to failed ones since removed (crew/lib/release-gate.ts). */
+export interface TrainEvidence { bySha: Map<string, string>; byTree: Map<string, string>; release?: Map<string, string>; attempts?: Map<string, number>; red?: Map<string, string>; existing?: Map<string, KnownProblems> }
 export interface KnownProblems { stable: string | null; failing: string[]; removed: string[] }
 export interface GateOptions { requiredCheck?: string; backstopCheck?: string; evidence?: TrainEvidence; stable?: string | null; treeOf?: (sha: string) => string | null }
 
@@ -154,12 +154,14 @@ export function gateVerdict(gh: Gh, repo: string, sha: string, o: GateOptions = 
   let runs = pages.flatMap(p => p.check_runs ?? []);
   const setAside = (): AsideRuns => {
     const wf = parseJson<unknown>(gh(['api', '--paginate', '--slurp', `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`]));
-    const wfRuns = (Array.isArray(wf) ? wf : wf ? [wf] : []) as Array<{ workflow_runs?: Array<{ id?: number; path?: string; display_title?: string }> }>;
+    const wfRuns = (Array.isArray(wf) ? wf : wf ? [wf] : []) as Array<{ workflow_runs?: Array<{ id?: number; path?: string; display_title?: string; run_attempt?: number }> }>;
     const asideWorkflows = new Set([CUT_WORKFLOW, ...NEVER_GATING_WORKFLOWS, ...RETIRED_NEVER_GATING_WORKFLOWS]);
-    // The release gate's own runs sit on whatever commit main was at. Its record decides for this commit, and a run that tested another commit says nothing about it.
-    const gateRun = (w: { path?: string; display_title?: string }) => {
+    // The release gate's own runs sit on whatever commit main was at. A run that tested another commit says nothing about this one. For this commit the record decides, up to the attempt it read: a run or rerun started later counts.
+    const decided = Number(o.evidence?.release?.get(sha));
+    const gateRun = (w: { id?: number; path?: string; display_title?: string; run_attempt?: number }) => {
       const tested = w.path === GATE_WORKFLOW ? /\[eval-bg gate\.backstop-([0-9a-f]{12})-/.exec(w.display_title ?? '')?.[1] : undefined;
-      return tested !== undefined && (tested !== sha.slice(0, 12) || !!o.evidence?.release?.has(sha));
+      if (tested !== sha.slice(0, 12)) return tested !== undefined;
+      return w.id! <= decided && (w.run_attempt ?? 1) <= (w.id === decided ? o.evidence?.attempts?.get(sha) ?? 1 : 1);
     };
     const checkRunIds = new Set<number>();
     const workflowRunIds = new Set<number>();
@@ -199,7 +201,7 @@ export type TrainNotes =
   | { ok: false; error: string; freeze: null; evidence: TrainEvidence };
 interface NoteRecord {
   kind?: string; state?: string; nonce?: string; merged?: Array<{ sha?: string; tree?: string }>; cleared_at?: string | null; reason?: string; train?: string;
-  sha?: string; verdict?: string; run?: { id?: number } | null; existing_red?: string[]; removed_red?: string[]; stable_check?: { sha?: string } | null; main?: { sha?: string } | null;
+  sha?: string; verdict?: string; run?: { id?: number; attempt?: number } | null; existing_red?: string[]; removed_red?: string[]; stable_check?: { sha?: string } | null; main?: { sha?: string } | null;
 }
 type NoteRecordsResult = { ok: true; records: NoteRecord[] } | { ok: false; error: string };
 
@@ -243,7 +245,7 @@ export function readTrainNotes(git: Git, notesRef = NOTES_REF): TrainNotes {
   const read = readNoteRecords(git, NOTES_LOCAL, notesRef);
   if (!read.ok) return { ok: false, error: read.error, freeze: null, evidence: empty() };
   if (read.records.length === 0) return { ok: true, error: null, freeze: null, evidence: empty() };
-  const evidence: TrainEvidence = { bySha: new Map(), byTree: new Map(), release: new Map(), red: new Map(), existing: new Map() };
+  const evidence: TrainEvidence = { bySha: new Map(), byTree: new Map(), release: new Map(), attempts: new Map(), red: new Map(), existing: new Map() };
   let freeze: string | null = null;
   let backstopMain: string | null = null;
   for (const r of read.records) {
@@ -253,6 +255,7 @@ export function readTrainNotes(git: Git, notesRef = NOTES_REF): TrainNotes {
     }
     if (r.kind === 'release' && typeof r.sha === 'string' && /^[0-9a-f]{40}$/.test(r.sha)) {
       if (r.verdict === 'GREEN' || r.verdict === 'RED') evidence[r.verdict === 'GREEN' ? 'release' : 'red']!.set(r.sha, String(r.run?.id ?? '?'));
+      if (r.verdict === 'GREEN') evidence.attempts!.set(r.sha, r.run?.attempt ?? 1);
       if (r.verdict === 'GREEN' && (r.existing_red?.length || r.removed_red?.length)) evidence.existing!.set(r.sha, { stable: r.stable_check?.sha ?? null, failing: r.existing_red ?? [], removed: r.removed_red ?? [] });
     }
     if (r.kind !== 'train' || typeof r.nonce !== 'string' || !r.nonce || !['green', 'merging', 'merged'].includes(r.state ?? '')) continue;

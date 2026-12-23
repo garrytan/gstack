@@ -25,6 +25,7 @@ import { RELEASE_GATE_KEY_VERSION, validatePolicy } from '../../lib/ship-policy'
 import { NOTES_REF, fetchNotes, forgetNotes, noteName, persist, repoIdentity, type ReleaseRecord } from '../lib/ship-queue-train-record';
 import { gitIn, type Git } from '../scripts/train-gate';
 import { runPaidReport } from '../../scripts/lib/paid-report';
+import { planRerun } from '../../scripts/lib/paid-rerun';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
 const GATE: ReleaseGatePolicy = { cadence_hours: 8, gate_workflow: 'evals.yml', branch: 'main', stable_ref: 'stable', check_name: 'main-backstop' };
@@ -136,7 +137,7 @@ function fakeGh(onDispatch: (inputs: Record<string, string>, ref: string) => Out
 /** What evals.yml publishes about cases: the plan (null: the full gate) and each result; a planned case left out of `results` has none. */
 const cases = (planned: string[] | null, results: Record<string, string>, passesCount = true) => ({
   'manifest.json': JSON.stringify({ tier: 'gate', selection: { e2e: planned, judges: planned && [] }, entries: [...new Set([...(planned ?? []), ...Object.keys(results)])].filter(c => c.startsWith('design-')).map(c => ({ file: 'test/skill-e2e-design.test.ts#' + c, slice: 1, status: 'planned' })) }),
-  'collector-outcomes.json': JSON.stringify({ version: 2, cases: results, providerFailed: [], passesCount }) });
+  'collector-outcomes.json': JSON.stringify({ version: 2, cases: results, failedTwice: Object.keys(results).filter(c => results[c] === 'failed'), passesCount }) });
 const report = (verdict: 'GREEN' | 'RED', failed: string[] = [], cost = '37.40') => ({ 'report-verdict-a1': { 'report.txt': [
   '[test:paid] report: 17/17 slices, 85 planned shards, tier=gate, attempt 1',
   ...(failed.length ? ['FAILED cases:', ...failed.map(l => '  ✗ ' + l)] : []),
@@ -1267,7 +1268,7 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
 
   /** The paid report's own files for the 2026-10-03 gate run (test/fixtures/paid-report-census), after `edit`: two cases that pass, each in its own shard. */
   const NOOP = 'plan-mode-no-op', RETRO = 'retro-base-branch';
-  function reported(inputs: Record<string, string>, edit: (dir: string, slice: any, manifest: any) => void): Outcome {
+  function reported(inputs: Record<string, string>, edit: (dir: string, slice: any, manifest: any) => void, again: 'same' | 'overload' | 'lost' = 'same'): Outcome {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-report-'));
     roots.push(dir);
     fs.cpSync(path.join(ROOT, 'test/fixtures/paid-report-census/gate'), dir, { recursive: true });
@@ -1276,6 +1277,15 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
     edit(dir, slice, manifest);
     fs.writeFileSync(sliceFile, JSON.stringify(slice));
     fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+    // The run's own rerun of a failed case: it fails the same way, fails on the provider, or never reports.
+    const plan = planRerun(dir, 1, path.join(dir, 'rerun-plan-a1')).manifest;
+    if (plan && again !== 'lost') {
+      const rerunDir = path.join(dir, 'paid-rerun-1-a1');
+      fs.cpSync(path.join(dir, 'paid-slice-1-a1'), rerunDir, { recursive: true });
+      const second = { ...structuredClone(slice), rerun: true, sliceCount: plan.sliceCount, selection: plan.selection, outcomes: structuredClone(slice.outcomes).filter((o: any) => plan.entries.some(e => e.file === o.files[0])) };
+      if (again === 'overload') overloaded(path.join(rerunDir, 'shards/skill-e2e-retro'));
+      fs.writeFileSync(path.join(rerunDir, 'slice-1.json'), JSON.stringify(second));
+    }
     const { log, error } = console;
     const out: string[] = [];
     console.log = (...a: unknown[]) => { out.push(a.join(' ')); };
@@ -1285,12 +1295,13 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
     const read = (f: string) => fs.readFileSync(path.join(dir, f), 'utf8');
     return { conclusion: code ? 'failure' : 'success', artifacts: { 'report-verdict-a1': { 'report.txt': out.join('\n'), 'tested-sha.txt': inputs.expected_sha!, 'manifest.json': read('manifest.json'), 'collector-outcomes.json': read('collector-outcomes.json'), 'trial-outcomes.jsonl': read('trial-outcomes.jsonl') } } };
   }
+  const overloaded = (shard: string) => fs.writeFileSync(path.join(shard, 'session-ledger.jsonl'), JSON.stringify({ key: 'k', runner: 'agent-sdk', started_at: 't', elapsed_ms: 1, end: 'api_error', evidence: OVERLOAD, billed: false }) + '\n');
   /** One case's shard failed; `message` is what its test said. */
   const fails = (dir: string, slice: any, id: string, message: string) => {
     const slug = id === NOOP ? 'skill-e2e-plan-mode-no-op' : 'skill-e2e-retro';
     const xml = path.join(dir, 'paid-slice-1-a1/shards', slug, 'junit.xml');
     fs.writeFileSync(xml, fs.readFileSync(xml, 'utf8').replace(/(<testcase name="[^"]*"[^>]*?) \/>/, '$1><failure type="AssertionError" message="' + message + '" /></testcase>'));
-    if (message === OVERLOAD) fs.writeFileSync(path.join(path.dirname(xml), 'session-ledger.jsonl'), JSON.stringify({ key: 'k', runner: 'agent-sdk', started_at: 't', elapsed_ms: 1, end: 'api_error', evidence: message, billed: false }) + '\n');
+    if (message === OVERLOAD) overloaded(path.dirname(xml));
     Object.assign(slice.outcomes.find((o: any) => o.files[0].includes(slug)), { status: 'failed', exitCode: 1 });
   };
   const BUG = 'expected 1, received 2', OUTAGE = 'API Error: 401 authentication_failed', OVERLOAD = 'API Error: 529 overloaded';
@@ -1304,6 +1315,19 @@ describe('release gate: what a red case blocks, and what is rerun after a fix', 
       const fake = fakeGh((inputs) => reported(inputs, (dir, slice) => fails(dir, slice, RETRO, inputs.expected_sha === f.stable ? onStable : onCandidate)));
       expect(run(f, fake.gh).action).not.toBe('gated');
       expect(records(f)[0]).toMatchObject({ verdict, existing_red: [], red_cases: verdict === 'RED' ? [RETRO] : [] });
+    }
+  });
+
+  // Value: protects=a failure is old only when it failed on Stable and failed its rerun there; fails_when=one chance failure on Stable, whose rerun was lost or
+  // refused by the provider, excuses a bug that fails every time on the candidate; why_new=only the first failure was read; seam=fake gh, with the paid
+  // report's own output
+  test('one failure on Stable is not proof: its rerun has to fail on the same check', () => {
+    for (const [again, action, record] of [['same', 'gated', { existing_red: [RETRO], red_cases: [] }], ['overload', 'held', { existing_red: [], red_cases: [RETRO] }], ['lost', 'held', { existing_red: [], red_cases: [RETRO] }]] as const) {
+      const f = rerunFixture();
+      const fake = fakeGh((inputs) => reported(inputs, (dir, slice) => fails(dir, slice, RETRO, BUG), inputs.expected_sha === f.stable ? again : 'same'));
+      const out = run(f, fake.gh);
+      expect(out.action, again + out.lines.join('\n')).toBe(action);
+      expect(records(f)[0]).toMatchObject(record);
     }
   });
 

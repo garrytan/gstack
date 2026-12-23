@@ -124,7 +124,8 @@ record (kind `release`) on the commit, written by the release gate
 policy declares `release_gate`; the line then says `gated by release gate run
 <id>`. A RED one keeps out its own commit, whatever its
 check runs say, and holds no other. The paid runs a gate dispatches are not checks on the
-commit GitHub lists them under, so they are set aside. Train evidence relaxes nothing
+commit GitHub lists them under, so they are set aside. A paid run started by
+hand, or a rerun of the gate's own run after its verdict, does count. Train evidence relaxes nothing
 else: a red backstop run, a failed or missing `free-tests` run, any other red
 check run or a run still going keeps the commit out, and a record in any other
 state (`red`, `superseded`, `free-green`, …) is not evidence. A commit with

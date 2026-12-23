@@ -399,8 +399,8 @@ describe('release-cut: the release gate\'s verdicts (crew/lib/release-gate.ts re
     expect(JSON.stringify(planRelease({ repo: f.repo, git: f.git, gh: f.gh, ref: red }))).toContain('release gate run 41 is red');
 
     f.state.checks[head] = [...GREEN, { id: 9, name: 'slices-report', status: 'completed', conclusion: 'failure' } as CheckRun];
-    const listed = (event: string, tested: string | null = null) => { f.state.api = {
-      [`repos/o/r/actions/runs?head_sha=${head}&per_page=100`]: [{ workflow_runs: [{ id: 5, path: '.github/workflows/evals.yml', event, display_title: tested ? 'E2E Evals [eval-bg gate.backstop-' + tested.slice(0, 12) + '-' + tested.slice(0, 12) + '-abc123]' : 'E2E Evals', status: 'completed', conclusion: 'failure' }] }],
+    const listed = (event: string, tested: string | null = null, attempt = 1) => { f.state.api = {
+      [`repos/o/r/actions/runs?head_sha=${head}&per_page=100`]: [{ workflow_runs: [{ id: 5, run_attempt: attempt, path: '.github/workflows/evals.yml', event, display_title: tested ? 'E2E Evals [eval-bg gate.backstop-' + tested.slice(0, 12) + '-' + tested.slice(0, 12) + '-abc123]' : 'E2E Evals', status: 'completed', conclusion: 'failure' }] }],
       'repos/o/r/actions/runs/5/jobs?filter=all&per_page=100': [{ jobs: [{ id: 9 }] }] }; };
     listed('workflow_dispatch', red);
     const verdict = gateVerdict(f.gh, f.repo, head);
@@ -410,6 +410,10 @@ describe('release-cut: the release gate\'s verdicts (crew/lib/release-gate.ts re
     listed('workflow_dispatch', head);
     expect(gateVerdict(f.gh, f.repo, head, passed)).toMatchObject({ green: true });
     expect(gateVerdict(f.gh, f.repo, head)).toMatchObject({ green: false });
+    // A red rerun of that run after the record was written counts; the attempt the record read does not.
+    note(f, { ...release(head, 'GREEN', 5), run: { id: 5, url: 'u', attempt: 2 } }, head);
+    const { evidence } = readTrainNotes(f.git);
+    expect([1, 2, 3].map(attempt => { listed('workflow_dispatch', head, attempt); return gateVerdict(f.gh, f.repo, head, { evidence }).green; })).toEqual([true, true, false]);
     listed('workflow_dispatch');
     expect(gateVerdict(f.gh, f.repo, head, passed)).toMatchObject({ green: false });
     listed('pull_request');

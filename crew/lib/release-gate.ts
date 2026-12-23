@@ -232,15 +232,15 @@ export function parseReport(text: string): ReportFacts {
 }
 
 /** What a finished gate run says about each case it planned (scripts/lib/paid-rerun.ts caseResults); a planned case in none of the sets has no result. */
-export interface CaseFacts { planned: string[]; all: boolean; passed: Set<string>; failed: Set<string>; providerFailed: Set<string>; skipped: Set<string> }
+export interface CaseFacts { planned: string[]; all: boolean; passed: Set<string>; failed: Set<string>; failedTwice: Set<string>; skipped: Set<string> }
 
 /** Null when the run published no readable plan or case results. A run with a problem no case explains passes nothing. */
 export function caseFacts(files: Record<'manifest.json' | 'collector-outcomes.json', string | null>): CaseFacts | null {
   try {
     const manifest = JSON.parse(files['manifest.json']!);
-    const { cases, passesCount, providerFailed } = JSON.parse(files['collector-outcomes.json']!) as { cases: Record<string, CaseResult>; passesCount: boolean; providerFailed: string[] };
+    const { cases, passesCount, failedTwice } = JSON.parse(files['collector-outcomes.json']!) as { cases: Record<string, CaseResult>; passesCount: boolean; failedTwice: string[] };
     const having = (result: CaseResult) => new Set(Object.keys(cases).filter(id => cases[id] === result));
-    return { planned: [...plannedCases(manifest).keys()], all: manifest.selection.e2e === null, failed: having('failed'), providerFailed: new Set(providerFailed),
+    return { planned: [...plannedCases(manifest).keys()], all: manifest.selection.e2e === null, failed: having('failed'), failedTwice: new Set(failedTwice),
       passed: passesCount === true ? having('passed') : new Set(), skipped: passesCount === true ? having('skipped') : new Set() };
   } catch { return null; }
 }
@@ -450,7 +450,7 @@ function follow(
   return { outcome: 'pending', run, ...(lastSearchError ? { error: lastSearchError } : {}) };
 }
 
-const runRef = (env: GateEnv, run: Run) => ({ id: run.id, url: run.html_url ?? `https://github.com/${env.repo}/actions/runs/${run.id}` });
+const runRef = (env: GateEnv, run: Run) => ({ id: run.id, attempt: run.run_attempt ?? 1, url: run.html_url ?? `https://github.com/${env.repo}/actions/runs/${run.id}` });
 
 function claimRecord(
   env: GateEnv,
@@ -722,7 +722,7 @@ function failingOnStable(env: GateEnv, c: Context, rec: ReleaseRecord, failing: 
   if (files['report.txt'] === null || files['tested-sha.txt']?.trim() !== sha) return unknown(`run ${followed.run.id} did not report on ${c.gate.stable_ref} ${short(sha)}`);
   const facts = caseFacts(files);
   if (!facts) return unknown(`run ${followed.run.id} published no readable case results`);
-  return { red: failing.filter(id => facts.failed.has(id) && !facts.providerFailed.has(id)), cost: parseReport(files['report.txt']).cost };
+  return { red: failing.filter(id => facts.failed.has(id) && facts.failedTwice.has(id)), cost: parseReport(files['report.txt']).cost };
 }
 
 function rerunInputs(sha: string, nonce: string, from: string, cases: readonly string[]): Record<string, string> {

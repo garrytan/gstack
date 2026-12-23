@@ -1279,13 +1279,13 @@ policy read, so no paid work starts and nothing is written. With the block it ru
    re-dispatch while later runs keep following its saved nonce for late
    verdicts; any other INCOMPLETE gate is re-dispatched once by the next run,
    then left for a person;
-6. on RED, runs the failing cases once on `stable`'s commit. A case that fails
-   there too is not new: the record lists it under `existing_red`, the gate prints
+6. on RED, runs the failing cases on `stable`'s commit. A case that fails there,
+   and fails its one rerun there too, is not new: the record lists it under `existing_red`, the gate prints
    it for the release notes, and it does not hold the release. When every failing
    case is like that and every other case has a result, the record is GREEN. A
-   case that passes on `stable`, that could not be run there, or that failed there
-   because of the provider (rejected credentials, an API error, a stalled stream)
-   is new and stays in `red_cases`;
+   case that passes on `stable`, that could not be run there, whose rerun was lost,
+   or that failed there because of the provider (rejected credentials, an API
+   error, a stalled stream) is new and stays in `red_cases`;
 7. publishes `check_name` on the gated commit from a separate job that holds
    `checks: write` and runs no repository code: success for a green gate,
    failure for a red one, and neutral when the gate has no verdict yet (still

@@ -1,1 +1,1 @@
-{"blob":"31355b5a97706943e5fccb2946adeba5fa17a08c","since":10}
+{"blob":"a30b003816da8a7b162970c5aaa9845716de39d3","since":10,"nonBehavioral":"the report writes each case's result and repeated failures for the release gate; no case verdict changes"}

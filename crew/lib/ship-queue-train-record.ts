@@ -133,7 +133,7 @@ export interface ReleasePass { sha: string; run: number; cases: string[] | null;
 /** The release gate's verdict on one commit of the gated branch (crew/lib/release-gate.ts), the evidence crew/scripts/release-cut.ts reads. */
 export interface ReleaseRecord {
   schema: 1; kind: 'release'; repo_key: string; sha: string; tree: string; branch: string; stable: string | null;
-  nonce: string; attempts: number; run: { id: number; url: string } | null; verdict: 'PENDING' | 'GREEN' | 'RED' | 'INCOMPLETE';
+  nonce: string; attempts: number; run: { id: number; url: string; attempt?: number } | null; verdict: 'PENDING' | 'GREEN' | 'RED' | 'INCOMPLETE';
   /** The earlier gated commit whose passes this gate reused; absent or null for a full gate. */
   rerun_from?: string | null;
   passes?: ReleasePass[];

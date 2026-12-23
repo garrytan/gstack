@@ -57,6 +57,8 @@ export interface CaseObservation {
   /** Where it ran: attempt, phase and slice artifacts. */
   where: string;
   symptom?: string;
+  /** The model provider caused this failure (an API error, a stalled stream, a refusal), so it says nothing about the code it ran on. */
+  provider?: boolean;
   costUsd: number;
   /** False when some execution captured no billing (PTY sessions): costUsd is then a lower bound. */
   costKnown: boolean;
@@ -111,6 +113,9 @@ function shardRecords(artifacts: ReportArtifact[]): Map<string, any[]> {
 
 type Outcome = SliceResult['outcomes'][number];
 
+const PROVIDER_CAUSES: ReadonlySet<string> = new Set(['pre_turn_infra', 'api_error', 'provider_stall', 'refusal']);
+const fromProvider = (failures: readonly { outcome: string | null; failure_cause?: string }[]) => failures.some(f => f.outcome === 'failed' && PROVIDER_CAUSES.has(f.failure_cause ?? '')) ? { provider: true } : {};
+
 /** Why a non-trial shard's case results cannot count as a verdict observation, else null. */
 export function shardProblem(manifest: PaidRunManifest, key: string, got: { outcome: Outcome; checkpoint: boolean } | undefined): string | null {
   const entry = manifest.entries.find(e => normalizeRelativePath(e.file) === key);
@@ -149,6 +154,7 @@ export function observeCases(set: ObservationSet): CaseObservation[] {
     observations.push({ case: c.id, kind: c.kind, attempt, phase, outcome: c.outcome, eligible: c.outcome === 'failed' && !reason, ...(reason ? { reason } : {}),
       keys: [c.key], where: where(set, [c.slice]),
       ...(c.outcome === 'failed' ? { symptom: sanitizeTrialError(`${c.failureClass ?? 'assertion'}${c.error ? `: ${c.error}` : ''}`) } : {}),
+      ...fromProvider(census.history.filter(h => h.case === c.id)),
       costUsd: c.costUsd, costKnown: c.costKnown });
   }
   const slices = new Set(results.map(r => r.sliceIndex));
@@ -165,6 +171,7 @@ export function observeCases(set: ObservationSet): CaseObservation[] {
     observations.push({ case: panel.case, kind: panel.kind, attempt, phase, outcome: passed ? 'passed' : 'failed', eligible: !passed && !reason, ...(reason ? { reason } : {}),
       keys: entries.map(e => normalizeRelativePath(e.file)), where: where(set, Object.values(panel.slices)),
       ...(passed ? {} : { symptom: sanitizeTrialError(`${panel.status} ${panel.passed}/${panel.panel.n} (${panel.marks}): ${failed.join('; ')}`) }),
+      ...fromProvider(panel.trials),
       costUsd: Math.round(outcomes.reduce((sum, o) => sum + (o?.trial?.cost_usd ?? 0), 0) * 100) / 100, costKnown: outcomes.every(o => o?.trial && o.trial.cost_known !== false) });
   }
   return observations;
@@ -372,6 +379,11 @@ export function caseResults(state: Pick<ReturnType<typeof rerunState>, 'sets' | 
     else delete results[id];
   }
   return results;
+}
+
+/** Failed cases whose one rerun failed as well, both times on the case's own check: what the release gate needs before it calls a failure on Stable old. A lost rerun or a provider failure proves nothing. */
+export function failedTwice(resolutions: Iterable<CaseResolution>): string[] {
+  return [...resolutions].filter(r => r.next && [r.first, r.next].every(o => o.eligible && !o.provider)).map(r => r.case).sort();
 }
 
 /** Everything a report dir proves about rule-16 reruns: the ordered history, each failed case's resolution and the flaky set. */
