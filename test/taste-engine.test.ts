@@ -685,4 +685,31 @@ describe('taste-engine: resilience', () => {
     expect(utf8Backups).toHaveLength(1);
     expect(Buffer.compare(fs.readFileSync(path.join(dir, utf8Backups[0])), badUtf8)).toBe(0);
   });
+
+  test('preserves unknown dimensions and extra bucket fields on valid v1 profiles', () => {
+    writeProfile({
+      version: 1,
+      updated_at: new Date().toISOString(),
+      dimensions: {
+        fonts: { approved: [], rejected: [], notes: 'keep-notes' },
+        colors: { approved: [], rejected: [] },
+        layouts: { approved: [], rejected: [] },
+        aesthetics: { approved: [], rejected: [] },
+        spacing: { scale: '8px' },
+      },
+      sessions: [],
+    });
+
+    const r1 = run(['approved', 'v1', '--reason', 'fonts: Geist']);
+    expect(r1.status).toBe(0);
+    const afterApprove = JSON.parse(fs.readFileSync(profilePath(), 'utf-8')) as Record<string, any>;
+    expect(afterApprove.dimensions.spacing).toEqual({ scale: '8px' });
+    expect(afterApprove.dimensions.fonts.notes).toBe('keep-notes');
+
+    const r2 = run(['migrate']);
+    expect(r2.status).toBe(0);
+    const afterMigrate = JSON.parse(fs.readFileSync(profilePath(), 'utf-8')) as Record<string, any>;
+    expect(afterMigrate.dimensions.spacing).toEqual({ scale: '8px' });
+    expect(afterMigrate.dimensions.fonts.notes).toBe('keep-notes');
+  });
 });

@@ -116,7 +116,7 @@ function normalizeV1Profile(raw: Record<string, unknown>): TasteProfile | null {
   if (!Array.isArray(raw.sessions)) return null;
   if (!isPlainObject(raw.dimensions)) return null;
   const dims = raw.dimensions as Record<string, unknown>;
-  const normalizedDims = {} as Record<Dimension, { approved: Preference[]; rejected: Preference[] }>;
+  const normalizedDims = { ...dims } as Record<Dimension, { approved: Preference[]; rejected: Preference[] }>;
   for (const dim of DIMENSIONS) {
     const d = dims[dim];
     if (d === undefined) {
@@ -129,6 +129,7 @@ function normalizeV1Profile(raw: Record<string, unknown>): TasteProfile | null {
     if (!Array.isArray(approved) || !Array.isArray(rejected)) return null;
     if (!approved.every(isValidPref) || !rejected.every(isValidPref)) return null;
     normalizedDims[dim] = {
+      ...d,
       approved: approved as Preference[],
       rejected: rejected as Preference[],
     };
