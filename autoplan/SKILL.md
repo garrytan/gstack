@@ -103,7 +103,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 - **Mechanical:** one clear answer; auto-decide silently.
 - **Taste:** close approaches, optional extras (surface without auto-adding or writing TODOs), or Crossfire (Codex) disagreements; surface as `d<n>` at Phase 4.
 - **User Challenge:** both voices challenge direction/premise; never auto-decide User Challenges — Phase 4 `uc<n>` approval, never mid-run.
-- **Concrete harm only:** never invent restrictions without concrete named harm (public exposure, public commits/posts, unauthorized send, secret leaks, authz/injection/DoS, data loss/destructive actions, spend, account risk). Text a user wrote or imported reaching a model they configured is how the product works: never a finding, a higher severity, or a reason to hold or block. Still report code that ignores their exclusions or off switches, uses a provider or budget they didn't set, leaks a password or key, or shows one person's data to another. Narrowing options state results/coverage cost.
+- **Concrete harm only:** never invent restrictions without concrete named harm (public exposure, public commits/posts, unauthorized send, secret leaks, authz/injection/DoS, data loss/destructive actions, spend, account risk). Text a user wrote or imported reaching a model they configured is how the product works, never a harm. Narrowing options state results/coverage cost.
 
 ## Sequential Execution — MANDATORY
 

@@ -39,7 +39,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
       ['autoplan/SKILL.md', skill],
     ] as const) {
       expect(text, name).toMatch(/concrete named harm/i);
-      expect(text, name).toContain(USER_TEXT_RULE);
+      expect(text, name).toContain('Text a user wrote or imported reaching a model they configured is how the product works');
       expect(text, name).toMatch(/results?(?:\/| or )coverage/i);
       expect(text, name).toMatch(/public commits\/posts/i);
       expect(text, name).toMatch(/(?:credential\/?)?secret leaks?|credential leaks?/i);
