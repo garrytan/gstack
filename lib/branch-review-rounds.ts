@@ -2882,12 +2882,12 @@ export function liftStopWithoutReason(cwd: string, env: Env, opts: { by: string;
   const loc = branchRoundsPath(cwd, env);
   const before = readBranchRoundLedger(loc.file, loc.branch, loc.slug), saved = before.stops.filter(st => isAuthoritativeForChannel(st, env));
   if (!before.external_prior_stop_locked && !before.external_prior_hard_stop_locked) return { ok: false, error: `branch ${loc.branch} has no stop saved without a reason; nothing changed` };
-  const summary = readBranchRoundSummary(cwd, env);
+  const summary = readBranchRoundSummary(cwd, env, { branch: loc.branch });
   if (!summary) return { ok: false, error: 'unable to resolve the checked-out commit; nothing changed' };
   const unlocated = summary.unlocated_blocking || saved.some(st => st.head === summary.revision.head && st.unresolved_blockers.includes('?::'));
   const open = [...summary.unresolved_blockers, ...(unlocated ? ['one without a file and line'] : [])];
   if (open.length) return { ok: false, error: `close this branch's open findings first (${open.join(', ')}); nothing changed` };
-  const prs = discoverOpenPrHistory(cwd, resolveBaseBranch(cwd), env, { localStops: saved, all: true });
+  const prs = discoverOpenPrHistory(cwd, resolveBaseBranch(cwd), env, { localStops: saved, allOf: loc.branch });
   const unread = prs?.hostedError ?? (prs && !prs.runsIntact ? 'one has a damaged gstack-receipt-runs block' : undefined);
   if (unread) return { ok: false, error: `cannot read this branch's pull requests, which may still give the reason (${unread}); nothing changed` };
   if (prs?.hasStopLock || prs?.hasHardStopLock) {

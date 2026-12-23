@@ -1356,22 +1356,24 @@ export function discoverOpenPrHistory(
     passedInRun?: number;
     localRecords?: readonly { run?: string; head: string; tree?: string; round_kind?: 'full' | 'scoped'; read_only?: boolean }[];
     localStops?: readonly LocalStopMatchLike[];
-    /** Read every pull request of the branch, and return a hostedError instead of null when they could not be read. */
-    all?: true;
+    /** Read every pull request origin has for this branch, and return a hostedError instead of null when that failed. */
+    allOf?: string;
   } = {},
 ): DiscoveredHostedPrHistory | null {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
-  const unread = (why: string): DiscoveredHostedPrHistory | null => opts.all
+  const unread = (why: string): DiscoveredHostedPrHistory | null => opts.allOf
     ? { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: null, hasStopLock: false, hostedError: why } : null;
   const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const url = String(origin.stdout ?? '').trim();
-  if (origin.status !== 0 || !url || !parseRemoteUrl(url).hosted || detectGitHost(cwd).host !== 'github') return unread('origin is not a GitHub repository gstack can read');
+  if (origin.status !== 0 || !url || !parseRemoteUrl(url).hosted) return unread('origin is not a GitHub repository gstack can read');
+  const host = detectGitHost(cwd);
+  if (host.host !== 'github') return unread('origin is not a GitHub repository gstack can read');
   const br = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const branch = String(br.stdout ?? '').trim();
   const rawBase = base.trim();
   const hadOrigin = rawBase.startsWith('origin/');
   const bareBase = hadOrigin ? rawBase.slice('origin/'.length) : rawBase;
-  if (br.status !== 0 || !branch || branch === 'HEAD' || branch === bareBase) return unread('check out the stopped branch first');
+  if (br.status !== 0 || !branch || branch === 'HEAD' || branch === bareBase || (opts.allOf && branch !== opts.allOf)) return unread('check out the stopped branch first');
   if (isOfflineEnv(env)) {
     return {
       priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0,
@@ -1379,9 +1381,11 @@ export function discoverOpenPrHistory(
     };
   }
 
+  const pinned = opts.allOf ? ['--repo', String(host.repoPath)] : [];
+  const ghEnv = opts.allOf ? { ...gitEnv, GH_HOST: host.sshHost ?? host.hostname } : gitEnv;
   const pr = ghSpawnSync(
-    ['pr', 'list', '--head', branch, '--state', 'all', '--limit', opts.all ? '1000' : '20', '--json', 'number,state,body,isCrossRepository'],
-    { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv },
+    ['pr', 'list', ...pinned, '--head', branch, '--state', 'all', '--limit', opts.allOf ? '1000' : '20', '--json', 'number,state,body,isCrossRepository'],
+    { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: ghEnv },
   );
   if (pr.status !== 0) {
     const errText = String(pr.stderr ?? '').trim() || `gh pr list exited ${pr.status}`;
@@ -1401,6 +1405,7 @@ export function discoverOpenPrHistory(
       if (!Array.isArray(parsed)) {
         return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: null, hasStopLock: false, hostedError: 'malformed gh pr list JSON' };
       }
+      if (opts.allOf && parsed.length >= 1000) return unread('the branch has too many to read them all');
       for (const item of parsed) {
         if (!item || typeof item !== 'object') continue;
         const rec = item as Record<string, unknown>;
@@ -1455,7 +1460,7 @@ export function discoverOpenPrHistory(
   for (const e of entries) {
     let bodyText = e.body;
     if (bodyText === undefined) {
-      const view = ghSpawnSync(['pr', 'view', String(e.number), '--json', 'body'], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv });
+      const view = ghSpawnSync(['pr', 'view', ...pinned, String(e.number), '--json', 'body'], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: ghEnv });
       if (view.status !== 0) {
         return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: entries[0]!.number, hasStopLock: false, hostedError: `gh pr view ${e.number} failed` };
       }

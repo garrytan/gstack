@@ -16,7 +16,7 @@ import {
   recordExternalPrHistory,
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
-import { formatCapEscalationLines, isSupersededCapRefusal } from '../lib/branch-review-starts';
+import { discoverOpenPrHistory, formatCapEscalationLines, isSupersededCapRefusal } from '../lib/branch-review-starts';
 import { convergenceStatePath } from '../lib/review-convergence-approvals';
 import { isReceiptStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
@@ -700,9 +700,9 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       number: i + 1, state: 'CLOSED',
       body: '```gstack-receipt-runs\n' + JSON.stringify({ run: 'old', head: f.c1.head, mark: 'stop', reason: pr.reason, ...(pr.typed ? { explicit_human_stop: true } : {}) }) + (pr.broken ? '\n' : '\n```\n'),
     }))]));
-    fs.writeFileSync(path.join(bin, 'gh'), prs ? `#!/bin/sh\n${meanwhile}\ncase "$*" in *'--limit 20 '*) echo '[]' ;; *) cat '${list}' ;; esac\n` : '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'gh'), prs ? `#!/bin/sh\n${meanwhile}\ncase "$GH_HOST $*" in *'--limit 20 '*) echo '[]' ;; 'github.com '*'--repo example/old-stops '*) cat '${list}' ;; *) echo '[]' ;; esac\n` : '#!/bin/sh\nexit 1\n', { mode: 0o755 });
     f.git(['config', 'remote.origin.url', env.OLD_STOP_ORIGIN ?? 'https://github.com/example/old-stops.git']);
-    const run = f.runBin(path.join(BIN, 'gstack-review-continuity'), ['lift-stop', ...args], { env: { ...f.env, GSTACK_OFFLINE: '', GSTACK_PROJECT_SLUG: f.slug, PATH: `${bin}:${f.env.PATH ?? process.env.PATH ?? ''}`, ...env } });
+    const run = f.runBin(path.join(BIN, 'gstack-review-continuity'), ['lift-stop', ...args], { env: { ...f.env, GSTACK_OFFLINE: '', GSTACK_PROJECT_SLUG: f.slug, GH_REPO: 'someone/else', GH_HOST: 'ghe.example.com', PATH: `${bin}:${f.env.PATH ?? process.env.PATH ?? ''}`, ...env } });
     f.git(['config', '--unset', 'remote.origin.url']);
     return run;
   };
@@ -776,7 +776,8 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
   test.each<[string, string, StoppedPr[] | null, NodeJS.ProcessEnv?, string[]?]>([
     ['gh fails', "cannot read this branch's pull requests", null],
     ['a pull request has a damaged record', 'damaged gstack-receipt-runs block', [{ reason: why, typed: true, broken: true }]],
-    ['an old pull request gives the reason, however many came after it', `still holds this stop in its description (${why})`, [{ reason: why, typed: true }]],
+    ['a closed pull request of origin gives the reason, whatever repository gh acts on', `still holds this stop in its description (${why})`, [{ reason: why, typed: true }]],
+    ['the branch has more pull requests than one answer holds', 'too many to read them all', Array.from({ length: 1000 }, () => ({ reason: 'PR_ROUND_CAP' }))],
     ['origin is not on a GitHub host it knows', 'origin is not a GitHub repository', [], { OLD_STOP_ORIGIN: 'https://code.example.com/a/b.git' }],
     ['a lab session asks', 'a lab session cannot lift a stop', [], { GSTACK_LAB_ACTIVE: 'trial' }],
     ['the owner is missing', 'once each', [], {}, ['--by', '--reason', 'closed']],
@@ -789,6 +790,12 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(liftStop(f, args, prs, env).err).toContain(message);
     expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(saved);
   }, 60_000);
+
+  test('reading every pull request of a branch refuses another checked-out branch', () => {
+    const f = makeFixture('feat/other-branch');
+    f.git(['config', 'remote.origin.url', 'https://github.com/example/old-stops.git']);
+    expect(discoverOpenPrHistory(f.repo, 'main', f.env, { allOf: 'feat/stopped' })?.hostedError).toContain('check out the stopped branch first');
+  }, 30_000);
 
   test('lifting a stop saved without its reason keeps a stop recorded while it read the pull requests', () => {
     const { f, stop, saved } = stopWithFinding('stop-meanwhile');
