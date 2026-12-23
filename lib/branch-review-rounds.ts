@@ -3386,12 +3386,24 @@ function unheldReviews(summary: BranchRoundSummary | null, receipt: ShipReceipt)
   return missing.length ? `the review records for this pull request are not all on this machine (${missing.length} of the ${listed.length} its receipt lists are missing), ${unknownFinding}` : undefined;
 }
 
-/** The serious findings a review of this change stopped with on another machine, when the pull request is the only record of them here. */
-function openElsewhere(summary: BranchRoundSummary | null, env: Env, bodies: readonly string[]): string | undefined {
-  const held = new Set([...(summary?.records ?? []).map(r => r.head), ...reviewRecords(summary).map(r => String(r.row.commit_full ?? ''))].map(h => h.toLowerCase()));
+/**
+ * An unfinished review the pull request records with serious findings that this machine does not hold and nothing answered since: a later
+ * finished receipt answers it, and so does one complete clean review here. Its log holds them only with as many serious findings at or before that commit.
+ */
+function openElsewhere(cwd: string, summary: BranchRoundSummary | null, env: Env, bodies: readonly string[]): string | undefined {
+  const reaches = (from: string, to: string) => from.toLowerCase() === to.toLowerCase() || isAncestor(cwd, from, to);
+  const logged = reviewRecords(summary).filter(r => isAuthoritativeForChannel(r.row, env)).map(({ row }) => ({ head: String(row.commit_full ?? ''), serious: Math.max(Number(row.critical) || 0, (Array.isArray(row.findings) ? row.findings : []).filter(findingBlocks).length) }));
   for (const body of bodies) {
-    const last = receiptRuns(body).filter(r => isAuthoritativeForChannel(r, env)).at(-1), found = last?.review_loop?.blocking_found ?? 0;
-    if (last?.mark === 'stop' && found > 0 && !held.has(last.head.toLowerCase())) return `the pull request records a review at ${last.head.slice(0, 12)} that stopped with ${found} serious ${found === 1 ? 'finding' : 'findings'} open, and this machine has no record of it`;
+    const runs = receiptRuns(body).filter(r => isAuthoritativeForChannel(r, env)), current = extractReceipt(body).receipt;
+    for (const [i, r] of runs.entries()) {
+      const found = r.review_loop?.blocking_found ?? 0;
+      if (!found || (r.mark !== 'stop' && !r.status)) continue;
+      const later = [...runs.slice(i + 1).filter(l => !l.mark && !l.status), ...(current && isAuthoritativeForChannel(current, env) ? [current] : [])];
+      if (later.some(l => claimedReviews(l) && (sameRun(l.run, r.run) || (l.head.toLowerCase() !== r.head.toLowerCase() && reaches(r.head, l.head))))) continue;
+      if (summary?.records.some(c => c.status === 'clean' && completedReview(c) && isFullSupersedingRound(c) && isAuthoritativeForChannel(c, env) && reaches(r.head, c.head) && (!r.at || c.completed_at! >= r.at))) continue;
+      if (logged.filter(l => l.head && reaches(l.head, r.head)).reduce((n, l) => n + l.serious, 0) >= found) continue;
+      return `the pull request records an unfinished review at ${r.head.slice(0, 12)} with ${found} serious ${found === 1 ? 'finding' : 'findings'}, and this machine has no record of ${found === 1 ? 'it' : 'them'}`;
+    }
   }
 }
 
@@ -3403,7 +3415,7 @@ function openElsewhere(summary: BranchRoundSummary | null, env: Env, bodies: rea
 export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRoundSummary | null, receipt: ShipReceipt, bodies: readonly string[]): { reason: string; fix: string } | undefined {
   const again = 'run /gstack-ship again on the machine where the reviews ran, or review the change again on this one';
   if (isNotReviewed(receipt)) {
-    const open = openElsewhere(summary, env, bodies);
+    const open = openElsewhere(cwd, summary, env, bodies);
     return open ? { reason: open, fix: 'answer those findings on the machine where that review ran, or review the change again on this one' } : undefined;
   }
   if (!receipt.reviews) return { reason: `this receipt was written by an earlier gstack and does not say which reviews ran, ${unknownFinding}`, fix: again };

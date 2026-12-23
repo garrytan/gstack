@@ -1209,8 +1209,8 @@ That receipt has `schema_version: 2`, `review: "NOT REVIEWED: can be undone"` an
 step prints those words. `/gstack-ship` tells the author to use it when undoing the change puts everything back. That is the author's
 judgment: nothing checks it, so an author who isn't sure gets both reviewers. A review of the branch that started, stopped, was cut off or
 finished clean doesn't refuse it. A serious finding that any of them raised does, until it is
-[closed](#what-closes-a-finding), and so does a pull request whose last entry is a review that stopped with serious findings on another
-machine. Holds, rejected approvals and required checks apply as they do to any change.
+[closed](#what-closes-a-finding), and so does an unfinished review the pull request records
+with serious findings that this machine doesn't hold. A later finished receipt, or one complete clean review here, answers that one. Holds, rejected approvals and required checks apply as they do to any change.
 
 <a id="bounded-post-review-edits"></a>
 ### Bounded post-review edits (GST-1276, GST-1311)

@@ -791,18 +791,35 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       }
     }, 240_000);
 
-    test('a review that stopped with a serious finding on another machine blocks here until it is answered', () => {
+    test('a serious finding an unfinished review on another machine left in the pull request blocks here until something answers it', () => {
       const f = fixture();
       unfinished(f);
       critical(f);
       const p = pipeline(f);
-      expect(stopped(f, p)).toMatchObject({ mark: 'stop', review_loop: { blocking_found: 1 } });
-      const later = moved(f), body = p.text();
+      const stop = stopped(f, p);
+      expect(stop).toMatchObject({ mark: 'stop', review_loop: { blocking_found: 1 } });
+      const stub = { head: f.head, run: 'second', status: 'started', review_loop: stop.review_loop };
+      const later = moved(f), there = pipeline(later);
+      const again = { head: later.head, run: 'third', status: 'started', review_loop: { passes: 0, blocking_found: 0, deferred: 0 } };
+      const finished = { head: later.head, run: 'third', review_loop: { passes: 1, blocking_found: 1, deferred: 0 } };
+      const says = (...runs: object[]) => fs.writeFileSync(there.body, `Check size.\n\n<!-- gstack:agent-notes -->\n\n\`\`\`gstack-receipt-runs\n${runs.map(r => JSON.stringify(r)).join('\n')}\n\`\`\`\n`);
+      const refuses = (...runs: object[]) => {
+        says(...runs);
+        const r = rewrite(later, there, ...undo);
+        expect([r.status, r.err.includes('an unfinished review at')], r.err).toEqual([3, true]);
+      };
       elsewhere(later, () => {
-        const there = pipeline(later);
-        const refused = rewrite(later, there, ...undo);
-        expect([refused.status, refused.err.includes('stopped with 1 serious finding open')], refused.err).toEqual([3, true]);
-        expect(there.text()).toBe(body);
+        for (const runs of [[stop], [stub], [stop, again], [stub, again], [stop, { head: f.head, run: 'second', mark: 'abandoned', by: 'Sam', reason: 'machine gone' }]]) refuses(...runs);
+        says(stop, finished);
+        expect(rewrite(later, there, ...undo).status).toBe(0);
+        const landed = there.text();
+        expect(landed).toContain(JSON.stringify(finished));
+        there.verify();
+        log('review', cutOff)(f);
+        lastRow(f, { commit_full: f.head });
+        refuses(stop);
+        fs.writeFileSync(there.body, landed.replace(JSON.stringify(finished), JSON.stringify(again)));
+        there.refusesToLand('an unfinished review at');
       });
     }, 240_000);
 
