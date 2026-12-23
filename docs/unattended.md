@@ -225,7 +225,8 @@ PUSH: failed reason=<code>
 
 `pushed` means this run's `git push` updated the branch; `already_pushed`
 means the remote branch already pointed at HEAD, so nothing was sent. `failed`
-means nothing was pushed, with one of three codes:
+means nothing was pushed (a remote with several push URLs may have the
+commit at some of them), with one of three codes:
 [`PUSH_REFUSED`](../crew/docs/troubleshooting.md#push-refused) (a check stopped it before
 `git push` ran), [`PUSH_REJECTED`](../crew/docs/troubleshooting.md#push-rejected)
 (non-fast-forward, or the remote refused the update) and

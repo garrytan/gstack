@@ -223,6 +223,32 @@ describe('gstack-pregate sealed (the standalone preflight before any push or PR 
     expect(after.status).toBe(0);
     expect(after.stdout).toMatch(/^SEALED: clear findings=0 commits=0/m);
   });
+
+  test('the guard judges where the push goes: a fork, and every push URL', () => {
+    const s = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) });
+    commit(s, { 'runs/c1/transcript.jsonl': '{}\n' });
+    sh(s.work, s.env, ['push', '-q', 'origin', 'results']);
+    expect(preflight(s).out).toMatch(/^SEALED: clear findings=0 commits=0/m);
+    // Origin is private and already has the commit; the fork is neither.
+    const fork = path.join(s.root, 'fork.git');
+    sh(s.work, s.env, ['init', '-q', '--bare', fork]); sh(s.work, s.env, ['remote', 'add', 'fork', fork]);
+    sh(s.work, s.env, ['config', 'branch.results.pushRemote', 'fork']);
+    fs.writeFileSync(path.join(s.state, '.redact-prepush-prompted'), '');
+    const r = spawnSync(path.join(ROOT, 'bin', 'gstack-ship-release'), ['push', '--branch', 'results', '--base', 'main'], { cwd: s.work, encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...s.env } });
+    expect(r.stdout, r.stderr).toContain('SEALED: refused');
+    expect(sh(s.work, s.env, ['ls-remote', '--heads', 'fork'])).toBe('');
+
+    // One public mirror among the push URLs makes the destination public.
+    const m = scratch({ '.gstack/pregate.json': policy(SEALED) });
+    commit(m, { 'runs/c1/transcript.jsonl': '{}\n' });
+    const url = (name: string) => `https://github.com/acme-example/${name}.git`;
+    const checked_at = Date.now();
+    fs.writeFileSync(path.join(m.state, 'sealed-visibility.json'), JSON.stringify({ entries: { 'acme-example/evals': { visibility: 'private', checked_at }, 'acme-example/mirror': { visibility: 'public', checked_at } } }));
+    sh(m.work, m.env, ['remote', 'set-url', 'origin', url('evals')]);
+    expect(preflight(m).out).toMatch(/^SEALED: warned findings=1 .* visibility=private /m);
+    for (const name of ['evals', 'mirror']) sh(m.work, m.env, ['remote', 'set-url', '--add', '--push', 'origin', url(name)]);
+    expect(preflight(m).out).toMatch(/^SEALED: refused findings=1 .* visibility=public /m);
+  }, 60_000);
 });
 
 const MANIFEST = { paths: ['**/sealed/**'], allow_paths: ['**/sealed/*/MANIFEST.json'], answer_markers: ['SEALED ANSWER:'] };

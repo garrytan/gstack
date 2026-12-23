@@ -305,6 +305,10 @@ export interface SealedReport {
 
 export interface EvaluateOptions {
   repoRoot: string; targets: Array<{ commits: string[]; pushedSha: string }>; baseRef: string | null; baseLabel?: string; remoteUrl: string | null; target: string;
+  /** Every URL the push writes to, when known: one that is not private makes the destination public. */
+  pushUrls?: string[];
+  /** The push goes to another remote than the policy's: its `visibility: private` describes its own remote only. */
+  otherRemote?: boolean;
   /** The destination remote whose refs/pull/<n>/head prove a commit is already published; null skips that lookup. */
   remoteName?: string | null; skip?: boolean;
   env?: NodeJS.ProcessEnv; gh?: VisibilityOptions['gh'];
@@ -421,6 +425,11 @@ function alreadyPublished(o: EvaluateOptions, listed: string[]): { skipped: Skip
   }
 }
 
+function destinationVisibility(o: EvaluateOptions): { visibility: Visibility; source: string } {
+  const seen = (o.pushUrls?.length ? o.pushUrls : [o.remoteUrl]).map(u => resolveVisibility(u, { env: o.env, gh: o.gh }));
+  return seen.find(v => v.visibility !== 'private') ?? seen[0]!;
+}
+
 /** The whole guard for one push (or range): policies, commits, findings, waivers, visibility, verdict. */
 export function evaluateSealed(o: EvaluateOptions): SealedReport {
   const blank = { ...sealedErrorReport('', o.target), error: undefined };
@@ -464,7 +473,7 @@ export function evaluateSealed(o: EvaluateOptions): SealedReport {
     ignored.set(`${a.rule}\t${a.path}\t${a.sha}\t${f.commit}`, { rule: a.rule, path: a.path, sha: a.sha, commit: f.commit });
   }
   const ignoredWaivers = [...ignored.values()];
-  const vis = policy.visibility ? { visibility: policy.visibility as Visibility, source: `${VISIBILITY_OVERRIDE_KEY} override` } : resolveVisibility(o.remoteUrl, { env: o.env, gh: o.gh });
+  const vis = policy.visibility && !(o.otherRemote && policy.visibility === 'private') ? { visibility: policy.visibility as Visibility, source: `${VISIBILITY_OVERRIDE_KEY} override` } : destinationVisibility(o);
   const status = findings.length === 0 ? 'clear' : vis.visibility === 'private' ? 'warned' : 'refused';
   return { status, policyLabels: labels, commits: commits.length, skipped, notes, findings, exempt, waived, ignoredWaivers, visibility: vis.visibility, visibilitySource: vis.source, target: o.target };
 }

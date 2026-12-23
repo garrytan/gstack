@@ -2639,7 +2639,7 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
 - **Boundary.** Every commit the push publishes: `git rev-list <local sha>
   --not --remotes=<remote>` (and the remote tip when the ref exists); a
   destination with no refs means everything reachable. `--range` names the
-  commits explicitly.
+  commits explicitly. `gstack-ship-release push` checks the remote it pushes to.
 - <a id="sealed-skip"></a>**Skipped commits.** When the base branch resolves, a
   listed commit is not rescanned when the destination already holds it or its
   patch already landed. Held: an ancestor of the destination's own
@@ -2659,7 +2659,9 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   has as refs/pull/<n>/head`, `skipped commit <sha> (its patch landed on the
   base as <sha>)`), the `SEALED:` line counts them as `skipped=<n>` (its
   `commits=` counts the commits scanned), and `--no-skip` scans every listed
-  commit. The pre-push hook and `gstack-pregate sealed` skip the same way.
+  commit. The pre-push hook and `gstack-pregate sealed` skip the same way,
+  except that `sealed` scans every listed commit when the push goes to another
+  repository than the base branch's.
 - **Rules.** `sealed.path` and `sealed.transcript` check every path a commit
   adds, renames or copies, whatever its content (binary, empty, deleted again
   in a later commit); `sealed.answer`, `sealed.seed` and `sealed.local_path`

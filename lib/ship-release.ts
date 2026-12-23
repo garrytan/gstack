@@ -781,7 +781,9 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
       return refuse(`${gateOpen} open gate finding(s) and ready ${label}: spawned/headless sessions stop here; otherwise ask (resolve now, or publish with the banner and rerun with --gate-open-approved)`);
     }
   }
-  const sealed = bin(cwd, 'gstack-pregate', ['sealed'], 120_000);
+  const to = pushRemote(cwd, branch);
+  if ('error' in to) return refuse(`${to.error}: point branch.${branch}.pushRemote at a configured remote, then rerun push`, 'PUSH_GIT_FAILED');
+  const sealed = bin(cwd, 'gstack-pregate', ['sealed', '--remote', to.name], 120_000);
   r.add(`SEALED: ${sealed.status === 0 ? 'clear' : sealed.status === 1 ? 'refused' : `not checked (exit ${sealed.status})`}`);
   if (sealed.status === 1) return refuse(`sealed output would be published: ${firstLine(sealed.stderr)}; remove it from the commits, then repeat Step 16`);
   if (sealed.status !== 0) return refuse(`the sealed-output guard did not run (exit ${sealed.status}: ${firstLine(sealed.stderr || sealed.stdout)}); repair it, then rerun push`);
@@ -798,8 +800,6 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   r.add(guards.line);
   if (guards.stop) return refuse(guards.stop, guards.code);
   const local = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
-  const to = pushRemote(cwd, branch);
-  if ('error' in to) return refuse(`${to.error}: point branch.${branch}.pushRemote at a configured remote, then rerun push`, 'PUSH_GIT_FAILED');
   // A dry run asks every push URL, with the remote's own settings, where the branch is: = at HEAD, * new. Exit 1 is a rejected update, which the push below reports.
   const remote = git(cwd, ['push', '--dry-run', '--no-verify', '--porcelain', '--', to.name, `HEAD:refs/heads/${branch}`], 120_000);
   if (remote.status !== 0 && remote.status !== 1) return refuse(`cannot verify the remote branch (${firstLine(remote.stderr)}): restore access before pushing`, 'PUSH_GIT_FAILED');
