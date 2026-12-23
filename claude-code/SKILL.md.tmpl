@@ -44,8 +44,8 @@ direct argument arrays and the prompt on stdin. It enforces:
 - Review/challenge: `--tools ""` (no tools).
 - Consult: `--tools Read,Grep,Glob --allowedTools Read,Grep,Glob`.
 - `--disable-slash-commands`, empty strict MCP configuration, MCP tools denied,
-  and custom hooks disabled. Managed Claude Code policy still applies. Nested
-  Claude has no tools for invoking gstack skills or editing files.
+  and custom hooks disabled. Only the user's own and managed Claude Code settings
+  apply; the project's `CLAUDE.md` is still read. Nested Claude has no tools for invoking gstack skills or editing files.
 - A 10-minute wall timeout and a 32 MiB combined output cap. Every execution
   failure, `is_error`, malformed JSON, or empty response exits nonzero.
 

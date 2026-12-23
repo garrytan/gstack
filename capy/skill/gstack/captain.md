@@ -168,13 +168,16 @@ gstack-owner-brief render --captain --out <run dir> --captain-name "<Captain nam
 It prints a header line ("Decision needed … Reply **do it** …"), the plan's `### Day one` table, what the owner asked
 for that the plan leaves out (each one also a lettered choice below; a gate missing one makes the brief not ready),
 `### What it won't do yet` and the owner's words it follows (each when the plan has it), the `### ELI5` summary (on a
-run whose gate carries `eli5`), the four plan sections (each capped, with a pointer to the plan for the rest), and
-"What we need from you", one lettered line per choice, closed by "do it", then a `### Cost` section (spent so far,
-worst case, and the estimate for the phases `rec` can reopen). The last line, "For the relaying agent", carries the
-run, `gate_rev`, `rec_hash` and the exact `gstack-autoplan answer` command. Relay everything above that line, with
-each lettered line written out as an [approval card](#the-approval-card) that keeps its letter and option numbers. A
-gate printing `GATE_WILL_REOPEN_REVIEW: yes` refuses to render (`CAPTAIN_BRIEF_WILL_REOPEN`): fold the fixes into
-draft 2 and `gstack-autoplan revise` first; `--allow-reopen` only for a real product fork. When the reply comes back:
+run whose gate carries `eli5`), the four plan sections (each capped, with a pointer to the plan for the rest), the
+Review part (which model read the plan, what it raised and what changed), and "What we need from you", one lettered
+line per choice, closed by "do it", then a `### Cost` section (spent so far, worst case, and the estimate for the
+phases `rec` can reopen). The last line, "For the relaying agent", carries the run, `gate_rev`, `rec_hash` and the
+exact `gstack-autoplan answer` command. Relay everything above that line, with each lettered line written out as an
+[approval card](#the-approval-card) that keeps its letter and option numbers. Take the pros, cons, risk and way back
+from the plan's Alternatives, Trade-offs and What can't be undone. The brief doesn't print what the build costs in
+money and time, what waiting costs, or completeness: the thread that wrote the plan adds them. A gate printing
+`GATE_WILL_REOPEN_REVIEW: yes` refuses to render (`CAPTAIN_BRIEF_WILL_REOPEN`): fold the fixes into draft 2 and
+`gstack-autoplan revise` first; `--allow-reopen` only for a real product fork. When the reply comes back:
 
 ```bash
 gstack-autoplan answer --out <run dir> --gate-rev <n> --reply rec --rec-hash <h> \

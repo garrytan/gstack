@@ -30,6 +30,7 @@ Complete these checks before proposing scope changes. Do not write findings into
 - **What already solves each sub-problem?** Inspect helpers, libraries, callers, and boundaries; cite sources and caller requirements.
 - **What minimum changes achieve the goal?** Think like a founding engineer. What delivers the full user outcome with the least machinery? Challenge assumptions, reuse or remove dependencies, defer unrelated work (keep ambition, real requirements, safety, tests, approvals). Prefer one source of truth instead of sync, model valid states instead of flag combinations, remove unnecessary dependency before retry logic, and record events instead of reconstructing history.
 - **Complexity check:** Count selected work, not evidence files: changed/proposed files and new classes/services once (label estimates; fewest moving parts). At 8+ files or 2+ new classes or services, propose a smaller arrangement and ask before changing scope.
+  Only when the product relies on an LLM at runtime, which you decide by reading the project: name any planned hand-written rules that guess meaning, intent, relevance or tone, and ask whether that model should judge instead. Code stays for what has one right answer, or is too fast or frequent for a model call. Otherwise, don't mention this.
 - **Distribution check:** Verify build/publish, OS/arch, and install channels for new artifacts; deferrals go in "NOT in scope".
 
 ## Review Sections (after scope is agreed)

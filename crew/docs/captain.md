@@ -504,14 +504,14 @@ Any other bug fix is exempt too (R65; the brief's reason is `bug fix (R65)`): `g
 `AUTOPLAN: not needed (bug fix; R65)` and writes nothing, and the PR carries the bug's
 proof, a repro on current main or a failing test written first.
 
-**When a model reads the plan.** Only when the plan names a harm that can't be undone if the
-plan is wrong: data lost for good, private data exposed, access widened, or an outside effect
-(money spent, a message sent, a release or number published). The lane writes it as a
-`- Harm (<kind>): <what happens>` line under "What can't be undone", and one reader checks that
-harm and nothing else ([unattended.md](../../docs/unattended.md#what-reads-the-plan)). A file
-type, a size or a general worry is not a harm. `--full` (every phase, two voices each) and the
-single plan-review skills run only when a person asks for them, so a brief names `--full` only
-in the owner's words. The gate says no model reviewed the plan; relay that line as it is.
+**Who reads the plan.** One top model from a family other than the author's reads the whole
+plan once, before the owner sees it
+([unattended.md](../../docs/unattended.md#what-reads-the-plan)). The lane fixes what it agrees
+with, and a serious point it keeps goes to the owner as a choice with both views. When no such
+model can run, the ask goes out anyway and says no other model read the plan. `--full` (every
+phase, two voices each) and the single plan-review skills run only when a person asks for them,
+so a brief names `--full` only in the owner's words. The gate says who read the plan and what
+changed; relay that part as it is.
 
 **When to start with a discussion.** When the
 problem statement, target user, or product direction is still open — an ambiguous request

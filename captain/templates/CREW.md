@@ -152,7 +152,7 @@ Homes are paths in the gstack checkout the lane checked at session start.
     re-pins under a written grant, S1 emergencies (broken install or upgrade, red main,
     a security bug) and fixes from an already-diagnosed, audited problem list. Any other
     bug fix is exempt too (`gstack-autoplan next --kind fix`, R65) and carries a repro on
-    current main or a failing test written first in the PR; no model reviews a plan unless it names a harm that can't be undone (data lost for good, private data exposed, access widened, an outside effect) or the owner asks for reviewers (`--full`). Open-ended product framing starts with an owner discussion (`/office-hours` or `/plan-ceo-review`) before writing a brief. Home: `crew/docs/captain.md` (Plan before build),
+    current main or a failing test written first in the PR; one top model from another family reads each plan once before the owner sees it, and more reviewers read it only when the owner asks (`--full`). Open-ended product framing starts with an owner discussion (`/office-hours` or `/plan-ceo-review`) before writing a brief. Home: `crew/docs/captain.md` (Plan before build),
     `captain/templates/brief.md`.
 
 
