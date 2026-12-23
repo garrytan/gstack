@@ -43,6 +43,7 @@ import { runScriptSync } from '../lib/script-invocation';
 import { spawnSync } from '../lib/spawn-sync';
 import { seedListedReview, withRecordedReview } from './helpers/recorded-review-fixture';
 import { cleanup as cleanupRestamp } from './helpers/restamp-fixture';
+import { readerAnswerRow } from './helpers/reviewer-answer';
 import {
   GREEN_GATE,
   TRAIN_POLICY,
@@ -630,7 +631,7 @@ describePosix('a critical-only stop blocks shipping until its finding is verifie
   const T_REVIEW = '2026-12-17T10:05:00.000Z';
   const closed = (head: string, extra: object = {}) => ({ fingerprint: ID, path: 'src/app.ts', line: 1, category: 'security', severity: 'critical', blocking: true, status: 'verified_closed', evidence: { reproducer_type: 'test_case', reference: 'test/app.test.ts', revision_sha: head }, ...extra });
 
-  function reviewed(name: string, opts: { findings?: (c1: string, c2: string) => object[]; reviewAt?: string; stop?: object; stopAtFix?: boolean } = {}) {
+  function reviewed(name: string, opts: { findings?: (c1: string, c2: string) => object[]; reviewAt?: string; stop?: object; stopAtFix?: boolean; answered?: boolean } = {}) {
     const f = makeFixture(`feat/critical-${name}`);
     const c2 = f.commit('src/app.ts', 'export const v = 2;\n', 'fix the critical finding');
     const at = opts.stopAtFix ? c2 : f.c1;
@@ -643,6 +644,7 @@ describePosix('a critical-only stop blocks shipping until its finding is verifie
     if (opts.findings) {
       const rows = fs.readFileSync(f.reviewLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
       rows.at(-1).findings = opts.findings(f.c1.head, c2.head);
+      if (opts.answered) rows.splice(-1, 0, readerAnswerRow({ commit: c2.head, tree: c2.tree, timestamp: ts }, [ID]));
       fs.writeFileSync(f.reviewLog, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
     }
     const blocked = (rev = c2, body?: string) => unresolvedCapStopAt(f.repo, f.env, { head: rev.head, tree: rev.tree, base: 'main', ...(body ? { body } : {}) }).blocked;
@@ -653,6 +655,7 @@ describePosix('a critical-only stop blocks shipping until its finding is verifie
   test('open or unproven closure: shipping stays blocked at the receipt, the queue check and the done gate', () => {
     const cases: Record<string, Parameters<typeof reviewed>[1]> = {
       'clean-but-not-listed': {},
+      'closed-by-the-row-alone': { findings: (_, h) => [closed(h)] },
       'still-open': { findings: (_, h) => [closed(h, { status: 'open' })] },
       'merely-fixed': { findings: (_, h) => [closed(h, { status: undefined, action: 'fixed' })] },
       'other-finding-closed': { findings: (_, h) => [closed(h, { fingerprint: 'src/other.ts:9:security', path: 'src/other.ts', line: 9 })] },
@@ -674,7 +677,7 @@ describePosix('a critical-only stop blocks shipping until its finding is verifie
 
   test('an exact-head clean review that lists the finding verified closed releases it, for that commit only', () => {
     for (const [source, extra] of [['cap-refusal', ''], ['stop', ''], ['cap-refusal', ',repeated_identical_findings'], ['cap-refusal', ',ineffective_fix_loop']] as const) {
-      const { f, c2, blocked, done } = reviewed(`released-${source}${extra.replace(/\W/g, '-')}`, { findings: (_, h) => [closed(h)], stop: { source, reason: CRITICAL.replace(/\)$/, `${extra})`) } });
+      const { f, c2, blocked, done } = reviewed(`released-${source}${extra.replace(/\W/g, '-')}`, { answered: true, findings: (_, h) => [closed(h)], stop: { source, reason: CRITICAL.replace(/\)$/, `${extra})`) } });
       const stops = JSON.stringify(JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).stops);
       expect([source, blocked(), done()]).toEqual([source, false, true]);
       const receipt = f.writeCleanReceipt(c2, path.join(f.root, 'r.md'));
@@ -690,7 +693,7 @@ describePosix('a critical-only stop blocks shipping until its finding is verifie
 
   test('a PR-body copy or saved external lock follows the ledger stop it copies, and any other PR stop still blocks', () => {
     const run = (o: object) => '## Summary\n\nText.\n\n```gstack-receipt-runs\n' + JSON.stringify({ run: 'r-1', mark: 'stop', reason: CRITICAL, review_loop: { passes: 2, blocking_found: 1 }, ...o }) + '\n```\n';
-    const { f, c2, blocked } = reviewed('pr-body', { findings: (_, h) => [closed(h)] });
+    const { f, c2, blocked } = reviewed('pr-body', { answered: true, findings: (_, h) => [closed(h)] });
     const copy = run({ head: f.c1.head, tree: f.c1.tree });
     expect(receiptRuns(copy)).toHaveLength(1);
     expect(blocked(c2, copy)).toBe(false);
