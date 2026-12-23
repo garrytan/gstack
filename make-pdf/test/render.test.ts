@@ -459,6 +459,22 @@ describe("render (end-to-end)", () => {
     });
     expect(crlf.html).not.toContain("my-tag: v1");
     expect(crlf.meta.title).toBe("CRLF Heading");
+
+    const quotedKeys = render({
+      markdown: `---\n"title": Quoted Doc\n'subtitle': Single Quoted\nauthor: Ada\n---\n\n# Quoted Heading\n\nBody.\n`,
+    });
+    expect(quotedKeys.html).not.toContain("Quoted Doc");
+    expect(quotedKeys.html).not.toContain("Single Quoted");
+    expect(quotedKeys.html).not.toContain("author: Ada");
+    expect(quotedKeys.meta.title).toBe("Quoted Heading");
+
+    const spacedAndUnicodeKeys = render({
+      markdown: `---\ntitle: Obsidian Note\ndate created: 2026-01-02\n著者: Ada\n---\n\n# Obsidian Heading\n\nBody.\n`,
+    });
+    expect(spacedAndUnicodeKeys.html).not.toContain("date created");
+    expect(spacedAndUnicodeKeys.html).not.toContain("2026-01-02");
+    expect(spacedAndUnicodeKeys.html).not.toContain("Obsidian Note");
+    expect(spacedAndUnicodeKeys.meta.title).toBe("Obsidian Heading");
   });
 });
 
