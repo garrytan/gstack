@@ -86,7 +86,7 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
       const text = flat(read(label));
       const run = text.slice(text.indexOf('## The default run'), text.indexOf('## When a person asks for reviewers'));
       expect(run, label).toContain(BIGGER_OUTCOME);
-      expect(run, label).toContain('with no subagent, no outside model and no second round.');
+      expect(run, label).toContain('think it through yourself, with no subagent.');
     }
   });
 
