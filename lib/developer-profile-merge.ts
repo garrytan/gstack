@@ -7,8 +7,9 @@
  * exits 1 when it cannot merge without choosing for the person. A base that is
  * missing or does not parse counts as empty, so nothing reads as removed. So
  * does the base when one side holds none of its logged sessions (or, when it
- * had none, none of its declared preferences): that side's file was lost and
- * recreated as a stub, not edited, and what the other side holds stays.
+ * had none, none of its declared preferences or none of its backfilled
+ * sessions): that side's file was lost and recreated as a stub, not edited,
+ * and what the other side holds stays.
  *
  * - sessions[]: every row either side added, rows a side removed stay removed,
  *   the same row once, oldest first (readers take the last row as the latest).
@@ -112,9 +113,10 @@ function recomputeGap(profile: Obj): void {
 }
 
 /**
- * What a surviving profile still holds, strongest evidence first. A session is
- * known by its time, so correcting its text is an edit. Backfilled rows come
- * last: --reconcile writes the same ones into a recreated profile.
+ * What a surviving profile still holds: logged sessions, declared preferences,
+ * backfilled sessions. A session is known by its time, so correcting its text
+ * is an edit. Logged sessions decide when the base has any, since --reconcile
+ * and /plan-tune can write the other two into a recreated profile again.
  */
 function traceKinds(p: Obj): Array<Set<string>> {
   const rows = (backfilled: boolean) => new Set(list(p.sessions)
@@ -129,9 +131,8 @@ export function mergeDeveloperProfiles(base: Obj, ours: Obj, theirs: Obj): Obj {
     if (side.sessions !== undefined && !Array.isArray(side.sessions)) throw new ProfileMergeError('"sessions" is not a list');
   }
   const traces = traceKinds(base);
-  const kind = traces.findIndex((found) => found.size > 0);
-  const recreated = (p: Obj): boolean => (list(base.sessions).length > 0 && list(p.sessions).length === 0)
-    || (kind >= 0 && ![...traceKinds(p)[kind]!].some((id) => traces[kind]!.has(id)));
+  const lost = (p: Obj, kind: number): boolean => traces[kind]!.size > 0 && ![...traceKinds(p)[kind]!].some((id) => traces[kind]!.has(id));
+  const recreated = (p: Obj): boolean => (traces[0]!.size > 0 ? lost(p, 0) : lost(p, 1) || lost(p, 2));
   if (recreated(ours) || recreated(theirs)) base = {};
 
   const special = new Set([...DERIVED, ...REBUILT, 'declared']);
