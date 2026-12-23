@@ -42,8 +42,7 @@
  * CANDIDATE line says "gated by train <nonce>". Or a GREEN release record
  * (kind release, crew/lib/release-gate.ts) names the commit: "gated by release gate
  * run <id>". A red backstop run stays red either way. A commit with none of
- * these is not green. A RED release record with no GREEN one on a later
- * commit that contains it holds every cut, like a freeze.
+ * these is not green. A RED release record keeps only its own commit out.
  *
  * stable moves only forward: a candidate behind the current stable is refused
  * (REFUSED non-fast-forward), as is a tag v<VERSION> that already names another
@@ -87,6 +86,8 @@ export const REQUIRED_CHECK = 'free-tests';
 export const BACKSTOP_CHECK = 'main-backstop';
 export const NOTES_REF = 'refs/notes/gstack-trains';
 export const CUT_WORKFLOW = '.github/workflows/weekly-release.yml';
+/** The release gate reads the runs it starts and publishes the verdict as main-backstop: a run on another commit, or on a case Stable fails too, says nothing about this one. */
+const GATE_WORKFLOW = '.github/workflows/evals.yml';
 /**
  * Workflows documented as never gating, each in its own header: their check runs are set aside like the cut's own, matched the same way.
  * crew/test/release-cut.test.ts checks every entry exists, never runs on pull requests or pushes, and says so in its header.
@@ -128,9 +129,10 @@ function parseJson<T>(r: { status: number | null; stdout: string }): T | null {
 export type Verdict = { green: true; via: string } | { green: false; why: string; pending: boolean };
 interface CheckRun { id?: number; name: string; status: string; conclusion: string | null }
 
-/** Main commits a green, merging or merged train record lists in merged[], by sha and by tree, each naming the train; `release` maps a commit a green release gate passed to its run (crew/lib/release-gate.ts). */
-export interface TrainEvidence { bySha: Map<string, string>; byTree: Map<string, string>; release?: Map<string, string> }
-export interface GateOptions { requiredCheck?: string; backstopCheck?: string; evidence?: TrainEvidence; treeOf?: (sha: string) => string | null }
+/** Main commits a green, merging or merged train record lists in merged[], by sha and by tree, each naming the train; `release` and `red` map a commit the release gate passed or failed to its run, `attempts` a passed one to the attempt of that run it read, and `existing` a passed one to the cases that also fail on the stable commit it was compared with, and to failed ones since removed (crew/lib/release-gate.ts). */
+export interface TrainEvidence { bySha: Map<string, string>; byTree: Map<string, string>; release?: Map<string, string>; attempts?: Map<string, number>; red?: Map<string, string>; existing?: Map<string, KnownProblems> }
+export interface KnownProblems { stable: string | null; failing: string[]; removed: string[] }
+export interface GateOptions { requiredCheck?: string; backstopCheck?: string; evidence?: TrainEvidence; stable?: string | null; treeOf?: (sha: string) => string | null }
 
 /**
  * Why a commit is not releasable, or green and through which evidence. Red and running checks also come from CI at the commit as the
@@ -140,17 +142,30 @@ export interface GateOptions { requiredCheck?: string; backstopCheck?: string; e
 export function gateVerdict(gh: Gh, repo: string, sha: string, o: GateOptions = {}): Verdict {
   const required = o.requiredCheck ?? REQUIRED_CHECK;
   const backstop = o.backstopCheck ?? BACKSTOP_CHECK;
+  const redGate = o.evidence?.red?.get(sha);
+  if (redGate) return { green: false, why: `release gate run ${redGate} is red`, pending: false };
+  const known = o.evidence?.existing?.get(sha);
+  if (known?.failing.length && o.stable !== undefined && o.stable !== sha && o.stable !== known.stable) {
+    return { green: false, why: `its failing cases (${known.failing.join(', ')}) were compared with ${known.stable?.slice(0, 12) ?? 'no stable'}, and stable has moved since; the gate of the next commit compares them again`, pending: false };
+  }
   const paged = parseJson<unknown>(gh(['api', '--paginate', '--slurp', `repos/${repo}/commits/${sha}/check-runs?per_page=100`]));
   if (!paged) return { green: false, why: 'cannot read its check runs', pending: false };
   const pages = (Array.isArray(paged) ? paged : [paged]) as Array<{ check_runs?: CheckRun[] }>;
   let runs = pages.flatMap(p => p.check_runs ?? []);
   const setAside = (): AsideRuns => {
     const wf = parseJson<unknown>(gh(['api', '--paginate', '--slurp', `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`]));
-    const wfRuns = (Array.isArray(wf) ? wf : wf ? [wf] : []) as Array<{ workflow_runs?: Array<{ id?: number; path?: string }> }>;
+    const wfRuns = (Array.isArray(wf) ? wf : wf ? [wf] : []) as Array<{ workflow_runs?: Array<{ id?: number; path?: string; display_title?: string; run_attempt?: number }> }>;
     const asideWorkflows = new Set([CUT_WORKFLOW, ...NEVER_GATING_WORKFLOWS, ...RETIRED_NEVER_GATING_WORKFLOWS]);
+    // The release gate's own runs sit on whatever commit main was at. A run that tested another commit says nothing about this one. For this commit the record decides, up to the attempt it read: a run or rerun started later counts.
+    const decided = Number(o.evidence?.release?.get(sha));
+    const gateRun = (w: { id?: number; path?: string; display_title?: string; run_attempt?: number }) => {
+      const tested = w.path === GATE_WORKFLOW ? /\[eval-bg gate\.backstop-([0-9a-f]{12})-/.exec(w.display_title ?? '')?.[1] : undefined;
+      if (tested !== sha.slice(0, 12)) return tested !== undefined;
+      return w.id! <= decided && (w.run_attempt ?? 1) <= (w.id === decided ? o.evidence?.attempts?.get(sha) ?? 1 : 1);
+    };
     const checkRunIds = new Set<number>();
     const workflowRunIds = new Set<number>();
-    for (const w of wfRuns.flatMap(p => p.workflow_runs ?? []).filter(w => asideWorkflows.has(w.path ?? '') && typeof w.id === 'number')) {
+    for (const w of wfRuns.flatMap(p => p.workflow_runs ?? []).filter(w => (asideWorkflows.has(w.path ?? '') || gateRun(w)) && typeof w.id === 'number')) {
       workflowRunIds.add(w.id!);
       const jobs = parseJson<unknown>(gh(['api', '--paginate', '--slurp', `repos/${repo}/actions/runs/${w.id}/jobs?filter=all&per_page=100`]));
       for (const p of (Array.isArray(jobs) ? jobs : jobs ? [jobs] : []) as Array<{ jobs?: Array<{ id?: number }> }>) for (const j of p.jobs ?? []) if (typeof j.id === 'number') checkRunIds.add(j.id);
@@ -186,7 +201,7 @@ export type TrainNotes =
   | { ok: false; error: string; freeze: null; evidence: TrainEvidence };
 interface NoteRecord {
   kind?: string; state?: string; nonce?: string; merged?: Array<{ sha?: string; tree?: string }>; cleared_at?: string | null; reason?: string; train?: string;
-  sha?: string; verdict?: string; run?: { id?: number } | null; red_cases?: string[]; main?: { sha?: string } | null;
+  sha?: string; verdict?: string; run?: { id?: number; attempt?: number } | null; existing_red?: string[]; removed_red?: string[]; stable_check?: { sha?: string } | null; main?: { sha?: string } | null;
 }
 type NoteRecordsResult = { ok: true; records: NoteRecord[] } | { ok: false; error: string };
 
@@ -215,9 +230,7 @@ function readNoteRecords(git: Git, localRef: string, label: string): NoteRecords
  * merged, merged[].sha and .tree). A fetch failure other than a missing ref,
  * or a failed git notes list or cat-file read after fetching, is an error; a
  * missing or empty ref holds nothing. Release-gate records (kind release,
- * crew/lib/release-gate.ts) add evidence when GREEN, and a RED one with no GREEN
- * record on a later commit that contains it is the hold: it refuses the cut
- * like a freeze (a train freeze, when both exist, is the one named). A backstop
+ * crew/lib/release-gate.ts) are evidence for or against their own commit. A backstop
  * freeze clears for the cut once a GREEN release record sits on a commit that
  * contains its main: under release_gate the backstop stands down and never
  * clears it itself.
@@ -232,9 +245,8 @@ export function readTrainNotes(git: Git, notesRef = NOTES_REF): TrainNotes {
   const read = readNoteRecords(git, NOTES_LOCAL, notesRef);
   if (!read.ok) return { ok: false, error: read.error, freeze: null, evidence: empty() };
   if (read.records.length === 0) return { ok: true, error: null, freeze: null, evidence: empty() };
-  const evidence: TrainEvidence = { bySha: new Map(), byTree: new Map(), release: new Map() };
+  const evidence: TrainEvidence = { bySha: new Map(), byTree: new Map(), release: new Map(), attempts: new Map(), red: new Map(), existing: new Map() };
   let freeze: string | null = null;
-  const gates: Array<{ sha: string; verdict: string; red: string[] }> = [];
   let backstopMain: string | null = null;
   for (const r of read.records) {
     if (r.kind === 'freeze' && !r.cleared_at) {
@@ -242,8 +254,9 @@ export function readTrainNotes(git: Git, notesRef = NOTES_REF): TrainNotes {
       backstopMain = r.train === 'backstop' && typeof r.main?.sha === 'string' && /^[0-9a-f]{40}$/.test(r.main.sha) ? r.main.sha : null;
     }
     if (r.kind === 'release' && typeof r.sha === 'string' && /^[0-9a-f]{40}$/.test(r.sha)) {
-      gates.push({ sha: r.sha, verdict: String(r.verdict), red: Array.isArray(r.red_cases) ? r.red_cases.filter(c => typeof c === 'string') : [] });
-      if (r.verdict === 'GREEN') evidence.release!.set(r.sha, String(r.run?.id ?? '?'));
+      if (r.verdict === 'GREEN' || r.verdict === 'RED') evidence[r.verdict === 'GREEN' ? 'release' : 'red']!.set(r.sha, String(r.run?.id ?? '?'));
+      if (r.verdict === 'GREEN') evidence.attempts!.set(r.sha, r.run?.attempt ?? 1);
+      if (r.verdict === 'GREEN' && (r.existing_red?.length || r.removed_red?.length)) evidence.existing!.set(r.sha, { stable: r.stable_check?.sha ?? null, failing: r.existing_red ?? [], removed: r.removed_red ?? [] });
     }
     if (r.kind !== 'train' || typeof r.nonce !== 'string' || !r.nonce || !['green', 'merging', 'merged'].includes(r.state ?? '')) continue;
     for (const m of Array.isArray(r.merged) ? r.merged : []) {
@@ -253,9 +266,7 @@ export function readTrainNotes(git: Git, notesRef = NOTES_REF): TrainNotes {
     }
   }
   const main = backstopMain;
-  if (main && gates.some(g => g.verdict === 'GREEN' && git(['merge-base', '--is-ancestor', main, g.sha]).ok)) freeze = null;
-  const held = gates.find(red => red.verdict === 'RED' && !gates.some(g => g.verdict === 'GREEN' && g.sha !== red.sha && git(['merge-base', '--is-ancestor', red.sha, g.sha]).ok));
-  if (held && !freeze) freeze = `release gate red on ${held.sha.slice(0, 12)} (${held.red.join(', ') || 'red cases not recorded'}) and no gate on a later commit is green; land the revert or fix-forward, then run gstack-release-gate run --ignore-cadence`;
+  if (main && [...evidence.release!.keys()].some(sha => git(['merge-base', '--is-ancestor', main, sha]).ok)) freeze = null;
   return { ok: true, error: null, freeze, evidence };
 }
 
@@ -571,7 +582,7 @@ export function planRelease(o: PlanOptions): PlanResult {
   if (!trains.ok) return { ok: false, code: 'REFUSED', message: trains.error };
   if (trains.freeze) return { ok: false, code: 'REFUSED', message: trains.freeze };
   const gate: GateOptions = {
-    requiredCheck: o.requiredCheck, backstopCheck: o.backstopCheck, evidence: trains.evidence,
+    requiredCheck: o.requiredCheck, backstopCheck: o.backstopCheck, evidence: trains.evidence, stable: prevStable,
     treeOf: (sha) => { const t = git(['rev-parse', sha + '^{tree}']); return t.ok ? t.out : null; },
   };
 
@@ -725,7 +736,7 @@ export function planRelease(o: PlanOptions): PlanResult {
   const changelog = git(['show', sha + ':CHANGELOG.md']);
   const date = git(['show', '-s', '--format=%cs', sha]).out;
   const hotfix = Boolean(o.ref || incidentRecord);
-  const written = releaseNotes({ repo, name, version, date, prevVersion, prevTag, entries: changelog.ok ? changelogEntries(changelog.out) : [], hotfix, first: !before, exception, sources: changeSources(git, before, sha) });
+  const written = releaseNotes({ repo, name, version, date, prevVersion, prevTag, entries: changelog.ok ? changelogEntries(changelog.out) : [], hotfix, first: !before, exception, known: trains.evidence.existing?.get(sha), sources: changeSources(git, before, sha) });
   if (!written.ok) return { ok: false, code: 'NOTES_MISSING', sha, message: written.why };
   if (incidentRecord && !incidentRecord.endsWith(' notes=' + createHash('sha256').update(written.body).digest('hex'))) return { ok: false, code: 'REFUSED', message: 'INCIDENT_PARTIAL: release notes differ from the annotated tag; crew/docs/release-cut.md#incident-partial' };
   const notes = written.body + (incidentRecord ? '\n\n' + incidentRecord + '\n' : '');
@@ -941,12 +952,11 @@ if (import.meta.main) {
   }
   if (!planned.ok) {
     emit([planned.code + ': ' + planned.message, ...(planned.next ? ['NEXT_ALLOWED: ' + planned.next] : []), ...(planned.skipped ?? []).map(s => 'SKIPPED: ' + s), ...(planned.plan ? describePlan(planned.plan, false, repo) : [])]);
-    // A dry run that finds nothing green or no release PR has done its job,
-    // and so has a floor hold on a dry run or on the schedule: the policy
-    // working, not a fault. Every other refusal goes red so someone looks.
-    const hold = (planned.code === 'REFUSED_FLOOR' && (dryRun || scheduled)) || (planned.code === 'NO_RELEASE_PR' && dryRun);
-    if (planned.code !== 'NOTHING_NEW' && planned.code !== 'NO_GREEN_COMMIT') annotate(hold ? (planned.code === 'NO_RELEASE_PR' ? 'warning' : 'notice') : 'error', planned.code, planned.code + ': ' + planned.message + (planned.next ? ' NEXT_ALLOWED: ' + planned.next : ''));
-    process.exit(planned.code === 'NOTHING_NEW' || (dryRun && planned.code === 'NO_GREEN_COMMIT') || hold ? 0 : 1);
+    // A dry run that is refused has done its job, so it warns; a crash or bad arguments still fail it. A floor
+    // hold on the schedule is the policy working, not a fault. Every other refusal goes red so someone looks.
+    const hold = dryRun || (planned.code === 'REFUSED_FLOOR' && scheduled);
+    if (planned.code !== 'NOTHING_NEW' && (dryRun || planned.code !== 'NO_GREEN_COMMIT')) annotate(dryRun ? 'warning' : hold ? 'notice' : 'error', planned.code, planned.code + ': ' + planned.message + (planned.next ? ' NEXT_ALLOWED: ' + planned.next : ''));
+    process.exit(planned.code === 'NOTHING_NEW' || hold ? 0 : 1);
   }
   // The weekly benchmark (crew/lib/release-benchmark.ts): every cut plan prints its BENCHMARK: line; with
   // BENCHMARK.hold on, a standing HOLD waits, goes red or refuses the cut as benchmarkGate says.

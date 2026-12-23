@@ -436,9 +436,8 @@ Override any field by passing it to `defineHost()`. Two path-rewrite options:
 The two are mutually exclusive (the factory throws if you pass both).
 
 Shared constants exported from `define-host.ts` for spread-composition:
-`CROSS_MODEL_RESOLVERS` (outside-provider review resolvers plus Review Army,
-suppressed on hosts that opt out; Codex keeps outside reviews and suppresses
-Review Army), `GBRAIN_RESOLVERS` (the default
+`CROSS_MODEL_RESOLVERS` (outside-provider review resolvers, suppressed on hosts
+that opt out), `GBRAIN_RESOLVERS` (the default
 suppression pair), and `EXEC_STYLE_TOOL_REWRITES` (the OpenClaw-style
 lowercase-tool rewrites shared by openclaw and gbrain).
 

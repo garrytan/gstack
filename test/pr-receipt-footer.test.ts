@@ -294,7 +294,7 @@ describe('Shape 3: carry rewrite and voided/abandoned/stopped/blocked removal', 
     expect(sameRes.claims).toEqual(['reviewed', 'second-model reviewed', 'tests run']);
   });
 
-  test('blocked, paused, failed-targeted, recheck-carried, voided, and abandoned receipts suppress and remove footers', () => {
+  test('blocked, paused, recheck-carried, voided, and abandoned receipts suppress and remove footers', () => {
     const validBody = placeReceiptFooter(
       placeReceipt(OPENING, FULL_MULTI_MODEL),
       `[Shipped with gstack](${PR_RECEIPT_EXPLAINER_URL}) (\`1be3d56\`: reviewed, second-model reviewed, tests run) ${PR_RECEIPT_FOOTER_MARKER}`,
@@ -309,13 +309,6 @@ describe('Shape 3: carry rewrite and voided/abandoned/stopped/blocked removal', 
       {
         label: 'docs blocked',
         receipt: { ...FULL_MULTI_MODEL, docs: { status: 'blocked', scope: 'docs/' } } as ShipReceipt,
-      },
-      {
-        label: 'review_targeted failed',
-        receipt: {
-          ...FULL_MULTI_MODEL,
-          review_targeted: { classes: ['auth'], rules: 'r', brief_sha: 'a'.repeat(40), product_patch_id: 'p', status: 'failed', findings: 1, raised_by: 'r1' },
-        },
       },
       {
         label: 'approval blocked',
@@ -358,6 +351,8 @@ describe('Shape 3: carry rewrite and voided/abandoned/stopped/blocked removal', 
       expect(sync.footer, c.label).toBeNull();
       expect(hasReceiptFooter(sync.body), c.label).toBe(false);
     }
+    const failedTargeted = { ...FULL_MULTI_MODEL, review_targeted: { classes: ['auth'], rules: 'r', brief_sha: 'a'.repeat(40), product_patch_id: 'p', status: 'failed', findings: 1, raised_by: 'r1' } };
+    expect(isReceiptBlocked(failedTargeted as unknown as ShipReceipt), 'an older receipt whose removed targeted reader failed').toBeNull();
   });
 
   test('an earlier voided run with a different run id does not block a fresh replacement receipt, and a stop on an older commit does not block a new commit', () => {

@@ -67,7 +67,7 @@ describe('advisory review-convergence and rethink guidance contract', () => {
 
   test('generated review/SKILL.md, ship/SKILL.md, and capy/skill/gstack/factory.md carry advisory pointers', () => {
     const reviewFlat = readFlat('review/SKILL.md');
-    expect(reviewFlat).toContain('`references/blocker-gate.md`(converge/rethink)');
+    expect(reviewFlat).toContain('`references/blocker-gate.md` for a borderline call');
     expect(reviewFlat).toContain('Local tests pass: open PR, /gstack-ship once on CI/PR; no pre-PR multi-role loops.');
     expect(reviewFlat).toContain('no nits');
 
@@ -98,7 +98,7 @@ describe('advisory review-convergence and rethink guidance contract', () => {
       expect(shipCodex).toContain('docs/review-policy.md');
 
       const reviewCodex = fs.readFileSync(path.join(tmpDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8').replace(/\s+/g, ' ');
-      expect(reviewCodex).toContain('`references/blocker-gate.md`(converge/rethink)');
+      expect(reviewCodex).toContain('`references/blocker-gate.md` for a borderline call');
       const blockerCodex = fs.readFileSync(path.join(tmpDir, '.agents/skills/gstack-review/references/blocker-gate.md'), 'utf8').replace(/\s+/g, ' ');
       expect(blockerCodex).toContain(CANONICAL_WORDING);
       expect(validateAdvisoryContract(blockerCodex)).toEqual([]);

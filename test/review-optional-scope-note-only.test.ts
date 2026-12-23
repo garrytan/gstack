@@ -234,14 +234,11 @@ describe('optional nits and advisory suggestions stay note-only while real defec
     expect(fullWorkflow).not.toContain('ASK-only in Fix-First');
     expect(fullWorkflow).not.toContain('`advisory:true` is ASK-only');
 
-    expect(reviewArmy).toContain('Show them separately as note-only');
     expect(reviewArmy).not.toContain('ASK-only');
 
-    expect(shipArmy).toContain('Show them separately as note-only');
     expect(shipArmy).toContain('Never auto-edit or open an interactive ASK for `scope: note` items');
     expect(shipArmy).not.toContain('ASK-only');
 
-    expect(reviewSkill).toContain('note-only/no edit/ASK');
     expect(reviewSkill).not.toContain('ASK-only');
   });
 

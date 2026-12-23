@@ -1,5 +1,5 @@
 /**
- * Value: protects=rendered stateful-testing guidance across plan-eng-review, review, test-audit, and QM edition, plus executable red/green proof of the four fault classes; fails_when=a rendered consumer skill drops/weakens a clause or any named fault class fails to reproduce RED on broken and GREEN on fixed; why_new=first deterministic consumer-path and virtual-time reference-model proof suite; seam=none; no_claim=Part 2 exercises a self-contained keyless virtual-time lease model (no production library callers) as an executable worked proof of the four fault classes, trace minimization, and repeat-switch rule
+ * Value: protects=rendered stateful-testing guidance across plan-eng-review, test-audit, and QM edition, plus executable red/green proof of the four fault classes; fails_when=a rendered consumer skill drops/weakens a clause or any named fault class fails to reproduce RED on broken and GREEN on fixed; why_new=first deterministic consumer-path and virtual-time reference-model proof suite; seam=none; no_claim=Part 2 exercises a self-contained keyless virtual-time lease model (no production library callers) as an executable worked proof of the four fault classes, trace minimization, and repeat-switch rule
  *
  * Executable keyless proof for shared stateful engineering/testing skill guidance:
  *   1. Rendered consumer-path verification scoped strictly to the stateful guidance
@@ -86,17 +86,12 @@ describe('rendered consumer-path stateful testing guidance', () => {
     if (renderedCodexDir) fs.rmSync(renderedCodexDir, { recursive: true, force: true });
   });
 
-  test('plan-eng-review, review, test-audit, and QM edition render all clauses inside the stateful section itself', () => {
+  test('plan-eng-review, test-audit, and QM edition render all clauses inside the stateful section itself', () => {
     const templateRefs: Array<{ label: string; file: string; placeholder: string }> = [
       {
         label: 'plan-eng-review template',
         file: path.join(ROOT, 'plan-eng-review/sections/review-sections.md.tmpl'),
         placeholder: '{{FLOW_AUDIT:plan}}',
-      },
-      {
-        label: 'review template',
-        file: path.join(ROOT, 'review/sections/full-workflow.md.tmpl'),
-        placeholder: '{{FLOW_AUDIT:review-full}}',
       },
       {
         label: 'test-audit template',
@@ -125,16 +120,6 @@ describe('rendered consumer-path stateful testing guidance', () => {
         marker: '**Stateful systems (advisory — no new gate):**',
       },
       {
-        label: 'review Claude',
-        file: path.join(ROOT, 'review/sections/full-workflow.md'),
-        marker: '**Stateful changes (advisory — no new gate):**',
-      },
-      {
-        label: 'review Codex',
-        file: path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md'),
-        marker: '**Stateful changes (advisory — no new gate):**',
-      },
-      {
         label: 'test-audit Claude',
         file: path.join(ROOT, 'test-audit/SKILL.md'),
         marker: '## Stateful test guidance (advisory — no new gate)',
@@ -156,15 +141,12 @@ describe('rendered consumer-path stateful testing guidance', () => {
     }
   });
 
-  test('review keeps read-only posture in Step 4 and reinforces switch-on-first-repeat in Step 5d', () => {
+  test('review switches to a reference model on the first repeat in Step 5d', () => {
     for (const file of [
       path.join(ROOT, 'review/sections/full-workflow.md'),
       path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md'),
     ]) {
       const content = readText(file);
-      const step4Stateful = extractStatefulSection(content, '**Stateful changes (advisory — no new gate):**');
-      expect(step4Stateful).toMatch(/Wait for Step 5d approval before writing tests/i);
-
       const step5d = content.slice(content.indexOf('### Step 5d: Apply user-approved fixes')).replace(/\s+/g, ' ');
       expect(step5d).toMatch(
         /first repeat failure class \(the same invariant failing again after a fix\), stop spot fixes and switch to comparing against a small independent reference model/i,

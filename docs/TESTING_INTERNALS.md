@@ -1941,8 +1941,8 @@ the task's project: `hike-booking-*`, `notes-api-*`, `receipts-*`);
 `test/skill-e2e-deploy.test.ts`
 runs the /benchmark case in `skill-e2e-benchmark-*`, a root that carries a listed
 word; `test/skill-e2e-test-value.test.ts` creates `skill-e2e-<id>-*` roots as the
-candidate's working directory, and two of its ids (`review-test-value`,
-`test-audit-report-only`) carry the word `test`; and `test/skill-e2e-health.test.ts`
+candidate's working directory, and one of its ids
+(`test-audit-report-only`) carries the word `test`; and `test/skill-e2e-health.test.ts`
 creates `gstack-health-eval-*`. That list comes from a scan of the `mkdtemp`
 prefixes in the e2e tests, not from a proof that no other root carries a listed
 word. The audit matched whole

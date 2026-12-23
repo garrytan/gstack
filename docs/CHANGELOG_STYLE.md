@@ -74,8 +74,8 @@ the user gets; the path to that system is invisible to them.
 **When to write the CHANGELOG entry:**
 - At `/gstack-ship` time (Step 13), not during development or mid-branch.
 - The entry covers ALL commits on this branch vs the base branch.
-- `/gstack-ship` lints the fragment with `bin/gstack-prose-lint changelog.d/<branch-slug>.md --gate`.
-  Rewrite each `PROSE:` line it names ([docs/troubleshooting.md](troubleshooting.md#prose-lint-found)).
+- `/gstack-ship` lints the fragment with `bin/gstack-prose-lint changelog.d/<branch-slug>.md`,
+  which only warns. Rewrite each `PROSE:` line it names once ([docs/troubleshooting.md](troubleshooting.md#prose-lint-found)).
 - Never fold new work into a CHANGELOG.md section that already landed on main.
   New work goes in this branch's fragment, and the merge stamp gives it its own
   section at the next version.

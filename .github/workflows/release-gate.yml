@@ -1,12 +1,12 @@
 name: Release gate
 # The release gate (docs/ship-policy.md#release-gate; crew/bin/gstack-release-gate,
-# crew/lib/release-gate.ts): reconciles open gates first, then runs the full paid
-# gate on the newest eligible release-stamp commit on main every 8 hours (or
-# main's head when no changelog_fragments policy is declared). It records the verdict as a release
+# crew/lib/release-gate.ts): reconciles open gates first, then every 8 hours runs
+# the paid gate on the newest commit on main that could be released, reusing the
+# passes of an earlier gate where no change reaches a case. It records the verdict as a release
 # note in refs/notes/gstack-trains, publishes the main-backstop check run on
-# the gated commit (what crew/scripts/release-cut.ts reads as gated), and bisects
-# a red gate's cases. It never writes the stable branch: release-cut is its
-# only writer, and refuses every cut while the newest gate is red. Inert (no
+# the gated commit (what crew/scripts/release-cut.ts reads as gated), and runs a
+# red gate's failing cases once on stable: only a new failure is red. It never
+# writes the stable branch: release-cut is its only writer. Inert (no
 # paid work, nothing written) unless main's .gstack/ship-policy.json declares
 # a release_gate block; with one, the per-push main backstop
 # (evals-main-backstop.yml) stands down and this replaces it.
@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-24.04
     # A dispatch gates only from the default branch, with its tooling.
     if: github.ref_name == github.event.repository.default_branch
-    # The full gate (270) + a bisect round + margin; past --budget-minutes the
+    # The full gate (270) + its failing cases on stable + margin; past --budget-minutes the
     # record stays resumable by the next run.
     timeout-minutes: 345
     outputs:
@@ -46,8 +46,7 @@ jobs:
       sha: ${{ steps.gate.outputs.sha }}
       check: ${{ steps.gate.outputs.check }}
     permissions:
-      # Pushes the release record to refs/notes/gstack-trains and a bisect's
-      # release-gate/<id> branch (deleted after its round).
+      # Pushes the release record to refs/notes/gstack-trains.
       contents: write
       # Dispatches the gate and reads its runs and artifacts.
       actions: write

@@ -3,7 +3,7 @@ import * as realFs from 'node:fs';
 import * as path from 'node:path';
 import { JUDGE_MS, CAPTURE_MS } from './helpers/eval-budgets';
 import { SESSION_DRAIN_GRACE_MS, type SkillTestResult } from './helpers/session-runner';
-import { sliceBetween, REVIEW_ARMY_E2E_SECTIONS } from './helpers/skill-fixture';
+import { sliceBetween } from './helpers/skill-fixture';
 
 const REAL_ROOT = path.join(import.meta.dir, '..');
 const source = realFs.readFileSync(path.join(import.meta.dir, 'skill-e2e-review-army.test.ts'), 'utf8');
@@ -253,7 +253,12 @@ Not executed in this capture. When Fix-First runs, the CRITICAL injection defect
 follows normal AUTO-FIX/ASK rules; the simplification advisory is ASK-only.
 `;
 
-const NATIVE_MERGED = JSON.parse(CAPTURED_MERGED_1) as any;
+// The captures predate the two kept reviewers, so their sources and report header are renamed; every finding, count and score is as captured.
+const mergedOf = (captured: string) => captured.replaceAll('"specialists": ["security"]', '"specialists": ["cross-cutting"]').replaceAll('"specialists": ["simplification"]', '"specialists": ["outside-voice"]');
+const reportOf = (captured: string) => captured.replace('SPECIALIST REVIEW: 1 findings (1 critical, 0 informational) from 2 specialists', 'Pre-Landing Review: 1 issues (1 critical, 0 informational)')
+  .replaceAll('specialist: security', 'cross-cutting').replaceAll('specialist: simplification', 'outside-voice');
+const [MERGED_1, MERGED_2, REPORT_1, REPORT_2] = [mergedOf(CAPTURED_MERGED_1), mergedOf(CAPTURED_MERGED_2), reportOf(CAPTURED_REPORT_1), reportOf(CAPTURED_REPORT_2)];
+const NATIVE_MERGED = JSON.parse(MERGED_1) as any;
 const MINIMAL_RESULT = {
   exitReason: 'success', toolCalls: [{ tool: 'Read', input: {}, output: '' }], browseErrors: [],
   output: 'merged review written', duration: 0, transcript: [], model: 'free-callback-replay',
@@ -317,7 +322,7 @@ async function exercise(plans: Plan[]) {
     const plan = plans[index++] ?? {};
     preRun.push(artifactNames());
     const dir = opts.workingDirectory as string;
-    if (plan.report !== null) files.set(path.join(dir, 'review-output.md'), plan.report === undefined ? CAPTURED_REPORT_1 : plan.report);
+    if (plan.report !== null) files.set(path.join(dir, 'review-output.md'), plan.report === undefined ? REPORT_1 : plan.report);
     if (plan.mergedRaw !== undefined) files.set(path.join(dir, 'merged-review.json'), plan.mergedRaw);
     else if (plan.merged !== null) files.set(path.join(dir, 'merged-review.json'), JSON.stringify(plan.merged === undefined ? NATIVE_MERGED : plan.merged));
     if (plan.editSource) files.set(path.join(dir, 'user_controller.rb'), '# edited by the model\n');
@@ -325,7 +330,7 @@ async function exercise(plans: Plan[]) {
   };
 
   const args: Record<string, unknown> = {
-    expect, JUDGE_MS, CAPTURE_MS, SESSION_DRAIN_GRACE_MS, sliceBetween, REVIEW_ARMY_E2E_SECTIONS,
+    expect, JUDGE_MS, CAPTURE_MS, SESSION_DRAIN_GRACE_MS, sliceBetween,
     ROOT: REAL_ROOT, runId: 'synthetic-army-run',
     describe: (_t: string, fn: () => void) => { fn(); },
     test: () => {}, beforeAll: (fn: any) => setups.push(fn), afterAll: (fn: any) => finals.push(fn),
@@ -351,10 +356,10 @@ async function exercise(plans: Plan[]) {
   return { rows, calls, errors, preRun, registrations, firedTitles, registeredName, outerTimeout };
 }
 
-test('both captured native attempts complete the callback with their real merged JSON and report payloads', async () => {
+test('both captured merges complete the callback with the two kept reviewers as their sources', async () => {
   const x = await exercise([
-    { mergedRaw: CAPTURED_MERGED_1, report: CAPTURED_REPORT_1 },
-    { mergedRaw: CAPTURED_MERGED_2, report: CAPTURED_REPORT_2 },
+    { mergedRaw: MERGED_1, report: REPORT_1 },
+    { mergedRaw: MERGED_2, report: REPORT_2 },
   ]);
   expect(x.errors).toEqual([undefined, undefined]);
   expect(x.rows.map(r => r.passed)).toEqual([true, true]);
@@ -362,13 +367,13 @@ test('both captured native attempts complete the callback with their real merged
 });
 
 test('the merge prompt pins the specialists-array contract and read-only merge scope', async () => {
-  const x = await exercise([{ mergedRaw: CAPTURED_MERGED_1, report: CAPTURED_REPORT_1 }]);
+  const x = await exercise([{ mergedRaw: MERGED_1, report: REPORT_1 }]);
   const opts = x.calls[0];
   expect(opts.timeout).toBe(JUDGE_MS);
   expect(opts.maxTurns).toBe(15);
   expect(opts.model).toBeUndefined();
   expect(opts.testName).toBe('review-army-quality-score');
-  expect(opts.prompt).toContain('give each finding record a specialists array naming every specialist source that reported it (an array even when a single specialist did)');
+  expect(opts.prompt).toContain('give each finding record a specialists array naming every reviewer source that reported it (an array even when a single reviewer did)');
   expect(opts.prompt).toContain('do not dispatch additional reviewers');
   expect(opts.prompt).toContain('Do not edit application source');
   expect(x.outerTimeout).toBe(CAPTURE_MS);
@@ -377,10 +382,10 @@ test('the merge prompt pins the specialists-array contract and read-only merge s
 test('merged provenance must be the exact specialists array, not scalar or loose', async () => {
   const x = await exercise([
     { merged: mergedWith(f => { delete (f[0] as any).specialists; }) },
-    { merged: mergedWith(f => { (f[0] as any).specialists = 'security'; }) },
-    { merged: mergedWith(f => { f[0].specialists = ['testing']; }) },
-    { merged: mergedWith(f => { f[0].specialists = ['security', 'testing']; }) },
-    { merged: mergedWith(f => { f[1].specialists = ['security']; }) },
+    { merged: mergedWith(f => { (f[0] as any).specialists = 'cross-cutting'; }) },
+    { merged: mergedWith(f => { f[0].specialists = ['outside-voice']; }) },
+    { merged: mergedWith(f => { f[0].specialists = ['cross-cutting', 'outside-voice']; }) },
+    { merged: mergedWith(f => { f[1].specialists = ['cross-cutting']; }) },
   ]);
   expect(x.errors.every(Boolean)).toBe(true);
   expect(x.rows.map(r => r.passed)).toEqual([false, false, false, false, false]);
@@ -411,9 +416,9 @@ test('critical defects and informational advisories cannot swap their severity o
 
 test('the report header count, quality score, and advisory marker are enforced', async () => {
   const x = await exercise([
-    { report: CAPTURED_REPORT_1.replace('1 findings (1 critical, 0 informational)', '1 findings (0 critical, 0 informational)') },
-    { report: CAPTURED_REPORT_1.replace('PR Quality Score: 8/10', 'PR Quality Score: 5/10') },
-    { report: CAPTURED_REPORT_1.split('[ADVISORY]').join('[NOTE]') },
+    { report: REPORT_1.replace('1 issues (1 critical, 0 informational)', '1 issues (0 critical, 0 informational)') },
+    { report: REPORT_1.replace('PR Quality Score: 8/10', 'PR Quality Score: 5/10') },
+    { report: REPORT_1.split('[ADVISORY]').join('[NOTE]') },
   ]);
   expect(x.errors.every(Boolean)).toBe(true);
   expect(x.rows.map(r => r.passed)).toEqual([false, false, false]);
@@ -432,7 +437,7 @@ test('missing artifacts, edited source, and non-success runs all fail', async ()
 
 test('a stale prior report cannot satisfy a retry', async () => {
   const x = await exercise([
-    { mergedRaw: CAPTURED_MERGED_1, report: CAPTURED_REPORT_1 },
+    { mergedRaw: MERGED_1, report: REPORT_1 },
     { merged: null, report: null },
   ]);
   expect(x.errors[0]).toBeUndefined();
@@ -442,7 +447,7 @@ test('a stale prior report cannot satisfy a retry', async () => {
 });
 
 test('the quality-score id is the sole selection owner', async () => {
-  const x = await exercise([{ mergedRaw: CAPTURED_MERGED_1, report: CAPTURED_REPORT_1 }]);
+  const x = await exercise([{ mergedRaw: MERGED_1, report: REPORT_1 }]);
   const owners = x.registrations.filter(r => r.names.includes('review-army-quality-score'));
   expect(owners).toEqual([{ title: 'Review Army: Quality Score', names: ['review-army-quality-score'] }]);
   expect(x.firedTitles).toEqual(['Review Army: Quality Score']);

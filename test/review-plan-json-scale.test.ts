@@ -159,10 +159,10 @@ describe('lib/review-plan-json 258k-path compaction scale', () => {
 });
 
 describe.skipIf(process.platform === 'win32')('gstack-review-plan --json, --json-out, dispatch, and preflight on 10k excluded files', () => {
-  // Value: protects=end-to-end --json omits 10k excluded paths while preserving kept code, risk/targeted classes, exact counts,
+  // Value: protects=end-to-end --json omits 10k excluded paths while preserving kept code, risk classes, exact counts,
   //   --json-out file output from subdirectories, review-dispatch pass, and ship-preflight RUNTIME_LINES;
-  //   fails_when=excluded paths inflate --json or kept files lose risk/targeted classification; seam=bin/gstack-review-plan + dispatch + preflight
-  test('omits 10,000 excluded deleted paths from --json while preserving kept files, risk/targeted signals, and caller compatibility', () => {
+  //   fails_when=excluded paths inflate --json or kept files lose risk classification; seam=bin/gstack-review-plan + dispatch + preflight
+  test('omits 10,000 excluded deleted paths from --json while preserving kept files, risk signals, and caller compatibility', () => {
     const EXCLUDED = 10_000;
     const { dir, env } = makeScaleRepo(EXCLUDED, true);
 
@@ -193,7 +193,6 @@ describe.skipIf(process.platform === 'win32')('gstack-review-plan --json, --json
     expect(j.review_exclude.excluded).toBe(EXCLUDED);
     expect(j.review_exclude.kept).toBe(2);
     expect(j.risk).toContain('money');
-    expect(j.targeted.classes).toContain('money');
     expect(j.class).toBe('gate');
     expect(j.depth).toBe('full');
 

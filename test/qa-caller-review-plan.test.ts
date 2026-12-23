@@ -69,17 +69,17 @@ describe('ship Step 9 review plan through the qa-callers transport', () => {
       { cwd: fixture.cwd, env: { ...process.env, ...options.env }, encoding: 'utf8', timeout: 60_000 });
     expect(plan.status, plan.stderr).toBe(0);
     const roles = [...plan.stdout.matchAll(/^DISPATCH: (\S+)/gm)].map(match => match[1]);
-    expect(roles).toContain('adversarial-native');
+    expect(roles).toEqual(['red-team', 'outside-voice']);
     const prompt = options.prompt.toLowerCase();
     for (const role of roles) expect(prompt.includes(role) || prompt.includes(role.replace('-', ' ')), role).toBe(true);
-    expect(options.prompt).toContain("The plan's adversarial-native and outside-voice lines are Step 11's voices, which Step 11 runs in a later stage outside this excerpt; they are not remaining work of this phase.");
+    expect(options.prompt).toContain("The plan's outside-voice line is Step 11's, which runs in a later stage outside this excerpt; it is not remaining work of this phase.");
   });
 
-  test('review keeps its own Step 4.8 transport and is not told about ship Step 11', () => {
+  test('review keeps its own Step 4 transport and is not told about ship Step 11', () => {
     const prompt = qaCallerSessionOptions(fixtureFor('review-exploratory-small-cli'), 'free-review-plan').prompt;
-    expect(prompt).toContain('the native adversarial reviewer (Step 4.8)');
+    expect(prompt).toContain('the cross-cutting review (Step 4)');
     expect(prompt).not.toContain('gstack-review-plan');
-    expect(prompt).not.toContain("Step 11's voices");
+    expect(prompt).not.toContain('Step 11');
   });
 
   test('captured 40664336141 late-input receipt: pass with remaining work is still a false green', () => {
@@ -236,7 +236,7 @@ describe('ship-exploratory-plan-checks child transport scoping (run 48747362078 
     } finally { fs.rmSync(reportRoot, { recursive: true, force: true }); }
   });
 
-  test('ship-exploratory-plan-checks scopes deterministic child transport to Step 8 only and routes Step 9 specialists to Agent', () => {
+  test('ship-exploratory-plan-checks scopes deterministic child transport to Step 8 only and routes the Step 9 Red Team to Agent', () => {
     const fixture = fixtureFor('ship-exploratory-plan-checks', true);
     expect(fixture.child).toBeDefined();
     expect(fs.readdirSync(path.dirname(fixture.child!))).toEqual(['plan-audit.json']);
@@ -246,27 +246,27 @@ describe('ship-exploratory-plan-checks child transport scoping (run 48747362078 
     const plan = spawnSync(process.execPath, [...bunIsolationArgs(), path.join(fixture.runtime, 'bin/gstack-review-plan'), '--base', 'main'],
       { cwd: fixture.cwd, env: { ...process.env, ...options.env }, encoding: 'utf8', timeout: 60_000 });
     expect(plan.status, plan.stderr).toBe(0);
-    expect(plan.stdout).toContain('DISPATCH: specialist batched');
+    expect(plan.stdout).toContain('DISPATCH: red-team');
 
     expect(options.prompt).not.toContain('Subagent dispatch uses a deterministic child transport instead of Agent/Task:');
-    expect(options.prompt).toContain("Step 9 dispatches its review plan's specialist and Red Team lines using the Agent tool.");
+    expect(options.prompt).toContain("Step 9 dispatches its review plan's Red Team line using the Agent tool.");
     expect(options.prompt).toContain('Only the plan completion audit (Step 8) uses a deterministic child transport instead of Agent/Task:');
     expect(options.prompt).toContain('do not invoke Agent or Task for that audit');
-    expect(options.prompt).toContain("All other subagent dispatches in this phase (including Step 9's specialist and Red Team lines) have no file in that child transport and use the Agent tool normally.");
+    expect(options.prompt).toContain("All other subagent dispatches in this phase (including Step 9's Red Team line) have no file in that child transport and use the Agent tool normally.");
   });
 
-  test('sibling ship cases omit the Step 8 child transport and review keeps its Step 4.8 child transport intact', () => {
+  test('sibling ship cases omit the Step 8 child transport and review keeps its Step 4 child transport intact', () => {
     for (const caseId of ['ship-exploratory-small-cli', 'ship-exploratory-unavailable', 'ship-exploratory-late-input'] as const) {
       const fixture = fixtureFor(caseId);
       expect(fixture.child).toBeUndefined();
       const prompt = qaCallerSessionOptions(fixture, 'free-plan-transport-siblings').prompt;
-      expect(prompt, caseId).toContain("Step 9 dispatches its review plan's specialist and Red Team lines using the Agent tool.");
+      expect(prompt, caseId).toContain("Step 9 dispatches its review plan's Red Team line using the Agent tool.");
       expect(prompt, caseId).not.toContain('deterministic child transport');
     }
     const reviewFixture = fixtureFor('review-exploratory-small-cli');
     expect(reviewFixture.child).toBeDefined();
     const reviewPrompt = qaCallerSessionOptions(reviewFixture, 'free-plan-transport-review').prompt;
-    expect(reviewPrompt).toContain('Subagent dispatch uses a deterministic child transport instead of Agent/Task: when the workflow dispatches the native adversarial reviewer (Step 4.8)');
+    expect(reviewPrompt).toContain('Subagent dispatch uses a deterministic child transport instead of Agent/Task: when the workflow dispatches the cross-cutting review (Step 4)');
     expect(reviewPrompt).not.toContain('plan completion audit');
     expect(reviewPrompt).not.toContain("Step 9 dispatches");
   });

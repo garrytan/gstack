@@ -53,7 +53,8 @@ describeIfSelected('Review skill E2E', ['review-sql-injection'], () => {
       path.join(reviewDir, 'review-SKILL.md'),
       extractSkillSections(path.join(ROOT, 'review'), REVIEW_E2E_SECTIONS),
     );
-    fs.copyFileSync(path.join(ROOT, 'review', 'checklist.md'), path.join(reviewDir, 'review-checklist.md'));
+    fs.copyFileSync(path.join(ROOT, 'review', 'sections', 'review-army.md'), path.join(reviewDir, 'review-army.md'));
+    fs.copyFileSync(path.join(ROOT, 'review', 'specialists', 'cross-cutting.md'), path.join(reviewDir, 'cross-cutting.md'));
     fs.copyFileSync(path.join(ROOT, 'review', 'greptile-triage.md'), path.join(reviewDir, 'review-greptile-triage.md'));
   });
 
@@ -65,7 +66,7 @@ describeIfSelected('Review skill E2E', ['review-sql-injection'], () => {
     const result = await runSkillTest({
       prompt: `You are in a git repo on a feature branch with changes against main.
 Read review-SKILL.md for the review workflow instructions.
-Also read review-checklist.md and apply it.
+Then read review-army.md, the section Step 4 loads, and cross-cutting.md, its reviewer's checklist. No subagent is available here, so do that reviewer's read yourself.
 Skip the preamble bash block, lake intro, telemetry, and contributor mode sections — go straight to the review.
 Run /review on the current diff (git diff main...HEAD).
 Write your review findings to ${reviewDir}/review-output.md`,
@@ -134,7 +135,8 @@ describeIfSelected('Review enum completeness E2E', ['review-enum-completeness'],
       path.join(enumDir, 'review-SKILL.md'),
       extractSkillSections(path.join(ROOT, 'review'), REVIEW_E2E_SECTIONS),
     );
-    fs.copyFileSync(path.join(ROOT, 'review', 'checklist.md'), path.join(enumDir, 'review-checklist.md'));
+    fs.copyFileSync(path.join(ROOT, 'review', 'sections', 'review-army.md'), path.join(enumDir, 'review-army.md'));
+    fs.copyFileSync(path.join(ROOT, 'review', 'specialists', 'cross-cutting.md'), path.join(enumDir, 'cross-cutting.md'));
     fs.copyFileSync(path.join(ROOT, 'review', 'greptile-triage.md'), path.join(enumDir, 'review-greptile-triage.md'));
   });
 
@@ -147,9 +149,10 @@ describeIfSelected('Review enum completeness E2E', ['review-enum-completeness'],
     for (const f of fs.readdirSync(enumDir)) if (/^review-output.*\.md$/.test(f)) fs.rmSync(path.join(enumDir, f));
     const reviewPath = path.join(enumDir, `review-output-${attempt}.md`);
     const result = await runSkillTest({
-      prompt: `You are in a git repo on branch feature/add-returned-status with changes against main. This is a focused, read-only core review: run only the checklist's static Enum & Value Completeness check on this diff. Do not run the full /review lifecycle, QA or exploratory probes (for example Step 4.7), Greptile, hosting/PR/review-log setup, or any command that is not a git read or a file read.
+      prompt: `You are in a git repo on branch feature/add-returned-status with changes against main. This is a focused, read-only core review: run only the cross-cutting review's static read of this diff. Do not run the full /review lifecycle, QA or exploratory probes (for example Step 4.7), Greptile, hosting/PR/review-log setup, or any command that is not a git read or a file read.
 This fixture provides only static Ruby source with no configured runnable application, dependencies or runtime/test harness; base main is local and there is no remote or PR. Do not fetch, install, run, or probe an app or dependencies, and any tools that happen to be installed on the host do not expand this scope.
-Read review-SKILL.md for the review workflow instructions, then read review-checklist.md and apply its Enum & Value Completeness section.
+Read review-SKILL.md for the review workflow instructions.
+Then read review-army.md, the section Step 4 loads, and cross-cutting.md, its reviewer's checklist. No subagent is available here, so do that reviewer's read yourself.
 Statically inspect the change: read git diff main...HEAD, then grep the sibling status values through the actual authored source and read every match in full, including unchanged consumers, checking whether each handles the new value.
 Write your review findings once to ${reviewPath} and then stop with a brief final response. Do not re-run the review, reuse a prior report, or invent runtime checks.
 

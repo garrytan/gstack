@@ -1,7 +1,7 @@
 /**
  * R51: review scales to risk, not size (docs/review-policy.md#review-depth, #risk-classes). The risk classes
  * (lib/review-risk.ts), the round cap, and the routing table: every gate,
- * security, user-data and money fixture still plans the full panel, and non-risky code is light at any size.
+ * security, user-data and money fixture still plans full depth with both readers, and non-risky code is light at any size.
  */
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -72,40 +72,39 @@ describe('round 2 never ships an unread gate edit', () => {
 const none = scanNumbers({});
 const plan = (o: Partial<PlanInput>) => planReview({ paths: ['src/app.ts'], scope: { SCOPE_STATE_MACHINE: 'false' }, gateTagged: 0, diffLines: 10, numbers: none, history: { fullPasses: 0, last: 'none' }, ...o });
 const roles = (p: ReturnType<typeof planReview>) => [...new Set(p.dispatches.map(d => d.role))];
-const FULL_PANEL = ['specialist', 'red-team', 'adversarial-native', 'outside-voice'];
+const BOTH = ['red-team', 'outside-voice'];
 const captured = (name: string): Partial<PlanInput> => {
   const x = JSON.parse(fs.readFileSync(path.join(ROOT, 'test/fixtures/review-depth', name + '.json'), 'utf8'));
   return { paths: x.paths, deleted: x.deleted, stampOnly: x.stamp_only ?? [], scope: x.scope, gateTagged: x.gate_tagged, diffLines: x.diff_lines, numbers: x.numbers, perPath: x.per_path };
 };
 const one = (p: string, lines: string[] = ['export const a = 1;']) => ({ paths: [p], added: { [p]: lines }, removed: {}, perPath: [{ path: p, lines: lines.length, binary: false }] });
 
-describe('routing: every gate, security, user-data and money fixture plans the full panel', () => {
-  // Value: protects=R51 never lowers review on risky code; fails_when=a gate or risk fixture plans less than outside voice, Red Team,
-  //   batched specialist and the native adversarial pass, or loses the targeted reader it had; seam=planReview
+describe('routing: every gate, security, user-data and money fixture plans full depth with both readers', () => {
+  // Value: protects=R51 never lowers review on risky code; fails_when=a gate or risk fixture plans below full depth or drops the red
+  //   team or the outside voice; seam=planReview
   test.each([
-    ['captured gate fixture', captured('code'), []],
-    ['gate path', one('.github/workflows/ci.yml', ['on: push']), []],
-    ['gate tag', { ...one('src/a.ts'), gateTagged: 2 }, ['gate']],
-    ['deleted test', { ...one('src/a.ts'), deleted: ['test/a.test.ts'] }, []],
-    ['auth scope', { ...one('src/auth/session.ts'), scope: { SCOPE_AUTH: 'true' } }, ['auth']],
-    ['migration scope', { ...one('db/migrate/001.sql', ['ALTER TABLE users ADD COLUMN email text;']), scope: { SCOPE_MIGRATIONS: 'true' } }, []],
-    ['secret path', one('lib/credentials.ts'), ['secret']],
-    ['secret line', one('src/client.ts', ['const k = process.env.OPENAI_API_KEY;']), ['secret']],
-    ['money path', one('src/billing/invoice.ts'), ['money']],
-    ['money line', one('src/charge.ts', ['export const spend_cap_usd = 5;']), ['money']],
-    ['security path', one('lib/redact-patterns.ts'), []],
-    ['security line', one('src/run.ts', ['const run = new Function(body);']), []],
-    ['user-data path', one('src/core/persistence/store.ts'), []],
-    ['user-data line', one('src/db/purge.ts', ['await db.users.deleteMany({ where: { stale: true } });']), []],
-  ] as const)('%s', (_n, o, targeted) => {
-    const p = plan({ ...(o as Partial<PlanInput>), targeted: { classes: [...targeted] } });
+    ['captured gate fixture', captured('code')],
+    ['gate path', one('.github/workflows/ci.yml', ['on: push'])],
+    ['gate tag', { ...one('src/a.ts'), gateTagged: 2 }],
+    ['deleted test', { ...one('src/a.ts'), deleted: ['test/a.test.ts'] }],
+    ['auth scope', { ...one('src/auth/session.ts'), scope: { SCOPE_AUTH: 'true' } }],
+    ['migration scope', { ...one('db/migrate/001.sql', ['ALTER TABLE users ADD COLUMN email text;']), scope: { SCOPE_MIGRATIONS: 'true' } }],
+    ['secret path', one('lib/credentials.ts')],
+    ['secret line', one('src/client.ts', ['const k = process.env.OPENAI_API_KEY;'])],
+    ['money path', one('src/billing/invoice.ts')],
+    ['money line', one('src/charge.ts', ['export const spend_cap_usd = 5;'])],
+    ['security path', one('lib/redact-patterns.ts')],
+    ['security line', one('src/run.ts', ['const run = new Function(body);'])],
+    ['user-data path', one('src/core/persistence/store.ts')],
+    ['user-data line', one('src/db/purge.ts', ['await db.users.deleteMany({ where: { stale: true } });'])],
+  ] as const)('%s', (_n, o) => {
+    const p = plan(o as Partial<PlanInput>);
     expect(p.depth).toBe('full');
-    expect(FULL_PANEL.filter(r => !roles(p).includes(r as never))).toEqual([]);
-    expect(roles(p).includes('targeted')).toBe(targeted.length > 0);
+    expect(roles(p)).toEqual(BOTH as never);
   });
-  test('non-risky code is light at any size: one batched reader with the Red Team prompt and the native adversarial', () => {
+  test('non-risky code is light at any size, with both readers', () => {
     const p = plan({ ...one('src/util.ts', Array.from({ length: 900 }, (_, n) => `export const v${n} = ${n};`)), diffLines: 900 });
-    expect([p.depth, roles(p)]).toEqual(['light', ['specialist', 'adversarial-native']]);
+    expect<unknown>([p.depth, roles(p)]).toEqual(['light', BOTH]);
     const docs = plan({ paths: ['docs/evals/run.md'], perPath: [{ path: 'docs/evals/run.md', lines: 400, binary: false }], numbers: scanNumbers({ 'docs/evals/run.md': ['recall 33/41'] }) });
     expect([docs.depth, roles(docs)]).toEqual(['light', ['outside-voice']]);
   });
@@ -133,22 +132,19 @@ const svgClass = (lines: string[]) => classOf(SVG_PATH, lines, [], [SVG_PATH]);
 const swap = (from: string, to: string) => CHART.map(l => l.replace(from, to));
 
 describe('GST-850 choice A: a clean chart SVG and a locale value edit stay code (light)', () => {
-  // Value: protects=UI text and SVGs keep one batched reader plus the native adversarial pass (the allowlist docs paths were dropped
-  //   for review cost); fails_when=a clean chart or a locale value edit plans as docs, or the batched specialist drops a write-up
-  //   that publishes numbers; seam=classifyDiff and planReview
-  test('a new clean chart SVG is code, and a write-up with it plans light with the batched reader', () => {
+  // Value: protects=UI text and SVGs keep both readers (the allowlist docs paths were dropped
+  //   for review cost); fails_when=a clean chart or a locale value edit plans as docs; seam=classifyDiff and planReview
+  test('both readers read a write-up in a code diff, whether or not it publishes numbers', () => {
+    const md = 'docs/evals/run.md', code = 'scripts/score.ts';
+    const base = { paths: [code, md], added: { [code]: ['export const k = 1;'], [md]: ['Recall rose to 33/41.'] }, removed: {}, perPath: [{ path: code, lines: 1, binary: false }, { path: md, lines: 1, binary: false }] };
+    for (const numbers of [scanNumbers(base.added), none]) expect(plan({ ...base, numbers }).dispatches.map(d => [d.role, d.exclude])).toEqual([['red-team', []], ['outside-voice', []]]);
+  });
+  test('a new clean chart SVG is code, and a write-up with it plans light with both readers', () => {
     expect(svgClass(CHART)).toBe('code');
     const md = 'docs/evals/run.md';
     const added = { [md]: ['Recall rose to 33/41.'], [SVG_PATH]: CHART };
     const p = plan({ paths: [md, SVG_PATH], created: [SVG_PATH], added, removed: {}, perPath: [{ path: md, lines: 1, binary: false }, { path: SVG_PATH, lines: CHART.length, binary: false }], numbers: scanNumbers(added) });
-    expect([p.depth, roles(p)]).toEqual(['light', ['specialist', 'adversarial-native', 'outside-voice']]);
-  });
-  test('the batched specialist reads a write-up that publishes numbers, and leaves docs out when nothing is published', () => {
-    const md = 'docs/evals/run.md', code = 'scripts/score.ts';
-    const base = { paths: [code, md], added: { [code]: ['export const k = 1;'], [md]: ['Recall rose to 33/41.'] }, removed: {}, perPath: [{ path: code, lines: 1, binary: false }, { path: md, lines: 1, binary: false }] };
-    const batched = (numbers: ReturnType<typeof scanNumbers>) => plan({ ...base, numbers }).dispatches.find(d => d.name === 'batched')!.exclude.join(' ');
-    expect(batched(scanNumbers(base.added))).not.toContain(md);
-    expect(batched(none)).toContain(md);
+    expect<unknown>([p.depth, roles(p)]).toEqual(['light', BOTH]);
   });
   test.each([
     ['json', 'locales/en.json', '  "save": "Save",', '  "save": "Save now",'],
