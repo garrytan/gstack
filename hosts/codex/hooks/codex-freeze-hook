@@ -11,7 +11,7 @@ GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v 
 HERE="$(cd "$(dirname "$0")" && pwd -P)" || exit 0
 HERE_POSIX="$HERE"
 case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then HERE="$(cygpath -m "$HERE")"; fi ;; esac
-if GSTACK_HOOK_HOST=codex bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-freeze-hook.ts"; then
+if GSTACK_HOOK_HOST=codex bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-freeze-hook.ts"; then
   exit 0
 fi
 if [ -f "$HERE_POSIX/../../../bin/gstack-state-root.sh" ] && . "$HERE_POSIX/../../../bin/gstack-state-root.sh" 2>/dev/null; then

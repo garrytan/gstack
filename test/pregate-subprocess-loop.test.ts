@@ -691,7 +691,7 @@ describe('Mode C: advisory-only diff-guard.ts wiring (zero merge veto)', () => {
 describe('extensionless shebang CLI scripts, 3rd-party spawn packages, and higher-order loop helpers', () => {
   test('detects concurrent worker-pool subprocess spawns in extensionless bun/node shebang bin/* scripts (Mode A and Mode C)', () => {
     const binSrc = [
-      '#!/usr/bin/env -S bun --no-env-file --config=/dev/null',
+      '#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null',
       "import { spawnSync } from 'node:child_process';",
       'async function runTool(items: string[]) {',
       '  let idx = 0;',

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-factory-scorecard — one window of a repository's shipping numbers,
  * read from GitHub through gh: merged PRs (crew vs outside), lead time (created

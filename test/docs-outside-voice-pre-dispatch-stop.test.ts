@@ -71,7 +71,7 @@ function makeRepo(baseFiles: Record<string, string>, branchFiles: Record<string,
 }
 
 function runBin(bin: string, args: string[], cwd: string, env: Record<string, string | undefined>) {
-  return withRecordedReview({ env }, bin, args, {}, cwd, () => spawnSync('bun', ['--no-env-file', '--config=/dev/null', bin, ...args], {
+  return withRecordedReview({ env }, bin, args, {}, cwd, () => spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', bin, ...args], {
     cwd,
     env: env as Record<string, string>,
     encoding: 'utf8',

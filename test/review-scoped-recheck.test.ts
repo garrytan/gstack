@@ -110,7 +110,7 @@ function makeRepo(branch = 'feat/narrow-recheck') {
   const runPlan = (args: string[], extraEnv: Record<string, string | undefined> = {}) => {
     const mergedEnv = { ...env, ...extraEnv };
     for (const [k, v] of Object.entries(extraEnv)) if (v === undefined) delete mergedEnv[k];
-    return spawnSync('bun', ['--no-env-file', '--config=/dev/null', PLAN_BIN, ...args], {
+    return spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', PLAN_BIN, ...args], {
       cwd: dir, env: mergedEnv, encoding: 'utf8', timeout: 60_000,
     });
   };
@@ -118,13 +118,13 @@ function makeRepo(branch = 'feat/narrow-recheck') {
   const runDispatch = (args: string[], extraEnv: Record<string, string | undefined> = {}) => {
     const mergedEnv = { ...env, ...extraEnv };
     for (const [k, v] of Object.entries(extraEnv)) if (v === undefined) delete mergedEnv[k];
-    return spawnSync('bun', ['--no-env-file', '--config=/dev/null', DISPATCH_BIN, ...args], {
+    return spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', DISPATCH_BIN, ...args], {
       cwd: dir, env: mergedEnv, encoding: 'utf8', timeout: 60_000,
     });
   };
 
   const runApprovals = (args: string[]) =>
-    spawnSync('bun', ['--no-env-file', '--config=/dev/null', APPROVALS_BIN, ...args], {
+    spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', APPROVALS_BIN, ...args], {
       cwd: dir, env, encoding: 'utf8', timeout: 30_000,
     });
 

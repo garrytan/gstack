@@ -1350,7 +1350,7 @@ describe.skipIf(!HERMETIC)('aside-render: render() — mid-run fallback from Asi
   const replScriptRunner = (harnessBody: string): string => {
     const harness = path.join(tmp, `repl-harness-${harnessSeq++}.ts`);
     fs.writeFileSync(harness, `const script = process.argv[2];\n${harnessBody}\n`);
-    return `${JSON.stringify(process.execPath)} --no-env-file --config=/dev/null ${JSON.stringify(harness)} "$2"`;
+    return `${JSON.stringify(process.execPath)} --no-env-file --config=/dev/null --tsconfig-override=/dev/null ${JSON.stringify(harness)} "$2"`;
   };
 
   test('a vanished or private host bridge (openTab / _sendToTarget / private CDP) emits the nonce-authenticated signal → falls back to browse or returns NO_BROWSER', () => {
@@ -1589,7 +1589,7 @@ if (m) console.log('GSTACK_BRIDGE_UNAVAILABLE ' + m[1] + ' Error: Browser protoc
 console.log('[error] Error: Browser protocol methods are private.');`,
       );
       writeFakeAside(fakeAsideDir, {
-        repl: `${JSON.stringify(process.execPath)} --no-env-file --config=/dev/null ${JSON.stringify(replRunner)} "$2"`,
+        repl: `${JSON.stringify(process.execPath)} --no-env-file --config=/dev/null --tsconfig-override=/dev/null ${JSON.stringify(replRunner)} "$2"`,
       });
       const stageHtml = path.join(stage, 'doc.html');
       const stageSvg = path.join(stage, 'diagram.svg');
@@ -1605,7 +1605,7 @@ console.log('[error] Error: Browser protocol methods are private.');`,
       };
       const normal = spawnSync(
         process.execPath,
-        ['--no-env-file', '--config=/dev/null', '--preload', darwinPreload, path.join(stage, 'bin/gstack-render.ts'), stageHtml, '--pdf', path.join(stage, 'out.pdf')],
+        ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', '--preload', darwinPreload, path.join(stage, 'bin/gstack-render.ts'), stageHtml, '--pdf', path.join(stage, 'out.pdf')],
         { encoding: 'utf8', env, timeout: 30_000 },
       );
       expect(normal.status).toBe(1);
@@ -1615,7 +1615,7 @@ console.log('[error] Error: Browser protocol methods are private.');`,
 
       const verified = spawnSync(
         process.execPath,
-        ['--no-env-file', '--config=/dev/null', '--preload', darwinPreload, path.join(stage, 'bin/gstack-render.ts'), stageSvg, '--verify'],
+        ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', '--preload', darwinPreload, path.join(stage, 'bin/gstack-render.ts'), stageSvg, '--verify'],
         { encoding: 'utf8', env, timeout: 30_000 },
       );
       expect(verified.status).toBe(2);

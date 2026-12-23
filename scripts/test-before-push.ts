@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * test-before-push — run the free tests most likely to fail in CI, in about
  * ten minutes, so one push can carry every fix.

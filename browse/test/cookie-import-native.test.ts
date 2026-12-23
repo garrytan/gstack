@@ -95,7 +95,7 @@ describe('native-cookie production admission', () => {
   });
 
   test.skipIf(process.platform === 'win32')('qualification refuses non-Windows without issuing a receipt', () => {
-    const result = spawnSync(process.execPath, ['--no-env-file', '--no-install', '--config=/dev/null', path.resolve(import.meta.dir, 'cookie-import-native-qualification.ts'), root], {
+    const result = spawnSync(process.execPath, ['--no-env-file', '--no-install', '--config=/dev/null', '--tsconfig-override=/dev/null', path.resolve(import.meta.dir, 'cookie-import-native-qualification.ts'), root], {
       env: isolatedEnv(), encoding: 'utf8', timeout: 10_000,
     });
     expect(result.status).toBe(1);

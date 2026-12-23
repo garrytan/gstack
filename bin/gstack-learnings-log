@@ -64,7 +64,7 @@ INPUT="$1"
 TMPERR=$(mktemp "${TMPDIR:-/tmp}/gstack-learnings-log.XXXXXX") || { echo "gstack-learnings-log: could not create a temp file in ${TMPDIR:-/tmp}, so the learning was not recorded. Fix: point TMPDIR at a writable directory." >&2; exit 1; }
 trap 'rm -f "$TMPERR"' EXIT
 set +e
-VALIDATED=$(printf '%s' "$INPUT" | GSTACK_OP_LEARN="$_OP_LEARN" GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+VALIDATED=$(printf '%s' "$INPUT" | GSTACK_OP_LEARN="$_OP_LEARN" GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
 const { hasInjection } = await import(process.env.GSTACK_LIB_DIR + '/jsonl-store.ts');
 const { scan } = await import(process.env.GSTACK_LIB_DIR + '/redact-engine.ts');
 const raw = await Bun.stdin.text();
@@ -164,7 +164,7 @@ _LEARNINGS="$GSTACK_HOME/projects/$SLUG/learnings.jsonl"
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && _LEARNINGS="$(cygpath -m -- "$_LEARNINGS")" ;;
 esac
-printf '%s' "$VALIDATED" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" GSTACK_LEARNINGS_FILE="$_LEARNINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+printf '%s' "$VALIDATED" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" GSTACK_LEARNINGS_FILE="$_LEARNINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
 const { appendJsonl } = await import(process.env.GSTACK_LIB_DIR + "/jsonl-store.ts");
 try {
   appendJsonl(process.env.GSTACK_LEARNINGS_FILE, JSON.parse(await Bun.stdin.text()));

@@ -35,6 +35,7 @@ _gstack_render_say() {
   if declare -F log >/dev/null 2>&1; then log "$@"; else echo "$@"; fi
 }
 
+GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 _gstack_render_bun() {
   if declare -F bun_cmd >/dev/null 2>&1; then bun_cmd "$@"; else bun "$@"; fi
 }
@@ -54,7 +55,8 @@ gstack_claude_overlay() {
   "$CONFIG_BIN" has claude_overlay_model >/dev/null 2>&1 || return 0
   _GSTACK_OVERLAY_SOURCE=explicit
   _GSTACK_OVERLAY_ID="$("$CONFIG_BIN" get claude_overlay_model 2>/dev/null || true)"
-  out="$(cd "$src" && _gstack_render_bun run scripts/models.ts claude-overlay "$_GSTACK_OVERLAY_ID" 2>&1)" || rc=$?
+  out="$(cd "$src" && _gstack_render_bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" run scripts/models.ts claude-overlay "$_GSTACK_OVERLAY_ID" 2>&1)" || rc=$?
+  out="$(printf '%s\n' "$out" | grep -v '^Internal error: directory mismatch')"
   if [ "$rc" -eq 0 ]; then
     _GSTACK_OVERLAY="$(printf '%s' "$out" | tail -1 | cut -f1)"
     _GSTACK_OVERLAY_GENERIC="$(printf '%s' "$out" | tail -1 | cut -f2)"

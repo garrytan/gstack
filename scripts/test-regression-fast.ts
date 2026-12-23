@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * test-regression-fast — run the targeted behavioral regression contract suite
  * under test/behavioral-regression/ offline with external API keys stripped.

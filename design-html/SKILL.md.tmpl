@@ -296,7 +296,7 @@ After writing the HTML file, start a simple HTTP server for live preview:
 # Start a simple HTTP server in the output directory
 _OUTPUT_DIR=$(dirname <path-to-finalized.html>)
 cd "$_OUTPUT_DIR"
-python3 -m http.server 0 --bind 127.0.0.1 &
+python3 -I -m http.server 0 --bind 127.0.0.1 &
 _SERVER_PID=$!
 _PORT=$(lsof -i -P -n | grep "$_SERVER_PID" | grep LISTEN | awk '{print $(9)}' | cut -d: -f2 | head -1)
 echo "SERVER: http://localhost:$_PORT/finalized.html"
@@ -336,7 +336,7 @@ browser (the first output line, `ENGINE=aside` or `ENGINE=browse`, says which)
 — and captures each width:
 
 ```bash
-bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-render.ts <path-to-finalized.html> \
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-render.ts <path-to-finalized.html> \
   --screenshot /tmp/gstack-verify-mobile.jpg --width 375 --jpeg \
   --screenshot /tmp/gstack-verify-tablet.jpg --width 768 --jpeg \
   --screenshot /tmp/gstack-verify-desktop.jpg --width 1440 --jpeg

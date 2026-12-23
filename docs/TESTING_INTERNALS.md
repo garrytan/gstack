@@ -1225,7 +1225,7 @@ Stryker has to edit files in place, because its sandbox copy fails on this repo'
 ```bash
 git worktree add /tmp/mut origin/main && cd /tmp/mut && bun install
 npm install --prefix /tmp/stryker --no-save --ignore-scripts @stryker-mutator/core@10.1.1 @hughescr/stryker-bun-runner@1.6.0
-bun --no-env-file --config=/dev/null scripts/mutation-report.ts --throwaway-checkout --files 1 \
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null scripts/mutation-report.ts --throwaway-checkout --files 1 \
   --stryker-dir /tmp/stryker --out-dir /tmp/mutation-out
 ```
 

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-built-verify — verify committed build artifacts reproduce byte-for-byte from
  * base-declared inputs inside an isolated staging directory (docs/ship-policy.md#review-built).

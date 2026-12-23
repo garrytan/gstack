@@ -237,11 +237,10 @@ describe('gstack-settings-hook: shared runner module (dedupe key == prune predic
     );
     const runnerCalls = codeLines.filter((l) =>
       l.includes(
-        'bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts"',
+        'bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts"',
       ),
     );
     expect(evalCalls).toEqual([]);
-    expect(hookBinSrc).not.toContain('--tsconfig-override');
     expect(runnerCalls.length).toBeGreaterThanOrEqual(10);
     expect(runnerCalls.length).toBe(allBunCalls.length);
     expect(hookRunnerSrc).toContain("from './gstack-settings-hook-core.ts'");

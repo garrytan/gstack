@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-flaky (GSTA-158): rerun failed tests once and record the flake, for
  * any runner that writes JUnit (Playwright, bun, jest, pytest, vitest). CREW

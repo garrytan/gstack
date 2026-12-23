@@ -9,7 +9,7 @@
  * exactly, and overlapping hunks are a train conflict. Equality, not a ceiling:
  * an undeclared shrink would leave headroom a later branch could spend without
  * declaring it. Record an entry with
- * `bun --no-env-file --config=/dev/null scripts/size-ledger.ts record <skill> --why "<what changed>"`.
+ * `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null scripts/size-ledger.ts record <skill> --why "<what changed>"`.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -23,7 +23,7 @@ export interface SizeLedger {
 export const LEDGER_ENTRY = /^[a-z0-9][a-z0-9._-]*\.json$/;
 
 export function recordCommand(skill: string): string {
-  return `bun --no-env-file --config=/dev/null scripts/size-ledger.ts record ${skill} --why "<what changed>"`;
+  return `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null scripts/size-ledger.ts record ${skill} --why "<what changed>"`;
 }
 
 /** Branch name to entry filename: lowercase, [a-z0-9._-] only. */

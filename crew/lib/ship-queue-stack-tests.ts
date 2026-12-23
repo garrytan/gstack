@@ -16,11 +16,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from '../../lib/spawn-sync';
-import { bunIsolationArgs } from '../../lib/bun-isolation';
+import { bunProjectArgs } from '../../lib/bun-isolation';
 import { git } from './ship-queue-gate';
 import type { TrainPrefix, TrainSlot } from './ship-queue-train-record';
 
-export const DEFAULT_STACK_TEST_COMMAND = ['bun', ...bunIsolationArgs(), 'test'];
+export const DEFAULT_STACK_TEST_COMMAND = ['bun', ...bunProjectArgs(), 'test'];
 /** Bun's own test-file rule: the name ends in `.test`, `_test`, `.spec` or `_spec` before its extension; a helper or fixture under test/ is not a test file and would make `bun test <file>` exit 1 for matching nothing. */
 const TEST_FILE = /[._](?:test|spec)\.[cm]?[jt]sx?$/;
 

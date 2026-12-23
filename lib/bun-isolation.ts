@@ -3,12 +3,16 @@
  * starts in: `.env`, `.env.local` and `.env.<NODE_ENV>` become environment
  * variables, and a `bunfig.toml` preload runs code before the entry point.
  * gstack runs inside the user's repository, so that directory belongs to the
- * code under review. Every Bun gstack starts passes --no-env-file and an empty
- * --config: shebangs and skill prose spell it
- * `bun --no-env-file --config=/dev/null`, shipped shell files spell
- * `--config="${GSTACK_BUN_CONFIG:-/dev/null}"` (NUL when OSTYPE is msys or
- * cygwin and cygpath is on PATH, #3415), TypeScript spawns use
- * bunIsolationArgs().
+ * code under review. Every Bun gstack starts for its own code passes
+ * --no-env-file, an empty --config and an empty --tsconfig-override, so it
+ * starts with the same settings in every project: shebangs and skill prose
+ * spell it
+ * `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null`, shipped
+ * shell files spell the value of both `"${GSTACK_BUN_CONFIG:-/dev/null}"` (NUL
+ * when OSTYPE is msys or cygwin and cygpath is on PATH, #3415), TypeScript
+ * spawns use bunIsolationArgs(). A command that runs the project's own tests or
+ * build uses bunProjectArgs(), which keeps the project's TypeScript settings;
+ * `bun install` takes no --tsconfig-override.
  * test/bun-entry-isolation.test.ts holds every entry point to that form.
  *
  * POSIX passes /dev/null. Native Windows has no /dev/null and `--config=NUL`
@@ -52,7 +56,12 @@ export function emptyBunConfig(platform: NodeJS.Platform = process.platform): st
   return file;
 }
 
-/** The flags that keep a spawned Bun from reading the working directory's .env and bunfig.toml. */
-export function bunIsolationArgs(platform: NodeJS.Platform = process.platform): string[] {
+/** The flags for a Bun that runs the project's own tests or build: no .env and no bunfig.toml, with the project's TypeScript settings kept. */
+export function bunProjectArgs(platform: NodeJS.Platform = process.platform): string[] {
   return ['--no-env-file', `--config=${emptyBunConfig(platform)}`];
+}
+
+/** The flags for a Bun that runs gstack's own code. */
+export function bunIsolationArgs(platform: NodeJS.Platform = process.platform): string[] {
+  return [...bunProjectArgs(platform), `--tsconfig-override=${emptyBunConfig(platform)}`];
 }

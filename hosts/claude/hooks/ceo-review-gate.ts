@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * ceo-review-gate — opt-in enforcement for /plan-ceo-review (GST-1461). Off
  * unless ceo_review_gate is on (env GSTACK_CEO_REVIEW_GATE, then config, then

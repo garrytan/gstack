@@ -101,19 +101,19 @@ pass across billed instruction files (exit `0` unless `--gate` is passed):
 
 ```bash
 # Print a human-readable bill and advisory W102 prose-only invariant warnings
-bun --no-env-file --config=/dev/null bin/gstack-prose-bill
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null bin/gstack-prose-bill
 
 # Fail CI if always-on instructions exceed 8,000 estimated tokens
-bun --no-env-file --config=/dev/null bin/gstack-prose-bill --budget 8000
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null bin/gstack-prose-bill --budget 8000
 
 # Gate CI on unbacked prose-only invariants (exits 1 if any are found)
-bun --no-env-file --config=/dev/null bin/gstack-prose-bill --gate
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null bin/gstack-prose-bill --gate
 
 # Print Markdown issue drafts to convert prose-only rules into real checks
-bun --no-env-file --config=/dev/null bin/gstack-prose-bill --issue-drafts
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null bin/gstack-prose-bill --issue-drafts
 
 # Compare branch delta against main, including ADRs and root-linked specs
-bun --no-env-file --config=/dev/null bin/gstack-prose-bill --include-docs --diff main --markdown
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null bin/gstack-prose-bill --include-docs --diff main --markdown
 ```
 
 ## Security invariants

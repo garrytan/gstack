@@ -57,7 +57,7 @@ jobs:
 
       - name: Check for new CI cost or hygiene regressions
         run: |
-          bun --no-env-file --config=/dev/null "$RUNNER_TEMP/gstack/bin/gstack-ci-audit" diff \
+          bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null "$RUNNER_TEMP/gstack/bin/gstack-ci-audit" diff \
             --root "$GITHUB_WORKSPACE" \
             --base "origin/${GITHUB_BASE_REF}" \
             --fail-on high \

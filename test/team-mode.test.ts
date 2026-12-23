@@ -955,7 +955,7 @@ describe('setup --team / --no-team / -q', () => {
       // resolver, flag parser, logging, skill registration and completion run
       // unchanged. Unexpected commands (including a build) fail the test.
       fs.writeFileSync(path.join(commands, 'bun'), `#!/usr/bin/env bash
-[ "$1 $2" = '--no-env-file --config=/dev/null' ] && shift 2
+[ "$1 $2" = '--no-env-file --config=/dev/null --tsconfig-override=/dev/null' ] && shift 2
 case "$*" in
   'install --production --frozen-lockfile') exit 0 ;;
   *'/bin/gstack-migrate-claude-code --install-dir '*)

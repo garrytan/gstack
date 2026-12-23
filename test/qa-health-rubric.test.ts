@@ -38,7 +38,7 @@ describe('QA health rubric scoring contract', () => {
 
 const healthTmpl = fs.readFileSync(path.join(import.meta.dir, '..', 'health', 'SKILL.md.tmpl'), 'utf-8');
 const gbrainSection = healthTmpl.split('**GBrain sub-score computation:**')[1] ?? '';
-const gbrainScript = gbrainSection.match(/```bash\nbun --no-env-file --config=\/dev\/null -e '\n([\s\S]*?)\n'\n```/)?.[1] ?? '';
+const gbrainScript = gbrainSection.match(/```bash\nbun --no-env-file --config=\/dev\/null --tsconfig-override=\/dev\/null -e '\n([\s\S]*?)\n'\n```/)?.[1] ?? '';
 
 function gbrainScore(doctor: number | null, queue: number | null, pushHours: number | null): string {
   const script = gbrainScript

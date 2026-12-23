@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 // gstack-context-bill — token bill-of-materials and deterministic Markdown context-bill table (--markdown/--write/--check).
 // All behavior lives in lib/context-bill.ts; this is the CLI shim.
 

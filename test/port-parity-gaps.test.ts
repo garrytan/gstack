@@ -1148,7 +1148,7 @@ describe('gstack-port plan --verify', () => {
     expect(runPort(all.repo, all.state, VERIFY_ARGS).status).toBe(1);
     const tcDir = makeTempDir();
     const tcStub = path.join(tcDir, 'tsc');
-    fs.writeFileSync(tcStub, '#!/usr/bin/env -S bun --no-env-file --config=/dev/null\n' + CHECKER);
+    fs.writeFileSync(tcStub, '#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null\n' + CHECKER);
     fs.chmodSync(tcStub, 0o755);
     const scoped = verifyRepo({ trunkExtra: broken, commands: { verify_scope: 'port_paths', verify_cmd: { argv: [tcStub] } } });
     const ok = runPort(scoped.repo, scoped.state, VERIFY_ARGS);
@@ -2496,7 +2496,7 @@ describe('verify deferral progress, bounded partial plans, and file_parts orderi
       ['bunx', 'tsc', '--noEmit', '--pretty', 'false'],
       ['npx', 'tsc', '--noEmit'],
       ['bun', 'run', 'typecheck'],
-      ['bun', '--no-env-file', '--config=/dev/null', 'run', 'typecheck:test'],
+      ['bun', '--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', 'run', 'typecheck:test'],
       ['npm', 'run', 'typecheck'],
       ['cargo', 'check'],
       ['cargo', 'clippy', '--all-targets'],

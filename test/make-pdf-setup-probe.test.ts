@@ -115,7 +115,7 @@ describe.skipIf(process.platform === 'win32')('#5507: MAKE_PDF_READY requires a 
     const setup = () => fenceAfter(host.file(), '## MAKE-PDF SETUP');
 
     test(`${host.name}: bun-shebang script fails preflight cleanly when bun is missing on PATH`, () => {
-      const w = world(host.root, '#!/usr/bin/env -S bun --no-env-file --config=/dev/null\nconsole.log("1.0.0");\n');
+      const w = world(host.root, '#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null\nconsole.log("1.0.0");\n');
       const r = runPreflight(setup(), w, { strictUnset: host.strictUnset });
       expect(r.status, r.stderr).toBe(0);
       expect(r.stdout).not.toContain('MAKE_PDF_READY');

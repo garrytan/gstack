@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 import { modelsMain } from '../lib/model-policy-cli.ts';
 
 const result = modelsMain(process.argv.slice(2));

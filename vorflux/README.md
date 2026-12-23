@@ -34,7 +34,7 @@ sh vorflux/install.sh --check
 |---|---|
 | Checkout freshness | Clones `garrytan/gstack` on `main` or fast-forwards clean checkouts whose root and `origin` match `--repo` (auto-refreshing checkouts >24h old). Refuses subdirectories of enclosing repos, mismatched origins, and dirty, detached, or diverged checkouts cleanly. |
 | Bun runtime | Checks installed `bun --version` against `.bun-version` and `package.json` `engines.bun` (`>=1.4.2`). Keeps and prefers any existing `>= floor` Bun on `PATH`, `$BUN_INSTALL/bin`, `$HOME/.bun/bin`, or `$HOME/.local/bin` (selecting the highest valid existing runtime and never prepending an older managed fallback ahead of a newer `PATH` binary). Only installs or prepends the SHA-256-verified fallback archive in `~/.local/share/gstack-bun/<version>/bun` (or runs an explicit `GSTACK_BUN_UPGRADE_CMD`) when Bun is missing or below the required floor. |
-| Bun config isolation | Uses `--no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}"` so audited repositories cannot inject `.env` or `bunfig.toml` preloads into `gstack`. |
+| Bun config isolation | Uses `--no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}"` so audited repositories cannot inject `.env` or `bunfig.toml` preloads into `gstack`. |
 | Sandbox env defaults | Exports `GSTACK_HOST=vorflux` (read by `gstack` runtime guards) and `GSTACK_PREGATE_CI_CARRY=1` (a wrapper-script convention only; `gstack` runtime code does not read it). |
 
 ## Host-aware PR coordination guard (`GSTACK_HOST=vorflux`)

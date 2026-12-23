@@ -32,7 +32,7 @@ runs items 1 and 3–5; item commands serve only a `STOP:`, which names its reru
 
 1. **Classify state** — pure reader, never writes:
    ```bash
-   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-version-bump classify --base <base>
+   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-version-bump classify --base <base>
    ```
    Save the JSON `baseVersion` as `BASE_VERSION`, then read `state` and dispatch:
    - **FRESH** → use the recorded level or choose it in item 2, then check the queue and write.
@@ -61,7 +61,7 @@ runs items 1 and 3–5; item commands serve only a `STOP:`, which names its reru
 
 3. **Queue-aware pick:**
    ```bash
-   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-next-version --base <base> --bump "$BUMP_LEVEL" --current-version "$BASE_VERSION" --ship-summary 2>/dev/null || echo '{"offline":true}'
+   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-next-version --base <base> --bump "$BUMP_LEVEL" --current-version "$BASE_VERSION" --ship-summary 2>/dev/null || echo '{"offline":true}'
    ```
    **Qualify first:** read `CANDIDATE_VERSION` from the JSON's `version`; require successful utility output and a nonempty valid version.
    `offline:false` qualifies; `offline:true` qualifies only with `fallback:"git"`.
@@ -83,14 +83,14 @@ runs items 1 and 3–5; item commands serve only a `STOP:`, which names its reru
 
 4. **Write the bump** (FRESH, or an approved rebump):
    ```bash
-   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-version-bump write --version "$NEW_VERSION" --regen-digest --changelog CHANGELOG.md
+   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-version-bump write --version "$NEW_VERSION" --regen-digest --changelog CHANGELOG.md
    ```
    It writes VERSION, manifest and lockfiles, and moves `## [Unreleased]` under NEW_VERSION
    for Step 13. Exit 2 wrote nothing: show stderr, stop.
    Exit 3 is a half-write: reclassify and `repair` DRIFT_STALE_PKG.
 
    `--regen-digest` runs `scripts/gen-agents-digest.ts` only when it and a committed `agents-digest/gstack-AGENTS.md` exist; if `agentsDigest` is
-   false, run `bun --no-env-file --config=/dev/null scripts/gen-agents-digest.ts` and stage the digest with the bump. Before
+   false, run `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null scripts/gen-agents-digest.ts` and stage the digest with the bump. Before
    push, verify the committed digest matches generation for the selected VERSION.
 
 5. **Record the release decision after a version was written**, including

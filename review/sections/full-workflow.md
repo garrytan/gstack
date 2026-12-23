@@ -48,7 +48,7 @@ Keep the review-record terms separate:
 Check the claimed VERSION's queue slot. This landing-order advice never blocks review.
 
 ```bash
-bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-next-version \
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-next-version \
   --base "<base>" \
   --bump patch \
   --summary 2>/dev/null || echo '{"offline":true}'

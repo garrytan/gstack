@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * freeze-precheck — a helper freeze/bin/check-freeze.sh starts once while a /freeze boundary is set, so the common
  * edit inside the boundary costs one bun start instead of python3 plus a shell path walk. It decides nothing by

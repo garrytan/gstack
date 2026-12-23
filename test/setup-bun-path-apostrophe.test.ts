@@ -16,7 +16,7 @@ import * as path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const SETUP = fs.readFileSync(path.join(ROOT, 'setup'), 'utf8');
-const BUN_START = 'bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" ';
+const BUN_START = 'bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" ';
 
 function bunPathHelper(): string {
   const start = SETUP.indexOf('_bun_path() {');

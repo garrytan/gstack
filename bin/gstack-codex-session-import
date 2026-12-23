@@ -102,7 +102,7 @@ IMPORTED=0
 SKIPPED_NO_ANSWER=0
 
 for SESSION_FILE in "${SESSION_FILES[@]}"; do
-  COUNT_LINE=$(SESSION_FILE_PATH="$SESSION_FILE" QLOG_BIN="$SCRIPT_DIR/gstack-question-log" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+  COUNT_LINE=$(SESSION_FILE_PATH="$SESSION_FILE" QLOG_BIN="$SCRIPT_DIR/gstack-question-log" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
     const fs = require("fs");
     const path = require("path");
     const { spawnSync } = require("child_process");
@@ -223,8 +223,8 @@ for SESSION_FILE in "${SESSION_FILES[@]}"; do
     console.log(imported + " 0");
   ' 2>&1)
 
-  IMP=$(echo "$COUNT_LINE" | awk "{print \$1}")
-  IMPORTED=$((IMPORTED + IMP))
+  IMP=$(printf '%s\n' "$COUNT_LINE" | sed -n 's/^\([0-9][0-9]*\) 0$/\1/p' | tail -1)
+  IMPORTED=$((IMPORTED + ${IMP:-0}))
 done
 
 echo "IMPORTED: $IMPORTED events from ${#SESSION_FILES[@]} session(s)"
