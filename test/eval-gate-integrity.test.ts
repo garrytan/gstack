@@ -445,9 +445,9 @@ describe('preregistration grandfathering cutoff (>= 2026-12-08)', () => {
       const result = checkResults(`frozen: ${frozen}\n${plan.replace('$1,200', paid)}`, 'Rule-scored results\n');
       expect(result.ok).toBe(!blocks);
       expect(result.issues.map(i => i.code)).toEqual(blocks ? ['EVAL_SELFTEST_FAILED'] : []);
-      expect(result.warnings.map(w => w.code)).toEqual([
-        ...(frozen === '2026-12-08' ? ['EVAL_SELFTEST_FAILED'] : []), 'EVAL_AA_FAILED', 'EVAL_STAGE0_UNPROVEN',
-      ]);
+      expect(result.warnings.map(w => w.code)).toEqual(frozen === '2026-12-08'
+        ? ['EVAL_SELFTEST_FAILED', 'EVAL_AA_FAILED', 'EVAL_STAGE0_UNPROVEN']
+        : ['EVAL_AA_FAILED', 'EVAL_STAGE0_UNPROVEN']);
     }
   });
 
