@@ -71,7 +71,7 @@ Options: A) Node.js/TypeScript B) Ruby/Rails C) Python D) Go E) Rust F) PHP G) E
 If the runtime you need isn't listed, offer "Other" and take the runtime plus the test command as free text.
 If user picks H → write `.gstack/no-test-bootstrap` and continue without tests.
 
-**If an ecosystem matched but there is no existing-test evidence at all — bootstrap:** Read `~/.claude/skills/gstack/ship/sections/test-bootstrap.md` in full and follow it.
+**If an ecosystem matched but there is no existing-test evidence at all — bootstrap:** Read `~/.claude/skills/gstack/ship/sections/test-bootstrap.md` in full and follow it, also when the user named the runtime above.
 
 ---
 
