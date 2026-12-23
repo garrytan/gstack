@@ -1,0 +1,94 @@
+# shellcheck shell=bash
+# gstack-guard-fallback.sh — what the destructive-command hooks do when `bun`
+# on PATH is missing or does not start. Sourced, never executed, by
+# hosts/claude/hooks/destructive-guard-hook and
+# hosts/codex/hooks/codex-destructive-guard-hook, only after plain `bun`
+# failed, so a normal command never pays for it. Bash 3.2.
+#
+# Order (docs/skill-routing-and-contracts.md#destructive-command-check):
+#   1. gstack_guard_find_bun: another Bun that starts.
+#   2. gstack_guard_shell_check: careful/bin/check-careful.sh without Bun, in
+#      sessions with nobody to answer.
+#   3. Neither: the hook blocks and says how to fix it.
+# An interactive session skips step 2 and asks, as it did before.
+
+# gstack_guard_find_bun CHECKOUT — sets _gstack_guard_bun to a Bun that starts
+# and is not below gstack's floor (gstack_bun_status): the one ./setup saved in
+# CHECKOUT/.gstack-bun-path, then $BUN_INSTALL/bin, ~/.bun/bin and ~/.local/bin.
+# A saved path can point into an image gstack was only built in, so every
+# candidate has to run first. Only absolute paths count: a relative one would
+# let the project the session is in choose the program.
+gstack_guard_find_bun() {
+  _gstack_guard_bun=""
+  # shellcheck source=bin/gstack-bun-version.sh
+  . "$1/bin/gstack-bun-version.sh" 2>/dev/null || return 1
+  local _gf_saved="" _gf_bun _gf_ver
+  [ -r "$1/.gstack-bun-path" ] && IFS= read -r _gf_saved < "$1/.gstack-bun-path"
+  for _gf_bun in "${_gf_saved%$'\r'}" "${BUN_INSTALL:+$BUN_INSTALL/bin/bun}" "${HOME:+$HOME/.bun/bin/bun}" "${HOME:+$HOME/.local/bin/bun}"; do
+    case "$_gf_bun" in /*|[A-Za-z]:[\\/]*) ;; *) continue ;; esac
+    [ -f "$_gf_bun" ] && [ -x "$_gf_bun" ] || continue
+    _gf_ver="$("$_gf_bun" --version </dev/null 2>/dev/null)" || continue
+    case "$(gstack_bun_status "${_gf_ver%$'\r'}")" in
+      ok|untested) _gstack_guard_bun="$_gf_bun"; return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# gstack_guard_shell_check CHECKOUT KIND HOST — run check-careful.sh on the
+# hook's stdin and print what the Bun hook prints for the same answer in a
+# headless, unattended or spawned session (formatClaudeDecision and
+# codexDecision; test/destructive-guard-no-bun.test.ts compares the two): a
+# deny stays a deny, an ask becomes a warning, a pass is {} on Claude Code and
+# nothing on Codex. Prints nothing and returns 1 when the command could not be
+# checked, and then the caller blocks it. That covers a missing or failing
+# script, no python3 or node to read the JSON, input that is not one JSON
+# object or does not end in time, and any output this does not recognize.
+gstack_guard_shell_check() {
+  local _gc_check="$1/careful/bin/check-careful.sh" _gc_kind="$2" _gc_host="$3"
+  local _gc_in="" _gc_out="" _gc_rc=0 _gc_tool _gc_reason _gc_rest _gc_nl=$'\n'
+  local _gc_pre='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"'
+  local _gc_mid='","permissionDecisionReason":"' _gc_end='"}}'
+  [ -f "$_gc_check" ] && [ -r "$_gc_check" ] || return 1
+  # Without grep or awk the script's pattern checks match nothing, which reads
+  # as "safe", so a missing tool means the command was not checked.
+  for _gc_tool in cat dirname tr grep awk; do
+    command -v "$_gc_tool" >/dev/null 2>&1 || return 1
+  done
+  # The host drops a hook after 10 seconds and runs the command, so both waits
+  # end before that (the hook set SECONDS to 0 when it started).
+  IFS= read -r -d '' -t 2 _gc_in || _gc_rc=$?
+  [ "$_gc_rc" -eq 1 ] || return 1
+  case "${_gc_in#"${_gc_in%%[![:space:]]*}"}" in "{"*) ;; *) return 1 ;; esac
+  [ "$SECONDS" -lt 8 ] || return 1
+  # The last line proves the script ran to its end and exited 0. A script that
+  # hangs must not keep the hook's stderr open, or the host waits for it.
+  IFS= read -r -d '' -t "$((8 - SECONDS))" _gc_out < <(exec 2>/dev/null; printf '%s' "$_gc_in" | "${BASH:-bash}" "$_gc_check" && printf '#checked')
+  case "$_gc_out" in *"$_gc_nl#checked") _gc_out="${_gc_out%"$_gc_nl#checked"}" ;; *) return 1 ;; esac
+  _gc_out="${_gc_out%$'\r'}"
+  case "$_gc_out" in
+    *"$_gc_nl"*) return 1 ;;
+    '{}') [ "$_gc_host" = codex ] || printf '{}\n'; return 0 ;;
+    "${_gc_pre}deny${_gc_mid}"*"$_gc_end") _gc_reason="${_gc_out#"${_gc_pre}deny${_gc_mid}"}" ;;
+    "${_gc_pre}ask${_gc_mid}"*"$_gc_end") _gc_reason="${_gc_out#"${_gc_pre}ask${_gc_mid}"}" ;;
+    *) return 1 ;;
+  esac
+  _gc_reason="${_gc_reason%"$_gc_end"}"
+  # The reason is one JSON string: a quote in it that is not escaped means the
+  # output is something else.
+  _gc_rest="${_gc_reason//\\\\/}"
+  case "${_gc_rest//\\\"/}" in ""|*\"*) return 1 ;; esac
+  case "$_gc_out" in "${_gc_pre}deny"*) printf '%s\n' "$_gc_out"; return 0 ;; esac
+  # Asks that mean "could not be checked" block instead (UNVERIFIED_CLASSIFIER_ASK_RE).
+  _gc_rest="${_gc_reason#\[careful\] }"
+  case "${_gc_rest#careful }" in
+    'Hook helpers unavailable'*|'Could not parse the tool payload'*) return 1 ;;
+    'The destructive-command check failed on this command'*|'This command writes to more than 64 folders under disk-like names'*)
+      printf '%sdeny%s%s Blocked in this %s session because the destructive-command guard is unavailable."}}\n' \
+        "$_gc_pre" "$_gc_mid" "${_gc_reason% Approve only if you know what it does.}" "$_gc_kind"
+      return 0 ;;
+    *[![:space:]]*) ;;
+    *) return 1 ;;
+  esac
+  printf '{"systemMessage":"%s (gstack'\''s destructive-command check, on in every session; off: gstack-config set destructive_guard off) Allowed without asking: this %s session has nobody to answer."}\n' "$_gc_reason" "$_gc_kind"
+}

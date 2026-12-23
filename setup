@@ -6837,6 +6837,16 @@ _skill_hook_gate skill_routing "$SKILL_ROUTING_MODE" GSTACK_SKILL_ROUTING UserPr
 _skill_hook_gate skill_contracts "$SKILL_CONTRACTS_MODE" GSTACK_SKILL_CONTRACTS Stop \
   "$SKILL_CONTRACT_HOOK" gstack-skill-contract 10 \
   "a contract skill that ends without its required outputs is blocked once"
+# Where Bun is, for a session whose PATH does not have it
+# (gstack_guard_find_bun in bin/gstack-guard-fallback.sh).
+_BUN_SAVED="$(command -v bun 2>/dev/null || true)"
+case "$_BUN_SAVED" in
+  /*)
+    if [ "$LAB_MODE" -eq 0 ] && [ "$(cat "$SOURCE_GSTACK_DIR/.gstack-bun-path" 2>/dev/null || true)" != "$_BUN_SAVED" ]; then
+      { printf '%s\n' "$_BUN_SAVED" > "$SOURCE_GSTACK_DIR/.gstack-bun-path.$$" && mv -f "$SOURCE_GSTACK_DIR/.gstack-bun-path.$$" "$SOURCE_GSTACK_DIR/.gstack-bun-path"; } 2>/dev/null \
+        || { rm -f "$SOURCE_GSTACK_DIR/.gstack-bun-path.$$" 2>/dev/null || true; log "  note: could not save the path of Bun in $SOURCE_GSTACK_DIR/.gstack-bun-path; hooks look for Bun on PATH and in its usual folders"; }
+    fi ;;
+esac
 # /careful's destructive-command check in every session (GST-3110): the same
 # check-careful.sh, its ask and deny unchanged, without the model loading /careful.
 DESTRUCTIVE_GUARD_HOOK="$(_hook_command_path hosts/claude/hooks/destructive-guard-hook || true)"
