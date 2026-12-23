@@ -471,7 +471,7 @@ describe('review-sweep and Capy platform state (GST-3359)', () => {
     const real = fs.realpathSync(dir);
     const h = home(real);
     const runEnv = { ...env, HOME: h, GSTACK_SWEEP_ROOTS: real };
-    const exe = spawnSync('bash', ['-c', 'exec bun --no-env-file --config=/dev/null -e "process.stdout.write(process.execPath)"'], { cwd: real, env: runEnv, encoding: 'utf8', timeout: 30_000 }).stdout;
+    const exe = spawnSync('bash', ['-c', 'exec bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e "process.stdout.write(process.execPath)"'], { cwd: real, env: runEnv, encoding: 'utf8', timeout: 30_000 }).stdout;
     expect(fs.statSync(exe).size).toBeGreaterThanOrEqual(BIG_BYTES);
     const copy = (hold: string) => { const p = path.join(real, hold, '.bun', 'bin', 'bun'); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.copyFileSync(exe, p); return p; };
     const clean = sweepStage(real, runEnv, () => copy('hm-hold-a'));

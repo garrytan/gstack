@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-ci-carry — CI as the one full test run (GSTA-258; docs/pregate.md#ci-carry).
  *

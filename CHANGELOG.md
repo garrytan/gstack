@@ -1,5 +1,154 @@
 # Changelog
 
+## [1.114.0.0] - 2026-12-23
+
+<!-- normal -->
+
+- **`/careful` now asks before common shell commands that run a SQL `DELETE`, with or without a `WHERE`.** Until now it asked only when nothing followed the table name, so `DELETE FROM customers WHERE status = 'suspended'` ran without a prompt. It also asks about multi-table deletes, `DELETE` without `FROM` and `MERGE ... THEN DELETE` through a known SQL client. Matching is best effort, not complete protection. Some searches that contain delete text now ask too. Codex can't ask, so an interactive session blocks the command. With nobody there to answer (`claude -p`, `codex exec`), the every-session hook warns and lets it run. The skill also tells the agent to count the rows, check what depends on them and wait for a yes. The hook checks shell commands only. It does not see SQL sent through database or MCP tools, or SQL inside a file (`psql -f cleanup.sql`). There the skill's instructions are the only guard.
+
+- **gstack now stops a push when a commit message holds a secret.** `gstack-ship-release push` and the optional pre-push hook used to read only the changed lines, so a key pasted into a commit message became public. They now read each message being pushed, name the commit and the line without printing the value, and say how to reword it.
+- An email address, phone number or IP address in a message gets a warning. So does a password without a digit in it, because gstack can't tell it from ordinary words. `Co-authored-by` lines don't.
+- `gstack-post fold` now says when a pull request body holds an email address or other private data.
+
+Benchmarks use current models and keep scores from different judges separate. A daily check proposes model updates for evals without switching the defaults for ordinary skill runs.
+
+`gstack-eval-plan results` reports missing or failed smoke runs and identical-arm comparisons as warnings, including in JSON. A required grader selftest still blocks publication if the grader accepts a broken answer.
+
+- Add deterministic Phase 0.25 prior-art grounding (`PRIOR_ART:` classifier, dual-ceiling research budget tracker, live-status verification and attribution validators, and reviewer checks) to `/autoplan` and `gstack-autoplan`, triggering automatically for substantive features regardless of UI/DX scope while cleanly skipping bug fixes and small no-risk mechanical changes.
+
+**Headless sessions can run shell commands again when Bun is not on PATH.**
+
+Since 1.113.2.0, gstack's destructive-command check blocked every shell command, even `echo test`, in a `claude -p`, Agent SDK, `codex exec` or CI session that could not find Bun. This affected Claude Code and Codex.
+
+- The check now looks for Bun beyond PATH: the one `./setup` last ran with, then `$BUN_INSTALL/bin`, `~/.bun/bin` and `~/.local/bin`. Run `./setup` once to save the path.
+- With no Bun at all, a headless session checks each command without it, using python3 or node. Harmless commands run and `rm -rf /` is still blocked.
+- Without Bun on PATH, a headless session blocks `git push --force`, because it may hit the default branch. `git push --force-with-lease` still runs with a warning. A command that hides what it does, such as base64 piped to a shell, is blocked too.
+- If that can't run either, the command is still blocked, and the message now says how to fix it: put Bun on PATH, run `./setup` again, or turn the check off with `gstack-config set destructive_guard off`.
+
+- **A serious review finding now blocks landing even when the author leaves it out of the review log or logs it as a small note.** `/gstack-ship`, `ready`, `verify --pin` and `land` read each review's saved replies as well as the log, including replies from readers you add with `--extras`. A red team or second-model review that leaves out its count and lists no serious finding now has to answer again, unless its whole answer is NO FINDINGS. Log the finding as serious and fix it, or have its owner rule on it. Two gaps stay, both also in earlier versions and due for a fix by December 30, 2026. When a second-model review is cut off, or doesn't say which code it read, what it said doesn't block a landing, so read it. A review by readers you added, run on its own with `--audit-only`, is read only when its folder is beside another review of the same branch.
+
+**A withdrawn stable release never goes out again.**
+
+<!-- important -->
+
+<!-- important -->
+
+<!-- important -->
+
+<!-- normal -->
+
+- Choosing GBrain or Sourcebot for code search now covers every repository, including for people who chose one before this release, and the question says so. The first use in each repository prints one line naming the provider and the command that keeps the repository out (`gstack-code-intelligence consent <repo> no`). A no also covers the repository's worktrees and other clones, replaces an older yes, and stops `/sync-gbrain` importing that repository's code; when Git can't say which repository a folder belongs to, nothing is sent, and a no from an earlier release whose folder is gone holds back every repository you haven't answered for until you settle it; a `deny` trust policy still blocks everything.
+- `gstack-memory-ingest --include-unattributed` now sends sessions with no repository to a remote Postgres brain you marked personal. A brain marked shared, or not marked, still doesn't get them, and one line says how to mark it. A brain your agent reaches over HTTP still doesn't get them either: its pages go through your artifacts repository, which other people or brains may read.
+
+`/eval-plan` can now run private experiments within an approved budget without a written plan, a formal pilot, a halfway check or another approval. Published comparisons still check the grader and keep test calls out of the score.
+
+Queued model updates in downstream repositories now use the latest default-branch commit when it still contains the triggering commit. gstack still rejects a stale precomputed proposal.
+
+**A release is now held only by a failure that is new, and a fix reruns only the tests it can affect.**
+
+These changes are for repositories that use gstack's release gate (`release_gate` in `.gstack/ship-policy.json`).
+
+- **Two limits of the new check on saved review replies.** A finding someone edits by hand in a review's own saved files can still be missed, as in earlier versions; a fix is due by December 30, 2026. One thing is worse than before: if you remove the worktree an added reader read, a finding you already fixed and logged can open again and hold your landing. Log it once more under the id the message gives.
+
+- **A clumsy pull request title, description or changelog line now gets a warning instead of a failed check.** gstack used to fail the "Plain title" and "quality" checks, and refuse to post or push, over wording that anyone can edit later. It still names each word and says what to write instead, on the pull request and in the terminal, and then carries on.
+- A secret in the diff, a ShellCheck error, or a checker that could not run still fails the check, and a bad sentence beside a secret shows both.
+- `gstack-ship-release push` now refuses a branch name that holds a secret, before anything leaves your machine, and never prints it. `gstack-post fold` refuses a pull request body that holds one, because another tool posts what it prints.
+- `gstack-plain-title check` warns by default. Pass `--mode refuse` to make it exit 1 again, and `--annotate` to show its findings on a GitHub Actions run.
+
+### Changed
+- **`/autoplan` now looks for the bigger outcome on every plan.** It asks what would matter 10 times more to you years from now and what that would take, then puts the best answer in the plan as a choice, recommended off, or says none is worth it. The plan itself is still the smallest version that does everything you asked for. No reviewer or extra step was added.
+
+- **`/autoplan` no longer starts model reviewers on a normal run.** The agent writing the plan thinks it through once and brings you one plain-English approval step: the choices, the alternatives, the trade-offs, what can't be undone and what's still uncertain. That step says no model reviewed the plan. Nothing is built before you answer, and changing the plan afterwards starts no reviewer either.
+- **One reader runs when a wrong plan would do lasting harm.** If the plan names data lost for good, private data exposed, access widened, or an outside effect that can't be taken back, one reader checks that harm and nothing else. When no reader can run, the approval step tells you and asks what to do.
+- **You can still ask for reviews.** `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review` and `/plan-devex-review` are unchanged. `--full`, `--ceo-only` and `--crossfire 1|2|3` bring back the reviewers inside `/autoplan`. A reviewer an older gstack already started finishes the way it began.
+- `gstack-autoplan next` now needs four sections in the plan (`### Alternatives`, `### Trade-offs`, `### What can't be undone`, `### What's still uncertain`) and names any that is missing (`PLAN_DISCLOSURES_MISSING`).
+- **The approval step tells you where the plan's research falls short.** When a plan should have looked for existing work first, the step lists what is missing: no research section, a source that could not be checked, a claim its own rows don't support, or research that stopped at its limit. A question research left open becomes its own choice.
+
+- **CI runs the Bun version our installer picks (1.4.4).** Bun 1.4.2 is still the oldest version gstack supports, and one CI job still tests it.
+
+- **`/gstack-ship` now fixes everything, then pushes once.** Before each push it runs the tests most likely to fail. After a failed CI run it waits for every review and test result, fixes them all, and reruns the failed files before pushing again. A fix for data loss or security can still go at once.
+
+- **Long unattended runs can now cost more,** because nothing stops them at a fixed count. To limit one, tell the agent when you start it, for example "stop after 10 fixes".
+
+- **Spending and time limits you set are checked before every review**, not only from the third one on. If gstack can't read what a review has cost, it no longer stops: it says once per review that the spending limit can't be enforced and carries on.
+- **One ship run won't review the same code twice.** Change something first, or start a new run.
+
+- **Reviewers no longer object when your own text goes to the model you set up.** One rule now reaches the red team, the outside voice and the plan reviewers: text you wrote or imported reaching a model you configured is how the product works, never a finding, a higher severity, or a reason to hold a change. They still report code that ignores an off switch such as `--no-extract`, uses a provider or budget you didn't set, leaks a password or key, or shows one person's data to someone else. It replaces about a dozen longer, differently worded versions.
+
+- **A Captain no longer lets a thread stop on unfinished work until someone who has been told owns the next step.** Every step you approve, going live included, needs a live owner and a date or event that starts it, and a thread about to stop says what it can still do safely, or who picks the task up and when. This is new guidance in `/captain`, the crew rules and the report template; no agent run has tested it yet.
+
+- **This repository's own pull request checks no longer wait for GitHub's shared machines.** The small Ubuntu checks now run on Ubicloud, like the main test shards. A pull request from a fork still runs on GitHub's machines, and nothing changes in an installed gstack.
+
+- When the paid gate goes red, it runs the failing cases on the current stable release. A case that fails there twice as well no longer holds the release. The release notes list it under Known problems. A provider outage, a test that never ran, or a comparison with an older stable release doesn't count as proof.
+- If a failing test is removed instead of fixed, a full green gate can still release the bug it caught, as it could before. The release notes now name every test that was removed while it was failing.
+- After a fix, the gate runs the cases that use a file the fix changed and the cases that hadn't passed. It reuses every other pass, and its record names the commit and run each one came from. Reused passes don't expire, so a full gate is still the only check for changes outside the repository, such as a new model version.
+- A red gate keeps its own commit out of stable. It no longer stops every later release.
+- A pull request that changes only files under a `test/` directory needs no changelog note, so fixing a broken test no longer means stamping a new version.
+- A release dry run now warns instead of failing when the release would be refused. A crash still fails it, and a real release still refuses for the same reasons.
+
+- **gstack's release jobs now download Bun fresh each time.** Before, they could reuse a copy that an earlier test run had saved, and only its version number was checked. We know of no case where one was changed. Nothing changes in an installed gstack.
+- **Two quick edits to a pull request in this repository no longer leave a cancelled "Plain title" check beside the good one.**
+
+- **`/gstack-ship` starts no reviewer for a change you can undo.** You write the worst harm in one line. If undoing the change puts everything back, the pull request says `NOT REVIEWED: can be undone` and how to undo it; tests, CI and holds still block. If it could lose data, expose private data, widen access, spend money, send messages, publish something you can't take back, hurt people or trust outside code, or you aren't sure, both reviewers run as before. This relies on the author's judgment: gstack doesn't check it automatically.
+
+- **Code review now runs two reviewers: a red team and a review by a second model.** `/gstack-ship` and `/review` no longer start checklists, specialists, the second reviewer from the same model family, or the targeted reader, and `/review` no longer has `--army` or `--deep`. The red team asks first about harm that can't be undone: exposed private data or a skipped permission check, deleted or damaged data, skipped confirmations, unlimited spending, and anything sent or published that can't be taken back. Codex, OpenClaw, Hermes and the other hosts now run the red team too; before, some of them had no reviewer of their own.
+- **After a fix, the red team reads the fix and answers every serious finding still open.** The second model reads again only if it never ran or published numbers changed.
+- **A review that started with the larger set can finish.** Shipping and landing no longer wait for a reviewer gstack has removed. Every serious finding on record, theirs included, still blocks until it is answered, and so do holds and a missing result from either reviewer.
+
+- **Tidiness notes from this repository's workflow check now warn instead of stopping a pull request.** Broken workflow files and every other ShellCheck note still stop it. Nothing changes in an installed gstack.
+
+### Fixed
+- **`/autoplan`'s own instructions no longer tell the agent to stop after two review rounds.** They now say what the command already does: rounds go on while a changed plan has a High or Critical finding open, and only a `--max-rounds` you type stops them.
+
+- `gstack-autoplan next --crossfire off --no-outside` on Capy no longer asks for a plan reviewer.
+
+- Includes a security fix. Please update.
+
+- **make-pdf keeps Chapter 1 when a markdown file opens with a `---` horizontal rule:** `stripFrontmatter` now strips a leading `--- ... ---` block only when it holds valid YAML frontmatter (at least one `key:` line and no unindented prose), so real YAML frontmatter is still stripped while a leading `---` thematic break keeps its content. Contributed by @Barack-zero-to-one (#5731).
+
+- **gstack-taste-update keeps a damaged taste profile aside instead of overwriting it:** Write commands (`approved`, `rejected`, `migrate`) now move an unreadable or malformed `taste-profile.json` to a unique `taste-profile.json.corrupt-<time>-<rand>` backup before writing a fresh profile, keep a pre-migration backup before migrating legacy profiles, report the backup path on stderr, preserve symlinks and file modes, respect read-only permissions, leave disk untouched on `show`, and write atomically via `atomicWriteSync`. Contributed by @Barack-zero-to-one (#5728).
+
+- Two tests no longer fail at random in CI. The browser restart test waits until the process it killed is gone, and the review log test no longer hashes the whole repository on every call.
+
+- After a stable release was withdrawn, the next release run could put the same version back out to everyone. The release tool now refuses a version that was withdrawn and says so. The fix goes out under a new version as usual.
+- A release that fails part-way no longer leaves its version tag behind. The tag and the `stable` branch now move together or not at all.
+
+- **A wrong or missing round number no longer blocks a pull request or causes another review.** gstack matches each review to the code it read. A review of other code, a changed answer or an open serious finding still blocks.
+
+- **An outside voice saved under another round's number no longer blocks a pull request.** gstack matches it to the review that read the same code.
+- **A stop saved without its reason now says so.** The refusal names the command that lifts it: `gstack-review-continuity lift-stop --by <owner> --reason <why>`. Stops that have a reason stay, also when only an old pull request's description gives it.
+
+- **gstack no longer keeps your own personal text away from the model you set up.** Four places did: the recent-topics summary dropped personal, family and therapy pages from your own brain before your agent saw them; `/spec` stopped to ask before sending your second reviewer a draft with an email, a phone number or confidential wording; the decision log refused a decision that named an email or phone number; and `/document-release` skipped its outside README reader because of such text. All four now go through. Passwords and keys are still stopped as before, `salience_allowlist` still limits the summary if you set it, and anything headed for a public issue or pull request is still checked.
+
+- **A skipped workflow run no longer hides an earlier failed one.** `gstack-ship-queue ready` and the merge queue used to count a failed run that never started a job as replaced by any later run of the same workflow, even one that skipped all its jobs.
+
+- One review test no longer fails at random in CI. It renders its reviewer brief once instead of four times, so it stays well inside its time limit.
+
+- **Editing only a pull request's description in this repository no longer blocks it from merging.** The "Plain title" check runs on every edit again. When it skipped description edits, GitHub stopped counting its earlier pass.
+
+- **The update check no longer sends your gstack version and operating system when you turned telemetry off with a word other than `off`.** `false`, `none`, `OFF` and a quoted or commented `off` now count as off here, as they already did for usage data. Only `anonymous` or `community` sends it.
+
+### Removed
+- The four in-session review phases of `/autoplan`, the hook that policed their order, and the opt-in `/autoplan` stop gate. `./setup` removes the stop gate's hooks from `~/.claude/settings.json`, and `--autoplan-gate` is no longer a flag.
+
+- **`/design-html` no longer gets only one try at fixing what its design checks find.** It fixes and checks again until nothing is left, a fix changes nothing, or you decide. If something is still open when it stops, it lists it and doesn't report success.
+
+- **`/gstack-ship`'s documentation audit no longer stops after two attempts or one full audit per branch.** A finished audit is reused while nothing has changed. If something changed after it, only that part is checked again, as often as needed. An audit that failed or was stopped can run again. Counts an older gstack saved are ignored. `gstack-docs-candidate` loses its `attempt` and `broad-cap` commands and gains `prior`, which says what to audit.
+- **Fix loops no longer stop at a number.** `/qa`, `/design-review`, `/design-html`, `/design-motion`, `/design-shotgun`, `/ios-fix`, `/document-release`, `/skillify` and `/spec` now go on until nothing is left to fix, a fix changes nothing, or you decide. `/qa` and `/design-review` still stop and ask when fixes keep getting reverted or touch unrelated files. A run that stops with serious findings open lists them and doesn't report success.
+- **`/gstack-ship` writes tests until no gap is left** or a pass adds none, instead of stopping after two passes.
+
+- **`/autoplan`, `/review` and `/office-hours` no longer stop after a set number of rounds.** Each used to stop after one, two or three. Now `/review` and `/office-hours` go on while something serious is open and the code or design keeps changing, and `/autoplan` reviews a changed plan as often as you ask. Saved `/autoplan` limits you didn't type yourself are ignored; in a run started before December 17, type yours again. `--max-rounds` still limits one `/autoplan` run. `gstack-office-hours-review` no longer takes `--max-rounds` or `--fixes`.
+
+- **Code reviews no longer stop after two rounds.** gstack used to refuse the third review of a branch, or stop because one round found more than it closed. Now the next review starts after every fix. A branch an older gstack stopped only for that reason can go on. The old settings for the limit (`review_cap_mode`, `GSTACK_REVIEW_CAP_MODE`, `GSTACK_REVIEW_CONVERGENCE_ROLLBACK`, `GSTACK_REVIEW_CONVERGENCE_PILOT`, `GSTACK_CONVERGENCE_DISABLED`) are ignored. The special read-only final review went with it.
+
+- `gstack-release-gate bisect` and the search through old commits it ran after every red gate. `on_red` and `bisect_spend_cap_usd` are still accepted in the policy and do nothing.
+
+### Added
+- **`bun run test:before-push` finds most test failures before you push.** It checks test types, runs the quick tests, then the test files your branch changed and the ones that name a file you changed, and stops adding tests at about 10 minutes. It lists every failed file with the command that reruns them first, and says which tests it left to CI. It never blocks a push.
+
+### For contributors
+- **A pull request no longer has to regenerate `docs/context-bill.md`.** Any two pull requests that changed skill text conflicted on that table of skill sizes. Each release now regenerates it, so between releases it describes the last released version. Every size limit still applies to every pull request.
+
 ## [1.113.3.0] - 2026-12-22
 
 ### Fixed

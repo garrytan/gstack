@@ -1,14 +1,14 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-design-md — inspect, lint, export, diff, convert, and read DESIGN.md in the open format.
  *
- *   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts check [DESIGN.md]
- *   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts lint [DESIGN.md] [--json]
- *   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts export [DESIGN.md] --format css-tailwind|json-tailwind|dtcg [--out <path>]
- *   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts diff <prev> <next> [--json] [--fail-on-drop]
- *   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts convert [DESIGN.md] [--write]
- *   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts tokens [DESIGN.md]
- *   bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts mark <spec|legacy-keep> [DESIGN.md]
+ *   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts check [DESIGN.md]
+ *   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts lint [DESIGN.md] [--json]
+ *   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts export [DESIGN.md] --format css-tailwind|json-tailwind|dtcg [--out <path>]
+ *   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts diff <prev> <next> [--json] [--fail-on-drop]
+ *   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts convert [DESIGN.md] [--write]
+ *   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts tokens [DESIGN.md]
+ *   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts mark <spec|legacy-keep> [DESIGN.md]
  *
  * check    DESIGN_MD_FORMAT: spec | legacy | unknown | missing (+ DESIGN_MD_REASON for unknown),
  *          DESIGN_MD_MARKER: spec | legacy-keep | none. Exit 0.

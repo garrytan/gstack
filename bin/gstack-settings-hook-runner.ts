@@ -1,5 +1,5 @@
 // Action runner for bin/gstack-settings-hook. Invoked via:
-//   bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts" <action>
+//   bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" --cwd="$_SH_BUN_CWD" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts" <action>
 // All shared ownership, schema, and atomic-IO primitives come from sibling
 // bin/gstack-settings-hook-core.ts.
 import fs from 'node:fs';

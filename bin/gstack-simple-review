@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /** gstack-simple-review: the small review path (docs/simple-review.md). Off by default; /review and /ship do not call it. */
 import * as fs from 'node:fs';
 import { spawnGh } from '../lib/ci-gate';

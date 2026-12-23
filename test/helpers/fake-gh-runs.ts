@@ -17,7 +17,7 @@ export interface FakeWorld {
 }
 
 /** The stub body for shipFixture's gh(): run this file with the world beside it. */
-export const fakeGhScript = (worldFile: string) => `exec bun --no-env-file --config=/dev/null '${import.meta.path}' '${worldFile}' "$@"`;
+export const fakeGhScript = (worldFile: string) => `exec bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null '${import.meta.path}' '${worldFile}' "$@"`;
 
 if (import.meta.main) {
   const [worldFile, ...a] = process.argv.slice(2);

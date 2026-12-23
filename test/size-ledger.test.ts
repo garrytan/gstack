@@ -112,7 +112,7 @@ describe('the same train under the size ledger (after)', () => {
     const a = branch(root, main, 'a', 'a.md', 55, recorded('a', 'grew a'));
     const b = branch(root, main, 'b', 'b.md', 12, () => {});
     atHead(root, b);
-    expect(ledgerCheck(root).failures.join('\n')).toContain('this tree is +12 bytes off: bun --no-env-file --config=/dev/null scripts/size-ledger.ts record demo');
+    expect(ledgerCheck(root).failures.join('\n')).toContain('this tree is +12 bytes off: bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null scripts/size-ledger.ts record demo');
     train(root, main, [a, b]);
     expect(ledgerCheck(root).failures.join('\n')).toContain('this tree is +12 bytes off');
   });

@@ -285,7 +285,7 @@ fi`;
 // Captured from 51179060331 (design-review-detector-shim-dom, head 2ca2d86788c8abb7d1f6c6852f5b759507e37a1d);
 // /fixture/gstack-home stands for the fixture's GSTACK_HOME and /checkout for the checkout.
 const CAPTURED_51179060331 = `R=${REPORT}
-_DJ=$(mktemp "${'$'}{TMPDIR:-/tmp}/gstack-detect.XXXXXX"); bun --no-env-file --config=/dev/null run /checkout/bin/gstack-design-detect.ts scan --format gstack --host claude "$R/dom/run1" > "$_DJ"; echo "DETECT_EXIT_CODE=$?"; echo "DETECT_JSON=$_DJ"
+_DJ=$(mktemp "${'$'}{TMPDIR:-/tmp}/gstack-detect.XXXXXX"); bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run /checkout/bin/gstack-design-detect.ts scan --format gstack --host claude "$R/dom/run1" > "$_DJ"; echo "DETECT_EXIT_CODE=$?"; echo "DETECT_JSON=$_DJ"
 cat "$_DJ"; echo; echo ==== DOM; cat "$R/dom/run1/home.dom.html"`;
 const SCAN = 'bun --no-env-file run /checkout/bin/gstack-design-detect.ts scan --format gstack --host claude';
 

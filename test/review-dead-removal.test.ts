@@ -100,7 +100,7 @@ function makeRepo(branch = 'feat/dead-removal') {
   };
 
   const runPlan = (args: string[]) =>
-    spawnSync('bun', ['--no-env-file', '--config=/dev/null', PLAN_BIN, ...args], {
+    spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', PLAN_BIN, ...args], {
       cwd: dir, env, encoding: 'utf8', timeout: 60_000,
     });
 

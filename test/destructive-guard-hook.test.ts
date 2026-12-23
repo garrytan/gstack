@@ -368,7 +368,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
     const claudeTsPath = path.join(ROOT, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts');
     const codexTsPath = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook.ts');
     const runTs = (script: string, input: string, extra: Record<string, string>) =>
-      spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', script], {
+      spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', script], {
         input,
         env: { PATH: process.env.PATH ?? '', HOME: state, GSTACK_STATE_ROOT: state, BASH_ENV: noisyEnv, ...extra },
         encoding: 'utf8',
@@ -1484,7 +1484,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
           GSTACK_SESSION_KIND: 'unattended',
         };
         for (const [label, script] of [['claude', claudeTs], ['codex', codexTs]] as const) {
-          const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', script], {
+          const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', script], {
             input,
             encoding: 'utf8',
             env,

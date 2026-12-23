@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * test-impact — trace free tests and compute their reuse keys (GST-167 PR 2; docs/test-impact.md).
  *

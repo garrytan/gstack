@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * Size ledger for a carved skill's union bytes (GSTA-132; format in
  * test/helpers/size-ledger.ts).

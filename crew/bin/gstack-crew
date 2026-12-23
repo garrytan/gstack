@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-crew — Phase 1 local git-worktree controller for parallel Claude Code
  * (`claude -p`) and Codex CLI (`codex exec`) workers without Capy.

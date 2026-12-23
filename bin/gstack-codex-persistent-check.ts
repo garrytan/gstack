@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-codex-persistent-check — thin CLI for Codex Persistent-mode detection
  * and atomic per-thread claim tracking. Prints fixed enum stdout only.

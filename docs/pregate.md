@@ -1441,7 +1441,7 @@ it and the command that lists its test files:
 
 ```json
 "ship_lanes_from": {
-  "bun run test": { "profiles": ["ci-reuse/free-tests"], "inventory": "bun --no-env-file --config=/dev/null run scripts/test-free-shards.ts --list | sed -n 's/^  //p'" }
+  "bun run test": { "profiles": ["ci-reuse/free-tests"], "inventory": "bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run scripts/test-free-shards.ts --list | sed -n 's/^  //p'" }
 }
 ```
 

@@ -301,7 +301,7 @@ describe('lib/voice-preview/isolated-runner', () => {
         applyFixtureEdits(sandbox, [
           {
             relativePath: probeEntry,
-            content: `#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+            content: `#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 import * as fs from 'node:fs';
 const args = process.argv.slice(2);
 const unixIdx = args.indexOf('--unix');

@@ -189,7 +189,7 @@ function makeFixture(opts: { branch: string; kind?: 'code' | 'light' | 'money' }
         '  exit 0',
         'fi',
         'if [ "$1" = "pr" ] && [ "$2" = "view" ]; then',
-        `  BODY_FILE=${JSON.stringify(bodyFile)} bun --no-env-file --config=/dev/null -e 'console.log(JSON.stringify({ body: require("fs").readFileSync(process.env.BODY_FILE, "utf8") }))'`,
+        `  BODY_FILE=${JSON.stringify(bodyFile)} bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e 'console.log(JSON.stringify({ body: require("fs").readFileSync(process.env.BODY_FILE, "utf8") }))'`,
         '  exit 0',
         'fi',
         'if [ "$1" = "pr" ] && [ "$2" = "edit" ]; then',

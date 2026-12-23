@@ -43,7 +43,7 @@ if (sql === '.schema') for (const row of db.query('SELECT sql FROM sqlite_master
 else if (/^\\s*(select|explain|pragma)/i.test(sql)) console.log(JSON.stringify(db.query(sql).all()));
 else db.exec(sql);
 `);
-  fs.writeFileSync(path.join(bin, 'sqlite3'), `#!/bin/sh\nexec '${process.execPath}' --no-env-file --config=/dev/null '${client}' "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'sqlite3'), `#!/bin/sh\nexec '${process.execPath}' --no-env-file --config=/dev/null --tsconfig-override=/dev/null '${client}' "$@"\n`, { mode: 0o755 });
 });
 afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
 

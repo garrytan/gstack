@@ -1,1 +1,0 @@
-- Add deterministic Phase 0.25 prior-art grounding (`PRIOR_ART:` classifier, dual-ceiling research budget tracker, live-status verification and attribution validators, and reviewer checks) to `/autoplan` and `gstack-autoplan`, triggering automatically for substantive features regardless of UI/DX scope while cleanly skipping bug fixes and small no-risk mechanical changes.

@@ -55,7 +55,7 @@ describe('#3085 empty Bun config for spawned children', () => {
       const run = (flags: string[]) => Bun.spawnSync([process.execPath, 'run', ...flags, 'probe.ts'], { cwd: project, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 }).stdout.toString();
       expect(run(['--no-env-file'])).toContain('PRELOAD_RAN');
       for (const platform of ['win32', process.platform] as NodeJS.Platform[]) {
-        const out = run(['--no-env-file', `--config=${emptyBunConfig(platform)}`]);
+        const out = run(['--no-env-file', `--config=${emptyBunConfig(platform)}`, `--tsconfig-override=${emptyBunConfig(platform)}`]);
         expect(out).toContain('PROBE_RAN');
         expect(out).not.toContain('PRELOAD_RAN');
       }
@@ -65,7 +65,7 @@ describe('#3085 empty Bun config for spawned children', () => {
   });
 
   test('bunChildFlags builds the config flag from the helper on every call', () => {
-    expect(bunChildFlags()).toEqual(['--no-env-file', `--config=${emptyBunConfig()}`]);
+    expect(bunChildFlags()).toEqual(['--no-env-file', `--config=${emptyBunConfig()}`, `--tsconfig-override=${emptyBunConfig()}`]);
   });
 
   test('no spawn passes NUL, and every --config goes through the helper', () => {

@@ -176,7 +176,7 @@ describe('gstack-pr-shots CLI', () => {
     const stubDir = tmp('shots-browse-');
     fs.writeFileSync(path.join(stubDir, 'state-dir.ts'), `import { ensureStateDir, resolveConfig } from ${JSON.stringify(path.join(ROOT, 'browse/src/config.ts'))};\nensureStateDir(resolveConfig());\nprocess.exit(1);\n`);
     const browse = path.join(stubDir, 'browse');
-    fs.writeFileSync(browse, `#!/usr/bin/env bash\nexec ${JSON.stringify(process.execPath)} --no-env-file --config=/dev/null ${JSON.stringify(path.join(stubDir, 'state-dir.ts'))}\n`, { mode: 0o755 });
+    fs.writeFileSync(browse, `#!/usr/bin/env bash\nexec ${JSON.stringify(process.execPath)} --no-env-file --config=/dev/null --tsconfig-override=/dev/null ${JSON.stringify(path.join(stubDir, 'state-dir.ts'))}\n`, { mode: 0o755 });
     const before = wtreeFingerprint({ cwd: dir });
     expect('tree' in before).toBe(true);
     const r = cli(['--path', 'doc.md', '--caption', 'c'], dir, { GSTACK_STATE_ROOT: tmp('shots-state-'), GSTACK_BROWSE_BIN: browse, BROWSE_STATE_FILE: '' });
@@ -237,7 +237,7 @@ console.log('[error] Error: Browser protocol methods are private.');`,
     );
     fs.writeFileSync(
       path.join(fakeAsideDir, 'aside'),
-      `#!/bin/sh\ncase "$1" in\n  --version) echo "aside 1.26.1107.24 (fake)" ;;\n  repl) ${JSON.stringify(process.execPath)} --no-env-file --config=/dev/null ${JSON.stringify(replRunner)} "$2" ;;\n  *) exit 2 ;;\nesac\n`,
+      `#!/bin/sh\ncase "$1" in\n  --version) echo "aside 1.26.1107.24 (fake)" ;;\n  repl) ${JSON.stringify(process.execPath)} --no-env-file --config=/dev/null --tsconfig-override=/dev/null ${JSON.stringify(replRunner)} "$2" ;;\n  *) exit 2 ;;\nesac\n`,
       { mode: 0o755 },
     );
     const { dir } = repo({ 'x.txt': 'x' });
@@ -246,7 +246,7 @@ console.log('[error] Error: Browser protocol methods are private.');`,
     const state = tmp('shots-state-');
     const r = spawnSync(
       process.execPath,
-      ['--no-env-file', '--config=/dev/null', '--preload', darwinPreload, path.join(stage, 'bin', 'gstack-pr-shots'), '--before', 'before.txt', '--after', 'after.txt', '--caption', 'Mid-run fallback check'],
+      ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', '--preload', darwinPreload, path.join(stage, 'bin', 'gstack-pr-shots'), '--before', 'before.txt', '--after', 'after.txt', '--caption', 'Mid-run fallback check'],
       {
         cwd: dir,
         encoding: 'utf8',
