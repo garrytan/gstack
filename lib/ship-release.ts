@@ -613,23 +613,18 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
 
 /**
  * The remote a push of `branch` goes to (branch.<branch>.pushRemote, then remote.pushDefault, then origin), so a fork contributor
- * publishes to the fork, and where to read the pushed head: the remote's name, which keeps its proxy, uploadpack and insteadOf
- * settings, or its push URL when that one URL differs from the fetch URL. Only a configured remote name passes (git remote get-url
- * refuses the rest): git would read a name starting with `-` as an option, and `.` or a bare URL would make the pushed-head check
- * read the local repository or skip the remote's push URL.
+ * publishes to the fork. Only a configured remote name passes (git remote get-url refuses the rest): git would read a name starting
+ * with `-` as an option, and `.` or a bare URL would skip the remote's own settings.
  */
-function pushRemote(cwd: string, branch: string): { name: string; read: string } | { error: string } {
+function pushRemote(cwd: string, branch: string): { name: string } | { error: string } {
   let name = 'origin';
   for (const key of [`branch.${branch}.pushRemote`, 'remote.pushDefault']) {
     const read = git(cwd, ['config', '--get', key]);
     if (read.status === 0) { name = read.stdout.trim(); break; }
     if (read.status !== 1) return { error: `git config --get ${key} failed (${firstLine(read.stderr)})` };
   }
-  const urls = git(cwd, ['remote', 'get-url', '--push', '--all', '--', name]);
-  if (urls.status !== 0 || !urls.stdout.trim()) return { error: `the branch's push remote is not a configured remote name` };
-  const list = urls.stdout.trim().split('\n');
-  const fetch = git(cwd, ['remote', 'get-url', '--', name]).stdout.trim();
-  return { name, read: list.length === 1 && list[0] !== fetch ? list[0]! : name };
+  if (git(cwd, ['remote', 'get-url', '--push', '--', name]).status !== 0) return { error: `the branch's push remote is not a configured remote name` };
+  return { name };
 }
 
 /**
@@ -647,9 +642,9 @@ export async function accept(argv: readonly string[], cwd: string): Promise<Repo
   const to = pushRemote(cwd, branch);
   if ('error' in to) return r.stop(`${to.error}: point branch.${branch}.pushRemote at a configured remote, then rerun accept`);
   if (to.name !== 'origin') return r.stop(`accept carries lanes from origin's CI, which runs on a branch pushed to ${to.name} only once its pull request opens: run the deferred lanes here with gstack-ship-preflight --tests-only --run-uncarried-here`);
-  const remote = git(cwd, ['ls-remote', '--heads', '--', to.read, `refs/heads/${branch}`], 120_000);
-  if (remote.status !== 0) return r.stop(`cannot read ${to.name}/${branch} (${firstLine(remote.stderr)}): restore access, then rerun accept`);
-  if (remote.stdout.split(/\s/)[0] !== head) return r.stop(`HEAD ${head.slice(0, 12)} is not ${to.name}/${branch}: run gstack-ship-release push first; accept carries only a run at the pushed head`);
+  const remote = git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 120_000);
+  if (remote.status !== 0) return r.stop(`cannot read origin/${branch} (${firstLine(remote.stderr)}): restore access, then rerun accept`);
+  if (remote.stdout.split(/\s/)[0] !== head) return r.stop(`HEAD ${head.slice(0, 12)} is not origin/${branch}: run gstack-ship-release push first; accept carries only a run at the pushed head`);
   const mapped = mappedLanes(cwd, base, list);
   if (!mapped.size) return r.stop(`no --lane command is a key of origin/${base}'s .gstack/pregate.json ship_lanes_from: nothing comes from CI, so finish runs every lane here`);
   const runCheck = buildRunCheck(cwd, null, true, base);
@@ -805,11 +800,13 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   const local = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
   const to = pushRemote(cwd, branch);
   if ('error' in to) return refuse(`${to.error}: point branch.${branch}.pushRemote at a configured remote, then rerun push`, 'PUSH_GIT_FAILED');
-  const remote = git(cwd, ['ls-remote', '--heads', '--', to.read, `refs/heads/${branch}`], 120_000);
-  if (remote.status !== 0) return refuse(`cannot verify the remote branch (${firstLine(remote.stderr)}): restore access before pushing`, 'PUSH_GIT_FAILED');
-  if (remote.stdout.split(/\s/)[0] === local) { r.next('Step 18'); return `PUSH: already_pushed remote=${to.name} ref=${branch} head=${local}`; }
+  // A dry run asks every push URL, with the remote's own settings, where the branch is: = at HEAD, * new. Exit 1 is a rejected update, which the push below reports.
+  const remote = git(cwd, ['push', '--dry-run', '--no-verify', '--porcelain', '--', to.name, `HEAD:refs/heads/${branch}`], 120_000);
+  if (remote.status !== 0 && remote.status !== 1) return refuse(`cannot verify the remote branch (${firstLine(remote.stderr)}): restore access before pushing`, 'PUSH_GIT_FAILED');
+  const states: string[] = remote.stdout.match(/^[ =*!+-](?=\t)/gm) ?? [];
+  if (states.length && states.every(s => s === '=')) { r.next('Step 18'); return `PUSH: already_pushed remote=${to.name} ref=${branch} head=${local}`; }
   let plain: PlainFinding[] = [];
-  try { if (!remote.stdout.trim()) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
+  try { if (states.includes('*')) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
   catch (e: any) { return refuse(`.gstack/plain-titles.json is invalid (${e.message}): fix it, then rerun push`); }
   if (plain.length) r.add(`BRANCH: warning ${plain.map(f => `"${f.match}"`).join(', ')} not plain words (docs/ship-policy.md#plain-titles); pushing it as named`);
   const p = git(cwd, ['push', '-u', '--', to.name, branch], 600_000);

@@ -305,22 +305,27 @@ test('push publishes to branch.<name>.pushRemote and leaves origin alone', () =>
       expect(refused.stdout.trimEnd().split('\n').pop()).toBe('PUSH: failed reason=PUSH_GIT_FAILED');
     }
     expect(fs.existsSync(path.join(cwd, 'pwned'))).toBe(false);
-    // The head is read by remote name, so per-remote settings still apply: this rewrite would send a read by URL to a missing path.
+    // The branch is read by remote name, so per-remote settings still apply: this rewrite would send a read by URL to a missing path.
     git('config', 'branch.feature.pushRemote', 'third');
     git('config', `url.${third}.moved.insteadOf`, third);
     fs.renameSync(third, `${third}.moved`);
     expect(push().stdout).toContain('PUSH: already_pushed remote=third ref=feature head=');
     git('config', '--unset', `url.${third}.moved.insteadOf`);
     fs.renameSync(`${third}.moved`, third);
-    // One push URL that differs from the fetch URL is where the head is read.
+    // A push URL that differs from the fetch URL is where the branch is read.
     git('remote', 'set-url', '--push', 'third', origin);
     expect(push().stdout).toContain('PUSH: pushed remote=third ref=feature head=');
     expect(git('ls-remote', '--heads', origin, 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD'));
-    // A remote with several push URLs, such as a primary and a mirror, is still pushed to all of them.
+    // A remote with several push URLs, such as a primary and a mirror, is pushed to all of them, and again when only one is behind.
     git('remote', 'set-url', '--add', '--push', 'third', third);
     git('commit', '--allow-empty', '-m', 'next');
     expect(push().stdout).toContain('PUSH: pushed remote=third ref=feature head=');
-    for (const url of [origin, third]) expect(git('ls-remote', '--heads', url, 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD'));
+    const atHead = () => { for (const url of [origin, third]) expect(git('ls-remote', '--heads', url, 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD')); };
+    atHead();
+    spawnSync('git', ['-C', third, 'update-ref', 'refs/heads/feature', git('rev-parse', 'HEAD~1')]);
+    expect(push().stdout).toContain('PUSH: pushed remote=third ref=feature head=');
+    atHead();
+    expect(push().stdout).toContain('PUSH: already_pushed remote=third ref=feature head=');
   } finally { fs.rmSync(cwd, { recursive: true, force: true }); fs.rmSync(state, { recursive: true, force: true }); }
 }, 120_000);
 
