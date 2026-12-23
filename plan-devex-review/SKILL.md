@@ -380,8 +380,7 @@ output, report or final artifact first.
 
 ### 0A. Developer Persona Interrogation
 
-Before anything else, identify WHO the target developer is. Different developers have
-completely different expectations, tolerance levels, and mental models.
+Before anything else, identify WHO the target developer is.
 
 **Gather evidence first:** Read README.md for "who is this for" language. Check
 package.json description/keywords. Check design doc for user mentions. Check docs/

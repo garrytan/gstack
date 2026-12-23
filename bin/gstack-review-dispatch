@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-review-dispatch — /ship's reviewers get their briefs byte for byte and the parent changes
  * nothing they return (GSTA-167 no-loss gate; docs/review-policy.md#verbatim-dispatch).
@@ -31,7 +31,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, isDocsOnlyOutsideScope, promptHash, renderBrief, sectionTextsAll, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
-import { activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
+import { activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, lacksVerdict, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
 import { withFileLock } from '../lib/spend-ledger';
 import { citationOut, citationSend, recheckCitation, type CitationProof } from '../lib/review-citation';
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
@@ -1016,17 +1016,18 @@ function passStep(cmd: string): number {
       }
     }
     if (own.includes('--may-send')) return EXIT.ok;
+    let text: string | undefined;
     if (flag('--state') === 'collected' && audit?.prompt_file && audit.tree !== undefined) {
       if (!flag('--output')) { process.stderr.write(`gstack-review-dispatch mark: ${audit.reader} is collected with --output <its reply>, which must prove the checkout it reviewed\n`); return EXIT.usage; }
-      const tree = checkReviewedTree(readFile(flag('--output'), 'reader output')!, audit.tree);
+      const tree = checkReviewedTree(text = readFile(flag('--output'), 'reader output')!, audit.tree);
       if (!tree.ok) {
-        markReader(m, audit.reader, 'failed', { output: flag('--output'), error: `reviewed another tree: ${tree.reported}` });
+        markReader(m, audit.reader, 'failed', { output: path.resolve(flag('--output')!), error: `reviewed another tree: ${tree.reported}` });
         writeManifest(file, m);
         process.stdout.write(wrongTree(audit.reader, tree));
         return EXIT.fail;
       }
     }
-    const r = markReader(m, flag('--reader') ?? '', flag('--state') as ReaderState, { path: flag('--path'), output: flag('--output'), error: flag('--error') });
+    const r = markReader(m, flag('--reader') ?? '', flag('--state') as ReaderState, { path: flag('--path'), output: flag('--output') && path.resolve(flag('--output')!), text, error: flag('--error') });
     writeManifest(file, m);
     process.stdout.write(readerLine(m, r) + '\n');
     return EXIT.ok;
@@ -1123,7 +1124,7 @@ function resumeStage(): number {
     }
   }
   // Reset only the single incomplete target reader while preserving all already-bound stages untouched.
-  delete r.file; delete r.sha256; delete r.bytes; delete r.chunks; delete r.findings_sha256; delete r.tree; delete r.path; delete r.output; delete r.error; delete r.state_at;
+  delete r.file; delete r.sha256; delete r.bytes; delete r.chunks; delete r.findings_sha256; delete r.tree; delete r.path; delete r.output; delete r.output_sha256; delete r.error; delete r.state_at;
   if (r.docs_only && !outsideDocsScopeAt(checkoutRoot(), r.diff_base ?? m.diff_base)) delete r.docs_only;
   r.state = 'planned';
   r.resume_attempts = check.attempt;
@@ -1299,6 +1300,7 @@ function main(): number {
       const asked = rendered?.verdict === 1;
       const held = () => parseReply(reader, output, true, asked).findings.length;
       if (unavailable !== undefined && held()) { process.stderr.write(`gstack-review-dispatch collect: ${reader}'s output holds findings; collect it without --unavailable so none is lost\n`); return EXIT.usage; }
+      if (unavailable !== undefined && lacksVerdict(reader, output, [], rendered)) { process.stderr.write(`gstack-review-dispatch collect: ${reader}'s output is a review with no count, so what it found may be only in its sentences; collect it without --unavailable\n`); return EXIT.usage; }
       if (unavailable !== undefined && !args.includes('--host-error') && detectReturnedRefusal(output)) {
         process.stderr.write(`gstack-review-dispatch collect: ${reader}'s output is a policy refusal; collect it without --unavailable so returned_refusal is recorded\n`);
         return EXIT.usage;
@@ -1344,6 +1346,10 @@ function main(): number {
         const briefSha = typeof rendered?.sha256 === 'string' ? rendered.sha256 : 'none';
         process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} kind=returned_refusal refusal_code=${r.returnedRefusal.code} review_complete=false next_action=${nextAction} reason=${JSON.stringify(r.returnedRefusal.reason)} (returned refusal is not a review; mandatory review remains incomplete)\n`);
         process.stdout.write(`${formatReviewBlockedLine({ kind: 'returned_refusal', role: roleOf(reader), pass: passId, brief_sha: briefSha, next_action: nextAction, reason: r.returnedRefusal.reason })}\n`);
+        return EXIT.fail;
+      }
+      if (r.unread) {
+        process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} (its REVIEW_VERDICT count is ${r.verdict?.state ?? 'missing'}, and it neither lists a blocking finding nor says NO FINDINGS, so what it found may be only in its sentences: read it, and send the reader its brief again; verify reports this brief NOT_COLLECTED)\n`);
         return EXIT.fail;
       }
       if (!r.review) {

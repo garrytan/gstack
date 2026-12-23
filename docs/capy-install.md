@@ -305,8 +305,8 @@ uses it to refuse a base merge under an open run
    for this platform), run with an isolated Bun (`--no-env-file
    --config="${GSTACK_BUN_CONFIG:-/dev/null}"`) so the project's `bunfig.toml`
    and `.env` never load into the installer. CI exact pins for this platform are alternatives: a
-   repository may test several Bun versions (gstack's own CI pins 1.4.2 and
-   runs one job on 1.4.4), so a Bun equal to any one of them satisfies CI;
+   repository may test several Bun versions (gstack's own CI pins 1.4.4 and
+   also runs one job's launch tests on 1.4.2), so a Bun equal to any one of them satisfies CI;
    CI ranges and every non-CI pin stay required. One resolver picks the Bun (`gstack_bun_resolve` in
    `bin/gstack-bun-version.sh`; `resolveBun` in `lib/pregate/runtime.ts` is
    its TypeScript twin), and the installer, `--check`, the doctor, the bun
@@ -325,8 +325,8 @@ uses it to refuse a base merge under an open run
    exact pin when gstack carries a verified archive for it
    (`GSTACK_BUN_VERIFIED`: 1.4.2, 1.4.3, 1.4.4); with only CI exact pins, the install
    default when it is one of them, else the highest verified one; else the
-   install default `GSTACK_BUN_DEFAULT` (1.4.4, above the 1.4.2 minimum; one
-   CI job runs the quick free tier on it).
+   install default `GSTACK_BUN_DEFAULT` (1.4.4, above the 1.4.2 minimum; CI
+   runs on it).
    `GSTACK_BUN_INSTALL_VERSION=<v>` overrides the default; a version without a
    verified archive or below the minimum stops the install
    ([BUN_INSTALL_VERSION_INVALID](troubleshooting.md#bun-install-version-invalid)).

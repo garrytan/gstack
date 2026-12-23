@@ -14,7 +14,7 @@ Evaluating whether repository agent instructions (`AGENTS.md`, `CLAUDE.md`, `.cu
 
 ## Architecture
 
-- `bin/gstack-ablation-audit` — executable Bun CLI shim (`--no-env-file --config=/dev/null`).
+- `bin/gstack-ablation-audit` — executable Bun CLI shim (`--no-env-file --config=/dev/null --tsconfig-override=/dev/null`).
 - `lib/ablation-audit.ts` — CLI argument parser, exit codes, human-readable and JSON formatters, and public exports.
 - `lib/ablation-audit-parser.ts` — zero-dependency Claude Code JSONL and Codex CLI rollout JSONL parser plus shell read-target extraction.
 - `lib/ablation-audit-containment.ts` — filesystem containment, workspace discovery, child sidechain discovery, and tool-call leak detection.

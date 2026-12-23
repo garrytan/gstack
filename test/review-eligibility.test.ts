@@ -373,16 +373,21 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     }
   }, 240_000);
 
-  test('an outside voice saved under a wrong number in an earlier round does not refuse the next one', () => {
-    const f = fixture();
-    dispatch(f, 0, 'p1', {}, 'p2-voices');
-    fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 2;\n');
-    f.repo.git('commit', '-qam', 'fix');
-    f.repo.git('push', '-q', 'origin', branch);
-    dispatch({ ...f, head: f.repo.git('rev-parse', 'HEAD'), tree: f.repo.git('rev-parse', 'HEAD^{tree}') }, 0, 'p3', { pass: 3 });
-    const read = f.summarize();
-    expect(read.status, read.err).toBe(0);
-  }, 240_000);
+  for (const [earlier, folder, voices] of [['p2-voices', 'p3', 'p3-voices'], ['p2-voices', 'p2', 'p3-voices'], ['p2-voices', 'p2', 'p1-voices']] as const) {
+    test(`an earlier outside voice saved in ${earlier} does not refuse the next round in ${folder} with its voice in ${voices}`, () => {
+      const f = fixture();
+      dispatch(f, 0, 'p1', {}, earlier);
+      fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 2;\n');
+      f.repo.git('commit', '-qam', 'fix');
+      f.repo.git('push', '-q', 'origin', branch);
+      dispatch({ ...f, head: f.repo.git('rev-parse', 'HEAD'), tree: f.repo.git('rev-parse', 'HEAD^{tree}') }, 0, folder, { pass: Number(folder.slice(1)) }, voices);
+      const read = f.summarize();
+      expect(read.status, read.err).toBe(0);
+      const answer = path.join(f.run, voices, 'outside-voice.md'), saved = fs.readFileSync(answer, 'utf8');
+      fs.writeFileSync(answer, saved.replace(/\n/, '\nedited\n'));
+      expect(f.summarize().status).toBe(3);
+    }, 240_000);
+  }
 
   test('four omitted judged blockers stop both post-review release commands and receipt write despite a completed voice', () => {
     const f = fixture();
@@ -2173,6 +2178,25 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
       { dirName: 'p2-voices', events: [...rs('outside-voice', 's2', T2), cleanOut('outside-voice', T2)] },
       { dirName: 'p3', events: [...rs('red-team', 's3', T3), cleanOut('red-team', T3)] },
     ], [p1Row, p2MidRow, p3Row], T3)).toEqual({ mode: 'strict' });
+
+    // A voice saved under another round's number answers for the round that read its code: a later answer clears an earlier refusal, never the other way round.
+    const timed = (at: string, events: Record<string, unknown>[]) => events.map(e => ({ ...e, at: `2026-12-17T${at}:00Z` }));
+    const refused = (sha: string, tree: string) => [...rs('outside-voice', sha, tree), { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', tree: full(tree), reported_tree: full(tree), tree_ok: true, ids: [] }];
+    const answered = (sha: string, tree: string) => [...rs('outside-voice', sha, tree), cleanOut('outside-voice', tree)];
+    const p3Red = { dirName: 'p3', events: [...rs('red-team', 's3', T3), cleanOut('red-team', T3)] };
+    expect(evalMulti([{ dirName: 'p1-voices', events: timed('10:10', refused('s2', T2)) }, { dirName: 'p2-voices', events: timed('10:01', answered('s1', T1)) }, p3Red], [p1Row, p2MidRow, p3Row], T3)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    expect(evalMulti([{ dirName: 'p1-voices', events: timed('10:10', answered('s2', T2)) }, { dirName: 'p2-voices', events: timed('10:01', refused('s1', T1)) }, p3Red], [p1Row, p2MidRow, p3Row], T3)).toEqual({ mode: 'strict' });
+    expect(evalMulti([{ dirName: 'p1-voices', events: timed('10:10', answered('s2', T2)) }, { dirName: 'p2-voices', events: timed('10:01', [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }]) }, p3Red], [p1Row, p2MidRow, p3Row], T3)).toEqual({ mode: 'strict' });
+
+    const rerun = (first: string, second: string, dirName = 'p1-voices') => evalMulti([{ dirName, events: timed(first, refused('s1', T1)) }, { dirName: 'p2-voices', events: timed(second, answered('s2', T1)) }], [makeRow(1, T1)], T1);
+    expect(rerun('10:01', '10:05'), 'a later answer about the same code, saved under a number no round has').toEqual({ mode: 'strict' });
+    expect(rerun('10:01', '10:05', 'p1')).toEqual({ mode: 'strict' });
+    expect(rerun('10:05', '10:01')).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    const T4 = '4'.repeat(40);
+    const p4 = (first: string) => evalMulti([{ dirName: 'p4-voices', events: timed(first, answered('s1', T1)) }, { dirName: 'p2-voices', events: timed('10:10', refused('s2', T2)) }, { dirName: 'p4', events: [...rs('red-team', 's4', T4), cleanOut('red-team', T4)] }],
+      [makeRow(1, T1), makeRow(2, T2), makeRow(3, T1), makeRow(4, T4)], T4);
+    expect(p4('10:01'), 'an answer older than the refusal, although the code went back to what it read').toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    expect(p4('10:15')).toEqual({ mode: 'strict' });
 
     // 5. Cross-pass slice guard: partial sliced p2 (even matching #2/2 without #1/2!), huge denominator, and malformed slices ALL fail closed; complete #1/2 + #2/2 clears.
     expect(evalMulti([

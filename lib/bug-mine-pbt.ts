@@ -4,7 +4,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { bunIsolationArgs } from './bun-isolation';
+import { bunProjectArgs } from './bun-isolation';
 
 export type Ecosystem =
   | 'javascript'
@@ -528,13 +528,13 @@ export function inferTestRunnerForFile(repoRoot: string, relFilePath: string): s
       return [bin, anchored];
     }
     if (js && js.runner === 'bun test') {
-      return ['bun', ...bunIsolationArgs(), 'test', anchored];
+      return ['bun', ...bunProjectArgs(), 'test', anchored];
     }
     if (js && js.runner === 'node --test') {
       return ['node', '--test', anchored];
     }
     return ext.endsWith('ts') || ext.endsWith('tsx')
-      ? ['bun', ...bunIsolationArgs(), 'test', anchored]
+      ? ['bun', ...bunProjectArgs(), 'test', anchored]
       : ['node', '--test', anchored];
   }
 

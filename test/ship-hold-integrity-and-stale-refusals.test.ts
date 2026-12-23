@@ -16,7 +16,7 @@ import {
   recordExternalPrHistory,
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
-import { formatCapEscalationLines, isSupersededCapRefusal } from '../lib/branch-review-starts';
+import { discoverOpenPrHistory, formatCapEscalationLines, isSupersededCapRefusal } from '../lib/branch-review-starts';
 import { convergenceStatePath } from '../lib/review-convergence-approvals';
 import { isReceiptStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
@@ -691,6 +691,179 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       { records: [] },
     )).toBe(false);
   }, 30_000);
+
+  type StoppedPr = { reason: string; typed?: true; broken?: true; from?: string; landed?: true };
+  const liftStop = (f: ReturnType<typeof makeFixture>, args: string[], prs: StoppedPr[] | null = [], env: NodeJS.ProcessEnv = {}, meanwhile = '') => {
+    const bin = path.join(f.root, 'gh-bin'), list = path.join(f.root, 'prs.json');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(list, JSON.stringify([{ number: 9, state: 'OPEN', body: 'New PR' }, ...(prs ?? []).map((pr, i) => ({
+      number: i + 1, state: 'CLOSED', ...(pr.from === undefined ? {} : { isCrossRepository: true, headRepository: pr.from ? { name: pr.from.split('/')[1] } : null, headRepositoryOwner: { login: pr.from.split('/')[0] } }),
+      body: '```gstack-receipt-runs\n' + JSON.stringify({ run: 'old', head: pr.landed ? f.git(['rev-parse', 'main']) : f.c1.head, mark: 'stop', reason: pr.reason, ...(pr.typed ? { explicit_human_stop: true } : {}) }) + (pr.broken ? '\n' : '\n```\n'),
+    }))]));
+    if (prs?.some(pr => pr.landed)) {
+      f.git(['update-ref', 'refs/remotes/origin/main', 'main']);
+      f.git(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+    }
+    fs.writeFileSync(path.join(bin, 'gh'), prs ? `#!/bin/sh\n${meanwhile}\ncase "$GH_HOST $*" in "${env.OLD_STOP_AT ?? 'github.com pr list --repo example/old-stops '}"*) cat '${list}' ;; *) echo '[]' ;; esac\n` : '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    f.git(['config', 'remote.origin.url', env.OLD_STOP_ORIGIN ?? 'https://github.com/example/old-stops.git']);
+    const run = f.runBin(path.join(BIN, 'gstack-review-continuity'), ['lift-stop', ...args], { env: { ...f.env, GSTACK_OFFLINE: '', GSTACK_PROJECT_SLUG: f.slug, GH_REPO: 'someone/else', GH_HOST: 'ghe.example.com', PATH: `${bin}:${f.env.PATH ?? process.env.PATH ?? ''}`, ...env } });
+    f.git(['config', '--unset', 'remote.origin.url']);
+    return run;
+  };
+
+  test.each([true, undefined, false])('a stop saved without its reason (hard=%p) says so and names the command, and only the owner lifts it', (hard) => {
+    const f = makeFixture('feat/stop-without-reason');
+    fs.mkdirSync(path.dirname(f.ledgerPath), { recursive: true });
+    fs.writeFileSync(f.ledgerPath, JSON.stringify({
+      v: 1, branch: f.branch, slug: f.slug, updated_at: '2026-12-17T10:00:00.000Z',
+      external_prior_stop_locked: true, ...(hard === undefined ? {} : { external_prior_hard_stop_locked: hard }), rounds: [], stops: [],
+    }));
+    const command = 'gstack-review-continuity lift-stop --by <owner> --reason <why>';
+    const plan = () => f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0']);
+    const lift = (by: string) => liftStop(f, ['--by', by, '--reason', 'the old pull request is closed'], [{ reason: 'PR_ROUND_CAP' }]);
+    const pass = () => f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', path.join(f.root, 'run', 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']);
+    const landing = () => unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' });
+    for (const refused of [plan(), pass()]) {
+      expect(refused.out).toContain('no reason was saved with this stop');
+      expect(refused.out).toContain(command);
+    }
+    if (hard) {
+      expect(landing()).toMatchObject({ blocked: true, reason: expect.stringContaining(command) });
+      expect(checkOutsideRepoHoldsAndStops(f.root, { ...f.env, GSTACK_PROJECT_SLUG: f.slug }, { branch: f.branch })).toMatchObject({ blocked: true, reason: expect.stringContaining(command) });
+    }
+    expect(lift('gstack').code).toBe(3);
+    expect(plan().out).toMatch(/^NEXT: stop /m);
+    const refusals = JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).stops;
+    expect(refusals.length).toBeGreaterThan(0);
+    const lifted = lift('Owner');
+    expect(lifted.code, lifted.err).toBe(0);
+    const led = JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8'));
+    expect(led).toMatchObject({ stops: [], lifted_stops: [{ by: 'Owner', reason: 'the old pull request is closed', refusals }] });
+    expect(landing().blocked).toBe(false);
+    expect(plan().out).not.toMatch(/^NEXT: stop /m);
+    expect(lift('Owner').err).toContain('has no stop saved without a reason');
+  }, 120_000);
+
+  test('lifting a stop saved without its reason leaves a stop that has one', () => {
+    const f = makeFixture('feat/stop-with-reason');
+    fs.mkdirSync(path.dirname(f.ledgerPath), { recursive: true });
+    const generated = 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
+    const typed = { source: 'stop', reason: `the owner wants the design changed first (${generated})`, at: '2026-12-17T10:00:00.000Z', head: f.c1.head, tree: f.c1.tree, rounds: 1, evidence_paths: [], unresolved_blockers: [] };
+    fs.writeFileSync(f.ledgerPath, JSON.stringify({ v: 1, branch: f.branch, slug: f.slug, updated_at: typed.at, external_prior_stop_locked: true, external_prior_hard_stop_locked: true, rounds: [], stops: [typed] }));
+    expect(liftStop(f, ['--by', 'Owner', '--reason', 'the old pull request is closed']).code).toBe(0);
+    expect(unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' })).toMatchObject({ blocked: true, reason: expect.stringContaining(typed.reason) });
+    expect(JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).stops).toEqual([typed]);
+  }, 60_000);
+
+  const why = 'the owner wants the design changed first';
+  const good = ['--by', 'Owner', '--reason', 'closed'];
+  const stopWithFinding = (name: string) => {
+    const f = makeFixture(`feat/${name}`);
+    fs.mkdirSync(path.dirname(f.ledgerPath), { recursive: true });
+    const stop = { source: 'cap-refusal', reason: 'prior PR stop lock prohibits further review rounds (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)', at: '2026-12-17T10:00:00.000Z', head: f.c1.head, tree: f.c1.tree, rounds: 1, evidence_paths: [], unresolved_blockers: ['worker.ts:1:logic', '?::'] };
+    const saved = JSON.stringify({ v: 1, branch: f.branch, slug: f.slug, updated_at: stop.at, external_prior_stop_locked: true, external_prior_hard_stop_locked: true, rounds: [], stops: [stop] });
+    fs.writeFileSync(f.ledgerPath, saved);
+    return { f, stop, saved };
+  };
+
+  test('lifting a stop saved without its reason waits for its open finding and keeps it on the commit it was found on', () => {
+    const { f, stop, saved } = stopWithFinding('stop-with-finding');
+    expect(liftStop(f, good).err).toContain('open findings first (worker.ts:1:logic, one without a file and line)');
+    expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(saved);
+    f.commit('src/app.ts', 'export const v = 2;\n', 'fix');
+    const lifted = liftStop(f, good, [{ reason: 'PR_ROUND_CAP' }, { reason: why, typed: true, from: 'stranger/old-stops' }]);
+    expect(lifted.code, lifted.err).toBe(0);
+    expect(JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).lifted_stops[0].refusals).toEqual([stop]);
+    expect(unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' })).toMatchObject({ blocked: true, blockers: ['worker.ts:1:logic'] });
+  }, 60_000);
+
+  test('lifting a stop saved without its reason waits for a finding only /codex logged', () => {
+    const { f, saved } = stopWithFinding('stop-with-codex-finding');
+    f.commit('src/app.ts', 'export const v = 2;\n', 'fix');
+    expect(f.runBin(REVIEW_LOG, [JSON.stringify({ skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0, completed: true, converged: false })]).code).toBe(0);
+    expect(liftStop(f, good).err).toContain('open findings first (codex-review@');
+    expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(saved);
+  }, 60_000);
+
+  test.each<[string, string, StoppedPr[] | null, NodeJS.ProcessEnv?, string[]?]>([
+    ['gh fails', "cannot read this branch's pull requests", null],
+    ['a pull request has a damaged record', 'damaged gstack-receipt-runs block', [{ reason: why, typed: true, broken: true }]],
+    ['a closed pull request of origin gives the reason, whatever repository gh acts on', `still holds this stop in its description (${why})`, [{ reason: why, typed: true }]],
+    ['a pull request of the repository gh acts on gives the reason', `still holds this stop in its description (${why})`, [{ reason: why, typed: true }], { OLD_STOP_AT: 'ghe.example.com pr list --head ' }],
+    ['origin is a fork, and its pull request in the repository gh acts on gives the reason', `still holds this stop in its description (${why})`, [{ reason: why, typed: true, from: 'Example/old-stops' }], { OLD_STOP_AT: 'ghe.example.com pr list --head ' }],
+    ['the commit of a closed pull request is on the base branch of this checkout', `still holds this stop in its description (${why})`, [{ reason: why, typed: true, landed: true }]],
+    ['the repository a pull request came from is gone', `still holds this stop in its description (${why})`, [{ reason: why, typed: true, from: '' }]],
+    ['the branch has more pull requests than one answer holds', 'too many to read them all', Array.from({ length: 1000 }, () => ({ reason: 'PR_ROUND_CAP' }))],
+    ['origin is not on a GitHub host it knows', 'origin is not a GitHub repository', [], { OLD_STOP_ORIGIN: 'https://code.example.com/a/b.git' }],
+    ['a lab session asks', 'a lab session cannot lift a stop', [], { GSTACK_LAB_ACTIVE: 'trial' }],
+    ['the owner is missing', 'once each', [], {}, ['--by', '--reason', 'closed']],
+    ['the reason is blank', 'once each', [], {}, ['--by', 'Owner', '--reason', ' ']],
+    ['a branch is named', 'once each', [], {}, [...good, '--branch', 'x']],
+    ['a value is missing', 'once each', [], {}, [...good, '--branch']],
+  ])('lifting a stop saved without its reason changes nothing when %s', (_when, message, prs, env = {}, args = good) => {
+    const { f, saved } = stopWithFinding('stop-that-stays');
+    f.commit('src/app.ts', 'export const v = 2;\n', 'fix');
+    expect(liftStop(f, args, prs, env).err).toContain(message);
+    expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(saved);
+  }, 60_000);
+
+  test.each([['a short', 'other'], ['a very long', path.join('o'.repeat(140), 'p'.repeat(140), 'other')]])('lifting a stop saved without its reason from %s path never touches the stop of another repository with the same short name', (_what, otherDir) => {
+    const { f, saved } = stopWithFinding('stop-of-another-repository');
+    const { GSTACK_PROJECT_SLUG: _slug, ...env } = f.env;
+    const [mine, other] = [['mine', 'case/forms-ui'], [otherDir, 'case-forms/ui']].map(([dir, origin]) => {
+      const at = path.join(f.root, dir!);
+      f.git(['clone', '-q', f.repo, at]);
+      f.git(['config', 'remote.origin.url', `https://github.com/${origin}.git`], at);
+      return at;
+    }) as [string, string];
+    expect(spawnSync(SLUG_BIN, ['--get', 'REPO_SLUG'], { cwd: mine, encoding: 'utf8', timeout: 30_000, env }).stdout.trim()).toBe('case-forms-ui');
+    const theirs = path.join(path.dirname(path.dirname(path.dirname(f.ledgerPath))), 'case-forms-ui', 'review-rounds', path.basename(f.ledgerPath));
+    fs.mkdirSync(path.dirname(theirs), { recursive: true });
+    fs.writeFileSync(theirs, saved);
+    f.git(['commit', '-q', '--allow-empty', '-m', 'theirs'], other);
+    const bin = path.join(f.root, 'gh-none');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'gh'), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
+    const run = spawnSync(path.join(BIN, 'gstack-review-continuity'), ['lift-stop', ...good], { cwd: other, encoding: 'utf8', timeout: 30_000, env: { ...env, GSTACK_OFFLINE: '', PATH: `${bin}:${env.PATH ?? process.env.PATH ?? ''}` } });
+    expect(run.stderr).toContain('has no stop saved without a reason');
+    expect(fs.readFileSync(theirs, 'utf8')).toBe(saved);
+  }, 60_000);
+
+  test('lifting a stop saved without its reason from a repository inside another one refuses, because they share the record', () => {
+    const { f } = stopWithFinding('stop-of-the-outer-repository');
+    const { GSTACK_PROJECT_SLUG: _slug, ...env } = f.env;
+    const outer = path.join(f.root, 'outer'), inner = path.join(outer, 'vendor', 'inner');
+    for (const [at, origin] of [[outer, 'acme/outer'], [inner, 'vendor/inner']] as const) {
+      f.git(['clone', '-q', f.repo, at]);
+      f.git(['config', 'remote.origin.url', `https://github.com/${origin}.git`], at);
+    }
+    const theirs = path.join(path.dirname(path.dirname(path.dirname(f.ledgerPath))), 'acme-outer', 'review-rounds', path.basename(f.ledgerPath));
+    expect(spawnSync(SLUG_BIN, ['--get', 'REPO_SLUG'], { cwd: outer, encoding: 'utf8', timeout: 30_000, env }).stdout.trim()).toBe('acme-outer');
+    fs.mkdirSync(path.dirname(theirs), { recursive: true });
+    const saved = JSON.stringify({ v: 1, branch: f.branch, slug: 'acme-outer', updated_at: '2026-12-17T10:00:00.000Z', external_prior_stop_locked: true, external_prior_hard_stop_locked: true, rounds: [], stops: [] });
+    fs.writeFileSync(theirs, saved);
+    const bin = path.join(f.root, 'gh-none');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'gh'), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
+    const run = spawnSync(path.join(BIN, 'gstack-review-continuity'), ['lift-stop', ...good], { cwd: inner, encoding: 'utf8', timeout: 30_000, env: { ...env, GSTACK_OFFLINE: '', PATH: `${bin}:${env.PATH ?? process.env.PATH ?? ''}` } });
+    expect(fs.readFileSync(theirs, 'utf8')).toBe(saved);
+    expect(run.stderr).toContain("keeps its review record with another repository's");
+  }, 60_000);
+
+  test('reading every pull request of a branch refuses another checked-out branch', () => {
+    const f = makeFixture('feat/other-branch');
+    f.git(['config', 'remote.origin.url', 'https://github.com/example/old-stops.git']);
+    expect(discoverOpenPrHistory(f.repo, 'main', f.env, { allOf: 'feat/stopped' })?.hostedError).toContain('check out the stopped branch first');
+  }, 30_000);
+
+  test('lifting a stop saved without its reason keeps a stop recorded while it read the pull requests', () => {
+    const { f, stop, saved } = stopWithFinding('stop-meanwhile');
+    f.commit('src/app.ts', 'export const v = 2;\n', 'fix');
+    const newer = path.join(f.root, 'newer.json');
+    fs.writeFileSync(newer, JSON.stringify({ ...JSON.parse(saved), stops: [stop, { ...stop, source: 'stop', reason: why, explicit_human_stop: true }] }));
+    expect(liftStop(f, good, [], {}, `cp '${newer}' '${f.ledgerPath}'`).err).toContain('changed meanwhile');
+    expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(fs.readFileSync(newer, 'utf8'));
+  }, 60_000);
 
   test('non-authoritative hosted PR snapshot never downgrades fail-closed external_prior_hard_stop_locked', () => {
     const f = makeFixture('feat/non-auth-hosted-lock');

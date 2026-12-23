@@ -23,7 +23,7 @@ gstack_hook_extract_field() {
   _ghef_payload="$1"
   _ghef_field="$2"
   if command -v python3 >/dev/null 2>&1; then
-    printf '%s' "$_ghef_payload" | python3 -c 'import sys,json
+    printf '%s' "$_ghef_payload" | python3 -I -c 'import sys,json
 field = sys.argv[1]
 d = json.loads(sys.stdin.read())
 c = d.get("tool_input", {}).get(field, "")
@@ -33,7 +33,7 @@ sys.stdout.write(c if isinstance(c, str) else "")' "$_ghef_field" 2>/dev/null &&
     printf '%s' "$_ghef_payload" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);const c=(j&&j.tool_input&&j.tool_input[process.argv[1]])||"";process.stdout.write(typeof c==="string"?c:"")}catch(e){process.exit(3)}})' "$_ghef_field" 2>/dev/null && return 0
   fi
   if command -v bun >/dev/null 2>&1; then
-    printf '%s' "$_ghef_payload" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'const b=await Bun.stdin.bytes();let j;try{const s=new TextDecoder("utf-8",{fatal:true}).decode(b);j=JSON.parse(s)}catch{process.exit(3)}const i=j&&typeof j==="object"&&!Array.isArray(j)&&j.tool_input&&typeof j.tool_input==="object"&&!Array.isArray(j.tool_input)?j.tool_input:{};const k=process.argv[1];const c=Object.prototype.hasOwnProperty.call(i,k)?i[k]:"";if(typeof c==="string"&&c)await Bun.write(Bun.stdout,c)' "$_ghef_field" 2>/dev/null && return 0
+    printf '%s' "$_ghef_payload" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'const b=await Bun.stdin.bytes();let j;try{const s=new TextDecoder("utf-8",{fatal:true}).decode(b);j=JSON.parse(s)}catch{process.exit(3)}const i=j&&typeof j==="object"&&!Array.isArray(j)&&j.tool_input&&typeof j.tool_input==="object"&&!Array.isArray(j.tool_input)?j.tool_input:{};const k=process.argv[1];const c=Object.prototype.hasOwnProperty.call(i,k)?i[k]:"";if(typeof c==="string"&&c)await Bun.write(Bun.stdout,c)' "$_ghef_field" 2>/dev/null && return 0
   fi
   return 1
 }
@@ -54,6 +54,10 @@ sys.stdout.write(c if isinstance(c, str) else "")' "$_ghef_field" 2>/dev/null &&
 #                        newline let freeze read it as the boundary (#3623).
 #   Returns 1 when no parser is available or the payload is not parseable
 #   JSON; the caller decides the polarity, exactly as for the field extractor.
+#   A parser that exits 0 without printing the four values (a broken shim)
+#   counts as one that failed, never as a payload with no command.
+#   Python runs isolated (-I): plain -c looks for modules in the session's
+#   folder first, so a project's own json.py would run in place of the real one.
 #   Python reads and writes bytes: Windows text-mode stdout turns every "\n"
 #   into "\r\n", which left tool_name as "PowerShell\r" and never matched.
 #   Payload shapes (Claude Code hooks reference, PreToolUse input): Bash and
@@ -74,6 +78,10 @@ GSTACK_HOOK_TOOL=""
 GSTACK_HOOK_CWD=""
 GSTACK_HOOK_FIELD=""
 GSTACK_HOOK_VALUE=""
+_gstack_hook_is_answer() {
+  case "$1" in *$'\n'*$'\n'*$'\n'*.) return 0 ;; esac
+  return 1
+}
 gstack_hook_extract_tool() {
   _ghet_payload="$1"
   shift
@@ -92,7 +100,7 @@ gstack_hook_extract_tool() {
     _ghet_ok=0
   fi
   if [ "$_ghet_ok" -ne 0 ] && command -v python3 >/dev/null 2>&1; then
-    _ghet_out=$(printf '%s' "$_ghet_payload" | python3 -c 'import sys,json,re
+    _ghet_out=$(printf '%s' "$_ghet_payload" | python3 -I -c 'import sys,json,re
 d = json.loads(sys.stdin.buffer.read())
 t = d.get("tool_name", "") if isinstance(d, dict) else ""
 w = d.get("cwd", "") if isinstance(d, dict) else ""
@@ -105,13 +113,13 @@ for k in sys.argv[1:]:
     if isinstance(c, str) and c:
         f, v = k, c
         break
-sys.stdout.buffer.write(((t if isinstance(t, str) else "").replace("\n", " ") + "\n" + w + "\n" + f + "\n" + (v.rstrip("\n") if f == "command" else re.sub("[\ud800-\udfff]", "\ufffd", v)) + ".").encode("utf-8", "surrogatepass"))' "$@" 2>/dev/null) && _ghet_ok=0
+sys.stdout.buffer.write(((t if isinstance(t, str) else "").replace("\n", " ") + "\n" + w + "\n" + f + "\n" + (v.rstrip("\n") if f == "command" else re.sub("[\ud800-\udfff]", "\ufffd", v)) + ".").encode("utf-8", "surrogatepass"))' "$@" 2>/dev/null) && _gstack_hook_is_answer "$_ghet_out" && _ghet_ok=0
   fi
   if [ "$_ghet_ok" -ne 0 ] && command -v node >/dev/null 2>&1; then
-    _ghet_out=$(printf '%s' "$_ghet_payload" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let j;try{j=JSON.parse(s)}catch(e){process.exit(3)}const o=j&&typeof j==="object"?j:{};const t=typeof o.tool_name==="string"?o.tool_name:"";const w=typeof o.cwd==="string"?o.cwd.replace(/\n/g," "):"";const i=o.tool_input&&typeof o.tool_input==="object"?o.tool_input:{};let f="",v="";for(const k of process.argv.slice(1)){const c=i[k];if(typeof c==="string"&&c){f=k;v=c;break}}process.stdout.write(t.replace(/\n/g," ")+"\n"+w+"\n"+f+"\n"+(f==="command"?v.replace(/\n+$/,""):v)+".")})' "$@" 2>/dev/null) && _ghet_ok=0
+    _ghet_out=$(printf '%s' "$_ghet_payload" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let j;try{j=JSON.parse(s)}catch(e){process.exit(3)}const o=j&&typeof j==="object"?j:{};const t=typeof o.tool_name==="string"?o.tool_name:"";const w=typeof o.cwd==="string"?o.cwd.replace(/\n/g," "):"";const i=o.tool_input&&typeof o.tool_input==="object"?o.tool_input:{};let f="",v="";for(const k of process.argv.slice(1)){const c=i[k];if(typeof c==="string"&&c){f=k;v=c;break}}process.stdout.write(t.replace(/\n/g," ")+"\n"+w+"\n"+f+"\n"+(f==="command"?v.replace(/\n+$/,""):v)+".")})' "$@" 2>/dev/null) && _gstack_hook_is_answer "$_ghet_out" && _ghet_ok=0
   fi
   if [ "$_ghet_ok" -ne 0 ] && command -v bun >/dev/null 2>&1; then
-    _ghet_out=$(printf '%s' "$_ghet_payload" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'const b=await Bun.stdin.bytes();let j;try{const s=new TextDecoder("utf-8",{fatal:true}).decode(b);j=JSON.parse(s)}catch{process.exit(3)}const o=j&&typeof j==="object"&&!Array.isArray(j)?j:{};const t=typeof o.tool_name==="string"?o.tool_name:"";const w=typeof o.cwd==="string"?o.cwd.replace(/\n/g," "):"";const i=o.tool_input&&typeof o.tool_input==="object"&&!Array.isArray(o.tool_input)?o.tool_input:{};let f="",v="";for(const k of process.argv.slice(1)){if(Object.prototype.hasOwnProperty.call(i,k)&&typeof i[k]==="string"&&i[k]){f=k;v=i[k];break}}await Bun.write(Bun.stdout,t.replace(/\n/g," ")+"\n"+w+"\n"+f+"\n"+(f==="command"?v.replace(/\n+$/,""):v)+".")' "$@" 2>/dev/null) && _ghet_ok=0
+    _ghet_out=$(printf '%s' "$_ghet_payload" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'const b=await Bun.stdin.bytes();let j;try{const s=new TextDecoder("utf-8",{fatal:true}).decode(b);j=JSON.parse(s)}catch{process.exit(3)}const o=j&&typeof j==="object"&&!Array.isArray(j)?j:{};const t=typeof o.tool_name==="string"?o.tool_name:"";const w=typeof o.cwd==="string"?o.cwd.replace(/\n/g," "):"";const i=o.tool_input&&typeof o.tool_input==="object"&&!Array.isArray(o.tool_input)?o.tool_input:{};let f="",v="";for(const k of process.argv.slice(1)){if(Object.prototype.hasOwnProperty.call(i,k)&&typeof i[k]==="string"&&i[k]){f=k;v=i[k];break}}await Bun.write(Bun.stdout,t.replace(/\n/g," ")+"\n"+w+"\n"+f+"\n"+(f==="command"?v.replace(/\n+$/,""):v)+".")' "$@" 2>/dev/null) && _gstack_hook_is_answer "$_ghet_out" && _ghet_ok=0
   fi
   [ "$_ghet_ok" -eq 0 ] || return 1
   _ghet_out="${_ghet_out%.}"
@@ -197,13 +205,13 @@ gstack_hook_json_string() {
     return 0
   fi
   if command -v python3 >/dev/null 2>&1; then
-    printf '%s' "$_ghjs_text" | python3 -c 'import sys,json; sys.stdout.write(json.dumps(sys.stdin.read()))' 2>/dev/null && return 0
+    printf '%s' "$_ghjs_text" | python3 -I -c 'import sys,json; sys.stdout.write(json.dumps(sys.stdin.read()))' 2>/dev/null && return 0
   fi
   if command -v node >/dev/null 2>&1; then
     printf '%s' "$_ghjs_text" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify(s)))' 2>/dev/null && return 0
   fi
   if command -v bun >/dev/null 2>&1; then
-    printf '%s' "$_ghjs_text" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'await Bun.write(Bun.stdout,JSON.stringify(await Bun.stdin.text()))' 2>/dev/null && return 0
+    printf '%s' "$_ghjs_text" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'await Bun.write(Bun.stdout,JSON.stringify(await Bun.stdin.text()))' 2>/dev/null && return 0
   fi
   # Last-resort fallback (no parser on PATH): strip to a safe charset so the
   # envelope stays valid JSON even if the message loses characters.

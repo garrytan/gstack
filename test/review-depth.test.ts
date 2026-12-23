@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { classifyDiff, classifyPath, dataCandidate, PREREG_PATH, depthFor, gateScanNeeded, depthOfCommitInput, diffCommand, isGatePath, nextStep, planReview, planReviewAt, reviewPlanLine, scanNumbers, DEPTH_RULES, ROLE_EFFORT, SCOPED_RANGE_LINES, type DepthError, type PlanInput } from '../lib/review-depth';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { sectionTexts } from '../lib/review-brief';
+import { USER_TEXT_RULE } from '../lib/user-text-rule';
 import { createHash } from 'node:crypto';
 import { asMainBeforeGst3562 } from './helpers/gst3562-replay';
 import { asMainBeforeGst4140 } from './helpers/gst4140-replay';
@@ -135,7 +136,7 @@ describe('GST-967 invariant: no gate-class owner exit before Step 11\'s voices',
  * GST-508's exclude-pathspec placeholders (replay 'GST-508+GST-464+GST-967': the merged bodies minus main's are the wave's minus fc292e22f),
  * then GST-1821's last-line VERDICT request in the outside brief (replay 'GST-1821'), then GSTA-812's agents/ boundary
  * sentence in the outside brief (replay 'GSTA-812').
- * The bodies then became the red team's and the outside voice's alone.
+ * The bodies then became the red team's and the outside voice's alone. USER_TEXT_RULE was added to them later and is taken out before hashing.
  * GST-2547 (R51) adds one reader and drops none: a light runtime-0 full step on the tests diff dispatches one batched reader on
  * the Testing checklist where main dispatched nothing; asMainBeforeR51 checks that reader and reads the plan back as main's.
  */
@@ -234,7 +235,8 @@ describe('GST-967 dispatch-superset no-loss check', () => {
     expect(harn92).toEqual({ gate: 6 });
     expect(Object.keys(lightSplit)).toEqual(['light']);
     expect(lightSplit.light).toBeGreaterThan(0);
-    expect(sha(sectionTexts(ROOT))).toBe(MAIN_SECTIONS);
+    const bodies = Object.entries(sectionTexts(ROOT)).map(([k, text]) => [k, text.replaceAll(` ${USER_TEXT_RULE}`, '')]);
+    expect(sha(Object.fromEntries(bodies))).toBe(MAIN_SECTIONS);
   });
 });
 
@@ -904,7 +906,7 @@ describe('review depth: diff commands and the rules hash', () => {
       const hashOf = (text: string) => {
         fs.writeFileSync(path.join(dir, 'review-depth.ts'), text);
         fs.writeFileSync(path.join(dir, 'print.ts'), "import { DEPTH_RULES } from './review-depth';\nconsole.log(DEPTH_RULES);\n");
-        const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', path.join(dir, 'print.ts')], { encoding: 'utf8', timeout: 30_000 });
+        const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(dir, 'print.ts')], { encoding: 'utf8', timeout: 30_000 });
         expect(r.status, r.stderr).toBe(0);
         return r.stdout.trim();
       };
@@ -1002,7 +1004,7 @@ describe('D6 retired: round 2 after a small blocking fix is a full pass, never a
       fs.symlinkSync(path.join(ROOT, 'lib/code-reviewers.ts'), path.join(dir, 'code-reviewers.ts'));
       fs.writeFileSync(path.join(dir, 'review-depth.ts'), src.replace('SCOPED_RANGE_LINES = 150', 'SCOPED_RANGE_LINES = 151'));
       fs.writeFileSync(path.join(dir, 'print.ts'), "import { DEPTH_RULES } from './review-depth';\nconsole.log(DEPTH_RULES);\n");
-      const res = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', path.join(dir, 'print.ts')], { encoding: 'utf8', timeout: 30_000 });
+      const res = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(dir, 'print.ts')], { encoding: 'utf8', timeout: 30_000 });
       expect(res.status, res.stderr).toBe(0);
       expect(res.stdout.trim()).not.toBe(DEPTH_RULES);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }

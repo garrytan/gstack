@@ -968,7 +968,7 @@ EVAL_POLICY records it. Bisect results never turn a train green.
 ```bash
 git fetch origin main
 git merge --no-ff --no-commit origin/main        # expect a CHANGELOG.md conflict only
-bun --no-env-file --config=/dev/null -e "import { mergeChangelogsWithNotes } from './lib/changelog-check'; import { spawnSync } from 'node:child_process'; import { writeFileSync } from 'node:fs'; const s = (n) => spawnSync('git', ['show', ':' + n + ':CHANGELOG.md'], { encoding: 'utf8', maxBuffer: 1 << 26, timeout: 30000 }).stdout; const m = mergeChangelogsWithNotes(s(2), s(3), s(1)); for (const n of m.notes) console.error('CHANGELOG: carried as a Gate integrity correction: ' + n); if (!m.text) { console.error('CHANGELOG needs a hand merge'); process.exit(1); } writeFileSync('CHANGELOG.md', m.text);"
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e "import { mergeChangelogsWithNotes } from './lib/changelog-check'; import { spawnSync } from 'node:child_process'; import { writeFileSync } from 'node:fs'; const s = (n) => spawnSync('git', ['show', ':' + n + ':CHANGELOG.md'], { encoding: 'utf8', maxBuffer: 1 << 26, timeout: 30000 }).stdout; const m = mergeChangelogsWithNotes(s(2), s(3), s(1)); for (const n of m.notes) console.error('CHANGELOG: carried as a Gate integrity correction: ' + n); if (!m.text) { console.error('CHANGELOG needs a hand merge'); process.exit(1); } writeFileSync('CHANGELOG.md', m.text);"
 git add CHANGELOG.md && git commit --no-edit
 gstack-restamp --next --base main --pr 42 --expect-base <main sha> --expect-order <order> --allow-repo-commands   # stages what it writes (STAGED:)
 git commit -m "v<X> stamp" && git push
@@ -998,7 +998,7 @@ ledger, `test/size-ledger/ship/`: `base.json` plus one `<branch>.json` per
 branch that changed ship's union bytes (`{ "bytes": <signed>, "why": "…" }`),
 and the parity suite requires ship's union bytes to equal the base plus every
 entry, exactly. A lane records its own change once, before /gstack-ship, with `bun
---no-env-file --config=/dev/null scripts/size-ledger.ts record ship --why
+--no-env-file --config=/dev/null --tsconfig-override=/dev/null scripts/size-ledger.ts record ship --why
 "<what changed>"`. The entry is a property of the branch's own diff, so it
 stays right across base merges, and each prefix carries the entries of the
 slots in it, so T<k> passes with no re-pin and the stamp commit stays the four
@@ -2043,7 +2043,9 @@ A repository that holds sealed data adds what no reader may reach at all:
   voice's embedded diff included, and are never kept back the way
   `review_exclude_paths` keeps code. Every brief says not to open them.
 - `brief_note`: one line of at most 400 characters that every brief carries,
-  for example a custody note. A credential-shaped note is `POLICY_INVALID`.
+  for example a custody note, or what is never a finding in this repository.
+  A note that must win over the brief says so ("This overrides the rest of this
+  brief"). A credential-shaped note is `POLICY_INVALID`.
 
 **Read from the base.** `gstack-review-plan` reads the policy on the base commit
 it resolved and adds any `forbid_fetch` entry the head's policy adds, so a

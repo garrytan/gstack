@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 // detect-bump — crude heuristic for picking a bump level from a VERSION pair.
 // Used by CI's version-gate job to re-run the util with the "same" level that
 // /ship used, without needing persisted bump-intent.

@@ -179,7 +179,7 @@ export function acquireAgentStateLock(stateDir: string, waitMs = 5000, publicati
  * Built per spawn so the empty config is re-checked each time.
  */
 export function bunChildFlags(): string[] {
-  return ['--no-env-file', `--config=${emptyBunConfig()}`];
+  return ['--no-env-file', `--config=${emptyBunConfig()}`, `--tsconfig-override=${emptyBunConfig()}`];
 }
 
 /**

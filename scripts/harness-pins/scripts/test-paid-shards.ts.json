@@ -1,1 +1,1 @@
-{"blob":"8581adde6a150d3e8186f3e97409682a7f8593ce","since":11}
+{"blob":"ffd19c8d1ba71e1cda90f4269e1a223c36ee1cdb","since":11,"nonBehavioral":"scripts/test-paid-shards.ts gains one Bun launch flag in its shebang; shard planning, selection and verdict code are unchanged"}

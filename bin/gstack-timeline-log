@@ -59,7 +59,7 @@ INPUT="$1"
 # secret in any key or string value (the gate gstack-decision-log applies).
 # Non-zero exit means Bun itself failed (#3415; exit code cannot carry verdict).
 VALIDATE_RC=0
-VALIDATE_OUT=$(printf '%s' "$INPUT" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+VALIDATE_OUT=$(printf '%s' "$INPUT" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
   const text = await Bun.stdin.text();
   let j;
   try { j = JSON.parse(text); } catch {}

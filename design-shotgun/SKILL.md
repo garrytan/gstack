@@ -231,7 +231,7 @@ If the user referenced a URL or said something like "I don't like how this looks
 screenshot that page with Aside in Step 3c and generate improvement variants from that
 screenshot instead of from text alone.
 
-**Reference URL or screenshot taste extraction:** When the user gives a reference URL or screenshot to match or extract taste from (or invokes `/design-taste`), measure it with `bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-measure.ts site|image`, build an interactive specimen canvas with `~/.claude/skills/gstack/design/assets/taste-canvas.js`, and verify fidelity with `gstack-design-measure.ts check <artifact> --digest <digest.json|palette.json>` before generating variants.
+**Reference URL or screenshot taste extraction:** When the user gives a reference URL or screenshot to match or extract taste from (or invokes `/design-taste`), measure it with `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-measure.ts site|image`, build an interactive specimen canvas with `~/.claude/skills/gstack/design/assets/taste-canvas.js`, and verify fidelity with `gstack-design-measure.ts check <artifact> --digest <digest.json|palette.json>` before generating variants.
 
 If they didn't name the URL,
 ask for it — never guess which page they mean. If the probe above printed `200`, offer

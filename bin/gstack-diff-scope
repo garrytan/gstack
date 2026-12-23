@@ -40,7 +40,7 @@ set -euo pipefail
 # An origin/HEAD skipped that way with nothing past it resolving leaves BASE
 # empty, and that fails closed; so does a default-base.ts that cannot run.
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
-_default_base_ts() { bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/lib/default-base.ts" "$@"; }
+_default_base_ts() { bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/lib/default-base.ts" "$@"; }
 NO_DEFAULT=""
 BASE="${1:-}"
 if [ -z "$BASE" ]; then
@@ -199,5 +199,5 @@ _rc=0
     # Untracked files: a brand-new component/migration/test is visible before Step 15 commits it.
     git ls-files -z --others --exclude-standard 2>/dev/null || true
   fi
-} | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "${_GSTACK_ROOT}/lib/diff-scope.ts" "${_DIFF_SCOPE_ARGS[@]}" || _rc=$?
+} | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "${_GSTACK_ROOT}/lib/diff-scope.ts" "${_DIFF_SCOPE_ARGS[@]}" || _rc=$?
 exit "$_rc"

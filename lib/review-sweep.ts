@@ -388,7 +388,9 @@ export function quarantineStage(m: Manifest, stage: Stage, attempt: number): { q
     if (!r.prompt_file && r.role) {
       const key = readerKey(r.role, r.name, r.slice);
       const mine = events.filter(e => e.reader === key && (e.event === 'output' || e.event === 'rendered'));
-      ids = mine.slice(mine.findLastIndex(e => e.event === 'rendered') + 1).flatMap(e => (Array.isArray(e.ids) ? (e.ids as string[]) : []));
+      const outputs = mine.slice(mine.findLastIndex(e => e.event === 'rendered') + 1);
+      ids = outputs.flatMap(e => (Array.isArray(e.ids) ? (e.ids as string[]) : []));
+      for (const e of outputs) if (typeof e.file === 'string' && /~\w{8}(?:\.\w+)?$/.test(e.file) && fs.existsSync(e.file)) fs.renameSync(e.file, path.join(dir, path.basename(e.file)));
       const gone = new Set(ids);
       if (gone.size && fs.existsSync(m.merged)) {
         const kept = fs.readFileSync(m.merged, 'utf8').split('\n').filter(l => { if (!l.trim()) return false; try { return !gone.has((JSON.parse(l) as { id: string }).id); } catch { return true; } });

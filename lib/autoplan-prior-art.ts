@@ -10,6 +10,7 @@
  * - lib/autoplan-prompts.ts (`writePrompts`)
  */
 import type { CrossfirePlan } from './autoplan-crossfire';
+import { stripOfferedOutcome } from './autoplan-offered-outcome';
 import { formatCrossfirePlanLine, hasUnnegatedMatch, stripPlanBoilerplate, stripPriorArtSection } from './autoplan-crossfire';
 import type { Scope } from './autoplan-prompts';
 
@@ -83,7 +84,7 @@ export function classifyPriorArtNeed(inp: ClassifyPriorArtInput): PriorArtPlan {
   if (inp.kind === 'fix') return mk('skip', 'bug_fix');
   if (inp.scope.docs_only && inp.crossfire.size_risk !== 'high_risk_irreversible') return mk('skip', 'docs_only');
 
-  const clean = stripPriorArtSection(stripPlanBoilerplate(inp.planText));
+  const clean = stripOfferedOutcome(stripPriorArtSection(stripPlanBoilerplate(inp.planText)));
   const filesCount = extractFileCount(inp.crossfire, inp.filesCount);
   const noRisk = inp.crossfire.risk_signals.length === 0;
   const novelty = NOVELTY_PATTERNS.filter(([, re]) => hasUnnegatedMatch(clean, re, true)).map(([id]) => id);

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * skill-gates-smoke — the $0 headless smoke for the opt-in enforcement hooks
  * (GST-1461). It runs the real Claude Code CLI (\`claude -p\`, unattended, with
@@ -107,7 +107,7 @@ async function play(claude: string, sc: Scenario): Promise<[number, number]> {
   run('git', ['add', '-A'], dirs.repo);
   run('git', ['-c', 'user.name=Smoke fixture', '-c', 'user.email=smoke@gstack.test', 'commit', '-q', '-m', 'seed'], dirs.repo);
   const settingsFile = path.join(work, sc.name, 'settings.json');
-  fs.writeFileSync(settingsFile, run(process.execPath, ['--no-env-file', '--config=/dev/null', path.join(ROOT, 'bin', 'gstack-skill-gates'), 'settings', sc.flag], work));
+  fs.writeFileSync(settingsFile, run(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(ROOT, 'bin', 'gstack-skill-gates'), 'settings', sc.flag], work));
   const script = sc.script(dirs.repo);
 
   const requests: string[] = [];

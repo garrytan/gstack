@@ -494,7 +494,7 @@ if [ "$_HAS_GBRAIN" -eq 1 ] && [ -n "$_GBRAIN_CONFIG" ] && [ -f "$_GBRAIN_CONFIG
     if [ "$_GBRAIN_REPO_TIER" != "deny" ] && [[ "$SKILL_NAME" =~ ^[a-z0-9-]{1,60}$ ]] \
       && grep -q '^  context_queries:' "$_CTX_SKILL_FILE" 2>/dev/null \
       && [ "$_GB_CTX_LOAD" != "off" ]; then
-      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_BIN/gstack-brain-context-load.ts" \
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$_BIN/gstack-brain-context-load.ts" \
         --skill-file "$_CTX_SKILL_FILE" --skill "$SKILL_NAME" --repo "${SLUG:-unknown}" 2>/dev/null | _sanitize || true
     fi
   fi
@@ -888,7 +888,7 @@ if [ -n "${CODEX_THREAD_ID:-}" ] && [ -z "${CLAUDECODE:-}" ] && [ -z "${CI:-}" ]
         _PERSIST_SCRIPT=$(cygpath -m "$_PERSIST_SCRIPT" 2>/dev/null || printf '%s' "$_PERSIST_SCRIPT")
       fi
       if [ -f "$_BIN/gstack-codex-persistent-check.ts" ] && command -v bun >/dev/null 2>&1; then
-        _PERSIST_OUT=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_PERSIST_SCRIPT" guard --skill "$SKILL_NAME" --class "$_PERSIST_CLASS" 2>/dev/null || true)
+        _PERSIST_OUT=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$_PERSIST_SCRIPT" guard --skill "$SKILL_NAME" --class "$_PERSIST_CLASS" 2>/dev/null || true)
         _PERSIST_OUT="${_PERSIST_OUT%$'\r'}"
         if [ "$_PERSIST_OUT" = "PERSISTENT_GUARD: acquired" ]; then
           if [ "$_PERSIST_CLASS" = "deploy-safety" ]; then

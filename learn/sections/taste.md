@@ -34,7 +34,7 @@ For each correction, or group of corrections that share a cause:
 - **Existing rule:** check DESIGN.md for the same subject. A duplicate is dropped or becomes a stricter rewrite of the existing rule. A conflict shows both rules and asks which wins; never write both.
 - **Lint:** when a violation can be matched in code (a class, a CSS property, a value range), name the `gstack-design-lint --rules` rule that already catches it, or propose a new lint rule, or, when the rule makes an existing lint finding intended, the waiver comment the user can add. Propose only; taste mode writes no code.
 
-DESIGN.md state decides what else goes in the list. Run `bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts check DESIGN.md` (from the repo root) and note its `DESIGN_MD_FORMAT` line:
+DESIGN.md state decides what else goes in the list. Run `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts check DESIGN.md` (from the repo root) and note its `DESIGN_MD_FORMAT` line:
 
 - `missing`: add "create DESIGN.md in the spec format with these rules" as an item, and offer /design-consultation for a full design system instead.
 - `legacy` without a `legacy-keep` marker: add "convert DESIGN.md to the spec format" as an item. Step 4 converts only the temporary copy, so a failed check leaves the legacy file exactly as it was. If the user declines it, the rules go into the legacy file as it is.
@@ -65,7 +65,7 @@ Approved items are written together. Nothing is written until DESIGN.md's new te
    TASTE_DIR="$GSTACK_STATE_ROOT/taste/$(printf '%s' "$REAL" | cksum | cut -d' ' -f1)"
    mkdir -p "$GSTACK_STATE_ROOT/taste" && mkdir -p -m 700 "$TASTE_DIR" && rm -- "$TASTE_DIR/DESIGN.md" 2>/dev/null
    if [ "$CONVERT" = yes ]; then
-     bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts convert "$REAL" > "$TASTE_DIR/DESIGN.md" || { rm -- "$TASTE_DIR/DESIGN.md"; CONVERT="failed"; }
+     bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts convert "$REAL" > "$TASTE_DIR/DESIGN.md" || { rm -- "$TASTE_DIR/DESIGN.md"; CONVERT="failed"; }
    elif [ -f "$REAL" ]; then
      cp "$REAL" "$TASTE_DIR/DESIGN.md"
    fi
@@ -86,7 +86,7 @@ Approved items are written together. Nothing is written until DESIGN.md's new te
    GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
    TASTE_DIR="$GSTACK_STATE_ROOT/taste/$(printf '%s' "$REAL" | cksum | cut -d' ' -f1)"
    CAND="$TASTE_DIR/DESIGN.md"
-   OUT=$(bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts check "$CAND"); RC=$?
+   OUT=$(bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-md.ts check "$CAND"); RC=$?
    printf '%s\n' "$OUT"
    NOW=$({ [ -e "$REAL" ] && cksum < "$REAL"; } || echo missing)
    STAGE=""

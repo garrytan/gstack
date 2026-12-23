@@ -213,7 +213,7 @@ elif [ ! -f "$_SCRIPT_DIR/gstack-bug-mine" ]; then
   _BM_CONC_LINES="DEFECT_CONCENTRATIONS: unavailable (bug-mine helper missing)"
 else
   _BM_REPO=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-  _BM_OUT=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_BM_BIN" \
+  _BM_OUT=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$_BM_BIN" \
     concentrate --retro --repo "$_BM_REPO" --ref "$REF" \
     --since-epoch "$_FR_SINCE" ${_FR_UNTIL:+--until-epoch "$_FR_UNTIL"} 2>/dev/null) || _BM_OUT=""
   case "$_BM_OUT" in
@@ -576,7 +576,7 @@ elif [ -z "$_FR_SINCE" ] || { [ -n "$UNTIL" ] && [ -z "$_FR_UNTIL" ]; }; then
 elif ! command -v bun >/dev/null 2>&1; then
   echo "FRICTION: unavailable (bun not found)"
 else
-  _FR_OUT=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_FR_LIB" \
+  _FR_OUT=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$_FR_LIB" \
     --timeline "$_GH/projects/$_FR_SLUG/timeline.jsonl" \
     --questions "$_FR_QLOG" \
     --since-epoch "$_FR_SINCE" --until-epoch "$_FR_UNTIL" 2>/dev/null) || _FR_OUT=""
@@ -609,7 +609,7 @@ elif ! command -v bun >/dev/null 2>&1; then
   echo "SECOND_LOOK_REVERTS: unavailable (bun not found)"
   echo "SECOND_LOOK_FOLLOWUPS_48H: unavailable (bun not found)"
 else
-  _SL_OUT=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_SL_LIB" \
+  _SL_OUT=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$_SL_LIB" \
     --ref "$REF" \
     --since-epoch "$_FR_SINCE" --until-epoch "$_FR_UNTIL" --min-obs-epoch "$_SL_MIN_OBS" 2>/dev/null) || _SL_OUT=""
   case "$_SL_OUT" in

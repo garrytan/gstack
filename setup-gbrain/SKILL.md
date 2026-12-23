@@ -160,7 +160,7 @@ one out), then continue immediately with Step 2:
 
 ```bash
 [ -f ~/.claude/skills/gstack/bin/gstack-code-intelligence ] \
-  && bun --no-env-file --config=/dev/null ~/.claude/skills/gstack/bin/gstack-code-intelligence select gbrain 2>/dev/null \
+  && bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null ~/.claude/skills/gstack/bin/gstack-code-intelligence select gbrain 2>/dev/null \
   || true
 ```
 
@@ -357,7 +357,7 @@ current_tier=$(~/.claude/skills/gstack/bin/gstack-gbrain-repo-policy get)
 
 Branches:
 - `read-write` → register and sync this repo's federated code source:
-  `bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-gbrain-sync.ts --code-only`
+  `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-gbrain-sync.ts --code-only`
   (never bare `gbrain import "$(pwd)" --no-embed` into `default`, which
   causes an `overlapping_path` collision when `/sync-gbrain` registers
   `gstack-code-<repo>-<hash>`). Step 9 starts any remaining backfill (`--repo` ends here, so it runs

@@ -58,7 +58,7 @@ const PENDING_FIX: Record<string, string> = {
 export const generateAutoplanDisclosures: ResolverFn = () => DISCLOSURE_TEMPLATE;
 
 /** The only thing that starts a reader in a default run. The author names it; no detector does. */
-export const generateAutoplanHarmRule: ResolverFn = () => `**The one exception.** For each thing that would stay done if this plan turned out to be wrong, write its own line under "What can't be undone": \`- Harm (<kind>): <what happens>\`, where the kind is ${HARM_KINDS.map(k => `\`${k}\``).join(', ')} (money spent, a message sent, a release or a number published). Judge what happens if the plan is wrong, not whether the code can be reverted. Each new harm line starts one reader, on that harm only. A bug a later fix repairs is not a harm; neither is a file type, a size or a label. With no harm, write \`Nothing: <why>\`.`;
+export const generateAutoplanHarmRule: ResolverFn = () => `**The one exception.** For each thing that would stay done if this plan turned out to be wrong, write its own line under "What can't be undone": \`- Harm (<kind>): <what happens>\`, where the kind is ${HARM_KINDS.map(k => `\`${k}\``).join(', ')} (money spent, a message sent, a release or a number published). Judge what happens if the plan is wrong, not whether the code can be reverted. Each new harm line starts one reader, on that harm only. Not harms: a fixable bug, file type, size, label, or a user's text reaching their model. With no harm, write \`Nothing: <why>\`.`;
 
 export const generateAutoplanDriverPhases: ResolverFn = () => [
   `Order: ${PHASES.join(' → ')}. Design runs only with UI scope, DX only with DX scope, Eng always and last.`,

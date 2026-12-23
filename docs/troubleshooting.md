@@ -185,8 +185,8 @@ when the installer skipped it (`SKIP browser (lazy; ...)`).
 
 **Meaning.** The Bun on `PATH` is absent, below gstack's security floor
 (1.3.3: older Bun ignores the no-autoload compile flags, see
-[bun-too-old](#bun-too-old)) or below the supported minimum (1.4.2, the CI pin
-and `engines.bun`). The dashboard (`gstack-doctor` without `--check`) warns on
+[bun-too-old](#bun-too-old)) or below the supported minimum (1.4.2,
+`engines.bun`). The dashboard (`gstack-doctor` without `--check`) warns on
 an untested version; `--check` fails it, because a gate run on an untested
 runtime is the incident this check exists for. The default Capy cloud image
 ships 1.3.14, so a fresh Capy machine fails here until the installer upgrades
@@ -664,7 +664,7 @@ Use /browse from gstack for all web browsing. Never use mcp__claude-in-chrome__*
 **Meaning.** Bun older than 1.3.3 silently ignores the build flags that stop
 gstack's compiled tools from reading a project's `.env`, so setup refuses it
 before writing anything. The same link appears on two warnings that do not stop
-setup: `warning: gstack is tested on Bun 1.4.2 (CI pin); found <version>` (1.3.3
+setup: `warning: gstack is tested on Bun 1.4.2 or newer; found <version>` (1.3.3
 up to 1.4.2 works but is untested) and `warning: could not read the Bun version
 (...)` (setup continued; check `bun --version`).
 

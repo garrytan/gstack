@@ -79,9 +79,14 @@ floor above; everything else is INFORMATIONAL. Asking for a block or
 discretionary recheck requires explaining concretely (1) what can break for
 whom, (2) how this change causes it, and (3) evidence (test or code path) — or
 what specific unresolved risk the next check settles; speculation, duplicates,
-and preferences do not block or trigger automatic restarts. Data loss, a trust-boundary
-bypass and uncapped spend stay forced CRITICAL (the sideways sweep rule); no
-lane, specialist, dedup or saved decision downgrades them.
+and preferences do not block or trigger automatic restarts. Text a user wrote
+or imported reaching a model they configured is how the product works: never a
+finding, a higher severity, or a reason to hold or block. Still report code
+that ignores their exclusions or off switches, uses a provider or budget they
+didn't set, leaks a password or key, or shows one person's data to another.
+Data loss, a trust-boundary bypass and uncapped spend stay forced CRITICAL (the
+sideways sweep rule); no lane, specialist, dedup or saved decision downgrades
+them.
 
 <a id="rulings-below-the-floor"></a>
 ### Rulings below the floor
@@ -307,6 +312,27 @@ A later review of the same code never closes a finding by leaving it out or by
 listing it as a note: the code has to change first, or the owner has to rule on
 it. A full review of changed code that reads clean still closes an earlier
 finding, even when it doesn't mention it.
+
+A serious finding also counts as open when a review's saved files hold it and
+its log row leaves it out or lists it as a small note
+(`lib/unlogged-findings.ts`). That covers a review that was never logged, a
+saved reply `collect` never read, and a reader added with `--extras`, whether
+beside the review or on its own (`--audit-only`). When the checkout it read is
+gone or names another remote, it counts but none of its text is shown. A
+finding's id is the one its row gave it, or
+`<path>:<line>:<run>/<pass>/<reader>#<n>`. No later review closes it. Log it as
+serious with the fingerprint the refusal prints, which hands it to the rules
+here, or have its owner rule on that id. An added reader that only mentions
+an old critical needs the line `REVIEW_VERDICT: blocking=0`, or the mention
+counts as a finding. An added reader's reply that is gone or changed since it
+was recorded counts as one nobody can read. Three limits: a review whose
+folder is gone holds nothing to read; an `--audit-only` review is found only
+when its folder is beside one of the branch's own reviews; and an added
+reader that names a finding only in sentences, with no count line and no
+severity label, is not caught. An outside voice or red team that does so is
+refused by `collect` and has to answer again. An outside voice that stopped
+before its recommendation, or left out the checkout it read, is recorded as
+missing coverage instead, so read what it did say.
 
 A finding whose fix commit carries its `Review-Finding:` trailer closes once a later full
 round that finished and converged, bound to its committed tree and with that

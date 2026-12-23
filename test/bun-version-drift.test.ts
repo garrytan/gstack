@@ -12,8 +12,9 @@
  * Bumping Bun: change every surface in one commit; this test names each one.
  *
  * E1: bin/gstack-bun-version.sh is the one source setup and the auto-updater
- * read. Its tested version is the CI pin, engines.bun's lower bound, setup's
- * install hint and README's requirement; its floor (1.3.3) is the security
+ * read. Its install default is the CI pin; its tested version is the supported
+ * minimum: engines.bun's lower bound, setup's install hint and README's
+ * requirement; its floor (1.3.3) is the security
  * boundary below which the no-autoload compile flags are silently ignored.
  */
 import { describe, expect, test } from 'bun:test';
@@ -32,7 +33,7 @@ interface Pin {
   job?: string;
 }
 
-/** The one job that runs on GSTACK_BUN_DEFAULT instead of the minimum (plan A-g). */
+/** The one job that also runs on the supported minimum, GSTACK_BUN_TESTED. */
 const DEFAULT_BUN_JOB = 'quick-bun-default';
 
 function collectPins(): Pin[] {
@@ -77,7 +78,7 @@ function collectPins(): Pin[] {
 }
 
 describe('bun version pins', () => {
-  test('every CI surface pins the same bun version (the install-default job aside)', () => {
+  test('every CI surface pins the same bun version (the job that also runs the minimum aside)', () => {
     const pins = collectPins().filter(p => p.job !== DEFAULT_BUN_JOB);
     // Sanity: the scan found the known surfaces (a regex rot that finds
     // nothing must fail loudly, not vacuously pass).
@@ -116,9 +117,9 @@ function bunVersionsFile(): { floor: string; tested: string; installDefault: str
 }
 
 // Plan A2/A-g + B1: the install default is separate from the floor. It must be
-// a verified archive at or above the minimum across macOS, Linux, and Windows,
-// and exactly one CI job (the quick free tier) runs on it so the default Bun
-// is never untested.
+// a verified archive at or above the minimum across macOS, Linux, and Windows.
+// CI runs on it, and one CI job also runs the launch and hook tests on the
+// minimum so neither is untested.
 describe('install default Bun (A2, A-g)', () => {
   const { tested, installDefault, verified, targets } = bunVersionsFile();
   test('GSTACK_BUN_DEFAULT is a verified archive and not below the supported minimum', () => {
@@ -208,21 +209,22 @@ describe('install default Bun (A2, A-g)', () => {
       fs.rmSync(base, { recursive: true, force: true });
     }
   });
-  test('one CI job runs the quick free tier on GSTACK_BUN_DEFAULT, and the free-tests aggregate requires it', () => {
-    const onDefault = collectPins().filter(p => p.job === DEFAULT_BUN_JOB);
-    expect(onDefault.map(p => p.version)).toEqual([installDefault]);
+  test('one CI job runs the quick free tier on GSTACK_BUN_DEFAULT and the launch tests on the minimum, and the free-tests aggregate requires it', () => {
+    const inJob = collectPins().filter(p => p.job === DEFAULT_BUN_JOB);
+    expect(inJob.map(p => p.version)).toEqual([installDefault, tested]);
     const workflow = Bun.YAML.parse(fs.readFileSync(path.join(WORKFLOWS_DIR, 'free-tests.yml'), 'utf-8')) as { jobs: Record<string, { needs?: string[]; steps: { run?: string }[] }> };
     expect(workflow.jobs[DEFAULT_BUN_JOB].steps.some(step => step.run?.includes('bun run test:quick'))).toBe(true);
+    expect(workflow.jobs[DEFAULT_BUN_JOB].steps.at(-1)?.run).toContain('test/bun-isolation-launch.test.ts');
     expect(workflow.jobs['free-tests'].needs).toContain(DEFAULT_BUN_JOB);
   });
 });
 
 describe('Bun requirement surfaces agree (E1)', () => {
-  const { floor, tested } = bunVersionsFile();
+  const { floor, tested, installDefault } = bunVersionsFile();
 
-  test('tested version == every CI pin (the install-default job aside) == engines.bun lower bound; floor sits below it', () => {
+  test('install default == every CI pin (the job that also runs the minimum aside); tested version == engines.bun lower bound; floor sits below it', () => {
     const ciVersions = [...new Set(collectPins().filter((p) => p.job !== DEFAULT_BUN_JOB).map((p) => p.version))];
-    expect(ciVersions).toEqual([tested]);
+    expect(ciVersions).toEqual([installDefault]);
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf-8'));
     expect(pkg.engines?.bun).toBe(`>=${tested}`);
     expect(floor).toBe('1.3.3');
@@ -258,7 +260,8 @@ describe('Bun requirement surfaces agree (E1)', () => {
   test('the Capy installer\'s linux-x64 archive checksum is the one Dockerfile.ci verifies', () => {
     const src = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-bun-version.sh'), 'utf-8');
     const dockerfile = fs.readFileSync(path.join(ROOT, '.github', 'docker', 'Dockerfile.ci'), 'utf-8');
-    const shSha = src.match(/^\s*linux-x64\) echo ([0-9a-f]{64}) ;;$/m)?.[1];
+    const { installDefault } = bunVersionsFile();
+    const shSha = src.split(`\n    ${installDefault}) case`)[1]?.match(/^\s*linux-x64\) echo ([0-9a-f]{64}) ;;$/m)?.[1];
     const dockerSha = dockerfile.match(/bun_target=linux-x64; bun_sha256=([0-9a-f]{64})/)?.[1];
     expect(shSha, 'gstack_bun_archive_sha256 linux-x64').toBeDefined();
     expect(shSha).toBe(dockerSha);

@@ -265,7 +265,7 @@ test("rendered /ship handles every version-source outcome the classifier emits",
   const prBody = readFileSync(join(import.meta.dir, "../ship/sections/pr-body.md"), "utf8");
   const step18 = prBody.slice(prBody.indexOf("### Prepare the title (Step 18)"), prBody.indexOf("## Step 19:")).replace(/\s+/g, " ");
   expect(step18.length).toBeGreaterThan(0);
-  const classifyCmd = step12.match(/bun --no-env-file --config=\/dev\/null run \S+gstack-version-bump classify --base <base>/);
+  const classifyCmd = step12.match(/bun --no-env-file --config=\/dev\/null --tsconfig-override=\/dev\/null run \S+gstack-version-bump classify --base <base>/);
   expect(classifyCmd).not.toBeNull();
   const bin = join(import.meta.dir, "../bin/gstack-version-bump");
   const fixtures: Record<string, Record<string, string>> = {
@@ -333,7 +333,7 @@ test("rendered Step 12 reruns, then asks, on an incomplete queue instead of trea
 test("rendered Step 12 write re-heads an existing [Unreleased] entry and leaves released entries alone", () => {
   const ship = readFileSync(join(import.meta.dir, "../ship/sections/release-prep.md"), "utf8");
   const step12 = ship.slice(ship.indexOf("## Step 12:"), ship.indexOf("## Step 14:"));
-  const cmd = step12.match(/bun --no-env-file --config=\/dev\/null run \S+\/bin\/gstack-version-bump write [^\n]+/)?.[0];
+  const cmd = step12.match(/bun --no-env-file --config=\/dev\/null --tsconfig-override=\/dev\/null run \S+\/bin\/gstack-version-bump write [^\n]+/)?.[0];
   expect(cmd).toContain("--changelog CHANGELOG.md");
   const bin = join(import.meta.dir, "../bin");
   const runnable = cmd!.replace(/\S+\/bin\/gstack-version-bump/, join(bin, "gstack-version-bump"));

@@ -290,7 +290,7 @@ describe('methodology preparation is a required snapshot input', () => {
     const f = fixture();
     const runUmask077 = (...args: string[]) => spawnSync(
       'bash',
-      ['-c', 'umask 0077; exec "$@"', '_', process.execPath, '--no-env-file', '--config=/dev/null', TOOL, ...args],
+      ['-c', 'umask 0077; exec "$@"', '_', process.execPath, '--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', TOOL, ...args],
       { encoding: 'utf8', timeout: 15_000 },
     );
     for (const phase of ['ceo', 'design', 'dx', 'eng']) {
@@ -581,7 +581,7 @@ describe('installed snapshot helper in fresh shells', () => {
     copyFileSync(TOOL, join(runtime, 'bin/gstack-autoplan-snapshot.ts'));
     writeFileSync(join(runtime, 'lib/claude-bin.ts'), '// runtime identity');
     const ctx = { host: host.name, paths: HOST_PATHS[host.name], skillName: 'autoplan', tmplPath: '' } as TemplateContext;
-    const command = [runtimeRootPrelude(ctx), `bun --no-env-file --config=/dev/null -e 'console.log(require("fs").realpathSync(process.argv[1]))' "${toShellPath(ctx.paths.binDir)}/gstack-autoplan-snapshot.ts"`].join('\n');
+    const command = [runtimeRootPrelude(ctx), `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e 'console.log(require("fs").realpathSync(process.argv[1]))' "${toShellPath(ctx.paths.binDir)}/gstack-autoplan-snapshot.ts"`].join('\n');
     const env = { ...process.env, HOME: home, GSTACK_ROOT: runtime, GSTACK_BIN: '', CODEX_HOME: '' };
     const result = spawnSync('bash', ['-c', command], { cwd: f.dir, env, encoding: 'utf8', timeout: 10_000 });
     expect(result.status, result.stderr).toBe(0);

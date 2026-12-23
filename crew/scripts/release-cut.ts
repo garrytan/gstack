@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * release-cut: tag the newest green commit on main as v<VERSION>, publish a
  * GitHub Release whose notes list that span's CHANGELOG changes (release-notes.ts), and

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-review-continuity — CLI for explicit, SHA-256 integrity-verified
  * cross-branch review continuity.
@@ -8,11 +8,13 @@
  *   transition   --task <id> --from <branch> [--to <branch>] [--base <ref>] [--review-cost <usd>] [--impl-cost <usd>] [--elapsed-sec <n>] [--json]
  *   receipt      --task <id> --command <cmd> --status pass|fail [--base <ref>] [--id <id>] [--json]
  *   hold         --task <id> --kind ship_hold|stop_owner_hold --reason <text> --by <actor> [--clear] [--json]
+ *   lift-stop    --by <owner> --reason <why>
  *   approve-head --task <id> --scope <text> --by <actor> [--id <id>] [--json]
  *   verify       [--base <ref>] [--branch <name>] [--task <id>] [--json]
  *   metrics      --input <file> [--repo <url-or-canonical>] [--json]
  */
 import { computeChangeMetricsFromFile, formatChangeMetricsLine } from '../lib/change-metrics';
+import { liftStopWithoutReason } from '../lib/branch-review-rounds';
 import { EXIT } from '../lib/headless-artifacts';
 import {
   evaluateTaskContinuity,
@@ -33,6 +35,7 @@ Usage:
   gstack-review-continuity transition   --task <id> --from <branch> [--to <branch>] [--base <ref>] [--review-cost <usd>] [--impl-cost <usd>] [--elapsed-sec <n>] [--json]
   gstack-review-continuity receipt      --task <id> --command <cmd> --status pass|fail [--base <ref>] [--id <id>] [--json]
   gstack-review-continuity hold         --task <id> --kind ship_hold|stop_owner_hold --reason <text> --by <actor> [--clear] [--json]
+  gstack-review-continuity lift-stop    --by <owner> --reason <why>   lift the checked-out branch's stop when no reason was saved with it
   gstack-review-continuity approve-head --task <id> --scope <text> --by <actor> [--id <id>] [--json]
   gstack-review-continuity verify       [--base <ref>] [--branch <name>] [--task <id>] [--json]
   gstack-review-continuity metrics      --input <file> [--repo <url-or-canonical>] [--json]
@@ -143,6 +146,23 @@ function main(): number {
       const res = recordTaskHold(root, process.env, { taskId, kind, reason, by, clear: has('--clear') });
       if (!res.ok) { process.stderr.write(`gstack-review-continuity hold: ${res.error}\n`); return EXIT.refused; }
       process.stdout.write(json ? JSON.stringify(res, null, 2) + '\n' : `TASK_HOLD: task=${taskId} kind=${res.hold.kind} active=${res.hold.active} by=${res.hold.set_by}\n`);
+      return EXIT.ok;
+    }
+    if (cmd === 'lift-stop') {
+      const given = new Map<string, string>();
+      for (let i = 0; i < rest.length; i += 2) {
+        const name = rest[i]!, value = rest[i + 1]?.trim();
+        if (!['--by', '--reason'].includes(name) || given.has(name) || !value || value.startsWith('--')) {
+          process.stderr.write('gstack-review-continuity lift-stop: takes --by <owner> and --reason <why> once each, for the checked-out branch; nothing changed\n');
+          return EXIT.usage;
+        }
+        given.set(name, value);
+      }
+      const by = given.get('--by'), reason = given.get('--reason');
+      if (!by || !reason) { process.stderr.write('gstack-review-continuity lift-stop: --by <owner> and --reason <why> are required\n'); return EXIT.usage; }
+      const res = liftStopWithoutReason(root, process.env, { by, reason });
+      if (!res.ok) { process.stderr.write(`gstack-review-continuity lift-stop: ${res.error}\n`); return EXIT.refused; }
+      process.stdout.write(`STOP_LIFTED: branch=${res.branch} by=${by}\n`);
       return EXIT.ok;
     }
     if (cmd === 'approve-head') {

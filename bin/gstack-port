@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 import { portMain } from '../lib/port/cli';
 
 process.exitCode = await portMain(process.argv.slice(2));

@@ -418,7 +418,7 @@ describe('GSTA-135: registered skills get used', () => {
     const ctx = path.join(d, 'proj', 'AGENTS.md');
     fs.mkdirSync(path.dirname(ctx), { recursive: true });
     fs.writeFileSync(ctx, '# mine\n');
-    const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', path.join(ROOT, 'bin', 'gstack-harness'), 'register', 'openclaw', '--context', ctx, '--no-registry'],
+    const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(ROOT, 'bin', 'gstack-harness'), 'register', 'openclaw', '--context', ctx, '--no-registry'],
       { env: { ...process.env, GSTACK_STATE_ROOT: path.join(d, 'state'), HOME: path.join(d, 'home'), OPENCLAW_STATE_DIR: path.join(d, 'oc') }, encoding: 'utf8', timeout: 120_000 });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout.split('\n')[0]).toBe('gstack-harness: context block: ' + ctx + ' (project scope)');
@@ -536,7 +536,7 @@ describe('GST-110: OpenClaw serves every registered skill file whole', () => {
 describe('bin/gstack-harness CLI error path', () => {
   test('a refused command prints its reason code and fix, never a TypeError from the error printer', () => {
     const d = tmp();
-    const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', path.join(ROOT, 'bin', 'gstack-harness'), 'unregister', 'nothing-here'],
+    const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(ROOT, 'bin', 'gstack-harness'), 'unregister', 'nothing-here'],
       { env: { ...process.env, GSTACK_STATE_ROOT: path.join(d, 'state'), HOME: path.join(d, 'home') }, encoding: 'utf8', timeout: 60_000 });
     expect(r.status, r.stderr).toBe(1);
     expect(r.stderr).toContain('gstack-harness: no registration named "nothing-here"');
@@ -802,7 +802,7 @@ describe('GSTA-135: upgrades from ledgers and blocks gstack did not write this w
     const ctx = path.join(d, 'proj', 'AGENTS.md');
     fs.mkdirSync(path.dirname(ctx), { recursive: true });
     fs.writeFileSync(ctx, '# mine\n');
-    const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', path.join(ROOT, 'bin', 'gstack-harness'), 'register', 'openclaw', '--context', ctx, '--json', '--no-registry'],
+    const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(ROOT, 'bin', 'gstack-harness'), 'register', 'openclaw', '--context', ctx, '--json', '--no-registry'],
       { env: { ...process.env, GSTACK_STATE_ROOT: path.join(d, 'state'), HOME: path.join(d, 'home'), OPENCLAW_STATE_DIR: path.join(d, 'oc') }, encoding: 'utf8', timeout: 120_000 });
     expect(r.status, r.stderr).toBe(0);
     const out = JSON.parse(r.stdout);

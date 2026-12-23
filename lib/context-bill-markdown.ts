@@ -714,7 +714,7 @@ function renderHeaderAndSummary(data: ContextBillTableData): string[] {
       "entry-file invoked body (`SKILL.md` plus forced `sections/preamble.md` and eager references), **Full run** (entry payload plus all remaining `sections/**/*.md` and transitively referenced in-skill `.md` files read during execution, deduplicated), " +
       "entry-file cumulative cached re-read tokens over 10-turn and 25-turn sessions, and counted public head-to-head results against plain Claude Opus.",
     "",
-    "Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-context-bill --write docs/context-bill.md` at each release, so it describes the last released version.",
+    "Generated deterministically by `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null bin/gstack-context-bill --write docs/context-bill.md` at each release, so it describes the last released version.",
     "",
   ];
   const tokenLine = exact
@@ -945,10 +945,10 @@ function renderMethodologySection(data: ContextBillTableData): string[] {
     "### Regenerating and checking",
     "",
     "```bash",
-    "bun --no-env-file --config=/dev/null bin/gstack-context-bill --markdown                     # print table to stdout",
-    "bun --no-env-file --config=/dev/null bin/gstack-context-bill --write docs/context-bill.md   # regenerate docs/context-bill.md",
-    "bun --no-env-file --config=/dev/null bin/gstack-context-bill --check docs/context-bill.md   # exit 1 if docs/context-bill.md drifted",
-    "bun --no-env-file --config=/dev/null bin/gstack-context-bill --exact --markdown             # opt-in live Anthropic count_tokens",
+    "bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null bin/gstack-context-bill --markdown                     # print table to stdout",
+    "bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null bin/gstack-context-bill --write docs/context-bill.md   # regenerate docs/context-bill.md",
+    "bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null bin/gstack-context-bill --check docs/context-bill.md   # exit 1 if docs/context-bill.md drifted",
+    "bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null bin/gstack-context-bill --exact --markdown             # opt-in live Anthropic count_tokens",
     "```",
     "",
   ];
