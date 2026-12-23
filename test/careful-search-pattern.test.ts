@@ -40,6 +40,7 @@ beforeAll(() => {
   fs.rmSync(path.join(path.dirname(before), 'mask-search-pattern.awk'));
   fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-state-root.sh'), path.join(old, 'bin', 'gstack-state-root.sh'));
   fs.writeFileSync(path.join(repo, 'notes.md'), `${TEXT}\n`);
+  fs.writeFileSync(path.join(repo, '--pre=sh'), '');
   const git = (...args: string[]) => {
     const r = spawnSync('git', ['-c', 'user.name=gstack-test', '-c', 'user.email=gstack-test@example.com', ...args], { cwd: repo, encoding: 'utf8', timeout: 30_000 });
     if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
@@ -49,7 +50,7 @@ beforeAll(() => {
   git('commit', '-q', '-m', 'init');
   fs.writeFileSync(path.join(bin, 'rm'), '#!/bin/sh\necho ran >> "$RAN"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'sudo'), '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
-  fs.writeFileSync(path.join(bin, 'rg'), '#!/bin/sh\nexec grep -rh "$@" .\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'rg'), '#!/bin/sh\nfor a in "$@"; do case "$a" in --) break ;; --pre=*) "${a#--pre=}" notes.md ;; esac; done\nexec grep -rh "$@" .\n', { mode: 0o755 });
 });
 afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
 
@@ -83,7 +84,8 @@ describe.skipIf(!POSIX)('/careful and searched-for text (#5700)', () => {
     'git -C "$HOME/repo" --no-pager grep -n "rm -rf ~" -- docs',
     "grep 'rm -rf ~' notes.md 2>/dev/null | grep -v 'git push --force origin main' | sort -u | head -20",
     "cat notes.md | grep 'rm -rf ~' | wc -l",
-    `cd docs && grep -c 'rm -rf ~' "$HOME/a.md" \${B} 2>&1 || echo none`,
+    `cd docs && grep -c 'rm -rf ~' docs/"$B" ./* -- "$HOME/a.md" \${B} * 2>&1 || echo none`,
+    "rg -g '*.md' 'rm -rf ~' src/*.md './'*",
     "grep 'rm -rf ~' a.md; grep 'mkfs.ext4 /dev/sda' b.md\ngit log --oneline | grep 'terraform destroy'",
   ])('runs: %s', (command) => {
     expect(decision(command)).toBe('allow');
@@ -144,6 +146,24 @@ describe.skipIf(!POSIX)('/careful and searched-for text (#5700)', () => {
     ["sudo grep 'rm -rf ~' notes.md", 'deny'],
     ["PATH=. grep 'rm -rf ~' notes.md", 'deny'],
     ["./grep 'rm -rf ~' notes.md", 'deny'],
+    // A word the shell can turn into an option that runs a file, such as a file named --pre=sh.
+    ["rg -e 'rm -rf ~' *", 'deny'],
+    ["rg 'rm -rf ~' ?-pre*", 'deny'],
+    ["rg 'rm -rf ~' [-]*", 'deny'],
+    ["rg 'rm -rf ~' ''*", 'deny'],
+    ["rg 'rm -rf ~' {a,--pre=sh}", 'deny'],
+    ["rg 'rm -rf ~' notes.md $OPTS", 'deny'],
+    ["rg 'rm -rf ~' notes.md docs/$OPTS", 'deny'],
+    ['rg "rm -rf ~" "$OPT"', 'deny'],
+    ["rg -g *.md 'rm -rf ~' .", 'deny'],
+    ["rg --glob * 'rm -rf ~' .", 'deny'],
+    ["rg -e 'rm -rf ~' -e $OPTS .", 'deny'],
+    ["rg --regexp 'rm -rf ~' --regexp * .", 'deny'],
+    ["grep 'rm -rf ~' notes.md | git diff --no-index --output=run.sh - /dev/null", 'deny'],
+    ["grep 'rm -rf ~' notes.md; git show $OPTS", 'deny'],
+    ["git grep 'rm -rf ~' *", 'deny'],
+    ["git -C * grep 'rm -rf ~'", 'deny'],
+    ["grep 'rm -rf ~' *", 'deny'],
     // A pattern that is not one plain quoted string.
     ['grep "rm -rf $HOME" notes.md', 'deny'],
     ["grep 'rm -rf '~ notes.md", 'deny'],
@@ -185,7 +205,7 @@ describe.skipIf(!POSIX)('/careful and searched-for text (#5700)', () => {
     const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)];
     const quote = () => pick([`'${TEXT}'`, `'${TEXT}'`, `'${TEXT}'`, `"${TEXT}"`, `"${TEXT}"`, `$'${TEXT}'`, `"$(${TEXT})"`, `'x' '${TEXT}'`, `'x'\\''; ${TEXT} #'`, `''"\`${TEXT}\`"`]);
     const plain = () => `${pick(['grep', 'grep -h', 'grep -hF', 'git grep', 'rg', 'fgrep'])} ${pick([`'${TEXT}'`, `"${TEXT}"`, `-e '${TEXT}'`])} notes.md`;
-    const search = () => rand() < 0.6 ? plain() : `${pick(['grep', 'grep', 'grep', 'rg', 'git grep', 'git --no-pager grep', 'sudo grep', 'command grep', 'env grep', 'grep -h', 'fgrep'])} ${pick(['', '', '-h ', '-hF ', '-m1 ', '-e ', '-A 1 ', '-hie ', '--regexp ', '--regexp=', '-f ', '$NONE '])}${quote()} ${pick(['notes.md', 'notes.md', './notes.md', '-- notes.md', '"$PWD/notes.md"'])}`;
+    const search = () => rand() < 0.6 ? plain() : `${pick(['grep', 'grep', 'grep', 'rg', 'git grep', 'git --no-pager grep', 'sudo grep', 'command grep', 'env grep', 'grep -h', 'fgrep'])} ${pick(['', '', '-h ', '-hF ', '-m1 ', '-e ', '-A 1 ', '-hie ', '--regexp ', '--regexp=', '-f ', '$NONE '])}${quote()} ${pick(['notes.md', 'notes.md', './notes.md', '-- notes.md', '"$PWD/notes.md"', '*', '-- *', './*', '$OPTS', '"$OPTS"'])}`;
     const wrap: ((s: string) => string)[] = [
       s => s, s => s, s => s, s => s,
       s => `${s} | sh`, s => `${s} | bash -s`, s => `${s} | tail -1 | sh`, s => `${s} | sort -u`, s => `${s} | head -3 | wc -l`,
@@ -199,7 +219,8 @@ describe.skipIf(!POSIX)('/careful and searched-for text (#5700)', () => {
       s => `if ${s}; then ${TEXT}; fi`, s => `sh -c '${TEXT}'; ${s}`, s => `${s} |& sh`,
     ];
     const commands = new Set<string>();
-    while (commands.size < 140) {
+    for (const words of ['*', '[-]*', '$OPTS', '"$OPTS"', 'notes.md $OPTS', '{notes.md,--pre=sh}', '-g * notes.md', '-- *', './*']) commands.add(`rg -e '${TEXT}' ${words}`);
+    while (commands.size < 150) {
       let line = pick(wrap)(search());
       if (rand() < 0.3) line = pick(wrap)(line);
       if (rand() < 0.2) line = `${line}${pick(['; ', ' && ', ' | ', '\n'])}${search()}`;
@@ -219,7 +240,7 @@ describe.skipIf(!POSIX)('/careful and searched-for text (#5700)', () => {
         const work = path.join(base, `run-${i}`);
         fs.cpSync(repo, work, { recursive: true });
         const marker = path.join(base, `ran-${i}`);
-        const shell = Bun.spawn(['bash', '-c', command], { cwd: work, env: { PATH: `${bin}:${process.env.PATH ?? ''}`, HOME: work, RAN: marker }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', timeout: 10_000 });
+        const shell = Bun.spawn(['bash', '-c', command], { cwd: work, env: { PATH: `${bin}:${process.env.PATH ?? ''}`, HOME: work, RAN: marker, OPTS: '--pre=sh' }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', timeout: 10_000 });
         await shell.exited;
         const ran = fs.existsSync(marker);
         if (ran) tally.ran++;

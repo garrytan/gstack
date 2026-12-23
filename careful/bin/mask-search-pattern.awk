@@ -16,32 +16,40 @@
 #     sudo grep, bash -c "grep ..." and any second command that is not a plain
 #     read keep today's answer.
 #   - Output goes nowhere but the screen or the next listed program: the only
-#     redirects are 2>&1, 1>&2 and to /dev/null.
+#     redirects are 2>&1, 1>&2 and to /dev/null, and git gets no --output.
 #   - Every option of a search is one listed below, so the word that is the
 #     pattern is known. An option whose value may be run (rg --pre, git grep
 #     -O, ag --pager) is not listed.
+#   - No word can turn into an option when the shell expands it: a file can be
+#     named --pre=sh, and * passes it on. So before a --, no word of a search
+#     or of git starts with an unquoted * ? [ { ^ or a variable, or holds an
+#     unquoted variable. ./* and -- * are fine. This goes for grep too: some
+#     systems have ugrep under that name, whose --filter runs a command.
 # The pattern must be one quoted string with no $ in "...": the first argument
 # that is not an option or its value, or the value of -e or --regexp.
 function bad() { exit 3 }
 function listed(w, list) { return index(list, " " w " ") > 0 }
 # end_word — keep the word that is being read, if any: its text without quotes,
-# whether it holds a variable (var) or one outside quotes (loose), whether it is
-# one quoted string and nothing else (quoted), where a quoted string that ends
-# it starts (tail), and whether it has no quote or variable at all (bare).
+# whether it holds a variable (var), whether it is one quoted string and nothing
+# else (quoted), where a quoted string that ends it starts (tail), whether it
+# has no quote or variable at all (bare), and whether the shell can make several
+# words of it (many) or an option (risky).
 function end_word() {
   if (!inword) return
-  nw++; text[nw] = word; dyn[nw] = var; loose[nw] = open; from[nw] = start; to[nw] = i - 1
+  nw++; text[nw] = word; dyn[nw] = var; from[nw] = start; to[nw] = i - 1
   quoted[nw] = (pieces == 1 && !plain && !var)
   tail[nw] = (pieces == 1 && lastq && !var) ? qstart : 0
   bare[nw] = (pieces == 0 && !var)
+  many[nw] = (glob || open)
+  risky[nw] = (many[nw] || (var && word ~ /^[$]/))
   inword = 0
 }
 function start_word() {
   if (inword) return
-  inword = 1; word = ""; var = 0; open = 0; start = i; pieces = 0; plain = 0; lastq = 0; qstart = 0
+  inword = 1; word = ""; var = 0; open = 0; glob = 0; start = i; pieces = 0; plain = 0; lastq = 0; qstart = 0
 }
 # add TEXT — unquoted text; add_quoted — the quoted string that starts at I.
-function add(t) { start_word(); word = word t; plain = 1; lastq = 0; i += length(t) }
+function add(t) { start_word(); if (word == "" && index("*?[{^", substr(t, 1, 1))) glob = 1; word = word t; plain = 1; lastq = 0; i += length(t) }
 function add_quoted(    q, len, body, k) {
   start_word()
   q = substr(s, i, 1)
@@ -94,12 +102,15 @@ function git_command(    w) {
   w = 2
   while (w <= nw) {
     if (text[w] == "--no-pager" && bare[w]) w++
-    else if (text[w] == "-C" && bare[w] && w < nw && !loose[w + 1]) w += 2
+    else if (text[w] == "-C" && bare[w] && w < nw && !many[w + 1]) w += 2
     else break
   }
   if (w > nw || !bare[w]) bad()
   if (text[w] == "grep") search(w + 1, "acEFGhHiIlLnoPqrvwWpz", "ABCm", "")
-  else if (!listed(text[w], " blame diff log ls-files rev-parse show status ")) bad()
+  else {
+    if (!listed(text[w], " blame diff log ls-files rev-parse show status ")) bad()
+    for (w++; w <= nw && text[w] != "--"; w++) if (risky[w] || text[w] ~ /^--ou?(=|$)|^--out/) bad()
+  }
 }
 # search W FLAGS NUMBERS VALUES — the arguments of a search from word W on.
 # FLAGS are its one-letter options without a value, NUMBERS those with a
@@ -110,6 +121,7 @@ function search(w, flags, numbers, values,    first, ended, given, n, k, c, t, r
     t = text[w]
     if (ended || t !~ /^-./) {
       if (dyn[w] && !first && !given) bad()
+      if (risky[w] && !ended) bad()
       if (!first) first = w
       continue
     }
@@ -122,14 +134,14 @@ function search(w, flags, numbers, values,    first, ended, given, n, k, c, t, r
         if (tail[w] == from[w] + 9) { n++; pw[n] = w; pat[n] = tail[w] }
       } else if (t == "--regexp") {
         given = 1; w++
-        if (w > nw) bad()
+        if (w > nw || many[w]) bad()
         if (quoted[w]) { n++; pw[n] = w; pat[n] = from[w] }
       } else if (index(t, "=") > 0) {
         name = substr(t, 1, index(t, "=") - 1)
         if (name != "--color" && name != "--colour" && !listed(name, value_options)) bad()
       } else if (listed(t, value_options)) {
         w++
-        if (w > nw || dyn[w]) bad()
+        if (w > nw || dyn[w] || many[w]) bad()
       } else if (!listed(t, flag_options)) bad()
       continue
     }
@@ -140,7 +152,7 @@ function search(w, flags, numbers, values,    first, ended, given, n, k, c, t, r
         given = 1
         if (rest == "") {
           w++
-          if (w > nw) bad()
+          if (w > nw || many[w]) bad()
           if (quoted[w]) { n++; pw[n] = w; pat[n] = from[w] }
         } else if (tail[w] == from[w] + k) { n++; pw[n] = w; pat[n] = tail[w] }
         break
@@ -151,7 +163,7 @@ function search(w, flags, numbers, values,    first, ended, given, n, k, c, t, r
         break
       }
       if (index(values, c)) {
-        if (rest == "") { w++; if (w > nw || dyn[w]) bad() }
+        if (rest == "") { w++; if (w > nw || dyn[w] || many[w]) bad() }
         break
       }
       bad()
