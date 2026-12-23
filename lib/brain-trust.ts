@@ -3,12 +3,11 @@
  *
  * Only a brain marked `brain_trust_policy@<id>: personal` gets one. A brain marked shared, not marked, or whose
  * address or config cannot be read counts as shared. A brain on this machine (PGLite, no remote MCP) is always the
- * user's own.
+ * user's own. A brain the agent reaches over HTTP never gets one: its pages travel through the artifacts Git
+ * repository, where a mark on one brain says nothing about who else reads them.
  *
- * The id: a remote MCP brain uses the one `gstack-config endpoint-hash` prints, a hash of its URL. That command prints
- * `local` for every Postgres brain, and setup marks `local` personal without asking, so a Postgres brain gets its own
- * id: a hash of its address without the password. For pages that travel through the artifacts repository, see
- * publishTrust.
+ * The id is a hash of the brain's address without the password. `gstack-config endpoint-hash` prints `local` for every
+ * Postgres brain, and setup marks `local` personal without asking, so that mark does not count here.
  */
 import { createHash } from "crypto";
 import { existsSync, readFileSync } from "fs";
@@ -16,9 +15,7 @@ import { homedir } from "os";
 import { join } from "path";
 import { buildGbrainEnv, gbrainConfigDir } from "./gbrain-exec";
 import { classifyGbrainMcpEntry, type GbrainMcpEntry } from "./gbrain-mcp-locality";
-import { gitAnswer } from "./git-answer";
-import { canonicalizeRemote } from "./gstack-memory-helpers";
-import { readConfigKey, resolveStateRoot } from "./state-root";
+import { readConfigKey } from "./state-root";
 
 export interface BrainTrust {
   /** Which brain this is: `local`, a hash of its address, or "" when that could not be read. */
@@ -79,14 +76,12 @@ export function isRemoteHttpBrain(env: NodeJS.ProcessEnv = process.env): boolean
 
 export function brainTrust(env: NodeJS.ProcessEnv = process.env): BrainTrust {
   if (isRemoteHttpBrain(env)) {
-    const url = gbrainMcpEntry(env)?.url;
-    return judge(typeof url === "string" && url ? url : null, env);
+    return {
+      id: "http",
+      personal: false,
+      why: "your agent uses a brain on another machine, which gets pages through your artifacts repository. They would stay in its Git history for everyone and every brain that reads it",
+    };
   }
-  return cliBrainTrust(env);
-}
-
-/** The brain the gbrain command on this machine writes to, whatever brain the agent talks to. */
-export function cliBrainTrust(env: NodeJS.ProcessEnv = process.env): BrainTrust {
   const dir = gbrainConfigDir(env);
   if (!dir) return judge(null, env);
   const file = join(dir, "config.json");
@@ -103,31 +98,4 @@ export function cliBrainTrust(env: NodeJS.ProcessEnv = process.env): BrainTrust 
   const url = used.GBRAIN_DATABASE_URL?.trim() || used.DATABASE_URL?.trim() || (typeof cfg.database_url === "string" ? cfg.database_url.trim() : "");
   if (!url) return { id: "local", personal: true, why: "" };
   return judge(postgresAddress(url), env);
-}
-
-/**
- * Trust for pages that go to a brain on another machine. They reach it through the artifacts Git repository, and every
- * other brain that reads that repository gets them too, now or later. Only the user knows which do, so the mark is for
- * this brain and this repository together; changing either one asks again.
- */
-export function publishTrust(env: NodeJS.ProcessEnv = process.env): BrainTrust {
-  try {
-    const claude = join(env.HOME || homedir(), ".claude.json");
-    if (existsSync(claude)) JSON.parse(readFileSync(claude, "utf-8"));
-    if (!isRemoteHttpBrain(env)) return { id: "none", personal: false, why: "no brain on another machine is set up" };
-    const brain = brainTrust(env);
-    if (!brain.id || markOf(brain.id, env).mark === "shared") return brain;
-    const repo = gitAnswer(resolveStateRoot(env), ["remote", "get-url", "--push", "--all", "origin"]);
-    if (!repo) return { id: "none", personal: false, why: "the brain is remote and gets them through an artifacts repository, which is not set up. Run gstack-artifacts-init" };
-    const id = sha([brain.id, ...repo.split("\n").map((url) => canonicalizeRemote(url).toLowerCase())].join("\n"), 16);
-    if (readConfigKey(`brain_trust_policy@${id}`, env) === "personal") return { id, personal: true, why: "" };
-    return {
-      id,
-      personal: false,
-      why: "the brain is remote and gets them through your artifacts repository, so every brain that reads that repository gets them too. " +
-        `If only you can read all of them: gstack-config set brain_trust_policy@${id} personal`,
-    };
-  } catch {
-    return UNREADABLE;
-  }
 }

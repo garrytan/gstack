@@ -133,12 +133,13 @@ publish, or run `gstack-config set transcript_ingest_mode off`.
 
 - **Sessions with no resolvable git remote** (running in `/tmp/`, scratch
   dirs, etc.) are skipped by default. Pass `--include-unattributed` to
-  the ingest helper to opt them in. A remote brain (Postgres or HTTP) gets
+  the ingest helper to opt them in. A remote Postgres brain gets
   them only when you marked it personal; one marked shared, or not marked,
   doesn't, and the run prints the
   `gstack-config set brain_trust_policy@<id> personal` command for it.
   A Postgres brain has its own id, so the `local` mark setup adds by itself
-  doesn't count for it.
+  doesn't count for it. A brain your agent reaches over HTTP never gets them,
+  because its pages go through your artifacts repository.
 
 - **Repos under a `deny` trust policy** (set in `/setup-gbrain` Step 6)
   are skipped — neither code nor transcripts from those repos ingest.

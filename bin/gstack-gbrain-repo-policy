@@ -102,8 +102,13 @@ require_jq() {
 normalize() {
   local url="$1"
   [ -z "$url" ] && { echo ""; return 0; }
-  # Strip protocol://
-  url="${url#*://}"
+  # Strip protocol:// and, in that form, user:password@. A password must never become part of a key.
+  case "$url" in
+    *://*)
+      url="${url#*://}"
+      local authority="${url%%/*}"
+      url="${authority##*@}${url#"$authority"}" ;;
+  esac
   # Strip userinfo (git@, user:password@, etc.) — everything up to and
   # including the first @ iff an @ appears before the first / or :.
   case "$url" in
@@ -229,17 +234,32 @@ _tier_rank() {
   case "$1" in deny) echo 0 ;; read-only) echo 1 ;; read-write) echo 2 ;; *) echo 3 ;; esac
 }
 
+# jq filter for $key's tier. A remote set before normalize dropped user:password@
+# was stored as "user/password@host/path"; its strictest such entry still counts.
+TIER_OF='(.[$key] // ([to_entries[] | select(.key | endswith("@" + $key)) | .value] | if index("deny") then "deny" elif index("read-only") then "read-only" else .[0] end))'
+
 # merge_legacy_tier KEY TIER — TIER, or the other root's deny/read-only tier
 # when that is more restrictive. Never more permissive than TIER.
 merge_legacy_tier() {
   local key="$1" tier="$2" other
   if [ -z "$LEGACY_POLICY_FILE" ]; then printf '%s\n' "$tier"; return 0; fi
-  other=$(jq -r --arg key "$key" '.[$key] // "none"' "$LEGACY_POLICY_FILE" 2>/dev/null) || other="none"
+  other=$(jq -r --arg key "$key" "$TIER_OF // \"none\"" "$LEGACY_POLICY_FILE" 2>/dev/null) || other="none"
   case "$other" in
     deny|read-only)
       if [ "$(_tier_rank "$other")" -lt "$(_tier_rank "$tier")" ]; then tier="$other"; fi ;;
   esac
   printf '%s\n' "$tier"
+}
+
+# store_absent FILE — true when FILE is confirmed absent; dies when that cannot
+# be told: a dangling link, or an ancestor that is not a searchable directory.
+store_absent() {
+  local store="$1" up
+  [ -e "$store" ] || [ -L "$store" ] && return 1
+  up=$(dirname "$store")
+  while ! [ -e "$up" ] && ! [ -L "$up" ] && [ "$up" != "/" ] && [ "$up" != "." ]; do up=$(dirname "$up"); done
+  [ -d "$up" ] && [ -x "$up" ] && return 0
+  die "cannot confirm whether $store exists ($up is not a searchable directory) — refusing the lookup."
 }
 
 # is_policy_store FILE — exactly one JSON object. An empty file is valid input
@@ -261,8 +281,12 @@ is_policy_store() {
 # fails hard (exit 2) instead and names the recovery path.
 cmd_get_batch() {
   require_jq
-  if [ -n "$LEGACY_POLICY_FILE" ] && ! is_policy_store "$LEGACY_POLICY_FILE"; then
-    die "policy store $LEGACY_POLICY_FILE is corrupt (invalid JSON) — refusing batch read. Inspect or remove it; its deny tiers apply to every state root."
+  local legacy="${_gstack_legacy_root:+$_gstack_legacy_root/gbrain-repo-policy.json}"
+  if [ -n "$legacy" ] && ! store_absent "$legacy" && ! is_policy_store "$legacy"; then
+    die "policy store $legacy is corrupt (invalid JSON) — refusing batch read. Inspect or remove it; its deny tiers apply to every state root."
+  fi
+  if ! store_absent "$POLICY_FILE" && ! is_policy_store "$POLICY_FILE"; then
+    die "policy store $POLICY_FILE is corrupt (invalid JSON) — refusing batch read. Inspect with: gstack-gbrain-repo-policy list; re-run /setup-gbrain to rebuild the store."
   fi
   if [ ! -f "$POLICY_FILE" ] && [ -n "$LEGACY_POLICY_FILE" ]; then
     local url key
@@ -281,9 +305,6 @@ cmd_get_batch() {
     done
     return 0
   fi
-  if ! is_policy_store "$POLICY_FILE"; then
-    die "policy store $POLICY_FILE is corrupt (invalid JSON) — refusing batch read. Inspect with: gstack-gbrain-repo-policy list; re-run /setup-gbrain to rebuild the store."
-  fi
   # Valid JSON from here, so ensure_file only performs the legacy
   # allow → read-write migration (never the quarantine branch).
   ensure_file
@@ -294,7 +315,7 @@ cmd_get_batch() {
       printf 'none\n'
       continue
     fi
-    merge_legacy_tier "$key" "$(jq -r --arg key "$key" '.[$key] // "none"' "$POLICY_FILE")"
+    merge_legacy_tier "$key" "$(jq -r --arg key "$key" "$TIER_OF // \"none\"" "$POLICY_FILE")"
   done
 }
 
@@ -319,7 +340,7 @@ cmd_get() {
   fi
   ensure_file
   local tier
-  tier=$(jq -r --arg key "$key" '.[$key] // "unset"' "$POLICY_FILE")
+  tier=$(jq -r --arg key "$key" "$TIER_OF // \"unset\"" "$POLICY_FILE")
   if [ -n "$LEGACY_POLICY_FILE" ] && ! jq empty "$LEGACY_POLICY_FILE" 2>/dev/null; then
     echo "gstack-gbrain-repo-policy: ignoring corrupt $LEGACY_POLICY_FILE (inspect or remove it)" >&2
     LEGACY_POLICY_FILE=""
@@ -366,17 +387,10 @@ cmd_set() {
 # existence cannot be confirmed (an unsearchable ancestor), content that is not exactly one JSON object, or a
 # present key whose value is not a known tier.
 memorable_store_answer() {
-  local store="$1" key="$2" up raw
-  if ! [ -e "$store" ] && ! [ -L "$store" ]; then
-    # Absent only if the nearest existing ancestor is a searchable directory:
-    # an unsearchable one hides an existing store from every test above.
-    up=$(dirname "$store")
-    while ! [ -e "$up" ] && ! [ -L "$up" ] && [ "$up" != "/" ] && [ "$up" != "." ]; do up=$(dirname "$up"); done
-    if [ -d "$up" ] && [ -x "$up" ]; then
-      printf 'none off\n'
-      return 0
-    fi
-    die "cannot confirm whether $store exists ($up is not a searchable directory) — refusing the Memorable recall lookup."
+  local store="$1" key="$2" raw
+  if store_absent "$store"; then
+    printf 'none off\n'
+    return 0
   fi
   if ! [ -f "$store" ] || ! [ -r "$store" ]; then
     die "policy store $store exists but is not a readable file — refusing the Memorable recall lookup. Inspect or remove it."

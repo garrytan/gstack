@@ -413,33 +413,29 @@ gbrain skips unchanged content.
 
 ---
 
-## `[memory-ingest] kept N unattributed transcript(s) on this machine: the brain is remote and ..., ...`
+## `[memory-ingest] kept N unattributed transcript(s) on this machine: ...`
 
 **Problem.** `--include-unattributed` transcripts (sessions with no git
 remote) were not imported.
 
-**Cause.** Your brain is remote (a Postgres or Supabase `database_url`, or a
-remote-HTTP MCP brain), and it is marked shared, not marked at all, or its
-address could not be read. gstack can't tell who a session with no repository
-is meant for, so only a brain marked personal gets one. The kept sessions are
-not marked ingested and are not written to the publishable
-`~/.gstack/transcripts/` staging either. A remote-HTTP brain gets pages through
-your artifacts repository, and so does every other brain that reads it. That is
-why the mark for such a brain covers it and that repository together, is
-separate from the one setup records, and is asked for again when either one
-changes. For the same reason `/sync-gbrain` won't import that repository into a
-shared database while it holds such sessions. Pages staged there while the brain was
-marked personal are removed at the next sync if they were not published yet.
+**Cause.** gstack can't tell who a session with no repository is meant for, so
+only your own brain gets one: a brain on this machine, or a remote Postgres
+brain you marked personal. One marked shared, not marked at all, or whose
+address could not be read doesn't. A brain your agent reaches over HTTP doesn't
+either, whatever its mark: it gets pages through your artifacts repository, so
+they would stay in its Git history for everyone, and every other brain, that
+reads it. The kept sessions are not marked ingested and are not written to the
+publishable `~/.gstack/transcripts/` staging either.
 The message can also say that a session's folder is gone or Git could not read
 it. gstack can't tell then whether the session belongs to a repository you set
 to `deny`, so while you have any repository policy it stays local.
 
-**Fix.** Nothing to do if that is what you want. If only you can read the
+**Fix.** Nothing to do if that is what you want. If only you can read a Postgres
 brain, run the command the message prints
 (`gstack-config set brain_trust_policy@<id> personal`) and run the ingest
-again. If its address could not be read, repair `~/.gbrain/config.json` or the
-gbrain entry in `~/.claude.json` first. For a shared brain, run the session
-from a git repository with an `origin` remote so it is attributed.
+again. If its address could not be read, repair `~/.gbrain/config.json` first.
+Otherwise run the session from a git repository with an `origin` remote so it is
+attributed.
 
 ---
 

@@ -400,6 +400,34 @@ describe('gstack-gbrain-sync code stage honors the repo policy (#2140 sync path)
     expect(batch({ GSTACK_TEST_LEGACY_ROOT: legacy, GSTACK_HOME: other }).status).toBe(2);
   });
 
+  test('a password in a remote is never kept, and a deny set through such a remote covers every form of it', () => {
+    const signedIn = `https://demo:${'place'}holder@github.com/acme/widget.git`;
+    const [plain, ssh] = ['https://github.com/acme/widget', 'git@github.com:acme/widget.git'];
+    const batch = (url: string) => spawnSync(BIN, ['get', '--batch'], { input: `${url}\n`, encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_HOME: tmpHome } }).stdout.trim();
+    const set = spawnSync(BIN, ['set', signedIn, 'deny'], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_HOME: tmpHome } });
+    expect(set.stdout + set.stderr + fs.readFileSync(policyFile(), 'utf-8')).not.toContain('holder');
+    for (const url of [signedIn, plain, ssh]) expect(batch(url), url).toBe('deny');
+    // The key an older gstack stored for that remote.
+    fs.writeFileSync(policyFile(), JSON.stringify({ _schema_version: 2, 'demo/placeholder@github.com/acme/widget': 'deny' }));
+    for (const url of [signedIn, plain, ssh]) expect(batch(url), url).toBe('deny');
+    expect(batch('https://github.com/acme/other')).toBe('none');
+  });
+
+  test('batch refuses when it cannot tell whether a store exists', () => {
+    const batch = (env: Record<string, string>) => spawnSync(BIN, ['get', '--batch'], { input: 'https://github.com/acme/widget\n', encoding: 'utf-8', timeout: 30_000, env: { ...process.env, ...env } }).status;
+    const legacy = path.join(tmpHome, 'legacy'), other = path.join(tmpHome, 'other');
+    fs.mkdirSync(other);
+    fs.symlinkSync(path.join(tmpHome, 'offline'), legacy);
+    expect(batch({ GSTACK_TEST_LEGACY_ROOT: legacy, GSTACK_HOME: other })).toBe(2);
+    fs.rmSync(legacy);
+    fs.writeFileSync(legacy, '');
+    expect(batch({ GSTACK_TEST_LEGACY_ROOT: legacy, GSTACK_HOME: other })).toBe(2);
+    fs.rmSync(legacy);
+    expect(batch({ GSTACK_TEST_LEGACY_ROOT: legacy, GSTACK_HOME: other })).toBe(0);
+    fs.symlinkSync(path.join(tmpHome, 'offline.json'), path.join(other, 'gbrain-repo-policy.json'));
+    expect(batch({ GSTACK_HOME: other })).toBe(2);
+  });
+
   test('a damaged store refuses the code stage and is left as it is', () => {
     makeRepo();
     fs.writeFileSync(policyFile(), '{');

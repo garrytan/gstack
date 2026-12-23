@@ -70,7 +70,6 @@ import {
   isScoped,
   readTranscriptConsent,
   reposHash,
-  sourceRefusal,
   type TranscriptPolicy,
 } from "../lib/transcript-consent";
 
@@ -373,11 +372,6 @@ function syncArtifactsSourceIfNeeded(
   const drainPushed = status === "ok" || status === "held" || status === "collision";
   if (row.page_count !== 0 && !drainPushed && !retryPending) return { ok: true };
 
-  const refusal = sourceRefusal(row.local_path || stateRoot, env);
-  if (refusal) {
-    writeIndexedHeadMarker(markerPath, "pending");
-    return { ok: false, summary: `refused: ${refusal}` };
-  }
   const ap = detectAutopilot(env);
   if (ap.active) {
     writeIndexedHeadMarker(markerPath, "pending");

@@ -50,7 +50,6 @@ set -euo pipefail
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 URL_BIN="$SCRIPT_DIR/gstack-artifacts-url"
 REMOTE_FILE="$HOME/.gstack-artifacts-remote.txt"
 
@@ -470,12 +469,6 @@ else
 fi
 
 # ---- initial push ----
-# A sync commit whose push failed earlier may hold transcript pages that may no longer be published.
-if [ -n "$(git log --format= --name-only HEAD -- transcripts 2>/dev/null | head -1)" ] \
-  && ! GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" run "$SCRIPT_DIR/../lib/transcript-consent.ts" --guard-unpublished; then
-  echo "Push to $PUSH_URL blocked: transcript pages in unpushed commits could not be checked against your consent (is bun on PATH?)." >&2
-  exit 1
-fi
 if ! _receipted_git open artifacts-init "$(_artifacts_host)" artifacts-initial-push "user ran gstack-artifacts-init" \
     bash -c 'git push -q -u origin main 2>/dev/null'; then
   CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)

@@ -219,10 +219,9 @@ function repoPolicyVeto(repoPath: string, opClass: OpClass, env: NodeJS.ProcessE
   if (!hasRepoPolicyStore(env)) return false; // fast path: nothing was ever set — skip the git spawn too
   const urls = originUrls(repoPath);
   if (urls.length === 0) return false; // no remote → policy (keyed by remote) has nothing set for this repo
-  // Also under the canonical form: the lookup keeps a user name and password that are part of a URL.
   // The batch lookup: the single one replaces a damaged store with an empty one. Any error vetoes (fail-closed:
   // unreadable store or spawn failure alike); deny beats consent for every op class; read-only lets reads pass.
-  return [...repoPolicyTierBatch([...urls, ...origins(repoPath)], env).values()].some(({ tier, error }) => !!error || tier === "deny" || (tier === "read-only" && opClass === "write"));
+  return [...repoPolicyTierBatch(urls, env).values()].some(({ tier, error }) => !!error || tier === "deny" || (tier === "read-only" && opClass === "write"));
 }
 
 /** `unreadable`: Git could not say which repository this is, so a "no" or a `deny` might apply and nothing is sent. */

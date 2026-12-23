@@ -71,7 +71,7 @@ import {
   withErrorContext,
 } from "../lib/gstack-memory-helpers";
 import { buildGbrainEnv, execGbrainText, gbrainConfigDir, spawnGbrain, spawnGbrainAsync } from "../lib/gbrain-exec";
-import { brainTrust, isRemoteHttpBrain, publishTrust, type BrainTrust } from "../lib/brain-trust";
+import { brainTrust, isRemoteHttpBrain, type BrainTrust } from "../lib/brain-trust";
 import { gitAnswer } from "../lib/git-answer";
 import { constrainSourceId, parseSourcesList } from "../lib/gbrain-sources";
 import {
@@ -322,9 +322,10 @@ Options:
   --benchmark          Time the run; report bytes-per-second + total.
   --include-unattributed  Ingest sessions with no resolvable git remote into the
                        never-federated gbrain source
-                       ${UNATTRIBUTED_SOURCE_ID}. A remote brain (Postgres
-                       or HTTP) gets them only when it is marked personal
-                       (brain_trust_policy@<id>); otherwise they stay local.
+                       ${UNATTRIBUTED_SOURCE_ID}. A remote Postgres brain
+                       gets them only when it is marked personal
+                       (brain_trust_policy@<id>), a brain your agent reaches
+                       over HTTP never does; otherwise they stay local.
   --all-history        Walk transcripts older than 90 days too.
   --sources <list>     Comma-separated subset: ${ALL_TYPES.join(",")}
                        Default: every type, minus transcript unless
@@ -2484,7 +2485,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   const t0 = Date.now();
   const ctx = makeWalkContext(args, state, scope);
   const remoteHttpMode = isRemoteHttpMcpMode();
-  const trust = (runBrain = remoteHttpMode ? publishTrust() : brainTrust());
+  const trust = (runBrain = brainTrust());
   const resumeDir = process.env.GSTACK_INGEST_RESUME_DIR;
   const resumable = !args.noWrite && !remoteHttpMode
     && typeof resumeDir === "string"

@@ -28,13 +28,17 @@ Use the project's test commands discovered in Step 4 or documented in CLAUDE.md/
 **CI is the one full test run.** When `origin/<base>`'s `.gstack/pregate.json` maps a lane's exact
 command in `ship_lanes_from` (gstack maps `bun run test`), that lane is carried from a verified CI run
 at this exact, clean tree instead of running here: `LANE: <label> carried run=<id>/<attempt> tests_ran=<n>`.
-Before the first push that lane runs only targeted tests and the repro (the full suite too when the diff touches
-merge-check code: `lib/ship-*`, `lib/pregate/*`, the ship and pregate bins,
+Before every push, that lane runs the repro and the tests most likely to fail: the project's test type check and
+quick tests, each test file the branch changed, then tests that name a changed file (gstack:
+`bun run test:before-push`). Stop adding tests at about 10 minutes, shortest first; CI runs the rest (run the full
+suite too when the diff touches merge-check code: `lib/ship-*`, `lib/pregate/*`, the ship and pregate bins,
 `scripts/lib/shard-engine.ts`). In interactive or parent runs, push early so CI runs beside the review (unattended runs never push or open a new PR): commit, `gstack-ship-release push
 --branch <branch> --early` (sealed, secrets and guards first; no consent: Step 6.5 asks only for Greptile), open a draft PR
 (`gstack-post pr-create --base <base> --draft --title-file <f> --body-file <f>`), then `gstack-ci-carry wait` in
 the background; once it prints `CI_WAIT: green`, rerun `--tests-only` and the mapped lane is carried. A red
-run is a failed lane: triage it below. Batch review fixes into one commit and one push. `CI_CARRY: none
+run is a failed lane: triage it below. Before pushing again, wait for every review and CI
+result you expect, fix them all, run the failed test files first (gstack: `bun run test:before-push <files>`), then
+push once. Only a fix for data loss or security goes sooner. `CI_CARRY: none
 label=<l> (<reason>)` names why a mapped lane did not carry; any preflight then stops with `STOP: SHIP_LANE_NOT_CARRIED` before
 any lane runs: dispatch CI and wait as its `NEXT:` lines say, or rerun with `--run-uncarried-here` to run the lane here. A docs-only change ([docs/pregate.md#docs-only](../../docs/pregate.md#docs-only)) owes no test lane: pregate runs
 the docs lane, and a mapped lane prints `LANE: <label> not owed: docs-only change …` from CI's skipped run. Any other lane that already passed at this
