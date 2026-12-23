@@ -117,10 +117,6 @@ test('the second and final factual read checks both docs, the full correction an
   const resolution = brief.match(/^.*CITATION_RESOLVED: .*$/m)![0]!.split('CITATION_RESOLVED: ')[1]!;
   const resume = ['resume', '--manifest', last.manifest, '--reader', 'outside-voice'];
   const snapshot = () => [last.ledger, last.manifest].map(file => fs.readFileSync(file, 'utf8'));
-  const preRefused = run('review-dispatch', ...pass(3).start);
-  expect(preRefused.status).toBe(3);
-  expect(preRefused.out + preRefused.err).toContain('PR_ROUND_CAP');
-  expect(fs.existsSync(pass(3).out)).toBe(false);
   const unsent = snapshot();
   ok('review-dispatch', ...resume);
   expect(snapshot()).toEqual(unsent);
@@ -148,11 +144,7 @@ test('the second and final factual read checks both docs, the full correction an
   ok('ship-receipt', ...args, '--ledger', last.ledger);
   expect(extractReceipt(fs.readFileSync(body, 'utf8')).receipt).toMatchObject({ head, review_loop: { passes: 0, rounds: 2 }, cleared_by_trailer: [{ id, commit: head, review: head }] });
   expect(ok('ship-receipt', 'history', '--body', body, '--pr', '98')).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
-  expect(ok('review-plan', '--base', 'main')).toContain('PR_ROUND_CAP:');
-  const postRefused = run('review-dispatch', ...pass(3).start);
-  expect(postRefused.status).toBe(3);
-  expect(postRefused.out + postRefused.err).toContain('PR_ROUND_CAP');
-  expect(fs.existsSync(pass(3).out)).toBe(false);
+  expect(ok('review-plan', '--base', 'main')).toContain('NEXT: full');
   repo.git('commit', '-q', '--allow-empty', '-m', 'new head with identical bytes');
   expect(run('review-scope', ...summary).status).not.toBe(0);
   expect(run('ship-receipt', ...args.slice(0, 2), repo.git('rev-parse', 'HEAD'), ...args.slice(3), '--ledger', last.ledger).status).not.toBe(0);

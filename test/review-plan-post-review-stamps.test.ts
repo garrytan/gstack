@@ -110,31 +110,26 @@ describe('GST-1702: release stamps and a docs-audit edit after the targeted read
  * GST-1775 (GBRA-347, gbrain#8730): /ship Step 16 stage 2.1 inserted a Step 9 for edits after the review bound on a gate-class
  * diff. `gstack-review-plan --post-review --pass 2 --last full` printed NEXT: voices with the voices' DISPATCH lines, and Step 11's
  * `gstack-review-dispatch pass --voices` with the same plan flags printed PASS: none, so the voices the plan asked for could not run.
- * Since GST-3562 A a post-review edit at pass 2 gets the read-only full review, so the stop (and the voices before it on gate
- * class) is the edit after that review, pass 3.
+ * Every post-review edit now gets a full review, so the plan that asks for only the voices is a gate-class pass that made no
+ * edits, before Step 11 ran.
  */
-function postReviewBranch(): { repo: FixtureRepo; flags: string[] } {
+function finishedGateBranch(): { repo: FixtureRepo; flags: string[] } {
   const repo = makeFixtureRepo({ prefix: 'gst1775-voices-' });
   repos.push(repo);
   repo.git('checkout', '-q', '-b', 'feat');
-  const edit = (code: string, msg: string) => {
-    fs.mkdirSync(path.join(repo.work, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(repo.work, 'src/charge.ts'), code);
-    repo.git('add', '-A'); repo.git('commit', '-q', '-m', msg);
-    return repo.git('rev-parse', 'HEAD');
-  };
-  const rangeBase = edit('export const spend_cap_usd = 5;\n', 'feature');
-  edit('export const spend_cap_usd = 5;\nexport const retries = 2;\n', 'edit after the review bound');
-  return { repo, flags: ['--gate-tagged', '1', '--post-review', '--pass', '3', '--last', 'full', '--range-base', rangeBase, '--pass1-depth', 'full'] };
+  fs.mkdirSync(path.join(repo.work, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(repo.work, 'src/charge.ts'), 'export const spend_cap_usd = 5;\n');
+  repo.git('add', '-A'); repo.git('commit', '-q', '-m', 'feature');
+  return { repo, flags: ['--gate-tagged', '1', '--pass', '3', '--last', 'full', '--pass1-depth', 'full'] };
 }
 const dispatchLines = (out: string) => out.split('\n').filter(l => l.startsWith('DISPATCH: ')).map(l => l.split(' ')[1]);
 
-describe('GST-1775: a post-review NEXT: voices plan dispatches through pass --voices', () => {
+describe('GST-1775: a NEXT: voices plan dispatches through pass --voices', () => {
   // Value: protects=Step 11 renders exactly the voices a NEXT: voices plan lists, so plan and dispatch agree;
   //   fails_when=pass --voices prints PASS: none for NEXT: voices, or renders a reader the plan does not list;
-  //   seam=gstack-review-plan --post-review and gstack-review-dispatch pass --voices; no_claim=the readers' replies
+  //   seam=gstack-review-plan and gstack-review-dispatch pass --voices; no_claim=the readers' replies
   test('pass --voices builds the voices manifest the NEXT: voices plan names; without --voices it is still no reviewer pass', () => {
-    const { repo, flags } = postReviewBranch();
+    const { repo, flags } = finishedGateBranch();
     const plan = runBin(repo, 'gstack-review-plan', ['--base', 'main', ...flags]);
     expect(plan.status, plan.err).toBe(0);
     expect(plan.out).toContain('NEXT: voices');
