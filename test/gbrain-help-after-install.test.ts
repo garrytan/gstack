@@ -26,6 +26,13 @@ const bin = (f: Fixture, name: string, args: string[], env: Record<string, strin
   return r.stdout;
 };
 const start = (f: Fixture, env?: Record<string, string>) => bin(f, 'gstack-skill-start', ['--skill', 'plan-eng-review'], env);
+/** What one check starts in the background: empty when nothing changed. */
+const started = (f: Fixture) => {
+  const root = install(f);
+  const r = spawnSync('bash', ['-c', '. "$1"; gstack_gbrain_notice "$2" "$3" >/dev/null; jobs -p', 'notice', join(root, 'bin/gstack-gbrain-notice.sh'), join(root, 'bin'), state(f, '')], { cwd: f.home, env: f.env, encoding: 'utf8', timeout: 60_000 });
+  expect(r.status, r.stderr).toBe(0);
+  return r.stdout.trim();
+};
 const addGbrain = (f: Fixture, sources = `echo '{"sources":[]}'`) => {
   put(join(f.commands, 'gbrain'), `#!/bin/sh\ncase "$*" in\n  --version*) echo 'gbrain 0.41.20' ;;\n  'sources list'*) ${sources} ;;\n  *) echo '{}' ;;\nesac\n`, 0o755);
   if (!existsSync(join(f.home, '.gbrain/config.json'))) put(join(f.home, '.gbrain/config.json'), '{"engine":"pglite"}\n');
@@ -55,6 +62,7 @@ describe.skipIf(process.platform === 'win32')('gbrain installed after gstack', (
     expect(skill(f)).toContain(HELP);
 
     const at = checked(f);
+    expect(started(f)).toBe('');
     expect(start(f)).not.toContain('GBRAIN_HELP');
     expect(start(f, { PATH: `${join(f.home, 'no-gbrain')}:${process.env.PATH}`, GSTACK_SKIP_ASIDE: '1' })).not.toContain('GBRAIN_HELP');
     expect(checked(f)).toBe(at);
@@ -89,14 +97,13 @@ describe.skipIf(process.platform === 'win32')('gbrain installed after gstack', (
     expect(skill(f)).not.toContain(HELP);
     const at = checked(f);
     expect(start(f)).not.toContain('GBRAIN_HELP');
-    // gstack-timing-ok: gives a wrongly started background refresh time to show; a slow machine can only pass
-    Bun.sleepSync(500);
+    expect(started(f)).toBe('');
     expect(checked(f)).toBe(at);
 
     addGbrain(f);
     const later = new Date(Date.now() + 60_000);
     utimesSync(join(f.home, '.gbrain/config.json'), later, later);
-    start(f);
+    expect(started(f)).not.toBe('');
     settled(f);
     expect(skill(f)).toContain(HELP);
   }, 240_000);
