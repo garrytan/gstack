@@ -10,12 +10,11 @@
  * id: a hash of its address without the password.
  */
 import { createHash } from "crypto";
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import { appendFileSync, existsSync, readFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { buildGbrainEnv, gbrainConfigDir } from "./gbrain-exec";
 import { classifyGbrainMcpEntry, type GbrainMcpEntry } from "./gbrain-mcp-locality";
-import { gitAnswer } from "./git-answer";
 import { readConfigKey, resolveStateRoot } from "./state-root";
 
 export interface BrainTrust {
@@ -98,32 +97,32 @@ export function brainTrust(env: NodeJS.ProcessEnv = process.env): BrainTrust {
   return judge(postgresAddress(url), env);
 }
 
+/** The brains this machine's artifacts repository was used with, one id per line. Append-only, so two writers can't lose one. */
+const artifactsBrains = (env: NodeJS.ProcessEnv): string => join(resolveStateRoot(env), ".artifacts-brains");
+const brainsUsed = (env: NodeJS.ProcessEnv): string[] =>
+  existsSync(artifactsBrains(env)) ? readFileSync(artifactsBrains(env), "utf-8").split("\n").filter(Boolean) : [];
+
+/** Remember the brain on another machine that is set up now: pages written from here on are for it. */
+export function recordArtifactsBrain(env: NodeJS.ProcessEnv = process.env): void {
+  const { id } = isRemoteHttpBrain(env) ? brainTrust(env) : { id: "" };
+  if (id && !brainsUsed(env).includes(id)) appendFileSync(artifactsBrains(env), `${id}\n`);
+}
+
 /**
  * Trust for pages that go to the artifacts Git repository, which a brain on another machine pulls. Every brain that
  * repository was used with counts, because switching to a new brain does not stop the old one pulling.
  */
 export function publishTrust(env: NodeJS.ProcessEnv = process.env): BrainTrust {
-  const root = resolveStateRoot(env), file = join(root, ".artifacts-brains.json");
   try {
     const claude = join(env.HOME || homedir(), ".claude.json");
     if (existsSync(claude)) JSON.parse(readFileSync(claude, "utf-8"));
     if (!isRemoteHttpBrain(env)) return { id: "none", personal: false, why: "no brain on another machine is set up" };
     const trust = brainTrust(env);
-    if (!trust.id) return trust;
-    const used: Record<string, string[]> = existsSync(file) ? JSON.parse(readFileSync(file, "utf-8")) : {};
-    const repo = sha(gitAnswer(root, ["remote", "get-url", "origin"]), 16);
-    const before = used[repo] ?? [];
-    if (!before.includes(trust.id)) writeFileSync(file, JSON.stringify({ ...used, [repo]: [...before, trust.id] }));
     if (!trust.personal) return trust;
-    // Pages staged before the repository was set up are recorded under no repository.
-    for (const id of [...before, ...(used[sha("", 16)] ?? [])]) {
-      const { mark, key } = markOf(id, env);
-      if (mark !== "personal") {
-        return { id: trust.id, personal: false, why: "its artifacts repository was also used with a brain not marked personal. " +
-          `If only you can read that one too: gstack-config set brain_trust_policy@${key} personal` };
-      }
-    }
-    return trust;
+    const other = brainsUsed(env).map((id) => markOf(id, env)).find(({ mark }) => mark !== "personal");
+    if (!other) return trust;
+    return { id: trust.id, personal: false, why: "this machine's artifacts were also used with a brain not marked personal. " +
+      `If only you can read that one too: gstack-config set brain_trust_policy@${other.key} personal. If it no longer gets them: delete ${artifactsBrains(env)}` };
   } catch {
     return UNREADABLE;
   }

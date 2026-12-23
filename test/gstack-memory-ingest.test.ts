@@ -853,6 +853,18 @@ process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write
       expect(sent()).toContain(PRIVATE);
     });
 
+    it("a repository whose name ends in .md still imports", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const work = join(home, "notes");
+      mkdirSync(work);
+      for (const args of [["init", "-q", work], ["-C", work, "remote", "add", "origin", "https://example.invalid/acme/notes.md.git"]]) expect(spawnSync("git", args, { env, timeout: 30000 }).status).toBe(0);
+      const path = source("a page about notes");
+      writeFileSync(path, readFileSync(path, "utf8").replaceAll(JSON.stringify(home), JSON.stringify(work)));
+      const r = run([]);
+      expect(r.status, r.stderr).toBe(0);
+      expect(sent()).toContain("a page about notes");
+    });
+
     it("a deny set while pages are scanned stops the import", () => {
       setConfig({ engine: "postgres", database_url: URL_PG });
       source(PRIVATE);
@@ -864,6 +876,22 @@ PATH='${process.env.PATH}' bash '${policy}' set _unattributed deny >/dev/null
 while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; done
 `, { mode: 0o700 });
       const r = run(["--scan-secrets"]);
+      expect(r.stderr).toContain("nothing was sent: a repository policy changed during this run");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
+    it("a first policy set just before the import stops a page whose repository is not known", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      const path = source(PRIVATE);
+      config("set", offeredKey(run([]).stderr), "personal");
+      writeFileSync(path, readFileSync(path, "utf8").replaceAll(JSON.stringify(home), JSON.stringify(join(home, "gone"))));
+      const policy = join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy");
+      renameSync(join(bin, "gbrain"), join(bin, "gbrain-real"));
+      writeFileSync(join(bin, "gbrain"), `#!/bin/sh
+[ "$1" = sources ] && PATH='${process.env.PATH}' bash '${policy}' set https://example.invalid/acme/widget.git deny >/dev/null
+exec "$(dirname "$0")/gbrain-real" "$@"
+`, { mode: 0o700 });
+      const r = run([]);
       expect(r.stderr).toContain("nothing was sent: a repository policy changed during this run");
       expect(sent()).not.toContain(PRIVATE);
     });

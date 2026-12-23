@@ -280,6 +280,54 @@ describe("selection store + provider-OFF", () => {
     expect(fs.existsSync(path.join(home, "code-intelligence.json.lock"))).toBe(false);
   });
 
+  test("a yes recorded for a clone while a no is being given does not outlive the no", () => {
+    setProvider("gbrain", env);
+    const [clone, repo] = [cloneOf("clone"), cloneOf("repo")];
+    const store = path.join(home, "code-intelligence.json"), shims = path.join(home, "shims");
+    fs.mkdirSync(shims);
+    fs.writeFileSync(path.join(shims, "git"), `#!/bin/sh
+printf '%s' '${JSON.stringify({ provider: "gbrain", consents: { [clone]: true } })}' > "${store}"
+exec "${Bun.which("git")}" "$@"
+`, { mode: 0o755 });
+    const PATH = process.env.PATH;
+    process.env.PATH = `${shims}:${PATH}`;
+    try {
+      setConsent(repo, false, env);
+    } finally {
+      process.env.PATH = PATH;
+    }
+    expect(readSelection(env).consents).toEqual({ [clone]: true, [repo]: false });
+    expect(hasConsent(clone, env)).toBe(false);
+  });
+
+  test("a no covers a worktree of a repository with no remote, whatever the worktree's older answer was", () => {
+    setProvider("gbrain", env);
+    const repo = path.join(home, "local"), worktree = path.join(home, "local-worktree");
+    const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-C", repo, ...a], { timeout: 30_000, stdio: "ignore" });
+    fs.mkdirSync(repo);
+    git("init", "-q", ".");
+    git("commit", "-q", "--allow-empty", "-m", "start");
+    git("worktree", "add", "-q", worktree);
+    setConsent(worktree, true, env);
+    setConsent(repo, false, env);
+    expect(hasConsent(worktree, env)).toBe(false);
+    setConsent(worktree, true, env);
+    expect(hasConsent(worktree, env)).toBe(true);
+    expect(hasConsent(repo, env)).toBe(false);
+  });
+
+  test("a policy or a no holds under the configured origin when Git rewrites it", () => {
+    setProvider("gbrain", env);
+    const rewritten = cloneOf("rewritten"), plain = cloneOf("plain");
+    execFileSync("git", ["-C", rewritten, "config", "url.https://mirror.invalid/.insteadOf", "https://example.invalid/"], { timeout: 30_000 });
+    setConsent(rewritten, false, env);
+    expect(hasConsent(plain, env)).toBe(false);
+    fs.rmSync(path.join(home, "code-intelligence.json"));
+    setProvider("gbrain", env);
+    execFileSync(path.join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy"), ["set", "https://example.invalid/acme/widget.git", "deny"], { env, encoding: "utf-8", timeout: 30_000 });
+    expect(sendVerdict(rewritten, env)).toBe("policy");
+  });
+
   test("a damaged trust policy blocks the send and is left as it is", () => {
     setProvider("gbrain", env);
     const repo = cloneOf("repo"), policy = path.join(home, "gbrain-repo-policy.json");
@@ -292,7 +340,7 @@ describe("selection store + provider-OFF", () => {
   test("answers that cannot be read are never treated as none, and are not overwritten", () => {
     const store = path.join(home, "code-intelligence.json");
     const repo = cloneOf("repo");
-    for (const damaged of ["", "null", '{"consents":[]}', '{"keptOut":{}}', '{"consents":{"/r":"false"}}', '{"keptOut":[1]}']) {
+    for (const damaged of ["", "null", '[]', '1', '{"consents":[]}', '{"consents":null}', '{"keptOut":null}', '{"keptOut":{}}', '{"consents":{"/r":"false"}}', '{"keptOut":[1]}']) {
       fs.writeFileSync(store, damaged);
       expect(() => isKeptOut(repo, env), damaged).toThrow("could not be read");
     }

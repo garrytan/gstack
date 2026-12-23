@@ -390,6 +390,16 @@ describe('gstack-gbrain-sync code stage honors the repo policy (#2140 sync path)
     expect(code?.detail?.status).toBe('skipped-policy-read-only');
   });
 
+  test.each(['', '[]', '{}{}'])('batch refuses a store holding %p, in either root', (content) => {
+    const batch = (env: Record<string, string>) => spawnSync(BIN, ['get', '--batch'], { input: 'https://github.com/acme/widget\n', encoding: 'utf-8', timeout: 30_000, env: { ...process.env, ...env } });
+    fs.writeFileSync(policyFile(), content);
+    expect(batch({ GSTACK_HOME: tmpHome }).status).toBe(2);
+    const legacy = path.join(tmpHome, 'legacy'), other = path.join(tmpHome, 'other');
+    for (const dir of [legacy, other]) fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(legacy, 'gbrain-repo-policy.json'), content);
+    expect(batch({ GSTACK_TEST_LEGACY_ROOT: legacy, GSTACK_HOME: other }).status).toBe(2);
+  });
+
   test('a damaged store refuses the code stage and is left as it is', () => {
     makeRepo();
     fs.writeFileSync(policyFile(), '{');

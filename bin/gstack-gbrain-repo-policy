@@ -242,6 +242,12 @@ merge_legacy_tier() {
   printf '%s\n' "$tier"
 }
 
+# is_policy_store FILE — exactly one JSON object. An empty file is valid input
+# to `jq empty`, and reading it as "no policy" would lift every deny.
+is_policy_store() {
+  jq -e -s 'length == 1 and (.[0] | type) == "object"' "$1" >/dev/null 2>&1
+}
+
 # get --batch — bulk lookup for ingest gates. One URL per stdin line, one
 # tier per stdout line, input order preserved. Reuses normalize() (the same
 # code path single `get` uses) per line. Prints `none` where single `get`
@@ -255,7 +261,7 @@ merge_legacy_tier() {
 # fails hard (exit 2) instead and names the recovery path.
 cmd_get_batch() {
   require_jq
-  if [ -n "$LEGACY_POLICY_FILE" ] && ! jq empty "$LEGACY_POLICY_FILE" 2>/dev/null; then
+  if [ -n "$LEGACY_POLICY_FILE" ] && ! is_policy_store "$LEGACY_POLICY_FILE"; then
     die "policy store $LEGACY_POLICY_FILE is corrupt (invalid JSON) — refusing batch read. Inspect or remove it; its deny tiers apply to every state root."
   fi
   if [ ! -f "$POLICY_FILE" ] && [ -n "$LEGACY_POLICY_FILE" ]; then
@@ -275,7 +281,7 @@ cmd_get_batch() {
     done
     return 0
   fi
-  if ! jq empty "$POLICY_FILE" 2>/dev/null; then
+  if ! is_policy_store "$POLICY_FILE"; then
     die "policy store $POLICY_FILE is corrupt (invalid JSON) — refusing batch read. Inspect with: gstack-gbrain-repo-policy list; re-run /setup-gbrain to rebuild the store."
   fi
   # Valid JSON from here, so ensure_file only performs the legacy

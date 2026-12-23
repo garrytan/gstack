@@ -225,10 +225,23 @@ describe.skipIf(process.platform === 'win32')('a session with no repository, sta
     mark('personal');
     sync();
     expect(remoteFiles()).toEqual([APP]);
+    // The same repository under another spelling is still the one the first brain pulls.
+    expect(spawnSync('git', ['-C', gstackHome, 'remote', 'set-url', 'origin', `file://${remote}`], { timeout: 30_000 }).status).toBe(0);
     const again = scratch();
-    expect(again.stderr).toContain('its artifacts repository was also used with a brain not marked personal');
+    expect(again.stderr).toContain("this machine's artifacts were also used with a brain not marked personal");
     sync();
     expect(remoteFiles()).toEqual([APP]);
+  });
+
+  test('a brain that only ever got other artifacts still counts, and a preview is not a use', () => {
+    initArtifacts();
+    const preview = spawnSync('bun', [join(BIN, 'gstack-memory-ingest.ts'), '--bulk', '--no-write', '--sources', 'transcript'], { encoding: 'utf-8', timeout: 60_000, cwd: home, env: env() });
+    expect(preview.status).toBe(0);
+    expect(existsSync(join(gstackHome, '.artifacts-brains'))).toBe(false);
+    writeFileSync(join(gstackHome, 'learnings.jsonl'), '{}\n');
+    expect(run('gstack-brain-enqueue', 'learnings.jsonl').status).toBe(0);
+    sync();
+    expect(readFileSync(join(gstackHome, '.artifacts-brains'), 'utf-8')).toMatch(/^[0-9a-f]{16}\n$/);
   });
 
   test('a deny set after staging stops the waiting page, with or without a repository', () => {

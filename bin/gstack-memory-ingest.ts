@@ -71,7 +71,7 @@ import {
   withErrorContext,
 } from "../lib/gstack-memory-helpers";
 import { buildGbrainEnv, execGbrainText, gbrainConfigDir, spawnGbrain, spawnGbrainAsync } from "../lib/gbrain-exec";
-import { brainTrust, isRemoteHttpBrain, publishTrust, type BrainTrust } from "../lib/brain-trust";
+import { brainTrust, isRemoteHttpBrain, publishTrust, recordArtifactsBrain, type BrainTrust } from "../lib/brain-trust";
 import { gitAnswer } from "../lib/git-answer";
 import { constrainSourceId, parseSourcesList } from "../lib/gbrain-sources";
 import {
@@ -107,6 +107,7 @@ import {
   keptFromBrain,
   noRepository,
   pagePolicy,
+  walkMarkdown,
   cutoffExclusion,
   purgeStagedTranscripts,
   readTranscriptConsent,
@@ -2403,6 +2404,7 @@ function runGbrainImportOnce(
         ? `${ceiling}${delimiter}${process.env.GIT_CEILING_DIRECTORIES}`
         : ceiling,
     };
+    let personal: BrainTrust | undefined;
     // Asked again here: the walk and the secret scan can take minutes, and the brain can change meanwhile.
     if (stagedPages(stagingDir, noRepository)) {
       // The import gets the address checked here, even if the config changes before gbrain starts.
@@ -2414,9 +2416,10 @@ function runGbrainImportOnce(
         resolve({ status: 1, stdout: "", stderr: "nothing was sent: the brain changed during this run. Run it again to use the new one", timedOut: false });
         return;
       }
+      personal = trust;
     }
     const policy = pagePolicy();
-    if (stagedPages(stagingDir, (text) => policy(text) !== null)) {
+    if (stagedPages(stagingDir, (text) => policy(text) !== null || (!!personal && keptFromBrain(text, personal)))) {
       resolve({ status: 1, stdout: "", stderr: "nothing was sent: a repository policy changed during this run, or can't be read. Run it again", timedOut: false });
       return;
     }
@@ -2804,8 +2807,7 @@ function isUnattributed(p: PreparedPage): boolean {
 
 /** Read from the pages themselves: a page can keep the path of a repository it no longer resolves to. */
 function stagedPages(stagingDir: string, holds: (text: string) => boolean): boolean {
-  return readdirSync(stagingDir, { recursive: true }).map(String).filter((p) => p.endsWith(".md"))
-    .some((p) => holds(readFileSync(join(stagingDir, p), "utf-8")));
+  return walkMarkdown(stagingDir).some((path) => holds(readFileSync(path, "utf-8")));
 }
 
 /** Per-repository transcript source id: gbrain-valid, stable per canonical remote. */
@@ -3322,6 +3324,7 @@ function stageForRemoteBrain(
   base: Omit<BulkResult, "written" | "failed" | "duration_ms">,
   t0: number,
 ): BulkResult {
+  recordArtifactsBrain();
   const dir = makePersistentTranscriptDir();
   const staging = writeStaged(pages, dir, args.scanSecrets);
   if (!args.quiet) {

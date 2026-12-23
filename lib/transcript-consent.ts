@@ -27,7 +27,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
-import { publishTrust, type BrainTrust } from './brain-trust';
+import { publishTrust, recordArtifactsBrain, type BrainTrust } from './brain-trust';
 import { hasRepoPolicyStore, repoPolicyTierBatch } from './gbrain-repo-policy-client';
 import { canonicalizeRemote } from './gstack-memory-helpers';
 import { mergedStateRoots, readKeyFromRoot, resolveStateRoot } from './state-root';
@@ -305,7 +305,8 @@ function upstreamRef(home: string): string | null {
   return git(home, ['rev-parse', '--verify', '--quiet', ref]).ok ? ref : null;
 }
 
-function walkMarkdown(dir: string, out: string[] = []): string[] {
+/** The regular `.md` files under a directory; links are not followed. */
+export function walkMarkdown(dir: string, out: string[] = []): string[] {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -470,6 +471,7 @@ if (import.meta.main) {
   if (cmd === '--purge') {
     const n = purgeStagedTranscripts(home, policy);
     if (n > 0) console.error(`BRAIN_SYNC: removed ${n} staged transcript pages outside the new scope`);
+    recordArtifactsBrain();
     process.exit(0);
   }
   if (cmd === '--guard-unpublished') {

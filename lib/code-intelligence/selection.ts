@@ -22,7 +22,7 @@ export interface Selection {
   provider: CodeProviderId | null;
   /** Absolute repo path → the user's answer for it; `false` keeps the repository out. */
   consents: Record<string, boolean>;
-  /** Canonical origins of repositories marked "no", so another clone or a deleted folder stays out too. */
+  /** Canonical origins and Git folders of repositories marked "no", so a worktree or another clone stays out too. */
   keptOut: string[];
   /** Provider id → the absolute repo path it last indexed (so search finds it). */
   roots: Record<string, string>;
@@ -43,9 +43,9 @@ function stored(env: NodeJS.ProcessEnv = process.env): Selection {
   let raw: Partial<Selection>;
   try {
     raw = JSON.parse(readFileSync(p, "utf-8"));
-    const consents = raw.consents ?? {};
-    const keptOut = raw.keptOut ?? [];
-    if (typeof consents !== "object" || Array.isArray(consents) || !Object.values(consents).every((v) => typeof v === "boolean")) throw new Error("bad answers");
+    if (typeof raw !== "object" || Array.isArray(raw)) throw new Error("not an object");
+    const { consents = {}, keptOut = [] } = raw;
+    if (typeof consents !== "object" || consents === null || Array.isArray(consents) || !Object.values(consents).every((v) => typeof v === "boolean")) throw new Error("bad answers");
     if (!Array.isArray(keptOut) || !keptOut.every((u) => typeof u === "string")) throw new Error("bad origins");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return { ...EMPTY };
@@ -117,38 +117,35 @@ const real = (p: string): string => {
 
 const git = (repoPath: string, ...args: string[]): string => gitAnswer(repoPath, args);
 
-const origin = (repoPath: string): string => canonicalizeRemote(git(repoPath, "remote", "get-url", "origin")).toLowerCase();
+/** The origin as Git contacts it and, when a `url.*.insteadOf` rule rewrites it, as configured: a policy or a "no" can hold either. */
+function originUrls(repoPath: string): string[] {
+  const used = git(repoPath, "remote", "get-url", "origin");
+  return used ? [...new Set([used, git(repoPath, "config", "--get", "remote.origin.url")])] : [];
+}
+const origins = (repoPath: string): string[] => [...new Set(originUrls(repoPath).map((u) => canonicalizeRemote(u).toLowerCase()).filter(Boolean))];
 const topLevel = (repoPath: string): string => real(git(repoPath, "rev-parse", "--show-toplevel") || repoPath);
 const commonDir = (repoPath: string): string => git(repoPath, "rev-parse", "--path-format=absolute", "--git-common-dir");
 
+/** Every name a "no" is kept under: the origins, and the Git folder that a repository and its worktrees share. */
+const names = (repoPath: string): string[] => [...origins(repoPath), commonDir(repoPath)].filter(Boolean);
+
 /**
- * Record the user's yes or no for one repository. The newest answer wins: it replaces one recorded under another path
- * to the same folder, and a "no" also drops an older "yes" for its worktrees and other clones, and for folders that
- * are gone or that Git cannot read. When Git cannot say which repository this is, the answer is recorded for the
- * folder alone and this throws.
+ * Record the user's yes or no for one repository. The newest answer wins. A "no" is also kept under the repository's
+ * names, which covers its worktrees and other clones and beats any older "yes" for them; a "yes" clears those names.
+ * When Git cannot say which repository this is, the answer is recorded for the folder alone and this throws.
  */
 export function setConsent(repoPath: string, consented: boolean, env: NodeJS.ProcessEnv = process.env): Selection {
-  let url = "", common = "", failed: unknown;
+  let mine: string[] = [], failed: unknown;
   try {
-    url = origin(repoPath);
-    common = commonDir(repoPath);
+    mine = names(repoPath);
   } catch (err) {
     failed = err;
   }
-  const replaced = (p: string): boolean => {
-    try {
-      return !existsSync(p) || (!!common && commonDir(p) === common) || (!!url && origin(p) === url);
-    } catch {
-      return true;
-    }
-  };
   const at = real(repoPath);
-  const older = Object.entries(stored(env).consents).filter(([p, yes]) => real(p) === at || (!consented && yes && replaced(p))).map(([p]) => p);
   const next = update(env, (current) => {
-    const keptOut = current.keptOut.filter((u) => u !== url);
-    if (!consented && url) keptOut.push(url);
-    const consents = { ...current.consents };
-    for (const p of older) delete consents[p];
+    const keptOut = current.keptOut.filter((n) => !mine.includes(n));
+    if (!consented) keptOut.push(...mine);
+    const consents = Object.fromEntries(Object.entries(current.consents).filter(([p]) => real(p) !== at));
     consents[resolve(repoPath)] = consented;
     return { ...current, consents, keptOut };
   });
@@ -160,13 +157,15 @@ export function setConsent(repoPath: string, consented: boolean, env: NodeJS.Pro
 
 /**
  * Whether the user marked this repository "no". A "no" also covers the folders inside it, its worktrees and its
- * other clones; a "yes" for this exact folder or its top level wins over a "no" recorded elsewhere. Throws when Git
- * could not say which repository this is, or when the answers cannot be read.
+ * other clones, until a newer "yes" for one of them. Throws when Git could not say which repository this is, or when
+ * the answers cannot be read.
  */
 export function isKeptOut(repoPath: string, env: NodeJS.ProcessEnv = process.env): boolean {
   const sel = stored(env);
   const noes = Object.keys(sel.consents).filter((p) => !sel.consents[p]);
   if (noes.length === 0 && sel.keptOut.length === 0) return false;
+  const mine = names(repoPath);
+  if (mine.some((n) => sel.keptOut.includes(n))) return true;
   const answers = new Map(Object.entries(sel.consents).map(([p, v]) => [real(p), v && !noes.some((n) => real(n) === real(p))]));
   const at = real(repoPath);
   const own = answers.get(at) ?? answers.get(topLevel(repoPath));
@@ -175,10 +174,7 @@ export function isKeptOut(repoPath: string, env: NodeJS.ProcessEnv = process.env
     if (answers.get(dir) === false) return true;
     if (dirname(dir) === dir) break;
   }
-  const url = origin(repoPath);
-  if (url && sel.keptOut.includes(url)) return true;
-  const common = commonDir(repoPath);
-  return noes.some((p) => (!!common && commonDir(p) === common) || (!!url && origin(p) === url));
+  return noes.some((p) => names(p).some((n) => mine.includes(n)));
 }
 
 /**
@@ -221,12 +217,11 @@ export function firstUse(repoPath: string, env: NodeJS.ProcessEnv = process.env)
  */
 function repoPolicyVeto(repoPath: string, opClass: OpClass, env: NodeJS.ProcessEnv = process.env): boolean {
   if (!hasRepoPolicyStore(env)) return false; // fast path: nothing was ever set — skip the git spawn too
-  const url = git(repoPath, "remote", "get-url", "origin");
-  if (!url) return false; // no remote → policy (keyed by remote) has nothing set for this repo
-  const res = repoPolicyTierBatch([url], env).get(url); // the single lookup replaces a damaged store with an empty one
-  if (!res || res.error) return true; // fail-closed (unreadable store or spawn failure alike)
-  if (res.tier === "deny") return true; // deny beats consent for every op class
-  return res.tier === "read-only" && opClass === "write"; // read-only: writes never, reads pass
+  const urls = originUrls(repoPath);
+  if (urls.length === 0) return false; // no remote → policy (keyed by remote) has nothing set for this repo
+  // The batch lookup: the single one replaces a damaged store with an empty one. Any error vetoes (fail-closed:
+  // unreadable store or spawn failure alike); deny beats consent for every op class; read-only lets reads pass.
+  return [...repoPolicyTierBatch(urls, env).values()].some(({ tier, error }) => !!error || tier === "deny" || (tier === "read-only" && opClass === "write"));
 }
 
 /** `unreadable`: Git could not say which repository this is, so a "no" or a `deny` might apply and nothing is sent. */
