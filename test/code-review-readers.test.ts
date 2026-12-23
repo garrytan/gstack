@@ -2,7 +2,10 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { buildRow } from '../lib/approval-record';
 import { isRetiredReader } from '../lib/code-reviewers';
+import { findingClosureAt } from '../lib/review-finding-closure';
+import { ruledNoteRow } from '../lib/ruled-notes';
 import { verifyUnfetchedReceiptDepth } from '../lib/merge-queue/provider-helpers';
 import { evaluateReviewStages } from '../lib/review-stages';
 import { CHECK_IDS } from '../lib/pregate';
@@ -446,13 +449,13 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       expect(f.ship()).toEqual({ step: 'landed', err: '' });
     }, 180_000);
     test('/codex: a failed gate with a count and no list blocks under its own id until the owner rules on it, whether or not it says all were fixed, and a passed one does not', () => {
-      const f = fixture({ 'worker.ts': 'export const size = 1;\n' }), at = `codex-review@${f.git('rev-parse', 'HEAD').slice(0, 12)}-`;
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' }), at = `codex-review@${f.git('rev-parse', 'HEAD').slice(0, 7)}-`;
       f.review(1);
       log(f, { skill: 'codex-review', status: 'clean', gate: 'pass', findings: 0, findings_fixed: 0 });
       expect(f.ship()).toEqual({ step: 'landed', err: '' });
       const failed = (fixed: number) => {
         log(f, { skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 2, findings_fixed: fixed });
-        const id = f.ship().err.match(new RegExp(`${at}[0-9a-f]{8}`))?.[0];
+        const id = f.ship().err.match(new RegExp(`${at}[a-p]{8}`))?.[0];
         expect(id).toBeString();
         return id!;
       };
@@ -461,6 +464,15 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       expect(f.ship()).toEqual({ step: 'landed', err: '' });
       expect(failed(2)).not.toBe(first);
     }, 180_000);
+    test('/codex: the owner can rule on that id at any commit, because no id reads as a phone number', () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' }), dir = path.join(f.repo.root, 'digits'), log = path.join(dir, 'reviews.jsonl');
+      fs.mkdirSync(dir);
+      const rows = Array.from({ length: 400 }, (_, n) => ({ skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0, commit: '1234567890'.repeat(4), commit_full: '1234567890'.repeat(4), timestamp: new Date(1_790_000_000_000 + n).toISOString() }));
+      fs.writeFileSync(log, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      const head = f.git('rev-parse', 'HEAD'), { open } = findingClosureAt(f.repo.work, process.env, { reviewLogs: [{ file: log, branchId: 'a'.repeat(64) }], stateRoot: dir, branch: 'feat', head, tree: f.git('rev-parse', 'HEAD^{tree}'), base: 'main', baseRef: 'main', isRuled: () => false });
+      expect(open.length).toBe(400);
+      for (const x of open) expect(buildRow({ ...ruledNoteRow(x.finding, head, 'accepted'), words: 'ship it', by: 'Owner' }, 'feat')).not.toHaveProperty('code');
+    }, 60_000);
     const FOUND = { fingerprint: 'worker.ts:1:data', severity: 'CRITICAL', action: 'open', blocking: true, path: 'worker.ts', line: 1, category: 'data', summary: 'Loses every row' };
     const OPEN = { skill: 'review', status: 'issues_found', issues_found: 1, critical: 1, informational: 0, completed: true, converged: false };
     test('a critical it counts but does not list, or lists with no path or line, still blocks', () => {
@@ -474,11 +486,11 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       log(f, { ...OPEN, findings: [{ ...FOUND, action: 'fixed' }] });
       const { err } = f.ship();
       // The first row's unlisted critical is replaced by the next review of that commit, which lists one; the two rows that only say `fixed` keep theirs.
-      expect(new Set(err.match(/review@[0-9a-f]{12}-[0-9a-f]{8}(?:\/1)?/g)).size).toBe(5);
+      expect(new Set(err.match(/review@[0-9a-f]{7}-[a-p]{8}(?:\/1)?/g)).size).toBe(5);
       expect(err).toContain('worker.ts:1:data');
     }, 120_000);
     test('a critical it only counts gives way to the same review logged again with it listed, never to another review of that commit', () => {
-      const f = fixture({ 'worker.ts': 'export const size = 1;\n' }), unlisted = /review@[0-9a-f]{12}-[0-9a-f]{8}/;
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' }), unlisted = /review@[0-9a-f]{7}-[a-p]{8}/;
       f.review(1);
       log(f, { ...OPEN, findings: [] });
       const id = f.ship().err.match(unlisted)?.[0];

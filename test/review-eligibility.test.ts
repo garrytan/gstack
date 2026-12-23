@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { withHoldMarkers } from '../lib/owner-hold';
+import { inLetters } from '../lib/owner-hold-lift';
 import { branchRoundsPath, readBranchRoundSummary, recordBranchStop, reviewRecordIds } from '../lib/branch-review-rounds';
 import { releaseReviewProblem, saveFinishReviewContext } from '../lib/recorded-review';
 import { checkReviewSummary, evaluateReviewRun } from '../lib/review-eligibility';
@@ -1308,7 +1309,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         f.ok('review-log', JSON.stringify({ skill, status: 'clean', gate: 'pass', findings: 2, findings_fixed: 0, completed: true, converged: true }));
         p.verify();
       }
-      const at = found(f), runId = () => `codex-review@${f.head.slice(0, 12)}-${createHash('sha256').update(fs.readFileSync(f.log, 'utf8').trim().split('\n').at(-1)!).digest('hex').slice(0, 8)}`;
+      const at = found(f), runId = () => `codex-review@${f.head.slice(0, 7)}-${inLetters(createHash('sha256').update(fs.readFileSync(f.log, 'utf8').trim().split('\n').at(-1)!).digest('hex').slice(0, 8))}`;
       const id = skill === 'codex-review' ? runId() : 'worker.ts:1:logic';
       expect(lines(f.log).at(-1).review_binding.state).toBe(start === 'good' ? 'incomplete' : start === 'none' ? 'uncaptured' : 'changed');
       const q = pipeline(at);

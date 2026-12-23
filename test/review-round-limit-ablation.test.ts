@@ -1734,7 +1734,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     'a pass logged as finished without a finding its reader raised': { edit: (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); rows[0]!.findings = []; rows[0]!.status = 'clean'; } },
     'a pass whose log row lost its findings list': { edit: (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); delete rows[0]!.findings; } },
     'a pass with no files left whose log row lost its findings list but still counts a critical': {
-      edit: (l, rows) => { Object.assign(l.rounds[0]!, { pass_id: 'pass-1', blocking_open: [] }); delete rows[0]!.findings; Object.assign(rows[0]!, { status: 'issues_found', issues_found: 1, critical: 1 }); }, id: /^pass-1@[0-9a-f]{12}\/unlisted-critical$/, unreadable: 'pass-1',
+      edit: (l, rows) => { Object.assign(l.rounds[0]!, { pass_id: 'pass-1', blocking_open: [] }); delete rows[0]!.findings; Object.assign(rows[0]!, { status: 'issues_found', issues_found: 1, critical: 1 }); }, id: /^pass-1@[0-9a-f]{7}\/unlisted-critical$/, unreadable: 'pass-1',
     },
     'a pass whose log row names only another file': { edit: (l) => { Object.assign(l.rounds[0]!, passFiles()); } },
     'a pass whose log row names only another finding in the same file': { edit: (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); rows[0]!.findings.push({ fingerprint: 'src/pay.ts:12:style', severity: 'LOW', action: 'noted', blocking: false }); } },

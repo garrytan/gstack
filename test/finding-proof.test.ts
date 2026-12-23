@@ -155,7 +155,7 @@ onPosix('what an author writes never closes a finding', () => {
     const at = { skill: 'review', timestamp: new Date().toISOString(), commit: b.head().slice(0, 7), commit_full: b.head(), status: 'failed' };
     append(b, { ...at, critical: 2 });
     const [unlisted] = openIds(b);
-    expect(unlisted).toStartWith(`review@${b.head().slice(0, 12)}-`);
+    expect(unlisted).toStartWith(`review@${b.head().slice(0, 7)}-`);
     expect(b.ship().err).toContain(unlisted!);
     append(b, { ...at, critical: 1, findings: [raised(id, 'CRITICAL')] });
     expect(openIds(b)).toEqual([unlisted!, id]);

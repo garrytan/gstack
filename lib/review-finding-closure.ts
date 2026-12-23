@@ -18,6 +18,7 @@ import { isFiledAsNote, statedCategory } from './finding-category';
 import { FINDING_PROOF, provesFinding, type FindingProof, type ProofClaim } from './finding-proof';
 import { keptPassFiles } from './kept-pass-files';
 import { isAuthoritativeForChannel } from './lab-provenance';
+import { inLetters } from './owner-hold-lift';
 import { givesReason, READER_ANSWER, UNACCEPTED_ANSWER, unacceptedFindings } from './reader-answer';
 import { FUTURE_CLOCK_SKEW_MS } from './review-convergence-types';
 import { carriesEarlierId, ledgerBlockers, namedFingerprints, rank, type MergedLine } from './review-ledger';
@@ -171,7 +172,7 @@ export function unloggedPassFindings(passes: readonly UnloggedPass[], env: Env =
     const dir = path.basename(path.dirname(found.ledger ?? '')), unnamed = p.named && unnamedBlockers(p.named, blockers ?? new Map(), p.earlier ?? new Set(), [dir, pass]);
     const ids = new Set(unnamed ? unnamed.keys() : [...(blockers?.keys() ?? []), ...[...parsed].filter(([id, x]) => ((!blockers || !recorded.has(id)) && (rank(x.label) ?? 0) >= 4) || findingBlocks(x.f)).map(([id]) => id)]);
     const known = (p.known ?? []).filter(id => id && id !== '?::');
-    if (p.claimsCritical && !ids.size && !known.length) known.push(`${pass}@${p.head.slice(0, 12)}/unlisted-critical`);
+    if (p.claimsCritical && !ids.size && !known.length) known.push(`${pass}@${shortCommit(p.head)}/unlisted-critical`);
     if (!ids.size && !known.length) continue;
     rows.push({
       skill: 'review', via: 'ship', commit_full: p.head, tree: p.tree, timestamp: p.started_at,
@@ -219,6 +220,9 @@ export function replacedAttemptLines(records: ReadonlyArray<UnloggedPass & { sup
   }));
 }
 
+/** A commit as part of a finding's id. Seven characters, because ten or more digits in a row read as a phone number, and a ruling that names one is refused. */
+const shortCommit = (commit: string): string => commit.slice(0, 7);
+
 const rowStart = (r: Row): number => Date.parse(text(r.review_binding?.started_at) || text(r.timestamp) || text(r.ts)) || 0;
 
 const lost = (finding: string, severity: string, summary: string) => [{ fingerprint: finding.replace(/\s/g, '-'), severity, summary, blocking: true, action: 'open' }];
@@ -230,7 +234,7 @@ function savedFindings(r: Row, stateRoot: string, cwd: string, uncounted: boolea
   if (h.ok) return { ...r, findings: h.findings, findings_from: findings_file };
   const critical = Number(r.critical_gaps) > 0, count = Math.max(Number(r.findings_open) || 0, Number(r.critical_gaps) || 0);
   if (!count && !uncounted) return r;
-  const id = createHash('sha256').update(JSON.stringify([findings_file, findings_sha256, r.timestamp, r.commit_full])).digest('hex').slice(0, 12);
+  const id = inLetters(createHash('sha256').update(JSON.stringify([findings_file, findings_sha256, r.timestamp, r.commit_full])).digest('hex').slice(0, 12));
   return { ...r, findings: lost(`unreadable-review:${id}`, critical ? 'CRITICAL' : 'HIGH', `a review left ${count || 'an unknown number of'} finding${count === 1 ? '' : 's'} open and its saved findings cannot be read (${path.basename(text(findings_file)) || 'no file'}: ${h.reason})`) };
 }
 
@@ -256,7 +260,7 @@ const unlistedIn = (f: Row): Unlisted | undefined => (f as { [UNLISTED]?: Unlist
  * attempt, so a ruling on one attempt never settles the next.
  */
 function standaloneFindings(r: Row, line: string): Row[] {
-  const attempt = `${text(r.skill)}@${text(r.commit_full).slice(0, 12)}-${createHash('sha256').update(line.trim()).digest('hex').slice(0, 8)}`;
+  const attempt = `${text(r.skill)}@${shortCommit(text(r.commit_full))}-${inLetters(createHash('sha256').update(line.trim()).digest('hex').slice(0, 8))}`;
   const listed = findingsOf(r).map((f, i) => { const key = findingKey(f); return LOCATED.test(key) && !key.startsWith('?:') ? f : { ...f, fingerprint: `${attempt}/${i + 1}` }; });
   const serious = listed.filter(f => holdsOpen(f, undefined) || unsaidClose(f)).length;
   const count = typeof r.findings === 'number' ? r.findings : undefined, left = (count ?? 0) - (Number(r.findings_fixed) || 0);
