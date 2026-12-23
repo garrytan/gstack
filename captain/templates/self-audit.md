@@ -30,8 +30,7 @@ lands the plain fixes and brings the policy calls to the owner in one ask.
    stale number, a dead link, a rule two files state differently where one is plainly
    current) goes straight into a PR through the normal gates.
 6. **Policy calls go up together.** Every confirmed finding that needs the owner's choice
-   goes into one ask in the ask format (`crew/docs/captain.md`, The ask format): one
-   lettered line each, with the options and a recommendation.
+   goes into one ask, one card each (`crew/docs/captain.md`, The ask format).
 
 ## The brief (same for every auditor)
 
@@ -54,8 +53,7 @@ Say "nothing found" for an area rather than padding the list.
 ## Owner ask
 
 <Captain name>
-- A: <finding> costs <what>, which happens when <cause>. We could 1) <x> or 2) <y>.
-  Recommendation <x> because <why>. A1 to take recommendation.
+A: <one approval card: gstack capy/skill/gstack/captain.md, The approval card>
 
 Reply **do it** to take every recommendation.
 

@@ -1816,7 +1816,7 @@ fi
 _link_runtime_dists() {
   local d f
   # Record the source checkout (#3026): on Windows the root's browse/dist is a
-  # copy with no node_modules beside it, and the browse CLI runs the checkout's
+  # copy with no playwright beside it, and the browse CLI runs the checkout's
   # Node server bundle from here instead. /gstack-upgrade reads it too.
   if [ "$IS_WINDOWS" -eq 1 ] && command -v cygpath >/dev/null 2>&1; then
     cygpath -m "$1" > "$2/.source-path"
@@ -1830,12 +1830,23 @@ _link_runtime_dists() {
       _link_or_copy "$1/$d" "$2/$d"
     fi
   done
+  # A copied bin/ and lib/ cannot reach the checkout's node_modules the way a
+  # link does, so the packages gstack's own programs import come along.
+  # Never playwright: browse would then run the copy's server, whose other
+  # packages stay in the checkout (reachesPlaywright in browse/src/cli.ts).
+  if [ "$IS_WINDOWS" -eq 1 ]; then
+    for d in @anthropic-ai/sdk @babel/parser @img detect-libc diff marked semver sharp; do
+      [ -d "$1/node_modules/$d" ] || continue
+      case "$d" in */*) mkdir -p "$2/node_modules/${d%/*}" ;; *) mkdir -p "$2/node_modules" ;; esac
+      _link_or_copy "$1/node_modules/$d" "$2/node_modules/$d"
+    done
+  fi
   for f in VERSION BROWSER.md scripts/jargon-list.json scripts/question-registry.ts \
     scripts/resolvers/fix-check.ts scripts/discover-skills.ts scripts/external-skill-names.ts scripts/lib/ci-history.ts \
     scripts/one-way-doors.ts scripts/psychographic-signals.ts \
     docs/askuserquestion-split.md docs/askuserquestion-cjk.md docs/test-value-bar.md \
     packs/skill-packs.json packs/opt-in-manifest.json \
-    review/checklist.md review/design-checklist.md review/greptile-triage.md review/TODOS-format.md \
+    review/greptile-triage.md review/TODOS-format.md \
     plan-devex-review/dx-hall-of-fame.md autoplan/DRIVER.md; do
     [ -f "$1/$f" ] || continue
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$2/$f" ] || [ ! -e "$2/$f" ]; then
@@ -2302,7 +2313,7 @@ _render_install() {
     out="$(cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" ${_CODEX_IMPLICIT_MODEL_ARG:+"$_CODEX_IMPLICIT_MODEL_ARG"} --install-root "$named" --out-dir "$tmp" --link-root "$render" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} 2>&1)" || rc=$?
     want="$(find "$SOURCE_GSTACK_DIR/.agents/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l)"
     got="$(find "$tmp/.agents/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l)"
-    [ "$rc" -ne 0 ] || { [ "$got" -gt 0 ] && { [ "$want" -eq 0 ] || [ "$want" -eq "$got" ]; } && grep -qF "\"$named/bin/gstack-skill-start\"" "$tmp/.agents/skills/gstack-review/SKILL.md" 2>/dev/null && grep -qF "GSTACK_ROOT=\"$named\"" "$tmp/.agents/skills/gstack-review/SKILL.md" "$tmp/.agents/skills/gstack-review/sections/full-workflow.md" 2>/dev/null; } \
+    [ "$rc" -ne 0 ] || { [ "$got" -gt 0 ] && { [ "$want" -eq 0 ] || [ "$want" -eq "$got" ]; } && grep -qF "\"$named/bin/gstack-skill-start\"" "$tmp/.agents/skills/gstack-review/SKILL.md" 2>/dev/null && grep -qF "GSTACK_ROOT=\"$named\"" "$tmp/.agents/skills/gstack-review/SKILL.md" "$tmp/.agents/skills/gstack-review/sections/preamble.md" 2>/dev/null; } \
       || { rc=1; out="render incomplete: $got of $want skills, or a runtime root that does not name $named"; }
   fi
   if [ "$rc" -ne 0 ]; then
@@ -3966,7 +3977,7 @@ fi
 
 # ─── Helper: link a skill's runtime assets into its installed dir ────────────
 # Installs EVERY runtime asset a skill ships next to its SKILL.md (#2317,
-# #2454): review/checklist.md + specialists/, qa/templates + references,
+# #2454): review/greptile-triage.md + specialists/, qa/templates + references,
 # gstack-upgrade/migrations, careful/bin, freeze/bin, sections/, etc.
 # Exclusion list rather than inclusion list (F7) so a new asset file is
 # installed by default instead of silently dropped:
@@ -4195,10 +4206,10 @@ link_claude_skill_dirs() {
       # deletable whole because we linked one file into it.
       if [ "$_pre_exists" -eq 0 ] || [ -f "$target/.gstack-owned" ]; then _write_owned_marker "$target" "$gstack_dir"; fi
       # Link every runtime asset the skill ships next to its SKILL.md (#2317,
-      # #2454): sections/ for carved skills, review's checklist.md +
+      # #2454): sections/ for carved skills, review's greptile-triage.md +
       # specialists/, qa's templates/ + references/, gstack-upgrade's
       # migrations/, careful/freeze's bin/, ... Without this, only SKILL.md
-      # landed and /review 404'd at "Read .claude/skills/review/checklist.md"
+      # landed and /review could not open its own files
       # on every fresh Claude install. Routes through _link_or_copy so Windows
       # gets real copies refreshed on every ./setup.
       _link_skill_runtime_assets "$gstack_dir/$dir_name" "$target" "$_assets_replace" "$_skill_render"
@@ -4464,7 +4475,7 @@ link_codex_skill_dirs() {
 # ─── Helper: create .agents/skills/gstack/ sidecar symlinks ──────────
 # Codex/Gemini/Cursor read skills from .agents/skills/. We link runtime
 # assets (bin/, browse/dist/, review/, qa/, etc.) so skill templates can
-# resolve paths like $SKILL_ROOT/review/design-checklist.md.
+# resolve paths like $SKILL_ROOT/review/greptile-triage.md.
 create_agents_sidecar() {
   local repo_root="$1"
   local agents_gstack="$repo_root/.agents/skills/gstack"
@@ -4873,7 +4884,7 @@ create_cursor_runtime_root() {
 }
 
 # Plant runtime assets into the repo-local generated skill dir so in-repo
-# GSTACK_ROOT (preamble prefers $_ROOT/.cursor/skills/gstack) has bin/.
+# GSTACK_ROOT (the preamble uses $_ROOT/.cursor/skills/gstack without a global install) has bin/.
 # NEVER wipe this directory — it holds the generated SKILL.md files.
 create_cursor_sidecar() {
   local repo_root="$1"

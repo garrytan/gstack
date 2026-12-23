@@ -1003,8 +1003,8 @@ policy. If one fails, retain its diagnostic, show its actual unsaved fields and
 continue; do not claim that entry was recorded. Display the dashboard from saved
 history, clearly identifying this run as unlogged when its review-log write failed
 or was forbidden. This differs from 0H's required spec-metrics write.
-This payload omits the dashboard's optional `plan_sha256`: use age for freshness
-without claiming a content match when no hash was recorded.
+This payload omits the dashboard's optional `plan_sha256`: use the commit
+comparison for freshness without claiming a content match when no hash was recorded.
 
 Substitute these values from the Completion Summary before running the commands:
 - **TIMESTAMP**: current UTC ISO 8601 datetime

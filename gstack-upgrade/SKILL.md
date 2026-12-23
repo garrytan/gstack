@@ -84,6 +84,13 @@ if [ -d "$HOME/.claude/skills/gstack/.git" ]; then
 elif [ -d "$HOME/.gstack/repos/gstack/.git" ]; then
   INSTALL_TYPE="global-git"
   INSTALL_DIR="$HOME/.gstack/repos/gstack"
+elif [ -d "$HOME/.claude/skills/gstack" ]; then
+  INSTALL_TYPE="vendored-global"
+  INSTALL_DIR="$HOME/.claude/skills/gstack"
+elif _SRC=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT 2>/dev/null) && _SRC=$(awk -F '\t' '$(1) == "claude" && $(6) != "-" { print $(6); exit }' "$_SRC/installs.tsv" 2>/dev/null) && [ -d "$_SRC/.git" ]; then
+  # The install registry names the checkout setup activated for this host (e.g. a ~/gstack clone).
+  INSTALL_TYPE="global-git"
+  INSTALL_DIR="$_SRC"
 elif [ -d ".claude/skills/gstack/.git" ]; then
   INSTALL_TYPE="local-git"
   INSTALL_DIR=".claude/skills/gstack"
@@ -93,13 +100,6 @@ elif [ -d ".agents/skills/gstack/.git" ]; then
 elif [ -d ".claude/skills/gstack" ]; then
   INSTALL_TYPE="vendored"
   INSTALL_DIR=".claude/skills/gstack"
-elif [ -d "$HOME/.claude/skills/gstack" ]; then
-  INSTALL_TYPE="vendored-global"
-  INSTALL_DIR="$HOME/.claude/skills/gstack"
-elif _SRC=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT 2>/dev/null) && _SRC=$(awk -F '\t' '$(1) == "claude" && $(6) != "-" { print $(6); exit }' "$_SRC/installs.tsv" 2>/dev/null) && [ -d "$_SRC/.git" ]; then
-  # The install registry names the checkout setup activated for this host (e.g. a ~/gstack clone).
-  INSTALL_TYPE="global-git"
-  INSTALL_DIR="$_SRC"
 else
   echo "ERROR: gstack not found"
   exit 1
@@ -234,7 +234,7 @@ fi
 
 ### Step 4.5: Handle local vendored copy
 
-Use the install directory from Step 2. Check if there's also a local vendored copy, and whether team mode is active:
+Check for a second, vendored copy and for team mode:
 
 ```bash
 _RESOLVED_PRIMARY=$(cd -- "${INSTALL_DIR:?INSTALL_DIR is not set: re-run Step 2 and substitute the printed path}" && pwd -P) || exit 1
@@ -243,13 +243,15 @@ LOCAL_GSTACK=""
 if [ -n "$_ROOT" ] && [ -d "$_ROOT/.claude/skills/gstack" ]; then
   _RESOLVED_LOCAL=$(cd "$_ROOT/.claude/skills/gstack" && pwd -P)
   if [ "$_RESOLVED_LOCAL" != "$_RESOLVED_PRIMARY" ]; then
-    LOCAL_GSTACK="$_ROOT/.claude/skills/gstack"
+    [ -e "$_RESOLVED_LOCAL/.git" ] && echo "LOCAL_CLONE=$_RESOLVED_LOCAL" || LOCAL_GSTACK="$_ROOT/.claude/skills/gstack"
   fi
 fi
 _TEAM_MODE=$(~/.claude/skills/gstack/bin/gstack-config get team_mode 2>/dev/null || echo "false")
 echo "LOCAL_GSTACK=$LOCAL_GSTACK"
 echo "TEAM_MODE=$_TEAM_MODE"
 ```
+
+**If it prints `LOCAL_CLONE`:** run nothing there; tell the user this project's own gstack clone was left alone.
 
 **If `LOCAL_GSTACK` is non-empty AND `TEAM_MODE` is `true`:** Remove the vendored copy. Team mode uses the global install as the single source of truth.
 
@@ -385,8 +387,9 @@ When invoked directly as `/gstack-upgrade` (not from a preamble):
 
 1. Force a fresh update check (bypass cache):
 ```bash
-~/.claude/skills/gstack/bin/gstack-update-check --force 2>/dev/null || \
-.claude/skills/gstack/bin/gstack-update-check --force 2>/dev/null || true
+_C=~/.claude/skills/gstack/bin/gstack-update-check
+[ -x "$_C" ] || _C=.claude/skills/gstack/bin/gstack-update-check
+"$_C" --force 2>/dev/null || true
 ```
 
 2. If `UPGRADE_AVAILABLE` (three or four fields): follow Steps 2-6 above.
@@ -397,7 +400,7 @@ When invoked directly as `/gstack-upgrade` (not from a preamble):
 
 3. If no output (primary is up to date): check for a stale local vendored copy.
 
-Run the Step 2 bash block above to detect the primary install type and directory (`INSTALL_TYPE` and `INSTALL_DIR`). Then run the Step 4.5 detection bash block above to check for a local vendored copy (`LOCAL_GSTACK`) and team mode status (`TEAM_MODE`).
+Run the Step 2 bash block above (`INSTALL_TYPE`, `INSTALL_DIR`), then the Step 4.5 detection bash block (`LOCAL_GSTACK`, `TEAM_MODE`).
 
 **If `LOCAL_GSTACK` is empty** (no local vendored copy): tell the user "You're already on the latest version (v{version})."
 

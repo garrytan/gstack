@@ -3,7 +3,7 @@
  *
  * `link_claude_skill_dirs` historically installed only SKILL.md (+ sections/)
  * per skill, so every skill that reads a sibling runtime file at
- * `.claude/skills/<name>/<file>` — review's checklist.md + specialists/, qa's
+ * `.claude/skills/<name>/<file>` — review's greptile-triage.md + specialists/, qa's
  * templates/ + references/, gstack-upgrade's migrations/, careful/freeze's
  * bin/ — was broken on a fresh Claude install. This suite runs the REAL
  * installer functions (extracted from `setup`) against the live repo into a
@@ -106,8 +106,6 @@ describe('link_claude_skill_dirs installs every runtime asset (#2317, #2454)', (
   test('review skill ships its full runtime asset set', () => {
     const review = path.join(installDir, 'review');
     for (const asset of [
-      'checklist.md',
-      'design-checklist.md',
       'greptile-triage.md',
       'TODOS-format.md',
       'specialists',
@@ -117,7 +115,7 @@ describe('link_claude_skill_dirs installs every runtime asset (#2317, #2454)', (
     // specialists/ resolves to real content, not an empty shell
     const specialists = fs.readdirSync(path.join(review, 'specialists'));
     expect(specialists.length).toBeGreaterThan(0);
-    expect(specialists).toContain('testing.md');
+    expect(specialists).toContain('cross-cutting.md');
   });
 
   test('the #2454 affected-skills table is fully installed', () => {
@@ -224,15 +222,15 @@ describe('two-class referenced-paths (ENG-OV7)', () => {
     expect(missing).toEqual([]);
   });
 
-  test('the referenced-path scan actually sees the review checklist refs (self-check)', () => {
+  test('the referenced-path scan actually sees the review section refs (self-check)', () => {
     // Guard against the extraction regex silently rotting: the review skill's
-    // bot-comment refs are KNOWN to exist. Since #2518 they anchor at the
-    // installed gstack root (class 2: gstack/review/greptile-triage.md), not the
+    // section refs are KNOWN to exist. Since #2518 they anchor at the
+    // installed gstack root (class 2: gstack/review/sections/review-army.md), not the
     // alias-relative form — if the scanner stops seeing them, the class-2
     // assertion is vacuous.
     const refs = collectRefs();
     expect(refs.length).toBeGreaterThan(0);
-    expect(refs.some((r) => r.skillName === 'gstack' && r.rel === 'review/greptile-triage.md')).toBe(true);
+    expect(refs.some((r) => r.skillName === 'gstack' && r.rel === 'review/sections/review-army.md')).toBe(true);
   });
 
   test('KNOWN_BROKEN_CLASS2 entries are still actually broken (ratchet)', () => {

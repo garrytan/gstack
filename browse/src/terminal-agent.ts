@@ -366,7 +366,7 @@ function buildTabAwarenessHint(stateDir: string): string {
     'Read these any time the user asks about "tabs", "the current page", or anything multi-tab. They\'re kept current, so read them instead of running $B tabs when you only need to know what\'s open.',
     '',
     'Tab manipulation commands (via $B):',
-    '  ($B is the gstack browse CLI. This shell does not set it, so resolve it the way the /browse skill does: the project\'s .claude/skills/gstack/browse/dist/browse if present, else ~/.claude/skills/gstack/browse/dist/browse.)',
+    '  ($B is the gstack browse CLI. This shell does not set it, so resolve it the way the /browse skill does: ~/.claude/skills/gstack/browse/dist/browse if present, else the project\'s .claude/skills/gstack/browse/dist/browse.)',
     '  $B tab <id>                 — switch to a tab',
     '  $B newtab [url]             — open a new tab',
     '  $B closetab [id]            — close a tab (current if no id)',

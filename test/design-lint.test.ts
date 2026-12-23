@@ -19,7 +19,6 @@ import { browserAvailable } from './helpers/browser-available';
 import { RULES } from '../lib/design-lint/rules/ids';
 import { BUZZWORDS, COPY_IDS } from '../lib/design-lint/rules/copy';
 import { catalogEntry, DESIGN_SLOP_CATALOG, detectorSlopEntries, judgmentTellEntries, renderCatalog, selectCatalog } from '../lib/design-catalog';
-import { autoFixEntries, checklistSlopEntries } from '../scripts/resolvers/design-checklist';
 import { FAMILIES } from '../lib/design-lint/rules';
 import { findWaivers, reasonIsBoilerplate, resolveWaivers, applyWaivers, suspectedRules } from '../lib/design-lint/waivers';
 
@@ -333,7 +332,7 @@ describe('design-lint: the copy tier', () => {
   test('checker-only catalog entries are lint rules that no rendered list carries; catalog entries with a fix still render', () => {
     const checkerOnly = DESIGN_SLOP_CATALOG.filter((e) => e.checkerOnly);
     expect(checkerOnly.length).toBeGreaterThan(0);
-    const rendered = new Set([selectCatalog({}), detectorSlopEntries(), judgmentTellEntries(), checklistSlopEntries(), autoFixEntries()].flat().map((e) => e.id));
+    const rendered = new Set([selectCatalog({}), detectorSlopEntries(), judgmentTellEntries()].flat().map((e) => e.id));
     const prose = renderCatalog({ kind: 'slop' });
     for (const e of checkerOnly) {
       expect(RULES[e.id], e.id).toBeDefined();

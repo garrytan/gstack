@@ -101,7 +101,6 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<diff-base>': { grammar: REF, what: 'diff base ref detected by the skill' },
   '<detected-base-branch>': { grammar: REF, what: 'base branch detected by the skill' },
   '<branch-name>': { grammar: REF, what: 'current branch (git branch --show-current)' },
-  '<prior-review-commit>': { grammar: /^[0-9a-f]{7,40}$/, what: 'commit sha' },
 
   // Paths printed by earlier gstack blocks or chosen by the skill.
   '<body-file-name>': { grammar: ID, what: 'basename of the mktemp body file printed by the previous block' },
@@ -113,8 +112,7 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<bot-dir>': { grammar: PATH, what: 'REVIEW_BOTS_DIR printed by gstack-review-bots fetch' },
   '<ACTIVE_PLAN>': { grammar: QUOTED, what: 'plan path', quoted: true },
   '<RUN>': { grammar: QUOTED, what: 'autoplan run directory printed by its first command', quoted: true },
-  '<RESULT_FILE>': { grammar: QUOTED, what: 'result path printed on the ATTEMPT line', quoted: true },
-  '<READER_MODEL>': { grammar: QUOTED, what: 'model id of the one harm reader', quoted: true },
+  '<YOUR_MODEL>': { grammar: QUOTED, what: 'model id of the agent that wrote the plan', quoted: true },
   '<prepared-prompt-file>': { grammar: QUOTED, what: 'prompt file path printed by the prepare step', quoted: true },
   '<run-dir>': { grammar: QUOTED, what: 'run directory printed by an earlier block', quoted: true },
   '<SAVED= or DUMP= path>': { grammar: QUOTED, what: 'dump file path printed by the Aside or fallback dump block', quoted: true },

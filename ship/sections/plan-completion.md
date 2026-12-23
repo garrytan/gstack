@@ -6,7 +6,7 @@ Complete this section in order:
 1. Dispatch the audit, validate its result and resolve its Gate Logic.
 2. Collect the plan's executable checks in Step 8.1; do not run them yet.
 3. Run Step 8.2 Scope Drift.
-4. Run Prior Learnings, including its setting question when offered, then proceed to Step 9 for review and QA.
+4. Run Prior Learnings, including its setting question when offered, then proceed to Step 9.
 
 **Dispatch this step as a subagent** using Agent, `subagent_type: "general-purpose"`
 and `run_in_background: false`. Use Step 7's shared foreground-dispatch rule.
@@ -288,13 +288,13 @@ The parent evaluates the completion checklist in priority order, including after
 classification against the original acceptance text, never by the edited text, and are
 never counted as CHANGED. They do not add a gate of their own; they are reported.
 
-**No plan file found:** Skip only the plan completion audit. Continue with Step 8.1, Scope Drift and Prior Learnings; Step 9 QA still runs.
+**No plan file found:** Skip only the plan completion audit. Continue with Step 8.1, Scope Drift and Prior Learnings, then Step 9.
 
 **Include in PR body (Step 19):** Add a `## Plan Completion` section with the checklist summary, the `Acceptance edits:` line and each `[ACCEPTANCE_EDITED]` item named as a scope change.
 
 ## Step 8.1: Plan Verification
 
-**Collect now; execute in Step 9.** Do not invoke an entire QA skill or start probes here.
+**Collect now; run them in Step 9.2.1.** Start nothing here.
 
 1. Read the plan's `Verification`, `Test plan`, `Testing`, `How to test`,
    `Manual testing` and any other explicit checks, including execution-only items
@@ -304,20 +304,15 @@ never counted as CHANGED. They do not add a gate of their own; they are reported
    functional items use native tools without discovering a web server. An API URL is
    not automatically a page. Only browser evidence needs screenshots.
 3. If no verification section or no plan file exists, record no plan-specific items.
-   Automatic diff-scoped QA still runs. Continue to Step 8.2 Scope Drift below.
+   Continue to Step 8.2 Scope Drift below.
 
-**Handoff to Step 9.2.1:** Its parent-owned report-only explorer must execute this
-complete list before Fix-First. Before the first plan command, complete Step 9.2.1's
-method Reads and the shared probe loop's preflight. Apply its prerequisite, permission, evidence and
-changed-input revalidation rules. Share current-input proof for overlapping smoke
-probes; plan checks beyond that smoke budget remain required. At command/time
-limits, mark remaining checks not run. Send failed, blocked or unrun checks through
-Step 9's required-probe gate, never silently waive them. Noninteractive runs return blocked.
+Step 9.2.1 runs this complete list before any fix. Send failed, blocked or unrun checks through
+Step 9's required-check gate, never silently waive them. Noninteractive runs return blocked.
 
 After execution, set VERIFY_RESULT=pass only if all selected items pass, skipped
 only if none exist, otherwise fail. Risk acceptance keeps the actual failed,
 blocked and unrun outcomes. Report per-status counts, evidence and accepted risks
-in Step 19's `## Verification Results`, separately from automatic QA.
+in Step 19's `## Verification Results`.
 
 ## Step 8.2: Scope Drift Detection
 
@@ -333,13 +328,13 @@ Compare the stated intent with the actual changes before reviewing code quality.
    incidental changes that expand the blast radius. Identify **MISSING REQUIREMENTS**:
    unaddressed requirements, missing test coverage or partial implementations.
 4. Output before Step 9:
-   \`\`\`
+   ```
    Scope Check: [CLEAN / DRIFT DETECTED / REQUIREMENTS MISSING]
    Intent: <1-line summary of what was requested>
    Delivered: <1-line summary of what the diff actually does>
    [If drift: list each out-of-scope change]
    [If missing: list each unaddressed requirement]
-   \`\`\`
+   ```
 
 5. The Scope Check is **INFORMATIONAL**, not a separate blocker; retain it for the PR body and continue to Step 9. It never waives the plan audit's discrepancy gate.
 

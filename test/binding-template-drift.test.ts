@@ -97,10 +97,11 @@ describe('content-binding template drift', () => {
   });
 
   test('diff callers capture before reading and consume the original token', () => {
-    const review = rendered('review/sections/full-workflow.md');
-    expect(review).toContain('gstack-review-log --start review\ngit diff "$DIFF_BASE"');
-    expect(review).toContain('--finish REVIEW_START');
-    expect(review).toContain('"completed":COMPLETED,"converged":CONVERGED,"cycles":CYCLES');
+    const review = rendered('review/SKILL.md');
+    expect(review.indexOf('gstack-review-log --start review')).toBeGreaterThan(-1);
+    expect(review.indexOf('gstack-review-log --start review')).toBeLessThan(review.indexOf('Read `git diff "$DIFF_BASE"`'));
+    expect(review).toContain('--finish <token>');
+    expect(review).toContain('"completed":<B>,"converged":<B>');
     const army = rendered('ship/sections/review-army.md');
     expect(army).toContain('Capture `REVIEW_START` before reading the diff, in this exact order');
     expect(army).toContain('--finish REVIEW_START');
@@ -140,7 +141,10 @@ describe('content-binding template drift', () => {
       expect(positions.every(position => position >= 0)).toBe(true);
       expect(positions).toEqual([...positions].sort((a, b) => a - b));
       expectMentions(text, [['never', 'substitute', 'success']], 'text');
-      expect(text).toContain('CLEARED requires the selected Eng Review to be `clean`, within 7 days and fresh under step 2');
+      expect(text).toContain('CLEARED requires the selected Eng Review to be `clean` and fresh under step 2');
+      expect(text).toContain('A record never expires because of its age');
+      expect(text).toContain('a mismatch makes the record stale');
+      expect(text).not.toMatch(/7[- ]days?|seven[- ]day/i);
       expect(text).toContain('STALE or UNVERIFIED cannot clear Eng Review');
       expect(text).toContain('Missing `review_freshness`, including legacy log-only records, means UNVERIFIED');
       expectMentions(text, [['never', 'convergence', 'approval']], 'text');

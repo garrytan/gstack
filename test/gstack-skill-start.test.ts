@@ -401,7 +401,7 @@ describe('gstack-skill-start behavior', () => {
     }
     const autoplan = blocks.autoplan;
     expect(autoplan).toContain('`GSTACK_RESULT: skill=autoplan status=gate_pending run=<dir>`');
-    expect(autoplan).toContain('no model reviews it');
+    expect(autoplan).toContain('one model from another family reads it once through gstack-autoplan');
     expect(autoplan).toContain('decisions.jsonl');
     expect(autoplan).toContain('gate.json');
     // GST-3068 (GEVA-549): the general "never approve a gate" rule defers to the record rule's exception; autoplan's names the relayed owner reply.
