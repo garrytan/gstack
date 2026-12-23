@@ -3386,7 +3386,7 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
 
 /** A reviewer's answer to one earlier finding, by its id, as a review-log row carries it (docs/review-policy.md#what-closes-a-finding). */
 const answered = (fingerprint: string) => ({
-  fingerprint, severity: 'CRITICAL', blocking: true, status: 'verified_closed',
+  fingerprint, severity: 'CRITICAL', blocking: true, status: 'verified_closed', untestable: 'only a live sign-in shows it',
   evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: fingerprint.split(':').slice(0, 2).join(':'), verification_receipt: 'adversarial-native: read the fixed line' },
 });
 
