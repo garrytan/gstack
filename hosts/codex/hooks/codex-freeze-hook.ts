@@ -314,9 +314,9 @@ function sessionBoundariesSet(sessions: string): boolean {
 type FreezeFile = { file: string; owner: 'session' | 'launcher' | 'shared' };
 
 /**
- * The boundary files that bind this payload's session: its own; else those of the session that started it, whose id
- * Codex's hooks inherit in the environment (codex exec run from a frozen Claude Code or Codex session); else the
- * shared one. Any session file and an unreadable session_id is an error, because the boundary may be this session's.
+ * The boundary files that bind this payload's session: its own; else the shared one, which is where /freeze run in a
+ * nested session writes, together with those of the session that started it, whose id Codex's hooks inherit in the
+ * environment (codex exec run from a frozen Claude Code or Codex session). Any session file and an unreadable session_id is an error, because the boundary may be this session's.
  */
 function selectFreezeFiles(stateRoot: string, rawInput: string, env: NodeJS.ProcessEnv): { files: FreezeFile[] } | { error: string } {
   const shared: FreezeFile = { file: path.join(stateRoot, 'freeze-dir.txt'), owner: 'shared' };
@@ -336,8 +336,7 @@ function selectFreezeFiles(stateRoot: string, rawInput: string, env: NodeJS.Proc
   if (has(id)) return { files: [{ file: fileOf(id), owner: 'session' }] };
   const launchers = [env.CLAUDE_CODE_SESSION_ID, env.CODEX_SESSION_ID]
     .filter((v): v is string => typeof v === 'string' && SESSION_ID.test(v) && has(v));
-  if (launchers.length > 0) return { files: launchers.map((v) => ({ file: fileOf(v), owner: 'launcher' })) };
-  return { files: [shared] };
+  return { files: [...launchers.map((v): FreezeFile => ({ file: fileOf(v), owner: 'launcher' })), shared] };
 }
 
 function loadFreezeBoundary({ file: freezeFile, owner }: FreezeFile, env: NodeJS.ProcessEnv, isWinHost: boolean): LoadedFreezeBoundary {
