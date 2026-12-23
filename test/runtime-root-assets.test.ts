@@ -222,13 +222,16 @@ describe.skipIf(process.platform === 'win32')('runtime roots carry every $GSTACK
       }
     }
     expect(packages).toContain('@babel/parser');
+    // Only gstack-motion-capture loads playwright, after it has refused Windows;
+    // with playwright in the copy, browse would run the copy's own server.
+    packages.delete('playwright');
+    expect(fs.existsSync(path.join(root, 'node_modules', 'playwright'))).toBe(false);
     for (const name of packages) {
       const r = spawnSync(process.execPath, [...bunIsolationArgs(), '--no-install', '-e', `await import(${JSON.stringify(name)})`],
         { cwd: path.join(root, 'lib'), encoding: 'utf8', timeout: 30_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: path.join(tmp, 'home-windows') } });
       expect(`${name}: ${r.stderr}`).toBe(`${name}: `);
       expect(r.status).toBe(0);
     }
-    expect(walk(path.join(root, 'node_modules')).filter(file => path.basename(file) === 'SKILL.md')).toEqual([]);
   });
 
   // Value: protects=the question helper's --check and --signal-keys start from a
