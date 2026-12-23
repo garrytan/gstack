@@ -139,7 +139,7 @@ describe('C1: every env-var host fence resolves its own runtime paths', () => {
 describe('C1: the prelude resolves the right root in a fresh shell (env -i, set -u)', () => {
   const echo = '\necho "ROOT=$GSTACK_ROOT BIN=$GSTACK_BIN"';
   for (const host of ENV_HOSTS) {
-    test(`${host.name}: exported, repo-local, global and missing roots`, () => {
+    test(`${host.name}: exported, global, repo-local and missing roots`, () => {
       const w = fs.mkdtempSync(path.join(tmp, `${host.name}-`));
       const home = path.join(w, 'home');
       const prelude = runtimeRootPrelude(ctx(host.name));
@@ -154,6 +154,8 @@ describe('C1: the prelude resolves the right root in a fresh shell (env -i, set 
 
       const local = mkroot(path.join(repo, host.localSkillRoot));
       r = sh(prelude + echo, repo, { HOME: home });
+      expect(r.stdout.trim(), r.stderr).toBe(`ROOT=${global} BIN=${global}/bin`);
+      r = sh(prelude + echo, repo, { HOME: path.join(w, 'empty-home') });
       expect(r.stdout.trim(), r.stderr).toBe(`ROOT=${local} BIN=${local}/bin`);
 
       const exported = mkroot(path.join(w, 'exported'));
@@ -163,7 +165,7 @@ describe('C1: the prelude resolves the right root in a fresh shell (env -i, set 
       const noLib = path.join(w, 'nolib');
       fs.mkdirSync(path.join(noLib, 'bin'), { recursive: true });
       r = sh(prelude + echo, repo, { HOME: home, GSTACK_ROOT: noLib });
-      expect(r.stdout.trim(), r.stderr).toBe(`ROOT=${local} BIN=${local}/bin`);
+      expect(r.stdout.trim(), r.stderr).toBe(`ROOT=${global} BIN=${global}/bin`);
 
       if (host.name === 'codex') {
         const codexHome = mkroot(path.join(w, 'codex-home', 'skills', 'gstack'));
