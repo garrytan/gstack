@@ -19,6 +19,8 @@
  *                          with no active binding owned by FAKE_HOST_ID (default
  *                          host-local) is refused per file, and a bound import writes
  *                          each page through to the checkout
+ *   FAKE_LIST_FAILS=1      `sources list` fails
+ *   FAKE_LIST=<text>       `sources list` succeeds with exactly this answer
  *   FAKE_COPY_STAGE=<dir>  import copies the staged directory to <dir> first
  * Every call is appended to $HOME/gbrain-calls.log.
  */
@@ -123,6 +125,7 @@ if (cmd === "get") {
 }
 if (cmd === "sources" && args[1] === "list") {
   if (env.FAKE_LIST_FAILS === "1") { console.error("database timeout"); process.exit(1); }
+  if (env.FAKE_LIST) { console.log(env.FAKE_LIST); process.exit(0); }
   console.log(JSON.stringify({ sources: Object.entries(brain.sources).map(([id, s]) => ({ id, federated: s.federated, local_path: s.local_path ?? null, page_count: Object.keys(brain.pages[id] ?? {}).length })) }));
   process.exit(0);
 }

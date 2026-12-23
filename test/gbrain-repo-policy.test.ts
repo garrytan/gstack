@@ -448,6 +448,8 @@ describe('gstack-gbrain-sync code stage honors the repo policy (#2140 sync path)
     for (const name of ['denied', 'last']) expect(spawnSync('git', ['-C', repoDir, 'remote', 'set-url', '--add', 'origin', `https://github.com/acme/${name}.git`], { timeout: 30_000 }).status).toBe(0);
     storeOf({ 'github.com/acme/denied': 'deny' });
     expect(runSync().text).toContain('repo policy is deny for https://github.com/acme/denied.git');
+    storeOf({ 'github.com/acme/denied': 'deny', 'github.com/acme/last': 'damaged' });
+    expect(runSync().stages.find((s: any) => s.name === 'code')?.detail?.status).toBe('refused-policy-unreadable');
   });
 
   test('batch refuses when it cannot tell whether a store exists', () => {

@@ -122,7 +122,7 @@ const real = (p: string): string => {
 const git = (repoPath: string, ...args: string[]): string => gitAnswer(repoPath, args);
 
 /** Every URL of the origin, as Git contacts it and as configured (a `url.*.insteadOf` rule rewrites it): a policy or a "no" can hold any of them. */
-function originUrls(repoPath: string): string[] {
+export function originUrls(repoPath: string): string[] {
   const used = git(repoPath, "remote", "get-url", "--all", "origin");
   return used ? [...new Set(`${used}\n${git(repoPath, "config", "--get-all", "remote.origin.url")}`.split("\n").filter(Boolean))] : [];
 }
@@ -257,8 +257,11 @@ function repoPolicyVeto(repoPath: string, opClass: OpClass, env: NodeJS.ProcessE
  * Throws when Git could not say what the origin is.
  */
 export function originLimit(repoPath: string, env: NodeJS.ProcessEnv = process.env): { url: string; limit: "error" | "deny" | "read-only" } | undefined {
-  if (!hasRepoPolicyStore(env)) return undefined; // nothing was ever set: skip the git spawn too
-  const urls = originUrls(repoPath);
+  return hasRepoPolicyStore(env) ? urlsLimit(originUrls(repoPath), env) : undefined; // nothing was ever set: skip the git spawn too
+}
+
+/** The one of these URLs, all of one repository, that a trust policy limits most. */
+export function urlsLimit(urls: string[], env: NodeJS.ProcessEnv = process.env): { url: string; limit: "error" | "deny" | "read-only" } | undefined {
   // The batch lookup: the single one replaces a damaged store with an empty one.
   const found = [...repoPolicyTierBatch([...new Set([...urls, ...urls.map(originName)])], env)].map(([url, { tier, error }]) => ({ url, limit: error ? "error" : tier }));
   for (const limit of ["error", "deny", "read-only"] as const) {

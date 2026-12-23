@@ -1604,8 +1604,10 @@ async function runCodeImport(args: CliArgs, previous?: SyncState): Promise<Stage
   let policyUrl = originUrl();
   let tier: ReturnType<typeof repoPolicyTier>;
   try {
-    policyUrl = originLimit(root)?.url ?? policyUrl; // any URL of the origin can carry the policy
-    tier = repoPolicyTier(policyUrl);
+    const limited = originLimit(root); // any URL of the origin can carry the policy
+    policyUrl = limited?.url ?? policyUrl;
+    const own = repoPolicyTier(policyUrl);
+    tier = limited?.limit ?? own; // one URL alone can look fine when another can't be read
   } catch {
     tier = "error";
   }

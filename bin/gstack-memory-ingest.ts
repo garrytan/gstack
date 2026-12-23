@@ -72,7 +72,6 @@ import {
 } from "../lib/gstack-memory-helpers";
 import { buildGbrainEnv, execGbrainText, gbrainConfigDir, spawnGbrain, spawnGbrainAsync } from "../lib/gbrain-exec";
 import { brainTrust, isRemoteHttpBrain, type BrainTrust } from "../lib/brain-trust";
-import { gitAnswer } from "../lib/git-answer";
 import { constrainSourceId, parseSourcesList } from "../lib/gbrain-sources";
 import {
   BISECT_AFTER_REFUSALS,
@@ -102,7 +101,7 @@ import { ARTIFACT_BODY_MAX_CHARS, artifactBody } from "../lib/memory-artifact-bo
 import { computeNonRedacted, type DecisionEvent } from "../lib/gstack-decision";
 import { checkOwnedStagingDir, STAGING_MARKER } from "../lib/staging-guard";
 import { hasRepoPolicyStore, repoPolicyTierBatch } from "../lib/gbrain-repo-policy-client";
-import { originLimit } from "../lib/code-intelligence/selection";
+import { originUrls, urlsLimit } from "../lib/code-intelligence/selection";
 import { resolveStateRoot, mergedStateRoots, type StateRootEnv } from "../lib/state-root";
 import {
   keptFromBrain,
@@ -923,6 +922,11 @@ function extractContentText(rec: any): string {
 const REMOTE_MEMO = new Map<string, string>();
 /** Folders Git could not answer for, or that are gone: they may belong to a repository the user keeps out. */
 const REMOTE_UNKNOWN = new Set<string>();
+/** A page names one remote; a policy can hold any URL of its origin. */
+const ORIGIN_URLS = new Map<string, string[]>();
+const originsOf = (remote: string): string[] => ORIGIN_URLS.get(remote) ?? [];
+/** Remotes with an origin URL whose policy can't be read. */
+const POLICY_UNREADABLE = new Set<string>();
 
 function resolveGitRemote(cwd: string): string {
   if (!cwd) return "";
@@ -943,7 +947,12 @@ function resolveGitRemoteUncached(cwd: string): string {
     // or backticks). Mirrors the execFileSync pattern this module already
     // uses for `gbrainAvailable()` (line 762) and `gbrainPutPage()` (line 816).
     // The URL a policy limits, if one does, so every later policy check of the page sees it.
-    return canonicalizeRemote(originLimit(cwd)?.url ?? gitAnswer(cwd, ["remote", "get-url", "origin"]));
+    const urls = originUrls(cwd);
+    const limited = urlsLimit(urls);
+    const remote = canonicalizeRemote(limited?.url ?? urls[0] ?? "");
+    if (remote) ORIGIN_URLS.set(remote, [...new Set([...originsOf(remote), ...urls])]);
+    if (limited?.limit === "error") POLICY_UNREADABLE.add(remote);
+    return remote;
   } catch {
     REMOTE_UNKNOWN.add(cwd);
     return "";
@@ -2068,7 +2077,7 @@ function preparePages(
       // gstack-gbrain-sync's code-import gate: never bypass a set policy.
       const broken = remotes.find((r) => {
         const v = verdicts.get(r);
-        return !v || v.error !== undefined;
+        return !v || v.error !== undefined || POLICY_UNREADABLE.has(r);
       });
       if (broken) {
         const kind = verdicts.get(broken)?.error === "spawn-failed"
@@ -2408,7 +2417,7 @@ function runGbrainImportOnce(
         : ceiling,
     };
     // Asked again here: the walk and the secret scan can take minutes, and a policy or the brain can change meanwhile.
-    const policy = pagePolicy();
+    const policy = pagePolicy(originsOf);
     if (stagedPages(stagingDir, (text) => policy(text) !== null || (!!runBrain && keptFromBrain(text, runBrain)))) {
       resolve({ status: 1, stdout: "", stderr: "nothing was sent: a repository policy changed during this run, or can't be read. Run it again", timedOut: false });
       return;
@@ -2486,7 +2495,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   const t0 = Date.now();
   const ctx = makeWalkContext(args, state, scope);
   const remoteHttpMode = isRemoteHttpMcpMode();
-  const trust = (runBrain = brainTrust());
+  const trust = (runBrain = brainTrust(process.env, remoteHttpMode));
   const resumeDir = process.env.GSTACK_INGEST_RESUME_DIR;
   const resumable = !args.noWrite && !remoteHttpMode
     && typeof resumeDir === "string"
@@ -2884,7 +2893,7 @@ export function transcriptCheckoutPath(id: string, root = TRANSCRIPT_CHECKOUTS_D
 /** What gstack knows about gbrain's sources, read once per run. */
 interface SourceCatalog {
   rows: Map<string, { local_path?: string | null; page_count?: number; federated?: boolean }>;
-  /** False when gbrain could not list its sources: a missing row then says nothing. */
+  /** False when gbrain could not list its sources, or answered in an unknown form: a missing row then says nothing. */
   listed: boolean;
   managed: boolean;
   hostId: string | null;
@@ -2906,7 +2915,7 @@ function readSourceCatalog(): SourceCatalog {
   const status = json(["sources", "writer", "status", "--json"]);
   const managed = status?.mode === "managed" || (status?.mode === undefined && status?.enabled === true);
   const bindings = new Map<string, any>((Array.isArray(status?.bindings) ? status.bindings : []).map((b: any) => [b.source_id, b]));
-  return { rows, listed: list !== null, managed, hostId: status?.local_host_id ?? status?.host_id ?? null, bindings };
+  return { rows, listed: Array.isArray(list) || Array.isArray(list?.sources), managed, hostId: status?.local_host_id ?? status?.host_id ?? null, bindings };
 }
 
 function samePath(a: string, b: string): boolean {
@@ -2974,7 +2983,9 @@ function admitTranscriptSource(
     (r.stderr || r.stdout || `exit ${r.status}`).trim().split("\n").find((l) => /error|refus|fail/i.test(l))?.slice(0, 240) ??
     (r.stderr || r.stdout || `exit ${r.status}`).trim().split("\n")[0].slice(0, 240);
 
-  if (isolatedOnly && !row && !c.listed) return { why: `gbrain could not list its sources, so gstack can't tell whether other people's searches include ${id}. Check with: gbrain sources list` };
+  if (isolatedOnly && !row && (!c.listed || c.bindings.has(id))) {
+    return { why: `gbrain could not list ${c.listed ? `source ${id}, though it has a checkout for it` : "its sources"}, so gstack can't tell whether other people's searches include ${id}. Check with: gbrain sources list` };
+  }
   if (isolatedOnly && row && row.federated !== false) {
     return { why: `gbrain source ${id} is included in searches of other sources, so other people may see it. Exclude it with: gbrain sources unfederate ${id}` };
   }
@@ -3348,11 +3359,16 @@ async function importBatch(args: CliArgs, pages: PreparedPage[], sourceId: strin
  */
 function stageForRemoteBrain(
   args: CliArgs,
-  pages: PreparedPage[],
+  prepared: PreparedPage[],
   state: IngestState,
   base: Omit<BulkResult, "written" | "failed" | "duration_ms">,
   t0: number,
 ): BulkResult {
+  // Asked again here: the walk and the secret scan can take minutes, and a policy can change meanwhile.
+  const policy = pagePolicy(originsOf);
+  const pages = prepared.filter((p) => policy(p.rendered_body) === null);
+  const held = prepared.length - pages.length;
+  if (held > 0) reportPage(`kept ${held} transcript(s) on this machine: a repository policy changed during this run, or can't be read`);
   const dir = makePersistentTranscriptDir();
   const staging = writeStaged(pages, dir, args.scanSecrets);
   if (!args.quiet) {
@@ -3389,7 +3405,7 @@ function stageForRemoteBrain(
   if (!args.quiet) {
     console.error(`[memory-ingest] persisted ${written} pages to ${dir} (brain admin will index on next pull)`);
   }
-  return { ...base, written, failed: staging.errors.length, duration_ms: Date.now() - t0 };
+  return { ...base, kept_local: (base.kept_local ?? 0) + held, written, failed: staging.errors.length, duration_ms: Date.now() - t0 };
 }
 
 /**

@@ -74,8 +74,9 @@ export function isRemoteHttpBrain(env: NodeJS.ProcessEnv = process.env): boolean
   return classifyGbrainMcpEntry(gbrainMcpEntry(env), env) === "remote";
 }
 
-export function brainTrust(env: NodeJS.ProcessEnv = process.env): BrainTrust {
-  if (isRemoteHttpBrain(env)) {
+/** `http` is the route the caller already chose, so a config that changes in between can't give two answers. */
+export function brainTrust(env: NodeJS.ProcessEnv = process.env, http = isRemoteHttpBrain(env)): BrainTrust {
+  if (http) {
     return {
       id: "http",
       personal: false,

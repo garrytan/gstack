@@ -907,6 +907,42 @@ while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; do
       expect(sent()).not.toContain(PRIVATE);
     });
 
+    for (const [route, stops] of [["imported", "nothing was sent: a repository policy changed during this run"], ["staged for a brain over HTTP", "kept 1 transcript(s) on this machine: a repository policy changed"]] as const) {
+      it(`a deny set on another origin URL while pages are scanned stops a page ${route}`, () => {
+        if (route === "imported") setConfig({ engine: "postgres", database_url: URL_PG });
+        else setMcp(URL_HTTP);
+        const path = attributed(source(PRIVATE));
+        expect(spawnSync("git", ["-C", join(home, "remote-repo"), "remote", "set-url", "--add", "origin", "https://example.com/second.git"], { env, timeout: 10000 }).status).toBe(0);
+        const policy = join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy");
+        const set = (url: string, tier: string) => `PATH='${process.env.PATH}' bash '${policy}' set https://example.com/${url}.git ${tier} >/dev/null`;
+        expect(spawnSync("sh", ["-c", set("remote", "read-write")], { env, timeout: 30000 }).status).toBe(0);
+        writeFileSync(join(bin, "gitleaks"), `#!/bin/sh
+[ "$1" = version ] && { echo 8.30.1; exit 0; }
+${set("second", "deny")}
+while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; done
+`, { mode: 0o700 });
+        expect(run(["--scan-secrets"]).stderr).toContain(stops);
+        expect(sent()).not.toContain(PRIVATE);
+        expect(sessions()[path]).toBeUndefined();
+      });
+    }
+
+    it("a brain over HTTP whose registration goes away while the run starts gets nothing", () => {
+      const claude = join(home, ".claude.json");
+      setMcp(URL_HTTP);
+      renameSync(claude, join(home, "first.json"));
+      expect(spawnSync("mkfifo", [claude], { env: { PATH: process.env.PATH! }, timeout: 10000 }).status).toBe(0);
+      const answers = Bun.spawn(["sh", "-c", `cat "$0" > "$1"; sleep 0.5; while :; do printf '{}' > "$1"; sleep 0.1; done`, join(home, "first.json"), claude], { env: { PATH: process.env.PATH! } });
+      try {
+        const path = source(PRIVATE);
+        expect(run([]).stderr).toContain("gets pages through your artifacts repository");
+        expect(sent()).not.toContain(PRIVATE);
+        expect(sessions()[path]).toBeUndefined();
+      } finally {
+        answers.kill();
+      }
+    });
+
     it("a first policy set just before the import stops a page whose repository is not known", () => {
       setConfig({ engine: "postgres", database_url: URL_PG });
       const path = source(PRIVATE);
@@ -2615,6 +2651,9 @@ describe("#2392: transcript ingest honors per-remote trust policy", () => {
     setPolicy(gstackHome, "https://github.com/acme/denied.git", "deny");
     const r = runScript(["--bulk"], { HOME: home, GSTACK_HOME: gstackHome, PATH: `${binDir}:${process.env.PATH || ""}` });
     expect(r.stdout).toMatch(/skipped \(policy deny\):\s+1/);
+    expect(existsSync(logFile) ? readFileSync(logFile, "utf-8") : "").not.toContain("import ");
+    writeFileSync(join(gstackHome, "gbrain-repo-policy.json"), JSON.stringify({ "github.com/acme/denied": "deny", "github.com/acme/last": "damaged" }));
+    expect(runScript(["--bulk"], { HOME: home, GSTACK_HOME: gstackHome, PATH: `${binDir}:${process.env.PATH || ""}` }).stderr).toContain("the policy store could not be read");
     expect(existsSync(logFile) ? readFileSync(logFile, "utf-8") : "").not.toContain("import ");
     rmSync(home, { recursive: true, force: true });
   });

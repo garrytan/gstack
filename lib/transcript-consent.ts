@@ -28,7 +28,8 @@ import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
 import type { BrainTrust } from './brain-trust';
-import { hasRepoPolicyStore, repoPolicyTierBatch } from './gbrain-repo-policy-client';
+import { urlsLimit } from './code-intelligence/selection';
+import { hasRepoPolicyStore } from './gbrain-repo-policy-client';
 import { canonicalizeRemote } from './gstack-memory-helpers';
 import { mergedStateRoots, readKeyFromRoot, resolveStateRoot } from './state-root';
 
@@ -245,8 +246,11 @@ export function keptFromBrain(text: string, trust: BrainTrust): boolean {
   return !trust.personal || (trust.id !== 'local' && pageFrontmatter(text).repo_unknown === 'true' && hasRepoPolicyStore());
 }
 
-/** Why the trust policy of a page's repository keeps it from being written, or null. Each repository is looked up once. */
-export function pagePolicy(): (text: string) => 'policy' | 'unreadable' | null {
+/**
+ * Why the trust policy of a page's repository keeps it from being written, or null. Each repository is looked up once,
+ * under every URL `originsOf` knows for it: a page names only one.
+ */
+export function pagePolicy(originsOf: (remote: string) => string[]): (text: string) => 'policy' | 'unreadable' | null {
   if (!hasRepoPolicyStore()) return () => null;
   const known = new Map<string, 'policy' | 'unreadable' | null>();
   return (text) => {
@@ -255,9 +259,8 @@ export function pagePolicy(): (text: string) => 'policy' | 'unreadable' | null {
     const remote = fm.git_remote || '_unattributed';
     let answer = known.get(remote);
     if (answer === undefined) {
-      // The batch lookup: the single one replaces a damaged store with an empty one.
-      const found = repoPolicyTierBatch([remote]).get(remote);
-      answer = !found || found.error ? 'unreadable' : found.tier === 'deny' || found.tier === 'read-only' ? 'policy' : null;
+      const limited = urlsLimit([remote, ...originsOf(remote)]);
+      answer = !limited ? null : limited.limit === 'error' ? 'unreadable' : 'policy';
       known.set(remote, answer);
     }
     return answer;

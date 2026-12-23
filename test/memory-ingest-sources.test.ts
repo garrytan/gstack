@@ -125,6 +125,12 @@ describe("memory ingest: per-repository transcript sources (A4)", () => {
       env.FAKE_LIST_FAILS = "1";
       expect(run(["--bulk", "--include-unattributed"]).stderr).toContain("could not list its sources");
       expect(Object.keys(fakeBrain().pages[own])).toHaveLength(1);
+      delete env.FAKE_LIST_FAILS;
+      env.FAKE_LIST = "{}";
+      expect(run(["--bulk", "--include-unattributed"]).stderr).toContain("could not list its sources");
+      env.FAKE_LIST = '{"sources":[]}';
+      expect(run(["--bulk", "--include-unattributed"]).stderr).toContain(`could not list source ${own}, though it has a checkout for it`);
+      expect(Object.keys(fakeBrain().pages[own])).toHaveLength(1);
     }, 60_000);
   });
 
