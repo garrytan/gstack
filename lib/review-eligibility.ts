@@ -3,7 +3,6 @@ import { isRetiredReader } from './code-reviewers';
 import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
-import { locate, readRecord } from './approval-record';
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
@@ -15,7 +14,7 @@ import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, normalizeRetryPa
 import { auditOnlyTree } from './review-row-binding';
 import { ledgerPass, REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
-import { fingerprintAliases, ruledNotes, shiftedRulings, stillRules } from './ruled-notes';
+import { fingerprintAliases, readRuledNotes, rulingHolds, shiftedRulings, type RuledNote } from './ruled-notes';
 import { runScriptSync } from './script-invocation';
 
 type Row = Record<string, any>;
@@ -693,10 +692,9 @@ function unruledOpenCount(root: string, openList: unknown[], base = 'main'): num
       ? [{ raw: o as OpenBlocker, id: String((o as any).id), names: [(o as any).id, (o as any).fingerprint].filter((n): n is string => typeof n === 'string') }] : []);
   if (!open.length) return 0;
   const head = git(root, ['rev-parse', 'HEAD']);
-  let ruled: ReturnType<typeof ruledNotes> = [];
+  let ruled: RuledNote[] = [];
   try {
-    const loc = locate({ cwd: root, env: process.env });
-    if ('file' in loc) ruled = ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, process.env))).filter(n => stillRules(n, head));
+    ruled = readRuledNotes(root).filter(n => rulingHolds(root, n, head));
   } catch { /* fail closed: treat rulings as empty */ }
   const onHead = (ruledHead: string) => !!ruledHead && spawnSync('git', ['merge-base', '--is-ancestor', ruledHead, head || 'HEAD'], { cwd: root, timeout: 30_000 }).status === 0;
   const baseName = resolveValidatedBase(root, base);

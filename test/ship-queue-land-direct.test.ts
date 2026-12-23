@@ -346,6 +346,35 @@ describe('a hold typed on one machine stops every machine', () => {
     expect(runBin(fx.repo, 'gstack-approvals', ['rulings'], elsewhere).out).not.toContain('synthetic');
   }, 240_000);
 
+  for (const how of ['a recorded test', 'a ruling that names its test', 'both'] as const) {
+    test(`a serious finding closed by ${how} opens again when a later commit takes the fix out`, () => {
+      const { fx, finding, other } = criticalElsewhere('69');
+      const push = (files: Record<string, string>, message: string): string => {
+        for (const [f, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(fx.repo.work, f)), { recursive: true }); fs.writeFileSync(path.join(fx.repo.work, f), text); }
+        fx.repo.git('add', '-A'); fx.repo.git('commit', '-qm', message); fx.repo.git('push', '-q', 'origin', 'HEAD:refs/heads/pr-69');
+        const head = fx.repo.git('rev-parse', 'HEAD');
+        fx.write(d => { d.prs['69'].body = shippedBody('69', head); });
+        markReady(fx, '69', head);
+        return head;
+      };
+      const steps = (head: string) => [['ready', '--pr', '69', '--no-screen'], ['verify', '--pr', '69', '--pin', head], ['land', '--pr', '69', '--pin', head, '--base', 'main', '--dry-run']].map(args => runBin(fx.repo, 'gstack-ship-queue', args, other));
+      const passes = (head: string) => {
+        const [ready, ...rest] = steps(head);
+        expect(ready!.err).not.toContain('blocking findings open');
+        expect(ready!.err).toContain('PREGATE: missing');
+        for (const r of rest) expect(r.status, r.err).toBe(EXIT.ok);
+      };
+      const bug = fx.repo.git('rev-parse', 'HEAD');
+      const fixed = push({ 'pr-69.txt': 'fixed\n', 'test/row.test.ts': "import { expect, test } from 'bun:test';\nimport { readFileSync } from 'node:fs';\ntest('the row is private', () => { expect(readFileSync(import.meta.dir + '/../pr-69.txt', 'utf8')).toBe('fixed\\n'); });\n" }, 'fix');
+      if (how !== 'a ruling that names its test') expect(runBin(fx.repo, 'gstack-review-log', ['--fixed', finding, '--test', 'test/row.test.ts'], other).out).toContain('FINDING_PROVED');
+      if (how !== 'a recorded test') expect(runBin(fx.repo, 'gstack-approvals', ['rule', '--finding', finding, '--head', fixed, '--reason', `fixed at this commit. Test: test/row.test.ts. Failed on: ${bug}. Passed on: ${fixed}. Proof: TEST-1`, '--words', 'the test shows it fixed', '--by', 'Test Owner', '--owner-ref', 'TEST-1:1'], other).status).toBe(0);
+      passes(fixed);
+      passes(push({ 'other.txt': 'x\n' }, 'another file'));
+      for (const r of steps(push({ 'pr-69.txt': '69\n' }, 'tidy'))) expect([r.status, r.err.includes(`blocking findings open on this branch: ${finding}`)], r.err).toEqual([EXIT.refused, true]);
+      passes(push({ 'pr-69.txt': 'fixed\n' }, 'put it back'));
+    }, 240_000);
+  }
+
   test('when GitHub cannot be reached the finding is not shared, and ready on that machine shows the finding later', () => {
     const { fx, pin, other, logged, at, marker } = criticalElsewhere('67', true);
     expect(logged.err).not.toContain('FINDING_SHARED');

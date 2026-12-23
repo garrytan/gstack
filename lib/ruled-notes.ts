@@ -8,15 +8,17 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, renderMode, repoVisibility, type ApprovalRow, type Env } from './approval-record';
+import { branchRoundsPath } from './branch-rounds-path';
+import { isTestFile } from './pregate/import-graph';
 import { loadPolicyFromBase, loadPolicyFromHead, resolveBaseBranch } from './ship-policy';
-import { isAuthoritativeForChannel } from './lab-provenance';
+import { isAuthoritativeForChannel, stampToolProvenance } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON, REDACTED_WORDS } from './security-findings';
 import { rowFindingMatchesOpenId } from './review-ledger-id';
 import { openRun, readRunRecord } from './ship-run-record';
 import { spawnSync } from './spawn-sync';
 
-export interface RuledNote { finding: string; head: string; by: string; reason: string; at: string; approval: string; relayed?: string; not_security?: true }
+export interface RuledNote { finding: string; head: string; by: string; reason: string; at: string; approval: string; relayed?: string; not_security?: true; covers?: RulingCovers; runs?: readonly RuledTestRun[] }
 
 const SCOPE = /^ruled_note (\S+) ([0-9a-f]{40})$/;
 const ASK = /^ruled_note (\S+) at ([0-9a-f]{40}): (\S(?:.*\S)?)$/;
@@ -51,6 +53,67 @@ export function stillRules(n: Pick<RuledNote, 'reason' | 'head'>, head: string, 
   if (!/^\s*left over\b/i.test(n.reason)) return true;
   const l = leftOver(n.reason);
   return !!l && l.here === n.head && n.head === head.toLowerCase() && l.main !== l.here && l.due >= today;
+}
+/** What a ruling is about, kept on its approval row under every id it is recorded for: the finding's files, and the test its reason names. */
+export interface RulingCovers { files: string[]; test?: string }
+/** One run of a ruling's test at a later commit. `ruled_head` is where the test file was read, so a later edit to it cannot make it pass. */
+export interface RuledTestRun { schema: 1; at: string; test: string; ruled_head: string; commit: string; tree: string; result: 'pass' | 'fail' | 'cannot-run'; why: string }
+export const UNDOABLE = 'can be undone, read in full: ';
+/** The test a ruling's reason names after `Test:`: its file, or the text as written when that names no test file. */
+export function namedTest(reason: string): string | undefined {
+  const said = /(?:^|[\s.;])Test: (.+?)(?=\. (?:Failed on|Passed on|Proof)\b|$)/.exec(reason)?.[1]?.trim();
+  return said && (said.split(/::|[\s,;"'`]+/).map(w => w.replace(/^\.\//, '').replace(/[.:)]+$/, '')).find(w => isTestFile(w) || /^(?:.*\/)?tests\/[^/]+\.rs$/.test(w)) ?? said);
+}
+const ruledTestRuns = (cwd: string, env: Env): string => path.join(path.dirname(branchRoundsPath(cwd, env).reviewLog), 'ruled-test-runs.jsonl');
+export function recordRuledTestRun(cwd: string, env: Env, run: RuledTestRun): void {
+  const file = ruledTestRuns(cwd, env);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, `${JSON.stringify({ ...run, ...stampToolProvenance(env) })}\n`, { mode: 0o600 });
+}
+function withRuns(notes: RuledNote[], cwd: string, env: Env): RuledNote[] {
+  if (!notes.some(n => n.covers?.test)) return notes;
+  let text = '';
+  try { text = fs.readFileSync(ruledTestRuns(cwd, env), 'utf8'); } catch { return notes; }
+  const runs = text.split('\n').flatMap(l => { try { const r = JSON.parse(l); return r?.schema === 1 && isAuthoritativeForChannel(r, env) ? [r as RuledTestRun] : []; } catch { return []; } });
+  return notes.map(n => (n.covers?.test ? { ...n, runs: runs.filter(r => r.ruled_head === n.head && r.test === n.covers!.test) } : n));
+}
+const asked = new Map<string, string | null>();
+/** What git says about two fixed commits, which cannot change while this process runs; null when it fails. */
+function gitOnce(cwd: string, args: string[]): string | null {
+  const key = JSON.stringify([cwd, ...args]), fixed = args.filter(a => /^[0-9a-f]{40}(?:\^|$)/.test(a)).length > 0;
+  if (fixed && asked.has(key)) return asked.get(key)!;
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 60_000 }), out = r.status === 0 ? String(r.stdout ?? '').trim() : null;
+  if (fixed && (r.status === 0 || r.status === 1)) asked.set(key, out);
+  return out;
+}
+/** The last run of a ruling's test on the code `head` holds. */
+export function ruledTestRun(cwd: string, n: Pick<RuledNote, 'runs'>, head: string): RuledTestRun | undefined {
+  if (!n.runs?.length) return;
+  const tree = gitOnce(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]);
+  return n.runs.filter(r => tree && r.tree === tree).at(-1);
+}
+/**
+ * Why a ruling no longer counts at `head`, or undefined while it does (docs/review-policy.md#ruling-at-a-later-commit). It always counts
+ * for the commit it names. Later, one that names a test counts while that test passes there, and any other while the finding's files are
+ * unchanged. A left-over one covers its own commit alone, one that the harm can be undone stays true, and an edit ruling has its own check.
+ */
+export function rulingLapse(cwd: string, n: RuledNote, head: string): string | undefined {
+  if (!stillRules(n, head)) return lapsedLeftOver([n], head, n.finding) ?? `${n.finding} was left over at another commit`;
+  if (n.head === head.toLowerCase() || n.finding.startsWith('edit:') || n.reason.startsWith(UNDOABLE) || leftOver(n.reason)) return;
+  const at = n.head.slice(0, 12), here = head.slice(0, 12), { files = [], test } = n.covers ?? {};
+  if (test) {
+    const run = ruledTestRun(cwd, n, head);
+    if (run?.result === 'pass') return;
+    return `the ruling on ${n.finding} at ${at} rests on ${test}, ${!run ? `which has not run at ${here}; gstack-ship-queue ready runs it there` : run.result === 'fail' ? `which fails at ${here}, so the fix is no longer there: ${run.why}` : `which cannot run at ${here}: ${run.why}`}`;
+  }
+  if (!files.length) return `the ruling on ${n.finding} names no file, so it covers only ${at}`;
+  return gitOnce(cwd, ['--literal-pathspecs', 'diff', '--quiet', '--no-ext-diff', n.head, head, '--', ...files]) !== null ? undefined : `the ruling on ${n.finding} covered ${files.join(', ')} as of ${at}, and that changed by ${here}`;
+}
+export const rulingHolds = (cwd: string, n: RuledNote, head: string): boolean => rulingLapse(cwd, n, head) === undefined;
+/** Why the newest ruling on any of `ids` no longer counts at `head`, when none of them still does. */
+export function lapsedRuling(cwd: string, notes: readonly RuledNote[], head: string, ids: readonly string[]): string | undefined {
+  const lapses = notes.filter(n => ids.includes(n.finding)).map(n => rulingLapse(cwd, n, head));
+  return lapses.includes(undefined) ? undefined : lapses.at(-1);
 }
 /** The newest left-over ruling among `notes` that names `finding`, when it no longer counts at `head`: whose fix it is, and why it lapsed. */
 export function lapsedLeftOver(notes: readonly Pick<RuledNote, 'finding' | 'reason' | 'head'>[], head: string, finding?: string, today = new Date().toISOString().slice(0, 10)): string | undefined {
@@ -87,14 +150,16 @@ export const PRIVATE_REF = 'a private message';
 export const redactInternalIds = (text: string) => text.replace(new RegExp(INTERNAL_ID.source, 'g'), PRIVATE_REF);
 /** Whether public text for the repository at cwd (and an explicit --repo target) may keep its internal ids: gh is asked only when text holds one, and only a repository gh reports private keeps them. */
 export const keepsInternalIds = (text: string, cwd: string, env: Env = process.env, target?: string) => !INTERNAL_ID.test(text) || renderMode(repoVisibility(cwd, env, target), false) === 'full';
+/** A ruling as it is shown: the files and test runs it was checked against stay in the private record. */
+const shown = ({ covers: _c, runs: _r, ...n }: RuledNote): RuledNote => n;
 /**
  * The rulings as this repository's public text carries them: gstack-approvals rulings, finish's RULED_NOTE lines and the receipt's
  * ruled_notes all read them here, so all three agree. On a public or unknown-visibility repository a relayed ruling says it was
  * relayed from PRIVATE_REF, an id in its ruler or reason reads PRIVATE_REF too, and the approval record's row keeps them (CAPY-1 qm#3938).
  */
 export const repoRuledNotes = (notes: RuledNote[], cwd: string, env: Env = process.env, target?: string): RuledNote[] =>
-  !notes.some(n => n.relayed || INTERNAL_ID.test(`${n.by} ${n.reason}`)) || renderMode(repoVisibility(cwd, env, target), false) === 'full' ? notes
-    : notes.map(n => ({ ...n, by: redactInternalIds(n.by), reason: redactInternalIds(n.reason), ...(n.relayed ? { relayed: PRIVATE_REF } : {}) }));
+  !notes.some(n => n.relayed || INTERNAL_ID.test(`${n.by} ${n.reason}`)) || renderMode(repoVisibility(cwd, env, target), false) === 'full' ? notes.map(shown)
+    : notes.map(shown).map(n => ({ ...n, by: redactInternalIds(n.by), reason: redactInternalIds(n.reason), ...(n.relayed ? { relayed: PRIVATE_REF } : {}) }));
 /** OWNER_REF in words, for the refusals and help that name it; a refusal never echoes the rejected ref, which may hold anything (#4718). */
 export const OWNER_REF_SHAPE = '<thread code>:<message id or timestamp>, where the thread code is an uppercase letter, then uppercase letters or digits, a dash and a number from 1, and the message part starts with a letter or digit (GSTA-36:2026-11-19T12:29:59Z)';
 const RED_TEAM = /:(?:red-team|cross-cutting)$/i;
@@ -111,6 +176,8 @@ export function fingerprintAliases(fp: string): string[] {
 /** A ruling row's source: `relayed:<owner ref>` for a relayed ruling and `not-security` for a red-team finding the owner ruled not security class. */
 export const ruledNoteSource = (o: { ownerRef?: string; notSecurity?: boolean }) => [o.ownerRef ? `relayed:${o.ownerRef}` : '', o.notSecurity ? 'not-security' : ''].filter(Boolean).join(' ') || undefined;
 
+const coveredFiles = (finding: string): string[] => { const m = /^(.+):[1-9]\d*:[^:\s]+$/.exec(finding); return m ? [m[1]!] : []; };
+
 /** The approved ruling rows, one per finding and head (the newest wins). */
 export function ruledNotes(rows: readonly ApprovalRow[]): RuledNote[] {
   const byFinding = new Map<string, RuledNote>();
@@ -122,7 +189,7 @@ export function ruledNotes(rows: readonly ApprovalRow[]): RuledNote[] {
     const source = r.source.split(' ');
     const relayed = source.find(t => t.startsWith('relayed:'))?.slice('relayed:'.length);
     const notSecurity = source.includes('not-security') && isRedTeamOnlyFinding(finding);
-    byFinding.set(key, { finding, head, by: r.by, reason: ask[3]!, at: r.recorded_at, approval: r.id, ...(relayed && OWNER_REF.test(relayed) ? { relayed } : {}), ...(notSecurity ? { not_security: true as const } : {}) });
+    byFinding.set(key, { finding, head, by: r.by, reason: ask[3]!, at: r.recorded_at, approval: r.id, ...(relayed && OWNER_REF.test(relayed) ? { relayed } : {}), ...(notSecurity ? { not_security: true as const } : {}), covers: Array.isArray(r.covers?.files) ? r.covers : { files: coveredFiles(finding), ...(namedTest(ask[3]!) ? { test: namedTest(ask[3]!) } : {}) } });
   }
   return [...byFinding.values()];
 }
@@ -152,7 +219,7 @@ function hasPossibleApprovalsStore(cwd: string, env: Env, explicitBranch?: strin
 export function readRuledNotes(cwd: string, env: Env = process.env, branch?: string): RuledNote[] {
   if (!hasPossibleApprovalsStore(cwd, env, branch)) return [];
   const loc = locate({ cwd, env, ...(branch ? { branch } : {}) });
-  return 'code' in loc ? [] : ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env)));
+  return 'code' in loc ? [] : withRuns(ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env))), cwd, env);
 }
 
 /**

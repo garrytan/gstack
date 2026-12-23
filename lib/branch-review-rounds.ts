@@ -33,7 +33,8 @@ export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalOpenFindingStop } from './review-convergence-voices';
 import { claimsOpenCritical, findingClosureAt, findingKey, loggedAs, loggedFindingsOf, namedBefore, openBlockerList, readBranchShipRows, unloggedPassFindings, type FindingClosure, type FindingClosureInput, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
 import { keptPassFiles } from './kept-pass-files';
-import { fingerprintAliases, isGstackActor, lapsedLeftOver, readRuledNotes, shiftedFinding, stillRules, type RuledNote } from './ruled-notes';
+import { FINDING_PROOF } from './finding-proof';
+import { fingerprintAliases, isGstackActor, lapsedRuling, readRuledNotes, rulingHolds, shiftedFinding, type RuledNote } from './ruled-notes';
 import { bodyWithoutLiftedHolds, holdId, liftedHolds, liftHint, REJECTION_RUN, rejectionHoldId, withoutLiftedHold, type LiftedHolds } from './owner-hold-lift';
 import { isTypedStop } from './review-stop-policy';
 import { BIN_DIR, runScriptSync } from './script-invocation';
@@ -499,9 +500,10 @@ function isFindingClosed(cwd: string, head: string, finding: string, ruled: read
   if (!gateIds?.has(finding)) {
     const fpMatch = /^(.+):[1-9]\d*:([^:\s]+)$/.exec(finding);
     for (const n of ruled) {
-      if (!stillRules(n, head) || !isAncestor(cwd, n.head, head)) continue;
-      if (n.finding === finding) return true;
-      if (fpMatch && n.finding.startsWith(`${fpMatch[1]}:`) && n.finding.endsWith(`:${fpMatch[2]}`) && shiftedFinding(cwd, n.finding, n.head, head) === finding) {
+      const moved = n.finding !== finding;
+      if (moved && !(fpMatch && n.finding.startsWith(`${fpMatch[1]}:`) && n.finding.endsWith(`:${fpMatch[2]}`))) continue;
+      if (!isAncestor(cwd, n.head, head) || !rulingHolds(cwd, n, head)) continue;
+      if (!moved || shiftedFinding(cwd, n.finding, n.head, head) === finding) {
         return true;
       }
     }
@@ -2217,10 +2219,12 @@ export function readBranchRoundSummary(
   summary.unlogged_passes = findUnloggedPasses(cwd, env, summary, ledger.voice_slots ?? []);
   const unlogged = unloggedPassFindings(summary.unlogged_passes, env);
   if (unlogged.unreadable.length) summary.unreadable_passes = unlogged.unreadable;
-  if (unlogged.rows.length || unanswered.length) {
-    const { open, answered } = closureAt(cwd, env, summary, { head: targetHead, base: opts.base });
+  const proved = effBlockers.length > 0 && [loc.reviewLog, ...(carried?.lineage_logs ?? []).map(l => l.review_log_path)].some(f => fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes(`"${FINDING_PROOF}"`));
+  if (unlogged.rows.length || unanswered.length || proved) {
+    const { open, answered, tested } = closureAt(cwd, env, summary, { head: targetHead, base: opts.base });
     if (unlogged.rows.length) summary.open_by_id = open.map(f => f.finding);
     summary.unanswered_findings = unanswered.filter(b => !answered.has(b));
+    summary.unresolved_blockers = effBlockers.filter(b => !tested.has(b));
   }
   return summary;
 }
@@ -4261,7 +4265,7 @@ function closureAt(
   let ruled: readonly RuledNote[] | undefined, gated: readonly GateDisposition[] | undefined;
   const getRuled = () => (ruled ??= readable.flatMap(b => readRuledNotes(cwd, env, b)));
   const getGated = () => (gated ??= readable.flatMap(b => readGateDispositions(cwd, env, b)));
-  const { open, answered } = findingClosureAt(cwd, env, {
+  const { open, answered, tested } = findingClosureAt(cwd, env, {
     reviewLogs: lineage.map(l => ({ file: l.file, branchId: createHash('sha256').update(l.branch).digest('hex'), carried: l.branch !== summary.branch })), stateRoot: resolveStateRoot(env),
     ...(opts.claimed ? { claimed: opts.claimed } : {}), onTested: opts.onTested, branch: summary.branch, head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
     unlogged: [...unloggedPassFindings(unloggedPassesFor(summary, opts.exceptOut), env).rows, ...rowsFromOtherMachines(summary.shown_findings ?? [], lineage.map(l => l.file))],
@@ -4270,7 +4274,7 @@ function closureAt(
       return isFindingClosed(cwd, head, finding, getRuled(), getGated(), gateIds);
     },
   });
-  return { open: open.map(f => { const lapsed = lapsedLeftOver(getRuled(), head, f.finding); return lapsed ? { ...f, lapsed } : f; }), answered };
+  return { tested, open: open.map(f => { const lapsed = lapsedRuling(cwd, getRuled(), head, [f.finding, ...(f.also ?? [])]); return lapsed ? { ...f, lapsed } : f; }), answered };
 }
 
 export function unprovenFindingsReason(findings: readonly UnprovenFinding[], head: string): string {
@@ -4653,7 +4657,7 @@ function capStopAt(
       }
     }
     if (stopAtHead && (stopAtHead.review_loop?.blocking_found ?? 0) > 0) {
-      const hasRuled = (current?.ruled_notes?.length ?? 0) > 0 || getRuled().some(n => stillRules(n, head) && isAncestor(cwd, n.head, head));
+      const hasRuled = (current?.ruled_notes?.length ?? 0) > 0 || getRuled().some(n => isAncestor(cwd, n.head, head) && rulingHolds(cwd, n, head));
       const hasCleanReceiptAtHead = current && current.head.toLowerCase() === head
         && (current.review_loop?.blocking_found ?? 0) === 0 && current.run !== stopAtHead.run;
       if (!hasRuled && !hasCleanReceiptAtHead && (!summary || !summary.evidence.valid || summary.evidence.head.toLowerCase() !== head)) {
@@ -4668,7 +4672,7 @@ function capStopAt(
     if (open) {
       return {
         blocked: true,
-        reason: open.blockers.length ? `the review log still has blocking findings open on this branch: ${open.detail}` : open.detail,
+        reason: open.blockers.length ? [`the review log still has blocking findings open on this branch: ${open.detail}`, ...new Set(open.blockers.flatMap(b => lapsedRuling(cwd, getRuled(), head, [b]) ?? []))].join('; ') : open.detail,
         fix: 'fix each open finding and run /gstack-ship again, or have its owner rule on it (docs/review-policy.md#what-closes-a-finding)',
         blockers: open.blockers, head, tree, evidence_paths: summary?.preserved_evidence ?? [],
       };

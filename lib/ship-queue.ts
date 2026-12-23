@@ -39,6 +39,7 @@ import { bindShippedReceipt } from './ship-receipt-depth';
 import { isUnavailable, loadPolicyFromBase, type LoadedPolicy } from './ship-policy';
 import { finishPlanLine, readyPlan } from './plan-record';
 import { unresolvedCapStopAt } from './branch-review-rounds';
+import { rerunFindingProofs } from './finding-proof-log';
 import { shareHoldsWithPr } from './owner-hold';
 import {
   QUEUE_DIR_REL, applyStampPatch, commitForTree, currentAttempt, git, listAttempts, recomputeMergeTree, sha256, writeJsonAtomic,
@@ -418,6 +419,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   const notesReview = !!(policy.policy.train || policy.policy.changelog_fragments);
   const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', o.pr, acceptedReceiptHeads(ctx, policy, head, info.body ?? ''), false, notesReview);
   const gates = receipt.ok ? gateAcceptance({ cwd: ctx.repoRoot, branch: prBranch ?? '', pin: head, body: info.body ?? '', receipt: receipt.receipt }) : null;
+  if (receipt.ok) for (const l of rerunFindingProofs(ctx.repoRoot, process.env, ctx.base)) process.stderr.write(`gstack-ship-queue ready: ${l}\n`);
   const capStop = (() => {
     if (!receipt.ok) return { blocked: false as const };
     const heads = [head, ...(receipt.receipt.head.toLowerCase() !== head.toLowerCase() ? [receipt.receipt.head] : [])];

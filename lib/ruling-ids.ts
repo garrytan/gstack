@@ -8,8 +8,8 @@ import { openFindings } from './finding-proof-log';
 import type { UnprovenFinding } from './review-finding-closure';
 import { isSecurityFinding } from './security-findings';
 
-/** `record`: each id to record the ruling for, and whether its reason stays private because the finding also goes by a security-class id. `unmatched`: given ids that name no open finding here. */
-export interface RulingIds { record: Map<string, { hideReason: boolean }>; unmatched: string[] }
+/** `record`: each id to record the ruling for, the files of the finding it names, and whether its reason stays private because the finding also goes by a security-class id. `unmatched`: given ids that name no open finding here. */
+export interface RulingIds { record: Map<string, { hideReason: boolean; files: string[] }>; unmatched: string[] }
 
 const names = (f: UnprovenFinding): string[] => [f.finding, ...(f.also ?? [])];
 
@@ -18,13 +18,13 @@ export function idsToRule(open: readonly UnprovenFinding[], given: readonly stri
   for (const id of given) {
     const named = ruled.filter(f => names(f).includes(id)), byReader = named.length ? [] : ruled.filter(f => f.reader_id === id);
     const same = new Set((byReader.length === 1 ? byReader : named).flatMap(names));
-    if (!same.size) { unmatched.push(id); record.set(id, { hideReason: false }); continue; }
+    if (!same.size) { unmatched.push(id); record.set(id, { hideReason: false, files: [] }); continue; }
     for (let size = 0; size !== same.size;) {
       size = same.size;
       for (const f of ruled) if (names(f).some(n => same.has(n))) for (const n of names(f)) same.add(n);
     }
-    const secret = [...same].some(isSecurityFinding);
-    for (const n of same) record.set(n, { hideReason: secret && !isSecurityFinding(n) });
+    const secret = [...same].some(isSecurityFinding), files = [...new Set(ruled.filter(f => names(f).some(n => same.has(n))).flatMap(f => f.raised?.paths ?? []))];
+    for (const n of same) record.set(n, { hideReason: secret && !isSecurityFinding(n), files });
   }
   return { record, unmatched };
 }
