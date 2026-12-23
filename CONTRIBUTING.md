@@ -182,7 +182,9 @@ sessions, run `gstack-config gbrain-refresh`, which renders them to a user rende
 dir (`${GSTACK_USER_RENDER_DIR:-~/.gstack/render/claude}`, swapped in only on a
 successful render) and repoints the installed skills at it via `gstack-relink` —
 the global install checkout stays git-clean, and the refresh is guarded so it
-never touches a symlinked or non-gstack directory.
+never touches a dev worktree or a non-gstack directory. An ordinary install needs
+no such run: the next skill notices gbrain added or removed after `./setup`
+(`bin/gstack-gbrain-notice.sh`).
 
 ## Testing & evals
 

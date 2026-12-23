@@ -6085,8 +6085,8 @@ fi
 # missing or failed detector counts as "no brain blocks"
 # (bin/gstack-render-claude.sh).
 #
-# Users who install gbrain after running ./setup should re-run setup OR
-# call `gstack-config gbrain-refresh`.
+# gbrain installed or removed after ./setup is noticed by the next skill
+# (bin/gstack-gbrain-notice.sh), which runs `gstack-config gbrain-refresh`.
 DETECT_BIN="$SOURCE_GSTACK_DIR/bin/gstack-gbrain-detect"
 GBRAIN_STATE_DIR="$GSTACK_STATE_ROOT"
 DETECTION_FILE="$GBRAIN_STATE_DIR/gbrain-detection.json"
@@ -6161,7 +6161,7 @@ if [ -x "$DETECT_BIN" ]; then
     else
       _GBRAIN_RENDER_STATE=absent
       log "gbrain not detected — brain-aware blocks suppressed in planning-skill SKILL.md files (zero token overhead)."
-      log "  To enable: install gbrain via /setup-gbrain, then re-run ./setup or 'gstack-config gbrain-refresh'."
+      log "  To enable: install gbrain via /setup-gbrain; the next gstack skill you run notices it."
       # A render from a previous gbrain install would shadow canonical files
       # on the next link/relink — drop it and restore canonical links. A
       # pinned overlay re-renders it without brain blocks instead (below).
@@ -6540,6 +6540,15 @@ if [ "$NO_TEAM_MODE" -ne 1 ] && [ "$TL_DECISION" != "no" ] && [ -x "$SETTINGS_HO
     # and swallowing that refusal left the Stop hook unregistered with no signal.
     log "  warning: settings hook update failed: $(printf '%s\n' "$_TL_ENSURE_OUT" | head -1) — run $SETTINGS_HOOK manually"
   fi
+fi
+
+# Verification Stop hook: the gate itself decides (a trusted gstack:verify line,
+# and never one the user removed); the path is resolved here so the parse gate
+# above covers it.
+VERIFY_GATE_HOOK="$(_hook_command_path bin/gstack-verify-gate || true)"
+if [ "$NO_TEAM_MODE" -ne 1 ] && [ -x "$SETTINGS_HOOK" ] && [ -n "$VERIFY_GATE_HOOK" ]; then
+  _VG_OUT="$(GSTACK_STATE_ROOT="$GSTACK_STATE_ROOT" "$VERIFY_GATE_HOOK" --connect 2>&1 || true)"
+  [ -z "$_VG_OUT" ] || log "  $_VG_OUT"
 fi
 
 # ─── Skill routing + contract hooks (GST-1088) ───────────────────────────────
