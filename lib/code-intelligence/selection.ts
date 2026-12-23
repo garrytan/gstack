@@ -167,7 +167,7 @@ export function setConsent(repoPath: string, consented: boolean, env: NodeJS.Pro
     return { ...current, consents, keptOut, named };
   });
   if (failed) {
-    throw new Error(`recorded "${consented ? "yes" : "no"}" for ${repoPath} only, not for its worktrees or other clones. ${failed instanceof Error ? failed.message : failed}`);
+    throw new Error(`recorded "${consented ? "yes" : "no"}" for ${repoPath} only, not for its worktrees or other clones, and an earlier "no" for those still holds here. Run this again once Git can read them. ${failed instanceof Error ? failed.message : failed}`);
   }
   return next;
 }

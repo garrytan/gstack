@@ -436,8 +436,10 @@ exec "${Bun.which("git")}" "$@"
     fs.writeFileSync(path.join(other, ".git", "config"), "[broken");
     expect(() => setConsent(repo, true, env)).toThrow("only, not for its worktrees or other clones");
     fs.writeFileSync(path.join(other, ".git", "config"), "");
-    expect(sendVerdict(repo, env)).toBe("ok");
-    expect(sendVerdict(cloneOf("twin"), env)).toBe("kept_out");
+    const twin = cloneOf("twin");
+    for (const dir of [repo, twin]) expect(sendVerdict(dir, env)).toBe("kept_out");
+    setConsent(repo, true, env);
+    for (const dir of [repo, twin]) expect(sendVerdict(dir, env)).toBe("ok");
   });
 
   test("a folder is not sent with a repository in it that a policy limits", () => {
