@@ -143,22 +143,23 @@ const names = (repoPath: string): string[] => [...origins(repoPath), commonDir(r
 /**
  * Record the user's yes or no for one repository. The newest answer wins. A "no" is also kept under the repository's
  * names, which covers its worktrees and other clones and beats any older "yes" for them; a "yes" clears those names,
- * and any "no" for a folder inside it.
+ * and any "no" for a folder inside it, though another repository in there stays out on its own.
  * When Git cannot say which repository this is, the answer is recorded for the folder alone and this throws.
  */
 export function setConsent(repoPath: string, consented: boolean, env: NodeJS.ProcessEnv = process.env): Selection {
-  let mine: string[] = [], inner: string[] = [], failed: unknown;
-  try {
-    mine = names(repoPath);
-    if (consented) inner = innerNoes(repoPath, env);
-  } catch (err) {
-    failed = err;
-  }
   const at = real(repoPath);
+  let mine: string[] = [], replaced: string[] = [], others: string[] = [], failed: unknown;
+  try {
+    if (consented) replaced = noesOf(stored(env)).filter((p) => placesOf(p, repoPath).some((q) => q === at || isInside(q, at)));
+    others = replaced.flatMap(names);
+    mine = names(repoPath);
+  } catch (err) {
+    [replaced, others, failed] = [[], [], err];
+  }
   const next = update(env, (current) => {
     const keptOut = current.keptOut.filter((n) => !mine.includes(n));
-    if (!consented) keptOut.push(...mine);
-    const consents = Object.fromEntries(Object.entries(current.consents).filter(([p]) => real(p) !== at && !inner.includes(p)));
+    keptOut.push(...(consented ? others.filter((n) => !mine.includes(n) && !keptOut.includes(n)) : mine));
+    const consents = Object.fromEntries(Object.entries(current.consents).filter(([p]) => real(p) !== at && !replaced.includes(p)));
     consents[resolve(repoPath)] = consented;
     const named = current.named.filter((p) => real(p) !== at);
     const known = named.length < current.named.length || (!failed && (mine.length > 0 || existsSync(at)));
@@ -183,24 +184,31 @@ export function lostNo(repoPath: string, env: NodeJS.ProcessEnv = process.env): 
     `If it wasn't: ${yes(resolve(repoPath))}. To drop the old "no": ${yes(lost)}`;
 }
 
-/** Folders of this repository, in any of its checkouts, that are inside `repoPath` and marked "no". A provider takes `repoPath` whole, so they would go too. */
-export function innerNoes(repoPath: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  const { consents } = stored(env);
-  const at = real(repoPath);
-  return Object.keys(consents).filter((p) => {
-    if (consents[p]) return false;
-    const top = topLevel(p);
-    if (top === real(p) || !join(topLevel(repoPath), relative(top, real(p))).startsWith(at + sep)) return false;
-    const mine = names(repoPath);
-    return names(p).some((n) => mine.includes(n));
-  });
+/**
+ * Where a "no" for `p` falls, seen from `repoPath`: the folder itself and, for a folder inside a repository, the same
+ * folder in `repoPath`'s checkout of it.
+ */
+function placesOf(p: string, repoPath: string): string[] {
+  const own = real(p), top = topLevel(p);
+  if (top === own) return [own];
+  const mine = names(repoPath);
+  return names(p).some((n) => mine.includes(n)) ? [own, join(topLevel(repoPath), relative(top, own))] : [own];
 }
 
-/** What to tell the user when an older gstack stored a yes for this folder and a "no" for one inside it: which came last can't be told. */
+const isInside = (p: string, folder: string): boolean => p.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+const noesOf = ({ consents }: Selection): string[] => Object.keys(consents).filter((p) => !consents[p]);
+
+/** The folders marked "no" that go along when `repoPath` is sent, because a provider takes a folder whole. */
+export function innerNoes(repoPath: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const at = real(repoPath);
+  return noesOf(stored(env)).filter((p) => placesOf(p, repoPath).some((q) => isInside(q, at)));
+}
+
+/** What to tell the user when a folder inside this one is marked "no". Undefined when none is. */
 export function innerNo(repoPath: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
   const [inner] = innerNoes(repoPath, env);
   const say = (answer: string): string => `gstack-code-intelligence consent '${resolve(repoPath).replaceAll("'", "'\\''")}' ${answer}`;
-  return inner && `you marked ${inner} "no", and gstack can't leave one folder out of a repository. ` +
+  return inner && `you marked ${inner} "no", and gstack can't leave it out of what it sends from ${resolve(repoPath)}. ` +
     `To send all of it, that folder too: ${say("yes")}. To keep all of it out: ${say("no")}`;
 }
 
@@ -211,7 +219,7 @@ export function innerNo(repoPath: string, env: NodeJS.ProcessEnv = process.env):
  */
 export function isKeptOut(repoPath: string, env: NodeJS.ProcessEnv = process.env): boolean {
   const sel = stored(env);
-  const noes = Object.keys(sel.consents).filter((p) => !sel.consents[p]);
+  const noes = noesOf(sel);
   if (noes.length === 0 && sel.keptOut.length === 0) return false;
   const mine = names(repoPath);
   if (mine.some((n) => sel.keptOut.includes(n))) return true;
@@ -219,18 +227,20 @@ export function isKeptOut(repoPath: string, env: NodeJS.ProcessEnv = process.env
   const at = real(repoPath);
   // The nearest answer wins. A yes counts for its own repository, not for others inside its folder.
   const top = topLevel(repoPath);
-  for (let dir = at, inside = true; ; dir = dirname(dir)) {
+  let yes: string | undefined;
+  for (let dir = at, inside = true; !yes; dir = dirname(dir)) {
     const answer = answers.get(dir);
     if (answer === false) return true;
-    if (answer && inside) {
-      const inner = innerNo(repoPath, env);
-      if (inner) throw new Error(inner);
-      return false;
-    }
+    if (answer && inside) yes = dir;
     if (dir === top) inside = false;
     if (dirname(dir) === dir) break;
   }
-  if (noes.some((p) => names(p).some((n) => mine.includes(n)))) return true;
+  // A "no" for this folder in another checkout counts here too, unless the yes is for this very folder or one nearer.
+  if (yes && noes.some((p) => placesOf(p, repoPath).some((q) => isInside(q, yes) && (q === at || isInside(at, q))))) return true;
+  if (!yes && noes.some((p) => names(p).some((n) => mine.includes(n)))) return true;
+  const inner = innerNo(repoPath, env);
+  if (inner) throw new Error(inner);
+  if (yes) return false;
   const lost = mine.length > 0 && lostNo(repoPath, env);
   if (lost) throw new Error(lost);
   return false;

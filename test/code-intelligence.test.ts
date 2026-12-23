@@ -353,13 +353,43 @@ exec "${Bun.which("git")}" "$@"
     expect(sendVerdict(path.join(repo, "private", "src"), env)).toBe("kept_out");
     expect(sendVerdict(repo, env)).toBe("unreadable");
     const cli = (...args: string[]) => spawnSync("bun", [path.join(import.meta.dir, "..", "bin", "gstack-code-intelligence"), ...args], { env: env as Record<string, string>, encoding: "utf-8", timeout: 30_000 });
-    expect(cli("index", repo).stderr).toContain(`you marked ${path.join(repo, "private")} "no", and gstack can't leave one folder out of a repository`);
+    expect(cli("index", repo).stderr).toContain(`you marked ${path.join(repo, "private")} "no", and gstack can't leave it out of what it sends from ${repo}`);
     fs.mkdirSync(path.join(repo, "src"));
     expect(sendVerdict(path.join(repo, "src"), env)).toBe("ok");
-    expect(cli("consent", repo, "yes").stdout).toContain(`It replaces your "no" for ${path.join(repo, "private")}`);
+    expect(cli("consent", repo, "yes").stdout).toContain(`That includes ${path.join(repo, "private")}, which you had marked "no"`);
     for (const dir of [repo, path.join(repo, "private")]) expect(sendVerdict(dir, env)).toBe("ok");
     fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain", consents: { [home]: false, [repo]: true } }));
     expect(sendVerdict(path.join(repo, "private", "src"), env)).toBe("ok");
+  });
+
+  test("a no on a folder holds in every checkout of its repository", () => {
+    const [a, b] = [cloneOf("a"), cloneOf("b")];
+    for (const dir of [a, b]) fs.mkdirSync(path.join(dir, "private", "src"), { recursive: true });
+    fs.mkdirSync(path.join(b, "public"));
+    const store = (consents: Record<string, boolean>) => fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain", consents }));
+    store({ [path.join(a, "private")]: false, [b]: true });
+    expect(["", "private", "private/src", "public"].map((d) => sendVerdict(path.join(b, d), env))).toEqual(["unreadable", "kept_out", "kept_out", "ok"]);
+    store({ [path.join(a, "private")]: false, [b]: true, [path.join(b, "private", "src")]: true });
+    expect(["private", "private/src"].map((d) => sendVerdict(path.join(b, d), env))).toEqual(["kept_out", "ok"]);
+    setConsent(b, true, env);
+    expect(["", "private"].map((d) => sendVerdict(path.join(b, d), env))).toEqual(["ok", "ok"]);
+  });
+
+  test("a folder is not sent while another repository or a plain folder inside it is marked no", () => {
+    setProvider("gbrain", env);
+    const parent = cloneOf("parent"), child = cloneOf("parent/child", "https://example.invalid/acme/child.git");
+    const plain = path.join(home, "plain"), secret = path.join(plain, "secret");
+    fs.mkdirSync(secret, { recursive: true });
+    for (const [outer, inner] of [[parent, child], [plain, secret]]) {
+      setConsent(inner, false, env);
+      expect(sendVerdict(outer, env)).toBe("unreadable");
+      setConsent(outer, true, env);
+      setConsent(inner, false, env);
+      expect(sendVerdict(outer, env)).toBe("unreadable");
+      setConsent(outer, true, env);
+      expect(sendVerdict(outer, env)).toBe("ok");
+    }
+    expect(sendVerdict(child, env)).toBe("kept_out");
   });
 
   test("an older no whose folder is gone holds every unanswered repository back until the user settles it", () => {

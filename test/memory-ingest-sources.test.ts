@@ -141,11 +141,14 @@ describe("memory ingest: per-repository transcript sources (A4)", () => {
       env.FAKE_LIST = '{"sources":[]}';
       expect(run(["--bulk", "--include-unattributed"]).stderr).toContain(`gbrain did not list source ${own}`);
       delete env.FAKE_LIST;
-      seed(false);
-      env.FAKE_FEDERATE = own;
-      expect(run(["--bulk", "--include-unattributed"]).stderr).toContain(`gbrain sources unfederate ${own}`);
-      expect(Object.keys(fakeBrain().pages[own] ?? {})).toEqual([]);
-      delete env.FAKE_FEDERATE;
+      for (const nth of ["1", "2", "3"]) {
+        seed(false);
+        rmSync(brain.callLog, { force: true });
+        env.FAKE_SHARED_FROM = nth;
+        expect(run(["--bulk", "--include-unattributed"]).stderr, `shared before list ${nth}`).toContain(`gbrain sources unfederate ${own}`);
+        expect(Object.keys(fakeBrain().pages[own] ?? {})).toEqual([]);
+      }
+      delete env.FAKE_SHARED_FROM;
       seed(false);
       expect(run(["--bulk", "--include-unattributed"]).status).toBe(0);
       expect(Object.keys(fakeBrain().pages[own])).toHaveLength(1);

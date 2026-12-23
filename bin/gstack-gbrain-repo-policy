@@ -251,9 +251,9 @@ SAME_REPO='def plain: gsub(":"; "/") | gsub("/+"; "/") | sub("(?<host>(^|@)[^/@]
 # prints `invalid`, which every caller reads as a store it can't trust: DEFAULT means the entry is absent.
 tier_in() {
   jq -r --arg key "$(normalize "$2")" --arg name "$(repo_name "$2")" --arg default "$3" "$SAME_REPO"'
-    (if has($key) then .[$key] else $default end) as $own | [$own, (to_entries[] | select(same_repo) | .value)]
+    (if has($key) then .[$key] else $default end) as $own | [to_entries[] | select(.key == $key or same_repo) | .value]
     | if index("deny") then "deny"
-      elif any(.[]; . != "read-only" and . != "read-write" and . != "allow" and . != $default) then "invalid"
+      elif any(.[]; . != "read-only" and . != "read-write" and . != "allow") then "invalid"
       elif index("read-only") then "read-only" else $own end' "$1"
 }
 

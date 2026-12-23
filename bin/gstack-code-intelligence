@@ -159,7 +159,7 @@ function cmdConsent(rest: string[]): void {
     if (consented) inner = innerNoes(repoPath);
   } catch {} // setConsent says what Git could not answer
   setConsent(repoPath, consented);
-  out(consented ? `indexing consent recorded for ${repoPath}${inner.length > 0 ? `. It replaces your "no" for ${inner.join(", ")}` : ""}` : `indexing consent DENIED for ${repoPath} (recorded; its worktrees and other clones stay out too)`);
+  out(consented ? `indexing consent recorded for ${repoPath}${inner.length > 0 ? `. That includes ${inner.join(", ")}, which you had marked "no"` : ""}` : `indexing consent DENIED for ${repoPath} (recorded; its worktrees and other clones stay out too)`);
 }
 
 /**

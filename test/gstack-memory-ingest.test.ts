@@ -929,8 +929,8 @@ while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; do
 
     it("a saved page whose session is gone is not sent when a first policy appears while pages are scanned", () => {
       setConfig({ engine: "pglite", database_path: join(home, "brain") });
-      const stage = resume(`---\ntype: transcript\ngit_remote: example.com/saved\n---\n\n${PRIVATE}\n`);
-      attributed(source("another conversation"));
+      const stage = resume(`---\ntype: transcript\ngit_remote: example.com/remote\n---\n\n${PRIVATE}\n`);
+      attributed(source("another conversation in a clone with one origin URL"));
       const policy = join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy");
       writeFileSync(join(bin, "gitleaks"), `#!/bin/sh
 [ "$1" = version ] && { echo 8.30.1; exit 0; }

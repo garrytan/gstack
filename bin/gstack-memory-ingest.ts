@@ -924,7 +924,7 @@ const REMOTE_MEMO = new Map<string, string>();
 const REMOTE_UNKNOWN = new Set<string>();
 /** A page names one remote; a policy can hold any URL of its origin. */
 const ORIGIN_URLS = new Map<string, string[]>();
-const originsOf = (remote: string): string[] | undefined => ORIGIN_URLS.get(remote);
+const originsOf = (remote: string): string[] => ORIGIN_URLS.get(remote) ?? [];
 /** Remotes with an origin URL whose policy can't be read. */
 const POLICY_UNREADABLE = new Set<string>();
 
@@ -950,7 +950,7 @@ function resolveGitRemoteUncached(cwd: string): string {
     const urls = originUrls(cwd);
     const limited = urlsLimit(urls);
     const remote = canonicalizeRemote(limited?.url ?? urls[0] ?? "");
-    if (remote) ORIGIN_URLS.set(remote, [...new Set([...(originsOf(remote) ?? []), ...urls])]);
+    if (remote) ORIGIN_URLS.set(remote, [...new Set([...originsOf(remote), ...urls])]);
     if (limited?.limit === "error") POLICY_UNREADABLE.add(remote);
     return remote;
   } catch {
@@ -2372,6 +2372,8 @@ async function runGbrainImport(
 
 /** The brain this run chose its pages for. */
 let runBrain: BrainTrust | undefined;
+/** This run resumes saved pages that were not matched to its own sessions, because no repository policy was set. */
+let resumedUnmatched = false;
 
 function runGbrainImportOnce(
   stagingDir: string,
@@ -2417,13 +2419,19 @@ function runGbrainImportOnce(
         : ceiling,
     };
     // Asked again here: the walk and the secret scan can take minutes, and a policy or the brain can change meanwhile.
+    // Saved pages were matched to this run's sessions only if a policy was set when the run began.
     const policy = pagePolicy(originsOf);
-    if (stagedPages(stagingDir, (text) => policy(text) !== null || (!!runBrain && keptFromBrain(text, runBrain)))) {
+    if ((resumedUnmatched && hasRepoPolicyStore()) || stagedPages(stagingDir, (text) => policy(text) !== null || (!!runBrain && keptFromBrain(text, runBrain)))) {
       resolve({ status: 1, stdout: "", stderr: "nothing was sent: a repository policy changed during this run, or can't be read. Run it again", timedOut: false });
       return;
     }
     // The brain comes last, so nothing slow runs between this answer and the import.
     if (stagedPages(stagingDir, noRepository)) {
+      const shared = runBrain?.id !== "local" && sharedSource(sourceId ?? LEGACY_SOURCE_ID);
+      if (shared) {
+        resolve({ status: 1, stdout: "", stderr: `nothing was sent: ${shared}`, timedOut: false });
+        return;
+      }
       // The import gets the address checked here, even if the config changes before gbrain starts.
       const used = buildGbrainEnv({ baseEnv });
       const url = used.GBRAIN_DATABASE_URL?.trim() || used.DATABASE_URL?.trim();
@@ -2650,6 +2658,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   if (remoteHttpMode) return stageForRemoteBrain(args, toImport, state, base, t0);
 
   const enforceResumePolicy = resuming && hasRepoPolicyStore();
+  resumedUnmatched = resuming && !enforceResumePolicy;
   let resumed: PreStaged | undefined;
   if (resuming) {
     const r = verifyResumeDir(args, prep, resumeDir!, enforceResumePolicy);
@@ -2898,19 +2907,23 @@ interface SourceCatalog {
   bindings: Map<string, { owner_host_id?: string | null; local_path?: string | null; relative_path?: string; state?: string }>;
 }
 
+function gbrainJson(args: string[]): any {
+  const r = spawnGbrain(args, { timeout: 30_000 });
+  try {
+    return r.status === 0 ? JSON.parse(r.stdout || "null") : null;
+  } catch {
+    return null;
+  }
+}
+
+function listSources(): SourceCatalog["rows"] {
+  return new Map(parseSourcesList(gbrainJson(["sources", "list", "--json"])).filter((row) => typeof row.id === "string").map((row) => [row.id!, row as any]));
+}
+
 function readSourceCatalog(): SourceCatalog {
-  const json = (args: string[]): any => {
-    const r = spawnGbrain(args, { timeout: 30_000 });
-    try {
-      return r.status === 0 ? JSON.parse(r.stdout || "null") : null;
-    } catch {
-      return null;
-    }
-  };
-  const list = json(["sources", "list", "--json"]);
-  const rows = new Map(parseSourcesList(list).filter((row) => typeof row.id === "string").map((row) => [row.id!, row as any]));
+  const rows = listSources();
   // gbrain before 0.60 has no writer status: it is never managed.
-  const status = json(["sources", "writer", "status", "--json"]);
+  const status = gbrainJson(["sources", "writer", "status", "--json"]);
   const managed = status?.mode === "managed" || (status?.mode === undefined && status?.enabled === true);
   const bindings = new Map<string, any>((Array.isArray(status?.bindings) ? status.bindings : []).map((b: any) => [b.source_id, b]));
   return { rows, managed, hostId: status?.local_host_id ?? status?.host_id ?? null, bindings };
@@ -2959,7 +2972,7 @@ function prepareTranscriptCheckout(dir: string): string | null {
 }
 
 /** Why sessions with no repository must stay out of a gbrain source, or null. Only a source gbrain says no other search includes may get them. */
-function sharedSource(id: string, row: { federated?: boolean } | undefined): string | null {
+function sharedSource(id: string, row = listSources().get(id)): string | null {
   if (!row) return `gbrain did not list source ${id}, so gstack can't tell whether other people's searches include it. Check with: gbrain sources list`;
   return row.federated === false ? null : `gbrain source ${id} is included in searches of other sources, so other people may see it. Exclude it with: gbrain sources unfederate ${id}`;
 }
@@ -2979,7 +2992,7 @@ function admitTranscriptSource(
   const bound = bindTranscriptSource(state, id, repo, catalog);
   if ("why" in bound) return bound;
   // Asked again once it is bound: registering an existing source keeps its setting, and it can change during the run.
-  const why = sharedSource(id, readSourceCatalog().rows.get(id));
+  const why = sharedSource(id);
   return why ? { why } : bound;
 }
 

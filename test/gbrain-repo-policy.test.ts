@@ -456,9 +456,10 @@ describe('gstack-gbrain-sync code stage honors the repo policy (#2140 sync path)
     const legacy = path.join(tmpHome, 'legacy');
     fs.mkdirSync(legacy);
     const batch = (env: Record<string, string> = {}) => spawnSync(BIN, ['get', '--batch'], { input: 'https://github.com/acme/widget\n', encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_HOME: tmpHome, ...env } }).stdout.trim();
-    for (const value of [null, false, 'dany', 3, {}]) {
+    for (const value of [null, false, 'dany', 'none', 'unset', 3, {}]) {
       storeOf({ 'github.com/acme/widget': value } as any);
       expect(batch(), JSON.stringify(value)).toBe('invalid');
+      expect(policyCli(['get', 'https://github.com/acme/widget']).stdout.trim(), JSON.stringify(value)).toBe('invalid');
       storeOf({ 'github.com/acme/widget': 'read-write' });
       fs.writeFileSync(path.join(legacy, 'gbrain-repo-policy.json'), JSON.stringify({ 'github.com/acme/widget': value }));
       expect(batch({ GSTACK_TEST_LEGACY_ROOT: legacy }), JSON.stringify(value)).toBe('invalid');
