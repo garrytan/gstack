@@ -11,7 +11,6 @@ import { spawnSync } from './spawn-sync';
 import { baseMovedSince, docsChangeSince, hasDocsClaimSince, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince } from './ship-receipt-depth';
 import { DOC_SECRET_LINE } from './review-risk';
 import { readRuledNotes } from './ruled-notes';
-import { verifiedOutputsAt } from './ship-receipt-patch';
 import { BIN_DIR } from './script-invocation';
 import { isUnavailable, matchesAny } from './ship-policy';
 import { loadPolicyAt } from './ship-policy-at';
@@ -97,8 +96,7 @@ function hasDocSecretAddition(workdir: string, fromCommit: string, toCommit: str
  *   - exact tree match (with matching checkout root whenever expectedTree binds one), OR
  *   - clean working tree + resolvable base + reviewed commit on HEAD's first-parent history ahead
  *     of base + only behavior=0 pure base merge (byte-identical PR diff via ownChangeSince /
- *     baseMovedSince), generated files the pregate for `head` rebuilt byte for byte when the base merge
- *     is the only other change, release stamps (including valid post-review changelog_fragments entries when
+ *     baseMovedSince), release stamps (including valid post-review changelog_fragments entries when
  *     product_patch_id matches), and/or Step 14.5 plain-docs-only edits (docsChangeSince verdict
  *     === 'plain', excluding DOC_SECRET_LINE credential-printing doc edits, executable/symlink/shebang
  *     paths at either endpoint, bookkeeping tables, unavailable/invalid base policy, and non-stamp
@@ -137,11 +135,6 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   const mbFrom = gitOut(opts.workdir, ['merge-base', baseSha, fromCommit]);
   const mbHead = gitOut(opts.workdir, ['merge-base', baseSha, headSha]);
   const hasBaseMove = Boolean(mbFrom && mbHead && mbFrom !== mbHead);
-
-  const outputs = hasBaseMove ? verifiedOutputsAt(opts.workdir, opts.base, headTree, opts.env as NodeJS.ProcessEnv | undefined) : [];
-  const withOutputs = [...new Set([...moved.carried, ...outputs])];
-  const rest = outputs.length ? docsChangeSince(opts.workdir, fromCommit, headSha, opts.base, withOutputs) : null;
-  if (rest && !rest.paths.length && !rest.stamps.length) moved.carried = withOutputs;
 
   const checkPlainDocsGuards = (ownCommit: string, paths: readonly string[], stamps: readonly string[]): { ok: true } | { ok: false; reason: string; allowRuledFallback: boolean } => {
     const checkedPaths = [...new Set([...paths, ...stamps])];

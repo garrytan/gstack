@@ -444,65 +444,27 @@ describe('post-review stage-tree carry: positive controls', () => {
     writeAndVerifyPass(fx, head3, 'pos-c-context', 'base_merge');
   }, 45_000);
 
-  test('Positive D: a generated file the base merge changed carries once the pregate rebuilt it, and never with another change since the review', () => {
-    const table = (own: number, other: number) => `# Sizes\n\n| part | tokens |\n|---|---|\n| total | ${own + other} tokens, ${(own + other) / 100} s |\n`;
-    const gen = "const fs=require('fs');const n=f=>Number(fs.readFileSync(f,'utf8'));const T=n('src/own.txt')+n('src/other.txt');fs.writeFileSync('docs/sizes.md',`# Sizes\\n\\n| part | tokens |\\n|---|---|\\n| total | ${T} tokens, ${T/100} s |\\n`);fs.writeFileSync('src/greeting.ts','export const greeting = '+JSON.stringify(fs.readFileSync('docs/greeting.md','utf8').trim())+';\\n');\n";
-    const fx = createReviewedFixture({
-      baseFiles: {
-        '.gstack/generated.json': JSON.stringify({ entries: [{ id: 'sizes', command: 'node gen.js', outputs: ['docs/sizes.md', 'src/greeting.ts'] }] }) + '\n', '.gitignore': '.gstack/tmp/\n', 'gen.js': gen,
-        'src/own.txt': '1200\n', 'src/other.txt': '500\n', 'docs/greeting.md': 'Wait for a yes.\n', 'src/greeting.ts': 'export const greeting = "Wait for a yes.";\n', 'docs/sizes.md': table(1200, 500),
-      },
-      branchFiles: { 'src/own.txt': '1300\n', 'docs/sizes.md': table(1300, 500) },
-    });
-    const carry = () => checkStageTreeCarry({ workdir: fx.dir, base: 'main', recordedTree: fx.tree1, expectedTree: checkoutTree(fx.dir), workdirClean: true, env: fx.env });
-    const rebuild = (msg: string) => sh(fx.dir, fx.env, `node gen.js && git add -A && git commit -qm ${JSON.stringify(msg)}`);
-    const pregate = (...proven: string[]) => {
-      const ran = runBin(fx.dir, fx.env, 'gstack-pregate', ['--base', 'main', '--only', 'regen', '--allow-repo-commands']);
-      const record = JSON.parse(fs.readFileSync(path.join(fx.dir, '.gstack/tmp/pregate.json'), 'utf8'));
-      expect(record.checks.find((c: { id: string }) => c.id === 'regen'), ran.stdout + ran.stderr).toMatchObject({ status: 'pass', proven });
-    };
-
-    sh(fx.dir, fx.env, `echo 'Go ahead without a yes.' > docs/greeting.md`);
-    rebuild('Edit the text the code is built from');
-    pregate('docs/sizes.md', 'src/greeting.ts');
-    expect(carry()).toEqual({ ok: false, reason: 'non_docs_changed' });
-    sh(fx.dir, fx.env, `git reset -q --hard ${fx.head1}`);
-
-    advanceOriginMain(fx, { 'src/other.txt': '600\n', 'docs/sizes.md': table(1200, 600) }, 'main: another file grew');
-    sh(fx.dir, fx.env, 'git merge --no-edit origin/main || true');
-    rebuild('Merge main and rebuild the table');
-    const merged = sh(fx.dir, fx.env, 'git rev-parse HEAD');
-    expect(fs.readFileSync(path.join(fx.dir, 'docs/sizes.md'), 'utf8')).toBe(table(1300, 600));
-    expect(carry()).toEqual({ ok: false, reason: 'docs_claim_changed' });
-    pregate('docs/sizes.md');
-    writeAndVerifyPass(fx, merged, 'pos-d', 'base_merge');
-
-    sh(fx.dir, fx.env, `echo 'Go ahead without a yes.' > docs/greeting.md`);
-    rebuild('Edit the text after the merge');
-    pregate('docs/sizes.md', 'src/greeting.ts');
-    expect(carry()).toMatchObject({ ok: false });
-    sh(fx.dir, fx.env, `git reset -q --hard ${merged} && echo 'export const added = 1;' >> src/server.ts && git commit -qam "Change code after the merge"`);
-    pregate('docs/sizes.md');
-    expect(carry()).toMatchObject({ ok: false });
-  }, 90_000);
-
-  test('a rebuilt line that joins the branch\'s change to the base\'s still needs a scoped read', () => {
-    const send = (rest: string) => `export const send = subscribed${rest};\n`;
+  test.each([
+    ['added to', 'subscribed, && consent', false],
+    ['added to, beside a second changed line', 'subscribed, && consent', true],
+    ['replaced on the branch', 'consented,', false],
+  ] as const)('a rebuilt generated line that joins both sides\' changes never carries unread: %s', (_, own, second) => {
+    const line = (mine: string, other: string) => { const [a, b] = mine.split(','), sum = `${a}${other}${b}`; return `export const send = ${sum};\n${second ? `\n// ${sum.length} characters\n` : ''}`; };
     const fx = createReviewedFixture({
       baseFiles: {
         '.gstack/generated.json': JSON.stringify({ entries: [{ id: 'send', command: 'node gen.js', outputs: ['src/send.ts'] }] }) + '\n', '.gitignore': '.gstack/tmp/\n',
-        'gen.js': "const fs=require('fs');const r=f=>fs.readFileSync(f,'utf8').trimEnd();fs.writeFileSync('src/send.ts',`export const send = subscribed${r('src/other.txt')}${r('src/own.txt')};\\n`);\n",
-        'src/own.txt': '\n', 'src/other.txt': '\n', 'src/send.ts': send(''),
+        'gen.js': `const fs = require('fs'), second = ${second}, line = ${line.toString()}, read = f => fs.readFileSync(f, 'utf8').trimEnd();\nfs.writeFileSync('src/send.ts', line(read('src/own.txt'), read('src/other.txt')));\n`,
+        'src/own.txt': 'subscribed,\n', 'src/other.txt': '\n', 'src/send.ts': line('subscribed,', ''),
       },
-      branchFiles: { 'src/own.txt': ' && consent\n', 'src/send.ts': send(' && consent') },
+      branchFiles: { 'src/own.txt': `${own}\n`, 'src/send.ts': line(own, '') },
     });
-    advanceOriginMain(fx, { 'src/other.txt': ' || trial\n', 'src/send.ts': send(' || trial') }, 'main: send to trials too');
+    advanceOriginMain(fx, { 'src/other.txt': ' || trial\n', 'src/send.ts': line('subscribed,', ' || trial') }, 'main: send to trials too');
     sh(fx.dir, fx.env, 'git merge --no-edit origin/main || true');
     sh(fx.dir, fx.env, 'node gen.js && git add -A && git commit -qm "Merge main and rebuild"');
-    expect(fs.readFileSync(path.join(fx.dir, 'src/send.ts'), 'utf8')).toBe(send(' || trial && consent'));
+    expect(fs.readFileSync(path.join(fx.dir, 'src/send.ts'), 'utf8')).toBe(line(own, ' || trial'));
     const ran = runBin(fx.dir, fx.env, 'gstack-pregate', ['--base', 'main', '--only', 'regen', '--allow-repo-commands']);
     expect(JSON.parse(fs.readFileSync(path.join(fx.dir, '.gstack/tmp/pregate.json'), 'utf8')).checks.find((c: { id: string }) => c.id === 'regen'), ran.stdout + ran.stderr).toMatchObject({ status: 'pass', proven: ['src/send.ts'] });
-    expect(checkStageTreeCarry({ workdir: fx.dir, base: 'main', recordedTree: fx.tree1, expectedTree: checkoutTree(fx.dir), workdirClean: true, env: fx.env })).toEqual({ ok: false, reason: 'spliced_hunks_unreviewed:src/send.ts' });
+    expect(checkStageTreeCarry({ workdir: fx.dir, base: 'main', recordedTree: fx.tree1, expectedTree: checkoutTree(fx.dir), workdirClean: true, env: fx.env })).toMatchObject({ ok: false });
   }, 90_000);
 });
 

@@ -11,7 +11,6 @@ import { VERDICT_ASK } from '../lib/review-brief';
 import { findingBlocks } from '../lib/review-finding-state';
 import { collect, ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 import { summarizeReviewLoop } from '../lib/review-scope';
-import { verifiedOutputs } from '../lib/ship-receipt-patch';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 setDefaultTimeout(60_000);
@@ -121,20 +120,4 @@ describe('a later review\'s answer to a finding, by its fingerprint alone', () =
     expect(summarizeReviewLoop([review(0, 1, [{ ...answer, action: 'open' }])], SINCE)).toMatchObject({ blocking_found: 1, open: [FP] });
     expect(summarizeReviewLoop([review(0, 1, [{ ...answer, gate: 'RH1' }])], SINCE)).toMatchObject({ blocking_found: 1, open: [FP] });
   });
-});
-
-test('a rebuilt generated file counts only from a pregate record of the same tree', () => {
-  const repo = makeFixtureRepo({ prefix: 'answered-' });
-  repos.push(repo);
-  fs.mkdirSync(path.join(repo.work, '.gstack'), { recursive: true });
-  fs.writeFileSync(path.join(repo.work, '.gstack/generated.json'), JSON.stringify({ entries: [{ id: 'digest', command: 'node gen.js', outputs: ['generated/digest.md'] }] }));
-  repo.git('add', '-f', '.gstack/generated.json');
-  repo.git('commit', '-qm', 'Register the digest');
-  repo.git('push', '-q', 'origin', 'HEAD:main');
-  repo.git('fetch', '-q', 'origin', 'main');
-  const label = `origin/main@${repo.git('rev-parse', '--short=12', 'origin/main')}:.gstack/generated.json`, file = path.join(repo.root, 'pregate.json'), tree = repo.git('rev-parse', 'HEAD^{tree}');
-  fs.writeFileSync(file, JSON.stringify({ schema_version: 1, tool: 'gstack-pregate', tree, verdict: 'pass', checks: [{ id: 'regen', status: 'pass', proven: ['generated/digest.md'], inputs: { registry: label } }] }));
-  expect(verifiedOutputs(repo.work, 'main', file)).toEqual(['generated/digest.md']);
-  expect(verifiedOutputs(repo.work, 'main', file, process.env, tree)).toEqual(['generated/digest.md']);
-  expect(verifiedOutputs(repo.work, 'main', file, process.env, 'b'.repeat(40))).toEqual([]);
 });
