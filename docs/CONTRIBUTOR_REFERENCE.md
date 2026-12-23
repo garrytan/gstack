@@ -130,7 +130,9 @@ determined leaker (a CHANGELOG line that does would fail a hostile screenshotter
   shapes (Stripe `pk_live_`, Google `AIza`, JWT, env `*_KEY=`) sit at MEDIUM.
 - **CLI:** `bin/gstack-redact` (exit 0 clean / 2 MEDIUM / 3 HIGH; `--json`,
   `--auto-redact`, `--repo-visibility`, `--from-file`). `bin/gstack-redact-prepush`
-  is the opt-in git hook.
+  is the opt-in git hook. It and `gstack-ship-release push` also scan the
+  messages of the commits being pushed (`lib/commit-message-scan.ts`): a
+  credential, HIGH or MEDIUM, refuses, and other private data warns.
 - **Skill docs are generated** from `scripts/resolvers/redact-doc.ts`
   (`{{REDACT_INVOCATION_BLOCK:<sink>}}`) so /spec,
   /gstack-ship, /document-release, /document-generate never drift from the engine.

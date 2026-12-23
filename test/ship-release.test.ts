@@ -445,6 +445,42 @@ describe('push (Step 17)', () => {
     expect(listed.status, listed.stdout + listed.stderr).toBe(0);
     expect(lineOf(listed.stdout, 'BRANCH')).toContain('may hold private data (pii.phone.e164)');
   });
+
+  // Value: protects=a credential in a commit subject or body never reaches origin or the terminal, and the refusal names the commit and how to reword it; fails_when=the commit is pushed, its value is printed, or a tool's own trailer stops or warns on a normal push;
+  //   why_new=no diff scan reads commit messages; seam=git push against the fixture's bare origin; no_claim=annotated tag messages
+  test('a commit message holding a secret is refused until reworded; trailers push quietly and a phone-like number warns', () => {
+    const f = fx();
+    f.markPrompted();
+    const aws = 'AKIA' + '1234567890ABCDEF';
+    const google = 'AIza' + 'Sy1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'.slice(0, 35);
+    const branch = f.git('branch', '--show-current').stdout.trim();
+    const start = f.git('rev-parse', 'HEAD').stdout.trim();
+    const add = (file: string, message: string) => { f.write({ [file]: 'x\n' }); f.commit(message); return f.git('rev-parse', 'HEAD').stdout.trim(); };
+    const refused = (value: string, where: string, how: string) => {
+      const r = f.run(RELEASE, ['push', '--branch', branch]);
+      expect(r.status, r.stdout.replaceAll(value, '<secret>')).toBe(3);
+      expect(r.stdout.includes(value) || r.stderr.includes(value)).toBe(false);
+      expect(r.stdout).toContain(`a commit message holds a secret, and a pushed message is public: ${where}; ${how}`);
+      expect(lineOf(r.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
+      expect(f.git('ls-remote', '--heads', 'origin', `refs/heads/${branch}`).stdout).toBe('');
+    };
+    const subject = add('one.txt', `Use ${aws} for uploads`);
+    refused(aws, `${subject.slice(0, 12)} line 1 (aws.access_key)`, 'reword it with git commit --amend');
+    add('two.txt', 'A plain later commit');
+    refused(aws, `${subject.slice(0, 12)} line 1 (aws.access_key)`, `reword it with git rebase -i --rebase-merges ${subject.slice(0, 12)}^`);
+    f.git('reset', '-q', '--hard', start);
+    const body = add('three.txt', `Load the map\n\nThe key is ${google}`);
+    refused(google, `${body.slice(0, 12)} line 3 (google.api_key)`, 'reword it with git commit --amend');
+    f.git('reset', '-q', '--hard', start);
+    add('four.txt', ['Fix the upload', '', 'Review-Finding: bin/gstack-capy-session:208:cross-cutting', 'Claude-Session: https://claude.ai/code/session_01Wb6Wntntmwau19fSuSbuaL', 'Co-authored-by: Jane Roe <jane.roe@' + 'acmewidgets.io>'].join('\n'));
+    const quiet = f.run(RELEASE, ['push', '--branch', branch]);
+    expect(quiet.status, quiet.stdout + quiet.stderr).toBe(0);
+    expect(quiet.stdout).not.toContain('COMMITS:');
+    const numbered = add('five.txt', 'Rebuild 5272-5273-5274');
+    const warned = f.run(RELEASE, ['push', '--branch', branch]);
+    expect(warned.status, warned.stdout + warned.stderr).toBe(0);
+    expect(lineOf(warned.stdout, 'COMMITS')).toContain(`may hold private data, and a pushed message is public: ${numbered.slice(0, 12)} line 1 (pii.phone.e164)`);
+  });
 });
 
 describe('push: one stable PUSH line outside tools can match (GST-3053)', () => {

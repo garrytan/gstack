@@ -100,6 +100,25 @@ afterEach(() => {
 });
 
 describe("pre-push hook gating", () => {
+  test("a secret in a pushed commit message blocks and names the commit, an older pushed one does not, and private data warns", () => {
+    const google = "AIza" + "Sy1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8".slice(0, 35);
+    for (const [message, value, rule, line] of [[`Use ${FAKE_AWS_KEY}`, FAKE_AWS_KEY, "aws.access_key", 1], [`Load the map\n\nkey ${google}`, google, "google.api_key", 3]] as const) {
+      const base = git(["rev-parse", "HEAD"]);
+      const head = commit("note.txt", `${rule}\n`, message);
+      const { code, stderr } = runHook(`refs/heads/main ${head} refs/heads/main ${base}\n`);
+      expect(code).toBe(1);
+      expect(stderr).toContain(`a commit message holds a secret: ${head.slice(0, 12)} line ${line} (${rule})`);
+      expect(stderr).toContain("git commit --amend");
+      expect(stderr.includes(value)).toBe(false);
+      expect(runHook(`refs/heads/new ${head} refs/heads/new ${ZERO}\n`).code).toBe(1);
+    }
+    const pushed = git(["rev-parse", "HEAD"]);
+    const next = commit("note.txt", "clean\n", "Rebuild 5272-5273-5274");
+    const after = runHook(`refs/heads/main ${next} refs/heads/main ${pushed}\n`);
+    expect(after.code, after.stderr).toBe(0);
+    expect(after.stderr).toContain(`a commit message may hold private data: ${next.slice(0, 12)} line 1 (pii.phone.e164)`);
+  });
+
   test("HIGH credential in pushed diff blocks (exit 1)", () => {
     const base = git(["rev-parse", "HEAD"]);
     const head = commit("config.txt", "key " + FAKE_AWS_KEY + "\n", "add key");
