@@ -53,8 +53,9 @@ describe("env.kv: ordinary code is not a secret", () => {
 
   test("a dotted setting name under \"key\" in JSON passes (#5765)", () => {
     expectKv([
-      ['  "key": "readers.brief_note",', "policy/readers.json"],
-      ['  "key": "persistence.terminal_failures.window_days"', "test/goldens/doctor.json"],
+      ['{\n  "key": "readers.brief_note"\n}\n', "policy/readers.json"],
+      ['  "window_days": {\n    "key": "persistence.terminal_failures.window_days",\n    "value": 7\n  },\n', "test/goldens/doctor.json"],
+      ['  "spike": {\n    "enabled": true,\n    "key": "persistence.terminal_failures.spike_factor",\n    "value": 2.5,\n    "min": null\n  },\n', "test/goldens/doctor.json"],
     ], false);
   });
 });
@@ -157,14 +158,24 @@ describe("env.kv: a value in the same position still reports", () => {
     ], true);
   });
 
-  test("a dotted name under \"key\" that names a credential, whose value is on another line", () => {
+  test("a dotted name under \"key\" whose value is on another line, or is not in view", () => {
+    const pair = (name: string, value: string) => `{\n  "key": "${name}",\n  "value": ${value}\n}\n`;
     expectKv([
-      [`  "key": "mail.smtp_password",\n  "value": "${S}"`, "config/settings.json"],
-      [`  "key": "mail.smtp_password",\n  "value": "${SHORT}"`, "config/settings.json"],
-      [`  "value": "${S}",\n  "key": "integrations.openai_api_key"`, "config/settings.json"],
-      ['  "key": "github.access_token",', "config/settings.json"],
-      ['  "key": "stripe.webhook_signing",', "config/settings.json"],
-      ['  "key": "smtp_password.current",', "config/settings.json"],
+      [pair("mail.smtp_password", `"${S}"`), "config/settings.json"],
+      [pair("mail.smtp_pw", `"${SHORT}"`), "config/settings.json"],
+      [pair("db.connection_string", `"Server=db;User ID=app;Password=${S};"`), "config/settings.json"],
+      [pair("ops.access_code", "839201746501"), "config/settings.json"],
+      [pair("ops.access_code", "4821"), "config/settings.json"],
+      [pair("ops.access_code", `["${S}"]`), "config/settings.json"],
+      [pair("ops.access_code", `{ "raw": "${S}" }`), "config/settings.json"],
+      [pair("ops.access_code", `7 // ${SHORT}`), "config/settings.jsonc"],
+      [`{\n  "value": "${S}",\n  "key": "db.connection_string"\n}\n`, "config/settings.json"],
+      [`{\n  "value": { "raw": "${S}" },\n  "key": "db.connection_string"\n}\n`, "config/settings.json"],
+      [`{\n  "note": "a { b",\n  "code": "${S}",\n  "key": "db.connection_string"\n}\n`, "config/settings.json"],
+      [`{\n  "field": {\n    "key": "db.connection_string"\n  },\n  "value": "${S}"\n}\n`, "config/settings.json"],
+      [`{\n  "value": "${S}",\n  "field": {\n    "key": "db.connection_string"\n  }\n}\n`, "config/settings.json"],
+      ['  "key": "db.connection_string",\n', "config/settings.json"],
+      ['{\n  "key": "db.connection_string",\n', "config/settings.json"],
     ], true);
   });
 
