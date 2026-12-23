@@ -614,7 +614,7 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
 
 /**
  * The remote a push of `branch` goes to (branch.<branch>.pushRemote, then remote.pushDefault, then origin), so a fork contributor
- * publishes to the fork. Only a configured remote name passes (git remote get-url refuses the rest): git would read a name starting
+ * publishes to the fork. Only a configured remote name without a leading `-` passes: git would read a name starting
  * with `-` as an option, and `.` or a bare URL would skip the remote's own settings.
  */
 function pushRemote(cwd: string, branch: string): { name: string } | { error: string } {
@@ -624,7 +624,7 @@ function pushRemote(cwd: string, branch: string): { name: string } | { error: st
     if (read.status === 0) { name = read.stdout.trim(); break; }
     if (read.status !== 1) return { error: `git config --get ${key} failed (${firstLine(read.stderr)})` };
   }
-  if (git(cwd, ['remote', 'get-url', '--push', '--', name]).status !== 0) return { error: `the branch's push remote is not a configured remote name` };
+  if (name.startsWith('-') || git(cwd, ['remote', 'get-url', '--push', '--', name]).status !== 0) return { error: `the branch's push remote is not a configured remote name` };
   return { name };
 }
 

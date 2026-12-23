@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { resolveVisibility, sameRepository } from '../lib/sealed-guard';
+import { commitsMissingAt, resolveVisibility, sameRepository } from '../lib/sealed-guard';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const PREPUSH = path.join(ROOT, 'bin', 'gstack-redact-prepush');
@@ -297,6 +297,24 @@ describe('gstack-pregate sealed (the standalone preflight before any push or PR 
     expect(r.code, r.err).toBe(1);
   }, 60_000);
 
+  test('a push address that a read would rewrite to another repository counts as holding nothing', () => {
+    const s = scratch({}), bare = path.join(s.root, 'public.git'), full = path.join(s.root, 'private.git');
+    commit(s, { 'a.txt': 'a\n' });
+    sh(s.work, s.env, ['init', '-q', '--bare', bare]); sh(s.work, s.env, ['clone', '-q', '--bare', s.work, full]);
+    const missing = () => { const r = commitsMissingAt(s.work, sh(s.work, s.env, ['rev-parse', 'HEAD']), [bare], { ...process.env, ...s.env }); return 'commits' in r ? r.commits.length : r.error; };
+    expect(missing()).toBe(2);
+    sh(s.work, s.env, ['config', `url.${full}.insteadOf`, bare]);
+    expect(missing()).toBe(2);
+  }, 60_000);
+
+  test('with no origin, a private policy does not cover a different push address', () => {
+    const s = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) }), out = path.join(s.root, 'out.git');
+    commit(s, { 'runs/c1/transcript.jsonl': '{}\n' });
+    sh(s.work, s.env, ['init', '-q', '--bare', out]);
+    sh(s.work, s.env, ['remote', 'rename', 'origin', 'up']); sh(s.work, s.env, ['remote', 'set-url', '--push', 'up', out]);
+    expect(preflight(s, ['--remote', 'up']).out).toMatch(/^SEALED: refused /m);
+  }, 60_000);
+
   test('sameRepository: one repository in two forms, and near misses', () => {
     for (const [a, b, same] of [
       ['https://github.com/acme/evals', 'ssh://git@ssh.github.com:443/Acme/evals.git', true],
@@ -306,6 +324,7 @@ describe('gstack-pregate sealed (the standalone preflight before any push or PR 
       ['https://h:8443/a/e.git', 'https://h/a/e.git', false],
       ['git@h:/srv/e.git', 'git@h:srv/e.git', false],
       ['https://github.com/acme/evals', 'git@github-work:acme/evals.git', false],
+      ['https://git.example/scm/team/evals', 'https://git.example/team/evals', false],
     ] as Array<[string, string, boolean]>) expect(sameRepository(a, b), `${a} ${b}`).toBe(same);
   });
 

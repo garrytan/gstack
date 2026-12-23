@@ -193,11 +193,12 @@ export function publishedCommits(repoRoot: string, o: { localSha: string; remote
   return { commits: r.out.split('\n').filter(Boolean) };
 }
 
-/** Commits any of `urls` lacks, each asked for its own branches; one that cannot be read counts as holding nothing. */
+/** Commits any of `urls` lacks, each asked for its own branches; one that cannot be read, or that a url.*.insteadOf rule would swap for another repository when asked, counts as holding nothing. */
 export function commitsMissingAt(repoRoot: string, localSha: string, urls: string[], env?: NodeJS.ProcessEnv): { commits: string[] } | { error: string } {
   const missing = new Set<string>();
   for (const url of urls) {
-    const ls = askRemote(repoRoot, url, ['ls-remote', '--heads', '--', url], PULL_BUDGET_MS, 'push-head-read', 'the sealed guard reads the branch heads at each push URL, to check every commit one of them lacks', env);
+    const asked = git(repoRoot, ['ls-remote', '--get-url', '--', url]).out.trim() === url;
+    const ls = !asked ? { ok: false, out: '' } : askRemote(repoRoot, url, ['ls-remote', '--heads', '--', url], PULL_BUDGET_MS, 'push-head-read', 'the sealed guard reads the branch heads at each push URL, to check every commit one of them lacks', env);
     if (!ls.ok) process.stderr.write(`[sealed-guard] could not read the branches at ${remoteHost(url)}: every reachable commit counts as new there\n`);
     const shas = ls.ok ? ls.out.split('\n').map(l => l.split('\t')[0]!).filter(s => HEX.test(s)) : [];
     const here = shas.length ? git(repoRoot, ['cat-file', '--batch-check'], shas.join('\n') + '\n').out.split('\n').filter(l => l.split(' ')[1] === 'commit').map(l => l.split(' ')[0]!) : [];
@@ -291,12 +292,14 @@ export function githubSlug(url: string | null | undefined): string | null {
 /** An address whose user, port and path say nothing beyond host and repository. */
 const PLAIN_ADDRESS = /^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/git@)[^@/:]+\/(?!\/)|^git@[^/:]+:(?!\/)/i;
 
-/** Two addresses of one repository: equal, one GitHub repository, or its plain HTTPS and SSH forms. Anything less certain is another repository. */
+const SCM_PATH = /^https:\/\/[^/]+\/scm\//i;
+
+/** Two addresses of one repository: equal, one GitHub repository, or its plain HTTPS and SSH forms (canonicalRemote drops a leading scm/, so both must have it). Anything less certain is another repository. */
 export function sameRepository(a: string, b: string): boolean {
   if (a === b) return true;
   const [x, y] = [githubSlug(a), githubSlug(b)];
   if (x || y) return x?.toLowerCase() === y?.toLowerCase();
-  return PLAIN_ADDRESS.test(a) && PLAIN_ADDRESS.test(b) && canonicalRemote(a).canonical === canonicalRemote(b).canonical;
+  return PLAIN_ADDRESS.test(a) && PLAIN_ADDRESS.test(b) && SCM_PATH.test(a) === SCM_PATH.test(b) && canonicalRemote(a).canonical === canonicalRemote(b).canonical;
 }
 
 export interface VisibilityOptions { env?: NodeJS.ProcessEnv; gh?: (args: string[]) => { ok: boolean; out: string }; now?: number }

@@ -487,8 +487,8 @@ function cmdSealed(root: string, rest: string[], json: boolean): number {
   const baseRef = baseRemote ? `refs/remotes/${baseRemote}/${base}` : null;
   const self = baseRef && baseContainsHead(root, baseRef);
   if (self) { process.stderr.write(`${resultLine('gstack-pregate sealed', 'BASE_CONTAINS_HEAD', self)}; the policy would be the branch's own\n`); return EXIT.refused; }
-  const remoteUrl = gitOut(root, ['remote', 'get-url', remote]);
-  const pushUrls = gitOut(root, ['remote', 'get-url', '--push', '--all', remote])?.split('\n') ?? [];
+  const remoteUrl = gitOut(root, ['remote', 'get-url', '--', remote]);
+  const pushUrls = gitOut(root, ['remote', 'get-url', '--push', '--all', '--', remote])?.split('\n') ?? [];
   // The remote's tracking refs, the skips and the policy's visibility describe the fetch URL: worth nothing for a push URL that is another repository.
   const fetched = pushUrls.every(u => sameRepository(u, remoteUrl ?? ''));
   const origin = gitOut(root, ['remote', 'get-url', 'origin']);
@@ -497,7 +497,7 @@ function cmdSealed(root: string, rest: string[], json: boolean): number {
   const listed = range ? rangeCommits(root, range) : tracked || !pushUrls.length ? publishedCommits(root, { localSha: pushedSha, remoteName: remote }) : commitsMissingAt(root, pushedSha, pushUrls);
   const report = 'error' in listed
     ? sealedErrorReport(listed.error, remoteUrl ?? remote)
-    : evaluateSealed({ repoRoot: root, targets: [{ commits: listed.commits, pushedSha }], baseRef, baseLabel: `${baseRemote ?? remote}/${base}`, remoteUrl, pushUrls, otherRepo: !!origin && !pushUrls.every(u => sameRepository(u, origin)), target: pushUrls.join(', ') || remote, remoteName: remoteUrl ? remote : null, skip: sameRepo && !rest.includes('--no-skip') });
+    : evaluateSealed({ repoRoot: root, targets: [{ commits: listed.commits, pushedSha }], baseRef, baseLabel: `${baseRemote ?? remote}/${base}`, remoteUrl, pushUrls, otherRepo: !pushUrls.length || !pushUrls.every(u => sameRepository(u, origin ?? remoteUrl ?? '')), target: pushUrls.join(', ') || remote, remoteName: remoteUrl ? remote : null, skip: sameRepo && !rest.includes('--no-skip') });
   const blocks = report.status === 'refused' || report.status === 'error';
   if (json) { process.stdout.write(JSON.stringify({ ...report, ok: !blocks }) + '\n'); return blocks ? EXIT.fail : EXIT.ok; }
   process.stderr.write(renderSealed(report, 'gstack-pregate sealed'));

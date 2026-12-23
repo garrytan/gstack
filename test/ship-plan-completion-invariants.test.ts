@@ -306,7 +306,8 @@ test('push publishes to branch.<name>.pushRemote and leaves origin alone', () =>
     expect(git('ls-remote', '--heads', 'third', 'refs/heads/main')).toBe(main);
     expect(git('ls-remote', '--heads', 'third', 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD'));
     // A name git would read as an option, `.`, or a bare URL never reaches git as a remote.
-    for (const name of ['.', '--upload-pack=touch pwned', fork]) {
+    git('remote', 'add', '--', '-x', fork);
+    for (const name of ['.', '--upload-pack=touch pwned', '-x', fork]) {
       git('config', 'branch.feature.pushRemote', name);
       const refused = push();
       expect(refused.stdout).toContain("STOP: the branch's push remote is not a configured remote name");
