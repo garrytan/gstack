@@ -102,11 +102,12 @@ const projectOf = (dir: string): string => {
 /**
  * The reviews that ran only added readers (`pass --audit-only`) beside this branch's own, of code this repository holds: no round records them. When
  * its checkout is gone or names another remote, it may be another project's, so its findings stay open but none of its text is passed on.
+ * A folder of another user that can't be opened isn't one of ours.
  */
 const auditFolders = (dirs: readonly string[], cwd: string): ReviewFolder[] => [...new Set(dirs.map(d => path.dirname(d)))].filter(run => fs.existsSync(run)).flatMap(run => fs.readdirSync(run).map(n => path.join(run, n))).flatMap((out): ReviewFolder[] => {
   const file = path.join(out, 'pass-manifest.json');
   let text = '';
-  try { text = ifThere(() => fs.readFileSync(file, 'utf8'), ''); } catch (e) { return [{ out, tree: '', head: '', unread: (e as Error).message }]; }
+  try { text = ifThere(() => fs.readFileSync(file, 'utf8'), ''); } catch (e) { return fs.lstatSync(out).uid === (process.getuid?.() ?? 0) ? [{ out, tree: '', head: '', unread: (e as Error).message }] : []; }
   const m: Row = asObject(text), first = m.next === 'audit' ? m.readers?.[0] : undefined;
   const [tree = '', ...top] = String(first?.tree ?? '').split(' ');
   if (!tree || spawnSync('git', ['cat-file', '-e', `${tree}^{tree}`], { cwd, timeout: 15_000 }).status !== 0) return [];
@@ -147,7 +148,7 @@ export function unloggedFindings(folders: readonly ReviewFolder[], logs: readonl
   const names = (r: LoggedFinding, v: typeof reviews[number], id: string) => {
     const same = idOf(r) === `${v.pass}/${id}` ? reviews.filter(o => o.pass === v.pass) : idOf(r) === id ? reviews.filter(o => isOf(o, r) && o.found.some(b => b.id === id)) : [];
     const begun = same.filter(o => o.began <= r.at);
-    return (begun.findLast(o => isOf(o, r)) ?? begun.at(-1)) === v;
+    return (begun.findLast(o => o.tree === r.trees[1]) ?? begun.findLast(o => isOf(o, r)) ?? begun.at(-1)) === v;
   };
   const open = reviews.flatMap(v => v.found.flatMap(b => {
     const at = bare(b.locus ?? ''), id = idAt(v, b);

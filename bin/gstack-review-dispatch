@@ -1026,7 +1026,7 @@ function passStep(cmd: string): number {
         return EXIT.fail;
       }
     }
-    const r = markReader(m, flag('--reader') ?? '', flag('--state') as ReaderState, { path: flag('--path'), output: flag('--output'), error: flag('--error') });
+    const r = markReader(m, flag('--reader') ?? '', flag('--state') as ReaderState, { path: flag('--path'), output: flag('--output') && path.resolve(flag('--output')!), error: flag('--error') });
     writeManifest(file, m);
     process.stdout.write(readerLine(m, r) + '\n');
     return EXIT.ok;

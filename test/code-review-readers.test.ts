@@ -435,7 +435,7 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     test('blocks when its author logs a HIGH security finding as informational', () => {
       const f = fixture(change);
       f.review(1, { raw: { 'red-team': 'REVIEW_VERDICT: blocking=1\n\n[HIGH] worker.ts:1 — security: anyone can read private rows\n' }, loggedAs: { severity: 'INFORMATIONAL', category: 'security', fingerprint: 'worker.ts:1:security', action: 'noted', blocking: false, reason: 'few users' } });
-      held(f, ['worker.ts:1:security']);
+      held(f, ['run/p1/red-team#v1', 'worker.ts:1:run/p1/red-team#1']);
     }, 180_000);
   });
 

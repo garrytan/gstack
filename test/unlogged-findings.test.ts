@@ -90,6 +90,7 @@ test('two reviews in folders of the same name: a row counts only for the review 
   }
   const rerun = [{ pass: 'a/p1', red: critical('export.ts:4') }, { pass: 'b/p1', at: second, tree: T2, red: critical('worker.ts:1', 'crashes on empty input') }];
   expect(names(run(rerun, [{ timestamp: after, findings: [logged('p1/red-team#1')] }]))).toEqual(['worker.ts:1:b/p1/red-team#1']);
+  expect(names(run(rerun, [{ tree: T2, timestamp: after, review_binding: { start_wtree: T1 }, findings: [logged('p1/red-team#1')] }]))).toEqual(['worker.ts:1:b/p1/red-team#1']);
   const sameLine = [rerun[0]!, { ...rerun[1]!, red: critical('export.ts:4', 'crashes on empty input') }];
   expect(run(sameLine, [{ tree: T2, timestamp: after, review_binding: { start_wtree: T1 }, findings: [{ severity: 'CRITICAL', action: 'fixed', path: 'export.ts', line: 4 }] }])).toHaveLength(2);
   expect(names(run([{ pass: 'a/p1', red: critical('export.ts:4') }, { pass: 'b/p1', at: second }], [{ timestamp: after, findings: [other] }], dir => fs.rmSync(path.join(dir, 'b'), { recursive: true })))).toEqual(['export.ts:4:a/p1/red-team#1']);
@@ -134,6 +135,10 @@ test("a review folder that can't be opened holds an unreadable review, and a ret
   const out = (dir: string) => path.join(dir, 'p1', 'out');
   expect(run([{ pass: 'p1' }], [], dir => fs.symlinkSync(out(dir), out(dir), 'junction'))).toEqual(['p1/unreadable']);
   expect(run([{ pass: 'p1' }], [], dir => fs.symlinkSync(path.join(dir, 'aud'), path.join(dir, 'aud'), 'junction'))).toEqual(['aud/unreadable']);
+  if (process.getuid) {
+    const other = spyOn(process, 'getuid').mockReturnValue(process.getuid() + 1);
+    try { expect(run([{ pass: 'p1' }], [], dir => fs.symlinkSync(path.join(dir, 'aud'), path.join(dir, 'aud'), 'junction'))).toEqual([]); } finally { other.mockRestore(); }
+  }
   const retried = (answer: string) => run([{ pass: 'p1' }], [], dir => {
     const ledger = path.join(dir, 'p1', 'review-ledger.jsonl');
     fs.mkdirSync(out(dir));
@@ -212,6 +217,17 @@ test('two findings logged as notes under one fingerprint stay two, and a later r
   expect(run(two, [row({}, {}), row(low, {})])).toEqual(['export.ts:4:data']);
   expect(run([{ pass: 'p1', red: critical('export.ts:4') }], [{ findings: [logged('p1/red-team#1')] }, { findings: [logged('', { ...low, ledger_id: undefined })] }])).toEqual(['export.ts:4:data']);
 });
+
+test('an added reply collected by a relative path is read from any folder', () => {
+  expect(run([{ pass: 'p1', added: 'REVIEW_VERDICT: blocking=0\n' }], [], dir => {
+    const manifest = path.join(dir, 'p1', 'pass-manifest.json');
+    fs.rmSync(path.join(dir, 'p1', 'old.md'));
+    fs.writeFileSync(manifest, JSON.stringify({ version: 1, pass: 'p1', next: 'full', readers: [{ reader: 'audit/old', stage: 'first', title: 'old', prompt_file: 'x', state: 'created', tree: `${T1} ${REPO}` }] }));
+    fs.writeFileSync(path.join(dir, 'result.md'), `REVIEWED_TREE: ${T1} ${REPO}\n${critical('export.ts:4')}`);
+    const r = spawnSync(process.execPath, [path.resolve(import.meta.dir, '../bin/gstack-review-dispatch'), 'mark', '--manifest', manifest, '--reader', 'audit/old', '--state', 'collected', '--output', 'result.md'], { cwd: dir, encoding: 'utf8', timeout: 30_000 });
+    expect(r.status, r.stderr).toBe(0);
+  })).toEqual(['export.ts:4:p1/audit/old#1']);
+}, 40_000);
 
 test('two runs whose folders end in the same names keep their findings apart', () => {
   const at = ['one', 'two'].map(name => path.join(root, name, 'run', 'p1')), log = path.join(root, 'same-names.jsonl');
