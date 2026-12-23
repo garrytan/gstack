@@ -956,7 +956,8 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       elsewhere(later, () => p.refusesToLand('does not say which reviews ran'), row => !row.critical);
       rule(later, 'worker.ts:1:logic');
       p.refusesToLand('run /gstack-ship again on the machine where the reviews ran');
-      expect(written(later, p, '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}').reviews).toHaveLength(4);
+      reviewed(later, { pass: 2 });
+      expect(written(later, p, '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}').reviews).toHaveLength(5);
       p.verify();
     }, 240_000);
 
@@ -1171,7 +1172,8 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
           expect(text).toContain(said);
           expect(text).not.toMatch(/passes=|blocking_found=/);
         }
-        fs.writeFileSync(p.body, renderReceiptBlock({ ...earlier, reviews: [] }));
+        const { review_loop: _, ...uncounted } = earlier;
+        fs.writeFileSync(p.body, renderReceiptBlock({ ...uncounted, reviews: [] }));
         p.refusesToLand('no review of this change is on record');
       });
     }, 240_000);
@@ -1363,7 +1365,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const before = fs.readFileSync(f.log);
       partial(later, { pass: 2, completed: false, converged: false });
       claim(later.head, later.head);
-      q.refusesToLand('worker.ts:1:logic');
+      q.refusesToLand('was logged as not completed');
       partial(later, { pass: 2 });
       claim(later.head, later.head);
       q.refusesToLand('worker.ts:1:logic');
