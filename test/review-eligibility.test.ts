@@ -373,6 +373,17 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     }
   }, 240_000);
 
+  test('an outside voice saved under a wrong number in an earlier round does not refuse the next one', () => {
+    const f = fixture();
+    dispatch(f, 0, 'p1', {}, 'p2-voices');
+    fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 2;\n');
+    f.repo.git('commit', '-qam', 'fix');
+    f.repo.git('push', '-q', 'origin', branch);
+    dispatch({ ...f, head: f.repo.git('rev-parse', 'HEAD'), tree: f.repo.git('rev-parse', 'HEAD^{tree}') }, 0, 'p3', { pass: 3 });
+    const read = f.summarize();
+    expect(read.status, read.err).toBe(0);
+  }, 240_000);
+
   test('four omitted judged blockers stop both post-review release commands and receipt write despite a completed voice', () => {
     const f = fixture();
     dispatch(f, 4);
@@ -611,11 +622,25 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const counted = p.text();
       expect(rewrite(f, p).status).toBe(0);
       p.verify();
-      const later = moved(f), after = pipeline(later);
-      fs.writeFileSync(after.body, counted);
-      const unread = rewrite(later, after);
-      expect(unread.status, unread.out).toBe(3);
-      expect(unread.err).toContain('this machine has no finished one of that code on record');
+      const unread = (at: Fixture, body = counted) => {
+        const after = pipeline(at);
+        fs.writeFileSync(after.body, body);
+        const r = rewrite(at, after);
+        expect(r.status, r.out).toBe(3);
+        expect(r.err).toContain('this machine has no finished one of that code on record');
+      };
+      f.repo.git('checkout', '-qb', 'stack', 'main');
+      const stacked = moved(f, 'stacked.ts');
+      f.repo.git('push', '-q', 'origin', 'stack');
+      f.repo.git('checkout', '-q', branch);
+      f.repo.git('merge', '-q', '--no-edit', 'stack');
+      f.repo.git('push', '-q', 'origin', branch);
+      const at = () => ({ ...stacked, head: f.repo.git('rev-parse', 'HEAD'), tree: f.repo.git('rev-parse', 'HEAD^{tree}') });
+      unread(at(), renderReceiptBlock({ ...extractReceipt(counted).receipt!, base: 'stack' }));
+      log('review', { ...pass, status: 'issues_found', completed: false, converged: false, issues_found: 1, findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }] })(at());
+      f.repo.git('commit', '-q', '--allow-empty', '-m', 'same code');
+      f.repo.git('push', '-q', 'origin', branch);
+      unread(at());
     }, 180_000);
 
     test('a docs-only change with no reviews lands on a machine with no log, and its receipt says none ran', () => {

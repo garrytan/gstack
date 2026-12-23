@@ -3372,13 +3372,13 @@ export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRound
  * Why `write` cannot replace a receipt the pull request already carries: that one shows reviews this machine does not hold. One complete
  * clean review of the exact commit here answers it, so a change is not stuck when the machine that reviewed it is gone.
  */
-export function earlierReceiptReviewsMissing(cwd: string, summary: BranchRoundSummary | null, body: string, head: string, env: Env): string | undefined {
+export function earlierReceiptReviewsMissing(cwd: string, base: string, summary: BranchRoundSummary | null, body: string, head: string, env: Env): string | undefined {
   const earlier = extractReceipt(body).receipt, at = head.toLowerCase();
   if (!earlier || isNotReviewed(earlier)) return;
   if (summary?.evidence.valid && summary.evidence.head.toLowerCase() === at
     && summary.records.some(r => r.head.toLowerCase() === at && r.status === 'clean' && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env))) return;
   if (earlier.reviews) return unheldReviews(summary, earlier);
-  const readHere = summary?.records.some(r => (r.head.toLowerCase() === at || !codeChangedSince(cwd, earlier.base, r.head, at)) && /^(?:clean|issues_found)$/.test(r.status ?? '') && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env));
+  const readHere = summary?.records.some(r => (r.head.toLowerCase() === at || !codeChangedSince(cwd, base, r.head, at)) && completedReview(r) && isFullSupersedingRound(r) && isAuthoritativeForChannel(r, env));
   return readHere || claimedReviews(earlier) <= reviewRecordIds(summary).length ? undefined : 'the pull request\'s receipt shows a review and this machine has no finished one of that code on record, so a finding it left open cannot be ruled out';
 }
 

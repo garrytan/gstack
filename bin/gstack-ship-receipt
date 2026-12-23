@@ -678,7 +678,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       }
     }
     carriedBodies = [bodyFile && fs.existsSync(bodyFile) ? fs.readFileSync(bodyFile, 'utf8') : '', liveBody];
-    const recordsGap = carriedBodies.map(b => earlierReceiptReviewsMissing(repoRoot, preWriteBranch, b, at, process.env)).find(Boolean);
+    const recordsGap = carriedBodies.map(b => earlierReceiptReviewsMissing(repoRoot, base, preWriteBranch, b, at, process.env)).find(Boolean);
     if (recordsGap) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'REVIEW_RECORDS_MISSING', `${recordsGap}; nothing written`) + '\n'); return EXIT.refused; }
     const stopCheckBase = {
       ...(liveBranchForStop ? { branch: liveBranchForStop } : {}),
