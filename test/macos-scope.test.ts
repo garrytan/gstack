@@ -156,9 +156,9 @@ describe('bin/gstack-macos-scope', () => {
 
 describe('the real macOS lane', () => {
   const lane = discoverLanes(ROOT, 'linux').find(l => l.id === MACOS_LANE)!;
-  test('names its 18 test files, all tracked', () => {
+  test('names its 19 test files, all tracked', () => {
     expect(lane.tier).toBe('platform');
-    expect(lane.testFiles).toHaveLength(18);
+    expect(lane.testFiles).toHaveLength(19);
     for (const f of lane.testFiles) expect([f, fs.existsSync(path.join(ROOT, f))]).toEqual([f, true]);
   });
   test('reaches every test file, the job\'s entry points, the helpers the tests import and the bins and libraries they drive', () => {
