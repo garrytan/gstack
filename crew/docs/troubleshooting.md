@@ -2343,7 +2343,10 @@ the full commit sha (a shortened one is ignored and named on stderr). A private
 destination sets `"visibility": "private"` under `sealed` in the base branch's
 `.gstack/pregate.json`. That setting covers origin's repository only: a push to
 another repository, such as a fork, is judged by that repository's own
-visibility. Capy's pull-request tool may not run local hooks, so
+visibility. Plain HTTPS and SSH addresses of one repository match, but an SSH
+host alias does not match either: if origin's fetch and push addresses differ
+that way, set both to the same form or the setting is ignored. Capy's
+pull-request tool may not run local hooks, so
 run `gstack-pregate sealed` yourself before any push or PR creation.
 
 **`could not read the published commits: git diff-tree -p failed (<why>)`.**
@@ -2822,7 +2825,8 @@ origin cannot be reached, from its local stable ref and release tags.
 **Meaning.** `gstack-ship-release push` stopped before `git push` ran and
 ended with `PUSH: failed reason=PUSH_REFUSED`: an unattended session (`GSTACK_SESSION_KIND=unattended`), a usage error, HEAD on another
 branch than Step 1 saved, the unanswered one-time pre-push offer, open gate
-findings on a ready PR, sealed output, the early secrets scan, the pre-push
+findings on a ready PR (on GitLab, also when the branch goes to a remote other
+than origin, where the merge-request lookup cannot see it), sealed output, the early secrets scan, the pre-push
 guards, a secret in the branch name or a commit message, or an invalid
 `.gstack/plain-titles.json`. Nothing was
 pushed. [The push line](../../docs/unattended.md#push-line).
