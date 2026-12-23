@@ -213,11 +213,14 @@ interface ServerState {
 }
 
 // ─── State File ────────────────────────────────────────────────
+/** A port that isn't a whole number means no daemon; a pid that isn't a positive whole number means it isn't running. */
 function readState(): ServerState | null {
   assertTrustedRelocatedStateFile(config);
   try {
-    const data = fs.readFileSync(config.stateFile, 'utf-8');
-    return JSON.parse(data);
+    const state = JSON.parse(fs.readFileSync(config.stateFile, 'utf-8'));
+    if (!Number.isInteger(state?.port) || state.port < 0 || state.port > 65535) return null;
+    if (!Number.isSafeInteger(state.pid) || state.pid <= 0) delete state.pid;
+    return state;
   } catch {
     return null;
   }

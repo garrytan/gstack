@@ -145,6 +145,9 @@ unattended, the verdict and its evidence are the handoff and nothing is pushed, 
 
 ## Step 4 (MODERNIZE only): Rebase and prove intent survived
 
+This step puts the PR's files in this folder and runs its tests. Whether to trust
+its author is the user's call, as with any code they open.
+
 ```bash
 git switch -C "modernize/$HEAD_BRANCH" "$HEAD_REF"
 OLD_HEAD=$(git rev-parse HEAD)
