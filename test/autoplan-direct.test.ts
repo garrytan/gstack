@@ -399,13 +399,27 @@ describe('one model from another family reads the whole plan once', () => {
     expect(bin('gstack-artifact', ['validate', path.join(out, 'run.json')]).status).toBe(0);
   }, 30_000);
 
+  // Value: protects=an accepted change to any section the reader saw finishes the run; fails_when=only an Implementation plan edit counts, or no edit does; seam=answer -> revise --incorporates
+  test('an accepted change outside the Implementation plan settles; an unchanged plan does not', () => {
+    const whole = directPlan().replace('\n## Implementation plan', '\n## Big decisions\n\nRetries are free.\n\n## Implementation plan');
+    const { out, file } = read('outside-plan', [{ ...HIGH, title: 'Retries are not free' }], whole);
+    expect(run(['answer', '--out', out, '--gate-rev', '1', '--reply', 'rec', '--by', 'human'], ROOT).status).toBe(0);
+    const revise = () => run(['revise', '--out', out, '--plan', file, '--incorporates', 'd1'], ROOT);
+    const same = revise();
+    expect([same.status, same.stderr.includes('(PLAN_AMEND_PENDING)')], same.stderr).toEqual([3, true]);
+    fs.writeFileSync(file, whole.replace('Retries are free.', 'Each retry is billed.'));
+    const done = revise();
+    expect(done.status, done.stderr).toBe(0);
+    expect(readRun(out).status).toBe('complete');
+  }, 60_000);
+
   describe('run does it in one command', () => {
-    const go = async (name: string, reply: (prompt: string) => Response, vars: Record<string, string> = {}) => {
+    const go = async (name: string, reply: (prompt: string) => Response, vars: Record<string, string> = {}, more: string[] = []) => {
       const seen: any[] = [];
       const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) { const body = await req.json() as any; seen.push(body); return reply(body.messages[0].content); } });
       try {
         const out = path.join(TMP, name, 'run');
-        const p = Bun.spawn(['bun', path.join(ROOT, 'bin', 'gstack-autoplan'), 'run', '--out', out, '--plan', plan(name), '--native-model', AUTHOR, '--runner', 'api'],
+        const p = Bun.spawn(['bun', path.join(ROOT, 'bin', 'gstack-autoplan'), 'run', '--out', out, '--plan', plan(name), '--native-model', AUTHOR, '--runner', 'api', ...more],
           { cwd: ROOT, env: env({ ...OFF_CAPY, OPENAI_API_KEY: 'sk-test', OPENAI_BASE_URL: `http://127.0.0.1:${server.port}/v1`, GSTACK_CODEX_MODEL: TOP_OPENAI, GSTACK_STATE_ROOT: path.join(TMP, 'state'), ...vars }), stdout: 'pipe', stderr: 'pipe' });
         const [stdout, stderr, status] = [await new Response(p.stdout).text(), await new Response(p.stderr).text(), await p.exited];
         expect(status, stderr).toBe(0);
@@ -428,6 +442,8 @@ describe('one model from another family reads the whole plan once', () => {
       const none = await go('run-none', () => new Response(''), { OPENAI_API_KEY: '' });
       expect(none.seen).toEqual([]);
       expect(none.said).toContain('No other model read this plan: no model from another family is set up here (OPENAI_API_KEY is not set).');
+      const capped = await go('run-none-capped', () => new Response(''), { OPENAI_API_KEY: '' }, ['--spend-cap', '1']);
+      expect(capped.said).toContain('No other model read this plan: no model from another family is set up here');
     }, 60_000);
   });
 

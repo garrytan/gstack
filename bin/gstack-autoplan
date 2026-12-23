@@ -520,7 +520,7 @@ async function doRun(out: string, rest: string[], json: boolean): Promise<number
   // An api call reserves its worst case (prompt bytes / 3 input tokens plus the output limit it is sent) and settles at its usage.
   const price = (voice: Voice, promptFile: string) => {
     if (voice === 'seat-2' && !seat2Model) return 0;
-    if (voice !== 'native' && isOffline(process.env)) return 0;
+    if (voice !== 'native' && (noModel || isOffline(process.env))) return 0;
     const resolved = expandModelAlias(modelOf(voice));
     const row = isApi(voice) ? pricingRow(resolved) : undefined;
     return row ? +((fs.statSync(promptFile).size / 3 * row.input_per_mtok + (maxTokens ?? DEFAULT_MAX_TOKENS) * row.output_per_mtok) / 1e6).toFixed(6) : undefined;

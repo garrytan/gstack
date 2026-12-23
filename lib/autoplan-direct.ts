@@ -86,7 +86,7 @@ function answerLines(plan: string): string[] {
   const record = sectionHeadings(wrapBare(plan)).find(h => h.name === 'Review record');
   return record ? wrapBare(plan).slice(record.start).split('\n').filter(l => ANSWER_LINE.test(l)).map(l => l.trim()) : [];
 }
-const planPartSha = (plan: string): string => createHash('sha256').update(planPart(plan)).digest('hex');
+export const planPartSha = (plan: string): string => createHash('sha256').update(planPart(plan)).digest('hex');
 
 /** What the reader raised, with the author's answers. `fixed` counts only when the plan changed since the read. */
 export function readerPoints(state: RunState): ReaderPoint[] {

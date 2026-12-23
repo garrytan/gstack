@@ -29,7 +29,7 @@ import { carryLines, keepPlanFile, voidPendingCheck } from './autoplan-carry';
 import { atCap, OWNER_RECS_AT_CAP, ownerTookRecs, pendingDeltas, roundCap, roundOf, unreviewedLine, unreviewedRevisions } from './autoplan-budget';
 import { isGstackActor, OWNER_REF, OWNER_REF_SHAPE } from './ruled-notes';
 import { diffStat, earlierRows, lineDiff } from './autoplan-confirm';
-import { readDisclosures } from './autoplan-direct';
+import { planPartSha, readDisclosures } from './autoplan-direct';
 import { SETTLEABLE_CHANGES } from './autoplan-reconcile';
 import { sectionHeadings } from '../bin/gstack-autoplan-snapshot';
 import { normalizeRevision, reviewHash, scaffold } from './autoplan-plan-text';
@@ -179,13 +179,15 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   const { text, added: scaffoldedHeading } = revisionText(state, file);
   let newHash: string;
   try { newHash = reviewHash(text); } catch (e: any) { throw new RunError('PLAN_SECTIONS_INVALID', `${file}: ${e.message}`, 3); }
-  const oldHash = reviewHash(fs.readFileSync(state.active_plan, 'utf8'));
+  const active = fs.readFileSync(state.active_plan, 'utf8');
+  const oldHash = reviewHash(active);
   if (state.direct) readDisclosures(text, file);
-  // A direct run's plan can already hold the change: the author folded the reader's fix in before the owner answered.
-  const readHash = !state.direct ? undefined : state.phases.plan?.snapshot_plan_sha256 ?? state.phases.harm?.snapshot_plan_sha256;
-  const editedSinceRead = !!readHash && readHash !== oldHash;
-  if (incorporates.length && newHash === oldHash && !editedSinceRead) {
-    throw new RunError('PLAN_AMEND_PENDING', `the Implementation plan did not change (${oldHash.slice(0, 12)}); incorporating ${incorporates.join(', ')} needs the edit in ${file}`, 3);
+  // A direct run's change can sit in any section the reader saw, and the plan can already hold it: the author folded the fix in before the owner answered.
+  const read = state.phases.plan?.snapshot, harmRead = state.phases.harm?.snapshot_plan_sha256;
+  const edited = !state.direct ? newHash !== oldHash
+    : planPartSha(text) !== planPartSha(active) || (read ? read !== planPartSha(active) : !!harmRead && harmRead !== oldHash);
+  if (incorporates.length && !edited) {
+    throw new RunError('PLAN_AMEND_PENDING', `the ${state.direct ? 'plan' : 'Implementation plan'} did not change (${oldHash.slice(0, 12)}); incorporating ${incorporates.join(', ')} needs the edit in ${file}`, 3);
   }
   if (settle.length && newHash !== oldHash && !incorporates.length) throw new RunError('AMENDMENT_NOT_SETTLEABLE', `the revised plan changes the Implementation plan (${oldHash.slice(0, 12)} -> ${newHash.slice(0, 12)}) and incorporates nothing; incorporate ${settle.join(', ')} instead of settling`, 3);
   const evidence = settle.length ? settleEvidence(state, settle, newHash) : undefined;
