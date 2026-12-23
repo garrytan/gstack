@@ -146,9 +146,9 @@ describe('Pass-1 security ordering (zero-loss replay)', () => {
     }
   }, 300_000);
 
-  // Value: protects=a clean Pass 1 on a money change plans no more readers, and a fix to the money path gets the red team on the fix
+  // Value: protects=a clean Pass 1 on a money change plans no more readers, and a fix to the money path gets both readers on the fix
   //   range; fails_when=an unchanged patch is read again, or an edited money path is not; seam=gstack-review-plan + gstack-review-dispatch pass
-  test.skipIf(!POSIX)('Pass 2 reads nothing when the money change is unchanged and sends the red team after a money-path edit', () => {
+  test.skipIf(!POSIX)('Pass 2 reads nothing when the money change is unchanged and sends both readers after a money-path edit', () => {
     const { dir, env } = repo();
     cleanups.push(dir);
     sh(dir, env, "printf 'export const spendCapUsd = 25;\n' > src/billing.ts && git add -A && git commit -qm money-v1");
@@ -161,7 +161,7 @@ describe('Pass-1 security ordering (zero-loss replay)', () => {
     const p2 = bin(dir, env, ['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2-money', '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--range-base', h1, '--gate-tagged', '0']);
     expect(p2.status, p2.stdout + p2.stderr).toBe(0);
     const m2 = JSON.parse(fs.readFileSync(path.join(p2Out, 'pass-manifest.json'), 'utf8')) as Manifest;
-    expect(m2.readers.map(r => [r.role, r.stage])).toEqual([['red-team', 'red-team']]);
+    expect(m2.readers.map(r => [r.role, r.stage])).toEqual([['red-team', 'red-team'], ['outside-voice', 'voices']]);
     expect(m2.plan_lines).toContain(`FIX_RANGE: runtime_lines=2 base=${h1}`);
   }, 180_000);
 
