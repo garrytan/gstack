@@ -37,7 +37,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
 import { gitPath } from '../lib/git-path';
-import { type BranchRoundSummary, checkOutsideRepoHoldsAndStops, earlierReceiptReviewsMissing, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, openFindingsOf, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, reviewRecordIds, reviewRecordsProblem, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { type BranchRoundSummary, checkOutsideRepoHoldsAndStops, earlierReceiptReviewsMissing, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, openFindingsOf, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, reviewRecordIds, seriousReviewIds, reviewRecordsProblem, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
 import { fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineWrittenStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTypedStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
@@ -2448,10 +2448,14 @@ function cmdStop(rest: string[]): number {
   return read || !isExplicitHumanStop || shareHolds(repoRoot, rest) ? EXIT.ok : EXIT.fail;
 }
 
-/** An unfinished review's counts for the pull request, never fewer than the serious findings open here, and the reviews that hold them. With one the log doesn't hold, it lists none, so no other machine takes a copy of the log for it. */
+/**
+ * An unfinished review's counts for the pull request: never fewer than the serious findings open here, and the reviews that hold them.
+ * It lists none unless the log holds that many, so a machine with part of the log cannot take the rest as answered.
+ */
 function withOpenFindings(loop: ReviewLoopReceipt, summary: BranchRoundSummary | null, open = 0): { review_loop: ReviewLoopReceipt; reviews?: string[] } {
-  const unlogged = summary?.unlogged_findings?.length ?? 0;
-  return { review_loop: { ...loop, blocking_found: Math.max(loop.blocking_found, open, unlogged) }, ...(unlogged || loop.unrecorded || summary?.unlocated_blocking ? {} : { reviews: reviewRecordIds(summary) }) };
+  const here = openFindingsOf(summary, new Set()), found = Math.max(loop.blocking_found, open, here ? here.blockers.length || 1 : 0);
+  const held = seriousReviewIds(summary), whole = held.findings >= found && !loop.unrecorded && !summary?.unlocated_blocking && !summary?.unlogged_findings?.length;
+  return { review_loop: { ...loop, blocking_found: found }, ...(whole ? { reviews: held.reviews } : {}) };
 }
 
 /** Step 9: this run's rounds so far, recorded before its receipt exists (a started stub), or voided. */
@@ -2478,7 +2482,7 @@ function cmdStub(rest: string[]): number {
   if (!head || !/^[0-9a-f]{40,64}$/.test(head)) { process.stderr.write('gstack-ship-receipt stub: cannot resolve HEAD\n'); return EXIT.usage; }
   const status = isVoid ? 'voided' : 'started';
   const earlier = receiptRuns(read.body).find(r => r.status && sameRun(r.run, run) && r.review_loop?.blocking_found);
-  const open = loop.blocking_found ? withOpenFindings(loop, repoRoot ? readBranchRoundSummary(repoRoot, process.env) : null) : { review_loop: loop, reviews: [] };
+  const open = withOpenFindings(loop, repoRoot ? (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })() : null);
   const kept = earlier ? {
     review_loop: { ...open.review_loop, blocking_found: Math.max(open.review_loop.blocking_found, earlier.review_loop!.blocking_found) },
     reviews: Array.isArray(earlier.reviews) && open.reviews ? [...new Set([...earlier.reviews, ...open.reviews])] : undefined,

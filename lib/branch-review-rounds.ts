@@ -3372,6 +3372,12 @@ function reviewRecords(summary: BranchRoundSummary | null): ReviewRecord[] {
 }
 export const reviewRecordIds = (summary: BranchRoundSummary | null): string[] => [...new Set(reviewRecords(summary).map(r => r.id))];
 
+/** The logged reviews that raised a serious finding, open or answered since, and how many findings they hold. */
+export function seriousReviewIds(summary: BranchRoundSummary | null): { reviews: string[]; findings: number } {
+  const held = reviewRecords(summary).map(r => ({ id: r.id, found: (Array.isArray(r.row.findings) ? r.row.findings : []).filter(f => f && typeof f === 'object' && findingBlocks(f)).map(f => String(f.ledger_id || findingId(f))) })).filter(r => r.found.length);
+  return { reviews: [...new Set(held.map(r => r.id))], findings: new Set(held.flatMap(r => r.found)).size };
+}
+
 /** A logged review that read the change to the end, at code gstack knows, and that this session may rely on, whatever it found. */
 const isFinishedReview = ({ row }: ReviewRecord, env: Env): boolean =>
   ['review', 'codex-review', 'adversarial-review'].includes(row.skill) && isAuthoritativeForChannel(row, env)

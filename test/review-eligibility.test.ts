@@ -851,6 +851,19 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(stub('--review-loop', '{"passes":1,"blocking_found":1,"deferred":0,"unrecorded":1}').reviews).toBeUndefined();
       refusedElsewhere(() => true);
       fresh();
+      elsewhere(f, () => {
+        log('review', clean)(f);
+        expect(stub('--review-loop', '{"passes":1,"blocking_found":1,"deferred":0}').reviews).toBeUndefined();
+        for (let n = 0; n < 32; n++) fs.writeFileSync(p.body, placeRunEntry(p.text(), { head: f.head, run: `later-${n}`, status: 'started', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } }));
+        const r = rewrite(f, p, ...undo);
+        expect([r.status, r.err.includes('an unfinished review at')], r.err).toEqual([3, true]);
+      });
+      fresh();
+      unfinished(f, '[CRITICAL] worker.ts:1 — Deletes the rows');
+      expect(stub('--void')).toMatchObject({ status: 'voided', review_loop: { blocking_found: 1 } });
+      refusedElsewhere(() => true);
+      fs.rmSync(f.primary, { recursive: true });
+      fresh();
       log('codex-review', { ...pass, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open' }] })(f);
       f.ok('ship-receipt', 'stop', '--body', p.body, '--run', 'second', '--since', f.since);
       const stop = receiptRuns(p.text()).at(-1)!;
