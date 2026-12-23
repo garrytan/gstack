@@ -96,9 +96,4 @@ describe('GSTA-56: isolated Bun launches on this platform', () => {
   test("negative control: the user's shell environment still reaches an isolated launch", () => {
     expectIsolated(bash('./shebang-probe', { GSTACK_LAUNCH_PROBE: 'from-shell' }), 'env=from-shell');
   });
-
-  test('a caller that reads only the extra line falls back instead of stopping', () => {
-    const r = bash(`set -euo pipefail; . '${path.join(import.meta.dir, '..', 'bin', 'gstack-render-claude.sh').replaceAll('\\', '/')}'; bun_cmd() { echo 'Internal error: directory mismatch for directory "/dev/null"' >&2; return 1; }; config() { [ "$1" = has ] || echo claude-example; }; gstack_claude_overlay . config >/dev/null; echo "$_GSTACK_OVERLAY"`);
-    expect([r.status, r.stdout.trim(), r.stderr.trim()]).toEqual([0, 'claude', '']);
-  });
 });

@@ -322,4 +322,9 @@ describe('hooks and commands start with the same settings in every project', () 
     const without = spawnSync(path.join(BIN, 'gstack-checks'), ['run', '--only', 'verify', '--allow-repo-commands', '--base', 'main'], { cwd: dir, env: cleanEnv(), encoding: 'utf8', timeout: 90_000 });
     expect(without.stdout).toContain('CHECK verify FAIL');
   }, 180_000);
+
+  test('a caller that reads only the extra line falls back instead of stopping', () => {
+    const r = spawnSync('bash', ['-c', `set -euo pipefail; . '${path.join(BIN, 'gstack-render-claude.sh')}'; bun_cmd() { echo 'Internal error: directory mismatch for directory "/dev/null"' >&2; return 1; }; config() { [ "$1" = has ] || echo claude-example; }; gstack_claude_overlay . config >/dev/null; echo "$_GSTACK_OVERLAY"`], { cwd: tmp, env: cleanEnv(), encoding: 'utf8', timeout: 30_000 });
+    expect([r.status, r.stdout.trim(), r.stderr.trim()]).toEqual([0, 'claude', '']);
+  });
 });
