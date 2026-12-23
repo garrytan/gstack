@@ -1370,6 +1370,36 @@ describe('release-cut: the 72-hour floor', () => {
     expect(git(f.origin, 'rev-parse', 'refs/heads/stable')).toBe(fix);
   }, 30_000);
 
+  // Value: protects=installs keep getting releases: what a real cut, a rollback and the fix after it leave on origin passes the check every install runs before it moves to stable
+  // (gstack_release_tagged, docs/releases.md#release-tag); fails_when=the cut's tag name, tag kind or push stops matching that check, which would strand every stable install;
+  // why_new=the check and the cut live in different files; seam=gh is faked, git and the installs' own shell function are real; no_claim=GitHub's ref listing
+  test('what a cut, a rollback and the next cut leave on origin is a release to every install; a commit pushed over it is not', () => {
+    const f = fixture();
+    const at = cutFirst(f);
+    const isRelease = () => {
+      const refs = git(f.seed, 'ls-remote', '--tags', 'origin', 'refs/tags/v[0-9]*');
+      return spawnSync('bash', ['-c', '. "$1" && gstack_release_tagged "$2" "$3"', '_', path.join(path.resolve(import.meta.dir, '..', '..'), 'bin', 'gstack-update-channel.sh'), git(f.origin, 'rev-parse', 'refs/heads/stable'), refs], { timeout: 10_000 }).status === 0;
+    };
+    const cutNext = (hours: number) => {
+      f.refresh();
+      const p = planRelease({ repo: f.repo, git: f.git, gh: f.gh, now: () => at + hours * H });
+      if (!p.ok) throw new Error(p.message);
+      expect(cutRelease(p.plan, { repo: f.repo, git: f.git, gh: f.gh, notesDir: f.base }).ok).toBe(true);
+    };
+    expect(isRelease()).toBe(true);
+    f.release('1.0.4', 'Breaks the updater.');
+    cutNext(100);
+    expect(isRelease()).toBe(true);
+    git(f.seed, 'push', '-q', '--force', 'origin', f.shas['1.0.3'] + ':refs/heads/stable');
+    expect(isRelease()).toBe(true);
+    f.release('1.0.5', 'Fixes the updater.');
+    git(f.seed, 'push', '-q', 'origin', f.shas['1.0.5'] + ':refs/heads/stable');
+    expect(isRelease()).toBe(false);
+    git(f.seed, 'push', '-q', '--force', 'origin', f.shas['1.0.3'] + ':refs/heads/stable');
+    cutNext(110);
+    expect([git(f.origin, 'rev-parse', 'refs/heads/stable'), isRelease()]).toEqual([f.shas['1.0.5']!, true]);
+  }, 30_000);
+
   // Value: protects=a run already under way when the release it planned is withdrawn; fails_when=its push goes through because another run made the identical tag, so git skips the tag's lease, or its
   // retry publishes a release stable has left; why_new=both reproduced in review; seam=gh is faked, the clock is fixed so both tags match; no_claim=a rollback in the instant between the last read and the publish
   test('a release withdrawn while another run of it is under way is neither pushed nor published by that run', () => {

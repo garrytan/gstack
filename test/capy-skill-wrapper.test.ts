@@ -63,12 +63,13 @@ const UPGRADE_DEPS = [
  * cloneAt 'B': the clone sits at B, AT the minimum, and the remote moves on to
  * C (1.0.2, minimum unchanged): behind origin but not below the floor.
  * next: the remote moves on to C for a clone at A too. stable: origin's stable
- * branch (the release, docs/releases.md) at that commit. configStable: B and later
+ * branch (the release, docs/releases.md) at that commit, with its release tag
+ * unless tagged is false. configStable: B and later
  * carry a bin/gstack-config stub whose update_channel is stable (a machine whose
  * own config, or team mode, would follow the release). nextAgeHours: C's commit
  * date that many hours ago (a checkout at B is that stale).
  */
-function fixture(opts: { minWrapper?: number; cloneAt?: 'A' | 'B'; next?: boolean; stable?: 'A' | 'B' | 'C'; configStable?: boolean; nextAgeHours?: number } = {}) {
+function fixture(opts: { minWrapper?: number; cloneAt?: 'A' | 'B'; next?: boolean; stable?: 'A' | 'B' | 'C'; tagged?: boolean; configStable?: boolean; nextAgeHours?: number } = {}) {
   const host = capyHost({ systemBun: '1.4.2' });
   hosts.push(host);
   const git = (args: string[], cwd: string, extra: Record<string, string> = {}) => {
@@ -111,7 +112,11 @@ function fixture(opts: { minWrapper?: number; cloneAt?: 'A' | 'B'; next?: boolea
     c = git(['rev-parse', 'HEAD'], seed);
     git(['push', '-q', bare, 'main'], seed);
   }
-  if (opts.stable) git(['push', '-q', bare, `${{ A: a, B: b, C: c }[opts.stable]}:refs/heads/stable`], seed);
+  if (opts.stable) {
+    const [sha, tag] = { A: [a, 'v1.0.0'], B: [b, 'v1.0.1'], C: [c, 'v1.0.2'] }[opts.stable] as [string, string];
+    if (opts.tagged !== false) git(['tag', '-a', '-m', tag, tag, sha], seed, { GIT_COMMITTER_DATE: git(['log', '-1', '--format=%cI', sha], seed) });
+    git(['push', '-q', bare, `${sha}:refs/heads/stable`, ...(opts.tagged === false ? [] : [`refs/tags/${tag}`])], seed);
+  }
   const env = { ...host.env, GSTACK_CAPY_ROOT: root, GSTACK_CAPY_REPO: `file://${bare}`, WRAP_LOG: log, WRAP_FAIL_ONCE: path.join(host.base, 'fail-once') };
   const run = (args: string[] = [], extra: Record<string, string> = {}) => {
     const r = spawnSync('bash', [BOOT, ...args], { cwd: host.home, encoding: 'utf8', env: { ...env, ...extra }, timeout: 120_000 });
@@ -135,7 +140,7 @@ describe('capy skill bootstrapper (capy/skill/gstack/scripts/install.sh)', () =>
     expect(check.last).toBe(`gstack: fail revision — installed 1.0.0 is below the supported minimum 1.0.1 (fast-forward available); fix: bash ${BOOT} --for ship (fast-forwards) (REVISION_BELOW_MINIMUM)`);
     const install = f.run(['--for', 'gstack-ship']);
     expect(install.status, install.stdout + install.stderr).toBe(0);
-    expect(f.calls()).toEqual([`installer --root ${f.root} --for ship lock=1 rev=6 min=1.0.1 from=1.0.0`]);
+    expect(f.calls()).toEqual([`installer --root ${f.root} --for ship lock=1 rev=7 min=1.0.1 from=1.0.0`]);
   });
 
   // Value: protects=headless verification sessions can run install.sh --check/--for first-use (and gstack-first-use)
@@ -150,7 +155,7 @@ describe('capy skill bootstrapper (capy/skill/gstack/scripts/install.sh)', () =>
       expect(check.last).toBe(`gstack: fail revision — installed 1.0.0 is below the supported minimum 1.0.1 (fast-forward available); fix: bash ${BOOT} --for review-voice (fast-forwards) (REVISION_BELOW_MINIMUM)`);
       const install = f.run(['--for', alias]);
       expect(install.status, `${alias}: ${install.stdout}${install.stderr}`).toBe(0);
-      expect(f.calls()).toEqual([`installer --root ${f.root} --for review-voice lock=1 rev=6 min=1.0.1 from=1.0.0`]);
+      expect(f.calls()).toEqual([`installer --root ${f.root} --for review-voice lock=1 rev=7 min=1.0.1 from=1.0.0`]);
       const doctorAccept = spawnSync('bash', ['-c', `. "${path.join(REPO, 'bin/gstack-doctor-components.sh')}" && gstack_doctor_skill_requires review-voice`], { encoding: 'utf8', timeout: 20_000 });
       expect(doctorAccept.status, doctorAccept.stderr).toBe(0);
     }
@@ -181,13 +186,13 @@ describe('capy skill bootstrapper (capy/skill/gstack/scripts/install.sh)', () =>
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
     expect(f.git(['rev-parse', '--is-shallow-repository'])).toBe('true');
     expect(install.last).toBe('gstack: ok 1.0.1 for=autoplan');
-    expect(f.calls()).toEqual([`installer --root ${f.root} --for autoplan lock=1 rev=6 min=1.0.1 from=1.0.0`]);
+    expect(f.calls()).toEqual([`installer --root ${f.root} --for autoplan lock=1 rev=7 min=1.0.1 from=1.0.0`]);
 
     const next = f.run(['--check', '--for', 'autoplan']);
     expect(next.status, next.stdout + next.stderr).toBe(0);
     expect(next.stdout).not.toContain('upgraded');
     expect(next.last).toBe('gstack: ok 1.0.1 for=autoplan');
-    expect(f.calls().at(-1)).toBe(`installer --check --root ${f.root} --for autoplan lock= rev=6 min=1.0.1 from=`);
+    expect(f.calls().at(-1)).toBe(`installer --check --root ${f.root} --for autoplan lock= rev=7 min=1.0.1 from=`);
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
   });
 
@@ -304,7 +309,7 @@ describe('capy skill: always current when online (the minimum is the floor, not 
     expect(r.stdout).toMatch(/^SELF_UPGRADE: done 1\.0\.1 -> 1\.0\.2$/m);
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
     expect(r.last).toBe('gstack: ok 1.0.2 for=autoplan');
-    expect(f.calls()).toEqual([`installer --root ${f.root} --for autoplan lock=1 rev=6 min=1.0.1 from=1.0.1`]);
+    expect(f.calls()).toEqual([`installer --root ${f.root} --for autoplan lock=1 rev=7 min=1.0.1 from=1.0.1`]);
     expect(fs.existsSync(path.join(f.root, '.git/gstack-upgrade.pending'))).toBe(false);
 
     const next = f.run(['--for', 'autoplan']);
@@ -312,7 +317,7 @@ describe('capy skill: always current when online (the minimum is the floor, not 
     expect(next.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
     expect(next.stdout).not.toContain('SELF_UPGRADE: done');
     expect(next.last).toBe('gstack: ok 1.0.2 for=autoplan');
-    expect(f.calls().at(-1)).toBe(`installer --root ${f.root} --for autoplan lock=1 rev=6 min=1.0.1 from=`);
+    expect(f.calls().at(-1)).toBe(`installer --root ${f.root} --for autoplan lock=1 rev=7 min=1.0.1 from=`);
   });
 
   test('--check mode never moves a behind checkout: it names the gap and the fast-forwarding command, then certifies the installed revision', () => {
@@ -323,7 +328,7 @@ describe('capy skill: always current when online (the minimum is the floor, not 
     expect(r.stdout).not.toContain('SELF_UPGRADE');
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
     expect(r.last).toBe('gstack: ok 1.0.1 for=autoplan');
-    expect(f.calls()).toEqual([`installer --check --root ${f.root} --for autoplan lock= rev=6 min=1.0.1 from=`]);
+    expect(f.calls()).toEqual([`installer --check --root ${f.root} --for autoplan lock= rev=7 min=1.0.1 from=`]);
   });
 
   test('a dirty behind checkout is skipped with gstack-upgrade\'s reason and still ends ok: above the floor, the trailer is the doctor\'s', () => {
@@ -336,7 +341,7 @@ describe('capy skill: always current when online (the minimum is the floor, not 
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
     expect(fs.readFileSync(path.join(f.root, 'README.md'), 'utf8')).toBe('local edit\n');
     expect(r.last).toBe('gstack: ok 1.0.1 for=autoplan');
-    expect(f.calls()).toEqual([`installer --root ${f.root} --for autoplan lock=1 rev=6 min=1.0.1 from=`]);
+    expect(f.calls()).toEqual([`installer --root ${f.root} --for autoplan lock=1 rev=7 min=1.0.1 from=`]);
   });
 
   test('GSTACK_CAPY_SELF_UPGRADE=off and GSTACK_CAPY_AUTO_UPGRADE=0 each disable the fast-forward by name and leave HEAD where it is', () => {
@@ -497,7 +502,7 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
     fs.rmSync(f.root, { recursive: true, force: true });
     const r = f.run(['--for', 'autoplan']);
     expect(r.status, r.stdout + r.stderr).toBe(0);
-    expect(r.lines[0]).toStartWith('gstack-capy-skill: wrapper 6 ');
+    expect(r.lines[0]).toStartWith('gstack-capy-skill: wrapper 7 ');
     expect(r.stdout).toContain('gstack-capy-skill: channel stable 1.0.1 (GSTACK_UPDATE_CHANNEL=main follows every merge)');
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
     expect(f.channels()).toEqual(['channel=stable']);
@@ -535,6 +540,41 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
     expect(f.channels().at(-1)).toBe('channel=main');
   }, 30_000);
+
+  // Value: protects=a commit pushed to stable without a release (docs/releases.md#release-tag) reaches no Capy machine: a checkout at or above the minimum stays and
+  // is not called behind, one below it stays and names the way out, a fresh clone takes main, and the release is followed once tagged; fails_when=the session
+  // advertises, or the bootstrapper fast-forwards or clones to, an untagged commit; seam=bare file:// remote; no_claim=Drive copies older than wrapper 7
+  test('an untagged stable commit moves no checkout; a fresh clone follows main; tagging it releases the update', () => {
+    const f = fixture({ cloneAt: 'B', stable: 'C', tagged: false });
+    const note = `gstack stays on 1.0.1 because the newest commit on the stable branch (${f.c.slice(0, 9)}) has no release tag, so it is not a release`;
+    const check = f.run(['--check', '--for', 'autoplan']);
+    expect(check.status, check.stdout + check.stderr).toBe(0);
+    expect(check.stdout).toContain('gstack-capy-session: ' + note);
+    expect(check.stdout).not.toContain('behind');
+    const install = f.run(['--for', 'autoplan']);
+    expect(install.status, install.stdout + install.stderr).toBe(0);
+    expect(install.stdout.split(note)).toHaveLength(2);
+    expect(install.stdout).toContain("SELF_UPGRADE: none (stable's newest commit is not a release)");
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
+
+    const below = fixture({ next: true, stable: 'C', tagged: false });
+    const low = below.run(['--for', 'autoplan']);
+    expect(low.status).toBe(1);
+    expect(low.last).toBe(`gstack: fail revision — installed 1.0.0 is below the supported minimum 1.0.1 (the newest commit on the stable branch (${below.c.slice(0, 9)}) has no release tag, so it is not a release and gstack stays where it is); fix: bash ${BOOT} --for autoplan once the release is out (or GSTACK_UPDATE_CHANNEL=main bash ${BOOT} --for autoplan) (REVISION_BELOW_MINIMUM)`);
+    expect(below.git(['rev-parse', 'HEAD'])).toBe(below.a);
+
+    const fresh = fixture({ cloneAt: 'B', stable: 'B', tagged: false });
+    fs.rmSync(fresh.root, { recursive: true, force: true });
+    const clone = fresh.run(['--for', 'autoplan']);
+    expect(clone.status, clone.stdout + clone.stderr).toBe(0);
+    expect(clone.stdout).toContain(`the newest commit on the stable branch (${fresh.b.slice(0, 9)}) has no release tag, so it is not a release; following main`);
+    expect(fresh.git(['rev-parse', 'HEAD'])).toBe(fresh.c);
+
+    spawnSync('git', ['--git-dir', f.bare, 'tag', '-a', '-m', 'v1.0.2', 'v1.0.2', f.c], { env: f.host.env, timeout: 30_000 });
+    const released = f.run(['--for', 'autoplan']);
+    expect(released.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
+  }, 60_000);
 
   // Value: protects=when origin/stable sits below origin/main's supported minimum, default stable falls back to main for
   // below-floor, above-floor, and fresh clones WITHOUT overwriting GSTACK_UPDATE_CHANNEL=main so ./setup on a fresh
@@ -800,7 +840,7 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
     write(path.join(seed, 'VERSION'), '1.0.4\n');
     spawnSync('git', ['commit', '-qam', 'E'], { cwd: seed, env: f.host.env, timeout: 30_000 });
     const e = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: seed, encoding: 'utf8', env: f.host.env, timeout: 30_000 }).stdout.trim();
-    spawnSync('git', ['push', '-q', f.bare, 'main', `${e}:refs/heads/stable`], { cwd: seed, env: f.host.env, timeout: 30_000 });
+    spawnSync('git', ['push', '-q', f.bare, 'main', `${e}:refs/heads/stable`, `${e}:refs/tags/v1.0.4`], { cwd: seed, env: f.host.env, timeout: 30_000 });
     const chk = f.run(['--check', '--for', 'autoplan']);
     expect(chk.status, chk.stdout + chk.stderr).toBe(0);
     expect(chk.stdout).toContain(`behind origin/stable: 1.0.1 -> 1.0.4 (3 commits); fix: bash ${BOOT} --for autoplan (fast-forwards)`);
@@ -876,7 +916,7 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
   test('stable staleness uses annotated release tag publication time; auto normalizes to stable; --for none omits older latest', () => {
     const STALE_INST = '#!/usr/bin/env bash\necho "gstack: ok $(cat "$(dirname "$0")/../VERSION") for=autoplan behind=${GSTACK_CAPY_BEHIND:-none} stale=${GSTACK_CAPY_STALE:-none}"\n';
     // 1. Fresh annotated release tag (1h old) pointing directly at 72h-old main commit C (no new commit): stale=none and SELF_UPGRADE=off holds.
-    const fFresh = fixture({ cloneAt: 'B', stable: 'C', nextAgeHours: 72 });
+    const fFresh = fixture({ cloneAt: 'B', stable: 'C', tagged: false, nextAgeHours: 72 });
     const seedFresh = path.join(fFresh.host.base, 'seed');
     const oneHourAgo = `${Math.floor(Date.now() / 1000) - 3600} +0000`;
     spawnSync('git', ['tag', '-a', 'v1.0.2', fFresh.c, '-m', 'gstack v1.0.2 (weekly release)'], {
@@ -900,7 +940,7 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
     expect(fFresh.git(['rev-parse', 'HEAD'])).toBe(fFresh.b);
 
     // 2. Annotated release tag published 25h ago on a 72h-old main commit: stale=25h (publication age, not 72h commit age).
-    const fOldTag = fixture({ cloneAt: 'B', stable: 'C', nextAgeHours: 72 });
+    const fOldTag = fixture({ cloneAt: 'B', stable: 'C', tagged: false, nextAgeHours: 72 });
     const seedOld = path.join(fOldTag.host.base, 'seed');
     const twentyFiveHoursAgo = `${Math.floor(Date.now() / 1000) - 25 * 3600 - 300} +0000`;
     spawnSync('git', ['tag', '-a', 'v1.0.2', fOldTag.c, '-m', 'gstack v1.0.2 (weekly release)'], {
@@ -1073,7 +1113,7 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
       const c2 = g(['rev-parse', 'HEAD'], s2);
       write(path.join(s2, 'VERSION'), '1.0.3\n');
       g(['commit', '-qam', 'D-main'], s2);
-      g(['push', '-q', bare2, 'main', `${c2}:refs/heads/stable`], s2);
+      g(['push', '-q', bare2, 'main', `${c2}:refs/heads/stable`, `${c2}:refs/tags/v1.0.2`], s2);
       const env2 = { ...host.env, GSTACK_CAPY_ROOT: root2, GSTACK_CAPY_REPO: `file://${bare2}`, WRAP_LOG: log2 };
       const up2 = spawnSync('bash', [BOOT, '--for', 'autoplan'], { cwd: host.home, encoding: 'utf8', env: env2, timeout: 60_000 });
       expect(up2.status, up2.stdout + up2.stderr).toBe(0);
@@ -1200,7 +1240,7 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
       write(path.join(seed, 'bin/gstack-capy-session'), fs.readFileSync(path.join(REPO, 'bin/gstack-capy-session'), 'utf8'), 0o755);
       g(['commit', '-qam', 'main-new'], seed);
       g(['init', '-q', '--bare', '-b', 'main', bare], host.base);
-      g(['push', '-q', bare, 'main', `${stableSha}:refs/heads/stable`], seed);
+      g(['push', '-q', bare, 'main', `${stableSha}:refs/heads/stable`, `${stableSha}:refs/tags/v1.0.1`], seed);
 
       const env = { ...host.env, GSTACK_CAPY_ROOT: root, GSTACK_CAPY_REPO: `file://${bare}`, WRAP_LOG: log };
       const cloned = spawnSync('bash', [BOOT, '--for', 'autoplan'], { cwd: host.home, encoding: 'utf8', env, timeout: 60_000 });

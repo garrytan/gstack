@@ -102,7 +102,9 @@ R="user ran gstack-upgrade"
 INSTALLED=$(head -1 "$ROOT/VERSION")
 BRANCH=$(git -C "$ROOT" symbolic-ref -q --short HEAD) \
   || refuse "HEAD is detached at $(git -C "$ROOT" rev-parse --short HEAD) (a pinned revision)" "git -C $ROOT checkout <default branch>, then re-run"
-LS_OUT=$(_receipted_git open gstack-upgrade "${HOST:-unknown}" gstack-self-update-pull "$R" bounded git -C "$ROOT" ls-remote --symref origin HEAD refs/heads/stable 2>/dev/null)
+# shellcheck source=bin/gstack-update-channel.sh
+. "$ROOT/bin/gstack-update-channel.sh" 2>/dev/null || { gstack_update_channel() { echo main; }; GSTACK_RELEASE_TAGS='refs/tags/v[0-9]*'; }
+LS_OUT=$(_receipted_git open gstack-upgrade "${HOST:-unknown}" gstack-self-update-pull "$R" bounded git -C "$ROOT" ls-remote --symref origin HEAD refs/heads/stable "$GSTACK_RELEASE_TAGS" 2>/dev/null)
 DEFAULT=$(printf '%s\n' "$LS_OUT" | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p' | head -1)
 DEFAULT_SHA=$(printf '%s\n' "$LS_OUT" | awk '$2 == "HEAD" { print $1; exit }')
 STABLE_SHA=$(printf '%s\n' "$LS_OUT" | awk '$2 == "refs/heads/stable" { print $1; exit }')
@@ -112,8 +114,8 @@ STABLE_SHA=$(printf '%s\n' "$LS_OUT" | awk '$2 == "refs/heads/stable" { print $1
 # follows refs/heads/stable, the weekly release, which is always a commit on
 # the default branch's history, so the fast-forward rules below are unchanged.
 # Before the first release is cut origin has no stable, and main is followed.
-# shellcheck source=bin/gstack-update-channel.sh
-. "$ROOT/bin/gstack-update-channel.sh" 2>/dev/null || gstack_update_channel() { echo main; }
+# A stable commit without a release tag on origin is not a release: the
+# install stays where it is, says so, and is current (exit 0).
 CHANNEL=$(gstack_update_channel "$ROOT" 2>/dev/null) || CHANNEL=main
 FOLLOW=$DEFAULT
 EXPECTED_SHA="$DEFAULT_SHA"
@@ -135,6 +137,10 @@ if [ -n "$EXPECTED_SHA" ] && git -C "$ROOT" cat-file -e "$EXPECTED_SHA^{commit}"
   INCOMING="$EXPECTED_SHA"
 else
   INCOMING=$(git -C "$ROOT" rev-parse FETCH_HEAD)
+fi
+if [ "$FOLLOW" = stable ] && [ "$INCOMING" != "$(git -C "$ROOT" rev-parse HEAD)" ] && ! gstack_release_tagged "$INCOMING" "$LS_OUT"; then
+  gstack_unreleased_note "$INSTALLED" "$INCOMING" "$(git -C "$ROOT" config --get remote.origin.url 2>/dev/null)" >&2
+  INCOMING=$(git -C "$ROOT" rev-parse HEAD)
 fi
 REMOTE_VER=$(git -C "$ROOT" show "$INCOMING:VERSION" 2>/dev/null | head -1)
 PENDING="$(git -C "$ROOT" rev-parse --absolute-git-dir)/gstack-upgrade.pending"

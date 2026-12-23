@@ -30,6 +30,9 @@
 #   meets the supported minimum from origin's default branch (falling back to
 #   the default branch otherwise); pass GSTACK_UPDATE_CHANNEL=main to follow
 #   every merge regardless of the machine's update_channel or team_mode config.
+#   From revision 7, stable's newest commit counts only with a release tag
+#   (v<version>) on origin: without one a fresh clone follows the default branch
+#   and a checkout below the minimum stays where it is and says so.
 #   The resolved default branch and target commit are passed explicitly via
 #   GSTACK_CAPY_DEFAULT_BRANCH / GSTACK_CAPY_TARGET_SHA / GSTACK_CAPY_TARGET_BRANCH
 #   so session-start checks never race on FETCH_HEAD, while keeping FETCH_HEAD
@@ -52,14 +55,14 @@ case "${GSTACK_UPDATE_CHANNEL:-}" in
   stable|main) export GSTACK_UPDATE_CHANNEL ;;
   *) export GSTACK_UPDATE_CHANNEL=stable ;;
 esac
-GSTACK_CAPY_WRAPPER=6
+GSTACK_CAPY_WRAPPER=7
 
 self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
 root="${GSTACK_CAPY_ROOT:-$HOME/.local/share/gstack}"
 repo="${GSTACK_CAPY_REPO:-https://github.com/garrytan/gstack.git}"
 echo "gstack-capy-skill: wrapper $GSTACK_CAPY_WRAPPER ($self)"
 
-check=0 skill="" revision="" default="" target_sha="" target_branch="" stable_below_min="" min_note="" remote_min="" remote_version=""
+check=0 skill="" revision="" default="" target_sha="" target_branch="" stable_below_min="" unreleased="" min_note="" remote_min="" remote_version=""
 unset GSTACK_CAPY_CLONED
 args=()
 while [ $# -gt 0 ]; do
@@ -106,6 +109,14 @@ below() {
   return 1
 }
 support_get() { printf '%s\n' "$1" | sed -n "s/^$2=\([0-9][0-9.]*\)[[:space:]]*\$/\1/p" | head -1; }
+GSTACK_RELEASE_TAGS='refs/tags/v[0-9]*'
+# Twin of bin/gstack-update-channel.sh (test-pinned): this file runs before any checkout exists.
+gstack_release_tagged() {
+  printf '%s\n' "$2" | awk -v commit="$1" '
+    commit != "" && $1 == commit { ref = $2; if (substr(ref, length(ref) - 2) == "^{}") ref = substr(ref, 1, length(ref) - 3)
+      if (ref ~ /^refs\/tags\/v[0-9]+([.][0-9]+)+$/) found = 1 }
+    END { exit !found }'
+}
 # channel_stable ROOT MIN [FETCH_FLAG] — true, with origin's stable commit in $stable_sha, when
 # GSTACK_UPDATE_CHANNEL=stable and origin's stable exists and meets MIN; says why not otherwise.
 # FETCH_FLAG is --depth=1 for a fresh clone only (never --depth into an existing checkout).
@@ -131,6 +142,10 @@ channel_stable() {
   if [ -n "$2" ] && below "${ver:-0}" "$2"; then
     echo "gstack-capy-skill: channel stable is at ${ver:-unknown}, below the supported minimum $2; following main"
     stable_below_min=1
+    return 1
+  fi
+  if ! gstack_release_tagged "$stable_sha" "$(bounded git -C "$1" ls-remote --tags origin "$GSTACK_RELEASE_TAGS" 2>/dev/null)"; then
+    echo "gstack-capy-skill: the newest commit on the stable branch ($(printf '%s' "$stable_sha" | cut -c1-9)) has no release tag, so it is not a release; following main"
     return 1
   fi
   echo "gstack-capy-skill: channel stable ${ver:-unknown} (GSTACK_UPDATE_CHANNEL=main follows every merge)"
@@ -202,7 +217,7 @@ else
   # origin/stable fails transiently, then fetch origin/stable separately.
   # Read capy/support.env and VERSION directly from immutable commit SHAs so
   # concurrent --check/install runs never race on FETCH_HEAD.
-  ls_out=$(bounded git -C "$root" ls-remote --symref origin HEAD refs/heads/stable 2>/dev/null)
+  ls_out=$(bounded git -C "$root" ls-remote --symref origin HEAD refs/heads/stable "$GSTACK_RELEASE_TAGS" 2>/dev/null)
   default=$(printf '%s\n' "$ls_out" | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p' | head -1)
   default_sha=$(printf '%s\n' "$ls_out" | awk '$2 == "HEAD" { print $1; exit }')
   has_stable=$(printf '%s\n' "$ls_out" | awk '$2 == "refs/heads/stable" { print $1; exit }')
@@ -222,6 +237,7 @@ else
           remote_version="$stable_ver"
           target_sha="$has_stable"
           target_branch="stable"
+          gstack_release_tagged "$has_stable" "$ls_out" || unreleased=1
         else
           echo "gstack-capy-skill: channel stable is at ${stable_ver:-unknown}, below the supported minimum $remote_min; following $default"
           stable_below_min=1
@@ -254,6 +270,7 @@ else
     elif [ "$branch" != "$default" ]; then cause="pinned: on branch $branch, not $default"; fix="git -C $root checkout $default && $fix_cmd"
     elif [ -n "$dirty" ]; then cause="tracked files changed: $dirty"; fix="git -C $root status --short shows them; commit or move those changes, then $fix_cmd"
     elif [ "${GSTACK_CAPY_AUTO_UPGRADE:-1}" = 0 ]; then cause="auto-upgrade disabled"; fix="unset GSTACK_CAPY_AUTO_UPGRADE, then $fix_cmd (or git -C $root merge --ff-only ${target_sha:-FETCH_HEAD} and $root/bin/gstack-capy-install)"
+    elif [ -n "$unreleased" ]; then cause="the newest commit on the stable branch ($(printf '%s' "$target_sha" | cut -c1-9)) has no release tag, so it is not a release and gstack stays where it is"; fix="$fix_cmd once the release is out (or GSTACK_UPDATE_CHANNEL=main $fix_cmd)"
     elif [ -z "$target_sha" ]; then cause="fetching origin/stable failed"; fix="check network access to origin, then $fix_cmd (or GSTACK_UPDATE_CHANNEL=main $fix_cmd)"
     elif ! git -C "$root" merge-base --is-ancestor HEAD "$target_sha" 2>/dev/null \
          && ! { git -C "$root" fetch --quiet --unshallow origin "${target_branch:-$default}" 2>/dev/null; git -C "$root" merge-base --is-ancestor HEAD "$target_sha" 2>/dev/null; }; then

@@ -67,6 +67,13 @@ commit on main and:
    request that made it, then a compare link and a link to the full CHANGELOG
    at that tag ([Release notes](#release-notes)).
 
+Installs move to `stable` only when origin has a release tag on exactly that
+commit ([docs/releases.md](../../docs/releases.md#release-tag)). A commit pushed
+to `stable` by mistake reaches nobody. Put `stable` back on the last release
+([Rolling stable back](#rolling-stable-back), step 2) or cut the next one, and
+installs follow again at their next check. Never delete a release tag `stable`
+points to: every install waits until it is back.
+
 A tag and its release never change. `stable` is a moving pointer: always a
 commit on main's first-parent history, moved only by this workflow, only
 forward, and at most once every 72 hours, except for an important change

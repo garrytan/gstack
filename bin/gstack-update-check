@@ -474,12 +474,19 @@ if [ -z "${GSTACK_REMOTE_URL:-}" ]; then
   # Disable credential prompts and apply a 5-second low-speed timeout so a
   # flaky network or captive portal can't hang every skill preamble.
   _REPO_HOST="${REMOTE_REPO#*://}"; _REPO_HOST="${_REPO_HOST#*@}"; _REPO_HOST="${_REPO_HOST%%[/:]*}"
-  _ls_remote_branch() { # <branch> — the tip line of refs/heads/<branch> on REMOTE_REPO; exit 0 and nothing when origin has no such branch
+  _ls_remote_branch() { # <branch> [<ref pattern>] — the tip line of refs/heads/<branch> on REMOTE_REPO, and the refs the pattern matches; exit 0 and nothing when origin has no such branch
     GSTACK_HOME="$STATE_DIR" _receipted_git open update-check "${_REPO_HOST:-unknown}" version-ls-remote "update_check!=false" \
       bash -c 'GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=5 \
-        git ls-remote "$1" "refs/heads/$2" 2>/dev/null' _ "$REMOTE_REPO" "$1"
+        git ls-remote "$1" "refs/heads/$2" ${3:+"$3"} 2>/dev/null' _ "$REMOTE_REPO" "$@"
   }
-  _LSR_LINE="$(_ls_remote_branch "$CHANNEL")" || _LSR_LINE=""
+  _LSR_TAGS=""
+  if [ "$CHANNEL" = stable ]; then
+    . "$GSTACK_DIR/bin/gstack-update-channel.sh" 2>/dev/null || gstack_release_tagged() { return 0; }
+    _LSR_TAGS="$(_ls_remote_branch stable "${GSTACK_RELEASE_TAGS:-}")" || _LSR_TAGS=""
+    _LSR_LINE="$(printf '%s\n' "$_LSR_TAGS" | awk '$2 == "refs/heads/stable"')"
+  else
+    _LSR_LINE="$(_ls_remote_branch "$CHANNEL")" || _LSR_LINE=""
+  fi
   if [ "$CHANNEL" = stable ] && [ -z "$_LSR_LINE" ] && _ls_remote_branch stable >/dev/null 2>&1; then
     # Before the first release origin has no stable (ls-remote answered, empty):
     # this check follows main, as bin/gstack-session-update (CHANNEL_FALLBACK)
@@ -491,6 +498,14 @@ if [ -z "${GSTACK_REMOTE_URL:-}" ]; then
   fi
   _REMOTE_SHA="$(echo "$_LSR_LINE" | awk '{print $1}')"
   if echo "$_REMOTE_SHA" | grep -qE '^[0-9a-f]{40}$'; then
+    # Stable's newest commit has no release tag on origin: there is no new
+    # version. Cached for CHECK_FAILED's short TTL, never as UP_TO_DATE: a tag
+    # that arrives later leaves the commit, and so that cache's identity, as is.
+    if [ "$CHANNEL" = stable ] && [ "$_REMOTE_SHA" != "$LOCAL_HEAD" ] && ! gstack_release_tagged "$_REMOTE_SHA" "$_LSR_TAGS"; then
+      _write_cache "CHECK_FAILED $LOCAL stable-not-released"
+      [ "$FORCE" = "1" ] && echo "NOT_RELEASED $(gstack_unreleased_note "$LOCAL" "$_REMOTE_SHA" "$REMOTE_REPO")"
+      exit 0
+    fi
     # The same channel SHA, HEAD and upstream as the cache: its outcome still holds.
     if [ "$(_identity_field remote)" = "$_REMOTE_SHA" ] && _identity_ok; then
       case "$CACHED" in

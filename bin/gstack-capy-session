@@ -33,7 +33,7 @@
 # An install profile (`--for review-voice`, a dispatched reviewer on a machine
 # whose checkout a lane shares) never self-upgrades, lease or not, and
 # GSTACK_UPGRADE_FORCE does not override it (UPGRADE_SKIPPED, GST-290). Lines: `SELF_UPGRADE: done <old> -> <new>` | `skipped (<reason>)`
-# | `none (current)` | `disabled (<the variable: GSTACK_CAPY_SELF_UPGRADE=off or
+# | `none (current)` | `none (stable's newest commit is not a release)` | `disabled (<the variable: GSTACK_CAPY_SELF_UPGRADE=off or
 # GSTACK_CAPY_AUTO_UPGRADE=0>)`.
 # Daily (R75): a checkout more than 24 hours behind origin's default branch
 # (the oldest commit it lacks is over a day old) cannot hide behind a pin with
@@ -257,6 +257,18 @@ if [ -n "${GSTACK_CAPY_REMOTE_MIN:-}" ] && [ "$GSTACK_CAPY_REMOTE_MIN" != unknow
    && { [ -n "$TARGET_REF" ] || [ -n "${GSTACK_CAPY_CLONED:-}" ]; }; then
   : > "$GIT_DIR_ABS/gstack-last-fetch" 2>/dev/null || true
 fi
+# Only a release is an update (gstack_release_tagged, bin/gstack-update-channel.sh):
+# a stable commit without a release tag on origin leaves nothing to be behind.
+STABLE_UNRELEASED=""
+if [ "$TARGET_BRANCH" = stable ] && behind && . "$ROOT/bin/gstack-update-channel.sh" 2>/dev/null \
+  && _st_tags=$(_receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reading the release tags" _bounded_git git -C "$ROOT" ls-remote --tags origin "$GSTACK_RELEASE_TAGS" 2>/dev/null); then
+  _st_new=$(git -C "$ROOT" rev-parse -q --verify "$TARGET_REF^{commit}" 2>/dev/null)
+  if ! gstack_release_tagged "$_st_new" "$_st_tags"; then
+    echo "gstack-capy-session: $(gstack_unreleased_note "$(head -1 "$ROOT/VERSION" 2>/dev/null)" "$_st_new" "$(git -C "$ROOT" config --get remote.origin.url 2>/dev/null)")"
+    STABLE_UNRELEASED=1 TARGET_REF=""
+    unset GSTACK_CAPY_REMOTE_VERSION
+  fi
+fi
 if [ "${GSTACK_CAPY_REMOTE_MIN:-}" = unknown ] && [ "$SKILL" != none ]; then
   _ft=""
   if [ -f "$GIT_DIR_ABS/gstack-last-fetch" ]; then _ft=$(mtime "$GIT_DIR_ABS/gstack-last-fetch")
@@ -388,6 +400,7 @@ elif [ "${GSTACK_CAPY_SELF_UPGRADED:-}" != 1 ]; then
   if [ "${GSTACK_CAPY_SELF_UPGRADE:-}" = off ] && [ -z "$UNREASONED" ]; then disabled GSTACK_CAPY_SELF_UPGRADE
   elif [ "${GSTACK_CAPY_AUTO_UPGRADE:-1}" = 0 ] && [ -z "$UNREASONED" ]; then disabled GSTACK_CAPY_AUTO_UPGRADE
   elif [ -z "${GSTACK_CAPY_REMOTE_MIN:-}" ] || [ "$GSTACK_CAPY_REMOTE_MIN" = unknown ]; then echo "SELF_UPGRADE: none (remote minimum unknown)"
+  elif [ -n "$STABLE_UNRELEASED" ]; then echo "SELF_UPGRADE: none (stable's newest commit is not a release)"
   elif [ -z "$TARGET_REF" ] && [ -z "${GSTACK_CAPY_CLONED:-}" ]; then echo "SELF_UPGRADE: none (origin/stable fetch failed)"
   elif ! behind; then echo "SELF_UPGRADE: none (current)"
   elif gstack_doctor_install_profile "$SKILL"; then

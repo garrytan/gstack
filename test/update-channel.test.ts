@@ -97,8 +97,8 @@ describe('gstack-config update_channel', () => {
   });
 });
 
-/** Origin with main A < B < C, stable at B, a single-branch depth-1 install at A (as README's clone command makes). */
-function world(opts: { installAt?: 'A' | 'C'; stable?: boolean } = {}) {
+/** Origin with main A < B < C, stable at B with its release tag (tag: another name, or null for none), a single-branch depth-1 install at A (as README's clone command makes). */
+function world(opts: { installAt?: 'A' | 'C'; stable?: boolean; tag?: string | null } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-channel-world-'));
   bases.push(base);
   const origin = path.join(base, 'origin.git');
@@ -133,7 +133,10 @@ function world(opts: { installAt?: 'A' | 'C'; stable?: boolean } = {}) {
   release('B', '1.0.1');
   release('C', '1.0.2');
   if (opts.installAt === 'C') execFileSync('git', ['clone', '-q', '--single-branch', '--depth', '1', 'file://' + origin, install], { timeout: 30_000, env: ENV });
-  if (opts.stable !== false) git(seed, 'push', '-q', 'origin', shas.B + ':refs/heads/stable');
+  if (opts.stable !== false) {
+    if (opts.tag !== null) git(seed, 'tag', '-a', '-m', 'release', opts.tag ?? 'v1.0.1', shas.B!);
+    git(seed, 'push', '-q', '--atomic', 'origin', shas.B + ':refs/heads/stable', ...(opts.tag === null ? [] : ['refs/tags/' + (opts.tag ?? 'v1.0.1')]));
+  }
   const team = path.join(base, 'team'), channel = path.join(base, 'channel'), calls = path.join(base, 'setup-calls');
   fs.writeFileSync(team, 'true'); fs.writeFileSync(channel, '');
   const env = { ...ENV, ...GIT_ENV, HOME: home, GSTACK_DIR: install, GSTACK_STATE_ROOT: state, TEAM_MODE_FILE: team, CHANNEL_FILE: channel, SETUP_CALLS: calls, TMPDIR: base, GSTACK_UPDATE_CHANNEL: '' };
@@ -234,15 +237,15 @@ describe.skipIf(process.platform === 'win32')('gstack-update-channel.sh as the /
     expect(early.head()).toBe(early.shas.A);
 
     // A fetch that fails for any other reason (origin unreachable) keeps the
-    // team install on origin/stable; the fast-forward then stops or finds
-    // nothing new, and nobody is moved to main by a network blink.
+    // install where it is: nobody is moved to main by a network blink, nor to
+    // a stable commit fetched earlier whose release tag cannot be read now.
     const offline = world();
     git(offline.install, 'remote', 'set-url', 'origin', path.join(offline.base, 'gone.git'));
     const kept = cli(offline, '--fetch-ref');
     expect(kept.status).toBe(0);
-    expect(kept.stdout.trim()).toBe('origin/stable');
+    expect(kept.stdout.trim()).toBe('HEAD');
     expect(kept.stderr).toContain('fetching origin/stable failed');
-    expect(kept.stderr).toContain('staying on origin/stable as last fetched');
+    expect(kept.stderr).toContain('staying where it is');
   });
 });
 
@@ -375,6 +378,159 @@ describe.skipIf(process.platform === 'win32')('gstack-update-check on the stable
     expect(unreachable.stdout.trim()).toBe('');
     expect(fs.readFileSync(gitLog, 'utf8')).not.toContain('refs/heads/main');
     expect(fs.readFileSync(path.join(state, 'last-update-check'), 'utf8')).toMatch(/^CHECK_FAILED 1\.0\.0 /);
+  });
+});
+
+/**
+ * Only a release reaches a stable install (docs/releases.md#release-tag): a commit on origin's stable without a v<version> tag of origin's own on exactly
+ * that commit moves nobody. Every install here is the README's depth-1, single-branch clone.
+ */
+describe.skipIf(process.platform === 'win32')('an install moves to stable only when origin tagged that commit as a release', () => {
+  const NOTE = (w: World, version = '1.0.0', sha = w.shas.B!) => 'gstack stays on ' + version + ' because the newest commit on the stable branch (' + sha.slice(0, 9) + ') has no release tag, so it is not a release';
+  const fetchRef = (w: World, env: Record<string, string> = {}) => spawnSync('bash', [path.join(w.install, 'bin', 'gstack-update-channel.sh'), '--fetch-ref', w.install], { cwd: w.base, encoding: 'utf8', env: { ...w.env, ...env }, timeout: 30_000 });
+  const upgrade = (w: World, ...args: string[]) => spawnSync('bash', [path.join(w.install, 'bin', 'gstack-upgrade'), ...args], { cwd: w.base, encoding: 'utf8', env: w.env, timeout: 60_000 });
+  const tagStable = (w: World) => { git(w.seed, 'tag', '-a', '-m', 'release', 'v1.0.1', w.shas.B!); git(w.seed, 'push', '-q', 'origin', 'refs/tags/v1.0.1'); };
+
+  test('gstack_release_tagged: annotated and lightweight v<version> tags on the commit count; another commit, another name or no answer does not', () => {
+    const sha = 'a'.repeat(40), other = 'b'.repeat(40), obj = 'c'.repeat(40);
+    const tagged = (out: string, commit = sha) => spawnSync('bash', ['-c', '. "$1" && gstack_release_tagged "$2" "$3"', '_', HELPER, commit, out], { encoding: 'utf8', timeout: 10_000, env: ENV }).status === 0;
+    const branch = sha + '\trefs/heads/stable\n';
+    expect(tagged(branch + obj + '\trefs/tags/v1.114.0.0\n' + sha + '\trefs/tags/v1.114.0.0^{}')).toBe(true);
+    expect(tagged(branch + sha + '\trefs/tags/v1.2.3')).toBe(true);
+    for (const none of ['', branch, branch + other + '\trefs/tags/v1.2.3', branch + sha + '\trefs/tags/v-next', branch + sha + '\trefs/tags/v1.2.3-rc1', branch + sha + '\trefs/tags/1.2.3', sha + '\trefs/heads/v1.2.3', sha + '\trefs/tags/x/refs/tags/v1.2.3']) expect(tagged(none), none).toBe(false);
+    expect(tagged('\n', '')).toBe(false);
+  });
+
+  // Value: protects=an unreleased commit pushed to stable by mistake reaches no install by any route, each route says why in one sentence, and the same install
+  //   updates as soon as the tag is there; fails_when=a route skips the tag check, reads local tags, or stays stuck once the release is tagged; why_new=nothing
+  //   checked what stable points to; seam=none (real git over file://); no_claim=GitHub's own ref listing
+  for (const [name, setup] of [
+    ['no tag at all', () => world({ tag: null })],
+    ['a tag on an older commit', () => { const w = world({ tag: null }); git(w.seed, 'tag', '-a', '-m', 'release', 'v1.0.0', w.shas.A!); git(w.seed, 'push', '-q', 'origin', 'refs/tags/v1.0.0'); return w; }],
+    ['a tag that is not a version', () => world({ tag: 'v1.0.1-test' })],
+    ['a tag only on the user\'s machine', () => { const w = world({ tag: null }); git(w.install, 'fetch', '-q', 'origin', 'stable'); git(w.install, 'tag', 'v1.0.1', w.shas.B!); return w; }],
+  ] as [string, () => World][]) {
+    test(name + ': /gstack-upgrade, gstack-upgrade and the team updater stay, say why, and move once the release is tagged', async () => {
+      const w = setup();
+      const cli = fetchRef(w);
+      expect([cli.status, cli.stdout.trim()]).toEqual([0, 'HEAD']);
+      expect(cli.stderr).toContain(NOTE(w));
+      const check = upgrade(w, '--check');
+      expect([check.status, check.stdout.trim()]).toEqual([0, 'gstack-upgrade: current 1.0.0']);
+      expect(check.stderr).toContain(NOTE(w));
+      const up = upgrade(w);
+      expect(up.status, up.stdout + up.stderr).toBe(0);
+      expect(up.stdout).not.toContain('upgraded');
+      expect(runHook(w).stdout).toBe('');
+      const log = await updaterLog(w, /HELD|UPDATED|PULL_FAILED|UP_TO_DATE/);
+      expect(log).toContain('HELD stable-not-released: ' + NOTE(w));
+      expect(w.head()).toBe(w.shas.A);
+      expect(fs.existsSync(path.join(w.base, 'setup-calls'))).toBe(false);
+      const banner = runHook(w).stdout.trim();
+      expect(banner).toStartWith('gstack auto-update: ' + NOTE(w));
+      expect(banner.split('\n')).toHaveLength(1);
+
+      if (name === 'a tag only on the user\'s machine') git(w.install, 'tag', '-d', 'v1.0.1');
+      tagStable(w);
+      expect(fetchRef(w).stdout.trim()).toBe('origin/stable');
+      fs.rmSync(path.join(w.state, '.last-session-update'), { force: true });
+      runHook(w);
+      expect(await updaterLog(w, /UPDATED|PULL_FAILED|UP_TO_DATE/)).toContain('UPDATED from=1.0.0 to=1.0.1');
+      expect(w.head()).toBe(w.shas.B);
+      expect(fs.existsSync(path.join(w.state, 'session-update-pending'))).toBe(false);
+    }, 60_000);
+  }
+
+  test('the main channel never asks for a tag', async () => {
+    const w = world({ tag: null });
+    fs.writeFileSync(w.channel, 'main');
+    expect(fetchRef(w).stdout.trim()).toBe('origin/main');
+    expect(upgrade(w, '--check').stdout).toContain('behind 1.0.0 -> 1.0.2');
+    runHook(w);
+    expect(await updaterLog(w, /UPDATED|HELD|PULL_FAILED/)).toContain('UPDATED from=1.0.0 to=1.0.2');
+    expect(w.head()).toBe(w.shas.C);
+  });
+
+  // Value: protects=a withdrawn release: installs that never took it get the good one stable went back to, and one already on it stays put without an error;
+  //   fails_when=the check wants the highest tag instead of the tag at the tip; why_new=rollback puts an older tag at the tip; seam=none; no_claim=-
+  test('after a rollback the older release at the tip is followed, and an install already on the withdrawn one stays', async () => {
+    const w = world();
+    git(w.seed, 'tag', '-a', '-m', 'release', 'v1.0.2', w.shas.C!);
+    git(w.seed, 'push', '-q', '--atomic', 'origin', w.shas.C + ':refs/heads/stable', 'refs/tags/v1.0.2');
+    const onBad = path.join(w.base, 'on-bad');
+    execFileSync('git', ['clone', '-q', '--single-branch', '--depth', '1', 'file://' + w.origin, onBad], { timeout: 30_000, env: ENV });
+    git(w.seed, 'push', '-q', '--force', 'origin', w.shas.B + ':refs/heads/stable');
+    expect(upgrade(w).stdout).toContain('gstack-upgrade: upgraded 1.0.0 -> 1.0.1');
+    expect(w.head()).toBe(w.shas.B);
+    const bad = spawnSync('bash', [path.join(onBad, 'bin', 'gstack-upgrade')], { cwd: w.base, encoding: 'utf8', env: { ...w.env, GSTACK_DIR: onBad }, timeout: 60_000 });
+    expect([bad.status, bad.stdout.trim()]).toEqual([0, 'gstack-upgrade: current 1.0.2']);
+    expect(bad.stderr).not.toContain('no release tag');
+    expect(git(onBad, 'rev-parse', 'HEAD')).toBe(w.shas.C);
+  });
+
+  // Value: protects=origin going away between the fetch and the tag listing: nothing moves, and the updater retries as for any failed pull; fails_when=an
+  //   unreadable tag list counts as a release, or as "not a release" (which would tell people a real release is unreleased); why_new=the listing is a second request
+  //   for these two; seam=a git shim on PATH that fails `ls-remote --tags`; no_claim=-
+  test('unreadable release tags move nothing and never claim the commit is unreleased', async () => {
+    const w = world();
+    const shim = path.join(w.base, 'shim');
+    const realGit = execFileSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', timeout: 10_000, env: ENV }).trim();
+    write(path.join(shim, 'git'), '#!/usr/bin/env bash\ncase " $* " in *" ls-remote --tags "*) echo "fatal: unable to access origin" >&2; exit 128 ;; esac\nexec "' + realGit + '" "$@"\n', 0o755);
+    const cli = fetchRef(w, { PATH: shim + ':' + process.env.PATH });
+    expect(cli.stdout.trim()).toBe('HEAD');
+    expect(cli.stderr.trim()).toBe("gstack-update-channel: reading origin's release tags failed; staying where it is");
+    spawnSync('bash', [SESSION_UPDATE], { encoding: 'utf8', env: { ...w.env, PATH: shim + ':' + path.dirname(process.execPath) + ':' + process.env.PATH }, timeout: 20_000 });
+    const log = await updaterLog(w, /UPDATED|HELD|PULL_FAILED/);
+    expect(log).toContain('PULL_FAILED exit=128 reason=fatal: unable to access origin');
+    expect(w.head()).toBe(w.shas.A);
+  });
+
+  test('the /gstack-upgrade fence stops at STAYED before setup, untagged or offline', () => {
+    const fence = [...fs.readFileSync(path.join(ROOT, 'gstack-upgrade', 'SKILL.md.tmpl'), 'utf8').matchAll(/```bash\n([\s\S]*?)```/g)].map(m => m[1]!).find(f => f.includes('bash bin/gstack-ff-update . "$UPSTREAM_REF"'))!.replace(/\{\{SETUP_COMMAND\}\}/g, './setup');
+    for (const offline of [false, true]) {
+      const w = world(offline ? {} : { tag: null });
+      if (offline) { git(w.install, 'fetch', '-q', 'origin', '+refs/heads/stable:refs/remotes/origin/stable'); git(w.install, 'remote', 'set-url', 'origin', path.join(w.base, 'gone.git')); }
+      const r = spawnSync('bash', ['-c', fence], { cwd: w.base, encoding: 'utf8', timeout: 60_000, env: { ...w.env, INSTALL_DIR: w.install } });
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout.trim().split('\n').at(-1)).toBe('STAYED');
+      expect(r.stdout).toContain(offline ? 'fetching origin/stable failed' : NOTE(w));
+      expect(w.head()).toBe(w.shas.A);
+      expect(fs.existsSync(path.join(w.base, 'setup-calls'))).toBe(false);
+    }
+  });
+
+  // Value: protects=no "new version" notice for a commit that is not a release, in one request to origin, and the notice appears once the tag does even though
+  //   stable's commit did not change; fails_when=the outcome is cached as UP_TO_DATE, whose same-commit shortcut replays for good; why_new=the notice read
+  //   stable/VERSION only; seam=file:// raw URLs; no_claim=raw.githubusercontent.com
+  test('gstack-update-check stays quiet about an untagged commit, says why with --force, and announces it once tagged', () => {
+    const w = world({ tag: null });
+    const raw = path.join(w.base, 'raw');
+    write(path.join(raw, w.shas.B!, 'VERSION'), '1.0.1\n');
+    const shim = path.join(w.base, 'shim'), gitLog = path.join(w.base, 'git.log');
+    const realGit = execFileSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', timeout: 10_000, env: ENV }).trim();
+    write(path.join(shim, 'git'), '#!/usr/bin/env bash\n[ "$1" = ls-remote ] && echo "$*" >> "' + gitLog + '"\nexec "' + realGit + '" "$@"\n', 0o755);
+    const env = { ...w.env, GSTACK_UPDATE_CHANNEL: 'stable', GSTACK_REMOTE_REPO: w.origin, GSTACK_REMOTE_RAW_BASE: 'file://' + raw, GSTACK_COMPARE_API: 'file://' + path.join(w.base, 'compare'), PATH: shim + ':' + process.env.PATH } as Record<string, string | undefined>;
+    delete env.GSTACK_REMOTE_URL;
+    const run = (...args: string[]) => spawnSync('bash', [path.join(ROOT, 'bin', 'gstack-update-check'), ...args], { encoding: 'utf8', timeout: 30_000, env: env as NodeJS.ProcessEnv }).stdout.trim();
+    expect(run()).toBe('');
+    expect(fs.readFileSync(gitLog, 'utf8').trim().split('\n')).toHaveLength(1);
+    expect(fs.readFileSync(path.join(w.state, 'last-update-check'), 'utf8')).toStartWith('CHECK_FAILED 1.0.0 stable-not-released\n');
+    expect(run('--force')).toStartWith('NOT_RELEASED ' + NOTE(w));
+    tagStable(w);
+    const cache = path.join(w.state, 'last-update-check'), old = new Date(Date.now() - 11 * 60_000);
+    fs.utimesSync(cache, old, old);
+    expect(run()).toBe('UPGRADE_AVAILABLE 1.0.0 1.0.1');
+  });
+
+  test('the Capy bootstrapper carries the same check, and only a copy of gstack is told to bring its tags', () => {
+    const body = (file: string) => fs.readFileSync(path.join(ROOT, file), 'utf8').match(/^gstack_release_tagged\(\) \{\n[\s\S]*?^\}$/m)![0];
+    expect(body('capy/skill/gstack/scripts/install.sh')).toBe(body('bin/gstack-update-channel.sh'));
+    const note = (url: string) => spawnSync('bash', ['-c', '. "$1" && gstack_unreleased_note 1.113.3.0 00e5381e834712 "$2"', '_', HELPER, url], { encoding: 'utf8', timeout: 10_000, env: ENV }).stdout;
+    for (const url of ['https://github.com/garrytan/gstack.git', 'git@github.com:garrytan/gstack.git', 'https://github.com/GarryTan/gstack']) {
+      expect(note(url)).toBe('gstack stays on 1.113.3.0 because the newest commit on the stable branch (00e5381e8) has no release tag, so it is not a release; gstack looks again at the next update check.\n');
+    }
+    expect(note('https://git.example.com/tools/gstack.git')).toContain('needs the release tags too');
+    expect(note('https://git.example.com/tools/gstack.git').length).toBeLessThan(290);
   });
 });
 
