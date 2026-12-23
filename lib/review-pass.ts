@@ -94,10 +94,6 @@ export interface Manifest {
   bound_tree?: string;
   /** True when admitted as a Captain-authorized read-only final verification pass at rounds >= cap. */
   read_only?: true;
-  /** Convergence continuation metadata when admitted past the default 2-round cap. */
-  convergence_mode?: true;
-  convergence_round?: number;
-  convergence_r4_approval?: string;
   /** True once a zero-reader cancelled pass is retired from the branch round ledger so it cannot be revived without a round. */
   retired_zero_readers?: true;
   /** True when staged as a narrow follow-up scoped recheck anchored to a prior full pass at range_base. */

@@ -344,13 +344,13 @@ describe('shipping', () => {
     expect((await shipProblems(f.repo.work, f.store, v, { repo: 'o/r', number: '1' }, slow, f.env)).join('\n')).toContain('1 open blocker');
   });
 
-  test('the spend cap stops new reviews once reached, when unreadable, and when a cost is unknown', () => {
+  test('the spend cap stops new reviews once reached or when it is not a number, and not because a cost is unknown', () => {
     const f = setup();
     f.review();
     const cap = (usd: string, s = f.state()) => spendStop(s, { ...f.env, GSTACK_OBJECTIVE_MAX_COST_USD: usd });
     expect(spendStop(f.state(), f.env)).toBeNull();
     expect(cap('lots')).toContain('not a number');
-    expect(cap('5')).toContain('no recorded cost');
+    expect(cap('5')).toBeNull();
     expect(cap('5', { ...f.state(), unpriced: 0, spent_usd: 5 })).toContain('reached');
     expect(cap('0.8', { ...f.state(), unpriced: 0, spent_usd: 0.1 + 0.7 })).toContain('reached');
     expect(cap('5', { ...f.state(), unpriced: 0, spent_usd: 4 })).toBeNull();
