@@ -83,14 +83,14 @@ denied.
 `/freeze` or `/unfreeze` doesn't touch it. Subagents and Codex sessions
 started from this one are bound by it too, and resuming the session keeps it. A
 new, cleared or forked session, or a Claude Code session started from this one,
-starts without one: run `/freeze` again there. Claude Code (2.1.132 and later) and Codex give the
-helper a session id. Without one, or when one of them runs inside the other, the
-boundary goes in `freeze-dir.txt` and restricts every session that has none of
-its own. If a hook can't tell which session an edit belongs to while any session
-has a boundary, it denies the edit.
+starts without one: run `/freeze` again there. Claude Code (2.1.132 and later) and
+Codex give the helper a session id. Without one, or when one of them runs inside
+the other, the boundary goes in `freeze-dir.txt` and restricts every session that
+has none of its own. If a hook can't tell which session an edit belongs to while
+any session has a boundary, it denies the edit.
 
-A boundary persists until `/unfreeze` removes it. The hook reads it on every
-Edit/Write/NotebookEdit invocation. Boundaries containing spaces are supported.
+The hook reads the boundary on every Edit/Write/NotebookEdit invocation.
+Boundaries containing spaces are supported.
 
 ## Notes
 
