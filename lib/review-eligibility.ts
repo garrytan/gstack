@@ -726,7 +726,8 @@ export function checkReviewSummary(root: string, args: string[], expected?: Row)
   });
   if (result.status !== 0) return result.stderr?.trim() || missing;
   const actual = JSON.parse(result.stdout);
-  if (expected && JSON.stringify(actual) !== JSON.stringify(expected)) return `${ambiguous}: summary does not match the original run`;
+  const { since: _since, ...saved } = expected ?? {};
+  if (expected && JSON.stringify(actual) !== JSON.stringify(saved)) return `${ambiguous}: summary does not match the original run`;
   if (!expected) {
     const capStopLine = (result.stderr ?? '').split('\n').find(l => l.startsWith('REVIEW_CAP_STOP:'));
     const capStopReason = capStopLine ? capStopLine.slice('REVIEW_CAP_STOP:'.length).trim() : '';

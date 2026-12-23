@@ -887,6 +887,38 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       refusedElsewhere();
     }, 240_000);
 
+    test('a serious finding only a fix check, a saved stop or a findings file holds still blocks a change that can be undone', () => {
+      const none = '{"passes":1,"blocking_found":0,"deferred":0}';
+      const stub = (f: Fixture, p: ReturnType<typeof pipeline>, loop: string) => {
+        fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+        f.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second', '--review-loop', loop);
+        return receiptRuns(p.text()).at(-1)!;
+      };
+      const checked = fixture(), there = pipeline(checked);
+      expect(unreviewed(checked, there, ...undo).status).toBe(0);
+      const before = there.text();
+      log('review-fix-check', { ...pass, pass: 2, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'worker.ts:1:fix-check', severity: 'CRITICAL', blocking: true, action: 'open' }] })(checked);
+      expect(stub(checked, there, none)).toMatchObject({ review_loop: { blocking_found: 1 }, reviews: expect.any(Array) });
+      const refused = rewrite(checked, there, ...undo);
+      expect([refused.status, refused.err.includes('worker.ts:1:fix-check')], refused.err).toEqual([3, true]);
+      fs.writeFileSync(there.body, before);
+      there.refusesToLand('worker.ts:1:fix-check');
+
+      const saved = fixture(), p = pipeline(saved);
+      expect(recordBranchStop(saved.work, { ...process.env, ...saved.repo.env }, { run: 'earlier', head: saved.head, tree: saved.tree, passes: 1, unresolvedBlockers: ['worker.ts:1:logic'] }).ok).toBe(true);
+      const entry = stub(saved, p, none);
+      expect([entry.review_loop!.blocking_found, entry.reviews]).toEqual([1, undefined]);
+      elsewhere(saved, () => {
+        const r = rewrite(saved, p, ...undo);
+        expect([r.status, r.err.includes('an unfinished review at')], r.err).toEqual([3, true]);
+      }, () => true);
+
+      const filed = fixture(), file = path.join(filed.run, 'found.jsonl');
+      fs.writeFileSync(file, JSON.stringify({ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open' }) + '\n');
+      filed.ok('review-log', '--findings', file, '--finish', filed.start(), JSON.stringify({ ...pass, findings: undefined, converged: false }));
+      expect(stub(filed, pipeline(filed), JSON.stringify({ passes: 1, blocking_found: 1, deferred: 0, since: filed.since }))).toMatchObject({ review_loop: { blocking_found: 1 }, reviews: expect.any(Array) });
+    }, 240_000);
+
     test('a change that cannot be undone still needs its review finished', () => {
       const f = fixture();
       const p = pipeline(f);

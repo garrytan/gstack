@@ -37,7 +37,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
 import { gitPath } from '../lib/git-path';
-import { type BranchRoundSummary, checkOutsideRepoHoldsAndStops, earlierReceiptReviewsMissing, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, openFindingsOf, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, reviewRecordIds, seriousFindingsLogged, reviewRecordsProblem, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { type BranchRoundSummary, checkOutsideRepoHoldsAndStops, earlierReceiptReviewsMissing, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, openFindingsOf, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, reviewRecordIds, openFixCheckFindings, reviewRecordsProblem, reviewsHoldFindings, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
 import { fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineWrittenStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTypedStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
@@ -2450,13 +2450,12 @@ function cmdStop(rest: string[]): number {
 
 /**
  * An unfinished review's counts for the pull request: never fewer than the serious findings open here, with every review logged here.
- * It lists none unless the reviews logged since the count began hold every serious finding it counts. An older one, open or fixed,
- * is no proof of that, and neither is any when a summary does not say when its count began.
+ * It lists none unless those reviews hold every one of them, so a machine with part of the log cannot take the rest as answered.
  */
 function withOpenFindings(loop: ReviewLoopReceipt, summary: BranchRoundSummary | null, sinceMs: number, open = 0): { review_loop: ReviewLoopReceipt; reviews?: string[] } {
-  const here = openFindingsOf(summary, new Set()), found = Math.max(loop.blocking_found, open, here ? here.blockers.length || 1 : 0);
-  const whole = seriousFindingsLogged(summary, sinceMs) >= loop.blocking_found && !loop.unrecorded && !summary?.unlocated_blocking && !summary?.unlogged_findings?.length;
-  return { review_loop: { ...loop, blocking_found: found }, ...(whole ? { reviews: reviewRecordIds(summary) } : {}) };
+  const cwd = process.cwd(), here = openFindingsOf(summary, new Set()), ids = [...new Set([...(here ? here.blockers.length ? here.blockers : ['?::'] : []), ...openFixCheckFindings(cwd, process.env, summary)])];
+  const whole = !ids.includes('?::') && !loop.unrecorded && !summary?.unlogged_findings?.length && reviewsHoldFindings(cwd, process.env, summary, ids, loop.blocking_found, sinceMs);
+  return { review_loop: { ...loop, blocking_found: Math.max(loop.blocking_found, open, ids.length) }, ...(whole ? { reviews: reviewRecordIds(summary) } : {}) };
 }
 
 /** Step 9: this run's rounds so far, recorded before its receipt exists (a started stub), or voided. */
