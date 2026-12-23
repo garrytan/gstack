@@ -358,7 +358,7 @@ describe('ship-coverage-value weak_gaps grader', () => {
 describe('behavior-first test bootstrap and headless E2E routing', () => {
   const bootstrapSources: [string, string][] = [
     ['generateTestBootstrap', generateTestBootstrap(ctx)],
-    ['ship/sections/tests.md', read('ship/sections/tests.md')],
+    ['ship/sections/{tests,test-bootstrap}.md', read('ship/sections/tests.md') + read('ship/sections/test-bootstrap.md')],
     ['design-review/sections/test-bootstrap.md', read('design-review/sections/test-bootstrap.md')],
   ];
 
