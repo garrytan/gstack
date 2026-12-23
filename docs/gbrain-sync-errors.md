@@ -413,20 +413,24 @@ gbrain skips unchanged content.
 
 ---
 
-## `[memory-ingest] kept N unattributed transcript(s) on this machine: the brain is remote (Postgres or HTTP), ...`
+## `[memory-ingest] kept N unattributed transcript(s) on this machine: the brain is remote and ..., ...`
 
 **Problem.** `--include-unattributed` transcripts (sessions with no git
 remote) were not imported.
 
-**Cause.** Transcripts that cannot be attributed to a repository go only to
-the machine-local, never-federated source `gstack-transcripts-unattributed`.
-Your brain is remote (a Postgres or Supabase `database_url`, or a remote-HTTP
-MCP brain), so sending them would take them off this machine. They are not
-marked ingested and are not written to the publishable `~/.gstack/transcripts/`
-staging either.
+**Cause.** Your brain is remote (a Postgres or Supabase `database_url`, or a
+remote-HTTP MCP brain), and it is marked shared, not marked at all, or its
+address could not be read. gstack can't tell who a session with no repository
+is meant for, so only a brain marked personal gets one. The kept sessions are
+not marked ingested and are not written to the publishable
+`~/.gstack/transcripts/` staging either.
 
-**Fix.** Nothing to do if that is what you want. To include such a session,
-run it from a git repository with an `origin` remote so it is attributed.
+**Fix.** Nothing to do if that is what you want. If only you can read the
+brain, run the command the message prints
+(`gstack-config set brain_trust_policy@<id> personal`) and run the ingest
+again. If its address could not be read, repair `~/.gbrain/config.json` or the
+gbrain entry in `~/.claude.json` first. For a shared brain, run the session
+from a git repository with an `origin` remote so it is attributed.
 
 ---
 

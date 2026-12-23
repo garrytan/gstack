@@ -15,6 +15,8 @@ export {
   setProvider,
   setConsent,
   hasConsent,
+  sendVerdict,
+  firstUse,
   setRoot,
   getRoot,
   type Selection,

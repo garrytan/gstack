@@ -132,12 +132,59 @@ describe("selection store + provider-OFF", () => {
     expect(resolveSelectedProvider({ env })?.id).toBe("graphify");
   });
 
-  test("consent is per-repo", () => {
+  test("choosing a provider covers every repository; without one nothing is covered", () => {
     const repo = path.join(home, "repoA");
-    expect(hasConsent(repo, env)).toBe(false);
     setConsent(repo, true, env);
+    expect(hasConsent(repo, env)).toBe(false);
+    setProvider("gbrain", env);
     expect(hasConsent(repo, env)).toBe(true);
-    expect(hasConsent(path.join(home, "repoB"), env)).toBe(false);
+    expect(hasConsent(path.join(home, "repoB"), env)).toBe(true);
+    setProvider(null, env);
+    expect(hasConsent(repo, env)).toBe(false);
+    fs.writeFileSync(path.join(home, "code-intelligence.json"), "{");
+    expect(hasConsent(repo, env)).toBe(false);
+  });
+
+  test("a no covers the repository's folders, worktrees and other clones, even after the folder is gone", () => {
+    const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd, timeout: 30_000, stdio: "ignore" });
+    const clone = (name: string, url: string): string => {
+      const dir = path.join(home, name);
+      fs.mkdirSync(path.join(dir, "src"), { recursive: true });
+      git(dir, "init", "-q", ".");
+      git(dir, "remote", "add", "origin", url);
+      return dir;
+    };
+    setProvider("gbrain", env);
+    const kept = clone("kept", "https://example.invalid/Acme/widget.git");
+    const twin = clone("twin", "git@example.invalid:acme/widget.git");
+    const other = clone("other", "https://example.invalid/acme/gadget.git");
+    git(kept, "commit", "-q", "--allow-empty", "-m", "start");
+    const worktree = path.join(home, "kept-worktree");
+    git(kept, "worktree", "add", "-q", worktree);
+    setConsent(kept, false, env);
+    for (const repo of [kept, path.join(kept, "src"), worktree, twin, path.join(twin, "src")]) {
+      expect(hasConsent(repo, env), repo).toBe(false);
+      expect(hasConsent(repo, env, "read"), repo).toBe(false);
+    }
+    expect(hasConsent(other, env)).toBe(true);
+    fs.rmSync(kept, { recursive: true, force: true });
+    expect(hasConsent(twin, env)).toBe(false);
+    setConsent(twin, true, env);
+    expect(hasConsent(twin, env)).toBe(true);
+    expect(hasConsent(path.join(twin, "src"), env)).toBe(true);
+  });
+
+  test("a no recorded by an older gstack, with no stored origin, still covers another clone", () => {
+    const url = "https://example.invalid/acme/widget.git";
+    const [a, b] = ["a", "b"].map((name) => {
+      const dir = path.join(home, name);
+      fs.mkdirSync(dir);
+      execFileSync("git", ["init", "-q", dir], { timeout: 30_000 });
+      execFileSync("git", ["-C", dir, "remote", "add", "origin", url], { timeout: 30_000 });
+      return dir;
+    });
+    fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain", consents: { [a]: false } }));
+    expect(hasConsent(b, env)).toBe(false);
   });
 
   test("indexed root persists per provider (so search reads the same graph)", () => {
@@ -462,6 +509,7 @@ describe("consent unification — deny tier wins (R1)", () => {
     try {
       const env = { ...process.env, GSTACK_HOME: home };
       const repo = makeRepo(home, URL);
+      setProvider("gbrain", env);
       setConsent(repo, true, env);
       expect(hasConsent(repo, env)).toBe(true);
     } finally { fs.rmSync(home, { recursive: true, force: true }); }
@@ -472,6 +520,7 @@ describe("consent unification — deny tier wins (R1)", () => {
     try {
       const env = { ...process.env, GSTACK_HOME: home };
       const repo = makeRepo(home, URL);
+      setProvider("gbrain", env);
       setConsent(repo, true, env);
       execFileSync(POLICY_BIN, ["set", URL, "deny"], { env, encoding: "utf-8", timeout: 30_000 });
       expect(hasConsent(repo, env)).toBe(false);
@@ -488,6 +537,7 @@ describe("consent unification — deny tier wins (R1)", () => {
     try {
       const env = { ...process.env, GSTACK_HOME: home };
       const repo = makeRepo(home, URL);
+      setProvider("gbrain", env);
       setConsent(repo, true, env);
       execFileSync(POLICY_BIN, ["set", URL, "read-write"], { env, encoding: "utf-8", timeout: 30_000 });
       fs.chmodSync(path.join(home, "gbrain-repo-policy.json"), 0o000);
@@ -509,6 +559,7 @@ describe("consent unification — deny tier wins (R1)", () => {
     try {
       const env = { ...process.env, GSTACK_HOME: home };
       const repo = makeRepo(home, URL);
+      setProvider("gbrain", env);
       setConsent(repo, true, env);
       execFileSync(POLICY_BIN, ["set", URL, "read-only"], { env, encoding: "utf-8", timeout: 30_000 });
       // Default op class is write — a caller that doesn't say gets fail-closed.
@@ -524,6 +575,7 @@ describe("consent unification — deny tier wins (R1)", () => {
     try {
       const env = { ...process.env, GSTACK_HOME: home };
       const repo = makeRepo(home, URL);
+      setProvider("gbrain", env);
       setConsent(repo, true, env);
       execFileSync(POLICY_BIN, ["set", URL, "deny"], { env, encoding: "utf-8", timeout: 30_000 });
       expect(hasConsent(repo, env, "write")).toBe(false);
@@ -763,20 +815,54 @@ describe("CLI search consent gate (gbrain provider, honest refusal message)", ()
     fs.rmSync(shimDir, { recursive: true, force: true });
   });
 
-  function runSearch() {
+  function runSearch(cwd?: string) {
     return spawnSync("bun", [CLI, "search", "internalSecretFn"], {
+      cwd,
       encoding: "utf-8",
       timeout: 30_000,
       env: env as Record<string, string>,
     });
   }
 
-  test("no recorded consent → refused with the consent instruction; nothing spawned, nothing receipted", () => {
-    const res = runSearch();
-    expect(res.status).not.toBe(0);
-    expect(res.stderr).toContain("consent");
+  test("no answer for this repository → search runs, and only the first one names the provider and the way out", () => {
+    const first = runSearch(repo);
+    expect(first.status, first.stderr).toBe(0);
+    expect(first.stdout).toContain("slug");
+    expect(first.stderr.trim().split("\n")).toHaveLength(1);
+    expect(first.stderr).toContain("GBrain gets code from");
+    expect(first.stderr).toContain(`gstack-code-intelligence consent ${fs.realpathSync(repo)} no`);
+    expect(first.stdout + first.stderr).not.toContain("?");
+    expect(runSearch(repo).stderr).toBe("");
+    const receipt = fs.readFileSync(path.join(home, "security", "egress.jsonl"), "utf-8");
+    expect(receipt).toContain("consented=true");
+  });
+
+  test("a repository marked no → refused; nothing spawned, nothing receipted, from either side of the search", () => {
+    const elsewhere = path.join(home, "elsewhere");
+    fs.mkdirSync(elsewhere);
+    setConsent(repo, false, env);
+    const indexed = runSearch(elsewhere);
+    setConsent(repo, true, env);
+    setConsent(elsewhere, false, env);
+    const typedIn = runSearch(elsewhere);
+    for (const res of [indexed, typedIn]) {
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toContain('you marked this repository "no"');
+    }
     expect(fs.existsSync(marker)).toBe(false);
     expect(fs.existsSync(path.join(home, "security", "egress.jsonl"))).toBe(false);
+  });
+
+  test("index: a repository marked no is refused; an unanswered one is indexed after the one-line notice", () => {
+    const index = () => spawnSync("bun", [CLI, "index", repo], { encoding: "utf-8", timeout: 30_000, env: env as Record<string, string> });
+    setConsent(repo, false, env);
+    const refused = index();
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain('you marked this repository "no"');
+    expect(fs.existsSync(marker)).toBe(false);
+    fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain" }));
+    expect(index().stderr).toContain("GBrain gets code from");
+    expect(fs.existsSync(marker)).toBe(true);
   });
 
   test("deny repo trust policy → refused with the trust-policy explanation even with recorded consent", () => {
@@ -817,6 +903,7 @@ describe("consent CLI requires an explicit yes|no (never defaults to granted)", 
     home = fs.mkdtempSync(path.join(os.tmpdir(), "ci-consent-home-"));
     repo = fs.mkdtempSync(path.join(os.tmpdir(), "ci-consent-repo-"));
     env = { ...process.env, GSTACK_HOME: home };
+    setProvider("gbrain", env);
   });
   afterEach(() => {
     fs.rmSync(home, { recursive: true, force: true });
@@ -850,7 +937,6 @@ describe("consent CLI requires an explicit yes|no (never defaults to granted)", 
     expect(r.status).not.toBe(0);
     expect(r.stderr).toContain("yes|no");
     expect(readSelection(env).consents).toEqual({});
-    expect(hasConsent(repo, env)).toBe(false);
   });
 
   test("garbage value exits nonzero and records NOTHING", () => {

@@ -1,34 +1,38 @@
 /**
- * selection — persists the user's chosen code-intelligence provider and their
- * per-repo indexing consent. Stored at `$GSTACK_HOME/code-intelligence.json`
+ * selection — persists the user's chosen code-intelligence provider and the
+ * repositories they keep out of it. Stored at `$GSTACK_HOME/code-intelligence.json`
  * (default `~/.gstack/`), the same home the rest of gstack uses.
  *
  * Portions copyright (c) 2026 Sina Matian, time-attack/gstack (GStack 2), MIT.
  *
- * Consent is per-repo (keyed by absolute repo path), because indexing consent
- * is "may THIS repo's content be indexed by the selected provider" — a decision
- * a user makes per project, not once for the machine. No selection at all is the
- * provider-OFF default: callers degrade to grep / the file-only decision store.
+ * Choosing a provider is the yes for every repository. One marked "no", or whose
+ * trust policy is `deny`, stays out. No selection at all is the provider-OFF
+ * default: callers degrade to grep / the file-only decision store.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { execFileSync } from "child_process";
 import { hasRepoPolicyStore, repoPolicyTier } from "../gbrain-repo-policy-client";
+import { canonicalizeRemote } from "../gstack-memory-helpers";
 import type { CodeProviderId, OpClass } from "./contract";
 import { resolveStateRoot } from "../state-root";
 
 export interface Selection {
   provider: CodeProviderId | null;
-  /** Absolute repo path → consented. */
+  /** Absolute repo path → the user's answer for it; `false` keeps the repository out. */
   consents: Record<string, boolean>;
+  /** Canonical origins of repositories marked "no", so another clone or a deleted folder stays out too. */
+  keptOut: string[];
+  /** Repositories whose first-use line was printed. */
+  noticed: string[];
   /** Provider id → the absolute repo path it last indexed (so search finds it). */
   roots: Record<string, string>;
   /** User explicitly chose no indexing — never offer again. */
   declined: boolean;
 }
 
-const EMPTY: Selection = { provider: null, consents: {}, roots: {}, declined: false };
+const EMPTY: Selection = { provider: null, consents: {}, keptOut: [], noticed: [], roots: {}, declined: false };
 
 function storePath(env: NodeJS.ProcessEnv = process.env): string {
   const home = resolveStateRoot(env);
@@ -43,6 +47,8 @@ export function readSelection(env: NodeJS.ProcessEnv = process.env): Selection {
     return {
       provider: raw.provider ?? null,
       consents: raw.consents && typeof raw.consents === "object" ? raw.consents : {},
+      keptOut: Array.isArray(raw.keptOut) ? raw.keptOut : [],
+      noticed: Array.isArray(raw.noticed) ? raw.noticed : [],
       roots: raw.roots && typeof raw.roots === "object" ? raw.roots : {},
       declined: raw.declined === true,
     };
@@ -67,18 +73,68 @@ export function setProvider(provider: CodeProviderId | null, env: NodeJS.Process
   return next;
 }
 
-/** Record per-repo indexing consent (repo path resolved to absolute). */
+const real = (p: string): string => {
+  try {
+    return realpathSync(resolve(p));
+  } catch {
+    return resolve(p);
+  }
+};
+
+const git = (repoPath: string, ...args: string[]): string => {
+  try {
+    return execFileSync("git", ["-C", resolve(repoPath), ...args], { encoding: "utf-8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return "";
+  }
+};
+
+const origin = (repoPath: string): string => canonicalizeRemote(git(repoPath, "remote", "get-url", "origin")).toLowerCase();
+const topLevel = (repoPath: string): string => real(git(repoPath, "rev-parse", "--show-toplevel") || repoPath);
+const commonDir = (repoPath: string): string => git(repoPath, "rev-parse", "--path-format=absolute", "--git-common-dir");
+
+/** Record the user's yes or no for one repository (repo path resolved to absolute). */
 export function setConsent(repoPath: string, consented: boolean, env: NodeJS.ProcessEnv = process.env): Selection {
   const current = readSelection(env);
-  const next: Selection = { ...current, consents: { ...current.consents, [resolve(repoPath)]: consented } };
+  const url = origin(repoPath);
+  const keptOut = current.keptOut.filter((u) => u !== url);
+  if (!consented && url) keptOut.push(url);
+  const next: Selection = { ...current, consents: { ...current.consents, [resolve(repoPath)]: consented }, keptOut };
   write(next, env);
   return next;
 }
 
 /**
+ * Whether the user marked this repository "no". A "no" also covers the folders inside it, its worktrees and its
+ * other clones; a "yes" for this exact folder or its top level wins over a "no" recorded elsewhere.
+ */
+function isKeptOut(repoPath: string, sel: Selection): boolean {
+  const answers = new Map(Object.entries(sel.consents).map(([p, v]) => [real(p), v]));
+  const at = real(repoPath), top = topLevel(repoPath);
+  const own = answers.get(at) ?? answers.get(top);
+  if (own !== undefined) return !own;
+  for (let dir = at; ; dir = dirname(dir)) {
+    if (answers.get(dir) === false) return true;
+    if (dirname(dir) === dir) break;
+  }
+  const url = origin(repoPath);
+  if (url && sel.keptOut.includes(url)) return true;
+  const common = commonDir(repoPath);
+  return [...answers].some(([p, v]) => !v && ((common && commonDir(p) === common) || (url && origin(p) === url)));
+}
+
+/** True once per repository: the caller prints the first-use line. A repository the user said yes to needs none. */
+export function firstUse(repoPath: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const sel = readSelection(env), top = topLevel(repoPath);
+  if (sel.noticed.includes(top) || sel.consents[top] === true || sel.consents[resolve(repoPath)] === true) return false;
+  write({ ...sel, noticed: [...sel.noticed, top] }, env);
+  return true;
+}
+
+/**
  * The per-remote trust store (gstack-gbrain-repo-policy) is the SINGLE
- * authority for consent-to-send: a `deny` tier vetoes any recorded
- * code-intelligence consent, so two stores can never disagree about whether
+ * authority for consent-to-send: a `deny` tier vetoes the provider choice
+ * and any recorded yes, so two stores can never disagree about whether
  * code may leave this repo (R1, fork port wave 2 review). The veto is
  * op-class-aware (R2): `read-only` means "search allowed, page writes never"
  * (the exact semantics runCodeImport in bin/gstack-gbrain-sync.ts enforces —
@@ -93,15 +149,8 @@ export function setConsent(repoPath: string, consented: boolean, env: NodeJS.Pro
  */
 function repoPolicyVeto(repoPath: string, opClass: OpClass, env: NodeJS.ProcessEnv = process.env): boolean {
   if (!hasRepoPolicyStore(env)) return false; // fast path: nothing was ever set — skip the git spawn too
-  let url = "";
-  try {
-    url = execFileSync("git", ["-C", resolve(repoPath), "remote", "get-url", "origin"], {
-      encoding: "utf-8", timeout: 5000,
-    }).trim();
-  } catch {
-    return false; // no remote → policy (keyed by remote) has nothing set for this repo
-  }
-  if (!url) return false;
+  const url = git(repoPath, "remote", "get-url", "origin");
+  if (!url) return false; // no remote → policy (keyed by remote) has nothing set for this repo
   const res = repoPolicyTier(url, env);
   if (res.error) return true; // fail-closed (unreadable store or spawn failure alike)
   if (res.tier === "deny") return true; // deny beats consent for every op class
@@ -109,14 +158,19 @@ function repoPolicyVeto(repoPath: string, opClass: OpClass, env: NodeJS.ProcessE
 }
 
 /**
- * Recorded per-repo consent, filtered through the repo-policy veto. `opClass`
- * defaults to "write" so a caller that doesn't classify its op gets the
- * fail-closed answer; pass "read" only for ops that write no pages (search /
- * export / status).
+ * Whether the chosen provider may have this repository's content, and if not, why. `opClass` defaults to
+ * "write" so a caller that doesn't classify its op gets the fail-closed answer; pass "read" only for ops
+ * that write no pages (search / export / status).
  */
+export function sendVerdict(repoPath: string, env: NodeJS.ProcessEnv = process.env, opClass: OpClass = "write"): "ok" | "no_provider" | "kept_out" | "policy" {
+  const sel = readSelection(env);
+  if (sel.provider === null) return "no_provider";
+  if (isKeptOut(repoPath, sel)) return "kept_out";
+  return repoPolicyVeto(repoPath, opClass, env) ? "policy" : "ok";
+}
+
 export function hasConsent(repoPath: string, env: NodeJS.ProcessEnv = process.env, opClass: OpClass = "write"): boolean {
-  if (readSelection(env).consents[resolve(repoPath)] !== true) return false;
-  return !repoPolicyVeto(repoPath, opClass, env);
+  return sendVerdict(repoPath, env, opClass) === "ok";
 }
 
 /** Record the repo path a provider last indexed, so search reads the same graph. */

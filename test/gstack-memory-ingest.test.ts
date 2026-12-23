@@ -676,13 +676,147 @@ process.stdout.write(execFileSync(process.execPath, ['-e', 'process.stdout.write
     const shared = attributed(source("attributed ordinary text"));
     const result = run([]);
     expect(result.status).toBe(0);
-    expect(result.stderr).toContain("kept 1 unattributed transcript(s) on this machine: the brain is remote");
+    expect(result.stderr).toContain("kept 1 unattributed transcript(s) on this machine: the brain is remote and not marked personal or shared, so it is treated as shared.");
     expect(sessions()[local]).toBeUndefined();
     expect(sessions()[shared]).toMatchObject({ status: "staged" });
     const outgoing = join(env.GSTACK_HOME, "transcripts");
     const staged = readdirSync(outgoing, { recursive: true }).map(String).filter((f) => f.endsWith(".md"));
     expect(staged).toHaveLength(1);
     expect(staged[0]).not.toContain("_unattributed");
+  });
+
+  describe("a session with no repository goes only to a brain marked personal", () => {
+    const PRIVATE = "invented private note";
+    const URL_HTTP = "https://brain.example.invalid/mcp";
+    const URL_PG = "postgresql://owner:first-pass@db.example.invalid:6543/brain?sslmode=require";
+    const setConfig = (value: Record<string, unknown> | string): void => {
+      mkdirSync(join(home, ".gbrain"), { recursive: true });
+      writeFileSync(join(home, ".gbrain", "config.json"), typeof value === "string" ? value : JSON.stringify(value));
+    };
+    const setMcp = (url: string): void => writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { gbrain: { type: "http", url } } }));
+    const config = (...args: string[]): string => {
+      const r = spawnSync("bash", [join(import.meta.dir, "..", "bin", "gstack-config"), ...args], { env: { ...env, PATH: process.env.PATH! }, cwd: home, encoding: "utf8", timeout: 30000 });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout.trim();
+    };
+    const offeredKey = (stderr: string): string => {
+      const m = stderr.match(/gstack-config set (brain_trust_policy@[0-9a-f]+) personal/);
+      expect(m, stderr).not.toBeNull();
+      return m![1];
+    };
+    const staged = (): string[] => {
+      const root = join(env.GSTACK_HOME, "transcripts");
+      return existsSync(root) ? readdirSync(root, { recursive: true }).map(String).filter((f) => f.endsWith(".md")).map((f) => readFileSync(join(root, f), "utf8")) : [];
+    };
+    const sent = (): string => [...imported().map((f) => f.body), ...staged()].join("\n");
+
+    for (const [label, setup] of [
+      ["Postgres", () => setConfig({ engine: "postgres", database_url: URL_PG })],
+      ["remote HTTP", () => setMcp(URL_HTTP)],
+    ] as const) {
+      it(`${label}: kept local until marked, sent once marked personal, kept again once marked shared`, () => {
+        scanner("clean");
+        setup();
+        const path = source(PRIVATE);
+        const first = run([]);
+        expect(first.status, first.stderr).toBe(0);
+        expect(sent()).not.toContain(PRIVATE);
+        expect(sessions()[path]).toBeUndefined();
+        expect(first.stderr).not.toContain("first-pass");
+        const key = offeredKey(first.stderr);
+
+        config("set", key, "shared");
+        const shared = run([]);
+        expect(shared.stderr).toContain("the brain is remote and marked shared.");
+        expect(offeredKey(shared.stderr)).toBe(key);
+        expect(sent()).not.toContain(PRIVATE);
+
+        config("set", key, "personal");
+        const personal = run([]);
+        expect(personal.status, personal.stderr).toBe(0);
+        expect(personal.stderr).not.toContain("unattributed transcript(s) on this machine");
+        expect(sent()).toContain(PRIVATE);
+        expect(sessions()[path]).toBeDefined();
+      });
+    }
+
+    it("the key for a remote HTTP brain is the one gstack-config and setup use", () => {
+      setMcp(URL_HTTP);
+      source(PRIVATE);
+      expect(offeredKey(run([]).stderr)).toBe(`brain_trust_policy@${config("endpoint-hash")}`);
+    });
+
+    it("the mark setup gives every local engine does not mark a Postgres brain", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      config("set", "brain_trust_policy@local", "personal");
+      config("set", "brain_trust_policy", "personal");
+      source(PRIVATE);
+      expect(run([]).stderr).toContain("not marked personal or shared");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
+    it("one brain's mark covers no other user, host, database or project, and survives a password change", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      source(PRIVATE);
+      const key = offeredKey(run([]).stderr);
+      config("set", key, "personal");
+      for (const other of [
+        URL_PG.replace("owner:", "teammate:"), URL_PG.replace("db.example", "team.example"),
+        URL_PG.replace("/brain", "/team"), `${URL_PG}&options=project%3Dteam`, `${URL_PG}&host=team.example.invalid`,
+      ]) {
+        setConfig({ engine: "postgres", database_url: other });
+        expect(offeredKey(run([]).stderr)).not.toBe(key);
+      }
+      expect(sent()).not.toContain(PRIVATE);
+      setConfig({ engine: "postgres", database_url: URL_PG.replace("first-pass", "second-pass") });
+      expect(run([]).status).toBe(0);
+      expect(sent()).toContain(PRIVATE);
+    });
+
+    it("the brain gbrain would really write to is the one judged", () => {
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      source(PRIVATE);
+      config("set", offeredKey(run([]).stderr), "personal");
+      env.GBRAIN_DATABASE_URL = "postgresql://team@team.example.invalid/brain";
+      expect(run([]).stderr).toContain("not marked personal or shared");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
+    for (const [label, value] of [
+      ["a config that does not parse", "{"],
+      ["an address that does not parse", { engine: "postgres", database_url: "postgresql://a,b:x/brain" }],
+      ["an address with no host", { engine: "postgres", database_url: "postgresql:///brain" }],
+      ["a remote MCP with no address", { remote_mcp: { issuer_url: "https://x.invalid" } }],
+    ] as const) {
+      it(`${label} counts as shared`, () => {
+        setConfig(value);
+        source(PRIVATE);
+        expect(run([]).stderr).toContain("its address could not be read, so it is treated as shared");
+        expect(sent()).not.toContain(PRIVATE);
+      });
+    }
+
+    it("a brain on this machine still gets them unmarked", () => {
+      setConfig({ engine: "pglite", database_path: join(home, ".gbrain", "brain.pglite") });
+      source(PRIVATE);
+      expect(run([]).status).toBe(0);
+      expect(sent()).toContain(PRIVATE);
+    });
+
+    it("pages staged for a personal brain are not resumed into a shared one", () => {
+      scanner("clean");
+      setConfig({ engine: "postgres", database_url: URL_PG });
+      source(PRIVATE);
+      const key = offeredKey(run([]).stderr);
+      config("set", key, "personal");
+      const dir = interruptedStage();
+      rmSync(join(home, "imported.json"), { force: true });
+      config("set", key, "shared");
+      const r = run([]);
+      expect(r.stderr).toContain("marked shared");
+      expect(sent()).not.toContain(PRIVATE);
+      expect(existsSync(dir)).toBe(false);
+    });
   });
 
   describe("a loopback gbrain serve --http over the local engine is a local brain (#3539)", () => {

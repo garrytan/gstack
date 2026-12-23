@@ -71,6 +71,7 @@ import {
   withErrorContext,
 } from "../lib/gstack-memory-helpers";
 import { execGbrainText, gbrainConfigDir, spawnGbrain, spawnGbrainAsync } from "../lib/gbrain-exec";
+import { brainTrust } from "../lib/brain-trust";
 import { classifyGbrainMcpEntry, type GbrainMcpEntry } from "../lib/gbrain-mcp-locality";
 import { constrainSourceId, parseSourcesList } from "../lib/gbrain-sources";
 import {
@@ -245,7 +246,7 @@ const HOME = homedir();
 const GSTACK_HOME = resolveStateRoot();
 const STATE_PATH = join(GSTACK_HOME, ".transcript-ingest-state.json");
 const LOCK_PATH = `${STATE_PATH}.lock`;
-/** Machine-local, never-federated source for --include-unattributed transcripts (A4). */
+/** gstack's own never-federated source for --include-unattributed transcripts (A4). */
 const UNATTRIBUTED_SOURCE_ID = "gstack-transcripts-unattributed";
 const DEFAULT_INCREMENTAL_BUDGET_MS = 50;
 
@@ -316,9 +317,10 @@ Options:
   --quiet              Suppress per-file output (still prints summary).
   --benchmark          Time the run; report bytes-per-second + total.
   --include-unattributed  Ingest sessions with no resolvable git remote into the
-                       machine-local, never-federated gbrain source
-                       ${UNATTRIBUTED_SOURCE_ID}. Refused when the brain is
-                       remote (Postgres or HTTP); such pages stay local.
+                       never-federated gbrain source
+                       ${UNATTRIBUTED_SOURCE_ID}. A remote brain (Postgres
+                       or HTTP) gets them only when it is marked personal
+                       (brain_trust_policy@<id>); otherwise they stay local.
   --all-history        Walk transcripts older than 90 days too.
   --sources <list>     Comma-separated subset: ${ALL_TYPES.join(",")}
                        Default: every type, minus transcript unless
@@ -2470,12 +2472,17 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   const t0 = Date.now();
   const ctx = makeWalkContext(args, state, scope);
   const remoteHttpMode = isRemoteHttpMcpMode();
+  const trust = brainTrust(remoteHttpMode);
   const resumeDir = process.env.GSTACK_INGEST_RESUME_DIR;
-  const resuming = !args.noWrite && !remoteHttpMode
+  const resumable = !args.noWrite && !remoteHttpMode
     && typeof resumeDir === "string"
     && resumeDir.length > 0
     && existsSync(resumeDir)
     && checkOwnedStagingDir(resumeDir, GSTACK_HOME).ok;
+  // Pages staged while the brain was the user's own are not resumed into one that is not.
+  const wrongBrain = resumable && !trust.personal && stagedUnattributed(resumeDir);
+  if (wrongBrain) cleanupStagingDir(resumeDir);
+  const resuming = resumable && !wrongBrain;
 
   // Phase 1: prepare (parse + render frontmatter + secret-scan + filter).
   const prep = preparePages(args, ctx, state, args.scanSecrets && !resuming);
@@ -2588,7 +2595,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   // trust GSTACK_INGEST_RESUME_DIR just because it exists — a stale/poisoned env
   // could make us `gbrain import` (and later clean up) an arbitrary directory.
   // Prove ownership here too, independently of the orchestrator's decideResume.
-  if (!remoteHttpMode && resumeDir && resumeDir.length > 0 && !resuming) {
+  if (!remoteHttpMode && resumeDir && resumeDir.length > 0 && !resumable) {
     console.error(
       `[memory-ingest] ignoring GSTACK_INGEST_RESUME_DIR="${resumeDir}" — not a proven staging dir (#1802); staging fresh.`,
     );
@@ -2603,16 +2610,10 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
     kept_local: 0,
   };
 
-  // A4: unattributed transcripts stay on this machine when the brain is
-  // remote, and never enter the publishable remote-http staging.
-  const remoteBrain = brainIsRemote(remoteHttpMode);
-  const keptLocal = remoteBrain ? prep.prepared.filter(isUnattributed) : [];
-  if (keptLocal.length > 0) {
-    reportPage(
-      `kept ${keptLocal.length} unattributed transcript(s) on this machine: the brain is remote (Postgres or HTTP), ` +
-        `and unattributed pages go only to the machine-local source ${UNATTRIBUTED_SOURCE_ID}.`,
-    );
-  }
+  // A4: unattributed transcripts stay on this machine, out of the publishable
+  // remote-http staging too, unless the brain is the user's own.
+  const keptLocal = trust.personal ? [] : prep.prepared.filter(isUnattributed);
+  if (keptLocal.length > 0) reportPage(`kept ${keptLocal.length} unattributed transcript(s) on this machine: ${trust.why}`);
   const toImport = keptLocal.length > 0 ? prep.prepared.filter((p) => !isUnattributed(p)) : prep.prepared;
   base.kept_local = keptLocal.length;
 
@@ -2791,26 +2792,13 @@ function isUnattributed(p: PreparedPage): boolean {
   return p.type === "transcript" && (!p.git_remote || p.git_remote === "_unattributed");
 }
 
+function stagedUnattributed(stagingDir: string): boolean {
+  return readdirSync(stagingDir, { recursive: true }).some((p) => /^transcripts\/[^/]+\/_unattributed\//.test(String(p).split("\\").join("/")));
+}
+
 /** Per-repository transcript source id: gbrain-valid, stable per canonical remote. */
 export function transcriptSourceId(remote: string): string {
   return constrainSourceId("gstack-transcripts", remote);
-}
-
-/**
- * The brain is remote when gbrain's config names a database URL (Postgres or
- * Supabase) or a remote MCP, or the agent host talks to a remote-HTTP brain.
- * Unattributed transcripts never leave the machine (A4).
- */
-function brainIsRemote(remoteHttpMode: boolean): boolean {
-  if (remoteHttpMode) return true;
-  const configDir = gbrainConfigDir();
-  if (!configDir) return false;
-  try {
-    const cfg = JSON.parse(readFileSync(join(configDir, "config.json"), "utf-8"));
-    return (typeof cfg?.database_url === "string" && cfg.database_url.trim() !== "" && cfg.engine !== "pglite") || !!cfg?.remote_mcp;
-  } catch {
-    return false;
-  }
 }
 
 /** Pages grouped by the gbrain source they import into, in first-seen order. */
