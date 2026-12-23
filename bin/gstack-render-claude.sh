@@ -36,7 +36,23 @@ _gstack_render_say() {
 }
 
 _gstack_render_bun() {
-  if declare -F bun_cmd >/dev/null 2>&1; then bun_cmd "$@"; else bun "$@"; fi
+  if declare -F bun_cmd >/dev/null 2>&1; then bun_cmd "$@"; else
+    # Git Bash skips its /c/x → C:/x argv conversion for any argument holding
+    # an apostrophe (#5374), so a native Bun cannot open a path under such a
+    # HOME. This fallback runs where no bun_cmd exists, so the conversion is
+    # spelled out here: path-like arguments become C:/..., everything else
+    # passes through untouched.
+    local _r_arg
+    local -a _r_args=()
+    for _r_arg in "$@"; do
+      case "$_r_arg" in
+        /*|[A-Za-z]:[/\\]*)
+          case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then _r_arg=$(cygpath -m "$_r_arg"); fi ;; esac ;;
+      esac
+      _r_args+=("$_r_arg")
+    done
+    bun ${_r_args[@]+"${_r_args[@]}"}
+  fi
 }
 
 # gstack_claude_overlay SOURCE_DIR CONFIG_BIN — resolve the requested overlay.

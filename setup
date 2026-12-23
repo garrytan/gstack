@@ -3062,7 +3062,16 @@ prepare_bun_for_windows_compile() {
 }
 
 bun_cmd() {
-  "$BUN_CMD" "$@"
+  # Git Bash skips its /c/x → C:/x argv conversion for any argument holding an
+  # apostrophe (#5374), so a native Bun cannot open a path under such a HOME.
+  # Spell path-like arguments C:/... through _bun_path; leave every other
+  # argument untouched, exactly as MSYS would (or would not) convert it.
+  local _b_arg
+  local -a _b_args=()
+  for _b_arg in "$@"; do
+    case "$_b_arg" in /*|[A-Za-z]:[/\\]*) _b_args+=("$(_bun_path "$_b_arg")") ;; *) _b_args+=("$_b_arg") ;; esac
+  done
+  "$BUN_CMD" ${_b_args[@]+"${_b_args[@]}"}
 }
 
 # Who is a contributor is explicit (#3447): `git config gstack.contributor true`
@@ -6105,7 +6114,12 @@ DETECTION_TMP="$DETECTION_FILE.$$.tmp"
 _GBRAIN_RENDER_STATE=unknown
 mkdir -p "$GBRAIN_STATE_DIR"
 if [ -x "$DETECT_BIN" ]; then
-  if "$DETECT_BIN" > "$DETECTION_TMP" 2>/dev/null; then
+  # Invoke the detector by its plain name from its own directory (#5374): the
+  # shebang hands the script path to Bun as an argv entry, and Git Bash skips
+  # its /c/x → C:/x conversion for any path holding an apostrophe — a native
+  # Bun then cannot open the absolute path. A relative path needs no
+  # conversion; the absolute DETECT_BIN stays for the -x check and messages.
+  if ( cd "$SOURCE_GSTACK_DIR/bin" && ./gstack-gbrain-detect ) > "$DETECTION_TMP" 2>/dev/null; then
     mv "$DETECTION_TMP" "$DETECTION_FILE"
     # Single source of truth for "is gbrain usable" — `--is-ok` runs live
     # detection (exit 0 iff ok), so setup, bin/dev-setup, and gstack-config
@@ -6118,7 +6132,7 @@ if [ -x "$DETECT_BIN" ]; then
       if _render_claude_install "$INSTALL_GSTACK_DIR" && [ "${_CLAUDE_SKILLS_LINKED:-0}" -eq 1 ]; then
         link_claude_skill_dirs "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR" >/dev/null
       fi
-    elif "$DETECT_BIN" --is-ok 2>/dev/null; then
+    elif ( cd "$SOURCE_GSTACK_DIR/bin" && ./gstack-gbrain-detect --is-ok ) 2>/dev/null; then
       _GBRAIN_RENDER_STATE=ok
       if [ -n "${GSTACK_SKIP_GBRAIN_REGEN:-}" ]; then
         # Dev/source tree (set by bin/dev-setup): detection is persisted

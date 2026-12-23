@@ -47,7 +47,7 @@ describe('setup: honors GSTACK_SKIP_GBRAIN_REGEN', () => {
   });
 
   test('gates detection on the shared --is-ok check', () => {
-    expect(setup).toContain('"$DETECT_BIN" --is-ok');
+    expect(setup).toContain('./gstack-gbrain-detect --is-ok');
   });
 });
 

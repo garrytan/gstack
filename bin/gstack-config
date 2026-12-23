@@ -27,7 +27,22 @@
 # Docs: https://github.com/garrytan/gstack/blob/main/docs/state-root.md
 set -euo pipefail
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
-bun_cmd() { bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$@"; }
+# Git Bash skips its /c/x → C:/x argv conversion for any argument holding an
+# apostrophe (#5374), so a native Bun cannot open a path under such a HOME.
+# Path-like arguments go through _bun_path, which spells them C:/...; every
+# other argument passes through untouched, exactly as MSYS would convert it.
+_bun_path() {
+  case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; return; fi ;; esac
+  printf '%s\n' "$1"
+}
+bun_cmd() {
+  local _b_arg
+  local -a _b_args=()
+  for _b_arg in "$@"; do
+    case "$_b_arg" in /*|[A-Za-z]:[/\\]*) _b_args+=("$(_bun_path "$_b_arg")") ;; *) _b_args+=("$_b_arg") ;; esac
+  done
+  bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" ${_b_args[@]+"${_b_args[@]}"}
+}
 
 [ -r "$(dirname "$0")/gstack-state-root.sh" ] && . "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
@@ -1674,7 +1689,12 @@ $_gstack_legacy_root"
       exit 1
     fi
     _GBRAIN_PROBE=absent
-    if ! "$DETECT_BIN" > "$DETECTION_FILE.tmp.$$" 2>/dev/null; then
+    # Invoke the detector by its plain name from its own directory (#5374):
+    # the shebang hands the script path to Bun as an argv entry, and Git Bash
+    # skips its /c/x → C:/x conversion for any path holding an apostrophe — a
+    # native Bun then cannot open the absolute path. A relative path needs no
+    # conversion; the absolute DETECT_BIN stays for the -x check and messages.
+    if ! ( cd "$SCRIPT_DIR" && ./gstack-gbrain-detect ) > "$DETECTION_FILE.tmp.$$" 2>/dev/null; then
       printf '{"gbrain_on_path":false,"gbrain_local_status":"no-cli"}\n' > "$DETECTION_FILE.tmp.$$"
       _GBRAIN_PROBE=unknown
     fi
@@ -1746,7 +1766,7 @@ $_gstack_legacy_root"
           rm -rf "$RENDER_TMP"
           _skill_prefix="$("$0" get skill_prefix 2>/dev/null || echo false)"
           if _gstack_config_plain_install_root "$INSTALL_DIR" "$RENDER_DIR" \
-            && ( cd "$INSTALL_DIR" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" run gen:skill-docs:user --host claude --out-dir "$RENDER_TMP" --link-root "$RENDER_DIR" ${_GBRAIN_INSTALL_ROOT_ARG:+"--install-root" "$_GBRAIN_INSTALL_ROOT_ARG"} --model "$_GSTACK_OVERLAY" ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} >/dev/null 2>&1 \
+            && ( cd "$INSTALL_DIR" && _gstack_render_bun run gen:skill-docs:user --host claude --out-dir "$RENDER_TMP" --link-root "$RENDER_DIR" ${_GBRAIN_INSTALL_ROOT_ARG:+"--install-root" "$_GBRAIN_INSTALL_ROOT_ARG"} --model "$_GSTACK_OVERLAY" ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} >/dev/null 2>&1 \
             && "$INSTALL_DIR/bin/gstack-patch-names" "$RENDER_TMP" "$_skill_prefix" >/dev/null ); then
             gstack_render_lock "$RENDER_DIR"
             _swap_in_render "$RENDER_DIR" "$RENDER_TMP"
