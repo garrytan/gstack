@@ -331,12 +331,11 @@ queue (don't also run gstack-brain-sync).
 ```bash
 ~/.claude/skills/gstack/bin/gstack-skill-end --skill "<SKILL_NAME>" --outcome OUTCOME \
   --session-id "SESSION_ID" --tel-start "TEL_START" --used-browse USED_BROWSE \
-  --error-message "ERROR_MESSAGE" --failed-step "FAILED_STEP" \
   --exit-reason EXIT_REASON --invoked INVOKED --model-family MODEL_FAMILY --checks CHECKS 2>/dev/null || true
 ```
 
 OUTCOME: success/error/abort/unknown. USED_BROWSE: yes/no. SESSION_ID, TEL_START:
-skill-start echoes. ERROR_MESSAGE, FAILED_STEP: "" unless error. EXIT_REASON:
+skill-start echoes. EXIT_REASON:
 completed/user_stopped/blocked/tool_error/test_failed/context_limit/gave_up.
 INVOKED: user/model/chained. MODEL_FAMILY (yours): claude_opus/claude_sonnet/
 claude_haiku/claude_other/gpt/gemini/other. CHECKS: passed/failed/not_run. No command

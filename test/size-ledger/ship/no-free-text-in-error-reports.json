@@ -1,0 +1,4 @@
+{
+  "bytes": -46,
+  "why": "Drop the two free-text error flags from the gstack-skill-end call"
+}

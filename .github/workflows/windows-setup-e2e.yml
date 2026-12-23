@@ -7,7 +7,7 @@ name: Windows Setup E2E
 # #1530, #1457, #1561) before they reach users. Then it runs `./setup` into
 # an isolated HOME and drives the installed runtime root's browse from an
 # unrelated directory: a piped two-command `chain` flow must print the page
-# text (the runtime root has no node_modules, so this is the checkout-bundle
+# text (the runtime root has no playwright, so this is the checkout-bundle
 # path from #3026, and the piped-stdin path from #3039). Every compiled
 # binary must answer the side-effect-free --version that setup's Smart App
 # Control probe runs (#2595). Git Bash path spelling (#3088,
@@ -300,7 +300,8 @@ jobs:
 
       - name: Install with ./setup into an isolated HOME
         # A real install: the codex host's runtime root is a copy of the
-        # runtime files with no node_modules beside it. setup installs
+        # runtime files with the packages gstack's commands import, but no
+        # playwright, which would switch browse to its own server. setup installs
         # Playwright's Chromium (best-effort) for the journey below.
         run: |
           set -euo pipefail
@@ -309,7 +310,8 @@ jobs:
           HOME="$E2E_HOME" USERPROFILE="$(cygpath -w "$E2E_HOME")" ./setup --host codex
           ROOT="$E2E_HOME/.codex/skills/gstack"
           test -f "$ROOT/.source-path" || (echo "MISSING: $ROOT/.source-path" && exit 1)
-          test ! -e "$ROOT/node_modules" || (echo "UNEXPECTED: $ROOT/node_modules (the journey must exercise the copy without it)" && exit 1)
+          test ! -e "$ROOT/node_modules/playwright" || (echo "UNEXPECTED: $ROOT/node_modules/playwright (the journey must exercise the copy without it)" && exit 1)
+          (cd "$RUNNER_TEMP" && bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null --no-install "$(cygpath -m "$ROOT/bin/gstack-skill-contract")" --help)
           echo "runtime root: $ROOT -> source $(cat "$ROOT/.source-path")"
         shell: bash
 

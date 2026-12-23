@@ -27,7 +27,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/captain/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `06283b2a5fac` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/captain/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/captain/sections/preamble.md`
 
@@ -354,8 +354,8 @@ New scope taken on part-way gets its own plan. Read-only lanes, the flaky pass's
 slot stamps, CHANGELOG resolves, cap re-pins under a grant, S1 emergencies (broken install
 or upgrade, red main, a security bug) and fixes from an already-diagnosed, audited problem
 list are exempt. Other bug fixes need no plan (`--kind fix`, R65) but carry a repro
-on current main or a failing test written first. No model reviews a plan unless it names a harm
-that can't be undone, or the owner asks (`--full`). The brief a
+on current main or a failing test written first. One top model from another
+family reads a plan once before the ask; more reviewers only when the owner asks (`--full`). The brief a
 controller hands a lane, with its `Plan: required | approved | exempt` line, is
 `captain/templates/brief.md`; the rule is `crew/docs/captain.md` (Plan before build).
 

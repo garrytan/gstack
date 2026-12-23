@@ -2400,13 +2400,10 @@ repo's own producer), commit it, and rerun `gstack-eval-plan price-gate`.
 
 **Meaning.** The approval step always shows the owner four things, so the plan needs a
 non-empty section for each: `### Alternatives`, `### Trade-offs`, `### What can't be undone`
-and `### What's still uncertain`. The error names the one that is missing, or a harm line
-gstack can't read. Nothing was written.
+and `### What's still uncertain`. The error names the one that is missing. Nothing was written.
 
 **Fix.** Write the section in the plan, then run the same command again. "Nothing: <why>" is a
-valid answer for the last two. A harm that stays done if the plan is wrong gets its own line
-under "What can't be undone": `- Harm (<kind>): <what happens>`, where the kind is
-`data lost for good`, `private data exposed`, `access widened` or `outside effect`
+valid answer for the last two
 ([what reads the plan](../../docs/unattended.md#what-reads-the-plan)).
 
 <a id="plan-sections-invalid"></a>

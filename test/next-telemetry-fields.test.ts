@@ -173,10 +173,13 @@ describe.skipIf(process.platform === 'win32')('gstack-skill-end next fields', ()
     const byId = new Map((await eventually(9)).map(e => [e.session_id, e]));
     expect(['99-20', '99-21', '99-22', '99-23', '99-24', '99-28'].map(id => byId.get(id)?.model_family))
       .toEqual(['claude_sonnet', 'claude_opus', 'claude_sonnet', 'claude_opus', 'claude_haiku', 'claude_sonnet']);
-    expect(byId.get('99-25')).toMatchObject({ error_message: null, failed_step: null, exit_reason: 'completed', invoked: null, model_family: 'claude_opus', checks: null, used_browse: false });
+    expect(byId.get('99-25')).toMatchObject({ exit_reason: 'completed', invoked: null, model_family: 'claude_opus', checks: null, used_browse: false });
     expect(byId.get('99-26')?.model_family).toBeNull();
     expect(byId.get('99-27')?.model_family).toBeNull();
-    expect(byId.get('99-28')).toMatchObject({ error_message: null, failed_step: null });
+    for (const id of ['99-25', '99-28']) {
+      expect(byId.get(id)).not.toHaveProperty('error_message');
+      expect(byId.get(id)).not.toHaveProperty('failed_step');
+    }
     const rawLines = fs.readFileSync(path.join(tmp, 'analytics', 'skill-usage.jsonl'), 'utf-8').trim().split('\n').map(l => JSON.parse(l));
     const local25 = rawLines.find(l => !l.v && l.session === '99-25');
     expect(local25?.browse).toBe('no');
@@ -203,7 +206,7 @@ describe.skipIf(process.platform === 'win32')('gstack-telemetry-sync batch size'
     fs.writeFileSync(path.join(tmp, 'bin', 'curl'),
       '#!/bin/sh\nfor a in "$@"; do case "$a" in @*) wc -c < "${a#@}" >> "$SIZES" ;; esac; done\nprintf 500\n', { mode: 0o755 });
     const event = JSON.stringify({ v: 1, ts: '2026-11-19T21:00:00Z', event_type: 'skill_run', skill: 'plan-design-review', session_id: '12345-1763600000-abc',
-      gstack_version: '1.102.0.0', os: 'darwin', arch: 'arm64', duration_s: 1234, outcome: 'success', error_class: null, error_message: null, failed_step: null,
+      gstack_version: '1.102.0.0', os: 'darwin', arch: 'arm64', duration_s: 1234, outcome: 'success', error_class: null,
       used_browse: false, sessions: 1, installation_id: null, source: 'live', security_url_domain: null, security_payload_hash: null, security_confidence: null,
       security_layer: null, security_verdict: null, host: 'claude_code', model_family: 'claude_opus', invoked: 'user', exit_reason: 'completed', checks: 'passed',
       routing: 'both', harness_session_id: '0123456789abcdef', from_version: null, upgrade_error: null, _repo_slug: 'owner/repo', _branch: 'main' });
@@ -221,7 +224,7 @@ describe.skipIf(process.platform === 'win32')('gstack-telemetry-sync batch size'
     fs.writeFileSync(path.join(tmp, 'bin', 'curl'),
       '#!/bin/sh\nfor a in "$@"; do case "$a" in @*) wc -c < "${a#@}" >> "$SIZES" ;; esac; done\nprintf 500\n', { mode: 0o755 });
     const event = JSON.stringify({ v: 1, ts: '2026-11-19T21:00:00Z', event_type: 'skill_run', skill: 'qa', session_id: '12345-1763600000-abc',
-      outcome: 'error', error_message: '\u20ac'.repeat(300), source: 'live', host: 'claude_code' });
+      outcome: 'error', filler: '\u20ac'.repeat(300), source: 'live', host: 'claude_code' });
     fs.mkdirSync(path.join(tmp, 'analytics'), { recursive: true });
     fs.writeFileSync(path.join(tmp, 'analytics', 'skill-usage.jsonl'), `${event}\n`.repeat(100));
     const sizes = path.join(tmp, 'sizes');
@@ -275,7 +278,7 @@ describe.skipIf(process.platform === 'win32')('gstack-telemetry-sync cursor adva
       session_id: id,
       outcome: 'success',
       source: 'live',
-      error_message: pad || null,
+      filler: pad || null,
     });
   }
 

@@ -1831,7 +1831,7 @@ fi
 _link_runtime_dists() {
   local d f
   # Record the source checkout (#3026): on Windows the root's browse/dist is a
-  # copy with no node_modules beside it, and the browse CLI runs the checkout's
+  # copy with no playwright beside it, and the browse CLI runs the checkout's
   # Node server bundle from here instead. /gstack-upgrade reads it too.
   if [ "$IS_WINDOWS" -eq 1 ] && command -v cygpath >/dev/null 2>&1; then
     cygpath -m "$1" > "$2/.source-path"
@@ -1845,6 +1845,17 @@ _link_runtime_dists() {
       _link_or_copy "$1/$d" "$2/$d"
     fi
   done
+  # A copied bin/ and lib/ cannot reach the checkout's node_modules the way a
+  # link does, so the packages gstack's own programs import come along.
+  # Never playwright: browse would then run the copy's server, whose other
+  # packages stay in the checkout (reachesPlaywright in browse/src/cli.ts).
+  if [ "$IS_WINDOWS" -eq 1 ]; then
+    for d in @anthropic-ai/sdk @babel/parser @img detect-libc diff marked semver sharp; do
+      [ -d "$1/node_modules/$d" ] || continue
+      case "$d" in */*) mkdir -p "$2/node_modules/${d%/*}" ;; *) mkdir -p "$2/node_modules" ;; esac
+      _link_or_copy "$1/node_modules/$d" "$2/node_modules/$d"
+    done
+  fi
   for f in VERSION BROWSER.md scripts/jargon-list.json scripts/question-registry.ts \
     scripts/resolvers/fix-check.ts scripts/discover-skills.ts scripts/external-skill-names.ts scripts/lib/ci-history.ts \
     scripts/one-way-doors.ts scripts/psychographic-signals.ts \
