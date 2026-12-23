@@ -208,7 +208,7 @@ _PACKS_REG="$INSTALL_DIR/packs/skill-packs.json"
 if [ -f "$SCRIPT_DIR/gstack-skill-packs.sh" ] && [ -f "$_PACKS_REG" ]; then
   . "$SCRIPT_DIR/gstack-skill-packs.sh"
   _RELINK_PACKS="${GSTACK_SKILL_PACKS:-$("$GSTACK_CONFIG" get skill_packs 2>/dev/null || echo core)}"
-  _RELINK_INCLUDES="${GSTACK_SKILL_INCLUDES:-$("$GSTACK_CONFIG" get skill_includes 2>/dev/null || true)}"
+  _RELINK_INCLUDES="${GSTACK_SKILL_INCLUDES:-$(gstack_packs_known_includes "$_PACKS_REG" "$("$GSTACK_CONFIG" get skill_includes 2>/dev/null || true)")}"
   gstack_packs_resolve "$_PACKS_REG" "$_RELINK_PACKS" "$_RELINK_INCLUDES" || {
     echo "gstack-relink: invalid skill_packs/skill_includes; keeping Core-10 default." >&2
     gstack_packs_resolve "$_PACKS_REG" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review qa ship careful freeze unfreeze "
