@@ -88,6 +88,10 @@ test('two reviews in folders of the same name: a row counts only for the review 
     expect(names(run(reviews, [{ findings: [logged('p1/red-team#1', low)] }, { tree, timestamp: after, findings: [row] }]))).toEqual(['export.ts:4:data']);
     expect(run(reviews, [{ findings: [logged('p1/red-team#1')] }, { tree, timestamp: after, findings: [row] }])).toEqual([]);
   }
+  const rerun = [{ pass: 'a/p1', red: critical('export.ts:4') }, { pass: 'b/p1', at: second, tree: T2, red: critical('worker.ts:1', 'crashes on empty input') }];
+  expect(names(run(rerun, [{ timestamp: after, findings: [logged('p1/red-team#1')] }]))).toEqual(['worker.ts:1:b/p1/red-team#1']);
+  const sameLine = [rerun[0]!, { ...rerun[1]!, red: critical('export.ts:4', 'crashes on empty input') }];
+  expect(run(sameLine, [{ tree: T2, timestamp: after, review_binding: { start_wtree: T1 }, findings: [{ severity: 'CRITICAL', action: 'fixed', path: 'export.ts', line: 4 }] }])).toHaveLength(2);
   expect(names(run([{ pass: 'a/p1', red: critical('export.ts:4') }, { pass: 'b/p1', at: second }], [{ timestamp: after, findings: [other] }], dir => fs.rmSync(path.join(dir, 'b'), { recursive: true })))).toEqual(['export.ts:4:a/p1/red-team#1']);
   expect(run([{ pass: 'p1', at: second, red: critical('export.ts:4') }], [{ timestamp: '2026-01-02', review_binding: { started_at: after }, findings: [logged('p1/red-team#1')] }])).toEqual([]);
   const unplaced = 'REVIEW_VERDICT: blocking=1\n\n[CRITICAL] Sends customer records to every tenant.\nBlocks: yes\n';
@@ -129,6 +133,7 @@ test('a reply collected at any moment while the landing check reads the folder i
 test("a review folder that can't be opened holds an unreadable review, and a retry saved under another name answers for its reader", () => {
   const out = (dir: string) => path.join(dir, 'p1', 'out');
   expect(run([{ pass: 'p1' }], [], dir => fs.symlinkSync(out(dir), out(dir), 'junction'))).toEqual(['p1/unreadable']);
+  expect(run([{ pass: 'p1' }], [], dir => fs.symlinkSync(path.join(dir, 'aud'), path.join(dir, 'aud'), 'junction'))).toEqual(['aud/unreadable']);
   const retried = (answer: string) => run([{ pass: 'p1' }], [], dir => {
     const ledger = path.join(dir, 'p1', 'review-ledger.jsonl');
     fs.mkdirSync(out(dir));

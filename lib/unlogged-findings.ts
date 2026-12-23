@@ -106,7 +106,7 @@ const projectOf = (dir: string): string => {
 const auditFolders = (dirs: readonly string[], cwd: string): ReviewFolder[] => [...new Set(dirs.map(d => path.dirname(d)))].filter(run => fs.existsSync(run)).flatMap(run => fs.readdirSync(run).map(n => path.join(run, n))).flatMap((out): ReviewFolder[] => {
   const file = path.join(out, 'pass-manifest.json');
   let text = '';
-  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return fs.existsSync(file) ? [{ out, tree: '', head: '', unread: (e as Error).message }] : []; }
+  try { text = ifThere(() => fs.readFileSync(file, 'utf8'), ''); } catch (e) { return [{ out, tree: '', head: '', unread: (e as Error).message }]; }
   const m: Row = asObject(text), first = m.next === 'audit' ? m.readers?.[0] : undefined;
   const [tree = '', ...top] = String(first?.tree ?? '').split(' ');
   if (!tree || spawnSync('git', ['cat-file', '-e', `${tree}^{tree}`], { cwd, timeout: 15_000 }).status !== 0) return [];
@@ -115,7 +115,7 @@ const auditFolders = (dirs: readonly string[], cwd: string): ReviewFolder[] => [
 
 /**
  * The serious findings that no log row lists as serious, each under an id its owner can rule on. A review whose folder is gone holds none.
- * Reader ids repeat: every run's first is `p1/red-team#1`. So a row's id means the newest review of that name begun before the row was logged.
+ * Reader ids repeat: every run's first is `p1/red-team#1`. So a row's id means the newest review of that name begun before the row was logged, of the code the row records if there is one.
  * A row with no reader id names the only finding at its place, in a review of the same code begun before the row was logged. The last row that names
  * a finding counts, since a later row of the same review replaces an earlier one; one with no reader id can then only mark it down.
  */
@@ -146,14 +146,15 @@ export function unloggedFindings(folders: readonly ReviewFolder[], logs: readonl
   const idAt = (v: typeof reviews[number], b: Reported) => `${b.locus && !v.unknown && !b.unknown ? `${bare(b.locus)}:` : ''}${v.name}/${b.id}`, ids = new Set(reviews.flatMap(v => v.found.map(b => idAt(v, b))));
   const names = (r: LoggedFinding, v: typeof reviews[number], id: string) => {
     const same = idOf(r) === `${v.pass}/${id}` ? reviews.filter(o => o.pass === v.pass) : idOf(r) === id ? reviews.filter(o => isOf(o, r) && o.found.some(b => b.id === id)) : [];
-    return same.filter(o => o.began <= r.at).at(-1) === v;
+    const begun = same.filter(o => o.began <= r.at);
+    return (begun.findLast(o => isOf(o, r)) ?? begun.at(-1)) === v;
   };
   const open = reviews.flatMap(v => v.found.flatMap(b => {
     const at = bare(b.locus ?? ''), id = idAt(v, b);
     const named = rows.findLast(r => (ids.has(r.f.fingerprint) ? r.f.fingerprint === id : names(r, v, b.id)));
     const unnamed = rows.filter(r => !idOf(r).includes('#') && !ids.has(r.f.fingerprint) && r.at >= v.began && isOf(v, r));
     const later = named && unnamed.findLast(r => rows.indexOf(r) > rows.indexOf(named) && findingId(r.f) === findingId(named.f));
-    const alone = at && reviews.filter(o => o === v || o.tree === v.tree).flatMap(o => o.found).filter(o => bare(o.locus ?? '') === at).length === 1;
+    const alone = at && new Set(reviews.flatMap(o => (o === v || o.tree === v.tree || unnamed.some(r => isOf(o, r)) ? o.found.filter(f => bare(f.locus ?? '') === at).map(f => idAt(o, f)) : []))).size === 1;
     const last = later && !serious(later) ? later : named ?? (alone ? unnamed.findLast(r => (`${bare(String(r.f.path ?? r.f.file ?? ''))}:${r.f.line}` === at || bare(String(r.f.fingerprint ?? '')).startsWith(`${at}:`)) && !rows.some(o => idOf(o).includes('#') && findingId(o.f) === findingId(r.f))) : undefined);
     if (last && serious(last)) return [];
     return [{ id: (last && findingId(last.f)) || id, log_as: id, reported: v.unknown || b.unknown ? `gstack cannot tell whether this review read this project; its replies are in ${v.dir}` : b.reported }];
