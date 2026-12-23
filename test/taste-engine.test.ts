@@ -527,8 +527,162 @@ describe('taste-engine: resilience', () => {
 
     const r = run(['approved', 'v1', '--reason', 'fonts: Geist']);
     expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain('Refusing to overwrite');
     expect(fs.readFileSync(pp, 'utf-8')).toBe(future);
     const backups = fs.readdirSync(dir).filter(f => f.startsWith('taste-profile.json.corrupt-'));
     expect(backups).toHaveLength(0);
+
+    const rShow = run(['show']);
+    expect(rShow.status).not.toBe(0);
+    expect(rShow.stderr).toContain('Unsupported taste-profile schema');
+    expect(rShow.stderr).not.toContain('Refusing to overwrite');
+  });
+
+  test('backs up pre-migration profiles before saving so malformed or legacy fields are never lost', () => {
+    const pp = profilePath();
+    const dir = path.dirname(pp);
+    fs.mkdirSync(dir, { recursive: true });
+
+    const damagedV0 = JSON.stringify({
+      version: 0,
+      sessions: [{ variant: 'keep' }],
+      dimensions: { fonts: { approved: { Inter: 9 } }, colors: { approved: [], rejected: [] } },
+    });
+    fs.writeFileSync(pp, damagedV0);
+
+    // show stays strictly read-only
+    const rShow = run(['show']);
+    expect(rShow.status).toBe(0);
+    expect(fs.readdirSync(dir).filter(f => f.startsWith('taste-profile.json.pre-migrate-'))).toHaveLength(0);
+
+    const r1 = run(['approved', 'v1', '--reason', 'fonts: Geist']);
+    expect(r1.status).toBe(0);
+    const backups1 = fs.readdirSync(dir).filter(f => f.startsWith('taste-profile.json.pre-migrate-'));
+    expect(backups1).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, backups1[0]), 'utf-8')).toBe(damagedV0);
+    expect(r1.stderr).toContain(path.join(dir, backups1[0]));
+
+    const legacyTopLevel = JSON.stringify({ approved: [{ variant: 'HISTORY' }], rejected: [] });
+    fs.writeFileSync(pp, legacyTopLevel);
+    const r2 = run(['migrate']);
+    expect(r2.status).toBe(0);
+    const backups2 = fs.readdirSync(dir).filter(f => f.startsWith('taste-profile.json.pre-migrate-'));
+    expect(backups2).toHaveLength(2);
+    const newBackup = backups2.find(f => !backups1.includes(f))!;
+    expect(fs.readFileSync(path.join(dir, newBackup), 'utf-8')).toBe(legacyTopLevel);
+    expect(r2.stderr).toContain(path.join(dir, newBackup));
+  });
+
+  test('preserves 0600 permissions across corrupt recovery and symlink writes, and refuses dangling symlinks', () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const pp = profilePath();
+    const dir = path.dirname(pp);
+    fs.mkdirSync(dir, { recursive: true });
+
+    // 1. Damaged 0600 profile stays 0600 on both backup and fresh profile
+    fs.writeFileSync(pp, '{broken', { mode: 0o600 });
+    fs.chmodSync(pp, 0o600);
+    const r1 = run(['approved', 'v1', '--reason', 'fonts: Geist']);
+    expect(r1.status).toBe(0);
+    expect(fs.statSync(pp).mode & 0o777).toBe(0o600);
+    const backups = fs.readdirSync(dir).filter(f => f.startsWith('taste-profile.json.corrupt-'));
+    expect(backups).toHaveLength(1);
+    expect(fs.statSync(path.join(dir, backups[0])).mode & 0o777).toBe(0o600);
+
+    // 2. Healthy symlink to a 0600 target updates target in place and keeps symlink + mode
+    const realTarget = path.join(stateDir, 'dotfiles-taste-profile.json');
+    fs.copyFileSync(pp, realTarget);
+    fs.chmodSync(realTarget, 0o600);
+    fs.unlinkSync(pp);
+    fs.symlinkSync(realTarget, pp);
+    const r2 = run(['approved', 'v2', '--reason', 'colors: emerald']);
+    expect(r2.status).toBe(0);
+    expect(fs.lstatSync(pp).isSymbolicLink()).toBe(true);
+    expect(fs.statSync(realTarget).mode & 0o777).toBe(0o600);
+    const updated = JSON.parse(fs.readFileSync(realTarget, 'utf-8')) as TasteProfile;
+    expect(updated.dimensions.colors.approved[0].value).toBe('emerald');
+
+    // 3. Dangling symlink is refused on write without replacing the symlink
+    fs.unlinkSync(realTarget);
+    const r3 = run(['approved', 'v3', '--reason', 'fonts: Inter']);
+    expect(r3.status).not.toBe(0);
+    expect(r3.stderr).toContain('dangling symlink');
+    expect(fs.lstatSync(pp).isSymbolicLink()).toBe(true);
+  });
+
+  test('respects read-only 0444 profile permissions instead of overwriting via rename', () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const pp = profilePath();
+    fs.mkdirSync(path.dirname(pp), { recursive: true });
+    const raw = JSON.stringify({
+      version: 1,
+      updated_at: new Date().toISOString(),
+      dimensions: {
+        fonts: { approved: [], rejected: [] },
+        colors: { approved: [], rejected: [] },
+        layouts: { approved: [], rejected: [] },
+        aesthetics: { approved: [], rejected: [] },
+      },
+      sessions: [],
+    });
+    fs.writeFileSync(pp, raw, { mode: 0o444 });
+    fs.chmodSync(pp, 0o444);
+    try {
+      const r = run(['approved', 'v1', '--reason', 'fonts: Geist']);
+      expect(r.status).not.toBe(0);
+      expect(fs.readFileSync(pp, 'utf-8')).toBe(raw);
+    } finally {
+      fs.chmodSync(pp, 0o600);
+    }
+  });
+
+  test('keeps history when a v1 profile omits one dimension, and handles UTF-8 BOM vs invalid UTF-8', () => {
+    const pp = profilePath();
+    const dir = path.dirname(pp);
+    fs.mkdirSync(dir, { recursive: true });
+
+    // Missing aesthetics dimension in v1 should fill empty bucket, not reset history
+    writeProfile({
+      version: 1,
+      updated_at: new Date().toISOString(),
+      dimensions: {
+        fonts: {
+          approved: [{ value: 'Inter', confidence: 0.5, approved_count: 1, rejected_count: 0, last_seen: new Date().toISOString() }],
+          rejected: [],
+        },
+        colors: { approved: [], rejected: [] },
+        layouts: { approved: [], rejected: [] },
+      },
+      sessions: [{ ts: new Date().toISOString(), action: 'approved', variant: 'prev' }],
+    });
+    const rPartial = run(['approved', 'v2', '--reason', 'colors: indigo']);
+    expect(rPartial.status).toBe(0);
+    expect(fs.readdirSync(dir).filter(f => f.startsWith('taste-profile.json.corrupt-'))).toHaveLength(0);
+    const partialP = readProfile();
+    expect(partialP.dimensions.fonts.approved[0].value).toBe('Inter');
+    expect(partialP.dimensions.aesthetics.approved).toEqual([]);
+    expect(partialP.sessions).toHaveLength(2);
+
+    // UTF-8 BOM on valid JSON parses cleanly without moving aside
+    const validWithBom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), fs.readFileSync(pp)]);
+    fs.writeFileSync(pp, validWithBom);
+    const rBom = run(['show']);
+    expect(rBom.status).toBe(0);
+    expect(rBom.stderr).not.toContain('WARN');
+    expect(rBom.stdout).toContain('Inter');
+
+    // Invalid UTF-8 bytes inside JSON string are preserved aside instead of rewritten with U+FFFD
+    const badUtf8 = Buffer.concat([
+      Buffer.from('{"version":1,"updated_at":"2026-01-01T00:00:00.000Z","dimensions":{"fonts":{"approved":[],"rejected":[]},"colors":{"approved":[],"rejected":[]},"layouts":{"approved":[],"rejected":[]},"aesthetics":{"approved":[],"rejected":[]}},"sessions":[{"ts":"2026-01-01T00:00:00.000Z","action":"approved","variant":"'),
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from('"}]}'),
+    ]);
+    fs.writeFileSync(pp, badUtf8);
+    const rUtf8 = run(['approved', 'v3', '--reason', 'fonts: Geist']);
+    expect(rUtf8.status).toBe(0);
+    expect(rUtf8.stderr).toContain('WARN');
+    const utf8Backups = fs.readdirSync(dir).filter(f => f.startsWith('taste-profile.json.corrupt-'));
+    expect(utf8Backups).toHaveLength(1);
+    expect(Buffer.compare(fs.readFileSync(path.join(dir, utf8Backups[0])), badUtf8)).toBe(0);
   });
 });

@@ -93,129 +93,194 @@ function emptyProfile(): TasteProfile {
   };
 }
 
-function isValidProfileShape(raw: unknown): raw is TasteProfile {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const obj = raw as Record<string, unknown>;
-  if (!Array.isArray(obj.sessions)) return false;
-  if (!obj.dimensions || typeof obj.dimensions !== 'object' || Array.isArray(obj.dimensions)) return false;
-  const dims = obj.dimensions as Record<string, unknown>;
+interface LoadedProfile {
+  profile: TasteProfile;
+  target: string;
+  mode?: number;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function isValidPref(v: unknown): v is Preference {
+  return isPlainObject(v) && typeof v.value === 'string';
+}
+
+/**
+ * Validate a v1+ profile object, filling absent dimension buckets with empty
+ * arrays so a partially populated v1 file keeps its history, while rejecting
+ * wrong-typed fields or malformed preference entries as corrupt.
+ */
+function normalizeV1Profile(raw: Record<string, unknown>): TasteProfile | null {
+  if (!Array.isArray(raw.sessions)) return null;
+  if (!isPlainObject(raw.dimensions)) return null;
+  const dims = raw.dimensions as Record<string, unknown>;
+  const normalizedDims = {} as Record<Dimension, { approved: Preference[]; rejected: Preference[] }>;
   for (const dim of DIMENSIONS) {
     const d = dims[dim];
-    if (!d || typeof d !== 'object' || Array.isArray(d)) return false;
-    const bucket = d as Record<string, unknown>;
-    if (!Array.isArray(bucket.approved) || !Array.isArray(bucket.rejected)) return false;
+    if (d === undefined) {
+      normalizedDims[dim] = { approved: [], rejected: [] };
+      continue;
+    }
+    if (!isPlainObject(d)) return null;
+    const approved = d.approved === undefined ? [] : d.approved;
+    const rejected = d.rejected === undefined ? [] : d.rejected;
+    if (!Array.isArray(approved) || !Array.isArray(rejected)) return null;
+    if (!approved.every(isValidPref) || !rejected.every(isValidPref)) return null;
+    normalizedDims[dim] = {
+      approved: approved as Preference[],
+      rejected: rejected as Preference[],
+    };
   }
-  return true;
+  return {
+    ...(raw as unknown as TasteProfile),
+    dimensions: normalizedDims,
+    sessions: raw.sessions as SessionRecord[],
+  };
 }
 
-function preserveCorrupt(p: string): string {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const isSymlink = fs.lstatSync(p).isSymbolicLink();
-  for (let attempt = 0; attempt < 16; attempt++) {
-    const rand = crypto.randomBytes(4).toString('hex');
-    const backup = `${p}.corrupt-${stamp}-${rand}`;
-    if (isSymlink) {
-      try {
-        fs.lstatSync(backup);
-        continue;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-      }
-      fs.renameSync(p, backup);
-      return backup;
+function backupStamp(): string {
+  return new Date().toISOString().replace(/[:.]/g, '-');
+}
+
+function resolveProfileTarget(p: string, writable: boolean): { target: string; mode?: number; exists: boolean } {
+  let lst: fs.Stats;
+  try {
+    lst = fs.lstatSync(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { target: p, exists: false };
     }
-    let linked = false;
-    let linkUnsupported = false;
+    throw err;
+  }
+  if (lst.isSymbolicLink()) {
+    let real: string;
     try {
-      fs.linkSync(p, backup);
-      linked = true;
+      real = fs.realpathSync(p);
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'EEXIST') continue;
-      if (code === 'EXDEV' || code === 'EPERM' || code === 'ENOSYS' || code === 'ENOTSUP') {
-        linkUnsupported = true;
-      } else {
-        throw err;
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (writable) {
+          throw new Error(`Refusing to overwrite dangling symlink at ${p}`);
+        }
+        return { target: p, exists: false };
       }
+      throw err;
     }
-    if (linkUnsupported) {
-      try {
-        fs.copyFileSync(p, backup, fs.constants.COPYFILE_EXCL);
-      } catch (copyErr) {
-        if ((copyErr as NodeJS.ErrnoException).code === 'EEXIST') continue;
-        throw copyErr;
-      }
-    }
-    if (linked || linkUnsupported) {
-      fs.unlinkSync(p);
-      return backup;
-    }
+    const st = fs.statSync(real);
+    return { target: real, mode: st.isFile() ? st.mode & 0o777 : undefined, exists: true };
   }
-  throw new Error(`Could not allocate unique backup path for corrupt profile ${p}`);
+  return { target: p, mode: lst.isFile() ? lst.mode & 0o777 : undefined, exists: true };
 }
 
-function handleCorrupt(p: string, reason: string, preserveOnCorrupt: boolean): TasteProfile {
+function preserveCorrupt(target: string): string {
+  const stamp = backupStamp();
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const rand = crypto.randomBytes(8).toString('hex');
+    const backup = `${target}.corrupt-${stamp}-${rand}`;
+    try {
+      fs.lstatSync(backup);
+      continue;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    fs.renameSync(target, backup);
+    return backup;
+  }
+  throw new Error(`Could not allocate unique backup path for corrupt profile ${target}`);
+}
+
+function copyBackupExclusive(target: string, label: string): string {
+  const stamp = backupStamp();
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const rand = crypto.randomBytes(8).toString('hex');
+    const backup = `${target}.${label}-${stamp}-${rand}`;
+    try {
+      fs.copyFileSync(target, backup, fs.constants.COPYFILE_EXCL);
+      return backup;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw err;
+    }
+  }
+  throw new Error(`Could not allocate unique backup path for profile ${target}`);
+}
+
+function handleCorrupt(target: string, reason: string, preserveOnCorrupt: boolean): TasteProfile {
   if (preserveOnCorrupt) {
-    const backup = preserveCorrupt(p);
-    console.error(`WARN: could not parse ${p} (${reason}); moved aside to ${backup}`);
+    const backup = preserveCorrupt(target);
+    console.error(`WARN: could not parse ${target} (${reason}); moved aside to ${backup}`);
   } else {
-    console.error(`WARN: could not parse ${p} (${reason}); file left untouched`);
+    console.error(`WARN: could not parse ${target} (${reason}); file left untouched`);
   }
   return emptyProfile();
 }
 
-function load(slug: string, opts: { preserveOnCorrupt: boolean }): TasteProfile {
+function load(slug: string, opts: { preserveOnCorrupt: boolean }): LoadedProfile {
   const p = profilePath(slug);
-  let text: string;
+  const { target, mode, exists } = resolveProfileTarget(p, opts.preserveOnCorrupt);
+  if (!exists) return { profile: emptyProfile(), target, mode };
+
+  let buf: Buffer;
   try {
-    text = fs.readFileSync(p, 'utf-8');
+    buf = fs.readFileSync(target);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return emptyProfile();
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { profile: emptyProfile(), target, mode };
+    }
     throw err;
   }
+
+  if (opts.preserveOnCorrupt) {
+    fs.accessSync(target, fs.constants.W_OK);
+  }
+
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch (err) {
+    return { profile: handleCorrupt(target, (err as Error).message, opts.preserveOnCorrupt), target, mode };
+  }
+
   let raw: unknown;
   try {
     raw = JSON.parse(text);
   } catch (err) {
-    return handleCorrupt(p, (err as Error).message, opts.preserveOnCorrupt);
+    return { profile: handleCorrupt(target, (err as Error).message, opts.preserveOnCorrupt), target, mode };
   }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return handleCorrupt(p, 'root JSON value must be an object', opts.preserveOnCorrupt);
+  if (!isPlainObject(raw)) {
+    return { profile: handleCorrupt(target, 'root JSON value must be an object', opts.preserveOnCorrupt), target, mode };
   }
-  const ver = (raw as Record<string, unknown>).version;
-  if (ver === undefined || ver === null) {
-    return migrate(raw);
+  const ver = raw.version;
+  if (ver === undefined || ver === null || (typeof ver === 'number' && Number.isFinite(ver) && ver < SCHEMA_VERSION)) {
+    if (opts.preserveOnCorrupt) {
+      const backup = copyBackupExclusive(target, 'pre-migrate');
+      console.error(`NOTE: backed up pre-migration profile ${target} to ${backup}`);
+    }
+    return { profile: migrate(raw), target, mode };
   }
   if (typeof ver !== 'number' || !Number.isFinite(ver)) {
-    return handleCorrupt(p, 'invalid schema version', opts.preserveOnCorrupt);
-  }
-  if (ver < SCHEMA_VERSION) {
-    return migrate(raw);
+    return { profile: handleCorrupt(target, 'invalid schema version', opts.preserveOnCorrupt), target, mode };
   }
   if (ver > SCHEMA_VERSION) {
-    if (!opts.preserveOnCorrupt && isValidProfileShape(raw)) {
-      return raw;
+    if (!opts.preserveOnCorrupt) {
+      const parsed = normalizeV1Profile(raw);
+      if (parsed) return { profile: parsed, target, mode };
+      throw new Error(`Unsupported taste-profile schema v${ver} at ${target} (supported: v${SCHEMA_VERSION})`);
     }
-    throw new Error(`Refusing to overwrite newer taste-profile schema v${ver} at ${p} (supported: v${SCHEMA_VERSION})`);
+    throw new Error(`Refusing to overwrite newer taste-profile schema v${ver} at ${target} (supported: v${SCHEMA_VERSION})`);
   }
-  if (!isValidProfileShape(raw)) {
-    return handleCorrupt(p, 'invalid v1 profile structure', opts.preserveOnCorrupt);
+  const normalized = normalizeV1Profile(raw);
+  if (!normalized) {
+    return { profile: handleCorrupt(target, 'invalid v1 profile structure', opts.preserveOnCorrupt), target, mode };
   }
-  return raw;
+  return { profile: normalized, target, mode };
 }
 
-function save(slug: string, profile: TasteProfile): void {
-  const p = profilePath(slug);
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  let mode: number | undefined;
-  try {
-    const st = fs.lstatSync(p);
-    if (st.isFile()) mode = st.mode & 0o777;
-  } catch {
-    // New file — use default umask.
-  }
+function save(target: string, profile: TasteProfile, mode?: number): void {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
   profile.updated_at = new Date().toISOString();
-  atomicWriteSync(p, JSON.stringify(profile, null, 2) + '\n', mode !== undefined ? { mode } : {});
+  atomicWriteSync(target, JSON.stringify(profile, null, 2) + '\n', mode !== undefined ? { mode } : {});
 }
 
 /**
@@ -320,7 +385,7 @@ function bumpPref(list: Preference[], value: string, opposite: Preference[], act
 
 function cmdUpdate(action: 'approved' | 'rejected', variant: string, reason?: string): void {
   const slug = getSlug();
-  const profile = load(slug, { preserveOnCorrupt: true });
+  const { profile, target, mode } = load(slug, { preserveOnCorrupt: true });
   const signals = extractSignals(reason);
 
   for (const dim of DIMENSIONS) {
@@ -338,13 +403,13 @@ function cmdUpdate(action: 'approved' | 'rejected', variant: string, reason?: st
     profile.sessions = profile.sessions.slice(-SESSION_CAP);
   }
 
-  save(slug, profile);
+  save(target, profile, mode);
   console.log(`${action}: ${variant} → ${profilePath(slug)}`);
 }
 
 function cmdShow(): void {
   const slug = getSlug();
-  const profile = applyDecay(load(slug, { preserveOnCorrupt: false }));
+  const profile = applyDecay(load(slug, { preserveOnCorrupt: false }).profile);
   console.log(`taste-profile.json (slug: ${slug}, sessions: ${profile.sessions.length})`);
   for (const dim of DIMENSIONS) {
     const top = [...profile.dimensions[dim].approved]
@@ -369,8 +434,8 @@ function cmdShow(): void {
 
 function cmdMigrate(): void {
   const slug = getSlug();
-  const profile = load(slug, { preserveOnCorrupt: true });
-  save(slug, profile);
+  const { profile, target, mode } = load(slug, { preserveOnCorrupt: true });
+  save(target, profile, mode);
   console.log(`migrated taste profile to v${SCHEMA_VERSION} at ${profilePath(slug)}`);
 }
 
