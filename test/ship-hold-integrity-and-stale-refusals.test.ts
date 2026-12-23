@@ -692,12 +692,12 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     )).toBe(false);
   }, 30_000);
 
-  type StoppedPr = { reason: string; typed?: true; broken?: true };
+  type StoppedPr = { reason: string; typed?: true; broken?: true; from?: string };
   const liftStop = (f: ReturnType<typeof makeFixture>, args: string[], prs: StoppedPr[] | null = [], env: NodeJS.ProcessEnv = {}, meanwhile = '') => {
     const bin = path.join(f.root, 'gh-bin'), list = path.join(f.root, 'prs.json');
     fs.mkdirSync(bin, { recursive: true });
     fs.writeFileSync(list, JSON.stringify([{ number: 9, state: 'OPEN', body: 'New PR' }, ...(prs ?? []).map((pr, i) => ({
-      number: i + 1, state: 'CLOSED',
+      number: i + 1, state: 'CLOSED', ...(pr.from === undefined ? {} : { isCrossRepository: true, headRepository: pr.from ? { name: pr.from.split('/')[1] } : null, headRepositoryOwner: { login: pr.from.split('/')[0] } }),
       body: '```gstack-receipt-runs\n' + JSON.stringify({ run: 'old', head: f.c1.head, mark: 'stop', reason: pr.reason, ...(pr.typed ? { explicit_human_stop: true } : {}) }) + (pr.broken ? '\n' : '\n```\n'),
     }))]));
     fs.writeFileSync(path.join(bin, 'gh'), prs ? `#!/bin/sh\n${meanwhile}\ncase "$GH_HOST $*" in "${env.OLD_STOP_AT ?? 'github.com pr list --repo example/old-stops '}"*) cat '${list}' ;; *) echo '[]' ;; esac\n` : '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -767,7 +767,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(liftStop(f, good).err).toContain('open findings first (worker.ts:1:logic, one without a file and line)');
     expect(fs.readFileSync(f.ledgerPath, 'utf8')).toBe(saved);
     f.commit('src/app.ts', 'export const v = 2;\n', 'fix');
-    const lifted = liftStop(f, good, [{ reason: 'PR_ROUND_CAP' }]);
+    const lifted = liftStop(f, good, [{ reason: 'PR_ROUND_CAP' }, { reason: why, typed: true, from: 'stranger/old-stops' }]);
     expect(lifted.code, lifted.err).toBe(0);
     expect(JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).lifted_stops[0].refusals).toEqual([stop]);
     expect(unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' })).toMatchObject({ blocked: true, blockers: ['worker.ts:1:logic'] });
@@ -786,6 +786,8 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     ['a pull request has a damaged record', 'damaged gstack-receipt-runs block', [{ reason: why, typed: true, broken: true }]],
     ['a closed pull request of origin gives the reason, whatever repository gh acts on', `still holds this stop in its description (${why})`, [{ reason: why, typed: true }]],
     ['a pull request of the repository gh acts on gives the reason', `still holds this stop in its description (${why})`, [{ reason: why, typed: true }], { OLD_STOP_AT: 'ghe.example.com pr list --head ' }],
+    ['origin is a fork, and its pull request in the repository gh acts on gives the reason', `still holds this stop in its description (${why})`, [{ reason: why, typed: true, from: 'Example/old-stops' }], { OLD_STOP_AT: 'ghe.example.com pr list --head ' }],
+    ['the repository a pull request came from is gone', `still holds this stop in its description (${why})`, [{ reason: why, typed: true, from: '' }]],
     ['the branch has more pull requests than one answer holds', 'too many to read them all', Array.from({ length: 1000 }, () => ({ reason: 'PR_ROUND_CAP' }))],
     ['origin is not on a GitHub host it knows', 'origin is not a GitHub repository', [], { OLD_STOP_ORIGIN: 'https://code.example.com/a/b.git' }],
     ['a lab session asks', 'a lab session cannot lift a stop', [], { GSTACK_LAB_ACTIVE: 'trial' }],

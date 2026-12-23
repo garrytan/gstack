@@ -1386,7 +1386,7 @@ export function discoverOpenPrHistory(
   const pinned = opts.fromOrigin ? ['--repo', String(host.repoPath)] : [];
   const ghEnv = opts.fromOrigin ? { ...gitEnv, GH_HOST: host.sshHost ?? host.hostname } : gitEnv;
   const pr = ghSpawnSync(
-    ['pr', 'list', ...pinned, '--head', branch, '--state', 'all', '--limit', opts.allOf ? '1000' : '20', '--json', 'number,state,body,isCrossRepository'],
+    ['pr', 'list', ...pinned, '--head', branch, '--state', 'all', '--limit', opts.allOf ? '1000' : '20', '--json', `number,state,body,isCrossRepository${opts.allOf ? ',headRepository,headRepositoryOwner' : ''}`],
     { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: ghEnv },
   );
   if (pr.status !== 0) {
@@ -1399,6 +1399,11 @@ export function discoverOpenPrHistory(
   const rawOut = String(pr.stdout ?? '').trim();
   if (!rawOut) return unread('gh printed nothing');
 
+  /** A pull request from origin when origin is a fork, or one whose repository gh no longer knows. */
+  const mayComeFromOrigin = (rec: Record<string, unknown>) => {
+    const owner = (rec.headRepositoryOwner as { login?: unknown } | null | undefined)?.login, name = (rec.headRepository as { name?: unknown } | null | undefined)?.name;
+    return !owner || !name || `${owner}/${name}`.toLowerCase() === String(host.repoPath).toLowerCase();
+  };
   interface PrEntry { number: number; state: string; body?: string }
   const entries: PrEntry[] = [];
   if (rawOut.startsWith('[')) {
@@ -1413,7 +1418,7 @@ export function discoverOpenPrHistory(
         const rec = item as Record<string, unknown>;
         const num = typeof rec.number === 'number' && Number.isInteger(rec.number) && rec.number > 0 ? rec.number : null;
         if (num === null) continue;
-        if (rec.isCrossRepository === true) continue;
+        if (rec.isCrossRepository === true && !(opts.allOf && mayComeFromOrigin(rec))) continue;
         const st = typeof rec.state === 'string' ? rec.state.trim().toUpperCase() : 'OPEN';
         if (st === 'MERGED') continue;
         const b = typeof rec.body === 'string' ? rec.body : undefined;
