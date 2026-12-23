@@ -468,8 +468,10 @@ EOF_OWN
     if [ -n "$LOCK_OWNER" ] && ! grep -q GSTACK_SETUP_LOCK_OWNER "$ROOT/bin/gstack-upgrade" 2>/dev/null; then rm -rf "$SETUP_LOCK"; trap - EXIT; LOCK_OWNER=""; fi
     UP_OUT=$(GSTACK_UPDATE_CHANNEL="$UPGRADE_CHANNEL" GSTACK_SETUP_LOCK_OWNER="$LOCK_OWNER" "$ROOT/bin/gstack-upgrade" --ff-only-no-reinstall 2>&1); UP_RC=$?
     [ -n "$UP_OUT" ] && printf '%s\n' "$UP_OUT"
+    # Only a move that brought in the target replaces a pin: the local default
+    # branch may be older than the pin, and staying on it would be a downgrade.
     _kept="the fast-forward was refused"; [ "$UP_RC" -eq 0 ] && _kept="there was no release to move to"
-    if [ -n "$PRE_HEAD" ] && { [ "$UP_RC" -ne 0 ] || [ "$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)" = "$OLD_HEAD" ]; }; then
+    if [ -n "$PRE_HEAD" ] && { [ "$UP_RC" -ne 0 ] || ! git -C "$ROOT" merge-base --is-ancestor "$TARGET_REF" HEAD 2>/dev/null; }; then
       if [ -n "$PRE_BRANCH" ]; then git -C "$ROOT" checkout -q "$PRE_BRANCH" 2>/dev/null; else git -C "$ROOT" checkout -q --detach "$PRE_HEAD" 2>/dev/null; fi \
         && [ "$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)" = "$PRE_HEAD" ] \
         && [ "$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null)" = "$PRE_BRANCH" ] || RESTORE_FAILED=1
@@ -482,7 +484,7 @@ EOF_OWN
       fi
     fi
     if [ -n "$LOCK_OWNER" ]; then rm -rf "$SETUP_LOCK"; trap - EXIT; fi
-    if [ "$UP_RC" -eq 0 ]; then
+    if [ "$UP_RC" -eq 0 ] && [ -z "$RESTORE_FAILED" ]; then
       NEW_HEAD=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)
       if [ -n "$OLD_HEAD" ] && [ "$NEW_HEAD" = "$OLD_HEAD" ]; then
         echo "SELF_UPGRADE: none (current)"

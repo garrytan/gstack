@@ -418,6 +418,8 @@ describe.skipIf(process.platform === 'win32')('an install moves to stable only w
       const check = upgrade(w, '--check');
       expect([check.status, check.stdout.trim()]).toEqual([0, 'gstack-upgrade: current 1.0.0']);
       expect(check.stderr).toContain(NOTE(w));
+      const mute = spawnSync('bash', ['-c', 'bash "$1" --check 2>&-', '_', path.join(w.install, 'bin', 'gstack-upgrade')], { cwd: w.base, encoding: 'utf8', env: { ...w.env, GSTACK_DIR: w.install }, timeout: 60_000 });
+      expect([mute.status, mute.stdout.trim()]).toEqual([0, 'gstack-upgrade: current 1.0.0']);
       const up = upgrade(w);
       expect(up.status, up.stdout + up.stderr).toBe(0);
       expect(up.stdout).not.toContain('upgraded');
@@ -665,9 +667,15 @@ describe.skipIf(process.platform === 'win32')('gstack_update_channel_initial: th
     fs.mkdirSync(c.state, { recursive: true });
     fs.writeFileSync(path.join(c.state, 'config.yaml'), 'team_mode: true\nupdate_channel: main\n');
     const rawBase = path.join(c.base, 'raw');
-    fs.mkdirSync(path.join(rawBase, 'stable'), { recursive: true });
+    const release = path.join(c.base, 'release');
+    fs.mkdirSync(release);
+    git(release, 'init', '-q', '-b', 'stable');
+    git(release, 'commit', '-q', '--allow-empty', '-m', 'release');
+    git(release, 'tag', 'v99.1.0.0');
+    const sha = git(release, 'rev-parse', 'HEAD');
+    fs.mkdirSync(path.join(rawBase, sha), { recursive: true });
     fs.mkdirSync(path.join(rawBase, 'main'), { recursive: true });
-    fs.writeFileSync(path.join(rawBase, 'stable', 'VERSION'), '99.1.0.0\n');
+    fs.writeFileSync(path.join(rawBase, sha, 'VERSION'), '99.1.0.0\n');
     fs.writeFileSync(path.join(rawBase, 'main', 'VERSION'), '0.0.0.1\n');
     const r = spawnSync('bash', [path.join(ROOT, 'bin', 'gstack-update-check'), '--force'], {
       encoding: 'utf8',
@@ -678,7 +686,7 @@ describe.skipIf(process.platform === 'win32')('gstack_update_channel_initial: th
         GSTACK_HOME: c.state,
         GSTACK_UPDATE_CHANNEL: 'auto',
         GSTACK_REMOTE_RAW_BASE: `file://${rawBase}`,
-        GSTACK_REMOTE_REPO: `file://${path.join(c.base, 'no-repo.git')}`,
+        GSTACK_REMOTE_REPO: `file://${release}`,
       },
     });
     expect(r.status, r.stderr).toBe(0);

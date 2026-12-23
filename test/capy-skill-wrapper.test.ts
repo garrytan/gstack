@@ -620,6 +620,26 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
     expect(gone.stdout).toContain('SELF_UPGRADE: pin kept (there was no release to move to, so HEAD is back at my-pin)');
     expect(f.git(['symbolic-ref', '--short', 'HEAD'])).toBe('my-pin');
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
+
+    // The local default branch is older than the pin: staying on it would be a downgrade.
+    const seed = path.join(f.host.base, 'seed');
+    const age = `@${Math.floor(Date.now() / 1000) - 72 * 3600} +0000`;
+    const inSeed = (args: string[]) => spawnSync('git', args, { cwd: seed, encoding: 'utf8', env: { ...f.host.env, GIT_AUTHOR_DATE: age, GIT_COMMITTER_DATE: age }, timeout: 30_000 }).stdout.trim();
+    write(path.join(seed, 'VERSION'), '1.0.3\n');
+    inSeed(['commit', '-qam', 'D']);
+    const d = inSeed(['rev-parse', 'HEAD']);
+    inSeed(['push', '-q', f.bare, 'main', `${d}:refs/heads/stable`]);
+    f.git(['fetch', '-q', '--unshallow', 'origin', 'main']);
+    f.git(['reset', '-q', '--hard', f.c]);
+    onTags(`printf '%s\\trefs/tags/v1.0.3\\n' ${d}; exit 0`);
+    const older = f.run(['--for', 'autoplan'], { PATH });
+    expect(older.stdout).toContain('SELF_UPGRADE: pin kept (there was no release to move to, so HEAD is back at my-pin)');
+    expect(older.stdout).not.toContain('SELF_UPGRADE: done');
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
+
+    write(path.join(shim, 'git'), fs.readFileSync(path.join(shim, 'git'), 'utf8').replace('case " $* " in ', 'case " $* " in *" checkout -q my-pin "*) exit 1 ;; '), 0o755);
+    const stuck = f.run(['--for', 'autoplan'], { PATH });
+    expect(stuck.stdout).toMatch(/^SELF_UPGRADE: skipped \(there was no release to move to and the pin could not be restored: .*UPGRADE_REFUSED\)\)$/m);
   }, 60_000);
 
   // Value: protects=a Capy checkout from before the release check, whose own session and gstack-upgrade would take an untagged commit: the wrapper hands it none;

@@ -232,6 +232,7 @@ ver_le() {
 unreleased() {
   [ "$FOLLOW" = stable ] && ! gstack_release_tagged "$INCOMING" "$LS_OUT" || return 1
   gstack_unreleased_note "$INSTALLED" "$INCOMING" "$(git -C "$ROOT" config --get remote.origin.url 2>/dev/null)" >&2
+  return 0
 }
 if [ "$INCOMING" = "$(git -C "$ROOT" rev-parse HEAD)" ] || git -C "$ROOT" merge-base --is-ancestor "$INCOMING" HEAD 2>/dev/null \
   || { [ "$FOLLOW" = stable ] && ! git -C "$ROOT" merge-base --is-ancestor HEAD "$INCOMING" 2>/dev/null && [ -n "$REMOTE_VER" ] && ver_le "$REMOTE_VER" "$INSTALLED"; } || unreleased; then
