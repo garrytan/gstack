@@ -210,7 +210,7 @@ Retain the historical review-log skill ID; add `"host":"claude","outside_provide
 - **Score <7:** print "Quality gate: {score}/10. Codex flagged:
   {ambiguities}." AskUserQuestion:
   - A) Address these and re-score (edit the draft, then re-dispatch; repeat as long as the user picks A)
-  - B) Ship anyway (file at this quality)
+  - B) Ship anyway (file at this quality; report the open ambiguities, never a pass)
   - C) Save draft locally and stop (no issue filed)
 
 ### Phase 5: File the Spec (+ optional --execute)

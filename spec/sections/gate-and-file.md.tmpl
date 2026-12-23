@@ -82,7 +82,7 @@ Missing/broken CLI, authentication failure, timeout, refusal, nonzero exit, inva
 - **Score <7:** print "Quality gate: {score}/10. {{OUTSIDE_LABEL}} flagged:
   {ambiguities}." AskUserQuestion:
   - A) Address these and re-score (edit the draft, then re-dispatch; repeat as long as the user picks A)
-  - B) Ship anyway (file at this quality)
+  - B) Ship anyway (file at this quality; report the open ambiguities, never a pass)
   - C) Save draft locally and stop (no issue filed)
 
 ### Phase 5: File the Spec (+ optional --execute)
