@@ -344,7 +344,7 @@ function doClassify(rest: string[], json: boolean): number {
   const consent = outsideEnabled && mode !== 'off' && mode !== '1' ? outsideConsent({ userInvoked: false }) : undefined;
   const consentDeniedReason = consent && !consent.allowed ? (offline ? 'offline' : 'consent_missing') : undefined;
   const ceoOnly = rest.includes('--ceo-only');
-  const direct = !asksForReviewers({ full: rest.includes('--full'), ceoOnly, crossfire: mode });
+  const direct = !asksForReviewers({ full: rest.includes('--full'), ceoOnly, crossfire: cfArgs.crossfire ?? marker?.crossfire });
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-classify-'));
   let diffText: string | undefined, changedFiles: string[] | undefined, scopeDetected: ReturnType<typeof detectScope>;
   try {
@@ -502,7 +502,7 @@ function doRule(out: string, rest: string[], json: boolean): number {
 async function doRun(out: string, rest: string[], json: boolean): Promise<number> {
   const planFile = flag(rest, '--plan'); const marker = planFile && fs.existsSync(planFile) ? readScopeMarker(fs.readFileSync(planFile, 'utf8'), path.resolve(planFile))?.flags : undefined;
   const existing = fs.existsSync(path.join(out, FILES.run)) ? readState(out) : undefined;
-  const asked = existing ? !existing.direct : asksForReviewers({ full: rest.includes('--full'), ceoOnly: rest.includes('--ceo-only'), crossfire: rest.includes('--no-outside') ? 'off' : parseCrossfireArgs(rest).crossfire ?? marker?.crossfire });
+  const asked = existing ? !existing.direct : asksForReviewers({ full: rest.includes('--full'), ceoOnly: rest.includes('--ceo-only'), crossfire: parseCrossfireArgs(rest).crossfire ?? marker?.crossfire });
   const nativeModel = flag(rest, '--native-model') ?? ''; const outsideModel = flag(rest, '--outside-model') ?? ''; const seat2Model = flag(rest, '--seat2-model');
   const outsideRunner = (flag(rest, '--runner') ?? 'codex-cli') as RunnerId; const nativeRunner = (flag(rest, '--native-runner') ?? 'api') as RunnerId;
   if (asked && (!nativeModel || !outsideModel)) return usage('run needs --native-model and --outside-model when reviewers are asked for (a runner must execute both voices)');

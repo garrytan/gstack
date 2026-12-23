@@ -556,8 +556,9 @@ and the run goes straight to the owner's approval step.
   `--crossfire 1|2|3` sets the number of seats. An agent never adds one of these by
   itself. For one kind of review, use that skill (`/plan-ceo-review`,
   `/plan-eng-review`, `/plan-design-review`, `/plan-devex-review`).
-- **A run in progress keeps its reviewers.** A run an older gstack started finishes the
-  way it began.
+- **A run in progress keeps its reviewers.** A reviewer an older gstack already
+  started finishes the way it began. If you then edit a high-risk plan and it still has a
+  round left, Eng reads the new plan with today's Eng prompt, not the older combined one.
 
 **What the harm reader sees.** It reads the draft code with the plan: `git diff` from the
 merge base with `--base <ref>` (default `origin/HEAD`), untracked files included and the

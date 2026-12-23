@@ -73,7 +73,7 @@ export function recReopens(list: GateList, run: Pick<GateCostRun, 'phase_order' 
     if (item.reopens === false) continue;
     if (item.options.find(o => o.key === choice)?.changes_plan ?? choice !== item.recommended) for (const p of bound) named.add(p);
   }
-  return PHASES.filter(p => named.has(p));
+  return ['harm', ...PHASES].filter(p => named.has(p));
 }
 
 /** The answers already recorded at this gate revision, keyed as parseReply's `prior` is (item id → option). */

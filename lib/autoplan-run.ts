@@ -127,7 +127,7 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
   }
   const sessionKind = o.sessionKind ?? defaultSessionKind();
   const sourceText = stagedText ?? fs.readFileSync(source, 'utf8');
-  const asked = o.outsideEnabled === false ? undefined : o.crossfire ?? readScopeMarker(fs.readFileSync(input, 'utf8'), input)?.flags.crossfire;
+  const asked = o.crossfire ?? readScopeMarker(fs.readFileSync(input, 'utf8'), input)?.flags.crossfire;
   const direct = asksForReviewers({ full: o.full, ceoOnly: o.ceoOnly, crossfire: asked }) ? undefined : { ...(o.base ? { base: o.base } : {}), read: [] };
   if (direct) readDisclosures(sourceText, input);
   const { research, probe } = groundInit(sourceText, input, out, o);

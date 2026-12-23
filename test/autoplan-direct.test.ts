@@ -352,6 +352,7 @@ describe('a named harm that cannot be undone starts one reader', () => {
     expect([item.kind, item.recommended]).toEqual(['approval', 'b']);
     expect(item.title).toContain('Nobody read this plan for the harm it names: data lost for good: a wrong cutoff');
     expect(renders(out).gate).toContain('the one reader for it did not finish');
+    expect(renders(out).brief).toContain('Taking every recommendation reopens up to harm');
     expect(run(['answer', '--out', out, '--gate-rev', '1', '--reply', 'rec', '--by', 'human'], ROOT).stdout).toContain('REOPENED: harm');
     expect(attempts(run(['next', '--out', out], ROOT).stdout)).toHaveLength(1);
     expect(fs.readFileSync(path.join(out, 'harm-native-prompt.md'), 'utf8')).toContain('a wrong cutoff deletes queued jobs');
@@ -372,6 +373,7 @@ describe('a named request still starts reviewers', () => {
     ['--full', ['--full', '--no-ui', '--no-dx'], ['ceo-native-prompt.md', 'ceo-outside-prompt.md']],
     ['--ceo-only', ['--ceo-only'], ['ceo-native-prompt.md', 'ceo-outside-prompt.md']],
     ['--crossfire 1', ['--crossfire', '1', '--no-ui', '--no-dx'], ['ceo-native-prompt.md']],
+    ['--crossfire 1 --no-outside', ['--crossfire', '1', '--no-outside', '--no-ui', '--no-dx'], ['ceo-native-prompt.md']],
     ['--crossfire 3', ['--crossfire', '3', '--no-ui', '--no-dx'], ['ceo-native-prompt.md', 'ceo-outside-prompt.md', 'ceo-seat-2-prompt.md']],
   ] as Array<[string, string[], string[]]>) test(name, () => {
     const dir = name.replace(/\W+/g, '');
@@ -381,6 +383,8 @@ describe('a named request still starts reviewers', () => {
     expect(attempts(r.stdout).length).toBeGreaterThan(0);
     expect(readRun(out).direct).toBeUndefined();
     for (const p of prompts) expect(fs.existsSync(path.join(out, p)), p).toBe(true);
+    if (name.startsWith('--crossfire 1')) expect(attempts(r.stdout)).toHaveLength(1);
+    expect(run(['classify', '--plan', plan(dir, SMALL_PLAN), ...extra], ROOT).stdout).not.toContain('REVIEW: none');
   });
 
   test('--full on Capy keeps every phase', () => {
