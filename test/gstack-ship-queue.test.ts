@@ -648,6 +648,10 @@ describe('ready reads all of CI at the head (review #3235 P1-5)', () => {
     const last = readyWith({ check_runs: [{ ...title, completed_at: '2026-11-09T17:30:00Z' }, free] }, undefined, { workflow_runs: [wf(42664900000, 'Plain title', 410784741, 115581108609, 'success', '2026-11-09T17:29:00Z'), jobless, startup] });
     expect(line(last.r.out, 'ci: ')).toBe(`ci: red at ${last.at} (passed=2 failed=1 pending=0 skipped=0)`);
     expect(last.r.status).toBe(EXIT.refused);
+    const notNeeded = { ...title, id: 129351707699, name: 'Plain title not needed', conclusion: 'skipped', completed_at: '2026-11-09T18:28:20Z', check_suite: { id: 115590000001 } };
+    const skippedLater = readyWith({ check_runs: [{ ...title, completed_at: '2026-11-09T17:30:00Z' }, free, notNeeded] }, undefined, { workflow_runs: [wf(42674265700, 'Plain title', 410784741, 115590000001, 'skipped', '2026-11-09T18:27:59Z'), jobless] });
+    expect(line(skippedLater.r.out, 'ci: ')).toBe(`ci: red at ${skippedLater.at} (passed=2 failed=1 pending=0 skipped=1)`);
+    expect(skippedLater.r.status).toBe(EXIT.refused);
     const queued = readyWith({ check_runs: [{ ...title, completed_at: '2026-11-09T17:30:00Z' }, free] }, undefined, { workflow_runs: [{ ...wf(42674265699, 'Plain title', 410784741, 115590000000, 'success', '2026-11-09T18:27:59Z'), status: 'queued', conclusion: null }, jobless] });
     expect(line(queued.r.out, 'ci: ')).toBe(`ci: red at ${queued.at} (passed=2 failed=1 pending=0 skipped=0)`);
     expect(queued.r.status).toBe(EXIT.refused);

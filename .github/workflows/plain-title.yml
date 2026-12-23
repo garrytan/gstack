@@ -14,6 +14,15 @@ name: Plain title
 # of bin/gstack-plain-title and of .gstack/plain-titles.json, so a PR cannot
 # change the rule it is checked against, and a title edit reruns the check.
 #
+# WHEN it runs: GitHub needs this check on every new commit, so it runs when a
+# PR opens, reopens or gets a push, and when an edit changes the title or the
+# base branch. An edit to the description alone starts no machine. GitHub cannot
+# filter that at the trigger, so the job skips, and a skipped run would count as
+# passing over a broken one if it carried the required name. The job's name is
+# therefore an expression that is "Plain title" only when the job runs. GitHub
+# lists a skipped job under the expression's own text, and the commit keeps its
+# last real "Plain title".
+#
 # WHY this is SAFE:
 #   - The job checks out the BASE repo (no ref:) and never runs PR code.
 #   - The token is read-only (contents: read, pull-requests: read).
@@ -25,7 +34,7 @@ name: Plain title
 
 on:
   pull_request_target:
-    types: [opened, edited, synchronize, reopened, ready_for_review]
+    types: [opened, edited, synchronize, reopened]
 
 permissions:
   contents: read
@@ -33,14 +42,16 @@ permissions:
 
 jobs:
   plain-title:
-    name: Plain title
-    # No job-level if: every event, a base change included, reruns the title
-    # check, because a skipped run would count as passing over a broken one.
+    # The opposite of if:, so only a job that runs is called "Plain title".
+    name: ${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base && 'Plain title not needed' || 'Plain title' }}
+    if: ${{ github.event.action != 'edited' || github.event.changes.title || github.event.changes.base }}
     runs-on: ${{ (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 5
-    # A newer event for the same PR cancels the older run.
+    # A push cancels the older commit's run. Each edit gets its own group: two
+    # edits in one second would otherwise leave a cancelled "Plain title" beside
+    # the good one on the same commit.
     concurrency:
-      group: plain-title-${{ github.event.pull_request.number }}
+      group: plain-title-${{ github.event.action != 'edited' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     steps:
       # Base repo only: trusted code. No PR-head checkout. Sparse-checkout only
@@ -77,9 +88,9 @@ jobs:
           printf '%s' "$PR_TITLE" > "$RUNNER_TEMP/pr-title.txt"
           # The body comes from the event file: a large body overflows one environment string (E2BIG).
           jq -j '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/pr-body.txt"
-          # Commit subjects are a warning only and cannot change on title/body edits
-          # or mark-ready transitions; skip the paginated API read on those events.
-          if [ "$EVENT_ACTION" = "edited" ] || [ "$EVENT_ACTION" = "ready_for_review" ]; then
+          # Commit subjects are a warning only and cannot change on an edit; skip
+          # the paginated API read on it.
+          if [ "$EVENT_ACTION" = "edited" ]; then
             : > "$RUNNER_TEMP/pr-commits.txt"
           elif ! gh api --paginate "repos/$REPO/pulls/$PR_NUM/commits" \
               --jq '.[] | select((.parents | length) < 2) | .commit.message | split("\n")[0]' \

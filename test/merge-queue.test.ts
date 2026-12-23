@@ -2768,6 +2768,17 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
       totalCount: 1, pageInfo: { hasNextPage: false },
       nodes: [{ id: 's1', status: 'COMPLETED', conclusion: 'FAILURE', workflowRun: null, checkRuns: { totalCount: 1 } }],
     }, [passCheck('s1')])).toEqual({ kind: 'fallback', reason: 'failed_suite_needs_gate' });
+    // A later run whose only job was skipped checked nothing, so the failed run before it still counts; a later run that passed replaces it
+    const titleRun = (id: string, databaseId: number, conclusion: string, totalCount: number) => ({
+      id, status: 'COMPLETED', conclusion, checkRuns: { totalCount },
+      workflowRun: { databaseId, runAttempt: 1, event: 'pull_request_target', createdAt: `2025-04-01T00:0${databaseId}:00Z`, workflow: { id: 'W1', name: 'Plain title' } },
+    });
+    const afterFailure = (conclusion: string) => evaluateCheckSuites(
+      { totalCount: 2, pageInfo: { hasNextPage: false }, nodes: [titleRun('F', 1, 'FAILURE', 0), titleRun('L', 2, conclusion, 1)] },
+      [{ ...passCheck('L'), conclusion }],
+    );
+    expect(afterFailure('SKIPPED')).toMatchObject({ kind: 'failed', name: 'Plain title (run 1, no jobs)' });
+    expect(afterFailure('SUCCESS')).toEqual({ kind: 'ok' });
     // Per-suite linked checkSuite.id catches second suite S2 whose runs are missing from rollup even though S1 is present
     expect(evaluateCheckSuites({
       totalCount: 2, pageInfo: { hasNextPage: false },
