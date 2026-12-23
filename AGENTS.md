@@ -269,6 +269,7 @@ Support tiers (full: macOS, Linux; minimal: Windows, Gemini models) are in
 
 ## Key conventions
 
+- **No review may be limited by round count** (the maintainer's decision, December 23, 2026). Never add a maximum, a default, a score, a budget or an approval that stops a review because of how many rounds have run or how many findings they closed. A loop ends when nothing serious is open or the code hasn't changed since its last review.
 - SKILL.md files are **generated** from `.tmpl` templates. Edit the template, not the output.
 - Run `bun run gen:skill-docs --host codex` to regenerate Codex-specific output.
 - Browser steps in skills are `aside repl` scripts per `scripts/resolvers/aside.ts` (Aside first), each with a `$B` equivalent for the fallback engine — `$B <command>` is the browse binary and is a legitimate tool when the Aside probe does not print `READY`. Local HTML renders through `bin/gstack-render.ts`, which picks the same way.

@@ -341,32 +341,6 @@ describe('round 2 after a small blocker fix is a full pass in the manifest (GST-
   }, 120_000);
 });
 
-describe('two-round PR history hard cap blocks a third automated full dispatch even without local branch state', () => {
-  test('1 prior full round + 1 finished pass in this run refuses a third full dispatch with PR_ROUND_CAP', () => {
-    const { dir, env } = repo();
-    const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
-    const rangeBase = sh('git rev-parse HEAD');
-    sh('for i in $(seq 1 24); do echo "export const f$i = $i;" >> src/fix.ts; done && git add -A && git commit -qm "fix: pre-landing review fixes"');
-    const out = path.join(dir, '.state/run/p2');
-    const p = bin(dir, env, ['pass', '--base', 'main', '--out', out, '--pass', 'p2', '--diff-base', rangeBase, '--', '--prior-rounds', '1', '--prior-full', '1', '--pass', '1', '--last', 'full', '--pass1-depth', 'standard', '--fixed-blocking', '--adversarial-ran', '--range-base', rangeBase.slice(0, 7)]);
-    expect(p.status, p.stdout + p.stderr).toBe(3);
-    expect(p.stdout).toMatch(/^NEXT: stop \(PR_ROUND_CAP:/m);
-    expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(false);
-  }, 120_000);
-
-  test('a fresh worker run on a PR whose two full rounds are already spent refuses dispatch with PR_ROUND_CAP', () => {
-    const { dir, env } = repo();
-    const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
-    const oldHead = sh('git rev-parse HEAD');
-    sh('echo "export const later = 1;" >> src/fix.ts && git add -A && git commit -qm "fix: change after the last round"');
-    const out = path.join(dir, '.state/run/p1');
-    const p = bin(dir, env, ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--diff-base', oldHead, '--', '--prior-rounds', '2', '--prior-full', '2']);
-    expect(p.status, p.stdout + p.stderr).toBe(3);
-    expect(p.stdout).toMatch(/^NEXT: stop \(PR_ROUND_CAP:/m);
-    expect(fs.existsSync(path.join(out, 'pass-manifest.json'))).toBe(false);
-  }, 120_000);
-});
-
 describe('the fetch sweep quarantines a stage that fetched (GST-1322 PR B)', () => {
   const clone = (at: string) => { fs.mkdirSync(at, { recursive: true }); expect(spawnSync('bash', ['-c', 'git init -q && git remote add origin https://github.com/sealed-org/BEAM.git'], { cwd: at, encoding: 'utf8', timeout: 30_000 }).status).toBe(0); };
   const made: string[] = [];

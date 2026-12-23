@@ -72,14 +72,13 @@ describe.each(ALL_HOST_CONFIGS.map(({ name }) => name))('%s ship skip/requeue co
     expectMentions(adversarial, [['failed', 'missing coverage']], 'adversarial');
   });
 
-  test('fresh review after edits, native coverage and cycle limits remain required', () => {
+  test('fresh review after edits, native coverage and the stop for a decision remain required', () => {
     expect(finish).toContain('**A dispatched outside voice has no final reply:** confirm it stopped');
     expectMentions(finish, [['never', 'count', 'clean']], 'finish');
     expectMentions(finish, [['before', 'pending', 'insert']], 'finish');
     expectMentions(finish, [
       ['never', 'resets', 'history'],
-      ['never', 'round', 'convergence'],
-      ['churn', 'regression', 'STOP'],
+      ['next: stop', 'disposition', 'otherwise'],
     ], 'finish');
     expect(review).toContain('Set CYCLES to 0 on first entry only');
     expect(review).toContain('Increment CYCLES once if fixes were applied');
