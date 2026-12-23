@@ -24,6 +24,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseWorkflow } from '../lib/pregate/workflows';
 import { collectFreeTestFiles, curateWindowsSafe, parseCliOptions, TREE_MUTATING } from '../scripts/test-free-shards';
+import { trustedRunner } from './helpers/trusted-runner';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -158,7 +159,7 @@ describe('Windows Setup E2E runs by install path', () => {
     for (const p of paths.filter(p => !p.includes('*'))) expect([p, fs.existsSync(path.join(ROOT, p))]).toEqual([p, true]);
     const scope = setupE2e.jobs['windows-scope'];
     expect(scope.name).toBe('windows-setup-scope');
-    expect(scope['runs-on']).toBe('ubuntu-24.04');
+    expect(scope['runs-on']).toBe(trustedRunner());
     expect(scope.steps[0].with).toEqual({ 'fetch-depth': 2, 'persist-credentials': false });
     const windowsJobs = Object.keys(setupE2e.jobs).filter(name => name !== 'windows-scope');
     expect(windowsJobs).toEqual(['windows-setup', 'windows-setup-recovery', 'held-install-journey', 'held-install-trial', 'held-install-later-release']);
@@ -208,7 +209,7 @@ describe('the path-scoped Windows shard on pull requests', () => {
     expect(scopedText).not.toContain('pull_request_target');
     expect(scoped.concurrency.group).toBe('windows-scoped-tests-${{ github.event.pull_request.number || github.run_id }}');
     const scope = scoped.jobs['windows-scope'];
-    expect(scope['runs-on']).toBe('ubuntu-24.04');
+    expect(scope['runs-on']).toBe(trustedRunner());
     expect(scope.steps[0].with).toEqual({ 'fetch-depth': 2, 'persist-credentials': false });
     const shard = scoped.jobs['windows-scoped-shard'];
     expect(shard['runs-on']).toBe('windows-latest');
