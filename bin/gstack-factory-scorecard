@@ -11,7 +11,7 @@
  *   gstack-factory-scorecard [--repo owner/name] [--base main] [--since-days 7]
  *       [--crew login,login] [--gate-workflow evals.yml] [--gate-event workflow_dispatch|any]
  *       [--free-workflow free-tests.yml] [--train-prefix train/] [--ready-marker <regex>]
- *       [--pass-marker <regex>] [--pass-cap 2] [--max-artifact-runs 60]
+ *       [--pass-marker <regex>] [--max-artifact-runs 60]
  *       [--plumbing-paths <glob,glob>] [--out-dir <dir>] [--csv <file>] [--json] [--cache-dir <dir>]
  *       [--fixtures <recorded gh responses.json>] [--now <iso>]
  *
@@ -67,8 +67,6 @@ try { readyMarker = new RegExp(flags.get('ready-marker') ?? DEFAULTS.readyMarker
 let passMarker: RegExp;
 try { passMarker = new RegExp(flags.get('pass-marker') ?? DEFAULTS.passMarker, 'm'); } catch (e: any) { console.error(`--pass-marker: ${e.message}`); usage(2); }
 if (new RegExp(passMarker.source + '|').exec('')!.length < 2) { console.error('--pass-marker needs a capture group for the pass count'); usage(2); }
-const passCap = Number(flags.get('pass-cap') ?? DEFAULTS.passCap);
-if (!Number.isInteger(passCap) || passCap < 1) { console.error('--pass-cap must be a positive integer'); usage(2); }
 const gateEvent = flags.get('gate-event') ?? DEFAULTS.gateEvent;
 const maxArtifactRuns = Number(flags.get('max-artifact-runs') ?? DEFAULTS.maxArtifactRuns);
 if (!Number.isInteger(maxArtifactRuns) || maxArtifactRuns < 0) { console.error('--max-artifact-runs must be a non-negative integer'); usage(2); }
@@ -92,7 +90,7 @@ const options: ScorecardOptions = {
   gateEvent: gateEvent === 'any' ? null : gateEvent,
   freeWorkflow: flags.get('free-workflow') ?? DEFAULTS.freeWorkflow,
   trainPrefix: flags.get('train-prefix') ?? DEFAULTS.trainPrefix,
-  readyMarker, passMarker, passCap,
+  readyMarker, passMarker,
   maxArtifactRuns, plumbingPaths,
 };
 
