@@ -19,6 +19,8 @@
 
 import { spawnSync } from 'child_process';
 import { resolveEvalHost } from './e2e-hosts';
+import { CODEX_EVAL_MODEL, resolveEvalModel } from '../../lib/eval-model';
+import { currentReplacement } from '../../lib/pricing';
 
 export type PreflightResult = 'skipped' | 'ok';
 
@@ -26,10 +28,18 @@ export function preflightAnthropicApi(
   env: NodeJS.ProcessEnv = process.env,
   spawn: typeof spawnSync = spawnSync,
 ): PreflightResult {
-  if (env.EVALS_PREFLIGHT_OK === '1' || resolveEvalHost(env) === 'codex') return 'skipped';
+  const codex = resolveEvalHost(env) === 'codex';
+  const capture = env.EVALS_MODEL ?? resolveEvalModel('capture', null, env);
+  const models = codex ? [env.GSTACK_CODEX_MODEL ?? CODEX_EVAL_MODEL]
+    : [capture, resolveEvalModel('warmup', null, env), resolveEvalModel('judge', null, env)];
+  for (const model of models) {
+    const replacement = currentReplacement(model);
+    if (replacement) throw new Error(`Superseded eval model ${model}; use ${replacement}`);
+  }
+  if (env.EVALS_PREFLIGHT_OK === '1' || codex) return 'skipped';
   const check = spawn(
     'sh',
-    ['-c', 'echo "ping" | claude -p --max-turns 1 --output-format stream-json --verbose --dangerously-skip-permissions'],
+    ['-c', 'echo "ping" | claude -p --model "$1" --max-turns 1 --output-format stream-json --verbose --dangerously-skip-permissions', 'preflight', capture],
     { stdio: 'pipe', timeout: 30_000 },
   );
   // Fail fast on the failure modes that guarantee EVERY shard fails too:

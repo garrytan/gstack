@@ -103,21 +103,22 @@ picker's null resolution) and fall back to grep / file-only. It is never fatal.
 
 ### Consent
 
-Two orthogonal consent axes, both explicit, neither auto-granted:
+Two separate consents, neither auto-granted:
 
-1. **Network / content-egress consent (repo-scoped).** Before any repo content
-   leaves the machine, indexing must be consented *per repo*. The contract
-   enforces this in `registerSource`/`refresh`/`add`: when
+1. **Sending content off the machine.** Choosing a provider is the yes for every
+   repository, and the question says so. `consent <repo> no` keeps a repository
+   out, together with its folders, worktrees and other clones, and so does a
+   `deny` tier in the trust store. The first use in each repository prints one
+   line, not a question, naming the provider and that command. With no provider
+   chosen, or a store that cannot be read, nothing is sent. The contract
+   enforces it in every operation that sends content: when
    `provider.local === false` and `opts.consented !== true`, it throws
-   `PROVIDER_NOT_CONSENTED`. Local providers (Graphify) skip this axis — nothing
+   `PROVIDER_NOT_CONSENTED`. Local providers (Graphify) skip this — nothing
    leaves the machine.
 2. **Install consent (Graphify only).** Graphify is never auto-installed. The
    `options`/`status` display marks it available only when its CLI is present,
    and nothing in gstack runs a Graphify installer. Install is a user action
    (`pip install graphifyy && graphify install`).
-
-This matches the Context.dev model: selection persists without granting egress
-consent; egress requires a separate explicit step.
 
 ## Per-provider capability matrix
 

@@ -88,10 +88,9 @@ gstack-approvals render                                    # the ## Approvals se
 
 ## 3. Plan approvals: the shape
 
-Under a Captain, a thread building a substantive feature, architectural change, or external integration plans
-before any product code — automatically triggering `/autoplan` with Phase 0.25 prior-art grounding **regardless
-of UI or DX scope** (`gstack-autoplan classify --plan <plan.md>` prints `PRIOR_ART:` tier and ceilings; bug fixes
-`--kind fix`, trivial reversible changes, and small mechanical `<= 5`-file no-risk refactors skip cleanly). A `/autoplan`
+Under a Captain, a thread building a new feature, an architectural change or an outside integration plans before
+any product code, whether or not it has a screen. Bug fixes, trivial reversible changes and small mechanical edits
+need no plan; `gstack-autoplan classify --plan <plan.md>` prints how much research the plan needs. A `/autoplan`
 run on its brief, sized to the work, is its first act, the gate goes up in the shape below, and the build starts only
 when the answer is in the run and it reports `APPROVED`. The short form every Capy thread follows, with the
 exempt work (read-only threads, flaky-pass repairs, slot stamps, CHANGELOG resolves, cap re-pins under a
@@ -114,12 +113,10 @@ project can follow it:
    Never invent scope, data, or compliance restrictions the user did not ask for without naming a concrete harm
    (such as public data exposure, unauthorized third-party external send, credential/secret leak, auth/authz/injection/DoS,
    data loss or destructive/irreversible action, spend, or account-ban risk; vague caution or unconfirmed policy is not harm).
-   Authorized analysis sending the operator's or user's own internal records to already-configured AI model endpoints is not
-   public exposure and never warrants a hold; still enforce explicit owner/user opt-outs/disable flags, product code routing
-   end-user personal data to unauthorized third parties, public commits/posts, unauthorized third-party sends, credential
-   leaks, destructive actions, and personal-account risks. Any option that narrows requested scope, drops data sources, or adds an
-   unrequested restriction must state what it costs in results or coverage and must never be option 1 (the default
-   recommendation) unless a concrete named harm is stated right beside that pick.
+   Text a user wrote or imported reaching a model they configured is how the product works, never a harm or a reason
+   to hold. Any option that narrows requested scope, drops data sources, or adds an unrequested restriction must state
+   what it costs in results or coverage and must never be option 1 (the default recommendation) unless a concrete
+   named harm is stated right beside that pick.
 6. **"do it".** Every ask ends with "do it": take every recommendation in the list at full scope, the follow-ons
    the plan names (docs, trains, cleanups) included, and carry them through to done with no further ask. A named
    option ("A2") takes that option instead. For an autoplan gate, "do it" answers as `rec`; record the words.
@@ -152,7 +149,7 @@ gstack-approvals import --autoplan <run dir> --by <name>
 A later gate that asks nothing new is answered for you with the words you recorded (`CARRIED:`, then `APPROVED:`);
 the brief says "Nothing pending. Carried forward", so import and build without a second ask. `CARRY_CHECK:` means
 one reviewer from another model family reads the unreviewed delta first (`gstack-autoplan check`). `UNREVIEWED:`
-means a revise at the round cap only took recommendations the person approved, so the run finished with no gate;
+means a revise at a typed round limit only took recommendations the person approved, so the run finished with no gate;
 rule on that note with `gstack-autoplan rule` when you accept it. Anything else prints `CARRY: no (<why>)` and goes to the person as today (`docs/unattended.md#carry-forward`).
 
 If the person answers in words ("split it into two PRs"), map the words to tokens, answer, and confirm in one

@@ -46,8 +46,8 @@ Its `STOP:` names the route:
 ### 3. Resolve documentation freshness
 
 Compare the base and hashes of the selected release paths, generated
-outputs and docs/templates with Step 14.5's saved values. A prior invocation's
-audit or risk decision never qualifies.
+outputs and docs/templates with Step 14.5's saved values. An audit
+Step 14.5 reused counts as this invocation's; an earlier invocation's risk decision never qualifies.
 
 | Outcome | Action |
 |---|---|
@@ -55,18 +55,18 @@ audit or risk decision never qualifies.
 | User-accepted named documentation risk covers the same approved scope and exact content, and unwaivable gates clear | Continue to stage 4; retain `Documentation: blocked`, its reason and incomplete scope. |
 | Missing, stale or blocked | Use recovery below. Never silently refresh hashes. |
 
-Report changed inputs, blockers and attempts used:
+Report changed inputs and blockers:
 
 - **A fix the audit's result named:** rerun finish with `--docs-requested <path> --docs-result <json>`.
-- **An attempt remains, with changed inputs or an available repair:** insert
-  `14.5 → 15 → 16` before Step 17. Use Blocked recovery with the existing count.
+- **Changed inputs or an available repair:** insert
+  `14.5 → 15 → 16` before Step 17, as often as needed.
   Validate the outcome before Step 15, then restart Step 16 stage 1.
 - **Otherwise:** STOP unless the user accepts
   the specific named documentation risk and all unwaivable gates clear, under
   Step 14.5's Blocked recovery rules. Unchanged approved content goes to stage 4;
   repaired content goes to stage 1.
 
-Never run a third audit. Child return is not acceptance.
+Child return is not acceptance.
 
 ### 4. Verify the frozen candidate
 
@@ -101,8 +101,8 @@ Report the gap, never FRESH; builds must pass.
 
 **New, changed or unwaived test failure:** STOP publication. Run Steps 5–15,
 starting with Step 5's triage, then return to Step 16 stage 1. This recovery also
-covers a failure seen in stage 5. Reentry to Step 14.5 keeps its audit count and
-does not authorize a third attempt.
+covers a failure seen in stage 5. Reentry to Step 14.5 rechecks only
+what changed.
 
 ### 5. Report, then push
 

@@ -9,15 +9,30 @@ The contract is defined by `OVERLAY_CONTRACT` in
 `test/helpers/overlay-case-policy.ts`. Every new measurement and aggregate record
 identifies version 4. Eval entry names include `contract-v4` so automated result
 matching cannot silently compare the old and new contracts by the same name.
-Selection IDs for the six retained paid cases stay unchanged.
+Selection IDs for the five retained paid cases stay unchanged.
 
 ## Blocking checks
 
 Both arms use the real Claude Code preset; ON appends the resolved overlay and
-OFF does not. Each retained fixture runs ten samples per arm on its pinned
-model: `claude-opus-5-5`, plus `claude-sonnet-5-5` for the dedicated-tools `-sonnet` case.
-Each model keeps its own results. The `opus-4-7-*` cases keep their overlay
-(`model-overlays/opus-4-7.md`) but run on Opus 5.5 since GSTA-49.
+OFF does not. Each retained fixture runs ten samples per arm on the newest Opus,
+or the newest Sonnet for the dedicated-tools `-sonnet` case, resolved by
+`evalFrontier` from `lib/eval-frontier.json`. A generation in a case ID is not
+the model it runs on:
+
+| Case ID | Overlay under test | Subject | Runs on |
+| --- | --- | --- | --- |
+| `claude-dedicated-tools-vs-bash` | `claude.md` | Current | Newest Opus |
+| `claude-dedicated-tools-vs-bash-sonnet` | `claude.md` | Current | Newest Sonnet |
+| `claude-dedicated-tools-vs-bash-opus-5-5` | `claude.md` | Current, under a historical ID; repeats the first case | Newest Opus |
+| `opus-4-7-effort-match-trivial` | `opus-4-7.md` | Historical | Newest Opus |
+| `opus-4-7-literal-interpretation` | `opus-4-7.md` | Historical | Newest Opus |
+
+A historical subject is an overlay kept for installs pinned to an older model;
+in product, the newest Opus gets the generic `claude.md` overlay instead.
+
+Each model keeps its own results, and every new record names its model. Earlier
+runs used `claude-opus-5-5`, `claude-sonnet-5-5` or older models. Their records
+stay unchanged; never put their numbers in a table or trend with a newer model's.
 
 Every planned sample in both arms must execute successfully, produce exactly
 one successful native terminal result without an error flag, preserve workspace
@@ -109,7 +124,7 @@ time, disables Bun retries, and preserves native rate-limit retry evidence. At
 finalization, workers must settle before workspace cleanup begins. Both share
 the existing five-second grace; expiry fails the case and prevents late workers
 from starting cleanup. Each fixture keeps its original turn cap, concurrency,
-30-minute work budget, and recording grace. The six
+30-minute work budget, and recording grace. The five
 wrappers remain periodic-tier cases; free tests exercise deterministic outcomes
 without making model calls. A free pass validates the instrument, not live model
 behavior or a positive efficacy claim.

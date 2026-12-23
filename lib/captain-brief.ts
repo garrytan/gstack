@@ -24,7 +24,7 @@ import { parseReply, recHash, type GateEli5, type GateItem } from './gate-list';
 import { renderUrgentBlock } from './headless-artifacts';
 import { renderOwnerPage } from './autoplan-owner-text';
 import { findSection, firstTitle } from './markdown-sections';
-import { unletteredDrops, type BriefInputs } from './owner-brief';
+import { renderDisclosures, unletteredDrops, type BriefInputs } from './owner-brief';
 import { expectedChoiceId, letteredItems } from './owner-brief-choice';
 
 export const BRIEF_SECTIONS = [
@@ -54,10 +54,10 @@ const OPTION_WORDS: Record<string, string> = {
   'accept the change': "make the reviewer's change",
   "keep the plan's draft": 'keep the plan as written (a reviewer suggested changing it)',
 };
-const plainOption = (t: string) => {
+const plainOption = (t: string, direct = false) => {
   const s = t.replace(/\s*\([^)]*gstack-autoplan[^)]*\)/g, '').trim();
   if (/^approve with the recommended changes\b/.test(s)) return 'approve, with the plan changes marked above';
-  if (s === 'approve as-is') return 'approve the plan as reviewed';
+  if (s === 'approve as-is') return direct ? 'approve the plan as written' : 'approve the plan as reviewed';
   return OPTION_WORDS[s] ?? s;
 };
 const P1_DONE: Record<string, string> = { a: 'approved as reviewed', b: 'approved with the recommended plan changes', c: 'questions asked, still open', d: 'sent back for another review round', e: 'rejected' };
@@ -88,6 +88,8 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
   const plan = reviewedPlan(o.outDir, inputs.run);
   const title = firstTitle(plan.text) ?? 'this plan';
   const list = inputs.gate;
+  const direct = list.review !== undefined;
+  const done = (k: string | null | undefined) => (direct && k === 'a' ? 'approved as written' : P1_DONE[k ?? ''] ?? 'answered');
   const hash = recHash(list);
   const p1 = list.items.find(i => i.id === 'p1');
   const rowOf = (id: string) => inputs.decisions.filter(d => d.gate_rev === list.gate_rev).find(d => (d.label ?? '').toLowerCase() === id);
@@ -113,10 +115,10 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
   let header: string[];
   if (!pending && p1Row?.carried_gate_from) {
     const unseen = inputs.decisions.filter(d => d.gate_rev === list.gate_rev && d.carried_under).map(d => (d.title ?? '').replace(/\s*\[[^\]]*\]\s*$/, ''));
-    header = [`**Nothing pending.** Carried forward from gate_rev ${p1Row.carried_gate_rev}: ${P1_DONE[p1Row?.chosen ?? ''] ?? 'answered'} under the owner's words “${p1Row?.owner_reply ?? ''}”, because nothing new needed deciding.`,
+    header = [`**Nothing pending.** Carried forward from gate_rev ${p1Row.carried_gate_rev}: ${done(p1Row?.chosen)} under the owner's words “${p1Row?.owner_reply ?? ''}”, because nothing new needed deciding.`,
       ...(unseen.length ? ['', `Taken under "do it" without being shown to the owner: ${unseen.join('; ')}.`] : [])];
   } else if (!pending) {
-    header = [`**Nothing pending.** Already decided${p1Row?.answered_at ? ` on ${p1Row.answered_at.slice(0, 10)}` : ''}: ${P1_DONE[p1Row?.chosen ?? ''] ?? 'answered'}${p1Row?.owner_reply ?? p1Row?.reply ? ` (“${p1Row?.owner_reply ?? p1Row?.reply}”)` : ''}.`];
+    header = [`**Nothing pending.** Already decided${p1Row?.answered_at ? ` on ${p1Row.answered_at.slice(0, 10)}` : ''}: ${done(p1Row?.chosen)}${p1Row?.owner_reply ?? p1Row?.reply ? ` (“${p1Row?.owner_reply ?? p1Row?.reply}”)` : ''}.`];
   } else if (missing.length) {
     header = [`**Not ready for approval:** the plan "${title}" is missing ${missing.join(', ')}. The thread will add them and send this again; do not approve from this draft.`];
   } else {
@@ -128,7 +130,7 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
 
   const summary = eli5?.summary.trim() ? [`### ${ELI5_SECTION.title}`, '', eli5.summary.trim(), ''] : [];
   const whatChangedBlock = list.what_changed ? [renderWhatChanged(list.what_changed), ''] : [];
-  const body = [...summary, ...sections.flatMap(s => [`### ${s.title}`, '', s.found?.body.trim() ? (eli5 ? s.found.body.trim() : capped(s.found.body.trim(), plan.file ?? 'plan.md')) : '_Not written for this plan yet._', '']), ...whatChangedBlock];
+  const body = [...summary, ...sections.flatMap(s => [`### ${s.title}`, '', s.found?.body.trim() ? (eli5 ? s.found.body.trim() : capped(s.found.body.trim(), plan.file ?? 'plan.md')) : '_Not written for this plan yet._', '']), ...(direct ? [...renderDisclosures(list).slice(1), ''] : []), ...whatChangedBlock];
   const need: string[] = ['### What we need from you', ''];
   const letter = choiceLabel;
   const lettered = letteredItems(list, prior);
@@ -143,9 +145,9 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
       const ask = i === p1 ? `Approve the plan "${title}"` : stripRef(i.title);
       const note = kept.includes(i) ? keptNote(i) : opts[0]?.changes_plan ? ' (changes the plan)' : '';
       const because = i.recommended_basis?.trim() ? ` (why: ${i.recommended_basis.trim()})` : '';
-      need.push(`- ${letter(n)}: ${ask}. We could: ${opts.map((x, k) => `${k + 1}) ${plainOption(x.text)}`).join('; ')}. Recommendation: ${plainOption(opts[0]?.text ?? recKey(i))}${note}${because}. ${letter(n)}1 to take recommendation.`);
+      need.push(`- ${letter(n)}: ${ask}. We could: ${opts.map((x, k) => `${k + 1}) ${plainOption(x.text, direct)}`).join('; ')}. Recommendation: ${plainOption(opts[0]?.text ?? recKey(i), direct)}${note}${because}. ${letter(n)}1 to take recommendation.`);
     });
-    need.push('', `**do it** takes every recommendation in this list at full scope, the follow-ons the plan names (docs, trains, cleanups) included, carried through to done with no further ask. A named option${example >= 0 ? ` (for example "${letter(example)}2")` : ''} takes that option instead. Anything else, say it in words: a change that alters the plan reopens its review before anything is built.`, '');
+    need.push('', `**do it** takes every recommendation in this list at full scope, the follow-ons the plan names (docs, trains, cleanups) included, carried through to done with no further ask. A named option${example >= 0 ? ` (for example "${letter(example)}2")` : ''} takes that option instead. Anything else, say it in words: ${direct ? 'the plan is changed first, and nothing is built before that' : 'a change that alters the plan reopens its review before anything is built'}.`, '');
     need.push(`Reply: **${choiceId}: do it**${example >= 0 ? `, or name options such as **${choiceId}: ${letter(example)}2**` : ''}. The choice id ${choiceId} ties your reply to this ask, so it cannot answer a different one.`, '');
   }
   const tokens = rec.map(c => `${c.id}${c.chosen}`).join(' ');
@@ -154,7 +156,7 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
     `\`gstack-autoplan answer --out ${o.outDir} --gate-rev ${list.gate_rev} --reply rec --rec-hash ${hash} --by agent:<id> --owner-reply "<their exact words>"\`, then \`gstack-approvals import --autoplan ${o.outDir} --by <name>\`.`;
   // The price sits above the trailer: the relaying agent sends everything above that line, so the person approving sees it.
   const run = inputs.run;
-  const price = run ? gateCost(o.outDir, list, { phase_order: run.phase_order ?? [], outside_enabled: run.outside_enabled !== false, spend_cap_usd: run.spend_cap_usd ?? null, scope_flags: run.scope_flags, lean: run.lean, max_rounds: run.max_rounds, round_grants: run.round_grants, history: run.history, crossfire: run.crossfire }) : undefined;
+  const price = run ? gateCost(o.outDir, list, { phase_order: run.phase_order ?? [], outside_enabled: run.outside_enabled !== false, spend_cap_usd: run.spend_cap_usd ?? null, scope_flags: run.scope_flags, lean: run.lean, direct: run.direct, max_rounds: run.max_rounds_explicit ? run.max_rounds : null, round_grants: run.round_grants, history: run.history, crossfire: run.crossfire }) : undefined;
   const cost = price ? ['### Cost', '', gateCostSentence(price), ''] : [];
   const dayOne = renderOwnerPage(plan.text, list.owner_words?.quotes, { firstVersion: list.first_version });
   const text = [...urgent, ...header, '', ...dayOne, ...body, ...need, ...cost, '---', '', trailer, ''].join('\n');
@@ -176,7 +178,7 @@ export function captainChoiceSpec(inputs: BriefInputs, o: { outDir: string; capt
   const fromGate = eli5 ? [eli5.before_after, eli5.why, eli5.cause, eli5.decisions] : [];
   const sections = BRIEF_SECTIONS.map((s, i) => ({ title: s.title, body: (eli5 ? fromGate[i] : findSection(plan.text, [...s.aliases])?.body)?.trim() ?? '' }));
   const dayOne = renderOwnerPage(plan.text, list.owner_words?.quotes, { firstVersion: list.first_version }).join('\n').trim();
-  const intro = [eli5?.summary.trim() ?? '', dayOne, ...sections.filter(s => s.body).map(s => `**${s.title}**\n\n${s.body}`)].filter(Boolean).join('\n\n');
+  const intro = [eli5?.summary.trim() ?? '', dayOne, ...sections.filter(s => s.body).map(s => `**${s.title}**\n\n${s.body}`), renderDisclosures(list).join('\n').replace(/^### (.*)$/gm, '**$1**').trim()].filter(Boolean).join('\n\n');
   const prior = priorChoices(o.outDir, list.gate_rev);
   const context = (item: GateItem, first: string | undefined) => [
     prior[item.id] === first && first ? 'Option 1 is your answer at this gate.' : item.carried?.chosen === first && first ? `Option 1 is your answer at gate_rev ${item.carried!.gate_rev}, carried forward.` : '',
@@ -188,7 +190,7 @@ export function captainChoiceSpec(inputs: BriefInputs, o: { outDir: string; capt
     decisions: letteredItems(list, prior).map(({ letter, item, options }) => ({
       letter, title: item.id === 'p1' ? `Approve the plan "${title}"` : stripRef(item.title), recommended: 1,
       ...(context(item, options[0]?.key) ? { context: context(item, options[0]?.key) } : {}),
-      options: options.map(x => ({ label: plainOption(x.text) + (x.changes_plan ? ' (changes the plan)' : '') })),
+      options: options.map(x => ({ label: plainOption(x.text, list.review !== undefined) + (x.changes_plan ? ' (changes the plan)' : '') })),
     })),
   };
 }

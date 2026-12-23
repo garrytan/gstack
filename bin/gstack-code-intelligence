@@ -10,14 +10,15 @@
  *   gstack-code-intelligence suggest [repo] [--json] # should the one-time indexing offer be made here?
  *   gstack-code-intelligence options                 # list providers (GBrain first) + availability
  *   gstack-code-intelligence status                  # current selection + availability
- *   gstack-code-intelligence consent [repo-path] <yes|no>  # record per-repo indexing consent (value REQUIRED)
+ *   gstack-code-intelligence consent [repo-path] <yes|no>  # `no` keeps a repo out; `yes` lets it back in (value REQUIRED)
  *   gstack-code-intelligence select <gbrain|sourcebot|graphify|none>
  *   gstack-code-intelligence index [repo-path]       # index the repo with the selected provider
  *   gstack-code-intelligence search <query...>       # search via the selected provider
  *
- * Non-local providers (GBrain, or a Sourcebot on a remote host) refuse to index
- * until you consent for that repo. Graphify and a localhost Sourcebot are local:
- * nothing leaves the machine, so no consent is needed. Graphify is never
+ * Choosing a non-local provider (GBrain, or a Sourcebot on a remote host) covers
+ * every repository; the first use in each prints one line naming it. `consent
+ * <repo> no` or a `deny` trust policy keeps a repository out. Graphify and a
+ * localhost Sourcebot are local: nothing leaves the machine. Graphify is never
  * auto-installed.
  */
 
@@ -29,23 +30,28 @@ import {
   CodeProviderError,
   RECOMMENDED_ORDER,
   detectAvailable,
+  firstUse,
   getRoot,
-  hasConsent,
+  innerNoes,
+  isKeptOut,
+  originLimit,
   providerById,
   readSelection,
   resolveSelectedProvider,
+  sendVerdict,
   setConsent,
   setProvider,
   setRoot,
   shouldOfferIndexing,
+  Unsettled,
   type CodeProviderId,
 } from "../lib/code-intelligence";
 
 const PROVIDER_IDS = new Set<CodeProviderId>(["gbrain", "sourcebot", "graphify"]);
 const LABEL: Record<CodeProviderId, string> = { gbrain: "GBrain", sourcebot: "Sourcebot", graphify: "Graphify" };
 const NOTE: Record<CodeProviderId, string> = {
-  gbrain: "recommended; federated memory + code (sends content to your GBrain DB)",
-  sourcebot: "self-hosted whole-repo regex search (local when on localhost)",
+  gbrain: "recommended; federated memory + code (sends code from every repository you use it in to your GBrain DB)",
+  sourcebot: "self-hosted whole-repo regex search (local when on localhost; otherwise it gets searches from every repository you use it in)",
   graphify: "local tree-sitter code graph, nothing leaves the machine (install it yourself)",
 };
 
@@ -128,7 +134,7 @@ function cmdSelect(arg: string | undefined): void {
   setProvider(id);
   out(`selected ${LABEL[id]}.`);
   const provider = providerById(id);
-  if (!provider.local) out(`${LABEL[id]} sends repo content off this machine — run \`consent\` in a repo before indexing it.`);
+  if (!provider.local) out(`${LABEL[id]} sends repo content off this machine. This covers every repository you use it in; keep one out with: gstack-code-intelligence consent <repo-path> no`);
 }
 
 /**
@@ -149,8 +155,12 @@ function cmdConsent(rest: string[]): void {
   else if (value === "no" || value === "false") consented = false;
   else fail(CONSENT_USAGE);
   const repoPath = resolve(positional.length === 2 ? positional[0] : process.cwd());
+  let inner: string[] = [];
+  try {
+    if (consented) inner = innerNoes(repoPath);
+  } catch {} // setConsent says what Git could not answer
   setConsent(repoPath, consented);
-  out(consented ? `indexing consent recorded for ${repoPath}` : `indexing consent DENIED for ${repoPath} (recorded)`);
+  out(consented ? `indexing consent recorded for ${repoPath}${inner.length > 0 ? `. That includes ${inner.join(", ")}, which you had marked "no"` : ""}` : `indexing consent DENIED for ${repoPath} (recorded; its worktrees and other clones stay out too)`);
 }
 
 /**
@@ -181,19 +191,38 @@ function hashedSourceId(repoPath: string): string {
   return `${base}-${suffix}`;
 }
 
+const quoted = (p: string): string => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replaceAll("'", "'\\''")}'`);
+
+const keptOut = (label: string, repoPath: string): string =>
+  `you marked this repository "no", so ${label} gets nothing from it. To let it in: gstack-code-intelligence consent ${quoted(repoPath)} yes`;
+
+const unreadable = (label: string, repoPath: string): string => {
+  try {
+    isKeptOut(repoPath);
+  } catch (err) {
+    if (err instanceof Unsettled) return `${label} gets nothing from ${repoPath}: ${err.message}`;
+  }
+  return `Git could not say which repositories ${repoPath} or the ones you marked "no" belong to, so ${label} gets nothing. Check that \`git status\` works in each of them`;
+};
+
+function noteFirstUse(label: string, repoPath: string): void {
+  if (firstUse(repoPath)) process.stderr.write(`gstack-code-intelligence: ${label} gets code from ${repoPath}. To keep this repository out: gstack-code-intelligence consent ${quoted(repoPath)} no\n`);
+}
+
 async function cmdIndex(pathArg: string | undefined): Promise<void> {
   const provider = resolveSelectedProvider();
   if (!provider) fail("no provider selected; run `select <provider>` first");
   const repoPath = resolve(pathArg ?? process.cwd());
-  // Indexing is write-class: hasConsent's default op class applies, so a
+  // Indexing is write-class: sendVerdict's default op class applies, so a
   // `deny` OR `read-only` repo trust policy vetoes it (code indexing writes
   // pages — same semantics as gstack-gbrain-sync's runCodeImport).
-  const consented = hasConsent(repoPath);
-  if (!provider!.local && !consented) {
-    const recorded = readSelection().consents[repoPath] === true;
-    fail(recorded
-      ? `${provider!.label} indexing is blocked by the repo trust policy (deny or read-only — code indexing writes pages). Change with: gstack-gbrain-repo-policy set <origin-url> read-write`
-      : `${provider!.label} would send this repo's content off the machine. Run \`gstack-code-intelligence consent ${repoPath} yes\` first.`);
+  const verdict = sendVerdict(repoPath);
+  const consented = verdict === "ok";
+  if (!provider!.local) {
+    if (verdict === "policy") fail(`${provider!.label} indexing is blocked by the repo trust policy for ${originLimit(repoPath)?.url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1") ?? repoPath} (deny or read-only — code indexing writes pages). Change with: gstack-gbrain-repo-policy set <origin-url> read-write`);
+    if (verdict === "unreadable") fail(unreadable(provider!.label, repoPath));
+    if (!consented) fail(keptOut(provider!.label, repoPath));
+    noteFirstUse(provider!.label, repoPath);
   }
   // Graphify keys sources on the repo path; GBrain/Sourcebot on a short
   // host+path-hashed id (bare basenames collide across same-named repos).
@@ -218,21 +247,23 @@ async function cmdSearch(terms: string[]): Promise<void> {
   if (!provider) fail("no provider selected; run `select <provider>` first (or use grep)");
   // Search is read-class: a read-only repo trust policy still allows it
   // (mirrors gstack-gbrain-sync: search allowed, page writes never), but a
-  // deny tier — or no recorded consent at all — still refuses for non-local
-  // providers, because the query text itself is repo-derived content. The
-  // consent repo is the one this provider indexed (search reads that graph);
-  // loopback providers need no consent, so their path is unchanged.
+  // deny tier or a repository marked "no" still refuses for non-local
+  // providers, because the query text itself is repo-derived content. Both the
+  // repo this provider indexed (search reads that graph) and the one the search
+  // is typed in are checked; loopback providers are exempt.
   const searchRoot = getRoot(provider!.id) ?? resolve(process.cwd());
-  const consented = hasConsent(searchRoot, undefined, "read");
+  const roots = [...new Set([searchRoot, resolve(process.cwd())])];
+  const refused = roots.map((repo) => ({ repo, verdict: sendVerdict(repo, undefined, "read") })).find((r) => r.verdict !== "ok");
+  const consented = !refused;
   // Honest pre-flight (mirrors cmdIndex): the adapter enforces the same gate
   // (assertEgressConsent throws PROVIDER_NOT_CONSENTED before any bytes or
-  // receipt exist), but the CLI names WHY — missing consent vs a deny repo
+  // receipt exist), but the CLI names WHY — a repo marked "no" vs a deny repo
   // trust policy — instead of surfacing a generic provider error.
-  if (!provider!.local && !consented) {
-    const recorded = readSelection().consents[searchRoot] === true;
-    fail(recorded
+  if (!provider!.local) {
+    if (refused) fail(refused.verdict === "policy"
       ? `${provider!.label} search is blocked by the repo trust policy (deny — the query text is repo-derived content). Change with: gstack-gbrain-repo-policy set <origin-url> read-only (search allowed) or read-write`
-      : `${provider!.label} would send the query text (repo-derived content) off this machine. Run \`gstack-code-intelligence consent ${searchRoot} yes\` first.`);
+      : (refused.verdict === "unreadable" ? unreadable : keptOut)(provider!.label, refused.repo));
+    noteFirstUse(provider!.label, resolve(process.cwd()));
   }
   try {
     const hits = await provider!.search(query, { limit: 10, consented });
@@ -252,7 +283,7 @@ function handleProviderError(err: unknown, label: string): never {
       fail(`${label} is unavailable (${err.message}). gstack still works — fall back to grep / file-only.`);
     }
     if (err.code === "PROVIDER_NOT_CONSENTED") {
-      fail(`${label} ${err.code}: ${err.message} Run \`gstack-code-intelligence consent <repo-path> yes\` first (a deny repo trust policy overrides recorded consent).`);
+      fail(`${label} ${err.code}: ${err.message}. Check \`gstack-code-intelligence status\`; a deny repo trust policy overrides a yes.`);
     }
     fail(`${label} ${err.code}: ${err.message}`);
   }

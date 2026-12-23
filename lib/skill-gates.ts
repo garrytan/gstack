@@ -19,7 +19,7 @@ import { resolveStateRoot } from './state-root';
 import { StateError, UnknownShape, parseTranscript, readTranscriptFile, withFinalMessage, type Transcript } from './skill-contract';
 import { appendHookTrace, readStdinBounded, type TraceHook } from './skill-route';
 
-export type GateHook = 'ceo-review-gate' | 'autoplan-gate';
+export type GateHook = 'ceo-review-gate';
 export type GateEvent = 'fired' | 'blocked' | 'released' | 'observed' | 'exhausted' | 'skipped' | 'error';
 export const GATE_DOC = 'docs/skill-gates.md';
 export const DEADLINE_MS = 5000;
@@ -132,14 +132,6 @@ export interface GateRun {
   file?: string;
   /** the subagent transcript's basename, for a run gated at SubagentStop */
   agent?: string;
-  /** the run's applicable phases and the phases it published (autoplan-gate) */
-  phases?: string[];
-  published?: string[];
-  /** autoplan-gate: the missing step the last counted Stop blocks were at, and how many (the per-step budget) */
-  step?: string;
-  step_blocks?: number;
-  /** autoplan-gate: publish no-ops refused at PreToolUse */
-  denied?: number;
   blocked: number;
   observed: number;
   exhausted_at?: string;

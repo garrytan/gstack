@@ -97,8 +97,8 @@ describe('PR profile paid-runner integration', () => {
     const fallback = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['SECURITY.md'] });
     expect(fallback.coverage?.mode).toBe('full-fallback');
     expect(fallback.selection.e2e).toContain('qa-only-no-fix');
-    expect(fallback.selection.e2e).not.toContain('autoplan-dual-voice');
-    expect(fallback.coverage?.deferred.some(item => item.id === 'autoplan-dual-voice')).toBe(true);
+    expect(fallback.selection.e2e).not.toContain('autoplan-journal-drift');
+    expect(fallback.coverage?.deferred.some(item => item.id === 'autoplan-journal-drift')).toBe(true);
     expect(() => computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['test/fixtures/context-bill/tree-a/alpha/SKILL.md'] })).toThrow('requires full validation');
     const ethos = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['ETHOS.md'] });
     expect(ethos.coverage?.mode).toBe('pr');

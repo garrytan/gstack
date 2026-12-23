@@ -44,7 +44,7 @@ const CASES: Case[] = [
 You are on the feature/billing branch. The base branch is main. There is no remote.
 Run ONLY the Step 7 coverage audit, inline, as the audit subagent would, applying it
 directly to ${cwd}/src/billing.ts and its tests in ${cwd}/test/billing.test.ts (a
-targeted audit with no branch diff). Generation: audit-only; passes used: 0 of 2.
+targeted audit with no branch diff). Generation: audit-only.
 Do not dispatch subagents, write tests or modify files. Skip every other step.
 End with the audit's LAST-line JSON exactly as Step 7 specifies.`,
     validate: (result, cwd) => {

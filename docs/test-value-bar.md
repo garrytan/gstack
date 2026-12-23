@@ -196,7 +196,7 @@ Base control budget: 90
 Star rating: auto
 ```
 
-- `Generation cap:` tests per generation pass (default 5; 2 passes max).
+- `Generation cap:` tests per generation pass (default 5; passes go on while they add tests).
 - `Base control:` `auto` runs regression tests at the base branch; `off` skips it.
 - `Base control budget:` seconds per base-control run (default 90; 3 minutes total).
 - `Star rating:` `off` makes the gate use `coverage_pct` (any test); weak paths are

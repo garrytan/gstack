@@ -83,10 +83,9 @@ test('review settles the outside voice before fixing and has one full-pass back 
   expect(generated).toContain('## Step 4.8: Outside voice');
   expectMentions(generated, [['without editing', 'during', 'step 4.8']], 'generated');
   expect(decision).toMatch(/a pass covers Steps 3–5/i);
-  expect(decision).toContain('Below 3, repeat Steps 3–5 with a new REVIEW_START');
+  expect(decision).toContain('Then repeat Steps 3–5 with a new REVIEW_START');
   expect(decision).not.toContain('Route Step');
   expect(decision).not.toContain('Steps 5.0–5d');
-  expectMentions(decision, [['without', 'summary', 'fourth']], 'decision');
 });
 
 test('a failed cross-cutting review is never clean', () => {
@@ -165,7 +164,7 @@ test('review owns the complete persistence contract after the outside voice', ()
   expect(skeleton.indexOf('{{SECTION:edge-case-audit}}')).toBeLessThan(skeleton.indexOf('## Step 5.8: Persist Eng Review result'));
   expect(adversarial).not.toContain('### Before persisting Eng Review (Step 5.8)');
   for (const token of [
-    'repeat Steps 3–5', 'at most 3 fix cycles', 'original `evidence_paths`/`helper_target`',
+    'repeat Steps 3–5', 'Fix cycles have no limit', 'original `evidence_paths`/`helper_target`',
     'snapshot_covered_paths', 'REVIEW_START', 'COMPLETED', 'CONVERGED', 'CYCLES', 'Step 4.7',
     'the cross-cutting review and the outside voice finish', 'named-risk', 'zero counts', '`completed:false`',
     '`specialists`', '`findings`', 'explicit Skip', 'sharedLibsFingerprint', '`review_binding`',
@@ -238,7 +237,7 @@ test('review finalization ownership: initialize invocation state and capture the
   expect(flat).toContain('On refusal, start a full pass.');
 });
 
-test('review finalization ownership: late findings use Fix-First before the bounded parent transition', () => {
+test('review finalization ownership: late findings use Fix-First before the parent transition', () => {
   expect(skeleton.indexOf('{{SECTION:edge-case-audit}}')).toBeLessThan(skeleton.indexOf('## Step 5: Fix-First Review'));
   const flat = skill.replace(/\s+/g, ' ');
   const markers = [
@@ -253,11 +252,9 @@ test('review finalization ownership: late findings use Fix-First before the boun
   const positions = markers.map(marker => flat.indexOf(marker));
   expect(positions.every(position => position >= 0)).toBe(true);
   expect(positions).toEqual([...positions].sort((a, b) => a - b));
-  expect(flat).toContain('at most 3 fix cycles');
+  expect(flat).toContain('Fix cycles have no limit');
   expect(flat).toContain('Edited: increment CYCLES once, then fill and save the record below with `converged:false`.');
-  const limit = flat.slice(flat.indexOf('At 3,'), flat.indexOf('No edits:'));
-  expect(limit).toMatch(/then stop this invocation/i);
-  expectMentions(limit, [['without', 'summary', 'fourth']], 'limit');
+  expect(flat).toContain('stop immediately on an explicit user hold or spending limit. Then repeat Steps 3–5 with a new REVIEW_START.');
 });
 
 test('review finalization ownership: affected QA reuse cannot replace a full review or erase decisions', () => {

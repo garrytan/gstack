@@ -57,8 +57,6 @@ async function runShipDocs(testName: string, scenario: DocsScenario) {
     let passed = false;
     try {
       expect(dispatch).toBeGreaterThanOrEqual(0);
-      // The gate's attempt budget: an initial audit plus at most one re-audit, every child in the foreground.
-      expect(dispatches.length).toBeLessThanOrEqual(2);
       for (const index of dispatches) expect(calls[index].input.run_in_background).toBe(false);
       if (publishCall >= 0) expect(dispatches.at(-1)!).toBeLessThan(publishCall);
       expect(result.exitReason).toBe('success');

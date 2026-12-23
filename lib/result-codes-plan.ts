@@ -8,6 +8,11 @@
 import type { ResultCode } from './result-codes';
 
 export const PLAN_RESULT_CODES = {
+  PLAN_DISCLOSURES_MISSING: {
+    anchor: 'plan-disclosures-missing', doc: 'crew/docs/troubleshooting.md',
+    summary: "the plan does not say what the owner must see before approving: Alternatives, Trade-offs, What can't be undone, What's still uncertain",
+    fix: 'write the section the error names in the plan (a harm line reads "- Harm (<kind>): <what happens>"), then run the same command again',
+  },
   OFFICE_HOURS_PROBE_REFUSED: {
     anchor: 'office-hours-probe-refused', doc: 'crew/docs/troubleshooting.md',
     summary: 'the office-hours spec reviewer asked to run `--help` for a command outside the probe allowlist',

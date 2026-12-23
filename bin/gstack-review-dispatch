@@ -31,7 +31,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, isDocsOnlyOutsideScope, promptHash, renderBrief, sectionTextsAll, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
-import { activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
+import { activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, lacksVerdict, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
 import { withFileLock } from '../lib/spend-ledger';
 import { citationOut, citationSend, recheckCitation, type CitationProof } from '../lib/review-citation';
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
@@ -78,8 +78,6 @@ function hydrateOrRefuse(
 ) {
   const hydrated = hydrateExternalPrHistory(root, base, process.env, opts);
   if (hydrated.persistError) {
-    if (cmd === 'pass' && hydrated.summary) {
-    }
     process.stdout.write(`STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED (discovered PR review history could not be persisted: ${hydrated.persistError})\n`);
     process.stderr.write(`gstack-review-dispatch ${cmd}: PR_HISTORY_PERSIST_FAILED (${hydrated.persistError})\n`);
     return null;
@@ -649,15 +647,12 @@ function pass(): number {
       ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull, summary: hydratedResume.summary ?? undefined, hosted: hydratedResume.hosted, prBody: hydratedResume.hosted?.prBody } : {}),
     });
     if (resumeGate && !resumeGate.allowed) {
-      let resumeRefused: BranchRoundSummary | null = null;
       if (!shouldSkipCapRefusalRecord(resumeGate)) {
-        resumeRefused = recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, transientRefusal: resumeGate.transientRefusal === true, softStopOnly: resumeGate.softStopOnly === true, base: m.base, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
+        recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, transientRefusal: resumeGate.transientRefusal === true, softStopOnly: resumeGate.softStopOnly === true, base: m.base, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
       }
       process.stdout.write(resumeGate.lines.join('\n') + '\n');
       process.stderr.write(`gstack-review-dispatch pass: ${resumeGate.reason ?? 'REVIEW_STOPPED'}\n`);
       return EXIT.refused;
-    }
-    if (resumeGate) {
     }
     process.stdout.write([...m.plan_lines.filter(l => !isRetiredRole(/^DISPATCH: (\S+)/.exec(l)?.[1])), `MANIFEST: file=${file} pass=${m.pass} readers=${m.readers.length} resumed`, ...m.readers.filter(r => !isRetiredRole(r.role)).map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
@@ -715,9 +710,8 @@ function pass(): number {
       && (p.branch_review.unresolved_blockers?.length ?? 0) === 0
       && !p.branch_review.dirty,
     );
-    let capRefused: BranchRoundSummary | null = null;
     if (!planValidEvidence && p.branch_review.live_refusal !== true) {
-      capRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_review.reason ?? 'REVIEW_STOPPED', transientRefusal: p.branch_review.transient_refusal === true, softStopOnly: p.branch_review.soft_stop_only === true, base, ...planHistory });
+      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_review.reason ?? 'REVIEW_STOPPED', transientRefusal: p.branch_review.transient_refusal === true, softStopOnly: p.branch_review.soft_stop_only === true, base, ...planHistory });
     }
     process.stdout.write(planLines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch pass: ${p.branch_review.reason ?? 'REVIEW_STOPPED'}\n`);
@@ -736,9 +730,8 @@ function pass(): number {
     hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
   });
   if (preGate && !preGate.allowed) {
-    let preRefused: BranchRoundSummary | null = null;
     if (!shouldSkipCapRefusalRecord(preGate)) {
-      preRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, transientRefusal: preGate.transientRefusal === true, softStopOnly: preGate.softStopOnly === true, base, ...planHistory });
+      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, transientRefusal: preGate.transientRefusal === true, softStopOnly: preGate.softStopOnly === true, base, ...planHistory });
     }
     process.stdout.write(preGate.lines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch pass: ${preGate.reason ?? 'REVIEW_STOPPED'}\n`);
@@ -748,7 +741,7 @@ function pass(): number {
   if (step === 'scoped' && !rangeBase) throw new BriefError('a scoped plan names no readable fix range base');
   const mergeBase = mergeBaseWith(base);
   const explicitBase = p.next.readOnly ? undefined : flag('--diff-base');
-  if (p.next.readOnly) planLines.push(`READ_ONLY: the final review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}; no fix round follows it`);
+  if (p.next.readOnly) planLines.push(`READ_ONLY: this review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}`);
   const requested = explicitBase ?? rangeBase;
   const baseMerged = !!requested && !!mergeBase && requested !== mergeBase && spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status === 1;
   if (baseMerged) planLines.push(`RANGE_BASE_MOVED: ${requested!.slice(0, 12)} predates a merge of ${base} (merge base now ${mergeBase!.slice(0, 12)}), so every reader reads the whole PR diff from the merge base and nothing that merge brought is reviewed as the PR's change`);
@@ -796,8 +789,6 @@ function pass(): number {
     if (m.diff_base !== p.citation.base || m.readers.length !== 1 || !m.readers[0]?.docs_only) throw new BriefError('citation correction lost mandatory full coverage');
     m.citation = p.citation;
   }
-  let admittedMode = preGate?.mode ?? 'normal';
-  let admittedSummary: BranchRoundSummary | null = preGate?.summary ?? hydratedPass.summary;
   if (needsRoundRecord) {
     const admitted = recordDispatchedRound(root, process.env, {
       out, passId: id, ledger: passLedger, merged: passMerged, base, mergeBase: mergeBase ?? undefined, baseSha,
@@ -809,8 +800,6 @@ function pass(): number {
       process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'REVIEW_STOPPED'}\n`);
       return EXIT.refused;
     }
-    admittedMode = admitted.gate.mode;
-    admittedSummary = admitted.gate.summary;
     for (const l of admitted.gate.lines) {
       if (!planLines.includes(l)) planLines.push(l);
       if (!m.plan_lines.includes(l)) m.plan_lines.push(l);
@@ -1027,17 +1016,18 @@ function passStep(cmd: string): number {
       }
     }
     if (own.includes('--may-send')) return EXIT.ok;
+    let text: string | undefined;
     if (flag('--state') === 'collected' && audit?.prompt_file && audit.tree !== undefined) {
       if (!flag('--output')) { process.stderr.write(`gstack-review-dispatch mark: ${audit.reader} is collected with --output <its reply>, which must prove the checkout it reviewed\n`); return EXIT.usage; }
-      const tree = checkReviewedTree(readFile(flag('--output'), 'reader output')!, audit.tree);
+      const tree = checkReviewedTree(text = readFile(flag('--output'), 'reader output')!, audit.tree);
       if (!tree.ok) {
-        markReader(m, audit.reader, 'failed', { output: flag('--output'), error: `reviewed another tree: ${tree.reported}` });
+        markReader(m, audit.reader, 'failed', { output: path.resolve(flag('--output')!), error: `reviewed another tree: ${tree.reported}` });
         writeManifest(file, m);
         process.stdout.write(wrongTree(audit.reader, tree));
         return EXIT.fail;
       }
     }
-    const r = markReader(m, flag('--reader') ?? '', flag('--state') as ReaderState, { path: flag('--path'), output: flag('--output'), error: flag('--error') });
+    const r = markReader(m, flag('--reader') ?? '', flag('--state') as ReaderState, { path: flag('--path'), output: flag('--output') && path.resolve(flag('--output')!), text, error: flag('--error') });
     writeManifest(file, m);
     process.stdout.write(readerLine(m, r) + '\n');
     return EXIT.ok;
@@ -1134,7 +1124,7 @@ function resumeStage(): number {
     }
   }
   // Reset only the single incomplete target reader while preserving all already-bound stages untouched.
-  delete r.file; delete r.sha256; delete r.bytes; delete r.chunks; delete r.findings_sha256; delete r.tree; delete r.path; delete r.output; delete r.error; delete r.state_at;
+  delete r.file; delete r.sha256; delete r.bytes; delete r.chunks; delete r.findings_sha256; delete r.tree; delete r.path; delete r.output; delete r.output_sha256; delete r.error; delete r.state_at;
   if (r.docs_only && !outsideDocsScopeAt(checkoutRoot(), r.diff_base ?? m.diff_base)) delete r.docs_only;
   r.state = 'planned';
   r.resume_attempts = check.attempt;
@@ -1310,6 +1300,7 @@ function main(): number {
       const asked = rendered?.verdict === 1;
       const held = () => parseReply(reader, output, true, asked).findings.length;
       if (unavailable !== undefined && held()) { process.stderr.write(`gstack-review-dispatch collect: ${reader}'s output holds findings; collect it without --unavailable so none is lost\n`); return EXIT.usage; }
+      if (unavailable !== undefined && lacksVerdict(reader, output, [], rendered)) { process.stderr.write(`gstack-review-dispatch collect: ${reader}'s output is a review with no count, so what it found may be only in its sentences; collect it without --unavailable\n`); return EXIT.usage; }
       if (unavailable !== undefined && !args.includes('--host-error') && detectReturnedRefusal(output)) {
         process.stderr.write(`gstack-review-dispatch collect: ${reader}'s output is a policy refusal; collect it without --unavailable so returned_refusal is recorded\n`);
         return EXIT.usage;
@@ -1355,6 +1346,10 @@ function main(): number {
         const briefSha = typeof rendered?.sha256 === 'string' ? rendered.sha256 : 'none';
         process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} kind=returned_refusal refusal_code=${r.returnedRefusal.code} review_complete=false next_action=${nextAction} reason=${JSON.stringify(r.returnedRefusal.reason)} (returned refusal is not a review; mandatory review remains incomplete)\n`);
         process.stdout.write(`${formatReviewBlockedLine({ kind: 'returned_refusal', role: roleOf(reader), pass: passId, brief_sha: briefSha, next_action: nextAction, reason: r.returnedRefusal.reason })}\n`);
+        return EXIT.fail;
+      }
+      if (r.unread) {
+        process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} (its REVIEW_VERDICT count is ${r.verdict?.state ?? 'missing'}, and it neither lists a blocking finding nor says NO FINDINGS, so what it found may be only in its sentences: read it, and send the reader its brief again; verify reports this brief NOT_COLLECTED)\n`);
         return EXIT.fail;
       }
       if (!r.review) {

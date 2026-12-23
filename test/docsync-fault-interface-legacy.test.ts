@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import { callbackBudgetMs, docsFaultCallbackScript } from './helpers/docsync-fault-callbacks';
 
 const CALLBACK_SPLITS = [
-  ['legacy controls', '^ship-docsync-failure rejects ', 12],
+  ['legacy controls', '^ship-docsync-failure rejects ', 11],
 ] as const;
 
 for (const [split, pattern, count] of CALLBACK_SPLITS) test(`registered fault callbacks execute actual transport and hook commands, consume results, and reject controls without model calls (${split})`, () => {
@@ -26,7 +26,7 @@ for (const [split, pattern, count] of CALLBACK_SPLITS) test(`registered fault ca
     const output = result.stdout.toString() + result.stderr.toString();
     expect(result.exitCode, output).toBe(0);
     expect(output).toContain(`${count} pass`);
-    expect(output).toContain(`${36 - count} filtered out`);
+    expect(output).toContain(`${35 - count} filtered out`);
     expect(output).toContain('0 fail');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }, callbackBudgetMs(count) + 10_000);

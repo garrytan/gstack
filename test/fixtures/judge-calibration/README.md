@@ -72,8 +72,7 @@ schema transport removes), so the comparison counts it against the new request o
 valid `old-a` a07 samples also scored 4/4/4. The old
 request failed to parse 2 of 144 samples; the new one 0 of 72. The failed landing condition
 triggers the UC3 prose step, which is deferred to TODOS. Its `manifest.json` entry was priced
-separately (`priced_at`, `funding`) and is maintained by hand: the `manifest` command rewrites
-the whole file, so keep that entry when regenerating.
+separately (`priced_at`, `funding`) and was added by hand.
 
 ## Default judge on `claude-fable-5-2` (GST-3801, 2026-11-25)
 
@@ -103,3 +102,27 @@ cases), the DESIGN.md quality judge, `diagram-authoring-quality`,
 and `plan-ceo-split-overflow` (periodic or marathon). Calibrating any of them means
 building a labelled corpus first. `test/helpers/benchmark-judge.ts` scores
 `gstack-model-benchmark --judge` output for people and gates no test.
+
+## Arm benchmark judge on `gemini-4-neon` (2026-12-23): not calibrated
+
+New arm-benchmark runs use Neon (`ARM_JUDGE_MODEL`), independent of Claude, and start a new
+series (`test/fixtures/arm-benchmark/BASELINE-2026-12.md`). The saved `arm` and
+`arm-pair` runs above stay labelled `claude-fable-5-1` (`ARM_CALIBRATED_JUDGE_MODEL`)
+and do not certify the new judge: `pairJudgeDecides` refuses a calibration made with
+another model. Both 5.1 configs are now historical: `scripts/judge-calibration.ts` analyzes
+them and refuses to price, run or resume them. The live configs read the same corpora
+and save under their own directories:
+
+| Live config | Corpus | Calls | Estimate |
+|---|---|---|---|
+| `arm-gemini-4-neon` | `arm` | 216 | $1.85 |
+| `arm-pair-gemini-4-neon` | `arm-pair` | 144 | $2.17 |
+
+Estimates use the saved token counts at $3 and $15 per million tokens. Neither run has
+been made. `manifest` estimates live configs offline at 3 UTF-8 bytes per input token
+and writes `<config>/manifest.json`; the root manifest is the October comparison.
+
+Before each call, the runner reserves one input token per byte of prompt and schema,
+256 more for message framing, and the full output limit. It replaces that reservation
+with priced usage when reported. A row with `usage: null` keeps the reservation in
+`cost_usd`, including on resume. This is a budget debit, not a measured charge.

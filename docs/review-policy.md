@@ -79,9 +79,14 @@ floor above; everything else is INFORMATIONAL. Asking for a block or
 discretionary recheck requires explaining concretely (1) what can break for
 whom, (2) how this change causes it, and (3) evidence (test or code path) — or
 what specific unresolved risk the next check settles; speculation, duplicates,
-and preferences do not block or trigger automatic restarts. Data loss, a trust-boundary
-bypass and uncapped spend stay forced CRITICAL (the sideways sweep rule); no
-lane, specialist, dedup or saved decision downgrades them.
+and preferences do not block or trigger automatic restarts. Text a user wrote
+or imported reaching a model they configured is how the product works: never a
+finding, a higher severity, or a reason to hold or block. Still report code
+that ignores their exclusions or off switches, uses a provider or budget they
+didn't set, leaks a password or key, or shows one person's data to another.
+Data loss, a trust-boundary bypass and uncapped spend stay forced CRITICAL (the
+sideways sweep rule); no lane, specialist, dedup or saved decision downgrades
+them.
 
 <a id="rulings-below-the-floor"></a>
 ### Rulings below the floor
@@ -245,7 +250,7 @@ caught on another crew's PRs.
    `AMBIGUOUS_REVIEW_START`), and prints `first` pre-PR only on a ledger read
    error (`PR_REVIEW_ROUTE: first (branch round ledger unreadable: …)`). Once a
    PR is open, `gstack-ship-receipt history` prints `first` (0 full rounds) or
-   `final` from `reviewRoute()` in `lib/pr-review-history.ts` (falling back to the
+   `repeat` from `reviewRoute()` in `lib/pr-review-history.ts` (falling back to the
    branch ledger if history fails, or `first (history unavailable: …)` when neither
    has recorded rounds). Carry may still print `RECHECK: advisory …
    packet=<file>`: one reader may read that packet for advice, but its verdict
@@ -307,6 +312,27 @@ A later review of the same code never closes a finding by leaving it out or by
 listing it as a note: the code has to change first, or the owner has to rule on
 it. A full review of changed code that reads clean still closes an earlier
 finding, even when it doesn't mention it.
+
+A serious finding also counts as open when a review's saved files hold it and
+its log row leaves it out or lists it as a small note
+(`lib/unlogged-findings.ts`). That covers a review that was never logged, a
+saved reply `collect` never read, and a reader added with `--extras`, whether
+beside the review or on its own (`--audit-only`). When the checkout it read is
+gone or names another remote, it counts but none of its text is shown. A
+finding's id is the one its row gave it, or
+`<path>:<line>:<run>/<pass>/<reader>#<n>`. No later review closes it. Log it as
+serious with the fingerprint the refusal prints, which hands it to the rules
+here, or have its owner rule on that id. An added reader that only mentions
+an old critical needs the line `REVIEW_VERDICT: blocking=0`, or the mention
+counts as a finding. An added reader's reply that is gone or changed since it
+was recorded counts as one nobody can read. Three limits: a review whose
+folder is gone holds nothing to read; an `--audit-only` review is found only
+when its folder is beside one of the branch's own reviews; and an added
+reader that names a finding only in sentences, with no count line and no
+severity label, is not caught. An outside voice or red team that does so is
+refused by `collect` and has to answer again. An outside voice that stopped
+before its recommendation, or left out the checkout it read, is recorded as
+missing coverage instead, so read what it did say.
 
 A finding whose fix commit carries its `Review-Finding:` trailer closes once a later full
 round that finished and converged, bound to its committed tree and with that
@@ -396,8 +422,7 @@ no-loss replay against main's table is
 `test/fixtures/review-pins/replays/GST-3562-part-3.json`.
 
 The same floor and the same `NO FINDINGS` rule apply to `/review` on its own;
-its re-review loop keeps its three-cycle fix cap (`CYCLES`), and a pass that
-applies no edits is its exit too.
+a pass that applies no edits is its exit too, after any number of fix cycles.
 
 <a id="citation-correction"></a>
 ### Citation correction after a factual read
@@ -1181,7 +1206,8 @@ service reviewed, which `review_depth.platform_review` names.
 
 A change nobody reviewed because undoing it puts everything back says so: `gstack-ship-receipt write --not-reviewed "<how to undo it>"`.
 That receipt has `schema_version: 2`, `review: "NOT REVIEWED: can be undone"` and `undo`, and no review field, and every shipping
-step prints those words. It is refused once a review of the branch began: a logged review, a dispatched run, a stop, or an earlier
+step prints those words. `/gstack-ship` tells the author to use it when undoing the change puts everything back. That is the author's
+judgment: nothing checks it, so an author who isn't sure gets both reviewers. It is refused once a review of the branch began: a logged review, a dispatched run, a stop, or an earlier
 receipt that lists or counts one. Holds, rejected approvals and required checks apply as they do to any change.
 
 <a id="bounded-post-review-edits"></a>

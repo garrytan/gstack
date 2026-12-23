@@ -119,6 +119,7 @@ export interface ShardTrialRecord {
   cost_usd: number;
   duration_ms: number;
   model?: string;
+  judge_model?: string;
   failure_cause?: TrialFailureCause;
   failure_cause_evidence?: string;
   failure_detail?: TrialFailureDetail;

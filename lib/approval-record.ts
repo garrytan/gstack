@@ -537,6 +537,7 @@ export function importAutoplan(runDir: string, branch: string, by?: string, env:
   const plan = reviewedPlan(runDir, run);
   const planTitle = firstTitle(plan.text) ?? 'the plan';
   const planSha = plan.sha;
+  const planName = !run.direct ? `the reviewed plan (sha256 ${planSha})` : `the plan (sha256 ${planSha}; ${run.phases?.harm?.native?.status === 'completed' ? 'one model read it for a named harm only' : 'no model reviewed it'})`;
   const runId = autoplanRunId(runDir, run, rows);
   const own = (run.run ?? run.id) || !rows.some(r => r.run === runId) ? rows : rows.filter(r => r.run === runId);
   const answered = own.filter(r => r.status && r.status !== 'pending' && r.answered_at && !r.carried_from);
@@ -563,7 +564,7 @@ export function importAutoplan(runDir: string, branch: string, by?: string, env:
       : answerer === 'human' ? (by ? `${by}, typed at the gate` : 'the owner, typed at the gate') : `${by ?? 'the owner'}, relayed by ${answerer}`;
     const unseen = items.filter(r => r.carried_under).map(r => stripRef(r.title ?? ''));
     const checked = [...new Set(items.map(r => r.carry_check).filter((c): c is string => !!c))];
-    const scope = [`the reviewed plan (sha256 ${planSha}), ${changed.length ? `${changed.length} recommendation(s) changed: ${changed.map(r => stripRef(r.title ?? '')).join('; ')}` : 'every recommendation taken'}`,
+    const scope = [`${planName}, ${changed.length ? `${changed.length} recommendation(s) changed: ${changed.map(r => stripRef(r.title ?? '')).join('; ')}` : 'every recommendation taken'}`,
       unseen.length ? `taken under "do it", not seen by the owner: ${unseen.join('; ')}` : '', checked.length ? `post-cap delta checked by ${checked.join(', ')}` : ''].filter(Boolean).join('; ');
     const askHead = `Approve the plan "${planTitle}" (autoplan run `;
     const built = buildRow({

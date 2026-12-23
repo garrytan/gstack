@@ -4,7 +4,7 @@
  * Invariant: rolling back an experimental gstack ("lab") must NEVER roll back
  * user work or review history, and running a lab must NEVER silently overwrite
  * stable tool metadata, erase or mutate stable stop locks/rounds, demote stable
- * CRITICALs, exhaust stable round caps, or write unsupported schema versions
+ * CRITICALs, or write unsupported schema versions
  * into shared $HOME/.gstack ledgers.
  */
 import * as fs from 'node:fs';

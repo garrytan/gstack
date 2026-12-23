@@ -170,17 +170,12 @@ SLUG=$(${binDir}/gstack-slug --get SLUG 2>/dev/null) || true
 {
   printf '## Brain Context\\n\\n'
 ${loadLines}
-} > /tmp/.gstack-brain-context-$$.md 2>/dev/null
-[ -s /tmp/.gstack-brain-context-$$.md ] && cat /tmp/.gstack-brain-context-$$.md
-rm /tmp/.gstack-brain-context-$$.md 2>/dev/null || true
+} 2>/dev/null
 \`\`\`
 
 **How to use this context:**
 ${usageLines}
 - If a digest is \`(no X digest available yet)\`, treat that section as cold; ask the user.
-
-**Privacy:** Salience digest is filtered by allowlist (D9 default: \`projects/\`,
-\`gstack/\`, \`concepts/\` only). Personal/family/therapy content never leaks here.
 `;
 }
 

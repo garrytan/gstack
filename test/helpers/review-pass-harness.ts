@@ -49,7 +49,7 @@ export function repo(): { dir: string; env: NodeJS.ProcessEnv } {
 
 export interface Sub { title: string; prompt: string; status: string; polls: number; model?: unknown; summary?: string; late?: boolean; error?: string }
 /** A fake Capy host: the shell is real (the repository's bins), subagents are scripted. */
-export const cleanReply = (title: string) => (title.endsWith('outside-voice') ? 'Recommendation: ship as-is because no finding survived' : 'NO FINDINGS');
+export const cleanReply = (title: string) => (title.endsWith('outside-voice') ? 'REVIEW_VERDICT: blocking=0\n\nRecommendation: ship as-is because no finding survived' : 'NO FINDINGS');
 /** The REVIEWED_TREE line a reader prints from dir (its brief's checkout when it follows the workspace paragraph); '' outside a checkout. */
 export function treeLine(dir: string): string {
   if (!dir) return '';

@@ -108,6 +108,8 @@ export interface EvalTestEntry {
   // LLM judge
   judge_scores?: Record<string, number>;
   judge_reasoning?: string;
+  /** Model behind this case's judge seat, set by every writer of judge results. `model` stays the reader (the model under test). */
+  judge_model?: string;
 
   // Machine-readable diagnostics
   exit_reason?: string;       // 'success' | 'timeout' | 'error_max_turns' | 'exit_code_N'
@@ -150,6 +152,38 @@ export function evalEntryOutcome(entry: unknown): 'passed' | 'failed' | 'manual-
   const result = entry as EvalTestEntry;
   if (result.execution !== undefined && result.execution !== 'executed' && result.execution !== 'reused') return 'failed';
   return result.passed === true ? 'passed' : 'failed';
+}
+
+// --- Score series ---
+//
+// A new reader (`model`) or a new judge (`judge_model`) starts a new series:
+// scores from two series never share a delta, an average, a trend or a table.
+
+/** Judge of a scored record written before judge_model existed; it never equals a named judge. */
+export const UNRECORDED_JUDGE = 'unrecorded';
+
+/** The judge behind an entry's scores; undefined when no judge result was recorded (unjudged, or failed before its judge). */
+export function entryJudge(entry: Pick<EvalTestEntry, 'judge_model' | 'judge_scores' | 'detection_rate'>): string | undefined {
+  return entry.judge_model || (entry.judge_scores != null || entry.detection_rate != null ? UNRECORDED_JUDGE : undefined);
+}
+
+/** The judges behind one trial's records, as the field its trial record carries. */
+export function recordedJudges(entries: ReadonlyArray<Parameters<typeof entryJudge>[0]>): { judge_model?: string } {
+  const judges = [...new Set(entries.map(entryJudge).filter((judge) => judge !== undefined))].sort();
+  return judges.length ? { judge_model: judges.join(' + ') } : {};
+}
+
+/** Same reader and same judge. When either side is scored, a reader recorded on only one side is another
+ *  series; plain pass/fail entries still compare. So does a failure before the judge ran. */
+export function sameScoreSeries(a: EvalTestEntry, b: EvalTestEntry): boolean {
+  const [judgeA, judgeB] = [entryJudge(a), entryJudge(b)];
+  if (judgeA && judgeB && judgeA !== judgeB) return false;
+  if ((a.model || undefined) === (b.model || undefined)) return true;
+  return (!a.model || !b.model) && !judgeA && !judgeB;
+}
+
+export function scoreSeriesLabel(model: string | undefined, judge: string | undefined): string {
+  return `reader ${model || 'unrecorded'}${judge ? `, judge ${judge}` : ''}`;
 }
 
 // --- Trials and panel verdicts ---
@@ -564,6 +598,8 @@ export interface TrialOutcomeRecord {
   duration_ms: number;
   cost_usd: number;
   model?: string;
+  /** Judge behind the trial's recorded scores (recordedJudges); absent when none was recorded. */
+  judge_model?: string;
   cli_version?: string;
   /** Reuse input key of the trial's shard, when known. */
   input_identity?: string;
@@ -580,6 +616,8 @@ export interface TrialOutcomeRecord {
   recorded_at?: string;
   /** History series key: a hash of the case's own touchfiles (GLOBAL_TOUCHFILES excluded), stamped by the report job. */
   series_identity?: string;
+  /** Reader and judge seats configured for the case at the reported revision, stamped with series_identity; tells apart trials that recorded no model. */
+  series_models?: string;
   /** Failed trials only: what the runners observed (failureCauseOf); verdicts never read it. */
   failure_cause?: TrialFailureCause;
   failure_cause_evidence?: string;
@@ -649,6 +687,7 @@ function optionalFieldProblems(r: any): string[] {
     && boundedString(x.key, 160) && boundedString(x.runner, 20) && finiteNonNegative(x.elapsed_ms) && boundedString(x.end, 20)
     && (x.budget_ms === undefined || finiteNonNegative(x.budget_ms))))) problems.push('sessions invalid');
   if (r.cost_known !== undefined && typeof r.cost_known !== 'boolean') problems.push('cost_known invalid');
+  for (const key of ['judge_model', 'series_models'] as const) if (r[key] !== undefined && !boundedString(r[key], 300)) problems.push(`${key} invalid`);
   return problems;
 }
 
@@ -716,7 +755,9 @@ export interface TestDelta {
             detection_rate?: number; tool_summary?: Record<string, number>; manual_review?: boolean };
   after:  { passed: boolean; cost_usd: number; turns_used?: number; duration_ms?: number;
             detection_rate?: number; tool_summary?: Record<string, number>; manual_review?: boolean };
-  status_change: 'improved' | 'regressed' | 'unchanged' | 'manual-review';
+  status_change: 'improved' | 'regressed' | 'unchanged' | 'manual-review' | 'new-series';
+  /** Set on 'new-series': the reader or judge changed, so the prior result is named here and never compared. */
+  series?: { before: string; after: string };
 }
 
 export interface ComparisonResult {
@@ -733,6 +774,8 @@ export interface ComparisonResult {
   regressed: number;
   unchanged: number;
   manual_reviewed?: number;
+  /** Tests whose reader or judge changed: outside every count, delta and total here. */
+  new_series?: number;
   tool_count_before: number;
   tool_count_after: number;
   /** After-tests that had a same-named entry in the before run. 0 = nothing was
@@ -883,7 +926,8 @@ export function extractToolSummary(transcript: any[]): Record<string, number> {
  * Scans the eval dir plus one level of `shards/<slug>/` subdirs. Prefers
  * same shard slug (a shard's own history over another shard's or the flat
  * dir's), then same branch, then falls back to anything in the same collector
- * namespace. A sibling suite is never a comparable baseline.
+ * namespace. A sibling suite is never a comparable baseline, nor is a run
+ * whose every shared test had another reader or judge.
  *
  * In-progress accumulators (`_partial: true`, written by savePartial after every
  * test) are never candidates: the current run's own partial carries the current
@@ -900,6 +944,8 @@ export function findPreviousRun(
   // Parse top-level fields from each file (cheap — no full tests array needed)
   const namespace = collectorNamespaceOfFile(excludeFile);
   const entries: Array<{ file: string; branch: string; timestamp: string; shard: string | null }> = [];
+  let current: EvalTestEntry[] = [];
+  try { current = JSON.parse(fs.readFileSync(excludeFile, 'utf-8')).tests ?? []; } catch { /* not written yet */ }
   for (const fullPath of listEvalJsonFiles(evalDir)) {
     if (path.resolve(fullPath) === path.resolve(excludeFile)) continue;
     if (collectorNamespaceOfFile(fullPath) !== namespace) continue;
@@ -909,6 +955,9 @@ export function findPreviousRun(
       const data = JSON.parse(raw);
       if (isPartialEval(data, fullPath)) continue; // in-progress run, not a baseline
       if (data.tier !== tier) continue;
+      const prior = new Map<string, EvalTestEntry>((data.tests ?? []).map((t: EvalTestEntry) => [t.name, t]));
+      const shared = current.filter((t) => prior.has(t.name));
+      if (shared.length > 0 && !shared.some((t) => sameScoreSeries(prior.get(t.name)!, t))) continue;
       entries.push({
         file: fullPath,
         branch: data.branch || '',
@@ -938,7 +987,8 @@ export function findPreviousRun(
 }
 
 /**
- * Compare two eval results. Matches tests by name.
+ * Compare two eval results. Matches tests by name within one score series: a
+ * test whose reader or judge changed is reported as new, with no prior numbers.
  */
 export function compareEvalResults(
   before: EvalResult,
@@ -951,6 +1001,7 @@ export function compareEvalResults(
   let manualReviewed = 0;
   let toolCountBefore = 0, toolCountAfter = 0;
   let matched = 0;
+  let newSeries = 0, uncomparedCost = 0, uncomparedDuration = 0;
 
   // Index before tests by name
   const beforeMap = new Map<string, EvalTestEntry>();
@@ -961,6 +1012,21 @@ export function compareEvalResults(
   // Walk after tests, match by name
   for (const afterTest of after.tests) {
     const beforeTest = beforeMap.get(afterTest.name);
+    if (beforeTest && !sameScoreSeries(beforeTest, afterTest)) {
+      newSeries++;
+      uncomparedCost += afterTest.cost_usd - beforeTest.cost_usd;
+      uncomparedDuration += afterTest.duration_ms - beforeTest.duration_ms;
+      deltas.push({
+        name: afterTest.name,
+        before: { passed: false, cost_usd: 0 },
+        after: { passed: evalEntryOutcome(afterTest) === 'passed', cost_usd: afterTest.cost_usd,
+          ...(evalEntryOutcome(afterTest) === 'manual-review' ? { manual_review: true } : {}) },
+        status_change: 'new-series',
+        series: { before: scoreSeriesLabel(beforeTest.model, entryJudge(beforeTest)), after: scoreSeriesLabel(afterTest.model, entryJudge(afterTest)) },
+      });
+      beforeMap.delete(afterTest.name);
+      continue;
+    }
     const beforeToolSummary = beforeTest?.transcript ? extractToolSummary(beforeTest.transcript) : {};
     const afterToolSummary = afterTest.transcript ? extractToolSummary(afterTest.transcript) : {};
 
@@ -1041,12 +1107,13 @@ export function compareEvalResults(
     before_timestamp: before.timestamp,
     after_timestamp: after.timestamp,
     deltas,
-    total_cost_delta: after.total_cost_usd - before.total_cost_usd,
-    total_duration_delta: after.total_duration_ms - before.total_duration_ms,
+    total_cost_delta: after.total_cost_usd - before.total_cost_usd - uncomparedCost,
+    total_duration_delta: after.total_duration_ms - before.total_duration_ms - uncomparedDuration,
     improved,
     regressed,
     unchanged,
     ...(manualReviewed ? { manual_reviewed: manualReviewed } : {}),
+    ...(newSeries ? { new_series: newSeries } : {}),
     tool_count_before: toolCountBefore,
     tool_count_after: toolCountAfter,
     matched,
@@ -1067,6 +1134,10 @@ export function formatComparison(c: ComparisonResult): string {
     const arrow = d.status_change === 'improved' ? '↑' : d.status_change === 'regressed' ? '↓' : '=';
     const beforeStatus = d.before.manual_review ? 'MANUAL' : d.before.passed ? 'PASS' : 'FAIL';
     const afterStatus = d.after.manual_review ? 'MANUAL' : d.after.passed ? 'PASS' : 'FAIL';
+    if (d.series) {
+      lines.push(`  ${d.name}  ${afterStatus}  new series, not compared: ${d.series.after} (was ${d.series.before})`);
+      continue;
+    }
 
     // Turns delta
     let turnsDelta = '';
@@ -1111,6 +1182,7 @@ export function formatComparison(c: ComparisonResult): string {
   if (c.regressed > 0) parts.push(`${c.regressed} regressed`);
   if (c.unchanged > 0) parts.push(`${c.unchanged} unchanged`);
   if (c.manual_reviewed) parts.push(`${c.manual_reviewed} unscored manual review`);
+  if (c.new_series) parts.push(`${c.new_series} new series (reader or judge changed; left out of the totals below)`);
   lines.push(`  Status: ${parts.join(', ')}`);
 
   const costSign = c.total_cost_delta >= 0 ? '+' : '';
@@ -1255,22 +1327,27 @@ export function generateCommentary(c: ComparisonResult): string[] {
     }
   }
 
+  if (c.new_series) {
+    notes.push(`NEW SERIES: ${c.new_series} test(s) changed reader or judge since ${path.basename(c.before_file)}; their earlier results are not a baseline.`);
+  }
+  const compared = c.deltas.filter(d => d.status_change !== 'new-series');
+
   // 4. No baseline — say so. A run with nothing to compare against must never
   //    read as "stable"; silence or a false all-clear is worse than no output.
   if (c.matched === 0 && c.deltas.length > 0) {
-    notes.push(
-      `NO BASELINE: none of these ${c.deltas.length} test(s) appear in ${path.basename(c.before_file)}. ` +
+    if (compared.length > 0) notes.push(
+      `NO BASELINE: none of these ${compared.length} test(s) appear in ${path.basename(c.before_file)}. ` +
       'Nothing was compared, so this run says nothing about regressions.',
     );
     return notes;
   }
 
   // 5. Overall summary
-  if (c.deltas.length >= 3 && regressions.length === 0) {
+  if (compared.length >= 3 && regressions.length === 0) {
     const overallParts: string[] = [];
 
     // Total cost
-    const totalBefore = c.deltas.reduce((s, d) => s + d.before.cost_usd, 0);
+    const totalBefore = compared.reduce((s, d) => s + d.before.cost_usd, 0);
     if (totalBefore > 0) {
       const costPct = Math.round((c.total_cost_delta / totalBefore) * 100);
       if (Math.abs(costPct) >= 10) {
@@ -1279,7 +1356,7 @@ export function generateCommentary(c: ComparisonResult): string[] {
     }
 
     // Total duration
-    const totalDurBefore = c.deltas.reduce((s, d) => s + (d.before.duration_ms || 0), 0);
+    const totalDurBefore = compared.reduce((s, d) => s + (d.before.duration_ms || 0), 0);
     if (totalDurBefore > 0) {
       const durPct = Math.round((c.total_duration_delta / totalDurBefore) * 100);
       if (Math.abs(durPct) >= 10) {
@@ -1592,7 +1669,7 @@ export class EvalCollector {
         process.stderr.write(formatComparison(comparison) + '\n');
       } else {
         process.stderr.write(
-          `\nNO BASELINE: no completed prior ${this.tier} run found in ${this.evalDir}` +
+          `\nNO BASELINE: no completed prior ${this.tier} run with the same reader and judge found in ${this.evalDir}` +
           ' (the in-progress accumulator is not a baseline). Nothing compared —' +
           ' this run says nothing about regressions.\n',
         );
@@ -1627,6 +1704,8 @@ export class EvalCollector {
       } else if (outcome === 'manual-review') {
         detail = `unscored; approved by ${t.manual_review!.approval.approved_by} (${t.manual_review!.approval.approval_url})`;
       }
+
+      if (entryJudge(t)) detail += `${detail ? '  ' : ''}judge ${entryJudge(t)}`;
 
       const name = t.name.length > 35 ? t.name.slice(0, 32) + '...' : t.name.padEnd(35);
       lines.push(`  ${name}  ${status}  ${cost.padStart(6)}  ${turns.padStart(4)}  ${dur.padStart(5)}  ${detail}`);

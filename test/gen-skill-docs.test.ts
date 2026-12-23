@@ -1,4 +1,5 @@
 import { describe, test, expect, afterAll } from 'bun:test';
+import { BOUNDARY } from '../lib/autoplan-prompts';
 import { assertSinglePreamble, extractCodexDefaultPrompt, generateOpenAIYaml } from '../scripts/gen-skill-docs';
 import { validateSkillFrontmatter } from '../scripts/skill-check';
 import { externalHostPathLeaks } from './helpers/skill-parser';
@@ -1411,9 +1412,9 @@ describe('SPEC_REVIEW_LOOP resolver', () => {
     const output = render('office-hours');
     const step2 = output.slice(output.indexOf('**Step 2:'), output.indexOf('**Step 3:'));
     expectMentions(step2, [['before','dispatching','findings']], 'step2');
-    ordered(step2, ['gstack-office-hours-review check --receipt "<receipt line>"', 'mismatched receipt fails the check', '- PASS:', '- CONVERGENCE:', '- MAX_ITERATIONS: round 3', '- CONTINUE:', 'gstack-office-hours-review finalize --design']);
+    ordered(step2, ['gstack-office-hours-review check --receipt "<receipt line>"', 'mismatched receipt fails the check', '- PASS:', '- CONTINUE:', 'refuses a design that has not', 'gstack-office-hours-review finalize --design']);
     expectMentions(step2, [['fix only the blocking findings'], ['do not edit for minor findings']], 'step2');
-    expectMentions(step2, [['do not','re-dispatch','again']], 'step2');
+    expectMentions(step2, [['do not','re-dispatch']], 'step2');
     expectMentions(step2, [['do not','generated','section']], 'step2');
     expect(step2.slice(step2.indexOf('finalize --design'))).toMatch(/existing user approval/i);
   });
@@ -1434,7 +1435,7 @@ describe('SPEC_REVIEW_LOOP resolver', () => {
     expect(output).toMatch(/not an approval gate/i);
   });
 
-  test('CEO keeps its loop limits, scoring, failure handling, and reporting', () => {
+  test('CEO repeats its loop until nothing changes, and keeps scoring, failure handling, and reporting', () => {
     const ceo = render('plan-ceo-review');
     const report = ceo.split('**Step 3:')[1]!.replace(/\s+/g, ' ');
     expect(report).toMatch(/use JSON `null`/i);
@@ -1446,8 +1447,8 @@ describe('SPEC_REVIEW_LOOP resolver', () => {
     expectMentions(dispatch, [['wait','tool']], 'dispatch');
     expectMentions(dispatch, [['do not','waiting','advance']], 'dispatch');
     const fixes = ceo.slice(ceo.indexOf('**Step 2:'), ceo.indexOf('**Step 3:')).replace(/\s+/g, ' ');
-    ordered(fixes, ['use 0D', 'amend the working plan', 're-dispatch']);
-    expectMentions(fixes, [['stop','review','after']], 'fixes');
+    ordered(fixes, ['Use 0D', 'amend the working plan', 're-dispatch', 'as many rounds as it takes', 'If nothing changed since the last review, stop.']);
+    expectMentions(fixes, [['never','re-review','unchanged']], 'fixes');
     expect(fixes).toMatch(/stop the loop/i);
     expectMentions(fixes, [['not','successful','reviewer']], 'fixes');
     expectMentions(fixes, [['does not','missing','require']], 'fixes');
@@ -1567,7 +1568,6 @@ describe('Codex filesystem boundary', () => {
   // Skills that call codex exec/review and should contain boundary text
   const CODEX_CALLING_SKILLS = [
     'codex',         // /codex skill — 3 modes
-    'autoplan',      // /autoplan — CEO/design/eng voices
     'review',        // /review — adversarial step resolver
     'ship',          // /ship — adversarial step resolver
     'plan-eng-review',  // outside voice resolver
@@ -1610,17 +1610,10 @@ describe('Codex filesystem boundary', () => {
   });
 
   test('autoplan boundary text avoids host-specific paths for cross-host compatibility', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md.tmpl'), 'utf-8');
-    // autoplan template uses generic 'skills/gstack' pattern instead of host-specific
-    // paths like ~/.claude/ or .agents/skills (which break Codex/Claude output tests)
-    const intakeContent = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md'), 'utf-8');
-    const boundaryStart = intakeContent.indexOf('Filesystem Boundary');
-    const boundaryEnd = intakeContent.indexOf('## Phase 0:', boundaryStart + 1);
-    const boundarySection = intakeContent.slice(boundaryStart, boundaryEnd);
-    expect(boundarySection).not.toContain('~/.claude/');
-    expect(boundarySection).not.toContain('.agents/skills');
-    expect(boundarySection).toContain('skills/gstack');
-    expect(boundarySection).toMatch(BOUNDARY_MARKER);
+    expect(BOUNDARY).not.toContain('~/.claude/');
+    expect(BOUNDARY).not.toContain('.agents/skills');
+    expect(BOUNDARY).toContain('skills/gstack');
+    expect(BOUNDARY).toMatch(BOUNDARY_MARKER);
   });
 });
 
@@ -1730,7 +1723,6 @@ describe('BENEFITS_FROM resolver', () => {
       ['plan-ceo-review', ceoContent],
       ['plan-eng-review', engContent],
       ['plan-devex-review', readSkillUnion('plan-devex-review')],
-      ['autoplan', readSkillUnion('autoplan')],
     ];
     for (const [skill, content] of renders) {
       const offer = extractMarkdownSection(content, '## Prerequisite Skill Offer');
@@ -1889,7 +1881,6 @@ describe('INVOKE_SKILL resolver', () => {
   test('loader skip lists name the shared-preamble pointer that the loaded skills carry', () => {
     const entry = `- ${SHARED_POINTER_HEADING.replace(/^## /, '')}\n`;
     expect(ceoContent).toContain(entry);
-    expect(fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md'), 'utf-8')).toContain(entry);
     for (const skill of ['office-hours', 'plan-ceo-review', 'plan-design-review', 'plan-devex-review', 'plan-eng-review']) {
       expect(fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf-8'), skill).toContain(`\n${SHARED_POINTER_HEADING}\n`);
     }
@@ -2313,16 +2304,17 @@ describe('DESIGN_DETECTOR resolver', () => {
     for (const [a, b] of [['**Design detector (optional, deterministic):**', '**Create output directories:**'], ['**Phase 0: mechanical scan**', '## Phases 1-6'], ['### DOM dump (DOM mode only', '### Auth Detection']]) {
       expect(sliceBetween(dr, a, b).length, `${a} .. ${b}`).toBeGreaterThan(100);
     }
-    for (const [a, b] of [['**Design detector (optional, deterministic):**', '## Step 0: Input Detection'], ['### Slop Gate (bounded, never a loop)', '### Verification Screenshots']]) {
+    for (const [a, b] of [['**Design detector (optional, deterministic):**', '## Step 0: Input Detection'], ['### Slop Gate\n', '### Verification Screenshots']]) {
       expect(sliceBetween(dh, a, b).length, `${a} .. ${b}`).toBeGreaterThan(100);
     }
   });
 
-  test('design-html carries the probe and the bounded slop gate', () => {
+  test('design-html carries the probe and the slop gate', () => {
     const c = designHtml();
     expect(c).toContain('gstack-design-detect.ts probe --host claude');
-    expect(c).toContain('### Slop Gate (bounded, never a loop)');
-    expect(c).toContain('One pass, not a loop.');
+    expect(c).toContain('### Slop Gate\n');
+    expect(c).toContain('Stop when none is left, a fix changes nothing (the rescan prints the same findings), or the user decides.');
+    expect(c).toContain('With one still open, never report DONE.');
     expect(c).toContain('impeccable-disable <rule>: <reason>');
   });
 

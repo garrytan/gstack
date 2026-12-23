@@ -1,8 +1,8 @@
 /**
  * Copy bin/gstack-office-hours-review and every local module it imports into a
  * fixture, so the copied formatter loads the same modules as the checkout.
- * Marathon 39032308051 copied a hand-kept file list that missed
- * lib/spec-review-cap.ts, and every formatter command failed at module load.
+ * Marathon 39032308051 copied a hand-kept file list that missed a module, and
+ * every formatter command failed at load.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';

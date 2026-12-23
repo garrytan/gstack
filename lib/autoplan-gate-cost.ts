@@ -13,7 +13,7 @@
 import * as path from 'node:path';
 import { atCap, roundCap, roundOf, type RoundState } from './autoplan-budget';
 import { PHASES } from './autoplan-prompts';
-import { readDecisions } from './autoplan-state';
+import { appliesWithoutRereview, readDecisions } from './autoplan-state';
 import type { GateList } from './gate-list';
 import { readLedger, summarize, type SpendSummary } from './spend-ledger';
 
@@ -29,15 +29,15 @@ export interface GateCost {
   per_voice_usd: number;
   /** The reopen estimate: voices × per-voice. */
   rec_more_usd: number;
-  /** A lean run (R65): accepted plan changes apply without re-review, so they reopen nothing. */
-  lean?: boolean;
+  /** Accepted plan changes apply without re-review (appliesWithoutRereview), so they reopen nothing. */
+  no_rereview?: boolean;
   /** Phases `rec` reopens that already ran and have a review round left under the cap: answering this gate starts that round, which can raise new issues and a second owner ask (GATE_WILL_REOPEN_REVIEW). */
   will_reopen: string[];
   /** Why `will_reopen` reads as it does: the phases with their rounds used of the cap, or why nothing is left to run first. */
   will_reopen_why: string;
 }
 
-export interface GateCostRun { phase_order: string[]; outside_enabled: boolean; spend_cap_usd: number | null; scope_flags?: Record<string, boolean | string | undefined>; lean?: unknown; max_rounds?: number | null; round_grants?: Record<string, number>; history?: Array<Record<string, unknown>>; crossfire?: { planned_seats?: number; size_risk?: string } }
+export interface GateCostRun { phase_order: string[]; outside_enabled: boolean; spend_cap_usd: number | null; scope_flags?: Record<string, boolean | string | undefined>; lean?: unknown; direct?: unknown; max_rounds?: number | null; round_grants?: Record<string, number>; history?: Array<Record<string, unknown>>; crossfire?: { planned_seats?: number; size_risk?: string } }
 
 const usd = (n: number) => n.toFixed(2);
 
@@ -52,12 +52,12 @@ const usd = (n: number) => n.toFixed(2);
  * pin off is counted (`--no-ui` keeps Design out, `--no-dx` keeps DX out). A round grant (`cap`
  * item, option `b`) reopens its phase and Eng. Phases already at their cap are not reopened by
  * revise, but the bound does not subtract them: the gate lists their delta as its own item instead.
- * A lean run's revise applies accepted changes without re-review (one gate revision), so a plan change reopens nothing.
+ * A run whose accepted changes apply without re-review (appliesWithoutRereview) reopens nothing on a plan change.
  */
-export function recReopens(list: GateList, run: Pick<GateCostRun, 'phase_order' | 'scope_flags' | 'lean' | 'crossfire'>, prior: Record<string, string> = {}): string[] {
+export function recReopens(list: GateList, run: Pick<GateCostRun, 'phase_order' | 'scope_flags' | 'lean' | 'direct' | 'crossfire'>, prior: Record<string, string> = {}): string[] {
   const flags = run.scope_flags ?? {};
-  const leanNoRereview = Boolean(run.lean && run.crossfire?.size_risk !== 'high_risk_irreversible');
-  const bound = leanNoRereview ? [] : run.lean ? [...run.phase_order] : PHASES.filter(p => run.phase_order.includes(p) || (p === 'design' ? flags.ui !== false : p === 'dx' ? flags.dx !== false : true));
+  const noRereview = appliesWithoutRereview(run);
+  const bound = noRereview ? [] : run.lean ? [...run.phase_order] : PHASES.filter(p => run.phase_order.includes(p) || (p === 'design' ? flags.ui !== false : p === 'dx' ? flags.dx !== false : true));
   // The effective choice is parseReply's: an answer recorded at this gate, else the carried choice, else the recommendation.
   const choiceOf = (item: GateList['items'][number]) => prior[item.id] ?? item.carried?.chosen ?? item.recommended;
   const plan = list.items.find(i => i.id === 'p1');
@@ -73,7 +73,7 @@ export function recReopens(list: GateList, run: Pick<GateCostRun, 'phase_order' 
     if (item.reopens === false) continue;
     if (item.options.find(o => o.key === choice)?.changes_plan ?? choice !== item.recommended) for (const p of bound) named.add(p);
   }
-  return PHASES.filter(p => named.has(p));
+  return ['harm', ...PHASES].filter(p => named.has(p));
 }
 
 /** The answers already recorded at this gate revision, keyed as parseReply's `prior` is (item id → option). */
@@ -104,18 +104,17 @@ export function gateCost(outDir: string, list: GateList, run: GateCostRun, o: { 
   const voices = reopens.length * seatsPerPhase;
   const shadow_usd = Math.round([...ledger.settled.filter(s => !voice(s)).map(s => (s.usd === 'unknown' ? s.reserved_usd : s.usd)), ...ledger.reserved.filter(r => !voice(r)).map(r => r.estimate_usd)].reduce((a, b) => a + b, 0) * 1e6) / 1e6;
   const rounds: RoundState = { history: run.history ?? [], max_rounds: run.max_rounds ?? null, round_grants: run.round_grants };
-  const left = reopens.filter(p => run.phase_order.includes(p) && roundCap(rounds, p) !== null && (!atCap(rounds, p) || covHoldPhases.has(p)));
+  const left = reopens.filter(p => p !== 'harm' && run.phase_order.includes(p) && (!atCap(rounds, p) || covHoldPhases.has(p)));
   const round_usd = Math.round(left.length * seatsPerPhase * per_voice_usd * 100) / 100;
   const unfunded = left.length > 0 && summary.headroom_usd !== null && summary.headroom_usd < round_usd;
   const will_reopen = unfunded ? [] : left;
-  const leanNoRereview = Boolean(run.lean && run.crossfire?.size_risk !== 'high_risk_irreversible');
+  const noRereview = appliesWithoutRereview(run);
   const will_reopen_why = unfunded ? `not enough spend headroom for another round (${usd(summary.headroom_usd!)} < ${usd(round_usd)}): relay now, or raise the cap with gstack-autoplan budget and revise first`
-    : will_reopen.length ? `rec reopens ${will_reopen.join(',')} with review rounds left: ${will_reopen.map(p => `${p}=${roundOf(rounds, p)}/${roundCap(rounds, p) ?? 'uncapped'}`).join(' ')}`
-    : leanNoRereview ? 'lean run: accepted changes apply without re-review'
+    : will_reopen.length ? `rec reopens ${will_reopen.join(',')}${will_reopen.some(p => roundCap(rounds, p) !== null) ? ` with review rounds left: ${will_reopen.map(p => `${p}=${roundOf(rounds, p)}/${roundCap(rounds, p) ?? 'uncapped'}`).join(' ')}` : ''}`
+    : noRereview ? 'accepted changes apply without re-review'
     : !reopens.length ? 'rec reopens nothing'
-    : rounds.max_rounds == null ? 'uncapped run: no round cap to finish first'
     : 'every phase rec reopens is at its round cap';
-  return { summary, attempts: settled.length + reserved.length, shadow_usd, reopens, voices, per_voice_usd, rec_more_usd: Math.round(voices * per_voice_usd * 100) / 100, ...(leanNoRereview ? { lean: true } : {}), will_reopen, will_reopen_why };
+  return { summary, attempts: settled.length + reserved.length, shadow_usd, reopens, voices, per_voice_usd, rec_more_usd: Math.round(voices * per_voice_usd * 100) / 100, ...(noRereview ? { no_rereview: true } : {}), will_reopen, will_reopen_why };
 }
 
 /** The line under GATE: whether relaying this gate now means a second owner ask after the next review round, and the pre-owner revise that avoids it. */
@@ -135,7 +134,7 @@ export function renderGateCost(c: GateCost): string[] {
     `GATE_SPEND: spent=${usd(s.spent_usd)} worst_case=${usd(s.worst_case_usd)} cap=${cap} headroom=${headroom} attempts=${c.attempts}${c.shadow_usd ? ` shadow=${c.shadow_usd.toFixed(4)}` : ''}${unknown}`,
     c.reopens.length
       ? `GATE_REC_COST: rec reopens up to ${c.reopens.join(',')} ≈ ${c.voices} voice(s) × ${usd(c.per_voice_usd)} = +${usd(c.rec_more_usd)} at most (the run's per-voice reservation)${after}`
-      : `GATE_REC_COST: rec reopens nothing (${c.lean ? 'lean run: accepted changes apply without re-review' : 'no recommended option changes the plan'}): +0.00`,
+      : `GATE_REC_COST: rec reopens nothing (${c.no_rereview ? 'accepted changes apply without re-review' : 'no recommended option changes the plan'}): +0.00`,
   ];
 }
 
@@ -148,6 +147,7 @@ export function gateCostPayload(c: GateCost): Record<string, unknown> {
 /** One sentence for the owner brief. */
 export function gateCostSentence(c: GateCost): string {
   const s = c.summary;
+  if (!c.attempts && !c.shadow_usd && c.no_rereview) return 'Cost so far: no reviewer ran, so this plan cost nothing beyond writing it. Taking every recommendation starts none.';
   const cap = s.cap_usd === null ? 'no cap set' : `cap ${usd(s.cap_usd)}, headroom ${usd(s.headroom_usd!)}`;
   const unknown = s.unknown_count ? `, ${s.unknown_count} host attempt(s) unknown and counted at reservation` : '';
   const rec = c.reopens.length ? `Taking every recommendation reopens up to ${c.reopens.join(', ')}: at most +${usd(c.rec_more_usd)} more.` : 'Taking every recommendation reopens nothing: no further spend.';

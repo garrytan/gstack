@@ -347,14 +347,15 @@ carries the exact link to the page (never a menu path; a Capy app page gets its 
 and field), numbered steps in the simplest words, and the one word to reply when done.
 Home: `crew/docs/captain.md`, The ask format.
 
-**Plan before build.** A lane that builds something runs a sized `/autoplan` on its brief as
+**Plan before build.** A lane that builds something runs `/autoplan` on its brief as
 its first act after the session-start check and sends the controller the plan ask above; the controller relays it, and the
 lane builds only after the owner's word is answered into the run and it reports `APPROVED`.
 New scope taken on part-way gets its own plan. Read-only lanes, the flaky pass's repairs,
 slot stamps, CHANGELOG resolves, cap re-pins under a grant, S1 emergencies (broken install
 or upgrade, red main, a security bug) and fixes from an already-diagnosed, audited problem
-list are exempt. Other bug fixes skip plan review (`--kind fix`, R65) but carry a repro
-on current main or a failing test written first; features get the lean run (`--kind feature`). The brief a
+list are exempt. Other bug fixes need no plan (`--kind fix`, R65) but carry a repro
+on current main or a failing test written first. No model reviews a plan unless it names a harm
+that can't be undone, or the owner asks (`--full`). The brief a
 controller hands a lane, with its `Plan: required | approved | exempt` line, is
 `captain/templates/brief.md`; the rule is `crew/docs/captain.md` (Plan before build).
 

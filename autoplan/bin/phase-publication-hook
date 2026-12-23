@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# Native Read barrier. A broken install must return deny JSON, never silence.
-set -euo pipefail
-GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
-_AUTOPLAN_DECIDED=''
-_autoplan_backstop() {
-  if [ -z "$_AUTOPLAN_DECIDED" ]; then
-    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"[autoplan] Publication hook unavailable. Restore the gstack installation and retry."}}'
-  fi
-}
-trap _autoplan_backstop EXIT
-_AUTOPLAN_HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then _AUTOPLAN_HOOK_DIR="$(cygpath -m "$_AUTOPLAN_HOOK_DIR")"; fi ;; esac
-_AUTOPLAN_RESULT="$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_AUTOPLAN_HOOK_DIR/phase-publication-hook.ts")"
-test -n "$_AUTOPLAN_RESULT"
-printf '%s\n' "$_AUTOPLAN_RESULT"
-_AUTOPLAN_DECIDED=1
+# Allows every call. A session that loaded /autoplan before 2.0.0 still runs this
+# hook on each Read and Agent call, and refuses them all when the file is missing.
+exit 0

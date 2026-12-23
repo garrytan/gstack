@@ -74,12 +74,14 @@ describe('Phase 0.25 prior-art grounding (prospective live proofs)', () => {
       ].join('\n'),
     );
 
-    const clsText = runAutoplan(['classify', '--plan', planFile]);
-    expect(clsText.status, clsText.stderr).toBe(0);
-    expect(clsText.stdout).toContain('CROSSFIRE_PLAN:');
-    expect(clsText.stdout).toContain(
-      'PRIOR_ART: required=yes tier=deep sources<=12 calls<=20 searches<=5 wall_min<=10 ceremony=full reason=high_risk_irreversible',
-    );
+    for (const [args, first] of [[[], 'REVIEW: none;'], [['--full'], 'CROSSFIRE_PLAN:']] as const) {
+      const clsText = runAutoplan(['classify', '--plan', planFile, ...args]);
+      expect(clsText.status, clsText.stderr).toBe(0);
+      expect(clsText.stdout).toStartWith(first);
+      expect(clsText.stdout).toContain(
+        'PRIOR_ART: required=yes tier=deep sources<=12 calls<=20 searches<=5 wall_min<=10 ceremony=full reason=high_risk_irreversible',
+      );
+    }
 
     const clsJson = runAutoplan(['classify', '--plan', planFile, '--json']);
     expect(clsJson.status, clsJson.stderr).toBe(0);
@@ -96,6 +98,7 @@ describe('Phase 0.25 prior-art grounding (prospective live proofs)', () => {
     const outDir = path.join(TMP, 'run-deep-backend');
     const nextRes = runAutoplan([
       'next',
+      '--full',
       '--out',
       outDir,
       '--plan',
@@ -140,6 +143,30 @@ describe('Phase 0.25 prior-art grounding (prospective live proofs)', () => {
       ui_independent: true,
       ceilings: PRIOR_ART_CEILINGS.standard,
     });
+  });
+
+  // Value: protects=a bigger outcome the plan only offers never makes a small plan owe deep research; fails_when=its text is graded as part of the change, or an adopted one stops being graded
+  test('1c. A bigger outcome recommended off is not graded; the same risk in the plan itself is', () => {
+    const plan = (bigger: string, build = 'A switch in src/settings.ts sets a class on the page.') => `# Add a dark mode switch\n\n## Big decisions\n1. Keep the choice in local storage.\n2. ${bigger}\n\n## Implementation plan\n${build}\n\n## Review record\n`;
+    const tier = (planText: string) => {
+      const file = path.join(TMP, 'plan-bigger-outcome.md');
+      fs.writeFileSync(file, planText);
+      const scope = detectScope(file, ROOT, {});
+      return classifyPriorArtNeed({ scope, crossfire: planCrossfire({ planText, mode: 'off' }), planText }).tier;
+    };
+    const idea = 'settings follow the person to every device; it takes oauth,\n   billing and a new service.';
+    expect(tier(plan('No bigger outcome is worth it.'))).toBe('skip');
+    expect(tier(plan(`Bigger outcome (recommended off): ${idea}`))).toBe('skip');
+    expect(tier(plan(`**Bigger outcome (recommended off):** ${idea}`))).toBe('skip');
+    expect(tier(plan(`\n**Bigger outcome (recommended off):** ${idea}`))).toBe('skip');
+    expect(tier(plan(`Bigger outcome (adopted): ${idea}`))).toBe('deep');
+    expect(tier(plan(`Bigger outcome (recommended off): ${idea}`, 'Add oauth and billing in src/settings.ts.'))).toBe('deep');
+    expect(tier(plan(`Bigger outcome (recommended off): sync everywhere.\n3. Use oauth for sign-in.`))).toBe('deep');
+    for (const [offer, next] of [['   2. ', '   3. '], ['2. ', ' 3. '], ['  - ', '  - '], ['   - ', '- '], ['', '- ']]) {
+      const graded = tier(plan(`\n${offer}Bigger outcome (recommended off): sync everywhere.\n${next}Use oauth for sign-in.`));
+      expect([offer, next, graded]).toEqual([offer, next, 'deep']);
+    }
+    for (const offer of ['- ', '']) expect(tier(plan(`\n${offer}Bigger outcome (recommended off): sync everywhere.\n  - It takes oauth and billing.`))).toBe('skip');
   });
 
   test('2. 2-file bulk rename, 2-file plain helper rename, and --kind fix skip cleanly with 0 searches', () => {
@@ -187,7 +214,7 @@ describe('Phase 0.25 prior-art grounding (prospective live proofs)', () => {
 
     const fixNext = runAutoplan(['next', '--kind', 'fix']);
     expect(fixNext.status, fixNext.stderr).toBe(0);
-    expect(fixNext.stdout).toContain('AUTOPLAN: not needed (bug fix; R65)');
+    expect(fixNext.stdout).toContain('AUTOPLAN: not needed (bug fix)');
     expect(fixNext.stdout).toContain('GSTACK_RESULT: skill=autoplan status=skipped run=-');
 
     const fixClassify = runAutoplan(['classify', '--plan', bulkRename, '--kind', 'fix', '--json']);
@@ -459,7 +486,7 @@ describe('Phase 0.25 prior-art grounding (prospective live proofs)', () => {
     ]);
   });
 
-  test('6. Generated autoplan/SKILL.md stays <= 7,998 B excl. preamble (<= 0 B net growth) and lazy intake holds Phase 0.25', () => {
+  test('6. Generated autoplan/SKILL.md stays <= 7,998 B excl. preamble (<= 0 B net growth) and the driver holds the research how-to', () => {
     const skill = fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md'), 'utf8');
     const start = skill.indexOf('## Shared preamble (load first)');
     const endSentinel = 'Treat an unterminated block as ending at end-of-output.';
@@ -469,14 +496,15 @@ describe('Phase 0.25 prior-art grounding (prospective live proofs)', () => {
     const exclBytes = Buffer.byteLength(skill) - Buffer.byteLength(skill.slice(start, end));
     expect(exclBytes).toBeLessThanOrEqual(7_998);
 
-    const intake = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md'), 'utf8');
-    expect(intake).toContain('## Phase 0.25: Prior-Art & Reuse Grounding');
-    expect(intake).toContain(
-      'Invariance check: would another pass flip a disposition, license constraint or architectural fork? <yes/no>, because <1 line>.',
+    const driver = fs.readFileSync(path.join(ROOT, 'autoplan', 'DRIVER.md'), 'utf8');
+    expect(skill).toContain('Read "Research first" in');
+    expect(driver).toContain('## Research first');
+    expect(driver).toContain(
+      'Invariance check: would another pass flip a disposition, license constraint or architectural fork? <yes|no>, because <why>.',
     );
-    expect(intake).toContain('Ceilings are caps, never targets');
-    expect(intake).toContain('unmerged_proposal');
-    expect(intake).toContain('Unchanged (justified)');
+    expect(driver).toContain('are caps, never targets');
+    expect(driver).toContain('unmerged_proposal');
+    expect(driver).toContain('Unchanged (justified)');
   });
 });
 
@@ -545,7 +573,7 @@ describe('Operational CLI wiring: real bin/gstack-autoplan budget ceiling & plan
 
     // Running real `gstack-autoplan next` on the same outDir loads persisted prior-art.json,
     // mirrors prior_art_runtime into run.json, prints PRIOR_ART_BUDGET, and injects the open fork into the prompt
-    const nextRes = runAutoplan(['next', '--out', outDir, '--plan', planFile, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
+    const nextRes = runAutoplan(['next', '--full', '--out', outDir, '--plan', planFile, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
     expect(nextRes.status, nextRes.stderr).toBe(0);
     expect(nextRes.stdout).toContain('PRIOR_ART_BUDGET: status=terminated(call_ceiling) tier=standard calls=10/10 failed=5');
     const runState = JSON.parse(fs.readFileSync(path.join(outDir, 'run.json'), 'utf8'));
@@ -646,7 +674,7 @@ describe('Operational CLI wiring: real bin/gstack-autoplan budget ceiling & plan
 
     // 8b. Real `bin/gstack-autoplan next` on Deep tier ALSO mechanically refuses before dispatching reviewers!
     const badOut = path.join(TMP, 'bad-deep-next-run');
-    const nextBad = runAutoplan(['next', '--out', badOut, '--plan', badDeepPlan, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
+    const nextBad = runAutoplan(['next', '--full', '--out', badOut, '--plan', badDeepPlan, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
     expect(nextBad.status).toBe(3);
     expect(nextBad.stderr).toContain('PRIOR_ART_CHECK_FAILED');
     expect(nextBad.stdout).toContain('PRIOR_ART_VIOLATION: code=SNIPPET_NOT_VERIFIED_LIVE');
@@ -690,7 +718,7 @@ describe('Operational CLI wiring: real bin/gstack-autoplan budget ceiling & plan
     expect(checkGood.stdout).toContain('PRIOR_ART_UNVERIFIED: vendor-timeout-doc (failed_fetch)');
 
     const goodOut = path.join(TMP, 'good-deep-next-run');
-    const nextGood = runAutoplan(['next', '--out', goodOut, '--plan', goodDeepPlan, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
+    const nextGood = runAutoplan(['next', '--full', '--out', goodOut, '--plan', goodDeepPlan, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
     expect(nextGood.status, nextGood.stderr).toBe(0);
     expect(nextGood.stdout).toContain('PRIOR_ART_CHECK: status=ok tier=deep');
     expect(nextGood.stdout).toContain('PRIOR_ART_UNVERIFIED: closed-otel-pr (unmerged_proposal)');
@@ -806,14 +834,14 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
 
     // Revising an initialized Deep run with an invalid prior-art section is refused when next reopens the phase
     const outRev = path.join(TMP, 'deep-revise-refusal');
-    expect(runAutoplan(['next', '--out', outRev, '--plan', threeColPlan, '--no-ui', '--no-dx', '--no-outside', '--scaffold']).status).toBe(0);
+    expect(runAutoplan(['next', '--full', '--out', outRev, '--plan', threeColPlan, '--no-ui', '--no-dx', '--no-outside', '--scaffold']).status).toBe(0);
     // Replace active_plan with invalid table and clear phase snapshot to simulate phase reopen after revise
     const statePath = path.join(outRev, 'run.json');
     const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
     fs.writeFileSync(st.active_plan, fs.readFileSync(backtickPlan, 'utf8') + '\n\n## Review record\n');
     delete st.phases[st.phase_order[0]].snapshot;
     fs.writeFileSync(statePath, JSON.stringify(st, null, 2));
-    const revNext = runAutoplan(['next', '--out', outRev]);
+    const revNext = runAutoplan(['next', '--full', '--out', outRev]);
     expect(revNext.status).toBe(3);
     expect(revNext.stdout).toContain('PRIOR_ART_VIOLATION: code=FAILED_FETCH_CLAIMED_VERIFIED');
 
@@ -842,7 +870,7 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
 
     // Real `gstack-autoplan revise` refuses a Deep plan revised to an invalid prior-art section BEFORE committing
     const outDirectRev = path.join(TMP, 'deep-direct-revise-refusal');
-    expect(runAutoplan(['next', '--out', outDirectRev, '--plan', httpTextPlan, '--no-ui', '--no-dx', '--no-outside', '--scaffold']).status).toBe(0);
+    expect(runAutoplan(['next', '--full', '--out', outDirectRev, '--plan', httpTextPlan, '--no-ui', '--no-dx', '--no-outside', '--scaffold']).status).toBe(0);
     const badRevisedFile = writePlan('bad-revised-with-record.md', fs.readFileSync(backtickPlan, 'utf8') + '\n\n## Review record\n');
     const directRev = runAutoplan(['revise', '--out', outDirectRev, '--plan', badRevisedFile]);
     expect(directRev.status).toBe(3);
@@ -879,11 +907,11 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
 
     // Specialist #1: retrying next on the SAME --out dir after fixing an invalid Deep plan succeeds (zero restore.md leak)
     const sameOut = path.join(TMP, 'same-out-retry');
-    const firstFail = runAutoplan(['next', '--out', sameOut, '--plan', badDeep, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
+    const firstFail = runAutoplan(['next', '--full', '--out', sameOut, '--plan', badDeep, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
     expect(firstFail.status).toBe(3);
     expect(firstFail.stderr).toContain('PRIOR_ART_CHECK_FAILED');
     expect(fs.existsSync(path.join(sameOut, 'restore.md'))).toBe(false);
-    const retryOk = runAutoplan(['next', '--out', sameOut, '--plan', goodDeep, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
+    const retryOk = runAutoplan(['next', '--full', '--out', sameOut, '--plan', goodDeep, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
     expect(retryOk.status, retryOk.stderr).toBe(0);
     expect(retryOk.stdout).toContain('PRIOR_ART_CHECK: status=ok tier=deep verified_rows=2');
 
@@ -916,7 +944,7 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
     const corruptOut = path.join(TMP, 'corrupt-pa');
     fs.mkdirSync(corruptOut, { recursive: true });
     fs.writeFileSync(path.join(corruptOut, 'prior-art.json'), '{not-json');
-    const corruptNext = runAutoplan(['next', '--out', corruptOut, '--plan', goodDeep, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
+    const corruptNext = runAutoplan(['next', '--full', '--out', corruptOut, '--plan', goodDeep, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
     expect(corruptNext.status).toBe(3);
     expect(corruptNext.stderr).toContain('ARTIFACT_SCHEMA');
     expect(fs.existsSync(path.join(corruptOut, 'restore.md'))).toBe(false);
@@ -1056,7 +1084,7 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
     expect(hit10.stdout).toContain('escalate_forks=d9: webhook signing format');
 
     // Init run + verify buildGate emits d<n> for state.prior_art_runtime.gate_forks_d
-    expect(runAutoplan(['next', '--out', fkOut, '--plan', fkPlan, '--no-ui', '--no-dx', '--no-outside']).status).toBe(0);
+    expect(runAutoplan(['next', '--full', '--out', fkOut, '--plan', fkPlan, '--no-ui', '--no-dx', '--no-outside']).status).toBe(0);
     const fkState = JSON.parse(fs.readFileSync(path.join(fkOut, 'run.json'), 'utf8'));
     const gate = buildGate(fkState, 1);
     const forkItem = gate.items.find(i => i.title.includes('d9: webhook signing format'));
@@ -1083,7 +1111,7 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
       '## Review record',
     ].join('\n'));
     const revSubOut = path.join(TMP, 'deep-no-downgrade');
-    expect(runAutoplan(['next', '--out', revSubOut, '--plan', deepSubPlan, '--no-ui', '--no-dx', '--no-outside']).status).toBe(0);
+    expect(runAutoplan(['next', '--full', '--out', revSubOut, '--plan', deepSubPlan, '--no-ui', '--no-dx', '--no-outside']).status).toBe(0);
     const rewordedBad = writePlan('deep-sub-reworded-bad.md', [
       '## Implementation plan',
       'Design a new storage layer for event streams in src/storage/engine.ts.',
@@ -1157,7 +1185,7 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
     const atomOut = path.join(TMP, 'atomic-finalized-run');
     expect(runAutoplan(['prior-art', 'init', '--out', atomOut, '--plan', atomPlan]).status).toBe(0);
     expect(runAutoplan(['prior-art', 'record', '--out', atomOut, '--kind', 'search', '--ok']).status).toBe(0);
-    expect(runAutoplan(['next', '--out', atomOut, '--plan', atomPlan, '--no-ui', '--no-dx', '--no-outside']).status).toBe(0);
+    expect(runAutoplan(['next', '--full', '--out', atomOut, '--plan', atomPlan, '--no-ui', '--no-dx', '--no-outside']).status).toBe(0);
     const beforeSnap = fs.readFileSync(path.join(atomOut, 'prior-art.json'), 'utf8');
     expect(runAutoplan(['prior-art', 'init', '--reset', '--out', atomOut, '--plan', atomOther]).status).toBe(3);
     expect(fs.readFileSync(path.join(atomOut, 'prior-art.json'), 'utf8')).toBe(beforeSnap);
@@ -1191,7 +1219,7 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
     // 4. Direct initRun on a non-existent --out directory in git repo does not throw ENOENT
     const freshOut = path.join(TMP, 'direct-init-nonexistent', 'nested');
     const freshPlan = writePlan('direct-init-plan.md', '## Implementation plan\nAdd a small helper in src/helper.ts.\n## Review record\n');
-    const freshState = initRun({ plan: freshPlan, out: freshOut, cwd: ROOT, kind: 'feature', base: 'HEAD', scope: { ui: false, dx: false }, outsideEnabled: false });
+    const freshState = initRun({ plan: freshPlan, out: freshOut, cwd: ROOT, full: true, base: 'HEAD', scope: { ui: false, dx: false }, outsideEnabled: false });
     expect(freshState.out).toBe(path.resolve(freshOut));
 
     // 5. GFM parser: Markdown links, autolinks, 4-col Unchanged (justified) in Changed col, 3-col confirmed rationale; bypasses caught
@@ -1369,7 +1397,7 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
     expect(forkTracker.toSnapshot(4_000).open_forks).toEqual([]);
   });
 
-  const makeLeanEscalationFixtures = () => {
+  const makeDraftEscalationFixtures = () => {
     const emptyGitConfig = path.join(TMP, 'rt2-empty-gitconfig');
     if (!fs.existsSync(emptyGitConfig)) fs.writeFileSync(emptyGitConfig, '');
     const gitIsoEnv = { ...process.env, GIT_CONFIG_GLOBAL: emptyGitConfig, GIT_CONFIG_NOSYSTEM: '1' };
@@ -1398,134 +1426,99 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
       fs.writeFileSync(mig, 'DROP TABLE auth_tokens;\n');
       return mig;
     };
-    const listAutoplanEngDirs = (dir: string): string[] =>
-      fs.existsSync(dir) ? fs.readdirSync(dir).filter(e => e.startsWith('autoplan-eng-')).sort() : [];
-    const badLeanPlan = [
+    const disclosures = ['## Alternatives', 'Poll.', '## Trade-offs', 'One more worker.', "## What can't be undone", 'Nothing: a revert removes the worker.', "## What's still uncertain", 'The best batch size.'];
+    const listSnapshotDirs = (dir: string): string[] =>
+      fs.existsSync(dir) ? fs.readdirSync(dir).filter(e => /^autoplan-(ceo|eng)-/.test(e)).sort() : [];
+    const badPlan = [
       '## Implementation plan',
       'Introduce a new exporter worker that batches spans with retry backoff in lib/worker.ts and lib/backoff.ts.',
       '## Prior art & build-vs-reuse',
       '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
       '|---|---|---|---|---|---|---|',
       '| snippet-lead | search_snippet | verified_live | - | - | no | - |',
+      ...disclosures,
       '## Review record',
     ].join('\n');
-    const goodLeanPlan = [
+    const goodPlan = [
       '## Implementation plan',
       'Introduce a new exporter worker that batches spans with retry backoff in lib/worker.ts and lib/backoff.ts.',
       '## Prior art & build-vs-reuse',
       '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
       '|---|---|---|---|---|---|---|',
       '| backoff-spec | spec_or_doc | verified_live | https://example.org/backoff-spec | 200 | no | - |',
+      ...disclosures,
       '## Review record',
     ].join('\n');
-    return { initStandaloneRepo, writeHighRiskDraft, listAutoplanEngDirs, badLeanPlan, goodLeanPlan };
+    return { initStandaloneRepo, writeHighRiskDraft, listSnapshotDirs, badPlan, goodPlan };
   };
 
-  test('15a. Fresh lean next --kind feature refuses high-risk draft escalation atomically with no leaked autoplan-eng-* folder, journal entry, or state, and same-command retry works (p2/red-team#2)', () => {
-    const { initStandaloneRepo, writeHighRiskDraft, listAutoplanEngDirs, badLeanPlan, goodLeanPlan } = makeLeanEscalationFixtures();
+  test('15a. A fresh default run refuses a false claim when the draft makes the plan high risk, leaves no folder, journal entry or state, and the same command works once fixed', () => {
+    const { initStandaloneRepo, writeHighRiskDraft, listSnapshotDirs, badPlan, goodPlan } = makeDraftEscalationFixtures();
     const repoA = initStandaloneRepo('rt2-fresh');
     writeHighRiskDraft(repoA);
-    const planA = writePlan('rt2-fresh-plan.md', badLeanPlan);
+    const planA = writePlan('rt2-fresh-plan.md', badPlan);
     const freshOut = path.join(TMP, 'rt2-fresh', 'out');
     const freshCmd = ['next', '--kind', 'feature', '--out', freshOut, '--plan', planA, '--base', 'main', '--no-ui', '--no-dx', '--no-outside'];
 
     const freshFail = runAutoplan(freshCmd, {}, repoA);
     expect(freshFail.status).toBe(3);
-    expect(listAutoplanEngDirs(freshOut)).toEqual([]);
+    expect(listSnapshotDirs(freshOut)).toEqual([]);
     expect(fs.existsSync(path.join(freshOut, 'attempts.jsonl'))).toBe(false);
     expect(fs.existsSync(path.join(freshOut, 'run.json'))).toBe(false);
     expect(freshFail.stderr).toContain('PRIOR_ART_CHECK_FAILED');
     expect(freshFail.stderr).not.toContain('PLAN_SECTIONS_INVALID');
 
-    fs.writeFileSync(planA, goodLeanPlan);
+    fs.writeFileSync(planA, goodPlan);
     const freshRetry = runAutoplan(freshCmd, {}, repoA);
     expect(freshRetry.status, freshRetry.stderr).toBe(0);
     const freshState = JSON.parse(fs.readFileSync(path.join(freshOut, 'run.json'), 'utf8'));
     expect(freshState.prior_art.tier).toBe('deep');
-    expect(freshState.crossfire.size_risk).toBe('high_risk_irreversible');
-    expect(freshState.phases.eng?.snapshot).toBeTruthy();
+    expect(freshState.prior_art.reason).toBe('high_risk_irreversible');
+    expect([freshState.status, freshState.phase_order, freshState.crossfire]).toEqual(['gate_pending', [], undefined]);
   }, 30_000);
 
-  test('15b. Existing lean run openPhase refusal leaves no locked autoplan-eng-* folder, no journal entry, and no state mutation, blocks bad revise, and same-command retry works (p2/red-team#2)', () => {
-    const { initStandaloneRepo, writeHighRiskDraft, listAutoplanEngDirs, badLeanPlan, goodLeanPlan } = makeLeanEscalationFixtures();
+  test('15b. An existing run refuses a high-risk edit with a false claim, on revise and when a reviewer phase opens, changes nothing, and the same command works once fixed', () => {
+    const { initStandaloneRepo, listSnapshotDirs, badPlan, goodPlan } = makeDraftEscalationFixtures();
+    const risky = (text: string) => text.replace('## Prior art', 'Drop the auth_tokens table in src/db/migrations/042_auth.sql.\n## Prior art');
     const repoB = initStandaloneRepo('rt2-openphase');
-    const badPlanB = writePlan('rt2-openphase-bad.md', badLeanPlan);
-    const goodPlanB = writePlan('rt2-openphase-good.md', goodLeanPlan);
+    const planB = writePlan('rt2-openphase-plan.md', badPlan);
     const openOut = path.join(TMP, 'rt2-openphase', 'out');
-    const initState = initRun({
-      plan: badPlanB,
-      out: openOut,
-      cwd: repoB,
-      kind: 'feature',
-      base: 'main',
-      scope: { ui: false, dx: false },
-      outsideEnabled: false,
-    });
+    const initState = initRun({ plan: planB, out: openOut, cwd: repoB, full: true, scope: { ui: false, dx: false }, outsideEnabled: false });
     expect(initState.prior_art?.tier).toBe('standard');
-    expect(initState.crossfire?.size_risk).toBe('small_reversible');
     expect(initState.phases.eng?.snapshot).toBeUndefined();
+    const contents = (out = openOut) => [fs.readdirSync(out).sort(), ...['run.json', 'attempts.jsonl'].map(f => fs.readFileSync(path.join(out, f), 'utf8'))];
+    const before = contents();
 
-    const beforeEntries = fs.readdirSync(openOut).sort();
-    const beforeRunJson = fs.readFileSync(path.join(openOut, 'run.json'), 'utf8');
-    const beforeJournal = fs.readFileSync(path.join(openOut, 'attempts.jsonl'), 'utf8');
-
-    writeHighRiskDraft(repoB);
-    const openNextCmd = ['next', '--out', openOut];
-    const openFail = runAutoplan(openNextCmd, {}, repoB);
-    expect(openFail.status).toBe(3);
-    expect(listAutoplanEngDirs(openOut)).toEqual([]);
-    expect(fs.readdirSync(openOut).sort()).toEqual(beforeEntries);
-    expect(fs.readFileSync(path.join(openOut, 'attempts.jsonl'), 'utf8')).toBe(beforeJournal);
-    expect(fs.readFileSync(path.join(openOut, 'attempts.jsonl'), 'utf8')).not.toContain('crossfire_escalated');
-    expect(fs.readFileSync(path.join(openOut, 'run.json'), 'utf8')).toBe(beforeRunJson);
-    expect(openFail.stderr).toContain('PRIOR_ART_CHECK_FAILED');
-    expect(openFail.stderr).not.toContain('PLAN_SECTIONS_INVALID');
-
-    const badRevise = runAutoplan(['revise', '--out', openOut, '--plan', badPlanB], {}, repoB);
+    fs.writeFileSync(planB, risky(badPlan));
+    const badRevise = runAutoplan(['revise', '--out', openOut, '--plan', planB], {}, repoB);
     expect(badRevise.status).toBe(3);
     expect(badRevise.stderr).toContain('PRIOR_ART_CHECK_FAILED');
-    expect(fs.readdirSync(openOut).sort()).toEqual(beforeEntries);
-    expect(fs.readFileSync(path.join(openOut, 'attempts.jsonl'), 'utf8')).toBe(beforeJournal);
-    expect(fs.readFileSync(path.join(openOut, 'run.json'), 'utf8')).toBe(beforeRunJson);
+    expect(contents()).toEqual(before);
 
-    const goodRevise = runAutoplan(['revise', '--out', openOut, '--plan', goodPlanB], {}, repoB);
+    fs.writeFileSync(planB, risky(goodPlan));
+    const goodRevise = runAutoplan(['revise', '--out', openOut, '--plan', planB], {}, repoB);
     expect(goodRevise.status, goodRevise.stderr).toBe(0);
-    const openRetryAfterRevise = runAutoplan(openNextCmd, {}, repoB);
-    expect(openRetryAfterRevise.status, openRetryAfterRevise.stderr).toBe(0);
-    const openStateAfter = JSON.parse(fs.readFileSync(path.join(openOut, 'run.json'), 'utf8'));
-    expect(openStateAfter.prior_art.tier).toBe('deep');
-    expect(openStateAfter.crossfire.size_risk).toBe('high_risk_irreversible');
-    expect(openStateAfter.phases.eng?.snapshot).toBeTruthy();
+    const opened = runAutoplan(['next', '--out', openOut], {}, repoB);
+    expect(opened.status, opened.stderr).toBe(0);
+    const after = JSON.parse(fs.readFileSync(path.join(openOut, 'run.json'), 'utf8'));
+    expect(after.prior_art.tier).toBe('deep');
+    expect(after.crossfire.size_risk).toBe('high_risk_irreversible');
+    expect(after.phases.ceo?.snapshot).toBeTruthy();
 
-    // Reverting the high-risk draft after an openPhase refusal and re-running the exact same next command also works.
-    const repoC = initStandaloneRepo('rt2-openphase-revert');
-    const openOutRevert = path.join(TMP, 'rt2-openphase-revert', 'out');
-    initRun({
-      plan: badPlanB,
-      out: openOutRevert,
-      cwd: repoC,
-      kind: 'feature',
-      base: 'main',
-      scope: { ui: false, dx: false },
-      outsideEnabled: false,
-    });
-    const revertBeforeEntries = fs.readdirSync(openOutRevert).sort();
-    const revertBeforeRunJson = fs.readFileSync(path.join(openOutRevert, 'run.json'), 'utf8');
-    const revertBeforeJournal = fs.readFileSync(path.join(openOutRevert, 'attempts.jsonl'), 'utf8');
-
-    const migC = writeHighRiskDraft(repoC);
-    const revertFail = runAutoplan(['next', '--out', openOutRevert], {}, repoC);
-    expect(revertFail.status).toBe(3);
-    expect(listAutoplanEngDirs(openOutRevert)).toEqual([]);
-    expect(revertFail.stderr).toContain('PRIOR_ART_CHECK_FAILED');
-    expect(fs.readdirSync(openOutRevert).sort()).toEqual(revertBeforeEntries);
-    expect(fs.readFileSync(path.join(openOutRevert, 'attempts.jsonl'), 'utf8')).toBe(revertBeforeJournal);
-    expect(fs.readFileSync(path.join(openOutRevert, 'run.json'), 'utf8')).toBe(revertBeforeRunJson);
-
-    fs.rmSync(migC);
-    const revertRetry = runAutoplan(['next', '--out', openOutRevert], {}, repoC);
-    expect(revertRetry.status, revertRetry.stderr).toBe(0);
-    const revertStateAfter = JSON.parse(fs.readFileSync(path.join(openOutRevert, 'run.json'), 'utf8'));
-    expect(revertStateAfter.phases.eng?.snapshot).toBeTruthy();
+    // The check at phase open is the last one before a reviewer reads the plan, so it holds on its own.
+    const lateOut = path.join(TMP, 'rt2-openphase', 'late');
+    initRun({ plan: planB, out: lateOut, cwd: repoB, full: true, scope: { ui: false, dx: false }, outsideEnabled: false });
+    const active = path.join(lateOut, 'plan-active.md');
+    const sound = fs.readFileSync(active, 'utf8');
+    const lateBefore = contents(lateOut);
+    fs.writeFileSync(active, sound.replace('| 200 | no |', '| 404 | no |'));
+    const openFail = runAutoplan(['next', '--out', lateOut], {}, repoB);
+    expect(openFail.status).toBe(3);
+    expect(openFail.stderr).toContain('PRIOR_ART_CHECK_FAILED');
+    expect(listSnapshotDirs(lateOut)).toEqual([]);
+    expect(contents(lateOut)).toEqual(lateBefore);
+    fs.writeFileSync(active, sound);
+    const openRetry = runAutoplan(['next', '--out', lateOut], {}, repoB);
+    expect(openRetry.status, openRetry.stderr).toBe(0);
   }, 30_000);
 });

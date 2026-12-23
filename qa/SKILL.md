@@ -138,10 +138,10 @@ Commit fix + regression (`fix(qa): ISSUE-NNN — ...`); never unrelated fixes.
 - **reverted**: regression/unresolved → undo only this run's repair (revert its commit if already committed), retain the valid regression/evidence, mark "deferred". Never discard user changes.
 
 ### 8e.5. Regression Test record
-Records 8a.5 test + 8c results; does not create another test. `test(qa): regression test for {contract}`; test-only commits do not count toward 8f.
+Records 8a.5 test + 8c results; does not add one. `test(qa): regression test for {contract}`; test-only commits do not count toward 8f.
 
 ### 8f. Self-Regulation (STOP AND EVALUATE)
-Every 5 fixes & after any revert: **STOP immediately** after 2 reverts or unrelated edit; stop & ask whether to continue if sprawling or Low only. **Hard cap: 50 fixes.**
+Every 5 fixes & after any revert: **STOP immediately** after 2 reverts or unrelated edit; ask whether to continue if sprawling or Low only; else fix until done or a fix does nothing.
 
 ## Phase 9: Final QA
 Re-run affected contracts/happy paths; caller-required rechecks cannot be skipped as unaffected and blocked/inconclusive rechecks never verify repairs. Recheck browser score (n/a worst-case); warn on regressions.

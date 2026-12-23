@@ -126,7 +126,7 @@ Act on `DESIGN_PLAN_COPY`/`STALE_DESIGN_DOC` only if target matches & writes per
 
 > Before Step 0, require resolved scope. For plan-mode auto-selection, verify you publicly identified the plan before review. If missing, send "Scope gate: plan mode — auto-selected B (reviewing <target>)." now; do not claim an unshown earlier announcement.
 
-Scope Challenge is mandatory before Section 1. **Concrete harm only:** never invent restrictions without concrete named harm (public commits/posts, external send, secrets, authz/injection, destructive actions, spend, account risk); authorized analysis on configured AI model endpoints is not public exposure (still flag opt-outs); narrowing options state coverage cost and never default `(recommended)` without named harm.
+Scope Challenge is mandatory before Section 1. **Concrete harm only:** never invent restrictions without concrete named harm (public commits/posts, external send, secrets, authz/injection, destructive actions, spend, account risk); narrowing options state coverage cost and never default `(recommended)` without named harm.
 **Complexity gate:** While a complexity question is pending, do not start Section 1, call ExitPlanMode, or write plan findings.
 
 > **STOP.** Before starting the Scope Challenge, Read `~/.claude/skills/gstack/plan-eng-review/sections/review-sections.md` and execute it

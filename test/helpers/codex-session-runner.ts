@@ -20,7 +20,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { hermeticChildEnv } from './hermetic-env';
 import { extractSkillSections } from './skill-fixture';
 import { killProcessGroup } from '../../scripts/test-strict-output';
-import { CODEX_FRONTIER_MODEL } from '../../scripts/resolvers/constants';
+import { CODEX_EVAL_MODEL } from '../../lib/eval-model';
 import { codexCatalogOverrideArgs } from '../../lib/codex-model-catalog';
 import { openaiResponsesUsageCostUsd } from '../../lib/pricing';
 
@@ -513,7 +513,7 @@ export async function runCodexSkill(opts: {
 
     const args = ['exec', '--json', '-s', sandbox, '--skip-git-repo-check'];
     if (ignoreUserConfig) args.push('--ignore-user-config');
-    const sessionModel = model ?? process.env.GSTACK_CODEX_MODEL ?? CODEX_FRONTIER_MODEL;
+    const sessionModel = model ?? process.env.GSTACK_CODEX_MODEL ?? CODEX_EVAL_MODEL;
     args.push('--model', sessionModel);
     for (const override of configOverrides) args.push('-c', override);
     args.push(...codexCatalogOverrideArgs({ model: sessionModel, args, env: childEnv }));

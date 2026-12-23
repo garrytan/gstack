@@ -16,7 +16,6 @@ import {
   renderUrgentBlock, urgentBlockPrecedes, validateRun, validateFile,
 } from '../lib/headless-artifacts';
 import { RESULT_CODES } from '../lib/result-codes';
-import { GUARD_ENFORCED_LINE } from '../lib/autoplan-guard-status';
 import { autoplan, recCarrying, runPhase, startSmallRun } from './helpers/autoplan-run-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -193,40 +192,10 @@ describe('validate fails on', () => {
     expect(r.out.trim()).toBe('ARTIFACT_INVALID: 1 error(s)');
   });
 
-  test('an unattended run whose review-record.md lacks its guard line; GUARD_ENFORCED counts as one (GST-3062)', () => {
-    const enforced = copyRun((m, dir) => {
-      m.session_kind = 'unattended';
-      fs.writeFileSync(path.join(dir, 'review-record.md'), `# Review record\nDeviation: ${GUARD_ENFORCED_LINE}\n`);
-      m.artifacts['review-record.md'] = { path: 'review-record.md', sha256: sha(path.join(dir, 'review-record.md')) };
-    });
-    expect(codes(enforced)).toEqual([]);
-    const bareCode = copyRun((m, dir) => {
-      m.session_kind = 'unattended';
-      fs.writeFileSync(path.join(dir, 'review-record.md'), '# Review record\nThe GUARD_ENFORCED_LINE constant is defined in lib.\n');
-      m.artifacts['review-record.md'] = { path: 'review-record.md', sha256: sha(path.join(dir, 'review-record.md')) };
-    });
-    expect(codes(bareCode)).toEqual(['ARTIFACT_GUARD_LINE_MISSING']);
-  });
-
-  test('an unattended run whose review-record.md lacks the GUARD_NOT_INSTALLED line', () => {
-    const without = copyRun((m, dir) => {
-      m.session_kind = 'unattended';
-      fs.writeFileSync(path.join(dir, 'review-record.md'), '# Review record\n');
-      m.artifacts['review-record.md'] = { path: 'review-record.md', sha256: sha(path.join(dir, 'review-record.md')) };
-    });
-    expect(codes(without)).toEqual(['ARTIFACT_GUARD_LINE_MISSING']);
-    const withLine = copyRun((m, dir) => {
-      m.session_kind = 'unattended';
-      fs.writeFileSync(path.join(dir, 'review-record.md'), '# Review record\nautoplan guard: not enforced by this host; publication order is unverified (GUARD_NOT_INSTALLED)\n');
-      m.artifacts['review-record.md'] = { path: 'review-record.md', sha256: sha(path.join(dir, 'review-record.md')) };
-    });
-    expect(codes(withLine)).toEqual([]);
-  });
-
   test('every code the validator emits is in the enumerated result table', () => {
     const emitted = ['ARTIFACT_INVALID_JSON', 'ARTIFACT_UNSUPPORTED_VERSION', 'ARTIFACT_SCHEMA', 'ARTIFACT_MISSING', 'ARTIFACT_STALE',
       'ARTIFACT_PATH_ESCAPE', 'ARTIFACT_MALFORMED_JSONL', 'ARTIFACT_DUPLICATE_ID', 'ARTIFACT_UNBOUND_ID', 'ARTIFACT_DANGLING_REF',
-      'ARTIFACT_DEPENDENCY_CYCLE', 'ARTIFACT_COUNT_MISMATCH', 'ARTIFACT_RUN_INTERRUPTED', 'ARTIFACT_REVIEWER_MISSING', 'ARTIFACT_GUARD_LINE_MISSING'];
+      'ARTIFACT_DEPENDENCY_CYCLE', 'ARTIFACT_COUNT_MISMATCH', 'ARTIFACT_RUN_INTERRUPTED', 'ARTIFACT_REVIEWER_MISSING'];
     for (const code of emitted) expect(RESULT_CODES).toHaveProperty(code);
     const src = fs.readFileSync(path.join(ROOT, 'lib', 'headless-artifacts.ts'), 'utf8');
     for (const code of src.matchAll(/code: '([A-Z_]+)'/g)) expect(RESULT_CODES).toHaveProperty(code[1]!);
@@ -370,16 +339,5 @@ describe('derivations shared with the review log and the final report', () => {
     const r = run(['urgent', path.join(REFERENCE, 'findings.jsonl')]);
     expect(r.code).toBe(EXIT.ok);
     expect(r.out).toBe('## URGENT, outside this plan\n\nNone.\n');
-  });
-
-  test('autoplan Phase 4 places the URGENT block before the summary in the final report and in the plan file (B12)', () => {
-    const tmpl = fs.readFileSync(path.join(import.meta.dir, '..', 'autoplan', 'sections', 'gate-and-completion.md.tmpl'), 'utf8');
-    const phase4 = tmpl.split('## Phase 4: Final Approval Gate')[1]?.split('**Option handling:**')[0] ?? '';
-    expect(urgentBlockPrecedes(phase4)).toBe(true);
-    expect(phase4.indexOf('## URGENT, outside this plan')).toBeGreaterThan(phase4.indexOf('## /autoplan Review Complete'));
-    expect(phase4).toContain('gstack-artifact urgent $_AP/findings.jsonl');
-    expect(phase4).toContain('also written above `## Implementation plan` in ACTIVE_PLAN');
-    const rendered = fs.readFileSync(path.join(import.meta.dir, '..', 'autoplan', 'sections', 'gate-and-completion.md'), 'utf8');
-    expect(urgentBlockPrecedes(rendered.split('## Phase 4: Final Approval Gate')[1] ?? '')).toBe(true);
   });
 });

@@ -1,14 +1,16 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /**
  * Aggregate summary of eval runs from the project eval dir
- * (~/.gstack/projects/<slug>/evals; legacy fallback ~/.gstack-dev/evals)
+ * (~/.gstack/projects/<slug>/evals; legacy fallback ~/.gstack-dev/evals).
+ * Every average is per reader (model under test), and per judge where a judge
+ * scored it; only counts and total spend cover all of them.
  *
  * Usage: bun run eval:summary
  */
 
 import * as fs from 'fs';
-import type { EvalResult } from '../test/helpers/eval-store';
-import { evalEntryOutcome, getProjectEvalDir, listEvalJsonFiles } from '../test/helpers/eval-store';
+import type { EvalResult, EvalTestEntry } from '../test/helpers/eval-store';
+import { entryJudge, evalEntryOutcome, getProjectEvalDir, listEvalJsonFiles, recordedJudges, sameScoreSeries, scoreSeriesLabel } from '../test/helpers/eval-store';
 
 const EVAL_DIR = getProjectEvalDir();
 
@@ -32,30 +34,31 @@ for (const file of files) {
 const e2eRuns = results.filter(r => r.tier === 'e2e');
 const judgeRuns = results.filter(r => r.tier === 'llm-judge');
 const totalCost = results.reduce((s, r) => s + (r.total_cost_usd || 0), 0);
-const avgE2ECost = e2eRuns.length > 0 ? e2eRuns.reduce((s, r) => s + r.total_cost_usd, 0) / e2eRuns.length : 0;
-const avgJudgeCost = judgeRuns.length > 0 ? judgeRuns.reduce((s, r) => s + r.total_cost_usd, 0) / judgeRuns.length : 0;
+const mean = (values: number[]) => values.length > 0 ? values.reduce((a, b) => a + b, 0) / values.length : 0;
 
-// Duration + turns from E2E runs
-const avgE2EDuration = e2eRuns.length > 0
-  ? e2eRuns.reduce((s, r) => s + (r.total_duration_ms || 0), 0) / e2eRuns.length
-  : 0;
-const e2eTurns: number[] = [];
-for (const r of e2eRuns) {
-  const runTurns = r.tests.reduce((s, t) => s + (t.turns_used || 0), 0);
-  if (runTurns > 0) e2eTurns.push(runTurns);
+function groupBy<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const group = groups.get(key(item));
+    if (group) group.push(item); else groups.set(key(item), [item]);
+  }
+  return groups;
 }
-const avgE2ETurns = e2eTurns.length > 0
-  ? e2eTurns.reduce((a, b) => a + b, 0) / e2eTurns.length
-  : 0;
+
+// A run's reader: the models its tests ran under
+const runReader = (r: EvalResult) => scoreSeriesLabel([...new Set(r.tests.map(t => t.model).filter(Boolean))].sort().join(' + '), recordedJudges(r.tests).judge_model);
+const scorer = (t: EvalTestEntry) => scoreSeriesLabel(t.model, entryJudge(t));
 
 // Per-test efficiency stats (avg turns + duration across runs)
-const testEfficiency = new Map<string, { turns: number[]; durations: number[]; costs: number[] }>();
+const testEfficiency = new Map<string, { name: string; reader: string; turns: number[]; durations: number[]; costs: number[] }>();
 for (const r of e2eRuns) {
   for (const t of r.tests) {
-    if (!testEfficiency.has(t.name)) {
-      testEfficiency.set(t.name, { turns: [], durations: [], costs: [] });
+    const reader = scorer(t);
+    const key = `${t.name}\0${reader}`;
+    if (!testEfficiency.has(key)) {
+      testEfficiency.set(key, { name: t.name, reader, turns: [], durations: [], costs: [] });
     }
-    const stats = testEfficiency.get(t.name)!;
+    const stats = testEfficiency.get(key)!;
     if (t.turns_used !== undefined) stats.turns.push(t.turns_used);
     if (t.duration_ms > 0) stats.durations.push(t.duration_ms);
     if (t.cost_usd > 0) stats.costs.push(t.cost_usd);
@@ -63,20 +66,12 @@ for (const r of e2eRuns) {
 }
 
 // Detection rates from outcome evals
-const detectionRates: number[] = [];
-for (const r of e2eRuns) {
-  for (const t of r.tests) {
-    if (t.detection_rate !== undefined) {
-      detectionRates.push(t.detection_rate);
-    }
-  }
-}
-const avgDetection = detectionRates.length > 0
-  ? detectionRates.reduce((a, b) => a + b, 0) / detectionRates.length
-  : null;
+const detectionsByScorer = (runs: EvalResult[]) => groupBy(runs.flatMap(r => r.tests).filter(t => t.detection_rate !== undefined), scorer);
+const detections = detectionsByScorer(e2eRuns);
+const avgDetection = (tests: EvalTestEntry[]) => mean(tests.map(t => t.detection_rate!)).toFixed(1);
 
-// Flaky tests (passed in some runs, failed in others)
-const testResults = new Map<string, boolean[]>();
+// Flaky tests (passed in some runs, failed in others, under one reader and judge)
+const testResults = new Map<string, EvalTestEntry[]>();
 const manualAccepted: Array<{ name: string; approvedBy: string; approvalUrl: string }> = [];
 for (const r of results) {
   const final = new Map(r.tests.map(t => [t.name, t]));
@@ -91,37 +86,17 @@ for (const r of results) {
     const outcome = evalEntryOutcome(t);
     if (outcome === 'manual-review') continue;
     if (!testResults.has(key)) testResults.set(key, []);
-    testResults.get(key)!.push(outcome === 'passed');
+    testResults.get(key)!.push(t);
   }
 }
 const flakyTests: string[] = [];
-for (const [name, outcomes] of testResults) {
-  if (outcomes.length >= 2) {
-    const hasPass = outcomes.some(o => o);
-    const hasFail = outcomes.some(o => !o);
-    if (hasPass && hasFail) flakyTests.push(name);
-  }
+for (const [name, entries] of testResults) {
+  const failed = entries.filter(t => evalEntryOutcome(t) === 'failed');
+  if (entries.some(t => evalEntryOutcome(t) === 'passed' && failed.some(f => sameScoreSeries(t, f)))) flakyTests.push(name);
 }
 
 // Branch stats
-const branchStats = new Map<string, { runs: number; avgDetection: number; detections: number[] }>();
-for (const r of e2eRuns) {
-  if (!branchStats.has(r.branch)) {
-    branchStats.set(r.branch, { runs: 0, avgDetection: 0, detections: [] });
-  }
-  const stats = branchStats.get(r.branch)!;
-  stats.runs++;
-  for (const t of r.tests) {
-    if (t.detection_rate !== undefined) {
-      stats.detections.push(t.detection_rate);
-    }
-  }
-}
-for (const stats of branchStats.values()) {
-  stats.avgDetection = stats.detections.length > 0
-    ? stats.detections.reduce((a, b) => a + b, 0) / stats.detections.length
-    : 0;
-}
+const byBranch = groupBy(e2eRuns, r => r.branch);
 
 // Print summary
 console.log('');
@@ -133,16 +108,19 @@ if (manualAccepted.length) {
   console.log(`  Manual accepted:   ${manualAccepted.length} unscored provider refusal(s)`);
   for (const entry of manualAccepted) console.log(`    ${entry.name}: approved by ${entry.approvedBy} (${entry.approvalUrl})`);
 }
-console.log(`  Avg cost/e2e:      $${avgE2ECost.toFixed(2)}`);
-console.log(`  Avg cost/judge:    $${avgJudgeCost.toFixed(2)}`);
-if (avgE2EDuration > 0) {
-  console.log(`  Avg duration/e2e:  ${Math.round(avgE2EDuration / 1000)}s`);
+for (const [reader, runs] of groupBy(e2eRuns, runReader)) {
+  const turns = runs.map(r => r.tests.reduce((s, t) => s + (t.turns_used || 0), 0)).filter(n => n > 0);
+  const duration = mean(runs.map(r => r.total_duration_ms || 0));
+  console.log(`  ${reader} (${runs.length} e2e runs)`);
+  console.log(`  Avg cost/e2e:      $${mean(runs.map(r => r.total_cost_usd)).toFixed(2)}`);
+  if (duration > 0) console.log(`  Avg duration/e2e:  ${Math.round(duration / 1000)}s`);
+  if (turns.length > 0) console.log(`  Avg turns/e2e:     ${Math.round(mean(turns))}`);
 }
-if (avgE2ETurns > 0) {
-  console.log(`  Avg turns/e2e:     ${Math.round(avgE2ETurns)}`);
+for (const [reader, runs] of groupBy(judgeRuns, runReader)) {
+  console.log(`  Avg cost/judge:    $${mean(runs.map(r => r.total_cost_usd)).toFixed(2)} (${reader}, ${runs.length} runs)`);
 }
-if (avgDetection !== null) {
-  console.log(`  Avg detection:     ${avgDetection.toFixed(1)} bugs`);
+for (const [series, tests] of detections) {
+  console.log(`  Avg detection:     ${avgDetection(tests)} bugs (${series})`);
 }
 console.log('─'.repeat(70));
 
@@ -156,12 +134,14 @@ if (testEfficiency.size > 0 && e2eRuns.length >= 2) {
       const avgB = b[1].costs.reduce((s, c) => s + c, 0) / b[1].costs.length;
       return avgB - avgA;
     });
-  for (const [name, stats] of sorted) {
+  const readers = new Map([...groupBy(sorted, ([, s]) => s.name)].map(([name, series]) => [name, series.length]));
+  for (const [, stats] of sorted) {
+    const { name } = stats;
     const avgT = Math.round(stats.turns.reduce((a, b) => a + b, 0) / stats.turns.length);
     const avgD = Math.round(stats.durations.reduce((a, b) => a + b, 0) / stats.durations.length / 1000);
     const avgC = (stats.costs.reduce((a, b) => a + b, 0) / stats.costs.length).toFixed(2);
     const label = name.length > 30 ? name.slice(0, 27) + '...' : name.padEnd(30);
-    console.log(`    ${label}  $${avgC}  ${avgT}t  ${avgD}s  (${stats.turns.length} runs)`);
+    console.log(`    ${label}  $${avgC}  ${avgT}t  ${avgD}s  (${stats.turns.length} runs)${readers.get(name)! > 1 ? `  ${stats.reader}` : ''}`);
   }
   console.log('─'.repeat(70));
 }
@@ -174,12 +154,18 @@ if (flakyTests.length > 0) {
   console.log('─'.repeat(70));
 }
 
-if (branchStats.size > 0) {
+if (byBranch.size > 0) {
   console.log('  Branches:');
-  const sorted = [...branchStats.entries()].sort((a, b) => b[1].avgDetection - a[1].avgDetection);
-  for (const [branch, stats] of sorted) {
-    const det = stats.detections.length > 0 ? ` avg det: ${stats.avgDetection.toFixed(1)}` : '';
-    console.log(`    ${branch.padEnd(30)} ${stats.runs} runs${det}`);
+  for (const [branch, runs] of byBranch) console.log(`    ${branch.padEnd(30)} ${runs.length} runs`);
+  for (const series of detections.keys()) {
+    console.log(`  Detection by branch (${series}):`);
+    const rows = [...byBranch].flatMap(([branch, runs]) => {
+      const scores = detectionsByScorer(runs).get(series);
+      return scores ? [{ branch, value: avgDetection(scores) }] : [];
+    });
+    for (const { branch, value } of rows.sort((a, b) => Number(b.value) - Number(a.value))) {
+      console.log(`    ${branch.padEnd(30)} avg det: ${value}`);
+    }
   }
   console.log('─'.repeat(70));
 }

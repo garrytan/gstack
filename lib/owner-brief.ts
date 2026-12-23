@@ -15,7 +15,7 @@ import * as path from 'node:path';
 import { renderWhatChanged } from './autoplan-crossfire';
 import { gateCost, gateCostSentence, priorChoices } from './autoplan-gate-cost';
 import { droppedRequests, renderOwnerPage, wordKey } from './autoplan-owner-text';
-import { decisionId, PAGE_SIZE, renderGate, type GateList } from './gate-list';
+import { decisionId, DISCLOSURE_FIELDS, PAGE_SIZE, renderGate, type GateList } from './gate-list';
 import { readJsonl, renderUrgentBlock, type DecisionRow } from './headless-artifacts';
 import { expectedChoiceId, gateChoiceId } from './owner-brief-choice';
 import type { ResultCodeName } from './result-codes';
@@ -47,6 +47,7 @@ function rowFor(inputs: BriefInputs, id: string): DecisionRow | undefined {
 /** Plain words, counted from the artifacts; `summary` (a file the run or the parent wrote) replaces the generated sentence. */
 export function plainSummary(inputs: BriefInputs, summary?: string): string {
   if (summary?.trim()) return summary.trim().replace(/^#{1,6}[^\n]*\n+/, '').trim() || summary.trim();
+  const direct = inputs.gate.review !== undefined;
   const phases = inputs.run?.required_phases ?? Object.keys(inputs.run?.phases ?? {});
   const closed = phases.filter((p: string) => inputs.run?.phases?.[p]?.closed_at);
   const f = inputs.findings;
@@ -56,15 +57,21 @@ export function plainSummary(inputs: BriefInputs, summary?: string): string {
   const pending = approval.filter(i => (rowFor(inputs, i.id)?.status ?? 'pending') === 'pending').length;
   const cycle = inputs.timing?.total_s ?? inputs.timing?.cycle_s;
   return [
-    `${closed.length ? `${closed.length} review phase${closed.length === 1 ? '' : 's'} closed (${closed.join(', ')})` : `${phases.length} review phases`}; ${f.length} finding${f.length === 1 ? '' : 's'}${f.length ? ` (${accepted} accepted into the plan)` : ''}.`,
+    direct ? '' : `${closed.length ? `${closed.length} review phase${closed.length === 1 ? '' : 's'} closed (${closed.join(', ')})` : `${phases.length} review phases`}; ${f.length} finding${f.length === 1 ? '' : 's'}${f.length ? ` (${accepted} accepted into the plan)` : ''}.`,
     `${inputs.gate.items.length} decision${inputs.gate.items.length === 1 ? '' : 's'} below: ${auto} take their default if you do not answer; ${approval.length} need your answer (${pending} still pending).`,
     cycle ? `Whole cycle: ${Math.round(Number(cycle) / 60)} min.` : '',
   ].filter(Boolean).join(' ');
 }
 
+/** Who reviewed the plan, then the four things the owner sees before approving; empty for a run whose gate carries neither. */
+export function renderDisclosures(gate: GateList): string[] {
+  return [...(gate.review ? ['', '### Review', '', gate.review] : []), ...(gate.disclosures ? DISCLOSURE_FIELDS.flatMap(([key, title]) => ['', `### ${title}`, '', gate.disclosures![key].trim()]) : [])];
+}
+
 /** The gate list through B9's renderer, each item line annotated with its status from decisions.jsonl. */
 export function renderDecisions(inputs: BriefInputs, page = 1): string {
-  const rendered = renderGate(inputs.gate, page, PAGE_SIZE);
+  const { disclosures: _shown, review: _said, ...gate } = inputs.gate;
+  const rendered = renderGate(gate, page, PAGE_SIZE);
   return rendered.split('\n').map(line => {
     const m = /^(\d+)\. \[([a-z]*[0-9]+)\] /.exec(line);
     if (!m) return line;
@@ -111,7 +118,8 @@ export function renderBrief(inputs: BriefInputs, o: { page?: number; summary?: s
     '### Summary',
     '',
     plainSummary(inputs, o.summary),
-    ...(o.outDir && inputs.run ? ['', gateCostSentence(gateCost(o.outDir, inputs.gate, { phase_order: inputs.run.phase_order ?? [], outside_enabled: inputs.run.outside_enabled !== false, spend_cap_usd: inputs.run.spend_cap_usd ?? null, scope_flags: inputs.run.scope_flags, lean: inputs.run.lean, crossfire: inputs.run.crossfire }))] : []),
+    ...renderDisclosures(inputs.gate),
+    ...(o.outDir && inputs.run ? ['', gateCostSentence(gateCost(o.outDir, inputs.gate, { phase_order: inputs.run.phase_order ?? [], outside_enabled: inputs.run.outside_enabled !== false, spend_cap_usd: inputs.run.spend_cap_usd ?? null, scope_flags: inputs.run.scope_flags, lean: inputs.run.lean, direct: inputs.run.direct, crossfire: inputs.run.crossfire }))] : []),
     ...(inputs.gate.what_changed ? ['', renderWhatChanged(inputs.gate.what_changed)] : []),
     '',
     '### Decisions',
@@ -120,7 +128,7 @@ export function renderBrief(inputs: BriefInputs, o: { page?: number; summary?: s
     '',
     `Choice id: \`${choiceId}\`. A pasted reply that starts with \`${choiceId}:\` answers this gate; one that starts with another ask's id is refused.`,
     '',
-    `Full review: ${record}${recordNote}. Answer with \`gstack-autoplan answer --out <dir> --gate-rev ${inputs.gate.gate_rev} --reply "<rec | rec except d3b | d3b uc1a | as-is>" --by human\`.`,
+    `${inputs.gate.review ? 'Run record' : 'Full review'}: ${record}${recordNote}. Answer with \`gstack-autoplan answer --out <dir> --gate-rev ${inputs.gate.gate_rev} --reply "<rec | rec except d3b | d3b uc1a | as-is>" --by human\`.`,
     '',
   ].join('\n');
 }
