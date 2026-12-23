@@ -347,8 +347,8 @@ describe('a hold typed on one machine stops every machine', () => {
   }, 240_000);
 
   /** The PR with an open serious finding, a way to push a later commit that is ready to land, and what the three landing commands say about it. */
-  const laterCommits = (n: string) => {
-    const { fx, finding, other } = criticalElsewhere(n);
+  const laterCommits = (n: string, made: Pick<ReturnType<typeof criticalElsewhere>, 'fx' | 'finding' | 'other'> = criticalElsewhere(n)) => {
+    const { fx, finding, other } = made;
     const push = (files: Record<string, string>, message: string): string => {
       for (const [f, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(fx.repo.work, f)), { recursive: true }); fs.writeFileSync(path.join(fx.repo.work, f), text); }
       fx.repo.git('add', '-A'); fx.repo.git('commit', '-qm', message); fx.repo.git('push', '-q', 'origin', `HEAD:refs/heads/pr-${n}`);
@@ -366,6 +366,27 @@ describe('a hold typed on one machine stops every machine', () => {
     const refuses = (head: string) => { for (const r of steps(head)) expect([r.status, r.err.includes(finding)], r.err).toEqual([EXIT.refused, true]); };
     return { fx, finding, other, push, passes, refuses };
   };
+
+  for (const from of ['/gstack-ship', '/review'] as const) {
+    test(`a critical whose first ${from} row already says verified_closed stops all three commands until its owner rules on it`, () => {
+      const made = setup(), pin = openPr(made, '71'), finding = 'pr-71.txt:1:security';
+      made.repo.git('checkout', '-q', 'pr-71');
+      const { fx, other, push, passes, refuses } = laterCommits('71', { fx: made, finding, other: authorMachine(made, pin) });
+      const head = push({ 'notes.txt': 'x\n' }, 'notes'), tree = fx.repo.git('rev-parse', 'HEAD^{tree}'), at = '2026-12-22T12:00:00.000Z';
+      passes(head);
+      const closed = { fingerprint: finding, severity: 'CRITICAL', blocking: true, status: 'verified_closed', summary: 'customer data exposed', evidence: { revision_sha: head, reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'pr-71.txt:1', verification_receipt: 'read again' } };
+      const row = { skill: 'review', ...(from === '/gstack-ship' ? { via: 'ship', pass: 2, review_scope: 'frozen' } : {}), completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, findings: [closed] };
+      const log = readBranchRoundSummary(fx.repo.work, { ...process.env, ...fx.repo.env, ...other }, { base: 'main' })!.review_log, before = fs.readFileSync(log, 'utf8');
+      if (from === '/gstack-ship') {
+        const written = runBin(fx.repo, 'gstack-review-log', [JSON.stringify(row)], other);
+        expect([written.status === 0, written.err.includes('REVIEW_ANSWER_UNPROVEN'), fs.readFileSync(log, 'utf8') === before], written.err).toEqual([false, true, true]);
+      }
+      fs.appendFileSync(log, `${JSON.stringify({ ...row, commit: head.slice(0, 7), commit_full: head, tree, wtree: tree, timestamp: at, review_binding: { state: 'verified', started_at: at, start_wtree: tree, end_wtree: tree } })}\n`);
+      refuses(head);
+      expect(runBin(fx.repo, 'gstack-approvals', ['rule', '--finding', finding, '--head', head, '--reason', 'the owner accepts it', '--words', 'ship it', '--by', 'Test Owner', '--owner-ref', 'TEST-1:1'], other).status).toBe(0);
+      passes(head);
+    }, 240_000);
+  }
 
   for (const how of ['a recorded test', 'a ruling that names its test', 'both'] as const) {
     test(`a serious finding closed by ${how} opens again when a later commit takes the fix out`, () => {

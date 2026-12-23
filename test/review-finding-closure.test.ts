@@ -209,6 +209,18 @@ onPosix('an open blocking finding outlives its record moving', () => {
     }
   }, 180_000);
 
+  test('a critical whose first log row already says verified_closed is open, and one an earlier row raised is listed once', () => {
+    const only = branch();
+    only.review([]);
+    only.review([only.closed(critical)], { pass: 2, older: true });
+    expectRefused(only, PRIVACY);
+    const b = branch();
+    b.review([critical]);
+    b.commit('src/app.ts', `// moved\n${b.app('broken')}`);
+    b.review([b.closed({ ...critical, fingerprint: 'src/app.ts:4:privacy', line: 4 })], { pass: 2, older: '2026-12-23T04:00:00.000Z' });
+    expect(openIds(b)).toEqual([PRIVACY]);
+  }, 180_000);
+
   test('an unchanged findings file is read under today\'s rules when its row was counted under older ones, and a lost file with nothing open holds nothing', () => {
     const b = branch(), privacy = { ...note(PRIVACY, 'HIGH'), summary: 'The projection discloses a private field.' };
     b.review([privacy], { file: true });

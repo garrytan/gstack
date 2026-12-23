@@ -3668,7 +3668,7 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
     }) + '\n');
     // Owner rules shiftedOldFp at h1 before line 3 shifts down to line 4
     const ruleRes = runBin(repo, 'gstack-approvals', [
-      'rule', '--finding', shiftedOldFp, '--head', h1, '--reason', 'accepted style', '--words', 'ship style', '--by', 'Captain Fixture (FX-1)',
+      'rule', '--finding', shiftedOldFp, '--head', h1, '--reason', 'accepted style', '--can-be-undone', '--read-in-full', '--words', 'ship style', '--by', 'Captain Fixture (FX-1)',
     ]);
     expect(ruleRes.status, ruleRes.err).toBe(0);
     // Commit h2 shifts line 3 -> line 4 by inserting a line above and fixes app.ts:1:logic with a Review-Finding trailer
@@ -3712,7 +3712,7 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
       repo2.git('commit', '-qm', 'intro app');
       const sh1 = repo2.git('rev-parse', 'HEAD');
       expect(runBin(repo2, 'gstack-approvals', [
-        'rule', '--finding', shiftedOldFp, '--head', sh1, '--reason', 'accepted style', '--words', 'ship style', '--by', 'Captain Fixture (FX-1)',
+        'rule', '--finding', shiftedOldFp, '--head', sh1, '--reason', 'accepted style', '--can-be-undone', '--read-in-full', '--words', 'ship style', '--by', 'Captain Fixture (FX-1)',
       ]).status).toBe(0);
       fs.writeFileSync(path.join(repo2.work, 'app.ts'), '// header\nexport const a = 1;\nexport const b = 2;\nexport const c = 3;\n');
       repo2.git('add', 'app.ts');

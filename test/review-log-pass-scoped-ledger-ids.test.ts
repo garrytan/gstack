@@ -21,6 +21,7 @@ const fxs: ShipFx[] = [];
 afterEach(() => { while (fxs.length) fxs.pop()!.cleanup(); });
 
 const OWNER_REF = 'APPROVAL-1:2026-12-01T10:00:00Z';
+const UNDOABLE = ['--can-be-undone', '--read-in-full'];
 
 function writeLedgerPass(dir: string, readers: Array<[string, string]>, tree?: string): string {
   fs.mkdirSync(dir, { recursive: true });
@@ -436,7 +437,7 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     const tree1 = f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
 
     // Rule src/b.ts:20:skipped-transition at commit1, then insert 3 lines at the top of src/b.ts (shifting line 20 -> 23).
-    expect(run('gstack-approvals', ['rule', '--finding', 'src/b.ts:20:skipped-transition', '--head', commit1, '--reason', 'accepted design tradeoff', '--words', 'note', '--by', 'owner', '--owner-ref', OWNER_REF]).status).toBe(0);
+    expect(run('gstack-approvals', ['rule', '--finding', 'src/b.ts:20:skipped-transition', '--head', commit1, '--reason', 'accepted design tradeoff', ...UNDOABLE, '--words', 'note', '--by', 'owner', '--owner-ref', OWNER_REF]).status).toBe(0);
     f.write({ 'src/b.ts': ['// shifted 1', '// shifted 2', '// shifted 3', ...padLines(25, 'b1').split('\n')].join('\n') });
     f.git('add', '-A');
     f.git('commit', '-qm', 'insert header lines above ruled line');
@@ -492,8 +493,8 @@ describe('pass-scoped ledger_id CLI enforcement and end-to-end receipt agreement
     const commit1 = f.git('rev-parse', 'HEAD').stdout.trim();
     const tree1 = f.git('rev-parse', 'HEAD^{tree}').stdout.trim();
 
-    expect(run('gstack-approvals', ['rule', '--finding', 'src/a.ts:20:outside-voice', '--head', commit1, '--reason', 'accepted voice tradeoff', '--words', 'note', '--by', 'owner', '--owner-ref', OWNER_REF]).status).toBe(0);
-    expect(run('gstack-approvals', ['rule', '--finding', 'src/b.ts:20:skipped-transition', '--head', commit1, '--reason', 'accepted string-pass tradeoff', '--words', 'note', '--by', 'owner', '--owner-ref', OWNER_REF]).status).toBe(0);
+    expect(run('gstack-approvals', ['rule', '--finding', 'src/a.ts:20:outside-voice', '--head', commit1, '--reason', 'accepted voice tradeoff', ...UNDOABLE, '--words', 'note', '--by', 'owner', '--owner-ref', OWNER_REF]).status).toBe(0);
+    expect(run('gstack-approvals', ['rule', '--finding', 'src/b.ts:20:skipped-transition', '--head', commit1, '--reason', 'accepted string-pass tradeoff', ...UNDOABLE, '--words', 'note', '--by', 'owner', '--owner-ref', OWNER_REF]).status).toBe(0);
 
     // Shift both files down by 2 lines at commit2.
     f.write({

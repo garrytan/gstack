@@ -250,7 +250,7 @@ function commitOf(cwd: string, r: Row): string {
 }
 
 const UNLISTED = Symbol('unlisted');
-/** On the row that stands for findings a new log row calls verified_closed, whose own code nobody recorded. */
+/** On the row that stands for findings a log row calls verified_closed, whose own code nobody recorded. */
 const CLAIMED = Symbol('claimed');
 const unlistedIn = (f: Row): Unlisted | undefined => (f as { [UNLISTED]?: Unlisted })[UNLISTED];
 
@@ -340,7 +340,7 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
       if (text(f.ledger_id)) byLedger.set(text(f.ledger_id), key);
       const raised = holdsOpen(f, outsideDiff) || unsaidClose(f), byAuthor = !raised && awaitsConfirmation(f);
       // Two findings can carry one id, so the reviewer who answers it is shown what each of them said.
-      const said = text(f.summary) || text(f.title), before = held && !held.closures.length ? held.summary : '', summary = !before || said.includes(before) ? said : before.includes(said) ? before : `${before} Also reported there: ${said}`;
+      const said = text(f.summary) || text(f.title), before = held && !held.claimed && !held.closures.length ? held.summary : '', summary = !before || said.includes(before) ? said : before.includes(said) ? before : `${before} Also reported there: ${said}`;
       if (held?.byAuthor && byAuthor) held.summary = summary || held.summary;
       if (raised || ((!held || held.claimed) && byAuthor)) {
         const severity = held && isRank4Severity(held.severity) ? held.severity : text(f.severity) || 'unclassified';
@@ -360,6 +360,9 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
   }
   return [...open.values()];
 }
+
+/** A row's own word that a finding is fixed or verified closed, taken as its author's claim. */
+const asClaim = (f: Row): Row => ({ ...f, status: undefined, disposition: undefined, action: 'fixed' });
 
 /** `finding` raised at `from`, as the fingerprint of the same untouched line at `to`; itself when it did not move or has no line. */
 function movedTo(cwd: string, finding: string, from: string, to: string): string {
@@ -400,18 +403,29 @@ export function loggedAs(cwd: string, f: Row, rows: readonly Row[], head: string
   return key;
 }
 
+/** The blocking findings a row calls verified_closed when no earlier row holds them: the claim is all there is of such a finding, so it counts as open. */
+function closedOnFirstSight(cwd: string, rows: readonly Row[]): Row[] {
+  const seen = new Set<string>();
+  return rows.flatMap((r, i) => {
+    if ([READER_ANSWER, UNACCEPTED_ANSWER, FINDING_PROOF].includes(r.skill)) return [];
+    const listed = findingsOf(r), first = listed.filter(f => text(f.status).toLowerCase() === 'verified_closed' && awaitsConfirmation(asClaim(f)) && !seen.has(findingKey(f)) && !seen.has(loggedAs(cwd, f, rows.slice(0, i), text(r.commit_full).toLowerCase())));
+    for (const f of listed) if (holdsOpen(f, undefined) || unsaidClose(f) || awaitsConfirmation(f)) seen.add(findingKey(f));
+    return first.length ? [{ ...r, [CLAIMED]: true, findings: first.map(asClaim) }] : [];
+  });
+}
+
 /** `answered`: the ids of findings a reviewer's answer closed or a recorded test closed, as raised and as their untouched line reads now. */
 /** `tested`: the ids of `answered` that a recorded test closed. */
 export interface FindingClosure { open: UnprovenFinding[]; answered: Set<string>; tested: Set<string> }
 
 export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput): FindingClosure {
-  const claimed = (o.claimed ?? []).map(f => ({ ...f, status: undefined, disposition: undefined, action: 'fixed' }));
+  const claimed = (o.claimed ?? []).map(asClaim);
   const rows = readShipRows(cwd, env, o);
   for (const u of o.unlogged ?? []) {
     const later = rows.findIndex(r => rowStart(r) > rowStart(u));
     rows.splice(later < 0 ? rows.length : later, 0, u);
   }
-  const open = collectOpen([{ commit_full: o.head, tree: o.tree, [CLAIMED]: true, findings: claimed }, ...rows], makeLazyOutsideDiff(cwd, o.base, env, o.head));
+  const open = collectOpen([{ commit_full: o.head, tree: o.tree, [CLAIMED]: true, findings: claimed }, ...closedOnFirstSight(cwd, rows), ...rows], makeLazyOutsideDiff(cwd, o.base, env, o.head));
   const known = new Map<string, boolean>();
   const once = (key: string, read: () => boolean): boolean => { const had = known.get(key); if (had !== undefined) return had; const v = read(); known.set(key, v); return v; };
   const ok = (args: string[]) => once(args.join('\0'), () => spawnSync('git', args, { cwd, timeout: 30_000 }).status === 0);
@@ -453,6 +467,7 @@ export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput):
   const settled = new Set<string>(), byTest = new Set<string>();
   const left = open.filter(x => {
     if (x.committed && isAncestor(x.commit, o.baseRef)) return false;
+    if (x.claimed && open.some(y => !y.claimed && answers(y, { key: x.finding, row: { commit_full: x.commit } }))) return false;
     const settle = (test = false) => { for (const id of [x.finding, at(x, o.head), ...(x.loggedAs ? [x.loggedAs] : [])]) { settled.add(id); if (test) byTest.add(id); } return false; };
     const tested = (claim: ProofClaim): boolean => { const p = proofFor(x, claim); if (!heldTree(p)) return false; o.onTested?.(x.finding, x.summary, p as FindingProof); return true; };
     if (tested('fixed') || tested('not-a-bug')) return settle(true);

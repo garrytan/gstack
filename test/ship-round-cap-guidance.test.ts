@@ -492,6 +492,12 @@ describe('RULED_EDIT_REFUSED omits contradictory /gstack-ship restart advice', (
     expect(sh('git', ['add', '-A'], f.repo, env).status).toBe(0);
     expect(sh('git', ['commit', '-m', 'mutate ruled file'], f.repo, env).status).toBe(0);
 
+    const mutated = sh('git', ['rev-parse', 'HEAD'], f.repo, env).stdout.trim();
+    for (const id of ['src/auth.ts:1:r1-len', 'src/auth.ts:1:r2-f1']) {
+      const again = runBin('gstack-approvals', ['rule', '--finding', id, '--head', mutated, '--reason', 'accepted again', '--words', 'ship with note', '--by', 'Owner', '--owner-ref', 'DEMO-1:msg2'], f.repo, env);
+      expect(again.status, again.stderr).toBe(0);
+    }
+
     const fin = runBin('gstack-ship-release', [
       'finish', '--base', 'main',
       '--reviewed-tree', f.h2.tree,
