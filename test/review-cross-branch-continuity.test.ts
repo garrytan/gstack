@@ -26,8 +26,9 @@ import * as path from 'node:path';
 import { branchKey } from '../lib/approval-record';
 import { branchRoundsPath, checkOutsideRepoHoldsAndStops, evaluateDispatchGate, readBranchRoundSummary, recordBranchStop, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { EXIT } from '../lib/headless-artifacts';
-import { checkActiveConvergenceGuard } from '../lib/review-convergence-bridge';
-import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput } from '../lib/review-convergence-log';
+import { convergenceStatePath } from '../lib/review-convergence-approvals';
+import { checkSpendCeilings } from '../lib/review-convergence-bridge';
+import { collectMergedPredecessorAttempts } from '../lib/review-convergence-log';
 import {
   continuityPaths,
   evaluateTaskContinuity,
@@ -147,6 +148,12 @@ function makeFixture(branch = 'feat/auth-hardening'): ContinuityFixture {
   };
 
   return { bare, dir, state, env, git, run, runViaPath, commitFile, logReview, head, tree };
+}
+
+function writeConvergenceState(fx: ContinuityFixture, branch: string, state: Record<string, unknown>) {
+  const file = convergenceStatePath(fx.env, branchRoundsPath(fx.dir, fx.env).slug, branch);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(state) + '\n');
 }
 
 function countManifests(dir: string): number {
@@ -368,7 +375,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evBaseMoved?.decision.ship_allowed).toBe(false);
   }, 30_000);
 
-  test('Case 2b: changed work retains predecessor open CRITICAL blockers, ship_hold, stop_owner_hold, permanent stop lock, and convergence ceilings', () => {
+  test('Case 2b: changed work retains predecessor open CRITICAL blockers, ship_hold, stop_owner_hold, permanent stop lock, and carried spend', () => {
     const fx = makeFixture('feat/blocker-v1');
     fx.commitFile('src/auth.ts', 'export const check = (k: string) => k === "secret";\n', 'feat: insecure check');
     fx.logReview({
@@ -442,26 +449,17 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evStopped?.decision.review_action).toBe('blocked_by_hold');
     expect(evStopped?.reason).toContain('stop_retroactive_unlock_forbidden');
 
-    // Monotonic cost accumulation in convergence derivation (no subtraction math)
+    // The user's spending and time limits count the predecessor's cost and time on top of this branch's own
     const fxCost = makeFixture('feat/cost-v1');
     seedThreeCleanRounds(fxCost);
     expect(recordTaskSnapshot(fxCost.dir, fxCost.env, { taskId: 'TASK-204', base: 'main', reviewCostUsd: 90, implCostUsd: 25, elapsedWallSeconds: 1200 }).ok).toBe(true);
     fxCost.git('checkout', '-qb', 'feat/cost-v2');
     expect(recordTaskBranchTransition(fxCost.dir, fxCost.env, { taskId: 'TASK-204', fromBranch: 'feat/cost-v1', toBranch: 'feat/cost-v2', base: 'main' }).ok).toBe(true);
     const sumCost = readBranchRoundSummary(fxCost.dir, fxCost.env, { base: 'main' })!;
-    const locCost = branchRoundsPath(fxCost.dir, fxCost.env);
-    const derived = deriveAuthoritativeConvergenceInput(fxCost.dir, fxCost.env, {
-      summary: sumCost,
-      ledger: { branch: sumCost.branch, slug: sumCost.slug, rounds: sumCost.records, stops: sumCost.stops },
-      base: 'main',
-      persistedState: { lineage: { current_pr_review_cost_usd: 10, current_pr_implementation_cost_usd: 5, current_pr_elapsed_wall_seconds: 100 }, rounds: [{ round_review_cost_usd: 15, round_implementation_cost_usd: 5 }] },
-      priorStopLocked: false,
-    });
-    expect(derived.ok).toBe(true);
-    expect(derived.input?.lineage.current_pr_review_cost_usd).toBeGreaterThanOrEqual(105);
-    expect(derived.input?.lineage.current_pr_implementation_cost_usd).toBeGreaterThanOrEqual(30);
-    expect(derived.input?.lineage.current_pr_elapsed_wall_seconds).toBeGreaterThanOrEqual(1200);
-    expect(locCost.branch).toBe('feat/cost-v2');
+    writeConvergenceState(fxCost, 'feat/cost-v2', { lineage: { current_pr_review_cost_usd: 10, current_pr_implementation_cost_usd: 5, current_pr_elapsed_wall_seconds: 100 }, rounds: [{ round_review_cost_usd: 15, round_implementation_cost_usd: 5 }] });
+    expect(checkSpendCeilings({ ...fxCost.env, GSTACK_OBJECTIVE_MAX_COST_USD: '135' }, sumCost)).toContain('($135.00) reached ceiling');
+    expect(checkSpendCeilings({ ...fxCost.env, GSTACK_OBJECTIVE_MAX_COST_USD: '135.01' }, sumCost)).toBeNull();
+    expect(checkSpendCeilings({ ...fxCost.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '0.36' }, sumCost)).toStartWith('time limit reached:');
   }, 30_000);
 
   test('Case 3: unrelated branches, ambiguous/tampered lineage, lab isolation, and corrupt/oversize unrelated task files stay isolated with zero DOS', () => {
@@ -870,19 +868,13 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evLB.decision.review_action).toBe('full_review_required');
     expect(evLB.decision.ship_allowed).toBe(false);
 
-    // 7g: Predecessor lineage (predecessor_attempts, closed_root_cause_ids, prior_stopped_attempt_exists) carries deduplicated with ZERO double-counting
+    // 7g: Predecessor lineage (predecessor_attempts, closed_root_cause_ids) carries deduplicated with ZERO double-counting
     const fxPc = makeFixture('feat/predcost-v1');
     seedThreeCleanRounds(fxPc);
-    const pcSlug = branchRoundsPath(fxPc.dir, fxPc.env).slug;
-    const convFile = path.join(continuityPaths(fxPc.env, pcSlug).projectDir, 'review-convergence', path.basename(branchRoundsPath(fxPc.dir, fxPc.env, 'feat/predcost-v1').file));
-    fs.mkdirSync(path.dirname(convFile), { recursive: true });
-    fs.writeFileSync(convFile, JSON.stringify({
-      lineage: {
-        current_pr_review_cost_usd: 50, current_pr_implementation_cost_usd: 10, current_pr_elapsed_wall_seconds: 600,
-        prior_stopped_attempt_exists: true,
-        predecessor_attempts: [{ pr_ref: 'pr#102', rounds_used: 2, review_cost_usd: 40, implementation_cost_usd: 10, elapsed_wall_seconds: 1200, closed_root_cause_ids: ['rc-closed-1'], preserved_reproducers: ['repro-1'] }],
-      },
-    }));
+    const attempt = { pr_ref: 'pr#102', rounds_used: 2, review_cost_usd: 40, implementation_cost_usd: 10, elapsed_wall_seconds: 1200 };
+    const pcV1 = { lineage: { current_pr_review_cost_usd: 50, current_pr_implementation_cost_usd: 10, current_pr_elapsed_wall_seconds: 600, predecessor_attempts: [{ ...attempt, closed_root_cause_ids: ['rc-closed-1'] }] } };
+    const pcV2 = { lineage: { current_pr_review_cost_usd: 60, current_pr_implementation_cost_usd: 0, current_pr_elapsed_wall_seconds: 300, predecessor_attempts: [attempt] } };
+    writeConvergenceState(fxPc, 'feat/predcost-v1', pcV1);
     expect(recordTaskSnapshot(fxPc.dir, fxPc.env, { taskId: 'TASK-PC', base: 'main' }).ok).toBe(true);
     fxPc.git('checkout', '-qb', 'feat/predcost-v2');
     expect(recordTaskBranchTransition(fxPc.dir, fxPc.env, { taskId: 'TASK-PC', fromBranch: 'feat/predcost-v1', toBranch: 'feat/predcost-v2', base: 'main' }).ok).toBe(true);
@@ -890,26 +882,12 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evPc.carried_history?.costs.total_cost_usd).toBe(60);
     expect(evPc.carried_history?.costs.elapsed_wall_seconds).toBe(600);
     const sumPc = readBranchRoundSummary(fxPc.dir, fxPc.env, { base: 'main' })!;
-    const derPc = deriveAuthoritativeConvergenceInput(fxPc.dir, fxPc.env, {
-      summary: sumPc,
-      ledger: { branch: sumPc.branch, slug: sumPc.slug, rounds: sumPc.records, stops: sumPc.stops },
-      base: 'main',
-      persistedState: {
-        lineage: {
-          current_pr_review_cost_usd: 60, current_pr_implementation_cost_usd: 0, current_pr_elapsed_wall_seconds: 300,
-          predecessor_attempts: [{ pr_ref: 'pr#102', rounds_used: 2, review_cost_usd: 40, implementation_cost_usd: 10, elapsed_wall_seconds: 1200 }],
-        },
-      },
-      priorStopLocked: false,
-    });
-    expect(derPc.ok).toBe(true);
-    expect(derPc.input?.lineage.predecessor_attempts).toHaveLength(1);
-    expect(derPc.input?.lineage.predecessor_attempts[0]?.closed_root_cause_ids).toContain('rc-closed-1');
-    expect(derPc.input?.lineage.prior_stopped_attempt_exists).toBe(true);
-    const totalCostPc = (derPc.input?.lineage.current_pr_review_cost_usd ?? 0) + (derPc.input?.lineage.current_pr_implementation_cost_usd ?? 0) + (derPc.input?.lineage.predecessor_attempts ?? []).reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0);
-    const totalWallPc = (derPc.input?.lineage.current_pr_elapsed_wall_seconds ?? 0) + (derPc.input?.lineage.predecessor_attempts ?? []).reduce((a, p) => a + p.elapsed_wall_seconds, 0);
-    expect(totalCostPc).toBe(170);
-    expect(totalWallPc).toBe(2100);
+    writeConvergenceState(fxPc, 'feat/predcost-v2', pcV2);
+    expect(checkSpendCeilings({ ...fxPc.env, GSTACK_OBJECTIVE_MAX_COST_USD: '170' }, sumPc)).toContain('($170.00) reached ceiling');
+    expect(checkSpendCeilings({ ...fxPc.env, GSTACK_OBJECTIVE_MAX_COST_USD: '170.01' }, sumPc)).toBeNull();
+    expect(checkSpendCeilings({ ...fxPc.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '0.583' }, sumPc)).toContain('(2100s) reached ceiling');
+    const mergedPc = collectMergedPredecessorAttempts([pcV1, pcV2], new Date().toISOString(), true);
+    expect(mergedPc.ok && mergedPc.preds.map(p => p.closed_root_cause_ids)).toEqual([['rc-closed-1']]);
 
     // 7h: Pass 1 clean followed by Pass 2 stopped + clean pass-2 voice MUST NOT certify reuse
     const fxP2S = makeFixture('feat/p2-stopped-v1');
@@ -959,29 +937,6 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       expect(mergedDup.preds.reduce((a, p) => a + p.review_cost_usd, 0)).toBe(160);
     }
 
-    // 7l: Predecessor claimed_cumulative_* and supersedes_ref do NOT leak into successor lineage
-    const fxLn = makeFixture('feat/lin-leak-v1');
-    seedThreeCleanRounds(fxLn);
-    const lnSlug = branchRoundsPath(fxLn.dir, fxLn.env).slug;
-    const lnConv = path.join(continuityPaths(fxLn.env, lnSlug).projectDir, 'review-convergence', path.basename(branchRoundsPath(fxLn.dir, fxLn.env, 'feat/lin-leak-v1').file));
-    fs.mkdirSync(path.dirname(lnConv), { recursive: true });
-    fs.writeFileSync(lnConv, JSON.stringify({
-      lineage: { current_pr_review_cost_usd: 10, claimed_cumulative_cost_usd: 10, claimed_cumulative_rounds: 1, supersedes_ref: '#4000', material_redesign_declared: true },
-    }));
-    expect(recordTaskSnapshot(fxLn.dir, fxLn.env, { taskId: 'TASK-LN', base: 'main' }).ok).toBe(true);
-    fxLn.git('checkout', '-qb', 'feat/lin-leak-v2');
-    expect(recordTaskBranchTransition(fxLn.dir, fxLn.env, { taskId: 'TASK-LN', fromBranch: 'feat/lin-leak-v1', toBranch: 'feat/lin-leak-v2', base: 'main' }).ok).toBe(true);
-    const sumLn = readBranchRoundSummary(fxLn.dir, fxLn.env, { base: 'main' })!;
-    const derLn = deriveAuthoritativeConvergenceInput(fxLn.dir, fxLn.env, {
-      summary: sumLn, ledger: { branch: sumLn.branch, slug: sumLn.slug, rounds: sumLn.records, stops: sumLn.stops }, base: 'main',
-      persistedState: { lineage: { current_pr_review_cost_usd: 50, claimed_cumulative_cost_usd: 60 } }, priorStopLocked: false,
-    });
-    expect(derLn.ok).toBe(true);
-    expect(derLn.input?.lineage.claimed_cumulative_cost_usd).toBe(60);
-    expect(derLn.input?.lineage.claimed_cumulative_rounds).toBeUndefined();
-    expect(derLn.input?.lineage.supersedes_ref).toBeNull();
-    expect(derLn.input?.lineage.material_redesign_declared).toBe(false);
-
     // 7m: Mismatched --task on origin branch NEVER loads itself as carried predecessor
     const fxOr = makeFixture('feat/origin-self-v1');
     fxOr.commitFile('src/or.ts', 'export const orv = 1;\n', 'feat: or');
@@ -993,7 +948,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
 
   }, 120_000);
 
-  test('Case 8: tamper-before-claim, rejected ship holds, rollback carry, outside-repo digests, symlink ancestors, and lab merges', async () => {
+  test('Case 8: tamper-before-claim, rejected ship holds, unreadable saved state carry, outside-repo digests, symlink ancestors, and lab merges', async () => {
     // 7n: Passing wrong --task MUST NOT bypass tamper holds when task record or predecessor artifacts are corrupted/deleted
     const fxTm = makeFixture('feat/tamper-claim-v1');
     fxTm.commitFile('src/tm.ts', 'export const tm = 1;\n', 'feat: tm');
@@ -1038,7 +993,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(sumRhBlocked.task_continuity?.decision.ship_allowed).toBe(false);
     const gateRhBlocked = evaluateDispatchGate(fxRh.dir, fxRh.env, { kind: 'plan', nextStep: 'done', base: 'main' })!;
     expect(gateRhBlocked.allowed).toBe(false);
-    expect(gateRhBlocked.liveShipHoldRefusal).toBe(true);
+    expect(gateRhBlocked.liveRefusal).toBe(true);
     // Later human approval on feat/rej-hold-v2 clears the carried hold cleanly
     const rhKey2 = branchKey('feat/rej-hold-v2');
     const clearRow = {
@@ -1052,16 +1007,12 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const gateRhCleared = evaluateDispatchGate(fxRh.dir, fxRh.env, { kind: 'plan', nextStep: 'done', base: 'main' })!;
     expect(gateRhCleared.allowed).toBe(true);
 
-    // 7q: Predecessor persisted rollback_state.active=true MUST block verified_unchanged continuity, dispatch, and unresolvedCapStopAt
+    // 7q: Unreadable predecessor saved state MUST block verified_unchanged continuity, dispatch, and unresolvedCapStopAt
     const fxRb = makeFixture('feat/rb-v1');
     fxRb.commitFile('src/rb.ts', 'export const rb = 1;\n', 'feat: rb');
     seedThreeCleanRounds(fxRb, true);
     const rbSlug = branchRoundsPath(fxRb.dir, fxRb.env).slug;
-    const rbConvDir = path.join(fxRb.env.GSTACK_STATE_ROOT!, 'projects', rbSlug, 'review-convergence');
-    fs.mkdirSync(rbConvDir, { recursive: true });
-    fs.writeFileSync(path.join(rbConvDir, `${branchKey('feat/rb-v1')}.json`), JSON.stringify({
-      schema_version: '2.0.0', pilot_config: { rollback_state: { active: true, reason: 'manual_rollback', activated_at: '2026-12-18T01:00:00Z' } },
-    }) + '\n');
+    writeConvergenceState(fxRb, 'feat/rb-v1', { pilot_config: 'not an object' });
     expect(recordTaskSnapshot(fxRb.dir, fxRb.env, { taskId: 'TASK-RB', base: 'main' }).ok).toBe(true);
     fxRb.git('checkout', '-qb', 'feat/rb-v2');
     expect(recordTaskBranchTransition(fxRb.dir, fxRb.env, { taskId: 'TASK-RB', fromBranch: 'feat/rb-v1', toBranch: 'feat/rb-v2', base: 'main' }).ok).toBe(true);
@@ -1084,8 +1035,8 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     fs.mkdirSync(path.dirname(capLoc.file), { recursive: true });
     const capLed = fs.existsSync(capLoc.file) ? JSON.parse(fs.readFileSync(capLoc.file, 'utf8')) : { v: 1, branch: 'feat/cap-v1', slug: capLoc.slug, rounds: [], stops: [] };
     capLed.stops = [...(capLed.stops ?? []), {
-      at: '2026-12-18T02:00:00Z', head: fxCap.head(), tree: fxCap.tree(), rounds: 3, cap: 2,
-      reason: 'PR_ROUND_CAP: reached the 2-round review cap (3/2)', unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal',
+      at: '2026-12-18T02:00:00Z', head: fxCap.head(), tree: fxCap.tree(), rounds: 3,
+      reason: 'convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)', unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal',
     }];
     fs.writeFileSync(capLoc.file, JSON.stringify(capLed, null, 2) + '\n');
     expect(recordTaskSnapshot(fxCap.dir, fxCap.env, { taskId: 'TASK-CAP', base: 'main' }).ok).toBe(true);
@@ -1093,7 +1044,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(recordTaskBranchTransition(fxCap.dir, fxCap.env, { taskId: 'TASK-CAP', fromBranch: 'feat/cap-v1', toBranch: 'feat/cap-v2', base: 'main' }).ok).toBe(true);
     expect(unresolvedCapStopAt(fxCap.dir, fxCap.env, { head: fxCap.head(), tree: fxCap.tree(), base: 'main' }).blocked).toBe(true);
 
-    // 7s: Outside-repo checkOutsideRepoHoldsAndStops MUST enforce task ship_hold, origin tamper, and predecessor rollback/hard stops
+    // 7s: Outside-repo checkOutsideRepoHoldsAndStops MUST enforce task ship_hold, origin tamper, and predecessor unreadable state/hard stops
     const outsideTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-outside-cont-'));
     try {
       const rbOut = checkOutsideRepoHoldsAndStops(outsideTmp, { ...fxRb.env, GSTACK_PROJECT_SLUG: rbSlug }, { branch: 'feat/rb-v2', head: fxRb.head(), tree: fxRb.tree() });
@@ -1109,16 +1060,6 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     } finally {
       fs.rmSync(outsideTmp, { recursive: true, force: true });
     }
-
-    // 7t: Verified unchanged rename with carried voices covered MUST NOT dispatch duplicate paid Step-11 voices at cap (fixed2)
-    const fxVd = makeFixture('feat/vd-v1');
-    fxVd.commitFile('src/vd.ts', 'export const vd = 1;\n', 'feat: vd');
-    seedThreeCleanRounds(fxVd, true);
-    expect(recordTaskSnapshot(fxVd.dir, fxVd.env, { taskId: 'TASK-VD', base: 'main' }).ok).toBe(true);
-    fxVd.git('checkout', '-qb', 'feat/vd-v2');
-    expect(recordTaskBranchTransition(fxVd.dir, fxVd.env, { taskId: 'TASK-VD', fromBranch: 'feat/vd-v1', toBranch: 'feat/vd-v2', base: 'main' }).ok).toBe(true);
-    const vdGate = evaluateDispatchGate(fxVd.dir, { ...fxVd.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' }, { kind: 'pass', voicesOnly: true, nextStep: 'voices', base: 'main' })!;
-    expect(vdGate.allowed).toBe(false);
 
     // 7u: Outside-repo continuity MUST fail closed when predecessor approvals/ledger are deleted or modified after transition
     const fxDel = makeFixture('feat/del-v1');
@@ -1188,9 +1129,9 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     }
 
     // 7y: CLI rejects empty ('') or missing trailing numeric cost flags with exit code 2
-    const emptyCost = fxVd.run('gstack-review-continuity', ['snapshot', '--task', 'TASK-VD', '--review-cost', '']);
+    const emptyCost = fxDel.run('gstack-review-continuity', ['snapshot', '--task', 'TASK-DEL', '--review-cost', '']);
     expect(emptyCost.status).toBe(2);
-    const missingCost = fxVd.run('gstack-review-continuity', ['snapshot', '--task', 'TASK-VD', '--review-cost']);
+    const missingCost = fxDel.run('gstack-review-continuity', ['snapshot', '--task', 'TASK-DEL', '--review-cost']);
     expect(missingCost.status).toBe(2);
 
     // 7z1: Corrupt predecessor ledger fails closed without throwing (both rejected on fresh snapshot and handled cleanly on post-transition corruption)
@@ -1253,7 +1194,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
   }, 120_000);
 
   test('Case 9: local persisted locks, governance digest-first, listCost carry, postReview done, same-tree amend blockers, and no reader for a gate path the carried review covers', () => {
-    // 8a: Local rev.branch persisted rollback / prior_r171_stop_locked MUST block verified_unchanged continuity, evaluateDispatchGate(done), and unresolvedCapStopAt
+    // 8a: Local rev.branch persisted prior_r171_stop_locked MUST block verified_unchanged continuity, evaluateDispatchGate(done), and unresolvedCapStopAt
     const fxLocRb = makeFixture('feat/loc-rb-v1');
     fxLocRb.commitFile('src/lrb.ts', 'export const l = 1;\n', 'feat: l');
     seedThreeCleanRounds(fxLocRb, true);
@@ -1298,45 +1239,29 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evCorLab.active_holds.blocking_dispatch).toBe(true);
     expect(inspectBoundContinuityOutsideRepo(labTchEnv, tchSlug, 'feat/tch-v1').error).toBeTruthy();
 
-    // 8d: Predecessor objective_list_cost_usd sums with successor spend against max_cumulative_cost_usd & $1,000 list-USD advisory without double-counting predCost
+    // 8d: Predecessor objective_list_cost_usd sums with successor spend against max_cumulative_cost_usd without double-counting predCost
     const fxList = makeFixture('feat/list-cost-v1');
     fxList.commitFile('src/lc.ts', 'export const lc = 1;\n', 'feat: lc');
     seedThreeCleanRounds(fxList, true);
-    const lcSlug = branchRoundsPath(fxList.dir, fxList.env).slug;
-    const lcConvDir = path.join(fxList.env.GSTACK_STATE_ROOT!, 'projects', lcSlug, 'review-convergence');
-    fs.mkdirSync(lcConvDir, { recursive: true });
-    fs.writeFileSync(path.join(lcConvDir, `${branchKey('feat/list-cost-v1')}.json`), JSON.stringify({
-      schema_version: '2.0.0',
+    writeConvergenceState(fxList, 'feat/list-cost-v1', {
       pilot_config: { max_cumulative_cost_usd: 100 },
       lineage: {
         objective_list_cost_usd: 70,
         predecessor_attempts: [{ pr_ref: 'pr#50', rounds_used: 1, review_cost_usd: 20, implementation_cost_usd: 0, elapsed_wall_seconds: 120 }],
       },
-    }) + '\n');
+    });
     expect(recordTaskSnapshot(fxList.dir, fxList.env, { taskId: 'TASK-LC', base: 'main' }).ok).toBe(true);
     fxList.git('checkout', '-qb', 'feat/list-cost-v2');
     expect(recordTaskBranchTransition(fxList.dir, fxList.env, { taskId: 'TASK-LC', fromBranch: 'feat/list-cost-v1', toBranch: 'feat/list-cost-v2', base: 'main' }).ok).toBe(true);
     const evLc = evaluateTaskContinuity(fxList.dir, fxList.env, { base: 'main' })!;
     expect(evLc.carried_history?.costs.review_cost_usd).toBe(50);
     const sumLc = readBranchRoundSummary(fxList.dir, fxList.env, { base: 'main' })!;
-    const derLc = deriveAuthoritativeConvergenceInput(fxList.dir, fxList.env, {
-      summary: sumLc,
-      ledger: { branch: sumLc.branch, slug: sumLc.slug, rounds: sumLc.records, stops: sumLc.stops },
-      base: 'main',
-      persistedState: { lineage: { current_pr_review_cost_usd: 40, current_pr_implementation_cost_usd: 0 } },
-      priorStopLocked: false,
-    });
-    expect(derLc.ok).toBe(true);
-    expect(derLc.input?.lineage.objective_list_cost_usd).toBe(110);
-    const lcV2Conv = path.join(lcConvDir, `${branchKey('feat/list-cost-v2')}.json`);
-    fs.writeFileSync(lcV2Conv, JSON.stringify({ schema_version: '2.0.0', lineage: { current_pr_review_cost_usd: 40 } }) + '\n');
-    const gLcBlock = checkActiveConvergenceGuard(fxList.dir, fxList.env, { summary: sumLc, effectiveRound: 3, cleanUnchangedTree: true });
-    expect(gLcBlock.allowed).toBe(false);
-    expect(gLcBlock.reason).toContain('$110.00');
-    fs.writeFileSync(lcV2Conv, JSON.stringify({ schema_version: '2.0.0', lineage: { current_pr_review_cost_usd: 10 } }) + '\n');
-    expect(checkActiveConvergenceGuard(fxList.dir, fxList.env, { summary: sumLc, effectiveRound: 3, cleanUnchangedTree: true }).allowed).toBe(true);
+    writeConvergenceState(fxList, 'feat/list-cost-v2', { lineage: { current_pr_review_cost_usd: 40 } });
+    expect(checkSpendCeilings(fxList.env, sumLc)).toContain('($110.00) reached ceiling ($100.00)');
+    writeConvergenceState(fxList, 'feat/list-cost-v2', { lineage: { current_pr_review_cost_usd: 10 } });
+    expect(checkSpendCeilings(fxList.env, sumLc)).toBeNull();
 
-    // 8e: postReview=true with nextStep='done' MUST allow ruled post-review plans at cap AND block persisted prior_r171_stop_locked below cap
+    // 8e: postReview=true with nextStep='done' MUST allow a finished post-review plan AND block persisted prior_r171_stop_locked
     const fxPrDone = makeFixture('feat/pr-done');
     fxPrDone.commitFile('src/pd.ts', 'export const pd = 1;\n', 'feat: pd');
     fxPrDone.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
@@ -1349,9 +1274,9 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evaluateDispatchGate(fxPrDone.dir, fxPrDone.env, { kind: 'plan', nextStep: 'done', postReview: true, base: 'main' })!.allowed).toBe(false);
     fs.unlinkSync(path.join(pdConvDir, `${branchKey('feat/pr-done')}.json`));
     fxPrDone.logReview({ pass: 2, status: 'clean', converged: true, findings: [] });
-    const gPrAtCap = evaluateDispatchGate(fxPrDone.dir, fxPrDone.env, { kind: 'plan', nextStep: 'done', postReview: true, base: 'main' })!;
-    expect(gPrAtCap.allowed).toBe(true);
-    expect(gPrAtCap.mode).toBe('non-round');
+    const gPrDone = evaluateDispatchGate(fxPrDone.dir, fxPrDone.env, { kind: 'plan', nextStep: 'done', postReview: true, base: 'main' })!;
+    expect(gPrDone.allowed).toBe(true);
+    expect(gPrDone.mode).toBe('non-round');
 
     // 8f: Same-tree commit amend (H1 -> H2) on verified_unchanged successor MUST NOT bypass local Step-11 voice blockers or stopped/unlocated/empty-issues rows
     const fxAm = makeFixture('feat/amend-voice-v1');
@@ -1384,7 +1309,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(sumAm2.task_continuity?.active_holds.blocking_ship).toBe(true);
     expect(unresolvedCapStopAt(fxAm2.dir, fxAm2.env, { head: fxAm2.head(), tree: fxAm2.tree(), base: 'main' }).blocked).toBe(true);
 
-    // 8g: Non-tamper claimed_task_mismatch (--task WRONG) MUST NOT bypass local prior_r171_stop_locked / rollback on bound successor
+    // 8g: Non-tamper claimed_task_mismatch (--task WRONG) MUST NOT bypass local prior_r171_stop_locked on bound successor
     const fxMis = makeFixture('feat/mis-lock-v1');
     fxMis.commitFile('src/ml.ts', 'export const ml = 1;\n', 'feat: ml');
     fxMis.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });

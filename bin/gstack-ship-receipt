@@ -39,7 +39,6 @@ import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
 import { gitPath } from '../lib/git-path';
 import { checkOutsideRepoHoldsAndStops, earlierReceiptReviewsMissing, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, openFindingsOf, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, reviewRecordIds, reviewRecordsProblem, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
-import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineWrittenStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTypedStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { countRunLocalVoicesForWrite, findingId, isSupersededCapRefusal, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
@@ -126,7 +125,7 @@ const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block 
                                       R51 per pull request (docs/review-policy.md#rounds-per-pull-request): sums the review rounds
                                       the receipt and its runs block record across every head and /ship run, and prints
                                       PR_REVIEW_HISTORY:, PR_REVIEW_FLAGS: (what Step 9 passes to every gstack-review-plan call) and
-                                      PR_REVIEW_ROUTE: first|final|read-only (why); a PR body gh cannot read prints source=unavailable
+                                      PR_REVIEW_ROUTE: first|final (why); a PR body gh cannot read prints source=unavailable
                                       with its cause and fix on stderr (exit 1), and the plan then counts as it did before
   stub --pr <n> | --body <file> --run <id> [--head <sha>] [--review-loop <json|@file>] [--void]
                                       Step 9: record this /ship run's rounds so far in the runs block before its receipt exists, so a
@@ -439,7 +438,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       return EXIT.refused;
     }
   }
-  if (flag(rest, '--review-loop-exception') !== undefined) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'REVIEW_LOOP_EXCEPTION_INVALID', '--review-loop-exception was removed with fix-check grants (GST-3562 part 4): an open finding at the round cap ships only as a Ruled note the lane\'s Captain records with gstack-approvals rule; nothing written') + '\n'); return EXIT.usage; }
+  if (flag(rest, '--review-loop-exception') !== undefined) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'REVIEW_LOOP_EXCEPTION_INVALID', '--review-loop-exception was removed with fix-check grants (GST-3562 part 4): an open finding ships only as a Ruled note the lane\'s Captain records with gstack-approvals rule; nothing written') + '\n'); return EXIT.usage; }
   const leaked = securityFingerprints(bodyText);
   if (leaked.length) { process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${bodyFile} names security finding ${leaked.join(', ')}: a PR body is public, so a security finding appears only as the redacted line gstack-approvals rulings, dispositions or gstack-review-scope render prints, and its location and reason stay in the private record (crew/docs/troubleshooting.md#security-finding-in-body); nothing written`) + '\n'); return EXIT.fail; }
   const ruledNotes = repoRuledNotes(readRuledNotes(repoRoot), repoRoot, process.env, flag(rest, '--repo'));
@@ -2152,7 +2151,7 @@ function cmdHistory(rest: string[], json: boolean): number {
   const prExt = branchSummary ? prExternalPriorRounds(read.body, { localRecords: [...fixRecords, ...roStep9], isAncestor: repoRoot ? (a, d) => /^[0-9a-f]{40,64}$/i.test(a) && /^[0-9a-f]{40,64}$/i.test(d) && ancestorIn(repoRoot)(a, d) : undefined, env: process.env }) : null;
   const rawNonRoR = Math.max(0, rawH.rounds - (prExt?.matchedReadOnlyRounds ?? 0));
   const rawNonRoF = Math.max(0, rawH.full - (prExt?.matchedReadOnlyFull ?? 0));
-  const selfHealed = Boolean(prExt?.selfStubDeducted && fixRecords.length < (branchSummary?.cap ?? 2));
+  const selfHealed = Boolean(prExt?.selfStubDeducted);
   const effBranchRounds = branchSummary ? (selfHealed ? fixRecords.length + (prExt?.unmatchedRounds ?? 0) : branchSummary.rounds) : 0;
   const effBranchFull = branchSummary ? (selfHealed ? fixRecords.filter(r => r.round_kind === 'full').length + (prExt?.unmatchedFull ?? 0) : branchSummary.full) : 0;
   const mergedRounds = branchSummary ? Math.max(rawNonRoR, effBranchRounds, fixRecords.length + (prExt?.unmatchedRounds ?? 0)) : rawH.rounds;
@@ -2283,8 +2282,8 @@ function cmdStop(rest: string[]): number {
     }
     explicitStopReason = fromRecordedRefusal({ source: 'stop', reason: trimmedVal }, preStopAuthStops).reason;
   }
-  const branchPermStop = preStopAuthStops.findLast(s => s.soft_stop_refusal !== true && isStopPermanentWithLedger(s, preStopAuthStops, preStopAuthRecords));
-  const bodyPermStop = read?.ok ? receiptRuns(read.body).findLast(r => isAuthoritativeForChannel(r, process.env) && isReceiptStopPermanentWithLedger(r, preStopBranch ? preStopAuthStops : undefined, preStopBranch ? preStopAuthRecords : undefined)) : undefined;
+  const branchPermStop = preStopAuthStops.findLast(s => s.soft_stop_refusal !== true && isStopPermanentWithLedger(s, preStopAuthStops));
+  const bodyPermStop = read?.ok ? receiptRuns(read.body).findLast(r => isAuthoritativeForChannel(r, process.env) && isReceiptStopPermanentWithLedger(r, preStopBranch ? preStopAuthStops : undefined)) : undefined;
   const externalStopLocked = Boolean(preStopBranch?.external_prior_stop_locked);
   const externalHardStopLocked = externalStopLocked && preStopBranch?.external_prior_hard_stop_locked !== false;
   const hasBranchPermStop = Boolean(branchPermStop || bodyPermStop || externalStopLocked);
@@ -2294,7 +2293,7 @@ function cmdStop(rest: string[]): number {
     || (externalHardStopLocked
       ? 'prior PR stop lock prohibits further review rounds (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)'
       : externalStopLocked
-        ? 'PR_ROUND_CAP'
+        ? 'REVIEW_STOPPED'
         : undefined);
   const curHead = preStopBranch?.revision.head;
   const curTree = preStopBranch?.revision.tree;
@@ -2324,11 +2323,6 @@ function cmdStop(rest: string[]): number {
     ),
   );
   const latestIsAttemptScoped = Boolean(latestStopAtRev && isAttemptScopedStopReason(latestStopAtRev.reason));
-  const stopCapMode = resolveReviewCapMode(process.env);
-  const reversibleModeReason = !hasBranchPermStop && !latestIsPreservedMachineLocal && (!latestStopAtRev || latestIsRev)
-    && stopCapMode.mode === 'fixed2' && stopCapMode.source !== 'default' && stopCapMode.resolved !== 'invalid_fail_closed'
-    ? (stopCapMode.rollbackActive ? 'convergence rollback is active; enforcing hard 2-round review cap' : `review_cap_mode=fixed2 (${stopCapMode.source}); enforcing hard 2-round review cap`)
-    : undefined;
   const isMachineRefusalReason = isMachineWrittenStopReason(explicitStopReason);
   const explicitIsHuman = Boolean(explicitStopReason && !isMachineRefusalReason);
   const explicitCanApply = Boolean(
@@ -2357,7 +2351,7 @@ function cmdStop(rest: string[]): number {
     : (preservedMachineLocalStop?.reason
       ?? activeHoldReason
       ?? latestNonPermMachineReason
-      ?? (latestIsRev || latestIsAttemptScoped ? latestStopAtRev!.reason : reversibleModeReason));
+      ?? (latestIsRev || latestIsAttemptScoped ? latestStopAtRev!.reason : undefined));
   const rawStopMarkerReason = explicitCanApply
     ? explicitStopReason
     : (inheritedMachineReason ? sanitizeStopReason(fromRecordedRefusal({ source: 'stop', reason: inheritedMachineReason }, preStopAuthStops).reason) : undefined);
@@ -2370,8 +2364,6 @@ function cmdStop(rest: string[]): number {
       || (latestStopAtRev.source === 'cap-refusal' && latestStopAtRev.transient_refusal !== true && isReversibleTwoRoundCapReason(latestStopAtRev.reason))
     ),
   );
-  const hasVerifiedActiveFixed2Mode =
-    stopCapMode.mode === 'fixed2' && stopCapMode.source !== 'default' && stopCapMode.resolved !== 'invalid_fail_closed';
   if (
     explicitCanApply
     && explicitStopReason
@@ -2382,22 +2374,10 @@ function cmdStop(rest: string[]): number {
     process.stderr.write('gstack-ship-receipt stop: --reason claims an active rejected shipping authorization hold, but no active rejected shipping hold exists on this branch; nothing recorded\n');
     return EXIT.refused;
   }
-  if (
-    explicitCanApply
-    && explicitStopReason
-    && !explicitIsHuman
-    && !hasBranchPermStop
-    && isReversibleTwoRoundCapReason(explicitStopReason)
-    && !hasVerifiedLocalReversibleCap
-    && !hasVerifiedActiveFixed2Mode
-  ) {
-    process.stderr.write('gstack-ship-receipt stop: --reason claims a reversible 2-round cap/rollback opt-out, but fixed2/rollback mode is not active and no local reversible cap refusal exists at this revision; nothing recorded\n');
-    return EXIT.refused;
-  }
   const isReversibleOptOutStop = !hasBranchPermStop
     && !isExplicitHumanStop
     && Boolean(rawStopMarkerReason && isReversibleTwoRoundCapReason(rawStopMarkerReason))
-    && (hasVerifiedLocalReversibleCap || hasVerifiedActiveFixed2Mode);
+    && hasVerifiedLocalReversibleCap;
   const inheritedTransientRefusal = !explicitCanApply && !latestIsPreservedMachineLocal && Boolean(latestStopAtRev?.transient_refusal === true);
   const isTransientRefusalStop = !hasBranchPermStop
     && !isExplicitHumanStop
@@ -2448,7 +2428,7 @@ function cmdStop(rest: string[]): number {
   }
   const stopPersisted = recordBranchStop(repoRoot, process.env, {
     run, head: found.head, tree: found.tree, passes: runLocalStopRounds, at: stopAt,
-    unresolvedBlockers: stopOpen, reason: stopMarkerReason ?? 'PR_ROUND_CAP',
+    unresolvedBlockers: stopOpen, reason: stopMarkerReason ?? 'REVIEW_STOPPED',
     ...(isReversibleOptOutStop ? { reversibleOptOut: true } : {}),
     ...(isTransientRefusalStop ? { transientRefusal: true } : {}),
     ...(isExplicitHumanStop ? { explicitHumanStop: true } : {}),
@@ -2459,11 +2439,11 @@ function cmdStop(rest: string[]): number {
   }
   const branchAfterStop = stopPersisted.summary;
   const unlocatedActive = stopUnlocated || Boolean(branchAfterStop?.unlocated_blocking);
-  const extraEscalation = branchAfterStop && (branchAfterStop.rounds >= branchAfterStop.cap || branchAfterStop.unresolved_blockers.length > 0 || unlocatedActive)
-    ? formatCapEscalation(branchAfterStop).filter(l => !l.startsWith('STOP_RECORD: ')).join('\n') + '\n'
+  const extraEscalation = branchAfterStop && (branchAfterStop.unresolved_blockers.length > 0 || unlocatedActive)
+    ? formatCapEscalation(branchAfterStop, stopMarkerReason ?? 'open blocking findings').filter(l => !l.startsWith('STOP_RECORD: ')).join('\n') + '\n'
     : '';
   const unlocatedLine = unlocatedActive ? 'UNLOCATED_BLOCKERS: true\n' : '';
-  process.stdout.write(`STOP_RECORD: run=${run} head=${found.head} tree=${found.tree}${read ? '' : ' pr=none'}\n${marked.ok ? '' : `RUN_RECORD: not marked stopped (${marked.why})\n`}${read ? '' : `STOP_RECORD: pre-PR stop recorded in branch round ledger and checkout run record\n`}${unlocatedLine}${extraEscalation}NEXT: the lane's Captain decides: ship with the open findings listed as notes (a non-gate blocker only as a Ruled note via gstack-approvals rule, or a gate finding via gstack-approvals gate) or park for human disposition (crew/docs/troubleshooting.md#pr-round-cap)\n`);
+  process.stdout.write(`STOP_RECORD: run=${run} head=${found.head} tree=${found.tree}${read ? '' : ' pr=none'}\n${marked.ok ? '' : `RUN_RECORD: not marked stopped (${marked.why})\n`}${read ? '' : `STOP_RECORD: pre-PR stop recorded in branch round ledger and checkout run record\n`}${unlocatedLine}${extraEscalation}NEXT: the lane's Captain decides: ship with the open findings listed as notes (a non-gate blocker only as a Ruled note via gstack-approvals rule, or a gate finding via gstack-approvals gate) or park for human disposition (crew/docs/troubleshooting.md#review-stopped)\n`);
   return read || !isExplicitHumanStop || shareHolds(repoRoot, rest) ? EXIT.ok : EXIT.fail;
 }
 
@@ -2743,7 +2723,7 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === 'history') return cmdHistory(rest, json);
   if (cmd === 'stub') return cmdStub(rest);
   if (cmd === 'stop') return cmdStop(rest);
-  if (cmd === 'claim') { process.stderr.write('gstack-ship-receipt claim: removed with round and fix-check grants (GST-3562 part 4); a PR at its round cap goes to the lane\'s Captain (crew/docs/troubleshooting.md#pr-round-cap)\n'); return EXIT.usage; }
+  if (cmd === 'claim') { process.stderr.write('gstack-ship-receipt claim: removed with round and fix-check grants (GST-3562 part 4)\n'); return EXIT.usage; }
   if (cmd === 'abandoned') return cmdAbandoned(rest);
   process.stderr.write(`gstack-ship-receipt: unknown command ${cmd}\n${HELP}\n`);
   return EXIT.usage;

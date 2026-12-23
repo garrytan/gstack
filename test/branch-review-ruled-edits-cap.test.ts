@@ -1,18 +1,17 @@
 /**
- * Deterministic CLI regressions for owner ruled-edits after a two-round cap-refusal stop:
- *  - Gate A (plan/dispatch): plans NEXT: done after a cap-refusal stop when every changed path
- *    since the latest completed reviewed head carries a verified owner edit:<path> ruling; no
- *    further round, render, or stage is admitted.
- *  - Gate B (receipt): clears a cap-refusal stop on gstack-ship-receipt write, verify, and
+ * Deterministic CLI regressions for owner ruled-edits after a stop recorded over an open blocker:
+ *  - Gate A (plan/dispatch): plans NEXT: done after that stop when every changed path since the
+ *    latest completed reviewed head carries a verified owner edit:<path> ruling.
+ *  - Gate B (receipt): clears that stop on gstack-ship-receipt write, verify, and
  *    cross-branch unresolvedCapStopAt (ship-queue path) when zero unresolved blockers remain and
  *    the same ruled-edits disposition holds.
  *  - Fail-closed negative controls: unruled blocker (including orphan-stopped masking),
- *    unruled edit path, dirty working tree, forged manifests, and a 3rd round.
+ *    unruled edit path, dirty working tree, and forged manifests.
  *
- * Value: protects=post-cap owner ruled-edits receipt write/verify;
- * fails_when=owner-ruled edits deadlock at PR_ROUND_CAP or RECEIPT_BLOCKER_OPEN, or any
- * unruled blocker, unruled path, dirty tree, or 3rd round bypasses;
- * why_new=exercises Gate A and Gate B end-to-end across real CLI binaries after a 2/2 cap-refusal;
+ * Value: protects=post-stop owner ruled-edits receipt write/verify;
+ * fails_when=owner-ruled edits deadlock at REVIEW_STOPPED or RECEIPT_BLOCKER_OPEN, or any
+ * unruled blocker, unruled path, or dirty tree bypasses;
+ * why_new=exercises Gate A and Gate B end-to-end across real CLI binaries after a recorded stop;
  * seam=lib/branch-review-rounds.ts, lib/branch-review-starts.ts, lib/ruled-notes.ts,
  * lib/gate-dispositions.ts, lib/ship-receipt-depth.ts, bin/gstack-review-plan,
  * bin/gstack-review-dispatch, bin/gstack-ship-receipt;
@@ -33,6 +32,7 @@ import { productPatchAgainstBase, productRules } from '../lib/ship-receipt-patch
 import {
   branchRoundsPath,
   readBranchRoundSummary,
+  recordCapRefusal,
   reviewRecordIds,
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
@@ -282,7 +282,7 @@ function ruleFinding(f: Fixture, finding: string, head: string, reason = 'owner 
   expect(r.status, r.out + r.err).toBe(EXIT.ok);
 }
 
-function ruledBodyText(f: Fixture, summaryLine = 'Automated ruled-edits cap regression fixture.'): string {
+function ruledBodyText(f: Fixture, summaryLine = 'Automated ruled-edits regression fixture.'): string {
   const rulings = runBin(f, 'gstack-approvals', ['rulings']);
   expect(rulings.status, rulings.out + rulings.err).toBe(EXIT.ok);
   const lines = rulings.out.trim();
@@ -291,15 +291,16 @@ function ruledBodyText(f: Fixture, summaryLine = 'Automated ruled-edits cap regr
     : `## Summary\n\n${summaryLine}\n`;
 }
 
-/** Reach 2/2 cap at H6, commit post-R2 edit H7, and trigger a real cap-refusal stop at H7. */
-function reachCappedH7(
+/** Finish two rounds at H6 with one blocker open, commit post-review edit H7, and record a stop over that blocker at H7. */
+function reachStoppedH7(
   f: Fixture,
   opts: {
-    r2Blocker?: string;
+    /** Leave the blocker open instead of having its owner rule on it. */
+    unruledBlocker?: true;
     outsideVoice?: boolean;
     h7Edits: Record<string, string>;
   },
-): { h1: string; h6: string; h7: string; p2Mf: string } {
+): { h6: string; h7: string; p2Mf: string; blocker: string } {
   const h1 = f.head();
   completeRound(f, path.join(f.workDir, 'run/p1'), 'p1', [], {
     status: 'issues_found',
@@ -310,6 +311,7 @@ function reachCappedH7(
 
   // Fix commit H6 for Round 2
   const r2File = fs.existsSync(path.join(f.dir, 'src/billing.ts')) ? 'src/billing.ts' : 'src/util.ts';
+  const blocker = `${r2File}:2:round2`;
   fs.appendFileSync(path.join(f.dir, r2File), 'export const round2Fix = 1;\n');
   f.git('add', '-A');
   f.git('commit', '-qm', 'fix: round 1 findings');
@@ -320,14 +322,12 @@ function reachCappedH7(
     path.join(f.workDir, 'run/p2'),
     'p2',
     ['--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1],
-    opts.r2Blocker
-      ? {
-          status: 'issues_found',
-          pass: 2,
-          converged: false,
-          findings: [{ id: opts.r2Blocker, fingerprint: opts.r2Blocker, severity: 'CRITICAL', action: 'open', blocking: true }],
-        }
-      : { status: 'clean', pass: 2, converged: true },
+    {
+      status: 'issues_found',
+      pass: 2,
+      converged: false,
+      findings: [{ id: blocker, fingerprint: blocker, severity: 'CRITICAL', action: 'open', blocking: true }],
+    },
     opts.outsideVoice,
   );
   expect(readBranchRoundSummary(f.dir, f.env)?.rounds).toBe(2);
@@ -342,38 +342,30 @@ function reachCappedH7(
   f.git('commit', '-qm', 'chore: post-review edit on H7');
   const h7 = f.head();
 
-  // Attempting a 3rd review pass before owner rulings trips PR_ROUND_CAP and writes a cap-refusal stop at H7
-  const capTrip = runBin(f, 'gstack-review-dispatch', [
-    'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p3-blocked'), '--pass', 'p3',
-    '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--fixed-blocking', '--range-base', h6,
-  ]);
-  expect(capTrip.status).toBe(EXIT.refused);
-  expect(capTrip.out + capTrip.err).toContain('PR_ROUND_CAP');
-
-  const summary = readBranchRoundSummary(f.dir, f.env)!;
-  expect(summary.stops.some(s => s.source === 'cap-refusal' && s.head === h7)).toBe(true);
-  return { h1, h6, h7, p2Mf };
+  recordCapRefusal(f.dir, f.env, { reason: 'REVIEW_STOPPED' });
+  expect(readBranchRoundSummary(f.dir, f.env)!.stops.at(-1)).toMatchObject({ source: 'cap-refusal', head: h7, unresolved_blockers: [blocker] });
+  if (!opts.unruledBlocker) ruleFinding(f, blocker, h7, 'round 2 finding confirmed intentional');
+  return { h6, h7, p2Mf, blocker };
 }
 
-describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round cap-refusal stop', () => {
-  test('Positive 1: capped money PR with ruled R2 blocker + ruled H7 edit plans done (Gate A) and unblocks receipt write/verify/queue (Gate B) without adding a 3rd round', () => {
+describe.skipIf(process.platform === 'win32')('owner ruled-edits after a recorded stop', () => {
+  test('Positive 1: stopped money PR with ruled R2 blocker + ruled H7 edit plans done (Gate A) and unblocks receipt write/verify/queue (Gate B)', () => {
     const f = makeFixture({ branch: 'feat/ruled-money-cap', kind: 'money' });
-    const blocker = 'src/billing.ts:2:money';
-    const { h6, h7, p2Mf } = reachCappedH7(f, {
-      r2Blocker: blocker,
+    const { h6, h7, p2Mf, blocker } = reachStoppedH7(f, {
+      unruledBlocker: true,
       outsideVoice: true,
       h7Edits: {
         'src/billing.ts': 'export const basePriceCents = 100;\nexport function charge(cents: number) { return cents * 100; }\nexport const round2Fix = 1;\nexport const feeCents = 25;\n',
       },
     });
 
-    // Before owner rulings, a render is refused by the active cap-refusal stop
+    // Before owner rulings, a render is refused by the recorded stop
     const preRuleRender = runBin(f, 'gstack-review-dispatch', [
       'render', '--role', 'outside-voice', '--base', 'main',
       '--diff-base', f.mergeBase(), '--out', path.join(f.workDir, 'run/pre-rule-targ'),
     ]);
     expect(preRuleRender.status).toBe(EXIT.refused);
-    expect(preRuleRender.out + preRuleRender.err).toContain('PR_ROUND_CAP');
+    expect(preRuleRender.out + preRuleRender.err).toContain('REVIEW_STOPPED');
 
     // Owner closes the R2 blocker AND rules edit:src/billing.ts at H7
     ruleFinding(f, blocker, h7, 'billing calculation confirmed intentional');
@@ -388,7 +380,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     expect(planRes.out).toContain('NEXT: done');
     expect(planRes.out).not.toContain('DISPATCH:');
 
-    // Gate A.2: gstack-review-dispatch pass starts no reader and consumes no round 3
+    // Gate A.2: gstack-review-dispatch pass starts no reader and records no round
     const doneOut = path.join(f.workDir, 'run/p-done');
     const passRes = runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', doneOut, '--pass', 'p-done',
@@ -450,12 +442,12 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     expect(crossCheck).toEqual({ blocked: false });
   }, 120_000);
 
-  test('Positive 2: capped non-targeted PR with ruled H7 code + docs-claim edits clears plan NEXT: done and receipt write/verify with no targeted review required', () => {
+  test('Positive 2: stopped non-targeted PR with ruled H7 code + docs-claim edits clears plan NEXT: done and receipt write/verify with no targeted review required', () => {
     const f = makeFixture({ branch: 'feat/ruled-light-cap', kind: 'light' });
-    const { h6 } = reachCappedH7(f, {
+    const { h6 } = reachStoppedH7(f, {
       h7Edits: {
         'src/util.ts': 'export const add = (a: number, b: number) => a + b;\nexport const sub = (a: number, b: number) => a - b;\nexport const round2Fix = 1;\nexport const mul = (a: number, b: number) => a * b;\n',
-        'docs/guide.md': '# Guide\n\nEnforces a 2-round cap with request limit 10.\n',
+        'docs/guide.md': '# Guide\n\nEnforces a request limit of 10.\n',
       },
     });
     const h7 = f.head();
@@ -483,9 +475,8 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
 
   test('Negative 1: unruled R2 blocker keeps Gate A and Gate B fail-closed even when every H7 edit path is ruled (and even with a later stopped record)', () => {
     const f = makeFixture({ branch: 'feat/neg1-unruled-blocker', kind: 'money' });
-    const blocker = 'src/billing.ts:2:money';
-    const { h6, h7 } = reachCappedH7(f, {
-      r2Blocker: blocker,
+    const { h6, h7 } = reachStoppedH7(f, {
+      unruledBlocker: true,
       h7Edits: {
         'src/billing.ts': 'export const basePriceCents = 100;\nexport function charge(cents: number) { return cents * 100; }\nexport const round2Fix = 1;\nexport const feeCents = 50;\n',
       },
@@ -523,14 +514,14 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
       '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', h6,
     ]);
     expect(passRes.status).toBe(EXIT.refused);
-    expect(passRes.out + passRes.err).toContain('PR_ROUND_CAP');
+    expect(passRes.out + passRes.err).toContain('REVIEW_STOPPED');
 
     const renderRes = runBin(f, 'gstack-review-dispatch', [
       'render', '--role', 'outside-voice', '--base', 'main',
       '--diff-base', f.mergeBase(), '--out', path.join(f.workDir, 'run/neg1-render'),
     ]);
     expect(renderRes.status).toBe(EXIT.refused);
-    expect(renderRes.out + renderRes.err).toContain('PR_ROUND_CAP');
+    expect(renderRes.out + renderRes.err).toContain('REVIEW_STOPPED');
 
     // Gate B fails closed on unresolvedCapStopAt and receipt write
     const patch7 = f.patchId('HEAD');
@@ -555,9 +546,9 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     expect(wr.err).toContain('RECEIPT_BLOCKER_OPEN');
   }, 120_000);
 
-  test('Negative 2: unruled edit path keeps Gate A and Gate B fail-closed when only a subset of changed H7 paths is ruled', () => {
+  test('Negative 2: unruled edit path keeps Gate B fail-closed when only a subset of changed H7 paths is ruled', () => {
     const f = makeFixture({ branch: 'feat/neg2-unruled-path', kind: 'money' });
-    const { h6, h7 } = reachCappedH7(f, {
+    const { h7 } = reachStoppedH7(f, {
       h7Edits: {
         'src/billing.ts': 'export const basePriceCents = 100;\nexport function charge(cents: number) { return cents * 100; }\nexport const round2Fix = 1;\nexport const feeCents = 75;\n',
         'src/extra.ts': 'export const unruledHelper = 42;\n',
@@ -566,20 +557,6 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
 
     // Rule ONLY src/billing.ts; leave src/extra.ts unruled
     ruleFinding(f, 'edit:src/billing.ts', h7, 'only billing ruled');
-
-    const renderRes = runBin(f, 'gstack-review-dispatch', [
-      'render', '--role', 'outside-voice', '--base', 'main',
-      '--diff-base', f.mergeBase(), '--out', path.join(f.workDir, 'run/neg2-render'),
-    ]);
-    expect(renderRes.status).toBe(EXIT.refused);
-    expect(renderRes.out + renderRes.err).toContain('PR_ROUND_CAP');
-
-    const passRes = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/neg2-pass'), '--pass', 'p-targ',
-      '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--fixed-blocking', '--range-base', h6,
-    ]);
-    expect(passRes.status).toBe(EXIT.refused);
-    expect(passRes.out + passRes.err).toContain('PR_ROUND_CAP');
 
     const briefSha = targetedBriefSha();
     const bodyFile = path.join(f.workDir, 'pr-body-neg2.md');
@@ -596,7 +573,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
 
   test('Negative 3: a missing outside voice, a carried targeted record, or a forged receipt on money/secret ruled edits fails closed on receipt write and verify', () => {
     const f = makeFixture({ branch: 'feat/neg3-missing-voice', kind: 'money-secret' });
-    const { h6, h7, p2Mf } = reachCappedH7(f, {
+    const { h6, h7, p2Mf } = reachStoppedH7(f, {
       h7Edits: {
         'src/billing.ts': 'export const basePriceCents = 100;\nexport function charge(cents: number) { return cents * 100; }\nexport const round2Fix = 1;\nexport const feeCents = 99;\n',
         'src/secrets.ts': 'export const tokenHeader = "x-app-token";\nexport function readSecret(name: string) { return process.env[name] ?? "fallback"; }\n',
@@ -638,7 +615,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     expect(wrCarried.status).not.toBe(EXIT.ok);
     expect(wrCarried.err).toContain('product changed after the read');
 
-    // 3c. with every edit ruled, no targeted record is needed: the cap stop clears and write succeeds
+    // 3c. with every edit ruled, no targeted record is needed: the stop clears and write succeeds
     expect(unresolvedCapStopAt(f.dir, f.env, { head: h7, base: 'main' }).blocked).toBe(false);
     const bNone = path.join(f.workDir, 'pr-body-neg3c.md');
     fs.writeFileSync(bNone, baseBody);
@@ -688,72 +665,46 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     }
   }, 120_000);
 
-  test('Negative 4: dirty working tree, forged manifests, and a 3rd round all fail closed even with complete owner rulings', () => {
-    const f = makeFixture({ branch: 'feat/neg4-dirty-and-3rd-round', kind: 'money' });
-    const { h7, p2Mf } = reachCappedH7(f, {
+  test('Negative 4: forged manifests cannot pass a stop over an open blocker, and a dirty working tree fails closed even with complete owner rulings', () => {
+    const f = makeFixture({ branch: 'feat/neg4-dirty-and-forged', kind: 'money' });
+    const { h7, p2Mf, blocker } = reachStoppedH7(f, {
+      unruledBlocker: true,
       h7Edits: {
         'src/billing.ts': 'export const basePriceCents = 100;\nexport function charge(cents: number) { return cents * 100; }\nexport const round2Fix = 1;\nexport const feeCents = 15;\n',
       },
     });
     ruleFinding(f, 'edit:src/billing.ts', h7, 'post-review fee constant ruled');
 
-    // 4a. Dirty working tree blocks Gate A (render, stage) and Gate B (unresolvedCapStopAt)
-    fs.appendFileSync(path.join(f.dir, 'src/billing.ts'), '// uncommitted edit\n');
-
-    const dirtyRender = runBin(f, 'gstack-review-dispatch', [
-      'render', '--role', 'outside-voice', '--base', 'main',
-      '--diff-base', f.mergeBase(), '--out', path.join(f.workDir, 'run/dirty-render'),
-    ]);
-    expect(dirtyRender.status).toBe(EXIT.refused);
-    expect(dirtyRender.out + dirtyRender.err).toContain('PR_ROUND_CAP');
-
-    const dirtyStage = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']);
-    expect(dirtyStage.status).toBe(EXIT.refused);
-    expect(dirtyStage.out + dirtyStage.err).toContain('PR_ROUND_CAP');
-
-    const patch7 = f.patchId('HEAD');
-    const briefSha = targetedBriefSha();
-    const dirtyCapCheck = unresolvedCapStopAt(f.dir, f.env, {
-      head: h7,
-      base: 'main',
-      reviewTargeted: { status: 'done', classes: ['money'], rules: TARGETED_RULES, brief_sha: briefSha, findings: 0, raised_by: 'targeted', product_patch_id: patch7 },
-      productPatchId: patch7,
-    });
-    expect(dirtyCapCheck.blocked).toBe(true);
-
-    // Restore clean working tree
-    f.git('checkout', '--', 'src/billing.ts');
-
-    // 4b. 3rd rounds stay strictly refused with PR_ROUND_CAP
+    // 4a. No pass or render starts over the open blocker
     const thirdFull = runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/third-full'), '--pass', 'p3-full',
       '--', '--gate-tagged', '0', '--pass', '0', '--last', 'none', '--force', 'all',
     ]);
     expect(thirdFull.status).toBe(EXIT.refused);
-    expect(thirdFull.out + thirdFull.err).toContain('PR_ROUND_CAP');
+    expect(thirdFull.out + thirdFull.err).toContain('REVIEW_STOPPED');
 
     const thirdPostReview = runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/third-post'), '--pass', 'p3-post',
       '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--fixed-blocking', '--post-review',
     ]);
     expect(thirdPostReview.status).toBe(EXIT.refused);
-    expect(thirdPostReview.out + thirdPostReview.err).toContain('PR_ROUND_CAP');
+    expect(thirdPostReview.out + thirdPostReview.err).toContain('REVIEW_STOPPED');
 
     const voiceRender = runBin(f, 'gstack-review-dispatch', [
       'render', '--role', 'outside-voice', '--base', 'main',
       '--diff-base', f.mergeBase(), '--out', path.join(f.workDir, 'run/third-voice'),
     ]);
     expect(voiceRender.status).toBe(EXIT.refused);
-    expect(voiceRender.out + voiceRender.err).toContain('PR_ROUND_CAP');
+    expect(voiceRender.out + voiceRender.err).toContain('REVIEW_STOPPED');
 
     const rtRender = runBin(f, 'gstack-review-dispatch', [
       'render', '--role', 'red-team', '--base', 'main',
       '--diff-base', f.mergeBase(), '--out', path.join(f.workDir, 'run/third-rt'),
     ]);
     expect(rtRender.status).toBe(EXIT.refused);
-    expect(rtRender.out + rtRender.err).toContain('PR_ROUND_CAP');
+    expect(rtRender.out + rtRender.err).toContain('REVIEW_STOPPED');
 
-    // 4c. Forged manifest claiming next='targeted' with a red-team reader is refused
+    // 4b. Forged manifest claiming next='targeted' with a red-team reader is refused
     const forgedOut = path.join(f.workDir, 'run/forged-targ');
     fs.mkdirSync(forgedOut, { recursive: true });
     const forgedMf = path.join(forgedOut, 'pass-manifest.json');
@@ -770,13 +721,13 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
 
     const forgedRedTeam = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', forgedMf, '--stage', 'red-team']);
     expect(forgedRedTeam.status).toBe(EXIT.refused);
-    expect(forgedRedTeam.out + forgedRedTeam.err).toContain('PR_ROUND_CAP');
+    expect(forgedRedTeam.out + forgedRedTeam.err).toContain('REVIEW_STOPPED');
 
     const forgedVoices = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', forgedMf, '--stage', 'voices']);
     expect(forgedVoices.status).toBe(EXIT.refused);
-    expect(forgedVoices.out + forgedVoices.err).toContain('PR_ROUND_CAP');
+    expect(forgedVoices.out + forgedVoices.err).toContain('REVIEW_STOPPED');
 
-    // 4d. Forged manifest injecting prompt_file onto the outside voice is refused
+    // 4c. Forged manifest injecting prompt_file onto the outside voice is refused
     const pfOut = path.join(f.workDir, 'run/forged-prompt-file');
     fs.mkdirSync(pfOut, { recursive: true });
     const customPrompt = path.join(pfOut, 'injected.md');
@@ -792,7 +743,13 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     fs.writeFileSync(pfMf, JSON.stringify(legitPf, null, 2));
     const forgedPfRes = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', pfMf, '--stage', 'voices']);
     expect(forgedPfRes.status).toBe(EXIT.refused);
-    expect(forgedPfRes.out + forgedPfRes.err).toContain('PR_ROUND_CAP');
+    expect(forgedPfRes.out + forgedPfRes.err).toContain('REVIEW_STOPPED');
+
+    // 4d. With everything ruled the stop clears, but not while the working tree is dirty
+    ruleFinding(f, blocker, h7);
+    expect(unresolvedCapStopAt(f.dir, f.env, { head: h7, base: 'main' }).blocked).toBe(false);
+    fs.appendFileSync(path.join(f.dir, 'src/billing.ts'), '// uncommitted edit\n');
+    expect(unresolvedCapStopAt(f.dir, f.env, { head: h7, base: 'main' }).blocked).toBe(true);
   }, 120_000);
 
   test('Positive 3: ruled deletion of a branch-added file plans done and clears receipt write and verify', () => {
@@ -819,10 +776,6 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     f.git('add', '-A');
     f.git('commit', '-qm', 'chore: remove unused secrets file and adjust fee');
     const h7 = f.head();
-    expect(runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p3-blocked'), '--pass', 'p3',
-      '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--fixed-blocking', '--range-base', h6,
-    ]).status).toBe(EXIT.refused);
     ruleFinding(f, 'edit:src/secrets.ts', h7, 'deleted unused branch file');
     ruleFinding(f, 'edit:src/billing.ts', h7, 'fee constant ruled');
 
@@ -845,27 +798,26 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
 
   test('Negative 5: closes forged pregate, unresolvable base, cross-commit evidence, changelog.d docs-claim, and carry test.skip bypasses', () => {
     const f = makeFixture({ branch: 'feat/neg5-hardening', kind: 'money' });
-    const { h6 } = reachCappedH7(f, {
+    const { h6, blocker } = reachStoppedH7(f, {
+      unruledBlocker: true,
       h7Edits: {
         'src/billing.ts': 'export const basePriceCents = 100;\nexport function charge(cents: number) { return cents * 100; }\nexport const round2Fix = 1;\nexport const stepA = 1;\n',
       },
     });
     const h7a = f.head();
     const patch7a = f.patchId(h7a);
-    // Add a second post-cap edit H7 so patch7 !== patch7a !== patch6
+    // Add a second post-review edit H7 so patch7 !== patch7a !== patch6
     fs.appendFileSync(path.join(f.dir, 'src/billing.ts'), 'export const stepB = 2;\n');
     f.git('add', '-A');
-    f.git('commit', '-qm', 'chore: second post-cap edit H7');
+    f.git('commit', '-qm', 'chore: second post-review edit H7');
     const h7 = f.head();
     const tree7 = f.git('rev-parse', 'HEAD^{tree}');
     const patch6 = f.patchId(h6);
     const patch7 = f.patchId(h7);
-    expect(runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p3-h7'), '--pass', 'p3b',
-      '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--fixed-blocking', '--range-base', h6,
-    ]).status).toBe(EXIT.refused);
+    recordCapRefusal(f.dir, f.env, { reason: 'REVIEW_STOPPED' });
+    ruleFinding(f, blocker, h7);
 
-    // 5a. Cross-commit evidence binding: checking unruled cap-refused H7 while checked out at clean H6 stays blocked
+    // 5a. Cross-commit evidence binding: checking stopped H7 with an unruled edit while checked out at clean H6 stays blocked
     f.git('checkout', '-q', h6);
     const crossCommitUnruled = unresolvedCapStopAt(f.dir, f.env, { branch: 'feat/neg5-hardening', head: h7, tree: tree7, base: 'main' });
     expect(crossCommitUnruled.blocked).toBe(true);
@@ -938,7 +890,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     fCl.git('push', '-q', 'origin', 'main');
     fCl.git('checkout', '-q', 'feat/neg5-changelog-claim');
     fCl.git('rebase', 'main');
-    const { h6: h6Cl } = reachCappedH7(fCl, {
+    const { h6: h6Cl } = reachStoppedH7(fCl, {
       h7Edits: {
         'changelog.d/fix-billing.md': '- Charge limit is 50 USD per run.\n',
       },
@@ -983,11 +935,6 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     f.git('commit', '-qm', 'h7: ruled auth edit');
     const h7 = f.head();
     const tree7 = f.git('rev-parse', 'HEAD^{tree}');
-    // Cap refusal at H7 (under explicit fixed2 cap)
-    const fFixed2 = { ...f, env: { ...f.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' } };
-    expect(runBin(fFixed2, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p3-cap'), '--pass', 'p3', '--', '--gate-tagged', '0',
-    ]).status).toBe(EXIT.refused);
     ruleFinding(f, 'edit:src/auth.ts', h7, 'approved strict auth flag');
 
     // targetedClassesAtHead (with excluded omitted) names only ['auth'] (excluding generated/billing-prices.json)
@@ -1012,7 +959,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     expect(unresolvedCapStopAt(f.dir, f.env, { head: h7, tree: tree7, body: fullBody, base: 'main' }).blocked).toBe(false);
   }, 120_000);
 
-  test('Negative 6: stage-carry unruled-file guards, an unruled edit on a money PR, and intermediate/same-head anonymous voice blockers fail closed', () => {
+  test('Negative 6: stage-carry unruled-file guards, an unruled edit on a money PR, and an intermediate anonymous voice blocker fail closed', () => {
     // 6a. checkStageTreeCarry: mixed ruled edit + unruled doc-secret, bookkeeping, executable doc, or symlink doc MUST fail closed; plain safe doc succeeds
     const makeCarryCase = (name: string, setup: (fx: Fixture) => void) => {
       const fx = makeFixture({ branch: `feat/neg6a-${name}`, kind: 'light' });
@@ -1061,7 +1008,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     // 6b. A receipt with no targeted record, or one for another class, is refused on a money PR while the post-review
     // src/util.ts edit is unruled, and binds once it is ruled
     const fB = makeFixture({ branch: 'feat/neg6b-util-delta', kind: 'money' });
-    reachCappedH7(fB, { h7Edits: { 'src/util.ts': 'export const helper = 1;\n' } });
+    reachStoppedH7(fB, { h7Edits: { 'src/util.ts': 'export const helper = 1;\n' } });
     const h7B = fB.head();
     const tree7B = fB.git('rev-parse', 'HEAD^{tree}');
     const patch7B = productPatchAgainstBase(fB.dir, productRules(fB.dir, 'main', []), 'origin/main', h7B) as string;
@@ -1095,9 +1042,9 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     ruleFinding(fB, 'edit:src/util.ts', h7B, 'approved non-targeted helper');
     checkB(EXIT.ok, false);
 
-    // 6c. #5404 anonymous/unlocated open voice blockers on head (same-head) AND intermediate commit H7->H8 MUST fail closed in BOTH Gate A and Gate B
+    // 6c. #5404 an anonymous/unlocated open voice blocker on intermediate commit H7 MUST fail closed at H8
     const fD = makeFixture({ branch: 'feat/neg6c-anon-voice', kind: 'money' });
-    reachCappedH7(fD, { h7Edits: { 'src/billing.ts': 'export const feeCents = 100;\nexport function charge(n: number) { return n * 100 + 7; }\n' } });
+    const { blocker: blockerD } = reachStoppedH7(fD, { unruledBlocker: true, h7Edits: { 'src/billing.ts': 'export const feeCents = 100;\nexport function charge(n: number) { return n * 100 + 7; }\n' } });
     const h7D = fD.head();
     ruleFinding(fD, 'edit:src/billing.ts', h7D, 'ruled billing edit h7');
     // Log an anonymous open blocking codex-review row at H7 (no file/line -> findingId === '')
@@ -1105,25 +1052,15 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
       status: 'issues_found', pass: 2,
       findings: [{ severity: 'CRITICAL', blocking: true, action: 'open', summary: 'anonymous unlocated blocker' }],
     });
-    // Same-head Gate A MUST refuse render --role outside-voice
-    const gateASame = runBin(fD, 'gstack-review-dispatch', [
-      'render', '--role', 'outside-voice', '--base', 'main', '--diff-base', fD.mergeBase(), '--out', path.join(fD.workDir, 'run/rt-same'),
-    ]);
-    expect(gateASame.status).toBe(EXIT.refused);
-    // Advance to H8 with another ruled edit + cap refusal -> intermediate H7 anonymous blocker MUST STILL fail closed on BOTH Gate A and Gate B!
+    // Advance to H8 with another ruled edit and a recorded stop
     fs.appendFileSync(path.join(fD.dir, 'src/billing.ts'), 'export const extraFee = 2;\n');
     fD.git('add', '-A');
     fD.git('commit', '-qm', 'h8: ruled edit past intermediate anon voice blocker');
     const h8D = fD.head();
     const tree8D = fD.git('rev-parse', 'HEAD^{tree}');
-    expect(runBin(fD, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(fD.workDir, 'run/p3-h8'), '--pass', 'p3', '--', '--gate-tagged', '0',
-    ]).status).toBe(EXIT.refused);
+    recordCapRefusal(fD.dir, fD.env, { reason: 'REVIEW_STOPPED' });
+    ruleFinding(fD, blockerD, h8D);
     ruleFinding(fD, 'edit:src/billing.ts', h8D, 'ruled billing edit h8');
-    const gateAInter = runBin(fD, 'gstack-review-dispatch', [
-      'render', '--role', 'outside-voice', '--base', 'main', '--diff-base', fD.mergeBase(), '--out', path.join(fD.workDir, 'run/rt-inter'),
-    ]);
-    expect(gateAInter.status).toBe(EXIT.refused);
     const patch8D = productPatchAgainstBase(fD.dir, productRules(fD.dir, 'main', []), 'origin/main', h8D) as string;
     const capInter = unresolvedCapStopAt(fD.dir, fD.env, {
       head: h8D, tree: tree8D, base: 'main', productPatchId: patch8D,

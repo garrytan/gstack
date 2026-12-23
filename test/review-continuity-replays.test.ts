@@ -24,19 +24,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { BranchRoundSummary, CapStopCheck } from '../lib/branch-review-rounds';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import {
-  buildPilotPolicyConfig,
-  evaluateConvergence,
-  type DecisionPointInput,
-  type Finding,
-  type RoundSnapshot,
-} from '../lib/review-convergence';
-import {
-  reconcileScannedVoiceRows,
-  resolveAuthoritativeRowFindings,
-  type ReconcileRoundLike,
-  type ReconcileVoiceLike,
-} from '../lib/review-convergence-approvals';
+import { resolveAuthoritativeRowFindings } from '../lib/review-convergence-approvals';
 import { isStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { withCollectedFindings } from '../lib/review-evidence';
 import {
@@ -248,130 +236,6 @@ function findReviewLogPath(stateRoot: string, branchSlugHint: string): string {
     }
   }
   throw new Error(`No review log matching ${branchSlugHint} found under ${projectsDir}`);
-}
-
-function mkConvergenceFinding(id: string, rc: string, status: Finding['status'], sha: string): Finding {
-  return {
-    finding_id: id,
-    root_cause_id: rc,
-    classification: 'substantive_blocker',
-    severity: 'high',
-    status,
-    is_regression: false,
-    summary: `blocker ${id} (${rc})`,
-    evidence: {
-      revision_sha: sha,
-      reproducer_type: 'failing_regression_test',
-      reproducer_ref: `test/${rc}.test.ts::${id}`,
-      verification_receipt: `verified:${status}@${sha.slice(0, 8)}`,
-    },
-  };
-}
-
-function buildOscillationInput(blockingCounts: readonly number[], recurringRootCause = false): DecisionPointInput {
-  const rounds: RoundSnapshot[] = [];
-  let prevOpenKeys: string[] = [];
-  let seq = 1;
-  for (let idx = 0; idx < blockingCounts.length; idx += 1) {
-    const roundNumber = idx + 1;
-    const sha = String(roundNumber).repeat(40).slice(0, 40);
-    const tree = 'a'.repeat(39) + String(roundNumber % 10);
-    const targetOpen = blockingCounts[idx]!;
-    const findings: Finding[] = [];
-    const nextOpenKeys: string[] = [];
-
-    if (idx === 0) {
-      for (let k = 0; k < targetOpen; k += 1) {
-        const rc = `rc_${seq++}`;
-        nextOpenKeys.push(rc);
-        findings.push(mkConvergenceFinding(`f_p${roundNumber}_${k + 1}`, rc, 'open', sha));
-      }
-    } else if (targetOpen < prevOpenKeys.length) {
-      const keepCount = targetOpen;
-      for (let k = 0; k < prevOpenKeys.length; k += 1) {
-        const rc = prevOpenKeys[k]!;
-        if (k < keepCount) {
-          nextOpenKeys.push(rc);
-          findings.push(mkConvergenceFinding(`f_p${roundNumber}_o${k + 1}`, rc, 'open', sha));
-        } else {
-          findings.push(mkConvergenceFinding(`f_p${roundNumber}_c${k + 1}`, rc, 'verified_closed', sha));
-        }
-      }
-    } else {
-      const closedOne = prevOpenKeys.length > 0 ? prevOpenKeys[prevOpenKeys.length - 1]! : null;
-      const kept = closedOne ? prevOpenKeys.slice(0, -1) : [];
-      for (let k = 0; k < kept.length; k += 1) {
-        const rc = kept[k]!;
-        nextOpenKeys.push(rc);
-        findings.push(mkConvergenceFinding(`f_p${roundNumber}_o${k + 1}`, rc, 'open', sha));
-      }
-      if (closedOne) {
-        findings.push(mkConvergenceFinding(`f_p${roundNumber}_closed`, closedOne, 'verified_closed', sha));
-      }
-      const needNew = targetOpen - nextOpenKeys.length;
-      for (let k = 0; k < needNew; k += 1) {
-        const rc = recurringRootCause && k === 0 && closedOne ? closedOne : `rc_${seq++}`;
-        nextOpenKeys.push(rc);
-        const st: Finding['status'] = recurringRootCause && k === 0 && closedOne ? 'reopened' : 'open';
-        findings.push(mkConvergenceFinding(`f_p${roundNumber}_n${k + 1}`, rc, st, sha));
-      }
-    }
-
-    prevOpenKeys = nextOpenKeys;
-    rounds.push({
-      round_number: roundNumber,
-      pr_ref: 'garrytan/gstack#5635',
-      evaluated_head_sha: sha,
-      evaluated_tree_sha: tree,
-      evaluated_at_utc: `2026-12-18T1${idx}:00:00Z`,
-      review_roles_completed: ['specialist', 'red-team', 'outside-voice', 'adversarial-native'],
-      model_families_used: ['gemini-4-neon', 'claude-opus-5-5'],
-      scope_drift_detected: false,
-      scope_drift_details: null,
-      round_review_cost_usd: 8,
-      round_implementation_cost_usd: 10,
-      findings,
-    });
-  }
-
-  const last = rounds[rounds.length - 1]!;
-  return {
-    schema_version: '1.0.0',
-    decision_timestamp_utc: '2026-12-18T23:00:00Z',
-    current_head_sha: last.evaluated_head_sha,
-    current_tree_sha: last.evaluated_tree_sha ?? null,
-    lineage: {
-      objective_id: 'obj-stop-loop-replay',
-      owner_captain: 'maintainer-alpha',
-      objective_started_at_utc: '2026-12-18T09:00:00Z',
-      checkpoint_utc: '2026-12-19T09:00:00Z',
-      observable_trigger: 'convergence_gate_or_captain_rescope',
-      current_pr_ref: 'garrytan/gstack#5635',
-      current_pr_elapsed_wall_seconds: 3600 * rounds.length,
-      current_pr_review_cost_usd: 8 * rounds.length,
-      current_pr_implementation_cost_usd: 10 * rounds.length,
-      predecessor_attempts: [],
-      supersedes_ref: null,
-      material_redesign_declared: false,
-      material_redesign_rationale: null,
-      architectural_delta_summary: null,
-      redesign_approved_by_captain: null,
-      inherited_reproducers: [],
-      claimed_cumulative_rounds: null,
-      prior_r171_stop_locked: false,
-      prior_stopped_attempt_exists: false,
-    },
-    rounds,
-    captain_authorization: null,
-    ship_gates: {
-      mandatory_reviews_complete: true,
-      exact_final_code_verified: true,
-      required_ci_green: true,
-      hard_holds_clear: true,
-      native_decisions_clear: true,
-    },
-    pilot_config: buildPilotPolicyConfig({ pilot_enabled: true }, {}),
-  };
 }
 
 function setupAndCheckIsolatedParityCell(
@@ -736,107 +600,12 @@ describe('Suite (ii): #5630 -> #5633 CLI --findings contract and unavailable voi
     }, 30_000);
   });
 
-  test('reconciles same-round superseded voice rows, keeps HEAD unavailability fail-closed, and pins historical ancestor behavior', () => {
-    const { head1, tree1, head2, tree2 } = fx2.voice_reconciliation;
-    const mkRound = (pass: number, head: string, tree: string): ReconcileRoundLike => ({
-      pass,
-      head,
-      tree,
-      bindingState: 'verified',
-      startWtree: tree,
-      endWtree: tree,
-      findings: [],
-    });
-    const mkVoice = (overrides: Partial<ReconcileVoiceLike>): ReconcileVoiceLike => ({
-      skill: 'codex-review',
-      idx: 1,
-      pass: 1,
-      head: head1,
-      tree: tree1,
-      bindingState: 'verified',
-      startWtree: tree1,
-      endWtree: tree1,
-      source: 'codex',
-      outsideProvider: 'anthropic',
-      outsideStatus: 'completed',
-      completed: true,
-      ...overrides,
-    });
-
-    expect(
-      reconcileScannedVoiceRows(
-        [mkRound(1, head1, tree1)],
-        [mkVoice({ idx: 2, pass: 1, head: head1, tree: tree1, outsideStatus: 'completed' })],
-        [mkVoice({ idx: 1, pass: 1, head: head1, tree: tree1, outsideStatus: 'unavailable', completed: false })],
-      ),
-    ).toEqual({ ok: true });
-
-    expect(
-      reconcileScannedVoiceRows(
-        [mkRound(1, head1, tree1), mkRound(2, head2, tree2)],
-        [mkVoice({ idx: 1, pass: 1, head: head1, tree: tree1, outsideStatus: 'completed' })],
-        [mkVoice({ idx: 2, pass: 2, head: head2, tree: tree2, outsideStatus: 'unavailable', completed: false })],
-      ),
-    ).toEqual({ ok: false, reason: 'unavailable_authoritative_voice_row' });
-
-    expect(
-      reconcileScannedVoiceRows(
-        [mkRound(1, head1, tree1), mkRound(2, head2, tree2)],
-        [mkVoice({ idx: 2, pass: 2, head: head2, tree: tree2, outsideStatus: 'completed' })],
-        [mkVoice({ idx: 1, pass: 1, head: head1, tree: tree1, outsideStatus: 'unavailable', completed: false })],
-      ),
-    ).toEqual({ ok: false, reason: 'unavailable_authoritative_voice_row' });
-  });
 });
 
 describe('Suite (iii): multi-pass stop-loop oscillation characterization and isolated 24-cell parity matrix', () => {
   const fx3 = STOP_LOOP_PARITY_MATRIX_DATA;
 
-  test('characterizes 11->6->2->4->5->5 oscillation and 2->1->4->3 non-convergence stop triggers independently of ambient env overrides', () => {
-    const savedCapMode = process.env.GSTACK_REVIEW_CAP_MODE;
-    const savedRollback = process.env.GSTACK_REVIEW_CONVERGENCE_ROLLBACK;
-    process.env.GSTACK_REVIEW_CAP_MODE = 'fixed2';
-    process.env.GSTACK_REVIEW_CONVERGENCE_ROLLBACK = '1';
-    try {
-      const seq6 = fx3.oscillating_sequences.six_pass_oscillation;
-      expect(seq6).toEqual([11, 6, 2, 4, 5, 5]);
-
-      const prefixDecision = evaluateConvergence(buildOscillationInput(seq6.slice(0, 3)));
-      expect(prefixDecision.allow_continue).toBe(true);
-      expect(prefixDecision.decision).toBe('allow_converging_continue');
-
-      const reboundDecision = evaluateConvergence(buildOscillationInput(seq6.slice(0, 4)));
-      expect(reboundDecision.allow_continue).toBe(false);
-      expect(reboundDecision.decision).toBe('stop_captain_rescope');
-
-      const fullSixDecision = evaluateConvergence(buildOscillationInput(seq6));
-      expect(fullSixDecision.allow_continue).toBe(false);
-      expect(fullSixDecision.decision).toBe('stop_captain_rescope');
-
-      const seq4 = fx3.oscillating_sequences.four_pass_rebound;
-      expect(seq4).toEqual([2, 1, 4, 3]);
-      expect(evaluateConvergence(buildOscillationInput(seq4.slice(0, 2))).allow_continue).toBe(true);
-      const pass3Rebound = evaluateConvergence(buildOscillationInput(seq4.slice(0, 3), true));
-      expect(pass3Rebound.allow_continue).toBe(false);
-      expect(pass3Rebound.can_ship).toBe(false);
-      expect(pass3Rebound.decision).toBe('stop_captain_rescope');
-      expect(pass3Rebound.stop_reasons).toContain('closures_not_greater_than_new');
-
-      const pass4AfterStop = buildOscillationInput(seq4, true);
-      pass4AfterStop.lineage.prior_r171_stop_locked = true;
-      const pass4Locked = evaluateConvergence(pass4AfterStop);
-      expect(pass4Locked.allow_continue).toBe(false);
-      expect(pass4Locked.can_ship).toBe(false);
-      expect(pass4Locked.decision).toBe('stop_retroactive_unlock_forbidden');
-    } finally {
-      if (savedCapMode === undefined) delete process.env.GSTACK_REVIEW_CAP_MODE;
-      else process.env.GSTACK_REVIEW_CAP_MODE = savedCapMode;
-      if (savedRollback === undefined) delete process.env.GSTACK_REVIEW_CONVERGENCE_ROLLBACK;
-      else process.env.GSTACK_REVIEW_CONVERGENCE_ROLLBACK = savedRollback;
-    }
-  });
-
-  test('verifies stop-policy classifiers, source=stop vs cap-refusal contrast, negative controls, and ledger-backed legacy cap reconciliation', () => {
+  test('verifies stop-policy classifiers, source=stop vs cap-refusal contrast, and negative controls; an old count-only stop holds nothing', () => {
     for (const kind of fx3.stop_kinds) {
       const stop = {
         source: kind.source,
@@ -856,19 +625,10 @@ describe('Suite (iii): multi-pass stop-loop oscillation characterization and iso
     expect(isPermanentStopLock(churningAsStop)).toBe(true);
     expect(isHardPermanentStopLock(churningAsStop)).toBe(true);
 
-    // Ledger reconciliation: legacy reasonless PR_ROUND_CAP reconciles against matching reversible local cap-refusal
-    const legacyCap = { source: 'stop', reason: 'PR_ROUND_CAP', rounds: 2, head: 'a'.repeat(40), tree: 'b'.repeat(40) };
-    const localRevCap = {
-      source: 'cap-refusal',
-      reason: 'PR_ROUND_CAP: reached the 2-round review cap (2/2) under review_cap_mode=fixed2',
-      reversible_opt_out: true as const,
-      head: 'a'.repeat(40),
-      tree: 'b'.repeat(40),
-    };
-    const localHardLock = { source: 'stop', reason: 'stop_critical_defect: unresolved blocker', head: 'a'.repeat(40), tree: 'b'.repeat(40) };
-    expect(isStopPermanentWithLedger(legacyCap)).toBe(true);
-    expect(isStopPermanentWithLedger(legacyCap, [localRevCap])).toBe(false);
-    expect(isStopPermanentWithLedger(legacyCap, [localRevCap, localHardLock])).toBe(true);
+    for (const reason of ['PR_ROUND_CAP', 'PR_ROUND_CAP: reached the 2-round review cap (2/2) under review_cap_mode=fixed2']) {
+      expect(isStopPermanentWithLedger({ source: 'stop', reason, rounds: 2 }), reason).toBe(false);
+    }
+    expect(isStopPermanentWithLedger({ source: 'stop', reason: 'stop_critical_defect: unresolved blocker', rounds: 2 })).toBe(true);
   });
 
   describe.skipIf(process.platform === 'win32')('isolated git-backed 24-cell unresolvedCapStopAt matrix and zero-blocker permanent-lock controls', () => {

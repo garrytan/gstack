@@ -2,7 +2,7 @@
  * Regression suite for:
  *  A. Shared Step 9 + Step 11 manifest continuation at Round 2/2 (light-reliability,
  *     code/full with outside-voice, and prior PR history), ensuring Step 11 voices
- *     never self-deadlock on PR_ROUND_CAP after Step 9 finishes cleanly on the exact
+ *     never self-deadlock on REVIEW_STOPPED after Step 9 finishes cleanly on the exact
  *     same unchanged tree while preserving fail-closed refusal on completed voices,
  *     duplicate voice fan-out, Pass 3, unrelated manifests, or tree edits.
  *  B. Post-fix Pass 1 reconciliation via review_binding.start_wtree and pass-id match
@@ -14,8 +14,8 @@
  *
  * Value: protects=lawful Round 2/2 Step 11 completion on shared manifests and exact
  * 1-round attribution when Pass 1 commits fixes before --finish; fails_when=Step 11
- * voices hit PR_ROUND_CAP on a clean Round 2/2 shared manifest, Pass 1 post-fix
- * logging double-counts to 2/2, completed voices or mutated trees bypass PR_ROUND_CAP,
+ * voices hit REVIEW_STOPPED on a clean Round 2/2 shared manifest, Pass 1 post-fix
+ * logging double-counts to 2/2, completed voices or mutated trees bypass REVIEW_STOPPED,
  * or two real fix rounds collapse below 2/2; why_new=covers the shared-manifest Step 11
  * boundary and start_wtree post-fix reconciliation seam; seam=lib/branch-review-rounds.ts,
  * lib/branch-review-starts.ts, bin/gstack-review-dispatch, bin/gstack-review-log,
@@ -420,12 +420,12 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
     expect(afterP1.records).toHaveLength(1);
     expect(afterP1.evidence.valid).toBe(false);
 
-    // gstack-review-plan plans Pass 2 instead of refusing PR_ROUND_CAP
+    // gstack-review-plan plans Pass 2 instead of refusing REVIEW_STOPPED
     const plan2 = runBin(f, 'gstack-review-plan', [
       '--base', 'main', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', head1, '--gate-tagged', '0',
     ]);
     expect(plan2.status, plan2.out + plan2.err).toBe(EXIT.ok);
-    expect(plan2.out).not.toContain('PR_ROUND_CAP');
+    expect(plan2.out).not.toContain('REVIEW_STOPPED');
     expect(plan2.out).toContain('NEXT: full');
 
     // Pass 2 dispatches with run-prefixed pass ID on T_end -> rounds=2/2
@@ -456,7 +456,7 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
     writeAndVerifyReceipt(f, p2Mf, stagesOut, tree2, 2, 'golden');
   }, 90_000);
 
-  test('Negative 1: once Step 11 starts or completes on p2, duplicate voice fan-out and post-completion voices refuse PR_ROUND_CAP (exit 3) before mutation', () => {
+  test('Negative 1: once the voices start on p2, a second voice fan-out is refused before it writes anything', () => {
     const f = makeFixture({ branch: 'feat/neg1-voices-done', kind: 'light' });
 
     completeStep9Only(f, path.join(f.workDir, 'run/p1'), 'p1');
@@ -465,7 +465,6 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
     fs.appendFileSync(path.join(f.dir, 'src/util.ts'), 'export const sq = (x: number) => x * x;\n');
     f.git('add', '-A');
     f.git('commit', '-qm', 'round2-neg1');
-    const tree2 = checkoutTree(f.dir)!;
 
     const p2Out = path.join(f.workDir, 'run/p2');
     const p2Mf = completeStep9Only(f, p2Out, 'p2');
@@ -474,165 +473,18 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
     // Start Step 11 voices on p2
     expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']).status).toBe(EXIT.ok);
 
-    // Duplicate voice fan-out in a different --out while p2 already started voices MUST refuse PR_ROUND_CAP
+    // Duplicate voice fan-out in a different --out while p2 already started voices MUST refuse REVIEW_STOPPED
     const dupOut = path.join(f.workDir, 'run/p2-voices-dup');
     const dup = runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', dupOut, '--pass', 'p2v-dup', '--voices', '--', '--gate-tagged', '0',
     ]);
     expect(dup.status).toBe(EXIT.refused);
-    expect(dup.out + dup.err).toContain('PR_ROUND_CAP');
+    expect(dup.out + dup.err).toContain('REVIEW_STOPPED');
     expect(fs.existsSync(dupOut)).toBe(false);
-
-    // Complete Step 11 voices (collected + verified) BEFORE logging adversarial-review
-    completeStep11Voices(f, p2Mf, tree2);
-
-    // Even before adversarial-review is logged, all manifest voices are collected -> no pending voices -> refuses PR_ROUND_CAP
-    const afterCollected = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--voices', '--', '--gate-tagged', '0',
-    ]);
-    expect(afterCollected.status).toBe(EXIT.refused);
-    expect(afterCollected.out + afterCollected.err).toContain('PR_ROUND_CAP');
-
-    // Log adversarial-review clean -> both pass --voices and stage --stage voices refuse PR_ROUND_CAP before mutating manifest/ledger
-    logReviewRow(f, 'adversarial-review', { status: 'clean' });
-    const m = readManifest(p2Mf);
-    const ledgerBefore = fs.readFileSync(m.ledger, 'utf8');
-    const mfBefore = fs.readFileSync(p2Mf, 'utf8');
-
-    const postPass = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--voices', '--', '--gate-tagged', '0',
-    ]);
-    expect(postPass.status).toBe(EXIT.refused);
-    expect(postPass.out + postPass.err).toContain('PR_ROUND_CAP');
-
-    const postStage = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']);
-    expect(postStage.status).toBe(EXIT.refused);
-    expect(postStage.out + postStage.err).toContain('PR_ROUND_CAP');
-
-    const freshVoicesOut = path.join(f.workDir, 'run/p2-voices-fresh');
-    const postFresh = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', freshVoicesOut, '--pass', 'p2v2', '--voices', '--', '--gate-tagged', '0',
-    ]);
-    expect(postFresh.status).toBe(EXIT.refused);
-    expect(postFresh.out + postFresh.err).toContain('PR_ROUND_CAP');
-    expect(fs.existsSync(freshVoicesOut)).toBe(false);
-
-    expect(fs.readFileSync(m.ledger, 'utf8')).toBe(ledgerBefore);
-    expect(fs.readFileSync(p2Mf, 'utf8')).toBe(mfBefore);
   }, 90_000);
 
-  test('Negative 2: Pass 3, non-voices pass on finalized p2, and non-voices stage at 2/2 refuse PR_ROUND_CAP (exit 3)', () => {
-    const f = makeFixture({ branch: 'feat/neg2-pass3', kind: 'full' });
-
-    completeStep9Only(f, path.join(f.workDir, 'run/p1'), 'p1');
-    logReviewRow(f, 'review', { status: 'clean', pass: 1 });
-
-    fs.appendFileSync(path.join(f.dir, 'src/server.ts'), 'export const tax_usd = 1;\n');
-    f.git('add', '-A');
-    f.git('commit', '-qm', 'round2-neg2');
-
-    const p2Out = path.join(f.workDir, 'run/p2');
-    const p2Mf = completeStep9Only(f, p2Out, 'p2');
-    logReviewRow(f, 'review', { status: 'clean', pass: 2 });
-    expect(readBranchRoundSummary(f.dir, f.env)?.rounds).toBe(2);
-
-    // Pass 3 -> refused
-    const p3Out = path.join(f.workDir, 'run/p3');
-    const p3 = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', p3Out, '--pass', 'p3', '--', '--gate-tagged', '0',
-    ]);
-    expect(p3.status).toBe(EXIT.refused);
-    expect(p3.out + p3.err).toContain('PR_ROUND_CAP');
-    expect(fs.existsSync(p3Out)).toBe(false);
-
-    // Re-invoking pass on p2 WITHOUT --voices -> refused
-    const p2NoVoices = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--', '--gate-tagged', '0',
-    ]);
-    expect(p2NoVoices.status).toBe(EXIT.refused);
-    expect(p2NoVoices.out + p2NoVoices.err).toContain('PR_ROUND_CAP');
-
-    // Re-invoking non-voices stage (red-team) on finalized p2 -> refused
-    const rtAgain = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'red-team']);
-    expect(rtAgain.status).toBe(EXIT.refused);
-    expect(rtAgain.out + rtAgain.err).toContain('PR_ROUND_CAP');
-  }, 90_000);
-
-  test('Negative 4: unrelated/copied manifest, dirty tree, or committed code edit after Step 9 refuse Step 11 fail-closed (exit 3)', () => {
-    const f = makeFixture({ branch: 'feat/neg4-stale', kind: 'light' });
-
-    completeStep9Only(f, path.join(f.workDir, 'run/p1'), 'p1');
-    logReviewRow(f, 'review', { status: 'clean', pass: 1 });
-
-    fs.appendFileSync(path.join(f.dir, 'src/util.ts'), 'export const inc = (x: number) => x + 1;\n');
-    f.git('add', '-A');
-    f.git('commit', '-qm', 'round2-neg4');
-
-    const p2Out = path.join(f.workDir, 'run/p2');
-    const p2Mf = completeStep9Only(f, p2Out, 'p2');
-    logReviewRow(f, 'review', { status: 'clean', pass: 2 });
-
-    // 4a. Copied/unrelated manifest -> refused on BOTH pass --voices and stage --stage voices
-    const copyOut = path.join(f.workDir, 'run/p2-copy');
-    fs.cpSync(p2Out, copyOut, { recursive: true });
-    const copyMf = path.join(copyOut, 'pass-manifest.json');
-    const copyObj = JSON.parse(fs.readFileSync(copyMf, 'utf8'));
-    copyObj.out = copyOut;
-    copyObj.ledger = path.join(copyOut, 'review-ledger.jsonl');
-    copyObj.merged = path.join(copyOut, 'merged.jsonl');
-    for (const r of copyObj.readers) {
-      if (typeof r.file === 'string') r.file = r.file.replace(p2Out, copyOut);
-    }
-    fs.writeFileSync(copyMf, JSON.stringify(copyObj, null, 2) + '\n');
-    fs.writeFileSync(copyObj.ledger, fs.readFileSync(copyObj.ledger, 'utf8').replaceAll(p2Out, copyOut));
-
-    const copyPass = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', copyOut, '--pass', 'p2', '--voices', '--', '--gate-tagged', '0',
-    ]);
-    expect(copyPass.status).toBe(EXIT.refused);
-    expect(copyPass.out + copyPass.err).toContain('PR_ROUND_CAP');
-
-    const copyStage = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', copyMf, '--stage', 'voices']);
-    expect(copyStage.status).toBe(EXIT.refused);
-    expect(copyStage.out + copyStage.err).toContain('PR_ROUND_CAP');
-
-    // 4b. Uncommitted tracked edit (dirty tree) -> refused with zero mutation
-    const m2 = readManifest(p2Mf);
-    const ledgerBefore = fs.readFileSync(m2.ledger, 'utf8');
-    const mfBefore = fs.readFileSync(p2Mf, 'utf8');
-    fs.appendFileSync(path.join(f.dir, 'src/util.ts'), 'export const dirty = true;\n');
-
-    const dirtyPass = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--voices', '--', '--gate-tagged', '0',
-    ]);
-    expect(dirtyPass.status).toBe(EXIT.refused);
-    expect(dirtyPass.out + dirtyPass.err).toContain('PR_ROUND_CAP');
-
-    const dirtyStage = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']);
-    expect(dirtyStage.status).toBe(EXIT.refused);
-    expect(dirtyStage.out + dirtyStage.err).toContain('PR_ROUND_CAP');
-    expect(fs.readFileSync(m2.ledger, 'utf8')).toBe(ledgerBefore);
-    expect(fs.readFileSync(p2Mf, 'utf8')).toBe(mfBefore);
-
-    // 4c. Committed code edit (H3/T3) -> refused with zero mutation
-    f.git('add', '-A');
-    f.git('commit', '-qm', 'round3-mutated-tree');
-
-    const stalePass = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--voices', '--', '--gate-tagged', '0',
-    ]);
-    expect(stalePass.status).toBe(EXIT.refused);
-    expect(stalePass.out + stalePass.err).toContain('PR_ROUND_CAP');
-
-    const staleStage = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']);
-    expect(staleStage.status).toBe(EXIT.refused);
-    expect(staleStage.out + staleStage.err).toContain('PR_ROUND_CAP');
-    expect(fs.readFileSync(m2.ledger, 'utf8')).toBe(ledgerBefore);
-    expect(fs.readFileSync(p2Mf, 'utf8')).toBe(mfBefore);
-  }, 90_000);
-
-  test('Bug B negative controls: two genuine fix rounds stay 2/2 and unmatched start_wtree, wrong pass number, or standalone rows never collapse', () => {
-    // 1. Two genuine fix rounds -> rounds MUST be 2 and Pass 3 MUST refuse PR_ROUND_CAP
+  test('Bug B negative controls: two genuine fix rounds count two and unmatched start_wtree, wrong pass number, or standalone rows never collapse', () => {
+    // 1. Two genuine fix rounds -> rounds is 2
     const f1 = makeFixture({ branch: 'feat/bugb-two-fixes', kind: 'light' });
     completeStep9Only(f1, path.join(f1.workDir, 'run/p1'), 'run-a-p1');
     const start1 = runBin(f1, 'gstack-review-log', ['--start', 'review']);
@@ -664,11 +516,6 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
     });
 
     expect(readBranchRoundSummary(f1.dir, f1.env)?.rounds).toBe(2);
-    const p3 = runBin(f1, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(f1.workDir, 'run/p3'), '--pass', 'run-a-p3', '--', '--gate-tagged', '0',
-    ]);
-    expect(p3.status).toBe(EXIT.refused);
-    expect(p3.out + p3.err).toContain('PR_ROUND_CAP');
 
     // 2. Unmatched start_wtree -> counts as its own round (rounds === 2)
     const f2 = makeFixture({ branch: 'feat/bugb-bad-start', kind: 'light' });
@@ -714,7 +561,7 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
     expect(readBranchRoundSummary(f4.dir, f4.env)?.rounds).toBe(1);
   }, 120_000);
 
-  test('Poisoned ledger self-healing: both Step 11 false cap-refusal and Pass 1 double-count false cap-refusal recover cleanly while real cap refusals stay blocked', () => {
+  test('Poisoned ledger self-healing: both Step 11 false cap-refusal and Pass 1 double-count false cap-refusal recover cleanly', () => {
     // Case 1: Poisoned Step 11 ledger (clean Step 9 on p2, voices never started, false cap-refusal with empty blockers)
     const f1 = makeFixture({ branch: 'feat/poison-step11', kind: 'light' });
     completeStep9Only(f1, path.join(f1.workDir, 'run/p1'), 'p1');
@@ -747,13 +594,6 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
     logReviewRow(f1, 'adversarial-review', { status: 'clean' });
     expect(unresolvedCapStopAt(f1.dir, f1.env, { head: head2 }).blocked).toBe(false);
     writeAndVerifyReceipt(f1, p2Mf, stages1, tree2, 2, 'heal-step11');
-
-    // After healing & completing Step 11, Pass 3 STILL refuses PR_ROUND_CAP
-    const p3Blocked = runBin(f1, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(f1.workDir, 'run/p3'), '--pass', 'p3', '--', '--gate-tagged', '0',
-    ]);
-    expect(p3Blocked.status).toBe(EXIT.refused);
-    expect(p3Blocked.out + p3Blocked.err).toContain('PR_ROUND_CAP');
 
     // Case 2: Poisoned Pass 1 double-count ledger (Pass 1 post-fix row + false cap-refusal at H2/T_end)
     const f2 = makeFixture({ branch: 'feat/poison-pass1', kind: 'light' });
@@ -790,23 +630,11 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
     logReviewRow(f2, 'adversarial-review', { status: 'clean' });
     expect(unresolvedCapStopAt(f2.dir, f2.env, { head: head2b }).blocked).toBe(false);
     writeAndVerifyReceipt(f2, p2bMf, stages2, tree2b, 2, 'heal-pass1');
-
-    // Negative control: a real cap-refusal on an unreviewed H3/T3 with rounds=2/2 MUST stay blocked (zero bypass!)
-    fs.appendFileSync(path.join(f2.dir, 'src/util.ts'), 'export const unreviewed = 3;\n');
-    f2.git('add', '-A');
-    f2.git('commit', '-qm', 'unreviewed-h3');
-    const head3 = f2.git('rev-parse', 'HEAD');
-    const realRefusal = runBin(f2, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(f2.workDir, 'run/p3-real'), '--pass', 'p3', '--', '--gate-tagged', '0',
-    ]);
-    expect(realRefusal.status).toBe(EXIT.refused);
-    expect(realRefusal.out + realRefusal.err).toContain('PR_ROUND_CAP');
-    expect(unresolvedCapStopAt(f2.dir, f2.env, { head: head3 }).blocked).toBe(true);
   }, 120_000);
 
-  test('Negative 5 (money/fan-out bounds): quarantined shared voices and same-head sibling manifests refuse duplicate Step 11 fan-out with PR_ROUND_CAP', () => {
+  test('Negative 5 (money/fan-out bounds): quarantined shared voices and same-head sibling manifests refuse duplicate Step 11 fan-out with REVIEW_STOPPED', () => {
     // 5a. Attempt-1 quarantined voices (with #2 still planned) and attempt-2 FETCH_RERUN_SPENT (all quarantined)
-    // must block any fresh --voices pass in a new --out directory at 2/2.
+    // must block any fresh --voices pass in a new --out directory.
     const f1 = makeFixture({ branch: 'feat/neg5-quarantined-voices', kind: 'light' });
     completeStep9Only(f1, path.join(f1.workDir, 'run/p1'), 'p1');
     logReviewRow(f1, 'review', { status: 'clean', pass: 1 });
@@ -842,7 +670,7 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
       'pass', '--base', 'main', '--out', freshOut1, '--pass', 'p2v-bypass1', '--voices', '--', '--gate-tagged', '0',
     ]);
     expect(bypass1.status).toBe(EXIT.refused);
-    expect(bypass1.out + bypass1.err).toContain('PR_ROUND_CAP');
+    expect(bypass1.out + bypass1.err).toContain('REVIEW_STOPPED');
     expect(fs.existsSync(freshOut1)).toBe(false);
 
     // Simulate attempt-2 FETCH_RERUN_SPENT (all voice readers quarantined)
@@ -857,16 +685,11 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
       'pass', '--base', 'main', '--out', freshOut2, '--pass', 'p2v-bypass2', '--voices', '--', '--gate-tagged', '0',
     ]);
     expect(bypass2.status).toBe(EXIT.refused);
-    expect(bypass2.out + bypass2.err).toContain('PR_ROUND_CAP');
+    expect(bypass2.out + bypass2.err).toContain('REVIEW_STOPPED');
     expect(fs.existsSync(freshOut2)).toBe(false);
 
-    // Original p2 manifest itself also refuses once all voice readers are quarantined
-    const p2Spent = runBin(f1, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']);
-    expect(p2Spent.status).toBe(EXIT.refused);
-    expect(p2Spent.out + p2Spent.err).toContain('PR_ROUND_CAP');
-
     // 5b. Two finalized shared Step 9 manifests on the SAME unchanged (head, tree):
-    // once p2 starts Step 11 voices, p1 must refuse stage voices & pass --voices with PR_ROUND_CAP.
+    // once p2 starts Step 11 voices, p1 must refuse stage voices & pass --voices with REVIEW_STOPPED.
     const f2 = makeFixture({ branch: 'feat/neg5-same-tree-siblings', kind: 'light' });
     const p1Out = path.join(f2.workDir, 'run/p1');
     const p1Mf = completeStep9Only(f2, p1Out, 'p1');
@@ -883,12 +706,12 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
     // Sibling p1 manifest on the exact same (head, tree) must refuse duplicate Step 11 voice fan-out
     const sibStage = runBin(f2, 'gstack-review-dispatch', ['stage', '--manifest', p1Mf, '--stage', 'voices']);
     expect(sibStage.status).toBe(EXIT.refused);
-    expect(sibStage.out + sibStage.err).toContain('PR_ROUND_CAP');
+    expect(sibStage.out + sibStage.err).toContain('REVIEW_STOPPED');
 
     const sibPass = runBin(f2, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--voices', '--', '--gate-tagged', '0',
     ]);
     expect(sibPass.status).toBe(EXIT.refused);
-    expect(sibPass.out + sibPass.err).toContain('PR_ROUND_CAP');
+    expect(sibPass.out + sibPass.err).toContain('REVIEW_STOPPED');
   }, 90_000);
 });

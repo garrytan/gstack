@@ -336,6 +336,10 @@ it separates genuine quality fixes (empty catches around file ops →
 reject (string-matching error messages, tightening best-effort cleanup).
 Utilities live in `lib/error-handling.ts`. Don't chase the score.
 
+## Review rounds
+
+**No review may be limited by round count** (the maintainer's decision, December 23, 2026). Never add a maximum, a default, a score, a budget or an approval that stops a review because of how many rounds have run or how many findings they closed. A loop ends when nothing serious is open or the code hasn't changed since its last review.
+
 ## Community PR guardrails
 
 When reviewing or merging community PRs, **always AskUserQuestion** before accepting

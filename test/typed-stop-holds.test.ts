@@ -29,10 +29,6 @@ function makeTempRepo(branch = 'feat/typed-hold') {
     GSTACK_HOME: stateRoot,
     GSTACK_PROJECT_SLUG: 'example-hold-repo',
     GSTACK_CAPY: '',
-    GSTACK_REVIEW_CAP_MODE: undefined,
-    GSTACK_REVIEW_CONVERGENCE_PILOT: undefined,
-    GSTACK_REVIEW_CONVERGENCE_ROLLBACK: undefined,
-    GSTACK_CONVERGENCE_DISABLED: undefined,
     GSTACK_OBJECTIVE_MAX_COST_USD: undefined,
     GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: undefined,
     GIT_AUTHOR_NAME: 'Test Maintainer',
@@ -151,7 +147,8 @@ describe('a stop with words gstack never writes is a person\'s stop', () => {
     wrap(`branch feat/x already spent 2/2 review rounds and holds valid clean evidence on exact HEAD ${short} tree ${short}; refusing a third automated review round`),
     wrap(`branch feat/x stopped at head ${short} tree ${short} and needs a disposition for the blockers below; the round count is telemetry only`),
     wrap(RATIO),
-    wrap('convergence stopped (stop_churning: closures_not_greater_than_new)'),
+    ...['closures_not_greater_than_new', 'severity_not_falling', 'ineffective_fix_loop', 'repeated_identical_findings'].map(why => wrap(`convergence stopped (stop_churning: ${why})`)),
+    ...['persisted convergence rollback/corrupt state (persisted_rollback_active)', 'persisted pilot_config.pilot_enabled=false', 'persisted pilot_config.review_cap_mode=fixed2'].map(why => wrap(`${why}; halting active convergence round`)),
     wrap('review_cap_mode=fixed2 (env:fixed2); enforcing hard 2-round review cap'),
     wrap('review_cap_mode=fixed2 (env:invalid_fail_closed); enforcing hard 2-round review cap'),
     ...['dispatch', 'Step 11 voices dispatch', 'post-review scoped dispatch', 'review render dispatch'].map(what => wrap(`${what} blocked at review cap`)),
@@ -200,8 +197,7 @@ describe('a stop with words gstack never writes is a person\'s stop', () => {
       expect(isHardPermanentStopLock({ source: 'stop', mark: 'stop', reason, review_loop: { passes: 2, blocking_found: 0 } }), reason).toBe(true);
     }
     for (const reason of [...COUNT_ONLY, ...TRANSIENT, ...REFUSALS]) {
-      const locksAnyway = /persisted_rollback_active|stop_captain_rescope|stop_churning|prior permanent stop lock/.test(reason);
-      expect(isPermanentStopLock({ source: 'stop', reason }), reason).toBe(locksAnyway);
+      expect(isPermanentStopLock({ source: 'stop', reason }), reason).toBe(false);
     }
   });
 
@@ -209,7 +205,7 @@ describe('a stop with words gstack never writes is a person\'s stop', () => {
     const lib = path.join(import.meta.dir, '../lib');
     const codes = fs.readdirSync(lib).filter(f => /^review-(?:convergence.*|task-continuity)\.ts$/.test(f)).flatMap(f =>
       [...fs.readFileSync(path.join(lib, f), 'utf8').matchAll(/(?:reason: |reason = |untrusted \?\?= |untrusted = |gap \?\?= |[rR]easons\.push\(|Fail\.push\()["']([a-z0-9]+(?:_[a-z0-9]+)+)["']/g)].map(m => m[1]!));
-    expect(codes.length).toBeGreaterThan(60);
+    expect(codes.length).toBeGreaterThan(50);
     const holds = new Set(['hard_hold_active']);
     expect([...new Set(codes)].filter(c => !holds.has(c) && !isMachineWrittenStopReason(`convergence fail-closed: ${c}`))).toEqual([]);
   });
