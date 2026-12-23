@@ -157,7 +157,7 @@ export function parseScopes(csv: string | undefined): { scopes: RealityScope[]; 
 }
 
 /** `path:line` or `path:line-line` (the path has a letter, may start with a dot, no spaces), or a 7–40 hex sha with a hex letter, or 64 hex after `commit ` (a bare 64 is a file checksum), or digits-only after `commit ` or in backticks. */
-export const RECEIPT_RE = /(?:(?<![\w./-])\.?[A-Za-z~$][\w./~$@-]*:\d+(?:-\d+)?)|(?<![0-9a-f])(?=[0-9]*[a-f])[0-9a-f]{7,40}(?![0-9a-f])|\bcommit `?[0-9a-f]{64}(?![0-9a-f])|\bcommit [0-9]{7,40}\b|`[0-9]{7,40}`/;
+export const RECEIPT_RE = /(?:(?<![\w./-])\.?[A-Za-z~$][\w./~$@-]*:\d+(?:-\d+)?(?!\w))|(?<![0-9a-f])(?=[0-9]*[a-f])[0-9a-f]{7,40}(?![0-9a-f])|(?<![\w-])[Cc]ommit `?[0-9a-f]{64}(?![0-9a-f])|(?<![\w-])[Cc]ommit [0-9]{7,40}\b|`[0-9]{7,40}`/;
 export const REALITY_LINE_RE = /^\s*(?:[-*>|]\s*)?`?REALITY:\s+(?<id>[a-z][a-z0-9-]*)\s+(?<status>pass|finding|n\/a)\b(?<rest>.*)$/;
 
 export interface RealityLine { id: string; status: RealityStatus; rest: string; receipt: string | null; line: number; metrics: Record<string, string> }

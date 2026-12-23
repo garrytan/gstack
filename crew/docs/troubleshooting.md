@@ -1631,7 +1631,8 @@ row's check. Work it and end the review with one line per row,
 
 **Meaning.** A `REALITY:` line names its row and status but carries no
 receipt. A receipt is `path:line`, `path:line-line` or a commit sha; it is what
-makes the row a check rather than a claim.
+makes the row a check rather than a claim. Write a 64-character commit sha as
+`commit <sha>`, because a bare one can be a file checksum.
 
 **Fix.** Add where the check was made to the line, for example
 `REALITY: already-done pass 0 hits since 2026-10-09 for bin/gstack-doctor 91bbd9e`

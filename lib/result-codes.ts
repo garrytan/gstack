@@ -354,7 +354,7 @@ export const RESULT_CODES = {
   REALITY_RECEIPT_MISSING: {
     anchor: 'reality-receipt-missing', doc: 'crew/docs/troubleshooting.md',
     summary: 'a `REALITY:` line names its row but carries no file:line or commit receipt',
-    fix: 'cite where the check was made (`path:line`, `path:line-line` or a commit sha); a row without a receipt is a claim, not a row',
+    fix: 'cite where the check was made (`path:line`, `path:line-line` or a commit sha; write a 64-character sha as `commit <sha>`); a row without a receipt is a claim, not a row',
   },
   // C-pregate (plan C4, C6, C8): generated-file registry, issue links, the cheap pre-gate.
   REGEN_REGISTRY_INVALID: {

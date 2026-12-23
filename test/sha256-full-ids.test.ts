@@ -12,6 +12,7 @@ import { gitArgvIn } from './helpers/scratch-repo';
 import { buildRow, type ApprovalRow } from '../lib/approval-record';
 import { GATE_SOURCE, gateDispositionDigest, gateDispositionRow, gateDispositions } from '../lib/gate-dispositions';
 import { RECEIPT_RE } from '../lib/plan-reality';
+import { receiptTokens } from '../lib/plan-reality-receipts';
 import { SHA } from '../lib/review-clean-row-dedupe';
 import { recordTaskSnapshot } from '../lib/review-task-continuity';
 import { extractDirectSubjectShas, extractFallbackRevertShas } from '../lib/retro-second-look-parse';
@@ -47,8 +48,13 @@ describe('approval rows bind a 40- or 64-hex head and no length between', () => 
 
 test('a plan receipt names a 7-40 hex id or a labeled 64-hex commit id, and never a file checksum', () => {
   const id = 'd'.repeat(64);
-  for (const [text, receipt] of [['d'.repeat(40), 'd'.repeat(40)], [`commit ${id}`, `commit ${id}`], [`commit \`${id}\``, `commit \`${id}`], ['d'.repeat(50), null], [`commit ${'d'.repeat(65)}`, null]] as const) expect(RECEIPT_RE.exec(text)?.[0] ?? null).toBe(receipt);
-  for (const sum of [id, `sha256 ${id}`, `sha256sum ${id}`, `**sha256**: \`${id}\``, `SHA256 (dist/app.tgz) = ${id}`, `${id}  dist/app.tgz`]) expect(RECEIPT_RE.test(`load measured 12ms ${sum}`), sum).toBe(false);
+  for (const [text, receipt] of [['d'.repeat(40), 'd'.repeat(40)], [`commit ${id}`, `commit ${id}`], [`commit \`${id}\``, `commit \`${id}`], [`Commit ${id}`, `Commit ${id}`], ['d'.repeat(50), null], [`commit ${'d'.repeat(65)}`, null]] as const) expect(RECEIPT_RE.exec(text)?.[0] ?? null).toBe(receipt);
+  for (const sum of [id, `sha256 ${id}`, `sha256sum ${id}`, `**sha256**: \`${id}\``, `SHA256 (dist/app.tgz) = ${id}`, `${id}  dist/app.tgz`, `sha256:${'1'.repeat(3)}${id.slice(3)}`, `pre-commit ${id}`]) expect(RECEIPT_RE.test(`load measured 12ms ${sum}`), sum).toBe(false);
+});
+
+test('a labeled 64-hex id resolves as the bare id, with or without backticks', () => {
+  const id = 'd'.repeat(64);
+  for (const text of [`commit ${id}`, `commit \`${id}\``, `Commit ${id}`]) expect(receiptTokens(`pass ${text}`)).toEqual([id]);
 });
 
 test('a pasted log line is dropped and a sha256sum line is kept', () => {
