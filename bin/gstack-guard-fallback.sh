@@ -21,27 +21,30 @@ GSTACK_GUARD_DEADLINE=8
 # gstack_guard_timed LIMIT COMMAND [ARG...] — run COMMAND on this function's
 # stdin for at most LIMIT seconds and until the deadline. Sets
 # _gstack_guard_out to its stdout and returns 0 only when it exited 0 in time.
-# One that did not is stopped with everything it started, which is why it runs
-# as its own process group (set -m). Its stderr is dropped: left open, it would
-# keep the host waiting for a command that hangs.
+# One that did not is killed with everything it started, which is why it runs
+# as its own process group (set -m); KILL, because a hung one may ignore TERM.
+# Its stderr is dropped: left open, it would keep the host waiting for a
+# command that hangs.
 gstack_guard_timed() {
-  local _gt_limit="$1" _gt_left=$((GSTACK_GUARD_DEADLINE - SECONDS)) _gt_pid="" _gt_nl=$'\n'
+  local _gt_limit="$1" _gt_pid="" _gt_nl=$'\n'
   shift
   _gstack_guard_out=""
-  [ "$_gt_limit" -le "$_gt_left" ] || _gt_limit="$_gt_left"
+  [ "$((SECONDS + _gt_limit))" -le "$GSTACK_GUARD_DEADLINE" ] || _gt_limit=$((GSTACK_GUARD_DEADLINE - SECONDS))
   [ "$_gt_limit" -ge 1 ] || return 1
   exec 4<&0
   # shellcheck disable=SC2016
-  exec 3< <(exec 2>/dev/null; set -m; "${BASH:-bash}" -c 'printf "%s\n" "$$"; exec "$@"' bash "$@" <&4 4<&- & wait "$!" && printf '\n#done')
+  exec 3< <(exec 2>/dev/null; set -m; "${BASH:-bash}" -c 'printf "pid=%s\n" "$$"; exec "$@"' bash "$@" <&4 4<&- & wait "$!" && printf '\n#done')
   exec 4<&-
-  IFS= read -r -t "$_gt_limit" _gt_pid <&3 &&
-    IFS= read -r -d '' -t "$_gt_limit" _gstack_guard_out <&3
+  if IFS= read -r -t "$_gt_limit" _gt_pid <&3; then
+    [ "$((SECONDS + _gt_limit))" -le "$GSTACK_GUARD_DEADLINE" ] || _gt_limit=$((GSTACK_GUARD_DEADLINE - SECONDS))
+    [ "$_gt_limit" -lt 1 ] || IFS= read -r -d '' -t "$_gt_limit" _gstack_guard_out <&3
+  fi
   exec 3<&-
   case "$_gstack_guard_out" in
     *"$_gt_nl#done") _gstack_guard_out="${_gstack_guard_out%"$_gt_nl#done"}"; _gstack_guard_out="${_gstack_guard_out%"$_gt_nl"}"; return 0 ;;
   esac
   _gstack_guard_out=""
-  case "$_gt_pid" in ''|*[!0-9]*) ;; *) kill -TERM "-$_gt_pid" 2>/dev/null || kill "$_gt_pid" 2>/dev/null ;; esac
+  case "$_gt_pid" in pid=*[!0-9]*|pid=) ;; pid=*) kill -KILL "-${_gt_pid#pid=}" 2>/dev/null || kill -KILL "${_gt_pid#pid=}" 2>/dev/null ;; esac
   return 1
 }
 

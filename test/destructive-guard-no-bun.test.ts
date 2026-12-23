@@ -179,7 +179,7 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
     });
 
     test(`${host}: a check script that hangs is blocked before the host's 10-second limit, when the command would run`, () => {
-      const root = checkout('stub', `sleep 15 &\necho "$$ $!" > '${tmp}/pids'\nwait\necho "{}"\n`);
+      const root = checkout('stub', `trap '' TERM\nsleep 15 &\necho "$$ $!" > '${tmp}/pids'\nwait\necho "{}"\n`);
       const start = Date.now();
       expect(parsed(hook(rel, payload('echo test'), HEADLESS, root))).toEqual(blocked('headless'));
       expect(Date.now() - start).toBeLessThan(9_500);
