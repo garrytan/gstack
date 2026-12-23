@@ -1128,7 +1128,7 @@ describe("gstack-post keeps the Agent notes section last", () => {
   });
 });
 
-describe("gstack-post refuses a title that is not in plain words (exit 4)", () => {
+describe("gstack-post warns about a title that is not in plain words", () => {
   const repoWith = (policy: string | null) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "gstack-post-plain-"));
     if (policy !== null) { fs.mkdirSync(path.join(root, ".gstack")); fs.writeFileSync(path.join(root, ".gstack", "plain-titles.json"), policy); }
@@ -1136,25 +1136,30 @@ describe("gstack-post refuses a title that is not in plain words (exit 4)", () =
   };
   const POLICY = JSON.stringify({ codes: ["\\bGST-\\d+\\b"], terms: ["pregate"], allow: [], since: "2026-11-08", exempt_branch_prefixes: [] });
 
-  // Value: protects=pr-title and pr-create post nothing (no title edit, no PR, no body) when the repository's plain-title policy refuses the title,
-  // print the PLAIN_TITLE lines and exit 4; a plain title with one trailing code posts; fails_when=the check runs after a post or not at all;
-  // why_new=R76 adds the check; seam=a real policy file under the fake root; no_claim=real gh
-  test("a refused title posts nothing, prints PLAIN_TITLE lines and exits 4; a plain title posts", () => {
+  // Value: protects=pr-title and pr-create print the PLAIN_TITLE lines for a title the policy names and still post it, and a secret beside the
+  // wording still posts nothing with both shown; fails_when=wording stops a post, prints nothing, or lets the scan be skipped;
+  // why_new=wording is reversible, a leaked secret is not; seam=a real policy file under the fake root; no_claim=real gh
+  test("a title in project words warns and posts; the same title with a secret is refused with both shown", () => {
     const root = repoWith(POLICY);
     try {
       const bad = fakeEnv({ root, files: { "/t": "Make the pregate quieter\n", "/b": "Body.\n" } });
-      expect(run(["pr-title", "7", "--title-file", "/t"], bad)).toBe(EXIT.plainTitle);
-      expect(EXIT.plainTitle).toBe(4);
-      expect(bad.posts()).toEqual([]);
-      expect(bad.stdout()).toContain('PLAIN_TITLE: PLAIN_TITLE_REFUSED term "pregate"');
-      expect(bad.stdout()).toContain("PLAIN_TITLE: refused=1\n");
-      expect(bad.stderr()).toContain("nothing was posted");
+      expect(run(["pr-title", "7", "--title-file", "/t"], bad)).toBe(EXIT.posted);
+      expect(bad.posts()).toHaveLength(1);
+      expect(bad.stdout()).toMatch(/PLAIN_TITLE: PLAIN_TITLE_REFUSED term "pregate" .*\(warning only\)\n/);
+      expect(bad.stdout()).toContain("PLAIN_TITLE: warned=1\n");
+      const leak = fakeEnv({ root, files: { "/t": "Make the pregate quieter", "/b": `Key ${"AKIA" + "1234567890ABCDEF"}\n` } });
+      expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], leak)).toBe(EXIT.refused);
+      expect(leak.posts()).toEqual([]);
+      expect(leak.stdout()).toContain("PLAIN_TITLE: warned=1\n");
+      expect(leak.stdout()).toContain("HIGH RULE: aws.access_key LINE: 1 PART: body");
       const create = fakeEnv({ root, files: { "/t": "Fix GST-1713 retries", "/b": "Body.\n" } });
-      expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], create)).toBe(EXIT.plainTitle);
-      expect(create.calls.filter(c => c.cmd === "gh" || c.cmd === "glab")).toEqual([]);
+      expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], create)).toBe(EXIT.posted);
+      expect(create.posts()).toHaveLength(1);
+      expect(create.stdout()).toContain("PLAIN_TITLE: warned=1\n");
       const good = fakeEnv({ root, files: { "/t": "Stop gstack from hitting GitHub's rate limit (GST-1713)", "/b": "Body.\n" } });
       expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], good)).toBe(EXIT.posted);
       expect(good.posts()).toHaveLength(1);
+      expect(good.stdout()).not.toContain("PLAIN_TITLE");
       const comment = fakeEnv({ root, files: { "/b": "The pregate passed.\n" } });
       expect(run(["pr-comment", "7", "--body-file", "/b"], comment)).toBe(EXIT.posted);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
@@ -1169,7 +1174,8 @@ describe("gstack-post refuses a title that is not in plain words (exit 4)", () =
       const f = fakeEnv({ root: none, files: { "/t": "Make the pregate quieter" } });
       expect(run(["pr-title", "7", "--title-file", "/t"], f)).toBe(EXIT.posted);
       const g = fakeEnv({ root: broken, files: { "/t": "Make the pregate quieter" } });
-      expect(run(["pr-title", "7", "--title-file", "/t"], g)).toBe(EXIT.plainTitle);
+      expect(run(["pr-title", "7", "--title-file", "/t"], g)).toBe(EXIT.policyInvalid);
+      expect(EXIT.policyInvalid).toBe(4);
       expect(g.posts()).toEqual([]);
       expect(g.stderr()).toContain("(PLAIN_POLICY_INVALID); nothing was posted");
     } finally { fs.rmSync(none, { recursive: true, force: true }); fs.rmSync(broken, { recursive: true, force: true }); }
@@ -1190,12 +1196,12 @@ describe("gstack-post refuses a title that is not in plain words (exit 4)", () =
   test("the help names exit 4", () => {
     const f = fakeEnv();
     expect(run(["--help"], f)).toBe(EXIT.posted);
-    expect(f.stdout()).toContain("4 the title is not plain words");
+    expect(f.stdout()).toContain("4 the plain-title policy is invalid");
   });
 });
 
 
-describe("gstack-post refuses a PR body that breaks the plain shape (exit 4)", () => {
+describe("gstack-post warns about a PR body that breaks the plain shape", () => {
   const repoWith = (policy: string | null) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "gstack-post-body-"));
     if (policy !== null) { fs.mkdirSync(path.join(root, ".gstack")); fs.writeFileSync(path.join(root, ".gstack", "plain-titles.json"), policy); }
@@ -1206,23 +1212,23 @@ describe("gstack-post refuses a PR body that breaks the plain shape (exit 4)", (
   const LONG = "One.\n\nTwo.\n\nThree.\n\nFour, and the pregate said so.\n\n## Tests\n\n- one\n";
   const created = (at: string) => (c: Call) => (c.cmd === "gh" && c.args[1] === "view" && c.args.includes("createdAt") ? { status: 0, stdout: at + "\n" } : undefined);
 
-  // Value: protects=a body with more than three visible lines or a listed word above the Agent notes fold posts nothing under a policy,
-  // with title and body findings printed in one pass; fails_when=the body is checked after posting, unfolded, or not at all;
+  // Value: protects=a body with more than three visible lines or a listed word above the Agent notes fold warns and still posts under a policy,
+  // with title and body findings printed in one pass; fails_when=the body shape stops a post, is checked unfolded, or not at all;
   // why_new=R76 as amended 2026-11-15; seam=a real policy file under the fake root; no_claim=real gh
-  test("a body with four visible lines and a listed word posts nothing; title and body findings print in one pass", () => {
+  test("a body with four visible lines and a listed word warns and posts; title and body findings print in one pass", () => {
     const root = repoWith(POLICY);
     try {
       const f = fakeEnv({ root, files: { "/t": "Make the pregate quieter", "/b": LONG } });
-      expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], f)).toBe(EXIT.plainTitle);
-      expect(f.calls.filter(c => c.cmd === "gh" || c.cmd === "glab")).toEqual([]);
-      expect(f.stdout()).toContain("PLAIN_TITLE: refused=1\n");
+      expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], f)).toBe(EXIT.posted);
+      expect(f.posts()).toHaveLength(1);
+      expect(f.stdout()).toContain("PLAIN_TITLE: warned=1\n");
       expect(f.stdout()).toContain('PLAIN_BODY: PLAIN_BODY_REFUSED visible-lines "4 lines');
       expect(f.stdout()).toContain('PLAIN_BODY: PLAIN_BODY_REFUSED term "pregate"');
-      expect(f.stdout()).toContain("PLAIN_BODY: refused=2\n");
-      expect(f.stderr()).toContain("the body does not have the plain shape; nothing was posted");
+      expect(f.stdout()).toContain("PLAIN_BODY: warned=2\n");
       const edit = fakeEnv({ root, files: { "/b": LONG }, respond: created("2026-11-18T00:00:00Z") });
-      expect(run(["pr-body", "7", "--body-file", "/b", "--replace"], edit)).toBe(EXIT.plainTitle);
-      expect(edit.posts()).toEqual([]);
+      expect(run(["pr-body", "7", "--body-file", "/b", "--replace"], edit)).toBe(EXIT.posted);
+      expect(edit.posts()).toHaveLength(1);
+      expect(edit.stdout()).toContain("PLAIN_BODY: warned=2\n");
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -1290,7 +1296,7 @@ describe("gstack-post refuses a PR body that breaks the plain shape (exit 4)", (
       expect(commented.posts().find(c => c.args[1] === "edit")!.input).toBe(live.replace("old", "new"));
       const marked = "What changed for a user.\n\n## Tests\n\n- one\n\n## Other report\n<!-- gstack-post: keep-unfolded -->\n\nText.\n";
       const policied = fakeEnv({ root, files: { "/t": TITLE, "/b": marked } });
-      expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], policied)).toBe(EXIT.plainTitle);
+      expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], policied)).toBe(EXIT.posted);
       expect(policied.stdout()).toContain('PLAIN_BODY: PLAIN_BODY_REFUSED unfolded "## Other report"');
       const free = fakeEnv({ root: none, files: { "/t": TITLE, "/b": marked } });
       expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], free)).toBe(EXIT.posted);
@@ -1313,8 +1319,15 @@ describe("gstack-post refuses a PR body that breaks the plain shape (exit 4)", (
       expect(fold.stdout()).toBe("Opening.\n\n<details><summary>Tests</summary>\n\n- one\n\n</details>\n");
       expect(fold.calls.filter(c => c.cmd === "gh" || c.cmd === "glab")).toEqual([]);
       const bad = fakeEnv({ root, files: { "/b": LONG } });
-      expect(run(["fold", "--body-file", "/b"], bad)).toBe(EXIT.plainTitle);
-      expect(bad.stderr()).toContain("PLAIN_BODY: refused=2");
+      expect(run(["fold", "--body-file", "/b"], bad)).toBe(EXIT.posted);
+      expect(bad.stderr()).toContain("PLAIN_BODY: warned=2");
+      for (const [value, rule] of [["AKIA" + "1234567890ABCDEF", "aws.access_key"], ["AIza" + "Sy1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7", "google.api_key"]] as const) {
+        const leak = fakeEnv({ root, files: { "/b": `${LONG}\nKey ${value}\n` } });
+        expect(run(["fold", "--body-file", "/b"], leak)).toBe(EXIT.refused);
+        expect(leak.stdout()).toBe("");
+        expect(leak.stderr()).toContain(`RULE: ${rule} `);
+        expect(leak.stderr().includes(value)).toBe(false);
+      }
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 });
