@@ -53,6 +53,14 @@ gstack_guard_bun_starts() {
   gstack_guard_timed 2 "$1" --version </dev/null && [ -n "$_gstack_guard_out" ]
 }
 
+# gstack_guard_tools_work — the programs check-careful.sh runs all work. When
+# one is missing or broken its pattern checks match nothing, which reads as
+# "safe", so the command would not be checked, with or without Bun.
+gstack_guard_tools_work() {
+  gstack_guard_timed 2 "${BASH:-bash}" -c 'printf "b\nA\nb\n" | cat | tr b B | LC_ALL=C sort -u | grep -oE "[AB]" | awk "{ print \"x/\" \$0 }"; dirname x/y' </dev/null &&
+    [ "$_gstack_guard_out" = $'x/A\nx/B\nx' ]
+}
+
 # gstack_guard_find_bun CHECKOUT — sets _gstack_guard_bun to a Bun that starts
 # and is not below gstack's floor (gstack_bun_status): the one ./setup saved in
 # CHECKOUT/.gstack-bun-path, then $BUN_INSTALL/bin, ~/.bun/bin and ~/.local/bin.
@@ -68,6 +76,7 @@ gstack_guard_bun_starts() {
 gstack_guard_find_bun() {
   _gstack_guard_bun=""
   export GSTACK_GUARD_RECOVERY=1
+  gstack_guard_tools_work || return 1
   # shellcheck source=bin/gstack-bun-version.sh
   . "$1/bin/gstack-bun-version.sh" 2>/dev/null || return 1
   local _gf_saved="" _gf_bun _gf_dir
@@ -100,16 +109,12 @@ gstack_guard_find_bun() {
 # this does not recognize.
 gstack_guard_shell_check() {
   local _gc_check="$1/careful/bin/check-careful.sh" _gc_kind="$2" _gc_host="$3"
-  local _gc_in="" _gc_out _gc_rc=0 _gc_tool _gc_reason _gc_rest
+  local _gc_in="" _gc_out _gc_rc=0 _gc_reason _gc_rest
   local _gc_pre='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"'
   local _gc_mid='","permissionDecisionReason":"' _gc_end='"}}'
   local _gc_esc='\\["/bfnrt]' _gc_uni='\\u[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]'
   [ -f "$_gc_check" ] && [ -r "$_gc_check" ] || return 1
-  # Without one of these the script's pattern checks match nothing, which reads
-  # as "safe", so a missing tool means the command was not checked.
-  for _gc_tool in cat dirname tr grep awk sort; do
-    command -v "$_gc_tool" >/dev/null 2>&1 || return 1
-  done
+  gstack_guard_tools_work || return 1
   [ "$_gc_host" != codex ] || export GSTACK_HOOK_HOST=codex
   IFS= read -r -d '' -t 2 _gc_in || _gc_rc=$?
   [ "$_gc_rc" -eq 1 ] && (LC_ALL=C; [ "${#_gc_in}" -le 2097152 ]) || return 1

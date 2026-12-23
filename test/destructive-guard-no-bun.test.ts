@@ -124,13 +124,23 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
     test(`${host}: with no Bun and no python3 or node, or without a tool the check needs, every command is blocked and the message says how to fix it`, () => {
       const parser = Bun.which('python3') ? 'python3' : 'node';
       const cases: Array<[string, string[]]> = [['parser', TOOLS]];
+      const bunHome = path.join(tmp, 'bun-home');
+      workingBun(path.join(bunHome, '.bun', 'bin', 'bun'), 'found');
+      const folders = `echo x ${Array.from({ length: 70 }, (_, i) => `> d${i}/sdb`).join(' ')}`;
       for (const tool of NEEDED) cases.push([tool, [...TOOLS.filter(t => t !== tool), parser]]);
       for (const [missing, tools] of cases) {
         const PATH = toolDir(`without-${missing}`, tools);
         for (const command of ['echo test', 'rm -rf /']) {
           expect({ missing, out: parsed(hook(rel, payload(command), { ...HEADLESS, PATH })) }).toEqual({ missing, out: blocked('headless') });
         }
+        if (missing === 'parser') continue;
+        // A Bun found off PATH runs the same script, and a program that is there but does not start is no better.
+        const broken = `${path.dirname(fakeBun(path.join(tmp, `broken-${missing}`, missing), 'exit 127'))}:${PATH}`;
+        for (const env of [{ PATH, HOME: bunHome }, { PATH: broken, HOME: bunHome }, { PATH: broken }]) {
+          expect({ missing, out: parsed(hook(rel, payload(folders), { ...HEADLESS, ...env })) }).toEqual({ missing, out: blocked('headless') });
+        }
       }
+      expect(used()).toBe('');
       expect(parsed(hook(rel, payload('echo test'), { PATH: path.join(tmp, 'without-parser'), GSTACK_SESSION_KIND: 'unattended' }))).toEqual(blocked('unattended'));
     });
 
