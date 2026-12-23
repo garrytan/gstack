@@ -236,7 +236,7 @@ function latestPassGroup(files: readonly string[]): string[] {
   };
   const nums = withRenders.map(passNum).filter((n): n is number => n !== null);
   if (!nums.length) return withRenders;
-  const readers = new Set(withRenders.filter(f => !path.dirname(path.resolve(f)).endsWith('-voices')).map(passNum));
+  const readers = new Set(withRenders.filter(f => !path.dirname(path.resolve(f)).endsWith('-voices')).map(passNum).filter(n => n !== null));
   const maxPass = Math.max(...(readers.size ? nums.filter(n => readers.has(n)) : nums));
   const renders = (f: string) => readLedger(f).filter(e => e.event === 'rendered');
   const latest = withRenders.filter(f => passNum(f) === maxPass).flatMap(renders);

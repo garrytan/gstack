@@ -378,10 +378,14 @@ export function extractOfficeHoursReviewBlock(text: string, kind: 'concerns' | '
   const range = blockRange(text, kind);
   return range ? text.slice(...range).replace(/\r\n/g, '\n') : null;
 }
-/** Whether two versions are the same design: the finalizer's own concerns block, the approval status, blank lines and rules are not changes. */
+/** Whether two versions are the same design: the finalizer's own concerns block, the approval status, and blank lines and rules outside code are not changes. */
 export function sameDesign(a: string, b: string): boolean {
-  const [one, two] = [a, b].map(text => text.replace(extractOfficeHoursReviewBlock(text, 'concerns') ?? '', '')
-    .replace(/^(\W*Status:\W*)(?:DRAFT|APPROVED)\s*$/m, '$1').replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, '').split(/\r?\n/).map(line => line.trimEnd()).filter(Boolean).join('\n'));
+  const [one, two] = [a, b].map(text => {
+    const design = text.replace(extractOfficeHoursReviewBlock(text, 'concerns') ?? '', '').replace(/^(\W*Status:\W*)(?:DRAFT|APPROVED)\s*$/m, '$1');
+    const spacing = new Set(markdownLines(design).filter(({ line }) => /^\s*(?:(?:[-*_][ \t]*){3,})?$/.test(line)).map(({ start }) => start));
+    let offset = 0;
+    return design.split('\n').filter(line => { const start = offset; offset += line.length + 1; return !spacing.has(start); }).map(line => line.trimEnd()).join('\n');
+  });
   return one === two;
 }
 export function replaceOfficeHoursReviewBlock(text: string, kind: 'concerns' | 'report', block: string): string {
