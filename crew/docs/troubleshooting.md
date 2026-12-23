@@ -2875,11 +2875,13 @@ first. Never force-push.
 <a id="push-git-failed"></a>
 ### `PUSH_GIT_FAILED`
 
-**Meaning.** `git ls-remote` could not read the remote branch, or
+**Meaning.** git could not read the remote branch, or
 `git push` failed for a reason other than a rejection: authentication, a
 pre-push hook or the network. It is also the code when the branch's push
 remote is not a configured remote name (`.`, a name starting with `-`, or a
-URL), or `git config` could not be read. Nothing was pushed.
+URL), or `git config` could not be read. Nothing was pushed, except that a
+remote with several push URLs may have the commit at some of them; a rerun
+pushes to all of them.
 
 **Fix.** Repair the cause git printed in the `STOP:` line, repeat Step 16
 (even when the content is unchanged), then rerun push. Never bypass a failed
