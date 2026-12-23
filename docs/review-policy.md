@@ -540,8 +540,8 @@ A critical that the judge step confirmed keeps that severity whatever the log ro
 says. A row that records it as minor, or as a note, leaves it open in the review's
 own files until one of the above closes it.
 
-A critical or blocking HIGH that its author logged as `fixed` or `auto-fixed`
-counts as open too, even when no review ever logged it as open, and closes the same
+A critical or blocking HIGH that its author logged as `fixed` or `auto-fixed`, or whose
+first row already says `verified_closed`, counts as open too, even when no review ever logged it as open, and closes the same
 way. A `MEDIUM` or a note its author fixed needs nothing.
 
 A `/review` or `/codex` run that failed and logged only a count, or no list, is one open
