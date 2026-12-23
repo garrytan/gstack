@@ -415,9 +415,10 @@ describe.skipIf(process.platform === 'win32')('gstack_update_channel_initial: th
     expect(c.initial(shallow, { GSTACK_UPDATE_CHANNEL: 'main' })).toBe('main set by GSTACK_UPDATE_CHANNEL at install');
     expect(c.initial(shallow, { GSTACK_UPDATE_CHANNEL: 'stable', CI: 'true' })).toBe('stable set by GSTACK_UPDATE_CHANNEL at install');
     expect(c.initial(shallow, { GSTACK_UPDATE_CHANNEL: 'weekly' })).toBe('stable new install');
-    expect(c.initial(shallow, { CAPY_MACHINE_CONFIG: '/etc/capy.json' })).toBe('main Capy machine: crews follow every merge');
+    expect(c.initial(shallow, { CAPY_MACHINE_CONFIG: '/etc/capy.json' })).toBe('stable new install');
+    expect(c.initial(shallow, { CAPY_MACHINE_CONFIG: '/etc/capy.json', GSTACK_UPDATE_CHANNEL: 'main' })).toBe('main set by GSTACK_UPDATE_CHANNEL at install');
     fs.mkdirSync(path.join(c.home, '.capy', 'system'), { recursive: true });
-    expect(c.initial(shallow)).toBe('main Capy machine: crews follow every merge');
+    expect(c.initial(shallow)).toBe('stable new install');
     fs.rmSync(path.join(c.home, '.capy'), { recursive: true });
     const usage = spawnSync('bash', [HELPER, '--initial'], { encoding: 'utf8', timeout: 10_000, env: ENV });
     expect([usage.status, usage.stderr.trim()]).toEqual([2, 'usage: gstack-update-channel.sh --initial <state root> [<install dir>]']);

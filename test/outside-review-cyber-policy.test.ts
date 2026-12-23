@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { classifyOutsideReview } from '../lib/outside-review-result';
 import { GATE_OUTCOMES, gateOutcomeLine } from '../lib/gate-outcomes';
-import { READ_ONLY_RETRY, renderBrief, sectionTexts } from '../lib/review-brief';
+import { READ_ONLY_RETRY, renderBrief, sectionTexts, sectionTextsAll } from '../lib/review-brief';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const LIB = path.join(ROOT, 'lib', 'outside-review-result.ts');
@@ -30,7 +30,7 @@ describe('a cyber_policy refusal is its own outcome (R95)', () => {
     expect(GATE_OUTCOMES.cyber_policy_refused.state).toBe('unavailable');
     const line = gateOutcomeLine('Outside voice', 'cyber_policy_refused', c.detail);
     expect(line).toContain('missing coverage, not a pass');
-    expect(line).toContain('Claude Opus 5.5');
+    expect(line).toContain('Claude Opus 5.6');
     expect(line).not.toMatch(/rerun it on GPT-6(?:\.3)? Astra/i);
     expect(line).toContain('docs/troubleshooting.md#outside-review-cyber-policy');
   });
@@ -94,7 +94,20 @@ describe('the read-only retry brief (R95)', () => {
     expect(retry).toContain(READ_ONLY_RETRY);
     for (const gone of ['Think like an attacker', 'Be adversarial.', 'most exploitable', 'Review as a defensive-security and chaos engineer.', 'Be rigorous and skeptical.']) expect(retry).not.toContain(gone);
     for (const kept of ['Severity: Critical|High|Medium|Low', 'Recommendation: <action> because', 'VERDICT: CLEAN', 'git diff "$DIFF_BASE"']) expect(retry).toContain(kept);
+    expect(plain).not.toContain('output NO FINDINGS');
+    expect(plain).toContain('state that in your Recommendation line and end with VERDICT: CLEAN');
+    expect(retry).not.toContain('output NO FINDINGS');
     expect(READ_ONLY_RETRY).toContain('For each defect give file:line, the condition under which the code returns the wrong answer, and the smallest fix');
-    expect(() => renderBrief('outside-voice', { ...slots, read_only: '1' }, { ...t, outside: t.outside.replace('Be rigorous and skeptical. ', '') })).toThrow(/placeholder Be rigorous and skeptical/);
+    expect(() => renderBrief('outside-voice', { ...slots, read_only: '1' }, { ...t, outside: t.outside.replace('Review as a defensive-security and chaos engineer. ', '') })).toThrow(/placeholder Review as a defensive-security and chaos engineer/);
+  });
+
+  // Value: protects=the light-reliability outside-voice read-only retry renders cleanly without persona wording and keeps clean-review markers; fails_when=LIGHT_READ_ONLY_EDITS breaks or loses VERDICT/Recommendation markers; why_new=covers light_reliability+read_only combination; seam=lib/review-brief.ts renderBrief; no_claim=none
+  test('light_reliability read_only retry renders cleanly and keeps the reply markers', () => {
+    const all = sectionTextsAll(ROOT);
+    const retry = renderBrief('outside-voice', { ...slots, light_reliability: '1', read_only: '1' }, all);
+    expect(retry).toContain(READ_ONLY_RETRY);
+    expect(retry).not.toContain('Be rigorous and skeptical.');
+    expect(retry).not.toContain('output NO FINDINGS');
+    for (const kept of ['Severity: Critical|High|Medium|Low', 'Recommendation: <action> because', 'VERDICT: CLEAN']) expect(retry).toContain(kept);
   });
 });

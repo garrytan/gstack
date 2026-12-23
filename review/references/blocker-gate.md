@@ -4,17 +4,18 @@ Lazy reference for `/review`. Load when calibrating borderline blocking calls, d
 
 ## Symmetric Severity Calibration (CRITICAL vs INFORMATIONAL)
 
-- **`CRITICAL` (`blocking: yes`):** any verified concrete behavioral defect with on-disk `path:line`, reachable trigger, and failure mechanism (wrong output, crash/unhandled error, race/TOCTOU, data/state corruption or loss, skipped auth/guard/validation/safety check, resource/process leak, broken API/CLI contract, silent regression). Never downgrade a verified Pass 2 bug to `INFORMATIONAL`.
-- **`INFORMATIONAL` (`blocking: no`):** lower-impact real defects, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification. Drop unanchored guesses; never promote style/naming/doc nits, speculative "what if" claims, defensive-null paranoia when callers/types narrow the value, or invented tool restrictions to `CRITICAL`. Exceptions that ARE blocking: a reachable caller in the repo passes the bad/null shape today (cite caller `path:line`), or a concrete credential leak, unauthorized public exposure, data loss, opt-out skip, or availability loss.
+- **`CRITICAL`:** any verified credible hard-blocking defect with on-disk `path:line`, reachable trigger, and failure mechanism — catastrophic or one-way harm (data/state corruption or loss, intrusion, security/privacy/authority breach, skipped auth/guard/validation/safety check, broken tests/install/invariants, crash/unhandled production outage, race/TOCTOU corrupting state, resource/process leak threatening availability, or broken API/CLI contract). A severity label alone never vetoes release: bounded reversible non-security behavior bugs (such as isolated wrong output with a clean rollback) do NOT automatically hard-block — apply the hard-block vs ship-with-known-issues rule below instead of forcing a release veto.
+- **`INFORMATIONAL` (`blocking: no`, note-only):** lower-impact real defects, bounded reversible non-security quirks, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification (never triggers edits, pushes, or extra passes). Drop unanchored guesses; never promote style/naming/doc nits, speculative "what if" claims, defensive-null paranoia when callers/types narrow the value, or invented tool restrictions to `CRITICAL`. Exceptions that ARE blocking: a reachable caller in the repo passes the bad/null shape today causing an outage, corruption, or breach (cite caller `path:line`), or a concrete credential leak, unauthorized public exposure, data loss, opt-out skip, or availability loss.
 - **Always-blocking verified classes (when all 4 gates pass):**
   - Data loss, trust-boundary violation, or uncapped spend.
   - Silent safety or upgrade-gate skips: silently skipping, weakening, or failing open past a safety, confirmation, preflight, version/upgrade, or integrity check.
   - Broken CLI flag, argument, or exit-code contracts: ignoring/misparsing documented flags, breaking argument semantics, or returning `0`/wrong exit code on failure.
-- **Read-only sandbox:** mechanically code-traced bugs stay `CRITICAL` even when tests cannot run; drop or downgrade only unverified hypotheses.
+- **Hard-block vs ship with known issues (`docs/review-policy.md`):** credible catastrophic or one-way harm (data loss, intrusion, security/privacy/authority breach, or enabling them — even if rare), broken tests/install/invariants, unreadable/tampered evidence, protected-gate failure, or reopened real harms ALWAYS hard-block shipment. For bounded reversible non-security behavior bugs, weigh impact, frequency, detectability, rollback, and delay vs `main`, record and assign follow-up, and ship with known issues; severity words alone never veto release when recorded as an authorized nonblocking note (`blocking: false`, `action: "noted"`, kept visible in `findings` and `nonblocking_notes`).
+- **Read-only sandbox:** mechanically code-traced hard-blocking defects stay `CRITICAL` even when tests cannot run; drop or downgrade only unverified hypotheses (still apply the hard-block vs ship-with-known-issues rule for bounded reversible non-security bugs).
 
 ## 4-Gate Evidence Bar & Self-Verification
 
-Mark `CRITICAL` (`blocking: yes`) ONLY when all 4 hold: (1) exact `path:line` anchors on primary and every secondary affected file (never emit file-only citations); (2) verbatim on-disk source quote at each cited line (drop immediately if absent on disk); (3) concrete reachable trigger and step-by-step execution trace; (4) caller/validator/guard/framework check confirming nothing prevents it. Before reporting, re-read every cited `path:line` (drop failed premises) and collapse duplicate root causes across passes into ONE canonical finding with inline secondary anchors `(also: caller.ts:18)` and merged attribution (`confirmed by: core+security`).
+Mark a finding `CRITICAL` (and hard-blocking only under the hard-block classes above) ONLY when all 4 hold: (1) exact `path:line` anchors on primary and every secondary affected file (never emit file-only citations); (2) verbatim on-disk source quote at each cited line (drop immediately if absent on disk); (3) concrete reachable trigger and step-by-step execution trace; (4) caller/validator/guard/framework check confirming nothing prevents it. Before reporting, re-read every cited `path:line` (drop failed premises) and collapse duplicate root causes across passes into ONE canonical finding with inline secondary anchors `(also: caller.ts:18)` and merged attribution (`confirmed by: cross-cutting+outside-voice`).
 
 ## Advisory Review-Continuation Control (3 Questions)
 
@@ -34,6 +35,12 @@ Structured JSON output fields (emit in the advisory/continuation summary only �
 - `stop_or_escalate_reason`: `null` unless `continue_repair == "no"` for halt/rescope or escalating on `block_unsafe`/`abstain`, else concise reason
 
 **Strictly advisory:** This structured judgment carries **NO autonomous ship authority** and **NO autonomous stop authority**. Independent exact-head checks, CI, review-plan stop gates, and explicit human holds remain binding.
+
+### Advisory Convergence & Rethink Guidance
+
+As fixes converge, narrow rechecks to the fix and affected behavior. If the same root cause recurs AND fixes keep adding exceptions (often visible by rounds 4–6), stop patching: trace the failing cases and simplify or replace the design while keeping regression tests. Past ten, challenge the design unless concrete risks are shrinking; a count alone never forces another review, rewrite, or merge.
+
+Applies across pre-PR and PR review passes without adding any round counter, ledger, form, hard stop, or safety waiver; required coverage, CI, genuine safety blockers, and ship authority stay intact.
 
 ## Executable helper
 

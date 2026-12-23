@@ -39,31 +39,15 @@ import { SHARED_POINTER_HEADING, readSharedSections, readSkillEffective } from '
 // If gen-skill-docs renames a heading, test/skill-fixture.test.ts fails free.
 
 /** /review E2E (sql-injection, enum-completeness, design-lite): the core
- *  review workflow without the shared preamble, Review Army, or Fix-First. */
+ *  review workflow without the shared preamble, outside voice, or Fix-First. */
 export const REVIEW_E2E_SECTIONS = [
   'Step 0: Detect platform and base branch',
   'Step 1: Check branch',
-  'Step 2: Read the checklist',
   'Step 2.5: Check for review bot comments',
   'Step 3: Get the diff',
-  'Step 4: Critical pass (core review)',
+  'Step 4: Cross-cutting review',
+  'Step 4.9: Judge the findings',
   'Confidence Calibration',
-  'Important Rules',
-];
-
-/** Review Army E2E: core workflow + Scope Drift / Plan Completion Audit
- *  (delivery-audit test) + Step 4.5 specialist dispatch (quality score,
- *  JSON findings schema, MULTI-SPECIALIST consensus, Red Team). */
-export const REVIEW_ARMY_E2E_SECTIONS = [
-  'Step 0: Detect platform and base branch',
-  'Step 1: Check branch',
-  'Step 1.5: Scope Drift Detection',
-  'Step 2: Read the checklist',
-  'Step 2.5: Check for review bot comments',
-  'Step 3: Get the diff',
-  'Step 4: Critical pass (core review)',
-  'Confidence Calibration',
-  'Step 4.5: Review Army — Specialist Dispatch',
   'Important Rules',
 ];
 
@@ -89,9 +73,9 @@ export const RETRO_E2E_SECTIONS = [
 export const CODEX_REVIEW_E2E_SECTIONS = [
   'Step 0: Detect platform and base branch',
   'Step 1: Check branch',
-  'Step 2: Read the checklist',
   'Step 3: Get the diff',
-  'Step 4: Critical pass (core review)',
+  'Step 4: Cross-cutting review',
+  'Step 4.9: Judge the findings',
   'Confidence Calibration',
   'Important Rules',
 ];

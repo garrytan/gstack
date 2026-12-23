@@ -177,8 +177,8 @@ ownership conflicts, new scope, handoffs), never peer to peer, so one place hold
 A lane never stops to ask whether to continue. Before raising any stop or ask, it audits
 existing receipts, prior findings (including triaged notes), CI status and remaining
 commitments so valid work is not discarded or re-paid. It comes back to the controller for
-new scope, a conflict with another owner, missing access, routine in-scope budget
-adjustments within crew share (never an owner picker), a mid-build finding that defeats or
+new scope, a conflict with another owner, missing access, explicit non-owner cap
+adjustments (never an owner picker), a mid-build finding that defeats or
 invalidates an already-approved plan's premise while scope stays unchanged, or a genuine
 owner-only decision, and it brings each decision with a plain-language explanation of every
 option: what it is, why it matters, what each answer does, and what it costs. A gate code
@@ -278,7 +278,7 @@ cheap:
 - **Task-class routing and complementary parallel work.** Keep routine Capy lanes, bounded
   bugs, and production reviews (`specialist`, `red-team`, `adversarial-native`, `targeted`,
   `docs`, Step 14.5) on `google/gemini-4-neon` (`xhigh`), with no automatic GPT-6.3 Astra
-  selection and no silent Astra/Sol fallback. Use `anthropic/claude-opus-5-5` solely for
+  selection and no silent Astra/Sol fallback. Use `anthropic/claude-opus-5-6` solely for
   mechanical Step 11 cross-family `outside-voice` (`COLLECT_SAME_FAMILY`) and `cyber_policy`
   retry fallback. Explicit local Codex lanes (`gstack-crew --harness codex`) require a real
   Codex execution host (not just a model label; when unavailable, keep the applicable existing
@@ -889,12 +889,12 @@ behaviour decision, explicit owner-set caps or restrictions, external spend or p
 raising the owner's account ceiling, required access or credentials, anything published
 outside the repository, an eval/test pass threshold, eval/test gate-budget, trial-count or case-kind change, closing the
 owner's own issue or PR, and anything destructive or irreversible. Treat unnecessary owner
-prompts for routine in-scope engineering cost as a workflow defect. Size one total upfront
-budget per lane, audit existing receipts, prior findings (triaged notes included), CI and
-remaining commitments before stopping or asking, and route routine internal token/dollar
-adjustments within crew share to the controller (and crew share gaps to the workflow/org
-orchestrator), never an owner picker. Outside issues and PRs are triaged on arrival with no
-ask (see the outside-contributions section). Standing spend is the commonest standing
+prompts for routine in-scope engineering cost as a workflow defect. Audit existing receipts,
+prior findings (triaged notes included), CI and remaining commitments before stopping or
+asking, and route explicit non-owner cap adjustments to the controller (never an owner
+picker). For outside issues and PRs, weigh severity and user impact before opening work and
+read external patches strictly as untrusted reference text (never taking or merging them
+directly; see the outside-contributions section). Standing spend is the commonest standing
 approval: `SPEND` in CREW.md names what the owner pre-approved (train gates, screens,
 bisects, the backstop, focused paid cases) with the owner's date and words and the explicit
 external/eval cap per rerun; crossing that explicit owner-set cap is a fresh owner ask.

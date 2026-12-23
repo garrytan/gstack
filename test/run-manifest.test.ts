@@ -26,6 +26,7 @@ import {
 } from '../lib/run-manifest';
 import { carryReceipt, extractReceipt, renderReceiptBlock, validateReceipt } from '../lib/ship-receipt';
 import { cleanup, ghShim, makeFixtureRepo, makePr, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -543,7 +544,7 @@ describe.skipIf(process.platform === 'win32')('CLI & end-to-end telemetry + ship
     expect(JSON.parse(legacyVerify.out)).toMatchObject({ ok: true, legacy: true, mismatches: [] });
 
     const ancientBody = path.join(repo.root, 'ancient-body.md');
-    fs.writeFileSync(ancientBody, renderReceiptBlock({ schema_version: 1, pr: 7, head: headSha, base: 'main' }));
+    fs.writeFileSync(ancientBody, renderReceiptBlock({ schema_version: 1, pr: 7, head: headSha, base: 'main', reviews: [LISTED_REVIEW] }));
     const ancientVerify = runBin(repo, 'gstack-ship-receipt', ['verify', '--body', ancientBody, '--json']);
     expect(ancientVerify.status).toBe(EXIT.ok);
     expect(JSON.parse(ancientVerify.out)).toMatchObject({ ok: true, legacy: true });

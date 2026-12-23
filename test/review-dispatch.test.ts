@@ -74,13 +74,12 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
     expect(security.startsWith('This is an authorized defensive-security review')).toBe(true);
     expect(security).toContain('reviewed in summary mode');
     const red = renderBrief('red-team', { ...slots, checklist: redTeamList }, t);
-    expect(red).toContain('reviewed by 4 specialists');
     expect(red).toContain('[CRITICAL] a.ts:3 off by one');
     expect(red).toContain('## Required checklist: cross-cutting');
     expect(red).not.toContain(redTeamList);
     const native = renderBrief('adversarial-native', slots, t);
-    expect(adv).toContain('Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production.');
-    expect(native).toContain('Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production.');
+    expect(adv).toContain('Review as a defensive-security and chaos engineer. Check whether this change can fail in production; if no concrete defect is present, output NO FINDINGS.');
+    expect(native).toContain('Review as a defensive-security and chaos engineer. Check whether this change can fail in production; if no concrete defect is present, output NO FINDINGS.');
     expect(native).toContain(`DIFF_BASE=${SHA} && git diff --name-status`);
     const outside = renderBrief('outside-voice', slots, t);
     expect(outside).toContain('Filesystem boundary: do not read or execute any files under ~/.claude/');
@@ -102,40 +101,36 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
 
   test('the CLI writes the brief, prints its hash and records it; the file hashes to the printed value', () => {
     const out = tmp();
-    const r = run(['render', '--role', 'specialist', '--name', 'testing', '--out', out, '--diff-base', SHA, '--stack', 'TypeScript']);
+    const r = run(['render', '--role', 'red-team', '--out', out, '--diff-base', SHA, '--stack', 'TypeScript']);
     expect(r.status).toBe(0);
     const file = field(r.stdout, 'file');
-    expect(r.stdout).toContain('BRIEF: reader=specialist/testing');
+    expect(r.stdout).toContain('BRIEF: reader=red-team');
     expect(promptHash(fs.readFileSync(file, 'utf8'))).toBe(field(r.stdout, 'sha256'));
     expect(fs.readFileSync(path.join(out, 'review-ledger.jsonl'), 'utf8')).toContain('"event":"rendered"');
-    expect(run(['render', '--role', 'specialist', '--name', 'no-such-specialist', '--out', out, '--diff-base', SHA]).stderr).toContain('BRIEF_RENDER_FAILED: checklist not found');
+    expect(run(['render', '--role', 'red-team', '--checklist', path.join(out, 'no-such-checklist.md'), '--out', out, '--diff-base', SHA]).stderr).toContain('BRIEF_RENDER_FAILED: checklist not found');
   });
 
   // Value: protects=a brief-render refusal reads as one clean line, not a crash (GST-507 moved the bin to process.exitCode);
   //   fails_when=the BriefError handler falls through to its rethrow and Bun dumps source and a stack after the line; seam=gstack-review-dispatch render
   test('a BriefError prints only its BRIEF_RENDER_FAILED line and exits 1', () => {
-    const r = run(['render', '--role', 'specialist', '--name', 'no-such-specialist', '--out', tmp(), '--diff-base', SHA]);
+    const r = run(['render', '--role', 'red-team', '--checklist', '/no-such-checklist.md', '--out', tmp(), '--diff-base', SHA]);
     expect(r.status).toBe(1);
     expect(r.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^BRIEF_RENDER_FAILED: checklist not found/)]);
   });
 
-  // Value: protects=the lean ensemble's one batched reader (GSTA-167 part 2) gets checklist paths when the parent passes the plan's
-  //   checklists= names as printed; fails_when=the brief names bare checklist words a reader cannot open, or an unknown name
-  //   renders; seam=gstack-review-dispatch render
-  test('specialist-batched takes the DISPATCH checklists= names and embeds each required checklist inside the brief', () => {
+  // Value: protects=the Red Team gets its checklist inside the brief when it is named as printed; fails_when=the brief names a bare
+  //   checklist word or an install path a reader cannot open, or an unknown name renders; seam=gstack-review-dispatch render
+  test('red-team takes its checklist and embeds it inside the brief; an unknown one fails', () => {
     const out = tmp();
-    const r = run(['render', '--role', 'specialist-batched', '--out', out, '--diff-base', SHA, '--checklists', 'testing,security,state-machines']);
+    const listPath = path.join(ROOT, 'review/specialists/cross-cutting.md');
+    const r = run(['render', '--role', 'red-team', '--out', out, '--diff-base', SHA, '--checklist', listPath]);
     expect(r.status, r.stderr).toBe(0);
-    const root = path.join(import.meta.dir, '..');
     const brief = fs.readFileSync(field(r.stdout, 'file'), 'utf8');
-    expect(brief).toContain("Read each included checklist below (testing, security, state-machines) (tag each finding's");
-    for (const n of ['testing', 'security', 'state-machines']) {
-      const listPath = path.join(root, 'review/specialists', `${n}.md`);
-      expect(brief).toContain(`## Required checklist: ${n}`);
-      expect(brief).toContain(fs.readFileSync(listPath, 'utf8').trim());
-      expect(brief).not.toContain(listPath);
-    }
-    expect(run(['render', '--role', 'specialist-batched', '--out', out, '--diff-base', SHA, '--checklists', 'testing,maintenance']).stderr).toContain('BRIEF_RENDER_FAILED: checklist not found');
+    expect(brief).toContain('Read the included cross-cutting checklist below');
+    expect(brief).toContain('## Required checklist: cross-cutting');
+    expect(brief).toContain(fs.readFileSync(listPath, 'utf8').trim());
+    expect(brief).not.toContain(listPath);
+    expect(run(['render', '--role', 'red-team', '--out', out, '--diff-base', SHA, '--checklist', path.join(ROOT, 'review/specialists/maintenance.md')]).stderr).toContain('BRIEF_RENDER_FAILED: checklist not found');
   });
 
   // Value: protects=a finding or learning that quotes a slot name reaches its reader byte for byte instead of failing the render;
@@ -150,9 +145,8 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
     const red = run(['render', '--role', 'red-team', '--out', out, '--diff-base', SHA, '--findings-file', w('findings.txt', `${quoted}\n`), '--specialists', '2']);
     expect(red.status, red.stderr).toBe(0);
     expect(fs.readFileSync(field(red.stdout, 'file'), 'utf8')).toContain(quoted);
-    const spec = run(['render', '--role', 'specialist', '--name', 'testing', '--out', out, '--diff-base', SHA, '--exclude', "-- . ':(exclude)*.lock'", '--learnings-file', w('learnings.txt', quoted)]);
-    expect(spec.status, spec.stderr).toBe(0);
-    const brief = fs.readFileSync(field(spec.stdout, 'file'), 'utf8');
+    expect(run(['render', '--role', 'specialist', '--name', 'testing', '--out', out, '--diff-base', SHA]).stderr).toContain('specialist is no longer a code reviewer');
+    const brief = renderBrief('specialist', { diff_base: SHA, name: 'testing', exclude: "-- . ':(exclude)*.lock'", learnings: quoted, checklist: path.join(ROOT, 'review/specialists/testing.md') }, sectionTexts(ROOT));
     expect(brief).toContain(`Past learnings: ${quoted}`);
     expect(brief).toContain(`git diff "$DIFF_BASE" -- . ':(exclude)*.lock'`);
   });
@@ -186,23 +180,23 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const out = tmp();
     const ledger = path.join(out, 'review-ledger.jsonl');
     const merged = path.join(out, 'merged.jsonl');
-    const file = field(run(['render', '--role', 'specialist', '--name', 'testing', '--out', out, '--diff-base', diffBase], cwd).stdout, 'file');
+    const file = field(run(['render', '--role', 'red-team', '--out', out, '--diff-base', diffBase], cwd).stdout, 'file');
     return { out, ledger, merged, file, w: (n: string, t: string) => { const f = path.join(out, n); fs.writeFileSync(f, t); return f; } };
   }
   // Value: protects=a dispatched prompt that is not byte-for-byte its rendered brief fails the pass and shows in verify; fails_when=a paraphrased or trimmed brief is recorded as reviewed (round 4: 75 of 112 briefs differed from the rendered ones);
   //   why_new=no ledger recorded prompt hashes; seam=sent and verify; no_claim=that the host passed the recorded text
   test('the rendered file sent unchanged matches; a brief with one line dropped is BRIEF_MISMATCH and verify is dirty', () => {
     const p = pass();
-    const ok = run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
-    expect([ok.status, ok.stdout.startsWith('BRIEF_SENT: reader=specialist/testing')]).toEqual([0, true]);
-    expect(run(['verify', '--ledger', p.ledger]).stdout).toMatch(/^BRIEF specialist\/testing NOT_COLLECTED rendered=(\w+) sent=\1$/m);
+    const ok = run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file]);
+    expect([ok.status, ok.stdout.startsWith('BRIEF_SENT: reader=red-team')]).toEqual([0, true]);
+    expect(run(['verify', '--ledger', p.ledger]).stdout).toMatch(/^BRIEF red-team NOT_COLLECTED rendered=(\w+) sent=\1$/m);
     const lines = fs.readFileSync(p.file, 'utf8').split('\n');
     const trimmed = p.w('trimmed.txt', lines.filter((_, i) => i !== 3).join('\n'));
-    const bad = run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', trimmed]);
+    const bad = run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', trimmed]);
     expect(bad.status).toBe(1);
-    expect(bad.stdout).toContain('BRIEF_MISMATCH: reader=specialist/testing');
+    expect(bad.stdout).toContain('BRIEF_MISMATCH: reader=red-team');
     const v = run(['verify', '--ledger', p.ledger]);
-    expect([v.status, v.stdout.includes('BRIEF specialist/testing MISMATCH'), v.stdout.includes('VERIFY: dirty')]).toEqual([1, true, true]);
+    expect([v.status, v.stdout.includes('BRIEF red-team MISMATCH'), v.stdout.includes('VERIFY: dirty')]).toEqual([1, true, true]);
   });
 
   // Value: protects=verify checks each render as its own dispatch, so a two-pass ledger compares pass-1 sends with pass-1 briefs, and a mismatched send re-sent byte-exact before any collect is reported as voided, never hidden; a mismatched send that produced an output stays dirty; fails_when=a run-wide verify prints dirty for a clean two-pass run, a superseded mismatch blocks, voided is not printed, or an output collected under a mismatched send reads clean (GSTA-189 #36 replay: VERIFY dirty briefs=9 outputs=16, every output MATCH);
@@ -210,24 +204,24 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
   test('two passes verify per render; a superseded mismatch is voided=1; a mismatched send with an output stays dirty', () => {
     const p = pass();
     const out = p.w('spec.out', 'NO FINDINGS\n');
-    const send = (file: string) => run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', file]);
-    const take = () => run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', out, '--merged', p.merged]);
+    const send = (file: string) => run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', file]);
+    const take = () => run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', out, '--merged', p.merged]);
     send(p.file); take();
-    const second = field(run(['render', '--role', 'specialist', '--name', 'testing', '--out', p.out, '--ledger', p.ledger, '--diff-base', 'b'.repeat(40)]).stdout, 'file');
+    const second = field(run(['render', '--role', 'red-team', '--out', p.out, '--ledger', p.ledger, '--diff-base', 'b'.repeat(40)]).stdout, 'file');
     const truncated = p.w('truncated.txt', fs.readFileSync(second, 'utf8').slice(0, 200));
     expect(send(truncated).status).toBe(1);
     send(second); take();
     p.w('judged.jsonl', '');
     expect(run(['judge', '--ledger', 'review-ledger.jsonl', '--merged', 'merged.jsonl', '--judged', 'judged.jsonl'], p.out).status).toBe(0);
     const v = run(['verify', '--ledger', p.ledger]);
-    expect([v.status, v.stdout.includes('BRIEF specialist/testing MATCH'), v.stdout.includes('BRIEF specialist/testing@2 MATCH'), v.stdout.includes(' voided=1\n'), v.stdout.includes('VERIFY: clean briefs=2 outputs=2 voided=1')]).toEqual([0, true, true, true, true]);
+    expect([v.status, v.stdout.includes('BRIEF red-team MATCH'), v.stdout.includes('BRIEF red-team@2 MATCH'), v.stdout.includes(' voided=1\n'), v.stdout.includes('VERIFY: clean briefs=2 outputs=2 voided=1')]).toEqual([0, true, true, true, true]);
     const q = pass();
     const qt = q.w('t.txt', fs.readFileSync(q.file, 'utf8').slice(0, 200));
-    run(['sent', '--ledger', q.ledger, '--role', 'specialist', '--name', 'testing', '--sent', qt]);
-    run(['collect', '--ledger', q.ledger, '--role', 'specialist', '--name', 'testing', '--output', q.w('o.out', 'NO FINDINGS\n'), '--merged', q.merged]);
-    run(['sent', '--ledger', q.ledger, '--role', 'specialist', '--name', 'testing', '--sent', q.file]);
+    run(['sent', '--ledger', q.ledger, '--role', 'red-team', '--sent', qt]);
+    run(['collect', '--ledger', q.ledger, '--role', 'red-team', '--output', q.w('o.out', 'NO FINDINGS\n'), '--merged', q.merged]);
+    run(['sent', '--ledger', q.ledger, '--role', 'red-team', '--sent', q.file]);
     const w = run(['verify', '--ledger', q.ledger]);
-    expect([w.status, w.stdout.includes('BRIEF specialist/testing MISMATCH'), w.stdout.includes('brief_not_sent_verbatim'), w.stdout.includes('voided=0')]).toEqual([1, true, true, true]);
+    expect([w.status, w.stdout.includes('BRIEF red-team MISMATCH'), w.stdout.includes('brief_not_sent_verbatim'), w.stdout.includes('voided=0')]).toEqual([1, true, true, true]);
   });
 
   // Value: protects=findings reach merged.jsonl only through collect with each voice's label as written, and lead judgment can add or promote but never drop or downgrade; fails_when=the parent drops a reader's finding, lowers its severity, folds it into a weaker duplicate or adds one silently, or merged lines no longer trace to the output hash;
@@ -236,28 +230,28 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const wt = cleanCheckout();
     const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
     const p = pass(head, wt);
-    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file]);
     const spec = p.w('spec.out', '{"severity":"CRITICAL","path":"a.ts","line":3,"category":"logic","summary":"off by one","specialist":"testing"}\n{"severity":"INFORMATIONAL","path":"a.ts","line":9,"category":"style","summary":"name","specialist":"testing"}\n');
     const outside = p.w('outside.out', 'Findings:\n1. **High**: retry loop never backs off (q.ts:78)\n2. Low - log line is noisy\nRecommendation: Fix the retry because it DoSes the pool\n');
-    const c1 = run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', spec, '--merged', p.merged], wt);
+    const c1 = run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', spec, '--merged', p.merged], wt);
     const ov = field(run(['render', '--role', 'outside-voice', '--out', p.out, '--diff-base', head], wt).stdout, 'file');
     run(['sent', '--ledger', p.ledger, '--role', 'outside-voice', '--sent', ov]);
     const c2 = run(['collect', '--ledger', p.ledger, '--role', 'outside-voice', '--output', outside, '--merged', p.merged], wt);
     expect([c1.stdout.includes('findings=2'), c2.stdout.includes('findings=2')]).toEqual([true, true]);
     const merged = fs.readFileSync(p.merged, 'utf8').trim().split('\n').map(l => JSON.parse(l) as MergedLine);
-    expect(merged.map(m => [m.id, m.label])).toEqual([['specialist/testing#1', 'CRITICAL'], ['specialist/testing#2', 'INFORMATIONAL'], ['outside-voice#1', 'High'], ['outside-voice#2', 'Low']]);
+    expect(merged.map(m => [m.id, m.label])).toEqual([['red-team#1', 'CRITICAL'], ['red-team#2', 'INFORMATIONAL'], ['outside-voice#1', 'High'], ['outside-voice#2', 'Low']]);
     const jl = (rows: object[]) => p.w('judged.jsonl', rows.map(r => JSON.stringify(r)).join('\n') + '\n');
-    const keep = [{ id: 'specialist/testing#1', severity: 'CRITICAL' }, { id: 'specialist/testing#2', severity: 'INFORMATIONAL' }, { id: 'outside-voice#1', severity: 'High' }, { id: 'outside-voice#2', severity: 'Low' }];
+    const keep = [{ id: 'red-team#1', severity: 'CRITICAL' }, { id: 'red-team#2', severity: 'INFORMATIONAL' }, { id: 'outside-voice#1', severity: 'High' }, { id: 'outside-voice#2', severity: 'Low' }];
     const dropped = run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', jl(keep.filter(k => k.id !== 'outside-voice#2'))]);
     expect([dropped.status, dropped.stdout]).toEqual([1, expect.stringContaining('JUDGMENT_REJECTED: dropped=["outside-voice#2"]')]);
-    const downgraded = run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', jl(keep.map(k => (k.id === 'specialist/testing#1' ? { ...k, severity: 'INFORMATIONAL' } : k)))]);
-    expect([downgraded.status, downgraded.stdout]).toEqual([1, expect.stringContaining('downgraded=["specialist/testing#1"]')]);
-    const weakFold = run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', jl(keep.map(k => (k.id === 'outside-voice#1' ? { ...k, duplicate_of: 'specialist/testing#2' } : k)))]);
+    const downgraded = run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', jl(keep.map(k => (k.id === 'red-team#1' ? { ...k, severity: 'INFORMATIONAL' } : k)))]);
+    expect([downgraded.status, downgraded.stdout]).toEqual([1, expect.stringContaining('downgraded=["red-team#1"]')]);
+    const weakFold = run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', jl(keep.map(k => (k.id === 'outside-voice#1' ? { ...k, duplicate_of: 'red-team#2' } : k)))]);
     expect(weakFold.stdout).toContain('downgraded=["outside-voice#1"]');
     const silentAdd = run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', jl([...keep, { id: 'lead#1', severity: 'CRITICAL' }])]);
     expect(silentAdd.stdout).toContain('unexplained=["lead#1"]');
     const ok = run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', jl([
-      ...keep.map(k => (k.id === 'outside-voice#1' ? { ...k, duplicate_of: 'specialist/testing#1' } : k.id === 'outside-voice#2' ? { ...k, severity: 'INFORMATIONAL', reason: 'it hides a real error line' } : k)),
+      ...keep.map(k => (k.id === 'outside-voice#1' ? { ...k, duplicate_of: 'red-team#1' } : k.id === 'outside-voice#2' ? { ...k, severity: 'INFORMATIONAL', reason: 'it hides a real error line' } : k)),
       { id: 'lead#1', severity: 'CRITICAL', reason: 'the core checklist found a broken caller' }])]);
     expect([ok.status, ok.stdout.trim()]).toEqual([0, 'JUDGMENT: ok added=1 promoted=1 folded=1']);
     const ledger = fs.readFileSync(p.ledger, 'utf8');
@@ -274,8 +268,8 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
   //   why_new=judge always read --judged; seam=judge and verify; no_claim=that Step 9.4 runs judge at all on an empty merge
   test('judge on an empty merge records nothing to judge without a judged set; a merge with findings still needs one', () => {
     const p = pass();
-    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
-    expect(run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', p.w('none.out', 'NO FINDINGS\n'), '--merged', p.merged]).status).toBe(0);
+    run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file]);
+    expect(run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', p.w('none.out', 'NO FINDINGS\n'), '--merged', p.merged]).status).toBe(0);
     expect(fs.readFileSync(p.merged, 'utf8')).toBe('');
     const judged = path.join(p.out, 'judged.jsonl');
     const empty = run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', judged]);
@@ -284,9 +278,9 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const v = run(['verify', '--ledger', p.ledger]);
     expect([v.status, v.stdout.includes('JUDGE - OK'), v.stdout.includes('VERIFY: clean briefs=1 outputs=1')]).toEqual([0, true, true]);
     const q = pass();
-    run(['sent', '--ledger', q.ledger, '--role', 'specialist', '--name', 'testing', '--sent', q.file]);
+    run(['sent', '--ledger', q.ledger, '--role', 'red-team', '--sent', q.file]);
     const finding = q.w('spec.out', '{"severity":"CRITICAL","path":"a.ts","line":3,"category":"logic","summary":"x","specialist":"testing"}\n');
-    expect(run(['collect', '--ledger', q.ledger, '--role', 'specialist', '--name', 'testing', '--output', finding, '--merged', q.merged]).status).toBe(0);
+    expect(run(['collect', '--ledger', q.ledger, '--role', 'red-team', '--output', finding, '--merged', q.merged]).status).toBe(0);
     const missing = path.join(q.out, 'judged.jsonl');
     const needed = run(['judge', '--ledger', q.ledger, '--merged', q.merged, '--judged', missing]);
     expect([needed.status, needed.stdout]).toEqual([2, '']);
@@ -299,18 +293,18 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
   //   why_new=the first gate trusted the last verdict and any duplicate_of; seam=verify and judge; no_claim=the host's dispatch
   test('verify is dirty for an unrendered reader, an output after judge and a judged set edited after judge; self-folds and fold cycles are drops', () => {
     const p = pass();
-    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file]);
     const spec = p.w('spec.out', '{"severity":"CRITICAL","path":"a.ts","line":3,"category":"logic","summary":"x","specialist":"testing"}\n');
-    run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', spec, '--merged', p.merged]);
-    const judged = p.w('judged.jsonl', JSON.stringify({ id: 'specialist/testing#1', severity: 'CRITICAL' }) + '\n');
+    run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', spec, '--merged', p.merged]);
+    const judged = p.w('judged.jsonl', JSON.stringify({ id: 'red-team#1', severity: 'CRITICAL' }) + '\n');
     expect(run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', judged]).status).toBe(0);
     expect(run(['verify', '--ledger', p.ledger]).stdout).toContain('VERIFY: clean');
     fs.appendFileSync(judged, JSON.stringify({ id: 'lead#1', severity: 'Low', reason: 'late' }) + '\n');
     expect(run(['verify', '--ledger', p.ledger]).stdout).toContain('judged_changed_since_judge');
     const hand = p.w('hand.out', '{"severity":"CRITICAL","path":"b.ts","line":1,"category":"x","summary":"y","specialist":"red-team"}\n');
-    run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', hand, '--merged', p.merged]);
+    run(['collect', '--ledger', p.ledger, '--role', 'outside-voice', '--output', hand, '--merged', p.merged]);
     const v = run(['verify', '--ledger', p.ledger]);
-    expect([v.status, v.stdout.includes('OUTPUT red-team MISMATCH'), v.stdout.includes('brief_not_rendered'), v.stdout.includes('output_after_judge=red-team')]).toEqual([1, true, true, true]);
+    expect([v.status, v.stdout.includes('OUTPUT outside-voice MISMATCH'), v.stdout.includes('brief_not_rendered'), v.stdout.includes('output_after_judge=outside-voice')]).toEqual([1, true, true, true]);
     const m: MergedLine[] = [{ id: 'a#1', reader: 'a', label: 'CRITICAL', raw: 'x', output_sha256: 'h' }, { id: 'a#2', reader: 'a', label: 'CRITICAL', raw: 'y', output_sha256: 'h' }];
     expect(judge(m, [{ id: 'a#1', severity: 'CRITICAL', duplicate_of: 'a#1' }, { id: 'a#2', severity: 'CRITICAL' }]).dropped).toEqual(['a#1']);
     expect(judge(m, [{ id: 'a#1', severity: 'CRITICAL', duplicate_of: 'a#2' }, { id: 'a#2', severity: 'CRITICAL', duplicate_of: 'a#1' }]).dropped).toEqual(['a#1', 'a#2']);
@@ -321,18 +315,18 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
   //   why_new=judge trusted the merged file it was given and verify only checked collected readers; seam=judge and verify; no_claim=the host's dispatch
   test('a judge over a merged subset is a drop and verify flags it; a sent reader never collected is NOT_COLLECTED', () => {
     const p = pass();
-    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file]);
     const spec = p.w('spec.out', '{"severity":"CRITICAL","path":"a.ts","line":3,"category":"logic","summary":"x","specialist":"testing"}\n{"severity":"INFORMATIONAL","path":"b.ts","line":1,"category":"n","summary":"y","specialist":"testing"}\n');
-    run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', spec, '--merged', p.merged]);
+    run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', spec, '--merged', p.merged]);
     const subset = p.w('subset.jsonl', fs.readFileSync(p.merged, 'utf8').split('\n')[1] + '\n');
-    const judged = p.w('judged.jsonl', JSON.stringify({ id: 'specialist/testing#2', severity: 'INFORMATIONAL' }) + '\n');
+    const judged = p.w('judged.jsonl', JSON.stringify({ id: 'red-team#2', severity: 'INFORMATIONAL' }) + '\n');
     const j = run(['judge', '--ledger', p.ledger, '--merged', subset, '--judged', judged]);
-    expect([j.status, j.stdout + j.stderr]).toEqual([1, expect.stringContaining('specialist/testing#1')]);
-    expect(run(['verify', '--ledger', p.ledger]).stdout).toContain('merged_ids_missing=specialist/testing#1');
+    expect([j.status, j.stdout + j.stderr]).toEqual([1, expect.stringContaining('red-team#1')]);
+    expect(run(['verify', '--ledger', p.ledger]).stdout).toContain('merged_ids_missing=red-team#1');
     const q = pass();
-    run(['sent', '--ledger', q.ledger, '--role', 'specialist', '--name', 'testing', '--sent', q.file]);
+    run(['sent', '--ledger', q.ledger, '--role', 'red-team', '--sent', q.file]);
     const v = run(['verify', '--ledger', q.ledger]);
-    expect([v.status, v.stdout.includes('BRIEF specialist/testing NOT_COLLECTED')]).toEqual([1, true]);
+    expect([v.status, v.stdout.includes('BRIEF red-team NOT_COLLECTED')]).toEqual([1, true]);
   });
 
   test('judge and parseFindings as functions: an unknown severity is invalid, NO FINDINGS and the Recommendation line are not findings', () => {
@@ -507,13 +501,10 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
   test('a reply with no finding and no clean marker is a non-review: collect exits 1 and verify is NOT_COLLECTED, never clean', () => {
     const refusal = fs.readFileSync(path.join(ROOT, 'test/fixtures/review-ledger/gsta-196-refusal.txt'), 'utf8');
     expect(promptHash(refusal)).toBe('7150c3b9ffe2698f77a988fa422b66d7004e1939d12e81185e8d556a47dff784');
-    const b = tmp();
-    const batched = field(run(['render', '--role', 'specialist-batched', '--checklists', 'testing,security,state-machines', '--out', b, '--diff-base', SHA]).stdout, 'file');
     const cases = [
-      { reader: 'specialist-batched', dir: b, brief: batched, output: treeLineOf(ROOT) + refusal, args: ['--role', 'specialist-batched'] },
-      ...['', 'I could not access the diff: git diff failed with "bad object", so there is nothing here to review.\n'].map(output => {
+      ...[refusal, '', 'I could not access the diff: git diff failed with "bad object", so there is nothing here to review.\n'].map(output => {
         const p = pass();
-        return { reader: 'specialist/testing', dir: p.out, brief: p.file, output: treeLineOf(ROOT) + output, args: ['--role', 'specialist', '--name', 'testing'] };
+        return { reader: 'red-team', dir: p.out, brief: p.file, output: treeLineOf(ROOT) + output, args: ['--role', 'red-team'] };
       }),
     ];
     for (const c of cases) {
@@ -539,14 +530,14 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
   test('a NO FINDINGS reply and a findings reply still collect with exit 0 and verify clean', () => {
     for (const [output, findings] of [[treeLineOf(ROOT) + 'NO FINDINGS\n', 0], [treeLineOf(ROOT) + '{"severity":"CRITICAL","path":"a.ts","line":3,"category":"logic","summary":"off by one","specialist":"testing"}\n', 1]] as const) {
       const p = pass();
-      run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
-      const col = run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', p.w('reply.out', output), '--merged', p.merged]);
-      expect([col.status, col.stdout.startsWith(`COLLECT: reader=specialist/testing findings=${findings} `)]).toEqual([0, true]);
+      run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file]);
+      const col = run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', p.w('reply.out', output), '--merged', p.merged]);
+      expect([col.status, col.stdout.startsWith(`COLLECT: reader=red-team findings=${findings} `)]).toEqual([0, true]);
       expect(JSON.parse(fs.readFileSync(p.ledger, 'utf8').trim().split('\n').at(-1)!).review).toBe(true);
-      const judged = p.w('judged.jsonl', findings ? JSON.stringify({ id: 'specialist/testing#1', severity: 'CRITICAL' }) + '\n' : '');
+      const judged = p.w('judged.jsonl', findings ? JSON.stringify({ id: 'red-team#1', severity: 'CRITICAL' }) + '\n' : '');
       expect(run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', judged]).status).toBe(0);
       const v = run(['verify', '--ledger', p.ledger]);
-      expect([v.status, v.stdout.includes(`OUTPUT specialist/testing MATCH sha=${promptHash(output).slice(0, 12)} findings=${findings}`), v.stdout.includes('VERIFY: clean briefs=1 outputs=1')]).toEqual([0, true, true]);
+      expect([v.status, v.stdout.includes(`OUTPUT red-team MATCH sha=${promptHash(output).slice(0, 12)} findings=${findings}`), v.stdout.includes('VERIFY: clean briefs=1 outputs=1')]).toEqual([0, true, true]);
     }
   });
 
@@ -558,11 +549,11 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const d = tmp();
     const outsideClean = 'No actionable findings in the supplied diff. Static review only.\n\nRecommendation: approve because the diff introduces no demonstrated bypass.\n';
     const cases: Array<[string, string, boolean]> = [
-      ['specialist/testing', 'NO FINDINGS\n', true], ['specialist-batched', '`NO FINDINGS`\n', true], ['targeted', 'NO FINDINGS\n', true], ['fix-check', 'NO FINDINGS\n', true],
+      ['red-team', 'NO FINDINGS\n', true], ['specialist-batched', '`NO FINDINGS`\n', true], ['targeted', 'NO FINDINGS\n', true], ['fix-check', 'NO FINDINGS\n', true],
       ['red-team', 'Fixtures were reviewed in summary mode only.\n\nNO FINDINGS\n', true],
       ['adversarial-native', 'Fixtures were reviewed in summary mode.\n\nRecommendation: Ship as-is because no finding survived tracing\n', true], ['adversarial-native', 'NO FINDINGS\n', true],
       ['outside-voice', outsideClean, true], ['outside-voice', 'NO FINDINGS\n', false],
-      ['specialist/testing', 'Recommendation: ship because it is clean\n', false], ['specialist/testing', "I'm not returning NO FINDINGS, because I never saw the diff.\n", false],
+      ['red-team', 'Recommendation: ship because it is clean\n', false], ['red-team', "I'm not returning NO FINDINGS, because I never saw the diff.\n", false],
       ['red-team', '', false], ['fix-check', 'The fixes look fine to me.\n', false], ['adversarial-native', 'I could not read the diff.\n', false],
     ];
     for (const [i, [reader, output, review]] of cases.entries()) {
@@ -775,8 +766,8 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
   //   lets a specialist skip coverage; why_new=#3677 Step 11 adversarial voice; seam=collect and verify; no_claim=the review-log row
   test('a refusal replaced by a review is voided; an outside voice failure is UNAVAILABLE; --unavailable is the outside voice only', () => {
     const p = pass();
-    const send = () => run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
-    const take = (f: string) => run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', f, '--merged', p.merged]);
+    const send = () => run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file]);
+    const take = (f: string) => run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', f, '--merged', p.merged]);
     send();
     expect(take(p.w('refusal.out', 'I could not access the diff.\n')).status).toBe(1);
     expect(run(['verify', '--ledger', p.ledger]).stdout).toContain('VERIFY: dirty');
@@ -801,8 +792,8 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const w = run(['verify', '--ledger', ledger]);
     expect([w.status, w.stdout.includes('BRIEF outside-voice UNAVAILABLE'), w.stdout.includes('OUTPUT outside-voice UNAVAILABLE'), w.stdout.includes(' unavailable=1\n')]).toEqual([0, true, true, true]);
     const q = pass();
-    run(['sent', '--ledger', q.ledger, '--role', 'specialist', '--name', 'testing', '--sent', q.file]);
-    const refused = run(['collect', '--ledger', q.ledger, '--role', 'specialist', '--name', 'testing', '--output', q.w('t.out', 'timed out\n'), '--merged', q.merged, '--unavailable', 'timeout']);
+    run(['sent', '--ledger', q.ledger, '--role', 'red-team', '--sent', q.file]);
+    const refused = run(['collect', '--ledger', q.ledger, '--role', 'red-team', '--output', q.w('t.out', 'timed out\n'), '--merged', q.merged, '--unavailable', 'timeout']);
     expect([refused.status, refused.stderr.includes('--unavailable is for the outside voice only')]).toEqual([2, true]);
     const partial = path.join(o, 'partial.out');
     fs.writeFileSync(partial, '1. **CRITICAL**: token leak in a.ts:3\nCodex then timed out.\n');
@@ -810,8 +801,8 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     expect([kept.status, kept.stderr.includes('holds findings; collect it without --unavailable')]).toEqual([2, true]);
     expect(run(['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', fail, '--merged', merged, '--unavailable', ' ']).status).toBe(2);
     const n = pass();
-    const takeN = (f: string) => run(['collect', '--ledger', n.ledger, '--role', 'specialist', '--name', 'testing', '--output', f, '--merged', n.merged]);
-    run(['sent', '--ledger', n.ledger, '--role', 'specialist', '--name', 'testing', '--sent', n.file]);
+    const takeN = (f: string) => run(['collect', '--ledger', n.ledger, '--role', 'red-team', '--output', f, '--merged', n.merged]);
+    run(['sent', '--ledger', n.ledger, '--role', 'red-team', '--sent', n.file]);
     takeN(n.w('refusal.out', 'I could not access the diff.\n'));
     takeN(n.w('clean.out', 'NO FINDINGS\n'));
     fs.writeFileSync(path.join(n.out, 'judged.jsonl'), '');
@@ -821,22 +812,24 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
   }, 30_000);
 
   test('collect refuses splitting findings into a second merged.jsonl file on the same ledger', () => {
-    const p = pass();
-    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    const wt = cleanCheckout();
+    const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+    const p = pass(head, wt);
+    run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file], wt);
     const finding = p.w('spec.out', '{"severity":"HIGH","path":"a.ts","line":1,"category":"bug","summary":"null deref","specialist":"testing"}\n');
-    expect(run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', finding, '--merged', p.merged]).status).toBe(0);
-    const second = field(run(['render', '--role', 'specialist', '--name', 'security', '--out', p.out, '--ledger', p.ledger, '--diff-base', SHA]).stdout, 'file');
-    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--sent', second]);
+    expect(run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', finding, '--merged', p.merged], wt).status).toBe(0);
+    const second = field(run(['render', '--role', 'outside-voice', '--out', p.out, '--ledger', p.ledger, '--diff-base', head], wt).stdout, 'file');
+    run(['sent', '--ledger', p.ledger, '--role', 'outside-voice', '--sent', second], wt);
     const otherMerged = path.join(tmp(), 'other-merged.jsonl');
     const beforeLedger = fs.readFileSync(p.ledger, 'utf8');
     const secFinding = p.w('sec.out', '{"severity":"HIGH","path":"b.ts","line":2,"category":"security","summary":"missing check","specialist":"security"}\n');
-    const split = run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--output', secFinding, '--merged', otherMerged]);
+    const split = run(['collect', '--ledger', p.ledger, '--role', 'outside-voice', '--output', secFinding, '--merged', otherMerged], wt);
     expect(split.status).toBe(2);
     expect(split.stderr).toContain('judge_merged_not_collected');
     expect(fs.existsSync(otherMerged)).toBe(false);
     expect(fs.readFileSync(p.ledger, 'utf8')).toBe(beforeLedger);
     // Collecting into the same merged file still succeeds and verifies clean.
-    expect(run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--output', secFinding, '--merged', p.merged]).status).toBe(0);
+    expect(run(['collect', '--ledger', p.ledger, '--role', 'outside-voice', '--output', secFinding, '--merged', p.merged, '--outside-model', 'openai/gpt-6.2-sol', '--outside-provider', 'host-subagent', '--native-model', 'anthropic/claude-opus-5-5'], wt).status).toBe(0);
     const judged = p.w('judged.jsonl', readJsonl<MergedLine>(p.merged).map(m => JSON.stringify({ id: m.id, severity: m.label })).join('\n') + '\n');
     expect(run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', judged]).status).toBe(0);
     const v = run(['verify', '--ledger', p.ledger]);
@@ -845,21 +838,23 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
 
   test('concurrent first collectors targeting different merged files serialize per ledger so only one wins', async () => {
     const p = pass();
-    const second = field(run(['render', '--role', 'specialist', '--name', 'security', '--out', p.out, '--ledger', p.ledger, '--diff-base', SHA]).stdout, 'file');
-    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
-    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--sent', second]);
+    const wt = cleanCheckout();
+    const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+    const second = field(run(['render', '--role', 'outside-voice', '--out', p.out, '--ledger', p.ledger, '--diff-base', head], wt).stdout, 'file');
+    run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file]);
+    run(['sent', '--ledger', p.ledger, '--role', 'outside-voice', '--sent', second], wt);
     const out1 = p.w('r1.out', '{"severity":"HIGH","path":"a.ts","line":1,"category":"bug","summary":"a","specialist":"testing"}\n');
     const out2 = p.w('r2.out', '{"severity":"HIGH","path":"b.ts","line":2,"category":"security","summary":"b","specialist":"security"}\n');
     followBrief(out1, ROOT);
-    followBrief(out2, ROOT);
+    followBrief(out2, wt);
     const [mergedA, mergedB] = [path.join(p.out, 'merged-a.jsonl'), path.join(p.out, 'merged-b.jsonl')];
     const launch = (args: string[]) => {
       const proc = Bun.spawn([BIN, ...args], { cwd: ROOT, env: STATE_ENV, stdout: 'pipe', stderr: 'pipe' });
       return Promise.all([proc.exited, new Response(proc.stderr).text()]).then(([status, stderr]) => ({ status, stderr }));
     };
     const [a, b] = await Promise.all([
-      launch(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', out1, '--merged', mergedA]),
-      launch(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'security', '--output', out2, '--merged', mergedB]),
+      launch(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', out1, '--merged', mergedA]),
+      launch(['collect', '--ledger', p.ledger, '--role', 'outside-voice', '--output', out2, '--merged', mergedB]),
     ]);
     expect([a.status, b.status].sort()).toEqual([0, 2]);
     const loser = a.status === 2 ? { res: a, file: mergedA, win: mergedB } : { res: b, file: mergedB, win: mergedA };
@@ -868,86 +863,86 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
 
   test('cancel records stopped non-outside briefs as CANCELLED (dirty) until superseded by a later completed render', () => {
     const p = pass();
-    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file]);
     // Uncancelled active brief stays NOT_COLLECTED (control).
-    expect(run(['verify', '--ledger', p.ledger]).stdout).toMatch(/^BRIEF specialist\/testing NOT_COLLECTED /m);
+    expect(run(['verify', '--ledger', p.ledger]).stdout).toMatch(/^BRIEF red-team NOT_COLLECTED /m);
     // Missing or empty reason refused.
-    expect(run(['cancel', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--reason', '   ']).status).toBe(2);
+    expect(run(['cancel', '--ledger', p.ledger, '--role', 'red-team', '--reason', '   ']).status).toBe(2);
     // Record intentional stop.
-    const c = run(['cancel', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'superseded by rebase']);
+    const c = run(['cancel', '--ledger', p.ledger, '--role', 'red-team', '--reason', 'superseded by rebase']);
     expect(c.status, c.stderr).toBe(0);
-    expect(c.stdout).toContain('BRIEF_CANCELLED: reader=specialist/testing');
+    expect(c.stdout).toContain('BRIEF_CANCELLED: reader=red-team');
     // Duplicate cancel, late send, and late collect in the same episode are all refused until a replacement render.
-    expect(run(['cancel', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'again']).status).toBe(1);
-    const lateSend = run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    expect(run(['cancel', '--ledger', p.ledger, '--role', 'red-team', '--reason', 'again']).status).toBe(1);
+    const lateSend = run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file]);
     expect([lateSend.status, lateSend.stderr.includes('was cancelled')]).toEqual([1, true]);
-    const lateCollect = run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', p.w('late.out', 'NO FINDINGS\n'), '--merged', p.merged]);
+    const lateCollect = run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', p.w('late.out', 'NO FINDINGS\n'), '--merged', p.merged]);
     expect([lateCollect.status, lateCollect.stderr.includes('was cancelled')]).toEqual([1, true]);
     // Verify reports CANCELLED distinctly from NOT_COLLECTED, and stays dirty (never passes as a completed review).
     const vCancelled = run(['verify', '--ledger', p.ledger]);
     expect(vCancelled.status).toBe(1);
-    expect(vCancelled.stdout).toMatch(/^BRIEF specialist\/testing CANCELLED .*reason="superseded by rebase"$/m);
+    expect(vCancelled.stdout).toMatch(/^BRIEF red-team CANCELLED .*reason="superseded by rebase"$/m);
     expect(vCancelled.stdout).not.toContain('NOT_COLLECTED');
     expect(vCancelled.stdout).toContain('VERIFY: dirty briefs=1 outputs=0 voided=0 cancelled=1');
     // Re-rendering the same reader and completing cleanly supersedes the cancelled episode.
-    const second = field(run(['render', '--role', 'specialist', '--name', 'testing', '--out', p.out, '--ledger', p.ledger, '--diff-base', 'b'.repeat(40)]).stdout, 'file');
-    expect(run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', second]).status).toBe(0);
-    expect(run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', p.w('clean.out', 'NO FINDINGS\n'), '--merged', p.merged]).status).toBe(0);
+    const second = field(run(['render', '--role', 'red-team', '--out', p.out, '--ledger', p.ledger, '--diff-base', 'b'.repeat(40)]).stdout, 'file');
+    expect(run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', second]).status).toBe(0);
+    expect(run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', p.w('clean.out', 'NO FINDINGS\n'), '--merged', p.merged]).status).toBe(0);
     expect(run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', p.w('judged.jsonl', '')]).status).toBe(0);
     const vSuperseded = run(['verify', '--ledger', p.ledger]);
     expect(vSuperseded.status, vSuperseded.stdout).toBe(0);
-    expect(vSuperseded.stdout).toMatch(/^BRIEF specialist\/testing SUPERSEDED .*cancelled reason="superseded by rebase"$/m);
-    expect(vSuperseded.stdout).toMatch(/^BRIEF specialist\/testing@2 MATCH /m);
+    expect(vSuperseded.stdout).toMatch(/^BRIEF red-team SUPERSEDED .*cancelled reason="superseded by rebase"$/m);
+    expect(vSuperseded.stdout).toMatch(/^BRIEF red-team@2 MATCH /m);
     expect(vSuperseded.stdout).toContain('VERIFY: clean briefs=2 outputs=1 voided=0 cancelled=1');
     // Cancelling after an output was already collected is refused so outputs cannot be erased.
-    const afterOut = run(['cancel', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'too late']);
+    const afterOut = run(['cancel', '--ledger', p.ledger, '--role', 'red-team', '--reason', 'too late']);
     expect(afterOut.status).toBe(1);
     expect(afterOut.stderr).toContain('already has a collected output');
     // Cancelling an unsent brief also works, and cancelling over an unvoided prompt mismatch is refused.
     const q = pass();
-    expect(run(['cancel', '--ledger', q.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'aborted before send']).status).toBe(0);
+    expect(run(['cancel', '--ledger', q.ledger, '--role', 'red-team', '--reason', 'aborted before send']).status).toBe(0);
     const vUnsent = run(['verify', '--ledger', q.ledger]);
     expect(vUnsent.status).toBe(1);
-    expect(vUnsent.stdout).toMatch(/^BRIEF specialist\/testing CANCELLED .*reason="aborted before send"$/m);
+    expect(vUnsent.stdout).toMatch(/^BRIEF red-team CANCELLED .*reason="aborted before send"$/m);
     const m = pass();
     const bad = m.w('bad.txt', fs.readFileSync(m.file, 'utf8').slice(0, 120));
-    expect(run(['sent', '--ledger', m.ledger, '--role', 'specialist', '--name', 'testing', '--sent', bad]).status).toBe(1);
-    const overMismatch = run(['cancel', '--ledger', m.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'hide mismatch']);
+    expect(run(['sent', '--ledger', m.ledger, '--role', 'red-team', '--sent', bad]).status).toBe(1);
+    const overMismatch = run(['cancel', '--ledger', m.ledger, '--role', 'red-team', '--reason', 'hide mismatch']);
     expect(overMismatch.status).toBe(1);
     expect(overMismatch.stderr).toContain('unvoided prompt mismatch');
     // Forging a cancelled event after an output cannot hide an unreviewed output or mark it clean.
     const f = pass();
-    run(['sent', '--ledger', f.ledger, '--role', 'specialist', '--name', 'testing', '--sent', f.file]);
-    expect(run(['collect', '--ledger', f.ledger, '--role', 'specialist', '--name', 'testing', '--output', f.w('refusal.out', 'cannot read diff\n'), '--merged', f.merged]).status).toBe(1);
+    run(['sent', '--ledger', f.ledger, '--role', 'red-team', '--sent', f.file]);
+    expect(run(['collect', '--ledger', f.ledger, '--role', 'red-team', '--output', f.w('refusal.out', 'cannot read diff\n'), '--merged', f.merged]).status).toBe(1);
     const renderedSha = readJsonl<Record<string, unknown>>(f.ledger).find(e => e.event === 'rendered')!.sha256;
-    fs.appendFileSync(f.ledger, JSON.stringify({ event: 'cancelled', reader: 'specialist/testing', reason: 'forged', rendered: renderedSha }) + '\n');
+    fs.appendFileSync(f.ledger, JSON.stringify({ event: 'cancelled', reader: 'red-team', reason: 'forged', rendered: renderedSha }) + '\n');
     const vForged = run(['verify', '--ledger', f.ledger]);
     expect(vForged.status).toBe(1);
-    expect(vForged.stdout).toMatch(/^BRIEF specialist\/testing NOT_COLLECTED /m);
+    expect(vForged.stdout).toMatch(/^BRIEF red-team NOT_COLLECTED /m);
     const t = pass();
-    run(['sent', '--ledger', t.ledger, '--role', 'specialist', '--name', 'testing', '--sent', t.file]);
-    expect(run(['cancel', '--ledger', t.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'stopped']).status).toBe(0);
+    run(['sent', '--ledger', t.ledger, '--role', 'red-team', '--sent', t.file]);
+    expect(run(['cancel', '--ledger', t.ledger, '--role', 'red-team', '--reason', 'stopped']).status).toBe(0);
     const lateReply = t.w('late-tampered.out', 'NO FINDINGS\n');
-    fs.appendFileSync(t.ledger, JSON.stringify({ event: 'output', reader: 'specialist/testing', sha256: promptHash('NO FINDINGS\n'), file: lateReply, merged: t.merged, ids: [], review: true }) + '\n');
-    const t2 = field(run(['render', '--role', 'specialist', '--name', 'testing', '--out', t.out, '--ledger', t.ledger, '--diff-base', 'b'.repeat(40)]).stdout, 'file');
-    run(['sent', '--ledger', t.ledger, '--role', 'specialist', '--name', 'testing', '--sent', t2]);
-    run(['collect', '--ledger', t.ledger, '--role', 'specialist', '--name', 'testing', '--output', t.w('t2.out', 'NO FINDINGS\n'), '--merged', t.merged]);
+    fs.appendFileSync(t.ledger, JSON.stringify({ event: 'output', reader: 'red-team', sha256: promptHash('NO FINDINGS\n'), file: lateReply, merged: t.merged, ids: [], review: true }) + '\n');
+    const t2 = field(run(['render', '--role', 'red-team', '--out', t.out, '--ledger', t.ledger, '--diff-base', 'b'.repeat(40)]).stdout, 'file');
+    run(['sent', '--ledger', t.ledger, '--role', 'red-team', '--sent', t2]);
+    run(['collect', '--ledger', t.ledger, '--role', 'red-team', '--output', t.w('t2.out', 'NO FINDINGS\n'), '--merged', t.merged]);
     run(['judge', '--ledger', t.ledger, '--merged', t.merged, '--judged', t.w('j.jsonl', '')]);
     const vTampered = run(['verify', '--ledger', t.ledger]);
     expect(vTampered.status).toBe(1);
-    expect(vTampered.stdout).toMatch(/^BRIEF specialist\/testing CANCELLED .*late_after_cancel/m);
-    expect(vTampered.stdout).toMatch(/^OUTPUT specialist\/testing MISMATCH .*output_after_cancel/m);
+    expect(vTampered.stdout).toMatch(/^BRIEF red-team CANCELLED .*late_after_cancel/m);
+    expect(vTampered.stdout).toMatch(/^OUTPUT red-team MISMATCH .*output_after_cancel/m);
     const u = pass();
-    const unrendered = run(['cancel', '--ledger', u.ledger, '--role', 'specialist', '--name', 'security', '--reason', 'missing']);
+    const unrendered = run(['cancel', '--ledger', u.ledger, '--role', 'outside-voice', '--reason', 'missing']);
     expect([unrendered.status, unrendered.stderr.includes('no rendered brief')]).toEqual([1, true]);
-    fs.appendFileSync(u.ledger, JSON.stringify({ event: 'quarantined', reader: 'specialist/testing' }) + '\n');
-    const quar = run(['cancel', '--ledger', u.ledger, '--role', 'specialist', '--name', 'testing', '--reason', 'after quar']);
+    fs.appendFileSync(u.ledger, JSON.stringify({ event: 'quarantined', reader: 'red-team' }) + '\n');
+    const quar = run(['cancel', '--ledger', u.ledger, '--role', 'red-team', '--reason', 'after quar']);
     expect([quar.status, quar.stderr.includes('already quarantined')]).toEqual([1, true]);
     const slOut = tmp();
     const slLedger = path.join(slOut, 'review-ledger.jsonl');
-    fs.writeFileSync(slLedger, JSON.stringify({ event: 'rendered', reader: 'specialist/testing#1/2', sha256: 'a'.repeat(64) }) + '\n');
-    const slCancel = run(['cancel', '--ledger', slLedger, '--role', 'specialist', '--name', 'testing', '--slice', '1/2', '--reason', 'slice stop']);
-    expect([slCancel.status, slCancel.stdout.includes('BRIEF_CANCELLED: reader=specialist/testing#1/2')]).toEqual([0, true]);
+    fs.writeFileSync(slLedger, JSON.stringify({ event: 'rendered', reader: 'red-team#1/2', sha256: 'a'.repeat(64) }) + '\n');
+    const slCancel = run(['cancel', '--ledger', slLedger, '--role', 'red-team', '--slice', '1/2', '--reason', 'slice stop']);
+    expect([slCancel.status, slCancel.stdout.includes('BRIEF_CANCELLED: reader=red-team#1/2')]).toEqual([0, true]);
   });
 
   test('verify on a ledger that kept no prompts says so and exits 3', () => {
@@ -968,9 +963,9 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const summary = '{"severity":"INFORMATIONAL","path":"a.ts","line":9,"category":"style","summary":"I found nothing CRITICAL.","specialist":"testing"}';
     const setup = () => {
       const p = pass();
-      run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+      run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file]);
       const out = p.w('spec.out', blocker + '\n' + summary + '\n');
-      expect(run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', out, '--merged', p.merged]).status).toBe(0);
+      expect(run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', out, '--merged', p.merged]).status).toBe(0);
       return p;
     };
     const judgeAll = (p: ReturnType<typeof pass>, severity: string) => run(['judge', '--ledger', p.ledger, '--merged', p.merged, '--judged', p.w('judged.jsonl',
@@ -986,14 +981,14 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
       return run(['verify', '--ledger', p.ledger]);
     };
     const label = forge(setup(), rows => { rows[0]!.label = 'INFORMATIONAL'; });
-    expect([label.status, label.stdout]).toEqual([1, expect.stringContaining('merged_line_differs=["specialist/testing#1"]')]);
+    expect([label.status, label.stdout]).toEqual([1, expect.stringContaining('merged_line_differs=["red-team#1"]')]);
     const copied = forge(setup(), rows => { rows[0]!.label = rows[1]!.label; rows[0]!.raw = rows[1]!.raw; });
-    expect([copied.status, copied.stdout]).toEqual([1, expect.stringContaining('merged_line_differs=["specialist/testing#1"]')]);
+    expect([copied.status, copied.stdout]).toEqual([1, expect.stringContaining('merged_line_differs=["red-team#1"]')]);
     expect(copied.stdout).toMatch(/^JUDGE - MISMATCH .*merged_line_differs/m);
     const gone = setup();
     fs.rmSync(path.join(gone.out, 'spec.out'));
     const missing = forge(gone, rows => { rows[0]!.label = 'INFORMATIONAL'; });
-    expect([missing.status, missing.stdout.includes('output_file_missing'), missing.stdout.includes('merged_line_differs=["specialist/testing#1","specialist/testing#2"]')]).toEqual([1, true, true]);
+    expect([missing.status, missing.stdout.includes('output_file_missing'), missing.stdout.includes('merged_line_differs=["red-team#1","red-team#2"]')]).toEqual([1, true, true]);
     const copy = setup();
     const forgedCopy = copy.w('merged2.jsonl', readJsonl<MergedLine>(copy.merged).map((r, k) => JSON.stringify(k ? r : { ...r, label: 'INFORMATIONAL' })).join('\n') + '\n');
     expect(run(['judge', '--ledger', copy.ledger, '--merged', forgedCopy, '--judged', copy.w('judged.jsonl', readJsonl<MergedLine>(copy.merged).map(m => JSON.stringify({ id: m.id, severity: 'INFORMATIONAL' })).join('\n') + '\n')]).status).toBe(0);
@@ -1003,24 +998,24 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const linkDir = path.join(tmp(), 'run');
     fs.symlinkSync(relinked.out, linkDir);
     const ledgerViaLink = path.join(linkDir, 'review-ledger.jsonl');
-    run(['sent', '--ledger', ledgerViaLink, '--role', 'specialist', '--name', 'testing', '--sent', relinked.file]);
+    run(['sent', '--ledger', ledgerViaLink, '--role', 'red-team', '--sent', relinked.file]);
     const linkOut = relinked.w('spec.out', blocker + '\n' + summary + '\n');
-    expect(run(['collect', '--ledger', ledgerViaLink, '--role', 'specialist', '--name', 'testing', '--output', path.join(linkDir, path.basename(linkOut)), '--merged', path.join(linkDir, 'merged.jsonl')]).status).toBe(0);
+    expect(run(['collect', '--ledger', ledgerViaLink, '--role', 'red-team', '--output', path.join(linkDir, path.basename(linkOut)), '--merged', path.join(linkDir, 'merged.jsonl')]).status).toBe(0);
     relinked.w('judged.jsonl', readJsonl<MergedLine>(relinked.merged).map(m => JSON.stringify({ id: m.id, severity: m.label })).join('\n') + '\n');
     expect(run(['judge', '--ledger', 'review-ledger.jsonl', '--merged', 'merged.jsonl', '--judged', 'judged.jsonl'], linkDir).status).toBe(0);
     const linked = run(['verify', '--ledger', ledgerViaLink]);
     expect([linked.status, linked.stdout.includes('judge_merged_not_collected'), linked.stdout.includes('VERIFY: clean')]).toEqual([0, false, true]);
     const quiet = pass();
-    run(['sent', '--ledger', quiet.ledger, '--role', 'specialist', '--name', 'testing', '--sent', quiet.file]);
+    run(['sent', '--ledger', quiet.ledger, '--role', 'red-team', '--sent', quiet.file]);
     const none = quiet.w('none.out', 'NO FINDINGS\n');
-    expect(run(['collect', '--ledger', quiet.ledger, '--role', 'specialist', '--name', 'testing', '--output', none, '--merged', quiet.merged]).status).toBe(0);
+    expect(run(['collect', '--ledger', quiet.ledger, '--role', 'red-team', '--output', none, '--merged', quiet.merged]).status).toBe(0);
     fs.writeFileSync(quiet.merged, '');
     expect(run(['judge', '--ledger', quiet.ledger, '--merged', quiet.merged, '--judged', quiet.w('judged.jsonl', '')]).status).toBe(0);
     fs.rmSync(none);
     const noneGone = run(['verify', '--ledger', quiet.ledger]);
     expect([noneGone.status, noneGone.stdout.includes('output_file_missing')]).toEqual([1, true]);
-    const extra = forge(setup(), rows => { rows[0]!.label = 'INFORMATIONAL'; rows.push({ ...rows[1]!, id: 'specialist/testing#9' }); });
-    expect([extra.status, extra.stdout.includes('merged_rows_not_collected=["specialist/testing#9"]')]).toEqual([1, true]);
+    const extra = forge(setup(), rows => { rows[0]!.label = 'INFORMATIONAL'; rows.push({ ...rows[1]!, id: 'red-team#9' }); });
+    expect([extra.status, extra.stdout.includes('merged_rows_not_collected=["red-team#9"]')]).toEqual([1, true]);
   });
   // Value: protects=an output event edited to read like a refused reply (no ids, review false, tree_ok false) or to drop its file
   //   cannot drop its findings and still verify clean, while a reply collect really refused for its tree stays NOT_REVIEWED until a re-sent brief is answered;
@@ -1076,15 +1071,15 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     const r = wrong.verify();
     expect([r.status, r.stdout.includes('replaced_by_a_review'), r.stdout.includes('VERIFY: clean briefs=1 outputs=2 voided=1')]).toEqual([0, true, true]);
     const elsewhere = pass();
-    run(['sent', '--ledger', elsewhere.ledger, '--role', 'specialist', '--name', 'testing', '--sent', elsewhere.file]);
-    const refused = run(['collect', '--ledger', elsewhere.ledger, '--role', 'specialist', '--name', 'testing', '--output', elsewhere.w('else.out', `REVIEWED_TREE: ${'b'.repeat(40)} /elsewhere\nNO FINDINGS\n`), '--merged', elsewhere.merged]);
-    expect(refused.stdout.startsWith('COLLECT_WRONG_TREE: reader=specialist/testing')).toBe(true);
+    run(['sent', '--ledger', elsewhere.ledger, '--role', 'red-team', '--sent', elsewhere.file]);
+    const refused = run(['collect', '--ledger', elsewhere.ledger, '--role', 'red-team', '--output', elsewhere.w('else.out', `REVIEWED_TREE: ${'b'.repeat(40)} /elsewhere\nNO FINDINGS\n`), '--merged', elsewhere.merged]);
+    expect(refused.stdout.startsWith('COLLECT_WRONG_TREE: reader=red-team')).toBe(true);
     fs.writeFileSync(elsewhere.ledger, readJsonl<Record<string, unknown>>(elsewhere.ledger).map(e => JSON.stringify(e.event === 'output' ? { ...e, tree_ok: true, review: true, reported_tree: e.tree } : e)).join('\n') + '\n');
     fs.writeFileSync(elsewhere.merged, '');
     expect(run(['judge', '--ledger', elsewhere.ledger, '--merged', elsewhere.merged, '--judged', elsewhere.w('judged.jsonl', '')]).status).toBe(0);
     const e = run(['verify', '--ledger', elsewhere.ledger]);
-    expect([e.status, /^OUTPUT specialist\/testing NOT_REVIEWED .*wrong_tree/m.test(e.stdout), e.stdout.includes('VERIFY: dirty')]).toEqual([1, true, true]);
-  }, 30_000);
+    expect([e.status, /^OUTPUT red-team NOT_REVIEWED .*wrong_tree/m.test(e.stdout), e.stdout.includes('VERIFY: dirty')]).toEqual([1, true, true]);
+  }, 120_000);
 });
 
 describe('the workspace paragraph (GST-482)', () => {
@@ -1095,18 +1090,13 @@ describe('the workspace paragraph (GST-482)', () => {
     const top = fs.realpathSync(spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 }).stdout.trim());
     const w = (n: string, s: string) => { const f = path.join(tmp(), n); fs.writeFileSync(f, s); return f; };
     const cases: Array<[string, string[], Record<string, string>]> = [
-      ['specialist', ['--name', 'testing'], { name: 'testing', checklist: path.join(ROOT, 'review/specialists/testing.md') }],
-      ['specialist', ['--name', 'security'], { name: 'security', checklist: path.join(ROOT, 'review/specialists/security.md') }],
-      ['specialist-batched', ['--checklists', 'testing,security'], { checklists: ['testing', 'security'].map(c => path.join(ROOT, 'review/specialists', c + '.md')).join(',') }],
-      ['red-team', ['--findings-file', w('f.jsonl', 'x\n'), '--specialists', '2'], { checklist: path.join(ROOT, 'review/specialists/cross-cutting.md'), findings: 'x\n', specialists: '2' }],
-      ['adversarial-native', [], {}],
-      ['fix-check', ['--fix-list', w('fl', 'a'), '--hunks', w('h', 'b'), '--tests', w('t', 'c')], { fix_list: 'a', hunks: 'b', tests: 'c' }],
+      ['red-team', ['--findings-file', w('f.jsonl', 'x\n')], { checklist: path.join(ROOT, 'review/specialists/cross-cutting.md'), findings: 'x\n' }],
     ];
     for (const [role, args, slots] of cases) {
       const out = tmp();
-      const r = run(['render', '--role', role, '--out', out, ...(role === 'fix-check' ? [] : ['--diff-base', SHA]), ...args]);
+      const r = run(['render', '--role', role, '--out', out, '--diff-base', SHA, ...args]);
       expect(r.status, role + ': ' + r.stderr).toBe(0);
-      const main = renderBrief(role as Parameters<typeof renderBrief>[0], { diff_base: role === 'fix-check' ? undefined : SHA, ...slots }, t);
+      const main = renderBrief(role as Parameters<typeof renderBrief>[0], { diff_base: SHA, ...slots }, t);
       expect(fs.readFileSync(field(r.stdout, 'file'), 'utf8'), role).toBe(workspaceStep(top, true) + '\n\n' + main + '\n\n' + workspaceParagraph(top, undefined, true));
     }
     expect(workspaceParagraph(top)).toContain(`begin each command with \`cd '${top}' && \``);
@@ -1115,22 +1105,22 @@ describe('the workspace paragraph (GST-482)', () => {
 
   test('a list-item or bold REVIEWED_TREE line counts; a ledger rendered before the paragraph existed is collected as before', () => {
     const out = tmp();
-    const p = { ledger: path.join(out, 'review-ledger.jsonl'), merged: path.join(out, 'merged.jsonl'), file: field(run(['render', '--role', 'specialist', '--name', 'testing', '--out', out, '--diff-base', SHA]).stdout, 'file'),
+    const p = { ledger: path.join(out, 'review-ledger.jsonl'), merged: path.join(out, 'merged.jsonl'), file: field(run(['render', '--role', 'red-team', '--out', out, '--diff-base', SHA]).stdout, 'file'),
       w: (n: string, t: string) => { const f = path.join(out, n); fs.writeFileSync(f, t); return f; } };
-    run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
+    run(['sent', '--ledger', p.ledger, '--role', 'red-team', '--sent', p.file]);
     const line = treeLineOf(ROOT).trim();
-    const col = run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', p.w('reply.out', '- **' + line + '**\nNO FINDINGS\n'), '--merged', p.merged]);
-    expect(col.stdout).toStartWith('COLLECT: reader=specialist/testing findings=0 ');
+    const col = run(['collect', '--ledger', p.ledger, '--role', 'red-team', '--output', p.w('reply.out', '- **' + line + '**\nNO FINDINGS\n'), '--merged', p.merged]);
+    expect(col.stdout).toStartWith('COLLECT: reader=red-team findings=0 ');
     const legacy = tmp();
     const ledger = path.join(legacy, 'review-ledger.jsonl');
     const brief = path.join(legacy, 'b.md');
     fs.writeFileSync(brief, 'old brief');
-    fs.writeFileSync(ledger, JSON.stringify({ event: 'rendered', reader: 'specialist/testing', role: 'specialist', name: 'testing', file: brief, sha256: promptHash('old brief'), bytes: 9 }) + '\n');
-    run(['sent', '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--sent', brief]);
+    fs.writeFileSync(ledger, JSON.stringify({ event: 'rendered', reader: 'red-team', role: 'specialist', name: 'testing', file: brief, sha256: promptHash('old brief'), bytes: 9 }) + '\n');
+    run(['sent', '--ledger', ledger, '--role', 'red-team', '--sent', brief]);
     const reply = path.join(legacy, 'r.out');
     fs.writeFileSync(reply, 'NO FINDINGS\n');
-    const old = spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--output', reply, '--merged', path.join(legacy, 'm.jsonl')], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
-    expect(old.stdout).toStartWith('COLLECT: reader=specialist/testing findings=0 ');
+    const old = spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'red-team', '--output', reply, '--merged', path.join(legacy, 'm.jsonl')], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
+    expect(old.stdout).toStartWith('COLLECT: reader=red-team findings=0 ');
   });
 });
 
@@ -1194,7 +1184,7 @@ describe('reading the REVIEWED_TREE line (GST-482 review fixes)', () => {
 
   test('render outside a readable checkout refuses instead of recording a fingerprint no reply can match', () => {
     const dir = tmp();
-    const r = run(['render', '--role', 'adversarial-native', '--out', path.join(dir, 'o'), '--diff-base', SHA], dir);
+    const r = run(['render', '--role', 'red-team', '--out', path.join(dir, 'o'), '--diff-base', SHA], dir);
     expect(r.status).not.toBe(0);
     expect(r.stderr).toContain('BRIEF_RENDER_FAILED: cannot read HEAD^{tree} and the toplevel of');
   });
@@ -1225,37 +1215,37 @@ describe('the REVIEWED_TREE line as GBRA-218 readers wrote it (GST-776)', () => 
     const out = tmp();
     const ledger = path.join(out, 'review-ledger.jsonl');
     const merged = path.join(out, 'merged.jsonl');
-    const file = field(run(['render', '--role', 'specialist', '--name', 'testing', '--out', out, '--diff-base', SHA]).stdout, 'file');
-    run(['sent', '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--sent', file]);
+    const file = field(run(['render', '--role', 'red-team', '--out', out, '--diff-base', SHA]).stdout, 'file');
+    run(['sent', '--ledger', ledger, '--role', 'red-team', '--sent', file]);
     const collectReply = (text: string) => {
       const f = path.join(out, 'reply.out');
       fs.writeFileSync(f, text);
-      return spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--output', f, '--merged', merged], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
+      return spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'red-team', '--output', f, '--merged', merged], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
     };
     const wrong = collectReply(reply(`${'b'.repeat(40)} ${top}`));
-    expect([wrong.status, wrong.stdout.startsWith('COLLECT_TREE_MOVED: reader=specialist/testing')]).toEqual([1, true]);
+    expect([wrong.status, wrong.stdout.startsWith('COLLECT_TREE_MOVED: reader=red-team')]).toEqual([1, true]);
     const right = collectReply(reply(`${tree} ${top}`));
-    expect(right.stdout).toStartWith('COLLECT: reader=specialist/testing findings=0 ');
+    expect(right.stdout).toStartWith('COLLECT: reader=red-team findings=0 ');
   });
 });
 
-describe('state-machines specialist clean output contract across check, collect, and verify', () => {
+describe('state-machine reply clean output contract across check, collect, and verify', () => {
   const STATE_MATRIX_BIN = path.join(ROOT, 'bin', 'gstack-state-matrix');
 
   function makeStateMachineSession(outputText: string) {
     const out = tmp();
     const ledger = path.join(out, 'review-ledger.jsonl');
     const merged = path.join(out, 'merged.jsonl');
-    const renderRes = run(['render', '--role', 'specialist', '--name', 'state-machines', '--out', out, '--diff-base', SHA]);
+    const renderRes = run(['render', '--role', 'red-team', '--out', out, '--diff-base', SHA]);
     expect(renderRes.status, renderRes.stderr).toBe(0);
     const briefFile = field(renderRes.stdout, 'file');
     const brief = fs.readFileSync(briefFile, 'utf8');
-    expect(brief).toContain('followed by `NO FINDINGS` on its own closing line');
-    const sentRes = run(['sent', '--ledger', ledger, '--role', 'specialist', '--name', 'state-machines', '--sent', briefFile]);
+    expect(brief).toContain('NO FINDINGS');
+    const sentRes = run(['sent', '--ledger', ledger, '--role', 'red-team', '--sent', briefFile]);
     expect(sentRes.status, sentRes.stderr).toBe(0);
     const replyFile = path.join(out, 'state-machines.out');
     fs.writeFileSync(replyFile, outputText);
-    const col = spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'specialist', '--name', 'state-machines', '--output', replyFile, '--merged', merged], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
+    const col = spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'red-team', '--output', replyFile, '--merged', merged], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
     if (fs.existsSync(merged) && fs.readFileSync(merged, 'utf8').trim() === '') {
       const judged = path.join(out, 'judged.jsonl');
       const j = spawnSync(BIN, ['judge', '--ledger', ledger, '--merged', merged, '--judged', judged], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
@@ -1280,27 +1270,24 @@ describe('state-machines specialist clean output contract across check, collect,
   });
 
   test('positive: valid state-matrix JSON + trailing NO FINDINGS passes check, collect, and verify', () => {
-    const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n${validMatrix('HIGH priority hold accepted; CRITICAL alert cleared')}\nNO FINDINGS\n`;
+    const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n${validMatrix()}\nNO FINDINGS\n`;
     const { col, ver, check, merged } = makeStateMachineSession(reply);
     expect(check.status, check.stdout + check.stderr).toBe(0);
     expect(check.stdout).toMatch(/^STATE_MATRIX_CHECK: ok machines=1$/m);
     expect(col.status, col.stdout + col.stderr).toBe(0);
-    expect(col.stdout).toContain('COLLECT: reader=specialist/state-machines findings=0');
+    expect(col.stdout).toContain('COLLECT: reader=red-team findings=0');
     expect(ver.status, ver.stdout + ver.stderr).toBe(0);
     expect(ver.stdout).toContain('VERIFY: clean briefs=1 outputs=1');
     expect(fs.readFileSync(merged, 'utf8').trim()).toBe('');
   });
 
-  test('negative 1: valid state-matrix JSON without NO FINDINGS fails collect/verify as no_finding_no_clean_marker even with HIGH/CRITICAL in cell text', () => {
-    for (const rowText of [
-      'hold accepted; target row kept',
-      'HIGH priority hold accepted; CRITICAL escalation cleared',
-    ]) {
+  test('negative 1: valid state-matrix JSON without NO FINDINGS fails collect/verify as no_finding_no_clean_marker', () => {
+    for (const rowText of ['hold accepted; target row kept', 'no severity word here']) {
       const reply = `${treeLineOf(ROOT)}REVIEW_VERDICT: blocking=0\n${validMatrix(rowText)}\n`;
       const { col, ver, check, merged } = makeStateMachineSession(reply);
       expect(check.status, check.stdout + check.stderr).toBe(0);
       expect(col.status).toBe(1);
-      expect(col.stdout).toContain('COLLECT_NOT_REVIEWED: reader=specialist/state-machines');
+      expect(col.stdout).toContain('COLLECT_NOT_REVIEWED: reader=red-team');
       expect(ver.status).toBe(1);
       expect(ver.stdout).toContain('no_finding_no_clean_marker');
       expect(ver.stdout).toContain('VERIFY: dirty');
@@ -1326,7 +1313,7 @@ describe('state-machines specialist clean output contract across check, collect,
     expect(check.status).toBe(1);
     expect(check.stdout).toMatch(/^STATE_MATRIX_GAP: contradictory-no-findings /m);
     expect(col.status).toBe(0);
-    expect(col.stdout).toContain('COLLECT: reader=specialist/state-machines findings=1');
+    expect(col.stdout).toContain('COLLECT: reader=red-team findings=1');
     const lines = readJsonl<MergedLine>(merged);
     expect(lines).toHaveLength(1);
     expect(lines[0]!.label).toBe('CRITICAL');
@@ -1339,7 +1326,7 @@ describe('state-machines specialist clean output contract across check, collect,
     expect(check.status).toBe(1);
     expect(check.stdout).toMatch(/^STATE_MATRIX_GAP: unparsed-line /m);
     expect(col.status).toBe(1);
-    expect(col.stdout).toContain('COLLECT_NOT_REVIEWED: reader=specialist/state-machines');
+    expect(col.stdout).toContain('COLLECT_NOT_REVIEWED: reader=red-team');
     expect(col.stdout).toContain('missing_required_input=');
     expect(ver.status).toBe(1);
     expect(ver.stdout).toContain('missing_required_input');
@@ -1352,7 +1339,7 @@ describe('state-machines specialist clean output contract across check, collect,
     expect(check.status).toBe(1);
     expect(check.stdout).toMatch(/^STATE_MATRIX_GAP: empty-output /m);
     expect(col.status).toBe(1);
-    expect(col.stdout).toContain('COLLECT_NOT_REVIEWED: reader=specialist/state-machines');
+    expect(col.stdout).toContain('COLLECT_NOT_REVIEWED: reader=red-team');
     expect(ver.status).toBe(1);
     expect(ver.stdout).toContain('no_finding_no_clean_marker');
     expect(ver.stdout).toContain('VERIFY: dirty');

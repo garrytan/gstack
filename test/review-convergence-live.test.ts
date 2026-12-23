@@ -4530,6 +4530,64 @@ EOF`);
     for (const n of negCases) { expect(n.sum.evidence.valid).toBe(false); expect(n.cap.blocked).toBe(true); }
     expect(branchStarts.rowOpenBlockers({ findings: [{ fingerprint: "t.ts:1:g", gate_id: "g1", severity: "CRITICAL", action: "fixed" }] })).toEqual(["t.ts:1:g"]);
   }, 60_000);
+
+  test("Two-round convergence honors newly accepted interactive gate (kept+reason) without reopening as phantom blocker", () => {
+    const intEnv = { GSTACK_SESSION_KIND: "", OPENCLAW_SESSION: "", GSTACK_HEADLESS: "", CLAUDE_CODE_ENTRYPOINT: "cli", CODEX_CI: "", CI: "", GITHUB_ACTIONS: "" };
+    const t1 = new Date(Date.now() - 120_000).toISOString();
+    const t2 = new Date(Date.now() - 60_000).toISOString();
+    const runTwoRound = (branch: string, gateFinding: Record<string, unknown>, extraEnv: Record<string, string>) => {
+      const fx = makeLiveRepo(branch);
+      const c1 = fx.commitFile("app.ts", "export const v = 10;\n", "c1");
+      fx.appendReviewRow(mkVerifiedReviewRow({
+        pass: 1, head: c1.head, tree: c1.tree, ts: t1, status: "issues_found",
+        findings: [{ root_cause_id: "rc-r1", fingerprint: "app.ts:1:bug", severity: "high", blocking: true, action: "open", path: "app.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/app.ts", revision_sha: c1.head } }],
+      }));
+      const c2 = fx.commitFile("app.ts", "export const v = 20;\n", "c2");
+      const start = spawnSync(path.join(ROOT, "bin/gstack-review-log"), ["--start", "review"], { cwd: fx.repoDir, env: { ...fx.env, ...extraEnv }, encoding: "utf8", timeout: 30_000 });
+      expect(start.status, start.stderr).toBe(0);
+      const logged = spawnSync(path.join(ROOT, "bin/gstack-review-log"), [
+        JSON.stringify({
+          skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: c2.head.slice(0, 7),
+          status: "clean", completed: true, converged: true, timestamp: t2,
+          findings: [
+            { root_cause_id: "rc-r1", fingerprint: "app.ts:1:bug", severity: "high", blocking: true, action: "fixed", path: "app.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/app.ts", revision_sha: c2.head } },
+            { root_cause_id: "rc-gate-r2", fingerprint: "app.ts:2:gate-integrity", severity: "CRITICAL", blocking: true, path: "app.ts", line: 2, evidence: { reproducer_type: "test_case", reference: "test/app.ts", revision_sha: c2.head }, ...gateFinding },
+          ],
+        }),
+        "--finish", start.stdout.trim(),
+      ], { cwd: fx.repoDir, env: { ...fx.env, ...extraEnv }, encoding: "utf8", timeout: 30_000 });
+      expect(logged.status, logged.stderr).toBe(0);
+      fs.mkdirSync(path.dirname(fx.ledgerPath()), { recursive: true });
+      fs.writeFileSync(fx.ledgerPath(), JSON.stringify({
+        v: 1, branch: fx.branch, slug: fx.slug, updated_at: t2,
+        rounds: [
+          { id: "r1", round_kind: "full", source: "dispatch", head: c1.head, tree: c1.tree, started_at: t1, completed_at: t1, status: "issues_found", blocking_open: ["rc-r1"], evidence_paths: [] },
+          { id: "r2", round_kind: "full", source: "dispatch", head: c2.head, tree: c2.tree, started_at: t2, completed_at: t2, status: "clean", blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2) + "\n");
+      return deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!,
+        ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+    };
+
+    const okDer = runTwoRound("feat/conv-int-gate-ok", { gate: "RH-15", gate_id: "g-r2-ok", action: "kept", reason: "verified interactive timeout adjustment" }, intEnv);
+    expect(okDer.ok, okDer.reason).toBe(true);
+    const okGate = okDer.input!.rounds[1]!.findings.find(f => f.root_cause_id === "rc-gate-r2");
+    expect(okGate?.status).toBe("verified_closed");
+
+    const bareDer = runTwoRound("feat/conv-int-gate-bare", { gate: "RH-15", gate_id: "g-r2-bare", action: "kept" }, intEnv);
+    expect(bareDer.ok, bareDer.reason).toBe(true);
+    const bareGate = bareDer.input!.rounds[1]!.findings.find(f => f.root_cause_id === "rc-gate-r2");
+    expect(bareGate?.status).toBe("open");
+
+    const unattDer = runTwoRound("feat/conv-int-gate-unatt", { gate: "RH-15", gate_id: "g-r2-unatt", actor: "interactive", action: "kept", reason: "cannot self-certify" }, { GSTACK_SESSION_KIND: "unattended" });
+    expect(unattDer.ok, unattDer.reason).toBe(true);
+    const unattGate = unattDer.input!.rounds[1]!.findings.find(f => f.root_cause_id === "rc-gate-r2");
+    expect(unattGate?.status).toBe("open");
+  });
 });
 
 

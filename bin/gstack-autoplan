@@ -131,7 +131,7 @@ DRIVER: ${driverFile()}
           owner's answer and how he gave it; counts by status, item class, owner_mode and ceo_eligible. An unanswered or
           interrogated revision refuses SHADOW_BEFORE_ANSWER, a CEO-only run CEO_ONLY_NO_GATE. --runs: one run dir per line.
           Shadow mode itself is off by default: gstack-config set autoplan_shadow on (or GSTACK_AUTOPLAN_SHADOW=1) at the
-          first next; each gate then gets one hidden model call (autoplan_shadow_model, default claude-opus-5-5) counted
+          first next; each gate then gets one hidden model call (autoplan_shadow_model, default claude-opus-5-6) counted
           against --spend-cap, and every command that prints a gate prints SHADOW: first
   close   --out <dir> --phase <p> --deferred "<reason>" --by <human|agent:<id>>
           close the phase accepted-with-findings: open voices skipped (dispatched attempts settle unknown at their

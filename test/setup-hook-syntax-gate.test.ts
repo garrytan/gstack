@@ -388,7 +388,8 @@ describe('hook shims: Bun gets an entry path it can open', () => {
       fs.mkdirSync(path.dirname(path.join(root, shim)), { recursive: true });
       fs.copyFileSync(path.join(ROOT, shim), path.join(root, shim));
       fs.chmodSync(path.join(root, shim), 0o755);
-      for (const entry of tsEntries(path.join(ROOT, shim))) fs.writeFileSync(path.join(root, path.dirname(shim), entry), "console.log('entry ran');\n");
+      // Emit a valid single-line JSON envelope so fail-closed PreToolUse shims forward it instead of rejecting non-JSON stdout.
+      for (const entry of tsEntries(path.join(ROOT, shim))) fs.writeFileSync(path.join(root, path.dirname(shim), entry), 'console.log(\'{"systemMessage":"entry ran"}\');\n');
     }
     const env = { ...process.env, ...(process.platform === 'win32' ? {} : simulatedWindowsBash(root)) };
     // autoplan-stop-gate-publish starts Bun only for a publish no-op.
@@ -397,7 +398,7 @@ describe('hook shims: Bun gets an entry path it can open', () => {
       const r = spawnSync('bash', [posix(path.join(root, shim))], { input, env, encoding: 'utf8', timeout: 30_000 });
       return `${shim}: ${r.status} ${r.stdout.trim()}`;
     });
-    expect(runs).toEqual(BUN_SHIMS.map(shim => `${shim}: 0 entry ran`));
+    expect(runs).toEqual(BUN_SHIMS.map(shim => `${shim}: 0 {"systemMessage":"entry ran"}`));
   }, 120_000); // Thirteen Git Bash and Bun starts on Windows.
 });
 

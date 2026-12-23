@@ -21,6 +21,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { slugFromEnvironment } from '../lib/bin-context';
 import * as branchRounds from '../lib/branch-review-rounds';
+import { convergenceStatePath } from '../lib/review-convergence-approvals';
 import { evaluateStatelessContinuationPolicy } from '../lib/review-convergence-bridge';
 import { convergenceShadowPath, type ShadowConvergenceTelemetry } from '../lib/review-convergence-shadow';
 import { bindReview, ReviewLogError } from '../lib/review-evidence';
@@ -123,7 +124,7 @@ function setupConvergingBranch(branch: string) {
     blocking: true,
     action: closed ? 'closed' : 'open',
     ...(closed ? { status: 'verified_closed' } : {}),
-    ledger_id: 'p1/specialist-batched#' + idx,
+    ledger_id: 'p1/red-team#' + idx,
     summary: 'defect ' + idx,
     evidence: { reproducer_type: 'test_case', reference: 'test/f' + idx + '.test.ts', revision_sha: rev },
   });
@@ -225,6 +226,12 @@ function setupConvergingBranch(branch: string) {
   return { root, repoDir, stateRoot, env, slug: summary.slug, h1, h2, h3, readShadow };
 }
 
+const VOICES = {
+  stage: 'voices',
+  laneModel: 'google/gemini-4-neon',
+  models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+} as const;
+
 describe('review-convergence-bridge cost ceiling policy & typed ReviewLogError', () => {
   test('evaluateStatelessContinuationPolicy enforces explicit caller cost cap and stays uncapped by default', () => {
     const baseEnv: NodeJS.ProcessEnv = { GSTACK_REVIEW_CAP_MODE: 'convergence' };
@@ -249,6 +256,10 @@ describe('review-convergence-bridge cost ceiling policy & typed ReviewLogError',
     );
     expect(belowCeiling.allowed).toBe(true);
     expect(belowCeiling.step).toBe('full');
+
+    expect(evaluateStatelessContinuationPolicy({ ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: 'unavailable' }, { nextPass: 3 }).allowed).toBe(true);
+    expect(evaluateStatelessContinuationPolicy({ ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: 'unavailable', GSTACK_OBJECTIVE_MAX_COST_USD: '150' }, { nextPass: 3 }).allowed).toBe(false); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    expect(evaluateStatelessContinuationPolicy({ ...baseEnv, GSTACK_OBJECTIVE_MAX_COST_USD: 'bogus' }, { nextPass: 3 }).allowed).toBe(false);
   });
 
   test('bindReview throws typed ReviewLogError(REVIEW_FINISH_TOKEN_MISSING) for tokenless completed via:ship review rows', () => {
@@ -330,29 +341,28 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(shadow.at(-1)!.cost.decision_point_cumulative_charged_usd).toBe(3.83);
   }, 180_000);
 
-  test('Mid-pass ceiling: Pass 3 admitted at $145.00 halts before staging red-team when spend crosses explicit caller cap even with cost.tokens absent', async () => {
+  test('Mid-pass ceiling: Pass 3 admitted at $145.00 halts before staging the outside voice when spend crosses explicit caller cap even with cost.tokens absent', async () => {
     const fx = setupConvergingBranch('feat/cost-ceiling-midpass-stage');
     const h = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
-    let call = 0;
-    h.tools.thread.get = async () => {
-      call++;
-      return { cost: { dollars: call === 1 ? '$145.00' : '$152.50', charged_dollars: '$4.10' } } as never;
-    };
+    let spend = '$145.00';
+    h.tools.thread.get = async () => ({ cost: { dollars: spend, charged_dollars: '$4.10' } }) as never;
 
     const out = path.join(fx.root, 'out-p3');
-    const res = await runPass(h, {
+    const passArgs = {
       base: 'main',
       out,
       pass: 'p3',
       planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
-    });
+    };
+    expect(await runPass(h, passArgs)).toContain('NEXT: judge');
+    spend = '$152.50';
+    const res = await runPass(h, { ...passArgs, ...VOICES });
 
     expect(res).toContain('STOP:');
     expect(res).toContain('PR_ROUND_CAP:');
     expect(res).toContain('$152.50');
-    expect(call).toBeGreaterThanOrEqual(2);
-    expect(h.creates.some(c => c.title.includes('specialist-batched'))).toBe(true);
-    expect(h.creates.some(c => c.title.includes('red-team'))).toBe(false);
+    expect(h.creates.some(c => c.title.includes('red-team'))).toBe(true);
+    expect(h.creates.some(c => c.title.includes('outside-voice'))).toBe(false);
   }, 180_000);
 
   test('Caller override: explicit GSTACK_OBJECTIVE_LIST_COST_USD=25 is not defeated by live charged_dollars=$180.00', async () => {
@@ -411,9 +421,9 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
 
     // Stopped reader is marked failed in pass-manifest.json so later resume fails closed
     const mfAfter = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as { readers: Array<{ stage: string; state: string; error?: string }> };
-    const specReader = mfAfter.readers.find(r => r.stage === 'specialists')!;
-    expect(specReader.state).toBe('failed');
-    expect(specReader.error).toContain('stopped by cap refusal');
+    const redTeamReader = mfAfter.readers.find(r => r.stage === 'red-team')!;
+    expect(redTeamReader.state).toBe('failed');
+    expect(redTeamReader.error).toContain('stopped by cap refusal');
   }, 180_000);
 
   test('Intent reconciliation on PR_ROUND_CAP: stops live subagent matched by title and marks intent reader failed', async () => {
@@ -435,9 +445,9 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     // Simulate crash between subagent.create and mark('created'): revert manifest reader to state='intent' without path
     const mfPath = path.join(out, 'pass-manifest.json');
     const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
-    const spec = mf.readers.find(r => r.stage === 'specialists')!;
-    spec.state = 'intent';
-    delete spec.path;
+    const redTeam = mf.readers.find(r => r.stage === 'red-team')!;
+    redTeam.state = 'intent';
+    delete redTeam.path;
     fs.writeFileSync(mfPath, JSON.stringify(mf));
 
     spend = '$155.00';
@@ -453,12 +463,12 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(res2).not.toContain('zero prompts or subagents dispatched');
     expect(h.stops).toEqual(['1']);
     const mfAfter = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ stage: string; state: string; path?: string }> };
-    const specAfter = mfAfter.readers.find(r => r.stage === 'specialists')!;
-    expect(specAfter.state).toBe('failed');
-    expect(specAfter.path).toBe('1');
+    const redTeamAfter = mfAfter.readers.find(r => r.stage === 'red-team')!;
+    expect(redTeamAfter.state).toBe('failed');
+    expect(redTeamAfter.path).toBe('1');
   }, 180_000);
 
-  test('Stage PR_ROUND_CAP stops running sibling subagent in active stage (e.g. voices retry while adversarial-native runs)', async () => {
+  test('Stage PR_ROUND_CAP stops running sibling subagent in active stage (e.g. voices retry while the outside voice runs)', async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-stage-stop-')));
     cleanups.push(root);
     const repoDir = path.join(root, 'repo');
@@ -505,11 +515,11 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(seed.status, seed.stdout + seed.stderr).toBe(0);
     const mfPath = path.join(out, 'pass-manifest.json');
     const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
-    const native = mf.readers.find(r => r.role === 'adversarial-native')!;
     const outside = mf.readers.find(r => r.role === 'outside-voice')!;
-    native.state = 'created';
-    native.path = '1';
-    outside.state = 'planned';
+    const retry = { ...outside, reader: 'outside-voice/retry', name: 'retry', title: String(outside.title) + '/retry', state: 'planned' };
+    outside.state = 'created';
+    outside.path = '1';
+    mf.readers.push(retry);
     fs.writeFileSync(mfPath, JSON.stringify(mf));
 
     const shimDir = path.join(root, 'shim-stage-cap');
@@ -522,31 +532,30 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       { mode: 0o755 },
     );
     const hStage = host(repoDir, { ...env, PATH: shimDir + path.delimiter + env.PATH }, { hang: () => true });
-    await hStage.tools.subagent.create({ tasks: [{ title: String(native.title), prompt: 'running native' }], start: { machine: 'shared' } });
+    await hStage.tools.subagent.create({ tasks: [{ title: String(outside.title), prompt: 'running outside voice' }], start: { machine: 'shared' } });
 
     const res = await runPass(hStage, {
       base: 'main',
       out,
       pass: 'p1',
-      stage: 'voices',
-      laneModel: 'google/gemini-4-neon',
-      models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+      ...VOICES,
       planFlags: ['--gate-tagged', '0'],
     });
     expect(res).toContain('STOP:');
     expect(res).toContain('PR_ROUND_CAP: stage voices');
     expect(res).toContain('stopped active subagent(s) 1');
     expect(hStage.stops).toEqual(['1']);
-    const mfAfter = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ role: string; state: string; error?: string }> };
-    const nativeAfter = mfAfter.readers.find(r => r.role === 'adversarial-native')!;
-    expect(nativeAfter.state).toBe('failed');
-    expect(nativeAfter.error).toContain('stopped by cap refusal');
+    const mfAfter = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ reader: string; state: string; error?: string }> };
+    const outsideAfter = mfAfter.readers.find(r => r.reader === outside.reader)!;
+    expect(outsideAfter.state).toBe('failed');
+    expect(outsideAfter.error).toContain('stopped by cap refusal');
 
     // Stage transient PR_HISTORY_UNAVAILABLE leaves running sibling subagent alive
     const mfTrans = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
-    mfTrans.readers.find(r => r.role === 'adversarial-native')!.state = 'created';
-    mfTrans.readers.find(r => r.role === 'adversarial-native')!.path = '1';
-    mfTrans.readers.find(r => r.role === 'outside-voice')!.state = 'planned';
+    const outsideTrans = mfTrans.readers.find(r => r.reader === outside.reader)!;
+    outsideTrans.state = 'created';
+    outsideTrans.path = '1';
+    mfTrans.readers.find(r => r.reader === retry.reader)!.state = 'planned';
     fs.writeFileSync(mfPath, JSON.stringify(mfTrans));
     fs.writeFileSync(
       path.join(shimDir, 'gstack-review-dispatch'),
@@ -556,14 +565,12 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       { mode: 0o755 },
     );
     const hStageTrans = host(repoDir, { ...env, PATH: shimDir + path.delimiter + env.PATH }, { hang: () => true });
-    await hStageTrans.tools.subagent.create({ tasks: [{ title: String(native.title), prompt: 'running native' }], start: { machine: 'shared' } });
+    await hStageTrans.tools.subagent.create({ tasks: [{ title: String(outside.title), prompt: 'running outside voice' }], start: { machine: 'shared' } });
     const resTrans = await runPass(hStageTrans, {
       base: 'main',
       out,
       pass: 'p1',
-      stage: 'voices',
-      laneModel: 'google/gemini-4-neon',
-      models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+      ...VOICES,
       planFlags: ['--gate-tagged', '0'],
     });
     expect(resTrans).toContain('STOP: PR_HISTORY_UNAVAILABLE:');
@@ -586,9 +593,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out,
         pass: 'p1',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--gate-tagged', '0'],
       });
       expect(resStageHist).toContain(wantStop);
@@ -658,10 +663,10 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       expect(resOutage).toContain('existing active subagent(s) 1 left running');
       expect(h.stops).toEqual([]);
       const mfMid = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ stage: string; state: string }> };
-      expect(mfMid.readers.find(r => r.stage === 'specialists')!.state).toBe('created');
+      expect(mfMid.readers.find(r => r.stage === 'red-team')!.state).toBe('created');
     }
 
-    // Outage clears: original pass resumes cleanly and finishes without recreating specialist reader
+    // Outage clears: original pass resumes cleanly and finishes without recreating the red-team reader
     shouldHang = false;
     const resResume = await runPass(h, {
       base: 'main',
@@ -671,18 +676,104 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     });
     expect(resResume).toContain('NEXT: judge');
     expect(h.stops).toEqual([]);
-    expect(h.creates.filter(c => c.title.includes('specialist-batched')).length).toBe(1);
+    expect(h.creates.filter(c => c.title.includes('red-team')).length).toBe(1);
   }, 180_000);
 
-  test('Pass 3+ fails closed when tools.thread.get throws or omits cost.dollars, while preserving running poll readers and caller env overrides', async () => {
-    // 1. Fresh Pass 3+ entry with throwing thread.get or missing cost.dollars dispatches zero subagents
+  test('Pass 3+ uncapped proceeds best-effort when cost telemetry is unavailable; persisted caps fail closed pre-pass and mid-pass with open review start', async () => {
+    // 0. Uncapped Pass 3+ proceeds cleanly when thread.get throws, omits cost.dollars, or returns unparseable dollars (both Step 9 and Step 11 voices)
+    {
+      const fxUn = setupConvergingBranch('feat/cost-unavailable-uncapped-proceed');
+      const unEnv = { ...fxUn.env };
+      delete unEnv.GSTACK_OBJECTIVE_MAX_COST_USD;
+      const hUn = host(fxUn.repoDir, unEnv);
+      let call = 0;
+      hUn.tools.thread.get = async () => {
+        call++;
+        if (call === 1) throw new Error('transient billing API outage');
+        return { cost: { tokens: 250_000 } } as never;
+      };
+      const outUn = path.join(fxUn.root, 'out-p3-uncapped');
+      const resUn = await runPass(hUn, {
+        base: 'main',
+        out: outUn,
+        pass: 'p3',
+        logStart: ['review'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
+      });
+      expect(resUn).not.toContain('STOP:');
+      expect(resUn).toContain('NEXT: judge');
+      expect(hUn.creates.filter(c => c.title.includes('red-team'))).toHaveLength(1);
+      const tokUn = /REVIEW_LOG_START: review token=(\S+)/.exec(resUn)![1]!;
+      const shaUn = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: fxUn.repoDir, env: unEnv, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+      expect(spawnSync(path.join(BIN, 'gstack-review-log'), [JSON.stringify({
+        skill: 'review', via: 'ship', timestamp: new Date().toISOString(), status: 'clean',
+        issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, pass: 3,
+        review_scope: 'frozen', commit: shaUn, findings: [],
+      }), '--finish', tokUn], { cwd: fxUn.repoDir, env: unEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+      hUn.tools.thread.get = async () => { throw new Error('billing down during uncapped Step 11'); };
+      const resUnV = await runPass(hUn, {
+        base: 'main',
+        out: outUn,
+        pass: 'p3',
+        ...VOICES,
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
+      });
+      expect(resUnV).not.toContain('STOP:');
+      expect(resUnV).toContain('NEXT: judge');
+    }
+
+    // 0b. Inherited/persisted cap (max_cumulative_cost_usd in review-convergence state without env cap) strictly fails closed pre-pass and mid-pass with open review start
+    {
+      const fxPers = setupConvergingBranch('feat/cost-unavailable-persisted-cap');
+      const persEnv = { ...fxPers.env };
+      delete persEnv.GSTACK_OBJECTIVE_MAX_COST_USD;
+      const sumPers = branchRounds.readBranchRoundSummary(fxPers.repoDir, persEnv, { base: 'main' })!;
+      const convPath = convergenceStatePath(persEnv, sumPers.slug, sumPers.branch);
+      fs.mkdirSync(path.dirname(convPath), { recursive: true });
+      fs.writeFileSync(convPath, JSON.stringify({ pilot_config: { max_cumulative_cost_usd: 150 } }) + '\n'); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit persisted cap test input
+      const hPers = host(fxPers.repoDir, persEnv);
+      hPers.tools.thread.get = async () => ({ cost: { tokens: 250_000 } } as never);
+      const resPers = await runPass(hPers, {
+        base: 'main',
+        out: path.join(fxPers.root, 'out-p3-persisted'),
+        pass: 'p3',
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(resPers).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(hPers.creates).toHaveLength(0);
+
+      let persOutage = false;
+      const hPersMid = host(fxPers.repoDir, persEnv);
+      hPersMid.tools.thread.get = async () => {
+        if (!persOutage) return { cost: { tokens: 250_000, dollars: '$20.00', charged_dollars: '$1.00' } } as never;
+        throw new Error('mid-pass billing outage with open review start');
+      };
+      const persMidArgs = {
+        base: 'main',
+        out: path.join(fxPers.root, 'out-p3-persisted-mid'),
+        pass: 'p3',
+        logStart: ['review'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      };
+      expect(await runPass(hPersMid, persMidArgs)).toContain('NEXT: judge');
+      persOutage = true;
+      const resPersMid = await runPass(hPersMid, { ...persMidArgs, logStart: undefined, ...VOICES });
+      expect(resPersMid).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(resPersMid).not.toContain('NEXT: judge');
+      expect(hPersMid.creates.some(c => c.title.includes('outside-voice'))).toBe(false);
+    }
+  }, 180_000);
+
+  test('Pass 3+ under explicit cap fails closed when tools.thread.get throws or omits cost.dollars, while preserving running poll readers and caller env overrides', async () => {
+    const capEnv = (env: NodeJS.ProcessEnv) => ({ ...env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    // 1. Fresh Pass 3+ entry under explicit cap with throwing thread.get or missing cost.dollars dispatches zero subagents
     for (const [label, getter] of [
       ['throws', async () => { throw new Error('thread billing API outage'); }],
       ['missing-dollars', async () => ({ cost: { tokens: 250_000, charged_dollars: '$3.83' } })],
       ['unparseable-dollars', async () => ({ cost: { tokens: 250_000, dollars: 'N/A', charged_dollars: '$3.83' } })],
     ] as const) {
       const fx = setupConvergingBranch('feat/cost-unavailable-' + label);
-      const h = host(fx.repoDir, fx.env);
+      const h = host(fx.repoDir, capEnv(fx.env));
       h.tools.thread.get = getter as never;
       const res = await runPass(h, {
         base: 'main',
@@ -699,7 +790,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     {
       const fx = setupConvergingBranch('feat/cost-unavailable-voices-recover');
       let failGet = true;
-      const h = host(fx.repoDir, fx.env);
+      const h = host(fx.repoDir, capEnv(fx.env));
       h.tools.thread.get = async () => {
         if (failGet) throw new Error('transient billing outage');
         return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
@@ -739,7 +830,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         skill: 'review', via: 'ship', timestamp: new Date().toISOString(), status: 'issues_found',
         issues_found: 1, critical: 1, informational: 0, completed: true, converged: false, pass: 3,
         review_scope: 'frozen', commit: headSha,
-        findings: [{ fingerprint: 'app.ts:1:bug', severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'specialist' }],
+        findings: [{ fingerprint: 'app.ts:1:bug', severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'red-team' }],
       });
       const logged = spawnSync(path.join(BIN, 'gstack-review-log'), [row, '--finish', tokenMatch![1]!], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
       expect(logged.status, logged.stderr).toBe(0);
@@ -750,9 +841,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outP3,
         pass: 'p3',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
       });
       expect(resVoicesFail).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
@@ -768,39 +857,39 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outP3,
         pass: 'p3',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
       });
       expect(resVoicesOk).not.toContain('STOP:');
       expect(resVoicesOk).toContain('NEXT: judge');
     }
 
-    // 2. Mid-pass stage fails closed before red-team if thread.get fails after specialists settle
+    // 2. Mid-pass stage fails closed before the outside voice if thread.get fails after red-team settles
     {
       const fx = setupConvergingBranch('feat/cost-unavailable-stage');
-      const h = host(fx.repoDir, fx.env);
-      let calls = 0;
+      const h = host(fx.repoDir, capEnv(fx.env));
+      let outage = false;
       h.tools.thread.get = async () => {
-        calls++;
-        if (calls === 1) return { cost: { tokens: 250_000, dollars: '$145.00', charged_dollars: '$3.83' } } as never;
+        if (!outage) return { cost: { tokens: 250_000, dollars: '$145.00', charged_dollars: '$3.83' } } as never;
         throw new Error('mid-pass billing API outage');
       };
-      const res = await runPass(h, {
+      const passArgs = {
         base: 'main',
         out: path.join(fx.root, 'out-p3'),
         pass: 'p3',
         planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
-      });
+      };
+      expect(await runPass(h, passArgs)).toContain('NEXT: judge');
+      outage = true;
+      const res = await runPass(h, { ...passArgs, ...VOICES });
       expect(res).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
-      expect(h.creates.some(c => c.title.includes('red-team'))).toBe(false);
+      expect(h.creates.some(c => c.title.includes('outside-voice'))).toBe(false);
     }
 
     // 3. Poll-resume transient thread.get outage leaves active subagent running instead of killing it
     {
       const fx = setupConvergingBranch('feat/cost-unavailable-poll');
-      const h = host(fx.repoDir, fx.env, { hang: () => true });
+      const h = host(fx.repoDir, capEnv(fx.env), { hang: () => true });
       let failGet = false;
       h.tools.thread.get = async () => {
         if (failGet) throw new Error('transient billing outage');
@@ -909,6 +998,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         + '  ' + JSON.stringify(realDisp) + ' "$@"\n'
         + '  rc=$?\n'
         + '  if [ $rc -eq 0 ] && [ -f ' + JSON.stringify(path.join(outHosted2, 'pass-manifest.json')) + ' ]; then\n'
+        + '    case "$*" in *' + path.basename(outHosted2) + '*) ' + JSON.stringify(realDisp) + ' stage --manifest ' + JSON.stringify(path.join(outHosted2, 'pass-manifest.json')) + ' --stage red-team >/dev/null || exit $? ;; esac\n'
         + '    node -e "const fs=require(\'fs\');const p=process.argv[1];const m=JSON.parse(fs.readFileSync(p,\'utf8\'));m.convergence_mode=true;m.convergence_round=3;fs.writeFileSync(p,JSON.stringify(m));" ' + JSON.stringify(path.join(outHosted2, 'pass-manifest.json')) + '\n'
         + '  fi\n'
         + '  exit $rc\n'
@@ -922,7 +1012,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       const freshState = path.join(freshRoot, 'state');
       fs.mkdirSync(freshRepo, { recursive: true });
       fs.mkdirSync(freshState, { recursive: true });
-      const freshEnv = { ...baseEnv, GSTACK_STATE_ROOT: freshState, GSTACK_HOME: freshState, GSTACK_STATE_DIR: freshState, GSTACK_SWEEP_ROOTS: freshRepo, PATH: shimDir + path.delimiter + baseEnv.PATH };
+      const freshEnv = { ...capEnv(baseEnv), GSTACK_STATE_ROOT: freshState, GSTACK_HOME: freshState, GSTACK_STATE_DIR: freshState, GSTACK_SWEEP_ROOTS: freshRepo, PATH: shimDir + path.delimiter + baseEnv.PATH };
       const fgit = (...args: string[]) => {
         const r = spawnSync('git', args, { cwd: freshRepo, env: freshEnv, encoding: 'utf8', timeout: 30_000 });
         if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
@@ -967,7 +1057,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     // 3c. Missing tools.thread.get fails closed on Pass 3+ with COST_SENSOR_UNAVAILABLE and 0 subagents
     {
       const fx = setupConvergingBranch('feat/missing-thread-get');
-      const hMissing = host(fx.repoDir, fx.env);
+      const hMissing = host(fx.repoDir, capEnv(fx.env));
       delete (hMissing.tools as Record<string, unknown>).thread;
       const resMissing = await runPass(hMissing, {
         base: 'main',
@@ -983,7 +1073,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     {
       const fx = setupConvergingBranch('feat/voices-only-conv-outage');
       let failVoices = false;
-      const hV = host(fx.repoDir, fx.env);
+      const hV = host(fx.repoDir, capEnv(fx.env));
       hV.tools.thread.get = async () => {
         if (failVoices) throw new Error('thread billing outage on voices_only retry');
         return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
@@ -1021,24 +1111,20 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
           base: 'main',
           out: outVoicesOnly,
           pass: 'p3v',
-          stage: 'voices',
-          laneModel: 'google/gemini-4-neon',
-          models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+          ...VOICES,
           planFlags: flags,
         });
         expect(resVO, JSON.stringify(flags)).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
         expect(hV.creates.length, JSON.stringify(flags)).toBe(createsBefore);
       }
       // Even with GSTACK_REVIEW_PLAN_TIMEOUT_MS=1 (plan would time out), voices_only Pass 3+ still fails closed deterministically via read-only evaluateDispatchGate
-      const hVTimeout = host(fx.repoDir, { ...fx.env, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' });
+      const hVTimeout = host(fx.repoDir, { ...capEnv(fx.env), GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' });
       hVTimeout.tools.thread.get = async () => { throw new Error('thread billing outage + plan timeout'); };
       const resVTimeout = await runPass(hVTimeout, {
         base: 'main',
         out: outVoicesOnly,
         pass: 'p3v',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: [],
       });
       expect(resVTimeout).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
@@ -1050,9 +1136,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outVoicesOnly,
         pass: 'p3v',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--gate-tagged', '1'],
       });
       expect(resVOk).not.toContain('STOP:');
@@ -1099,9 +1183,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outP2,
         pass: 'p2',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--pass', '2', '--last', 'full', '--gate-tagged', '1'],
       });
       expect(resP2Voices).not.toContain('STOP:');
@@ -1139,9 +1221,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: path.join(fxV2.root, 'out-p2-voices'),
         pass: 'p2v',
-        stage: 'voices',
-        laneModel: 'google/gemini-4-neon',
-        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        ...VOICES,
         planFlags: ['--pass', '2', '--last', 'full', '--gate-tagged', '1'],
       });
       expect(resSepV2).not.toContain('STOP:');
@@ -1155,7 +1235,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         { cwd: fxRo.repoDir, env: fxRo.env, encoding: 'utf8', timeout: 30_000 },
       );
       if (roApprove.status === 0) {
-        const hRo = host(fxRo.repoDir, fxRo.env);
+        const hRo = host(fxRo.repoDir, capEnv(fxRo.env));
         hRo.tools.thread.get = async () => { throw new Error('thread billing outage on read-only verify'); };
         const resRo = await runPass(hRo, {
           base: 'main',
@@ -1176,7 +1256,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         ['pilot-off', { GSTACK_REVIEW_CONVERGENCE_PILOT: '0' }],
       ] as const) {
         const fx = setupConvergingBranch('feat/killswitch-' + label);
-        const hK = host(fx.repoDir, { ...fx.env, ...extraEnv });
+        const hK = host(fx.repoDir, { ...capEnv(fx.env), ...extraEnv });
         hK.tools.thread.get = async () => { throw new Error('billing outage during killswitch'); };
         const resK = await runPass(hK, {
           base: 'main',
@@ -1200,7 +1280,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         fs.writeFileSync(path.join(convDir, keyBase + '.json'), JSON.stringify({
           pilot_config: { rollback_state: { active: true, triggered_reasons: ['operator emergency rollback'] } },
         }, null, 2) + '\n');
-        const hP = host(fxP.repoDir, fxP.env);
+        const hP = host(fxP.repoDir, capEnv(fxP.env));
         hP.tools.thread.get = async () => { throw new Error('billing outage during persisted rollback'); };
         const resP = await runPass(hP, {
           base: 'main',
@@ -1216,7 +1296,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       // Active Pass 3 manifest resume with running subagent + ROLLBACK=1 + throwing thread.get stops the active subagent via PR_ROUND_CAP
       const fxAct = setupConvergingBranch('feat/killswitch-active-p3');
       let failAct = false;
-      const hAct = host(fxAct.repoDir, fxAct.env, { hang: () => true });
+      const hAct = host(fxAct.repoDir, capEnv(fxAct.env), { hang: () => true });
       hAct.tools.thread.get = async () => {
         if (failAct) throw new Error('billing outage during active rollback');
         return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
@@ -1238,7 +1318,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
           ...hAct.tools,
           capy: {
             bash: async ({ command }: { command: string }) => {
-              const r = spawnSync('bash', ['-c', command], { cwd: fxAct.repoDir, env: { ...fxAct.env, GSTACK_REVIEW_CONVERGENCE_ROLLBACK: '1' }, encoding: 'utf8', timeout: 60_000 });
+              const r = spawnSync('bash', ['-c', command], { cwd: fxAct.repoDir, env: { ...capEnv(fxAct.env), GSTACK_REVIEW_CONVERGENCE_ROLLBACK: '1' }, encoding: 'utf8', timeout: 60_000 });
               return { exit_code: r.status ?? 1, output: (r.stdout ?? '') + (r.stderr ?? '') };
             },
           },
@@ -1259,7 +1339,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     {
       const fxR = setupConvergingBranch('feat/retry-incomplete-cost-outage');
       let failR = false;
-      const hR = host(fxR.repoDir, fxR.env, { fail: (title) => title.includes('specialist-batched') });
+      const hR = host(fxR.repoDir, capEnv(fxR.env), { fail: (title) => title.includes('red-team') });
       hR.tools.thread.get = async () => {
         if (failR) throw new Error('billing outage during retry-incomplete');
         return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
@@ -1296,7 +1376,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
 
       // After recovery, retrying the EXACT SAME outRetry/p3-retry succeeds via retry-incomplete (superseded_attempts=1, rounds still 3)
       failR = false;
-      const hR2 = host(fxR.repoDir, fxR.env);
+      const hR2 = host(fxR.repoDir, capEnv(fxR.env));
       hR2.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never);
       const resRetryOk = await runPass(hR2, {
         base: 'main',
@@ -1314,7 +1394,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     // 4. Explicit caller GSTACK_OBJECTIVE_LIST_COST_USD override still succeeds when thread.get throws
     {
       const fx = setupConvergingBranch('feat/cost-unavailable-override');
-      const h = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: '25' });
+      const h = host(fx.repoDir, { ...capEnv(fx.env), GSTACK_OBJECTIVE_LIST_COST_USD: '25' });
       h.tools.thread.get = async () => { throw new Error('thread billing API outage'); };
       const res = await runPass(h, {
         base: 'main',
@@ -1345,14 +1425,14 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(res1).toContain('NEXT: poll');
     const mfPath = path.join(out, 'pass-manifest.json');
     const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
-    const spec = mf.readers.find(r => r.stage === 'specialists')!;
-    spec.state = 'intent';
-    delete spec.path;
+    const redTeam = mf.readers.find(r => r.stage === 'red-team')!;
+    redTeam.state = 'intent';
+    delete redTeam.path;
     fs.writeFileSync(mfPath, JSON.stringify(mf));
 
     // Add a second live subagent carrying the identical title (e.g. another run/repo managed by the same parent)
     await h.tools.subagent.create({
-      tasks: [{ title: String(spec.title), prompt: 'other run reader' }],
+      tasks: [{ title: String(redTeam.title), prompt: 'other run reader' }],
       start: { machine: 'shared' },
     });
 
@@ -1364,21 +1444,19 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
     });
     expect(res2).toContain('STOP: PR_ROUND_CAP:');
-    expect(res2).toContain('unresolved intent reader(s) ' + String(spec.reader));
+    expect(res2).toContain('unresolved intent reader(s) ' + String(redTeam.reader));
     expect(res2).not.toContain('stopped active subagent(s)');
     expect(h.stops).toEqual([]);
 
     const mfAfter = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ stage: string; state: string; path?: string }> };
-    const specAfter = mfAfter.readers.find(r => r.stage === 'specialists')!;
-    expect(specAfter.state).toBe('intent');
-    expect(specAfter.path).toBeUndefined();
+    const redTeamAfter = mfAfter.readers.find(r => r.stage === 'red-team')!;
+    expect(redTeamAfter.state).toBe('intent');
+    expect(redTeamAfter.path).toBeUndefined();
 
     // Intent reader whose sole title match has a path already recorded on another manifest reader also stays unresolved
     const mfOwned = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
     const red = mfOwned.readers.find(r => r.stage === 'red-team')!;
-    const specOwned = mfOwned.readers.find(r => r.stage === 'specialists')!;
-    specOwned.state = 'collected';
-    specOwned.path = '2';
+    mfOwned.readers.push({ ...red, reader: 'red-team/earlier', state: 'collected', path: '2' });
     red.state = 'intent';
     red.title = 'ship p3 red-team-owned-path';
     delete red.path;
@@ -1431,6 +1509,351 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(res2).not.toContain('zero prompts or subagents dispatched');
     expect(h.stops).toEqual(['1']);
     const mfAfter = JSON.parse(fs.readFileSync(path.join(fx.repoDir, relOut, 'pass-manifest.json'), 'utf8')) as { readers: Array<{ stage: string; state: string }> };
-    expect(mfAfter.readers.find(r => r.stage === 'specialists')!.state).toBe('failed');
+    expect(mfAfter.readers.find(r => r.stage === 'red-team')!.state).toBe('failed');
+  }, 180_000);
+
+  test('Self-verified --post-review proceeds best-effort when uncapped (Step 9 + Step 11, no chained passes), fails closed when explicit or inherited cap is active, and explicit Captain approval proceeds', async () => {
+    const setupPostReviewBranch = (branch: string, tag: string) => {
+      const fx = setupConvergingBranch(branch);
+      const git = (...args: string[]) => {
+        const r = spawnSync('git', args, { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+        if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+        return r.stdout.trim();
+      };
+      const logRow = (payload: Record<string, unknown>) => {
+        const st = spawnSync(path.join(BIN, 'gstack-review-log'), ['--start', 'review'], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+        expect(st.status, st.stderr).toBe(0);
+        const fin = spawnSync(path.join(BIN, 'gstack-review-log'), ['--finish', st.stdout.trim(), JSON.stringify({ skill: 'review', via: 'ship', review_scope: 'frozen', completed: true, converged: true, ...payload })], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+        expect(fin.status, fin.stderr).toBe(0);
+      };
+      logRow({ pass: 2, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      fs.writeFileSync(path.join(fx.repoDir, 'src-app.ts'), Array.from({ length: 80 }, (_, i) => 'export const ' + tag + i + ' = ' + i + ';').join('\n') + '\n');
+      git('add', '.');
+      git('commit', '-m', 'fix: post-review edit ' + tag);
+      return { fx, git, logRow, head: git('rev-parse', 'HEAD') };
+    };
+
+    // 1. Uncapped (no explicit/inherited cap): missing estimate / probe failure proceeds cleanly across Step 9 and Step 11 voices, and still forbids chained passes
+    {
+      const { fx, git, logRow } = setupPostReviewBranch('feat/ro-uncapped-best-effort', 'uncapped');
+      const uncappedEnv = { ...fx.env };
+      delete uncappedEnv.GSTACK_OBJECTIVE_MAX_COST_USD;
+      const hUn = host(fx.repoDir, uncappedEnv);
+      let call = 0;
+      hUn.tools.thread.get = async () => {
+        call++;
+        if (call === 1) throw new Error('billing API down on pre-pass');
+        return { cost: { tokens: 100_000 } } as never; // missing dollars estimate
+      };
+      const outUn = path.join(fx.root, 'out-ro-uncapped');
+      const resUn9 = await runPass(hUn, {
+        base: 'main',
+        out: outUn,
+        pass: 'p3-ro-uncapped',
+        planFlags: ['--post-review', '--gate-tagged', '1'],
+      });
+      expect(resUn9).not.toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(resUn9).toContain('NEXT: judge');
+      expect(hUn.creates.filter(c => c.title.includes('red-team'))).toHaveLength(1);
+
+      // Finalize Step 9, then run shared-manifest Step 11 voices while probe throws -> still proceeds best-effort
+      logRow({ pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      hUn.tools.thread.get = async () => { throw new Error('billing API down before Step 11'); };
+      const createsBeforeV = hUn.creates.length;
+      const resUn11 = await runPass(hUn, {
+        base: 'main',
+        out: outUn,
+        pass: 'p3-ro-uncapped',
+        ...VOICES,
+        planFlags: ['--post-review', '--gate-tagged', '1'],
+      });
+      expect(resUn11).not.toContain('STOP:');
+      expect(resUn11).toContain('NEXT: judge');
+      expect(hUn.creates.length).toBeGreaterThan(createsBeforeV);
+
+      // No chained passes: adding a new commit H4 and attempting a second --post-review STILL stops with PR_ROUND_CAP
+      fs.writeFileSync(path.join(fx.repoDir, 'src-app.ts'), Array.from({ length: 80 }, (_, i) => 'export const chained' + i + ' = ' + i + ';').join('\n') + '\n');
+      git('add', '.');
+      git('commit', '-m', 'fix: second post-review commit');
+      const createsBeforeChain = hUn.creates.length;
+      const resChain = await runPass(hUn, {
+        base: 'main',
+        out: path.join(fx.root, 'out-ro-chained'),
+        pass: 'p4-ro-chained',
+        planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+      });
+      expect(resChain).toContain('STOP: PR_ROUND_CAP:');
+      expect(hUn.creates.length).toBe(createsBeforeChain);
+    }
+
+    // 2. Explicit cap (GSTACK_OBJECTIVE_MAX_COST_USD=50): pre-pass AND mid-pass fail closed with COST_SENSOR_UNAVAILABLE and 0 new dispatches
+    {
+      const { fx, head } = setupPostReviewBranch('feat/ro-explicit-cap-guard', 'expcap');
+      const envWithCap = { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '50' };
+      const hPre = host(fx.repoDir, envWithCap);
+      hPre.tools.thread.get = async () => { throw new Error('billing API down'); };
+      const resPre = await runPass(hPre, {
+        base: 'main',
+        out: path.join(fx.root, 'out-ro-pre'),
+        pass: 'p3-ro-pre',
+        planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+      });
+      expect(resPre).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(hPre.creates).toHaveLength(0);
+
+      const hMid = host(fx.repoDir, envWithCap, { hang: (title) => title.includes('red-team') });
+      let failNow = false;
+      hMid.tools.thread.get = async () => {
+        if (failNow) throw new Error('billing API dropped mid-pass');
+        return { cost: { tokens: 100_000, dollars: '$20.00', charged_dollars: '$1.00' } } as never;
+      };
+      const midOut = path.join(fx.root, 'out-ro-mid');
+      const resMid1 = await runPass(hMid, {
+        base: 'main',
+        out: midOut,
+        pass: 'p3-ro-mid',
+        budgetMs: 1,
+        tickMs: 1,
+        planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+      });
+      expect(resMid1).toContain('NEXT: poll');
+      expect(hMid.creates).toHaveLength(1);
+      failNow = true;
+      const resMid2 = await runPass(hMid, {
+        base: 'main',
+        out: midOut,
+        pass: 'p3-ro-mid',
+        planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+      });
+      expect(resMid2).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(hMid.creates).toHaveLength(1);
+      expect(head).toHaveLength(40);
+    }
+
+    // 3. Inherited/persisted cap (max_cumulative_cost_usd in review-convergence state, no env cap): pre-pass fails closed with COST_SENSOR_UNAVAILABLE and 0 subagents
+    {
+      const { fx } = setupPostReviewBranch('feat/ro-persisted-cap-guard', 'perscap');
+      const uncappedEnv = { ...fx.env };
+      delete uncappedEnv.GSTACK_OBJECTIVE_MAX_COST_USD;
+      const sumP = branchRounds.readBranchRoundSummary(fx.repoDir, uncappedEnv, { base: 'main' })!;
+      const convPath = convergenceStatePath(uncappedEnv, sumP.slug, sumP.branch);
+      fs.mkdirSync(path.dirname(convPath), { recursive: true });
+      fs.writeFileSync(convPath, JSON.stringify({ pilot_config: { max_cumulative_cost_usd: 50 } }) + '\n');
+      const hPers = host(fx.repoDir, uncappedEnv);
+      hPers.tools.thread.get = async () => ({ cost: { tokens: 100_000 } } as never);
+      const resPers = await runPass(hPers, {
+        base: 'main',
+        out: path.join(fx.root, 'out-ro-persisted'),
+        pass: 'p3-ro-persisted',
+        planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+      });
+      expect(resPers).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(hPers.creates).toHaveLength(0);
+    }
+
+    // 4. Shared-manifest Step 11 voices on a finalized self-verified --post-review pass with explicit cap fails closed with COST_SENSOR_UNAVAILABLE and 0 voice dispatches
+    {
+      const { fx, logRow } = setupPostReviewBranch('feat/ro-shared-voices-cost-guard', 'shared');
+      let failVoices = false;
+      const hShared = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '50' });
+      hShared.tools.thread.get = async () => {
+        if (failVoices) throw new Error('billing API down before Step 11');
+        return { cost: { tokens: 100_000, dollars: '$20.00', charged_dollars: '$1.00' } } as never;
+      };
+      const sharedOut = path.join(fx.root, 'out-ro-shared');
+      const resS9 = await runPass(hShared, {
+        base: 'main',
+        out: sharedOut,
+        pass: 'p3-ro-shared',
+        planFlags: ['--post-review', '--gate-tagged', '1'],
+      });
+      expect(resS9).toContain('NEXT: judge');
+      logRow({ pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      const createsBeforeVoices = hShared.creates.length;
+      failVoices = true;
+      const resS11 = await runPass(hShared, {
+        base: 'main',
+        out: sharedOut,
+        pass: 'p3-ro-shared',
+        ...VOICES,
+        planFlags: ['--post-review', '--gate-tagged', '1'],
+      });
+      expect(resS11).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(hShared.creates.length).toBe(createsBeforeVoices);
+    }
+
+    // 5. Explicit Captain read_only_review <H3> approval proceeds cleanly even when capped and telemetry is unavailable
+    {
+      const { fx, head: h3A } = setupPostReviewBranch('feat/ro-cost-sensor-approved', 'approved');
+      const addA = spawnSync(path.join(BIN, 'gstack-approvals'), [
+        'add', '--ask', 'Approve RO ' + h3A, '--scope', 'read_only_review ' + h3A,
+        '--words', 'Explicit Captain RO approval', '--by', 'Captain', '--outcome', 'approved',
+      ], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+      expect(addA.status, addA.stderr).toBe(0);
+
+      const hApp = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '50' });
+      hApp.tools.thread.get = async () => { throw new Error('billing API down'); };
+      const resApp = await runPass(hApp, {
+        base: 'main',
+        out: path.join(fx.root, 'out-ro-approved'),
+        pass: 'p3-ro-app',
+        planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+      });
+      expect(resApp).not.toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(resApp).toContain('NEXT: judge');
+    }
+  }, 180_000);
+
+  test('Persisted cost cap fails closed on probe failure and post-load convergence shim; mid-pass rollback and fixed2 emit PR_ROUND_CAP with open start', async () => {
+    const capEnv = (env: NodeJS.ProcessEnv) => ({ ...env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    const writePersistedCap = (stateRoot: string, repoSlug: string, branchKey: string, capUsd: number) => {
+      const convDir = path.join(stateRoot, 'projects', repoSlug, 'review-convergence');
+      fs.mkdirSync(convDir, { recursive: true });
+      fs.writeFileSync(path.join(convDir, branchKey + '.json'), JSON.stringify({
+        pilot_config: { max_cumulative_cost_usd: capUsd },
+      }, null, 2) + '\n');
+    };
+
+    // (a) PATH wrapper shims lacking sibling lib/branch-review-rounds.ts cause runGateProbe to exit non-zero:
+    // persisted max_cumulative_cost_usd (without env cap) MUST still fail closed with COST_SENSOR_UNAVAILABLE
+    {
+      const fx = setupConvergingBranch('feat/persisted-cap-probe-fail');
+      const roundFiles = fs.readdirSync(path.join(fx.env.GSTACK_STATE_ROOT!, 'projects', 'repo', 'review-rounds')).filter(f => f.endsWith('.json'));
+      const keyBase = roundFiles[0]!.replace(/\.json$/, '');
+      writePersistedCap(fx.env.GSTACK_STATE_ROOT!, 'repo', keyBase, 150);
+
+      const shimDir = path.join(fx.root, 'shim-no-lib');
+      fs.mkdirSync(shimDir, { recursive: true });
+      for (const tool of ['gstack-review-dispatch', 'gstack-review-plan']) {
+        fs.writeFileSync(
+          path.join(shimDir, tool),
+          '#!/usr/bin/env bash\nexec ' + JSON.stringify(path.join(BIN, tool)) + ' "$@"\n',
+          { mode: 0o755 },
+        );
+      }
+      const shimEnv = { ...fx.env, PATH: shimDir + path.delimiter + fx.env.PATH };
+      const h = host(fx.repoDir, shimEnv);
+      h.tools.thread.get = async () => { throw new Error('billing outage during probe failure'); };
+      const res = await runPass(h, {
+        base: 'main',
+        out: path.join(fx.root, 'out-p3'),
+        pass: 'p3',
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(res).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(h.creates).toHaveLength(0);
+    }
+
+    // (b) Post-load convergence_mode=true manifest shim with persisted-only cap (no env cap) fails closed and cancels rendered briefs
+    {
+      const freshRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-postload-persisted-')));
+      cleanups.push(freshRoot);
+      const freshRepo = path.join(freshRoot, 'repo');
+      const freshState = path.join(freshRoot, 'state');
+      const shimDir = path.join(freshRoot, 'shim-postload');
+      const outDir = path.join(freshRoot, 'out-p1');
+      for (const d of [freshRepo, freshState, shimDir]) fs.mkdirSync(d, { recursive: true });
+      const realDisp = path.join(BIN, 'gstack-review-dispatch');
+      fs.writeFileSync(
+        path.join(shimDir, 'gstack-review-dispatch'),
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then\n'
+        + '  ' + JSON.stringify(realDisp) + ' "$@"\n'
+        + '  rc=$?\n'
+        + '  if [ $rc -eq 0 ] && [ -f ' + JSON.stringify(path.join(outDir, 'pass-manifest.json')) + ' ]; then\n'
+        + '    ' + JSON.stringify(realDisp) + ' stage --manifest ' + JSON.stringify(path.join(outDir, 'pass-manifest.json')) + ' --stage red-team >/dev/null || exit $?\n'
+        + '    node -e "const fs=require(\'fs\');const p=process.argv[1];const m=JSON.parse(fs.readFileSync(p,\'utf8\'));m.convergence_mode=true;m.convergence_round=3;fs.writeFileSync(p,JSON.stringify(m));" ' + JSON.stringify(path.join(outDir, 'pass-manifest.json')) + '\n'
+        + '  fi\n'
+        + '  exit $rc\n'
+        + 'fi\n'
+        + 'exec ' + JSON.stringify(realDisp) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const env: NodeJS.ProcessEnv = { ...process.env, GSTACK_PROJECT_SLUG: 'repo', GSTACK_STATE_ROOT: freshState, GSTACK_HOME: freshState, GSTACK_STATE_DIR: freshState, GSTACK_SWEEP_ROOTS: freshRepo, GSTACK_CAPY: '0', GSTACK_SESSION_KIND: 'interactive', GIT_TERMINAL_PROMPT: '0', PATH: shimDir + path.delimiter + BIN + path.delimiter + (process.env.PATH ?? '') };
+      delete env.GSTACK_OBJECTIVE_MAX_COST_USD;
+      delete env.GSTACK_OBJECTIVE_LIST_COST_USD;
+      delete env.GSTACK_OBJECTIVE_COST_USD;
+      delete env.GSTACK_OBJECTIVE_CHARGED_COST_USD;
+      const fgit = (...args: string[]) => {
+        const r = spawnSync('git', args, { cwd: freshRepo, env, encoding: 'utf8', timeout: 30_000 });
+        if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+      };
+      fgit('init', '-b', 'main');
+      fs.writeFileSync(path.join(freshRepo, 'package.json'), '{"name":"demo"}\n');
+      fs.writeFileSync(path.join(freshRepo, 'src-app.ts'), 'export const v = 0;\n');
+      fgit('add', '.');
+      fgit('commit', '-m', 'init');
+      fgit('checkout', '-b', 'feat/postload-persisted-cap');
+      fs.writeFileSync(path.join(freshRepo, 'src-app.ts'), Array.from({ length: 80 }, (_, i) => 'export const v' + i + ' = ' + i + ';').join('\n') + '\n');
+      fgit('add', '.');
+      fgit('commit', '-m', 'feat');
+      const sum0 = branchRounds.readBranchRoundSummary(freshRepo, env)!;
+      const keyBase = path.basename(sum0.file, '.json');
+      writePersistedCap(freshState, sum0.slug, keyBase, 150);
+
+      const h = host(freshRepo, env);
+      h.tools.thread.get = async () => { throw new Error('billing outage during persisted post-load'); };
+      const res = await runPass(h, {
+        base: 'main',
+        out: outDir,
+        pass: 'p1',
+        planFlags: ['--gate-tagged', '0'],
+      });
+      expect(res).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(h.creates).toHaveLength(0);
+      expect(fs.readFileSync(path.join(outDir, 'review-ledger.jsonl'), 'utf8')).toContain('cancelled');
+    }
+
+    // (c) Mid-pass active convergence pass with open unconsumed start + fixed2 (and ROLLBACK=1) emits PR_ROUND_CAP (not AMBIGUOUS_REVIEW_START) and halts active subagent
+    for (const [label, extraEnv] of [
+      ['fixed2', { GSTACK_REVIEW_CAP_MODE: 'fixed2' }],
+      ['rollback', { GSTACK_REVIEW_CONVERGENCE_ROLLBACK: '1' }],
+    ] as const) {
+      const fx = setupConvergingBranch('feat/midpass-open-start-' + label);
+      let failCost = false;
+      const h = host(fx.repoDir, capEnv(fx.env), { hang: () => true });
+      h.tools.thread.get = async () => {
+        if (failCost) throw new Error('billing outage during midpass ' + label);
+        return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
+      };
+      const out = path.join(fx.root, 'out-p3');
+      const r1 = await runPass(h, {
+        base: 'main',
+        out,
+        pass: 'p3',
+        logStart: ['review'],
+        budgetMs: 1,
+        tickMs: 1,
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(r1, label).toContain('NEXT: poll');
+      expect(h.creates.length, label).toBeGreaterThanOrEqual(1);
+
+      failCost = true;
+      const hKill = {
+        ...h,
+        tools: {
+          ...h.tools,
+          capy: {
+            bash: async ({ command }: { command: string }) => {
+              const r = spawnSync('bash', ['-c', command], { cwd: fx.repoDir, env: { ...capEnv(fx.env), ...extraEnv }, encoding: 'utf8', timeout: 60_000 });
+              return { exit_code: r.status ?? 1, output: (r.stdout ?? '') + (r.stderr ?? '') };
+            },
+          },
+        },
+      } as typeof h;
+      const r2 = await runPass(hKill, {
+        base: 'main',
+        out,
+        pass: 'p3',
+        logStart: ['review'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(r2, label).toContain('STOP: PR_ROUND_CAP:');
+      expect(r2, label).not.toContain('AMBIGUOUS_REVIEW_START');
+      expect(r2, label).not.toContain('COST_SENSOR_UNAVAILABLE');
+      expect(h.stops, label).toEqual(['1']);
+    }
   }, 180_000);
 });
+

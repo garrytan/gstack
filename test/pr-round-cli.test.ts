@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const BIN = (n: string) => path.join(import.meta.dir, '..', 'bin', n);
 const dirs: string[] = [];
@@ -21,7 +22,9 @@ function repo() {
   git('checkout', '-qb', 'feat');
   fs.mkdirSync(path.join(dir, 'src')); fs.writeFileSync(path.join(dir, 'src', 'a.ts'), 'export const a = 1;\n'); git('add', '.'); git('commit', '-qm', 'feat');
   const env = { ...process.env, GSTACK_STATE_ROOT: state, GSTACK_APPROVALS_MIRROR: '0', GSTACK_CAPY: '' };
-  const run = (bin: string, args: string[]) => spawnSync(BIN(bin), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env });
+  const run = (bin: string, args: string[]) => {
+    return withRecordedReview({ env }, bin, args, {}, dir, () => spawnSync(BIN(bin), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env }));
+  };
   return { dir, head: git('rev-parse', 'HEAD').stdout.trim(), run };
 }
 
@@ -112,7 +115,7 @@ describe('gstack-ship-receipt stop preserves review_loop rounds in history', () 
     git(dir, 'commit', '-qm', 'feat: initial');
     const env = { ...process.env, GSTACK_STATE_ROOT: state, GSTACK_APPROVALS_MIRROR: '0', GSTACK_CAPY: '' };
     const run = (bin: string, args: string[], extraEnv: Record<string, string> = {}) =>
-      spawnSync(BIN(bin), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } });
+      withRecordedReview({ env }, bin, args, extraEnv, dir, () => spawnSync(BIN(bin), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } }));
     const commitFile = (rel: string, content: string, msg: string) => {
       fs.writeFileSync(path.join(dir, rel), content);
       git(dir, 'add', '.');
@@ -212,8 +215,9 @@ describe('gstack-ship-receipt stop preserves review_loop rounds in history', () 
     const stopped = r.run('gstack-ship-receipt', ['stop', '--body', body, '--run', 'run-first', '--since', since]);
     expect(stopped.status, stopped.stderr).toBe(0);
 
-    // Move to a new commit and write a receipt under a new --run id against a fresh body with live PR body via gh stub.
+    // Move to a new commit, log its clean re-review, and write a receipt under a new --run id against a fresh body with live PR body via gh stub.
     r.commitFile('src/a.ts', 'export const a = 3;\n', 'fix: after stop');
+    r.logRow('review', { pass: 3, review_scope: 'frozen', status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
     const ghStubDir = tmp('pr-rounds-gh-');
     const liveJson = path.join(ghStubDir, 'live.json');
     fs.writeFileSync(liveJson, JSON.stringify({ body: fs.readFileSync(body, 'utf8') }));

@@ -2014,7 +2014,7 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     expect(shRecovered!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
     expect(shRecovered!.shadow_evaluation.would_allow_continue).toBe(true);
 
-    // 7. Malformed cost env vars always fail closed in shadow telemetry (matching live parity, with or without explicit cap)
+    // 7. Malformed cost env vars record parse_errors honestly without halting uncapped runs, and fail closed when an explicit cost cap is active
     for (const badEnv of [
       { GSTACK_OBJECTIVE_COST_USD: "not-a-number" },
       { GSTACK_OBJECTIVE_LIST_COST_USD: "-5" },
@@ -2023,10 +2023,17 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
       const shBadCostDefault = recordShadowConvergenceTelemetry(fxMeta.repoDir, { ...fxMeta.env, ...badEnv }, {
         summary: sMeta, ledger: lMeta, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: cleanMetaState, nowMs: metaNowMs,
       });
-      expect(shBadCostDefault!.shadow_evaluation.would_allow_continue).toBe(false);
-      expect(shBadCostDefault!.shadow_evaluation.would_decision).toBe("stop_objective_cost_ceiling");
+      expect(shBadCostDefault!.shadow_evaluation.would_allow_continue).toBe(true);
+      expect(shBadCostDefault!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
       expect(shBadCostDefault!.cost.parse_errors.length).toBeGreaterThan(0);
       expect(shBadCostDefault!.missing_fields).toContain("cost.env_parse_error");
+
+      const shBadCostCapped = recordShadowConvergenceTelemetry(fxMeta.repoDir, { ...fxMeta.env, ...badEnv, GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+        summary: sMeta, ledger: lMeta, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: cleanMetaState, nowMs: metaNowMs,
+      });
+      expect(shBadCostCapped!.shadow_evaluation.would_allow_continue).toBe(false);
+      expect(shBadCostCapped!.shadow_evaluation.would_decision).toBe("stop_objective_cost_ceiling");
+      expect(shBadCostCapped!.cost.parse_errors.length).toBeGreaterThan(0);
     }
     const shOverChargedDefault = recordShadowConvergenceTelemetry(fxMeta.repoDir, { ...fxMeta.env, GSTACK_OBJECTIVE_CHARGED_COST_USD: "160" }, {
       summary: sMeta, ledger: lMeta, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: cleanMetaState, nowMs: metaNowMs,

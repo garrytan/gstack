@@ -98,7 +98,7 @@ Load per run: a skill's SKILL.md plus the files it must read on every use (`perI
 
 ## Measure next
 
-Untested parts, largest load per run first. A fair test runs the claude_code preset, frontier models (Opus 5.5 and Gemini 4 Neon, plus at most one named low-cost primary) and a masked no-gstack arm ([TESTING_INTERNALS.md](TESTING_INTERNALS.md#no-gstack-arm)). Safety rows are not on this list.
+Untested parts, largest load per run first. A fair test runs the claude_code preset, frontier models (Opus 5.6 and Gemini 4 Neon, plus at most one named low-cost primary) and a masked no-gstack arm ([TESTING_INTERNALS.md](TESTING_INTERNALS.md#no-gstack-arm)). Safety rows are not on this list.
 
 | Order | Part | Load per run (tokens) | Plan |
 |---|---|---|---|
@@ -199,10 +199,7 @@ Each count is quoted from the file and line named; `bin/gstack-inventory --check
 | Skill | What | Count | Source |
 |---|---|---|---|
 | ship | Step 9 review, pass 1, light depth, docs or tests only | 1 reader (the core checklist) | docs/review-policy.md:582 |
-| ship | Step 9 review, pass 1, light depth, code | 3 readers (core, one batched specialist, native adversarial), plus the outside voice on a diff that publishes numbers | docs/review-policy.md:583 |
-| ship | Step 9 review, pass 1, standard depth | the batched specialist, the Red Team at 200 runtime lines, adversarial and outside voice | docs/review-policy.md:584 |
-| ship | Step 9 review, pass 1, full depth | the batched specialist on the whole diff and the Red Team always | docs/review-policy.md:585 |
-| ship | targeted reader on money, gate, auth or secret code | +1 at every depth | docs/review-policy.md:786 |
+| ship | Steps 9 and 11, first review of code | 2 readers (the Red Team and the outside voice) | docs/review-policy.md:13 |
 | ship | audits (Steps 7, 8 and 14.5) | 3 | lib/ship-budget-calibration.json:3 |
 | ship | measured: one /gstack-ship child (gstack-evals#31) | 10 review dispatches | lib/ship-budget-calibration.json:43 |
 | ship | prior cost of one dispatch on the Capy meter | 7,430,000 tokens | lib/ship-budget-calibration.json:56 |

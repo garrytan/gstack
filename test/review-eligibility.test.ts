@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { branchRoundsPath } from '../lib/branch-review-rounds';
+import { withHoldMarkers } from '../lib/owner-hold';
+import { branchRoundsPath, readBranchRoundSummary, recordBranchStop, reviewRecordIds } from '../lib/branch-review-rounds';
 import { checkReviewSummary, evaluateReviewRun, releaseReviewProblem, saveFinishReviewContext } from '../lib/review-eligibility';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { CHECK_IDS } from '../lib/pregate';
-import { bindReceipt, extractReceipt, orderReceipt, renderReceiptBlock } from '../lib/ship-receipt';
+import { bindReceipt, extractReceipt, orderReceipt, renderReceiptBlock, validateReceipt } from '../lib/ship-receipt';
 import { changeRunRecord, runRecordPath } from '../lib/ship-run-record';
 import { abandonMarker, placeRunEntry, runStub, stopMarker } from '../lib/pr-review-history';
 import { ready, type QueueContext } from '../lib/ship-queue';
@@ -29,8 +31,11 @@ function fixture() {
     changelog_fragments: { dir: 'changelog.d', required_checks: ['unit-tests'] },
   } });
   repos.push(repo);
+  repo.reviewed = false;
   Object.assign(repo.env, { GSTACK_MODEL_FAMILY: 'google', GSTACK_SESSION_KIND: 'spawned' });
   const { git, work, root } = repo;
+  fs.mkdirSync(repo.home, { recursive: true });
+  fs.writeFileSync(path.join(repo.home, '.redact-prepush-prompted'), '');
   fs.mkdirSync(path.join(work, 'changelog.d'), { recursive: true });
   fs.writeFileSync(path.join(work, 'changelog.d', 'README.md'), '# changelog\n');
   fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = -1;\n');
@@ -86,16 +91,16 @@ function dispatch(f: Fixture, blockers = 0) {
     cli('pass', '--base', 'main', '--out', dir, '--pass', 'p1', ...(voices ? ['--voices'] : []),
       '--', ...(voices ? ['--pass', '1', '--last', 'full'] : []), '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
     if (voices) cli('stage', '--manifest', manifest, '--stage', 'voices');
-    for (const [i, role] of (voices ? ['adversarial-native', 'outside-voice', 'targeted'] : ['specialist-batched', 'targeted', 'red-team']).entries()) {
+    for (const [i, role] of (voices ? ['outside-voice'] : ['red-team']).entries()) {
       if (role === 'red-team') cli('stage', '--manifest', manifest, '--stage', role);
       const reader = json(manifest).readers.find((r: any) => r.role === role);
       const mark = (state: string, ...a: string[]) => cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', state, ...a);
       mark('intent');
-      mark('created', '--path', String(i + (voices ? 3 : 1)));
+      mark('created', '--path', String(i + (voices ? 2 : 1)));
       const who = ['--ledger', ledger, '--role', role, ...(reader.name ? ['--name', reader.name] : [])];
       cli('sent', ...who, '--sent', reader.file);
-      const count = role === 'specialist-batched' ? blockers : 0;
-      const infoCount = voices && role !== 'targeted' ? 2 : count;
+      const count = role === 'red-team' ? blockers : 0;
+      const infoCount = voices ? 2 : count;
       const findings = Array.from({ length: infoCount }, (_, n) =>
         `[${voices ? 'INFORMATIONAL' : 'CRITICAL'}] [F-${n + 1}] worker.ts:${n + 1} — Check size ${n + 1}\nBlocks: ${voices ? 'no' : 'yes'}\n`);
       const output = path.join(dir, `${role}.md`);
@@ -106,7 +111,7 @@ function dispatch(f: Fixture, blockers = 0) {
     }
     if (voices || blockers) {
       const decisions = lines(merged).map(m => ({ id: m.id, severity: voices ? 'INFORMATIONAL' : 'CRITICAL', reason: 'size check' }));
-      expect(decisions.length).toBe(voices ? 4 : blockers);
+      expect(decisions.length).toBe(voices ? 2 : blockers);
       fs.writeFileSync(judged, decisions.map(d => JSON.stringify(d) + '\n').join(''));
       if (voices) notes.push(...decisions.map(d => ({ ...d, ledger_id: `p1-voices/${d.id}`, action: 'noted' })));
     }
@@ -163,7 +168,20 @@ function pipeline(f: Fixture) {
       if (refusal) expect(JSON.stringify(result)).toContain(refusal);
     }
   };
-  return { issue, verify, text, body };
+  const landing = () => {
+    const opts = { pr, pin: head, dryRun: true, acceptGateDispositions: [] };
+    return withState(() => [ready(ctx, { pr, pregate }), verifyPin(ctx, opts), landDirect(ctx, opts)]);
+  };
+  const refusesToLand = (code: string) => {
+    const v = call('ship-receipt', 'verify', '--body', body, '--root', work, '--json');
+    expect(v.status, v.err + v.out).toBe(1);
+    expect(v.err).toContain(code);
+    for (const result of landing()) {
+      expect(result.ok, JSON.stringify(result)).toBe(false);
+      expect(JSON.stringify(result)).toContain(code);
+    }
+  };
+  return { issue, verify, landing, refusesToLand, text, body };
 }
 
 describe.skipIf(process.platform === 'win32')('review evidence across logging, release and landing', () => {
@@ -195,7 +213,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     const strict = f.summarize();
     expect(strict.status, strict.err).toBe(0);
     expect(strict.err).toContain('REVIEW_ELIGIBILITY: mode=strict');
-    expect(json(f.summary)).toMatchObject({ passes: 1, noted: 4, review_complete: true });
+    expect(json(f.summary)).toMatchObject({ passes: 1, noted: 2, review_complete: true });
     expect(json(f.summary).mode).toBeUndefined();
     const issued = p.issue();
     expect(issued.status, issued.err).toBe(0);
@@ -203,6 +221,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     const original = extractReceipt(p.text()).receipt!;
     f.changeRow({ pass: undefined, review_scope: undefined });
     const before = fs.readFileSync(f.log, 'utf8');
+    original.reviews = reviewRecordIds(readBranchRoundSummary(f.work, { ...process.env, ...f.repo.env }, { base: 'main' }));
     const refused = f.summarize();
     expect(refused.status).toBe(3);
     expect(refused.err).toContain('REVIEW_METADATA_MISSING');
@@ -303,6 +322,556 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     }
   }, 120_000);
 
+  describe('receipts and the review records behind them', () => {
+    const critical = (f: Fixture, more: object = {}, row: object = {}) => f.ok('review-log', '--finish', f.start(), JSON.stringify({ ...pass, ...row, converged: false, status: 'issues_found', issues_found: 1, critical: 1,
+      findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open', ...more }] }));
+    const clean = { ...pass, status: 'clean', issues_found: 0, critical: 0 };
+    const log = (skill: string, row: object) => (f: Fixture) => f.ok('review-log', '--finish', f.ok('review-log', '--start', skill), JSON.stringify({ ...row, skill }));
+    /** Changes the log's last line the way only gstack can write it. */
+    const lastRow = (f: Fixture, patch: object) => fs.writeFileSync(f.log, lines(f.log).map((r, i, all) => JSON.stringify(i === all.length - 1 ? { ...r, ...patch } : r) + '\n').join(''));
+    const partial = (f: Fixture, row: object = {}) => { log('review', { ...clean, ...row })(f); lastRow(f, { scope: 'scoped' }); };
+    const moved = (f: Fixture, file = 'other.ts', message = 'more', force = false): Fixture => {
+      fs.writeFileSync(path.join(f.work, file), 'export const other = 1;\n');
+      f.repo.git('add', '.');
+      f.repo.git('commit', '-qm', message);
+      f.repo.git('push', '-q', ...(force ? ['-f'] : []), 'origin', branch);
+      return { ...f, head: f.repo.git('rev-parse', 'HEAD'), tree: f.repo.git('rev-parse', 'HEAD^{tree}') };
+    };
+    const rewrite = (f: Fixture, p: ReturnType<typeof pipeline>, ...args: string[]) => f.call('ship-receipt', 'write', '--pr', '42', '--head', f.head, '--base', 'main', '--ci', `@${path.join(f.run, 'ci.json')}`,
+        '--pregate', path.join(f.run, 'pregate.json'), '--run', 'second', '--body', p.body, ...args);
+    const written = (f: Fixture, p: ReturnType<typeof pipeline>, ...args: string[]) => {
+      const ruled = f.call('approvals', 'rulings').out.split('\n').filter(l => l.startsWith('Ruled note:')).join('\n');
+      fs.writeFileSync(p.body, `Check size.\n\n${ruled}\n<!-- gstack:agent-notes -->\n`);
+      const issued = rewrite(f, p, ...args);
+      expect(issued.status, issued.err).toBe(0);
+      return extractReceipt(p.text()).receipt!;
+    };
+    /** Runs `fn` as another machine would, holding only the log lines `keep` lets through. */
+    const elsewhere = (f: Fixture, fn: () => void, keep?: (row: any, i: number) => boolean) => {
+      const dir = path.dirname(f.log);
+      const rows = fs.readFileSync(f.log, 'utf8').split('\n').filter(Boolean);
+      fs.renameSync(dir, `${dir}.aside`);
+      try {
+        if (keep) {
+          fs.mkdirSync(dir);
+          fs.writeFileSync(f.log, rows.filter((l, i) => keep(JSON.parse(l), i)).map(l => l + '\n').join(''));
+        }
+        fn();
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.renameSync(`${dir}.aside`, dir);
+      }
+    };
+    /** The receipt as an earlier version wrote it: with no look at the log, and no list of the reviews in it. */
+    const writtenBlind = (f: Fixture, passes = 1) => {
+      const p = pipeline(f);
+      elsewhere(f, () => {
+        f.repo.reviewed = true;
+        const receipt = written(f, p);
+        f.repo.reviewed = false;
+        delete receipt.reviews;
+        fs.writeFileSync(p.body, renderReceiptBlock({ ...receipt, review_loop: { passes, blocking_found: 0, deferred: 0 } }));
+      });
+      return p;
+    };
+    const rule = (f: Fixture, finding: string) => f.ok('approvals', 'rule', '--finding', finding, '--head', f.head, '--reason', 'ships as a disclosed note', '--by', 'Repo Owner', '--words', 'Ship it as a note', '--owner-ref', 'TEST-1:1');
+
+    test('a receipt an earlier version wrote over an open critical is refused by verify, ready and land, until the owner rules on it', () => {
+      const f = fixture();
+      dispatch(f);
+      critical(f);
+      const later = moved(f);
+      const p = writtenBlind(later);
+      p.refusesToLand('worker.ts:1:logic');
+      p.refusesToLand('have its owner rule on it');
+      elsewhere(later, () => p.refusesToLand('does not say which reviews ran'));
+      elsewhere(later, () => p.refusesToLand('does not say which reviews ran'), row => !row.critical);
+      rule(later, 'worker.ts:1:logic');
+      p.refusesToLand('run /gstack-ship again on the machine where the reviews ran');
+      expect(written(later, p, '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}').reviews).toHaveLength(4);
+      p.verify();
+    }, 240_000);
+
+    test('a clean receipt lands, and is replaced, only where every review it lists is on record', () => {
+      const f = fixture();
+      dispatch(f);
+      expect(f.summarize().status).toBe(0);
+      const p = pipeline(f);
+      expect(p.issue().status).toBe(0);
+      p.verify();
+      elsewhere(f, () => {
+        p.refusesToLand('3 of the 3 its receipt lists are missing');
+        for (const r of p.landing()) expect(JSON.stringify(r)).not.toContain('blocking findings open');
+      });
+      elsewhere(f, () => {
+        p.refusesToLand('2 of the 3 its receipt lists are missing');
+        const replaced = rewrite(f, p);
+        expect(replaced.status, replaced.out).toBe(3);
+        expect(replaced.err).toContain('REVIEW_RECORDS_MISSING');
+      }, (_, i) => i > 1);
+    }, 240_000);
+
+    test('when the machine that reviewed a change is gone, one complete clean review of the commit on another lets it land', () => {
+      const f = fixture();
+      dispatch(f);
+      expect(f.summarize().status).toBe(0);
+      const p = pipeline(f);
+      expect(p.issue().status).toBe(0);
+      const { reviews: _, ...counted } = extractReceipt(p.text()).receipt!;
+      const listed = p.text(), onlyCounts = renderReceiptBlock({ ...counted, review_loop: { passes: 5, blocking_found: 0, deferred: 0 } });
+      const refused = (at: Fixture, q: ReturnType<typeof pipeline>, why: string) => {
+        const r = rewrite(at, q);
+        expect([r.status, r.err.includes(why)], r.err).toEqual([3, true]);
+        expect(q.landing().filter(l => l.ok)).toEqual([]);
+      };
+      for (const receipt of [listed, onlyCounts]) {
+        const back = () => fs.writeFileSync(p.body, receipt);
+        for (const [what, review] of [
+          ['one second-model reader', log('codex-review', { ...clean, review_scope: undefined })],
+          ['a review of part of it', partial],
+          ['an unfinished review', log('review', { ...clean, completed: false, converged: false, status: 'incomplete' })],
+        ] as [string, (f: Fixture) => unknown][]) elsewhere(f, () => {
+          back();
+          review(f);
+          const r = rewrite(f, p);
+          expect(r.status, `${what}: ${r.err}`).toBe(3);
+          expect(p.landing().filter(l => l.ok), what).toEqual([]);
+        });
+        elsewhere(f, () => {
+          back();
+          log('review', clean)(f);
+          p.refusesToLand(receipt === listed ? 'its receipt lists are missing' : 'does not say which reviews ran');
+          const r = rewrite(f, p);
+          expect(r.status, r.err).toBe(0);
+          expect(extractReceipt(p.text()).receipt!.reviews).toHaveLength(1);
+          p.verify();
+        });
+        elsewhere(f, () => {
+          back();
+          critical(f);
+          log('review', { ...clean, pass: 2 })(f);
+          refused(f, p, 'worker.ts:1:logic');
+        });
+      }
+      elsewhere(f, () => {
+        fs.writeFileSync(p.body, listed);
+        log('review', clean)(f);
+        f.ok('approvals', 'add', '--branch', branch, '--scope', 'ship_hold', '--outcome', 'rejected', '--by', 'Repo Owner', '--ask', 'Ship it?', '--words', 'hold this until Monday');
+        refused(f, p, 'ship_hold');
+      });
+    }, 480_000);
+
+    test('a clean review of the code before a critical never closes it when that code comes back in a new commit', () => {
+      const f = fixture(), { git } = f.repo;
+      const bad = moved(f);
+      critical(bad, { fingerprint: 'other.ts:1:auth' });
+      git('reset', '-q', '--hard', f.head);
+      log('review', { ...clean, pass: 2 })(f);
+      git('cherry-pick', '-n', bad.head);
+      const back = moved(f, 'third.ts', 'again', true);
+      const p = pipeline(back);
+      fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+      const refused = rewrite(back, p);
+      expect(refused.status, refused.out).toBe(3);
+      expect(refused.err).toContain('other.ts:1:auth');
+      log('review', { ...clean, pass: 3 })(back);
+      written(back, p);
+      p.verify();
+    }, 240_000);
+
+    test('a finding fixed and reviewed clean stays closed when the branch is squashed, and across the next base merge', () => {
+      const f = fixture();
+      critical(f);
+      const later = moved(f);
+      log('review', { ...clean, pass: 2 })(later);
+      const p = pipeline(later), { git } = f.repo;
+      written(later, p, '--review-loop', '{"passes":2,"blocking_found":1,"deferred":0}');
+      p.verify();
+      const carry = () => {
+        const at = path.join(f.run, 'pregate.json');
+        write(at, { ...json(at), head: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}') });
+        return f.call('ship-receipt', 'carry', '--body', p.body, '--base', 'main', '--pregate', at);
+      };
+      git('reset', '-q', '--soft', git('merge-base', 'origin/main', 'HEAD'));
+      git('commit', '-qm', 'squashed');
+      git('push', '-qf', 'origin', branch);
+      const squashed = carry();
+      expect(squashed.status, squashed.err).toBe(0);
+      expect(extractReceipt(p.text()).receipt!.head).toBe(git('rev-parse', 'HEAD'));
+      git('checkout', '-q', 'main');
+      fs.mkdirSync(path.join(f.work, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(f.work, 'docs', 'guide.md'), 'How to set the size.\n');
+      git('add', '.');
+      git('commit', '-qm', 'main moves');
+      git('push', '-q', 'origin', 'main');
+      git('checkout', '-q', branch);
+      git('merge', '-q', '--no-edit', 'origin/main');
+      const merged = carry();
+      expect(merged.status, merged.err).toBe(0);
+    }, 240_000);
+
+    test('a new commit reviewed in full on another machine lands there, unless the pull request shows a hold', () => {
+      const f = fixture();
+      dispatch(f);
+      expect(f.summarize().status).toBe(0);
+      const p = pipeline(f);
+      expect(p.issue().status).toBe(0);
+      const listed = p.text(), later = moved(f), q = pipeline(later);
+      elsewhere(later, () => {
+        fs.writeFileSync(q.body, listed);
+        log('review', clean)(later);
+        const r = rewrite(later, q);
+        expect(r.status, r.err).toBe(0);
+        q.verify();
+        const held = withHoldMarkers(listed, [{ run: 'held-1', head: f.head, tree: f.tree, at: new Date().toISOString(), reason: 'owner hold' }]);
+        fs.writeFileSync(q.body, held);
+        const refused = rewrite(later, q);
+        expect(refused.status, refused.err).toBe(3);
+        expect(q.landing().filter(l => l.ok)).toEqual([]);
+      });
+    }, 240_000);
+
+    test('a receipt that only counts more reviews than are on record is replaced after one full review of the commit', () => {
+      const f = fixture();
+      const p = writtenBlind(f, 5);
+      const refused = rewrite(f, p);
+      expect(refused.status, refused.out).toBe(3);
+      expect(refused.err).toContain('counts 5 review passes and this machine has 1 on record');
+      dispatch(f);
+      expect(rewrite(f, p).status).toBe(0);
+      p.verify();
+    }, 180_000);
+
+    test('a docs-only change with no reviews lands on a machine with no log, and its receipt says none ran', () => {
+      const f = fixture();
+      const { git } = f.repo;
+      git('checkout', '-q', '--detach', 'origin/main');
+      git('branch', '-qf', branch);
+      git('checkout', '-q', branch);
+      fs.mkdirSync(path.join(f.work, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(f.work, 'docs', 'guide.md'), 'How to set the size.\n');
+      git('add', '.');
+      git('commit', '-qm', 'docs');
+      git('push', '-qf', 'origin', branch);
+      const docs = { ...f, head: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}') };
+      elsewhere(docs, () => {
+        const p = pipeline(docs);
+        const receipt = written(docs, p);
+        expect(receipt.reviews).toEqual([]);
+        expect(receipt.review_loop).toBeUndefined();
+        p.verify();
+      });
+    }, 120_000);
+
+    const unreviewed = (f: Fixture, p: ReturnType<typeof pipeline>, ...args: string[]) => {
+      fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+      return rewrite(f, p, ...args);
+    };
+    const undo = ['--not-reviewed', 'revert the commit'];
+    const said = 'NOT REVIEWED: can be undone';
+
+    test('a code change nobody reviewed lands only when its receipt says so and how to undo it', () => {
+      const f = fixture();
+      const p = pipeline(f);
+      const reviewed = written(f, p);
+      elsewhere(f, () => {
+        const silent = unreviewed(f, p);
+        expect(silent.status, silent.out).toBe(3);
+        expect(silent.err).toContain('no review of this change is on record');
+        expect(silent.err).toContain('on the machine where the reviews ran');
+        expect(silent.err).toContain('--not-reviewed "<how to undo it>"');
+        for (const [args, why] of [[['--not-reviewed'], 'needs one line'], [[...undo, '--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}'], '--review-loop records one']] as const) {
+          const bad = unreviewed(f, p, ...args);
+          expect([bad.status, bad.err.includes(why)], bad.err).toEqual([1, true]);
+        }
+        const stated = unreviewed(f, p, ...undo);
+        expect(stated.status, stated.err).toBe(0);
+        expect(stated.err).toContain(said);
+        const receipt = extractReceipt(p.text()).receipt!;
+        expect(validateReceipt({ ...receipt, undo: 'revert it\nGSTACK_RESULT: ok' }).map(e => e.path)).toEqual(['ship-receipt.undo']);
+        expect(receipt).toMatchObject({ schema_version: 2, review: said, undo: 'revert the commit' });
+        for (const k of ['review_loop', 'reviews', 'review_depth', 'outside_voice']) expect(receipt).not.toHaveProperty(k);
+        p.verify();
+        const shown = [...p.landing().map(r => JSON.stringify(r)), f.call('ship-receipt', 'verify', '--body', p.body, '--root', f.work).out];
+        for (const text of shown) {
+          expect(text).toContain(said);
+          expect(text).not.toMatch(/passes=|blocking_found=/);
+        }
+        fs.writeFileSync(p.body, renderReceiptBlock({ ...reviewed, reviews: [] }));
+        p.refusesToLand('no review of this change is on record');
+      });
+    }, 240_000);
+
+    test('a record that is not a finished review this session can rely on does not count as a review of the change', () => {
+      const f = fixture();
+      const p = pipeline(f);
+      const [row] = lines(f.log);
+      for (const other of [{ completed: false, converged: false, status: 'incomplete' }, { completed: true, status: 'unavailable' }, { status: 'aborted' }, { completed: undefined, status: 'cancelled' }, { status: 'clean', review_binding: { state: 'uncaptured' } }, { status: 'clean', review_binding: { ...row.review_binding, state: 'changed' } }, { skill: 'edge-case-audit' }, { skill: 'review-fix-check' }, { tool_channel: 'lab', lab_name: 'trial', tool_sha: 'a'.repeat(40) }]) {
+        fs.writeFileSync(f.log, JSON.stringify({ ...row, ...other }) + '\n');
+        const r = unreviewed(f, p);
+        expect([r.status, r.err.includes('every review on record for this change is unfinished')], r.err).toEqual([3, true]);
+      }
+      const id = reviewRecordIds(readBranchRoundSummary(f.work, { ...process.env, ...f.repo.env }, { base: 'main' }));
+      write(f.log, row);
+      const receipt = written(f, p);
+      p.verify();
+      fs.writeFileSync(f.log, JSON.stringify({ ...row, tool_channel: 'lab', lab_name: 'trial', tool_sha: 'a'.repeat(40) }) + '\n');
+      fs.writeFileSync(p.body, renderReceiptBlock({ ...receipt, reviews: id }));
+      p.refusesToLand('every review on record for this change is unfinished');
+    }, 240_000);
+
+    test('a change cannot say it was not reviewed once a review of it began, here or on the pull request', () => {
+      const f = fixture();
+      const p = pipeline(f);
+      const refused = (why: string) => {
+        const r = rewrite(f, p, ...undo);
+        expect([r.status, r.err.includes(why)], r.err).toEqual([3, true]);
+      };
+      const fresh = () => fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+      fresh();
+      refused("this branch's review log holds 1");
+      dispatch(f);
+      const log = fs.readFileSync(f.log);
+      fs.rmSync(f.log);
+      refused('one started at');
+      fs.writeFileSync(f.log, log);
+      elsewhere(f, () => {
+        const receipt = (more: object) => fs.writeFileSync(p.body, renderReceiptBlock({ schema_version: 1, pr: 42, head: f.head, base: 'main', ...more }));
+        receipt({ reviews: ['0123456789abcdef'] });
+        refused('the review records for this pull request are not all on this machine');
+        receipt({ review_loop: { passes: 1, blocking_found: 0, deferred: 0 } });
+        refused("the pull request's receipt counts 1 review pass");
+        fresh();
+        expect(rewrite(f, p, ...undo).status).toBe(0);
+      });
+      p.refusesToLand('but a review of it is on record');
+    }, 240_000);
+
+    test('an open critical is refused on the commit itself when the branch has had fewer than two reviews', () => {
+      const f = fixture();
+      fs.rmSync(f.log);
+      critical(f);
+      expect(readBranchRoundSummary(f.work, { ...process.env, ...f.repo.env }, { base: 'main' })!.rounds).toBe(1);
+      writtenBlind(f).refusesToLand('worker.ts:1:logic');
+    }, 120_000);
+
+    const noted = [{ fingerprint: 'worker.ts:1:logic', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }];
+    for (const [what, answer, secondModel] of [
+      ['a clean single-reader row', log('codex-review', { ...clean, review_scope: undefined, pass: 3 })],
+      ['a single-reader row of the same pass that lists it only as a note', log('codex-review', { ...clean, review_scope: undefined, pass: 2, findings: noted })],
+      ['a second second-model row of the same pass that lists it only as a note', (f: Fixture) => {
+        const row = { ...clean, review_scope: undefined, pass: 2 };
+        log('codex-review', { ...row, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'worker.ts:9:lost-update', severity: 'CRITICAL', blocking: true, action: 'open' }] })(f);
+        log('codex-review', { ...row, findings: [{ ...noted[0], fingerprint: 'worker.ts:9:lost-update' }] })(f);
+      }, 'worker.ts:9:lost-update'],
+      ['a clean full review that never mentions it', log('review', { ...clean, pass: 3 })],
+      ['a clean full review that lists it only as a note', log('review', { ...clean, pass: 3, findings: noted })],
+      ['a clean first pass of a new run', log('review', clean)],
+    ] as [string, (f: Fixture) => unknown, string?][]) test(`an open critical logged after a good receipt still refuses it on the same commit after ${what}`, () => {
+      const f = fixture();
+      dispatch(f);
+      expect(f.summarize().status).toBe(0);
+      const p = pipeline(f);
+      const issued = p.issue();
+      expect(issued.status, issued.err).toBe(0);
+      p.verify();
+      const { reviews: _, ...earlier } = extractReceipt(p.text()).receipt!;
+      if (!secondModel) critical(f, {}, { pass: 2 });
+      answer(f);
+      p.refusesToLand(secondModel ?? 'worker.ts:1:logic');
+      fs.writeFileSync(p.body, renderReceiptBlock(earlier));
+      p.refusesToLand(secondModel ?? 'worker.ts:1:logic');
+    }, 240_000);
+
+    test('an owner hold recorded as a rejected ship_hold stops landing, and the owner approving it later lets the same receipt land', () => {
+      const f = fixture();
+      dispatch(f);
+      expect(f.summarize().status).toBe(0);
+      const p = pipeline(f);
+      const issued = p.issue();
+      expect(issued.status, issued.err).toBe(0);
+      p.verify();
+      const say = (outcome: string, words: string) => {
+        Bun.sleepSync(1100);
+        f.ok('approvals', 'add', '--branch', branch, '--scope', 'ship_hold', '--outcome', outcome, '--by', 'Repo Owner', '--ask', 'Ship it?', '--words', words);
+      };
+      say('rejected', 'hold this until Monday');
+      p.refusesToLand('ship_hold');
+      say('approved', 'yes, ship it');
+      p.verify();
+    }, 240_000);
+
+    for (const [what, skill, via, start] of [
+      ['/review', 'review', undefined, 'good'], ['/review with no start token', 'review', undefined, 'none'], ['/review while someone commits', 'review', 'review', 'changed'],
+      ['/codex', 'codex-review', undefined, 'good'], ['/codex with no start token', 'codex-review', undefined, 'none'], ['/gstack-ship while someone commits', 'review', 'ship', 'changed'],
+    ] as const) test(`an open critical logged by ${what} is refused until it is fixed and reviewed again, or ruled on`, () => {
+      const f = fixture();
+      dispatch(f);
+      expect(f.summarize().status).toBe(0);
+      const p = pipeline(f);
+      const issued = p.issue();
+      expect(issued.status, issued.err).toBe(0);
+      p.verify();
+      const found = (at: Fixture) => {
+        const row = JSON.stringify(skill === 'codex-review' ? { skill, status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0, completed: true, converged: false } : { ...pass, skill, via, pass: via && 2, review_scope: via && 'frozen', converged: false, status: 'issues_found', issues_found: 1, critical: 1,
+          findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open' }] });
+        if (start === 'none') { at.ok('review-log', row); return at; }
+        const token = at.ok('review-log', '--start', skill);
+        const then = start === 'changed' ? moved(at, 'during.ts') : at;
+        at.ok('review-log', '--finish', token, row);
+        return then;
+      };
+      if (skill === 'codex-review') for (const fine of [{ gate: 'pass', findings: 2 }, { gate: 'fail', findings: 2, findings_fixed: 2 }]) {
+        f.ok('review-log', JSON.stringify({ skill, status: fine.gate === 'pass' ? 'clean' : 'issues_found', findings_fixed: 0, completed: true, converged: true, ...fine }));
+        p.verify();
+      }
+      const at = found(f), runId = () => `codex-review@${f.head.slice(0, 12)}-${createHash('sha256').update(fs.readFileSync(f.log, 'utf8').trim().split('\n').at(-1)!).digest('hex').slice(0, 8)}`;
+      const id = skill === 'codex-review' ? runId() : 'worker.ts:1:logic';
+      expect(lines(f.log).at(-1).review_binding.state).toBe(start === 'good' ? 'incomplete' : start === 'none' ? 'uncaptured' : 'changed');
+      const q = pipeline(at);
+      if (at === f) p.refusesToLand(id);
+      fs.writeFileSync(q.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+      const again = rewrite(at, q);
+      expect(again.status, again.out).toBe(3);
+      expect(again.err).toContain(id);
+      const kept = fs.readFileSync(f.log);
+      rule(at, id);
+      written(at, q);
+      q.verify();
+      if (skill === 'codex-review' && start === 'good') {
+        found(at);
+        expect(runId()).not.toBe(id);
+        q.refusesToLand(runId());
+      }
+      fs.rmSync(path.join(f.repo.home, 'projects', path.basename(path.dirname(f.log)), 'approvals'), { recursive: true, force: true });
+      fs.writeFileSync(f.log, kept);
+      const fixed = moved(at, 'worker.ts');
+      const r = pipeline(fixed);
+      fs.writeFileSync(r.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+      expect(rewrite(fixed, r).err).toContain(id);
+      log('review', { ...clean, pass: 3, completed: undefined })(fixed);
+      expect(rewrite(fixed, r).err).toContain(id);
+      log('review', { ...clean, pass: 3 })(fixed);
+      written(fixed, r);
+      r.verify();
+    }, 300_000);
+
+    test('a fixed critical lands once a fix and a later clean review close it, or when the receipt records that they did', () => {
+      const f = fixture();
+      const rows = lines(f.log);
+      Object.assign(rows[0], { critical: 1, findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open' }] });
+      fs.writeFileSync(f.log, rows.map(r => JSON.stringify(r) + '\n').join(''));
+      writtenBlind(f).refusesToLand('worker.ts:1:logic');
+      dispatch(f);
+      expect(f.summarize().status).toBe(0);
+      const p = pipeline(f);
+      const issued = p.issue();
+      expect(issued.status, issued.err).toBe(0);
+      p.verify();
+      critical(f, { ledger_id: 'p1/testing#1' });
+      const later = moved(f, 'worker.ts', 'fix it\n\nReview-Finding: p1/testing#1 reader=testing');
+      const q = writtenBlind(later);
+      q.refusesToLand('worker.ts:1:logic');
+      const { receipt } = extractReceipt(q.text());
+      const claim = (commit: string, review: string) => fs.writeFileSync(q.body, renderReceiptBlock({ ...receipt!, reviews: reviewRecordIds(readBranchRoundSummary(f.work, { ...process.env, ...f.repo.env }, { base: 'main' })),
+        cleared_by_trailer: [{ id: 'p1/testing#1', commit, review }] }));
+      claim(later.head, later.head);
+      q.refusesToLand('worker.ts:1:logic');
+      const before = fs.readFileSync(f.log);
+      partial(later, { pass: 2, completed: false, converged: false });
+      claim(later.head, later.head);
+      q.refusesToLand('worker.ts:1:logic');
+      partial(later, { pass: 2 });
+      claim(later.head, later.head);
+      q.refusesToLand('worker.ts:1:logic');
+      fs.writeFileSync(f.log, before);
+      expect(recordBranchStop(f.work, { ...process.env, ...f.repo.env }, { run: 'stopped', head: later.head, tree: later.tree, passes: 1, unresolvedBlockers: ['worker.ts:1:logic'] }).ok).toBe(true);
+      log('review', { ...clean, pass: 3 })(later);
+      claim(later.head, later.head);
+      const claimed = extractReceipt(q.text()).receipt!;
+      fs.writeFileSync(q.body, renderReceiptBlock({ ...claimed, cleared_by_trailer: undefined }));
+      q.refusesToLand('worker.ts:1:logic');
+      claim(later.head, later.head);
+      q.verify();
+      const kept = fs.readFileSync(f.log);
+      for (const [fingerprint, more] of [['other.ts:1:auth', { ledger_id: 'p1/testing#1' }], ['worker.ts:1:logic', { ledger_id: 'p1/testing#1' }], ['worker.ts:1:logic', {}]] as const) {
+        critical(later, { fingerprint, ...more });
+        log('codex-review', { ...clean, review_scope: undefined })(later);
+        q.refusesToLand(fingerprint);
+        fs.writeFileSync(f.log, kept);
+      }
+      for (const more of [{ action: 'skipped' }, { action: 'reopened' }, { ledger_id: 'p2/outside-voice#1' }]) {
+        critical(later, more, { via: undefined, pass: undefined, review_scope: undefined });
+        q.refusesToLand('worker.ts:1:logic');
+        fs.writeFileSync(f.log, kept);
+      }
+      log('review', { ...clean, findings: [{ fingerprint: 'worker.ts:1:logic', ledger_id: 'p1/testing#1', severity: 'CRITICAL', blocking: true, action: 'fixed' }] })(later);
+      q.verify();
+    }, 240_000);
+  });
+
+  describe('rounds an earlier version added only to match a claimed count', () => {
+    const env = (f: Fixture) => ({ ...process.env, ...f.repo.env });
+    const claim = (f: Fixture) => {
+      const { file, branch: name, slug } = branchRoundsPath(f.work, env(f));
+      const at = new Date().toISOString();
+      const [head, tree] = [f.repo.git('rev-parse', 'HEAD'), f.repo.git('rev-parse', 'HEAD^{tree}')];
+      const kept = fs.existsSync(file) ? json(file) : { v: 1, branch: name, slug, updated_at: at, rounds: [], stops: [] };
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      write(file, { ...kept, rounds: [...kept.rounds, ...['receipt', 'lab:receipt', 'stop'].map((kind, i) => ({ id: `${kind}:earlier:${head.slice(0, 12)}:${i + 1}`, round_kind: 'full', source: kind === 'stop' ? 'stop' : 'receipt', head, tree, base: 'main',
+        started_at: at, completed_at: at, status: 'clean', blocking_open: [], evidence_paths: [file] }))] });
+    };
+    const next = (f: Fixture) => f.ok('review-plan', '--base', 'main').split('\n').find(l => l.startsWith('NEXT:'));
+
+    test('never close the finding a stop left open, in the receipt or at landing', () => {
+      const f = fixture();
+      dispatch(f);
+      expect(f.summarize().status).toBe(0);
+      const p = pipeline(f);
+      expect(p.issue().status).toBe(0);
+      p.verify();
+      expect(recordBranchStop(f.work, env(f), { run: 'stopped', head: f.head, tree: f.tree, passes: 1, unresolvedBlockers: ['worker.ts:1:logic'] }).ok).toBe(true);
+      claim(f);
+      expect(recordBranchStop(f.work, env(f), { run: 'stopped', head: f.head, tree: f.tree, passes: 9, unresolvedBlockers: [] }).ok).toBe(true);
+      const summary = readBranchRoundSummary(f.work, env(f), { base: 'main' })!;
+      expect(summary.unresolved_blockers).toEqual(['worker.ts:1:logic']);
+      expect(summary.evidence.valid).toBe(false);
+      expect(next(f)).toStartWith('NEXT: stop');
+      const body = p.text();
+      const again = p.issue();
+      expect(again.status, again.out + again.err).toBe(3);
+      expect(again.err).toContain('worker.ts:1:logic');
+      fs.writeFileSync(p.body, body);
+      p.refusesToLand('worker.ts:1:logic');
+    }, 180_000);
+
+    test('a receipt that claims extra passes does not close a critical logged after it', () => {
+      const f = fixture();
+      dispatch(f);
+      const p = pipeline(f);
+      write(f.summary, { passes: 5, blocking_found: 0, deferred: 0 });
+      expect(p.issue().status).toBe(0);
+      p.verify();
+      f.ok('review-log', '--finish', f.start(), JSON.stringify({ ...pass, converged: false, status: 'issues_found', issues_found: 1, critical: 1,
+        findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open' }] }));
+      const again = p.issue();
+      expect(again.status, again.out + again.err).toBe(3);
+      expect(again.err).toContain('worker.ts:1:logic');
+    }, 120_000);
+
+    test('count as no review, so a branch moved from another build gets its full review', () => {
+      const f = fixture();
+      fs.rmSync(f.log);
+      claim(f);
+      expect(readBranchRoundSummary(f.work, env(f), { base: 'main' })).toMatchObject({ rounds: 0, full: 0, records: [], evidence: { valid: false } });
+      expect(next(f)).toStartWith('NEXT: full');
+      f.ok('review-continuity', 'snapshot', '--task', 'T1', '--base', 'main');
+      f.repo.git('checkout', '-qb', 'moved');
+      f.ok('review-continuity', 'transition', '--task', 'T1', '--from', branch, '--to', 'moved', '--base', 'main');
+      expect(next(f)).toStartWith('NEXT: full');
+    }, 120_000);
+  });
+
   test('recovered legacy receipts carry cleanly across same-tree and metadata commits and refuse tampered carry proofs', () => {
     const f = fixture();
     dispatch(f);
@@ -396,7 +965,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     const judgedVoices = path.join(dir, 'judged-voices.jsonl');
 
     cli('pass', '--base', 'main', '--out', dir, '--pass', 'final-p1', '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '0');
-    const runRole = (stage: 'specialists' | 'red-team' | 'voices', role: string, subIdx: number, body: string, extraCollect: string[] = []) => {
+    const runRole = (stage: 'red-team' | 'voices', role: string, subIdx: number, body: string, extraCollect: string[] = []) => {
       const reader = json(manifest).readers.find((r: any) => r.role === role);
       expect(reader, `missing planned reader ${role} in ${stage}`).toBeTruthy();
       cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'intent');
@@ -409,21 +978,16 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'collected');
     };
 
-    cli('sweep', '--manifest', manifest, '--stage', 'specialists', '--phase', 'start');
-    runRole('specialists', 'specialist-batched', 1, 'NO FINDINGS');
-    cli('sweep', '--manifest', manifest, '--stage', 'specialists', '--phase', 'end');
-
     cli('stage', '--manifest', manifest, '--stage', 'red-team');
     cli('sweep', '--manifest', manifest, '--stage', 'red-team', '--phase', 'start');
-    runRole('red-team', 'red-team', 2, 'NO FINDINGS');
+    runRole('red-team', 'red-team', 1, 'NO FINDINGS');
     cli('sweep', '--manifest', manifest, '--stage', 'red-team', '--phase', 'end');
 
     cli('judge', '--ledger', ledger, '--merged', merged, '--judged', judged);
 
     cli('stage', '--manifest', manifest, '--stage', 'voices');
     cli('sweep', '--manifest', manifest, '--stage', 'voices', '--phase', 'start');
-    runRole('voices', 'adversarial-native', 3, '[LOW] [V-1] worker.ts:1 — Minor note\nBlocks: no');
-    runRole('voices', 'outside-voice', 4, '[MEDIUM] [V-2] worker.ts:1 — Advisory note\nBlocks: no',
+    runRole('voices', 'outside-voice', 2, '[LOW] [V-1] worker.ts:1 — Minor note\nBlocks: no\n\n[MEDIUM] [V-2] worker.ts:2 — Advisory note\nBlocks: no',
       ['--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'openai', '--native-model', 'google/gemini-4-neon']);
     cli('sweep', '--manifest', manifest, '--stage', 'voices', '--phase', 'end');
 
@@ -441,8 +1005,8 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     f.ok('review-log', '--finish', f.ok('review-log', '--start', 'adversarial-review'), JSON.stringify({ ...pass, skill: 'adversarial-review', review_scope: undefined, findings: voiceNotes }));
 
     const baseEvents = lines(ledger);
-    expect(baseEvents.filter((e: any) => e.event === 'rendered')).toHaveLength(4);
-    expect(baseEvents.filter((e: any) => e.event === 'fetch-sweep')).toHaveLength(3);
+    expect(baseEvents.filter((e: any) => e.event === 'rendered')).toHaveLength(2);
+    expect(baseEvents.filter((e: any) => e.event === 'fetch-sweep')).toHaveLength(2);
     expect(baseEvents.filter((e: any) => e.event === 'judge')).toHaveLength(2);
     expect(json(manifest).pass).toBe('final-p1');
 
@@ -577,7 +1141,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     restore();
 
     const mWithExtra = json(manifest);
-    mWithExtra.readers.push({ reader: 'targeted', stage: 'voices', role: 'targeted', title: 'targeted', state: 'planned' });
+    mWithExtra.readers.push({ reader: 'outside-voice/second', stage: 'voices', role: 'outside-voice', title: 'outside-voice/second', state: 'planned' });
     write(manifest, mWithExtra);
     expect(f.summarize(legacy).status).toBe(3);
     restore();
@@ -672,11 +1236,9 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'collected');
       };
 
-      runCleanReader('specialist-batched', 1, 'NO FINDINGS');
       cli('stage', '--manifest', manifest, '--stage', 'red-team');
-      runCleanReader('red-team', 2, 'NO FINDINGS');
+      runCleanReader('red-team', 1, 'NO FINDINGS');
       cli('stage', '--manifest', manifest, '--stage', 'voices');
-      runCleanReader('adversarial-native', 3, 'NO FINDINGS\nRecommendation: Ship as-is.');
 
       const ov1 = json(manifest).readers.find((r: any) => r.reader === 'outside-voice');
       cli('mark', '--manifest', manifest, '--reader', ov1.reader, '--state', 'intent');
@@ -763,16 +1325,13 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'collected');
       };
 
-      runCleanReader('specialist-batched', 1, 'NO FINDINGS');
       cli('stage', '--manifest', manifest, '--stage', 'red-team');
-      runCleanReader('red-team', 2, 'NO FINDINGS');
+      runCleanReader('red-team', 1, 'NO FINDINGS');
       cli('stage', '--manifest', manifest, '--stage', 'voices');
-      runCleanReader('adversarial-native', 3, 'NO FINDINGS\nRecommendation: Ship as-is.');
 
       fs.writeFileSync(path.join(dir, 'voice-models.json'), JSON.stringify({
         laneModel: 'google/gemini-4-neon',
         readers: {
-          'adversarial-native': { model_id: 'google/gemini-4-neon' },
           'outside-voice': { model_id: 'openai/gpt-5.4' },
         },
       }));
@@ -1487,18 +2046,18 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
       { dirName: 'p2', events: [...rs('red-team', 's2', T2), cleanOut('red-team', T2)] },
     ], [p1Row, p2Row], T2)).toEqual({ mode: 'strict' });
 
-    // 3. 2-pass negative: p1 failure fails closed if scoped p2 omits that reader/role or runs a different named specialist.
+    // 3. 2-pass negative: p1 failure fails closed if scoped p2 omits that reader/role or runs only the other reader.
     expect(evalMulti([
       { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
-      { dirName: 'p2', events: [...rs('specialist-batched', 's2', T2), cleanOut('specialist-batched', T2)] },
+      { dirName: 'p2', events: [...rs('red-team', 's2', T2), cleanOut('red-team', T2)] },
     ], [p1Row, p2Row], T2)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
     expect(evalMulti([
       { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] }] },
-      { dirName: 'p2', events: [...rs('specialist-batched', 's2', T2), cleanOut('specialist-batched', T2)] },
+      { dirName: 'p2', events: [...rs('red-team', 's2', T2), cleanOut('red-team', T2)] },
     ], [p1Row, p2Row], T2)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
     expect(evalMulti([
-      { dirName: 'p1', events: [...rs('specialist/security', 's1', T1), { event: 'output', reader: 'specialist/security', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', ids: [] }] },
-      { dirName: 'p2', events: [...rs('specialist/testing', 's2', T2), cleanOut('specialist/testing', T2)] },
+      { dirName: 'p1', events: [...rs('red-team', 's1', T1), { event: 'output', reader: 'red-team', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', ids: [] }] },
+      { dirName: 'p2', events: [...rs('outside-voice', 's2', T2), cleanOut('outside-voice', T2)] },
     ], [p1Row, p2Row], T2)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
 
     // 4. 3-pass run: p1 failure superseded by clean intermediate p2 clears even when latest p3 is a scoped pass omitting outside-voice.
@@ -1507,7 +2066,7 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
     expect(evalMulti([
       { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
       { dirName: 'p2-voices', events: [...rs('outside-voice', 's2', T2), cleanOut('outside-voice', T2)] },
-      { dirName: 'p3', events: [...rs('specialist-batched', 's3', T3), cleanOut('specialist-batched', T3)] },
+      { dirName: 'p3', events: [...rs('red-team', 's3', T3), cleanOut('red-team', T3)] },
     ], [p1Row, p2MidRow, p3Row], T3)).toEqual({ mode: 'strict' });
 
     // 5. Cross-pass slice guard: partial sliced p2 (even matching #2/2 without #1/2!), huge denominator, and malformed slices ALL fail closed; complete #1/2 + #2/2 clears.
@@ -1683,8 +2242,8 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
       ['non-outside-voice reader cannot supersede outside-voice even with retry_of', [
         ...rs('outside-voice', 'sha-1'),
         { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
-        ...rs('adversarial-native', 'sha-2', T1, { retry_of: 'outside-voice' }),
-        cleanOut('adversarial-native'),
+        ...rs('red-team', 'sha-2', T1, { retry_of: 'outside-voice' }),
+        cleanOut('red-team'),
       ]],
       ['non-outside-voice unavailable output cannot be skipped even with later bound output', [
         ...rs('red-team', 'sha-1'),
@@ -1840,8 +2399,8 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
       ['non-outside-voice intermediate retry_of fails closed', [
         ...rs('outside-voice', 'sha-1'),
         { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
-        ...rs('adversarial-native', 'sha-2', T1, { retry_of: 'outside-voice' }),
-        ...rs('outside-voice/opus-read-only', 'sha-3', T1, { retry_of: 'adversarial-native' }),
+        ...rs('red-team', 'sha-2', T1, { retry_of: 'outside-voice' }),
+        ...rs('outside-voice/opus-read-only', 'sha-3', T1, { retry_of: 'red-team' }),
         cleanOut('outside-voice/opus-read-only'),
       ]],
       ['same-reader new render cannot supersede tree-less or tree-bearing cyber_policy_refused returned_refusal', [
@@ -1882,9 +2441,9 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
         cleanOut('outside-voice/opus-read-only'),
       ]],
       ['native reader returned_refusal cannot be superseded even with cyber_policy_refused retry', [
-        ...rs('specialist-batched', 'sha-1'),
-        { event: 'output', reader: 'specialist-batched', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
-        ...rs('outside-voice/opus-read-only', 'sha-2', T1, { retry_of: 'specialist-batched' }),
+        ...rs('red-team', 'sha-1'),
+        { event: 'output', reader: 'red-team', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+        ...rs('outside-voice/opus-read-only', 'sha-2', T1, { retry_of: 'red-team' }),
         cleanOut('outside-voice/opus-read-only'),
       ]],
       ['target quarantined after failed output without same-reader replacement fails closed', [
@@ -1968,7 +2527,7 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
         cleanOut('red-team', T1),
         { event: 'quarantined', reader: 'red-team', ids: [] },
       ], 'p1');
-      const f2Omit = writeLedger([...rs('specialist-batched', 'sha-2', T2), cleanOut('specialist-batched', T2)], 'p2');
+      const f2Omit = writeLedger([...rs('outside-voice', 'sha-2', T2), cleanOut('outside-voice', T2)], 'p2');
       const f2Clean = writeLedger([...rs('red-team', 'sha-3', T2), cleanOut('red-team', T2)], 'p2');
       expect(evaluateReviewRun({
         summary: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T2) },
@@ -2001,7 +2560,7 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
         { event: 'output', reader: 'red-team', review: false, incomplete_input: 'missing diff', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
       ], 'p1');
       const f2Clean = writeLedger([...rs('red-team', 'sha-2', T2), cleanOut('red-team', T2)], 'p2');
-      const f2Omit = writeLedger([...rs('specialist-batched', 'sha-2', T2), cleanOut('specialist-batched', T2)], 'p2');
+      const f2Omit = writeLedger([...rs('outside-voice', 'sha-2', T2), cleanOut('outside-voice', T2)], 'p2');
       expect(evaluateReviewRun({
         summary: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T2) },
         rows: [makeRow(1, T1), makeRow(2, T2)],
@@ -2297,10 +2856,10 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
       expect(blockedRes).toContain('REVIEW_UNRECORDED_BLOCKERS');
       expect(blockedRes).toContain(fp);
 
-      // Targeted-only cap hints (including nested docs-claim(...)) remain allowed in checkReviewSummary.
+      // A cap-refusal stop whose only change since the reviewed head is a ruled docs edit is cleared.
       fs.writeFileSync(path.join(work, 'README.md'), 'Auth check verifies every token on checkout.\n');
       git('add', 'README.md');
-      git('commit', '-qm', 'docs claim on targeted branch');
+      git('commit', '-qm', 'docs claim on ruled branch');
       const h3 = git('rev-parse', 'HEAD');
       const t3 = git('rev-parse', 'HEAD^{tree}');
       ok('approvals', 'rule', '--finding', 'edit:README.md', '--head', h3, '--reason', 'ruled docs edit', '--words', 'approved edit:README.md', '--by', 'Captain Fixture (FX-1)');
@@ -2313,8 +2872,8 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
         stops: [{ at: new Date(Date.now() + 5_000).toISOString(), source: 'cap-refusal', head: h3, tree: t3, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [log] }],
       }, null, 2) + '\n');
       const scopeOut = runBin(repo, 'gstack-review-scope', ['summary', '--json', '--base', 'main', '--since', since, '--no-ledger'], { GSTACK_STATE_ROOT: repo.home, GSTACK_HOME: repo.home });
-      expect(scopeOut.err).toContain('REVIEW_CAP_STOP:');
-      expect(scopeOut.err).toContain('docs-claim(');
+      expect(scopeOut.err).toContain('REVIEW_ELIGIBILITY:');
+      expect(scopeOut.err).not.toContain('REVIEW_CAP_STOP:');
       expect(checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger'])).toBeUndefined();
 
       // Empty-open unruled cap-refusal on an unruled commit still blocks.

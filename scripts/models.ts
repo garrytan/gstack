@@ -63,7 +63,7 @@ export type Model = (typeof ALL_MODEL_NAMES)[number];
  *      while a Fable 5 point release is one of gstack's eval models (the
  *      judge, CLAUDE_JUDGE_EVAL_MODEL in lib/eval-model.ts). The exception
  *      ends when CLAUDE_JUDGE_EVAL_MODEL leaves Fable 5.
- *    - Any other `claude-*` (including `claude-opus-5-5`) → `claude`
+ *    - Any other `claude-*` (including `claude-opus-5-6`) → `claude`
  *    - `gemini-*` (2.5-pro, flash, etc.) → `gemini`
  *    - `particle`, `particle-1`, `particle/particle-1`, `particle-ai/particle-1`
  *      (including `openrouter/` prefixes and dated/`-latest` suffixes) → `particle`
@@ -138,7 +138,7 @@ const CLAUDE_CODE_ALIASES = ['opus', 'sonnet', 'haiku', 'default'];
  * does the family matching (bracketed context suffixes, dated and `-latest`
  * snapshots); this adds the Claude-only allowlist and the errors setup prints.
  * `generic` is true when a specific model ID has no overlay of its own and
- * uses the generic `claude` overlay (for example `claude-opus-5-5`).
+ * uses the generic `claude` overlay (for example `claude-opus-5-6`).
  */
 const EXAMPLE_CLAUDE_OPUS = newestModel('opus');
 const EXAMPLE_CLAUDE_SONNET = newestModel('sonnet');

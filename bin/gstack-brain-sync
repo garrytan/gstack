@@ -1868,6 +1868,7 @@ subcmd_publish_removals() {
 # validate_outgoing_paths), so a commit kept local by one never reaches gbrain.
 # The advance itself never force-removes (see gstack-gbrain-source-wireup).
 BRAIN_ADVANCE_ARMED=0
+BRAIN_WORKTREE_ADVANCED=0
 advance_brain_worktree() {
   [ "$BRAIN_ADVANCE_ARMED" = 1 ] || return 0
   BRAIN_ADVANCE_ARMED=0
@@ -1897,11 +1898,27 @@ advance_brain_worktree() {
   "$SCRIPT_DIR/gstack-gbrain-source-wireup" --advance-only 1>&2 || rc=$?
   if [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$head" ]; then
     rm -f "$stamp" 2>/dev/null || true
+    BRAIN_WORKTREE_ADVANCED=1
     return 0
   fi
   echo "$now" > "$stamp" 2>/dev/null || true
   [ "$rc" -eq 0 ] || echo "BRAIN_SYNC: warning: brain worktree advance failed — gbrain may be indexing stale code (run gstack-gbrain-source-wireup to repair)" >&2
   return 0
+}
+
+sync_advanced_brain_worktree() {
+  [ "$BRAIN_WORKTREE_ADVANCED" = 1 ] || return 0
+  BRAIN_WORKTREE_ADVANCED=0
+  [ "${GSTACK_BRAIN_NO_SYNC:-0}" != "1" ] || return 0
+  command -v bun >/dev/null 2>&1 || return 0
+  if [ "${GSTACK_RESPECT_ENV_DATABASE_URL:-0}" = "1" ]; then
+    GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+      "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only --quiet 1>&2 || true
+  else
+    DATABASE_URL="" GSTACK_STATE_ROOT="$GSTACK_HOME" \
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+      "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only --quiet 1>&2 || true
+  fi
 }
 
 subcmd_once() {
@@ -1918,7 +1935,7 @@ subcmd_once() {
   # The EXIT trap also advances the brain worktree (advance_brain_worktree).
   gstack_brain_lock_acquire "$GSTACK_HOME" try || exit 0
   BRAIN_ADVANCE_ARMED=1
-  trap 'advance_brain_worktree; gstack_brain_lock_release' EXIT
+  trap 'advance_brain_worktree; gstack_brain_lock_release; sync_advanced_brain_worktree' EXIT
   trap 'BRAIN_ADVANCE_ARMED=0; gstack_brain_lock_release' INT TERM
 
   validate_outgoing_paths || exit 0
@@ -2016,7 +2033,7 @@ subcmd_once() {
   groups_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-groups.XXXXXX") || { rm -f "$paths_file" "$class_file" "$snapshot_file"; write_status "error" "mktemp failed"; exit 1; }
   # Single trap covers all: lock release AND tempfile cleanup (the siblings
   # are the staging and hold steps' scratch files).
-  trap 'rm -f "$paths_file" "$paths_file".* "$class_file" "$snapshot_file" "$groups_file" "$groups_file".* 2>/dev/null; advance_brain_worktree; gstack_brain_lock_release' EXIT
+  trap 'rm -f "$paths_file" "$paths_file".* "$class_file" "$snapshot_file" "$groups_file" "$groups_file".* 2>/dev/null; advance_brain_worktree; gstack_brain_lock_release; sync_advanced_brain_worktree' EXIT
   trap 'BRAIN_ADVANCE_ARMED=0; rm -f "$paths_file" "$paths_file".* "$class_file" "$snapshot_file" "$groups_file" "$groups_file".* 2>/dev/null; gstack_brain_lock_release' INT TERM
 
   # Fail-safe (G1): a classifier that dies mid-run (ENOSPC/OOM/SIGKILL, or a
@@ -2128,6 +2145,7 @@ subcmd_once() {
   if ! receipt_err=$(GSTACK_HOME="$GSTACK_HOME" "$SCRIPT_DIR/gstack-egress-receipt" write \
       --sink brain-sync --host "$push_host" --class curated-memory-git-push \
       --no-payload --consent "artifacts_sync_mode!=off" 2>&1 >/dev/null); then
+    BRAIN_ADVANCE_ARMED=0
     write_status "push_failed" "EGRESS_RECEIPT_FAILED: receipt not writable; push refused (queue preserved)"
     _gstack_egress_refusal "brain-sync push" "$(printf '%s' "$receipt_err" | head -c 300)"
     exit 1
@@ -2340,7 +2358,7 @@ subcmd_pull() {
   # process group before unlocking. Never advance the brain worktree unless this
   # pull moved HEAD to a verified fetched remote commit.
   BRAIN_ADVANCE_ARMED=0
-  trap '_pull_cleanup_children; rm -f "${err_file:-}" "${ls_file:-}" 2>/dev/null || true; advance_brain_worktree; gstack_brain_lock_release' EXIT
+  trap '_pull_cleanup_children; rm -f "${err_file:-}" "${ls_file:-}" 2>/dev/null || true; advance_brain_worktree; gstack_brain_lock_release; sync_advanced_brain_worktree' EXIT
   trap 'BRAIN_ADVANCE_ARMED=0; exit 130' INT
   trap 'BRAIN_ADVANCE_ARMED=0; exit 143' TERM
   err_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-pull-err.XXXXXX" 2>/dev/null || echo "")

@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "entryFile": "server.ts",
+  "revisionFlag": "--revision",
+  "omitColumnsFlag": "--omit-columns",
+  "defaultFilterFlag": "--default-filter",
+  "filterControl": {
+    "kind": "click",
+    "selectorTemplate": "[data-filter=\"{value}\"]",
+    "defaultValue": "active"
+  },
+  "exportTriggerSelector": "#export-btn",
+  "inspectSheetSelector": "#inspect-backdrop[data-open=\"true\"]",
+  "saveCsvSelector": "#save-csv-btn",
+  "inspectRawCsvSelector": "#raw-csv",
+  "inspectShaSelector": "#raw-sha",
+  "inspectRowCardSelector": "#parsed-rows .parsed-row"
+}

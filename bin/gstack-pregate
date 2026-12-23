@@ -52,6 +52,7 @@ import { GATE_AHEAD_REL } from '../lib/restamp';
 import { evaluateSealed, publishedCommits, rangeCommits, renderSealed, sealedErrorReport } from '../lib/sealed-guard';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import { fromGateAhead } from '../lib/tree-receipt';
+import { DEFAULT_EDIT_BUDGET_S, EDIT_VERDICT_OUT_REL, formatEditVerdictLine, isForbiddenOutPath, makeEditVerdict, runEditCheck, verifyEditVerdict, withEditCancelGuard } from '../lib/pregate/edit-verdict';
 
 const HELP = `gstack-pregate — cheap checks before anything paid or remote (docs/pregate.md)
 
@@ -86,6 +87,7 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
                   minus commits <remote> already holds as a squashed PR's refs/pull/<n>/head or whose patch landed (--no-skip scans all):
                   run it before any push or PR creation in a repo with a \`sealed\` config; exit 1 refuses (SEALED_OUTPUT_REFUSED);
                   it never pushes: policy=<base> + commit <sha> names where the policy was read
+  edit-check      opt-in local pre-push check (--allow-repo-commands, --budget-s 120, --verify) writing .gstack/tmp/edit-verdict.json (ship_gate=no)
   regate --against <gated-head> --bundle <file> [--require <lanes>] [--pr <n>] [--predecessor-pr <n> | --predecessor-ref <ref>]
                   a fresh tree receipt, each lane's reuse verdict, migration collisions (base branch and open PRs), then
                   REGATE: needed|not-needed (docs/pregate.md#regate); \`gstack-pregate --against <head>\` is the same verb; exit 1 = needed
@@ -150,6 +152,7 @@ const VERB_FLAGS: Record<string, [string[], string[]]> = {
   init: [[], ['--explain', '--force']],
   sealed: [['--range', '--base', '--remote'], ['--json', '--no-skip']],
   regate: [['--against', '--bundle', '--require', '--pr', '--from', '--predecessor', '--predecessor-pr', '--predecessor-ref', '--base', '--current'], ['--json']],
+  'edit-check': [['--base', '--budget-s', '--out'], ['--json', '--verify', '--allow-repo-commands']],
 };
 const HINTS: Record<string, string> = { '--sealed': 'the sealed-output guard is the verb `gstack-pregate sealed`' };
 
@@ -521,6 +524,22 @@ function cmdRegate(root: string, rest: string[], json: boolean): number {
   return report.verdict === 'not-needed' ? EXIT.ok : EXIT.fail;
 }
 
+async function cmdEditCheck(root: string, rest: string[], json: boolean, parentGuard: boolean): Promise<number> {
+  const budgetRaw = flag(rest, '--budget-s'), budgetS = budgetRaw === undefined ? DEFAULT_EDIT_BUDGET_S : Number(budgetRaw);
+  const out = flag(rest, '--out') ? path.resolve(flag(rest, '--out')!) : path.join(root, EDIT_VERDICT_OUT_REL);
+  if (!Number.isFinite(budgetS) || budgetS <= 0 || budgetS > 86_400 || isForbiddenOutPath(root, out)) {
+    const v = makeEditVerdict('USAGE_OR_PARSE_ERROR', 'usage_error');
+    process.stdout.write((json ? JSON.stringify(v) : formatEditVerdictLine(v)) + '\n');
+    process.stderr.write('gstack-pregate edit-check: invalid --budget-s or forbidden --out path\n');
+    return v.exit_code;
+  }
+  const v = rest.includes('--verify') ? verifyEditVerdict(root, out, process.env, flag(rest, '--base') ? resolveBaseBranch(root, flag(rest, '--base')) : undefined) : await withEditCancelGuard(parentGuard, isCancelled => runEditCheck({ repoRoot: root, base: resolveBaseBranch(root, flag(rest, '--base')), allowRepoCommands: rest.includes('--allow-repo-commands'), budgetS, outFile: out, isCancelled }));
+  if (!v) return EXIT.fail;
+  process.stdout.write((json ? JSON.stringify(v) : formatEditVerdictLine(v)) + '\n');
+  if (!json && v.first_failure) process.stdout.write(`FIRST_FAILURE: ${v.first_failure}\n${v.repro ? `REPRO: ${v.repro}\n` : ''}`);
+  return v.exit_code;
+}
+
 function pidMissing(pid: number): boolean {
   try { process.kill(pid, 0); return false; } catch (e: any) { return e?.code === 'ESRCH'; }
 }
@@ -543,7 +562,7 @@ async function main(argv: string[]): Promise<number> {
   const json = rest.includes('--json');
   if (argv.includes('--help') || argv.includes('-h') || cmd === 'help') { process.stdout.write(HELP + '\n'); return EXIT.ok; }
   const bad = flagError(cmd, rest);
-  if (bad) { process.stderr.write(`gstack-pregate: ${bad}; see gstack-pregate --help\n`); return EXIT.usage; }
+  if (bad) { if (cmd === 'edit-check') { const v = makeEditVerdict('USAGE_OR_PARSE_ERROR', 'usage_error'); process.stdout.write((json ? JSON.stringify(v) : formatEditVerdictLine(v)) + '\n'); } process.stderr.write(`gstack-pregate: ${bad}; see gstack-pregate --help\n`); return EXIT.usage; }
   const root = repoRoot();
   if (!root) { process.stderr.write('gstack-pregate: not inside a git repository\n'); return EXIT.usage; }
   const dotenv = loadedDotenvFiles(process.cwd(), process.execArgv);
@@ -554,6 +573,7 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === 'pin') return cmdPin(root, rest);
   if (cmd === 'sealed') return cmdSealed(root, rest, json);
   if (cmd === 'regate') return cmdRegate(root, rest, json);
+  if (cmd === 'edit-check') return await cmdEditCheck(root, rest, json, parentGuard);
   if (cmd === 'lanes') {
     const lanes = discoverLanes(root);
     if (json) { process.stdout.write(JSON.stringify(lanes) + '\n'); return EXIT.ok; }

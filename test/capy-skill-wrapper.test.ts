@@ -135,7 +135,7 @@ describe('capy skill bootstrapper (capy/skill/gstack/scripts/install.sh)', () =>
     expect(check.last).toBe(`gstack: fail revision — installed 1.0.0 is below the supported minimum 1.0.1 (fast-forward available); fix: bash ${BOOT} --for ship (fast-forwards) (REVISION_BELOW_MINIMUM)`);
     const install = f.run(['--for', 'gstack-ship']);
     expect(install.status, install.stdout + install.stderr).toBe(0);
-    expect(f.calls()).toEqual([`installer --root ${f.root} --for ship lock=1 rev=5 min=1.0.1 from=1.0.0`]);
+    expect(f.calls()).toEqual([`installer --root ${f.root} --for ship lock=1 rev=6 min=1.0.1 from=1.0.0`]);
   });
 
   // Value: protects=headless verification sessions can run install.sh --check/--for first-use (and gstack-first-use)
@@ -150,7 +150,7 @@ describe('capy skill bootstrapper (capy/skill/gstack/scripts/install.sh)', () =>
       expect(check.last).toBe(`gstack: fail revision — installed 1.0.0 is below the supported minimum 1.0.1 (fast-forward available); fix: bash ${BOOT} --for review-voice (fast-forwards) (REVISION_BELOW_MINIMUM)`);
       const install = f.run(['--for', alias]);
       expect(install.status, `${alias}: ${install.stdout}${install.stderr}`).toBe(0);
-      expect(f.calls()).toEqual([`installer --root ${f.root} --for review-voice lock=1 rev=5 min=1.0.1 from=1.0.0`]);
+      expect(f.calls()).toEqual([`installer --root ${f.root} --for review-voice lock=1 rev=6 min=1.0.1 from=1.0.0`]);
       const doctorAccept = spawnSync('bash', ['-c', `. "${path.join(REPO, 'bin/gstack-doctor-components.sh')}" && gstack_doctor_skill_requires review-voice`], { encoding: 'utf8', timeout: 20_000 });
       expect(doctorAccept.status, doctorAccept.stderr).toBe(0);
     }
@@ -181,13 +181,13 @@ describe('capy skill bootstrapper (capy/skill/gstack/scripts/install.sh)', () =>
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
     expect(f.git(['rev-parse', '--is-shallow-repository'])).toBe('true');
     expect(install.last).toBe('gstack: ok 1.0.1 for=autoplan');
-    expect(f.calls()).toEqual([`installer --root ${f.root} --for autoplan lock=1 rev=5 min=1.0.1 from=1.0.0`]);
+    expect(f.calls()).toEqual([`installer --root ${f.root} --for autoplan lock=1 rev=6 min=1.0.1 from=1.0.0`]);
 
     const next = f.run(['--check', '--for', 'autoplan']);
     expect(next.status, next.stdout + next.stderr).toBe(0);
     expect(next.stdout).not.toContain('upgraded');
     expect(next.last).toBe('gstack: ok 1.0.1 for=autoplan');
-    expect(f.calls().at(-1)).toBe(`installer --check --root ${f.root} --for autoplan lock= rev=5 min=1.0.1 from=`);
+    expect(f.calls().at(-1)).toBe(`installer --check --root ${f.root} --for autoplan lock= rev=6 min=1.0.1 from=`);
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
   });
 
@@ -304,7 +304,7 @@ describe('capy skill: always current when online (the minimum is the floor, not 
     expect(r.stdout).toMatch(/^SELF_UPGRADE: done 1\.0\.1 -> 1\.0\.2$/m);
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
     expect(r.last).toBe('gstack: ok 1.0.2 for=autoplan');
-    expect(f.calls()).toEqual([`installer --root ${f.root} --for autoplan lock=1 rev=5 min=1.0.1 from=1.0.1`]);
+    expect(f.calls()).toEqual([`installer --root ${f.root} --for autoplan lock=1 rev=6 min=1.0.1 from=1.0.1`]);
     expect(fs.existsSync(path.join(f.root, '.git/gstack-upgrade.pending'))).toBe(false);
 
     const next = f.run(['--for', 'autoplan']);
@@ -312,7 +312,7 @@ describe('capy skill: always current when online (the minimum is the floor, not 
     expect(next.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
     expect(next.stdout).not.toContain('SELF_UPGRADE: done');
     expect(next.last).toBe('gstack: ok 1.0.2 for=autoplan');
-    expect(f.calls().at(-1)).toBe(`installer --root ${f.root} --for autoplan lock=1 rev=5 min=1.0.1 from=`);
+    expect(f.calls().at(-1)).toBe(`installer --root ${f.root} --for autoplan lock=1 rev=6 min=1.0.1 from=`);
   });
 
   test('--check mode never moves a behind checkout: it names the gap and the fast-forwarding command, then certifies the installed revision', () => {
@@ -323,7 +323,7 @@ describe('capy skill: always current when online (the minimum is the floor, not 
     expect(r.stdout).not.toContain('SELF_UPGRADE');
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
     expect(r.last).toBe('gstack: ok 1.0.1 for=autoplan');
-    expect(f.calls()).toEqual([`installer --check --root ${f.root} --for autoplan lock= rev=5 min=1.0.1 from=`]);
+    expect(f.calls()).toEqual([`installer --check --root ${f.root} --for autoplan lock= rev=6 min=1.0.1 from=`]);
   });
 
   test('a dirty behind checkout is skipped with gstack-upgrade\'s reason and still ends ok: above the floor, the trailer is the doctor\'s', () => {
@@ -336,7 +336,7 @@ describe('capy skill: always current when online (the minimum is the floor, not 
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
     expect(fs.readFileSync(path.join(f.root, 'README.md'), 'utf8')).toBe('local edit\n');
     expect(r.last).toBe('gstack: ok 1.0.1 for=autoplan');
-    expect(f.calls()).toEqual([`installer --root ${f.root} --for autoplan lock=1 rev=5 min=1.0.1 from=`]);
+    expect(f.calls()).toEqual([`installer --root ${f.root} --for autoplan lock=1 rev=6 min=1.0.1 from=`]);
   });
 
   test('GSTACK_CAPY_SELF_UPGRADE=off and GSTACK_CAPY_AUTO_UPGRADE=0 each disable the fast-forward by name and leave HEAD where it is', () => {
@@ -403,37 +403,1057 @@ describe('capy skill bootstrapper: the update channel (wrapper 4, docs/releases.
   });
 });
 
-describe('capy skill bootstrapper: Capy crews stay on main (wrapper 5, docs/releases.md#channels)', () => {
-  // Value: protects=a fresh Capy machine clones main and runs the installer (./setup's first-install record) under GSTACK_UPDATE_CHANNEL=main even when
-  // the checkout's config would pick stable; fails_when=a Capy clone lands on the release, or setup on a fresh machine records stable; why_new=GST-1642
-  // makes stable the default for new installs, which Capy crews must not inherit; seam=a gstack-config stub saying stable; no_claim=GitHub's stable branch
-  test('a fresh machine clones main and installs under the main pin, whatever the machine config says', () => {
+describe('capy skill bootstrapper: default stable channel and main override (wrapper 6, docs/releases.md#channels)', () => {
+  // Helper: a minimal git shim on PATH that logs fetch/ls-remote calls and can inject
+  // transient failures for specific git subcommands (e.g. failing only `fetch ... stable`).
+  function gitShim(host: CapyHost, opts: { logFile?: string; failFetchStable?: boolean; failLsRemoteStable?: boolean }) {
+    const realGit = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', env: host.env, timeout: 10_000 }).stdout.trim();
+    const dir = path.join(host.base, 'git-shim-' + Math.random().toString(36).slice(2, 8));
+    const body = [
+      '#!/usr/bin/env bash',
+      opts.logFile ? `case " $* " in *" fetch "*|*" ls-remote "*) echo "git $*" >> "${opts.logFile}" ;; esac` : '',
+      opts.failFetchStable ? 'case " $* " in *" fetch "*" stable"*) echo "fatal: simulated transient stable fetch failure" >&2; exit 1 ;; esac' : '',
+      opts.failLsRemoteStable ? 'case " $* " in *" ls-remote "*" refs/heads/stable"*) echo "fatal: simulated transient stable ls-remote failure" >&2; exit 1 ;; esac' : '',
+      `PATH=${JSON.stringify(host.env.PATH)} exec "${realGit}" "$@"`,
+    ].filter(Boolean).join('\n') + '\n';
+    write(path.join(dir, 'git'), body, 0o755);
+    return [dir, host.env.PATH].join(path.delimiter);
+  }
+
+  // Faithful pre-revision-6 bin/gstack-capy-session fixture: ignores GSTACK_CAPY_TARGET_*,
+  // reads only FETCH_HEAD and GSTACK_UPDATE_CHANNEL, compares HEAD's local branch against
+  // FETCH_HEAD's branch label in --check, and treats UP_RC=0 as SELF_UPGRADE: done without
+  // checking whether HEAD actually moved (reproducing pre-v6 checkout behavior).
+  const LEGACY_SESSION_PRE_V6 = [
+    '#!/usr/bin/env bash',
+    'set -u',
+    'ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"',
+    'CHECK=0 SKILL="" prev=""',
+    'for a in "$@"; do',
+    '  [ "$prev" = --root ] && ROOT="$a"',
+    '  case "$prev" in --for|--only) SKILL="$a" ;; esac',
+    '  [ "$a" = --check ] && CHECK=1',
+    '  prev="$a"',
+    'done',
+    'case "${GSTACK_UPDATE_CHANNEL:-}" in stable|main) ;; *) export GSTACK_UPDATE_CHANNEL=main ;; esac',
+    'INSTALLER="$ROOT/bin/gstack-capy-install"',
+    'RERUN="bash ${GSTACK_CAPY_WRAPPER_PATH:-<skill>/scripts/install.sh}${SKILL:+ --for $SKILL}"',
+    'behind() {',
+    '  [ -n "${GSTACK_CAPY_REMOTE_MIN:-}" ] && [ "$GSTACK_CAPY_REMOTE_MIN" != unknown ] || return 1',
+    '  git -C "$ROOT" rev-parse -q --verify FETCH_HEAD >/dev/null 2>&1 || return 1',
+    '  ! git -C "$ROOT" merge-base --is-ancestor FETCH_HEAD HEAD 2>/dev/null',
+    '}',
+    'report_behind() {',
+    '  export GSTACK_CAPY_BEHIND="$(git -C "$ROOT" rev-list --count HEAD..FETCH_HEAD 2>/dev/null || echo \'?\')" \\',
+    '    GSTACK_CAPY_BEHIND_TO="$(git -C "$ROOT" show FETCH_HEAD:VERSION 2>/dev/null | head -1)" GSTACK_CAPY_BEHIND_FIX="$1"',
+    '}',
+    'unset GSTACK_CAPY_BEHIND GSTACK_CAPY_BEHIND_TO GSTACK_CAPY_BEHIND_FIX GSTACK_CAPY_BEHIND_BLOCKED',
+    'if [ "$CHECK" -eq 1 ]; then',
+    '  if behind; then',
+    '    if [ "$SKILL" = review-voice ]; then report_behind "$ROOT/bin/gstack-upgrade"',
+    '    elif [ "$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null)" != "$(sed -n "1s/.*branch \'\\([^\']*\\)\' of .*/\\1/p" "$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null)/FETCH_HEAD" 2>/dev/null)" ] \\',
+    '      || [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] \\',
+    '      || ! git -C "$ROOT" merge-base --is-ancestor HEAD FETCH_HEAD 2>/dev/null; then report_behind "$ROOT/bin/gstack-upgrade"',
+    '    else report_behind "$RERUN"',
+    '    fi',
+    '    BRANCH=$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null || echo HEAD)',
+    '    echo "gstack-capy-session: behind origin/$BRANCH: $(head -1 "$ROOT/VERSION" 2>/dev/null) -> $GSTACK_CAPY_BEHIND_TO ($GSTACK_CAPY_BEHIND commits); fix: $GSTACK_CAPY_BEHIND_FIX$([ "$GSTACK_CAPY_BEHIND_FIX" = "$RERUN" ] && echo \' (fast-forwards)\')"',
+    '  fi',
+    'elif [ "${GSTACK_CAPY_SELF_UPGRADED:-}" != 1 ]; then',
+    '  if [ -z "${GSTACK_CAPY_REMOTE_MIN:-}" ] || [ "$GSTACK_CAPY_REMOTE_MIN" = unknown ]; then echo "SELF_UPGRADE: none (remote minimum unknown)"',
+    '  elif ! behind; then echo "SELF_UPGRADE: none (current)"',
+    '  elif [ "$SKILL" = review-voice ]; then',
+    '    echo "SELF_UPGRADE: skipped ($SKILL never self-upgrades a shared checkout; fix: GSTACK_UPGRADE_FORCE=1 $ROOT/bin/gstack-upgrade when no other session uses this checkout (UPGRADE_SKIPPED))"',
+    '    report_behind "$ROOT/bin/gstack-upgrade"',
+    '  else',
+    '    OLD=$(head -1 "$ROOT/VERSION" 2>/dev/null)',
+    '    UP_OUT=$("$ROOT/bin/gstack-upgrade" --ff-only-no-reinstall 2>&1); UP_RC=$?',
+    '    [ -n "$UP_OUT" ] && printf \'%s\\n\' "$UP_OUT"',
+    '    if [ "$UP_RC" -eq 0 ]; then',
+    '      echo "SELF_UPGRADE: done $OLD -> $(head -1 "$ROOT/VERSION" 2>/dev/null)"',
+    '      export GSTACK_CAPY_UPGRADED_FROM="$OLD" GSTACK_CAPY_SELF_UPGRADED=1',
+    '      exec "$ROOT/bin/gstack-capy-session" "$@"',
+    '    fi',
+    '    echo "SELF_UPGRADE: skipped ($UP_OUT)"',
+    '    report_behind "$ROOT/bin/gstack-upgrade"',
+    '  fi',
+    'fi',
+    'exec "$INSTALLER" "$@"',
+  ].join('\n') + '\n';
+
+  // Extract the runnable fix command from a behind line (stripping trailing ` (fast-forwards)`).
+  function extractBehindFix(stdout: string): string {
+    const m = stdout.match(/^gstack-capy-session: behind .*; fix: (.+)$/m);
+    if (!m) throw new Error(`no behind fix line in:\n${stdout}`);
+    return m[1].replace(/ \(fast-forwards\)$/, '');
+  }
+
+  // Value: protects=a fresh Capy machine defaults to the published stable branch when origin has one meeting the minimum,
+  // and GSTACK_UPDATE_CHANNEL=main explicitly clones main and installs under main regardless of machine config;
+  // fails_when=a fresh default install drifts onto unreleased main or GSTACK_UPDATE_CHANNEL=main fails to override;
+  // seam=bare file:// remote with stable at B and main at C; no_claim=GitHub's live stable branch
+  test('a fresh machine defaults to stable; GSTACK_UPDATE_CHANNEL=main clones main whatever the machine config says', () => {
     const f = fixture({ cloneAt: 'B', stable: 'B', configStable: true });
     fs.rmSync(f.root, { recursive: true, force: true });
     const r = f.run(['--for', 'autoplan']);
     expect(r.status, r.stdout + r.stderr).toBe(0);
-    expect(r.lines[0]).toStartWith('gstack-capy-skill: wrapper 5 ');
-    expect(r.stdout).not.toContain('channel stable');
-    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
-    expect(f.channels()).toEqual(['channel=main']);
-  });
+    expect(r.lines[0]).toStartWith('gstack-capy-skill: wrapper 6 ');
+    expect(r.stdout).toContain('gstack-capy-skill: channel stable 1.0.1 (GSTACK_UPDATE_CHANNEL=main follows every merge)');
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
+    expect(f.channels()).toEqual(['channel=stable']);
 
-  // Value: protects=an existing checkout behind origin self-upgrades to main's tip under the main pin although its config names stable, and
-  // GSTACK_UPDATE_CHANNEL=stable still keeps it on the release; fails_when=an existing Capy checkout parks at the release or the override is ignored;
-  // why_new=GST-1642; seam=a gstack-config stub saying stable; no_claim=a Drive copy older than wrapper 5 (the checkout half pins main for it too)
-  test('an existing checkout self-upgrades to main, not the release its config names; GSTACK_UPDATE_CHANNEL=stable still follows stable', () => {
+    fs.rmSync(f.root, { recursive: true, force: true });
+    const onMain = f.run(['--for', 'autoplan'], { GSTACK_UPDATE_CHANNEL: 'main' });
+    expect(onMain.status, onMain.stdout + onMain.stderr).toBe(0);
+    expect(onMain.stdout).not.toContain('channel stable');
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
+    expect(f.channels().at(-1)).toBe('channel=main');
+  }, 30_000);
+
+  // Value: protects=an existing checkout follows published stable by default (staying at stable B when main is at C, and
+  // advancing when stable advances to C) while GSTACK_UPDATE_CHANNEL=main self-upgrades to main regardless of machine config;
+  // fails_when=default stable drifts onto unreleased main, fails to advance when stable moves, or ignores main override;
+  // seam=bare file:// remote with stable and main refs; no_claim=GitHub's live stable branch
+  test('an existing checkout stays on published stable by default, advances with stable, and follows main when overridden', () => {
     const f = fixture({ cloneAt: 'B', stable: 'B', configStable: true });
+    const s = f.run(['--for', 'autoplan']);
+    expect(s.status, s.stdout + s.stderr).toBe(0);
+    expect(s.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
+    expect(f.channels()).toEqual(['channel=stable']);
+
+    const moved = fixture({ cloneAt: 'B', stable: 'C', configStable: true });
+    const adv = moved.run(['--for', 'autoplan']);
+    expect(adv.status, adv.stdout + adv.stderr).toBe(0);
+    expect(adv.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
+    expect(moved.git(['rev-parse', 'HEAD'])).toBe(moved.c);
+    expect(moved.channels()).toEqual(['channel=stable']);
+
+    const onMain = f.run(['--for', 'autoplan'], { GSTACK_UPDATE_CHANNEL: 'main' });
+    expect(onMain.status, onMain.stdout + onMain.stderr).toBe(0);
+    expect(onMain.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
+    expect(f.channels().at(-1)).toBe('channel=main');
+  }, 30_000);
+
+  // Value: protects=when origin/stable sits below origin/main's supported minimum, default stable falls back to main for
+  // below-floor, above-floor, and fresh clones WITHOUT overwriting GSTACK_UPDATE_CHANNEL=main so ./setup on a fresh
+  // machine persists update_channel: stable rather than permanently pinning the machine to main;
+  // fails_when=install.sh exports GSTACK_UPDATE_CHANNEL=main on fallback, leaves an orphaned shallow graft, or loops in gstack-upgrade;
+  // seam=bare file:// remote with stable at A (1.0.0) and main at C (1.0.2, min 1.0.1); no_claim=none
+  test('default stable falls back to main when origin/stable is below remote_min without persisting update_channel: main on fresh clones', () => {
+    const old = fixture({ next: true, stable: 'A' });
+    const o = old.run(['--for', 'autoplan']);
+    expect(o.status, o.stdout + o.stderr).toBe(0);
+    expect(o.stdout).toContain('gstack-capy-skill: channel stable is at 1.0.0, below the supported minimum 1.0.1; following main');
+    expect(old.git(['rev-parse', 'HEAD'])).toBe(old.c);
+    expect(old.channels().at(-1)).toBe('channel=stable');
+
+    // Above-floor checkout (B = 1.0.1 >= min 1.0.1) with stable at A (1.0.0 < min) and main at C (1.0.2):
+    // --check reports behind origin/main and install advances to C while keeping GSTACK_UPDATE_CHANNEL=stable for ./setup.
+    const above = fixture({ cloneAt: 'B', stable: 'A', configStable: true });
+    const chk = above.run(['--check', '--for', 'autoplan']);
+    expect(chk.status, chk.stdout + chk.stderr).toBe(0);
+    expect(chk.stdout).toContain('gstack-capy-skill: channel stable is at 1.0.0, below the supported minimum 1.0.1; following main');
+    expect(chk.stdout).toContain(`behind origin/main: 1.0.1 -> 1.0.2 (1 commits); fix: bash ${BOOT} --for autoplan (fast-forwards)`);
+    const adv = above.run(['--for', 'autoplan']);
+    expect(adv.status, adv.stdout + adv.stderr).toBe(0);
+    expect(adv.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
+    expect(above.git(['rev-parse', 'HEAD'])).toBe(above.c);
+    expect(above.channels().at(-1)).toBe('channel=stable');
+
+    // Fresh clone when origin/stable is below remote_min: clones main (C = 1.0.2), drops the orphaned stable shallow graft,
+    // prints SELF_UPGRADE: none (current), and keeps GSTACK_UPDATE_CHANNEL=stable so gstack-update-channel.sh --initial records stable.
+    const fresh = fixture({ cloneAt: 'B', stable: 'A' });
+    fs.rmSync(fresh.root, { recursive: true, force: true });
+    const fr = fresh.run(['--for', 'autoplan']);
+    expect(fr.status, fr.stdout + fr.stderr).toBe(0);
+    expect(fr.stdout).toContain('gstack-capy-skill: channel stable is at 1.0.0, below the supported minimum 1.0.1; following main');
+    expect(fr.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+    expect(fr.stdout).not.toContain('SELF_UPGRADE: done');
+    expect(fresh.git(['rev-parse', 'HEAD'])).toBe(fresh.c);
+    expect(fresh.channels().at(-1)).toBe('channel=stable');
+    const shallowLines = fs.readFileSync(path.join(fresh.root, '.git/shallow'), 'utf8').trim().split('\n').filter(Boolean);
+    expect(shallowLines).toEqual([fresh.c]);
+    const fsck = spawnSync('git', ['-C', fresh.root, 'fsck', '--strict'], { encoding: 'utf8', env: fresh.host.env, timeout: 30_000 });
+    expect(fsck.status, fsck.stdout + fsck.stderr).toBe(0);
+    const initial = spawnSync('bash', [path.join(fresh.root, 'bin/gstack-update-channel.sh'), '--initial', path.join(fresh.host.base, 'fresh-state'), fresh.root], {
+      encoding: 'utf8',
+      env: { ...fresh.host.env, GSTACK_UPDATE_CHANNEL: 'stable', GSTACK_CONTRIBUTOR: '', CI: '' },
+      timeout: 15_000,
+    });
+    expect(initial.stdout.trim()).toBe('stable set by GSTACK_UPDATE_CHANNEL at install');
+  }, 60_000);
+
+  // Value: protects=every emitted fix command (RERUN, UPGRADE_FIX, UPGRADE_FORCE_FIX) preserves the active channel so
+  // executing it verbatim in a fresh shell (with GSTACK_UPDATE_CHANNEL unset) upgrades to the right branch regardless
+  // of config.yaml's update_channel; fails_when=main-channel fixes drop GSTACK_UPDATE_CHANNEL=main on a machine with
+  // update_channel=stable (silent no-op loop) or stable-channel fixes drop GSTACK_UPDATE_CHANNEL=stable on update_channel=main;
+  // seam=fresh-shell execution of the exact printed fix strings; no_claim=none
+  test('emitted fix commands round-trip cleanly in a fresh shell across main/stable channels and conflicting config.yaml', () => {
+    // 1. Machine has config update_channel=stable, checkout is at stable B (1.0.1), main is at C (1.0.2).
+    // Following main explicitly must emit GSTACK_UPDATE_CHANNEL=main on RERUN, UPGRADE_FIX, and UPGRADE_FORCE_FIX.
+    const fMainClean = fixture({ cloneAt: 'B', stable: 'B', configStable: true });
+    const chkMainClean = fMainClean.run(['--check', '--for', 'autoplan'], { GSTACK_UPDATE_CHANNEL: 'main' });
+    expect(chkMainClean.status, chkMainClean.stdout + chkMainClean.stderr).toBe(0);
+    const rerunFix = extractBehindFix(chkMainClean.stdout);
+    expect(rerunFix).toBe(`GSTACK_UPDATE_CHANNEL=main bash ${BOOT} --for autoplan`);
+    const freshEnvClean = { ...fMainClean.host.env, GSTACK_CAPY_ROOT: fMainClean.root, GSTACK_CAPY_REPO: `file://${fMainClean.bare}`, WRAP_LOG: path.join(fMainClean.host.base, 'wrap.log') };
+    delete (freshEnvClean as Record<string, string | undefined>).GSTACK_UPDATE_CHANNEL;
+    const runRerun = spawnSync('bash', ['-c', rerunFix], { cwd: fMainClean.host.home, encoding: 'utf8', env: freshEnvClean, timeout: 60_000 });
+    expect(runRerun.status, runRerun.stdout + runRerun.stderr).toBe(0);
+    expect(runRerun.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
+    expect(fMainClean.git(['rev-parse', 'HEAD'])).toBe(fMainClean.c);
+
+    // Dirty checkout on main with config update_channel=stable: printed UPGRADE_FIX must include GSTACK_UPDATE_CHANNEL=main.
+    const fMainDirty = fixture({ cloneAt: 'B', stable: 'B', configStable: true });
+    fs.writeFileSync(path.join(fMainDirty.root, 'README.md'), 'dirty edit\n');
+    const chkMainDirty = fMainDirty.run(['--check', '--for', 'autoplan'], { GSTACK_UPDATE_CHANNEL: 'main' });
+    expect(chkMainDirty.status, chkMainDirty.stdout + chkMainDirty.stderr).toBe(0);
+    const upgradeFixMain = extractBehindFix(chkMainDirty.stdout);
+    expect(upgradeFixMain).toBe(`GSTACK_UPDATE_CHANNEL=main ${fMainDirty.root}/bin/gstack-upgrade`);
+    fMainDirty.git(['checkout', '-q', '--', 'README.md']);
+    const freshEnvDirty = { ...fMainDirty.host.env };
+    delete (freshEnvDirty as Record<string, string | undefined>).GSTACK_UPDATE_CHANNEL;
+    const runUpgradeMain = spawnSync('bash', ['-c', `${upgradeFixMain} --ff-only-no-reinstall`], { cwd: fMainDirty.host.home, encoding: 'utf8', env: freshEnvDirty, timeout: 60_000 });
+    expect(runUpgradeMain.status, runUpgradeMain.stdout + runUpgradeMain.stderr).toBe(0);
+    expect(fMainDirty.git(['rev-parse', 'HEAD'])).toBe(fMainDirty.c);
+
+    // review-voice on main with config update_channel=stable: UPGRADE_FORCE_FIX must include GSTACK_UPDATE_CHANNEL=main.
+    const fVoiceMain = fixture({ cloneAt: 'B', stable: 'B', configStable: true });
+    const voiceMain = fVoiceMain.run(['--for', 'review-voice'], { GSTACK_UPDATE_CHANNEL: 'main' });
+    expect(voiceMain.status, voiceMain.stdout + voiceMain.stderr).toBe(0);
+    expect(voiceMain.stdout).toContain(`fix: GSTACK_UPDATE_CHANNEL=main GSTACK_UPGRADE_FORCE=1 ${fVoiceMain.root}/bin/gstack-upgrade`);
+
+    // 2. Machine has config update_channel=main, checkout is at B (1.0.1), stable is at C (1.0.2), unreleased main is at D (1.0.3).
+    // Default stable --check (clean & dirty) must keep the checkout on stable C (1.0.2), never drifting to D (1.0.3).
+    const fStable = fixture({ cloneAt: 'B', stable: 'C' });
+    const seed = path.join(fStable.host.base, 'seed');
+    write(path.join(seed, 'VERSION'), '1.0.3\n');
+    spawnSync('git', ['commit', '-qam', 'D'], { cwd: seed, env: fStable.host.env, timeout: 30_000 });
+    spawnSync('git', ['push', '-q', fStable.bare, 'main'], { cwd: seed, env: fStable.host.env, timeout: 30_000 });
+    write(path.join(fStable.root, 'bin/gstack-config'), '#!/usr/bin/env bash\n[ "$1 $2" = "get update_channel" ] && echo main\nexit 0\n', 0o755);
+    const chkStableClean = fStable.run(['--check', '--for', 'autoplan']);
+    expect(chkStableClean.status, chkStableClean.stdout + chkStableClean.stderr).toBe(0);
+    const rerunStable = extractBehindFix(chkStableClean.stdout);
+    expect(rerunStable).toBe(`bash ${BOOT} --for autoplan`);
+    fs.writeFileSync(path.join(fStable.root, 'README.md'), 'dirty\n');
+    const chkStableDirty = fStable.run(['--check', '--for', 'autoplan']);
+    expect(chkStableDirty.status, chkStableDirty.stdout + chkStableDirty.stderr).toBe(0);
+    const upgradeFixStable = extractBehindFix(chkStableDirty.stdout);
+    expect(upgradeFixStable).toBe(`GSTACK_UPDATE_CHANNEL=stable ${fStable.root}/bin/gstack-upgrade`);
+    fStable.git(['checkout', '-q', '--', 'README.md']);
+    const freshEnvStable = { ...fStable.host.env };
+    delete (freshEnvStable as Record<string, string | undefined>).GSTACK_UPDATE_CHANNEL;
+    const runUpgradeStable = spawnSync('bash', ['-c', `${upgradeFixStable} --ff-only-no-reinstall`], { cwd: fStable.host.home, encoding: 'utf8', env: freshEnvStable, timeout: 60_000 });
+    expect(runUpgradeStable.status, runUpgradeStable.stdout + runUpgradeStable.stderr).toBe(0);
+    expect(fStable.git(['rev-parse', 'HEAD'])).toBe(fStable.c);
+
+    // 3. Machine has config update_channel=stable, stable is at A (1.0.0 < min 1.0.1), dirty checkout at B (1.0.1), main at C (1.0.2):
+    // dirty --check must print GSTACK_UPDATE_CHANNEL=main before gstack-upgrade so cleaning and running it moves to C.
+    const fBelow = fixture({ cloneAt: 'B', stable: 'A', configStable: true });
+    fs.writeFileSync(path.join(fBelow.root, 'README.md'), 'dirty\n');
+    const chkBelowDirty = fBelow.run(['--check', '--for', 'autoplan']);
+    expect(chkBelowDirty.status, chkBelowDirty.stdout + chkBelowDirty.stderr).toBe(0);
+    const upgradeFixBelow = extractBehindFix(chkBelowDirty.stdout);
+    expect(upgradeFixBelow).toBe(`GSTACK_UPDATE_CHANNEL=main ${fBelow.root}/bin/gstack-upgrade`);
+    fBelow.git(['checkout', '-q', '--', 'README.md']);
+    const freshEnvBelow = { ...fBelow.host.env };
+    delete (freshEnvBelow as Record<string, string | undefined>).GSTACK_UPDATE_CHANNEL;
+    const runUpgradeBelow = spawnSync('bash', ['-c', `${upgradeFixBelow} --ff-only-no-reinstall`], { cwd: fBelow.host.home, encoding: 'utf8', env: freshEnvBelow, timeout: 60_000 });
+    expect(runUpgradeBelow.status, runUpgradeBelow.stdout + runUpgradeBelow.stderr).toBe(0);
+    expect(fBelow.git(['rev-parse', 'HEAD'])).toBe(fBelow.c);
+  }, 60_000);
+
+  // Value: protects=a transient origin/stable fetch failure after origin/main succeeds keeps remote_min, clears
+  // GSTACK_CAPY_REMOTE_VERSION (no stale main version), and refuses a below-floor stable checkout with
+  // REVISION_BELOW_MINIMUM instead of silently fast-forwarding it onto unreleased main;
+  // fails_when=stable fetch failure leaks main's VERSION or fast-forwards a stable checkout to main;
+  // seam=git shim failing only `git fetch ... stable`; no_claim=none
+  test('transient origin/stable fetch failure clears remote version and never fast-forwards a below-floor stable checkout to main', () => {
+    const above = fixture({ cloneAt: 'B', stable: 'B' });
+    write(path.join(above.root, 'bin/gstack-capy-install'), '#!/usr/bin/env bash\necho "gstack: ok $(cat "$(dirname "$0")/../VERSION") for=autoplan remote=${GSTACK_CAPY_REMOTE_VERSION:-none} min=${GSTACK_CAPY_REMOTE_MIN:-none}"\n', 0o755);
+    above.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
+    const failStablePath = gitShim(above.host, { failFetchStable: true });
+    const rAbove = above.run(['--for', 'autoplan'], { PATH: failStablePath, GSTACK_CAPY_REMOTE_VERSION: 'stale-parent' });
+    expect(rAbove.status, rAbove.stdout + rAbove.stderr).toBe(0);
+    expect(rAbove.stdout).toContain('fetching origin/stable failed; checking the local install against the minimum only');
+    expect(rAbove.stdout).toMatch(/^SELF_UPGRADE: none \(origin\/stable fetch failed\)$/m);
+    expect(rAbove.last).toBe('gstack: ok 1.0.1 for=autoplan remote=none min=1.0.1');
+    expect(above.git(['rev-parse', 'HEAD'])).toBe(above.b);
+    expect(fs.existsSync(path.join(above.root, '.git/gstack-last-fetch'))).toBe(false);
+
+    // Regression: empty/unreadable VERSION on origin/stable must fail closed on the floor check
+    // (never accepted as meeting remote_min) under both wrapper 6 and wrapper 5 x new session.
+    const emptyStable = fixture({ cloneAt: 'B', stable: 'B' });
+    const emptySeed = path.join(emptyStable.host.base, 'seed');
+    spawnSync('git', ['checkout', '-q', '-B', 'stable-empty', emptyStable.b], { cwd: emptySeed, env: emptyStable.host.env, timeout: 30_000 });
+    write(path.join(emptySeed, 'VERSION'), '\n');
+    spawnSync('git', ['commit', '-qam', 'empty-stable-version'], { cwd: emptySeed, env: emptyStable.host.env, timeout: 30_000 });
+    const emptySha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: emptySeed, encoding: 'utf8', env: emptyStable.host.env, timeout: 30_000 }).stdout.trim();
+    spawnSync('git', ['push', '-qf', emptyStable.bare, `${emptySha}:refs/heads/stable`], { cwd: emptySeed, env: emptyStable.host.env, timeout: 30_000 });
+    const rEmpty = emptyStable.run(['--check', '--for', 'autoplan']);
+    expect(rEmpty.status, rEmpty.stdout + rEmpty.stderr).toBe(0);
+    expect(rEmpty.stdout).toContain('channel stable is at unknown, below the supported minimum 1.0.1; following main');
+    expect(rEmpty.stdout).toContain('behind origin/main');
+    // Also exercise wrapper-5 reconciliation path with remote_min=0.0.0 where ver_le "0.0.0" "" would fail open without [ -n "$_st_ver" ].
+    emptyStable.git(['fetch', '-q', 'origin', 'main']);
+    const rEmptyV5 = spawnSync('bash', [path.join(emptyStable.root, 'bin/gstack-capy-session'), '--check', '--for', 'autoplan'], {
+      cwd: emptyStable.host.home,
+      encoding: 'utf8',
+      env: {
+        ...emptyStable.host.env,
+        GSTACK_CAPY_WRAPPER_REV: '5',
+        GSTACK_CAPY_WRAPPER_PATH: BOOT,
+        GSTACK_CAPY_REMOTE_MIN: '0.0.0',
+        GSTACK_CAPY_REMOTE_VERSION: '1.0.2',
+      },
+      timeout: 30_000,
+    });
+    expect(rEmptyV5.status, rEmptyV5.stdout + rEmptyV5.stderr).toBe(0);
+    expect(rEmptyV5.stdout).toContain('behind origin/main');
+    expect(rEmptyV5.stdout).not.toContain('behind origin/stable');
+
+    const belowFloor = fixture({ next: true, stable: 'B' });
+    const failStablePath2 = gitShim(belowFloor.host, { failFetchStable: true });
+    const rBelow = belowFloor.run(['--for', 'autoplan'], { PATH: failStablePath2 });
+    expect(rBelow.status, rBelow.stdout + rBelow.stderr).toBe(1);
+    expect(rBelow.last).toContain('fetching origin/stable failed');
+    expect(rBelow.last).toContain('(REVISION_BELOW_MINIMUM)');
+    expect(belowFloor.git(['rev-parse', 'HEAD'])).toBe(belowFloor.a);
+  }, 30_000);
+
+  // Value: protects=a shallow --depth 1 checkout on main ahead of origin/stable is treated as current by behind(),
+  // so --check reports no behind and install prints SELF_UPGRADE: none (current) without setting GSTACK_CAPY_UPGRADED_FROM;
+  // fails_when=behind() relies only on is-ancestor across a shallow graft; seam=shallow clone at C (1.0.2) with origin/stable at B (1.0.1); no_claim=none
+  test('shallow --depth 1 checkout ahead of origin/stable is current (no false behind or no-op SELF_UPGRADE: done)', () => {
+    const f = fixture({ cloneAt: 'B', stable: 'B' });
+    fs.rmSync(f.root, { recursive: true, force: true });
+    spawnSync('git', ['clone', '-q', '--single-branch', '--depth', '1', `file://${f.bare}`, f.root], { cwd: f.host.base, env: f.host.env, timeout: 30_000 });
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
+    const chk = f.run(['--check', '--for', 'autoplan']);
+    expect(chk.status, chk.stdout + chk.stderr).toBe(0);
+    expect(chk.stdout).not.toContain('behind origin/');
+    const inst = f.run(['--for', 'autoplan']);
+    expect(inst.status, inst.stdout + inst.stderr).toBe(0);
+    expect(inst.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+    expect(inst.stdout).not.toContain('SELF_UPGRADE: done');
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
+    expect(f.calls().at(-1)).toContain('from=');
+    expect(f.calls().at(-1)).not.toContain('from=1.0.2');
+  }, 30_000);
+
+  // Value: protects=default-channel (unset GSTACK_UPDATE_CHANNEL -> stable) still reports >24h offline no-fetch staleness and >24h behind published stable staleness
+  // (including PIN_UNREASONED override); fails_when=bin/gstack-capy-session short-circuits all staleness on stable; seam=fixture with stable at C aged 25h; no_claim=none
+  test('default stable reports >24h offline no-fetch staleness and >24h behind published origin/stable staleness', () => {
+    const STALE_INSTALLER = '#!/usr/bin/env bash\necho "gstack: ok $(cat "$(dirname "$0")/../VERSION") for=autoplan behind=${GSTACK_CAPY_BEHIND:-none} stale=${GSTACK_CAPY_STALE:-none} fix=${GSTACK_CAPY_BEHIND_FIX:-none}"\n';
+    const f = fixture({ cloneAt: 'B', stable: 'C', nextAgeHours: 25 });
+    write(path.join(f.root, 'bin/gstack-capy-install'), STALE_INSTALLER, 0o755);
+    f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
+    const chk = f.run(['--check', '--for', 'autoplan'], { GSTACK_CAPY_SELF_UPGRADE: 'off' });
+    expect(chk.status, chk.stdout + chk.stderr).toBe(0);
+    expect(chk.last).toBe(`gstack: ok 1.0.1 for=autoplan behind=1 stale=25h fix=bash ${BOOT} --for autoplan`);
+    const stamp = path.join(f.root, '.git/gstack-last-fetch');
+    expect(fs.existsSync(stamp)).toBe(true);
+    const oldTime = Date.now() / 1000 - 25 * 3600 - 60;
+    fs.utimesSync(stamp, oldTime, oldTime);
+    f.git(['remote', 'set-url', 'origin', `file://${f.host.base}/gone.git`]);
+    const off = f.run(['--check', '--for', 'autoplan'], { GSTACK_CAPY_REPO: `file://${f.host.base}/gone.git` });
+    expect(off.status, off.stdout + off.stderr).toBe(0);
+    expect(off.stdout).toContain('remote minimum unknown (fetch failed)');
+    expect(off.last).toContain('stale=no fetch from origin in 25h');
+  }, 30_000);
+
+  // Value: protects=UP_RC=0 with unchanged HEAD never falls through to SELF_UPGRADE: skipped / UPGRADE_REFUSED;
+  // fails_when=bin/gstack-capy-session omits the else branch around the failure handler after UP_RC=0;
+  // seam=stub gstack-upgrade exiting 0 with current while behind() is true (concurrent upgrade race); no_claim=none
+  test('UP_RC=0 with unchanged HEAD prints SELF_UPGRADE: none (current) and never falls through to skipped/UPGRADE_REFUSED', () => {
+    const f = fixture({ cloneAt: 'B', stable: 'C' });
+    const ENV_INST = '#!/usr/bin/env bash\necho "gstack: ok $(cat "$(dirname "$0")/../VERSION") for=autoplan behind=${GSTACK_CAPY_BEHIND:-none} blocked=${GSTACK_CAPY_BEHIND_BLOCKED:-none}"\n';
+    write(path.join(f.root, 'bin/gstack-capy-install'), ENV_INST, 0o755);
+    write(path.join(f.root, 'bin/gstack-upgrade'), '#!/usr/bin/env bash\necho "gstack-upgrade: current 1.0.1"\nexit 0\n', 0o755);
+    f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install', 'bin/gstack-upgrade']);
     const r = f.run(['--for', 'autoplan']);
     expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+    expect(r.stdout).not.toContain('SELF_UPGRADE: skipped');
+    expect(r.last).toBe('gstack: ok 1.0.1 for=autoplan behind=none blocked=none');
+  }, 30_000);
+
+  // Value: protects=a fresh wrapper-6 clone on stable drops the orphaned main shallow graft so the next stable cut connects cleanly back to HEAD,
+  // keeping git fsck --strict clean, merge-base --is-ancestor true, exact commit counts, and install.sh as the --check fix;
+  // fails_when=.git/shallow retains two disconnected grafts (stable + main); seam=bare remote with main 2 commits ahead of stable at clone time; no_claim=none
+  test('fresh wrapper-6 clone on stable drops orphaned main graft so next stable cut connects cleanly', () => {
+    const f = fixture({ cloneAt: 'B', stable: 'B' });
+    const seed = path.join(f.host.base, 'seed');
+    write(path.join(seed, 'VERSION'), '1.0.3\n');
+    spawnSync('git', ['commit', '-qam', 'D'], { cwd: seed, env: f.host.env, timeout: 30_000 });
+    spawnSync('git', ['push', '-q', f.bare, 'main'], { cwd: seed, env: f.host.env, timeout: 30_000 });
+    fs.rmSync(f.root, { recursive: true, force: true });
+    const cloned = f.run(['--for', 'autoplan']);
+    expect(cloned.status, cloned.stdout + cloned.stderr).toBe(0);
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
+    const shallowLines = fs.readFileSync(path.join(f.root, '.git/shallow'), 'utf8').trim().split('\n').filter(Boolean);
+    expect(shallowLines).toEqual([f.b]);
+    const fsck = spawnSync('git', ['-C', f.root, 'fsck', '--strict'], { encoding: 'utf8', env: f.host.env, timeout: 30_000 });
+    expect(fsck.status, fsck.stdout + fsck.stderr).toBe(0);
+    write(path.join(seed, 'VERSION'), '1.0.4\n');
+    spawnSync('git', ['commit', '-qam', 'E'], { cwd: seed, env: f.host.env, timeout: 30_000 });
+    const e = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: seed, encoding: 'utf8', env: f.host.env, timeout: 30_000 }).stdout.trim();
+    spawnSync('git', ['push', '-q', f.bare, 'main', `${e}:refs/heads/stable`], { cwd: seed, env: f.host.env, timeout: 30_000 });
+    const chk = f.run(['--check', '--for', 'autoplan']);
+    expect(chk.status, chk.stdout + chk.stderr).toBe(0);
+    expect(chk.stdout).toContain(`behind origin/stable: 1.0.1 -> 1.0.4 (3 commits); fix: bash ${BOOT} --for autoplan (fast-forwards)`);
+    expect(chk.stdout).not.toContain('bin/gstack-upgrade');
+
+    // Regression: when origin/main's tip carries an annotated tag while origin/stable is older,
+    // fresh wrapper-6 clone must pass --no-tags and prune any non-kept tags before rewriting .git/shallow
+    // so git gc, git fsck, git fetch origin main, and subsequent upgrades stay valid.
+    const fTagged = fixture({ cloneAt: 'B', stable: 'B' });
+    const seedTagged = path.join(fTagged.host.base, 'seed');
+    write(path.join(seedTagged, 'VERSION'), '1.0.3\n');
+    spawnSync('git', ['commit', '-qam', 'D-tagged-main'], { cwd: seedTagged, env: fTagged.host.env, timeout: 30_000 });
+    const dTagged = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: seedTagged, encoding: 'utf8', env: fTagged.host.env, timeout: 30_000 }).stdout.trim();
+    spawnSync('git', ['tag', '-a', 'v1.0.3', dTagged, '-m', 'pre-cut tag on main'], { cwd: seedTagged, env: fTagged.host.env, timeout: 30_000 });
+    spawnSync('git', ['push', '-q', fTagged.bare, 'main', 'refs/tags/v1.0.3'], { cwd: seedTagged, env: fTagged.host.env, timeout: 30_000 });
+    fs.rmSync(fTagged.root, { recursive: true, force: true });
+    const rTagged = fTagged.run(['--for', 'autoplan']);
+    expect(rTagged.status, rTagged.stdout + rTagged.stderr).toBe(0);
+    expect(fTagged.git(['rev-parse', 'HEAD'])).toBe(fTagged.b);
+    const fsckTagged = spawnSync('git', ['-C', fTagged.root, 'fsck', '--strict'], { encoding: 'utf8', env: fTagged.host.env, timeout: 30_000 });
+    expect(fsckTagged.status, fsckTagged.stdout + fsckTagged.stderr).toBe(0);
+    const fetchMainTagged = spawnSync('git', ['-C', fTagged.root, 'fetch', '-q', 'origin', 'main'], { encoding: 'utf8', env: fTagged.host.env, timeout: 30_000 });
+    expect(fetchMainTagged.status, fetchMainTagged.stdout + fetchMainTagged.stderr).toBe(0);
+    spawnSync('git', ['push', '-q', fTagged.bare, `${dTagged}:refs/heads/stable`], { cwd: seedTagged, env: fTagged.host.env, timeout: 30_000 });
+    const upTagged = fTagged.run(['--for', 'autoplan']);
+    expect(upTagged.status, upTagged.stdout + upTagged.stderr).toBe(0);
+    expect(fTagged.git(['rev-parse', 'HEAD'])).toBe(dTagged);
+
+    // Regression: gitShim must not infinitely recurse when the inherited git on PATH is itself a PATH-delegating wrapper.
+    const realGitBin = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', env: f.host.env, timeout: 10_000 }).stdout.trim();
+    const outerWrapDir = path.join(f.host.base, 'outer-git-wrap');
+    write(path.join(outerWrapDir, 'git'), [
+      '#!/usr/bin/env bash',
+      '_next_path=' + JSON.stringify(f.host.env.PATH),
+      '_own=' + JSON.stringify(outerWrapDir),
+      '_stripped=":$PATH:"',
+      '_stripped="${_stripped//:$_own:/:}"',
+      '_stripped="${_stripped#:}"',
+      '_stripped="${_stripped%:}"',
+      'PATH="${_stripped:-$_next_path}" exec git "$@"',
+    ].join('\n') + '\n', 0o755);
+    expect(realGitBin.length).toBeGreaterThan(0);
+    const wrappedHost: CapyHost = { ...f.host, env: { ...f.host.env, PATH: [outerWrapDir, f.host.env.PATH].join(path.delimiter) } };
+    const shimmedPath = gitShim(wrappedHost, {});
+    const gv = spawnSync('git', ['--version'], { encoding: 'utf8', env: { ...wrappedHost.env, PATH: shimmedPath }, timeout: 5_000 });
+    expect(gv.status, gv.stdout + gv.stderr).toBe(0);
+    expect(gv.stdout).toContain('git version');
+  }, 60_000);
+
+  // Value: protects=SWITCH=1 unreasoned-pin override captures OLD/OLD_HEAD before switching onto an already up-to-date local main, so it still emits
+  // PIN_UNREASONED, SELF_UPGRADE: done, exports GSTACK_CAPY_UPGRADED_FROM, and clears GSTACK_CAPY_STALE on re-exec;
+  // fails_when=OLD/OLD_HEAD are captured after git checkout main; seam=detached HEAD at B (25h behind stable C) while local main is already at C; no_claim=none
+  test('R75 unreasoned-pin override onto an already up-to-date local main still emits PIN_UNREASONED, done, and clears stale', () => {
+    const STALE_INST = '#!/usr/bin/env bash\necho "gstack: ok $(cat "$(dirname "$0")/../VERSION") for=autoplan from=${GSTACK_CAPY_UPGRADED_FROM:-none} stale=${GSTACK_CAPY_STALE:-none}"\n';
+    const f = fixture({ cloneAt: 'B', stable: 'C', nextAgeHours: 25 });
+    write(path.join(f.root, 'bin/gstack-capy-install'), STALE_INST, 0o755);
+    f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
+    f.git(['fetch', '-q', 'origin', 'stable']);
+    f.git(['merge', '--ff-only', '-q', f.c]);
+    f.git(['checkout', '-q', '--detach', f.b]);
+    const r = f.run(['--for', 'autoplan']);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain('SELF_UPGRADE: pin overridden (HEAD detached at');
+    expect(r.stdout).toContain('(PIN_UNREASONED)');
     expect(r.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
-    expect(f.channels()).toEqual(['channel=main']);
+    expect(r.last).toBe('gstack: ok 1.0.2 for=autoplan from=1.0.1 stale=none');
+  }, 30_000);
 
-    const pinned = fixture({ cloneAt: 'B', stable: 'B', configStable: true });
-    const s = pinned.run(['--for', 'autoplan'], { GSTACK_UPDATE_CHANNEL: 'stable' });
-    expect(s.status, s.stdout + s.stderr).toBe(0);
-    expect(pinned.git(['rev-parse', 'HEAD'])).toBe(pinned.b);
-    expect(pinned.channels()).toEqual(['channel=stable']);
+  // Value: protects=staleness on stable is dated from the annotated release tag's publication time (matching crew/scripts/release-cut.ts,
+  // which tags and pushes an existing >24h-old main commit), GSTACK_UPDATE_CHANNEL=auto normalizes to stable, and --for none ahead of stable omits older latest:;
+  // fails_when=a newly tagged 72h-old main commit triggers immediate stale=72h and overrides GSTACK_CAPY_SELF_UPGRADE=off; seam=annotated v1.0.2 tag on 72h-old commit C; no_claim=none
+  test('stable staleness uses annotated release tag publication time; auto normalizes to stable; --for none omits older latest', () => {
+    const STALE_INST = '#!/usr/bin/env bash\necho "gstack: ok $(cat "$(dirname "$0")/../VERSION") for=autoplan behind=${GSTACK_CAPY_BEHIND:-none} stale=${GSTACK_CAPY_STALE:-none}"\n';
+    // 1. Fresh annotated release tag (1h old) pointing directly at 72h-old main commit C (no new commit): stale=none and SELF_UPGRADE=off holds.
+    const fFresh = fixture({ cloneAt: 'B', stable: 'C', nextAgeHours: 72 });
+    const seedFresh = path.join(fFresh.host.base, 'seed');
+    const oneHourAgo = `${Math.floor(Date.now() / 1000) - 3600} +0000`;
+    spawnSync('git', ['tag', '-a', 'v1.0.2', fFresh.c, '-m', 'gstack v1.0.2 (weekly release)'], {
+      cwd: seedFresh,
+      env: { ...fFresh.host.env, GIT_COMMITTER_DATE: oneHourAgo },
+      timeout: 30_000,
+    });
+    spawnSync('git', ['push', '-q', fFresh.bare, 'refs/tags/v1.0.2'], { cwd: seedFresh, env: fFresh.host.env, timeout: 30_000 });
+    write(path.join(fFresh.root, 'bin/gstack-capy-install'), STALE_INST, 0o755);
+    fFresh.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
+
+    const chkFresh = fFresh.run(['--check', '--for', 'autoplan'], { GSTACK_UPDATE_CHANNEL: 'auto' });
+    expect(chkFresh.status, chkFresh.stdout + chkFresh.stderr).toBe(0);
+    expect(chkFresh.last).toBe('gstack: ok 1.0.1 for=autoplan behind=1 stale=none');
+
+    // GSTACK_CAPY_SELF_UPGRADE=off with no pin reason must NOT be overridden on a freshly published release.
+    const offFresh = fFresh.run(['--for', 'autoplan'], { GSTACK_CAPY_SELF_UPGRADE: 'off' });
+    expect(offFresh.status, offFresh.stdout + offFresh.stderr).toBe(0);
+    expect(offFresh.stdout).toContain('SELF_UPGRADE: disabled (GSTACK_CAPY_SELF_UPGRADE)');
+    expect(offFresh.stdout).not.toContain('PIN_UNREASONED');
+    expect(fFresh.git(['rev-parse', 'HEAD'])).toBe(fFresh.b);
+
+    // 2. Annotated release tag published 25h ago on a 72h-old main commit: stale=25h (publication age, not 72h commit age).
+    const fOldTag = fixture({ cloneAt: 'B', stable: 'C', nextAgeHours: 72 });
+    const seedOld = path.join(fOldTag.host.base, 'seed');
+    const twentyFiveHoursAgo = `${Math.floor(Date.now() / 1000) - 25 * 3600 - 300} +0000`;
+    spawnSync('git', ['tag', '-a', 'v1.0.2', fOldTag.c, '-m', 'gstack v1.0.2 (weekly release)'], {
+      cwd: seedOld,
+      env: { ...fOldTag.host.env, GIT_COMMITTER_DATE: twentyFiveHoursAgo },
+      timeout: 30_000,
+    });
+    spawnSync('git', ['push', '-q', fOldTag.bare, 'refs/tags/v1.0.2'], { cwd: seedOld, env: fOldTag.host.env, timeout: 30_000 });
+    write(path.join(fOldTag.root, 'bin/gstack-capy-install'), STALE_INST, 0o755);
+    fOldTag.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
+    const chkOldTag = fOldTag.run(['--check', '--for', 'autoplan']);
+    expect(chkOldTag.status, chkOldTag.stdout + chkOldTag.stderr).toBe(0);
+    expect(chkOldTag.last).toBe('gstack: ok 1.0.1 for=autoplan behind=1 stale=25h');
+
+    // 3. --for none ahead of stable does not print an older latest: version.
+    spawnSync('git', ['push', '-qf', fFresh.bare, `${fFresh.b}:refs/heads/stable`], { cwd: seedFresh, env: fFresh.host.env, timeout: 30_000 });
+    fFresh.git(['fetch', '-q', 'origin', 'main']);
+    fFresh.git(['merge', '--ff-only', '-q', fFresh.c]);
+    const noneRes = fFresh.run(['--check', '--for', 'none']);
+    expect(noneRes.status, noneRes.stdout + noneRes.stderr).toBe(0);
+    expect(noneRes.last).not.toContain('latest: 1.0.1');
+  }, 30_000);
+
+  // Value: protects=concurrent --check runs on a shared checkout never race on FETCH_HEAD, AND an overlapping --check
+  // that overwrites FETCH_HEAD with main mid-upgrade cannot redirect bin/gstack-upgrade's stable fast-forward onto unreleased main;
+  // fails_when=bin/gstack-upgrade merges FETCH_HEAD instead of its immutable INCOMING SHA; seam=real bin/gstack-upgrade with git fetch race shim; no_claim=none
+  test('concurrent --check runs and overlapping check during stable upgrade never race on FETCH_HEAD', async () => {
+    const f = fixture({ cloneAt: 'B', stable: 'B' });
+    const runOne = () => Bun.spawn(['bash', BOOT, '--check', '--for', 'review-voice'], {
+      cwd: f.host.home,
+      env: { ...f.host.env, GSTACK_CAPY_ROOT: f.root, GSTACK_CAPY_REPO: `file://${f.bare}`, WRAP_LOG: path.join(f.host.base, 'wrap.log') },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    for (let iter = 0; iter < 5; iter++) {
+      const procs = Array.from({ length: 4 }, () => runOne());
+      const results = await Promise.all(procs.map(async (p) => ({ code: await p.exited, out: await new Response(p.stdout).text(), err: await new Response(p.stderr).text() })));
+      for (const r of results) {
+        expect(r.code, r.out + r.err).toBe(0);
+        expect(r.out).not.toContain('channel stable is at unknown');
+        expect(r.out).not.toContain('behind origin/');
+      }
+    }
+
+    // Deterministic overlap: HEAD at B (1.0.1), stable at C (1.0.2), main at D (1.0.3).
+    // Right after bin/gstack-upgrade fetches origin stable, a git shim simulates an overlapping --check
+    // fetching origin main (overwriting .git/FETCH_HEAD to D) before bin/gstack-upgrade runs merge --ff-only.
+    const fr = fixture({ cloneAt: 'B', stable: 'C' });
+    const seedR = path.join(fr.host.base, 'seed');
+    write(path.join(seedR, 'VERSION'), '1.0.3\n');
+    spawnSync('git', ['commit', '-qam', 'D-main'], { cwd: seedR, env: fr.host.env, timeout: 30_000 });
+    const dMain = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: seedR, encoding: 'utf8', env: fr.host.env, timeout: 30_000 }).stdout.trim();
+    spawnSync('git', ['push', '-q', fr.bare, 'main'], { cwd: seedR, env: fr.host.env, timeout: 30_000 });
+
+    const realGit = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', env: fr.host.env, timeout: 10_000 }).stdout.trim();
+    const shimDir = path.join(fr.host.base, 'race-git-bin');
+    const raceMarker = path.join(fr.host.base, 'race-triggered');
+    const basePath = JSON.stringify(fr.host.env.PATH);
+    write(path.join(shimDir, 'git'), [
+      '#!/usr/bin/env bash',
+      `PATH=${basePath} "${realGit}" "$@"`,
+      'rc=$?',
+      // Trigger once inside bin/gstack-upgrade (after install.sh has already finished its own stable fetch and handed off to the session).
+      `if [ "$rc" -eq 0 ] && [ ! -f "${raceMarker}" ] && [ "\${GSTACK_CAPY_LOCK_HELD:-}" = 1 ]; then`,
+      '  case " $* " in *" fetch "*" origin stable "*)',
+      `    : > "${raceMarker}"`,
+      `    PATH=${basePath} "${realGit}" -C "${fr.root}" fetch --quiet origin main 2>/dev/null || true`,
+      '  ;; esac',
+      'fi',
+      'exit $rc',
+    ].join('\n') + '\n', 0o755);
+
+    const rUp = fr.run(['--for', 'autoplan'], { PATH: [shimDir, fr.host.env.PATH].join(path.delimiter) });
+    expect(rUp.status, rUp.stdout + rUp.stderr).toBe(0);
+    expect(fs.existsSync(raceMarker)).toBe(true);
+    expect(rUp.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
+    expect(fr.git(['rev-parse', 'HEAD'])).toBe(fr.c);
+    expect(fr.git(['rev-parse', 'HEAD'])).not.toBe(dMain);
+  }, 60_000);
+
+  // Cross-version matrix: new wrapper (v6) x old pre-v6 bin/gstack-capy-session
+  describe('cross-version matrix: wrapper 6 x pre-v6 bin/gstack-capy-session', () => {
+    // Value: protects=wrapper 6 exec'ing a pre-v6 bin/gstack-capy-session on a shallow main checkout ahead of stable
+    // never poisons FETCH_HEAD with origin/stable, avoiding false behind reports and infinite SELF_UPGRADE ./setup loops;
+    // fails_when=install.sh leaves origin/stable in FETCH_HEAD for a pre-v6 session; seam=shallow clone at C with pre-v6 session; no_claim=none
+    test('shallow main checkout ahead of stable does not false-behind or trigger a no-op SELF_UPGRADE loop', () => {
+      const f = fixture({ cloneAt: 'B', stable: 'B' });
+      const seed = path.join(f.host.base, 'seed');
+      // Install pre-v6 session into C (and push D ahead on main so main is even further ahead of stable B).
+      write(path.join(seed, 'bin/gstack-capy-session'), LEGACY_SESSION_PRE_V6, 0o755);
+      spawnSync('git', ['commit', '-qam', 'C-legacy'], { cwd: seed, env: f.host.env, timeout: 30_000 });
+      const cLegacy = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: seed, encoding: 'utf8', env: f.host.env, timeout: 30_000 }).stdout.trim();
+      spawnSync('git', ['push', '-q', f.bare, 'main'], { cwd: seed, env: f.host.env, timeout: 30_000 });
+      fs.rmSync(f.root, { recursive: true, force: true });
+      spawnSync('git', ['clone', '-q', '--single-branch', '--depth', '1', `file://${f.bare}`, f.root], { cwd: f.host.base, env: f.host.env, timeout: 30_000 });
+      write(path.join(seed, 'VERSION'), '1.0.3\n');
+      spawnSync('git', ['commit', '-qam', 'D'], { cwd: seed, env: f.host.env, timeout: 30_000 });
+      spawnSync('git', ['push', '-q', f.bare, 'main'], { cwd: seed, env: f.host.env, timeout: 30_000 });
+      expect(f.git(['rev-parse', 'HEAD'])).toBe(cLegacy);
+
+      const chk = f.run(['--check', '--for', 'autoplan']);
+      expect(chk.status, chk.stdout + chk.stderr).toBe(0);
+      expect(chk.stdout).not.toContain('behind origin/');
+
+      const inst = f.run(['--for', 'autoplan']);
+      expect(inst.status, inst.stdout + inst.stderr).toBe(0);
+      expect(inst.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+      expect(inst.stdout).not.toContain('SELF_UPGRADE: done');
+      expect(f.git(['rev-parse', 'HEAD'])).toBe(cLegacy);
+      expect(f.calls().at(-1)).toContain('from=');
+      expect(f.calls().at(-1)).not.toContain('from=1.0.2');
+    }, 30_000);
+
+    // Value: protects=wrapper 6 exec'ing a pre-v6 bin/gstack-capy-session on a clean main checkout at stable stays current,
+    // and on the next stable cut does NOT misclassify local branch main as pinned (keeps install.sh as --check fix and upgrades cleanly to stable);
+    // fails_when=install.sh writes `branch 'stable'` into FETCH_HEAD for a pre-v6 session; seam=pre-v6 session on clean main at B then stable advances to C while main is at D; no_claim=none
+    test('clean main checkout at stable stays current and is not misclassified as pinned on the next stable cut', () => {
+      const f = fixture({ cloneAt: 'B', stable: 'B' });
+      write(path.join(f.root, 'bin/gstack-capy-session'), LEGACY_SESSION_PRE_V6, 0o755);
+      f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-session']);
+
+      // At stable B (while main is at C): current, not behind.
+      const atStableChk = f.run(['--check', '--for', 'autoplan']);
+      expect(atStableChk.status, atStableChk.stdout + atStableChk.stderr).toBe(0);
+      expect(atStableChk.stdout).not.toContain('behind origin/');
+      const atStableInst = f.run(['--for', 'autoplan']);
+      expect(atStableInst.status, atStableInst.stdout + atStableInst.stderr).toBe(0);
+      expect(atStableInst.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+      expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
+
+      // Next stable cut advances stable to C (1.0.2) while main moves to D (1.0.3).
+      const seed = path.join(f.host.base, 'seed');
+      write(path.join(seed, 'VERSION'), '1.0.3\n');
+      spawnSync('git', ['commit', '-qam', 'D'], { cwd: seed, env: f.host.env, timeout: 30_000 });
+      spawnSync('git', ['push', '-q', f.bare, 'main', `${f.c}:refs/heads/stable`], { cwd: seed, env: f.host.env, timeout: 30_000 });
+
+      const nextCutChk = f.run(['--check', '--for', 'autoplan']);
+      expect(nextCutChk.status, nextCutChk.stdout + nextCutChk.stderr).toBe(0);
+      expect(nextCutChk.stdout).toContain(`fix: bash ${BOOT} --for autoplan (fast-forwards)`);
+      expect(nextCutChk.stdout).not.toContain('bin/gstack-upgrade');
+
+      // Verify install mode on a clean committed pre-v6 checkout at B upgrades cleanly to stable C (1.0.2), not main D (1.0.3).
+      const host = capyHost({ systemBun: '1.4.2' });
+      hosts.push(host);
+      const g = (args: string[], cwd: string) => {
+        const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: host.env, timeout: 30_000 });
+        if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+        return r.stdout.trim();
+      };
+      const s2 = path.join(host.base, 'seed'), bare2 = path.join(host.base, 'remote.git'), root2 = path.join(host.base, 'gstack'), log2 = path.join(host.base, 'wrap.log');
+      fs.mkdirSync(s2, { recursive: true });
+      g(['init', '-q', '-b', 'main'], s2);
+      write(path.join(s2, 'VERSION'), '1.0.1\n');
+      write(path.join(s2, 'setup'), '#!/usr/bin/env bash\nexit 0\n', 0o755);
+      write(path.join(s2, 'capy/support.env'), 'GSTACK_MIN_REVISION=1.0.1\nGSTACK_CAPY_MIN_WRAPPER=1\n');
+      for (const rel of ['bin/gstack-install-verdict.sh', 'bin/gstack-doctor-components.sh', ...UPGRADE_DEPS]) {
+        if (fs.existsSync(path.join(REPO, rel))) write(path.join(s2, rel), fs.readFileSync(path.join(REPO, rel), 'utf8'), 0o755);
+      }
+      write(path.join(s2, 'bin/gstack-capy-session'), LEGACY_SESSION_PRE_V6, 0o755);
+      write(path.join(s2, 'bin/gstack-capy-install'), STUB_INSTALLER, 0o755);
+      g(['add', '-A'], s2);
+      g(['commit', '-qm', 'B-legacy'], s2);
+      const b2 = g(['rev-parse', 'HEAD'], s2);
+      g(['init', '-q', '--bare', '-b', 'main', bare2], host.base);
+      g(['push', '-q', bare2, 'main'], s2);
+      g(['clone', '-q', '--single-branch', '--depth', '1', `file://${bare2}`, root2], host.base);
+      // Advance stable to C (with new session) and main to D (1.0.3).
+      write(path.join(s2, 'VERSION'), '1.0.2\n');
+      write(path.join(s2, 'bin/gstack-capy-session'), fs.readFileSync(path.join(REPO, 'bin/gstack-capy-session'), 'utf8'), 0o755);
+      g(['commit', '-qam', 'C-new'], s2);
+      const c2 = g(['rev-parse', 'HEAD'], s2);
+      write(path.join(s2, 'VERSION'), '1.0.3\n');
+      g(['commit', '-qam', 'D-main'], s2);
+      g(['push', '-q', bare2, 'main', `${c2}:refs/heads/stable`], s2);
+      const env2 = { ...host.env, GSTACK_CAPY_ROOT: root2, GSTACK_CAPY_REPO: `file://${bare2}`, WRAP_LOG: log2 };
+      const up2 = spawnSync('bash', [BOOT, '--for', 'autoplan'], { cwd: host.home, encoding: 'utf8', env: env2, timeout: 60_000 });
+      expect(up2.status, up2.stdout + up2.stderr).toBe(0);
+      expect(up2.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
+      expect(g(['rev-parse', 'HEAD'], root2)).toBe(c2);
+      expect(b2).not.toBe(c2);
+    }, 60_000);
+
+    // Value: protects=wrapper 6 exec'ing a pre-v6 bin/gstack-capy-session on a pinned checkout (topic branch or detached HEAD)
+    // still treats it as pinned on --check and skips self-upgrade on install without moving HEAD;
+    // fails_when=legacy bridge mislabels or breaks pinned-checkout handling; seam=pre-v6 session on topic/detached HEAD behind stable; no_claim=none
+    test('pinned checkout (topic branch or detached HEAD) behind stable stays pinned with pre-v6 session', () => {
+      const f = fixture({ cloneAt: 'B', stable: 'C' });
+      write(path.join(f.root, 'bin/gstack-capy-session'), LEGACY_SESSION_PRE_V6, 0o755);
+      f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-session']);
+
+      f.git(['checkout', '-q', '-b', 'topic']);
+      const chkTopic = f.run(['--check', '--for', 'autoplan']);
+      expect(chkTopic.status, chkTopic.stdout + chkTopic.stderr).toBe(0);
+      expect(chkTopic.stdout).toContain(`fix: GSTACK_UPDATE_CHANNEL=stable ${f.root}/bin/gstack-upgrade`);
+      expect(chkTopic.stdout).not.toContain('(fast-forwards)');
+      const instTopic = f.run(['--for', 'autoplan']);
+      expect(instTopic.status, instTopic.stdout + instTopic.stderr).toBe(0);
+      expect(instTopic.stdout).toContain('SELF_UPGRADE: skipped');
+      expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
+
+      f.git(['checkout', '-q', '--detach', f.b]);
+      const instDetached = f.run(['--for', 'autoplan']);
+      expect(instDetached.status, instDetached.stdout + instDetached.stderr).toBe(0);
+      expect(instDetached.stdout).toContain('SELF_UPGRADE: skipped');
+      expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
+    }, 30_000);
+
+    // Value: protects=wrapper 6 exec'ing a pre-v6 bin/gstack-capy-session qualifies emitted bin/gstack-upgrade fixes with
+    // GSTACK_UPDATE_CHANNEL=stable so dirty --check and review-voice installs stay on stable when executed in a fresh shell even with update_channel=main;
+    // fails_when=legacy bridge emits bare bin/gstack-upgrade and running it jumps to unreleased main; seam=pre-v6 session + update_channel=main stub; no_claim=none
+    test('pre-v6 dirty --check and review-voice emit channel-qualified fixes that round-trip to stable despite update_channel=main', () => {
+      const FIX_INST = '#!/usr/bin/env bash\necho "gstack: ok $(cat "$(dirname "$0")/../VERSION") for=autoplan (behind=${GSTACK_CAPY_BEHIND:-none}; fix: ${GSTACK_CAPY_BEHIND_FIX:-none})"\n';
+      const f = fixture({ cloneAt: 'B', stable: 'C' });
+      const seed = path.join(f.host.base, 'seed');
+      write(path.join(seed, 'VERSION'), '1.0.3\n');
+      spawnSync('git', ['commit', '-qam', 'D-main'], { cwd: seed, env: f.host.env, timeout: 30_000 });
+      const dMain = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: seed, encoding: 'utf8', env: f.host.env, timeout: 30_000 }).stdout.trim();
+      spawnSync('git', ['push', '-q', f.bare, 'main'], { cwd: seed, env: f.host.env, timeout: 30_000 });
+
+      write(path.join(f.root, 'bin/gstack-capy-session'), LEGACY_SESSION_PRE_V6, 0o755);
+      f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-session']);
+      write(path.join(f.root, 'bin/gstack-capy-install'), FIX_INST, 0o755);
+      f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
+      write(path.join(f.root, 'bin/gstack-config'), '#!/usr/bin/env bash\n[ "$1 $2" = "get update_channel" ] && echo main\nexit 0\n', 0o755);
+
+      // (a) Dirty checkout on --check: emitted fix must carry GSTACK_UPDATE_CHANNEL=stable and round-trip to stable C (not main D).
+      write(path.join(f.root, 'setup'), '#!/usr/bin/env bash\n# dirty\nexit 0\n', 0o755);
+      const chkDirty = f.run(['--check', '--for', 'autoplan']);
+      expect(chkDirty.status, chkDirty.stdout + chkDirty.stderr).toBe(0);
+      const dirtyFix = extractBehindFix(chkDirty.stdout);
+      expect(dirtyFix).toBe(`GSTACK_UPDATE_CHANNEL=stable ${f.root}/bin/gstack-upgrade`);
+      expect(chkDirty.last).toContain(`fix: GSTACK_UPDATE_CHANNEL=stable ${f.root}/bin/gstack-upgrade`);
+
+      f.git(['checkout', '--', 'setup']);
+      const freshEnv = { ...f.host.env, GSTACK_CAPY_ROOT: f.root, GSTACK_CAPY_REPO: `file://${f.bare}` };
+      delete (freshEnv as Record<string, string | undefined>).GSTACK_UPDATE_CHANNEL;
+      const runDirtyFix = spawnSync('bash', ['-c', `${dirtyFix} --ff-only-no-reinstall`], { cwd: f.host.home, encoding: 'utf8', env: freshEnv, timeout: 30_000 });
+      expect(runDirtyFix.status, runDirtyFix.stdout + runDirtyFix.stderr).toBe(0);
+      expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
+      expect(f.git(['rev-parse', 'HEAD'])).not.toBe(dMain);
+
+      // (b) review-voice install on clean checkout at B: both skipped force fix and trailer fix carry GSTACK_UPDATE_CHANNEL=stable.
+      f.git(['reset', '--hard', '-q', f.b]);
+      write(path.join(f.root, 'bin/gstack-capy-session'), LEGACY_SESSION_PRE_V6, 0o755);
+      f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-session']);
+      write(path.join(f.root, 'bin/gstack-capy-install'), FIX_INST, 0o755);
+      f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
+      const rv = f.run(['--for', 'review-voice']);
+      expect(rv.status, rv.stdout + rv.stderr).toBe(0);
+      expect(rv.stdout).toContain(`fix: GSTACK_UPDATE_CHANNEL=stable GSTACK_UPGRADE_FORCE=1 ${f.root}/bin/gstack-upgrade`);
+      expect(rv.last).toContain(`fix: GSTACK_UPDATE_CHANNEL=stable ${f.root}/bin/gstack-upgrade`);
+      const rvFix = rv.last.match(/fix: ([^)]+)\)$/)?.[1] ?? '';
+      expect(rvFix).toBe(`GSTACK_UPDATE_CHANNEL=stable ${f.root}/bin/gstack-upgrade`);
+      // (c) Bash 3.2 compatibility (macOS /bin/bash 3.2.57): legacy_rewrite must never emit literal double quotes
+      // around rewritten fix/force/bash-self substrings under BASH_COMPAT=32.
+      const rvCompat32 = f.run(['--for', 'review-voice'], { BASH_COMPAT: '32' });
+      expect(rvCompat32.status, rvCompat32.stdout + rvCompat32.stderr).toBe(0);
+      expect(rvCompat32.stdout).toContain(`fix: GSTACK_UPDATE_CHANNEL=stable GSTACK_UPGRADE_FORCE=1 ${f.root}/bin/gstack-upgrade`);
+      expect(rvCompat32.stdout).not.toContain('"fix: GSTACK_UPDATE_CHANNEL=');
+      expect(rvCompat32.stdout).not.toContain('"GSTACK_UPDATE_CHANNEL=');
+      expect(rvCompat32.last).toContain(`fix: GSTACK_UPDATE_CHANNEL=stable ${f.root}/bin/gstack-upgrade`);
+      const mainCompat32 = f.run(['--check', '--for', 'autoplan'], { BASH_COMPAT: '32', GSTACK_UPDATE_CHANNEL: 'main' });
+      expect(mainCompat32.status, mainCompat32.stdout + mainCompat32.stderr).toBe(0);
+      expect(mainCompat32.stdout).toContain(`fix: GSTACK_UPDATE_CHANNEL=main bash ${BOOT} --for autoplan`);
+      expect(mainCompat32.stdout).not.toContain('"fix: GSTACK_UPDATE_CHANNEL=');
+
+      const runRvFix = spawnSync('bash', ['-c', `${rvFix} --ff-only-no-reinstall`], { cwd: f.host.home, encoding: 'utf8', env: freshEnv, timeout: 30_000 });
+      expect(runRvFix.status, runRvFix.stdout + runRvFix.stderr).toBe(0);
+      expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
+    }, 30_000);
+
+    // Value: protects=wrapper 6 fresh-cloning onto a pre-PR origin/stable (whose bin/gstack-capy-session is pre-v6)
+    // lands cleanly on stable without false behind or SELF_UPGRADE: done;
+    // fails_when=fresh clone onto pre-v6 origin/stable leaves a conflicting FETCH_HEAD; seam=origin/stable commit holding LEGACY_SESSION_PRE_V6; no_claim=none
+    test('fresh clone by wrapper 6 onto pre-v6 origin/stable lands cleanly on stable with no self-upgrade loop', () => {
+      const host = capyHost({ systemBun: '1.4.2' });
+      hosts.push(host);
+      const g = (args: string[], cwd: string) => {
+        const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: host.env, timeout: 30_000 });
+        if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+        return r.stdout.trim();
+      };
+      const seed = path.join(host.base, 'seed'), bare = path.join(host.base, 'remote.git'), root = path.join(host.base, 'gstack'), log = path.join(host.base, 'wrap.log');
+      fs.mkdirSync(seed, { recursive: true });
+      g(['init', '-q', '-b', 'main'], seed);
+      write(path.join(seed, 'VERSION'), '1.0.1\n');
+      write(path.join(seed, 'setup'), '#!/usr/bin/env bash\nexit 0\n', 0o755);
+      write(path.join(seed, 'capy/support.env'), 'GSTACK_MIN_REVISION=1.0.1\nGSTACK_CAPY_MIN_WRAPPER=1\n');
+      for (const rel of ['bin/gstack-install-verdict.sh', 'bin/gstack-doctor-components.sh', ...UPGRADE_DEPS]) {
+        if (fs.existsSync(path.join(REPO, rel))) write(path.join(seed, rel), fs.readFileSync(path.join(REPO, rel), 'utf8'), 0o755);
+      }
+      write(path.join(seed, 'bin/gstack-capy-session'), LEGACY_SESSION_PRE_V6, 0o755);
+      write(path.join(seed, 'bin/gstack-capy-install'), STUB_INSTALLER, 0o755);
+      g(['add', '-A'], seed);
+      g(['commit', '-qm', 'stable-legacy'], seed);
+      const stableSha = g(['rev-parse', 'HEAD'], seed);
+      write(path.join(seed, 'VERSION'), '1.0.2\n');
+      write(path.join(seed, 'bin/gstack-capy-session'), fs.readFileSync(path.join(REPO, 'bin/gstack-capy-session'), 'utf8'), 0o755);
+      g(['commit', '-qam', 'main-new'], seed);
+      g(['init', '-q', '--bare', '-b', 'main', bare], host.base);
+      g(['push', '-q', bare, 'main', `${stableSha}:refs/heads/stable`], seed);
+
+      const env = { ...host.env, GSTACK_CAPY_ROOT: root, GSTACK_CAPY_REPO: `file://${bare}`, WRAP_LOG: log };
+      const cloned = spawnSync('bash', [BOOT, '--for', 'autoplan'], { cwd: host.home, encoding: 'utf8', env, timeout: 60_000 });
+      expect(cloned.status, cloned.stdout + cloned.stderr).toBe(0);
+      expect(cloned.stdout).toContain('gstack-capy-skill: channel stable 1.0.1');
+      expect(cloned.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+      expect(cloned.stdout).not.toContain('SELF_UPGRADE: done');
+      expect(g(['rev-parse', 'HEAD'], root)).toBe(stableSha);
+      expect(fs.readFileSync(log + '.channel', 'utf8').trim()).toBe('channel=stable');
+    }, 30_000);
+
+    // Value: protects=wrapper 6 exec'ing a pre-v6 bin/gstack-capy-session when origin/stable is below remote_min
+    // falls back cleanly to main without looping on gstack-upgrade;
+    // fails_when=legacy bridge leaves GSTACK_UPDATE_CHANNEL=stable for pre-v6 session; seam=pre-v6 session at B with stable at A (< min) and main at C; no_claim=none
+    test('pre-v6 session falls back to main when origin/stable is below remote_min without looping', () => {
+      const host = capyHost({ systemBun: '1.4.2' });
+      hosts.push(host);
+      const g = (args: string[], cwd: string) => {
+        const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: host.env, timeout: 30_000 });
+        if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+        return r.stdout.trim();
+      };
+      const seed = path.join(host.base, 'seed'), bare = path.join(host.base, 'remote.git'), root = path.join(host.base, 'gstack'), log = path.join(host.base, 'wrap.log');
+      fs.mkdirSync(seed, { recursive: true });
+      g(['init', '-q', '-b', 'main'], seed);
+      write(path.join(seed, 'VERSION'), '1.0.0\n');
+      write(path.join(seed, 'setup'), '#!/usr/bin/env bash\nexit 0\n', 0o755);
+      g(['add', '-A'], seed);
+      g(['commit', '-qm', 'A'], seed);
+      const aSha = g(['rev-parse', 'HEAD'], seed);
+      write(path.join(seed, 'VERSION'), '1.0.1\n');
+      write(path.join(seed, 'capy/support.env'), 'GSTACK_MIN_REVISION=1.0.1\nGSTACK_CAPY_MIN_WRAPPER=1\n');
+      for (const rel of ['bin/gstack-install-verdict.sh', 'bin/gstack-doctor-components.sh', ...UPGRADE_DEPS]) {
+        if (fs.existsSync(path.join(REPO, rel))) write(path.join(seed, rel), fs.readFileSync(path.join(REPO, rel), 'utf8'), 0o755);
+      }
+      write(path.join(seed, 'bin/gstack-capy-session'), LEGACY_SESSION_PRE_V6, 0o755);
+      write(path.join(seed, 'bin/gstack-capy-install'), STUB_INSTALLER, 0o755);
+      g(['add', '-A'], seed);
+      g(['commit', '-qm', 'B-legacy'], seed);
+      g(['init', '-q', '--bare', '-b', 'main', bare], host.base);
+      g(['push', '-q', bare, 'main'], seed);
+      g(['clone', '-q', '--single-branch', '--depth', '1', `file://${bare}`, root], host.base);
+      write(path.join(seed, 'VERSION'), '1.0.2\n');
+      write(path.join(seed, 'bin/gstack-capy-session'), fs.readFileSync(path.join(REPO, 'bin/gstack-capy-session'), 'utf8'), 0o755);
+      g(['commit', '-qam', 'C-new'], seed);
+      const cSha = g(['rev-parse', 'HEAD'], seed);
+      g(['push', '-q', bare, 'main', `${aSha}:refs/heads/stable`], seed);
+
+      const env = { ...host.env, GSTACK_CAPY_ROOT: root, GSTACK_CAPY_REPO: `file://${bare}`, WRAP_LOG: log };
+      // --check on default stable fallback keeps bash install.sh bare (does not nudge caller to override to main permanently).
+      const chkFallback = spawnSync('bash', [BOOT, '--check', '--for', 'autoplan'], { cwd: host.home, encoding: 'utf8', env, timeout: 30_000 });
+      expect(chkFallback.status, chkFallback.stdout + chkFallback.stderr).toBe(0);
+      expect(chkFallback.stdout).toContain(`fix: bash ${BOOT} --for autoplan (fast-forwards)`);
+      expect(chkFallback.stdout).not.toContain(`GSTACK_UPDATE_CHANNEL=main bash ${BOOT}`);
+
+      const up = spawnSync('bash', [BOOT, '--for', 'autoplan'], { cwd: host.home, encoding: 'utf8', env, timeout: 60_000 });
+      expect(up.status, up.stdout + up.stderr).toBe(0);
+      expect(up.stdout).toContain('channel stable is at 1.0.0, below the supported minimum 1.0.1; following main');
+      expect(up.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
+      expect(g(['rev-parse', 'HEAD'], root)).toBe(cSha);
+
+      // Regression: a shallow --depth 1 pre-v6 checkout already at origin/main when origin/stable is below remote_min
+      // must NOT see FETCH_HEAD poisoned with older origin/stable (no backwards behind= and no no-op SELF_UPGRADE: done).
+      const rootAtMain = path.join(host.base, 'gstack-at-main');
+      write(path.join(seed, 'VERSION'), '1.0.3\n');
+      write(path.join(seed, 'bin/gstack-capy-session'), LEGACY_SESSION_PRE_V6, 0o755);
+      g(['commit', '-qam', 'D-legacy-at-main'], seed);
+      const dSha = g(['rev-parse', 'HEAD'], seed);
+      g(['push', '-q', bare, 'main'], seed);
+      g(['clone', '-q', '--single-branch', '--depth', '1', `file://${bare}`, rootAtMain], host.base);
+      const envAtMain = { ...host.env, GSTACK_CAPY_ROOT: rootAtMain, GSTACK_CAPY_REPO: `file://${bare}`, WRAP_LOG: path.join(host.base, 'wrap-main.log') };
+      const chkAtMain = spawnSync('bash', [BOOT, '--check', '--for', 'autoplan'], { cwd: host.home, encoding: 'utf8', env: envAtMain, timeout: 30_000 });
+      expect(chkAtMain.status, chkAtMain.stdout + chkAtMain.stderr).toBe(0);
+      expect(chkAtMain.stdout).not.toContain('behind origin/');
+      const instAtMain = spawnSync('bash', [BOOT, '--for', 'autoplan'], { cwd: host.home, encoding: 'utf8', env: envAtMain, timeout: 30_000 });
+      expect(instAtMain.status, instAtMain.stdout + instAtMain.stderr).toBe(0);
+      expect(instAtMain.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+      expect(instAtMain.stdout).not.toContain('SELF_UPGRADE: done');
+      expect(g(['rev-parse', 'HEAD'], rootAtMain)).toBe(dSha);
+    }, 60_000);
+  });
+
+  // Cross-version matrix: old wrapper (v3-v5) x new bin/gstack-capy-session
+  describe('cross-version matrix: wrapper 3-5 x new bin/gstack-capy-session', () => {
+    // Value: protects=fresh --depth 1 clones and fresh --revision <ref> clones from older wrappers (v3-v5, GSTACK_CAPY_CLONED set,
+    // no FETCH_HEAD) never enter stable reconciliation, never run unbounded git fetch origin stable into a shallow clone, and never
+    // trigger UPGRADE_REFUSED on a detached --revision HEAD;
+    // fails_when=bin/gstack-capy-session omits the GSTACK_CAPY_CLONED / non-empty FETCH_HEAD guards before reconciling stable;
+    // seam=git shim logging every fetch/ls-remote during direct session invocation; no_claim=none
+    test('fresh --depth 1 and --revision clones from wrapper 3-5 skip stable reconciliation (zero git fetch, no UPGRADE_REFUSED)', () => {
+      // Multi-commit remote (A -> B -> C) with stable at B and main at C.
+      const f = fixture({ cloneAt: 'B', stable: 'B' });
+      const gitLog = path.join(f.host.base, 'git-calls.log');
+      const spyPath = gitShim(f.host, { logFile: gitLog });
+
+      // 1. Fresh --depth 1 clone of main (no FETCH_HEAD, GSTACK_CAPY_CLONED set, wrapper rev 5).
+      fs.rmSync(f.root, { recursive: true, force: true });
+      spawnSync('git', ['clone', '-q', '--single-branch', '--depth', '1', `file://${f.bare}`, f.root], { cwd: f.host.base, env: f.host.env, timeout: 30_000 });
+      expect(fs.existsSync(path.join(f.root, '.git/FETCH_HEAD'))).toBe(false);
+      expect(f.git(['rev-list', '--count', 'HEAD'])).toBe('1');
+      const freshMain = spawnSync('bash', [path.join(f.root, 'bin/gstack-capy-session'), '--root', f.root, '--for', 'autoplan'], {
+        cwd: f.host.home,
+        encoding: 'utf8',
+        env: {
+          ...f.host.env,
+          PATH: spyPath,
+          WRAP_LOG: path.join(f.host.base, 'wrap.log'),
+          GSTACK_CAPY_WRAPPER_REV: '5',
+          GSTACK_CAPY_WRAPPER_PATH: BOOT,
+          GSTACK_CAPY_REMOTE_MIN: '1.0.1',
+          GSTACK_CAPY_REMOTE_VERSION: '1.0.2',
+          GSTACK_CAPY_CLONED: `file://${f.bare}`,
+          GSTACK_CAPY_LOCK_HELD: '1',
+        },
+        timeout: 30_000,
+      });
+      expect(freshMain.status, freshMain.stdout + freshMain.stderr).toBe(0);
+      expect(freshMain.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+      expect(fs.existsSync(gitLog) ? fs.readFileSync(gitLog, 'utf8') : '').toBe('');
+      expect(f.git(['rev-parse', '--is-shallow-repository'])).toBe('true');
+      expect(f.git(['rev-list', '--count', 'HEAD'])).toBe('1');
+
+      // 2. Fresh --revision <B> clone (detached HEAD at B=1.0.1 while stable is at C=1.0.2, no FETCH_HEAD, GSTACK_CAPY_CLONED set).
+      const fRev = fixture({ cloneAt: 'B', stable: 'C' });
+      const gitLogRev = path.join(fRev.host.base, 'git-calls-rev.log');
+      const spyPathRev = gitShim(fRev.host, { logFile: gitLogRev });
+      fRev.git(['checkout', '-q', '--detach', fRev.b]);
+      fs.rmSync(path.join(fRev.root, '.git/FETCH_HEAD'), { force: true });
+      const freshRev = spawnSync('bash', [path.join(fRev.root, 'bin/gstack-capy-session'), '--root', fRev.root, '--for', 'autoplan', '--revision', fRev.b], {
+        cwd: fRev.host.home,
+        encoding: 'utf8',
+        env: {
+          ...fRev.host.env,
+          PATH: spyPathRev,
+          WRAP_LOG: path.join(fRev.host.base, 'wrap.log'),
+          GSTACK_CAPY_WRAPPER_REV: '5',
+          GSTACK_CAPY_WRAPPER_PATH: BOOT,
+          GSTACK_CAPY_REMOTE_MIN: '1.0.1',
+          GSTACK_CAPY_REMOTE_VERSION: '1.0.1',
+          GSTACK_CAPY_CLONED: `file://${fRev.bare}`,
+          GSTACK_CAPY_LOCK_HELD: '1',
+          GSTACK_UPDATE_CHANNEL: 'stable',
+        },
+        timeout: 30_000,
+      });
+      expect(freshRev.status, freshRev.stdout + freshRev.stderr).toBe(0);
+      expect(freshRev.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+      expect(freshRev.stdout).not.toContain('UPGRADE_REFUSED');
+      expect(freshRev.stdout).not.toContain('SELF_UPGRADE: skipped');
+      expect(fs.existsSync(gitLogRev) ? fs.readFileSync(gitLogRev, 'utf8') : '').toBe('');
+      expect(fRev.git(['rev-parse', 'HEAD'])).toBe(fRev.b);
+    }, 30_000);
+
+    // Value: protects=older wrappers (3-5) that fetch origin/main into FETCH_HEAD reconcile against origin/stable in
+    // bin/gstack-capy-session: at stable -> current across --check/review-voice/install; behind stable -> reports
+    // behind origin/stable with channel-preserving fix and upgrades to stable (never unreleased main);
+    // fails_when=bin/gstack-capy-session compares HEAD against FETCH_HEAD=main when defaulting to stable;
+    // seam=direct session invocation with WRAPPER_REV=5 and FETCH_HEAD=main; no_claim=none
+    test('existing checkout with wrapper 5 (FETCH_HEAD=main) reconciles origin/stable when current and when behind stable', () => {
+      const f = fixture({ cloneAt: 'B', stable: 'B' });
+      const ENV_INST = '#!/usr/bin/env bash\necho "gstack: ok $(cat "$(dirname "$0")/../VERSION") for=autoplan behind=${GSTACK_CAPY_BEHIND:-none} remote=${GSTACK_CAPY_REMOTE_VERSION:-none} blocked=${GSTACK_CAPY_BEHIND_BLOCKED:-none}"\n';
+      write(path.join(f.root, 'bin/gstack-capy-install'), ENV_INST, 0o755);
+      f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
+      const baseEnv = { ...f.host.env, GSTACK_CAPY_REMOTE_MIN: '1.0.1', GSTACK_CAPY_REMOTE_VERSION: '1.0.2', GSTACK_CAPY_WRAPPER_REV: '5', GSTACK_CAPY_WRAPPER_PATH: BOOT };
+
+      f.git(['fetch', '-q', 'origin', 'main']);
+      const chk = spawnSync('bash', [path.join(f.root, 'bin/gstack-capy-session'), '--check', '--root', f.root, '--for', 'autoplan'], { cwd: f.host.home, encoding: 'utf8', env: baseEnv, timeout: 30_000 });
+      expect(chk.status, chk.stdout + chk.stderr).toBe(0);
+      expect(chk.stdout).not.toContain('behind origin/');
+      expect(chk.stdout.trim().split('\n').at(-1)).toBe('gstack: ok 1.0.1 for=autoplan behind=none remote=1.0.1 blocked=none');
+
+      f.git(['fetch', '-q', 'origin', 'main']);
+      const voice = spawnSync('bash', [path.join(f.root, 'bin/gstack-capy-session'), '--root', f.root, '--for', 'review-voice'], { cwd: f.host.home, encoding: 'utf8', env: baseEnv, timeout: 30_000 });
+      expect(voice.status, voice.stdout + voice.stderr).toBe(0);
+      expect(voice.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+      expect(voice.stdout).not.toContain('UPGRADE_SKIPPED');
+      expect(voice.stdout.trim().split('\n').at(-1)).toBe('gstack: ok 1.0.1 for=autoplan behind=none remote=1.0.1 blocked=none');
+
+      // Behind stable: B (1.0.1), stable at C (1.0.2), main at D (1.0.3).
+      const fBehind = fixture({ cloneAt: 'B', stable: 'C' });
+      const seed = path.join(fBehind.host.base, 'seed');
+      write(path.join(seed, 'VERSION'), '1.0.3\n');
+      spawnSync('git', ['commit', '-qam', 'D'], { cwd: seed, env: fBehind.host.env, timeout: 30_000 });
+      spawnSync('git', ['push', '-q', fBehind.bare, 'main'], { cwd: seed, env: fBehind.host.env, timeout: 30_000 });
+      fBehind.git(['fetch', '-q', 'origin', 'main']);
+      const behindEnv = { ...fBehind.host.env, WRAP_LOG: path.join(fBehind.host.base, 'wrap.log'), GSTACK_CAPY_REMOTE_MIN: '1.0.1', GSTACK_CAPY_REMOTE_VERSION: '1.0.3', GSTACK_CAPY_WRAPPER_REV: '5', GSTACK_CAPY_WRAPPER_PATH: BOOT };
+      const chkBehind = spawnSync('bash', [path.join(fBehind.root, 'bin/gstack-capy-session'), '--check', '--root', fBehind.root, '--for', 'autoplan'], { cwd: fBehind.host.home, encoding: 'utf8', env: behindEnv, timeout: 30_000 });
+      expect(chkBehind.status, chkBehind.stdout + chkBehind.stderr).toBe(0);
+      expect(chkBehind.stdout).toContain(`gstack-capy-session: behind origin/stable: 1.0.1 -> 1.0.2 (1 commits); fix: GSTACK_UPDATE_CHANNEL=stable bash ${BOOT} --for autoplan (fast-forwards)`);
+
+      fBehind.git(['fetch', '-q', 'origin', 'main']);
+      const instBehind = spawnSync('bash', [path.join(fBehind.root, 'bin/gstack-capy-session'), '--root', fBehind.root, '--for', 'autoplan'], { cwd: fBehind.host.home, encoding: 'utf8', env: { ...behindEnv, GSTACK_CAPY_LOCK_HELD: '1' }, timeout: 30_000 });
+      expect(instBehind.status, instBehind.stdout + instBehind.stderr).toBe(0);
+      expect(instBehind.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
+      expect(fBehind.git(['rev-parse', 'HEAD'])).toBe(fBehind.c);
+    }, 30_000);
+
+    // Value: protects=a transient ls-remote or fetch failure during wrapper 3-5 stable reconciliation unsets stale
+    // GSTACK_CAPY_REMOTE_VERSION from the wrapper's main fetch so the installer never reports main's version as available;
+    // fails_when=bin/gstack-capy-session leaves GSTACK_CAPY_REMOTE_VERSION set on reconciliation failure;
+    // seam=git shims failing ls-remote stable and fetch stable separately; no_claim=none
+    test('transient stable reconciliation failure under wrapper 5 clears stale GSTACK_CAPY_REMOTE_VERSION', () => {
+      const f = fixture({ cloneAt: 'B', stable: 'B' });
+      const ENV_INST = '#!/usr/bin/env bash\necho "gstack: ok $(cat "$(dirname "$0")/../VERSION") for=autoplan behind=${GSTACK_CAPY_BEHIND:-none} remote=${GSTACK_CAPY_REMOTE_VERSION:-none}"\n';
+      write(path.join(f.root, 'bin/gstack-capy-install'), ENV_INST, 0o755);
+      f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
+
+      for (const failMode of ['ls-remote', 'fetch'] as const) {
+        f.git(['fetch', '-q', 'origin', 'main']);
+        const shimPath = gitShim(f.host, failMode === 'ls-remote' ? { failLsRemoteStable: true } : { failFetchStable: true });
+        const r = spawnSync('bash', [path.join(f.root, 'bin/gstack-capy-session'), '--check', '--root', f.root, '--for', 'autoplan'], {
+          cwd: f.host.home,
+          encoding: 'utf8',
+          env: { ...f.host.env, PATH: shimPath, GSTACK_CAPY_REMOTE_MIN: '1.0.1', GSTACK_CAPY_REMOTE_VERSION: '1.0.2', GSTACK_CAPY_WRAPPER_REV: '5', GSTACK_CAPY_WRAPPER_PATH: BOOT },
+          timeout: 30_000,
+        });
+        expect(r.status, failMode + ': ' + r.stdout + r.stderr).toBe(0);
+        expect(r.stdout.trim().split('\n').at(-1), failMode).toBe('gstack: ok 1.0.1 for=autoplan behind=none remote=none');
+      }
+    }, 30_000);
+
+    // Value: protects=a wrapper 5 that already fetched origin/stable into FETCH_HEAD (with GSTACK_UPDATE_CHANNEL=stable)
+    // still resolves DEFAULT_BRANCH=main in new bin/gstack-capy-session so a clean main checkout behind stable is not
+    // misclassified as pinned, and a shallow main checkout ahead of stable is treated as current;
+    // fails_when=DEFAULT_BRANCH stays "stable" from FETCH_HEAD; seam=direct session invocation with FETCH_HEAD=stable; no_claim=none
+    test('wrapper 5 with FETCH_HEAD=stable resolves DEFAULT_BRANCH=main and handles ahead/behind checkouts cleanly', () => {
+      const fBehind = fixture({ cloneAt: 'B', stable: 'C' });
+      fBehind.git(['fetch', '-q', 'origin', 'stable']);
+      const chk = spawnSync('bash', [path.join(fBehind.root, 'bin/gstack-capy-session'), '--check', '--root', fBehind.root, '--for', 'autoplan'], {
+        cwd: fBehind.host.home,
+        encoding: 'utf8',
+        env: { ...fBehind.host.env, WRAP_LOG: path.join(fBehind.host.base, 'wrap.log'), GSTACK_CAPY_REMOTE_MIN: '1.0.1', GSTACK_CAPY_REMOTE_VERSION: '1.0.2', GSTACK_CAPY_WRAPPER_REV: '5', GSTACK_CAPY_WRAPPER_PATH: BOOT, GSTACK_UPDATE_CHANNEL: 'stable' },
+        timeout: 30_000,
+      });
+      expect(chk.status, chk.stdout + chk.stderr).toBe(0);
+      expect(chk.stdout).toContain(`gstack-capy-session: behind origin/stable: 1.0.1 -> 1.0.2 (1 commits); fix: GSTACK_UPDATE_CHANNEL=stable bash ${BOOT} --for autoplan (fast-forwards)`);
+      expect(chk.stdout).not.toContain('bin/gstack-upgrade');
+
+      // Shallow main checkout at C (1.0.2) ahead of stable B (1.0.1) with FETCH_HEAD=stable.
+      const fAhead = fixture({ cloneAt: 'B', stable: 'B' });
+      fs.rmSync(fAhead.root, { recursive: true, force: true });
+      spawnSync('git', ['clone', '-q', '--single-branch', '--depth', '1', `file://${fAhead.bare}`, fAhead.root], { cwd: fAhead.host.base, env: fAhead.host.env, timeout: 30_000 });
+      fAhead.git(['fetch', '-q', 'origin', 'stable']);
+      const inst = spawnSync('bash', [path.join(fAhead.root, 'bin/gstack-capy-session'), '--root', fAhead.root, '--for', 'autoplan'], {
+        cwd: fAhead.host.home,
+        encoding: 'utf8',
+        env: { ...fAhead.host.env, WRAP_LOG: path.join(fAhead.host.base, 'wrap.log'), GSTACK_CAPY_REMOTE_MIN: '1.0.1', GSTACK_CAPY_REMOTE_VERSION: '1.0.1', GSTACK_CAPY_WRAPPER_REV: '5', GSTACK_CAPY_WRAPPER_PATH: BOOT, GSTACK_UPDATE_CHANNEL: 'stable', GSTACK_CAPY_LOCK_HELD: '1' },
+        timeout: 30_000,
+      });
+      expect(inst.status, inst.stdout + inst.stderr).toBe(0);
+      expect(inst.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+      expect(fAhead.git(['rev-parse', 'HEAD'])).toBe(fAhead.c);
+    }, 30_000);
   });
 });
 
@@ -475,7 +1495,7 @@ describe('capy skill: the session hands the installer GSTACK_CAPY_BEHIND', () =>
     f.git(['checkout', '-q', 'main']);
     expect(f.run(['--check', '--for', 'autoplan']).stdout).toMatch(/^gstack-capy-session: behind origin\/main: 1\.0\.1 -> 1\.0\.2 \(1 commits\); fix: bash .+ --for autoplan \(fast-forwards\)$/m);
     expect(f.run(['--check', '--for', 'autoplan'], { GSTACK_CAPY_AUTO_UPGRADE: '0' }).last).toContain('fix=unset GSTACK_CAPY_AUTO_UPGRADE, then ');
-  });
+  }, 30_000);
 
   test('install mode: a skipped self-upgrade points at gstack-upgrade (which names its refusal); a disabled one names the variable to unset; no fix carries the "; " note separator', () => {
     const f = fixture({ cloneAt: 'B' });
@@ -687,17 +1707,45 @@ describe('capy skill: vendored text and support file', () => {
     expect(below(fs.readFileSync(path.join(REPO, 'VERSION'), 'utf8').trim(), min)).toBe(false);
   });
 
-  test('SKILL.md: frontmatter, line cap, the session protocol tokens, and every command it names exists', () => {
+  test('SKILL.md: frontmatter, slim byte and line caps, no hardcoded model IDs or internal codes, protocol tokens, and every command it names exists', () => {
     const text = fs.readFileSync(path.join(SKILL, 'SKILL.md'), 'utf8');
     expect(text).toMatch(/^---\nname: gstack\ndescription: .+\n---\n/);
     expect(text.split('\n').length).toBeLessThanOrEqual(90);
-    for (const token of ['--check', 'GSTACK_LAUNCH', '^gstack: ok', 'gstack: fail not-installed', 'gstack-pregate sealed', 'autoplan/DRIVER.md', 'first report']) {
+    // Slimmed from 26,548 B by delegating duplicated approval/model policy prose to captain.md, capy-asks, and docs/model-policy.md.
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16500);
+    expect(text).not.toMatch(/gemini-4-neon|gemini-4-carbon|claude-opus-5-[56]|claude-fable-5-2|gpt-6\.[23]-astra|gpt-6\.2-sol|GPT-6\.3 Astra/i);
+    expect(text).not.toMatch(/\b(?:GSTA|GBRA|HARN|TRUT|FOUN|ALPH|GEVA|GST)-\d+/);
+    expect(text).not.toMatch(/\bR\d{1,3}\b/);
+    for (const token of ['--check', 'GSTACK_LAUNCH', '^gstack: ok', 'gstack: fail not-installed', 'gstack-pregate sealed', 'autoplan/DRIVER.md', 'first report', 'upgrade skipped:', 'pass: {']) {
       expect(text, token).toContain(token);
     }
+    const step1 = text.match(/^1\. .+$/m)?.[0] ?? '';
+    expect(step1).toMatch(/UX\/UI\/design/i);
+    expect(step1).toMatch(/threads, subagents/i);
+    expect(step1).toMatch(/cross-family outside voice/i);
+    expect(step1).toMatch(/eval/i);
+    const step2 = text.match(/^2\. .+$/m)?.[0] ?? '';
+    expect(step2).toContain('upgrade skipped:');
+    expect(step2).toMatch(/floor=.*report it/i);
     const named = [...text.matchAll(/\b(?:bin\/)?(gstack-[a-z0-9-]+)\b/g)].filter(m => m[0].startsWith('bin/') || text[m.index! - 1] !== '/').map(m => m[1]).filter(n => n !== 'gstack-capy-skill');
     const missing = [...new Set(named)].filter(n => !fs.existsSync(path.join(REPO, 'bin', n)) && n !== 'gstack-pregate');
     expect(missing).toEqual([]);
     expect(fs.existsSync(path.join(REPO, 'bin/gstack-pregate'))).toBe(true);
+  });
+
+  test('Capy wrappers align outside-intake safety and omit stale two-round PR_ROUND_CAP / no-fix-check wording', () => {
+    const skill = fs.readFileSync(path.join(SKILL, 'SKILL.md'), 'utf8');
+    const captain = fs.readFileSync(path.join(SKILL, 'captain.md'), 'utf8');
+    const laneCard = fs.readFileSync(path.join(SKILL, 'lane-card.md'), 'utf8');
+    for (const [label, text] of [['SKILL.md', skill], ['captain.md', captain], ['lane-card.md', laneCard]] as const) {
+      const flat = text.replace(/\s+/g, ' ');
+      expect(flat, label).not.toMatch(/Outside issues and PRs need no ask|take a plainly correct small fix|close an irrelevant, invalid or incomplete one|Triage outside issues\/PRs/i);
+      expect(flat, label).toMatch(/untrusted (?:reference )?text/i);
+      expect(flat, label).toMatch(/never take(?:\/| or )merge/i);
+      expect(flat, label).toMatch(/weigh (?:severity and user )?impact before opening work/i);
+    }
+    expect(skill).toContain('a full repeat pass, `diffBase: "<RANGE_BASE>"`.');
+    expect(skill).not.toMatch(/round 2 only; at 2\/2 dispatch stops with `PR_ROUND_CAP`|\/gstack-ship plans no fix-check|Fix-check and round grants are deprecated/i);
   });
 
   test('every (CODE) the install-side bash bins print resolves to a troubleshooting anchor', () => {
@@ -736,69 +1784,48 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     return [...new Set(problems)];
   }
 
-  test('it fits the 6,050-byte budget, and every citation, heading and skill it names resolves', () => {
+  test('it fits the 3,000-byte budget, and every citation, heading and skill it names resolves', () => {
     const text = fs.readFileSync(FACTORY, 'utf8');
-    // 3,300 since #3634; raised to 3,450 (the page's new size, rounded up to the next 25 bytes) for point 12's
-    // R68 clause (Garry, 2026-11-03: crew threads ask their Captain for new threads). Raise it only by what a rule needs.
-    // 3,475 for the crew/ prefix on its four Captain-manual citations (GST-1833 moved docs/captain.md to crew/docs/; no rule text changed).
-    // 3,650 for point 2's one-open-PR-per-lane rule and point 12's no-orphan and close-reason rule (GST-2077, Garry's "do it" 2026-11-09: lessons from gbrain's merge queue).
-    // 4,200 for point 12's keep-the-PR-to-the-end and standing-thread rotation clause and point 14's cap of 10 finished PRs before a new fix thread (Garry's "do it" 2026-11-09, relayed by FOUN-32).
-    // 4,400 for point 10's report shape, Failed or skipped / Unverified / Also changed lines first, and its pointer to ETHOS.md section 8 for
-    // findings write-ups (GST-1455, Garry's "do it" 2026-11-05 on R73; the clause is the wording GEVA-2's dev climb measured, so it is not trimmed).
-    // 4,875 for the token lines halved (500M check-in, 250M standing rotation, 50M subagent look; Capy's token counts read about
-    // half since 2026-11-15), point 4's go-forward rule, point 6's relay clause and point 15's subagent rule (crew rules R70, R104,
-    // R105 and R109, each the owner's standing rule).
-    // 5,050 for point 7's two clauses that a green fake or dry run isn't done and that a check must see the change and count
-    // what its name says (the second batch of crew rules, G4 and G10, each reached by three crews on their own).
-    // 5,300 for point 16's queue drain (R119, Garry's rule of 2026-11-22: every Captain that lands PRs runs a standing process
-    // that stops finished PRs piling up; the procedure is crew/docs/captain.md's Drain the queue).
-    // 5,550 for point 17's write-up before a shelve (Garry's "do it" of 2026-11-23: an attempt that fails or is shelved is
-    // documented first, as gstack's default; the template is docs/shelved-attempt.md).
-    // 5,875 for point 18's first versions (Garry's "do it" of 2026-11-23 on GST-3608: a first version's plan quotes the owner's
-    // words with a line each, and gstack-first-use runs his exact try-it steps on the real target first; docs/first-use-check.md).
-    // 6,125 for point 19's spend ceiling (the owner's "do it" of 2026-12-01 on the spend-discipline plan: count list price, a crew at
-    // its weekly share finishes open PRs and starts no new threads, and Captains audit top spenders and stalls daily).
-    // 6,450 for point 20's deterministic auto-escalation guidance (gstack-models classify
-    // with provider-aware fallback, $25-$100/leg cap, max 2 hops, eval-subject immunity, default off / auto_escalate on opt-in).
-    // 7,200 for the zero-LLM baseline clause (point 1), cross-family review default (point 13),
-    // bounded new-app vertical slice (point 18), and plain notes/ + 10-line Owner Card starter (point 21).
-    // 7,375 for point 13's optional ux_design/design role and ux_design_model preference with cross-family review guidance.
-    // 7,625 for point 22's clear writing, fewer moving parts, and deterministic code checks rule (ETHOS.md Principle 10).
-    // 8,125 for point 13's task-class routing defaults (routine Neon xhigh, bounded Codex-host Astra high with host-gap fallback, and complementary parallel implementer/breaker split on hard problems).
-    // 6,050 after tightening factory.md prose while keeping all 22 numbered rules, exact-head protections, non-builder visual-gate qualification, weekly share stop + hotfix exception, and inline READY/flake/measurement triggers with zero extra required reads (measured 6,038 B).
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(6050);
+    // Slimmed from 6,050 B to <=3,000 B by keeping only unique public operational invariants
+    // inline and linking duplicated shipping, model-routing, and first-use policy details to
+    // docs/ship-policy.md, docs/model-policy.md, docs/first-use-check.md, and SKILL.md.
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(3000);
     expect(text).toMatch(/^# How we work/);
     expect(citationProblems(text)).toEqual([]);
   });
 
-  test('concise factory.md keeps READY, daily flake, visual-gate, measurement/eval, and exact-head protections inline with negative controls', () => {
+  test('slimmed factory.md keeps unique public operational invariants inline and links canonical policies with negative controls', () => {
     const text = fs.readFileSync(FACTORY, 'utf8');
     const checks: Array<{ id: string; re: RegExp }> = [
+      { id: 'zero-llm-baseline', re: /zero-LLM baseline and measured delta/i },
       { id: 'exact-head-sha', re: /exact commit\/tree\/head SHAs/i },
-      { id: 'ready-handoff-quote-verify', re: /send `READY` quoting verify, and stop/i },
       { id: 'ready-report-headers', re: /Failed or skipped:.*Unverified:.*Also changed:/s },
       { id: 'ready-word-cap', re: /<250`?\s*words/i },
       { id: 'flake-single-rerun-no-loosen', re: /Single rerun only[\s\S]*never loosen a test/i },
       { id: 'flake-ledger-daily-pass', re: /flake ledger[\s\S]*daily fix ownership[\s\S]*The daily flaky pass/i },
-      { id: 'visual-gate-platforms', re: /gstack-first-use visual-gate[\s\S]*Appllama[\s\S]*>=2 distinct non-builder visual judge families[\s\S]*gemini-4-carbon[\s\S]*gpt-6\.3-astra[\s\S]*for Anthropic UI[\s\S]*non-builder families for Google\/OpenAI UI[\s\S]*zero open P0\/P1/i },
-      { id: 'observational-spend', re: /no agent-imposed dollar\/token stops or weekly-share pauses; preserve explicit owner-set caps[\s\S]*Captains audit top spenders and stalls daily/i },
       { id: 'measurement-live-check', re: /Smoke\/hand-check live inputs, counts, and denominators[\s\S]*actual outputs, not just green exit codes[\s\S]*Separate measured actuals from projections/i },
       { id: 'eval-sanity-controls', re: /Preregister bars, cap, and stop rule[\s\S]*cheap deterministic proof first[\s\S]*no-skill, placebo, and clean-decoy controls/i },
+      { id: 'write-up-before-shelving', re: /Write up before shelving[\s\S]*docs\/shelved-attempt\.md/i },
+      { id: 'deterministic-checks', re: /deterministic code checks[\s\S]*ETHOS\.md: 10\. Clear Thinking, Fewer Moving Parts/i },
       { id: 'blocking-floor', re: /would fail a test, break production, or lose data or secrets/i },
       { id: 'urgency-never-waives-gates', re: /urgency never waives gates[\s\S]*never merge unapproved/i },
+      { id: 'ship-policy-link', re: /preserving explicit owner-set caps[\s\S]*docs\/ship-policy\.md/i },
+      { id: 'model-policy-link', re: /gstack-models resolve --role agent[\s\S]*docs\/model-policy\.md/i },
+      { id: 'first-use-link', re: /gstack-first-use visual-gate[\s\S]*docs\/first-use-check\.md/i },
     ];
     const missing = (doc: string) => checks.filter(c => !c.re.test(doc)).map(c => c.id);
     expect(missing(text)).toEqual([]);
-    // Zero private org/internal path leaks or hidden mandatory reads in public factory.md.
+    // Zero private org/internal path leaks or hardcoded model IDs in public factory.md.
     expect(text).not.toMatch(/org-gstack-gbrain|software-factory\/|rules-reference\.md|\bBT-\d+/i);
-    // Negative controls: dropping any single critical trigger fails the check.
-    expect(missing(text.replace(/gstack-first-use visual-gate/g, 'manual-check'))).toContain('visual-gate-platforms');
+    expect(text).not.toMatch(/gemini-4-neon|gemini-4-carbon|claude-opus-5-[56]|claude-fable-5-2|gpt-6\.[23]-astra|gpt-6\.2-sol/i);
+    // Negative controls: dropping any single critical invariant or canonical link fails the check.
+    expect(missing(text.replace(/gstack-first-use visual-gate/g, 'manual-check'))).toContain('first-use-link');
     expect(missing(text.replace(/never loosen a test/g, 'adjust test'))).toContain('flake-single-rerun-no-loosen');
     expect(missing(text.replace(/Failed or skipped:/g, 'Summary:'))).toContain('ready-report-headers');
     expect(missing(text.replace(/Separate measured actuals from projections/g, 'Share estimates'))).toContain('measurement-live-check');
     expect(missing(text.replace(/exact commit\/tree\/head SHAs/g, 'branch name'))).toContain('exact-head-sha');
-    expect(missing(text.replace(/preserve explicit owner-set caps/g, 'ignore owner caps'))).toContain('observational-spend');
-    expect(missing(text.replace(/for Anthropic UI/g, ''))).toContain('visual-gate-platforms');
+    expect(missing(text.replace(/preserving explicit owner-set caps/g, 'ignoring owner caps'))).toContain('ship-policy-link');
+    expect(missing(text.replace(/zero-LLM baseline and measured delta/g, 'baseline'))).toContain('zero-llm-baseline');
   });
 
   test('negative controls: a missing file, a missing heading and an unknown skill are each caught', () => {
@@ -848,13 +1875,13 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
 // R75 (Garry, 2026-11-06): every Capy thread runs gstack's latest main at least daily.
 describe('capy skill: a checkout more than 24 hours behind origin (R75)', () => {
   const STALE_INSTALLER = '#!/usr/bin/env bash\necho "gstack: ok $(cat "$(dirname "$0")/../VERSION") for=autoplan behind=${GSTACK_CAPY_BEHIND:-none} stale=${GSTACK_CAPY_STALE:-none} fix=${GSTACK_CAPY_BEHIND_FIX:-none}"\n';
-  const rerun = `bash ${BOOT} --for autoplan`;
-  /** Clone at B; origin's C is ageHours old. */
+  const rerun = `GSTACK_UPDATE_CHANNEL=main bash ${BOOT} --for autoplan`;
+  /** Clone at B on the main channel; origin's C is ageHours old. */
   const behindBy = (ageHours: number) => {
     const f = fixture({ cloneAt: 'B', nextAgeHours: ageHours });
     write(path.join(f.root, 'bin/gstack-capy-install'), STALE_INSTALLER, 0o755);
     f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
-    return f;
+    return { ...f, run: (args: string[] = [], extra: Record<string, string> = {}) => f.run(args, { GSTACK_UPDATE_CHANNEL: 'main', ...extra }) };
   };
 
   // Value: protects=a checkout whose oldest missing commit is over 24h old is flagged stale on --check with the fast-forwarding install as its fix,
@@ -882,7 +1909,7 @@ describe('capy skill: a checkout more than 24 hours behind origin (R75)', () => 
     const f = behindBy(25);
     const leaseDir = path.join(f.host.base, 'leases');
     const script = ['bash "$1" touch --pid $$ --root "$2" || exit 9', 'bash "$3" --for autoplan; echo "exit=$?"'].join('\n');
-    const inRun = spawnSync('bash', ['-c', script, 'run', path.join(f.root, 'bin/gstack-lease'), f.root, BOOT], { cwd: f.host.home, encoding: 'utf8', env: { ...f.host.env, GSTACK_CAPY_ROOT: f.root, GSTACK_CAPY_REPO: `file://${f.bare}`, WRAP_LOG: path.join(f.host.base, 'wrap.log'), GSTACK_LEASE_DIR: leaseDir, GSTACK_CAPY_SELF_UPGRADE: 'off' }, timeout: 120_000 });
+    const inRun = spawnSync('bash', ['-c', script, 'run', path.join(f.root, 'bin/gstack-lease'), f.root, BOOT], { cwd: f.host.home, encoding: 'utf8', env: { ...f.host.env, GSTACK_CAPY_ROOT: f.root, GSTACK_CAPY_REPO: `file://${f.bare}`, WRAP_LOG: path.join(f.host.base, 'wrap.log'), GSTACK_LEASE_DIR: leaseDir, GSTACK_CAPY_SELF_UPGRADE: 'off', GSTACK_UPDATE_CHANNEL: 'main' }, timeout: 120_000 });
     expect(inRun.stdout, inRun.stdout + inRun.stderr).toContain('exit=0');
     expect(inRun.stdout).toMatch(/^SELF_UPGRADE: skipped \(a gstack run in this session holds a workflow lease .+ \(UPGRADE_BUSY\)\)$/m);
     expect(inRun.stdout).not.toContain('pin overridden');
@@ -942,7 +1969,7 @@ describe('capy skill: a checkout more than 24 hours behind origin (R75)', () => 
     expect(detached.stdout).toMatch(/^SELF_UPGRADE: done 1\.0\.1 -> 1\.0\.2$/m);
     expect(d.git(['rev-parse', 'HEAD'])).toBe(d.c);
     expect(d.git(['symbolic-ref', '--short', 'HEAD'])).toBe('main');
-  });
+  }, 30_000);
 });
 
 describe('capy skill: R75 edges (review)', () => {
@@ -951,7 +1978,7 @@ describe('capy skill: R75 edges (review)', () => {
     const f = fixture({ cloneAt: 'B', nextAgeHours: ageHours });
     write(path.join(f.root, 'bin/gstack-capy-install'), STALE_INSTALLER, 0o755);
     f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
-    return f;
+    return { ...f, run: (args: string[] = [], extra: Record<string, string> = {}) => f.run(args, { GSTACK_UPDATE_CHANNEL: 'main', ...extra }) };
   };
 
   // Value: protects=an unreasoned branch pin and GSTACK_CAPY_AUTO_UPGRADE=0 are overridden like SELF_UPGRADE=off; fails_when=either pin kind is missed;
@@ -967,7 +1994,7 @@ describe('capy skill: R75 edges (review)', () => {
     const s = a.run(['--for', 'autoplan'], { GSTACK_CAPY_AUTO_UPGRADE: '0' });
     expect(s.stdout).toContain('SELF_UPGRADE: pin overridden (GSTACK_CAPY_AUTO_UPGRADE=0, with no recorded reason');
     expect(a.git(['rev-parse', 'HEAD'])).toBe(a.c);
-  });
+  }, 30_000);
 
   // Value: protects=the override never switches a checkout under another live session and never onto a diverged local default branch, and HEAD stays
   // where it was; fails_when=a refusal leaves gstack switched (R75 review F1, High); why_new=review F1; seam=gstack-lease, a local commit on main;
@@ -1068,12 +2095,12 @@ describe('capy skill: R75 edges (review)', () => {
 
 describe('capy skill: an open /ship, review or eval run defers the upgrade (R75, GST-1677)', () => {
   const STALE_INSTALLER = '#!/usr/bin/env bash\necho "gstack: ok $(cat "$(dirname "$0")/../VERSION") for=autoplan behind=${GSTACK_CAPY_BEHIND:-none} stale=${GSTACK_CAPY_STALE:-none} fix=${GSTACK_CAPY_BEHIND_FIX:-none} blocked=${GSTACK_CAPY_BEHIND_BLOCKED:-none}"\n';
-  const rerun = `bash ${BOOT} --for autoplan`;
+  const rerun = `GSTACK_UPDATE_CHANNEL=main bash ${BOOT} --for autoplan`;
   const behindBy = (ageHours: number) => {
     const f = fixture({ cloneAt: 'B', nextAgeHours: ageHours });
     write(path.join(f.root, 'bin/gstack-capy-install'), STALE_INSTALLER, 0o755);
     f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
-    return f;
+    return { ...f, run: (args: string[] = [], extra: Record<string, string> = {}) => f.run(args, { GSTACK_UPDATE_CHANNEL: 'main', ...extra }) };
   };
   const ago = (file: string, hours: number) => { const t = Date.now() / 1000 - hours * 3600; fs.utimesSync(file, t, t); };
   /** A ship-budget ledger the way gstack-ship-budget start writes it (lib/ship-budget.ts writeLedger), under the fixture's state root. */
@@ -1192,7 +2219,7 @@ describe('capy skill: upgrade-path edges (GST-1658)', () => {
     const f = fixture({ cloneAt: 'B', nextAgeHours: ageHours });
     write(path.join(f.root, 'bin/gstack-capy-install'), STALE_INSTALLER, 0o755);
     f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
-    return f;
+    return { ...f, run: (args: string[] = [], extra: Record<string, string> = {}) => f.run(args, { GSTACK_UPDATE_CHANNEL: 'main', ...extra }) };
   };
   const stubUpgrade = (f: ReturnType<typeof behindBy>, body: string) => {
     write(path.join(f.root, 'bin/gstack-upgrade'), `#!/usr/bin/env bash\n${body}\n`, 0o755);
@@ -1230,7 +2257,7 @@ describe('capy skill: upgrade-path edges (GST-1658)', () => {
     real.git(['checkout', '-q', '--detach']);
     expect(real.run(['--for', 'autoplan']).stdout).toMatch(/^SELF_UPGRADE: done 1\.0\.1 -> 1\.0\.2$/m);
     expect(fs.existsSync(path.join(real.host.stateRoot, '.setup-lock'))).toBe(false);
-  });
+  }, 30_000);
 
   // Value: protects=a local default branch whose gstack-upgrade predates the lock handover still fast-forwards: the session releases .setup-lock
   // before that copy runs, so it takes the lock itself as it always did; fails_when=the old copy refuses against the session's own lock and an
@@ -1266,7 +2293,7 @@ describe('capy skill: upgrade-path edges (GST-1658)', () => {
     stubUpgrade(f, 'touch "$(git -C "$(dirname "$0")/.." rev-parse --absolute-git-dir)/index.lock"; echo "gstack-upgrade: fixture refusal; nothing was changed; fix: re-run (UPGRADE_REFUSED)" >&2; exit 3');
     const r = f.run(['--for', 'autoplan']);
     expect(r.stdout).not.toContain('SELF_UPGRADE: pin kept');
-    expect(r.stdout).toContain(`SELF_UPGRADE: pin not restored (the fast-forward was refused and the pin could not be restored: HEAD is at ${f.b.slice(0, 7)} on main, not topic; fix: git -C ${f.root} checkout -q topic, then bash ${BOOT} --for autoplan (UPGRADE_REFUSED))`);
+    expect(r.stdout).toContain(`SELF_UPGRADE: pin not restored (the fast-forward was refused and the pin could not be restored: HEAD is at ${f.b.slice(0, 7)} on main, not topic; fix: git -C ${f.root} checkout -q topic, then GSTACK_UPDATE_CHANNEL=main bash ${BOOT} --for autoplan (UPGRADE_REFUSED))`);
     fs.rmSync(path.join(f.root, '.git/index.lock'));
   });
 
@@ -1293,7 +2320,7 @@ describe('capy skill: upgrade-path edges (GST-1658)', () => {
   test('a pin reason with nothing pinned is not a pin', () => {
     const f = behindBy(25);
     const r = f.run(['--check', '--for', 'autoplan'], { GSTACK_PIN_REASON: 'left over from GST-3' });
-    expect(r.last).toBe(`gstack: ok 1.0.1 for=autoplan behind=1 stale=25h fix=bash ${BOOT} --for autoplan`);
+    expect(r.last).toBe(`gstack: ok 1.0.1 for=autoplan behind=1 stale=25h fix=GSTACK_UPDATE_CHANNEL=main bash ${BOOT} --for autoplan`);
     expect(r.stdout).toContain('run the fix before the first workflow');
   });
 });

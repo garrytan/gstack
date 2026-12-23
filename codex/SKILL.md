@@ -96,7 +96,7 @@ branch name wherever the instructions say "the base branch" or `<default>`.
 # /codex — Multi-AI Second Opinion
 
 You are running the `/codex` skill. This wraps the OpenAI Codex CLI to get an independent,
-brutally honest second opinion from a different AI system.
+second opinion from a different AI system.
 
 Codex is the "200 IQ autistic developer" — direct, terse, technically precise, challenges
 assumptions, catches things you might miss. Present its output faithfully, not summarized.

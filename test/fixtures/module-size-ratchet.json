@@ -337,6 +337,7 @@
     { "file": "lib/review-convergence.ts", "movedFrom": "(new: deterministic anti-hindsight convergence evaluator and rollback trigger checker)" },
     { "file": "lib/review-convergence-shadow.ts", "movedFrom": "(new: unconditional fail-open read-only shadow telemetry with explicit observation completeness and dual timing clocks)" },
     { "file": "lib/review-outside-defer.ts", "movedFrom": "lib/review-evidence.ts (leaf extraction of prOutsideDiffChecker and isVerifiedOutsideDeferred without review-eligibility cycle)" },
+    { "file": "lib/review-finding-state.ts", "movedFrom": "lib/review-evidence.ts + lib/branch-review-starts.ts + lib/review-convergence-approvals.ts + lib/review-scope.ts (single canonical owner for finding classification and authoritative findings_file hydration)" },
     { "file": "lib/review-convergence-approvals.ts", "movedFrom": "(new: authoritative Captain R4 approval-mirror verification across local and Drive approval ledgers)" },
     { "file": "lib/review-convergence-log.ts", "movedFrom": "(new: immutable review-log round derivation, persisted rollback detection, and monotonic successor lineage constraints)" },
     { "file": "lib/review-convergence-bridge.ts", "movedFrom": "(new: default-ON convergence dispatch gate bridge and reversible cap-mode opt-out resolution)" },
@@ -346,6 +347,7 @@
     { "file": "lib/complexity-killer/collect.ts", "movedFrom": "(new: thin read-only adapter composing ci-audit, prose-bill, retro-friction, and offline-hardened git)" },
     { "file": "lib/complexity-killer/analyze.ts", "movedFrom": "(new: fail-closed harm classification, allowlist safety locks, unit-separated ranking, and reversal recipes)" },
     { "file": "lib/complexity-killer/render.ts", "movedFrom": "(new: always-on fail-closed redaction, four-part North Star renderer, and CLI entrypoint)" },
+    { "file": "lib/branch-review-abort.ts", "movedFrom": "lib/branch-review-rounds.ts (fail-closed zero-reader and separate-closed-round abort-start verification helpers)" },
     { "file": "lib/autoplan-prior-art.ts", "movedFrom": "(new: deterministic prior-art-first classification, dual-ceiling research budget tracker, live-status verification checks, and attribution validators for /autoplan)" },
     { "file": "lib/autoplan-prior-art-cli.ts", "movedFrom": "(new: operational CLI subcommand handler, persisted dual-ceiling budget enforcer, and Markdown prior-art section inspector for bin/gstack-autoplan)" }
   ],

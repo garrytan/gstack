@@ -104,7 +104,9 @@ describe('files kept only for a secret line go to readers as excerpts', () => {
       expect(excerpt).toContain('10 changed lines matched (10 by the secret-line rule, 0 with a secret-shaped value)');
       for (const mark of ms) expect({ file, mark, found: excerpt.includes(mark) }).toEqual({ file, mark, found: true });
     }
-    const rendered = readers.filter((x: any) => x.file && x.role !== 'outside-voice');
+    const staged = runBin(repo, 'gstack-review-dispatch', ['stage', '--manifest', path.join(repo.root, 'pass', 'pass-manifest.json'), '--stage', 'red-team']);
+    expect(staged.status, staged.err).toBe(EXIT.ok);
+    const rendered = JSON.parse(fs.readFileSync(path.join(repo.root, 'pass', 'pass-manifest.json'), 'utf8')).readers.filter((x: any) => x.file && x.role === 'red-team');
     expect(rendered.length).toBeGreaterThan(0);
     for (const x of rendered) expect(fs.readFileSync(x.file, 'utf8')).toContain(`in the file ${x.excerpt_file.file} (${x.excerpt_file.bytes} bytes, sha256 ${x.excerpt_file.sha256})`);
     const { x, mergeBase } = exclusion(repo);

@@ -32,7 +32,7 @@ import { DEFAULT_CONFIG, PREGATE_CONFIG_PATH, type PregateConfig } from './prega
 import { DEFAULT_STALL_TIMEOUT_S, buildContext, defaultScratchRoot, defaultUserConfigPath, describeRefusal, touchedFiles, withFingerprint, wtreeRefusal, type ContextRefusal } from './pregate/context';
 import { createScratch, scratchRunId } from './pregate/run-scratch';
 import { selectLanes } from './pregate/lane-selection';
-import { lanesCheck } from './pregate/checks/lanes';
+import { isUnmanagedJsPackage, lanesCheck, readPackageJson } from './pregate/checks/lanes';
 import { classifyCommandEnvironment } from './pregate/environment';
 import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
 import type { CheckResult, PregateContext } from './pregate/types';
@@ -288,16 +288,19 @@ export function commandSet(root: string, checks: readonly Check[], config: Pick<
 
 /** Every package.json script: a check or script can call any of them (npm run a && npm run b, yarn a, nested runs), so trust covers the whole map. */
 function packageScripts(root: string): Array<[string, string]> {
-  try { return Object.entries(JSON.parse(read(path.join(root, 'package.json')) ?? '{}').scripts ?? {}).map(([k, v]) => [k, String(v)] as [string, string]).sort(([a], [b]) => a.localeCompare(b)); } catch { return []; }
+  try {
+    const parsed = JSON.parse(read(path.join(root, 'package.json')) ?? '{}');
+    const scripts = parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.scripts && typeof parsed.scripts === 'object' && !Array.isArray(parsed.scripts) ? parsed.scripts : {};
+    return Object.entries(scripts).map(([k, v]) => [k, JSON.stringify(v)] as [string, string]).sort(([a], [b]) => a.localeCompare(b));
+  } catch { return []; }
 }
 
 /** With no declared runner pregate picks one from lockfiles, bunfig.toml and test dependencies, so those are what trust covers. */
 function detectedRunnerInputs(root: string): string[] {
-  let pkg: { dependencies?: Record<string, string>; devDependencies?: Record<string, string> } = {};
-  try { pkg = JSON.parse(read(path.join(root, 'package.json')) ?? '{}'); } catch { /* none */ }
-  const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).filter(d => /^(vitest|jest|mocha|ava|@playwright\/test)$/.test(d)).sort();
+  const pkg = readPackageJson(root, '');
+  const deps = Object.entries({ ...pkg?.dependencies, ...pkg?.devDependencies }).filter(([d, v]) => Boolean(v) && /^(vitest|jest|mocha|ava|@playwright\/test|ember-cli|ember-qunit|ember-mocha)$/.test(d)).map(([d]) => d).sort();
   const markers = ['bun.lock', 'bun.lockb', 'bunfig.toml', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json', 'npm-shrinkwrap.json'].filter(f => fs.existsSync(path.join(root, f)));
-  return ['detected', ...markers, ...deps];
+  return ['detected', ...markers, ...(isUnmanagedJsPackage(pkg) ? ['unmanaged-js'] : []), ...deps];
 }
 
 const realRoot = (root: string) => { try { return fs.realpathSync(root); } catch { return path.resolve(root); } };

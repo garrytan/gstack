@@ -51,11 +51,11 @@ describe('census attribution from the 2026-10-03 artifacts', () => {
     expect(r.status, r.out).toBe(0);
     expect(r.out).toContain('  rule 7/7 · behavior 0/0 · judge 0/0 · quarantined 0 (0 failing the lane)');
     expect(r.out).toContain('  SKIPPED 0 · INFRA 0 · INCOMPLETE 0 · unattributed 0 · ACTION REQUIRED 0');
-    expect(r.out).toContain(`deselected testcases, zero credit (20):`);
+    expect(r.out).toContain(`deselected testcases, zero credit (19):`);
     expect(r.out).toContain(`    13  ${DESELECTION_REASONS.sibling}`);
-    expect(r.out).toContain('     3  gate-tier case (this lane runs periodic)');
+    expect(r.out).toContain('     2  gate-tier case (this lane runs periodic)');
     expect(r.out).toContain(`     4  ${DESELECTION_REASONS.hook}`);
-    expect(r.out).toContain('  ⚠ test/skill-e2e-test-value.test.ts (3 skipped — 3 gate-tier case (this lane runs periodic))');
+    expect(r.out).toContain('  ⚠ test/skill-e2e-test-value.test.ts (2 skipped — 2 gate-tier case (this lane runs periodic))');
     expect(r.out).not.toContain('UNATTRIBUTED');
     expect(r.history.map(record => `${record.case}:${record.outcome}`).sort()).toEqual([
       'benchmark-providers-live:passed', 'carve-section-loading-review:passed', 'codex-recommendation-substance:passed',

@@ -48,7 +48,7 @@ const gemini = defineHost({
   ],
   toolRewrites: preambleToolGlossary(GEMINI_TOOL_GLOSSARY),
 
-  suppressedResolvers: ['REVIEW_ARMY', ...GBRAIN_RESOLVERS],
+  suppressedResolvers: [...GBRAIN_RESOLVERS],
 
   runtimeRoot: {
     globalSymlinks: ['bin', 'lib', 'browse/dist', 'browse/bin', 'design/dist', 'design/assets', 'make-pdf/dist', 'freeze/bin', 'careful/bin', 'extension', 'gstack-upgrade', 'ETHOS.md', 'BROWSER.md', '.source-path'],

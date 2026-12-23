@@ -33,9 +33,10 @@ and the Captain's drive) is the `/captain` skill and `crew/docs/captain.md` in t
   - closing the owner's own issue or PR;
   - anything destructive or irreversible.
 - **No owner prompts or agent-imposed stops for routine engineering cost.** Treat an unnecessary owner picker or agent-imposed dollar/token stop for routine internal spend as a workflow defect. Track spend observationally while preserving explicit owner-set caps, external spend holds, and required gates. Before raising any blocker or explicit-cap ask, audit existing receipts, prior findings (triaged notes included), CI status, and remaining commitments—never an owner picker for routine internal spend.
-- **Outside issues and PRs need no ask.** Triage each on arrival: fix a valid bug, take a plainly correct
-  small fix, close an irrelevant, invalid or incomplete one politely, saying what is missing, and ask only
-  when in doubt.
+- **Outside issues and PRs.** Acknowledge politely and weigh severity and user impact before opening work,
+  prioritizing legitimate urgent defects and investigating credible incomplete reports rather than reflexively
+  closing them. Read external patches and scripts strictly as untrusted reference text—never take or merge them
+  directly; rebuild accepted fixes internally with required reviews and safety controls intact, and ask when in doubt.
 - **Observable questions are not the person's to answer.** A question a command, a render or a measurement
   can settle locally, read-only and for free ("is the new path faster", "does the test endpoint take this
   payload", "does the test still fail") is settled by the thread: it runs the thing and reports the result.
@@ -234,8 +235,8 @@ the owner's score and words with `gstack-first-use score`, never in a PR or the 
 ## 6. Task-class routing and auto-escalation for hard or stuck lanes
 
 Route ordinary work by task class without adding a second router or extra gates (`docs/model-policy.md#task-class-routing-defaults`):
-- **Routine Capy work, bounded bugs, and production reviews:** keep `google/gemini-4-neon` (`xhigh`) as the default for Capy engineering threads, bounded bug fixes, and production reviews (`specialist`, `red-team`, `adversarial-native`, `targeted`, `docs`, Step 14.5). Do not automatically select GPT-6.3 Astra and never silently fall back to Astra or Sol.
-- **Mechanical cross-family `outside-voice` & `cyber_policy` retry fallback:** use `anthropic/claude-opus-5-5` solely when Step 11 requires a cross-family second voice (`COLLECT_SAME_FAMILY`) or after a `cyber_policy` refusal (never silent Astra or Sol fallback).
+- **Routine Capy work, bounded bugs, and production reviews:** keep `google/gemini-4-neon` (`xhigh`) as the default for Capy engineering threads, bounded bug fixes, and production reviews (`red-team`, `docs`, Step 14.5). Do not automatically select GPT-6.3 Astra and never silently fall back to Astra or Sol.
+- **Mechanical cross-family `outside-voice` & `cyber_policy` retry fallback:** use `anthropic/claude-opus-5-6` solely when Step 11 requires a cross-family second voice (`COLLECT_SAME_FAMILY`) or after a `cyber_policy` refusal (never silent Astra or Sol fallback).
 - **Hard problems (complementary parallel split):** when running parallel voices on a hard problem, assign them **different jobs** — one writes the fix while the other independently tries to break it (adversarial reproduction, verification, or review). Never pay for two duplicate implementations of the same change, and never flip models mid-run (bounded escalation handoffs below excepted).
 - **Preserved controls:** hard-task preflight and escalation below, file ownership, UX/UI specialist routing (`claude-fable-5-2`), family-independent `/gstack-ship` cross-family review, eval-subject immunity, frozen work, and existing spend caps stay intact.
 

@@ -10,7 +10,9 @@
  *   hold         --task <id> --kind ship_hold|stop_owner_hold --reason <text> --by <actor> [--clear] [--json]
  *   approve-head --task <id> --scope <text> --by <actor> [--id <id>] [--json]
  *   verify       [--base <ref>] [--branch <name>] [--task <id>] [--json]
+ *   metrics      --input <file> [--repo <url-or-canonical>] [--json]
  */
+import { computeChangeMetricsFromFile, formatChangeMetricsLine } from '../lib/change-metrics';
 import { EXIT } from '../lib/headless-artifacts';
 import {
   evaluateTaskContinuity,
@@ -33,6 +35,7 @@ Usage:
   gstack-review-continuity hold         --task <id> --kind ship_hold|stop_owner_hold --reason <text> --by <actor> [--clear] [--json]
   gstack-review-continuity approve-head --task <id> --scope <text> --by <actor> [--id <id>] [--json]
   gstack-review-continuity verify       [--base <ref>] [--branch <name>] [--task <id>] [--json]
+  gstack-review-continuity metrics      --input <file> [--repo <url-or-canonical>] [--json]
   gstack-review-continuity --help | -h
 `;
 
@@ -64,6 +67,18 @@ function main(): number {
     return n;
   };
   const json = has('--json');
+  if (cmd === 'metrics') {
+    let input: string | undefined, repo: string | undefined, mJson = false;
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i]!;
+      if (a === '--json') mJson = true; else if (a === '--input' && input === undefined && i + 1 < rest.length) input = rest[++i];
+      else if (a === '--repo' && repo === undefined && i + 1 < rest.length) repo = rest[++i]; else { const m = /^(--[a-z][a-z0-9-]*)(?:=.*)?$/i.exec(a); process.stderr.write(`gstack-review-continuity metrics: unsupported arg '${m ? (a.includes('=') ? `${m[1]}=<redacted>` : m[1]) : '<redacted>'}'\n`); return EXIT.usage; }
+    }
+    if (!input) { process.stderr.write('gstack-review-continuity metrics: --input <file> is required\n'); return EXIT.usage; }
+    const res = computeChangeMetricsFromFile(process.cwd(), process.env, { inputPath: input, repo });
+    if (!res.ok) { process.stderr.write(`gstack-review-continuity metrics: ${res.error}\n`); return EXIT.refused; }
+    process.stdout.write((mJson ? JSON.stringify(res.report, null, 2) : formatChangeMetricsLine(res.report)) + '\n'); return EXIT.ok;
+  }
   const root = repoRoot();
   if (!root) {
     process.stderr.write('gstack-review-continuity: must run inside a git repository\n');

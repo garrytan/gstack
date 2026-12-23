@@ -11,9 +11,9 @@
  *           in any other session (codex exec, CI, unattended), a systemMessage warning and no decision, the same
  *           as Claude Code with nobody to answer.
  *
- * Fail-to-ask on classifier or hook errors: when destructive_guard is on and input reading, classification, or
- * session-kind detection throws or fails unexpectedly, the hook maps the failure through the same ask path (deny
- * with CODEX_ASK_NOTE interactively; systemMessage warning headlessly) instead of silently allowing the command.
+ * Fail-closed on guard/classifier unavailability: when destructive_guard is on and input reading, classification, or
+ * runtime checks fail unexpectedly, the hook maps the failure to Codex's interactive ask-equivalent deny
+ * (with CODEX_ASK_NOTE) interactively and a hard fail-closed deny in unattended, headless, or spawned sessions.
  *
  * Every ask category check-careful.sh has, or adds later, takes the same path: nothing here names one.
  * Codex starts hooks without CODEX_THREAD_ID, which gstack-session-kind needs to find a `codex exec` parent, so the
@@ -28,11 +28,14 @@ import {
   MAX_STDIN_BYTES,
   carefulDecision,
   failToAskDecision,
+  fallbackSessionKindFromEnv,
   isDestructiveGuardOff,
   isNonInteractiveKind,
   readBoundedStdin,
   resolveCodexSessionKind,
   stdinReadBudgetMs,
+  stripApprovePrompt,
+  unattendedGuardUnavailableNote,
   writeStdout,
   type CarefulResult,
 } from '../../claude/hooks/destructive-guard-hook.ts';
@@ -52,6 +55,11 @@ export function codexDecision(careful: CarefulResult, kind: string): CodexOutput
   if (o?.permissionDecision === 'deny') return deny(reason || '[careful] Blocked a destructive command.');
   if (o?.permissionDecision !== 'ask') return null;
   if (isNonInteractiveKind(kind)) {
+    if (careful.guardUnavailable) {
+      const base = stripApprovePrompt(reason)
+        || '[careful] Destructive-command check unavailable; could not verify this command.';
+      return deny(`${base} ${unattendedGuardUnavailableNote(kind)}`.trim());
+    }
     return { systemMessage: `${reason} ${ASK_NOTE} Allowed without asking: this ${kind} session has nobody to answer.`.trim() };
   }
   return deny(`${reason} ${CODEX_ASK_NOTE}`.trim());
@@ -64,15 +72,19 @@ async function emitCodexFailToAsk(detail: string, deadlineMs: number): Promise<v
     const out = codexDecision(ask, kind);
     if (out) await writeStdout(JSON.stringify(out) + '\n');
   } catch {
-    const fallback = codexDecision(ask, 'interactive');
+    const kind = fallbackSessionKindFromEnv(process.env);
+    const fallback = codexDecision(ask, kind);
     if (fallback) await writeStdout(JSON.stringify(fallback) + '\n');
   }
 }
 
-async function main(): Promise<void> {
+async function main(fromWrapper: boolean): Promise<void> {
   const deadlineMs = Date.now() + GUARD_HOOK_BUDGET_MS;
   process.env.GSTACK_HOOK_HOST = 'codex';
-  if (isDestructiveGuardOff()) return;
+  if (isDestructiveGuardOff()) {
+    if (fromWrapper) await writeStdout('GSTACK_GUARD_OFF\n');
+    return;
+  }
   process.stdin.on('error', () => {});
   const stdin = await readBoundedStdin(MAX_STDIN_BYTES, stdinReadBudgetMs(deadlineMs));
   if (!stdin.ok) {
@@ -82,7 +94,10 @@ async function main(): Promise<void> {
   const bytes = stdin.bytes;
   const input = bytes.toString('utf8');
   const careful = await carefulDecision(bytes, { timeoutMs: Math.min(CLASSIFIER_TIMEOUT_MS, Math.max(500, deadlineMs - Date.now() - 1500)) });
-  if (!careful) return;
+  if (!careful) {
+    if (fromWrapper) await writeStdout('GSTACK_GUARD_OFF\n');
+    return;
+  }
   const resolved = 'raw' in careful ? failToAskDecision('classifier returned malformed output') : careful;
   let kindEnv: NodeJS.ProcessEnv = process.env;
   if (resolved.decision.hookSpecificOutput?.permissionDecision === 'ask' && !process.env.CODEX_THREAD_ID) {
@@ -95,15 +110,23 @@ async function main(): Promise<void> {
     ? await resolveCodexSessionKind(kindEnv, deadlineMs)
     : '';
   const out = codexDecision(resolved, kind);
-  if (out) await writeStdout(JSON.stringify(out) + '\n');
+  if (out) {
+    await writeStdout(JSON.stringify(out) + '\n');
+  } else if (fromWrapper) {
+    await writeStdout('{}\n');
+  }
 }
 
 if (import.meta.main) {
+  const fromWrapper = process.env.GSTACK_GUARD_WRAPPER === '1';
+  delete process.env.GSTACK_GUARD_WRAPPER;
   const fallbackDeadline = Date.now() + GUARD_HOOK_BUDGET_MS;
   try {
-    await main();
+    await main(fromWrapper);
   } catch {
-    if (!isDestructiveGuardOff()) {
+    if (isDestructiveGuardOff()) {
+      if (fromWrapper) await writeStdout('GSTACK_GUARD_OFF\n');
+    } else {
       await emitCodexFailToAsk('unexpected hook error', fallbackDeadline);
     }
   } finally {

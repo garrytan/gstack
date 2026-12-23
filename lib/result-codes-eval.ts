@@ -67,7 +67,7 @@ export const EVAL_RESULT_CODES = {
   EVAL_ARM_DUPLICATE: {
     anchor: 'eval-arm-duplicate', doc: 'crew/docs/troubleshooting.md',
     summary: 'the pilot was given the same arm identity twice, so two arms would share one set of attempts',
-    fix: 'give each arm its own identity, <model> or <model>#<loadout> (for example claude-opus-5-5#no-gstack beside claude-opus-5-5); nothing was reserved',
+    fix: 'give each arm its own identity, <model> or <model>#<loadout> (for example claude-opus-5-6#no-gstack beside claude-opus-5-6); nothing was reserved',
   },
   EVAL_SELFTEST_FAILED: {
     anchor: 'eval-selftest-failed', doc: 'crew/docs/troubleshooting.md',

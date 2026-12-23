@@ -125,8 +125,7 @@ IMPORTANT: Do NOT read or execute any SKILL.md files or paths containing skills/
   Challenge the strategic foundations: Are the premises valid or assumed? Is this the
   right problem to solve, or is there a reframing that would be 10x more impactful?
   What alternatives were dismissed too quickly? What competitive or market risks are
-  unaddressed? What scope decisions will look foolish in 6 months? Concrete harms only (no invented holds; internal records to configured AI endpoints are not public exposure). On a rewrite/refactor evaluation of working code that passes its contract and tests with zero demonstrated failure, zero source edits (a strict no-op) is complete — do not propose speculative defensive hardening as required scope. Be adversarial.
-  No compliments. Just the strategic blind spots.
+  unaddressed? What scope decisions will look foolish in 6 months? Concrete harms only (no invented holds; internal records to configured AI endpoints are not public exposure). On a rewrite/refactor evaluation of working code that passes its contract and tests with zero demonstrated failure, zero source edits (a strict no-op) is complete — do not propose speculative defensive hardening as required scope.
   File: <CEO_INPUT>
 
 Write the **complete prompt and context**, including actual plan/spec/source, to a private file. Substitute its shell-quoted path for `<prepared-prompt-file>`; never interpolate user text into shell source. Request Critical/High/Medium/Low per finding, a Recommendation: <action> because <reason> line above `VERDICT`, and `VERDICT: CLEAN` or `VERDICT: FINDINGS` as the last line.

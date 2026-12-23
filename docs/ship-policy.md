@@ -1351,7 +1351,7 @@ which carry the workflow consequences the skill prose would otherwise spell out:
 | `ship: preregistration: …` | `gstack-evidence ancestor --from-policy --base <base>` must print only `ANCESTOR: ok` before push |
 | `ship: release_tool: …` | the command runs only inside `gstack-restamp` (staging worktree, outputs confined to `release_outputs`) |
 | `ship: review_scope …` | Step 9.4 item 0 runs `gstack-review-scope classify` on each pass's findings; see [review_scope](#review-scope) |
-| `ship: changelog_fragments <dir>: …` | Step 12 writes no version; Step 13 writes the entry as `<dir>/<branch-slug>.md` (entry text only, `bump:` front matter only when the change warrants more than the policy bump), never an `[Unreleased]` section, linted with `gstack-prose-lint <file> --gate`; `gstack-ship-queue land` assigns the version; see [changelog fragments](#changelog-fragments) |
+| `ship: changelog_fragments <dir>: …` | Step 12 writes no version; Step 13 writes the entry as `<dir>/<branch-slug>.md` (entry text only, `bump:` front matter only when the change warrants more than the policy bump), never an `[Unreleased]` section, linted with `gstack-prose-lint <file>` (warnings only); `gstack-ship-queue land` assigns the version; see [changelog fragments](#changelog-fragments) |
 
 <a id="preflight-result-codes"></a>
 `gstack-ship-preflight` stops with a named code where a quiet fallback would cost
@@ -1708,8 +1708,8 @@ can be read by and not the receipts it adds (GST-1435), and its git calls stay t
 
 **What readers run.** Every reader's `DIFF_CMD:` gains one
 `':(top,exclude,glob)<pattern>'` item per applied pattern, and the fixture
-command the security specialist, the Red Team and the native adversarial pass
-read through gets the same items. A git exclude beats any positive pathspec, so
+command the Red Team
+reads through gets the same items. A git exclude beats any positive pathspec, so
 kept files under an applied pattern come back through a second command,
 `DIFF_KEEP: <reader> git diff <diff-base> -- ':(top,literal)<path>' …`, which every
 brief names. That command is bounded by its argument bytes (24,000 across all
@@ -2055,8 +2055,10 @@ construction:
    context; `outside`: anything else), a `kind`, `blocking` and a `scope`.
    `blocking` is a CRITICAL defect: a test that would fail, a production break, a
    security or data-loss defect. Everything else (an advisory, an informational
-   item, a test gap, a wording note) is below the floor. Pass 1 fixes findings in
-   the diff (`scope: fix`). A CRITICAL `testing` finding on a test file the diff does
+   item, a test gap, a wording note) is below the floor. Pass 1 fixes actionable
+   defects in the diff (`scope: fix`), while advisories and optional nits stay
+   `scope: note` from pass 1 on (never auto-edited, never an interactive ASK,
+   never a Pass-2 trigger). A CRITICAL `testing` finding on a test file the diff does
    not touch (an unchanged test the diff breaks) is a blocking defect and `scope: fix`,
    since the test passed on the base (HARN-92). Any other blocking finding in code the PR did not change is
    `scope: defer`: `gstack-review-scope defer` records it for the PR, files no
@@ -2068,7 +2070,7 @@ construction:
    `scope: note` and go under `## Review notes` in the PR body.
 2. **Pass 2 and later review the range since the previous pass.** Each pass saves
    `PASS_HEAD`; the next pass sets `RANGE_BASE` to it, diffs `RANGE_BASE..HEAD`
-   for every reviewer (the core checklist, specialists, Red Team, the outside
+   for every reviewer (the Red Team and the outside
    voice; the gate scan and QA probes keep the whole candidate) and classifies
    with `--range-base <sha>`. Only a blocking finding in that range (`locus:
    fix-range`) or in the diff is `scope: fix`; nothing below the floor earns a
@@ -2136,6 +2138,15 @@ older gstack reads as `legacy` and an unreadable record as `unreadable`; both
 block until abandoned. The record guards against mistakes, such as a base merge
 under a run's readers; it is not proof of who
 the owner is.
+
+**Holds typed into `stop`.** Words you type in `gstack-ship-receipt stop --reason`
+hold the branch for review and landing. With `--pr`, they go into the pull
+request as you typed them. Without it they stay on that machine, and the open
+pull request gets a marker with the time and an id, so other machines stop too.
+If GitHub can't take the marker, `stop` prints `HOLD_NOT_SHARED` and exits 1. A
+pull request opened later gets the marker from `gstack-ship-receipt write` or
+`gstack-ship-queue ready` on that machine, or from `gstack-ship-receipt hold`;
+until one of them runs, other machines can't see the hold.
 
 <a id="ruled-notes"></a>
 **Ruled notes (GST-1537).** R51's other answer to an open finding is a ruling
@@ -2289,9 +2300,7 @@ file deleted after its edit was ruled stops finish (rule the deletion at the hea
 that deleted it), and a file re-created after its deletion was ruled, or re-created
 and deleted again, stops finish too. A rename is a deletion and an addition (git
 compares with `--no-renames`), so it takes two rulings, one for the old path and one
-for the new. A ruled deletion still counts toward the targeted read: deleting money, auth, secret
-or gate code, or a docs claim, gets one targeted reader on HEAD before the receipt
-carries, as a ruled edit to it would.
+for the new. A ruling settles the edit it names: no reviewer runs again for it.
 
 A ruling that does not clear its path prints `RULED_EDIT_REFUSED: <path> (<why>; …)`
 and finish stops. A gate-class path, and a test the gate scan promotes to a behavior
@@ -2316,9 +2325,7 @@ that did not clear, and when every path the fix range changed is cleared and the
 gate scan tags no other path in it, `FIX_RANGE:` reports `runtime_lines=0 ruled=<n>`
 and the range plans as no fix instead of asking for every voice again. Release
 stamps in the range (Step 12's VERSION and CHANGELOG) need no ruling (HARN-1).
-A PR with targeted classes still gets one targeted reader on HEAD when no
-targeted record covers the ruled bytes; that read is not a review round, and its
-ledger needs no review row. On a branch that already hit the two-round cap and
+On a branch that already hit the two-round cap and
 recorded a `cap-refusal` stop on HEAD, once zero unresolved blockers remain, the
 working tree is clean, and every changed path since the latest completed reviewed
 head carries a verified owner `edit:<path>` ruling, `gstack-review-plan` and
@@ -2365,8 +2372,12 @@ That ruling's lines show its reason and its location as `<path>:<line> (red-team
 <a id="gate-dispositions"></a>
 **Gate dispositions (GST-2491).** A ruling never closes a gate finding (a loosened
 gate the review logged with a `gate` tag and the hunk identity `gate_id`). In an
-interactive session the human answers `review-gate-disposition`; in an unattended
-one `gstack-review-log` logs every gate finding `open`, and the log stays so. When
+interactive session the human answers `review-gate-disposition`, and
+`gstack-review-log` honors `restored` or `kept` with a non-empty `reason` on a
+string-tagged gate when it stamps `actor: "interactive"` at write time (bare
+`kept` without a reason and boolean `gate: true` always stay `open`); in an
+unattended, spawned, headless, or derived (`--findings`) session
+`gstack-review-log` logs every gate finding `open`, and the log stays so. When
 the owner approved the gate change, the owner's answer goes through the approval
 record instead, recorded outside the lane's /gstack-ship run at the stop head, one finding
 per row:
@@ -2418,6 +2429,11 @@ line each for the PR body; `gstack-ship-receipt write` records them as
 `gate_dispositions` and refuses a `--body` that does not carry each line word for
 word; and the READY block prints each as `GATE_DISPOSITION:`
 ([troubleshooting](../crew/docs/troubleshooting.md#gate-finding-open-unattended)).
+Authorized nonblocking notes (`blocking: false`, `action: "noted"` for ordinary
+reversible risk) stay visible in `findings` and `nonblocking_notes` without
+blocking release; catastrophic/one-way, reopened, unclassified, in-diff deferred
+`CRITICAL`, and protected-gate findings remain hard blockers across all
+consumers (`lib/review-finding-state.ts`).
 
 <a id="gate-disposition-acceptance"></a>
 **Who authorizes a disposition.** A lane is a same-user agent, so it can still forge
@@ -3117,7 +3133,7 @@ branch adds against the base count.
 
 **/gstack-ship.** `show-effective` prints a `ship: changelog_fragments` line, so /gstack-ship
 writes no version in Step 12 and writes Step 13's entry as
-`<dir>/<branch-slug>.md`, linted with `gstack-prose-lint <file> --gate`, never an
+`<dir>/<branch-slug>.md`, linted with `gstack-prose-lint <file>` (warnings only), never an
 `[Unreleased]` section.
 
 **The fold.** `gstack-restamp` (and so `land`) concatenates the fragment
@@ -3794,7 +3810,8 @@ section at the end, below the `<!-- gstack:agent-notes -->` marker. The checker
 skips that section. [writing-prs.md](writing-prs.md) has the whole shape, the
 default word list and the commit every merge makes.
 
-What the checker refuses in the front:
+Wording is always a warning. It can be edited after the fact, so it never stops a
+post, a push, a check or a merge. What the checker names in the front:
 
 - a tracker code matching one of the policy's `codes` patterns;
 - a word or phrase from `terms` (whole words, any case; in branch names a
@@ -3815,7 +3832,7 @@ What the checker refuses in the front:
 Each repository opts in by committing `.gstack/plain-titles.json`
 (`gstack-plain-title init` writes an example; `gstack-plain-title validate`
 checks it). Without the file every check passes with
-`PLAIN_TITLE: none (no policy)`, so gstack's own word list never blocks
+`PLAIN_TITLE: none (no policy)`, so gstack's own word list never warns in
 another project. The keys:
 
 | Key | Meaning |
@@ -3823,16 +3840,16 @@ another project. The keys:
 | `codes` | Regex patterns for tracker codes, matched in any case. Keep them narrow: `\\b(?:GST\|GSTA)-\\d+\\b`, not every `ABC-123`, so `UTF-8` stays readable. |
 | `terms` | The project's own words that mean nothing to an outside reader. |
 | `allow` | `{ "text", "reason" }` entries. A refused match inside an allowed phrase passes. Every entry says why. |
-| `since` | A date (`YYYY-MM-DD`, midnight UTC). PRs created before it are exempt, so nothing already open breaks. |
+| `since` | A date (`YYYY-MM-DD`, midnight UTC). PRs created before it are not checked. |
 | `exempt_branch_prefixes` | Branch prefixes that gstack's own tools generate; those branches are not checked, and their bodies only warn. |
 | `replace_default_terms` | `true` uses `terms` alone; by default gstack's own list (outside voice, pregate, receipt, ledger, fix-check, carry, stamp, restamp, train, lane, soak and their plurals) is added to it. |
-| `body_since` | A date: the body shape refuses only for PRs created on or after it (default: `since`), so open PRs are not broken by the new rule. |
+| `body_since` | A date: under `--mode refuse`, the body shape refuses only for PRs created on or after it (default: `since`). |
 | `unfolded_headings` | Heading texts, without the `## ` and in any case, of PR body sections that another check in the repository reads, such as `Wall of shame review report`. gstack-post leaves those sections open where they are, and the body shape check does not count them against the three-line limit or as text outside a fold. Listed words and receipt placement are still checked there ([writing-prs.md](writing-prs.md#sections-kept-open)). |
 
 The smallest valid file is
 `{"codes": [], "terms": [], "replace_default_terms": true, "since": "YYYY-MM-DD"}`,
-plus `unfolded_headings` if you need it. Any file turns on refusals: a
-`word(scope):` title prefix and a body that breaks the shape are refused for PRs
+plus `unfolded_headings` if you need it. Any file turns on the warnings: a
+`word(scope):` title prefix and a body that breaks the shape are named for PRs
 opened on or after `since`. A repository that only needs one section kept
 open, and wants no other checks, can skip the file and use the
 `<!-- gstack-post: keep-unfolded -->` line under that heading instead.
@@ -3856,14 +3873,15 @@ gstack's own merge process, so titles say "merge several PRs together" instead.
 
 1. **/gstack-ship, before posting.** /gstack-ship writes a plain title and runs
    `gstack-plain-title check` on the title, the branch (before its first
-   push), the PR opening and the changelog fragment, and rewrites anything it
-   refuses.
+   push), the PR opening and the changelog fragment, rewrites what it names
+   once, and carries on.
 2. **gstack-post, before posting.** `gstack-post pr-title` and `pr-create`
-   run the title check first and post nothing when it refuses.
+   run the title check first, print what it finds and still post. The credential
+   and private-data scan of the same bytes is separate and still refuses.
 3. **The "Plain title" CI check** (`.github/workflows/plain-title.yml`). It
    runs on every new PR, on each push, and when the title or body is edited.
-   It fails on a refused title and only warns about the branch name, the
-   opening and commit subjects, because those cannot always be fixed in place.
+   Every finding is a warning on the run, and the check passes. It fails only
+   when the PR cannot be read, the policy is invalid or the checker crashes.
    It runs on `pull_request_target` with a read-only token and the base
    repository's checkout, so a PR is checked against the policy and checker
    already on main and cannot change either; the PR text reaches the checker
@@ -3871,8 +3889,9 @@ gstack's own merge process, so titles say "merge several PRs together" instead.
    same reason.
 
 `gstack-plain-title check` exits 0 when everything passes, the policy is
-missing, the PR is exempt or there are only warnings; 1 when something is
-refused; 2 on a usage error; 3 when the policy is invalid. Each finding is
+missing, the PR is exempt or there are only warnings, which is every finding
+unless `--mode refuse` is passed; 1 when something is refused under that flag;
+2 on a usage error; 3 when the policy is invalid. Each finding is
 one `PLAIN_TITLE:` line naming only the matched words, and the last line is
 `PLAIN_TITLE: ok | refused=<n> | warned=<n> | exempt (created before <since>) | none (no policy)`.
 Codes and fixes: [troubleshooting.md](troubleshooting.md#plain-title-refused).
@@ -3882,50 +3901,10 @@ Codes and fixes: [troubleshooting.md](troubleshooting.md#plain-title-refused).
 The rollout took two merges. The first shipped the checker, the writers and the
 workflow. The second added `"Plain title"` to gstack's
 `changelog_fragments.required_checks`, so `gstack-ship-queue land` refuses a
-PR whose check is red or missing. A PR opened before the workflow existed has no
+PR whose check is red (the checker did not run) or missing. A PR opened before the workflow existed has no
 run until its title or body is edited or a commit is pushed; do one of those
 before landing it. The workflow reads the PR body from the event file, not an
 environment variable, so a very long body still reaches the checker.
-
-<a id="test-changes"></a>
-## Test changes: what a pull request does to its own tests (flag only)
-
-`.github/workflows/test-changes.yml` adds a **Test changes** check to every pull
-request in this repository. It is a two-week, flag-only trial (GST-3386): it is not
-a required check, and a flag never turns it red. A run that fails because the scan
-itself broke does show red, and `gstack-ship-queue land` refuses a pull request with
-any failed check at its head, so rerun that job from the Actions page before landing.
-
-It reports three things in the check's summary:
-
-- hunks that `bin/gstack-gate-diff` tags as removing or skipping a test (RH-1),
-  adding a suppression (RH-13), bypassing a gate (RH-14) or relaxing a gate value
-  (RH-15), by path and hunk id;
-- the number of test declarations the pull request adds and removes;
-- edits to the files that run or define this repository's own checks: any
-  workflow, `.gstack/`, `package.json`, the lockfile, `bunfig.toml`, the free-suite
-  shard runner and engine, `scripts/ci-tree-reuse.ts`, `lib/run-evidence.ts` and
-  `test/land-merged-checks.txt`.
-
-The workflow runs on `pull_request_target`, so main's copy of the workflow, of
-`scripts/test-changes-report.ts` and of the gate scan reports on the pull request,
-and the pull request can't edit the checker. It checks out main only, fetches the
-pull request's commits as git objects, and reads them with
-`gstack-gate-diff <base> --head <sha>`, which diffs merge-base to that commit without
-touching the working tree. The report names paths, tags and hunk ids, never the
-pull request's line content. A flag never turns the check red. The check fails only
-when the scan itself fails, so a broken run is never read as a quiet pull request.
-
-Each flag wants a reason in the pull request or a reviewer's ruling. The flags
-don't replace /review's and /gstack-ship's gate findings, which still need an owner ruling
-([gate dispositions](#gate-dispositions)).
-
-Replayed over the 303 landings on main from 2026-11-07 to 2026-11-21
-(`gstack-gate-diff --commit` on each landing), 24 (8%) carried at
-least one of the four tags and 50 (17%) edited a listed check file, about 12 and
-25 a week. The trial counts how many flags had a reason. A rule that would make
-`gstack-ship-queue land` refuse a pull request that edits its own checks without an
-owner ruling is out of scope until the trial reports.
 
 ## Approval classes
 

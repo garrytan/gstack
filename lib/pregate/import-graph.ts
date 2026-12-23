@@ -36,8 +36,8 @@ import { matchesAny } from '../ship-policy';
 import { djangoEdges } from './django';
 import { rustEdges } from './rust';
 
-export const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|py|rb|sh|bash|go|rs|dart)$/;
-export const TEST_FILE_RE = /(?:^|\/)(?:test|tests|spec|__tests__)\/.*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)[^/]*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|_spec\.rb$|(?:^|\/)[^/]*\.bats$|(?:^|\/)test\/(?:.*\/)?[^/]*_test\.dart$/;
+export const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|gjs|gts|py|rb|sh|bash|go|rs|dart)$/;
+export const TEST_FILE_RE = /(?:^|\/)(?:test|tests|spec|__tests__)\/.*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)[^/]*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|_spec\.rb$|(?:^|\/)[^/]*\.bats$|(?:^|\/)test\/(?:.*\/)?[^/]*_test\.dart$|(?:^|\/)(?:test|tests)\/.*[^/]-test\.(?:[cm]?[jt]sx?|gjs|gts)$/;
 
 export interface Edge { from: string; via: 'import' | 'literal' | 'convention' | 'declared' | 'generated' | 'framework' }
 export interface Graph {
@@ -54,6 +54,7 @@ export interface Graph {
 }
 
 const scanner = new Bun.Transpiler({ loader: 'tsx' });
+const tsScanner = new Bun.Transpiler({ loader: 'ts' });
 // `( ) [ ] +` appear in framework route paths: Next.js route groups `(app)`,
 // dynamic segments `[id]` / `[[...slug]]`, SvelteKit `+page.svelte`. A literal
 // that matches more text only gains an edge when it resolves to a repo file.
@@ -66,7 +67,7 @@ const QUOTED = /['"`]((?:\.\.?\/)*[A-Za-z0-9_@][A-Za-z0-9_./@()[\]+-]*)['"`]/g;
 // closing quote unconsumed, so a closing quote followed by `.method(` never eats the next literal's quote.
 const DOTFILE = /['"`]((?:\.\.?\/)*\.[A-Za-z0-9_@][A-Za-z0-9_./@()[\]+-]*)(?=['"`])/g;
 const JOIN = /\bjoin\(([^()]*)\)/g;
-const RESOLVE_EXT = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '/index.ts', '/index.tsx', '/index.js', '/index.jsx', '/index.mjs'];
+const RESOLVE_EXT = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.gts', '.gjs', '/index.ts', '/index.tsx', '/index.js', '/index.jsx', '/index.mjs', '/index.gts', '/index.gjs'];
 // A statement starts a line or follows `;` or a compound statement's `:`. The module spec is
 // non-empty and starts with a dot or a word character, so no two repetitions can share a dot or a space.
 const PY_IMPORT = /(?:^|[;:])[ \t\f]*(?:from[ \t]+(\.+(?:\w[\w.]*)?|\w[\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n;]+)|import[ \t]+([^\n;]+))/gm;
@@ -445,6 +446,90 @@ function pythonPatchTarget(files: Set<string>, ref: string): string[] {
   return [];
 }
 
+const GLIMMER_EXPR_PREV = /^(?:=|\(|\[|,|:|\?|=>|&&|\|\||\?\?|\$\{|return|default|yield|await|void|typeof)$/;
+const GLIMMER_REGEX_PUNCT = '(,=:[!&|?{};+-*%<>~^';
+const GLIMMER_REGEX_WORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await', 'default']);
+const GLIMMER_FALLBACK_IMPORT = /(?:^|[;\n])\s*(?:import|export)\s+(?:type\s+)?(?:(?:\*\s+as\s+[\w$]+|[\w$]+(?:\s*,\s*(?:\{[^};'"]*\}|\*\s+as\s+[\w$]+))?|\{[^};'"]*\})\s+from\s+)?['"]([^'"\n]+)['"]/g;
+
+/** Advance past the matching `</template>` of a Glimmer block, skipping Handlebars/HTML comments and counting nested HTML `<template ...>` tags. */
+function skipGlimmerBlock(source: string, start: number): number {
+  let j = start, depth = 1;
+  while (j < source.length && depth > 0) {
+    const c = source[j]!;
+    if (c === '{' && source.startsWith('{{!--', j)) { const e = source.indexOf('--}}', j + 5); j = e < 0 ? source.length : e + 4; continue; }
+    if (c === '{' && source.startsWith('{{!', j)) { const e = source.indexOf('}}', j + 3); j = e < 0 ? source.length : e + 2; continue; }
+    if (c === '<' && source.startsWith('<!--', j)) { const e = source.indexOf('-->', j + 4); j = e < 0 ? source.length : e + 3; continue; }
+    if (c === '<' && source.startsWith('</template>', j)) { depth--; j += 11; continue; }
+    if (c === '<' && source.startsWith('<template', j) && /^[\s>]/.test(source[j + 9] ?? '')) { depth++; j += 9; continue; }
+    j++;
+  }
+  return j;
+}
+
+/** Replace Glimmer `<template>...</template>` blocks outside strings/comments/regexes so Bun's TS scanner can parse `.gjs`/`.gts` imports in linear time. */
+function stripGlimmerTemplates(source: string): string {
+  const parts: string[] = [];
+  let lastTok = '', wordOverflow = false, sep = false, regexOk = true;
+  const tplBraces: number[] = [];
+  const scanTemplate = (start: number): number => {
+    let j = start;
+    while (j < source.length) {
+      if (source[j] === '\\') { j += 2; continue; }
+      if (source[j] === '`') { parts.push(source.slice(start, j + 1)); lastTok = '`'; wordOverflow = false; sep = false; regexOk = false; return j + 1; }
+      if (source[j] === '$' && source[j + 1] === '{') { parts.push(source.slice(start, j + 2)); tplBraces.push(0); lastTok = '${'; wordOverflow = false; sep = true; regexOk = true; return j + 2; }
+      j++;
+    }
+    parts.push(source.slice(start));
+    return source.length;
+  };
+  for (let i = 0; i < source.length;) {
+    const c = source[i]!;
+    if (c === '/' && source[i + 1] === '/') { const e = source.indexOf('\n', i); const stop = e < 0 ? source.length : e; parts.push(source.slice(i, stop)); sep = true; i = stop; continue; }
+    if (c === '/' && source[i + 1] === '*') { const e = source.indexOf('*/', i + 2); const stop = e < 0 ? source.length : e + 2; parts.push(source.slice(i, stop)); sep = true; i = stop; continue; }
+    if (c === '/' && regexOk) {
+      let j = i + 1, inClass = false;
+      while (j < source.length && source[j] !== '\n') {
+        if (source[j] === '\\') { j += 2; continue; }
+        if (source[j] === '[') inClass = true; else if (source[j] === ']') inClass = false; else if (source[j] === '/' && !inClass) { j++; break; }
+        j++;
+      }
+      parts.push(source.slice(i, j)); lastTok = '/'; wordOverflow = false; sep = false; regexOk = false; i = j; continue;
+    }
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < source.length && source[j] !== c && source[j] !== '\n') j += source[j] === '\\' ? 2 : 1;
+      const stop = Math.min(source.length, j + 1);
+      parts.push(source.slice(i, stop)); lastTok = c; wordOverflow = false; sep = false; regexOk = false; i = stop; continue;
+    }
+    if (c === '`') { parts.push(c); i = scanTemplate(i + 1); continue; }
+    if (c === '{' && tplBraces.length) tplBraces[tplBraces.length - 1]!++;
+    if (c === '}' && tplBraces.length) {
+      if (tplBraces[tplBraces.length - 1] === 0) { tplBraces.pop(); parts.push(c); i = scanTemplate(i + 1); continue; }
+      tplBraces[tplBraces.length - 1]!--;
+    }
+    if (c === '<' && source.startsWith('<template>', i)) {
+      parts.push(!wordOverflow && GLIMMER_EXPR_PREV.test(lastTok) ? ' null ' : ';');
+      lastTok = ';'; wordOverflow = false; sep = true; regexOk = true; i = skipGlimmerBlock(source, i + 10); continue;
+    }
+    parts.push(c);
+    if (/\s/.test(c)) sep = true;
+    else {
+      if (/[A-Za-z0-9_$]/.test(c)) {
+        if (sep || !/[A-Za-z0-9_$]/.test(lastTok[0] ?? '')) { lastTok = c; wordOverflow = false; }
+        else if (!wordOverflow) { if (lastTok.length < 16) lastTok += c; else wordOverflow = true; }
+        regexOk = !wordOverflow && GLIMMER_REGEX_WORDS.has(lastTok);
+      } else {
+        lastTok = !sep && ((lastTok === '=' && c === '>') || (lastTok === '&' && c === '&') || (lastTok === '|' && c === '|') || (lastTok === '?' && c === '?')) ? lastTok + c : c;
+        wordOverflow = false;
+        regexOk = GLIMMER_REGEX_PUNCT.includes(c);
+      }
+      sep = false;
+    }
+    i++;
+  }
+  return parts.join('');
+}
+
 function addEdge(graph: Graph, dependency: string, dependent: string, via: Edge['via']): void {
   if (dependency === dependent) return;
   const list = graph.reverse.get(dependency) ?? [];
@@ -466,12 +551,16 @@ export function referencesIn(files: Set<string>, dirs: Set<string>, rel: string,
     for (const target of targets) out.push({ target, via: 'import' });
     if (targets.length === 0 && unresolved && pathLike(config, spec) && !unresolved.includes(spec)) unresolved.push(spec);
   };
-  if (/\.[cm]?[jt]sx?$/.test(rel)) {
+  if (/\.(?:[cm]?[jt]sx?|gjs|gts)$/.test(rel)) {
+    const isGlimmer = /\.g[jt]s$/.test(rel);
+    const scanText = isGlimmer ? stripGlimmerTemplates(source) : source;
     let imports: Array<{ path: string }> = [];
-    try { imports = scanner.scanImports(source); } catch { imports = []; }
+    try { imports = (isGlimmer ? tsScanner : scanner).scanImports(scanText); } catch {
+      imports = isGlimmer ? Array.from(scanText.matchAll(GLIMMER_FALLBACK_IMPORT), m => ({ path: m[1]! })) : [];
+    }
     for (const { path: spec } of imports) importOf(spec);
     // The transpiler erases type-only imports; a types module still binds its importers' contracts.
-    for (const m of source.matchAll(/^\s*(?:import|export)\s+type\b[^;'"]*?\bfrom\s+['"]([^'"]+)['"]/gm)) importOf(m[1]!);
+    for (const m of scanText.matchAll(/^\s*(?:import|export)\s+type\b[^;'"]*?\bfrom\s+['"]([^'"]+)['"]/gm)) importOf(m[1]!);
   }
   const python = rel.endsWith('.py');
   if (python) for (const mod of pythonImports(rel, source)) for (const t of pythonModuleFiles(files, mod)) out.push({ target: t, via: 'import' });

@@ -703,8 +703,12 @@ describe('Suite (ii): #5630 -> #5633 CLI --findings contract and unavailable voi
         expect(resolvedClean.findings.map((f) => f.ledger_id)).toEqual(['p1/specialist-batched#1', 'p1/red-team#1']);
       }
       const cleanCopy = structuredClone(persistedClean);
-      withCollectedFindings([cleanCopy]);
-      expect(cleanCopy.findings).toBeUndefined();
+      withCollectedFindings([cleanCopy], { stateRoot: fx.state, cwd: fx.dir });
+      expect(Array.isArray(cleanCopy.findings)).toBe(true);
+      expect(cleanCopy.findings.map((f: Record<string, unknown>) => f.ledger_id)).toEqual(['p1/specialist-batched#1', 'p1/red-team#1']);
+      const cleanCopyEmptyCtx = structuredClone(persistedClean);
+      withCollectedFindings([cleanCopyEmptyCtx], { stateRoot: '', cwd: '' });
+      expect(cleanCopyEmptyCtx.findings_unread).toBeTruthy();
 
       // Real production trailer parser clears the hydrated open blocker once the clean Pass 2 row lands
       const cleared = fx.callIsolated<TrailerClearing[]>('lib/review-trailer-clearing.ts', 'clearByTrailer', [

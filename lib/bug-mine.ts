@@ -4,11 +4,14 @@
  * production hunks inside an isolated scratch git worktree.
  */
 import * as path from 'node:path';
+import { sanitizeRetroField } from './bug-mine-concentrate';
 import {
+  concentrateBugHistory,
   DEFAULT_MINE_LIMIT,
   DEFAULT_MINE_MAX_COMMITS,
   mineBugHistory,
   resolveRepoRoot,
+  type ConcentrateResult,
   type MineResult,
 } from './bug-mine-git';
 import { detectPbt, type DetectPbtResult } from './bug-mine-pbt';
@@ -19,6 +22,7 @@ import {
 } from './bug-mine-verify';
 
 export * from './bug-mine-classify';
+export * from './bug-mine-concentrate';
 export * from './bug-mine-git';
 export * from './bug-mine-pbt';
 export * from './bug-mine-verify';
@@ -38,6 +42,7 @@ export const HELP_TEXT = `gstack-bug-mine — mine git bug-fix history and verif
 
 Usage:
   gstack-bug-mine mine [options]         Scan git history for ranked bug-fix candidates (alias: list)
+  gstack-bug-mine concentrate [options]  Dedupe incidents, normalize by exposure/KLOC, or emit ABSTAIN
   gstack-bug-mine detect-pbt [options]   Statically detect installed PBT frameworks and test runners (alias: detect)
   gstack-bug-mine verify [options]       Prove a test passes on HEAD and fails when a historical bug fix is reverted
 
@@ -50,6 +55,19 @@ Subcommand options:
     --max-commits <n>         Maximum non-merge commits to inspect (default: ${DEFAULT_MINE_MAX_COMMITS})
     --path <path>             Filter history to path (repeatable; passed safely after --)
     --include-test-only       Include bug commits touching only test files
+    --json                    Output structured JSON
+
+  concentrate:
+    --repo <dir>              Repository path (default: current working directory)
+    --ref <ref>               Git ref to inspect (default: HEAD)
+    --since <date|ref>        Window start date or git ref
+    --until <date>            Window end date
+    --since-epoch <seconds>   Window start unix epoch seconds (used by gstack-retro-metrics)
+    --until-epoch <seconds>   Window end unix epoch seconds
+    --limit <n>               Maximum concentration entries to return (default: 10; 3 with --retro)
+    --max-commits <n>         Maximum commits to inspect (default: ${DEFAULT_MINE_MAX_COMMITS})
+    --path <path>             Filter history to path (repeatable; passed safely after --)
+    --retro                   Emit compact /retro key-value lines (COMMIT_TYPES, FIX_RATIO, DEFECT_CONCENTRATIONS)
     --json                    Output structured JSON
 
   detect-pbt (alias: detect):
@@ -133,6 +151,52 @@ export function formatMineTable(result: MineResult): string {
     }
   }
 
+  return `${lines.join('\n')}\n`;
+}
+
+export function formatConcentrationTable(result: ConcentrateResult): string {
+  const { analysis } = result;
+  const { intentSummary: intent, dedupe } = analysis;
+  const lines = [
+    `BUG_MINE_CONCENTRATE: status=${analysis.status} scanned=${result.scannedCommits} incidents=${dedupe.distinctIncidents}/${dedupe.rawDefectCommits}raw dedup=${dedupe.dedupRatio}x baseline=${Math.round(analysis.baselineDefectShare * 100)}% threshold=${Math.round(analysis.requiredDefectShare * 100)}% excluded_noise=${analysis.excludedNoiseTouches}`,
+    `FIX_RATIO: ${intent.fixRatioDisplay}`,
+    `FIX_RATIO_CLASSIFIED: ${intent.fixRatioClassifiedDisplay}`,
+  ];
+  if (analysis.status === 'abstain') {
+    lines.push(`ABSTAIN (${analysis.abstainReason}): ${analysis.abstainDetail}`);
+    return `${lines.join('\n')}\n`;
+  }
+  lines.push('', `${'SCORE'.padEnd(7)} ${'INC/RAW'.padEnd(9)} ${'TOUCH'.padEnd(6)} ${'FIX%'.padEnd(10)} ${'INC/KLOC'.padEnd(9)} FILE`, '-'.repeat(92));
+  for (const f of analysis.files) {
+    lines.push(
+      `${f.score.toFixed(1).padEnd(7)} ${`${f.distinctIncidents}/${f.rawDefectCommits}`.padEnd(9)} ${String(f.totalTouches).padEnd(6)} ${`${Math.round(f.defectShare * 100)}%(${f.enrichment.toFixed(1)}x)`.padEnd(10)} ${(f.incidentsPerKloc !== null ? f.incidentsPerKloc.toFixed(1) : 'n/a').padEnd(9)} ${f.file}`,
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+export function formatRetroConcentration(result: ConcentrateResult): string {
+  const { analysis } = result;
+  const { intentSummary: intent, dedupe } = analysis;
+  const lines = [
+    `SCANNED_COMMITS: ${result.scannedCommits}`,
+    `COMMIT_TYPES: ${sanitizeRetroField(intent.commitTypesDisplay)}`,
+    `FIX_RATIO: ${sanitizeRetroField(intent.fixRatioDisplay)}`,
+    `FIX_RATIO_CLASSIFIED: ${sanitizeRetroField(intent.fixRatioClassifiedDisplay)}`,
+  ];
+  if (analysis.status === 'abstain') {
+    lines.push(`DEFECT_CONCENTRATIONS: ABSTAIN (${analysis.abstainReason}: ${sanitizeRetroField(analysis.abstainDetail ?? '')})`);
+    return `${lines.join('\n')}\n`;
+  }
+  lines.push(
+    `DEFECT_CONCENTRATIONS: ok (incidents=${dedupe.distinctIncidents}/${dedupe.rawDefectCommits}raw, dedup=${dedupe.dedupRatio}x, baseline=${Math.round(analysis.baselineDefectShare * 100)}%, excluded_noise=${analysis.excludedNoiseTouches})`,
+  );
+  for (const f of analysis.files.slice(0, 3)) {
+    const kloc = f.incidentsPerKloc !== null ? f.incidentsPerKloc.toFixed(1) : 'n/a';
+    lines.push(
+      `DEFECT_CONCENTRATION: ${sanitizeRetroField(f.file)}|incidents=${f.distinctIncidents}/${f.rawDefectCommits}raw|touches=${f.totalTouches}|fix_share=${Math.round(f.defectShare * 100)}%(${f.enrichment.toFixed(1)}x)|inc_per_kloc=${kloc}`,
+    );
+  }
   return `${lines.join('\n')}\n`;
 }
 
@@ -261,6 +325,45 @@ function handleMine(args: string[], io: IoStreams): number {
   return 0;
 }
 
+function parseEpochInt(raw: string, flag: string): number {
+  if (!/^\d+$/.test(raw)) throw new Error(`${flag} must be unix epoch seconds, got "${raw}"`);
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isSafeInteger(n)) throw new Error(`${flag} out of range: "${raw}"`);
+  return n;
+}
+
+function handleConcentrate(args: string[], io: IoStreams): number {
+  const opts: { repo: string; ref?: string; since?: string; until?: string; sinceEpoch?: number; untilEpoch?: number; limit?: number; maxCommits?: number | null; paths: string[] } = {
+    repo: process.cwd(), paths: [],
+  };
+  let retro = false;
+  let json = false;
+  const need = (i: number, flag: string) => {
+    const v = args[i];
+    if (!v) throw new Error(`${flag} requires a value`);
+    return v;
+  };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--help' || a === '-h') { io.out(HELP_TEXT); return 0; }
+    else if (a === '--json') json = true;
+    else if (a === '--retro') retro = true;
+    else if (a === '--repo') opts.repo = need(++i, a);
+    else if (a === '--ref') opts.ref = need(++i, a);
+    else if (a === '--since') opts.since = need(++i, a);
+    else if (a === '--until') opts.until = need(++i, a);
+    else if (a === '--since-epoch') opts.sinceEpoch = parseEpochInt(need(++i, a), a);
+    else if (a === '--until-epoch') opts.untilEpoch = parseEpochInt(need(++i, a), a);
+    else if (a === '--limit') opts.limit = parsePositiveInt(need(++i, a), a, 200);
+    else if (a === '--max-commits') opts.maxCommits = parsePositiveInt(need(++i, a), a, 20_000);
+    else if (a === '--path') opts.paths.push(need(++i, a));
+    else throw new Error(`Unknown flag for concentrate: ${a}`);
+  }
+  const result = concentrateBugHistory({ ...opts, limit: opts.limit ?? (retro ? 3 : 10), maxCommits: opts.maxCommits === undefined ? (retro ? null : DEFAULT_MINE_MAX_COMMITS) : opts.maxCommits });
+  io.out(json ? `${JSON.stringify(result, null, 2)}\n` : retro ? formatRetroConcentration(result) : formatConcentrationTable(result));
+  return 0;
+}
+
 function handleDetectPbt(args: string[], io: IoStreams): number {
   let repo = process.cwd();
   let json = false;
@@ -370,6 +473,7 @@ export async function bugMineMain(argv: string[], io: IoStreams = DEFAULT_IO): P
 
   try {
     if (sub === 'mine' || sub === 'list') return handleMine(rest, io);
+    if (sub === 'concentrate') return handleConcentrate(rest, io);
     if (sub === 'detect-pbt' || sub === 'detect') return handleDetectPbt(rest, io);
     if (sub === 'verify') return await handleVerify(rest, io);
     io.err(`gstack-bug-mine: unknown subcommand "${sub}"\n\n${HELP_TEXT}`);

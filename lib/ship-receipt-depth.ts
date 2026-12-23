@@ -33,6 +33,8 @@ import { platformReviewAt } from './review-platform';
 import { reviewPolicy, type ReviewPolicy } from './ship-policy-review';
 import { TARGETED_CLASSES, classList, targetedClasses, type TargetedClass } from './review-targeted';
 import { runDiffScope } from './diff-scope';
+import { normalizeLockfile } from './evidence-bundle';
+import { isNotReviewed, NOT_REVIEWED } from './not-reviewed';
 import { runScriptSync } from './script-invocation';
 import { parseUnifiedDiff, versionAtRef } from './restamp';
 import { branchSides } from './stamp-only';
@@ -227,28 +229,19 @@ export function parseReviewTargeted(value: unknown, productPatchId: string, prod
     : rawRuled;
   const headDiffers = !!opts?.currentHead && v.head.toLowerCase() !== opts.currentHead.toLowerCase();
   const claimChanged = headDiffers && (v.classes as string[]).length > 0 && !!opts?.docsClaimSince?.(v.head);
-  if ((moved && !ruled) || claimChanged || (classesSince && classesSince(v.head)?.length !== 0)) return bad(ancestor && !ancestor(v.head) ? `the targeted reader read ${v.head.slice(0, 12)}, which is not an ancestor of HEAD (usually after a rebase or a redone merge resolution, which rewrites the commit the reader read): a targeted record carries only from HEAD or an ancestor of it${read === productPatchId ? ', even when the product patch is unchanged' : ''}, so run the targeted reader on HEAD, rerun gstack-review-dispatch verify --targeted-out and write again` : `the targeted reader read ${v.head.slice(0, 12)}, whose product patch ${read?.slice(0, 12) ?? 'cannot be read'} is not this receipt's ${productPatchId.slice(0, 12)}: the product changed after the read (only release stamps and a docs change with no numeric, results, prereg, eval, money or security claim carry the record, and so does a change whose every path is covered by owner rulings or plain docs with no targeted class in it, beside paths only a base merge moved), so run the targeted reader on HEAD and verify again`);
+  if ((moved && !ruled) || claimChanged || (classesSince && classesSince(v.head)?.length !== 0)) return bad(ancestor && !ancestor(v.head) ? `the targeted reader read ${v.head.slice(0, 12)}, which is not an ancestor of HEAD (usually after a rebase or a redone merge resolution, which rewrites the commit the reader read): a targeted record carries only from HEAD or an ancestor of it${read === productPatchId ? ', even when the product patch is unchanged' : ''}, so write again without --review-targeted: gstack no longer runs that reader and needs no record of it` : `the targeted reader read ${v.head.slice(0, 12)}, whose product patch ${read?.slice(0, 12) ?? 'cannot be read'} is not this receipt's ${productPatchId.slice(0, 12)}: the product changed after the read (only release stamps and a docs change with no numeric, results, prereg, eval, money or security claim carry the record, and so does a change whose every path is covered by owner rulings or plain docs with no targeted class in it, beside paths only a base merge moved), so write again without --review-targeted: gstack no longer runs that reader and needs no record of it`);
   const classes = TARGETED_CLASSES.filter(c => (v.classes as string[]).includes(c));
   return { ok: true, targeted: { classes, rules: v.rules as string, brief_sha: v.brief_sha, product_patch_id: productPatchId, status: v.status as ReviewTargeted['status'], findings: v.findings, raised_by: (v.raised_by as string).trim(), ...(ruled ? { read: v.head, ruled_edits: ruled.map(n => ({ path: n.finding.slice('edit:'.length), approval: n.approval, by: n.by })) } : {}) } };
 }
 
 export interface DepthVerdict { ok: boolean; line: string; message?: string }
 
-/**
- * The classes the head needs against the classes a done targeted pass covered; a required class left uncovered (no pass,
- * a failed or unrun pass, or a pass on other classes) is refused (GST-966). A receipt with neither gstack_version nor
- * review_depth predates targeted receipts, as receiptDepthVerdict treats it, and is accepted as legacy.
- */
+/** The targeted reader no longer runs, so nothing waits for one: a record an older review left is printed, and its findings stay in the review log. */
 export function receiptTargetedVerdict(required: readonly TargetedClass[], r: ShipReceipt): DepthVerdict {
   const rt = r.review_targeted;
   const covered: readonly string[] = rt?.status === 'done' ? rt.classes : [];
-  const missing = required.filter(c => !covered.includes(c));
-  const verdict = !missing.length ? 'ok' : rt?.status === 'failed' ? 'failed' : 'missing';
-  const line = `REVIEW_TARGETED: required=${classList(required)} receipt=${rt ? classList(covered) : 'legacy'} verdict=${verdict}`;
-  if (!missing.length) return { ok: true, line };
-  if (!rt && !r.review_depth && !r.gstack_version) return { ok: true, line: `${line} (legacy receipt, written before receipts recorded review_targeted; accepted)` };
-  const why = !rt ? 'records no targeted pass' : rt.status === 'failed' ? 'records that its targeted pass failed' : rt.status === 'not-run' ? 'records that its targeted pass did not run' : `covers ${classList(covered)} only`;
-  return { ok: false, line, message: `the head requires the targeted reader on ${missing.join(', ')}, but the receipt ${why}` };
+  const line = `REVIEW_TARGETED: required=${classList(required)} receipt=${rt ? classList(covered) : 'none'} verdict=not-required`;
+  return { ok: true, line };
 }
 
 /** The head's committed range against the base, read once for the depth verdict and the targeted line. */
@@ -548,6 +541,32 @@ export function receiptDepthVerdict(root: string, baseRef: string, r: ShipReceip
   return { ok: false, line, message: `the receipt ${why}, but head ${head.slice(0, 12)} needs ${need.depth} (${need.reasons.join(', ')}${errs ? `; ${errs}` : ''}); the receipt is unchanged; run /gstack-ship on ${head.slice(0, 12)}` };
 }
 
+/** Whether an npm lockfile changed only its root version, which the version step rewrites along with package.json. */
+function lockfileStampOnly(root: string, from: string | null | undefined, head: string, p: string): boolean {
+  if (!from || !/(?:^|\/)(?:package-lock|npm-shrinkwrap)\.json$/.test(p)) return false;
+  const [before, after] = [from, head].map(rev => spawnSync('git', ['show', `${rev}:${p}`], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }));
+  const name = path.basename(p);
+  return before!.status === 0 && after!.status === 0 && normalizeLockfile(name, before!.stdout) === normalizeLockfile(name, after!.stdout);
+}
+
+/**
+ * Whether the review plan runs no reader on `head`: a light docs diff with no numeric claims and no targeted class. Recomputed
+ * from git; only the gate scan, which reads a checkout and decides what the base policy excludes, comes from `receipt` where there is none. An input that cannot be read
+ * counts as needing one.
+ */
+export function needsNoReader(root: string, base: string, head: string, receipt?: ShipReceipt, at?: HeadInputs, declared = (receipt?.review_depth?.declared ?? []) as readonly RiskClass[]): boolean {
+  const { ref, sha } = writeBase(root, base);
+  const live = receipt ? undefined : receiptReviewAtHead(root, base, BIN_DIR, head);
+  const read = at ?? headInputs(root, ref, head, receipt);
+  const stampOnly = [...(read.c.stampOnly ?? []), ...read.c.paths.filter(p => lockfileStampOnly(root, read.c.mergeBase, head, p))];
+  const h = { ...read, c: { ...read.c, stampOnly }, ...(live ? { x: live.exclude } : {}) };
+  const gateTagged = !gateScanNeeded(h.c.paths, h.c.root) ? 0 : live ? live.depth.gate_scan?.tagged ?? null : boundScan(receipt!, head);
+  const need = depthOfCommitInput({ ...h.c, scope: h.scope, gateTagged, declared, ...riskPathsOf(basePolicy(root, ref, sha).review), ...(h.x.state === 'active' ? { excluded: h.x.excluded } : {}) });
+  const excluded = h.x.state === 'active' ? h.x.excluded : new Set<string>();
+  const added = Object.fromEntries(Object.entries(h.c.added).filter(([p]) => !excluded.has(p)));
+  return need.class === 'docs' && need.depth === 'light' && !scanNumbers(added).publishes && !targetedAt(h, gateTagged).classes.length;
+}
+
 /** bindReceipt plus the owner exceptions, the review depth and the targeted pass: what READY, train build and land accept. A base that already contains the head refuses (BASE_CONTAINS_HEAD, GST-774) before any depth is computed, except for a PR GitHub already merged (`merged`: land resuming after a merge-only true merge), whose depth then reads the range with diff-scope's `--merged` and whose exclusion digest is not recomputed over that emptied range. */
 export function bindShippedReceipt(root: string, baseRef: string, body: string, pr: string | undefined, accepted: readonly string[], merged = false):
   | { ok: true; receipt: ShipReceipt; head: string; line: string; depthLine: string; targetedLine: string }
@@ -560,6 +579,7 @@ export function bindShippedReceipt(root: string, baseRef: string, body: string, 
   if (!based.ok) return based;
   const problems = exceptionProblems(body, b.receipt);
   if (problems.length) return { ok: false, code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: `the receipt's owner exception does not stand: ${problems.join('; ')}`, line: b.line };
+  if (isNotReviewed(b.receipt)) return { ...b, depthLine: `${NOT_REVIEWED} (undo: ${b.receipt.undo})`, targetedLine: '' };
   const at = headInputs(root, baseRef, b.head, b.receipt, merged);
   if (at.x.state === 'refused') return { ok: false, code: at.x.code, message: at.x.lines.join('; '), line: b.line };
   const mismatch = merged ? null : excludeMismatch(at.x, b.receipt, b.head, baseRef);

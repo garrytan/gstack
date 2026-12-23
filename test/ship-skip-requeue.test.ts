@@ -30,7 +30,7 @@ describe.each(ALL_HOST_CONFIGS.map(({ name }) => name))('%s ship skip/requeue co
     const positions = steps.map(step => dedup.indexOf(step));
     expect(positions.every(position => position >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
-    expect(review).toContain('Classify only unmatched or reopened findings as AUTO-FIX or ASK');
+    expectMentions(review, [['only', 'unmatched', 'reopened', 'auto-fix', 'ask']], 'review');
   });
 
   test('dedup and persistence include queued sources and preserve the explicit decision', () => {
@@ -68,11 +68,13 @@ describe.each(ALL_HOST_CONFIGS.map(({ name }) => name))('%s ship skip/requeue co
     expectMentions(review, [['not', 'acceptance', 'skipping']], 'review');
     expectMentions(review, [['never', 'inconclusive', 'required']], 'review');
     expect(review).toContain('VERIFY_RESULT stays fail');
-    expectMentions(adversarial, [['do not', 'acknowledged', 'findings']], 'adversarial');
+    expectMentions(adversarial, [['still', 'open', 'refuse', 'receipt']], 'adversarial');
+    expectMentions(adversarial, [['failed', 'missing coverage']], 'adversarial');
   });
 
   test('fresh review after edits, native coverage and cycle limits remain required', () => {
-    expect(finish).toContain('**Required native review incomplete:** STOP');
+    expect(finish).toContain('**A dispatched outside voice has no final reply:** confirm it stopped');
+    expectMentions(finish, [['never', 'count', 'clean']], 'finish');
     expectMentions(finish, [['before', 'pending', 'insert']], 'finish');
     expectMentions(finish, [
       ['never', 'resets', 'history'],

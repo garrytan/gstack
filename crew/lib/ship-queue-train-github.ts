@@ -190,7 +190,7 @@ export function checkWaveConstituentHoldsForContext(
         return {
           code: 'QUEUE_NOT_READY',
           message: `wave ${w.nonce}: #${c.pr}: ${stop.reason}`,
-          fix: 'resolve the active owner shipping hold or stop lock before merging',
+          fix: stop.fix ?? 'resolve the active owner shipping hold or stop lock before merging',
         };
       }
     }

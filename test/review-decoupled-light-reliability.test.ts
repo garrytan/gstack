@@ -25,6 +25,7 @@ import { isLightReliabilityScope, matchRisk } from '../lib/review-risk';
 import { BriefError, checkoutTree, renderBrief, sectionTexts, sectionTextsAll, sectionTextsWithLight } from '../lib/review-brief';
 import { checklistFile, readManifest } from '../lib/review-pass';
 import { evaluateReviewStages, evaluateRunStages } from '../lib/review-stages';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -41,7 +42,7 @@ function sh(cwd: string, env: Record<string, string>, cmd: string): string {
 }
 
 function runBin(cwd: string, env: Record<string, string>, name: string, args: string[]) {
-  return spawnSync(path.join(BIN, name), args, { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+  return withRecordedReview({ env: env }, name, args, {}, cwd, () => spawnSync(path.join(BIN, name), args, { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }));
 }
 
 function makeFixtureRepo(files: Record<string, string>, branchFiles: Record<string, string>) {
@@ -101,6 +102,13 @@ function completeReader(
   expect(collect.status, collect.stdout + collect.stderr).toBe(EXIT.ok);
 }
 
+/** Render one stage of a pass and return its reader. */
+function stageReader(dir: string, env: Record<string, string>, manifest: string, stage: 'red-team' | 'voices') {
+  const r = runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', manifest, '--stage', stage]);
+  expect(r.status, r.stdout + r.stderr).toBe(EXIT.ok);
+  return readManifest(manifest).readers.find(x => x.stage === stage)!;
+}
+
 const BANNED_LIGHT_FRAMING = [
   /\bred[- ]team\b/i,
   /\badversarial\b/i,
@@ -114,7 +122,7 @@ const BANNED_LIGHT_FRAMING = [
 ];
 
 describe('1. Zero-risk light reliability review (panel and lean modes)', () => {
-  test('CAD-style geometry + YAML config + regression test diff routes to light-reliability briefs free of security/red-team framing and verifies end-to-end', () => {
+  test('CAD-style geometry + YAML config + regression test diff plans light with both readers and verifies end-to-end', () => {
     const { dir, env } = makeFixtureRepo(
       {
         'config/tolerances.yaml': 'linear_mm: 0.05\nangular_deg: 0.1\n',
@@ -141,21 +149,14 @@ describe('1. Zero-risk light reliability review (panel and lean modes)', () => {
     expect(parsed.class).toBe('code');
     expect(parsed.depth).toBe('light');
     expect(parsed.risk).toEqual([]);
-    expect(parsed.dispatches.length).toBeGreaterThanOrEqual(2);
-    for (const d of parsed.dispatches) {
-      expect(d.brief_profile).toBe('light-reliability');
-      if (d.checklists) {
-        expect(d.checklists).toContain('testing');
-        expect(d.checklists).toContain('reliability');
-        expect(d.checklists).not.toContain('security');
-        expect(d.checklists).not.toContain('red-team');
-      }
-    }
+    expect(parsed.dispatches.map((d: any) => d.role)).toEqual(['red-team', 'outside-voice']);
 
     const out = path.join(dir, '.state/run/p1');
     const pass = runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']);
     expect(pass.status, pass.stdout + pass.stderr).toBe(EXIT.ok);
     const mfPath = path.join(out, 'pass-manifest.json');
+    const stageRed = runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'red-team']);
+    expect(stageRed.status, stageRed.stdout + stageRed.stderr).toBe(EXIT.ok);
     const stageVoices = runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']);
     expect(stageVoices.status, stageVoices.stdout + stageVoices.stderr).toBe(EXIT.ok);
 
@@ -164,11 +165,6 @@ describe('1. Zero-risk light reliability review (panel and lean modes)', () => {
     const ledger = m.ledger;
     const merged = m.merged;
     for (const r of m.readers) {
-      expect(r.brief_profile).toBe('light-reliability');
-      const briefText = fs.readFileSync(r.file!, 'utf8');
-      for (const banned of BANNED_LIGHT_FRAMING) {
-        expect(briefText, 'reader ' + r.reader + ' brief matched banned framing ' + banned).not.toMatch(banned);
-      }
       completeReader(dir, env, ledger, merged, r.file!, r.role!, r.name, tree);
     }
 
@@ -181,20 +177,6 @@ describe('1. Zero-risk light reliability review (panel and lean modes)', () => {
     expect(verifyRes.status, verifyRes.stdout + verifyRes.stderr).toBe(EXIT.ok);
     expect(verifyRes.stdout).toContain('REVIEW_STAGES: complete=yes');
     expect(verifyRes.stdout).toContain('VERIFY: clean');
-
-    const leanPlan = planReview({
-      paths: ['config/tolerances.yaml', 'src/cad/extrude.ts', 'test/cad-extrude.test.ts'],
-      scope: { SCOPE_BACKEND: 'false', SCOPE_STATE_MACHINE: 'false' },
-      gateTagged: 0,
-      diffLines: 30,
-      history: { fullPasses: 0, last: 'none' },
-      numbers: scanNumbers({}),
-      shape: { panel: 'off', readerModel: 'lane', platform: 'off', head: 'a'.repeat(40), platformReview: null },
-    });
-    expect(leanPlan.mode).toBe('lean');
-    expect(leanPlan.dispatches).toHaveLength(1);
-    expect(leanPlan.dispatches[0]!.brief_profile).toBe('light-reliability');
-    expect(leanPlan.dispatches[0]!.checklists).toEqual(['testing', 'reliability']);
 
     const sections = sectionTextsWithLight(ROOT);
     const outsideBrief = renderBrief('outside-voice', {
@@ -272,18 +254,14 @@ describe('2. Tightened security risk classification keeps depth=full and 100% se
     expect(panel.depth).toBe('full');
     expect(panel.risk).toContain('security');
     expect(panel.dispatches.some(d => d.brief_profile === 'light-reliability')).toBe(false);
-    expect(panel.dispatches.find(d => d.role === 'specialist')?.checklists).toContain('security');
-    expect(panel.dispatches.some(d => d.role === 'red-team')).toBe(true);
-    expect(panel.dispatches.some(d => d.role === 'adversarial-native')).toBe(true);
-    expect(panel.dispatches.some(d => d.role === 'outside-voice')).toBe(true);
+    expect(panel.dispatches.map(d => d.role)).toEqual(['red-team', 'outside-voice']);
 
     const lean = planReview({
       ...input,
       shape: { panel: 'off', readerModel: 'lane', platform: 'off', head: 'b'.repeat(40), platformReview: null },
     });
     expect(lean.depth).toBe('full');
-    expect(lean.dispatches[0]!.brief_profile).toBeUndefined();
-    expect(lean.dispatches[0]!.checklists).toEqual(expect.arrayContaining(['testing', 'security', 'red-team']));
+    expect(lean.dispatches.map(d => [d.role, d.brief_profile])).toEqual([['red-team', undefined], ['outside-voice', undefined]]);
   });
 
   test('auth/permission path token escalates even when scopeAuth is false', () => {
@@ -300,7 +278,7 @@ describe('2. Tightened security risk classification keeps depth=full and 100% se
 });
 
 describe('3. Decoupled exact-tree review stages and single-stage resume on depth=full diffs', () => {
-  test('functional stage binds on exact tree while mandatory security stage is incomplete; receipt refuses; tree edit invalidates credit; single-stage resume completes without re-running functional stage', () => {
+  test('one reader binds on exact tree while the other is incomplete; receipt refuses; tree edit invalidates credit; single-stage resume completes without re-running the bound reader', () => {
     const { dir, env } = makeFixtureRepo(
       {
         'src/server.ts': 'export const port = 3000;\n',
@@ -322,9 +300,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     const tree1 = checkoutTree(dir)!;
     const head1 = sh(dir, env, 'git rev-parse HEAD');
 
-    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
-    expect(spec).toBeDefined();
-    expect(spec.brief_profile).toBeUndefined();
+    const spec = stageReader(dir, env, mfPath, 'red-team');
     completeReader(dir, env, ledger, merged, spec.file!, spec.role!, spec.name, tree1);
     expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'intent']).status).toBe(EXIT.ok);
     expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'created', '--path', '2']).status).toBe(EXIT.ok);
@@ -335,8 +311,8 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     const report1 = JSON.parse(statusIncomplete.stdout);
     expect(report1.review_complete).toBe(false);
     expect(report1.tree).toBe(tree1);
-    expect(report1.bound.map((s: any) => s.reader)).toEqual(['specialist-batched']);
-    expect(report1.incomplete.map((s: any) => s.reader)).toEqual(expect.arrayContaining(['red-team', 'adversarial-native', 'outside-voice']));
+    expect(report1.bound.map((s: any) => s.reader)).toEqual(['red-team']);
+    expect(report1.incomplete.map((s: any) => s.reader)).toEqual(['outside-voice']);
     for (const s of report1.incomplete) {
       expect(s.owner).toBeTruthy();
       expect(s.action).toContain('gstack-review-dispatch resume');
@@ -346,8 +322,8 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     const ver1 = runBin(dir, env, 'gstack-review-dispatch', ['verify', '--ledger', ledger, '--manifest', mfPath, '--stages-out', stages1]);
     expect(ver1.status).toBe(EXIT.fail);
     expect(ver1.stdout).toContain('REVIEW_STAGES: complete=no');
-    expect(ver1.stdout).toContain('STAGE_BOUND: reader=specialist-batched');
-    expect(ver1.stdout).toContain('STAGE_INCOMPLETE: reader=red-team');
+    expect(ver1.stdout).toContain('STAGE_BOUND: reader=red-team');
+    expect(ver1.stdout).toContain('STAGE_INCOMPLETE: reader=outside-voice');
     expect(ver1.stdout).toContain('REVIEW_UNBLOCK:');
     expect(ver1.stdout).toContain('VERIFY: dirty');
 
@@ -370,7 +346,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
 
     const wLoop = runBin(dir, env, 'gstack-ship-receipt', [
       'write', '--pr', '102', '--head', head1, '--base', 'main', '--version', '1.0.0',
-      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, review_complete: false, incomplete_stages: [{ reader: 'red-team', lane: 'security', reason: 'not_rendered', owner: 'lane', action: 'resume' }] }),
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, review_complete: false, incomplete_stages: [{ reader: 'outside-voice', lane: 'security', reason: 'not_rendered', owner: 'lane', action: 'resume' }] }),
       '--out', refusedOut,
     ]);
     expect(wLoop.status).toBe(EXIT.refused);
@@ -381,31 +357,28 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     const dirtyReport = evaluateReviewStages({ ledger, manifest: readManifest(mfPath), workdir: dir });
     expect(dirtyReport.workdir_clean).toBe(false);
     expect(dirtyReport.bound).toEqual([]);
-    expect(dirtyReport.stale.some(s => s.reader === 'specialist-batched' && s.reason === 'dirty_working_tree')).toBe(true);
-    const dirtyResume = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'red-team']);
+    expect(dirtyReport.stale.some(s => s.reader === 'red-team' && s.reason === 'dirty_working_tree')).toBe(true);
+    const dirtyResume = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'outside-voice']);
     expect(dirtyResume.status).toBe(EXIT.refused);
     expect(dirtyResume.stderr).toContain('STAGE_RESUME_STALE_TREE');
 
     sh(dir, env, 'git checkout -- src/calc.ts');
 
-    const renderedBefore = fs.readFileSync(ledger, 'utf8').split('\n').filter(l => l.includes('"event":"rendered"') && l.includes('"reader":"specialist-batched"')).length;
+    const renderedBefore = fs.readFileSync(ledger, 'utf8').split('\n').filter(l => l.includes('"event":"rendered"') && l.includes('"reader":"red-team"')).length;
     expect(renderedBefore).toBe(1);
 
-    for (const readerName of ['red-team', 'adversarial-native', 'outside-voice']) {
+    for (const readerName of ['outside-voice']) {
       const resumed = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', readerName]);
       expect(resumed.status, resumed.stdout + resumed.stderr).toBe(EXIT.ok);
       expect(resumed.stdout).toContain('STAGE_RESUME: reader=' + readerName);
-      expect(resumed.stdout).toContain('preserved=specialist-batched');
+      expect(resumed.stdout).toContain('preserved=red-team');
       const mNow = readManifest(mfPath);
       const target = mNow.readers.find(r => r.reader === readerName)!;
-      expect(target.brief_profile).toBeUndefined();
-      if (readerName === 'outside-voice') {
-        expect(fs.readFileSync(target.file!, 'utf8')).toContain('defensive-security');
-      }
+      expect(fs.readFileSync(target.file!, 'utf8')).toContain('defensive-security');
       completeReader(dir, env, ledger, merged, target.file!, target.role!, target.name, tree1);
     }
 
-    const renderedAfter = fs.readFileSync(ledger, 'utf8').split('\n').filter(l => l.includes('"event":"rendered"') && l.includes('"reader":"specialist-batched"')).length;
+    const renderedAfter = fs.readFileSync(ledger, 'utf8').split('\n').filter(l => l.includes('"event":"rendered"') && l.includes('"reader":"red-team"')).length;
     expect(renderedAfter).toBe(1);
 
     const judged = path.join(out, 'judged.jsonl');
@@ -436,10 +409,10 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     const staleJson = JSON.parse(staleStatus.stdout);
     expect(staleJson.review_complete).toBe(false);
     expect(staleJson.bound).toEqual([]);
-    expect(staleJson.stale.length).toBe(4);
+    expect(staleJson.stale.length).toBe(2);
     expect(staleJson.stale.every((s: any) => s.reason === 'tree_changed')).toBe(true);
 
-    const staleResume = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'red-team']);
+    const staleResume = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'outside-voice']);
     expect(staleResume.status).toBe(EXIT.refused);
     expect(staleResume.stderr).toContain('STAGE_RESUME_STALE_TREE');
 
@@ -462,12 +435,6 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     const mfPath = path.join(out, 'pass-manifest.json');
     const m0 = readManifest(mfPath);
-    const tree1 = checkoutTree(dir)!;
-    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
-    completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree1);
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'intent']).status).toBe(EXIT.ok);
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'created', '--path', '2']).status).toBe(EXIT.ok);
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'collected']).status).toBe(EXIT.ok);
 
     // First resume succeeds (attempt=1)
     const first = runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'red-team']);
@@ -507,7 +474,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     const m1 = readManifest(path.join(p1Out, 'pass-manifest.json'));
     const tree1 = checkoutTree(dir)!;
-    const spec1 = m1.readers.find(r => r.role === 'specialist-batched')!;
+    const spec1 = stageReader(dir, env, path.join(p1Out, 'pass-manifest.json'), 'red-team');
     completeReader(dir, env, m1.ledger, m1.merged, spec1.file!, spec1.role!, spec1.name, tree1);
 
     // Fix commit moves HEAD^{tree} before pass 2
@@ -519,7 +486,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     const p2Out = path.join(dir, '.state/run/p2');
     expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     const m2 = readManifest(path.join(p2Out, 'pass-manifest.json'));
-    const spec2 = m2.readers.find(r => r.role === 'specialist-batched')!;
+    const spec2 = stageReader(dir, env, path.join(p2Out, 'pass-manifest.json'), 'red-team');
     completeReader(dir, env, m2.ledger, m2.merged, spec2.file!, spec2.role!, spec2.name, tree2);
     expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', path.join(p2Out, 'pass-manifest.json'), '--stage', 'voices']).status).toBe(EXIT.ok);
     for (const v of readManifest(path.join(p2Out, 'pass-manifest.json')).readers.filter(r => r.stage === 'voices')) {
@@ -547,20 +514,12 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     const tree1 = checkoutTree(dir)!;
     const head1 = sh(dir, env, 'git rev-parse HEAD');
 
-    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
-    completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree1);
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'intent']).status).toBe(EXIT.ok);
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'created', '--path', '2']).status).toBe(EXIT.ok);
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'collected']).status).toBe(EXIT.ok);
-
     expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'red-team']).status).toBe(EXIT.ok);
     const rt = readManifest(mfPath).readers.find(r => r.reader === 'red-team')!;
     completeReader(dir, env, m0.ledger, m0.merged, rt.file!, rt.role!, rt.name, tree1);
 
     expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
     const mVoices = readManifest(mfPath);
-    const adv = mVoices.readers.find(r => r.reader === 'adversarial-native')!;
-    completeReader(dir, env, m0.ledger, m0.merged, adv.file!, adv.role!, adv.name, tree1);
 
     // Refuse original outside-voice under cyber_policy, then plan bounded retry replacement.
     const ov = mVoices.readers.find(r => r.reader === 'outside-voice')!;
@@ -571,10 +530,10 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
 
     const retryRes = runBin(dir, env, 'gstack-review-dispatch', ['retry', '--manifest', mfPath, '--reader', 'outside-voice', '--error-file', errFile]);
     expect(retryRes.status, retryRes.stdout + retryRes.stderr).toBe(EXIT.ok);
-    expect(retryRes.stdout).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-5');
+    expect(retryRes.stdout).toContain('RETRY: reader=outside-voice/opus-read-only model=anthropic/claude-opus-5-6');
     const replacement = readManifest(mfPath).readers.find(r => r.retry_of === 'outside-voice')!;
     expect(replacement).toBeDefined();
-    expect(replacement.model?.model_id).toBe('anthropic/claude-opus-5-5');
+    expect(replacement.model?.model_id).toBe('anthropic/claude-opus-5-6');
 
     // Before replacement completes, superseded outside-voice is no longer required while replacement is incomplete.
     const preStatus = runBin(dir, env, 'gstack-review-dispatch', ['stage-status', '--manifest', mfPath, '--json']);
@@ -623,35 +582,27 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     const m0 = readManifest(mfPath);
     const tree1 = checkoutTree(dir)!;
 
-    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
-    completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree1);
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'intent']).status).toBe(EXIT.ok);
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'created', '--path', '2']).status).toBe(EXIT.ok);
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'collected']).status).toBe(EXIT.ok);
-
-    // Render red-team (leave NOT_SENT) and voices (send adversarial-native without collect -> NOT_COLLECTED; complete outside-voice).
+    // Render red-team (leave NOT_SENT) and the outside voice (send without collect -> NOT_COLLECTED).
     expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'red-team']).status).toBe(EXIT.ok);
     expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
     const mStaged = readManifest(mfPath);
-    const adv0 = mStaged.readers.find(r => r.reader === 'adversarial-native')!;
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', m0.ledger, '--role', 'adversarial-native', '--sent', adv0.file!]).status).toBe(EXIT.ok);
     const ov0 = mStaged.readers.find(r => r.reader === 'outside-voice')!;
-    completeReader(dir, env, m0.ledger, m0.merged, ov0.file!, ov0.role!, ov0.name, tree1);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['sent', '--ledger', m0.ledger, '--role', 'outside-voice', '--sent', ov0.file!]).status).toBe(EXIT.ok);
 
-    // Resume both NOT_SENT (red-team) and NOT_COLLECTED (adversarial-native) on the exact same tree.
+    // Resume both NOT_SENT (red-team) and NOT_COLLECTED (outside-voice) on the exact same tree.
     expect(runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'red-team']).status).toBe(EXIT.ok);
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'adversarial-native']).status).toBe(EXIT.ok);
+    expect(runBin(dir, env, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'outside-voice']).status).toBe(EXIT.ok);
     const mResumed = readManifest(mfPath);
     const rt1 = mResumed.readers.find(r => r.reader === 'red-team')!;
-    const adv1 = mResumed.readers.find(r => r.reader === 'adversarial-native')!;
+    const ov1 = mResumed.readers.find(r => r.reader === 'outside-voice')!;
     completeReader(dir, env, m0.ledger, m0.merged, rt1.file!, rt1.role!, rt1.name, tree1);
-    completeReader(dir, env, m0.ledger, m0.merged, adv1.file!, adv1.role!, adv1.name, tree1);
+    completeReader(dir, env, m0.ledger, m0.merged, ov1.file!, ov1.role!, ov1.name, tree1);
     expect(runBin(dir, env, 'gstack-review-dispatch', ['judge', '--ledger', m0.ledger, '--merged', m0.merged, '--judged', path.join(out, 'judged.jsonl')]).status).toBe(EXIT.ok);
 
     const ver = runBin(dir, env, 'gstack-review-dispatch', ['verify', '--ledger', m0.ledger, '--manifest', mfPath]);
     expect(ver.status, ver.stdout + ver.stderr).toBe(EXIT.ok);
     expect(ver.stdout).toContain('BRIEF red-team SUPERSEDED');
-    expect(ver.stdout).toContain('BRIEF adversarial-native SUPERSEDED');
+    expect(ver.stdout).toContain('BRIEF outside-voice SUPERSEDED');
     expect(ver.stdout).toContain('REVIEW_STAGES: complete=yes');
     expect(ver.stdout).toContain('VERIFY: clean');
   }, 30_000);
@@ -708,8 +659,8 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     const tree1 = checkoutTree(dir)!;
     const head1 = sh(dir, env, 'git rev-parse HEAD');
 
-    // Complete and judge only specialist-batched; leave red-team and voices unrendered in pass-manifest.json.
-    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
+    // Complete and judge only the red team; leave the outside voice unrendered in pass-manifest.json.
+    const spec = stageReader(dir, env, mfPath, 'red-team');
     completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree1);
     expect(runBin(dir, env, 'gstack-review-dispatch', ['judge', '--ledger', m0.ledger, '--merged', m0.merged, '--judged', path.join(out, 'judged.jsonl')]).status).toBe(EXIT.ok);
 
@@ -718,7 +669,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     const wSib = runBin(dir, env, 'gstack-ship-receipt', ['write', '--pr', '106', '--head', head1, '--base', 'main', '--version', '1.0.0', '--review-ledger', m0.ledger, '--out', sibRefused]);
     expect(wSib.status).toBe(EXIT.refused);
     expect(wSib.stderr).toContain('RECEIPT_REVIEW_INCOMPLETE');
-    expect(wSib.stderr).toContain('red-team');
+    expect(wSib.stderr).toContain('outside-voice');
     expect(fs.existsSync(sibRefused)).toBe(false);
 
     // Copying the pass ledger elsewhere without pass-manifest.json must also fail closed.
@@ -761,7 +712,6 @@ describe('4. Docs credential escalation and zero blanket resume from docs-only',
     expect(p.depth).toBe('full');
     expect(p.risk).toContain('security');
     expect(p.dispatches.some(d => d.brief_profile === 'light-reliability')).toBe(false);
-    expect(p.dispatches.find(d => d.role === 'specialist')?.checklists).toContain('security');
     expect(p.dispatches.some(d => d.role === 'red-team')).toBe(true);
   });
 
@@ -804,7 +754,7 @@ describe('5. Cross-PR integration with factual docs-only prompt and fail-closed 
     expect(() => renderBrief('outside-voice', { diff_base: diffBase, diff: 'diff --git a/a b/a', docs_only: '1', light_reliability: '1' }, all)).toThrow(BriefError);
   });
 
-  test('gstack-review-dispatch resume refuses a pre_dispatch_incompatible blocked reader while preserving bound functional stages', () => {
+  test('gstack-review-dispatch resume refuses a pre_dispatch_incompatible blocked reader while preserving the bound reader', () => {
     const { dir, env } = makeFixtureRepo(
       { 'src/server.ts': 'export const port = 3000;\n' },
       { 'src/server.ts': 'import http from "node:http";\nexport const srv = http.createServer((_q, res) => res.end("ok"));\n' },
@@ -815,7 +765,7 @@ describe('5. Cross-PR integration with factual docs-only prompt and fail-closed 
     const m0 = readManifest(mfPath);
     const tree1 = checkoutTree(dir)!;
 
-    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
+    const spec = stageReader(dir, env, mfPath, 'voices');
     completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree1);
     expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'intent']).status).toBe(EXIT.ok);
     expect(runBin(dir, env, 'gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'created', '--path', '2']).status).toBe(EXIT.ok);
@@ -829,7 +779,7 @@ describe('5. Cross-PR integration with factual docs-only prompt and fail-closed 
     expect(st.status).toBe(EXIT.fail);
     const report = JSON.parse(st.stdout);
     expect(report.review_complete).toBe(false);
-    expect(report.bound.map((s: any) => s.reader)).toContain('specialist-batched');
+    expect(report.bound.map((s: any) => s.reader)).toContain('outside-voice');
     const rtRow = report.incomplete.find((s: any) => s.reader === 'red-team');
     expect(rtRow?.reason).toBe('pre_dispatch_incompatible');
     expect(rtRow?.owner).toBe('owner');
@@ -879,7 +829,7 @@ describe('5. Cross-PR integration with factual docs-only prompt and fail-closed 
 
     const wStale = runBin(dir, env, 'gstack-ship-receipt', [
       'write', '--pr', '107', '--head', head1, '--base', 'main', '--version', '1.0.0',
-      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, review_complete: false, stale_stages: [{ reader: 'specialist-batched', reason: 'tree_changed' }] }),
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, review_complete: false, stale_stages: [{ reader: 'red-team', reason: 'tree_changed' }] }),
       '--out', outFile,
     ]);
     expect(wStale.status).toBe(EXIT.refused);

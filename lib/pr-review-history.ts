@@ -9,8 +9,9 @@
  */
 import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
-import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
+import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, receiptSource, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
+import { findingBlocks, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isReopenedFinding } from './review-finding-state';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
 
 export interface PrReviewHistory {
@@ -53,7 +54,7 @@ const supersedesLoop = (next: ReceiptRun['review_loop'], prev: ReceiptRun['revie
 /** Every entry the body records, oldest first: the runs block, then the current receipt. */
 function entries(body: string, env: NodeJS.ProcessEnv = process.env): ReceiptRun[] {
   const current = extractReceipt(body).receipt;
-  return [...receiptRuns(body), ...(current && typeof current.head === 'string' ? [receiptRun(current)] : [])].filter(r => isAuthoritativeForChannel(r, env));
+  return [...receiptRuns(body), ...(current && current.schema_version !== 2 && typeof current.head === 'string' ? [receiptRun(current)] : [])].filter(r => isAuthoritativeForChannel(r, env));
 }
 
 function reviewedEntries(body: string, env: NodeJS.ProcessEnv = process.env): { all: ReceiptRun[]; reviewed: Map<string, ReceiptRun>; rechecks: number } {
@@ -316,11 +317,11 @@ export function prExternalPriorRounds(
   opts: {
     activeRun?: string;
     passedInRun?: number;
-    localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
+    localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped'; read_only?: boolean }[];
     isAncestor?: (ancestor: string, descendant: string) => boolean;
     env?: NodeJS.ProcessEnv;
   } = {},
-): { rounds: number; full: number; unmatchedRounds: number; unmatchedFull: number; selfStubDeducted?: boolean } {
+): { rounds: number; full: number; unmatchedRounds: number; unmatchedFull: number; matchedReadOnlyRounds?: number; matchedReadOnlyFull?: number; selfStubDeducted?: boolean } {
   const env = opts.env ?? process.env;
   const raw = prReviewHistory(body, env);
   if (raw.rounds <= 0 && raw.full <= 0) {
@@ -334,6 +335,7 @@ export function prExternalPriorRounds(
     run: typeof rec.run === 'string' && rec.run ? runId(rec.run) : null,
     head: typeof rec.head === 'string' && rec.head ? rec.head.toLowerCase() : '',
     isFull: rec.round_kind !== 'scoped',
+    readOnly: rec.read_only === true,
     used: false,
   }));
   const isAnc = (ancestor: string, descendant: string): boolean => {
@@ -362,6 +364,7 @@ export function prExternalPriorRounds(
     && !soleStubAbandoned
     && soleStubHead
     && pool.length === 1
+    && !pool[0]!.readOnly
     && pool[0]!.isFull
     && (!opts.activeRun || pool[0]!.run === null || pool[0]!.run === runId(opts.activeRun))
     && Boolean(pool[0]!.head)
@@ -409,7 +412,7 @@ export function prExternalPriorRounds(
   };
 
   let remainingStubDeduct = stubDeduct;
-  const nonPriorRem: Array<{ eRun: string | null; eHead: string; remR: number; remF: number }> = [];
+  const work: Array<{ eRun: string | null; eHead: string; remR: number; remF: number }> = [];
   for (const e of nonPriors) {
     let remR = roundsOf(e.review_loop);
     let remF = fullOf(e.review_loop);
@@ -422,36 +425,64 @@ export function prExternalPriorRounds(
       remR -= d;
       remF -= d;
       const activeKey = runId(opts.activeRun);
-      let left = takeMatching(x => x.run === activeKey, d, d);
-      if (left.r > 0 && eHead) left = takeMatching(x => x.run === null && x.head === eHead, left.r, left.f);
-      if (left.r > 0 && eHead) takeMatching(x => x.run === null && isAnc(x.head, eHead), left.r, left.f);
+      let left = eHead ? takeMatching(x => !x.readOnly && x.run === activeKey && x.head === eHead, d, d) : { r: d, f: d, takenR: 0, takenFull: 0 };
+      if (left.r > 0) left = takeMatching(x => !x.readOnly && x.run === activeKey, left.r, left.f);
+      if (left.r > 0 && eHead) left = takeMatching(x => !x.readOnly && x.run === null && x.head === eHead, left.r, left.f);
+      while (left.r > 0 && eHead) {
+        const next = takeMatching(
+          x => !x.readOnly && x.run === null && isAnc(x.head, eHead)
+            && !pool.some(y => !y.used && !y.readOnly && y.run === null && y.head !== x.head && isAnc(x.head, y.head) && isAnc(y.head, eHead)),
+          1, left.f > 0 ? 1 : 0,
+        );
+        if (next.takenR === 0) break;
+        left = { r: left.r - next.takenR, f: Math.max(0, left.f - next.takenFull), takenR: next.takenR, takenFull: next.takenFull };
+      }
     }
+    if (remR > 0) work.push({ eRun, eHead, remR, remF });
+  }
+  const nonPriorRem: Array<{ eRun: string | null; eHead: string; remR: number; remF: number }> = [];
+  for (const item of work) {
+    let { remR, remF } = item;
+    const { eRun, eHead } = item;
     if (remR > 0 && eRun) {
       if (eHead) {
-        const next = takeMatching(x => x.run === eRun && x.head === eHead, remR, remF);
+        const next = takeMatching(x => !x.readOnly && x.run === eRun && x.head === eHead, remR, remF);
         remR = next.r; remF = next.f;
       }
       if (remR > 0) {
-        const next = takeMatching(x => x.run === eRun, remR, remF);
+        const next = takeMatching(x => !x.readOnly && x.run === eRun, remR, remF);
         remR = next.r; remF = next.f;
       }
     }
     if (remR > 0 && eHead) {
-      const next = takeMatching(x => (eRun === null || x.run === null) && x.head === eHead, remR, remF);
+      const next = takeMatching(x => !x.readOnly && (eRun === null || x.run === null) && x.head === eHead, remR, remF);
       remR = next.r; remF = next.f;
     }
     if (remR > 0) nonPriorRem.push({ eRun, eHead, remR, remF });
   }
+  const ancRem = [...nonPriorRem];
+  while (ancRem.length > 0) {
+    const idx = ancRem.findIndex((a, i) => !ancRem.some((b, j) => j !== i && b.eHead && a.eHead && b.eHead !== a.eHead && isAnc(b.eHead, a.eHead)));
+    const item = ancRem.splice(idx >= 0 ? idx : 0, 1)[0]!;
+    if (item.remR > 0 && item.eHead) {
+      const next = takeMatching(x => !x.readOnly && (item.eRun === null || x.run === null) && isAnc(x.head, item.eHead), item.remR, item.remF);
+      item.remR = next.r; item.remF = next.f;
+    }
+  }
+  let matchedReadOnlyRounds = 0;
+  let matchedReadOnlyFull = 0;
   let unmatchedRounds = 0;
   let unmatchedFull = 0;
   for (const item of nonPriorRem) {
-    let { remR, remF } = item;
-    if (remR > 0 && item.eHead) {
-      const next = takeMatching(x => (item.eRun === null || x.run === null) && isAnc(x.head, item.eHead), remR, remF);
-      remR = next.r; remF = next.f;
+    if (item.remF > 0 && item.eRun && item.eHead) {
+      const next = takeMatching(x => x.readOnly && x.isFull && x.run === item.eRun && x.head === item.eHead, item.remF, item.remF);
+      item.remR -= next.takenFull;
+      item.remF -= next.takenFull;
+      matchedReadOnlyRounds += next.takenFull;
+      matchedReadOnlyFull += next.takenFull;
     }
-    unmatchedRounds += remR;
-    unmatchedFull += Math.min(remR, remF);
+    unmatchedRounds += item.remR;
+    unmatchedFull += Math.min(item.remR, item.remF);
   }
   for (const e of reviewed.values()) {
     if (!isPriorWithLoop(e)) continue;
@@ -463,11 +494,11 @@ export function prExternalPriorRounds(
     if (eff.coveredRuns.length > 0) {
       for (const cid of eff.coveredRuns) {
         if (remR <= 0) break;
-        const next = takeMatching(x => x.run === cid, 1, remF > 0 ? 1 : 0);
+        const next = takeMatching(x => !x.readOnly && x.run === cid, 1, remF > 0 ? 1 : 0);
         if (next.takenR > 0) { remR -= next.takenR; remF = Math.max(0, remF - next.takenFull); }
       }
     } else if (pHead) {
-      const next = takeMatching(x => x.head === pHead, remR, remF);
+      const next = takeMatching(x => !x.readOnly && x.head === pHead, remR, remF);
       remR = next.r; remF = next.f;
     }
     unmatchedRounds += remR;
@@ -478,13 +509,15 @@ export function prExternalPriorRounds(
     full,
     unmatchedRounds: Math.min(rounds, unmatchedRounds),
     unmatchedFull: Math.min(full, unmatchedFull),
+    ...(matchedReadOnlyRounds > 0 ? { matchedReadOnlyRounds, matchedReadOnlyFull } : {}),
   };
 }
 
 /**
  * Put one entry in the runs block: a stub replaces the same run's earlier stub, a prior marker
  * replaces the matching prior singleton, and any other entry is appended.
- * The receipt, when there is one, is unchanged; a body without one gets the block in its Agent notes section.
+ * The receipt, when there is one, is unchanged; a body without one gets the block in its Agent notes section. The block goes where
+ * receiptRuns reads it, never beside a receipt quoted in the readable part.
  */
 export function placeRunEntry(body: string, entry: ReceiptRun): string {
   const entryLab = isLabOriginatedRecord(entry);
@@ -496,13 +529,15 @@ export function placeRunEntry(body: string, entry: ReceiptRun): string {
   if (entry.mark && keptRuns(runs).some(r => JSON.stringify(r) === JSON.stringify(placed))) return body;
   const kept = keptRuns([...runs, placed!]);
   const block = '```' + RUNS_FENCE + '\n' + kept.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
-  if (RUNS_RE.test(body)) return body.replace(RUNS_RE, () => block);
-  if (extractReceipt(body).found) {
-    const end = /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(body)!;
-    const at = end.index + end[0].length;
-    return body.slice(0, at) + '\n' + block + body.slice(at);
+  const read = receiptSource(body), { readable, notes: section } = splitAgentNotes(body);
+  const from = !read ? -1 : read === section ? body.indexOf(read, readable.length) : 0;
+  const receipt = from < 0 ? null : /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/.exec(read);
+  const at = from < 0 ? null : RUNS_RE.exec(read) ?? (receipt && { 0: '', index: receipt.index + receipt[0].length });
+  if (at) {
+    const start = from + at.index, end = start + at[0].length, atLineStart = body[start - 1] === '\n' || start === 0;
+    return `${body.slice(0, start)}${at[0] ? '' : atLineStart ? '\n' : '\n\n'}${at[0].endsWith('\n') || (!at[0] && atLineStart) ? block : block.trimEnd()}${body.slice(end)}`;
   }
-  const notes = (splitAgentNotes(body).notes ?? '').trim();
+  const notes = (section ?? '').trim();
   return withAgentNotes(body.replace(/^\s+/, ''), (notes ? notes + '\n\n' : '') + block);
 }
 
@@ -582,13 +617,6 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
   const passes = loopRows.filter(r => r.skill === 'review');
   const scoped = passes.filter(r => r.scope === 'scoped').length;
   const fixChecks = loopRows.filter(r => r.skill === 'review-fix-check').length;
-  const isRank4 = (s: unknown) => {
-    if (typeof s !== 'string') return false;
-    const k = s.trim().replace(/^\[|\]$/g, '').toLowerCase();
-    return k === 'critical' || k === 'p0';
-  };
-  const rowBlocks = (f: Record<string, any>) =>
-    f.blocking === true || (f.blocking === undefined && f.advisory !== true && isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no');
   const seen = new Map<string, { classified: boolean; blocks: boolean }>();
   const deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
   let scope: string | undefined;
@@ -599,7 +627,10 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
       const id = stopFindingId(f);
       const prior = seen.get(id);
       const classified = typeof f.blocking === 'boolean';
-      const blocks = classified ? f.blocking : prior?.classified ? prior.blocks : !!prior?.blocks || rowBlocks(f);
+      const blocksNow = findingBlocks(f);
+      const blocks = classified
+        ? blocksNow
+        : (prior?.classified && !isEnforcedGateFinding(f) && !isCatastrophicOrOneWayFinding(f) && !isReopenedFinding(f) ? prior.blocks : (!!prior?.blocks || blocksNow));
       seen.set(id, { classified: classified || !!prior?.classified, blocks });
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted') noted.add(id);

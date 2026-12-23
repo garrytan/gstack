@@ -27,6 +27,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { renderFixCheckPrompt } from '../scripts/resolvers/fix-check';
 import { fetchParagraph } from './review-fetch';
+import { TEST_SPECS } from './review-slices';
 import { parseClassList, targetedBrief } from './review-targeted';
 import type { ReadersPolicy } from './ship-policy-readers';
 export { checkRequiredInput, checkReviewedTree, isReviewedTreeLine, promptHash, type RequiredInputCheck, type TreeCheck } from './review-brief-check';
@@ -164,8 +165,8 @@ export function sectionTextsAll(root: string): SectionTexts & { outsideDocs: str
  * from the outside prompt and appends READ_ONLY_RETRY; every other reader, and every first attempt, gets its section text unchanged.
  */
 export const READ_ONLY_RETRY = 'How to work, and this overrides anything above that conflicts with it: this is a read-only static correctness review of the change, done strictly by reading the code and its tests. Report defects at the level of source-code invariants and boundary checks only, without constructing or running input sequences. For each defect give file:line, the condition under which the code returns the wrong answer, and the smallest fix.';
-const READ_ONLY_EDITS: Array<[string, string]> = [['Review as a defensive-security and chaos engineer. ', ''], ['Be rigorous and skeptical. ', '']];
-const LIGHT_READ_ONLY_EDITS: Array<[string, string]> = [['Be rigorous and skeptical. ', '']];
+const READ_ONLY_EDITS: Array<[string, string]> = [['Review as a defensive-security and chaos engineer. ', '']];
+const LIGHT_READ_ONLY_EDITS: Array<[string, string]> = [];
 const LIGHT_FORBIDDEN_CHECKLISTS = new Set(['security', 'red-team', 'cross-cutting', 'targeted']);
 
 const SHA = /^[0-9a-f]{7,40}$/;
@@ -275,7 +276,7 @@ function withSlice(role: BriefRole, text: string, slots: Slots): string {
   const items = need(slots, 'slice_items'), tests = need(slots, 'slice_tests');
   const [index, total] = need(slots, 'slice').split('/');
   const out = text.split('"$DIFF_BASE" -- . ').join(`"$DIFF_BASE" -- ${items} `)
-    .split(`"$DIFF_BASE" -- '*test*' '*fixture*' '*.spec.*'`).join(`"$DIFF_BASE" -- ${tests}`)
+    .split(`"$DIFF_BASE" -- ${TEST_SPECS.map(t => `'${t}'`).join(' ')}`).join(`"$DIFF_BASE" -- ${tests}`)
     .split('"$DIFF_BASE"`').join(`"$DIFF_BASE" -- ${items}\``);
   const commands = [...out.matchAll(/git diff\b[^`]*/g)].map(m => m[0]);
   const loose = commands.filter(c => !c.includes(` -- ${items}`) && !c.includes(` -- ${tests}`));
@@ -328,7 +329,7 @@ function renderRole(role: BriefRole, slots: Slots, t: SectionTexts, hold: (key: 
     case 'red-team': {
       if (lightRel) throw new BriefError('red-team: light_reliability is forbidden for red-team briefs');
       const item = readChecklist(need(slots, 'checklist'));
-      const body = fill(t.redTeam, [['{merged findings summary}', (slots.findings ?? '').trim() || '(none)'], ['by N specialists', `by ${need(slots, 'specialists')} specialists`],
+      const body = fill(t.redTeam, [['{merged findings summary}', (slots.findings ?? '').trim() || '(none)'],
         ['Read the checklist at {red-team checklist path}', `Read the included ${item.name} checklist below`], ['<diff-base>', diffBase]], role);
       return `${fixtures(`${t.framing}\n\n${t.fixtures}\n\n${body}`)}\n\n${hold('checklists', formatChecklists([item], role))}`;
     }

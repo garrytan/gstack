@@ -334,8 +334,7 @@ overshoot is bounded by the misprojection of work admitted before the stop.
 **Fix.** The run ended status=incomplete with a resumable record. Before resuming or asking
 for a raise, audit what spend bought against existing receipts, prior findings (including
 triaged notes), CI status, and remaining commitments, and diagnose any underlying defect
-or waste first (deferring any fix that needs additional budget until authorized resume). Under a crew, routine in-scope engineering cap adjustments within crew share
-belong to the Captain (and crew share gaps go to the workflow/org orchestrator), never an
+or waste first (deferring any fix that needs additional budget until authorized resume). Under a crew, explicit non-owner cap adjustments belong to the Captain, never an
 owner picker; escalate to the owner only for an explicit owner-set cap or restriction,
 external spend, or another owner-only hold (or when running without a Captain). Run the
 printed `RECOVER:` line through the supported resume command with
@@ -639,6 +638,11 @@ not written.
 
 **Fix.** Fix the findings file, not the claim, and log again. Omit the claimed
 fields and let the row be derived from the file.
+
+<a id="review-hybrid-findings-refused"></a>
+### `REVIEW_HYBRID_FINDINGS_REFUSED`
+
+**Meaning.** `gstack-review-log` was invoked with `--findings <file>` while the JSON payload also carried non-empty inline `findings`. Combining both creates a hybrid derived row that downstream convergence and receipt verification reject, so the write is refused immediately without consuming the start token. **Fix.** Omit inline `findings` when passing `--findings <file>` (or remove `--findings` to log inline findings) and retry with the same `--finish <token>`.
 
 <a id="review-finish-token-missing"></a>
 ### `REVIEW_FINISH_TOKEN_MISSING`
@@ -2843,7 +2847,8 @@ origin cannot be reached, from its local stable ref and release tags.
 ended with `PUSH: failed reason=PUSH_REFUSED`: an unattended session (`GSTACK_SESSION_KIND=unattended`), a usage error, HEAD on another
 branch than Step 1 saved, the unanswered one-time pre-push offer, open gate
 findings on a ready PR, sealed output, the early secrets scan, the pre-push
-guards, or a never-pushed branch name that is not plain words. Nothing was
+guards, a secret in the branch name, or an invalid
+`.gstack/plain-titles.json`. Nothing was
 pushed. [The push line](../../docs/unattended.md#push-line).
 
 **Fix.** Follow the `STOP:` line printed just above it, then rerun
@@ -4952,7 +4957,7 @@ of `arms:`, `inputs:`, `prompt:`, `panel:`, `report:`, `masking:`, `install:`
 or `audit:` (or says `none` for one of the last three), lists an arm that
 is not a `<model>#no-gstack` Arms line, or leaves a model in the comparison
 without its own no-gstack arm. Arms match on whole identities, so
-`claude-opus-5#no-gstack` does not cover `claude-opus-5-5`.
+`claude-opus-5#no-gstack` does not cover `claude-opus-5-6`.
 
 **Fix.** Add one `<model>#no-gstack` line per model under `## Arms`, list them
 on the `arms:` line, and fill the other keys: the same inputs, a plain
@@ -5166,7 +5171,7 @@ each arm and run it. The rule is in
 twice, so two arms would share one set of pilot attempts.
 
 **Fix.** Give each arm its own identity: `<model>` or `<model>#<loadout>`, for
-example `claude-opus-5-5` and `claude-opus-5-5#no-gstack`. Nothing was
+example `claude-opus-5-6` and `claude-opus-5-6#no-gstack`. Nothing was
 reserved.
 
 <a id="eval-price-missing"></a>
@@ -5649,6 +5654,13 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 ### `UBI_ATTACH_UNKNOWN`
 
 **Meaning.** A rerun of `run` found a run record whose VM the Ubicloud API could not check (an answer other than 200 or 404), so it refused to start a second VM that would leave the first one billing. Nothing was created. **Fix.** Rerun once the API answers.
+
+<a id="review-records-missing"></a>
+### `REVIEW_RECORDS_MISSING`
+
+**Meaning.** Each machine keeps its own review log, and an empty log does not mean nothing was found. A receipt lists the reviews behind it. `gstack-ship-receipt write` refuses when a review the pull request's receipt lists isn't in this machine's log, or when no finished review is on record for a change that needs one. `gstack-ship-receipt verify`, `gstack-ship-queue ready`, `verify --pin` and `land` refuse such a receipt with the same explanation, and one from a version that didn't list its reviews. A docs-only change that needs no reviewer, or one the hosting service reviewed, needs none on record.
+
+**Fix.** Run `/gstack-ship` again on the machine where the reviews ran, or review the change again on this one. One complete, clean review of the exact commit here replaces the pull request's receipt, so the change isn't stuck when the first machine is gone; a review by one reader, of part of the change, or unfinished doesn't. For a change nobody reviewed because undoing it puts everything back, run `gstack-ship-receipt write` with `--not-reviewed "<how to undo it>"`: the receipt, `ready`, `verify` and `land` then say `NOT REVIEWED: can be undone`. That is refused once a review of the branch has started.
 
 <a id="receipt-review-incomplete"></a>
 ### `RECEIPT_REVIEW_INCOMPLETE`

@@ -133,7 +133,7 @@ describe('one program per pass (GSTA-167 variant E)', () => {
     expect(block).toContain('Each review pass, Step 11 and the Step 14.5 audit is one program, and the parent makes no other call while it runs');
     const order = ['`gstack-review-dispatch pass`', 'gstack-review-plan --base <base>', 'then its staged manifest', 'gstack-review-log --start <skill>` once per row the step logs', '(3) `BEFORE`',
       '(4) `sent` (`BRIEF_MISMATCH` voids it), then one subagent per reader', '(5) a poll until every reader settles', '(6) `note` with the reading pair',
-      'a later batch (the Red Team', '(7) the collect: return only each reader\'s final output', 'it never walks the dispatch steps call by call'];
+      'an ADMIT remainder repeats (3)-(6)', '(7) the collect: return only each reader\'s final output', 'it never walks the dispatch steps call by call'];
     const at = order.map(o => block.indexOf(o));
     expect(order.filter((_, k) => at[k]! < 0)).toEqual([]);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
@@ -198,7 +198,7 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
   test('the read-only final review passes no diffBase and no repeat pass is scoped, in the driver and the Capy skill', () => {
     const f = flat(doc);
     const phase = f.slice(f.indexOf('`NEXT: stop` stops;'), f.indexOf('`fix-check` (only'));
-    expect(phase).toContain('(`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated, `PR_ROUND_CAP` stops on churn/`fixed2` — `READ_ONLY:` needs HEAD auth)');
+    expect(phase).toContain('(`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated, `PR_ROUND_CAP` stops on churn/`fixed2`; `READ_ONLY:` auto-runs on exact HEAD)');
     expect(phase).not.toContain('scoped');
     expect(phase).not.toMatch(/`diffBase`: RANGE_BASE;/);
     const capy = flat(read('capy/skill/gstack/SKILL.md'));
@@ -304,6 +304,25 @@ describe('shape', () => {
       expect(capy).toContain(`A checkout without that file predates it; follow its \`${s}/SKILL.md\` instead`);
     }
     expect(capy).toContain('--mode observe');
+  });
+
+  test('ship/DRIVER.md and review/SKILL.md stop voluntary local pre-PR multi-role review loops', () => {
+    const driverTmpl = read('ship/DRIVER.md.tmpl');
+    const reviewTmpl = read('review/SKILL.md.tmpl');
+    const reviewDoc = read('review/SKILL.md');
+    for (const [label, text] of [
+      ['ship/DRIVER.md.tmpl', driverTmpl],
+      ['ship/DRIVER.md', doc],
+    ] as const) {
+      expect(text, label).toContain('instead of looping repeated local pre-PR multi-role review passes');
+      expect(text, label).toContain('run `/gstack-ship` once against live CI and PR review');
+    }
+    for (const [label, text] of [
+      ['review/SKILL.md.tmpl', reviewTmpl],
+      ['review/SKILL.md', reviewDoc],
+    ] as const) {
+      expect(text, label).toContain('Local tests pass: open PR, /gstack-ship once on CI/PR; no pre-PR multi-role loops.');
+    }
   });
 });
 

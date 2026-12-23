@@ -93,7 +93,9 @@ describe('scope decisions', () => {
   const findings = [
     { fingerprint: 'src/auth.ts:11:security', path: 'src/auth.ts', line: 11, severity: 'CRITICAL', category: 'security', summary: 'in range' },
     { fingerprint: 'src/auth.ts:42:logic', path: 'src/auth.ts', line: 42, severity: 'CRITICAL', category: 'logic', summary: 'in diff' },
-    { fingerprint: 'src/auth.ts:42:naming', path: 'src/auth.ts', line: 42, severity: 'INFORMATIONAL', category: 'naming', summary: 'in diff, informational' },
+    { fingerprint: 'src/auth.ts:42:async-sync', path: 'src/auth.ts', line: 42, severity: 'INFORMATIONAL', category: 'async-sync', summary: 'in diff, actionable defect' },
+    { fingerprint: 'src/auth.ts:42:naming', path: 'src/auth.ts', line: 42, severity: 'INFORMATIONAL', category: 'naming', summary: 'in diff, optional nit' },
+    { fingerprint: 'src/auth.ts:11:simplification', path: 'src/auth.ts', line: 11, severity: 'INFORMATIONAL', advisory: true, category: 'simplification', summary: 'in diff, advisory' },
     { fingerprint: 'lib/legacy.ts:7:data-loss', path: 'lib/legacy.ts', line: 7, severity: 'CRITICAL', category: 'data-loss', summary: 'pre-existing' },
     { fingerprint: 'lib/legacy.ts:9:style', path: 'lib/legacy.ts', line: 9, severity: 'INFORMATIONAL', category: 'style', summary: 'pre-existing wording' },
     { fingerprint: 'shared-libs:deadbeef', severity: 'INFORMATIONAL', advisory: true, category: 'shared-libs', summary: 'advice' },
@@ -106,17 +108,19 @@ describe('scope decisions', () => {
     expect(by(scoped)['lib/legacy.ts:7:data-loss']).toBe('outside/defect/blocking/fix');
   });
 
-  test('frozen pass 1: the diff is fixed, blocking findings outside are deferred, the rest are notes', () => {
+  test('frozen pass 1: actionable diff defects are fixed, blocking findings outside are deferred, optional nits and advisories are notes', () => {
     const scoped = scopeFindings(findings, { policy: 'frozen', pass: 1, diffHunks: diff, rangeHunks: range });
     expect(by(scoped)).toEqual({
       'src/auth.ts:11:security': 'diff/defect/blocking/fix',
       'src/auth.ts:42:logic': 'diff/defect/blocking/fix',
-      'src/auth.ts:42:naming': 'diff/defect/below/fix',
+      'src/auth.ts:42:async-sync': 'diff/defect/below/fix',
+      'src/auth.ts:42:naming': 'diff/defect/below/note',
+      'src/auth.ts:11:simplification': 'diff/advisory/below/note',
       'lib/legacy.ts:7:data-loss': 'outside/defect/blocking/defer',
       'lib/legacy.ts:9:style': 'outside/defect/below/note',
       'shared-libs:deadbeef': 'outside/advisory/below/note',
     });
-    expect(scopeLine('frozen', 1, scoped)).toBe('REVIEW_SCOPE: policy=frozen pass=1 findings=6 fix=3 defer=1 note=2 blocking=3');
+    expect(scopeLine('frozen', 1, scoped)).toBe('REVIEW_SCOPE: policy=frozen pass=1 findings=8 fix=3 defer=1 note=4 blocking=3');
     // a blocking finding nobody could place is fixed now, never filed against '(no path)'
     const unplaced = scopeFindings([{ severity: 'CRITICAL', category: 'logic', summary: 'somewhere' }], { policy: 'frozen', pass: 2, diffHunks: diff, rangeHunks: range });
     expect(by(unplaced)['undefined']).toBe('outside/defect/blocking/fix');
@@ -126,7 +130,7 @@ describe('scope decisions', () => {
   //   why_new=the frozen pass-1 case above has no raised_by; seam=scopeFindings; no_claim=that the parent tags raised_by correctly
   test('frozen pass 1: below-floor findings raised after pass 1 (Step 11, fix-check) are notes, blocking ones are fixed', () => {
     const late = (raised_by: string) => [
-      { fingerprint: `src/auth.ts:42:naming:${raised_by}`, path: 'src/auth.ts', line: 42, severity: 'INFORMATIONAL', category: 'naming', summary: 'wording', raised_by },
+      { fingerprint: `src/auth.ts:42:async-sync:${raised_by}`, path: 'src/auth.ts', line: 42, severity: 'INFORMATIONAL', category: 'async-sync', summary: 'sync I/O in async path', raised_by },
       { fingerprint: `src/auth.ts:11:security:${raised_by}`, path: 'src/auth.ts', line: 11, severity: 'CRITICAL', category: 'security', summary: 'real', raised_by },
     ];
     for (const who of ['adversarial-native', 'adversarial', 'outside-voice', 'fix-check']) {
@@ -143,9 +147,12 @@ describe('scope decisions', () => {
     const p1 = by(scopeFindings(findings, { policy: 'diff-plus-blocking', pass: 1, diffHunks: diff, rangeHunks: range }));
     expect(p1['lib/legacy.ts:7:data-loss']).toBe('outside/defect/blocking/fix');
     expect(p1['lib/legacy.ts:9:style']).toBe('outside/defect/below/note');
-    expect(p1['src/auth.ts:42:naming']).toBe('diff/defect/below/fix');
+    expect(p1['src/auth.ts:42:async-sync']).toBe('diff/defect/below/fix');
+    expect(p1['src/auth.ts:42:naming']).toBe('diff/defect/below/note');
+    expect(p1['src/auth.ts:11:simplification']).toBe('diff/advisory/below/note');
     const p2 = by(scopeFindings(findings, { policy: 'diff-plus-blocking', pass: 2, diffHunks: diff, rangeHunks: range }));
     expect(p2['lib/legacy.ts:7:data-loss']).toBe('outside/defect/blocking/fix');
+    expect(p2['src/auth.ts:42:async-sync']).toBe('diff/defect/below/note');
     expect(p2['src/auth.ts:42:naming']).toBe('diff/defect/below/note');
     expect(Object.values(p2).some(v => String(v).endsWith('/defer'))).toBe(false);
   });
@@ -155,7 +162,9 @@ describe('scope decisions', () => {
     expect(by(scoped)).toEqual({
       'src/auth.ts:11:security': 'fix-range/defect/blocking/fix',
       'src/auth.ts:42:logic': 'diff/defect/blocking/fix',
+      'src/auth.ts:42:async-sync': 'diff/defect/below/note',
       'src/auth.ts:42:naming': 'diff/defect/below/note',
+      'src/auth.ts:11:simplification': 'fix-range/advisory/below/note',
       'lib/legacy.ts:7:data-loss': 'outside/defect/blocking/defer',
       'lib/legacy.ts:9:style': 'outside/defect/below/note',
       'shared-libs:deadbeef': 'outside/advisory/below/note',
@@ -208,16 +217,18 @@ describe('loop summary', () => {
   test('counts this invocation\'s passes and unique blocking, deferred, noted and fixed findings', () => {
     const rows = [
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:00:00Z', review_scope: 'frozen', findings: [
-        { fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }, { fingerprint: 'b:1:y', blocking: true, action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
+        { fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }, { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:30:00Z', review_scope: 'frozen', findings: [
-        { fingerprint: 'b:1:y', blocking: true, action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
+        { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T09:00:00Z', findings: [{ fingerprint: 'old:1:q', blocking: true, action: 'fixed' }] },
       { skill: 'adversarial-review', timestamp: '2026-10-26T10:15:00Z', findings: [{ fingerprint: 'd:1:w', blocking: true }] },
       { skill: 'review', timestamp: '2026-10-26T10:40:00Z', findings: [{ fingerprint: 'e:1:v', blocking: true }] },
     ];
-    const s = summarizeReviewLoop(rows, '2026-10-26T09:30:00Z');
+    const s = summarizeReviewLoop(rows, '2026-10-26T09:30:00Z', [], [], [], { outsideDiff: p => p === 'b' });
     expect(s).toEqual({ passes: 2, blocking_found: 2, deferred: 1, noted: 1, fixed: 1, scope: 'frozen', rounds: 2 });
     expect(reviewLoopLine(s)).toBe('REVIEW_LOOP: passes=2 blocking_found=2 deferred=1 noted=1 fixed=1 scope=frozen');
+    // Without verified outsideDiff, a deferred blocking finding stays open
+    expect(summarizeReviewLoop(rows, '2026-10-26T09:30:00Z').open).toEqual(['b:1:y']);
   });
 
   // A pass logged without the template's timestamp (the logger stamps review_binding.started_at, never
@@ -364,7 +375,14 @@ describe('gstack-review-scope (bin)', () => {
   // through gstack-review-log)
   test('summary reads the branch review log through gstack-review-read, counts this invocation\'s passes, writes --out, and refuses a missing --since', () => {
     const repo = fixture();
+    fs.writeFileSync(path.join(repo.work, 'b'), 'untouched base file\n');
+    repo.git('add', 'b');
+    repo.git('commit', '-qm', 'seed b');
+    repo.git('push', '-q', 'origin', 'main');
     repo.git('checkout', '-qb', 'feat');
+    fs.writeFileSync(path.join(repo.work, 'a'), 'changed on feat\n');
+    repo.git('add', 'a');
+    repo.git('commit', '-qm', 'feat change');
     const slug = runBin(repo, 'gstack-slug', ['--get', 'SLUG']).out.trim();
     const branch = runBin(repo, 'gstack-slug', ['--get', 'BRANCH']).out.trim();
     expect(slug).not.toBe('');
@@ -374,10 +392,10 @@ describe('gstack-review-scope (bin)', () => {
     const rows = [
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T09:00:00Z', status: 'clean', review_scope: 'frozen', findings: [{ fingerprint: 'old:1:q', blocking: true, action: 'fixed' }] },
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:00:00Z', status: 'issues_found', review_scope: 'frozen', findings: [
-        { fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }, { fingerprint: 'b:1:y', blocking: true, action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
+        { fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }, { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
       { skill: 'adversarial-review', via: 'ship', timestamp: '2026-10-26T10:15:00Z', findings: [{ fingerprint: 'd:1:w', blocking: true }] },
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:30:00Z', status: 'clean', review_scope: 'frozen', findings: [
-        { fingerprint: 'b:1:y', blocking: true, action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
+        { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
       { skill: 'review', timestamp: '2026-10-26T10:40:00Z', findings: [{ fingerprint: 'e:1:v', blocking: true, action: 'fixed' }] },
     ];
     fs.writeFileSync(path.join(logDir, `${branch}-reviews.jsonl`), rows.map(r => JSON.stringify(r)).join('\n') + '\n{not json\n');

@@ -398,9 +398,11 @@ gstack_result_anchor() {
     PUSH_REJECTED) printf '%s' 'push-rejected' ;;
     PUSH_GIT_FAILED) printf '%s' 'push-git-failed' ;;
     SPAWN_OUTPUT_INCOMPLETE) printf '%s' 'spawn-output-incomplete' ;;
+    REVIEW_RECORDS_MISSING) printf '%s' 'review-records-missing' ;;
     RECEIPT_REVIEW_INCOMPLETE) printf '%s' 'receipt-review-incomplete' ;;
     STAGE_RESUME_STALE_TREE) printf '%s' 'stage-resume-stale-tree' ;;
     REVIEW_FINISH_TOKEN_MISSING) printf '%s' 'review-finish-token-missing' ;;
+    REVIEW_HYBRID_FINDINGS_REFUSED) printf '%s' 'review-hybrid-findings-refused' ;;
     APPROVAL_RECORD_INVALID) printf '%s' 'approval-record-invalid' ;;
     APPROVAL_RULING_RUN_OPEN) printf '%s' 'approval-ruling-run-open' ;;
     APPROVAL_RECORD_SECRET) printf '%s' 'approval-record-secret' ;;
@@ -911,9 +913,11 @@ gstack_result_doc() {
     PUSH_REJECTED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PUSH_GIT_FAILED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     SPAWN_OUTPUT_INCOMPLETE) printf '%s' 'docs/troubleshooting.md' ;;
+    REVIEW_RECORDS_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
     RECEIPT_REVIEW_INCOMPLETE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     STAGE_RESUME_STALE_TREE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     REVIEW_FINISH_TOKEN_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    REVIEW_HYBRID_FINDINGS_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RECORD_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RULING_RUN_OPEN) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RECORD_SECRET) printf '%s' 'crew/docs/troubleshooting.md' ;;

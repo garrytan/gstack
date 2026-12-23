@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey } from './approval-record';
 import { sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { hasUnlocatedVoiceBlockerAt, readVoiceOpenBlockersAt, withLedgerFileLock, type UnconsumedReviewStart } from './branch-review-starts';
+import { hasBlockingOrUnlocatedVoiceRow, hasUnlocatedVoiceBlockerAt, isClaimedRound, makeLazyOutsideDiff, readVoiceOpenBlockersAt, withLedgerFileLock, type LedgerLockOptions, type UnconsumedReviewStart } from './branch-review-starts';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance, type StampedProvenanceFields } from './lab-provenance';
 import { scan as scanSecrets } from './redact-engine';
 import { validatePersistedConvergenceState } from './review-convergence-log';
@@ -13,8 +13,9 @@ import { isHardPermanentStopLock, isPreservedMachineLocalStopReason } from './re
 import { isGstackActor } from './ruled-notes';
 import { resolveBaseBranch } from './ship-policy';
 import { spawnSync } from './spawn-sync';
+import { resolveBase } from './gate-diff/git';
 import { resolveStateRoot } from './state-root';
-import { branchRoundsPath, readBranchRoundSummary, readExactRevision, type BranchReviewRound, type BranchRoundLedger, type BranchRoundStop, type ExactRevision } from './branch-review-rounds';
+import { branchRoundsPath, hasAnchoredFullPrior, isVerifiedResolvedRound, readBranchRoundSummary, readExactRevision, type BranchReviewRound, type BranchRoundLedger, type BranchRoundStop, type ExactRevision } from './branch-review-rounds';
 
 type Env = NodeJS.ProcessEnv;
 const SHA40_RE = /^[0-9a-f]{40}$/i, SHA64_RE = /^[0-9a-f]{64}$/i, TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -25,7 +26,7 @@ const ALL_VOICE_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'code
 
 export type TaskHoldKind = 'ship_hold' | 'stop_owner_hold';
 export type TaskContinuityStatus = 'none' | 'verified_unchanged' | 'verified_changed' | 'ambiguous_fail_closed';
-export interface TaskSnapshotPointer extends StampedProvenanceFields { snapshot_id: string; branch: string; slug: string; head: string; tree: string; merge_base: string; base_ref: string; diff_sha256: string; dirty?: true; source_digests: { review_log_rel: string; review_log_sha256: string | null; ledger_rel: string; ledger_sha256: string | null; convergence_rel: string; convergence_sha256: string | null; approvals_rel: string; approvals_sha256: string | null }; cost_hints?: { review_cost_usd?: number; implementation_cost_usd?: number; elapsed_wall_seconds?: number }; captured_at: string; snapshot_digest: string }
+export interface TaskSnapshotPointer extends StampedProvenanceFields { snapshot_id: string; branch: string; slug: string; head: string; tree: string; merge_base: string; base_ref: string; diff_sha256: string; diff_digest_version?: 2; dirty?: true; source_digests: { review_log_rel: string; review_log_sha256: string | null; ledger_rel: string; ledger_sha256: string | null; convergence_rel: string; convergence_sha256: string | null; approvals_rel: string; approvals_sha256: string | null }; cost_hints?: { review_cost_usd?: number; implementation_cost_usd?: number; elapsed_wall_seconds?: number }; captured_at: string; snapshot_digest: string }
 export interface TaskBranchTransition extends StampedProvenanceFields { transition_id: string; from_branch: string; to_branch: string; snapshot_id: string; snapshot_digest: string; from_head: string; from_tree: string; from_merge_base: string; from_diff_sha256: string; to_head_at_bind: string; to_tree_at_bind: string; lineage_digest: string; recorded_at: string }
 export interface TaskTestReceipt extends StampedProvenanceFields { id: string; command: string; status: 'pass' | 'fail'; head: string; tree: string; merge_base: string; diff_sha256: string; recorded_at: string; receipt_sha256: string }
 export interface TaskHoldRecord extends StampedProvenanceFields { kind: TaskHoldKind; active: boolean; reason: string; set_by: string; set_at: string; cleared_at?: string; cleared_by?: string; hold_sha256: string }
@@ -46,28 +47,28 @@ const claimSlug = (cwd: string, env: Env): string => { const s = sanitizeSlug((e
 const taskKey = (id: string): string => `${sanitizeSlug(id).slice(0, 40) || 'task'}-${sha256(id).slice(0, 12)}`;
 function readTargetRev(cwd: string, env: Env, explicitBranch?: string, targetRef?: string): ExactRevision | null {
   if (!targetRef || targetRef === 'HEAD') return readExactRevision(cwd, env, explicitBranch);
-  const head = gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${targetRef}^{commit}`])?.toLowerCase();
-  const tree = head ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`])?.toLowerCase() : null;
+  const head = gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${targetRef}^{commit}`])?.toLowerCase(), tree = head ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`])?.toLowerCase() : null;
   if (!head || !tree || !SHA40_RE.test(head) || !SHA40_RE.test(tree)) return null;
-  const loc = branchRoundsPath(cwd, env, explicitBranch);
-  return { head, tree, wtree: tree, dirty: false, branch: loc.branch, slug: loc.slug };
+  const loc = branchRoundsPath(cwd, env, explicitBranch); return { head, tree, wtree: tree, dirty: false, branch: loc.branch, slug: loc.slug };
 }
 function resolveMergeBase(cwd: string, baseRef: string, head: string): string | null {
-  const b = baseRef.trim().replace(/^(?:refs\/remotes\/origin\/|refs\/heads\/|origin\/)/, '');
-  if (!b || b.startsWith('-') || !SHA40_RE.test(head) || spawnSync('git', ['check-ref-format', '--branch', b], { cwd, encoding: 'utf8', timeout: 5_000, env: GIT_ENV }).status !== 0) return null;
-  for (const ref of [`refs/remotes/origin/${b}`, `refs/heads/${b}`]) { const mb = gitOut(cwd, ['merge-base', '--end-of-options', ref, head])?.toLowerCase(); if (mb && SHA40_RE.test(mb)) return mb; }
-  return null;
+  const b = baseRef.trim(); if (!b || b.startsWith('-') || b === 'HEAD' || SHA40_RE.test(b) || !SHA40_RE.test(head)) return null;
+  const isFullRef = b.startsWith('refs/heads/') || b.startsWith('refs/remotes/'); if ((!isFullRef && b.startsWith('refs/')) || spawnSync('git', isFullRef ? ['check-ref-format', b] : ['check-ref-format', '--branch', b], { cwd, encoding: 'utf8', timeout: 5_000, env: GIT_ENV }).status !== 0) return null;
+  const rb = resolveBase(b, cwd, head), spec = rb ? (rb.ref.startsWith('refs/') ? rb.ref : (gitOut(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/${rb.ref}^{commit}`]) ? `refs/remotes/${rb.ref}` : `refs/heads/${rb.ref}`)) : null, ref = spec ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${spec}^{commit}`])?.toLowerCase() : null, mb = ref && SHA40_RE.test(ref) ? gitOut(cwd, ['merge-base', '--end-of-options', ref, head])?.toLowerCase() : null; return mb && SHA40_RE.test(mb) ? mb : null;
 }
-function canonicalDiffSha(cwd: string, mb: string, head: string, tree: string): string | null {
+function canonicalDiffSha(cwd: string, mb: string, head: string, tree: string, legacy = false): string | null {
   if (!SHA40_RE.test(mb) || !SHA40_RE.test(head) || !SHA40_RE.test(tree)) return null;
-  const ns = gitRawOut(cwd, ['diff', '--name-status', '--no-renames', mb, head]), patch = gitRawOut(cwd, ['-c', 'diff.algorithm=default', 'diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-renames', mb, head]);
+  const nullDev = process.platform === 'win32' ? 'NUL' : '/dev/null', ns = gitRawOut(cwd, legacy ? ['diff', '--name-status', '--no-renames', mb, head] : ['-c', 'diff.ignoreSubmodules=none', '-c', `diff.orderFile=${nullDev}`, '-c', 'diff.relative=false', 'diff', '--ignore-submodules=none', '--no-relative', '--name-status', '--no-renames', '--no-color', mb, head]), patch = gitRawOut(cwd, legacy ? ['-c', 'diff.algorithm=default', 'diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-renames', mb, head] : ['-c', 'diff.ignoreSubmodules=none', '-c', 'diff.submodule=short', '-c', 'diff.algorithm=default', '-c', 'diff.context=3', '-c', 'diff.interHunkContext=0', '-c', 'diff.suppressBlankEmpty=false', '-c', 'diff.indentHeuristic=true', '-c', `diff.orderFile=${nullDev}`, '-c', 'diff.relative=false', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'color.diff=never', 'diff', '--ignore-submodules=none', '--submodule=short', '-U3', '--no-relative', '--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', mb, head]);
   return ns && patch ? createHash('sha256').update(`v1\0${mb.toLowerCase()}\0${tree.toLowerCase()}\0`).update(ns).update('\0').update(patch).digest('hex') : null;
 }
 export function continuityPaths(env: Env, slug: string) {
-  const stateRoot = resolveStateRoot(env), projectDir = path.join(stateRoot, 'projects', slug);
-  const root = path.join(projectDir, 'review-continuity'), ext = isLabSession(env) ? '.lab.json' : '.json';
-  const tasksDir = path.join(root, 'tasks'), branchesDir = path.join(root, 'branches');
+  const stateRoot = resolveStateRoot(env), projectDir = path.join(stateRoot, 'projects', slug), root = path.join(projectDir, 'review-continuity'), ext = isLabSession(env) ? '.lab.json' : '.json', tasksDir = path.join(root, 'tasks'), branchesDir = path.join(root, 'branches');
   return { stateRoot, projectDir, root, tasksDir, branchesDir, projectLockFile: path.join(root, '.continuity.lock'), taskFile: (id: string) => path.join(tasksDir, `${taskKey(id)}${ext}`), stableTaskFile: (id: string) => path.join(tasksDir, `${taskKey(id)}.json`), branchFile: (b: string) => path.join(branchesDir, `${branchKey(b)}${ext}`), stableBranchFile: (b: string) => path.join(branchesDir, `${branchKey(b)}.json`) };
+}
+export function withContinuityProjectLock<T>(cwd: string, env: Env, fn: () => T, lockOpts?: LedgerLockOptions): T {
+  const paths = continuityPaths(env, claimSlug(cwd, env));
+  if (!isSafeUnderRoot(paths.stateRoot, paths.projectLockFile)) throw new Error('unsafe continuity lock path');
+  return withLedgerFileLock(paths.projectLockFile, fn, lockOpts);
 }
 const branchRels = (b: string) => { const s = sanitizeSlug(b.replace(/\//g, '-')) || 'unknown', k = branchKey(b); return { review_log_rel: `${s}-reviews.jsonl`, ledger_rel: path.join('review-rounds', `${k}.json`), convergence_rel: path.join('review-convergence', `${k}.json`), approvals_rel: path.join('approvals', `${k}.jsonl`) }; };
 const lstatSafe = (p: string): { exists: true; stat: fs.Stats } | { exists: false; enoent: boolean } => { try { return { exists: true, stat: fs.lstatSync(p) }; } catch (e) { return { exists: false, enoent: (e as NodeJS.ErrnoException)?.code === 'ENOENT' }; } };
@@ -153,16 +154,16 @@ function loadTaskRecord(paths: ReturnType<typeof continuityPaths>, taskId: strin
 function mutateTask<T>(cwd: string, env: Env, taskId: string, fn: (task: TaskContinuityRecord, paths: ReturnType<typeof continuityPaths>, slug: string) => T): { ok: true; value: T; taskFile: string } | { ok: false; error: string } {
   if (!isValidTaskId(taskId) || hasSecret(taskId, env)) return { ok: false, error: 'invalid or secret-like task_id' };
   const slug = claimSlug(cwd, env), paths = continuityPaths(env, slug), tf = paths.taskFile(taskId);
-  if (!isSafeUnderRoot(paths.stateRoot, tf)) return { ok: false, error: `unsafe continuity path: ${tf}` };
+  if (!isSafeUnderRoot(paths.stateRoot, paths.projectLockFile) || !isSafeUnderRoot(paths.stateRoot, tf)) return { ok: false, error: `unsafe continuity path: ${tf}` };
   try {
-    const value = withLedgerFileLock(tf, () => {
+    const value = withLedgerFileLock(paths.projectLockFile, () => withLedgerFileLock(tf, () => {
       const now = new Date().toISOString(), loaded = loadTaskRecord(paths, taskId, slug, env);
       let task: TaskContinuityRecord;
       if (loaded.ok) task = { ...loaded.data, snapshots: [...loaded.data.snapshots], transitions: [...loaded.data.transitions], test_receipts: [...loaded.data.test_receipts], holds: [...loaded.data.holds], exact_head_approvals: [...loaded.data.exact_head_approvals], ...stampToolProvenance(env) };
       else if (loaded.reason === 'missing') task = { v: 1, task_id: taskId, slug, created_at: now, updated_at: now, snapshots: [], transitions: [], test_receipts: [], holds: [], exact_head_approvals: [], ...stampToolProvenance(env) };
       else throw new Error(`cannot read task continuity record: ${loaded.reason}`);
       const out = fn(task, paths, slug); task.updated_at = now; writeSafeJsonAtomic(paths.stateRoot, tf, task); return out;
-    });
+    }));
     return { ok: true, value, taskFile: tf };
   } catch (e) { return { ok: false, error: (e as Error).message }; }
 }
@@ -178,7 +179,7 @@ function findArtifactCommit(cwd: string, env: Env, projectDir: string, branch: s
     if (best && gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${best}^{commit}`])) return best;
   }
   const led = readSafeJson<BranchRoundLedger>(projectDir, path.join(projectDir, rels.ledger_rel));
-  const last = led.ok ? (led.data.rounds ?? []).filter(r => isAuthoritativeForChannel(r, env) && SHA40_RE.test(r.head)).at(-1)?.head.toLowerCase() : null;
+  const last = led.ok ? (led.data.rounds ?? []).filter(r => !isClaimedRound(r) && isAuthoritativeForChannel(r, env) && SHA40_RE.test(r.head)).at(-1)?.head.toLowerCase() : null;
   return last && gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${last}^{commit}`]) ? last : null;
 }
 function buildSnapshot(cwd: string, env: Env, branch: string, base: string | undefined, opts: { reviewCostUsd?: number; implCostUsd?: number; elapsedWallSeconds?: number; allowMissingRef?: boolean } = {}): { ok: true; snapshot: TaskSnapshotPointer; slug: string } | { ok: false; error: string } {
@@ -200,7 +201,7 @@ function buildSnapshot(cwd: string, env: Env, branch: string, base: string | und
   if (!rSha.ok || !lSha.ok || !cSha.ok || !aSha.ok || (!ledValid.ok && ledValid.reason !== 'missing')) return { ok: false, error: 'unsafe, corrupt, or unreadable predecessor review artifact' };
   if (!rSha.sha && !lSha.sha) return { ok: false, error: `branch ${branch} has no review artifacts to snapshot` };
   const costHints = (opts.reviewCostUsd !== undefined || opts.implCostUsd !== undefined || opts.elapsedWallSeconds !== undefined) ? { ...(opts.reviewCostUsd !== undefined ? { review_cost_usd: opts.reviewCostUsd } : {}), ...(opts.implCostUsd !== undefined ? { implementation_cost_usd: opts.implCostUsd } : {}), ...(opts.elapsedWallSeconds !== undefined ? { elapsed_wall_seconds: opts.elapsedWallSeconds } : {}) } : undefined;
-  const payload: Omit<TaskSnapshotPointer, 'snapshot_digest' | 'snapshot_id'> = { branch, slug, head: rev.head, tree: rev.tree, merge_base: mb, base_ref: baseRef, diff_sha256: dsha, ...(rev.dirty ? { dirty: true } : {}), source_digests: { ...rels, review_log_sha256: rSha.sha, ledger_sha256: lSha.sha, convergence_sha256: cSha.sha, approvals_sha256: aSha.sha }, ...(costHints ? { cost_hints: costHints } : {}), captured_at: new Date().toISOString(), ...stampToolProvenance(env) };
+  const payload: Omit<TaskSnapshotPointer, 'snapshot_digest' | 'snapshot_id'> = { branch, slug, head: rev.head, tree: rev.tree, merge_base: mb, base_ref: baseRef, diff_sha256: dsha, diff_digest_version: 2, ...(rev.dirty ? { dirty: true } : {}), source_digests: { ...rels, review_log_sha256: rSha.sha, ledger_sha256: lSha.sha, convergence_sha256: cSha.sha, approvals_sha256: aSha.sha }, ...(costHints ? { cost_hints: costHints } : {}), captured_at: new Date().toISOString(), ...stampToolProvenance(env) };
   const d = hashTagged('snapshot', payload);
   return { ok: true, slug, snapshot: { ...payload, snapshot_id: `snap-${d.slice(0, 16)}`, snapshot_digest: d } };
 }
@@ -324,7 +325,7 @@ function verifySnapshotFiles(env: Env, stateRoot: string, slug: string, snap: Ta
   if (!snap || typeof snap !== 'object' || Array.isArray(snap) || !isAuthoritativeForChannel(snap, env) || snap.slug !== slug || !snap.branch?.trim()) return { ok: false, reason: 'snapshot_invalid' };
   const { snapshot_digest: d, snapshot_id: id, ...rest } = snap, sd = snap.source_digests, expRels = branchRels(snap.branch);
   if (typeof d !== 'string' || !SHA64_RE.test(d) || hashTagged('snapshot', rest) !== d || id !== `snap-${d.slice(0, 16)}`) return { ok: false, reason: 'snapshot_digest_mismatch' };
-  if (!SHA40_RE.test(String(snap.head ?? '')) || !SHA40_RE.test(String(snap.tree ?? '')) || !SHA40_RE.test(String(snap.merge_base ?? ''))) return { ok: false, reason: 'snapshot_invalid' };
+  if (!SHA40_RE.test(String(snap.head ?? '')) || !SHA40_RE.test(String(snap.tree ?? '')) || !SHA40_RE.test(String(snap.merge_base ?? '')) || !SHA64_RE.test(String(snap.diff_sha256 ?? '')) || (snap.diff_digest_version !== undefined && snap.diff_digest_version !== 2)) return { ok: false, reason: 'snapshot_invalid' };
   if (!sd || typeof sd !== 'object' || Array.isArray(sd) || sd.review_log_rel !== expRels.review_log_rel || sd.ledger_rel !== expRels.ledger_rel || sd.convergence_rel !== expRels.convergence_rel || sd.approvals_rel !== expRels.approvals_rel) return { ok: false, reason: 'snapshot_source_digests_invalid' };
   const pDir = path.join(stateRoot, 'projects', slug), bid = sha256(snap.branch), st = !isLabOriginatedRecord(snap);
   const checks = [[fileShaOrNull(pDir, path.join(pDir, sd.review_log_rel), env, { filterJsonl: true, branchFilterId: bid, filterAsStable: st }), sd.review_log_sha256], [fileShaOrNull(pDir, path.join(pDir, sd.ledger_rel), env, { filterLedger: true, filterAsStable: st }), sd.ledger_sha256], [fileShaOrNull(pDir, path.join(pDir, sd.convergence_rel), env), sd.convergence_sha256], [fileShaOrNull(pDir, path.join(pDir, sd.approvals_rel), env, { filterJsonl: true, filterAsStable: st }), sd.approvals_sha256]] as const;
@@ -332,15 +333,15 @@ function verifySnapshotFiles(env: Env, stateRoot: string, slug: string, snap: Ta
   if (checks.some(([r, exp]) => r.ok && r.sha !== exp)) return { ok: false, reason: 'predecessor_artifact_modified_after_snapshot' };
   return (checks[0][0].ok && !checks[0][0].sha && checks[1][0].ok && !checks[1][0].sha) ? { ok: false, reason: 'predecessor_has_no_review_artifacts' } : { ok: true };
 }
-function verifySnapshot(cwd: string, env: Env, stateRoot: string, slug: string, snap: TaskSnapshotPointer): { ok: true } | { ok: false; reason: string } {
+function verifySnapshot(cwd: string, env: Env, stateRoot: string, slug: string, snap: TaskSnapshotPointer): { ok: true; legacyDigest?: true } | { ok: false; reason: string } {
   const f = verifySnapshotFiles(env, stateRoot, slug, snap); if (!f.ok) return f;
-  const sTree = gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${snap.head}^{tree}`])?.toLowerCase(), sDiff = canonicalDiffSha(cwd, snap.merge_base, snap.head, snap.tree); return sTree && sTree === snap.tree && sDiff && sDiff === snap.diff_sha256 ? { ok: true } : { ok: false, reason: 'snapshot_git_integrity_mismatch' };
+  const sTree = gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${snap.head}^{tree}`])?.toLowerCase(), sDiff = canonicalDiffSha(cwd, snap.merge_base, snap.head, snap.tree), lDiff = snap.diff_digest_version !== 2 ? canonicalDiffSha(cwd, snap.merge_base, snap.head, snap.tree, true) : null; return sTree && sTree === snap.tree && sDiff && sDiff === snap.diff_sha256 ? { ok: true } : (sTree && sTree === snap.tree && lDiff && lDiff === snap.diff_sha256 ? { ok: true, legacyDigest: true } : { ok: false, reason: 'snapshot_git_integrity_mismatch' });
 }
-function scanLogVoicesAndClosed(cwd: string, env: Env, stateRoot: string, logAbs: string, branch: string, targetHead: string, targetTree: string) {
+export function scanLogVoicesAndClosed(cwd: string, env: Env, stateRoot: string, logAbs: string, branch: string, targetHead: string, targetTree: string, baseRef: string) {
   let nativeVoice = false, outsideVoice = false, findingsClosed = 0;
   const ls = isSafeUnderRoot(stateRoot, logAbs) ? lstatSafe(logAbs) : null;
   if (!ls?.exists || ls.stat.isSymbolicLink() || !ls.stat.isFile() || ls.stat.size > MAX_VOICE_LOG_BYTES) return { nativeVoice, outsideVoice, findingsClosed };
-  const bid = sha256(branch);
+  const bid = sha256(branch), outDiff = makeLazyOutsideDiff(cwd, baseRef, env, targetHead);
   let raw = ''; try { raw = fs.readFileSync(logAbs, 'utf8'); } catch { return { nativeVoice, outsideVoice, findingsClosed }; }
   for (const line of raw.split('\n')) {
     if (!line.trim()) continue;
@@ -351,7 +352,7 @@ function scanLogVoicesAndClosed(cwd: string, env: Env, stateRoot: string, logAbs
     const sk = typeof p.skill === 'string' ? p.skill.trim() : '';
     if (!ALL_VOICE_SKILLS.has(sk) || p.completed !== true) continue;
     const rb = p.review_binding && typeof p.review_binding === 'object' ? p.review_binding as Record<string, unknown> : undefined;
-    if (p.dirty === true || rb?.state !== 'verified' || String(p.status ?? '').trim().toLowerCase() !== 'clean') continue;
+    if (p.dirty === true || p.converged !== true || rb?.state !== 'verified' || String(p.status ?? '').trim().toLowerCase() !== 'clean' || hasBlockingOrUnlocatedVoiceRow(p, outDiff, { stateRoot, cwd })) continue;
     const rh = typeof p.commit_full === 'string' && SHA40_RE.test(p.commit_full) ? p.commit_full.toLowerCase() : (typeof p.commit === 'string' && /^[0-9a-f]{7,40}$/i.test(p.commit.trim()) ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${p.commit.trim()}^{commit}`])?.toLowerCase() ?? '' : '');
     const rt = typeof p.tree === 'string' && SHA40_RE.test(p.tree) ? p.tree.toLowerCase() : (rh ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${rh}^{tree}`])?.toLowerCase() ?? '' : '');
     const rw = typeof p.wtree === 'string' && SHA40_RE.test(p.wtree) ? p.wtree.toLowerCase() : '', sw = typeof rb.start_wtree === 'string' && SHA40_RE.test(rb.start_wtree) ? rb.start_wtree.toLowerCase() : '', ew = typeof rb.end_wtree === 'string' && SHA40_RE.test(rb.end_wtree) ? rb.end_wtree.toLowerCase() : '';
@@ -372,12 +373,13 @@ function readPredecessorEvidence(cwd: string, env: Env, slug: string, snap: Task
   const preservedAtCur = curTree === snap.tree && authStops.some(x => isPreservedMachineLocalStopReason(x.reason) && (x.head === snap.head || x.tree === snap.tree));
   const permStop = ledCorrupt || convCorrupt || preservedAtCur || Boolean(s?.external_prior_stop_locked || vd?.priorStopLocked || authStops.some(x => isStopPermanentWithLedger(x, authStops, authRecs))), hardStop = ledCorrupt || convCorrupt || Boolean(s?.external_prior_hard_stop_locked || vd?.priorStopLocked || authStops.some(x => isHardPermanentStopLock(x)));
   const implUsd = Math.max(vd?.curImpl ?? 0, vd?.roundsImplUsd ?? 0, snap.cost_hints?.implementation_cost_usd ?? 0), revUsd = Math.max(vd?.curRev ?? 0, vd?.roundsRevUsd ?? 0, snap.cost_hints?.review_cost_usd ?? 0, Math.max(0, (vd?.listCost ?? 0) - (vd?.predCost ?? 0) - implUsd)), wallSec = Math.max(vd?.curWall ?? 0, snap.cost_hints?.elapsed_wall_seconds ?? 0);
-  const vc = scanLogVoicesAndClosed(cwd, env, paths.stateRoot, logAbs, snap.branch, snap.head, snap.tree);
-  const curVc = curTree === snap.tree ? scanLogVoicesAndClosed(cwd, env, paths.stateRoot, path.join(paths.projectDir, branchRels(curBranch).review_log_rel), curBranch, curHead, curTree) : null;
-  const nativeVoice = vc.nativeVoice || Boolean(curVc?.nativeVoice), outsideVoice = vc.outsideVoice || Boolean(curVc?.outsideVoice);
+  const vc = scanLogVoicesAndClosed(cwd, env, paths.stateRoot, logAbs, snap.branch, snap.head, snap.tree, baseRef);
+  const curVc = curTree === snap.tree ? scanLogVoicesAndClosed(cwd, env, paths.stateRoot, path.join(paths.projectDir, branchRels(curBranch).review_log_rel), curBranch, curHead, curTree, baseRef) : null;
   const fixRecs = authRecs.filter(r => !r.read_only && !isVoiceRec(r));
-  const lastFix = fixRecs.at(-1), hasFullCleanAtSnap = Boolean(lastFix && lastFix.round_kind !== 'scoped' && lastFix.tree === snap.tree && (!lastFix.wtree || lastFix.wtree === snap.tree) && (lastFix.status === 'clean' || (lastFix.status === 'issues_found' && lastFix.ruled_certifiable === true)) && lastFix.blocking_open.length === 0 && !lastFix.unlocated_blocking);
-  const unloc = Boolean(s && !s.evidence.valid && s.unresolved_blockers.length === 0 && authRecs.some(r => r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)));
+  const snapGateIds = s?.gate_blocker_ids?.length ? new Set(s.gate_blocker_ids) : undefined;
+  const lastFix = fixRecs.at(-1), hasFullCleanAtSnap = Boolean(lastFix && (lastFix.round_kind !== 'scoped' || hasAnchoredFullPrior(cwd, fixRecs, lastFix, baseRef)) && lastFix.tree === snap.tree && (!lastFix.wtree || lastFix.wtree === snap.tree) && isVerifiedResolvedRound(cwd, env, snap.branch, snap.head, lastFix, snapGateIds) && !lastFix.unlocated_blocking && (s?.unresolved_blockers.length ?? 0) === 0 && !s?.unlocated_blocking);
+  const nativeVoice = vc.nativeVoice || Boolean(curVc?.nativeVoice), outsideVoice = vc.outsideVoice || Boolean(curVc?.outsideVoice);
+  const unloc = Boolean(s && !s.evidence.valid && s.unresolved_blockers.length === 0 && authRecs.some(r => r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0 && !isVerifiedResolvedRound(cwd, env, snap.branch, snap.head, r, snapGateIds))));
   return {
     predecessor_branch: snap.branch, review_log_path: logAbs, ledger_path: ledAbs, lineage_logs: [{ branch: snap.branch, review_log_path: logAbs, convergence_path: convAbs }], rounds: fixRecs.length + (s?.external_prior_rounds ?? 0), full: fixRecs.filter(r => r.round_kind === 'full').length + (s?.external_prior_full ?? 0), scoped: fixRecs.filter(r => r.round_kind === 'scoped').length,
     external_prior_rounds: s?.external_prior_rounds ?? 0, external_prior_full: s?.external_prior_full ?? 0, records: authRecs, stops: authStops, unresolved_blockers: [...new Set(s?.unresolved_blockers ?? [])].sort(), unlocated_blocking: unloc, findings_closed: vc.findingsClosed, permanent_stop_locked: permStop, hard_stop_locked: hardStop, persisted_convergence_rollback: convCorrupt || Boolean(vd?.rollbackActive),
@@ -412,7 +414,7 @@ function loadBound(cwd: string, env: Env, rev: ExactRevision, bindFile: string, 
   if (!sc.ok) return { ok: false as const, reason: sc.reason, taskId: b.task_id, tamper: true, task, snap };
   const gov = verifyGovernance(task, env);
   if (!gov.ok) return { ok: false as const, reason: gov.reason, taskId: b.task_id, tamper: true, task, snap };
-  return claimedTask && claimedTask !== b.task_id ? { ok: false as const, reason: `claimed_task_mismatch: expected ${b.task_id}, got ${claimedTask}`, taskId: claimedTask, tamper: false, task, snap } : { ok: true as const, origin: false as const, task, snap, gov };
+  return claimedTask && claimedTask !== b.task_id ? { ok: false as const, reason: `claimed_task_mismatch: expected ${b.task_id}, got ${claimedTask}`, taskId: claimedTask, tamper: false, task, snap } : { ok: true as const, origin: false as const, task, snap, gov, legacyDigest: sc.legacyDigest };
 }
 export function evaluateTaskContinuity(
   cwd: string, env: Env = process.env,
@@ -428,7 +430,7 @@ export function evaluateTaskContinuity(
   const baseRef = resolveBaseBranch(cwd, opts.base), mb = resolveMergeBase(cwd, baseRef, rev.head), dsha = mb ? canonicalDiffSha(cwd, mb, rev.head, rev.tree) : null;
   const curRels = branchRels(rev.branch), curConv = readSafeJson<Record<string, unknown>>(paths.stateRoot, path.join(paths.projectDir, curRels.convergence_rel)), curConvVal = curConv.ok ? validatePersistedConvergenceState(curConv.data, Date.now()) : null;
   const curConvBlocked = (!curConv.ok && curConv.reason !== 'missing') || Boolean(curConvVal && (!curConvVal.ok || curConvVal.data.rollbackActive || curConvVal.data.priorStopLocked));
-  const localState = (() => { try { const ls = readBranchRoundSummary(cwd, env, { branch: rev.branch, head: rev.head, base: baseRef, skipContinuity: true }); if (!ls) return { open: false, stopLocked: false }; const lAuthStops = ls.stops.filter(x => isAuthoritativeForChannel(x, env)), lAuthRecs = ls.records.filter(x => isAuthoritativeForChannel(x, env)); const stopLocked = Boolean(ls.external_prior_stop_locked || lAuthStops.some(x => isHardPermanentStopLock(x) || (isPreservedMachineLocalStopReason(x.reason) && (x.head === rev.head || x.tree === rev.tree)))); const lsSubClean = opts.localFullCleanAtHead === true || Boolean(ls.evidence.valid && lAuthRecs.some(r => !r.read_only && !isVoiceRec(r) && r.head === rev.head && r.tree === rev.tree && r.round_kind !== 'scoped' && (r.status === 'clean' || (r.status === 'issues_found' && r.ruled_certifiable === true)) && r.blocking_open.length === 0 && !r.unlocated_blocking)); const resC = (c: string) => { const h = gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${c}^{commit}`])?.toLowerCase() ?? ''; return { head: h, tree: h ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${h}^{tree}`])?.toLowerCase() ?? '' : '' }; }; const curLogAbs = path.join(paths.projectDir, curRels.review_log_rel), fCtx = { stateRoot: paths.stateRoot, cwd, base: baseRef }, bHex = sha256(rev.branch); const voiceTreeFail = !lsSubClean && (readVoiceOpenBlockersAt(curLogAbs, { head: rev.head, tree: rev.tree }, resC, fCtx, env, bHex, 'amended-tree').length > 0 || hasUnlocatedVoiceBlockerAt(curLogAbs, { head: rev.head, tree: rev.tree }, resC, fCtx, env, bHex, 'tree')); const recFail = lAuthRecs.some(r => r.tree === rev.tree && (r.head === rev.head ? (r.status === 'stopped' || r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)) : (!lsSubClean && (r.status === 'stopped' || r.unlocated_blocking || r.blocking_open.length > 0 || r.status === 'issues_found')))); const open = Boolean(ls.unresolved_blockers.length > 0 || ls.unconsumed_starts.length > 0 || ls.rejected_ship_holds.length > 0 || voiceTreeFail || recFail); return { open, stopLocked }; } catch { return { open: true, stopLocked: true }; } })();
+  const localState = (() => { try { const ls = readBranchRoundSummary(cwd, env, { branch: rev.branch, head: rev.head, base: baseRef, skipContinuity: true }); if (!ls) return { open: false, stopLocked: false }; const lAuthStops = ls.stops.filter(x => isAuthoritativeForChannel(x, env)), lAuthRecs = ls.records.filter(x => isAuthoritativeForChannel(x, env)); const stopLocked = Boolean(ls.external_prior_stop_locked || lAuthStops.some(x => isHardPermanentStopLock(x) || (isPreservedMachineLocalStopReason(x.reason) && (x.head === rev.head || x.tree === rev.tree)))); const lsSubClean = opts.localFullCleanAtHead === true || Boolean(ls.evidence.valid && lAuthRecs.some(r => !r.read_only && !isVoiceRec(r) && r.head === rev.head && r.tree === rev.tree && r.round_kind !== 'scoped' && (r.status === 'clean' || (r.status === 'issues_found' && r.ruled_certifiable === true)) && r.blocking_open.length === 0 && !r.unlocated_blocking)); const resC = (c: string) => { const h = gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${c}^{commit}`])?.toLowerCase() ?? ''; return { head: h, tree: h ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${h}^{tree}`])?.toLowerCase() ?? '' : '' }; }; const curLogAbs = path.join(paths.projectDir, curRels.review_log_rel), fCtx = { stateRoot: paths.stateRoot, cwd, base: baseRef }, bHex = sha256(rev.branch); const voiceTreeFail = !lsSubClean && (readVoiceOpenBlockersAt(curLogAbs, { head: rev.head, tree: rev.tree }, resC, fCtx, env, bHex, 'amended-tree').length > 0 || hasUnlocatedVoiceBlockerAt(curLogAbs, { head: rev.head, tree: rev.tree }, resC, fCtx, env, bHex, 'tree')); const lsGateIds = ls.gate_blocker_ids?.length ? new Set(ls.gate_blocker_ids) : undefined; const recFail = lAuthRecs.some(r => r.tree === rev.tree && (r.head === rev.head ? (r.status === 'stopped' || r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0 && !isVerifiedResolvedRound(cwd, env, rev.branch, rev.head, r, lsGateIds))) : (!lsSubClean && (r.status === 'stopped' || r.unlocated_blocking || r.blocking_open.length > 0 || r.status === 'issues_found')))); const open = Boolean(ls.unresolved_blockers.length > 0 || ls.unconsumed_starts.length > 0 || ls.rejected_ship_holds.length > 0 || voiceTreeFail || recFail); return { open, stopLocked }; } catch { return { open: true, stopLocked: true }; } })();
   const v = loadBound(cwd, env, rev, rb.file, claimedTask);
   if (v.ok && v.origin) {
     const ah = activeHoldsOf(v.gov.holds), bd = ah.blocking_dispatch || curConvBlocked || localState.stopLocked, bs = ah.blocking_ship || curConvBlocked || localState.open || localState.stopLocked;
@@ -452,9 +454,7 @@ export function evaluateTaskContinuity(
       decision: { review_action: holds.blocking_dispatch ? 'blocked_by_hold' : 'full_review_required', gratuitous_full_review_avoided: false, approval_transferred: false, ship_allowed: false },
     });
   }
-  const { task, snap, gov } = v, carried = readPredecessorEvidence(cwd, env, rev.slug, snap, baseRef, rev.branch, rev.head, rev.tree);
-  carried.test_receipts = gov.receipts;
-  const holds = activeHoldsOf(gov.holds);
+  const { task, snap, gov, legacyDigest } = v, carried = readPredecessorEvidence(cwd, env, rev.slug, snap, baseRef, rev.branch, rev.head, rev.tree), holds = activeHoldsOf(gov.holds); carried.test_receipts = gov.receipts;
   const localOpen = (opts.localHasOpen ?? false) || localState.open || localState.stopLocked || curConvBlocked;
   const blockingDispatch = holds.blocking_dispatch || carried.permanent_stop_locked || carried.persisted_convergence_rollback || curConvBlocked || localState.stopLocked;
   const blockingShip = holds.blocking_ship || carried.permanent_stop_locked || carried.persisted_convergence_rollback || localOpen || (opts.localFullCleanAtHead !== true && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking || (carried.unconsumed_starts?.length ?? 0) > 0));
@@ -463,9 +463,9 @@ export function evaluateTaskContinuity(
   const latestRecs = [...latestByCmd.values()], staleIds = latestRecs.filter(r => !(r.status === 'pass' && !rev.dirty && r.tree === rev.tree && r.merge_base === mb && r.diff_sha256 === dsha)).map(r => r.id), receiptsFresh = latestRecs.length > 0 && staleIds.length === 0;
   const latestAppr = gov.approvals.at(-1) ?? null, apprValid = Boolean(latestAppr && !rev.dirty && latestAppr.approved_head === rev.head && latestAppr.approved_tree === rev.tree && !blockingShip && !blockingDispatch);
   const apprReason = !latestAppr ? 'no exact-head approval recorded' : rev.dirty ? 'working tree is dirty; exact-head approval requires clean tree' : latestAppr.approved_head !== rev.head ? `approval bound to ${latestAppr.approved_head.slice(0, 12)}, current HEAD is ${rev.head.slice(0, 12)}; approval does not transfer across changed commits` : latestAppr.approved_tree !== rev.tree ? 'approved tree differs from current tree' : blockingShip ? 'active hold, stop lock, or open blocker prevents shipping approval' : 'exact-head approval verified for HEAD+tree';
-  const predClean = !localOpen && !snap.dirty && carried.rounds > 0 && carried.unresolved_blockers.length === 0 && !carried.unlocated_blocking && !carried.permanent_stop_locked && !carried.persisted_convergence_rollback && carried.latest_certified === true && carried.latest_reviewed_tree === snap.tree;
+  const predClean = !localOpen && !legacyDigest && !snap.dirty && carried.rounds > 0 && carried.unresolved_blockers.length === 0 && !carried.unlocated_blocking && !carried.permanent_stop_locked && !carried.persisted_convergence_rollback && carried.latest_certified === true && carried.latest_reviewed_tree === snap.tree;
   const stopWhy = holds.stop_owner_hold && !carried.permanent_stop_locked && !carried.persisted_convergence_rollback && !curConvBlocked && !localState.stopLocked ? 'stop_owner_hold active' : (curConvBlocked || carried.persisted_convergence_rollback) ? 'persisted convergence rollback or stop lock active' : 'permanent stop lock active (stop_retroactive_unlock_forbidden)';
-  const changedFiles = exactContent ? [] : (gitOut(cwd, ['diff', '--name-only', '--no-renames', snap.tree, rev.tree]) ?? '').split('\n').map(s => s.trim()).filter(Boolean);
+  const changedFiles = exactContent ? [] : (gitOut(cwd, ['-c', 'diff.ignoreSubmodules=none', '-c', `diff.orderFile=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`, '-c', 'diff.relative=false', 'diff', '--ignore-submodules=none', '--no-relative', '--name-only', '--no-renames', snap.tree, rev.tree]) ?? '').split('\n').map(s => s.trim()).filter(Boolean);
   const action = blockingDispatch ? 'blocked_by_hold' : (exactContent && predClean) ? 'reuse_verified_review' : 'full_review_required';
   const reason = blockingDispatch ? stopWhy : exactContent ? (predClean ? `verified identical task ${task.task_id} (${snap.branch} -> ${rev.branch}): ${carried.rounds} verified round(s) retained on unchanged tree+diff` : `verified task ${task.task_id} unchanged on ${rev.branch} but predecessor has unreviewed head, open blockers, or unverified status`) : `verified task ${task.task_id} changed (${changedFiles.length} file(s), dirty=${rev.dirty}, base_moved=${mb !== snap.merge_base}): retaining ${carried.rounds} prior round(s) and blockers; full review and fresh approval required`;
   return {

@@ -173,14 +173,66 @@ _USER_EMAIL=$(git config user.email 2>/dev/null || true)
 echo "USER_NAME: ${_USER_NAME:-unknown}"
 echo "USER_EMAIL: ${_USER_EMAIL:-unknown}"
 
+_FR_SINCE=$(git rev-parse "--since=$SINCE" 2>/dev/null | sed -n 's/^--max-age=//p' | head -1)
+_FR_UNTIL=""
+[ -n "$UNTIL" ] && _FR_UNTIL=$(git rev-parse "--until=$UNTIL" 2>/dev/null | sed -n 's/^--min-age=//p' | head -1)
+
 # Window args, applied uniformly to every windowed git query below.
+# Pin to resolved epochs so relative windows cannot drift across clock seconds.
 _S="--since=$SINCE"
+[ -n "$_FR_SINCE" ] && _S="--since=@$_FR_SINCE"
 _U=""
-[ -n "$UNTIL" ] && _U="--until=$UNTIL"
+if [ -n "$_FR_UNTIL" ]; then
+  _U="--until=@$_FR_UNTIL"
+elif [ -n "$UNTIL" ]; then
+  _U="--until=$UNTIL"
+fi
+
+# ── Defect concentration + plain-English commit classification (bug-mine) ───
+# Reuses lib/bug-mine-classify.ts + lib/bug-mine-concentrate.ts via
+# bin/gstack-bug-mine so plain-English commits classify cleanly (never lying
+# FIX_RATIO: 0% on unclassifiable subjects) and /retro gets a concise
+# DEFECT_CONCENTRATIONS summary or explicit ABSTAIN. Any failure degrades
+# cleanly without dropping later METRIC lines.
+_BM_BIN="$_SCRIPT_DIR/gstack-bug-mine"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && _BM_BIN="$(cygpath -m "$_BM_BIN")" ;;
+esac
+_BM_SCANNED=""
+_BM_COMMIT_TYPES=""
+_BM_FIX_RATIO=""
+_BM_FIX_RATIO_CLASSIFIED=""
+_BM_CONC_LINES=""
+if [ -n "${GIT_DIR:-}" ] || [ -n "${GIT_WORK_TREE:-}" ]; then
+  _BM_CONC_LINES="DEFECT_CONCENTRATIONS: unavailable (custom GIT_DIR/GIT_WORK_TREE)"
+elif [ -z "$_FR_SINCE" ] || { [ -n "$UNTIL" ] && [ -z "$_FR_UNTIL" ]; }; then
+  _BM_CONC_LINES="DEFECT_CONCENTRATIONS: unavailable (window bounds did not resolve)"
+elif ! command -v bun >/dev/null 2>&1; then
+  _BM_CONC_LINES="DEFECT_CONCENTRATIONS: unavailable (bun not found)"
+elif [ ! -f "$_SCRIPT_DIR/gstack-bug-mine" ]; then
+  _BM_CONC_LINES="DEFECT_CONCENTRATIONS: unavailable (bug-mine helper missing)"
+else
+  _BM_REPO=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+  _BM_OUT=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_BM_BIN" \
+    concentrate --retro --repo "$_BM_REPO" --ref "$REF" \
+    --since-epoch "$_FR_SINCE" ${_FR_UNTIL:+--until-epoch "$_FR_UNTIL"} 2>/dev/null) || _BM_OUT=""
+  case "$_BM_OUT" in
+    *SCANNED_COMMITS:*COMMIT_TYPES:*FIX_RATIO:*FIX_RATIO_CLASSIFIED:*DEFECT_CONCENTRATIONS:*)
+      _BM_SCANNED=$(printf '%s\n' "$_BM_OUT" | sed -n 's/^SCANNED_COMMITS: //p' | head -1)
+      _BM_COMMIT_TYPES=$(printf '%s\n' "$_BM_OUT" | sed -n 's/^COMMIT_TYPES: //p' | head -1)
+      _BM_FIX_RATIO=$(printf '%s\n' "$_BM_OUT" | sed -n 's/^FIX_RATIO: //p' | head -1)
+      _BM_FIX_RATIO_CLASSIFIED=$(printf '%s\n' "$_BM_OUT" | sed -n 's/^FIX_RATIO_CLASSIFIED: //p' | head -1)
+      _BM_CONC_LINES=$(printf '%s\n' "$_BM_OUT" | grep -E '^DEFECT_CONCENTRATIONS?: ')
+      ;;
+    *)
+      _BM_CONC_LINES="DEFECT_CONCENTRATIONS: unavailable (defect-concentration helper failed)"
+      ;;
+  esac
+fi
 
 # ── Main pass: one numstat walk computes the whole per-commit metric family ──
 # Emits COMMIT: lines (newest first, capped) plus every aggregate. Subjects may
-# contain '|', so fields are re-joined from index 6 on. Test-file detection is
+# contain '|', so fields are re-joined from index 7 on. Test-file detection is
 # the union of the historical patterns (dir-based test/|spec/|__tests__/ and
 # suffix-based .test./.spec./_test./_spec.) plus the conventions other
 # languages name tests by: SwiftPM/XCTest Tests/ dirs and FooTests.swift,
@@ -188,7 +240,11 @@ _U=""
 # Generated output is skipped entirely and prose is never a test (#2812,
 # #2809, #2037).
 git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
-    --format='C|%h|%aN|%at|%ad|%s' --numstat 2>/dev/null | awk '
+    --format='C|%h|%aN|%at|%ad|%P|%s' --numstat 2>/dev/null | awk \
+    -v ext_scanned="$_BM_SCANNED" \
+    -v ext_commit_types="$_BM_COMMIT_TYPES" \
+    -v ext_fix_ratio="$_BM_FIX_RATIO" \
+    -v ext_fix_ratio_cls="$_BM_FIX_RATIO_CLASSIFIED" '
   # Generated output is not authored code: a committed build directory would
   # dominate FOCUS_SCORE and count its Test/ subdirs as test LOC.
   function is_generated(p) {
@@ -205,8 +261,8 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
       || (p ~ /[A-Za-z0-9]([Tt]ests?|[Ss]pecs?)\.[A-Za-z0-9]+$/) || (p ~ /(^|\/)test_[^\/]*\.(py|rb)$/) \
       || (p ~ /(\.tftest\.hcl|\.bats)$/)
   }
-  function type_of(s) {
-    if (s ~ /^Merge /) return "merge"
+  function type_of(s, is_m) {
+    if (is_m || s ~ /^Merge /) return "merge"
     sub(/^v[0-9][0-9.]* /, "", s)   # squash-merge convention: "v1.2.3.0 fix: ..."
     if (match(s, /^(feat|fix|refactor|test|chore|docs|perf|style|build|ci|revert)(\(|!|:)/)) {
       t = substr(s, 1, RLENGTH - 1); sub(/[(!:]$/, "", t); return t
@@ -222,7 +278,7 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
     commits++
     ins += cins; del += cdel; tins += ctins
     files_sum = (cfiles > 20 ? 20 : cfiles); weighted += files_sum
-    t = type_of(subj); types[t]++; atypes[author "|" t]++
+    t = type_of(subj, cmerge); types[t]++; atypes[author "|" t]++
     if (t == "merge") merges++
     hour = substr(dt, 12, 2); hours[hour]++; ahours[author "|" hour]++
     day = substr(dt, 1, 10); days[day] = 1
@@ -251,7 +307,8 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
     flush()
     n = split($0, a, "|")
     h = a[2]; author = a[3]; at = a[4] + 0; dt = a[5]
-    subj = a[6]; for (i = 7; i <= n; i++) subj = subj "|" a[i]
+    cmerge = (split(a[6], _mp, " ") > 1 ? 1 : 0)
+    subj = a[7]; for (i = 8; i <= n; i++) subj = subj "|" a[i]
     if (anchor == 0) anchor = at
     cins = 0; cdel = 0; ctins = 0; cfiles = 0
     next
@@ -292,10 +349,40 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
     printf "AVG_SESSION_MINUTES: %d\n", (sess > 0 ? total_mins / sess : 0)
     if (total_mins >= 5) printf "LOC_PER_SESSION_HOUR: %d\n", int(ins / (total_mins / 60) / 50 + 0.5) * 50
     else printf "LOC_PER_SESSION_HOUR: n/a (too little session time)\n"
-    line = ""
-    for (t in types) line = line (line == "" ? "" : " ") t "=" types[t]
-    printf "COMMIT_TYPES: %s\n", (line == "" ? "none" : line)
-    printf "FIX_RATIO: %s\n", (commits > 0 ? sprintf("%d%%", types["fix"] * 100 / commits) : "n/a")
+    ext_matches_window = (ext_scanned ~ /^[0-9]+$/ && (ext_scanned + 0) == commits)
+    if (ext_matches_window && ext_commit_types != "") {
+      printf "COMMIT_TYPES: %s\n", ext_commit_types
+    } else {
+      line = ""
+      for (t in types) line = line (line == "" ? "" : " ") t "=" types[t]
+      printf "COMMIT_TYPES: %s\n", (line == "" ? "none" : line)
+    }
+    if (ext_matches_window && ext_fix_ratio != "") {
+      printf "FIX_RATIO: %s\n", ext_fix_ratio
+      if (ext_fix_ratio_cls != "") printf "FIX_RATIO_CLASSIFIED: %s\n", ext_fix_ratio_cls
+    } else {
+      non_merge = commits - merges
+      unclass = types["other"] + 0
+      cls = non_merge - unclass
+      fixes = types["fix"] + types["revert"] + 0
+      if (commits <= 0) {
+        printf "FIX_RATIO: n/a\n"
+        printf "FIX_RATIO_CLASSIFIED: n/a\n"
+      } else if (non_merge <= 0) {
+        printf "FIX_RATIO: 0%% (0/%d all commits; classified=0, unclassifiable=0, merges=%d)\n", commits, merges
+        printf "FIX_RATIO_CLASSIFIED: n/a (0 non-merge commits; merges=%d)\n", merges
+      } else if (fixes == 0 && (cls == 0 || unclass * 4 >= non_merge)) {
+        cov = int(cls * 100 / non_merge + 0.5)
+        printf "FIX_RATIO: unknown (0 detected fixes of %d all commits; classified=%d, unclassifiable=%d, merges=%d)\n", commits, cls, unclass, merges
+        printf "FIX_RATIO_CLASSIFIED: unknown (0/%d classified non-merge; coverage=%d%%, %d/%d non-merge)\n", cls, cov, cls, non_merge
+      } else {
+        all_pct = int(fixes * 100 / commits + 0.5)
+        cls_pct = (cls > 0 ? int(fixes * 100 / cls + 0.5) : 0)
+        cov = int(cls * 100 / non_merge + 0.5)
+        printf "FIX_RATIO: %d%% (%d/%d all commits; classified=%d, unclassifiable=%d, merges=%d)\n", all_pct, fixes, commits, cls, unclass, merges
+        printf "FIX_RATIO_CLASSIFIED: %d%% (%d/%d classified non-merge; coverage=%d%%, %d/%d non-merge)\n", cls_pct, fixes, cls, cov, cls, non_merge
+      }
+    }
     printf "COMMIT_SIZE_BUCKETS: small=%d medium=%d large=%d xl=%d\n", sizes["small"], sizes["medium"], sizes["large"], sizes["xl"]
     # Hour histogram (nonzero hours only, chronological).
     line = ""
@@ -476,9 +563,6 @@ fi
 # date parser so they match the commit queries above. Any failure prints
 # FRICTION: unavailable and the script still reaches RETRO_METRICS_END.
 _FR_SLUG=$("$_BIN/gstack-slug" --get SLUG 2>/dev/null || true)
-_FR_SINCE=$(git rev-parse "--since=$SINCE" 2>/dev/null | sed -n 's/^--max-age=//p' | head -1)
-_FR_UNTIL=""
-[ -n "$UNTIL" ] && _FR_UNTIL=$(git rev-parse "--until=$UNTIL" 2>/dev/null | sed -n 's/^--min-age=//p' | head -1)
 _FR_QLOG=""
 [ "$("$_BIN/gstack-config" get question_tuning 2>/dev/null)" = "true" ] && _FR_QLOG="$_GH/projects/$_FR_SLUG/question-log.jsonl"
 _FR_LIB="$_SCRIPT_DIR/../lib/retro-friction.ts"
@@ -537,4 +621,13 @@ else
   esac
 fi
 
+if [ -n "$_BM_SCANNED" ]; then
+  _BM_WIN_COMMITS=$(git rev-list --count "$REF" "$_S" ${_U:+"$_U"} 2>/dev/null || true)
+  if [ "$_BM_SCANNED" != "$_BM_WIN_COMMITS" ]; then
+    _BM_CONC_LINES="DEFECT_CONCENTRATIONS: unavailable (window commit count diverged)"
+  fi
+fi
+if [ -n "$_BM_CONC_LINES" ]; then
+  printf '%s\n' "$_BM_CONC_LINES"
+fi
 echo "RETRO_METRICS_END: ok"

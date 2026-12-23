@@ -12,6 +12,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { baseHolds, comparePath } from '../lib/ship-patch';
 import { extractReceipt, placeReceipt } from '../lib/ship-receipt';
 import { lineOf, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
+import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 setDefaultTimeout(90_000);
 const BIN = path.dirname(RELEASE);
@@ -179,7 +180,7 @@ function noLossMerge(resolve: (work: string) => void) {
   resolve(f.work);
   f.commit('merge main');
   const body = path.join(f.root, 'body.md');
-  fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 9, head: reviewedHead, base: 'main', queue_mode: 'stamp-at-merge' } as any));
+  fs.writeFileSync(body, placeReceipt('## Summary\n\nProse.\n', { schema_version: 1, pr: 9, head: reviewedHead, base: 'main', reviews: [LISTED_REVIEW], queue_mode: 'stamp-at-merge' } as any));
   const carry = () => f.run(path.join(BIN, 'gstack-ship-receipt'), ['carry', '--body', body, '--base', 'main']);
   return { f, sides: sidesOf(f, reviewed, reviewedBase), finish: () => finish(f, reviewed, post, reviewedBase), carry, body };
 }
