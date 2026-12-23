@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import { discoverTemplates } from '../scripts/discover-skills';
 import { buildBill, contentClass, TOKEN_DIVISOR, TOKEN_DIVISORS } from './context-bill';
 import { CAPY_INSTALL_ROOT } from './doctor-components';
-import { newestModel } from './model-families';
+import { evalFrontier } from './eval-frontier';
 
 export const LEDGER_PATH = 'docs/inventory/evidence.json';
 export const DOC_PATH = 'docs/inventory.md';
@@ -51,7 +51,7 @@ export const STATUSES = ['helps', 'no-effect', 'hurts', 'untested', 'safety'] as
 export type Status = (typeof STATUSES)[number];
 export const R48_VERDICTS = ['KEEP', 'FIX-METHOD', 'CUT-CANDIDATE'] as const;
 /** R54: current frontier models under test (Opus 5.6 and Gemini 4 Neon); historical grandfathered rows with pre-cutoff Sol evidence stay accepted below. */
-export const FRONTIER_MODELS = [newestModel('opus'), newestModel('neon')];
+export const FRONTIER_MODELS = [evalFrontier('anthropic/opus'), evalFrontier('google/frontier')];
 /** Literal historical frontier IDs accepted only for grandfathered evidence dated before each model's retirement cutoff. */
 export const HISTORICAL_FRONTIER_MODELS = ['gpt-6.2-sol', 'gpt-6.1-sol', 'claude-opus-5-5'];
 const HISTORICAL_MODEL_CUTOFFS: Readonly<Record<string, string>> = {

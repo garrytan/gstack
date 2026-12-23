@@ -17,7 +17,7 @@ name: Periodic Evals
 # EVALS_ALL fails) makes both lanes census-health checks, not just test runs.
 # The gate census is a matrix of arms (crew/scripts/census-arms.ts): each arm is a
 # host and model with its own plan. Monday runs claude-opus (the capture
-# model) and codex-sol (the newest Sol on the Codex host, adapter cases only);
+# model) and codex-astra (the OpenAI eval frontier on the Codex host, adapter cases only);
 # the monthly cron runs only the census, with claude-fable and codex-astra.
 # eval-bg (scripts/eval-bg.ts) finds its dispatch by the nonce in the run name.
 run-name: ${{ inputs.nonce && format('Periodic Evals [eval-bg {0}]', inputs.nonce) || 'Periodic Evals' }}
@@ -38,7 +38,7 @@ on:
         type: boolean
         default: false
       census_arms:
-        description: 'Run only the gate census, with these arms (comma-separated: claude-opus, codex-sol, claude-fable, codex-astra; crew/scripts/census-arms.ts). Empty keeps the periodic lane.'
+        description: 'Run only the gate census, with these arms (comma-separated: claude-opus, claude-fable, codex-astra; crew/scripts/census-arms.ts). Empty keeps the periodic lane.'
         type: string
         default: ''
       expected_sha:
@@ -718,7 +718,14 @@ jobs:
         if: always()
         run: |
           for file in /tmp/paid-report/trial-outcomes.jsonl /tmp/gate-census-report/*/trial-outcomes.jsonl; do
-            if [ -f "$file" ]; then bun --no-install run scripts/eval-trial-series.ts "$file"; fi
+            [ -f "$file" ] || continue
+            arm_env=()
+            if [[ "$file" == /tmp/gate-census-report/* ]]; then
+              arm=$(basename "$(dirname "$file")")
+              mapfile -t arm_env < <(bun --no-install run crew/scripts/census-arms.ts --env "$arm")
+              [ "${#arm_env[@]}" -gt 0 ] || exit 1
+            fi
+            env "${arm_env[@]}" bun --no-install run scripts/eval-trial-series.ts "$file"
           done
 
       - name: Upload trial outcomes for pass-rate history

@@ -1,5 +1,6 @@
 /** Periodic judgments use real source reads and generated instructions; no paid imports when gated off. */
 import { afterAll, expect, test } from 'bun:test';
+import { resolveEvalModel } from '../lib/eval-model';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CAPTURE_LONG_MS } from './helpers/eval-budgets';
@@ -36,7 +37,7 @@ async function judgedCapture(attempt: SharedCaptureAttempt, scenario: string, na
     attempt.add(scenario, { name, suite: 'shared-libs', tier: 'e2e', passed,
       duration_ms: result?.duration ?? result?.durationMs ?? 0,
       cost_usd: result?.costEstimate?.estimatedCost ?? result?.costUsd ?? 0,
-      model: result?.model, turns_used: result?.costEstimate?.turnsUsed ?? result?.turnsUsed ?? 0,
+      model: result?.model, judge_model: resolveEvalModel('judge'), turns_used: result?.costEstimate?.turnsUsed ?? result?.turnsUsed ?? 0,
       transcript: [...(result?.transcript ?? result?.events ?? []), { fixture_requests: result?.providerRequests ?? [] }],
       output: result?.output ?? '',
       error: [failure ? String(failure) : '', result?.costKnown === false

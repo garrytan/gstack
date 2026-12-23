@@ -29,7 +29,8 @@ import { spawnSync } from '../lib/spawn-sync';
 import { CASE_QUARANTINE } from '../test/helpers/periodic-exclude-data';
 import { E2E_KINDS, E2E_TIERS, LLM_JUDGE_TOUCHFILES } from '../test/helpers/touchfiles-data';
 import { parseCliFlags } from './lib/shard-engine';
-import { RED_RATE_SHRINK, verdictsOf } from './lib/eval-history';
+import { RED_RATE_SHRINK, caseLane, censusLane, currentScorerVerdicts, laneRates, verdictsOf } from './lib/eval-history';
+import { censusArmEnv } from '../crew/scripts/census-arms';
 import { trialPassed } from './lib/measure-bar';
 import { repoSlug } from './lib/ci-history';
 import { loadPassRateHistory, type TrialRecord as HistoryRecord } from './eval-flake-rank';
@@ -44,6 +45,7 @@ export const SWEEP_SCHEMA = 'gstack-ship-measure-sweep/1';
 
 export interface SweepCandidate {
   case: string;
+  lane: string;
   kind: MeasureKind;
   /** Red-verdict rate over gate history, shrunk toward the pooled rate (K = RED_RATE_SHRINK, as eval:pass-rates --reds). */
   redRate: number;
@@ -75,7 +77,8 @@ export const sweepKind = (id: string): MeasureKind => (E2E_KINDS[id] as MeasureK
 /**
  * Rank the gate cases history flags: every live, non-quarantined case of the
  * latest gate census with a failed trial in the window, by its contribution
- * to the all-green probability, then by the lower per-trial pass rate. A red
+ * to the all-green probability, then by the lower per-trial pass rate. Both
+ * rates count only each case's current reader and judge. A red
  * verdict here is a lane-failing verdict with at least one failed trial (an
  * INCOMPLETE record-count verdict is a reporting fault, not a flake). Picks
  * the top k.
@@ -83,38 +86,38 @@ export const sweepKind = (id: string): MeasureKind => (E2E_KINDS[id] as MeasureK
 export function planSweep(records: readonly HistoryRecord[], k: number, opts: { quarantine?: Record<string, unknown> } = {}): SweepPlan {
   const quarantine = opts.quarantine ?? CASE_QUARANTINE;
   const gate = records.filter(r => r.tier === 'gate' && r.policy_version >= 1);
-  const verdicts = verdictsOf(gate).filter(v => v.status !== 'SKIPPED');
+  const verdicts = currentScorerVerdicts(verdictsOf(gate).filter(v => v.status !== 'SKIPPED'));
+  const verdictKey = (run: string, lane: string, id: string) => `${run}\0${lane}\0${id}`;
+  const current = new Set(verdicts.map(v => verdictKey(v.run, v.lane, v.case)));
   const red = (v: (typeof verdicts)[number]) => v.failsLane && v.trials.some(t => t.outcome === 'failed');
   const pooledRate = verdicts.length ? verdicts.filter(red).length / verdicts.length : 0;
-  const byCase = new Map<string, { verdicts: number; reds: number }>();
-  for (const v of verdicts) {
-    const e = byCase.get(v.case) ?? { verdicts: 0, reds: 0 };
-    e.verdicts++; if (red(v)) e.reds++;
-    byCase.set(v.case, e);
-  }
-  const rates: Record<string, number> = Object.fromEntries([...byCase].map(([id, e]) => [id, (e.reds + RED_RATE_SHRINK * pooledRate) / (e.verdicts + RED_RATE_SHRINK)]));
+  const byCase = laneRates(verdicts, red, pooledRate);
+  const rates = Object.fromEntries([...byCase].map(([key, e]) => [key, e.rate]));
   const latestRun = verdicts.map(v => v.run).filter(run => run !== 'local').sort().at(-1) ?? 'local';
-  const censusCases = [...new Set(verdicts.filter(v => v.run === latestRun).map(v => v.case))].sort();
+  const censusCases = [...new Set(verdicts.filter(v => v.run === latestRun).map(caseLane))].sort();
   const allGreen = censusCases.length ? censusCases.reduce((p, id) => p * (1 - rates[id]!), 1) : null;
-  const scored = gate.filter(r => r.execution === 'executed' && (r.outcome === 'passed' || r.outcome === 'failed'));
+  const active = gate.filter(r => current.has(verdictKey(r.run_id ?? 'local', censusLane(r), r.case)));
+  const scored = active.filter(r => r.execution === 'executed' && (r.outcome === 'passed' || r.outcome === 'failed'));
   const knownCost = (r: HistoryRecord) => r.execution === 'executed' && r.cost_known !== false && r.cost_usd > 0;
   const mean = (xs: number[]) => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
-  const gateCost = mean(records.filter(r => r.tier === 'gate' && knownCost(r)).map(r => r.cost_usd));
+  const gateCost = mean(active.filter(knownCost).map(r => r.cost_usd));
   const candidates: SweepCandidate[] = [];
-  for (const id of censusCases) {
+  for (const key of censusCases) {
+    const e = byCase.get(key)!;
+    const { case: id, lane } = e;
     if (!liveCase(id) || Object.hasOwn(quarantine, id)) continue;
-    const trials = scored.filter(r => r.case === id);
+    const matches = (r: HistoryRecord) => r.case === id && censusLane(r) === lane;
+    const trials = scored.filter(matches);
     const failedTrials = trials.filter(r => r.outcome === 'failed').length;
-    const e = byCase.get(id)!;
     if (failedTrials === 0) continue;
     candidates.push({
-      case: id, kind: sweepKind(id), redRate: rates[id]!, reds: e.reds, verdicts: e.verdicts,
+      case: id, lane, kind: sweepKind(id), redRate: e.rate, reds: e.reds, verdicts: e.verdicts,
       passRate: trials.length ? (trials.length - failedTrials) / trials.length : null, scoredTrials: trials.length,
-      contribution: allGreen === null ? 0 : allGreen / (1 - rates[id]!) - allGreen,
-      costPerTrialUsd: mean(records.filter(r => r.case === id && knownCost(r)).map(r => r.cost_usd)) ?? gateCost,
+      contribution: allGreen === null || e.rate === 1 ? 0 : allGreen / (1 - e.rate) - allGreen,
+      costPerTrialUsd: mean(active.filter(r => matches(r) && knownCost(r)).map(r => r.cost_usd)) ?? gateCost,
     });
   }
-  candidates.sort((a, b) => b.contribution - a.contribution || b.redRate - a.redRate || (a.passRate ?? 1) - (b.passRate ?? 1) || (a.case < b.case ? -1 : 1));
+  candidates.sort((a, b) => b.contribution - a.contribution || b.redRate - a.redRate || (a.passRate ?? 1) - (b.passRate ?? 1) || caseLane(a).localeCompare(caseLane(b)));
   return { candidates, picked: candidates.slice(0, k), allGreen, censusCases, pooledRate, rates };
 }
 
@@ -137,6 +140,7 @@ export function predictedAllGreen(plan: SweepPlan, measured: Record<string, numb
 export interface SweepRow {
   rank: number;
   case: string;
+  lane: string;
   kind: MeasureKind;
   historyPassRate: number | null;
   historyTrials: number;
@@ -200,7 +204,7 @@ const money = (x: number | null) => x === null ? 'unknown' : `$${x.toFixed(2)}`;
 const cell = (text: string) => text.replace(/\|/g, '/').replace(/\n/g, ' ');
 
 export function formatSweepReport(r: SweepReport): string {
-  const rows = r.rows.map(row => `| ${row.rank} | ${cell(row.case)} | ${row.kind} | ${pct(row.historyPassRate)} of ${row.historyTrials} trials; ${row.reds}/${row.verdicts} red verdicts (rate ${pct(row.redRate)}) | `
+  const rows = r.rows.map(row => `| ${row.rank} | ${cell(caseLane(row))} | ${row.kind} | ${pct(row.historyPassRate)} of ${row.historyTrials} trials; ${row.reds}/${row.verdicts} red verdicts (rate ${pct(row.redRate)}) | `
     + `${row.measuredTrials === null ? '—' : `${row.measuredPasses}/${row.measuredTrials}`} | ${cell(row.decision)} | ${money(row.estimatedUsd)} / ${money(row.actualUsd)}${row.costUnknownTrials ? ` (+${row.costUnknownTrials} unknown)` : ''} | ${row.captures ? `\`${cell(row.captures)}\`` : '—'} |`);
   const noted = r.rows.filter(row => row.status !== 'measured');
   return [
@@ -213,7 +217,7 @@ export function formatSweepReport(r: SweepReport): string {
     '| # | Case | Kind | History rate | Measured | Decision | Cost (est / actual) | Captures |',
     '|---|---|---|---|---|---|---|---|',
     ...(rows.length ? rows : ['| — | no case in the latest gate census has a failed trial or red verdict | | | | | | |']),
-    ...(noted.length ? ['', r.dryRun ? 'Plan:' : 'Skipped or stopped:', ...noted.map(row => `- ${row.case}: ${row.note}`)] : []),
+    ...(noted.length ? ['', r.dryRun ? 'Plan:' : 'Skipped or stopped:', ...noted.map(row => `- ${caseLane(row)}: ${row.note}`)] : []),
     '',
     'Every trial is diagnostic: it never becomes a verdict and never enters pass-rate history. The sweep never pushes or opens a pull request. '
       + 'Fix a BELOW case at its cause, classify a needs-classify case (`ship-measure classify --out <captures root> --case <id> --round baseline ...`), and measure again on the fix.',
@@ -235,6 +239,7 @@ export interface SweepOptions {
   now?: number;
   /** One runner for every case (default: gstack's single-case runner after a selection preflight). */
   runner?: TrialRunner;
+  command?: string;
   runnerId?: string;
   preflight?: (caseId: string) => { ok: boolean; detail: string };
   identity?: (kind: MeasureKind, trials: number) => Record<string, string>;
@@ -266,7 +271,7 @@ export async function runSweep(o: SweepOptions): Promise<SweepReport> {
   for (const [index, c] of plan.picked.entries()) {
     const n = kindPlan(c.kind, o.config).trials;
     const row: SweepRow = {
-      rank: index + 1, case: c.case, kind: c.kind, historyPassRate: c.passRate, historyTrials: c.scoredTrials, reds: c.reds, verdicts: c.verdicts, redRate: c.redRate,
+      rank: index + 1, case: c.case, lane: c.lane, kind: c.kind, historyPassRate: c.passRate, historyTrials: c.scoredTrials, reds: c.reds, verdicts: c.verdicts, redRate: c.redRate,
       status: 'planned', decision: 'planned', measuredPasses: null, measuredTrials: null,
       estimatedUsd: c.costPerTrialUsd === null ? null : c.costPerTrialUsd * n, actualUsd: 0, costUnknownTrials: 0, captures: null, note: '',
     };
@@ -277,14 +282,17 @@ export async function runSweep(o: SweepOptions): Promise<SweepReport> {
       save();
       continue;
     }
-    const selected = (o.preflight ?? caseSelectionPreflight)(c.case);
+    const arm = c.lane.endsWith(' on codex') ? 'codex-astra' : c.lane.endsWith(' on fable') ? 'claude-fable' : 'claude-opus';
+    const env = { ...process.env, ...censusArmEnv(arm) };
+    const outDir = c.lane === 'gate' ? dir : path.join(dir, caseSlug(c.lane));
+    const selected = o.preflight?.(c.case) ?? caseSelectionPreflight(c.case, ROOT, env);
     if (!selected.ok) { Object.assign(row, { status: 'skipped', decision: 'skipped', note: `selection preflight failed (no paid call made): ${selected.detail}` }); save(); continue; }
     let m: Measurement;
     try {
       m = await measureCase({
-        caseId: c.case, kind: c.kind, round: 'baseline', config: o.config, outDir: dir, parallel: o.parallel, costPerTrialUsd: c.costPerTrialUsd, approved: true,
-        runner: o.runner ?? gstackRunner(), pool, log,
-        identity: () => (o.identity ?? ((kind, trials) => measurementIdentity(kind, trials, o.runnerId ?? 'gstack')))(c.kind, n),
+        caseId: c.case, kind: c.kind, round: 'baseline', config: o.config, outDir, parallel: o.parallel, costPerTrialUsd: c.costPerTrialUsd, approved: true,
+        runner: o.runner ?? (o.command ? commandRunner(o.command, process.cwd(), env) : gstackRunner(ROOT, env)), pool, log,
+        identity: () => o.identity?.(c.kind, n) ?? measurementIdentity(c.kind, n, o.runnerId ?? 'gstack', process.cwd(), env),
         ...(o.evalDir ? { evalDir: o.evalDir } : {}),
       });
     } catch (error) {
@@ -292,7 +300,7 @@ export async function runSweep(o: SweepOptions): Promise<SweepReport> {
       save();
       continue;
     }
-    const captures = path.relative(o.outDir, path.join(dir, caseSlug(c.case), 'baseline'));
+    const captures = path.relative(o.outDir, path.join(outDir, caseSlug(c.case), 'baseline'));
     const decided = m.status === 'measured' && m.decision !== 'void' && m.decision !== 'incomplete';
     Object.assign(row, {
       status: m.status === 'measured' ? 'measured' : 'budget_exhausted', decision: m.status === 'measured' ? m.decision : m.status.replace('_', ' '),
@@ -301,7 +309,7 @@ export async function runSweep(o: SweepOptions): Promise<SweepReport> {
       note: m.status === 'measured' ? m.decisionReason : m.reason ?? '',
     });
     if (decided) {
-      measuredRates[c.case] = measuredRedRate(c.kind, m.counted - m.passes, m.counted, plan.pooledRate);
+      measuredRates[caseLane(c)] = measuredRedRate(c.kind, m.counted - m.passes, m.counted, plan.pooledRate);
       report.allGreenAfter = predictedAllGreen(plan, measuredRates);
     }
     save();
@@ -345,7 +353,7 @@ export async function sweepMain(argv: string[], env: NodeJS.ProcessEnv = process
     records: history.records, historyScope: history.scope, k: int(flags['--k'], '--k', config.sweepCases), capUsd, config, outDir, priorDirs,
     dryRun: flags['--dry-run'] === '1', parallel: int(flags['--jobs'], '--jobs', Number(env.EVALS_JOBS) || 4),
     ref: env.GITHUB_REF_NAME ?? gitText(['rev-parse', '--abbrev-ref', 'HEAD']), sha: env.GITHUB_SHA ?? gitText(['rev-parse', 'HEAD']),
-    ...(flags['--command'] ? { runner: commandRunner(flags['--command']), runnerId: `command:${flags['--command']}`, preflight: () => ({ ok: true, detail: 'documented command' }) } : {}),
+    ...(flags['--command'] ? { command: flags['--command'], runnerId: `command:${flags['--command']}`, preflight: () => ({ ok: true, detail: 'documented command' }) } : {}),
   });
   if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${formatSweepReport(report)}\n`);
   return 0;

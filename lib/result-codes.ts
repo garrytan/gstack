@@ -667,8 +667,8 @@ export const RESULT_CODES = {
   },
   EVAL_MODEL_OLD_GENERATION: {
     anchor: 'eval-model-old-generation', doc: 'crew/docs/troubleshooting.md',
-    summary: 'an arm, judge, reader or simulator is gpt-4o or a model lib/pricing.ts marks superseded_by (R116), or an arm is not the newest id of a family the eval model rules order newest first',
-    fix: 'use the replacement the MODEL_GENERATION or EVAL_MODEL line names; a competitor system tested as its vendor ships it declares its built-in model with a vendor-default: line in ## Models; or reorder families in .gstack/eval-models.json in a reviewed PR',
+    summary: 'an arm, judge, reader, simulator or price-gate call row is gpt-4o or a model lib/pricing.ts marks superseded_by (R116), or an arm is not the newest id of a family the eval model rules order newest first',
+    fix: 'use the replacement the MODEL_GENERATION or EVAL_MODEL line names; a study preregistered before 2026-12-23 passes its plan with --prereg <file>; or reorder families in .gstack/eval-models.json in a reviewed PR',
   },
   EVAL_MODEL_GENERATION_UNRESOLVED: {
     anchor: 'eval-model-generation-unresolved', doc: 'crew/docs/troubleshooting.md',

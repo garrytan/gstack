@@ -13,6 +13,7 @@
  * It never files issues; the periodic report job owns that.
  */
 import { expect } from 'bun:test';
+import { evalFrontier } from '../lib/eval-frontier';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -23,7 +24,7 @@ import { resolveClaudeCommand } from '../lib/claude-bin';
 import { readOwnedClaudePublicTranscript, readPlanCountTranscript } from '../lib/claude-public-transcript';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const CANARY_MODEL = 'claude-haiku-5-5';
+const CANARY_MODEL = evalFrontier('anthropic/haiku');
 const PINNED = /@anthropic-ai\/claude-code@(\d+\.\d+\.\d+)/.exec(
   fs.readFileSync(path.join(ROOT, '.github/docker/Dockerfile.ci'), 'utf8'))?.[1];
 

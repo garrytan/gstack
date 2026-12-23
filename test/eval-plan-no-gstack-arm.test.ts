@@ -26,10 +26,10 @@ const BASE = ['Bars', 'Decoys', 'Stop rules'].map(s => `## ${s}\n- filled in\n`)
 const ARMS = (...ids: string[]) => `\n## Arms\n${ids.map(id => `- ${id} default settings, $0.01 per item`).join('\n')}\n`;
 const LOADED = '\n## Comparison\nstack: loaded\n';
 const NO_GSTACK = (o: Partial<Record<'arms' | 'inputs' | 'prompt' | 'panel' | 'report' | 'masking' | 'install' | 'audit', string>> = {}) => {
-  const v = { arms: 'claude-opus-5-5#no-gstack', inputs: 'the same rows and fixture as the variants', prompt: 'the task text only; no SKILL.md, preamble, hooks or installed skills', panel: 'behavior, 3 trials, the same judge and labels', report: 'one row beside the variants in the results table', masking: 'an empty directory bind-mounted over ~/.capy/drive/user-garry-tan and ~/.capy/drive/org-gstack-gbrain before the run agent starts', install: 'no gstack at ~/.local/share/gstack or ~/.claude/skills, checked before the run', audit: 'drive reads logged per arm; an arm that read a gstack skill file is contaminated and gets zero credit', ...o };
+  const v = { arms: 'claude-opus-5-6#no-gstack', inputs: 'the same rows and fixture as the variants', prompt: 'the task text only; no SKILL.md, preamble, hooks or installed skills', panel: 'behavior, 3 trials, the same judge and labels', report: 'one row beside the variants in the results table', masking: 'an empty directory bind-mounted over ~/.capy/drive/user-garry-tan and ~/.capy/drive/org-gstack-gbrain before the run agent starts', install: 'no gstack at ~/.local/share/gstack or ~/.claude/skills, checked before the run', audit: 'drive reads logged per arm; an arm that read a gstack skill file is contaminated and gets zero credit', ...o };
   return `\n## No-gstack arm\n${Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => `${k}: ${x}`).join('\n')}\n`;
 };
-const VARIANTS = ARMS('claude-opus-5-5#review-g', 'claude-opus-5-5#review-h', 'claude-opus-5-5#no-gstack');
+const VARIANTS = ARMS('claude-opus-5-6#review-g', 'claude-opus-5-6#review-h', 'claude-opus-5-6#no-gstack');
 
 describe('the Comparison declaration', () => {
   test('Comparison is a required section; the blank template fails and multi-line guidance never counts as content', () => {
@@ -42,14 +42,14 @@ describe('the Comparison declaration', () => {
   });
 
   test('stack: none needs a why: line and passes without the arm; an unknown value fails', () => {
-    const none = checkPrereg(BASE + ARMS('claude-opus-5-5') + '\n## Comparison\nstack: none\nwhy: scorer calibration; no arm loads a skill stack\n');
+    const none = checkPrereg(BASE + ARMS('claude-opus-5-6') + '\n## Comparison\nstack: none\nwhy: scorer calibration; no arm loads a skill stack\n');
     expect(none.ok).toBe(true);
     expect(none.comparison.stack).toBe('none');
     expect(none.no_gstack.required).toBe(false);
-    const noWhy = checkPrereg(BASE + ARMS('claude-opus-5-5') + '\n## Comparison\nstack: none\n');
+    const noWhy = checkPrereg(BASE + ARMS('claude-opus-5-6') + '\n## Comparison\nstack: none\n');
     expect(noWhy.ok).toBe(false);
     expect(noWhy.comparison.errors.join(';')).toContain('why:');
-    const odd = checkPrereg(BASE + ARMS('claude-opus-5-5') + '\n## Comparison\nstack: maybe\n');
+    const odd = checkPrereg(BASE + ARMS('claude-opus-5-6') + '\n## Comparison\nstack: maybe\n');
     expect(odd.ok).toBe(false);
     expect(odd.comparison.errors.join(';')).toContain('stack: maybe');
   });
@@ -93,58 +93,58 @@ describe('the No-gstack arm section', () => {
   });
 
   test('every model that loads a stack needs its own <model>#no-gstack arm: a two-model panel needs two', () => {
-    const panel = ARMS('claude-opus-5-5', 'gpt-6.1-sol', 'claude-opus-5-5#no-gstack');
+    const panel = ARMS('claude-opus-5-6', 'gpt-6.3-astra', 'claude-opus-5-6#no-gstack');
     const one = checkPrereg(BASE + panel + LOADED + NO_GSTACK());
     expect(one.ok).toBe(false);
-    expect(one.no_gstack.problems).toEqual(['no no-gstack arm for gpt-6.1-sol']);
-    const both = checkPrereg(BASE + ARMS('claude-opus-5-5', 'gpt-6.1-sol', 'claude-opus-5-5#no-gstack', 'gpt-6.1-sol#no-gstack') + LOADED + NO_GSTACK({ arms: 'claude-opus-5-5#no-gstack, gpt-6.1-sol#no-gstack' }));
+    expect(one.no_gstack.problems).toEqual(['no no-gstack arm for gpt-6.3-astra']);
+    const both = checkPrereg(BASE + ARMS('claude-opus-5-6', 'gpt-6.3-astra', 'claude-opus-5-6#no-gstack', 'gpt-6.3-astra#no-gstack') + LOADED + NO_GSTACK({ arms: 'claude-opus-5-6#no-gstack, gpt-6.3-astra#no-gstack' }));
     expect(both.ok).toBe(true);
   });
 
   test('a model panel under another skill stack (not gstack) is loaded too and needs the same arms', () => {
-    const other = ARMS('claude-opus-5-5#other-stack', 'gpt-6.1-sol#other-stack');
-    const r = checkPrereg(BASE + other + LOADED + NO_GSTACK({ arms: 'claude-opus-5-5#no-gstack' }));
+    const other = ARMS('claude-opus-5-6#other-stack', 'gpt-6.3-astra#other-stack');
+    const r = checkPrereg(BASE + other + LOADED + NO_GSTACK({ arms: 'claude-opus-5-6#no-gstack' }));
     expect(r.ok).toBe(false);
-    expect(r.no_gstack.problems).toEqual(['claude-opus-5-5#no-gstack is not an Arms line', 'no no-gstack arm for claude-opus-5-5', 'no no-gstack arm for gpt-6.1-sol']);
+    expect(r.no_gstack.problems).toEqual(['claude-opus-5-6#no-gstack is not an Arms line', 'no no-gstack arm for claude-opus-5-6', 'no no-gstack arm for gpt-6.3-astra']);
   });
 
   test('a listed arm must be an Arms line and a <model>#no-gstack identity, matched on whole identities', () => {
-    const notListed = checkPrereg(BASE + ARMS('claude-opus-5-5#review-g') + LOADED + NO_GSTACK());
-    expect(notListed.no_gstack.problems).toContain('claude-opus-5-5#no-gstack is not an Arms line');
-    const prefix = checkPrereg(BASE + ARMS('claude-opus-5-5#review-g', 'claude-opus-5#no-gstack') + LOADED + NO_GSTACK({ arms: 'claude-opus-5#no-gstack' }));
-    expect(prefix.no_gstack.problems).toContain('no no-gstack arm for claude-opus-5-5');
-    const wrongLoadout = checkPrereg(BASE + ARMS('claude-opus-5-5#review-g', 'claude-opus-5-5#plain') + LOADED + NO_GSTACK({ arms: 'claude-opus-5-5#plain' }));
-    expect(wrongLoadout.no_gstack.problems).toContain('claude-opus-5-5#plain is not a <model>#no-gstack identity');
-    const prose = checkPrereg(BASE + '\n## Arms\n- claude-opus-5-5#review-g, compared with claude-opus-5-5#no-gstack in prose\n' + LOADED + NO_GSTACK());
-    expect(prose.no_gstack.problems).toContain('claude-opus-5-5#no-gstack is not an Arms line');
+    const notListed = checkPrereg(BASE + ARMS('claude-opus-5-6#review-g') + LOADED + NO_GSTACK());
+    expect(notListed.no_gstack.problems).toContain('claude-opus-5-6#no-gstack is not an Arms line');
+    const prefix = checkPrereg(BASE + ARMS('claude-opus-5-6#review-g', 'claude-opus-5#no-gstack') + LOADED + NO_GSTACK({ arms: 'claude-opus-5#no-gstack' }));
+    expect(prefix.no_gstack.problems).toContain('no no-gstack arm for claude-opus-5-6');
+    const wrongLoadout = checkPrereg(BASE + ARMS('claude-opus-5-6#review-g', 'claude-opus-5-6#plain') + LOADED + NO_GSTACK({ arms: 'claude-opus-5-6#plain' }));
+    expect(wrongLoadout.no_gstack.problems).toContain('claude-opus-5-6#plain is not a <model>#no-gstack identity');
+    const prose = checkPrereg(BASE + '\n## Arms\n- claude-opus-5-6#review-g, compared with claude-opus-5-6#no-gstack in prose\n' + LOADED + NO_GSTACK());
+    expect(prose.no_gstack.problems).toContain('claude-opus-5-6#no-gstack is not an Arms line');
   });
 
   test('a table in Arms: the header row is not an arm', () => {
-    const table = '\n## Arms\n| model | settings |\n|---|---|\n| claude-opus-5-5#review-g | default |\n| claude-opus-5-5#no-gstack | default |\n';
+    const table = '\n## Arms\n| model | settings |\n|---|---|\n| claude-opus-5-6#review-g | default |\n| claude-opus-5-6#no-gstack | default |\n';
     expect(checkPrereg(BASE + table + LOADED + NO_GSTACK()).ok).toBe(true);
   });
 });
 
 describe('arm identities in pricing and the pilot', () => {
   test('armModel strips the loadout; arms and the dry run price <model>#no-gstack by its model', () => {
-    expect(armModel('anthropic/claude-opus-5-5#no-gstack')).toBe('anthropic/claude-opus-5-5');
-    expect(armModel('gpt-6.1-sol')).toBe('gpt-6.1-sol');
+    expect(armModel('anthropic/claude-opus-5-6#no-gstack')).toBe('anthropic/claude-opus-5-6');
+    expect(armModel('gpt-6.3-astra')).toBe('gpt-6.3-astra');
     const d = tmp();
-    const arms = resolveArms({ cwd: d, explicit: ['claude-opus-5-5#no-gstack'] });
+    const arms = resolveArms({ cwd: d, explicit: ['claude-opus-5-6#no-gstack'] });
     expect(arms.errors).toEqual([]);
-    expect(arms.arms[0]).toMatchObject({ model: 'claude-opus-5-5#no-gstack', priced: true });
+    expect(arms.arms[0]).toMatchObject({ model: 'claude-opus-5-6#no-gstack', priced: true });
     const rows = path.join(d, 'rows.jsonl');
     fs.writeFileSync(rows, JSON.stringify({ prompt: 'hello there' }) + '\n');
-    const dry = dryRun({ input: rows, arms: ['claude-opus-5-5', 'claude-opus-5-5#no-gstack'] });
+    const dry = dryRun({ input: rows, arms: ['claude-opus-5-6', 'claude-opus-5-6#no-gstack'] });
     expect(dry.checks.price_table.ok).toBe(true);
-    expect(dry.per_item_usd['claude-opus-5-5#no-gstack']).toBe(dry.per_item_usd['claude-opus-5-5']);
+    expect(dry.per_item_usd['claude-opus-5-6#no-gstack']).toBe(dry.per_item_usd['claude-opus-5-6']);
   });
 
   const passingDryRun = (d: string) => {
     const rows = path.join(d, 'rows.jsonl');
     fs.writeFileSync(rows, JSON.stringify({ prompt: 'hello there' }) + '\n');
     const file = path.join(d, 'dry-run.json');
-    const r = dryRun({ input: rows, arms: ['claude-opus-5-5'], retryPrompt: (fs.writeFileSync(path.join(d, 'retry.md'), 'try again\n'), path.join(d, 'retry.md')) });
+    const r = dryRun({ input: rows, arms: ['claude-opus-5-6'], retryPrompt: (fs.writeFileSync(path.join(d, 'retry.md'), 'try again\n'), path.join(d, 'retry.md')) });
     fs.writeFileSync(file, JSON.stringify(r));
     expect(r.pass, JSON.stringify(r.checks)).toBe(true);
     return file;
@@ -152,7 +152,7 @@ describe('arm identities in pricing and the pilot', () => {
 
   test('the pilot reserves a variant and its no-gstack arm on the same model under distinct attempts; the total is the sum', () => {
     const d = tmp();
-    const r = startPilot({ out: path.join(d, 'pilot'), cap: 100, n: 2, arms: ['claude-opus-5-5', 'claude-opus-5-5#no-gstack'], dryRun: passingDryRun(d) });
+    const r = startPilot({ out: path.join(d, 'pilot'), cap: 100, n: 2, arms: ['claude-opus-5-6', 'claude-opus-5-6#no-gstack'], dryRun: passingDryRun(d) });
     expect(r.error).toBeUndefined();
     const ids = r.record.attempts.map(a => a.attempt);
     expect(new Set(ids).size).toBe(4);
@@ -165,13 +165,13 @@ describe('arm identities in pricing and the pilot', () => {
 
   test('a duplicate arm identity is refused before anything is reserved (EVAL_ARM_DUPLICATE)', () => {
     const d = tmp();
-    const r = startPilot({ out: path.join(d, 'pilot'), cap: 100, n: 1, arms: ['claude-opus-5-5', 'claude-opus-5-5'], dryRun: passingDryRun(d) });
+    const r = startPilot({ out: path.join(d, 'pilot'), cap: 100, n: 1, arms: ['claude-opus-5-6', 'claude-opus-5-6'], dryRun: passingDryRun(d) });
     expect(r.error?.code).toBe('EVAL_ARM_DUPLICATE');
     expect(r.record.attempts).toEqual([]);
   });
 
   test('distinct identities that share one ledger attempt name are refused before anything is reserved', () => {
-    for (const arms of [['claude-opus-5-5#review/a', 'claude-opus-5-5#review_a'], ['gpt-6#1-sol', 'gpt-6.1-sol']]) {
+    for (const arms of [['claude-opus-5-6#review/a', 'claude-opus-5-6#review_a'], ['gpt-6#3-astra', 'gpt-6.3-astra']]) {
       const d = tmp();
       const r = startPilot({ out: path.join(d, 'pilot'), cap: 100, n: 1, arms, dryRun: passingDryRun(d) });
       expect(r.error?.code).toBe('EVAL_ARM_DUPLICATE');
@@ -219,7 +219,7 @@ describe('gstack-eval-plan prereg --check', () => {
     const ok = run(BASE + VARIANTS + LOADED + NO_GSTACK());
     expect(ok.code, ok.out + ok.err).toBe(0);
     expect(ok.out).toMatch(/^PREREG: ok present=10\/10 stack=loaded no_gstack_arm=ok file=/m);
-    const none = run(BASE + ARMS('claude-opus-5-5') + '\n## Comparison\nstack: none\nwhy: scorer calibration\n');
+    const none = run(BASE + ARMS('claude-opus-5-6') + '\n## Comparison\nstack: none\nwhy: scorer calibration\n');
     expect(none.code, none.out + none.err).toBe(0);
     expect(none.out).toMatch(/^PREREG: ok present=10\/10 stack=none file=/m);
   });

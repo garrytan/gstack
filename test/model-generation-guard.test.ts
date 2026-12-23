@@ -3,11 +3,13 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { FRONTIER_MODELS, newestModel } from '../lib/model-families';
+import { evalFrontier } from '../lib/eval-frontier';
+import roster from '../lib/eval-frontier.json';
 import { MODEL_CATALOG } from '../lib/model-catalog';
 import { CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL } from '../lib/eval-model';
 import { CYBER_RETRIES } from '../lib/review-pass';
 import { SYNTHESIZED_CATALOG_TARGET_MODEL } from '../lib/codex-model-catalog';
-import { hasPricing, pricingRow } from '../lib/pricing';
+import { currentReplacement, hasPricing, pricingRow } from '../lib/pricing';
 import { DEFAULT_CODEX_FALLBACK_MODEL } from '../crew/lib/crew-local-spend';
 import { ALL_HOST_CONFIGS } from '../hosts';
 import { CODEX_FRONTIER_MODEL } from '../scripts/resolvers/constants';
@@ -55,7 +57,7 @@ const ALLOWED: Record<string, { ids: readonly string[] | '*'; why: string }> = {
   'docs/inventory/evidence.json': { ids: ['gpt-6.1-sol', 'claude-opus-5-5'], why: 'public measured ledger rows record the frozen model each run used (R116)' },
   'docs/context-bill-measured.json': { ids: ['claude-opus-5-5'], why: 'historical measured context-bill snapshot recorded on Opus 5.5' },
   'docs/context-bill.md': { ids: ['claude-opus-5-5'], why: 'historical measured eval notes citing Opus 5.5 baselines' },
-  'docs/OVERLAY_BENCHMARK_CONTRACT.md': { ids: ['claude-opus-5-5'], why: 'explicit pinned Opus 5.5 overlay benchmark control contract' },
+  'docs/OVERLAY_BENCHMARK_CONTRACT.md': { ids: ['claude-opus-5-5'], why: 'names the prior overlay series to distinguish historical results from the new reader' },
   'docs/hero/README.md': { ids: ['claude-opus-5-5'], why: 'describes the recorded hero-loop.gif capture run on Opus 5.5' },
   'docs/hero/storyboard.html': { ids: ['claude-opus-5-5'], why: 'source storyboard for the recorded hero-loop.gif capture run on Opus 5.5' },
   'lib/ship-budget-calibration.json': { ids: ['claude-opus-5-5'], why: 'historical calibration observation measured on Opus 5.5 (2026-10-29)' },
@@ -69,8 +71,7 @@ const ALLOWED: Record<string, { ids: readonly string[] | '*'; why: string }> = {
   'lib/codex-rollout.ts': { ids: ['gpt-6.1-sol'], why: 'records Codex behavior observed on that model' },
   'lib/review-brief.ts': { ids: ['gpt-6.1-sol'], why: 'records a reader behavior observed on that model (GST-850)' },
   'lib/context-bill.ts': { ids: ['claude-opus-4-5'], why: 'records the tokenizer the offline divisors were fitted on' },
-  'scripts/preflight-agent-sdk.ts': { ids: ['claude-opus-4-7'], why: 'preflight for the Opus 4.7 overlay harness, whose model under test is Opus 4.7' },
-  '.github/docker/Dockerfile.ci': { ids: ['claude-fable-5-1', 'gpt-6.2-astra'], why: 'records why earlier Claude and Codex CLI pins were chosen' },
+  '.github/docker/Dockerfile.ci': { ids: ['claude-fable-5-1'], why: 'records why the earlier Claude CLI pin was chosen' },
 };
 
 export function olderIds(text: string): Array<{ id: string; line: number; newest: string }> {
@@ -88,7 +89,7 @@ export function olderIds(text: string): Array<{ id: string; line: number; newest
 function runtimeFiles(): string[] {
   const listed = spawnSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 });
   if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
-  return listed.stdout.split('\0').filter(f => f && !HISTORY.some(re => re.test(f)));
+  return listed.stdout.split('\0').filter(f => f && f !== 'lib/eval-frontier.json' && !HISTORY.some(re => re.test(f)));
 }
 
 function readText(file: string): string | null {
@@ -100,6 +101,13 @@ function readText(file: string): string | null {
 }
 
 describe('model generations', () => {
+  test('every eval seat is priced and none is superseded', () => {
+    for (const id of Object.values(roster.models)) {
+      expect(hasPricing(id), id).toBe(true);
+      expect(currentReplacement(id), id).toBeNull();
+    }
+  });
+
   test('the detector flags older ids of the four families and nothing else', () => {
     const ids = (s: string) => olderIds(s).map(f => f.id);
     expect(ids('gpt-6-astra openai/gpt-6.1-sol claude-fable-5-1 claude-opus-4-7-1 claude-opus-5* gpt-5.6-sol.')).toEqual(['gpt-6-astra', 'gpt-6.1-sol', 'claude-fable-5-1', 'claude-opus-4-7', 'claude-opus-5', 'gpt-5.6-sol']);
@@ -137,10 +145,11 @@ describe('model generations', () => {
     expect(stale).toEqual([]);
   });
 
-  test('every default that names one of the four families reads lib/model-families.ts', () => {
+  test('user defaults read the family table and evals read the independent frontier roster', () => {
     const tier = (provider: string, t: string) => MODEL_CATALOG.find(e => e.provider === provider && e.tier === t)?.model;
     expect([tier('anthropic', 'frontier'), tier('openai', 'frontier'), tier('anthropic', 'smart'), tier('openai', 'smart')]).toEqual([NEWEST.fable, NEWEST.astra, NEWEST.opus, NEWEST.sol]);
-    expect([CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL, CODEX_FRONTIER_MODEL, SYNTHESIZED_CATALOG_TARGET_MODEL, DEFAULT_CODEX_FALLBACK_MODEL]).toEqual([NEWEST.opus, NEWEST.fable, NEWEST.astra, NEWEST.astra, NEWEST.astra]);
+    expect([CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL]).toEqual([evalFrontier('anthropic/opus'), evalFrontier('anthropic/fable')]);
+    expect([CODEX_FRONTIER_MODEL, SYNTHESIZED_CATALOG_TARGET_MODEL, DEFAULT_CODEX_FALLBACK_MODEL]).toEqual([NEWEST.astra, NEWEST.astra, NEWEST.astra]);
     expect(CYBER_RETRIES.find(r => r.name === 'opus-read-only')?.model.model_id).toBe(`anthropic/${NEWEST.opus}`);
     expect(CYBER_RETRIES.some(r => /astra/i.test(r.name) || /astra/i.test(r.model.model_id))).toBe(false);
     const empty = fs.mkdtempSync(path.join(fs.realpathSync(require('node:os').tmpdir()), 'gstack-gen-'));

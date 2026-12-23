@@ -552,7 +552,7 @@ Five overlays for models no longer in the recommended tier table stay in
   Sol (see [hosts.md](hosts.md#codex-the-behavioral-profile-and-model-selection)).
 
 Current catalog models without a dedicated model-pinned overlay — including
-`claude-opus-5-6`, `claude-sonnet-5-5`, and `gpt-6.2-sol` — deliberately resolve
+`claude-opus-5-6`, `claude-sonnet-5-6`, and `gpt-6.2-sol` — deliberately resolve
 to the generic `claude` or `gpt` overlay so newer generations never inherit
 behavioral nudges written for an older release. `gpt-6.3-astra` maps to
 `gpt-6-astra` and `claude-fable-5-2` maps to `fable-5`.
@@ -597,16 +597,27 @@ writes notice markers, probes a model or fetches vendor sources.
 
 ## Keeping shipped recommendations current
 
-The model-policy freshness workflow runs weekly and supports manual dispatch.
-It checks official Anthropic and OpenAI recommendation and deprecation sources,
-without provider credentials or paid model calls. Normal PR checks use offline
-fixtures; a vendor outage does not make unrelated PRs fail.
+The **Model-policy freshness** workflow runs daily on `main` and supports manual
+dispatch there. It never runs on a pull request. Only its read-only discovery
+job uses provider keys. It lists models from Anthropic, OpenAI and Google, without
+starting a model, and proposes newer exact family IDs in
+[`lib/eval-frontier.json`](../lib/eval-frontier.json). Missing providers keep
+their last pins with a warning. A new OpenAI family needs a human choice.
+`checked` is the date of the last roster update, not a daily heartbeat.
 
-In GitHub Actions, select **Model-policy freshness** to run it manually. From a
-gstack checkout, `bun scripts/model-policy-freshness.ts` performs the same public
-source check without changing an issue; unlike `gstack-models`, it uses the
-network. The workflow's guarded `--publish` path owns issue updates. Its JSON
-report and job summary retain the source evidence.
+The separate publication job opens a pull request, never merges or changes
+user defaults. Before landing a proposal check rates and replacements in
+`lib/pricing.ts`, refresh harness pins and run CI. A token-opened pull request
+may require approval to start checks. A new reader or judge starts a new
+series: run the candidate, previous release and simple control on the same
+models. Don't compare a new score to one obtained with the previous models.
+The reusable `sync-eval-frontier.yml` workflow lets other repositories copy
+the shared seats from gstack's `main` without provider keys.
+
+For a read-only local check, run `bun scripts/eval-frontier.ts`. The independent
+weekly and manual user catalog advisory still checks public recommendation and
+retirement documents (`bun scripts/model-policy-freshness.ts`). Its `--publish`
+path owns the tracking issue. Document or API outages don't gate merges.
 
 The report's primary status distinguishes `current`, `update-candidate` and
 `unknown/source-unavailable`. Its separate `evidenceStatus` marks retained

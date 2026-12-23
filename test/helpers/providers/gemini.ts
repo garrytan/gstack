@@ -5,6 +5,7 @@ import {
   type AvailabilityCheck,
 } from './types';
 import { estimateCostUsd } from '../pricing';
+import { evalFrontier } from '../../../lib/eval-frontier';
 import { execFileSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -67,8 +68,8 @@ export function parseGeminiStreamJson(raw: string): GeminiStreamParse {
   return { output, tokens: { input, output: out }, toolCalls, modelUsed };
 }
 
-/** The model a run is labelled and priced as when the Gemini CLI reports none (its own default is not passed to us). */
-export const GEMINI_UNREPORTED_MODEL = 'gemini-4-argon';
+/** Use the requested benchmark model for pricing when the CLI reports none. */
+export const GEMINI_UNREPORTED_MODEL = evalFrontier('google/frontier');
 
 /**
  * Map a raw stream-json dump to a RunResult, including the empty-success
@@ -189,7 +190,7 @@ export class GeminiAdapter implements ProviderAdapter {
 
 export function geminiExecArgs(opts: RunOpts): string[] {
   const args = ['-p', opts.prompt, '--output-format', 'stream-json', '--yolo'];
-  if (opts.model) args.push('--model', opts.model);
+  args.push('--model', opts.model ?? GEMINI_UNREPORTED_MODEL);
   if (opts.extraArgs) args.push(...opts.extraArgs);
   return args;
 }

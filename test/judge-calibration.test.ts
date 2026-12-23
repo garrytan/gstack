@@ -1,11 +1,12 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import Anthropic from '@anthropic-ai/sdk';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { callJudge, JudgeRefusalError, type CallJudgeOptions, type JudgeResponseMeta } from './helpers/llm-judge';
+import { ARM_JUDGE_MODEL, callJudge, JudgeRefusalError, type CallJudgeOptions, type JudgeResponseMeta } from './helpers/llm-judge';
 import {
-  analyze, classifyError, loadCorpus, undispatched, PANEL_SAMPLES, PHASES, planCalls, priceManifest, runCalls, runSample,
+  analyze, assertSavedRun, classifyError, loadCalibrationConfigs, loadCorpus, undispatched, PANEL_SAMPLES, PHASES, planCalls, priceManifest, requestHash, runCalls, runSample, savedRunModel,
   type CalibrationConfig, type CorpusItem, type JudgeCall, type SampleRecord,
 } from '../scripts/judge-calibration';
 
@@ -164,6 +165,43 @@ describe('judge calibration harness (free, stubbed provider)', () => {
     expect(analyze(config, items, [...first.records, ...second.records]).complete).toBe(true);
   });
 
+  test('calibration covers the full request before dispatch and keeps unreported charges reserved', async () => {
+    const live = (await loadCalibrationConfigs()).all.find(c => c.corpus === 'arm')!;
+    const planned = planCalls(loadCorpus(live.corpus!), 'dev').slice(0, 3);
+    let attempts = 0;
+    const call: JudgeCall = async (_prompt, model, opts) => {
+      attempts++;
+      opts.onResponse?.({ model, id: null, stop_reason: 'STOP', usage: { input_tokens: 2000, output_tokens: 500 } });
+      return { over_engineering: 0, construct: 'none', reasoning: 'minimal' };
+    };
+    const tiny = await runCalls(live, planned, { budgetUsd: 0.01, call });
+    expect(attempts).toBe(0);
+    expect(tiny.stopped).toContain('budget');
+    const missing = await runCalls(live, planned, { budgetUsd: 0.24, call: async () => { throw new Error('timeout'); } });
+    expect(missing.records).toHaveLength(1);
+    expect(missing.records[0]?.usage).toBeNull();
+    expect(missing.records[0]?.cost_usd).toBeGreaterThan(0.12);
+    expect(missing.stopped).toContain('budget');
+    const metered = await runCalls(live, planned, { budgetUsd: 0.24, call });
+    expect(metered.records).toHaveLength(3);
+    expect(metered.stopped).toBeNull();
+  });
+
+  test('a saved run belongs to the one judge that made it: another judge or changed options never resume or re-label it', async () => {
+    const out = await records([item('p1', 'pass')], stub(() => ({ score: 5 })).call);
+    expect(new Set(out.map(record => record.model))).toEqual(new Set([config.model]));
+    const saved = { model: config.model, request_hash: { old: requestHash(config, 'old-a'), new: requestHash(config, 'new') } };
+    const unnamed = out.map(({ model: _model, ...record }) => record);
+    for (const [samples, result] of [[out, null], [out, saved], [unnamed, saved]] as const) expect(() => assertSavedRun(config, [...samples], result)).not.toThrow();
+    const newer = { ...config, model: 'claude-fable-5-2' };
+    for (const [samples, result] of [[out, null], [unnamed, saved]] as const) expect(() => assertSavedRun(newer, [...samples], result)).toThrow(/a new judge needs a new config id/);
+    expect(() => assertSavedRun({ ...config, id: 'other' }, out, saved)).toThrow(/samples of another config/);
+    expect(() => assertSavedRun({ ...config, newOptions: { ...config.newOptions, effort: 'low' } }, out, saved)).toThrow(/request options changed/);
+    expect(() => savedRunModel(unnamed, null)).toThrow(/named: none/);
+    expect(() => savedRunModel([out[0]!, ...unnamed], null)).toThrow(/does not name one judge/);
+    expect(() => savedRunModel([...out, { ...out[0]!, model: newer.model }], saved)).toThrow(/claude-fable-5-1, claude-fable-5-2/);
+  });
+
   test('callJudge reports usage and stop reason through onResponse without sending it', async () => {
     const key = process.env.ANTHROPIC_API_KEY;
     process.env.ANTHROPIC_API_KEY = 'test-only-key';
@@ -201,8 +239,8 @@ describe('judge calibration harness (free, stubbed provider)', () => {
 describe('committed calibration configurations and corpora', () => {
   test('comparison (1) changes only the JSON schema; prompts come from the eval builders', async () => {
     const { CALIBRATION_CONFIGS } = await import('../crew/scripts/judge-calibration-configs');
-    expect(CALIBRATION_CONFIGS.map(config => config.id)).toEqual(['arm']);
-    expect(CALIBRATION_CONFIGS.map(config => config.priority)).toEqual([1]);
+    expect(CALIBRATION_CONFIGS.map(config => config.id)).toEqual(['arm', `arm-${ARM_JUDGE_MODEL}`]);
+    expect(CALIBRATION_CONFIGS.map(config => config.priority)).toEqual([1, 2]);
     for (const config of CALIBRATION_CONFIGS) {
       const { jsonSchema, ...rest } = config.newOptions;
       expect(jsonSchema).toBeTruthy();
@@ -214,8 +252,8 @@ describe('committed calibration configurations and corpora', () => {
   test('every corpus is 24 preregistered, second-reviewed items with a stratified held-out third', async () => {
     const { CALIBRATION_CONFIGS } = await import('../crew/scripts/judge-calibration-configs');
     for (const config of CALIBRATION_CONFIGS) {
-      const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dir, 'fixtures', 'judge-calibration', config.id, 'corpus.json'), 'utf8'));
-      const items = loadCorpus(config.id);
+      const raw = JSON.parse(fs.readFileSync(path.join(import.meta.dir, 'fixtures', 'judge-calibration', config.corpus ?? config.id, 'corpus.json'), 'utf8'));
+      const items = loadCorpus(config.corpus ?? config.id);
       expect(items).toHaveLength(24);
       for (const category of ['pass', 'fail', 'adjacent'] as const) expect(items.filter(entry => entry.category === category)).toHaveLength(8);
       expect(items.filter(entry => entry.split === 'heldout').map(entry => entry.id).sort()).toEqual(['a07', 'a08', 'f06', 'f07', 'f08', 'p06', 'p07', 'p08']);
@@ -229,6 +267,43 @@ describe('committed calibration configurations and corpora', () => {
         const prompt = config.build(entry.inputs);
         for (const value of Object.values(entry.inputs)) expect(prompt).toContain(value.trim().slice(0, 200));
       }
+    }
+  });
+
+  test('historical configs refuse pricing, run and resume before any provider call; each has a live successor on the newest judge and the same corpus', async () => {
+    const { all } = await loadCalibrationConfigs();
+    expect(all.map(c => [c.id, c.historical, c.model])).toEqual([
+      ['arm', true, 'claude-fable-5-1'], [`arm-${ARM_JUDGE_MODEL}`, false, ARM_JUDGE_MODEL],
+      ['arm-pair', true, 'claude-fable-5-1'], [`arm-pair-${ARM_JUDGE_MODEL}`, false, ARM_JUDGE_MODEL],
+    ]);
+    const reached = async () => { throw new Error('a provider was reached'); };
+    for (const old of all.filter(c => c.historical)) {
+      const live = all.find(c => c.corpus === old.id)!;
+      expect(live.historical).toBe(false);
+      const calls = planCalls(loadCorpus(old.id), 'dev');
+      const refused = /never priced, run or resumed/;
+      await expect(runCalls(old, calls, { budgetUsd: 100, call: reached })).rejects.toThrow(refused);
+      await expect(runSample(old, calls[0]!, reached)).rejects.toThrow(refused);
+      await expect(priceManifest([live, old], reached)).rejects.toThrow(refused);
+      expect(() => assertSavedRun(live, [{ config: live.id, model: old.model } as SampleRecord], null)).toThrow(/a new judge needs a new config id/);
+
+      const asked: string[] = [];
+      const [entry] = await priceManifest([live], async model => { asked.push(model); return 10; });
+      expect(entry).toMatchObject({ config: live.id, model: ARM_JUDGE_MODEL, items: loadCorpus(old.id).length });
+      expect(new Set(asked)).toEqual(new Set([ARM_JUDGE_MODEL]));
+      const sampled: string[] = [];
+      const { records: [record] } = await runCalls(live, calls.slice(0, 1), { budgetUsd: 100, call: async (_prompt, model) => { sampled.push(model); return {}; } });
+      expect(sampled).toEqual([ARM_JUDGE_MODEL]);
+      expect(record).toMatchObject({ config: live.id, model: ARM_JUDGE_MODEL });
+    }
+  });
+
+  test('the CLI refuses run and resume of a historical config before it reads any saved run', () => {
+    const script = path.resolve(import.meta.dir, '..', 'scripts', 'judge-calibration.ts');
+    for (const [command, id] of [['run', 'arm'], ['resume', 'arm'], ['run', 'arm-pair'], ['resume', 'arm-pair']] as const) {
+      const r = spawnSync(process.execPath, [script, command, '--config', id, '--budget', '1'], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, ANTHROPIC_API_KEY: '' } });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`${id} is the record of a finished claude-fable-5-1 run`);
     }
   });
 
