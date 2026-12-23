@@ -48,6 +48,7 @@ describe('mergeDeveloperProfiles (#3763)', () => {
     }
     const redeclared = { ...stub, declared: { autonomy: 0.4 }, declared_at: '2026-12-06T00:00:00Z', sessions: [] };
     expect(merge({ ...set, sessions: [] }, redeclared, { ...set, sessions: [row(3)] }).declared).toEqual({ autonomy: 0.4, risk_tolerance: 0.2 });
+    expect(merge({ ...set, sessions: [filled] }, redeclared, { ...set, sessions: [filled, row(3)] }).sessions).toEqual([filled, row(3)]);
   });
 
   test('correcting the only earlier session replaces it, once', () => {

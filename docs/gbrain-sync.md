@@ -295,7 +295,9 @@ that lost lines on either side since the machines last agreed, as
 `gstack-decision-log --compact` does to redacted decisions: the merged log is
 the union of both sides, so it would bring the redacted decision back. When
 the other side changed that log too, brain-sync aborts the merge as before,
-whichever file conflicted. Repositories set up by
+whichever file conflicted. A merge in which no file conflicts does not get
+this check, so there a redacted decision can come back: redact and compact it
+again. Repositories set up by
 `gstack-artifacts-init` also mark the snapshot `merge=binary`, so a merge you
 run by hand keeps your side without conflict markers; finish it with
 `gstack-decision-log --rebuild-snapshot <project-slug>` and `git add -f` the

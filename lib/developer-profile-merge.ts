@@ -130,7 +130,8 @@ export function mergeDeveloperProfiles(base: Obj, ours: Obj, theirs: Obj): Obj {
   }
   const traces = traceKinds(base);
   const kind = traces.findIndex((found) => found.size > 0);
-  const recreated = (p: Obj): boolean => kind >= 0 && ![...traceKinds(p)[kind]!].some((id) => traces[kind]!.has(id));
+  const recreated = (p: Obj): boolean => (list(base.sessions).length > 0 && list(p.sessions).length === 0)
+    || (kind >= 0 && ![...traceKinds(p)[kind]!].some((id) => traces[kind]!.has(id)));
   if (recreated(ours) || recreated(theirs)) base = {};
 
   const special = new Set([...DERIVED, ...REBUILT, 'declared']);
