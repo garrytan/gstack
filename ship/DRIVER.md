@@ -12,10 +12,10 @@ up front. A STOP or decision this file does not cover: read `ship/SKILL.md` at t
 
 **Reviewers are the sections' own.** Every reviewer brief, severity/confidence rule and gate comes verbatim from its section; this file never shortens a reviewer's brief. A blocking reader's prompt is its `gstack-review-dispatch render` file, unchanged; findings reach `merged.jsonl` only via `collect`; `judge` refuses a drop or downgrade. Audit readers cannot block (here only 14.5 runs): low effort on `AUDIT_MODEL:`, 14.5 once; findings go to the PR body.
 
-**Calls.** One pass with no fixes is 9 calls: Phases 1-8 and the report; at most 12 with STOP/repeat, plus a keep-alive per 200 s waited under ~80 min (longer: one wait; no 10-15m polls).
+**Calls.** One pass with no fixes is 9 calls: Phases 1-8 and the report; at most 12 with STOP/repeat, plus a keep-alive per 200 s waited under ~80 min (longer: one wait).
 
 **Budget: start and close only.** `gstack-ship-budget start --mode observe` logs start, Step 22 `close` end (R and C are host readings; Capy: `cost.tokens`, `cost.credits`). No note per program, no check per step, no reservation, no meter-only call, no handoff. No default cap; the pass note keeps the reader pair (`--dispatched-at <R>
---dispatched-credits <C> --readers <n>`) and, under explicit `--token-cap`, `verdict=stop`: the one stop check (audit evidence first; never an owner picker).
+--dispatched-credits <C> --readers <n>`) and, under explicit `--token-cap`, `verdict=stop`: the one stop check (never an owner picker).
 
 **Waits.** No call waits past 200 s: a program returns what still runs 200 s after its first line; the next
 call resumes the poll. Lanes, pregate, `finish` run in background; after a restart, rerun the same command. Never end the turn while
@@ -44,27 +44,28 @@ Install check, this file. Once local tests pass, open the PR and run `/gstack-sh
 line. `ship_lanes_from`: parent pushes early (`sections/tests.md#ci-carry`). Lane passes on `tests_ran: N`, exit 0 (`0` = ZERO-RUN; `unknown` = count unavailable).
 In-branch fails stop; after repair rerun `--tests-only`.
 `requires-remote` needs `gstack-pregate clear` before Step 18. Prompt/eval edits: eval selector + pre-merge (detached >30m); else `evals: none affected`.
-Auto-escalate (opt-in, default off): `gstack-models classify --git-diff --base origin/<base> --builder-provider <p>` (keep review plan's outside voice; `review_model_id` if `review_cross_family`, explicit `--cap-usd` if set). Step 6.5 runs only if `gstack-greptile-early detect` finds
+Auto-escalate (opt-in, default off): `gstack-models classify --git-diff --base origin/<base> --builder-provider <p>` (`review_model_id` if `review_cross_family`, `--cap-usd` if set). Step 6.5 runs only if `gstack-greptile-early detect` finds
 Greptile. Then `gstack-ship-preflight --audit --base <base> --out <run dir>` writes the diff once
 (`CONTEXT:`) and the TODOS.md items on touched paths (`TODOS:`); prints the coverage map,
 plan candidates and `READER: coverage=<needed|none> plan=<needed|none>`; Phase 3 never runs the coverage reader; the plan reader only on `plan=needed`.
 A plan agreed only in conversation reads `plan=none`: before `--audit`, write it to `.gstack/plans/<branch>.md` naming the branch.
-Never read TODOS.md or the full diff into the parent. A `PERSIST:` hint never replaces Step 9.
+Never read TODOS.md or the full diff into the parent. A `PERSIST:` hint isn't a review.
 
 ## 3. Audits and review: Steps 7, 8, 9, 9.1, 9.2, 9.2.1
 
-One program: `--audit`'s lines and the pass (above): Steps 9-9.2 from `sections/review-army.md` as written. Skipped: the Step 7
-reader (`sections/test-coverage.md`, GST-3562 K); on `plan=none` also Step 8's (`sections/plan-completion.md`) and 9.2.1 (L), else
+**First name the harm a revert won't undo** (`sections/change-check.md`). None: do that section, no reviewer. Lasting harm, or unsure: run `gstack-ship-parts next --run <run dir> --phase 3 --second-look` alone, then one program:
+`--audit`'s lines and the pass (above), Steps 9-9.2 from `sections/review-army.md` as written. Skipped: Step 7's
+reader (`sections/test-coverage.md`); on `plan=none` also Step 8's (`sections/plan-completion.md`) and 9.2.1 (L), else
 both run as written. `Coverage:` and Step 8's line come from `--audit`.
 
 ## 4. Judgment: Steps 8.1, 8.2, 9.3, 9.4 and Step 11
 
-No reviewer started (Step 9): skip 11 and binding.
+No reviewer started: only `change-check.md` items 4-6, then Phase 5's version.
 On `plan=none` Steps 8.1, 8.2 and 9.2.1 are skipped (L). The gate scan, Steps
 9.3, 9.4 and the repeat decision as written (`JUDGMENT: ok` before any fix), fixes and persistence in
 one program. Prints `Pre-Landing Review:`, `Gate edits:`. `NEXT: stop` stops; `full`
 (round 2+): one program runs the failing test, fix, `--tests-only` and Phase 3, each gated (`diffBase` RANGE_BASE on `full` R2+ only); `done` or `voices`: that program runs Step 11 from
-`sections/adversarial.md` as written (above), only the last full-pass plan's voices (none:
+`sections/adversarial.md` as written (above), only the last plan's voice (none:
 `ADVERSARIAL: skipped (review plan)`).
 
 ## 5. Voices, bind and version: Steps 11, 11.5, 12

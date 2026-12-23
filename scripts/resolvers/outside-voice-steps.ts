@@ -18,17 +18,7 @@ import { CODEX_SUBAGENT_DISPATCH } from '../../hosts/codex';
 import { outsideVoiceFailurePolicy, outsideVoiceFor, outsideVoiceHelperInvocation, outsideVoiceInvocation, outsideVoicePreflight, outsideVoiceProvenance, OUTSIDE_VERDICT_REQUEST } from './outside-voice';
 import { runtimeRootPrelude } from './runtime-root';
 import { PROMPTS } from '../../lib/ship-parts';
-import { DEFENSIVE_REVIEW_FRAMING, fixtureSummaryMode } from './defensive-review';
 import { BLOCKING_FLOOR, CONCRETE_HARM_BAR } from '../../lib/review-scope';
-
-const LIGHT_RELIABILITY_NATIVE_BLOCK = [
-  '',
-  '',
-  'Light reliability native prompt (used automatically when `DISPATCH` carries `brief=light-reliability`: `REVIEW_CLASS: code`, `depth=light` not raised to `standard`, zero risk signals or classifier errors, not `class=gate`, no forced Security, and no targeted classes):',
-  `"Read the diff for this branch. First list changed files: \`DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff --name-status "$DIFF_BASE"<list-exclude>\`. ${fixtureSummaryMode(true)} From Step 9's pass 2 on, \`DIFF_BASE=$RANGE_BASE\` applies here too; \`NO FINDINGS\` is the expected result for a clean range.`,
-  '',
-  'Review as a principal reliability and correctness engineer. Your job is to find functional defects, edge cases, silent data corruption, wrong calculations or state transitions, resource leaks, swallowed errors, broken caller contracts, and missing regression-test coverage. For each finding, classify as FIXABLE (you know how to fix it) or INVESTIGATE (needs human judgment). A finding blocks only if it would fail a test, break production, or lose or corrupt data; end each finding with `Severity: Critical|High|Medium|Low` and `Blocks: yes|no`. ' + CONCRETE_HARM_BAR + ' After listing findings, end your output with ONE line in the canonical format `Recommendation: <action> because <one-line reason naming the highest-impact finding>` — examples: `Recommendation: Fix the unbounded retry at queue.ts:78 because it will exhaust the worker pool under sustained 429s` or `Recommendation: Ship as-is because the strongest finding is a theoretical race that requires conditions we can\'t trigger in production`. The reason must point to a specific finding (or no-fix rationale). Generic reasons like \'because it\'s safer\' do not qualify."',
-].join('\n');
 
 const lightReliabilityOutsideBlock = (boundary: string, verdictRequest: string) => [
   '',
@@ -158,23 +148,11 @@ ${outsideVoiceFailurePolicy(ctx, { timeoutMinutes: 9, onTimeout: 'missing-covera
 ---`;
 }
 
-/** The prompts lib/review-brief.ts cuts out of ship/sections/adversarial.md beside the live outside prompt; the native one serves only a review that started before that reviewer was removed. */
-export function generateOutsideReviewerPrompts(ctx: TemplateContext): string {
-  const isShip = true;
+/** The light outside prompt lib/review-brief.ts cuts out of ship/sections/adversarial.md. */
+export function generateOutsideReviewerPrompts(_ctx: TemplateContext): string {
   return `${PROMPTS}
 
-Never paste, edit or send these yourself, and never dispatch a native adversarial reviewer: its two prompts serve only a review that started before it was removed.
-
-Subagent prompt:
-"${DEFENSIVE_REVIEW_FRAMING}
-
-Read the diff for this branch. First list changed files: ${!isShip && ctx.host === 'gemini' ? '\`git diff --name-status <DIFF_BASE>\` (with the supplied \`DIFF_BASE\` SHA; if omitted, run \`git merge-base origin/<base> HEAD\` or \`git merge-base <base> HEAD\` first to get \`<DIFF_BASE>\`, then \`git diff --name-status <DIFF_BASE>\`)' : `\`DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff --name-status "$DIFF_BASE"${isShip ? '<list-exclude>' : ''}\``}. ${!isShip && ctx.host === 'gemini' ? fixtureSummaryMode(isShip).replaceAll('"$DIFF_BASE"', '<DIFF_BASE>') : fixtureSummaryMode(isShip)}${isShip ? ' From Step 9\'s pass 2 on, \`DIFF_BASE=$RANGE_BASE\` applies here too; \`NO FINDINGS\` is the expected result for a clean range.' : ''}
-
-Review as a defensive-security and chaos engineer. Check whether this change can fail in production; if no concrete defect is present, output NO FINDINGS. Look for: edge cases, race conditions, authorization and input-validation gaps, resource leaks, failure modes, silent data corruption, logic errors that produce wrong results silently, error handling that swallows failures, and trust-boundary invariant violations. For each finding, classify as FIXABLE (you know how to fix it) or INVESTIGATE (needs human judgment). A finding blocks only if it ${BLOCKING_FLOOR}; end each finding with \`Severity: Critical|High|Medium|Low\` and \`Blocks: yes|no\`. ${CONCRETE_HARM_BAR} After listing findings, end your output with ONE line in the canonical format \`Recommendation: <action> because <one-line reason naming the highest-impact finding>\` — examples: \`Recommendation: Fix the unbounded retry at queue.ts:78 because it will exhaust the worker pool under sustained 429s\` or \`Recommendation: Ship as-is because the strongest finding is a theoretical race that requires conditions we can't trigger in production\`. The reason must point to a specific finding (or no-fix rationale). Generic reasons like 'because it's safer' do not qualify."
-
-Present findings under its own header.${LIGHT_RELIABILITY_NATIVE_BLOCK}
-
----${lightReliabilityOutsideBlock(CODEX_BOUNDARY, OUTSIDE_VERDICT_REQUEST)}
+Never paste, edit or send these yourself.${lightReliabilityOutsideBlock(CODEX_BOUNDARY, OUTSIDE_VERDICT_REQUEST)}
 
 ---`;
 }
@@ -241,8 +219,7 @@ REVIEW_START. Keep scoped approvals. Apply these decisions in order before leavi
    on \`NEXT: stop\`, STOP for Captain/human disposition; otherwise insert Steps 9, 10 and 11
    before the pending Step 11.5; Step 11 repeats only what its plan dispatches. Returning here or handing off never
    resets prior review history or cumulative cost/budget.
-3. **No queued fixes, or nothing dispatched:** Finish the memory updates below,
-   then continue to Step 11.5. Never jump directly to release preparation.` : 'Return all findings to Step 5; the parent owns fixes and the rerun.'}
+3. **No queued fixes, or nothing dispatched:** Continue to Step 11.5, never directly to release preparation.` : 'Return all findings to Step 5; the parent owns fixes and the rerun.'}
 
 ---`;
 }

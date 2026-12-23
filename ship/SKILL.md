@@ -65,7 +65,7 @@ STOP blocks advancement until the stated repair/resume route clears; answer AskU
 
 **Route:** integrate (1–3) → test and review (4–11.5) → prepare the release (12–15) → verify frozen content (16) → push and publish (17–21). Every invocation repeats Steps 1–16 unless Step 1 carry binds HEAD; 12/17/19 dedupe, not verify. Keep one private Markdown record outside tree.
 
-**Policy:** only a finding that would fail a test, break production, or lose data or secrets blocks (`NO FINDINGS` = done). Follow `gstack-review-plan` `DISPATCH:` (`<100L` non-security/non-gate = `light`). Never hand-poll `subagent_list`, `subagent_get`, or `pr_get_checks` in a loop: use one `wait`. `gstack-ship-receipt write` & `gstack-ship-queue ready --no-screen` are idempotent at same head. An outside review reporting `unverified` or `unavailable` is listed as missing coverage, never a pass. Escalation (opt-in): `gstack-models classify --git-diff --base origin/<base>` (honor `--cap-usd`; no default caps). Advisory convergence (`docs/review-policy.md`): narrow rechecks; recurring root cause+exceptions (4-6): rethink w/ tests; >10 challenge unless risks shrink; count alone never forces review/rewrite/merge. **Budget:** `--token-cap`/`--resume`/`--continue` → `gstack-ship-budget start`, `check` (`verdict=`), `close`, `sections/budget-handoff.md`.
+**Policy:** only a finding that would fail a test, break production, or lose data or secrets blocks (`NO FINDINGS` = done). A reviewer reads the code only for harm a revert won't undo (Step 9); tests, CI and the checks in code decide the rest. Never hand-poll `subagent_list`, `subagent_get`, or `pr_get_checks` in a loop: use one `wait`. `gstack-ship-receipt write` & `gstack-ship-queue ready --no-screen` are idempotent at same head. Escalation (opt-in): `gstack-models classify --git-diff --base origin/<base>` (honor `--cap-usd`; no default caps). **Budget:** `--token-cap`/`--resume`/`--continue` → `gstack-ship-budget start`, `check` (`verdict=`), `close`, `sections/budget-handoff.md`.
 
 **Recoverable speed:** can harm be undone?
 
@@ -83,10 +83,11 @@ sections. Read a section in full before doing its step; do not work from memory.
 | a paid eval case or free shard failed (Steps 5–6) | `sections/measure.md` |
 | auditing test coverage of the diff (Step 7) | `sections/test-coverage.md` |
 | auditing plan completion, verification, and scope drift (Step 8) | `sections/plan-completion.md` |
-| pre-landing review (Step 9) | `sections/review-army.md` |
+| checking the change, on every ship (Step 9) | `sections/change-check.md` |
+| the second look, only for harm a revert won't undo (Step 9) | `sections/review-army.md` |
 | reusing explicitly skipped shared-code advice (Step 9.3) | `sections/shared-code-reuse.md` |
 | addressing review bot comments on an open PR (Step 10) | `sections/greptile.md` |
-| outside voice and learnings capture (Step 11) | `sections/adversarial.md` |
+| the outside voice, only with the second look (Step 11) | `sections/adversarial.md` |
 | binding reviews and preparing release (Steps 11.5, 12, 14, 14.5, 15) | `sections/release-prep.md` |
 | writing the CHANGELOG entry (Step 13) | `sections/changelog.md` |
 | auditing docs on every ship (Step 14.5) | `sections/documentation.md` |
@@ -110,11 +111,13 @@ If the ask is App Store/TestFlight distribution for an Apple app, read `sections
 > in full. Do not work from memory — that section is the source of truth for this step.
 > **STOP.** Before auditing plan completion, verification, and scope drift (Step 8), Read `~/.claude/skills/gstack/ship/sections/plan-completion.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-> **STOP.** Before pre-landing review (Step 9), Read `~/.claude/skills/gstack/ship/sections/review-army.md` and execute it
+> **STOP.** Before checking the change, on every ship (Step 9), Read `~/.claude/skills/gstack/ship/sections/change-check.md` and execute it
+> in full. Do not work from memory — that section is the source of truth for this step.
+> **STOP.** Before the second look, only for harm a revert won't undo (Step 9), Read `~/.claude/skills/gstack/ship/sections/review-army.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 > **STOP.** Before addressing review bot comments on an open PR (Step 10), Read `~/.claude/skills/gstack/ship/sections/greptile.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-> **STOP.** Before outside voice and learnings capture (Step 11), Read `~/.claude/skills/gstack/ship/sections/adversarial.md` and execute it
+> **STOP.** Before the outside voice, only with the second look (Step 11), Read `~/.claude/skills/gstack/ship/sections/adversarial.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 ## Steps 11.5–15: Bind Reviews, Release Prep & Docs Audit

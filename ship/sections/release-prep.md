@@ -19,6 +19,49 @@ When Step 9 started no reviewer there is no review to bind. Save the tree `~/.cl
 4. **Save the evidence.** Save the record and its **reviewed tree** for
    Step 16, with its merge base.
 
+## Capture Learnings
+
+If you discovered a non-obvious pattern, pitfall, or architectural insight during
+this session, log it for future sessions:
+
+```bash
+~/.claude/skills/gstack/bin/gstack-learnings-log '{"skill":"ship","type":"TYPE","key":"SHORT_KEY","insight":"DESCRIPTION","confidence":N,"source":"SOURCE","files":["path/to/relevant/file"]}'
+```
+
+**Types:** `pattern` (reusable approach), `pitfall` (what NOT to do), `preference`
+(user stated), `architecture` (structural decision), `tool` (library/framework insight),
+`operational` (project environment/CLI/workflow knowledge).
+
+**Sources:** `observed` (you found this in the code), `user-stated` (user told you),
+`inferred` (AI deduction), `cross-model` (both Claude and Codex agree).
+
+**Confidence:** 1-10. Be honest. An observed pattern you verified in the code is 8-9.
+An inference you're not sure about is 4-5. A user preference they explicitly stated is 10.
+
+**files:** Include the specific file paths this learning references. This enables
+staleness detection: if those files are later deleted, the learning can be flagged.
+
+**Only log genuine discoveries.** Don't log obvious things. Don't log things the user
+already knows. A good test: would this insight save time in a future session? If yes, log it.
+
+
+
+### Refresh learnings for the headline feature on this branch
+
+Step 8 used broad release terms. Before VERSION/CHANGELOG, search for versioning
+or changelog pitfalls tied to this branch's headline feature.
+
+Use ONE alphanumeric-or-hyphen noun naming the skill, module, feature or changed
+binary: `token-or-search`, not `feat: token-or search`.
+
+```bash
+{ _LE=$(~/.claude/skills/gstack/bin/gstack-learnings-search --query "<your-keyword>" --limit 5 2>&1 >&3 3>&-); _LR=$?; } 3>&1
+[ "$_LR" = 0 ] || { _LE=${_LE%%$'\n'*}; echo "LEARNINGS: unavailable (${_LE:-exit $_LR})"; }
+```
+
+Name an applicable learning and its effect on the bump or CHANGELOG in
+one sentence, or continue without one.
+
 ## Step 12: Version bump (auto-decide)
 
 Item 3 needs `BUMP_LEVEL`: reuse this invocation's saved level. Else FRESH

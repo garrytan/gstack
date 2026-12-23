@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { PARTS, PART_MAX, PROMPTS, ROOM_DEFAULT, WHOLE, block, resolveParts } from '../lib/ship-parts';
+import { LASTING_HARM } from '../lib/short-review';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-ship-parts');
@@ -21,7 +22,7 @@ const wholeBytes = (file: string) => {
 };
 
 describe('the parts manifest', () => {
-  // Value: protects=the parent gets every byte of review-army.md, adversarial.md, and documentation.md exactly once, and Steps 8.1-8.2 whole, so moving the reads into phase programs loses nothing; fails_when=a heading split skips or repeats bytes, a section grows past what one return can carry, or a part is scheduled after the phase that first uses it;
+  // Value: protects=the parent gets every byte of change-check.md, review-army.md, adversarial.md, and documentation.md exactly once, and Steps 8.1-8.2 whole, so moving the reads into phase programs loses nothing; fails_when=a heading split skips or repeats bytes, a section grows past what one return can carry, or a part is scheduled after the phase that first uses it;
   //   why_new=C5 moved section reads from prose into a bin; seam=none; no_claim=what the parent does with the text
   test('whole files are covered byte for byte once, Steps 8.1-8.2 are exact, parts fit one return and run in phase order', () => {
     for (const f of WHOLE) {
@@ -62,7 +63,7 @@ describe('gstack-ship-parts next', () => {
     const seen: string[] = [];
     let text = '';
     for (const [phase, room] of [[3, 26000], [4, 8000], [4, ROOM_DEFAULT], [4, ROOM_DEFAULT], [4, ROOM_DEFAULT], [5, ROOM_DEFAULT], [6, ROOM_DEFAULT], [7, ROOM_DEFAULT]] as const) {
-      const r = run(['next', '--run', dir, '--phase', String(phase), '--room', String(room)]);
+      const r = run(['next', '--run', dir, '--phase', String(phase), '--room', String(room), ...(seen.length ? [] : ['--second-look'])]);
       expect(r.status, r.stderr).toBe(0);
       const ids = [...r.stdout.matchAll(/^PART: (\S+) /gm)].map(m => m[1]!);
       const body = r.stdout.slice(0, r.stdout.indexOf('PARTS: '));
@@ -80,6 +81,42 @@ describe('gstack-ship-parts next', () => {
     expect(seen).toEqual(parts.map(p => p.id));
     expect(Buffer.byteLength(text)).toBe(parts.reduce((n, p) => n + p.end - p.start, 0));
     expect(run(['next', '--run', dir, '--phase', '7']).stdout).toBe('PARTS: phase=7 returned=none due=none left=0\n');
+  });
+});
+
+describe('which ships read the reviewer sections', () => {
+  // Value: protects=a change a revert puts back ships without loading or starting a reviewer, and one it won't still gets the Red Team's and the outside voice's sections; fails_when=the reviewer parts are returned by default, or --second-look is forgotten by the next call;
+  //   why_new=the two kinds of change now read different text; seam=none; no_claim=how the agent judges what a revert won't undo
+  const reviewers = ['ship/sections/review-army.md', 'ship/sections/adversarial.md'];
+  const files = (args: string[], dir: string) => {
+    const got: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      const r = run(['next', '--run', dir, '--phase', '4', ...(i ? [] : args)]);
+      expect(r.status, r.stderr).toBe(0);
+      const ids = [...r.stdout.matchAll(/^PART: \S+ file=(\S+)/gm)].map(m => m[1]!);
+      if (!ids.length) break;
+      got.push(...ids);
+    }
+    return new Set(got);
+  };
+
+  test('an ordinary change gets no reviewer section; harm a revert will not undo gets both', () => {
+    const ordinary = files([], tmp()), lasting = files(['--second-look'], tmp());
+    expect(ordinary.has('ship/sections/change-check.md')).toBe(true);
+    for (const f of reviewers) expect([f, ordinary.has(f), lasting.has(f)]).toEqual([f, false, true]);
+  });
+
+  test('the step every ship runs decides it first, starts no reviewer for an ordinary change, and sends the other to the reviewers', () => {
+    const text = fs.readFileSync(path.join(ROOT, 'ship/sections/change-check.md'), 'utf8');
+    const lasting = text.indexOf(`${LASTING_HARM}: this change gets the second look. Read\n\`sections/review-army.md\` now`);
+    const ordinary = text.indexOf('Otherwise start no reviewer: run no review plan or pass, log nothing');
+    expect(lasting).toBeGreaterThan(-1);
+    expect(ordinary).toBeGreaterThan(lasting);
+    expect(text.indexOf('gstack-gate-diff')).toBeGreaterThan(ordinary);
+    expect(text).toContain('use `--not-reviewed` (Step 19)');
+    expect(text).not.toMatch(/gstack-review-plan|gstack-review-dispatch|gstack-review-log/);
+    const second = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf8');
+    expect(second).toContain('**Two reviewers read the code: the Red Team (9.1) and the outside voice (Step 11).**');
   });
 });
 

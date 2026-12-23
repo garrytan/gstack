@@ -758,6 +758,28 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       p.refusesToLand('but a review of it is on record');
     }, 240_000);
 
+    test('/review before shipping an ordinary change never blocks it, and a serious finding it left open always does', () => {
+      const f = fixture();
+      fs.rmSync(f.log);
+      const p = pipeline(f);
+      const ship = () => { fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n'); return rewrite(f, p, ...undo); };
+      const review = (row: object) => f.ok('review-log', '--finish', f.start(), JSON.stringify({ skill: 'review', critical: 0, informational: 0, specialists: {}, completed: true, converged: true, findings: [], ...row }));
+      f.start();
+      review({ status: 'clean', issues_found: 0 });
+      const shipped = ship();
+      expect(shipped.status, shipped.err).toBe(0);
+      const receipt = extractReceipt(p.text()).receipt!;
+      expect(receipt).toMatchObject({ schema_version: 2, review: said });
+      expect(receipt).not.toHaveProperty('review_loop');
+      p.verify();
+      expect(JSON.stringify(p.landing())).toContain(said);
+      const finding = { fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL' };
+      review({ status: 'issues_found', issues_found: 1, critical: 1, converged: false, findings: [{ ...finding, action: 'open' }] });
+      p.refusesToLand('worker.ts:1:logic');
+      const blocked = ship();
+      expect([blocked.status, blocked.err.includes('worker.ts:1:logic')], blocked.err).toEqual([3, true]);
+    }, 240_000);
+
     test('an open critical is refused on the commit itself when the branch has had fewer than two reviews', () => {
       const f = fixture();
       fs.rmSync(f.log);

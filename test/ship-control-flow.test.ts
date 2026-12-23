@@ -16,7 +16,7 @@ const entry = read('ship/SKILL.md.tmpl') + '\n' + read('ship/sections/preflight.
 const start = entry.indexOf('### Ship control flow');
 const end = entry.indexOf('{{BASE_BRANCH_DETECT}}', start);
 const controller = entry.slice(start, end);
-const review = compact(read('ship/sections/review-army.md.tmpl'));
+const review = compact(read('ship/sections/change-check.md.tmpl') + '\n' + read('ship/sections/review-army.md.tmpl'));
 const adversarial = compact(generateAdversarialStep({ host: 'claude', skillName: 'ship', tmplPath: '', paths: HOST_PATHS.claude }));
 const gate = compact(entry.slice(entry.indexOf('## Step 16:'), entry.indexOf('## Step 17:')));
 
@@ -278,7 +278,7 @@ describe('ship source controller', () => {
     expectMentions(recovery, [['confirm', 'stopped'], ['never', 'clean', 'native reviewer']], 'recovery');
     const queued = finish.slice(finish.indexOf('2. **Fixes queued'), finish.indexOf('3. **No queued fixes'));
     expectMentions(queued, [['before', 'pending', 'insert']], 'queued');
-    expect(finish.slice(finish.indexOf('3. **No queued fixes'))).toContain('then continue to Step 11.5');
+    expect(finish.slice(finish.indexOf('3. **No queued fixes'))).toContain('Continue to Step 11.5');
   });
   test.each(ALL_HOST_CONFIGS.map(({ name }) => name))('%s cannot skip Step 11.5 or change standalone review control flow', host => {
     const ctx = { host, skillName: 'ship', tmplPath: '', paths: HOST_PATHS[host] };

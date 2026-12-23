@@ -47,10 +47,16 @@
       "trigger": "auditing plan completion, verification, and scope drift (Step 8)"
     },
     {
+      "id": "change-check",
+      "file": "change-check.md",
+      "title": "Harm line, gate scan and plan checks",
+      "trigger": "checking the change, on every ship (Step 9)"
+    },
+    {
       "id": "review-army",
       "file": "review-army.md",
-      "title": "Red Team, QA and fixes",
-      "trigger": "pre-landing review (Step 9)"
+      "title": "The second look: Red Team, fixes and record",
+      "trigger": "the second look, only for harm a revert won't undo (Step 9)"
     },
     {
       "id": "shared-code-reuse",
@@ -67,8 +73,8 @@
     {
       "id": "adversarial",
       "file": "adversarial.md",
-      "title": "Outside voice + learnings refresh",
-      "trigger": "outside voice and learnings capture (Step 11)"
+      "title": "Outside voice",
+      "trigger": "the outside voice, only with the second look (Step 11)"
     },
     {
       "id": "release-prep",

@@ -18,7 +18,7 @@ const BUN_MISSING = 'gstack-learnings-search: bun not found on PATH, so learning
 
 const CALLERS: Array<{ name: string; file: (host: string) => string; hosts: string[] }> = [
   { name: 'qa fix-loop search', file: h => (h === 'claude' ? 'qa/sections/fix-loop-and-report.md' : '.agents/skills/gstack-qa/sections/fix-loop-and-report.md'), hosts: ['claude', 'codex'] },
-  { name: 'ship adversarial search', file: h => (h === 'claude' ? 'ship/sections/adversarial.md' : '.agents/skills/gstack-ship/sections/adversarial.md'), hosts: ['claude', 'codex'] },
+  { name: 'ship release-prep search', file: h => (h === 'claude' ? 'ship/sections/release-prep.md' : '.agents/skills/gstack-ship/sections/release-prep.md'), hosts: ['claude', 'codex'] },
 ];
 
 function searchFences(file: string): string[] {

@@ -32,7 +32,7 @@ describe('/gstack-ship Step 9 & Step 11 dispatch-before-start ordering (#5497)',
   //   seam=ship/sections/{review-army,adversarial}.md(.tmpl) + ship/DRIVER.md(.tmpl)
   test('Step 9 item 1 orders pass -> --start review -> mark --log-start -> the readers on Claude and Codex', () => {
     const claudeArmy = readRepo('ship/sections/review-army.md');
-    const claudeItem2 = compact(between(claudeArmy, '### Start the pass', '2. **Gate scan.**'));
+    const claudeItem2 = compact(between(claudeArmy, '### Start the pass', '2. **Gate scan**'));
 
     expectOrdered(
       claudeItem2,
@@ -119,7 +119,7 @@ describe('/gstack-ship Step 9 & Step 11 dispatch-before-start ordering (#5497)',
       );
       expect(gen.status, gen.stderr).toBe(0);
       const codexArmy = fs.readFileSync(path.join(tmpCodex, '.agents/skills/gstack-ship/sections/review-army.md'), 'utf8');
-      const codexItem2 = compact(between(codexArmy, '### Start the pass', '2. **Gate scan.**'));
+      const codexItem2 = compact(between(codexArmy, '### Start the pass', '2. **Gate scan**'));
       expectOrdered(
         codexItem2,
         [

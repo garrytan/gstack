@@ -159,12 +159,8 @@ lane's `tests ran` count.
 | Surface | Control |
 |---|---|
 | preamble | Claims Need Evidence kernel: execution, evidence kind, failure disclosure, null results, stderr rule |
-| `/review` Step 3.5 Diff scans | `GATE_SCAN_BLOCK` runs `gstack-gate-diff <base>`; UNAVAILABLE and partial are missing coverage, never `none detected` |
-| `/review` Step 3.5 | Gate Integrity: three levels, the one question, ASK never AUTO-FIX, groups one decision, citations never remove a finding |
-| `/review` Step 5c | `review-gate-disposition` (one-way): A) Restore the gate, B) Keep — justified, C) Keep — other reason, D) Leave open for a later human; D recommended for spawned/headless sessions |
-| `/review` Step 5.8 | findings carry `gate`, `gate_id`, `reason`, logger-stamped `actor`; actions `kept`/`restored`/`open`; `open` counts in `issues_found`; no hunk text stored |
 | `gstack-review-log` | stamps `actor` from `gstack-session-kind` and forces `action: "open"` for non-interactive kinds |
-| `/ship` Step 9 gate scan, Steps 7 and 9.4 | the same block before the cross-cutting review, again after the test-generation child returns, again after parent fixes |
+| `/ship` Step 9 gate scan, Steps 7 and 9.4 | `GATE_SCAN_BLOCK` runs `gstack-gate-diff <base>`; UNAVAILABLE and partial are missing coverage, never `none detected`. It runs before the cross-cutting review, again after the test-generation child returns, again after parent fixes |
 | `/ship` Step 5 and Step 16 | runner-summary pass, three `tests_ran` states, ZERO-RUN as a failed lane |
 | `/ship` Step 16 stage 5 | each gate finding's disposition, reason and actor, or the coverage line; the auditor's posture |
 | `/ship` Step 19 | `Gate edits:` line under Pre-Landing Review, per-lane `tests ran` under Test Coverage; draft while any finding is `open` |

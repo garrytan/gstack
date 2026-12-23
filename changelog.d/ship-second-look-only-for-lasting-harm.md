@@ -1,0 +1,5 @@
+### Changed
+- **`/gstack-ship` starts no reviewer for a change a revert undoes.** Such a change ships on its tests, CI, the leaked-key scan and the other checks done in code, and its receipt says "NOT REVIEWED: can be undone" with how to undo it. This saves the time and tokens two reviewers cost on every ship.
+- **A change a revert can't undo still gets both reviewers, as before:** the red team and a second model. That covers lost data, exposed private data or access, money or messages sent, a permanent release or published number, people hurt, outside code you'd trust, and any change gstack isn't sure about.
+- **A serious finding still blocks, whoever raised it.** If you ran `/review` or `/codex review` and left one open, `/gstack-ship` and the merge check refuse until it's answered. A review you started and dropped no longer blocks.
+- **`/land-and-deploy` asks about a missing review only when a mistake couldn't be undone.** For every other change it notes "NOT RUN: can be undone" and goes on.

@@ -28,7 +28,7 @@ export const SHARED_PARTS: SharedPart[] = [
   { key: 'catalog', label: 'skill catalog (every skill\'s frontmatter)', load: 'every session', files: [] },
   { key: 'capy-skill', label: 'capy/skill/gstack/SKILL.md', load: 'every Capy session', files: ['capy/skill/gstack/SKILL.md'] },
   { key: 'capy-factory', label: 'capy/skill/gstack/factory.md', load: 'every Capy session', files: ['capy/skill/gstack/factory.md'] },
-  { key: 'ship-review-panel', label: '/gstack-ship review panel (review-army and adversarial sections)', load: 'every /gstack-ship run, by depth', files: ['ship/sections/review-army.md', 'ship/sections/adversarial.md'] },
+  { key: 'ship-review-panel', label: '/gstack-ship second look (review-army and adversarial sections)', load: 'a /gstack-ship run whose change a revert won\'t undo', files: ['ship/sections/review-army.md', 'ship/sections/adversarial.md'] },
   { key: 'ship-docs-audit', label: '/gstack-ship docs audit (Step 14.5)', load: 'every /gstack-ship run', files: ['ship/sections/documentation.md'] },
 ];
 export const SHARED_KEYS = SHARED_PARTS.map(p => p.key);

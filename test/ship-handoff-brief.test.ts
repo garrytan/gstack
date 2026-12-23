@@ -45,9 +45,9 @@ describe('the handoff brief names only the segment\'s sections', () => {
 
   test('a grandchild segment names only the sections of its own steps', () => {
     expect(segmentSections('0.9', '0.9')).toEqual(['preflight']);
-    expect(segmentSections('9', '11.5')).toEqual(['review-army', 'adversarial', 'release-prep']);
+    expect(segmentSections('9', '11.5')).toEqual(['change-check', 'review-army', 'adversarial', 'release-prep']);
     expect(segmentSections('19', '22')).toEqual(['pr-body', 'capy-pr', 'verify-and-push']);
-    expect(segmentSections('0.9', '22')).toEqual(['preflight', 'tests', 'greptile-early', 'test-coverage', 'plan-completion', 'review-army', 'adversarial', 'release-prep', 'changelog', 'documentation', 'verify-and-push', 'pr-body', 'capy-pr']);
+    expect(segmentSections('0.9', '22')).toEqual(['preflight', 'tests', 'greptile-early', 'test-coverage', 'plan-completion', 'change-check', 'review-army', 'adversarial', 'release-prep', 'changelog', 'documentation', 'verify-and-push', 'pr-body', 'capy-pr']);
   });
 
   test('a Step 0.9-only handoff includes ship/sections/preflight.md and Steps 0-3 skeleton lines', () => {

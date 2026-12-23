@@ -1,6 +1,6 @@
 /**
  * review-targeted-delta — the targeted-only read after a finished review loop (GST-1598,
- * docs/review-policy.md#targeted-only-read-after-the-loop). A targeted record names the commit its reader read, and
+ * docs/review-policy.md#targeted-pass-on-money-gate-auth-and-secret-code). A targeted record names the commit its reader read, and
  * gstack-ship-receipt write carries it across a later change only when that change is release stamps and plain docs
  * (plainDocsSince, GST-1195); this module classifies the change with the same docsChangeSince, so the two agree
  * (GST-1689). A docs claim added after the loop finished (a changelog fragment with dollar figures, harness-evals #225)

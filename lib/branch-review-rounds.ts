@@ -3386,15 +3386,18 @@ function unheldReviews(summary: BranchRoundSummary | null, receipt: ShipReceipt)
   return missing.length ? `the review records for this pull request are not all on this machine (${missing.length} of the ${listed.length} its receipt lists are missing), ${unknownFinding}` : undefined;
 }
 
-/** What shows that a review of this change began, finished or not: a logged review, a dispatched run, a stop, or a receipt in `bodies` that lists or counts one. */
+/** A review someone ran outside /gstack-ship, such as /review: shipping an ordinary change needs no review, so this one doesn't change its receipt. What it left open still blocks (openFindingsOf). */
+const ranOutsideShip = ({ row }: ReviewRecord): boolean => row.via === undefined && row.pass === undefined && row.review_scope === undefined;
+
+/** What shows that /gstack-ship's review of this change began, finished or not: its logged review, a dispatched run, a stop, or a receipt in `bodies` that lists or counts one. */
 function reviewStarted(summary: BranchRoundSummary | null, env: Env, bodies: readonly string[]): string | undefined {
-  const logged = reviewRecordIds(summary).length;
+  const logged = new Set(reviewRecords(summary).filter(r => !ranOutsideShip(r)).map(r => r.id)).size;
   if (logged) return `this branch's review log holds ${logged}`;
   if (summary) {
     const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
     const run = [...summary.records, ...(ledger.voice_slots ?? [])].find(r => isAuthoritativeForChannel(r, env));
     if (run) return `one started at ${run.head.slice(0, 12)}${'out' in run && run.out ? ` (${run.out})` : ''}`;
-    if (summary.stops.length || summary.unconsumed_starts.length) return 'one started and did not finish';
+    if (summary.stops.length) return 'one started and did not finish';
   }
   for (const body of bodies) {
     const receipt = extractReceipt(body).receipt;

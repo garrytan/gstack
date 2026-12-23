@@ -68,7 +68,7 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(res).toContain('NEXT: judge (Phase 4)');
     expect(ids.length).toBeGreaterThan(0);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids[0]).toBe('plan-8.1-8.2');
+    expect(ids[0]).toBe('change-check');
   }, 240_000);
 
   // Value: protects=the loader's input is filled as SKILL.md reads it: extras as JSON, the checkout named by cwd, and a reader whose summary lands a tick after its done status is collected, not stopped; fails_when=extras must be a file path (replay C2-34: BRIEF_RENDER_FAILED [object Object]), the bins run in the jam's directory instead of the checkout (C2-34: a wrapper launch file), or a done reader without its summary yet stops the pass (C2-34: "finished with no output", one extra call);

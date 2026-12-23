@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseFindings, rank } from '../lib/review-ledger';
 import { BLOCKING_FLOOR } from '../lib/review-scope';
-import { generateAdversarialStep, generateOutsideReviewerPrompts } from '../scripts/resolvers/outside-voice-steps';
+import { generateAdversarialStep } from '../scripts/resolvers/outside-voice-steps';
 import { HOST_PATHS } from '../scripts/resolvers/types';
 
 const ROOT = path.join(import.meta.dir, '..');
@@ -33,10 +33,6 @@ describe('prose voices carry the blocking floor (GSTA-167 part 1)', () => {
     });
   }
 
-  test('the native prompt kept for a review that started earlier still carries the floor', () => {
-    const native = prompt(generateOutsideReviewerPrompts({ skillName: 'ship', tmplPath: '', host: 'claude', paths: HOST_PATHS.claude } as any), 'Review as a defensive-security and chaos engineer. Check whether');
-    expect(native).toContain(BLOCKS);
-  });
 
   // Value: protects=F10, every prose copy of the floor stays the same words (wrapped copies compared with whitespace
   //   collapsed); fails_when=a copy drifts from BLOCKING_FLOOR; seam=none

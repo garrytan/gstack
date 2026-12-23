@@ -1200,7 +1200,7 @@ describe('PLAN_VERIFICATION_EXEC placeholder', () => {
     const flat = shipSkill.replace(/\s+/g, ' ');
     expect(flat).toContain('One you could not run is `not run`, with the reason, and never passes.');
     expect(flat).toContain('A plan check that failed or could not run blocks continuation.');
-    expect(flat).toContain('Keep actual outcomes and incomplete flags; VERIFY_RESULT stays fail');
+    expect(flat).toContain('Keep actual outcomes; VERIFY_RESULT stays fail');
   });
 });
 

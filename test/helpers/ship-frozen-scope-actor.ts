@@ -49,9 +49,9 @@ function command(cwd: string, env: NodeJS.ProcessEnv, executable: string, args: 
   return { stdout: result.stdout, stderr: result.stderr };
 }
 
-function section(text: string, first: string, last: string) {
+function section(text: string, first: string, last?: string) {
   const start = text.indexOf(first);
-  const end = text.indexOf(last, start + first.length);
+  const end = last === undefined ? text.length : text.indexOf(last, start + first.length);
   if (start < 0 || end < start || text.indexOf(first, start + first.length) >= 0) throw new Error(`Ambiguous workflow boundary: ${first}`);
   return text.slice(start, end).trim();
 }
@@ -63,7 +63,7 @@ export async function shipFrozenScopeWorkflow() {
     const generated = await runGeneration({ host: 'claude', outputRoot: rendered, contentLinkRoot: null, log: () => {} });
     if (generated.exitCode !== 0) throw new Error('Ship fixture generation failed');
     const army = read(path.join(rendered, 'ship/sections/review-army.md'));
-    return section(army, '## Step 9.4: Fix-First and persistence', '**Required-check gate:**');
+    return section(army, '## Step 9.4: Fix-First and persistence');
   } finally { fs.rmSync(rendered, { recursive: true, force: true }); }
 }
 

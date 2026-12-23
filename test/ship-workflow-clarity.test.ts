@@ -54,7 +54,7 @@ test('the parent owns one ordered review phase that persists each pass once', ()
 });
 
 test('named plan-check risks need explicit acceptance through AskUserQuestion', () => {
-  const gate = compact(between(reviewTemplate, '**Required-check gate:**'));
+  const gate = compact(between(readTemplate('ship/sections/change-check.md.tmpl'), '### 6. Required-check gate'));
   expectTokens(gate, ['AskUserQuestion'], 'required-check gate');
   expectMentions(gate, [['accept', 'risk'], ['not', 'passing']], 'required-check gate');
 });
@@ -190,9 +190,9 @@ test('ship resolves branch and installed-asset references without competing inst
   expectOrdered(entryTemplate, ['`<branch-name>`', 'refs/heads/<branch-name>'], 'ship entry');
   expectTokens(entryTemplate, ['~/.claude/skills/gstack/review/TODOS-format.md'], 'ship entry');
   expectTokens(entry, ['## Step 16: Verification Gate'], 'ship entry');
-  const row = readTemplate('ship/SKILL.md').split('\n').find(line => line.startsWith('| pre-landing review (Step 9)'));
-  expect(row, 'ship section index lost its pre-landing review row').toBeDefined();
-  expectTokens(row!, ['`sections/review-army.md`'], 'ship section index');
+  const row = readTemplate('ship/SKILL.md').split('\n').find(line => line.startsWith('| checking the change, on every ship (Step 9)'));
+  expect(row, 'ship section index lost its change-check row').toBeDefined();
+  expectTokens(row!, ['`sections/change-check.md`'], 'ship section index');
 });
 
 test('a repository without a version source or CHANGELOG ships with one skipped line per step and a receipt that says version none (E18)', () => {

@@ -40,10 +40,9 @@ describe('section TemplateContext parity (skillName pinned to parent)', () => {
     expect(content.length).toBeGreaterThan(500);
   });
 
-  test('review-army section rendered GATE_SCAN_BLOCK + REVIEW_ARMY (gated resolvers)', () => {
-    const content = readSection('review-army.md');
-    expect(content).toContain('GATE_SUMMARY:');
-    expect(content).toContain('## Step 9.1: Red Team');
+  test('change-check and review-army rendered GATE_SCAN_BLOCK + REVIEW_ARMY (gated resolvers)', () => {
+    expect(readSection('change-check.md')).toContain('GATE_SUMMARY:');
+    expect(readSection('review-army.md')).toContain('## Step 9.1: Red Team');
   });
 
   test('tests section rendered TEST_BOOTSTRAP + TEST_FAILURE_TRIAGE', () => {

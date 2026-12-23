@@ -43,7 +43,7 @@ describe('/ship review fix loop (#2391)', () => {
     // The loop re-runs tests AND the review, and only a converged pass continues.
     expectMentions(review, [['before', 'affected', 'pending']], 'review');
     expect(review).toContain('Every repeat captures a fresh REVIEW_START');
-    expect(review).toContain('**No edits in this pass:** Resolve the required-check gate below. Only after it clears may you continue to Step 10');
+    expect(review).toContain('**No edits in this pass:** Clear the required-check gate (`change-check.md` item 6). Only after it clears may you continue to Step 10');
   });
 
   test('the non-convergence stop is a blocker report, not a rerun request', () => {

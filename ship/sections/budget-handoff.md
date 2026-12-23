@@ -64,7 +64,7 @@ ledger and record from the Drive checkpoint; a corrupt ledger takes `--rebuild-f
 
 **verdict=delegate.** The next segment (Steps 9–11.5, 12–22, or 1–22 at start) runs in a
 fresh child; you wait and advance only after reconciling it. Steps 7–8 stay with the parent: the
-Steps 9–11.5 child reads review-army.md and adversarial.md and takes their results from the record.
+Steps 9–11.5 child reads change-check.md, plus review-army.md and adversarial.md for a second look, and takes their results from the record.
 1. `gstack-ship-budget handoff --run <id> --from 9 --to 11.5 --base origin/<base> --reading <n>`
    (add `--reviewed-tree <t>`, `--trail <file> --trail-run <id>`). It prints `HANDOFF:` and `RETURN_FILE:`;
    the brief lists the child's `READ:` line ranges and names `--to` as its last step.

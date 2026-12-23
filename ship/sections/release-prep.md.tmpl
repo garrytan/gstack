@@ -17,6 +17,26 @@ When Step 9 started no reviewer there is no review to bind. Save the tree `~/.cl
 4. **Save the evidence.** Save the record and its **reviewed tree** for
    Step 16, with its merge base.
 
+{{LEARNINGS_LOG}}
+
+{{GBRAIN_SAVE_RESULTS}}
+
+### Refresh learnings for the headline feature on this branch
+
+Step 8 used broad release terms. Before VERSION/CHANGELOG, search for versioning
+or changelog pitfalls tied to this branch's headline feature.
+
+Use ONE alphanumeric-or-hyphen noun naming the skill, module, feature or changed
+binary: `token-or-search`, not `feat: token-or search`.
+
+```bash
+{ _LE=$(~/.claude/skills/gstack/bin/gstack-learnings-search --query "<your-keyword>" --limit 5 2>&1 >&3 3>&-); _LR=$?; } 3>&1
+[ "$_LR" = 0 ] || { _LE=${_LE%%$'\n'*}; echo "LEARNINGS: unavailable (${_LE:-exit $_LR})"; }
+```
+
+Name an applicable learning and its effect on the bump or CHANGELOG in
+one sentence, or continue without one.
+
 ## Step 12: Version bump (auto-decide)
 
 Item 3 needs `BUMP_LEVEL`: reuse this invocation's saved level. Else FRESH

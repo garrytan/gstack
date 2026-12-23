@@ -59,7 +59,8 @@ describe('/review', () => {
   test('a cross-cutting review and a second model start for harm a revert won\'t undo or when asked, and the Stop check waits for neither', () => {
     at(`Write the worst harm a revert won't undo, in one line. ${LASTING_HARM}: start both a cross-cutting review and a second model (the outside voice).`);
     at('The person can ask for either or both on any review, by these names or any other; a "full" or "deep" review isn\'t asking. Otherwise go to Step 5.');
-    expect(read('ship/sections/review-army.md'), 'both skills use the same list').toContain(`${LASTING_HARM}: run both reviewers. Otherwise run no plan or pass`);
+    expect(read('ship/sections/change-check.md'), 'both skills use the same list').toContain(`${LASTING_HARM}: this change gets the second look.`);
+    expect(read('land-and-deploy/sections/readiness-gate.md'), 'and so does the merge check').toContain(LASTING_HARM);
     at('`completed`: you read the whole diff, and every reader Step 4 started answered');
     const contract = skill.slice(0, skill.indexOf('\n---\n', 4));
     expect(contract).toContain('id: review-report');

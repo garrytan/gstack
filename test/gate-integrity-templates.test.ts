@@ -50,9 +50,12 @@ test('GATE_SCAN_BLOCK is registered and renders the same errexit-safe block for 
 
 test('/ship runs the gate scan before the Red Team, again after the coverage child, and again after its own fixes', () => {
   const army = read('ship/sections/review-army.md.tmpl');
-  expectOrdered(army, ['### Start the pass', 'gstack-review-log --start review', '2. **Gate scan.**', '{{GATE_SCAN_BLOCK}}',
+  expectOrdered(army, ['### Start the pass', 'gstack-review-log --start review', '2. **Gate scan** (`change-check.md` item 2)',
     '{{REVIEW_ARMY}}', '## Step 9.4:'], 'ship review-army');
-  expect(army.match(/\{\{GATE_SCAN_BLOCK\}\}/g)).toHaveLength(1);
+  const check = read('ship/sections/change-check.md.tmpl');
+  expectOrdered(check, ['### 2. Gate scan', '{{GATE_SCAN_BLOCK}}', '### 3. Step 9.2.1:'], 'ship change-check');
+  expect(check.match(/\{\{GATE_SCAN_BLOCK\}\}/g)).toHaveLength(1);
+  expect(compact(check)).toContain('After any fix or restore, run the gate scan again');
   const fix = compact(between(army, '## Step 9.4:', '### Decide whether to repeat Step 9'));
   expectMentions(fix, [['after', 'fix', 'gate scan', 'again'], ['never', 'paths', 'child', 'reported']], 'Step 9.4 rescan');
 
@@ -67,13 +70,15 @@ test('/ship runs the gate scan before the Red Team, again after the coverage chi
 
 test('/ship gate findings take the four gate options in order and persist the record fields', () => {
   const army = read('ship/sections/review-army.md.tmpl');
-  const ask = compact(between(army, '3. **If ASK items remain,**', '4. **Finish and log this pass'));
-  expectOrdered(ask, ['A) Fix B) Skip', 'review-gate-disposition', '<gstack-qid:review-gate-disposition>', ...GATE_OPTIONS], 'Step 9.4 gate question');
+  const check = read('ship/sections/change-check.md.tmpl');
+  expect(compact(between(army, '3. **If ASK items remain,**', '4. **Finish and log this pass'))).toContain("Gate findings take `change-check.md` item 4's question instead");
+  const ask = compact(between(check, '**Gate findings**', '### 5. Report the gate edits'));
+  expectOrdered(ask, ['never take Fix/Skip', 'review-gate-disposition', '<gstack-qid:review-gate-disposition>', ...GATE_OPTIONS], 'Step 9.4 gate question');
   expectMentions(ask, [['spawned', 'headless', 'd', 'recommended'], ['auto-chosen', 'never', 'disposition']], 'Step 9.4 gate question');
   const persist = compact(between(army, '6. Persist the review result', '### Decide whether to repeat Step 9'));
   expectTokens(persist, RECORD_FIELDS, 'Step 9.4 record');
   expectMentions(persist, [['never', 'hunk text'], ['`open`', 'count', '`issues_found`'], ['logger', 'stamps', '`actor`']], 'Step 9.4 record');
-  const summary = compact(between(army, '5. Output summary:', '6. Persist the review result'));
+  const summary = compact(between(check, '### 5. Report the gate edits', '### 6. Required-check gate'));
   expectOrdered(summary, ['`Gate edits: none detected (', '`Gate edits: N listed, M read, K findings —', '`Gate edits: partial (', '`Gate edits: UNAVAILABLE —'], 'Step 9.4 summary');
 });
 

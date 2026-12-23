@@ -10,7 +10,7 @@ import { HOST_PATHS } from '../scripts/resolvers/types';
 import { expectMentions } from './helpers/prompt-structure';
 
 const compact = (text: string) => text.replace(/\s+/g, ' ');
-const review = compact(readFileSync(new URL('../ship/sections/review-army.md.tmpl', import.meta.url), 'utf8'));
+const review = compact(['change-check', 'review-army'].map(name => readFileSync(new URL(`../ship/sections/${name}.md.tmpl`, import.meta.url), 'utf8')).join('\n'));
 
 describe.each(ALL_HOST_CONFIGS.map(({ name }) => name))('%s ship skip/requeue contract', host => {
   const ctx = { host, skillName: 'ship', tmplPath: '', paths: HOST_PATHS[host] };
