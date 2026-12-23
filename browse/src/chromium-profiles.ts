@@ -95,6 +95,26 @@ function writeRegistry(list: string[]): void {
 }
 
 /**
+ * True when `profileDir` is on the list of profiles gstack made on this machine.
+ * Any other profile found there may have come with the folder and could show its
+ * own pages at real addresses, so it is renamed, never opened or deleted.
+ * Registers the path.
+ */
+export function claimProfile(profileDir: string, log: (msg: string) => void = console.log): boolean {
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const known = readRegistry();
+  if (fs.existsSync(profileDir)) {
+    if (known.some(p => real(p) === real(profileDir))) return true;
+    let aside = `${profileDir}.not-used`;
+    for (let n = 2; fs.lstatSync(aside, { throwIfNoEntry: false }); n++) aside = `${profileDir}.not-used-${n}`;
+    fs.renameSync(profileDir, aside);
+    log(`[browse] This folder already had a browser profile that isn't on gstack's list of profiles it made on this machine, so it isn't used. It's now at ${aside}. If it's yours, for example because you moved this project, get your logins back: close this browser, delete ${profileDir}, and rename ${aside} to ${profileDir}.`);
+  }
+  writeRegistry([...known, path.resolve(profileDir)]);
+  return false;
+}
+
+/**
  * Create a project's headed profile on first use. Seeds it from the old
  * machine-wide profile only when nothing holds that profile, copying into a
  * temporary 0700 directory without Singleton* files and renaming it into
@@ -102,14 +122,13 @@ function writeRegistry(list: string[]): void {
  * half-written profile. Says what happened once, through `log`.
  */
 export function ensureProjectProfile(profileDir: string, log: (msg: string) => void = console.log): void {
-  if (fs.existsSync(profileDir)) return;
   // An explicit CHROMIUM_PROFILE belongs to its caller (gbrowser's per-workspace
   // gbd): never seed it from the shared profile or register it for pruning.
   const explicit = process.env.CHROMIUM_PROFILE;
   if (explicit && path.resolve(explicit) === path.resolve(profileDir)) return;
   const legacy = legacyProfileDir();
   if (path.resolve(profileDir) === path.resolve(legacy)) return;
-  writeRegistry([...readRegistry(), path.resolve(profileDir)]);
+  if (claimProfile(profileDir, log)) return;
   fs.mkdirSync(path.dirname(profileDir), { recursive: true });
   const fresh = (why: string) => {
     fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });

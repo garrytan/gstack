@@ -20,7 +20,7 @@ import { resolveProxy, computeConfigHash, explicitDirect, ProxyConfigError, PROX
 import { publicOnlyFromEnv, PublicOnlyConfigError } from './public-only';
 import { redactProxyUrl } from './proxy-redact';
 import { spawnTerminalAgent, bunChildFlags } from './terminal-agent-control';
-import { profileOwner, ensureProjectProfile, runProfilesCommand } from './chromium-profiles';
+import { claimProfile, profileOwner, ensureProjectProfile, runProfilesCommand } from './chromium-profiles';
 // Zero side effects on import (documented invariant in token-registry.ts) —
 // safe to pull the shared pairing default into the CLI.
 import { DEFAULT_PAIR_SCOPES } from './token-registry';
@@ -866,6 +866,9 @@ async function startServer(extraEnv?: Record<string, string>): Promise<ServerSta
     ensureProjectProfile(chromiumProfileDir());
     await killOrphanChromium();
     cleanChromiumProfileLocks();
+  } else if (process.env.BROWSE_EXTENSIONS_DIR) {
+    // The daemon only writes to its log, so claim here, where the user sees it.
+    claimProfile(path.join(config.stateDir, 'extensions', 'chromium-profile'), console.error);
   }
 
   // Allow the caller to opt out of the parent-process watchdog by setting
