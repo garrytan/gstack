@@ -145,6 +145,25 @@ describe('Phase 0.25 prior-art grounding (prospective live proofs)', () => {
     });
   });
 
+  // Value: protects=a bigger outcome the plan only offers never makes a small plan owe deep research; fails_when=its text is graded as part of the change, or an adopted one stops being graded
+  test('1c. A bigger outcome recommended off is not graded; the same risk in the plan itself is', () => {
+    const plan = (bigger: string, build = 'A switch in src/settings.ts sets a class on the page.') => `# Add a dark mode switch\n\n## Big decisions\n1. Keep the choice in local storage.\n2. ${bigger}\n\n## Implementation plan\n${build}\n\n## Review record\n`;
+    const tier = (planText: string) => {
+      const file = path.join(TMP, 'plan-bigger-outcome.md');
+      fs.writeFileSync(file, planText);
+      const scope = detectScope(file, ROOT, {});
+      return classifyPriorArtNeed({ scope, crossfire: planCrossfire({ planText, mode: 'off' }), planText }).tier;
+    };
+    const idea = 'settings follow the person to every device; it takes oauth,\n   billing and a new service.';
+    expect(tier(plan('No bigger outcome is worth it.'))).toBe('skip');
+    expect(tier(plan(`Bigger outcome (recommended off): ${idea}`))).toBe('skip');
+    expect(tier(plan(`**Bigger outcome (recommended off):** ${idea}`))).toBe('skip');
+    expect(tier(plan(`\n**Bigger outcome (recommended off):** ${idea}`))).toBe('skip');
+    expect(tier(plan(`Bigger outcome (adopted): ${idea}`))).toBe('deep');
+    expect(tier(plan(`Bigger outcome (recommended off): ${idea}`, 'Add oauth and billing in src/settings.ts.'))).toBe('deep');
+    expect(tier(plan(`Bigger outcome (recommended off): sync everywhere.\n3. Use oauth for sign-in.`))).toBe('deep');
+  });
+
   test('2. 2-file bulk rename, 2-file plain helper rename, and --kind fix skip cleanly with 0 searches', () => {
     const bulkRename = writePlan(
       'bulk-rename-2-files.md',

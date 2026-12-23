@@ -209,6 +209,8 @@ function stripSectionsMatching(planText: string, match: (h: { level: number; tit
 }
 const stripOwnerWordsSections = (t: string) => stripSectionsMatching(t, h => isOwnerWordsTitle(h.title));
 export const stripPriorArtSection = (t: string) => stripSectionsMatching(t, h => (h.level === 2 || h.level === 3) && /^prior[\s-]+art\b/i.test(normHeading(h.title)), (h, d) => d !== 2 || h.level !== 3 || PRIOR_ART_SUB_RE.test(normHeading(h.title)));
+/** A `Bigger outcome` the plan only offers, recommended off, is not part of the change being graded. */
+export const stripOfferedOutcome = (t: string) => t.replace(/^ {0,3}(?:(?:[-*]|\d+[.)])[ \t]+)?\**Bigger outcome\b.*(?:\n(?:[ \t]+\S|[^\s\d#*-]).*)*/gim, m => /recommended off/i.test(m) ? '' : m);
 /** Extract the user's original goal from non-owner Goal / Problem / Context sections of plan-source.md (never verbatim Owner's words). */
 export function extractOriginalGoal(planText: string): string {
   const clean = stripOwnerWordsSections(planText), lines = clean.split('\n');
@@ -330,7 +332,7 @@ export interface SizeRiskResult {
 }
 
 export function classifySizeRisk(inp: SizeRiskInput): SizeRiskResult {
-  const cleanPlan = stripPriorArtSection(stripPlanBoilerplate(inp.planText));
+  const cleanPlan = stripOfferedOutcome(stripPriorArtSection(stripPlanBoilerplate(inp.planText)));
   const riskSignals = new Set<string>(), scaleSignals: string[] = [];
   const files = [...new Set([...extractPlanPaths(cleanPlan), ...(inp.changedFiles ?? [])])];
   const diffStats = inp.diffText ? countDiffLoc(inp.diffText) : { added: 0, removed: 0, changedLines: [] };

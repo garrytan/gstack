@@ -43,6 +43,8 @@ afterAll(() => {
   if (renderedCodexDir) fs.rmSync(renderedCodexDir, { recursive: true, force: true });
 });
 
+const BIGGER_OUTCOME = 'Think years ahead: what outcome would matter 10x more to this person, and what would it take? Put the best one under `## Big decisions` as `Bigger outcome (recommended off): <what, what it takes>`, or say none is worth it. Then plan the smallest version that does everything they asked for.';
+
 function variants(tmplRel: string, claudeRel: string, codexRel: string) {
   return [
     { label: 'template', text: flat(read(tmplRel)) },
@@ -72,10 +74,20 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
     )) {
       expect(text, label).toContain('Do everything the request asks for, tests included. Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test.');
       expect(text, label).toContain('Optional extras and TODOS.md additions go in the plan as choices, recommended off.');
-      expect(text, label).toContain('If there is a bigger idea worth having, name it as an option; do not add it.');
+      expect(text, label).toContain(BIGGER_OUTCOME);
       expect(text, label).toContain('a change of direction is their choice: ask it, never take it.');
     }
 
+  });
+
+  // Value: protects=the unattended default run looks for the bigger outcome every time, as the skill does; fails_when=DRIVER.md goes back to asking only for the smallest version, or the two texts drift apart
+  test('autoplan/DRIVER.md default run looks for the bigger outcome, then plans the smallest version', () => {
+    for (const label of ['autoplan/DRIVER.md.tmpl', 'autoplan/DRIVER.md']) {
+      const text = flat(read(label));
+      const run = text.slice(text.indexOf('## The default run'), text.indexOf('## When a person asks for reviewers'));
+      expect(run, label).toContain(BIGGER_OUTCOME);
+      expect(run, label).toContain('with no subagent, no outside model and no second round.');
+    }
   });
 
   test('plan-ceo-review/sections/review-sections.md keeps expansive CEO exploration while removing all >=5 delight quotas, 30-minute padding, and automatic TODOS.md writes', () => {
