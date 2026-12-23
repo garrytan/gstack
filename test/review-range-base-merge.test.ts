@@ -29,7 +29,7 @@ function fixture(merge: boolean, revert = false, reviewed = true) {
   sh(work, "echo '{}' > package.json && mkdir src && echo 'export const a = 1;' > src/a.ts && echo 'export const h = 1;' > src/h.ts && git add -A && git commit -qm base && git push -q origin main");
   sh(work, 'git checkout -qb feat && for i in $(seq 1 20); do echo "export const v$i = $i;" >> src/a.ts; done && echo "export const h = 2;" > src/h.ts && git commit -qam feature');
   const r1 = sh(work, 'git rev-parse HEAD');
-  if (reviewed) seedRecordedReview({ work, env, root });
+  if (reviewed) seedRecordedReview({ work, env, root, outsideVoice: true });
   if (merge) {
     sh(root, 'git clone -q origin.git other 2>/dev/null');
     sh(path.join(root, 'other'), 'mkdir -p up && for i in $(seq 1 6); do echo "export const u$i = $i;" > up/u$i.ts; done && git add -A && git commit -qm "main: unrelated work" && git push -q origin main');
