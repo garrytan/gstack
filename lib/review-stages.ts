@@ -236,10 +236,15 @@ function latestPassGroup(files: readonly string[]): string[] {
   };
   const nums = withRenders.map(passNum).filter((n): n is number => n !== null);
   if (!nums.length) return withRenders;
-  const maxPass = Math.max(...nums);
+  const readers = new Set(withRenders.filter(f => !path.dirname(path.resolve(f)).endsWith('-voices')).map(passNum).filter(n => n !== null));
+  const maxPass = Math.max(...(readers.size ? nums.filter(n => readers.has(n)) : nums));
+  const renders = (f: string) => readLedger(f).filter(e => e.event === 'rendered');
+  const latest = withRenders.filter(f => passNum(f) === maxPass).flatMap(renders);
+  const trees = new Set(latest.map(e => e.tree)), start = Math.min(...latest.map(e => Date.parse(String(e.at))));
+  // An outside voice saved under a number no other reader has belongs to the latest review when it read the same code or started later.
   return withRenders.filter(f => {
     const n = passNum(f);
-    return n === null || n === maxPass;
+    return n === null || n === maxPass || (!readers.has(n) && renders(f).some(e => trees.has(e.tree) || !(Date.parse(String(e.at)) < start)));
   });
 }
 

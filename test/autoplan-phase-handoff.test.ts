@@ -118,7 +118,8 @@ test('CEO applies Step 0 decisions before each spec dispatch and refreshes the n
   expect(preliminary).toContain('use returned `reviewInputPath` as `<CEO_SPEC_INPUT>`');
   expect(preliminary).toContain('returned `readRanges` offset/limit through EOF');
   expectTokens(preliminary, ['`<CEO_SPEC_INPUT>`'], 'preliminary');
-  expect(preliminary).toContain('three-launch cap');
+  expect(preliminary).toContain("Keep the loop's existing stop conditions.");
+  expect(preliminary).not.toMatch(/launch cap/);
 });
 
 test('compaction recovery separates saved artifacts, sent messages and pending reviewer state', () => {
@@ -149,7 +150,8 @@ test('taste overrides follow the existing affected-phase and final Eng rerun rul
   const skill = source('autoplan/sections/gate-and-completion.md.tmpl');
   const override = skill.split('- B:')[1]!.split('- B2:')[0]!;
   expect(override).toContain('before re-presenting the gate');
-  expect(override).toContain('same 3-cycle cap as D');
+  expect(skill).toContain('Repeat until a rerun changes nothing or raises nothing serious.');
+  expect(skill).not.toMatch(/\d+[- ]cycles?\b/);
   expect(skill).toContain('scope→1, design→2, dx→2.5, test plan→3, arch→3');
   expect(skill).not.toContain('scope→1B');
 });

@@ -98,7 +98,7 @@ comparison. `<!-- -->` guidance does not count as content:
 | Decisions | one `if <result>: <what we do>` line per way the run can come out, at least two, with different actions |
 | Arms | one line per arm: the arm identity first (`<model>` or `<model>#<loadout>`), settings, per-item cost from Step 1b |
 | Comparison | `stack: loaded` when any arm loads gstack or another skill stack; otherwise `stack: none` and a `why:` line |
-| Models | optional: `reader:` and `simulator:` lines for every other model the run starts; `vendor-default: <model> <system>` for a competitor system's built-in model when that system is tested as its vendor ships it |
+| Models | optional: `reader:` and `simulator:` lines for every other model the run starts |
 | Scoring | `judge: none` or the judge model with `labels:`, `agreement:`, `per-arm: yes` and `effort:`; with two or more arms, `paired: yes`, `interval: 95%`, `mdd:` |
 | Cost | `paid:` a plain dollar amount (no k, ranges or arithmetic), `meter:`, `ledger:` (the private file that gets the actual cost and the decision it settled) |
 | Decoys | inputs the scorer must reject or score low; how many, how they were made, what a decoy pass proves |
@@ -210,9 +210,9 @@ for Claude and Gemini arms, `claude-opus-5-6` for Gemini-only or GPT arms (when 
 simulator may be gpt-4o, a model `lib/pricing.ts` marks `superseded_by`, or an unpriced
 older generation of a priced family such as `claude-opus-4-5`: `prereg
 --check` prints `MODEL_GENERATION: refused <model> role=<role> replacement=<model>` and
-exits 1 (`EVAL_MODEL_OLD_GENERATION`); `dry-run` and `pilot start` refuse such an arm too.
-The one exception is a competitor system tested as its vendor ships it: its built-in model
-goes on a `vendor-default:` line, `MODEL_EXCEPTION:` records it, and the results name it.
+exits 1 (`EVAL_MODEL_OLD_GENERATION`); `dry-run`, `pilot start` and `price-gate` refuse it too.
+A new run has no exception, a vendor's official judge or built-in model included. A study
+frozen before 2026-12-23 passes `--prereg <file>` to `dry-run` or `price-gate` to keep its models.
 
 When the repo commits `.gstack/eval-models.json` (allow, deny, per-scope lists, families
 newest first; `docs/eval-models.md` in gstack), `arms`, `dry-run`, `pilot start` and

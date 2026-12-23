@@ -40,6 +40,7 @@ import {
 import { asideAvailable } from './helpers/aside-available';
 import { resolveBrowseBin } from '../lib/aside-render';
 import { callJudge } from './helpers/llm-judge';
+import { resolveEvalModel } from '../lib/eval-model';
 
 // --- Whole-file gate: a browser gstack-render can drive. Skip, never fail. ---
 
@@ -179,7 +180,7 @@ named requirement, so omitting it must fail the run.
 Respond with JSON: {"score": N, "reasoning": "..."}`,
       );
       // eslint-disable-next-line no-console
-      console.log(`[diagram-quality] score=${verdict.score} — ${verdict.reasoning}`);
+      console.log(`[diagram-quality] judge=${resolveEvalModel('judge')} score=${verdict.score} — ${verdict.reasoning}`);
       expect(verdict.score).toBeGreaterThanOrEqual(6);
     } finally {
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }

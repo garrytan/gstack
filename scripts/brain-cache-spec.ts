@@ -131,18 +131,6 @@ export const SKILL_PREFLIGHT_BUDGET_BYTES: Record<string, number> = {
 export const AUTOPLAN_PREFLIGHT_BUDGET_BYTES = 25_600;
 
 /**
- * D9 salience privacy: default allowlist of slug prefixes that are safe to surface
- * in planning prompts. Anything outside (personal/, family/, therapy/, etc.)
- * gets stripped at digest write time. User can extend via
- * `gstack-config set salience_allowlist '<comma-separated-prefixes>'`.
- */
-export const SALIENCE_DEFAULT_ALLOWLIST: ReadonlyArray<string> = [
-  'projects/',
-  'concepts/',
-  'gstack/',
-];
-
-/**
  * Per-skill calibration bet weights (Phase 2 / E5). When a planning skill writes
  * a kind=bet take, the weight determines how strongly it factors into the user's
  * calibration profile. Higher = more confident prediction worth more credit/blame

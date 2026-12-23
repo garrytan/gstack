@@ -1,16 +1,14 @@
 /**
- * pr-review-history — R51 per pull request (GST-2673, docs/review-policy.md#rounds-per-pull-request). gstack caps a
- * PR at two review rounds across every head, /ship run and reader, but each /ship run starts its own count, so a PR
- * pushed N times could get 2N rounds. The PR body already keeps every run's review loop (the receipt plus the
- * gstack-receipt-runs block, lib/ship-receipt.ts), on GitHub, where every host reads it the same way: this module adds
- * it up, records runs that stop before their receipt (a started stub), and says what review the next head gets. The
+ * pr-review-history — R51 per pull request (GST-2673, docs/review-policy.md#rounds-per-pull-request). Each /ship run
+ * starts its own count. The PR body keeps every run's review loop (the receipt plus the gstack-receipt-runs block,
+ * lib/ship-receipt.ts), so this module adds it up, records runs that stop before their receipt (a started stub), and
+ * says what review the next head gets. The count is a record, never a limit. The
  * PR's last review before merge is a full review of its final head: a diff-only re-check caught 0 of 8 real faults
  * that full rounds had caught (GST-2673), so a re-check is advice only and never carries a receipt.
  */
 import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
 import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, receiptSource, type ReceiptRun } from './ship-receipt';
-import { FULL_PASS_CAP } from './review-depth';
 import { findingBlocks, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isReopenedFinding } from './review-finding-state';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
 
@@ -669,7 +667,7 @@ export function stopFrom(rows: readonly Record<string, any>[], since: string, o:
   return { ok: true, head, tree: row.tree };
 }
 
-export type Route = { route: 'first' | 'final' | 'read-only'; reason: string };
+export type Route = { route: 'first' | 'repeat'; reason: string };
 
 /**
  * What review a head of the PR gets when carry can't keep its receipt (the PR's own lines changed; a head that only
@@ -680,12 +678,11 @@ export type Route = { route: 'first' | 'final' | 'read-only'; reason: string };
  */
 export function reviewRoute(h: Pick<PrReviewHistory, 'full'>): Route {
   if (!h.full) return { route: 'first', reason: 'no full review round on this PR yet' };
-  if (h.full < FULL_PASS_CAP) return { route: 'final', reason: `the PR had ${h.full} full review round${h.full === 1 ? '' : 's'}; this head gets a fresh full review, the PR's round ${h.full + 1} of ${FULL_PASS_CAP} and its last before merge (R51)` };
-  return { route: 'read-only', reason: `the PR had ${h.full} full review rounds; this head gets one read-only full review: no fix round, a blocker goes to the lane's Captain as a decision, and the count does not reopen (R51)` };
+  return { route: 'repeat', reason: `the PR had ${h.full} full review round${h.full === 1 ? '' : 's'}; this head gets a fresh full review` };
 }
 
 const s12 = (s: string | null) => (s ? s.slice(0, 12) : 'none');
 
 export function historyLine(pr: string, h: PrReviewHistory): string {
-  return `PR_REVIEW_HISTORY: pr=#${pr} rounds=${h.rounds} cap=${FULL_PASS_CAP} full=${h.full} scoped=${h.scoped} fix_checks=${h.fix_checks} rechecks=${h.rechecks} runs=${h.runs} stubs=${h.stubs} heads_reviewed=${h.heads} first_full=${s12(h.first_full)} last_full=${s12(h.last_full)} source=${h.source}`;
+  return `PR_REVIEW_HISTORY: pr=#${pr} rounds=${h.rounds} full=${h.full} scoped=${h.scoped} fix_checks=${h.fix_checks} rechecks=${h.rechecks} runs=${h.runs} stubs=${h.stubs} heads_reviewed=${h.heads} first_full=${s12(h.first_full)} last_full=${s12(h.last_full)} source=${h.source}`;
 }

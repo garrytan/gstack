@@ -1,0 +1,2 @@
+### Changed
+- **`/gstack-ship` starts no reviewer for a change you can undo.** You write the worst harm in one line. If undoing the change puts everything back, the pull request says `NOT REVIEWED: can be undone` and how to undo it; tests, CI and holds still block. If it could lose data, expose private data, widen access, spend money, send messages, publish something you can't take back, hurt people or trust outside code, or you aren't sure, both reviewers run as before. This relies on the author's judgment: gstack doesn't check it automatically.

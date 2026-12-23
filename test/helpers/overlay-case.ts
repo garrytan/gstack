@@ -4,7 +4,7 @@
  * gate the case; unchanged efficacy comparisons remain separate research results.
  * A behavior pass establishes neither marginal benefit nor resource non-regression.
  *
- * Six fixtures × two arms × ten trials. The paid runner disables Bun retries;
+ * Five fixtures × two arms × ten trials. The paid runner disables Bun retries;
  * native rate-limit retries retain separate evidence. No fixed cost guarantee.
  */
 import { test, expect, afterAll } from 'bun:test';
@@ -40,7 +40,7 @@ function saveTrial(fixture: OverlayFixture, attempt: number, arm: Arm, n: number
   fs.writeFileSync(path.join(TRANSCRIPTS_DIR, `${stem}.jsonl`),
     (outcome.result?.events ?? []).map((event) => JSON.stringify(event)).join('\n') + '\n', { flag: 'wx' });
   fs.writeFileSync(path.join(TRANSCRIPTS_DIR, `${stem}.json`), JSON.stringify({
-    contract: OVERLAY_CONTRACT, fixture: fixture.id, attempt, arm, trial: n, metricName: fixture.metricName,
+    contract: OVERLAY_CONTRACT, fixture: fixture.id, model: fixture.model, attempt, arm, trial: n, metricName: fixture.metricName,
     rateLimitRetries: retries,
     // Per-query SDK files preserve prior retry events and thrown-error streams;
     // this JSONL remains the final SDK result used for the trial measurement.
@@ -76,7 +76,7 @@ export function registerOverlayCase(fixtureId: string): void {
     const recordAggregate = (value: Record<string, unknown>) => {
       if (aggregateRecorded) return;
       aggregateRecorded = true;
-      summary = { fixture: fixture.id, attempt, metricName: fixture.metricName, wallClockMs: Date.now() - started, ...value, contract: OVERLAY_CONTRACT };
+      summary = { fixture: fixture.id, model: fixture.model, attempt, metricName: fixture.metricName, wallClockMs: Date.now() - started, ...value, contract: OVERLAY_CONTRACT };
       fs.mkdirSync(TRANSCRIPTS_DIR, { recursive: true });
       fs.writeFileSync(path.join(TRANSCRIPTS_DIR, `${fixture.id}-attempt-${attempt}-aggregate.json`), JSON.stringify(summary, null, 2) + '\n', { flag: 'wx' });
       evalCollector?.addTest({

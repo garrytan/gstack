@@ -14,6 +14,7 @@
  * completion notice). Flush timing is out of its reach (headless).
  */
 import { expect } from 'bun:test';
+import { evalFrontier } from '../lib/eval-frontier';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -24,7 +25,7 @@ import { resolveClaudeCommand } from '../lib/claude-bin';
 import { readOwnedClaudePublicTranscript } from '../lib/claude-public-transcript';
 import { schemaDrift, type HookPayload } from './helpers/schema-canary';
 
-const CANARY_MODEL = 'claude-haiku-5-5';
+const CANARY_MODEL = evalFrontier('anthropic/haiku');
 const PACKAGE = '@anthropic-ai/claude-code';
 
 describeIfSelected('autoplan schema canary (latest Claude Code)', ['autoplan-schema-canary'], () => {

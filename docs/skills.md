@@ -1095,7 +1095,7 @@ sets the defaults that keep it from coming back.
   own tokens past 250M or active past 3 days (rotate, for a standing thread that wakes on every event; a crew
   thread keeps its PR until it merges or closes and checks in with its Captain once past 500M, and no thread holding an
   open PR rotates), a subagent past 50M (stop), empty wakes past 25% of the
-  last 40 turns (warm-wait check-ins are left out), and review rounds past 2 per PR (advisory warning; under default convergence mode, check convergence state before stopping a converging loop). Captains are reported, never rotated.
+  last 40 turns (warm-wait check-ins are left out), and review rounds past 2 per PR (an advisory warning; rounds have no limit). Captains are reported, never rotated.
   The `RUNAWAY:` line also prices the wakes it read: `cold_wakes` and `empty_wakes` are their shares by count,
   `cold_extra_spend` the share of spend that cold model calls add over warm ones (a wake that starts after the
   5-minute prompt cache lapsed, or a call after a tool that ran that long), and `empty_spend` the share the empty wakes cost. `scan --wakes` prints one `WAKE:` line per wake with its cost in warm model calls.
@@ -1104,7 +1104,7 @@ sets the defaults that keep it from coming back.
   its PRs is open, through `gstack-archive-check thread`. A thread
   mid-/ship or mid-merge gets `DEFER:` and nothing happens until that work finishes.
 - **Prevent.** One wait on all pending operations, quiet wakes, compact program returns, /gstack-ship run in the pull
-  request's own thread rather than a subagent, convergence-gated review loops (or two rounds under `fixed2` opt-out), and a fresh thread per automation run.
+  request's own thread rather than a subagent, review loops that end when a pass applies no edits, and a fresh thread per automation run.
 
 Sample scan output from an earlier threshold configuration (today only a thread marked standing gets `ROTATE`, past 250M; a crew thread past 500M gets `CHECK_IN`; a
 subagent past 50M gets `STOP` or `LOOK`; and a thread holding an open PR never rotates):
@@ -1538,7 +1538,7 @@ Say "careful mode" or run `/careful` when you're working near production, runnin
 
 - `rm -rf` / `rm -r` of anything that isn't scratch — recursive delete
 - `rm`, `find -delete`, `rsync --delete`, `shred` or `unlink` outside the session folder, or through a variable that may be unset — files git can't bring back (a plain `rm` or `unlink` of a file inside another `git worktree` of the same repository doesn't ask)
-- SQL `DROP TABLE` / `DROP DATABASE` / `TRUNCATE` run by a database client — data loss
+- SQL `DELETE` with or without a `WHERE`, `TRUNCATE`, and `DROP TABLE` / `DROP DATABASE` run by a database client — data loss. Matching is best effort. Some searches that contain delete text ask too. Codex can't ask, so an interactive session blocks the command. With nobody there to answer (`claude -p`, `codex exec`), the every-session hook warns and lets it run. The hook reads shell commands only. It doesn't see a delete sent through an MCP or other database tool, or SQL inside a file (`psql -f cleanup.sql`). There, the skill's instructions tell the agent to ask, and nothing enforces it
 - `git push --force` / `-f` / `+ref` / `--force-with-lease` and remote branch deletes — history rewrite
 - `git reset --hard`, `checkout -- paths`, `checkout -f`, `switch -f`, `restore`, `clean -f` — only when the tree really has uncommitted work they would discard; `stash drop` and `worktree remove --force` always
 - `filter-branch`, `filter-repo`, BFG, `reflog expire --expire=now`, `gc --prune=now` — history you can't get back

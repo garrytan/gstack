@@ -10,7 +10,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { codexCatalogOverrideArgs } from '../../../lib/codex-model-catalog';
-import { CODEX_FRONTIER_MODEL } from '../../../scripts/resolvers/constants';
+import { CODEX_EVAL_MODEL } from '../../../lib/eval-model';
 
 /**
  * GPT adapter — wraps the OpenAI `codex` CLI (codex exec with --json output).
@@ -39,7 +39,7 @@ export class GptAdapter implements ProviderAdapter {
 
   async run(opts: RunOpts): Promise<RunResult> {
     const start = Date.now();
-    const model = opts.model ?? process.env.GSTACK_CODEX_MODEL ?? CODEX_FRONTIER_MODEL;
+    const model = opts.model ?? process.env.GSTACK_CODEX_MODEL ?? CODEX_EVAL_MODEL;
 
     try {
       const out = execFileSync('codex', codexExecArgs(opts, model), {
@@ -69,7 +69,7 @@ export class GptAdapter implements ProviderAdapter {
   estimateCost(tokens: { input: number; output: number; cached?: number; cacheWrite?: number }, model?: string): number {
     return estimateCostUsd(
       { input: tokens.input, output: tokens.output, cached: tokens.cached, cache_write: tokens.cacheWrite },
-      model ?? CODEX_FRONTIER_MODEL,
+      model ?? CODEX_EVAL_MODEL,
     );
   }
 
@@ -79,7 +79,7 @@ export class GptAdapter implements ProviderAdapter {
       tokens: { input: 0, output: 0 },
       durationMs,
       toolCalls: 0,
-      modelUsed: model ?? CODEX_FRONTIER_MODEL,
+      modelUsed: model ?? CODEX_EVAL_MODEL,
       error,
     };
   }
@@ -106,7 +106,7 @@ export function resultFromCodexStream(raw:string,opts:{model?:string;durationMs?
       }
     }catch{/* Codex can mix diagnostic text into the JSONL stream. */}
   }
-  const durationMs=opts.durationMs??0,resolvedModel=modelUsed||opts.model||CODEX_FRONTIER_MODEL;
+  const durationMs=opts.durationMs??0,resolvedModel=modelUsed||opts.model||CODEX_EVAL_MODEL;
   const tokens=cacheWrite>0?{input,cached,cacheWrite,output:out}:{input,cached,output:out};
   return{output,tokens,durationMs,toolCalls,modelUsed:resolvedModel};
 }

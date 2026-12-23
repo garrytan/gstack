@@ -66,7 +66,7 @@ import { EVAL_POLICY, PERIODIC_CI_EXCLUDE } from '../test/helpers/periodic-exclu
 import {
   getProjectEvalDir, getClaudeCliVersion, isFinalizedEvalResultFile, credentialRejection, failureClassOf, panelVerdict,
   sanitizeTrialError, CONTRACT_VIOLATIONS_FILE, TRIAL_ENV, type TrialFailureClass,
-  trialCostKnown, trialFailureFields, trialSessions,
+  recordedJudges, trialCostKnown, trialFailureFields, trialSessions,
 } from '../test/helpers/eval-store';
 import { STALL_WINDOW_MS } from '../test/helpers/eval-budgets';
 import { readSessionLedger, type SessionLedgerRow } from '../test/helpers/session-ledger';
@@ -130,7 +130,7 @@ export function classifyTrialShard(
     case: caseId, trial, kind: plan.kind, panel: plan.panel, quarantined: plan.quarantined, outcome: null,
     cost_usd: Math.round(evidence.records.reduce((sum, record) => sum + (Number(record.cost_usd) || 0), 0) * 100) / 100,
     duration_ms: outcome.elapsedMs,
-    ...(typeof failedRecord?.model === 'string' ? { model: failedRecord.model } : {}), ...trialSessions(evidence.sessions ?? []),
+    ...(typeof failedRecord?.model === 'string' ? { model: failedRecord.model } : {}), ...recordedJudges(evidence.records), ...trialSessions(evidence.sessions ?? []),
     ...trialCostKnown(evidence.records, evidence.sessions),
   };
   const failed = (failureClass: TrialFailureClass, error?: string): ShardTrialRecord => {

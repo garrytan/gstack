@@ -54,4 +54,11 @@ jobs:
             "${SHELLCHECK_SHA256}" "$dir/shellcheck.tar.gz" | sha256sum -c -
           tar -xzf "$dir/actionlint.tar.gz" -C "$dir" actionlint
           tar -xzf "$dir/shellcheck.tar.gz" -C "$dir" --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
-          "$dir/actionlint" -shellcheck "$dir/shellcheck" -color
+          # These ShellCheck codes only suggest a tidier way to write the same
+          # thing, so they warn. Every other note, and any code not listed,
+          # still fails the job. Left out on purpose, because each can point at
+          # a check that never fails or at eval: SC2005, SC2160, SC2161,
+          # SC2175, SC2181, SC2212, SC2243, SC2244 and SC2293.
+          style='^shellcheck reported issue in this script: SC(1135|2000|2001|2002|2003|2004|2006|2007|2116|2126|2129|2143|2219|2233|2234|2235|2236|2237|2268|2321|2322|2323|2331|2335):style:'
+          "$dir/actionlint" -shellcheck "$dir/shellcheck" -color -ignore "$style"
+          "$dir/actionlint" -shellcheck "$dir/shellcheck" -format '{{range $}}::warning file={{.Filepath}},line={{.Line}},col={{.Column}}::{{.Message}}\n{{end}}' || [ "$?" -eq 1 ]

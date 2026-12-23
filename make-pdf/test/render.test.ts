@@ -416,6 +416,66 @@ describe("render (end-to-end)", () => {
     expect(result.html).toContain("<hr>");
     expect(result.html).toContain("After.");
   });
+
+  test("leading `---` horizontal rule keeps Chapter 1 instead of dropping it as frontmatter", () => {
+    const withBlank = render({
+      markdown: `---\n\n# Chapter One\n\nFirst body.\n\n---\n\n# Chapter Two\n\nSecond body.\n`,
+    });
+    expect(withBlank.html).toContain("Chapter One");
+    expect(withBlank.html).toContain("First body.");
+    expect(withBlank.html).toContain("Chapter Two");
+    expect(withBlank.meta.title).toBe("Chapter One");
+
+    const directHeading = render({
+      markdown: `---\n# Chapter One\n\nFirst body.\n---\n# Chapter Two\n`,
+    });
+    expect(directHeading.html).toContain("Chapter One");
+    expect(directHeading.html).toContain("First body.");
+    expect(directHeading.meta.title).toBe("Chapter One");
+
+    const directProse = render({
+      markdown: `---\nOpening line.\n---\n\n# Chapter Two\n`,
+    });
+    expect(directProse.html).toContain("Opening line.");
+    expect(directProse.html).toContain("Chapter Two");
+
+    const colonThenProse = render({
+      markdown: `---\nNote: opening remark\n\nBody paragraph.\n---\n\n# Chapter Two\n`,
+    });
+    expect(colonThenProse.html).toContain("Body paragraph.");
+    expect(colonThenProse.html).toContain("Chapter Two");
+  });
+
+  test("real YAML frontmatter (comments, nested keys, lists, and CRLF) is still stripped", () => {
+    const nested = render({
+      markdown: `---\n# metadata\nauthor:\n  name: Ada\ntags:\n- design\n- pdf\ntitle: Real Doc\n---\n\n# Real Heading\n\nBody.\n`,
+    });
+    expect(nested.html).not.toContain("name: Ada");
+    expect(nested.html).not.toContain("title: Real Doc");
+    expect(nested.meta.title).toBe("Real Heading");
+
+    const crlf = render({
+      markdown: `---\r\ntitle: CRLF Doc\r\nmy-tag: v1\r\n---\r\n\r\n# CRLF Heading\r\n\r\nBody.\r\n`,
+    });
+    expect(crlf.html).not.toContain("my-tag: v1");
+    expect(crlf.meta.title).toBe("CRLF Heading");
+
+    const quotedKeys = render({
+      markdown: `---\n"title": Quoted Doc\n'subtitle': Single Quoted\nauthor: Ada\n---\n\n# Quoted Heading\n\nBody.\n`,
+    });
+    expect(quotedKeys.html).not.toContain("Quoted Doc");
+    expect(quotedKeys.html).not.toContain("Single Quoted");
+    expect(quotedKeys.html).not.toContain("author: Ada");
+    expect(quotedKeys.meta.title).toBe("Quoted Heading");
+
+    const spacedAndUnicodeKeys = render({
+      markdown: `---\ntitle: Obsidian Note\ndate created: 2026-01-02\n著者: Ada\n---\n\n# Obsidian Heading\n\nBody.\n`,
+    });
+    expect(spacedAndUnicodeKeys.html).not.toContain("date created");
+    expect(spacedAndUnicodeKeys.html).not.toContain("2026-01-02");
+    expect(spacedAndUnicodeKeys.html).not.toContain("Obsidian Note");
+    expect(spacedAndUnicodeKeys.meta.title).toBe("Obsidian Heading");
+  });
 });
 
 // ─── attribute injection ──────────────────────────────────────────────

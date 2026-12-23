@@ -167,6 +167,7 @@ CRITICAL RULES:
       evidence_quality: judgeResult.evidence_quality,
       detected_bugs: judgeResult.detected,
       missed_bugs: judgeResult.missed,
+      judge_model: resolveEvalModel('judge'),
     } as any);
 
     // Diagnostic dump on failure (decision 1C)

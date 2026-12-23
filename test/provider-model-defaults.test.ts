@@ -26,6 +26,7 @@ describe('provider default exec policies', () => {
     expect(geminiExecArgs({ ...common, model: 'gemini-test' })).toEqual([
       '-p', 'Reply OK', '--output-format', 'stream-json', '--yolo', '--model', 'gemini-test',
     ]);
+    expect(geminiExecArgs(common).slice(-2)).toEqual(['--model', 'gemini-4-neon']);
   });
 
   test('preserves default provider environments', () => {

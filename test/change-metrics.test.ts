@@ -3,7 +3,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchKey } from '../lib/approval-record';
-import { slugFromEnvironment } from '../lib/bin-context';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { EXIT } from '../lib/headless-artifacts';
 import {
@@ -13,7 +12,6 @@ import {
   formatChangeMetricsLine,
   type RawAttemptInput,
 } from '../lib/change-metrics';
-import { recordShadowConvergenceTelemetry, type ShadowBranchLedger, type ShadowBranchSummary } from '../lib/review-convergence-shadow';
 import { spawnSync } from '../lib/spawn-sync';
 
 const CLI = path.resolve(import.meta.dir, '..', 'bin', 'gstack-review-continuity');
@@ -81,26 +79,6 @@ function runCli(args: string[], cwd: string, env: Record<string, string | undefi
     encoding: 'utf8',
     timeout: 15_000,
   });
-}
-
-function snapshotTree(root: string): string[] {
-  const out: string[] = [];
-  const walk = (dir: string) => {
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      const abs = path.join(dir, ent.name);
-      const rel = path.relative(root, abs).replace(/\\/g, '/');
-      if (ent.isDirectory()) {
-        out.push(`d:${rel}`);
-        walk(abs);
-      } else if (ent.isSymbolicLink()) {
-        out.push(`l:${rel}`);
-      } else {
-        out.push(`f:${rel}:${fs.statSync(abs).size}`);
-      }
-    }
-  };
-  if (fs.existsSync(root)) walk(root);
-  return out;
 }
 
 function baseAttempt(overrides: Partial<RawAttemptInput> = {}): RawAttemptInput {
@@ -233,67 +211,6 @@ describe('change-metrics: Rule 1 exact canonicalRepoIdentity and cross-host isol
 });
 
 describe('change-metrics: Rule 2 observational non-monotonic shadow reads', () => {
-  test('reads real recordShadowConvergenceTelemetry output read-only without mutating state root', () => {
-    const state = mkTmp('gstack-cm-r2-real-');
-    const repoDir = makeGitRepo('https://github.com/acme/widget.git');
-    const env = makeEnv(state, { GSTACK_OBJECTIVE_COST_USD: '4.50' });
-    const slug = slugFromEnvironment(state, repoDir, { scope: 'repository', env });
-    expect(slug).toBe('acme-widget');
-
-    const head = 'a'.repeat(40);
-    const tree = 'b'.repeat(40);
-    const summary: ShadowBranchSummary = {
-      branch: 'feat/real-shadow',
-      slug,
-      file: path.join(state, 'projects', slug, 'branch-review-rounds', 'feat-real-shadow.jsonl'),
-      review_log: path.join(state, 'projects', slug, 'feat-real-shadow-reviews.jsonl'),
-      revision: { head, tree, wtree: tree, dirty: false, branch: 'feat/real-shadow', slug },
-      rounds: 3,
-      full: 3,
-      cap: 2,
-      records: [],
-      stops: [],
-      unresolved_blockers: [],
-      unconsumed_starts: [],
-    };
-    const ledger: ShadowBranchLedger = {
-      branch: 'feat/real-shadow',
-      slug,
-      rounds: [],
-      stops: [],
-    };
-    const written = recordShadowConvergenceTelemetry(repoDir, env, {
-      summary,
-      ledger,
-      eventKind: 'pass',
-      nextStep: 'full',
-      standingAllowed: true,
-      standingMode: 'normal',
-      prNumber: 77,
-      nowMs: Date.parse('2026-12-01T10:30:00.000Z'),
-    });
-    expect(written).not.toBeNull();
-
-    const beforeTree = snapshotTree(state);
-    const res = computeChangeMetrics([
-      baseAttempt({
-        pr_number: 77,
-        branch: 'feat/real-shadow',
-        review_rounds: null,
-        cost_usd: null,
-      }),
-    ], { cwd: repoDir, env, nowMs: NOW_MS });
-    const afterTree = snapshotTree(state);
-
-    expect(afterTree).toEqual(beforeTree);
-    expect(res.ok).toBe(true);
-    if (res.ok) {
-      expect(res.report.objectives[0]!.review_rounds).toBeNull();
-      expect(res.report.objectives[0]!.cost_usd).toBeNull();
-      expect(res.report.objectives[0]!.shadow_rows_read).toBe(1);
-    }
-  });
-
   test('survives non-monotonic, stale, duplicate, rotated, and corrupt fail-open shadow rows with PR-level dedup', () => {
     const state = mkTmp('gstack-cm-r2-nonmono-');
     const bucket = seedBucketIdentity(state, 'acme-widget', REPO);

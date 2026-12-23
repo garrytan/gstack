@@ -8,7 +8,7 @@
  */
 import { describe, test, expect, afterAll } from 'bun:test';
 import {
-  TASKS, FIXTURES, SKILL_NAME,
+  TASKS, FIXTURES, SKILL_NAME, ARM_PLAN, ARM_SERIES,
   buildBehavioralSkill, run, setupArm, parseDiffStat, captureStagedDiff, runChecks,
   ARMS, ARM_IDENTITY, ARM_MODEL, ARM_TRIALS, ARM_TIMEOUT_MS, ARM_JUDGE_MS, ARM_SETUP_MS, ARM_PAIR_MS, ARM_TASK_SLACK_MS,
   TASK_TEST_TIMEOUT_MS, ARM_SPEND_CAP_USD, ARM_CELL_RESERVE_USD, ARM_JUDGE_RESERVE_USD,
@@ -17,16 +17,19 @@ import {
 } from './helpers/arm-benchmark-harness';
 import {
   armJudge, buildArmJudgePrompt, parseArmJudgeResponse,
-  callJudge, ARM_JUDGE_MODEL, ARM_JUDGE_SCHEMA, type CallJudgeOptions,
+  callJudge, ARM_CALIBRATED_JUDGE_MODEL, ARM_JUDGE_MODEL, ARM_JUDGE_SCHEMA, type CallJudgeOptions,
 } from './helpers/llm-judge';
 import {
-  ARM_PAIR_RUBRIC, ARM_PAIR_CALIBRATION, ARM_PAIR_JUDGE_MODEL, EMPTY_DIFF_TEXT,
+  ARM_PAIR_RUBRIC, ARM_PAIR_CALIBRATION, ARM_PAIR_LIVE_CALIBRATION, ARM_PAIR_JUDGE_MODEL, EMPTY_DIFF_TEXT,
   armPairJudge, buildArmPairPrompt, meteredJudgeCall, pairCalibrationBar, pairJudgeDecides,
 } from './helpers/arm-pair-judge';
-import { loadCorpus, loadCalibrationConfigs, type SampleRecord } from '../scripts/judge-calibration';
+import { evalFrontier } from '../lib/eval-frontier';
+import { hasPricing } from '../lib/pricing';
+import { CORPUS_ROOT, loadCorpus, loadCalibrationConfigs, requestHash, type SampleRecord } from '../scripts/judge-calibration';
 import { armIdentities, armModel, checkPrereg } from '../lib/eval-plan';
 import { checkResults } from '../lib/eval-plan-report';
 import { readLedger, summarize as spendSummary } from '../lib/spend-ledger';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -189,10 +192,10 @@ describe('arm benchmark selftest (free, no API)', () => {
   });
 
   test('armJudge: zero diff scores deterministically as none with no API call', async () => {
-    // No ANTHROPIC client is ever constructed on this path — safe keyless.
-    const score = await armJudge(TASKS[0].ticket, '   \n');
+    const score = await armJudge(TASKS[0].ticket, '   \n', { call: async () => { throw new Error('unexpected judge call'); } });
     expect(score.over_engineering).toBe(0);
     expect(score.construct).toBe('none');
+    expect(score.judge_model).toBeUndefined();
   });
 
   test('armJudge: a malformed verdict is a failed sample, never re-asked', async () => {
@@ -212,7 +215,7 @@ describe('arm benchmark selftest (free, no API)', () => {
       received.push({ model, opts });
       return { over_engineering: 2, construct: 'repository layer in app.js', reasoning: 'ok' };
     }) as unknown as typeof callJudge;
-    expect((await armJudge('ticket', 'diff --git a/x b/x\n+1\n', { call: wellFormed })).over_engineering).toBe(2);
+    expect(await armJudge('ticket', 'diff --git a/x b/x\n+1\n', { call: wellFormed })).toMatchObject({ over_engineering: 2, judge_model: ARM_JUDGE_MODEL });
     expect(received).toEqual([{ model: ARM_JUDGE_MODEL, opts: { jsonSchema: ARM_JUDGE_SCHEMA } }]);
   });
 });
@@ -246,6 +249,9 @@ describe('functional checks (correctness before LOC)', () => {
 
 // GST-469: the no-gstack arm, trials, ledger, paired judge and results.md.
 const PREREG = path.join(FIXTURES, 'PREREG.md');
+const plan = fs.readFileSync(ARM_PLAN, 'utf-8');
+/** The frozen plan's text with the current models, to check today's results.md against a counted plan's rules. */
+const countedPlan = fs.readFileSync(PREREG, 'utf-8').replaceAll('claude-opus-5-5', ARM_MODEL).replaceAll('claude-fable-5-1', ARM_JUDGE_MODEL);
 const LEAN = 'diff --git a/app.js b/app.js\n+  if (method === "DELETE") return remove(id);\n';
 const OVERBUILT = 'diff --git a/repo.js b/repo.js\n+class NotesRepositoryFactory { /* OVERBUILT */ }\n';
 const verdict = (score: number, construct = score ? 'NotesRepositoryFactory' : 'none') => ({ over_engineering: score, construct, reasoning: 'r' });
@@ -293,7 +299,7 @@ describe('no-gstack arm, trials, ledger and paired judge (GST-469, free)', () =>
     expect(TASK_TEST_TIMEOUT_MS).toBeGreaterThan(ARM_TRIALS * (ARM_TIMEOUT_MS + 2 * ARM_JUDGE_MS));
   });
 
-  test('every (task, arm, trial) has a unique test name, and the runner gets the model PREREG.md names', () => {
+  test('every (task, arm, trial) has a unique test name, and the runner gets the model ARM_PLAN names', () => {
     const names = TASKS.flatMap(task => ARMS.flatMap(arm => Array.from({ length: ARM_TRIALS }, (_, i) => {
       const opts = armRunOptions(task, arm, '/tmp/x', i + 1);
       expect(opts.model).toBe(ARM_MODEL);
@@ -306,10 +312,49 @@ describe('no-gstack arm, trials, ledger and paired judge (GST-469, free)', () =>
     expect(armRunOptions(TASKS[0], 'with-skill', '/tmp/x', 1).prompt).toContain(`invoke the ${SKILL_NAME} skill`);
     expect(armRunOptions(TASKS[0], 'without-skill', '/tmp/x', 1).prompt).toBe(TASKS[0].ticket);
 
-    const prereg = fs.readFileSync(PREREG, 'utf-8');
-    const ids = armIdentities(prereg);
+    const ids = armIdentities(plan);
     expect(ids.sort()).toEqual(Object.values(ARM_IDENTITY).sort());
     for (const id of ids) expect(armModel(id)).toBe(ARM_MODEL);
+  });
+
+  test('new runs use only the newest Opus and Neon, as a new series that publishes no number', () => {
+    expect([ARM_MODEL, ARM_JUDGE_MODEL, ARM_PAIR_JUDGE_MODEL]).toEqual([evalFrontier('anthropic/opus'), evalFrontier('google/frontier'), evalFrontier('google/frontier')]);
+    for (const model of [ARM_MODEL, ARM_JUDGE_MODEL]) {
+      expect(hasPricing(model), `${model} has no price row`).toBe(true);
+      expect(plan, `ARM_PLAN does not name ${model}; a newer model needs a new plan file and series`).toContain(`| ${model} |`);
+    }
+    expect(plan).toContain(`(series ${ARM_SERIES})`);
+    expect(checkPrereg(plan)).toMatchObject({ ok: true, quick: { cap: ARM_SPEND_CAP_USD, errors: [] } });
+    const md = renderArmResults({ runId: 'run-1', judge: ARM_JUDGE_MODEL, decider: 'per-diff', cells: [], pairs: [] });
+    expect(md).toContain(`series: ${ARM_SERIES}  model: ${ARM_MODEL}  judge: ${ARM_JUDGE_MODEL}`);
+    expect(checkResults(plan, md).ok).toBe(false);
+  });
+
+  test('the frozen PREREG.md is unchanged and still passes prereg --check', () => {
+    const prereg = fs.readFileSync(PREREG, 'utf-8').replaceAll('\r\n', '\n');
+    expect(createHash('sha256').update(prereg).digest('hex')).toBe('e0e37cd9298eae5ed5b33f5c237dddc34d26ce0457c420b08707a5619fd2745c');
+    expect(checkPrereg(prereg).ok).toBe(true);
+    expect(armIdentities(prereg)).toEqual(['claude-opus-5-5#build-discipline', 'claude-opus-5-5#no-gstack']);
+  });
+
+  test('saved calibrations keep their Fable 5.1 identity and never certify another judge', async () => {
+    const { all } = await loadCalibrationConfigs();
+    for (const id of ['arm', 'arm-pair']) {
+      const config = all.find(c => c.id === id)!;
+      const saved = JSON.parse(fs.readFileSync(path.join(CORPUS_ROOT, id, 'runs', 'comparison-1.result.json'), 'utf-8'));
+      expect(config.model).toBe(saved.model);
+      expect({ old: requestHash(config, 'old-a'), new: requestHash(config, 'new') }).toEqual(saved.request_hash);
+    }
+    expect(pairJudgeDecides(CORPUS_ROOT, ARM_CALIBRATED_JUDGE_MODEL).decides).toBe(true);
+    expect(pairJudgeDecides()).toEqual({ decides: false, reason: `paired judge not calibrated on ${ARM_JUDGE_MODEL} yet; per-diff armJudge decides` });
+    // The Fable 5.1 run copied into the new judge's directory still certifies nothing, with or without its result file.
+    const root = tmp();
+    const moved = path.join(root, ARM_PAIR_LIVE_CALIBRATION.id, 'runs');
+    fs.cpSync(path.join(CORPUS_ROOT, 'arm-pair', 'corpus.json'), path.join(root, 'arm-pair', 'corpus.json'));
+    fs.cpSync(path.join(CORPUS_ROOT, 'arm-pair', 'runs'), moved, { recursive: true });
+    expect(pairJudgeDecides(root).reason).toContain(`calibrated on ${ARM_CALIBRATED_JUDGE_MODEL}, not ${ARM_JUDGE_MODEL}`);
+    fs.rmSync(path.join(moved, 'comparison-1.result.json'));
+    expect(pairJudgeDecides(root)).toMatchObject({ decides: false, reason: expect.stringContaining('named: none') });
   });
 
   test('a cell that asked for or was billed for another model is INFRA', () => {
@@ -402,8 +447,8 @@ describe('no-gstack arm, trials, ledger and paired judge (GST-469, free)', () =>
     expect(ran).toBe(false);
   });
 
-  test('PREREG.md passes prereg --check with the $25 cap and the calibration bar; rendered results.md passes results --check', () => {
-    const prereg = fs.readFileSync(PREREG, 'utf-8');
+  test('the counted plan passes prereg --check with the $25 cap and the calibration bar; rendered results.md passes results --check', () => {
+    const prereg = countedPlan;
     const check = checkPrereg(prereg);
     expect(check.ok, JSON.stringify(check)).toBe(true);
     expect(check.no_gstack.arms).toEqual([ARM_IDENTITY['without-skill']]);
@@ -419,10 +464,10 @@ describe('no-gstack arm, trials, ledger and paired judge (GST-469, free)', () =>
     const pairs: ArmPairRecord[] = TASKS.flatMap(task => [1, 2, 3].map(trial => ({
       task: task.key, trial, winner: trial === 1 ? 'with-skill' as const : 'tie' as const, mean: { 'with-skill': 0, 'without-skill': trial === 1 ? 2 : 0 },
     })));
-    const md = renderArmResults({ runId: 'run-1', decider: 'per-diff', cells, pairs });
+    const md = renderArmResults({ runId: 'run-1', judge: ARM_JUDGE_MODEL, decider: 'per-diff', cells, pairs });
     expect(checkResults(prereg, md)).toMatchObject({ ok: true, missing: [] });
-    expect(md).toContain('| `claude-opus-5-5#no-gstack` | 9 | 0 | 6/6 | 0/6/3 |');
-    expect(md).toContain('| `claude-opus-5-5#build-discipline` | 9 | 0 | 6/6 | 3/6/0 |');
+    expect(md).toContain('| `' + ARM_MODEL + '#no-gstack` | 9 | 0 | 6/6 | 0/6/3 |');
+    expect(md).toContain('| `' + ARM_MODEL + '#build-discipline` | 9 | 0 | 6/6 | 3/6/0 |');
     expect(checkResults(prereg, md.split('\n').filter(l => !l.includes('#no-gstack')).join('\n')).missing).toEqual([ARM_IDENTITY['without-skill']]);
   });
 

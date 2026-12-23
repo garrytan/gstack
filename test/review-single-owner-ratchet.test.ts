@@ -112,7 +112,6 @@ describe('single-owner review policy helper ratchet', () => {
     const rawReopenedFieldAllowlist = new Set([
       'lib/review-finding-state.ts',
       'lib/headless-artifacts.ts',
-      'lib/review-convergence.ts',
       'lib/review-convergence-types.ts',
       'lib/review-convergence-log.ts',
       'lib/review-clean-row-dedupe.ts',
@@ -298,18 +297,17 @@ describe('single-owner review policy helper ratchet', () => {
       unresolved_blockers: [] as string[],
       reason: 'convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)',
     };
-    const capStop = {
+    const stateStop = {
       source: 'cap-refusal',
       head: headA,
       tree: treeA,
       at: '2026-12-20T10:00:00Z',
       unresolved_blockers: [] as string[],
-      reason: 'PR_ROUND_CAP: branch reached the 2-round review cap (2/2)',
+      reason: 'persisted convergence rollback/corrupt state (persisted_state_corrupt_json)',
     };
     // Spend-cap / churning stops are preserved machine-local stops and never superseded by clean records
     expect(isPreservedMachineLocalStopReason(costStop.reason)).toBe(true);
     expect(isSupersededCapRefusal(costStop, revA, {
-      rounds: 1, cap: 2,
       records: [{ source: 'dispatch', head: headA, tree: treeA, started_at: '2026-12-20T10:05:00Z', status: 'clean' }],
     })).toBe(false);
     // Standalone review-log voice rows, voices_only rows, and non-matching/non-ancestor heads cannot supersede stops
@@ -318,12 +316,8 @@ describe('single-owner review policy helper ratchet', () => {
       { source: 'dispatch', voices_only: true as const, head: headA, tree: treeA, started_at: '2026-12-20T10:05:00Z', status: 'clean' },
       { source: 'dispatch', head: headB, tree: treeB, started_at: '2026-12-20T10:05:00Z', status: 'clean' },
     ]) {
-      expect(isSupersededCapRefusal(capStop, revA, { rounds: 2, cap: 2, records: [badRec] })).toBe(false);
+      expect(isSupersededCapRefusal(stateStop, revA, { records: [badRec] })).toBe(false);
     }
-    // Live convergence bridge keeps strict same-head/same-tree guard intact
-    const bridgeSrc = read('lib/review-convergence-bridge.ts');
-    expect(bridgeSrc).toContain('unfixed_blockers_on_reviewed_head');
-    expect(bridgeSrc).toContain('summary.revision.tree === derived.input.current_tree_sha');
   });
 
   test('cross-consumer behavioral parity matrix agrees across all finding consumers and separates visibility from blocking', () => {
@@ -392,6 +386,10 @@ describe('single-owner review policy helper ratchet', () => {
         expect(loop.blocking_found, tc.label + ': stopReviewLoop.blocking_found').toBe(tc.expectLoopBlocks ? 1 : 0);
       }
     }
+  });
+
+  test('the modules that stopped reviews by round count stay deleted', () => {
+    for (const file of ['lib/review-convergence.ts', 'lib/review-convergence-shadow.ts', 'lib/spec-review-cap.ts']) expect(fs.existsSync(path.join(ROOT, file)), file).toBe(false);
   });
 
   test('consolidated single-owner module stays compact within size headroom', () => {

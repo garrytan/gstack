@@ -10,7 +10,7 @@ a later `NEXT: scoped` or `NEXT: voices` plan. A `NEXT: done` plan after a clean
 - **Say it ran.** Once the outside voice has run, every later plan passes `--adversarial-ran`.
 - **After `NEXT: voices`,** rerun Step 9's repeat decision with `--adversarial-ran` (a queued blocking finding as `--blocking-open`) and follow its `NEXT:`. After `NEXT: voices` whose reason says `before the loop is done`, Finish the adversarial phase applies its decisions as after `NEXT: done`: queued fixes take decision 2.
 
-Before repeating review for a citation-only correction in a human guide after one verified factual voice and zero Step 9 passes, follow `docs/review-policy.md#citation-correction`. Pass the original `--citation-ledger` as proof. Only `CITATION_REVIEW:` authorizes the final factual read instead of the ordinary repeat. Keep both ledgers; require explicit resolution on the corrected tree. Missing proof or new claims: stop. Never invent a Step 9 row or dispatch a third round.
+Before repeating review for a citation-only correction in a human guide after one verified factual voice and zero Step 9 passes, follow `docs/review-policy.md#citation-correction`. Pass the original `--citation-ledger` as proof. Only `CITATION_REVIEW:` authorizes the final factual read instead of the ordinary repeat. Keep both ledgers; require explicit resolution on the corrected tree. Missing proof or new claims: stop. Never invent a Step 9 row.
 
 ## Step 11: Outside voice
 
@@ -182,11 +182,9 @@ REVIEW_START. Keep scoped approvals. Apply these decisions in order before leavi
    Under `review_scope frozen`, scope the queue first as Step 9.4 item 0 does; when
    nothing is `scope: fix`, run item 3.5 (defer and render) and take decision 3.
    Otherwise, delegate continuation to `gstack-review-plan` and `gstack-review-dispatch`:
-   productive convergence never stops on round count; on `NEXT: stop` (churn, regression,
-   budget ceiling, or explicit `fixed2` opt-out), STOP for Captain/human disposition instead of
-   scheduling another Step 9 pass. When continuation is authorized, insert Steps 9, 10 and 11
+   on `NEXT: stop`, STOP for Captain/human disposition; otherwise insert Steps 9, 10 and 11
    before the pending Step 11.5; Step 11 repeats only what its plan dispatches. Returning here or handing off never
-   resets prior review history, cumulative cost/budget, or Step 9's convergence/cap gate.
+   resets prior review history or cumulative cost/budget.
 3. **No queued fixes, or nothing dispatched:** Finish the memory updates below,
    then continue to Step 11.5. Never jump directly to release preparation.
 
