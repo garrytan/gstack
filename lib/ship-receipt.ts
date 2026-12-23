@@ -303,7 +303,7 @@ export function placeReceipt(body: string, receipt: ShipReceipt): string {
   const ex = extractReceipt(body), prior = ex.receipt, receiptLab = isLabOriginatedRecord(receipt);
   const runs = receiptRuns(body).filter(r => {
     if (isLabOriginatedRecord(r) !== receiptLab) return true;
-    if (r.status && !receipt.carry && receipt.run !== undefined && sameRun(r.run, receipt.run)) return false;
+    if (r.status && !receipt.carry && receipt.run !== undefined && sameRun(r.run, receipt.run)) return receipt.schema_version === 2 && !!r.review_loop?.blocking_found;
     return !(!r.mark && !r.status && !r.carry_kind && !r.carried_from && !receipt.carry && receipt.run !== undefined && r.head === receipt.head && sameRun(r.run, receipt.run));
   });
   if (prior && prior.schema_version !== 2 && typeof prior.head === 'string' && !sameRunRetry(prior, receipt)) runs.push(receiptRun(prior));

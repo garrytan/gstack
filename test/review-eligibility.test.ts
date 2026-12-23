@@ -8,7 +8,7 @@ import { branchRoundsPath, readBranchRoundSummary, recordBranchStop, reviewRecor
 import { checkReviewSummary, evaluateReviewRun, releaseReviewProblem, saveFinishReviewContext } from '../lib/review-eligibility';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { CHECK_IDS } from '../lib/pregate';
-import { bindReceipt, extractReceipt, orderReceipt, receiptRuns, renderReceiptBlock, validateReceipt } from '../lib/ship-receipt';
+import { bindReceipt, extractReceipt, orderReceipt, placeReceipt, receiptRuns, renderReceiptBlock, validateReceipt } from '../lib/ship-receipt';
 import { changeRunRecord, runRecordPath } from '../lib/ship-run-record';
 import { abandonMarker, placeRunEntry, runStub, stopMarker } from '../lib/pr-review-history';
 import { ready, type QueueContext } from '../lib/ship-queue';
@@ -838,6 +838,15 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       unfinishedHere(f, p);
       for (let n = 0; n < 32; n++) fs.writeFileSync(p.body, placeRunEntry(p.text(), { head: f.head, run: `later-${n}`, status: 'started', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } }));
       unfinishedHere(f, p);
+      const clear = { head: f.head, run: 'first', status: 'started', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } }, found = { ...clear, ...one, run: 'second', review_loop: { ...clear.review_loop, blocking_found: 1 } };
+      const fence = (run: object) => `\n\`\`\`gstack-receipt-runs\n${JSON.stringify(run)}\n\`\`\`\n`;
+      fs.writeFileSync(p.body, body + fence(clear) + fence(found));
+      const torn = rewrite(f, p, ...undo);
+      expect([torn.status, torn.err.includes('part of the run history')], torn.err).toEqual([3, true]);
+      fresh();
+      expect(rewrite(f, p, '--run', 'second', ...undo).status).toBe(0);
+      const mine = extractReceipt(p.text()).receipt!;
+      expect(receiptRuns(placeReceipt(body + fence(found), { ...mine, run: 'second' }))).toEqual([found]);
       for (const raise of [
         (at: Fixture) => unfinished(at, '[CRITICAL] worker.ts:1 — Deletes the rows'),
         (at: Fixture) => at.ok('review-log', JSON.stringify({ skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0, commit: at.head.slice(0, 7), commit_full: at.head, timestamp: new Date().toISOString() })),
@@ -859,6 +868,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     test('a fix check that found something serious blocks a change that can be undone until a review finishes', () => {
       const f = fixture(), p = pipeline(f);
       log('review-fix-check', { ...pass, pass: 2, completed: false, converged: false, status: 'incomplete' })(f);
+      log('review-fix-check', { ...pass, pass: 2, completed: false, converged: false, status: 'issues_found', issues_found: 1, critical: 0, findings: [{ fingerprint: 'worker.ts:1:note', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }] })(f);
       expect(unreviewed(f, p, ...undo).status).toBe(0);
       const before = p.text();
       log('review-fix-check', { ...pass, pass: 2, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'worker.ts:1:fix-check', severity: 'CRITICAL', blocking: true, action: 'open' }] })(f);

@@ -1286,7 +1286,7 @@ const RECEIPT_RUNS_BLOCK_RE = /```gstack-receipt-runs[ \t]*\r?\n[\s\S]*?\r?\n```
 const LEGACY_TOP_RECEIPT_RE = /^(\s*```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$))(?:\s*```gstack-receipt-runs[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$))?/;
 
 /** Whether every runs line in a PR body reads back, so a damaged one cannot hide the stop it held. */
-const receiptRunsIntact = (body: string): boolean => {
+export const receiptRunsIntact = (body: string): boolean => {
   const source = receiptSource(body), block = RUNS_RE.exec(source);
   if ((block ? source.replace(block[0], () => '') : source).includes('```gstack-receipt-runs')) return false;
   return (block?.[1] ?? '').split('\n').filter(l => l.trim()).length === receiptRuns(body).length;
