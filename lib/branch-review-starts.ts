@@ -18,7 +18,7 @@ import { detectGitHost, parseRemoteUrl } from './git-host';
 import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import {
   classifyFindingState, classifyReviewLogRowStatus, DERIVED_FAILED_SYM, findingBlocks, findingId, isOpenFinding,
-  hasGateTag, isRank4Severity, resolveAuthoritativeRowFindings, RESOLVED_FINDINGS_SYM,
+  isRank4Severity, resolveAuthoritativeRowFindings, RESOLVED_FINDINGS_SYM,
   rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers,
   VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM,
 } from './review-finding-state';
@@ -33,7 +33,7 @@ import { isAttemptScopedStopReason, isHardPermanentStopLock, isMachineLocalRefus
 import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
-import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
+import { RUNS_RE, extractReceipt, receiptRun, receiptRuns, receiptSource, runId, sameRun, type ReceiptRun } from './ship-receipt';
 import { defaultBaseBranch, isOfflineEnv } from './default-base';
 import { resolveBase } from './gate-diff/git';
 import { atomicWriteSync } from './fs-atomic';
@@ -917,7 +917,6 @@ export interface ManifestReaderMeta {
 
 export interface ManifestStartMeta {
   round_id?: string; bound_head?: string; bound_tree?: string; read_only?: boolean; retired_zero_readers?: boolean;
-  convergence_mode?: boolean; convergence_round?: number; convergence_r4_approval?: string;
   out?: string; pass?: string; next?: string; ledger?: string; diff_base?: string;
   voices_only?: boolean; log_starts?: Record<string, unknown>;
   plan_lines?: string[];
@@ -993,13 +992,13 @@ export function isSelfDeadlockCapRefusal(
     && stop.unresolved_blockers.length === 0
     && (
       /^manifest .+ already finalized round .+ is at the \d+-round cap \(\d+\/\d+\)$/.test(stop.reason)
-      || /^PR_ROUND_CAP:/.test(stop.reason)
+      || /^(?:PR_ROUND_CAP|REVIEW_STOPPED):/.test(stop.reason)
     );
 }
 
 /**
  * True when a historical zero-blocker cap-refusal stop at (head, tree) is stale/superseded:
- * reconciled rounds are below cap, or a valid non-voice dispatch round was subsequently started
+ * its only reason was a round count, or a valid non-voice dispatch round was subsequently started
  * at the same (head, tree) with started_at > stop.at (for read-only verification passes, only
  * once completed). Never supersedes stops with blockers.
  */
@@ -1007,8 +1006,6 @@ export function isSupersededCapRefusal(
   stop: { source: string; head: string; tree: string; at: string; unresolved_blockers: readonly string[]; reason?: string; reversible_opt_out?: true; transient_refusal?: true },
   rev: { head: string; tree: string },
   state: {
-    rounds: number;
-    cap: number;
     records: readonly { source: string; voices_only?: true; read_only?: true; status?: string; completed_at?: string; head: string; tree: string; started_at: string; tool_channel?: 'stable' | 'lab' }[];
   },
   env: Env = process.env,
@@ -1018,7 +1015,7 @@ export function isSupersededCapRefusal(
   const isReversibleOrAttempt = isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason);
   if (!isReversibleOrAttempt && stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
   if (stop.head !== rev.head || stop.tree !== rev.tree) return false;
-  if (state.rounds < state.cap && !isMachineLocalRefusalReason(stop.reason)) return true;
+  if (!isMachineLocalRefusalReason(stop.reason)) return true;
   const stopMs = Date.parse(stop.at);
   if (!Number.isFinite(stopMs)) return false;
   return state.records.some(r => {
@@ -1177,13 +1174,9 @@ export function matchesOriginalInterruptedManifest(
   cwd: string,
   manifestPath: string,
   meta: ManifestStartMeta,
-  rounds: number,
-  cap: number,
   unconsumedStarts: readonly UnconsumedReviewStart[],
-  opts: { admittedVoiceOut?: string; convergenceAllowed?: boolean; admittedInProgress?: boolean } = {},
 ): boolean {
-  const admittedVoice = Boolean(meta.voices_only && opts.admittedVoiceOut && meta.out && matchesAdmittedOut(meta.out, opts.admittedVoiceOut));
-  if (unconsumedStarts.length === 0 || (!opts.convergenceAllowed && ((admittedVoice || opts.admittedInProgress) ? rounds > cap : rounds >= cap))) return false;
+  if (unconsumedStarts.length === 0) return false;
   if (!meta.out || canonicalPath(meta.out) !== canonicalPath(path.dirname(manifestPath))) return false;
   if (!meta.diff_base) return false;
   const commitOk = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${meta.diff_base}^{commit}`], { cwd, encoding: 'utf8', timeout: 15_000 }).status === 0;
@@ -1212,52 +1205,43 @@ export interface EvidenceFormatInput {
   invalidated_by_tree_change: boolean;
 }
 
-export function formatEvidenceLine(ev: EvidenceFormatInput, cap: number): string {
+export function formatEvidenceLine(ev: EvidenceFormatInput): string {
   const status = ev.valid ? 'valid' : ev.invalidated_by_tree_change ? 'invalidated' : 'none';
-  return `REVIEW_EVIDENCE: ${status} head=${ev.head} tree=${ev.tree} wtree=${ev.wtree} dirty=${ev.dirty} reviewed_head=${ev.reviewed_head ?? 'none'} reviewed_tree=${ev.reviewed_tree ?? 'none'} rounds=${ev.round_count}/${cap} (${ev.reason})`;
+  return `REVIEW_EVIDENCE: ${status} head=${ev.head} tree=${ev.tree} wtree=${ev.wtree} dirty=${ev.dirty} reviewed_head=${ev.reviewed_head ?? 'none'} reviewed_tree=${ev.reviewed_tree ?? 'none'} rounds=${ev.round_count} (${ev.reason})`;
 }
 
 export function formatCapEscalationLines(params: {
-  branch: string; rounds: number; cap: number;
+  branch: string; rounds: number;
   head: string; tree: string; wtree: string; dirty: boolean;
-  evidenceValid: boolean; roundBrief: string; evidenceLine: string;
-  preserved: string; unresolvedBlockers: readonly string[]; extraReason?: string;
-  readOnlyAuthEligible?: boolean;
+  roundBrief: string; evidenceLine: string;
+  preserved: string; unresolvedBlockers: readonly string[]; reason: string;
 }): string[] {
   const blockers = params.unresolvedBlockers.length ? params.unresolvedBlockers.join(', ') : 'none';
-  const reason = params.extraReason ?? (params.evidenceValid
-    ? `branch ${params.branch} already spent ${params.rounds}/${params.cap} review rounds and holds valid clean evidence on exact HEAD ${params.head.slice(0, 12)} tree ${params.tree.slice(0, 12)}; refusing a third automated review round`
-    : `branch ${params.branch} reached the ${params.cap}-round review cap (${params.rounds}/${params.cap}) at head ${params.head.slice(0, 12)} tree ${params.tree.slice(0, 12)}; refusing further automated review dispatch until human disposition`);
   const ruleHint = params.unresolvedBlockers.length
     ? `gstack-approvals rule --finding ${params.unresolvedBlockers[0]} --head ${params.head} --reason '<why it ships as a note>' --words '<owner exact words>' --by '<owner>' (or gstack-approvals gate for a gate finding) | `
     : '';
-  const readOnlyHint = params.readOnlyAuthEligible && !params.dirty && /^[0-9a-f]{40}$/i.test(params.head)
-    ? `gstack-approvals add --ask "Authorize one read-only final verification review at ${params.head}" --scope "read_only_review ${params.head}" --words '<owner exact words>' --by '<owner>' --outcome approved (one non-mutating read-only full review of this exact HEAD; no fix round) | `
-    : '';
   return [
-    `PR_ROUND_CAP: branch=${params.branch} rounds=${params.rounds}/${params.cap} head=${params.head} tree=${params.tree} wtree=${params.wtree} dirty=${params.dirty} (${reason})`,
-    `STOP_RECORD: branch=${params.branch} head=${params.head} tree=${params.tree} rounds=${params.rounds} cap=${params.cap} reason=PR_ROUND_CAP`,
+    `REVIEW_STOPPED: branch=${params.branch} rounds=${params.rounds} head=${params.head} tree=${params.tree} wtree=${params.wtree} dirty=${params.dirty} (${params.reason})`,
+    `STOP_RECORD: branch=${params.branch} head=${params.head} tree=${params.tree} rounds=${params.rounds} reason=REVIEW_STOPPED`,
     `PRIOR_ROUNDS: ${params.roundBrief}`,
     params.evidenceLine,
     `PRESERVED_EVIDENCE: ${params.preserved}`,
     `UNRESOLVED_BLOCKERS: ${blockers}`,
-    `HUMAN_DISPOSITION_REQUIRED: ${ruleHint}${readOnlyHint}park branch for human review (crew/docs/troubleshooting.md#pr-round-cap)`,
+    `HUMAN_DISPOSITION_REQUIRED: ${ruleHint}park branch for human review (crew/docs/troubleshooting.md#review-stopped)`,
   ];
 }
 
 export function formatBranchPreflightLines(p: {
-  branch: string; rounds: number; cap: number; full: number; scoped: number;
+  branch: string; rounds: number; full: number; scoped: number;
   runs: number; heads: number; unconsumedCount: number;
   evidenceLine: string; ambiguousLines: string[];
 }): string[] {
   if (p.rounds === 0 && p.unconsumedCount === 0) return [];
   const route = p.unconsumedCount > 0
-    ? `blocked (branch ${p.branch} has ${p.unconsumedCount} unconsumed unmatched review start(s); verified rounds=${p.rounds}/${p.cap}; refusing to assume zero prior dispatch until reconciled)`
-    : p.rounds >= p.cap
-      ? `capped (branch ${p.branch} already spent ${p.rounds}/${p.cap} review rounds pre-PR; further automated review dispatch is blocked until human disposition)`
-      : `final (branch ${p.branch} already spent ${p.rounds}/${p.cap} review round pre-PR; 1 full review round remains)`;
+    ? `blocked (branch ${p.branch} has ${p.unconsumedCount} unconsumed unmatched review start(s); verified rounds=${p.rounds}; refusing to assume zero prior dispatch until reconciled)`
+    : `open (branch ${p.branch} had ${p.rounds} review rounds pre-PR; review again after a fix)`;
   const lines = [
-    `PR_REVIEW_HISTORY: pr=none branch=${p.branch} rounds=${p.rounds} cap=${p.cap} full=${p.full} scoped=${p.scoped} fix_checks=0 rechecks=0 runs=${p.runs} stubs=0 heads=${p.heads} source=branch-ledger`,
+    `PR_REVIEW_HISTORY: pr=none branch=${p.branch} rounds=${p.rounds} full=${p.full} scoped=${p.scoped} fix_checks=0 rechecks=0 runs=${p.runs} stubs=0 heads=${p.heads} source=branch-ledger`,
     `PR_REVIEW_FLAGS: --prior-rounds ${p.rounds} --prior-full ${p.full}`,
     `PR_REVIEW_ROUTE: ${route}`,
     p.evidenceLine,
@@ -1269,7 +1253,7 @@ export function formatBranchPreflightLines(p: {
 }
 
 export function formatAmbiguousStartLines(params: {
-  branch: string; rounds: number; cap: number;
+  branch: string; rounds: number;
   head: string; tree: string; wtree: string; dirty: boolean;
   starts: readonly UnconsumedReviewStart[];
   roundBrief: string; evidenceLine: string; preserved: string; blockers: string;
@@ -1279,26 +1263,29 @@ export function formatAmbiguousStartLines(params: {
     .map(s => `${s.token}[skill=${s.skill},wtree=${s.wtree.slice(0, 12)},started_at=${s.started_at}]`)
     .join(' ');
   const reason = params.extraReason
-    ?? `branch ${params.branch} has ${params.starts.length} unconsumed unmatched review start(s) not bound to a recorded round (verified rounds=${params.rounds}/${params.cap}); refusing to assume zero prior dispatch or launch a new pass`;
-  const capHeader = params.rounds >= params.cap
-    ? [`PR_ROUND_CAP: branch=${params.branch} rounds=${params.rounds}/${params.cap} head=${params.head} tree=${params.tree} wtree=${params.wtree} dirty=${params.dirty} (cap reached alongside unconsumed unmatched review start(s))`]
-    : [];
+    ?? `branch ${params.branch} has ${params.starts.length} unconsumed unmatched review start(s) not bound to a recorded round (verified rounds=${params.rounds}); refusing to assume zero prior dispatch or launch a new pass`;
   return [
-    ...capHeader,
-    `AMBIGUOUS_REVIEW_START: branch=${params.branch} rounds=${params.rounds}/${params.cap} unconsumed_starts=${params.starts.length} head=${params.head} tree=${params.tree} wtree=${params.wtree} dirty=${params.dirty} (${reason})`,
-    `STOP_RECORD: branch=${params.branch} head=${params.head} tree=${params.tree} rounds=${params.rounds} cap=${params.cap} reason=${params.rounds >= params.cap ? 'PR_ROUND_CAP' : 'AMBIGUOUS_REVIEW_START'}`,
+    `AMBIGUOUS_REVIEW_START: branch=${params.branch} rounds=${params.rounds} unconsumed_starts=${params.starts.length} head=${params.head} tree=${params.tree} wtree=${params.wtree} dirty=${params.dirty} (${reason})`,
+    `STOP_RECORD: branch=${params.branch} head=${params.head} tree=${params.tree} rounds=${params.rounds} reason=AMBIGUOUS_REVIEW_START`,
     `UNCONSUMED_STARTS: ${startsBrief}`,
     `PRIOR_ROUNDS: ${params.roundBrief}`,
     params.evidenceLine,
     `PRESERVED_EVIDENCE: ${params.preserved}`,
     `UNRESOLVED_BLOCKERS: ${params.blockers}`,
-    'HUMAN_DISPOSITION_REQUIRED: resume the original interrupted pass with its matching pass-manifest.json and record its result via gstack-review-log --finish <token>, or park branch for human reconciliation (crew/docs/troubleshooting.md#pr-round-cap)',
+    'HUMAN_DISPOSITION_REQUIRED: resume the original interrupted pass with its matching pass-manifest.json and record its result via gstack-review-log --finish <token>, or park branch for human reconciliation (crew/docs/troubleshooting.md#review-stopped)',
   ];
 }
 
 const RECEIPT_BLOCK_RE = /```gstack-ship-receipt[ \t]*\r?\n([\s\S]*?)\r?\n```/;
 const RECEIPT_RUNS_BLOCK_RE = /```gstack-receipt-runs[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/g;
 const LEGACY_TOP_RECEIPT_RE = /^(\s*```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$))(?:\s*```gstack-receipt-runs[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$))?/;
+
+/** Whether every runs line in a PR body reads back, so a damaged one cannot hide the stop it held. */
+const receiptRunsIntact = (body: string): boolean => {
+  const source = receiptSource(body), block = RUNS_RE.exec(source);
+  if ((block ? source.replace(block[0], () => '') : source).includes('```gstack-receipt-runs')) return false;
+  return (block?.[1] ?? '').split('\n').filter(l => l.trim()).length === receiptRuns(body).length;
+};
 
 export function combineHostedPrBodies(bodies: readonly string[]): string {
   const nonEmpty = bodies.filter(b => typeof b === 'string' && b.trim().length > 0);
@@ -1352,6 +1339,7 @@ export interface DiscoveredHostedPrHistory {
   selfStubDeducted?: boolean;
   prNumber: number | null;
   prBody?: string;
+  runsIntact?: boolean;
   hasStopLock: boolean;
   hasHardStopLock?: boolean;
   hostedError?: string;
@@ -1458,7 +1446,7 @@ export function discoverOpenPrHistory(
     return existingHeads > 0;
   };
   const bodies: string[] = [];
-  let primaryPrNum: number | null = null;
+  let primaryPrNum: number | null = null, runsIntact = true;
   for (const e of entries) {
     let bodyText = e.body;
     if (bodyText === undefined) {
@@ -1472,6 +1460,7 @@ export function discoverOpenPrHistory(
         return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: entries[0]!.number, hasStopLock: false, hostedError: `malformed gh pr view ${e.number} JSON` };
       }
     }
+    runsIntact &&= receiptRunsIntact(bodyText);
     if (e.state === 'CLOSED' && bodyText.trim() && isHistoricalClosedBody(bodyText)) continue;
     if (primaryPrNum === null && (e.state === 'OPEN' || bodyText.trim().length > 0)) primaryPrNum = e.number;
     if (!bodyText.trim()) continue;
@@ -1479,7 +1468,7 @@ export function discoverOpenPrHistory(
   }
   const combinedBody = combineHostedPrBodies(bodies);
   const runs = receiptRuns(combinedBody).filter(r => isAuthoritativeForChannel(r, env));
-  const hasStopLock = runs.some(r => isReceiptStopPermanentWithLedger(r, opts.localStops, opts.localRecords));
+  const hasStopLock = runs.some(r => isReceiptStopPermanentWithLedger(r, opts.localStops));
   const hasHardStopLock = runs.some(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }));
   const isAnc = (a: string, d: string): boolean => {
     const al = a.toLowerCase(), dl = d.toLowerCase();
@@ -1499,6 +1488,7 @@ export function discoverOpenPrHistory(
     selfStubDeducted: ext.selfStubDeducted,
     prNumber: primaryPrNum,
     prBody: combinedBody || undefined,
+    runsIntact,
     hasStopLock,
     hasHardStopLock,
   };

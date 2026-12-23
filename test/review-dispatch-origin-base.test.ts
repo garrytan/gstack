@@ -159,13 +159,13 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
       GSTACK_STATE_ROOT: state,
       GSTACK_HOME: state,
       GSTACK_OFFLINE: '1',
-      GSTACK_REVIEW_CAP_MODE: 'fixed2',
       GIT_AUTHOR_NAME: 't',
       GIT_AUTHOR_EMAIL: 't@t',
       GIT_COMMITTER_NAME: 't',
       GIT_COMMITTER_EMAIL: 't@t',
       GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
     };
+    const overLimit = { ...env, GSTACK_OBJECTIVE_MAX_COST_USD: '1', GSTACK_OBJECTIVE_COST_USD: '2' };
     const sh = (cwd: string, c: string) => {
       const r = spawnSync('bash', ['-c', c], { cwd, env, encoding: 'utf8', timeout: 30_000 });
       if (r.status !== 0) throw new Error(`${c}: ${r.stderr}`);
@@ -206,7 +206,7 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
 
     // Hydrated Red Team render with explicit --base origin/main must fail closed (exit 3) and retain the blocker.
     const rExplicit = spawnSync(DISPATCH, ['render', '--role', 'red-team', '--base', 'origin/main', '--diff-base', c1, '--out', path.join(root, 'out-explicit-origin')], {
-      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+      cwd: work, env: overLimit, encoding: 'utf8', timeout: 30_000,
     });
     expect(rExplicit.status, rExplicit.stdout + rExplicit.stderr).toBe(3);
     expect(rExplicit.stdout).toContain('UNRESOLVED_BLOCKERS: src/untouched.ts:1:security');
@@ -214,7 +214,7 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
 
     // Hydrated Red Team render with omitted --base on skipped origin/HEAD must also fail closed (exit 3) and retain the blocker.
     const rSpec = spawnSync(DISPATCH, ['render', '--role', 'red-team', '--diff-base', c1, '--out', path.join(root, 'out-spec-skipped')], {
-      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+      cwd: work, env: overLimit, encoding: 'utf8', timeout: 30_000,
     });
     expect(rSpec.status, rSpec.stdout + rSpec.stderr).toBe(3);
     expect(rSpec.stdout).toContain('UNRESOLVED_BLOCKERS: src/untouched.ts:1:security');
@@ -245,13 +245,13 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
       GSTACK_HOME: state,
       GSTACK_STATE_ROOT: state,
       GSTACK_OFFLINE: '0',
-      GSTACK_REVIEW_CAP_MODE: 'fixed2',
       GIT_AUTHOR_NAME: 't',
       GIT_AUTHOR_EMAIL: 't@t',
       GIT_COMMITTER_NAME: 't',
       GIT_COMMITTER_EMAIL: 't@t',
       GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
     };
+    const overLimit = { ...env, GSTACK_OBJECTIVE_MAX_COST_USD: '1', GSTACK_OBJECTIVE_COST_USD: '2' };
     const sh = (cwd: string, c: string) => {
       const r = spawnSync('bash', ['-c', c], { cwd, env, encoding: 'utf8', timeout: 30_000 });
       if (r.status !== 0) throw new Error(`${c}: ${r.stderr}`);
@@ -293,14 +293,6 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     const row2 = { skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'issues_open', critical: 1, completed: true, converged: false, commit: head.slice(0, 7), commit_full: head, tree, wtree: tree, timestamp: '2026-12-17T00:00:02Z', findings: [deferredInReleaseDiff] };
     fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1), JSON.stringify(row2)].join('\n') + '\n');
 
-    const readLatestStopBlockers = () => {
-      const roundsDir = path.join(projDir, 'review-rounds');
-      const files = fs.readdirSync(roundsDir).filter(f => f.endsWith('.json'));
-      expect(files.length).toBeGreaterThan(0);
-      const ledger = JSON.parse(fs.readFileSync(path.join(roundsDir, files[0]!), 'utf8'));
-      return ledger.stops.at(-1)?.unresolved_blockers ?? [];
-    };
-
     // Allowed standalone render (under cap, no prior rows) must succeed past the dispatch gate (exit 0).
     fs.rmSync(path.join(projDir, 'feat-reviews.jsonl'), { force: true });
     const rAllowed = spawnSync(DISPATCH, ['render', '--role', 'red-team', '--diff-base', c1, '--out', path.join(root, 'out-allowed')], {
@@ -309,15 +301,13 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     expect(rAllowed.status, rAllowed.stdout + rAllowed.stderr).toBe(0);
     expect(rAllowed.stdout).toContain('BRIEF:');
 
-    // Without --base, render resolves PR base "release" via gh -> verifies against origin/release -> retains blocker (exit 3)
-    // and persists the PR-base blocker into the cap-refusal stop.
+    // Without --base, render resolves PR base "release" via gh -> verifies against origin/release -> names the blocker when the spending limit refuses the render (exit 3).
     fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1), JSON.stringify(row2)].join('\n') + '\n');
     const rPresent = spawnSync(DISPATCH, ['render', '--role', 'red-team', '--diff-base', c1, '--out', path.join(root, 'out-release-present')], {
-      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+      cwd: work, env: overLimit, encoding: 'utf8', timeout: 30_000,
     });
     expect(rPresent.status, rPresent.stdout + rPresent.stderr).toBe(3);
     expect(rPresent.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
-    expect(readLatestStopBlockers()).toContain('src/main-only.ts:1:security');
 
     // Positive control: clear persisted review-rounds between sub-cases; a deferred CRITICAL on src/base.ts (untouched
     // relative to origin/release) IS verified outside when refs/remotes/origin/release exists (proving origin/release
@@ -328,23 +318,21 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     const row2Base = { ...row2, findings: [deferredOutsideRelease] };
     fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1Base), JSON.stringify(row2Base)].join('\n') + '\n');
     const rOutside = spawnSync(DISPATCH, ['render', '--role', 'red-team', '--diff-base', c1, '--out', path.join(root, 'out-release-outside')], {
-      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+      cwd: work, env: overLimit, encoding: 'utf8', timeout: 30_000,
     });
     expect(rOutside.status, rOutside.stdout + rOutside.stderr).toBe(3);
     expect(rOutside.stdout).toContain('UNRESOLVED_BLOCKERS: none');
-    expect(readLatestStopBlockers()).toEqual([]);
 
     // Negative control: clear persisted review-rounds; once refs/remotes/origin/release is absent locally (even though
     // local refs/heads/release and refs/remotes/origin/main still exist), carrying remote-qualified origin/release MUST
-    // fail closed and persist src/base.ts:1:security instead of falling back to origin/main or local release.
+    // fail closed on src/base.ts:1:security instead of falling back to origin/main or local release.
     fs.rmSync(path.join(projDir, 'review-rounds'), { recursive: true, force: true });
     sh(work, 'git update-ref -d refs/remotes/origin/release');
     const rMissing = spawnSync(DISPATCH, ['render', '--role', 'red-team', '--diff-base', c1, '--out', path.join(root, 'out-release-missing')], {
-      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+      cwd: work, env: overLimit, encoding: 'utf8', timeout: 30_000,
     });
     expect(rMissing.status, rMissing.stdout + rMissing.stderr).toBe(3);
     expect(rMissing.stdout).toContain('UNRESOLVED_BLOCKERS: src/base.ts:1:security');
-    expect(readLatestStopBlockers()).toContain('src/base.ts:1:security');
 
     // Restore origin/release to test offline skipped-origin/HEAD fail-closed in makeLazyOutsideDiff,
     // plus non-hydrated renders without --base against online PR base "release".
@@ -357,7 +345,7 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
 
     // Offline render without --base when origin/HEAD -> origin/feat is skipped and origin/main exists:
     // defaultBaseBranch returns fallback:true so getRenderBase() keeps summaryBase:null and fails closed.
-    const offlineEnv = { ...env, GSTACK_OFFLINE: '1' };
+    const offlineEnv = { ...overLimit, GSTACK_OFFLINE: '1' };
     fs.rmSync(path.join(projDir, 'review-rounds'), { recursive: true, force: true });
     fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1), JSON.stringify(row2)].join('\n') + '\n');
     const rOffline = spawnSync(DISPATCH, ['render', '--role', 'red-team', '--diff-base', c1, '--out', path.join(root, 'out-offline')], {
@@ -366,7 +354,6 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     expect(rOffline.status, rOffline.stdout + rOffline.stderr).toBe(3);
     expect(rOffline.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
     expect(rOffline.stdout).not.toContain('REVIEW_EVIDENCE: valid');
-    expect(readLatestStopBlockers()).toContain('src/main-only.ts:1:security');
 
     // Delete refs/remotes/origin/HEAD so offline makeLazyOutsideDiff would trust origin/main, proving non-hydrated
     // red-team and outside-voice renders genuinely resolve online PR base "release".
@@ -377,30 +364,22 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     fs.rmSync(path.join(projDir, 'review-rounds'), { recursive: true, force: true });
     fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1), JSON.stringify(row2)].join('\n') + '\n');
     const rNoHead = spawnSync(DISPATCH, ['render', '--role', 'red-team', '--diff-base', c1, '--out', path.join(root, 'out-nohead')], {
-      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+      cwd: work, env: overLimit, encoding: 'utf8', timeout: 30_000,
     });
     expect(rNoHead.status, rNoHead.stdout + rNoHead.stderr).toBe(3);
     expect(rNoHead.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
-    expect(readLatestStopBlockers()).toContain('src/main-only.ts:1:security');
-
-    // Outside-voice render without --base under the active cap-refusal stop written above refuses with exit 3:
-    const rStopped = spawnSync(DISPATCH, ['render', '--role', 'outside-voice', '--diff-base', mbRelease, '--out', path.join(root, 'out-stopped')], {
-      cwd: work, env, encoding: 'utf8', timeout: 30_000,
-    });
-    expect(rStopped.status, rStopped.stdout + rStopped.stderr).toBe(3);
-    expect(rStopped.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
 
     // Red Team and outside-voice with non-commit --diff-base also resolve online PR base:
     fs.rmSync(path.join(projDir, 'review-rounds'), { recursive: true, force: true });
     const rNonCommit = spawnSync(DISPATCH, ['render', '--role', 'red-team', '--diff-base', '0000000000000000000000000000000000000000', '--out', path.join(root, 'out-noncommit-nohead')], {
-      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+      cwd: work, env: overLimit, encoding: 'utf8', timeout: 30_000,
     });
     expect(rNonCommit.status, rNonCommit.stdout + rNonCommit.stderr).toBe(3);
     expect(rNonCommit.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
 
     fs.rmSync(path.join(projDir, 'review-rounds'), { recursive: true, force: true });
     const rOutsideVoice = spawnSync(DISPATCH, ['render', '--role', 'outside-voice', '--diff-base', '0000000000000000000000000000000000000000', '--out', path.join(root, 'out-ov-nohead')], {
-      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+      cwd: work, env: overLimit, encoding: 'utf8', timeout: 30_000,
     });
     expect(rOutsideVoice.status, rOutsideVoice.stdout + rOutsideVoice.stderr).toBe(3);
     expect(rOutsideVoice.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
@@ -409,11 +388,10 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     fs.rmSync(path.join(projDir, 'review-rounds'), { recursive: true, force: true });
     fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1Base), JSON.stringify(row2Base)].join('\n') + '\n');
     const rPos = spawnSync(DISPATCH, ['render', '--role', 'red-team', '--diff-base', c1, '--out', path.join(root, 'out-pos')], {
-      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+      cwd: work, env: overLimit, encoding: 'utf8', timeout: 30_000,
     });
     expect(rPos.status, rPos.stdout + rPos.stderr).toBe(3);
     expect(rPos.stdout).toContain('UNRESOLVED_BLOCKERS: none');
-    expect(readLatestStopBlockers()).toEqual([]);
   });
 
   test('discoverOpenPrHistory handles origin/ prefix on checked-out base and fails closed without refs/remotes/origin/<base>', () => {
@@ -449,7 +427,7 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     // Also create a local branch literally named origin/main (NOT refs/remotes/origin/main) to prove
     // refs/remotes/ qualification refuses local-ref spoofing.
     sh(work, `git branch origin/main ${cMain}`);
-    const validBody = `<!-- gstack:agent-notes -->\n\`\`\`gstack-receipt-runs\n{"head":"${cMain}","mark":"stop","reason":"PR_ROUND_CAP","explicit_human_stop":true}\n\`\`\`\n`;
+    const validBody = `<!-- gstack:agent-notes -->\n\`\`\`gstack-receipt-runs\n{"head":"${cMain}","mark":"stop","reason":"REVIEW_STOPPED","explicit_human_stop":true}\n\`\`\`\n`;
     const ghPayload = JSON.stringify([{ number: 42, state: 'CLOSED', body: validBody }]);
     const payloadFile = path.join(root, 'gh-closed.json');
     fs.writeFileSync(payloadFile, ghPayload);
