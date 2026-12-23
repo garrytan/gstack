@@ -30,8 +30,12 @@ import { collectFreeTestFiles, fullSuiteJobs, loadFreeTestDurations, readFilesFr
 
 const ROOT = path.resolve(import.meta.dir, '..');
 export const DEFAULT_MINUTES = 10;
-/** A test file with no recorded time is usually new, and new files are usually short. */
-const UNRECORDED_MS = 5_000;
+/** For a test file with no recorded time: new files are often slow end-to-end tests. */
+const UNRECORDED_MS = 15_000;
+/** Slower test files take about this much longer than the quick ones' speed predicts, because they start more processes. */
+const SLOW_FILE_FACTOR = 1.25;
+/** A slow machine must not turn a healthy run into a timeout; each test keeps its own limit. */
+const WALL_SECONDS = 20 * 60;
 /** Too common to say which file a test means, so these match by path. */
 const COMMON_NAMES = new Set(['SKILL.md', 'README.md', 'CLAUDE.md', 'AGENTS.md', 'DRIVER.md', 'VERSION', 'index', 'package.json', 'manifest.json']);
 
@@ -131,7 +135,7 @@ export async function testBeforePush(argv: string[], deps: Deps): Promise<number
   const failed = new Set<string>();
   const problems: string[] = [];
   const runTests = async (label: string, args: string[]) => {
-    const result = await deps.run([...bunIsolationArgs(), 'run', 'scripts/test-free-shards.ts', ...args]);
+    const result = await deps.run([...bunIsolationArgs(), 'run', 'scripts/test-free-shards.ts', '--wall-timeout', String(WALL_SECONDS), ...args]);
     if (result.ok) return true;
     const named = failedFilesIn(result.output);
     named.forEach(file => failed.add(file));
@@ -154,7 +158,7 @@ export async function testBeforePush(argv: string[], deps: Deps): Promise<number
   try {
     if (files.length && !await runList('files that failed last time', files)) return finish();
 
-    if (!(await deps.run([...bunIsolationArgs(), 'run', 'scripts/typecheck-test.ts'])).ok) problems.push('test-code type check: failed');
+    if (!(await deps.run(['run', 'typecheck:test'])).ok) problems.push('test-code type check: failed');
     const quick = selectQuickFreeFiles(deps.free, deps.durations);
     const quickStarted = deps.now();
     await runTests('quick tests', ['--quick']);
@@ -169,7 +173,7 @@ export async function testBeforePush(argv: string[], deps: Deps): Promise<number
     const changedTests = deps.free.filter(file => changed.includes(file) && !done.has(file));
     changedTests.forEach(file => done.add(file));
     const naming = filesNaming(changed, deps.free.filter(file => !done.has(file)), deps.read);
-    const slowdown = quickMs / quick.reduce((sum, file) => sum + (deps.durations[file] ?? UNRECORDED_MS), 0);
+    const slowdown = SLOW_FILE_FACTOR * quickMs / quick.reduce((sum, file) => sum + (deps.durations[file] ?? UNRECORDED_MS), 0);
     const { run, left } = fitInTime([changedTests, naming], deps.durations, minutes * 60_000 - (deps.now() - started), slowdown, deps.jobs);
     if (run.length) await runList('changed tests, and tests that name a changed file', run);
     const minutesTaken = ((deps.now() - started) / 60_000).toFixed(1);

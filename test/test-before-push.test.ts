@@ -15,7 +15,7 @@ function fixture(results: (step: string, files: string[]) => Partial<StepResult>
   const deps: Deps = {
     run: async args => {
       const list = args.includes('--files-from') ? fs.readFileSync(args[args.indexOf('--files-from') + 1], 'utf8').trim().split('\n') : [];
-      const step = args.some(arg => arg.endsWith('typecheck-test.ts')) ? 'types' : args.includes('--quick') ? 'quick' : 'files';
+      const step = args.includes('typecheck:test') ? 'types' : args.includes('--quick') ? 'quick' : 'files';
       steps.push({ step, files: list });
       clock += 1_000;
       return { ok: true, output: '', ...results(step, list) };
