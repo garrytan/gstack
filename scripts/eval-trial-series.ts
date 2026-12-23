@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * Stamp `series_identity`, `series_fingerprint`, `series_models` and `harness_version` on a
  * report's trial-outcomes JSONL (the pass-rates history key). A separate step

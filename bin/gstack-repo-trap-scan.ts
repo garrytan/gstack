@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-repo-trap-scan — static, read-only scanner for supply-chain and
  * prompt-injection traps in untrusted repositories (invoked by

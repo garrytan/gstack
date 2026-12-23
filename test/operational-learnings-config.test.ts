@@ -338,7 +338,7 @@ describe.skipIf(process.platform === 'win32')('gstack-config operational_learnin
 
   test('every installed-skill render call site carries --operational-learnings=off', () => {
     const OP_ARG = '${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"}';
-    const GENERATOR = /(?:\bbun(?: --no-env-file --config=(?:\/dev\/null|"\$\{GSTACK_BUN_CONFIG:-\/dev\/null\}"))?|\bbun_cmd|_gstack_render_bun) run (?:gen:skill-docs(?::user)?|scripts\/gen-skill-docs\.ts) --[a-z]/;
+    const GENERATOR = /(?:\bbun(?: --no-env-file --config=(?:\/dev\/null|"\$\{GSTACK_BUN_CONFIG:-\/dev\/null\}") --tsconfig-override=(?:\/dev\/null|"\$\{GSTACK_BUN_CONFIG:-\/dev\/null\}"))?|\bbun_cmd|_gstack_render_bun) run (?:gen:skill-docs(?::user)?|scripts\/gen-skill-docs\.ts) --[a-z]/;
     const renders = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8').split('\n')
       .filter(line => GENERATOR.test(line) && !/^\s*(#|echo\b|log\b)/.test(line));
     for (const rel of ['setup', 'bin/gstack-render-claude.sh', 'bin/gstack-config', 'bin/gstack-relink']) {

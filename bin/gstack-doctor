@@ -131,15 +131,15 @@ if [ "$SCAN_REPO" -eq 1 ]; then
   fi
   if [ "$JSON_FLAG" -eq 1 ]; then
     if [ "$SCAN_PATH_SET" -eq 1 ]; then
-      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$BIN/gstack-repo-trap-scan.ts" --json -- "$SCAN_PATH"
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$BIN/gstack-repo-trap-scan.ts" --json -- "$SCAN_PATH"
     else
-      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$BIN/gstack-repo-trap-scan.ts" --json
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$BIN/gstack-repo-trap-scan.ts" --json
     fi
   else
     if [ "$SCAN_PATH_SET" -eq 1 ]; then
-      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$BIN/gstack-repo-trap-scan.ts" -- "$SCAN_PATH"
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$BIN/gstack-repo-trap-scan.ts" -- "$SCAN_PATH"
     else
-      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$BIN/gstack-repo-trap-scan.ts"
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$BIN/gstack-repo-trap-scan.ts"
     fi
   fi
   exit $?
@@ -289,6 +289,7 @@ check_codex_hooks() {
     row warn "codex hooks" "$(printf '%s\n' "$out" | head -1 | clamp ' -~' 200)" "fix the file named above, then cd $SRC && ./setup --host codex"
     return 0
   fi
+  out=$(printf '%s\n' "$out" | sed '/^Internal error: directory mismatch/d')
   [ -n "$out" ] || return 0
   while IFS= read -r line; do
     src=${line%%	*}; st=${line##*	}
@@ -594,7 +595,7 @@ check_windows_bash() {
     row warn "windows bash" "not checked: bun not found" "install Bun (see the bun row), then rerun $BIN/gstack-doctor"
     return
   fi
-  out=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$BIN/gstack-windows-bash.ts" ${GSTACK_DOCTOR_BASH_PROBE:+--probe "$GSTACK_DOCTOR_BASH_PROBE"} </dev/null 2>&1)
+  out=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$BIN/gstack-windows-bash.ts" ${GSTACK_DOCTOR_BASH_PROBE:+--probe "$GSTACK_DOCTOR_BASH_PROBE"} </dev/null 2>&1)
   rc=$?
   out=$(printf '%s\n' "$out" | tr -d '\000-\010\013-\037')
   bash=$(printf '%s\n' "$out" | sed -n 's/^WINDOWS_BASH: //p' | head -1)

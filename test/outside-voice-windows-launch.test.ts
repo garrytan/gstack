@@ -19,7 +19,7 @@ afterAll(() => fs.rmSync(TMP, { recursive: true, force: true }));
 const SELF_LOCATE = /# === gstack self-locate[^\n]*\n[\s\S]*?# === end gstack self-locate ===\n/;
 const IS_WIN = process.platform === 'win32';
 const BUN_FLAGS = bunIsolationArgs().join(' ');
-const BUN_SHEBANG = '#!/usr/bin/env -S bun --no-env-file --config=/dev/null';
+const BUN_SHEBANG = '#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null';
 
 /** Write an executable command shim usable by both POSIX exec and Windows CreateProcess. */
 function writeCommandShim(dir: string, name: string, tsBody: string): string {

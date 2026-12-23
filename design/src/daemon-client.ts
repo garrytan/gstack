@@ -29,6 +29,7 @@ import { spawn as nodeSpawn } from "child_process";
 import fs from "fs";
 import path from "path";
 import { setTimeout as delay } from "timers/promises";
+import { bunIsolationArgs } from "../../lib/bun-isolation";
 
 import {
   acquireLock,
@@ -263,7 +264,7 @@ function resolveSpawnCommand(scriptOverride: string | undefined): {
   const script = scriptOverride ?? defaultDaemonScript();
   return {
     command: "bun",
-    args: ["run", script, "--marker", CMDLINE_MARKER],
+    args: [...bunIsolationArgs(), "run", script, "--marker", CMDLINE_MARKER],
   };
 }
 

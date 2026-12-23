@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-macos-scope — does this change need the macOS named regressions? (GST-4288; docs/pregate.md#macos-scope; logic: lib/macos-scope.ts)
  *

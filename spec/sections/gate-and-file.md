@@ -47,7 +47,7 @@ categories that fired plus a sha256 of the body. Substitute the printed name for
 ```bash
 REDACT_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<redact-file-name>"
 [ -s "$REDACT_FILE" ] || { echo "No audit record: $REDACT_FILE is missing or empty; write the draft into it first." >&2; exit 1; }
-bun --no-env-file --config=/dev/null ~/.claude/skills/gstack/lib/redact-audit-log.ts \
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null ~/.claude/skills/gstack/lib/redact-audit-log.ts \
   "{\"repo_visibility\":\"$REDACT_VIS\",\"outcome\":\"<clean|flagged>\",\"categories_flagged\":[<...>],\"spec_archive_path\":\"\"}" \
   "$REDACT_FILE"
 ```
@@ -77,7 +77,7 @@ REDACT_VIS="${REDACT_VIS:-unknown}"
 REDACT_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<redact-file-name>"
 [ -s "$REDACT_FILE" ] || { echo "ERROR: $REDACT_FILE is missing or empty — write the spec body into it first; refusing to send it unscanned." >&2; exit 1; }
 if REDACT_JSON=$("$HOME/.claude/skills/gstack/bin/gstack-redact" --from-file "$REDACT_FILE" --repo-visibility "$REDACT_VIS" --self-email "$(git config user.email 2>/dev/null)" --secrets-only --json); then REDACT_CODE=0; else REDACT_CODE=$?; fi
-case "$REDACT_CODE" in 0|2) printf '%s' "$REDACT_JSON" | bun --no-env-file --config=/dev/null -e 'process.exit(Array.isArray(JSON.parse(await Bun.stdin.text()).findings) ? 0 : 1)' 2>/dev/null || REDACT_CODE=1 ;; esac # no complete report counts as a failed scan
+case "$REDACT_CODE" in 0|2) printf '%s' "$REDACT_JSON" | bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e 'process.exit(Array.isArray(JSON.parse(await Bun.stdin.text()).findings) ? 0 : 1)' 2>/dev/null || REDACT_CODE=1 ;; esac # no complete report counts as a failed scan
 case "$REDACT_CODE" in
   0) ;; # Only a successful scan may reach an outside or downstream sink. --secrets-only: the user's own personal, internal or legal text may go to their reviewer.
   2)
@@ -188,7 +188,7 @@ cat "$_OUTSIDE_TMP/text" 2>/dev/null || tail -n 20 "$_OUTSIDE_TMP/events"
 
 cat "$_OUTSIDE_TMP/stderr" >&2 || { [ "$_OUTSIDE_EXIT" -ne 0 ] || _OUTSIDE_EXIT=1; }
 _OUTSIDE_RC=0
-bun --no-env-file --config=/dev/null "$HOME/.claude/skills/gstack/lib/outside-review-result.ts" --label 'Codex outside review' --exit "$_OUTSIDE_EXIT" --stderr "$_OUTSIDE_TMP/stderr" --events "$_OUTSIDE_TMP/events" spec "$_OUTSIDE_TMP/text" || _OUTSIDE_RC=$?
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null "$HOME/.claude/skills/gstack/lib/outside-review-result.ts" --label 'Codex outside review' --exit "$_OUTSIDE_EXIT" --stderr "$_OUTSIDE_TMP/stderr" --events "$_OUTSIDE_TMP/events" spec "$_OUTSIDE_TMP/text" || _OUTSIDE_RC=$?
 case "$_OUTSIDE_RC" in
   0|3) ;;
   4) echo 'OUTSIDE_STATUS: unverified provider=codex host=claude'; exit 4 ;;

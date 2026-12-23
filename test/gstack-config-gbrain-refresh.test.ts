@@ -26,6 +26,7 @@ const refresh = () => spawnSync('bash', [path.join(binDir, 'gstack-config'), 'gb
 // each call appends the name it ran under to $HOME/python-calls.
 const parsingPython = (name: string) => fs.writeFileSync(path.join(binDir, name), `#!/usr/bin/env bash
 echo ${name} >> "$HOME/python-calls"
+[ "$1" != -I ] || shift
 case "$2" in *"open("*) echo "FileNotFoundError: [Errno 2] No such file or directory" >&2; exit 1 ;; esac
 exec ${JSON.stringify(process.execPath)} -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(process.argv[1].includes("gbrain_version") ? (d.gbrain_version || "unknown") : (d.gbrain_local_status || "unknown"))' "$2"
 `, { mode: 0o755 });

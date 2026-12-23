@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { bunIsolationArgs, emptyBunConfig } from '../bun-isolation';
+import { bunProjectArgs, emptyBunConfig } from '../bun-isolation';
 import { expandSpecEnv } from './cmd-vars';
 import { redactFindingSpans } from '../redact-engine';
 import { SafeReportRootError, assertOwnedPath } from '../safe-report-root';
@@ -188,7 +188,7 @@ function isBunExecutable(bin: string): boolean {
  * - ALWAYS pass --no-env-file (never load candidate .env files).
  * - When configProvenance === 'base' and a base-declared --config=... or spec.bun_config
  *   is present, preserve that explicit base --config while STILL passing --no-env-file.
- * - Otherwise inject bunIsolationArgs() (--no-env-file + --config=<empty>).
+ * - Otherwise inject bunProjectArgs() (--no-env-file + --config=<empty>).
  */
 function isBunConfigFlag(arg: string): 'exact' | 'eq' | null {
   if (arg === '--config' || arg === '-c') return 'exact';
@@ -244,7 +244,7 @@ export function enforceBunIsolation(
 ): string[] {
   if (argv.length === 0 || !isBunExecutable(argv[0]!)) return [...argv];
   const [bin, ...rest] = argv;
-  const iso = bunIsolationArgs();
+  const iso = bunProjectArgs();
   const stop = findBunSubcommandIndex(rest);
   const subcmd = stop < rest.length ? rest[stop] : undefined;
   let flagLimit = stop;

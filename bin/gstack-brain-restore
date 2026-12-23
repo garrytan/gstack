@@ -176,7 +176,7 @@ if [ "$RESTORE_REPEAT" -eq 1 ] && git -C "$GSTACK_HOME" rev-parse -q --verify HE
   fi
 fi
 CLOBBER_RC=0
-CLOBBER_RISK=$(python3 - "$GSTACK_HOME" "$STAGING/repo" "$PF_DIR" "$RESTORE_REPEAT" <<'PYEOF'
+CLOBBER_RISK=$(python3 -I - "$GSTACK_HOME" "$STAGING/repo" "$PF_DIR" "$RESTORE_REPEAT" <<'PYEOF'
 import sys, os
 home, repo, pf_dir, repeat_flag = sys.argv[1:5]
 repeat = repeat_flag == "1"

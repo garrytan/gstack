@@ -360,7 +360,7 @@ read_engines_bun() {
   [ -f "$pkg_file" ] || return 0
   bun_probe=""
   if bun_probe=$(resolve_bun_bin "$DEFAULT_MIN_BUN" 2>/dev/null); then
-    raw=$("$bun_probe" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'const fs = require("fs"); const p = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); if (p.engines && p.engines.bun) process.stdout.write(String(p.engines.bun));' "$pkg_file" 2>/dev/null || true)
+    raw=$("$bun_probe" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'const fs = require("fs"); const p = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); if (p.engines && p.engines.bun) process.stdout.write(String(p.engines.bun));' "$pkg_file" 2>/dev/null || true)
     if [ -n "$raw" ]; then
       normalize_semver "$raw"
       return 0

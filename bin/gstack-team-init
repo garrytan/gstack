@@ -372,7 +372,7 @@ if [ "$MODE" = "optional" ]; then
     fi
     OPT_SETTINGS_OUT=""
     OPT_SETTINGS_RC=0
-    OPT_SETTINGS_OUT=$(GSTACK_SETTINGS_PATH="$OPT_SETTINGS" GSTACK_HOOK_COMMAND="$HOOK_COMMAND" GSTACK_REPO_ROOT="$REPO_ROOT" GSTACK_CLAUDE_ACTION="$CLAUDE_ACTION" GSTACK_CLAUDE_SKIP_REASON="$CLAUDE_SKIP_REASON" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    OPT_SETTINGS_OUT=$(GSTACK_SETTINGS_PATH="$OPT_SETTINGS" GSTACK_HOOK_COMMAND="$HOOK_COMMAND" GSTACK_REPO_ROOT="$REPO_ROOT" GSTACK_CLAUDE_ACTION="$CLAUDE_ACTION" GSTACK_CLAUDE_SKIP_REASON="$CLAUDE_SKIP_REASON" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
       const crypto = require("crypto");
       const fs = require("fs");
       const path = require("path");
@@ -559,7 +559,7 @@ fi
 if [ "$MODE" = "optional" ]; then
   if [ "$REMOVED_CJS_REG" = 1 ] && [ -f "$OPT_HOOKS_DIR/check-gstack.cjs" ] && [ ! -L "$OPT_HOOKS_DIR/check-gstack.cjs" ]; then
     HOOK_CHECK_RC=0
-    GSTACK_TEAM_INIT_SRC="${BASH_SOURCE[0]}" GSTACK_HOOK_FILE="$OPT_HOOKS_DIR/check-gstack.cjs" GSTACK_REPO_ROOT="$REPO_ROOT" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    GSTACK_TEAM_INIT_SRC="${BASH_SOURCE[0]}" GSTACK_HOOK_FILE="$OPT_HOOKS_DIR/check-gstack.cjs" GSTACK_REPO_ROOT="$REPO_ROOT" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
       const fs = require("fs");
       const path = require("path");
       let realRepo;
@@ -668,7 +668,7 @@ HOOK_EOF
   if ! command -v bun >/dev/null 2>&1; then
     echo "  ! bun not found — manually add this PreToolUse hook (matcher Skill|skill, \"onFailure\": \"block\") to .claude/settings.json:"
     echo "    $HOOK_COMMAND"
-  elif GSTACK_SETTINGS_PATH="$SETTINGS" GSTACK_HOOK_COMMAND="$HOOK_COMMAND" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+  elif GSTACK_SETTINGS_PATH="$SETTINGS" GSTACK_HOOK_COMMAND="$HOOK_COMMAND" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
       const crypto = require('crypto');
       const fs = require('fs');
       const path = require('path');

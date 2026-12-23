@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 // gstack-design-build — the receipt behind /design-review --build. The loop
 // edits and looks; this decides what it proved (lib/design-build.ts).
 //

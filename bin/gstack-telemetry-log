@@ -270,7 +270,7 @@ ERR_FIELD="null"
 ERR_MSG_FIELD="null"
 STEP_FIELD="null"
 if [ -n "$ERROR_MESSAGE" ] || [ -n "$FAILED_STEP" ]; then
-  _REDACT_OUT="$(printf '%s\0%s' "$ERROR_MESSAGE" "$FAILED_STEP" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+  _REDACT_OUT="$(printf '%s\0%s' "$ERROR_MESSAGE" "$FAILED_STEP" | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
 const { redactFindingSpans } = await import(process.env.GSTACK_LIB_DIR + "/redact-engine.ts");
 const raw = await Bun.stdin.text();
 const nul = raw.indexOf("\0");
@@ -429,7 +429,7 @@ if [ -n "$HAS_MANIFEST_FLAG" ]; then
   MANIFEST_FILE="$ANALYTICS_DIR/run-manifests.jsonl"
   printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s' \
     "$TS" "$SKILL" "$SESSION_ID" "$PROMPT_SHA" "$RESOLVED_MODEL" "$BASE_SHA" "$COST_USD" "$ISSUE_ID" "$PR_NUM" "$HEAD_SHA" \
-    | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" GSTACK_MANIFEST_FILE="$MANIFEST_FILE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    | GSTACK_LIB_DIR="$SCRIPT_DIR/../lib" GSTACK_MANIFEST_FILE="$MANIFEST_FILE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
 const { appendTelemetryRunManifest } = await import(process.env.GSTACK_LIB_DIR + "/run-manifest.ts");
 const parts = (await Bun.stdin.text()).split("\0");
 appendTelemetryRunManifest(process.env.GSTACK_MANIFEST_FILE!, {

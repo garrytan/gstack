@@ -115,7 +115,7 @@ function makeSandboxEnv(rootDir: string, stableDir: string, extra: Record<string
 }
 
 function runLab(args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
-  return spawnSync('bun', ['--no-env-file', '--config=/dev/null', LAB_BIN, ...args], {
+  return spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', LAB_BIN, ...args], {
     cwd: cwd ?? ROOT,
     env,
     encoding: 'utf8',
@@ -533,7 +533,7 @@ describe('PR 1 narrow lab-only fixes', () => {
       [LAB_HEAD_ENV]: 'c'.repeat(40),
     };
     for (const subcmd of ['ready', 'land']) {
-      const res = spawnSync('bun', ['--no-env-file', '--config=/dev/null', SHIP_QUEUE_BIN, subcmd], {
+      const res = spawnSync('bun', ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', SHIP_QUEUE_BIN, subcmd], {
         cwd: ROOT, env: labEnv, encoding: 'utf8', timeout: 20_000,
       });
       expect(res.status).toBe(EXIT.refused);

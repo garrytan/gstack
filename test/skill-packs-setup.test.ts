@@ -559,7 +559,7 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     expect(copyRes.status, copyRes.stdout + copyRes.stderr).toBe(0);
     expect(fs.existsSync(path.join(dst, 'scripts', 'external-skill-names.ts'))).toBe(true);
 
-    const runHarness = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', path.join(dst, 'bin', 'gstack-harness'), 'status', '--no-check'], {
+    const runHarness = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(dst, 'bin', 'gstack-harness'), 'status', '--no-check'], {
       encoding: 'utf-8',
       timeout: 30_000,
       env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: path.join(tmp, 'home'), GSTACK_STATE_ROOT: path.join(tmp, 'state') },
@@ -654,7 +654,7 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
     const codexAgents = path.join(f.installDir, '.agents', 'skills');
     const gen = spawnSync(
       process.execPath,
-      ['--no-env-file', '--config=/dev/null', 'run', 'scripts/gen-skill-docs.ts', '--host', 'codex', '--out-dir', f.installDir],
+      ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', 'run', 'scripts/gen-skill-docs.ts', '--host', 'codex', '--out-dir', f.installDir],
       { cwd: ROOT, encoding: 'utf-8', timeout: 120_000 },
     );
     expect(gen.status, gen.stderr || gen.stdout).toBe(0);
@@ -767,7 +767,7 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
   function makeCodexRunner(f: ReturnType<typeof makeSetupFixture>) {
     const gen = spawnSync(
       process.execPath,
-      ['--no-env-file', '--config=/dev/null', 'run', 'scripts/gen-skill-docs.ts', '--host', 'codex', '--out-dir', f.installDir],
+      ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', 'run', 'scripts/gen-skill-docs.ts', '--host', 'codex', '--out-dir', f.installDir],
       { cwd: ROOT, encoding: 'utf-8', timeout: 120_000 },
     );
     expect(gen.status, gen.stderr || gen.stdout).toBe(0);
@@ -781,7 +781,7 @@ describe.skipIf(process.platform === 'win32')('./setup skill pack installation, 
         'case "$*" in',
         '  *install*) exit 0 ;;',
         '  *gen:skill-docs*) exit 0 ;;',
-        '  *) exec "' + process.execPath + '" --no-env-file --config=/dev/null "$@" ;;',
+        '  *) exec "' + process.execPath + '" --no-env-file --config=/dev/null --tsconfig-override=/dev/null "$@" ;;',
         'esac',
         '',
       ].join('\n'),

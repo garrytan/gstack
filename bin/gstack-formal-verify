@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-formal-verify — deterministic formal-verification runner and
  * must-fail-on-mutant vacuity gate for TLA+/TLC, Lean 4, Z3, Kani, and custom solvers.

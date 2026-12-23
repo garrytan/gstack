@@ -7,12 +7,14 @@
  *   1. bun shebangs: exactly ISOLATED_SHEBANG (`bun run <file>` ignores the
  *      shebang, so callers carry the flags too);
  *   2. shell callers: skill templates, generated skill docs and resolvers
- *      spell `bun --no-env-file --config=/dev/null` before `run`, `-e`/`-p`
+ *      spell `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null`
+ *      before `run`, `-e`/`-p`
  *      or a script path; shipped shell files spell SHELL_FLAGS after
  *      CONFIG_DEF, so a Windows bash with MSYS path conversion off passes
  *      NUL instead of a /dev/null native Bun cannot open (#3415);
  *   3. TypeScript spawns of a Bun: bunIsolationArgs() (or browse's
- *      bunChildFlags()) in the argument list;
+ *      bunChildFlags()) in the argument list, or bunProjectArgs() in the files
+ *      PROJECT_RUNNERS names, which run the project's own tests or build;
  *   4. scriptInvocation, which launches gstack's own bun bins;
  *   5. `bun build --compile`: both --no-compile-autoload-dotenv and
  *      --no-compile-autoload-bunfig.
@@ -22,14 +24,14 @@ import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { bunIsolationArgs, emptyBunConfig } from '../lib/bun-isolation';
+import { bunIsolationArgs, bunProjectArgs, emptyBunConfig } from '../lib/bun-isolation';
 import { scriptInvocation } from '../lib/script-invocation';
 import { emptyBunConfig as browseEmptyBunConfig } from '../browse/src/bun-child-config';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const FLAGS = '--no-env-file --config=/dev/null';
+const FLAGS = '--no-env-file --config=/dev/null --tsconfig-override=/dev/null';
 const ISOLATED_SHEBANG = `#!/usr/bin/env -S bun ${FLAGS}`;
-const SHELL_FLAGS = '--no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}"';
+const SHELL_FLAGS = '--no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}"';
 const CONFIG_DEF = 'GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac';
 
 const TRACKED = spawnSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8', timeout: 30_000 }).stdout.split('\0').filter(Boolean)
@@ -43,11 +45,11 @@ function firstLine(file: string): string {
   } finally { fs.closeSync(fd); }
 }
 
-const BUN_WORD = /(^|[\s;&|({`"']|\$\()(bun|"\$\{?\w*(?:BUN|[Bb]un)\w*\}?"|\$\{?\w*(?:BUN|[Bb]un)\w*\}?)(?=[ \t])/g;
+const BUN_WORD = /(^|[\s;&|({`"']|\$\()(bun|bun_cmd|_gstack_render_bun|"\$\{?\w*(?:BUN|[Bb]un)\w*\}?"|\$\{?\w*(?:BUN|[Bb]un)\w*\}?)(?=[ \t])/g;
 /** Any variable at a command position (`"$RUNNER" x.ts`, `OUT=$("$RUNNER" ...)`, `case) "$RUNNER" ...`); it is a Bun when it launches a TypeScript file. */
 const VAR_COMMAND = /(^\s*|[;&|({)`!]\s*|\$\(\s*|\b(?:then|do|else|exec)\s+)("\$\{?[A-Za-z_]\w*\}?"|\$\{?[A-Za-z_]\w*\}?)(?=[ \t])/g;
 
-const afterFlags = (rest: string) => rest.replace(/^\s+/, '').replace(/^(?:--(?:no-env-file|cwd[= ]\S+|config(?:=\S*|\s+\S+))\s+)*/, '');
+const afterFlags = (rest: string) => rest.replace(/^\s+/, '').replace(/^(?:--(?:no-env-file|no-install|cwd[= ]\S+|(?:config|tsconfig-override)(?:=\S*|\s+\S+))\s+)*/, '');
 const runsTypeScript = (rest: string) => /^(?:run\s+)?["']?[^\s"'|;&)]*\.(?:ts|tsx|mts)(?:["'\s)|;&\\`]|$)/.test(afterFlags(rest));
 
 /** Whether the text after a `bun` word starts a program: -e/-p, a script path, `run <var>` or a bin path. A package script (`bun run build`) is not one. */
@@ -142,11 +144,17 @@ describe('GSTA-56: gstack never takes configuration from the audited repository'
       '"$RUNNER" run "$ROOT/bin/gstack-runtime-pins.ts"',
       'v=$("$REC_BUN" -e "console.log(1)")',
       '"$_bun" run "$X/bin/gstack-design-detect"',
+      'bun --no-env-file --config=/dev/null run "$X/bin/gstack-design-detect.ts"',
+      'bun_cmd "$SRC/bin/gstack-migrate-claude-code" --install-dir "$SRC"',
+      '_gstack_render_bun run scripts/models.ts claude-overlay "$ID"',
     ]) expect(unisolatedBunCalls(bad)).not.toEqual([]);
     for (const ok of [
       `bun ${FLAGS} run ~/.claude/skills/gstack/bin/gstack-render.ts x.html`,
       `printf x | bun ${FLAGS} -e "console.log(1)"`,
       'cd "$SRC" && bun run build',
+      'bun_cmd run gen:skill-docs --host codex',
+      `bun_cmd ${FLAGS} "$SRC/bin/gstack-migrate-claude-code"`,
+      'bun --no-env-file --config=/dev/null install --frozen-lockfile',
       'bun install --frozen-lockfile',
       'bun test test/foo.test.ts',
       '# bun run scripts/x.ts in a comment',
@@ -166,6 +174,8 @@ describe('GSTA-56: gstack never takes configuration from the audited repository'
     for (const bad of [
       `printf x | bun ${FLAGS} -e "console.log(1)"`,
       'bun --no-env-file --config="$GSTACK_BUN_CONFIG" -e 1',
+      'bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e 1',
+      'bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override=/dev/null -e 1',
       'bun --no-env-file --config= -e 1',
       'bun --no-env-file --config=NUL run "$X/bin/gstack-design-detect.ts"',
     ]) expect(unisolatedBunCalls(bad, SHELL_FLAGS)).not.toEqual([]);
@@ -203,20 +213,24 @@ describe('GSTA-56: gstack never takes configuration from the audited repository'
   });
 
   test('TypeScript spawns of a Bun carry bunIsolationArgs()', () => {
-    const SPAWN_BUN = /\b(?:spawn|spawnSync|execFile|execFileSync|Bun\.spawn|Bun\.spawnSync)\(\s*\[?\s*(?:process\.execPath|['"]bun['"]|bunExecutable\(\))\s*,?/g;
+    const SPAWN_BUN = /\b(?:(?:spawn|spawnSync|execFile|execFileSync|Bun\.spawn|Bun\.spawnSync)\(\s*\[?\s*(?:process\.execPath|['"]bun['"]|bunExecutable\(\)|resolveBunExe(?:cutable)?\(\)|bunExecutable\b)|command:\s*(?:process\.execPath|['"]bun['"]|bunExecutable\(\)))\s*,?/g;
     const EXEMPT: Record<string, string> = {
       'browse/src/cli.ts': 'the Windows launcher string runs under node -e, where process.execPath is node',
     };
+    /** Each runs the project's own tests or build. */
+    const PROJECT_RUNNERS = new Set(['crew/lib/ship-queue-stack-tests.ts', 'lib/bug-mine-pbt.ts', 'lib/e2e-receipt-cli.ts', 'lib/eval-gate-integrity.ts', 'lib/port/exec.ts', 'lib/pregate/docs-only-lane.ts']);
     const offenders: string[] = [];
     for (const f of TRACKED) {
       if (f.startsWith('.github/') || f.startsWith('scripts/') || f.startsWith('crew/scripts/') || /\.test\.ts$|^test-setup\.ts$/.test(f) || EXEMPT[f]) continue;
       if (!f.endsWith('.ts') && !/^#!.*\bbun\b/.test(firstLine(f))) continue;
       const src = fs.readFileSync(path.join(ROOT, f), 'utf8');
+      if (f !== 'lib/bun-isolation.ts' && src.includes('bunProjectArgs(') !== PROJECT_RUNNERS.has(f)) offenders.push(`${f}: bunProjectArgs() belongs to the files PROJECT_RUNNERS names`);
       for (const m of src.matchAll(SPAWN_BUN)) {
         const lineStart = src.lastIndexOf('\n', m.index!) + 1;
         if (/^\s*(?:\/\/|\*)/.test(src.slice(lineStart, m.index!))) continue;
         const args = src.slice(m.index! + m[0].length, m.index! + m[0].length + 160);
-        if (/bunIsolationArgs\(\)|bunChildFlags\(\)|['"]--version['"]|--no-env-file['"][^\]]*--config=\$\{emptyBunConfig\(\)\}/.test(args)) continue;
+        if (/bunIsolationArgs\(\)|bunChildFlags\(\)|['"]--version['"]|--daemon-mode|--no-env-file['"][^\]]*--config=\$\{emptyBunConfig\(\)\}`, `--tsconfig-override=\$\{emptyBunConfig\(\)\}/.test(args)) continue;
+        if (PROJECT_RUNNERS.has(f) && /bunProjectArgs\(\)/.test(args)) continue;
         const held = /^\s*([A-Za-z_]\w*)\s*[,)]/.exec(args)?.[1];
         if (held && new RegExp(`\\b(?:const|let)\\s+${held}\\s*=\\s*\\[\\s*\\.\\.\\.bunIsolationArgs\\(\\)`).test(src)) continue;
         offenders.push(`${f}:${src.slice(0, m.index).split('\n').length}: ${m[0]}${args.split('\n')[0]}`);
@@ -228,8 +242,10 @@ describe('GSTA-56: gstack never takes configuration from the audited repository'
   test('scriptInvocation launches a bun bin with the isolation flags first', () => {
     const inv = scriptInvocation(path.join(ROOT, 'bin', 'gstack-decision-log'), ['--help'], { bunExe: 'bun' });
     expect(inv).toEqual({ ok: true, cmd: 'bun', argv: [...bunIsolationArgs(), path.join(ROOT, 'bin', 'gstack-decision-log'), '--help'] });
-    expect(bunIsolationArgs('linux')).toEqual(['--no-env-file', '--config=/dev/null']);
-    expect(bunIsolationArgs('win32')).toEqual(['--no-env-file', `--config=${emptyBunConfig('win32')}`]);
+    expect(bunIsolationArgs('linux')).toEqual(['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null']);
+    expect(bunIsolationArgs('win32')).toEqual(['--no-env-file', `--config=${emptyBunConfig('win32')}`, `--tsconfig-override=${emptyBunConfig('win32')}`]);
+    expect(bunProjectArgs('linux')).toEqual(['--no-env-file', '--config=/dev/null']);
+    expect(bunProjectArgs('win32')).toEqual(['--no-env-file', `--config=${emptyBunConfig('win32')}`]);
     expect(browseEmptyBunConfig('linux')).toBe(emptyBunConfig('linux'));
     expect(fs.statSync(browseEmptyBunConfig('win32')).size).toBe(0);
     expect(fs.statSync(emptyBunConfig('win32')).size).toBe(0);

@@ -1854,7 +1854,7 @@ esac
       const baseArgs = [
         "bun",
         "--no-env-file",
-        "--config=/dev/null",
+        "--config=/dev/null", "--tsconfig-override=/dev/null",
         "run",
         NEXTVER,
         "--base",
@@ -2004,7 +2004,7 @@ esac
         [
           "bun",
           "--no-env-file",
-          "--config=/dev/null",
+          "--config=/dev/null", "--tsconfig-override=/dev/null",
           "run",
           NEXTVER,
           "--base",
@@ -2036,7 +2036,7 @@ esac
         [
           "bun",
           "--no-env-file",
-          "--config=/dev/null",
+          "--config=/dev/null", "--tsconfig-override=/dev/null",
           "run",
           NEXTVER,
           "--base",
@@ -2091,7 +2091,7 @@ esac
         [
           "bun",
           "--no-env-file",
-          "--config=/dev/null",
+          "--config=/dev/null", "--tsconfig-override=/dev/null",
           "run",
           NEXTVER,
           "--base",
@@ -2123,7 +2123,7 @@ esac
       git(noVerRepo, "add", "-A");
       git(noVerRepo, "commit", "-qm", "init");
       const noVerProc = Bun.spawnSync(
-        ["bun", "--no-env-file", "--config=/dev/null", "run", NEXTVER, "--base", "main", "--bump", "patch", "--summary"],
+        ["bun", "--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null", "run", NEXTVER, "--base", "main", "--bump", "patch", "--summary"],
         { cwd: noVerRepo, env, timeout: 30_000 },
       );
       const noVerStdout = new TextDecoder().decode(noVerProc.stdout);
@@ -2136,7 +2136,7 @@ esac
       });
 
       const noVerShipProc = Bun.spawnSync(
-        ["bun", "--no-env-file", "--config=/dev/null", "run", NEXTVER, "--base", "main", "--bump", "patch", "--ship-summary"],
+        ["bun", "--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null", "run", NEXTVER, "--base", "main", "--bump", "patch", "--ship-summary"],
         { cwd: noVerRepo, env, timeout: 30_000 },
       );
       expect(noVerShipProc.exitCode).toBe(0);

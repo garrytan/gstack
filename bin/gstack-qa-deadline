@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 import { qaDeadlineMain } from '../lib/qa-deadline';
 
 const args = process.argv.slice(2);

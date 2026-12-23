@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * codex-freeze-hook — /freeze's edit-boundary check as a Codex PreToolUse hook
  * (matcher apply_patch). Fast no-op when no freeze-dir.txt exists in the active

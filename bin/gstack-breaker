@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-breaker — universal GSTACK_DRY_RUN side-effect gate and hard
  * retry / iteration / spend / deadline circuit breaker (lib/breaker.ts).

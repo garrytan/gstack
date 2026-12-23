@@ -167,7 +167,7 @@ export function version(argv: readonly string[], cwd: string): Report {
   let wrote: any = {};
   try { wrote = JSON.parse(w.stdout); } catch { /* reported below */ }
   r.add(`VERSION: ${j.baseVersion} -> ${next} level=${level} state=${c.state} queue=${q.note} wrote=${wrote.wrote ?? next}`);
-  if (wrote.agentsDigest === false) r.next('run bun --no-env-file --config=/dev/null scripts/gen-agents-digest.ts and stage the digest with the bump');
+  if (wrote.agentsDigest === false) r.next('run bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null scripts/gen-agents-digest.ts and stage the digest with the bump');
   const why = flag('--why') ?? `${level} bump from the diff`;
   bin(cwd, 'gstack-decision-log', [JSON.stringify({ decision: `Ship ${next} (${level})`, rationale: answer ? `${why}; owner: ${answer}` : why, scope: 'repo', source: 'skill', confidence: 9 })], 30_000);
   return r.next(`Step 13: CHANGELOG entry under ${next}`);
