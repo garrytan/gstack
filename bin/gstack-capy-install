@@ -781,7 +781,7 @@ record_verdict "$TRAILER" "$([ "$RC" -eq 0 ] && echo 1 || echo 0)"
 LOADOUT_LINES=""
 if [ "$RC" -eq 0 ] && [ -z "$MODEL" ] && [ -n "${GSTACK_PREFERENCES_FILE:-}" ] && [ -z "${GSTACK_EVAL_DIR:-}${EVALS_RUN_ID:-}" ] && [ "$PROFILE" -eq 0 ] && [ -n "$LAUNCH_FILE" ]; then
   _ag_out=$(cd "$ROOT" && bin/gstack-models resolve --role agent 2>&1) && _ag_rc=0 || _ag_rc=$?
-  _ag_first=$(printf '%s\n' "$_ag_out" | grep -v '^Internal error: directory mismatch' | head -1)
+  _ag_first=$(printf '%s\n' "$_ag_out" | sed '/^Internal error: directory mismatch/d' | head -1)
   case "$_ag_first" in
     *", this machine") MODEL_SOURCE=config ;;
     *", the preferences file") MODEL_SOURCE=preferences ;;

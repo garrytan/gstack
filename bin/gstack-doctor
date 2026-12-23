@@ -289,7 +289,7 @@ check_codex_hooks() {
     row warn "codex hooks" "$(printf '%s\n' "$out" | head -1 | clamp ' -~' 200)" "fix the file named above, then cd $SRC && ./setup --host codex"
     return 0
   fi
-  out=$(printf '%s\n' "$out" | grep -v '^Internal error: directory mismatch')
+  out=$(printf '%s\n' "$out" | sed '/^Internal error: directory mismatch/d')
   [ -n "$out" ] || return 0
   while IFS= read -r line; do
     src=${line%%	*}; st=${line##*	}

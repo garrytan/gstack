@@ -56,7 +56,7 @@ gstack_claude_overlay() {
   _GSTACK_OVERLAY_SOURCE=explicit
   _GSTACK_OVERLAY_ID="$("$CONFIG_BIN" get claude_overlay_model 2>/dev/null || true)"
   out="$(cd "$src" && _gstack_render_bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" run scripts/models.ts claude-overlay "$_GSTACK_OVERLAY_ID" 2>&1)" || rc=$?
-  out="$(printf '%s\n' "$out" | grep -v '^Internal error: directory mismatch')"
+  out="$(printf '%s\n' "$out" | sed '/^Internal error: directory mismatch/d')"
   if [ "$rc" -eq 0 ]; then
     _GSTACK_OVERLAY="$(printf '%s' "$out" | tail -1 | cut -f1)"
     _GSTACK_OVERLAY_GENERIC="$(printf '%s' "$out" | tail -1 | cut -f2)"

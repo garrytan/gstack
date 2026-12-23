@@ -1311,7 +1311,7 @@ if [ "$CLAUDE_MODEL_SET" -eq 1 ]; then
     echo "  Nothing was installed or changed." >&2
     exit 1
   fi
-  _CLAUDE_MODEL_RESOLVED="$(printf '%s\n' "$_CLAUDE_MODEL_RESOLVED" | grep -v '^Internal error: directory mismatch')"
+  _CLAUDE_MODEL_RESOLVED="$(printf '%s\n' "$_CLAUDE_MODEL_RESOLVED" | sed '/^Internal error: directory mismatch/d')"
 fi
 # --loadout is validated the same way: a name modules/loadouts.json defines.
 if [ "$LOADOUT_SET" -eq 1 ]; then
@@ -7130,6 +7130,7 @@ fi
 # harness registrations this checkout made before (docs/hosts.md).
 if [ "${LAB_MODE:-0}" -eq 0 ] && [ "$HARNESS_AUTO" -eq 1 ] && [ "$LOCAL_INSTALL" -eq 0 ] && { [ "$HOST_FLAG_SET" -eq 0 ] || [ "$HOST" = auto ]; }; then
   _HARNESS_OUT="$(_gstack_harness auto 2>&1)" || log "gstack-harness: registration with the harness failed; everything else is installed. Retry: $SOURCE_GSTACK_DIR/bin/gstack-harness auto"
+  _HARNESS_OUT="$(printf '%s\n' "$_HARNESS_OUT" | sed '/^Internal error: directory mismatch/d')"
   [ -z "$_HARNESS_OUT" ] || { log ""; log "$_HARNESS_OUT"; log "  Turn this off: ./setup --no-harness-auto (or GSTACK_HARNESS_AUTO=0)"; }
 fi
 # ─── macOS Spotlight hygiene hint (read-only, bounded, unprivileged) ──────────
