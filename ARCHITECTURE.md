@@ -368,7 +368,7 @@ Templates contain the workflows, tips, and examples that require human judgment.
 
 This is structurally sound — if a command exists in code, it appears in docs. If it doesn't exist, it can't appear.
 
-The generator also owns files that are not skill docs: `review/design-checklist.md` is rendered from `lib/design-catalog.ts` (through `scripts/resolvers/design-checklist.ts`), and `lib/dom-dump.js` is written from `lib/dom-dump-script.ts`. The checklist `/review` and `/gstack-ship` read and the DOM dump `/design-review` runs therefore cannot drift from the catalog and the script the templates describe; `test/design-checklist-sync.test.ts` pins both. The Claude-host run also renders `docs/context-bill.md` through `generateContextBillDoc()` in `lib/context-bill.ts`, always billing the canonical source tree even under `--out-dir`, so the published per-skill token bill moves with every skill edit; `test/context-bill-doc.test.ts` pins it.
+The generator also owns files that are not skill docs: `review/design-checklist.md` is rendered from `lib/design-catalog.ts` (through `scripts/resolvers/design-checklist.ts`), and `lib/dom-dump.js` is written from `lib/dom-dump-script.ts`. The checklist `/review` and `/gstack-ship` read and the DOM dump `/design-review` runs therefore cannot drift from the catalog and the script the templates describe; `test/design-checklist-sync.test.ts` pins both. Each release regenerates `docs/context-bill.md`, the per-skill token bill, through the `release_tool` in `.gstack/ship-policy.json`; a pull request never needs to.
 
 The internal async `runGeneration()` driver inventories skills, Claude sections
 and, on every supported host, the sections of the skills carved on every host
