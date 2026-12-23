@@ -295,6 +295,11 @@ turn, three sections in this order, each row with its thread, one line, and an a
 Ages make stalls visible: a lane in progress with no report for hours, or a READY waiting
 longer than `FILL_HOURS`, is the controller's next action.
 
+Before a thread stops on unfinished work, ask it: *What useful work can still be done safely
+while you wait? If none, who will resume this task, and what event will trigger it?* Every step
+the owner approved, going live included, needs a live owner who has been told and a date or
+event that starts it; without one, find an owner first (`crew/docs/captain.md` § No orphaned work).
+
 ## Approvals: three shapes
 
 Standing approvals (the ones in the rules file, with date and words) are cited, never
