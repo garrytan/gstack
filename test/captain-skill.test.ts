@@ -234,6 +234,15 @@ describe('/captain skill', () => {
     expect(read('README.md')).toContain('crew/docs/captain.md');
   });
 
+  test('the rule that paused work has an owner is in every file that ships it', () => {
+    const question = 'What useful work can still be done safely while you wait? If none, who will resume this task, and what event will trigger it?';
+    for (const f of ['crew/docs/captain.md', 'captain/SKILL.md', 'captain/templates/CREW.md']) expect(read(f).replace(/\s+/g, ' '), f).toContain(question);
+    const orphaned = read('crew/docs/captain.md').split('## No orphaned work')[1]!.split('\n## ')[0]!;
+    expect(orphaned).toContain('- **Every approved step has a live owner.**');
+    expect(orphaned).toContain('- **A step closes only when it is delivered, handed back or dropped by the owner.**');
+    expect(read('captain/templates/report.md')).toMatch(/^Open work: <none \| each approved step, /m);
+  });
+
   // Value: protects=external PR intake policy consistency so no maintainer doc, PR template, CREW template, or /captain skill still permits direct-merging external docs-only PRs or fetching external fork refs;
   //   fails_when=any of the synced public contribution docs or runtime /captain skill reintroduces a docs-only direct-merge shortcut, fork-ref fetch command, or drops human-maintainer exception gating;
   //   why_new=existing captain-skill tests check Rule 1..24 headers and plan-first exemptions but never guard Rule 18's external contribution policy across docs and templates;
