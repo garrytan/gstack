@@ -483,6 +483,39 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
     expect(fs.existsSync(dupOut)).toBe(false);
   }, 90_000);
 
+  test('code committed after Step 9 finished never reuses that manifest for the voices; a docs edit does, and a new pass starts', () => {
+    const f = makeFixture({ branch: 'feat/voices-new-commit', kind: 'light' });
+    const p1Out = path.join(f.workDir, 'run/p1');
+    const p1Mf = completeStep9Only(f, p1Out, 'p1');
+    logReviewRow(f, 'review', { status: 'clean', pass: 1 });
+    const ledger = readManifest(p1Mf).ledger;
+    const before = [fs.readFileSync(ledger, 'utf8'), fs.readFileSync(p1Mf, 'utf8')];
+
+    fs.appendFileSync(path.join(f.dir, 'src/util.ts'), 'export const later = true;\n');
+    f.git('add', '-A');
+    f.git('commit', '-qm', 'code after step 9');
+    for (const args of [
+      ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--voices', '--', '--gate-tagged', '0'],
+      ['stage', '--manifest', p1Mf, '--stage', 'voices'],
+    ]) {
+      const stale = runBin(f, 'gstack-review-dispatch', args);
+      expect(stale.status, stale.out + stale.err).toBe(EXIT.refused);
+      expect(stale.out + stale.err).toContain('working tree changed after round p1 finished');
+      expect([fs.readFileSync(ledger, 'utf8'), fs.readFileSync(p1Mf, 'utf8')]).toEqual(before);
+    }
+    const p2 = runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p2'), '--pass', 'p2', '--', '--gate-tagged', '0']);
+    expect(p2.status, p2.out + p2.err).toBe(EXIT.ok);
+
+    const d = makeFixture({ branch: 'feat/voices-docs-commit', kind: 'light' });
+    const dMf = completeStep9Only(d, path.join(d.workDir, 'run/p1'), 'p1');
+    logReviewRow(d, 'review', { status: 'clean', pass: 1 });
+    fs.writeFileSync(path.join(d.dir, 'NOTES.md'), '# Notes\n');
+    d.git('add', '-A');
+    d.git('commit', '-qm', 'docs after step 9');
+    const docs = runBin(d, 'gstack-review-dispatch', ['stage', '--manifest', dMf, '--stage', 'voices']);
+    expect(docs.status, docs.out + docs.err).toBe(EXIT.ok);
+  }, 90_000);
+
   test('Bug B negative controls: two genuine fix rounds count two and unmatched start_wtree, wrong pass number, or standalone rows never collapse', () => {
     // 1. Two genuine fix rounds -> rounds is 2
     const f1 = makeFixture({ branch: 'feat/bugb-two-fixes', kind: 'light' });

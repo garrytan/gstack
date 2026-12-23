@@ -419,7 +419,7 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
         ['stop', 'convergence stopped (stop_captain_rescope: closures_not_greater_than_new)'],
         ['stop', 'PR_ROUND_CAP'],
         ['stop', 'persisted_rollback_active'],
-      ].map(([source, reason]) => ({ at: new Date().toISOString(), run: 'old', head, tree, rounds: 2, cap: 2, reason, unresolved_blockers: [], evidence_paths: [], source }));
+      ].map(([source, reason]) => ({ at: new Date().toISOString(), run: 'old', head, tree, rounds: 2, cap: 2, reason, unresolved_blockers: source === 'cap-refusal' ? ['worker.ts:1:data'] : [], evidence_paths: [], source }));
       const ledger = saved(f, 'review-rounds');
       fs.writeFileSync(ledger, JSON.stringify({ ...json(ledger), stops }));
       reviewed(f, 3, 3);

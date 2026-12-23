@@ -643,7 +643,8 @@ describe('Suite (iii): multi-pass stop-loop oscillation characterization and iso
             if (kind.id === 'stop_churning') {
               expect(result.reason, `${kind.id}::${relation}`).toContain('stop_churning');
             } else {
-              expect(result.reason, `${kind.id}::${relation}`).toContain('unresolved cap-stop blockers');
+              expect(result.reason, `${kind.id}::${relation}`).toMatch(/unresolved cap-stop blockers|has unresolved blocking findings/);
+              expect(result.reason, `${kind.id}::${relation}`).toContain('src/mod.ts:1:open-bug');
             }
           }
           evaluatedCells += 1;

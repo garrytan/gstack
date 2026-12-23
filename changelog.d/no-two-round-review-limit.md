@@ -4,4 +4,4 @@
 
 ### Changed
 - **Spending and time limits you set are checked before every review**, not only from the third one on. If gstack can't read what a review has cost, it no longer stops: it says once per review that the spending limit can't be enforced and carries on.
-- **gstack won't review the same code twice.** Change something first.
+- **One ship run won't review the same code twice.** Change something first, or start a new run.

@@ -622,6 +622,29 @@ describe.skipIf(process.platform === 'win32')('what still refuses a review after
     expect(refusal(fx)).toStartWith(REJECTED_SINCE);
   }, 60_000);
 
+  test('a review that stopped unfinished after a rejection does not lift it', () => {
+    const fx = makeRepo('rejection-stopped-round');
+    const c1 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 10; }\n' }, 'feat: c1');
+    logReview(fx.repo, fx.env, 'review', { pass: 1, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+    decide(fx, c1.head, 'rejected');
+    fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 20; }\n' }, 'feat: c2');
+    logReview(fx.repo, fx.env, 'review', { pass: 2, completed: false, converged: false, status: 'stopped', issues_found: 0, blocking_count: 0, findings: [] });
+    fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 30; }\n' }, 'feat: c3');
+    const last = readBranchRoundSummary(fx.repo, fx.env)!.records.at(-1)!;
+    expect([last.status, !!last.completed_at]).toEqual(['stopped', true]);
+    expect(refusal(fx)).toStartWith(REJECTED_SINCE);
+  }, 60_000);
+
+  test('only a finished review counts as having read this exact code', () => {
+    const fx = makeRepo('same-code-unfinished');
+    fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 10; }\n' }, 'feat: c1');
+    const again = () => evaluateDispatchGate(fx.repo, fx.env, { kind: 'pass', nextStep: 'full', pass: 1, last: 'full', base: 'main' });
+    logReview(fx.repo, fx.env, 'review', { pass: 1, completed: false, converged: false, status: 'stopped', issues_found: 0, blocking_count: 0, findings: [] });
+    expect(again()).toMatchObject({ allowed: true });
+    logReview(fx.repo, fx.env, 'review', { pass: 1, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+    expect(again()).toMatchObject({ allowed: false, reason: 'this exact code was already reviewed; change it before another review' });
+  }, 60_000);
+
   test('a ruled round is still the last review a later rejection is measured from', () => {
     const fx = makeRepo('rejection-ruled-round');
     fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 201; }\n' }, 'feat: r1');

@@ -633,6 +633,12 @@ describe("which saved stops still hold", () => {
     expect(computeActiveReviewSeconds(longSum.records, nowMs)).toBe(25 * 3600);
     expect(checkSpendCeilings(fx.env, longSum, [], nowMs)).toBeNull();
     expect(limited("24", longSum)).toContain("reached ceiling (24h)");
+
+    const spent = { ...sum, carried_costs: { review_cost_usd: 2.09 + 5.97, implementation_cost_usd: 1.94, elapsed_wall_seconds: 0 } };
+    expect(2.09 + 5.97 + 1.94).toBeLessThan(10);
+    const capped = (usd: string) => checkSpendCeilings({ ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: usd }, spent as typeof sum, [], nowMs);
+    expect(capped("10")).toContain("spending limit reached");
+    expect(capped("10.01")).toBeNull();
   }, 30_000);
 
   test("T18: open findings at a stopped commit refuse another review there; the fix commit is reviewed", () => {
@@ -1652,7 +1658,7 @@ describe("which saved stops still hold", () => {
     const exLastStop = fxExt.readLedger().stops.at(-1)!;
     expect(exLastStop.transient_refusal).toBeUndefined();
     expect(exLastStop.reversible_opt_out).toBeUndefined();
-    expect(exLastStop.reason).toBe("REVIEW_STOPPED");
+    expect(exLastStop.reason).toBe("PR_ROUND_CAP");
     expect(isHardPermanentStopLock(exLastStop)).toBe(false);
 
     // (l) Clearing a saved soft PR lock also drops the refusals that only repeated it
@@ -1688,6 +1694,14 @@ describe("which saved stops still hold", () => {
     expect(prunedLedger.external_prior_stop_locked).toBeUndefined();
     expect(prunedLedger.stops.some((s: { soft_stop_refusal?: true }) => s.soft_stop_refusal === true)).toBe(false);
     expect(prunedLedger.stops.some((s: { reversible_opt_out?: true }) => s.reversible_opt_out === true)).toBe(true);
+    // A lock an older gstack saved as hard clears only when a trend stop it wrote in the PR body explains it
+    const trend = "convergence stopped (stop_captain_rescope: closures_not_greater_than_new)";
+    for (const [reason, cleared] of [[trend, true], [undefined, false], [`${trend}; hold until Monday`, false]] as const) {
+      fs.writeFileSync(prSumBefore.file, JSON.stringify({ ...prunedLedger, external_prior_stop_locked: true, external_prior_hard_stop_locked: true }));
+      fs.writeFileSync(prJsonPath, JSON.stringify([{ number: 88, state: "OPEN", body: reason ? prHydBody.replace('"mark":"stop"', `"mark":"stop","reason":${JSON.stringify(reason)}`) : prHydBody }]));
+      branchRounds.hydrateExternalPrHistory(fxPrune.repoDir, "main", { ...fxPrune.env, PATH: prFakeBin + ":" + (process.env.PATH ?? "") });
+      expect(JSON.parse(fs.readFileSync(prSumBefore.file, "utf8")).external_prior_hard_stop_locked, String(reason)).toBe(cleared ? undefined : true);
+    }
 
     // (m) earliestRecordStartMs honors earlier superseded_attempts[].started_at under raw wall-clock caps & ignores invalid timestamps
     const t3hAgo = new Date(nowMs - 3 * 3600_000).toISOString();

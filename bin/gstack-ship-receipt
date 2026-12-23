@@ -2293,7 +2293,7 @@ function cmdStop(rest: string[]): number {
     || (externalHardStopLocked
       ? 'prior PR stop lock prohibits further review rounds (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)'
       : externalStopLocked
-        ? 'REVIEW_STOPPED'
+        ? 'PR_ROUND_CAP'
         : undefined);
   const curHead = preStopBranch?.revision.head;
   const curTree = preStopBranch?.revision.tree;
@@ -2428,7 +2428,7 @@ function cmdStop(rest: string[]): number {
   }
   const stopPersisted = recordBranchStop(repoRoot, process.env, {
     run, head: found.head, tree: found.tree, passes: runLocalStopRounds, at: stopAt,
-    unresolvedBlockers: stopOpen, reason: stopMarkerReason ?? 'REVIEW_STOPPED',
+    unresolvedBlockers: stopOpen, reason: stopMarkerReason,
     ...(isReversibleOptOutStop ? { reversibleOptOut: true } : {}),
     ...(isTransientRefusalStop ? { transientRefusal: true } : {}),
     ...(isExplicitHumanStop ? { explicitHumanStop: true } : {}),

@@ -181,7 +181,8 @@ it closes stops nothing. What still refuses a review:
   line;
 - an owner's hold, a rejected shipping approval, or a recorded rejection of
   `read_only_review`;
-- code that has not changed since its last review.
+- code that has not changed since its last finished review in the same run
+  (`--last full`).
 
 A stop an older gstack recorded only because of the count holds nothing now; its
 record stays as written. The old settings for the limit (`review_cap_mode`,
