@@ -6,7 +6,7 @@
  *   gstack-docs-candidate snapshot --out <candidate.json> --audit-id <id> --mode edit|read-only
  *                                  --base <rev> [--select <path>]... [--docs <path>[,<path>...]]... [--exception <docs-audit.json>]
  *                                  [--verify-of <prior-result.json>]
- *                                  [--run <id>] [--pre <prepare.json> [--carry <earlier-post.json>] [--carry-stopped <stopped-prepare.json>]]
+ *                                  [--run <id>] [--pre <prepare.json> [--carry <earlier-post.json>] [--carry-stopped <stopped-prepare.json>]...]
  *   gstack-docs-candidate compare <candidate.json>
  *   gstack-docs-candidate prior --base <rev>
  *   gstack-docs-candidate result <child-output> --audit-id <id> --out-dir <record dir> [--candidate <candidate.json>] [--repair-of <first child-output>]
@@ -43,7 +43,9 @@
  * snapshot of an audit of this run that stopped before its post snapshot>, at
  * this audit's HEAD or across clean base merges with an unchanged branch diff
  * and clean working trees, adds that audit with its edits read as what changed
- * between the two Prepare snapshots (empty across a clean base merge).
+ * between the two Prepare snapshots (empty across a clean base merge). Repeat it
+ * for each audit that stopped, oldest first: each one's edits end where the next
+ * Prepare snapshot begins.
  *
  * compare re-reads the same state and prints one JSON object: whether HEAD or
  * the index changed, which recorded paths' content changed or disappeared, and
@@ -160,7 +162,7 @@ function one(args: string[], name: string): string {
   return values[0]!;
 }
 
-const USAGE = `usage: gstack-docs-candidate snapshot --out <candidate.json> --audit-id <id> --mode edit|read-only --base <rev> [--select <path>]... [--docs <path>[,<path>...]]... [--exception <docs-audit.json>] [--verify-of <prior-result.json>] [--run <id>] [--pre <prepare.json> [--carry <earlier-post.json>] [--carry-stopped <stopped-prepare.json>]]
+const USAGE = `usage: gstack-docs-candidate snapshot --out <candidate.json> --audit-id <id> --mode edit|read-only --base <rev> [--select <path>]... [--docs <path>[,<path>...]]... [--exception <docs-audit.json>] [--verify-of <prior-result.json>] [--run <id>] [--pre <prepare.json> [--carry <earlier-post.json>] [--carry-stopped <stopped-prepare.json>]...]
        gstack-docs-candidate compare <candidate.json>
        gstack-docs-candidate prior --base <rev>
        gstack-docs-candidate result <child-output> --audit-id <id> --out-dir <record dir> [--candidate <candidate.json>] [--repair-of <first child-output>]
@@ -591,10 +593,11 @@ function main(argv: string[]): void {
     const exception = exceptionFile === undefined ? undefined : acceptedException(exceptionFile);
     const verifyOfRaw = optional(args, '--verify-of');
     const verifyOfFile = verifyOfRaw === undefined ? undefined : path.resolve(verifyOfRaw);
-    const [preFile, carryFile, stoppedFile] = ['--pre', '--carry', '--carry-stopped'].map(name => { const v = optional(args, name); return v === undefined ? undefined : path.resolve(v); });
+    const [preFile, carryFile] = ['--pre', '--carry'].map(name => { const v = optional(args, name); return v === undefined ? undefined : path.resolve(v); });
+    const stoppedFiles = flag(args, '--carry-stopped').map(v => path.resolve(v));
     const run = optional(args, '--run');
     if (carryFile !== undefined && (preFile === undefined || run === undefined)) throw new Error('--carry needs --pre and --run: only a post snapshot of a named /ship run carries an earlier audit');
-    if (stoppedFile !== undefined && (preFile === undefined || run === undefined)) throw new Error('--carry-stopped needs --pre and --run: only a post snapshot of a named /ship run carries a stopped audit');
+    if (stoppedFiles.length && (preFile === undefined || run === undefined)) throw new Error('--carry-stopped needs --pre and --run: only a post snapshot of a named /ship run carries a stopped audit');
     let verifyMeta: { audit_kind: 'verify'; verify_of: string; verify_docs?: string[] } | undefined;
     let priorResultDocs: string[] = [];
     if (verifyOfFile !== undefined) {
@@ -622,23 +625,26 @@ function main(argv: string[]): void {
     const auditId = one(args, '--audit-id');
     const preRecord = preFile === undefined ? undefined : readRecord(preFile, '--pre');
     const carryRecord = carryFile === undefined ? undefined : readRecord(carryFile, '--carry');
-    const stoppedRecord = stoppedFile === undefined ? undefined : readRecord(stoppedFile, '--carry-stopped');
+    const stoppedRecords = stoppedFiles.map(file => readRecord(file, '--carry-stopped'));
     if (verifyMeta) {
       verifyMeta.verify_docs = rawDocs;
     } else if (preRecord?.audit_kind === 'verify' && typeof preRecord.verify_of === 'string') {
       verifyMeta = { audit_kind: 'verify', verify_of: preRecord.verify_of, ...(Array.isArray(preRecord.verify_docs) ? { verify_docs: preRecord.verify_docs } : {}) };
     }
     const docs = verifyMeta
-      ? [...new Set([...rawDocs, ...priorResultDocs, ...(Array.isArray(preRecord?.docs) ? preRecord.docs : []), ...(Array.isArray(carryRecord?.docs) ? carryRecord.docs : []), ...(Array.isArray(stoppedRecord?.docs) ? stoppedRecord.docs : [])])].sort()
+      ? [...new Set([...rawDocs, ...priorResultDocs, ...(Array.isArray(preRecord?.docs) ? preRecord.docs : []), ...(Array.isArray(carryRecord?.docs) ? carryRecord.docs : []), ...stoppedRecords.flatMap(r => Array.isArray(r.docs) ? r.docs : [])])].sort()
       : rawDocs;
     const carriedHashPaths = verifyMeta
-      ? [...Object.keys(preRecord?.hashes ?? {}), ...Object.keys(carryRecord?.hashes ?? {}), ...Object.keys(stoppedRecord?.hashes ?? {})]
+      ? [...Object.keys(preRecord?.hashes ?? {}), ...Object.keys(carryRecord?.hashes ?? {}), ...stoppedRecords.flatMap(r => Object.keys(r.hashes))]
       : [];
     const tracked = [...new Set([...selected, ...docs, ...carriedHashPaths, ...now.staged, ...now.unstaged, ...now.untracked])].sort();
     const record = { schema_version: 1, audit_id: auditId, ...(run === undefined ? {} : { run_id: run }), ...(verifyMeta ?? {}), mode, base, ...now, selected, docs, hashes: hashes(tracked), ...(exception ? { exception } : {}) };
     const audit = preRecord === undefined ? {} : auditEdits(preRecord, preFile!, record);
-    const chain = [...(carryFile === undefined ? [] : carried(carryRecord!, carryFile, record)), ...(stoppedFile === undefined ? [] : [stoppedAudit(stoppedRecord!, stoppedFile, record, preRecord!)])];
-    const earlier = carryFile === undefined && stoppedFile === undefined ? {} : { earlier: chain };
+    const chain = [...(carryFile === undefined ? [] : carried(carryRecord!, carryFile, record)), ...stoppedRecords.map((r, i) => {
+      const next = stoppedRecords[i + 1];
+      return stoppedAudit(r, stoppedFiles[i]!, next ? { audit_id: next.audit_id, run_id: next.run_id, head: next.head, base: next.base } : record, next ?? preRecord!);
+    })];
+    const earlier = carryFile === undefined && !stoppedFiles.length ? {} : { earlier: chain };
     fs.writeFileSync(out, JSON.stringify({ ...record, ...audit, ...earlier }, null, 2) + '\n', { mode: 0o600 });
     console.log(`CANDIDATE: ${out}`);
     console.log(`base=${base} head=${now.head} branch=${now.branch || '(detached)'} mode=${mode}`);

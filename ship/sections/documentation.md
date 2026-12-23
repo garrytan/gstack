@@ -12,7 +12,7 @@ When Step 9 started no reviewer, give this audit's pass `--out .gstack/tmp/revie
 | `DOCS_AUDIT:` | Do |
 |---|---|
 | `new` | Run the full audit below. |
-| `reuse` | Nothing changed since the finished audit: launch no child. Take its Prepare and post snapshots under that audit id, copy the `PRIOR_RESULT:` file and its section into the record dir, and continue with its status. |
+| `reuse` | Nothing changed since the finished audit: launch no child. In the run that audited, keep its snapshots as they are; in a later run, take its Prepare and post snapshots under that audit id, copy the `PRIOR_RESULT:` file and its section into the record dir, and continue with its status. |
 | `recheck` | Something changed after it: check again only the changed docs, the docs that describe changed code, and the docs its findings name. Prepare with `snapshot --verify-of <PRIOR_RESULT file> --docs <path>...`, prompt with `verify-prompt <PRIOR_RESULT file> --audit-id <id> --paths <the same paths>`. Never sweep untouched docs again or audit the audit's own prose. |
 
 `result --candidate` saves an audit as finished only with its spawned marker, clean ownership and fresh inputs. One that failed,
@@ -143,7 +143,8 @@ auto-commit or push unexpected child commits.
    processing. After a `DOCS_RESULT_INVALID` result, end the new prompt with its `RETRY_NOTE:` text
    verbatim. After a stop, timeout or launch failure with nothing to correct, just run it again. When the stopped audit saved no post
    snapshot, the re-audit's post snapshot takes `--carry-stopped <the stopped audit's Prepare snapshot>` in place of
-   `--carry`, so receipt write resets the stopped audit's edits too.
+   `--carry`, once for each audit that stopped, oldest first, so receipt write
+   resets their edits too.
 3. When it fails the same way again with nothing changed in between, or the correction is the user's to
    decide, STOP before commit/publication and do not launch another child.
    AskUserQuestion: stop for repair (recommended), or ship with the specific named
