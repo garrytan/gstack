@@ -39,18 +39,19 @@ import {
 import { logBudgetOverride } from './helpers/budget-override';
 
 /**
- * The real eval history. getProjectEvalDir() creates that folder and caches the
- * slug in ~/.gstack; this test only reads, so the slug is cached in a temporary
- * folder and a missing history stays missing.
+ * Where getProjectEvalDir() saves results: found the same way, with the same
+ * fallback. That function also creates the folder and caches the slug in
+ * ~/.gstack; this test only reads, so the slug is cached in a temporary folder
+ * and a missing history stays missing.
  */
 function evalHistoryDir(): string {
   const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-budget-slug-'));
   try {
-    const slug = spawnSync('bash', [path.join(import.meta.dir, '..', 'bin', 'gstack-slug'), '--get', 'SLUG'], {
+    const found = spawnSync('bash', ['-c', '.claude/skills/gstack/bin/gstack-slug 2>/dev/null || ~/.claude/skills/gstack/bin/gstack-slug 2>/dev/null'], {
       encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_STATE_ROOT: stateRoot },
     });
-    if (slug.status !== 0 || !slug.stdout.trim()) throw new Error(`gstack-slug failed: ${slug.stderr || slug.error?.message}`);
-    return path.join(os.homedir(), '.gstack', 'projects', slug.stdout.trim(), 'evals');
+    const slug = found.stdout?.match(/^SLUG=(.+)$/m)?.[1];
+    return slug ? path.join(os.homedir(), '.gstack', 'projects', slug, 'evals') : path.join(os.homedir(), '.gstack-dev', 'evals');
   } finally {
     fs.rmSync(stateRoot, { recursive: true, force: true });
   }
