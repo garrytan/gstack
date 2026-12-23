@@ -102,6 +102,7 @@ import { ARTIFACT_BODY_MAX_CHARS, artifactBody } from "../lib/memory-artifact-bo
 import { computeNonRedacted, type DecisionEvent } from "../lib/gstack-decision";
 import { checkOwnedStagingDir, STAGING_MARKER } from "../lib/staging-guard";
 import { hasRepoPolicyStore, repoPolicyTierBatch } from "../lib/gbrain-repo-policy-client";
+import { originLimit } from "../lib/code-intelligence/selection";
 import { resolveStateRoot, mergedStateRoots, type StateRootEnv } from "../lib/state-root";
 import {
   keptFromBrain,
@@ -941,7 +942,8 @@ function resolveGitRemoteUncached(cwd: string): string {
     // into a `/bin/sh -c` context, since JSON quoting does not escape `$`
     // or backticks). Mirrors the execFileSync pattern this module already
     // uses for `gbrainAvailable()` (line 762) and `gbrainPutPage()` (line 816).
-    return canonicalizeRemote(gitAnswer(cwd, ["remote", "get-url", "origin"]));
+    // The URL a policy limits, if one does, so every later policy check of the page sees it.
+    return canonicalizeRemote(originLimit(cwd)?.url ?? gitAnswer(cwd, ["remote", "get-url", "origin"]));
   } catch {
     REMOTE_UNKNOWN.add(cwd);
     return "";
@@ -2405,8 +2407,13 @@ function runGbrainImportOnce(
         ? `${ceiling}${delimiter}${process.env.GIT_CEILING_DIRECTORIES}`
         : ceiling,
     };
-    let personal: BrainTrust | undefined;
-    // Asked again here: the walk and the secret scan can take minutes, and the brain can change meanwhile.
+    // Asked again here: the walk and the secret scan can take minutes, and a policy or the brain can change meanwhile.
+    const policy = pagePolicy();
+    if (stagedPages(stagingDir, (text) => policy(text) !== null || (!!runBrain && keptFromBrain(text, runBrain)))) {
+      resolve({ status: 1, stdout: "", stderr: "nothing was sent: a repository policy changed during this run, or can't be read. Run it again", timedOut: false });
+      return;
+    }
+    // The brain comes last, so nothing slow runs between this answer and the import.
     if (stagedPages(stagingDir, noRepository)) {
       // The import gets the address checked here, even if the config changes before gbrain starts.
       const used = buildGbrainEnv({ baseEnv });
@@ -2417,12 +2424,6 @@ function runGbrainImportOnce(
         resolve({ status: 1, stdout: "", stderr: "nothing was sent: the brain changed during this run. Run it again to use the new one", timedOut: false });
         return;
       }
-      personal = trust;
-    }
-    const policy = pagePolicy();
-    if (stagedPages(stagingDir, (text) => policy(text) !== null || (!!personal && keptFromBrain(text, personal)))) {
-      resolve({ status: 1, stdout: "", stderr: "nothing was sent: a repository policy changed during this run, or can't be read. Run it again", timedOut: false });
-      return;
     }
     const child = spawnGbrainAsync(
       [
@@ -2701,12 +2702,14 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
     let checkout: string | null = null;
     // A resumed partition (a timeout checkpoint, possibly staged before the
     // source had a checkout) is admitted the same way before it imports.
-    if (batch.sourceId?.startsWith("gstack-transcripts") && batch.pages.length > 0) {
-      const repo = isUnattributed(batch.pages[0]) ? "(no repository)" : batch.pages[0].git_remote!;
-      const admitted = admitTranscriptSource(state, batch.sourceId, repo, catalog, trust.id !== "local" && batch.pages.some(isUnattributed));
+    // A saved stage is sent whole, so its files count, not only the pages this run still knows.
+    const isolatedOnly = trust.id !== "local" && (resumed ? stagedPages(resumed.stagingDir, noRepository) : batch.pages.some(isUnattributed));
+    if (batch.sourceId?.startsWith("gstack-transcripts") && (batch.pages.length > 0 || isolatedOnly)) {
+      const repo = !batch.pages[0] || isUnattributed(batch.pages[0]) ? "(no repository)" : batch.pages[0].git_remote!;
+      const admitted = admitTranscriptSource(state, batch.sourceId, repo, catalog, isolatedOnly);
       if ("why" in admitted) {
         base.kept_local += batch.pages.length;
-        reportPage(`kept ${batch.pages.length} transcript page(s) for ${repo} on this machine: ${admitted.why}`);
+        reportPage(`kept ${batch.pages.length || "the saved"} transcript page(s) for ${repo} on this machine: ${admitted.why}`);
         // The pages were never stamped, so they are prepared again next run;
         // a resumed stage is dropped rather than resumed into a refusal forever.
         if (resumed) cleanupStagingDir(resumed.stagingDir);

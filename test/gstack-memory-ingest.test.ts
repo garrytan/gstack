@@ -940,6 +940,20 @@ while [ $# -gt 0 ]; do [ "$1" = --report-path ] && printf '[]' > "$2"; shift; do
       expect(sent()).not.toContain(PRIVATE);
     });
 
+    it("a brain switched from this machine to a shared one during the last policy check gets nothing", () => {
+      setConfig({ engine: "pglite", database_path: join(home, "brain") });
+      source(PRIVATE);
+      expect(spawnSync("bash", [join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy"), "set", "https://example.invalid/acme/widget.git", "deny"], { env: { ...env, PATH: process.env.PATH! }, timeout: 30000 }).status).toBe(0);
+      const shared = JSON.stringify({ engine: "postgres", database_url: "postgresql://team@team.example.invalid/brain" });
+      writeFileSync(join(bin, "jq"), `#!/bin/sh
+ls "$GSTACK_HOME"/.staging-ingest-* >/dev/null 2>&1 && printf '%s' '${shared}' > "$HOME/.gbrain/config.json"
+exec '${Bun.which("jq")}' "$@"
+`, { mode: 0o700 });
+      const r = run([]);
+      expect(r.stderr).toContain("nothing was sent: the brain changed during this run");
+      expect(sent()).not.toContain(PRIVATE);
+    });
+
     it("a brain switched to a shared one while pages are scanned gets nothing", () => {
       setConfig({ engine: "postgres", database_url: URL_PG });
       const path = source(PRIVATE);
@@ -2587,6 +2601,21 @@ describe("#2392: transcript ingest honors per-remote trust policy", () => {
     expect(r.stdout).not.toMatch(/skipped \(policy/);
     expect(stateSessions(gstackHome).length).toBe(1);
 
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("a deny on any of several origin URLs skips the transcript", () => {
+    const home = makeTestHome();
+    const gstackHome = join(home, ".gstack");
+    mkdirSync(gstackHome, { recursive: true });
+    const { binDir, logFile } = installFakeGbrain(home);
+    const repo = makeRepoWithRemote(home, "several", "https://github.com/acme/first.git");
+    for (const name of ["denied", "last"]) expect(spawnSync("git", ["-C", repo, "remote", "set-url", "--add", "origin", `https://github.com/acme/${name}.git`], { timeout: 10_000 }).status).toBe(0);
+    writeSessionForRepo(home, "work-several", "several1", repo);
+    setPolicy(gstackHome, "https://github.com/acme/denied.git", "deny");
+    const r = runScript(["--bulk"], { HOME: home, GSTACK_HOME: gstackHome, PATH: `${binDir}:${process.env.PATH || ""}` });
+    expect(r.stdout).toMatch(/skipped \(policy deny\):\s+1/);
+    expect(existsSync(logFile) ? readFileSync(logFile, "utf-8") : "").not.toContain("import ");
     rmSync(home, { recursive: true, force: true });
   });
 

@@ -10,7 +10,7 @@
  * default: callers degrade to grep / the file-only decision store.
  */
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { gitAnswer } from "../git-answer";
 import { hasRepoPolicyStore, repoPolicyTierBatch } from "../gbrain-repo-policy-client";
@@ -50,7 +50,8 @@ function stored(env: NodeJS.ProcessEnv = process.env): Selection {
     if (typeof consents !== "object" || consents === null || Array.isArray(consents) || !Object.values(consents).every((v) => typeof v === "boolean")) throw new Error("bad answers");
     for (const list of [keptOut, named]) if (!Array.isArray(list) || !list.every((u) => typeof u === "string")) throw new Error("bad origins");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { ...EMPTY };
+    // A link whose target is away is not "no answers".
+    if ((err as NodeJS.ErrnoException).code === "ENOENT" && !lstatSync(p, { throwIfNoEntry: false })) return { ...EMPTY };
     throw new Error(`${p} could not be read, and it may keep repositories out. Repair it, or delete it to start over`);
   }
   return {
@@ -247,12 +248,24 @@ export function firstUse(repoPath: string, env: NodeJS.ProcessEnv = process.env)
  * so this site and the gbrain-sync gate can never drift.
  */
 function repoPolicyVeto(repoPath: string, opClass: OpClass, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!hasRepoPolicyStore(env)) return false; // fast path: nothing was ever set — skip the git spawn too
+  const limit = originLimit(repoPath, env)?.limit;
+  return limit === "error" || limit === "deny" || (limit === "read-only" && opClass === "write");
+}
+
+/**
+ * The origin URL a trust policy limits most, checked under every URL of the origin. Undefined when none is limited.
+ * Throws when Git could not say what the origin is.
+ */
+export function originLimit(repoPath: string, env: NodeJS.ProcessEnv = process.env): { url: string; limit: "error" | "deny" | "read-only" } | undefined {
+  if (!hasRepoPolicyStore(env)) return undefined; // nothing was ever set: skip the git spawn too
   const urls = originUrls(repoPath);
-  if (urls.length === 0) return false; // no remote → policy (keyed by remote) has nothing set for this repo
-  // The batch lookup: the single one replaces a damaged store with an empty one. Any error vetoes (fail-closed:
-  // unreadable store or spawn failure alike); deny beats consent for every op class; read-only lets reads pass.
-  return [...repoPolicyTierBatch([...new Set([...urls, ...urls.map(originName)])], env).values()].some(({ tier, error }) => !!error || tier === "deny" || (tier === "read-only" && opClass === "write"));
+  // The batch lookup: the single one replaces a damaged store with an empty one.
+  const found = [...repoPolicyTierBatch([...new Set([...urls, ...urls.map(originName)])], env)].map(([url, { tier, error }]) => ({ url, limit: error ? "error" : tier }));
+  for (const limit of ["error", "deny", "read-only"] as const) {
+    const hit = found.find((f) => f.limit === limit);
+    if (hit) return { url: hit.url, limit };
+  }
+  return undefined;
 }
 
 /** `unreadable`: Git could not say which repository this is, so a "no" or a `deny` might apply and nothing is sent. */

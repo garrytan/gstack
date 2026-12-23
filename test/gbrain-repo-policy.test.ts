@@ -443,6 +443,13 @@ describe('gstack-gbrain-sync code stage honors the repo policy (#2140 sync path)
     }
   });
 
+  test('a deny on any of several origin URLs refuses the code stage', () => {
+    makeRepo();
+    for (const name of ['denied', 'last']) expect(spawnSync('git', ['-C', repoDir, 'remote', 'set-url', '--add', 'origin', `https://github.com/acme/${name}.git`], { timeout: 30_000 }).status).toBe(0);
+    storeOf({ 'github.com/acme/denied': 'deny' });
+    expect(runSync().text).toContain('repo policy is deny for https://github.com/acme/denied.git');
+  });
+
   test('batch refuses when it cannot tell whether a store exists', () => {
     const batch = (env: Record<string, string>) => spawnSync(BIN, ['get', '--batch'], { input: 'https://github.com/acme/widget\n', encoding: 'utf-8', timeout: 30_000, env: { ...process.env, ...env } }).status;
     const legacy = path.join(tmpHome, 'legacy'), other = path.join(tmpHome, 'other');

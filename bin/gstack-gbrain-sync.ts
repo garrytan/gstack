@@ -63,7 +63,7 @@ import { buildGbrainEnv, spawnGbrain, spawnGbrainAsync, execGbrainJson, NEEDS_SH
 import { repoPolicyTierBatch } from "../lib/gbrain-repo-policy-client";
 import { checkOwnedStagingDir } from "../lib/staging-guard";
 import { resolveStateRoot } from "../lib/state-root";
-import { isKeptOut } from "../lib/code-intelligence/selection";
+import { isKeptOut, originLimit } from "../lib/code-intelligence/selection";
 import type { TranscriptConsent } from "./gstack-memory-ingest";
 import {
   describeTranscriptPolicy,
@@ -1601,8 +1601,14 @@ async function runCodeImport(args: CliArgs, previous?: SyncState): Promise<Stage
 
   // Per-repo trust tier — checked BEFORE the dry-run branch so previews report
   // the refusal honestly instead of claiming they would sync.
-  const policyUrl = originUrl();
-  const tier = repoPolicyTier(policyUrl);
+  let policyUrl = originUrl();
+  let tier: ReturnType<typeof repoPolicyTier>;
+  try {
+    policyUrl = originLimit(root)?.url ?? policyUrl; // any URL of the origin can carry the policy
+    tier = repoPolicyTier(policyUrl);
+  } catch {
+    tier = "error";
+  }
   const shownUrl = policyUrl?.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1"); // no login: this is printed and saved
   if (tier === "read-only") {
     // Honoring an explicit user setting (search allowed, page writes never) is

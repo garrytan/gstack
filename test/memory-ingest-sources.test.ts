@@ -5,7 +5,7 @@
  * federated source, and stay on the machine when the brain is remote.
  */
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { spawnSync } from "child_process";
@@ -88,6 +88,29 @@ describe("memory ingest: per-repository transcript sources (A4)", () => {
       seed(true);
       expect(run(["--bulk", "--include-unattributed"]).stderr).toContain(`gbrain sources unfederate ${own}`);
       expect(Object.keys(fakeBrain().pages[own] ?? {})).toEqual([]);
+    }, 60_000);
+
+    it("stay local when a saved import resumes without naming them", () => {
+      session("private", home);
+      usePostgres();
+      seed(false);
+      env.FAKE_COPY_STAGE = join(gstackHome, `.staging-ingest-saved-src-${own}`);
+      expect(run(["--bulk", "--include-unattributed"]).status).toBe(0);
+      const saved = join(home, "saved");
+      cpSync(env.FAKE_COPY_STAGE, saved, { recursive: true });
+      env.GSTACK_INGEST_RESUME_DIR = env.FAKE_COPY_STAGE;
+      delete env.FAKE_COPY_STAGE;
+      session("tool000000001", repo("tool"));
+      const resume = () => {
+        cpSync(saved, env.GSTACK_INGEST_RESUME_DIR!, { recursive: true });
+        return run(["--bulk"]).stderr;
+      };
+      seed(true);
+      expect(resume()).toContain(`gbrain sources unfederate ${own}`);
+      expect(Object.keys(fakeBrain().pages[own] ?? {})).toEqual([]);
+      seed(false);
+      resume();
+      expect(Object.keys(fakeBrain().pages[own])).toHaveLength(1);
     }, 60_000);
 
     it("stay local when gbrain cannot list its sources, even with a usable checkout", () => {

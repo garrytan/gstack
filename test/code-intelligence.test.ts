@@ -418,6 +418,18 @@ exec "${Bun.which("git")}" "$@"
     expect(fs.readFileSync(policy, "utf-8")).toBe("{");
   });
 
+  test("answers behind a link whose target is away are not lost, and the link stays", () => {
+    const repo = cloneOf("linked");
+    setConsent(repo, false, env);
+    const store = path.join(home, "code-intelligence.json"), away = path.join(home, "away.json");
+    fs.renameSync(store, path.join(home, "kept.json"));
+    fs.symlinkSync(away, store);
+    expect(() => isKeptOut(repo, env)).toThrow("may keep repositories out");
+    expect(() => setProvider("gbrain", env)).toThrow("may keep repositories out");
+    fs.renameSync(path.join(home, "kept.json"), away);
+    expect(isKeptOut(repo, env)).toBe(true);
+  });
+
   test("answers that cannot be read are never treated as none, and are not overwritten", () => {
     const store = path.join(home, "code-intelligence.json");
     const repo = cloneOf("repo");
