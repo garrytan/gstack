@@ -228,7 +228,7 @@ for `pushed` and `already_pushed`, 3 for a stop, 2 for a usage error. Match
 
 The receipt's `review_loop` object, written from `gstack-review-scope summary
 --since <REVIEW_SINCE>`, is the loop's machine-readable outcome: `passes`
-(Step 9 full passes this ship ran, 1 or 2; up to 3 under `review_scope: diff-plus-blocking` or `all`),
+(how many full Step 9 passes this ship ran; there is no limit),
 `blocking_found` (every blocker the readers found, rows and dispatch ledgers
 both, [review-policy.md](review-policy.md#what-the-receipt-records)), `deferred`
 (blocking findings in unchanged code, kept on the PR and never filed as
@@ -507,10 +507,14 @@ contract and the gate protocol, generated from the code.
 
 ```bash
 AP=bin/gstack-autoplan
-$AP next --out <dir> --plan <plan.md>
+$AP next --out <dir> --plan <plan.md> --native-model <the model that wrote it>
 #   SCOPE: ui=yes (...) dx=yes (detected: ...) source=ui:detected,dx:detected
-#   REVIEW: none (...)
+#   REVIEW: one top model from another family reads the whole plan once; ...
 #   DRIVER: <root>/autoplan/DRIVER.md
+#   ATTEMPT: <run>-a1 phase=plan voice=outside prompt=<file> result=<file> model=<id>
+#   GSTACK_RESULT: skill=autoplan status=awaiting_result run=<dir>
+$AP submit --out <dir> --phase plan --voice outside --result <file> --model <id>
+#   POINT: F1 High: ...
 #   GATE: gate_rev=1
 #   GSTACK_RESULT: skill=autoplan status=gate_pending run=<dir>
 ```
@@ -522,28 +526,36 @@ the plan.
 
 ### What reads the plan
 
-By default, nothing does. The agent writing the plan thinks it through in one pass
-and the run goes straight to the owner's approval step.
+By default, one other model, once. The agent writing the plan thinks it through in one
+pass, one top model from another family reads the whole plan, the author fixes what it
+agrees with, and the run stops at the owner's approval step.
 
 - **The plan carries four sections**, and the approval step always shows them:
   `### Alternatives`, `### Trade-offs`, `### What can't be undone` and
   `### What's still uncertain`. A plan without one is refused before anything is
   written (`PLAN_DISCLOSURES_MISSING`).
-- **The output says so.** `next` prints `REVIEW: none`, and the approval message says
-  no model reviewed the plan. The run writes no review row, so nothing later can read
-  it as a passed review. Nothing is built before the owner answers.
-- **One exception: a harm that can't be undone.** When the plan would do lasting harm if
-  it turned out to be wrong, its author writes a line under "What can't be undone":
-  `- Harm (<kind>): <what happens>`. The kind is `data lost for good`,
-  `private data exposed`, `access widened` or `outside effect` (money spent, a message
-  sent, a release or a number published). `next` then prints one
-  `ATTEMPT: … phase=harm voice=native`. One reader checks that harm and nothing else,
-  once; a harm added later gets its own read. The test is what happens if the plan is
-  wrong, not whether the code can be reverted. When no reader can run,
-  `close --phase harm --deferred "<why>" --by agent:<id>` puts that fact to the owner
-  as a choice.
-- **An edit is not re-read.** `revise` applies the owner's changes and approves, or
-  opens a new approval step for a different plan. Only a harm nobody read starts a reader.
+- **The reader comes from your model settings**: the plan-review model
+  (`plan_review_tier` and its overrides) of a family other than the author's, which
+  `--native-model <id>` names. The author's own family is refused as the reader
+  (`MODEL_FAMILY_CONFLICT`). `next` prints one
+  `ATTEMPT: … phase=plan voice=outside … model=<id>` for a host that starts its own
+  subagents. `run` does the whole step in one command: it reaches the model through the
+  Codex or Claude Code CLI, else through its API key.
+- **It reads for what would change the plan**, harm that can't be undone included. It gives
+  no score. Each thing it raises prints as `POINT: F<n> …`.
+- **The author answers each point** on one line under `## Review record`:
+  `- F1: fixed: <what changed>` or `- F1: kept: <why>`, then runs `revise`. A Critical or
+  High point the author keeps becomes the owner's choice with both views; one it never
+  answered becomes a choice that recommends the change.
+- **The approval step names the model**, lists what it raised and what became of each point,
+  and says when the plan was edited after the read. The run writes no review row, so
+  nothing later takes it for a code review. Nothing is built before the owner answers.
+- **No reader never blocks.** With no other family set up, a failed call, `--no-outside`,
+  `--crossfire off`, `codex_reviews=disabled` or `GSTACK_OFFLINE=1`, the run goes on to the
+  approval step, which says no other model read the plan and why. A host that can't start
+  one records it with `submit --phase plan --voice outside --unavailable "<why>"`.
+- **No edit starts a second read.** `revise` applies the owner's changes and approves, or
+  opens a new approval step for a different plan.
 - **`--kind fix`**: a bug fix gets no plan. `gstack-autoplan next --kind fix` prints
   `AUTOPLAN: not needed (bug fix; R65)`, a `PROOF:` line and
   `GSTACK_RESULT: skill=autoplan status=skipped run=-`, exits 0 and writes
@@ -551,7 +563,7 @@ and the run goes straight to the owner's approval step.
   `status: "skipped"`). An `--out` that already holds a run is refused. The PR still
   owes the bug's proof: a repro on current main or a failing test written first.
 - **`--kind feature`** is accepted and means the default run.
-- **A person can ask for reviewers** on the first `next`: `--full` runs every phase that
+- **A person can ask for more reviewers** on the first `next`: `--full` runs every phase that
   applies with a native and an outside voice, `--ceo-only` runs the CEO phase alone, and
   `--crossfire 1|2|3` sets the number of seats. An agent never adds one of these by
   itself. For one kind of review, use that skill (`/plan-ceo-review`,
@@ -560,7 +572,7 @@ and the run goes straight to the owner's approval step.
   started finishes the way it began. If you then edit the plan, Eng can read
   the new one, with today's Eng prompt, not the older combined one.
 
-**What the harm reader sees.** It reads the draft code with the plan: `git diff` from the
+**What the reader sees.** It reads the draft code with the plan: `git diff` from the
 merge base with `--base <ref>` (default `origin/HEAD`), untracked files included and the
 run directory left out, written into the phase's snapshot directory as `draft.diff` and
 hashed into `run.json` and the `phase_opened` journal row. With no code yet, the run says
@@ -577,10 +589,7 @@ through the redact engine (`lib/redact-engine.ts`), so a key in an ordinary
 file reaches the reader as `<REDACTED-…>`; a patch it can't redact safely
 is left out with a note. The `DRAFT:` line names the checkout it diffed (`root=`). The prompt
 inlines the diff cut at 100,000 bytes (`shown=` on the `DRAFT:` line) with a note asking the
-reader to name what it didn't see. The reader's line after INPUT names the draft
-(`DRAFT: <sha256>` or `DRAFT: none`), or submit refuses the result with
-`RESULT_RECEIPT_MISSING`. A hand-run record bound with `--attest` has no receipt at all, so its
-deviation says the draft was not bound.
+reader to name what it didn't see.
 
 When the problem statement or product direction is still open, talk it through with the
 owner first (`/office-hours`) before writing the plan
