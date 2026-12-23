@@ -199,10 +199,9 @@ export function checkChangelogEntry(text: string, policy: PlainTitlePolicy | nul
   ]);
 }
 
-/** Why a branch no remote has yet cannot be pushed under its name: `stop` says what to do; null when it can. */
-export function unplainBranch(repoRoot: string, branch: string): { matches?: string; stop: string } | null {
+/** The listed words in the name of a branch no remote has yet, for a warning; `invalid` when the policy file cannot be read. */
+export function unplainBranch(repoRoot: string, branch: string): { matches: string } | { invalid: string } | null {
   let plain: PlainFinding[];
-  try { plain = checkBranch(branch, loadPlainTitlePolicy(repoRoot)); } catch (e: any) { return { stop: `.gstack/plain-titles.json is invalid (${e.message}): fix it` }; }
-  if (!plain.length) return null;
-  return { matches: plain.map(f => `"${f.match}"`).join(', '), stop: `the branch name ${branch} is not plain words (docs/ship-policy.md#plain-titles): rename it with git branch -m <plain words>[-<issue code>]` };
+  try { plain = checkBranch(branch, loadPlainTitlePolicy(repoRoot)); } catch (e: any) { return { invalid: `.gstack/plain-titles.json is invalid (${e.message}): fix it` }; }
+  return plain.length ? { matches: `${plain.map(f => `"${f.match}"`).join(', ')} not plain words (docs/ship-policy.md#plain-titles)` } : null;
 }

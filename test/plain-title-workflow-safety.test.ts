@@ -84,9 +84,11 @@ describe('plain-title.yml pull_request_target safety', () => {
     expect(content).not.toMatch(/:\s*write\b/);
   });
 
-  test('the title is refused against created_at; branch, opening and commits only warn', () => {
-    expect(content).toMatch(/--title-file "\$RUNNER_TEMP\/pr-title\.txt" --created-at "\$PR_CREATED_AT" --mode refuse/);
-    expect(content).toMatch(/--commits-file "\$RUNNER_TEMP\/pr-commits\.txt" --created-at "\$PR_CREATED_AT" --mode warn/);
+  test('every check runs against created_at and only warns', () => {
+    const run = runBlockLines(content).map(l => l.text).join('\n').replace(/\\\n\s*/g, '');
+    const checks = run.split('\n').filter(l => l.includes('bin/gstack-plain-title check'));
+    expect(checks).toHaveLength(3);
+    for (const l of checks) expect(l).toMatch(/--created-at "\$PR_CREATED_AT" --mode warn --annotate$/);
   });
 
   test('every action runs at a reviewed commit SHA, not a movable tag', () => {
