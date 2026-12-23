@@ -135,10 +135,11 @@ export function unloggedFindings(folders: readonly ReviewFolder[], logs: readonl
     const pass = path.basename(dir), last = (d: string, n: number) => d.split(path.sep).slice(-n).join('/');
     let parts = 2;
     while ([...byDir.keys()].some(d => d !== dir && last(d, parts) === last(dir, parts))) parts++;
-    const name = last(dir, parts), ledger = p.ledger || path.join(dir, 'review-ledger.jsonl');
+    const name = last(dir, parts);
     let found: Reported[];
     try {
       if (p.unread) throw new Error(p.unread);
+      const ledger = p.ledger || String(asObject(ifThere(() => fs.readFileSync(path.join(dir, 'pass-manifest.json'), 'utf8'), '')).ledger || path.join(dir, 'review-ledger.jsonl'));
       const saved = uncollectedReplies(dir, p.tree, ledger).flatMap(r => {
         const says = blockersIn(r), unknown = says.length > 0 && !!r.top && projectOf(r.top) !== projectOf(cwd);
         return says.map(b => ({ ...b, unknown }));

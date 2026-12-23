@@ -799,6 +799,9 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     fs.writeFileSync(partial, '1. **CRITICAL**: token leak in a.ts:3\nCodex then timed out.\n');
     const kept = run(['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', partial, '--merged', merged, '--unavailable', 'timeout']);
     expect([kept.status, kept.stderr.includes('holds findings; collect it without --unavailable')]).toEqual([2, true]);
+    const prose = p.w('prose.out', 'There are three blocking findings. The first shows a private row, and the others repeat it.\n\nRecommendation: fix because private rows are shown\n');
+    const said = run(['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', prose, '--merged', merged, '--unavailable', 'stopped before finishing its review']);
+    expect([said.status, said.stderr.includes('may be only in its sentences; collect it without --unavailable')]).toEqual([2, true]);
     expect(run(['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', fail, '--merged', merged, '--unavailable', ' ']).status).toBe(2);
     const n = pass();
     const takeN = (f: string) => run(['collect', '--ledger', n.ledger, '--role', 'red-team', '--output', f, '--merged', n.merged]);

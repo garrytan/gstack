@@ -31,7 +31,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, isDocsOnlyOutsideScope, promptHash, renderBrief, sectionTextsAll, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
-import { activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
+import { activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, lacksVerdict, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
 import { withFileLock } from '../lib/spend-ledger';
 import { citationOut, citationSend, recheckCitation, type CitationProof } from '../lib/review-citation';
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
@@ -1300,6 +1300,7 @@ function main(): number {
       const asked = rendered?.verdict === 1;
       const held = () => parseReply(reader, output, true, asked).findings.length;
       if (unavailable !== undefined && held()) { process.stderr.write(`gstack-review-dispatch collect: ${reader}'s output holds findings; collect it without --unavailable so none is lost\n`); return EXIT.usage; }
+      if (unavailable !== undefined && lacksVerdict(reader, output, [], rendered)) { process.stderr.write(`gstack-review-dispatch collect: ${reader}'s output is a review with no count, so what it found may be only in its sentences; collect it without --unavailable\n`); return EXIT.usage; }
       if (unavailable !== undefined && !args.includes('--host-error') && detectReturnedRefusal(output)) {
         process.stderr.write(`gstack-review-dispatch collect: ${reader}'s output is a policy refusal; collect it without --unavailable so returned_refusal is recorded\n`);
         return EXIT.usage;

@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { promptHash } from '../lib/review-brief-check';
-import { collect, verify } from '../lib/review-ledger';
+import { collect, recordJudgment, verify } from '../lib/review-ledger';
 import { unloggedFindings } from '../lib/unlogged-findings';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unlogged-')));
@@ -377,7 +377,7 @@ test('a reply that gives its problems only in sentences is no review, now or whe
   }
 });
 
-test('a serious reply refused for anything but its missing count cannot be saved over by a clean one', () => {
+test('a serious reply that was refused cannot be saved over by a clean one', () => {
   const dir = path.join(root, 'saved-over'), ledger = path.join(dir, 'review-ledger.jsonl'), merged = path.join(dir, 'merged.jsonl'), file = path.join(dir, 'red-team.md');
   const seen = `REVIEWED_TREE: ${T1} ${root}\n`, sent = `${JSON.stringify({ event: 'sent', reader: 'red-team', sha256: 'x', rendered: 'x', match: true })}\n`;
   fs.mkdirSync(dir);
@@ -391,4 +391,29 @@ test('a serious reply refused for anything but its missing count cannot be saved
     expect([take(text, ok), take(clean, true)]).toEqual([false, true]);
     expect(verify(ledger).rows.find(x => x.kind === 'OUTPUT')).toMatchObject({ status: 'MISMATCH', detail: expect.stringContaining('output_file_changed') });
   }
+  for (const text of [`## Data\n\nThere is a CRITICAL problem: the export ${PRIVATE}.\n\n## Speed\n\nNO FINDINGS\n`, `{"severity":"HIGH","blocking":true,"path":"export.ts","line":4,"summary":"${PRIVATE}"}\n`]) {
+    fs.rmSync(dir, { recursive: true });
+    fs.mkdirSync(path.join(dir, 'out'), { recursive: true });
+    const reply = path.join(dir, 'out', 'red-team.md'), take = (says: string) => {
+      fs.appendFileSync(ledger, sent);
+      fs.writeFileSync(reply, says);
+      return collect(ledger, 'red-team', says, merged, reply).review;
+    };
+    fs.writeFileSync(ledger, `${JSON.stringify({ event: 'rendered', reader: 'red-team', role: 'red-team', sha256: 'x', verdict: 1, tree: `${T1} ${root}` })}\n`);
+    expect([take(`${seen}${text}`), take(`${seen}REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n`)]).toEqual([false, true]);
+    expect(unloggedFindings([{ out: dir, ledger, head: '', tree: T1 }], [], root, root, {}, 'mine').map(f => f.reported)).toEqual([expect.stringContaining(PRIVATE)]);
+  }
+});
+
+test('a finding its lead raised to critical counts when the pass keeps its ledger under another name', () => {
+  const dir = path.join(root, 'voice-ledger'), ledger = path.join(dir, 'voice.jsonl'), merged = path.join(dir, 'merged.jsonl'), judged = path.join(dir, 'judged.jsonl'), file = path.join(dir, 'outside-voice.md');
+  const text = `REVIEWED_TREE: ${T1} ${root}\nREVIEW_VERDICT: blocking=0\n\n1. High: export.ts:4 ${PRIVATE}\n\nRecommendation: ship because it is rare\n`;
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'pass-manifest.json'), JSON.stringify({ next: 'voices', ledger, readers: [] }));
+  fs.writeFileSync(file, text);
+  fs.writeFileSync(ledger, `${JSON.stringify({ event: 'rendered', reader: 'outside-voice', role: 'outside-voice', sha256: 'x', verdict: 1, tree: `${T1} ${root}` })}\n`);
+  const { lines } = collect(ledger, 'outside-voice', text, merged, file);
+  fs.writeFileSync(judged, lines.map(l => `${JSON.stringify({ id: l.id, severity: 'CRITICAL', reason: 'every row is private' })}\n`).join(''));
+  expect(recordJudgment(ledger, lines, lines.map(l => ({ id: l.id, severity: 'CRITICAL', reason: 'every row is private' })), judged, merged).ok).toBe(true);
+  expect(unloggedFindings([{ out: dir, head: '', tree: T1 }], [], root, root, {}, 'mine').map(f => f.id)).toEqual([`export.ts:4:${path.basename(root)}/voice-ledger/outside-voice#1`]);
 });
