@@ -407,6 +407,50 @@ describe('preregistration grandfathering cutoff (>= 2026-12-08)', () => {
     has_session_ids: true, alpha: 0.05, mdd: 0.1, p_value: 0.72, noise_floor: 0.03, n_a1: 6, n_a2: 6,
   });
 
+  for (const receipt of ['smoke', 'aa-noise', 'selftest'] as const) for (const gap of ['missing', 'failed'] as const) {
+    test(`results reports a ${gap} ${receipt} receipt, refusing only an invalid required grader`, () => {
+      const d = tmp();
+      const files = {
+        smoke: ['stage0.json', STAGE0_OK, { baseline_pct: 95 }],
+        'aa-noise': ['aa-noise.json', AA_OK, { status: 'underpowered', ok: false }],
+        selftest: ['selftest.json', SELFTEST_OK, { controls: JSON.parse(SELFTEST_OK).controls.map((c: object) => ({ ...c, observed: 'pass' })) }],
+      } as const;
+      for (const [key, [file, good, bad]] of Object.entries(files)) {
+        if (receipt === key && gap === 'missing') continue;
+        fs.writeFileSync(path.join(d, file), key === receipt ? JSON.stringify({ ...JSON.parse(good), ...bad }) : good);
+      }
+      fs.writeFileSync(path.join(d, 'results.md'), 'Rule-scored results\n');
+      const plan = makePlan(null, 'selftest: selftest.json\naa-noise: aa-noise.json').replace(/^judge: .+$/m, 'judge: none');
+      const args = ['results', '--check', 'plan.md', 'results.md'];
+      for (const text of [plan, ...(receipt === 'selftest' ? [] : [plan.replace('$1,200', '$5'), `frozen: 2026-10-01\n${plan}`])]) {
+        fs.writeFileSync(path.join(d, 'plan.md'), text);
+        const run = cli(args, d);
+        const json = cli([...args, '--json'], d);
+        const blocks = receipt === 'selftest';
+        expect(run.code, run.err).toBe(blocks ? 1 : 0);
+        expect(json.code, json.err).toBe(run.code);
+        const result = JSON.parse(json.out);
+        const code = blocks ? 'EVAL_SELFTEST_FAILED' : receipt === 'smoke' ? 'EVAL_STAGE0_UNPROVEN' : 'EVAL_AA_FAILED';
+        expect(result.issues.map((i: { code: string }) => i.code)).toEqual(blocks ? [code] : []);
+        expect(result.warnings.map((w: { code: string }) => w.code)).toEqual(blocks ? [] : [code]);
+        expect(run.out + run.err).toContain(blocks ? '(EVAL_SELFTEST_FAILED)' : `RESULTS_WARN: (${code})`);
+        expect(run.out + run.err).toContain(files[receipt][0]);
+      }
+    });
+  }
+
+  test('results preserves both exceptions for a missing grader selftest without hiding other gaps', () => {
+    const plan = makePlan(null).replace(/^judge: .+$/m, 'judge: none').replace(/## Stage 0[^#]+/, '');
+    for (const [paid, frozen, blocks] of [['$499', '2026-12-09', false], ['$500', '2026-12-08', false], ['$500', '2026-12-09', true]] as const) {
+      const result = checkResults(`frozen: ${frozen}\n${plan.replace('$1,200', paid)}`, 'Rule-scored results\n');
+      expect(result.ok).toBe(!blocks);
+      expect(result.issues.map(i => i.code)).toEqual(blocks ? ['EVAL_SELFTEST_FAILED'] : []);
+      expect(result.warnings.map(w => w.code)).toEqual([
+        ...(frozen === '2026-12-08' ? ['EVAL_SELFTEST_FAILED'] : []), 'EVAL_AA_FAILED', 'EVAL_STAGE0_UNPROVEN',
+      ]);
+    }
+  });
+
   test('cutoff constant is >= STAGE0_CHECKS_SINCE (2026-12-08) and grandfathers all pre-cutoff frozen plans', () => {
     expect(GATE_INTEGRITY_CHECKS_SINCE >= STAGE0_CHECKS_SINCE).toBe(true);
     for (const date of ['2026-11-22', '2026-11-29', '2026-12-01', '2026-12-06', '2026-12-07', STAGE0_CHECKS_SINCE]) {
@@ -418,7 +462,7 @@ describe('preregistration grandfathering cutoff (>= 2026-12-08)', () => {
     }
   });
 
-  test('enforces passing selftest and aa-noise receipts on plans frozen on/after cutoff (or unfrozen) at $500+', () => {
+  test('enforces grader selftests and reports missing or invalid A/A receipts on plans frozen on/after cutoff (or unfrozen) at $500+', () => {
     const d = tmp();
     fs.writeFileSync(path.join(d, 'stage0.json'), STAGE0_OK);
     fs.writeFileSync(path.join(d, 'selftest.json'), SELFTEST_OK);
@@ -436,7 +480,8 @@ describe('preregistration grandfathering cutoff (>= 2026-12-08)', () => {
     const missingRun = cli(['prereg', '--check', missingPlan], d);
     expect(missingRun.code).toBe(1);
     expect(missingRun.err).toContain('(EVAL_SELFTEST_FAILED)');
-    expect(missingRun.err).toContain('(EVAL_AA_FAILED)');
+    expect(missingRun.out).toContain('PREREG_WARN: gate-integrity: aa-noise: missing');
+    expect(missingRun.err).not.toContain('(EVAL_AA_FAILED)');
 
     const okPlan = path.join(d, 'ok.md');
     fs.writeFileSync(okPlan, makePlan(GATE_INTEGRITY_CHECKS_SINCE, 'selftest: selftest.json\naa-noise: aa-noise.json'));
@@ -447,26 +492,26 @@ describe('preregistration grandfathering cutoff (>= 2026-12-08)', () => {
     fs.writeFileSync(path.join(d, 'aa-bad.json'), JSON.stringify({ schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'sessions', status: 'underpowered' }));
     const badText = makePlan(null, 'selftest: selftest.json\naa-noise: aa-bad.json');
     const reader = (f: string) => fs.existsSync(path.join(d, f)) ? fs.readFileSync(path.join(d, f), 'utf8') : null;
-    expect(checkPrereg(badText, reader).ok).toBe(false);
-    expect(checkResults(badText, '', null, null, reader).issues.map(i => i.code)).toContain('EVAL_AA_FAILED');
+    expect(checkPrereg(badText, reader)).toMatchObject({ ok: true, gate_integrity: { errors: [], warnings: [{ code: 'EVAL_AA_FAILED' }] } });
+    expect(checkResults(badText, '', null, null, reader).warnings.map(i => i.code)).toContain('EVAL_AA_FAILED');
 
     // Reject AA receipt missing MDD or with non-finite p_value / insufficient n
     fs.writeFileSync(path.join(d, 'aa-nomdd.json'), JSON.stringify({ schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'microbenchmark', status: 'pass', p_value: 0.8, noise_floor: 0.1, n_pairs: 8 }));
-    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-nomdd.json'), reader).ok).toBe(false);
+    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-nomdd.json'), reader)).toMatchObject({ ok: true, gate_integrity: { errors: [], warnings: [{ code: 'EVAL_AA_FAILED' }] } });
     fs.writeFileSync(path.join(d, 'aa-nan.json'), JSON.stringify({ schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'microbenchmark', status: 'pass', mdd: 1, p_value: null, noise_floor: null, n_pairs: 0 }));
-    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-nan.json'), reader).ok).toBe(false);
+    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-nan.json'), reader)).toMatchObject({ ok: true, gate_integrity: { errors: [], warnings: [{ code: 'EVAL_AA_FAILED' }] } });
 
     // Reject AA receipt whose MDD exceeds the plan Scoring mdd (0.10) or lacks session_id provenance
     fs.writeFileSync(path.join(d, 'aa-huge-mdd.json'), JSON.stringify({
       schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'sessions', status: 'pass', ok: true,
       has_session_ids: true, alpha: 0.05, mdd: 1e9, p_value: 0.8, noise_floor: 0.25, n_a1: 6, n_a2: 6,
     }));
-    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-huge-mdd.json'), reader).ok).toBe(false);
+    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-huge-mdd.json'), reader)).toMatchObject({ ok: true, gate_integrity: { errors: [], warnings: [{ code: 'EVAL_AA_FAILED' }] } });
     fs.writeFileSync(path.join(d, 'aa-anon.json'), JSON.stringify({
       schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'sessions', status: 'pass', ok: true,
       has_session_ids: false, alpha: 0.05, mdd: 0.1, p_value: 0.8, noise_floor: 0.03, n_a1: 6, n_a2: 6,
     }));
-    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-anon.json'), reader).ok).toBe(false);
+    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-anon.json'), reader)).toMatchObject({ ok: true, gate_integrity: { errors: [], warnings: [{ code: 'EVAL_AA_FAILED' }] } });
 
     // Reject selftest receipt with forged/failing control outcomes
     fs.writeFileSync(path.join(d, 'selftest-forged.json'), JSON.stringify({
@@ -480,12 +525,12 @@ describe('preregistration grandfathering cutoff (>= 2026-12-08)', () => {
       schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'sessions', status: 'pass', ok: true,
       has_session_ids: true, alpha: 0.25, mdd: 0.1, p_value: 0.8, noise_floor: 0.03, n_a1: 6, n_a2: 6,
     }));
-    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-loose-alpha.json'), reader).ok).toBe(false);
+    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-loose-alpha.json'), reader)).toMatchObject({ ok: true, gate_integrity: { errors: [], warnings: [{ code: 'EVAL_AA_FAILED' }] } });
     fs.writeFileSync(path.join(d, 'aa-micro.json'), JSON.stringify({
       schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'microbenchmark', status: 'pass', ok: true,
       has_session_ids: true, alpha: 0.05, mdd: 0.1, p_value: 0.8, noise_floor: 0.03, n_pairs: 8,
     }));
-    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-micro.json'), reader).ok).toBe(false);
+    expect(checkPrereg(makePlan(null, 'selftest: selftest.json\naa-noise: aa-micro.json'), reader)).toMatchObject({ ok: true, gate_integrity: { errors: [], warnings: [{ code: 'EVAL_AA_FAILED' }] } });
 
     // parseDeclaredMdd picks 0.15 (not trailing "80% power") (A.2)
     const powerPlan = makePlan(null, 'selftest: selftest.json\naa-noise: aa-over015.json').replace('mdd: 0.10', 'mdd: about 0.15 on catch rate at 80% power');
@@ -493,7 +538,7 @@ describe('preregistration grandfathering cutoff (>= 2026-12-08)', () => {
       schema_version: 1, kind: 'gstack-eval-aa-noise', mode: 'sessions', status: 'pass', ok: true,
       has_session_ids: true, alpha: 0.05, mdd: 0.50, p_value: 0.8, noise_floor: 0.20, n_a1: 6, n_a2: 6,
     }));
-    expect(checkPrereg(powerPlan, reader).ok).toBe(false);
+    expect(checkPrereg(powerPlan, reader)).toMatchObject({ ok: true, gate_integrity: { errors: [], warnings: [{ code: 'EVAL_AA_FAILED' }] } });
     expect(checkPrereg(powerPlan.replace('aa-over015.json', 'aa-noise.json'), reader).ok).toBe(true);
 
     // Optional grader-lock binding recomputes manifest_sha256 over files (A.3)
