@@ -158,7 +158,7 @@ export async function testBeforePush(argv: string[], deps: Deps): Promise<number
   try {
     if (files.length && !await runList('files that failed last time', files)) return finish();
 
-    if (!(await deps.run(['run', 'typecheck:test'])).ok) problems.push('test-code type check: failed');
+    if (!(await deps.run([...bunIsolationArgs(), 'run', 'typecheck:test'])).ok) problems.push('test-code type check: failed');
     const quick = selectQuickFreeFiles(deps.free, deps.durations);
     const quickStarted = deps.now();
     await runTests('quick tests', ['--quick']);

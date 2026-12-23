@@ -16,8 +16,9 @@ Unverified: <none | each claim above that the lane did not check itself, and why
 
 READY block sent: <yes, date> · SHIP_RECEIPT: pr=<n> head=<sha12 of the pin, as the tool prints it> · screen: <choice and why>
 
-Open work: <none | each open PR and issue this thread still owns, with the live thread that takes it
-or the issue that carries its trigger (crew/docs/captain.md, No orphaned work)>
+Open work: <none | each approved step, open PR and issue this thread still owns, with any work that can
+still be done safely, the live owner who has been told and takes it, and the date or event that starts
+it (crew/docs/captain.md, No orphaned work)>
 
 ## Needs
 
