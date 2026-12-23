@@ -61,12 +61,12 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
     const { hasGateTag, visibleNonBlockingNotes } = await import(process.env.GSTACK_FINDING_STATE_LIB);
     const { isAuthoritativeForChannel } = await import(process.env.GSTACK_LAB_LIB);
     const { dispositionedOn, gateKey, readGateDispositions, ruledOn, showDispositioned } = await import(process.env.GSTACK_GATE_LIB);
-    const { readRuledNotes } = await import(process.env.GSTACK_RULED_LIB);
+    const { readRuledNotes, stillRules } = await import(process.env.GSTACK_RULED_LIB);
     let dispositions = [];
     try { dispositions = readGateDispositions(process.cwd()); }
     catch (e) { console.error("gstack-review-read: gate dispositions unreadable, none applied: " + e.message); }
     let rulings = [];
-    try { rulings = readRuledNotes(process.cwd()); }
+    try { const at = Bun.spawnSync(["git", "rev-parse", "HEAD"]).stdout.toString().trim(); rulings = readRuledNotes(process.cwd()).filter(n => stillRules(n, at)); }
     catch (e) { console.error("gstack-review-read: rulings unreadable, none applied: " + e.message); }
     const allChannels = process.env.GSTACK_REVIEW_ALL_CHANNELS === "1";
     const recs = (await Bun.stdin.text()).split("\n").filter(Boolean).flatMap(line => {

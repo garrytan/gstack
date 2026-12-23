@@ -25,7 +25,8 @@ export interface FindingProof {
 }
 /** The finding, the code it was raised on, and how many findings its id holds when a review reported more than one there. */
 export interface ProofTarget { finding: string; commit: string; tree: string; paths: readonly string[]; several?: number }
-export type ProofResult = { ok: true; proof: FindingProof } | { ok: false; why: string };
+type Refused = { ok: false; why: string };
+export type ProofResult = { ok: true; proof: FindingProof } | Refused;
 
 const SIDE_TIMEOUT_MS = 15 * 60_000;
 const MAX_OUTPUT = 1024 * 1024;
@@ -137,27 +138,41 @@ function runTest(dir: string, file: string, scratch: string, env: Env): Ran | un
   return ran;
 }
 
-/** Run `test` where the finding was raised and at `head`; the outputs are kept in `keep`. Nothing is recorded here. */
-export function proveFinding(root: string, env: Env, o: { target: ProofTarget; test: string; claim: ProofClaim; head: string; keep: string }): ProofResult {
-  const { target, claim } = o, no = (why: string): ProofResult => ({ ok: false, why });
+const tail = (r: Ran) => r.output.trim().split('\n').slice(-6).join('\n');
+const CANNOT_RUN = 'it runs bun, vitest, node:test and pytest files, and Rust tests under tests/';
+interface Sides { file: string; dirs: { before: string; after: string }; headTree: string; run: (side: 'before' | 'after') => Ran | undefined }
+
+/** Check `older` and `head` out side by side, the older one with the test code of `head` on top, and hand `use` a way to run `test` on each. */
+function onBothSides<T>(root: string, env: Env, o: { older: { commit: string; tree: string; paths: readonly string[] }; test: string; head: string }, use: (s: Sides) => T): T | Refused {
+  const no = (why: string): Refused => ({ ok: false, why });
   const file = path.posix.normalize(o.test.replace(/\\/g, '/').replace(/^\.\//, ''));
-  const blob = git(root, ['rev-parse', '--verify', '--quiet', `${o.head}:${file}`]);
-  if (!blob.ok) return no(`${file} is not committed at ${o.head.slice(0, 12)}; commit the test first`);
-  if (!git(root, ['cat-file', '-e', `${target.commit}^{commit}`]).ok || !git(root, ['cat-file', '-e', `${target.tree}^{tree}`]).ok) {
-    return no(`the code the finding was raised on (${target.tree.slice(0, 12) || 'unknown'}) is not in this repository, because the review read uncommitted work or its commit was never fetched, so no test can run on it`);
-  }
+  if (!git(root, ['rev-parse', '--verify', '--quiet', `${o.head}:${file}`]).ok) return no(`${file} is not committed at ${o.head.slice(0, 12)}; commit the test first`);
   const headTree = git(root, ['rev-parse', `${o.head}^{tree}`]).out.trim();
   const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gsp-'))), dirs = { before: path.join(scratch, 'before'), after: path.join(scratch, 'after') };
   try {
-    const failed = checkOut(root, dirs.before, target.commit, target.tree) ?? addTestCode(dirs.before, target.tree, o.head, file, target.paths) ?? checkOut(root, dirs.after, o.head, headTree);
+    const failed = checkOut(root, dirs.before, o.older.commit, o.older.tree) ?? addTestCode(dirs.before, o.older.tree, o.head, file, o.older.paths) ?? checkOut(root, dirs.after, o.head, headTree);
     if (failed) return no(`cannot check the two versions out: ${failed}`);
     for (const dir of [dirs.before, dirs.after]) linkDependencies(root, dir);
-    const after = runTest(dirs.after, file, scratch, env);
-    if (!after) return no(`gstack cannot run ${file}: it runs bun, vitest, node:test and pytest files, and Rust tests under tests/. A reviewer can close the finding in a review that is happening anyway by saying why no such test can show it`);
-    const tail = (r: Ran) => r.output.trim().split('\n').slice(-6).join('\n');
+    return use({ file, dirs, headTree, run: side => runTest(dirs[side], file, scratch, env) });
+  } finally {
+    for (const dir of Object.values(dirs)) git(root, ['worktree', 'remove', '--force', dir]);
+    fs.rmSync(scratch, { recursive: true, force: true });
+    git(root, ['worktree', 'prune']);
+  }
+}
+
+/** Run `test` where the finding was raised and at `head`; the outputs are kept in `keep`. Nothing is recorded here. */
+export function proveFinding(root: string, env: Env, o: { target: ProofTarget; test: string; claim: ProofClaim; head: string; keep: string }): ProofResult {
+  const { target, claim } = o, no = (why: string): Refused => ({ ok: false, why });
+  if (!git(root, ['cat-file', '-e', `${target.commit}^{commit}`]).ok || !git(root, ['cat-file', '-e', `${target.tree}^{tree}`]).ok) {
+    return no(`the code the finding was raised on (${target.tree.slice(0, 12) || 'unknown'}) is not in this repository, because the review read uncommitted work or its commit was never fetched, so no test can run on it`);
+  }
+  return onBothSides(root, env, { older: target, test: o.test, head: o.head }, ({ file, dirs, headTree, run }): ProofResult => {
+    const after = run('after');
+    if (!after) return no(`gstack cannot run ${file}: ${CANNOT_RUN}. A reviewer can close the finding in a review that is happening anyway by saying why no such test can show it`);
     if (after.failed.length) return no(`${list(after.failed)} fail${after.failed.length === 1 ? 's' : ''} at ${o.head.slice(0, 12)}, so the test does not show the finding is gone:\n${tail(after)}`);
     if (!after.passed.length) return no(`${file} ran no case at ${o.head.slice(0, 12)}:\n${tail(after)}`);
-    const before = runTest(dirs.before, file, scratch, env)!;
+    const before = run('before')!;
     const wanted = claim === 'fixed' ? before.failed : before.passed, cases = after.passed.filter(n => wanted.includes(n));
     const at = `${target.commit.slice(0, 12)}, where the finding was raised`;
     if (claim === 'not-a-bug' && before.failed.length) return no(`${list(before.failed)} fail${before.failed.length === 1 ? 's' : ''} at ${at}, so the test shows a bug there:\n${tail(before)}`);
@@ -178,11 +193,22 @@ export function proveFinding(root: string, env: Env, o: { target: ProofTarget; t
       test: { file, sha256: sha256(fs.readFileSync(path.join(dirs.after, file))), cases }, command: after.argv,
       before: save('before', before, target.commit, target.tree), after: save('after', after, o.head, headTree),
     } };
-  } finally {
-    for (const dir of Object.values(dirs)) git(root, ['worktree', 'remove', '--force', dir]);
-    fs.rmSync(scratch, { recursive: true, force: true });
-    git(root, ['worktree', 'prune']);
-  }
+  });
+}
+
+/** Run `test` on `main` and at `head` to show a problem the change leaves behind is no worse: every case that passes on `main` still passes, and at least one does. */
+export function noWorse(root: string, env: Env, o: { main: string; head: string; test: string }): { ok: true; file: string; cases: string[] } | Refused {
+  const tree = git(root, ['rev-parse', '--verify', '--quiet', `${o.main}^{tree}`]).out.trim(), here = o.head.slice(0, 12), main = o.main.slice(0, 12);
+  return onBothSides(root, env, { older: { commit: o.main, tree, paths: [] }, test: o.test, head: o.head }, ({ file, run }) => {
+    const no = (why: string): Refused => ({ ok: false, why });
+    const before = run('before'), after = run('after');
+    if (!before || !after) return no(`gstack cannot run ${file}: ${CANNOT_RUN}`);
+    const lost = before.passed.filter(n => !after.passed.includes(n)), cases = before.passed.filter(n => after.passed.includes(n));
+    if (lost.length) return no(`the problem got worse: ${list(lost)} passes on ${main} and not at ${here}:\n${tail(after)}`);
+    if (after.failed.length) return no(`${list(after.failed)} fails at ${here}, so ${file} does not describe the problem as it is there:\n${tail(after)}`);
+    if (before.unloaded || !cases.length) return no(`no case of ${file} runs and passes on ${main}, so nothing was compared:\n${tail(before)}`);
+    return { ok: true as const, file, cases };
+  });
 }
 
 export interface ClosedByTest { finding: string; said: string; test: string; cases: string[]; failed_at: string; passed_at: string }

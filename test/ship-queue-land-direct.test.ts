@@ -329,6 +329,23 @@ describe('a hold typed on one machine stops every machine', () => {
     expect(landing().status).toBe(EXIT.ok);
   }, 240_000);
 
+  test('one ruling on the finding, where it was logged, clears ready, verify --pin and land on a machine that shares the approval record', () => {
+    const { fx, pin, finding, other, lander, logged, marker } = criticalElsewhere('68');
+    expect(logged.err).toContain('FINDING_SHARED: PR #68');
+    const id = marker()[0]!.run!, record = path.join(fx.repo.root, 'approvals');
+    fs.mkdirSync(record);
+    const shared = { GSTACK_APPROVALS_DIR: record, GSTACK_APPROVALS_MIRROR: '' }, author: Record<string, string> = { ...other, ...shared }, elsewhere: Record<string, string> = { ...lander, ...shared };
+    const landing = () => [['ready', '--pr', '68', '--no-screen'], ['verify', '--pr', '68', '--pin', pin], ['land', '--pr', '68', '--pin', pin, '--base', 'main', '--dry-run']].map(args => runBin(fx.repo, 'gstack-ship-queue', args, elsewhere));
+    for (const r of landing()) expect([r.status, (r.err + r.out).includes(id)], r.err).toEqual([EXIT.refused, true]);
+    const ruled = runBin(fx.repo, 'gstack-approvals', ['rule', '--finding', finding, '--head', pin, '--reason', 'customer rows are synthetic', '--words', 'ship it', '--by', 'Test Owner', '--owner-ref', 'TEST-1:1'], author);
+    expect(ruled.status, ruled.err).toBe(0);
+    const [ready, ...rest] = landing();
+    expect(ready!.err).not.toContain(id);
+    expect(ready!.err).toContain('PREGATE: missing');
+    for (const r of rest) expect(r.status, r.err).toBe(EXIT.ok);
+    expect(runBin(fx.repo, 'gstack-approvals', ['rulings'], elsewhere).out).not.toContain('synthetic');
+  }, 240_000);
+
   test('when GitHub cannot be reached the finding is not shared, and ready on that machine shows the finding later', () => {
     const { fx, pin, other, logged, at, marker } = criticalElsewhere('67', true);
     expect(logged.err).not.toContain('FINDING_SHARED');

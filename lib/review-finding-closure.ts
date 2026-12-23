@@ -61,11 +61,11 @@ const awaitsConfirmation = (f: Row): boolean => findingBlocks(f) && !hasGateTag(
 const onlyLacksCategory = (f: Row): boolean => isFiledAsNote(f) && statedCategory(f) === '' && !isRank4Severity(f.severity) && !isRank4Severity(f.severity_tier)
   && !findingBlocks({ ...f, category: 'unspecified' });
 
-/** `raised`: the code the finding was raised on. `test`: the recorded test that showed it closed at an earlier commit, to run again at this one. `several`: how many findings one review reported under this id, each of which needs its own failing case. */
-export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string; gate?: true; raised?: { commit: string; tree: string; paths: string[] }; test?: { file: string; claim: ProofClaim }; several?: number }
+/** `raised`: the code the finding was raised on. `test`: the recorded test that showed it closed at an earlier commit, to run again at this one. `several`: how many findings one review reported under this id, each of which needs its own failing case. `lapsed`: the left-over ruling that no longer covers it. `also`: the other ids it goes by at the commit asked about; `reader_id`: the id its reviewer gave it. */
+export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string; gate?: true; raised?: { commit: string; tree: string; paths: string[] }; test?: { file: string; claim: ProofClaim }; several?: number; lapsed?: string; also?: string[]; reader_id?: string }
 /** What a row that only counts its blockers left unlisted. The same review logged again with that many listed stands in for it; a review started after it was logged is another review, and does not. */
 interface Unlisted { skill: string; commit: string; count: number; at: string }
-interface OpenFinding extends Omit<UnprovenFinding, 'gate' | 'raised' | 'test' | 'several'> { several: number; gate: boolean; byAuthor: boolean; claimed: boolean; loggedAs?: string; unnamed: boolean; committed: boolean; tree: string; paths: string[]; closures: Array<{ key: string; row: Row; said: Row }>; proofs: Row[]; unlisted?: Unlisted; reader?: string }
+interface OpenFinding extends Omit<UnprovenFinding, 'gate' | 'raised' | 'test' | 'several' | 'lapsed' | 'also'> { several: number; gate: boolean; byAuthor: boolean; claimed: boolean; loggedAs?: string; unnamed: boolean; committed: boolean; tree: string; paths: string[]; closures: Array<{ key: string; row: Row; said: Row }>; proofs: Row[]; unlisted?: Unlisted; reader?: string }
 
 export interface FindingClosureInput {
   reviewLogs: readonly RowSource[]; stateRoot: string; branch: string; head: string; tree: string; base: string; baseRef: string;
@@ -342,7 +342,7 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
         const severity = held && isRank4Severity(held.severity) ? held.severity : text(f.severity) || 'unclassified';
         const here = (sharing.get(key) ?? new Set<string>()).add(said);
         sharing.set(key, here);
-        open.set(key, { finding: key, several: Math.max(here.size, held?.several ?? 1), severity, summary, commit, gate: hasGateTag(f) || !!held?.gate, byAuthor: byAuthor || lowered(f) !== undefined, claimed: CLAIMED in r, ...(lowered(f) ? { loggedAs: lowered(f) } : {}), unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), tree: treeRead(r), paths: pathsOf(f, key), closures: [], proofs: [], unlisted: unlistedIn(f), ...(f.unreadable === true ? { reader: text(r.role) } : {}) });
+        open.set(key, { finding: key, several: Math.max(here.size, held?.several ?? 1), severity, summary, commit, gate: hasGateTag(f) || !!held?.gate, byAuthor: byAuthor || lowered(f) !== undefined, claimed: CLAIMED in r, ...(lowered(f) ? { loggedAs: lowered(f) } : {}), ...(text(f.ledger_id).includes('/') ? { reader_id: text(f.ledger_id) } : {}), unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), tree: treeRead(r), paths: pathsOf(f, key), closures: [], proofs: [], unlisted: unlistedIn(f), ...(f.unreadable === true ? { reader: text(r.role) } : {}) });
         continue;
       }
       if (r.via !== 'ship') continue;
@@ -453,9 +453,9 @@ export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput):
   });
   for (const x of left) settled.delete(x.finding);
   return { open: left.map(x => {
-    const stale = proofFor(x, 'fixed') ?? proofFor(x, 'not-a-bug');
+    const stale = proofFor(x, 'fixed') ?? proofFor(x, 'not-a-bug'), also = [...new Set([at(x, o.head), ...(x.loggedAs ? [x.loggedAs] : [])])].filter(id => id !== x.finding);
     return {
-      finding: x.finding, severity: x.severity, summary: x.summary, commit: x.commit, ...(x.several > 1 ? { several: x.several } : {}), ...(x.gate ? { gate: true as const } : { raised: { ...raisedOn(x), paths: x.paths } }),
+      finding: x.finding, severity: x.severity, summary: x.summary, commit: x.commit, ...(also.length ? { also } : {}), ...(x.reader_id ? { reader_id: x.reader_id } : {}), ...(x.several > 1 ? { several: x.several } : {}), ...(x.gate ? { gate: true as const } : { raised: { ...raisedOn(x), paths: x.paths } }),
       ...(stale && !heldTree(stale) ? { test: { file: String(stale.test.file), claim: (stale.claim ?? 'fixed') as ProofClaim } } : {}),
     };
   }), answered: settled };

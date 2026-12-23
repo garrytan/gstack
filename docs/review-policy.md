@@ -458,8 +458,59 @@ across passes and across /gstack-ship runs. These close it:
   reading the finding in full: `gstack-approvals rule --can-be-undone --read-in-full`.
   The finding stays listed as a ruled note and no longer blocks. gstack cannot check
   who typed a ruling, so `--by` is their word.
+- **It is left over, no worse**, with an owner and a date. See
+  [below](#left-over-no-worse). It never reads as closed.
 - **It is deferred on a file the PR does not touch**, which the PR diff proves.
   A critical finding (`CRITICAL` or `P0`) is never closed this way.
+
+<a id="left-over-no-worse"></a>
+**Left over, no worse.** A fix may ship with a serious problem it leaves behind when a
+test shows the problem is no worse than on the base branch. Someone who neither wrote
+the change nor owns the fix reads the run and records it on the commit that ships:
+
+```bash
+gstack-approvals rule --left-over --finding '<id>' --head HEAD \
+  --reason '<what is left>' --words '<exact words>' --by '<who read the run>' \
+  --owner '<who has the fix>' --due <YYYY-MM-DD> --test <file> \
+  --release-note '<the sentence in the release notes that names the problem>' \
+  --no-new-exposure --no-private-leak
+```
+
+- gstack fetches the base branch and runs `--test` there and at `HEAD`. Every case that
+  passes on the base must still pass, and at least one must. Write the test to pass on
+  the problem as it is today and fail if it grows, such as "at most two rows are dropped".
+- `--release-note` must be in release notes this change adds (`changelog.d/`, a
+  changelog or a release-notes file).
+- `--by` may not be the owner of the fix or the author of a commit in the change. The
+  owner may be the author. A `maintainers` list does not limit it.
+- `--no-new-exposure` and `--no-private-leak` are the reader's word, saved with their
+  name, that no new feature exposes more people to the problem and that nothing private is
+  leaking now. gstack cannot check either. A `privacy`, `pii` or `secret` finding is
+  always refused.
+
+It counts for that commit, through that day. `gstack-review-plan`,
+`gstack-ship-receipt verify` and the merge queue print `LEFT_OVER: <id> is still open`
+with the owner and date, on any machine that can read the PR body. After another commit,
+or once the day passes, they refuse again and name the owner.
+
+<a id="one-ruling"></a>
+**One ruling.** One `gstack-approvals rule` settles a finding for the plan, the receipt, `ready`,
+`verify` and `land`. gstack records it under every id the finding is open by: the
+other line number when lines above it moved between two reviews, and the
+`finding-…` marker the pull request shows other machines. It takes the id a
+refusal prints, or the reviewer's own, such as `p1/red-team#1`.
+
+Two findings on one line with different categories can be two problems, so gstack
+never joins them. Name each in one command:
+
+```bash
+gstack-approvals rule --finding '<id>' --finding '<other id>' --head <commit> ...
+```
+
+The command prints `STILL_OPEN:` with the findings the ruling leaves open, and
+`RULING_NOT_MATCHED:` when an id names no open finding here. A refusal for a hold
+or a stop also names every open finding, so one question to the owner can cover
+them all.
 
 A HIGH note that is open only because it names no category is answered by a later
 row for the same id that names an ordinary one. A critical, or a finding that was

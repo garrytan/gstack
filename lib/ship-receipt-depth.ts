@@ -47,7 +47,7 @@ import { productPatchAgainstBase, productRulesFromPolicy } from './ship-receipt-
 import { READ_REASONS, docsAuditPacket, readDocsAuditRead, type DocsAuditRead } from './docs-audit-read';
 import { carriedAudits, docsExceptionLine, parseReceiptDocs, sameRun, type CarriedAudit } from './ship-receipt-docs';
 import type { Env } from './approval-record';
-import { readRuledNotes, ruledEdits, type RuledNote } from './ruled-notes';
+import { lapsedLeftOver, leftOverLines, readRuledNotes, ruledEdits, type RuledNote } from './ruled-notes';
 export type ReceiptDepth = NonNullable<ShipReceipt['review_depth']>;
 const RANK: Record<Depth | 'platform', number> = { platform: -1, light: 0, standard: 1, full: 2 };
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(v);
@@ -598,7 +598,8 @@ export function bindShippedReceipt(root: string, baseRef: string, body: string, 
   if (self) return { ok: false, code: 'BASE_CONTAINS_HEAD', message: self, line: b.line };
   const based = merged ? b : bindReceipt(body, pr, accepted, { base: baseRef, root });
   if (!based.ok) return based;
-  const problems = exceptionProblems(body, b.receipt);
+  const notes = b.receipt.ruled_notes ?? [], lapsed = merged ? undefined : lapsedLeftOver(notes, b.head);
+  const problems = [...exceptionProblems(body, b.receipt), ...(lapsed ? [lapsed] : [])];
   if (problems.length) return { ok: false, code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: `the receipt's owner exception does not stand: ${problems.join('; ')}`, line: b.line };
   if (isNotReviewed(b.receipt)) return { ...b, depthLine: `${NOT_REVIEWED} (undo: ${b.receipt.undo})`, targetedLine: '' };
   const at = headInputs(root, baseRef, b.head, b.receipt, merged);
@@ -612,7 +613,7 @@ export function bindShippedReceipt(root: string, baseRef: string, body: string, 
   const reviewers = merged ? {} : receiptReviewers(root, baseRef, b.receipt, b.head, at);
   if (reviewers.problem && !reviewNoted) return { ok: false, code: 'QUEUE_RECEIPT_STALE', message: `${reviewers.problem}; the receipt is unchanged`, line: b.line, depthLine: d.line, targetedLine: t.line };
   if (!t.ok) return { ok: false, code: 'QUEUE_RECEIPT_TARGETED_MISSING', message: `${t.message}; the receipt is unchanged; run /gstack-ship on ${b.head.slice(0, 12)}`, line: b.line, depthLine: d.line, targetedLine: t.line };
-  return { ...b, depthLine: reviewers.note ? `${d.line}\n${reviewers.note}` : d.line, targetedLine: t.line };
+  return { ...b, depthLine: [d.line, ...(reviewers.note ? [reviewers.note] : []), ...leftOverLines(notes, b.head)].join('\n'), targetedLine: t.line };
 }
 
 /**
