@@ -1,2 +1,0 @@
-### Fixed
-- **gstack-taste-update keeps a damaged taste profile aside instead of overwriting it:** Write commands (`approved`, `rejected`, `migrate`) now move an unreadable or malformed `taste-profile.json` to a unique `taste-profile.json.corrupt-<time>-<rand>` backup before writing a fresh profile, keep a pre-migration backup before migrating legacy profiles, report the backup path on stderr, preserve symlinks and file modes, respect read-only permissions, leave disk untouched on `show`, and write atomically via `atomicWriteSync`. Contributed by @Barack-zero-to-one (#5728).
