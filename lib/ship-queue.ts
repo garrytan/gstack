@@ -204,7 +204,7 @@ function supersededLines(runs: Array<Record<string, unknown>>, judged: Array<Rec
  * check unless a later run of the same workflow at this head replaced it; that run's own checks then count (Plain
  * title on #4225 failed with no jobs and passed two minutes later; gstack-evals#303's second sealed run had no later one).
  * A later run replaces it only once that run has check runs or has finished; while it is still queued with no jobs the
- * failure still counts. A run cancelled before any job never ran: a concurrency group cancels a pending run when a newer
+ * failure still counts, and a later run whose jobs were all skipped checked nothing, so it replaces nothing. A run cancelled before any job never ran: a concurrency group cancels a pending run when a newer
  * one at another SHA arrives (the main backstop at 526f604f911e), so it is not counted. "Has jobs" means its suite is in
  * latestSuites (its latest attempt ran jobs), so a passing first attempt never hides a rerun that failed with no jobs; a
  * suite whose earlier-attempt runs already count a failure (judged) adds no second entry.
@@ -221,7 +221,7 @@ export function joblessRuns(latestSuites: Set<string>, judged: Array<Record<stri
     const wEv = ev(w);
     return (oEv === 'pull_request' && (wEv === 'workflow_dispatch' || !wEv)) || (wEv === 'workflow_dispatch' && (!oEv || oEv === 'pull_request'));
   };
-  const replaces = (o: Record<string, unknown>, w: Record<string, unknown>) => o !== w && workflow(o) === workflow(w) && !crossEventBlocked(o, w) && newer(o, w) && (started(o) || (o.status === 'completed' && o.conclusion !== 'cancelled'));
+  const replaces = (o: Record<string, unknown>, w: Record<string, unknown>) => o !== w && workflow(o) === workflow(w) && !crossEventBlocked(o, w) && newer(o, w) && o.conclusion !== 'skipped' && (started(o) || (o.status === 'completed' && o.conclusion !== 'cancelled'));
   return workflowRuns
     .filter(w => w.status === 'completed' && !['success', 'skipped', 'neutral', 'cancelled'].includes(String(w.conclusion)) && !started(w) && !failedSuites.has(String(w.check_suite_id ?? '')))
     .filter(w => !workflow(w) || !workflowRuns.some(o => replaces(o, w)))
