@@ -96,8 +96,8 @@ export function docsDispatchIndex(calls: Array<{ tool: string; input: unknown }>
 }
 
 /**
- * Every /document-release dispatch, in order. The audit gate's attempt budget is an initial audit plus one repair/re-audit, so a
- * run has one or two; the parent's accepted contract is the last (gate 40465691803: the parent rejected attempt 1 for a false
+ * Every /document-release dispatch, in order. A failed or changed audit runs again, so a
+ * run may have several; the parent's accepted contract is the last (gate 40465691803: the parent rejected attempt 1 for a false
  * claim in its section, re-audited over its retained edit, and reported attempt 2's section).
  */
 export function docsDispatchIndices(calls: Array<{ tool: string; input: unknown }>): number[] {
@@ -108,7 +108,7 @@ export function docsDispatchIndices(calls: Array<{ tool: string; input: unknown 
 
 /**
  * Each dispatch's completion as the parent accepted it. Step 14.5 re-asks one fresh agent for a line whose only fault is its
- * shape (FORMAT_REPAIR:, no attempt spent), and that reply stands for the attempt once `result --repair-of` prints
+ * shape (FORMAT_REPAIR:), and that reply stands for the attempt once `result --repair-of` prints
  * `FORMAT_REPAIR: applied` (census 44432023197: the child dropped documentation_section and the fixture had no repair command).
  */
 export function docsAttemptOutputs(calls: Array<{ tool: string; input: any; output: string }>, dispatches: number[]): string[] {

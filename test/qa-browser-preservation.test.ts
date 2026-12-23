@@ -272,7 +272,7 @@ describe('compact QA browser recipes retain native operations', () => {
     const classification = section('### 8e.', '### 8e.5.');
     for (const rule of ['passed 8c', 'native regression when available', 'disclose missing test coverage', "undo only this run's repair", 'revert its commit if already committed', 'retain the valid regression/evidence', '"deferred"', 'Never discard user changes']) expect(classification).toContain(rule);
     const regulation = section('### 8f.', '## Phase 9:');
-    for (const rule of [/every 5 fixes/i, /after any revert/i, /STOP immediately/i, /ask whether to continue/i, /Hard cap: 50 fixes/]) expect(regulation).toMatch(rule);
+    for (const rule of [/every 5 fixes/i, /after any revert/i, /STOP immediately/i, /ask whether to continue/i, /until done or a fix does nothing/]) expect(regulation).toMatch(rule);
     for (const signal of [/STOP immediately/i, /revert/i, /unrelated/i]) expect(regulation).toMatch(signal);
     expectMentions(source, [['stop', 'doubt']], 'source');
     const rules = source.slice(source.indexOf('## Additional Rules'));

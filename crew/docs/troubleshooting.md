@@ -1134,7 +1134,7 @@ removing files under a pattern, pass that run's `--docs-post <audit-id>-post.jso
 ([ship-policy.md](../../docs/ship-policy.md#review-exclude-paths), GST-1429). When the run audited twice (a re-audit after a base merge),
 pass the last audit's pair; its post snapshot must carry the earlier audit (`--carry <earlier -post.json>`, GST-1616), or the
 earlier audit's files stay in the selection and write refuses as before. An earlier audit that stopped before its post snapshot
-is carried with `--carry-stopped <its Prepare snapshot>` instead: at the same HEAD its edits are what changed between the two Prepare snapshots, and across clean first-parent base merges whose branch diff and patch-id are unchanged it records empty prior edits so attempt-2 recovery binds cleanly (#5358), while non-ancestor or rebased heads, extra branch commits, conflicted or edited merges, dirty Prepare working trees, or base changes affecting the branch diff still fail closed. The last audit may have edited nothing: write still binds
+is carried with `--carry-stopped <its Prepare snapshot>` instead: at the same HEAD its edits are what changed between the two Prepare snapshots, and across clean first-parent base merges whose branch diff and patch-id are unchanged it records empty prior edits so the re-audit binds cleanly (#5358), while non-ancestor or rebased heads, extra branch commits, conflicted or edited merges, dirty Prepare working trees, or base changes affecting the branch diff still fail closed. The last audit may have edited nothing: write still binds
 through the audits it carries, ignores docs files only the merged base changed, and accepts a base policy that gained a pattern
 in that merge (GST-3260).
 
@@ -4828,23 +4828,22 @@ used, but this is a malformed reply, not a blocked audit.
 
 **Fix.** When the line's only fault is its shape (keys, types or the section;
 the line is still one JSON object with the right audit id and a consistent
-status), the command prints `FORMAT_REPAIR:` instead of a retry note. That is
-not an attempt: send `gstack-docs-candidate repair-prompt <output> --audit-id <id>`
+status), the command prints `FORMAT_REPAIR:` instead of a retry note:
+send `gstack-docs-candidate repair-prompt <output> --audit-id <id>`
 to one fresh agent with no tools (never the audit child, which can still edit), save its one-line
 reply and run `result <reply> --audit-id <id> --out-dir <dir> --repair-of <output>`.
 The reply passes only if every value the first line gave correctly is
 unchanged, and each audit gets one repair. Text after a JSON line that carries
-the audit id (`text follows the JSON result line`) gets the same free re-ask for
+the audit id (`text follows the JSON result line`) gets the same re-ask for
 the whole line, but only when every such line is free of content problems (a
-content problem counts as an attempt). A blocked status and its blockers on any
+content problem needs a new audit). A blocked status and its blockers on any
 such line must survive the reply, which may add blockers; nothing else from the
 earlier line is kept or accepted. The same holds when the last line is a JSON
 result that drops an earlier blocked status or blocker for the audit (`the last
 JSON line drops the blocked result an earlier line gave for this audit`): it is
-never accepted, and its re-ask must stay blocked. Otherwise run Step 14.5's one
-remaining re-audit with the printed `RETRY_NOTE:` text appended to its prompt,
-word for word; it quotes the exact keys. With no attempt left, Step 14.5 stops
-and reports this code and the keys it names
+never accepted, and its re-ask must stay blocked. Otherwise audit again
+with the printed `RETRY_NOTE:` text appended to its prompt,
+word for word; it quotes the exact keys
 ([ship/sections/documentation.md](../../ship/sections/documentation.md)).
 
 <a id="docs-run-folder-missing"></a>
@@ -4854,12 +4853,10 @@ and reports this code and the keys it names
 snapshot, was given an `--out` path whose folder does not exist yet,
 usually because the /ship run folder (the invocation record's directory) was not
 created before the docs audit. It refused before reading the repository or
-writing anything, and no audit child was launched, so it spends none of the
-step's two attempts (GSKI-1 #13; before, it died with a raw `ENOENT` that lanes
-counted as a failed launch).
+writing anything, and no audit child was launched (GSKI-1 #13).
 
 **Fix.** Create the run folder, or correct the path, and rerun the same
-snapshot. Keep the attempt count where it was
+snapshot
 ([ship/sections/documentation.md](../../ship/sections/documentation.md)).
 
 ## Eval plans, lane ownership, evidence verification, the owner brief

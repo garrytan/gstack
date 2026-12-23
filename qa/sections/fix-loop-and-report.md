@@ -135,6 +135,7 @@ from `git config user.name`, `git branch --show-current` (else `unknown-user`, `
 non-alphanumerics → `-`) and UTC `YYYYMMDDTHHMMSSZ`.
 
 **Summary:** total issues, verified/best-effort/reverted fixes and deferred issues.
+With a critical or high issue still open, list it and never report DONE.
 For browser coverage include the score delta. For functional coverage include
 passing/failing/blocked/not-run contracts, permanent regressions and remaining risks,
 never a score. Keep mixed results separate.

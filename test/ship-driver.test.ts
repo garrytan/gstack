@@ -93,7 +93,7 @@ describe('ship/DRIVER.md covers the skeleton', () => {
   });
 
   test('every gate the skeleton holds keeps a driver line: tests, pregate, receipt, push, queue, the budget stop', () => {
-    for (const line of ['ZERO-RUN', 'gstack-ship-release finish', 'gstack-pregate clear', 'One re-audit at most', 'gstack-ship-receipt docs-caps',
+    for (const line of ['ZERO-RUN', 'gstack-ship-release finish', 'gstack-pregate clear', 'Recheck what changed, as often as needed', 'gstack-ship-receipt docs-caps',
       'Step 14.5, every ship', 'never clean', 'gstack-ship-receipt write', '`SHIP_RECEIPT:`', 'gstack-ship-receipt result --pr <n>',
       'gstack-ship-queue ready --pr <n>', 'Never force-push', '--mode observe', 'the one stop check']) {
       expect(doc, line).toContain(line);

@@ -25,7 +25,6 @@ import { launchBrowse, pickEngine, type EngineChoice } from './aside-render';
 import { sandboxFailure } from '../browse/src/chromium-sandbox';
 import { DEFAULT_VIEWPORTS, parseViewport, redactText, redactUrl, viewportLabel } from './design-lint/app-input';
 
-export const MAX_ROUNDS = 3;
 export const RECEIPT_VERSION = 1;
 const DOC = 'docs/howto-preview-a-frontend.md';
 const PREVIEW_PROBE = '/api/__gstack-preview';
@@ -283,7 +282,7 @@ function readLint(runDir: string, verifyAt: number, add: (code: string, detail: 
 
 /** Decide the outcome from the evidence on disk, write the versioned receipt and return its one line. */
 export function receipt(r: ReceiptInput): { line: string; file: string; exit: number; receipt: Record<string, unknown> & { states: Array<Record<string, unknown>>; open: unknown[]; waived: unknown[] } } {
-  if (!Number.isInteger(r.rounds) || r.rounds < 0 || r.rounds > MAX_ROUNDS) throw new BuildUsageError('ROUNDS', `--rounds ${r.rounds} is outside 0 to ${MAX_ROUNDS}`, `the loop stops editing after round ${MAX_ROUNDS}; report the open list instead of a fourth round`);
+  if (!Number.isInteger(r.rounds) || r.rounds < 0) throw new BuildUsageError('ROUNDS', `--rounds ${r.rounds} is not a whole number of 0 or more`, 'pass how many rounds you edited in');
   const verifyFile = path.join(r.runDir, 'verify.json');
   if (!fs.existsSync(verifyFile)) throw new BuildUsageError('NO_VERIFY', `${verifyFile} is missing`, 'run verify-start right before the final verification pass');
   const verify = { ...(JSON.parse(fs.readFileSync(verifyFile, 'utf8')) as { tree: string; inventory?: string }), at: mtime(verifyFile) };

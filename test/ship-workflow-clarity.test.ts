@@ -67,11 +67,11 @@ test('named QA risks need explicit acceptance through AskUserQuestion', () => {
   expectMentions(gate, [['accept', 'risk'], ['not', 'passing']], 'required-probe gate');
 });
 
-test('coverage generation has one bounded allowance and an audit-only child prompt', () => {
+test('coverage generation stops when a pass adds nothing and has an audit-only child prompt', () => {
   const allowance = compact(between(coverageTemplate, /^/, '````text'));
-  expectTokens(allowance, ['2 generation passes', '30-path/5-tests-per-pass/2-minute'], 'coverage allowance');
+  expectTokens(allowance, ['until no gap is left', '30-path/5-tests-per-pass/2-minute'], 'coverage allowance');
   const prompt = coverageTemplate.split('````text\n')[1]?.split('\n````')[0] ?? '';
-  expectTokens(prompt, ['Generation: <allowed|audit-only>; passes used: <N> of 2.', '"coverage_pct":N,"gaps":N', '"tests_added":["path",...]'], 'coverage child prompt');
+  expectTokens(prompt, ['Generation: <allowed|audit-only>.', '"coverage_pct":N,"gaps":N', '"tests_added":["path",...]'], 'coverage child prompt');
   expectOrdered(prompt, [/audit-only/, '{{TEST_COVERAGE_AUDIT_SHIP}}'], 'coverage child prompt');
   expectMentions(prompt, [['not', 'commit'], ['not', 'push']], 'coverage child prompt');
 });
@@ -151,7 +151,7 @@ test('docs attempts are collected by the parent with typed result fields', () =>
   expectOrdered(docsTemplate, ['**Subagent prompt:**', '**Parent processing:**'], 'ship documentation section');
   const freshness = compact(between(entryTemplate, '### 3. Resolve documentation freshness', '### 4. Verify the frozen candidate'));
   expectTokens(freshness, ['Step 14.5'], 'ship docs freshness');
-  const retry = between(freshness, '**An attempt remains, with changed inputs or an available repair:**', '**Otherwise:**');
+  const retry = between(freshness, '**Changed inputs or an available repair:**', '**Otherwise:**');
   expectAbsent(retry, ['Continue to stage 4'], 'ship docs retry');
   expectTokens(retry, [/Step 16 stage 1/i], 'ship docs retry');
   expectOrdered(entryTemplate, ['## Step 14.5:', '## Step 17:'], 'ship entry');

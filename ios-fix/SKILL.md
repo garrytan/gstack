@@ -100,8 +100,8 @@ user pick the one to fix.
 1. `POST /state/restore` with the pre-bug snapshot → reproduces the state.
 2. Take a fresh screenshot. Compare against
    `test/fixtures/ios-fix/<bug-slug>-pre.png`.
-3. If the bug visibly persists, the fix didn't work — revert and try again
-   (max 3 iterations before escalating to the user).
+3. If the bug visibly persists, the fix didn't work — revert, return to
+   Phase 2 and try the next root cause. With none left to try, ask the user.
 4. If the bug is gone, capture `<bug-slug>-post.png` for the regression test.
 
 ## Phase 5: Add regression test
@@ -121,7 +121,7 @@ Commit the snapshot fixture + test file alongside the fix.
 
 | Symptom | Action |
 |---|---|
-| 3 iterations, bug still present | STOP, report to user with current best hypothesis |
+| No root cause left to try, bug still present | STOP, report to user with current best hypothesis |
 | `409 schema_mismatch` on /state/restore after rebuild | Regenerate accessors with `/ios-sync` (`gstack-ios-qa-regen`), re-snapshot |
 | Device disconnects mid-fix | Daemon auto-reconnects; resume from Phase 4 |
 | Build fails | Revert Swift edits; investigate compile error before re-applying fix |

@@ -26,7 +26,7 @@ For UI people use (a menu, a popover, a toggle, a dialog), not a showcase: the m
 2. **Gate.** Opened by a keyboard shortcut or used 100+ times a day: no animation. Say so, name the row, and stop; the instant open is the feature. Otherwise continue.
 3. **Pick** in table order, one line each: purpose word, tool, properties, trigger origin, curve and duration, interruption, reduced motion, pointer gate.
 4. **Write** it in the project's idiom: enter and exit, exit shorter; `transform-origin` at the trigger for anything anchored to a control; a `prefers-reduced-motion: reduce` branch; hover motion inside `@media (hover: hover) and (pointer: fine)` (Tailwind v4 `hover:` is already gated). Never `scale(0)`, `transition: all`, layout properties or ease-in.
-5. **Lint** the touched files: `~/.claude/skills/gstack/bin/gstack-design-lint <touched files> --scope component`. Fix every motion line, rerun once.
-6. **Report** the gate result and why, the step 3 ingredients with `file:line`, the lint result, and what to feel-check (the table's last row).
+5. **Lint** the touched files: `~/.claude/skills/gstack/bin/gstack-design-lint <touched files> --scope component`. Fix every motion line and rerun until none is left or a fix changes nothing.
+6. **Report** the gate result and why, the step 3 ingredients with `file:line`, the lint result (list any motion line still open; then never DONE), and what to feel-check (the table's last row).
 
 This mode captures and exports nothing.
