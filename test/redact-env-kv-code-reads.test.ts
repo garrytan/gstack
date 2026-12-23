@@ -1,7 +1,7 @@
 /**
  * env.kv read ordinary code as a secret: `owner_key: record.owner_key,` failed
  * the pregate secrets check. A field that reads the same-named field of another
- * object, a Rust call with no text in it, a SQL placeholder and a dotted
+ * object, a Rust call on names alone, a SQL placeholder and a dotted
  * setting name in JSON (#5765) now pass; every hold case puts a value in the same position and still reports.
  */
 // Value: protects=ordinary field reads, Rust calls and SQL placeholders pass env.kv while every made-up secret main catches still reports; fails_when=`owner_key: record.owner_key,` reports again, or one of the exemptions lets a literal, a comment, a fallback or an unfinished line through; why_new=no test held the two sides of a same-named field read together; seam=none; no_claim=scanner-level only, the pregate case lives in pregate-secrets-source-context.test.ts
@@ -25,7 +25,6 @@ describe("env.kv: ordinary code is not a secret", () => {
       ['        "owner_key": record.owner_key,', "src/store/epochs.rs"],
       ['    "token": b.token,', "src/store/members.rs"],
       ['    "execution_token": self.execution_token,', "src/store/effects.rs"],
-      ['    json!({\n        "subject_key": e.subject_key })', "src/store/history.rs"],
       ["+    owner_key: record.owner_key,", "src/store/epochs.rs"],
       ["    owner_key: record.owner_key,\r", "src/store/epochs.rs"],
       ["    sessionKey: params.sessionKey,", "plugin/index.js"],
@@ -36,12 +35,10 @@ describe("env.kv: ordinary code is not a secret", () => {
     ], false);
   });
 
-  test("a Rust call or constructor that holds no text passes", () => {
+  test("a Rust call on names alone passes", () => {
     expectKv([
       ['        "item_key": String::from_utf8_lossy(&k[prefix.len()..]),', "src/store/epochs.rs"],
       ["    item_key: (*item).into(),", "src/store/activations.rs"],
-      ["    exclude_private: Some(AccessPolicy {", "tests/owner_pages.rs"],
-      ["    exclude_private: remote.then(|| crate::records::AccessPolicy {", "src/store/pages.rs"],
       ['    owner_key: format!("walk/{owner}"),', "src/store/repair.rs"],
       ['    owner_key: format!("input:{id}"),', "tests/reads.rs"],
     ], false);
@@ -50,7 +47,7 @@ describe("env.kv: ordinary code is not a secret", () => {
   test("a SQL placeholder passes", () => {
     expectKv([
       ["  execution_token=$2::uuid,claim_expires_at=now()+($3::double precision*interval '1 millisecond'),", "src/sql/journal.ts"],
-      ["  execution_token=$2::uuid,claim_expires_at=now()", "db/queries/claims.sql"],
+      ["  execution_token=$2::uuid,claim_expires_at=now(),", "db/queries/claims.sql"],
     ], false);
   });
 
@@ -92,10 +89,26 @@ describe("env.kv: a value in the same position still reports", () => {
       ["owner_key: record.owner_key,", "deploy/values.yaml"],
       ["OWNER_KEY=record.owner_key", ".env"],
       ["    owner_key: record.owner_key,", undefined],
+      ["    oauth2_key: config.key,", "src/a.js"],
+      ["    'x-api-key': config.key,", "src/a.js"],
     ], true);
   });
 
-  test("a Rust call that holds text, a mixed run or a comment, and the same shape in other files", () => {
+  test("a value that goes on to the next line, where the secret is", () => {
+    expectKv([
+      [`    lock_token: (row.lock_token as string)\n      || "${S}",`, "src/a.ts"],
+      [`    apiKey: (config.apiKey)\n      ?? "${SHORT}",`, "src/a.js"],
+      [`    owner_key: (record.owner_key)\n      .unwrap_or("${S}"),`, "src/a.rs"],
+      [`    owner_key: record.owner_key)\n      .unwrap_or("${S}"),`, "src/a.rs"],
+      [`    api_key: Some(ApiCredential {\n      id: 7,\n      value: "${S}".into(),\n    }),`, "src/a.rs"],
+      [`    api_key: env::var(k).unwrap_or_else(|_| {\n      "${S}".to_string()\n    }),`, "src/a.rs"],
+      [`    api_key: record.api_key.or_else(|| {\n      Some("${SHORT}".into())\n    }),`, "src/a.rs"],
+      [`  execution_token=$2::uuid,password=now()\n    || '${SHORT}',`, "q.sql"],
+      [`    api_key: vault::pick(vault::open(a),\n      "${S}"),`, "src/a.rs"],
+    ], true);
+  });
+
+  test("a Rust call that holds text, a number, key bytes or a comment, and the same shape in other files", () => {
     expectKv([
       [`    password: String::from("${SHORT}"),`, "src/a.rs"],
       [`    password: String::from("${S}"),`, "src/a.rs"],
@@ -109,6 +122,9 @@ describe("env.kv: a value in the same position still reports", () => {
       [`    api_key: vault::open(${S}),`, "src/a.rs"],
       [`    api_key: ${S}::open(),`, "src/a.rs"],
       [`    api_key: Some(Policy { token: "${S}",`, "src/a.rs"],
+      ["    private_key: SecretKey::from_slice(&[12, 200, 34, 7, 91, 18, 250, 66]).unwrap(),", "src/a.rs"],
+      ["    aes_key: Key::from([12, 200, 34, 7, 91, 18, 250, 66]),", "src/a.rs"],
+      ["    secret: Scalar::from(83920174650192837465),", "src/a.rs"],
       ["    item_key: (*item).into(),", "deploy/values.yaml"],
       ["    item_key: (*item).into(),", undefined],
     ], true);
@@ -120,8 +136,11 @@ describe("env.kv: a value in the same position still reports", () => {
       [`  execution_token=$2::uuid,api_key='${S}',`, "q.sql"],
       [`  execution_token=$2::uuid,api_key=${S},`, "q.sql"],
       ["  execution_token=$2::uuid,password=correcthorsebattery,", "q.sql"],
+      ["  execution_token=$2::uuid,claim_expires_at=now() -- password: correctHorseBattery", "db/claims.sql"],
+      ["  execution_token=$2::uuid,password=trim($$correctHorseBattery$$)", "db/claims.sql"],
+      ["  execution_token=$2::uuid,aes_key=decode(83920174650192837465)", "db/claims.sql"],
       ["  password=$2b$10$" + S.slice(0, 22) + ",", "q.sql"],
-      ["execution_token=$2::uuid,claim_expires_at=now()", ".env"],
+      ["execution_token=$2::uuid,claim_expires_at=now(),", ".env"],
     ], true);
   });
 
@@ -133,6 +152,7 @@ describe("env.kv: a value in the same position still reports", () => {
       ['  "key": "purplemonkeydishwasher",', "config/app.json"],
       ['  "key": "correct.horse.battery",', "config/app.json"],
       ['  "api_key": "readers.brief_note",', "config/app.json"],
+      [`  "key": "readers.brief_note", "api_key": "${S}",`, "config/app.json"],
       ['  "key": "readers.brief_note",', "src/config.ts"],
     ], true);
   });

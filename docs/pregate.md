@@ -2257,18 +2257,19 @@ those, each with its scope and its reason:
   without a path reports it too, and the pre-push hook scans Dart and Python
   files without one, so a Dart `const token = "<key>";` gets an `env.kv.rust`
   warning there.
-- Code reads: an unquoted value that is ordinary code no longer reports as
-  `env.kv` when it is all its line holds. In a JavaScript, TypeScript, Rust or
-  Go file, that is a field that reads the same-named field of another object
+- Code reads: an unquoted value that is ordinary code, finished on its line,
+  no longer reports as `env.kv`. In a JavaScript, TypeScript, Rust or Go file,
+  that is a field that reads the same-named field of another object
   (`owner_key: record.owner_key,`, `API_KEY: !!process.env.API_KEY,`,
   `lock_token: (row.lock_token as string) || null,`). In a `.rs` file, it is
-  also a call or constructor after `:` with no text in it
-  (`String::from_utf8_lossy(&k[prefix.len()..]),`, `(*item).into(),`,
-  `Some(AccessPolicy {`) or `format!` with a short namespace before one slot
+  also a call on names alone after `:`
+  (`String::from_utf8_lossy(&k[prefix.len()..]),`, `(*item).into(),`) or
+  `format!` with a short namespace before one slot
   (`format!("walk/{owner}"),`). In a JavaScript, TypeScript or `.sql` file, it
-  is a typed placeholder (`token=$2::uuid,expires_at=now()`). A literal, a
-  comment, a fallback other than `null`, a second value, a run mixing letters
-  and digits in a call, or an unfinished line still reports, and so does the
+  is a typed placeholder, alone or beside `now()` times
+  (`token=$2::uuid,expires_at=now(),`). A literal, a number in a call, a
+  comment, a fallback other than `null`, a second value, or a value that goes
+  on to the next line (`Some(AccessPolicy {`) still reports, and so does the
   same text in a config file or a scan without a path. Known limit: a line
   inside a string or block comment that reads exactly like one of these
   passes.
@@ -2308,7 +2309,8 @@ those, each with its scope and its reason:
   file, a field named exactly `"key"` whose value is a short lowercase path of
   words (`"key": "sources/vector-index"` in a
   check's golden output), or a dotted setting name of letters-only words with
-  at least one in snake_case (`"key": "readers.brief_note"`, #5765), no longer
+  at least one in snake_case and nothing after it on its line
+  (`"key": "readers.brief_note"`, #5765), no longer
   reports as `env.kv`. A secret, a long mixed
   run of letters and digits, an uppercase letter in the path or another field
   name still reports. An environment-variable name as a value
