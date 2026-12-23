@@ -102,6 +102,7 @@ import { computeNonRedacted, type DecisionEvent } from "../lib/gstack-decision";
 import { checkOwnedStagingDir, STAGING_MARKER } from "../lib/staging-guard";
 import { hasRepoPolicyStore, repoPolicyTierBatch } from "../lib/gbrain-repo-policy-client";
 import { originUrls, urlsLimit } from "../lib/code-intelligence/selection";
+import { GitNoAnswer } from "../lib/git-answer";
 import { resolveStateRoot, mergedStateRoots, type StateRootEnv } from "../lib/state-root";
 import {
   keptFromBrain,
@@ -922,6 +923,15 @@ function extractContentText(rec: any): string {
 const REMOTE_MEMO = new Map<string, string>();
 /** Folders Git could not answer for, or that are gone: they may belong to a repository the user keeps out. */
 const REMOTE_UNKNOWN = new Set<string>();
+/**
+ * Folders Git did not answer for in time. A slow answer is not "no repository": filed that way, the session would stay
+ * in the wrong source, or get past its repository's `deny`. So it waits, and the next run asks again.
+ */
+const REMOTE_NO_ANSWER = new Set<string>();
+/** After one folder has used the first limit, a Git that hangs costs the short one for each folder left. */
+const GIT_FIRST_LIMIT_MS = 30_000;
+const GIT_NEXT_LIMIT_MS = 5_000;
+let sessionsWaiting = 0;
 /** A page names one remote; a policy can hold any URL of its origin. */
 const ORIGIN_URLS = new Map<string, string[]>();
 const originsOf = (remote: string): string[] => ORIGIN_URLS.get(remote) ?? [];
@@ -947,16 +957,31 @@ function resolveGitRemoteUncached(cwd: string): string {
     // or backticks). Mirrors the execFileSync pattern this module already
     // uses for `gbrainAvailable()` (line 762) and `gbrainPutPage()` (line 816).
     // The URL a policy limits, if one does, so every later policy check of the page sees it.
-    const urls = originUrls(cwd);
+    const urls = originUrls(cwd, REMOTE_NO_ANSWER.size > 0 ? GIT_NEXT_LIMIT_MS : GIT_FIRST_LIMIT_MS);
     const limited = urlsLimit(urls);
     const remote = canonicalizeRemote(limited?.url ?? urls[0] ?? "");
     if (remote) ORIGIN_URLS.set(remote, [...new Set([...originsOf(remote), ...urls])]);
     if (limited?.limit === "error") POLICY_UNREADABLE.add(remote);
     return remote;
-  } catch {
-    REMOTE_UNKNOWN.add(cwd);
+  } catch (err) {
+    (err instanceof GitNoAnswer ? REMOTE_NO_ANSWER : REMOTE_UNKNOWN).add(cwd);
     return "";
   }
+}
+
+/** Whether a session waits for the next run because Git did not answer for its folder; probe and prepare both ask. */
+function waitsForGit(cwd: string | undefined | null): boolean {
+  if (!cwd) return false;
+  resolveGitRemote(cwd);
+  if (!REMOTE_NO_ANSWER.has(cwd)) return false;
+  sessionsWaiting++;
+  return true;
+}
+
+function reportSessionsWaiting(): void {
+  if (sessionsWaiting === 0) return;
+  const [first, ...more] = REMOTE_NO_ANSWER;
+  reportPage(`left ${sessionsWaiting} transcript(s) for the next run: Git did not answer in time for ${first}${more.length ? ` and ${more.length} more folder(s)` : ""}`);
 }
 
 function repoSlug(remote: string): string {
@@ -1743,6 +1768,7 @@ async function probeMode(args: CliArgs): Promise<ProbeReport> {
     let remote = "";
     if (type === "transcript") {
       const { cwd } = transcriptPrefix(path);
+      if (waitsForGit(cwd)) continue;
       remote = cwd ? resolveGitRemote(cwd) : "";
       if (!args.includeUnattributed && remote === "") {
         skippedUnattributed++;
@@ -1752,6 +1778,7 @@ async function probeMode(args: CliArgs): Promise<ProbeReport> {
     }
     candidates.push({ path, type, remote });
   }
+  reportSessionsWaiting();
 
   // Batch policy check — same hasRepoPolicyStore fast path as preparePages:
   // no store on disk → zero policy work. Only transcripts with a resolved
@@ -1989,6 +2016,7 @@ function preparePages(
           else ctx.scope.missing_start++;
           continue;
         }
+        if (waitsForGit(session.cwd)) continue;
         // The SAME gate probeMode uses (#2394) — routing both through
         // sessionIsAttributable is what makes probe counts trustworthy.
         // (Semantically identical to the old two-step check: no cwd, or a cwd
@@ -2051,6 +2079,8 @@ function preparePages(
       git_remote: type === "transcript" ? page.git_remote : undefined,
     });
   }
+
+  reportSessionsWaiting();
 
   // #2392: per-remote trust policy for transcript pages — the same store the
   // code-import gate honors (bin/gstack-gbrain-sync.ts). One batch spawn for

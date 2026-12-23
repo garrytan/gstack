@@ -27,8 +27,9 @@
 import { describe, test } from 'bun:test';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import {
-  getProjectEvalDir,
   findPreviousRun,
   findLatestFinalizedRun,
   compareEvalResults,
@@ -36,6 +37,26 @@ import {
   type EvalResult,
 } from './helpers/eval-store';
 import { logBudgetOverride } from './helpers/budget-override';
+
+/**
+ * The real eval history. getProjectEvalDir() creates that folder and caches the
+ * slug in ~/.gstack; this test only reads, so the slug is cached in a temporary
+ * folder and a missing history stays missing.
+ */
+function evalHistoryDir(): string {
+  const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-budget-slug-'));
+  try {
+    const slug = spawnSync('bash', [path.join(import.meta.dir, '..', 'bin', 'gstack-slug'), '--get', 'SLUG'], {
+      encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_STATE_ROOT: stateRoot },
+    });
+    if (slug.status !== 0 || !slug.stdout.trim()) throw new Error(`gstack-slug failed: ${slug.stderr || slug.error?.message}`);
+    return path.join(os.homedir(), '.gstack', 'projects', slug.stdout.trim(), 'evals');
+  } finally {
+    fs.rmSync(stateRoot, { recursive: true, force: true });
+  }
+}
+
+const EVAL_DIR = evalHistoryDir();
 
 /**
  * v1.45.0.0 T5 — hard eval cost cap.
@@ -73,7 +94,7 @@ function currentGitBranch(): string {
 }
 
 function checkTier(tier: 'e2e' | 'llm-judge'): void {
-  const evalDir = getProjectEvalDir();
+  const evalDir = EVAL_DIR;
   const latest = findLatestFinalizedRun(evalDir, tier);
   if (!latest) {
     // eslint-disable-next-line no-console
@@ -131,7 +152,7 @@ function checkTier(tier: 'e2e' | 'llm-judge'): void {
 
 /** Enforce a hard dollar cap on per-run eval cost. */
 function checkHardCap(tier: 'e2e' | 'llm-judge'): void {
-  const evalDir = getProjectEvalDir();
+  const evalDir = EVAL_DIR;
   const latest = findLatestFinalizedRun(evalDir, tier);
   if (!latest) return;
   const cap = TIER_CAPS[tier];
