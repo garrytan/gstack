@@ -358,7 +358,7 @@ const SHIP_SIG_HANDLERS: Array<['SIGINT' | 'SIGTERM' | 'SIGHUP', () => void]> = 
 ];
 const onShipExit = () => { cancelActiveShipChildren(); };
 
-/** Attach signal cleanup handlers ONLY while async children are live, so synchronous git/push steps keep default OS termination. */
+/** Attach signal cleanup handlers ONLY while async children are live, so steps that run git synchronously keep default OS termination. */
 function trackShipChild(pid: number, detached: boolean): void {
   ACTIVE_SHIP_PIDS.set(pid, detached);
   if (!SHIP_HANDLERS_ATTACHED) {

@@ -123,8 +123,8 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     const f = fx({ '.gstack/pregate.json': policyText({ step_timeout_s: 2 }) });
     ready(f);
     const finished = path.join(f.root, 'hook-finished');
-    fs.writeFileSync(path.join(f.work, '.git/hooks/pre-push'), `#!/bin/sh\necho 'waiting for the database' >&2\nsleep 8\ntouch '${finished}'\n`, { mode: 0o755 });
-    const stopped = (source: string | RegExp, seconds: number) => new RegExp(`git push ran past its ${seconds} s budget \\(${typeof source === 'string' ? esc(source) : source.source}\\) and was stopped, with any pre-push hook it started; origin does not show this commit yet; it last printed: waiting for the database: rerun push with --step-timeout <s> above ${seconds}`);
+    fs.writeFileSync(path.join(f.work, '.git/hooks/pre-push'), `#!/bin/sh\nsleep 8\ntouch '${finished}'\n`, { mode: 0o755 });
+    const stopped = (source: string | RegExp, seconds: number) => new RegExp(`git push ran past its ${seconds} s budget \\(${typeof source === 'string' ? esc(source) : source.source}\\) and was stopped, with any pre-push hook it started; origin does not show this commit yet: rerun push with --step-timeout <s> above ${seconds}`);
     const viaFlag = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '4']);
     expect(viaFlag.status, viaFlag.stdout).toBe(3);
     expect(lineOf(viaFlag.stdout, 'STOP')).toMatch(stopped('--step-timeout', 4));
@@ -181,10 +181,26 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     fs.mkdirSync(path.dirname(lock), { recursive: true }); fs.writeFileSync(lock, '');
     const blocked = f.run(RELEASE, ['push', '--branch', 'feat']);
     expect(lineOf(blocked.stdout, 'PUSH')).toMatch(/^PUSH: already_pushed /);
-    expect(lineOf(blocked.stdout, 'UPSTREAM')).toContain('origin/feat was not updated here');
+    expect(lineOf(blocked.stdout, 'UPSTREAM')).toContain('feat is not fully linked to origin/feat');
     fs.rmSync(lock);
     expect(f.run(RELEASE, ['push', '--branch', 'feat']).stdout).not.toContain('UPSTREAM:');
     expect(upstream()).toBe('origin/feat');
+  });
+
+  // Value: protects=a landed push is read at the address it went to; fails_when=push asks the fetch address and reports a commit
+  //   the push address holds as failed, or pushes it again; why_new=review finding; seam=heads() in pushOnce
+  test('push: with a separate push address, a landed push is read there', () => {
+    const f = fx({ '.gstack/pregate.json': policyText() });
+    ready(f);
+    const mirror = path.join(f.root, 'mirror.git');
+    f.git('clone', '--bare', '-q', f.git('remote', 'get-url', 'origin').stdout.trim(), mirror);
+    f.git('config', 'remote.origin.pushurl', mirror);
+    fs.mkdirSync(path.join(mirror, 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(mirror, 'hooks/post-receive'), '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
+    const r = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '6']);
+    expect(r.status, r.stdout).toBe(0);
+    expect(lineOf(r.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
+    expect(lineOf(f.run(RELEASE, ['push', '--branch', 'feat']).stdout, 'PUSH')).toMatch(/^PUSH: already_pushed /);
   });
 
   /** Steps 12-14.5 of a fixture ship: the reviewed tree, a micro bump and the docs snapshot finish reads. */
