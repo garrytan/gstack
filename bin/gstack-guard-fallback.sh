@@ -14,14 +14,16 @@
 #
 # The host drops a hook after 10 seconds and then runs the command, so nothing
 # here waits without a limit: the hook sets SECONDS to 0 when it starts, and
-# every step ends by GSTACK_GUARD_DEADLINE.
+# every step ends by GSTACK_GUARD_DEADLINE. The hook's first run, with the Bun
+# on PATH, is not covered by this.
 GSTACK_GUARD_DEADLINE=8
 
 # gstack_guard_timed LIMIT COMMAND [ARG...] — run COMMAND on this function's
 # stdin for at most LIMIT seconds and until the deadline. Sets
 # _gstack_guard_out to its stdout and returns 0 only when it exited 0 in time.
-# One that did not is stopped. Its stderr is dropped: left open, it would keep
-# the host waiting for a command that hangs.
+# One that did not is stopped with everything it started, which is why it runs
+# as its own process group (set -m). Its stderr is dropped: left open, it would
+# keep the host waiting for a command that hangs.
 gstack_guard_timed() {
   local _gt_limit="$1" _gt_left=$((GSTACK_GUARD_DEADLINE - SECONDS)) _gt_pid="" _gt_nl=$'\n'
   shift
@@ -29,7 +31,8 @@ gstack_guard_timed() {
   [ "$_gt_limit" -le "$_gt_left" ] || _gt_limit="$_gt_left"
   [ "$_gt_limit" -ge 1 ] || return 1
   exec 4<&0
-  exec 3< <(exec 2>/dev/null; "$@" <&4 & printf '%s\n' "$!"; wait "$!" && printf '\n#done')
+  # shellcheck disable=SC2016
+  exec 3< <(exec 2>/dev/null; set -m; "${BASH:-bash}" -c 'printf "%s\n" "$$"; exec "$@"' bash "$@" <&4 4<&- & wait "$!" && printf '\n#done')
   exec 4<&-
   IFS= read -r -t "$_gt_limit" _gt_pid <&3 &&
     IFS= read -r -d '' -t "$_gt_limit" _gstack_guard_out <&3
@@ -38,7 +41,7 @@ gstack_guard_timed() {
     *"$_gt_nl#done") _gstack_guard_out="${_gstack_guard_out%"$_gt_nl#done"}"; _gstack_guard_out="${_gstack_guard_out%"$_gt_nl"}"; return 0 ;;
   esac
   _gstack_guard_out=""
-  case "$_gt_pid" in ''|*[!0-9]*) ;; *) kill "$_gt_pid" 2>/dev/null ;; esac
+  case "$_gt_pid" in ''|*[!0-9]*) ;; *) kill -TERM "-$_gt_pid" 2>/dev/null || kill "$_gt_pid" 2>/dev/null ;; esac
   return 1
 }
 
@@ -85,6 +88,7 @@ gstack_guard_shell_check() {
   local _gc_in="" _gc_out _gc_rc=0 _gc_tool _gc_reason _gc_rest
   local _gc_pre='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"'
   local _gc_mid='","permissionDecisionReason":"' _gc_end='"}}'
+  local _gc_esc='\\["/bfnrt]' _gc_uni='\\u[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]'
   [ -f "$_gc_check" ] && [ -r "$_gc_check" ] || return 1
   # Without one of these the script's pattern checks match nothing, which reads
   # as "safe", so a missing tool means the command was not checked.
@@ -105,10 +109,12 @@ gstack_guard_shell_check() {
     *) return 1 ;;
   esac
   _gc_reason="${_gc_reason%"$_gc_end"}"
-  # The reason is one JSON string: a quote in it that is not escaped means the
-  # output is something else.
-  _gc_rest="${_gc_reason//\\\\/}"
-  case "${_gc_rest//\\\"/}" in ""|*\"*) return 1 ;; esac
+  # The reason has to be one valid JSON string, or the host ignores the answer
+  # and runs the command: once its valid escapes are taken out, no quote,
+  # backslash or control character may be left.
+  _gc_rest="${_gc_reason//\\\\/#}"
+  _gc_rest="${_gc_rest//$_gc_esc/#}"
+  case "${_gc_rest//$_gc_uni/#}" in ""|*[\"\\[:cntrl:]]*) return 1 ;; esac
   case "$_gc_out" in "${_gc_pre}deny"*) printf '%s\n' "$_gc_out"; return 0 ;; esac
   # Asks that mean "could not be checked" block instead (UNVERIFIED_CLASSIFIER_ASK_RE).
   _gc_rest="${_gc_reason#\[careful\] }"

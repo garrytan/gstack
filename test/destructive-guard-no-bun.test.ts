@@ -140,7 +140,8 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
     });
 
     test(`${host}: a check script that fails, stops early or prints something else never lets the command run`, () => {
-      const ask = (reason: string) => `printf '%s\\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"${reason}"}}'`;
+      const answer = (decision: string, reason: string) => `printf '%s\\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"${decision}","permissionDecisionReason":"${reason}"}}'`;
+      const ask = (reason: string) => answer('ask', reason);
       const root = checkout('stub', '');
       const script = path.join(root, 'careful', 'bin', 'check-careful.sh');
       const decide = (body: string) => {
@@ -154,6 +155,16 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
       ]) {
         expect({ body, out: decide(body) }).toEqual({ body, out: blocked('headless') });
       }
+      // The host ignores an answer that is not valid JSON and runs the command.
+      for (const reason of ['a \\q', 'a \\', 'a\tb', 'a\u0001', 'a \\u12', 'a \\u12\\\\34', 'a \\u12g4', 'a \\\\\\x41', 'a \\\\" b']) {
+        for (const decision of ['deny', 'ask']) {
+          const body = answer(decision, reason);
+          expect({ body, out: decide(body) }).toEqual({ body, out: blocked('headless') });
+        }
+      }
+      const valid = 'a \\" \\\\ \\/ \\b\\f\\n\\r\\t \\u00e9\\u12Ab \\\\q é';
+      expect(decide(answer('deny', valid)).hookSpecificOutput).toEqual({ hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: JSON.parse(`"${valid}"`) });
+      expect(decide(ask(valid)).systemMessage).toStartWith(JSON.parse(`"${valid}"`));
       for (const why of [
         '[careful] The destructive-command check failed on this command (exit 3), so it could not be checked.',
         '[careful] This command writes to more than 64 folders under disk-like names, so it could not be fully checked.',
@@ -168,14 +179,15 @@ describe.skipIf(process.platform === 'win32')('destructive-command hooks with no
     });
 
     test(`${host}: a check script that hangs is blocked before the host's 10-second limit, when the command would run`, () => {
-      const root = checkout('stub', `echo $$ > '${tmp}/pid'\nsleep 15\necho "{}"\n`);
+      const root = checkout('stub', `sleep 15 &\necho "$$ $!" > '${tmp}/pids'\nwait\necho "{}"\n`);
       const start = Date.now();
       expect(parsed(hook(rel, payload('echo test'), HEADLESS, root))).toEqual(blocked('headless'));
       expect(Date.now() - start).toBeLessThan(9_500);
-      const pid = Number(fs.readFileSync(path.join(tmp, 'pid'), 'utf8'));
-      const running = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
-      for (let i = 0; i < 50 && running(); i++) Bun.sleepSync(100);
-      expect(running()).toBe(false);
+      const pids = fs.readFileSync(path.join(tmp, 'pids'), 'utf8').trim().split(' ').map(Number);
+      expect(pids).toHaveLength(2);
+      const running = () => pids.filter(pid => { try { process.kill(pid, 0); return true; } catch { return false; } });
+      for (let i = 0; i < 50 && running().length > 0; i++) Bun.sleepSync(100);
+      expect(running()).toEqual([]);
     }, 20_000);
 
     test(`${host}: a Bun off PATH that hangs, on --version or in the hook, never outlasts that limit`, () => {
