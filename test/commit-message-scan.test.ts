@@ -60,6 +60,20 @@ describe('which commits are read', () => {
     expect(named(f.check([path.join(f.root, 'missing.git')]))).toEqual([`${old} 1 aws.access_key`]);
   });
 
+  // Value: protects=a private mirror's history can't vouch for the public push destination; fails_when=insteadOf swaps the already rewritten push URL for the mirror and its commits are skipped;
+  //   why_new=git rewrites a URL once per command, so asking about a resolved URL rewrites it twice; seam=chained pushInsteadOf and insteadOf; no_claim=rules added between the scan and the push
+  test('a push URL that insteadOf would send to a mirror is not asked what it has', () => {
+    const f = fixture();
+    const old = f.commit(`Use ${AWS}`);
+    f.git(['push', '-q', 'origin', 'main']);
+    const published = f.bare('public.git');
+    f.git(['config', 'remote.origin.url', 'team:public.git']);
+    f.git(['config', `url.${f.root}/.pushInsteadOf`, 'team:']);
+    f.git(['config', `url.${f.origin}.insteadOf`, published]);
+    expect(pushUrls(f.work, 'origin')).toEqual([published]);
+    expect(named(f.check())).toEqual([`${old} 1 aws.access_key`]);
+  });
+
   // Value: protects=a replace ref or a NUL byte can't hide a message that git push still sends; fails_when=either commit reads as clean; why_new=git log follows replace refs and stops at NUL; seam=raw commit objects; no_claim=commits git itself refuses
   test('a commit hidden by a replace ref and text after a NUL byte are read', () => {
     const f = fixture();
@@ -77,16 +91,21 @@ describe('which commits are read', () => {
 
 describe('what refuses', () => {
   // Value: protects=a real credential refuses while a subject such as "auth: centralize logic" only warns; fails_when=ordinary conventional-commit subjects stop a push, or a named secret with a real value passes;
-  //   why_new=env.kv reads "auth: <word>" as a secret named auth; seam=the real scanner; no_claim=a password made only of ordinary words
-  test('plain words after auth: or token: only warn; a secret-looking value refuses', () => {
+  //   why_new=env.kv reads "auth: <word>" as a secret named auth; seam=the real scanner; no_claim=a letters-only token inside a sentence that starts with token:
+  test('a subject that opens with auth: or token: only warns; a named secret refuses, letters-only passwords included', () => {
     const f = fixture();
     for (const subject of ['auth: authentication middleware', 'auth: centralize logic', 'auth: rate-limiting on login', 'token: revocation endpoint', 'session: GoogleAuthProvider, again']) {
       f.commit(subject);
       expect(named(f.check()), subject).toEqual([]);
     }
     expect(f.check().other.length).toBeGreaterThan(0);
-    const bad = f.commit('Rotate\n\nadmin_password: ' + 'hV7q' + 'Zp2Lw9Xt');
-    expect(named(f.check())).toEqual([`${bad} 3 env.kv`]);
+    f.git(['push', '-q', 'origin', 'main']);
+    const letters = 'qzwkvhtr' + 'mplxgbnd';
+    for (const [message, line] of [[`Rotate\n\nadmin_password: ${'hV7q' + 'Zp2Lw9Xt'}`, 3], [`ADMIN_PASSWORD=${letters}`, 1], [`password: ${letters} for staging`, 1], [`token: ${letters}`, 1], [`Rotate\n\nauth: ${letters} for staging`, 3], ['token: ' + 'hV7q' + 'Zp2Lw9Xt for staging', 1]] as const) {
+      const bad = f.commit(message);
+      expect(named(f.check())).toEqual([`${bad} ${line} env.kv`]);
+      f.git(['push', '-q', 'origin', 'main']);
+    }
   });
 
   // Value: protects=the reword advice works on the commit it names; fails_when=a root commit is told to rebase onto a parent it lacks; why_new=<root>^ is not a revision; seam=git rebase; no_claim=merge-heavy histories

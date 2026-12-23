@@ -497,6 +497,25 @@ describe('push (Step 17)', () => {
     expect(f.git('ls-remote', '--heads', 'origin', 'refs/heads/feat').stdout.split(/\s/)[0]).toBe(scanned);
     expect(lineOf(r.stdout, 'PUSH')).toBe(`PUSH: pushed remote=origin ref=feat head=${scanned}`);
   });
+
+  // Value: protects=a push never deletes the branch it was asked to push; fails_when=an unreadable HEAD leaves the hash empty, which git reads as a request to delete;
+  //   why_new=the push names a hash, and ":refs/heads/x" means delete; seam=a git shim whose rev-parse fails after the guards; no_claim=other corrupt repositories
+  test.skipIf(process.platform === 'win32')('an unreadable HEAD refuses the push and the remote branch survives', () => {
+    const f = fx();
+    f.markPrompted();
+    f.git('push', '-q', 'origin', 'feat');
+    const before = f.git('ls-remote', '--heads', 'origin', 'refs/heads/feat').stdout;
+    f.write({ 'more.txt': 'x\n' });
+    f.commit('More');
+    const real = Bun.which('git')!;
+    fs.writeFileSync(path.join(f.stubDir, 'git'), `#!/bin/sh\ncase "$*" in "rev-parse HEAD"|"rev-parse --verify HEAD^{commit}") exit 128 ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const r = f.run(RELEASE, ['push', '--branch', 'feat']);
+    fs.rmSync(path.join(f.stubDir, 'git'));
+    expect(f.git('ls-remote', '--heads', 'origin', 'refs/heads/feat').stdout).toBe(before);
+    expect(r.status, r.stdout + r.stderr).toBe(3);
+    expect(lineOf(r.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
+    expect(r.stdout).toContain('git could not name the commit at HEAD');
+  });
 });
 
 describe('push: one stable PUSH line outside tools can match (GST-3053)', () => {

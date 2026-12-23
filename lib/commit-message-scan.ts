@@ -16,8 +16,8 @@ export const isCredential = (f: Finding): boolean => f.tier === 'HIGH' || f.cate
 const PERSON_TRAILER = /^[A-Za-z][A-Za-z-]*-by: /;
 /** Trailers tools write whose name ends in "session" or whose path does, so env.kv reads the rest as that name's secret. */
 const TOOL_TRAILER = /^(?:Claude-Session: https:\/\/claude\.ai\/code\/session_\w+|Review-Finding: [\w./@-]+:\d+:[a-z-]+(?: reader=[\w-]+)?)\s*$/;
-/** Words and names, no digits: `auth: centralize logic` is a commit subject, not a secret named auth. */
-const PLAIN_WORDS = /^(?:(?:[a-z]+|[A-Z][a-z]+)(?:[A-Z][a-z]+)*|[A-Z]+)(?:[-_/.,:;!?()'’`]+(?:(?:[a-z]+|[A-Z][a-z]+)(?:[A-Z][a-z]+)*|[A-Z]+)?)*$/;
+/** A subject such as `auth: centralize logic`: a topic and a sentence, not a secret named auth. Never a password, a body line or a lone value. */
+const TOPIC_SUBJECT = /^(?:auth|cookie|key|session|token): [A-Za-z]+(?:[-_/.,;:][A-Za-z]+)*[.,;:]? +[A-Za-z]/;
 
 /** Git without replace refs or grafts: a push sends the real history whatever those say. */
 function git(cwd: string, args: string[], input?: string): Buffer | null {
@@ -31,10 +31,12 @@ export const pushUrls = (cwd: string, remote: string): string[] => lines(git(cwd
 
 /**
  * The commits the push adds to `url`, newest first. Only what the destination itself reports counts as already there:
- * tracking refs can be stale, or describe the repository `origin` used to be. A destination that can't be read excludes nothing.
+ * tracking refs can be stale, or describe the repository `origin` used to be. A destination that can't be read excludes nothing,
+ * nor does one that a `url.*.insteadOf` rule would swap for another repository when asked.
  */
 function newCommits(cwd: string, localSha: string, url: string | null, remoteSha: string | null): string[] | null {
-  const tips = new Set(url ? lines(git(cwd, ['ls-remote', '--heads', '--tags', '--', url])).map(l => l.split('\t')[0]!) : []);
+  const asked = url && lines(git(cwd, ['ls-remote', '--get-url', '--', url]))[0] === url;
+  const tips = new Set(asked ? lines(git(cwd, ['ls-remote', '--heads', '--tags', '--', url])).map(l => l.split('\t')[0]!) : []);
   if (remoteSha && !/^0+$/.test(remoteSha)) tips.add(remoteSha);
   const here = tips.size ? lines(git(cwd, ['cat-file', '--batch-check'], [...tips].join('\n') + '\n')).filter(l => l.split(' ')[1] === 'commit').map(l => `^${l.split(' ')[0]}`) : [];
   const out = git(cwd, ['rev-list', '--stdin'], [localSha, ...here].join('\n') + '\n');
@@ -81,8 +83,8 @@ export function scanPushedMessages(cwd: string, push: { localSha: string; urls: 
     for (const f of result.findings) {
       const line = text[f.line - 1] ?? '';
       if (f.tier === 'LOW' || (f.id === 'pii.email' && PERSON_TRAILER.test(line)) || (f.id === 'env.kv' && TOOL_TRAILER.test(line))) continue;
-      const words = f.id === 'env.kv' && PLAIN_WORDS.test(/^[^\s'"]*/.exec(line.slice(f.col - 1))![0]);
-      (isCredential(f) && !words ? found.secrets : found.other).push({ id: f.id, commit, line: f.line });
+      const topic = f.id === 'env.kv' && f.line === 1 && TOPIC_SUBJECT.test(line);
+      (isCredential(f) && !topic ? found.secrets : found.other).push({ id: f.id, commit, line: f.line });
       if (found.secrets.at(-1)?.commit === commit) oldestIsRoot = root;
     }
   }
