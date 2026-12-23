@@ -83,8 +83,8 @@ jobs:
     permissions:
       # The tag, the stable branch and the release.
       contents: write
-      # Reads the candidate's check runs.
-      checks: read
+      # Reads the candidate's check runs, and publishes stable-release on the commit right before the push to stable.
+      checks: write
       # Finds this workflow's own runs on the candidate, whose check runs the gate sets aside.
       actions: read
       # A security or regression cut reads the label on the #<n> its reason names.
