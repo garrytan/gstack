@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { commitsInRange, readAuthorizedReadOnlyReview } from '../lib/branch-review-rounds';
+import { commitsInRange } from '../lib/branch-review-rounds';
 import { WorkflowRevisionVerifier } from '../lib/ci-audit/job-match';
 import { proveCitation } from '../lib/review-citation';
 import { validateDismissalRecord } from '../lib/review-dismissal-memory';
@@ -115,16 +115,6 @@ describe('a SHA-256 repository', () => {
     try { proveCitation(dir, path.join(dir, 'missing-ledger.json'), b, a); } catch (e) { err = String(e); }
     expect(err).not.toBe('');
     expect(err).not.toContain('dirty or unknown revision');
-  });
-
-  test('an owner can authorize a read-only review at a 64-hex head', () => {
-    const { dir, env, git, commit } = setup();
-    commit(1);
-    git('checkout', '-q', '-b', 'feat/ro');
-    const head = commit(2);
-    const r = runScriptSync(path.join(import.meta.dir, '..', 'bin', 'gstack-approvals'), ['add', '--ask', `Authorize read-only final verification review at ${head}`, '--scope', `read_only_review ${head}`, '--words', 'one read-only pass', '--by', 'Captain Reviewer'], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
-    expect(r.status, String(r.stderr)).toBe(0);
-    expect(readAuthorizedReadOnlyReview(dir, env, 'feat/ro', head)?.head).toBe(head);
   });
 
   test('a review task snapshot binds a 64-hex head, tree and merge base', () => {

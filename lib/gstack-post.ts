@@ -814,6 +814,7 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
         env.err("gstack-post fold: refused, the body holds a secret or is too large to scan, and fold's output is posted by a tool that does not scan it. Nothing was printed. Remove the value and replace the credential; for a false match, post with gstack-post pr-body, which can ask about it.\n");
         return EXIT.refused;
       }
+      for (const m of secrets.found.filter(f => f.finding.severity === "MEDIUM")) env.err(`note: MEDIUM RULE: ${m.finding.id} LINE: ${m.finding.line} PART: folded body\n`);
       env.out(folded.endsWith("\n") ? folded : folded + "\n");
       if (policy === "invalid") return EXIT.policyInvalid;
       warnBody({ ...env, out: env.err }, folded, policy);

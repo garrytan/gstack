@@ -962,7 +962,7 @@ describe('Part 2: Anti-recursion money/prose/carry classification with real corr
       'const capRefusedHere = ledger.stops.some(s => s.source === "cap-refusal" && s.head === head);',
       'function appendCapRefusalStop(ledger: BranchRoundLedger, cap: number) { ledger.stops.push({ cap }); }',
       'const msg = "PR_REVIEW_HISTORY: rounds=" + p.rounds + " cap=" + p.cap + " source=branch-ledger";',
-      'const note = "STOP_RECORD: pre-PR stop recorded in branch round ledger (crew/docs/troubleshooting.md#pr-round-cap)";',
+      'const note = "STOP_RECORD: pre-PR stop recorded in branch round ledger (crew/docs/troubleshooting.md#review-stopped)";',
     ];
     expect(targetedClasses(targetedInput(['lib/branch-review-rounds.ts'], {
       added: { 'lib/branch-review-rounds.ts': pr5373Lines },

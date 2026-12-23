@@ -141,7 +141,7 @@ Where each rule lives:
 | 20 | A READY from before a contract change needs a fresh receipt | [The READY contract](#the-ready-contract) |
 | 21 | Approvals, plan asks and merge asks in the three shapes | [Approvals](#approvals-three-shapes); [capy/skill/gstack/captain.md](../../capy/skill/gstack/captain.md) |
 | 22 | /gstack-ship before every READY; the block carries `SHIP_RECEIPT`; stamp commits hold only tool output | [ship-policy.md](../../docs/ship-policy.md#ship-before-ready); [the lane's /gstack-ship sequence](#the-lanes-gstack-ship-sequence-before-ready) |
-| 23 | Review loops converge: scope frozen after pass 1, later passes on the delta, a pass cap, a blocking floor | the `/gstack-ship` and `/review` skills' own convergence policy ([skills.md](../../docs/skills.md#gstack-ship)); a crew names it in one line and sets only the scope knob (`REVIEW_SCOPE`) |
+| 23 | Review loops converge: scope frozen after pass 1, later passes on the delta, a blocking floor | the `/gstack-ship` and `/review` skills' own convergence policy ([skills.md](../../docs/skills.md#gstack-ship)); a crew names it in one line and sets only the scope knob (`REVIEW_SCOPE`) |
 | 24 | Plan before build: a sized `/autoplan` is a building lane's first act; the plan ask goes up, the build starts after the owner's word is in the run and it reports `APPROVED` | [Plan before build](#plan-before-build); the [brief template](../../captain/templates/brief.md) |
 
 ## Lane discipline
@@ -920,18 +920,9 @@ directly; see the outside-contributions section). Standing spend is the commones
 approval: `SPEND` in CREW.md names what the owner pre-approved (train gates, screens,
 bisects, the backstop, focused paid cases) with the owner's date and words and the explicit
 external/eval cap per rerun; crossing that explicit owner-set cap is a fresh owner ask.
-Under default `review_cap_mode=convergence`, review continuation past two rounds is
-evidence-gated on strictly falling unique root causes and severity with zero round-count stops
-or round-count approvals (revertible to the hard two-round cap via `fixed2` opt-out or rollback);
-there are no manual round or fix-check grants (GST-3562 part 4) and never an owner ask for
-another review round: once the convergence or `fixed2` dispatch gate stops (`PR_ROUND_CAP` /
-`HUMAN_DISPOSITION_REQUIRED`), no further automated round dispatches across pre-PR or retry/resume
-runs. A clean final pass—or a properly normalized notes-only pass that `gstack-review-log` records
-as `status: 'clean'` with valid exact-revision evidence—ships normally without a ruling; explicit
-Captain/owner disposition (or parking) is required for unresolved blocking findings at a stop,
-post-stop code edits (`RULED_EDIT`), or any stopped non-`clean` head (including unnormalized `issues_found` rows such as blocking deferrals or notes missing
-`blocking: false`, which then block receipt `write`/`verify` and `queue ready` until
-disposition because `buildExactEvidence` requires `status === 'clean'`)
+Review rounds have no limit: after a fix, the next review starts without a grant or an
+approval. A clean final pass, or a notes-only pass that `gstack-review-log` records as
+`status: 'clean'` with valid exact-revision evidence, ships without a ruling
 ([rounds per pull request](../../docs/review-policy.md#rounds-per-pull-request)). Any open non-gate
 blocking finding still needs a ruled note via `gstack-approvals rule`
 ([ship-policy.md](../../docs/ship-policy.md#ruled-notes); a gate finding carrying a `gate_id`
