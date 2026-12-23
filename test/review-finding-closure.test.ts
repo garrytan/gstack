@@ -554,6 +554,7 @@ onPosix('a finding that a review or its owner answers still ships', () => {
   }
 });
 
+const staged = (b: any, mf: string) => { b.ok('gstack-review-dispatch', 'stage', '--manifest', mf, '--stage', 'red-team'); return readManifest(mf); };
 onPosix('the reviewer is asked about each open finding by id', () => {
   test('a branch whose clean review ran before ids were passed on needs its test, not another reader', () => {
     const b = branch();
@@ -616,7 +617,7 @@ onPosix('the reviewer is asked about each open finding by id', () => {
   test('a privacy HIGH with no file outlives a change to another file when its run saved the collected findings under another name', () => {
     const b = branch(), out = path.join(b.root, 'run', 'p1'), collected = path.join(out, 'collected-findings.jsonl'), judged = path.join(out, 'judged.jsonl');
     b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0');
-    const mf = path.join(out, 'pass-manifest.json'), m = readManifest(mf), first = m.readers.filter(r => r.file);
+    const mf = path.join(out, 'pass-manifest.json'), m = staged(b, mf), first = m.readers.filter(r => r.file);
     expect(first.length).toBeGreaterThan(0);
     for (const [i, r] of first.entries()) {
       const who = ['--ledger', m.ledger, '--role', r.role ?? 'specialist', ...(r.name ? ['--name', r.name] : [])], reply = path.join(out, `reply-${i}.txt`);
@@ -644,9 +645,9 @@ onPosix('the reviewer is asked about each open finding by id', () => {
     const earlier: string[] = found ? [] : listed(b);
     const out = path.join(b.root, run, `p${n}`), mf = path.join(out, 'pass-manifest.json'), judged = path.join(out, 'judged.jsonl');
     b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', `p${n}`, '--', '--gate-tagged', '0');
-    const { ledger, merged } = readManifest(mf), done = new Set<string>();
+    const { ledger, merged } = staged(b, mf), done = new Set<string>();
     const read = () => {
-      for (const r of readManifest(mf).readers.filter(x => x.file && !done.has(x.reader))) {
+      for (const r of staged(b, mf).readers.filter(x => x.file && !done.has(x.reader))) {
         const who = ['--ledger', ledger, '--role', r.role ?? 'specialist', ...(r.name ? ['--name', r.name] : [])], reply = path.join(out, `reply-${done.size}.txt`), brief = fs.readFileSync(r.file!, 'utf8');
         for (const id of earlier) expect(brief).toContain(`\`${id}\``);
         fs.writeFileSync(reply, `REVIEWED_TREE: ${checkoutTree(b.work)}\n${earlier.map(id => `EARLIER_CLOSED: ${id} | untestable: it only shows on a live service | read src/app.ts:3, every row is kept\n`).join('')}\n${found && !done.size ? reply1 : 'NO FINDINGS'}\nRecommendation: ship because nothing else blocks\n`);
@@ -781,7 +782,7 @@ onPosix('the reviewer is asked about each open finding by id', () => {
     test(`a review folder deleted ${when} ${collected ? 'keeps its critical open until a review answers it' : 'still lets a full review run and ship'}`, () => {
       const b = branch(), out = path.join(b.root, 'run', 'p1');
       b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0');
-      const mf = path.join(out, 'pass-manifest.json'), m = readManifest(mf), first = m.readers.filter(r => r.file)[0]!;
+      const mf = path.join(out, 'pass-manifest.json'), m = staged(b, mf), first = m.readers.filter(r => r.file)[0]!;
       const who = ['--ledger', m.ledger, '--role', first.role ?? 'specialist', ...(first.name ? ['--name', first.name] : [])], reply = path.join(out, 'reply.txt');
       const { blocking: _b, action: _a, ...found } = critical;
       fs.writeFileSync(reply, `REVIEWED_TREE: ${checkoutTree(b.work)}\n\n${JSON.stringify(found)}\nRecommendation: hold because a private field is disclosed\n`);
@@ -808,7 +809,7 @@ onPosix('the reviewer is asked about each open finding by id', () => {
       const b = branch(), run = path.join(b.root, 'run'), out = path.join(run, 'p1');
       const pass = (dir: string) => b.bin('gstack-review-dispatch', 'pass', '--base', 'main', '--out', path.join(b.root, dir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0');
       b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0');
-      const token = b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!, mf = path.join(out, 'pass-manifest.json'), m = readManifest(mf);
+      const mf = path.join(out, 'pass-manifest.json'), m = staged(b, mf), token = b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!;
       if (bound) b.ok('gstack-review-dispatch', 'mark', '--manifest', mf, '--log-start', 'pass:review', '--token', token);
       else expect(pass('blocked').err).toContain('AMBIGUOUS_REVIEW_START');
       const first = m.readers.filter(r => r.file)[0]!, reply = path.join(b.root, 'reply.txt');
@@ -833,7 +834,7 @@ onPosix('the reviewer is asked about each open finding by id', () => {
     b.commit('src/app.ts', b.app('fixed'));
     const out = path.join(b.root, 'p1');
     b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0');
-    const rendered = readManifest(path.join(out, 'pass-manifest.json')).readers.filter(r => r.file);
+    const rendered = staged(b, path.join(out, 'pass-manifest.json')).readers.filter(r => r.file);
     expect(rendered.length).toBeGreaterThan(0);
     for (const r of rendered) expect(fs.readFileSync(r.file!, 'utf8')).toContain(`\`${PRIVACY}\``);
   }, 120_000);
