@@ -1356,7 +1356,7 @@ export function discoverOpenPrHistory(
     passedInRun?: number;
     localRecords?: readonly { run?: string; head: string; tree?: string; round_kind?: 'full' | 'scoped'; read_only?: boolean }[];
     localStops?: readonly LocalStopMatchLike[];
-    /** Read every pull request of this branch, and return a hostedError instead of null when that failed. */
+    /** Read every pull request of this branch that wasn't merged, and return a hostedError instead of null when that failed. */
     allOf?: string;
     /** Ask origin, whatever repository gh acts on. */
     fromOrigin?: boolean;
@@ -1478,7 +1478,7 @@ export function discoverOpenPrHistory(
       }
     }
     runsIntact &&= receiptRunsIntact(bodyText);
-    if (e.state === 'CLOSED' && bodyText.trim() && isHistoricalClosedBody(bodyText)) continue;
+    if (!opts.allOf && e.state === 'CLOSED' && bodyText.trim() && isHistoricalClosedBody(bodyText)) continue;
     if (primaryPrNum === null && (e.state === 'OPEN' || bodyText.trim().length > 0)) primaryPrNum = e.number;
     if (!bodyText.trim()) continue;
     bodies.push(bodyText);

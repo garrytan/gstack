@@ -692,14 +692,18 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     )).toBe(false);
   }, 30_000);
 
-  type StoppedPr = { reason: string; typed?: true; broken?: true; from?: string };
+  type StoppedPr = { reason: string; typed?: true; broken?: true; from?: string; landed?: true };
   const liftStop = (f: ReturnType<typeof makeFixture>, args: string[], prs: StoppedPr[] | null = [], env: NodeJS.ProcessEnv = {}, meanwhile = '') => {
     const bin = path.join(f.root, 'gh-bin'), list = path.join(f.root, 'prs.json');
     fs.mkdirSync(bin, { recursive: true });
     fs.writeFileSync(list, JSON.stringify([{ number: 9, state: 'OPEN', body: 'New PR' }, ...(prs ?? []).map((pr, i) => ({
       number: i + 1, state: 'CLOSED', ...(pr.from === undefined ? {} : { isCrossRepository: true, headRepository: pr.from ? { name: pr.from.split('/')[1] } : null, headRepositoryOwner: { login: pr.from.split('/')[0] } }),
-      body: '```gstack-receipt-runs\n' + JSON.stringify({ run: 'old', head: f.c1.head, mark: 'stop', reason: pr.reason, ...(pr.typed ? { explicit_human_stop: true } : {}) }) + (pr.broken ? '\n' : '\n```\n'),
+      body: '```gstack-receipt-runs\n' + JSON.stringify({ run: 'old', head: pr.landed ? f.git(['rev-parse', 'main']) : f.c1.head, mark: 'stop', reason: pr.reason, ...(pr.typed ? { explicit_human_stop: true } : {}) }) + (pr.broken ? '\n' : '\n```\n'),
     }))]));
+    if (prs?.some(pr => pr.landed)) {
+      f.git(['update-ref', 'refs/remotes/origin/main', 'main']);
+      f.git(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+    }
     fs.writeFileSync(path.join(bin, 'gh'), prs ? `#!/bin/sh\n${meanwhile}\ncase "$GH_HOST $*" in "${env.OLD_STOP_AT ?? 'github.com pr list --repo example/old-stops '}"*) cat '${list}' ;; *) echo '[]' ;; esac\n` : '#!/bin/sh\nexit 1\n', { mode: 0o755 });
     f.git(['config', 'remote.origin.url', env.OLD_STOP_ORIGIN ?? 'https://github.com/example/old-stops.git']);
     const run = f.runBin(path.join(BIN, 'gstack-review-continuity'), ['lift-stop', ...args], { env: { ...f.env, GSTACK_OFFLINE: '', GSTACK_PROJECT_SLUG: f.slug, GH_REPO: 'someone/else', GH_HOST: 'ghe.example.com', PATH: `${bin}:${f.env.PATH ?? process.env.PATH ?? ''}`, ...env } });
@@ -787,6 +791,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     ['a closed pull request of origin gives the reason, whatever repository gh acts on', `still holds this stop in its description (${why})`, [{ reason: why, typed: true }]],
     ['a pull request of the repository gh acts on gives the reason', `still holds this stop in its description (${why})`, [{ reason: why, typed: true }], { OLD_STOP_AT: 'ghe.example.com pr list --head ' }],
     ['origin is a fork, and its pull request in the repository gh acts on gives the reason', `still holds this stop in its description (${why})`, [{ reason: why, typed: true, from: 'Example/old-stops' }], { OLD_STOP_AT: 'ghe.example.com pr list --head ' }],
+    ['the commit of a closed pull request is on the base branch of this checkout', `still holds this stop in its description (${why})`, [{ reason: why, typed: true, landed: true }]],
     ['the repository a pull request came from is gone', `still holds this stop in its description (${why})`, [{ reason: why, typed: true, from: '' }]],
     ['the branch has more pull requests than one answer holds', 'too many to read them all', Array.from({ length: 1000 }, () => ({ reason: 'PR_ROUND_CAP' }))],
     ['origin is not on a GitHub host it knows', 'origin is not a GitHub repository', [], { OLD_STOP_ORIGIN: 'https://code.example.com/a/b.git' }],
