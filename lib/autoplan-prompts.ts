@@ -25,8 +25,9 @@ import { USER_TEXT_RULE } from './user-text-rule';
 
 export const PHASES = ['ceo', 'design', 'dx', 'eng'] as const;
 export type ReviewPhase = typeof PHASES[number];
-/** `harm`: the default run's one reader, on a named harm that can't be undone (lib/autoplan-direct.ts); never one of the four review phases. */
-export type Phase = ReviewPhase | 'harm';
+/** `plan`: the default run's one read of the whole plan (lib/autoplan-direct.ts); `harm`: an older run's narrower reader. Neither is one of the four review phases. */
+export const READER_PHASES = ['plan', 'harm'] as const;
+export type Phase = ReviewPhase | typeof READER_PHASES[number];
 export const REVIEW_SKILL: Record<ReviewPhase, string> = { ceo: 'plan-ceo-review', design: 'plan-design-review', dx: 'plan-devex-review', eng: 'plan-eng-review' };
 const ROOT = path.resolve(import.meta.dir, '..');
 export const SNAPSHOT_TOOL = path.join(ROOT, 'bin', 'gstack-autoplan-snapshot.ts');

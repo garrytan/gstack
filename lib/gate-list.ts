@@ -61,7 +61,7 @@ export interface GateList { schema_version: 1; run: string; gate_rev: number; it
   eli5?: GateEli5;
   /** What the owner always sees before approving, in the plan's own words (lib/autoplan-direct.ts). */
   disclosures?: GateDisclosures;
-  /** Who reviewed the plan, in one plain sentence: nobody, or one reader on one named harm. Absent on a run whose reviewers were asked for. */
+  /** Who read the plan, what they raised and what became of it, or why nobody did (lib/autoplan-direct.ts reviewStatement). Absent on a run whose reviewers were asked for. */
   review?: string;
   /** The plan's `### Owner's words` (lib/autoplan-owner-text.ts): the quotes a challenge must name to keep the plan's direction; `verified` when a recorded owner reply holds it. */
   owner_words?: { status: 'ok' | 'malformed' | 'none'; quotes: Array<{ n: number; who: string; text: string; verified: boolean; ruling_verified?: boolean; line?: OwnerLine }>; reason?: string; fix?: string };
@@ -75,13 +75,10 @@ export interface GateDisclosures { alternatives: string; trade_offs: string; can
 export const DISCLOSURE_FIELDS = [['alternatives', 'Alternatives'], ['trade_offs', 'Trade-offs'], ['cannot_undo', "What can't be undone"], ['uncertain', "What's still uncertain"]] as const;
 export const ELI5_FIELDS = [['before_after', 'Before → after'], ['why', 'Why it matters'], ['cause', 'What caused this work'], ['decisions', 'Big decisions']] as const;
 
-/** The only harms that start a reader: each stays done after the change is reverted. */
-export const HARM_KINDS = ['data lost for good', 'private data exposed', 'access widened', 'outside effect'] as const;
-
 export const DISCLOSURE_TEMPLATE = [
   '### Alternatives', '<each other way you considered, and why this one>',
   '### Trade-offs', '<what this choice costs>',
-  "### What can't be undone", `<"Nothing: <why>", or what stays done after a revert. A harm if the plan is wrong gets its own line: "- Harm (${HARM_KINDS.join(' | ')}): <what happens>">`,
+  "### What can't be undone", `<"Nothing: <why>", or what stays done after a revert: data lost for good, private data exposed, access widened, money spent, a message sent, a release published>`,
   "### What's still uncertain", '<what you do not know yet, or "Nothing: <why>">',
 ].join('\n');
 
