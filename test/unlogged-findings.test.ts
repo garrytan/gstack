@@ -24,7 +24,7 @@ const critical = (at: string, what = PRIVATE) => `REVIEW_VERDICT: blocking=1\n\n
 let n = 0, texts = '';
 
 /** A run folder with one review per entry: `red-team` is collected, and `added` is a reader from --extras whose reply is only saved. */
-function run(reviews: Array<{ pass: string; at?: string; tree?: string; red?: string; added?: string; audit?: true; top?: string }>, rows: Array<Record<string, unknown>> = [], late?: (dir: string) => void) {
+function run(reviews: Array<{ pass: string; at?: string; tree?: string; red?: string; added?: string; audit?: true; top?: string }>, rows: Array<Record<string, unknown>> = [], late?: (dir: string) => void, cwd = REPO) {
   const dir = path.join(root, `run${++n}`), log = path.join(dir, 'reviews.jsonl');
   const folders = reviews.flatMap(({ pass, at = '2026-01-01T00:00:00Z', tree = T1, red, added, audit, top = root }) => {
     const out = path.join(dir, pass), ledger = path.join(out, 'review-ledger.jsonl'), reply = (name: string, text: string) => {
@@ -44,7 +44,7 @@ function run(reviews: Array<{ pass: string; at?: string; tree?: string; red?: st
   });
   late?.(dir);
   fs.writeFileSync(log, rows.map(r => `${JSON.stringify({ skill: 'review', via: 'ship', tree: T1, timestamp: '2026-01-02T00:00:00Z', ...r })}\n`).join(''));
-  const open = unloggedFindings(folders, [log], REPO, root, {});
+  const open = unloggedFindings(folders, [log], cwd, root, {});
   texts = open.map(f => f.reported).join('\n');
   return open.map(f => f.id.replace(`run${n}/`, ''));
 }
@@ -119,12 +119,18 @@ test('an added reader needs no count or line for a finding it calls critical, an
 });
 
 test('a review that ran only added readers counts when it read this project, and passes on no text when nobody can tell', () => {
-  const docs = (tree: string, top: string) => run([{ pass: 'p1', red: 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n' }, { pass: 'docs', tree, top, audit: true, added: critical('guide.md:8') }]);
+  const docs = (tree: string, top: string, cwd = REPO) => run([{ pass: 'p1', red: 'REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n' }, { pass: 'docs', tree, top, audit: true, added: critical('guide.md:8') }], [], undefined, cwd);
   for (const top of [REPO, checkout('ssh', 'git@git.example.com:example/export.git').dir]) {
     expect(docs(HELD, top)).toEqual(['guide.md:8:docs/audit/old#1']);
     expect(texts).toContain(PRIVATE);
   }
   expect(docs(T2, REPO)).toEqual([]);
+  const relative = (name: string) => { fs.mkdirSync(path.join(root, name)); return checkout(`${name}/work`, '../origin.git'); };
+  const [a, b] = [relative('a'), relative('b')];
+  for (const [top, shown] of [[a.dir, true], [b.dir, false]] as const) {
+    docs(HELD, top, a.dir);
+    expect([shown, texts.includes(PRIVATE)]).toEqual([shown, shown]);
+  }
   for (const top of [path.join(root, 'gone'), ...['https://git.example.com:8443/example/export.git', 'https://git.example.com/someone/export.git', REPO, undefined].map((origin, i) => checkout(`other${i}`, origin).dir)]) {
     expect(docs(HELD, top)).toEqual(['docs/audit/old#1']);
     expect(texts).not.toContain(PRIVATE);

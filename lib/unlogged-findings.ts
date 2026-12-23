@@ -80,8 +80,8 @@ function collectedBlockers(ledger: string): Reported[] {
 
 /** Which project a checkout belongs to, however it was cloned: its remote and the port that names, or its own history when it has none. '' when the checkout is gone. */
 const projectOf = (dir: string): string => {
-  const git = (...args: string[]) => (dir && fs.existsSync(dir) ? spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout: 15_000 }).stdout ?? '' : '').trim(), own = git('rev-parse', '--git-common-dir'), url = git('remote', 'get-url', 'origin');
-  return url ? `${canonicalRemote(url).canonical} ${/^\w+:\/\/[^/]*:(\d+)(?=\/|$)/.exec(url)?.[1] ?? ''}` : own && fs.realpathSync(path.resolve(dir, own));
+  const git = (...args: string[]) => (dir && fs.existsSync(dir) ? spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout: 15_000 }).stdout ?? '' : '').trim(), own = git('rev-parse', '--git-common-dir'), url = git('remote', 'get-url', 'origin'), { canonical, hosted } = canonicalRemote(url);
+  return url ? `${hosted ? canonical : path.resolve(dir, canonical)} ${/^\w+:\/\/[^/]*:(\d+)(?=\/|$)/.exec(url)?.[1] ?? ''}` : own && fs.realpathSync(path.resolve(dir, own));
 };
 
 /**
