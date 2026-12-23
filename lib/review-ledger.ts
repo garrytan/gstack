@@ -1099,13 +1099,16 @@ export const cleanMarkers = (reader: string) => CLEAN_MARKERS[roleOf(reader)] ??
 export const hasCleanMarker = (reader: string, output: string) => output.replace(/\r\n/g, '\n').split('\n').some(l => cleanMarkers(reader).some(([, re]) => re.test(l.trim())));
 
 /**
- * Whether a reply leaves out the count its brief asked for, lists nothing that blocks and never says NO FINDINGS: what it found may be only in
+ * Whether a reply leaves out the count its brief asked for, lists nothing that blocks and isn't just NO FINDINGS: what it found may be only in
  * its sentences, so it is no review.
  */
 const lacksVerdict = (reader: string, output: string, findings: readonly ReplyFinding[], render?: LedgerEvent): boolean =>
   !isRetiredReader(reader) && render?.verdict === 1 && parseVerdict(output).state !== 'valid' && !findings.some(blockingRow) && !saysNoFindings(output);
-/** A NO FINDINGS line, unless a count in the same reply isn't zero or its last word is FINDINGS: then the line speaks for one part of the reply. */
-export const saysNoFindings = (output: string) => output.split('\n').some(l => NO_FINDINGS[1].test(l.trim())) && !/^\W*VERDICT\W+FINDINGS\b/im.test(output) && output.split(/REVIEW_VERDICT/i).slice(1).every(t => /^\W+blocking\W*0+(?!\d)/i.test(t));
+/** A whole reply that is NO FINDINGS, besides the checkout and verdict lines a brief asks for. Beside any other text it may speak for one part only. */
+export const saysNoFindings = (output: string) => {
+  const said = output.split('\n').map(l => l.trim()).filter(l => l && !isReviewedTreeLine(l) && !/^[`*]*(?:cd '[^']*' && echo "REVIEWED_TREE: [^"]*"|VERDICT: CLEAN|REVIEW_VERDICT\W+blocking\W*0+)\W*$/i.test(l));
+  return said.length > 0 && said.every(l => NO_FINDINGS[1].test(l));
+};
 
 /**
  * collect: hash the raw output, append its findings to merged.jsonl and record both; a reply with no finding and no clean marker records

@@ -53,14 +53,16 @@ function uncollectedReplies(dir: string, tree: string, ledger: string): Array<{ 
   const found = ['', 'out', 'outputs'].flatMap(sub => {
     try { return fs.readdirSync(path.join(dir, sub)).filter(n => /\.(?:md|txt)$/.test(n)).map(n => path.resolve(dir, sub, n)); } catch { return []; }
   });
-  const seen = new Set<string>();
+  const seen = new Set<string>(), replies = new Set<string>();
   return [...new Set([...named.keys(), ...found])].filter(isFile).flatMap(file => {
     const text = fs.readFileSync(file, 'utf8'), sha = promptHash(text), [read = '', ...top] = checkReviewedTree(text, null).reported.split(' '), asked = named.get(file);
     const isReply = !!asked || path.basename(path.dirname(file)) === 'out';
     if (taken.has(sha) || seen.has(sha) || (read !== (asked?.tree ?? tree) && !(read === 'none' && isReply))) return [];
     seen.add(sha);
-    const reader = asked?.reader ?? path.basename(file).replace(/\.\w+$/, '');
-    return [{ reader, text, answered: outputs.some(e => e.reader === reader), top: top.join(' ') }];
+    const reader = asked?.reader ?? path.basename(file).replace(/\.\w+$/, ''), answered = outputs.some(e => e.reader === reader);
+    const again = answered || replies.has(reader);
+    replies.add(reader);
+    return [{ reader: again ? `${reader}~${sha.slice(0, 8)}` : reader, text, answered, top: top.join(' ') }];
   });
 }
 
@@ -105,7 +107,8 @@ const auditFolders = (dirs: readonly string[], cwd: string): ReviewFolder[] => [
 /**
  * The serious findings that no log row lists as serious, each under an id its owner can rule on. A review whose folder is gone holds none.
  * Reader ids repeat: every run's first is `p1/red-team#1`. So a row's id means the newest review of that name begun before the row was logged.
- * A row with no reader id names one finding at its place, in a review of the same code begun before the row was logged.
+ * A row with no reader id names one finding at its place, in a review of the same code begun before the row was logged. The last row that names a
+ * finding is the one that counts, since a later row of the same review replaces an earlier one.
  */
 export function unloggedFindings(folders: readonly ReviewFolder[], logs: readonly string[], cwd: string, stateRoot: string, env: Record<string, string | undefined>, branchId: string): UnloggedFinding[] {
   const dirOf = (p: ReviewFolder) => { const dir = p.out || (p.ledger ? path.dirname(p.ledger) : ''); return dir ? [path.resolve(dir)] : []; };
@@ -134,15 +137,16 @@ export function unloggedFindings(folders: readonly ReviewFolder[], logs: readonl
     const same = idOf(r) === `${v.pass}/${id}` ? reviews.filter(o => o.pass === v.pass) : idOf(r) === id ? reviews.filter(o => isOf(o, r) && o.found.some(b => b.id === id)) : [];
     return same.filter(o => o.began <= r.at).at(-1) === v;
   };
-  return reviews.flatMap(v => v.found.flatMap(b => {
+  const open = reviews.flatMap(v => v.found.flatMap(b => {
     const at = bare(b.locus ?? ''), id = idAt(v, b);
     let mine = rows.filter(r => (ids.has(r.f.fingerprint) ? r.f.fingerprint === id : names(r, v, b.id)));
     if (!mine.length && at) {
       const there = rows.filter(r => !used.has(r) && !idOf(r).includes('#') && !ids.has(r.f.fingerprint) && r.at >= v.began && isOf(v, r) && (`${bare(String(r.f.path ?? r.f.file ?? ''))}:${r.f.line}` === at || bare(String(r.f.fingerprint ?? '')).startsWith(`${at}:`)));
-      mine = [there.find(serious) ?? there.at(-1)].filter(r => !!r);
+      mine = there.slice(-1);
       mine.forEach(r => used.add(r));
     }
-    if (mine.some(serious)) return [];
+    if (mine.length && serious(mine.at(-1)!)) return [];
     return [{ id: (mine.length && findingId(mine.at(-1)!.f)) || id, log_as: id, reported: v.unknown || b.unknown ? `gstack cannot tell whether this review read this project; its replies are in ${v.dir}` : b.reported }];
   }));
+  return open.map(f => (open.some(o => o !== f && o.id === f.id) ? { ...f, id: f.log_as } : f));
 }

@@ -121,6 +121,23 @@ test('a saved reply from another checkout counts without its text or place, and 
   expect(saved(REPO, T1)).toEqual([]);
 });
 
+test('a second reply saved by the same reader is a finding of its own', () => {
+  const both = (rows: Array<Record<string, unknown>> = []) => run([{ pass: 'p1', red: critical('export.ts:4') }], rows, dir => {
+    fs.mkdirSync(path.join(dir, 'p1', 'out'));
+    fs.writeFileSync(path.join(dir, 'p1', 'out', 'red-team.md'), critical('other.ts:80'));
+  });
+  expect(both()).toEqual(['export.ts:4:p1/red-team#1', expect.stringMatching(/^other\.ts:80:p1\/red-team~\w+#1$/)]);
+  expect(both([{ findings: [logged('p1/red-team#1')] }])).toEqual([expect.stringMatching(/^other\.ts:80:/)]);
+});
+
+test('two findings logged as notes under one fingerprint stay two, and a later row that marks one down counts over the row it replaces', () => {
+  const two = [{ pass: 'p1', red: `REVIEW_VERDICT: blocking=2\n\n[CRITICAL] export.ts:4 — ${PRIVATE}\nBlocks: yes\n\n[CRITICAL] export.ts:4 — deletes the originals\nBlocks: yes\n` }];
+  const row = (first: object, second: object) => ({ findings: [logged('p1/red-team#1', first), logged('p1/red-team#2', second)] });
+  expect(run(two, [row(low, low)])).toEqual(['export.ts:4:p1/red-team#1', 'export.ts:4:p1/red-team#2']);
+  expect(run(two, [row({}, {})])).toEqual([]);
+  expect(run(two, [row({}, {}), row(low, {})])).toEqual(['export.ts:4:data']);
+});
+
 test('two runs whose folders end in the same names keep their findings apart', () => {
   const at = ['one', 'two'].map(name => path.join(root, name, 'run', 'p1')), log = path.join(root, 'same-names.jsonl');
   const folders = at.map(out => ({ out, head: '', tree: T1 }));
@@ -206,7 +223,7 @@ test('files gstack cannot read leave the review open', () => {
 });
 
 test('a reply that gives its problems only in sentences is no review, now or when an older gstack took it as one', () => {
-  for (const [name, aside] of [['alone', ''], ['confident', 'High confidence.\n\n'], ['minor', 'Low: the name in worker.ts:1 is unclear.\n\n'], ['part', 'REVIEW_VERDICT: blocking=2 at=export.ts:1, export.ts:2\n\n## Speed\n\nNO FINDINGS\n\n'], ['verdict', '## Speed\n\nNO FINDINGS\n\nVERDICT: FINDINGS\n\n']] as const) {
+  for (const [name, aside] of [['alone', ''], ['confident', 'High confidence.\n\n'], ['minor', 'Low: the name in worker.ts:1 is unclear.\n\n'], ['part', 'REVIEW_VERDICT: blocking=2 at=export.ts:1, export.ts:2\n\n## Speed\n\nNO FINDINGS\n\n'], ['verdict', '## Speed\n\nNO FINDINGS\n\nVERDICT: FINDINGS\n\n'], ['section', '## Speed\n\nNO FINDINGS\n\n']] as const) {
     const dir = path.join(root, name), ledger = path.join(dir, 'review-ledger.jsonl'), merged = path.join(dir, 'merged.jsonl'), file = path.join(dir, 'voice.md');
     const render = { event: 'rendered', reader: 'outside-voice', role: 'outside-voice', sha256: 'x', verdict: 1, tree: `${T1} ${root}` };
     const text = `REVIEWED_TREE: ${T1} ${root}\nThere are two blocking problems: it ${PRIVATE} and deletes the originals.\n\n${aside}Recommendation: fix it first\n`;
