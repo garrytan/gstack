@@ -641,10 +641,10 @@ export async function accept(argv: readonly string[], cwd: string): Promise<Repo
   const head = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
   const to = pushRemote(cwd, branch);
   if ('error' in to) return r.stop(`${to.error}: point branch.${branch}.pushRemote at a configured remote, then rerun accept`);
-  if (to.name !== 'origin') return r.stop(`accept carries lanes from origin's CI, which runs on a branch pushed to ${to.name} only once its pull request opens: run the deferred lanes here with gstack-ship-preflight --tests-only --run-uncarried-here`);
+  if (to.name !== 'origin') return r.stop(`accept carries lanes only from CI on a branch pushed to origin, and this one goes to ${to.name}: run the deferred lanes here with gstack-ship-preflight --tests-only --run-uncarried-here --base ${base} and the same --lane arguments`);
   const remote = git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 120_000);
   if (remote.status !== 0) return r.stop(`cannot read origin/${branch} (${firstLine(remote.stderr)}): restore access, then rerun accept`);
-  if (remote.stdout.split(/\s/)[0] !== head) return r.stop(`HEAD ${head.slice(0, 12)} is not origin/${branch}: run gstack-ship-release push first; accept carries only a run at the pushed head`);
+  if (remote.stdout.split(/\s/)[0] !== head) return r.stop(`HEAD ${head.slice(0, 12)} is not origin/${branch}: run gstack-ship-release push first; accept carries only a run at the pushed head (if origin pushes to another address, run the lanes here with gstack-ship-preflight --tests-only --run-uncarried-here)`);
   const mapped = mappedLanes(cwd, base, list);
   if (!mapped.size) return r.stop(`no --lane command is a key of origin/${base}'s .gstack/pregate.json ship_lanes_from: nothing comes from CI, so finish runs every lane here`);
   const runCheck = buildRunCheck(cwd, null, true, base);
@@ -771,6 +771,8 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   const prompted = fs.existsSync(path.join(resolveStateRoot(process.env), '.redact-prepush-prompted'));
   r.add(`REDACT_PREPUSH: ${guard} prompted=${prompted ? 'yes' : 'no'}`);
   if (guard !== 'true' && !prompted) return refuse('Step 17\'s one-time pre-push guard offer is unanswered: run the guard block and ask it, then rerun push');
+  const to = pushRemote(cwd, branch);
+  if ('error' in to) return refuse(`${to.error}: point branch.${branch}.pushRemote at a configured remote, then rerun push`, 'PUSH_GIT_FAILED');
   const gateOpen = Number(flag('--gate-open') ?? '0');
   if (gateOpen > 0) {
     const explicitHost = parseGitHost(readHostFlag(argv).value);
@@ -780,9 +782,8 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
       const label = open.kind === 'MR' ? `MR !${open.number}` : `PR #${open.number}`;
       return refuse(`${gateOpen} open gate finding(s) and ready ${label}: spawned/headless sessions stop here; otherwise ask (resolve now, or publish with the banner and rerun with --gate-open-approved)`);
     }
+    if (open.kind === 'MR' && to.name !== 'origin' && !has('--gate-open-approved')) return refuse(`${gateOpen} open gate finding(s), and the merge-request lookup covers only branches pushed to origin, not ${to.name}: check for a ready merge request from ${to.name}; if there is none, or the user agrees to publish, rerun with --gate-open-approved`);
   }
-  const to = pushRemote(cwd, branch);
-  if ('error' in to) return refuse(`${to.error}: point branch.${branch}.pushRemote at a configured remote, then rerun push`, 'PUSH_GIT_FAILED');
   const sealed = bin(cwd, 'gstack-pregate', ['sealed', '--remote', to.name], 120_000);
   r.add(`SEALED: ${sealed.status === 0 ? 'clear' : sealed.status === 1 ? 'refused' : `not checked (exit ${sealed.status})`}`);
   if (sealed.status === 1) return refuse(`sealed output would be published: ${firstLine(sealed.stderr)}; remove it from the commits, then repeat Step 16`);
@@ -809,7 +810,7 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   try { if (states.includes('*')) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
   catch (e: any) { return refuse(`.gstack/plain-titles.json is invalid (${e.message}): fix it, then rerun push`); }
   if (plain.length) r.add(`BRANCH: warning ${plain.map(f => `"${f.match}"`).join(', ')} not plain words (docs/ship-policy.md#plain-titles); pushing it as named`);
-  const p = git(cwd, ['push', '-u', '--', to.name, branch], 600_000);
+  const p = git(cwd, ['push', '-u', '--', to.name, `refs/heads/${branch}:refs/heads/${branch}`], 600_000);
   if (p.status !== 0) {
     if (/^remote: error: GH007:|\[remote rejected\][^\n]*\(push declined due to email privacy restrictions\)/m.test(p.stderr)) return refuse(`GitHub refused the push (GH007): a commit carries the private email address your account blocks from command-line pushes. Set git config user.email to your GitHub noreply address (github.com/settings/emails), rewrite every commit that carries the private one (git rebase origin/${flag('--base') ?? '<base>'} --exec 'git commit --amend --reset-author --no-edit'), repeat Step 16, then push; a fetch and merge will not fix it`, 'PUSH_REJECTED');
     if (/^ ! \[rejected\][^\n]*\((?:non-fast-forward|fetch first)\)$/m.test(p.stderr)) return refuse('non-fast-forward: fetch and merge the remote under Step 3\'s conflict rules, run Steps 5-16, then push again; never force-push', 'PUSH_REJECTED');

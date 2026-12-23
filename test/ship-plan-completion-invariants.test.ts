@@ -289,7 +289,7 @@ test('push publishes to branch.<name>.pushRemote and leaves origin alone', () =>
     expect(git('ls-remote', '--heads', 'fork', 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD'));
     expect(git('ls-remote', '--heads', 'origin')).toBe('');
     expect(push().stdout).toContain('PUSH: already_pushed remote=fork ref=feature head=');
-    expect(run('accept', '--base', 'main', '--lane', 'free=true', '--wait', '0').stdout).toContain("accept carries lanes from origin's CI, which runs on a branch pushed to fork only once its pull request opens: run the deferred lanes here with gstack-ship-preflight --tests-only --run-uncarried-here");
+    expect(run('accept', '--base', 'main', '--lane', 'free=true', '--wait', '0').stdout).toContain('this one goes to fork: run the deferred lanes here with gstack-ship-preflight --tests-only --run-uncarried-here --base main');
     // branch.<name>.pushRemote outranks remote.pushDefault, which outranks origin.
     const third = path.join(cwd, '.git/third.git');
     git('init', '--bare', third); git('remote', 'add', 'third', third);
@@ -297,6 +297,14 @@ test('push publishes to branch.<name>.pushRemote and leaves origin alone', () =>
     expect(push().stdout).toContain('PUSH: already_pushed remote=fork ref=feature head=');
     git('config', '--unset', 'branch.feature.pushRemote');
     expect(push().stdout).toMatch(/PUSH: pushed remote=third ref=feature head=[0-9a-f]{40}/);
+    // push.default=upstream on a branch that tracks main must not move main.
+    git('push', 'third', 'feature:main'); git('fetch', 'third');
+    git('branch', '--set-upstream-to', 'third/main'); git('config', 'push.default', 'upstream');
+    git('commit', '--allow-empty', '-m', 'tracked');
+    const main = git('ls-remote', '--heads', 'third', 'refs/heads/main');
+    expect(push().stdout).toContain('PUSH: pushed remote=third ref=feature head=');
+    expect(git('ls-remote', '--heads', 'third', 'refs/heads/main')).toBe(main);
+    expect(git('ls-remote', '--heads', 'third', 'refs/heads/feature').split(/\s/)[0]).toBe(git('rev-parse', 'HEAD'));
     // A name git would read as an option, `.`, or a bare URL never reaches git as a remote.
     for (const name of ['.', '--upload-pack=touch pwned', fork]) {
       git('config', 'branch.feature.pushRemote', name);

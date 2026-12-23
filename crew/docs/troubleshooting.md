@@ -2859,7 +2859,7 @@ pushed. [The push line](../../docs/unattended.md#push-line).
 
 **Meaning.** `git push` was rejected: the remote branch has commits this
 branch lacks (non-fast-forward), or the remote refused the update. Nothing
-was pushed.
+was pushed to that address.
 
 **Fix.** For a non-fast-forward, fetch and inspect the remote, merge it under
 Step 3's conflict rules, run Steps 5-16 again, then rerun push. When the remote
