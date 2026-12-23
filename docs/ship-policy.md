@@ -112,15 +112,15 @@ gstack's policy (`.gstack/ship-policy.json`, tracked beside `generated.json`
 and `pregate.json` under the otherwise ignored `.gstack/`) runs the repo on
 stamp-at-merge: the version is allocated once, when the PR is next in the queue,
 every bump is PATCH, and `/review` reads the maintainer set from the file. It
-names the one release tool `gstack-version-bump --regen-digest` used to
-hard-code:
+names the release tool, which writes the agents digest and
+`docs/context-bill.md`:
 
 ```json
 {
   "bump": "patch",
   "queue_mode": "stamp-at-merge",
-  "release_tool": "bun scripts/gen-agents-digest.ts",
-  "release_outputs": ["agents-digest/gstack-AGENTS.md"],
+  "release_tool": "bun scripts/gen-agents-digest.ts && bun bin/gstack-context-bill --write docs/context-bill.md",
+  "release_outputs": ["agents-digest/gstack-AGENTS.md", "docs/context-bill.md"],
   "stamp_paths": ["lib/ship-policy.ts"],
   "stamp_patterns": ["_KEY_VERSION = '{version}'"],
   "changelog": "CHANGELOG.md",

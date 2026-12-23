@@ -1,5 +1,5 @@
 /**
- * Deterministic per-skill context-bill Markdown generator, CI freshness guard,
+ * Deterministic per-skill context-bill Markdown generator,
  * Core-10 pack classification, multi-turn re-read math, and counted-only
  * measured-delta ledger validation.
  */
@@ -7,7 +7,6 @@ import { describe, expect, it } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { bunIsolationArgs } from "../lib/bun-isolation";
 import {
   buildBill,
   buildContextBillTableData,
@@ -28,7 +27,6 @@ import {
 import { skillCensus } from "./helpers/skill-census";
 
 const ROOT = path.resolve(import.meta.dir, "..");
-const DOC_PATH = path.join(ROOT, "docs", "context-bill.md");
 const MEASURED_PATH = path.join(ROOT, "docs", "context-bill-measured.json");
 
 function capture() {
@@ -78,22 +76,10 @@ function writeSkill(root: string, dirName: string, body: string, opts: { fmName?
   }
 }
 
-describe("docs/context-bill.md freshness & determinism", () => {
+describe("docs/context-bill.md content & determinism", () => {
   const repoBill = buildBill(ROOT);
   const tableData = buildContextBillTableData(repoBill);
   const expectedDoc = renderContextBillMarkdown(repoBill);
-
-  it("docs/context-bill.md matches the generated Markdown output byte-for-byte", () => {
-    expect(fs.existsSync(DOC_PATH)).toBe(true);
-    const committed = fs.readFileSync(DOC_PATH, "utf8");
-    const diff = firstDiffLine(expectedDoc, committed);
-    expect(
-      diff,
-      diff
-        ? `docs/context-bill.md drifted at line ${diff.line}. Regenerate with: bun bin/gstack-context-bill --write docs/context-bill.md`
-        : undefined,
-    ).toBeNull();
-  });
 
   it("is deterministic and embeds no absolute machine path", () => {
     expect(renderContextBillMarkdown(buildBill(ROOT))).toBe(expectedDoc);
@@ -137,15 +123,6 @@ describe("docs/context-bill.md freshness & determinism", () => {
     expect(expectedDoc).toContain("## Top 10 heaviest full runs");
     expect(expectedDoc).toContain("| Invoked body | Full run | 10-turn re-read | 25-turn re-read |");
     expect(expectedDoc).toContain("unique(SKILL.md");
-  });
-
-  it("bin/gstack-context-bill --check docs/context-bill.md exits 0 standalone", () => {
-    const res = Bun.spawnSync(
-      [process.execPath, ...bunIsolationArgs(), path.join(ROOT, "bin", "gstack-context-bill"), "--check", "docs/context-bill.md"],
-      { cwd: ROOT, timeout: 30_000 },
-    );
-    expect(res.exitCode).toBe(0);
-    expect(res.stdout.toString()).toContain("CONTEXT_BILL_DOC: ok (docs/context-bill.md,");
   });
 
   it("docs/README.md links docs/context-bill.md", () => {
