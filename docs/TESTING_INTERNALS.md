@@ -372,7 +372,10 @@ collector records; the report rejects reused outcomes outside the fast PR profil
 `EVALS_FRESH=1`, periodic, marathon and release validation bypass both lookup and publishing.
 
 **Free test timing and isolation.** `test:quick` is an explicitly partial measured
-subset for edit feedback. `test` remains complete local acceptance with its
+subset for edit feedback. `test:before-push` runs that subset, then the free test
+files the branch changed and the ones that name a changed file, shortest first,
+until its 10 minutes are used; it lists what it left to CI, and nothing reads its
+result. `test` remains complete local acceptance with its
 bounded worker pool. The CI planner inventories every free file and packs them
 using `scripts/free-test-durations.json`; each machine runs its assigned shard
 serially. Plans and receipts bind the source revision, complete inventory and
