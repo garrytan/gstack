@@ -2257,6 +2257,21 @@ those, each with its scope and its reason:
   without a path reports it too, and the pre-push hook scans Dart and Python
   files without one, so a Dart `const token = "<key>";` gets an `env.kv.rust`
   warning there.
+- Code reads: an unquoted value that is ordinary code no longer reports as
+  `env.kv` when it is all its line holds. In a JavaScript, TypeScript, Rust or
+  Go file, that is a field that reads the same-named field of another object
+  (`owner_key: record.owner_key,`, `API_KEY: !!process.env.API_KEY,`,
+  `lock_token: (row.lock_token as string) || null,`). In a `.rs` file, it is
+  also a call or constructor after `:` with no text in it
+  (`String::from_utf8_lossy(&k[prefix.len()..]),`, `(*item).into(),`,
+  `Some(AccessPolicy {`) or `format!` with a short namespace before one slot
+  (`format!("walk/{owner}"),`). In a JavaScript, TypeScript or `.sql` file, it
+  is a typed placeholder (`token=$2::uuid,expires_at=now()`). A literal, a
+  comment, a fallback other than `null`, a second value, a run mixing letters
+  and digits in a call, or an unfinished line still reports, and so does the
+  same text in a config file or a scan without a path. Known limit: a line
+  inside a string or block comment that reads exactly like one of these
+  passes.
 - File names git quotes (GST-3528): pregate and the pre-push hook read each
   file's name from the diff's `+++ ` header the way git writes it, so the
   rules that depend on a file's type also read a file whose name holds a
@@ -2292,7 +2307,9 @@ those, each with its scope and its reason:
 - JSON key paths (GBRA-108): in a `.json`, `.json5`, `.jsonc` or `.jsonl`
   file, a field named exactly `"key"` whose value is a short lowercase path of
   words (`"key": "sources/vector-index"` in a
-  check's golden output) no longer reports as `env.kv`. A secret, a long mixed
+  check's golden output), or a dotted setting name of letters-only words with
+  at least one in snake_case (`"key": "readers.brief_note"`, #5765), no longer
+  reports as `env.kv`. A secret, a long mixed
   run of letters and digits, an uppercase letter in the path or another field
   name still reports. An environment-variable name as a value
   (`API_KEY=OPENAI_API_KEY`) still reports too: a dotenv file stores it

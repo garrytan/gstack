@@ -1494,7 +1494,10 @@ function declaredName(head: string): string | undefined {
  * `"key": "config/embedding_model"` in a check's golden output) names a
  * setting, not a credential. Every `/`, `_`, `.` or `-` separated word is
  * letters only or at most four characters (`v2`, `e2e`), the value holds a
- * `/` and is at most 120 characters, and it is not secret-shaped. Any other
+ * `/` and is at most 120 characters, and it is not secret-shaped. #5765: a
+ * dotted setting name (`"key": "readers.brief_note"`) passes too, when every
+ * word is letters only and one is snake_case, so a passphrase joined by dots
+ * still reports. Any other
  * name, quoting, an uppercase letter, a long mixed run of letters and digits
  * (`sources/x7k2m9q4`), a key prefix (`"key": "sk-…"`), another file type or
  * a scan without a path is checked as before.
@@ -1502,11 +1505,47 @@ function declaredName(head: string): string | undefined {
 const JSON_KEY_FIELD = /"key"[ \t]*:[ \t]*"$/;
 const JSON_SOURCE = /\.json[5cl]?$/i;
 const LOWERCASE_KEY_PATH = /^[a-z][a-z0-9]*(?:[/_.-][a-z0-9]+)*$/;
+const DOTTED_SETTING_NAME = /^(?=.*_)[a-z]+(?:_[a-z]+)*(?:\.[a-z]+(?:_[a-z]+)*)+$/;
 function isJsonKeyPath(span: string, match: RegExpExecArray, sourcePath: string | undefined): boolean {
-  if (!sourcePath || !JSON_SOURCE.test(sourcePath) || span.length > 120 || !span.includes("/") || !LOWERCASE_KEY_PATH.test(span)) return false;
+  if (!sourcePath || !JSON_SOURCE.test(sourcePath) || span.length > 120 || !(span.includes("/") || DOTTED_SETTING_NAME.test(span)) || !LOWERCASE_KEY_PATH.test(span)) return false;
   if (!span.split(/[/_.-]/).every((word) => /^[a-z]+$/.test(word) || word.length <= 4)) return false;
   const { start, end } = spanBounds(match);
   return JSON_KEY_FIELD.test(match.input.slice(match.index, start)) && match.input[end] === '"' && !isSecretShapedValue(span);
+}
+
+/**
+ * An unquoted value that is ordinary code, read to the end of its line. The
+ * line must hold nothing else, so a comment, a literal, a fallback other than
+ * `null` or an unfinished expression keeps the finding. Three shapes:
+ * - a field that reads the same-named field of another object, in JS, TS,
+ *   Rust or Go (`owner_key: record.owner_key,`, `API_KEY: !!process.env.API_KEY,`).
+ *   Case and `_` are ignored. No secret ends in its own field's name, so the
+ *   line is safe even inside a string the scan cannot see the start of.
+ * - a Rust call or constructor after `:` (`String::from_utf8_lossy(&k[..]),`,
+ *   `(*item).into(),`, `Some(AccessPolicy {`). Text in it reports, except a
+ *   lowercase namespace shorter than any value env.kv reads, before one slot
+ *   (`format!("walk/{owner}"),`); so does a run mixing letters and digits.
+ * - a typed SQL placeholder in JS, TS or SQL, alone or before assignments of
+ *   other placeholders and calls (`token=$2::uuid,expires_at=now()`).
+ * A scan without a path and every config file are unchanged.
+ */
+const FIELD_READ_SOURCE = /\.(?:[cm]?[jt]sx?|rs|go)$/i;
+const FIELD_READ = /^!{0,2}\(?(?:[A-Za-z_$]+[?!]?\.)+([A-Za-z_]+)(?: as string)?\)?(?: (?:\|\||\?\?) null)?[ \t]*(?:[)\]}]+[,;]?|[,;])$/;
+const RUST_CALL = /^(?:(?:[A-Za-z_]\w*(?:::|\.))*[A-Za-z_]\w*|\(\*[a-z_]+\)\.[a-z_]+)\([\w\s&*.,:<>()[\]|?]*(?:\)\??,| \{)$/;
+const RUST_FORMAT = /^format!\("[a-z]{1,7}[:/]\{[a-z_]*\}"\),$/;
+const SQL_PLACEHOLDER_SOURCE = /\.(?:[cm]?[jt]sx?|sql)$/i;
+const SQL_PLACEHOLDER = /^\$\d{1,3}::[a-z]{3,11}(?:,[a-z_]+=(?:\$\d|[a-z_]+\()(?:[\w\s$:.()+*-]|interval '\d+ [a-z]+')*)*,?$/;
+const MIXED_RUN = /[A-Za-z]\d|\d[A-Za-z]/;
+function isCodeRead(match: RegExpExecArray, sourcePath: string | undefined): boolean {
+  if (!sourcePath || (match.index > 0 && match.input[match.index - 1] !== "\n")) return false;
+  const { start } = spanBounds(match);
+  const code = match.input.slice(start).split("\n", 1)[0]!.trimEnd();
+  if (SQL_PLACEHOLDER_SOURCE.test(sourcePath) && SQL_PLACEHOLDER.test(code)) return !MIXED_RUN.test(code);
+  const name = /([A-Za-z_]+)["']?[ \t]*:[ \t]*$/.exec(match.input.slice(match.index, start))?.[1];
+  if (!name) return false;
+  if (RUST_SOURCE.test(sourcePath) && (RUST_FORMAT.test(code) || (RUST_CALL.test(code) && !MIXED_RUN.test(code.replace("from_utf8", ""))))) return true;
+  const plain = (text: string) => text.replaceAll("_", "").toLowerCase();
+  return FIELD_READ_SOURCE.test(sourcePath) && plain(FIELD_READ.exec(code)?.[1] ?? "") === plain(name);
 }
 
 /** The text of the `"…"` or `'…'` literal whose quote is at `i` and the index after it, or null when it does not close on the line. */
@@ -2091,6 +2130,7 @@ export const PATTERNS: RedactPattern[] = [
     // isCallExpression). #3048, #3630: so is a TS/JSX/Dart/Python type or expression (isSourceExpression).
     // #4209: so is a dotted attribute read assigned with = in Python or Dart (isAttributeReference).
     // GST-3474: so is a Rust type annotation or match-arm path (isRustTypeAnnotation).
+    // So is a same-named field read, a Rust call without text or a SQL placeholder (isCodeRead).
     // #3208: so is a schema field identifier (isSchemaFieldIdentifier).
     // GST-1894: so is a self-named fixture label in a test file (isTestFixtureLabel).
     // GBRA-108: so is a JSON "key" field's lowercase path (isJsonKeyPath).
@@ -2109,6 +2149,7 @@ export const PATTERNS: RedactPattern[] = [
           !isCallExpression(span, match) &&
           !isSourceExpression(span, match, opts?.sourcePath) &&
           !isRustTypeAnnotation(span, match, opts?.sourcePath) &&
+          !isCodeRead(match, opts?.sourcePath) &&
           !isAttributeReference(span, match, opts?.sourcePath) &&
           !isDottedFieldPath(span, match, opts?.sourcePath) &&
           !isCommentText(span, match) &&

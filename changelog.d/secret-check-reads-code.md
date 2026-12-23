@@ -1,0 +1,3 @@
+### Fixed
+- **The secret check no longer stops you on ordinary code such as `owner_key: record.owner_key,`.** `gstack-pregate` told you to rotate and remove a credential when a field only copied the same-named field of another object, or when a Rust call or a SQL placeholder held no text. Those lines now pass in JavaScript, TypeScript, Rust, Go and SQL files. A secret written in the same place, or on the same line, fails the check as before.
+- In a JSON file, `"key": "readers.brief_note"` now passes too, because it names a setting (#5765). Thanks to @rotor54 for the report and @aphasiadev, whose #5790 suggested the fix.
