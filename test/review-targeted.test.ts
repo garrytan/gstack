@@ -107,14 +107,14 @@ describe('planReview asks for no targeted reader', () => {
   const plan = (o: Partial<PlanInput>) => planReview({ paths: ['src/a.ts'], scope: {}, gateTagged: 0, diffLines: 5, numbers: scanNumbers({}), history: { fullPasses: 0, last: 'none' }, ...o } as PlanInput);
   const roles = (p: ReturnType<typeof plan>) => p.dispatches.map(d => `${d.role} ${d.effort}`);
   const both = ['red-team full', 'outside-voice host'];
-  test('a class hit keeps both readers at light, standard and full depth, and the red team on the full pass a below-floor fix earns (GST-3562 A)', () => {
+  test('a class hit keeps both readers at light, standard and full depth, and on the full pass a below-floor fix earns (GST-3562 A)', () => {
     const standard = { diffLines: 80, perPath: [{ path: 'src/a.ts', lines: 80, binary: false }], targeted: { classes: ['secret'] }, floor: 'standard' } as Partial<PlanInput>;
     for (const [depth, o] of [['light', { targeted: { classes: ['money'] } }], ['standard', standard], ['full', { gateTagged: 1, targeted: { classes: ['gate'] } }]] as [string, Partial<PlanInput>][]) {
       const p = plan(o);
       expect<unknown>([p.depth, roles(p)]).toEqual([depth, both]);
     }
     const below = plan({ targeted: { classes: ['money'] }, adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBelow: true } });
-    expect([below.next.step, roles(below)]).toEqual(['full', ['red-team full']]);
+    expect([below.next.step, roles(below)]).toEqual(['full', ['red-team full', 'outside-voice host']]);
     expect(below.next.reason).toContain('GST-3562 A');
     expect(plan({ targeted: { classes: ['money'] }, history: { fullPasses: 1, last: 'full' } }).dispatches).toEqual([]);
   });

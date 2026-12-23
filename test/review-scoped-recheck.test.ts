@@ -1122,7 +1122,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(d2Plan.next.narrowRecheck).toBeUndefined();
   }, 60_000);
 
-  test('gate-integrity regression 2: narrowRepair ignores spoofed --adversarial-ran + matching --reviewed-numbers yet converges once voice logs at HEAD', () => {
+  test('gate-integrity regression 2: narrowRepair ignores spoofed --adversarial-ran + matching --reviewed-numbers yet converges once the pass that read the fix is logged at HEAD', () => {
     const fxNoBypass = makeRepo('feat/narrow-voice-no-bypass');
     fxNoBypass.commitFile('docs/metrics.md', '# Metrics\nLatency: 14 ms.\n', 'docs: metrics');
     const nb1 = fxNoBypass.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
@@ -1135,7 +1135,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
       '--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--adversarial-ran', '--reviewed-numbers', actualFp, '--range-base', nb1.head, '--gate-tagged', '0', '--json',
     ]).stdout);
     expect(nbPlan.dispatches.some((d: any) => d.role === 'outside-voice')).toBe(true);
-    // Once outside-voice actually runs and logs verified clean at current HEAD, re-planning converges without looping outside-voice.
+    // The fix still owes its pass while only the outside voice has logged at HEAD; once both have, re-planning converges.
     const sumNb = readBranchRoundSummary(fxNoBypass.dir, fxNoBypass.env, { base: 'main' })!;
     fs.appendFileSync(sumNb.review_log, JSON.stringify({
       skill: 'codex-review', via: 'ship', source: 'outside', outside_provider: 'anthropic', outside_status: 'completed',
@@ -1146,7 +1146,13 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const nbAfterVoice = JSON.parse(fxNoBypass.runPlan([
       '--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--adversarial-ran', '--range-base', nb1.head, '--gate-tagged', '0', '--json',
     ]).stdout);
-    expect(nbAfterVoice.dispatches.some((d: any) => d.role === 'outside-voice')).toBe(false);
+    expect(nbAfterVoice.dispatches.map((d: any) => d.role)).toEqual(['red-team', 'outside-voice']);
+    fxNoBypass.seedReviewHistory([
+      { pass: 1, head: nb1.head, tree: nb1.tree, status: 'clean', voices: 'native-only' },
+      { pass: 2, head: nb2.head, tree: nb2.tree, status: 'clean', voices: true },
+    ]);
+    const nbDone = JSON.parse(fxNoBypass.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect([nbDone.next.step, nbDone.dispatches]).toEqual(['done', []]);
   }, 60_000);
 
   test('gate-integrity regression 3: moved-HEAD verifiedReuse fails closed when main removes a valid generated.json glob output', () => {
