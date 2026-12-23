@@ -37,7 +37,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
 import { gitPath } from '../lib/git-path';
-import { checkOutsideRepoHoldsAndStops, earlierReceiptReviewsMissing, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, openFindingsOf, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, reviewRecordIds, reviewRecordsProblem, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { type BranchRoundSummary, checkOutsideRepoHoldsAndStops, earlierReceiptReviewsMissing, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, isCompletedLocalReadOnlyStep9, openFindingsOf, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchStop, reviewRecordIds, reviewRecordsProblem, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
 import { fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineWrittenStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTypedStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
@@ -65,7 +65,7 @@ import { exceptionConsumerProblem } from '../lib/pregate/flaky-exception';
 import { installedGstackVersion, isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch, stampFilesInTree, validatePolicy, type ShipPolicy } from '../lib/ship-policy';
 import { approvalForReceipt } from '../lib/approval-citations';
 import {
-  CARRY_NAMED_PATHS,
+  CARRY_NAMED_PATHS, type ReviewLoopReceipt,
   bindReceipt, carryReceipt, recheckCarried, classifyCarryPath, computeCensus, extractReceipt, landedStackParent, missingIssueLines, orderReceipt, parseReviewLoop, placeReceipt, planCarry, planTreeCarry,
   publicReceiptLeaks, RUNS_FENCE, receiptIssuesFrom, receiptRuns, receiptSummaryLine, renderCensus, renderReceiptBlock, runId, sameRun, sanitizePregateReceipt, syncPlainShipReceiptLine, unruledOpenBlockers, validateReceipt, type CensusPr,
 } from '../lib/ship-receipt';
@@ -2385,13 +2385,25 @@ function cmdStop(rest: string[]): number {
     && !isReversibleOptOutStop
     && (inheritedTransientRefusal || Boolean(rawStopMarkerReason && isTransientRefusalReason(rawStopMarkerReason)));
   let stopMarkerReason = privateHold ? holdMarkerReason(privateHold) : rawStopMarkerReason;
+  const stopSinceMs = Date.parse(since);
+  const foldedStop = foldAuthoritativeReviewLogBlockers(stopRows, {
+    cwd: repoRoot,
+    head: found.head,
+    base: stopBase,
+    sinceMs: stopSinceMs,
+    env: process.env,
+    preBranch: preStopBranch,
+    shipViaOnly: true,
+  });
+  const stopOpen = foldedStop.open;
+  const stopUnlocated = foldedStop.unlocated;
   let stopBodyToPost: string | null = null;
   if (read?.ok) {
     if (stopMarkerReason && !keepsInternalIds(stopMarkerReason, repoRoot, process.env, flag(rest, '--repo'))) {
       process.stderr.write('RUN_STOP_REDACTED: --reason named a Capy thread or message id, and gh does not report this repository private, so the PR body says a private message in its place\n');
       stopMarkerReason = redactInternalIds(stopMarkerReason);
     }
-    const marker = stopMarker({ head: found.head, tree: found.tree, run, at: stopAt, ...(stopMarkerReason ? { reason: stopMarkerReason } : {}), ...(isExplicitHumanStop ? { explicit_human_stop: true as const } : {}), review_loop: loop, reviews: reviewRecordIds(preStopBranch) });
+    const marker = stopMarker({ head: found.head, tree: found.tree, run, at: stopAt, ...(stopMarkerReason ? { reason: stopMarkerReason } : {}), ...(isExplicitHumanStop ? { explicit_human_stop: true as const } : {}), ...withOpenFindings(loop, preStopBranch, Math.max(stopOpen.length, stopUnlocated ? 1 : 0)) });
     stopBodyToPost = removeReceiptFooter(placeRunEntry(nextStopBody, marker));
     const stopLeaks = [...publicReceiptLeaks({ stop: marker }), ...runsBlockLeaks(stopBodyToPost)];
     const stopVis = stopLeaks.length ? repoVisibility(repoRoot, process.env, flag(rest, '--repo')) : 'private';
@@ -2408,18 +2420,6 @@ function cmdStop(rest: string[]): number {
   if (err) { process.stderr.write(`gstack-ship-receipt stop: ${err}; nothing recorded\n`); return EXIT.fail; }
   const marked = changeRunRecord(repoRoot, 'stop', run, { stop: { head: found.head, tree: found.tree } });
   if (!read && !marked.ok) { process.stderr.write(`gstack-ship-receipt stop: the run record refused the stop (${marked.why}); with no PR nothing else holds it, so nothing is recorded\n`); return EXIT.fail; }
-  const stopSinceMs = Date.parse(since);
-  const foldedStop = foldAuthoritativeReviewLogBlockers(stopRows, {
-    cwd: repoRoot,
-    head: found.head,
-    base: stopBase,
-    sinceMs: stopSinceMs,
-    env: process.env,
-    preBranch: preStopBranch,
-    shipViaOnly: true,
-  });
-  const stopOpen = foldedStop.open;
-  const stopUnlocated = foldedStop.unlocated;
   if (stopPriorR > 0 || stopPriorF > 0) {
     const extStopPersisted = recordExternalPrHistory(repoRoot, process.env, { priorRounds: stopPriorR, priorFull: stopPriorF });
     if (!extStopPersisted.ok) {
@@ -2448,6 +2448,12 @@ function cmdStop(rest: string[]): number {
   return read || !isExplicitHumanStop || shareHolds(repoRoot, rest) ? EXIT.ok : EXIT.fail;
 }
 
+/** An unfinished review's counts for the pull request, never fewer than the serious findings open here, and the reviews that hold them. With one the log doesn't hold, it lists none, so no other machine takes a copy of the log for it. */
+function withOpenFindings(loop: ReviewLoopReceipt, summary: BranchRoundSummary | null, open = 0): { review_loop: ReviewLoopReceipt; reviews?: string[] } {
+  const unlogged = summary?.unlogged_findings?.length ?? 0;
+  return { review_loop: { ...loop, blocking_found: Math.max(loop.blocking_found, open, unlogged) }, ...(unlogged || loop.unrecorded || summary?.unlocated_blocking ? {} : { reviews: reviewRecordIds(summary) }) };
+}
+
 /** Step 9: this run's rounds so far, recorded before its receipt exists (a started stub), or voided. */
 function cmdStub(rest: string[]): number {
   const repoRoot = git(['rev-parse', '--show-toplevel']);
@@ -2471,7 +2477,13 @@ function cmdStub(rest: string[]): number {
   const head = (flag(rest, '--head') ?? git(['rev-parse', 'HEAD']))?.toLowerCase();
   if (!head || !/^[0-9a-f]{40,64}$/.test(head)) { process.stderr.write('gstack-ship-receipt stub: cannot resolve HEAD\n'); return EXIT.usage; }
   const status = isVoid ? 'voided' : 'started';
-  const nextStubBody = placeRunEntry(read.body, runStub({ head, run, status, loop, reviews: loop.blocking_found && repoRoot ? reviewRecordIds(readBranchRoundSummary(repoRoot, process.env)) : [] }));
+  const earlier = receiptRuns(read.body).find(r => r.status && sameRun(r.run, run) && r.review_loop?.blocking_found);
+  const open = loop.blocking_found ? withOpenFindings(loop, repoRoot ? readBranchRoundSummary(repoRoot, process.env) : null) : { review_loop: loop, reviews: [] };
+  const kept = earlier ? {
+    review_loop: { ...open.review_loop, blocking_found: Math.max(open.review_loop.blocking_found, earlier.review_loop!.blocking_found) },
+    reviews: Array.isArray(earlier.reviews) && open.reviews ? [...new Set([...earlier.reviews, ...open.reviews])] : undefined,
+  } : open;
+  const nextStubBody = placeRunEntry(read.body, runStub({ head, run, status, loop: kept.review_loop, reviews: kept.reviews }));
   const err = postBody(rest, read.pr, status === 'voided' ? removeReceiptFooter(nextStubBody) : nextStubBody);
   if (err) { process.stderr.write(`gstack-ship-receipt stub: ${err}; the run is not recorded\n`); return EXIT.fail; }
   if (repoRoot) {

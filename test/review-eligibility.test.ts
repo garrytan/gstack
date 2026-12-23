@@ -833,6 +833,35 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(held.status, held.err).toBe(0);
     }, 240_000);
 
+    test('the pull request keeps an unfinished review\'s serious finding when the run is voided, the log lacks it, or only the second model logged it', () => {
+      const f = fixture();
+      const p = pipeline(f);
+      const fresh = () => fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
+      const stub = (...args: string[]) => { f.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second', ...args); return receiptRuns(p.text()).at(-1)!; };
+      let at = f, there = p;
+      const refusedElsewhere = (keep?: (row: any, i: number) => boolean) => elsewhere(f, () => {
+        const r = rewrite(at, there, ...undo);
+        expect([r.status, r.err.includes('an unfinished review at')], r.err).toEqual([3, true]);
+      }, keep);
+      fresh();
+      const started = stub('--review-loop', '{"passes":1,"blocking_found":1,"deferred":0}');
+      expect(stub('--void')).toMatchObject({ status: 'voided', review_loop: { blocking_found: 1 }, reviews: started.reviews });
+      refusedElsewhere();
+      fresh();
+      expect(stub('--review-loop', '{"passes":1,"blocking_found":1,"deferred":0,"unrecorded":1}').reviews).toBeUndefined();
+      refusedElsewhere(() => true);
+      fresh();
+      log('codex-review', { ...pass, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open' }] })(f);
+      f.ok('ship-receipt', 'stop', '--body', p.body, '--run', 'second', '--since', f.since);
+      const stop = receiptRuns(p.text()).at(-1)!;
+      expect(stop).toMatchObject({ mark: 'stop', review_loop: { blocking_found: 1 } });
+      at = moved(f);
+      there = pipeline(at);
+      refusedElsewhere();
+      fs.writeFileSync(p.body, p.text().replace(JSON.stringify(stop.reviews), '"0123456789abcdef"'));
+      refusedElsewhere();
+    }, 240_000);
+
     test('a change that cannot be undone still needs its review finished', () => {
       const f = fixture();
       const p = pipeline(f);

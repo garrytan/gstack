@@ -3393,7 +3393,7 @@ function unheldReviews(summary: BranchRoundSummary | null, receipt: ShipReceipt)
 function openElsewhere(summary: BranchRoundSummary | null, env: Env, bodies: readonly string[]): string | undefined {
   const here = new Set(reviewRecordIds(summary));
   const open = bodies.flatMap(receiptRuns).find(r => isAuthoritativeForChannel(r, env) && (r.mark === 'stop' || r.status) && (r.review_loop?.blocking_found ?? 0) > 0
-    && !(r.reviews?.length && r.reviews.every(id => here.has(id))));
+    && !(Array.isArray(r.reviews) && r.reviews.length && r.reviews.every(id => here.has(id))));
   return open && `the pull request records an unfinished review at ${open.head.slice(0, 12)} with ${open.review_loop!.blocking_found} serious ${open.review_loop!.blocking_found === 1 ? 'finding' : 'findings'} open, and this machine cannot show that it holds ${open.review_loop!.blocking_found === 1 ? 'it' : 'them'}`;
 }
 
