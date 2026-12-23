@@ -491,9 +491,9 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
     const ledger = readManifest(p1Mf).ledger;
     const before = [fs.readFileSync(ledger, 'utf8'), fs.readFileSync(p1Mf, 'utf8')];
 
-    fs.appendFileSync(path.join(f.dir, 'src/util.ts'), 'export const later = true;\n');
-    f.git('add', '-A');
-    f.git('commit', '-qm', 'code after step 9');
+    fs.mkdirSync(path.join(f.dir, 'test/fixtures'), { recursive: true });
+    f.git('mv', 'src/util.ts', 'test/fixtures/util.ts');
+    f.git('commit', '-qm', 'code moved to a test path after step 9');
     const refusesP1 = () => {
       for (const args of [
         ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--voices', '--', '--gate-tagged', '0'],
@@ -505,6 +505,11 @@ describe('Step 11 shared-manifest continuation at Round 2/2 & post-fix Pass 1 re
         expect([fs.readFileSync(ledger, 'utf8'), fs.readFileSync(p1Mf, 'utf8')]).toEqual(before);
       }
     };
+    refusesP1();
+    f.git('reset', '-q', '--hard', 'HEAD~1');
+    fs.appendFileSync(path.join(f.dir, 'src/util.ts'), 'export const later = true;\n');
+    f.git('add', '-A');
+    f.git('commit', '-qm', 'code after step 9');
     refusesP1();
     const p2 = runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p2'), '--pass', 'p2', '--', '--gate-tagged', '0']);
     expect(p2.status, p2.out + p2.err).toBe(EXIT.ok);

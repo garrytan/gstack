@@ -32,7 +32,7 @@ import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
 import { pregateMirrorPath, readPregateFile } from './pregate';
-import { RUNS_RE, extractReceipt, receiptRuns, receiptSource, sameRun } from './ship-receipt';
+import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
 import type { ShipReceipt } from './headless-artifacts';
 import { clearByReview, clearByTrailer } from './review-trailer-clearing';
 import { baseMovedSince, hasDocsClaimSince, needsNoReader, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
@@ -2482,7 +2482,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     && (!capRefusedHere || (cleanUnchangedTree && evaluateRuledEditsAt(cwd, env, summary, rev.head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped }).ok));
   const codeChangedSince = (r: BranchReviewRound) => {
     const own = ownChangeSince(cwd, resolveBaseBranch(cwd, opts.base), r.head, rev.head);
-    const changed = git(cwd, ['diff', '--name-only', '-z', r.head, own ?? rev.head]);
+    const changed = git(cwd, ['diff', '--name-only', '--no-renames', '-z', r.head, own ?? rev.head]);
     return changed === null || changed.split('\0').some(p => p !== '' && classifyPath(p, cwd) === 'code');
   };
   const staleRound = isVoicesCall && matchedFinalized && !cleanUnchangedTree ? matched
@@ -3015,9 +3015,6 @@ export function retireCancelledZeroReaderRound(
   } catch (e: unknown) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
 }
 
-/** Whether every line of the runs block reads back, so a damaged one cannot hide the stop it held. */
-const receiptRunsIntact = (body: string): boolean => (RUNS_RE.exec(receiptSource(body))?.[1] ?? '').split('\n').filter(l => l.trim()).length === receiptRuns(body).length;
-
 export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; branch?: string; summaryBase?: string | null } = {}): { summary: BranchRoundSummary | null; priorRounds: number; priorFull: number; persistError?: string; hosted?: HostedPrSnapshot } {
   const prR = Math.max(opts.priorRounds ?? 0, opts.priorFull ?? 0), prF = opts.priorFull ?? 0;
   const summaryBase = opts.summaryBase === null ? undefined : (opts.summaryBase ?? base);
@@ -3070,7 +3067,7 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   const effPriorF = Math.max(prF, found.unmatchedFull);
   const clearLegacyStopLock = Boolean(
     found.authoritative && !found.hasStopLock && !found.hasHardStopLock && ledger.external_prior_stop_locked === true && ledger.external_prior_hard_stop_locked !== true
-    && found.prBody && receiptRunsIntact(found.prBody) && receiptRuns(found.prBody).some(r => isAuthoritativeForChannel(r, env) && r.mark === 'stop'),
+    && found.runsIntact && found.prBody && receiptRuns(found.prBody).some(r => isAuthoritativeForChannel(r, env) && r.mark === 'stop'),
   );
   const persisted = (canAuthoritativelyReconcile || clearLegacyStopLock)
     ? setReconciledExternalPrior(cwd, env, { unmatchedRounds: canAuthoritativelyReconcile ? reconciledR : Math.max(prevExtR, found.unmatchedRounds), unmatchedFull: canAuthoritativelyReconcile ? reconciledF : Math.max(prevExtF, found.unmatchedFull), hasStopLock: found.hasStopLock, hasHardStopLock: found.hasHardStopLock, authoritativeHardStopCheck: found.authoritative, clearLegacyStopLock, branch: opts.branch })

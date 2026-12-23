@@ -1698,16 +1698,21 @@ describe("which saved stops still hold", () => {
     expect(prunedLedger.external_prior_stop_locked).toBeUndefined();
     expect(prunedLedger.stops.some((s: { soft_stop_refusal?: true }) => s.soft_stop_refusal === true)).toBe(false);
     expect(prunedLedger.stops.some((s: { reversible_opt_out?: true }) => s.reversible_opt_out === true)).toBe(true);
-    // A soft lock clears when a trend stop in an intact PR record explains it; a hard one, or a damaged record, keeps it
+    // A soft lock clears when a trend stop in the branch's PR records explains it; a hard one, or a damaged record in any of its PRs, keeps it
     const trend = "convergence stopped (stop_captain_rescope: closures_not_greater_than_new)";
     const runsOf = (reason: string) => prHydBody.replace('"mark":"stop"', `"mark":"stop","reason":${JSON.stringify(reason)}`);
     const damaged = runsOf(trend).replace(/\n```\s*$/, `\n{"head":"${"a".repeat(40)}","mark":"stop","explicit_human_stop":true,"reason":"hold until Monday"\n\`\`\`\n`);
     expect(damaged).toContain("hold until Monday");
-    for (const [body, hard, cleared] of [[runsOf(trend), false, true], [runsOf(trend), true, false], [damaged, false, false], [runsOf(`${trend}; hold until Monday`), false, false]] as const) {
+    const other = runsOf(trend).replace('"run":"leg-pr"', '"run":"other-pr"');
+    const cases: [string[], boolean, boolean][] = [
+      [[runsOf(trend)], false, true], [[runsOf(trend)], true, false], [[damaged], false, false], [[runsOf(`${trend}; hold until Monday`)], false, false],
+      [[runsOf(trend), other], false, true], [[other, damaged], false, false], [[damaged, other], false, false], [[runsOf(trend), other.replace(/\n```\s*$/, "\n")], false, false],
+    ];
+    for (const [bodies, hard, cleared] of cases) {
       fs.writeFileSync(prSumBefore.file, JSON.stringify({ ...prunedLedger, external_prior_stop_locked: true, external_prior_hard_stop_locked: hard }));
-      fs.writeFileSync(prJsonPath, JSON.stringify([{ number: 88, state: "OPEN", body }]));
+      fs.writeFileSync(prJsonPath, JSON.stringify(bodies.map((body, i) => ({ number: 88 - i, state: "OPEN", body }))));
       branchRounds.hydrateExternalPrHistory(fxPrune.repoDir, "main", { ...fxPrune.env, PATH: prFakeBin + ":" + (process.env.PATH ?? "") });
-      expect(JSON.parse(fs.readFileSync(prSumBefore.file, "utf8")).external_prior_stop_locked, `${hard} ${body.slice(-200)}`).toBe(cleared ? undefined : true);
+      expect(JSON.parse(fs.readFileSync(prSumBefore.file, "utf8")).external_prior_stop_locked, `${hard} ${bodies.map(b => b.slice(-200)).join(" | ")}`).toBe(cleared ? undefined : true);
     }
 
     // (m) earliestRecordStartMs honors earlier superseded_attempts[].started_at under raw wall-clock caps & ignores invalid timestamps

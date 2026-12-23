@@ -33,7 +33,7 @@ import { isAttemptScopedStopReason, isHardPermanentStopLock, isMachineLocalRefus
 import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
-import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
+import { RUNS_RE, extractReceipt, receiptRun, receiptRuns, receiptSource, runId, sameRun, type ReceiptRun } from './ship-receipt';
 import { defaultBaseBranch, isOfflineEnv } from './default-base';
 import { resolveBase } from './gate-diff/git';
 import { atomicWriteSync } from './fs-atomic';
@@ -1280,6 +1280,13 @@ const RECEIPT_BLOCK_RE = /```gstack-ship-receipt[ \t]*\r?\n([\s\S]*?)\r?\n```/;
 const RECEIPT_RUNS_BLOCK_RE = /```gstack-receipt-runs[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/g;
 const LEGACY_TOP_RECEIPT_RE = /^(\s*```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$))(?:\s*```gstack-receipt-runs[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$))?/;
 
+/** Whether every runs line in a PR body reads back, so a damaged one cannot hide the stop it held. */
+const receiptRunsIntact = (body: string): boolean => {
+  const source = receiptSource(body), block = RUNS_RE.exec(source);
+  if ((block ? source.replace(block[0], () => '') : source).includes('```gstack-receipt-runs')) return false;
+  return (block?.[1] ?? '').split('\n').filter(l => l.trim()).length === receiptRuns(body).length;
+};
+
 export function combineHostedPrBodies(bodies: readonly string[]): string {
   const nonEmpty = bodies.filter(b => typeof b === 'string' && b.trim().length > 0);
   if (nonEmpty.length === 0) return '';
@@ -1332,6 +1339,7 @@ export interface DiscoveredHostedPrHistory {
   selfStubDeducted?: boolean;
   prNumber: number | null;
   prBody?: string;
+  runsIntact?: boolean;
   hasStopLock: boolean;
   hasHardStopLock?: boolean;
   hostedError?: string;
@@ -1438,7 +1446,7 @@ export function discoverOpenPrHistory(
     return existingHeads > 0;
   };
   const bodies: string[] = [];
-  let primaryPrNum: number | null = null;
+  let primaryPrNum: number | null = null, runsIntact = true;
   for (const e of entries) {
     let bodyText = e.body;
     if (bodyText === undefined) {
@@ -1452,6 +1460,7 @@ export function discoverOpenPrHistory(
         return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: entries[0]!.number, hasStopLock: false, hostedError: `malformed gh pr view ${e.number} JSON` };
       }
     }
+    runsIntact &&= receiptRunsIntact(bodyText);
     if (e.state === 'CLOSED' && bodyText.trim() && isHistoricalClosedBody(bodyText)) continue;
     if (primaryPrNum === null && (e.state === 'OPEN' || bodyText.trim().length > 0)) primaryPrNum = e.number;
     if (!bodyText.trim()) continue;
@@ -1479,6 +1488,7 @@ export function discoverOpenPrHistory(
     selfStubDeducted: ext.selfStubDeducted,
     prNumber: primaryPrNum,
     prBody: combinedBody || undefined,
+    runsIntact,
     hasStopLock,
     hasHardStopLock,
   };
