@@ -197,7 +197,7 @@ export function publishedCommits(repoRoot: string, o: { localSha: string; remote
 export function commitsMissingAt(repoRoot: string, localSha: string, urls: string[], env?: NodeJS.ProcessEnv): { commits: string[] } | { error: string } {
   const missing = new Set<string>();
   for (const url of urls) {
-    const asked = git(repoRoot, ['ls-remote', '--get-url', '--', url]).out.trim() === url;
+    const asked = sameRepository(git(repoRoot, ['ls-remote', '--get-url', '--', url]).out.trim(), url);
     const ls = !asked ? { ok: false, out: '' } : askRemote(repoRoot, url, ['ls-remote', '--heads', '--', url], PULL_BUDGET_MS, 'push-head-read', 'the sealed guard reads the branch heads at each push URL, to check every commit one of them lacks', env);
     if (!ls.ok) process.stderr.write(`[sealed-guard] could not read the branches at ${remoteHost(url)}: every reachable commit counts as new there\n`);
     const shas = ls.ok ? ls.out.split('\n').map(l => l.split('\t')[0]!).filter(s => HEX.test(s)) : [];
@@ -292,7 +292,7 @@ export function githubSlug(url: string | null | undefined): string | null {
 /** An address whose user, port and path say nothing beyond host and repository. */
 const PLAIN_ADDRESS = /^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/git@)[^@/:]+\/(?!\/)|^git@[^/:]+:(?!\/)/i;
 
-const SCM_PATH = /^https:\/\/[^/]+\/scm\//i;
+const SCM_PATH = /^(?:(?:https|ssh):\/\/[^/]+\/|git@[^/:]+:)scm\//i;
 
 /** Two addresses of one repository: equal, one GitHub repository, or its plain HTTPS and SSH forms (canonicalRemote drops a leading scm/, so both must have it). Anything less certain is another repository. */
 export function sameRepository(a: string, b: string): boolean {

@@ -685,7 +685,8 @@ function sealedForPush(refs: Array<{ localSha: string; remoteSha: string }>): Se
   const remoteUrl = process.argv[3] || (remoteName ? git(["remote", "get-url", remoteName]).trim() : "") || null;
   // Origin's policy speaks for origin: another repository can carry a copy of its `visibility: private`.
   const origin = git(["remote", "get-url", "origin"]).trim();
-  const otherRepo = !!origin && !!remoteUrl && !sameRepository(remoteUrl, origin);
+  const known = !!origin && !!remoteUrl && sameRepository(remoteUrl, origin);
+  const otherRepo = !known && (!!origin || target.kind === "url");
   const targets: Array<{ commits: string[]; pushedSha: string }> = [];
   for (const ref of refs) {
     const published = publishedCommits(".", { localSha: ref.localSha, remoteSha: ref.remoteSha, remoteName });

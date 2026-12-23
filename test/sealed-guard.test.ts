@@ -315,6 +315,38 @@ describe('gstack-pregate sealed (the standalone preflight before any push or PR 
     expect(preflight(s, ['--remote', 'up']).out).toMatch(/^SEALED: refused /m);
   }, 60_000);
 
+  test('an origin with HTTPS fetch and SSH push addresses is one repository to the hook: its policy and base count', () => {
+    const ssh = 'git@git.example:acme/evals.git';
+    const split = (files: Record<string, string>) => {
+      const s = scratch({ '.gstack/pregate.json': policy(SEALED) });
+      commit(s, files);
+      sh(s.work, s.env, ['remote', 'set-url', 'origin', 'https://git.example/acme/evals.git']); sh(s.work, s.env, ['remote', 'set-url', '--push', 'origin', ssh]);
+      return s;
+    };
+    const push = (s: Scratch) => hook(s, { GIT_ALLOW_PROTOCOL: 'file' }, ['origin', ssh]);
+    const dropped = push(split({ '.gstack/pregate.json': '{}\n', 'runs/c1/transcript.jsonl': '{}\n' }));
+    expect(dropped.code, dropped.err).toBe(1);
+
+    const landed = split({ 'runs/c1/transcript.jsonl': '{}\n' });
+    const sha = sh(landed.work, landed.env, ['rev-parse', 'HEAD']);
+    sh(landed.work, landed.env, ['checkout', '-q', 'main']); commit(landed, { 'docs/x.md': 'x\n' });
+    sh(landed.work, landed.env, ['cherry-pick', sha]); sh(landed.work, landed.env, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+    sh(landed.work, landed.env, ['checkout', '-q', 'results']);
+    const { err } = push(landed); // still refused: the unreadable address makes main's own policy text count as new
+    expect(err).toContain('its patch landed on the base');
+    expect(err).not.toContain('runs/c1/transcript.jsonl');
+  }, 60_000);
+
+  test('origin refs left after its address is gone: their private policy covers no other push address', () => {
+    const s = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) }), out = path.join(s.root, 'out.git');
+    commit(s, { 'runs/c1/transcript.jsonl': '{}\n' });
+    sh(s.work, s.env, ['init', '-q', '--bare', out]);
+    sh(s.work, s.env, ['config', '--remove-section', 'remote.origin']); sh(s.work, s.env, ['remote', 'add', 'up', out]);
+    const r = hook(s, {}, [out, out]);
+    expect(r.code, r.err).toBe(1);
+    expect(preflight(s, ['--remote', 'up']).out).toMatch(/^SEALED: refused /m);
+  }, 60_000);
+
   test('sameRepository: one repository in two forms, and near misses', () => {
     for (const [a, b, same] of [
       ['https://github.com/acme/evals', 'ssh://git@ssh.github.com:443/Acme/evals.git', true],
@@ -325,6 +357,8 @@ describe('gstack-pregate sealed (the standalone preflight before any push or PR 
       ['git@h:/srv/e.git', 'git@h:srv/e.git', false],
       ['https://github.com/acme/evals', 'git@github-work:acme/evals.git', false],
       ['https://git.example/scm/team/evals', 'https://git.example/team/evals', false],
+      ['git@git.example:scm/team/evals.git', 'git@git.example:team/evals.git', false],
+      ['ssh://git@git.example/scm/team/evals', 'https://git.example/team/evals', false],
     ] as Array<[string, string, boolean]>) expect(sameRepository(a, b), `${a} ${b}`).toBe(same);
   });
 
