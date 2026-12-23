@@ -369,6 +369,10 @@ describe('a named harm that cannot be undone starts one reader', () => {
   });
 });
 
+test('the code behind the routine reviewers stays deleted', () => {
+  for (const file of ['lib/autoplan-guard-status.ts', 'lib/autoplan-lean.ts', 'lib/autoplan-phase-publication.ts', 'lib/autoplan-stop-gate.ts']) expect(fs.existsSync(path.join(ROOT, file)), file).toBe(false);
+});
+
 describe('a named request still starts reviewers', () => {
   for (const [name, extra, prompts] of [
     ['--full', ['--full', '--no-ui', '--no-dx'], ['ceo-native-prompt.md', 'ceo-outside-prompt.md']],
