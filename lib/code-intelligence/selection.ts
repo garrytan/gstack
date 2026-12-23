@@ -126,7 +126,7 @@ function originUrls(repoPath: string): string[] {
 /** One name for a repository however its URL is written: with a login or without, over HTTPS or SSH, with SSH's user left to its config. */
 function originName(url: string): string {
   const name = canonicalizeRemote(withoutDefaultPort(url).replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1")).toLowerCase();
-  return url.includes("://") ? name : name.replace(/^([^/:]+):/, "$1/");
+  return url.includes("://") ? name : name.replace(/^([^/:]+):\/*/, "$1/");
 }
 const withoutDefaultPort = (url: string): string => url.replace(/^(ssh:\/\/[^/]*):22\/|^(https:\/\/[^/]*):443\/|^(http:\/\/[^/]*):80\//i, "$1$2$3/");
 const origins = (repoPath: string): string[] => [...new Set(originUrls(repoPath).map(originName).filter(Boolean))];
@@ -231,7 +231,7 @@ function repoPolicyVeto(repoPath: string, opClass: OpClass, env: NodeJS.ProcessE
   if (urls.length === 0) return false; // no remote → policy (keyed by remote) has nothing set for this repo
   // The batch lookup: the single one replaces a damaged store with an empty one. Any error vetoes (fail-closed:
   // unreadable store or spawn failure alike); deny beats consent for every op class; read-only lets reads pass.
-  return [...repoPolicyTierBatch([...new Set([...urls, ...urls.map(withoutDefaultPort)])], env).values()].some(({ tier, error }) => !!error || tier === "deny" || (tier === "read-only" && opClass === "write"));
+  return [...repoPolicyTierBatch([...new Set([...urls, ...urls.map(originName)])], env).values()].some(({ tier, error }) => !!error || tier === "deny" || (tier === "read-only" && opClass === "write"));
 }
 
 /** `unreadable`: Git could not say which repository this is, so a "no" or a `deny` might apply and nothing is sent. */

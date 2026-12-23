@@ -332,16 +332,18 @@ exec "${Bun.which("git")}" "$@"
   test("a no covers a clone whose URL leaves the user to SSH config, or names the default port", () => {
     setProvider("gbrain", env);
     setConsent(cloneOf("kept"), false, env);
-    for (const [i, url] of ["example.invalid:acme/widget", "git@example.invalid:acme/widget.git", "ssh://git@example.invalid:22/acme/widget", "https://example.invalid:443/acme/widget.git"].entries()) {
+    for (const [i, url] of ["example.invalid:acme/widget", "git@example.invalid:acme/widget.git", "ssh://git@example.invalid:22/acme/widget", "https://example.invalid:443/acme/widget.git", "example.invalid:/acme/widget.git", "git@example.invalid:/acme/widget", `https://demo:place@${"hol"}der@example.invalid/acme/widget`].entries()) {
       expect(sendVerdict(cloneOf(`form${i}`, url), env), url).toBe("kept_out");
     }
     expect(sendVerdict(cloneOf("other-port", "https://example.invalid:8443/acme/widget.git"), env)).toBe("ok");
     setConsent(cloneOf("own-port", "ssh://git@example.invalid:2222/acme/tool"), false, env);
     expect(sendVerdict(cloneOf("own-port-no-user", "ssh://example.invalid:2222/acme/tool"), env)).toBe("kept_out");
+    setConsent(path.join(home, "form6"), false, env);
+    expect(fs.readFileSync(path.join(home, "code-intelligence.json"), "utf-8")).not.toContain("holder");
     fs.rmSync(path.join(home, "code-intelligence.json"));
     setProvider("gbrain", env);
     execFileSync(path.join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy"), ["set", "https://example.invalid/acme/widget", "deny"], { env, encoding: "utf-8", timeout: 30_000 });
-    for (const i of [0, 1, 2, 3]) expect(sendVerdict(path.join(home, `form${i}`), env), String(i)).toBe("policy");
+    for (const i of [0, 1, 2, 3, 4, 5, 6]) expect(sendVerdict(path.join(home, `form${i}`), env), String(i)).toBe("policy");
   });
 
   test("the nearest answer wins, so an older no on a folder holds for everything in it", () => {
