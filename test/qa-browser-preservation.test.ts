@@ -301,7 +301,7 @@ describe('compact QA browser recipes retain native operations', () => {
 
   test('browser selection, evidence, consent and report contracts remain explicit', () => {
     for (const contract of [
-      'selected browser surfaces', 'Map diffs with source', 'discovery stays black-box',
+      'selected browser surfaces', 'Map diffs with source', 'test what a user sees', 'Prove each bug in the browser before you report it',
       '### Diff-aware (automatic when on a feature branch with no URL)', '### Full', '### Quick', '### Regression',
       'BROWSER SETUP', 'NEEDS_ASIDE', 'ASIDE_NOT_RUNNING', '/setup-browser-cookies', '$B handoff', '$B resume',
       'Never handle credentials', 'EVERY screenshot', 'then Read it', 'Never delete reports/screenshots',

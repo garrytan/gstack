@@ -127,7 +127,7 @@ If you want to persist deploy settings for future runs, suggest the user run \`/
 export function generateQAMethodology(ctx: TemplateContext): string {
   return `# Browser QA methodology
 
-Run only for selected browser surfaces. Map diffs with source before probes; discovery stays black-box, diagnosis caller-owned.
+Run only for selected browser surfaces. Map diffs with source before probes; test what a user sees, diagnosis caller-owned.
 
 The shared exploratory loop owns execution order, not these technique phases. Its
 checkpoint rule covers every probe after the baseline, including orientation, links,
@@ -344,7 +344,7 @@ Use decimal weights (15% = 0.15): \`score = Σ (category_score × weight) / Σ t
 
 ## Important Rules
 
-**Never read source code during browser discovery.** Use realistic end-to-end flows; check console after every interaction. For missing click targets, use annotated labels, then ref/CSS clicks.
+**Prove each bug in the browser before you report it.** The app's code, in the repository or in the scripts a page loads, can show you where to look; code alone is not a finding. Use realistic end-to-end flows; check console after every interaction. For missing click targets, use annotated labels, then ref/CSS clicks.
 
 Use \`[REDACTED]\` for credentials. Follow BROWSER SETUP safety/sentinel rules: one AskUserQuestion listing non-LOCAL mutations per run, BEFORE acting. LOOK is not ACT.
 
