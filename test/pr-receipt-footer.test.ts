@@ -478,10 +478,11 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-ship-receipt CLI integ
     expect(extractReceipt(afterWrite).receipt?.head).toBe(head1);
 
     // 2. result with default config (false) adds NO footer.
+    fs.cpSync(path.join(stateOn, 'projects'), path.join(stateOff, 'projects'), { recursive: true });
     const resOff = runBin(repo, 'gstack-ship-receipt', [
       'result', '--body', bodyFile, '--out', path.join(repo.root, 'run-off'),
     ], { GSTACK_STATE_ROOT: stateOff, GSTACK_HOME: stateOff });
-    expect(resOff.status).toBe(EXIT.ok);
+    expect(resOff.status, resOff.err).toBe(EXIT.ok);
     expect(hasReceiptFooter(fs.readFileSync(bodyFile, 'utf8'))).toBe(false);
 
     // 3. result with pr_receipt_footer: true appends the head-bound footer.

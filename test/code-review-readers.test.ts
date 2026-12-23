@@ -58,6 +58,7 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
     expect(r.status, r.stderr + r.stdout).toBe(0);
     return r.stdout;
   };
+  const lineOf = (m: { raw?: string }) => Number(/worker\.ts:(\d+)/.exec(m.raw ?? '')?.[1] ?? 1);
   /** One pass through the public commands: every planned reader answers, `says` holds what a reader reports, and `closes` the earlier findings it answers. */
   let outsideRan = false;
   const review = (n: number, o: { says?: Record<string, Said[]>; closes?: Record<string, string>; proof?: string; retyped?: boolean; skip?: string[]; answer?: string[]; unlogged?: boolean; plan?: string[]; also?: (manifest: string, ledger: string, tree: string) => void; from?: string } = {}) => {
@@ -76,7 +77,7 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
       if (!fs.existsSync(merged)) fs.writeFileSync(merged, '');
       fs.writeFileSync(judged, found.map(m => JSON.stringify({ id: m.id, severity: 'CRITICAL', reason: 'loses rows' }) + '\n').join(''));
       ok('review-dispatch', 'judge', '--ledger', ledger, '--merged', merged, '--judged', judged);
-      log(skill, found.map(m => ({ id: m.id, ledger_id: `p${n}/${m.id}`, severity: 'CRITICAL', action: 'open', blocking: true, summary: 'loses rows', path: 'worker.ts', line: 1, category: 'data', fingerprint: 'worker.ts:1:data' })).concat(Object.values(o.retyped ? o.closes ?? {} : {}).map(id => ({
+      log(skill, found.map(m => ({ id: m.id, ledger_id: `p${n}/${m.id}`, severity: 'CRITICAL', action: 'open', blocking: true, summary: 'loses rows', path: 'worker.ts', line: lineOf(m), category: 'data', fingerprint: `worker.ts:${lineOf(m)}:data` })).concat(Object.values(o.retyped ? o.closes ?? {} : {}).map(id => ({
         fingerprint: id, severity: 'CRITICAL', blocking: true, summary: 'loses rows', path: 'worker.ts', line: 1, category: 'data', status: 'verified_closed', disposition: 'fixed',
         evidence: { revision_sha: git('rev-parse', 'HEAD'), reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'worker.ts:1', verification_receipt: 'red team: worker.ts:1 keeps every row' },
       }) as never)));
@@ -406,6 +407,29 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     expect(f.ok('review-log', '--not-a-bug', 'worker.ts:1:data', '--test', 'worker.test.ts')).toContain('FINDING_PROVED: worker.ts:1:data');
     lands(f);
   }, 240_000);
+
+  for (const [kind, line, text] of [['the same critical reported again', 1, 'Still loses every row'], ['a new critical', 2, 'Sends every invoice twice']] as const) test(`${kind} in round 2 blocks, round 3 reads the fix, and only a test that shows the fix lands it`, () => {
+    const code = (size: number, sent: number) => `export const size = ${size};\nexport const sent = ${sent};\n`, ids = [...new Set(['worker.ts:1:data', `worker.ts:${line}:data`])];
+    const f = fixture({ 'worker.ts': code(1, 2) });
+    f.review(1, { says: { 'red-team': [{ line: 1, text: 'Loses every row' }] } });
+    f.commit('worker.ts', code(2, 2));
+    f.review(2, { plan: ['--fixed-blocking'], says: { 'red-team': [{ line, text }] } });
+    const open = f.ship();
+    expect(open.step).not.toBe('landed');
+    for (const id of ids) expect(open.err).toContain(id);
+    f.put('worker.test.ts', "import { expect, test } from 'bun:test';\nimport { sent, size } from './worker';\ntest('every row is kept', () => { expect(size).toBe(3); });\ntest('an invoice is sent once', () => { expect(sent).toBe(1); });\n");
+    f.commit('worker.ts', code(3, 1));
+    const third = f.review(3, { plan: ['--fixed-blocking'] });
+    expect(third.planned).toContain('red-team');
+    for (const id of ids) expect(third.brief('red-team')).toContain(`\`${id}\``);
+    const unproved = f.ship();
+    expect(unproved.step).not.toBe('landed');
+    for (const id of ids) {
+      expect(unproved.err).toContain(id);
+      expect(f.ok('review-log', '--fixed', id, '--test', 'worker.test.ts')).toContain(`FINDING_PROVED: ${id}`);
+    }
+    lands(f);
+  }, 300_000);
 
   describe('a critical /review or /codex logged after a clean review', () => {
     const log = (f: ReturnType<typeof fixture>, row: object) => f.ok('review-log', JSON.stringify({ timestamp: new Date().toISOString(), commit: f.git('rev-parse', '--short', 'HEAD'), ...row }));

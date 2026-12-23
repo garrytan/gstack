@@ -59,7 +59,7 @@ function setup(initial = 2, finding = 'The missing citation leaves the timings u
       ok('review-dispatch', ...sent);
       afterSent?.();
       const output = path.join(out, 'example.txt'), merged = path.join(out, 'merged.jsonl'), judged = path.join(out, 'judged.jsonl');
-      fs.writeFileSync(output, `REVIEWED_TREE: ${git('rev-parse', 'HEAD^{tree}')} ${fs.realpathSync(work)}\n${reply}\n`);
+      fs.writeFileSync(output, `REVIEWED_TREE: ${git('rev-parse', 'HEAD^{tree}')} ${fs.realpathSync(work)}\nREVIEW_VERDICT: blocking=${blocker ? 1 : 0}\n${reply}\n`);
       ok('review-dispatch', 'collect', ...reader, '--output', output, '--merged', merged, '--manifest', manifest,
         '--outside-model', 'openai/gpt-6.3-astra', '--native-model', 'google/gemini-4-neon', '--outside-provider', 'host-subagent');
       if (blocker) fs.writeFileSync(judged, JSON.stringify({ id: 'outside-voice#1', severity: 'CRITICAL' }) + '\n');

@@ -771,7 +771,7 @@ onPosix('the reviewer is asked about each open finding by id', () => {
     b.commit('src/app.ts', `// moved down\n${b.app('fixed')}`);
     readPass(b, 2, null);
     const elsewhere = b.bin('gstack-review-log', '--finish', b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!, JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'clean', issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, findings: [at(6)] }));
-    expect([elsewhere.status, elsewhere.err.includes('no recorded test or saved reviewer answer closes src/app.ts:6:privacy')], elsewhere.err).toEqual([1, true]);
+    expect([elsewhere.status, elsewhere.err.includes('nothing on record closes src/app.ts:6:privacy')], elsewhere.err).toEqual([1, true]);
     b.review([at(4)], { pass: 2, asRead: true });
     const shipped = b.ship({ ledgers: path.join(b.root, 'run'), refused: true });
     expect(shipped.written, shipped.err).toBe(true);

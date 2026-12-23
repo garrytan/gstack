@@ -213,7 +213,7 @@ write flags: --pr --head --base --version --gated-tree --predecessor --gate <jso
   --not-reviewed "<how to undo it>": the change had no review because undoing it puts everything back. The receipt says
   NOT REVIEWED: can be undone, and so do ready, verify and land; refused (REVIEW_RECORDS_MISSING) once a review of the branch began.
   --review-targeted <json|@file> ({classes, rules, brief_sha, status, findings, raised_by, head}: gstack-review-dispatch verify
-  --targeted-out); an older run's record, recorded as review_targeted bound to the receipt's product_patch_id, and left out when the
+  --targeted-out); an older run's record, recorded as review_targeted bound to the receipt's product_patch_id, and refused (RECEIPT_INVALID) when the
   commit the reader read (head) is not an ancestor or a change since it carries a targeted class (gate scan included). Nothing needs one. A path only a
   base merge moved since the read carries: the PR's hunks there are the read ones, or the merge spliced base tokens into them and the
   path is an output the --pregate regen check proved or --context-reviewed <record.json> (finish's clean scoped-review record for
@@ -326,6 +326,8 @@ function callsArg(rest: string[]): number | undefined {
 }
 
 async function cmdWrite(rest: string[], json: boolean): Promise<number> {
+  /** Printed only once the receipt is written: a later check can still refuse a finding these lines call clear. */
+  const cleared: string[] = [];
   const repoRoot = git(['rev-parse', '--show-toplevel']) ?? process.cwd();
   const checkedOut = git(['rev-parse', 'HEAD'], repoRoot);
   const head = flag(rest, '--head') ?? checkedOut;
@@ -518,10 +520,12 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       targeted = parseReviewTargeted(rawTargeted, product.product_patch_id ?? 'none', read => reviewedProduct(repoRoot, base, read, pregateFile).product_patch_id, read => targetedClassesSince(repoRoot, read, headSha ?? head, base, excl, carriedSince(read)), (read, skip = []) => plainDocsSince(repoRoot, read, headSha ?? head, base, [...carriedSince(read), ...(excl ?? []), ...skip]), read => spawnSync('git', ['merge-base', '--is-ancestor', read, headSha ?? head], { cwd: repoRoot, timeout: 30_000 }).status === 0, read => ruledEditsSince(repoRoot, read, headSha ?? head, base, carriedSince(read), excl), { currentHead: headSha ?? head, docsClaimSince: read => hasDocsClaimSince(repoRoot, read, headSha ?? head, base, carriedSince(read), excl) });
     } catch (e: any) { targeted = { ok: false, message: `--review-targeted: ${e.message}` }; }
   }
-  // No review sends the targeted reader any more, so a record an older run left behind is used when it still fits and left out when it does not.
   if (targeted && !targeted.ok) {
-    process.stderr.write(`REVIEW_TARGETED: the saved --review-targeted record does not fit this commit and is left out; nothing needs it. ${targeted.message}\n`);
-    targeted = rawTargetedHead = undefined;
+    const read = [...moved.keys()][0];
+    const spliced = read ? moved.get(read)?.uncovered ?? [] : [];
+    const hint = spliced.length ? `; the base merge spliced lines into the hunks the reader read in ${spliced.join(', ')}: pass finish's clean scoped-review record with --context-reviewed <record.json> and write carries the record across them` : '';
+    process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${targeted.message}${hint}; nothing written`) + '\n');
+    return EXIT.fail;
   }
   const edits = targeted?.ok ? targeted.targeted.ruled_edits ?? [] : [];
   if (targeted?.ok && edits.length && !keepsInternalIds(edits.map(e => e.by).join(' '), repoRoot, process.env, flag(rest, '--repo'))) targeted.targeted.ruled_edits = edits.map(e => ({ ...e, by: redactInternalIds(e.by) }));
@@ -609,9 +613,9 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         throw new Error('citation correction needs both rounds, the original open blocker and the final factual ledger');
       byTrailer.push(citationClearance(repoRoot, ledgerArg, loopRaw, at, { baseRef, voice }));
     }
-    for (const t of byTrailer) process.stderr.write(`TRAILER_CLEAR: ${t.id} (fixed by ${t.commit.slice(0, 12)}, read clean by the full review at ${t.review.slice(0, 12)})\n`);
+    for (const t of byTrailer) cleared.push(`TRAILER_CLEAR: ${t.id} (fixed by ${t.commit.slice(0, 12)}, read clean by the full review at ${t.review.slice(0, 12)})\n`);
     const byReview = clearing ? clearing.clearByReview(repoRoot, { head: at, baseRef, rows, open: blockers.filter(b => !byTrailer.some(t => t.id === (typeof b === 'string' ? b : b.id))) }) : [];
-    for (const t of byReview) process.stderr.write(`REVIEW_CLEAR: ${t.id} (fixed by ${t.commit.slice(0, 12)}, which changed its file after it was raised and carries no Review-Finding trailer; read clean by the full review at ${t.review.slice(0, 12)})\n`);
+    for (const t of byReview) cleared.push(`REVIEW_CLEAR: ${t.id} (fixed by ${t.commit.slice(0, 12)}, which changed its file after it was raised and carries no Review-Finding trailer; read clean by the full review at ${t.review.slice(0, 12)})\n`);
     const open = ruledOpen.filter(id => !byTrailer.some(t => t.id === id) && !byReview.some(t => t.id === id));
     if (open.length) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${open.join(', ')}; nothing written`) + '\n'); return EXIT.refused; }
     const clearedIdsAndFps = new Set<string>();
@@ -944,6 +948,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   const out = flag(rest, '--out');
   if (out && (!fs.existsSync(out) || fs.readFileSync(out, 'utf8') !== block)) fs.writeFileSync(out, block);
   process.stderr.write(receiptSummaryLine(receipt) + '\n');
+  process.stderr.write(cleared.join(''));
   process.stdout.write(json ? JSON.stringify(receipt) + '\n' : block);
   return EXIT.ok;
 }

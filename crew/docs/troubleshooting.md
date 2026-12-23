@@ -642,10 +642,10 @@ fields and let the row be derived from the file.
 <a id="review-answer-unproven"></a>
 ### `review-log: ... (REVIEW_ANSWER_UNPROVEN)`
 
-**Meaning.** The row records a blocking finding as `verified_closed`, but no
-recorded test or reviewer's saved reply closes that id for the code at `HEAD`. The
-author's own word does not close a finding. The row was not written, and the start
-token is still good.
+**Meaning.** The row records a blocking finding as `verified_closed`, but nothing on
+record closes that id for the code at `HEAD`: no test, no owner ruling, and no saved
+reviewer reply that says why no test can show the fix. The author's own word does not
+close a finding. The row was not written, and the start token is still good.
 
 **Fix.** Commit the fix and a test that fails without it, then run
 `gstack-review-log --fixed '<id>' --test <file>`. That records the close, so the row

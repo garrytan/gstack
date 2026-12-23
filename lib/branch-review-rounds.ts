@@ -4287,7 +4287,7 @@ export function unprovenClaims(cwd: string, env: Env, findings: unknown): string
   const claimed = closes.map(f => ({ ...f, fingerprint: loggedAs(cwd, f, rows, head) }));
   const ids = new Set(claimed.map(findingKey));
   const left = unprovenFindingsAt(cwd, env, summary, { head, claimed }).filter(f => !f.gate && ids.has(f.finding)).map(f => f.finding);
-  return left.length ? `no recorded test or saved reviewer answer closes ${left.join(', ')} at ${head.slice(0, 12)}, and the row's own word does not; run gstack-review-log --fixed <finding id> --test <test file>, which records the close by itself, or log the finding as it stands` : undefined;
+  return left.length ? `nothing on record closes ${left.join(', ')} at ${head.slice(0, 12)}, and the row's own word does not; run gstack-review-log --fixed <finding id> --test <test file>, which records the close by itself (--not-a-bug when the test shows it never happens), or log the finding as it stands. A reviewer's word counts only when no test can show the fix and its saved reply says why` : undefined;
 }
 
 type ReviewRecord = { id: string; row: Record<string, any> };

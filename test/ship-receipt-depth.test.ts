@@ -64,15 +64,16 @@ describe('write records the review depth at the checked-out head', () => {
   }, 60_000);
 
   // Value: protects=a branch whose older run saved a targeted record ships without that reader, which no review sends any more;
-  //   fails_when=write refuses a stale record or asks for the reader; seam=gstack-ship-receipt write --review-targeted
-  test('a targeted record that no longer fits is left out, and the receipt is written without one', () => {
+  //   fails_when=write asks for the reader, or refuses without saying the record can be left out; seam=gstack-ship-receipt write --review-targeted
+  test('a targeted record that no longer fits is refused with the way out, and the receipt is written without one', () => {
     const repo = makeFixtureRepo(); repos.push(repo);
     commit(repo, { 'lib/billing/charge.js': 'exports.charge = (cents) => cents;\n' });
     const old = targetedAtHead(repo), body = path.join(repo.root, 'body.md');
     commit(repo, { 'lib/billing/charge.js': 'exports.charge = (cents) => cents * 2;\n' });
     seedRecordedReview(repo as never);
-    const r = writeReceipt(repo, body, old);
-    expect(r.err).toContain('is left out; nothing needs it');
+    const stale = writeReceipt(repo, body, old);
+    expect([stale.status, stale.err.includes('write again without --review-targeted: gstack no longer runs that reader')], stale.err).toEqual([EXIT.fail, true]);
+    const r = writeReceipt(repo, body);
     expect(r.err).not.toMatch(/run the targeted reader/);
     expect(r.status, r.err).toBe(EXIT.ok);
     expect(receiptIn(body).review_targeted).toBeUndefined();
