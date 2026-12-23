@@ -403,6 +403,8 @@ export interface BinAsyncOptions {
   parentGuard?: boolean;
   maxBytes?: number;
   graceMs?: number;
+  /** Settle graceMs after the command itself exits, even while a process it left behind still holds its output pipes. */
+  settleOnExit?: boolean;
 }
 
 /** A sibling bin run without blocking, detached under parentGuard and PID-tree reaped otherwise so timeouts and cancellation leave no orphans. */
@@ -414,7 +416,7 @@ export function binAsync(cwd: string, name: string, args: string[], timeout = 3_
 
 /** git() for a call that runs repository hooks: at the limit the hook's process tree is stopped with git. */
 export function gitAsync(cwd: string, args: string[], timeout: number): Promise<Run> {
-  return runAsync(cwd, 'git', args, { ...process.env, GIT_TERMINAL_PROMPT: '0' }, timeout, { maxBytes: 64 * 1024 * 1024 });
+  return runAsync(cwd, 'git', args, { ...process.env, GIT_TERMINAL_PROMPT: '0' }, timeout, { maxBytes: 64 * 1024 * 1024, settleOnExit: true });
 }
 
 function runAsync(cwd: string, cmd: string, argv: string[], env: NodeJS.ProcessEnv, timeout: number, opts: BinAsyncOptions): Promise<Run> {
@@ -440,11 +442,13 @@ function runAsync(cwd: string, cmd: string, argv: string[], env: NodeJS.ProcessE
     let timedOut = false;
     let killed: KilledTargets = { pids: new Set(), groups: new Set() };
     let escalate: ReturnType<typeof setTimeout> | null = null;
+    let drain: ReturnType<typeof setTimeout> | null = null;
     const finish = (status: number | null, errorMsg?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (escalate) clearTimeout(escalate);
+      if (drain) clearTimeout(drain);
       child.stdin?.destroy();
       if (child.pid) untrackShipChild(child.pid);
       if (SHIP_SHUTTING_DOWN) return;
@@ -453,6 +457,7 @@ function runAsync(cwd: string, cmd: string, argv: string[], env: NodeJS.ProcessE
       resolve({ status, stdout: out.text(), stderr: stderrText, ...(timedOut ? { timedOut: true } : {}) });
     };
     const timer = setTimeout(() => {
+      if (drain) return;
       timedOut = true;
       if (!child.pid) return;
       killed = signalShipChild(child.pid, detached, 'SIGTERM');
@@ -461,6 +466,9 @@ function runAsync(cwd: string, cmd: string, argv: string[], env: NodeJS.ProcessE
       }, graceMs);
     }, timeout);
     child.on('error', e => finish(null, e.message));
+    if (opts.settleOnExit) child.on('exit', status => {
+      drain = setTimeout(() => { child.stdout?.destroy(); child.stderr?.destroy(); finish(status); }, graceMs);
+    });
     child.on('close', status => finish(status));
   });
 }

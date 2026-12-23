@@ -144,6 +144,32 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     expect(lineOf(raised.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
   });
 
+  // Value: protects=a push whose hook leaves a background process ends when git exits and reports what git did; fails_when=push waits
+  //   for that process to close git's output pipes, or reports a finished push as stopped; why_new=review finding; seam=settleOnExit in runAsync
+  test('push: a process the pre-push hook leaves running does not hold the push open', () => {
+    const f = fx({ '.gstack/pregate.json': policyText() });
+    ready(f);
+    fs.writeFileSync(path.join(f.work, '.git/hooks/pre-push'), '#!/bin/sh\nsleep 40 &\nexit 0\n', { mode: 0o755 });
+    const started = Date.now();
+    const r = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '60']);
+    expect(Date.now() - started).toBeLessThan(30_000);
+    expect(r.status, r.stdout).toBe(0);
+    expect(lineOf(r.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
+  });
+
+  // Value: protects=a push the remote took before the limit is reported as pushed; fails_when=the stop claims a failure while the
+  //   remote holds the commit; why_new=review finding; seam=the ls-remote check after a timed-out push in pushOnce
+  test('push: a push the remote took before the limit counts as pushed', () => {
+    const f = fx({ '.gstack/pregate.json': policyText() });
+    ready(f);
+    const remote = f.git('remote', 'get-url', 'origin').stdout.trim();
+    fs.mkdirSync(path.join(remote, 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(remote, 'hooks/post-receive'), '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
+    const r = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '6']);
+    expect(r.status, r.stdout).toBe(0);
+    expect(lineOf(r.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
+  });
+
   /** Steps 12-14.5 of a fixture ship: the reviewed tree, a micro bump and the docs snapshot finish reads. */
   const finishArgs = (f: ShipFx, lane: string) => {
     const reviewed = f.run(path.join(path.dirname(RELEASE), 'gstack-wtree'), []).stdout.trim();
