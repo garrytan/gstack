@@ -234,12 +234,15 @@ function supersededAcrossLedgers(
   for (let i = 0; i < entries.length; i++) {
     if (i === selfIdx) continue;
     const other = entries[i]!;
-    const isLaterPass = other.passNum > self.passNum;
+    // An outside voice about the same round in a folder with another number: the number is wrong, so the time decides which answer is the later one.
+    const isRerun = targetIsOutside && other.passNum === self.passNum && other.dirName.endsWith('-voices') && other.dirName.replace('-voices', '') !== self.dirName.replace('-voices', '');
+    const isLaterPass = other.passNum > self.passNum || isRerun;
     const isSamePassSibling = allowSamePass && other.passNum === self.passNum && other.dirName !== self.dirName && Number.isFinite(targetAt);
     if (!isLaterPass && !isSamePassSibling) continue;
     const allowEqualAt = !self.dirName.endsWith('-voices') && other.dirName.endsWith('-voices');
     for (let epIdx = 0; epIdx < other.classified.episodes.length; epIdx++) {
       const ep = other.classified.episodes[epIdx]!;
+      if (isRerun && !(Date.parse(String(other.events[ep.at]?.at)) > targetAt)) continue;
       const laterRetriedSlice = isLaterPass && targetIsOutside && !ep.quarantined && ep.mismatched === 0 && !ep.blockedValid && !ep.cancelValid
         && (ep.refusalRetried || (ep.unavailable && ep.retriedClean));
       if (!ep.clean && !laterRetriedSlice) continue;

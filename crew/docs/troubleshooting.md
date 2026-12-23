@@ -4667,7 +4667,8 @@ says no reason was saved with the stop (`STOP_WITHOUT_REASON`), this branch's re
 kept only that an old pull request was stopped. Once the owner agrees, check out the
 branch and run `gstack-review-continuity lift-stop --by <owner> --reason <why>`. It reads
 the branch's pull requests first and lifts nothing while one of them still holds the stop,
-or while they can't be read or a finding is open. A stop that has a reason stays. Never
+while they can't be read, while a finding is open, or in a repository inside another one, which shares
+the outer one's record. A stop that has a reason stays. Never
 use a fresh `--run` ID to get past it. An open non-gate blocking finding still needs a ruled note via
 `gstack-approvals rule` to ship (a gate finding carrying a `gate_id` is never
 closed by `rule` and requires `gstack-approvals gate` with the owner's words,

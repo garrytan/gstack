@@ -822,6 +822,27 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(fs.readFileSync(theirs, 'utf8')).toBe(saved);
   }, 60_000);
 
+  test('lifting a stop saved without its reason from a repository inside another one refuses, because they share the record', () => {
+    const { f } = stopWithFinding('stop-of-the-outer-repository');
+    const { GSTACK_PROJECT_SLUG: _slug, ...env } = f.env;
+    const outer = path.join(f.root, 'outer'), inner = path.join(outer, 'vendor', 'inner');
+    for (const [at, origin] of [[outer, 'acme/outer'], [inner, 'vendor/inner']] as const) {
+      f.git(['clone', '-q', f.repo, at]);
+      f.git(['config', 'remote.origin.url', `https://github.com/${origin}.git`], at);
+    }
+    const theirs = path.join(path.dirname(path.dirname(path.dirname(f.ledgerPath))), 'acme-outer', 'review-rounds', path.basename(f.ledgerPath));
+    expect(spawnSync(SLUG_BIN, ['--get', 'REPO_SLUG'], { cwd: outer, encoding: 'utf8', timeout: 30_000, env }).stdout.trim()).toBe('acme-outer');
+    fs.mkdirSync(path.dirname(theirs), { recursive: true });
+    const saved = JSON.stringify({ v: 1, branch: f.branch, slug: 'acme-outer', updated_at: '2026-12-17T10:00:00.000Z', external_prior_stop_locked: true, external_prior_hard_stop_locked: true, rounds: [], stops: [] });
+    fs.writeFileSync(theirs, saved);
+    const bin = path.join(f.root, 'gh-none');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'gh'), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
+    const run = spawnSync(path.join(BIN, 'gstack-review-continuity'), ['lift-stop', ...good], { cwd: inner, encoding: 'utf8', timeout: 30_000, env: { ...env, GSTACK_OFFLINE: '', PATH: `${bin}:${env.PATH ?? process.env.PATH ?? ''}` } });
+    expect(fs.readFileSync(theirs, 'utf8')).toBe(saved);
+    expect(run.stderr).toContain("keeps its review record with another repository's");
+  }, 60_000);
+
   test('reading every pull request of a branch refuses another checked-out branch', () => {
     const f = makeFixture('feat/other-branch');
     f.git(['config', 'remote.origin.url', 'https://github.com/example/old-stops.git']);

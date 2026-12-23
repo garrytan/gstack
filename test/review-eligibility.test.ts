@@ -2187,6 +2187,12 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
     expect(evalMulti([{ dirName: 'p1-voices', events: answered('s2', T2) }, { dirName: 'p2-voices', events: refused('s1', T1) }, p3Red], [p1Row, p2MidRow, p3Row], T3)).toEqual({ mode: 'strict' });
     expect(evalMulti([{ dirName: 'p1-voices', events: answered('s2', T2) }, { dirName: 'p2-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] }, p3Red], [p1Row, p2MidRow, p3Row], T3)).toEqual({ mode: 'strict' });
 
+    const timed = (at: string, events: Record<string, unknown>[]) => events.map(e => ({ ...e, at }));
+    const rerun = (first: string, second: string, dirName = 'p1-voices') => evalMulti([{ dirName, events: timed(first, refused('s1', T1)) }, { dirName: 'p2-voices', events: timed(second, answered('s2', T1)) }], [makeRow(1, T1)], T1);
+    expect(rerun('2026-12-17T10:01:00Z', '2026-12-17T10:05:00Z'), 'a later answer about the same code, saved under a number no round has').toEqual({ mode: 'strict' });
+    expect(rerun('2026-12-17T10:01:00Z', '2026-12-17T10:05:00Z', 'p1')).toEqual({ mode: 'strict' });
+    expect(rerun('2026-12-17T10:05:00Z', '2026-12-17T10:01:00Z')).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+
     // 5. Cross-pass slice guard: partial sliced p2 (even matching #2/2 without #1/2!), huge denominator, and malformed slices ALL fail closed; complete #1/2 + #2/2 clears.
     expect(evalMulti([
       { dirName: 'p1-voices', events: [...rs('outside-voice#2/2', 's1', T1), { event: 'output', reader: 'outside-voice#2/2', review: false, unavailable: 'timeout', ids: [] }] },
