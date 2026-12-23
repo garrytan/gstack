@@ -23,7 +23,7 @@ import { FUTURE_CLOCK_SKEW_MS } from './review-convergence-types';
 import { carriesEarlierId, ledgerBlockers, namedFingerprints, rank, type MergedLine } from './review-ledger';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity, mapSeverity } from './review-finding-state';
 import { rowGateDisposed } from './review-scope';
-import { checkStageTreeCarry } from './review-stage-carry';
+import { checkStageTreeCarry, type CarryReads } from './review-stage-carry';
 import { traceFinding } from './ruled-notes';
 import { needsNoReader } from './ship-receipt-depth';
 import { spawnSync } from './spawn-sync';
@@ -410,9 +410,12 @@ export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput):
   const known = new Map<string, boolean>();
   const once = (key: string, read: () => boolean): boolean => { const had = known.get(key); if (had !== undefined) return had; const v = read(); known.set(key, v); return v; };
   const ok = (args: string[]) => once(args.join('\0'), () => spawnSync('git', args, { cwd, timeout: 30_000 }).status === 0);
-  const carries = (tree: string) => once(`carry\0${tree}`, () => checkStageTreeCarry({ workdir: cwd, branch: o.branch, base: o.base, head: o.head, env, recordedTree: tree, expectedTree: o.tree, workdirClean: true }).ok);
+  const reads: CarryReads = { git: new Map() };
+  const carries = (tree: string) => once(`carry\0${tree}`, () => checkStageTreeCarry({ workdir: cwd, branch: o.branch, base: o.base, head: o.head, env, recordedTree: tree, expectedTree: o.tree, workdirClean: true }, reads).ok);
+  const trees = new Map<string, string>();
+  const treeOf = (commit: string): string => { const had = trees.get(commit) ?? String(spawnSync('git', ['rev-parse', '--verify', '--quiet', `${commit}^{tree}`], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout ?? '').trim().toLowerCase(); trees.set(commit, had); return had; };
   /** A row whose tree is not its commit's tree is damaged, so its answers prove nothing. */
-  const namesItsTree = (r: Row) => once(`tree\0${text(r.commit_full)}\0${text(r.tree)}`, () => String(spawnSync('git', ['rev-parse', '--verify', '--quiet', `${text(r.commit_full)}^{tree}`], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout ?? '').trim().toLowerCase() === text(r.tree).toLowerCase());
+  const namesItsTree = (r: Row) => treeOf(text(r.commit_full)) === text(r.tree).toLowerCase();
   const isAncestor = (a: string, b: string) => SHA.test(a) && ok(['merge-base', '--is-ancestor', a, b]);
   /** The answer still holds at the commit being shipped: the finding's files are as that review read them, or everything since is what a review carries across. */
   const stillHolds = (x: OpenFinding, r: Row): boolean => {
@@ -427,7 +430,7 @@ export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput):
   /** The code a finding was raised on: the tree its review read, and the newest commit of this branch that holds it. */
   const raisedOn = (x: OpenFinding): { commit: string; tree: string } => {
     if (!treeAt.size) for (const l of String(spawnSync('git', ['log', '-1000', '--format=%H %T', o.head], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout ?? '').split('\n')) { const [c, t] = l.split(' '); if (c && t && !treeAt.has(t)) treeAt.set(t, c); }
-    const own = SHA.test(x.commit) ? String(spawnSync('git', ['rev-parse', '--verify', '--quiet', `${x.commit}^{tree}`], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout ?? '').trim() : '';
+    const own = SHA.test(x.commit) ? treeOf(x.commit) : '';
     const tree = x.tree || own;
     return { commit: tree === own ? x.commit : treeAt.get(tree) ?? x.commit, tree };
   };

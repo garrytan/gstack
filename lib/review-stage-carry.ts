@@ -9,6 +9,7 @@
  */
 import { spawnSync } from './spawn-sync';
 import { baseMovedSince, docsChangeSince, hasDocsClaimSince, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince } from './ship-receipt-depth';
+import { classifyPath } from './review-depth';
 import { DOC_SECRET_LINE } from './review-risk';
 import { readRuledNotes } from './ruled-notes';
 import { BIN_DIR } from './script-invocation';
@@ -39,12 +40,32 @@ function treeRoot(tree: string | null | undefined): string | null {
   return sp > 0 ? trimmed.slice(sp + 1).trim() || null : null;
 }
 
-function resolveBase(workdir: string, base: string): { ref: string; sha: string | null } {
+function resolveBase(read: (args: string[]) => string | null, base: string): { ref: string; sha: string | null } {
   const branch = base.replace(/^origin\//, '');
-  const remoteSha = gitOut(workdir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`]);
+  const remoteSha = read(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`]);
   if (remoteSha) return { ref: `origin/${branch}`, sha: remoteSha };
-  const localSha = gitOut(workdir, ['rev-parse', '--verify', '--quiet', `${branch}^{commit}`]);
+  const localSha = read(['rev-parse', '--verify', '--quiet', `${branch}^{commit}`]);
   return { ref: branch, sha: localSha };
+}
+
+/** What one command read from git, shared by its checks of several earlier reviews against the same head and base. */
+export interface CarryReads { git: Map<string, string | null>; policy?: ReturnType<typeof loadPolicyAt> }
+const STAMPED_FILES = new Set(['VERSION', 'package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'bun.lock']);
+
+/**
+ * The quick no, before the exact comparison: the branch changed a file since `from` that the base did not touch, that is not docs and
+ * that no release stamps, so a review has to read it. Unsure (no merge base, a policy or diff it cannot read) is false.
+ */
+function changedCodeSince(workdir: string, read: (args: string[]) => string | null, policyAtBase: () => ReturnType<typeof loadPolicyAt>, o: { from: string; head: string; mbFrom: string | null; mbHead: string | null }): boolean {
+  if (!o.mbFrom || !o.mbHead) return false;
+  const names = (a: string, b: string) => (a === b ? [] : read(['diff', '--name-only', '--no-renames', '-z', a, b])?.split('\0').filter(Boolean));
+  const changed = names(o.from, o.head), byBase = new Set(names(o.mbFrom, o.mbHead) ?? changed);
+  const code = (changed ?? []).filter(p => !byBase.has(p) && !STAMPED_FILES.has(p.slice(p.lastIndexOf('/') + 1)) && classifyPath(p, workdir) !== 'docs');
+  if (!code.length || changed!.includes('.gstack/version-path') || read(['cat-file', '-e', `${o.head}:.gstack/version-path`]) !== null) return false;
+  const load = policyAtBase();
+  if (isUnavailable(load) || load.errors.length) return false;
+  const { stamp_files, stamp_paths, release_outputs, changelog } = load.policy;
+  return code.some(p => p !== changelog && !matchesAny([...stamp_files, ...stamp_paths, ...release_outputs], p));
 }
 
 const SPECIAL_MODES = new Set(['100755', '120000', '160000']);
@@ -104,7 +125,14 @@ function hasDocSecretAddition(workdir: string, fromCommit: string, toCommit: str
  * Fails closed on any runtime code, test, script, agent Markdown, config, conflict-modified diff,
  * docs claim/secret/numeric edit, spliced hunk without scoped review, dirty tree, or unrelated tree.
  */
-export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryResult {
+export function checkStageTreeCarry(opts: StageTreeCarryInput, reads: CarryReads = { git: new Map() }): StageTreeCarryResult {
+  const read = (args: string[]): string | null => {
+    const key = args.join('\0'), had = reads.git.get(key);
+    if (had !== undefined) return had;
+    const out = gitOut(opts.workdir, args);
+    reads.git.set(key, out);
+    return out;
+  };
   if (!opts.workdirClean) return { ok: false, reason: 'dirty_working_tree' };
   const recordedSha = treeSha(opts.recordedTree);
   const expectedSha = treeSha(opts.expectedTree);
@@ -115,25 +143,28 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   if (recordedSha === expectedSha) return { ok: true, mode: 'exact' };
 
   const headRef = opts.head?.trim() || 'HEAD';
-  const headSha = gitOut(opts.workdir, ['rev-parse', '--verify', '--quiet', `${headRef}^{commit}`]);
+  const headSha = read(['rev-parse', '--verify', '--quiet', `${headRef}^{commit}`]);
   if (!headSha) return { ok: false, reason: 'head_unreadable' };
-  const headTree = gitOut(opts.workdir, ['rev-parse', '--verify', '--quiet', `${headSha}^{tree}`])?.toLowerCase();
+  const headTree = read(['rev-parse', '--verify', '--quiet', `${headSha}^{tree}`])?.toLowerCase();
   if (!headTree || headTree !== expectedSha) return { ok: false, reason: 'head_tree_mismatch' };
 
-  const { ref: baseRef, sha: baseSha } = resolveBase(opts.workdir, opts.base);
+  const { ref: baseRef, sha: baseSha } = resolveBase(read, opts.base);
   if (!baseSha) return { ok: false, reason: 'base_unreadable' };
-  const logOut = gitOut(opts.workdir, ['log', '--first-parent', '--max-count=200', '--format=%H %T', headSha, `^${baseSha}`]);
+  const logOut = read(['log', '--first-parent', '--max-count=200', '--format=%H %T', headSha, `^${baseSha}`]);
   if (!logOut) return { ok: false, reason: 'unrelated_tree' };
   const matchLine = logOut.split('\n').map(l => l.trim().split(' ')).find(([, t]) => t?.toLowerCase() === recordedSha);
   const fromCommit = matchLine?.[0];
   if (!fromCommit) return { ok: false, reason: 'unrelated_tree' };
 
+  const mbFrom = read(['merge-base', baseSha, fromCommit]);
+  const mbHead = read(['merge-base', baseSha, headSha]);
+  const editNotes = readRuledNotes(opts.workdir, opts.env, opts.branch).filter(n => n.finding.startsWith('edit:'));
+  if (!editNotes.length && changedCodeSince(opts.workdir, read, () => (reads.policy ??= loadPolicyAt(opts.workdir, baseSha, baseRef)), { from: fromCommit, head: headSha, mbFrom, mbHead })) return { ok: false, reason: 'non_docs_changed' };
+
   const moved = baseMovedSince(opts.workdir, fromCommit, headSha, opts.base, opts.scoped ?? []);
   if (!moved) return { ok: false, reason: 'base_diff_unreadable' };
   if (moved.uncovered.length > 0) return { ok: false, reason: `spliced_hunks_unreviewed:${moved.uncovered.join(',')}` };
 
-  const mbFrom = gitOut(opts.workdir, ['merge-base', baseSha, fromCommit]);
-  const mbHead = gitOut(opts.workdir, ['merge-base', baseSha, headSha]);
   const hasBaseMove = Boolean(mbFrom && mbHead && mbFrom !== mbHead);
 
   const checkPlainDocsGuards = (ownCommit: string, paths: readonly string[], stamps: readonly string[]): { ok: true } | { ok: false; reason: string; allowRuledFallback: boolean } => {
@@ -162,7 +193,6 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   };
 
   const tryRuledEdits = (): StageTreeCarryResult | null => {
-    const editNotes = readRuledNotes(opts.workdir, opts.env, opts.branch).filter(n => n.finding.startsWith('edit:'));
     if (!editNotes.length) return null;
     let excluded: ReadonlySet<string> | undefined;
     const policyLoad = loadPolicyAt(opts.workdir, baseSha, baseRef);
