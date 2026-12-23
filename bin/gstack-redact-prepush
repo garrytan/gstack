@@ -55,7 +55,7 @@ import { normalizeWithMap, scan, type Finding, type ScanOptions } from "../lib/r
 import { mkdirpSync } from "../lib/fs-utils";
 import { diffHeaderPath, displayPath, gitMangledPath, scannableReadings } from "../lib/pregate/checks/secrets";
 import { resolveStateRoot } from "../lib/state-root";
-import { describeMessages, rewordHelp, scanPushedMessages } from "../lib/commit-message-scan";
+import { describeMessages, pushUrls, scanPushedMessages } from "../lib/commit-message-scan";
 import { evaluateSealed, publishedCommits, renderSealed, sealedErrorReport, type SealedReport } from "../lib/sealed-guard";
 
 const ZERO = /^0+$/;
@@ -657,17 +657,12 @@ function mediumLine(f: Finding, part: AddedFile): string {
   return `  MEDIUM  ${f.id}  ${where}  fix: ${fix}\n`;
 }
 
-/** The remote whose tracking refs say what the destination already has; null for a URL push. */
-function pushRemoteName(): string | null {
-  const target = pushTarget();
-  return target.kind === "remote" ? target.name : target.kind === "unknown" && git(["remote"]).split("\n").includes("origin") ? "origin" : null;
-}
-
 /** Prints what the pushed commit messages hold; true when the push must stop. */
 function messagesBlock(refs: Array<{ localSha: string; remoteSha: string }>): boolean {
   let blocked = false;
+  const urls = process.argv[3] ? [process.argv[3]] : pushUrls(".", "origin");
   for (const { localSha, remoteSha } of refs) {
-    const found = scanPushedMessages(".", { localSha, remoteSha, remoteName: pushRemoteName() });
+    const found = scanPushedMessages(".", { localSha, remoteSha, urls });
     if ("error" in found) {
       process.stderr.write(`\n⛔ gstack-redact-prepush BLOCKED the push — the commit messages could not be scanned (${found.error}).\n`);
       blocked = true;
@@ -675,7 +670,7 @@ function messagesBlock(refs: Array<{ localSha: string; remoteSha: string }>): bo
     }
     if (found.other.length) process.stderr.write(`gstack-redact-prepush: a commit message may hold private data: ${describeMessages(found.other)}. Not blocking. Review before this becomes public.\n`);
     if (!found.secrets.length) continue;
-    process.stderr.write(`\n⛔ gstack-redact-prepush BLOCKED the push — a commit message holds a secret: ${describeMessages(found.secrets)}.\nA pushed message is public: ${rewordHelp(found.secrets, localSha)}, then push again.\n`);
+    process.stderr.write(`\n⛔ gstack-redact-prepush BLOCKED the push — a commit message holds a secret: ${describeMessages(found.secrets)}.\nA pushed message is public: ${found.fix}, then push again.\n`);
     blocked = true;
   }
   if (blocked) process.stderr.write("This is a guardrail: `git push --no-verify` or `GSTACK_REDACT_PREPUSH=skip git push` bypass it.\n");
@@ -685,7 +680,8 @@ function messagesBlock(refs: Array<{ localSha: string; remoteSha: string }>): bo
 /** The sealed-output guard over every commit this push publishes (lib/sealed-guard.ts); null when nothing is pushed. */
 function sealedForPush(refs: Array<{ localSha: string; remoteSha: string }>): SealedReport | null {
   if (!refs.length) return null;
-  const remoteName = pushRemoteName();
+  const target = pushTarget();
+  const remoteName = target.kind === "remote" ? target.name : target.kind === "unknown" && git(["remote"]).split("\n").includes("origin") ? "origin" : null;
   const remoteUrl = process.argv[3] || (remoteName ? git(["remote", "get-url", remoteName]).trim() : "") || null;
   const targets: Array<{ commits: string[]; pushedSha: string }> = [];
   for (const ref of refs) {

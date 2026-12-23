@@ -476,10 +476,26 @@ describe('push (Step 17)', () => {
     const quiet = f.run(RELEASE, ['push', '--branch', branch]);
     expect(quiet.status, quiet.stdout + quiet.stderr).toBe(0);
     expect(quiet.stdout).not.toContain('COMMITS:');
+    expect(f.git('rev-parse', '--abbrev-ref', '@{upstream}').stdout.trim()).toBe(`origin/${branch}`);
     const numbered = add('five.txt', 'Rebuild 5272-5273-5274');
     const warned = f.run(RELEASE, ['push', '--branch', branch]);
     expect(warned.status, warned.stdout + warned.stderr).toBe(0);
     expect(lineOf(warned.stdout, 'COMMITS')).toContain(`may hold private data, and a pushed message is public: ${numbered.slice(0, 12)} line 1 (pii.phone.e164)`);
+  });
+
+  // Value: protects=the push sends exactly the commit whose message was scanned; fails_when=git is given the branch name, so a commit or amend made meanwhile goes out unread;
+  //   why_new=the scan and the push are separate git calls; seam=a commit made by a git shim during ls-remote; no_claim=a tree change before the guards run
+  test.skipIf(process.platform === 'win32')('a commit made while the messages are scanned is not pushed', () => {
+    const f = fx();
+    f.markPrompted();
+    const scanned = f.git('rev-parse', 'HEAD').stdout.trim();
+    const real = Bun.which('git')!;
+    fs.writeFileSync(path.join(f.stubDir, 'git'), `#!/bin/sh\ncase "$*" in *"ls-remote --heads --tags"*) "${real}" commit -q --allow-empty -m "Slipped in" ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const r = f.run(RELEASE, ['push', '--branch', 'feat']);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(f.git('log', '-1', '--format=%s').stdout.trim()).toBe('Slipped in');
+    expect(f.git('ls-remote', '--heads', 'origin', 'refs/heads/feat').stdout.split(/\s/)[0]).toBe(scanned);
+    expect(lineOf(r.stdout, 'PUSH')).toBe(`PUSH: pushed remote=origin ref=feat head=${scanned}`);
   });
 });
 

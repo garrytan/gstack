@@ -113,6 +113,16 @@ describe("pre-push hook gating", () => {
       expect(runHook(`refs/heads/new ${head} refs/heads/new ${ZERO}\n`).code).toBe(1);
     }
     const pushed = git(["rev-parse", "HEAD"]);
+    const [seen, fresh] = ["seen.git", "fresh.git"].map((name) => path.join(stateHome, name));
+    for (const dir of [seen, fresh]) git(["init", "-q", "--bare", dir!]);
+    git(["remote", "add", "origin", seen!]);
+    git(["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    const toUrl = (url: string) => spawnSync("bun", [PREPUSH, "origin", url], { cwd: repo, input: `refs/heads/new ${pushed} refs/heads/new ${ZERO}\n`, encoding: "utf8", env: gitEnv(), timeout: 30_000 });
+    expect(toUrl(seen!).status).toBe(0);
+    git(["remote", "set-url", "origin", fresh!]);
+    const moved = toUrl(fresh!);
+    expect(moved.status).toBe(1);
+    expect(moved.stderr).toContain("run git fetch and try again");
     const next = commit("note.txt", "clean\n", "Rebuild 5272-5273-5274");
     const after = runHook(`refs/heads/main ${next} refs/heads/main ${pushed}\n`);
     expect(after.code, after.stderr).toBe(0);

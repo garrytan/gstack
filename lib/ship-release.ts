@@ -28,7 +28,7 @@ import { readRuledNotes, repoRuledNotes, ruledEditLine, ruledEdits, ruledNoteTex
 import { dispositionedOn, gateDispositionText, readGateDispositions } from './gate-dispositions';
 import { parseReceiptDocs, type ReceiptDocs } from './ship-receipt-docs';
 import { redactFindingSpans, scan } from './redact-engine';
-import { describeMessages, isCredential, rewordHelp, scanPushedMessages } from './commit-message-scan';
+import { describeMessages, isCredential, pushUrls, scanPushedMessages } from './commit-message-scan';
 import { resolveStateRoot } from './state-root';
 import { bumpVersion, cmpVersion, fmtVersion, parseVersion, versionWidth, type Bump } from './version-source';
 import { waitForRun } from './ci-carry';
@@ -786,11 +786,11 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   try { if (!remote.stdout.trim()) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
   catch (e: any) { return refuse(`.gstack/plain-titles.json is invalid (${e.message}): fix it, then rerun push`); }
   if (plain.length) r.add(`BRANCH: warning ${plain.map(f => `"${f.match}"`).join(', ')} not plain words (docs/ship-policy.md#plain-titles); pushing it as named`);
-  const messages = scanPushedMessages(cwd, { localSha: local, remoteSha: remote.stdout.split(/\s/)[0] || null, remoteName: 'origin' });
+  const messages = scanPushedMessages(cwd, { localSha: local, urls: pushUrls(cwd, 'origin') });
   if ('error' in messages) return refuse(`the commit messages could not be scanned for secrets (${messages.error}): repair it, then rerun push`);
-  if (messages.secrets.length) return refuse(`a commit message holds a secret, and a pushed message is public: ${describeMessages(messages.secrets)}; ${rewordHelp(messages.secrets, local)}, then rerun push`);
+  if (messages.secrets.length) return refuse(`a commit message holds a secret, and a pushed message is public: ${describeMessages(messages.secrets)}; ${messages.fix}, then rerun push`);
   if (messages.other.length) r.add(`COMMITS: warning a message may hold private data, and a pushed message is public: ${describeMessages(messages.other)}`);
-  const p = git(cwd, ['push', '-u', 'origin', branch], 600_000);
+  const p = git(cwd, ['push', 'origin', `${local}:refs/heads/${branch}`], 600_000);
   if (p.status !== 0) {
     if (/^remote: error: GH007:|\[remote rejected\][^\n]*\(push declined due to email privacy restrictions\)/m.test(p.stderr)) return refuse(`GitHub refused the push (GH007): a commit carries the private email address your account blocks from command-line pushes. Set git config user.email to your GitHub noreply address (github.com/settings/emails), rewrite every commit that carries the private one (git rebase origin/${flag('--base') ?? '<base>'} --exec 'git commit --amend --reset-author --no-edit'), repeat Step 16, then push; a fetch and merge will not fix it`, 'PUSH_REJECTED');
     if (/^ ! \[rejected\][^\n]*\((?:non-fast-forward|fetch first)\)$/m.test(p.stderr)) return refuse('non-fast-forward: fetch and merge the remote under Step 3\'s conflict rules, run Steps 5-16, then push again; never force-push', 'PUSH_REJECTED');
@@ -799,6 +799,8 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
     if (declined) return refuse(`the remote refused the push (${quoted ? quoted.slice(0, 240) : 'its reason is withheld: the secret scanner could not redact it'}): change what it names, repeat Step 16, then push; a fetch and merge will not fix it; never force-push or bypass a guard`, 'PUSH_REJECTED');
     return refuse(`push failed (${firstLine(p.stderr)}): repair the auth, hook or network cause, repeat Step 16, then push; never bypass a guard`, 'PUSH_GIT_FAILED');
   }
+  git(cwd, ['config', `branch.${branch}.remote`, 'origin']);
+  git(cwd, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`]);
   r.next('Step 18');
   return `PUSH: pushed remote=origin ref=${branch} head=${local}`;
 }
