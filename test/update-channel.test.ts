@@ -503,6 +503,31 @@ describe.skipIf(process.platform === 'win32')('an install moves to stable only w
     expect(w.head()).toBe(w.shas.A);
   });
 
+  // Value: protects=a tag listing that breaks off or fails: gstack-upgrade reports a failed fetch, and the notice names neither main nor an unread stable
+  //   commit; fails_when=a partial listing reads as "not a release", or the check falls back to main or to the raw stable/VERSION; why_new=branch and tags
+  //   come in one listing whose exit status was dropped; seam=a git shim that breaks off that listing; no_claim=-
+  test('a release listing that breaks off is a failed read, never "not a release" and never main', () => {
+    const w = world();
+    const shim = path.join(w.base, 'shim'), raw = path.join(w.base, 'raw');
+    const realGit = execFileSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', timeout: 10_000, env: ENV }).trim();
+    write(path.join(shim, 'git'), '#!/usr/bin/env bash\ncase " $* " in *" ls-remote "*refs/tags/*) "' + realGit + '" "$@" | grep -v refs/tags/; exit 124 ;; esac\nexec "' + realGit + '" "$@"\n', 0o755);
+    const PATH = shim + ':' + process.env.PATH;
+    const up = spawnSync('bash', [path.join(w.install, 'bin', 'gstack-upgrade'), '--check'], { cwd: w.base, encoding: 'utf8', env: { ...w.env, GSTACK_DIR: w.install, PATH }, timeout: 60_000 });
+    expect(up.status, up.stdout + up.stderr).toBe(3);
+    expect(up.stderr).toContain('UPGRADE_FETCH_FAILED');
+    expect(up.stderr).not.toContain('not a release');
+
+    write(path.join(raw, 'stable', 'VERSION'), '1.0.99\n');
+    write(path.join(raw, 'main', 'VERSION'), '1.0.2\n');
+    write(path.join(raw, w.shas.C!, 'VERSION'), '1.0.2\n');
+    const env = { ...w.env, GSTACK_UPDATE_CHANNEL: 'stable', GSTACK_REMOTE_REPO: w.origin, GSTACK_REMOTE_RAW_BASE: 'file://' + raw, PATH } as Record<string, string | undefined>;
+    delete env.GSTACK_REMOTE_URL;
+    const run = (...args: string[]) => spawnSync('bash', [path.join(ROOT, 'bin', 'gstack-update-check'), ...args], { encoding: 'utf8', timeout: 30_000, env: env as NodeJS.ProcessEnv }).stdout.trim();
+    expect(run()).toBe('');
+    expect(fs.readFileSync(path.join(w.state, 'last-update-check'), 'utf8')).toStartWith('CHECK_FAILED 1.0.0 ');
+    expect(run('--force')).toStartWith('CHECK_FAILED could not read the releases from ');
+  });
+
   test('the /gstack-upgrade fence stops at STAYED before setup, untagged or offline', () => {
     const fence = [...fs.readFileSync(path.join(ROOT, 'gstack-upgrade', 'SKILL.md.tmpl'), 'utf8').matchAll(/```bash\n([\s\S]*?)```/g)].map(m => m[1]!).find(f => f.includes('bash bin/gstack-ff-update . "$UPSTREAM_REF"'))!.replace(/\{\{SETUP_COMMAND\}\}/g, './setup');
     for (const offline of [false, true]) {

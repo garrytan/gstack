@@ -481,13 +481,18 @@ if [ -z "${GSTACK_REMOTE_URL:-}" ]; then
   }
   _LSR_TAGS=""
   if [ "$CHANNEL" = stable ]; then
-    . "$GSTACK_DIR/bin/gstack-update-channel.sh" 2>/dev/null || gstack_release_tagged() { return 0; }
-    _LSR_TAGS="$(_ls_remote_branch stable "${GSTACK_RELEASE_TAGS:-}")" || _LSR_TAGS=""
+    # Without origin's tags nothing says which commit is a release, so the
+    # status is unknown: stable never falls back to main or to the raw file.
+    if ! . "$GSTACK_DIR/bin/gstack-update-channel.sh" 2>/dev/null || ! _LSR_TAGS="$(_ls_remote_branch stable "$GSTACK_RELEASE_TAGS")"; then
+      _write_cache "CHECK_FAILED $LOCAL $(_display_url "$REMOTE_REPO")"
+      [ "$FORCE" = "1" ] && echo "CHECK_FAILED could not read the releases from $(_display_url "$REMOTE_REPO") — update status UNKNOWN, not up-to-date"
+      exit 0
+    fi
     _LSR_LINE="$(printf '%s\n' "$_LSR_TAGS" | awk '$2 == "refs/heads/stable"')"
   else
     _LSR_LINE="$(_ls_remote_branch "$CHANNEL")" || _LSR_LINE=""
   fi
-  if [ "$CHANNEL" = stable ] && [ -z "$_LSR_LINE" ] && _ls_remote_branch stable >/dev/null 2>&1; then
+  if [ "$CHANNEL" = stable ] && [ -z "$_LSR_LINE" ]; then
     # Before the first release origin has no stable (ls-remote answered, empty):
     # this check follows main, as bin/gstack-session-update (CHANNEL_FALLBACK)
     # and bin/gstack-upgrade do. The cache identity keeps #stable, so the
@@ -526,7 +531,7 @@ if [ -z "${GSTACK_REMOTE_URL:-}" ]; then
   fi
 fi
 
-# Fallback: branch-pinned URL when ls-remote is unavailable (no git, no
+# Fallback: branch-pinned URL when main's ls-remote is unavailable (no git, no
 # network, mirror without refs/heads/main) or when GSTACK_REMOTE_URL was
 # explicitly overridden.
 if [ -z "$REMOTE" ]; then

@@ -567,6 +567,9 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
     const low = below.run(['--for', 'autoplan']);
     expect(low.status).toBe(1);
     expect(low.last).toBe(`gstack: fail revision — installed 1.0.0 is below the supported minimum 1.0.1 (the newest commit on the stable branch (${below.c.slice(0, 9)}) has no release tag, so it is not a release and gstack stays where it is); fix: bash ${BOOT} --for autoplan once the release is out (or GSTACK_UPDATE_CHANNEL=main bash ${BOOT} --for autoplan) (REVISION_BELOW_MINIMUM)`);
+    const off = below.run(['--for', 'autoplan'], { GSTACK_CAPY_AUTO_UPGRADE: '0' });
+    expect(off.last).toContain('is not a release and gstack stays where it is');
+    expect(off.last).not.toContain('merge --ff-only');
     expect(below.git(['rev-parse', 'HEAD'])).toBe(below.a);
 
     const fresh = fixture({ cloneAt: 'B', stable: 'B', tagged: false });
@@ -575,6 +578,7 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
     expect(clone.status, clone.stdout + clone.stderr).toBe(0);
     expect(clone.stdout).toContain(`the newest commit on the stable branch (${fresh.b.slice(0, 9)}) has no release tag, so it is not a release; following main`);
     expect(fresh.git(['rev-parse', 'HEAD'])).toBe(fresh.c);
+    expect(fs.readFileSync(path.join(fresh.root, '.git', 'shallow'), 'utf8')).toBe(fresh.c + '\n');
 
     const shim = path.join(fresh.host.base, 'shim');
     const realGit = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', env: fresh.host.env, timeout: 10_000 }).stdout.trim();
@@ -589,6 +593,33 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
     const released = f.run(['--for', 'autoplan']);
     expect(released.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
+  }, 60_000);
+
+  // Value: protects=a Capy checkout whose origin answers without its tags, or whose stable stops being a release mid-run: nothing is announced and a pinned
+  //   branch stays checked out; fails_when=an unread tag list counts as a release, or the pin is only put back when gstack-upgrade fails; why_new=since the
+  //   release check gstack-upgrade can stay put and still succeed; seam=a git shim on `ls-remote --tags`; no_claim=-
+  test('unread release tags announce no update, and a pinned branch is put back when there is no release to move to', () => {
+    const f = fixture({ cloneAt: 'B', stable: 'C', tagged: false, nextAgeHours: 72 });
+    const shim = path.join(f.host.base, 'shim');
+    const realGit = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', env: f.host.env, timeout: 10_000 }).stdout.trim();
+    const onTags = (answer: string) => write(path.join(shim, 'git'), `#!/usr/bin/env bash\ncase " $* " in *" ls-remote --tags "*) ${answer} ;; esac\nexec "${realGit}" "$@"\n`, 0o755);
+    const PATH = `${shim}:${f.host.env.PATH}`;
+    f.git(['checkout', '-q', '-b', 'my-pin']);
+
+    onTags('exit 128');
+    for (const args of [['--check', '--for', 'autoplan'], ['--for', 'autoplan']]) {
+      const r = f.run(args, { PATH });
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toContain("gstack stays on 1.0.1 because origin's release tags could not be read");
+      expect(r.stdout).not.toMatch(/behind|stale=|remote=|not a release/);
+    }
+    expect(f.git(['symbolic-ref', '--short', 'HEAD'])).toBe('my-pin');
+
+    onTags(`printf '%s\\trefs/tags/v1.0.2\\n' ${f.c}; exit 0`);
+    const gone = f.run(['--for', 'autoplan'], { PATH });
+    expect(gone.stdout).toContain('SELF_UPGRADE: pin kept (there was no release to move to, so HEAD is back at my-pin)');
+    expect(f.git(['symbolic-ref', '--short', 'HEAD'])).toBe('my-pin');
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
   }, 60_000);
 
   // Value: protects=a Capy checkout from before the release check, whose own session and gstack-upgrade would take an untagged commit: the wrapper hands it none;

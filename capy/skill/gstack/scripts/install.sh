@@ -206,7 +206,7 @@ if [ ! -f "$root/setup" ]; then
       git_dir=$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)
       if [ -n "$git_dir" ]; then
         rm -f "$git_dir/FETCH_HEAD" 2>/dev/null || true
-        if [ -n "$stable_below_min" ] && [ -n "$target_sha" ]; then
+        if [ -n "$target_sha" ]; then
           prune_shallow_tags "$root" "$target_sha"
           [ -f "$git_dir/shallow" ] && printf '%s\n' "$target_sha" > "$git_dir/shallow"
           git -C "$root" gc --prune=now --quiet 2>/dev/null || true
@@ -221,7 +221,7 @@ else
   # origin/stable fails transiently, then fetch origin/stable separately.
   # Read capy/support.env and VERSION directly from immutable commit SHAs so
   # concurrent --check/install runs never race on FETCH_HEAD.
-  ls_out=$(bounded git -C "$root" ls-remote --symref origin HEAD refs/heads/stable "$GSTACK_RELEASE_TAGS" 2>/dev/null)
+  ls_out=$(bounded git -C "$root" ls-remote --symref origin HEAD refs/heads/stable "$GSTACK_RELEASE_TAGS" 2>/dev/null) || ls_out=""
   default=$(printf '%s\n' "$ls_out" | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p' | head -1)
   default_sha=$(printf '%s\n' "$ls_out" | awk '$2 == "HEAD" { print $1; exit }')
   has_stable=$(printf '%s\n' "$ls_out" | awk '$2 == "refs/heads/stable" { print $1; exit }')
@@ -261,7 +261,7 @@ else
   if [ "$skill" = none ]; then
     # Nothing from the checkout runs: the trailer is honest for any revision.
     note="checkout ${installed:-unknown} at $root, not certified"
-    [ -n "$remote_version" ] && below "${installed:-0}" "$remote_version" && note="$note; latest: $remote_version"
+    [ -n "$remote_version" ] && [ -z "$unreleased" ] && below "${installed:-0}" "$remote_version" && note="$note; latest: $remote_version"
     echo "gstack: ok not-needed for=none ($note; before the first workflow run: bash $self --for <skill>)"
     exit 0
   fi
@@ -273,8 +273,8 @@ else
     elif [ -z "$branch" ]; then cause="pinned: HEAD is detached at $(git -C "$root" rev-parse --short HEAD)"; fix="git -C $root checkout $default && $fix_cmd"
     elif [ "$branch" != "$default" ]; then cause="pinned: on branch $branch, not $default"; fix="git -C $root checkout $default && $fix_cmd"
     elif [ -n "$dirty" ]; then cause="tracked files changed: $dirty"; fix="git -C $root status --short shows them; commit or move those changes, then $fix_cmd"
-    elif [ "${GSTACK_CAPY_AUTO_UPGRADE:-1}" = 0 ]; then cause="auto-upgrade disabled"; fix="unset GSTACK_CAPY_AUTO_UPGRADE, then $fix_cmd (or git -C $root merge --ff-only ${target_sha:-FETCH_HEAD} and $root/bin/gstack-capy-install)"
     elif [ -n "$unreleased" ]; then cause="the newest commit on the stable branch ($(printf '%s' "$target_sha" | cut -c1-9)) has no release tag, so it is not a release and gstack stays where it is"; fix="$fix_cmd once the release is out (or GSTACK_UPDATE_CHANNEL=main $fix_cmd)"
+    elif [ "${GSTACK_CAPY_AUTO_UPGRADE:-1}" = 0 ]; then cause="auto-upgrade disabled"; fix="unset GSTACK_CAPY_AUTO_UPGRADE, then $fix_cmd (or git -C $root merge --ff-only ${target_sha:-FETCH_HEAD} and $root/bin/gstack-capy-install)"
     elif [ -z "$target_sha" ]; then cause="fetching origin/stable failed"; fix="check network access to origin, then $fix_cmd (or GSTACK_UPDATE_CHANNEL=main $fix_cmd)"
     elif ! git -C "$root" merge-base --is-ancestor HEAD "$target_sha" 2>/dev/null \
          && ! { git -C "$root" fetch --quiet --unshallow origin "${target_branch:-$default}" 2>/dev/null; git -C "$root" merge-base --is-ancestor HEAD "$target_sha" 2>/dev/null; }; then
