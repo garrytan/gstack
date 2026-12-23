@@ -20,7 +20,7 @@
 #
 # Rows: install root, rescue refs, state root, bun, hooks, windows bash (on
 # Windows only), codex, codex hooks (when hooks.json holds gstack's), codex probe, artifacts sync, browse bundle, binaries,
-# claude code, session journal, guard log, CLAUDE.md, spotlight (on macOS only). Each row is
+# claude code, session journal, CLAUDE.md, spotlight (on macOS only). Each row is
 # `ok`, `warn`, `not configured` or `fail`; a row that is not ok carries a fix
 # line, and every gstack helper in a fix line is an absolute path under this
 # install root. Exit 1 when any row is `fail`, 2 on a usage error, else 0.
@@ -550,32 +550,6 @@ check_journal() {
   row ok "session journal" "largest of $count: $(awk -v b="$largest" 'BEGIN { if (b >= 1048576) printf "%.1f MiB", b / 1048576; else if (b >= 1024) printf "%.1f KiB", b / 1024; else printf "%d B", b }')"
 }
 
-check_guard_log() {
-  local log="$STATE_ROOT/analytics/autoplan-guard.jsonl" summary
-  if [ ! -f "$log" ]; then
-    row ok "guard log" "no guard decisions logged"
-    return
-  fi
-  summary=$(awk '
-    !/^\{/ || !match($0, /"schema"[[:space:]]*:[[:space:]]*1[,}[:space:]]/) { next }
-    match($0, /"decision"[[:space:]]*:[[:space:]]*"(allow|deny)"/) {
-      n++; if (substr($0, RSTART, RLENGTH) ~ /deny/) d++
-    }
-    match($0, /"reason_code"[[:space:]]*:[[:space:]]*"[a-z0-9_]+"/) {
-      c = substr($0, RSTART, RLENGTH); sub(/^[^:]*:[[:space:]]*"/, "", c); sub(/"$/, "", c)
-      codes[k++ % 5] = c
-    }
-    END {
-      out = (n + 0) " decisions (" (d + 0) " denied)"
-      if (k > 0) {
-        out = out "; last codes:"; sep = " "
-        for (i = (k > 5 ? k - 5 : 0); i < k; i++) { out = out sep codes[i % 5]; sep = ", " }
-      }
-      print out
-    }' "$log" 2>/dev/null)
-  row ok "guard log" "${summary:-0 decisions (0 denied)}"
-}
-
 # check_rescue_refs — the refs/gstack/rescue/* commits bin/gstack-ff-update
 # leaves when local edits conflicted with an update, newest first, each with
 # its date and the inspect and delete commands its banner prints. No row for
@@ -810,7 +784,6 @@ check_browse
 check_binaries
 check_claude
 check_journal
-check_guard_log
 check_claude_md
 [ "$DARWIN" -eq 1 ] && check_spotlight
 echo "$N_OK ok, $N_WARN warn, $N_NC not configured, $N_FAIL fail"

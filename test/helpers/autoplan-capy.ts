@@ -4,8 +4,8 @@
  * launched with the GSTACK_LAUNCH PATH (verified Bun 1.4.2 first), no codex,
  * an ephemeral home, GSTACK_CAPY=1 and an install verdict for this checkout.
  * A first `next` that names no kind gets `--full`, so tests of the full run keep
- * their phases and voices on Capy; `leanDefault` leaves it off to test the R65
- * lean default itself (test/autoplan-lean.test.ts). Every spawn carries a timeout.
+ * their phases and voices on Capy; `leanDefault` leaves it off to test the
+ * default run itself (test/autoplan-direct.test.ts). Every spawn carries a timeout.
  */
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import * as fs from 'node:fs';

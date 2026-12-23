@@ -7,20 +7,29 @@
  * GST-468: each model also runs as `<model>#no-gstack` (no skill folder, no
  * routing line), every key is the arm identity, the candidate's view names a
  * project rather than the instrument or arm, the summary reads one campaign,
- * and the rendered results.md passes `results --check` against PREREG.md.
+ * and the rendered results.md passes `results --check` against a counted plan.
+ * New runs follow PANEL_PLAN on the newest models; PREREG.md stays frozen.
  */
 import { describe, test, expect } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  PANEL_ARMS, PANEL_TASKS, PANEL_TRIALS, PANEL_MIN_COMPLETED, PANEL_PREREG, PANEL_SPEND_CAP_USD,
-  setupCell, applyReference, runCheck, armEnv, cellCostUsd, cellKeys, classifyCell, summarize, suggestionLine, renderResults, wilson, usageFromTranscript,
+  PANEL_ARMS, PANEL_TASKS, PANEL_TRIALS, PANEL_MIN_COMPLETED, PANEL_FIXTURES, PANEL_PLAN, PANEL_PUBLISHES, PANEL_SERIES, PANEL_SPEND_CAP_USD,
+  setupCell, applyReference, runCheck, armEnv, cellCostUsd, cellKeys, classifyCell, summarize, suggestionLine, campaignSuggestion, renderResults, wilson, usageFromTranscript,
   type CellUsage, type PanelCampaign, type PanelRow, type PanelArmId,
 } from './helpers/model-panel-harness';
 import { buildBehavioralSkill, run, SKILL_NAME } from './helpers/arm-benchmark-harness';
 import { armIdentities, checkPrereg } from '../lib/eval-plan';
 import { checkResults } from '../lib/eval-plan-report';
+import { evalFrontier } from '../lib/eval-frontier';
+import { hasPricing } from '../lib/pricing';
+import { createHash } from 'crypto';
 
+const OPUS = evalFrontier('anthropic/opus');
+const SONNET = evalFrontier('anthropic/sonnet');
+const PREREG = path.join(PANEL_FIXTURES, 'PREREG.md');
+/** The frozen plan's text with the current models, to check today's results.md against a counted plan's rules. */
+const countedPlan = fs.readFileSync(PREREG, 'utf-8').replaceAll('claude-opus-5-5', OPUS).replaceAll('claude-sonnet-5-5', SONNET);
 const arm = (id: PanelArmId) => PANEL_ARMS.find((a) => a.id === id)!;
 const usage = (over: Partial<CellUsage> = {}): CellUsage => ({ input: 1000, cached: 0, cacheWrite: 0, output: 100, modelsBilled: [], isError: false, apiErrorStatus: null, turns: 3, ...over });
 const CAMPAIGN: PanelCampaign = { runId: 'campaign-1', preregSha: 'a'.repeat(64) };
@@ -57,15 +66,15 @@ describe('model panel selftest (free, no API)', () => {
     });
   }
 
-  test('the panel is the preregistered shape: 5 tasks, 8 arms (4 models, each with and without the skill), 3 trials', () => {
+  test('the panel keeps the preregistered shape on the newest models: 5 tasks, 8 arms (4 models, each with and without the skill), 3 trials', () => {
     expect(PANEL_TASKS.map((t) => t.id)).toEqual(['model-panel-bugfix', 'model-panel-crud', 'model-panel-review', 'model-panel-changelog', 'model-panel-investigate']);
     expect(PANEL_ARMS.map((a) => a.identity)).toEqual([
-      'claude-opus-5-5', 'claude-opus-5-5#no-gstack',
-      'claude-sonnet-5-5', 'claude-sonnet-5-5#no-gstack',
+      OPUS, OPUS + '#no-gstack',
+      SONNET, SONNET + '#no-gstack',
       'particle-ai/particle-1', 'particle-ai/particle-1#no-gstack',
       'deepseek/deepseek-v4.1-flash-1017', 'deepseek/deepseek-v4.1-flash-1017#no-gstack',
     ]);
-    expect(PANEL_ARMS.filter((a) => a.loadout === 'skill').map((a) => a.model)).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5', 'particle-ai/particle-1', 'deepseek/deepseek-v4.1-flash-1017']);
+    expect(PANEL_ARMS.filter((a) => a.loadout === 'skill').map((a) => a.model)).toEqual([OPUS, SONNET, 'particle-ai/particle-1', 'deepseek/deepseek-v4.1-flash-1017']);
     expect(PANEL_TRIALS).toBe(3);
     expect(PANEL_SPEND_CAP_USD).toBe(15);
   });
@@ -83,8 +92,31 @@ describe('model panel selftest (free, no API)', () => {
     }
   });
 
-  test('PREREG.md passes prereg --check and its Arms are exactly the panel identities', () => {
-    const text = fs.readFileSync(PANEL_PREREG, 'utf-8');
+  test('PANEL_PLAN is a quick look at the spend cap whose Arms are the panel identities, so the campaign publishes no line', () => {
+    const text = fs.readFileSync(PANEL_PLAN, 'utf-8');
+    expect(checkPrereg(text)).toMatchObject({ ok: true, quick: { cap: PANEL_SPEND_CAP_USD, errors: [] } });
+    expect(armIdentities(text), 'a newer model needs a new plan file and series').toEqual(PANEL_ARMS.map((a) => a.identity));
+    expect(text).toContain('(series ' + PANEL_SERIES + ')');
+    expect(PANEL_PUBLISHES).toBe(false);
+    const s = summarize(rows({ opus: [14, 1, 0], sonnet: [13, 2, 0], particle: [12, 3, 0], deepseek: [11, 4, 0] }), CAMPAIGN);
+    expect(suggestionLine(s, '2026-12-22').line).not.toBeNull();
+    expect(campaignSuggestion(s, '2026-12-22')).toEqual({ line: null, reason: 'quick look: publishes no number' });
+    expect(checkResults(text, renderResults(s, { ...CAMPAIGN, measuredOn: '2026-12-22' })).ok).toBe(false);
+  });
+
+  test('every arm is priced, so no paid cell can finish without a cost', () => {
+    for (const a of PANEL_ARMS) expect(hasPricing(a.model), a.model + ' has no price row').toBe(true);
+  });
+
+  test('the frozen PREREG.md is unchanged and still passes prereg --check', () => {
+    const text = fs.readFileSync(PREREG, 'utf-8').replaceAll('\r\n', '\n');
+    expect(createHash('sha256').update(text).digest('hex')).toBe('f1a296115e6005e8c10cb75c0d345b59fa142559abf31a5ac2527f97daf1fae4');
+    expect(checkPrereg(text).ok).toBe(true);
+    expect(armIdentities(text).slice(0, 4)).toEqual(['claude-opus-5-5', 'claude-opus-5-5#no-gstack', 'claude-sonnet-5-5', 'claude-sonnet-5-5#no-gstack']);
+  });
+
+  test('the counted plan passes prereg --check and its Arms are exactly the panel identities', () => {
+    const text = countedPlan;
     const r = checkPrereg(text);
     expect(r.ok).toBe(true);
     expect(r.comparison.stack).toBe('loaded');
@@ -98,7 +130,7 @@ describe('model panel selftest (free, no API)', () => {
     expect(new Set(keys.map((k) => k.attempt)).size).toBe(keys.length);
     expect(new Set(keys.map((k) => k.testName)).size).toBe(keys.length);
     const k = cellKeys(PANEL_TASKS[0]!, PANEL_ARMS[1]!, 2, CAMPAIGN.runId);
-    expect(k.attempt).toBe('model-panel-bugfix:claude-opus-5-5#no-gstack:2:campaign-1');
+    expect(k.attempt).toBe('model-panel-bugfix:' + OPUS + '#no-gstack:2:campaign-1');
   });
 
   const skillTree = (task: (typeof PANEL_TASKS)[number]): Record<string, string> => {
@@ -211,8 +243,9 @@ describe('model panel selftest (free, no API)', () => {
     const s = suggestionLine(summarize(rows({ opus: [14, 1, 0], sonnet: [13, 2, 0], particle: [12, 3, 0], deepseek: [11, 4, 0] }), CAMPAIGN), '2026-10-30');
     expect(s.reason).toBe('ok');
     expect(s.line).toContain('particle-1 passed 12/15');
-    expect(s.line).toContain('Sonnet 5.5 13/15');
-    expect(s.line).toContain('no measured difference from Sonnet 5.5 on this panel');
+    expect(arm('sonnet').label).toBe('Sonnet 5.6');
+    expect(s.line).toContain('Sonnet 5.6 13/15');
+    expect(s.line).toContain('no measured difference from Sonnet 5.6 on this panel');
     expect(s.line).toContain('the cheapest of the four models measured');
     expect(s.line).not.toMatch(/comparable|better/i);
   });
@@ -221,7 +254,7 @@ describe('model panel selftest (free, no API)', () => {
     const floor = suggestionLine(summarize(rows({ opus: [15, 0, 0], sonnet: [15, 0, 0], particle: [6, 9, 0], deepseek: [5, 10, 0] }), CAMPAIGN), '2026-10-30');
     expect(floor.line).toBeNull();
     expect(floor.reason).toContain('below the usefulness floor');
-    expect(floor.reason).toContain('below Sonnet 5.5 on this panel');
+    expect(floor.reason).toContain('below Sonnet 5.6 on this panel');
     const thin = suggestionLine(summarize(rows({ opus: [15, 0, 0], sonnet: [15, 0, 0], particle: [8, 2, PANEL_TRIALS * 5 - 10], deepseek: [15, 0, 0] }), CAMPAIGN), '2026-10-30');
     expect(thin.line).toBeNull();
     expect(thin.reason).toStartWith('INCOMPLETE');
@@ -230,7 +263,7 @@ describe('model panel selftest (free, no API)', () => {
 
   test('wording rule reads only the skill arms: 8-arm rows with cheaper no-gstack arms give the 4-arm line byte for byte', () => {
     const four = { opus: [14, 1, 0], sonnet: [13, 2, 0], particle: [12, 3, 0], deepseek: [11, 4, 0] } as Record<string, [number, number, number]>;
-    const plain = { 'claude-opus-5-5#no-gstack': [15, 0, 0], 'claude-sonnet-5-5#no-gstack': [2, 1, 0], 'particle-ai/particle-1#no-gstack': [1, 1, 13], 'deepseek/deepseek-v4.1-flash-1017#no-gstack': [15, 0, 0] } as Record<string, [number, number, number]>;
+    const plain = { [OPUS + '#no-gstack']: [15, 0, 0], [SONNET + '#no-gstack']: [2, 1, 0], 'particle-ai/particle-1#no-gstack': [1, 1, 13], 'deepseek/deepseek-v4.1-flash-1017#no-gstack': [15, 0, 0] } as Record<string, [number, number, number]>;
     const base = suggestionLine(summarize(rows(four), CAMPAIGN), '2026-10-30');
     const eight = suggestionLine(summarize(rows({ ...four, ...plain }), CAMPAIGN), '2026-10-30');
     expect(base.reason).toBe('ok');
@@ -239,26 +272,26 @@ describe('model panel selftest (free, no API)', () => {
   });
 
   test('summarize reads only the current campaign and refuses a duplicate cell', () => {
-    const current = rows({ opus: [2, 1, 0], 'claude-opus-5-5#no-gstack': [1, 2, 0] });
+    const current = rows({ opus: [2, 1, 0], [OPUS + '#no-gstack']: [1, 2, 0] });
     const otherRun = rows({ opus: [0, 9, 0] }, { runId: 'campaign-0', preregSha: CAMPAIGN.preregSha });
     const otherPrereg = rows({ opus: [9, 0, 0] }, { runId: CAMPAIGN.runId, preregSha: 'b'.repeat(64) });
     const legacy = rows({ opus: [5, 0, 0] }).map(({ runId: _r, preregSha: _p, ...r }) => ({ ...r, arm: 'opus' }) as unknown as PanelRow);
     const s = summarize([...otherRun, ...current, ...otherPrereg, ...legacy], CAMPAIGN);
-    expect(s.find((x) => x.arm === 'claude-opus-5-5')).toMatchObject({ passes: 2, completed: 3, cells: 3 });
-    expect(s.find((x) => x.arm === 'claude-opus-5-5#no-gstack')).toMatchObject({ passes: 1, completed: 3, cells: 3 });
+    expect(s.find((x) => x.arm === OPUS)).toMatchObject({ passes: 2, completed: 3, cells: 3 });
+    expect(s.find((x) => x.arm === OPUS + '#no-gstack')).toMatchObject({ passes: 1, completed: 3, cells: 3 });
     expect(s.map((x) => x.arm)).toEqual(PANEL_ARMS.map((a) => a.identity));
     expect(() => summarize([...current, current[0]!], CAMPAIGN)).toThrow('duplicate cell');
   });
 
-  test('renderResults: one row per identity, and results.md passes results --check against PREREG.md', () => {
-    const prereg = fs.readFileSync(PANEL_PREREG, 'utf-8');
+  test('renderResults: one row per identity, and results.md passes results --check against the counted plan', () => {
+    const prereg = countedPlan;
     const all = rows(Object.fromEntries(PANEL_ARMS.map((a) => [a.identity, [12, 2, 1]])));
     const md = renderResults(summarize(all, CAMPAIGN), { ...CAMPAIGN, measuredOn: '2026-10-31' });
     expect(md).toContain('campaign-1');
-    expect(md).toContain('| `claude-opus-5-5#no-gstack` | no-gstack | 12/14 | ');
+    expect(md).toContain('| `' + OPUS + '#no-gstack` | no-gstack | 12/14 | ');
     const thin = renderResults(summarize(rows({ opus: [2, 1, 0] }), CAMPAIGN), { ...CAMPAIGN, measuredOn: '2026-10-31' });
-    expect(thin).toContain('| `claude-opus-5-5` | skill | 2/3 INCOMPLETE | ');
-    expect(thin).toContain('| `claude-opus-5-5#no-gstack` | — | — |');
+    expect(thin).toContain('| `' + OPUS + '` | skill | 2/3 INCOMPLETE | ');
+    expect(thin).toContain('| `' + OPUS + '#no-gstack` | — | — |');
     for (const a of PANEL_ARMS) expect(md).toContain('| `' + a.identity + '` |');
     const r = checkResults(prereg, md);
     expect(r).toMatchObject({ ok: true, missing: [] });

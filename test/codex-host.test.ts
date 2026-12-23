@@ -134,7 +134,7 @@ describe('per-case host metadata', () => {
     expect(counts.both).toBe(49);
     expect(counts.rework).toBe(26);
     expect(counts['host-neutral']).toBe(1);
-    expect(['pty', 'sdk', 'subagents', 'skill-tool', 'hermetic', 'self-host'].reduce((sum, reason) => sum + (counts[reason] ?? 0), 0)).toBe(27);
+    expect(['pty', 'sdk', 'subagents', 'skill-tool', 'hermetic', 'self-host'].reduce((sum, reason) => sum + (counts[reason] ?? 0), 0)).toBe(26);
   });
 });
 

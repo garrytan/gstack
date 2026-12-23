@@ -201,7 +201,6 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
     ] as const) {
       const n = flat(text);
       expect(n, label).toContain('Treat recurring defects as an engineering lead');
-      expect(n, label).toContain('separate whether this version can ship from whether the goal is worth pursuing');
       expect(n, label).toContain('explicit user hold');
     }
 
@@ -228,29 +227,28 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
     ] as const) {
       const n = flat(text);
       expect(n, label).not.toContain('Stop without asking approval if the pilot missed a bar');
-      expect(n, label).toContain('Stop the current run without asking full-run approval on a missed pilot bar, `status=budget_exhausted`, `worst_case_overrun > 0`, or `verdict=exceeds`');
+      expect(n, label).toContain('Stop at a missed bar, `status=budget_exhausted`, `worst_case_overrun > 0`, or `verdict=exceeds`');
       expect(n, label).toContain('pilot release --out <outdir> --attempt <attempt-id>');
       expect(n, label).toContain('never abandon the goal blindly and never lower a bar to manufacture a pass');
       expect(n, label).toContain('keep the failed pilot record and artifacts intact');
-      expect(n, label).toContain('never launch another priced pilot in the same run or unattended without owner approval');
+      expect(n, label).toContain('Never launch another priced pilot in the same run or unattended without owner approval');
       expect(n, label).toContain('remaining budget reduced by prior pilot `worst_case` spend');
       expect(n, label).toContain('treat it as an engineering lead');
     }
 
     const reviewPolicy = flat(read('docs/review-policy.md'));
     expect(reviewPolicy).not.toContain('Two rounds is the hard cap:');
-    expect(reviewPolicy).toContain('Two rounds is the cap** under `review_cap_mode=fixed2` opt-out');
+    expect(reviewPolicy).toContain('gstack counts review rounds and never limits them');
 
     const shipPolicy = flat(read('docs/ship-policy.md'));
     expect(shipPolicy).not.toContain('Step 9.4 and Step 11 both stop at two cumulative rounds across every scope');
-    expect(shipPolicy).toContain('Convergence-gated rounds by default; two rounds is the cap under `fixed2` opt-out');
 
     const skillsDoc = flat(read('docs/skills.md'));
     expect(skillsDoc).not.toContain('It stops after five runs or when the same failure comes back twice');
     expect(skillsDoc).toContain('failing check/error count stops shrinking, or the same root cause recurs after testing its premise');
     expect(skillsDoc).not.toContain('rather than a subagent, two review rounds,');
-    expect(skillsDoc).toContain('check convergence state before stopping a converging loop');
-    expect(skillsDoc).toContain('convergence-gated review loops');
+    expect(skillsDoc).toContain('an advisory warning; rounds have no limit');
+    expect(skillsDoc).toContain('review loops that end when a pass applies no edits');
   });
 
   test('runaway-stopper aligns failed evaluations and stopped runs with Principle 12 while preserving observational-only telemetry', () => {

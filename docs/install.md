@@ -112,7 +112,7 @@ names the gstack skill a prompt fits) are off by default; turn either on with
 `gstack-config set <name> on` followed by `./setup` (or `./setup --host codex`),
 or `GSTACK_SKILL_CONTRACTS=on` / `GSTACK_SKILL_ROUTING=on` in both setup and the host session. See
 [skill-routing-and-contracts.md](skill-routing-and-contracts.md). The
-opt-in skill gates (`./setup --ceo-review-gate`, `./setup --autoplan-gate`)
+opt-in skill gate (`./setup --ceo-review-gate`)
 register their own hooks the same way; see [skill-gates.md](skill-gates.md).
 
 Hook registration is canonical-only: every hook command points at the stable

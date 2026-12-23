@@ -122,6 +122,7 @@ ZERO-RUN lane never reaches this body unresolved.>
 bound to the verified Step 5 receipt path and digest (never re-resolved from a mutable pointer).>
 
 ## Pre-Landing Review
+<Step 9's worst harm, in one line, or "none". When it started no reviewer, add `NOT REVIEWED: can be undone` and how to undo it, never "passed" or "clean".>
 <findings from Step 9 code review in plain words, or "No issues found."; link long review output instead of pasting it.>
 <In the Agent notes section, never here: Step 9.4's `REVIEW_LOOP:` line, each `Ruled note: …` line `gstack-approvals rulings` prints, verbatim: a finding the owner ruled a disclosed note,
 with its ruler and reason; each `Gate disposition: …` line `gstack-approvals dispositions` prints, verbatim; finish's `MECHANICAL: x` as `Mechanical retake: x` and its `UID_SIDECAR: x (beside y)` as `Godot UID sidecar: x (beside y)`. `gstack-ship-receipt write --body` refuses a body missing one.>
@@ -254,6 +255,8 @@ NS=$(~/.claude/skills/gstack/bin/gstack-no-stop list | sed -n 's/^NO_STOP_FILE: 
 ~/.claude/skills/gstack/bin/gstack-ship-receipt write --pr <pr-number> --run <SESSION_ID> --base <base> --gate @.gstack/tmp/ship-gate.json --pregate .gstack/tmp/pregate.json --issues @.gstack/tmp/issues.json --review-loop @.gstack/tmp/review-loop.json --docs @.gstack/tmp/docs-audit.json $([ -s .gstack/tmp/outside-voice.json ] && echo --outside-voice @.gstack/tmp/outside-voice.json) ${NS:+--no-stop "@$NS"} --body "$PR_BODY_FILE"
 ```
 
+When Step 9 started no reviewer, skip the review-loop summary, and in `write` replace `--review-loop` and `--outside-voice` with `--not-reviewed '<how to undo it>'`.
+
 `--outside-voice` binds the record a clean `verify --outside-voice-out` saved (crew/docs/troubleshooting.md#outside-voice-record-withheld).
 
 If write refuses `RECEIPT_DOCS_AUDIT_READ` (Step 14.5 edited a doc the review read), run its one scoped reader without asking:
@@ -263,7 +266,7 @@ A Step 5 red-base pause adds `--base-red <pause file>` (a conditional receipt th
 refuses, `QUEUE_RECEIPT_CONDITIONAL`). `--docs` reads the record Step 14.5 saved (`{status, scope[, exception]}`): the
 receipt carries it as `docs`, and a `blocked` status without the owner's exception,
 or a body missing the exception line, is `DOCS_AUDIT_BLOCKED` with nothing written.
-There is no review-loop exception (GST-3562 part 4). After the round cap, a blocker goes to the lane's Captain,
+There is no review-loop exception (GST-3562 part 4). A blocker that stays open goes to the lane's Captain,
 whose ruling is a ruled note (below); never a prose line under `REVIEW_LOOP:`.
 A finding the owner rules a disclosed note instead of a fix is closed only by the owner's
 `gstack-approvals rule`, recorded outside this run, never by this run or a review-log field

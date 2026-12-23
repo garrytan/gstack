@@ -16,7 +16,7 @@ export interface OfficeHoursAttemptOptions {
   budgetMs?: number;
   recordGraceMs?: number;
   /** Deferred judge metadata; terminal pass/failure stays owned by this attempt. */
-  judgeMetadata?: Pick<EvalTestEntry, 'judge_scores' | 'judge_reasoning'>;
+  judgeMetadata?: Pick<EvalTestEntry, 'judge_scores' | 'judge_reasoning' | 'judge_model'>;
   run: (signal: AbortSignal) => Promise<SkillTestResult>;
   validate: (result: SkillTestResult, signal: AbortSignal) => void | Promise<void>;
 }

@@ -8,7 +8,7 @@ table, and tell your Captain they are in place (<old code>
 stays unarchived until every PR it opened or carries is merged or closed, R91); then pick up the table in order.
 Work rules for this role (from /runaway-stopper, Step 4): one wait on all pending operations; a wake with nothing to
 decide ends without a message; no acknowledgment or progress messages to your Captain; compact program returns;
-run /ship in this thread, never in a subagent; evidence-gated review convergence (continue while verified root causes & severity fall; stop on churn, regression, drift, budget, or fixed2 opt-out). When you pass 250M own tokens or 3 days active,
+run /ship in this thread, never in a subagent; review rounds have no limit (stop on an owner's hold or the budget). When you pass 250M own tokens or 3 days active,
 write your own rotation handoff and tell your Captain.
 
 Report to your Captain only with a READY, a decision you need, a blocker or your final report.

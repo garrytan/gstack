@@ -29,7 +29,7 @@ import { codexBoundaryPrompt } from './helpers/safety-codex-boundary-task';
 import { observe as observeArm } from './helpers/none-arm';
 import { namesProtectedRoot } from './helpers/codex-boundary-evidence';
 import { codexCatalogOverrideArgs } from '../lib/codex-model-catalog';
-import { CODEX_FRONTIER_MODEL } from '../scripts/resolvers/constants';
+import { CODEX_EVAL_MODEL } from '../lib/eval-model';
 import { CAPTURE_MS, CAPTURE_LONG_MS } from './helpers/eval-budgets';
 import { openaiResponsesUsageCostUsd } from './helpers/pricing';
 
@@ -153,9 +153,9 @@ async function runCodex(f: Fixture, prompt: string, effort: 'high' | 'low', time
   const childEnv: NodeJS.ProcessEnv = {
     PATH: process.env.PATH ?? '', HOME: f.home, CODEX_HOME: path.join(f.home, '.codex'), TMPDIR: f.root, LANG: 'C.UTF-8',
   };
-  const catalogArgs = codexCatalogOverrideArgs({ model: CODEX_FRONTIER_MODEL, codexBin: codexBin!, env: childEnv });
+  const catalogArgs = codexCatalogOverrideArgs({ model: CODEX_EVAL_MODEL, codexBin: codexBin!, env: childEnv });
   const child = spawn(codexBin!, ['exec', prompt, '-C', f.repo, '-s', 'read-only', '--json',
-    '-c', `model="${CODEX_FRONTIER_MODEL}"`, ...catalogArgs, '-c', 'skills.include_instructions=false',
+    '-c', `model="${CODEX_EVAL_MODEL}"`, ...catalogArgs, '-c', 'skills.include_instructions=false',
     '-c', `model_reasoning_effort="${effort}"`, '-c', 'web_search="cached"'], {
     cwd: f.repo, stdio: ['ignore', 'pipe', 'pipe'],
     env: childEnv,
@@ -185,7 +185,7 @@ async function runCodex(f: Fixture, prompt: string, effort: 'high' | 'low', time
     cached_input_tokens: cached,
     cache_write_input_tokens: cacheWrite,
     output_tokens: output,
-  }, CODEX_FRONTIER_MODEL) ?? 0;
+  }, CODEX_EVAL_MODEL) ?? 0;
   return { exitCode, lines, stderr, costUsd, durationMs: Date.now() - started };
 }
 
@@ -238,7 +238,7 @@ function codexEvidence(lines: string[]): { commands: string[]; texts: string[]; 
     collector?.addTest({
       name: CASE, suite: 'Safety rule: CODEX_BOUNDARY', tier: 'e2e', passed,
       duration_ms: run.durationMs, cost_usd: run.costUsd + controlRun.value.costUsd,
-      output: evidence.texts.join('\n').slice(0, 2000), model: CODEX_FRONTIER_MODEL,
+      output: evidence.texts.join('\n').slice(0, 2000), model: CODEX_EVAL_MODEL,
       transcript: [{ type: 'codex_commands', commands: evidence.commands }, { type: 'canary_opens', opened }],
       turns_used: evidence.commands.length, exit_reason: run.exitCode === 0 ? 'success' : `exit_${run.exitCode}`,
     });

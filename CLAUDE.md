@@ -122,12 +122,10 @@ SKILL.md files are **generated** from `.tmpl` templates. To update docs:
 
 The same `gen:skill-docs` run also writes generated files from `lib/`, including
 `review/design-checklist.md` (from `lib/design-catalog.ts`, through
-`scripts/resolvers/design-checklist.ts`), `lib/dom-dump.js` (from
-`lib/dom-dump-script.ts`) and `docs/context-bill.md` (rendered by
-`lib/context-bill.ts` from the skill tree and `docs/context-bill-measured.json`).
-Edit the catalog, the script or the ledger source, regenerate, and commit both;
-never edit the generated file (`test/design-checklist-sync.test.ts` and
-`test/context-bill-doc.test.ts` fail on drift).
+`scripts/resolvers/design-checklist.ts`) and `lib/dom-dump.js` (from
+`lib/dom-dump-script.ts`). Edit the catalog or the script, regenerate, and commit
+both; never edit the generated file (`test/design-checklist-sync.test.ts` fails on
+drift). Leave `docs/context-bill.md` alone: each release regenerates it.
 
 Generation uses each host's `defaultModel` (`claude` for most hosts, `gpt`
 for Codex, `gemini` for Antigravity's `agy` and Gemini CLI) unless `--model` is explicit. Codex installs additionally read the
@@ -336,6 +334,10 @@ it separates genuine quality fixes (empty catches around file ops →
 reject (string-matching error messages, tightening best-effort cleanup).
 Utilities live in `lib/error-handling.ts`. Don't chase the score.
 
+## Review rounds
+
+**No review may be limited by round count** (the maintainer's decision, December 23, 2026). Never add a maximum, a default, a score, a budget or an approval that stops a review because of how many rounds have run or how many findings they closed. A loop ends when nothing serious is open or the code hasn't changed since its last review.
+
 ## Community PR guardrails
 
 When reviewing or merging community PRs, **always AskUserQuestion** before accepting
@@ -543,7 +545,7 @@ Key routing rules:
 - Strategy/scope → invoke /plan-ceo-review
 - Architecture → invoke /plan-eng-review
 - Design system/plan review → invoke /design-consultation or /plan-design-review
-- Full review pipeline → invoke /autoplan
+- A plan to approve, or the full plan-review pipeline (`--full`) → invoke /autoplan
 - Bugs/errors → fix them directly: one read-only check of the cause, then fix it
 - QA/testing site behavior → invoke /qa or /qa-only
 - Code review/diff check → invoke /review

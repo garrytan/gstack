@@ -41,6 +41,8 @@ describe('generateBrainPreflight', () => {
       expect(out.length).toBeGreaterThan(0);
       expect(out).toContain('## Brain Context');
       expect(out).toContain('gstack-brain-cache get');
+      // The summary can hold personal page titles, so it is printed and never written where other accounts can read it.
+      expect(out).not.toContain('/tmp/');
     }
   });
 
@@ -68,12 +70,6 @@ describe('generateBrainPreflight', () => {
     // Should NOT load brand or developer-persona
     expect(out).not.toContain('gstack-brain-cache get brand');
     expect(out).not.toContain('gstack-brain-cache get developer-persona');
-  });
-
-  test('mentions D9 salience privacy in the prose (transparency)', () => {
-    const out = generateBrainPreflight(buildCtx('office-hours'));
-    expect(out.toLowerCase()).toContain('privacy');
-    expect(out.toLowerCase()).toContain('allowlist');
   });
 
   test('user-profile is loaded WITHOUT --project flag (cross-project)', () => {

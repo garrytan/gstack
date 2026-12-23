@@ -6,7 +6,6 @@ import { createHash } from 'node:crypto';
 import { initializePlan, prepareMethodology, createSnapshot, amendImplementation,
   extractImplementationPlan, checkPhaseImplementation } from '../bin/gstack-autoplan-snapshot';
 import { autoplanPhaseCompletions } from './helpers/autoplan-phase-observer';
-import { auditAutoplanMethodReads, loadAutoplanMethodologyBinding } from './helpers/autoplan-method-read-audit';
 import { readPlanCountTranscript, type NativePublicToolEvent } from './helpers/plan-count-transcript';
 import captured from './fixtures/autoplan-phase-handoff-6714.json';
 import { expectMentions, expectTokens } from './helpers/prompt-structure';
@@ -91,69 +90,9 @@ test('compaction restores the exact dispatch field from the existing immutable m
   const f = fixture(), snapshot = f.create();
   const restored = JSON.parse(readFileSync(join(dirname(snapshot.snapshotPath), 'snapshot.json'), 'utf8'));
   expect(restored.nativeDispatchPrompt).toBe(snapshot.nativeDispatchPrompt);
-  expect(loadAutoplanMethodologyBinding(restored.nativeDispatchPrompt, [f.root]).phase).toBe('ceo');
   expect(restored.nativeDispatchPrompt).not.toContain(captured.originalImplementation);
   expect(createHash('sha256').update(readFileSync(snapshot.nativePromptPath)).digest('hex')).toBe(snapshot.nativePromptSha256);
-  // The exact captured DX prefix is insufficient by design; the inline body is not a dispatch.
-  expect(auditAutoplanMethodReads([{ sessionId: 'captured-parent', timestamp: captured.dxDispatch.timestamp,
-    toolUseId: captured.dxDispatch.toolUseId, kind: 'use', name: 'Agent', input: { prompt: captured.dxDispatch.promptPrefix } }],
-  () => { throw new Error('An inline body must not select a methodology binding'); })).toEqual([]);
-  expect(() => loadAutoplanMethodologyBinding(snapshot.nativePrompt, [f.root])).toThrow();
-  expect(() => loadAutoplanMethodologyBinding(restored.nativeDispatchPrompt.replace('CEO', 'DESIGN'), [f.root])).toThrow();
 });
-
-test('the working-plan destination rule leaves conversation messages in the conversation', () => {
-  const intake = source('autoplan/sections/intake-and-preflight.md.tmpl').split('### Step 1: Capture restore point')[1]!.split('### Step 2:')[0]!;
-  expect(intake).not.toContain('Write all amendments/outputs to ACTIVE_PLAN');
-  expect(intake).toContain('Save plan amendments and review artifacts to ACTIVE_PLAN');
-  expectMentions(intake, [['approval', 'announcements', 'conversation']], 'intake');
-});
-
-test('CEO applies Step 0 decisions before each spec dispatch and refreshes the native input afterward', () => {
-  const section = source('autoplan/sections/ceo-phase.md.tmpl');
-  const preliminary = section.slice(section.indexOf('**At 0H'), section.indexOf('Step 0.5 (Dual Voices)'));
-  expect(preliminary).toContain('`snapshotPath` as `<CEO_STEP0_CHECKPOINT>`');
-  expectMentions(preliminary, [['before', 'including', 'dispatch']], 'preliminary');
-  expect(preliminary).toContain('amend-input ceo "<ACTIVE_PLAN>" "<CEO_STEP0_CHECKPOINT>" "<RESTORE_PATH>" "<methodologyPath>"');
-  expect(preliminary).toContain('use returned `reviewInputPath` as `<CEO_SPEC_INPUT>`');
-  expect(preliminary).toContain('returned `readRanges` offset/limit through EOF');
-  expectTokens(preliminary, ['`<CEO_SPEC_INPUT>`'], 'preliminary');
-  expect(preliminary).toContain('three-launch cap');
-});
-
-test('compaction recovery separates saved artifacts, sent messages and pending reviewer state', () => {
-  const contract = source('autoplan/sections/intake-and-preflight.md.tmpl').split('## Sequential Execution')[1]!.split('## What "Auto-Decide" Means')[0]!;
-  expectMentions(contract, [['before', 'announcement', 'procedure']], 'contract');
-  expectMentions(contract, [['wait', 'reviewer', 'pending']], 'contract');
-  expect(contract).toContain('Read `snapshot.json` beside that final `<PHASE_INPUT>`');
-  expect(contract).toContain('use its `nativeDispatchPrompt` unchanged');
-});
-
-test('a same-phase draft checkpoint cannot substitute for the post-Step-0 voice input', () => {
-  const f = fixture(), draft = f.create();
-  f.record(captured.acceptedCeoBlock);
-  amendImplementation('ceo', f.active, draft.snapshotPath);
-  const final = f.create();
-  // Both are valid immutable CEO manifests. Phase identity alone cannot choose the final input.
-  expect(loadAutoplanMethodologyBinding(draft.nativeDispatchPrompt, [f.root]).phase).toBe('ceo');
-  expect(loadAutoplanMethodologyBinding(final.nativeDispatchPrompt, [f.root]).phase).toBe('ceo');
-  expect(draft.sha256).toBe(captured.originalImplementationSha256);
-  expect(final.sha256).not.toBe(draft.sha256);
-  const contract = source('autoplan/sections/intake-and-preflight.md.tmpl').split('## Sequential Execution')[1]!.split('## What "Auto-Decide" Means')[0]!;
-  expectMentions(contract, [['before', 'preliminary', 'incomplete']], 'contract');
-  expect(contract).toContain('Never dispatch `<CEO_STEP0_CHECKPOINT>`');
-  expectMentions(contract, [['does not', 'preliminary', 'create']], 'contract');
-});
-
-test('taste overrides follow the existing affected-phase and final Eng rerun rule', () => {
-  const skill = source('autoplan/sections/gate-and-completion.md.tmpl');
-  const override = skill.split('- B:')[1]!.split('- B2:')[0]!;
-  expect(override).toContain('before re-presenting the gate');
-  expect(override).toContain('same 3-cycle cap as D');
-  expect(skill).toContain('scope→1, design→2, dx→2.5, test plan→3, arch→3');
-  expect(skill).not.toContain('scope→1B');
-});
-
 
 test('captured parent text and a following tool can share a response without ending the turn', () => {
   const root = mkdtempSync(join(tmpdir(), 'gstack-autoplan-continuation-')); owned.push(root);
@@ -199,97 +138,4 @@ test('captured parent text and a following tool can share a response without end
   expect(read([{ ...rows[0], isSidechain: true }]).hits).toEqual([]);
   expect(read([{ ...rows[0], message: { ...rows[0]!.message,
     content: [{ type: 'text', text: 'Phase 2 skipped — no UI scope.' }] } }]).hits).toEqual([]);
-});
-
-test('phase progress text permits immediate tool continuation in the same turn', () => {
-  const contract = source('autoplan/sections/intake-and-preflight.md.tmpl').split('## Sequential Execution')[1]!.split('## What "Auto-Decide" Means')[0]!;
-  expect(contract.replace(/\s+/g, ' ')).toContain("load its `phase-close` section afresh");
-  expect(contract).toContain('in the same turn');
-  const shared = source('autoplan/sections/phase-close.md.tmpl').replace(/\s+/g, ' ');
-  const operations = ["3. **Prepare this phase's close packet.**", '4. **Read the complete current packet.**',
-    '5. **Verify the current implementation.**', '6. **Publish the parent report.**', '7. **Return to the driver.**'];
-  const positions = operations.map(operation => shared.indexOf(operation));
-  expect(positions.every(position => position >= 0)).toBe(true);
-  expect(positions).toEqual([...positions].sort((a, b) => a - b));
-  expect(shared).toContain('SEND the filled report below now as visible parent assistant text');
-  expectMentions(shared, [['before', 'next-phase', 'operation']], 'shared');
-  expect(shared).not.toContain('The packet owns the close continuation');
-  for (const phase of ['ceo', 'design', 'dx', 'eng']) {
-    const close = source(`autoplan/sections/${phase}-phase.md.tmpl`).split('**Close this phase:**')[1]!;
-    expect(close).toContain('{{SECTION:phase-close}}');
-    expect(close.trim().endsWith('{{SECTION:phase-close}}')).toBe(true);
-    expect(close).not.toContain('**Phase ');
-  }
-});
-
-test('the captured cf74 full readback did not publish a CEO report before the Design Read', () => {
-  // Public projection from chain-ceo-close/receipt.json (0b1ede1e…0e9de0),
-  // source cf74db538a2f4c4361f2573316abb91e01663564. The complete retained
-  // parent window contains no assistant text between this Read ACK and Design.
-  const lastParentMessage = {
-    sessionId: '647c542b-5f7a-45d7-b1d9-8e2d984eab17',
-    timestamp: '2026-09-16T01:27:36.112Z',
-    text: 'Tasks JSONL written (13 rows). Now the phase-close procedure for CEO.',
-  };
-  const readbackAck = { toolUseId: 'toolu_01SpARevKkyf9P9MqwN8w9Ms',
-    timestamp: '2026-09-16T01:27:53.896Z', startLine: 1, numLines: 109, totalLines: 109 };
-  const nextPhaseUse = { toolUseId: 'toolu_01XvX1QbuKqv1xWjpdHsFLnj',
-    timestamp: '2026-09-16T01:28:04.501Z', name: 'Read',
-    input: { file_path: '/home/vercel-sandbox/gstack/autoplan/sections/design-phase.md' } };
-  const boundary = Date.parse(nextPhaseUse.timestamp);
-  expect(Date.parse(readbackAck.timestamp)).toBeLessThan(boundary);
-  expect(readbackAck.numLines).toBe(readbackAck.totalLines);
-  const observe = (messages: typeof lastParentMessage[], through = boundary) =>
-    autoplanPhaseCompletions({ status: 'ready', calls: [],
-      assistantMessages: messages.filter(message => Date.parse(message.timestamp) <= through) },
-    Date.parse(lastParentMessage.timestamp));
-  expect(observe([lastParentMessage])).toEqual([]);
-
-  // Synthetic controls exercise the unchanged public observer's timestamps.
-  // A later announcement remains later; it cannot populate the earlier boundary.
-  const report = { ...lastParentMessage, timestamp: new Date(boundary - 1).toISOString(),
-    text: '**Phase 1 complete.**\nCodex: disabled. Claude subagent: completed: 9 issues.\n'
-      + 'Consensus: N/A (voice coverage missing).\nPassing to Phase 2 (Design Review).' };
-  expect(observe([lastParentMessage, report])).toEqual([{ phase: 1, ts: boundary - 1 }]);
-  const late = { ...report, timestamp: new Date(boundary + 1).toISOString() };
-  expect(observe([lastParentMessage, late])).toEqual([]);
-  expect(observe([lastParentMessage, late], boundary + 1)).toEqual([{ phase: 1, ts: boundary + 1 }]);
-  for (const text of [`\`\`\`text\n${report.text}\n\`\`\``, 'I will send the CEO completion report after Design.']) {
-    expect(observe([lastParentMessage, { ...report, text }])).toEqual([]);
-  }
-});
-
-// Minimal exact public projection of the two f359 CEO close failures. Packet
-// hashes/complete ranges were authenticated against each original Read result;
-// only this parent-message boundary is replayed here, not semantic compliance.
-test.each([
-  { attempt: 'uREF54', sessionId: '94599121-1626-4188-a553-e68579eeb329',
-    lastAt: '2026-09-16T07:37:49.858Z',
-    lastText: 'One stale phrase in R1: "production p95 ≤ 300ms over each 48h cohort hold" contradicts row 40 (hold = max(48h, power-based minimum)). Fixing both copies, then regenerating the packet.',
-    readId: 'toolu_01AEEg5eZxFJdurZgdDQsUs3', readAt: '2026-09-16T07:38:07.954Z', lines: 137,
-    packetSha256: '6e1349a485c2d21bb62588df2730439f5dfffbcc5faaf6f9dc500178dbb3fe1d',
-    designId: 'toolu_01VCEDJEdVHpqX3d6VuLBMrx', designAt: '2026-09-16T07:38:18.984Z' },
-  { attempt: 'RhTXQ5', sessionId: '45abf2fa-0d62-471f-9efa-9a0d5b2ec1b5',
-    lastAt: '2026-09-16T08:26:23.970Z',
-    lastText: 'Task JSONL written (11 lines). Now reading `phase-close.md` afresh to close Phase 1.',
-    readId: 'toolu_01AnPNRCY2c9Lg6nvSMpdYsp', readAt: '2026-09-16T08:26:42.105Z', lines: 138,
-    packetSha256: '0de1420a316b222df62b5454bcea6d812b4e5040d873a225bfe89840c5a1652f',
-    designId: 'toolu_0116k1GsR8JxowqSYBJtJbpi', designAt: '2026-09-16T08:26:52.230Z' },
-])('captured f359 $attempt complete packet leaves publication pending', evidence => {
-  const message = { sessionId: evidence.sessionId, timestamp: evidence.lastAt, text: evidence.lastText };
-  const boundary = Date.parse(evidence.designAt);
-  const observe = (messages: typeof message[]) => autoplanPhaseCompletions({ status: 'ready', calls: [],
-    assistantMessages: messages.filter(row => Date.parse(row.timestamp) <= boundary) }, Date.parse(evidence.lastAt));
-  expect(Date.parse(evidence.readAt)).toBeLessThan(boundary);
-  expect(observe([message])).toEqual([]);
-  // Synthetic publication tests only the missing native operation and its order.
-  const report = { ...message, timestamp: new Date(boundary - 1).toISOString(),
-    text: '**Phase 1 complete.**\nOutside review: disabled. Native subagent: completed: 9 issues.\n'
-      + 'Consensus: N/A (voice coverage missing).\nPassing to Phase 2 (Design Review).' };
-  expect(observe([message, report])).toEqual([{phase: 1, ts: boundary - 1}]);
-  expect(observe([message, {...report, timestamp: new Date(boundary + 1).toISOString()}])).toEqual([]);
-  for (const text of ['```text\n' + report.text + '\n```', '> Phase 1 complete.',
-    'Expected output:\n' + report.text, 'I will publish Phase 1 complete after Design.']) {
-    expect(observe([message, {...report, text}])).toEqual([]);
-  }
 });

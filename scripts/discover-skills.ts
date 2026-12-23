@@ -38,15 +38,6 @@ export const RENAMED_SKILLS: Readonly<Record<string, string>> = { verify: 'build
 export const PREFIXED_SKILLS = ['ship'];
 
 /**
- * Review skills /autoplan reads as a phase methodology from its own directory
- * on external hosts: each renders a second time beside gstack-autoplan/SKILL.md
- * as <name>.md, so /autoplan's phase does not depend on the standalone skill
- * staying installed (GST-1698; the standalone /plan-eng-review returned in
- * GST-2726).
- */
-export const AUTOPLAN_SIBLING_METHODOLOGIES = ['plan-eng-review', 'plan-design-review', 'plan-devex-review'];
-
-/**
  * The gstack-on-Capy skills (crew/README.md): registered only on a Capy
  * machine, and kept off every host elsewhere like a retired skill. Same list
  * as GSTACK_CREW_SKILLS in bin/gstack-install-registry.sh, and the same Capy

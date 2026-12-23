@@ -28,30 +28,16 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
   test('generated /autoplan files encode all four rules', () => {
     const driver = flat(read('autoplan/DRIVER.md'));
     const skill = flat(read('autoplan/SKILL.md'));
-    const unattended = flat(read('autoplan/sections/unattended.md'));
-    const ceoPhase = flat(read('autoplan/sections/ceo-phase.md'));
-    const engPhase = flat(read('autoplan/sections/eng-phase.md'));
     const shadow = flat(read('autoplan/shadow-decider.md'));
     const resultFmt = flat(RESULT_FORMAT('eng', 'abc', '/tmp/r.md'));
 
-    for (const [name, text] of [
-      ['autoplan/DRIVER.md', driver],
-      ['autoplan/SKILL.md', skill],
-    ] as const) {
-      expect(text, name).toMatch(/concrete named harm/i);
-      expect(text, name).toContain('Text a user wrote or imported reaching a model they configured is how the product works');
-      expect(text, name).toMatch(/results?(?:\/| or )coverage/i);
-      expect(text, name).toMatch(/public commits\/posts/i);
-      expect(text, name).toMatch(/(?:credential\/?)?secret leaks?|credential leaks?/i);
-      expect(text, name).toMatch(/destructive(?:\/irreversible)? actions?/i);
-    }
-
-    expect(unattended).toMatch(/never invent restrictions without concrete named harm/i);
-    expect(unattended).toMatch(/narrowing option recommended without named harm/i);
-    expect(ceoPhase).toContain(USER_TEXT_RULE);
-    expect(ceoPhase).toMatch(/cost on narrowing options/i);
-    expect(engPhase).toContain(USER_TEXT_RULE);
-    expect(engPhase).toMatch(/never default narrowing options/i);
+    expect(driver).toMatch(/concrete named harm/i);
+    expect(driver).toContain(USER_TEXT_RULE);
+    expect(driver).toMatch(/results?(?:\/| or )coverage/i);
+    expect(driver).toMatch(/public commits\/posts/i);
+    expect(driver).toMatch(/(?:credential\/?)?secret leaks?|credential leaks?/i);
+    expect(driver).toMatch(/destructive(?:\/irreversible)? actions?/i);
+    expect(skill).toContain('Recommend a restriction, or doing less than was asked, only with the concrete harm beside it (data loss, exposed secrets or private data, wider access, spend, an outside effect). Vague caution is not a harm.');
 
     expect(SHADOW_PROMPT_VERSION).toBe(2);
     expect(shadow).toMatch(/concrete named harm/i);
@@ -148,7 +134,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     const items = dayOneItems({
       firstVersion: false,
       app: false,
-      lean: true,
+      noRereview: true,
       words: { status: 'none', quotes: [] },
       dayOne: { status: 'none', rows: [] },
       cuts: [
@@ -188,7 +174,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     const quoteItems = dayOneItems({
       firstVersion: true,
       app: false,
-      lean: true,
+      noRereview: true,
       words: {
         status: 'ok',
         quotes: [
@@ -232,7 +218,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
       const [item] = dayOneItems({
         firstVersion: false,
         app: false,
-        lean: true,
+        noRereview: true,
         words: { status: 'none', quotes: [] },
         dayOne: { status: 'none', rows: [] },
         cuts: [`Asked for: feature x; leave out: ${vague}`],
@@ -253,7 +239,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
       const [item] = dayOneItems({
         firstVersion: false,
         app: false,
-        lean: true,
+        noRereview: true,
         words: { status: 'none', quotes: [] },
         dayOne: { status: 'none', rows: [] },
         cuts: [`Asked for: forward ticket attachments; leave out: ${concreteHarm}`],
@@ -269,7 +255,7 @@ describe('no invented restrictions or hidden restrictive defaults across plannin
     const [adversarialInput] = dayOneItems({
       firstVersion: false,
       app: false,
-      lean: true,
+      noRereview: true,
       words: { status: 'none', quotes: [] },
       dayOne: { status: 'none', rows: [] },
       cuts: [`Asked for: feature x; leave out: ${'governance hold for now '.repeat(40)}x`],

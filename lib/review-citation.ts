@@ -188,7 +188,7 @@ export function citationPlan(plan: ReviewPlan, eligible: boolean, root: string, 
   const { proof } = proveCitation(root, ledger, from, base);
   requireProof(![proof.guide, proof.note, proof.source].some(p => matchesAny(riskPaths, p)), 'risk path needs ordinary coverage');
   plan.dispatches = [one(plan.dispatches.filter(d => d.role === 'outside-voice'), 'factual reader')];
-  plan.next = { step: 'full', readOnly: true, reason: 'final factual review of the complete citation correction and whole guide; no further round' };
+  plan.next = { step: 'full', readOnly: true, reason: 'factual review of the complete citation correction and whole guide' };
   plan.stepDepth = 'light';
   plan.depthReasons = plan.depthReasons.filter(r => r !== 'history:fixed-blocking');
   return proof;

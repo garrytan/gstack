@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
 import * as path from 'node:path';
 import { decide, formatDrift, harnessDrift, hasDrift, MANIFEST, PINS_DIR, readManifest, workingHarnessFiles, writeManifest,
   type HarnessManifest } from '../scripts/bump-harness-version';
-import { caseSeriesIdentitiesV2, globRegex, HARNESS_PATTERNS, HARNESS_VERSION, isCaseOwnedFile, skillDirs, stampTrialSeries, treeEntries,
+import { caseSeriesIdentitiesV2, EVAL_SEATS, globRegex, HARNESS_PATTERNS, HARNESS_VERSION, isCaseOwnedFile, skillDirs, stampTrialSeries, treeEntries,
   type TreeEntry } from '../scripts/eval-trial-series';
 import { EVAL_POLICY } from './helpers/periodic-exclude-data';
 import { formatTrialOutcomes, parseTrialOutcomes, TRIAL_OUTCOME_SCHEMA } from './helpers/eval-store';
@@ -18,6 +18,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { LIVE_REGISTRY, type Registry } from '../scripts/eval-flake-rank';
 import { matchGlob } from './helpers/test-selection';
+import { RECOMMENDATION_JUDGE_MODEL } from './helpers/llm-judge';
+import { resolveEvalModel } from '../lib/eval-model';
+import { sourceDependencyClosure } from '../crew/scripts/eval-input-cache';
 import { mergePinEdits, type PinMerge } from './helpers/pin-merge-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -211,6 +214,24 @@ describe('v2 series identity', () => {
     expect(first['qa-case']!.identity).toMatch(/^[0-9a-f]{16}$/);
   });
 
+  test('a refreshed judge or Codex seat resets only the cases that use it; a refreshed reader resets every case', () => {
+    const seats = { claude: 'reader-1', codex: 'codex-1', judges: 'judge-1' };
+    const patterns = { judged: ['test/helpers/llm-judge.ts'], codex: ['test/helpers/codex-session-runner.ts'], plain: ['qa/**'] };
+    const custom: Registry = { ...registry, touchfiles: patterns };
+    const identities = (next: Partial<typeof seats>) => Object.fromEntries(Object.entries(caseSeriesIdentitiesV2(Object.keys(patterns), tree(), custom, 1, { ...seats, ...next }))
+      .map(([id, value]) => [id, value.identity]));
+    const first = identities({});
+    const reset = (next: Partial<typeof seats>) => Object.keys(patterns).filter(id => identities(next)[id] !== first[id]);
+    expect(reset({ judges: 'judge-2' })).toEqual(['judged']);
+    expect(reset({ codex: 'codex-2' })).toEqual(['codex']);
+    expect(reset({ claude: 'reader-2' })).toEqual(['judged', 'codex', 'plain']);
+  });
+
+  test('the seats cover both callJudge judges, and the stamp loads without node_modules (the report job installs none)', () => {
+    expect(EVAL_SEATS.judges.split('+')).toEqual(expect.arrayContaining([resolveEvalModel('judge', null, {}), RECOMMENDATION_JUDGE_MODEL]));
+    expect(sourceDependencyClosure(ROOT, ['scripts/eval-trial-series.ts']).filter(file => file.startsWith('node_modules/'))).toEqual([]);
+  });
+
   test('the compiled glob matches test-selection matchGlob on the live registry', () => {
     const patterns = [...new Set(Object.values(LIVE_REGISTRY.touchfiles).flat())].slice(0, 400);
     const files = ['qa/SKILL.md', 'qa/sections/a/b.md', 'test/fixtures/qa-eval.json', 'test/helpers/pty/screen.ts', 'browse/src/x.ts', 'ship/sections/review-army.md.tmpl'];
@@ -230,8 +251,17 @@ describe('v2 writer', () => {
     const { records, errors } = parseTrialOutcomes(fs.readFileSync(file, 'utf8'));
     expect(errors).toEqual([]);
     const expected = caseSeriesIdentitiesV2([id], treeEntries(ROOT))[id]!;
-    expect(records[0]).toMatchObject({ series_identity: expected.identity, series_fingerprint: expected.fingerprint, harness_version: HARNESS_VERSION,
+    expect(records[0]).toMatchObject({ series_identity: expected.identity, series_fingerprint: expected.fingerprint, series_models: expected.models, harness_version: HARNESS_VERSION,
       policy_version: EVAL_POLICY.version });
+    for (const [env, reader] of [
+      [{ EVALS_HOST: 'codex', GSTACK_CODEX_MODEL: 'codex-census' }, 'codex codex-census'],
+      [{ EVALS_MODEL: 'claude-census' }, 'claude claude-census'],
+    ] as const) {
+      stampTrialSeries(file, ROOT, env);
+      const [stamped] = parseTrialOutcomes(fs.readFileSync(file, 'utf8')).records;
+      expect(stamped?.series_models).toStartWith(reader);
+      expect(stamped?.series_identity).not.toBe(expected.identity);
+    }
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });

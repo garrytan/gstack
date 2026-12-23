@@ -134,7 +134,7 @@ function priorRunValidationErrors(source: string, parsed: unknown, receiptErrors
   const curLoop = isObj(p?.review_loop) ? p.review_loop : undefined;
   const hasCleanReview = receiptErrors.length === 0 && Boolean(parsedHead && curLoop)
     && (curLoop!.unrecorded === undefined || curLoop!.unrecorded === 0) && curLoop!.review_complete !== false
-    && (posInt(curLoop!.passes) || posInt(curLoop!.fix_checks) || (Array.isArray(p?.cleared_by_trailer) && p.cleared_by_trailer.length > 0));
+    && (posInt(curLoop!.passes) || posInt(curLoop!.fix_checks) || (posInt(curLoop!.ledgers_read) && Array.isArray(p?.reviews) && p.reviews.length > 0) || (Array.isArray(p?.cleared_by_trailer) && p.cleared_by_trailer.length > 0));
   const runsRe = new RegExp(RUNS_RE.source, 'g');
   const entries: Array<{ head: string; run: string | null; status?: string; mark?: string; unrecorded?: unknown; malformed: boolean; lab: boolean }> = [];
   for (const match of source.matchAll(runsRe)) {
@@ -184,8 +184,8 @@ export function extractReceipt(body: string): { found: boolean; receipt?: ShipRe
   if (!m) return { found: false, errors: [] };
   try {
     const parsed = JSON.parse(m[1]!);
-    const errors = validateReceipt(parsed);
-    errors.push(...priorRunValidationErrors(source, parsed, errors));
+    const own = validateReceipt(parsed), errors = [...own, ...priorRunValidationErrors(source, parsed, own)];
+    if (isObj(parsed?.review_loop)) parsed.review_loop.passes ??= 0;
     return { found: true, receipt: parsed, raw: m[1], errors };
   } catch (e: any) {
     return { found: true, raw: m[1], errors: [{ code: 'RECEIPT_INVALID', path: 'ship-receipt', message: `block is not JSON: ${e.message}` }] };
@@ -706,7 +706,7 @@ export function parseReviewLoop(value: unknown): ReviewLoopReceipt | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const v = value as Record<string, unknown>;
   const n = (k: string) => (typeof v[k] === 'number' && Number.isInteger(v[k]) && (v[k] as number) >= 0 ? (v[k] as number) : undefined);
-  const passes = n('passes'); const blocking = n('blocking_found'); const deferred = n('deferred');
+  const passes = v.passes === undefined ? n('rounds') ?? 0 : n('passes'); const blocking = n('blocking_found'); const deferred = n('deferred');
   if (passes === undefined || blocking === undefined || deferred === undefined) return undefined;
   const out: ReviewLoopReceipt = { passes, blocking_found: blocking, deferred };
   if (v.mode === 'legacy-unique-proof' || v.mode === 'strict') out.mode = v.mode;

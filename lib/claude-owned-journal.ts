@@ -1,5 +1,5 @@
 /**
- * The publication guard's bounded, append-tolerant read of one parent session
+ * A bounded, append-tolerant read of one parent session
  * journal (CEO-2). Pass one streams the bytes present at open, up to the last
  * complete line, and keeps a small index per record: ownership metadata, byte
  * range, and the record's public events with their content stripped. Ownership,
@@ -17,7 +17,7 @@ import { object, recordEvents, recordMeta, ownedCausalOrder, nativePathSpelling,
   type ClaudeParentPublicEvent, type OwnedTranscriptReason, type RecordMeta } from './claude-journal-records';
 import type { PlanCountTranscript } from './claude-public-transcript';
 
-/** The largest single journal record the guard verifies; any record over it is `too_large` (docs/autoplan-guard-troubleshooting.md). */
+/** The largest single journal record this reader verifies; any record over it is `too_large`. */
 export const OWNED_RECORD_MAX_BYTES = 32 * 1024 * 1024;
 /** The most record bytes pass two may reload in full for one evaluation; over it is `oversized_invocation`. */
 export const OWNED_RETAINED_MAX_BYTES = 32 * 1024 * 1024;

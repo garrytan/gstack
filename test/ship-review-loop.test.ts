@@ -4,8 +4,8 @@
  * The pre-landing review used to commit its fixes, STOP, and tell the user
  * to run /ship again — 5-10 manual invocations on a branch with a few
  * auto-fixable findings, violating the skill's fully-automated contract.
- * The rendered section must instruct a bounded in-invocation loop
- * (re-test, re-review, max 3 fix cycles) and must never terminate an
+ * The rendered section must instruct an in-invocation loop
+ * (re-test, re-review after each fix) and must never terminate an
  * AUTO-FIX result with a rerun request.
  */
 import { describe, test, expect } from 'bun:test';
@@ -34,7 +34,7 @@ describe('/ship review fix loop (#2391)', () => {
     }
   });
 
-  test('rendered section instructs the bounded in-invocation loop', () => {
+  test('rendered section instructs the in-invocation loop', () => {
     const content = fs.readFileSync(path.join(ROOT, 'ship/sections/preflight.md'), 'utf-8').replace(/\s+/g, ' ');
     const review = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf-8').replace(/\s+/g, ' ');
     expect(review).toContain('**Fixes applied with continuation authorized:** Insert Step 5');
@@ -48,6 +48,6 @@ describe('/ship review fix loop (#2391)', () => {
 
   test('the non-convergence stop is a blocker report, not a rerun request', () => {
     const content = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf-8');
-    expect(content).toContain('**Convergence or cap stop reached (`NEXT: stop` / `PR_ROUND_CAP` on churn, ceiling, or `fixed2` `CYCLES >= 2`):** STOP and report recurring or unresolved findings');
+    expect(content).toContain('**Stop reached (`NEXT: stop`):** STOP and report recurring or unresolved findings');
   });
 });

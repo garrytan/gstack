@@ -145,7 +145,7 @@ describe('gstack-hook-check: the hook list is the registration code', () => {
     });
     const expected = [...new Set([...registered, ...frontmatter])].sort();
     expect(registered.length).toBeGreaterThanOrEqual(5);
-    for (const hook of ['autoplan/bin/phase-publication-hook', 'careful/bin/check-careful.sh',
+    for (const hook of ['careful/bin/check-careful.sh',
       'freeze/bin/check-freeze.sh', 'plan-ceo-review/bin/mode-handoff-hook']) expect(frontmatter).toContain(hook);
     expect([...HOOKS].sort()).toEqual(expected);
   });
@@ -247,11 +247,11 @@ describe('gstack-hook-check: what fails', () => {
   test('a missing local import fails', () => {
     const root = tmpBase();
     fixtureTree(root);
-    const entry = path.join(root, 'autoplan/bin/phase-publication-hook.ts');
+    const entry = path.join(root, 'plan-ceo-review/bin/mode-handoff-hook.ts');
     fs.writeFileSync(entry, "import { x } from '../../lib/gone';\nconsole.log(x);\n");
     const r = check(root);
     expect(r.code).toBe(1);
-    expect(r.out).toContain(`fail autoplan/bin/phase-publication-hook ${shellPath(entry)}:1: Could not resolve: "../../lib/gone"`);
+    expect(r.out).toContain(`fail plan-ceo-review/bin/mode-handoff-hook ${shellPath(entry)}:1: Could not resolve: "../../lib/gone"`);
   });
 
   test('a missing entry fails instead of being skipped', () => {
@@ -378,8 +378,7 @@ const BUN_SHIMS = [...new Set([...HOOKS, ...fs.readdirSync(path.join(ROOT, 'host
 describe('hook shims: Bun gets an entry path it can open', () => {
   // Each shim spells its own directory with pwd (/c/x on Git Bash), so under a
   // root Git Bash does not convert every TypeScript hook died in bun.exe with
-  // "Module not found" before it ran: the /autoplan Read barrier denied every
-  // Read, and the record and gate hooks did nothing. POSIX hosts run the
+  // "Module not found" before it ran: the record and gate hooks did nothing. POSIX hosts run the
   // simulated Windows bash.
   test('every shim that runs TypeScript starts its entry in a root Git Bash does not convert', () => {
     expect(BUN_SHIMS.length).toBeGreaterThanOrEqual(13);
@@ -392,8 +391,7 @@ describe('hook shims: Bun gets an entry path it can open', () => {
       for (const entry of tsEntries(path.join(ROOT, shim))) fs.writeFileSync(path.join(root, path.dirname(shim), entry), 'console.log(\'{"systemMessage":"entry ran"}\');\n');
     }
     const env = { ...process.env, ...(process.platform === 'win32' ? {} : simulatedWindowsBash(root)) };
-    // autoplan-stop-gate-publish starts Bun only for a publish no-op.
-    const input = JSON.stringify({ tool_input: { command: 'true autoplan-published ceo' } });
+    const input = JSON.stringify({ tool_input: { command: 'true' } });
     const runs = BUN_SHIMS.map((shim) => {
       const r = spawnSync('bash', [posix(path.join(root, shim))], { input, env, encoding: 'utf8', timeout: 30_000 });
       return `${shim}: ${r.status} ${r.stdout.trim()}`;

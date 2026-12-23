@@ -1,17 +1,14 @@
 /**
  * G2 (#1791): a rerun of a plan review reconciles the last task list instead
- * of writing a second, conflicting one. Bug on main: /autoplan's aggregator
- * keeps only the newest run_id per phase, so run 1's open task vanishes when
- * run 2 lists something else, and a rerun that closes every task (an empty
- * list) leaves run 1's stale tasks showing. These tests run the real rendered
- * aggregator block against fixture lists.
+ * of writing a second, conflicting one: an open task is carried or closed, and
+ * the earlier list is set aside, so only the newest list stays live.
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { generateTasksSectionAggregate, generateTasksSectionEmit } from '../scripts/resolvers/tasks-section';
+import { generateTasksSectionEmit } from '../scripts/resolvers/tasks-section';
 import type { TemplateContext } from '../scripts/resolvers/types';
 import { addRows, priorSet, readTaskFiles, supersede, SupersedeRefused } from '../lib/tasks-prior';
 
@@ -37,27 +34,12 @@ function world() {
 
 const row = (run: string, id: string, title: string, commit: string, extra: Record<string, unknown> = {}) => JSON.stringify({ phase: 'eng-review', run_id: run, branch: BRANCH, commit, id, priority: 'P1', component: 'demo', files: ['a.ts'], effort_human: '~1h', effort_cc: '~5min', title, source_finding: 'f', ...extra });
 
-function aggregate(w: ReturnType<typeof world>): string {
-  const block = /```bash\n([\s\S]*?)\n```/.exec(generateTasksSectionAggregate({} as TemplateContext))![1]!;
-  const r = spawnSync('bash', ['-c', `${block}\nprintf '%s' "$AGGREGATED_TASKS"`], { cwd: w.repo, encoding: 'utf8', timeout: 30_000, env: { ...process.env, HOME: w.home } });
-  return r.stdout;
-}
+/** Every eng-review list still live in the project folder: what a reader of the current tasks sees. */
+const live = (w: ReturnType<typeof world>) => fs.readdirSync(w.dir).filter(n => /^tasks-eng-review-.*\.jsonl$/.test(n)).map(n => fs.readFileSync(path.join(w.dir, n), 'utf8')).join('');
 const tasks = (cmd: string[], repo: string) => {
   const home = path.dirname(repo), state = path.join(home, '.gstack');
   return spawnSync('bun', [BIN, ...cmd], { cwd: repo, encoding: 'utf8', timeout: 30_000, env: { ...process.env, HOME: home, GSTACK_HOME: state, GSTACK_STATE_ROOT: state } });
 };
-
-describe('the bug on main: the aggregator keeps only the newest run', () => {
-  test('run 2 listing other work hides run 1\'s open task; an empty rerun shows run 1\'s stale task', () => {
-    const w = world();
-    fs.writeFileSync(path.join(w.dir, 'tasks-eng-review-20261031-100000.jsonl'), row('R1', 'T1', 'add retry', w.commit) + '\n');
-    fs.writeFileSync(path.join(w.dir, 'tasks-eng-review-20261031-110000.jsonl'), row('R2', 'T1', 'add metrics', w.commit) + '\n');
-    expect(aggregate(w)).toContain('add metrics');
-    expect(aggregate(w)).not.toContain('add retry');
-    fs.writeFileSync(path.join(w.dir, 'tasks-eng-review-20261031-110000.jsonl'), '');
-    expect(aggregate(w)).toContain('add retry');
-  });
-});
 
 describe('gstack-tasks prior and supersede', () => {
   test('prior finds this branch\'s newest earlier list by row fields, across legacy file names', () => {
@@ -74,7 +56,7 @@ describe('gstack-tasks prior and supersede', () => {
     expect(tasks(['prior', '--phase', 'eng', '--branch', BRANCH, '--dir', w.dir], w.repo).status).toBe(2);
   });
 
-  test('a carried task survives the rerun and a zero-open rerun clears the aggregate', () => {
+  test('a carried task survives the rerun and a zero-open rerun clears the live list', () => {
     const w = world();
     const first = path.join(w.dir, 'tasks-eng-review-feature-x-20261031-100000.jsonl');
     fs.writeFileSync(first, [row('R1', 'T1', 'add retry', w.commit), row('R1', 'T2', 'rename flag', w.commit)].join('\n') + '\n');
@@ -83,7 +65,7 @@ describe('gstack-tasks prior and supersede', () => {
     const s = tasks(['supersede', '--phase', 'eng-review', '--branch', BRANCH, '--dir', w.dir, '--keep', second], w.repo);
     expect(s.stdout).toBe(`SUPERSEDED: ${first}\n`);
     expect(fs.existsSync(path.join(w.dir, 'superseded-tasks-eng-review-feature-x-20261031-100000.jsonl'))).toBe(true);
-    const agg = aggregate(w);
+    const agg = live(w);
     expect(agg).toContain('add retry');
     expect(agg).toContain('add metrics');
     expect(agg).not.toContain('rename flag');
@@ -91,7 +73,7 @@ describe('gstack-tasks prior and supersede', () => {
     const third = path.join(w.dir, 'tasks-eng-review-feature-x-20261031-120000.jsonl');
     fs.writeFileSync(third, '');
     expect(tasks(['supersede', '--phase', 'eng-review', '--branch', BRANCH, '--dir', w.dir, '--keep', third], w.repo).stdout).toBe(`SUPERSEDED: ${second}\n`);
-    expect(aggregate(w)).not.toContain('add retry');
+    expect(live(w)).not.toContain('add retry');
   });
 
   test('another phase, a mixed-branch legacy file and a newer run stay live; a bad --keep moves nothing', () => {
@@ -135,7 +117,7 @@ describe('gstack-tasks add', () => {
   };
   const lists = (w: ReturnType<typeof world>) => fs.readdirSync(w.dir).filter(n => /^tasks-eng-review-.*\.jsonl$/.test(n));
 
-  test('a rerun carries one task, closes the other, and the aggregate shows only the reconciled list', () => {
+  test('a rerun carries one task, closes the other, and only the reconciled list stays live', () => {
     const w = world();
     const prior = path.join(w.dir, 'tasks-eng-review-feature-x-20261031-100000.jsonl');
     fs.writeFileSync(prior, row(R1, 'T1', 'add retry', w.commit) + '\n' + row(R1, 'T2', 'add metrics', w.commit) + '\n');
@@ -155,7 +137,7 @@ describe('gstack-tasks add', () => {
     expect(JSON.parse(fs.readFileSync(path.join(w.dir, 'task-dispositions-eng-review-feature-x.jsonl'), 'utf8'))).toMatchObject({ prior: `${R1}/T2`, disposition: 'done', reason: w.commit, branch: BRANCH });
     expect(fs.existsSync(rows)).toBe(false);
     expect(fs.readFileSync(path.join(w.repo, '.git', 'info', 'exclude'), 'utf8')).toContain('/.gstack/tmp/');
-    const agg = aggregate(w);
+    const agg = live(w);
     expect(agg).toContain('with a');
     expect(agg).not.toContain('add metrics');
   });
@@ -192,7 +174,7 @@ describe('gstack-tasks add', () => {
     expect(add.stdout).toMatch(/^ADDED: tasks=0 dispositions=1 /m);
     expect(JSON.parse(fs.readFileSync(path.join(w.dir, 'task-dispositions-eng-review-feature-x.jsonl'), 'utf8'))).toMatchObject({ prior: `${R1}/T1`, disposition: 'dropped', reason: 'out of scope' });
     expect(fs.existsSync(path.join(w.dir, 'superseded-' + path.basename(prior)))).toBe(true);
-    expect(aggregate(w)).not.toContain('add retry');
+    expect(live(w)).not.toContain('add retry');
   });
 
   test('prior deletes a rows file an unfinished run left, so add never ingests stale rows', () => {
@@ -219,7 +201,7 @@ describe('gstack-tasks add', () => {
     spawnSync('git', ['checkout', '-q', '--detach'], { cwd: w.repo, timeout: 10_000 });
     fs.writeFileSync(rowsFile(w), JSON.stringify({ id: 'T1', priority: 'P1', component: 'c', title: 'detached task', source_finding: 's', effort_human: 'h', effort_cc: 'c', files: [] }) + '\n');
     expect(tasks(['add', '--phase', 'eng-review', '--dir', w.dir], w.repo).status).toBe(0);
-    expect(aggregate(w)).toContain('detached task');
+    expect(live(w)).toContain('detached task');
   });
 
   test('a second add in the same second refuses and keeps its rows file', () => {

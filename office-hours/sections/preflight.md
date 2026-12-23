@@ -26,9 +26,7 @@ SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) || true
   ~/.claude/skills/gstack/bin/gstack-brain-cache get recent-decisions --project "$SLUG" 2>/dev/null || printf '_(no recent-decisions digest available yet)_\n'
   printf '\n### %s\n\n' "salience"
   ~/.claude/skills/gstack/bin/gstack-brain-cache get salience --project "$SLUG" 2>/dev/null || printf '_(no salience digest available yet)_\n'
-} > /tmp/.gstack-brain-context-$$.md 2>/dev/null
-[ -s /tmp/.gstack-brain-context-$$.md ] && cat /tmp/.gstack-brain-context-$$.md
-rm /tmp/.gstack-brain-context-$$.md 2>/dev/null || true
+} 2>/dev/null
 ```
 
 **How to use this context:**
@@ -38,9 +36,6 @@ rm /tmp/.gstack-brain-context-$$.md 2>/dev/null || true
 - If `recent-decisions` digest names a prior scope/architecture choice, flag if this plan contradicts.
 - If `salience` digest surfaces recent local context, treat it as a pointer to verify rather than a standalone fact.
 - If a digest is `(no X digest available yet)`, treat that section as cold; ask the user.
-
-**Privacy:** Salience digest is filtered by allowlist (D9 default: `projects/`,
-`gstack/`, `concepts/` only). Personal/family/therapy content never leaks here.
 
 
 ## Prior Learnings

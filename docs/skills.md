@@ -38,7 +38,7 @@ The README shows only the Core and Sprint tiers. Removed skills, such as `/inves
 | **End users** (UI, web app, mobile) | `/plan-design-review` | `/design-review` |
 | **Developers** (API, CLI, SDK, docs) | `/plan-devex-review` | `/devex-review` |
 | **Architecture** (data flow, perf, tests) | `/plan-eng-review` | `/review` |
-| **All of the above** | `/autoplan` (runs CEO → design → DX → eng, auto-detects which apply; eng always last) | — |
+| **All of the above** | `/autoplan --full` (runs CEO → design → DX → eng, auto-detects which apply; eng always last) | — |
 
 ## All skills
 
@@ -75,7 +75,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/retro`](#retro) | untested | **Eng Manager** | Team-aware weekly retro. Per-person breakdowns, shipping streaks, test health trends, growth opportunities. |
 | [`/browse`](#browse) | untested | **QA Engineer** | Give the agent eyes. Drives your Aside browser first — real sessions, real clicks, real screenshots — through deterministic `aside repl` scripts, and falls back to gstack's own Chromium (~100ms per command) when Aside isn't there. |
 | [`/setup-browser-cookies`](#setup-browser-cookies) | untested | **Session Manager** | Copy selected cookies from Chrome, Chromium, Brave, Edge, Windows-only Opera and Opera GX, or macOS-only Comet and Arc into the fallback browser. Choose your profile and domains; check sign-in separately. Unnecessary on Aside, which already has your sessions. |
-| [`/autoplan`](#autoplan) | untested | **Review Pipeline** | One command, reviewed plan. In an interactive session it runs CEO → design → DX → eng review from each skill's own method (eng always last, so the shipping gate reviews the final amended plan) with encoded decision principles, and surfaces only taste decisions for your approval. A run driven by `gstack-autoplan` (the Capy default) gives its reviewers short checklists instead of those methods: the lean run is one reviewer, `--full` one per phase ([what each run loads](#what-each-run-loads)). |
+| [`/autoplan`](#autoplan) | untested | **Planner** | One plan, one approval. The agent that writes the plan thinks it through once and brings you one plain-English step: the choices, the alternatives, the trade-offs, what can't be undone and what's still uncertain. No model reviews the plan unless it names a harm that can't be undone, or you ask with `--full`. |
 | [`/plan-devex-review`](../plan-devex-review/SKILL.md) | untested | **DX Reviewer** | Plan-stage DX review. TTHW (time-to-hello-world), magical moments, friction points, persona traces, and error messages scored for the agents that read them ([agent-ready errors](agent-ready-errors.md)). Three modes: Expansion, Polish, Triage. |
 | [`/devex-review`](../devex-review/SKILL.md) | untested | **DX Reviewer (live)** | Live developer experience audit. Walks the actual onboarding flow, measures TTHW, catches the docs lies, and triggers CLI errors the way an agent meets them (no terminal, contained, redacted) through `gstack-error-capture`. |
 | [`/plan-tune`](../plan-tune/SKILL.md) | untested | **Question Tuner** | Self-tune AskUserQuestion sensitivity per question. Mark questions as never-ask, always-ask, or only-for-one-way. |
@@ -94,7 +94,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/merge-queue`](merge-queue.md) | untested | **Merge readiness** | See what can land, who can unblock the rest, and where finished work waited. Read-only inventory, dry-run drain preview, and retro. Install with `./setup --add-include merge-queue` (or `./setup --pack release`). |
 | [`/captain`](#captain) | untested | **Crew Controller** (Capy only: [crew/](../crew/README.md)) | Run many coding agents from one controller. Lanes build and send a READY block; the controller validates it, merges through trains (stamp on call, verify, merge with the expected head, verify again; `train land` per slot under `changelog_fragments`), keeps the digest, relays approvals in three fixed shapes and runs a daily flaky-fix pass. Also answers to `/crew`. |
 | [`/benchmark-models`](../benchmark-models/SKILL.md) | untested | **Model Benchmark** | Side-by-side cross-model benchmark for skills (Claude vs GPT vs Gemini, plus particle-1 and DeepSeek V4.1 Flash through OpenRouter). Latency, tokens, cost, optional LLM-judged quality. |
-| [`/eval-plan`](#eval-plan) | untested | **Eval Planner** | Preregister a paid eval (bars, arms, decoys, stop rules), dry-run it for $0 with the stub model, pilot three priced items, then approve the spend from the extrapolation table. |
+| [`/eval-plan`](#eval-plan) | untested | **Eval Planner** | Try a private experiment within the approved budget or check an eval before publishing numbers. |
 | | | | |
 | **Multi-AI** | | | |
 | [`/codex`](#codex) | untested | **Second Opinion** | OpenAI Codex review, challenge, and consultation. Available outside the Codex harness. |
@@ -1017,22 +1017,23 @@ report's appendix.
 
 ## `/eval-plan`
 
-Preregister a paid eval before the first priced call.
+For private experiments, check the models and settings, use identical cases and
+blind grading, try a few calls, then continue within the approved budget. No
+preregistration, pilot, halfway look or second approval is needed.
 
 ```text
 You: /eval-plan
 You: /eval-plan how much will the retrieval eval cost before I run it?
 ```
 
-`bin/gstack-eval-plan prereg --init` writes the preregistration (question, bars,
+To prevent publishing a misleading score, `bin/gstack-eval-plan prereg --init` records the comparison (question, bars,
 arms, decoys, stop rules, cap) and `--check` refuses to continue while a field is
 blank (`PREREG_INCOMPLETE`), including the `## Decisions` and `## Scoring`
 sections the [result checks](TESTING_INTERNALS.md#result-checks) require and,
-for plans frozen on or after 2026-11-21, the `## Pilot`, `## Cost`, (above
-$500 paid) `## Interim look` and ($500 or more paid) `## Stage 0`
-(`EVAL_STAGE0_UNPROVEN`, a smoke check under $25, enforced for plans frozen on
-or after 2026-12-08) sections the
+for plans frozen on or after 2026-11-21, the `## Cost` section the
 [eval-loop checks](TESTING_INTERNALS.md#eval-loop-checks) require.
+Missing or failed smoke and A/A checks are warnings. A required grader
+selftest must still show that the grader rejects a broken answer.
 `prereg --init --quick` writes a quick look instead: at most $100, three lines,
 and no published number (`EVAL_QUICK_LOOK_NO_NUMBER`).
 `judge --check <prereg> --labels <labels.jsonl>` scores a model judge against hand
@@ -1042,10 +1043,9 @@ runs every row through the stub model for $0 and flags malformed rows
 (`EVAL_DRY_RUN_FAILED`), and refuses a plan whose every arm is Haiku or Sonnet
 unless `--tier-question` names what it asks about that tier, re-costing it on
 frontier models ([frontier models under test](TESTING_INTERNALS.md#frontier-models-under-test));
-`pilot start|settle|release|report` runs three priced
+optional `pilot start|settle|release|report` runs three priced
 items, records actual spend, extrapolates each priced arm to the full set against
-the cap (`EVAL_BUDGET_EXHAUSTED`) and prints the spend table the approval question
-shows. An arm on a subscription with no extra charge is declared with
+the cap (`EVAL_BUDGET_EXHAUSTED`) and prints the spend table. An arm on a subscription with no extra charge is declared with
 `pilot start --seat-metered <arm,...>`: it reserves $0, settles as `unknown`, and
 stays out of the projection until one of its attempts settles a real charge.
 A run stops at the first quota or rate-limit error on such an arm.
@@ -1095,7 +1095,7 @@ sets the defaults that keep it from coming back.
   own tokens past 250M or active past 3 days (rotate, for a standing thread that wakes on every event; a crew
   thread keeps its PR until it merges or closes and checks in with its Captain once past 500M, and no thread holding an
   open PR rotates), a subagent past 50M (stop), empty wakes past 25% of the
-  last 40 turns (warm-wait check-ins are left out), and review rounds past 2 per PR (advisory warning; under default convergence mode, check convergence state before stopping a converging loop). Captains are reported, never rotated.
+  last 40 turns (warm-wait check-ins are left out), and review rounds past 2 per PR (an advisory warning; rounds have no limit). Captains are reported, never rotated.
   The `RUNAWAY:` line also prices the wakes it read: `cold_wakes` and `empty_wakes` are their shares by count,
   `cold_extra_spend` the share of spend that cold model calls add over warm ones (a wake that starts after the
   5-minute prompt cache lapsed, or a call after a tool that ran that long), and `empty_spend` the share the empty wakes cost. `scan --wakes` prints one `WAKE:` line per wake with its cost in warm model calls.
@@ -1104,7 +1104,7 @@ sets the defaults that keep it from coming back.
   its PRs is open, through `gstack-archive-check thread`. A thread
   mid-/ship or mid-merge gets `DEFER:` and nothing happens until that work finishes.
 - **Prevent.** One wait on all pending operations, quiet wakes, compact program returns, /gstack-ship run in the pull
-  request's own thread rather than a subagent, convergence-gated review loops (or two rounds under `fixed2` opt-out), and a fresh thread per automation run.
+  request's own thread rather than a subagent, review loops that end when a pass applies no edits, and a fresh thread per automation run.
 
 Sample scan output from an earlier threshold configuration (today only a thread marked standing gets `ROTATE`, past 250M; a crew thread past 500M gets `CHECK_IN`; a
 subagent past 50M gets `STOP` or `LOOK`; and a thread holding an open PR never rotates):
@@ -1346,41 +1346,39 @@ English in, diagram out. Describe the diagram (or paste mermaid source) and you 
 
 ## `/autoplan`
 
-This is my **review autopilot mode**.
+This turns a request into one plan you can approve from your phone.
 
-Running `/plan-ceo-review`, then `/plan-design-review`, then `/plan-eng-review` individually means answering 15-30 intermediate questions. Each question is valuable, but sometimes you want the gauntlet to run without stopping for every decision.
-
-In an interactive session, `/autoplan` reads the review skills from disk and runs them sequentially: CEO → Design (if UI scope) → DX (if developer-facing scope) → Eng, always last — the required shipping gate reviews the final amended plan, not a stale one. It makes decisions automatically: each question resolves to its recommended option by default, with six encoded principles (prefer completeness, match existing patterns, choose reversible options, prefer the option the user chose for similar past decisions, defer ambiguous items, and escalate security) breaking ties and deciding questions that carry no recommendation. Taste decisions (close approaches, borderline scope expansions, cross-model disagreements) get saved and presented at a final approval gate.
-
-One command, fully reviewed plan out.
+The agent writing the plan thinks it through once, as a CEO, an engineer, and a designer or DX lead when those apply. Then it asks you once. No model reviews the plan, and the approval step says so.
 
 ```
 You:   /autoplan
 
-Claude: Running CEO review... [4 scope decisions auto-resolved]
-        Running design review... [3 design dimensions auto-scored]
-        Running eng review... [2 architecture decisions auto-resolved]
+Claude: [reads the code, thinks it through, writes the plan]
 
-        TASTE DECISIONS (need your input):
-        1. Scope: Codex suggested adding search — borderline expansion. Add?
-        2. Design: Two approaches scored within 1 point. Which feels right?
+        Before → after, and why it matters
+        Choices: 1. Search box: a) leave it out (recommended)  b) add it
+        Alternatives: a separate service, rejected because it doubles the deploys
+        Trade-offs: one more table to keep in sync
+        What can't be undone: nothing, the new table can be dropped
+        Still uncertain: how many rows old accounts have
+        Review: no model reviewed this plan.
 
-        [Shows both options with context]
+You:    1b, go
 
-You:    1) Yes, add search. 2) Option A.
-
-Claude: Plan complete. 9 decisions auto-resolved, 2 taste decisions approved.
+Claude: [records your answer, builds]
 ```
 
-### What each run loads
+Nothing is built before you answer. Asking for something different changes the plan and brings you a new step, still with no reviewer.
 
-How deep the review goes depends on who drives the run.
+### The one time a model reads the plan
 
-- **Interactive session** (no parent agent): the session model reads each phase's review skill, its SKILL.md and review sections, and works through that method itself. Each phase also sends the plan to a native reviewer subagent, which gets a five-question brief but not the skill, and to an outside voice from another model family (Codex) when one is available.
-- **Lean run** (`--kind feature`, the default for an unattended run on Capy): one engineering reviewer and nothing else. Its prompt holds the five-question eng brief, the 36-line eng checklist (unattended or `--light` runs only), a one-paragraph CEO role with the 37-line CEO checklist, the 28-line design and 34-line DX checklists only when scope detects UI or developer-facing work, and the draft code. It does not run the CEO, design or DX skills' own methods. There is no outside voice and one round.
-- **Full run** (`--full`, and the default for an unattended run off Capy): a phase per area, CEO → design → DX → eng, each with two voices. The native reviewer gets the five-question brief, the plan and, in an unattended or `--light` run, that phase's checklist; the outside reviewer gets a one-paragraph role and the plan. Neither gets the review skill's own method.
+Some mistakes stay done: data lost for good, private data exposed, access widened, or an outside effect such as money spent or a message sent. When a wrong plan could do one of those, the plan names it in one line and one reader checks that harm and nothing else.
 
-The lean and full kinds are runs a parent agent drives through `gstack-autoplan` ([autoplan/DRIVER.md](../autoplan/DRIVER.md), [unattended.md](unattended.md)). An interactive session that sees `SESSION_KIND: unattended` hands off to the same runner.
+### When you want more eyes
+
+Ask for them. `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review` and `/plan-devex-review` each run one review. `/autoplan --full` runs every phase that applies (CEO → design → DX → eng), each with a native voice and one from another model family; `--ceo-only` runs the CEO phase alone, and `--crossfire 1|2|3` sets the number of seats.
+
+A parent agent drives the same run through `gstack-autoplan` ([autoplan/DRIVER.md](../autoplan/DRIVER.md), [unattended.md](unattended.md)).
 
 ---
 
@@ -1538,7 +1536,7 @@ Say "careful mode" or run `/careful` when you're working near production, runnin
 
 - `rm -rf` / `rm -r` of anything that isn't scratch — recursive delete
 - `rm`, `find -delete`, `rsync --delete`, `shred` or `unlink` outside the session folder, or through a variable that may be unset — files git can't bring back (a plain `rm` or `unlink` of a file inside another `git worktree` of the same repository doesn't ask)
-- SQL `DROP TABLE` / `DROP DATABASE` / `TRUNCATE` run by a database client — data loss
+- SQL `DELETE` with or without a `WHERE`, `TRUNCATE`, and `DROP TABLE` / `DROP DATABASE` run by a database client — data loss. Matching is best effort. Some searches that contain delete text ask too. Codex can't ask, so an interactive session blocks the command. With nobody there to answer (`claude -p`, `codex exec`), the every-session hook warns and lets it run. The hook reads shell commands only. It doesn't see a delete sent through an MCP or other database tool, or SQL inside a file (`psql -f cleanup.sql`). There, the skill's instructions tell the agent to ask, and nothing enforces it
 - `git push --force` / `-f` / `+ref` / `--force-with-lease` and remote branch deletes — history rewrite
 - `git reset --hard`, `checkout -- paths`, `checkout -f`, `switch -f`, `restore`, `clean -f` — only when the tree really has uncommitted work they would discard; `stash drop` and `worktree remove --force` always
 - `filter-branch`, `filter-repo`, BFG, `reflog expire --expire=now`, `gc --prune=now` — history you can't get back

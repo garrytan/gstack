@@ -1,1 +1,1 @@
-{"blob":"d2421bef3e56bc1c9e18d1730992c1e1ad864716","since":10}
+{"blob":"284ea0bf1782909a5ca3cf0453e10a40c341e6b0","since":11,"nonBehavioral":"removes the pass criterion of a deleted case; no remaining case reads it"}

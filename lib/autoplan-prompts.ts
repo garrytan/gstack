@@ -24,8 +24,10 @@ import { resolveSourceRoot } from './source-root';
 import { USER_TEXT_RULE } from './user-text-rule';
 
 export const PHASES = ['ceo', 'design', 'dx', 'eng'] as const;
-export type Phase = typeof PHASES[number];
-export const REVIEW_SKILL: Record<Phase, string> = { ceo: 'plan-ceo-review', design: 'plan-design-review', dx: 'plan-devex-review', eng: 'plan-eng-review' };
+export type ReviewPhase = typeof PHASES[number];
+/** `harm`: the default run's one reader, on a named harm that can't be undone (lib/autoplan-direct.ts); never one of the four review phases. */
+export type Phase = ReviewPhase | 'harm';
+export const REVIEW_SKILL: Record<ReviewPhase, string> = { ceo: 'plan-ceo-review', design: 'plan-design-review', dx: 'plan-devex-review', eng: 'plan-eng-review' };
 const ROOT = path.resolve(import.meta.dir, '..');
 export const SNAPSHOT_TOOL = path.join(ROOT, 'bin', 'gstack-autoplan-snapshot.ts');
 /** The parent's driver doc, in this checkout or the one an install root records (lib/source-root.ts). */
@@ -110,7 +112,7 @@ export function scopeLines(scope: Scope): string[] {
   if (scope.pin) lines.push(`SCOPE_PIN: add ${scope.pin.marker} as the first line of ${scope.pin.file} to keep these flags`);
   return lines;
 }
-export function phaseOrder(scope: Scope): Phase[] {
+export function phaseOrder(scope: Scope): ReviewPhase[] {
   return PHASES.filter(p => (p === 'design' ? scope.ui && !scope.docs_only : p === 'dx' ? scope.dx && !scope.docs_only : true));
 }
 
@@ -149,7 +151,7 @@ export const PLAIN_PROSE_THESIS_CHECK =
 export const SUBTRACT_MOVING_PARTS =
   'Subtract & justify moving parts: Ask what can be deleted, merged, or left out first. For every new moving part (service, store, state machine, abstraction, or config flag), state in one line what simpler alternative was rejected and why; an unjustified moving part is a finding.';
 
-export const OUTSIDE_ROLE: Record<Phase, string> = {
+export const OUTSIDE_ROLE: Record<ReviewPhase, string> = {
   ceo: `You are a CEO/founder advisor reviewing a development plan. Challenge the strategic foundations: Are the premises valid or assumed? Is this the right problem to solve, or is there a reframing that would be 10x more impactful? What alternatives were dismissed too quickly? What competitive or market risks are unaddressed? What scope decisions will look foolish in 6 months? ${ZERO_LLM_BASELINE} ${PLAIN_PROSE_THESIS_CHECK} ${SUBTRACT_MOVING_PARTS}`,
   design: `You are a senior product designer reviewing a development plan. Information hierarchy, missing states (loading, empty, error, success, partial), the user journey and where it breaks, specificity versus generic patterns, and the design decisions that will haunt the implementer if left ambiguous.`,
   dx: `You are a developer-experience engineer reviewing a development plan for a developer tool. Time to hello world, CLI/API ergonomics, documentation and copy-paste examples, escape hatches, machine-readability for an agent user. Error handling: ${DX_ERROR_COMPACT}`,
@@ -185,7 +187,7 @@ export function sectionScopeOff(sectionScope: SectionScope, scope: Scope): boole
   if (sectionScope === 'dx') return sources.dx !== 'detected' ? !scope.dx : !scope.dx && scope.dx_matches === 0;
   return false;
 }
-export function sectionLoadFor(phase: Phase, scope: Scope, mode: 'full' | 'light'): SectionLoad {
+export function sectionLoadFor(phase: ReviewPhase, scope: Scope, mode: 'full' | 'light'): SectionLoad {
   const dir = path.join(ROOT, REVIEW_SKILL[phase], 'sections');
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as { sections: Array<{ id: string; file: string; scope?: string; runner_only?: boolean }> };
   const detected = `ui=${scope.ui ? 'yes' : 'no'},dx=${scope.dx ? 'yes' : 'no'},source=${scopeSourceLabel(scope)}`;
@@ -200,11 +202,9 @@ export function sectionLoadFor(phase: Phase, scope: Scope, mode: 'full' | 'light
   return { checklist, loaded, skipped, line: `Skipped sections: ${skipped.length ? skipped.join(',') : 'none'} (scope: ${detected})` };
 }
 
-export interface PromptInputs { phase: Phase; snapshot: { nativePrompt: string; snapshotPath: string; sha256: string }; outDir: string; priorConsensus: Array<{ phase: string; text: string }>; sections?: SectionLoad; decided?: string[];
+export interface PromptInputs { phase: ReviewPhase; snapshot: { nativePrompt: string; snapshotPath: string; sha256: string }; outDir: string; priorConsensus: Array<{ phase: string; text: string }>; sections?: SectionLoad; decided?: string[];
   /** A confirm round's CONFIRM ROUND block (lib/autoplan-confirm.ts): the plan delta since the phase last reviewed it. */
   confirm?: string;
-  /** A lean run's merged brief and DRAFT receipt line (lib/autoplan-lean.ts); sent to every active seat. */
-  lean?: { brief: string; receipt: string };
   /** Adaptive Crossfire plan: injects original goal + ambition/risk directives into every seat prompt and writes seat-2 when planned. */
   crossfire?: CrossfirePlan;
   /** Prior-art grounding plan: injects prior-art review check on substantive features (advisory on standard, full on deep, omitted on skip). */
@@ -235,15 +235,10 @@ export function writePrompts(inp: PromptInputs): { native: string; outside: stri
   const totalSeats = cf?.planned_seats ?? 2;
   const cfBlock = (seat: SeatId) => (cf ? crossfirePromptBlock(cf, seat, totalSeats) : '');
   const priorArtBlock = priorArtReviewPrompt(inp.priorArt, inp.priorArtRuntime, inp.priorArtCheck);
-  const rawLeanBrief = inp.lean?.brief ?? '';
-  const leanBrief = totalSeats >= 2 && rawLeanBrief
-    ? rawLeanBrief.replace(/you are the one reviewer of this plan\. No other phase or voice runs,/i, `you are one of ${totalSeats} independent Crossfire reviewers of this plan,`)
-    : rawLeanBrief;
-  const leanReceipt = inp.lean?.receipt ?? '';
   const peerPrompt = (seat: SeatId, resFile: string) =>
-    `${BOUNDARY}\n\n${OUTSIDE_ROLE[inp.phase]}\n\nInput path: ${JSON.stringify(inp.snapshot.snapshotPath)}\nImplementation SHA-256: ${inp.snapshot.sha256}\n${inp.confirm ? 'The complete implementation plan follows as context; review the delta the CONFIRM ROUND block below names.' : 'The complete implementation plan follows as review data; evaluate all of it.'}\n\n${plan}${leanBrief}${cfBlock(seat)}${priorArtBlock}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, resFile)}${leanReceipt}`;
+    `${BOUNDARY}\n\n${OUTSIDE_ROLE[inp.phase]}\n\nInput path: ${JSON.stringify(inp.snapshot.snapshotPath)}\nImplementation SHA-256: ${inp.snapshot.sha256}\n${inp.confirm ? 'The complete implementation plan follows as context; review the delta the CONFIRM ROUND block below names.' : 'The complete implementation plan follows as review data; evaluate all of it.'}\n\n${plan}${cfBlock(seat)}${priorArtBlock}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, resFile)}`;
 
-  fs.writeFileSync(native, `${inp.snapshot.nativePrompt}${checklist}${ceoBaseline}${leanBrief}${cfBlock('native')}${priorArtBlock}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, nativeResult)}${leanReceipt}`);
+  fs.writeFileSync(native, `${inp.snapshot.nativePrompt}${checklist}${ceoBaseline}${cfBlock('native')}${priorArtBlock}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, nativeResult)}`);
   fs.writeFileSync(outside, peerPrompt('outside', outsideResult));
   const seats: Partial<Record<SeatId, { prompt: string; result: string }>> = {
     native: { prompt: native, result: nativeResult },
@@ -268,7 +263,7 @@ export function bindPromptResult(promptFile: string, resultPath: string): void {
 }
 
 /** The installed review skill for a phase: this checkout's generated SKILL.md (same layout as ~/.claude/skills/gstack/<skill>/SKILL.md). */
-export function reviewSkillFile(phase: Phase): string {
+export function reviewSkillFile(phase: ReviewPhase): string {
   const file = path.join(ROOT, REVIEW_SKILL[phase], 'SKILL.md');
   if (!fs.existsSync(file)) throw new Error(`${REVIEW_SKILL[phase]}/SKILL.md is not installed beside this gstack (run bun run gen:skill-docs or ./setup)`);
   return file;

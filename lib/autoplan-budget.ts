@@ -1,9 +1,9 @@
 /**
  * autoplan-budget — the run budget of the unattended runner (field list 2,
  * W5). Review rounds are counted per phase from `state.history` reopen events
- * and capped by `run.json.max_rounds` (default 2 for new unattended runs; a
- * resumed run keeps the value it persisted) plus the
- * owner's per-phase grants at the gate. Unattended runs on Capy reserve a
+ * and never limited by default. Only a `--max-rounds` someone typed for this
+ * run (`run.json.max_rounds_explicit`) caps them, plus the owner's per-phase
+ * grants at the gate. Unattended runs on Capy reserve a
  * default per-voice estimate for unestimated host attempts, so `--spend-cap`
  * binds. A dispatch the cap refuses stops the run at the terminal `incomplete`
  * status with a structured `stop` object (`reason: budget_exhausted`) and
@@ -20,7 +20,6 @@ import { sameProblem, type ConsensusRecord } from './autoplan-reconcile';
 import { FILES, RunError, allPhaseRows, journal, now, readDecisions, readJournal, voiceRows, type CappedDelta, type RunState, type RunStop } from './autoplan-state';
 import { readLedger, release, setCap, summarize } from './spend-ledger';
 
-export const DEFAULT_MAX_ROUNDS = 2;
 /** Reserved per voice for a host-subagent attempt with no `--estimate-usd` in an unattended run with a spend cap or on Capy. */
 export const DEFAULT_HOST_ESTIMATE_USD = 5;
 
@@ -58,7 +57,7 @@ function openHigh(state: RunState, phase: string): number {
   return liveHigh.filter(r => !paired.has(r.id)).length;
 }
 
-/** At the round cap with High or Critical findings still open, more rounds buy nothing: the owner decides. */
+/** At a --max-rounds someone typed, with High or Critical findings still open: the owner decides. */
 export function escalateLine(state: RunState): string | undefined {
   const held = state.phase_order.filter(p => state.phases[p]?.closed_at && atCap(state, p)).map(p => [p, openHigh(state, p)] as const).filter(([, n]) => n > 0);
   return held.length ? `ESCALATE: evidence sufficient, decision needed (${held.map(([p, n]) => `${p}: ${n} High open`).join('; ')})` : undefined;
@@ -198,13 +197,13 @@ export function applyCapChoices(state: RunState, choices: Array<{ item: GateItem
       (state.round_grants ??= {})[phase] = (state.round_grants[phase] ?? 0) + 1;
       journal(state.out, { event: 'budget_changed', by: by ?? 'gate', round_grant: { phase, cap: roundCap(state, phase) }, item: item.id });
       reopen.add(phase);
-      lines.push(`ROUND_GRANTED: ${phase} cap=${roundCap(state, phase)} (${item.id}b by ${by ?? 'gate'})`);
+      lines.push(`ROUND_GRANTED: ${phase} cap=${roundCap(state, phase) ?? 'none'} (${item.id}b by ${by ?? 'gate'})`);
       if (phase === 'eng' || !state.phase_order.includes('eng') || granted.has('eng')) continue;
       granted.add('eng');
       state.round_grants.eng = (state.round_grants.eng ?? 0) + 1;
       journal(state.out, { event: 'budget_changed', by: by ?? 'gate', round_grant: { phase: 'eng', cap: roundCap(state, 'eng') }, item: item.id, reason: `eng reruns after ${phase}` });
       reopen.add('eng');
-      lines.push(`ROUND_GRANTED: eng cap=${roundCap(state, 'eng')} (reruns after ${phase}; ${item.id}b by ${by ?? 'gate'})`);
+      lines.push(`ROUND_GRANTED: eng cap=${roundCap(state, 'eng') ?? 'none'} (reruns after ${phase}; ${item.id}b by ${by ?? 'gate'})`);
     }
   }
   return lines;

@@ -16,7 +16,6 @@
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { resolveConvergencePolicy } from './review-convergence-bridge';
 import { resolveStateRoot, type StateRootEnv } from './state-root';
 
 export const EXIT_OK = 0;
@@ -82,16 +81,6 @@ export interface BreakerStatusResult {
 export const DEFAULT_BREAKER_CAPS: Readonly<BreakerCaps> = {
   maxCiRetries: 3, maxFixRounds: null, maxMutations: 20, maxSpendUsd: null, deadlineEpoch: null,
 };
-
-export function defaultMaxFixRounds(env: BreakerEnv = process.env): number | null {
-  return resolveConvergencePolicy(env).defaultMaxFixRounds;
-}
-
-function effectiveMaxFixRounds(capsMaxFixRounds: number | null, env: BreakerEnv): number | null {
-  const policyCap = resolveConvergencePolicy(env).defaultMaxFixRounds;
-  if (capsMaxFixRounds !== null && policyCap !== null) return Math.min(capsMaxFixRounds, policyCap);
-  return capsMaxFixRounds ?? policyCap;
-}
 
 const MAX_HISTORY = 100;
 const LOCK_BUDGET_MS = 2_500;
@@ -405,7 +394,7 @@ function evaluateLimits(state: BreakerState, env: BreakerEnv, nowMs: number, cus
   if (state.counts.ciRetries > state.caps.maxCiRetries) {
     return { kind: 'ci-retry', count: state.counts.ciRetries, max: state.caps.maxCiRetries, reason: sanitizeReason(customReason || 'CI retry cap exceeded'), trippedAt };
   }
-  const maxFixRounds = effectiveMaxFixRounds(state.caps.maxFixRounds, env);
+  const maxFixRounds = state.caps.maxFixRounds;
   if (maxFixRounds !== null && state.counts.fixRounds > maxFixRounds) {
     return { kind: 'fix-round', count: state.counts.fixRounds, max: maxFixRounds, reason: sanitizeReason(customReason || 'fix round cap exceeded'), trippedAt };
   }
@@ -431,7 +420,7 @@ export function formatOkLine(state: BreakerState, env: BreakerEnv, initialized =
   const parts = [
     'BREAKER: ok', `run=${state.runId}`, ...(initialized ? ['initialized=true'] : []),
     `ci_retry=${state.counts.ciRetries}/${state.caps.maxCiRetries}`,
-    `fix_round=${state.counts.fixRounds}/${effectiveMaxFixRounds(state.caps.maxFixRounds, env) ?? 'unbounded'}`,
+    `fix_round=${state.counts.fixRounds}/${state.caps.maxFixRounds ?? 'unbounded'}`,
     `mutation=${state.counts.mutations}/${state.caps.maxMutations}`,
   ];
   if (state.caps.maxSpendUsd !== null) parts.push(`spend=${formatUsd(state.counts.spendUsd)}/${state.caps.maxSpendUsd}`);
@@ -652,7 +641,7 @@ export function statusBreaker(opts: StatusBreakerOptions): BreakerStatusResult {
   const trip = state.tripped ?? evaluateLimits(state, safeEnv, nowMs);
   return {
     ok: true, exitCode: EXIT_OK, runId, exists, corrupt: false, statePath: filePath, tripped: trip !== null, trip,
-    caps: { ...state.caps, maxFixRounds: effectiveMaxFixRounds(state.caps.maxFixRounds, safeEnv) }, counts: state.counts, effectiveDeadlineEpoch: deadline,
+    caps: { ...state.caps, maxFixRounds: state.caps.maxFixRounds }, counts: state.counts, effectiveDeadlineEpoch: deadline,
     deadlineExpired: deadline !== null && nowEpoch >= deadline, dryRun,
     createdAt: exists ? state.createdAt : null, updatedAt: exists ? state.updatedAt : null, historyCount: state.history.length,
   };

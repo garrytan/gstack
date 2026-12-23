@@ -54,48 +54,11 @@ import { logShipCall } from '../lib/ship-call-log';
 import { activeRunId, branchRoundsPath, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult, type HostedPrSnapshot } from '../lib/branch-review-rounds';
 import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
 import { isLabOriginatedRecord, isLabSession } from '../lib/lab-provenance';
-import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
-import { recordShadowConvergenceTelemetry } from '../lib/review-convergence-shadow';
-
-function snapshotShadowSafe(
-  summary?: BranchRoundSummary | null,
-  opts: { preserveSummaryStops?: boolean } = {},
-): { summary: BranchRoundSummary; ledger: BranchRoundLedger } | null {
-  try {
-    if (!summary) return null;
-    const diskLedger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
-    const ledger = opts.preserveSummaryStops ? { ...diskLedger, stops: [...summary.stops] } : diskLedger;
-    return { summary, ledger };
-  } catch { return null; }
-}
-
-function emitShadowTelemetrySafe(
-  root: string,
-  eventKind: 'pass' | 'stop',
-  opts: { nextStep?: string | null; standingAllowed: boolean; standingMode: string; snap?: { summary: BranchRoundSummary; ledger: BranchRoundLedger } | null; hosted?: HostedPrSnapshot | null },
-): void {
-  try {
-    if (!opts.snap) return;
-    const capMode = resolveReviewCapMode(process.env);
-    recordShadowConvergenceTelemetry(root, process.env, {
-      summary: opts.snap.summary,
-      ledger: opts.snap.ledger,
-      eventKind,
-      nextStep: opts.nextStep ?? null,
-      standingAllowed: opts.standingAllowed,
-      standingMode: opts.standingMode,
-      prBody: opts.hosted?.prBody,
-      prNumber: opts.hosted?.prNumber,
-      liveEnforcementActive: capMode.mode === 'convergence',
-      capMode: capMode.mode,
-    });
-  } catch { /* Strictly read-only fail-open telemetry: never alters dispatch outcomes or exit codes. */ }
-}
 
 const shouldSkipCapRefusalRecord = (gate: DispatchGateResult | null | undefined): boolean => Boolean(
   gate
   && (
-    gate.liveShipHoldRefusal === true
+    gate.liveRefusal === true
     || (gate.transientRefusal === true && /^TASK_CONTINUITY_HOLD\b/i.test(gate.reason ?? ''))
     || (
       gate.summary.evidence.valid
@@ -115,20 +78,12 @@ function hydrateOrRefuse(
 ) {
   const hydrated = hydrateExternalPrHistory(root, base, process.env, opts);
   if (hydrated.persistError) {
-    if (cmd === 'pass' && hydrated.summary) {
-      emitShadowTelemetrySafe(root, 'stop', { nextStep: null, standingAllowed: false, standingMode: 'blocked', snap: snapshotShadowSafe(hydrated.summary), hosted: hydrated.hosted });
-    }
-    const prefix = hydrated.summary && hydrated.summary.rounds >= hydrated.summary.cap
-      ? `PR_ROUND_CAP: branch=${hydrated.summary.branch} rounds=${hydrated.summary.rounds}/${hydrated.summary.cap} `
-      : 'STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED ';
-    process.stdout.write(`${prefix}(discovered PR review history could not be persisted: ${hydrated.persistError})\n`);
+    process.stdout.write(`STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED (discovered PR review history could not be persisted: ${hydrated.persistError})\n`);
     process.stderr.write(`gstack-review-dispatch ${cmd}: PR_HISTORY_PERSIST_FAILED (${hydrated.persistError})\n`);
     return null;
   }
   if (hydrated.hosted?.hostedError && hydrated.summary) {
-    const prefix = hydrated.summary.rounds >= hydrated.summary.cap ? 'PR_ROUND_CAP' : 'PR_HISTORY_UNAVAILABLE';
-    const line = `${prefix}: branch=${hydrated.summary.branch} rounds=${hydrated.summary.rounds}/${hydrated.summary.cap} (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: ${hydrated.hosted.hostedError})`;
-    emitShadowTelemetrySafe(root, 'stop', { nextStep: null, standingAllowed: false, standingMode: 'blocked', snap: snapshotShadowSafe(hydrated.summary), hosted: hydrated.hosted });
+    const line = `PR_HISTORY_UNAVAILABLE: branch=${hydrated.summary.branch} rounds=${hydrated.summary.rounds} (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: ${hydrated.hosted.hostedError})`;
     process.stdout.write(`${line}\n`);
     process.stderr.write(`gstack-review-dispatch ${cmd}: ${line}\n`);
     return null;
@@ -315,10 +270,10 @@ function render(): number {
   }
   if (renderGate && !renderGate.allowed) {
     if (!shouldSkipCapRefusalRecord(renderGate)) {
-      recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason, reversibleOptOut: renderGate.reversibleOptOut === true, transientRefusal: renderGate.transientRefusal === true, softStopOnly: renderGate.softStopOnly === true, ...(gateBase ? { base: gateBase } : {}), ...(renderPrior.priorRounds || renderPrior.priorFull ? { priorRounds: renderPrior.priorRounds, priorFull: renderPrior.priorFull } : {}) });
+      recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason, transientRefusal: renderGate.transientRefusal === true, softStopOnly: renderGate.softStopOnly === true, ...(gateBase ? { base: gateBase } : {}), ...(renderPrior.priorRounds || renderPrior.priorFull ? { priorRounds: renderPrior.priorRounds, priorFull: renderPrior.priorFull } : {}) });
     }
     process.stdout.write(renderGate.lines.join('\n') + '\n');
-    process.stderr.write(`gstack-review-dispatch render: ${renderGate.reason ?? 'PR_ROUND_CAP'}\n`);
+    process.stderr.write(`gstack-review-dispatch render: ${renderGate.reason ?? 'REVIEW_STOPPED'}\n`);
     return EXIT.refused;
   }
   const name = flag('--name');
@@ -692,18 +647,12 @@ function pass(): number {
       ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull, summary: hydratedResume.summary ?? undefined, hosted: hydratedResume.hosted, prBody: hydratedResume.hosted?.prBody } : {}),
     });
     if (resumeGate && !resumeGate.allowed) {
-      let resumeRefused: BranchRoundSummary | null = null;
       if (!shouldSkipCapRefusalRecord(resumeGate)) {
-        resumeRefused = recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, reversibleOptOut: resumeGate.reversibleOptOut === true, transientRefusal: resumeGate.transientRefusal === true, softStopOnly: resumeGate.softStopOnly === true, base: m.base, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
+        recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, transientRefusal: resumeGate.transientRefusal === true, softStopOnly: resumeGate.softStopOnly === true, base: m.base, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
       }
-      const resumeSnap = resumeRefused ? snapshotShadowSafe(resumeRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(resumeGate.summary);
-      emitShadowTelemetrySafe(resumeRoot, 'stop', { nextStep: m.next, standingAllowed: false, standingMode: resumeGate.mode, snap: resumeSnap, hosted: hydratedResume?.hosted });
       process.stdout.write(resumeGate.lines.join('\n') + '\n');
-      process.stderr.write(`gstack-review-dispatch pass: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);
+      process.stderr.write(`gstack-review-dispatch pass: ${resumeGate.reason ?? 'REVIEW_STOPPED'}\n`);
       return EXIT.refused;
-    }
-    if (resumeGate) {
-      emitShadowTelemetrySafe(resumeRoot, 'pass', { nextStep: m.next, standingAllowed: true, standingMode: resumeGate.mode, snap: snapshotShadowSafe(resumeGate.summary), hosted: hydratedResume?.hosted });
     }
     process.stdout.write([...m.plan_lines.filter(l => !isRetiredRole(/^DISPATCH: (\S+)/.exec(l)?.[1])), `MANIFEST: file=${file} pass=${m.pass} readers=${m.readers.length} resumed`, ...m.readers.filter(r => !isRetiredRole(r.role)).map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
@@ -739,7 +688,7 @@ function pass(): number {
   const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
-  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true; narrowRecheck?: true }; scope_decision?: { mode: string; narrow_recheck: boolean; merge_base: string | null; base_sha?: string | null; range_base: string | null; diff_base: string | null; native_voice_base: string | null; outside_voice_base: string | null; voices?: { native_covered: boolean; outside_covered: boolean; reviewed_numbers: string | null } }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { rounds?: number; cap?: number; blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; reversible_opt_out?: boolean; transient_refusal?: boolean; soft_stop_only?: boolean; live_ship_hold_refusal?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string }; task_continuity?: { status?: string; reason?: string; decision?: { review_action?: string } } };
+  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true; narrowRecheck?: true }; scope_decision?: { mode: string; narrow_recheck: boolean; merge_base: string | null; base_sha?: string | null; range_base: string | null; diff_base: string | null; native_voice_base: string | null; outside_voice_base: string | null; voices?: { native_covered: boolean; outside_covered: boolean; reviewed_numbers: string | null } }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_review?: { rounds?: number; cap?: number; blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; transient_refusal?: boolean; soft_stop_only?: boolean; live_refusal?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string }; task_continuity?: { status?: string; reason?: string; decision?: { review_action?: string } } };
   const step = p.next.step;
   if (p.citation && (!own.includes('--voices') || id !== 'p2-voices' || path.resolve(out) !== citationOut(p.citation) || !outsideDocsScopeFromPlan(p) ||
     explicitLedger || flag('--extras') || flag('--diff-base') || fs.existsSync(out)))
@@ -749,68 +698,27 @@ function pass(): number {
   const root = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
   const planHistory = parsePlanHistoryArgs(effectivePlanArgs);
   if (p.task_continuity?.decision?.review_action === 'blocked_by_hold') {
-    emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: 'blocked', snap: snapshotShadowSafe(hydratedPass.summary), hosted: hydratedPass.hosted });
     process.stdout.write(planLines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch pass: TASK_CONTINUITY_HOLD: ${p.task_continuity.reason ?? 'explicit hold active'}\n`);
     return EXIT.refused;
   }
-  if (p.branch_round_cap?.blocked) {
+  if (p.branch_review?.blocked) {
     const planValidEvidence = Boolean(
       p.review_evidence?.valid
-      && p.review_evidence.head === p.branch_round_cap.head
-      && p.review_evidence.tree === p.branch_round_cap.tree
-      && (p.branch_round_cap.unresolved_blockers?.length ?? 0) === 0
-      && !p.branch_round_cap.dirty,
+      && p.review_evidence.head === p.branch_review.head
+      && p.review_evidence.tree === p.branch_review.tree
+      && (p.branch_review.unresolved_blockers?.length ?? 0) === 0
+      && !p.branch_review.dirty,
     );
-    let capRefused: BranchRoundSummary | null = null;
-    if (!planValidEvidence && p.branch_round_cap.live_ship_hold_refusal !== true) {
-      capRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', reversibleOptOut: p.branch_round_cap.reversible_opt_out === true, transientRefusal: p.branch_round_cap.transient_refusal === true, softStopOnly: p.branch_round_cap.soft_stop_only === true, base, ...planHistory });
+    if (!planValidEvidence && p.branch_review.live_refusal !== true) {
+      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_review.reason ?? 'REVIEW_STOPPED', transientRefusal: p.branch_review.transient_refusal === true, softStopOnly: p.branch_review.soft_stop_only === true, base, ...planHistory });
     }
-    const capSnap = capRefused ? snapshotShadowSafe(capRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(hydratedPass.summary);
-    emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: 'blocked', snap: capSnap, hosted: hydratedPass.hosted });
     process.stdout.write(planLines.join('\n') + '\n');
-    process.stderr.write(`gstack-review-dispatch pass: ${p.branch_round_cap.reason ?? 'PR_ROUND_CAP'}\n`);
+    process.stderr.write(`gstack-review-dispatch pass: ${p.branch_review.reason ?? 'REVIEW_STOPPED'}\n`);
     return EXIT.refused;
   }
   if (step === 'targeted' && own.includes('--voices')) { process.stderr.write('gstack-review-dispatch pass: NEXT: targeted cannot run with --voices; rerun pass without --voices\n'); return EXIT.usage; }
-  if ((step === 'full' || step === 'scoped') && p.next.readOnly && !p.citation && own.includes('--voices')) { process.stderr.write(`gstack-review-dispatch pass: NEXT: ${step} (read-only) cannot run with --voices; rerun pass without --voices\n`); return EXIT.usage; }
-  const capInfo = p.branch_round_cap;
-  const exactHeadVerifiedAtCap = Boolean(
-    capInfo
-    && typeof capInfo.rounds === 'number'
-    && typeof capInfo.cap === 'number'
-    && capInfo.rounds >= capInfo.cap
-    && p.review_evidence?.valid
-    && p.review_evidence.head === capInfo.head
-    && p.review_evidence.tree === capInfo.tree
-    && (capInfo.unresolved_blockers?.length ?? 0) === 0
-    && !capInfo.dirty,
-  );
-  const callerPassedHistory = effectivePlanArgs.includes('--pass') || effectivePlanArgs.includes('--last');
-  const isTaskContinuityReuse = p.task_continuity?.status === 'verified_unchanged'
-    && p.task_continuity?.decision?.review_action === 'reuse_verified_review';
-  const passIdNumMatch = /^p(\d+)$/i.exec(id);
-  const explicitOverCapPassId = Boolean(passIdNumMatch && typeof capInfo?.cap === 'number' && Number(passIdNumMatch[1]) > capInfo.cap);
-  const redundantCappedAttempt = exactHeadVerifiedAtCap && !isTaskContinuityReuse && (
-    (step === 'done' && (own.includes('--voices') || (!callerPassedHistory && explicitOverCapPassId)))
-    || (step === 'voices' && !own.includes('--voices') && !callerPassedHistory)
-  );
-  if (redundantCappedAttempt) {
-    const taskFlagIdxEarly = effectivePlanArgs.indexOf('--task');
-    const claimedTaskIdEarly = taskFlagIdxEarly >= 0 && taskFlagIdxEarly + 1 < effectivePlanArgs.length ? effectivePlanArgs[taskFlagIdxEarly + 1] : undefined;
-    const dupGate = evaluateDispatchGate(root, process.env, {
-      kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'),
-      nextStep: own.includes('--voices') ? 'voices' : 'full', readOnly: false, base, ...planHistory,
-      hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId: claimedTaskIdEarly,
-    });
-    if (dupGate && !dupGate.allowed) {
-      emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: dupGate.mode, snap: snapshotShadowSafe(dupGate.summary), hosted: hydratedPass.hosted });
-      process.stdout.write([...planLines, ...dupGate.lines.filter(l => !planLines.includes(l))].join('\n') + '\n');
-      process.stderr.write(`gstack-review-dispatch pass: ${dupGate.reason ?? 'PR_ROUND_CAP'}\n`);
-      return EXIT.refused;
-    }
-  }
-  if (step !== 'full' && step !== 'scoped' && step !== 'fix-check' && step !== 'targeted' && !(step === 'voices' && own.includes('--voices'))) { emitShadowTelemetrySafe(root, step === 'stop' ? 'stop' : 'pass', { nextStep: step, standingAllowed: step !== 'stop', standingMode: step === 'stop' ? 'blocked' : 'non-round', snap: snapshotShadowSafe(hydratedPass.summary), hosted: hydratedPass.hosted }); process.stdout.write([...planLines, `PASS: none next=${step} (no reviewer pass; follow NEXT)`].join('\n') + '\n'); return EXIT.ok; }
+  if (step !== 'full' && step !== 'scoped' && step !== 'fix-check' && step !== 'targeted' && !(step === 'voices' && own.includes('--voices'))) { process.stdout.write([...planLines, `PASS: none next=${step} (no reviewer pass; follow NEXT)`].join('\n') + '\n'); return EXIT.ok; }
   const passLedger = flag('--ledger') ?? path.join(out, 'review-ledger.jsonl');
   const passMerged = path.join(path.resolve(out), 'merged.jsonl');
   const needsRoundRecord = step === 'full' || step === 'scoped' || (step === 'voices' && own.includes('--voices'));
@@ -818,25 +726,22 @@ function pass(): number {
   const taskFlagIdx = effectivePlanArgs.indexOf('--task');
   const claimedTaskId = taskFlagIdx >= 0 && taskFlagIdx + 1 < effectivePlanArgs.length ? effectivePlanArgs[taskFlagIdx + 1] : undefined;
   const preGate = evaluateDispatchGate(root, process.env, {
-    kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, base, ...planHistory,
+    kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, base, ...planHistory,
     hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
   });
   if (preGate && !preGate.allowed) {
-    let preRefused: BranchRoundSummary | null = null;
     if (!shouldSkipCapRefusalRecord(preGate)) {
-      preRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, reversibleOptOut: preGate.reversibleOptOut === true, transientRefusal: preGate.transientRefusal === true, softStopOnly: preGate.softStopOnly === true, base, ...planHistory });
+      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, transientRefusal: preGate.transientRefusal === true, softStopOnly: preGate.softStopOnly === true, base, ...planHistory });
     }
-    const preSnap = preRefused ? snapshotShadowSafe(preRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(preGate.summary);
-    emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: preGate.mode, snap: preSnap, hosted: hydratedPass.hosted });
     process.stdout.write(preGate.lines.join('\n') + '\n');
-    process.stderr.write(`gstack-review-dispatch pass: ${preGate.reason ?? 'PR_ROUND_CAP'}\n`);
+    process.stderr.write(`gstack-review-dispatch pass: ${preGate.reason ?? 'REVIEW_STOPPED'}\n`);
     return EXIT.refused;
   }
   const rangeBase = step === 'scoped' ? git(['rev-parse', '--verify', '--quiet', `${p.fix_range?.base ?? ''}^{commit}`])?.trim() : undefined;
   if (step === 'scoped' && !rangeBase) throw new BriefError('a scoped plan names no readable fix range base');
   const mergeBase = mergeBaseWith(base);
   const explicitBase = p.next.readOnly ? undefined : flag('--diff-base');
-  if (p.next.readOnly) planLines.push(`READ_ONLY: the final review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}; no fix round follows it`);
+  if (p.next.readOnly) planLines.push(`READ_ONLY: this review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}`);
   const requested = explicitBase ?? rangeBase;
   const baseMerged = !!requested && !!mergeBase && requested !== mergeBase && spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status === 1;
   if (baseMerged) planLines.push(`RANGE_BASE_MOVED: ${requested!.slice(0, 12)} predates a merge of ${base} (merge base now ${mergeBase!.slice(0, 12)}), so every reader reads the whole PR diff from the merge base and nothing that merge brought is reviewed as the PR's change`);
@@ -884,22 +789,17 @@ function pass(): number {
     if (m.diff_base !== p.citation.base || m.readers.length !== 1 || !m.readers[0]?.docs_only) throw new BriefError('citation correction lost mandatory full coverage');
     m.citation = p.citation;
   }
-  let admittedMode = preGate?.mode ?? 'normal';
-  let admittedSummary: BranchRoundSummary | null = preGate?.summary ?? hydratedPass.summary;
   if (needsRoundRecord) {
     const admitted = recordDispatchedRound(root, process.env, {
       out, passId: id, ledger: passLedger, merged: passMerged, base, mergeBase: mergeBase ?? undefined, baseSha,
-      run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
+      run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, ...planHistory,
       hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
     });
     if (!admitted.ok) {
-      emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: admitted.gate.mode, snap: snapshotShadowSafe(admitted.gate.summary, { preserveSummaryStops: true }), hosted: hydratedPass.hosted });
       process.stdout.write(admitted.gate.lines.join('\n') + '\n');
-      process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'PR_ROUND_CAP'}\n`);
+      process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'REVIEW_STOPPED'}\n`);
       return EXIT.refused;
     }
-    admittedMode = admitted.gate.mode;
-    admittedSummary = admitted.gate.summary;
     for (const l of admitted.gate.lines) {
       if (!planLines.includes(l)) planLines.push(l);
       if (!m.plan_lines.includes(l)) m.plan_lines.push(l);
@@ -908,10 +808,6 @@ function pass(): number {
       m.round_id = admitted.round.id;
       m.bound_head = admitted.round.head;
       m.bound_tree = admitted.round.tree;
-      if (admitted.round.read_only) m.read_only = true;
-      if (admitted.round.convergence_mode) m.convergence_mode = true;
-      if (admitted.round.convergence_round) m.convergence_round = admitted.round.convergence_round;
-      if (admitted.round.convergence_r4_approval) m.convergence_r4_approval = admitted.round.convergence_r4_approval;
     }
   }
   if (p.citation) fs.mkdirSync(m.out, { mode: 0o700 });
@@ -921,7 +817,6 @@ function pass(): number {
   renderStage(m, 'first', t, branchDiff);
   renderStage(m, 'specialists', t, branchDiff);
   writeManifest(file, m);
-  emitShadowTelemetrySafe(root, 'pass', { nextStep: step, standingAllowed: true, standingMode: admittedMode, snap: snapshotShadowSafe(admittedSummary), hosted: hydratedPass.hosted });
   const count = (s: string) => m.readers.filter(r => r.stage === s).length;
   process.stdout.write([...planLines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} first=${count('first')} specialists=${count('specialists')} red-team=${count('red-team')} voices=${count('voices')}`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
   return EXIT.ok;
@@ -1024,10 +919,10 @@ function passStep(cmd: string): number {
     });
     if (stageGate && !stageGate.allowed) {
       if (!shouldSkipCapRefusalRecord(stageGate)) {
-        recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, reversibleOptOut: stageGate.reversibleOptOut === true, transientRefusal: stageGate.transientRefusal === true, softStopOnly: stageGate.softStopOnly === true, base: m.base, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
+        recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, transientRefusal: stageGate.transientRefusal === true, softStopOnly: stageGate.softStopOnly === true, base: m.base, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
       }
       process.stdout.write(stageGate.lines.join('\n') + '\n');
-      process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
+      process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'REVIEW_STOPPED'}\n`);
       return EXIT.refused;
     }
     const pending = m.readers.filter(r => r.stage === stage && r.state === 'planned' && !isRetiredRole(r.role));
@@ -1188,10 +1083,10 @@ function resumeStage(): number {
   });
   if (resumeGate && !resumeGate.allowed) {
     if (!shouldSkipCapRefusalRecord(resumeGate)) {
-      recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, reversibleOptOut: resumeGate.reversibleOptOut === true, transientRefusal: resumeGate.transientRefusal === true, softStopOnly: resumeGate.softStopOnly === true, base: m.base, priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull });
+      recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, transientRefusal: resumeGate.transientRefusal === true, softStopOnly: resumeGate.softStopOnly === true, base: m.base, priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull });
     }
     process.stdout.write(resumeGate.lines.join('\n') + '\n');
-    process.stderr.write(`gstack-review-dispatch resume: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);
+    process.stderr.write(`gstack-review-dispatch resume: ${resumeGate.reason ?? 'REVIEW_STOPPED'}\n`);
     return EXIT.refused;
   }
   const r = check.reader;

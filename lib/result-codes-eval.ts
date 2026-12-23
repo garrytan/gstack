@@ -11,7 +11,7 @@ export const EVAL_RESULT_CODES = {
   PREREG_INCOMPLETE: {
     anchor: 'prereg-incomplete', doc: 'crew/docs/troubleshooting.md',
     summary: 'the preregistration file lacks a required section, a section is empty, or the Comparison, Decisions, Scoring or Diagnostics declaration is malformed',
-    fix: 'fill every section `gstack-eval-plan prereg --check` names (bars, decisions, arms, comparison, scoring, decoys, stop rules, held-out exposure) before any priced call: at least two decisions with different actions, and a judge from another model family checked against at least 100 labels (40 for a plan frozen before 2026-11-22) at kappa 0.6 or better',
+    fix: 'before collecting results for publication, fill every section `gstack-eval-plan prereg --check` names: at least two decisions with different actions, and a model judge from another family checked against at least 100 labels (40 for a plan frozen before 2026-11-22) at kappa 0.6 or better',
   },
   // Field list 2 (2026-10-16), W8: preregistered diagnostics run before the freeze commit.
   PREREG_DIAGNOSTIC_UNTESTED: {
@@ -52,10 +52,9 @@ export const EVAL_RESULT_CODES = {
     summary: 'a results table counts failures without an answer-only column beside it, so a rise in failures cannot be compared with the grader\'s own reading',
     fix: 'add a column headed answer-only to the same table, counting failures by the grader\'s rule on the final answer alone, and report both readings',
   },
-  // The Stage-0 smoke check (docs/TESTING_INTERNALS.md#eval-loop-checks): a counted run paid $500 or more first shows it can teach something.
   EVAL_STAGE0_UNPROVEN: {
     anchor: 'eval-stage0-unproven', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a counted run paid $500 or more has no ## Stage 0 section, or its smoke check cost $25 or more, saw the part under test used unforced on under 50% of tasks, had a baseline at 75% or more, or its run: file is missing or disagrees with the section',
+    summary: 'the Stage 0 smoke check is missing or failed; include the warning with the results',
     fix: 'run a smoke check under $25 first and add ## Stage 0 with spent: $<n> (below $25), activation: <n>% (at least 50), baseline: <n>% (below 75), tasks: <n> and run: <result.json> (JSON with spent_usd, activation_pct, baseline_pct, tasks, beside the plan), for example spent: $18, activation: 70%, baseline: 40%, tasks: 12, run: stage0.json; when activation or baseline misses, change the tasks or the skill, not the bars',
   },
   // Eval-loop practice R112 (docs/TESTING_INTERNALS.md#eval-loop-checks): a quick look publishes no number.

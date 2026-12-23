@@ -9,14 +9,13 @@
  * Used by skill:check and CI freshness checks.
  */
 
-import { discoverTemplates, discoverSectionTemplates, includesSkill, AUTOPLAN_SIBLING_METHODOLOGIES, PREFIXED_SKILLS } from './discover-skills';
+import { discoverTemplates, discoverSectionTemplates, includesSkill, PREFIXED_SKILLS } from './discover-skills';
 import { externalSkillName, extractNameAndDescription } from './external-skill-names';
 export { extractNameAndDescription } from './external-skill-names';
 import { generateLlmsTxt } from './gen-llms-txt';
 import { generateAgentsDigest, DIGEST_RELPATH, DIGEST_BYTE_BUDGET } from './gen-agents-digest';
 import { DOCTOR_COMPONENTS_RELPATH } from './gen-doctor-components';
 import { renderDoctorComponentsSh } from '../lib/doctor-components';
-import { DEFAULT_DOC_REL_PATH as CONTEXT_BILL_RELPATH, generateContextBillDoc } from '../lib/context-bill';
 import { generateDesignChecklistMd } from './resolvers/design-checklist';
 import { DOM_DUMP_SCRIPT, DOM_DUMP_FILE } from '../lib/dom-dump-script';
 import * as fs from 'fs';
@@ -86,12 +85,11 @@ interface RenderOptions {
   planMode: boolean;
   operationalLearnings: boolean;
   modules: ModuleFilter | null;
-  forceInlineSections?: boolean;
 }
 
 export interface GeneratedArtifact {
   relativePath: string;
-  kind: 'skill' | 'section' | 'preamble' | 'metadata' | 'openclaw' | 'index' | 'digest' | 'doctor-components' | 'context-bill' | 'asset';
+  kind: 'skill' | 'section' | 'preamble' | 'metadata' | 'openclaw' | 'index' | 'digest' | 'doctor-components' | 'asset';
   host?: Host;
 }
 
@@ -951,7 +949,6 @@ function buildContext(
     skillName, tmplPath, benefitsFrom, host, paths: HOST_PATHS[host],
     preambleTier, model: options.model ?? getHostConfig(host).defaultModel, explicitModel: options.model != null && !options.implicitModel, interactive, explainLevel: options.explainLevel, installRoot: options.installRoot, planMode: options.planMode, operationalLearnings: options.operationalLearnings,
     ...(options.modules ? { modules: options.modules } : {}),
-    ...(options.forceInlineSections ? { forceInlineSections: true } : {}),
   };
 }
 
@@ -1038,7 +1035,7 @@ function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, opti
   return finalContent;
 }
 
-function processTemplate(tmplPath: string, host: Host, options: RenderOptions): { outputPath: string; content: string; symlinkLoop?: boolean; metadata?: { outputPath: string; content: string }; preamble?: { outputPath: string; content: string }; autoplanSibling?: string } {
+function processTemplate(tmplPath: string, host: Host, options: RenderOptions): { outputPath: string; content: string; symlinkLoop?: boolean; metadata?: { outputPath: string; content: string }; preamble?: { outputPath: string; content: string } } {
   // Normalize to LF at the entry point. Templates may have CRLF on disk when
   // checked out on Windows with core.autocrlf=true. Downstream regexes
   // (processVoiceTriggers, transformFrontmatter) hardcode \n, so without
@@ -1123,10 +1120,7 @@ function processTemplate(tmplPath: string, host: Host, options: RenderOptions): 
   const preamble = hoistsPreamble(ctx) && tmplContent.includes('{{PREAMBLE}}') && !effectiveSuppressedResolvers(currentHostConfig, options).has('PREAMBLE')
     ? { outputPath: path.join(path.dirname(outputPath), 'sections', SHARED_PREAMBLE_FILE), content: renderSharedPreamble(ctx, currentHostConfig, options) }
     : undefined;
-  const autoplanSibling = host !== 'claude' && AUTOPLAN_SIBLING_METHODOLOGIES.includes(skillDir)
-    ? path.join(options.outputRoot, currentHostConfig.hostSubdir, 'skills', 'gstack-autoplan', `${skillDir}.md`)
-    : undefined;
-  return { outputPath, content, symlinkLoop, metadata, preamble, autoplanSibling };
+  return { outputPath, content, symlinkLoop, metadata, preamble };
 }
 
 /** autoplan/DRIVER.md (field wave item 13): one host-neutral render of autoplan/DRIVER.md.tmpl through the same resolvers. */
@@ -1314,19 +1308,6 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         }
         if (host !== 'claude') renderedNames.add(path.basename(path.dirname(result.outputPath)));
         emit(result.outputPath, result.content, 'skill', host);
-        if (result.autoplanSibling) {
-          const siblingDir = path.basename(path.dirname(result.outputPath));
-          const baseSibling = usesLazySections(host, skillDir)
-            ? processTemplate(path.join(ROOT, template.tmpl), host, { ...options, forceInlineSections: true }).content
-            : result.content;
-          const siblingContent = skillDir === 'plan-eng-review'
-            ? baseSibling
-            : baseSibling.replaceAll(
-                `installed \`${siblingDir}\` SKILL.md directory`,
-                'installed `gstack-autoplan` SKILL.md directory',
-              );
-          emit(result.autoplanSibling, siblingContent, 'skill', host);
-        }
         if (result.metadata) emit(result.metadata.outputPath, result.metadata.content, 'metadata', host);
         if (result.preamble) emit(result.preamble.outputPath, result.preamble.content, 'preamble', host);
         if (skillDir === 'qa') {
@@ -1434,17 +1415,6 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
           path.join(options.outputRoot, OPT_IN_MANIFEST_FILE),
           renderOptInManifestJson(ROOT),
           'asset',
-          host,
-        );
-      }
-      // Always bill canonical ROOT: --out-dir rewrites section paths to scratch
-      // roots, so the committed context-bill doc always describes the source tree.
-      // Skip per-user --install-root renders so ./setup does not write a stray doc.
-      if (host === 'claude' && !options.installRoot) {
-        emit(
-          path.join(options.outputRoot, CONTEXT_BILL_RELPATH),
-          generateContextBillDoc(ROOT),
-          'context-bill',
           host,
         );
       }

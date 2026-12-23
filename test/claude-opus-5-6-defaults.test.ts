@@ -42,7 +42,7 @@ describe('Anthropic Opus default resolution (anthropic/claude-opus-5-6)', () => 
 
     // Non-Opus slots remain untouched.
     expect(newestModel('fable')).toBe('claude-fable-5-2');
-    expect(newestModel('sonnet')).toBe('claude-sonnet-5-5');
+    expect(newestModel('sonnet')).toBe('claude-sonnet-5-6');
     expect(newestModel('haiku')).toBe('claude-haiku-5-5');
     expect(newestModel('astra')).toBe('gpt-6.3-astra');
     expect(newestModel('sol')).toBe('gpt-6.2-sol');
@@ -119,7 +119,8 @@ describe('Anthropic Opus default resolution (anthropic/claude-opus-5-6)', () => 
     });
     expect(hasPricing('claude-opus-5-5')).toBe(true);
     expect(currentReplacement('claude-opus-5-6')).toBeNull();
-    expect(currentReplacement('claude-opus-5-5')).toBeNull();
+    expect(currentReplacement('claude-opus-5-5')).toBe('claude-opus-5-6');
+    expect(currentReplacement('claude-opus-5-5', '2026-12-22')).toBeNull();
     expect(currentReplacement('claude-opus-4-7')).toBe('claude-opus-5-6');
   });
 });

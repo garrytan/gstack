@@ -16,7 +16,6 @@ const REVIEW_LOG = path.join(BIN_DIR, 'gstack-review-log');
 const REVIEW_READ = path.join(BIN_DIR, 'gstack-review-read');
 const SHIP_BUDGET = path.join(BIN_DIR, 'gstack-ship-budget');
 const REVIEW_DISPATCH = path.join(BIN_DIR, 'gstack-review-dispatch');
-const APPROVALS = path.join(BIN_DIR, 'gstack-approvals');
 const SLUG_BIN = path.join(BIN_DIR, 'gstack-slug');
 
 const cleanups: string[] = [];
@@ -57,7 +56,6 @@ function makeFixture(branch = 'feat/abort-start-test', roundsSeed: 'two-clean' |
     ...process.env,
     GSTACK_STATE_ROOT: state,
     GSTACK_SESSION_KIND: 'unattended',
-    GSTACK_REVIEW_CAP_MODE: 'fixed2',
     GIT_AUTHOR_NAME: 'Test Author',
     GIT_AUTHOR_EMAIL: 'test@example.com',
     GIT_COMMITTER_NAME: 'Test Author',
@@ -157,11 +155,8 @@ function makePassDir(root: string, name: string, manifest: Record<string, unknow
 }
 
 describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
-  test('1. 0-reader orphan start at rounds=2/2 + read_only_review deadlocks before abort and recovers cleanly', () => {
-    const f = makeFixture('feat/orphan-readonly', 'two-clean');
-    const auth = f.runBin(APPROVALS, ['add', '--ask', `read_only ${f.c3.head}`, '--scope', `read_only_review ${f.c3.head}`, '--words', `Approved read-only at ${f.c3.head}`, '--by', 'Captain']);
-    expect(auth.code, auth.err).toBe(0);
-
+  test('1. 0-reader orphan start after two rounds deadlocks before abort and a third round starts after it', () => {
+    const f = makeFixture('feat/orphan-third-round', 'two-clean');
     const tok = f.startToken('review');
     const savedStart = JSON.parse(fs.readFileSync(path.join(f.startsDir, `${tok}.json`), 'utf8'));
     expect(savedStart.head).toBe(f.c3.head);
@@ -169,7 +164,7 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
 
     const outBlocked = path.join(f.root, 'out-blocked');
     fs.mkdirSync(outBlocked);
-    const blocked = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outBlocked, '--pass', 'p3', '--diff-base', f.c2.head, '--', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', f.c2.head, '--pass1-depth', 'light', '--read-only']);
+    const blocked = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outBlocked, '--pass', 'p3', '--diff-base', f.c2.head, '--', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', f.c2.head, '--pass1-depth', 'light']);
     expect(blocked.code).toBe(3);
     expect(blocked.out + blocked.err).toContain('AMBIGUOUS_REVIEW_START');
 
@@ -196,9 +191,8 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
 
     const outRecovered = path.join(f.root, 'out-recovered');
     fs.mkdirSync(outRecovered);
-    const recovered = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outRecovered, '--pass', 'p3', '--diff-base', f.c2.head, '--', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', f.c2.head, '--pass1-depth', 'light', '--read-only']);
+    const recovered = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outRecovered, '--pass', 'p3', '--diff-base', f.c2.head, '--', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', f.c2.head, '--pass1-depth', 'light']);
     expect(recovered.code, recovered.out + recovered.err).toBe(0);
-    expect(recovered.out + recovered.err).toContain('READ_ONLY_VERIFICATION: authorized');
 
     const readRes = f.runBin(REVIEW_READ, []);
     expect(readRes.code, readRes.err).toBe(0);
@@ -491,12 +485,10 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
   test('9. preserves genuine defect lock on HEAD, resumes crash idempotently, isolates multiple starts, and works from subdir or detached HEAD', () => {
     {
       const f = makeFixture('feat/genuine-defect', 'two-clean');
-      const auth = f.runBin(APPROVALS, ['add', '--ask', `read_only ${f.c3.head}`, '--scope', `read_only_review ${f.c3.head}`, '--words', `Approved read-only at ${f.c3.head}`, '--by', 'Captain']);
-      expect(auth.code, auth.err).toBe(0);
       const ledger = JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8'));
       ledger.stops.push({
         at: '2026-12-16T18:18:00Z', head: f.c3.head, tree: f.c3.tree, rounds: 2, cap: 2,
-        reason: 'PR_ROUND_CAP', unresolved_blockers: ['app.ts:9:real-defect'],
+        reason: 'REVIEW_STOPPED', unresolved_blockers: ['app.ts:9:real-defect'],
         evidence_paths: [f.ledgerPath], source: 'cap-refusal',
       });
       f.writeLedger(ledger);
@@ -505,9 +497,9 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
       expect(f.runBin(REVIEW_LOG, ['--abort-start', tok, '--reason', 'clean orphan']).code).toBe(0);
       const outDef = path.join(f.root, 'out-def');
       fs.mkdirSync(outDef);
-      const blocked = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outDef, '--pass', 'p3', '--diff-base', f.c2.head, '--', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', f.c2.head, '--pass1-depth', 'light', '--read-only']);
+      const blocked = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--out', outDef, '--pass', 'p3', '--diff-base', f.c2.head, '--', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', f.c2.head, '--pass1-depth', 'light']);
       expect(blocked.code).toBe(3);
-      expect(blocked.out + blocked.err).toContain('PR_ROUND_CAP');
+      expect(blocked.out + blocked.err).toContain('open blocking findings at this commit need a fix before another review (app.ts:9:real-defect)');
     }
 
     {
@@ -1372,17 +1364,9 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
 
   test('19. zero-reader adversarial-review start token aborts cleanly (same-HEAD after prior changed row, after closed Step-9 round, and on superseded ancestor HEAD)', () => {
     // (a) Same-HEAD premature review + adversarial-review tokens after a prior changed fix-completion row
-    //     both abort cleanly, preserve durable audit rows, and unblock read_only_review.
+    //     both abort cleanly, preserve durable audit rows, and unblock the next round.
     {
       const f = makeFixture('feat/adv-same-head', 'two-clean');
-      const auth = f.runBin(APPROVALS, [
-        'add', '--ask', `read_only ${f.c3.head}`,
-        '--scope', `read_only_review ${f.c3.head}`,
-        '--words', `Approved read-only at ${f.c3.head}`,
-        '--by', 'Maintainer',
-      ]);
-      expect(auth.code, auth.err).toBe(0);
-
       fs.writeFileSync(f.reviewLog, JSON.stringify({
         skill: 'review', via: 'ship', pass: 2, status: 'clean', completed: true, converged: false,
         timestamp: '2026-12-21T17:40:00.000Z',
@@ -1399,7 +1383,7 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
         fs.writeFileSync(sf, JSON.stringify(sd));
       }
 
-      const blockedBoth = evaluateDispatchGate(f.repo, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, pass: 2, last: 'full' });
+      const blockedBoth = evaluateDispatchGate(f.repo, f.env, { kind: 'plan', nextStep: 'full', pass: 2, last: 'full' });
       expect(blockedBoth?.allowed).toBe(false);
       expect(blockedBoth?.lines.join('\n')).toContain('AMBIGUOUS_REVIEW_START');
 
@@ -1408,7 +1392,7 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
       expect(abRev.out).toContain(`REVIEW_START_ABORTED: token=${revTok}`);
 
       // Still blocked while adversarial-review token remains unconsumed on HEAD
-      const stillBlocked = evaluateDispatchGate(f.repo, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, pass: 2, last: 'full' });
+      const stillBlocked = evaluateDispatchGate(f.repo, f.env, { kind: 'plan', nextStep: 'full', pass: 2, last: 'full' });
       expect(stillBlocked?.allowed).toBe(false);
       expect(stillBlocked?.lines.join('\n')).toContain('AMBIGUOUS_REVIEW_START');
 
@@ -1429,9 +1413,9 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
         readers_dispatched: 0,
       });
 
-      const unblocked = evaluateDispatchGate(f.repo, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, pass: 2, last: 'full' });
+      const unblocked = evaluateDispatchGate(f.repo, f.env, { kind: 'plan', nextStep: 'full', pass: 2, last: 'full' });
       expect(unblocked?.allowed).toBe(true);
-      expect(unblocked?.mode).toBe('read-only-verify');
+      expect(unblocked?.mode).toBe('normal');
     }
 
     // (b) Same-HEAD zero-reader adversarial-review start taken after a closed Step-9 review round
@@ -1504,9 +1488,9 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
     }
   }, 45_000);
 
-  test('20. dead superseded-tree start token with separate closed pass-manifest on ancestor HEAD aborts cleanly and unblocks descendant read_only_review', () => {
+  test('20. dead superseded-tree start token with separate closed pass-manifest on ancestor HEAD aborts cleanly and never blocks a review of the descendant commit', () => {
     // (a) Ancestor pass closed with sweeps + judge ok strictly before dead token started,
-    //     followed by a separate consumed verified retry row on the ancestor commit, then clean descendant c4 with read_only_review approval.
+    //     followed by a separate consumed verified retry row on the ancestor commit, then clean descendant c4.
     {
       const f = makeFixture('feat/dead-superseded-closed-manifest', 'two-clean');
       const p4Dir = makePassDir(
@@ -1575,20 +1559,12 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
         }),
       ].join('\n') + '\n');
 
-      // Advance branch to clean descendant c4 with persisted read_only_review approval
+      // Advance branch to clean descendant c4
       const c4 = f.commit(4, 'merge base and test fix');
-      const auth = f.runBin(APPROVALS, [
-        'add', '--ask', `read_only ${c4.head}`,
-        '--scope', `read_only_review ${c4.head}`,
-        '--words', `Approved read-only at ${c4.head}`,
-        '--by', 'Maintainer',
-      ]);
-      expect(auth.code, auth.err).toBe(0);
-
-      // Gate on c4 MUST NOT deadlock with AMBIGUOUS_REVIEW_START and MUST authorize read-only verification
-      const gate = evaluateDispatchGate(f.repo, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, pass: 4, last: 'full' });
+      // Gate on c4 MUST NOT deadlock with AMBIGUOUS_REVIEW_START and MUST start the next round
+      const gate = evaluateDispatchGate(f.repo, f.env, { kind: 'plan', nextStep: 'full', pass: 4, last: 'full' });
       expect(gate?.allowed, gate?.reason).toBe(true);
-      expect(gate?.mode).toBe('read-only-verify');
+      expect(gate?.mode).toBe('normal');
 
       // Explicit --abort-start on c4 cleanly aborts deadTok and appends audit record
       const ab = f.runBin(REVIEW_LOG, ['--abort-start', deadTok, '--reason', 'dead unused start token on superseded tree']);
@@ -2832,15 +2808,11 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
       const hNew = f.git(['rev-parse', 'HEAD']).toLowerCase();
       expect(hNew).not.toBe(f.c3.head);
 
-      // Authorize single-use exact-head read_only_review on H_new
-      const auth = f.runBin(APPROVALS, ['add', '--ask', `read_only ${hNew}`, '--scope', `read_only_review ${hNew}`, '--words', `Approved read-only at ${hNew}`, '--by', 'Maintainer']);
-      expect(auth.code, auth.err).toBe(0);
-
       // Dead ancestor adversarial-review start token is filtered out and does NOT deadlock H_new
       expect(readBranchRoundSummary(f.repo, f.env)?.unconsumed_starts).toEqual([]);
-      const gate = evaluateDispatchGate(f.repo, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, pass: 2, last: 'full' });
+      const gate = evaluateDispatchGate(f.repo, f.env, { kind: 'plan', nextStep: 'full', pass: 2, last: 'full' });
       expect(gate?.allowed).toBe(true);
-      expect(gate?.mode).toBe('read-only-verify');
+      expect(gate?.mode).toBe('normal');
 
       // Explicit --abort-start at H_new aborts the H_old adversarial-review token cleanly with durable audit row
       const ab = f.runBin(REVIEW_LOG, ['--abort-start', advOldTok, '--reason', 'superseded ancestor adversarial-review after base merge']);
