@@ -480,6 +480,7 @@ gstack_result_anchor() {
     ARTIFACT_OWNER_WORDS) printf '%s' 'artifact-owner-words' ;;
     CROSSFIRE_FLAG_INVALID) printf '%s' 'crossfire-flag-invalid' ;;
     CROSSFIRE_COVERAGE_DEGRADED) printf '%s' 'crossfire-coverage-degraded' ;;
+    PRIOR_ART_CHECK_FAILED) printf '%s' 'prior-art-check-failed' ;;
     AUTOPLAN_INTERNAL) printf '%s' 'autoplan-internal' ;;
     BROWSE_TAB_UNRECOVERABLE) printf '%s' 'browse-tab-unrecoverable' ;;
     BROWSE_SESSION_INVALID) printf '%s' 'browse-session-invalid' ;;
@@ -994,6 +995,7 @@ gstack_result_doc() {
     ARTIFACT_OWNER_WORDS) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CROSSFIRE_FLAG_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CROSSFIRE_COVERAGE_DEGRADED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    PRIOR_ART_CHECK_FAILED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     AUTOPLAN_INTERNAL) printf '%s' 'crew/docs/troubleshooting.md' ;;
     BROWSE_TAB_UNRECOVERABLE) printf '%s' 'docs/troubleshooting.md' ;;
     BROWSE_SESSION_INVALID) printf '%s' 'docs/troubleshooting.md' ;;
