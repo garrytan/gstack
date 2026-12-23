@@ -115,7 +115,7 @@ describe('prereg --check: the Diagnostics section', () => {
   test('without a Diagnostics section the check is unchanged; the template mentions the section without adding a heading', () => {
     const r = check(FILLED);
     expect(r.code).toBe(0);
-    expect(r.out).toBe(`PREREG: ok present=10/10 stack=none file=${path.join(repo, 'evals', 'prereg.md')}\n`);
+    expect(r.out).toBe(`PREREG: ok present=10/10 stack=none file=${path.join(repo, 'evals', 'prereg.md')}\nPREREG_WARN: stage 0: missing: no smoke run reported\nPREREG_WARN: gate-integrity: aa-noise: missing comparison of two identical arms\n`);
     expect(parsePreregDiagnostics(FILLED)).toBeNull();
     expect(parsePreregDiagnostics(FILLED + '\n## Diagnostics\n<!-- none -->\n')).toBeNull();
     expect(preregTemplate()).toContain('## Diagnostics');
