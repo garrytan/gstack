@@ -387,7 +387,7 @@ rule) with exactly one: the exact unbolded line \`NO UNRESOLVED DECISIONS\` (a b
 does NOT count), OR a \`**UNRESOLVED DECISIONS:**\` header + one bullet per open item
 (last bullet = final line; add \`+ N unresolved from prior reviews\` only when N > 0).
 This avoids double-counting: list THIS review's open items from context; for prior reviews
-sum \`unresolved\` over the latest fresh row per skill (dashboard 7-day window) after you
+sum \`unresolved\` over the latest row per skill after you
 DROP the current skill's row; emit the sentinel only when both are zero.
 
 ### Write to the plan file
