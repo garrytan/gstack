@@ -66,10 +66,13 @@ describe('plain-title.yml pull_request_target safety', () => {
     }
   });
 
-  test('nothing cancels a run, so two edits in one second leave no cancelled "Plain title"', () => {
+  test('only a new commit cancels an older run, so two edits in one second leave no cancelled "Plain title"', () => {
     const wf = Bun.YAML.parse(content) as any;
     expect(wf.concurrency).toBeUndefined();
-    expect(wf.jobs['plain-title'].concurrency).toBeUndefined();
+    expect(wf.jobs['plain-title'].concurrency).toEqual({
+      group: "plain-title-${{ github.event.action != 'edited' && github.event.pull_request.number || github.run_id }}",
+      'cancel-in-progress': true,
+    });
   });
 
   test('checks out the base repo only: no ref: anywhere', () => {

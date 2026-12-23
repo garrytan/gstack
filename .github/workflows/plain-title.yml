@@ -47,8 +47,12 @@ jobs:
     if: ${{ github.event.action != 'edited' || github.event.changes.title || github.event.changes.base }}
     runs-on: ${{ (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 5
-    # No concurrency group: two edits in one second would leave a cancelled
-    # "Plain title" beside the good one. Each run takes a few seconds.
+    # A push cancels the older commit's run. Each edit gets its own group: two
+    # edits in one second would otherwise leave a cancelled "Plain title" beside
+    # the good one on the same commit.
+    concurrency:
+      group: plain-title-${{ github.event.action != 'edited' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     steps:
       # Base repo only: trusted code. No PR-head checkout. Sparse-checkout only
       # the directories bin/gstack-plain-title loads (enforced by
