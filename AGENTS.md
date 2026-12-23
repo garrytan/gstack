@@ -214,7 +214,10 @@ When fixing failures or preparing `/gstack-ship`, follow this order:
    identity; preserve literal text in excerpts and record the consumed inputs.
 8. Finish review fixes, generation, release metadata, and build before final
    acceptance. Freeze the code, then run `bun run test` once at the end. During
-   repair, focused checks replace a full-suite run before every commit. If final
+   repair, focused checks replace a full-suite run before every commit. Before
+   every push, run `bun run test:before-push`; after a red run, wait for every
+   review and CI result you expect, fix them all, name the failed files to that
+   command, then push once (a data-loss or security fix may go at once). If final
    acceptance unexpectedly fails, retain the failure, diagnose it narrowly, and
    report the changed validation plan before another full run; never retry it
    blindly or claim a pass from an older revision.
@@ -229,6 +232,7 @@ bun install              # install dependencies
 bun run typecheck        # strict tsc over product code; must report zero errors
 bun run typecheck:test   # test-code type-debt ratchet (new diagnostics fail; --write-baseline locks in fixes)
 bun run test:quick       # fast measured free subset for edit feedback (not acceptance)
+bun run test:before-push # quick tests plus this branch's related tests, about 10 minutes; name failed files to run them first
 bun run test             # complete free suite via the strict shard runner (no API spend)
 bun run eval:bg:pr       # changed live probes + selected judges; dispatches CI when HEAD is clean and pushed, else runs locally
 bun run eval:bg:release  # fresh complete gate + periodic live coverage (same backend choice)
