@@ -205,7 +205,8 @@ the new defaults.
 
 | I want to… | Command | Cost / time | Needs |
 |---|---|---|---|
-| Check an ordinary edit quickly | `bun run test:quick` | Free, about a minute | Bun 1.4.2 |
+| Check an ordinary edit quickly | `bun run test:quick` | Free, 5 to 8 minutes on 4 CPUs | Bun 1.4.2 |
+| Check a branch before you push it | `bun run test:before-push` (after a red run, add the test files that failed; `--minutes <n>` allows more time) | Free, 10 to 12 minutes on 4 CPUs | Bun 1.4.2, dependencies installed, skill docs generated |
 | Run fast targeted behavioral regression checks | `bun run test:regression-fast` (add `--list`, a filter like `4995`, or `--root <dir>`) | Free, ~17 s (6 contract files, 24 tests; targeted feedback only — not equivalent to `bun run test` or CI) | Bun 1.4.2 |
 | Run one free test file while repairing | `bun test <file>` | Free, seconds | Never bare `bun test` for the suite |
 | Run full free acceptance before publishing | `bun run test` | Free, a few minutes | Bun 1.4.2 |
@@ -419,7 +420,9 @@ reproduce known failures with focused checks, verify adjacent source and
 generation contracts, then run the affected and remaining required selected
 evaluations. Finish review fixes and release preparation before running the
 full free suite once on the frozen code. During repairs, focused checks replace
-a full-suite run before every commit.
+a full-suite run before every commit. Before every push, run
+`bun run test:before-push`, and fix every known review and CI failure in that
+one push.
 
 ### Tier 1: Static validation (free)
 
@@ -852,7 +855,8 @@ When Conductor creates a new workspace, `bin/dev-setup` runs automatically. It d
 
 ## Things to know
 
-- **SKILL.md files are generated.** Edit the `.tmpl` template, not the `.md`. Run `bun run gen:skill-docs` to regenerate. The same run generates `review/design-checklist.md` from `lib/design-catalog.ts`, `lib/dom-dump.js` from `lib/dom-dump-script.ts` and `docs/context-bill.md` (rendered by `lib/context-bill.ts` from the skill tree and `docs/context-bill-measured.json`): edit those sources, never the generated files (`test/design-checklist-sync.test.ts` and `test/context-bill-doc.test.ts` fail on drift). Tier 2+ skills also get a generated `sections/preamble.md`, the shared preamble rendered by `scripts/resolvers/preamble-hoist.ts`: change the preamble resolvers, never that file.
+- **No review may be limited by round count** (the maintainer's decision, December 23, 2026). Never add a maximum, a default, a score, a budget or an approval that stops a review because of how many rounds have run or how many findings they closed. A loop ends when nothing serious is open or the code hasn't changed since its last review.
+- **SKILL.md files are generated.** Edit the `.tmpl` template, not the `.md`. Run `bun run gen:skill-docs` to regenerate. The same run generates `review/design-checklist.md` from `lib/design-catalog.ts` and `lib/dom-dump.js` from `lib/dom-dump-script.ts`: edit those sources, never the generated files (`test/design-checklist-sync.test.ts` fails on drift). Leave `docs/context-bill.md` alone: each release regenerates it. Tier 2+ skills also get a generated `sections/preamble.md`, the shared preamble rendered by `scripts/resolvers/preamble-hoist.ts`: change the preamble resolvers, never that file.
 - **TODOS.md is the unified backlog.** Organized by skill/component with P0-P4 priorities. `/gstack-ship` auto-detects completed items. All planning/review/retro skills read it for context.
 - **Browse, make-pdf, design, and `lib/` source changes need a rebuild.** If you touch `browse/src/*.ts`, `make-pdf/src/*.ts`, `design/src/*.ts`, or anything under `lib/` (the canonical `claude-bin.ts`, `error-handling.ts`, and `aside-render.ts` the binaries embed, plus `design-catalog.ts`, whose `MOCKUP_NEVER_NAMES` the design binary's mockup prompt embeds; `browse/src` re-exports the first three), run `bun run build`. `./setup` makes the same call on its own: it rebuilds when any of the three binaries is missing or when those sources, `package.json`, or `bun.lock` are newer than the browse binary (`test/setup-needs-build.test.ts` pins the decision).
 - **Dev mode shadows your global install.** Project-local skills take priority over `~/.claude/skills/gstack`. `bin/dev-teardown` restores the global one.

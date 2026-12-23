@@ -433,7 +433,7 @@ export const RELEASE_RESULT_CODES = {
   REVIEW_LOOP_EXCEPTION_INVALID: {
     anchor: 'review-loop-exception-invalid', doc: 'crew/docs/troubleshooting.md',
     summary: '--review-loop-exception was removed with fix-check grants (GST-3562 part 4), so write and finish refuse it and write nothing',
-    fix: 'drop the flag: an open finding at the round cap ships only as a ruled note the owner records with gstack-approvals rule',
+    fix: 'drop the flag: an open finding ships only as a ruled note the owner records with gstack-approvals rule',
   },
   CI_CARRY_TREE_LOG_UNBOUND: {
     anchor: 'ci-carry-tree-log-unbound', doc: 'crew/docs/troubleshooting.md',
@@ -463,7 +463,7 @@ export const RELEASE_RESULT_CODES = {
   GRANT_SPENT: {
     anchor: 'grant-spent', doc: 'crew/docs/troubleshooting.md',
     summary: 'an older gstack’s claim found the round or fix-check grant spent or unknown; claim and grants were removed in GST-3562 part 4',
-    fix: 'the lane’s Captain decides the stop as PR_ROUND_CAP says: ship with the open notes (a blocker only as a ruled note) or park',
+    fix: 'the lane’s Captain decides: ship with the open notes (a blocker only as a ruled note) or park',
   },
   SHIP_RUN_ABANDON_REFUSED: {
     anchor: 'ship-run-abandon-refused', doc: 'crew/docs/troubleshooting.md',
@@ -478,7 +478,7 @@ export const RELEASE_RESULT_CODES = {
   GRANT_UNKNOWN: {
     anchor: 'grant-unknown', doc: 'crew/docs/troubleshooting.md',
     summary: 'an older gstack’s claim found the round or fix-check grant spent or unknown; claim and grants were removed in GST-3562 part 4',
-    fix: 'the lane’s Captain decides the stop as PR_ROUND_CAP says: ship with the open notes (a blocker only as a ruled note) or park',
+    fix: 'the lane’s Captain decides: ship with the open notes (a blocker only as a ruled note) or park',
   },
   RECEIPT_CARRY_SCOPED_REVIEW: {
     anchor: 'receipt-carry-scoped-review', doc: 'crew/docs/troubleshooting.md',
@@ -745,7 +745,7 @@ export const RELEASE_RESULT_CODES = {
   // GST-3053: gstack-ship-release push's last line, `PUSH: failed reason=<code>` (docs/unattended.md#push-line).
   PUSH_REFUSED: {
     anchor: 'push-refused', doc: 'crew/docs/troubleshooting.md',
-    summary: 'gstack-ship-release push stopped before git push ran (an unattended session, a usage error, the wrong branch, the unanswered pre-push offer, open gate findings on a ready PR, sealed output, the secrets scan, the pre-push guards, a secret in the branch name or an invalid .gstack/plain-titles.json), so nothing was pushed',
+    summary: 'gstack-ship-release push stopped before git push ran (an unattended session, a usage error, the wrong branch, the unanswered pre-push offer, open gate findings on a ready PR, sealed output, the secrets scan, the pre-push guards, a secret in the branch name or a commit message, or an invalid .gstack/plain-titles.json), so nothing was pushed',
     fix: 'follow the STOP: line above it, then rerun gstack-ship-release push',
   },
   PUSH_REJECTED: {

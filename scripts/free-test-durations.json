@@ -1412,8 +1412,6 @@
     "test/review-consensus-lifecycle.test.ts": 27,
     "test/review-consumer-scan-speed.test.ts": 15157,
     "test/review-content-patterns.test.ts": 11295,
-    "test/review-convergence-live.test.ts": 71097,
-    "test/review-convergence.test.ts": 31084,
     "test/review-count-markdown.test.ts": 112,
     "test/review-declared-risk.test.ts": 1300,
     "test/review-decoupled-light-reliability.test.ts": 35082,

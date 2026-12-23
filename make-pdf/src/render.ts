@@ -707,13 +707,30 @@ function wrapChaptersByH1(html: string): string {
   return chunks.join("\n");
 }
 
+const YAML_KEY_LINE =
+  /^(?:[\p{L}_](?:[\p{L}\p{N}_.-]| (?=[\p{L}\p{N}_.-]))*|"(?:[^"\\]|\\.)+"|'(?:[^']|'')+'):(?:[ \t]|$)/u;
+
 /**
- * Strip leading YAML frontmatter (`---\n...\n---`). Only a block at the very
- * start of the document is removed, so a `---` thematic break elsewhere is
- * untouched.
+ * Strip leading YAML frontmatter (`---\nkey: value\n...\n---`). Only a block at
+ * the very start of the document is removed, and only when it contains at least
+ * one YAML `key:` line (unquoted, spaced, non-ASCII, or quoted) and no
+ * unindented body prose, so a leading `---` thematic break keeps everything up
+ * to the next `---`.
  */
 function stripFrontmatter(md: string): string {
-  return md.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
+  const match = md.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
+  if (!match) return md;
+  let hasKey = false;
+  for (const line of match[1].split(/\r?\n/)) {
+    if (/^[ \t]*$/.test(line)) continue;
+    if (YAML_KEY_LINE.test(line)) {
+      hasKey = true;
+      continue;
+    }
+    if (/^(?:[ \t]+|-[ \t]|#)/.test(line)) continue;
+    return md;
+  }
+  return hasKey ? md.slice(match[0].length) : md;
 }
 
 /**

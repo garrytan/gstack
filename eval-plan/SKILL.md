@@ -74,9 +74,9 @@ publishes no number (`results --check` refuses one, `EVAL_QUICK_LOOK_NO_NUMBER`)
 names three exits up front: `proceed:`, `revise:`, `kill:`, ending in `verdict: PROCEED`,
 `REVISE`, or `KILL`. Skill-iteration quick looks add `loop: yes` and `tasks-from:`
 (a Stage-0 file with baseline <75%). Counted runs (publishing a number or shipping a cut)
-follow Steps 1–5; runs paid >=500 dollars first pass a Stage-0 smoke check (<25 dollars:
->=50% unforced activation, <75% baseline, `EVAL_STAGE0_UNPROVEN`), plus manual transcript
-audit on active and re-run eval categories (Step 1d).
+follow Steps 1–5. A Stage-0 smoke run (<25 dollars, >=50% unforced activation,
+<75% baseline) can reveal a weak test. Report `EVAL_STAGE0_UNPROVEN` with the results
+if the smoke check is missing or fails. See Step 1d for the manual transcript audit.
 
 Usage: `/eval-plan [<prereg.md>] [--input <rows.jsonl>] [--arms <model,model>] [--cap <usd>] [--total <items>]`
 
@@ -160,18 +160,21 @@ on failure):
    `meta/muse-spark-1.3` at 1.0 when needed; unique models with recognizable labs; <=15%
    can't-tell; plans before 2026-12-01 keep 2 families and 20%) with frozen known-answer
    anchors.
-3. **Loop checks:** Pilot, Cost, Interim look (>500 dollars), Stage 0 (>=500 dollars),
+3. **Loop checks:** Pilot, Cost, Interim look (>500 dollars),
    judge `per-arm:` and `effort:`, a `regression test` bar beside any smaller-diff arm,
    and Held-out `answers:` + `grader:` (`grader: none` if no git grading; `grader:`
    exempt before 2026-11-23).
 
 Grandfathering by `frozen: YYYY-MM-DD`: before 2026-11-15 sets `result_checks=exempt`;
 before 2026-11-21 sets `loop_checks=exempt` and keeps named models; before 2026-12-09 keeps
-gate-integrity checks warning-only.
+the grader selftest warning-only.
 
 **Gate integrity preflight (`selftest`, `aa-noise`, opt-in `verify-grader`).**
-For counted runs >=500 dollars (enforced from 2026-12-09), cite `selftest:` and `aa-noise:`
-receipts in `## Stage 0`:
+To prevent publishing scores from a broken grader, cite a passing `selftest:`
+in `## Stage 0` for counted runs >=500 dollars unless frozen before 2026-12-09.
+On every plan, `prereg` and `results` warn rather than refuse if the smoke run or
+`aa-noise:` comparison of two identical arms is missing or fails. Include
+`RESULTS_WARN` lines (or JSON `warnings`) in the published record.
 
 ```bash
 ~/.claude/skills/gstack/bin/gstack-eval-plan selftest --grader "bash grader.sh {fixture}" --cwd . --pass fixtures/gold --broken fixtures/broken --out selftest.json

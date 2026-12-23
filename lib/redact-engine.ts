@@ -883,6 +883,18 @@ function lineContaining(body: string, offset: number): string {
 
 // ── Exit-code helper for the CLI shim ─────────────────────────────────────────
 
+/** Text that names a password or key and gives a value for it, in words no pattern may recognize ("the password is …"). */
+export const NAMED_CREDENTIAL = /(?:pass(?:word|wd|phrase|code)|secret|token|api[ _-]?key|credentials?)["'`*]*\s*(?:is|[:=])\s*["'`*]*\S{8,}/i;
+
+/**
+ * Whether a MEDIUM finding may be a key or password, for text going to the user's own model or log. Their email, phone
+ * number or wording is not one, except beside a named password: that finding is then the only thing that stops it.
+ */
+export function mayHoldCredential(result: ScanResult, text: string): boolean {
+  const medium = result.findings.filter((f) => f.severity === "MEDIUM");
+  return medium.some((f) => f.category === "secret") || (medium.length > 0 && NAMED_CREDENTIAL.test(text));
+}
+
 /** 0 clean, 2 MEDIUM present (no HIGH), 3 HIGH present. WARN does not gate. */
 export function exitCodeFor(result: ScanResult): 0 | 2 | 3 {
   if (result.counts.HIGH > 0) return 3;

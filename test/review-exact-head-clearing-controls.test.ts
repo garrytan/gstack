@@ -238,7 +238,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
   test('same-tree rerun, pure base merge, and doc-only commit fail closed (no real PR code fix)', () => {
     const sameRepo = makeMultiPassRepo('feat-same-tree', repos);
     sameRepo.dispatchPass({ passNum: 1, roles: FAST_ROLES, blockersByRole: { 'red-team': 1 }, logMode: 'derived', converged: false });
-    sameRepo.dispatchPass({ passNum: 2, roles: FAST_ROLES, logMode: 'derived', converged: true });
+    sameRepo.dispatchPass({ passNum: 2, newRun: true, roles: FAST_ROLES, logMode: 'derived', converged: true });
     expect(JSON.parse(sameRepo.summarize().out).unrecorded).toBe(2);
 
     const mergeRepo = makeMultiPassRepo('feat-pure-merge', repos);
@@ -373,7 +373,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     const r1 = logRows.find((x: any) => x.skill === 'review' && x.pass === 1);
     delete r1.findings_sha256;
     writeJsonl(rejRepo.log, logRows);
-    rejRepo.dispatchPass({ passNum: 2, roles: FAST_ROLES, logMode: 'derived', converged: true });
+    rejRepo.dispatchPass({ passNum: 2, newRun: true, roles: FAST_ROLES, logMode: 'derived', converged: true });
     const rejRes = rejRepo.summarize();
     expect(rejRes.status).toBe(EXIT.refused);
     expect(JSON.parse(rejRes.out).unrecorded).toBeGreaterThanOrEqual(1);

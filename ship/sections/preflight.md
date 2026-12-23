@@ -65,8 +65,7 @@ compare two with `git diff <old-tree> <new-tree>`.
 **Review policy** (docs/review-policy.md): only a finding that would fail a test,
 break production, or lose data or secrets blocks a pass; the rest is a PR-body
 note. Step 9's plan sets both reviews' depth (`--depth-floor standard|full` only
-raises it). Pass 1 reads the diff, later passes the range; repeats are convergence-gated across runs and scopes
-(unbounded while root causes fall; `PR_ROUND_CAP` stops on churn/`fixed2`; `READ_ONLY:` adds no pass). `NO FINDINGS` is complete. `ship: review_scope` (Step 3)
+raises it). Pass 1 reads the diff, later passes the range, as many as the fixes need. `NO FINDINGS` is complete. `ship: review_scope` (Step 3)
 is the knob.
 
 **Move fast where you can recover (ETHOS.md §11):** At existing decision points, ask: *can you undo the harm to the user, not just revert the code?*

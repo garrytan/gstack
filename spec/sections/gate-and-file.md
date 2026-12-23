@@ -22,9 +22,9 @@ Look for:
 5. **Confidential context bleed** — a codename only in this spec, not in the repo README / `package.json`.
 
 Emit exactly one marker line: `SEMANTIC_REVIEW: clean` OR `SEMANTIC_REVIEW: flagged`
-followed by an indented bullet list of `- <category>: <quoted span>`. On `flagged`,
-AskUserQuestion: A) edit, B) acknowledge and proceed, C) cancel. **On a PUBLIC repo,
-option B is disabled** — force A or C. This pass is fail-soft (LLM judgment); the
+followed by an indented bullet list of `- <category>: <quoted span>`. `flagged` never holds
+the draft back from the outside reviewer; the question waits until Phase 5, before other
+people can read it. This pass is fail-soft (LLM judgment); the
 4.5b regex is the deterministic backstop and runs after it.
 
 **Write the final draft into a private file once.** The audit record, the
@@ -54,8 +54,8 @@ bun --no-env-file --config=/dev/null ~/.claude/skills/gstack/lib/redact-audit-lo
 
 ### Phase 4.5b: Fail-closed redaction (PRECEDES dispatch)
 
-The scan covers ~30 secret/PII/legal patterns across 3 tiers (HIGH credentials
-block; MEDIUM PII/legal/internal confirm via AskUserQuestion; LOW surfaces).
+The scan covers ~30 secret/PII/legal patterns. Before the outside reviewer, only passwords and keys matter: HIGH blocks, a possible
+key at MEDIUM asks. Personal, internal and legal text goes to the reviewer without a question.
 Full taxonomy: `lib/redact-patterns.ts`. Run it on the EXACT spec bytes before
 dispatching to the outside reviewer:
 
@@ -76,13 +76,14 @@ REDACT_VIS=$(~/.claude/skills/gstack/bin/gstack-config get redact_repo_visibilit
 REDACT_VIS="${REDACT_VIS:-unknown}"
 REDACT_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<redact-file-name>"
 [ -s "$REDACT_FILE" ] || { echo "ERROR: $REDACT_FILE is missing or empty — write the spec body into it first; refusing to send it unscanned." >&2; exit 1; }
-if REDACT_JSON=$("$HOME/.claude/skills/gstack/bin/gstack-redact" --from-file "$REDACT_FILE" --repo-visibility "$REDACT_VIS" --self-email "$(git config user.email 2>/dev/null)" --json); then REDACT_CODE=0; else REDACT_CODE=$?; fi
+if REDACT_JSON=$("$HOME/.claude/skills/gstack/bin/gstack-redact" --from-file "$REDACT_FILE" --repo-visibility "$REDACT_VIS" --self-email "$(git config user.email 2>/dev/null)" --secrets-only --json); then REDACT_CODE=0; else REDACT_CODE=$?; fi
+case "$REDACT_CODE" in 0|2) printf '%s' "$REDACT_JSON" | bun --no-env-file --config=/dev/null -e 'process.exit(Array.isArray(JSON.parse(await Bun.stdin.text()).findings) ? 0 : 1)' 2>/dev/null || REDACT_CODE=1 ;; esac # no complete report counts as a failed scan
 case "$REDACT_CODE" in
-  0) ;; # Only a successful scan may reach an outside or downstream sink.
+  0) ;; # Only a successful scan may reach an outside or downstream sink. --secrets-only: the user's own personal, internal or legal text may go to their reviewer.
   2)
     printf '%s\n' "$REDACT_JSON"
     printf 'REDACT_FILE: %s\n' "$REDACT_FILE"
-    echo 'Redaction requires the MEDIUM disposition below; outside dispatch and downstream persistence are paused.' >&2
+    echo 'A possible key or password needs the MEDIUM disposition below; outside dispatch and downstream persistence are paused.' >&2
     exit 2 ;;
   3)
     printf '%s\n' "$REDACT_JSON"
@@ -96,7 +97,7 @@ case "$REDACT_CODE" in
 esac
 ```
 
-The shell has already stopped on HIGH, MEDIUM, or scanner failure. On MEDIUM, keep the printed REDACT_FILE pending the decision below: edit/auto-redact and rescan, cancel and remove the file, or resume only after an explicitly permitted acknowledgement. No downstream command runs in that paused shell. Clean scans retain the same scanned file for the approved sink.
+The shell has already stopped on HIGH, a possible key or password at MEDIUM, or scanner failure; emails, phone numbers, internal names and legal wording never stop it. On MEDIUM, keep the printed REDACT_FILE pending the decision below: edit/auto-redact and rescan, cancel and remove the file, or resume only after an explicitly permitted acknowledgement. No downstream command runs in that paused shell. Clean scans retain the same scanned file for the approved sink.
 
 Branch on `$REDACT_CODE`:
 
@@ -247,9 +248,12 @@ interrupt before the work happens.
 
 #### File the issue (always)
 
-If `gh` is available and authenticated, file from the scanned draft file. The title
-and the one-line approach for the decision log are free text too, so they go into their
-own private files:
+If Phase 4.5a printed `SEMANTIC_REVIEW: flagged`, ask before filing or `--sync-archive`.
+AskUserQuestion: A) edit, B) acknowledge and proceed, C) cancel. **On a PUBLIC repo,
+option B is disabled** — force A or C.
+
+The title and the one-line approach for the decision log are free text too, so write
+them into their own private files, with or without `gh`:
 
 ```bash
 _GT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp"
@@ -261,7 +265,7 @@ APPROACH_FILE=$(mktemp "${_GT:?}/approach.XXXXXX") || { echo "Not sent: mktemp f
 
 Write the text into each printed file with your file-write tool (Claude Code's Write tool needs a Read of the empty file first), exactly as it should appear. The text never goes into a shell command, heredoc or quoted argument. If a write fails or is refused, do not send: print the cause, the file path and the command below for sending by hand.
 
-Then file, substituting the three printed names. `gstack-post` scans the exact title
+If `gh` is available and authenticated, file from the scanned draft file, substituting the three printed names. `gstack-post` scans the exact title
 and body it sends (Phase 4 edits can introduce content the 4.5b scan never saw, and the
 issue is world-readable) and passes both to `gh` as arguments:
 
@@ -302,7 +306,12 @@ Any edit needs a new scan, so the token no longer applies. Exit 3: `gh` failed; 
 
 The last line records the spec as a durable, issue-scoped cross-session decision so a future session (or `/gstack-ship` closing the issue) inherits the core approach and why, not just the issue link. Non-interactive, best-effort (`|| true`). The approach file holds the one core approach/decision the spec settled. Only fires when the issue was actually filed.
 
-If `gh` is not available, print: "`gh` not authenticated — title and body below
+If `gh` is not available, no scan for public readers has run yet. Before you show the
+text for pasting, here or in the next section, run `~/.claude/skills/gstack/bin/gstack-redact --from-file <file> --json`
+on `$TITLE_FILE` and on `$REDACT_FILE`. Exit 2: ask about each finding; an edit needs a
+new scan. Any other exit, or a report that is not complete JSON
+with a `findings` list: stop and show nothing for pasting. After a complete report at exit 0 on both,
+or the user's yes to every finding, print: "`gh` not authenticated — title and body below
 for paste into https://github.com/{owner}/{repo}/issues/new with zero
 reformatting needed." Then emit the rendered title + body.
 
@@ -341,7 +350,9 @@ is consumed by `/gstack-ship` for auto-close.
 
 #### Archive the spec (always, local by default)
 
-**Re-scan before archiving** (local by default, but `--sync-archive` can publish it):
+**Re-scan before archiving.** The command below asks about personal, internal and legal
+text too, for `--sync-archive`, which shares the archive. Without that flag the archive
+stays on this machine: add `--secrets-only`.
 
 #### Redaction scan — pre-archive (the body about to be archived)
 
