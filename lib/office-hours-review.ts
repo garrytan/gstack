@@ -378,10 +378,10 @@ export function extractOfficeHoursReviewBlock(text: string, kind: 'concerns' | '
   const range = blockRange(text, kind);
   return range ? text.slice(...range).replace(/\r\n/g, '\n') : null;
 }
-/** Whether two versions are the same design: the finalizer's own concerns block, the approval status, spacing and rules are not changes. */
+/** Whether two versions are the same design: the finalizer's own concerns block, the approval status, blank lines and rules are not changes. */
 export function sameDesign(a: string, b: string): boolean {
   const [one, two] = [a, b].map(text => text.replace(extractOfficeHoursReviewBlock(text, 'concerns') ?? '', '')
-    .replace(/^(\W*Status:\W*)(?:DRAFT|APPROVED)\s*$/m, '$1').replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, '').replace(/\s+/g, ''));
+    .replace(/^(\W*Status:\W*)(?:DRAFT|APPROVED)\s*$/m, '$1').replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, '').split(/\r?\n/).map(line => line.trimEnd()).filter(Boolean).join('\n'));
   return one === two;
 }
 export function replaceOfficeHoursReviewBlock(text: string, kind: 'concerns' | 'report', block: string): string {

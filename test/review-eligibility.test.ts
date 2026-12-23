@@ -78,12 +78,12 @@ function fixture() {
 }
 
 type Fixture = ReturnType<typeof fixture>;
-function dispatch(f: Fixture, blockers = 0, folder = 'p1', logged: object = {}) {
+function dispatch(f: Fixture, blockers = 0, folder = 'p1', logged: object = {}, voicesFolder = `${folder}-voices`) {
   const { run, work, tree, ok } = f;
   const cli = (...args: string[]) => ok('review-dispatch', ...args);
   const notes: object[] = [];
   for (const voices of [false, true]) {
-    const dir = path.join(run, voices ? `${folder}-voices` : folder);
+    const dir = path.join(run, voices ? voicesFolder : folder);
     const manifest = path.join(dir, 'pass-manifest.json');
     const ledger = path.join(dir, 'review-ledger.jsonl');
     const merged = path.join(dir, 'merged.jsonl');
@@ -113,7 +113,7 @@ function dispatch(f: Fixture, blockers = 0, folder = 'p1', logged: object = {}) 
       const decisions = lines(merged).map(m => ({ id: m.id, severity: voices ? 'INFORMATIONAL' : 'CRITICAL', reason: 'size check' }));
       expect(decisions.length).toBe(voices ? 2 : blockers);
       fs.writeFileSync(judged, decisions.map(d => JSON.stringify(d) + '\n').join(''));
-      if (voices) notes.push(...decisions.map(d => ({ ...d, ledger_id: `${folder}-voices/${d.id}`, action: 'noted' })));
+      if (voices) notes.push(...decisions.map(d => ({ ...d, ledger_id: `${voicesFolder}/${d.id}`, action: 'noted' })));
     }
     cli('judge', '--ledger', ledger, '--merged', merged, '--judged', judged);
     expect(cli('verify', '--ledger', ledger, ...(voices ? ['--outside-voice-out', path.join(run, 'voice.json')] : []))).toContain('VERIFY: clean');
@@ -356,6 +356,23 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     expect(f.summarize().status).toBe(0);
   }, 240_000);
 
+  test('an outside voice saved under a number no other reader has does not hide a changed red-team answer', () => {
+    for (const [folder, voices] of [['p1', 'p2-voices'], ['p2', 'p1-voices']] as const) {
+      const f = fixture();
+      dispatch(f, 0, folder, {}, voices);
+      const p = pipeline({ ...f, ledger: path.join(f.run, folder, 'review-ledger.jsonl') });
+      for (const answer of [path.join(folder, 'red-team.md'), path.join(voices, 'outside-voice.md')]) {
+        const file = path.join(f.run, answer), saved = fs.readFileSync(file, 'utf8');
+        fs.writeFileSync(file, saved.replace(/\n/, '\nedited\n'));
+        const read = f.summarize();
+        expect(p.issue().status, `${folder} ${voices} ${answer}: ${read.err}`).toBe(3);
+        fs.writeFileSync(file, saved);
+      }
+      expect(f.summarize().status).toBe(0);
+      expect(p.issue().status).toBe(0);
+    }
+  }, 240_000);
+
   test('four omitted judged blockers stop both post-review release commands and receipt write despite a completed voice', () => {
     const f = fixture();
     dispatch(f, 4);
@@ -591,8 +608,14 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(refused.status, refused.out).toBe(3);
       expect(refused.err).toContain('this machine has no finished one of that code on record');
       dispatch(f);
+      const counted = p.text();
       expect(rewrite(f, p).status).toBe(0);
       p.verify();
+      const later = moved(f), after = pipeline(later);
+      fs.writeFileSync(after.body, counted);
+      const unread = rewrite(later, after);
+      expect(unread.status, unread.out).toBe(3);
+      expect(unread.err).toContain('this machine has no finished one of that code on record');
     }, 180_000);
 
     test('a docs-only change with no reviews lands on a machine with no log, and its receipt says none ran', () => {

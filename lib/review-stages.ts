@@ -236,10 +236,12 @@ function latestPassGroup(files: readonly string[]): string[] {
   };
   const nums = withRenders.map(passNum).filter((n): n is number => n !== null);
   if (!nums.length) return withRenders;
-  const maxPass = Math.max(...nums);
+  // An outside voice saved under a number no other reader has belongs to the latest review.
+  const readers = new Set(withRenders.filter(f => !path.dirname(path.resolve(f)).endsWith('-voices')).map(passNum));
+  const maxPass = Math.max(...(readers.size ? nums.filter(n => readers.has(n)) : nums));
   return withRenders.filter(f => {
     const n = passNum(f);
-    return n === null || n === maxPass;
+    return n === null || n === maxPass || !readers.has(n);
   });
 }
 

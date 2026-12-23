@@ -531,6 +531,8 @@ describe('office-hours review CLI', () => {
     }
     expect(String(invoke('prepare', '--design', design, '--out-dir', dir, ...files).stderr)).toContain('has not changed since round 4');
     expect(JSON.parse(String(invoke('finalize', '--design', design, ...files).stdout))).toMatchObject({ stop: 'UNCHANGED', metrics: { iterations: 4, remaining_blocking: 1 } });
+    fs.writeFileSync(design, fs.readFileSync(design, 'utf8').replace('Cancellation draft 4.', '    Cancellation draft 4.'));
+    expect(invoke('prepare', '--design', design, '--out-dir', dir, ...files).exitCode).toBe(0);
   }));
   test('recording an unchanged review and approving it is not a design change', () => fixture((dir, invoke) => {
     const data = files(dir);
