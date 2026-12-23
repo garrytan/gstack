@@ -7,6 +7,8 @@
  */
 import { describe, test, expect } from "bun:test";
 import { spawnSync } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import {
   generateRedactInvocationBlock,
@@ -70,6 +72,57 @@ describe("REDACT_INVOCATION_BLOCK", () => {
 
   test("unknown sink label falls back without throwing", () => {
     expect(() => generateRedactInvocationBlock(ctx, ["bogus-sink"])).not.toThrow();
+  });
+});
+
+// Value: protects=the owner's personal, internal or legal wording reaches the reviewer they set up without a question, and a key still stops;
+//   fails_when=an email pauses the send, or a key at either tier, unreadable scan output or a failed scan doesn't; seam=the rendered
+//   shell run against the real scanner; no_claim=an agent following the prose around it
+describe.skipIf(process.platform === "win32")("outside-reviewer gate, run as shell", () => {
+  const run = (text: string, bin = path.resolve(import.meta.dir, "..", "bin")) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "redact-gate-"));
+    try {
+      fs.mkdirSync(path.join(dir, ".gstack/tmp"), { recursive: true });
+      fs.writeFileSync(path.join(dir, ".gstack/tmp/spec.md"), text);
+      const block = generateRedactInvocationBlock({ ...ctx, paths: { ...ctx.paths, binDir: bin } }, ["pre-codex"]);
+      const sh = /```bash\n([\s\S]*?)```/.exec(block)![1]!.replace("<redact-file-name>", "spec.md") + '\necho "SEND code=$REDACT_CODE"\n';
+      return spawnSync("bash", ["-c", sh], { cwd: dir, encoding: "utf8", timeout: 30_000, env: { ...process.env, HOME: dir } });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const fake = (script: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "redact-fake-"));
+    fs.writeFileSync(path.join(dir, "gstack-redact"), script, { mode: 0o755 });
+    return dir;
+  };
+
+  test("emails, phone numbers and confidential wording go through", () => {
+    const r = run("Ask a.person@realco.io or +14155552671. CONFIDENTIAL, under NDA.\n");
+    expect(r.stdout).toContain("SEND code=0");
+    expect(r.status).toBe(0);
+  });
+
+  test.each([
+    ["a possible key beside an email", `a.person@realco.io ${"AIza" + "SyD3x9Kq7LmN2pR5tV8wY1bC4eF6gH0jZaQ"}\n`, 2],
+    ["an email beside a password no pattern reads", `a.person@realco.io password: ${"8Fk2pQ9vXz4w" + "L7mN3rT6yB1c"}\n`, 2],
+    ["an email above a password given in words", `a.person@realco.io\nThe password is ${"correct" + "horse"}.\n`, 2],
+    ["a certain key", `token ${"ghp_" + "a8Kd0Zq3Lm5Np7Rs9Tv1Wx2Yb4Cc6Df8Gh0J"}\n`, 3],
+  ])("%s stops", (_name, text, code) => {
+    const r = run(text);
+    expect(r.stdout).not.toContain("SEND");
+    expect(r.status).toBe(code);
+  });
+
+  test.each([["unreadable findings", "#!/bin/sh\necho garbage\nexit 2\n", 1], ["a clean exit with no report", "#!/bin/sh\nexit 0\n", 1], ["a clean exit with a cut-off report", `#!/bin/sh\necho '{"findings": ['\n`, 1], ["findings cut off after an email", `#!/bin/sh\necho '{"findings": [{"category": "pii",'\nexit 2\n`, 1], ["findings cut off after the first one", `#!/bin/sh\necho '{"findings": [{"category": "pii"}'\nexit 2\n`, 1], ["a clean exit cut off after the first finding", `#!/bin/sh\necho '{"findings": [{"category": "pii"}'\n`, 1], ["a failed scan", "#!/bin/sh\nexit 9\n", 1]])("%s stop", (_name, script, code) => {
+    const bin = fake(script);
+    try {
+      const r = run("hello\n", bin);
+      expect(r.stdout).not.toContain("SEND");
+      expect(r.status).toBe(code);
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
   });
 });
 

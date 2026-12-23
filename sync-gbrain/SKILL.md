@@ -87,7 +87,7 @@ the skill itself, not a dispatcher binary):
 - `/sync-gbrain --sources <types|all>` — memory types to ingest (env `GSTACK_MEMORY_INGEST_SOURCES`); by default, types a federated gstack source already indexes are skipped, and transcripts are skipped unless `transcript_ingest_mode` is `recent` or `all` (a list naming `transcript` overrides that for one run)
 - `/sync-gbrain --quiet` — suppress per-stage output
 - `/sync-gbrain --refresh-cache` — force-rebuild brain-aware planning cache. Skips code + memory stages; routes to `gstack-brain-cache refresh --project <slug>`.
-- `/sync-gbrain --audit` — emit summary of gstack-owned pages per project + sensitive-content audit. Read-only.
+- `/sync-gbrain --audit` — emit summary of gstack-owned pages per project. Read-only.
 
 Pass-through args go straight to the orchestrator at
 `~/.claude/skills/gstack/bin/gstack-gbrain-sync.ts`.
@@ -100,10 +100,8 @@ memory + brain-sync stages are skipped. Useful when the user knows the
 brain has new info gstack should pick up before the next planning skill.
 
 **`--audit` short-circuit:** when this flag is present, the skill runs
-`gstack-brain-cache list --project <slug> --json`, summarizes by page
-type, then scans for any cached salience entries that ended up outside
-the SALIENCE_DEFAULT_ALLOWLIST (leak check). Read-only; no
-modifications to brain or cache.
+`gstack-brain-cache list --project <slug> --json` and summarizes by page
+type. Read-only; no modifications to brain or cache.
 
 ---
 

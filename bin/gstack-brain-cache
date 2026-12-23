@@ -22,15 +22,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, statSync, unlinkSync, readdirSync, openSync, closeSync } from 'fs';
 import { join, dirname } from 'path';
 import { homedir, hostname } from 'os';
-import { runScriptSync } from '../lib/script-invocation';
-import { resolveStateRoot } from '../lib/state-root';
+import { NAMED_CREDENTIAL, scan } from '../lib/redact-engine';
+import { parseConfigKey, resolveStateRoot } from '../lib/state-root';
 import { execGbrainJson, spawnGbrain } from '../lib/gbrain-exec';
 import {
   BRAIN_CACHE_ENTITIES,
   CACHE_REFRESH_LOCK_TIMEOUT_MS,
   GSTACK_SCHEMA_PACK_NAME,
   GSTACK_SCHEMA_PACK_VERSION,
-  SALIENCE_DEFAULT_ALLOWLIST,
   type BrainCacheEntity,
 } from '../scripts/brain-cache-spec';
 
@@ -62,11 +61,25 @@ export function entityDir(entity: BrainCacheEntity, projectSlug: string | null):
   return join(GSTACK_HOME, 'projects', projectSlug, 'brain-cache');
 }
 
-/** Returns the path to the cache file for a given entity. */
-export function entityPath(entityName: string, projectSlug: string | null): string {
+/**
+ * Returns the path to the cache file for a given entity. The recent-topics digest has one file per salience_allowlist,
+ * so one built under a wider list can never be served under a narrower one.
+ */
+export function entityPath(entityName: string, projectSlug: string | null, allowlist: ReadonlyArray<string> | null = entityName === 'salience' ? getSalienceAllowlist() : null): string {
   const entity = BRAIN_CACHE_ENTITIES[entityName];
   if (!entity) throw new Error(`Unknown brain cache entity: ${entityName}`);
-  return join(entityDir(entity, projectSlug), entity.file);
+  const file = allowlist ? entity.file.replace(/\.md$/, `-${sha8(JSON.stringify(allowlist))}.md`) : entity.file;
+  return join(entityDir(entity, projectSlug), file);
+}
+
+/** Deletes the entity's digest files, the ones built under another salience_allowlist too, except `keep`. */
+function removeDigests(entityName: string, projectSlug: string | null, keep?: string): void {
+  const entity = BRAIN_CACHE_ENTITIES[entityName]!, dir = entityDir(entity, projectSlug), stem = entity.file.replace(/\.md$/, '');
+  for (const file of existsSync(dir) ? readdirSync(dir) : []) {
+    const variant = file.startsWith(stem) && /^(-[0-9a-f]{8})?\.md$/.test(file.slice(stem.length));
+    if (!variant || join(dir, file) === keep) continue;
+    try { unlinkSync(join(dir, file)); } catch { /* best effort */ }
+  }
 }
 
 /** Returns the path to the _meta.json for a given scope. */
@@ -223,11 +236,6 @@ function isStale(entityName: string, meta: CacheMeta): boolean {
   return Date.now() - last > entity.ttl_ms;
 }
 
-/** Returns true if the cache file exists on disk. */
-function hasFile(entityName: string, projectSlug: string | null): boolean {
-  return existsSync(entityPath(entityName, projectSlug));
-}
-
 /** Returns true if schema version recorded in meta differs from current pack version. */
 function schemaVersionMismatch(meta: CacheMeta): boolean {
   return meta.schema_version !== GSTACK_SCHEMA_PACK_VERSION;
@@ -256,34 +264,35 @@ export function cmdGet(entityName: string, projectSlug: string | null): GetResul
   if (!entity) throw new Error(`Unknown entity: ${entityName}`);
   const scope = entity.scope;
   const meta = loadMeta(scope, projectSlug);
+  const path = entityPath(entityName, projectSlug);
 
   // Schema-version mismatch → full rebuild (D4 A4).
   if (schemaVersionMismatch(meta) || endpointSwitched(meta)) {
     rebuildAllForScope(scope, projectSlug);
     // After rebuild, meta is fresh; fall through to warm path.
     const newMeta = loadMeta(scope, projectSlug);
-    if (hasFile(entityName, projectSlug) && !isStale(entityName, newMeta)) {
-      return { path: entityPath(entityName, projectSlug), state: 'warm' };
+    if (existsSync(path) && !isStale(entityName, newMeta)) {
+      return { path, state: 'warm' };
     }
     // Rebuild may have failed for this entity specifically.
-    return { path: entityPath(entityName, projectSlug), state: 'missing', message: 'rebuild after schema/endpoint change' };
+    return { path, state: 'missing', message: 'rebuild after schema/endpoint change' };
   }
 
-  if (hasFile(entityName, projectSlug) && !isStale(entityName, meta)) {
-    return { path: entityPath(entityName, projectSlug), state: 'warm' };
+  if (existsSync(path) && !isStale(entityName, meta)) {
+    return { path, state: 'warm' };
   }
 
   // Stale or missing — try cold refresh.
   const refreshed = refreshEntity(entityName, projectSlug);
-  if (refreshed) {
-    return { path: entityPath(entityName, projectSlug), state: 'cold-refreshed' };
+  if (refreshed && existsSync(path)) {
+    return { path, state: 'cold-refreshed' };
   }
   // Refresh failed. Use stale-but-usable if file exists.
-  if (hasFile(entityName, projectSlug)) {
-    return { path: entityPath(entityName, projectSlug), state: 'stale-fallback', message: 'brain unreachable; using stale cache' };
+  if (existsSync(path)) {
+    return { path, state: 'stale-fallback', message: 'brain unreachable; using stale cache' };
   }
   // No cache and no refresh = missing.
-  return { path: entityPath(entityName, projectSlug), state: 'missing', message: 'brain unreachable; no cache available' };
+  return { path, state: 'missing', message: 'brain unreachable; no cache available' };
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -397,7 +406,10 @@ export function refreshEntity(entityName: string, projectSlug: string | null): b
   if (!entity) return false;
 
   // Mark attempt
-  const meta = loadMeta(entity.scope, projectSlug);
+  let meta = loadMeta(entity.scope, projectSlug);
+  const endpoint = detectEndpointHash();
+  // This refresh gives the whole scope the current brain's name, so nothing from another brain may still be there.
+  if (schemaVersionMismatch(meta) || endpointSwitched(meta)) meta = emptyScope(entity.scope, projectSlug);
   meta.last_attempt = meta.last_attempt || {};
   meta.last_attempt[entityName] = Date.now();
 
@@ -405,7 +417,9 @@ export function refreshEntity(entityName: string, projectSlug: string | null): b
   // (recent-decisions, salience) need different queries from direct page reads.
   // For T2a we implement the direct-page path; derived digests get filled in by
   // the resolver / write-back paths in later commits.
-  const digestContent = fetchAndCompressEntity(entityName, projectSlug);
+  const allowlist = entityName === 'salience' ? getSalienceAllowlist() : null;
+  const digestContent = entityName === 'salience' ? fetchSalience(allowlist) : fetchAndCompressEntity(entityName, projectSlug);
+  if (detectEndpointHash() !== endpoint) return false; // the user switched brains meanwhile: whose answer this is can't be told
   if (digestContent === null) {
     saveMeta(entity.scope, projectSlug, meta);
     return false;
@@ -419,11 +433,13 @@ export function refreshEntity(entityName: string, projectSlug: string | null): b
     final = truncateToBudget(final, entity.budget_bytes);
   }
 
-  atomicWrite(entityPath(entityName, projectSlug), final);
+  const path = entityPath(entityName, projectSlug, allowlist);
+  atomicWrite(path, final);
+  removeDigests(entityName, projectSlug, path); // last_refresh is one time per entity, so an older file must not borrow it
   meta.last_refresh[entityName] = Date.now();
   // Keep schema/endpoint identity fresh.
   meta.schema_version = GSTACK_SCHEMA_PACK_VERSION;
-  meta.endpoint_hash = detectEndpointHash();
+  meta.endpoint_hash = endpoint;
   saveMeta(entity.scope, projectSlug, meta);
   return true;
 }
@@ -444,17 +460,11 @@ export function refreshAll(projectSlug: string | null): { success: number; faile
   return { success, failed };
 }
 
-/** Rebuild on schema-version mismatch or endpoint switch. Wipes affected scope first. */
-function rebuildAllForScope(scope: 'cross-project' | 'per-project', projectSlug: string | null): void {
-  // Wipe files but preserve dir; meta gets fully rewritten by refreshes below.
+/** Deletes every digest in a scope and starts its metadata over for the current brain and schema. */
+function emptyScope(scope: 'cross-project' | 'per-project', projectSlug: string | null): CacheMeta {
   for (const [name, entity] of Object.entries(BRAIN_CACHE_ENTITIES)) {
-    if (entity.scope !== scope) continue;
-    const p = entityPath(name, projectSlug);
-    if (existsSync(p)) {
-      try { unlinkSync(p); } catch { /* best effort */ }
-    }
+    if (entity.scope === scope) removeDigests(name, projectSlug);
   }
-  // Fresh meta starts here
   const fresh: CacheMeta = {
     schema_version: GSTACK_SCHEMA_PACK_VERSION,
     endpoint_hash: detectEndpointHash(),
@@ -462,6 +472,12 @@ function rebuildAllForScope(scope: 'cross-project' | 'per-project', projectSlug:
     last_attempt: {},
   };
   saveMeta(scope, projectSlug, fresh);
+  return fresh;
+}
+
+/** Rebuild on schema-version mismatch or endpoint switch. Wipes affected scope first. */
+function rebuildAllForScope(scope: 'cross-project' | 'per-project', projectSlug: string | null): void {
+  emptyScope(scope, projectSlug);
   // Refresh all entities in this scope
   for (const [name, entity] of Object.entries(BRAIN_CACHE_ENTITIES)) {
     if (entity.scope !== scope) continue;
@@ -508,9 +524,6 @@ function fetchAndCompressEntity(entityName: string, projectSlug: string | null):
       return fetchSimplePage(`gstack/competitive-intel/${projectSlug}`);
     case 'recent-decisions':
       return fetchRecentDecisions(projectSlug);
-    case 'salience':
-      // D9 salience allowlist applied in T17 commit; T2a returns raw output for now.
-      return fetchSalience(projectSlug);
     default:
       return null;
   }
@@ -605,47 +618,29 @@ function fetchRecentDecisions(projectSlug: string | null): string | null {
 }
 
 /**
- * Reads the user's salience allowlist override from gstack-config. If unset,
- * returns SALIENCE_DEFAULT_ALLOWLIST. The override is comma-separated; we
- * trim and drop empty entries.
+ * The slug prefixes the user limited the recent-topics digest to
+ * (`gstack-config set salience_allowlist`), or null when they set none and
+ * every page may appear. A setting that can't be read allows nothing.
  */
-export function getSalienceAllowlist(): ReadonlyArray<string> {
-  // Short-circuit via env var for tests + headless callers.
+export function getSalienceAllowlist(): ReadonlyArray<string> | null {
+  const split = (value: string) => value.split(',').map((s) => s.trim()).filter(Boolean);
   const env = process.env.GSTACK_SALIENCE_ALLOWLIST;
-  if (typeof env === 'string' && env.length > 0) {
-    return env.split(',').map((s) => s.trim()).filter(Boolean);
-  }
-  // Shell out to gstack-config with a tight timeout. Falls back to defaults
-  // on any failure (config script missing, command non-zero, parse error).
+  if (typeof env === 'string' && env.length > 0) return split(env);
+  let yaml: string;
   try {
-    const skillRoot = join(homedir(), '.claude', 'skills', 'gstack');
-    const bin = join(skillRoot, 'bin', 'gstack-config');
-    if (!existsSync(bin)) return SALIENCE_DEFAULT_ALLOWLIST;
-    const result = runScriptSync(bin, ['get', 'salience_allowlist'], { timeout: 15_000, encoding: 'utf-8', windowsHide: true });
-    if (result.status !== 0 || !result.stdout) return SALIENCE_DEFAULT_ALLOWLIST;
-    const trimmed = result.stdout.trim();
-    if (!trimmed) return SALIENCE_DEFAULT_ALLOWLIST;
-    const parts = trimmed.split(',').map((s) => s.trim()).filter(Boolean);
-    return parts.length > 0 ? parts : SALIENCE_DEFAULT_ALLOWLIST;
-  } catch {
-    return SALIENCE_DEFAULT_ALLOWLIST;
+    yaml = readFileSync(join(resolveStateRoot(), 'config.yaml'), 'utf-8');
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? null : [];
   }
+  const parts = split(parseConfigKey(yaml, 'salience_allowlist') ?? '');
+  return parts.length > 0 ? parts : null;
 }
 
-/**
- * D9 salience privacy gate: returns true if the slug starts with any allowlisted
- * prefix. Anything NOT matching is stripped at digest write time so that family,
- * therapy, reflection, and other sensitive content never leaks into work-flow
- * planning prompts by default.
- */
-export function isSalienceSlugAllowed(slug: string, allowlist: ReadonlyArray<string>): boolean {
-  for (const prefix of allowlist) {
-    if (slug.startsWith(prefix)) return true;
-  }
-  return false;
+export function isSalienceSlugAllowed(slug: string, allowlist: ReadonlyArray<string> | null): boolean {
+  return allowlist === null || allowlist.some((prefix) => slug.startsWith(prefix));
 }
 
-function fetchSalience(projectSlug: string | null): string | null {
+function fetchSalience(allowlist: ReadonlyArray<string> | null): string | null {
   // get-recent-salience is a gbrain CLI sub-shape; we use the MCP-shape JSON
   const result = execGbrainJson<{ pages?: Array<{ slug: string; title?: string; emotional_weight?: number }> }>([
     'get-recent-salience',
@@ -659,30 +654,31 @@ function fetchSalience(projectSlug: string | null): string | null {
   // were verified truth. Unlike recent-decisions there is no project-local
   // fallback for salience — it is specifically gbrain's emotional-weight-
   // ranked *brain* pages, not project decision/work data, and conflating the
-  // two would defeat the D9 privacy allowlist's purpose. So on failure we
+  // two would mislead. So on failure we
   // return null and let the cache report 'missing' (same as product.md,
   // goals.md, etc. already do on this machine) instead of asserting a claim
   // we have no way to verify.
   if (!result?.pages) return null;
 
-  // D9 privacy gate: strip entries outside the allowlist BEFORE rendering.
-  // Sensitive personal content (family, therapy, reflection) is never written
-  // into the digest cache file, even when the brain itself ranks it salient.
-  const allowlist = getSalienceAllowlist();
-  const filtered = result.pages.filter((p) => p.slug && isSalienceSlugAllowed(p.slug, allowlist));
-  const stripped = result.pages.length - filtered.length;
+  const allowed = result.pages.filter((p) => p.slug && isSalienceSlugAllowed(p.slug, allowlist));
+  const stripped = result.pages.length - allowed.length;
+  // A key or password saved as a page name stays out of the prompt this digest is pasted into.
+  const holdsKey = (text: string) => NAMED_CREDENTIAL.test(text) || scan(text).findings.some((f) => f.category === 'secret');
+  const filtered = allowed.filter((p) => !holdsKey(`${p.slug}\n${p.title || ''}`));
+  const withKey = allowed.length - filtered.length;
+  const keyNote = withKey > 0 ? `\n_${withKey} left out: the page name may hold a password or key._\n` : '';
   if (filtered.length === 0) {
     const header = `# Recent salience (last 14d)`;
     const note = stripped > 0
-      ? `\n_All ${stripped} salient entries stripped by allowlist gate (no work-flow content in window)._\n`
+      ? `\n_All ${stripped} salient entries are outside your salience_allowlist._\n`
       : `\n_No salient pages in last 14d._\n`;
-    return `${header}\n${note}`;
+    return `${header}\n${keyNote || note}`;
   }
   const lines = filtered.map((p) => `- [[${p.slug}]] — ${p.title || ''} (weight: ${p.emotional_weight?.toFixed(2) ?? 'n/a'})`);
   const footer = stripped > 0
-    ? `\n\n_${stripped} private entries stripped by allowlist gate._`
+    ? `\n\n_${stripped} entries outside your salience_allowlist left out._`
     : '';
-  return `# Recent salience (last 14d)\n\n${lines.join('\n')}${footer}\n`;
+  return `# Recent salience (last 14d)\n\n${lines.join('\n')}${footer}\n${keyNote}`;
 }
 
 /**
