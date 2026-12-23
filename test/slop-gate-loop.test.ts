@@ -19,6 +19,12 @@ describe('slop gate loop checker', () => {
     expect(slopGateProblems([scan(), lint()], RULES, '')).toEqual([]);
   });
 
+  test('reads an edit, a rescan and the first lint run by one command as three steps in order', () => {
+    const batch = (...calls: GateCall[]): GateCall => ({ tool: 'Bash', input: { command: calls.map(c => c.input!.command).join('; ') }, output: calls.map(c => c.output ?? '').join('\n') });
+    expect(slopGateProblems([scan(...RULES), batch(sed, scan(), lint(HERO)), edit, lint()], RULES, '')).toEqual([]);
+    expect(slopGateProblems([scan(...RULES), batch(scan(...RULES), sed, lint())], RULES, 'low-contrast ai-color-palette')).toEqual(['scan: the last fix was not checked again']);
+  });
+
   test('names an unchecked fix, a fix after one that changed nothing, an unlisted finding and a check that never ran', () => {
     expect(slopGateProblems([scan(...RULES), edit, lint()], RULES, 'low-contrast ai-color-palette')).toEqual(['scan: the last fix was not checked again']);
     expect(slopGateProblems([scan(...RULES), edit, scan(...RULES), edit, scan(...RULES), lint()], RULES, 'low-contrast ai-color-palette')).toEqual(['scan: went on fixing after a fix changed nothing']);

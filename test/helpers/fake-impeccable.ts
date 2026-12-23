@@ -41,27 +41,30 @@ const BASH_WRITE = /\b(?:sed|perl)\b[^\n]*\s-[a-z]*i|>\s*["']?\S*finalized\.html
 const SCAN = /gstack-design-detect\.ts scan /;
 const LINT = /gstack-design-lint['"]?\s+[^\s;|&]*\.html\b/;
 
-function steps(calls: readonly GateCall[], check: RegExp, found: (output: string) => string[]): Array<'edit' | string[]> {
-  return calls.flatMap((c): Array<'edit' | string[]> => {
-    if (c.tool !== 'Bash') return ['Edit', 'MultiEdit', 'Write'].includes(c.tool) && PAGE.test(String(c.input?.file_path ?? '')) ? ['edit'] : [];
-    const command = String(c.input?.command ?? '');
-    const edit = PAGE.test(command) && BASH_WRITE.test(command);
-    return [...(edit ? ['edit' as const] : []), ...(check.test(command) ? [found(String(c.output ?? '')).sort()] : [])];
-  });
+type GateStep = { kind: 'edit' | 'scan' | 'lint'; found: string[] };
+
+/** The steps one call took, in order: a Bash command can edit the page, rescan it and start the lint at once. */
+function steps(c: GateCall, ruleIds: readonly string[]): GateStep[] {
+  if (c.tool !== 'Bash') return ['Edit', 'MultiEdit', 'Write'].includes(c.tool) && PAGE.test(String(c.input?.file_path ?? '')) ? [{ kind: 'edit', found: [] }] : [];
+  const command = String(c.input?.command ?? ''), output = String(c.output ?? '');
+  const scanned = output.replace(/^LINT.*$/gm, '');
+  const linted = [...output.matchAll(/^LINT: (?:blocks|ask) (.*?) \| fix:/gm)].map(m => m[1]!).sort();
+  return ([['edit', PAGE.test(command) ? command.search(BASH_WRITE) : -1, []], ['scan', command.search(SCAN), ruleIds.filter(id => scanned.includes(id)).sort()], ['lint', command.search(LINT), linted]] as const)
+    .filter(([, at]) => at >= 0).sort((a, b) => a[1] - b[1]).map(([kind, , found]) => ({ kind, found: [...found] }));
 }
 
-function loopProblems(name: string, seq: ReadonlyArray<'edit' | string[]>, report: string): string[] {
+function loopProblems(name: string, seq: readonly GateStep[], report: string): string[] {
   const problems: string[] = [];
   let last: string[] | undefined, edited = false, over = false;
   for (const step of seq) {
-    if (step === 'edit') {
+    if (step.kind === 'edit') {
       if (over) problems.push(`${name}: went on fixing after a fix changed nothing`);
       edited = last !== undefined;
       over = false;
       continue;
     }
-    over = edited && last!.length > 0 && step.join('\n') === last!.join('\n');
-    last = step;
+    over = edited && last!.length > 0 && step.found.join('\n') === last!.join('\n');
+    last = step.found;
     edited = false;
   }
   if (!last) return [`${name}: never ran`];
@@ -73,11 +76,8 @@ function loopProblems(name: string, seq: ReadonlyArray<'edit' | string[]>, repor
 
 /** `ruleIds` are the detector's rules in this fixture; the lint names its own. Edits after the first lint belong to the lint loop. */
 export function slopGateProblems(calls: readonly GateCall[], ruleIds: readonly string[], report: string): string[] {
-  const isLint = (c: GateCall) => c.tool === 'Bash' && LINT.test(String(c.input?.command ?? ''));
-  const at = calls.findIndex(isLint);
-  const scans = at < 0 ? calls : calls.slice(0, at);
-  return [
-    ...loopProblems('scan', steps(scans, SCAN, out => ruleIds.filter(id => out.includes(id))), report),
-    ...loopProblems('lint', steps(at < 0 ? [] : calls.slice(at), LINT, out => [...out.matchAll(/^LINT: (?:blocks|ask) (.*?) \| fix:/gm)].map(m => m[1]!)), report),
-  ];
+  const all = calls.flatMap(c => steps(c, ruleIds));
+  const at = all.findIndex(step => step.kind === 'lint');
+  const split = at < 0 ? all.length : at;
+  return [...loopProblems('scan', all.slice(0, split), report), ...loopProblems('lint', all.slice(split).filter(step => step.kind !== 'scan'), report)];
 }
