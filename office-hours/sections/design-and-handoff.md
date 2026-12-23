@@ -798,8 +798,7 @@ fi
 ```
 
 Replace DESIGN_DOC_PATH with that path, or with nothing if no doc was written. In host plan mode, set HOST_PLAN_PATH to the absolute path of the plan file holding this doc, else nothing; its edits are written through to the doc, the source of truth. After `PLAN_COPY: written through`, rewrite any repo copy from the doc (Phase 5 scan rule). OUTCOME is `success`
-only after `DESIGN_DOC: ok`; otherwise use `abort` if the user ended the session, else `error`
-with FAILED_STEP `design_doc`.
+only after `DESIGN_DOC: ok`; otherwise use `abort` if the user ended the session, else `error`.
 
 ---
 
