@@ -686,7 +686,9 @@ function sealedForPush(refs: Array<{ localSha: string; remoteSha: string }>): Se
   // Origin's policy speaks for origin: another repository can carry a copy of its `visibility: private`.
   const origin = git(["remote", "get-url", "origin"]).trim();
   const known = !!origin && !!remoteUrl && sameRepository(remoteUrl, origin);
-  const otherRepo = !known && (!!origin || target.kind === "url");
+  // Its base can outlive its address: no push address is then known to be the same repository.
+  const originRef = defaultRemoteBranch({ kind: "remote", name: "origin" });
+  const otherRepo = !known && (!!origin || !!originRef || target.kind === "url");
   const targets: Array<{ commits: string[]; pushedSha: string }> = [];
   for (const ref of refs) {
     const published = publishedCommits(".", { localSha: ref.localSha, remoteSha: ref.remoteSha, remoteName });
@@ -694,7 +696,7 @@ function sealedForPush(refs: Array<{ localSha: string; remoteSha: string }>): Se
     targets.push({ commits: published.commits, pushedSha: ref.localSha });
   }
   // Read origin's own copy where it is fetched; its base proves nothing about what another repository already holds.
-  const originBase = otherRepo || target.kind === "url" ? defaultRemoteBranch({ kind: "remote", name: "origin" }) : null;
+  const originBase = otherRepo || target.kind === "url" ? originRef : null;
   return evaluateSealed({ repoRoot: ".", targets, baseRef: originBase ?? defaultRemoteBranch(), skip: !(otherRepo && originBase), remoteUrl, target: remoteUrl ?? remoteName ?? "the push target", remoteName, otherRepo });
 }
 

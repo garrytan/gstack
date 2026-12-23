@@ -286,6 +286,8 @@ describe('gstack-pregate sealed (the standalone preflight before any push or PR 
     expect(preflight(s, ['--remote', 'also']).out).toMatch(/^SEALED: warned /m); // origin under a second name
     sh(s.work, s.env, ['update-ref', '-d', 'refs/remotes/origin/main']);
     expect(preflight(s, ['--remote', 'mirror']).out).toMatch(/^SEALED: refused findings=1 /m); // only the mirror's copy is here
+    sh(s.work, s.env, ['fetch', '-q', 'origin']); sh(s.work, s.env, ['config', '--remove-section', 'remote.origin']);
+    expect(hook(s, {}, ['mirror', mirror]).code).toBe(1); // origin's refs are here, its address is not
   }, 60_000);
 
   test('the hook checks a fork never fetched against origin\'s policy', () => {
