@@ -120,5 +120,9 @@ and save under their own directories:
 
 Estimates use the saved token counts at $3 and $15 per million tokens. Neither run has
 been made. `manifest` estimates live configs offline at 3 UTF-8 bytes per input token
-and writes `<config>/manifest.json`; the
-`manifest.json` in this directory is the record of the October comparison.
+and writes `<config>/manifest.json`; the root manifest is the October comparison.
+
+Before each call, the runner reserves one input token per byte of prompt and schema,
+256 more for message framing, and the full output limit. It replaces that reservation
+with priced usage when reported. A row with `usage: null` keeps the reservation in
+`cost_usd`, including on resume. This is a budget debit, not a measured charge.

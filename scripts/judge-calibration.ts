@@ -26,6 +26,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
+import { DEFAULT_JUDGE_MAX_TOKENS } from '../lib/eval-model';
 import { callBenchmarkJudge, requireBenchmarkJudge } from '../test/helpers/benchmark-judge-call';
 import { JudgeRefusalError, type CallJudgeOptions, type JudgeResponseMeta } from '../test/helpers/llm-judge';
 import { JUDGE_MS } from '../test/helpers/eval-budgets';
@@ -164,17 +165,27 @@ export function undispatched(calls: PlannedCall[], records: SampleRecord[]): Pla
   return calls.filter(call => !done.has(`${call.item.id}/${call.phase}/${call.sample}`));
 }
 
+function prepareCall(config: CalibrationConfig, planned: PlannedCall) {
+  assertLive(config);
+  const prompt = config.build(planned.item.inputs);
+  const options = planned.phase === 'new' ? config.newOptions : config.oldOptions;
+  const input = Buffer.byteLength(JSON.stringify({ prompt, schema: options.jsonSchema })) + 256;
+  const reserve = estimateCostUsd({ input, output: options.max_tokens ?? DEFAULT_JUDGE_MAX_TOKENS }, config.model);
+  if (!Number.isFinite(reserve) || reserve <= 0) throw new Error(`Cannot price ${config.model}`);
+  return { prompt, options, reserve };
+}
+
 export async function runSample(config: CalibrationConfig, planned: PlannedCall, call: JudgeCall = callBenchmarkJudge,
-  clock: () => number = () => performance.now()): Promise<SampleRecord> {
+  clock: () => number = () => performance.now(), request = prepareCall(config, planned)): Promise<SampleRecord> {
   assertLive(config);
   let meta: JudgeResponseMeta | null = null;
-  const options = { ...(planned.phase === 'new' ? config.newOptions : config.oldOptions), onResponse: (m: JudgeResponseMeta) => { meta = m; } };
+  const options = { ...request.options, onResponse: (m: JudgeResponseMeta) => { meta = m; } };
   const base = { config: config.id, model: config.model, item: planned.item.id, split: planned.item.split, phase: planned.phase, sample: planned.sample };
   const started = clock();
   let value: unknown;
   let failure: { kind: ErrorKind; message: string } | null = null;
   try {
-    value = await call(config.build(planned.item.inputs), config.model, options);
+    value = await call(request.prompt, config.model, options);
     try { config.validate(value); }
     catch (error) { failure = { kind: 'schema', message: error instanceof Error ? error.message : String(error) }; }
   } catch (error) {
@@ -183,7 +194,7 @@ export async function runSample(config: CalibrationConfig, planned: PlannedCall,
   const latency_ms = Math.round(clock() - started);
   const response = meta as JudgeResponseMeta | null;
   const usage = response?.usage ?? null;
-  const cost_usd = usage ? estimateCostUsd({ input: usage.input_tokens, output: usage.output_tokens }, config.model) : 0;
+  const cost_usd = usage ? estimateCostUsd({ input: usage.input_tokens, output: usage.output_tokens }, config.model) : request.reserve;
   const shared = { latency_ms, stop_reason: response?.stop_reason ?? null, usage, cost_usd };
   return failure
     ? { ...base, status: 'error', error_kind: failure.kind, error: failure.message.slice(0, 500), ...shared }
@@ -206,16 +217,20 @@ export interface RunOptions {
 export async function runCalls(config: CalibrationConfig, calls: PlannedCall[], opts: RunOptions): Promise<{ records: SampleRecord[]; stopped: string | null }> {
   assertLive(config);
   const records: SampleRecord[] = [];
-  const perCall = estimateCostUsd({ input: 0, output: config.estimatedOutputTokens }, config.model);
-  let spent = 0, next = 0, consecutiveTransport = 0, inFlight = 0;
+  let spent = 0, next = 0, consecutiveTransport = 0, reserved = 0;
   let stopped: string | null = null;
   const worker = async () => {
     while (!stopped && next < calls.length) {
-      if (spent + (inFlight + 1) * perCall * 2 > opts.budgetUsd) { stopped = `budget: spent $${spent.toFixed(2)} of $${opts.budgetUsd.toFixed(2)}`; break; }
-      const planned = calls[next++]!;
-      inFlight++;
-      const record = await runSample(config, planned, opts.call, opts.clock);
-      inFlight--;
+      const planned = calls[next]!;
+      const request = prepareCall(config, planned);
+      if (!(spent + reserved + request.reserve <= opts.budgetUsd)) {
+        if (next === records.length) stopped = `budget: charged or reserved $${spent.toFixed(2)} of $${opts.budgetUsd.toFixed(2)}`;
+        return;
+      }
+      next++;
+      reserved += request.reserve;
+      const record = await runSample(config, planned, opts.call, opts.clock, request);
+      reserved -= request.reserve;
       spent += record.cost_usd;
       consecutiveTransport = record.error_kind === 'transport' ? consecutiveTransport + 1 : 0;
       records.push(record);
@@ -418,6 +433,7 @@ async function main(args: string[]): Promise<void> {
       console.log(`[calibration] ${config.id} ${split}: ${outcome.records.length} calls, $${spent.toFixed(2)} cumulative${outcome.stopped ? `, stopped: ${outcome.stopped}` : ''}`);
       if ((stopped = outcome.stopped)) break;
     }
+    if (!fs.existsSync(samplesPath)) throw new Error(stopped ?? 'No calibration samples dispatched');
     fs.writeFileSync(path.join(runsDir, 'comparison-1.stop.json'), JSON.stringify({ stopped }) + '\n');
   } else if (command !== 'analyze') {
     throw new Error(`unknown command ${command}; expected manifest, run, resume or analyze`);

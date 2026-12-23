@@ -78,6 +78,22 @@ test('one independent grader for the whole comparison or no grade', async () => 
   expect(r.entries.map(e => e.qualityJudge)).toEqual([astra, astra]);
 });
 
+test('an inferred model cannot identify the judge behind a score', async () => {
+  const scores = [score(1, 4), score(2, 6)];
+  const anonymous = await reply({ scores }).json() as Record<string, unknown>;
+  delete anonymous.modelVersion;
+  for (const [second, response] of [
+    ['gpt', Response.json(anonymous)],
+    ['gpt', reply({ scores }, 'STOP', 'unrecognized')],
+    ['gemini', Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ scores }) } }] })],
+  ] as const) {
+    transport.mockResolvedValueOnce(response);
+    const r = report('claude', second);
+    await expect(judgeEntries(r)).rejects.toThrow(/Expected judge/);
+    expect(r.entries.every(e => e.qualityJudge === undefined && e.qualityScore === undefined)).toBe(true);
+  }
+});
+
 test('the arm judge, both pair orders and the labelled calibration send the same Neon contract', async () => {
   expect(ARM_JUDGE_MODEL).toBe(neon);
   transport.mockResolvedValueOnce(reply(verdict));

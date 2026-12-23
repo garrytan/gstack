@@ -25,9 +25,9 @@ export async function callBenchmarkJudge<T>(prompt: string, model?: string, opts
   });
   const { input_tokens, output_tokens } = reply.usage;
   const usage = input_tokens !== undefined && output_tokens !== undefined ? { input_tokens, output_tokens } : null;
-  opts.onResponse?.({ id: null, model: reply.model, stop_reason: reply.stop_reason ?? null, usage });
+  opts.onResponse?.({ id: null, model: reply.reportedModel ?? null, stop_reason: reply.stop_reason ?? null, usage });
   opts.signal?.throwIfAborted();
-  if (reply.model !== model) throw new Error(`Expected judge ${model}, served ${reply.model}`);
+  if (reply.reportedModel !== model) throw new Error(`Expected judge ${model}, served ${reply.reportedModel ?? 'unknown'}`);
   if (reply.truncated) throw new Error(`Judge truncated at max_tokens=${maxTokens}`);
   if (reply.stop_reason !== (reply.provider === 'google' ? 'STOP' : 'stop')) {
     throw new Error(`Judge did not complete: ${reply.stop_reason ?? 'no finish reason'}`);

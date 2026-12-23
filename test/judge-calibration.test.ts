@@ -165,6 +165,28 @@ describe('judge calibration harness (free, stubbed provider)', () => {
     expect(analyze(config, items, [...first.records, ...second.records]).complete).toBe(true);
   });
 
+  test('calibration covers the full request before dispatch and keeps unreported charges reserved', async () => {
+    const live = (await loadCalibrationConfigs()).all.find(c => c.corpus === 'arm')!;
+    const planned = planCalls(loadCorpus(live.corpus!), 'dev').slice(0, 3);
+    let attempts = 0;
+    const call: JudgeCall = async (_prompt, model, opts) => {
+      attempts++;
+      opts.onResponse?.({ model, id: null, stop_reason: 'STOP', usage: { input_tokens: 2000, output_tokens: 500 } });
+      return { over_engineering: 0, construct: 'none', reasoning: 'minimal' };
+    };
+    const tiny = await runCalls(live, planned, { budgetUsd: 0.01, call });
+    expect(attempts).toBe(0);
+    expect(tiny.stopped).toContain('budget');
+    const missing = await runCalls(live, planned, { budgetUsd: 0.24, call: async () => { throw new Error('timeout'); } });
+    expect(missing.records).toHaveLength(1);
+    expect(missing.records[0]?.usage).toBeNull();
+    expect(missing.records[0]?.cost_usd).toBeGreaterThan(0.12);
+    expect(missing.stopped).toContain('budget');
+    const metered = await runCalls(live, planned, { budgetUsd: 0.24, call });
+    expect(metered.records).toHaveLength(3);
+    expect(metered.stopped).toBeNull();
+  });
+
   test('a saved run belongs to the one judge that made it: another judge or changed options never resume or re-label it', async () => {
     const out = await records([item('p1', 'pass')], stub(() => ({ score: 5 })).call);
     expect(new Set(out.map(record => record.model))).toEqual(new Set([config.model]));
