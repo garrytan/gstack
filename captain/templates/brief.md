@@ -31,7 +31,8 @@ Context: after the install check, read the gstack skill's lane-card.md (the chec
    and answer what the one model that reads the plan raises (autoplan/DRIVER.md; a bug fix or a
    small mechanical change needs no plan run: Plan: exempt: bug fix (R65)).
    At the gate send me the output of
-   gstack-owner-brief render --captain --out <run dir> whole, as a needs-you report.
+   gstack-owner-brief render --captain --out <run dir> as a needs-you report, each lettered
+   choice written out as an approval card (capy/skill/gstack/captain.md in the checkout).
    Build nothing yet.
 2. Build after the word. I bring the owner's exact words back. Answer them into the run
    (gstack-autoplan answer --out <run dir> --gate-rev <n> --reply <tokens> --rec-hash <h>

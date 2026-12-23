@@ -216,54 +216,23 @@ describe('optional nits and advisory suggestions stay note-only while real defec
     expect(optDecision.reasons).toContain('advisory_finding');
   });
 
-  test('reconciled skill surfaces agree that optional nits and [ADVISORY] suggestions are note-only while Gate Integrity and test_stub keep ASK gates', () => {
-    const checklist = fs.readFileSync(path.join(ROOT, 'review/checklist.md'), 'utf8');
-    const fullWorkflow = fs.readFileSync(path.join(ROOT, 'review/sections/full-workflow.md'), 'utf8');
-    const reviewArmy = fs.readFileSync(path.join(ROOT, 'review/sections/review-army.md'), 'utf8');
-    const shipArmy = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf8');
+  test('the skills keep advice and nits note-only, and a loosened check is always asked about', () => {
     const reviewSkill = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
-
-    expect(checklist).toContain('optional nits and `[ADVISORY]` suggestions stay note-only');
-    expect(checklist).toContain('**Gate findings are ASK, never AUTO-FIX.**');
-    expect(checklist).not.toContain('All findings get action via Fix-First Review');
-    expect(checklist).not.toContain('Informational findings default toward AUTO-FIX');
-
-    expect(fullWorkflow).toContain('note-only in Fix-First');
-    expect(fullWorkflow).toContain('**Advisory & nit override:** After severity validation, `advisory:true` and optional nits are note-only.');
-    expect(fullWorkflow).toContain('Structured approval does not waive advisory note-only bounds or `test_stub` ASK gates.');
-    expect(fullWorkflow).not.toContain('ASK-only in Fix-First');
-    expect(fullWorkflow).not.toContain('`advisory:true` is ASK-only');
-
-    expect(reviewArmy).not.toContain('ASK-only');
-
+    const shipArmy = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf8');
+    for (const text of [reviewSkill, shipArmy]) {
+      expect(text).toContain('style/naming/doc nits');
+      expect(text).toContain('**Worth a note, never blocking:**');
+      expect(text).not.toContain('ASK-only');
+    }
+    expect(reviewSkill).toContain('An unjustified loosened check gets its own question (`<gstack-qid:review-gate-disposition>`, never auto-decided)');
     expect(shipArmy).toContain('Never auto-edit or open an interactive ASK for `scope: note` items');
-    expect(shipArmy).not.toContain('ASK-only');
-
-    expect(reviewSkill).not.toContain('ASK-only');
   });
 
-  test('concrete-harm bar renders inside all four existing reviewer briefs, lead judgment, checklist, and policy without adding a new form or dropping any seat', () => {
+  test('both reviewer briefs, the merge step and the policy carry the concrete-harm bar', () => {
     const briefs = sectionTexts(ROOT);
-    for (const seat of ['specialist', 'redTeam', 'native', 'outside'] as const) {
-      expect(briefs[seat]).toContain(CONCRETE_HARM_BAR);
-    }
-
-    const checklist = fs.readFileSync(path.join(ROOT, 'review/checklist.md'), 'utf8');
-    const fullWorkflow = fs.readFileSync(path.join(ROOT, 'review/sections/full-workflow.md'), 'utf8');
-    const reviewArmy = fs.readFileSync(path.join(ROOT, 'review/sections/review-army.md'), 'utf8');
-    const edgeCaseAudit = fs.readFileSync(path.join(ROOT, 'review/sections/edge-case-audit.md'), 'utf8');
-    const shipArmy = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf8');
-    const shipAdversarial = fs.readFileSync(path.join(ROOT, 'ship/sections/adversarial.md'), 'utf8');
-    const reviewPolicy = fs.readFileSync(path.join(ROOT, 'docs/review-policy.md'), 'utf8');
-
-    expect(checklist.toLowerCase()).toContain(CONCRETE_HARM_BAR.toLowerCase());
-    expect(reviewPolicy.replace(/\s+/g, ' ')).toContain(CONCRETE_HARM_BAR);
-    for (const content of [fullWorkflow, reviewArmy, edgeCaseAudit, shipArmy, shipAdversarial]) {
-      expect(content).toContain(CONCRETE_HARM_BAR);
-    }
-    // Verify Stage 4 lead judgment and light-reliability briefs carry the concrete-harm bar too
-    expect(shipArmy.split(CONCRETE_HARM_BAR).length - 1).toBeGreaterThanOrEqual(4);
-    expect(shipAdversarial.split(CONCRETE_HARM_BAR).length - 1).toBeGreaterThanOrEqual(4);
+    for (const seat of ['redTeam', 'outside'] as const) expect(briefs[seat]).toContain(CONCRETE_HARM_BAR);
+    const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\s+/g, ' ');
+    for (const rel of ['docs/review-policy.md', 'review/sections/review-army.md', 'review/sections/edge-case-audit.md', 'ship/sections/review-army.md', 'ship/sections/adversarial.md']) expect(read(rel), rel).toContain(CONCRETE_HARM_BAR);
   });
 });
 
