@@ -37,16 +37,19 @@ import {
   type EvalResult,
 } from './helpers/eval-store';
 import { logBudgetOverride } from './helpers/budget-override';
+import { resolveStateRoot } from '../lib/state-root';
 
 /**
  * Where getProjectEvalDir() saves results: found the same way, with the same
  * fallback. That function also creates the folder and caches the slug in
- * ~/.gstack; this test only reads, so the slug is cached in a temporary folder
- * and a missing history stays missing.
+ * ~/.gstack; this test only reads, so gstack-slug gets a temporary copy of that
+ * cache, and a missing history stays missing.
  */
 function evalHistoryDir(): string {
   const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-budget-slug-'));
   try {
+    const cache = path.join(resolveStateRoot(), 'slug-cache');
+    if (fs.existsSync(cache)) fs.cpSync(cache, path.join(stateRoot, 'slug-cache'), { recursive: true });
     const found = spawnSync('bash', ['-c', '.claude/skills/gstack/bin/gstack-slug 2>/dev/null || ~/.claude/skills/gstack/bin/gstack-slug 2>/dev/null'], {
       encoding: 'utf-8', timeout: 30_000, env: { ...process.env, GSTACK_STATE_ROOT: stateRoot },
     });
