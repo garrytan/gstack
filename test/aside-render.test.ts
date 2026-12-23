@@ -20,6 +20,9 @@ import {
 import { validateReadPath } from '../browse/src/path-security';
 import { asideAvailable } from './helpers/aside-available';
 
+// The engine choice is cached for the whole process, and several test files share one: leave the real choice behind, not a fake binary.
+afterAll(() => { pickEngine(true); });
+
 const LIVE_HTML = '<!doctype html><title>Live Probe</title><h1>Hello</h1><div id="done"></div><script>window.__v = "x".repeat(200000)</script>';
 
 describe('aside-render: option mapping', () => {
