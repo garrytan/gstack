@@ -244,8 +244,8 @@ describe('a disposition the lane makes for itself is refused or ignored (GST-249
   //   blocker): in a full clone that row is not applied; fails_when=git's exit 128 on the missing head strands write for good
   test('write records only the disposition made at HEAD, and a row whose head a rewrite and gc removed is not applied', () => {
     const { f, head } = firstPass();
-    const recorded = (pass: number) => seedRecordedReview({ work: f.work, env: { GSTACK_STATE_ROOT: f.state, GSTACK_HOME: f.state }, root: f.root, at: read(f).review_binding.started_at, pass, row: null });
-    recorded(1);
+    const recorded = (pass: number, at: string) => seedRecordedReview({ work: f.work, env: { GSTACK_STATE_ROOT: f.state, GSTACK_HOME: f.state }, root: f.root, at, pass, row: null });
+    recorded(1, read(f).review_binding.started_at);
     expect(gate(f, GATE, head).status).toBe(0);
     for (const args of [['commit', '-q', '--amend', '-m', 'feat rewritten'], ['push', '-q', '-f', 'origin', 'HEAD:refs/heads/feat'], ['reflog', 'expire', '--expire=now', '--all'], ['gc', '-q', '--prune=now']]) expect(f.git(...args).status).toBe(0);
     for (const args of [['reflog', 'expire', '--expire=now', '--all'], ['gc', '-q', '--prune=now']]) expect(f.git('--git-dir', f.origin, ...args).status).toBe(0);
@@ -258,8 +258,8 @@ describe('a disposition the lane makes for itself is refused or ignored (GST-249
     expect(blocked.status).toBe(EXIT.refused);
     f.reviewed = true;
     // A clean pass that never mentions the finding does not close it; the owner's disposition on the rewritten commit does, and the GC'd head never crashes write
+    recorded(2, new Date().toISOString());
     log(f, 'review', { timestamp: new Date().toISOString(), pass: 2, range_base: null, completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] });
-    recorded(2);
     const ok = f.run(path.join(BIN, 'gstack-ship-receipt'), ['write', '--pr', '906', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--body', body], { GSTACK_APPROVALS_MIRROR: '0' });
     expect([ok.status, ok.stderr]).toEqual([EXIT.refused, expect.stringContaining(GATE)]);
     const rewritten = f.git('rev-parse', 'HEAD').stdout.trim();
