@@ -28,9 +28,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { normalizeRelativePath } from './shard-engine';
-import { E2E_TOUCHFILES, LLM_JUDGE_TOUCHFILES } from '../../test/helpers/touchfiles';
+import { E2E_TIERS, E2E_TOUCHFILES, LLM_JUDGE_TOUCHFILES } from '../../test/helpers/touchfiles';
 import { isFinalizedEvalResultFile, sanitizeTrialError, type EvalCaseKind } from '../../test/helpers/eval-store';
-import { shardTrial } from './paid-cases';
+import { fileCaseRegistration, shardCaseId, shardFile, shardTrial } from './paid-cases';
 import { type PaidRunManifest, type SliceResult, codexSlicesOf, isCodexShard, loadPaidTestDurations, packBySliceBudget, parseRunManifest, trialPanelKey, verifySliceResults } from './paid-plan';
 import { type ReportArtifact, junitCensus, loadSliceArtifacts, panelReports, sliceArtifactName } from './paid-report';
 import { expectedPrCaseCount, shardSlug } from './paid-select';
@@ -57,6 +57,8 @@ export interface CaseObservation {
   /** Where it ran: attempt, phase and slice artifacts. */
   where: string;
   symptom?: string;
+  /** The model provider caused this failure (an API error, a stalled stream, a refusal), so it says nothing about the code it ran on. */
+  provider?: boolean;
   costUsd: number;
   /** False when some execution captured no billing (PTY sessions): costUsd is then a lower bound. */
   costKnown: boolean;
@@ -111,6 +113,9 @@ function shardRecords(artifacts: ReportArtifact[]): Map<string, any[]> {
 
 type Outcome = SliceResult['outcomes'][number];
 
+const PROVIDER_CAUSES: ReadonlySet<string> = new Set(['pre_turn_infra', 'api_error', 'provider_stall', 'refusal']);
+const fromProvider = (failures: readonly { outcome: string | null; failure_cause?: string }[]) => failures.some(f => f.outcome === 'failed' && PROVIDER_CAUSES.has(f.failure_cause ?? '')) ? { provider: true } : {};
+
 /** Why a non-trial shard's case results cannot count as a verdict observation, else null. */
 export function shardProblem(manifest: PaidRunManifest, key: string, got: { outcome: Outcome; checkpoint: boolean } | undefined): string | null {
   const entry = manifest.entries.find(e => normalizeRelativePath(e.file) === key);
@@ -149,6 +154,7 @@ export function observeCases(set: ObservationSet): CaseObservation[] {
     observations.push({ case: c.id, kind: c.kind, attempt, phase, outcome: c.outcome, eligible: c.outcome === 'failed' && !reason, ...(reason ? { reason } : {}),
       keys: [c.key], where: where(set, [c.slice]),
       ...(c.outcome === 'failed' ? { symptom: sanitizeTrialError(`${c.failureClass ?? 'assertion'}${c.error ? `: ${c.error}` : ''}`) } : {}),
+      ...fromProvider(census.history.filter(h => h.case === c.id)),
       costUsd: c.costUsd, costKnown: c.costKnown });
   }
   const slices = new Set(results.map(r => r.sliceIndex));
@@ -165,6 +171,7 @@ export function observeCases(set: ObservationSet): CaseObservation[] {
     observations.push({ case: panel.case, kind: panel.kind, attempt, phase, outcome: passed ? 'passed' : 'failed', eligible: !passed && !reason, ...(reason ? { reason } : {}),
       keys: entries.map(e => normalizeRelativePath(e.file)), where: where(set, Object.values(panel.slices)),
       ...(passed ? {} : { symptom: sanitizeTrialError(`${panel.status} ${panel.passed}/${panel.panel.n} (${panel.marks}): ${failed.join('; ')}`) }),
+      ...fromProvider(panel.trials),
       costUsd: Math.round(outcomes.reduce((sum, o) => sum + (o?.trial?.cost_usd ?? 0), 0) * 100) / 100, costKnown: outcomes.every(o => o?.trial && o.trial.cost_known !== false) });
   }
   return observations;
@@ -355,6 +362,45 @@ export function gateProblems(sets: ObservationSet[], observations: CaseObservati
     }
   }
   return problems;
+}
+
+/** Every case a plan manifest plans, with its kind: the census a complete gate must execute. */
+export function plannedCases(manifest: PaidRunManifest, rootDir = ROOT): Map<string, string> {
+  const cases = new Map<string, string>();
+  const e2e = manifest.selection?.e2e ?? null;
+  for (const entry of manifest.entries.filter(item => item.status === 'planned')) {
+    const file = shardFile(entry.file);
+    if (entry.trial) { cases.set(shardCaseId(entry.file)!, entry.trial.kind); continue; }
+    if (file === 'test/skill-llm-eval.test.ts') { for (const id of manifest.selection?.judges ?? Object.keys(LLM_JUDGE_TOUCHFILES)) cases.set(id, 'judge'); continue; }
+    const only = shardCaseId(entry.file);
+    const source = fs.readFileSync(path.join(rootDir, file), 'utf8');
+    for (const id of fileCaseRegistration(file, source).registered) {
+      if (E2E_TIERS[id] === manifest.tier && (only === null || id === only) && (e2e === null || e2e.includes(id)) && !(entry.excludeCases ?? []).includes(id)) cases.set(id, 'rule');
+    }
+  }
+  return cases;
+}
+
+export type CaseResult = 'passed' | 'failed' | 'skipped';
+
+/**
+ * Each case's final result, for the release gate (crew/lib/release-gate.ts). `failed` is a red case verdict and nothing else, `skipped` a case the
+ * lane is green without, and a case with no sound verdict (never run, INFRA, INCOMPLETE, a broken shard) is absent, never passed.
+ */
+export function caseResults(state: Pick<ReturnType<typeof rerunState>, 'sets' | 'observations' | 'resolutions'>, skipped: readonly string[]): Record<string, CaseResult> {
+  const results: Record<string, CaseResult> = Object.fromEntries(skipped.map(id => [id, 'skipped']));
+  for (const id of new Set(state.observations.map(o => o.case))) {
+    const red = state.resolutions.get(id);
+    if (!red || red.status === 'flaky') results[id] = 'passed';
+    else if (red.first.eligible && red.next?.eligible !== false) results[id] = 'failed';
+    else delete results[id];
+  }
+  return results;
+}
+
+/** Failed cases whose one rerun failed as well, both times on the case's own check: what the release gate needs before it calls a failure on Stable old. A lost rerun or a provider failure proves nothing. */
+export function failedTwice(resolutions: Iterable<CaseResolution>): string[] {
+  return [...resolutions].filter(r => r.next && [r.first, r.next].every(o => o.eligible && !o.provider)).map(r => r.case).sort();
 }
 
 /** Everything a report dir proves about rule-16 reruns: the ordered history, each failed case's resolution and the flaky set. */
