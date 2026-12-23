@@ -1324,8 +1324,11 @@ if [ "$LOADOUT_SET" -eq 1 ]; then
 fi
 # Validate --pack / --include / GSTACK_SKILL_PACKS / GSTACK_SKILL_INCLUDES early.
 _SKILL_PACKS_REGISTRY="$SOURCE_GSTACK_DIR/packs/skill-packs.json"
+# A checkout without skill packs has no smaller default an upgrade could switch to.
+gstack_keep_existing_skills() { :; }; gstack_report_skill_changes() { :; }; gstack_report_harness_changes() { :; }; gstack_notice_lost_skills() { :; }
 if [ -f "$SOURCE_GSTACK_DIR/bin/gstack-skill-packs.sh" ] && [ -f "$_SKILL_PACKS_REGISTRY" ]; then
   . "$SOURCE_GSTACK_DIR/bin/gstack-skill-packs.sh"
+  . "$SOURCE_GSTACK_DIR/bin/gstack-skill-upgrade.sh"
   if [ "$PACK_SET" -eq 1 ] && ! gstack_packs_validate_packs "$_SKILL_PACKS_REGISTRY" "$PACK_ARG"; then
     echo "  Nothing was installed or changed." >&2
     exit 1
@@ -1347,7 +1350,6 @@ if [ -f "$SOURCE_GSTACK_DIR/bin/gstack-skill-packs.sh" ] && [ -f "$_SKILL_PACKS_
     exit 1
   fi
 fi
-. "$SOURCE_GSTACK_DIR/bin/gstack-skill-upgrade.sh"
 # _saved_skill_includes — saved skill_includes without names gstack has retired.
 _saved_skill_includes() {
   gstack_packs_known_includes "$_SKILL_PACKS_REGISTRY" "$("$SOURCE_GSTACK_DIR/bin/gstack-config" get skill_includes 2>/dev/null || true)"

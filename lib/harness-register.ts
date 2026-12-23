@@ -391,8 +391,7 @@ export interface RegisterOptions {
 export interface RegisterResult {
   id: string; target: TargetName; dest: string; mode: SkillsMode;
   status: 'installed' | 'updated' | 'unchanged'; written: number; skills: number; router: string | null; ledger: string; kept: string[];
-  /** Skills the registration carried before this run and no longer does. */
-  removed: string[];
+  removed: string[]; // skills the registration carried before this run and no longer does
   /** The start hook, for OpenClaw and Hermes; required: this run turned it on or was asked to, so anything but active is a failure. */
   hook?: HookResult & { required?: boolean; retried?: boolean };
 }
