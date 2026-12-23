@@ -3938,8 +3938,9 @@ template, a doc, this file) it is a report: run it, read it, keep your em dashes
 <a id="prose-lint-found"></a>
 ### `PROSE_LINT_FOUND`
 
-**Meaning.** A gated run (`--gate`) found at least one tell in the text it was
-given. Each `PROSE: <file>:<line> <rule> "<match>" (<hint>)` line above the
+**Meaning.** A run with `--gate` found at least one tell in the text it was
+given. gstack itself never passes `--gate`: /gstack-ship and the quality-gate
+workflow print the same `PROSE:` lines as warnings and carry on. Each `PROSE: <file>:<line> <rule> "<match>" (<hint>)` line above the
 trailer names the rule and what to write instead; `PROSE_LINT: found=<n>` counts
 them. With `--unreleased` only the `## [Unreleased]` block was read; with
 `--base <ref>` only the lines the working tree added since the merge base; with
@@ -3961,22 +3962,22 @@ These codes come from `bin/gstack-plain-title`, which /gstack-ship, gstack-post 
 <a id="plain-title-refused"></a>
 ### `PLAIN_TITLE: PLAIN_TITLE_REFUSED <kind> "<match>" — …`
 
-**Meaning.** The front of the PR title (everything before one optional trailing group of references such as `(GST-1713)` or `(#4122)`) holds a tracker code, a word from the policy's `terms` list, or a `word(scope):` prefix. Exit 1; gstack-post posts nothing, and the CI check fails. **Fix.** Rewrite the title as a plain sentence about what changed for someone using the project, for example "Stop gstack from hitting GitHub's rate limit while it waits on PRs (GST-1713)". Editing the title reruns the CI check.
+**Meaning.** The front of the PR title (everything before one optional trailing group of references such as `(GST-1713)` or `(#4122)`) holds a tracker code, a word from the policy's `terms` list, or a `word(scope):` prefix. It is a warning: gstack-post still posts, and the CI check passes and shows it. Only `gstack-plain-title check --mode refuse` exits 1. **Fix.** Rewrite the title as a plain sentence about what changed for someone using the project, for example "Stop gstack from hitting GitHub's rate limit while it waits on PRs (GST-1713)". Editing the title reruns the CI check.
 
 <a id="plain-branch-refused"></a>
 ### `PLAIN_TITLE: PLAIN_BRANCH_REFUSED <kind> "<match>" — …`
 
-**Meaning.** The branch name holds a tracker code or a listed word before its last segment. Hyphens and underscores count as spaces, one tracker code at the very end is fine (`capy/github-rate-limit-gst-1713`), and branches gstack generates (`release/`, `wave/`, `gstack-land-repair/`) are exempt. /gstack-ship refuses it before the first push; CI only warns, since a pushed branch cannot be renamed in place. **Fix.** Name the next branch in plain words; for this one, open a new branch only if the PR has not been pushed yet.
+**Meaning.** The branch name holds a tracker code or a listed word before its last segment. Hyphens and underscores count as spaces, one tracker code at the very end is fine (`capy/github-rate-limit-gst-1713`), and branches gstack generates (`release/`, `wave/`, `gstack-land-repair/`) are exempt. /gstack-ship prints a `BRANCH: warning` line before the first push and pushes it as named; CI warns too. **Fix.** Name the next branch in plain words; for this one, open a new branch only if the PR has not been pushed yet.
 
 <a id="plain-opening-refused"></a>
 ### `PLAIN_TITLE: PLAIN_OPENING_REFUSED <kind> "<match>" — …`
 
-**Meaning.** The readable part of the PR body (everything above the `<!-- gstack:agent-notes -->` marker) does not start with a plain paragraph: it starts with a heading, code block, list, table, HTML or image, or names a tracker code or listed word. /gstack-ship refuses it, and so does CI in a repository with a policy for PRs created on or after its `body_since` date. **Fix.** Start the body with up to three plain lines: what changed for a user, why, and anything the reader has to do. Move codes and records into the Agent notes section at the end.
+**Meaning.** The readable part of the PR body (everything above the `<!-- gstack:agent-notes -->` marker) does not start with a plain paragraph: it starts with a heading, code block, list, table, HTML or image, or names a tracker code or listed word. /gstack-ship, gstack-post and the CI check show it as a warning. **Fix.** Start the body with up to three plain lines: what changed for a user, why, and anything the reader has to do. Move codes and records into the Agent notes section at the end.
 
 <a id="plain-body-refused"></a>
 ### `PLAIN_BODY: PLAIN_BODY_REFUSED <kind> "<match>" — …`
 
-**Meaning.** The PR body, folded the way gstack-post posts it, breaks the plain shape (docs/writing-prs.md). `visible-lines`: more than three lines or 600 characters show before the first fold. `unfolded`: text sits outside a fold between the first fold and the Agent notes section, or a `## ` heading is left open that `unfolded_headings` in `.gstack/plain-titles.json` does not list (a `<!-- gstack-post: keep-unfolded -->` line keeps a section open only where there is no such file). `term`: a listed word appears above the Agent notes section (code spans, code blocks, links and quotes are skipped). `receipt-placement`: the /gstack-ship receipt sits outside the Agent notes section, or text follows that section. gstack-post exits 4 and posts nothing, and the Plain title CI check fails, in a repository with `.gstack/plain-titles.json` and for a PR created on or after its `body_since` date; everywhere else, and for comments, these are warnings. **Fix.** Rewrite the body file the way the line says: up to three plain lines first, every other section under a `## ` heading (gstack-post folds it; `gstack-post fold --body-file F` shows the result without posting), and records in the Agent notes section. A section another check needs open goes in `unfolded_headings` (docs/writing-prs.md#sections-kept-open). Then post it again; an edited body reruns the CI check.
+**Meaning.** The PR body, folded the way gstack-post posts it, breaks the plain shape (docs/writing-prs.md). `visible-lines`: more than three lines or 600 characters show before the first fold. `unfolded`: text sits outside a fold between the first fold and the Agent notes section, or a `## ` heading is left open that `unfolded_headings` in `.gstack/plain-titles.json` does not list (a `<!-- gstack-post: keep-unfolded -->` line keeps a section open only where there is no such file). `term`: a listed word appears above the Agent notes section (code spans, code blocks, links and quotes are skipped). `receipt-placement`: the /gstack-ship receipt sits outside the Agent notes section, or text follows that section. These are warnings: gstack-post still posts, and the Plain title CI check passes and shows them. Only `gstack-plain-title check --mode refuse` exits 1, for a PR created on or after the policy's `body_since` date. **Fix.** Rewrite the body file the way the line says: up to three plain lines first, every other section under a `## ` heading (gstack-post folds it; `gstack-post fold --body-file F` shows the result without posting), and records in the Agent notes section. A section another check needs open goes in `unfolded_headings` (docs/writing-prs.md#sections-kept-open). Then post it again; an edited body reruns the CI check.
 
 <a id="plain-changelog-refused"></a>
 ### `PLAIN_TITLE: PLAIN_CHANGELOG_REFUSED <kind> "<match>" — …`
@@ -3991,7 +3992,7 @@ These codes come from `bin/gstack-plain-title`, which /gstack-ship, gstack-post 
 <a id="plain-policy-invalid"></a>
 ### `gstack-plain-title: .gstack/plain-titles.json is not valid JSON or breaks the schema … (PLAIN_POLICY_INVALID)`
 
-**Meaning.** The policy file does not parse, has an unknown key, a `codes` entry that is not a valid regex or matches empty text, an `allow` entry without a reason, or a `since` that is not a date. Exit 3; nothing was checked. **Fix.** Fix the key the line names, then run `gstack-plain-title validate`.
+**Meaning.** The policy file does not parse, has an unknown key, a `codes` entry that is not a valid regex or matches empty text, an `allow` entry without a reason, or a `since` that is not a date. Exit 3; nothing was checked, so the Plain title CI check fails, `gstack-post` exits 4 and posts nothing, and `gstack-ship-release push` refuses. **Fix.** Fix the key the line names, then run `gstack-plain-title validate`.
 
 <a id="docs-only-error"></a>
 ### `DOCS_ONLY: error (DOCS_ONLY_ERROR: git … ; fix: …)`
@@ -4738,5 +4739,5 @@ matching section in the crew guide.
 
 <a id="vendored-mode"></a>[`vendored-mode`](../crew/docs/troubleshooting.md#vendored-mode) · <a id="vendored-not-allowlisted"></a>[`vendored-not-allowlisted`](../crew/docs/troubleshooting.md#vendored-not-allowlisted) · <a id="vendored-unreachable"></a>[`vendored-unreachable`](../crew/docs/troubleshooting.md#vendored-unreachable) · <a id="wtree-unavailable"></a>[`wtree-unavailable`](../crew/docs/troubleshooting.md#wtree-unavailable)
 
-<a id="receipt-review-incomplete"></a>[`receipt-review-incomplete`](../crew/docs/troubleshooting.md#receipt-review-incomplete) · <a id="stage-resume-stale-tree"></a>[`stage-resume-stale-tree`](../crew/docs/troubleshooting.md#stage-resume-stale-tree) · <a id="autoplan-internal"></a>[`autoplan-internal`](../crew/docs/troubleshooting.md#autoplan-internal) · <a id="crossfire-coverage-degraded"></a>[`crossfire-coverage-degraded`](../crew/docs/troubleshooting.md#crossfire-coverage-degraded) · <a id="crossfire-flag-invalid"></a>[`crossfire-flag-invalid`](../crew/docs/troubleshooting.md#crossfire-flag-invalid)
+<a id="review-records-missing"></a>[`review-records-missing`](../crew/docs/troubleshooting.md#review-records-missing) · <a id="receipt-review-incomplete"></a>[`receipt-review-incomplete`](../crew/docs/troubleshooting.md#receipt-review-incomplete) · <a id="stage-resume-stale-tree"></a>[`stage-resume-stale-tree`](../crew/docs/troubleshooting.md#stage-resume-stale-tree) · <a id="autoplan-internal"></a>[`autoplan-internal`](../crew/docs/troubleshooting.md#autoplan-internal) · <a id="crossfire-coverage-degraded"></a>[`crossfire-coverage-degraded`](../crew/docs/troubleshooting.md#crossfire-coverage-degraded) · <a id="crossfire-flag-invalid"></a>[`crossfire-flag-invalid`](../crew/docs/troubleshooting.md#crossfire-flag-invalid) · <a id="prior-art-check-failed"></a>[`prior-art-check-failed`](../crew/docs/troubleshooting.md#prior-art-check-failed)
 <!-- gstack:moved-crew-anchors:end -->

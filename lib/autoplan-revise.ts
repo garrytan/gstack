@@ -36,6 +36,7 @@ import { normalizeRevision, reviewHash, scaffold } from './autoplan-plan-text';
 import { parseScopeTokens } from './autoplan-scope';
 import { PHASES, detectScope, extractHeading, phaseOrder, type Phase, type ScopeFlags } from './autoplan-prompts';
 import { escalateCrossfirePlan, isOffline } from './autoplan-crossfire';
+import { groundPlan } from './autoplan-prior-art-cli';
 import { hasUnansweredCoverageDegradation } from './autoplan-gate-crossfire';
 import { FILES, RunError, allPhaseRows, journal, now, pendingAmendments, readDecisions, readJournal, readState, seatsOf, voiceRows, writeState, type RunState } from './autoplan-state';
 import { outsideConsent } from './outside-consent';
@@ -44,6 +45,15 @@ export interface ReviseOptions { out: string; plan?: string; incorporates?: stri
 export interface ReviseResult { state: RunState; reopened: Phase[]; lines: string[] }
 
 const amendmentLine = (state: RunState) => `AMENDMENTS: pending=${pendingAmendments(state).map(a => a.decision).join(',') || 'none'}`;
+
+/** The research the revised plan needs, never less than before; a refusal leaves the run as it was. */
+function groundRevision(state: RunState, detected: RunState['scope'], text: string, staging: string): void {
+  if (!state.crossfire && !state.direct) return;
+  const scope = { ...detected, ui: detected.ui || state.scope.ui, dx: detected.dx || state.scope.dx };
+  try {
+    Object.assign(state, groundPlan({ planText: text, scope, crossfire: state.crossfire, kind: state.lean?.kind, existing: state.prior_art }));
+  } catch (e) { fs.rmSync(staging, { recursive: true, force: true }); throw e; }
+}
 
 /** Whether the run's first plan had no section headings, so init reviewed it whole: the restore point holds its exact bytes. */
 function firstPlanBare(state: RunState): boolean {
@@ -206,7 +216,6 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
       if (esc.plan.planned_seats >= 2 && !consentDenied && !offline && esc.plan.disabled_reason !== 'no_outside') { state.outside_enabled = true; delete state.outside_not_run; }
       else if (offline || consentDenied) { state.outside_enabled = false; state.outside_not_run = { reason: offline ? 'offline' : 'consent_missing', detail: consent && !consent.allowed ? consent.lines[0] : 'GSTACK_OFFLINE=1 disables external Crossfire seats' }; }
       if (esc.plan.size_risk === 'high_risk_irreversible' && !state.max_rounds_explicit && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
-      journal(out, { event: 'crossfire_escalated', k, size_risk: esc.plan.size_risk, planned_seats: esc.plan.planned_seats, risk_signals: esc.plan.risk_signals });
     }
   }
   if (state.crossfire?.size_risk === 'high_risk_irreversible' && !state.max_rounds_explicit && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
@@ -224,6 +233,8 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
     if (opened.includes('eng') && [...merged].some(p => p !== 'eng')) merged.add('eng');
     touched = state.phase_order.filter(p => merged.has(p));
   }
+  groundRevision(state, detected, text, staging);
+  if (crossfireEscalated && state.crossfire) journal(out, { event: 'crossfire_escalated', k, size_risk: state.crossfire.size_risk, planned_seats: state.crossfire.planned_seats, risk_signals: state.crossfire.risk_signals });
   const highRiskNoQuiet = state.crossfire?.size_risk === 'high_risk_irreversible';
   // Below-High decisions only, every touched phase closed, nothing newly in scope (no added phase, docs-only still holds): the edit is theirs, so no re-review.
   const severities = incorporates.map(id => [id, decisionSeverity(state, id)] as const);

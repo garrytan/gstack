@@ -105,7 +105,8 @@ export interface PregateFile {
   tool_sha?: string;
 }
 export interface ShipReceipt {
-  schema_version: 1; head: string; base: string; pr?: number; version?: string; gated_tree?: string;
+  /** 1 says a review happened; 2 says none did, and carries `review: NOT_REVIEWED` and no review field (lib/not-reviewed.ts). */
+  schema_version: 1 | 2; review?: string; /** How to undo the change, when its author said. */ undo?: string; head: string; base: string; pr?: number; version?: string; gated_tree?: string;
   gate?: Record<string, unknown>; ci?: Record<string, unknown>; spend_usd?: number | string; predecessor?: string;
   /** The run's calls from the call log (lib/ship-clock.ts callsSince: gstack-command calls plus keep-alives), so a 200-call run shows at the receipt; absent on older receipts. */
   calls?: number;
@@ -136,6 +137,8 @@ export interface ShipReceipt {
   gstack_version?: string;
   review_depth?: { depth: 'platform' | 'light' | 'standard' | 'full'; class: 'docs' | 'tests' | 'code' | 'gate'; runtime_lines: number; rules: string; base: string; registry: string | null; gate_scan: { tagged: number | null; head: string }; reasons: string[]; risk?: string[]; mode?: 'lean' | 'panel' | 'platform'; platform_review?: { id: string; head: string; reviewer: string }; declared?: string[]; detected?: string[] };
   tool_channel?: 'stable' | 'lab'; lab_name?: string; tool_sha?: string;
+  /** Every review in the branch's log when the receipt was written (reviewRecordIds); empty when none ran, absent on receipts written before it existed. */
+  reviews?: string[];
   /** The open blockers a Review-Finding trailer's fix closed because a later full round read it clean (clearByTrailer, #4597). */
   cleared_by_trailer?: Array<{ id: string; commit: string; review: string }>;
   /** The open blockers a fix with no Review-Finding trailer closed: it changed the finding's file after the finding was raised, and a later full round read it clean (clearByReview, GSKI-1 #4). */
@@ -283,7 +286,7 @@ export const ARTIFACT_SCHEMAS = {
   'ship-receipt': {
     type: 'object', required: ['schema_version', 'head', 'base'],
     properties: {
-      schema_version: { const: 1 }, pr: { type: 'integer' }, head: str, version: str, base: str, gated_tree: str,
+      schema_version: { enum: [1, 2] }, review: str, undo: str, pr: { type: 'integer' }, head: str, version: str, base: str, gated_tree: str,
       gate: { type: 'object' }, ci: { type: 'object' }, spend_usd: { type: ['number', 'string'] }, calls: { type: 'integer', minimum: 0 }, predecessor: str,
       ci_carried: { type: 'array', items: { type: 'object', required: ['lane', 'run', 'attempt', 'tree'], properties: { lane: str, run: { type: 'integer', minimum: 1 }, attempt: { type: 'integer', minimum: 1 }, tree: str,
         rerun: { type: 'integer', minimum: 1 }, attempts: { type: 'array', items: { type: 'integer', minimum: 1 } }, tree_source: { enum: ['job-log'] },
@@ -295,7 +298,7 @@ export const ARTIFACT_SCHEMAS = {
       approval: { type: 'object', description: 'approval classes: { source, status: checked|unavailable, classes: [{ class, scope, effects, citation: verified|unverified, approved_by, date, via, binding, evidence }], report_only }' },
       review_loop: { type: 'object', required: ['passes', 'blocking_found', 'deferred'], properties: { mode: { enum: ['strict', 'legacy-unique-proof'] }, proof: { type: 'object', required: ['run', 'head', 'tree', 'merge_base', 'since', 'pass', 'digest'], properties: { run: str, head: str, tree: str, merge_base: str, since: str, pass: str, digest: str } }, passes: { type: 'integer', minimum: 0 }, blocking_found: { type: 'integer', minimum: 0 }, deferred: { type: 'integer', minimum: 0 }, noted: { type: 'integer', minimum: 0 }, fixed: { type: 'integer', minimum: 0 }, scope: str, fix_checks: { type: 'integer', minimum: 0 }, rounds: { type: 'integer', minimum: 0 }, scoped: { type: 'integer', minimum: 0, description: 'passes that were scoped repeats (GST-2673): a round, not a full round' }, dispatches: { type: 'object', description: 'reviewer dispatches by role' }, est_input_tokens: { type: 'integer', minimum: 0 }, unrecorded: { type: 'integer', minimum: 0 }, ledgers_read: { type: 'integer', minimum: 0 }, unbound: { type: 'integer', minimum: 0, description: 'rows, ledger ids or fix trailers gstack-review-scope summary could not bind (GST-1168)' } } },
       carry: { type: 'object', required: ['from', 'reason', 'product_patch_id'], properties: { from: str, reason: str, product_patch_id: str, changed_paths: strList, merge_commits: { type: 'integer', minimum: 0 }, range_diff: str, covers: strList, reruns: strList, trees: strList, ancestry: { enum: ['linear', 'rewritten'] } } },
-      head_tree: str, product_patch_id: str, gstack_version: str,
+      head_tree: str, product_patch_id: str, gstack_version: str, reviews: strList,
       base_red: { type: 'object', required: ['cases', 'files', 'base', 'lane', 'expires_at'], properties: { cases: strList, files: strList, base: str, lane: str, expires_at: str } },
       flaky_exception: { type: 'array', items: { type: 'object', required: ['lane', 'runs', 'cases', 'grant', 'by'], properties: { lane: str, runs: strList, cases: strList, grant: str, by: str } } },
       review_depth: { type: 'object', required: ['depth', 'class', 'runtime_lines', 'rules', 'base', 'gate_scan'], properties: { depth: { enum: ['platform', 'light', 'standard', 'full'] }, mode: { enum: ['lean', 'panel', 'platform'] }, platform_review: { type: 'object', required: ['id', 'head', 'reviewer'], properties: { id: str, head: str, reviewer: str } }, class: { enum: ['docs', 'tests', 'code', 'gate'] }, runtime_lines: { type: 'integer', minimum: 0 }, rules: str, base: str, registry: nullableStr, gate_scan: { type: 'object', required: ['tagged', 'head'], properties: { tagged: { type: ['integer', 'null'], minimum: 0 }, head: str } }, reasons: strList, risk: { type: 'array', items: { enum: ['money', 'auth', 'secret', 'security', 'data', 'eval', 'policy'] } }, declared: { type: 'array', items: { enum: ['money', 'auth', 'secret', 'security', 'data', 'eval', 'policy'] } }, detected: { type: 'array', items: { enum: ['money', 'auth', 'secret', 'security', 'data', 'eval', 'policy'] } } } },
@@ -359,7 +362,7 @@ export function checkSchema(value: unknown, schema: Schema, at: string, out: Val
     return;
   }
   if (schema.enum && !schema.enum.includes(value)) {
-    out.push({ code: 'ARTIFACT_SCHEMA', path: where, message: `expected one of ${schema.enum.join('|')}, got ${JSON.stringify(value)}` });
+    out.push({ code: at.endsWith('schema_version') ? 'ARTIFACT_UNSUPPORTED_VERSION' : 'ARTIFACT_SCHEMA', path: where, message: `expected one of ${schema.enum.join('|')}, got ${JSON.stringify(value)}` });
     return;
   }
   if (schema.type && !typeOk(value, schema.type)) {

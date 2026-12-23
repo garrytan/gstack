@@ -7,13 +7,18 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { PARTS, PART_MAX, ROOM_DEFAULT, WHOLE, block, resolveParts } from '../lib/ship-parts';
+import { PARTS, PART_MAX, PROMPTS, ROOM_DEFAULT, WHOLE, block, resolveParts } from '../lib/ship-parts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-ship-parts');
 const run = (args: string[]) => spawnSync(BIN, args, { encoding: 'utf8', timeout: 30_000 });
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ship-parts-'));
 const parts = resolveParts(ROOT);
+/** A section up to its reviewer prompts, which gstack-review-dispatch reads and the parent never does. */
+const wholeBytes = (file: string) => {
+  const bytes = fs.readFileSync(path.join(ROOT, file)), at = bytes.indexOf(`\n${PROMPTS}\n`);
+  return at < 0 ? bytes : bytes.subarray(0, at + 1);
+};
 
 describe('the parts manifest', () => {
   // Value: protects=the parent gets every byte of review-army.md, adversarial.md, documentation.md and review/checklist.md exactly once, and Steps 8.1-8.2 whole, so moving the reads into phase programs loses nothing; fails_when=a heading split skips or repeats bytes, a section grows past what one return can carry, or a part is scheduled after the phase that first uses it;
@@ -23,7 +28,7 @@ describe('the parts manifest', () => {
       const own = parts.filter(p => p.file === f).sort((a, b) => a.start - b.start);
       expect(own[0]!.start).toBe(0);
       for (let i = 1; i < own.length; i++) expect(own[i]!.start).toBe(own[i - 1]!.end);
-      expect(Buffer.concat(own.map(p => Buffer.from(p.text))).equals(fs.readFileSync(path.join(ROOT, f)))).toBe(true);
+      expect(Buffer.concat(own.map(p => Buffer.from(p.text))).equals(wholeBytes(f))).toBe(true);
     }
     const plan = fs.readFileSync(path.join(ROOT, 'ship/sections/plan-completion.md'), 'utf8');
     expect(parts.find(p => p.id === 'plan-8.1-8.2')!.text).toBe(plan.slice(plan.indexOf('\n## Step 8.1: Plan Verification\n') + 1, plan.indexOf('\n## Prior Learnings\n') + 1));
@@ -83,13 +88,13 @@ describe('gstack-ship-parts next under loss and odd inputs (PR #3670 review)', (
   //   why_new=Step 11 findings on #3670 (outside voice 1-3, adversarial 5, QA); seam=none; no_claim=the host noticing that a return was lost
   test('a lost return is sent again with --resend, and a plain next promotes it to returned', () => {
     const dir = tmp();
-    const first = run(['next', '--run', dir, '--phase', '3', '--room', '6000']);
+    const first = run(['next', '--run', dir, '--phase', '3', '--room', '8000']);
     const ids = [...first.stdout.matchAll(/^PART: (\S+) /gm)].map(m => m[1]!);
     expect(ids.length).toBeGreaterThan(0);
-    const again = run(['next', '--run', dir, '--phase', '3', '--room', '6000', '--resend']);
+    const again = run(['next', '--run', dir, '--phase', '3', '--room', '8000', '--resend']);
     expect(again.status, again.stderr).toBe(0);
     expect([...again.stdout.matchAll(/^PART: (\S+) /gm)].map(m => m[1]!)).toEqual(ids);
-    const later = run(['next', '--run', dir, '--phase', '3', '--room', '6000']);
+    const later = run(['next', '--run', dir, '--phase', '3', '--room', '8000']);
     expect([...later.stdout.matchAll(/^PART: (\S+) /gm)].map(m => m[1]!).filter(id => ids.includes(id))).toEqual([]);
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'parts', 'state.json'), 'utf8')).returned).toEqual(expect.arrayContaining(ids));
   });

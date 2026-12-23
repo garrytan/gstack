@@ -218,9 +218,11 @@ stratified seeded/unseeded duration packing) to saturate all 4 vCPUs while
 staying inside the 20-job public concurrency cap at zero per-PR runner spend.
 When burst PR concurrency saturated that 20-job GitHub cap, only the heavy Linux
 `free-suite` shards returned to `ubicloud-standard-8` at 10 shards and k = 4
-for trusted same-repository pull requests and `main` pushes; lightweight jobs
+for trusted same-repository pull requests and `main` pushes. The lightweight jobs
 (`reuse`, `docs-scope`, `docs-lane`, `free-plan`, `typecheck`, `quick-bun-default`,
-`free-tests`) stay on `ubuntu-24.04`, and `free-plan` resolves the runner
+`free-tests`) and the other Ubuntu checks on a pull request followed onto small
+Ubicloud runners under the same condition (`test/pr-check-runners.test.ts`), so
+they no longer wait for GitHub's shared machines. `free-plan` resolves the runner
 before `actions/checkout` (backed by a matching guard in `free-suite`'s
 `runs-on` expression) to force unmodified untrusted or fork pull requests
 (where `head.repo.full_name != github.repository`, empty/deleted fork, or
@@ -1941,8 +1943,8 @@ the task's project: `hike-booking-*`, `notes-api-*`, `receipts-*`);
 `test/skill-e2e-deploy.test.ts`
 runs the /benchmark case in `skill-e2e-benchmark-*`, a root that carries a listed
 word; `test/skill-e2e-test-value.test.ts` creates `skill-e2e-<id>-*` roots as the
-candidate's working directory, and two of its ids (`review-test-value`,
-`test-audit-report-only`) carry the word `test`; and `test/skill-e2e-health.test.ts`
+candidate's working directory, and one of its ids
+(`test-audit-report-only`) carries the word `test`; and `test/skill-e2e-health.test.ts`
 creates `gstack-health-eval-*`. That list comes from a scan of the `mkdtemp`
 prefixes in the e2e tests, not from a proof that no other root carries a listed
 word. The audit matched whole

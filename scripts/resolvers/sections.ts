@@ -171,7 +171,7 @@ export const SECTION_INDEX: ResolverFn = (ctx: TemplateContext, args?: string[])
     if (s.runner_only || ctx.modules?.excluded.has(`section:${skill}/${s.id}`)) continue;
     const reference = skill === 'qa' || skill === 'qa-only' ? sectionPath(ctx, skill, s.id) : `\`sections/${s.file}\``;
     if (skill === 'review' && s.id === 'review-army') {
-      lines.push(`| Select surfaces and read QA methods | Inline in [Step 4](#step-4-critical-pass-core-review); setup and probes run in Step 4.7 |`);
+      lines.push(`| Select surfaces and read QA methods | Inline in [Step 4](#step-4-cross-cutting-review); setup and probes run in Step 4.7 |`);
     }
     lines.push(`| ${s.trigger} | ${reference} |`);
     if (skill === 'ship' && s.id === 'review-army') {

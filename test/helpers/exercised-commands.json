@@ -1246,13 +1246,6 @@
       "costUsd": 0,
       "costRuns": 91
     },
-    "review-coverage-audit": {
-      "observations": 178,
-      "withCommands": 167,
-      "commands": [],
-      "costUsd": 0.4079,
-      "costRuns": 105
-    },
     "review-dashboard-via": {
       "observations": 168,
       "withCommands": 168,
@@ -1305,13 +1298,6 @@
         "bin/gstack-review-log"
       ],
       "costUsd": 0,
-      "costRuns": 105
-    },
-    "review-test-value": {
-      "observations": 169,
-      "withCommands": 169,
-      "commands": [],
-      "costUsd": 0.6768,
       "costRuns": 105
     },
     "safety-codex-consult-embed": {

@@ -1,7 +1,6 @@
 /**
- * Tests that gstack-review-plan schedules the targeted reader when every changed path
- * carries a verified edit:<path> ruling even with --fixed-blocking, and never emits a
- * contradictory SKIP: targeted-only read on a claim-bearing docs edit.
+ * Tests that gstack-review-plan is done when every changed path carries a verified
+ * edit:<path> ruling even with --fixed-blocking, and that an open blocker still stops it.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -63,11 +62,11 @@ const patchAt = (repo: FixtureRepo, rev: string) => {
 const next = (stdout: string) => stdout.split('\n').find(l => l.startsWith('NEXT: ')) ?? '';
 const dispatches = (stdout: string) => stdout.split('\n').filter(l => l.startsWith('DISPATCH: '));
 
-describe('gstack-review-plan schedules targeted when all changed paths are ruled even with --fixed-blocking', () => {
+describe('gstack-review-plan is done when all changed paths are ruled even with --fixed-blocking', () => {
   // Value: protects=when every changed path carries a verified edit:<path> ruling, --fixed-blocking does not override ruledAll
-  //   into PR_ROUND_CAP stop or skip the targeted reader on a targeted-class edit; negative controls keep --blocking-open
+  //   into a PR_ROUND_CAP stop; negative controls keep --blocking-open
   //   and unruled edits stopping; seam=bin/gstack-review-plan history.fixedBlocking and lib/review-targeted-delta.ts ruledCarries
-  test('ruled money edit with --fixed-blocking plans NEXT: targeted instead of stopping at PR_ROUND_CAP; --blocking-open still stops', () => {
+  test('ruled money edit with --fixed-blocking plans NEXT: done instead of stopping at PR_ROUND_CAP; --blocking-open still stops', () => {
     const { repo, passHead, head } = shipped({ 'src/billing.ts': MONEY_CODE.replace('25', '40') });
     const ran = patchAt(repo, passHead);
     expect(rule(repo, 'src/billing.ts', head).status).toBe(0);
@@ -77,21 +76,21 @@ describe('gstack-review-plan schedules targeted when all changed paths are ruled
     ]) {
       const p = run(repo, 'gstack-review-plan', args);
       expect(p.status, p.stderr).toBe(0);
-      expect(next(p.stdout)).toStartWith('NEXT: targeted (the loop is done and every edit since --range-base is ruled a note');
-      expect(dispatches(p.stdout)).toEqual(['DISPATCH: targeted targeted effort=full classes=money']);
+      expect(next(p.stdout)).toStartWith('NEXT: done (every edit since --range-base is ruled a note');
+      expect(dispatches(p.stdout)).toEqual([]);
     }
     const open = run(repo, 'gstack-review-plan', ['--base', 'main', '--pass', '2', '--last', 'full', '--fixed-blocking', '--blocking-open', '--adversarial-ran', '--range-base', passHead, '--targeted-ran', ran]);
     expect(next(open.stdout)).toStartWith('NEXT: stop (');
   });
 
-  test('ruled docs-claim edit never emits a contradictory SKIP: targeted-only read alongside NEXT: targeted', () => {
+  test('ruled docs-claim edit plans done with no reader', () => {
     const { repo, passHead, head } = shipped({ 'docs/billing.md': '# Billing\n\ncharge() now caps spend at 30 USD per run.\n' });
     const ran = patchAt(repo, passHead);
     expect(rule(repo, 'docs/billing.md', head).status).toBe(0);
     const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
     expect(p.status, p.stderr).toBe(0);
-    expect(next(p.stdout)).toStartWith('NEXT: targeted (');
-    expect(p.stdout).not.toContain('SKIP: targeted-only read');
+    expect(next(p.stdout)).toStartWith('NEXT: done (');
+    expect(dispatches(p.stdout)).toEqual([]);
     expect(ruledCarries(repo.work, passHead, head, 'main')).toBe(false);
   });
 
@@ -124,7 +123,6 @@ describe('gstack-review-plan schedules targeted when all changed paths are ruled
     const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
     expect(p.status, p.stderr).toBe(0);
     expect(next(p.stdout)).toStartWith('NEXT: done (');
-    expect(p.stdout).toContain('SKIP: targeted-only read');
     const excluded = new Set(['docs/evals/notes.md']);
     const savedEnv = { ...process.env };
     try {

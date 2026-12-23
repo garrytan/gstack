@@ -48,13 +48,15 @@ import { capyRelayLine } from '../lib/captain-brief';
 import { exportPublic } from '../lib/autoplan-public';
 import { migrateRun } from '../lib/autoplan-migrate';
 import { reviseRun, ruleUnreviewed } from '../lib/autoplan-revise';
-import { crossfireFamilyConflict, extractOriginalGoal, formatCrossfirePlanLine, isOffline, normalizeSeatId, parseAmbitionLevel, parseCrossfireMode, planCrossfire } from '../lib/autoplan-crossfire';
+import { crossfireFamilyConflict, extractOriginalGoal, isOffline, normalizeSeatId, parseAmbitionLevel, parseCrossfireMode, planCrossfire } from '../lib/autoplan-crossfire';
+import { formatClassifyPayload, formatPriorArtLine } from '../lib/autoplan-prior-art';
+import { preparePriorArtCommand, researchNeed, runPriorArtCommand } from '../lib/autoplan-prior-art-cli';
 import { readScopeMarker } from '../lib/autoplan-scope';
 import { outsideConsent } from '../lib/outside-consent';
 import { captureDraft, FIX_LINES, KINDS } from '../lib/autoplan-draft';
 import { asksForReviewers, previewLine } from '../lib/autoplan-direct';
 import { pendingAmendments, seatState, seatsOf, type RunState, type Voice } from '../lib/autoplan-state';
-import { FILES, RunError, currentPhase, defaultSessionKind, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
+import { FILES, RunError, currentPhase, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
 import { scaffold, wrapBare } from '../lib/autoplan-plan-text';
 import { detectScope, driverFile, extractHeading, type Phase } from '../lib/autoplan-prompts';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
@@ -204,10 +206,7 @@ function unknownFlag(cmd: string, args: string[]): string | undefined {
   return undefined;
 }
 
-function flag(args: string[], name: string): string | undefined {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-}
+const flag = (args: string[], name: string): string | undefined => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 function usage(message: string): number {
   process.stderr.write(`gstack-autoplan: ${message}\n${HELP}\n`);
   return EXIT.usage;
@@ -324,6 +323,8 @@ function parseCrossfireArgs(rest: string[]): { ambition?: ReturnType<typeof pars
 function doClassify(rest: string[], json: boolean): number {
   const planFile = flag(rest, '--plan');
   if (!planFile) return usage('classify needs --plan <file>');
+  const kind = KINDS.find(k => k === flag(rest, '--kind'));
+  if (rest.includes('--kind') && !kind) return usage(`classify: --kind takes fix or feature (got ${JSON.stringify(flag(rest, '--kind') ?? '')})`);
   const cfArgs = parseCrossfireArgs(rest);
   if (cfArgs.error) throw new RunError('CROSSFIRE_FLAG_INVALID', cfArgs.error, EXIT.usage);
   const abs = path.resolve(planFile);
@@ -343,11 +344,7 @@ function doClassify(rest: string[], json: boolean): number {
   const consent = outsideEnabled && mode !== 'off' && mode !== '1' ? outsideConsent({ userInvoked: false }) : undefined;
   const consentDeniedReason = consent && !consent.allowed ? (offline ? 'offline' : 'consent_missing') : undefined;
   const ceoOnly = rest.includes('--ceo-only');
-  if (!asksForReviewers({ full: rest.includes('--full'), ceoOnly, crossfire: mode })) {
-    const line = previewLine(planText, abs);
-    emit(json, [line], { direct: true, line });
-    return EXIT.ok;
-  }
+  const direct = !asksForReviewers({ full: rest.includes('--full'), ceoOnly, crossfire: mode });
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-classify-'));
   let diffText: string | undefined, changedFiles: string[] | undefined, scopeDetected: ReturnType<typeof detectScope>;
   try {
@@ -364,14 +361,15 @@ function doClassify(rest: string[], json: boolean): number {
     try { scopeDetected = detectScope(tmpPlan, process.cwd(), { ...(rest.includes('--docs-only') ? { docsOnly: true } : {}) }, abs); }
     catch (err: unknown) { throw new RunError('PLAN_SECTIONS_INVALID', err instanceof Error ? err.message : String(err), EXIT.refused); }
   } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
+  const research = { planText, scope: scopeDetected, kind, diffText, changedFiles, ambition: cfArgs.ambition };
+  if (direct) { const line = previewLine(planText, abs), priorArt = researchNeed(research), priorArtLine = formatPriorArtLine(priorArt); emit(json, [line, priorArtLine], { direct: true, line, prior_art: priorArt, prior_art_line: priorArtLine }); return EXIT.ok; }
   const cfExplicit = cfArgs.crossfireExplicit || marker?.crossfire !== undefined;
   let plan = planCrossfire({ planText, goalText: extractOriginalGoal(planText), diffText, changedFiles, mode, ambitionFlag: cfArgs.ambition, ambitionMarker: marker?.ambition, outsideEnabled, offline, consentDeniedReason, docsOnly: Boolean(scopeDetected.docs_only && ceoOnly) });
   if (!cfExplicit && plan.mode === 'auto' && !plan.disabled_reason && plan.planned_seats < 2 && outsideEnabled && !offline && !consentDeniedReason) {
     plan = { ...plan, planned_seats: 2, seats: ['native', 'outside'] };
     delete plan.disabled_reason;
   }
-  const line = formatCrossfirePlanLine(plan);
-  emit(json, [line], { crossfire: plan, line });
+  const cls = formatClassifyPayload(plan, researchNeed({ ...research, crossfire: plan })); emit(json, cls.lines, cls.payload);
   return EXIT.ok;
 }
 
@@ -403,7 +401,7 @@ function doNext(out: string, rest: string[], price?: NextOptions['price']): Repo
   moment = fresh ? 'init' : r.attempts.some(a => a.new) || r.lines.some(l => l.startsWith('PHASE_DEFERRED: ')) ? 'transition' : undefined;
   const status = r.state.status;
   return { head: [...initLines, ...r.lines], tail: [...(status === 'running' ? [`NEXT: gstack-autoplan next --out ${out}`] : []), resultLineFor(status, out)], gate: status === 'gate_pending',
-    payload: { run: r.state.run, status, phase: r.phase ?? null, attempts: r.attempts, gate_rev: r.state.gate_rev ?? null, ...(r.state.crossfire ? { crossfire: r.state.crossfire } : {}), out } };
+    payload: { run: r.state.run, status, phase: r.phase ?? null, attempts: r.attempts, gate_rev: r.state.gate_rev ?? null, ...(r.state.crossfire ? { crossfire: r.state.crossfire } : {}), ...(r.state.prior_art ? { prior_art: r.state.prior_art } : {}), out } };
 }
 
 /** The gate pointer, its cost so far and the price of `rec` (lib/autoplan-gate-cost.ts), plus the owner-facing render to relay under Capy (lib/captain-brief.ts) unless the gate would reopen review first. */
@@ -662,6 +660,7 @@ async function main(argv: string[]): Promise<number> {
   const json = rest.includes('--json');
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
   if (cmd === 'contract') { process.stdout.write(COORDINATOR_CONTRACT + '\n'); return EXIT.ok; }
+  if (cmd === 'prior-art') try { const p = preparePriorArtCommand(rawRest); const pj = Boolean(p.json); return p.mutates && p.outDir ? await publish(p.outDir, pj, mutating(p.outDir, pj, () => runPriorArtCommand(rawRest, pj), 15_000)) : runPriorArtCommand(rawRest, pj); } catch (e: any) { if (e instanceof RunError) { process.stderr.write(resultLine('gstack-autoplan prior-art', e.code, e.detail) + '\n'); return e.exit; } throw e; }
   const badFlag = unknownFlag(cmd, rest);
   if (badFlag) {
     if (/^--(crossfire|ambition)/.test(badFlag)) { process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, 'CROSSFIRE_FLAG_INVALID', `unknown flag ${badFlag} for ${cmd}`) + '\n'); return EXIT.usage; }

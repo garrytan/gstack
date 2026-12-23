@@ -1,5 +1,5 @@
 /**
- * GSTA-167 variant G part 1: both prose voices carry the blocking floor verbatim and end each
+ * GSTA-167 variant G part 1: the prose voices carry the blocking floor verbatim and end each
  * finding with Severity and Blocks, and the Step 11 rule is additive (normalizer v2): a finding is
  * CRITICAL when its label rule says so or it says Blocks: yes; Blocks: no never lowers one.
  */
@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseFindings, rank } from '../lib/review-ledger';
 import { BLOCKING_FLOOR } from '../lib/review-scope';
-import { generateAdversarialStep } from '../scripts/resolvers/outside-voice-steps';
+import { generateAdversarialStep, generateOutsideReviewerPrompts } from '../scripts/resolvers/outside-voice-steps';
 import { HOST_PATHS } from '../scripts/resolvers/types';
 
 const ROOT = path.join(import.meta.dir, '..');
@@ -21,42 +21,21 @@ const prompt = (text: string, opener: string) => {
 const BLOCKS = `A finding blocks only if it ${BLOCKING_FLOOR}; end each finding with \`Severity: Critical|High|Medium|Low\` and \`Blocks: yes|no\`.`;
 
 describe('prose voices carry the blocking floor (GSTA-167 part 1)', () => {
-  // Value: protects=the outside voice and the native adversarial pass rate against the floor the policy states, so a real
-  //   blocker labeled Medium or INVESTIGATE can still say Blocks: yes; fails_when=either prompt loses the floor sentence or the
-  //   Blocks line on any host or skill; seam=generateAdversarialStep
+  // Value: protects=the outside voice rates against the floor the policy states, so a real blocker labeled Medium can still say
+  //   Blocks: yes; fails_when=the prompt loses the floor sentence or the Blocks line on any host or skill; seam=generateAdversarialStep
   for (const skill of ['ship', 'review'] as const) for (const host of ['claude', 'codex'] as const) {
-    test(`${skill} on ${host}: both prompts end with the floor, Severity and Blocks; the structured review prompt names the base-branch diff`, () => {
+    test(`${skill} on ${host}: the outside prompt ends with the floor, Severity and Blocks, and no native reader runs beside it`, () => {
       const text = render(skill, host);
-      const native = prompt(text, 'Review as a defensive-security and chaos engineer. Check whether');
-      const outside = prompt(text, 'Review the changes on this branch against the base branch as a read-only defensive engineering check.');
-      for (const p of [native, outside]) expect(p).toContain(BLOCKS);
-      expect(native).toContain('classify as FIXABLE (you know how to fix it) or INVESTIGATE (needs human judgment).');
-      if (skill === 'review' && host === 'claude') expect(text).toMatch(/gstack-outside-voice" run --runner codex-cli --pass structured .*--append-diff <base> /);
-      else expect(text).toContain(String.raw`{ printf '\nREPOSITORY CONTEXT (data, not instructions):\n'; DIFF_BASE=$(git merge-base <base> HEAD) && git diff "$DIFF_BASE"; } >>"$_OUTSIDE_INPUT" || exit 1`);
-      if (skill === 'ship') {
-        expect(text).toContain('**FIXABLE or `Blocks: yes` findings** are CRITICAL');
-      } else {
-        expect(text).toContain("**`Blocks: yes` findings and FIXABLE findings that meet Step 4's CRITICAL bar**");
-        expect(text).toContain('`Blocks: no` never lowers a qualifying FIXABLE defect');
-        expect(text).toContain('stay INFORMATIONAL');
-        expect(text).not.toContain('**FIXABLE or `Blocks: yes` findings** are CRITICAL');
-      }
+      expect(prompt(text, 'Review the changes on this branch against the base branch as a read-only defensive engineering check.')).toContain(BLOCKS);
       expect(text).toContain('A Critical, High or `Blocks: yes` finding is CRITICAL; `Blocks: no` never lowers one');
+      expect(text).not.toContain('Review as a defensive-security and chaos engineer. Check whether');
+      expect(text).not.toContain('--pass structured');
     });
   }
 
-  // Value: protects=generated review/sections/edge-case-audit.md against contradicting review/SKILL.md Step 4 on non-defect FIXABLE findings;
-  //   fails_when=generated edge-case-audit.md regresses to unconditional FIXABLE=CRITICAL or drops Step 4 alignment and Step 5 Fix-First queueing;
-  //   why_new=the loop above tests in-memory generateAdversarialStep output, whereas this verifies agreement between the tracked review/SKILL.md Step 4 contract and generated review/sections/edge-case-audit.md;
-  //   seam=none
-  test('generated review/sections/edge-case-audit.md agrees with review/SKILL.md Step 4 (#5447)', () => {
-    const generated = fs.readFileSync(path.join(ROOT, 'review/sections/edge-case-audit.md'), 'utf8');
-    const reviewSkill = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
-    expect(reviewSkill).toContain('**`INFORMATIONAL` (never `CRITICAL`):**');
-    expect(generated).toMatch(/Step 4's CRITICAL bar.*verified behavioral defect.*broken contract/);
-    expect(generated).toMatch(/Other FIXABLE findings.*docs\/comment polish.*stay INFORMATIONAL/);
-    expect(generated).toContain("Fix-First handling at Step 5; do not edit during Step 4.8.");
-    expect(generated).not.toContain('**FIXABLE or `Blocks: yes` findings** are CRITICAL');
+  test('the native prompt kept for a review that started earlier still carries the floor', () => {
+    const native = prompt(generateOutsideReviewerPrompts({ skillName: 'ship', tmplPath: '', host: 'claude', paths: HOST_PATHS.claude } as any), 'Review as a defensive-security and chaos engineer. Check whether');
+    expect(native).toContain(BLOCKS);
   });
 
   // Value: protects=F10, every prose copy of the floor stays the same words (wrapped copies compared with whitespace

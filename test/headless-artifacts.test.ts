@@ -209,7 +209,7 @@ describe('schema', () => {
       expect(r.code).toBe(EXIT.ok);
       const schema = JSON.parse(r.out);
       expect(schema.$schema).toContain('json-schema.org');
-      expect(schema.properties.schema_version.const).toBe(SCHEMA_VERSIONS[name]);
+      expect(schema.properties.schema_version).toEqual(name === 'ship-receipt' ? { enum: [1, 2] } : { const: SCHEMA_VERSIONS[name] });
       expect(schema.required).toContain('schema_version');
       expect(jsonSchema(name).title).toBe(`gstack ${name} v${SCHEMA_VERSIONS[name]}`);
     }
@@ -235,7 +235,7 @@ describe('schema', () => {
     const receipt = path.join(tmp, 'receipt.json');
     fs.writeFileSync(receipt, JSON.stringify({ schema_version: 1, head: 'h', base: 'main', pr: 3113, session_kind: 'unattended', artifacts_consumed: '6/10' }));
     expect(validateFile(receipt, 'ship-receipt')).toEqual([]);
-    fs.writeFileSync(receipt, JSON.stringify({ schema_version: 2, head: 'h', base: 'main' }));
+    fs.writeFileSync(receipt, JSON.stringify({ schema_version: 3, head: 'h', base: 'main' }));
     expect(validateFile(receipt, 'ship-receipt').map(e => e.code)).toEqual(['ARTIFACT_UNSUPPORTED_VERSION']);
   });
 });

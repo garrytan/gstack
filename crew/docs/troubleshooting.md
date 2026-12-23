@@ -2821,7 +2821,8 @@ origin cannot be reached, from its local stable ref and release tags.
 ended with `PUSH: failed reason=PUSH_REFUSED`: an unattended session (`GSTACK_SESSION_KIND=unattended`), a usage error, HEAD on another
 branch than Step 1 saved, the unanswered one-time pre-push offer, open gate
 findings on a ready PR, sealed output, the early secrets scan, the pre-push
-guards, or a never-pushed branch name that is not plain words. Nothing was
+guards, a secret in the branch name, or an invalid
+`.gstack/plain-titles.json`. Nothing was
 pushed. [The push line](../../docs/unattended.md#push-line).
 
 **Fix.** Follow the `STOP:` line printed just above it, then rerun
@@ -5628,6 +5629,13 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 
 **Meaning.** A rerun of `run` found a run record whose VM the Ubicloud API could not check (an answer other than 200 or 404), so it refused to start a second VM that would leave the first one billing. Nothing was created. **Fix.** Rerun once the API answers.
 
+<a id="review-records-missing"></a>
+### `REVIEW_RECORDS_MISSING`
+
+**Meaning.** Each machine keeps its own review log, and an empty log does not mean nothing was found. A receipt lists the reviews behind it. `gstack-ship-receipt write` refuses when a review the pull request's receipt lists isn't in this machine's log, or when no finished review is on record for a change that needs one. `gstack-ship-receipt verify`, `gstack-ship-queue ready`, `verify --pin` and `land` refuse such a receipt with the same explanation, and one from a version that didn't list its reviews. A docs-only change that needs no reviewer, or one the hosting service reviewed, needs none on record.
+
+**Fix.** Run `/gstack-ship` again on the machine where the reviews ran, or review the change again on this one. One complete, clean review of the exact commit here replaces the pull request's receipt, so the change isn't stuck when the first machine is gone; a review by one reader, of part of the change, or unfinished doesn't. For a change nobody reviewed because undoing it puts everything back, run `gstack-ship-receipt write` with `--not-reviewed "<how to undo it>"`: the receipt, `ready`, `verify` and `land` then say `NOT REVIEWED: can be undone`. That is refused once a review of the branch has started.
+
 <a id="receipt-review-incomplete"></a>
 ### `RECEIPT_REVIEW_INCOMPLETE`
 
@@ -5642,6 +5650,11 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 ### `CROSSFIRE_COVERAGE_DEGRADED`
 
 **Meaning.** Fewer distinct model families completed the Adaptive Crossfire panel than planned (for example an unavailable or failed seat, offline mode, disabled outside reviews, or a 2-family roster on a 3-seat high-risk change). Consensus never marks findings `confirmed` with fewer than two distinct families, and high-risk changes surface an explicit approval-gate acknowledgment item. **Fix.** Inspect `CROSSFIRE_COVERAGE:`, configure another distinct model family or rerun the missing seat, or explicitly acknowledge the reduced coverage at the approval gate.
+
+<a id="prior-art-check-failed"></a>
+### `PRIOR_ART_CHECK_FAILED`
+
+**Meaning.** `gstack-autoplan next` or `revise` refused a plan that needs deep research, before writing anything, because of invalid rows inside `## Prior art & build-vs-reuse` (for example a search snippet or failed fetch claimed `verified_live`, an unmerged/draft PR cited as a spec, a wrong-branch or missing `default_branch` license check, an invalid `Origin`, missing `Unchanged (justified)`, or headline/table count mismatch). **Fix.** Update the flagged rows inside `## Prior art & build-vs-reuse` (placed inside `## Implementation plan`), run `gstack-autoplan prior-art check --plan <file>` until `status=ok`, and rerun `gstack-autoplan next` or `revise`.
 
 <a id="autoplan-internal"></a>
 ### `AUTOPLAN_INTERNAL`

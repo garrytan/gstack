@@ -92,6 +92,10 @@ export interface RunState extends RunManifest {
   shadow?: import('./autoplan-shadow').ShadowSwitch;
   /** Adaptive Crossfire policy and seat roster (lib/autoplan-crossfire.ts); absent on legacy runs written before Adaptive Crossfire. */
   crossfire?: import('./autoplan-crossfire').CrossfirePlan;
+  /** Prior-art grounding tier and ceilings (lib/autoplan-prior-art.ts); runs before CEO/Design/DX/Eng on substantive features regardless of UI/DX scope. */
+  prior_art?: import('./autoplan-prior-art').PriorArtPlan;
+  prior_art_runtime?: import('./autoplan-prior-art').PriorArtBudgetSummary;
+  prior_art_check?: import('./autoplan-prior-art').PriorArtCheckSummary;
   /** Per-seat bound model ids across phases (seat-0=native, seat-1=outside, seat-2). */
   seat_models?: Partial<Record<Voice, string>>;
 }

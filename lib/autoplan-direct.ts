@@ -17,6 +17,8 @@ import * as path from 'node:path';
 import { RESULT_FORMAT_HEADER } from './autoplan-reconcile';
 import { captureDraft, draftBlock } from './autoplan-draft';
 import { BOUNDARY, type Phase } from './autoplan-prompts';
+import { researchGaps } from './autoplan-prior-art';
+import { inspectPlanPriorArt } from './autoplan-prior-art-cli';
 import { reviewHash, wrapBare } from './autoplan-plan-text';
 import { sectionHeadings } from '../bin/gstack-autoplan-snapshot';
 import { RunError, voiceRows, type PhaseState, type RunState } from './autoplan-state';
@@ -51,6 +53,13 @@ export function readDisclosures(plan: string, where: string): GateDisclosures {
   if (missing.length) throw new RunError('PLAN_DISCLOSURES_MISSING', `${where} has nothing under: ${missing.join('; ')}. The owner's approval step always shows them`, 3);
   readHarms(plan, where);
   return Object.fromEntries(found.map(d => [d.key, d.body])) as unknown as GateDisclosures;
+}
+
+/** The owner's "What's still uncertain", plus every gap in the plan's research: no reviewer reads that section on this run. */
+export function withResearchGaps(state: RunState, shown: GateDisclosures): GateDisclosures {
+  const check = state.prior_art?.required ? inspectPlanPriorArt(fs.readFileSync(state.active_plan, 'utf8'), state.prior_art) : undefined;
+  const gaps = researchGaps(state.prior_art, check, state.prior_art_runtime);
+  return gaps.length ? { ...shown, uncertain: `${shown.uncertain}\n\nGaps gstack found in the research behind this plan:\n${gaps.map(g => `- ${g}`).join('\n')}` } : shown;
 }
 
 /** The harms the plan names under "What can't be undone", as `<kind>: <what>`; a kind outside HARM_KINDS is refused, never guessed. */

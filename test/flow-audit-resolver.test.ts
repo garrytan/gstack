@@ -70,7 +70,6 @@ describe('FLOW_AUDIT shared resolver contract', () => {
     const renderedConsumers = [
       'plan-eng-review/sections/review-sections.md',
       'plan-eng-review/sections/checklist.md',
-      'review/sections/full-workflow.md',
       'test-audit/SKILL.md',
       'qm/sandbox/skills/gstack-plan/SKILL.md',
     ];

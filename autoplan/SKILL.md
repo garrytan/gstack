@@ -64,12 +64,12 @@ Turn a request, a design doc or a draft plan into one plan the owner can approve
 
 - **A bug fix:** run `~/.claude/skills/gstack/bin/gstack-autoplan next --kind fix`, say a bug fix needs no plan, and go fix it, starting with a failing test.
 - **A person asked for reviewers** (`--full`, `--ceo-only`, `--crossfire 1|2|3`, "have other models review it"): Read `~/.claude/skills/gstack/autoplan/DRIVER.md` and follow "When a person asks for reviewers". For one kind of review, use that skill: `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review` or `/plan-devex-review`.
-- **`SESSION_KIND: unattended`:** Read `~/.claude/skills/gstack/autoplan/DRIVER.md` and follow "The default run".
-- **Anything else:** the four steps below. Ask nothing on the way; put each choice in the plan with your pick. Stop early only when the request cannot be planned without a fact the owner alone has.
+- **`SESSION_KIND: unattended`:** Read that file and follow "The default run".
+- **Anything else:** the four steps below. Ask nothing on the way; put each choice in the plan with your pick. Stop early only for a fact the owner alone has.
 
 ## 1. Read
 
-Read the request, any plan file, CLAUDE.md or AGENTS.md, TODOS.md, recent git history and the code the plan touches. Check every claim about the code against the code. If a design doc exists, start from it:
+Read the request, any plan file, CLAUDE.md or AGENTS.md, TODOS.md, git history and the code the plan touches. Check every claim about the code against the code. For a new feature, integration or risky change, Read "Research first" in `~/.claude/skills/gstack/autoplan/DRIVER.md`. If a design doc exists, start from it:
 
 ```bash
 SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null || true)
@@ -137,7 +137,7 @@ GSTACK_SESSION_KIND=interactive ~/.claude/skills/gstack/bin/gstack-autoplan next
 echo "RUN=$RUN"
 ```
 
-It checks that the four sections are there and prints `REVIEW: none`, or, when the plan names a harm, one `ATTEMPT:`. For an `ATTEMPT:`, give `prompt=` to one subagent, on another model family when this host has one, and submit what it writes:
+It checks the four sections and prints `REVIEW: none`, or, when the plan names a harm, one `ATTEMPT:`. For an `ATTEMPT:`, give `prompt=` to one subagent, on another model family when this host has one, and submit what it writes:
 
 ```bash
 ~/.claude/skills/gstack/bin/gstack-autoplan submit --out "<RUN>" --phase harm --voice native --result "<RESULT_FILE>" --model "<READER_MODEL>"
@@ -149,7 +149,7 @@ If no reader can run, run `gstack-autoplan close --out "<RUN>" --phase harm --de
 ~/.claude/skills/gstack/bin/gstack-owner-brief render --captain --out "<RUN>"
 ```
 
-Send everything above its `---` line, word for word: the choices, the four sections, and whether anyone read the plan. **STOP** there and wait for the reply. Do not build, and do not answer for them. In plan mode, ExitPlanMode is the approval step: the plan file already holds the same sections, so add the brief's Review line to it first, then record the owner's answer below.
+Send everything above its `---` line, word for word: the choices, the four sections, and whether anyone read the plan. **STOP** there and wait for the reply. Do not build, and do not answer for them. In plan mode, ExitPlanMode is the approval step: the plan file already holds the same sections, so add the brief's Review line and any research gaps to it first, then record the owner's answer below.
 
 - **They approve or pick options:** `~/.claude/skills/gstack/bin/gstack-autoplan answer --out "<RUN>" --gate-rev <n> --reply "<picks>" --by human`, with their picks as the brief spells them (`rec`, `as-is`, or tokens like `d1a`). An `APPLY:` line is a change they accepted: edit the plan file, then run the printed `revise`.
 - **They want something different:** edit the plan file, run `gstack-autoplan revise --out "<RUN>" --plan "<ACTIVE_PLAN>"`, and show the new brief. No model reads the edit unless it adds a harm nobody read.

@@ -133,11 +133,9 @@ version first, details linked. `gstack-post` warns about listed words in a
 comment but never refuses one. A published release carries real notes, one
 plain line per change, never just a link to the CHANGELOG.
 
-## When a check refuses
+## When a check warns
 
-In a repository with `.gstack/plain-titles.json`, `gstack-post` refuses a body
-that breaks these rules (exit 4, `PLAIN_BODY:` lines, nothing posted), and so
-does the **Plain title** CI check for PRs opened on or after the policy's
-`body_since` date. Each line says what to change; see
-[troubleshooting](troubleshooting.md#plain-body-refused). Without the file,
-the same findings are warnings only.
+`gstack-post` prints a `PLAIN_BODY:` line for each rule a body breaks and still
+posts it. In a repository with `.gstack/plain-titles.json`, the **Plain title**
+CI check shows the same findings as warnings and passes. Each line says what to
+change; see [troubleshooting](troubleshooting.md#plain-body-refused).

@@ -41,6 +41,7 @@ import { receiptRuns } from '../lib/ship-receipt';
 import { landDirect, pinAcceptance } from '../lib/ship-queue-land-direct';
 import { runScriptSync } from '../lib/script-invocation';
 import { spawnSync } from '../lib/spawn-sync';
+import { seedListedReview, withRecordedReview } from './helpers/recorded-review-fixture';
 import { cleanup as cleanupRestamp } from './helpers/restamp-fixture';
 import {
   GREEN_GATE,
@@ -122,12 +123,12 @@ function makeFixture(branch: string, opts: { withPolicy?: boolean } = {}): Fixtu
     return (r.stdout ?? '').trim();
   };
   const runBin = (binPath: string, args: string[], runOpts: { env?: NodeJS.ProcessEnv } = {}) => {
-    const r = runScriptSync(binPath, args, {
+    const r = withRecordedReview({ env }, binPath, args, runOpts.env ?? {}, repo, () => runScriptSync(binPath, args, {
       cwd: repo,
       env: runOpts.env ?? env,
       encoding: 'utf8',
       timeout: 30_000,
-    });
+    }));
     return { code: r.status ?? -1, out: r.stdout ?? '', err: r.stderr ?? '' };
   };
   const commit = (file: string, body: string, msg: string): CommitInfo => {
@@ -1365,6 +1366,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       fx.repo.git('checkout', '-q', '--detach', 'origin/main');
 
       process.env.GSTACK_STATE_ROOT = fx.state;
+      seedListedReview(fx.repo.work, {});
       process.env.GSTACK_APPROVALS_MIRROR = '0';
       process.env.GSTACK_CAPY = '0';
       delete process.env.GSTACK_PROJECT_SLUG;
@@ -1675,6 +1677,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       delete holdEnv.GSTACK_PROJECT_SLUG;
       delete holdEnv.GSTACK_APPROVALS_DIR;
       process.env.GSTACK_STATE_ROOT = fx.state;
+      seedListedReview(fx.repo.work, {});
       process.env.GSTACK_APPROVALS_MIRROR = '0';
       process.env.GSTACK_CAPY = '0';
       delete process.env.GSTACK_PROJECT_SLUG;
@@ -1743,6 +1746,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
         delete directEnv.GSTACK_PROJECT_SLUG;
         delete directEnv.GSTACK_APPROVALS_DIR;
         process.env.GSTACK_STATE_ROOT = directFx.state;
+        seedListedReview(directFx.repo.work, {});
         const dCtx = (extraGh?: (args: string[]) => { ok: boolean; out: string; err: string } | null) => ({
           repoRoot: directFx.repo.work,
           base: 'main',
@@ -1783,6 +1787,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
         expect(directHoldRes.failure?.message).toContain('ship_hold');
       } finally {
         process.env.GSTACK_STATE_ROOT = fx.state;
+        seedListedReview(fx.repo.work, {});
         cleanupRestamp(directFx.repo);
       }
 
@@ -1809,6 +1814,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
         created_at: '2026-12-17T00:00:00Z', updated_at: '2026-12-17T00:00:00Z',
       } as any], { remote: 'origin' });
 
+      seedListedReview(fx.repo.work, {}, [waveBranch]);
       const wavePinRes = pinAcceptance(makeCtx(), { body: JSON.parse(makeCtx().gh(['pr', 'view', '21', '--json', 'body']).out).body, headRefName: waveBranch }, '21', bHead, []);
       expect(wavePinRes.failure?.code).toBe('QUEUE_NOT_READY');
       expect(wavePinRes.failure?.message).toContain('wave wtest2: #20');
@@ -1979,6 +1985,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       delete holdEnv.GSTACK_PROJECT_SLUG;
       delete holdEnv.GSTACK_APPROVALS_DIR;
       process.env.GSTACK_STATE_ROOT = fx.state;
+      seedListedReview(fx.repo.work, {});
       process.env.GSTACK_APPROVALS_MIRROR = '0';
       process.env.GSTACK_CAPY = '0';
       delete process.env.GSTACK_PROJECT_SLUG;
@@ -2105,6 +2112,7 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
         delete directEnv.GSTACK_PROJECT_SLUG;
         delete directEnv.GSTACK_APPROVALS_DIR;
         process.env.GSTACK_STATE_ROOT = directFx.state;
+        seedListedReview(directFx.repo.work, {});
         let directViewCalls = 0;
         let directMergeCalled = false;
         const directCtx = {

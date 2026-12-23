@@ -85,7 +85,7 @@ describe('gstack outside reviews use the same precedence', () => {
     const text = read('review/sections/edge-case-audit.md');
     expect(text).not.toContain('check-effort');
     const runs = text.split('\n').filter(line => /gstack-outside-voice" run --runner codex-cli\b/.test(line));
-    expect(runs.length).toBe(2);
+    expect(runs.length).toBe(1);
     for (const line of runs) {
       expect(line).toContain('--effort high ');
       expect(line).not.toContain('model_reasoning_effort');

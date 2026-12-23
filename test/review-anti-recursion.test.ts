@@ -21,7 +21,6 @@ import { TARGETED_RULES, targetedClasses, type TargetedInput } from '../lib/revi
 import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
 import { admitBroadAudit, broadCompletionBlockReason, DOCS_BROAD_AUDIT_CAP, DOCS_BROAD_FAILURE_CAP, DOCS_VERIFY_CAP, docsVerifyPrompt, parseDocsResultFile, protectedDocsEdits, withBroadLaunch, withoutPendingBroadPrepare, withVerifyLaunch, type BroadAuditState, type DocsResult } from '../lib/ship-docs-result';
 import { docsChangeSince, parseReviewTargeted, plainDocsSince, ruledEditsSince, targetedClassesSince } from '../lib/ship-receipt-depth';
-import { checkoutTree } from '../lib/review-brief';
 import { EXIT } from '../lib/headless-artifacts';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
@@ -1016,7 +1015,7 @@ describe('Part 2: Anti-recursion money/prose/carry classification with real corr
     expect(TARGETED_RULES).toMatch(/^[0-9a-f]{16}$/);
   });
 
-  // Value: protects=after a clean targeted (money) read on real billing code, ruled review-policy/SKILL prose follow-ups and
+  // Value: protects=after a clean targeted (money) read an older review left on real billing code, ruled review-policy/SKILL prose follow-ups and
   //   plain docs mentioning a review ledger carry the clean targeted record without false invalidation, while docs/billing.md,
   //   camelCase spendCapUsd, new Anthropic(), non-adjacent ledger claims, and runtime billing edits still refuse carry;
   //   seam=targetedClassesSince, docsChangeSince, ruledCarries, parseReviewTargeted
@@ -1030,19 +1029,8 @@ describe('Part 2: Anti-recursion money/prose/carry classification with real corr
       'src/billing.ts': 'export const spend_cap_usd = 25;\nexport function charge(n: number) { if (n > spend_cap_usd) throw new Error("cap"); return n; }\n',
     }, 'real billing change');
 
-    const out = path.join(repo.root, 'read');
-    const ledger = path.join(out, 'review-ledger.jsonl');
-    const mb = repo.git('merge-base', 'origin/main', 'HEAD');
-    const render = runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'targeted', '--classes', 'money', '--diff-base', mb, '--out', out]);
-    expect(render.status, render.err).toBe(0);
-    const briefFile = /file=(\S+)/.exec(render.out)![1]!;
-    expect(runBin(repo, 'gstack-review-dispatch', ['sent', '--ledger', ledger, '--role', 'targeted', '--sent', briefFile]).status).toBe(0);
-    fs.writeFileSync(path.join(out, 'targeted.out'), `REVIEWED_TREE: ${checkoutTree(repo.work)}\nNO FINDINGS\n`);
-    expect(runBin(repo, 'gstack-review-dispatch', ['collect', '--ledger', ledger, '--role', 'targeted', '--output', path.join(out, 'targeted.out'), '--merged', path.join(out, 'merged.jsonl')]).status).toBe(0);
-    fs.writeFileSync(path.join(out, 'judged.jsonl'), '');
-    expect(runBin(repo, 'gstack-review-dispatch', ['judge', '--ledger', ledger, '--merged', path.join(out, 'merged.jsonl'), '--judged', path.join(out, 'judged.jsonl')]).status).toBe(0);
     const targetedJson = path.join(repo.root, 'targeted.json');
-    expect(runBin(repo, 'gstack-review-dispatch', ['verify', '--ledger', ledger, '--targeted-out', targetedJson]).status).toBe(0);
+    fs.writeFileSync(targetedJson, JSON.stringify({ classes: ['money'], rules: TARGETED_RULES, brief_sha: 'a'.repeat(64), status: 'done', findings: 0, raised_by: 'targeted', head: readHead }) + '\n');
     const ran = JSON.parse(runBin(repo, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).out).targeted.targeted_patch_id as string;
 
     const plainDocHead = commit(repo, { 'docs/notes.md': '# Notes\n\nRecorded in the review ledger and branch round ledger.\n' }, 'plain review-ledger doc');

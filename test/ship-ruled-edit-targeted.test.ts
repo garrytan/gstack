@@ -80,25 +80,21 @@ describe('a Captain-ruled edit after the read-only final review (HARN-1)', () =>
     expect(p.stdout).toContain(`FIX_RANGE: runtime_lines=0 base=${passHead} ruled=1`);
     expect(next(p.stdout)).toStartWith('NEXT: done (every edit since --range-base is ruled a note (RULED_EDIT)');
     expect(dispatches(p.stdout)).toEqual([]);
-    expect(p.stdout).toContain(`SKIP: targeted-only read (every edit since --range-base is ruled a note and none carries a targeted class, so the record read at ${passHead.slice(0, 12)} carries`);
     const b = bind(repo, passHead, head);
     expect(b).toMatchObject({ ok: true, targeted: { classes: ['money'], read: passHead, ruled_edits: [{ path: 'src/util.ts', approval: expect.stringMatching(/^a-[0-9a-f]{12}$/), by: 'GStack Minder (GSTA-36)' }] } });
-    const unread = plan(repo, ['--range-base', passHead]);
-    expect(next(unread.stdout)).toStartWith('NEXT: targeted (');
-    expect(dispatches(unread.stdout)).toEqual(['DISPATCH: targeted targeted effort=full classes=money']);
   });
 
   // Value: protects=a ruled edit that changes money code gets exactly one targeted reader on HEAD (not a round, not a full review)
   //   and the old record never carries it; fails_when=the plan stops for a new full review, or the receipt binds the record read
   //   before the money edit; seam=bin/gstack-review-plan and parseReviewTargeted
-  test('a ruled edit in money code: one targeted reader on HEAD, and the earlier record does not carry', () => {
+  test('a ruled edit in money code: no targeted reader runs, and the earlier record does not carry', () => {
     const { repo, passHead, head } = shipped({ 'src/billing.ts': MONEY_CODE.replace('25', '30') });
     const ran = patchAt(repo, passHead);
     expect(rule(repo, 'src/billing.ts', head).status).toBe(0);
     const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
     expect(p.status, p.stderr).toBe(0);
-    expect(next(p.stdout)).toStartWith('NEXT: targeted (the loop is done and every edit since --range-base is ruled a note');
-    expect(dispatches(p.stdout)).toEqual(['DISPATCH: targeted targeted effort=full classes=money']);
+    expect(next(p.stdout)).toStartWith('NEXT: done (every edit since --range-base is ruled a note (RULED_EDIT)');
+    expect(dispatches(p.stdout)).toEqual([]);
     expect(bind(repo, passHead, head)).toMatchObject({ ok: false, message: expect.stringContaining('the product changed after the read') });
     expect(bind(repo, head, head).ok).toBe(true);
   });
@@ -119,14 +115,14 @@ describe('a Captain-ruled edit after the read-only final review (HARN-1)', () =>
   // Value: protects=a ruled docs edit that adds a money claim gets the fresh targeted read the plan asks for, and the receipt
   //   refuses the record read before it, so plan and receipt agree (GSTA-883 ruled note on #4862); fails_when=the plan dispatches
   //   the targeted reader while write binds the old record through the ruling; seam=ruledChangeSince and targetedDelta
-  test('a ruled docs edit that adds a money claim: the plan reads it fresh and the receipt refuses the old record', () => {
+  test('a ruled docs edit that adds a money claim: the receipt refuses the old record', () => {
     const { repo, passHead, head } = shipped({ 'docs/billing.md': '# Billing\n\ncharge() now caps spend at 30 USD per run.\n' });
     const ran = patchAt(repo, passHead);
     expect(rule(repo, 'docs/billing.md', head).status).toBe(0);
     const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
     expect(p.status, p.stderr).toBe(0);
-    expect(next(p.stdout)).toStartWith('NEXT: targeted (');
-    expect(dispatches(p.stdout)).toEqual(['DISPATCH: targeted targeted effort=full classes=money']);
+    expect(next(p.stdout)).toStartWith('NEXT: done (every edit since --range-base is ruled a note (RULED_EDIT)');
+    expect(dispatches(p.stdout)).toEqual([]);
     expect(bind(repo, passHead, head)).toMatchObject({ ok: false, message: expect.stringContaining('the product changed after the read') });
     expect(bind(repo, head, head).ok).toBe(true);
   });
@@ -175,7 +171,7 @@ describe('a ruled deletion or rename after the read-only final review (GST-4139)
     expect(ruledChangeSince(repo.work, passHead, head, 'main')?.map(n => n.finding)).toEqual(['edit:guide/notes.md']);
   });
 
-  test('a ruled deletion of money code names money: one targeted reader on HEAD, and the old record does not carry', () => {
+  test('a ruled deletion of money code names money, and the old record does not carry', () => {
     const { repo, passHead, head } = shipped({ 'src/legacy-billing.ts': null }, { 'src/legacy-billing.ts': LEGACY_BILLING });
     useRepo(repo);
     const ran = patchAt(repo, passHead);
@@ -183,20 +179,20 @@ describe('a ruled deletion or rename after the read-only final review (GST-4139)
     expect(targetedClassesSince(repo.work, passHead, head, 'main')).toEqual(['money']);
     const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
     expect(p.stdout).toContain(`FIX_RANGE: runtime_lines=0 base=${passHead} ruled=1`);
-    expect(next(p.stdout)).toStartWith('NEXT: targeted (the loop is done and every edit since --range-base is ruled a note');
-    expect(dispatches(p.stdout)).toEqual(['DISPATCH: targeted targeted effort=full classes=money']);
+    expect(next(p.stdout)).toStartWith('NEXT: done (every edit since --range-base is ruled a note (RULED_EDIT)');
+    expect(dispatches(p.stdout)).toEqual([]);
     expect(bind(repo, passHead, head)).toMatchObject({ ok: false, message: expect.stringContaining('the product changed after the read') });
     expect(bind(repo, head, head).ok).toBe(true);
   });
 
-  test('a ruled deletion of a docs claim is read fresh: the receipt refuses the old record', () => {
+  test('a ruled deletion of a docs claim: the receipt refuses the old record', () => {
     const { repo, passHead, head } = shipped({ 'guide/pricing.md': null }, { 'guide/pricing.md': '# Pricing\n\ncharge() caps spend at 25 USD per run.\n' });
     useRepo(repo);
     const ran = patchAt(repo, passHead);
     expect(rule(repo, 'guide/pricing.md', head).status).toBe(0);
     const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
-    expect(next(p.stdout)).toStartWith('NEXT: targeted (');
-    expect(dispatches(p.stdout)).toEqual(['DISPATCH: targeted targeted effort=full classes=money']);
+    expect(next(p.stdout)).toStartWith('NEXT: done (every edit since --range-base is ruled a note (RULED_EDIT)');
+    expect(dispatches(p.stdout)).toEqual([]);
     expect(bind(repo, passHead, head)).toMatchObject({ ok: false, message: expect.stringContaining('the product changed after the read') });
     expect(docsChangeSince(repo.work, passHead, head, 'main')?.verdict).toBe('claim');
     expect(ruledChangeSince(repo.work, passHead, head, 'main')).toBeNull();

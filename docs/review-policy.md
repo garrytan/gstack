@@ -8,6 +8,19 @@ instead of restating it. A one-line crew rule is enough:
 
 > Review convergence: gstack review policy (docs/review-policy.md), scope knob default.
 
+## Who reviews code
+
+Two readers, always both: the **Red Team** and the **outside voice** (a model from
+another family). `/review` and `/gstack-ship` start no checklist pass, specialist,
+batched, testing or targeted reader, native adversarial pass, structured gate or
+edge-case audit. After a fix, the Red Team alone reads the fix range and answers every
+open finding, whoever raised it; the outside voice runs again only if it never ran or
+published numbers changed.
+
+An open serious finding, a hold, and a missing Red Team or outside voice result still
+block. A missing result from a removed reader never does. Where a later section names one
+of those readers, it describes how older records are read, not a reader to start.
+
 ## The blocking floor
 
 A finding **hard-blocks** (even if rare) when it would fail a test, break
@@ -336,6 +349,11 @@ clean, a `Review-Finding` trailer, or the Captain's ruled note. Fix-checks
 and the grants that bought them are gone (GST-3562 part 4), and so is the
 `cleared_by_grant` closure; a receipt written before keeps the field.
 
+A later review of the same code never closes a finding by leaving it out or by
+listing it as a note: the code has to change first, or the owner has to rule on
+it. A full review of changed code that reads clean still closes an earlier
+finding, even when it doesn't mention it.
+
 A finding whose fix commit carries its `Review-Finding:` trailer closes once a later full
 round that finished and converged, bound to its committed tree and with that
 commit inside its range (a pass 1's `range_base: null` is the whole PR), left
@@ -382,8 +400,8 @@ rows, `claim`) was removed in GST-3562 part 4.
 | round 2 on a light diff whose below-floor fixes change no runtime lines | done: notes in the PR body |
 | a fix after the 2-round cap | stop: the lane's Captain rules it a note (one `gstack-approvals rule --finding edit:<path>` per changed path, deletions included, which finish then routes as `RULED_EDIT`: [ruled edits](ship-policy.md#ruled-edits)) or parks the branch |
 | a full pass that leaves a blocking finding open (fixed or not) | stop: name it for the owner |
-| a stop (any row above) on gate class before Step 11's voices ran | Step 11's voices (adversarial, outside, targeted), then ask again with `--adversarial-ran` |
-| done (any row above) on gate class before Step 11's voices ran | Step 11's voices (adversarial, outside, targeted), then ask again with `--adversarial-ran`, which plans done (HARN-92) |
+| a stop (any row above) on gate class before Step 11's outside voice ran | Step 11's outside voice, then ask again with `--adversarial-ran` |
+| done (any row above) on gate class before Step 11's outside voice ran | Step 11's outside voice, then ask again with `--adversarial-ran`, which plans done (HARN-92) |
 
 GST-3562 A retired the fix-check (`nextStep` plans none; its 3,932,160-case replay
 against main's table is `test/fixtures/review-pins/replays/GST-3562-A.json`), and
@@ -647,10 +665,10 @@ R81 is unchanged: a preregistration still runs full CI.
 
 | Depth | When | Pass 1 dispatches |
 |---|---|---|
-| **light**, runtime 0 | docs, tests, eval write-ups, [preregistrations](#preregistrations) with only their plain data, or only registered outputs | docs: the core checklist only (R81; forced specialists still run individually at `medium`). Tests: one **batched** reader on the Testing checklist, which leaves docs and registered outputs out of its diff (R51: tests get one reviewer), or each forced specialist individually at `medium`. Only registered outputs (zero-runtime code): over the whole diff at `medium` with no `reliability.md`, Red Team, or adversarial pass — on zero-risk diffs (`brief=light-reliability`), one batched reader on `testing-reliability.md` plus scope-selected checklists (no Security); when a targeted class hits with no forced specialist, one batched reader on Testing and Security plus scope-selected checklists (plus the targeted reader in panel mode); when any specialist is forced, each forced specialist runs individually instead of the batched reader (see [batched checklists](#batched-checklists)). The outside voice also reads a diff that publishes numbers (carrying `brief=light-reliability` on zero-risk code) |
-| **light**, runtime above 0 | code with no risk class, at any size (R51: size never raises the depth) | core, one **batched** specialist, the native adversarial pass (kept: backtest inconclusive, GSTA-147 D5) and the outside voice on numbers. On zero-risk light code (no risk class, no classifier errors, step depth `light`, no forced Security, no targeted classes), `DISPATCH:` lines carry `brief=light-reliability`: the batched specialist reads `testing-reliability.md` plus `reliability.md` (no Security and no Red Team prompt), and the native adversarial and outside-voice passes use the light reliability prompts. When Security is forced or a targeted class hits, light keeps Testing, Security, the Red Team prompt and the full defensive-security prompts |
-| **standard** | `--depth-floor standard`, or a light diff raised by a fixed blocker or a CRITICAL | one batched specialist at `medium` and the Red Team at 200 runtime lines (or on a CRITICAL or a raise); the batched reader leaves docs and registered outputs out of its diff; adversarial and outside voice read everything |
-| **full** | gate class, a [risk class](#risk-classes), or any classifier error | one batched specialist on the whole diff, the Red Team always, no hit-rate gating |
+| **light**, runtime 0 | docs, tests, eval write-ups, [preregistrations](#preregistrations) with only their plain data, or only registered outputs | docs: no reader, or the outside voice when they publish numbers. Tests and registered outputs: the Red Team and the outside voice |
+| **light**, runtime above 0 | code with no risk class, at any size (R51: size never raises the depth) | the Red Team and the outside voice |
+| **standard** | `--depth-floor standard`, or a light diff raised by a fixed blocker or a CRITICAL | the Red Team and the outside voice |
+| **full** | gate class, a [risk class](#risk-classes), or any classifier error | the Red Team and the outside voice, on docs too |
 
 <a id="risk-classes"></a>
 **Risk classes (R51).** `lib/review-risk.ts` reads a code diff's paths and its
@@ -1205,6 +1223,24 @@ accepts ships as a [ruled note](ship-policy.md#ruled-notes), never in prose unde
 `REVIEW_LOOP:`; the review-loop exception and finish's fix-check counting
 (`FIX_CHECK:`, `fix_checked=`, `REVIEW_LOOP_EXCEPTION:`) were removed with fix-check
 grants in GST-3562 part 4.
+
+<a id="not-reviewed"></a>
+### The reviews behind a receipt, and changes with none
+
+Each machine keeps its own review log, so an empty log never means a review found nothing. `write` lists every review in the
+branch's log as `reviews` (a digest of each logged line), and refuses with
+[`REVIEW_RECORDS_MISSING`](../crew/docs/troubleshooting.md#review-records-missing) when it can't account for them. The receipt check,
+`ready`, `verify --pin` and `land` read the log on their own machine and refuse a receipt that lists a review they don't have, or
+that lists none for a change that needs one. At least one listed review has to be finished: an unfinished one,
+one logged without its start token or that the code changed under, or an audit or fix check alone, doesn't count. A blocking finding in any
+logged review still counts as open, `/review` and `/codex` included. When the machine that reviewed the change is gone, `write` replaces its receipt on any machine that has one complete, clean
+review of the exact commit. The list is empty only for a docs-only diff the plan runs no reviewer on, or one the hosting
+service reviewed, which `review_depth.platform_review` names.
+
+A change nobody reviewed because undoing it puts everything back says so: `gstack-ship-receipt write --not-reviewed "<how to undo it>"`.
+That receipt has `schema_version: 2`, `review: "NOT REVIEWED: can be undone"` and `undo`, and no review field, and every shipping
+step prints those words. It is refused once a review of the branch began: a logged review, a dispatched run, a stop, or an earlier
+receipt that lists or counts one. Holds, rejected approvals and required checks apply as they do to any change.
 
 <a id="bounded-post-review-edits"></a>
 ### Bounded post-review edits (GST-1276, GST-1311)

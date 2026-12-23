@@ -41,7 +41,8 @@ import { choiceMismatch } from './choice-page';
 import { expectedChoiceId, resolveGateReply } from './owner-brief-choice';
 import type { DecisionRow, FindingRow } from './headless-artifacts';
 import { readJsonl, sha256File } from './headless-artifacts';
-import { readDisclosures, reviewStatement } from './autoplan-direct';
+import { readDisclosures, reviewStatement, withResearchGaps } from './autoplan-direct';
+import { stopReason } from './autoplan-prior-art';
 import { closeDraftDirectionsFile, loadBriefInputs } from './owner-brief';
 import { vaguePlanTerms } from './plan-reality';
 import { settle } from './spend-ledger';
@@ -233,6 +234,26 @@ function agentDecision(id: string, title: string, phase: string, why: string): G
 
 
 
+function priorArtForkItems(state: RunState, nextD: () => string): GateItem[] {
+  const rt = state.prior_art_runtime;
+  if (!rt?.stop_reason || rt.stop_reason === 'decision_invariant') return [];
+  const forks = (rt.gate_forks_d ?? []).map(f => String(f).replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 200)).filter(Boolean);
+  if (!forks.length) return [];
+  const forkHash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
+  return forks.map(fork => {
+    const options: GateOption[] = [
+      { key: 'a', text: 'keep the plan as it is and leave this question open', changes_plan: false },
+      { key: 'b', text: `answer it before building: ${fork}`, changes_plan: true },
+    ];
+    return {
+      id: nextD(), title: `Research question still open: ${fork}`, kind: 'approval', recommended: 'a', changes: 'direction',
+      ...(state.direct ? {} : { phase: state.phase_order[0] ?? 'eng' }), item_class: 'proposal', cost: 'b revises the plan before building',
+      why: `Research stopped at its limit (${stopReason(rt)}) before this was settled.`,
+      options, origin: ['prior-art', 'fork', forkHash(fork), optionHash(options)].join('|'),
+    };
+  });
+}
+
 export function buildGate(state: RunState, gateRev: number): GateList {
   const items: GateItem[] = [];
   let d = 0, uc = 0;
@@ -359,7 +380,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         options: [{ key: 'a', text: `apply the fix to the plan: ${fixes.length ? fixes.join('; ') : `resolve "${f.title}"`}`, changes_plan: true }, { key: 'b', text: 'carry it into the build as a blocking task (no plan change)', changes_plan: false }] }, ids.join('+'), FINDING_ORIGIN);
     }
   }
-  items.push(...capItems(state, { d: () => `d${++d}`, uc: () => `uc${++uc}` }), ...crossfireCoverageItems(state, () => `uc${++uc}`));
+  items.push(...capItems(state, { d: () => `d${++d}`, uc: () => `uc${++uc}` }), ...crossfireCoverageItems(state, () => `uc${++uc}`), ...priorArtForkItems(state, () => `d${++d}`));
   if (!quoted && kept.length) add(confirmDirectionItem(kept), options => ['owner', 'confirm-direction', optionHash(options), keptIds.join('+')].join('|'));
   const settles = (key: string) => narrowed.filter(f => key === `quote:${narrowedQuoteOf(owner, f)!.n}`);
   const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
@@ -373,7 +394,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
   const list: GateList = { schema_version: 1, run: state.run, gate_rev: gateRev, items, title: '/autoplan final approval gate', rec_rev: 0, rec_hash_v: 2,
     ...(quoted ? { owner_words: gateOwnerWords(owner) } : {}), ...(owner.firstVersion ? { first_version: true } : {}),
     ...(whatChanged ? { what_changed: whatChanged } : {}),
-    ...(state.direct ? { disclosures: readDisclosures(fs.readFileSync(state.active_plan, 'utf8'), path.basename(state.plan_input ?? state.active_plan)), review: reviewStatement(state) } : {}),
+    ...(state.direct ? { disclosures: withResearchGaps(state, readDisclosures(fs.readFileSync(state.active_plan, 'utf8'), path.basename(state.plan_input ?? state.active_plan))), review: reviewStatement(state) } : {}),
     ...(fs.existsSync(state.active_plan) ? { eli5: buildEli5(fs.readFileSync(state.active_plan, 'utf8'), state.active_plan) } : {}) };
   const problems = validateGateList(list);
   if (problems.length) throw new Error(`gate list invalid: ${problems.join('; ')}`);

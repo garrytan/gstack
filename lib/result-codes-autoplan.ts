@@ -66,6 +66,11 @@ export const AUTOPLAN_RESULT_CODES = {
     summary: 'fewer distinct model families completed the Adaptive Crossfire panel than planned (for example an unavailable reviewer, offline mode, or a 2-family roster on a 3-seat high-risk change)',
     fix: 'inspect CROSSFIRE_COVERAGE and configure another model family or rerun the missing seat, or explicitly acknowledge the reduced coverage at the approval gate',
   },
+  PRIOR_ART_CHECK_FAILED: {
+    anchor: 'prior-art-check-failed', doc: 'crew/docs/troubleshooting.md',
+    summary: 'a plan that needs deep research has a prior-art section that claims more than its rows show',
+    fix: 'fix the flagged rows in "## Prior art & build-vs-reuse" (inside "## Implementation plan") and verify with `gstack-autoplan prior-art check --plan <file>` before rerunning',
+  },
   AUTOPLAN_INTERNAL: {
     anchor: 'autoplan-internal', doc: 'crew/docs/troubleshooting.md',
     summary: 'gstack-autoplan encountered an unexpected internal error during command execution',

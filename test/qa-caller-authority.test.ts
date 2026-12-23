@@ -291,13 +291,11 @@ describe('QA caller authority in pure host renders', () => {
     test(`${host.name}: orchestration logs reviewer attempts before parent-owned edits`, () => {
       const body = RESOLVERS.ADVERSARIAL_STEP(context(host.name, 'review'));
       const flat = body.replace(/\s+/g, ' ');
-      expect(flat).toMatch(/Fix-First handling at Step 5; do not edit during Step 4\.8/i);
-      expect(flat).toMatch(/do not start an inner repair loop/i);
-      expect(flat).toMatch(/do not overwrite the parent's REVIEW_START/i);
-      expect(flat).toMatch(/one record per source, phase and attempt/i);
-      expect(flat).toMatch(/each token is consumed once/i);
+      expect(flat).toMatch(/Step 5 Fix-First without editing during Step 4\.8/i);
+      expect(flat).toMatch(/one record per attempt/i);
+      expect(flat).toMatch(/a rerun needs a new one/i);
       expect(body).not.toContain('address the findings. Re-run the same shared structured invocation');
-      expect(flat).toMatch(/native pass is required for Step 5\.8 completion/i);
+      expect(flat).toMatch(/never a pass, and the cross-cutting review does not replace it/i);
     });
 
     test(`${host.name}: orchestration skips only history matching without user skips`, () => {

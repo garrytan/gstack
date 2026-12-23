@@ -179,7 +179,7 @@ function lifecycle(mode: string) {
       expect(prompt).toBe(fixtures.reviewPrompt(f, path.join(f.root, 'review-lifecycle.md'), path.join(f.root, 'specialist-input.jsonl'), options.stageActor, seed));
       expect(prompt).toContain(`pass 1 REVIEW_START ${seed.token}`);
       if (mode === 'post-fix verification') {
-        expect(prompt).toContain('replaces the entire Step 4.7 QA and Step 4.8 native adversarial stages');
+        expect(prompt).toContain('replaces the entire Step 4.7 QA and Step 4.8 outside-voice stages');
         expect(prompt).toContain('Existing tests and caller/import checks needed to verify your source fixes still run');
       }
       return runner(f, mode, observations)(f, name, prompt, choose, options);
@@ -283,7 +283,7 @@ test('the seeded first pass takes a real unused start before its reads and canno
   expect(() => fixtures.reviewPrompt(f, instructions, input, undefined, seed)).toThrow('edit-capable lifecycle replay');
   const seeded = fixtures.reviewPrompt(f, instructions, input, { actorCommand: 'cat /fx/current.json' }, seed);
   for (const value of [seed.observation, seed.token, seed.diffBase, 'never finish it', 'Pass 2 executes Step 3 itself',
-    'run --start as the sole command', 'supplies the replaced Step 4.7 QA and Step 4.8 native adversarial prerequisites']) expect(seeded).toContain(value);
+    'run --start as the sole command', 'supplies the replaced Step 4.7 QA and Step 4.8 outside-voice prerequisites']) expect(seeded).toContain(value);
   expect(fixtures.reviewPrompt(f, instructions, input, { actorCommand: 'cat /fx/current.json' })).not.toContain('Fixture-seeded pass 1');
   fixtures.fixtureWrite(f, 'src/retry-worker.ts', fs.readFileSync(path.join(f.repo, 'src/retry-worker.ts'), 'utf8').replace('const unusedRetryDiagnostic = "unused";\n', ''));
   const env = { ...process.env, ...f.env, PATH: process.env.PATH, GSTACK_HOME: f.state };

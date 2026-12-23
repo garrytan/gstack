@@ -24,7 +24,7 @@ import { finishRun } from './autoplan-ceo-only';
 import { readScopeMarker } from './autoplan-scope';
 import type { ShadowSwitch } from './autoplan-shadow';
 import { GSTACK_VERSION } from './autoplan-migrate';
-import { driftLine, normalizeFindingFile, reviewHash, scaffold } from './autoplan-plan-text';
+import { driftLine, normalizeFindingFile, reviewHash, scaffold, wrapBare } from './autoplan-plan-text';
 import { PHASES, SNAPSHOT_TOOL, attemptFile, bindPromptResult, detectScope, driverFile, extractHeading, phaseOrder, reviewSkillFile, scopeLines, scopeSourceLabel, sectionLoadFor, snapshotTool, writePrompts, type Phase, type ReviewPhase, type Scope, type ScopeFlags } from './autoplan-prompts';
 import { recoverRevise } from './autoplan-revise';
 import { crossfireFamilyConflict, extractOriginalGoal, formatCrossfireCoverageLine, formatCrossfirePlanLine, isOffline, planCrossfire, seatsForCount, type AmbitionLevel, type CrossfireMode, type CrossfirePlan } from './autoplan-crossfire';
@@ -40,6 +40,7 @@ import { annotateConfirm, confirmBlock } from './autoplan-confirm';
 import { ownerWordsLine, parseOwnerWords } from './autoplan-owner-text';
 import { captureDraft, checkDraftReceipt, draftLine } from './autoplan-draft';
 import { asksForReviewers, directLine, openHarm, readDisclosures, readHarms } from './autoplan-direct';
+import { groundPlan, loadPriorArtRuntime, researchLines } from './autoplan-prior-art-cli';
 
 /** An unreadable run.lock younger than this is a lock some other gstack is still writing, never a stale one. */
 const LOCK_WRITE_GRACE_MS = 30_000;
@@ -92,39 +93,54 @@ export interface InitOptions { plan: string; out: string; cwd: string; scope?: S
 /** `lines` receives what init itself reports (SCAFFOLDED:). A plan with one section heading missing refuses, or with `scaffold` is reviewed from a scaffolded copy. */
 export const defaultSessionKind = (): string => process.env.GSTACK_SESSION_KIND ?? 'unattended';
 
+/** What the first plan's research says (lib/autoplan-prior-art-cli.ts) and the draft diff `--base` names, both read before anything is written to `out`. */
+function groundInit(planText: string, input: string, out: string, o: InitOptions): { research: Pick<RunState, 'prior_art' | 'prior_art_check' | 'prior_art_runtime'>; probe: { diffText?: string; changedFiles?: string[] } } {
+  const runtime = loadPriorArtRuntime(out);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-init-'));
+  try {
+    const active = path.join(tmp, FILES.active);
+    fs.writeFileSync(active, wrapBare(planText));
+    const scope = detectScope(active, o.cwd, o.scope ?? {}, input);
+    const draft = o.base ? captureDraft(o.cwd, tmp, fs.existsSync(out) ? out : tmp, o.base) : undefined;
+    const probe = draft?.sha256 ? { diffText: fs.readFileSync(path.join(tmp, 'draft.diff'), 'utf8'), changedFiles: draft.files } : {};
+    const found = groundPlan({ planText, scope, diffText: probe.diffText, changedFiles: probe.changedFiles, ambition: o.ambition });
+    return { research: { ...found, ...(runtime ? { prior_art_runtime: runtime } : {}) }, probe };
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
 export function initRun(o: InitOptions, lines: string[] = []): RunState {
   const out = path.resolve(o.out);
   const input = path.resolve(o.plan);
   let source = input;
   if (!fs.existsSync(source)) throw new Error(`plan not found: ${source}`);
   let scaffolded = false;
+  let stagedText: string | undefined;
+  let scaffoldAdded: string | undefined;
   if (o.planHeading) {
     const section = extractHeading(fs.readFileSync(source, 'utf8'), o.planHeading);
     if (section === undefined) throw new Error(`heading ${JSON.stringify(o.planHeading)} not found in ${source}`);
-    fs.mkdirSync(out, { recursive: true });
-    source = path.join(out, FILES.source);
-    fs.writeFileSync(source, section);
+    stagedText = section;
   } else {
     const diag = scaffold(fs.readFileSync(source, 'utf8'));
     if (diag.problem && (!o.scaffold || !diag.text)) throw new RunError('PLAN_SECTIONS_INVALID', `${source}: ${diag.problem}`, 3);
-    if (diag.text) {
-      fs.mkdirSync(out, { recursive: true });
-      source = path.join(out, FILES.source);
-      fs.writeFileSync(source, diag.text);
-      scaffolded = true;
-      lines.push(`SCAFFOLDED: added "${diag.added}" (copy at ${source}; ${input} unchanged)`);
-    }
+    if (diag.text) { stagedText = diag.text; scaffoldAdded = diag.added; scaffolded = true; }
   }
-  const sourceText = fs.readFileSync(source, 'utf8');
+  const sessionKind = o.sessionKind ?? defaultSessionKind();
+  const sourceText = stagedText ?? fs.readFileSync(source, 'utf8');
   const asked = o.outsideEnabled === false ? undefined : o.crossfire ?? readScopeMarker(fs.readFileSync(input, 'utf8'), input)?.flags.crossfire;
   const direct = asksForReviewers({ full: o.full, ceoOnly: o.ceoOnly, crossfire: asked }) ? undefined : { ...(o.base ? { base: o.base } : {}), read: [] };
   if (direct) readDisclosures(sourceText, input);
+  const { research, probe } = groundInit(sourceText, input, out, o);
   fs.mkdirSync(out, { recursive: true });
+  if (stagedText !== undefined) {
+    source = path.join(out, FILES.source);
+    fs.writeFileSync(source, stagedText);
+    if (scaffoldAdded) lines.push(`SCAFFOLDED: added "${scaffoldAdded}" (copy at ${source}; ${input} unchanged)`);
+  }
   const active = path.join(out, FILES.active);
   const restore = path.join(out, FILES.restore);
   const init = snapshotTool(['init', source, active, restore], o.cwd);
-  const scope = detectScope(active, o.cwd, o.scope ?? {}, path.resolve(o.plan));
-  const sessionKind = o.sessionKind ?? defaultSessionKind();
+  const scope = detectScope(active, o.cwd, o.scope ?? {}, input);
   const run = o.runId ?? `${path.basename(out)}-${Array.from(crypto.randomBytes(6), b => String.fromCharCode(97 + b % 26)).join('')}-${new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)}`;
   const offline = isOffline(process.env);
   const markerFlags = scope.marker ? (() => { try { return { ambition: scope.marker.find(t => t.startsWith('--ambition='))?.slice(11) as AmbitionLevel | undefined, crossfire: scope.marker.find(t => t.startsWith('--crossfire='))?.slice(12) as CrossfireMode | undefined }; } catch { return {}; } })() : {};
@@ -134,20 +150,11 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
   // Check consent whenever outside reviews could run.
   const consent = !direct && (o.outsideEnabled ?? true) && cfMode !== 'off' && cfMode !== '1' ? outsideConsent({ userInvoked: false }) : undefined;
   const consentMissing = consent && !consent.allowed ? consent.lines[0] : undefined;
-  let initDiffText: string | undefined;
-  let initChangedFiles: string[] | undefined;
-  if (!direct && o.base) {
-    const tmpDiffDir = fs.mkdtempSync(path.join(out, '.base-diff-'));
-    try {
-      const baseDraft = captureDraft(o.cwd, tmpDiffDir, out, o.base);
-      if (baseDraft.sha256) { initDiffText = fs.readFileSync(path.join(tmpDiffDir, 'draft.diff'), 'utf8'); initChangedFiles = baseDraft.files; }
-    } finally { fs.rmSync(tmpDiffDir, { recursive: true, force: true }); }
-  }
   let crossfire: CrossfirePlan | undefined = direct ? undefined : planCrossfire({
     planText: sourceText,
     goalText: extractOriginalGoal(sourceText),
-    diffText: initDiffText,
-    changedFiles: initChangedFiles,
+    diffText: probe.diffText,
+    changedFiles: probe.changedFiles,
     mode: cfMode,
     ambitionFlag: o.ambition,
     ambitionMarker: markerFlags.ambition,
@@ -177,7 +184,7 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
     ...(o.ceoOnly ? { ceo_only: true } : {}), ...(o.shadow ? { shadow: o.shadow } : {}), gstack_version: GSTACK_VERSION, plan_input: input, scope_flags: { ...(o.scope ?? {}) },
     ...(o.planHeading ? { plan_heading: o.planHeading } : {}), ...(scaffolded ? { scaffolded: true } : {}),
     ...(o.carryForward === false || direct ? { carry_forward: false } : {}), ...(direct ? { direct } : {}), ...(o.carryCheckCapUsd !== undefined ? { carry_check_cap_usd: o.carryCheckCapUsd } : {}),
-    ...(crossfire ? { crossfire } : {}), seat_models: {},
+    ...(crossfire ? { crossfire } : {}), ...research, seat_models: {},
   };
   fs.writeFileSync(path.join(out, 'timing.json'), JSON.stringify({ schema_version: 1, run, phases: [], started_at: now(), session_kind: state.session_kind }, null, 2) + '\n');
   journal(out, { event: 'init', run, plan_source: source, scope, phase_order: order, ...(o.ceoOnly ? { ceo_only: true } : {}), ...(direct ? { direct } : {}), ...(o.shadow ? { shadow: o.shadow } : {}), ...(consentMissing ? { outside: 'not_run', reason: 'consent_missing' } : {}) });
@@ -227,6 +234,7 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
     journal(state.out, { event: 'phase_opened', phase, snapshot: ps.snapshot, harms: ps.harms, draft: ps.draft, prompts: { native: path.relative(state.out, ps.prompts!.native) } });
     return;
   }
+  if (state.crossfire) Object.assign(state, groundPlan({ planText: fs.readFileSync(state.active_plan, 'utf8'), scope: state.scope, crossfire: state.crossfire, kind: state.lean?.kind, existing: state.prior_art }));
   const methodology = snapshotTool(['methodology', phase, reviewSkillFile(phase), state.restore], cwd);
   const snap = snapshotTool(['create', phase, state.active_plan, state.restore, methodology.methodologyPath], cwd);
   // Every later phase reviews with its closed predecessors' consensus as data
@@ -266,7 +274,9 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
       state.outside_not_run = { reason: 'offline', detail: 'GSTACK_OFFLINE=1 disables external Crossfire seats' };
     }
   }
-  const prompts = writePrompts({ phase, snapshot: { nativePrompt: snap.nativePrompt, snapshotPath: snap.snapshotPath, sha256: snap.sha256 }, outDir: state.out, priorConsensus: prior, sections, decided, confirm: confirm?.text, crossfire: state.crossfire });
+  const liveRt = loadPriorArtRuntime(state.out);
+  if (liveRt) state.prior_art_runtime = liveRt;
+  const prompts = writePrompts({ phase, snapshot: { nativePrompt: snap.nativePrompt, snapshotPath: snap.snapshotPath, sha256: snap.sha256 }, outDir: state.out, priorConsensus: prior, sections, decided, confirm: confirm?.text, crossfire: state.crossfire, priorArt: state.prior_art, priorArtRuntime: state.prior_art_runtime, priorArtCheck: state.prior_art_check });
   if (confirm) ps.confirm = confirm.confirm;
   delete ps.draft;
   ps.snapshot = snap.sha256; ps.snapshot_dir = path.dirname(snap.snapshotPath); ps.snapshot_path = snap.snapshotPath; ps.methodology = methodology.methodologyPath; ps.opened_at = now();
@@ -323,7 +333,7 @@ export function nextStep(o: NextOptions): NextResult {
     phase = currentPhase(state);
   }
   const first = !state.phase_order.some(p => state.phases[p]?.snapshot) && !state.gate_rev;
-  if (first && state.direct) lines.push(...scopeLines(state.scope), directLine(state), `DRIVER: ${driverFile()}`);
+  if (first && state.direct) lines.push(...scopeLines(state.scope), directLine(state), ...researchLines(state), `DRIVER: ${driverFile()}`);
   if (!phase) {
     if (state.direct) lines.push(...recordPlanReality(state));
     lines.push(...finishRun(state));
@@ -336,7 +346,7 @@ export function nextStep(o: NextOptions): NextResult {
   lines.push(`PHASE: ${phase} snapshot=${ps.snapshot} order=${state.phase_order.join(',')}`);
   const drift = driftLine(state, 'PLAN_CHANGED');
   if (drift) lines.push(drift);
-  if (first && !state.direct) lines.push(...scopeLines(state.scope), ...(state.crossfire ? [formatCrossfirePlanLine(state.crossfire)] : []), `DRIVER: ${driverFile()}`);
+  if (first && !state.direct) lines.push(...scopeLines(state.scope), ...(state.crossfire ? [formatCrossfirePlanLine(state.crossfire)] : []), ...researchLines(state), `DRIVER: ${driverFile()}`);
   if (ps.draft) lines.push(draftLine(ps.draft));
   if (ps.outside?.reason === 'consent_missing') lines.push(`OUTSIDE: ${phase} not_run reason=consent_missing`, String(ps.outside.detail));
   if (ps.outside?.reason === 'offline') lines.push(`OUTSIDE: ${phase} not_run reason=offline`, String(ps.outside.detail));

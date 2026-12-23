@@ -13,6 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ResultCodeName } from './result-codes';
 import { matchesAny } from './ship-policy';
+import { RETIRED_SKIP } from './code-reviewers';
 import { decodeCharRefs, DOC_SECRET_LINE, isLightReliabilityScope, matchRisk, RESULTS_TREE, RISK_CLASSES, RISK_RULES, SECRET_PATH, secretPath, SVG_PATH, svgActive, TOKEN_PATH, type RiskClass } from './review-risk';
 export { isLightReliabilityScope };
 
@@ -951,7 +952,7 @@ export interface NextStep { step: Step; reason: string; keepReader?: true; readO
 export function nextStep(h: History, depth?: Depth): NextStep {
   const n = prCapped(h, h.lean ? leanStep(h, depth) : loopStep(h, depth));
   if (!h.gate || h.adversarialRan || (n.step !== 'stop' && n.step !== 'done')) return n;
-  const voices = `gate class: Step 11's ${h.lean ? 'one reader' : 'voices (adversarial, outside, targeted)'} run${h.lean ? 's' : ''}`;
+  const voices = `gate class: Step 11's outside voice runs`;
   if (n.step === 'done') return { step: 'voices', reason: `${voices} before the loop is done, then ask again with --adversarial-ran (${n.reason})`, thenDone: true };
   return { step: 'voices', reason: `${voices} before the owner's exit, then ask again with --adversarial-ran (${n.reason})` };
 }
@@ -1069,6 +1070,8 @@ export interface PlanInput extends ClassInput {
   adversarialRan?: boolean;
   /** The numeric-claim fingerprint the outside voice last reviewed; a change reruns it. */
   reviewedNumbers?: string;
+  /** Why the user's settings keep the outside voice from running, such as codex_reviews=disabled. */
+  outsideOff?: string;
   /** --depth-floor: raises the depth, never lowers it. */
   floor?: Depth;
   /** false under --no-tiers or review_effort_tiers off: specialists run at the host's default effort. */
@@ -1166,7 +1169,35 @@ export function keepCommand(d: Dispatch): string | null {
 
 /** The reviewers the next step dispatches at its depth, with each role's effort tier and excluded pathspecs. */
 export function planReview(i: PlanInput): ReviewPlan {
-  return planReviewAt(i, (h, d) => nextStep(h, d));
+  const { narrowRepair: _, ...history } = i.history;
+  return twoReaders(i, planReviewAt({ ...i, history, targeted: undefined, adversarialRan: i.adversarialRan || !!i.outsideOff }, (h, d) => nextStep(h, d)));
+}
+
+/**
+ * Who reviews: the red team and the outside voice, whatever the change's size, risk or review.panel. After a fix the red team reads
+ * the range and answers every open finding; the outside voice joins when it never ran or nothing shows it read the published numbers. A docs
+ * diff below full depth keeps only the outside voice its numbers ask for, and the reader its fix needs.
+ */
+function twoReaders(i: PlanInput, plan: ReviewPlan): ReviewPlan {
+  const numbersUnread = i.numbers.publishes && i.history.fullPasses > 0 && i.reviewedNumbers !== i.numbers.fingerprint;
+  const numbersChanged = numbersUnread && i.reviewedNumbers !== undefined;
+  const next: NextStep = plan.next.step === 'done' && numbersChanged && !i.outsideOff
+    ? { step: 'voices', reason: `the published numbers changed after the outside voice read them, so it reads them again before the loop is done (${plan.next.reason})`, thenDone: true } : plan.next;
+  const { step } = next;
+  if (step === 'done' || step === 'stop' || step === 'platform') return { ...plan, dispatches: [] };
+  const x = i.exclusion;
+  const reader = (role: 'red-team' | 'outside-voice', name: string = role): Dispatch => ({ role, name, effort: ROLE_EFFORT[role], exclude: [...(x?.specs ?? [])], ...(x?.keep.length ? { keep: [...x.keep] } : {}) });
+  const planned = (role: Role) => plan.dispatches.find(d => d.role === role)?.name;
+  const docs = plan.class === 'docs' && plan.depth !== 'full';
+  const answers = i.history.fullPasses > 0 && !!(i.history.fixedBlocking || i.history.touchedGate || i.history.blockingOpen || i.criticalFound);
+  const redTeam = step !== 'voices' && (!docs || answers || !!planned('red-team'));
+  const outside = !i.outsideOff && (docs ? !!planned('outside-voice') || numbersUnread : i.history.fullPasses === 0 || !i.adversarialRan || numbersUnread);
+  return {
+    ...plan,
+    next,
+    dispatches: [...(redTeam ? [reader('red-team')] : []), ...(outside ? [reader('outside-voice', numbersChanged ? 'outside-voice (numbers changed)' : 'outside-voice')] : [])],
+    skipped: [RETIRED_SKIP, ...(outside ? [] : [i.outsideOff ? `outside-voice (${i.outsideOff}: no code is sent to another model, and the pull request must say this review is missing)` : docs ? 'outside-voice (docs class, no numeric claims)' : 'outside-voice (it already read this change; the red team reads the fix and answers what is open)'])],
+  };
 }
 
 /** planReview with the transition table passed in, so a no-loss replay can plan the step an earlier table chose. */

@@ -48,17 +48,17 @@ test('GATE_SCAN_BLOCK is registered and renders the same errexit-safe block for 
   ], 'gate scan prose');
 });
 
-test('/ship runs the gate scan before the checklist read, again after the coverage child, and again after its own fixes', () => {
+test('/ship runs the gate scan before the Red Team, again after the coverage child, and again after its own fixes', () => {
   const army = read('ship/sections/review-army.md.tmpl');
-  expectOrdered(army, ['### Core checklist', 'gstack-review-log --start review', '2.5. **Gate scan.**', '{{GATE_SCAN_BLOCK}}',
-    '3. Apply the review checklist', 'Gate Integrity', '## Step 9.4:'], 'ship review-army');
+  expectOrdered(army, ['### Start the pass', 'gstack-review-log --start review', '2. **Gate scan.**', '{{GATE_SCAN_BLOCK}}',
+    '{{REVIEW_ARMY}}', '## Step 9.4:'], 'ship review-army');
   expect(army.match(/\{\{GATE_SCAN_BLOCK\}\}/g)).toHaveLength(1);
   const fix = compact(between(army, '## Step 9.4:', '### Decide whether to repeat Step 9'));
   expectMentions(fix, [['after', 'fix', 'gate scan', 'again'], ['never', 'paths', 'child', 'reported']], 'Step 9.4 rescan');
 
   const coverage = read('ship/sections/test-coverage.md.tmpl');
   const parent = between(coverage, '**Parent processing:**', '**Audit failure:**');
-  expectOrdered(parent, ['6. Print a one-line summary', '7. **Rescan gate edits after the child returns.**', '{{GATE_SCAN_BLOCK}}', 'Gate Integrity'], 'Step 7 parent rescan');
+  expectOrdered(parent, ['6. Print a one-line summary', '7. **Rescan gate edits after the child returns.**', '{{GATE_SCAN_BLOCK}}'], 'Step 7 parent rescan');
   expectMentions(compact(parent), [['never', 'paths', 'child', 'reported'], ['child', 'green', 'claim']], 'Step 7 parent rescan');
   const child = between(coverage, '````text', '````');
   expectAbsent(child, ['GATE_SCAN_BLOCK', 'gate_id'], 'Step 7 child prompt');

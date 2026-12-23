@@ -419,8 +419,11 @@ the PRs waiting to merge.
 
 ## Plan before build
 
-A lane that builds something plans first. Its first act after the session-start install
-check, before any product code, is a `/autoplan` run on its brief, sized to the work. A
+A lane that builds a new feature, an architectural change or an outside integration plans
+first, whether or not it has a screen; bug fixes, trivial reversible changes and small
+mechanical edits need no plan. Its first act after the session-start install check, before any
+product code, is a `/autoplan` run on its brief, sized to the work, with the research that
+`gstack-autoplan classify --plan <plan.md>` asks for on its `PRIOR_ART:` line. A
 brand-new app is the exception: it uses one approved page instead
 naming the first five things the owner will do on day one, proves a working slice of it for
 at most $250 and 3 threads before fanning out into a bigger multi-thread build
@@ -786,7 +789,7 @@ anything else goes to a repair lane. An infra-only census earns one re-dispatch.
 backstop gate runs on every push to the base branch and freezes the queue when it finds
 a tree no green train covered; one repair PR at its exact head clears the freeze. A
 policy with a `release_gate` block swaps that per-push backstop for one full gate on main
-every 8 hours, whose red verdict holds the stable release instead of freezing the queue
+every 8 hours, whose red verdict keeps that commit out of stable instead of freezing the queue
 ([ship-policy.md#release-gate](../../docs/ship-policy.md#release-gate)).
 
 **Wave PRs when the queue is long.** Every slot pays its own

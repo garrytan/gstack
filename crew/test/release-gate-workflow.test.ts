@@ -2,8 +2,8 @@
  * The release gate's workflow wiring (docs/ship-policy.md#release-gate):
  * release-gate.yml runs crew/bin/gstack-release-gate on its schedule and publishes
  * the gated commit's check run from a code-free job; the per-push backstop
- * stands down once main's policy declares a release_gate block; evals.yml routes
- * a release bisect only under that block. Policy steps run for real (bash, git,
+ * stands down once main's policy declares a release_gate block; evals.yml plans
+ * a release gate rerun with the full gate's rules. Policy steps run for real (bash, git,
  * jq) against a scratch repository; the rest is read from the YAML.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
@@ -12,7 +12,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { RELEASE_GATE_SCHEDULE_HOURS } from '../../lib/release-gate-policy';
-import { RELEASE_BISECT_ARTIFACT } from '../scripts/train-gate';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
 type Step = { id?: string; name?: string; uses?: string; if?: string; run?: string; env?: Record<string, string> };
@@ -136,7 +135,7 @@ describe('release-gate.yml', () => {
   });
 });
 
-describe('the backstop stands down and evals.yml routes the release bisect', () => {
+describe('the backstop stands down and evals.yml plans a rerun', () => {
   // Value: protects=while trains exist the per-push backstop keeps gating, and once main declares release_gate it stands down (train=false: no gate,
   // no freeze, no check run), so main is never gated twice; fails_when=both gates run on main, or the backstop stops before the release gate is on;
   // why_new=new stand-down rule; seam=none; no_claim=a live push
@@ -146,21 +145,16 @@ describe('the backstop stands down and evals.yml routes the release bisect', () 
     expect(runStep(policy, { train: TRAIN, release_gate: GATE })).toEqual({ train: 'false' });
   });
 
-  // Value: protects=the route job reads release_gate from the base revision with git and jq only and hands it to the route as RELEASE_POLICY, and the
-  // bisect jobs name their artifact from the route's record_artifact first (gstack-release-record for a release bisect); fails_when=a release bisect
-  // publishes under the train artifact name the gate never reads, or repository code decides the release policy; why_new=new route input;
-  // seam=none; no_claim=a live bisect run
-  test('evals.yml: the release policy step, the RELEASE_POLICY input and the record_artifact override', () => {
-    const route = evals.jobs.route!;
-    const step = route.steps.find(s => s.id === 'release_policy')!;
-    expect(step.run).not.toContain('bun');
-    expect(runStep(step, { release_gate: GATE })).toEqual({ release: 'true' });
-    expect(runStep(step, { train: TRAIN })).toEqual({ release: 'false' });
-    expect(runStep(step, undefined)).toEqual({ release: 'false' });
-    const ids = route.steps.map(s => s.id);
-    expect(ids.indexOf('release_policy')).toBeLessThan(ids.indexOf('route'));
-    expect(route.steps.find(s => s.id === 'route')!.env!.RELEASE_POLICY).toBe('${{ steps.release_policy.outputs.release }}');
-    expect(route.outputs!.record_artifact).toBe('${{ steps.route.outputs.record_artifact || steps.policy.outputs.record_artifact }}');
-    expect(RELEASE_BISECT_ARTIFACT).toBe('gstack-release-record');
+  // Value: protects=a release gate rerun runs under the full gate's rules, planned from the commit it reuses, and publishes the plan and case results that
+  // say what ran; fails_when=a release is judged on the lighter pull request profile, or the gate cannot tell a skipped case from a passed one;
+  // why_new=new dispatch input; seam=none; no_claim=a live run
+  test('evals.yml: rerun_from keeps the full profile, reaches the planner, and the verdict carries the plan and every case result', () => {
+    const text = fs.readFileSync(path.join(ROOT, '.github/workflows/evals.yml'), 'utf8');
+    expect(text).toMatch(/!inputs\.evals_all && inputs\.rerun_from == ''\)+ && 'pr' \|\| 'full'/);
+    const steps = Object.values(evals.jobs).flatMap(j => j.steps ?? []);
+    expect(steps.find(s => s.name === 'Emit run manifest')!.env).toMatchObject({ EVALS_RERUN_FROM: '${{ inputs.rerun_from }}', EVALS_CASES: '${{ inputs.cases }}' });
+    const upload = steps.filter(s => s.uses?.startsWith('actions/upload-artifact')).map(s => (s as { with?: { name?: string; path?: string } }).with!).find(w => w.name?.startsWith('report-verdict'))!;
+    for (const file of ['manifest.json', 'collector-outcomes.json', 'tested-sha.txt']) expect(upload.path).toContain(file);
   });
+
 });

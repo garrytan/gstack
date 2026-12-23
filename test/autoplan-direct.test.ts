@@ -218,6 +218,85 @@ describe('the approval step', () => {
   });
 });
 
+describe('research, with no reviewer to check it', () => {
+  const table = (row: string) => `### Prior art & build-vs-reuse
+
+| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |
+| --- | --- | --- | --- | --- | --- | --- |
+${row}
+`;
+  const RISKY = 'Rotate OAuth refresh tokens and purge revoked credentials in src/auth/revoke.ts and src/db/migrations/042_revocations.sql.';
+  const FEATURE = 'Introduce a new exporter worker that batches spans to an OpenTelemetry collector. Touches src/telemetry/exporter.ts.';
+  const researched = (work: string, section = '') => `# Plan\n\n## ELI5\nPeople get what they asked for.\n\n## Before → after\nNothing, then an exporter.\n\n## Why it matters\nTraces go missing today.\n\n## What caused this work\nA support ticket.\n\n## Big decisions\n1. Batch, because it is cheaper.\n\n## Implementation plan\n${work}\n\n${section}\n${disclosures(NOTHING)}\n## Review record\n`;
+  const FALSE_CLAIM = '| otel-batcher | spec_or_doc | verified_live | https://example.com/spec | 404 | yes | |';
+  const HONEST = '| otel-batcher | spec_or_doc | failed_fetch | https://example.com/spec | 404 | no | |';
+
+  // Value: protects=the owner sees where the research falls short before approving, though no reviewer reads it;
+  //   fails_when=a gap is missing from any view, or a reviewer starts; seam=plan section -> gate disclosures -> renders
+  test('every view of the approval step names each gap in plain words', () => {
+    const cases: Array<[string, string, string[]]> = [
+      ['no section', '', ['The plan has no research section.']],
+      ['a source nobody could open', table(HONEST), ['otel-batcher: the page did not load.']],
+      ['a claim its row does not support', table(FALSE_CLAIM), ['otel-batcher: the page did not load, but the plan calls it checked.']],
+    ];
+    for (const [i, [what, section, gaps]] of cases.entries()) {
+      const out = path.join(TMP, `gap-${i}`, 'run');
+      const r = run(['next', '--out', out, '--plan', plan(`gap-${i}`, researched(FEATURE, section))], ROOT);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain('PRIOR_ART: required=yes tier=standard');
+      expect([attempts(r.stdout), readRun(out).phase_order], what).toEqual([[], []]);
+      for (const [view, text] of Object.entries(renders(out))) for (const gap of gaps) expect(text, `${what}: ${view}`).toContain(gap);
+    }
+  }, 60_000);
+
+  test('sound research, and a plan that needs none, add nothing to the approval step', () => {
+    const ok = table('| otel-batcher | spec_or_doc | verified_live | https://example.com/spec | 200 | yes | |');
+    for (const [name, text] of [['sound', researched(FEATURE, ok)], ['unneeded', researched('Fix a typo in src/help.ts.')]] as const) {
+      const out = path.join(TMP, `gap-${name}`, 'run');
+      expect(run(['next', '--out', out, '--plan', plan(`gap-${name}`, text)], ROOT).status).toBe(0);
+      expect(renders(out).captain, name).not.toContain('Gaps gstack found');
+    }
+  }, 60_000);
+
+  test('research that stopped at its limit says so, and its open question is a choice that changes the plan', () => {
+    const file = plan('gap-limit', researched(FEATURE, table(HONEST)));
+    const out = path.join(TMP, 'gap-limit', 'run');
+    expect(run(['prior-art', 'init', '--out', out, '--plan', file], ROOT).status).toBe(0);
+    const search = () => run(['prior-art', 'record', '--out', out, '--kind', 'search', '--ok', '--open-fork', 'push or pull'], ROOT);
+    for (let i = 0; i < 3; i++) expect(search().status).toBe(0);
+    expect(search().status).toBe(3);
+    expect(run(['next', '--out', out, '--plan', file], ROOT).status).toBe(0);
+    const { captain } = renders(out);
+    expect(captain).toContain('Research stopped at its limit (searches), not because the answer was clear.');
+    expect(captain).toContain('Research question still open: push or pull');
+    const picked = run(['answer', '--out', out, '--gate-rev', '1', '--reply', 'd1b p1b', '--by', 'human'], ROOT);
+    expect(picked.status, picked.stderr).toBe(0);
+    expect(picked.stdout).toContain('Research question still open: push or pull -> answer it before building: push or pull');
+    fs.writeFileSync(file, researched(`${FEATURE} It pushes.`, table(HONEST)));
+    const revised = run(['revise', '--out', out, '--plan', file, '--incorporates', 'd1'], ROOT);
+    expect(revised.status, revised.stderr).toBe(0);
+    expect(attempts(revised.stdout)).toEqual([]);
+    expect(readRun(out).status).toBe('complete');
+  }, 60_000);
+
+  // Value: protects=a risky plan cannot reach the owner with a research claim its own rows disprove; fails_when=the run
+  //   opens, or an edit is kept; seam=prior-art check -> next and revise
+  test('a risky plan with a false claim is refused before anything is written, first and on an edit', () => {
+    const file = plan('gap-deep', researched(RISKY, table(FALSE_CLAIM)));
+    const out = path.join(TMP, 'gap-deep', 'run');
+    const refused = run(['next', '--out', out, '--plan', file], ROOT);
+    expect([refused.status, refused.stderr.includes('(PRIOR_ART_CHECK_FAILED)')], refused.stderr).toEqual([3, true]);
+    expect(fs.existsSync(path.join(out, 'run.json'))).toBe(false);
+    fs.writeFileSync(file, researched(RISKY, table(HONEST)));
+    expect(run(['next', '--out', out, '--plan', file], ROOT).status).toBe(0);
+    const before = fs.readFileSync(path.join(out, 'run.json'), 'utf8');
+    fs.writeFileSync(file, researched(`${RISKY} Log each purge.`, table(FALSE_CLAIM)));
+    const edit = run(['revise', '--out', out, '--plan', file], ROOT);
+    expect([edit.status, edit.stderr.includes('(PRIOR_ART_CHECK_FAILED)')], edit.stderr).toEqual([3, true]);
+    expect(fs.readFileSync(path.join(out, 'run.json'), 'utf8')).toBe(before);
+  }, 60_000);
+});
+
 describe('a named harm that cannot be undone starts one reader', () => {
   test('one native attempt, on that harm only; its finding is a question and no second reader runs', () => {
     const out = path.join(TMP, 'harm', 'run');

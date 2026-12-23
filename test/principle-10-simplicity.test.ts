@@ -76,14 +76,13 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     }
   });
 
-  test('/review carries the non-blocking INFORMATIONAL simplification lens without changing the CRITICAL blocking floor', () => {
+  test('/review keeps simplification advice note-only without changing the CRITICAL blocking floor', () => {
     const skillDocs = [
       { label: 'template', text: read('review/SKILL.md.tmpl') },
       { label: 'claude', text: read('review/SKILL.md') },
       { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
     ];
     for (const { label, text } of skillDocs) {
-      expect(text, `${label}: missing non-blocking simplification lens`).toContain('simplification (`advisory:true`, note-only/no edit/ASK: scope creep, moving parts, CC>10)');
       expect(text, `${label}: guesses must stay in never-CRITICAL INFORMATIONAL list`).toMatch(/INFORMATIONAL` \(never `CRITICAL`\):\*\*[^\n]*guesses/);
       expect(text, `${label}: missing (max severity) dedup rule`).toContain('**One root cause = one finding** (max severity).');
       expect(text, `${label}: missing bad flag/arg contract rule`).toContain('(bad flag/arg, exit `0` on err)');
@@ -98,12 +97,7 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
       { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md'), 'utf8').replace(/\r\n/g, '\n') },
     ];
     for (const { label, text } of fullWorkflowDocs) {
-      expect(text, `${label}: missing full Non-blocking Simplification Lens`).toContain('**Non-blocking Simplification Lens (`INFORMATIONAL`, `advisory:true` — never `CRITICAL`, note-only in Fix-First):**');
-      expect(text, `${label}: missing Scope creep check`).toContain('1. **Scope creep:**');
-      expect(text, `${label}: missing Moving parts check`).toContain('2. **Moving parts:**');
-      expect(text, `${label}: missing Complexity hotspot check`).toContain('3. **Complexity hotspot (optional deterministic check):**');
-      expect(text, `${label}: missing zero blocking power guard`).toContain('zero blocking power');
-      expect(text, `${label}: missing advisory:true note-only Fix-First guard`).toContain('always emit with `advisory:true` so Step 5a keeps it note-only');
+      expect(text, `${label}: missing advisory note-only guard`).toContain('An advisory finding is `INFORMATIONAL`, `advisory:true` and note-only in Fix-First.');
     }
   });
 
@@ -159,7 +153,6 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     ];
     for (const { label, text } of reviewSurfaces) {
       const flat = text.replace(/\s+/g, ' ').toLowerCase();
-      expect(flat, `${label}: missing deletion-first review guidance`).toContain(DELETION_FIRST);
       expect(flat, `${label}: missing Step 5a deletion-first defect check`).toContain(
         'before prescribing more code for a defect, check whether deleting the cause resolves it more completely',
       );
@@ -198,12 +191,7 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     assertRequirementPreservation('plan-eng-review Scope Challenge', engScope, scopeGuards);
 
     const reviewFull = read('review/sections/full-workflow.md');
-    const reviewStep4 = reviewFull.split('**Non-blocking Simplification Lens')[1]!.split('\n\n')[0]!;
     const reviewStep5a = reviewFull.split('### Step 5a: Classify each finding')[1]!.split('### Step 5b:')[0]!;
-    assertRequirementPreservation('review Step 4 simplification lens', reviewStep4, [
-      /without dropping real requirements, safety, or tests/i,
-      /zero blocking power/i,
-    ]);
     assertRequirementPreservation('review Step 5a defect classification', reviewStep5a, [
       /without weakening behavior, safety, or tests/i,
     ]);
@@ -366,7 +354,7 @@ describe('Principle 11: Move fast where you can recover', () => {
     expect(Buffer.byteLength(reviewClaude, 'utf8')).toBeLessThanOrEqual(10_020);
     for (const [label, doc] of [['review (claude)', reviewClaude], ['review (codex)', reviewCodex]] as const) {
       expect(doc, label).toContain('gh pr view --json baseRefName -q .baseRefName');
-      expect(doc, label).toContain('(1.2-1.3,');
+      expect(doc, label).toContain('1.2-1.3, `gstack-review-log --start review`');
       expect(doc, label).toContain('- **Verified concrete behavioral defect = `CRITICAL`:**');
       expect(doc, label).toContain('- **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`**');
       expect(doc, label).toContain('- **Broken CLI/API contract = `CRITICAL`**');
