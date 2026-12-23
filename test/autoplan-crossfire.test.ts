@@ -113,7 +113,7 @@ function promptInputSha(promptPath: string): string {
 
 function promptDraftSha(promptPath: string): string | undefined {
   const txt = fs.readFileSync(promptPath, 'utf8');
-  return /DRAFT:\s*([0-9a-f]{64}|none)/i.exec(txt)?.[1];
+  return /the line after INPUT is exactly: DRAFT:\s*([0-9a-f]{64}|none)/i.exec(txt)?.[1];
 }
 
 // ---------------------------------------------------------------------------
@@ -496,7 +496,7 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
           return body;
         })();
         const inputLine = /(INPUT:\s*[a-z]+\s+[0-9a-f]{64})/i.exec(promptText)?.[1] ?? `INPUT: eng ${'0'.repeat(64)}`;
-        const draftSha = /DRAFT:\s*([0-9a-f]{64}|none)/i.exec(promptText)?.[1];
+        const draftSha = /the line after INPUT is exactly: DRAFT:\s*([0-9a-f]{64}|none)/i.exec(promptText)?.[1];
         const reviewText = makeReviewMd(inputLine, [], draftSha);
 
         if ((req.url ?? '').includes('messages')) {
@@ -1071,7 +1071,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
       req.on('end', () => {
         const raw = Buffer.concat(chunks).toString('utf8');
         const m = /INPUT:\s*([a-z]+)\s+([0-9a-f]{64})/.exec(raw);
-        const dm = /DRAFT:\s*([0-9a-f]{64}|none)/.exec(raw);
+        const dm = /the line after INPUT is exactly: DRAFT:\s*([0-9a-f]{64}|none)/.exec(raw);
         const receipt = (m ? `INPUT: ${m[1]} ${m[2]}` : 'INPUT: eng ' + '0'.repeat(64)) + (dm ? `\nDRAFT: ${dm[1]}` : '');
         if (req.url?.includes('/messages')) {
           res.writeHead(500, { 'content-type': 'application/json' });
@@ -1500,7 +1500,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
         let promptText = body;
         try { const j = JSON.parse(body); promptText = j.messages?.[0]?.content ?? j.input ?? body; } catch {}
         const inputLine = /(INPUT:\s*[a-z]+\s+[0-9a-f]{64})/i.exec(promptText)?.[1] ?? `INPUT: eng ${'0'.repeat(64)}`;
-        const draftSha = /DRAFT:\s*([0-9a-f]{64}|none)/i.exec(promptText)?.[1];
+        const draftSha = /the line after INPUT is exactly: DRAFT:\s*([0-9a-f]{64}|none)/i.exec(promptText)?.[1];
         const reviewText = makeReviewMd(inputLine, [], draftSha);
         res.writeHead(200, { 'content-type': 'application/json' });
         if ((req.url ?? '').includes('messages')) {

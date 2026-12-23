@@ -706,10 +706,13 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       cleared: clearedIdsAndFps,
     };
     const capStop = unresolvedCapStopAt(repoRoot, process.env, { ...stopCheckBase, body: bodyText });
-    if (capStop.blocked) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${capStop.reason}; nothing written`) + '\n'); return EXIT.refused; }
-    if (liveBody) {
-      const liveCapStop = unresolvedCapStopAt(repoRoot, process.env, { ...stopCheckBase, body: liveBody });
-      if (liveCapStop.blocked) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${liveCapStop.reason}; nothing written`) + '\n'); return EXIT.refused; }
+    // An unfinished review is refused after the stage checks below, which name the reader that is missing and how to resume it.
+    let unfinishedStop: string | undefined;
+    const refuseStop = (reason: string) => { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${reason}; nothing written`) + '\n'); return EXIT.refused; };
+    for (const stop of [capStop, ...(liveBody ? [unresolvedCapStopAt(repoRoot, process.env, { ...stopCheckBase, body: liveBody })] : [])]) {
+      if (!stop.blocked) continue;
+      if (!stop.reason.startsWith('REVIEW_UNFINISHED:')) return refuseStop(stop.reason);
+      unfinishedStop ??= stop.reason;
     }
     // Decoupled exact-tree review stages: fail closed if any mandatory stage is incomplete or stale (zero substitute receipts),
     // while carrying cleanly bound stages across proven behavior=0 pure base merges and Step 14.5 plain-docs-only edits.
@@ -793,6 +796,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         }
       }
     }
+    if (unfinishedStop) return refuseStop(unfinishedStop);
     let counted = false;
     const problem = checkReviewWrite(repoRoot, base, at, headTreeSha ?? undefined, runFlag(rest), loopRaw, ledgerArg, rest.includes('--legacy-unique-proof'), citationReview ? byTrailer : undefined)
       ?? (undo !== undefined ? undefined : recordedReviewProblem(repoRoot, base, { carries: (tree, run) => (!targetedFreshAtHead || targetedReadRecorded(run, headTreeSha ?? '')) && stageCarry.checkCarry({ ...stageCarry, recordedTree: `${tree} ${fs.realpathSync(repoRoot)}`, expectedTree: headTree, workdirClean }).ok, platform: platformId !== undefined, declared: declared as RiskClass[], args: rest.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : [], onSummary: s => { counted = true; reviewLoop = withRunVoices({ ...(reviewLoop?.dispatches ? { dispatches: reviewLoop.dispatches } : {}), ...parseReviewLoop(s)! }); } }));

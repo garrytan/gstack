@@ -1095,7 +1095,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after a recorde
     const fence = '```';
     const common = {
       schema_version: 1, reviews: reviewRecordIds(readBranchRoundSummary(fB.dir, fB.env, { base: 'main' })), head: h7B, head_tree: tree7B, base: 'main',
-      review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2 },
+      review_loop: { passes: 2, blocking_found: 0, deferred: 0, rounds: 2, ledgers_read: 2, scope: 'frozen' },
     };
     const nullGateScan = {
       gstack_version: '1.111.3.0', product_patch_id: patch7B,

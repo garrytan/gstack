@@ -103,6 +103,15 @@ function completeReader(
   expect(collect.status, collect.stdout + collect.stderr).toBe(EXIT.ok);
 }
 
+/** Log the pass a receipt is about to count, as Step 9.4 does before Step 19 writes. */
+function logPass(dir: string, env: Record<string, string>): void {
+  const start = runBin(dir, env, 'gstack-review-log', ['--start', 'review']);
+  expect(start.status, start.stdout + start.stderr).toBe(EXIT.ok);
+  const row = { skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean', issues_found: 0, critical: 0, completed: true, converged: true, findings: [] };
+  const done = runBin(dir, env, 'gstack-review-log', ['--finish', start.stdout.trim().split('\n')[0]!, JSON.stringify(row)]);
+  expect(done.status, done.stdout + done.stderr).toBe(EXIT.ok);
+}
+
 /** Render one stage of a pass and return its reader. */
 function stageReader(dir: string, env: Record<string, string>, manifest: string, stage: 'red-team' | 'voices') {
   const r = runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', manifest, '--stage', stage]);
@@ -190,6 +199,7 @@ describe('1. Zero-risk light reliability review (panel and lean modes)', () => {
     }
 
     const head = sh(dir, env, 'git rev-parse HEAD');
+    logPass(dir, env);
     const receiptOut = path.join(dir, '.state/receipt.json');
     const write = runBin(dir, env, 'gstack-ship-receipt', [
       'write', '--pr', '101', '--head', head, '--base', 'main', '--version', '1.0.0',
@@ -390,6 +400,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     expect(ver2.stdout).toContain('REVIEW_STAGES: complete=yes');
     expect(ver2.stdout).toContain('VERIFY: clean');
 
+    logPass(dir, env);
     const okOut = path.join(dir, '.state/ok-receipt.json');
     const wOk = runBin(dir, env, 'gstack-ship-receipt', [
       'write', '--pr', '102', '--head', head1, '--base', 'main', '--version', '1.0.0',
@@ -566,6 +577,7 @@ describe('3. Decoupled exact-tree review stages and single-stage resume on depth
     expect(ver.stdout).toContain('REVIEW_STAGES: complete=yes');
     expect(ver.stdout).toContain('VERIFY: clean');
 
+    logPass(dir, env);
     const receiptOut = path.join(dir, '.state/retry-ok-receipt.json');
     const wOk = runBin(dir, env, 'gstack-ship-receipt', ['write', '--pr', '104', '--head', head1, '--base', 'main', '--version', '1.0.0', '--review-ledger', m0.ledger, '--out', receiptOut]);
     expect(wOk.status, wOk.stdout + wOk.stderr).toBe(EXIT.ok);

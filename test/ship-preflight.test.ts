@@ -47,18 +47,18 @@ describe('gstack-ship-preflight', () => {
     expect(fetch.stdout).not.toContain('MERGE:');
   });
 
-  // Value: protects=a branch name push would refuse stops before the review, whose record a later rename would lose; fails_when=preflight passes a never-pushed coded name, or stops one already on origin;
+  // Value: protects=an author hears about a branch name push would warn on before the review, whose record a later rename would lose; fails_when=preflight stays silent about a never-pushed coded name, stops on it, or warns about one already on origin;
   //   why_new=push alone checked the name, after the review; seam=.gstack/plain-titles.json, git ls-remote; no_claim=the naming rules
-  test('a never-pushed branch name push would refuse stops before the review; one already on origin does not', () => {
+  test('a never-pushed branch name push would warn on is named before the review and never stops it; one already on origin is not named', () => {
     const f = fx();
     f.write({ '.gstack/plain-titles.json': JSON.stringify({ codes: ['\\bGST-\\d+\\b'], terms: [], allow: [], since: '2026-11-08', exempt_branch_prefixes: [] }) });
     f.commit('policy');
     f.git('branch', '-m', 'gst-1825-checks');
     const named = f.run(PREFLIGHT, ['--base', 'main']);
-    expect(named.status, named.stdout).toBe(3);
-    expect(named.stdout).toContain('STOP: the branch name gst-1825-checks is not plain words');
+    expect(named.status, named.stdout).toBe(0);
+    expect(named.stdout).toContain('BRANCH: warning "gst-1825" not plain words');
     f.git('push', '-q', 'origin', 'gst-1825-checks');
-    expect(f.run(PREFLIGHT, ['--base', 'main']).stdout).not.toContain('is not plain words');
+    expect(f.run(PREFLIGHT, ['--base', 'main']).stdout).not.toContain('not plain words');
   });
 
   // Value: protects=the default-branch abort reads the remote's HEAD, not a local origin/HEAD a clone pointed at the feature branch; fails_when=a checkout whose local origin/HEAD names the feature branch is refused as "on the base branch";

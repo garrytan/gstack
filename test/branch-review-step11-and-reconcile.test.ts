@@ -182,7 +182,7 @@ function logReviewRow(
   const payload = JSON.stringify({
     skill,
     via: 'ship',
-    ...(skill === 'review' ? { pass: opts.pass ?? 1, review_scope: 'frozen' } : {}),
+    ...(skill === 'review' ? { pass: opts.pass ?? 1, review_scope: 'frozen' } : { source: 'outside-voice', outside_provider: 'openai', outside_status: 'completed' }),
     status: opts.status,
     completed: true,
     converged: opts.converged ?? (opts.status === 'clean'),

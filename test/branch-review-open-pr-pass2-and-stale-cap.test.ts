@@ -34,6 +34,7 @@ import {
   readBranchRoundSummary,
   recordCapRefusal,
   unresolvedCapStopAt,
+  reviewRecordIds,
 } from '../lib/branch-review-rounds';
 import { gitArgvIn } from './helpers/scratch-repo';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
@@ -363,9 +364,9 @@ function writeAndVerifyReceipt(
   return bodyFile;
 }
 
-const priorReceiptBody = (head: string, run: string, rounds = 1, passes = rounds) =>
+const priorReceiptBody = (head: string, run: string, rounds = 1, passes = rounds, reviews?: string[]) =>
   '## Summary\n\nPrior review run.\n\n```gstack-ship-receipt\n'
-  + JSON.stringify({ schema_version: 1, head, run, review_loop: { passes, blocking_found: 0, deferred: 0, rounds } })
+  + JSON.stringify({ schema_version: 1, head, run, reviews, review_loop: { passes, blocking_found: 0, deferred: 0, rounds } })
   + '\n```\n';
 
 describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stale cap-refusal recovery', () => {
@@ -1004,8 +1005,9 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     const h2p = fPrStop.head();
     const t2p = fPrStop.git('rev-parse', 'HEAD^{tree}');
     recordCapRefusal(fPrStop.dir, fPrStop.env, { reason: 'PR_ROUND_CAP' });
-    const prBodyDisjoint = priorReceiptBody('e'.repeat(40), 'other-pr-worker', 1, 1);
-    expect(unresolvedCapStopAt(fPrStop.dir, fPrStop.env, { head: h2p, tree: t2p, body: prBodyDisjoint }).blocked).toBe(false);
+    const prBodyDisjoint = priorReceiptBody('e'.repeat(40), 'other-pr-worker', 1, 1, reviewRecordIds(readBranchRoundSummary(fPrStop.dir, fPrStop.env, { base: 'main' })));
+    const disjoint = unresolvedCapStopAt(fPrStop.dir, fPrStop.env, { head: h2p, tree: t2p, body: prBodyDisjoint });
+    expect(disjoint.blocked, disjoint.blocked ? disjoint.reason : '').toBe(false);
     const prBodyStopped = `${prBodyDisjoint}\n\`\`\`gstack-receipt-runs\n`
       + JSON.stringify({ head: 'e'.repeat(40), run: 'other-pr-worker', mark: 'stop', reason: 'PR_ROUND_CAP: convergence stopped (stop_captain_rescope: material_scope_drift)' })
       + '\n```\n';
@@ -1053,6 +1055,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     expect(pRunless.status, pRunless.out + pRunless.err).toBe(EXIT.ok);
     expect(pRunless.out + pRunless.err).not.toContain('PR_ROUND_CAP');
     expect(readBranchRoundSummary(fRunless.dir, fRunless.env)?.rounds).toBe(3);
-    expect(unresolvedCapStopAt(fRunless.dir, fRunless.env, { head: fRunless.head(), body: fs.readFileSync(prRunless.bodyFile, 'utf8') }).blocked).toBe(false);
+    const listedRunless = priorReceiptBody('b'.repeat(40), 'other-worker-run', 1, 1, reviewRecordIds(readBranchRoundSummary(fRunless.dir, fRunless.env, { base: 'main' })));
+    expect(unresolvedCapStopAt(fRunless.dir, fRunless.env, { head: fRunless.head(), body: listedRunless })).toEqual({ blocked: false });
   }, 120_000);
 });

@@ -186,7 +186,7 @@ const GST3562_967_CASES = { a: 20, b: 96, d: 10, e: 60, h: 480 };
  */
 const GST4140_967_CASES = { 'gate:outside': 38, 'light:outside': 28, 'standard:outside': 38 };
 /* HARN-92 adds readers and drops none (test/helpers/harn92-replay.ts): on gate class before Step 11 ran, a loop main left done plans Step 11's voices first; each such case reads back as main's done. */
-const MAIN_SECTIONS = '1273cb8e2226667686db0c6f0da11461b25b83d2a7ebf518d8b5e7b6340334de';
+const MAIN_SECTIONS = 'd49f5224095ae2ce19c0820aea32843e684f42f3941f7f92e97d309a572cba3f';
 describe('GST-967 dispatch-superset no-loss check', () => {
   // Value: protects=the no-loss rule for review-depth changes: GST-967 drops, renames and re-efforts no reviewer main dispatches on any grid case, changes no brief body, and GST-3562 A changes only the kinds its replay allows; fails_when=a non-stop plan changes outside those kinds, a voices step appears off gate class or after Step 11, it dispatches anything but the three voices, or a brief body moves;
   //   why_new=GST-967; seam=planReview, sectionTexts; no_claim=what the added voices find (they only add coverage)

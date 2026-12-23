@@ -144,7 +144,8 @@ function integrate(cwd: string, base: string, run: string | undefined, r: Report
   const head = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(remoteHead.stdout)?.[1] ?? defaultBaseBranch(cwd).branch;
   if (branch === head) { r.stop(`on the base branch (${branch}): ship from a feature branch`); return false; }
   const name = remoteHead.stdout.split('\n').some(l => l.endsWith(`\trefs/heads/${branch}`)) ? null : unplainBranch(top, branch);
-  if (name) { r.stop(`${name.stop}, then rerun; the review is recorded under the branch name, so a later rename would lose it`); return false; }
+  if (name && 'invalid' in name) { r.stop(`${name.invalid}, then rerun`); return false; }
+  if (name) r.add(`BRANCH: warning ${name.matches}; rename it before the review if you want to, because the review is recorded under the branch name`);
   const stat = git(cwd, ['diff', forkPoint(cwd, base), '--shortstat']).stdout.trim();
   const lines = [...stat.matchAll(/(\d+) (insertion|deletion)/g)].reduce((n, m) => n + Number(m[1]), 0);
   const commits = git(cwd, ['rev-list', '--count', `origin/${base}..HEAD`]).stdout.trim();

@@ -21,9 +21,9 @@ Prepare the title in a private file; Step 19 posts that file, never a shell stri
 4. **NO_VERSION:** replaces items 1-3: keep an existing title (the platform title
    piped straight into the file), or write `<plain change>[ (<issue code>)]`; no version prefix.
 5. **Plain title:** run `~/.claude/skills/gstack/bin/gstack-plain-title check --title-file "$TITLE_FILE"`. On
-   `refused=<n>`, rewrite the file's front in everyday words (each `PLAIN_TITLE:` line names the word) and
-   rerun until `ok`, `exempt` or `none`; an existing PR's title is rewritten the same way. Then
-   `gstack-plain-title check --branch "$(git branch --show-current)" --mode warn` and print its last line;
+   `warned=<n>`, rewrite the file's front in everyday words once (each `PLAIN_TITLE:` line names the word), an
+   existing PR's title the same way, then continue: wording never stops the ship. Then
+   `gstack-plain-title check --branch "$(git branch --show-current)"` and print its last line;
    a pushed branch is never renamed.
 
 Save the title file name for Step 19.
@@ -210,7 +210,8 @@ from `## Tests` on, ending with the Agent notes section.
 
 In a new shell, restore Step 14.5's saved section file path as `DOCS_SECTION_FILE`
 and substitute the printed names. The block deletes both drafts; to change the body,
-write fresh ones.
+write fresh ones. `PROSE:`, `PLAIN_TITLE:` and `PLAIN_BODY:` lines are wording warnings: when they
+name something worth fixing, write fresh drafts once, then publish.
 
 ```bash
 : "${DOCS_SECTION_FILE:?Restore the saved Step 14.5 section file path before composing}"
@@ -218,8 +219,8 @@ PR_BODY_FILE=$(mktemp "${TMPDIR:-/tmp}/gstack-pr-body.XXXXXX") || { echo "ERROR:
 BODY_TOP_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<body-top-file-name>"
 BODY_REST_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<body-rest-file-name>"
 [ -s "$BODY_TOP_FILE" ] && [ -s "$BODY_REST_FILE" ] || { echo "Not composed: $BODY_TOP_FILE or $BODY_REST_FILE is empty, so the body was never written. Write both, then rerun." >&2; exit 1; }
-~/.claude/skills/gstack/bin/gstack-prose-lint "$BODY_TOP_FILE" --sections 'Why,What changed,Blast radius' --gate >&2 || { echo "Not composed: fix what gstack-prose-lint printed above (a PROSE: line is a sentence to rewrite in the draft; a usage line means the draft lost a heading), then rerun." >&2; exit 1; }
-~/.claude/skills/gstack/bin/gstack-plain-title check --body-file "$BODY_TOP_FILE" >&2 || { echo "Not composed: rewrite what the PLAIN_TITLE: and PLAIN_BODY: lines above name (at most three plain lines before the first ## heading, no listed word above the Agent notes section), then rerun." >&2; exit 1; }
+~/.claude/skills/gstack/bin/gstack-prose-lint "$BODY_TOP_FILE" --sections 'Why,What changed,Blast radius' >&2 || { echo "Not composed: gstack-prose-lint did not run (its error is above); repair it, then rerun." >&2; exit 1; }
+~/.claude/skills/gstack/bin/gstack-plain-title check --body-file "$BODY_TOP_FILE" >&2 || { echo "Not composed: gstack-plain-title did not run (its error is above); repair it, then rerun." >&2; exit 1; }
 { awk 1 "$BODY_TOP_FILE" && cat -- "$DOCS_SECTION_FILE" && echo && awk 1 "$BODY_REST_FILE"; } > "$PR_BODY_FILE" || exit 1
 rm "$BODY_TOP_FILE" "$BODY_REST_FILE"
 echo "PR_BODY_FILE: $PR_BODY_FILE"
@@ -317,9 +318,8 @@ Branch on the exit code of either block:
   wrote. One an earlier /gstack-ship run wrote is stale: put the live body (it keeps the run history)
   minus those sections in `$PR_BODY_FILE`. Read the live body again: if it changed, stop and report;
   else rerun the body command with `--replace`. When unsure, keep it and name it in Step 22's report. Then remove `$PR_BODY_FILE` and the title file.
-- **4** nothing was posted, title and body checked in one pass. For each `PLAIN_TITLE:` line, rewrite the
-  title file's front the way it says (Step 18 item 5); for each `PLAIN_BODY:` line, rewrite `$PR_BODY_FILE`
-  the way it says (docs/troubleshooting.md#plain-body-refused). Then rerun the same block.
+- **4** `.gstack/plain-titles.json` is invalid and nothing was posted: fix the key the line names, then rerun the
+  same block (docs/troubleshooting.md#plain-policy-invalid).
 - **1** HIGH finding: BLOCKED — do not publish. Rotate and redact at the source, then
   compose fresh files.
 - **2** MEDIUM findings, printed as `RULE:` lines with a `TOKEN:`. AskUserQuestion per

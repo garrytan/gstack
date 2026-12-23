@@ -589,12 +589,13 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
         status: "clean",
       }), converged: true },
     );
+    saveReaderAnswers({ dir: fx.repoDir, env: fx.env }, r3Open);
     const postR3Stop = branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, {
       head: h3,
       tree: fx.tree(),
       base: "main",
     });
-    expect(postR3Stop.blocked).toBe(false);
+    expect(postR3Stop.blocked, postR3Stop.blocked ? postR3Stop.reason : "").toBe(false);
 
     // Also verify fresh-run invocation (--last none, no --pass 2) on a converging 12->3 branch permits Round 3
     const fresh = make12To3Fixture("feat/case1-fresh-run-12-to-3");

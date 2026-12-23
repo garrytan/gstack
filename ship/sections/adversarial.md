@@ -136,7 +136,7 @@ echo "OUTSIDE_STATUS: completed provider=codex host=claude $_OUTSIDE_ID"
 Use Bash `timeout: 600000`; show the full response in a `tool-output` fence. Require successful execution and valid markers. Refusal, empty/malformed output, missing score/severity/completion markers, timeout or CLI failure means `outside_status: unavailable`. P0/P1 findings block like native ones; `OUTSIDE_STATUS: unverified` is missing coverage. No native reviewer stands in for a failed run. After either outcome, delete only your private prompt; scratch cleanup is automatic.
 
 Present the full output verbatim. A Critical, High or `Blocks: yes` finding is CRITICAL; `Blocks: no` never lowers one, and only a named policy ground drops it.
-Queue its findings for Step 9.4; edit nothing in Step 11.
+Queue its findings for Step 9.4 without editing anything in Step 11.
 
 **Error handling:** a failed run is missing coverage. Say so; it is never a pass, and the Red Team does not replace it.
 - **Auth failure:** If stderr contains "auth", "login", "unauthorized", or "API key": "Codex authentication failed. Run \`codex login\` to authenticate."

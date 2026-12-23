@@ -669,15 +669,22 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     }
 
     // Once the owner rules that Step 11 voice blocker on the clean Step 9 head, evidence.valid returns to true and cap-stop unblocks.
-    const ruleRes = f.run('gstack-approvals', [
-      'rule', '--finding', 'docs/DEVICE_GUIDE.md:20:cap-blocker', '--head', rev2.head,
+    const rule = (finding: string) => f.run('gstack-approvals', [
+      'rule', '--finding', finding, '--head', rev2.head,
       '--reason', 'accepted as disclosed note', '--words', 'ship with note', '--by', 'Owner',
       '--owner-ref', 'PR-77:issuecomment-1001',
     ]);
+    const ruleRes = rule('docs/DEVICE_GUIDE.md:20:cap-blocker');
     expect(ruleRes.status, ruleRes.out + ruleRes.err).toBe(EXIT.ok);
     const afterRuled = readBranchRoundSummary(f.dir, f.env)!;
     expect(afterRuled.unresolved_blockers).toEqual([]);
     expect(afterRuled.evidence.valid).toBe(true);
+    // The log row's own "verified_closed" shows no test and no reviewer's saved answer, so pass 1's three stay open until each is ruled on too.
+    const earlier = ['docs/DEVICE_GUIDE.md:5:real-blocker', 'docs/DEVICE_GUIDE.md:9:id-blocker', 'docs/DEVICE_GUIDE.md:14:file-blocker'];
+    const claimed = unresolvedCapStopAt(f.dir, f.env, { head: rev2.head, tree: rev2.tree });
+    expect(claimed.blocked).toBe(true);
+    if (claimed.blocked) expect(claimed.blockers).toEqual(earlier);
+    for (const finding of earlier) { const r = rule(finding); expect(r.status, r.out + r.err).toBe(EXIT.ok); }
     expect(unresolvedCapStopAt(f.dir, f.env, { head: rev2.head, tree: rev2.tree }).blocked).toBe(false);
   }, 90_000);
 

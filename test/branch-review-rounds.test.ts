@@ -886,7 +886,7 @@ describe('pre-PR branch review rounds: counts are telemetry, recorded stops hold
     f.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ fingerprint: 'lib/billing.ts:1:money', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
     f.commitFile('lib/billing.ts', 'export function charge(cents: number) { return cents; }\n', 'fix: billing');
     const cleanHead = f.head();
-    f.logReview({ pass: 2, status: 'clean', converged: true, issues_found: 0, findings: [] });
+    f.logReview({ pass: 2, status: 'clean', converged: true, issues_found: 0, findings: [answeredByReviewer(f, { fingerprint: 'lib/billing.ts:1:money', severity: 'CRITICAL', blocking: true })] });
     f.commitFile('docs/billing.md', '# Billing\n\ncharge() now caps spend at $30 per run.\n', 'docs: clarify billing cap');
     const planArgs = ['--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', cleanHead];
     const planT = f.run('gstack-review-plan', ['--base', 'main', ...planArgs]);
@@ -1028,7 +1028,7 @@ describe('pre-PR branch review rounds: counts are telemetry, recorded stops hold
     const pj2 = JSON.parse(String(planFresh2.stdout));
     expect(pj2.next.step).toBe('full');
     expect(pj2.next.reason).not.toContain('PR_ROUND_CAP');
-    expect(pj2.dispatches.map((d: { role: string }) => d.role)).toContain('specialist');
+    expect(pj2.dispatches.map((d: { role: string }) => d.role)).toContain('red-team');
     expect(pj2.branch_round_cap.blocked).toBe(false);
     expect(pj2.branch_round_cap.cap).toBeNull();
     expect(pj2.branch_round_cap.rounds).toBe(2);

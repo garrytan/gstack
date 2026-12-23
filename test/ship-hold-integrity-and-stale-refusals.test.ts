@@ -195,7 +195,7 @@ function makeFixture(branch: string, opts: { withPolicy?: boolean } = {}): Fixtu
         critical: 0,
         informational: 0,
         findings: [],
-        review_binding: { state: 'verified', start_wtree: c.tree, end_wtree: c.tree },
+        review_binding: { state: 'verified', started_at: new Date(Date.parse(ts) + 1_000).toISOString(), start_wtree: c.tree, end_wtree: c.tree },
         timestamp: ts,
       }) + '\n',
     );
@@ -514,7 +514,8 @@ describePosix('old persisted c1 machine-local refusals do not hard-lock fresh cl
       );
       f.appendCleanReview(c2, 1, t2);
 
-      expect(unresolvedCapStopAt(f.repo, f.env, { head: c2.head, tree: c2.tree, base: 'main' }).blocked, tc.name).toBe(false);
+      const check = unresolvedCapStopAt(f.repo, f.env, { head: c2.head, tree: c2.tree, base: 'main' });
+      expect(check.blocked, `${tc.name}: ${check.blocked ? check.reason : ''}`).toBe(false);
 
       const outReceipt = path.join(f.root, `receipt-${tc.name}.md`);
       const writeRes = f.writeCleanReceipt(c2, outReceipt);
@@ -523,7 +524,7 @@ describePosix('old persisted c1 machine-local refusals do not hard-lock fresh cl
 
       const planRes = f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0']);
       expect(planRes.code, planRes.err).toBe(0);
-      expect(planRes.out, tc.name).toMatch(/^NEXT: voices \(verified review already covers exact HEAD /m);
+      expect(planRes.out, tc.name).toMatch(/^NEXT: done \(verified review already covers exact HEAD /m);
     }
   }, 60_000);
 });

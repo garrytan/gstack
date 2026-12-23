@@ -2296,7 +2296,11 @@ describe('land --pin: repositories with no version source (#5296)', () => {
 });
 
 describe('the review a READY note records (lib/ready-review.ts)', () => {
-  const queue = (fx: Fx, args: string[], state: string) => runBin(fx.repo, 'gstack-ship-queue', [...args, '--base', 'main'], { ...fx.env, GSTACK_STATE_ROOT: path.join(fx.repo.root, state) });
+  const queue = (fx: Fx, args: string[], state: string) => {
+    const env = { ...fx.env, GSTACK_STATE_ROOT: path.join(fx.repo.root, state) };
+    seedListedReview(fx.repo.work, { ...fx.repo.env, ...env });
+    return runBin(fx.repo, 'gstack-ship-queue', [...args, '--base', 'main'], env);
+  };
   const ready = (fx: Fx, pr: string, state = 'lane') => {
     fx.repo.git('checkout', '-q', 'pr-' + pr);
     const head = fx.repo.git('rev-parse', 'HEAD');

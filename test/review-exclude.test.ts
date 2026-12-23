@@ -145,7 +145,7 @@ describe('what review_exclude_paths excludes and keeps', () => {
     const briefs = fs.readdirSync(path.join(out, 'briefs')).filter(f => f.endsWith('.md')).map(f => fs.readFileSync(path.join(out, 'briefs', f), 'utf8'));
     expect(briefs.length).toBe(2);
     const cmds = [...new Set(briefs.flatMap(b => [...b.matchAll(/`[^`\n]*?(git diff [^`\n]*)`/g)].map(x => x[1]!)))];
-    expect(cmds.some(c => c.includes("'fixtures/*'"))).toBe(true);
+    expect(cmds.some(c => c.includes("'test/fixtures/*'")), cmds.join('\n')).toBe(true);
     const read = new Set(cmds.flatMap(c => pathsRead(repo, c, mb)));
     for (const f of EXCLUDED) expect(read.has(f)).toBe(false);
     for (const f of KEPT) expect(read.has(f)).toBe(true);

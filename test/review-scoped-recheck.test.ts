@@ -25,6 +25,7 @@ import * as path from 'node:path';
 import { spawnSync } from '../lib/spawn-sync';
 import { nextStep, planReview, SCOPED_RANGE_LINES, type History, type PlanInput } from '../lib/review-depth';
 import { evaluateDispatchGate, foldAuthoritativeReviewLogBlockers, hasAnchoredFullPrior, isVerifiedResolvedRound, readBranchRoundLedger, readBranchRoundSummary, recordDispatchedRound, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { bindReview } from '../lib/review-evidence';
 import { checkReviewSummary } from '../lib/review-eligibility';
 import { readManifest } from '../lib/review-pass';
@@ -343,7 +344,11 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const fx = makeRepo('feat/post-clean-narrow-e2e');
     const sinceIso = new Date(Date.now() - 5_000).toISOString();
     const h1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const { run } = seedRecordedReview({ work: fx.dir, env: fx.env, root: fx.workDir, row: null });
     fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true }]);
+    const saved = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!.file, rounds = JSON.parse(fs.readFileSync(saved, 'utf8'));
+    Object.assign(rounds.rounds[0], { source: 'dispatch', out: path.join(run, 'p1'), ledger: path.join(run, 'p1', 'review-ledger.jsonl') });
+    fs.writeFileSync(saved, JSON.stringify(rounds));
 
     const h2 = fx.commitFile('src/formatter.ts', bigModule('export const tweak = 1;'), 'fix: narrow polish');
     const planRes = fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']);
@@ -360,7 +365,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const merged2Path = path.join(p2Dir, 'merged.jsonl');
     const judged2Path = path.join(p2Dir, 'judged.jsonl');
     const mf2 = readManifest(mf2Path)!;
-    expect(mf2.diff_base).toBe(h1.head);
+    expect(mf2.diff_base, dispRes.stdout).toBe(h1.head);
     expect(mf2.readers.map(r => r.reader)).toEqual(['red-team']);
     const staged = fx.runDispatch(['stage', '--manifest', mf2Path, '--stage', 'red-team']);
     expect(staged.status, staged.stderr).toBe(0);
@@ -399,7 +404,6 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const reusePlan = fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']);
     expect(reusePlan.status, reusePlan.stderr).toBe(0);
     const reuse = JSON.parse(reusePlan.stdout);
-    console.log("DBG", JSON.stringify([reuse.next, reuse.dispatches, reuse.scope_decision]));
     expect(reuse.dispatches.map((d: any) => d.role)).toEqual(['outside-voice']);
     const flagged = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json', '--pass', '2', '--last', 'full', '--adversarial-ran', '--range-base', h2.head]).stdout);
     expect([flagged.next.step, flagged.dispatches]).toEqual(['done', []]);
@@ -506,7 +510,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
       expect(sum.evidence.valid).toBe(false);
     });
 
-    // Post-round-2: ruled R2 followed by new narrow follow-up continues via scoped, with or without the retired fixed2 switch
+    // Post-round-2: ruled R2 followed by new narrow follow-up gets the same next full review, with or without the retired fixed2 switch
     fx.seedReviewHistory([
       { pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true },
       { pass: 2, head: h2.head, tree: h2.tree, status: 'issues_found', voices: true, blockers: [{ id: 'p2/specialist-batched#1', fingerprint: blockerFp, path: 'src/formatter.ts', line: 1, category: 'reliability', summary: 'accepted note' }] },
@@ -518,8 +522,8 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(convPlan.dispatches.some((d: any) => d.role === 'red-team')).toBe(true);
 
     const fixed2Plan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '2', '--last', 'full', '--fixed-below', '--range-base', h2.head, '--gate-tagged', '0', '--json'], { GSTACK_REVIEW_CAP_MODE: 'fixed2' }).stdout);
-    expect(fixed2Plan.next.step).toBe('scoped');
-    expect(fixed2Plan.next.narrowRecheck).toBe(true);
+    expect(fixed2Plan.next.step).toBe('full');
+    expect(fixed2Plan.dispatches.map((d: any) => d.role)).toEqual(convPlan.dispatches.map((d: any) => d.role));
   }, 120_000);
 
   test('genuinely expanded risk, unruled docs/output edits, base merges, and changed numeric claims fail closed', () => {
@@ -915,7 +919,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const numMf = JSON.parse(fs.readFileSync(path.join(numOut, 'pass-manifest.json'), 'utf8'));
     const ovReader = numMf.readers.find((r: any) => r.role === 'outside-voice');
     expect(ovReader).toBeDefined();
-    expect(ovReader.diff_base).toBe(fxNum.git(['merge-base', 'main', 'HEAD']));
+    expect(ovReader.diff_base ?? numMf.diff_base).toBe(fxNum.git(['merge-base', 'main', 'HEAD']));
 
     // 5. Moved-HEAD verifiedReuse needing NEXT: voices works after 1 round (routes to voice_slots without adding a round) AND after 2 rounds (stays NEXT: voices, pass --voices exits 0, with or without the retired fixed2 switch), then terminates at NEXT: done after scoped HEAD voices.
     const fxMv = makeRepo('feat/moved-head-voices');

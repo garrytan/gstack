@@ -515,7 +515,9 @@ describe('4-surface fresh-process CLI parity: clean negative controls', () => {
       findings_resolved: 1,
     });
     delete derivedClean.findings;
-    writeLog(p, [derivedClean, readerAnswerRow({ commit: p.c2, tree: p.t2, timestamp: new Date(Date.parse(TS1) + 1000).toISOString() }, ['src/app.ts:2:bug'])]);
+    const raised = { ...makeReviewRow(p, { findings: [{ fingerprint: 'src/app.ts:2:bug', severity: 'CRITICAL', blocking: true, action: 'open' }] }), timestamp: SINCE, commit: p.c1.slice(0, 7), commit_full: p.c1, tree: p.t1, wtree: p.t1,
+      review_binding: { state: 'verified', started_at: SINCE, start_wtree: p.t1, end_wtree: p.t1, branch_id: p.branchId } };
+    writeLog(p, [raised, derivedClean, readerAnswerRow({ commit: p.c2, tree: p.t2, timestamp: new Date(Date.parse(TS1) + 1000).toISOString() }, ['src/app.ts:2:bug'])]);
 
     const readOut = runBin(p.repo, 'gstack-review-read', []).out;
     const readRow = readOut.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l)).find(row => row.status_source === 'derived');
@@ -778,7 +780,7 @@ describe('Both-outcomes workflow proof: hard-block vs ship-with-known-issues + v
     const start1 = runBin(p1.repo, 'gstack-review-log', ['--start', 'review']);
     expect(start1.status, start1.err).toBe(EXIT.ok);
     const log1 = runBin(p1.repo, 'gstack-review-log', [
-      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'issues_found', issues_found: 1, critical: severity === 'CRITICAL' ? 1 : 0, informational: 0, completed: true, converged: true, review_scope: 'frozen', timestamp: TS1, findings: [noteFinding] }),
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'issues_found', issues_found: 1, critical: severity === 'CRITICAL' ? 1 : 0, informational: 0, completed: true, converged: true, review_scope: 'frozen', timestamp: new Date().toISOString(), findings: [noteFinding] }),
       '--finish', start1.out.trim(),
     ]);
     expect(log1.status, log1.err).toBe(EXIT.ok);
@@ -816,7 +818,7 @@ describe('Both-outcomes workflow proof: hard-block vs ship-with-known-issues + v
     const start2 = runBin(p2.repo, 'gstack-review-log', ['--start', 'review'], intEnv);
     expect(start2.status, start2.err).toBe(EXIT.ok);
     const log2 = runBin(p2.repo, 'gstack-review-log', [
-      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, completed: true, converged: true, review_scope: 'frozen', timestamp: TS1, findings: [{ fingerprint: gateFp, path: 'src/app.ts', line: 1, severity: 'CRITICAL', blocking: true, gate: 'RH-15', gate_id: 'g-int-ok', action: 'kept', reason: 'verified timeout bump in interactive session' }] }),
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, completed: true, converged: true, review_scope: 'frozen', timestamp: new Date().toISOString(), findings: [{ fingerprint: gateFp, path: 'src/app.ts', line: 1, severity: 'CRITICAL', blocking: true, gate: 'RH-15', gate_id: 'g-int-ok', action: 'kept', reason: 'verified timeout bump in interactive session' }] }),
       '--finish', start2.out.trim(),
     ], intEnv);
     expect(log2.status, log2.err).toBe(EXIT.ok);

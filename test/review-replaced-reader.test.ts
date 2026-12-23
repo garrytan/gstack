@@ -169,14 +169,12 @@ describe('gstack-ship-release finish after a reader was replaced in the voices f
     };
 
     const p1 = folder('p1');
-    p1.reply('specialist-batched');
     p1.cli('stage', '--manifest', p1.manifest, '--stage', 'red-team');
     p1.reply('red-team');
     p1.judge();
     expect(p1.read(OV).state).toBe('planned');
     const voices = folder('p1-voices', '--voices');
     voices.cli('stage', '--manifest', voices.manifest, '--stage', 'voices');
-    voices.reply('adversarial-native');
     const error = voices.reply(OV, true);
     voices.judge();
     ok('gstack-review-log', '--finish', ok('gstack-review-log', '--start', 'review'), '--findings', path.join(run, 'p1/judged.jsonl'), JSON.stringify(PASS));

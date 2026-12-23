@@ -5,6 +5,7 @@
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { readLedger, unreadReplies } from '../lib/review-ledger';
 import { bin, cleanReply, host, repo, runPass, treeLine } from './helpers/review-pass-harness';
 
 const PROSE = 'I read the change. There are three blocking findings, and the worst one loses rows when the export is retried.\n\nRecommendation: fix because the export loses rows';
@@ -30,6 +31,7 @@ describe.skipIf(process.platform === 'win32')('a reply nobody can read is not a 
     expect(r.h.subs.get(r.h.asks[0]!)!.asked).toContain('REVIEW_VERDICT: blocking=<n>');
     expect(r.text).toContain('kind=unreadable_reply next=ask_again');
     expect(r.text).toMatch(/STOP: outside-voice \(subagent \d+\) was asked again and nobody can read its second reply either, so its review is incomplete\n[^\n]*kind=unreadable_reply next=stop \(its REVIEW_VERDICT line is missing, no finding could be read, and it has no NO FINDINGS line/);
+    expect(unreadReplies(readLedger(r.ledger), 'outside-voice').size).toBe(2);
     const verified = r.run('verify', '--ledger', r.ledger);
     expect(verified.status).not.toBe(0);
     expect(verified.out).toContain('unreadable_reply');
@@ -56,6 +58,7 @@ describe.skipIf(process.platform === 'win32')('a reply nobody can read is not a 
   ])('without asking again, %s', async (_name, reply, labels) => {
     const r = await reviewed(reply);
     expect(r.h.asks).toEqual([]);
+    expect(unreadReplies(readLedger(r.ledger), 'outside-voice').size).toBe(0);
     expect(r.text).toContain('NEXT: judge the voices');
     expect(r.rows.map(x => x.label)).toEqual(labels);
   }, 180_000);

@@ -1052,27 +1052,32 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(rulingsH7.status, rulingsH7.err).toBe(EXIT.ok);
     const bodyH7 = path.join(f.workDir, 'h7-body.md');
     fs.writeFileSync(bodyH7, `## Summary\n\nRuled H7 edit with fresh targeted review.\n\n${rulingsH7.out}\n`);
-    const writeH7 = () => runBin(f, 'gstack-ship-receipt', [
+    const writeH7 = (typed = true) => runBin(f, 'gstack-ship-receipt', [
       'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'h7-ruled-run',
       '--ledger', path.join(p2Out, 'review-ledger.jsonl'),
       '--review-ledger', path.join(p2Out, 'review-ledger.jsonl'), '--review-manifest', p2Mf,
-      '--review-targeted', JSON.stringify(freshTargetedCli),
+      ...(typed ? ['--review-targeted', JSON.stringify(freshTargetedCli)] : []),
       '--review-loop', JSON.stringify({ passes: 2, blocking_found: 1, deferred: 0, fixed: 1, noted: 0, rounds: 2 }),
       '--body', bodyH7,
     ]);
     const typedOnly = writeH7();
     expect(typedOnly.status, 'a typed targeted record with no recorded targeted read must not carry the review to H7').toBe(EXIT.refused);
 
-    const targPass = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(f.workDir, 'p3'), '--pass', 'p3',
+    // The owner's ruling covers the H7 edit and no targeted reader exists to ask, so the plan sends no one.
+    const p3Out = path.join(f.workDir, 'p3');
+    const ruledPass = runBin(f, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', p3Out, '--pass', 'p3',
       '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', rev6.head,
     ]);
-    expect(targPass.status, targPass.out + targPass.err).toBe(EXIT.ok);
-    const p3Mf = path.join(f.workDir, 'p3', 'pass-manifest.json');
-    expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p3Mf, '--stage', 'voices']).status).toBe(EXIT.ok);
-    completeReadersInStage(f, p3Mf, new Set(['voices']), t7Line);
-    judgeAndVerify(f, p3Mf);
-    const wrH7 = writeH7();
+    expect(ruledPass.status, ruledPass.out + ruledPass.err).toBe(EXIT.ok);
+    expect(ruledPass.out).toContain('NEXT: done (every edit since --range-base is ruled a note');
+    expect(fs.existsSync(path.join(p3Out, 'pass-manifest.json'))).toBe(false);
+    // The orphaned review was logged as not completed, so it holds the receipt until a review finishes after it.
+    const unfinished = writeH7(false);
+    expect(unfinished.status, unfinished.out).toBe(EXIT.refused);
+    expect(unfinished.err).toContain('was logged as not completed');
+    logReviewRow(f, 'review', { pass: 3, status: 'clean', findings: [] });
+    const wrH7 = writeH7(false);
     expect(wrH7.status, wrH7.out + wrH7.err).toBe(EXIT.ok);
 
     // Negative control: genuine active voice blocker on H7 MUST still block fail-closed

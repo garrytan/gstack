@@ -131,9 +131,10 @@ onPosix('only a reviewer\'s saved reply confirms a finding', () => {
   test('a confirmation an older version logged still counts for a finding a review raised, and never for the author\'s own fix', () => {
     for (const [first, ships] of [[critical, true], [{ ...critical, action: 'fixed' }, false]] as Array<[Finding, boolean]>) {
       const b = branch();
-      b.review([first]);
+      b.review([first], { older: '2026-12-22T11:00:00.000Z' });
       b.commit('src/app.ts', b.app('fixed'));
       b.review([b.closed(critical)], { pass: 2, older: true });
+      b.newRun('2026-12-22T10:00:00.000Z');
       if (ships) expectShips(b); else expectRefused(b, PRIVACY);
     }
   }, 120_000);
@@ -341,7 +342,7 @@ onPosix('a finding that a review or its owner answers still ships', () => {
       const b = branch(), sum = readBranchRoundSummary(b.work, b.env, { base: 'main' })!, rounds: Finding[] = [], rows: Finding[] = [];
       for (const f of [sum.file, sum.review_log]) fs.mkdirSync(path.dirname(f), { recursive: true });
       const pass = (state: 'open' | 'confirmed' | 'elsewhere') => {
-        const n = rounds.length + 1, at = new Date(Date.now() - 3_600_000 + n * 60_000).toISOString();
+        const n = rounds.length + 1, after = (ms: number) => new Date(Date.parse('2026-12-22T12:00:00.000Z') + n * 60_000 + ms).toISOString(), at = after(0);
         if (state === 'elsewhere') b.commit('src/other.ts', `export const other = ${n};\n`);
         else b.commit('src/app.ts', b.app(`step ${n}`));
         const head = b.head(), tree = b.git('rev-parse', 'HEAD^{tree}'), status = state === 'open' ? 'issues_found' : 'clean';
@@ -349,7 +350,7 @@ onPosix('a finding that a review or its owner answers still ships', () => {
         expect(gate.allowed, `review ${n}: ${gate.reason}`).toBe(true);
         rounds.push({ id: `r${n}`, pass_id: `p${n}`, round_kind: 'full', source: 'dispatch', head, tree, wtree: tree, started_at: at, completed_at: at, status, blocking_open: state === 'open' ? [PRIVACY] : [], evidence_paths: [] });
         rows.push({
-          skill: 'review', via: 'ship', pass: n, commit_full: head, tree, wtree: tree, timestamp: at, status, completed: true, converged: true, review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree },
+          skill: 'review', via: 'ship', pass: n, commit_full: head, tree, wtree: tree, timestamp: after(2_000), status, completed: true, converged: true, review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree, started_at: after(1_000) },
           findings: state === 'elsewhere' ? [] : [state === 'open' ? critical : { ...b.closed(critical), action }],
         });
         fs.writeFileSync(sum.file, JSON.stringify({ v: 1, branch: 'feat', slug: sum.slug, rounds, stops: [] }));
@@ -720,6 +721,11 @@ onPosix('the reviewer is asked about each open finding by id', () => {
         expect(listed(b)).toEqual([CORRECTNESS]);
         readPass(b, 2, null);
         b.review([], { pass: 2 });
+        if (how === 'a minor note without its id') {
+          const unnamed = b.ship({ ledgers: run, refused: true });
+          expect([unnamed.written, unnamed.err.includes(`unrecorded=1 (${id})`)], unnamed.err).toEqual([false, true]);
+          b.review([{ ...b.closed(ordinary), ledger_id: id }], { pass: 2, asRead: true, skill: 'adversarial-review' });
+        }
       }
       const shipped = b.ship({ ledgers: run, refused: true, body: ruledNotes(b) });
       expect(shipped.written, shipped.err).toBe(true);
@@ -771,8 +777,10 @@ onPosix('the reviewer is asked about each open finding by id', () => {
     b.review([{ ...critical, ledger_id: id }]);
     b.commit('src/app.ts', `// moved down\n${b.app('fixed')}`);
     readPass(b, 2, null);
-    const elsewhere = b.bin('gstack-review-log', '--finish', b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!, JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'clean', issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, findings: [at(6)] }));
+    const token = b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!;
+    const elsewhere = b.bin('gstack-review-log', '--finish', token, JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'clean', issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, findings: [at(6)] }));
     expect([elsewhere.status, elsewhere.err.includes('nothing on record closes src/app.ts:6:privacy')], elsewhere.err).toEqual([1, true]);
+    b.ok('gstack-review-log', '--cancel', token, '--reason', 'its row was refused; the review is logged again below');
     b.review([at(4)], { pass: 2, asRead: true });
     const shipped = b.ship({ ledgers: path.join(b.root, 'run'), refused: true });
     expect(shipped.written, shipped.err).toBe(true);

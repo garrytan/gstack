@@ -33,6 +33,8 @@ export interface RecordedReviewOptions {
   run?: string;
   /** Record the pass's Step 11 directory (p<N>-voices) instead of p<N>. */
   voices?: boolean;
+  /** Also log a finished outside voice at the same commit, as a run that says Step 11 ran must have. */
+  outsideVoice?: boolean;
   /** Critical findings its reader raised, which no row answers; none by default. */
   blockers?: number;
 }
@@ -91,6 +93,7 @@ export function seedRecordedReview(o: RecordedReviewOptions): { run: string; sin
   fs.mkdirSync(path.dirname(loc.file), { recursive: true });
   fs.writeFileSync(loc.file, JSON.stringify(rounds));
   if (o.row !== null) fs.appendFileSync(loc.reviewLog, reviewRow(head, tree, mergeBase, at, { ...(o.pass ? { pass: o.pass } : {}), ...o.row }));
+  if (o.outsideVoice) fs.appendFileSync(loc.reviewLog, reviewRow(head, tree, mergeBase, at, { skill: 'adversarial-review', source: 'outside-voice', outside_provider: 'openai', outside_status: 'completed', ...(o.pass ? { pass: o.pass } : {}) }));
   return { run, since: at };
 }
 

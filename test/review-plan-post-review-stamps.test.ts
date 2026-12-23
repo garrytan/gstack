@@ -138,7 +138,7 @@ describe('GST-1775: a post-review NEXT: voices plan dispatches through pass --vo
     const full = runBin(repo, 'gstack-review-plan', ['--base', 'main', ...postReview]);
     expect(full.status, full.err).toBe(0);
     expect(full.out).toContain('NEXT: full');
-    expect(dispatchLines(full.out)).toEqual(['specialist', 'red-team', 'adversarial-native', 'outside-voice', 'targeted']);
+    expect(dispatchLines(full.out)).toEqual(['red-team', 'outside-voice']);
 
     const flags = [...postReview, '--blocking-open'];
     const plan = runBin(repo, 'gstack-review-plan', ['--base', 'main', ...flags]);
