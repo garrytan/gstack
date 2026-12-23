@@ -79,9 +79,14 @@ floor above; everything else is INFORMATIONAL. Asking for a block or
 discretionary recheck requires explaining concretely (1) what can break for
 whom, (2) how this change causes it, and (3) evidence (test or code path) — or
 what specific unresolved risk the next check settles; speculation, duplicates,
-and preferences do not block or trigger automatic restarts. Data loss, a trust-boundary
-bypass and uncapped spend stay forced CRITICAL (the sideways sweep rule); no
-lane, specialist, dedup or saved decision downgrades them.
+and preferences do not block or trigger automatic restarts. Text a user wrote
+or imported reaching a model they configured is how the product works: never a
+finding, a higher severity, or a reason to hold or block. Still report code
+that ignores their exclusions or off switches, uses a provider or budget they
+didn't set, leaks a password or key, or shows one person's data to another.
+Data loss, a trust-boundary bypass and uncapped spend stay forced CRITICAL (the
+sideways sweep rule); no lane, specialist, dedup or saved decision downgrades
+them.
 
 <a id="rulings-below-the-floor"></a>
 ### Rulings below the floor

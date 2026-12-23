@@ -1,0 +1,2 @@
+### Changed
+- **Reviewers no longer object when your own text goes to the model you set up.** One rule now reaches the red team, the outside voice and the plan reviewers: text you wrote or imported reaching a model you configured is how the product works, never a finding, a higher severity, or a reason to hold a change. They still report code that ignores an off switch such as `--no-extract`, uses a provider or budget you didn't set, leaks a password or key, or shows one person's data to someone else. It replaces about a dozen longer, differently worded versions.

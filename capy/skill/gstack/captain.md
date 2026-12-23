@@ -111,12 +111,10 @@ project can follow it:
    Never invent scope, data, or compliance restrictions the user did not ask for without naming a concrete harm
    (such as public data exposure, unauthorized third-party external send, credential/secret leak, auth/authz/injection/DoS,
    data loss or destructive/irreversible action, spend, or account-ban risk; vague caution or unconfirmed policy is not harm).
-   Authorized analysis sending the operator's or user's own internal records to already-configured AI model endpoints is not
-   public exposure and never warrants a hold; still enforce explicit owner/user opt-outs/disable flags, product code routing
-   end-user personal data to unauthorized third parties, public commits/posts, unauthorized third-party sends, credential
-   leaks, destructive actions, and personal-account risks. Any option that narrows requested scope, drops data sources, or adds an
-   unrequested restriction must state what it costs in results or coverage and must never be option 1 (the default
-   recommendation) unless a concrete named harm is stated right beside that pick.
+   Text a user wrote or imported reaching a model they configured is how the product works, never a harm or a reason
+   to hold. Any option that narrows requested scope, drops data sources, or adds an unrequested restriction must state
+   what it costs in results or coverage and must never be option 1 (the default recommendation) unless a concrete
+   named harm is stated right beside that pick.
 6. **"do it".** Every ask ends with "do it": take every recommendation in the list at full scope, the follow-ons
    the plan names (docs, trains, cleanups) included, and carry them through to done with no further ask. A named
    option ("A2") takes that option instead. For an autoplan gate, "do it" answers as `rec`; record the words.

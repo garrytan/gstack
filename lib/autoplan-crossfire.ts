@@ -572,7 +572,7 @@ export function crossfirePromptBlock(plan: CrossfirePlan, seat: SeatId, totalSea
       : 'AMBITION (standard): Balance practical correctness and simplicity against the stated user goal without unsolicited scope creep.';
 
   const riskDirective = plan.size_risk === 'high_risk_irreversible'
-    ? `RISK PROFILE (high_risk_irreversible — ${plan.risk_signals.join(', ')}): Apply deep adversarial scrutiny to data loss, privacy/PII leaks, auth/security bypasses, billing/money errors, external side effects, and rollback safety regardless of diff size.`
+    ? `RISK PROFILE (high_risk_irreversible — ${plan.risk_signals.join(', ')}): Apply deep adversarial scrutiny to data loss, one person's data reaching another, auth/security bypasses, billing/money errors, external side effects, and rollback safety regardless of diff size.`
     : plan.size_risk === 'large_narrow'
       ? 'RISK PROFILE (large_narrow): Focus strictly on mechanical correctness, missed call sites, edge cases, regressions, and safe rollback. ANTI-SCOPE-CREEP LOCK: do not suggest new features or architectural expansions.'
       : plan.size_risk === 'small_reversible'
