@@ -66,7 +66,7 @@ import { DEFAULT_MAX_TOKENS, apiTimeoutMs } from '../lib/outside-voice-api';
 import { estimateCostUsd, pricingRow } from '../lib/pricing';
 import { resultLine } from '../lib/result-codes';
 import { readLedger, release, summarize } from '../lib/spend-ledger';
-import { COORDINATOR_CONTRACT } from '../lib/coordinator-contract';
+import { COORDINATOR_CONTRACT, OWN_SETTINGS_WORKER_RULES } from '../lib/coordinator-contract';
 import { claimShadow, runShadow, shadowBeforeAnswer, shadowSwitch, type ShadowClaim, type ShadowOutcome } from '../lib/autoplan-shadow';
 import { exportShadow, renderShadowExport } from '../lib/autoplan-shadow-reader';
 
@@ -151,6 +151,7 @@ DRIVER: ${driverFile()}
           redacted (OWNER_WORDS: lines), refused (ARTIFACT_OWNER_WORDS) when one sits in plan.md code
   status  --out <dir> [--json]      export  --out <dir>      release --out <dir> --attempt <id>
   contract                          print lib/coordinator-contract.ts (the block every lane and reviewer prompt inherits word for word)
+  contract --own-settings-worker    also print what a worker that loads only the user's own Claude Code settings must know
 
 The first next needs --plan. The native voice is dispatched by the parent from the printed prompt file (a subagent on the
 parent's model); the outside voice runs through gstack-outside-voice or a cross-family subagent. Spend by host subagents is unknown.
@@ -660,7 +661,7 @@ async function main(argv: string[]): Promise<number> {
   const rest = normalizeArgs(rawRest);
   const json = rest.includes('--json');
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
-  if (cmd === 'contract') { process.stdout.write(COORDINATOR_CONTRACT + '\n'); return EXIT.ok; }
+  if (cmd === 'contract') { process.stdout.write([COORDINATOR_CONTRACT, ...(rest.includes('--own-settings-worker') ? [OWN_SETTINGS_WORKER_RULES] : [])].join('\n\n') + '\n'); return EXIT.ok; }
   if (cmd === 'prior-art') try { const p = preparePriorArtCommand(rawRest); const pj = Boolean(p.json); return p.mutates && p.outDir ? await publish(p.outDir, pj, mutating(p.outDir, pj, () => runPriorArtCommand(rawRest, pj), 15_000)) : runPriorArtCommand(rawRest, pj); } catch (e: any) { if (e instanceof RunError) { process.stderr.write(resultLine('gstack-autoplan prior-art', e.code, e.detail) + '\n'); return e.exit; } throw e; }
   const badFlag = unknownFlag(cmd, rest);
   if (badFlag) {
