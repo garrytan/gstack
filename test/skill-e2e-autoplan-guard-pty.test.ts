@@ -38,12 +38,13 @@
  * https://code.claude.com/docs/en/auto-mode-classifier-billing
  */
 import { expect } from 'bun:test';
+import { evalFrontier } from '../lib/eval-frontier';
 import * as path from 'node:path';
 import { describeIfSelected, testIfSelected } from './helpers/e2e-helpers';
 import { launchClaudePty, selectPtyNumberedOption } from './helpers/claude-pty-runner';
 import { closePacketReadAfterNotice, guardRunNeedsJournal, prepareGuardSession, startDispatchRelay, stoppedAtPhaseBoundary } from './helpers/autoplan-guard-pty';
 
-const MODEL = 'claude-haiku-5-5';
+const MODEL = evalFrontier('anthropic/haiku');
 
 describeIfSelected('autoplan publication guard live PTY', ['autoplan-guard-pty'], () => {
   testIfSelected('autoplan-guard-pty', async () => {

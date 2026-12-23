@@ -24,7 +24,7 @@ import { hermeticChildEnv } from './helpers/hermetic-env';
 import { parseCodexJSONL, type CodexResult } from './helpers/codex-session-runner';
 import { CODEX_EVAL_FINALIZE_MS, createCodexEvalCollector, runRecordedCodexEval } from './helpers/codex-eval';
 import { MULTIBLOCK_SENTINEL_KEY, multiblockProblems, routerPathFromPromptInput } from './helpers/codex-multiblock';
-import { CODEX_FRONTIER_MODEL } from '../scripts/resolvers/constants';
+import { CODEX_EVAL_MODEL } from '../lib/eval-model';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const CASE = 'codex-multiblock-live';
@@ -99,7 +99,7 @@ function codexExec(args: string[], env: NodeJS.ProcessEnv, cwd: string, scratch:
         suite: 'codex-e2e-multiblock-live',
         budgetMs: CAPTURE_MS,
         run: signal => codexExec(['exec', '--json', '-s', 'read-only', '--skip-git-repo-check',
-          '--model', process.env.GSTACK_CODEX_MODEL ?? CODEX_FRONTIER_MODEL,
+          '--model', process.env.GSTACK_CODEX_MODEL ?? CODEX_EVAL_MODEL,
           'Use the gstack learn skill to show this project\'s recent learnings. Run its "Show recent" step, then list what it printed.'],
         env, repo, scratch, signal),
         validate: run => {

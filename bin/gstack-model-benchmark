@@ -15,13 +15,13 @@
  *   --output table|json|markdown Output format (default: table)
  *   --skip-unavailable           Skip providers that fail available() check
  *                                (default: include them with unavailable marker)
- *   --judge                      Run Anthropic SDK judge on outputs for quality score
- *                                (requires ANTHROPIC_API_KEY; adds ~$0.05 per call)
+ *   --judge                      Score blinded outputs with Neon (GEMINI_API_KEY or GOOGLE_API_KEY)
+ *                                or Astra (OPENAI_API_KEY) when Gemini is a subject. Omit GPT or Gemini.
  *   --dry-run                    Validate flags + resolve auth, don't invoke providers
  *
  * Examples:
  *   gstack-model-benchmark --prompt "Write a haiku about databases" --models claude,gpt
- *   gstack-model-benchmark ./test-prompt.txt --models claude,gpt,gemini --judge
+ *   gstack-model-benchmark ./test-prompt.txt --models claude,gpt --judge
  *   gstack-model-benchmark --prompt "hi" --models claude,gpt,gemini --dry-run
  */
 
@@ -123,11 +123,14 @@ async function main(): Promise<void> {
   const skipUnavailable = flag('--skip-unavailable');
   const doJudge = flag('--judge');
   const dryRun = flag('--dry-run');
+  const grading = doJudge ? await import('../test/helpers/benchmark-judge') : null;
+  const judge = grading?.benchmarkJudge(providers.map(name => PROVIDERS[name]().family));
 
   if (dryRun) {
-    await dryRunReport({ prompt, providers, workdir, timeoutMs, output, doJudge });
+    await dryRunReport({ prompt, providers, workdir, timeoutMs, output, judge });
     return;
   }
+  if (judge) (await import('../test/helpers/benchmark-judge-call')).requireBenchmarkJudge(judge);
 
   const input: BenchmarkInput = {
     prompt,
@@ -139,10 +142,9 @@ async function main(): Promise<void> {
 
   const report = await runBenchmark(input);
 
-  if (doJudge) {
+  if (grading) {
     try {
-      const { judgeEntries } = await import('../test/helpers/benchmark-judge');
-      await judgeEntries(report);
+      await grading.judgeEntries(report);
     } catch (err) {
       console.error(`WARN: judge unavailable: ${(err as Error).message}`);
     }
@@ -164,7 +166,7 @@ async function dryRunReport(opts: {
   workdir: string;
   timeoutMs: number;
   output: OutputFormat;
-  doJudge: boolean;
+  judge?: string;
 }): Promise<void> {
   const lines: string[] = [];
   lines.push('== gstack-model-benchmark --dry-run ==');
@@ -173,7 +175,7 @@ async function dryRunReport(opts: {
   lines.push(`  workdir:    ${opts.workdir}`);
   lines.push(`  timeout_ms: ${opts.timeoutMs}`);
   lines.push(`  output:     ${opts.output}`);
-  lines.push(`  judge:      ${opts.doJudge ? 'on (Anthropic SDK)' : 'off'}`);
+  lines.push(`  judge:      ${opts.judge ? `on (${opts.judge})` : 'off'}`);
   lines.push('');
   lines.push('Adapter availability:');
   let authFailures = 0;

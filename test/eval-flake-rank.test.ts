@@ -206,6 +206,39 @@ describe('pass-rates labels', () => {
   });
 });
 
+describe('pass-rates never mix readers or judges', () => {
+  const judged = (judge: string, passes: number, fails: number, extra: Partial<TrialRecord> = {}) => many('gate-c', passes, fails, { judge_model: judge, ...extra });
+
+  test('a new judge starts a new series and is never a regression from the old one', () => {
+    const report = analyze([...judged('judge-old', 10, 0), ...judged('judge-new', 0, 10, { series_identity: 'id-2' })]);
+    expect(report.cases[0]!.series.map(s => [s.judge, s.passes, s.trials])).toEqual([['judge-old', 10, 10], ['judge-new', 0, 10]]);
+    expect(report.alarms.map(a => a.kind)).not.toContain('regression');
+    expect(formatPassRates(report)).toContain('model-x / 2.1.284 / judge judge-new');
+    expect(analyze([...judged('judge-old', 10, 0), ...judged('judge-old', 0, 10, { series_identity: 'id-2' })]).alarms.map(a => a.kind)).toContain('regression');
+  });
+
+  test('a new reader, or new seats behind trials that recorded no model, is never a regression', () => {
+    const kinds = (before: Partial<TrialRecord>, after: Partial<TrialRecord>) =>
+      analyze([...many('gate-c', 10, 0, before), ...many('gate-c', 0, 10, { series_identity: 'id-2', ...after })]).alarms.map(a => a.kind);
+    expect(kinds({ model: 'reader-1' }, { model: 'reader-2' })).not.toContain('regression');
+    expect(kinds({ model: undefined, series_models: 'claude a' }, { model: undefined, series_models: 'claude b' })).not.toContain('regression');
+    expect(kinds({ model: undefined, series_models: 'claude a' }, { model: undefined, series_models: 'claude a' })).toContain('regression');
+  });
+
+  test('a failure before the judge joins its series\' one judge, so it still lowers that rate; between two judges it stays apart', () => {
+    const early = many('gate-c', 0, 2);
+    expect(analyze([...judged('judge-1', 8, 0), ...early]).cases[0]!.series.map(s => [s.judge, s.passes, s.trials])).toEqual([['judge-1', 8, 10]]);
+    expect(analyze([...judged('judge-1', 8, 0), ...judged('judge-2', 8, 0), ...early]).cases[0]!.series.map(s => [s.judge, s.trials]))
+      .toEqual([[null, 2], ['judge-1', 8], ['judge-2', 8]]);
+  });
+
+  test('the pre-policy column shows only the current reader and judge', () => {
+    const old = (model: string) => many('rule-a', 2, 20, { policy_version: 0, source: 'backfill', model });
+    expect(analyze([...old('model-old'), ...many('rule-a', 3, 0)]).cases[0]!.prePolicy).toBeNull();
+    expect(analyze([...old('model-old'), ...old('model-x'), ...many('rule-a', 3, 0)]).cases[0]!.prePolicy).toMatchObject({ model: 'model-x', trials: 22 });
+  });
+});
+
 describe('pass-rates pool matching branch census trials (EVAL_POLICY v2, D1 option b)', () => {
   const pooledRunIds = new Set(['branch-1', 'branch-2']);
 

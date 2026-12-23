@@ -23,6 +23,13 @@
  *   - Google AI: https://ai.google.dev/gemini-api/docs/pricing
  *   - Voyage AI (embeddings, rerankers): https://docs.voyageai.com/docs/pricing
  */
+import { evalFrontier } from './eval-frontier';
+
+/**
+ * No historical model in any new eval (Garry, 2026-12-23), a vendor's official judge or gpt-4o included. A plan frozen
+ * before this date keeps the older point releases and vendor-default lines it named.
+ */
+export const HISTORICAL_MODELS_SINCE = '2026-12-23';
 
 export interface ModelPricing {
   input_per_mtok: number;
@@ -32,11 +39,15 @@ export interface ModelPricing {
   cache_write_per_mtok?: number;
   /**
    * Set when a newer major generation of this model's family has its own row
-   * here: the row that replaces it. gstack-eval-plan refuses a superseded
-   * model in every role a plan chooses (R116, docs/TESTING_INTERNALS.md#frontier-models-under-test).
-   * A point release (gpt-6-astra beside gpt-6.2-astra and gpt-6.3-astra) is the same generation.
+   * here, or when a newer point release of the same tier does (Opus 5.5,
+   * GPT-6.2 Astra) or evals dropped the tier (GPT-6.2 Sol): the row that replaces it, read from lib/eval-frontier.ts
+   * where that has a pointer. Only gstack-eval-plan reads it, to refuse the model in
+   * every role a plan chooses (R116, docs/TESTING_INTERNALS.md#frontier-models-under-test);
+   * prices and ordinary defaults don't.
    */
   superseded_by?: string;
+  /** With superseded_by: a plan whose `frozen:` date is before this one keeps the model. */
+  superseded_since?: string; // YYYY-MM-DD
   /** Set to false for read-only audit/calibration-only models that remain priceable for calibration/priceGate but are never admitted as eval arms. */
   eval_arm?: false;
   as_of: string; // YYYY-MM
@@ -56,42 +67,44 @@ export const PRICING: Record<string, ModelPricing> = {
   // https://platform.claude.com/docs/en/models/fable-5-2/overview#pricing (fetched 2026-11-24)
   'claude-fable-5-2':  { input_per_mtok: 8.00,  output_per_mtok: 40.00, cached_input_per_mtok: 0.20, as_of: '2026-11' },
   // https://platform.claude.com/docs/en/models/fable-5-1/overview#pricing
-  'claude-fable-5-1':  { input_per_mtok: 10.00, output_per_mtok: 50.00, cached_input_per_mtok: 0.25, as_of: '2026-09' },
+  'claude-fable-5-1':  { input_per_mtok: 10.00, output_per_mtok: 50.00, cached_input_per_mtok: 0.25, superseded_by: evalFrontier('anthropic/fable'), superseded_since: HISTORICAL_MODELS_SINCE, as_of: '2026-09' },
   // https://platform.claude.com/docs/en/models/opus-5-6/overview#pricing (fetched 2026-12-22)
   'claude-opus-5-6':    { input_per_mtok: 4.00,  output_per_mtok: 20.00, cached_input_per_mtok: 0.20, as_of: '2026-12' },
   // https://platform.claude.com/docs/en/models/opus-5-5/overview#pricing (list prices effective 2026-10-07)
-  'claude-opus-5-5':    { input_per_mtok: 4.00,  output_per_mtok: 20.00, cached_input_per_mtok: 0.20, as_of: '2026-10' },
+  'claude-opus-5-5':    { input_per_mtok: 4.00,  output_per_mtok: 20.00, cached_input_per_mtok: 0.20, superseded_by: evalFrontier('anthropic/opus'), superseded_since: HISTORICAL_MODELS_SINCE, as_of: '2026-10' },
   // https://platform.claude.com/docs/en/about-claude/pricing (fetched 2026-10-12)
-  'claude-opus-4-7':    { input_per_mtok: 5.00,  output_per_mtok: 25.00, cached_input_per_mtok: 0.50, superseded_by: 'claude-opus-5-6', as_of: '2026-10' },
+  'claude-opus-4-7':    { input_per_mtok: 5.00,  output_per_mtok: 25.00, cached_input_per_mtok: 0.50, superseded_by: evalFrontier('anthropic/opus'), as_of: '2026-10' },
+  // https://platform.claude.com/docs/en/models/sonnet-5-6/overview#pricing (fetched 2026-12-23)
+  'claude-sonnet-5-6':  { input_per_mtok: 2.00,  output_per_mtok: 10.00, cached_input_per_mtok: 0.10, as_of: '2026-12' },
   // https://platform.claude.com/docs/en/about-claude/pricing (fetched 2026-10-12)
-  'claude-sonnet-5-5':  { input_per_mtok: 2.00,  output_per_mtok: 10.00, cached_input_per_mtok: 0.10, as_of: '2026-10' },
-  'claude-sonnet-4-6':  { input_per_mtok: 3.00,  output_per_mtok: 15.00, superseded_by: 'claude-sonnet-5-5', as_of: '2026-04' },
+  'claude-sonnet-5-5':  { input_per_mtok: 2.00,  output_per_mtok: 10.00, cached_input_per_mtok: 0.10, superseded_by: evalFrontier('anthropic/sonnet'), superseded_since: HISTORICAL_MODELS_SINCE, as_of: '2026-10' },
+  'claude-sonnet-4-6':  { input_per_mtok: 3.00,  output_per_mtok: 15.00, superseded_by: evalFrontier('anthropic/sonnet'), as_of: '2026-04' },
   // https://platform.claude.com/docs/en/about-claude/pricing (fetched 2026-10-31; standard tier, prompts up to
   // 100,000 tokens; the $0.50 / $2.50 / $0.05 rate above that is excluded like the other long-context surcharges)
   'claude-haiku-5-5':   { input_per_mtok: 0.10,  output_per_mtok: 0.50,  cached_input_per_mtok: 0.01, as_of: '2026-10' },
-  'claude-haiku-4-5':   { input_per_mtok: 1.00,  output_per_mtok: 5.00,  superseded_by: 'claude-haiku-5-5', as_of: '2026-04' },
+  'claude-haiku-4-5':   { input_per_mtok: 1.00,  output_per_mtok: 5.00,  superseded_by: evalFrontier('anthropic/haiku'), as_of: '2026-04' },
 
   // OpenAI (GPT + o-series)
   // https://developers.openai.com/api/docs/models/gpt-6-astra
-  'gpt-6-astra':        { input_per_mtok: 10.00, output_per_mtok: 50.00, cached_input_per_mtok: 1.00, as_of: '2026-09' },
+  'gpt-6-astra':        { input_per_mtok: 10.00, output_per_mtok: 50.00, cached_input_per_mtok: 1.00, superseded_by: evalFrontier('openai/frontier'), superseded_since: HISTORICAL_MODELS_SINCE, as_of: '2026-09' },
   // https://developers.openai.com/api/docs/models/gpt-6.1-sol (standard tier, up to 272K input)
-  'gpt-6.1-sol':        { input_per_mtok: 2.00,  output_per_mtok: 10.00, cached_input_per_mtok: 0.10, as_of: '2026-10' },
+  'gpt-6.1-sol':        { input_per_mtok: 2.00,  output_per_mtok: 10.00, cached_input_per_mtok: 0.10, superseded_by: evalFrontier('openai/frontier'), superseded_since: HISTORICAL_MODELS_SINCE, as_of: '2026-10' },
   // https://developers.openai.com/api/docs/models/gpt-6.2-sol (fetched 2026-11-21; standard tier, up to 272K input)
-  'gpt-6.2-sol':        { input_per_mtok: 2.00,  output_per_mtok: 10.00, cached_input_per_mtok: 0.10, as_of: '2026-11' },
+  'gpt-6.2-sol':        { input_per_mtok: 2.00,  output_per_mtok: 10.00, cached_input_per_mtok: 0.10, superseded_by: evalFrontier('openai/frontier'), superseded_since: HISTORICAL_MODELS_SINCE, as_of: '2026-11' },
   // https://developers.openai.com/api/docs/models/gpt-6.2-astra (fetched 2026-11-21; standard tier, up to 272K input)
-  'gpt-6.2-astra':      { input_per_mtok: 8.00,  output_per_mtok: 40.00, cached_input_per_mtok: 0.40, as_of: '2026-11' },
+  'gpt-6.2-astra':      { input_per_mtok: 8.00,  output_per_mtok: 40.00, cached_input_per_mtok: 0.40, superseded_by: evalFrontier('openai/frontier'), superseded_since: HISTORICAL_MODELS_SINCE, as_of: '2026-11' },
   // https://developers.openai.com/api/docs/models/gpt-6.3-astra (fetched 2026-12-11; standard tier, up to 272K input;
   // OpenAI Responses cache_write_tokens bill at $10/MTok in the <=272K tier; >272K long-context surcharges are excluded
   // like the other models in EXCLUDED_BILLING_CATEGORIES)
   'gpt-6.3-astra':      { input_per_mtok: 8.00,  output_per_mtok: 40.00, cached_input_per_mtok: 0.40, cache_write_per_mtok: 10.00, as_of: '2026-12' },
   // https://developers.openai.com/api/docs/models/gpt-6-luna (fetched 2026-10-31; standard tier, up to 272K input)
   'gpt-6-luna':         { input_per_mtok: 0.10,  output_per_mtok: 0.50,  cached_input_per_mtok: 0.01, as_of: '2026-10' },
-  'gpt-5.4':            { input_per_mtok: 2.50,  output_per_mtok: 10.00, superseded_by: 'gpt-6.2-sol', as_of: '2026-04' },
+  'gpt-5.4':            { input_per_mtok: 2.50,  output_per_mtok: 10.00, superseded_by: evalFrontier('openai/frontier'), as_of: '2026-04' },
   // https://developers.openai.com/api/docs/models/gpt-4o (fetched 2026-10-13; gbrain's LongMemEval judge, the official scorer's model;
   // the alias only: the gpt-4o-2024-05-13 snapshot has its own price)
-  'gpt-4o':             { input_per_mtok: 2.50,  output_per_mtok: 10.00, cached_input_per_mtok: 1.25, superseded_by: 'gpt-6.2-sol', as_of: '2026-10' },
+  'gpt-4o':             { input_per_mtok: 2.50,  output_per_mtok: 10.00, cached_input_per_mtok: 1.25, superseded_by: evalFrontier('openai/frontier'), as_of: '2026-10' },
   'gpt-5.4-mini':       { input_per_mtok: 0.60,  output_per_mtok: 2.40,  superseded_by: 'gpt-6-luna', as_of: '2026-04' },
-  'o3':                 { input_per_mtok: 15.00, output_per_mtok: 60.00, superseded_by: 'gpt-6.2-sol', as_of: '2026-04' },
+  'o3':                 { input_per_mtok: 15.00, output_per_mtok: 60.00, superseded_by: evalFrontier('openai/frontier'), as_of: '2026-04' },
   'o4-mini':            { input_per_mtok: 1.10,  output_per_mtok: 4.40,  superseded_by: 'gpt-6-luna', as_of: '2026-04' },
 
   // Google
@@ -102,15 +115,15 @@ export const PRICING: Record<string, ModelPricing> = {
   'gemini-4-carbon':    { input_per_mtok: 4.00,  output_per_mtok: 20.00, cached_input_per_mtok: 0.20, eval_arm: false, as_of: '2026-12' },
   // https://ai.google.dev/gemini-api/docs/pricing (fetched 2026-10-31; the rates starting 2026-12-01, so estimates
   // never under-price; through 2026-11-30 the page lists $2.00 / $10.00 / $0.10 cached; thinking tokens bill as output)
-  'gemini-4-argon':     { input_per_mtok: 4.00,  output_per_mtok: 20.00, cached_input_per_mtok: 0.20, as_of: '2026-10' },
+  'gemini-4-argon':     { input_per_mtok: 4.00,  output_per_mtok: 20.00, cached_input_per_mtok: 0.20, superseded_by: evalFrontier('google/frontier'), superseded_since: HISTORICAL_MODELS_SINCE, as_of: '2026-10' },
   // https://ai.google.dev/gemini-api/docs/pricing (fetched 2026-10-12; standard tier through 2026-12-31,
   // the page lists $1.50 / $7.50 / $0.15 cached starting 2027-01-01)
   'gemini-3.8-flash':   { input_per_mtok: 0.75,  output_per_mtok: 3.75,  cached_input_per_mtok: 0.075, as_of: '2026-10' },
   // https://ai.google.dev/gemini-api/docs/pricing (fetched 2026-10-12; same schedule as gemini-3.8-flash)
-  'gemini-3.6-flash':   { input_per_mtok: 0.75,  output_per_mtok: 3.75,  cached_input_per_mtok: 0.075, as_of: '2026-10' },
+  'gemini-3.6-flash':   { input_per_mtok: 0.75,  output_per_mtok: 3.75,  cached_input_per_mtok: 0.075, superseded_by: 'gemini-3.8-flash', superseded_since: HISTORICAL_MODELS_SINCE, as_of: '2026-10' },
   // https://ai.google.dev/gemini-api/docs/pricing (fetched 2026-10-12; prompts <= 200k tokens, the long-context rate is excluded)
-  'gemini-3.1-pro-preview': { input_per_mtok: 2.00, output_per_mtok: 12.00, cached_input_per_mtok: 0.20, superseded_by: 'gemini-4-argon', as_of: '2026-10' },
-  'gemini-2.5-pro':     { input_per_mtok: 1.25,  output_per_mtok: 5.00,  superseded_by: 'gemini-4-argon', as_of: '2026-04' },
+  'gemini-3.1-pro-preview': { input_per_mtok: 2.00, output_per_mtok: 12.00, cached_input_per_mtok: 0.20, superseded_by: evalFrontier('google/frontier'), as_of: '2026-10' },
+  'gemini-2.5-pro':     { input_per_mtok: 1.25,  output_per_mtok: 5.00,  superseded_by: evalFrontier('google/frontier'), as_of: '2026-04' },
   'gemini-2.5-flash':   { input_per_mtok: 0.30,  output_per_mtok: 1.20,  superseded_by: 'gemini-3.8-flash', as_of: '2026-04' },
 
   // Particle AI: https://docs.particle.ai/usage-billing (fetched 2026-10-30; peak rates, off-peak and flex are 50% lower;
@@ -178,42 +191,58 @@ export function isDisallowedEvalArm(model: string | undefined): boolean {
 const GPT_4O = /^(?:chatgpt-4o|gpt-4o)(?:$|-)/;
 
 /**
- * A model id's family and major generation: `claude-<tier>-<major>` or the older `claude-<major>-<tier>`, `gpt-<major>`,
- * `o<major>` and `gemini-<major>-<tier>`, with `small` for a mini or nano size; null for any other id.
+ * A model id's family and generation: `claude-<tier>-<major>[-<minor>]` or the older `claude-<major>[-<minor>]-<tier>`,
+ * `gpt-<major>[.<minor>][-<tier>]`, `o<major>` and `gemini-<major>[.<minor>]-<tier>`, with `small` for a mini or nano size;
+ * null for any other id.
  */
-function generationOf(id: string): { family: string; major: number; small: boolean } | null {
+function generationOf(id: string): { family: string; tier: string; major: number; minor: number; small: boolean } | null {
   const small = /(?:^|-)(?:mini|nano)(?:-|$)/.test(id);
-  const m = /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-|$)/.exec(id) ?? /^claude-(\d+)(?:[-.]\d+)?-(opus|sonnet|haiku|fable)(?:-|$)/.exec(id);
-  if (m) return { family: `claude-${/\d/.test(m[1]!) ? m[2] : m[1]}`, major: Number(/\d/.test(m[1]!) ? m[1] : m[2]), small };
-  const g = /^(gpt-|o)(\d+)(?:\.\d+)?(?:-|$)/.exec(id);
-  if (g) return { family: g[1] === 'o' ? 'o' : 'gpt', major: Number(g[2]), small };
-  const ge = /^gemini-(\d+)(?:\.\d+)?-([a-z]+)/.exec(id);
-  return ge ? { family: `gemini-${ge[2]}`, major: Number(ge[1]), small } : null;
+  const m = /^claude-(?<tier>opus|sonnet|haiku|fable)-(?<major>\d+)(?:-(?<minor>\d{1,2})(?!\d))?(?!\w)/.exec(id) ?? /^claude-(?<major>\d+)(?:-(?<minor>\d+))?-(?<tier>opus|sonnet|haiku|fable)(?:-|$)/.exec(id);
+  if (m) return { family: `claude-${m.groups!.tier}`, tier: m.groups!.tier!, major: Number(m.groups!.major), minor: Number(m.groups!.minor ?? 0), small };
+  const g = /^(gpt-|o)(\d+)(?:\.(\d+))?(?:-([a-z]+)|-|$)/.exec(id);
+  if (g) return { family: g[1] === 'o' ? 'o' : 'gpt', tier: g[4] ?? '', major: Number(g[2]), minor: Number(g[3] ?? 0), small };
+  const ge = /^gemini-(\d+)(?:\.(\d+))?-([a-z]+)/.exec(id);
+  return ge ? { family: `gemini-${ge[3]}`, tier: ge[3]!, major: Number(ge[1]), minor: Number(ge[2] ?? 0), small } : null;
+}
+
+/** The hyphenated Claude id behind a Bedrock (`us.anthropic.claude-opus-5-5-v1:0`) or OpenRouter (`claude-opus-5.5`) spelling; any other segment unchanged. */
+const claudeSpelling = (segment: string) => { const id = segment.replace(/^(?:[a-z-]+\.)*anthropic\./, ''); return id.startsWith('claude-') ? id.replaceAll('.', '-') : segment; };
+
+/**
+ * The replacement for an unpriced id whose family has rows here and that is older than they are. An older major generation
+ * than the family's current rows (or than every row, when all of them are superseded) takes the superseded_by of the
+ * family's newest marked row of the same size, else its newest current row. A point release no newer than a marked row of
+ * its tier and major generation (`claude-opus-5`, `anthropic/claude-opus-5.5`, `openai/gpt-6.2-astra:batch`) takes that row's superseded_by and
+ * superseded_since. A newer or unknown id, or a family with no row, is null.
+ */
+function olderGeneration(model: string): { replacement: string; since?: string } | null {
+  const segment = model.trim().toLowerCase().split(/[:/]/).find(s => generationOf(claudeSpelling(s))) ?? '';
+  const id = claudeSpelling(segment).replace(/-\d{8}$/, '');
+  const gen = generationOf(id);
+  if (!gen) return null;
+  const rows = Object.entries(PRICING).flatMap(([row, p]) => { const g = generationOf(row); return g?.family === gen.family ? [{ row, p, g }] : []; }).sort((a, b) => b.g.major - a.g.major || b.g.minor - a.g.minor);
+  if (!rows.length) return null;
+  const current = rows.filter(r => !r.p.superseded_by);
+  const marked = rows.filter(r => r.p.superseded_by);
+  if (gen.major >= (current.length ? current[0]!.g.major : rows[0]!.g.major + 1)) {
+    const release = marked.find(r => r.g.tier === gen.tier && r.g.major === gen.major && r.g.minor >= gen.minor);
+    return release ? { replacement: release.p.superseded_by!, since: release.p.superseded_since } : null;
+  }
+  const replacement = (marked.find(r => r.g.small === gen.small) ?? marked[0])?.p.superseded_by ?? current[0]!.row;
+  return { replacement, since: generationOf(segment) ? undefined : HISTORICAL_MODELS_SINCE };
 }
 
 /**
- * The replacement for an unpriced id whose family has rows here and whose major generation is older than the family's
- * current rows (or than every row, when all of them are superseded): the superseded_by of the family's newest marked row of
- * the same size, else its newest current row. A newer or unknown id, or a family with no row, is null.
+ * The current model that replaces `model` in a new eval when it is gpt-4o, a row marked `superseded_by` or an unpriced
+ * older id of a priced family (R116), else null. `frozen` is the plan's `frozen:` date: a plan frozen before the
+ * replacement took effect keeps the model.
  */
-function olderGeneration(model: string): string | null {
-  const id = model.trim().toLowerCase().split(/[:/]/).map(s => s.replace(/-\d{8}$/, '')).find(s => generationOf(s)) ?? '';
-  const gen = generationOf(id);
-  if (!gen) return null;
-  const rows = Object.entries(PRICING).flatMap(([row, p]) => { const g = generationOf(row); return g?.family === gen.family ? [{ row, p, g }] : []; }).sort((a, b) => b.g.major - a.g.major);
-  if (!rows.length) return null;
-  const current = rows.filter(r => !r.p.superseded_by);
-  if (gen.major >= (current.length ? current[0]!.g.major : rows[0]!.g.major + 1)) return null;
-  const marked = rows.filter(r => r.p.superseded_by);
-  return (marked.find(r => r.g.small === gen.small) ?? marked[0])?.p.superseded_by ?? current[0]!.row;
-}
-
-/** The current model that replaces `model` when it is gpt-4o, a row marked `superseded_by` or an unpriced older generation of a priced family (R116), else null. */
-export function currentReplacement(model: string): string | null {
+export function currentReplacement(model: string, frozen?: string | null): string | null {
   const segments = model.trim().toLowerCase().split(/[:/]/);
   if (segments.some(s => GPT_4O.test(s))) return segments.some(s => /4o-mini/.test(s)) ? 'gpt-6-luna' : PRICING['gpt-4o']!.superseded_by!;
   const row = pricingRow(model);
-  return row ? row.superseded_by ?? null : olderGeneration(model);
+  const stale = row ? row.superseded_by ? { replacement: row.superseded_by, since: row.superseded_since } : null : olderGeneration(model);
+  return !stale || (frozen && stale.since && frozen < stale.since) ? null : stale.replacement;
 }
 
 const WARNED = new Set<string>();

@@ -67,6 +67,9 @@ interface FixtureTest {
   cost?: number;
   turns?: number;
   duration?: number;
+  model?: string;
+  judge?: string;
+  detection?: number;
 }
 
 /** Write a run file in the collector's shapes: finalized `{version}-{branch}-{tier}-{ts}.json` or `_partial-e2e.json`. */
@@ -89,6 +92,7 @@ function writeRun(dir: string, opts: {
     duration_ms: t.duration ?? 1000,
     cost_usd: t.cost ?? 0.5,
     turns_used: t.turns ?? 5,
+    ...(t.model ? { model: t.model } : {}), ...(t.judge ? { judge_model: t.judge } : {}), ...(t.detection !== undefined ? { detection_rate: t.detection } : {}),
   }));
   const body = {
     schema_version: 1,
@@ -260,6 +264,34 @@ describe('eval:list CLI (scripts/eval-list.ts)', () => {
     expect(result.stdout).toContain('finalized-run');
     expect(result.stdout).toContain('Eval History (2 total runs)');
     expect(result.stdout).toContain('partial-sentinel');
+  });
+});
+
+describe('eval:list and eval:summary keep readers and judges apart', () => {
+  const qa = (judge: string, passed: boolean, detection: number, model = 'reader-1') => ({ name: 'qa', passed, detection, model, judge, turns: detection });
+
+  test('list prints one table per reader and judge', () => {
+    writeRun(evalDir, { timestamp: '2026-01-01T01:00:00Z', branch: 'old', tests: [qa('judge-old', true, 5)] });
+    writeRun(evalDir, { timestamp: '2026-01-02T01:00:00Z', branch: 'new', tests: [qa('judge-new', true, 2)] });
+    const { stdout } = runEvalCli('eval-list.ts');
+    expect(stdout.split('Date             Branch').length - 1).toBe(2);
+    expect(stdout.indexOf('reader reader-1, judge judge-new')).toBeLessThan(stdout.indexOf('reader reader-1, judge judge-old'));
+  });
+
+  test('summary averages detection per judge, efficiency per reader, and calls no cross-judge change flaky', () => {
+    writeRun(evalDir, { timestamp: '2026-01-01T01:00:00Z', tests: [qa('judge-old', true, 5)] });
+    writeRun(evalDir, { timestamp: '2026-01-02T01:00:00Z', tests: [qa('judge-new', false, 1)] });
+    writeRun(evalDir, { timestamp: '2026-01-03T01:00:00Z', tests: [qa('judge-new', false, 3, 'reader-2')] });
+    const { stdout } = runEvalCli('eval-summary.ts');
+    expect(stdout).toContain('5.0 bugs (reader reader-1, judge judge-old)');
+    expect(stdout).toContain('1.0 bugs (reader reader-1, judge judge-new)');
+    expect(stdout).toContain('3.0 bugs (reader reader-2, judge judge-new)');
+    expect(stdout).toContain('reader reader-1, judge judge-old (1 e2e runs)');
+    expect(stdout).toContain('reader reader-1, judge judge-new (1 e2e runs)');
+    expect(stdout.match(/Detection by branch/g)).toHaveLength(3);
+    expect(stdout).not.toContain('Flaky tests');
+    writeRun(evalDir, { timestamp: '2026-01-04T01:00:00Z', tests: [qa('judge-new', true, 3)] });
+    expect(runEvalCli('eval-summary.ts').stdout).toContain('Flaky tests (1):');
   });
 });
 

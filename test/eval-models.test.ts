@@ -22,7 +22,7 @@ const GBRAIN_RULES = {
   scopes: { full: { deny: ['claude-fable-*'] } },
   families: {
     'claude-opus': ['claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8'],
-    'claude-fable': ['claude-fable-5-1', 'claude-fable-5'],
+    'claude-fable': ['claude-fable-5-2', 'claude-fable-5'],
     'gpt-sol': ['gpt-6.1-sol', 'gpt-6-sol'],
   },
 };
@@ -37,11 +37,11 @@ const verdicts = (r: EvalModelRules, uses: Array<[string, ArmUse['scope']]>) => 
 describe('lintArmModels', () => {
   test('gbrain\'s rules: Fable smoke-only, gpt-5.4-mini denied in any form, older generations refused, unknown ids fail closed', () => {
     expect(verdicts(rules(GBRAIN_RULES), [
-      ['claude-fable-5-1', 'smoke'], ['claude-fable-5-1', 'full'], ['gpt-5.4-mini', 'smoke'], ['openai/gpt-5.4-mini', 'full'],
+      ['claude-fable-5-2', 'smoke'], ['claude-fable-5-2', 'full'], ['gpt-5.4-mini', 'smoke'], ['openai/gpt-5.4-mini', 'full'],
       ['claude-opus-4-8', 'full'], ['anthropic/claude-opus-5-5-20261001', 'full'], ['gpt-6.1-sol', 'full'], ['gemini-3.8-flash', 'smoke'], ['claude-haiku-5-5', 'full'],
     ])).toEqual([
-      'claude-fable-5-1/smoke: ok (allow claude-*; newest in families.claude-fable)',
-      'claude-fable-5-1/full: denied (scopes.full.deny claude-fable-*)',
+      'claude-fable-5-2/smoke: ok (allow claude-*; newest in families.claude-fable)',
+      'claude-fable-5-2/full: denied (scopes.full.deny claude-fable-*)',
       'gpt-5.4-mini/smoke: denied (deny gpt-5.4-mini)',
       'openai/gpt-5.4-mini/full: denied (deny gpt-5.4-mini)',
       'claude-opus-4-8/full: old-generation (families.claude-opus newest is claude-opus-5-5)',
@@ -158,21 +158,21 @@ describe('gstack-eval-plan lints every arm (bin, fixture repo with an origin)', 
   test('dry-run and pilot start: Fable fails the full scope (no reservation), passes --scope smoke; the dry-run record carries the check', () => {
     seed(GBRAIN_RULES);
     const out = path.join(host.base, 'out');
-    const base = ['dry-run', '--input', 'rows.jsonl', '--arms', 'claude-fable-5-1', '--retry-prompt', 'retry.txt', '--out', out];
+    const base = ['dry-run', '--input', 'rows.jsonl', '--arms', 'claude-fable-5-2', '--retry-prompt', 'retry.txt', '--out', out];
     const full = run(base);
     expect(full.code).toBe(1);
-    expect(full.out).toContain('CHECK: model-rules refused claude-fable-5-1 (scope full, dry-run --arms): scopes.full.deny claude-fable-*');
+    expect(full.out).toContain('CHECK: model-rules refused claude-fable-5-2 (scope full, dry-run --arms): scopes.full.deny claude-fable-*');
     expect(full.out).toContain('DRY_RUN_RESULT: fail');
     const smoke = run([...base, '--scope', 'smoke']);
     expect(smoke.code).toBe(0);
     expect(smoke.out).toMatch(/CHECK: model-rules ok \(source origin\/main@[0-9a-f]{12}:\.gstack\/eval-models\.json\)/);
     expect(JSON.parse(fs.readFileSync(path.join(out, 'dry-run.json'), 'utf8')).checks.model_rules).toMatchObject({ ok: true, refused: [] });
     const pilotOut = path.join(host.base, 'pilot');
-    const pilot = run(['pilot', 'start', '--out', pilotOut, '--cap', '5', '--arms', 'claude-fable-5-1', '--dry-run', path.join(out, 'dry-run.json')]);
+    const pilot = run(['pilot', 'start', '--out', pilotOut, '--cap', '5', '--arms', 'claude-fable-5-2', '--dry-run', path.join(out, 'dry-run.json')]);
     expect(pilot.code).toBe(1);
     expect(pilot.err).toContain('(EVAL_MODEL_DENIED)');
     expect(fs.existsSync(path.join(pilotOut, 'spend.json'))).toBe(false);
-    expect(run(['pilot', 'start', '--out', pilotOut, '--cap', '5', '--arms', 'claude-fable-5-1', '--dry-run', path.join(out, 'dry-run.json'), '--scope', 'smoke']).code).toBe(0);
+    expect(run(['pilot', 'start', '--out', pilotOut, '--cap', '5', '--arms', 'claude-fable-5-2', '--dry-run', path.join(out, 'dry-run.json'), '--scope', 'smoke']).code).toBe(0);
     expect(run([...base, '--scope', 'release']).code).toBe(2);
   });
 
@@ -182,14 +182,14 @@ describe('gstack-eval-plan lints every arm (bin, fixture repo with an origin)', 
     const gate = 'bun run eval:smoke';
     const plan = path.join(host.base, 'plan.calls');
     const rows = [
-      { purpose: 'smoke', model: 'claude-fable-5-1', calls: 3, in_tokens: 3_000, out_tokens: 1_000, max_out_tokens: 8_192, scope: 'smoke' as const },
+      { purpose: 'smoke', model: 'claude-fable-5-2', calls: 3, in_tokens: 3_000, out_tokens: 1_000, max_out_tokens: 8_192, scope: 'smoke' as const },
       { purpose: 'judge', model: 'claude-opus-4-8', calls: 3, in_tokens: 3_000, out_tokens: 1_000, max_out_tokens: 2_048, scope: 'full' as const },
     ];
     fs.writeFileSync(plan, formatEvalCalls({ gate, head, inputs: [], preconditions: [], rows }));
     const receipts = path.join(host.base, 'receipts');
     const r = run(['price-gate', '--gate', gate, '--plan-file', plan, '--out', receipts]);
     expect(r.code).toBe(1);
-    expect(r.out).toContain('EVAL_MODEL: claude-fable-5-1 scope=smoke ok');
+    expect(r.out).toContain('EVAL_MODEL: claude-fable-5-2 scope=smoke ok');
     expect(r.out).toContain('EVAL_MODEL: claude-opus-4-8 scope=full old-generation (families.claude-opus newest is claude-opus-5-5) where=purpose=judge');
     expect(r.err).toContain('(EVAL_MODEL_OLD_GENERATION)');
     expect(fs.existsSync(receipts)).toBe(false);

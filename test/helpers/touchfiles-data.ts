@@ -1022,34 +1022,37 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
   // Fires when the behavioral layer under test (reuse ladder + bounded
   // closer resolvers), the judge, the fixtures, or the harness change.
   'arm-benchmark-native-overbuild': [
+    'test/helpers/benchmark-judge-call.ts', 'lib/outside-voice-api.ts',
     'scripts/resolvers/preamble/generate-search-before-building.ts',
     'scripts/resolvers/preamble/generate-voice-directive.ts',
     'test/fixtures/arm-benchmark/**',
     'test/helpers/llm-judge.ts',
     'test/helpers/arm-benchmark-harness.ts',
-    'test/helpers/arm-pair-judge.ts', 'test/fixtures/judge-calibration/arm-pair/**', 'scripts/judge-calibration.ts', 'lib/spend-ledger.ts', 'test/helpers/pricing.ts',
+    'test/helpers/arm-pair-judge.ts', 'test/fixtures/judge-calibration/arm-pair*/**', 'scripts/judge-calibration.ts', 'lib/spend-ledger.ts', 'test/helpers/pricing.ts',
     'test/skill-e2e-arm-benchmark.test.ts',
     'ship/SKILL.md', 'test/helpers/e2e-gate.ts'],
   'arm-benchmark-crud-endpoint': [
+    'test/helpers/benchmark-judge-call.ts', 'lib/outside-voice-api.ts',
     'scripts/resolvers/preamble/generate-search-before-building.ts',
     'scripts/resolvers/preamble/generate-voice-directive.ts',
     'test/fixtures/arm-benchmark/**',
     'test/helpers/llm-judge.ts',
     'test/helpers/arm-benchmark-harness.ts',
-    'test/helpers/arm-pair-judge.ts', 'test/fixtures/judge-calibration/arm-pair/**', 'scripts/judge-calibration.ts', 'lib/spend-ledger.ts', 'test/helpers/pricing.ts',
+    'test/helpers/arm-pair-judge.ts', 'test/fixtures/judge-calibration/arm-pair*/**', 'scripts/judge-calibration.ts', 'lib/spend-ledger.ts', 'test/helpers/pricing.ts',
     'test/skill-e2e-arm-benchmark.test.ts',
     'ship/SKILL.md', 'test/helpers/e2e-gate.ts'],
   'arm-benchmark-bugfix-decoys': [
+    'test/helpers/benchmark-judge-call.ts', 'lib/outside-voice-api.ts',
     'scripts/resolvers/preamble/generate-search-before-building.ts',
     'scripts/resolvers/preamble/generate-voice-directive.ts',
     'test/fixtures/arm-benchmark/**',
     'test/helpers/llm-judge.ts',
     'test/helpers/arm-benchmark-harness.ts',
-    'test/helpers/arm-pair-judge.ts', 'test/fixtures/judge-calibration/arm-pair/**', 'scripts/judge-calibration.ts', 'lib/spend-ledger.ts', 'test/helpers/pricing.ts',
+    'test/helpers/arm-pair-judge.ts', 'test/fixtures/judge-calibration/arm-pair*/**', 'scripts/judge-calibration.ts', 'lib/spend-ledger.ts', 'test/helpers/pricing.ts',
     'test/skill-e2e-arm-benchmark.test.ts',
     'ship/SKILL.md', 'test/helpers/e2e-gate.ts'],
 
-  // Model panel (GSTA-173): particle-1, DeepSeek V4.1 Flash, Sonnet 5.5 and Opus 5.5 on one
+  // Model panel (GSTA-173): particle-1, DeepSeek V4.1 Flash, the newest Sonnet and Opus on one
   // fixed task panel in Claude Code, hidden deterministic checks (research instrument).
   'model-panel-bugfix': [
     'test/fixtures/model-panel/**',
@@ -1556,6 +1559,8 @@ export const LLM_JUDGE_TOUCHFILES: Record<string, string[]> = {};
  * codex/gemini session runners) belong in individual test entries instead.
  */
 export const GLOBAL_TOUCHFILES = [
+  'lib/eval-frontier.ts',
+  'lib/eval-frontier.json',
   'scripts/test-strict-output.ts',
   'scripts/lib/shard-engine.ts',     // The shard engine test-strict-output.ts re-exports (moved there in the W2 refactor)
   // Canonical paid execution and its shared time allocations affect every paid test.

@@ -166,7 +166,7 @@ Write DESIGN.md and CLAUDE.md (or update it) in the working directory.`,
     if (designExists && designContent.length > 100) {
       try {
         judgeResult = await designQualityJudge(designContent);
-        console.log('Design quality judge:', JSON.stringify(judgeResult, null, 2));
+        console.log('Design quality judge:', resolveEvalModel('judge'), JSON.stringify(judgeResult, null, 2));
       } catch (err) {
         console.warn('Judge failed:', err);
         judgeResult = { passed: true, reasoning: 'judge error — defaulting to pass' };
@@ -175,6 +175,7 @@ Write DESIGN.md and CLAUDE.md (or update it) in the working directory.`,
 
     const structuralPass = designExists && claudeExists && missingSections.length === 0;
     recordE2E(evalCollector, '/design-consultation core', 'Design Consultation E2E', result, {
+      judge_model: resolveEvalModel('judge'),
       passed: structuralPass && judgeResult.passed && ['success', 'error_max_turns'].includes(result.exitReason),
     });
 

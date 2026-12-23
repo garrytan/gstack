@@ -521,31 +521,36 @@ describe('network adapter, real catalog and CLI seams', () => {
   });
 });
 
-describe('weekly/manual workflow contract', () => {
-  test('one repository-wide serialized group, advisory schedule, main writes and non-main reports', () => {
+describe('daily/manual workflow contract', () => {
+  test('one serialized group, main only, with provider keys separate from publication', () => {
     const text = readFileSync(new URL('../.github/workflows/model-policy-freshness.yml', import.meta.url), 'utf8');
     const workflow = Bun.YAML.parse(text) as { concurrency: { group: string; 'cancel-in-progress': boolean }; on: { schedule: { cron: string }[]; workflow_dispatch: unknown }; jobs: Record<string, { steps: { name?: string; if?: string; run?: string }[] }> };
     expect(workflow.concurrency).toEqual({ group: 'model-policy-freshness', 'cancel-in-progress': false });
-    expect(workflow.on.schedule).toEqual([{ cron: '0 11 * * 1' }]);
-    expect(Object.keys(workflow.jobs)).toEqual(['advisory']);
+    expect(workflow.on.schedule).toEqual([{ cron: '0 11 * * *' }]);
+    expect(Object.keys(workflow.on)).toEqual(['schedule', 'workflow_dispatch']);
+    expect(Object.keys(workflow.jobs)).toEqual(['advisory', 'propose', 'catalog-lifecycle']);
     expect(text).toContain('name: Model-policy freshness');
     expect(text).toContain('workflow_dispatch:');
-    expect(text).toContain("cron: '0 11 * * 1'");
+    expect(workflow.jobs.advisory).toMatchObject({ if: "github.ref == 'refs/heads/main' && github.repository == 'garrytan/gstack'" });
+    expect(workflow.jobs.advisory).not.toHaveProperty('permissions');
+    expect(workflow).toMatchObject({ permissions: { contents: 'read' } });
+    expect(workflow.jobs.propose).toMatchObject({ needs: 'advisory', if: "needs.advisory.outputs.proposal != ''",
+      uses: './.github/workflows/sync-eval-frontier.yml', with: { path: 'lib/eval-frontier.json' } });
     expect(text.match(/group:/g)).toHaveLength(1);
     expect(text).toContain('group: model-policy-freshness\n  cancel-in-progress: false');
     expect(text).not.toContain('model-policy-freshness-${{ github.ref }}');
     expect(text).toContain("if: github.ref == 'refs/heads/main'");
-    expect(text).toContain("if: github.ref != 'refs/heads/main'");
-    expect(text).toContain('run: bun scripts/model-policy-freshness.ts --publish');
-    expect(text).toContain('run: bun scripts/model-policy-freshness.ts\n');
+    expect(text).not.toContain("if: github.ref != 'refs/heads/main'");
+    expect(text).toContain('scripts/model-policy-freshness.ts --publish');
+    expect(text).toContain('run: bun --no-env-file --config=/dev/null scripts/eval-frontier.ts');
     expect(text).toContain('if-no-files-found: error');
     expect(text).toContain('if: always()');
     expect(text).toContain('bun-version: 1.4.2');
     expect(text).toContain('persist-credentials: false');
     expect(text).toContain('actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9');
-    expect(text.match(/secrets\.[A-Z_]+/g)).toEqual(['secrets.GITHUB_TOKEN']);
-    expect(text).not.toMatch(/pull_request|ANTHROPIC_API_KEY|OPENAI_API_KEY|codex exec|claude -p|gh issue|eval:bg|gstack-config set/);
-    expect(text.match(/uses: [^\n]+/g)?.every(line => /@[a-f0-9]{40}$/.test(line))).toBe(true);
+    expect(text.match(/secrets\.[A-Z_]+/g)).toEqual(['secrets.ANTHROPIC_API_KEY', 'secrets.OPENAI_API_KEY', 'secrets.GEMINI_API_KEY']);
+    expect(text).not.toMatch(/pull_request|codex exec|claude -p|gh issue|eval:bg|gstack-config set/);
+    expect(text.match(/uses: [^\n]+/g)?.every(line => line.startsWith('uses: ./') || /@[a-f0-9]{40}$/.test(line))).toBe(true);
   });
 
   test('its upload-artifact pin is the one the eval workflows use, so a Dependabot group bump keeps them together', () => {
