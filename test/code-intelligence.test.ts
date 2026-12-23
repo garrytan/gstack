@@ -458,6 +458,20 @@ exec "${Bun.which("git")}" "$@"
     expect(sendVerdict(repo, env)).toBe("ok");
   });
 
+  test("a folder is not sent with a clone in it whose own folder is marked no in another clone", () => {
+    const a = cloneOf("a"), outer = path.join(home, "outer");
+    fs.mkdirSync(outer);
+    const b = cloneOf("outer/b");
+    for (const dir of [a, b]) fs.mkdirSync(path.join(dir, "private"));
+    const answers = (consents: Record<string, boolean>) => fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain", consents }));
+    answers({ [b]: true, [path.join(a, "private")]: false });
+    for (const dir of [outer, b]) expect(sendVerdict(dir, env)).toBe("unreadable");
+    setConsent(outer, true, env);
+    expect(sendVerdict(outer, env)).toBe("ok");
+    answers({ [b]: true, [a]: false });
+    expect(sendVerdict(outer, env)).toBe("ok");
+  });
+
   test("a repository in a folder whose name begins with a space is seen", () => {
     setProvider("gbrain", env);
     const secretUrl = "https://example.invalid/acme/secret.git";

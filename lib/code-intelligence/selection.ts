@@ -243,7 +243,10 @@ export function innerNoes(repoPath: string, env: NodeJS.ProcessEnv = process.env
   const yeses = Object.keys(sel.consents).filter((p) => sel.consents[p]).map(real);
   const copies = reposInside(at).filter((r) => {
     const settled = Object.entries(sel.accepted).flatMap(([folder, list]) => (folder === r || isInside(r, folder) ? list : []));
-    return names(r).some((n) => held.has(n) && !settled.includes(n) && (sel.keptOut.includes(n) || !yeses.includes(r)));
+    const open = names(r).filter((n) => held.has(n) && !settled.includes(n));
+    if (open.length === 0) return false;
+    // Its own yes is enough, unless a "no" is for the whole repository or for a folder in it.
+    return !yeses.includes(r) || open.some((n) => sel.keptOut.includes(n)) || noes.some((p) => placesOf(p, r).some((q) => isInside(q, r)));
   });
   return [...new Set([...inner, ...copies])];
 }
