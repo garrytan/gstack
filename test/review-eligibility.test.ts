@@ -791,132 +791,84 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       }
     }, 240_000);
 
-    test('a serious finding an unfinished review on another machine left in the pull request blocks here until something answers it', () => {
+    const body = 'Check size.\n\n<!-- gstack:agent-notes -->\n';
+    const unfinishedHere = (f: Fixture, p: ReturnType<typeof pipeline>) => {
+      const r = rewrite(f, p, ...undo);
+      expect([r.status, r.err.includes('records an unfinished review at')], r.err).toEqual([3, true]);
+    };
+
+    test('a serious finding in the pull request\'s record of an unfinished review blocks on any machine until a review finishes', () => {
       const f = fixture();
       unfinished(f);
       critical(f);
       const p = pipeline(f);
       const stop = stopped(f, p);
       expect(stop).toMatchObject({ mark: 'stop', review_loop: { blocking_found: 1 } });
-      f.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second', '--review-loop', JSON.stringify({ passes: 1, blocking_found: 1, deferred: 0, since: f.since }));
-      const stub = receiptRuns(p.text()).find(r => r.status === 'started')!;
-      const listed = reviewRecordIds(readBranchRoundSummary(f.work, { ...process.env, ...f.repo.env }, { base: 'main' }));
-      expect([stop.reviews, stub.reviews]).toEqual([listed, listed]);
       const later = moved(f), there = pipeline(later);
-      const again = { head: later.head, run: 'third', status: 'started', review_loop: { passes: 0, blocking_found: 0, deferred: 0 } };
-      const finished = { head: later.head, run: 'second', review_loop: { passes: 1, blocking_found: 1, deferred: 0 } };
-      const says = (...runs: object[]) => fs.writeFileSync(there.body, `Check size.\n\n<!-- gstack:agent-notes -->\n\n\`\`\`gstack-receipt-runs\n${runs.map(r => JSON.stringify(r)).join('\n')}\n\`\`\`\n`);
-      const refuses = (...runs: object[]) => {
-        says(...runs);
-        const r = rewrite(later, there, ...undo);
-        expect([r.status, r.err.includes('an unfinished review at')], r.err).toEqual([3, true]);
-      };
+      const none = { head: later.head, run: 'third', status: 'started', review_loop: { passes: 0, blocking_found: 0, deferred: 0 } };
+      const started = { ...none, run: 'second', review_loop: { passes: 1, blocking_found: 1, deferred: 0 } };
+      const says = (...runs: object[]) => fs.writeFileSync(there.body, `${body}\n\`\`\`gstack-receipt-runs\n${runs.map(r => JSON.stringify(r)).join('\n')}\n\`\`\`\n`);
       elsewhere(later, () => {
-        says(again);
+        says(none);
         expect(rewrite(later, there, ...undo).status).toBe(0);
         const landed = there.text();
-        expect(landed).toContain(JSON.stringify(again));
-        for (const runs of [[stop], [stub], [stop, again], [stub, again], [stop, finished], [{ ...stop, reviews: undefined }], [stop, { head: f.head, run: 'second', mark: 'abandoned', by: 'Sam', reason: 'machine gone' }]]) refuses(...runs);
-        fs.writeFileSync(there.body, landed.replace(JSON.stringify(again), JSON.stringify(stop)));
-        there.refusesToLand('an unfinished review at');
+        for (const runs of [[stop], [started], [stop, none], [stop, { head: later.head, run: 'second', review_loop: started.review_loop }], [stop, { head: f.head, run: 'second', mark: 'abandoned', by: 'Sam', reason: 'machine gone' }]]) {
+          says(...runs);
+          unfinishedHere(later, there);
+        }
+        fs.writeFileSync(there.body, landed.replace(JSON.stringify(none), JSON.stringify(stop)));
+        there.refusesToLand('records an unfinished review at');
       });
-      elsewhere(later, () => {
-        refuses(stop);
-        log('review', cutOff)(f);
-        refuses(stop);
-      }, (_, i) => i === 0);
       f.ok('approvals', 'rule', '--finding', 'worker.ts:1:logic', '--head', later.head, '--by', 'Sam Reviewer', '--owner-ref', 'TEAM-7:2026-12-23T03:40:00Z', '--words', 'accept it', '--reason', 'the row can be hidden again');
-      says(stop, stub);
+      says(none);
       const ruled = f.call('approvals', 'rulings').out.split('\n').filter(l => l.startsWith('Ruled note:')).join('\n');
       fs.writeFileSync(there.body, there.text().replace('Check size.', () => `Check size.\n\n${ruled}`));
       const held = rewrite(later, there, ...undo);
       expect(held.status, held.err).toBe(0);
     }, 240_000);
 
-    test('the pull request keeps an unfinished review\'s serious finding when the run is voided, the log lacks it, or only the second model logged it', () => {
-      const f = fixture();
-      const p = pipeline(f);
-      const fresh = () => fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
-      const stub = (...args: string[]) => { f.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second', ...args); return receiptRuns(p.text()).at(-1)!; };
-      let at = f, there = p;
-      const refusedElsewhere = (keep?: (row: any, i: number) => boolean) => elsewhere(f, () => {
-        const r = rewrite(at, there, ...undo);
-        expect([r.status, r.err.includes('an unfinished review at')], r.err).toEqual([3, true]);
-      }, keep);
+    test('the pull request keeps an unfinished review\'s serious finding when the run is voided, trimmed, or counted nothing itself', () => {
+      const f = fixture(), p = pipeline(f);
+      const fresh = () => fs.writeFileSync(p.body, body);
+      const stub = (at: Fixture, ...args: string[]) => { at.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second', ...args); return receiptRuns(p.text()).at(-1)!; };
+      const one = { review_loop: { blocking_found: 1 } }, counted = ['--review-loop', '{"passes":1,"blocking_found":1,"deferred":0}'];
       fresh();
-      const started = stub('--review-loop', '{"passes":1,"blocking_found":1,"deferred":0,"since":"2026-01-01T00:00:00Z"}');
-      expect(started.reviews).toHaveLength(1);
-      expect(stub('--void')).toMatchObject({ status: 'voided', review_loop: { blocking_found: 1 }, reviews: started.reviews });
-      refusedElsewhere();
-      fresh();
-      expect(stub('--review-loop', '{"passes":1,"blocking_found":1,"deferred":0,"unrecorded":1}').reviews).toBeUndefined();
-      refusedElsewhere(() => true);
-      fresh();
-      elsewhere(f, () => {
-        log('review', clean)(f);
-        expect(stub('--review-loop', '{"passes":1,"blocking_found":1,"deferred":0}').reviews).toBeUndefined();
-        for (let n = 0; n < 32; n++) fs.writeFileSync(p.body, placeRunEntry(p.text(), { head: f.head, run: `later-${n}`, status: 'started', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } }));
-        const r = rewrite(f, p, ...undo);
-        expect([r.status, r.err.includes('an unfinished review at')], r.err).toEqual([3, true]);
-      });
-      fresh();
-      unfinished(f, '[CRITICAL] worker.ts:1 — Deletes the rows');
-      expect(stub('--void')).toMatchObject({ status: 'voided', review_loop: { blocking_found: 1 } });
-      refusedElsewhere(() => true);
-      fs.rmSync(f.primary, { recursive: true });
-      fresh();
-      f.ok('review-log', JSON.stringify({ skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0, commit: f.head.slice(0, 7), commit_full: f.head, timestamp: new Date().toISOString() }));
-      expect(stub('--review-loop', '{"passes":1,"blocking_found":0,"deferred":0}').review_loop!.blocking_found).toBeGreaterThan(0);
-      refusedElsewhere((_, i) => i === 0);
-      fresh();
-      for (const since of [undefined, new Date().toISOString()]) {
+      stub(f, ...counted);
+      expect(stub(f, '--void')).toMatchObject({ status: 'voided', ...one });
+      unfinishedHere(f, p);
+      for (let n = 0; n < 32; n++) fs.writeFileSync(p.body, placeRunEntry(p.text(), { head: f.head, run: `later-${n}`, status: 'started', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } }));
+      unfinishedHere(f, p);
+      for (const raise of [
+        (at: Fixture) => unfinished(at, '[CRITICAL] worker.ts:1 — Deletes the rows'),
+        (at: Fixture) => at.ok('review-log', JSON.stringify({ skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0, commit: at.head.slice(0, 7), commit_full: at.head, timestamp: new Date().toISOString() })),
+        (at: Fixture) => recordBranchStop(at.work, { ...process.env, ...at.repo.env }, { run: 'earlier', head: at.head, tree: at.tree, passes: 1, unresolvedBlockers: ['worker.ts:1:logic'] }),
+      ]) {
+        const at = fixture();
+        raise(at);
         fresh();
-        expect(stub('--review-loop', JSON.stringify({ passes: 1, blocking_found: 1, deferred: 0, since })).reviews).toBeUndefined();
-        refusedElsewhere((_, i) => i === 0);
+        expect(stub(at)).toMatchObject(one);
+        fresh();
+        expect(stub(at, '--void')).toMatchObject(one);
       }
-      fs.writeFileSync(f.log, fs.readFileSync(f.log, 'utf8').split('\n').filter(l => l && !l.includes('"findings":1')).join('\n') + '\n');
-      fresh();
       log('codex-review', { ...pass, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open' }] })(f);
+      fresh();
       f.ok('ship-receipt', 'stop', '--body', p.body, '--run', 'second', '--since', f.since);
-      const stop = receiptRuns(p.text()).at(-1)!;
-      expect(stop).toMatchObject({ mark: 'stop', review_loop: { blocking_found: 1 } });
-      at = moved(f);
-      there = pipeline(at);
-      refusedElsewhere();
-      fs.writeFileSync(p.body, p.text().replace(JSON.stringify(stop.reviews), '"0123456789abcdef"'));
-      refusedElsewhere();
+      expect(receiptRuns(p.text()).at(-1)).toMatchObject({ mark: 'stop', ...one });
     }, 240_000);
 
-    test('a serious finding only a fix check, a saved stop or a findings file holds still blocks a change that can be undone', () => {
-      const none = '{"passes":1,"blocking_found":0,"deferred":0}';
-      const stub = (f: Fixture, p: ReturnType<typeof pipeline>, loop: string) => {
-        fs.writeFileSync(p.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
-        f.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second', '--review-loop', loop);
-        return receiptRuns(p.text()).at(-1)!;
-      };
-      const checked = fixture(), there = pipeline(checked);
-      expect(unreviewed(checked, there, ...undo).status).toBe(0);
-      const before = there.text();
-      log('review-fix-check', { ...pass, pass: 2, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'worker.ts:1:fix-check', severity: 'CRITICAL', blocking: true, action: 'open' }] })(checked);
-      expect(stub(checked, there, none)).toMatchObject({ review_loop: { blocking_found: 1 }, reviews: expect.any(Array) });
-      const refused = rewrite(checked, there, ...undo);
-      expect([refused.status, refused.err.includes('worker.ts:1:fix-check')], refused.err).toEqual([3, true]);
-      fs.writeFileSync(there.body, before);
-      there.refusesToLand('worker.ts:1:fix-check');
-
-      const saved = fixture(), p = pipeline(saved);
-      expect(recordBranchStop(saved.work, { ...process.env, ...saved.repo.env }, { run: 'earlier', head: saved.head, tree: saved.tree, passes: 1, unresolvedBlockers: ['worker.ts:1:logic'] }).ok).toBe(true);
-      const entry = stub(saved, p, none);
-      expect([entry.review_loop!.blocking_found, entry.reviews]).toEqual([1, undefined]);
-      elsewhere(saved, () => {
-        const r = rewrite(saved, p, ...undo);
-        expect([r.status, r.err.includes('an unfinished review at')], r.err).toEqual([3, true]);
-      }, () => true);
-
-      const filed = fixture(), file = path.join(filed.run, 'found.jsonl');
-      fs.writeFileSync(file, JSON.stringify({ fingerprint: 'worker.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open' }) + '\n');
-      filed.ok('review-log', '--findings', file, '--finish', filed.start(), JSON.stringify({ ...pass, findings: undefined, converged: false }));
-      expect(stub(filed, pipeline(filed), JSON.stringify({ passes: 1, blocking_found: 1, deferred: 0, since: filed.since }))).toMatchObject({ review_loop: { blocking_found: 1 }, reviews: expect.any(Array) });
+    test('a fix check that found something serious blocks a change that can be undone until a review finishes', () => {
+      const f = fixture(), p = pipeline(f);
+      log('review-fix-check', { ...pass, pass: 2, completed: false, converged: false, status: 'incomplete' })(f);
+      expect(unreviewed(f, p, ...undo).status).toBe(0);
+      const before = p.text();
+      log('review-fix-check', { ...pass, pass: 2, converged: false, status: 'issues_found', issues_found: 1, critical: 1, findings: [{ fingerprint: 'worker.ts:1:fix-check', severity: 'CRITICAL', blocking: true, action: 'open' }] })(f);
+      log('review', clean)(f);
+      const refused = rewrite(f, p, ...undo);
+      expect([refused.status, refused.err.includes('a fix check on record')], refused.err).toEqual([3, true]);
+      fs.writeFileSync(p.body, before);
+      p.refusesToLand('a fix check on record');
+      f.ok('ship-receipt', 'stub', '--body', p.body, '--run', 'second');
+      expect(receiptRuns(p.text()).at(-1)).toMatchObject({ review_loop: { blocking_found: 1 } });
     }, 240_000);
 
     test('a change that cannot be undone still needs its review finished', () => {

@@ -405,7 +405,7 @@ describe('gstack-review-scope (bin)', () => {
     expect(r.status).toBe(EXIT.refused);
     expect(r.err).toContain('REVIEW_LOOP: passes=2 blocking_found=3 deferred=1 noted=1 fixed=1 scope=frozen unrecorded=1');
     expect(JSON.parse(r.out)).toEqual(expected);
-    expect(JSON.parse(fs.readFileSync(out, 'utf8'))).toEqual({ ...expected, since: '2026-10-26T09:30:00Z' });
+    expect(JSON.parse(fs.readFileSync(out, 'utf8'))).toEqual(expected);
     const plain = runBin(repo, 'gstack-review-scope', ['summary', '--no-ledger', '--since', '2026-10-26T08:00:00Z']);
     expect(plain.status).toBe(EXIT.refused);
     expect(plain.out.trim()).toBe('REVIEW_LOOP: passes=3 blocking_found=4 deferred=1 noted=1 fixed=2 scope=frozen unrecorded=1');

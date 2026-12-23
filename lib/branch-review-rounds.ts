@@ -3372,27 +3372,13 @@ function reviewRecords(summary: BranchRoundSummary | null): ReviewRecord[] {
 }
 export const reviewRecordIds = (summary: BranchRoundSummary | null): string[] => [...new Set(reviewRecords(summary).map(r => r.id))];
 
-const hydratedRow = (cwd: string, env: Env, row: ReviewRecord['row']) => resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd }).row;
-const seriousIn = (row: ReviewRecord['row']): Array<Record<string, any>> => (Array.isArray(row.findings) ? row.findings : []).filter(f => f && typeof f === 'object' && findingBlocks(f));
-
-/**
- * Whether the branch's logged reviews hold every finding an unfinished review counts: each one open here, by its id and still open in the
- * review that lists it, and as many as the run counts among the reviews logged since that count began. None when that time is unknown.
- */
-export function reviewsHoldFindings(cwd: string, env: Env, summary: BranchRoundSummary | null, open: readonly string[], counted: number, sinceMs: number): boolean {
-  const logged = reviewRecords(summary).map(({ id, row }) => ({ id, row: hydratedRow(cwd, env, row) })), ids = new Set(logged.flatMap(r => rowOpenBlockers(r.row)));
-  return open.every(id => ids.has(id) || logged.some(r => id.endsWith(`-${r.id.slice(0, 8)}`)))
-    && new Set(logged.filter(r => Date.parse(r.row.timestamp) >= sinceMs).flatMap(r => seriousIn(r.row).map(findingId))).size >= counted;
-}
-
-/** Serious findings only a /gstack-ship fix check logged, still open. A fix check is no round of the branch's review, so openFindingsOf leaves them out. */
-export function openFixCheckFindings(cwd: string, env: Env, summary: BranchRoundSummary | null): string[] {
-  const rows = reviewRecords(summary).filter(r => isAuthoritativeForChannel(r.row, env)).map(r => hydratedRow(cwd, env, r.row));
-  const checks = rows.filter(r => r.skill === 'review-fix-check' && r.via === 'ship');
-  if (!checks.length) return [];
-  const folded = foldAuthoritativeReviewLogBlockers(rows, { cwd, head: summary!.revision.head, env }), raised = new Set(checks.flatMap(seriousIn).map(findingId));
-  return [...folded.open.filter(id => raised.has(id)), ...(folded.unlocated && checks.some(r => seriousIn(r).some(f => !findingId(f))) ? ['?::'] : [])];
-}
+/** Whether a /gstack-ship fix check on record found something serious, fixed since or not. It is no round of the branch's review, so openFindingsOf leaves it out. */
+export const fixCheckFound = (cwd: string, env: Env, summary: BranchRoundSummary | null): boolean => reviewRecords(summary).some(({ row }) => {
+  if (row.skill !== 'review-fix-check' || !isAuthoritativeForChannel(row, env)) return false;
+  const read = resolveRowFindingsIfDerived(row, { stateRoot: resolveStateRoot(env), cwd });
+  return read.failed || /^issues/i.test(String(row.status ?? '').trim()) || ['critical', 'critical_gaps', 'issues_found', 'findings_open'].some(k => Number(row[k]) > 0)
+    || (Array.isArray(read.row.findings) ? read.row.findings : []).some(f => f && typeof f === 'object' && findingBlocks(f));
+});
 
 /** A logged review that read the change to the end, at code gstack knows, and that this session may rely on, whatever it found. */
 const isFinishedReview = ({ row }: ReviewRecord, env: Env): boolean =>
@@ -3409,18 +3395,15 @@ function unheldReviews(summary: BranchRoundSummary | null, receipt: ShipReceipt)
 }
 
 /**
- * An unfinished review the pull request records with serious findings, unless this machine's log holds every review it lists, whose findings
- * openFindingsOf judges. Nothing else answers it here: a count or a commit that matches doesn't show it is the same finding.
+ * An unfinished review that found something serious, by the pull request's own entries or a fix check in this machine's log. Neither says
+ * whether it was answered since, so only a finished review settles it. openFindingsOf judges the findings of every other logged review.
  */
-function openElsewhere(summary: BranchRoundSummary | null, env: Env, bodies: readonly string[]): { reason: string; fix: string } | undefined {
-  const here = new Set(reviewRecordIds(summary));
-  const open = bodies.flatMap(receiptRuns).find(r => isAuthoritativeForChannel(r, env) && (r.mark === 'stop' || r.status) && (r.review_loop?.blocking_found ?? 0) > 0
-    && !(Array.isArray(r.reviews) && r.reviews.length && r.reviews.every(id => here.has(id))));
-  if (!open) return;
-  const n = open.review_loop!.blocking_found, finish = 'finish a review of the change on this machine and write the receipt without --not-reviewed';
+function seriousUnfinished(cwd: string, env: Env, summary: BranchRoundSummary | null, bodies: readonly string[]): { reason: string; fix: string } | undefined {
+  const run = bodies.flatMap(receiptRuns).find(r => isAuthoritativeForChannel(r, env) && (r.mark === 'stop' || r.status) && (r.review_loop?.blocking_found ?? 0) > 0);
+  if (!run && !fixCheckFound(cwd, env, summary)) return;
   return {
-    reason: `the pull request records an unfinished review at ${open.head.slice(0, 12)} with ${n} serious ${n === 1 ? 'finding' : 'findings'} open, and this machine cannot show that it holds ${n === 1 ? 'it' : 'them'}`,
-    fix: Array.isArray(open.reviews) ? `answer those findings on the machine where that review ran, or ${finish}` : finish,
+    reason: run ? `the pull request records an unfinished review at ${run.head.slice(0, 12)} that found something serious` : 'a fix check on record for this branch found something serious',
+    fix: 'finish a review of the change on this machine and write the receipt without --not-reviewed',
   };
 }
 
@@ -3431,13 +3414,7 @@ function openElsewhere(summary: BranchRoundSummary | null, env: Env, bodies: rea
  */
 export function reviewRecordsProblem(cwd: string, env: Env, summary: BranchRoundSummary | null, receipt: ShipReceipt, bodies: readonly string[]): { reason: string; fix: string } | undefined {
   const again = 'run /gstack-ship again on the machine where the reviews ran, or review the change again on this one';
-  if (isNotReviewed(receipt)) {
-    const checked = openFixCheckFindings(cwd, env, summary);
-    return checked.length ? {
-      reason: `a fix check logged on this branch still has blocking findings open: ${checked.join(', ')}`,
-      fix: 'fix each open finding and run /gstack-ship again, or have its owner rule on it (docs/review-policy.md#what-closes-a-finding)',
-    } : openElsewhere(summary, env, bodies);
-  }
+  if (isNotReviewed(receipt)) return seriousUnfinished(cwd, env, summary, bodies);
   if (!receipt.reviews) return { reason: `this receipt was written by an earlier gstack and does not say which reviews ran, ${unknownFinding}`, fix: again };
   const unheld = unheldReviews(summary, receipt);
   if (unheld) return { reason: unheld, fix: again };
@@ -3488,7 +3465,7 @@ export function openFindingsOf(summary: BranchRoundSummary | null, cleared: Read
 function clearedInReceipt(cwd: string, env: Env, summary: BranchRoundSummary | null, receipt: ShipReceipt | undefined): Set<string> {
   const cleared = new Set<string>(), claims = [...(receipt?.cleared_by_trailer ?? []), ...(receipt?.cleared_by_review ?? [])];
   if (!claims.length) return cleared;
-  const rows = reviewRecords(summary).filter(r => isAuthoritativeForChannel(r.row, env)).map(r => hydratedRow(cwd, env, r.row));
+  const rows = reviewRecords(summary).filter(r => isAuthoritativeForChannel(r.row, env)).map(r => resolveRowFindingsIfDerived(r.row, { stateRoot: resolveStateRoot(env), cwd }).row);
   const at = { head: receipt!.carry?.from ?? receipt!.head, baseRef: `origin/${receipt!.base.replace(/^origin\//, '')}`, rows };
   for (const { id } of claims) {
     const places = [...new Set(rows.flatMap(r => (Array.isArray(r.findings) ? r.findings : []).filter(f => f && (f.ledger_id === id || f.fingerprint === id) && typeof f.fingerprint === 'string').map(f => f.fingerprint as string)))];

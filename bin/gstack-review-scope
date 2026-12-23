@@ -368,7 +368,7 @@ function cmdSummary(rest: string[], json: boolean): number {
       ? { ...summary, mode: eligibility.mode, proof: eligibility.proof }
       : summary;
   const out = flag(rest, '--out');
-  if (out) fs.writeFileSync(out, JSON.stringify({ ...result, since }) + '\n');
+  if (out) fs.writeFileSync(out, JSON.stringify(result) + '\n');
   process.stdout.write(json ? JSON.stringify(result) + '\n' : line + '\n');
   if (eligibility.refusal) {
     process.stderr.write(`${eligibility.refusal}: review evidence does not clear shipping\n`);

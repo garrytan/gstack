@@ -1208,11 +1208,10 @@ A change nobody reviewed because undoing it puts everything back says so: `gstac
 That receipt has `schema_version: 2`, `review: "NOT REVIEWED: can be undone"` and `undo`, and no review field, and every shipping
 step prints those words. `/gstack-ship` tells the author to use it when undoing the change puts everything back. That is the author's
 judgment: nothing checks it, so an author who isn't sure gets both reviewers. A review of the branch that started, stopped, was cut off or
-finished clean doesn't refuse it. A serious finding that any of them raised does, until it is
-[closed](#what-closes-a-finding), and so does an unfinished review the pull request records
-with serious findings, unless this machine's log holds every review its entry lists. The entry lists them only when they hold every
-serious finding it counts. Otherwise, finish a review of the change here and
-write the receipt without `--not-reviewed`. Holds, rejected approvals and required checks apply as they do to any change.
+finished clean doesn't refuse it. A serious finding that any of them raised does, until it is [closed](#what-closes-a-finding).
+Two records don't say whether a finding was answered: an unfinished review the pull request lists, and a fix check. When one of those
+found something serious, finish a review of the change on any machine and write the receipt without `--not-reviewed`.
+Holds, rejected approvals and required checks apply as they do to any change.
 
 <a id="bounded-post-review-edits"></a>
 ### Bounded post-review edits (GST-1276, GST-1311)
