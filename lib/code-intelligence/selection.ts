@@ -125,9 +125,10 @@ function originUrls(repoPath: string): string[] {
 
 /** One name for a repository however its URL is written: with a login or without, over HTTPS or SSH, with SSH's user left to its config. */
 function originName(url: string): string {
-  const name = canonicalizeRemote(url.replace(/^(ssh:\/\/[^/]*):22\/|^(https:\/\/[^/]*):443\//i, "$1$2/")).toLowerCase();
+  const name = canonicalizeRemote(withoutDefaultPort(url).replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1")).toLowerCase();
   return url.includes("://") ? name : name.replace(/^([^/:]+):/, "$1/");
 }
+const withoutDefaultPort = (url: string): string => url.replace(/^(ssh:\/\/[^/]*):22\/|^(https:\/\/[^/]*):443\/|^(http:\/\/[^/]*):80\//i, "$1$2$3/");
 const origins = (repoPath: string): string[] => [...new Set(originUrls(repoPath).map(originName).filter(Boolean))];
 const topLevel = (repoPath: string): string => real(git(repoPath, "rev-parse", "--show-toplevel") || repoPath);
 const commonDir = (repoPath: string): string => git(repoPath, "rev-parse", "--path-format=absolute", "--git-common-dir");
@@ -174,10 +175,13 @@ export function isKeptOut(repoPath: string, env: NodeJS.ProcessEnv = process.env
   if (mine.some((n) => sel.keptOut.includes(n))) return true;
   const answers = new Map(Object.entries(sel.consents).map(([p, v]) => [real(p), v && !noes.some((n) => real(n) === real(p))]));
   const at = real(repoPath);
-  const own = answers.get(at) ?? answers.get(topLevel(repoPath));
-  if (own !== undefined) return !own;
-  for (let dir = at; ; dir = dirname(dir)) {
-    if (answers.get(dir) === false) return true;
+  // The nearest answer wins. A yes counts for its own repository, not for others inside its folder.
+  const top = topLevel(repoPath);
+  for (let dir = at, inside = true; ; dir = dirname(dir)) {
+    const answer = answers.get(dir);
+    if (answer === false) return true;
+    if (answer && inside) return false;
+    if (dir === top) inside = false;
     if (dirname(dir) === dir) break;
   }
   return noes.some((p) => names(p).some((n) => mine.includes(n)));
@@ -227,7 +231,7 @@ function repoPolicyVeto(repoPath: string, opClass: OpClass, env: NodeJS.ProcessE
   if (urls.length === 0) return false; // no remote → policy (keyed by remote) has nothing set for this repo
   // The batch lookup: the single one replaces a damaged store with an empty one. Any error vetoes (fail-closed:
   // unreadable store or spawn failure alike); deny beats consent for every op class; read-only lets reads pass.
-  return [...repoPolicyTierBatch(urls, env).values()].some(({ tier, error }) => !!error || tier === "deny" || (tier === "read-only" && opClass === "write"));
+  return [...repoPolicyTierBatch([...new Set([...urls, ...urls.map(withoutDefaultPort)])], env).values()].some(({ tier, error }) => !!error || tier === "deny" || (tier === "read-only" && opClass === "write"));
 }
 
 /** `unreadable`: Git could not say which repository this is, so a "no" or a `deny` might apply and nothing is sent. */

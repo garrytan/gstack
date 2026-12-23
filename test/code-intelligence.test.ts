@@ -336,6 +336,21 @@ exec "${Bun.which("git")}" "$@"
       expect(sendVerdict(cloneOf(`form${i}`, url), env), url).toBe("kept_out");
     }
     expect(sendVerdict(cloneOf("other-port", "https://example.invalid:8443/acme/widget.git"), env)).toBe("ok");
+    setConsent(cloneOf("own-port", "ssh://git@example.invalid:2222/acme/tool"), false, env);
+    expect(sendVerdict(cloneOf("own-port-no-user", "ssh://example.invalid:2222/acme/tool"), env)).toBe("kept_out");
+    fs.rmSync(path.join(home, "code-intelligence.json"));
+    setProvider("gbrain", env);
+    execFileSync(path.join(import.meta.dir, "..", "bin", "gstack-gbrain-repo-policy"), ["set", "https://example.invalid/acme/widget", "deny"], { env, encoding: "utf-8", timeout: 30_000 });
+    for (const i of [0, 1, 2, 3]) expect(sendVerdict(path.join(home, `form${i}`), env), String(i)).toBe("policy");
+  });
+
+  test("the nearest answer wins, so an older no on a folder holds for everything in it", () => {
+    const repo = cloneOf("repo");
+    fs.mkdirSync(path.join(repo, "private", "src"), { recursive: true });
+    fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain", consents: { [repo]: true, [path.join(repo, "private")]: false } }));
+    expect(sendVerdict(path.join(repo, "private", "src"), env)).toBe("kept_out");
+    fs.writeFileSync(path.join(home, "code-intelligence.json"), JSON.stringify({ provider: "gbrain", consents: { [home]: false, [repo]: true } }));
+    expect(sendVerdict(path.join(repo, "private", "src"), env)).toBe("ok");
   });
 
   test("a no or a deny on any of several origin URLs holds", () => {

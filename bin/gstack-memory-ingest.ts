@@ -2703,7 +2703,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
     // source had a checkout) is admitted the same way before it imports.
     if (batch.sourceId?.startsWith("gstack-transcripts") && batch.pages.length > 0) {
       const repo = isUnattributed(batch.pages[0]) ? "(no repository)" : batch.pages[0].git_remote!;
-      const admitted = admitTranscriptSource(state, batch.sourceId, repo, catalog);
+      const admitted = admitTranscriptSource(state, batch.sourceId, repo, catalog, trust.id !== "local" && isUnattributed(batch.pages[0]));
       if ("why" in admitted) {
         base.kept_local += batch.pages.length;
         reportPage(`kept ${batch.pages.length} transcript page(s) for ${repo} on this machine: ${admitted.why}`);
@@ -2880,7 +2880,7 @@ export function transcriptCheckoutPath(id: string, root = TRANSCRIPT_CHECKOUTS_D
 
 /** What gstack knows about gbrain's sources, read once per run. */
 interface SourceCatalog {
-  rows: Map<string, { local_path?: string | null; page_count?: number }>;
+  rows: Map<string, { local_path?: string | null; page_count?: number; federated?: boolean }>;
   managed: boolean;
   hostId: string | null;
   bindings: Map<string, { owner_host_id?: string | null; local_path?: string | null; relative_path?: string; state?: string }>;
@@ -2956,6 +2956,7 @@ function admitTranscriptSource(
   id: string,
   repo: string,
   catalog: { value: SourceCatalog | null },
+  isolatedOnly: boolean,
 ): { checkout: string | null } | { why: string } {
   const c = (catalog.value ??= readSourceCatalog());
   const row = c.rows.get(id);
@@ -2967,13 +2968,17 @@ function admitTranscriptSource(
     (r.stderr || r.stdout || `exit ${r.status}`).trim().split("\n").find((l) => /error|refus|fail/i.test(l))?.slice(0, 240) ??
     (r.stderr || r.stdout || `exit ${r.status}`).trim().split("\n")[0].slice(0, 240);
 
+  if (isolatedOnly && row && row.federated !== false) {
+    return { why: `gbrain source ${id} is included in searches of other sources, so other people may see it. Exclude it with: gbrain sources unfederate ${id}` };
+  }
+
   if (!c.managed) {
     if (!row) {
       const add = spawnGbrain(["sources", "add", id, "--no-federated", "--name", name], { timeout: 30_000 });
       if (add.status !== 0) {
         return { why: `could not register gbrain source ${id} (${gbrainError(add)}). They import once the source can be registered (upgrade gbrain with gstack-gbrain-install)` };
       }
-      c.rows.set(id, { local_path: null, page_count: 0 });
+      c.rows.set(id, { local_path: null, page_count: 0, federated: false });
     }
     registered();
     return { checkout: null };

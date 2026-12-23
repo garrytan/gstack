@@ -404,7 +404,7 @@ describe('gstack-gbrain-sync code stage honors the repo policy (#2140 sync path)
   const signedIn = `https://demo:${'place'}holder@github.com/acme/widget.git`;
   const storeOf = (entries: Record<string, unknown>) => fs.writeFileSync(policyFile(), JSON.stringify({ _schema_version: 2, ...entries }));
 
-  test('a deny set through any form of a remote covers every form of it, and a new answer replaces it', () => {
+  test('a deny set through any form of a remote covers every form of it, and a looser answer for one form lifts no other', () => {
     const forms = [signedIn, 'https://github.com/acme/widget', 'git@github.com:acme/widget.git'];
     for (const from of forms) {
       fs.rmSync(policyFile(), { force: true });
@@ -415,8 +415,12 @@ describe('gstack-gbrain-sync code stage honors the repo policy (#2140 sync path)
       }
       expect(policyCli(['get', '--batch'], 'https://github.com/acme/other\n').stdout.trim()).toBe('none');
       expect(policyCli(['set', forms[1], 'read-write']).status).toBe(0);
-      for (const url of forms) expect(policyCli(['get', '--batch'], `${url}\n`).stdout.trim(), `${from} ${url}`).not.toBe('deny');
     }
+    storeOf({ 'demo/placeholder@github.com/acme/widget': 'deny' });
+    const set = policyCli(['set', 'https://github.com/acme/widget', 'read-write']);
+    expect(set.stdout).toContain('It is still deny');
+    expect(set.stdout).not.toContain('placeholder');
+    expect(JSON.parse(fs.readFileSync(policyFile(), 'utf-8'))['demo/placeholder@github.com/acme/widget']).toBe('deny');
   });
 
   test('an entry an older gstack stored for a signed-in remote keeps its restriction', () => {

@@ -386,13 +386,13 @@ cmd_set() {
     jq --arg key "$key" --arg tier "$tier" '.[$key] = $tier' "$POLICY_FILE" > "$tmp"
   fi
   mv "$tmp" "$POLICY_FILE"
-  # The newest answer is for the repository, so its entries under other forms of the URL follow it.
-  tmp=$(mktemp "$POLICY_FILE.tmp.XXXXXX")
-  jq --arg name "$(repo_name "$url")" --arg tier "$tier" "$SAME_REPO"'
-    reduce (to_entries[] | select(same_repo and .value != $tier) | .key) as $key (.; .[$key] = $tier | '"$DROP_MEMORABLE_OPTIN"')' "$POLICY_FILE" > "$tmp"
-  mv "$tmp" "$POLICY_FILE"
   chmod 0600 "$POLICY_FILE"
   echo "Set $key → $tier"
+  local now
+  now=$(tier_in "$POLICY_FILE" "$url" "$tier")
+  if [ "$now" != "$tier" ]; then
+    echo "It is still $now: an entry for the same repository under another form of its URL, such as one with a login, says so. Find it with: gstack-gbrain-repo-policy list"
+  fi
   if [ "$previous" != "$tier" ] && [ "$opted" = "allow" ]; then
     echo "Cleared the Memorable recall opt-in for $key (the tier changed; opt in again with: gstack-gbrain-repo-policy memorable set $key allow)"
   fi
