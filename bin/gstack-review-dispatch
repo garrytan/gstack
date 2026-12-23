@@ -1020,7 +1020,7 @@ function passStep(cmd: string): number {
       if (!flag('--output')) { process.stderr.write(`gstack-review-dispatch mark: ${audit.reader} is collected with --output <its reply>, which must prove the checkout it reviewed\n`); return EXIT.usage; }
       const tree = checkReviewedTree(readFile(flag('--output'), 'reader output')!, audit.tree);
       if (!tree.ok) {
-        markReader(m, audit.reader, 'failed', { output: flag('--output'), error: `reviewed another tree: ${tree.reported}` });
+        markReader(m, audit.reader, 'failed', { output: path.resolve(flag('--output')!), error: `reviewed another tree: ${tree.reported}` });
         writeManifest(file, m);
         process.stdout.write(wrongTree(audit.reader, tree));
         return EXIT.fail;

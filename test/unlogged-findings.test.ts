@@ -24,9 +24,9 @@ const critical = (at: string, what = PRIVATE) => `REVIEW_VERDICT: blocking=1\n\n
 let n = 0, texts = '', logAs: string[] = [];
 
 /** A run folder with one review per entry: `red-team` is collected, and `added` is a reader from --extras whose reply is only saved. */
-function run(reviews: Array<{ pass: string; at?: string; tree?: string; red?: string; added?: string; audit?: true; top?: string }>, rows: Array<Record<string, unknown>> = [], late?: (dir: string) => void, cwd = REPO) {
+function run(reviews: Array<{ pass: string; at?: string; tree?: string; wtree?: string; red?: string; added?: string; audit?: true; top?: string }>, rows: Array<Record<string, unknown>> = [], late?: (dir: string) => void, cwd = REPO) {
   const dir = path.join(root, `run${++n}`), log = path.join(dir, 'reviews.jsonl');
-  const folders = reviews.flatMap(({ pass, at = '2026-01-01T00:00:00Z', tree = T1, red, added, audit, top = REPO }) => {
+  const folders = reviews.flatMap(({ pass, at = '2026-01-01T00:00:00Z', tree = T1, wtree, red, added, audit, top = REPO }) => {
     const out = path.join(dir, pass), ledger = path.join(out, 'review-ledger.jsonl'), reply = (name: string, text: string) => {
       const file = path.join(out, `${name}.md`);
       fs.writeFileSync(file, `REVIEWED_TREE: ${tree} ${top}\n${text}`);
@@ -40,7 +40,7 @@ function run(reviews: Array<{ pass: string; at?: string; tree?: string; red?: st
     }
     const readers = added === undefined ? [] : [{ reader: 'audit/old', prompt_file: 'x', state: 'collected', tree: `${tree} ${top}`, output: reply('old', added) }];
     fs.writeFileSync(path.join(out, 'pass-manifest.json'), JSON.stringify({ next: audit ? 'audit' : 'full', readers }));
-    return audit ? [] : [{ out, ledger, head: '', tree, started_at: at }];
+    return audit ? [] : [{ out, ledger, head: '', tree, wtree, started_at: at }];
   });
   late?.(dir);
   fs.writeFileSync(log, rows.map(r => `${JSON.stringify({ skill: 'review', via: 'ship', tree: T1, commit: 'abcdef1', timestamp: '2026-01-02T00:00:00Z', ...r })}\n`).join(''));
@@ -90,7 +90,9 @@ test('two reviews in folders of the same name: a row counts only for the review 
   }
   const rerun = [{ pass: 'a/p1', red: critical('export.ts:4') }, { pass: 'b/p1', at: second, tree: T2, red: critical('worker.ts:1', 'crashes on empty input') }];
   expect(names(run(rerun, [{ timestamp: after, findings: [logged('p1/red-team#1')] }]))).toEqual(['worker.ts:1:b/p1/red-team#1']);
-  expect(names(run(rerun, [{ tree: T2, timestamp: after, review_binding: { start_wtree: T1 }, findings: [logged('p1/red-team#1')] }]))).toEqual(['worker.ts:1:b/p1/red-team#1']);
+  for (const [wtree, review_binding] of [[undefined, { start_wtree: T1 }], ['3'.repeat(40), { start_wtree: '3'.repeat(40) }], [undefined, { state: 'fix-range', range_start_wtree: T1 }]] as const) {
+    expect(names(run([{ ...rerun[0]!, wtree }, rerun[1]!], [{ tree: T2, timestamp: after, review_binding, findings: [logged('p1/red-team#1')] }]))).toEqual(['worker.ts:1:b/p1/red-team#1']);
+  }
   const sameLine = [rerun[0]!, { ...rerun[1]!, red: critical('export.ts:4', 'crashes on empty input') }];
   expect(run(sameLine, [{ tree: T2, timestamp: after, review_binding: { start_wtree: T1 }, findings: [{ severity: 'CRITICAL', action: 'fixed', path: 'export.ts', line: 4 }] }])).toHaveLength(2);
   expect(names(run([{ pass: 'a/p1', red: critical('export.ts:4') }, { pass: 'b/p1', at: second }], [{ timestamp: after, findings: [other] }], dir => fs.rmSync(path.join(dir, 'b'), { recursive: true })))).toEqual(['export.ts:4:a/p1/red-team#1']);
@@ -108,6 +110,7 @@ test('a row with no reader id names a finding only when it is the only one at it
   expect(run([{ pass: 'p1', added: two }], [{ findings: [id(1)] }, { findings: [unnamed] }])).toEqual([both[1]!]);
   expect(run([{ pass: 'p1', added: two }], [{ findings: [id(1, low), id(2, low)] }, { findings: [unnamed] }])).toEqual(both);
   expect(run([{ pass: 'p1', added: two }], [{ findings: [id(1), id(2)] }])).toEqual([]);
+  expect(run([{ pass: 'p1', added: two.replace('export.ts:4 — deletes', 'export.ts:8 — deletes') }], [{ findings: [{ ...row, fingerprint: 'export.ts:8:logic' }] }])).toEqual(['export.ts:8:p1/audit/old#1']);
 });
 
 test('a reply collected at any moment while the landing check reads the folder is still counted', () => {
@@ -184,6 +187,7 @@ test('a red team reply that was saved and never collected counts the way collect
   expect(saved('REVIEW_VERDICT: blocking=0\n\n[CRITICAL] worker.ts:1 — deletes every row\n')).toEqual(['worker.ts:1:p1/red-team#1']);
   expect(saved('REVIEW_VERDICT: blocking=0\n\nThe worker at worker.ts:1 has a CRITICAL defect: it deletes every row.\n')).toEqual(['worker.ts:1:p1/red-team#1']);
   expect(saved('REVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n')).toEqual([]);
+  expect(saved('REVIEW_VERDICT: blocking=0 at=none\nNO FINDINGS\n')).toEqual([]);
 });
 
 test('a saved reply from another checkout counts without its text or place, and one is compared with the code its own reader was sent', () => {
@@ -218,16 +222,19 @@ test('two findings logged as notes under one fingerprint stay two, and a later r
   expect(run([{ pass: 'p1', red: critical('export.ts:4') }], [{ findings: [logged('p1/red-team#1')] }, { findings: [logged('', { ...low, ledger_id: undefined })] }])).toEqual(['export.ts:4:data']);
 });
 
-test('an added reply collected by a relative path is read from any folder', () => {
-  expect(run([{ pass: 'p1', added: 'REVIEW_VERDICT: blocking=0\n' }], [], dir => {
-    const manifest = path.join(dir, 'p1', 'pass-manifest.json');
-    fs.rmSync(path.join(dir, 'p1', 'old.md'));
-    fs.writeFileSync(manifest, JSON.stringify({ version: 1, pass: 'p1', next: 'full', readers: [{ reader: 'audit/old', stage: 'first', title: 'old', prompt_file: 'x', state: 'created', tree: `${T1} ${REPO}` }] }));
-    fs.writeFileSync(path.join(dir, 'result.md'), `REVIEWED_TREE: ${T1} ${REPO}\n${critical('export.ts:4')}`);
-    const r = spawnSync(process.execPath, [path.resolve(import.meta.dir, '../bin/gstack-review-dispatch'), 'mark', '--manifest', manifest, '--reader', 'audit/old', '--state', 'collected', '--output', 'result.md'], { cwd: dir, encoding: 'utf8', timeout: 30_000 });
-    expect(r.status, r.stderr).toBe(0);
-  })).toEqual(['export.ts:4:p1/audit/old#1']);
-}, 40_000);
+test('an added reply collected by a relative path is read from any folder, and one that is gone leaves its review unread', () => {
+  expect(run([{ pass: 'p1', added: critical('export.ts:4') }], [], dir => fs.rmSync(path.join(dir, 'p1', 'old.md')))).toEqual(['p1/audit/old/unread']);
+  for (const [top, status] of [[`REVIEWED_TREE: ${T1} ${REPO}\n`, 0], ['', 1]] as const) {
+    expect(run([{ pass: 'p1', added: 'REVIEW_VERDICT: blocking=0\n' }], [], dir => {
+      const manifest = path.join(dir, 'p1', 'pass-manifest.json');
+      fs.rmSync(path.join(dir, 'p1', 'old.md'));
+      fs.writeFileSync(manifest, JSON.stringify({ version: 1, pass: 'p1', next: 'full', readers: [{ reader: 'audit/old', stage: 'first', title: 'old', prompt_file: 'x', state: 'created', tree: `${T1} ${REPO}` }] }));
+      fs.writeFileSync(path.join(dir, 'result.md'), top + critical('export.ts:4'));
+      const r = spawnSync(process.execPath, [path.resolve(import.meta.dir, '../bin/gstack-review-dispatch'), 'mark', '--manifest', manifest, '--reader', 'audit/old', '--state', 'collected', '--output', 'result.md'], { cwd: dir, encoding: 'utf8', timeout: 30_000 });
+      expect(r.status, r.stderr).toBe(status);
+    })).toEqual(['export.ts:4:p1/audit/old#1']);
+  }
+}, 60_000);
 
 test('two runs whose folders end in the same names keep their findings apart', () => {
   const at = ['one', 'two'].map(name => path.join(root, name, 'run', 'p1')), log = path.join(root, 'same-names.jsonl');

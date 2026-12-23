@@ -1106,7 +1106,7 @@ const lacksVerdict = (reader: string, output: string, findings: readonly ReplyFi
   !isRetiredReader(reader) && render?.verdict === 1 && parseVerdict(output).state !== 'valid' && !findings.some(blockingRow) && !saysNoFindings(output);
 /** A whole reply that is NO FINDINGS, besides the checkout and verdict lines a brief asks for. Beside any other text it may speak for one part only. */
 export const saysNoFindings = (output: string) => {
-  const said = output.split('\n').map(l => l.trim()).filter(l => l && !isReviewedTreeLine(l) && !/^[`*]*(?:Recommendation: (?:ship|merge|approve|land)|cd '[^']*' && echo "REVIEWED_TREE: [^"]*"|VERDICT: CLEAN|REVIEW_VERDICT\W+blocking\W*0+)\W*$/i.test(l));
+  const said = output.split('\n').map(l => l.trim()).filter(l => l && !isReviewedTreeLine(l) && !/^[`*]*(?:Recommendation: (?:ship|merge|approve|land)|cd '[^']*' && echo "REVIEWED_TREE: [^"]*"|VERDICT: CLEAN|REVIEW_VERDICT\W+blocking\W*0+(?:\W+at=none)?)\W*$/i.test(l));
   return said.length > 0 && said.every(l => NO_FINDINGS[1].test(l));
 };
 
