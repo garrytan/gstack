@@ -7,7 +7,7 @@ jobs:
   probe:
     name: ${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base && 'Title probe not needed' || 'Title probe' }}
     if: ${{ github.event.action != 'edited' || github.event.changes.title || github.event.changes.base }}
-    runs-on: ubuntu-24.04
+    runs-on: ubicloud-standard-2
     timeout-minutes: 2
     steps:
       - run: echo ran
