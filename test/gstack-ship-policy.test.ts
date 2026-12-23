@@ -187,8 +187,7 @@ describe("gstack's own .gstack/ship-policy.json", () => {
       const body = text.slice(text.search(/^jobs:/m));
       for (const m of body.matchAll(/^  ([A-Za-z0-9_-]+):\n((?:    .*\n|\s*\n)*)/gm)) {
         const name = /^    name:\s*(.+)$/m.exec(m[2]!)?.[1]?.trim();
-        // A name that is an expression ending in || 'X' reports as X whenever its condition is false (plain-title.yml).
-        jobs.add(/^\$\{\{ .+ \|\| '([^']+)' \}\}$/.exec(name ?? '')?.[1] ?? name ?? m[1]!);
+        jobs.add(name ?? m[1]!);
       }
     }
     expect(raw.changelog_fragments.required_checks.filter((n: string) => !jobs.has(n))).toEqual([]);
