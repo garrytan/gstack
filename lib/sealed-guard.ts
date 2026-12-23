@@ -48,6 +48,7 @@ import * as path from 'node:path';
 import { sha256Hex, writeReceipt } from './egress-receipt';
 import { containedRelative, globToRegExp } from './ship-policy';
 import { DEFAULT_IDENTIFIER_KEYS, identifierKeyError, joinFindings, labelKeyError } from './sealed-join';
+import { canonicalRemote } from './remote-identity';
 import { resolveStateRoot } from './state-root';
 
 export const SEALED_CONFIG_PATH = '.gstack/pregate.json';
@@ -283,8 +284,19 @@ export function scanCommits(repoRoot: string, commits: string[], policy: SealedP
 
 /** `owner/repo` for a GitHub remote URL; null for anything else (a local path, another host). */
 export function githubSlug(url: string | null | undefined): string | null {
-  const m = /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/.exec((url ?? '').trim());
+  const m = /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@(?:github\.com|ssh\.github\.com:443)\/|git@github\.com:)([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/.exec((url ?? '').trim());
   return m ? `${m[1]}/${m[2]}` : null;
+}
+
+/** An address whose user, port and path say nothing beyond host and repository. */
+const PLAIN_ADDRESS = /^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/git@)[^@/:]+\/(?!\/)|^git@[^/:]+:(?!\/)/i;
+
+/** Two addresses of one repository: equal, one GitHub repository, or its plain HTTPS and SSH forms. Anything less certain is another repository. */
+export function sameRepository(a: string, b: string): boolean {
+  if (a === b) return true;
+  const [x, y] = [githubSlug(a), githubSlug(b)];
+  if (x || y) return x?.toLowerCase() === y?.toLowerCase();
+  return PLAIN_ADDRESS.test(a) && PLAIN_ADDRESS.test(b) && canonicalRemote(a).canonical === canonicalRemote(b).canonical;
 }
 
 export interface VisibilityOptions { env?: NodeJS.ProcessEnv; gh?: (args: string[]) => { ok: boolean; out: string }; now?: number }
@@ -351,7 +363,7 @@ function remoteHost(url: string | null): string {
 function askRemote(repoRoot: string, url: string | null, args: string[], timeout: number, payloadClass: string, consent: string, env?: NodeJS.ProcessEnv): { ok: boolean; out: string; err: string } {
   try { writeReceipt({ sink: 'sealed-guard', host: remoteHost(url), payloadClass, bytes: 0, sha256: sha256Hex(args.join(' ')), consent, env }); }
   catch (err) { process.stderr.write(`[sealed-guard] egress receipt could not be written (${(err as Error).message}); proceeding (fail-open)\n`); }
-  const r = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', timeout });
+  const r = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', timeout, maxBuffer: 256 * 1024 * 1024 });
   return { ok: r.status === 0 && !r.error, out: r.stdout ?? '', err: (r.stderr || String(r.error ?? '')).trim() };
 }
 
@@ -525,7 +537,7 @@ export function renderSealed(r: SealedReport, context: string): string {
   } else if (r.status === 'refused') {
     lines.push(`\n⛔ ${context} BLOCKED the publication of ${r.target} (${vis}) — sealed or eval output in ${r.commits} published commit(s):`, ...body, ...join);
     const exemptable = r.findings.some(f => !f.rule.startsWith('sealed.label_join')) ? ` exempt a publishable path with a sealed.allow_paths glob in the base branch's ${SEALED_CONFIG_PATH},` : '';
-    lines.push(`Remove it from every published commit before this branch reaches a public repository,${exemptable} or waive one reviewed finding with a \`rule<TAB>path<TAB>full-commit-sha<TAB>reason\` line in the base branch's ${SEALED_ALLOW_PATH}.${r.otherRepo ? '' : ` A private destination: set ${VISIBILITY_OVERRIDE_KEY} "private" in the base branch's ${SEALED_CONFIG_PATH}`} (SEALED_OUTPUT_REFUSED)`);
+    lines.push(`Remove it from every published commit before this branch reaches a public repository,${exemptable} or waive one reviewed finding with a \`rule<TAB>path<TAB>full-commit-sha<TAB>reason\` line in the base branch's ${SEALED_ALLOW_PATH}.${r.otherRepo ? ' If this address is the policy\'s own repository, set its fetch and push addresses to the same form.' : ` A private destination: set ${VISIBILITY_OVERRIDE_KEY} "private" in the base branch's ${SEALED_CONFIG_PATH}`} (SEALED_OUTPUT_REFUSED)`);
   } else if (r.status === 'warned') {
     lines.push(`${context}: warning — sealed or eval output in a push to a private destination (${vis}); it would be refused for a public one:`, ...body, ...join);
   }

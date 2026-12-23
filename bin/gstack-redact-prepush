@@ -52,8 +52,7 @@ import { normalizeWithMap, scan, type Finding, type ScanOptions } from "../lib/r
 import { mkdirpSync } from "../lib/fs-utils";
 import { diffHeaderPath, displayPath, gitMangledPath, scannableReadings } from "../lib/pregate/checks/secrets";
 import { resolveStateRoot } from "../lib/state-root";
-import { evaluateSealed, publishedCommits, renderSealed, sealedErrorReport, type SealedReport } from "../lib/sealed-guard";
-import { canonicalRemote } from "../lib/remote-identity";
+import { evaluateSealed, publishedCommits, renderSealed, sameRepository, sealedErrorReport, type SealedReport } from "../lib/sealed-guard";
 
 const ZERO = /^0+$/;
 let emptyTree: string | undefined;
@@ -141,8 +140,7 @@ function remotesExclusionArgs(): string[] {
   return target.kind === "unknown" ? ["--remotes"] : [];
 }
 
-function defaultRemoteBranch(): string | null {
-  const target = pushTarget();
+function defaultRemoteBranch(target = pushTarget()): string | null {
   if (target.kind === "url") return null;
   const remote = target.kind === "remote" ? target.name : "origin";
   const sym = git(["symbolic-ref", `refs/remotes/${remote}/HEAD`]).trim();
@@ -662,14 +660,16 @@ function sealedForPush(refs: Array<{ localSha: string; remoteSha: string }>): Se
   const remoteUrl = process.argv[3] || (remoteName ? git(["remote", "get-url", remoteName]).trim() : "") || null;
   // Origin's policy speaks for origin: another repository can carry a copy of its `visibility: private`.
   const origin = git(["remote", "get-url", "origin"]).trim();
-  const otherRepo = !!origin && !!remoteUrl && canonicalRemote(origin).canonical !== canonicalRemote(remoteUrl).canonical;
+  const otherRepo = !!origin && !!remoteUrl && !sameRepository(remoteUrl, origin);
   const targets: Array<{ commits: string[]; pushedSha: string }> = [];
   for (const ref of refs) {
     const published = publishedCommits(".", { localSha: ref.localSha, remoteSha: ref.remoteSha, remoteName });
     if ("error" in published) return sealedErrorReport(published.error, remoteUrl ?? "the push target");
     targets.push({ commits: published.commits, pushedSha: ref.localSha });
   }
-  return evaluateSealed({ repoRoot: ".", targets, baseRef: defaultRemoteBranch(), remoteUrl, target: remoteUrl ?? remoteName ?? "the push target", remoteName, otherRepo });
+  // Read origin's own copy where it is fetched; its base proves nothing about what another repository already holds.
+  const originBase = otherRepo ? defaultRemoteBranch({ kind: "remote", name: "origin" }) : null;
+  return evaluateSealed({ repoRoot: ".", targets, baseRef: originBase ?? defaultRemoteBranch(), skip: !originBase, remoteUrl, target: remoteUrl ?? remoteName ?? "the push target", remoteName, otherRepo });
 }
 
 function main() {

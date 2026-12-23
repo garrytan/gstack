@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { resolveVisibility } from '../lib/sealed-guard';
+import { resolveVisibility, sameRepository } from '../lib/sealed-guard';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const PREPUSH = path.join(ROOT, 'bin', 'gstack-redact-prepush');
@@ -282,7 +282,32 @@ describe('gstack-pregate sealed (the standalone preflight before any push or PR 
     const r = hook(s, {}, ['mirror', mirror]);
     expect(r.code, r.err).toBe(1);
     expect(r.err).not.toContain('A private destination: set');
+    sh(s.work, s.env, ['remote', 'add', 'also', s.origin]);
+    expect(preflight(s, ['--remote', 'also']).out).toMatch(/^SEALED: warned /m); // origin under a second name
+    sh(s.work, s.env, ['update-ref', '-d', 'refs/remotes/origin/main']);
+    expect(preflight(s, ['--remote', 'mirror']).out).toMatch(/^SEALED: refused findings=1 /m); // only the mirror's copy is here
   }, 60_000);
+
+  test('the hook checks a fork never fetched against origin\'s policy', () => {
+    const s = scratch({ '.gstack/pregate.json': policy(SEALED) });
+    commit(s, { '.gstack/pregate.json': '{}\n', 'runs/c1/transcript.jsonl': '{}\n' });
+    const fork = path.join(s.root, 'fork.git');
+    sh(s.work, s.env, ['clone', '-q', '--bare', s.origin, fork]); sh(s.work, s.env, ['remote', 'add', 'fork', fork]);
+    const r = hook(s, {}, ['fork', fork]);
+    expect(r.code, r.err).toBe(1);
+  }, 60_000);
+
+  test('sameRepository: one repository in two forms, and near misses', () => {
+    for (const [a, b, same] of [
+      ['https://github.com/acme/evals', 'ssh://git@ssh.github.com:443/Acme/evals.git', true],
+      ['https://git.example/acme/evals', 'git@git.example:acme/evals.git', true],
+      ['/x/evals', '/x/evals.git', false],
+      ['alice@h:evals.git', 'bob@h:evals.git', false],
+      ['https://h:8443/a/e.git', 'https://h/a/e.git', false],
+      ['git@h:/srv/e.git', 'git@h:srv/e.git', false],
+      ['https://github.com/acme/evals', 'git@github-work:acme/evals.git', false],
+    ] as Array<[string, string, boolean]>) expect(sameRepository(a, b), `${a} ${b}`).toBe(same);
+  });
 
   test('two spellings of one address are one repository', () => {
     const spelled = scratch({ '.gstack/pregate.json': policy({ ...SEALED, visibility: 'private' }) });
