@@ -871,6 +871,12 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
           cli('cancel', ...who, '--reason', 'session ended');
         }
       }
+      if (cancelled) {
+        const unfinished = receipt();
+        expect([unfinished.status, unfinished.err.includes('never finished, so what it found is unknown')], unfinished.err).toEqual([3, true]);
+        const dropped = runBin(repo, 'gstack-review-log', ['--cancel', out, '--reason', 'session ended']);
+        expect(dropped.status, dropped.err + dropped.out).toBe(0);
+      }
       const kept = receipt();
       expect(kept.status, kept.err + kept.out).toBe(0);
       if (cancelled) return;
@@ -1194,7 +1200,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       fs.writeFileSync(f.log, JSON.stringify({ ...lines(f.log)[0], tool_channel: 'lab', lab_name: 'trial', tool_sha: 'a'.repeat(40) }) + '\n');
       const id = reviewRecordIds(readBranchRoundSummary(f.work, { ...process.env, ...f.repo.env }, { base: 'main' }));
       fs.writeFileSync(p.body, renderReceiptBlock({ ...receipt, reviews: id }));
-      p.refusesToLand('every review on record for this change is unfinished');
+      p.refusesToLand('never finished, so what it found is unknown');
     }, 240_000);
 
     test('a change cannot say it was not reviewed once a review of it began, here or on the pull request', () => {
@@ -1331,7 +1337,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       fs.writeFileSync(r.body, 'Check size.\n\n<!-- gstack:agent-notes -->\n');
       expect(rewrite(fixed, r).err).toContain(id);
       log('review', { ...clean, pass: 4, completed: undefined })(fixed);
-      expect(rewrite(fixed, r).err).toContain('was logged as not completed');
+      expect(rewrite(fixed, r).err).toContain(via === 'ship' ? id : 'was logged as not completed');
       reviewed(fixed, { pass: 4 });
       expect(rewrite(fixed, r).err).toContain(id);
       saveReaderAnswers(f.repo, [id]);
